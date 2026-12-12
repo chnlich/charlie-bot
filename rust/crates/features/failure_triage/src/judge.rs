@@ -115,10 +115,14 @@ pub fn user_prompt(input: &JudgeInput) -> String {
 
 /// A judge answer checked against its contract: a `known_pattern` verdict cites one of the candidate headings,
 /// and with no candidates it has nothing to cite.
-pub fn evaluate_response(candidates: &[LessonCandidate], answer: &str) -> Result<Judgement, JudgeError> {
+pub fn evaluate_response(
+  candidates: &[LessonCandidate],
+  answer: &str,
+) -> Result<Judgement, JudgeError> {
   let text = strip_fences(answer.trim());
-  let raw: RawJudgement = serde_json::from_str(text)
-    .map_err(|error| JudgeError::Response(format!("the judge answer is not the schema ({error}): {answer}")))?;
+  let raw: RawJudgement = serde_json::from_str(text).map_err(|error| {
+    JudgeError::Response(format!("the judge answer is not the schema ({error}): {answer}"))
+  })?;
   let lessons_ref = match raw.verdict {
     Verdict::KnownPattern => {
       if candidates.is_empty() {
@@ -127,7 +131,8 @@ pub fn evaluate_response(candidates: &[LessonCandidate], answer: &str) -> Result
         ));
       }
       let reference = raw.lessons_ref.as_deref().map(comparable_heading).unwrap_or_default();
-      let Some(candidate) = candidates.iter().find(|candidate| comparable_heading(&candidate.heading) == reference)
+      let Some(candidate) =
+        candidates.iter().find(|candidate| comparable_heading(&candidate.heading) == reference)
       else {
         return Err(JudgeError::Assertion(format!(
           "lessons_ref {:?} is not a candidate heading; the candidates are {}",
@@ -159,7 +164,8 @@ static LEADING_DATE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 fn headings(candidates: &[LessonCandidate]) -> String {
-  let listed: Vec<String> = candidates.iter().map(|candidate| format!("{:?}", candidate.heading)).collect();
+  let listed: Vec<String> =
+    candidates.iter().map(|candidate| format!("{:?}", candidate.heading)).collect();
   format!("[{}]", listed.join(", "))
 }
 
@@ -193,14 +199,20 @@ impl<'a> JudgeBackends<'a> {
 ///
 /// The slots come from `backend_pool::one_shot_members`, so the pool holds the position and the cooldown table, and
 /// the judge keeps neither.
-pub async fn judge_signature(backends: &JudgeBackends<'_>, input: &JudgeInput) -> Result<Judgement, JudgeError> {
+pub async fn judge_signature(
+  backends: &JudgeBackends<'_>,
+  input: &JudgeInput,
+) -> Result<Judgement, JudgeError> {
   let system = backends.system_prompt;
   let prompt = user_prompt(input);
   let target = backends.cfg.backends.calls.get(CallClass::Triage);
   let mut last_error = None;
-  for choice in
-    backend_pool::one_shot_members(backends.cfg, Arc::clone(&backends.pool), CallClass::Triage.key(), target)
-  {
+  for choice in backend_pool::one_shot_members(
+    backends.cfg,
+    Arc::clone(&backends.pool),
+    CallClass::Triage.key(),
+    target,
+  ) {
     let choice = choice.map_err(|error| JudgeError::Call(format!("{error:#}")))?;
     let slot = choice.slot.clone();
     match attempt(backends, &choice, &prompt, system, input).await {
@@ -229,11 +241,17 @@ pub async fn judge_signature(backends: &JudgeBackends<'_>, input: &JudgeInput) -
 
 /// Record one failed judge attempt against the slot that failed. A timeout uses the shared default cooldown. A quota or
 /// access refusal uses the shared classification's reason. A response or contract failure records nothing.
-fn record_member_failure(backends: &JudgeBackends<'_>, slot: &Slot, error: &JudgeError) -> Result<(), JudgeError> {
+fn record_member_failure(
+  backends: &JudgeBackends<'_>,
+  slot: &Slot,
+  error: &JudgeError,
+) -> Result<(), JudgeError> {
   let reason = match error {
     JudgeError::Timeout(_) => QUOTA_REASON_TIMEOUT,
     JudgeError::Call(_) => {
-      let Some(reason) = backend_pool::classify_member_failure(&error.to_string(), None).availability_reason() else {
+      let Some(reason) =
+        backend_pool::classify_member_failure(&error.to_string(), None).availability_reason()
+      else {
         return Ok(());
       };
       reason
@@ -256,17 +274,33 @@ async fn attempt(
   input: &JudgeInput,
 ) -> Result<Judgement, JudgeError> {
   let backend_id = choice.option.id.clone();
-  let built =
-    backend_types::build_backend(Arc::clone(&backends.registry), &choice.option, backends.cfg, LaunchArgs::default())
-      .map_err(|error| JudgeError::Call(format!("backend {backend_id} could not be built: {error:#}")))?;
-  let env = slot_environment::with_slot_env(backends.base_env, &backends.registry, backends.cfg, &choice.slot)
-    .map_err(|error| JudgeError::Call(format!("backend {backend_id} account environment failed: {error:#}")))?;
-  let answer = native_one_shot_text(built, &env, prompt, system, backends.timeout).await.map_err(|error| {
-    let message = format!("backend {backend_id}: {error}");
-    if error.timed_out() { JudgeError::Timeout(message) } else { JudgeError::Call(message) }
+  let built = backend_types::build_backend(
+    Arc::clone(&backends.registry),
+    &choice.option,
+    backends.cfg,
+    LaunchArgs::default(),
+  )
+  .map_err(|error| {
+    JudgeError::Call(format!("backend {backend_id} could not be built: {error:#}"))
   })?;
+  let env = slot_environment::with_slot_env(
+    backends.base_env,
+    &backends.registry,
+    backends.cfg,
+    &choice.slot,
+  )
+  .map_err(|error| {
+    JudgeError::Call(format!("backend {backend_id} account environment failed: {error:#}"))
+  })?;
+  let answer =
+    native_one_shot_text(built, &env, prompt, system, backends.timeout).await.map_err(|error| {
+      let message = format!("backend {backend_id}: {error}");
+      if error.timed_out() { JudgeError::Timeout(message) } else { JudgeError::Call(message) }
+    })?;
   evaluate_response(&input.candidates, &answer).map_err(|error| match error {
-    JudgeError::Assertion(message) => JudgeError::Assertion(format!("backend {backend_id}: {message}")),
+    JudgeError::Assertion(message) => {
+      JudgeError::Assertion(format!("backend {backend_id}: {message}"))
+    }
     other => other,
   })
 }
@@ -316,7 +350,9 @@ pub async fn native_one_shot_text(
   match tokio::time::timeout(timeout, call).await {
     Ok(Ok(answer)) => Ok(answer),
     Ok(Err(error)) => Err(NativeOneShotError::other(format!("{error:#}"))),
-    Err(error) => Err(NativeOneShotError::timeout(format!("the judge call timed out after {timeout:?}: {error}"))),
+    Err(error) => Err(NativeOneShotError::timeout(format!(
+      "the judge call timed out after {timeout:?}: {error}"
+    ))),
   }
 }
 
@@ -324,7 +360,10 @@ pub async fn native_one_shot_text(
 /// flight. Each call's state lives in [`Judgement`] or in the caller.
 pub trait JudgeRunner {
   /// The judgement of `input`. `Err` marks only this signature judge_failed.
-  fn judge<'a>(&'a self, input: JudgeInput) -> Pin<Box<dyn Future<Output = Result<Judgement, JudgeError>> + 'a>>;
+  fn judge<'a>(
+    &'a self,
+    input: JudgeInput,
+  ) -> Pin<Box<dyn Future<Output = Result<Judgement, JudgeError>> + 'a>>;
 }
 
 /// The production judge over [`judge_signature`].
@@ -339,7 +378,10 @@ impl<'a> BackendJudge<'a> {
 }
 
 impl JudgeRunner for BackendJudge<'_> {
-  fn judge<'a>(&'a self, input: JudgeInput) -> Pin<Box<dyn Future<Output = Result<Judgement, JudgeError>> + 'a>> {
+  fn judge<'a>(
+    &'a self,
+    input: JudgeInput,
+  ) -> Pin<Box<dyn Future<Output = Result<Judgement, JudgeError>> + 'a>> {
     Box::pin(async move { judge_signature(&self.backends, &input).await })
   }
 }
@@ -355,14 +397,17 @@ fn strip_fences(text: &str) -> &str {
 mod tests {
   use std::path::Path;
 
-  use charliebot_agents::quota_ledger::{CooldownReason, DEFAULT_COOLDOWN, LedgerEntry, QuotaLedger};
+  use charliebot_agents::quota_ledger::{
+    CooldownReason, DEFAULT_COOLDOWN, LedgerEntry, QuotaLedger,
+  };
   use charliebot_agents::slot_reservation::ReservationTable;
   use charliebot_agents::slot_selector::RotationPositions;
   use charliebot_core::config::BackendOption;
   use charliebot_core::slot::QuotaBucketKey;
   use charliebot_services::HookError;
   use charliebot_services::backend::{
-    AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, ResumeStyle, Translate, TransportKind,
+    AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, ResumeStyle, Translate,
+    TransportKind,
   };
   use futures_util::future::BoxFuture;
   use serde_json::Value;
@@ -372,7 +417,11 @@ mod tests {
   fn candidates(headings: &[&str]) -> Vec<LessonCandidate> {
     headings
       .iter()
-      .map(|heading| LessonCandidate { heading: (*heading).to_string(), body: String::new(), score: 1 })
+      .map(|heading| LessonCandidate {
+        heading: (*heading).to_string(),
+        body: String::new(),
+        score: 1,
+      })
       .collect()
   }
 
@@ -443,8 +492,7 @@ mod tests {
 
   #[test]
   fn known_pattern_with_no_candidates_is_invalid() {
-    let answer =
-      r#"{"why":"it matches","verdict":"known_pattern","lessons_ref":"2026-11-01 — scope guard","fix_scope":""}"#;
+    let answer = r#"{"why":"it matches","verdict":"known_pattern","lessons_ref":"2026-11-01 — scope guard","fix_scope":""}"#;
     let error = evaluate_response(&[], answer).unwrap_err();
     assert!(matches!(error, JudgeError::Assertion(_)), "{error}");
     assert!(error.to_string().contains("found no candidate"));
@@ -479,14 +527,20 @@ mod tests {
   }
 
   /// The option that pool `pool_id` selects at now once the options in `excluded` are left out.
-  fn chosen(pool: &BackendPool, config: &CharlieBotConfig, pool_id: &str, excluded: &[String]) -> Option<String> {
+  fn chosen(
+    pool: &BackendPool,
+    config: &CharlieBotConfig,
+    pool_id: &str,
+    excluded: &[String],
+  ) -> Option<String> {
     let ctx = SelectionContext::new(UtcDateTime::now()).excluding(excluded);
     pool.selector(config).select(pool_id, &ctx).unwrap().choice.map(|choice| choice.slot.option_id)
   }
 
   fn config_with_pool(ids: &[&str]) -> CharlieBotConfig {
     use charliebot_core::config::{
-      BackendsConfig, PathsConfig, PoolConfig, PoolMember, PoolRule, Sections, ServerConfig, TelegramConfig, UiConfig,
+      BackendsConfig, PathsConfig, PoolConfig, PoolMember, PoolRule, Sections, ServerConfig,
+      TelegramConfig, UiConfig,
     };
 
     let options = ids
@@ -535,7 +589,9 @@ mod tests {
         }],
         routing: None,
         options,
-        calls: [(CallClass::Triage, CallTarget::Backend("light".to_string()))].into_iter().collect(),
+        calls: [(CallClass::Triage, CallTarget::Backend("light".to_string()))]
+          .into_iter()
+          .collect(),
       },
       ui: UiConfig { home_services: Vec::new() },
       telegram: TelegramConfig { chat_id: None },
@@ -657,7 +713,10 @@ mod tests {
 
     let entry = recorded(&pool, "alpha").expect("the timed-out slot is recorded");
     assert_eq!(entry.reason, CooldownReason::Timeout);
-    assert_eq!(entry.out_until, UtcDateTime::from(entry.recorded_at.into_inner() + DEFAULT_COOLDOWN));
+    assert_eq!(
+      entry.out_until,
+      UtcDateTime::from(entry.recorded_at.into_inner() + DEFAULT_COOLDOWN)
+    );
   }
 
   #[test]
@@ -667,7 +726,13 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let pool = test_pool(home.path());
     pool
-      .record_member_failure(&config, "alpha", CooldownReason::QuotaError.event_reason(), "synthetic quota error", None)
+      .record_member_failure(
+        &config,
+        "alpha",
+        CooldownReason::QuotaError.event_reason(),
+        "synthetic quota error",
+        None,
+      )
       .unwrap();
     let backends = JudgeBackends {
       cfg: &config,
@@ -817,7 +882,9 @@ mod tests {
 
   #[tokio::test]
   async fn a_backend_without_a_native_one_shot_fails_the_judge() {
-    let error = native_one_shot_text(built(None, None), &env(), "prompt", "system", JUDGE_TIMEOUT).await.unwrap_err();
+    let error = native_one_shot_text(built(None, None), &env(), "prompt", "system", JUDGE_TIMEOUT)
+      .await
+      .unwrap_err();
     assert!(!error.timed_out(), "{error}");
     assert!(error.to_string().contains("no native one-shot path"), "{error}");
   }
@@ -840,7 +907,9 @@ mod tests {
   #[tokio::test]
   async fn a_native_answer_returns_inside_the_cap() {
     let answer =
-      native_one_shot_text(built(Some("answer"), None), &env(), "prompt", "system", JUDGE_TIMEOUT).await.unwrap();
+      native_one_shot_text(built(Some("answer"), None), &env(), "prompt", "system", JUDGE_TIMEOUT)
+        .await
+        .unwrap();
     assert_eq!(answer, "answer");
   }
 }

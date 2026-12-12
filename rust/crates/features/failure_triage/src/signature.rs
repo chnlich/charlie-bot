@@ -56,17 +56,20 @@ static BANNER: LazyLock<RegexSet> = LazyLock::new(|| {
 /// A backend notice line: the `[<backend>:<kind>] {json}` shape a backend writes when it reports its own state. The
 /// notice names no cause of the failure.
 static BACKEND_NOTICE: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(r"^\[[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+\] \{.*\}$").expect("the backend-notice expression is valid")
+  Regex::new(r"^\[[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+\] \{.*\}$")
+    .expect("the backend-notice expression is valid")
 });
 
 static UUID: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b").expect("the uuid expression is valid")
+  Regex::new(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b")
+    .expect("the uuid expression is valid")
 });
 static SESSION_PATH: LazyLock<Regex> = LazyLock::new(|| {
   Regex::new(&format!(r"{}/<uuid>", charliebot_core::config::SESSIONS_DIR_NAME))
     .expect("the session-path expression is valid")
 });
-static HEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b[0-9a-f]{7,40}\b").expect("the hex expression is valid"));
+static HEX: LazyLock<Regex> =
+  LazyLock::new(|| Regex::new(r"\b[0-9a-f]{7,40}\b").expect("the hex expression is valid"));
 /// A session id field value, and the OpenCode `ses_` id form: per-session identifiers belong to no signature.
 static SESSION_FIELD: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
   [
@@ -75,23 +78,31 @@ static SESSION_FIELD: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
     (r"\bses_[A-Za-z0-9]+\b", "<session>"),
   ]
   .into_iter()
-  .map(|(pattern, replacement)| (Regex::new(pattern).expect("every session-id expression is valid"), replacement))
+  .map(|(pattern, replacement)| {
+    (Regex::new(pattern).expect("every session-id expression is valid"), replacement)
+  })
   .collect()
 });
 static PATH: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(r#"/home/[^\s:'"]+|/tmp/[^\s:'"]+|/Users/[^\s:'"]+"#).expect("the path expression is valid")
+  Regex::new(r#"/home/[^\s:'"]+|/tmp/[^\s:'"]+|/Users/[^\s:'"]+"#)
+    .expect("the path expression is valid")
 });
-static TIMESTAMP: LazyLock<Regex> =
-  LazyLock::new(|| Regex::new(r"\b\d{4}-\d{2}-\d{2}T[\d:.]+Z?\b").expect("the timestamp expression is valid"));
+static TIMESTAMP: LazyLock<Regex> = LazyLock::new(|| {
+  Regex::new(r"\b\d{4}-\d{2}-\d{2}T[\d:.]+Z?\b").expect("the timestamp expression is valid")
+});
 static NUMBER_WITH_UNIT: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(r"\b\d+(\.\d+)?\s?(ms|s|MB|GB|KiB|MiB|B)\b").expect("the number-with-unit expression is valid")
+  Regex::new(r"\b\d+(\.\d+)?\s?(ms|s|MB|GB|KiB|MiB|B)\b")
+    .expect("the number-with-unit expression is valid")
 });
-static NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b\d+\b").expect("the number expression is valid"));
+static NUMBER: LazyLock<Regex> =
+  LazyLock::new(|| Regex::new(r"\b\d+\b").expect("the number expression is valid"));
 
-static API_KEY_REDACTION: LazyLock<Regex> =
-  LazyLock::new(|| Regex::new(r"(?i)(api_key[=:]\s*)[A-Za-z0-9_\-]{8,}").expect("the API-key expression is valid"));
-static BEARER_REDACTION: LazyLock<Regex> =
-  LazyLock::new(|| Regex::new(r"(?i)(bearer\s+)[A-Za-z0-9._\-]{8,}").expect("the bearer expression is valid"));
+static API_KEY_REDACTION: LazyLock<Regex> = LazyLock::new(|| {
+  Regex::new(r"(?i)(api_key[=:]\s*)[A-Za-z0-9_\-]{8,}").expect("the API-key expression is valid")
+});
+static BEARER_REDACTION: LazyLock<Regex> = LazyLock::new(|| {
+  Regex::new(r"(?i)(bearer\s+)[A-Za-z0-9._\-]{8,}").expect("the bearer expression is valid")
+});
 static SK_REDACTION: LazyLock<Regex> =
   LazyLock::new(|| Regex::new(r"\bsk-[A-Za-z0-9_\-]{8,}").expect("the sk-key expression is valid"));
 static TOKEN_REDACTION: LazyLock<Regex> =
@@ -110,7 +121,8 @@ enum LogLevel {
 }
 
 static LEVEL_FIELD: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(r"(?i)\blevel=(trace|debug|info|warn|warning|error)\b").expect("the log-level field expression is valid")
+  Regex::new(r"(?i)\blevel=(trace|debug|info|warn|warning|error)\b")
+    .expect("the log-level field expression is valid")
 });
 
 /// The level of one log line, or `None` when the line carries none.
@@ -119,7 +131,11 @@ fn line_level(line: &str) -> Option<LogLevel> {
     && let Some(captures) = LEVEL_FIELD.captures(line)
   {
     let level = captures.get(1).expect("the level is captured").as_str();
-    return Some(if level.eq_ignore_ascii_case("error") { LogLevel::Error } else { LogLevel::Other });
+    return Some(if level.eq_ignore_ascii_case("error") {
+      LogLevel::Error
+    } else {
+      LogLevel::Other
+    });
   }
   let level = line
     .split_whitespace()
@@ -186,10 +202,19 @@ struct CausePattern {
 }
 
 const PATTERNS: [CausePattern; 21] = [
-  CausePattern { expression: r"the previous round still runs: unit \S+sc?ope exists", shape: MatchShape::Fragment },
-  CausePattern { expression: r"no cron task file under .* names session_id", shape: MatchShape::Fragment },
+  CausePattern {
+    expression: r"the previous round still runs: unit \S+sc?ope exists",
+    shape: MatchShape::Fragment,
+  },
+  CausePattern {
+    expression: r"no cron task file under .* names session_id",
+    shape: MatchShape::Fragment,
+  },
   CausePattern { expression: r"No module named '([^']+)'", shape: MatchShape::Fragment },
-  CausePattern { expression: r"failed to load skill \S+: missing YAML frontmatter", shape: MatchShape::Fragment },
+  CausePattern {
+    expression: r"failed to load skill \S+: missing YAML frontmatter",
+    shape: MatchShape::Fragment,
+  },
   CausePattern { expression: "session memory limit reached", shape: MatchShape::Fragment },
   CausePattern { expression: r"RateLimitError:.*", shape: MatchShape::WholeText },
   CausePattern {
@@ -216,14 +241,26 @@ const PATTERNS: [CausePattern; 21] = [
   },
   CausePattern { expression: r"Traceback \(most recent call last\)", shape: MatchShape::WholeText },
   CausePattern { expression: r"(?m)^error(\[E\d+\])?:.*", shape: MatchShape::WholeText },
-  CausePattern { expression: r"(?i)(worktree|already exists|not a git repository)", shape: MatchShape::WholeText },
-  CausePattern { expression: r"(?i)(assertion failed|AssertionError|assert_eq)", shape: MatchShape::WholeText },
+  CausePattern {
+    expression: r"(?i)(worktree|already exists|not a git repository)",
+    shape: MatchShape::WholeText,
+  },
+  CausePattern {
+    expression: r"(?i)(assertion failed|AssertionError|assert_eq)",
+    shape: MatchShape::WholeText,
+  },
   CausePattern {
     expression: r"(?i)(Permission denied|EACCES|landlock|read-only file system)",
     shape: MatchShape::WholeText,
   },
-  CausePattern { expression: r"(?i)(fatal: |CONFLICT \(|rejected|non-fast-forward)", shape: MatchShape::WholeText },
-  CausePattern { expression: r"(?i)(API Error|api_error|invalid_request_error)", shape: MatchShape::WholeText },
+  CausePattern {
+    expression: r"(?i)(fatal: |CONFLICT \(|rejected|non-fast-forward)",
+    shape: MatchShape::WholeText,
+  },
+  CausePattern {
+    expression: r"(?i)(API Error|api_error|invalid_request_error)",
+    shape: MatchShape::WholeText,
+  },
   // The ssh client's own words for a dropped transport. The line names the interruption.
   CausePattern {
     expression: concat!(
@@ -270,7 +307,9 @@ impl NoCauseShape {
       NoCauseShape::BannerOnly => "the record holds only the LiteLLM banner",
       NoCauseShape::TerminalReason => "the record holds only a terminal_reason with no HTTP status",
       NoCauseShape::ExitCodeOnly => "the record holds only the exit code",
-      NoCauseShape::BackendNotice => "the record's only cause text is a backend notice, which names no cause",
+      NoCauseShape::BackendNotice => {
+        "the record's only cause text is a backend notice, which names no cause"
+      }
       NoCauseShape::NoErrorLine => "the record's output holds no error line",
     }
   }
@@ -287,8 +326,16 @@ pub enum ExtractedCause {
 
 /// The text without ANSI escapes, blank lines and the noise lines that carry no cause.
 pub fn clean(text: &str) -> String {
-  let plain = if text.contains('\u{1b}') { ANSI.replace_all(text, "").into_owned() } else { text.to_string() };
-  plain.lines().filter(|line| !line.trim().is_empty() && !is_noise(line)).collect::<Vec<_>>().join("\n")
+  let plain = if text.contains('\u{1b}') {
+    ANSI.replace_all(text, "").into_owned()
+  } else {
+    text.to_string()
+  };
+  plain
+    .lines()
+    .filter(|line| !line.trim().is_empty() && !is_noise(line))
+    .collect::<Vec<_>>()
+    .join("\n")
 }
 
 fn is_noise(line: &str) -> bool {
@@ -343,7 +390,11 @@ pub fn normalize(text: &str) -> String {
     text = ANSI.replace_all(&text, "").into_owned();
   }
   let folded = text.to_ascii_lowercase();
-  if !text.is_ascii() || folded.contains("session_id=") || folded.contains("session=") || text.contains("ses_") {
+  if !text.is_ascii()
+    || folded.contains("session_id=")
+    || folded.contains("session=")
+    || text.contains("ses_")
+  {
     for (expression, replacement) in SESSION_FIELD.iter() {
       text = expression.replace_all(&text, *replacement).into_owned();
     }
@@ -387,7 +438,10 @@ fn contains_uuid_candidate(text: &str) -> bool {
       && candidate[13] == b'-'
       && candidate[18] == b'-'
       && candidate[23] == b'-'
-      && candidate.iter().enumerate().all(|(index, byte)| matches!(index, 8 | 13 | 18 | 23) || byte.is_ascii_hexdigit())
+      && candidate
+        .iter()
+        .enumerate()
+        .all(|(index, byte)| matches!(index, 8 | 13 | 18 | 23) || byte.is_ascii_hexdigit())
   })
 }
 
@@ -442,7 +496,11 @@ fn anchor(text: &str) -> String {
 /// Whether the text holds only banner lines. The banner reaches a log or an event colored, so the escapes come off
 /// before the lines are read.
 fn banner_only(text: &str) -> bool {
-  let plain = if text.contains('\u{1b}') { ANSI.replace_all(text, "").into_owned() } else { text.to_string() };
+  let plain = if text.contains('\u{1b}') {
+    ANSI.replace_all(text, "").into_owned()
+  } else {
+    text.to_string()
+  };
   let mut saw_banner = false;
   for line in plain.lines() {
     if line.trim().is_empty() {
@@ -488,13 +546,16 @@ fn match_cause(text: &str) -> Option<String> {
     if !pattern_may_match(index, text, &folded) {
       continue;
     }
-    let expression = PATTERN_REGEXES[index]
-      .get_or_init(|| Regex::new(pattern.expression).expect("the matching cause expression is valid"));
+    let expression = PATTERN_REGEXES[index].get_or_init(|| {
+      Regex::new(pattern.expression).expect("the matching cause expression is valid")
+    });
     let cause = match pattern.shape {
       // A class word names the last line that carries it: the failure is printed after the lines before it.
-      MatchShape::WholeLine => {
-        text.lines().rev().find(|line| expression.is_match(line)).map(|line| line.trim().to_string())
-      }
+      MatchShape::WholeLine => text
+        .lines()
+        .rev()
+        .find(|line| expression.is_match(line))
+        .map(|line| line.trim().to_string()),
       MatchShape::WholeText => expression.find(text).map(|found| {
         let line_start = text[..found.start()].rfind('\n').map_or(0, |index| index + 1);
         text[line_start..].to_string()
@@ -531,12 +592,19 @@ fn pattern_may_match(index: usize, text: &str, folded: &str) -> bool {
       "unauthorized",
       "authentication_error",
     ]),
-    9 => contains_any(&["timed out", "timeout after", "timeouterror", "etimedout", "deadline exceeded"]),
+    9 => contains_any(&[
+      "timed out",
+      "timeout after",
+      "timeouterror",
+      "etimedout",
+      "deadline exceeded",
+    ]),
     10 => contains_any(&["out of memory", "oom", "killed", "sigkill", "sigterm", "terminated"]),
     11 => text.contains("Traceback (most recent call last)"),
     12 => text.lines().any(|line| {
       line.starts_with("error:")
-        || (line.starts_with("error[E") && line[7..].chars().take_while(char::is_ascii_digit).count() > 0)
+        || (line.starts_with("error[E")
+          && line[7..].chars().take_while(char::is_ascii_digit).count() > 0)
     }),
     13 => contains_any(&["worktree", "already exists", "not a git repository"]),
     14 => contains_any(&["assertion failed", "assertionerror", "assert_eq"]),
@@ -569,8 +637,10 @@ pub fn extract_run_cause(
   stderr: &str,
   terminal_reason: Option<&str>,
 ) -> ExtractedCause {
-  let error_cleaned: Vec<String> = error_texts.iter().map(|text| clean(text)).filter(|text| !text.is_empty()).collect();
-  let error_materials: Vec<String> = error_cleaned.iter().filter_map(|text| cause_material(text)).collect();
+  let error_cleaned: Vec<String> =
+    error_texts.iter().map(|text| clean(text)).filter(|text| !text.is_empty()).collect();
+  let error_materials: Vec<String> =
+    error_cleaned.iter().filter_map(|text| cause_material(text)).collect();
   let result_cleaned = result_error.map(clean).filter(|text| !text.is_empty());
   let result_material = result_cleaned.as_deref().and_then(cause_material);
   let stderr_clean = clean(stderr);
@@ -591,7 +661,10 @@ pub fn extract_run_cause(
   parts.push(stderr);
   let combined = parts.join("\n");
   if banner_only(&combined) {
-    return ExtractedCause::NoCause { shape: NoCauseShape::BannerOnly, anchor: anchor(combined.trim()) };
+    return ExtractedCause::NoCause {
+      shape: NoCauseShape::BannerOnly,
+      anchor: anchor(combined.trim()),
+    };
   }
   // The result's error text is a report of its own, so it names the cause whatever its lines are.
   if let Some(text) = result_material.as_ref() {
@@ -655,7 +728,12 @@ pub fn exit_text(exit_code: Option<i32>) -> String {
 }
 
 /// The signature of a run record.
-pub fn run_signature(kind: &str, exit_code: Option<i32>, backend: &str, cause: &ExtractedCause) -> String {
+pub fn run_signature(
+  kind: &str,
+  exit_code: Option<i32>,
+  backend: &str,
+  cause: &ExtractedCause,
+) -> String {
   let exit = exit_text(exit_code);
   match cause {
     ExtractedCause::Cause { line, .. } => format!("run:{kind}:{exit}:{}", normalize(line)),
@@ -685,7 +763,8 @@ mod tests {
   }
 
   /// A backend notice in the shape the agent stderr log carries.
-  const SYNTHETIC_NOTICE: &str = r#"[claude-code:unrecognized_model] {"model":"synthetic-model","query_source":"sdk"}"#;
+  const SYNTHETIC_NOTICE: &str =
+    r#"[claude-code:unrecognized_model] {"model":"synthetic-model","query_source":"sdk"}"#;
 
   #[test]
   fn a_cause_line_beside_a_backend_notice_still_names_the_cause() {
@@ -713,8 +792,14 @@ mod tests {
                 modelID=deepseek-v4.1-flash-free session.id=ses_eb1cc31f3ffez6qkkXU1c8k14m small=false";
     let failure = "OpenCode backend failed: OpenCode SSE stream carried no session progress";
     let cause = extract_run_cause(&[failure, info], None, "", None);
-    assert_eq!(cause, ExtractedCause::Cause { line: failure.to_string(), anchor: failure.to_string() });
-    assert_eq!(run_signature("review", Some(-15), "synthetic-backend", &cause), format!("run:review:-15:{failure}"));
+    assert_eq!(
+      cause,
+      ExtractedCause::Cause { line: failure.to_string(), anchor: failure.to_string() }
+    );
+    assert_eq!(
+      run_signature("review", Some(-15), "synthetic-backend", &cause),
+      format!("run:review:-15:{failure}")
+    );
   }
 
   #[test]
@@ -736,13 +821,23 @@ mod tests {
   #[test]
   fn the_no_cause_shapes_are_closed_and_distinct() {
     let empty = extract_run_cause(&["\u{1b}[0m   "], None, "", None);
-    assert_eq!(empty, ExtractedCause::NoCause { shape: NoCauseShape::EmptyText, anchor: String::new() });
+    assert_eq!(
+      empty,
+      ExtractedCause::NoCause { shape: NoCauseShape::EmptyText, anchor: String::new() }
+    );
     let whitespace = extract_run_cause(&["   \n\t"], None, "", None);
-    assert_eq!(whitespace, ExtractedCause::NoCause { shape: NoCauseShape::EmptyText, anchor: String::new() });
+    assert_eq!(
+      whitespace,
+      ExtractedCause::NoCause { shape: NoCauseShape::EmptyText, anchor: String::new() }
+    );
     let whitespace_stderr = extract_run_cause(&[], None, "  \n ", None);
-    assert_eq!(whitespace_stderr, ExtractedCause::NoCause { shape: NoCauseShape::EmptyText, anchor: String::new() });
+    assert_eq!(
+      whitespace_stderr,
+      ExtractedCause::NoCause { shape: NoCauseShape::EmptyText, anchor: String::new() }
+    );
 
-    let banner = extract_run_cause(&["Provider List: https://docs.litellm.ai/docs/providers"], None, "", None);
+    let banner =
+      extract_run_cause(&["Provider List: https://docs.litellm.ai/docs/providers"], None, "", None);
     assert_eq!(
       banner,
       ExtractedCause::NoCause {
@@ -754,16 +849,25 @@ mod tests {
     let terminal = extract_run_cause(&[], None, "", Some("api_error"));
     assert_eq!(
       terminal,
-      ExtractedCause::NoCause { shape: NoCauseShape::TerminalReason, anchor: "terminal_reason=api_error".to_string() }
+      ExtractedCause::NoCause {
+        shape: NoCauseShape::TerminalReason,
+        anchor: "terminal_reason=api_error".to_string()
+      }
     );
 
     let exit = extract_run_cause(&[], None, "", None);
-    assert_eq!(exit, ExtractedCause::NoCause { shape: NoCauseShape::ExitCodeOnly, anchor: String::new() });
+    assert_eq!(
+      exit,
+      ExtractedCause::NoCause { shape: NoCauseShape::ExitCodeOnly, anchor: String::new() }
+    );
 
     let notice = extract_run_cause(&[SYNTHETIC_NOTICE], None, "", None);
     assert_eq!(
       notice,
-      ExtractedCause::NoCause { shape: NoCauseShape::BackendNotice, anchor: SYNTHETIC_NOTICE.to_string() }
+      ExtractedCause::NoCause {
+        shape: NoCauseShape::BackendNotice,
+        anchor: SYNTHETIC_NOTICE.to_string()
+      }
     );
 
     let progress = extract_run_cause(
@@ -782,7 +886,10 @@ mod tests {
       (progress, NoCauseShape::NoErrorLine),
     ] {
       assert!(matches!(cause, ExtractedCause::NoCause { shape: found, .. } if found == shape));
-      assert_eq!(run_signature("work", Some(1), "synthetic-backend", &cause), "run:work:1:no-cause:synthetic-backend");
+      assert_eq!(
+        run_signature("work", Some(1), "synthetic-backend", &cause),
+        "run:work:1:no-cause:synthetic-backend"
+      );
     }
   }
 
@@ -791,7 +898,9 @@ mod tests {
     assert_eq!(record_error_cause("Provider List: https://docs.litellm.ai/docs/providers"), None);
     assert_eq!(record_error_cause(SYNTHETIC_NOTICE), None);
     assert_eq!(record_error_cause(" \n "), None);
-    let cause = record_error_cause("pool 'claude-haiku' has no selectable member:\n- claude-haiku: quota exhausted");
+    let cause = record_error_cause(
+      "pool 'claude-haiku' has no selectable member:\n- claude-haiku: quota exhausted",
+    );
     assert!(matches!(cause, Some(ExtractedCause::Cause { .. })), "{cause:?}");
   }
 
@@ -801,20 +910,30 @@ mod tests {
                   \u{1b}[1;31mGive Feedback / Get Help: https://github.com/BerriAI/litellm/issues/new\u{1b}[0m\n\
                   \u{1b}[1;31mLiteLLM.Info: If you need to debug this error, use `litellm._turn_on_debug()'.\u{1b}[0m";
     let cause = extract_run_cause(&[banner], None, "", None);
-    assert_eq!(cause, ExtractedCause::NoCause { shape: NoCauseShape::BannerOnly, anchor: anchor(banner.trim()) });
+    assert_eq!(
+      cause,
+      ExtractedCause::NoCause { shape: NoCauseShape::BannerOnly, anchor: anchor(banner.trim()) }
+    );
   }
 
   #[test]
   fn a_cut_short_banner_line_is_no_cause() {
     let text = "lm.ai/docs/providers\n\u{1b}[1;31mProvider List: https://docs.litellm.ai/docs/providers\u{1b}[0m";
     let cause = extract_run_cause(&[text], None, "", None);
-    assert!(matches!(cause, ExtractedCause::NoCause { shape: NoCauseShape::BannerOnly, .. }), "{cause:?}");
+    assert!(
+      matches!(cause, ExtractedCause::NoCause { shape: NoCauseShape::BannerOnly, .. }),
+      "{cause:?}"
+    );
   }
 
   #[test]
   fn a_single_error_word_takes_its_whole_line() {
-    let cause =
-      extract_run_cause(&["starting\nError: No deferred tool marker found in the transcript\nrest"], None, "", None);
+    let cause = extract_run_cause(
+      &["starting\nError: No deferred tool marker found in the transcript\nrest"],
+      None,
+      "",
+      None,
+    );
     let ExtractedCause::Cause { line, .. } = cause else { panic!("{cause:?}") };
     assert_eq!(line, "Error: No deferred tool marker found in the transcript");
   }
@@ -864,8 +983,18 @@ mod tests {
     // The first id's hex digits hold `401`, which must not read as an auth failure.
     let first = payment_error("0a401b2c-3d4e-4f50-8a61-7b8c9d0e1f2a");
     let second = payment_error("9c7d6e5f-4a3b-4c2d-8e1f-0a9b8c7d6e5f");
-    let first = run_signature("work", Some(1), "synthetic-backend", &extract_run_cause(&[], Some(&first), "", None));
-    let second = run_signature("work", Some(1), "synthetic-backend", &extract_run_cause(&[], Some(&second), "", None));
+    let first = run_signature(
+      "work",
+      Some(1),
+      "synthetic-backend",
+      &extract_run_cause(&[], Some(&first), "", None),
+    );
+    let second = run_signature(
+      "work",
+      Some(1),
+      "synthetic-backend",
+      &extract_run_cause(&[], Some(&second), "", None),
+    );
     assert_eq!(first, second);
     assert_eq!(
       first,
@@ -902,13 +1031,22 @@ mod tests {
 
   /// The signature of one result error, for a run of the synthetic backend.
   fn result_signature(result: &str) -> String {
-    run_signature("work", Some(1), "synthetic-backend", &extract_run_cause(&[], Some(result), "", None))
+    run_signature(
+      "work",
+      Some(1),
+      "synthetic-backend",
+      &extract_run_cause(&[], Some(result), "", None),
+    )
   }
 
   #[test]
   fn auth_failures_with_other_messages_get_other_signatures() {
-    let expired = result_signature("Failed to authenticate. API Error: 401 OAuth token has expired");
-    assert_eq!(expired, "run:work:1:Failed to authenticate. API Error: <n> OAuth token has expired");
+    let expired =
+      result_signature("Failed to authenticate. API Error: 401 OAuth token has expired");
+    assert_eq!(
+      expired,
+      "run:work:1:Failed to authenticate. API Error: <n> OAuth token has expired"
+    );
     assert_ne!(expired, result_signature(TAGS_CONFIGURATION_RESULT));
   }
 
@@ -925,8 +1063,10 @@ mod tests {
 
   #[test]
   fn timeouts_with_other_messages_get_other_signatures() {
-    let gateway = extract_run_cause(&["Request timed out after 30 s waiting for the gateway"], None, "", None);
-    let stream = extract_run_cause(&["Connection timed out while reading the model stream"], None, "", None);
+    let gateway =
+      extract_run_cause(&["Request timed out after 30 s waiting for the gateway"], None, "", None);
+    let stream =
+      extract_run_cause(&["Connection timed out while reading the model stream"], None, "", None);
     assert_ne!(
       run_signature("work", Some(1), "synthetic-backend", &gateway),
       run_signature("work", Some(1), "synthetic-backend", &stream)

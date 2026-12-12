@@ -40,12 +40,14 @@ pub fn cron_window(home: &Path, session_id: &str, task: &str) -> Result<Window> 
   let mut fires = fires(&session_dir, task)?;
   fires.sort();
   fires.dedup();
-  let until = *fires
-    .last()
-    .with_context(|| format!("session {session_id} has no scheduled_trigger with id prefix cron:{task}:"))?;
+  let until = *fires.last().with_context(|| {
+    format!("session {session_id} has no scheduled_trigger with id prefix cron:{task}:")
+  })?;
   let since = if fires.len() >= 2 { fires[fires.len() - 2] } else { created_at };
   if since >= until {
-    bail!("session {session_id}: the fires of cron:{task} leave no window between {since} and {until}");
+    bail!(
+      "session {session_id}: the fires of cron:{task} leave no window between {since} and {until}"
+    );
   }
   Ok(Window { since, until })
 }
@@ -70,7 +72,11 @@ fn fires(session_dir: &Path, task: &str) -> Result<Vec<Timestamp>> {
         continue;
       }
       let Some(timestamp) = event.get("timestamp").and_then(Value::as_str) else { continue };
-      fires.push(timestamp.parse::<Timestamp>().with_context(|| format!("reading fire {id} in {}", path.display()))?);
+      fires.push(
+        timestamp
+          .parse::<Timestamp>()
+          .with_context(|| format!("reading fire {id} in {}", path.display()))?,
+      );
     }
   }
   Ok(fires)
@@ -97,8 +103,11 @@ mod tests {
   }
 
   fn event(dir: &Path, id: &str, timestamp: &str) {
-    let line = format!(r#"{{"id":"{id}","type":"scheduled_trigger","timestamp":"{timestamp}","content":"wake"}}"#);
-    let mut file = OpenOptions::new().create(true).append(true).open(chat_events_path(dir)).unwrap();
+    let line = format!(
+      r#"{{"id":"{id}","type":"scheduled_trigger","timestamp":"{timestamp}","content":"wake"}}"#
+    );
+    let mut file =
+      OpenOptions::new().create(true).append(true).open(chat_events_path(dir)).unwrap();
     writeln!(file, "{line}").unwrap();
   }
 
@@ -116,7 +125,10 @@ mod tests {
     let dir = session(root.path(), "2026-10-31T07:00:00Z");
     fire(&dir, "2026-10-31T15:07:00+00:00");
     let first = cron_window(root.path(), "triage", "failure-triage").unwrap();
-    assert_eq!(first, Window { since: at("2026-10-31T07:00:00Z"), until: at("2026-10-31T15:07:00Z") });
+    assert_eq!(
+      first,
+      Window { since: at("2026-10-31T07:00:00Z"), until: at("2026-10-31T15:07:00Z") }
+    );
 
     fire(&dir, "2026-11-01T16:07:00+00:00");
     let second = cron_window(root.path(), "triage", "failure-triage").unwrap();
@@ -144,11 +156,17 @@ mod tests {
     fire(&dir, "2026-10-26T15:07:00+00:00");
     fire(&dir, "2026-10-28T17:00:00+00:00");
     let catch_up = cron_window(root.path(), "triage", "failure-triage").unwrap();
-    assert_eq!(catch_up, Window { since: at("2026-10-26T15:07:00Z"), until: at("2026-10-28T17:00:00Z") });
+    assert_eq!(
+      catch_up,
+      Window { since: at("2026-10-26T15:07:00Z"), until: at("2026-10-28T17:00:00Z") }
+    );
 
     fire(&dir, "2026-10-29T15:07:00+00:00");
     let next = cron_window(root.path(), "triage", "failure-triage").unwrap();
-    assert_eq!(next, Window { since: at("2026-10-28T17:00:00Z"), until: at("2026-10-29T15:07:00Z") });
+    assert_eq!(
+      next,
+      Window { since: at("2026-10-28T17:00:00Z"), until: at("2026-10-29T15:07:00Z") }
+    );
   }
 
   #[test]
@@ -157,7 +175,10 @@ mod tests {
     let dir = session(root.path(), "2026-10-31T07:13:44Z");
     fire(&dir, "2026-10-31T15:07:00+00:00");
     let window = cron_window(root.path(), "triage", "failure-triage").unwrap();
-    assert_eq!(window, Window { since: at("2026-10-31T07:13:44Z"), until: at("2026-10-31T15:07:00Z") });
+    assert_eq!(
+      window,
+      Window { since: at("2026-10-31T07:13:44Z"), until: at("2026-10-31T15:07:00Z") }
+    );
   }
 
   #[test]

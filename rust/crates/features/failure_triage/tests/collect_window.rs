@@ -22,7 +22,8 @@ fn write_store(home: &Path, runs: &[SyntheticRun]) {
     fs::create_dir_all(&run_dir).unwrap();
     fs::write(session.join("chat_events.jsonl"), "").unwrap();
     let events_path = run_dir.join("events.jsonl");
-    let result = serde_json::json!({"type": "result", "is_error": true, "result": run.result_error});
+    let result =
+      serde_json::json!({"type": "result", "is_error": true, "result": run.result_error});
     fs::write(&events_path, format!("{result}\n")).unwrap();
     let mut record = serde_json::json!({
       "id": run.id,
@@ -42,7 +43,8 @@ fn write_store(home: &Path, runs: &[SyntheticRun]) {
 }
 
 fn scan(home: &Path, log_dir: &Path, since: &str, until: &str) -> Vec<CollectedSignature> {
-  let options = ScanOptions::new(home.to_path_buf(), log_dir.to_path_buf(), Some(since), Some(until)).unwrap();
+  let options =
+    ScanOptions::new(home.to_path_buf(), log_dir.to_path_buf(), Some(since), Some(until)).unwrap();
   collect(&options).unwrap()
 }
 
@@ -90,11 +92,17 @@ fn a_run_is_placed_in_the_window_by_its_end_not_by_its_file_time() {
         result_error: "run d failed",
       },
       // Has no end yet, so no window holds it.
-      SyntheticRun { id: "run-e", ended_at: None, file_modified: "2026-11-19T18:00:00Z", result_error: "run e failed" },
+      SyntheticRun {
+        id: "run-e",
+        ended_at: None,
+        file_modified: "2026-11-19T18:00:00Z",
+        result_error: "run e failed",
+      },
     ],
   );
   let signatures = scan(&home, &log_dir, "2026-11-19T16:08:00Z", "2026-11-20T16:07:00Z");
-  let mut found: Vec<(&str, usize)> = signatures.iter().map(|group| (group.signature.as_str(), group.count)).collect();
+  let mut found: Vec<(&str, usize)> =
+    signatures.iter().map(|group| (group.signature.as_str(), group.count)).collect();
   found.sort();
   assert_eq!(found, vec![("run:work:1:run a failed", 1), ("run:work:1:run d failed", 1)]);
 }

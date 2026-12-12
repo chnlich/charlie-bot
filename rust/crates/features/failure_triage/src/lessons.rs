@@ -103,7 +103,8 @@ impl LessonIndex {
         }
       }
     }
-    let mut ranked: Vec<(usize, usize)> = scores.into_iter().map(|(index, matched)| (index, matched.len())).collect();
+    let mut ranked: Vec<(usize, usize)> =
+      scores.into_iter().map(|(index, matched)| (index, matched.len())).collect();
     ranked.retain(|(_, score)| *score > 0);
     ranked.sort_by(|left, right| right.1.cmp(&left.1).then(left.0.cmp(&right.0)));
     ranked.truncate(CANDIDATE_LIMIT);
@@ -178,7 +179,8 @@ Nothing here matches the scope guard.
   #[ignore = "integration"]
   fn the_scope_guard_entry_ranks_in_the_top_three_for_the_exit_five_text() {
     let (_root, index) = index();
-    let candidates = index.retrieve("the previous round still runs: unit improve-ux.scope exists").unwrap();
+    let candidates =
+      index.retrieve("the previous round still runs: unit improve-ux.scope exists").unwrap();
     assert_eq!(candidates[0].heading, "2026-11-01 — synthetic scope guard");
     assert_eq!(candidates[0].score, 8);
     assert_eq!(candidates.len(), 3);
@@ -203,25 +205,34 @@ Nothing here matches the scope guard.
     let signature = "run:work:5:the previous round still runs: unit improve-ux.scope exists";
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join(LESSONS_FILE_NAME);
-    std::fs::write(&path, format!("## 2026-11-02 — archived\n\nChao declined the fix for `{signature}`.\n")).unwrap();
+    std::fs::write(
+      &path,
+      format!("## 2026-11-02 — archived\n\nChao declined the fix for `{signature}`.\n"),
+    )
+    .unwrap();
     let index = LessonIndex::load(&path).unwrap();
     assert_eq!(index.archive_heading(signature).as_deref(), Some("2026-11-02 — archived"));
-    assert_eq!(index.archive_heading("run:work:5:the previous round still runs: unit improve-ux.scopa exists"), None);
+    assert_eq!(
+      index
+        .archive_heading("run:work:5:the previous round still runs: unit improve-ux.scopa exists"),
+      None
+    );
   }
 
   #[test]
   #[ignore = "integration"]
-  fn an_entry_whose_cause_text_sits_past_the_first_400_characters_reaches_the_judge_prompt_in_full() {
+  fn an_entry_whose_cause_text_sits_past_the_first_400_characters_reaches_the_judge_prompt_in_full()
+  {
     let filler = "The summary runner archives one report per round and lists every skipped scope with the reason it \
                   recorded, so a later reader can trace why a round did not run its usual work and which round \
                   produced the text. The report keeps the round's start time, the scopes it considered, and the \
                   outcome of each one, and a reader who wants the numbers opens the round's own summary file. The \
                   archive keeps one report per round even when two rounds share a scope, so the counts a reader sees \
                   are per round, not per scope.";
-    let cause_text =
-      "the launcher assumed every run on its backend is a round worker, so the cron task file lookup ran too late";
+    let cause_text = "the launcher assumed every run on its backend is a round worker, so the cron task file lookup ran too late";
     let intro = "The failure came from how the launcher started rounds: ";
-    let entry = format!("## 2026-10-29 — synthetic cron launcher\n\n{filler}\n\n{intro}{cause_text}.\n");
+    let entry =
+      format!("## 2026-10-29 — synthetic cron launcher\n\n{filler}\n\n{intro}{cause_text}.\n");
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join(LESSONS_FILE_NAME);
     std::fs::write(&path, format!("# LESSONS\n\n{entry}\n")).unwrap();

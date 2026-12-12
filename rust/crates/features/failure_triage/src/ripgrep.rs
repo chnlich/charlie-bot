@@ -41,7 +41,11 @@ pub(crate) fn matching_lines(file: &Path, patterns: &[String]) -> Result<Vec<Mat
   command.arg("--").arg(file);
   let output = command.output().with_context(|| format!("running rg over {}", file.display()))?;
   if !output.status.success() && output.status.code() != Some(1) {
-    bail!("rg failed to search {}: {}", file.display(), String::from_utf8_lossy(&output.stderr).trim());
+    bail!(
+      "rg failed to search {}: {}",
+      file.display(),
+      String::from_utf8_lossy(&output.stderr).trim()
+    );
   }
   Ok(parse_matches(&output.stdout))
 }
@@ -56,7 +60,8 @@ fn parse_matches(stdout: &[u8]) -> Vec<MatchLine> {
     }
     let Some(data) = message.get("data") else { continue };
     let Some(line_number) = data.get("line_number").and_then(Value::as_u64) else { continue };
-    let Some(text) = data.get("lines").and_then(|lines| lines.get("text")).and_then(Value::as_str) else {
+    let Some(text) = data.get("lines").and_then(|lines| lines.get("text")).and_then(Value::as_str)
+    else {
       continue;
     };
     lines.push(MatchLine { line_number: line_number as usize, text: text.to_string() });

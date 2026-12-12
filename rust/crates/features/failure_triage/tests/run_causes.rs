@@ -41,7 +41,12 @@ impl RunMaterial {
 
   fn cause(&self) -> ExtractedCause {
     let errors: Vec<&str> = self.errors.iter().map(String::as_str).collect();
-    extract_run_cause(&errors, self.result_error.as_deref(), &self.stderr, self.terminal_reason.as_deref())
+    extract_run_cause(
+      &errors,
+      self.result_error.as_deref(),
+      &self.stderr,
+      self.terminal_reason.as_deref(),
+    )
   }
 
   fn signature(&self) -> String {
@@ -105,10 +110,16 @@ fn the_first_line_naming_the_failed_authentication_is_the_reason() {
 fn the_compile_progress_naming_the_failure_crate_is_no_reason() {
   // The c2f86284 error text without its ssh lines: Compiling lines, one naming the failure crate, then a Finished line.
   let run = fixture("c2f86284");
-  let progress: String =
-    run.errors[0].lines().filter(|line| !line.contains("client_loop")).collect::<Vec<_>>().join("\n");
+  let progress: String = run.errors[0]
+    .lines()
+    .filter(|line| !line.contains("client_loop"))
+    .collect::<Vec<_>>()
+    .join("\n");
   let cause = extract_run_cause(&[progress.as_str()], None, "", None);
-  assert!(matches!(cause, ExtractedCause::NoCause { shape: NoCauseShape::NoErrorLine, .. }), "{cause:?}");
+  assert!(
+    matches!(cause, ExtractedCause::NoCause { shape: NoCauseShape::NoErrorLine, .. }),
+    "{cause:?}"
+  );
 }
 
 #[test]
@@ -116,8 +127,14 @@ fn the_git_fetch_line_is_no_reason_of_a_stderr_only_run() {
   // The 2e250fa1 stderr alone: a fetch line leads the Compiling lines and a Finished line ends them.
   let run = fixture("2e250fa1");
   let cause = extract_run_cause(&[], None, &run.stderr, None);
-  assert!(matches!(cause, ExtractedCause::NoCause { shape: NoCauseShape::NoErrorLine, .. }), "{cause:?}");
-  assert_eq!(run_signature("work", Some(-1), "claude-haiku", &cause), "run:work:-1:no-cause:claude-haiku");
+  assert!(
+    matches!(cause, ExtractedCause::NoCause { shape: NoCauseShape::NoErrorLine, .. }),
+    "{cause:?}"
+  );
+  assert_eq!(
+    run_signature("work", Some(-1), "claude-haiku", &cause),
+    "run:work:-1:no-cause:claude-haiku"
+  );
 }
 
 #[test]
@@ -144,7 +161,10 @@ fn a_termination_signal_names_the_signal_not_the_build_before_it() {
     "improve boundary: write-only Landlock ABI 8, 20 writable paths, decoupling",
   );
   let cause = extract_run_cause(&[], None, stderr, None);
-  assert_eq!(run_signature("work", Some(143), "claude-code-improve-host3", &cause), "run:work:143:Terminated");
+  assert_eq!(
+    run_signature("work", Some(143), "claude-code-improve-host3", &cause),
+    "run:work:143:Terminated"
+  );
 }
 
 #[test]

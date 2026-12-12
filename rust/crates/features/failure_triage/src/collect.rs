@@ -32,8 +32,8 @@ use charliebot_store::metadata::EXIT_CODE_FIELD;
 use charliebot_store::run_logs;
 use charliebot_store::run_records::NewestFirstEvents;
 use charliebot_store::run_records::{
-  self, ENDED_AT_FIELD, OBSERVATION_EVENTS_REF, OBSERVATION_RESULT_REF, RUN_METADATA_NAME, RunOutcomeKind,
-  STDERR_LOG_NAME, stop_requested_in_events,
+  self, ENDED_AT_FIELD, OBSERVATION_EVENTS_REF, OBSERVATION_RESULT_REF, RUN_METADATA_NAME,
+  RunOutcomeKind, STDERR_LOG_NAME, stop_requested_in_events,
 };
 use jiff::SignedDuration;
 use jiff::Timestamp;
@@ -42,7 +42,8 @@ use regex::Regex;
 use serde_json::Value;
 
 use crate::signature::{
-  ExtractedCause, NoCauseShape, extract_run_cause, log_signature, normalize, record_error_cause, redact, run_signature,
+  ExtractedCause, NoCauseShape, extract_run_cause, log_signature, normalize, record_error_cause,
+  redact, run_signature,
 };
 
 /// The bytes read from the end of a run's stderr log, matching the failure inventory's tail.
@@ -62,17 +63,22 @@ pub struct ScanOptions {
 impl ScanOptions {
   /// The window built from the CLI's optional RFC 3339 bounds. `--until` defaults to now, and `--since` to seven
   /// days before it.
-  pub fn new(home: PathBuf, log_dir: PathBuf, since: Option<&str>, until: Option<&str>) -> Result<ScanOptions, String> {
+  pub fn new(
+    home: PathBuf,
+    log_dir: PathBuf,
+    since: Option<&str>,
+    until: Option<&str>,
+  ) -> Result<ScanOptions, String> {
     let until = match until {
-      Some(text) => {
-        text.parse::<Timestamp>().map_err(|error| format!("--until is not an RFC 3339 timestamp: {error}"))?
-      }
+      Some(text) => text
+        .parse::<Timestamp>()
+        .map_err(|error| format!("--until is not an RFC 3339 timestamp: {error}"))?,
       None => Timestamp::now(),
     };
     let since = match since {
-      Some(text) => {
-        text.parse::<Timestamp>().map_err(|error| format!("--since is not an RFC 3339 timestamp: {error}"))?
-      }
+      Some(text) => text
+        .parse::<Timestamp>()
+        .map_err(|error| format!("--since is not an RFC 3339 timestamp: {error}"))?,
       None => until
         .checked_sub(SignedDuration::from_secs(7 * 24 * 60 * 60))
         .map_err(|error| format!("--until leaves no seven-day window: {error}"))?,
@@ -84,7 +90,12 @@ impl ScanOptions {
   }
 
   /// The window built from the two latest fires of `task` in the bound session's chat log.
-  pub fn for_cron(home: PathBuf, log_dir: PathBuf, session_id: &str, task: &str) -> Result<ScanOptions> {
+  pub fn for_cron(
+    home: PathBuf,
+    log_dir: PathBuf,
+    session_id: &str,
+    task: &str,
+  ) -> Result<ScanOptions> {
     let window = crate::window::cron_window(&home, session_id, task)?;
     Ok(ScanOptions { home, log_dir, since: window.since, until: window.until })
   }
@@ -136,7 +147,13 @@ struct Group {
 }
 
 impl Group {
-  fn new(signature: String, source: Source, kind: String, cause_line: String, no_cause: Option<NoCauseShape>) -> Group {
+  fn new(
+    signature: String,
+    source: Source,
+    kind: String,
+    cause_line: String,
+    no_cause: Option<NoCauseShape>,
+  ) -> Group {
     Group {
       signature,
       source,
@@ -196,7 +213,8 @@ struct RunFields {
 }
 
 fn run_fields(path: &Path) -> Result<RunFields> {
-  let value = run_records::read_run_metadata(path).map_err(|error| anyhow::anyhow!("{}: {error}", path.display()))?;
+  let value = run_records::read_run_metadata(path)
+    .map_err(|error| anyhow::anyhow!("{}: {error}", path.display()))?;
   let Some(id) = value.get("id").and_then(Value::as_str) else {
     bail!("{} names no run id", path.display());
   };
@@ -205,7 +223,9 @@ fn run_fields(path: &Path) -> Result<RunFields> {
     .and_then(Value::as_str)
     .filter(|text| !text.is_empty())
     .map(|text| {
-      text.parse::<Timestamp>().with_context(|| format!("{}: ended_at {text} is not a timestamp", path.display()))
+      text
+        .parse::<Timestamp>()
+        .with_context(|| format!("{}: ended_at {text} is not a timestamp", path.display()))
     })
     .transpose()?;
   Ok(RunFields {
@@ -240,7 +260,9 @@ fn collect_runs(options: &ScanOptions, groups: &mut BTreeMap<String, Group>) -> 
   let sessions = match fs::read_dir(&sessions_root) {
     Ok(entries) => entries,
     Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-    Err(error) => return Err(error).with_context(|| format!("reading {}", sessions_root.display())),
+    Err(error) => {
+      return Err(error).with_context(|| format!("reading {}", sessions_root.display()));
+    }
   };
   for session in sessions {
     let session_dir = session?.path();
@@ -263,7 +285,9 @@ fn collect_runs(options: &ScanOptions, groups: &mut BTreeMap<String, Group>) -> 
       let modified = match fs::metadata(&record_file).and_then(|metadata| metadata.modified()) {
         Ok(modified) => modified,
         Err(error) if error.kind() == ErrorKind::NotFound => continue,
-        Err(error) => return Err(error).with_context(|| format!("stating {}", record_file.display())),
+        Err(error) => {
+          return Err(error).with_context(|| format!("stating {}", record_file.display()));
+        }
       };
       let modified_at = Timestamp::try_from(modified)
         .with_context(|| format!("reading the modification time of {}", record_file.display()))?;
@@ -286,8 +310,8 @@ fn collect_runs(options: &ScanOptions, groups: &mut BTreeMap<String, Group>) -> 
         continue;
       }
       let outcome = facts.finished.get(&record.id).map(String::as_str);
-      let failed =
-        record.exit_code.is_some_and(|code| code != 0) || outcome == Some(RunOutcomeKind::Interrupted.as_str());
+      let failed = record.exit_code.is_some_and(|code| code != 0)
+        || outcome == Some(RunOutcomeKind::Interrupted.as_str());
       if !failed {
         continue;
       }
@@ -295,7 +319,12 @@ fn collect_runs(options: &ScanOptions, groups: &mut BTreeMap<String, Group>) -> 
       let stderr = read_tail(&run_dir.join(STDERR_LOG_NAME), STDERR_TAIL_BYTES)?;
       let error_refs: Vec<&str> = events.errors.iter().map(String::as_str).collect();
       let cause = run_cause(
-        extract_run_cause(&error_refs, events.result_error.as_deref(), &stderr, events.terminal_reason.as_deref()),
+        extract_run_cause(
+          &error_refs,
+          events.result_error.as_deref(),
+          &stderr,
+          events.terminal_reason.as_deref(),
+        ),
         record.error.as_deref(),
       );
       let signature = run_signature(&record.kind, record.exit_code, &record.backend, &cause);
@@ -330,12 +359,15 @@ fn load_session_facts(path: &Path) -> Result<SessionFacts> {
   let lines = match chat_events::read_lines(path, LineRule::LossyLines) {
     Ok(lines) => lines,
     Err(LogReadError::Io(error)) if error.kind() == ErrorKind::NotFound => return Ok(facts),
-    Err(error) => return Err(anyhow::Error::new(error)).with_context(|| format!("reading {}", path.display())),
+    Err(error) => {
+      return Err(anyhow::Error::new(error)).with_context(|| format!("reading {}", path.display()));
+    }
   };
   let finished = event_types::RUN_FINISHED;
   let stop = event_types::RUN_STOP_REQUESTED;
   for line in lines {
-    let line = line.map_err(anyhow::Error::new).with_context(|| format!("reading {}", path.display()))?;
+    let line =
+      line.map_err(anyhow::Error::new).with_context(|| format!("reading {}", path.display()))?;
     if !line.text.contains(finished) && !line.text.contains(stop) {
       continue;
     }
@@ -440,13 +472,16 @@ fn read_tail(path: &Path, max_bytes: u64) -> Result<String> {
 
 /// The stamp at the start of a text log line and the bytes it spans.
 static TEXT_STAMP: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(r"^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z?)").expect("the log stamp expression is valid")
+  Regex::new(r"^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z?)")
+    .expect("the log stamp expression is valid")
 });
 
 fn collect_logs(options: &ScanOptions, groups: &mut BTreeMap<String, Group>) -> Result<()> {
   let entries = match fs::read_dir(&options.log_dir) {
     Ok(entries) => entries,
-    Err(error) => return Err(error).with_context(|| format!("reading {}", options.log_dir.display())),
+    Err(error) => {
+      return Err(error).with_context(|| format!("reading {}", options.log_dir.display()));
+    }
   };
   let mut files = Vec::new();
   for entry in entries {
@@ -475,12 +510,13 @@ fn collect_logs(options: &ScanOptions, groups: &mut BTreeMap<String, Group>) -> 
         continue;
       }
       let signature = log_signature(&record.event, &record.message);
-      let group = groups
-        .entry(signature.clone())
-        .or_insert_with(|| Group::new(signature, Source::Log, "log".to_string(), normalize(&record.message), None));
+      let group = groups.entry(signature.clone()).or_insert_with(|| {
+        Group::new(signature, Source::Log, "log".to_string(), normalize(&record.message), None)
+      });
       group.count += 1;
       if group.example_error.is_empty() {
-        group.example_error = redact(&record.message).chars().take(crate::signature::MAX_ANCHOR_CHARS).collect();
+        group.example_error =
+          redact(&record.message).chars().take(crate::signature::MAX_ANCHOR_CHARS).collect();
       }
       group.examples.push((record.instant, record.line));
     }
@@ -525,7 +561,13 @@ fn parse_log_line(line: &str) -> Option<LogRecord> {
   let canonical = format!("{}{rest}", timefmt::log_timestamp_of(instant));
   let row = logline::parse(&canonical)?;
   let message = log_message(&row);
-  Some(LogRecord { instant, level: logline::level(&canonical)?, event: row.event, message, line: trimmed.to_string() })
+  Some(LogRecord {
+    instant,
+    level: logline::level(&canonical)?,
+    event: row.event,
+    message,
+    line: trimmed.to_string(),
+  })
 }
 
 fn log_message(row: &Row) -> String {
@@ -604,14 +646,23 @@ mod tests {
     let mut file = fs::OpenOptions::new().create(true).append(true).open(chat_path).unwrap();
     file.write_all(chat_events.as_bytes()).unwrap();
     let modified: SystemTime = Timestamp::from_str("2026-10-25T12:00:00Z").unwrap().into();
-    File::options().write(true).open(run_dir.join(RUN_METADATA_NAME)).unwrap().set_modified(modified).unwrap();
+    File::options()
+      .write(true)
+      .open(run_dir.join(RUN_METADATA_NAME))
+      .unwrap()
+      .set_modified(modified)
+      .unwrap();
   }
 
   #[test]
   fn a_window_whose_start_is_not_earlier_than_its_end_is_refused() {
-    let error =
-      ScanOptions::new(PathBuf::new(), PathBuf::new(), Some("2026-11-02T00:00:00Z"), Some("2026-11-02T00:00:00Z"))
-        .unwrap_err();
+    let error = ScanOptions::new(
+      PathBuf::new(),
+      PathBuf::new(),
+      Some("2026-11-02T00:00:00Z"),
+      Some("2026-11-02T00:00:00Z"),
+    )
+    .unwrap_err();
     assert!(error.contains("earlier"), "{error}");
   }
 
@@ -657,7 +708,8 @@ mod tests {
     let home = root.path().join("home");
     let log_dir = root.path().join("logs");
     fs::create_dir_all(&log_dir).unwrap();
-    let event = r#"{"type":"error","content":"the previous round still runs: unit improve-ux.scope exists"}"#;
+    let event =
+      r#"{"type":"error","content":"the previous round still runs: unit improve-ux.scope exists"}"#;
     for index in 0..6 {
       let run_id = format!("run-{index}");
       write_run(
@@ -699,7 +751,12 @@ mod tests {
 
     fs::write(
       &path,
-      concat!(r#"{"type":"result","terminal_reason":"older_reason"}"#, "\n", r#"{"type":"result"}"#, "\n",),
+      concat!(
+        r#"{"type":"result","terminal_reason":"older_reason"}"#,
+        "\n",
+        r#"{"type":"result"}"#,
+        "\n",
+      ),
     )
     .unwrap();
     let events = read_run_events(&path).unwrap();
@@ -782,7 +839,8 @@ mod tests {
       r#"{{"id":"run-raw","kind":"work","exit_code":1,"backend":"claude-code-improve-gpu-box-1","result_ref":"{}"}}"#,
       raw_path.display()
     );
-    let notice = r#"[claude-code:unrecognized_model] {"model":"synthetic-model","query_source":"sdk"}"#;
+    let notice =
+      r#"[claude-code:unrecognized_model] {"model":"synthetic-model","query_source":"sdk"}"#;
     write_run(&home, "session", "run-raw", &metadata, "", &format!("{notice}\n"), "");
     let raw = concat!(
       r#"{"type":"system","subtype":"init"}"#,
@@ -796,7 +854,10 @@ mod tests {
     fs::write(&raw_path, raw).unwrap();
     let collected = collect(&options(&home, &log_dir)).unwrap();
     assert_eq!(collected.len(), 1, "{collected:?}");
-    assert_eq!(collected[0].signature, "run:work:1:Failed to authenticate. API Error: <n> Not allowed to access model");
+    assert_eq!(
+      collected[0].signature,
+      "run:work:1:Failed to authenticate. API Error: <n> Not allowed to access model"
+    );
     assert!(collected[0].example_error.contains("401"), "{}", collected[0].example_error);
   }
 
@@ -806,7 +867,13 @@ mod tests {
     let home = root.path().join("home");
     let log_dir = root.path().join("logs");
     fs::create_dir_all(&log_dir).unwrap();
-    let missing = home.join("sessions").join("session").join("data").join("runs").join("run-a").join(RUN_EVENTS_NAME);
+    let missing = home
+      .join("sessions")
+      .join("session")
+      .join("data")
+      .join("runs")
+      .join("run-a")
+      .join(RUN_EVENTS_NAME);
     let metadata = format!(
       r#"{{"id":"run-a","kind":"work","exit_code":1,"backend":"synthetic","events_ref":"{}"}}"#,
       missing.display()
@@ -856,7 +923,9 @@ mod tests {
     assert_eq!(collected[0].no_cause, None, "{collected:?}");
     assert!(collected[0].cause_line.contains("quota exhausted"), "{collected:?}");
     assert!(
-      collected[0].signature.starts_with("run:manager_turn:1:pool 'claude-haiku' has no selectable member:"),
+      collected[0]
+        .signature
+        .starts_with("run:manager_turn:1:pool 'claude-haiku' has no selectable member:"),
       "{collected:?}"
     );
   }
@@ -898,7 +967,8 @@ mod tests {
     let home = root.path().join("home");
     let log_dir = root.path().join("logs");
     fs::create_dir_all(&log_dir).unwrap();
-    let event = r#"{"type":"error","content":"the previous round still runs: unit improve-ux.scope exists"}"#;
+    let event =
+      r#"{"type":"error","content":"the previous round still runs: unit improve-ux.scope exists"}"#;
     write_run(
       &home,
       "session",

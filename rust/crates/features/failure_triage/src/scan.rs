@@ -119,7 +119,9 @@ impl ScanRow {
 pub fn preflight(cfg: &CharlieBotConfig, log_dir: &Path) -> Result<()> {
   crate::ripgrep::ensure_available()?;
   if cfg.backends.calls.get(CallClass::Triage).is_none() {
-    bail!("backends.calls.triage is unset: failure triage needs a model or pool to judge signatures with");
+    bail!(
+      "backends.calls.triage is unset: failure triage needs a model or pool to judge signatures with"
+    );
   }
   require_log_dir(log_dir)
 }
@@ -157,14 +159,17 @@ pub async fn scan(options: &ScanOptions, judge: &dyn JudgeRunner) -> Result<Vec<
     let result = judge.judge(input).await;
     (group, result)
   });
-  let judged: Vec<_> = futures_util::stream::iter(jobs).buffer_unordered(JUDGE_CONCURRENCY).collect().await;
+  let judged: Vec<_> =
+    futures_util::stream::iter(jobs).buffer_unordered(JUDGE_CONCURRENCY).collect().await;
   for (group, result) in judged {
     rows.push(match result {
       Ok(judgement) => ScanRow::judged(&group, judgement),
       Err(error) => ScanRow::judge_failed(&group, &error),
     });
   }
-  rows.sort_by(|left, right| left.source.cmp(right.source).then(left.signature.cmp(&right.signature)));
+  rows.sort_by(|left, right| {
+    left.source.cmp(right.source).then(left.signature.cmp(&right.signature))
+  });
   Ok(rows)
 }
 
@@ -190,7 +195,10 @@ mod tests {
   }
 
   impl JudgeRunner for JudgeScript {
-    fn judge<'a>(&'a self, input: JudgeInput) -> Pin<Box<dyn Future<Output = Result<Judgement, JudgeError>> + 'a>> {
+    fn judge<'a>(
+      &'a self,
+      input: JudgeInput,
+    ) -> Pin<Box<dyn Future<Output = Result<Judgement, JudgeError>> + 'a>> {
       self.calls.set(self.calls.get() + 1);
       let result = self
         .results
@@ -242,7 +250,15 @@ mod tests {
       .unwrap()
     }
 
-    fn add_run(&self, session: &str, run_id: &str, exit_code: i32, backend: &str, events: &str, stderr: &str) {
+    fn add_run(
+      &self,
+      session: &str,
+      run_id: &str,
+      exit_code: i32,
+      backend: &str,
+      events: &str,
+      stderr: &str,
+    ) {
       let run_dir = self.home.join("sessions").join(session).join("data").join("runs").join(run_id);
       fs::create_dir_all(&run_dir).unwrap();
       let mut record = serde_json::json!({
@@ -261,11 +277,18 @@ mod tests {
       if !stderr.is_empty() {
         fs::write(run_dir.join("agent.stderr.log"), stderr).unwrap();
       }
-      let chat_path = self.home.join("sessions").join(session).join("data").join("chat_events.jsonl");
+      let chat_path =
+        self.home.join("sessions").join(session).join("data").join("chat_events.jsonl");
       let mut chat = fs::OpenOptions::new().create(true).append(true).open(chat_path).unwrap();
-      writeln!(chat, r#"{{"type":"run_finished","run_id":"{run_id}","outcome":"failed"}}"#).unwrap();
+      writeln!(chat, r#"{{"type":"run_finished","run_id":"{run_id}","outcome":"failed"}}"#)
+        .unwrap();
       let modified: SystemTime = "2026-10-25T12:00:00Z".parse::<Timestamp>().unwrap().into();
-      fs::File::options().write(true).open(run_dir.join("metadata.json")).unwrap().set_modified(modified).unwrap();
+      fs::File::options()
+        .write(true)
+        .open(run_dir.join("metadata.json"))
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
     }
 
     fn root(&self) -> &std::path::Path {
@@ -288,7 +311,8 @@ mod tests {
     let text = "the previous round still runs: unit improve-ux.scope exists";
     fixture.add_run("session", "run-a", 5, "synthetic", &error_event(text), "");
     fixture.add_run("session", "run-b", 5, "synthetic", &error_event(text), "");
-    let signature = "run:work:5:the previous round still runs: unit improve-ux.scope exists".to_string();
+    let signature =
+      "run:work:5:the previous round still runs: unit improve-ux.scope exists".to_string();
     let judge = JudgeScript {
       results: RefCell::new(HashMap::from([(
         signature.clone(),
@@ -310,8 +334,9 @@ mod tests {
   async fn a_lessons_entry_quoting_the_signature_archives_it_without_a_judge_call() {
     let fixture = Fixture::new();
     let signature = "run:work:5:the previous round still runs: unit improve-ux.scope exists";
-    fixture
-      .write_lessons(&format!("# LESSONS\n\n## 2026-11-02 — archived\n\nChao declined the fix for `{signature}`.\n"));
+    fixture.write_lessons(&format!(
+      "# LESSONS\n\n## 2026-11-02 — archived\n\nChao declined the fix for `{signature}`.\n"
+    ));
     fixture.add_run(
       "session",
       "run-a",
@@ -347,7 +372,10 @@ mod tests {
       "",
     );
     let judge = JudgeScript {
-      results: RefCell::new(HashMap::from([(signature.to_string(), Ok(judgement(Verdict::RealBug, None)))])),
+      results: RefCell::new(HashMap::from([(
+        signature.to_string(),
+        Ok(judgement(Verdict::RealBug, None)),
+      )])),
       calls: Cell::new(0),
     };
     let rows = scan(&fixture.options(), &judge).await.unwrap();
@@ -381,7 +409,10 @@ mod tests {
     let judge = JudgeScript { results: RefCell::new(HashMap::new()), calls: Cell::new(0) };
     let rows = scan(&fixture.options(), &judge).await.unwrap();
     let signatures: Vec<&str> = rows.iter().map(|row| row.signature.as_str()).collect();
-    assert!(signatures.contains(&"run:work:1:failed to load skill <path>: missing YAML frontmatter"), "{signatures:?}");
+    assert!(
+      signatures.contains(&"run:work:1:failed to load skill <path>: missing YAML frontmatter"),
+      "{signatures:?}"
+    );
     assert!(
       signatures.iter().any(|signature| signature.starts_with("run:work:5:the previous round")),
       "{signatures:?}"
@@ -392,7 +423,14 @@ mod tests {
   async fn the_four_no_cause_shapes_are_real_bugs_decided_in_code_without_a_call() {
     let fixture = Fixture::new();
     fixture.add_run("session", "run-a", 1, "synthetic", &error_event("\u{1b}[0m   "), "");
-    fixture.add_run("session", "run-b", 2, "synthetic", &error_event("Provider List: https://docs.litellm.ai/x"), "");
+    fixture.add_run(
+      "session",
+      "run-b",
+      2,
+      "synthetic",
+      &error_event("Provider List: https://docs.litellm.ai/x"),
+      "",
+    );
     fixture.add_run(
       "session",
       "run-c",
@@ -416,7 +454,8 @@ mod tests {
   #[tokio::test]
   async fn a_backend_notice_only_record_is_real_bug_in_code_without_a_judge_call() {
     let fixture = Fixture::new();
-    let notice = r#"[claude-code:unrecognized_model] {"model":"synthetic-model","query_source":"sdk"}"#;
+    let notice =
+      r#"[claude-code:unrecognized_model] {"model":"synthetic-model","query_source":"sdk"}"#;
     fixture.add_run("session", "run-a", 1, "synthetic", &error_event(notice), "");
     fixture.add_run("session", "run-b", 1, "synthetic", "", &format!("{notice}\n"));
     let judge = JudgeScript { results: RefCell::new(HashMap::new()), calls: Cell::new(0) };
@@ -441,8 +480,10 @@ mod tests {
     ];
     let indexed_causes = causes.iter().enumerate();
     for (index, cause) in indexed_causes {
-      let events = if cause.contains("failed to load skill") { String::new() } else { error_event(cause) };
-      let stderr = if cause.contains("failed to load skill") { format!("{cause}\n") } else { String::new() };
+      let events =
+        if cause.contains("failed to load skill") { String::new() } else { error_event(cause) };
+      let stderr =
+        if cause.contains("failed to load skill") { format!("{cause}\n") } else { String::new() };
       fixture.add_run("session", &format!("run-{index}"), 1, "synthetic", &events, &stderr);
     }
     let judge = JudgeScript {
@@ -461,7 +502,9 @@ mod tests {
         ),
         (
           "run:work:1:failed to load skill <path>: missing YAML frontmatter".to_string(),
-          Err(JudgeError::Call("backend synthetic: the backend has no native one-shot path".to_string())),
+          Err(JudgeError::Call(
+            "backend synthetic: the backend has no native one-shot path".to_string(),
+          )),
         ),
       ])),
       calls: Cell::new(0),
@@ -469,9 +512,13 @@ mod tests {
     let rows = scan(&fixture.options(), &judge).await.unwrap();
     assert_eq!(rows.len(), 4);
     assert_eq!(rows.iter().filter(|row| row.verdict == RowVerdict::JudgeFailed).count(), 3);
-    let real_bug: Vec<&ScanRow> = rows.iter().filter(|row| row.verdict == RowVerdict::RealBug).collect();
+    let real_bug: Vec<&ScanRow> =
+      rows.iter().filter(|row| row.verdict == RowVerdict::RealBug).collect();
     assert_eq!(real_bug.len(), 1);
-    assert_eq!(real_bug[0].signature, "run:work:1:the previous round still runs: unit improve-ux.scope exists");
+    assert_eq!(
+      real_bug[0].signature,
+      "run:work:1:the previous round still runs: unit improve-ux.scope exists"
+    );
   }
 
   #[test]
@@ -492,8 +539,8 @@ mod tests {
   /// A config whose `light` rotate pool holds `members` and whose `backends.calls.triage` names it.
   fn synthetic_config(members: Vec<String>) -> CharlieBotConfig {
     use charliebot_core::config::{
-      BackendsConfig, CallTarget, PathsConfig, PoolConfig, PoolMember, PoolRule, Sections, ServerConfig,
-      TelegramConfig, UiConfig,
+      BackendsConfig, CallTarget, PathsConfig, PoolConfig, PoolMember, PoolRule, Sections,
+      ServerConfig, TelegramConfig, UiConfig,
     };
     CharlieBotConfig {
       charliebot_home: PathBuf::from("/synthetic/home"),
@@ -528,7 +575,9 @@ mod tests {
         }],
         routing: None,
         options: Vec::new(),
-        calls: [(CallClass::Triage, CallTarget::Backend("light".to_string()))].into_iter().collect(),
+        calls: [(CallClass::Triage, CallTarget::Backend("light".to_string()))]
+          .into_iter()
+          .collect(),
       },
       ui: UiConfig { home_services: Vec::new() },
       telegram: TelegramConfig { chat_id: None },

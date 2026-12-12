@@ -12,7 +12,7 @@ use crate::history_change::HistoryChangeCheck;
 use crate::history_version::ChatHistoryVersion;
 use crate::lock::lock;
 use crate::metadata::UtcDateTime;
-use crate::read_memos::{FileSignature, clock_ns, ends_with_newline, file_signature};
+use crate::read_memos::{FileSignature, ends_with_newline, file_signature, stamped_file_signature};
 use crate::{Store, StoreError, StoreResult};
 
 impl Store {
@@ -125,19 +125,13 @@ impl Store {
     if held_signature != before {
       return Ok(());
     }
-    let observed_ns = clock_ns();
-    let Some((_, after)) = file_signature(path)? else { return Ok(()) };
-    if after.size != before.size.saturating_add(line_bytes as u64) {
+    let Some((_, after)) = stamped_file_signature(path)? else { return Ok(()) };
+    if after.signature.size != before.size.saturating_add(line_bytes as u64) {
       return Ok(());
     }
     let separator = u64::from(!ends_with_newline(path, before.size)?);
     index.record_append(before.size + separator);
-    lock(&self.event_read_caches, "event read cache mutex").count.record_settled(
-      path.to_path_buf(),
-      after,
-      observed_ns,
-      index,
-    );
+    lock(&self.event_read_caches, "event read cache mutex").count.record_settled(path.to_path_buf(), after, index);
     Ok(())
   }
 }

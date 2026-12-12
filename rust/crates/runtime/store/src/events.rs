@@ -26,7 +26,7 @@ use crate::lock::lock;
 #[cfg(test)]
 use crate::metadata::{SessionMetadata, UtcDateTime};
 use crate::ndjson;
-use crate::read_memos::{FileSignature, clock_ns, file_signature};
+use crate::read_memos::{StampedSignature, file_signature, stamped_file_signature, stamped_signature_of};
 use crate::run_logs;
 use crate::store::{CachedChatEvents, HistoryWork};
 use crate::{ControlGuard, Store, StoreError, StoreResult};
@@ -290,21 +290,19 @@ impl Store {
   /// until the lines are in hand.
   pub fn load_chat_events_tail(&self, session_id: &str, limit: usize) -> StoreResult<(Vec<ChatEvent>, usize, bool)> {
     let path = self.chat_events_path(session_id);
-    let observed_ns = clock_ns();
-    let Some((_, signature)) = file_signature(&path)? else { return Ok((Vec::new(), 0, false)) };
+    let Some((_, stamp)) = stamped_file_signature(&path)? else { return Ok((Vec::new(), 0, false)) };
     let key = (path.clone(), limit);
     if let Some((events, total, has_more)) =
-      lock(&self.event_read_caches, "event read cache mutex").tail.fresh(&key, signature)
+      lock(&self.event_read_caches, "event read cache mutex").tail.fresh(&key, stamp.signature)
     {
       return Ok((events.as_ref().clone(), total, has_more));
     }
-    let total = self.count_chat_event_lines(&path, signature, observed_ns)?;
+    let total = self.count_chat_event_lines(&path, stamp)?;
     let has_more = total > limit;
     if limit == 0 || total == 0 {
       lock(&self.event_read_caches, "event read cache mutex").tail.record_settled(
         key,
-        signature,
-        observed_ns,
+        stamp,
         (Arc::new(Vec::new()), total, has_more),
       );
       return Ok((Vec::new(), total, has_more));
@@ -320,7 +318,7 @@ impl Store {
         caches.tail_bytes_read += bytes_read;
         caches.tail_lines_parsed += lines.len();
       }
-      caches.tail.record_settled(key, signature, observed_ns, (Arc::clone(&events), total, has_more));
+      caches.tail.record_settled(key, stamp, (Arc::clone(&events), total, has_more));
     }
     #[cfg(not(test))]
     let _ = bytes_read;
@@ -435,17 +433,15 @@ impl Store {
   /// Read one archive's parsed events. The directory and file stats ride the archive memos, which hold 16 entries.
   /// An unreadable file logs and contributes nothing.
   fn read_archive_file(&self, path: &Path, session_id: &str) -> Arc<Vec<SharedChatEvent>> {
-    let observed_ns = clock_ns();
-    let metadata = match fs::metadata(path) {
-      Ok(metadata) => metadata,
+    let stamp = match stamped_signature_of(path) {
+      Ok(stamp) => stamp,
       Err(error) => {
         tracing::debug!(session_id, path = %path.display(), error = %error, "archive_read_failed");
         return Arc::new(Vec::new());
       }
     };
-    let signature = FileSignature::from_metadata(&metadata);
     if let Some(events) =
-      lock(&self.event_read_caches, "event read cache mutex").archive_events.fresh(&path.to_path_buf(), signature)
+      lock(&self.event_read_caches, "event read cache mutex").archive_events.fresh(&path.to_path_buf(), stamp.signature)
     {
       return events;
     }
@@ -458,8 +454,7 @@ impl Store {
         let events = Arc::new(events.into_iter().map(Arc::new).collect());
         lock(&self.event_read_caches, "event read cache mutex").archive_events.record_settled(
           path.to_path_buf(),
-          signature,
-          observed_ns,
+          stamp,
           Arc::clone(&events),
         );
         events
@@ -481,17 +476,15 @@ impl Store {
     if should_stop() {
       return None;
     }
-    let observed_ns = clock_ns();
-    let metadata = match fs::metadata(path) {
-      Ok(metadata) => metadata,
+    let stamp = match stamped_signature_of(path) {
+      Ok(stamp) => stamp,
       Err(error) => {
         tracing::debug!(session_id, path = %path.display(), error = %error, "archive_read_failed");
         return Some(Arc::new(Vec::new()));
       }
     };
-    let signature = FileSignature::from_metadata(&metadata);
     if let Some(events) =
-      lock(&self.event_read_caches, "event read cache mutex").archive_events.fresh(&path.to_path_buf(), signature)
+      lock(&self.event_read_caches, "event read cache mutex").archive_events.fresh(&path.to_path_buf(), stamp.signature)
     {
       return Some(events);
     }
@@ -504,8 +497,7 @@ impl Store {
         let events = Arc::new(events.into_iter().map(Arc::new).collect());
         lock(&self.event_read_caches, "event read cache mutex").archive_events.record_settled(
           path.to_path_buf(),
-          signature,
-          observed_ns,
+          stamp,
           Arc::clone(&events),
         );
         Some(events)
@@ -577,8 +569,7 @@ impl Store {
   /// terminate a line too). A read failure logs and answers an empty page.
   fn live_range_lines(&self, session_id: &str, rel_start: usize) -> StoreResult<(SharedLiveLines, usize)> {
     let path = self.chat_events_path(session_id);
-    let observed_ns = clock_ns();
-    let (metadata, signature) = match file_signature(&path) {
+    let (metadata, stamp) = match stamped_file_signature(&path) {
       Ok(Some(stat)) => stat,
       Ok(None) => return Ok((Arc::new(Vec::new()), rel_start)),
       Err(error) => {
@@ -586,6 +577,7 @@ impl Store {
         return Ok((Arc::new(Vec::new()), rel_start));
       }
     };
+    let signature = stamp.signature;
     let size = metadata.len() as usize;
     let inode = metadata.ino();
     let cached = lock(&self.event_read_caches, "event read cache mutex").live_ranges.get(&path);
@@ -613,7 +605,7 @@ impl Store {
             entry.ends_on_boundary = bytes.is_empty() || bytes.ends_with(b"\n") || bytes.ends_with(b"\r");
             lock(&self.event_read_caches, "event read cache mutex").store_live_range(
               path.clone(),
-              observed_ns,
+              stamp.observed_ns,
               entry.clone(),
             );
           }
@@ -654,7 +646,7 @@ impl Store {
             let result = Arc::clone(&covered.lines);
             lock(&self.event_read_caches, "event read cache mutex").store_live_range(
               path.clone(),
-              observed_ns,
+              stamp.observed_ns,
               covered,
             );
             return Ok((result, rel_start));
@@ -664,7 +656,7 @@ impl Store {
     }
 
     if rel_start > 0 {
-      let total = self.count_chat_event_lines(&path, signature, observed_ns)?;
+      let total = self.count_chat_event_lines(&path, stamp)?;
       let after = file_signature(&path)?;
       if after.is_some_and(|(_, after_signature)| after_signature == signature) {
         let count = total.saturating_sub(rel_start);
@@ -688,7 +680,7 @@ impl Store {
             first_line_index: rel_start,
             covered_byte_start: walk.byte_start,
           };
-          lock(&self.event_read_caches, "event read cache mutex").store_live_range(path, observed_ns, entry);
+          lock(&self.event_read_caches, "event read cache mutex").store_live_range(path, stamp.observed_ns, entry);
           return Ok((lines, rel_start));
         }
       }
@@ -720,7 +712,7 @@ impl Store {
       first_line_index: 0,
       covered_byte_start: 0,
     };
-    lock(&self.event_read_caches, "event read cache mutex").store_live_range(path, observed_ns, entry);
+    lock(&self.event_read_caches, "event read cache mutex").store_live_range(path, stamp.observed_ns, entry);
     Ok((lines, 0))
   }
 
@@ -740,9 +732,8 @@ impl Store {
     end: usize,
   ) -> StoreResult<(SharedLiveLines, usize)> {
     let path = self.chat_events_path(session_id);
-    let observed_ns = clock_ns();
-    let Some((_, signature)) = file_signature(&path)? else { return Ok((Arc::new(Vec::new()), first_line)) };
-    let index = self.live_line_index(&path, signature, observed_ns)?;
+    let Some((_, stamp)) = stamped_file_signature(&path)? else { return Ok((Arc::new(Vec::new()), first_line)) };
+    let index = self.live_line_index(&path, stamp)?;
     let (checkpoint_line, checkpoint_byte) = index.checkpoint_at(first_line);
     let file = match fs::File::open(&path) {
       Ok(file) => file,
@@ -788,8 +779,8 @@ impl Store {
   }
 
   /// The log's line index, through the count memo that every line count already reads.
-  fn live_line_index(&self, path: &Path, signature: FileSignature, observed_ns: i128) -> StoreResult<LineIndex> {
-    self.line_index(path, signature, observed_ns)
+  fn live_line_index(&self, path: &Path, stamp: StampedSignature) -> StoreResult<LineIndex> {
+    self.line_index(path, stamp)
   }
 
   /// The live log's physical lines from `first_line` to its end, parsed with one slot per line, or `None` when the tail
@@ -809,9 +800,8 @@ impl Store {
     first_line: usize,
   ) -> StoreResult<Option<Vec<Option<Arc<ChatEvent>>>>> {
     let path = self.chat_events_path(session_id);
-    let observed_ns = clock_ns();
-    let Some((metadata, signature)) = file_signature(&path)? else { return Ok(None) };
-    let index = self.line_index(&path, signature, observed_ns)?;
+    let Some((metadata, stamp)) = stamped_file_signature(&path)? else { return Ok(None) };
+    let index = self.line_index(&path, stamp)?;
     // The window starts inside a line, and the read drops that line. The window therefore holds the page only when the
     // page's first line starts after the window does. A checkpoint of a later line starts after that line does. So one
     // at or before the window start proves the page is outside it, without the 512 KiB read.
@@ -831,7 +821,7 @@ impl Store {
     else {
       return Ok(None);
     };
-    let unchanged = file_signature(&path)?.is_some_and(|(_, after)| after == signature);
+    let unchanged = file_signature(&path)?.is_some_and(|(_, after)| after == stamp.signature);
     if !unchanged {
       return Ok(None);
     }
@@ -851,15 +841,13 @@ impl Store {
       return Ok(offset + events.len());
     }
     let path = self.chat_events_path(session_id);
-    let observed_ns = clock_ns();
-    let Some((_, signature)) = file_signature(&path)? else { return Ok(offset) };
-    Ok(offset + self.count_chat_event_lines(&path, signature, observed_ns)?)
+    let Some((_, stamp)) = stamped_file_signature(&path)? else { return Ok(offset) };
+    Ok(offset + self.count_chat_event_lines(&path, stamp)?)
   }
 
-  /// Count physical lines through the 64-entry `(mtime_ns, size)` count memo. `observed_ns` is the clock reading taken
-  /// before the stat that produced `signature`.
-  fn count_chat_event_lines(&self, path: &Path, signature: FileSignature, observed_ns: i128) -> StoreResult<usize> {
-    Ok(self.line_index(path, signature, observed_ns)?.count)
+  /// Count physical lines through the 64-entry `(mtime_ns, size)` count memo.
+  fn count_chat_event_lines(&self, path: &Path, stamp: StampedSignature) -> StoreResult<usize> {
+    Ok(self.line_index(path, stamp)?.count)
   }
 
   /// The log's line count and checkpoints, through the 64-entry `(mtime_ns, size)` count memo.
@@ -870,9 +858,9 @@ impl Store {
   /// count is one sum of newline bytes, and a range boundary never changes it. The scan that counts the newlines also
   /// records where every [`LINE_INDEX_STRIDE`]-th line starts. So a page far inside the log seeks there instead of
   /// reading the head.
-  fn line_index(&self, path: &Path, signature: FileSignature, observed_ns: i128) -> StoreResult<LineIndex> {
+  fn line_index(&self, path: &Path, stamp: StampedSignature) -> StoreResult<LineIndex> {
     if let Some(index) =
-      lock(&self.event_read_caches, "event read cache mutex").count.fresh(&path.to_path_buf(), signature)
+      lock(&self.event_read_caches, "event read cache mutex").count.fresh(&path.to_path_buf(), stamp.signature)
     {
       return Ok(index);
     }
@@ -883,14 +871,15 @@ impl Store {
       }
       Err(error) => return Err(crate::path_error(path, error)),
     };
-    let ranges = if signature.size >= PARALLEL_COUNT_MIN_BYTES {
+    let size = stamp.signature.size;
+    let ranges = if size >= PARALLEL_COUNT_MIN_BYTES {
       let cores = std::thread::available_parallelism().map_or(1, |cores| cores.get());
-      let filled = usize::try_from(signature.size / PARALLEL_COUNT_RANGE_BYTES).unwrap_or(usize::MAX);
+      let filled = usize::try_from(size / PARALLEL_COUNT_RANGE_BYTES).unwrap_or(usize::MAX);
       cores.min(MAX_COUNT_CORES).min(filled).max(1)
     } else {
       1
     };
-    let (index, bytes_read) = count_lines_in_ranges(&file, signature.size, ranges, path)?;
+    let (index, bytes_read) = count_lines_in_ranges(&file, size, ranges, path)?;
     {
       let mut caches = lock(&self.event_read_caches, "event read cache mutex");
       #[cfg(test)]
@@ -899,7 +888,7 @@ impl Store {
       }
       #[cfg(not(test))]
       let _ = bytes_read;
-      caches.count.record_settled(path.to_path_buf(), signature, observed_ns, index.clone());
+      caches.count.record_settled(path.to_path_buf(), stamp, index.clone());
     }
     Ok(index)
   }
@@ -1050,14 +1039,14 @@ impl Store {
   /// `(mtime_ns, size)`.
   pub(crate) fn archive_paths(&self, session_id: &str) -> StoreResult<Arc<Vec<PathBuf>>> {
     let dir = layout::archives_dir(&self.session_dir(session_id));
-    let observed_ns = clock_ns();
-    let metadata = match fs::metadata(&dir) {
-      Ok(metadata) => metadata,
+    let stamp = match stamped_signature_of(&dir) {
+      Ok(stamp) => stamp,
       Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Arc::new(Vec::new())),
       Err(error) => return Err(crate::path_error(&dir, error)),
     };
-    let signature = FileSignature::from_metadata(&metadata);
-    if let Some(paths) = lock(&self.event_read_caches, "event read cache mutex").archive_paths.fresh(&dir, signature) {
+    if let Some(paths) =
+      lock(&self.event_read_caches, "event read cache mutex").archive_paths.fresh(&dir, stamp.signature)
+    {
       return Ok(paths);
     }
     let entries = match fs::read_dir(&dir) {
@@ -1080,8 +1069,7 @@ impl Store {
     let paths = Arc::new(paths);
     lock(&self.event_read_caches, "event read cache mutex").archive_paths.record_settled(
       dir,
-      signature,
-      observed_ns,
+      stamp,
       Arc::clone(&paths),
     );
     Ok(paths)

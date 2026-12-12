@@ -51,6 +51,28 @@ pub(crate) fn file_signature(path: &Path) -> StoreResult<Option<(fs::Metadata, F
   }
 }
 
+/// A stat's signature with the clock reading taken before the stat. A memo records the signature only when the reading
+/// settles it (see [`StatSignatureMemo::record_settled`]).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct StampedSignature {
+  pub(crate) signature: FileSignature,
+  pub(crate) observed_ns: i128,
+}
+
+/// [`file_signature`] with the clock read before the stat, so the reading is never later than the stat it bounds.
+pub(crate) fn stamped_file_signature(path: &Path) -> StoreResult<Option<(fs::Metadata, StampedSignature)>> {
+  let observed_ns = clock_ns();
+  Ok(file_signature(path)?.map(|(metadata, signature)| (metadata, StampedSignature { signature, observed_ns })))
+}
+
+/// The stamped signature of `path`, with the clock read before the stat, for a caller that keeps its own error
+/// handling.
+pub(crate) fn stamped_signature_of(path: &Path) -> std::io::Result<StampedSignature> {
+  let observed_ns = clock_ns();
+  let metadata = fs::metadata(path)?;
+  Ok(StampedSignature { signature: FileSignature::from_metadata(&metadata), observed_ns })
+}
+
 /// Whether the byte before `size` in `path` ends a line, or the file holds nothing yet.
 pub(crate) fn ends_with_newline(path: &Path, size: u64) -> StoreResult<bool> {
   if size == 0 {
@@ -93,11 +115,11 @@ where
     self.entries.store(key, (signature, value));
   }
 
-  /// Record `value` for `signature` only when the signature is settled at `observed_ns`, the clock reading taken before
-  /// the stat that produced it. An unsettled signature is not kept, so the next read stats and reads again.
-  pub(crate) fn record_settled(&mut self, key: K, signature: FileSignature, observed_ns: i128, value: V) {
-    if signature.is_settled(observed_ns) {
-      self.record(key, signature, value);
+  /// Record `value` for the stamped signature only when that signature is settled at its clock reading. An unsettled
+  /// signature is not kept, so the next read stats and reads again.
+  pub(crate) fn record_settled(&mut self, key: K, stamp: StampedSignature, value: V) {
+    if stamp.signature.is_settled(stamp.observed_ns) {
+      self.record(key, stamp.signature, value);
     }
   }
 }

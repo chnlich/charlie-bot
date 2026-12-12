@@ -59,7 +59,7 @@ async function postChatMessageWithRetry(sessionId, content, extra, requestId) {
       reportSendStep('response', requestId, {ok: false});
       const error = new Error(String(response.status));
       error.status = response.status;
-      error.detail = await refusalDetail(response);
+      error.detail = await refusedSendReason(response);
       throw error;
     }
     if (!response.ok) {
@@ -75,8 +75,10 @@ function waitForSendRetry(delay) {
   return new Promise((resolve) => setTimeout(resolve, delay));
 }
 
-// The sentence a refused send's JSON body names in `detail`, or null when the body names none.
-async function refusalDetail(response) {
+// The sentence a refused send's JSON body names in `detail`, or null when the body names none. utils.js's
+// refusalDetail(res, failedLabel) answers a different question (a label-led status line for every refusal), so
+// the send path keeps its own helper under a name that no page script declares.
+async function refusedSendReason(response) {
   try {
     const body = await response.json();
     return typeof body.detail === 'string' ? body.detail : null;

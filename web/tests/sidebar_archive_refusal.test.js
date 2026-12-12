@@ -17,6 +17,8 @@
 // confirmation dialog: it deletes only from its own confirm.
 // ---------------------------------------------------------------------------
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
@@ -107,7 +109,13 @@ function makeDocument(rows) {
   };
 }
 
-function buildContext({fetchImpl, showToastImpl, archivedForgetSessionImpl = () => {}, rowName = 'Leaf one'}) {
+function buildContext({
+  fetchImpl,
+  showToastImpl,
+  archivedForgetSessionImpl = () => {},
+  rowName = 'Leaf one',
+  loadChatInput = false,
+}) {
   const fetchCalls = [];
   const rows = new Map([
     ['session-leaf-1', makeElement('session-leaf-1', {name: rowName})],
@@ -149,6 +157,12 @@ function buildContext({fetchImpl, showToastImpl, archivedForgetSessionImpl = () 
   // archive path touches one helper: Sidebar.removeSessionFromRenderedList.
   context.Sidebar.removeSessionFromRenderedList = () => true;
   loadScripts(context, ['sidebar/session-actions.js']);
+  // The chat page loads chat/input.js after the sidebar modules (chat_scripts.html). Its only load-time need is the
+  // Chat namespace's wire.
+  if (loadChatInput) {
+    context.Chat = {wire() {}};
+    loadScripts(context, ['chat/input.js']);
+  }
   return context;
 }
 
@@ -210,6 +224,45 @@ test('a plain-string refusal detail shows as-is; a bodyless refusal keeps the st
   await settle();
 
   assert.deepEqual(toasts, [['archiving a task requires operator credentials', true], ['Archive failed: 500', true]]);
+});
+
+test('a bodyless archive refusal keeps its label when chat/input.js loads after the sidebar', async () => {
+  const toasts = [];
+  const context = buildContext({
+    fetchImpl: async () => ({ok: false, status: 500, json: async () => {
+      throw new Error('not json');
+    }}),
+    showToastImpl: (msg, isError) => toasts.push([msg, isError]),
+    loadChatInput: true,
+  });
+
+  context.archiveSession('leaf-1');
+  answerDialog(context, 'confirm-ok-btn');
+  await settle();
+
+  assert.deepEqual(toasts, [['Archive failed: 500', true]]);
+});
+
+// One page script declares refusalDetail: utils.js, the helper every sidebar and ratings caller reads. A second
+// declaration anywhere under web/static/js would be a second owner of the name.
+test('refusalDetail is declared by utils.js alone across web/static/js', () => {
+  const jsRoot = path.join(__dirname, '..', 'static', 'js');
+  const declaredIn = [];
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, {withFileTypes: true})) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.name.endsWith('.js')) {
+        const source = fs.readFileSync(full, 'utf8');
+        if (/\b(?:function\s+refusalDetail\b|(?:const|let|var)\s+refusalDetail\b)/.test(source)) {
+          declaredIn.push(path.relative(jsRoot, full));
+        }
+      }
+    }
+  };
+  walk(jsRoot);
+  assert.deepEqual(declaredIn, ['utils.js']);
 });
 
 test('a successful archive removes the row and shows no toast', async () => {

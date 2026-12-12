@@ -144,9 +144,7 @@ where
                   clamp_event_timestamp(&mut translated, event_mtime);
                 }
                 let is_result = translated.get("type").and_then(Value::as_str) == Some(event_types::RESULT);
-                // A delivered input starts a same-process second turn: its result re-arms the post-result clock.
-                let is_input_delivered =
-                  translated.get("type").and_then(Value::as_str) == Some(event_types::INPUT_DELIVERED);
+                let starts_turn = is_turn_start(&translated);
                 if let Err(error) = handle_event(translated).await {
                   // A run that ended on this event keeps its line in the checkpointed prefix: the event is durable,
                   // and a replay would append it a second time. The event's error is the run's ending, so a failed
@@ -159,7 +157,8 @@ where
                   }
                   return Err(error.into());
                 }
-                if is_input_delivered {
+                // Each new turn starts with no seen result, so the post-result clock covers only its own result.
+                if starts_turn {
                   saw_result = false;
                 }
                 if !saw_result && is_result {
@@ -290,6 +289,17 @@ fn event_file_metadata(file: &tokio::fs::File) -> io::Result<std::fs::Metadata> 
   // SAFETY: the Tokio file owns this stable descriptor for the borrow. ManuallyDrop prevents a second close.
   let borrowed = ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(file.as_raw_fd()) });
   borrowed.metadata()
+}
+
+/// Whether a translated event opens a turn, so an earlier turn's result stops arming the post-result clock. A delivered
+/// input opens a second turn in the same process. A process's stream opens with an `init` event or a session attach,
+/// so a resumed turn, which runs in a new process appending to the same log, opens a turn too.
+fn is_turn_start(event: &Value) -> bool {
+  match event.get("type").and_then(Value::as_str) {
+    Some(event_types::INPUT_DELIVERED | event_types::SESSION_ATTACHED) => true,
+    Some(event_types::SYSTEM) => event.get("subtype").and_then(Value::as_str) == Some("init"),
+    _ => false,
+  }
 }
 
 fn track_pending_tool_calls(event: &Value, pending: &mut HashSet<String>) {
@@ -615,6 +625,53 @@ mod tests {
     .await
     .unwrap();
     assert!(summary.saw_result);
+  }
+
+  #[tokio::test]
+  async fn a_resumed_turn_silent_past_the_post_result_timeout_is_not_cut_off() {
+    let root = tempfile::tempdir().unwrap();
+    let raw = root.path().join("agent.raw.ndjson");
+    fs::write(&raw, b"{\"type\":\"result\",\"result\":\"first\"}\n").unwrap();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let events_for_handler = Arc::clone(&events);
+    let done = Arc::new(AtomicBool::new(false));
+    let done_for_writer = Arc::clone(&done);
+    let raw_for_writer = raw.clone();
+    let writer = tokio::spawn(async move {
+      use std::io::Write;
+      let append = |bytes: &[u8]| {
+        fs::OpenOptions::new().append(true).open(&raw_for_writer).unwrap().write_all(bytes).unwrap();
+      };
+      // A resumed turn's CLI opens its stream with an init event, then stays silent past the post-result timeout.
+      append(b"{\"type\":\"system\",\"subtype\":\"init\"}\n");
+      tokio::time::sleep(Duration::from_millis(300)).await;
+      append(b"{\"type\":\"assistant\",\"seq\":2}\n{\"type\":\"result\",\"result\":\"second\"}\n");
+      done_for_writer.store(true, Ordering::SeqCst);
+    });
+    tail_follow_events(
+      &raw,
+      |event| Ok(vec![event]),
+      move |event| {
+        events_for_handler.lock().unwrap().push(event);
+        async { Ok(()) }
+      },
+      move || !done.load(Ordering::SeqCst),
+      None,
+      0,
+      Duration::from_millis(50),
+      DEFAULT_BUFFER_LIMIT,
+      Duration::from_millis(1),
+    )
+    .await
+    .unwrap();
+    writer.await.unwrap();
+    let events = events.lock().unwrap();
+    let results = events
+      .iter()
+      .filter(|event| event["type"] == "result")
+      .map(|event| event["result"].as_str().unwrap().to_string())
+      .collect::<Vec<_>>();
+    assert_eq!(results, ["first", "second"]);
   }
 
   #[tokio::test]

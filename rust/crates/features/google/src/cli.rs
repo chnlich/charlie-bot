@@ -20,8 +20,8 @@ use charliebot_core::credentials::write_credentials;
 use charliebot_core::headers::{CONTENT_TYPE, FORM_URLENCODED};
 use charliebot_core::home;
 use charliebot_core::oauth::{
-  ACCESS_TOKEN_FIELD, AUTHORIZATION_CODE_GRANT, CLIENT_ID_FIELD, GRANT_TYPE_FIELD, REDIRECT_URI_FIELD,
-  REFRESH_TOKEN_FIELD, REFRESH_TOKEN_GRANT,
+  ACCESS_TOKEN_FIELD, AUTHORIZATION_CODE_GRANT, CLIENT_ID_FIELD, GRANT_TYPE_FIELD,
+  REDIRECT_URI_FIELD, REFRESH_TOKEN_FIELD, REFRESH_TOKEN_GRANT,
 };
 use charliebot_core::paths;
 use charliebot_core::str_methods;
@@ -118,7 +118,8 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     Ok(matches) => matches,
     Err(error) => error.exit(),
   };
-  let cli = GoogleCli::from_arg_matches(&matches).expect("try_get_matches_from validated the arguments");
+  let cli =
+    GoogleCli::from_arg_matches(&matches).expect("try_get_matches_from validated the arguments");
   let endpoints = Endpoints::production();
   let table = load_table()?;
   match cli.command {
@@ -174,7 +175,11 @@ fn execute_request(
 
 /// The `list` output: one tab-separated row per account, with the checked email address when
 /// `--check` succeeds. No token or refresh token reaches the output.
-fn list_output(table: &AccountTable, check: bool, endpoints: &Endpoints) -> Result<String, CliExit> {
+fn list_output(
+  table: &AccountTable,
+  check: bool,
+  endpoints: &Endpoints,
+) -> Result<String, CliExit> {
   let mut checked_emails: HashMap<String, String> = HashMap::new();
   if check {
     let client = HttpClient::new()?;
@@ -206,7 +211,11 @@ fn list_output(table: &AccountTable, check: bool, endpoints: &Endpoints) -> Resu
       account.description.as_str(),
     ];
     if check {
-      fields.push(if pending { "" } else { checked_emails.get(&account.name).map(String::as_str).unwrap_or("") });
+      fields.push(if pending {
+        ""
+      } else {
+        checked_emails.get(&account.name).map(String::as_str).unwrap_or("")
+      });
     }
     output.push_str(&fields.join("\t"));
     output.push('\n');
@@ -216,8 +225,12 @@ fn list_output(table: &AccountTable, check: bool, endpoints: &Endpoints) -> Resu
 
 /// Wrap a per-account failure as `account <name>: <message>`.
 fn account_failure(name: &str, error: CliExit) -> CliExit {
-  let message =
-    error.body.get("error").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| error.body.to_string());
+  let message = error
+    .body
+    .get("error")
+    .and_then(Value::as_str)
+    .map(str::to_string)
+    .unwrap_or_else(|| error.body.to_string());
   CliExit::error(format!("account {name}: {message}"))
 }
 
@@ -257,20 +270,24 @@ fn load_table() -> Result<AccountTable, CliExit> {
 fn load_table_at(path: &Path) -> Result<AccountTable, CliExit> {
   let raw_bytes = std::fs::read(path).map_err(|_| {
     // The Linear table's credential failure: the file a credential would come from is unreadable.
-    CliExit::contract(json!({"error": format!("cannot read credentials file: {}", paths::display(path))}), 3)
+    CliExit::contract(
+      json!({"error": format!("cannot read credentials file: {}", paths::display(path))}),
+      3,
+    )
   })?;
   table_from_bytes(path.to_path_buf(), &raw_bytes)
 }
 
 fn table_from_bytes(path: PathBuf, raw_bytes: &[u8]) -> Result<AccountTable, CliExit> {
-  let raw_text =
-    std::str::from_utf8(raw_bytes).map_err(|_| CliExit::usage("credentials.yaml must use UTF-8"))?.to_string();
+  let raw_text = std::str::from_utf8(raw_bytes)
+    .map_err(|_| CliExit::usage("credentials.yaml must use UTF-8"))?
+    .to_string();
   if let Some(section) = duplicate_google_section(&raw_text) {
     return Err(CliExit::usage(format!("credentials.{section} appears more than once")));
   }
   let normalized = drop_repeated_google_keys(&raw_text);
-  let parsed =
-    serde_yaml::from_str::<Yaml>(&normalized).map_err(|_| CliExit::usage("credentials.yaml is not valid YAML"))?;
+  let parsed = serde_yaml::from_str::<Yaml>(&normalized)
+    .map_err(|_| CliExit::usage("credentials.yaml is not valid YAML"))?;
   let Yaml::Mapping(document) = parsed else {
     return Err(CliExit::usage("credentials.yaml must contain a mapping"));
   };
@@ -311,14 +328,21 @@ fn table_from_bytes(path: PathBuf, raw_bytes: &[u8]) -> Result<AccountTable, Cli
     let description = validate_description(section, &values)?;
     match values.get(REFRESH_TOKEN_FIELD) {
       None | Some(Yaml::Null) | Some(Yaml::String(_)) => {}
-      Some(_) => return Err(CliExit::usage(format!("credentials.{section}.refresh_token must be a string"))),
+      Some(_) => {
+        return Err(CliExit::usage(format!(
+          "credentials.{section}.refresh_token must be a string"
+        )));
+      }
     }
     let owner = validate_owner(section, &values)?;
     if owner.is_some() && host_owner.is_none() {
-      return Err(CliExit::usage(format!("credentials.{section} sets owner but credentials.google does not")));
+      return Err(CliExit::usage(format!(
+        "credentials.{section} sets owner but credentials.google does not"
+      )));
     }
     let resolved_owner = owner.clone().or_else(|| host_owner.clone());
-    let is_primary = validate_primary(section, &values, resolved_owner.as_deref(), host_owner.as_deref())?;
+    let is_primary =
+      validate_primary(section, &values, resolved_owner.as_deref(), host_owner.as_deref())?;
     accounts.push(Account {
       name: name.to_string(),
       is_default: false,
@@ -338,7 +362,15 @@ fn table_from_bytes(path: PathBuf, raw_bytes: &[u8]) -> Result<AccountTable, Cli
       return Err(CliExit::usage(format!("duplicate Google account name: {}", account.name)));
     }
   }
-  Ok(AccountTable { path, raw_bytes: raw_bytes.to_vec(), raw_text, document, accounts, by_name, google })
+  Ok(AccountTable {
+    path,
+    raw_bytes: raw_bytes.to_vec(),
+    raw_text,
+    document,
+    accounts,
+    by_name,
+    google,
+  })
 }
 
 /// serde_yaml refuses every repeated key, so the section names are scanned before the parse to
@@ -383,8 +415,8 @@ fn drop_repeated_google_keys(raw_text: &str) -> String {
     if indent == 0 {
       seen.clear();
       inner_indent = None;
-      section_is_google =
-        mapping_key(line.text).is_some_and(|key| key == GOOGLE_SECTION || key.starts_with(ACCOUNT_PREFIX));
+      section_is_google = mapping_key(line.text)
+        .is_some_and(|key| key == GOOGLE_SECTION || key.starts_with(ACCOUNT_PREFIX));
       continue;
     }
     let body_indent = *inner_indent.get_or_insert(indent);
@@ -424,7 +456,9 @@ fn validate_client_pair(section: &str, values: &Mapping) -> Result<(), CliExit> 
   let has_client_id = values.contains_key(CLIENT_ID_FIELD);
   let has_client_secret = values.contains_key("client_secret");
   if has_client_id != has_client_secret {
-    return Err(CliExit::usage(format!("credentials.{section} must set client_id and client_secret together")));
+    return Err(CliExit::usage(format!(
+      "credentials.{section} must set client_id and client_secret together"
+    )));
   }
   Ok(())
 }
@@ -432,7 +466,9 @@ fn validate_client_pair(section: &str, values: &Mapping) -> Result<(), CliExit> 
 fn validate_owner(section: &str, values: &Mapping) -> Result<Option<String>, CliExit> {
   match values.get("owner") {
     None | Some(Yaml::Null) => Ok(None),
-    Some(Yaml::String(owner)) if !owner.trim().is_empty() && !owner.contains(['\n', '\r']) => Ok(Some(owner.clone())),
+    Some(Yaml::String(owner)) if !owner.trim().is_empty() && !owner.contains(['\n', '\r']) => {
+      Ok(Some(owner.clone()))
+    }
     Some(_) => Err(CliExit::usage(format!("credentials.{section}.owner must be one line"))),
   }
 }
@@ -447,7 +483,9 @@ fn validate_primary(
     None | Some(Yaml::Null) => Ok(false),
     Some(Yaml::Bool(true)) => {
       if resolved_owner == host_owner {
-        Err(CliExit::usage(format!("credentials.{section} belongs to the host owner and cannot set primary")))
+        Err(CliExit::usage(format!(
+          "credentials.{section} belongs to the host owner and cannot set primary"
+        )))
       } else {
         Ok(true)
       }
@@ -459,7 +497,9 @@ fn validate_primary(
 fn validate_description(section: &str, values: &Mapping) -> Result<String, CliExit> {
   match values.get("description") {
     None | Some(Yaml::Null) => Ok(String::new()),
-    Some(Yaml::String(description)) if !description.contains(['\n', '\r']) => Ok(description.clone()),
+    Some(Yaml::String(description)) if !description.contains(['\n', '\r']) => {
+      Ok(description.clone())
+    }
     Some(_) => Err(CliExit::usage(format!("credentials.{section}.description must be one line"))),
   }
 }
@@ -501,9 +541,11 @@ fn mark_person_primary(accounts: &mut [Account], host_owner: Option<&str>) {
   }
   for account in accounts.iter_mut() {
     let resolved = resolved_owner(account, host_owner);
-    let count = counts.iter().find(|(owner, _)| *owner == resolved).map(|(_, count)| *count).unwrap_or(0);
-    account.person_primary =
-      !account.is_default && Some(resolved.as_str()) != host_owner && (account.is_primary || count == 1);
+    let count =
+      counts.iter().find(|(owner, _)| *owner == resolved).map(|(_, count)| *count).unwrap_or(0);
+    account.person_primary = !account.is_default
+      && Some(resolved.as_str()) != host_owner
+      && (account.is_primary || count == 1);
   }
 }
 
@@ -514,7 +556,8 @@ fn resolved_owner(account: &Account, host_owner: Option<&str>) -> String {
 fn is_account_name(name: &str) -> bool {
   let mut chars = name.chars();
   let Some(first) = chars.next() else { return false };
-  first.is_ascii_lowercase() && chars.all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-')
+  first.is_ascii_lowercase()
+    && chars.all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-')
 }
 
 fn account_for<'a>(table: &'a AccountTable, name: Option<&str>) -> Result<&'a Account, CliExit> {
@@ -533,7 +576,10 @@ fn account_for<'a>(table: &'a AccountTable, name: Option<&str>) -> Result<&'a Ac
   })
 }
 
-fn client_for(table: &AccountTable, account: Option<&Account>) -> Result<(String, String), CliExit> {
+fn client_for(
+  table: &AccountTable,
+  account: Option<&Account>,
+) -> Result<(String, String), CliExit> {
   let mut values = account.map(|account| &account.values).unwrap_or(&table.google);
   if !values.contains_key(CLIENT_ID_FIELD) {
     values = &table.google;
@@ -541,7 +587,9 @@ fn client_for(table: &AccountTable, account: Option<&Account>) -> Result<(String
   let client_id = values.get(CLIENT_ID_FIELD).and_then(Yaml::as_str);
   let client_secret = values.get("client_secret").and_then(Yaml::as_str);
   match (client_id, client_secret) {
-    (Some(client_id), Some(client_secret)) if !client_id.trim().is_empty() && !client_secret.trim().is_empty() => {
+    (Some(client_id), Some(client_secret))
+      if !client_id.trim().is_empty() && !client_secret.trim().is_empty() =>
+    {
       Ok((client_id.to_string(), client_secret.to_string()))
     }
     _ => Err(CliExit::error(format!(
@@ -589,7 +637,11 @@ fn consent_url(table: &AccountTable, name: &str, email: Option<&str>) -> Result<
 
 /// The section name an account's values live under.
 fn account_section(account: &Account) -> String {
-  if account.is_default { GOOGLE_SECTION.to_string() } else { format!("{ACCOUNT_PREFIX}{}", account.name) }
+  if account.is_default {
+    GOOGLE_SECTION.to_string()
+  } else {
+    format!("{ACCOUNT_PREFIX}{}", account.name)
+  }
 }
 
 /// `exchange-code`: exchange the browser redirect's code for a refresh token, confirm the consenting
@@ -629,7 +681,8 @@ fn add_account(
     person_primary: false,
   });
   // Reject a table that the write would leave invalid before the consent code is spent.
-  let (validated_bytes, _) = updated_content(table, &account, "validation-only", description, owner)?;
+  let (validated_bytes, _) =
+    updated_content(table, &account, "validation-only", description, owner)?;
   table_from_bytes(table.path.clone(), &validated_bytes)?;
   let code = redirect_code(redirect_url, name)?;
   let (client_id, client_secret) = client_for(table, Some(&account))?;
@@ -640,12 +693,16 @@ fn add_account(
     (GRANT_TYPE_FIELD.to_string(), AUTHORIZATION_CODE_GRANT.to_string()),
     (REDIRECT_URI_FIELD.to_string(), REDIRECT_URI.to_string()),
   ]);
-  let exchange =
-    Request::new(Method::POST, &endpoints.token_url).header(CONTENT_TYPE, FORM_URLENCODED).body(form.into_bytes());
+  let exchange = Request::new(Method::POST, &endpoints.token_url)
+    .header(CONTENT_TYPE, FORM_URLENCODED)
+    .body(form.into_bytes());
   let client = HttpClient::new()?;
-  let payload = open_json(&client, &exchange, "Google authorization-code exchange", &[&client_secret, &code])?;
-  let refresh_token = required_response_string(&payload, REFRESH_TOKEN_FIELD, "Google authorization-code exchange")?;
-  let access_token = required_response_string(&payload, ACCESS_TOKEN_FIELD, "Google authorization-code exchange")?;
+  let payload =
+    open_json(&client, &exchange, "Google authorization-code exchange", &[&client_secret, &code])?;
+  let refresh_token =
+    required_response_string(&payload, REFRESH_TOKEN_FIELD, "Google authorization-code exchange")?;
+  let access_token =
+    required_response_string(&payload, ACCESS_TOKEN_FIELD, "Google authorization-code exchange")?;
   let actual_email = profile_email(&client, &access_token, &endpoints.profile_url)?;
   // ASCII case folding; the compared addresses are ASCII.
   if !actual_email.eq_ignore_ascii_case(email.trim()) {
@@ -658,9 +715,14 @@ fn add_account(
 /// The authorization code a browser redirect carries: the query must hold the account's state
 /// exactly once and one non-blank `code`.
 fn redirect_code(redirect_url: &str, name: &str) -> Result<String, CliExit> {
-  let query = urlsplit_query(redirect_url).map_err(|_| CliExit::error("redirect URL is invalid"))?;
+  let query =
+    urlsplit_query(redirect_url).map_err(|_| CliExit::error("redirect URL is invalid"))?;
   let values = |key: &str| -> Vec<&str> {
-    query.iter().filter(|(parameter, _)| parameter == key).map(|(_, value)| value.as_str()).collect()
+    query
+      .iter()
+      .filter(|(parameter, _)| parameter == key)
+      .map(|(_, value)| value.as_str())
+      .collect()
   };
   let states = values("state");
   if states.len() != 1 || states[0] != name {
@@ -739,8 +801,11 @@ fn updated_content(
   let section = account_section(account);
   let mut expected = table.document.clone();
   if expected.contains_key(Yaml::String(section.clone())) {
-    let plan =
-      section_edit_plan(&table.raw_text, &section, &write_values.iter().map(|(key, _)| *key).collect::<Vec<_>>())?;
+    let plan = section_edit_plan(
+      &table.raw_text,
+      &section,
+      &write_values.iter().map(|(key, _)| *key).collect::<Vec<_>>(),
+    )?;
     let mut lines: Vec<(String, String)> = split_source_lines(&table.raw_text)
       .into_iter()
       .map(|line| (line.text.to_string(), line.ending.to_string()))
@@ -752,14 +817,19 @@ fn updated_content(
         .map(|(_, value)| *value)
         .unwrap_or_else(|| panic!("the section plan only names keys of the write: {key}"));
       let ending = lines[*line_number].1.to_string();
-      lines[*line_number] = (format!("{}{}: {}", plan.indentation, key, dump_scalar(value, 0, false, None)), ending);
+      lines[*line_number] =
+        (format!("{}{}: {}", plan.indentation, key, dump_scalar(value, 0, false, None)), ending);
     }
-    let inserted: Vec<&(&str, &str)> =
-      write_values.iter().filter(|(key, _)| !plan.replacements.iter().any(|(planned, _)| planned == *key)).collect();
+    let inserted: Vec<&(&str, &str)> = write_values
+      .iter()
+      .filter(|(key, _)| !plan.replacements.iter().any(|(planned, _)| planned == *key))
+      .collect();
     if !inserted.is_empty() {
       let (following, last) = match lines.get(plan.insert_line) {
         Some(following) => (following.1.clone(), plan.insert_line),
-        None => (lines.last().expect("the table holds its section lines").1.clone(), lines.len() - 1),
+        None => {
+          (lines.last().expect("the table holds its section lines").1.clone(), lines.len() - 1)
+        }
       };
       let ending = if following.ends_with("\r\n") { "\r\n".to_string() } else { "\n".to_string() };
       if plan.insert_line >= lines.len() && !lines[last].1.ends_with(['\n', '\r']) {
@@ -770,7 +840,15 @@ fn updated_content(
         let start_column = plan.indentation.chars().count() + key.chars().count() + 2;
         lines.insert(
           plan.insert_line + offset,
-          (format!("{}{}: {}", plan.indentation, key, dump_scalar(value, start_column, false, None)), ending.clone()),
+          (
+            format!(
+              "{}{}: {}",
+              plan.indentation,
+              key,
+              dump_scalar(value, start_column, false, None)
+            ),
+            ending.clone(),
+          ),
         );
       }
     }
@@ -779,12 +857,18 @@ fn updated_content(
       slot.insert(Yaml::String(key.to_string()), Yaml::String(value.to_string()));
     }
     return Ok((
-      lines.into_iter().map(|(text, ending)| format!("{text}{ending}")).collect::<String>().into_bytes(),
+      lines
+        .into_iter()
+        .map(|(text, ending)| format!("{text}{ending}"))
+        .collect::<String>()
+        .into_bytes(),
       expected,
     ));
   }
   let appended = dump_section(&section, &write_values);
-  let separator = if table.raw_bytes.is_empty() || table.raw_bytes.ends_with(b"\n") || table.raw_bytes.ends_with(b"\r")
+  let separator = if table.raw_bytes.is_empty()
+    || table.raw_bytes.ends_with(b"\n")
+    || table.raw_bytes.ends_with(b"\r")
   {
     ""
   } else {
@@ -835,8 +919,11 @@ fn write_refresh_token(
   if reparsed != expected {
     return Err(CliExit::error("temporary credentials file did not match the expected change"));
   }
-  write_credentials(table.path.parent().expect("a credentials path always names a parent directory"), &new_bytes)
-    .map_err(|error| CliExit::error(error.to_string()))
+  write_credentials(
+    table.path.parent().expect("a credentials path always names a parent directory"),
+    &new_bytes,
+  )
+  .map_err(|error| CliExit::error(error.to_string()))
 }
 
 /// One physical line of the credentials file: its text without the break, and the break (`\n`,
@@ -856,7 +943,8 @@ fn split_source_lines(text: &str) -> Vec<SourceLine<'_>> {
       lines.push(SourceLine { text: rest, ending: "" });
       break;
     };
-    let double = rest.as_bytes()[position] == b'\r' && rest.as_bytes().get(position + 1) == Some(&b'\n');
+    let double =
+      rest.as_bytes()[position] == b'\r' && rest.as_bytes().get(position + 1) == Some(&b'\n');
     let ending_length = if double { 2 } else { 1 };
     let (line, after) = rest.split_at(position);
     lines.push(SourceLine { text: line, ending: &after[..ending_length] });
@@ -881,8 +969,9 @@ fn is_comment_line(text: &str) -> bool {
 /// tab or the end of the line follows.
 fn mapping_key(text: &str) -> Option<&str> {
   let bytes = text.as_bytes();
-  let index = (0..bytes.len())
-    .find(|&index| bytes[index] == b':' && (index + 1 == bytes.len() || matches!(bytes[index + 1], b' ' | b'\t')))?;
+  let index = (0..bytes.len()).find(|&index| {
+    bytes[index] == b':' && (index + 1 == bytes.len() || matches!(bytes[index + 1], b' ' | b'\t'))
+  })?;
   Some(&text[..index])
 }
 
@@ -903,7 +992,11 @@ struct SectionPlan {
 
 /// The script's `_section_edit_plan`: each targeted key's line inside one block-mapping section,
 /// the line the other keys insert at, and the section's key indentation.
-fn section_edit_plan(raw_text: &str, section_name: &str, keys: &[&str]) -> Result<SectionPlan, CliExit> {
+fn section_edit_plan(
+  raw_text: &str,
+  section_name: &str,
+  keys: &[&str],
+) -> Result<SectionPlan, CliExit> {
   let lines = split_source_lines(raw_text);
   let section_lines: Vec<usize> = lines
     .iter()
@@ -919,7 +1012,9 @@ fn section_edit_plan(raw_text: &str, section_name: &str, keys: &[&str]) -> Resul
     return Err(CliExit::error(format!("credentials.{section_name} must be a block mapping")));
   }
   let mut cursor = section_lines[0] + 1;
-  while cursor < lines.len() && (is_blank_line(lines[cursor].text) || is_comment_line(lines[cursor].text)) {
+  while cursor < lines.len()
+    && (is_blank_line(lines[cursor].text) || is_comment_line(lines[cursor].text))
+  {
     cursor += 1;
   }
   if cursor == lines.len() {
@@ -945,7 +1040,9 @@ fn section_edit_plan(raw_text: &str, section_name: &str, keys: &[&str]) -> Resul
     {
       if keys.contains(&key) {
         if replacements.iter().any(|(seen, _)| seen == key) {
-          return Err(CliExit::error(format!("credentials.{section_name} contains more than one {key} line")));
+          return Err(CliExit::error(format!(
+            "credentials.{section_name} contains more than one {key} line"
+          )));
         }
         replacements.push((key.to_string(), cursor));
       }
@@ -964,7 +1061,9 @@ fn section_edit_plan(raw_text: &str, section_name: &str, keys: &[&str]) -> Resul
     last_content + 1
   } else {
     let mut next = last_content + 1;
-    while next < lines.len() && (is_blank_line(lines[next].text) || is_comment_line(lines[next].text)) {
+    while next < lines.len()
+      && (is_blank_line(lines[next].text) || is_comment_line(lines[next].text))
+    {
       next += 1;
     }
     next
@@ -981,9 +1080,18 @@ fn section_edit_plan(raw_text: &str, section_name: &str, keys: &[&str]) -> Resul
 /// text needs them. `start_column` is the column the value starts at. `fold_indent` folds long
 /// values at single spaces once the column passes the 80-column width (the `width=1_000_000` dumps
 /// pass `None` and stay on one line).
-fn dump_scalar(value: &str, start_column: usize, allow_unicode: bool, fold_indent: Option<&str>) -> String {
+fn dump_scalar(
+  value: &str,
+  start_column: usize,
+  allow_unicode: bool,
+  fold_indent: Option<&str>,
+) -> String {
   let analysis = analyze_scalar(value, allow_unicode);
-  if !analysis.special && !analysis.edge_space && !analysis.block_indicators && !plain_resolves_to_non_string(value) {
+  if !analysis.special
+    && !analysis.edge_space
+    && !analysis.block_indicators
+    && !plain_resolves_to_non_string(value)
+  {
     return write_folded(value, start_column, fold_indent, false);
   }
   if !analysis.special {
@@ -1002,7 +1110,8 @@ fn analyze_scalar(value: &str, allow_unicode: bool) -> AnalyzedScalar {
   }
   analyzed.block_indicators = value.starts_with("---") || value.starts_with("...");
   let chars: Vec<char> = value.chars().collect();
-  let whitespace_like = |ch: char| matches!(ch, '\0' | ' ' | '\t' | '\r' | '\n' | '\u{85}' | '\u{2028}' | '\u{2029}');
+  let whitespace_like =
+    |ch: char| matches!(ch, '\0' | ' ' | '\t' | '\r' | '\n' | '\u{85}' | '\u{2028}' | '\u{2029}');
   let indexed_chars = chars.iter().enumerate();
   for (index, &ch) in indexed_chars {
     let followed_by_whitespace = index + 1 >= chars.len() || whitespace_like(chars[index + 1]);
@@ -1052,8 +1161,8 @@ struct AnalyzedScalar {
 /// float, timestamp, merge or value.
 fn plain_resolves_to_non_string(value: &str) -> bool {
   const BOOLS: [&str; 18] = [
-    "yes", "Yes", "YES", "no", "No", "NO", "true", "True", "TRUE", "false", "False", "FALSE", "on", "On", "ON", "off",
-    "Off", "OFF",
+    "yes", "Yes", "YES", "no", "No", "NO", "true", "True", "TRUE", "false", "False", "FALSE", "on",
+    "On", "ON", "off", "Off", "OFF",
   ];
   const NULLS: [&str; 4] = ["~", "null", "Null", "NULL"];
   if value.is_empty() || matches!(value, " " | "<<" | "=") {
@@ -1080,7 +1189,9 @@ fn plain_resolves_to_non_string(value: &str) -> bool {
     .expect("the timestamp pattern is valid")
   });
   [int, float, timestamp].iter().any(|pattern| {
-    pattern.is_match(value).unwrap_or_else(|error| panic!("the resolver patterns never backtrack: {error}"))
+    pattern
+      .is_match(value)
+      .unwrap_or_else(|error| panic!("the resolver patterns never backtrack: {error}"))
   })
 }
 
@@ -1088,7 +1199,12 @@ fn plain_resolves_to_non_string(value: &str) -> bool {
 /// keeps its text. A single interior space becomes a line break plus the fold indent once the
 /// column passes the emitter's 80-column fold width. `single_quoted` doubles each quote, counts the
 /// value's opening quote and skips folding at a leading or trailing space.
-fn write_folded(value: &str, start_column: usize, fold_indent: Option<&str>, single_quoted: bool) -> String {
+fn write_folded(
+  value: &str,
+  start_column: usize,
+  fold_indent: Option<&str>,
+  single_quoted: bool,
+) -> String {
   const FOLD_WIDTH: usize = 80;
   let emit = |folded: &mut String, column: &mut usize, text: &str, single_quoted: bool| {
     let written = if single_quoted { text.replace('\'', "''") } else { text.to_string() };
@@ -1106,7 +1222,9 @@ fn write_folded(value: &str, start_column: usize, fold_indent: Option<&str>, sin
     if spaces && (ch.is_none() || ch != Some(' ')) {
       let run_end = index;
       let interior = start != 0 && run_end != chars.len();
-      if let Some(indent) = fold_indent.filter(|_| run_end - start == 1 && column > FOLD_WIDTH && interior) {
+      if let Some(indent) =
+        fold_indent.filter(|_| run_end - start == 1 && column > FOLD_WIDTH && interior)
+      {
         folded.push('\n');
         folded.push_str(indent);
         column = indent.chars().count();
@@ -1133,7 +1251,8 @@ fn dump_section(section: &str, write_values: &[(&str, &str)]) -> String {
   let mut dumped = format!("{section}:\n");
   for (key, value) in write_values {
     let start_column = 2 + key.chars().count() + 2;
-    dumped.push_str(&format!("  {key}: {}\n", dump_scalar(value, start_column, true, Some("    "))));
+    dumped
+      .push_str(&format!("  {key}: {}\n", dump_scalar(value, start_column, true, Some("    "))));
   }
   dumped
 }
@@ -1148,7 +1267,8 @@ fn dump_double_quoted(value: &str, allow_unicode: bool) -> String {
       && ch != '\\'
       && !matches!(ch, '\u{85}' | '\u{2028}' | '\u{2029}' | '\u{FEFF}')
       && (('\u{20}'..='\u{7E}').contains(&ch)
-        || (allow_unicode && (('\u{A0}'..='\u{D7FF}').contains(&ch) || ('\u{E000}'..='\u{FFFD}').contains(&ch))));
+        || (allow_unicode
+          && (('\u{A0}'..='\u{D7FF}').contains(&ch) || ('\u{E000}'..='\u{FFFD}').contains(&ch))));
     if literal {
       quoted.push(ch);
       continue;
@@ -1207,12 +1327,19 @@ fn mint_access_token(
     (REFRESH_TOKEN_FIELD.to_string(), refresh_token.clone()),
     (GRANT_TYPE_FIELD.to_string(), REFRESH_TOKEN_GRANT.to_string()),
   ]);
-  let request = Request::new(Method::POST, token_url).header(CONTENT_TYPE, FORM_URLENCODED).body(form.into_bytes());
-  let payload = open_json(client, &request, "Google token refresh", &[&refresh_token, &client_secret])?;
+  let request = Request::new(Method::POST, token_url)
+    .header(CONTENT_TYPE, FORM_URLENCODED)
+    .body(form.into_bytes());
+  let payload =
+    open_json(client, &request, "Google token refresh", &[&refresh_token, &client_secret])?;
   required_response_string(&payload, ACCESS_TOKEN_FIELD, "Google token refresh")
 }
 
-fn profile_email(client: &HttpClient, access_token: &str, profile_url: &str) -> Result<String, CliExit> {
+fn profile_email(
+  client: &HttpClient,
+  access_token: &str,
+  profile_url: &str,
+) -> Result<String, CliExit> {
   let request = Request::new(Method::GET, profile_url).bearer(access_token);
   let payload = open_json(client, &request, "Gmail profile lookup", &[access_token])?;
   required_response_string(&payload, "emailAddress", "Gmail profile lookup")
@@ -1224,13 +1351,14 @@ fn open_json(
   operation: &str,
   redactions: &[&str],
 ) -> Result<Map<String, Value>, CliExit> {
-  let response =
-    client.send(request, redactions).map_err(|_| CliExit::error(format!("{operation} failed: network error")))?;
+  let response = client
+    .send(request, redactions)
+    .map_err(|_| CliExit::error(format!("{operation} failed: network error")))?;
   if !(200..300).contains(&response.status) {
     return Err(CliExit::error(format!("{operation} failed: HTTP {}", response.status)));
   }
-  let payload: Value =
-    serde_json::from_slice(&response.body).map_err(|_| CliExit::error(format!("{operation} returned invalid JSON")))?;
+  let payload: Value = serde_json::from_slice(&response.body)
+    .map_err(|_| CliExit::error(format!("{operation} returned invalid JSON")))?;
   let Value::Object(object) = payload else {
     return Err(CliExit::error(format!("{operation} returned an invalid response")));
   };
@@ -1240,7 +1368,11 @@ fn open_json(
   Ok(object)
 }
 
-fn required_response_string(payload: &Map<String, Value>, key: &str, operation: &str) -> Result<String, CliExit> {
+fn required_response_string(
+  payload: &Map<String, Value>,
+  key: &str,
+  operation: &str,
+) -> Result<String, CliExit> {
   match payload.get(key).and_then(Value::as_str) {
     Some(value) if !value.trim().is_empty() => Ok(value.to_string()),
     _ => Err(CliExit::error(format!("{operation} did not return {key}"))),
@@ -1255,8 +1387,7 @@ mod tests {
 
   use super::*;
 
-  const DEFAULT_TABLE: &str =
-    "google:\n  client_id: default-client\n  client_secret: default-secret\n  refresh_token: default-refresh\n";
+  const DEFAULT_TABLE: &str = "google:\n  client_id: default-client\n  client_secret: default-secret\n  refresh_token: default-refresh\n";
 
   fn credentials_home(text: &str) -> tempfile::TempDir {
     let home = tempfile::tempdir().unwrap();
@@ -1288,7 +1419,13 @@ mod tests {
   }
 
   fn request_args(url: &str) -> RequestArgs {
-    RequestArgs { method: "GET".to_string(), url: url.to_string(), data_file: None, json: None, header: Vec::new() }
+    RequestArgs {
+      method: "GET".to_string(),
+      url: url.to_string(),
+      data_file: None,
+      json: None,
+      header: Vec::new(),
+    }
   }
 
   /// The shared loopback server, bound to this command's two endpoints.
@@ -1304,7 +1441,10 @@ mod tests {
     }
 
     fn endpoints(&self) -> Endpoints {
-      Endpoints { token_url: format!("{}/token", self.base()), profile_url: format!("{}/profile", self.base()) }
+      Endpoints {
+        token_url: format!("{}/token", self.base()),
+        profile_url: format!("{}/profile", self.base()),
+      }
     }
 
     fn next(&self) -> String {
@@ -1327,7 +1467,9 @@ mod tests {
   fn rows(output: &str) -> HashMap<String, Vec<String>> {
     output
       .lines()
-      .map(|row| (row.split('\t').next().unwrap().to_string(), row.split('\t').map(str::to_string).collect()))
+      .map(|row| {
+        (row.split('\t').next().unwrap().to_string(), row.split('\t').map(str::to_string).collect())
+      })
       .collect()
   }
 
@@ -1338,10 +1480,16 @@ mod tests {
   fn request_uses_default_account() {
     let home = credentials_home(DEFAULT_TABLE);
     let table = table(&home);
-    let stub = Stub::start(vec![token_response("default-access"), (200, br#"{"ok":true}"#.to_vec())]);
+    let stub =
+      Stub::start(vec![token_response("default-access"), (200, br#"{"ok":true}"#.to_vec())]);
 
-    let body =
-      execute_request(&table, None, &request_args(&format!("{}/api", stub.base())), &stub.endpoints()).unwrap();
+    let body = execute_request(
+      &table,
+      None,
+      &request_args(&format!("{}/api", stub.base())),
+      &stub.endpoints(),
+    )
+    .unwrap();
     let form = stub.next();
     let api = stub.next();
 
@@ -1356,13 +1504,19 @@ mod tests {
 
   #[test]
   fn request_uses_named_account() {
-    let home =
-      credentials_home(&format!("{DEFAULT_TABLE}google_account_personal:\n  refresh_token: personal-refresh\n"));
+    let home = credentials_home(&format!(
+      "{DEFAULT_TABLE}google_account_personal:\n  refresh_token: personal-refresh\n"
+    ));
     let table = table(&home);
     let stub = Stub::start(vec![token_response("personal-access"), (200, b"{}".to_vec())]);
 
-    execute_request(&table, Some("personal"), &request_args(&format!("{}/api", stub.base())), &stub.endpoints())
-      .unwrap();
+    execute_request(
+      &table,
+      Some("personal"),
+      &request_args(&format!("{}/api", stub.base())),
+      &stub.endpoints(),
+    )
+    .unwrap();
     let form = stub.next();
     let api = stub.next();
 
@@ -1373,12 +1527,18 @@ mod tests {
 
   #[test]
   fn unknown_account_lists_names() {
-    let home =
-      credentials_home(&format!("{DEFAULT_TABLE}google_account_personal:\n  refresh_token: personal-refresh\n"));
+    let home = credentials_home(&format!(
+      "{DEFAULT_TABLE}google_account_personal:\n  refresh_token: personal-refresh\n"
+    ));
     let table = table(&home);
 
-    let error = execute_request(&table, Some("missing"), &request_args("http://127.0.0.1:1/api"), &refused_endpoints())
-      .unwrap_err();
+    let error = execute_request(
+      &table,
+      Some("missing"),
+      &request_args("http://127.0.0.1:1/api"),
+      &refused_endpoints(),
+    )
+    .unwrap_err();
     let text = error_text(&error);
 
     assert_eq!(error.code, 2);
@@ -1391,8 +1551,13 @@ mod tests {
     let home = credentials_home(DEFAULT_TABLE);
     let table = table(&home);
 
-    let error =
-      execute_request(&table, Some(""), &request_args("http://127.0.0.1:1/api"), &refused_endpoints()).unwrap_err();
+    let error = execute_request(
+      &table,
+      Some(""),
+      &request_args("http://127.0.0.1:1/api"),
+      &refused_endpoints(),
+    )
+    .unwrap_err();
 
     assert_eq!(error.code, 2);
     assert!(error_text(&error).contains("Available accounts: default"));
@@ -1413,12 +1578,18 @@ mod tests {
 
   #[test]
   fn pending_account_cannot_mint_token() {
-    let home = credentials_home(&format!("{DEFAULT_TABLE}google_account_personal:\n  description: personal mailbox\n"));
+    let home = credentials_home(&format!(
+      "{DEFAULT_TABLE}google_account_personal:\n  description: personal mailbox\n"
+    ));
     let table = table(&home);
 
-    let error =
-      execute_request(&table, Some("personal"), &request_args("http://127.0.0.1:1/api"), &refused_endpoints())
-        .unwrap_err();
+    let error = execute_request(
+      &table,
+      Some("personal"),
+      &request_args("http://127.0.0.1:1/api"),
+      &refused_endpoints(),
+    )
+    .unwrap_err();
     let text = error_text(&error);
 
     assert_eq!(error.code, 1);
@@ -1434,9 +1605,13 @@ mod tests {
     let table = table(&home);
     let stub = Stub::start(vec![token_response("personal-access"), (200, b"{}".to_vec())]);
 
-    let body =
-      execute_request(&table, Some("personal"), &request_args(&format!("{}/api", stub.base())), &stub.endpoints())
-        .unwrap();
+    let body = execute_request(
+      &table,
+      Some("personal"),
+      &request_args(&format!("{}/api", stub.base())),
+      &stub.endpoints(),
+    )
+    .unwrap();
     let form = stub.next();
     let api = stub.next();
 
@@ -1448,7 +1623,9 @@ mod tests {
 
   #[test]
   fn list_marks_pending_and_does_not_print_tokens() {
-    let home = credentials_home(&format!("{DEFAULT_TABLE}google_account_personal:\n  description: personal mailbox\n"));
+    let home = credentials_home(&format!(
+      "{DEFAULT_TABLE}google_account_personal:\n  description: personal mailbox\n"
+    ));
     let table = table(&home);
 
     let output = list_output(&table, false, &refused_endpoints()).unwrap();
@@ -1460,8 +1637,9 @@ mod tests {
 
   #[test]
   fn list_check_reads_email_without_printing_tokens() {
-    let home =
-      credentials_home(&format!("{DEFAULT_TABLE}google_account_personal:\n  refresh_token: personal-refresh\n"));
+    let home = credentials_home(&format!(
+      "{DEFAULT_TABLE}google_account_personal:\n  refresh_token: personal-refresh\n"
+    ));
     let table = table(&home);
     let stub = Stub::start(vec![
       token_response("default-access"),
@@ -1481,9 +1659,12 @@ mod tests {
 
   #[test]
   fn list_check_keeps_pending_account_row_with_empty_address() {
-    let home = credentials_home(&format!("{DEFAULT_TABLE}google_account_personal:\n  description: personal mailbox\n"));
+    let home = credentials_home(&format!(
+      "{DEFAULT_TABLE}google_account_personal:\n  description: personal mailbox\n"
+    ));
     let table = table(&home);
-    let stub = Stub::start(vec![token_response("default-access"), profile_response("work@example.invalid")]);
+    let stub =
+      Stub::start(vec![token_response("default-access"), profile_response("work@example.invalid")]);
 
     let output = list_output(&table, true, &stub.endpoints()).unwrap();
 
@@ -1495,8 +1676,9 @@ mod tests {
 
   #[test]
   fn table_without_owner_keys_selects_same_accounts() {
-    let home =
-      credentials_home(&format!("{DEFAULT_TABLE}google_account_personal:\n  refresh_token: personal-refresh\n"));
+    let home = credentials_home(&format!(
+      "{DEFAULT_TABLE}google_account_personal:\n  refresh_token: personal-refresh\n"
+    ));
     let table = table(&home);
 
     let output = list_output(&table, false, &refused_endpoints()).unwrap();
@@ -1559,25 +1741,30 @@ mod tests {
 
   #[test]
   fn owner_must_be_one_line() {
-    let home =
-      credentials_home(&format!("{DEFAULT_TABLE}google_account_personal:\n  owner: \"line one\\nline two\"\n"));
-
-    let error = table_error(&home);
-
-    assert_eq!(error.code, 2);
-    assert!(error_text(&error).contains("credentials.google_account_personal.owner must be one line"));
-  }
-
-  #[test]
-  fn section_owner_without_google_owner_is_rejected() {
-    let home =
-      credentials_home(&format!("{DEFAULT_TABLE}google_account_personal:\n  refresh_token: r\n  owner: blake\n"));
+    let home = credentials_home(&format!(
+      "{DEFAULT_TABLE}google_account_personal:\n  owner: \"line one\\nline two\"\n"
+    ));
 
     let error = table_error(&home);
 
     assert_eq!(error.code, 2);
     assert!(
-      error_text(&error).contains("credentials.google_account_personal sets owner but credentials.google does not")
+      error_text(&error).contains("credentials.google_account_personal.owner must be one line")
+    );
+  }
+
+  #[test]
+  fn section_owner_without_google_owner_is_rejected() {
+    let home = credentials_home(&format!(
+      "{DEFAULT_TABLE}google_account_personal:\n  refresh_token: r\n  owner: blake\n"
+    ));
+
+    let error = table_error(&home);
+
+    assert_eq!(error.code, 2);
+    assert!(
+      error_text(&error)
+        .contains("credentials.google_account_personal sets owner but credentials.google does not")
     );
   }
 
@@ -1591,13 +1778,16 @@ mod tests {
     let error = table_error(&home);
 
     assert_eq!(error.code, 2);
-    assert!(error_text(&error).contains("credentials.google_account_personal.primary must be true"));
+    assert!(
+      error_text(&error).contains("credentials.google_account_personal.primary must be true")
+    );
   }
 
   #[test]
   fn primary_on_host_owner_section_is_rejected() {
-    let home =
-      credentials_home(&format!("{DEFAULT_TABLE}google_account_personal:\n  refresh_token: r\n  primary: true\n"));
+    let home = credentials_home(&format!(
+      "{DEFAULT_TABLE}google_account_personal:\n  refresh_token: r\n  primary: true\n"
+    ));
 
     let error = table_error(&home);
 
@@ -1637,12 +1827,16 @@ mod tests {
 
   #[test]
   fn empty_owner_is_rejected() {
-    let home = credentials_home(&format!("{DEFAULT_TABLE}google_account_personal:\n  refresh_token: r\n  owner: ''\n"));
+    let home = credentials_home(&format!(
+      "{DEFAULT_TABLE}google_account_personal:\n  refresh_token: r\n  owner: ''\n"
+    ));
 
     let error = table_error(&home);
 
     assert_eq!(error.code, 2);
-    assert!(error_text(&error).contains("credentials.google_account_personal.owner must be one line"));
+    assert!(
+      error_text(&error).contains("credentials.google_account_personal.owner must be one line")
+    );
   }
 
   #[test]
@@ -1651,8 +1845,13 @@ mod tests {
     let table = table(&home);
     let stub = Stub::start(vec![(401, b"denied".to_vec())]);
 
-    let error =
-      execute_request(&table, None, &request_args(&format!("{}/api", stub.base())), &stub.endpoints()).unwrap_err();
+    let error = execute_request(
+      &table,
+      None,
+      &request_args(&format!("{}/api", stub.base())),
+      &stub.endpoints(),
+    )
+    .unwrap_err();
 
     assert_eq!(error.code, 1);
     assert!(error_text(&error).contains("Google token refresh failed: HTTP 401"));
@@ -1732,7 +1931,12 @@ appointments and the tax paperwork of the household";
   }
 
   fn exchange_response(access_token: &str, refresh_token: &str) -> (u16, Vec<u8>) {
-    (200, json!({"access_token": access_token, "refresh_token": refresh_token}).to_string().into_bytes())
+    (
+      200,
+      json!({"access_token": access_token, "refresh_token": refresh_token})
+        .to_string()
+        .into_bytes(),
+    )
   }
 
   fn add(
@@ -1772,7 +1976,11 @@ appointments and the tax paperwork of the household";
   }
 
   fn parameter<'a>(query: &'a [(String, String)], name: &str) -> &'a str {
-    query.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str()).expect("the query holds the key")
+    query
+      .iter()
+      .find(|(key, _)| key == name)
+      .map(|(_, value)| value.as_str())
+      .expect("the query holds the key")
   }
 
   #[test]
@@ -1787,7 +1995,11 @@ appointments and the tax paperwork of the household";
     assert_eq!(parameter(&query, "login_hint"), "person@example.invalid");
     assert_eq!(parameter(&query, "state"), "personal");
     assert_eq!(parameter(&query, "redirect_uri"), "http://localhost");
-    assert!(parameter(&query, "scope").split(' ').any(|scope| scope == "https://www.googleapis.com/auth/calendar"));
+    assert!(
+      parameter(&query, "scope")
+        .split(' ')
+        .any(|scope| scope == "https://www.googleapis.com/auth/calendar")
+    );
   }
 
   #[test]
@@ -1849,8 +2061,11 @@ appointments and the tax paperwork of the household";
     let home = credentials_home(&format!(
       "{DEFAULT_TABLE}\ngoogle_account_personal:\n  description: keep this\n  refresh_token: old-refresh\n"
     ));
-    let original_lines: Vec<String> =
-      std::fs::read_to_string(credentials_path(&home)).unwrap().lines().map(str::to_string).collect();
+    let original_lines: Vec<String> = std::fs::read_to_string(credentials_path(&home))
+      .unwrap()
+      .lines()
+      .map(str::to_string)
+      .collect();
     let stub = Stub::start(vec![
       exchange_response("temporary-access", "new-refresh"),
       profile_response("person@example.invalid"),
@@ -1867,14 +2082,20 @@ appointments and the tax paperwork of the household";
     )
     .unwrap();
 
-    let updated_lines: Vec<String> =
-      std::fs::read_to_string(credentials_path(&home)).unwrap().lines().map(str::to_string).collect();
+    let updated_lines: Vec<String> = std::fs::read_to_string(credentials_path(&home))
+      .unwrap()
+      .lines()
+      .map(str::to_string)
+      .collect();
     assert_eq!(original_lines.len(), updated_lines.len());
     let changes: Vec<(&String, &String)> =
       original_lines.iter().zip(&updated_lines).filter(|(before, after)| before != after).collect();
     assert_eq!(
       changes,
-      vec![(&"  refresh_token: old-refresh".to_string(), &"  refresh_token: new-refresh".to_string())]
+      vec![(
+        &"  refresh_token: old-refresh".to_string(),
+        &"  refresh_token: new-refresh".to_string()
+      )]
     );
     assert!(updated_lines.contains(&"  description: keep this".to_string()));
   }
@@ -1905,8 +2126,10 @@ appointments and the tax paperwork of the household";
     assert_eq!(exchange_code_output("personal", &email), "personal: person@example.invalid\n");
     assert_eq!(updated, INSERT_REFERENCE_BYTES.as_bytes());
     let updated_text = String::from_utf8(updated).unwrap();
-    let (head, rest) = updated_text.split_once("google_account_personal:\n").expect("the pending section stays");
-    let (section, tail) = rest.split_once("\ngoogle_account_after:\n").expect("the after section stays");
+    let (head, rest) =
+      updated_text.split_once("google_account_personal:\n").expect("the pending section stays");
+    let (section, tail) =
+      rest.split_once("\ngoogle_account_after:\n").expect("the after section stays");
     assert_eq!(head, format!("{DEFAULT_TABLE}\n"));
     assert_eq!(
       section.lines().collect::<Vec<_>>(),
@@ -1934,8 +2157,11 @@ appointments and the tax paperwork of the household";
     let home = credentials_home(&format!(
       "{DEFAULT_TABLE}\ngoogle_account_personal:\n  description: old text\n  refresh_token: old-refresh\n"
     ));
-    let original_lines: Vec<String> =
-      std::fs::read_to_string(credentials_path(&home)).unwrap().lines().map(str::to_string).collect();
+    let original_lines: Vec<String> = std::fs::read_to_string(credentials_path(&home))
+      .unwrap()
+      .lines()
+      .map(str::to_string)
+      .collect();
     let stub = Stub::start(vec![
       exchange_response("temporary-access", "new-refresh"),
       profile_response("person@example.invalid"),
@@ -1952,8 +2178,11 @@ appointments and the tax paperwork of the household";
     )
     .unwrap();
 
-    let updated_lines: Vec<String> =
-      std::fs::read_to_string(credentials_path(&home)).unwrap().lines().map(str::to_string).collect();
+    let updated_lines: Vec<String> = std::fs::read_to_string(credentials_path(&home))
+      .unwrap()
+      .lines()
+      .map(str::to_string)
+      .collect();
     assert_eq!(original_lines.len(), updated_lines.len());
     let changes: Vec<(&String, &String)> =
       original_lines.iter().zip(&updated_lines).filter(|(before, after)| before != after).collect();
@@ -2005,12 +2234,16 @@ appointments and the tax paperwork of the household";
     let home = credentials_home(&format!(
       "{DEFAULT_TABLE}\ngoogle_account_personal:\n  description: old text\n  refresh_token: old-refresh\n"
     ));
-    let original_lines: Vec<String> =
-      std::fs::read_to_string(credentials_path(&home)).unwrap().lines().map(str::to_string).collect();
+    let original_lines: Vec<String> = std::fs::read_to_string(credentials_path(&home))
+      .unwrap()
+      .lines()
+      .map(str::to_string)
+      .collect();
     let credentials = table(&home);
     let account = credentials.by_name.get("personal").expect("the personal account is recorded");
-    let (updated, expected) = updated_content(&credentials, account, "new-refresh", Some(LONG_DESCRIPTION), None)
-      .expect("the account update renders");
+    let (updated, expected) =
+      updated_content(&credentials, account, "new-refresh", Some(LONG_DESCRIPTION), None)
+        .expect("the account update renders");
     let updated_text = String::from_utf8(updated).unwrap();
     let updated_lines: Vec<String> = updated_text.lines().map(str::to_string).collect();
     assert_eq!(updated_lines.len(), original_lines.len());
@@ -2069,7 +2302,8 @@ appointments and the tax paperwork of the household";
   #[test]
   fn add_rejects_inline_section_without_changes() {
     for inline_section in ["{client_id: personal-client, client_secret: personal-secret}", "{}"] {
-      let home = credentials_home(&format!("{DEFAULT_TABLE}\ngoogle_account_personal: {inline_section}\n"));
+      let home =
+        credentials_home(&format!("{DEFAULT_TABLE}\ngoogle_account_personal: {inline_section}\n"));
       let original = std::fs::read(credentials_path(&home)).unwrap();
       let endpoints = refused_endpoints();
 
@@ -2085,7 +2319,9 @@ appointments and the tax paperwork of the household";
       .unwrap_err();
 
       assert_eq!(error.code, 1);
-      assert!(error_text(&error).contains("credentials.google_account_personal must be a block mapping"));
+      assert!(
+        error_text(&error).contains("credentials.google_account_personal must be a block mapping")
+      );
       assert_eq!(std::fs::read(credentials_path(&home)).unwrap(), original);
       assert!(temporary_files(&home).is_empty());
     }
@@ -2119,8 +2355,11 @@ appointments and the tax paperwork of the household";
   #[test]
   fn add_default_name_reauthorizes_google_section() {
     let home = credentials_home(&DEFAULT_TABLE.replace("google:\n", "google:\n  name: work\n"));
-    let original_lines: Vec<String> =
-      std::fs::read_to_string(credentials_path(&home)).unwrap().lines().map(str::to_string).collect();
+    let original_lines: Vec<String> = std::fs::read_to_string(credentials_path(&home))
+      .unwrap()
+      .lines()
+      .map(str::to_string)
+      .collect();
     let stub = Stub::start(vec![
       exchange_response("temporary-access", "new-refresh"),
       profile_response("person@example.invalid"),
@@ -2137,28 +2376,43 @@ appointments and the tax paperwork of the household";
     )
     .unwrap();
 
-    let updated_lines: Vec<String> =
-      std::fs::read_to_string(credentials_path(&home)).unwrap().lines().map(str::to_string).collect();
+    let updated_lines: Vec<String> = std::fs::read_to_string(credentials_path(&home))
+      .unwrap()
+      .lines()
+      .map(str::to_string)
+      .collect();
     assert_eq!(original_lines.len(), updated_lines.len());
     let changes: Vec<(&String, &String)> =
       original_lines.iter().zip(&updated_lines).filter(|(before, after)| before != after).collect();
     assert_eq!(
       changes,
-      vec![(&"  refresh_token: default-refresh".to_string(), &"  refresh_token: new-refresh".to_string())]
+      vec![(
+        &"  refresh_token: default-refresh".to_string(),
+        &"  refresh_token: new-refresh".to_string()
+      )]
     );
-    let parsed: Yaml = serde_yaml::from_str(&std::fs::read_to_string(credentials_path(&home)).unwrap()).unwrap();
+    let parsed: Yaml =
+      serde_yaml::from_str(&std::fs::read_to_string(credentials_path(&home)).unwrap()).unwrap();
     assert_eq!(parsed["google"]["refresh_token"], "new-refresh");
   }
 
   #[test]
   fn failed_add_keeps_file_bytes_and_cleans_temporary_file() {
     for (redirect_url, email, expected_error, responses) in [
-      ("http://localhost/?code=auth-code&state=other", "person@example.invalid", "state", Vec::new()),
+      (
+        "http://localhost/?code=auth-code&state=other",
+        "person@example.invalid",
+        "state",
+        Vec::new(),
+      ),
       (
         "http://localhost/?code=auth-code&state=personal",
         "wrong@example.invalid",
         "email mismatch",
-        vec![exchange_response("temporary-access", "new-refresh"), profile_response("person@example.invalid")],
+        vec![
+          exchange_response("temporary-access", "new-refresh"),
+          profile_response("person@example.invalid"),
+        ],
       ),
     ] {
       let home = credentials_home(DEFAULT_TABLE);
@@ -2184,8 +2438,10 @@ appointments and the tax paperwork of the household";
       "  refresh_token: default-refresh\n",
       "  owner: avery\n",
     ));
-    let stub =
-      Stub::start(vec![exchange_response("new-access", "new-refresh"), profile_response("new@example.invalid")]);
+    let stub = Stub::start(vec![
+      exchange_response("new-access", "new-refresh"),
+      profile_response("new@example.invalid"),
+    ]);
 
     add(
       &home,
@@ -2198,7 +2454,8 @@ appointments and the tax paperwork of the household";
     )
     .unwrap();
 
-    let parsed: Yaml = serde_yaml::from_str(&std::fs::read_to_string(credentials_path(&home)).unwrap()).unwrap();
+    let parsed: Yaml =
+      serde_yaml::from_str(&std::fs::read_to_string(credentials_path(&home)).unwrap()).unwrap();
     assert_eq!(parsed["google_account_fresh"]["owner"], "blake");
   }
 
@@ -2228,7 +2485,8 @@ appointments and the tax paperwork of the household";
     )
     .unwrap();
 
-    let parsed: Yaml = serde_yaml::from_str(&std::fs::read_to_string(credentials_path(&home)).unwrap()).unwrap();
+    let parsed: Yaml =
+      serde_yaml::from_str(&std::fs::read_to_string(credentials_path(&home)).unwrap()).unwrap();
     assert_eq!(parsed["google_account_existing"]["owner"], "carol");
     assert_eq!(parsed["google_account_existing"]["description"], "existing");
   }
@@ -2278,7 +2536,8 @@ appointments and the tax paperwork of the household";
 
     assert_eq!(error.code, 2);
     assert!(
-      error_text(&error).contains("credentials.google_account_personal sets owner but credentials.google does not")
+      error_text(&error)
+        .contains("credentials.google_account_personal sets owner but credentials.google does not")
     );
     assert!(stub.no_request());
     assert_eq!(std::fs::read(credentials_path(&home)).unwrap(), original);
@@ -2369,7 +2628,9 @@ appointments and the tax paperwork of the household";
     .unwrap_err();
 
     assert_eq!(error.code, 2);
-    assert!(error_text(&error).contains("person blake has several accounts and none sets primary: true"));
+    assert!(
+      error_text(&error).contains("person blake has several accounts and none sets primary: true")
+    );
     assert!(stub.no_request());
     assert_eq!(std::fs::read(credentials_path(&home)).unwrap(), original);
   }

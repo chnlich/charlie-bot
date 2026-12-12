@@ -1,6 +1,7 @@
 use std::collections::{HashMap, VecDeque};
-use std::fs;
+use std::fs::{self, File};
 use std::future::Future;
+use std::io::ErrorKind;
 use std::num::NonZeroUsize;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -15,10 +16,11 @@ use charliebot_core::metadata_slot::{METADATA_FILE_NAME, MetadataFile, MetadataS
 use charliebot_core::timefmt;
 use lru::LruCache;
 use serde_json::{Map, Value};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 use uuid::Uuid;
 
 use crate::aggregator::MessageAggregator;
+use crate::boot_proof::BootLifecyclePass;
 use crate::chat_event_type::ChatEventType;
 use crate::control::ControlLock;
 use crate::event_cache_ledger::EventCacheLedger;
@@ -376,7 +378,7 @@ impl Store {
 pub struct Store {
   pub(crate) cfg: CharlieBotConfig,
   /// The open sessions directory that anchors each history-identity read to a shorter path walk.
-  sessions_dir: OnceLock<Arc<fs::File>>,
+  sessions_dir: OnceLock<Arc<File>>,
   pub(crate) slots: Vec<MetadataSlot>,
   pub(crate) account_labels: Arc<dyn AccountLabelKeeper>,
   pub(crate) anchor_reconciler: Arc<dyn AnchorFieldReconciler>,
@@ -413,7 +415,7 @@ pub struct Store {
   pub(crate) task_state_tail_cache: StdMutex<HashMap<String, CachedTaskStateTail>>,
   pub(crate) task_state_tail_reads: AtomicU64,
   /// The boot pass's lifecycle verdicts; `None` outside a pass.
-  pub(crate) boot_lifecycle: StdMutex<Option<crate::boot_proof::BootLifecyclePass>>,
+  pub(crate) boot_lifecycle: StdMutex<Option<BootLifecyclePass>>,
   /// The activity memo: each node's verdict keyed by the node's run-record generation and history identity.
   pub(crate) activity_cache: StdMutex<HashMap<String, CachedActivity>>,
   /// Each session's run-record generation, the key of its activity verdict.
@@ -591,14 +593,14 @@ impl Store {
   ///
   /// The handle is opened once and held for the store's life. A read through it resolves the current
   /// directory entry, so a replaced history file still reads its new inode.
-  pub(crate) fn sessions_dir_handle(&self) -> StoreResult<Option<Arc<fs::File>>> {
+  pub(crate) fn sessions_dir_handle(&self) -> StoreResult<Option<Arc<File>>> {
     if let Some(handle) = self.sessions_dir.get() {
       return Ok(Some(Arc::clone(handle)));
     }
     let dir = self.cfg.sessions_dir();
-    let handle = match fs::File::open(&dir) {
+    let handle = match File::open(&dir) {
       Ok(handle) => handle,
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+      Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
       Err(error) => return Err(crate::path_error(&dir, error)),
     };
     Ok(Some(Arc::clone(self.sessions_dir.get_or_init(|| Arc::new(handle)))))
@@ -714,7 +716,7 @@ impl Store {
     self.activity_cache.lock().expect("activity cache mutex is not poisoned").remove(session_id);
   }
 
-  pub(crate) async fn lock_for(&self, session_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+  pub(crate) async fn lock_for(&self, session_id: &str) -> OwnedMutexGuard<()> {
     let lock = {
       let mut locks = self.metadata_locks.lock().expect("metadata lock map mutex is not poisoned");
       Arc::clone(locks.entry(session_id.to_string()).or_insert_with(|| Arc::new(Mutex::new(()))))

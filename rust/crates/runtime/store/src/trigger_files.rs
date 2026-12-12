@@ -5,7 +5,8 @@
 
 #[cfg(test)]
 use std::collections::HashMap;
-use std::fs::{self, Metadata};
+use std::fs::{self, DirEntry, Metadata};
+use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -14,6 +15,7 @@ use anyhow::Context;
 use charliebot_core::fsutil;
 use charliebot_core::memo::BoundedMemo;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use uuid::Uuid;
 
 use crate::layout;
@@ -26,7 +28,7 @@ const TRIGGER_STATE_VERDICT_LIMIT: usize = 1024;
 const TRIGGER_WALK_MEMO_LIMIT: usize = 4096;
 
 type TriggerWalkMemo = StatSignatureMemo<(PathBuf, u32), Arc<Vec<(PathBuf, Metadata)>>>;
-type TriggerMetaMemo = StatSignatureMemo<PathBuf, Arc<serde_json::Value>>;
+type TriggerMetaMemo = StatSignatureMemo<PathBuf, Arc<Value>>;
 type TriggerStateMemo = BoundedMemo<PathBuf, (FileSignature, usize, Option<UtcDateTime>)>;
 
 static TRIGGER_WALKS: OnceLock<Mutex<TriggerWalkMemo>> = OnceLock::new();
@@ -89,7 +91,7 @@ pub fn read_trigger_files(triggers_dir: impl AsRef<Path>) -> anyhow::Result<Vec<
   let triggers_dir = triggers_dir.as_ref();
   let files = match iter_trigger_file_stats(triggers_dir) {
     Ok(files) => files,
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
     Err(error) => return Err(error).with_context(|| format!("read {}", triggers_dir.display())),
   };
   files.iter().map(|(path, _)| read_trigger(path)).collect()
@@ -108,7 +110,7 @@ fn iter_trigger_file_stats_at(
     return Ok(files);
   }
   let mut entries = fs::read_dir(triggers_dir)?.collect::<std::io::Result<Vec<_>>>()?;
-  entries.sort_by_key(fs::DirEntry::file_name);
+  entries.sort_by_key(DirEntry::file_name);
   let mut files = Vec::new();
   for entry in entries {
     if !entry.file_name().to_string_lossy().ends_with(".json") {
@@ -118,7 +120,7 @@ fn iter_trigger_file_stats_at(
     let metadata = match fs::metadata(&path) {
       Ok(metadata) if metadata.is_file() => metadata,
       Ok(_) => continue,
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+      Err(error) if error.kind() == ErrorKind::NotFound => continue,
       Err(error) => return Err(error),
     };
     files.push((path, metadata));
@@ -138,7 +140,7 @@ pub fn pending_trigger_state(triggers_dir: impl AsRef<Path>) -> (usize, Option<U
   let observed_ns = clock_ns();
   let dir_stat = match fs::metadata(triggers_dir) {
     Ok(metadata) => metadata,
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return (0, None),
+    Err(error) if error.kind() == ErrorKind::NotFound => return (0, None),
     Err(error) => {
       tracing::debug!(path = %triggers_dir.display(), error = %error, "trigger_directory_read_failed");
       return (0, None);
@@ -153,7 +155,7 @@ pub fn pending_trigger_state(triggers_dir: impl AsRef<Path>) -> (usize, Option<U
   }
   let trigger_files = match iter_trigger_file_stats_at(triggers_dir, &dir_stat, observed_ns) {
     Ok(files) => files,
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return (0, None),
+    Err(error) if error.kind() == ErrorKind::NotFound => return (0, None),
     Err(error) => {
       tracing::debug!(path = %triggers_dir.display(), error = %error, "trigger_directory_read_failed");
       return (0, None);
@@ -181,11 +183,11 @@ pub fn pending_trigger_state(triggers_dir: impl AsRef<Path>) -> (usize, Option<U
       }
       trigger
     };
-    if trigger.get("status").and_then(serde_json::Value::as_str) != Some("pending") {
+    if trigger.get("status").and_then(Value::as_str) != Some("pending") {
       continue;
     }
     pending_count += 1;
-    if let Some(fire_at) = trigger.get(FIRE_AT_FIELD).and_then(serde_json::Value::as_str)
+    if let Some(fire_at) = trigger.get(FIRE_AT_FIELD).and_then(Value::as_str)
       && let Ok(parsed) = UtcDateTime::parse(fire_at)
     {
       next_trigger = Some(next_trigger.map_or(parsed, |current: UtcDateTime| current.min(parsed)));

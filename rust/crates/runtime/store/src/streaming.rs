@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use charliebot_core::event_types;
 use serde_json::{Value, json};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use tokio::sync::oneshot::{self, Sender};
+use tokio::time::Instant;
 
 use crate::chat_event_type::{ChatEventType, UnnamedPass};
 use crate::{StoreError, StoreResult};
@@ -43,7 +45,7 @@ const PREVIEW_HIDING_TYPES: &[&str] = &["message", event_types::ASSISTANT_ERROR,
 #[derive(Default)]
 struct StreamingState {
   channels: HashMap<String, ChannelState>,
-  sockets: HashMap<u64, mpsc::UnboundedSender<CloseRequest>>,
+  sockets: HashMap<u64, UnboundedSender<CloseRequest>>,
   next_subscriber_id: u64,
   next_socket_id: u64,
   next_window_id: u64,
@@ -51,7 +53,7 @@ struct StreamingState {
 
 #[derive(Default)]
 struct ChannelState {
-  subscribers: HashMap<u64, mpsc::UnboundedSender<String>>,
+  subscribers: HashMap<u64, UnboundedSender<String>>,
   stream_window: Option<StreamWindow>,
 }
 
@@ -69,7 +71,7 @@ struct StreamingInner {
 pub struct Subscription {
   channel: String,
   id: u64,
-  receiver: mpsc::UnboundedReceiver<String>,
+  receiver: UnboundedReceiver<String>,
   manager: Weak<StreamingInner>,
   active: bool,
 }
@@ -101,12 +103,12 @@ impl Drop for Subscription {
 }
 
 /// The shutdown's request that one open socket send its close frame. The socket replies with the send's outcome.
-pub type CloseRequest = oneshot::Sender<Result<(), String>>;
+pub type CloseRequest = Sender<Result<(), String>>;
 
 /// One open WebSocket in the shutdown registry. Dropping it removes the socket from the registry.
 pub struct SocketHandle {
   id: u64,
-  requests: mpsc::UnboundedReceiver<CloseRequest>,
+  requests: UnboundedReceiver<CloseRequest>,
   manager: Weak<StreamingInner>,
 }
 
@@ -202,7 +204,7 @@ impl StreamingManager {
       };
       let inner = Arc::downgrade(&self.inner);
       let channel = channel.to_string();
-      let deadline = tokio::time::Instant::now() + STREAM_COALESCE_INTERVAL;
+      let deadline = Instant::now() + STREAM_COALESCE_INTERVAL;
       tokio::spawn(async move {
         tokio::time::sleep_until(deadline).await;
         end_stream_window(inner, &channel, window_id);
@@ -523,7 +525,7 @@ fn merge_stream_frames(mut previous: Value, next: Value) -> Value {
   previous
 }
 
-async fn close_socket(requests: &mpsc::UnboundedSender<CloseRequest>) -> Result<(), String> {
+async fn close_socket(requests: &UnboundedSender<CloseRequest>) -> Result<(), String> {
   let (reply, outcome) = oneshot::channel();
   requests.send(reply).map_err(|_| "the socket ended before the shutdown reached it".to_string())?;
   outcome.await.map_err(|_| "the socket ended before it replied".to_string())?

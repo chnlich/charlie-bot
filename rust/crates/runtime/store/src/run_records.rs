@@ -1,16 +1,19 @@
 //! Persisted run records and their chat-log facts.
 
 use std::collections::{HashMap, HashSet};
-use std::fmt;
-use std::fs;
+use std::fmt::{self, Display, Formatter};
+use std::fs::{self, DirEntry};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
+use std::vec::IntoIter;
 
 use anyhow::Context;
 use charliebot_core::event_types;
 use charliebot_core::fsutil;
+use charliebot_core::fsutil::FileBytes;
 use charliebot_core::logging::STORE_LOG_TARGET;
 use charliebot_core::metadata_slot::METADATA_FILE_NAME;
 use charliebot_core::ndjson::trim_horizontal_space;
@@ -159,8 +162,8 @@ pub enum EventReadError {
   Json(serde_json::Error),
 }
 
-impl fmt::Display for EventReadError {
-  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Display for EventReadError {
+  fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
     match self {
       Self::Io(error) => write!(formatter, "{error}"),
       Self::Json(error) => write!(formatter, "{error}"),
@@ -174,8 +177,8 @@ impl fmt::Display for EventReadError {
 /// whether that means no events.
 pub fn read_event_values(path: &Path) -> Result<Vec<Value>, EventReadError> {
   let bytes = read_log_bytes_or_missing(path)?;
-  let text = String::from_utf8(bytes)
-    .map_err(|error| EventReadError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, error)))?;
+  let text =
+    String::from_utf8(bytes).map_err(|error| EventReadError::Io(std::io::Error::new(ErrorKind::InvalidData, error)))?;
   text.lines().map(|line| decode_event_line(line).map_err(EventReadError::Json)).collect()
 }
 
@@ -183,7 +186,7 @@ pub fn read_event_values(path: &Path) -> Result<Vec<Value>, EventReadError> {
 /// callers that read a missing log as "no events" keep that decision.
 fn read_log_bytes_or_missing(path: &Path) -> Result<Vec<u8>, EventReadError> {
   let Some(log) = run_logs::resolve(path) else {
-    return Err(EventReadError::Io(std::io::Error::new(std::io::ErrorKind::NotFound, path.display().to_string())));
+    return Err(EventReadError::Io(std::io::Error::new(ErrorKind::NotFound, path.display().to_string())));
   };
   Ok(log.read_bytes().map_err(EventReadError::Io)?.map(|bytes| bytes.to_vec()).unwrap_or_default())
 }
@@ -211,10 +214,10 @@ pub fn visit_events_from_end<T>(
 /// the first 256 bytes skips a line without parsing it. Each line's start is one backward `memrchr` from the
 /// previous line's start, so a walk that stops at a line leaves the older bytes unscanned.
 pub struct NewestFirstEvents<'k> {
-  map: Option<fsutil::FileBytes>,
+  map: Option<FileBytes>,
   end: usize,
   keep_types: &'k [&'k str],
-  pending: std::vec::IntoIter<Value>,
+  pending: IntoIter<Value>,
   stats: EventScanStats,
 }
 
@@ -738,7 +741,7 @@ impl Store {
     let root = self.runs_root(session_id);
     let entries = match fs::read_dir(&root) {
       Ok(entries) => entries,
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Some(Vec::new())),
+      Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Some(Vec::new())),
       Err(error) => return Err(path_error(&root, error)),
     };
     let mut records = Vec::new();
@@ -1354,16 +1357,16 @@ impl Store {
 fn read_run_path(path: &Path) -> StoreResult<Option<RunRecord>> {
   match read_run_record_file(path) {
     Ok(record) => Ok(Some(record)),
-    Err(MetadataReadError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+    Err(MetadataReadError::Io(error)) if error.kind() == ErrorKind::NotFound => Ok(None),
     Err(MetadataReadError::Io(error)) => Err(path_error(path, error)),
     Err(error) => Err(StoreError::new(format!("run metadata unreadable at {}: {error}", path.display()))),
   }
 }
 
-fn read_directory(path: &Path, missing_is_empty: bool) -> StoreResult<Vec<fs::DirEntry>> {
+fn read_directory(path: &Path, missing_is_empty: bool) -> StoreResult<Vec<DirEntry>> {
   let entries = match fs::read_dir(path) {
     Ok(entries) => entries,
-    Err(error) if missing_is_empty && error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+    Err(error) if missing_is_empty && error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
     Err(error) => return Err(path_error(path, error)),
   };
   entries.map(|entry| entry.map_err(|error| path_error(path, error))).collect()

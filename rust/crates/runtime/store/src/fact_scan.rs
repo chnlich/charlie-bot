@@ -15,6 +15,8 @@
 //! A session with archived events scans its archive files first, with the same line rule, and folds them ahead of the
 //! live log. The seal then also keys on the session's `archive_offset`, the count of archived events it folded.
 
+use std::fmt::Formatter;
+use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -22,6 +24,7 @@ use std::time::Instant;
 
 use charliebot_core::event_types;
 use charliebot_core::fsutil;
+use charliebot_core::fsutil::FileBytes;
 use charliebot_core::logging::STORE_LOG_TARGET;
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 
@@ -265,7 +268,7 @@ impl Store {
     let bytes = match fsutil::read_or_map_file(&checkpoint_path) {
       Ok(Some(bytes)) => Arc::new(bytes),
       Ok(None) => return Ok(None),
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+      Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
       Err(error) => {
         tracing::warn!(
           target: STORE_LOG_TARGET,
@@ -480,7 +483,7 @@ impl Store {
     let bytes = match fsutil::read_or_map_file(&checkpoint_path) {
       Ok(Some(bytes)) => Arc::new(bytes),
       Ok(None) => return Ok(None),
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+      Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
       Err(error) => {
         tracing::warn!(
           target: STORE_LOG_TARGET,
@@ -556,10 +559,10 @@ impl Store {
 }
 
 /// The bytes of one event log, read whole when small and mapped otherwise.
-fn read_log(path: &Path) -> StoreResult<Option<fsutil::FileBytes>> {
+fn read_log(path: &Path) -> StoreResult<Option<FileBytes>> {
   match fsutil::read_or_map_file(path) {
     Ok(bytes) => Ok(bytes),
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
     Err(error) => Err(crate::path_error(path, error)),
   }
 }
@@ -709,7 +712,7 @@ impl<'de> DeserializeSeed<'de> for HeadSeed {
     impl<'de> Visitor<'de> for HeadVisitor {
       type Value = Option<LineHead>;
 
-      fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+      fn expecting(&self, formatter: &mut Formatter) -> std::fmt::Result {
         formatter.write_str("any JSON value")
       }
 
@@ -761,7 +764,7 @@ impl<'de> DeserializeSeed<'de> for HeadKeySeed {
     impl<'de> Visitor<'de> for HeadKeyVisitor {
       type Value = HeadKey;
 
-      fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+      fn expecting(&self, formatter: &mut Formatter) -> std::fmt::Result {
         formatter.write_str("an object key")
       }
 
@@ -791,7 +794,7 @@ impl<'de> DeserializeSeed<'de> for StrSeed {
     impl<'de> Visitor<'de> for StrVisitor {
       type Value = Option<Box<str>>;
 
-      fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+      fn expecting(&self, formatter: &mut Formatter) -> std::fmt::Result {
         formatter.write_str("any JSON value")
       }
 
@@ -831,7 +834,7 @@ impl<'de> DeserializeSeed<'de> for Skip {
     impl<'de> Visitor<'de> for SkipVisitor {
       type Value = ();
 
-      fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+      fn expecting(&self, formatter: &mut Formatter) -> std::fmt::Result {
         formatter.write_str("any JSON value")
       }
 
@@ -870,7 +873,7 @@ impl<'de> DeserializeSeed<'de> for SkipKey {
     impl<'de> Visitor<'de> for SkipKeyVisitor {
       type Value = ();
 
-      fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+      fn expecting(&self, formatter: &mut Formatter) -> std::fmt::Result {
         formatter.write_str("an object key")
       }
 

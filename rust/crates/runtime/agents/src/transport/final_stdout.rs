@@ -4,9 +4,13 @@
 //! materialize the same event log from the captured files, then deliver it through the raw-log cursor.
 
 use std::ffi::OsString;
+use std::fmt::{Display, Formatter};
 use std::fs;
-use std::path::Path;
+use std::fs::OpenOptions;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
@@ -15,8 +19,12 @@ use charliebot_core::proc_status;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::backend::{AgentBackend, FinalStdoutOutcome, LaunchArgs};
 use charliebot_store::run_records::{RAW_LOG_NAME, STDERR_LOG_NAME, STDOUT_LOG_NAME};
+use nix::sys::signal::{SigHandler, Signal};
+use serde::Serialize;
+use serde_json::Map;
 
 use super::spawn;
+use super::spawn::SpawnSpec;
 
 pub const SUPERVISOR_ARG: &str = "--supervise-final-stdout";
 const CONTEXT_NAME: &str = "final_stdout.context.json";
@@ -27,8 +35,8 @@ const OUTCOME_NAME: &str = "final_stdout.outcome.json";
 /// A completed capture whose backend guard failed after its events were delivered.
 pub struct GuardError(pub String);
 
-impl std::fmt::Display for GuardError {
-  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for GuardError {
+  fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
     self.0.fmt(formatter)
   }
 }
@@ -49,8 +57,8 @@ pub fn supervise(args: &[OsString]) -> anyhow::Result<()> {
   let directory = Path::new(directory);
   let context: CaptureContext = serde_json::from_slice(&fs::read(directory.join(CONTEXT_NAME))?)?;
   let [program, arguments @ ..] = context.command.as_slice() else { bail!("supervised command is empty") };
-  let stdout = fs::OpenOptions::new().append(true).open(directory.join(STDOUT_LOG_NAME))?;
-  let stderr = fs::OpenOptions::new().append(true).open(directory.join(STDERR_LOG_NAME))?;
+  let stdout = OpenOptions::new().append(true).open(directory.join(STDOUT_LOG_NAME))?;
+  let stderr = OpenOptions::new().append(true).open(directory.join(STDERR_LOG_NAME))?;
   // The agent starts before the supervisor catches SIGTERM. Until the handler is installed, a group SIGTERM ends the
   // supervisor and any agent with the default action, so no stop is absorbed. After it, the supervisor survives the
   // group SIGTERM to record the agent's wait status, and the agent, which has the default SIGTERM disposition after its
@@ -58,9 +66,9 @@ pub fn supervise(args: &[OsString]) -> anyhow::Result<()> {
   let spawned = Command::new(program).args(arguments).stdin(Stdio::inherit()).stdout(stdout).stderr(stderr).spawn();
   let status = match spawned {
     Ok(mut agent) => {
-      let handler = nix::sys::signal::SigHandler::Handler(wait_for_agent);
+      let handler = SigHandler::Handler(wait_for_agent);
       // SAFETY: `wait_for_agent` is an empty `extern "C"` function, so running it in a signal context touches no state.
-      unsafe { nix::sys::signal::signal(nix::sys::signal::Signal::SIGTERM, handler) }?;
+      unsafe { nix::sys::signal::signal(Signal::SIGTERM, handler) }?;
       agent
         .wait()
         .map(|status| proc_status::code_of(status).expect("an exit status has a code or signal"))
@@ -74,17 +82,17 @@ pub fn supervise(args: &[OsString]) -> anyhow::Result<()> {
 
 /// Prepare capture files and the supervisor command before the spawn gate opens.
 pub fn prepare(
-  spec: &spawn::SpawnSpec,
+  spec: &SpawnSpec,
   directory: &Path,
   launch: &LaunchArgs,
   supervisor: Option<&Path>,
-) -> anyhow::Result<spawn::SpawnSpec> {
+) -> anyhow::Result<SpawnSpec> {
   fs::write(directory.join(STDOUT_LOG_NAME), [])?;
   fs::write(directory.join(STDERR_LOG_NAME), [])?;
   for name in [EXIT_NAME, OUTCOME_NAME, RAW_LOG_NAME, charliebot_store::run_records::CURSOR_NAME] {
     match fs::remove_file(directory.join(name)) {
       Ok(()) => {}
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+      Err(error) if error.kind() == ErrorKind::NotFound => {}
       Err(error) => return Err(error.into()),
     }
   }
@@ -136,7 +144,7 @@ pub fn materialize(
     }
     let text = String::from_utf8(bytes)?;
     charliebot_core::fsutil::atomic_write_text_synced(&raw_path, &text)?;
-    fs::OpenOptions::new()
+    OpenOptions::new()
       .write(true)
       .open(raw_path)?
       .set_modified(fs::metadata(directory.join(STDOUT_LOG_NAME))?.modified()?)?;
@@ -146,7 +154,7 @@ pub fn materialize(
 
 /// The wait for a captured process and the preparation of the raw log, before recovery follows its persisted cursor.
 pub async fn recover(
-  registry: std::sync::Arc<RuntimeHooks>,
+  registry: Arc<RuntimeHooks>,
   option: Option<&BackendOption>,
   cfg: &CharlieBotConfig,
   directory: &Path,
@@ -156,7 +164,7 @@ pub async fn recover(
 ) -> anyhow::Result<()> {
   let context = match fs::read(directory.join(CONTEXT_NAME)) {
     Ok(bytes) => bytes,
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
     Err(error) => return Err(error.into()),
   };
   while is_alive() {
@@ -175,7 +183,7 @@ pub async fn recover(
     instructions_file: None,
     cgroup_session_id: None,
     remote_launch: None,
-    backend_kwargs: serde_json::Map::new(),
+    backend_kwargs: Map::new(),
     manager_turn: false,
   };
   let option = option.context("a captured final-stdout run needs its backend option")?;
@@ -188,7 +196,7 @@ pub async fn recover(
 pub fn read_outcome(directory: &Path) -> anyhow::Result<Option<FinalStdoutOutcome>> {
   match fs::read(directory.join(OUTCOME_NAME)) {
     Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
     Err(error) => Err(error.into()),
   }
 }
@@ -198,7 +206,7 @@ pub fn read_outcome(directory: &Path) -> anyhow::Result<Option<FinalStdoutOutcom
 pub fn process_exit_code(directory: &Path, observed_exit: Option<i32>) -> anyhow::Result<i32> {
   match fs::read(directory.join(EXIT_NAME)) {
     Ok(bytes) => serde_json::from_slice::<Result<i32, String>>(&bytes)?.map_err(anyhow::Error::msg),
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(observed_exit.unwrap_or(-1)),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(observed_exit.unwrap_or(-1)),
     Err(error) => Err(error.into()),
   }
 }
@@ -206,7 +214,7 @@ pub fn process_exit_code(directory: &Path, observed_exit: Option<i32>) -> anyhow
 extern "C" fn wait_for_agent(_signal: libc::c_int) {}
 
 /// The capture's last output write, including a process that ended before event projection.
-pub fn completion_path(directory: &Path) -> std::path::PathBuf {
+pub fn completion_path(directory: &Path) -> PathBuf {
   if is_capture(directory) { directory.join(STDOUT_LOG_NAME) } else { directory.join(RAW_LOG_NAME) }
 }
 
@@ -220,7 +228,7 @@ pub fn event_buffer_limit(directory: &Path, configured: usize) -> usize {
   if is_capture(directory) { usize::MAX } else { configured }
 }
 
-fn write_json(path: &Path, value: &impl serde::Serialize) -> anyhow::Result<()> {
+fn write_json(path: &Path, value: &impl Serialize) -> anyhow::Result<()> {
   let text = serde_json::to_string(value)?;
   charliebot_core::fsutil::atomic_write_text_synced(path, &text)?;
   Ok(())

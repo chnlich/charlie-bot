@@ -2,6 +2,7 @@
 
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -19,9 +20,14 @@ use charliebot_services::backend::{
 use charliebot_store::run_logs::AGENT_STDOUT_LOG_NAME;
 use charliebot_store::run_records::{RAW_LOG_NAME, STDERR_LOG_NAME};
 use futures_util::future::BoxFuture;
-use serde_json::Value;
+use nix::sys::signal::Signal;
+use nix::unistd::Pid;
+use serde_json::{Map, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::watch;
+use tokio::net::unix::pipe::Receiver;
+use tokio::process::Command;
+use tokio::sync::watch::{self, Sender};
+use tokio::task::JoinHandle;
 
 use crate::launch_loop::{self, ChildEnvPolicy};
 use crate::transport::cgroup::{SessionCgroup, SessionCgroupConfig};
@@ -248,7 +254,7 @@ impl AgentRunner {
     }
     let buffer_limit = self.launch.buffer_limit.unwrap_or(follow::DEFAULT_BUFFER_LIMIT);
     let original_program = command.first().context("backend command is empty")?.clone();
-    let (program, args): (std::ffi::OsString, Vec<std::ffi::OsString>) =
+    let (program, args): (OsString, Vec<OsString>) =
       if request.child_waits_for_spawn_callback && transport != TransportKind::FinalStdout {
         let mut args =
           vec!["-c".into(), "kill -STOP $$; exec \"$@\"".into(), "charliebot-run-gate".into(), original_program.into()];
@@ -295,7 +301,7 @@ impl AgentRunner {
       Some(prompt) => (Some(prompt), None),
       None => (None, None),
     };
-    let mut stdin_task: Option<tokio::task::JoinHandle<std::io::Result<()>>> = match plain_prompt {
+    let mut stdin_task: Option<JoinHandle<std::io::Result<()>>> = match plain_prompt {
       Some(prompt) => {
         let mut stdin = stdin_slot.take().context("agent stdin was not piped")?;
         Some(tokio::spawn(async move {
@@ -348,7 +354,7 @@ impl AgentRunner {
           if result.is_err() {
             stdin_failed_task.store(true, Ordering::Release);
             if input_fifo {
-              kill::kill_process_group(pid, nix::sys::signal::Signal::SIGTERM);
+              kill::kill_process_group(pid, Signal::SIGTERM);
             }
           }
           result
@@ -726,15 +732,13 @@ impl AgentRunner {
     timeout: Duration,
     timeout_event: &'static str,
   ) -> anyhow::Result<bool> {
-    if active.exit.borrow().is_some()
-      || !kill::kill_process_group_for_identity(&active.identity, nix::sys::signal::Signal::SIGTERM)?
-    {
+    if active.exit.borrow().is_some() || !kill::kill_process_group_for_identity(&active.identity, Signal::SIGTERM)? {
       return Ok(false);
     }
     if wait_for_exit(active, timeout).await?.is_none() {
       log_timeout(timeout_event, active.pid);
       if active.exit.borrow().is_none() {
-        kill::kill_process_group_for_identity(&active.identity, nix::sys::signal::Signal::SIGKILL)?;
+        kill::kill_process_group_for_identity(&active.identity, Signal::SIGKILL)?;
       }
       wait_for_exit(active, Duration::from_secs(30)).await?;
     }
@@ -789,8 +793,8 @@ impl Drop for SpawnGate {
       return;
     }
     if identity::read_pid_stat(*pid).is_some_and(|stat| Some(&stat.pid_start) == pid_start.as_ref()) {
-      let process = nix::unistd::Pid::from_raw(i32::try_from(*pid).expect("process id fits pid_t"));
-      if let Err(error) = nix::sys::signal::kill(process, nix::sys::signal::Signal::SIGKILL) {
+      let process = Pid::from_raw(i32::try_from(*pid).expect("process id fits pid_t"));
+      if let Err(error) = nix::sys::signal::kill(process, Signal::SIGKILL) {
         tracing::warn!(target: AGENTS_LOG_TARGET, pid, error = %error, "spawn_gate_kill_failed");
       }
     }
@@ -807,7 +811,7 @@ async fn wait_until_stopped_or_terminate(child: &mut AgentChild) -> anyhow::Resu
   Ok(())
 }
 
-async fn reap_child(mut child: AgentChild, sender: watch::Sender<Option<Result<i32, String>>>) {
+async fn reap_child(mut child: AgentChild, sender: Sender<Option<Result<i32, String>>>) {
   let result = child
     .wait()
     .await
@@ -845,7 +849,7 @@ async fn wait_for_exit(active: &ActiveProcess, timeout: Duration) -> anyhow::Res
 }
 
 async fn finish_stdin(
-  task: Option<tokio::task::JoinHandle<std::io::Result<()>>>,
+  task: Option<JoinHandle<std::io::Result<()>>>,
   timeout: Duration,
   pid: u32,
 ) -> anyhow::Result<()> {
@@ -878,7 +882,7 @@ pub async fn capture_process_diagnostics(pid: u32) -> Value {
     Value::from(pgid)
   };
   let pgid_for_command = pgid_field.as_i64().unwrap_or(i64::from(pid));
-  let mut diagnostics = serde_json::Map::from_iter([
+  let mut diagnostics = Map::from_iter([
     ("captured_at".to_string(), Value::String(charliebot_core::timefmt::utc_now_iso())),
     ("pid".to_string(), Value::from(pid)),
     ("pgid".to_string(), pgid_field),
@@ -918,14 +922,9 @@ async fn read_merged_output(program: &str, args: &[String]) -> std::io::Result<V
   let (reader, writer) = std::io::pipe()?;
   let stderr = writer.try_clone()?;
   // The command holds the write ends until this statement ends, so the reader sees EOF when the child exits.
-  let mut child = tokio::process::Command::new(program)
-    .args(args)
-    .stdin(Stdio::null())
-    .stdout(writer)
-    .stderr(stderr)
-    .kill_on_drop(true)
-    .spawn()?;
-  let mut output = tokio::net::unix::pipe::Receiver::from_owned_fd(reader.into())?;
+  let mut child =
+    Command::new(program).args(args).stdin(Stdio::null()).stdout(writer).stderr(stderr).kill_on_drop(true).spawn()?;
+  let mut output = Receiver::from_owned_fd(reader.into())?;
   let mut bytes = Vec::new();
   output.read_to_end(&mut bytes).await?;
   child.wait().await?;

@@ -2,6 +2,7 @@
 //! relayed when the lifecycle asks, and each of its events is persisted to the run's events log and broadcast on the
 //! thread's channel. The terminal events close the run.
 
+use std::fmt::{Display, Formatter};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -11,7 +12,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::Context;
 use charliebot_agents::agent_environment;
-use charliebot_agents::backend_pool::{self, QUOTA_ERROR_PATTERNS};
+use charliebot_agents::backend_pool::{self, MemberFailure, QUOTA_ERROR_PATTERNS};
 use charliebot_agents::backend_types::{self, BuiltBackend};
 use charliebot_agents::event_builders;
 use charliebot_agents::gh_wrapper;
@@ -23,7 +24,9 @@ use charliebot_agents::runs;
 use charliebot_agents::temporary_unavailable::is_temporary_unavailable_error;
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_agents::transport::cursor;
+use charliebot_agents::transport::final_stdout::GuardError;
 use charliebot_agents::transport::follow;
+use charliebot_agents::transport::follow::EventEndedRun;
 use charliebot_agents::transport::identity::ProcessIdentity;
 use charliebot_agents::transport::kill;
 use charliebot_agents::transport::recovery;
@@ -48,6 +51,7 @@ use charliebot_services::hooks::FeatureContext;
 
 use crate::backend_retry;
 use crate::completion::TaskCompletion;
+use crate::midturn_delivery::FreshTranslate;
 use crate::run_support::{
   StreamEvent, extra_flags_of, read_stderr_tail, stream_event_channel, subprocess_buffer_bytes,
 };
@@ -88,30 +92,30 @@ pub struct QuotaExhaustedError {
   message: String,
   pub resets_at: Option<OffsetDateTime>,
   retry_after: Option<RetryAfter>,
-  failure: backend_pool::MemberFailure,
+  failure: MemberFailure,
   account_label: Option<String>,
 }
 
 impl QuotaExhaustedError {
   pub fn new(message: impl Into<String>, resets_at: Option<OffsetDateTime>) -> Self {
-    Self::with_failure(message, resets_at, backend_pool::MemberFailure::Quota)
+    Self::with_failure(message, resets_at, MemberFailure::Quota)
   }
 
   /// The error of a member that refused authentication or model access.
   pub fn refused(message: impl Into<String>) -> Self {
-    Self::with_failure(message, None, backend_pool::MemberFailure::AccessRefused)
+    Self::with_failure(message, None, MemberFailure::AccessRefused)
   }
 
   pub(crate) fn with_failure(
     message: impl Into<String>,
     resets_at: Option<OffsetDateTime>,
-    failure: backend_pool::MemberFailure,
+    failure: MemberFailure,
   ) -> Self {
     Self { message: message.into(), resets_at, retry_after: None, failure, account_label: None }
   }
 
   /// How the shared classification sorts this failure.
-  pub fn failure(&self) -> backend_pool::MemberFailure {
+  pub fn failure(&self) -> MemberFailure {
     self.failure
   }
 
@@ -125,8 +129,8 @@ impl QuotaExhaustedError {
   }
 }
 
-impl std::fmt::Display for QuotaExhaustedError {
-  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for QuotaExhaustedError {
+  fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
     formatter.write_str(&self.message)
   }
 }
@@ -437,7 +441,7 @@ impl Worker {
             let ended = error.downcast_ref::<QuotaExhaustedError>().is_some();
             let message = format!("{error:#}");
             *failure.lock().expect("resume failure mutex is not poisoned") = Some(error);
-            Err(if ended { std::io::Error::other(follow::EventEndedRun) } else { std::io::Error::other(message) })
+            Err(if ended { std::io::Error::other(EventEndedRun) } else { std::io::Error::other(message) })
           }
         }
       }
@@ -482,7 +486,7 @@ impl Worker {
     if let Some(outcome) = charliebot_agents::transport::final_stdout::read_outcome(&self.data_dir)?
       && let Some(error) = outcome.guard_error
     {
-      return Err(charliebot_agents::transport::final_stdout::GuardError(error).into());
+      return Err(GuardError(error).into());
     }
 
     let exit_code = if follow_failed {
@@ -933,7 +937,7 @@ impl RunProcess for WorkerProcess<'_> {
         let error = keyed_run_failure(error, self.worker.improve_host().is_some());
         let Some(quota) = error.downcast_ref::<QuotaExhaustedError>() else { return Err(error) };
         // Only a spent quota waits on its stated reset on this member; a refusal never retries where it was refused.
-        if quota.failure() != backend_pool::MemberFailure::Quota {
+        if quota.failure() != MemberFailure::Quota {
           return Err(error);
         }
         let Some(retry) = quota.retry_after else { return Err(error) };
@@ -959,7 +963,7 @@ impl RunProcess for WorkerProcess<'_> {
 /// What the follow of a resumed run's first process needs: the translator that replays the delivered prefix, the cursor
 /// where the follow starts, and the liveness and silence checks of that process.
 struct ResumeFollow {
-  translator: crate::midturn_delivery::FreshTranslate,
+  translator: FreshTranslate,
   midturn_state: Option<Arc<DeliveryState>>,
   input_fifo: bool,
   cursor_offset: u64,
@@ -1012,7 +1016,7 @@ fn is_improve_token_short_exit(exit_code: i32, stderr: &str) -> bool {
 
 fn improve_token_short_failure(exit_code: i32, stderr: &str, is_remote_launch: bool) -> Option<QuotaExhaustedError> {
   if is_remote_launch && is_improve_token_short_exit(exit_code, stderr) {
-    Some(QuotaExhaustedError::with_failure(stderr, None, backend_pool::MemberFailure::TokenShort))
+    Some(QuotaExhaustedError::with_failure(stderr, None, MemberFailure::TokenShort))
   } else {
     None
   }
@@ -1025,7 +1029,7 @@ fn improve_token_short_failure(exit_code: i32, stderr: &str, is_remote_launch: b
 fn keyed_run_failure(error: anyhow::Error, keyed: bool) -> anyhow::Error {
   let Some(quota) = error.downcast_ref::<QuotaExhaustedError>() else { return error };
   if keyed && quota.failure().is_refusal() {
-    QuotaExhaustedError::with_failure(quota.message.clone(), None, backend_pool::MemberFailure::TokenShort).into()
+    QuotaExhaustedError::with_failure(quota.message.clone(), None, MemberFailure::TokenShort).into()
   } else {
     error
   }
@@ -1237,14 +1241,14 @@ async fn handle_event<W: LaunchWatch + ?Sized>(
   if event_type == ET::RESULT && event.get(ET::IS_ERROR) == Some(&Value::Bool(true)) {
     let text = text_repr::value_str(event.get("result").context("an errored result carries its result text")?);
     let failure = if backend_pool::is_temporary_unavailable_result(&event) {
-      backend_pool::MemberFailure::Quota
+      MemberFailure::Quota
     } else {
       backend_pool::classify_member_failure(&text, None)
     };
     // A watch that already decided to move the run owns the errored result too: a rejected login's 429 result is the
     // same quota the watch relays past, so the run continues on another login instead of ending here.
     let owned_by_watch = watched && (failure.is_refusal() || relay_decided);
-    if failure != backend_pool::MemberFailure::Other && !owned_by_watch {
+    if failure != MemberFailure::Other && !owned_by_watch {
       sink.append(&event)?;
       let account_label =
         (!backend_pool::is_temporary_unavailable_result(&event)).then(|| account.map(str::to_string)).flatten();

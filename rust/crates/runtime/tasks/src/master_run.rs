@@ -1,7 +1,8 @@
 //! Manager turn process execution and recovery.
 
+use std::fmt::{Display, Formatter};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -11,12 +12,14 @@ use charliebot_agents::backend_types;
 use charliebot_agents::launch_loop::{self, ProcessResult, RunProcess};
 use charliebot_agents::model_pool::unresolved;
 use charliebot_agents::runner::{AgentRunner, RunRequest};
+use charliebot_agents::transport::cgroup::SessionCgroupConfig;
+use charliebot_agents::transport::recovery::TypeLineFilter;
 use charliebot_agents::transport::{cursor, follow, identity, recovery};
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types;
 use charliebot_services::backend::{
   ContextStateFn as TurnContextStateFn, EXTRA_FLAGS_BACKEND_KWARG, Env, Launch, LaunchArgs, LaunchContext, LaunchKind,
-  LaunchWatch, MemberFailure,
+  LaunchRefused, LaunchWatch, MemberFailure,
 };
 use charliebot_services::hooks::FeatureContext;
 use charliebot_store::StoreError;
@@ -24,10 +27,12 @@ use charliebot_store::metadata::{NATIVE_BACKEND, SessionMetadata, UtcDateTime};
 use charliebot_store::run_records::{CURSOR_NAME, MIDTURN_INPUT_FIFO_NAME, RAW_LOG_NAME, RunKind, STDERR_LOG_NAME};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
+use time::OffsetDateTime;
 
 use crate::backend_retry;
 use crate::completion::RUN_NOT_RERUN_CLOSING;
 use crate::master_state::{ContextStateFn, RunTracking, SessionCallbacks, WorkItem};
+use crate::midturn_delivery::FreshTranslate;
 use crate::refused_turn;
 use crate::run_support::{
   extra_flags_of, read_stderr_tail, route_resume_session, stream_event_channel, subprocess_buffer_bytes,
@@ -506,11 +511,11 @@ struct TurnProcess<'a> {
   record_persisted: Arc<AtomicBool>,
   cancelled: Arc<Mutex<Option<bool>>>,
   last_exit_code: Option<i32>,
-  relay_count: Arc<std::sync::atomic::AtomicUsize>,
+  relay_count: Arc<AtomicUsize>,
   was_built: bool,
   automatic_retries: usize,
   /// The reset a retryable backend error stated, read off the turn's last retry candidate.
-  quota_resets_at: Option<time::OffsetDateTime>,
+  quota_resets_at: Option<OffsetDateTime>,
   failure_account_label: Option<String>,
 }
 
@@ -606,7 +611,7 @@ impl RunProcess for TurnProcess<'_> {
           process_prompt.to_string(),
           self.cwd.clone(),
           agent_environment::spawn_base_environment(&self.features)?,
-          charliebot_agents::transport::cgroup::SessionCgroupConfig::from_config(&self.item.cfg),
+          SessionCgroupConfig::from_config(&self.item.cfg),
           Arc::clone(&self.features.hooks),
         );
         request.environment_overlay = self.env.clone();
@@ -828,8 +833,8 @@ impl RunProcess for SurvivorProcess<'_> {
 #[derive(Debug)]
 pub(crate) struct TurnCancelled;
 
-impl std::fmt::Display for TurnCancelled {
-  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for TurnCancelled {
+  fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
     formatter.write_str("manager turn cancelled")
   }
 }
@@ -841,8 +846,8 @@ impl std::error::Error for TurnCancelled {}
 #[derive(Debug)]
 pub(crate) struct TurnLetGo;
 
-impl std::fmt::Display for TurnLetGo {
-  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for TurnLetGo {
+  fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
     formatter.write_str("manager turn let go at shutdown; its process keeps running")
   }
 }
@@ -860,7 +865,7 @@ fn project_fresh_raw(
 ) -> anyhow::Result<Vec<Value>> {
   let translator =
     crate::midturn_delivery::fresh_translate(features, cfg, Some(option), meta, run_id, raw_path.parent())?;
-  let filter = notices_only.then(|| recovery::TypeLineFilter::new([event_types::ASSISTANT]));
+  let filter = notices_only.then(|| TypeLineFilter::new([event_types::ASSISTANT]));
   recovery::project_raw_file(raw_path, translator, filter.as_ref())
 }
 
@@ -921,7 +926,7 @@ pub(crate) async fn run_cc(
   let cc_session_id = Arc::new(Mutex::new(held_native_id));
   let record_persisted = Arc::new(AtomicBool::new(false));
   let cancelled = Arc::new(Mutex::new(None));
-  let relay_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+  let relay_count = Arc::new(AtomicUsize::new(0));
   let session_id = metadata.id.clone();
   let mut process = TurnProcess {
     item,
@@ -967,7 +972,7 @@ pub(crate) async fn run_cc(
       charliebot_services::midturn_delivery::release_run(&process.item.task_run.run_id);
       let covered = cancelled.lock().expect("cancel state mutex is not poisoned").unwrap_or(false);
       tracing::warn!(target: "charliebot_tasks", session = %session_id, action = if covered { "let_go" } else { "terminate" }, "master_cc_cancelled");
-    } else if let Some(refusal) = error.downcast_ref::<charliebot_services::backend::LaunchRefused>() {
+    } else if let Some(refusal) = error.downcast_ref::<LaunchRefused>() {
       tracing::error!(target: "charliebot_tasks", session = %session_id, error = %refusal, failure = ?refusal.failure, "master_cc_launch_refused");
       error_msg = Some(refusal.to_string());
       failure = Some(refusal.failure);
@@ -1054,7 +1059,7 @@ pub(crate) fn is_launch_stopped(error: &anyhow::Error) -> bool {
 fn add_auto_failure_extras(
   error_msg: Option<&str>,
   failure: Option<MemberFailure>,
-  resets_at: Option<time::OffsetDateTime>,
+  resets_at: Option<OffsetDateTime>,
   extras: &mut Map<String, Value>,
 ) {
   let Some(message) = error_msg else { return };
@@ -1084,7 +1089,7 @@ pub(crate) fn build_fresh_translate(
   meta: &SessionMetadata,
   run_id: &str,
   log_dir: &Path,
-) -> anyhow::Result<crate::midturn_delivery::FreshTranslate> {
+) -> anyhow::Result<FreshTranslate> {
   crate::midturn_delivery::fresh_translate(features, cfg, option, meta, run_id, Some(log_dir))
 }
 
@@ -1156,10 +1161,10 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
       let input_fifo = built.backend.input_is_fifo();
       let midturn_run_id = built.backend.midturn_run_id();
       let mut translator = built.backend.translator();
-      let translate: crate::midturn_delivery::FreshTranslate = Box::new(move |event| translator.translate(event));
+      let translate: FreshTranslate = Box::new(move |event| translator.translate(event));
       (translate, state, input_fifo, midturn_run_id)
     }
-    None => (Box::new(|event| Ok(vec![event])) as crate::midturn_delivery::FreshTranslate, None, false, None),
+    None => (Box::new(|event| Ok(vec![event])) as FreshTranslate, None, false, None),
   };
   let replay_path = raw_path.clone();
   let prefix = tokio::task::spawn_blocking(move || {
@@ -1195,7 +1200,7 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
   // The resume follow's acknowledgements join the item's web-reply binding like a fresh turn's do. The item keeps its
   // own ids: the follow's acknowledgements go to a copy, so the item keeps its ids when the follow fails.
   let ack_run_id = item.task_run.run_id.clone();
-  let ack_ids = Arc::new(std::sync::Mutex::new(item.user_event_ids.clone()));
+  let ack_ids = Arc::new(Mutex::new(item.user_event_ids.clone()));
   let stream_tracker = Arc::clone(&tracker);
   let stream_callbacks = callbacks.clone();
   let stream_features = Arc::clone(&features);
@@ -1403,7 +1408,7 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
           record_persisted: Arc::new(AtomicBool::new(false)),
           cancelled: Arc::new(Mutex::new(None)),
           last_exit_code: None,
-          relay_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+          relay_count: Arc::new(AtomicUsize::new(0)),
           was_built: false,
           automatic_retries: 0,
           quota_resets_at: None,
@@ -1447,7 +1452,7 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
             let_go = covered;
             error_msg = None;
             exit_code = 1;
-          } else if let Some(refusal) = error.downcast_ref::<charliebot_services::backend::LaunchRefused>() {
+          } else if let Some(refusal) = error.downcast_ref::<LaunchRefused>() {
             tracing::error!(target: "charliebot_tasks", session = %metadata.id, error = %refusal, failure = ?refusal.failure, "master_cc_resume_launch_refused");
             error_msg = Some(refusal.to_string());
             failure = Some(refusal.failure);

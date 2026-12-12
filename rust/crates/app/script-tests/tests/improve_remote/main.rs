@@ -703,6 +703,7 @@ fn the_round_side_environment_matches_the_base_revisions_golden() {
     "IMPROVE_KIT_DIR",
     "IMPROVE_KIT_REVISION",
     "IMPROVE_LAUNCH_DIR",
+    "IMPROVE_MOCK_HOME",
     "IMPROVE_REPOSITORY",
     "IMPROVE_ROUND_START",
     "IMPROVE_SKILLS_DIR",
@@ -729,6 +730,24 @@ fn the_round_side_environment_matches_the_base_revisions_golden() {
     lines.join("\n") + "\n",
     golden,
     "the round's side environment differs from the base revision's:\n{}",
+    run.describe()
+  );
+}
+
+/// The round's environment names the shared mock home that the runner generated before the round starts. A chain's
+/// sides inherit this value, and each driver of a chain stops at its own check when the value is missing.
+#[test]
+#[ignore = "integration"]
+fn the_round_environment_names_the_shared_mock_home_the_runner_generated() {
+  let world = World::new();
+  let run = world.run(&world.env());
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let env = world.claude_environment();
+  let mock_home = world.remote_home.join("improve/mock-home").join(world::MOCK_HOME_VERSION);
+  assert_eq!(
+    env.get("IMPROVE_MOCK_HOME"),
+    Some(&mock_home.display().to_string()),
+    "the round's environment does not name the shared mock home the runner generated:\n{}",
     run.describe()
   );
 }

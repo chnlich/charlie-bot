@@ -61,7 +61,7 @@ OUT=${IMPROVE_SIDE_OUTPUT:?perf-side.sh needs IMPROVE_SIDE_OUTPUT, which trial-s
 : "${IMPROVE_KIT_REVISION:?perf-side.sh needs IMPROVE_KIT_REVISION, which the round exports}"
 # pageloads.mjs writes this revision into each row and refuses the run without it.
 export IMPROVE_KIT_REVISION
-: "${IMPROVE_MOCK_HOME:?perf-side.sh needs IMPROVE_MOCK_HOME, the shared mock home that the trial seeds from}"
+: "${IMPROVE_MOCK_HOME:?perf-side.sh needs IMPROVE_MOCK_HOME, the shared mock home: the round sets it, and the serve launch passes it as --seed-home}"
 HOME_DIR=$IMPROVE_MOCK_HOME
 SESSION=e91a5f74-1023-40cf-97a1-f40f876b9402
 PREWARM_SESSIONS=(4ace9ae5-65e1-4d5b-bdc9-ddc939f2f3ed 36da2e84-870d-4de0-89e9-ae43e40eb67a)

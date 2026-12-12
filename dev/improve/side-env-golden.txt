@@ -9,6 +9,7 @@ IMPROVE_DIRECTION=test_perf
 IMPROVE_KIT_DIR=<sandbox>/remote/improve/runner/bin/<commit>/kit
 IMPROVE_KIT_REVISION=<commit>
 IMPROVE_LAUNCH_DIR=<sandbox>/remote/improve/launch/<launch>
+IMPROVE_MOCK_HOME=<sandbox>/remote/improve/mock-home/2
 IMPROVE_REPOSITORY=github.com/fixture-owner/fixture-repo
 IMPROVE_ROUND_START=<round start>
 IMPROVE_SKILLS_DIR=<sandbox>/remote/improve/runner/bin/<commit>/skills

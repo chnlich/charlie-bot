@@ -21,7 +21,7 @@ SENDER=$1
 VIEW=$2
 OUT=$3
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-: "${IMPROVE_MOCK_HOME:?first-screen-side.sh needs IMPROVE_MOCK_HOME, the shared mock home that the trial seeds from}"
+: "${IMPROVE_MOCK_HOME:?first-screen-side.sh needs IMPROVE_MOCK_HOME, the shared mock home: the round sets it, and the serve launch passes it as --seed-home}"
 : "${IMPROVE_BROWSER:?first-screen-side.sh needs IMPROVE_BROWSER, the pinned Chrome of the round}"
 : "${CHARLIEBOT_SERVE_URL:?first-screen-side.sh needs CHARLIEBOT_SERVE_URL, which the serve trial exports}"
 : "${CHARLIEBOT_SERVE_AUTH_HEADER:?first-screen-side.sh needs CHARLIEBOT_SERVE_AUTH_HEADER, set by the serve trial}"

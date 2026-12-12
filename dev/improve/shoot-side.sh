@@ -18,7 +18,7 @@ set -uo pipefail
 LABEL=$1
 EV=$2
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-: "${IMPROVE_MOCK_HOME:?shoot-side.sh needs IMPROVE_MOCK_HOME, the shared mock home that the trial seeds from}"
+: "${IMPROVE_MOCK_HOME:?shoot-side.sh needs IMPROVE_MOCK_HOME, the shared mock home: the round sets it, and the serve launch passes it as --seed-home}"
 : "${SHOT_VIEW:?shoot-side.sh needs SHOT_VIEW, the view path to capture}"
 : "${CHARLIEBOT_SERVE_URL:?shoot-side.sh needs CHARLIEBOT_SERVE_URL, which the serve trial exports}"
 : "${CHARLIEBOT_SERVE_AUTH_HEADER:?shoot-side.sh needs CHARLIEBOT_SERVE_AUTH_HEADER, which the serve trial exports}"

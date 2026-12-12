@@ -798,18 +798,15 @@ member_cli_probe() {
 
 # mock-home writes manifest.json last and renames its staging directory into place only when the home is complete. The
 # shared home is the task-tree shape, whose boot marker lets a serve trial's start skip each session that holds no open
-# task, run or worktree, so the start logs no node failure.
+# task, run or worktree, so the start logs no node failure. The home's path is left in side_env_mock_home, which the
+# launch exports as IMPROVE_MOCK_HOME.
 ensure_mock_home() {
   local commit=$1
   local mock_home_bin="$RUNNER_ROOT/bin/mock-home-$commit"
-  local version mock_home_root mock_home_dir lock_fd output
-  if ! version=$("$mock_home_bin" version 2>&1); then
-    fail 1 "cannot read mock-home version from $mock_home_bin: ${version:-mock-home version returned no diagnostic}"
-  fi
-  [[ $version =~ ^[[:alnum:]_.-]+$ && $version != . && $version != .. ]] \
-    || fail 1 "mock-home version is not a directory name: $version"
+  local mock_home_root mock_home_dir lock_fd output
+  side_env_resolve_mock_home "$HOME_DIR" "$mock_home_bin" || fail 1 "$side_env_error"
+  mock_home_dir=$side_env_mock_home
   mock_home_root="$HOME_DIR/improve/mock-home"
-  mock_home_dir="$mock_home_root/$version"
   mkdir -p -- "$mock_home_root" || fail 1 "cannot create the shared mock-home directory: $mock_home_root"
   exec {lock_fd}>>"$RUNNER_ROOT/mock-home.lock"
   flock "$lock_fd" || fail 1 "cannot lock the shared mock home: $RUNNER_ROOT/mock-home.lock"
@@ -1382,6 +1379,10 @@ elif systemctl --user is-active --quiet "improve-$direction.scope"; then
 fi
 sweep_launch_files
 ensure_mock_home "$commit"
+# The shared mock home that ensure_mock_home generated and named. Every side of the round and every chain of them reads
+# it as IMPROVE_MOCK_HOME, and the scope inherits the launch's environment, as it inherits IMPROVE_ROUND_START below.
+side_env_export_mock_home "$side_env_mock_home" \
+  || fail 1 "cannot set the round's shared mock home: $side_env_error"
 # The round's start stamp names its evidence directory, and the agent reads it as IMPROVE_ROUND_START. The launch sets
 # it before its scope starts, so the scope and the launch's end name the same directory.
 IMPROVE_ROUND_START=$(side_env_round_stamp)

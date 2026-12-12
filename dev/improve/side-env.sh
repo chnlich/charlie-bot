@@ -13,7 +13,9 @@
 #
 # The side environment is set in two steps, as the round sets it. side_env_export_launch runs before the round's CLI
 # setup, because that setup runs the round's tools from the PATH it sets. side_env_export runs after the setup and the
-# write boundary's check, and sets the kit, the browser and the member CLIs' PATH.
+# write boundary's check, and sets the kit, the browser and the member CLIs' PATH. The shared mock home that the sides
+# seed from is IMPROVE_MOCK_HOME: side_env_resolve_mock_home names it and side_env_export_mock_home exports it, after the
+# runner has generated it.
 #
 # Sourced, not run: this file defines functions and constants and runs nothing.
 
@@ -57,6 +59,34 @@ side_env_resolve_scratch_root() {
     side_env_error="IMPROVE_SCRATCH_ROOT names a missing or unwritable directory: $side_env_scratch_root"
     return 1
   fi
+}
+
+# side_env_resolve_mock_home <home directory> <mock-home binary>: set side_env_mock_home to the shared mock home that the
+# binary's version names under that home. A binary that cannot report its version, or a version that is not a directory
+# name, leaves the reason in side_env_error and returns 1.
+side_env_resolve_mock_home() {
+  local home=$1 binary=$2 version
+  if ! version=$("$binary" version 2>&1); then
+    side_env_error="cannot read mock-home version from $binary: ${version:-mock-home version returned no diagnostic}"
+    return 1
+  fi
+  if [[ ! $version =~ ^[[:alnum:]_.-]+$ || $version == . || $version == .. ]]; then
+    side_env_error="mock-home version is not a directory name: $version"
+    return 1
+  fi
+  side_env_mock_home=$home/improve/mock-home/$version
+}
+
+# side_env_export_mock_home <directory>: export IMPROVE_MOCK_HOME as the shared mock home that a round's sides read and
+# seed from. mock-home writes the manifest last, so a directory without a non-empty manifest is not a complete home: it
+# leaves the reason in side_env_error and returns 1.
+side_env_export_mock_home() {
+  local directory=$1
+  if [[ ! -s $directory/manifest.json ]]; then
+    side_env_error="the shared mock home is incomplete; missing manifest: $directory/manifest.json"
+    return 1
+  fi
+  export IMPROVE_MOCK_HOME=$directory
 }
 
 # side_env_round_stamp: print the round's start stamp, which names its evidence directory.

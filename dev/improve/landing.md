@@ -125,7 +125,13 @@ read at launch, so a session that the live server creates or removes after the l
 ### The shared mock home
 
 The runner supplies the complete shared mock home before the round, at `~/improve/mock-home/<DATA_VERSION>/`.
-The round names the DATA_VERSION of that home.
+The round names the DATA_VERSION of that home. The round's environment sets `IMPROVE_MOCK_HOME` to that directory
+(`side_env_export_mock_home` in `dev/improve/side-env.sh`), so every side and chain of the round reads the same home.
+A serve side that runs with `IMPROVE_MOCK_HOME` set passes it as `--seed-home "$IMPROVE_MOCK_HOME"`, and
+`dev/improve/trial-side.sh` exits 2 on a serve call that leaves `--seed-home` out.
+
+A chain of sides starts with `dev/improve/chain-preflight.sh <VARIABLE>...`, which names every variable that the chain's
+sides read. It exits 2 and names the first one that is unset or empty, before its first side starts.
 Both sides seed their trial from this home, and the round does not change it, so the before and after views compare.
 The home has the production number of sessions, so the pages show representative content and layout.
 The home binds scheduled tasks to some of its manager sessions, so a served round shows cron-bound session pages and
@@ -174,8 +180,8 @@ The driver writes each screenshot into the round's evidence directory (Step 5). 
 A side can outlast one foreground tool call, which ends at 15 minutes. Start the side through the round-job entry, keep
 its pid, and wait for it in calls that each end before the limit:
 
-    dev/improve/round-job.sh dev/improve/trial-side.sh --serve <commit> <server binary> -- <driver command> \
-      >"$side_out" 2>&1 &
+    dev/improve/round-job.sh dev/improve/trial-side.sh --serve --seed-home "$IMPROVE_MOCK_HOME" <commit> <server binary> \
+      -- <driver command> >"$side_out" 2>&1 &
     echo "$!" >"$side_pid"
 
     timeout 780 bash -c 'while kill -0 "$(cat "$1")" 2>/dev/null; do sleep 5; done' _ "$side_pid"

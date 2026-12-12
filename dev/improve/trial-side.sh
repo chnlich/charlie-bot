@@ -28,6 +28,10 @@
 # that trial.sh serves. A lock timeout has no binary hash because the trial command never starts. A command without
 # --serve runs as a side with no record.
 #
+# A serve side that runs with IMPROVE_MOCK_HOME set in its environment must take --seed-home. The trial seeds only from
+# --seed-home, and its driver reads IMPROVE_MOCK_HOME, so a call without --seed-home exits 2 before the lock and the
+# record, and starts no trial.
+#
 # Before a serve side takes the lock, its <server binary> must be built from a tree that the side's commit matches in
 # every file the server embeds at build time. The binary's source commit is in <binary>.source-commit, which
 # dev/improve/side-build.sh writes; the embedded files are read from the two commits by dev/improve/embedded-files.mjs.
@@ -158,7 +162,7 @@ side_marker_root() {
 # exits 2. Arguments of any other shape exit 2 before the side takes the lock, since trial.sh would refuse them.
 side_parse_serve() {
   local -a args=("$@")
-  local i=0 count=${#args[@]} commit binary
+  local i=0 count=${#args[@]} commit binary seed_given=
   while (( i < count )) && [[ ${args[i]} != --serve ]]; do
     i=$((i + 1))
   done
@@ -175,7 +179,10 @@ side_parse_serve() {
         SIDE_TREE_ROOT=${args[i + 1]:-}
         i=$((i + 2))
         ;;
-      --seed-home) i=$((i + 2)) ;;
+      --seed-home)
+        [[ -n ${args[i + 1]:-} ]] && seed_given=1
+        i=$((i + 2))
+        ;;
       --in-caller-scope) i=$((i + 1)) ;;
       *) break ;;
     esac
@@ -186,6 +193,11 @@ side_parse_serve() {
     || [[ ! $commit =~ ^[0-9a-fA-F]{40}$ ]] || [[ -z $binary ]]; then
     printf 'improve trial side: a serve trial takes --serve [--tree-root <dir>] [--seed-home <dir>]' >&2
     printf ' [--in-caller-scope] <commit> <server binary> -- <command>\n' >&2
+    exit 2
+  fi
+  if [[ -n ${IMPROVE_MOCK_HOME-} && -z $seed_given ]]; then
+    printf 'improve trial side: IMPROVE_MOCK_HOME is set (%s), but --seed-home is not: pass --seed-home "$IMPROVE_MOCK_HOME"\n' \
+      "$IMPROVE_MOCK_HOME" >&2
     exit 2
   fi
   SIDE_COMMIT=${commit,,}

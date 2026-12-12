@@ -763,3 +763,55 @@ test('a TERM to the whole side tree lets the trial\'s cleanup end, and the stop 
     cleanupTest({ roots: [home, dir] });
   }
 });
+
+// A serve side whose environment names the shared mock home refuses a call without --seed-home. The refusal comes before
+// the side writes its record or starts a trial, so no trial serves an unseeded home to a driver that reads the variable.
+// The same environment with --seed-home passes the refusal.
+test('a serve side refuses a call without --seed-home while IMPROVE_MOCK_HOME is set, and starts nothing', () => {
+  const dir = scratch('side-seed-');
+  const home = scratch('side-seed-home-');
+  try {
+    const evidence = path.join(dir, 'evidence');
+    const mockHome = path.join(dir, 'mock-home');
+    const binary = path.join(dir, 'charliebot-server');
+    fs.mkdirSync(evidence);
+    const env = {
+      ...scratchEnv(home),
+      IMPROVE_DIRECTION: 'ux',
+      IMPROVE_TRIAL_USE_LOCK: '0',
+      IMPROVE_KIT_DIR: path.join(dir, 'kit'),
+      CHARLIEBOT_REPO_ROOT: path.join(dir, 'repo'),
+      IMPROVE_SCRATCH_ROOT: path.join(dir, 'scratch'),
+      CHARLIEBOT_RELEASE_RUN_DIR: evidence,
+      TMPDIR: perTestTmp(dir),
+      IMPROVE_MOCK_HOME: mockHome,
+    };
+    const refused = spawnSync('bash', [TRIAL_SIDE, '--serve', STOP_COMMIT, binary, '--', 'true'], {
+      env,
+      encoding: 'utf8',
+      timeout: 30000,
+    });
+    assert.equal(refused.status, 2, refused.stderr);
+    assert.match(refused.stderr, /IMPROVE_MOCK_HOME/);
+    assert.match(refused.stderr, /--seed-home/);
+    assert.deepEqual(fs.readdirSync(evidence), [], 'the refused side wrote a record');
+
+    const emptySeed = spawnSync('bash', [TRIAL_SIDE, '--serve', '--seed-home', '', STOP_COMMIT, binary, '--', 'true'], {
+      env,
+      encoding: 'utf8',
+      timeout: 30000,
+    });
+    assert.equal(emptySeed.status, 2, emptySeed.stderr);
+    assert.match(emptySeed.stderr, /IMPROVE_MOCK_HOME/);
+    assert.deepEqual(fs.readdirSync(evidence), [], 'the empty-seed side wrote a record');
+
+    const seeded = spawnSync(
+      'bash',
+      [TRIAL_SIDE, '--serve', '--seed-home', mockHome, STOP_COMMIT, binary, '--', 'true'],
+      { env, encoding: 'utf8', timeout: 30000 },
+    );
+    assert.doesNotMatch(seeded.stderr, /IMPROVE_MOCK_HOME/, seeded.stderr);
+  } finally {
+    cleanupTest({ roots: [home, dir] });
+  }
+});

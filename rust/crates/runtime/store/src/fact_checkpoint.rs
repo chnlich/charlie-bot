@@ -18,6 +18,7 @@
 //! of the covered prefix. A checkpoint that is absent, truncated, torn, stale or written against another log fails
 //! that check, and the cold read scans the log whole. That full scan is also the recovery a missing checkpoint gives.
 
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 use std::path::Path;
 use std::sync::Arc;
@@ -258,7 +259,7 @@ impl CheckpointFile {
 fn encode_index(kept: &[&SharedChatEvent]) -> (String, Vec<(u64, u32)>) {
   let mut lines = String::new();
   let mut table: Vec<(u64, u32)> = Vec::new();
-  let mut ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+  let mut ids: HashSet<String> = HashSet::new();
   for event in kept {
     let offset = u32::try_from(lines.len()).expect("one session's index section fits in four gigabytes");
     if let Some(id) = event.get("id").and_then(CompactValue::as_str)
@@ -363,7 +364,7 @@ fn task_facts_value(facts: &TaskFacts) -> Value {
   for (request_id, event) in &facts.first_close_by_request {
     first_close_by_request.insert(request_id.clone(), event.to_value());
   }
-  let sorted = |set: &std::collections::HashSet<String>| {
+  let sorted = |set: &HashSet<String>| {
     let mut values: Vec<&String> = set.iter().collect();
     values.sort();
     Value::Array(values.into_iter().map(|value| Value::String(value.clone())).collect())
@@ -401,17 +402,17 @@ fn task_facts_from_value(value: &Value) -> Option<TaskCheckpointFacts> {
     .as_object()?
     .iter()
     .map(|(run_id, outcome)| outcome.as_str().map(|outcome| (run_id.clone(), outcome.to_string())))
-    .collect::<Option<std::collections::HashMap<_, _>>>()?;
+    .collect::<Option<HashMap<_, _>>>()?;
   let run_finish_positions = field("run_finish_positions")?
     .as_object()?
     .iter()
     .map(|(run_id, position)| usize_of(position).map(|position| (run_id.clone(), position)))
-    .collect::<Option<std::collections::HashMap<_, _>>>()?;
+    .collect::<Option<HashMap<_, _>>>()?;
   let first_close_by_request = field("first_close_by_request")?
     .as_object()?
     .iter()
     .map(|(request_id, event)| event.as_object().map(|_| (request_id.clone(), Arc::new(ChatEvent::from_value(event)))))
-    .collect::<Option<std::collections::HashMap<_, _>>>()?;
+    .collect::<Option<HashMap<_, _>>>()?;
   let delivered_reports = field("delivered_reports")?
     .as_array()?
     .iter()
@@ -419,7 +420,7 @@ fn task_facts_from_value(value: &Value) -> Option<TaskCheckpointFacts> {
       [child, event] => Some((child.as_str()?.to_string(), event.as_str()?.to_string())),
       _ => None,
     })
-    .collect::<Option<std::collections::HashSet<_>>>()?;
+    .collect::<Option<HashSet<_>>>()?;
   let clicked = clicked_from_value(field("clicked")?)?;
   if clicked.len() > MAX_CLICKED_WAITING_ITEMS {
     return None;
@@ -509,7 +510,7 @@ fn run_facts_from_value(value: &Value) -> Option<RunFacts> {
       };
       Some((run_id.clone(), outcome))
     })
-    .collect::<Option<std::collections::HashMap<_, _>>>()?;
+    .collect::<Option<HashMap<_, _>>>()?;
   let stop_requests = object
     .get("stop_requests")?
     .as_object()?
@@ -523,10 +524,10 @@ fn run_facts_from_value(value: &Value) -> Option<RunFacts> {
           Value::String(id) => Some(Some(id.clone())),
           _ => None,
         })
-        .collect::<Option<std::collections::HashSet<_>>>()?;
+        .collect::<Option<HashSet<_>>>()?;
       Some((run_id.clone(), ids))
     })
-    .collect::<Option<std::collections::HashMap<_, _>>>()?;
+    .collect::<Option<HashMap<_, _>>>()?;
   Some(RunFacts {
     outcomes,
     stop_requests,

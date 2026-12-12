@@ -2,7 +2,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString};
-use std::fs;
+use std::fs::{self, File};
+use std::io::ErrorKind;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -10,11 +11,12 @@ use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use charliebot_core::home::PROMPT_BODIES_DIR_NAME;
-use charliebot_core::metadata_slot::METADATA_FILE_NAME;
+use charliebot_core::metadata_slot::{METADATA_FILE_NAME, MetadataFile, MetadataSlot};
 use charliebot_core::text_repr::sha256_hex;
 use charliebot_core::{event_types, fsutil};
 use regex::Regex;
 use serde_json::{Map, Value, json};
+use uuid::Uuid;
 
 use crate::chat_event_type::{ChatEventType, UnnamedPass, log_unnamed};
 use crate::chat_events;
@@ -271,7 +273,7 @@ struct TreePageKey<'a> {
 }
 
 /// The identity of one session's live history file, resolved from the open sessions directory.
-fn history_identity_at(sessions_dir: &fs::File, session_id: &str) -> StoreResult<Option<FileIdentity>> {
+fn history_identity_at(sessions_dir: &File, session_id: &str) -> StoreResult<Option<FileIdentity>> {
   FileIdentity::read_at_cstr(sessions_dir, &history_path(session_id)?)
 }
 
@@ -1516,7 +1518,7 @@ impl Store {
       .ok_or_else(|| StoreError::new("task create requires a configured backend"))?;
     set_registered_slot_values(&self.slots, &mut metadata, slot_values)?;
 
-    let created_event_id = uuid::Uuid::new_v4().to_string();
+    let created_event_id = Uuid::new_v4().to_string();
     let created_event = control_events::build_task_created_event(
       caller_actor(&caller),
       &task_id,
@@ -2050,7 +2052,7 @@ impl Store {
     let slot = self
       .slots
       .iter()
-      .find(|slot| slot.owner == "cron" && slot.on == charliebot_core::metadata_slot::MetadataFile::Session)
+      .find(|slot| slot.owner == "cron" && slot.on == MetadataFile::Session)
       .ok_or_else(|| StoreError::new("cron registered no fields on session metadata"))?;
     let field = slot
       .fields
@@ -2371,7 +2373,7 @@ impl Store {
     if expected.is_empty() {
       return Ok(Some(0));
     }
-    let dir = match fs::File::open(&sessions_dir) {
+    let dir = match File::open(&sessions_dir) {
       Ok(dir) => dir,
       Err(error) => return Err(path_error(&sessions_dir, error)),
     };
@@ -2445,7 +2447,7 @@ impl Store {
           count_session_dirs(&sessions_dir)?
         }
       },
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => count_session_dirs(&sessions_dir)?,
+      Err(error) if error.kind() == ErrorKind::NotFound => count_session_dirs(&sessions_dir)?,
       Err(error) => {
         tracing::warn!(path = %counter.display(), %error, "session_counter_unreadable");
         count_session_dirs(&sessions_dir)?
@@ -2494,11 +2496,7 @@ struct TreeInputValues {
 /// Both reads resolve from the open sessions directory. So a scan over the home walks a session's own components, not
 /// the home's whole prefix for each file. `relative` is the one path buffer the scan reuses. Each path is overwritten
 /// in place and ends in the NUL byte the stat call reads, so a session costs no path allocation.
-fn tree_input_values(
-  sessions_dir: &fs::File,
-  session_id: &str,
-  relative: &mut Vec<u8>,
-) -> StoreResult<TreeInputValues> {
+fn tree_input_values(sessions_dir: &File, session_id: &str, relative: &mut Vec<u8>) -> StoreResult<TreeInputValues> {
   relative.clear();
   relative.extend_from_slice(session_id.as_bytes());
   relative.push(b'/');
@@ -2523,7 +2521,7 @@ fn terminated(path: &mut Vec<u8>) -> &CStr {
 }
 
 pub(crate) fn read_tree_input(
-  sessions_dir: &fs::File,
+  sessions_dir: &File,
   session_id: &str,
   relative: &mut Vec<u8>,
 ) -> StoreResult<TreeIndexInput> {
@@ -2568,7 +2566,7 @@ pub(crate) fn build_tree_index_until(
     names.push(name);
   }
   names.sort();
-  let dir = match fs::File::open(&sessions_dir) {
+  let dir = match File::open(&sessions_dir) {
     Ok(dir) => dir,
     Err(error) => return Err(path_error(&sessions_dir, error)),
   };
@@ -3465,14 +3463,14 @@ fn caller_actor(caller: &TaskCaller) -> &'static str {
 }
 
 fn set_registered_slot_values(
-  slots: &[charliebot_core::metadata_slot::MetadataSlot],
+  slots: &[MetadataSlot],
   meta: &mut SessionMetadata,
   values: Map<String, Value>,
 ) -> StoreResult<()> {
   for (name, value) in values {
     let matches = slots
       .iter()
-      .filter(|slot| slot.on == charliebot_core::metadata_slot::MetadataFile::Session)
+      .filter(|slot| slot.on == MetadataFile::Session)
       .flat_map(|slot| slot.fields.iter())
       .filter(|field| field.name == name)
       .count();
@@ -3525,7 +3523,7 @@ fn count_session_dirs(sessions_dir: &Path) -> StoreResult<i64> {
 
 /// The unpublished create's staging directory name: `.task-{task_id}-{pid}-{uuid}.tmp`.
 fn staging_dir_name(task_id: &str) -> String {
-  format!(".task-{}-{}-{}.tmp", task_id, std::process::id(), uuid::Uuid::new_v4().simple())
+  format!(".task-{}-{}-{}.tmp", task_id, std::process::id(), Uuid::new_v4().simple())
 }
 
 #[cfg(test)]

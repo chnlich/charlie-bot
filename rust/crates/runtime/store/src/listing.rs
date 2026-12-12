@@ -1,12 +1,15 @@
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::ErrorKind;
+use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use charliebot_core::metadata_slot::METADATA_FILE_NAME;
 use charliebot_core::timefmt;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::archive_cursor::ArchiveCursor;
 use crate::metadata::{SessionMetadata, SessionStatus, UtcDateTime};
@@ -20,7 +23,7 @@ pub struct MetadataListing {
   /// clones pointers, not metadata, so each caller shares the cached rows.
   pub rows: Vec<Arc<SessionMetadata>>,
   /// Sequence-owned fields keyed by session id.
-  pub sequence_fields: std::collections::HashMap<String, serde_json::Map<String, Value>>,
+  pub sequence_fields: HashMap<String, Map<String, Value>>,
 }
 
 /// Shared sequence and view membership maps for one cached metadata-list identity.
@@ -199,9 +202,9 @@ impl Store {
                 .entry(session_id.clone())
                 .or_insert_with(|| CachedMetadata {
                   value: Arc::clone(&meta),
-                  at: std::time::Instant::now(),
+                  at: Instant::now(),
                   signature,
-                  identity: std::sync::Arc::new(()),
+                  identity: Arc::new(()),
                 });
               Some(meta)
             }
@@ -239,11 +242,7 @@ impl Store {
   /// The key is the sessions root's `(mtime_ns, size)` and nothing else. A create or delete moves the signature, so
   /// an unchanged signature proves the name list unchanged and no time bound is needed. A hit costs one stat instead
   /// of a scandir plus one `file_type` per entry, which the production copy pays about 6,000 times per listing walk.
-  fn session_dir_names(
-    &self,
-    root: &std::path::Path,
-    signature: Option<(i64, i64)>,
-  ) -> StoreResult<Option<Arc<Vec<String>>>> {
+  fn session_dir_names(&self, root: &Path, signature: Option<(i64, i64)>) -> StoreResult<Option<Arc<Vec<String>>>> {
     if let Some(signature) = signature
       && let Some(memo) = self.dir_names_memo.lock().expect("dir names memo mutex is not poisoned").as_ref()
       && memo.signature == signature
@@ -252,7 +251,7 @@ impl Store {
     }
     let entries = match fs::read_dir(root) {
       Ok(entries) => entries,
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+      Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
       Err(error) => return Err(crate::path_error(root, error)),
     };
     #[cfg(test)]
@@ -293,7 +292,7 @@ impl Store {
   pub fn sequence_listing_fields(
     &self,
     rows: &[Arc<SessionMetadata>],
-  ) -> StoreResult<HashMap<String, serde_json::Map<String, Value>>> {
+  ) -> StoreResult<HashMap<String, Map<String, Value>>> {
     self.sequence_listing.listing_fields_for_rows(rows, UtcDateTime::now())
   }
 
@@ -302,10 +301,7 @@ impl Store {
   /// A row refresh names the rows it merges, so it asks about those ids instead of building one id string per listed
   /// session. A controller that answers nothing for these ids returns no entry, which the refresh reads as a row with
   /// no controller fields.
-  pub fn sequence_listing_fields_for(
-    &self,
-    ids: &[String],
-  ) -> StoreResult<HashMap<String, serde_json::Map<String, Value>>> {
+  pub fn sequence_listing_fields_for(&self, ids: &[String]) -> StoreResult<HashMap<String, Map<String, Value>>> {
     self.sequence_listing.listing_fields(ids, UtcDateTime::now())
   }
 
@@ -336,7 +332,7 @@ impl Store {
     // Applying the derived archive keeps the corpus order, except that it appends the active rows it derived an
     // archive for, so only that status sorts again.
     if status == Some(SessionStatus::Archived) {
-      rows.sort_by_key(|row| std::cmp::Reverse(row.updated_at));
+      rows.sort_by_key(|row| Reverse(row.updated_at));
     }
     if kept {
       remember_filtered_listing(self, status, starred, sorted, derived, Arc::new(rows.clone()));
@@ -360,7 +356,7 @@ impl Store {
       return Arc::clone(&cached.rows);
     }
     let mut rows: Vec<Arc<SessionMetadata>> = snapshot.iter().map(Arc::clone).collect();
-    rows.sort_by_key(|row| std::cmp::Reverse(row.updated_at));
+    rows.sort_by_key(|row| Reverse(row.updated_at));
     let rows = Arc::new(rows);
     memo.insert(status, CachedSortedListing { snapshot, rows: Arc::clone(&rows) });
     rows
@@ -369,7 +365,7 @@ impl Store {
   /// Read rows of one stored status without projecting sequence fields.
   pub fn list_sessions_readonly(&self, status: SessionStatus) -> StoreResult<Vec<SessionMetadata>> {
     let mut rows = self.apply_derived_archive(self.load_session_metas(Some(status))?, Some(status))?;
-    rows.sort_by_key(|row| std::cmp::Reverse(row.updated_at));
+    rows.sort_by_key(|row| Reverse(row.updated_at));
     Ok(rows)
   }
 
@@ -423,7 +419,7 @@ impl Store {
     let root = self.cfg.sessions_dir();
     let entries = match fs::read_dir(&root) {
       Ok(entries) => entries,
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+      Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
       Err(error) => return Err(crate::path_error(&root, error)),
     };
     let mut rows = Vec::new();
@@ -436,7 +432,7 @@ impl Store {
       let path = crate::layout::metadata_path(&entry.path());
       let raw = match crate::metadata::read_metadata_text(&path) {
         Ok(raw) => raw,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+        Err(error) if error.kind() == ErrorKind::NotFound => continue,
         // A missing or unreadable or malformed file logs at debug level and drops out of the
         // scan. The metadata JSON read reports its log event and answers None in the same way.
         Err(error) => {
@@ -596,7 +592,7 @@ impl Store {
   }
 }
 
-fn stat_signature(path: &std::path::Path) -> Option<(i64, i64)> {
+fn stat_signature(path: &Path) -> Option<(i64, i64)> {
   use std::os::unix::fs::MetadataExt;
   let metadata = fs::metadata(path).ok()?;
   Some((timefmt::file_time_ns(metadata.mtime(), metadata.mtime_nsec()) as i64, metadata.size() as i64))

@@ -1,12 +1,13 @@
-use std::fs;
-use std::io::{Read, Seek, SeekFrom};
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom};
+use std::ops::Range;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-use charliebot_core::fsutil;
+use charliebot_core::fsutil::{self, FileBytes};
 use charliebot_core::logging::STORE_LOG_TARGET;
 use memchr::{memchr_iter, memchr2, memchr2_iter};
 use serde_json::Value;
@@ -93,7 +94,7 @@ pub struct ChatEventsDelta {
 /// A selected event range that borrows the cached list when no archive is present.
 pub struct SharedChatEventRange {
   pub events: Arc<Vec<SharedChatEvent>>,
-  pub range: std::ops::Range<usize>,
+  pub range: Range<usize>,
 }
 
 impl Store {
@@ -193,7 +194,7 @@ impl Store {
     for archive in newest_first {
       let len = match fs::metadata(archive) {
         Ok(metadata) => metadata.len(),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+        Err(error) if error.kind() == ErrorKind::NotFound => continue,
         Err(error) => return Err(crate::path_error(archive, error)),
       };
       self.history_fact_walk_archives.fetch_add(1, Ordering::Relaxed);
@@ -688,7 +689,7 @@ impl Store {
 
     let bytes = match fs::read(&path) {
       Ok(bytes) => bytes,
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((Arc::new(Vec::new()), rel_start)),
+      Err(error) if error.kind() == ErrorKind::NotFound => return Ok((Arc::new(Vec::new()), rel_start)),
       Err(error) => {
         tracing::debug!(path = %path.display(), error = %error, "live_range_read_failed");
         return Ok((Arc::new(Vec::new()), rel_start));
@@ -735,14 +736,14 @@ impl Store {
     let Some((_, stamp)) = stamped_file_signature(&path)? else { return Ok((Arc::new(Vec::new()), first_line)) };
     let index = self.live_line_index(&path, stamp)?;
     let (checkpoint_line, checkpoint_byte) = index.checkpoint_at(first_line);
-    let file = match fs::File::open(&path) {
+    let file = match File::open(&path) {
       Ok(file) => file,
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+      Err(error) if error.kind() == ErrorKind::NotFound => {
         return Ok((Arc::new(Vec::new()), checkpoint_line));
       }
       Err(error) => return Err(crate::path_error(&path, error)),
     };
-    let mut reader = std::io::BufReader::new(file);
+    let mut reader = BufReader::new(file);
     reader.seek(SeekFrom::Start(checkpoint_byte)).map_err(|error| crate::path_error(&path, error))?;
     let mut lines = Vec::with_capacity(end.saturating_sub(first_line).min(1024));
     let mut line = Vec::new();
@@ -750,8 +751,7 @@ impl Store {
     let mut line_index = checkpoint_line;
     while line_index < end {
       line.clear();
-      let read =
-        std::io::BufRead::read_until(&mut reader, b'\n', &mut line).map_err(|error| crate::path_error(&path, error))?;
+      let read = BufRead::read_until(&mut reader, b'\n', &mut line).map_err(|error| crate::path_error(&path, error))?;
       if read == 0 {
         break;
       }
@@ -864,9 +864,9 @@ impl Store {
     {
       return Ok(index);
     }
-    let file = match fs::File::open(path) {
+    let file = match File::open(path) {
       Ok(file) => file,
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+      Err(error) if error.kind() == ErrorKind::NotFound => {
         return Ok(LineIndex { count: 0, checkpoints: vec![(0, 0)] });
       }
       Err(error) => return Err(crate::path_error(path, error)),
@@ -1041,7 +1041,7 @@ impl Store {
     let dir = layout::archives_dir(&self.session_dir(session_id));
     let stamp = match stamped_signature_of(&dir) {
       Ok(stamp) => stamp,
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Arc::new(Vec::new())),
+      Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Arc::new(Vec::new())),
       Err(error) => return Err(crate::path_error(&dir, error)),
     };
     if let Some(paths) =
@@ -1051,7 +1051,7 @@ impl Store {
     }
     let entries = match fs::read_dir(&dir) {
       Ok(entries) => entries,
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Arc::new(Vec::new())),
+      Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Arc::new(Vec::new())),
       Err(error) => return Err(crate::path_error(&dir, error)),
     };
     let mut paths = Vec::new();
@@ -1137,7 +1137,7 @@ const COUNT_CHUNK_BYTES: usize = 256 * 1024;
 /// [`LINE_INDEX_STRIDE`]-th newline it reads, counting from its own first newline. The ranges meet at byte boundaries
 /// that need not fall on line starts. So the checkpoints of one range can sit up to a stride apart from its
 /// neighbour's. Every one of them still starts a line.
-fn count_lines_in_ranges(file: &fs::File, len: u64, ranges: usize, path: &Path) -> StoreResult<(LineIndex, usize)> {
+fn count_lines_in_ranges(file: &File, len: u64, ranges: usize, path: &Path) -> StoreResult<(LineIndex, usize)> {
   if ranges < 2 || len == 0 {
     return count_lines_in_one_read(file, len, path);
   }
@@ -1182,7 +1182,7 @@ struct NewlineScan {
 }
 
 /// The newlines in the `start..end` byte range of `file`.
-fn count_newlines_in_range(file: &fs::File, start: u64, end: u64) -> std::io::Result<NewlineScan> {
+fn count_newlines_in_range(file: &File, start: u64, end: u64) -> std::io::Result<NewlineScan> {
   use std::os::unix::fs::FileExt;
 
   let mut chunk = vec![0u8; COUNT_CHUNK_BYTES];
@@ -1209,7 +1209,7 @@ fn count_newlines_in_range(file: &fs::File, start: u64, end: u64) -> std::io::Re
 }
 
 /// The line index of the whole `len`-byte `file` read into one buffer, and the bytes read.
-fn count_lines_in_one_read(file: &fs::File, len: u64, path: &Path) -> StoreResult<(LineIndex, usize)> {
+fn count_lines_in_one_read(file: &File, len: u64, path: &Path) -> StoreResult<(LineIndex, usize)> {
   use std::os::unix::fs::FileExt;
 
   let mut chunk = vec![0u8; 1024 * 1024];
@@ -1242,7 +1242,7 @@ fn count_lines_in_one_read(file: &fs::File, len: u64, path: &Path) -> StoreResul
 }
 
 /// The file's last byte, or `None` when the file is empty.
-fn last_byte_of(file: &fs::File, len: u64, path: &Path) -> StoreResult<Option<u8>> {
+fn last_byte_of(file: &File, len: u64, path: &Path) -> StoreResult<Option<u8>> {
   use std::os::unix::fs::FileExt;
 
   if len == 0 {
@@ -1273,10 +1273,10 @@ pub(crate) fn visit_file_facts_between<T>(
   Ok((value, walk.examined()))
 }
 
-pub(crate) fn open_fact_file(path: &Path) -> StoreResult<Option<fsutil::FileBytes>> {
+pub(crate) fn open_fact_file(path: &Path) -> StoreResult<Option<FileBytes>> {
   match fsutil::read_or_map_file(path) {
     Ok(map) => Ok(map),
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
     Err(error) => Err(crate::path_error(path, error)),
   }
 }
@@ -1457,7 +1457,7 @@ fn read_ndjson_tail_physical_lines(
   if file_size <= TAIL_WINDOW_SIZE as u64 {
     return Ok(None);
   }
-  let mut file = fs::File::open(path).map_err(|error| crate::path_error(path, error))?;
+  let mut file = File::open(path).map_err(|error| crate::path_error(path, error))?;
   file.seek(SeekFrom::Start(file_size - TAIL_WINDOW_SIZE as u64)).map_err(|error| crate::path_error(path, error))?;
   let mut window = Vec::with_capacity(TAIL_WINDOW_SIZE);
   file.read_to_end(&mut window).map_err(|error| crate::path_error(path, error))?;
@@ -1484,7 +1484,7 @@ fn read_ndjson_tail_lines(path: &Path, take: usize) -> StoreResult<(Vec<Vec<u8>>
 /// `read_ndjson_tail_lines` with its first step given, so a test can cross every step boundary in a small log.
 fn read_ndjson_tail_lines_from_step(path: &Path, take: usize, first_step: usize) -> StoreResult<(Vec<Vec<u8>>, usize)> {
   let io_error = |error: std::io::Error| crate::path_error(path, error);
-  let mut file = fs::File::open(path).map_err(io_error)?;
+  let mut file = File::open(path).map_err(io_error)?;
   // The end is the file's length when the read opens it. A rewrite replaces the log by rename, so this handle keeps
   // reading the one file that its end names.
   let mut start = file.seek(SeekFrom::End(0)).map_err(io_error)?;
@@ -1519,7 +1519,7 @@ fn nonblank_window_lines(window: &[u8], first_is_partial: bool) -> Vec<&[u8]> {
 }
 
 fn read_live_range_suffix(path: &Path, start: usize, size: usize) -> std::io::Result<Vec<u8>> {
-  let mut file = fs::File::open(path)?;
+  let mut file = File::open(path)?;
   file.seek(SeekFrom::Start(start as u64))?;
   let mut bytes = Vec::with_capacity(size.saturating_sub(start));
   file.read_to_end(&mut bytes)?;
@@ -1563,7 +1563,7 @@ fn walk_tail_line_texts(path: &Path, size: usize, count: usize) -> StoreResult<O
   if count == 0 {
     return Ok(Some(TailLineWalk { lines: Vec::new(), byte_start: size, ends_on_boundary: true, bytes_read: 0 }));
   }
-  let mut file = match fs::File::open(path) {
+  let mut file = match File::open(path) {
     Ok(file) => file,
     Err(error) => {
       tracing::debug!(path = %path.display(), error = %error, "live_range_read_failed");

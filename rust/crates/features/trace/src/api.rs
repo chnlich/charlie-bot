@@ -9,7 +9,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header, request::Parts};
 use axum::response::Response;
 use charliebot_compat::extract::flag_text;
-use charliebot_compat::file_urls::FILE_SERVER_MOUNT;
+use charliebot_compat::file_urls::{FILE_SERVER_MOUNT, mount_url};
 use charliebot_compat::mimetypes::MimeTypes;
 use charliebot_compat::mimetypes_table::APPLICATION_GZIP;
 use charliebot_compat::responses::Failure;
@@ -53,13 +53,10 @@ async fn perfetto_viewer(State(features): State<Arc<FeatureContext>>, uri: Uri, 
   };
 
   let mut inputs: Vec<(String, Option<PathBuf>)> = traces.iter().map(|value| trace_input(value)).collect();
-  if let Some(directory) = &dir {
-    let directory = directory.clone();
+  if let Some(directory) = dir.as_deref().map(disk_path) {
     let pattern_for_scan = pattern.clone();
     match tokio::task::spawn_blocking(move || discover_trace_paths(&directory, &pattern_for_scan)).await {
-      Ok(Ok(paths)) => {
-        inputs.extend(paths.into_iter().map(|path| (format!("{FILE_SERVER_MOUNT}{}", path.display()), Some(path))))
-      }
+      Ok(Ok(paths)) => inputs.extend(paths.into_iter().map(|path| (mount_url(&path), Some(path)))),
       Ok(Err(error)) => return responses::internal_error("OSError", error.message().to_string()),
       Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
     }
@@ -96,6 +93,7 @@ async fn perfetto_viewer(State(features): State<Arc<FeatureContext>>, uri: Uri, 
   let display_title = title
     .filter(|value| !value.is_empty())
     .or_else(|| dir.clone().filter(|value| !value.is_empty()))
+    .or_else(|| inputs[0].1.as_deref().and_then(Path::file_name).map(|name| name.to_string_lossy().into_owned()))
     .unwrap_or_else(|| first_url.rsplit('/').next().unwrap_or(first_url).to_string());
   let is_merge = trace_url.starts_with(MERGED_PATH) && (inputs.len() > 1 || slim.unwrap_or(false));
   let context = json!({
@@ -115,8 +113,8 @@ async fn perfetto_viewer(State(features): State<Arc<FeatureContext>>, uri: Uri, 
 async fn perfetto_merged(State(features): State<Arc<FeatureContext>>, uri: Uri, headers: HeaderMap) -> Response {
   let query = query_pairs(uri.query());
   let traces: Vec<PathBuf> =
-    query.iter().filter(|(name, _)| name == "trace").map(|(_, value)| PathBuf::from(value)).collect();
-  let dir = last_value(&query, "dir").map(str::to_string);
+    query.iter().filter(|(name, _)| name == "trace").map(|(_, value)| disk_path(value)).collect();
+  let dir = last_value(&query, "dir").map(disk_path);
   let pattern = last_value(&query, "pattern").unwrap_or(DEFAULT_PATTERN).to_string();
   let shape = match slim_flag(&query) {
     Ok(Some(slim)) => ArtifactShape::from(slim),
@@ -204,26 +202,32 @@ fn render_perfetto_empty(features: &FeatureContext, request: &Parts) -> Response
   }
 }
 
-fn trace_input(value: &str) -> (String, Option<PathBuf>) {
-  let prefix = format!("{FILE_SERVER_MOUNT}/");
-  if value.starts_with(&prefix) {
-    return (value.to_string(), Some(PathBuf::from(&value[FILE_SERVER_MOUNT.len()..])));
+/// The disk path that a `trace=` or `dir=` value names. The file-server mount comes off an absolute file-link path, and
+/// any other value stands for itself. The viewer and the merged route resolve their values here alone.
+fn disk_path(value: &str) -> PathBuf {
+  match value.strip_prefix(FILE_SERVER_MOUNT).filter(|rest| rest.starts_with('/')) {
+    Some(rest) => PathBuf::from(rest),
+    None => PathBuf::from(value),
   }
-  if value.starts_with('/') {
-    return (format!("{FILE_SERVER_MOUNT}{value}"), Some(PathBuf::from(value)));
-  }
-  (value.to_string(), None)
 }
 
-fn discover_trace_paths(directory: &str, pattern: &str) -> Result<Vec<PathBuf>, BuildFailure> {
-  let directory_path = Path::new(directory);
-  if !directory_path.is_dir() {
-    tracing::warn!(dir = directory, "perfetto_dir_not_found");
+/// A `trace=` value as the viewer reads it: a local path with its file-server URL, or a remote URL as given.
+fn trace_input(value: &str) -> (String, Option<PathBuf>) {
+  if !value.starts_with('/') {
+    return (value.to_string(), None);
+  }
+  let path = disk_path(value);
+  (mount_url(&path), Some(path))
+}
+
+fn discover_trace_paths(directory: &Path, pattern: &str) -> Result<Vec<PathBuf>, BuildFailure> {
+  if !directory.is_dir() {
+    tracing::warn!(dir = %directory.display(), "perfetto_dir_not_found");
     return Ok(Vec::new());
   }
   let mut matcher = GlobMatcher::new(pattern);
   let mut paths = Vec::new();
-  for entry in fs::read_dir(directory_path).map_err(|error| BuildFailure::Failed(error.to_string()))? {
+  for entry in fs::read_dir(directory).map_err(|error| BuildFailure::Failed(error.to_string()))? {
     let entry = entry.map_err(|error| BuildFailure::Failed(error.to_string()))?;
     let path = entry.path();
     let is_file = fs::metadata(&path).is_ok_and(|metadata| metadata.is_file());
@@ -240,7 +244,7 @@ fn discover_trace_paths(directory: &str, pattern: &str) -> Result<Vec<PathBuf>, 
 
 fn resolve_trace_paths(
   mut paths: Vec<PathBuf>,
-  directory: Option<&str>,
+  directory: Option<&Path>,
   pattern: &str,
 ) -> Result<Vec<PathBuf>, Box<Response>> {
   if let Some(directory) = directory {
@@ -439,32 +443,4 @@ fn json_error(status: StatusCode, detail: &str) -> Response {
 }
 
 #[cfg(test)]
-mod tests {
-  use super::*;
-
-  #[test]
-  fn query_and_path_helpers_keep_order_and_encoding() {
-    let query = query_pairs(Some("trace=one&trace=two+words&slim=No&slim=yes"));
-    assert_eq!(
-      query.iter().filter(|(name, _)| name == "trace").map(|(_, value)| value.as_str()).collect::<Vec<_>>(),
-      vec!["one", "two words"]
-    );
-    assert_eq!(last_value(&query, "slim"), Some("yes"));
-    assert!(GlobMatcher::new("trace_rank[0-9].json").is_match("trace_rank2.json"));
-    assert!(GlobMatcher::new("*.json").is_match("trace.json"));
-    assert!(!GlobMatcher::new("*.json").is_match("trace.JSON"));
-  }
-
-  #[test]
-  fn trace_input_preserves_mount_and_absolute_file_urls() {
-    assert_eq!(
-      trace_input("/absolute_filepath/tmp/a.json"),
-      ("/absolute_filepath/tmp/a.json".to_string(), Some(PathBuf::from("/tmp/a.json")))
-    );
-    assert_eq!(
-      trace_input("/tmp/a.json"),
-      ("/absolute_filepath/tmp/a.json".to_string(), Some(PathBuf::from("/tmp/a.json")))
-    );
-    assert_eq!(trace_input("https://example.invalid/a.json"), ("https://example.invalid/a.json".to_string(), None));
-  }
-}
+mod tests;

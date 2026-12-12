@@ -7,7 +7,8 @@ use crate::DataVersion;
 /// `~/improve/mock-home/<version>/`, and changes with any change to the bytes that `generate` writes. Version 19 is
 /// selectable and is not the default: it copies version 18 and changes only the files it declares (`declared_files`):
 /// the usage ledger without the calls of the model with no list price, a synthetic Claude credential at the root, and
-/// the artifact page that the fixture session's bubble names. Version 18 is selectable and is not the default: it adds
+/// the artifact page that the fixture session's bubble names, and names `UNHOSTED_HOME_ROOT` as its final home in its
+/// links and run records. Version 18 is selectable and is not the default: it adds
 /// one synthetic serve session (`bubble_and_pending`), whose id is a UUID v5 derived from the version that added it,
 /// with one artifact-comment bubble and one open sudo request. Apart from that session's files, the request file, and
 /// the manifest's `data_version`, session list and byte counts, a version 18 home's files equal those of version 17
@@ -48,6 +49,10 @@ pub const DATA_VERSION: DataVersion = DataVersion::V17;
 pub const PRODUCTION_SESSIONS: usize = 14_451;
 /// The seed of `generate` when no seed is given.
 pub const DEFAULT_SEED: u64 = 1;
+/// The directory that a version 19 home names as its final home in its artifact links and run records, followed by its
+/// version. No host holds it, so the home's files carry no path of the host that generated them. An earlier version names
+/// its output path instead (`DataVersion::names_output_path`).
+pub const UNHOSTED_HOME_ROOT: &str = "/mock-home";
 
 /// The fixed words that the search measurement sends to the sidebar search route on this home. Each role names the
 /// answer it gives on the production-size home at `DEFAULT_SEED`, counted over the session names and chat logs: a

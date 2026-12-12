@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use crate::artifact_cards::{self, CardNode};
 use crate::bubble_and_pending;
 use crate::claude_credential;
+use crate::constants::UNHOSTED_HOME_ROOT;
 use crate::cron::{self, BOUND_SESSIONS};
 use crate::declared_files;
 use crate::manifest::{MANIFEST_NAME, Manifest, ManifestSession, SessionMetadata};
@@ -38,7 +39,8 @@ use crate::{DataVersion, Language, Shape};
 /// The home is built in a staging directory beside `output` and renamed into place when it is complete, so no reader
 /// sees a partial home. Two builds of the same commit give identical trees, with no id replacement needed; the one that
 /// comes second keeps the first's home when the manifest matches its seed, session count, shape, language and
-/// data version.
+/// data version. A version before 19 names `output` in its links and run records, so its bytes hold at that output path
+/// only; a version 19 home names `UNHOSTED_HOME_ROOT`, so its bytes do not depend on the path it is written to.
 pub fn generate(
   output: &Path,
   sessions: usize,
@@ -61,9 +63,13 @@ pub fn generate(
   let staging = parent.join(format!(".{name}.staging-{}", std::process::id()));
   fs::create_dir(&staging).with_context(|| format!("cannot create the staging directory {}", staging.display()))?;
 
-  let home = fs::canonicalize(parent)
-    .with_context(|| format!("cannot resolve {}", parent.display()))
-    .map(|parent| parent.join(name.as_ref()));
+  let home = if data_version.names_output_path() {
+    fs::canonicalize(parent)
+      .with_context(|| format!("cannot resolve {}", parent.display()))
+      .map(|parent| parent.join(name.as_ref()))
+  } else {
+    Ok(Path::new(UNHOSTED_HOME_ROOT).join(data_version.as_str()))
+  };
   let written = write_root_files(&staging, data_version).and(home).and_then(|home| match shape {
     Shape::Default | Shape::View | Shape::Search => {
       write_home(&staging, &home, sessions, seed, shape, language, data_version)

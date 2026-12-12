@@ -54,6 +54,10 @@ struct WebCli {
 #[derive(Subcommand)]
 enum WebCommand {
   /// Record a web reply for this session
+  ///
+  /// The reply is cold-read before it is recorded. The first read holds the reply on any finding. When the first read
+  /// lists CODES, a second read runs and holds only on the codes it lists. A held reply posts nothing and exits 3:
+  /// revise it and submit it again. A reply posts by its third submission at the latest.
   Reply(ReplyArgs),
   /// Print this session's For-you layer as plain text
   Dialog(SessionArgs),
@@ -68,6 +72,8 @@ enum WebCommand {
 enum StatusCommand {
   /// Cold read a changed Now line and Waiting on you items, and refuse a Now claim that no child session can report on,
   /// before storing the status
+  ///
+  /// A held set exits 3 and stores nothing: revise each finding it prints, then submit the file again.
   Set(StatusSetArgs),
   /// Confirm that the stored status needs no change
   Confirm,
@@ -98,8 +104,10 @@ struct SessionArgs {
 
 #[derive(Args)]
 struct StatusSetArgs {
-  /// JSON object with any of goal, now, waiting, remaining; cold-read answers, unread items and a Remaining read
-  /// exit 3 before storing. - reads stdin
+  /// JSON object with any of these keys: goal and now (text); waiting (a list of objects with text, context, link and
+  /// kind); remaining (a list of text). An omitted key keeps its stored value. kind is one of takeoff, user_action,
+  /// review or open_cause. waiting and remaining replace the whole list: run `web status show` first and write every
+  /// item that stays. - reads stdin
   #[arg(long)]
   file: String,
   /// Session ID (optional; taken from the CHARLIEBOT_SESSION_ID the server writes into the master environment)

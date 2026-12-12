@@ -13,9 +13,9 @@ use charliebot_services::turn::{DELIVERY_FULL, SCOPE_BASE, SCOPE_GOAL, SCOPE_NOD
 use charliebot_store::metadata::{SessionMetadata, TaskSpec, TaskType, requester_words_heading_line};
 
 use super::{
-  HOST_SUPPLEMENT_FILENAME, MANAGER_KINDS, MANAGER_WORKFLOWS_PROMPT_FILE, MASTER_PROMPT_FILE,
-  MAX_AGENT_MESSAGE_WEIGHTED_CHARS, MODEL_OVERLAYS_DIR_NAME, PROMPTS_DIR_NAME, PromptEnv, PromptSource, RuleSegment,
-  TASK_MANAGER_PROMPT_FILE, TaskPromptError, VERIFY_PROMPT_FILE, WORKER_KINDS, prompt_doc_path,
+  HOST_SUPPLEMENT_FILENAME, MANAGER_KINDS, MANAGER_WORKFLOWS_PROMPT_FILE, MASTER_PROMPT_FILE, MODEL_OVERLAYS_DIR_NAME,
+  PROMPTS_DIR_NAME, PromptEnv, PromptSource, RuleSegment, TASK_MANAGER_PROMPT_FILE, TaskPromptError,
+  VERIFY_PROMPT_FILE, WORKER_KINDS, prompt_doc_path,
 };
 use crate::spawner_prompt::{self, TextReadError};
 use crate::{cold_read, review_text, session_archive};
@@ -225,7 +225,6 @@ fn manager_rule_segments(env: &PromptEnv<'_>, meta: &SessionMetadata) -> anyhow:
     read_source_file(&repo.join(PROMPTS_DIR_NAME).join(MANAGER_WORKFLOWS_PROMPT_FILE), "manager workflow rules")?
       .replace("{{session_id}}", &meta.id);
   let contract = sections_text(repo, TASK_MANAGER_PROMPT_FILE, &["manager_role", "manager_boundaries"])?
-    .replace("{{agent_message_limit}}", &MAX_AGENT_MESSAGE_WEIGHTED_CHARS.to_string())
     .replace("{{archive_mode}}", session_archive::mode_of(meta)?.as_str());
   let mut segments = vec![
     segment(base, vec![base_source(spawner_prompt::TASK_BASE_PROMPT_PATH)]),

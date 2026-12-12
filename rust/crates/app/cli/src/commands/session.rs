@@ -87,6 +87,10 @@ enum SessionCommand {
   /// registered triggers name.
   Cancel(CancelArgs),
   /// Move a task under a new parent; an agent moves tasks inside its own subtree only
+  ///
+  /// The moved task must sit below the caller's task, and the new parent must be the caller's task or below it. A root
+  /// session that a cron task binds may also move in. The move keeps each moved session's effective prompt word for word:
+  /// a move that would add a subtree rule to it, or drop one it cannot carry, is refused.
   Reparent(ReparentArgs),
   /// Set who approves a task: `user` holds its self-archive until the user opens the session, `parent` closes it at run end
   SetApprover(SetApproverArgs),
@@ -221,7 +225,8 @@ struct SetApproverArgs {
 struct SendArgs {
   /// Target session id
   target: String,
-  /// Message text; long content belongs in a file
+  /// Message text; long content belongs in a file. A message over 4000 weighted characters (CJK characters and
+  /// fullwidth characters count 2) exits 2; send a short message with the path of the file.
   #[arg(long, group = "source")]
   message: Option<String>,
   /// Read the message text from this file

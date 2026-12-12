@@ -85,9 +85,9 @@ pub const WORKER_KINDS: [&str; 4] =
 /// The bounded number of coherence passes the launch-time recheck runs (`_COHERENCE_PASSES`).
 pub const COHERENCE_PASSES: usize = 3;
 
-/// The weighted-character limit of one inter-agent message, filled into the manager contract's
-/// `{{agent_message_limit}}` token. A relayed message enters the receiver's context in full, so the limit keeps a
-/// sender from flooding it: before any limit the longest message was 17,885 characters. The first limit, 2000, sat
+/// The weighted-character limit of one inter-agent message, which the server enforces on each send (`routes.rs`).
+/// A relayed message enters the receiver's context in full, so the limit keeps a sender from flooding it: before any
+/// limit the longest message was 17,885 characters. The first limit, 2000, sat
 /// where ordinary reports end: 10.8% of agent messages were 900 characters or more, and a report over the limit was
 /// split across sends, each waking the receiver for a turn, or left in a file that the receiver read with one more
 /// tool call. 4000 holds a report of two old messages, about 2,000 CJK characters; a file dump stays refused.

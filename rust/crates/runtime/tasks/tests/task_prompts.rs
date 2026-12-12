@@ -351,7 +351,7 @@ async fn manager_prompt_carries_the_shared_master_rules_in_order() {
   assert_eq!(position(&snapshot, "prompts/manager_workflows.md"), position(&snapshot, "prompts/master.md") + 1);
   let joined = snapshot.instructions_text();
   assert!(joined.contains("Direct work and delegation divide by where the change lands."));
-  assert!(joined.contains("Repository implementation stays with worker leaves at every manager depth."));
+  assert!(joined.contains("goes through `charliebot delegate` to a worker."));
   for filename in ["master.md", "manager_workflows.md"] {
     let text = fs::read_to_string(harness.checkout.join("prompts").join(filename)).expect("template reads");
     let headings = text.lines().filter(|line| line.starts_with("## "));
@@ -703,13 +703,12 @@ async fn an_agent_reparent_keeps_each_moved_prompt_word_for_word() {
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn manager_prompt_fills_the_agent_message_limit() {
+async fn manager_prompt_fills_every_token() {
   let harness = Harness::new();
   let root = harness.node("root", None, TaskProfile::Manager, None, "Root").await;
   let snapshot = harness.snapshot_for(&root.id, "manager_turn").await;
   let joined = snapshot.instructions_text();
-  assert!(joined.contains("`charliebot session send` refuses a message over 4000 weighted characters."));
-  assert!(!joined.contains("{{agent_message_limit}}"));
+  assert!(!joined.contains("{{"), "the manager prompt keeps an unfilled template token");
 }
 
 #[tokio::test]

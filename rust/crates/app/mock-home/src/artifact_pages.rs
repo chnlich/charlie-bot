@@ -64,7 +64,6 @@ mod tests {
   use std::fs;
   use std::path::{Path, PathBuf};
 
-  use anyhow::Result;
   use charliebot_artifacts::artifact_check::{genre_from_file_name, run_assertions_with_chrome};
   use charliebot_artifacts::plans::{self, PLANS_FILE};
   use charliebot_core::config;
@@ -76,7 +75,10 @@ mod tests {
   use super::*;
   use crate::artifact_cards::LONGEST_TITLE_CHARS;
   use crate::bubble_and_pending;
+  use crate::claude_credential;
+  use crate::declared_files;
   use crate::plan_material;
+  use crate::privacy::{generating_host_values, leaked};
   use crate::session::first_session_time;
   use crate::usage_ledger;
   use crate::voice_recordings::{self, Host};
@@ -175,42 +177,9 @@ mod tests {
     }
   }
 
-  /// The values of the generating host that a page must not carry, each with its kind: the login name, the home path,
-  /// the host name, and the session id in the environment. A value the host does not hold is left out.
-  fn generating_host_values() -> Result<Vec<(&'static str, String)>> {
-    let login = nix::unistd::User::from_uid(nix::unistd::getuid())?
-      .ok_or_else(|| anyhow::anyhow!("the generating host has no login name for this user"))?;
-    let host = charliebot_core::hostname::os_name()?.to_string_lossy().into_owned();
-    let home = std::env::var("HOME")?;
-    let mut values = vec![("user name", login.name), ("home path", home), ("host name", host)];
-    if let Ok(session) = std::env::var("CHARLIEBOT_SESSION_ID") {
-      values.push(("session id", session));
-    }
-    Ok(values)
-  }
-
-  /// The kind of the first of `values` that `page` carries, or `None` when it carries none.
-  fn leaked(page: &str, values: &[(&'static str, String)]) -> Option<&'static str> {
-    values.iter().find(|(_, value)| page.contains(value.as_str())).map(|(kind, _)| *kind)
-  }
-
-  #[test]
-  fn the_host_check_names_each_generating_host_value_a_page_carries() {
-    let values = vec![
-      ("user name", "pilot".to_string()),
-      ("home path", "/srv/depot-home".to_string()),
-      ("host name", "bench-07".to_string()),
-      ("session id", "0f3a9c21-4d2e".to_string()),
-    ];
-    assert_eq!(leaked("<p>a plain page</p>", &values), None);
-    assert_eq!(leaked("<p>run by pilot</p>", &values), Some("user name"));
-    assert_eq!(leaked("<p>under /srv/depot-home</p>", &values), Some("home path"));
-    assert_eq!(leaked("<p>on bench-07</p>", &values), Some("host name"));
-    assert_eq!(leaked("<p>session 0f3a9c21-4d2e</p>", &values), Some("session id"));
-  }
-
   /// The genre pages, the plan pages, the plan registries of two sessions, the voice recordings of the serve shape, the
-  /// usage ledger's text columns, and the version 18 bubble and open request carry no value of the generating host.
+  /// usage ledger's text columns, and the version 18 bubble and open request carry no value of the generating host. So
+  /// do the version 19 Claude credential and the paths the manifest declares, which must stay under the home root.
   #[test]
   #[ignore = "integration"]
   fn generated_pages_carry_no_value_of_the_generating_host() {
@@ -288,6 +257,29 @@ mod tests {
     let request = bubble_and_pending::request_record("session-privacy-a", "2026-11-19T00:00:05Z").to_string();
     if let Some(kind) = leaked(&request, &values) {
       panic!("the open sudo request carries this host's {kind}");
+    }
+    // The version 19 credential: its tokens are synthetic, and it carries no value of this host.
+    let credential = claude_credential::credential_text();
+    if let Some(kind) = leaked(&credential, &values) {
+      panic!("the Claude credential carries this host's {kind}");
+    }
+    let parsed: Value = serde_json::from_str(&credential).expect("the credential is JSON");
+    for token in ["accessToken", "refreshToken"] {
+      let value = parsed["claudeAiOauth"][token].as_str().unwrap_or_else(|| panic!("the credential holds {token}"));
+      assert!(value.starts_with("synthetic-"), "the credential's {token} is synthetic: {value}");
+    }
+    // The declared paths are relative to the home root, and none names a value of this host.
+    let artifact = bubble_and_pending::artifact_path("session-privacy-a");
+    let credential_file = claude_credential::credential_path();
+    let declared = [usage_ledger::LEDGER_FILE, credential_file.as_str(), artifact.as_str()];
+    for path in declared {
+      assert!(declared_files::is_under_home(path), "the declared path {path} is relative to the home root");
+      if let Some(kind) = leaked(path, &values) {
+        panic!("the declared path {path} carries this host's {kind}");
+      }
+    }
+    for outside in ["/srv/depot/usage_ledger.sqlite3", "../usage_ledger.sqlite3"] {
+      assert!(!declared_files::is_under_home(outside), "{outside} is not under the home root");
     }
   }
 }

@@ -11,9 +11,14 @@
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::fmt::Formatter;
+use std::ops::{Index, IndexMut};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
-use serde_json::Value;
+use charliebot_core::event_types::EventFields;
+use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
+use serde_json::{Map, Number, Value};
 
 /// One interned object key's name. Every object entry that uses the key holds an `Arc` to it, so the key
 /// lives exactly as long as some cached event uses it.
@@ -152,25 +157,25 @@ impl KeySource for ParseKeys {
 /// process-wide table and sizing every container from the parser's hint. The accepted grammar and the resulting values
 /// are serde_json's own, so a document this impl accepts is exactly one `from_value(serde_json::from_str(..))` would
 /// have produced.
-impl<'de> serde::Deserialize<'de> for CompactValue {
-  fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-    serde::de::DeserializeSeed::deserialize(ValueSeed(&ProcessKeys), deserializer)
+impl<'de> Deserialize<'de> for CompactValue {
+  fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    DeserializeSeed::deserialize(ValueSeed(&ProcessKeys), deserializer)
   }
 }
 
 /// The seed of one value whose object keys come from `K`.
 pub(crate) struct ValueSeed<'k, K>(pub(crate) &'k K);
 
-impl<'de, K: KeySource> serde::de::DeserializeSeed<'de> for ValueSeed<'_, K> {
+impl<'de, K: KeySource> DeserializeSeed<'de> for ValueSeed<'_, K> {
   type Value = CompactValue;
 
-  fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+  fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
     struct CompactVisitor<'k, K>(&'k K);
 
-    impl<'de, K: KeySource> serde::de::Visitor<'de> for CompactVisitor<'_, K> {
+    impl<'de, K: KeySource> Visitor<'de> for CompactVisitor<'_, K> {
       type Value = CompactValue;
 
-      fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+      fn expecting(&self, formatter: &mut Formatter) -> std::fmt::Result {
         formatter.write_str("any JSON value")
       }
 
@@ -198,7 +203,7 @@ impl<'de, K: KeySource> serde::de::DeserializeSeed<'de> for ValueSeed<'_, K> {
         Ok(Self::Value::Null)
       }
 
-      fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+      fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
         let mut items = Vec::with_capacity(seq.size_hint().unwrap_or(0));
         while let Some(item) = seq.next_element_seed(ValueSeed(self.0))? {
           items.push(item);
@@ -206,7 +211,7 @@ impl<'de, K: KeySource> serde::de::DeserializeSeed<'de> for ValueSeed<'_, K> {
         Ok(Self::Value::Array(items.into_boxed_slice()))
       }
 
-      fn visit_map<A: serde::de::MapAccess<'de>>(self, mut access: A) -> Result<Self::Value, A::Error> {
+      fn visit_map<A: MapAccess<'de>>(self, mut access: A) -> Result<Self::Value, A::Error> {
         let mut entries: Vec<ObjectEntry> = Vec::with_capacity(access.size_hint().unwrap_or(0));
         while let Some(key) = access.next_key_seed(KeySeed(self.0))? {
           let value = access.next_value_seed(ValueSeed(self.0))?;
@@ -229,16 +234,16 @@ impl<'de, K: KeySource> serde::de::DeserializeSeed<'de> for ValueSeed<'_, K> {
 /// name twice (most keys repeat across a log's events).
 struct KeySeed<'k, K>(&'k K);
 
-impl<'de, K: KeySource> serde::de::DeserializeSeed<'de> for KeySeed<'_, K> {
+impl<'de, K: KeySource> DeserializeSeed<'de> for KeySeed<'_, K> {
   type Value = Key;
 
-  fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+  fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
     struct KeyVisitor<'k, K>(&'k K);
 
-    impl<'de, K: KeySource> serde::de::Visitor<'de> for KeyVisitor<'_, K> {
+    impl<'de, K: KeySource> Visitor<'de> for KeyVisitor<'_, K> {
       type Value = Key;
 
-      fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+      fn expecting(&self, formatter: &mut Formatter) -> std::fmt::Result {
         formatter.write_str("an object key")
       }
 
@@ -289,7 +294,7 @@ impl CompactValue {
     }
   }
 
-  fn from_number(number: &serde_json::Number) -> Self {
+  fn from_number(number: &Number) -> Self {
     if let Some(unsigned) = number.as_u64() {
       Self::PosInt(unsigned)
     } else if let Some(signed) = number.as_i64() {
@@ -307,13 +312,13 @@ impl CompactValue {
       Self::Bool(flag) => Value::Bool(*flag),
       Self::PosInt(unsigned) => Value::from(*unsigned),
       Self::NegInt(signed) => Value::from(*signed),
-      Self::Float(float) => Value::Number(serde_json::Number::from_f64(*float).expect("a parsed JSON float is finite")),
+      Self::Float(float) => Value::Number(Number::from_f64(*float).expect("a parsed JSON float is finite")),
       Self::Str(text) => Value::String(text.to_string()),
       Self::Array(items) => Value::Array(items.iter().map(Self::to_value).collect()),
       Self::Object(entries) => {
         #[cfg(test)]
         OBJECT_COPIES.with(|count| count.set(count.get() + 1));
-        let mut fields = serde_json::Map::with_capacity(entries.len());
+        let mut fields = Map::with_capacity(entries.len());
         for entry in entries.iter() {
           fields.insert(entry.key.as_str().to_string(), entry.value.to_value());
         }
@@ -438,7 +443,7 @@ impl CompactValue {
   }
 }
 
-impl std::ops::IndexMut<&str> for CompactValue {
+impl IndexMut<&str> for CompactValue {
   /// Return the field's slot, inserting a `Null` field when missing, as serde_json's `IndexMut`
   /// does. Panics on a non-object, like serde_json.
   fn index_mut(&mut self, name: &str) -> &mut Self::Output {
@@ -464,7 +469,7 @@ impl std::ops::IndexMut<&str> for CompactValue {
   }
 }
 
-impl charliebot_core::event_types::EventFields for CompactValue {
+impl EventFields for CompactValue {
   fn field(&self, key: &str) -> Option<&Self> {
     self.get(key)
   }
@@ -517,7 +522,7 @@ impl charliebot_core::event_types::EventFields for CompactValue {
   }
 }
 
-impl std::ops::Index<&str> for CompactValue {
+impl Index<&str> for CompactValue {
   type Output = CompactValue;
 
   /// Return the field's value, or `Null` when missing or when this is not an object, matching
@@ -527,7 +532,7 @@ impl std::ops::Index<&str> for CompactValue {
   }
 }
 
-impl std::ops::Index<usize> for CompactValue {
+impl Index<usize> for CompactValue {
   type Output = CompactValue;
 
   /// Return the element, or `Null` when out of bounds or when this is not an array, matching

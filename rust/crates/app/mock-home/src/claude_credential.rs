@@ -9,11 +9,14 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result};
+use charliebot_core::home::CLAUDE_CONFIG_DIR_NAME;
 use serde_json::json;
 
 /// The credential's path under the home root: the login directory's credentials file. The panel reads the same name in
 /// the login directory it resolves (`CREDENTIALS_FILE`).
-pub(crate) const CREDENTIAL_PATH: &str = ".claude/.credentials.json";
+pub(crate) fn credential_path() -> String {
+  format!("{CLAUDE_CONFIG_DIR_NAME}/.credentials.json")
+}
 
 /// The credential's bytes: one `claudeAiOauth` object with synthetic tokens and an expiry in milliseconds.
 pub(crate) fn credential_text() -> String {
@@ -27,9 +30,9 @@ pub(crate) fn credential_text() -> String {
   format!("{credential}\n")
 }
 
-/// Writes the credential into `home` at `CREDENTIAL_PATH`, creating the login directory beside it.
+/// Writes the credential into `home` at `credential_path()`, creating the login directory beside it.
 pub(crate) fn write(home: &Path) -> Result<()> {
-  let path = home.join(CREDENTIAL_PATH);
+  let path = home.join(credential_path());
   let dir = path.parent().context("the credential path names a directory")?;
   fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
   fs::write(&path, credential_text()).with_context(|| format!("cannot write {}", path.display()))

@@ -11,7 +11,7 @@ use anyhow::{Context, Result};
 
 use crate::DataVersion;
 use crate::bubble_and_pending;
-use crate::claude_credential::CREDENTIAL_PATH;
+use crate::claude_credential;
 use crate::manifest::{DeclaredFile, Manifest};
 use crate::usage_ledger::LEDGER_FILE;
 
@@ -29,7 +29,8 @@ pub(crate) fn declare(home: &Path, data_version: DataVersion, fixture: Option<&s
     return Ok(Declaration { files: Vec::new(), total_bytes: None });
   }
   let fixture = fixture.context("a version 19 home holds its fixture session, which names the artifact page")?;
-  let paths = [LEDGER_FILE.to_string(), CREDENTIAL_PATH.to_string(), bubble_and_pending::artifact_path(fixture)];
+  let paths =
+    [LEDGER_FILE.to_string(), claude_credential::credential_path(), bubble_and_pending::artifact_path(fixture)];
   let mut files = Vec::with_capacity(paths.len());
   for path in paths {
     let bytes = fs::metadata(home.join(&path)).with_context(|| format!("cannot stat the declared file {path}"))?.len();
@@ -114,10 +115,10 @@ mod tests {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join(LEDGER_FILE), [0u8; 10]).unwrap();
     fs::create_dir_all(dir.path().join(".claude")).unwrap();
-    fs::write(dir.path().join(CREDENTIAL_PATH), [0u8; 4]).unwrap();
+    fs::write(dir.path().join(claude_credential::credential_path()), [0u8; 4]).unwrap();
     let files = vec![
       DeclaredFile { path: LEDGER_FILE.to_string(), bytes: 10 },
-      DeclaredFile { path: CREDENTIAL_PATH.to_string(), bytes: 4 },
+      DeclaredFile { path: claude_credential::credential_path(), bytes: 4 },
     ];
     assert!(mismatches(dir.path(), &manifest(Some(14), files.clone())).is_empty());
     assert_eq!(mismatches(dir.path(), &manifest(Some(13), files.clone())).len(), 1, "one byte off the total");
@@ -135,7 +136,7 @@ mod tests {
   #[test]
   fn only_names_under_the_home_root_are_relative() {
     assert!(is_under_home(LEDGER_FILE));
-    assert!(is_under_home(CREDENTIAL_PATH));
+    assert!(is_under_home(&claude_credential::credential_path()));
     assert!(!is_under_home("/abs/usage_ledger.sqlite3"));
     assert!(!is_under_home("../usage_ledger.sqlite3"));
     assert!(!is_under_home("a/../../usage_ledger.sqlite3"));

@@ -1,8 +1,8 @@
 //! Per-session read routes used by the chat view.
 
 use std::collections::HashSet;
-use std::fs;
-use std::io::{Read, Seek, SeekFrom};
+use std::fs::File;
+use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -511,7 +511,7 @@ async fn session_transcript(
 
 // Borrow the cached projection through serialization.
 struct TranscriptJson<'a> {
-  messages: &'a [std::sync::Arc<Value>],
+  messages: &'a [Arc<Value>],
   total: usize,
   pending_draft: Option<&'a Value>,
   revision: &'a str,
@@ -567,11 +567,11 @@ async fn events_jsonl(
   let path = features.store.chat_events_path(&session_id);
   // The file opens once. Its fstat names the size and tag of every answer, and each answer reads its bytes through
   // this handle, so an append after the fstat reaches neither the bytes nor the tag.
-  let opened = fs::File::open(&path).and_then(|file| file.metadata().map(|metadata| (file, metadata)));
+  let opened = File::open(&path).and_then(|file| file.metadata().map(|metadata| (file, metadata)));
   let (file, metadata) = match opened {
     Ok((file, metadata)) if metadata.is_file() => (file, metadata),
     Ok(_) => return events_file_not_found(),
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return events_file_not_found(),
+    Err(error) if error.kind() == ErrorKind::NotFound => return events_file_not_found(),
     Err(error) => return responses::internal_error("OSError", format!("{}: {error}", path.display())),
   };
   let query = Query::new(&request);
@@ -642,7 +642,7 @@ async fn events_jsonl(
 /// whole lines. The scan reads backwards from the end of the window and stops once `tail` line breaks lie behind it.
 /// A window of a few hundred lines therefore costs a few reads instead of a read of the whole file.
 fn events_window(path: &Path, size: u64, tail: usize, before: Option<u64>) -> StoreResult<(Bytes, u64)> {
-  let mut file = fs::File::open(path).map_err(|error| path_error(path, error))?;
+  let mut file = File::open(path).map_err(|error| path_error(path, error))?;
   let mut end = before.map_or(size, |offset| offset.min(size));
   if end > 0 && end < size && read_at(&mut file, end - 1, 1)?[0] != b'\n' {
     end = line_boundary(&mut file, end)?;
@@ -671,7 +671,7 @@ fn events_window(path: &Path, size: u64, tail: usize, before: Option<u64>) -> St
 }
 
 /// The largest line boundary at or before `offset`: 0, or the byte after the last newline before it.
-fn line_boundary(file: &mut fs::File, offset: u64) -> StoreResult<u64> {
+fn line_boundary(file: &mut File, offset: u64) -> StoreResult<u64> {
   let mut cursor = offset;
   while cursor > 0 {
     let from = cursor.saturating_sub(EVENTS_WINDOW_CHUNK);
@@ -685,7 +685,7 @@ fn line_boundary(file: &mut fs::File, offset: u64) -> StoreResult<u64> {
 }
 
 /// `length` bytes of the file from `start`.
-fn read_at(file: &mut fs::File, start: u64, length: u64) -> StoreResult<Vec<u8>> {
+fn read_at(file: &mut File, start: u64, length: u64) -> StoreResult<Vec<u8>> {
   let length =
     usize::try_from(length).map_err(|_| StoreError::new(format!("events window of {length} bytes is too large")))?;
   let mut buffer = vec![0u8; length];

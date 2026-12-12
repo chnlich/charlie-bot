@@ -4,7 +4,8 @@ use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::ffi::CString;
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
+use std::mem::MaybeUninit;
 use std::num::NonZeroUsize;
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
@@ -13,12 +14,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, LazyLock, Mutex};
+use std::thread::Builder;
 use std::time::{Duration, Instant};
 
 use charliebot_core::timefmt;
 use charliebot_store::metadata::{SessionMetadata, SessionStatus, UtcDateTime};
 use charliebot_store::{Store, StoreResult};
 use lru::LruCache;
+use memchr::memmem::Finder;
 
 const SEARCH_RESULT_LIMIT: usize = 200;
 const SEARCH_FILE_MEMO_LIMIT: usize = 4096;
@@ -893,7 +896,7 @@ impl SignaturePool {
     let mut senders = Vec::with_capacity(workers);
     for index in 0..workers {
       let (sender, receiver) = mpsc::channel();
-      std::thread::Builder::new()
+      Builder::new()
         .name(format!("search-signature-{index}"))
         .spawn(move || signature_worker(receiver))
         .expect("a signature worker thread starts");
@@ -964,7 +967,7 @@ fn file_signature_unlogged(path: &Path) -> io::Result<FileSignature> {
 /// It is the same `fstatat` the path form makes. Anchoring it on a directory handle means each read walks only
 /// the session's own path components instead of the home's whole path.
 fn file_signature_at(dir: &File, relative: &CString) -> io::Result<FileSignature> {
-  let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+  let mut stat = MaybeUninit::<libc::stat>::uninit();
   // SAFETY: `dir` is an open descriptor and `relative` a live C string, and `stat` has room for one `libc::stat`.
   let status = unsafe { libc::fstatat(dir.as_raw_fd(), relative.as_ptr(), stat.as_mut_ptr(), 0) };
   if status != 0 {
@@ -1117,7 +1120,7 @@ fn index_and_search_file(path: &Path, needle: &str) -> ContentIndexAnswer {
   let mut trigrams = vec![0u8; TRIGRAM_BYTES];
   let mut bigrams = vec![0u8; BIGRAM_BYTES];
   let mut high_bigrams = vec![0u8; HIGH_BIGRAM_BYTES];
-  let finder = memchr::memmem::Finder::new(needle.as_bytes());
+  let finder = Finder::new(needle.as_bytes());
   let codes = &*CONTENT_CODES;
   let overlap = needle.len().saturating_sub(1).max(2);
   let mut carry: Vec<u8> = Vec::with_capacity(overlap);
@@ -1254,7 +1257,7 @@ fn scan_ascii(file: &mut File, needle: &[u8], buffer: &mut ScanBuffer) -> io::Re
 fn scan_bytes(file: &mut File, needle: &[u8], fold_ascii: bool, buffer: &mut ScanBuffer) -> io::Result<bool> {
   let overlap = needle.len().saturating_sub(1);
   // memchr's memmem is the two-way search behind the substring test, built once per scan over the windows.
-  let finder = memchr::memmem::Finder::new(needle);
+  let finder = Finder::new(needle);
   let mut carry = 0;
   loop {
     let count = file.read(&mut buffer.bytes[carry..])?;
@@ -1300,7 +1303,7 @@ fn scan_unicode(file: &mut File, needle: &str, replace_invalid: bool) -> io::Res
             pending.clear();
             complete + &suffix
           } else {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "chat events are not valid UTF-8"));
+            return Err(io::Error::new(ErrorKind::InvalidData, "chat events are not valid UTF-8"));
           }
         } else {
           complete
@@ -1311,7 +1314,7 @@ fn scan_unicode(file: &mut File, needle: &str, replace_invalid: bool) -> io::Res
         pending.clear();
         text
       }
-      Err(_) => return Err(io::Error::new(io::ErrorKind::InvalidData, "chat events are not valid UTF-8")),
+      Err(_) => return Err(io::Error::new(ErrorKind::InvalidData, "chat events are not valid UTF-8")),
     };
     let lowered = decoded.to_lowercase();
     let mut window = std::mem::take(&mut tail);

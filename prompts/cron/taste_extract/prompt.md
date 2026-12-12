@@ -4,7 +4,7 @@ This run turns the user's own choices into precedent rows in the taste table. Th
 share this contract.
 
 Read these two files before you write a row or a memory change:
-- the "Text a model reads" subsection of the Writing Style section in `~/workspace/charlie-bot/prompts/master.md`;
+- the rules for text a model reads in `~/workspace/charlie-bot/skills/writing-style/genres/model-text.md`;
 - `~/workspace/charlie-bot/skills/llm-context-guideline/SKILL.md`.
 
 ## Candidates

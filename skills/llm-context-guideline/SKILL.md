@@ -28,8 +28,7 @@ apply in both flows.
 
 ## Phrasing for model context
 
-Text that enters model context follows the "Text a model reads" subsection of the Writing Style section in
-prompts/master.md.
+Text that enters model context follows `skills/writing-style/genres/model-text.md`.
 
 ## Admission test
 
@@ -111,7 +110,7 @@ standing reality, in the timeless form. Dates, session ids, commit hashes, quote
 enumerations belong in `LESSONS.md`. Skip decision-attribution labels (`（用户定）`, `（用户裁定）`): every entry stands by
 the curation flow that admitted it, so the label carries no information.
 State each fact once in English, and preserve code, paths, identifiers, and commands verbatim.
-Follow the Writing Style section of `prompts/master.md`, including "Text a model reads". Apply the admission test to each line
+Follow `skills/writing-style/genres/model-text.md`. Apply the admission test to each line
 and to the entry as a whole.
 When a ruling's exceptions reveal its criterion, state that criterion. Ask the user when none can be recovered.
 Keep each line that changes what a capable model does. Lead with the action, and keep its purpose and needed mechanism.

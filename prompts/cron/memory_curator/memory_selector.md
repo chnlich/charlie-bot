@@ -31,7 +31,7 @@ candidate, first test it against the admission whitelist and home routing in the
 llm-context-guideline skill (retaining durable mechanisms and routing execution artifacts,
 procedures, or discoverable facts to their canonical homes), and write the proof lines it
 requires. Draft each bullet at the category level within the entry brevity bar in the
-llm-context-guideline skill, and write every sentence by the "Text a model reads" subsection.
+llm-context-guideline skill, and write every sentence by the rules in `skills/writing-style/genres/model-text.md`.
 For each passing candidate, decide and finalize its `topic`, `scope`, `audience`, and `title`;
 the default action is a merge:
 - **revise (merge)**: fold the candidate into the existing entry whose theme covers it,

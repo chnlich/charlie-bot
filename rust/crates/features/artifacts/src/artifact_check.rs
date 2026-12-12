@@ -2473,8 +2473,8 @@ mod tests {
   when it does and the entry does not name that step, keep the question in Waiting on you and ask for
   the take off of that step.
 - When that recommendation keeps the user in the loop, choose the reversible option you judge right that does
-  not wait for the user, and name the choice and the reply that undoes it; when the right action takes a
-  high-consequence step, keep the question in Waiting on you and ask for the take off that names that step.
+  not wait for the user, and name the choice and how the user undoes it, in the reader's everyday words; when the right
+  action takes a high-consequence step, keep the question in Waiting on you and ask for the take off that names that step.
 - When a reply that is not a pick says that a question should not be asked, settle only the Waiting on
   you item or page question that the reply quotes or names, or the sole open item, on that question's
   recommendation under the same high-consequence condition. When several items are open and the reply
@@ -2489,7 +2489,7 @@ mod tests {
   When the answer starts with `This should not be a question`, state in the web reply:
   - the chosen option;
   - why the question did not need the user;
-  - the reply that undoes the choice, as `plan-approval SKILL.md` (Don't guess) says.";
+  - how the user undoes the choice, in the reader's own everyday words, as `plan-approval SKILL.md` (Don't guess) says.";
     assert!(
       reply.contains(expected_reply_block),
       "the not-a-question web reply rule is missing or altered in prompts/web_reply.md"

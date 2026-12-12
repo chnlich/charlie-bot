@@ -43,8 +43,8 @@ An understanding page lists the divergences of a request that admits several rea
 Intent First in `prompts/master.md`; improve rounds follow their direction file.
 
 - The page is `artifacts/understanding_<slug>_v<n>.html`, reusing the head and style of
-  `prompts/plan_template.html`. Its `main` opens with the requester's words and their restatement, as the Length rule of
-  `prompts/master.md` states. Five blocks follow: goal in one sentence carrying the why one level up; the
+  `prompts/plan_template.html`. Its `main` opens with the requester's words and their restatement, as
+  `skills/file-server/SKILL.md` (Page Opening, Height and Folding) states. Five blocks follow: goal in one sentence carrying the why one level up; the
   deliverable through one concrete worked example and one figure, which for a request that changes what a CharlieBot
   web page shows is a demo of the changed page beside today's page, as a static picture or a clickable HTML page, with
   real content at each window size that `charliebot land --help` lists; acceptance criteria, each a trigger condition
@@ -66,8 +66,8 @@ Intent First in `prompts/master.md`; improve rounds follow their direction file.
   when it does and the entry does not name that step, keep the question in Waiting on you and ask for
   the take off of that step.
 - When that recommendation keeps the user in the loop, choose the reversible option you judge right that does
-  not wait for the user, and name the choice and the reply that undoes it; when the right action takes a
-  high-consequence step, keep the question in Waiting on you and ask for the take off that names that step.
+  not wait for the user, and name the choice and how the user undoes it, in the reader's everyday words; when the right
+  action takes a high-consequence step, keep the question in Waiting on you and ask for the take off that names that step.
 - When a reply that is not a pick says that a question should not be asked, settle only the Waiting on
   you item or page question that the reply quotes or names, or the sole open item, on that question's
   recommendation under the same high-consequence condition. When several items are open and the reply
@@ -108,19 +108,18 @@ Intent First in `prompts/master.md`; improve rounds follow their direction file.
 - The plan carries the understanding page's file path as a header meta chip;
   section 1 states the goal in its own words, and each term in it is explained where it first appears. Terms the user
   wrote pass.
-- Page height and folding follow `prompts/master.md` under
-  "Explaining to the user" → "Length"; each divergence keeps its question, options, and consequences visible, with
-  its full rationale in the folded explainer.
+- Page height and folding follow `skills/file-server/SKILL.md` (Page Opening, Height and Folding); each divergence keeps its
+  question, options, and consequences visible, with its full rationale in the folded explainer.
 
 ## Plan
 
 - Research the codebase first; present the plan as a decision surface following the template block kit, with numbered
   Trade-offs for the questions that Action Boundaries in `prompts/master.md` keep with the user. Settle each other
-  reversible design choice on its recommendation, and write it as an Other Details entry with its reason and the reply
-  that undoes it.
+  reversible design choice on its recommendation, and write it as an Other Details entry with its reason and how the user
+  undoes it.
 - Contract text (rule sentences the plan lands verbatim in prompt docs, skills, or task
   specs) is drafted to the standing-reality form before `charliebot plan present`, and each
-  block passes the three prompt-admission checks in `prompts/master.md` ("Text a model reads").
+  block passes the three prompt-admission checks in `skills/writing-style/genres/model-text.md`.
 - Render the artifact per the USAGE note atop the BLOCK KIT comment in `prompts/plan_template.html`.
 - Run the Cold-Read Gate of the file-server skill with `--genre plan`.
 - Register before presenting via `charliebot plan present` (verbs per `charliebot plan --help`). The artifact's status
@@ -182,6 +181,25 @@ Intent First in `prompts/master.md`; improve rounds follow their direction file.
   ticket posts nothing, and the plan stage never creates a ticket. The write follows the master prompt's External
   System Writes rule.
 
+## E2E Handover
+
+The master prompt (E2E Handover) holds the approval boundary. This section holds its procedure.
+
+- The full operator turn that receives an e2e handover creates a manager child for any work that needs turns after the
+  current one. That turn may run in any session, including one tied to a thread with other people's messages. The child
+  listens to no thread, so its later rounds need no operator message, and it takes its direction from the operator's words
+  and the handover alone.
+- Each manager carries the source user message and the handed-over goal in its Goal. Each child carries the same handover and
+  source in its first message and its Goal.
+- Each manager's first reply states, in the reader's everyday words and not a fixed phrase: the goal, the expected
+  high-consequence steps, the actions that still need the user's own action, the send boundary, and how the user withdraws
+  the handover.
+- A session that received the handover applies the read-only turn rule of `prompts/thread_reply_format.md` (Full and read-only
+  turns) on each turn whose input carries another person's message.
+- A manager that receives a withdrawal passes it to its parent while the parent carries the handover, and to each child that
+  carries it. Each child's Goal drops the handover. The reply to the withdrawal states, in the reader's everyday words, each
+  high-consequence step the agent chose to take under the handover, and how to undo it.
+
 ## Verify
 
 - A plan reaches the user only after it passes its mechanical assertions, is registered in the plan registry, completes
@@ -196,7 +214,7 @@ Intent First in `prompts/master.md`; improve rounds follow their direction file.
   sessions. Neither the rule nor the code proves that the manager's list is complete.
 - Verify also checks each wait, test and user question against the requirement it protects
   (`prompts/manager_workflows.md`, Design section) and against Action Boundaries in `prompts/master.md`, and checks each
-  rule change against the three prompt-admission checks in `prompts/master.md` ("Text a model reads"). A step that names
+  rule change against the three prompt-admission checks in `skills/writing-style/genres/model-text.md`. A step that names
   no requirement, a wait or user question on a step that Action Boundaries let proceed directly, or a rule change that
   fails a check, is a finding. The line answers a finding on such a wait or question by settling the choice and stating
   its undo.

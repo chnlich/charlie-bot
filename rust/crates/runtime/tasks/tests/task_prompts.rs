@@ -350,7 +350,6 @@ async fn manager_prompt_carries_the_shared_master_rules_in_order() {
   assert!(position(&snapshot, "prompts/master.md") < position(&snapshot, "prompts/task_manager.md"));
   assert_eq!(position(&snapshot, "prompts/manager_workflows.md"), position(&snapshot, "prompts/master.md") + 1);
   let joined = snapshot.instructions_text();
-  assert!(joined.contains("Direct work and delegation divide by where the change lands."));
   assert!(joined.contains("goes through `charliebot delegate` to a worker."));
   for filename in ["master.md", "manager_workflows.md"] {
     let text = fs::read_to_string(harness.checkout.join("prompts").join(filename)).expect("template reads");

@@ -33,7 +33,7 @@ b. Distill to category-level conclusions:
    `skills/llm-context-guideline/SKILL.md`. Retain the essential mechanism while pruning
    background narratives, incident timelines, and intermediate deductions.
 
-c. Each sentence that the PR adds or rewrites meets the "Text a model reads" subsection.
+c. Each sentence that the PR adds or rewrites meets the rules in `skills/writing-style/genres/model-text.md`.
 
 Record every substantive condensation, routing restoration, disposition reversal, and phrasing
 rewrite as a row in your report with its reason.

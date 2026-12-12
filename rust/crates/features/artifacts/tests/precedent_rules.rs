@@ -83,8 +83,8 @@ fn the_settled_choice_names_its_t_id_and_its_undo_reply_in_the_reply_or_report()
       "State the chosen option, the matching `T<id>` with its gloss (Naming), and how the user undoes the choice",
       "in one concise line in the reader's own everyday words",
       "and not a fixed reply phrase",
-      "that line goes in the page's settled block (`details#settled`",
-      "otherwise it goes in the session reply or report",
+      "in the settled block (`details#settled`",
+      "otherwise in the session reply or report",
     ],
     "Action Boundaries",
   );

@@ -113,7 +113,7 @@ A spec for a kind of work listed under Requester Words in `charliebot delegate -
 
 ### Long-running remote commands and triggers
 
-`charliebot session trigger --cmd '...' --host HOST --cwd DIR --max-wait N --message "..."` starts a command and registers a wake. `--host` selects the host and `--cwd` the working directory; both require `--cmd`. `--cmd` and `--watch` are mutually exclusive. The limits and the pending-trigger cap are in `prompts/master.md` (Delayed Triggers).
+`charliebot session trigger --cmd '...' --host HOST --cwd DIR --max-wait N --message "..."` starts a command and registers a wake. `--host` selects the host and `--cwd` the working directory; both require `--cmd`. `--cmd` and `--watch` are mutually exclusive. The limits and the pending-trigger cap are in `charliebot session trigger --help`.
 
 - A local `--cmd` starts in the session cgroup and lives until its `--max-wait`, so it outlives the tool call that registered it; do not move it by hand. If the CLI cannot place it there, the command exits 1 and nothing starts. A `--host` command runs on that host, outside this session's cgroup.
 - The command starts only after the server accepts the registration. A rejected registration exits 2 and starts nothing. An SSH start failure exits 3 without registration. A failed SSH release after acceptance exits 3 with no command run; its accepted trigger then wakes as `watch failed`.

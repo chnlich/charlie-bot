@@ -214,6 +214,15 @@ fn sections_text(repo: &Path, filename: &str, section_ids: &[&str]) -> anyhow::R
   Ok(section_ids.iter().map(|id| sections[*id].as_str()).collect::<Vec<&str>>().join("\n"))
 }
 
+/// The section of the manager template that states the archive rule of a session's archive mode. Only that section is
+/// rendered, so a manager reads the rule of its own mode alone.
+fn archive_rule_section(mode: session_archive::ArchiveMode) -> &'static str {
+  match mode {
+    session_archive::ArchiveMode::SelfMode => "archive_self",
+    session_archive::ArchiveMode::Ttl => "archive_ttl",
+  }
+}
+
 /// The manager contract at any depth: the shared base, the shared manager rules, `manager_workflows.md`, the manager
 /// template, and the host supplement.
 fn manager_rule_segments(env: &PromptEnv<'_>, meta: &SessionMetadata) -> anyhow::Result<Vec<RuleSegment>> {
@@ -224,8 +233,10 @@ fn manager_rule_segments(env: &PromptEnv<'_>, meta: &SessionMetadata) -> anyhow:
   let workflows =
     read_source_file(&repo.join(PROMPTS_DIR_NAME).join(MANAGER_WORKFLOWS_PROMPT_FILE), "manager workflow rules")?
       .replace("{{session_id}}", &meta.id);
+  let archive =
+    sections_text(repo, TASK_MANAGER_PROMPT_FILE, &[archive_rule_section(session_archive::mode_of(meta)?)])?;
   let contract = sections_text(repo, TASK_MANAGER_PROMPT_FILE, &["manager_role", "manager_boundaries"])?
-    .replace("{{archive_mode}}", session_archive::mode_of(meta)?.as_str());
+    .replace("{{archive_rule}}", archive.trim_end());
   let mut segments = vec![
     segment(base, vec![base_source(spawner_prompt::TASK_BASE_PROMPT_PATH)]),
     segment(shared, vec![base_source(&prompt_doc_path(MASTER_PROMPT_FILE))]),

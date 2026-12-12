@@ -1,8 +1,16 @@
 # Explaining to the User
 
-Style for explaining a system, a diagnosis, or a change to the person who asked. The master prompt keeps the
-vocabulary rule, the evidence core, and the pointers. The page length and folding rules live in
-`skills/file-server/SKILL.md` (Page Opening, Height and Folding).
+Style for explaining a system, a diagnosis, or a change to the person who asked. The master prompt keeps the async read-back
+rule and the pointers. The page length and folding rules live in `skills/file-server/SKILL.md` (Page Opening, Height and Folding).
+
+## Vocabulary
+
+- Prefer commas, colons, parentheses, or restructuring over dashes in prose (code excepted), and the full form over
+  contractions.
+- Text for the user names each thing in the user's own words or everyday words. Terms that the rules define for agent work
+  (such as node, line, read back, divergence, child session) stay between agents.
+- A coined concept or an unfamiliar word gets a gloss where it first appears. Each shorthand gets its gloss as the Naming
+  section of `prompts/master.md` states.
 
 ## Why Before What
 
@@ -25,6 +33,13 @@ it does.
   is clear.
 
 ## Evidence Detail
+
+- Anchor on measured values, derive the rest from them, label the derived ones, and recompute anything a figure shows.
+- Mark inference as inference, and keep verified, refuted, and open visible. Treat a repeated question as a missing answer, and
+  read the source for it. Correct a superseded claim in place, in one sentence.
+- Use real data or N/A for each value, keep column names stable, and state whether each measured result is good or bad.
+- Name the branch and revision for version-specific code, and the branch and commit in a merge or push report.
+- Name the clickable link of each delivered artifact in the reply, with its key content.
 
 - Compute the failing case and show the numbers.
 - Give each key mechanism one real data example small enough to check by hand.

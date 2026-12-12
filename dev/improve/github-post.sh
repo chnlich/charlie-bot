@@ -30,10 +30,12 @@
 # right before the merge request: it refuses a merge when origin/main holds a commit that the head lacks and that
 # changes a file the pull request changes, with exit 77 and nothing merged.
 # For a web page change, the review record (--review-record: the round's last review's events.ndjson, which review-run.sh
-# keeps as review-events.ndjson in the round's evidence directory) must show a read of each screenshot the body names. A
-# pre-review record that pr-create wrote for its own check is refused, and a web page change's evidence layout is
-# checked again (dev/improve/web-evidence.sh). It also refuses a merge unless the newest verdict comment names the
-# pull request's head sha and reports no issues. pr-comment --verdict-head writes that comment: its first line names
+# keeps as review-events.ndjson in the round's evidence directory) must show a read of each screenshot the body names.
+# The check reads that record in the format of the review backend that the round's launch record names
+# (review/option.json). A pre-review record that pr-create wrote for its own check is refused, and a web page change's
+# evidence layout is checked again (dev/improve/web-evidence.sh). It also refuses a merge unless the newest verdict
+# comment names the pull request's head sha and reports no issues. pr-comment --verdict-head writes that comment: its
+# first line names
 # the head the review read, and the call refuses any head that is not the pull request's full head sha as GitHub
 # reads it now, before it posts.
 # Inside a round, pr-merge refuses every merge while the round's switch is off (round-merge.sh): the refusal names
@@ -318,6 +320,23 @@ merge_facts() {
   }
 }
 
+# review_backend_read: set review_backend, the id of the review backend that wrote --review-record, from the review's
+# launch record in facts_dir (review/option.json: the launch directory inside a round, the copy in the evidence
+# directory outside one, kept by remote-runner.sh's keep_round_facts). The screenshot check reads that record in the
+# backend's own format (charliebot screenshots check --review-backend). A launch record that names no id stops the
+# merge.
+review_backend_read() {
+  local option="$facts_dir/review/option.json"
+  [[ -r $option ]] || {
+    printf 'Refused pr-merge: the review launch record %s is missing; nothing was merged.\n' "$option" >&2
+    exit 2
+  }
+  review_backend=$(jq -er '.option.id' "$option") || {
+    printf 'Refused pr-merge: %s names no review backend id; nothing was merged.\n' "$option" >&2
+    exit 2
+  }
+}
+
 [[ $# -ge 1 ]] || { usage; exit 2; }
 subcommand=$1
 shift
@@ -555,7 +574,7 @@ case "$subcommand" in
     # show a read of each screenshot the body names. The View lines go into the squash
     # commit message as trailers, which the release switch reads back to capture
     # the live page.
-    evidence_dir='' claims_dir='' review_record='' pr_selector='' pr_repo='' merge_hold_dir=''
+    evidence_dir='' claims_dir='' review_record='' review_backend='' pr_selector='' pr_repo='' merge_hold_dir=''
     set -- "${orig_args[@]}"
     while [[ $# -gt 0 ]]; do
       case "$1" in
@@ -741,13 +760,14 @@ case "$subcommand" in
     # it and needs the review's own record.
     if [[ -n "$review_record" ]]; then
       web_evidence_refuse_pre_review "$review_record" || exit 2
+      review_backend_read
     fi
     # `charliebot` is the round's own build (dev/improve/remote-runner.sh builds it), so it carries
     # the window sizes this check reads.
     check_args=(screenshots check --pr-body "$tmp_dir/pr-body" --base "$served_base_ref" --head "$merge_head")
     # The round's View sessions are judged by its live sessions record: the improve host has no server to ask.
     [[ -z "$evidence_dir" ]] || check_args+=(--dir "$evidence_dir" --live-sessions "$facts_dir/live-sessions.tsv")
-    [[ -z "$review_record" ]] || check_args+=(--review-record "$review_record")
+    [[ -z "$review_record" ]] || check_args+=(--review-record "$review_record" --review-backend "$review_backend")
     (( confirm_logging_only == 0 )) || check_args+=(--confirm-logging-only-web-change)
     set +e
     check_output=$(printf '%s\n' "$changed" | charliebot "${check_args[@]}")

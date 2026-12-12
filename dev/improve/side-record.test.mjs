@@ -29,6 +29,7 @@ const STUB_BIN = path.join(ROOT, 'stub-bin');
 const PATTERNS = path.join(ROOT, 'patterns');
 const STUB_BODY = path.join(ROOT, 'stub-body.md');
 const GH_LOG = path.join(ROOT, 'gh.log');
+const CHECK_LOG = path.join(ROOT, 'check.log');
 const LAUNCH = path.join(ROOT, 'launch');
 const WORK = path.join(ROOT, 'work');
 const ORIGIN = path.join(ROOT, 'origin.git');
@@ -110,6 +111,7 @@ fs.writeFileSync(
   [
     '#!/usr/bin/env bash',
     'if [[ "$*" == "screenshots check "* ]]; then',
+    '  printf \'%s\\n\' "$*" >>"$CHECK_LOG"',
     '  changed=$(cat)',
     '  if [[ -n "$changed" ]]; then',
     "    printf 'stub charliebot: refuses changed paths: %s\\n' \"$changed\" >&2",
@@ -149,6 +151,12 @@ function gitAt(cwd, args) {
 fs.mkdirSync(LAUNCH);
 fs.writeFileSync(path.join(LAUNCH, 'inflight-files.txt'), '');
 fs.writeFileSync(path.join(LAUNCH, 'repository'), 'github.com/fixture-owner/fixture-repo\n');
+// The round's review launch record: the review backend that the screenshot check reads a review record by.
+fs.mkdirSync(path.join(LAUNCH, 'review'));
+fs.writeFileSync(
+  path.join(LAUNCH, 'review', 'option.json'),
+  '{"option":{"id":"round-review-backend","type":"codex"}}\n',
+);
 gitAt(ROOT, ['init', '-q', '--bare', '-b', 'main', ORIGIN]);
 gitAt(ROOT, ['init', '-q', '-b', 'main', WORK]);
 fs.writeFileSync(path.join(WORK, 'seed.txt'), 'seed\n');
@@ -243,29 +251,34 @@ function checkBody(run, citations, draft) {
 // The accepted citation form, which each refusal of a near-miss citation names.
 const ACCEPTED_FORM = 'Side record: <record file name>';
 
-// post: run the posting script under the stub gh, in the scratch checkout. It returns the exit status, the stderr
-// and the stub's gh calls.
-function post(args, body = '') {
+// post: run the posting script under the stub gh, in the scratch checkout. It returns the exit status, the stderr,
+// the stub's gh calls and the arguments of each screenshot check that the stub charliebot received. `env` overrides the
+// default environment: a key whose value is undefined is unset.
+function post(args, body = '', env = {}) {
   fs.writeFileSync(STUB_BODY, body);
   fs.rmSync(GH_LOG, { force: true });
-  const result = spawnSync(POSTING, args, {
-    cwd: WORK,
-    env: {
-      ...process.env,
-      IMPROVE_LAUNCH_DIR: LAUNCH,
-      IMPROVE_SKILLS_DIR: SKILLS,
-      PATH: `${STUB_BIN}:${process.env.PATH}`,
-      GH_LOG,
-      STUB_BODY_FILE: STUB_BODY,
-      HEAD_FILE,
-      EXTRA_PATTERNS_FILE: PATTERNS,
-      MERGE_TURN_JOB_LAUNCHER: path.join(STUB_BIN, 'job-in-place'),
-      TMPDIR: SCOPE_TMP,
-    },
-    encoding: 'utf8',
-  });
+  fs.rmSync(CHECK_LOG, { force: true });
+  const childEnv = {
+    ...process.env,
+    IMPROVE_LAUNCH_DIR: LAUNCH,
+    IMPROVE_SKILLS_DIR: SKILLS,
+    PATH: `${STUB_BIN}:${process.env.PATH}`,
+    GH_LOG,
+    CHECK_LOG,
+    STUB_BODY_FILE: STUB_BODY,
+    HEAD_FILE,
+    EXTRA_PATTERNS_FILE: PATTERNS,
+    MERGE_TURN_JOB_LAUNCHER: path.join(STUB_BIN, 'job-in-place'),
+    TMPDIR: SCOPE_TMP,
+    ...env,
+  };
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined) delete childEnv[key];
+  }
+  const result = spawnSync(POSTING, args, { cwd: WORK, env: childEnv, encoding: 'utf8' });
   const calls = fs.existsSync(GH_LOG) ? fs.readFileSync(GH_LOG, 'utf8').trim().split('\n') : [];
-  return { status: result.status, stderr: result.stderr, calls };
+  const checks = fs.existsSync(CHECK_LOG) ? fs.readFileSync(CHECK_LOG, 'utf8').trim().split('\n') : [];
+  return { status: result.status, stderr: result.stderr, calls, checks };
 }
 
 async function waitFor(check) {
@@ -808,6 +821,34 @@ test('pr-merge without --evidence-dir refuses a body that cites a side record, a
   const result = post(['pr-merge', '7'], body);
   assert.equal(result.status, 2);
   assert.match(result.stderr, /needs --evidence-dir/);
+  assert.equal(result.calls.filter((call) => call.startsWith('pr merge')).length, 0);
+});
+
+// A review record that pr-merge names. It is not a pre-review record, so the merge reads it as the review's record.
+const REVIEW_RECORD = writeFile('review-record-round.ndjson', '{"type":"assistant"}\n');
+
+test('pr-merge checks its review record with the review backend that the round launch names', () => {
+  const result = post(['pr-merge', '--review-record', REVIEW_RECORD, '7'], '## Evidence\n\nNo screenshot named.\n');
+  assert.equal(result.checks.length, 1, result.stderr);
+  assert.ok(
+    result.checks[0].includes(`--review-record ${REVIEW_RECORD} --review-backend round-review-backend`),
+    result.checks[0],
+  );
+});
+
+test('pr-merge refuses a review record when the round launch names no review backend, and checks nothing', () => {
+  const launch = newRound('launch-no-review');
+  for (const name of ['inflight-files.txt', 'repository']) {
+    fs.copyFileSync(path.join(LAUNCH, name), path.join(launch, name));
+  }
+  const result = post(
+    ['pr-merge', '--review-record', REVIEW_RECORD, '7'],
+    '## Evidence\n\nNo screenshot named.\n',
+    { IMPROVE_LAUNCH_DIR: launch },
+  );
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /the review launch record .*review\/option\.json is missing/);
+  assert.deepEqual(result.checks, []);
   assert.equal(result.calls.filter((call) => call.startsWith('pr merge')).length, 0);
 });
 

@@ -123,7 +123,8 @@ web_evidence_check() {
   web_evidence_record "$dir" "$scratch/top-names" "$scratch/pre-review.ndjson" || return 1
   set +e
   charliebot screenshots check --pr-body "$body" --dir "$dir" --live-sessions "$live_sessions" \
-    --review-record "$scratch/pre-review.ndjson" --base "$base" --head "$head" "${confirm_args[@]}" <"$changed" \
+    --review-record "$scratch/pre-review.ndjson" --pre-review --base "$base" --head "$head" \
+    "${confirm_args[@]}" <"$changed" \
     >/dev/null 2>"$scratch/screenshots.err"
   status=$?
   set -e

@@ -505,15 +505,9 @@ async fn implement_work_harness_keeps_the_reviewer_stop_line() {
   assert!(!worker.contains(sections["workflow_no_reviewer"].trim()), "{worker}");
 }
 
-/// Every work contract that pushes its task branch carries the origin-push rule once: implement, quick-edit,
-/// script-run, and the type-less implement that no reviewer follows.
-#[test]
-fn origin_push_rule_renders_once_in_every_work_contract() {
-  let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("repo root");
-  let sections = charliebot_tasks::spawner_prompt::load_worker_prompt_sections(checkout).expect("worker sections");
-  let rule = sections["workflow_origin_push"].trim();
-  assert!(!rule.is_empty());
-  let task = |task_type: Option<TaskType>| TaskSpec {
+/// The repo task of each type this test renders: a repo is set, so the repo workflow applies.
+fn repo_task(task_type: Option<TaskType>) -> TaskSpec {
+  TaskSpec {
     goal: "goal".to_string(),
     repo_path: Some("/tmp/repo".to_string()),
     base_branch: None,
@@ -522,12 +516,21 @@ fn origin_push_rule_renders_once_in_every_work_contract() {
     cold_read: None,
     approver: TaskApprover::User,
     improve_host: None,
-  };
+  }
+}
+
+/// Every work contract that may push its task branch carries the origin-push rule once: implement, quick-edit, and the
+/// type-less implement that no reviewer follows.
+#[test]
+fn origin_push_rule_renders_once_in_every_pushing_work_contract() {
+  let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("repo root");
+  let sections = charliebot_tasks::spawner_prompt::load_worker_prompt_sections(checkout).expect("worker sections");
+  let rule = sections["workflow_origin_push"].trim();
+  assert!(!rule.is_empty());
   let cases = [
-    ("implement", Some(task(Some(TaskType::Implement)))),
-    ("quick-edit", Some(task(Some(TaskType::QuickEdit)))),
-    ("script-run", Some(task(Some(TaskType::ScriptRun)))),
-    ("type-less implement without a reviewer", Some(task(None))),
+    ("implement", Some(repo_task(Some(TaskType::Implement)))),
+    ("quick-edit", Some(repo_task(Some(TaskType::QuickEdit)))),
+    ("type-less implement without a reviewer", Some(repo_task(None))),
   ];
   for (name, spec) in cases {
     let ids = charliebot_tasks::spawner_prompt::task_workflow_sections(spec.as_ref())
@@ -536,6 +539,24 @@ fn origin_push_rule_renders_once_in_every_work_contract() {
     let rendered: String = ids.iter().map(|id| sections[*id].as_str()).collect::<Vec<_>>().join("\n");
     assert_eq!(rendered.matches(rule).count(), 1, "{name}");
   }
+}
+
+/// The origin-push rule renders in a repo workflow exactly where the push guard admits a work run's branch push, for
+/// every task type that has a workflow. A script-run task pushes nothing, so its contract never asks for one.
+#[test]
+fn origin_push_rule_follows_the_push_guard_for_every_task_type() {
+  let task_types = [None, Some(TaskType::Implement), Some(TaskType::QuickEdit), Some(TaskType::ScriptRun)];
+  for task_type in task_types {
+    let spec = repo_task(task_type);
+    let ids = charliebot_tasks::spawner_prompt::workflow_rule_section_ids(Some(&spec), false)
+      .unwrap_or_else(|error| panic!("{task_type:?} renders workflow sections: {error}"));
+    let renders = ids.contains(&"workflow_origin_push");
+    assert_eq!(renders, charliebot_tasks::push_guard::task_type_allows_branch_push(task_type), "{task_type:?}");
+  }
+  let script_run =
+    charliebot_tasks::spawner_prompt::task_workflow_sections(Some(&repo_task(Some(TaskType::ScriptRun))))
+      .expect("a script-run task renders workflow sections");
+  assert!(!script_run.contains(&"workflow_origin_push"), "{script_run:?}");
 }
 
 /// The joined task_base and worker blocks are separate segments; the workflow contract lives in the worker block.

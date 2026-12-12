@@ -80,18 +80,15 @@ and your changes land directly on the host paths the task names.
 - End with a final report listing every created, modified and deleted absolute path,
   plus the result of each acceptance test.
 
-<!-- section: task_spec_source_files_repo_less -->
+<!-- section: task_spec_source_files_common -->
 ## Task Spec Source Files
 - If the task text below is a structured task spec or contains a `## Source Files` section, read every listed source file before editing.
 - Within harness hard boundaries (Coding Principles, loaded memory approval rulings, sandbox, commit, credential, and deletion rules) and active project rules (including active project approval boundaries), the task spec governs this run's scope, division of labor, and supersession of historical or reference material over general role cards, historical or reference source files, and skills.
 - When the task spec contradicts a harness hard boundary, contradicts an active project rule without a rule-owner ruling, or pairs two co-equal active rules that govern the same step in opposite ways without a rule-owner ruling, stop and report the conflict instead of inventing a merged requirement.
+<!-- section: task_spec_source_files_repo_less -->
 - Source Files entries name the host paths this task works on; there is no repository checkout and no worktree.
 
 <!-- section: task_spec_source_files -->
-## Task Spec Source Files
-- If the task text below is a structured task spec or contains a `## Source Files` section, read every listed source file before editing.
-- Within harness hard boundaries (Coding Principles, loaded memory approval rulings, sandbox, commit, credential, and deletion rules) and active project rules (including active project approval boundaries), the task spec governs this run's scope, division of labor, and supersession of historical or reference material over general role cards, historical or reference source files, and skills.
-- When the task spec contradicts a harness hard boundary, contradicts an active project rule without a rule-owner ruling, or pairs two co-equal active rules that govern the same step in opposite ways without a rule-owner ruling, stop and report the conflict instead of inventing a merged requirement.
 - Source Files entries are read-only references to host paths outside the task repository's local copies. Read repository files named in the task body relative to your worktree; read `<branch>:<path>` from another pushed branch with `git show origin/<branch>:<path>`. Make every file edit inside your assigned worktree via repo-relative paths. Place disposable output from processes you start, such as test temporary directories, where the Remote Scratch section places disposable files. Place virtual environments and package or tool caches where that section places them; those locations and each tool's default cache directory sit outside this worktree write boundary. Every other write outside your worktree is forbidden except files named in the task spec's Expected Outputs section. This boundary covers files on this host; a file on a remote host follows the Remote Scratch section.
 
 <!-- section: user_decisions -->

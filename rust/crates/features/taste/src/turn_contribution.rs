@@ -4,12 +4,20 @@
 //! existing domain leaves its bytes unchanged. The index enters the hashed prompt blocks, and a changed hash opens the
 //! next turn of every open manager with an instructions-changed note.
 
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
 use anyhow::Result;
 use charliebot_core::RepoRoot;
 use charliebot_core::config::CharlieBotConfig;
-use charliebot_services::turn::{DELIVERY_INDEX, PromptSource, RuleSegment, SCOPE_TASTE, TurnContribution};
+use charliebot_services::FeatureContext;
+use charliebot_services::turn::{
+  CheckResult, DELIVERY_INDEX, PromptSource, RuleSegment, SCOPE_TASTE, TurnContribution, TurnInput,
+};
 use charliebot_store::metadata::SessionMetadata;
 
+use crate::report_check::{self, REPORT_CHECK};
 use crate::store::{self, taste_dir};
 
 /// The source reference of the whole index segment.
@@ -19,6 +27,25 @@ const INDEX_SOURCE_REF: &str = "taste:index";
 pub struct TasteTurn;
 
 impl TurnContribution for TasteTurn {
+  /// The turn-end check that answers a taste-match verify run's final report (`report_check`).
+  fn turn_end_check_names(&self) -> &'static [&'static str] {
+    &[REPORT_CHECK]
+  }
+
+  fn run_turn_end_check<'a>(
+    &'a self,
+    name: &'a str,
+    features: &'a Arc<FeatureContext>,
+    input: &'a TurnInput,
+  ) -> Pin<Box<dyn Future<Output = anyhow::Result<CheckResult>> + Send + 'a>> {
+    Box::pin(async move {
+      match name {
+        REPORT_CHECK => report_check::check(features, input).await,
+        other => anyhow::bail!("the taste contribution answers no turn-end check named {other}"),
+      }
+    })
+  }
+
   /// The index segment for a run of any kind. A store with no active row adds nothing.
   fn instruction_segments(
     &self,

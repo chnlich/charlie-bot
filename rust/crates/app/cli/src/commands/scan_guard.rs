@@ -11,6 +11,10 @@
 //! resolves against the hook's cwd and the latest `cd`. Two bounded lookups stay allowed. One
 //! is a loop whose body only tests one session's top-level `metadata.json` with shell builtins.
 //! The other is a glob under one session id prefix of at least eight hex characters.
+//!
+//! The hook also refuses the writes a run's boundary forbids: a `metadata.json` or a run's `task_spec.md` written
+//! outside the store, a review run's writes outside its worktree and declared outputs, and a verify run's writes
+//! outside `/tmp` or its writing Git invocations.
 
 mod command;
 mod home_output;
@@ -19,6 +23,7 @@ mod review_write;
 mod shell;
 mod ssh_gpu;
 mod tmp_env;
+mod verify_write;
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -163,6 +168,9 @@ fn run<R: Read, W: Write>(input: R, output: &mut W) -> Result<(), CliExit> {
       return Ok(Some(reason));
     }
     if let Some(reason) = review_write::refusal(event)? {
+      return Ok(Some(reason));
+    }
+    if let Some(reason) = verify_write::refusal(event)? {
       return Ok(Some(reason));
     }
     let Some(command) = hook_io::bash_command(event)? else {

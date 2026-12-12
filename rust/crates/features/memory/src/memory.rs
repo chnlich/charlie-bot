@@ -33,7 +33,7 @@ pub fn default_memory_gitignore() -> String {
   format!("{STAGING_DIRNAME}/\n")
 }
 
-/// The header line of every selection's index (`INDEX_HEADER`).
+/// The header line of a worker selection's index (`INDEX_HEADER`).
 pub const INDEX_HEADER: &str = concat!(
   "# Memory index — full text via `charliebot memory query --topic <topic>` ",
   "(topic = segment before \"/\", e.g. `--topic integrations`)",
@@ -425,7 +425,7 @@ pub fn full_text(entry: &Entry) -> String {
   if body.starts_with("# ") { body.to_string() } else { format!("# {}\n\n{body}", entry.title) }
 }
 
-/// The index line of one entry: `<topic>/<slug> · <title>`. The injected prompt index and `memory query --index`
+/// The index line of one entry: `<topic>/<slug> · <title>`. The worker selection's index and `memory query --index`
 /// both render their lines through this function.
 pub fn index_line(entry: &Entry) -> String {
   format!("{} · {}", entry.id(), entry.title)
@@ -447,25 +447,23 @@ pub fn resident_topic_names(store: &Store) -> BTreeSet<&str> {
   store.topics.values().filter(|topic| topic.resident).map(|topic| topic.name.as_str()).collect()
 }
 
-/// The master selection: the full text of entries in resident topics, then the index lines of the other master
-/// entries. `None` when the audience has no entry.
+/// The master selection: the full text of the master entries in resident topics. Other master entries are not injected;
+/// a manager reads them with `charliebot memory query --topic <topic>` or `--index`. `None` when no resident master
+/// entry exists.
 pub fn select_master_memory(memory_dir: &Path) -> anyhow::Result<Option<MemorySelection>> {
   let store = load_store(memory_dir)?;
   let residents = resident_topic_names(&store);
-  let mut full = Vec::new();
-  let mut index = Vec::new();
-  let master_entries = store.entries.iter().filter(|entry| audience_allows(entry, "master"));
-  for entry in master_entries {
-    if entry.topic.as_deref().is_some_and(|topic| residents.contains(topic)) {
-      full.push(entry);
-    } else {
-      index.push(entry);
-    }
-  }
-  if full.is_empty() && index.is_empty() {
+  let full: Vec<&Entry> = store
+    .entries
+    .iter()
+    .filter(|entry| {
+      audience_allows(entry, "master") && entry.topic.as_deref().is_some_and(|topic| residents.contains(topic))
+    })
+    .collect();
+  if full.is_empty() {
     return Ok(None);
   }
-  Ok(Some(selection_from_parts("master", None, full, index, None)))
+  Ok(Some(selection_from_parts("master", None, full, Vec::new(), None)))
 }
 
 /// The worker selection for `repo_basename`: the full text of worker entries whose topic matches that repo, then the
@@ -736,8 +734,7 @@ mod tests {
   }
 
   #[test]
-  #[ignore = "integration"]
-  fn residents_take_full_text_and_the_rest_of_the_master_audience_takes_index_lines() {
+  fn master_selection_injects_resident_master_entries_in_full_and_no_index() {
     let dir = tempfile::tempdir().unwrap();
     write_files(dir.path(), &[("topics", "profile resident\nbeta\n")]);
     write_files(dir.path(), &[("entries/profile/dark-mode.md", MASTER_ENTRY)]);
@@ -751,11 +748,22 @@ mod tests {
     );
     let selection = select_master_memory(dir.path()).unwrap().unwrap();
     let deliveries: Vec<&str> = selection.segments.iter().map(|segment| segment.delivery).collect();
-    assert_eq!(deliveries, ["full", "index"]);
+    assert_eq!(deliveries, ["full"]);
+    assert_eq!(selection.segments[0].sources.len(), 1);
     assert_eq!(selection.segments[0].sources[0].source_ref, "memory:profile/dark-mode");
     assert_eq!(selection.segments[0].text, "# Dark Mode\n\nbody");
-    assert_eq!(selection.segments[1].sources[0].source_ref, "memory:beta/master-note");
-    assert_eq!(selection.segments[1].sources[0].text, "beta/master-note · M");
+    assert!(!selection.text.as_deref().unwrap_or_default().contains("beta/master-note"));
+  }
+
+  #[test]
+  fn master_selection_is_none_when_no_resident_master_entry_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    write_files(dir.path(), &[("topics", "beta\n")]);
+    write_files(
+      dir.path(),
+      &[("entries/beta/master-note.md", "---\nscope: host\ntopic: beta\naudience: master\ntitle: M\n---\nmaster\n")],
+    );
+    assert!(select_master_memory(dir.path()).unwrap().is_none());
   }
 
   #[test]

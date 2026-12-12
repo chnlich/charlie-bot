@@ -138,7 +138,7 @@ pub(super) fn check(
   rule: &WriteRule<'_>,
   check_shell: &CheckShell<'_>,
 ) -> Option<String> {
-  if rule.probe.is_some_and(|needle| !code.contains(needle)) {
+  if rule.probe.is_some_and(|needles| !needles.iter().any(|needle| code.contains(needle))) {
     return None;
   }
   let dialect = dialect(base_name(argv.first()?))?;

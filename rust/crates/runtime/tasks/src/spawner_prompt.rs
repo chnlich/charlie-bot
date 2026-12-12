@@ -15,6 +15,7 @@ use charliebot_core::str_methods::universal_newlines;
 use charliebot_core::text_repr::str_repr;
 use charliebot_store::metadata::{TaskSpec, TaskType};
 
+use crate::push_guard::task_type_allows_branch_push;
 use crate::verify_trailer;
 
 const SECTION_MARKER_PREFIX: &str = "<!-- section: ";
@@ -45,6 +46,13 @@ pub type Tokens = Vec<(&'static str, String)>;
 
 /// The section that holds the repo-less source-files rule (`REPO_LESS_SOURCE_FILES_SECTION`).
 pub const REPO_LESS_SOURCE_FILES_SECTION: &str = "task_spec_source_files_repo_less";
+
+/// The section that holds the source-files heading and the bullets that repo and repo-less workers share
+/// (`TASK_SPEC_SOURCE_FILES_COMMON_SECTION`).
+pub const TASK_SPEC_SOURCE_FILES_COMMON_SECTION: &str = "task_spec_source_files_common";
+
+/// The section that holds the repo worker's write-scope bullet (`TASK_SPEC_SOURCE_FILES_SECTION`).
+pub const TASK_SPEC_SOURCE_FILES_SECTION: &str = "task_spec_source_files";
 
 /// A failed template or source read. A read raises either an `OSError` or a `UnicodeDecodeError`; the class name and
 /// the text this type reports match that error.
@@ -103,8 +111,9 @@ pub const WORKFLOW_NO_REVIEWER_SECTION: &str = "workflow_no_reviewer";
 pub const ITERATION_REPORTS_SECTION: &str = "iteration_reports";
 
 /// The section that requires a work run to push its task branch before a task-spec step reads it from origin
-/// (`WORKFLOW_ORIGIN_PUSH_SECTION`). The repo workflows of implement, quick-edit and script-run render it, and so does
-/// the type-less implement that no reviewer follows; the repo-less workflows have no task branch and do not.
+/// (`WORKFLOW_ORIGIN_PUSH_SECTION`). The repo workflows of implement and quick-edit render it, and so does the
+/// type-less implement that no reviewer follows. A script-run task pushes nothing, and the repo-less workflows have no
+/// task branch, so neither renders it.
 pub const WORKFLOW_ORIGIN_PUSH_SECTION: &str = "workflow_origin_push";
 
 // The marker-section ids of `prompts/task_base.md` and `prompts/worker.md`. `load_worker_prompt_sections` merges the
@@ -147,19 +156,22 @@ pub const WORKTREE_PERSISTENCE_SECTION: &str = "worktree_persistence";
 /// The section that states the user-decision search and attribution rule (`USER_DECISIONS_SECTION`).
 pub const USER_DECISIONS_SECTION: &str = "user_decisions";
 
-/// The persistent workflow sections of a task type, bindings section first (`WORKFLOW_PROMPT_SECTION`). Verify and
-/// cold-read tasks have no workflow section.
-pub fn workflow_prompt_sections(task_type: TaskType) -> Option<&'static [&'static str]> {
-  match task_type {
-    TaskType::Implement => {
-      Some(&["worktree_bindings", "workflow_steps", WORKFLOW_ORIGIN_PUSH_SECTION, "workflow_implement"])
-    }
-    TaskType::QuickEdit => {
-      Some(&["worktree_bindings", "workflow_steps", WORKFLOW_ORIGIN_PUSH_SECTION, "workflow_quick_edit"])
-    }
-    TaskType::ScriptRun => Some(&["workflow_script_run_bindings", WORKFLOW_ORIGIN_PUSH_SECTION, "workflow_script_run"]),
-    TaskType::Verify | TaskType::ColdRead => None,
-  }
+/// The origin-push section a repo workflow renders for a work run of `task_type`: present only where the push guard
+/// admits that run's push (`task_type_allows_branch_push`), so the prompt never asks for a push the guard refuses.
+fn origin_push_section(task_type: Option<TaskType>) -> Option<&'static str> {
+  task_type_allows_branch_push(task_type).then_some(WORKFLOW_ORIGIN_PUSH_SECTION)
+}
+
+/// The persistent workflow sections of a task type, bindings section first (`WORKFLOW_PROMPT_SECTION`). The origin-push
+/// section follows the steps where the type may push. Verify and cold-read tasks have no workflow section.
+pub fn workflow_prompt_sections(task_type: TaskType) -> Option<Vec<&'static str>> {
+  let (lead, closing): (&[&'static str], &'static str) = match task_type {
+    TaskType::Implement => (&["worktree_bindings", "workflow_steps"], "workflow_implement"),
+    TaskType::QuickEdit => (&["worktree_bindings", "workflow_steps"], "workflow_quick_edit"),
+    TaskType::ScriptRun => (&["workflow_script_run_bindings"], "workflow_script_run"),
+    TaskType::Verify | TaskType::ColdRead => return None,
+  };
+  Some(lead.iter().copied().chain(origin_push_section(Some(task_type))).chain([closing]).collect())
 }
 
 /// Whether a reviewer run follows a successful work run (`reviewer_run_follows`). A node without a task record is an
@@ -173,10 +185,16 @@ pub fn reviewer_run_follows(task: Option<&TaskSpec>) -> bool {
 /// The persistent workflow sections of one task, bindings section first. A task record whose type is unset renders
 /// the implement workflow; when no reviewer run follows it, the implement STOP line gives way to the type-less
 /// contract (`WORKFLOW_NO_REVIEWER_SECTION`).
-pub fn task_workflow_sections(task: Option<&TaskSpec>) -> Option<&'static [&'static str]> {
+pub fn task_workflow_sections(task: Option<&TaskSpec>) -> Option<Vec<&'static str>> {
   let task_type = task.and_then(|task| task.task_type).unwrap_or(TaskType::Implement);
   if task_type == TaskType::Implement && !reviewer_run_follows(task) {
-    return Some(&["worktree_bindings", "workflow_steps", WORKFLOW_ORIGIN_PUSH_SECTION, WORKFLOW_NO_REVIEWER_SECTION]);
+    return Some(
+      ["worktree_bindings", "workflow_steps"]
+        .into_iter()
+        .chain(origin_push_section(Some(TaskType::Implement)))
+        .chain([WORKFLOW_NO_REVIEWER_SECTION])
+        .collect(),
+    );
   }
   workflow_prompt_sections(task_type)
 }
@@ -196,12 +214,12 @@ pub fn workflow_rule_section_ids(task: Option<&TaskSpec>, repo_less: bool) -> an
   let task_type = task.and_then(|task| task.task_type).unwrap_or(TaskType::Implement);
   if repo_less && let Some(ids) = repo_less_workflow_sections(task_type) {
     let mut sections = ids.to_vec();
-    sections.push(REPO_LESS_SOURCE_FILES_SECTION);
+    sections.extend([TASK_SPEC_SOURCE_FILES_COMMON_SECTION, REPO_LESS_SOURCE_FILES_SECTION]);
     return Ok(sections);
   }
   let ids = task_workflow_sections(task).ok_or_else(|| anyhow!("no workflow sections for task type {task_type:?}"))?;
   let mut sections = ids[1..].to_vec();
-  sections.push("task_spec_source_files");
+  sections.extend([TASK_SPEC_SOURCE_FILES_COMMON_SECTION, TASK_SPEC_SOURCE_FILES_SECTION]);
   Ok(sections)
 }
 
@@ -210,8 +228,7 @@ fn required_worker_sections() -> Vec<&'static str> {
   let workflow = [TaskType::Implement, TaskType::QuickEdit, TaskType::ScriptRun]
     .into_iter()
     .filter_map(workflow_prompt_sections)
-    .flatten()
-    .copied();
+    .flatten();
   let repo_less = [TaskType::Implement, TaskType::QuickEdit, TaskType::ScriptRun]
     .into_iter()
     .filter_map(repo_less_workflow_sections)
@@ -230,8 +247,9 @@ fn required_worker_sections() -> Vec<&'static str> {
   .chain(workflow)
   .chain(repo_less)
   .chain([
+    TASK_SPEC_SOURCE_FILES_COMMON_SECTION,
     REPO_LESS_SOURCE_FILES_SECTION,
-    "task_spec_source_files",
+    TASK_SPEC_SOURCE_FILES_SECTION,
     WORKFLOW_NO_REVIEWER_SECTION,
     TASK_SECTION,
     ITERATION_REPORTS_SECTION,

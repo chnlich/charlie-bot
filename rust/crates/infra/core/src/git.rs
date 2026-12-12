@@ -1,8 +1,9 @@
 //! Git facts the server shares: the reads it makes in the repository root, the plain run whose exit status and
 //! streams a caller reads, the timed and untimed runs that an async caller awaits, the ref-name check, the arguments
 //! of the object-existence probe, of the merge-base queries and of the worktree add, remove and prune commands, the
-//! name of the quarantine directory beside the worktrees, the name of a checkout's git metadata entry, and the name of
-//! the remote that a clone fetches from and pushes to, with the spellings built from it.
+//! list of read-only subcommands, the name of the quarantine directory beside the worktrees, the name of a checkout's
+//! git metadata entry, and the name of the remote that a clone fetches from and pushes to, with the spellings built
+//! from it.
 
 use std::io::{ErrorKind, Read};
 use std::path::Path;
@@ -32,6 +33,35 @@ pub const GIT_DIR_NAME: &str = ".git";
 /// and a branch listing that drops the remote's own alias read this const. The spellings built from the name, the
 /// remote-tracking ref and the URL's config key, come from `remote_ref`, `strip_remote_ref` and `remote_url_key`.
 pub const REMOTE_NAME: &str = "origin";
+
+/// The git subcommands that only read a repository: the inspection commands a verify run may make. A subcommand that is
+/// not listed writes, and so does a listed one that takes a write option (`branch`, `tag`, `config`, `remote`).
+pub const READ_ONLY_SUBCOMMANDS: &[&str] = &[
+  "show",
+  "log",
+  "status",
+  "diff",
+  "rev-parse",
+  "ls-remote",
+  "cat-file",
+  "rev-list",
+  "merge-base",
+  "ls-tree",
+  "ls-files",
+  "grep",
+  "for-each-ref",
+  "show-ref",
+  "describe",
+  "blame",
+  "name-rev",
+  "diff-tree",
+  "shortlog",
+  "whatchanged",
+  "check-ignore",
+  "count-objects",
+  "version",
+  "help",
+];
 
 /// The remote-tracking ref of a branch on the remote: `origin/<branch>`.
 pub fn remote_ref(branch: &str) -> String {

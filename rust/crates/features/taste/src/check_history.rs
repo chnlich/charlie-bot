@@ -13,7 +13,7 @@ use serde_json::Value;
 use crate::fork_tag;
 
 /// The scope line that marks a delegation as a taste-match check.
-const SCOPE_LINE: &str = "Scope: taste-match.";
+pub(crate) const SCOPE_LINE: &str = "Scope: taste-match.";
 
 /// The run field a delegation event records for its first run.
 const THREAD_FIELD: &str = "thread_id";

@@ -9,15 +9,21 @@ use charliebot_core::metadata_slot::METADATA_FILE_NAME;
 use charliebot_core::paths;
 use charliebot_core::paths::realpath;
 use charliebot_store::layout::{DATA_DIR_NAME, RUNS_DIR_NAME};
+use charliebot_store::run_records::RUN_TASK_SPEC_NAME;
 
 use crate::commands::shell_lexer;
 
 /// The paths a Bash call's directory can be, or `None` when a `cd` target could not be resolved.
 pub(super) type Dir = Option<String>;
 
-/// The refusal for one guarded write, naming the file and the writers the store owns.
-pub(super) const REASON: &str = "scan-guard refuses writes to a session's or run's metadata.json outside the store; \
-                     change the status with `charliebot web status set` or the task tools";
+/// The refusal for one guarded `metadata.json` write, naming the file and the writers the store owns.
+pub(super) const METADATA_REASON: &str = "scan-guard refuses writes to a session's or run's metadata.json outside the \
+   store; change the status with `charliebot web status set` or the task tools";
+
+/// The refusal for one guarded `task_spec.md` write: a run's pinned spec is fixed when the run is created.
+pub(super) const TASK_SPEC_REASON: &str = "scan-guard refuses writes to a run's pinned task_spec.md; the run's spec is \
+   fixed at creation and its close checks the recorded hash, so a change to the task goes through `charliebot session \
+   send` or a new delegation";
 
 /// The two roots a guarded path expands through: the process home for `~`/`$HOME`, and the CharlieBot home for
 /// `$CHARLIEBOT_HOME`.
@@ -93,23 +99,25 @@ pub(in crate::commands::scan_guard) fn normalize(path: &str) -> String {
   if absolute { format!("/{joined}") } else { joined }
 }
 
-/// Whether the normalized absolute `path` is `<store>/sessions/<id>/metadata.json` or
-/// `<store>/sessions/<id>/data/runs/<run>/metadata.json`.
-pub(super) fn is_guarded(path: &str, roots: &Roots) -> bool {
+/// The refusal a write to `path` earns, or `None` when the path is not guarded. The guarded files are
+/// `<store>/sessions/<id>/metadata.json`, `<store>/sessions/<id>/data/runs/<run>/metadata.json` and
+/// `<store>/sessions/<id>/data/runs/<run>/task_spec.md`.
+pub(super) fn guarded_reason(path: &str, roots: &Roots) -> Option<&'static str> {
   let resolved = realpath(Path::new(path));
   let store = realpath(&roots.store);
-  let Ok(rest) = resolved.strip_prefix(&store) else {
-    return false;
-  };
+  let rest = resolved.strip_prefix(&store).ok()?;
   let parts: Vec<&str> = rest.iter().filter_map(|part| part.to_str()).collect();
-  let named = |name: &str| parts.first() == Some(&name);
-  if !named(SESSIONS_DIR_NAME) {
-    return false;
+  if parts.first() != Some(&SESSIONS_DIR_NAME) {
+    return None;
   }
-  let metadata = parts.last() == Some(&METADATA_FILE_NAME);
+  let file = parts.last().copied();
   match parts.len() {
-    3 => metadata,
-    6 => metadata && parts[2] == DATA_DIR_NAME && parts[3] == RUNS_DIR_NAME,
-    _ => false,
+    3 if file == Some(METADATA_FILE_NAME) => Some(METADATA_REASON),
+    6 if parts[2] == DATA_DIR_NAME && parts[3] == RUNS_DIR_NAME => match file {
+      Some(METADATA_FILE_NAME) => Some(METADATA_REASON),
+      Some(RUN_TASK_SPEC_NAME) => Some(TASK_SPEC_REASON),
+      _ => None,
+    },
+    _ => None,
   }
 }

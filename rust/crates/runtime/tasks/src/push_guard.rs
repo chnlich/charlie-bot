@@ -21,6 +21,13 @@ struct PushLine<'a> {
   remote_sha: &'a str,
 }
 
+/// Whether a work run of `task_type` may push its own task branch to `origin`: the implement and quick-edit workflows,
+/// and a run whose record names no type. A script-run, verify or cold-read task has no push step. The push guard
+/// refuses every other push, and the work prompt names the push only where this admits it.
+pub fn task_type_allows_branch_push(task_type: Option<TaskType>) -> bool {
+  matches!(task_type, None | Some(TaskType::Implement | TaskType::QuickEdit))
+}
+
 /// The refusal of the push that `input` describes, or `None` when the push may run. `repo` is the directory the hook
 /// runs in, where the fast-forward check reads history.
 pub fn refusal(
@@ -37,23 +44,15 @@ pub fn refusal(
     return Ok(None);
   }
   let task_type = caller.task.as_ref().and_then(|task| task.task_type);
-  match task_type {
-    Some(TaskType::ScriptRun) => {
-      return Ok(Some(format!(
-        "work run {} refuses every git push: a script-run task has no push step. Keep the checkout unpushed and report \
-         the result in the run.",
-        caller.run.id
-      )));
-    }
-    Some(task_type @ (TaskType::Verify | TaskType::ColdRead)) => {
-      return Ok(Some(format!(
-        "work run {} refuses every git push: a {} task has no push step. Report the result in the run; the review run or \
-         the manager lands any change.",
-        caller.run.id,
-        task_type.as_str()
-      )));
-    }
-    None | Some(TaskType::Implement) | Some(TaskType::QuickEdit) => {}
+  if let Some(task_type) = task_type
+    && !task_type_allows_branch_push(Some(task_type))
+  {
+    return Ok(Some(format!(
+      "work run {} refuses every git push: a {} task has no push step. Report the result in the run; the review run or \
+       the manager lands any change.",
+      caller.run.id,
+      task_type.as_str()
+    )));
   }
   let Some(branch) = caller.run.branch_name.as_deref().filter(|branch| !branch.is_empty()) else {
     return Ok(Some(format!(

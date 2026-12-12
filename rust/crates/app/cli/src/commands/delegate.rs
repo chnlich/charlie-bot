@@ -54,13 +54,13 @@ fn delegate_epilog() -> String {
   ## Delivery - optional; implement with --repo. `- branch`: the review run publishes the task branch; the base
   moves only through the repository landing steps the spec names, or not at all.
 
-  The worker carries its task_base.md, worker.md and loaded skill rules; the spec does not restate them.
+  The worker carries the base and worker rules; the spec does not restate them.
 
   --repo and --base-branch: give both, or omit both for a repo-less implement, quick-edit, or
   script-run task. verify forbids both. An implement naming a path in a checkout under
   paths.workspace_dirs must give both.
-  --keep-worktree 1 keeps the worktree for long-running processes using it as WorkDir. Its branch
-  is released at task end; 0 cleans up.
+  --keep-worktree: required for ordinary dispatch (repo-less and verify too), refused with --bound-task. 1 keeps the
+  worktree as WorkDir for long-running processes; its branch is released at task end; 0 cleans up.
   --request-id: replay id; the same id, spec and backend return the open child. Default: derived from the request
   content. A finished child, or a reused id with another spec or backend, answers 409 and starts nothing: pass a new
   id. The `cron:` prefix belongs to scheduled rounds and is refused.
@@ -77,7 +77,7 @@ Bound task (--bound-task <name>):
 
 Task types (--task-type):
 
-  implement (default): worker commits; the review run lands it with `charliebot land` after a clean verdict (CI gates the base push).
+  implement (default): worker commits; the review run lands it with `charliebot land` after a clean verdict.
     A spec asking the work run to land or merge a pull request is refused: merge it with a quick-edit task through
     `charliebot land queue pr-merge`.
   quick-edit: worker commits; no reviewer and no landing follow; for trivial repo ops (cherry-picks, branch pushes, single-line or doc-only edits).

@@ -139,26 +139,25 @@ When the daily run falls on a Monday, the run proposes patterns. A pattern is a 
 direction the user chose in one kind of situation. A pattern covers at least three active rows that choose
 that direction.
 
-The run routes each pattern by what it changes:
-- A pattern that an active prompt, skill, or memory entry already covers: mark each row behind the pattern as covered
-  with `charliebot taste mark <id> --covered-by <pointer>`, where the pointer names the memory entry, or the repo file
-  and section, that covers the row. Report the marked rows.
+The run is a worker: it reports patterns in its run conclusion and does not present approval questions or
+delegate work. The bound manager session receives that conclusion and routes each pattern. The run routes each
+pattern by what it changes:
+- A pattern that an active prompt, skill, or memory entry already covers: the run marks each row behind the pattern
+  as covered with `charliebot taste mark <id> --covered-by <pointer>`, where the pointer names the memory entry, or
+  the repo file and section, that covers the row. The run reports the marked rows.
 - A pattern that changes a reversible prompt or skill and leaves the approval and permission boundaries as they are,
-  such as resolving a stale rule that contradicts an active memory entry or adding a writing or style rule: report the
-  pattern and the rows behind it, so the bound manager lands the edit directly through `--task-type implement`. The
-  report states what the edit changes and how to undo it. The bound manager marks each row behind the pattern as
-  covered once the edit lands.
+  such as resolving a stale rule that contradicts an active memory entry or adding a writing or style rule: the run
+  reports the pattern, the rows behind it, what the edit changes, and how to undo it. The bound manager lands the
+  edit directly through `--task-type implement` and marks each row behind the pattern as covered once the edit lands.
 - A pattern that touches an approval or permission boundary (`Action Boundaries` in `prompts/master.md`), or that
-  adds or changes a canonical memory entry, is a gated pattern.
+  adds or changes a canonical memory entry, is a gated pattern. The run reports it with its rows, each option, and the
+  effect of each option, and leaves its rows active. The bound manager presents the gated patterns in one
+  Waiting on you item in its own session, as clickable `div.fork` option blocks (`prompts/web_reply.md` and
+  `prompts/plan_template.html`). The run makes no commit and no mark for a gated pattern.
 
-When the run finds a gated pattern, it presents the gated patterns in one Waiting on you item in the run's own session,
-as clickable `div.fork` option blocks (`prompts/web_reply.md` and `prompts/plan_template.html`). The item names the rows
-behind each gated pattern and the effect of each option. Hold each commit and each mark for a gated pattern until the
-user answers it.
-
-When the user approves a gated pattern, apply its change and mark each row behind it as covered. The change is either
-a memory entry committed as a user-approved commit following the `llm-context-guideline` skill, or a rule edit landed
-through `--task-type implement`.
+When the user approves a gated pattern, the bound manager applies its change and marks each row behind it as
+covered. The change is either a memory entry committed as a user-approved commit following the
+`llm-context-guideline` skill, or a rule edit landed through `--task-type implement`.
 
 When the user declines a gated pattern, its rows stay active, and the memory entries and rules keep their current text.
 

@@ -12,10 +12,10 @@ user-invocable: false
 
 The store manages session context, and context is capability: a model reasons worse as its window fills, so curation
 optimizes for the smallest store whose entries still change future actions. Every entry taxes future sessions through one
-of three delivery paths: resident topics inject in full at every master spawn, every other entry adds an index line there,
-and a topic query pulls its whole topic. An entry earns admission when the action it changes outweighs the context it
-permanently occupies. A surface the reader already reads unconditionally (a prompt, a skill, the owning repo's docs) wins
-over the store.
+of three delivery paths: resident topics inject in full at every master spawn, every other entry adds an index line at a
+worker spawn, and a topic query pulls its whole topic. A master reads a non-resident entry only by query. An entry earns
+admission when the action it changes outweighs the context it permanently occupies. A surface the reader already reads
+unconditionally (a prompt, a skill, the owning repo's docs) wins over the store.
 
 The memory store (`$CHARLIEBOT_HOME/memory/`) is a local git repo of labeled entries: one durable fact or rule set per file
 under `entries/<topic>/<slug>.md`, with front matter restricted to `scope`, `topic`, `audience`, `title` and a pure-markdown
@@ -99,7 +99,7 @@ Every entry carries `scope`, `topic`, `audience`, and `title` in its front matte
   (`workflow`, `rulings`). The ` resident` suffix in `topics` marks topics whose entries inject in full at master spawn.
   A query returns the whole topic, audience-filtered. Agents see topics only, so the topic is the sole retrieval unit.
 - **audience**: a comma list of `master` | `worker`, at least one, naming who receives the entry's full body at spawn. A
-  master spawn gets master-audience entries in resident topics as full text, and every other entry as an index line. A
+  master spawn gets master-audience entries in resident topics as full text and no index of the other entries. A
   worker spawn gets worker-audience entries that match the repo basename as full text, and every other entry as an index
   line. Both roles: `audience: master, worker`.
 - **title**: one non-empty line honestly describing the whole entry. Index lines and spawn-injected headings display it.

@@ -1,6 +1,7 @@
-//! Refuses writes that bypass the store to a session's or a run's `metadata.json`: the file tools, `apply_patch`,
-//! shell redirects and file-writing commands, and embedded interpreter scripts. Reads of the same files stay free, as
-//! do writes to every other path. The refusal names the guarded file and the writers the store owns.
+//! Refuses writes that bypass the store to a session's or a run's `metadata.json`, and to a run's pinned
+//! `task_spec.md`: the file tools, `apply_patch`, shell redirects and file-writing commands, and embedded interpreter
+//! scripts. Reads of the same files stay free, as do writes to every other path. The refusal names the guarded file and
+//! its writers.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -9,6 +10,7 @@ use charliebot_core::event_types;
 use charliebot_core::home::charliebot_home_dir;
 use charliebot_core::metadata_slot::METADATA_FILE_NAME;
 use charliebot_core::paths;
+use charliebot_store::run_records::RUN_TASK_SPEC_NAME;
 use serde_json::Value;
 
 use super::command::{self, SHELLS, base_name, nested_text};
@@ -19,16 +21,19 @@ mod location;
 mod rule;
 mod script;
 
-use location::{Dir, REASON, is_guarded};
+use location::{Dir, guarded_reason};
 pub(super) use location::{Roots, normalize, resolve};
 pub(super) use rule::WriteRule;
 
 /// The refusal for a command the guard cannot read.
-const UNREADABLE: &str = "scan-guard could not read this command well enough to check it for a metadata.json write";
+const UNREADABLE: &str = "scan-guard could not read this command well enough to check it for a guarded store write";
+
+/// The file names whose embedded-script writes the guard analyses: a script that names none of them writes none.
+const GUARDED_FILE_NAMES: &[&str] = &[METADATA_FILE_NAME, RUN_TASK_SPEC_NAME];
 
 /// The metadata write guard's rule.
 fn metadata_rule() -> WriteRule<'static> {
-  WriteRule { judge: &guarded, probe: Some(METADATA_FILE_NAME), unreadable: UNREADABLE }
+  WriteRule { judge: &guarded, probe: Some(GUARDED_FILE_NAMES), unreadable: UNREADABLE }
 }
 
 /// The refusal for a hook event under the metadata write rule, or `None` when the call writes nothing guarded.
@@ -192,10 +197,10 @@ fn cd_target(target: Option<&str>, dir: Option<&str>, roots: &Roots) -> Dir {
   }
 }
 
-/// The reason a path argument writes a guarded `metadata.json`, or `None`.
+/// The reason a path argument writes a guarded file, or `None`.
 fn guarded(path: &str, dir: Option<&str>, roots: &Roots) -> Option<String> {
   let resolved = resolve(path, dir, roots)?;
-  is_guarded(&resolved, roots).then(|| format!("{REASON}: {resolved}"))
+  guarded_reason(&resolved, roots).map(|reason| format!("{reason}: {resolved}"))
 }
 
 /// The non-option operands of `argv` from index 1 on: `--` ends options, and each word in `arg_options` consumes the
@@ -399,6 +404,18 @@ mod tests {
   fn event(tool: &str, field: &str, input: &str) -> Option<String> {
     let event = json!({"tool_name": tool, "tool_input": {field: input}, "cwd": "/work"});
     refusal(&event).ok().flatten()
+  }
+
+  #[test]
+  fn a_runs_pinned_task_spec_is_guarded_and_its_neighbours_are_not() {
+    let task_spec = format!("{STORE}/sessions/s1/data/runs/r1/task_spec.md");
+    assert!(file(&task_spec).is_some_and(|reason| reason.contains("task_spec.md")));
+    assert!(bash(&format!("echo x > {task_spec}")).is_some());
+    assert!(bash(&format!("tee {task_spec}")).is_some());
+    assert!(bash(&format!("python3 -c \"open('{task_spec}', 'w').write('x')\"")).is_some());
+    assert!(bash(&format!("cat {task_spec}")).is_none());
+    assert!(file(&format!("{STORE}/sessions/s1/data/runs/r1/notes.md")).is_none());
+    assert!(file("/work/task_spec.md").is_none());
   }
 
   #[test]

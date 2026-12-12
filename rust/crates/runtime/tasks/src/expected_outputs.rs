@@ -514,6 +514,7 @@ pub fn declared_entries(run: &RunRecord, session_task: Option<&TaskSpec>) -> any
   let spec = match &run.task_spec_ref {
     Some(path) => {
       let text = std::fs::read_to_string(path).with_context(|| format!("reading task spec {path}"))?;
+      check_pinned_hash(run, path, &text)?;
       if text.trim_start().starts_with('{') {
         serde_json::from_str::<TaskSpec>(&text).with_context(|| format!("parsing task spec {path}"))?.goal
       } else {
@@ -523,6 +524,23 @@ pub fn declared_entries(run: &RunRecord, session_task: Option<&TaskSpec>) -> any
     None => session_task.map(|task| task.goal.clone()).unwrap_or_default(),
   };
   parse(&spec)
+}
+
+/// Fails when the pinned spec file no longer holds the text the run recorded at creation. The close and the review-run
+/// write boundary read the declaration from that file, so an edited copy would change what the run must deliver.
+fn check_pinned_hash(run: &RunRecord, path: &str, text: &str) -> anyhow::Result<()> {
+  let Some(recorded) = &run.task_spec_hash else {
+    return Ok(());
+  };
+  let actual = charliebot_core::text_repr::sha256_hex(text);
+  if &actual != recorded {
+    bail!(
+      "task spec {path} does not match the hash run {} recorded ({recorded}): the pinned spec was edited after the run \
+       was created, so its declared outputs cannot be trusted",
+      run.id
+    );
+  }
+  Ok(())
 }
 
 /// Whether normalized absolute `path` is one of `entries`: the whole path equals an entry or matches it as a glob.
@@ -869,5 +887,25 @@ mod tests {
       Some(vec!["/synthetic/out/session.md".to_string()])
     );
     assert_eq!(declared_entries(&run(None), None).unwrap(), None);
+  }
+
+  #[test]
+  fn declared_entries_refuses_a_pinned_spec_edited_after_its_run_was_created() {
+    let dir = tempfile::tempdir().unwrap();
+    let spec = dir.path().join("spec.md");
+    let pinned = "## Goal\nx\n\n## Expected Outputs\n- /synthetic/out/report.md\n";
+    std::fs::write(&spec, pinned).unwrap();
+    let run = |hash: &str| -> RunRecord {
+      serde_json::from_value(serde_json::json!({
+        "id": "run", "session_id": "session", "kind": "work",
+        "task_spec_ref": spec.to_str().unwrap(), "task_spec_hash": hash,
+      }))
+      .unwrap()
+    };
+    let recorded = charliebot_core::text_repr::sha256_hex(pinned);
+    assert!(declared_entries(&run(&recorded), None).unwrap().is_some());
+    std::fs::write(&spec, "## Goal\nx\n\n## Expected Outputs\n- /synthetic/out/elsewhere.md\n").unwrap();
+    let error = declared_entries(&run(&recorded), None).expect_err("an edited pinned spec fails");
+    assert!(error.to_string().contains("does not match the hash"), "{error}");
   }
 }

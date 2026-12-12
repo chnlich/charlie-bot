@@ -11,10 +11,11 @@ pub type WriteJudge<'a> = dyn Fn(&str, Option<&str>, &Roots) -> Option<String> +
 /// The shell-level recursion an embedded script's `system(...)` argument or backtick body runs through.
 pub type CheckShell<'a> = dyn Fn(&str, Option<&str>, &Roots, usize) -> Option<String> + 'a;
 
-/// What one write guard applies to every write target the traversal finds.
+/// What one write guard applies to every write target the traversal finds. `probe` lists the substrings an embedded
+/// script must hold to be analysed (`None` analyses every script).
 pub struct WriteRule<'a> {
   pub judge: &'a WriteJudge<'a>,
-  pub probe: Option<&'a str>,
+  pub probe: Option<&'a [&'a str]>,
   pub unreadable: &'static str,
 }
 

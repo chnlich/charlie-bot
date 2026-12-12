@@ -13,6 +13,7 @@ mod entry;
 mod fork_tag;
 mod gloss_check;
 mod page_rounds;
+mod report_check;
 pub mod store;
 mod turn_contribution;
 mod verdict_report;

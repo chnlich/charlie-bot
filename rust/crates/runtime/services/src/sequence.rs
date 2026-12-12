@@ -7,6 +7,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use charliebot_core::config::CharlieBotConfig;
@@ -305,7 +306,7 @@ pub trait SequenceTree: Send + Sync {
 
   fn config(&self) -> &CharlieBotConfig;
 
-  fn run_dir(&self, session_id: &str, run_id: &str) -> std::path::PathBuf;
+  fn run_dir(&self, session_id: &str, run_id: &str) -> PathBuf;
 
   fn read_run_sync(&self, session_id: &str, run_id: &str) -> StoreResult<Option<RunRecord>>;
 
@@ -342,7 +343,7 @@ pub trait SequenceTree: Send + Sync {
     guard: &'a ControlGuard,
     session_id: &'a str,
     owner: &'a str,
-    values: serde_json::Map<String, Value>,
+    values: Map<String, Value>,
   ) -> BoxFuture<'a, StoreResult<()>>;
 
   fn request_stop<'a>(
@@ -401,7 +402,7 @@ impl SequenceTree for StoreSequenceTree {
     Box::pin(async move { self.store.control_lock().await })
   }
 
-  fn run_dir(&self, session_id: &str, run_id: &str) -> std::path::PathBuf {
+  fn run_dir(&self, session_id: &str, run_id: &str) -> PathBuf {
     self.store.run_dir(session_id, run_id)
   }
 
@@ -467,7 +468,7 @@ impl SequenceTree for StoreSequenceTree {
     guard: &'a ControlGuard,
     session_id: &'a str,
     owner: &'a str,
-    values: serde_json::Map<String, Value>,
+    values: Map<String, Value>,
   ) -> BoxFuture<'a, StoreResult<()>> {
     Box::pin(
       async move { self.store.update_task_slot_fields_locked(guard, session_id, owner, values).await.map(|_| ()) },

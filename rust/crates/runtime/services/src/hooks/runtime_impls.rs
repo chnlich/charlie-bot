@@ -2,7 +2,7 @@
 //! the sequences.
 
 use super::runtime_hooks::*;
-use charliebot_store::hooks::RuntimeEventHooks;
+use charliebot_store::hooks::{EventRenderer, RuntimeEventHooks};
 use charliebot_store::metadata::{CC_SESSION_ID_FIELD, NATIVE_BACKEND, SessionMetadata, UtcDateTime};
 use charliebot_store::{
   AccountLabelKeeper, AnchorFieldReconciler, SequenceArchiveHook, SequenceBindingMover, SequenceListingFields,
@@ -253,11 +253,11 @@ impl SequenceBindingMover for RuntimeHooks {
 
 /// Bridges feature turn contributions and event renderers into the store's runtime event hooks.
 impl RuntimeEventHooks for RuntimeHooks {
-  fn event_renderers(&self) -> StoreResult<Vec<(String, Arc<dyn charliebot_store::hooks::EventRenderer>)>> {
+  fn event_renderers(&self) -> StoreResult<Vec<(String, Arc<dyn EventRenderer>)>> {
     let mut renderers = Vec::new();
     for (_, contribution) in self.turn_contributions.pairs() {
       for (event_type, renderer_fn) in contribution.event_renderers() {
-        let boxed: Arc<dyn charliebot_store::hooks::EventRenderer> = Arc::new(move |event: &Value| {
+        let boxed: Arc<dyn EventRenderer> = Arc::new(move |event: &Value| {
           let res = renderer_fn(event);
           Ok(if res.is_null() { None } else { Some(res) })
         });

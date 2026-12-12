@@ -9,6 +9,7 @@
 //! The backend that has no codec keeps today's behavior: its pending input waits for the next turn.
 
 use std::collections::{HashMap, HashSet};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -21,7 +22,7 @@ use charliebot_store::run_records::{MIDTURN_INPUT_LOG_NAME, RunKind};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
-use tokio::sync::watch;
+use tokio::sync::watch::{self, Receiver, Sender};
 
 /// The `backend_kwargs` key that turns the live user-input path on for one Run. The backend's
 /// `midturn_launch_kwargs` writes it, and the task dispatcher reads it before binding the process, so both match this
@@ -115,7 +116,7 @@ pub struct DeliveryState {
   ledger: Mutex<Ledger>,
   input_log: OnceLock<PathBuf>,
   turn: Mutex<Turn>,
-  initial_written: (watch::Sender<bool>, watch::Receiver<bool>),
+  initial_written: (Sender<bool>, Receiver<bool>),
   released: AtomicBool,
 }
 
@@ -165,7 +166,7 @@ impl DeliveryState {
     };
     let text = match std::fs::read_to_string(path) {
       Ok(text) => text,
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+      Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
       Err(error) => return Err(error).with_context(|| format!("reading the input log {}", path.display())),
     };
     text
@@ -437,7 +438,7 @@ pub fn logged_keys(run_dir: &Path) -> anyhow::Result<Vec<String>> {
           .with_context(|| format!("the input log {} holds a line that is not a ledger record", path.display()))
       })
       .collect(),
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
     Err(error) => Err(error).with_context(|| format!("reading the input log {}", path.display())),
   }
 }

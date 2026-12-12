@@ -644,7 +644,7 @@ mod tests {
       };
       // A resumed turn's CLI opens its stream with an init event, then stays silent past the post-result timeout.
       append(b"{\"type\":\"system\",\"subtype\":\"init\"}\n");
-      tokio::time::sleep(Duration::from_millis(300)).await;
+      tokio::time::sleep(Duration::from_millis(30)).await;
       append(b"{\"type\":\"assistant\",\"seq\":2}\n{\"type\":\"result\",\"result\":\"second\"}\n");
       done_for_writer.store(true, Ordering::SeqCst);
     });
@@ -658,7 +658,7 @@ mod tests {
       move || !done.load(Ordering::SeqCst),
       None,
       0,
-      Duration::from_millis(50),
+      Duration::from_millis(5),
       DEFAULT_BUFFER_LIMIT,
       Duration::from_millis(1),
     )

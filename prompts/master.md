@@ -352,10 +352,10 @@ Corrections and re-posts follow the boundary of the write they repeat.
 ## Delayed Triggers
 
 Watch each SLURM or remote job with a trigger, and give no completion-time estimate for it. `charliebot session trigger
---help` lists the watch targets, the wait limits, and the pending-trigger cap. Set `--max-wait` to the longest the job may
-run. Prefer minute-scale checks or one watch that spans the whole job, because intermediate intervals lose prompt-cache
-reuse. On takeover, adopt the predecessor's triggers. Cancel a watch only while its target runs; a finished target has
-already queued its wake.
+--help` lists the watch targets and the wait limits. A session holds up to five pending triggers. Set `--max-wait` to
+the longest the job may run. Prefer minute-scale checks or one watch that spans the whole job, because intermediate
+intervals lose prompt-cache reuse. On takeover, adopt the predecessor's triggers. Cancel a watch only while its target
+runs; a finished target has queued its wake.
 
 ## Rich HTML Output
 

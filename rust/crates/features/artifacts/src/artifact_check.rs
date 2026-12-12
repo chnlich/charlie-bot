@@ -18,6 +18,7 @@ use serde::Serialize;
 
 use crate::assertion_outcome::outcome;
 pub use crate::assertion_run::{run_assertions, run_assertions_with_chrome};
+use crate::fork_kind::{self, FORK_KIND};
 use crate::fork_question;
 use crate::fork_resolved;
 use crate::height_report;
@@ -177,6 +178,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       FORK_OPTIONS,
       FORK_DEMOS,
       FORK_EXPLAINER,
+      FORK_KIND,
       GOAL_SECTION,
       PAGE_HEIGHT,
       ORDINAL_NAMED,
@@ -424,6 +426,7 @@ pub(crate) fn run_assertions_sync_with_user_text(
       FORK_OPTIONS => check_fork_options,
       FORK_DEMOS => check_fork_demos,
       FORK_EXPLAINER => check_fork_explainer,
+      FORK_KIND => check_fork_kind,
       FORK_COUNTS => check_fork_counts,
       FACT_ANCHORED => check_fact_anchored,
       sitrep_check::NO_FACT_BADGE => |context| Ok(sitrep_check::check_no_fact_badge(&context.nodes)),
@@ -852,6 +855,11 @@ fn check_foot_present(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOutc
   } else {
     Ok(vec![outcome(FOOT_PRESENT, true, "")])
   }
+}
+
+/// `fork-kind`: each open question of a plan page states its kind. The rule lives in `fork_kind`.
+fn check_fork_kind(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOutcome>> {
+  Ok(fork_kind::check(&context.nodes))
 }
 
 /// `fork-counts`: the open and resolved fork counts, or the markup that makes the two readings disagree.
@@ -2139,7 +2147,7 @@ mod tests {
     let chrome = stub_chrome(directory.path(), 800);
     let page = repo_root().join(PLAN_TEMPLATE_PATH);
     let outcomes = run_plan(&page, chrome.to_str().unwrap());
-    assert_eq!(outcomes.len(), 19);
+    assert_eq!(outcomes.len(), 20);
     assert!(outcomes.iter().all(|outcome| outcome.passed), "{outcomes:#?}");
   }
 

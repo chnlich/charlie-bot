@@ -100,11 +100,11 @@ tr.cbd-del > td::after { content: attr(data-cbd-del); color: #cf222e; text-decor
       content following the grammar below.
 
       BLOCK KIT — canonical plan grammar and the only definition of its section semantics. A plan is a decision
-      surface, not a step list. It exposes the generalized contract and the choices the user must judge;
-      implementation steps belong in the worker task spec. Facts the plan establishes — the contract it
-      proposes, the measurements it took — belong in the plan. Facts that already live in the repository
-      belong to the source: cite them by path, so the plan stays right when the code moves. Keep content
-      in semantic blocks so inline comments can anchor to useful units.
+      surface, not a step list. It exposes the generalized contract and the choices that stay with the user;
+      implementation steps belong in the worker task spec. Facts the plan establishes — the contract it proposes, the
+      measurements it took — belong in the plan. Facts that already live in the repository belong to the source: cite
+      them by path, so the plan stays right when the code moves. Keep content in semantic blocks so inline comments can
+      anchor to useful units.
 
       Code identifiers locate an explanation;
       the explanation itself stays in prose.
@@ -133,9 +133,15 @@ tr.cbd-del > td::after { content: attr(data-cbd-del); color: #cf222e; text-decor
                     reason and the schema that would add it back, or states that the schema drops none.
          4.2 Design Details: the internal mechanisms, algorithms, concurrency, compatibility, acceptance
                     criteria, and verification approach, organized by subsystem or data flow.
-      5. Trade-offs — numbered choices the user must judge, rendered as div.fork blocks. An open item contains
-                    the question (p.q with span.fn number), recommendation (p.rec), and one-line tradeoff
-                    (p.trade). When a question asks the reader to choose, list each option as one li outside
+      5. Trade-offs — numbered choices that stay with the user, rendered as div.fork blocks. Each open Trade-off of a
+                    plan holds one question that Action Boundaries in prompts/master.md keep with the user, and names
+                    the item of that list that keeps it. An open item contains the question (p.q with span.fn number),
+                    recommendation (p.rec), and one-line tradeoff (p.trade). Each open Trade-off of a plan holds one
+                    question that Action Boundaries in prompts/master.md keep with the user, and names the item of that
+                    list that keeps it: its div.fork carries a data-kind attribute. The value is the Waiting on you kind
+                    of that item (takeoff, user_action, review or open_cause; the Status Block in prompts/master.md), or
+                    precedent for the item of that list on matching active rows. A precedent fork names those rows as
+                    T<id> inside the fork. When a question asks the reader to choose, list each option as one li outside
                     every details-layer.
                     Open each option li with its name in 「」.
                     Write the recommendation (p.rec) with one option name in 「」.
@@ -150,9 +156,12 @@ tr.cbd-del > td::after { content: attr(data-cbd-del); color: #cf222e; text-decor
                     enough to check by hand, and anchors each fact to its source. A resolved item keeps only the question and resolution
                     (p.resolved); never record rejected alternatives. When nothing needs judging, keep one line
                     stating there are no open trade-offs.
-                    A mechanism that outlives the task and that the request did not name enters the plan as an
-                    open Trade-off.
-      6. Other Details — a collapsed list of the autonomous decisions, each with its reason.
+                    A mechanism that outlives the task and that the request did not name enters the plan as an Other
+                    Details entry, with its reason and the reply that removes it. A mechanism that adds state outside
+                    the stateless form follows the Design section of `prompts/manager_workflows.md`.
+      6. Other Details — a collapsed list of the autonomous decisions, each with its reason. A reversible design choice
+      that the plan settles on its recommendation is one of these decisions, and its entry also carries the reply that
+      undoes it.
 
       Section use: keep the section order and numbering. Sections 4.2 Design Details and 6. Other Details may be empty
                     and omitted.
@@ -226,7 +235,7 @@ tr.cbd-del > td::after { content: attr(data-cbd-del); color: #cf222e; text-decor
 
     <section class="plan-section">
       <h2><span class="n">5</span> Trade-offs</h2>
-      <div class="fork">
+      <div class="fork" data-kind="user_action">
         <p class="q"><span class="fn">1</span> Scope: list triggers for the current session only, or across all sessions?</p>
         <ul>
           <li>「current session only」: list this session directory's triggers, and triggers written by other sessions stay invisible.</li>

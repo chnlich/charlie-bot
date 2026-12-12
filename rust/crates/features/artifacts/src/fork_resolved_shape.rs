@@ -77,7 +77,7 @@ fn answered(nodes: &[Element], fork: usize) -> bool {
 }
 
 /// The question of a fork as its reader sees it: the text of its `p.q` without the ordinal span, quoted.
-fn question_text(nodes: &[Element], fork: usize) -> String {
+pub(crate) fn question_text(nodes: &[Element], fork: usize) -> String {
   let Some(&question) = find(nodes, fork, "p", &["q"]).first() else {
     return text_repr::str_repr("");
   };

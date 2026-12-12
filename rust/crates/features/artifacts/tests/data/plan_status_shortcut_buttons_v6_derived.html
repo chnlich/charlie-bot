@@ -1,0 +1,502 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CharlieBot Plan Template</title>
+<style>
+  :root{
+    --bg:#f3f5f7; --panel:#ffffff; --panel2:#eef1f5; --bd:#d9dfe6;
+    --tx:#1b2430; --mut:#5b6774; --acc:#1163c0; --grn:#187f37;
+    --amb:#9a6700; --red:#cf222e; --vio:#6a3fc0;
+    --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;padding:24px;overflow-wrap:break-word}
+  .wrap{max-width:1000px;margin:0 auto}
+  h1{font-size:21px;margin:0 0 4px;letter-spacing:-.2px}
+  .sub{color:var(--mut);margin:0 0 18px;font-size:13px}
+  .status{display:inline-block;font-size:10.5px;font-weight:700;letter-spacing:.6px;background:var(--grn);color:#ffffff;border-radius:5px;padding:2px 7px;vertical-align:middle;margin-left:8px}
+  h2{font-size:15px;margin:26px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--bd)}
+  h2 .n{display:inline-flex;width:22px;height:22px;border-radius:6px;background:var(--acc);color:#ffffff;font-size:12px;font-weight:700;align-items:center;justify-content:center;margin-right:8px;vertical-align:-4px}
+  h2 .nb{background:var(--vio)}
+  h3{font-size:13.5px;margin:16px 0 8px;color:var(--tx)}
+  h3 .sn{display:inline-block;font-family:var(--mono);font-size:11.5px;font-weight:700;color:#ffffff;background:var(--vio);border-radius:5px;padding:1px 7px;margin-right:7px;vertical-align:baseline}
+  h3 .sn.read{background:var(--grn)}
+  h3 .layer{font-size:11px;font-weight:600;color:var(--mut);margin-left:7px}
+  p{margin:7px 0}
+  .meta{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 16px}
+  .mtag{font-size:11.5px;font-family:var(--mono);background:var(--panel2);border:1px solid var(--bd);border-radius:6px;padding:3px 9px;color:var(--tx)}
+  .plan-section{margin:0 0 18px}
+  ul,ol{margin:6px 0 0;padding-left:18px}
+  li{margin:3px 0}
+  li .m,.muted{color:var(--mut)}
+  .src{font-size:11px;color:#66707b}
+  code{font-family:var(--mono);background:var(--panel2);border:1px solid var(--bd);border-radius:4px;padding:1px 5px;font-size:12.5px;color:#7a4b00}
+  pre{background:#f6f8fa;border:1px solid var(--bd);border-radius:8px;padding:11px 13px;overflow:auto;font-family:var(--mono);font-size:12px;line-height:1.5;color:#24292f;margin:9px 0 0}
+  table{border-collapse:collapse;width:100%;margin:6px 0 0;font-size:12.5px}
+  th,td{border:1px solid var(--bd);padding:7px 10px;text-align:left;vertical-align:top}
+  th{background:var(--panel2);color:var(--acc);font-weight:600}
+  td .f,.f{font-family:var(--mono);color:#7a4b00}
+  .new{color:var(--grn);font-weight:600}
+  .edit{color:var(--amb);font-weight:600}
+  .callout{background:rgba(88,166,255,.08);border:1px solid #b6d3f2;border-left:3px solid var(--acc);border-radius:8px;padding:11px 14px;margin:14px 0;font-size:12.5px;color:#1c3f66}
+  .callout p{margin:0}
+  .callout.warn{background:rgba(210,153,34,.08);border-color:#e6d09b;border-left-color:var(--amb);color:#6b4e00}
+  .flow{display:flex;flex-wrap:wrap;align-items:center;gap:6px;background:var(--panel);border:1px solid var(--bd);border-radius:9px;padding:13px;margin:6px 0 0;font-size:12.5px}
+  .flow .b{background:var(--panel2);border:1px solid var(--bd);border-radius:6px;padding:5px 9px;font-family:var(--mono);font-size:11.5px;white-space:normal;overflow-wrap:anywhere}
+  .flow .b.n{border-color:var(--grn);color:#187f37}
+  .flow .ar{color:var(--mut)}
+  .fork{background:var(--panel);border:1px solid var(--bd);border-left:3px solid var(--amb);border-radius:8px;padding:12px 15px;margin:12px 0}
+  .fork .q{font-weight:600;margin:0 0 4px}
+  .fork .fn{display:inline-flex;width:20px;height:20px;border-radius:6px;background:var(--amb);color:#ffffff;font-size:11.5px;font-weight:700;align-items:center;justify-content:center;margin-right:9px;vertical-align:-3px}
+  .fork .rec{margin:4px 0 0;font-size:12.5px}
+  .fork .rec b{color:var(--grn)}
+  .fork .trade{margin:3px 0 0;font-size:12.5px;color:var(--mut)}
+  .fork .resolved{margin:8px 0 0;padding-top:8px;border-top:1px dashed var(--bd);font-size:12.5px;font-weight:600;color:#187f37}
+  .fork.resolved, .fork:has(> p.resolved){background:#f6fbf7;border-left-color:var(--grn)}
+  .fork.resolved .q, .fork:has(> p.resolved) .q{color:#3a4a58}
+  .fork.resolved .fn, .fork:has(> p.resolved) .fn{background:var(--grn)}
+  details.details-layer{background:var(--panel);border:1px solid var(--bd);border-radius:9px;margin:6px 0 0}
+  details.details-layer summary{cursor:pointer;padding:11px 15px;font-size:13px;font-weight:600;color:var(--mut)}
+  details.details-layer summary:hover{color:var(--tx)}
+  details.details-layer[open] summary{color:var(--tx);border-bottom:1px solid var(--bd)}
+  details.details-layer > :not(summary):not(ul){margin:10px 15px 13px}
+  details.details-layer > table{width:calc(100% - 30px)}
+  details.details-layer ul{margin:0;padding:10px 16px 13px 34px}
+  .foot{margin-top:22px;padding:13px 15px;background:linear-gradient(90deg,rgba(188,140,255,.10),transparent);border:1px solid var(--bd);border-radius:9px;color:var(--mut);font-size:12.5px}
+  .foot p{margin:0}
+  .revbadge{display:inline-block;font-size:10px;font-weight:700;letter-spacing:.4px;background:rgba(210,153,34,.18);color:#7a5a00;border:1px solid #e0c97f;border-radius:5px;padding:1px 6px;margin-left:6px;vertical-align:middle}
+  .revnote{background:rgba(210,153,34,.07);border-left:3px solid var(--amb);border-radius:0 6px 6px 0;padding:6px 11px;margin:8px 0;font-size:12px;color:#7a5a00}
+  @media(max-width:760px){body{padding:18px}}
+  .demo{margin:5px 0 2px;padding:6px 10px;border:1px dashed var(--bd);border-radius:6px;background:#fafbfc;font-size:12px;color:var(--tx)}
+  .demo .who{font-weight:600}
+  .demo .st{display:inline-block;font-size:10.5px;font-weight:700;border-radius:4px;padding:0 6px;margin:0 4px;color:#fff;background:var(--mut)}
+  .demo .st.grn{background:var(--grn)}
+  .demo .st.amb{background:var(--amb)}
+  .demo .st.red{background:var(--red)}
+</style>
+</head>
+<body>
+<h1>快捷按钮的实现计划：一张快捷表，页面和 Status 两处按钮共用<span class="status">PLAN</span></h1>
+<p class="sub">你每次要 session 重新写、讲明白、整合，或放行一步高后果动作（take off），都得把同一句话重新打一遍。这页把这些整句做成按钮，放在 Status 视图和 agent 写给你的页面上，点一下就发出。你在<a href="https://host.example:18498/absolute_filepath/home/USER/.charliebot/sessions/SESSION/artifacts/understanding_status_shortcut_replies_v2.html">理解页</a>上选了「加 take off 按钮」，页尾已定的 12 件事一件没改；这页把这 13 件事变成设计、数据结构和 6 个实现任务。现在有 2 题要你定（第 5 节）：第 1 题是 take off 按钮点了算不算起飞，只问规则原文的第 1、2 处；其余几处规则文字随计划合入，不等你逐字批。第 2 题是合并页上的回答发给谁。规则文字一共 7 处。「点击消息的规则」不等你，「快捷表和页面按钮」（take off 那一行除外）和「服务器记点击」也不等你；合入 charlie-bot 主分支不用 take off。</p>
+<div class="meta"><span class="mtag" style="overflow-wrap:anywhere">理解页 · <a href="https://host.example:18498/absolute_filepath/home/USER/.charliebot/sessions/SESSION/artifacts/understanding_status_shortcut_replies_v2.html">~/.charliebot/sessions/SESSION/artifacts/understanding_status_shortcut_replies_v2.html</a></span><span class="mtag" style="overflow-wrap:anywhere">仓库 · charlie-bot</span><span class="mtag" style="overflow-wrap:anywhere">代码读自 · <a href="https://github.com/OWNER/charlie-bot/commit/b3e9f431d4c59ab82f403799595061b825a5bb91">12-11 01:53 UTC 的 CharlieBot 主线（最新一次提交：冷读拦下照抄规则措辞的回复）</a></span><span class="mtag" style="overflow-wrap:anywhere">审批人 · APPROVER</span><span class="mtag" style="overflow-wrap:anywhere">跟踪问题 · 不建（理解页上已写明）</span></div>
+
+<section class="plan-section">
+<h2><span class="n">1</span> 目标 · Problem / Goal</h2>
+<p>你在 Status 视图（会话页上列出目标、进度和待办的那一栏）或 agent 写给你的页面上，点一下 Rewrite、Explain、Consolidate、Update 或 take off（页面上的按钮和你的评论一起由一次 Send 发出），这件事所属的 session（一条独立的对话线，由一个 agent 负责）就收到一整句固定的要求并照办，你不用再把同一句话打一遍。take off 是你放行一步高后果动作（例如合入主分支）的口令；这个按钮只出现在等你起飞的 Waiting on you 事项（Status 里等你回复或动手的事）上，只放行那一项写明的内容。</p>
+</section>
+
+<section class="plan-section">
+<h2><span class="n">2</span> 现状 · Context</h2>
+<p><b>结论：</b>页面上已有一条「按钮发整句」的路，Status 上只有 ✓ 一条路；服务器今天把任何一次点击都记成「做完了」，这一条必须改，快捷按钮才能让事项留在列表里。页面的一次 Send 今天只发给一个 session，而服务器肯收页面发给任何一个 session 的消息，所以合并页上几题的回答能在一次 Send 里一起发出；发给哪几个 session，由第 5 节第 2 题定。</p>
+<details class="details-layer">
+<summary>现状的六处细节和各自的出处（展开核对）</summary>
+<ul>
+<li><b>页面：</b>右侧栏（手机上是底部抽屉）里的 Improve、Shorten、Verify 是写在代码里的三行（按钮名加一整句要求）。点一个，它进待发列表，和评论、选项一起由一次 Send 发成一条消息。<span class="src">web/features/artifacts/static/artifact-comments.js:53-72；artifact-comments-tray.js:470-484、:555-560；artifact-comments-blocks.js:165-172</span></li>
+<li><b>页面的 Send 发给谁：</b>一次 Send 把待发列表里的全部条目拼成一条消息，发给一个 session：你在 CharlieBot 里打开页面时是当前显示的那个 session，单独打开时是页面地址里写的那个；地址里没写时，是服务器注入的那个 session。页面由 worker 写的，注入的是这个 worker 的上级（<code>task_parent_id</code>），不是页面文件所在的 session。服务器收这条消息时，请求里没有 agent 凭证的，按你自己的消息记（caller.rs:88-92）；页面的浏览器请求和 Status 的点击都没有 agent 凭证，所以都记成你的消息。选项的回答只写在这条消息里（页面的路径、第几题、选项的原文），服务器不另存。<span class="src">web/features/artifacts/static/artifact-comments.js:269-280；artifact-comments-tray.js:555-560；artifact-comments-blocks.js:165-172、:575-584；rust/crates/features/artifacts/src/artifact_view.rs:77、:87-92；rust/crates/runtime/tasks/src/routes.rs:792-822；rust/crates/runtime/registry/src/caller.rs:82-106；rust/crates/runtime/tasks/src/dispatch.rs:978-983</span></li>
+<li><b>Status：</b>每个事项只有 ✓ 一个控件，发出的回答固定是 <code>Done</code>（「做完」的那句回答）。点了之后有 5 秒撤销，撤销条画在整个列表最后；5 秒后页面替你给事项所属的 session 发一条消息。<span class="src">web/static/js/chat/status-panel.js:24、:240-280、:390-407、:474-476、:633-635</span></li>
+<li><b>服务器：</b>它只读这条消息的第一行和点名事项的那一行，不读回答那一行，所以回答写什么都会把这一项记成做完。事项的文字、背景或链接一改，它的编号就变，旧的记号随之消失。<span class="src">rust/crates/runtime/store/src/waiting_clicks.rs:10-42；task_tree.rs:3145-3150、:3157-3160；waiting_item_id.rs:14-16；rust/crates/features/web_reply/src/status.rs:291-300</span></li>
+<li><b>事项的种类：</b>每个事项存着一个种类名，等你起飞的事项种类名是 <code>takeoff</code>；页面读状态时已经能拿到它。<span class="src">rust/crates/features/web_reply/src/metadata.rs:13-24；waiting_kind.rs:20-27；status.rs:190-201</span></li>
+<li><b>两个同名文件：</b><code>web/static/js/chat/status-panel.js</code> 是画 Status 的源码；<code>web/templates/js/chat/status-panel.js</code> 只是按需下载它的小加载器。<span class="src">web/templates/js/chat/status-panel.js:25-26、:42</span></li>
+</ul>
+</details>
+<div class="callout warn"><p><b>理解页有三处和现状对不上：(1)(2) 这份计划各补了一处，(3) 留给你定。</b>(1) 理解页说快捷按钮发出后事项留在列表；今天任何点击都会把它勾掉（服务器今天把每次点击都记成做完），由「服务器记点击」任务改。(2) 理解页说等起飞的事项写明了起飞哪一步；今天只查种类（rust/crates/features/web_reply/src/waiting_kind.rs:44-70），不查文字里有没有写步骤。而且种类名 <code>takeoff</code> 也用于「规则要求你明确批准」的事项，一项里还可以写几步（prompts/master.md:100；prompts/web_reply.md:101）。规则文字分两类：决定 take off 算什么的第 1、2 处，你要逐字批（第 5 节第 1 题）；其余几处随计划合入，不等你逐字批。这是 T874（10-29：prompt 和 skill 的改动不各自等你看，你的理由是「我没时间每个都看」）的做法；折叠块在 4.2 节。(3) 理解页说合并页上一次答完；今天的规则是「你的回答直接到拥有这件事的 session，别的 session 不转述」（prompts/master.md:107-108），而页面的一次 Send 只发给你正在看页面的那个 session（prompts/web_reply.md:123-126）。合并页要让各题直达所属的 session，页面的 Send 就得按题分组。这一点不是我替你定的，是第 5 节第 2 题；选 A 时 prompts/master.md:107-108 不改，每题的回答照旧到它所属的 session。</p></div>
+</section>
+
+<section class="plan-section">
+<h2><span class="n nb">3</span> 方案 · High Level Solution</h2>
+<p><b>一句话：</b>所有快捷按钮写在一张表里（按钮名、它在哪种对象上出现、发出的整句）。页面和 Status 都读这张表画按钮，都发成今天已有的那种消息；服务器改成只有 <code>Done</code>（✓ 发出的回答）算做完，别的按钮记成「已发」，Status 据此画出已发标记。合并页上每题的回答怎么发，由第 5 节第 2 题定。</p>
+<div class="flow">
+<span class="b n">快捷表（一处定义）</span><span class="ar">→</span>
+<span class="b">页面：进待发列表，Send 一次发出</span><span class="ar">＋</span>
+<span class="b n">Status：点一下，5 秒内可 Undo</span><span class="ar">→</span>
+<span class="b">一条以你名义发的消息</span><span class="ar">→</span>
+<span class="b">事项所属的 session 照整句办</span><span class="ar">；</span>
+<span class="b n">服务器：Done 记做完，其余记已发</span><span class="ar">→</span>
+<span class="b n">Status：事项留着，显示「Rewrite sent · 2m ago」</span>
+</div>
+<details class="details-layer">
+<summary>手算一个例子（展开看：一项从你点下到 session 办完，每一步的消息和状态）</summary>
+<p><b>手算一个例子。</b>协调会话的第 1 项链接着休假汇总页。你在它的 Status 上点这一项的 Rewrite：</p>
+<ol>
+<li>这一项下面出现撤销条「Sending Rewrite: 为了完成 11-26 交接的收尾…」和 Undo，Rewrite 按钮变灰。5 秒内点 Undo，什么都不发。</li>
+<li>5 秒后，页面给协调会话发下面这条消息。第 1 行是今天 ✓ 用的同一个消息头，第 3 行点名这一项，第 4 行是按钮名，第 5 行是按钮发出的整句。编号和起始时间是这一项 12-10 22:17 UTC 的真实值，取自截图用的那份状态记录：
+<pre style="white-space:pre-wrap">[Status · Waiting on you]
+
+1. ▸ Waiting on you · session d7645e8f-da69-5dc9-a149-f303ec84fe07 · item 58ae7031acbbbe7c · since 2026-12-01T14:02:52.966395Z
+   ↳ Rewrite
+   ↳ Rewrite what this item links to as a new version, from scratch and from my side: what I see, what I do, what I get. Keep my earlier answers. Say in one sentence what changed, link the old version, and point this item to the new one.</pre></li>
+<li>服务器读到第 4 行不是 <code>Done</code>：不勾掉这一项，只记下这一项的点击：按钮名 Rewrite 和消息时间，一条。</li>
+<li>Status 重新读状态，这一项还在，✓ 没勾，Rewrite 按钮变成「Rewrite sent · 刚刚」；两分钟后是「Rewrite sent · 2m ago」。</li>
+<li>session 重写出新版页面，把这一项的链接改指向新版。事项的文字、背景或链接一改，编号就跟着变（编号由它们算出），已发标记随旧编号消失，新的一项是干净的。</li>
+</ol>
+</details>
+<p><b>样子：</b>按钮位置、撤销条、已发标记、页面的待发列表都照你看过的<a href="https://host.example:18498/absolute_filepath/home/USER/.charliebot/sessions/SESSION/artifacts/demo_status_shortcuts_v2">六种窗口尺寸的截图</a>做，代码没有逼出不同的样子。你没看过的是 Consolidate 和 Update 点了之后的样子，下面是渲染出来的图（标着「示意」）。<b>这个样子是新的</b>：你在图上评论，就能改它；「Status 按钮」任务等你回复这一页之后才合入。</p>
+<div class="demo"><span class="who">示意 · 点了之后的 5 秒（两个按钮一样）：按钮变灰，出现撤销条，点 Undo 就不发</span>
+<div style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-start;margin:6px 0 2px">
+<figure style="margin:0;max-width:100%"><img alt="示意：手机 411 宽，刚点了 Update 和 Consolidate，各有一条撤销条" src="data:image/jpeg;base64,PAYLOAD" style="width:411px;max-width:100%;border:1px solid #d0d7de;border-radius:6px;display:block"><figcaption class="src">示意 · 手机 411 宽：Update 和 Consolidate 各有一条撤销条，Update 的在 Now（Status 里写当前进展的那一栏）下面，Consolidate 的在列表最上面</figcaption></figure>
+<figure style="margin:0;max-width:100%;overflow-x:auto"><img alt="示意：桌面 1920 宽（局部），刚点了 Update 和 Consolidate，各有一条撤销条" src="data:image/jpeg;base64,PAYLOAD" style="width:100%;min-width:1080px;max-width:none;border:1px solid #d0d7de;border-radius:6px;display:block"><figcaption class="src">示意 · 桌面 1920 宽（局部，原大小，窄屏时横向滚动）：同一时刻</figcaption></figure>
+</div></div>
+<div class="demo"><span class="who">示意 · 发出后（这一项的图是 5 秒后、按已定的做法）：按钮保持变灰，写着「Update sent」「Consolidate sent」</span>
+<div style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-start;margin:6px 0 2px">
+<figure style="margin:0;max-width:100%"><img alt="示意：手机 411 宽，发出后按钮变灰，写着 Update sent 和 Consolidate sent" src="data:image/jpeg;base64,PAYLOAD" style="width:411px;max-width:100%;border:1px solid #d0d7de;border-radius:6px;display:block"><figcaption class="src">示意 · 手机 411 宽：变灰的「Update sent」「Consolidate sent」</figcaption></figure>
+<figure style="margin:0;max-width:100%;overflow-x:auto"><img alt="示意：桌面 1920 宽（局部），发出后按钮变灰，写着 Update sent 和 Consolidate sent" src="data:image/jpeg;base64,PAYLOAD" style="width:100%;min-width:1080px;max-width:none;border:1px solid #d0d7de;border-radius:6px;display:block"><figcaption class="src">示意 · 桌面 1920 宽（局部，原大小，窄屏时横向滚动）：同一时刻</figcaption></figure>
+</div></div>
+<details class="details-layer">
+<summary>刷新页面后的样子（恢复成普通的 Update 和 Consolidate 按钮；这个样子你已看过，图放在这里）</summary>
+<div class="demo"><span class="who">示意 · 刷新页面后：两个字样清掉，按钮恢复普通样子（桌面的样子相同）</span>
+<div style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-start;margin:6px 0 2px">
+<figure style="margin:0;max-width:100%"><img alt="示意：手机 411 宽，刷新页面后恢复成普通的 Update 和 Consolidate 按钮" src="data:image/jpeg;base64,PAYLOAD" style="width:411px;max-width:100%;border:1px solid #d0d7de;border-radius:6px;display:block"><figcaption class="src">示意 · 手机 411 宽，刷新页面后：恢复成普通按钮，看不出已经发过（桌面的样子相同）</figcaption></figure>
+</div></div>
+</details>
+<p><b>清掉「sent」字样的条件（按钮各算各的）。事项的编号由它的文字、背景和链接算出，这三样改了任何一样，编号就变。</b>Consolidate sent 在这个 session 的 Waiting on you 列表里有项的编号变了或少了时清掉；Consolidate 办完后列表本来就会变。Update sent 在 Now 变了、或列表里有项的编号变了或少了时清掉：Update 那句要求会删掉列表里不再需要的项，所以列表变了它也清掉。两条都按 T1885（12-04：四项机制摩擦打包修，列表的版本号换成每项一个稳定编号）的做法，列表的变化按每一项的编号算。两个字样刷新页面都回到普通按钮，因为它们只留在打开的页面里，这是 T1057（10-17：页面里的选择只留在页面内存里，刷新不保留，不存进浏览器）的做法。撤销：回「sent 字样等 Status 任何更新就恢复」，两个字样就都在 Status 任何一次更新后清掉。</p>
+<details class="details-layer">
+<summary>另一种做法的图（不采用；回复「sent 标记跨刷新也保留」就换成它）：发出后带时间的已发标记，刷新后还在</summary>
+<div style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-start;margin:6px 0 2px">
+<figure style="margin:0;max-width:100%"><img alt="另一种做法，手机 411 宽：发出后是带时间的已发标记 Update sent 2m ago 和 Consolidate sent 2m ago" src="data:image/jpeg;base64,PAYLOAD" style="width:411px;max-width:100%;border:1px solid #d0d7de;border-radius:6px;display:block"><figcaption class="src">另一种做法 · 手机 411 宽：发出后，带时间的已发标记</figcaption></figure>
+<figure style="margin:0;max-width:100%"><img alt="另一种做法，手机 411 宽：刷新页面后标记还在，时间变成 3m ago" src="data:image/jpeg;base64,PAYLOAD" style="width:411px;max-width:100%;border:1px solid #d0d7de;border-radius:6px;display:block"><figcaption class="src">另一种做法 · 手机 411 宽：刷新页面后，标记还在，时间接着走</figcaption></figure>
+<figure style="margin:0;max-width:100%;overflow-x:auto"><img alt="另一种做法，桌面 1920 宽（局部）：发出后是带时间的已发标记，Consolidate 的标记在标签栏里折成两行" src="data:image/jpeg;base64,PAYLOAD" style="width:100%;min-width:1080px;max-width:none;border:1px solid #d0d7de;border-radius:6px;display:block"><figcaption class="src">另一种做法 · 桌面 1920 宽（局部）：标签栏窄，Consolidate 的标记折成两行</figcaption></figure>
+</div>
+</details>
+<p class="added-state">新增的状态有两处。(1) 服务器在已有的「会话事件汇总」（把一个 session 的事件记录归纳成几条事实的缓存，随时能从事件记录重算）里，每个事项的点击记录多两个字段：按钮名和消息时间。不这样做不行的原因：已发标记在刷新后、在另一台设备上都要看得到，只能从事件记录里读，不能只放在浏览器里。(2) 浏览器页面内存里的 5 秒撤销等待，和 ✓ 今天用的是同一份代码（web/static/js/chat/status-panel.js:242-280），它就是你选过的 5 秒撤销窗口。Consolidate 和 Update 的「sent」字样只留在打开的页面里，刷新后恢复普通按钮。合并页直发（选 A）不加状态：每一题发给谁，点 Send 时从页面上的标记读。选 B 也不加状态。没有新的存储、锁、队列或后台任务。</p>
+<p class="non-goals">不做的事以<a href="https://host.example:18498/absolute_filepath/home/USER/.charliebot/sessions/SESSION/artifacts/understanding_status_shortcut_replies_v2.html">理解页</a>「验收」一节末尾的「不做」一段为准（回复框上的按钮、OK 按钮、按钮随历史自动增减、改 ✓ 和 Improve 等现有按钮的行为、带模型名的 take off、让 Status 自动保持最新）。那一段之外，这份计划还不做：把快捷表做成可在主机配置里编辑的列表；页面上的快捷按钮发出后的已发标记（页面的 Send 自己会报结果）；给页面上某一段文字单独放快捷按钮；还没有 Status 的 session 上的 Update 按钮；改 ✓ 的撤销条位置。</p>
+</section>
+
+<section class="plan-section">
+<h2><span class="n">4</span> 详细设计 · Detailed Design</h2>
+
+<h3><span class="sn read">4.1</span>数据结构 · Schema</h3>
+<details class="details-layer">
+<summary>4.1 的 7 处改动、点击记录的结构、页面消息的格式（展开核对）</summary>
+<p>这次新增或改动的记录、字段、消息行、页面标记和命令输出一共 7 处（选 B 时只有前 5 处），没有新的配置项，也没有新的命令参数：(1) 快捷表，代码里的一张常量表；(2) Status 点击消息多两种点名行（整个列表、整个 Status），回答的第一行是按钮名、第二行是整句；(3) 页面待发条目的种类多三个取值；(4) 点击记录多两个字段，按钮名（<span class="f">label</span>）和消息时间（<span class="f">at</span>），每个事项一条；(5) 读状态接口里每个事项多一个 <span class="f">sent</span> 字段（按钮名不是 Done 的那次点击）；(6) 合并页上每一题多一个所属属性，值里写着这一题所属的 session、那一项的编号和它的 since 时间（这一项列入待办的时间；只在第 5 节第 2 题选 A 时有）；(7) <code>charliebot web status show</code> 把每个子 session 的编号写全（今天只写前 8 位；只在选 A 时有，因为出合并页的 session 要用它写进属性）。页面发出的消息：选 A 时，题上的每个选项和每条评论各是一个编号条目；▸ 行点名那一题的所属项，每个条目只有一行 ↳（选项是 <code>Q&lt;n&gt;</code> 和选项的原文，评论是引用的原文加评论，换行用空格连起来），见第 5 节第 2 题的完整说明；其余不变。</p>
+</details>
+<details class="details-layer">
+<summary>这 7 处各自的字段和取值（展开核对）</summary>
+<div style="overflow-x:auto"><table>
+<tr><th style="width:190px">哪一处</th><th style="width:70px">新增/改</th><th>内容</th></tr>
+<tr><td>快捷表（代码里的一张常量表，新文件 <span class="f">web/static/js/reply_shortcuts.js</span>）</td><td class="new">新增</td><td>每行：<span class="f">kind</span>（内部名）、<span class="f">label</span>（按钮上的词）、每种对象一句要求：<span class="f">page</span>（页面）、<span class="f">item</span>（Status 的一个事项）、<span class="f">list</span>（整个 Waiting on you 列表）、<span class="f">status</span>（整个 Status）。哪种对象没有要求，那里就没有这个按钮。take off 那一行多一个 <span class="f">item_kind: takeoff</span>，表示只在种类为 takeoff 的事项上出现。共 8 行：现有的 Improve、Shorten、Verify 原样搬进来，加上 Rewrite、Explain、Consolidate、Update、take off。</td></tr>
+<tr><td>Status 点击消息（发给 session 的文字）</td><td class="edit">改</td><td>消息头不变。点名行有三种：一个事项（今天的写法）、<code>Waiting on you · session &lt;id&gt; · whole list</code>（Consolidate）、<code>Status · session &lt;id&gt;</code>（Update）。回答行：第一条 <code>↳</code> 是按钮名（<code>Done</code>、<code>Rewrite</code>、<code>Explain</code>、<code>Consolidate</code>、<code>Update</code>、<code>take off</code>），第二条 <code>↳</code> 是整句要求；<code>Done</code> 没有第二条。</td></tr>
+<tr><td>页面待发条目的种类（存在浏览器的草稿里，也决定消息里的条目名）</td><td class="edit">改</td><td><span class="f">kind</span> 多三个取值：<code>rewrite</code>、<code>consolidate</code>、<code>explain</code>。发出的消息格式不变：条目名是按钮名，下面一行是整句。</td></tr>
+<tr><td>点击记录（会话事件汇总里的一条记录，服务器内存，并写进检查点文件）</td><td class="edit">改</td><td>每个事项一条：<span class="f">{item_id, label, at}</span>，即事项编号、按钮名、消息时间。<code>label</code> 是 <code>Done</code> 的记录就是今天的做完记号（今天的做完记录叫 clicked，只记事项编号）：同一事项之后再点别的按钮，它不被替换。<code>label</code> 是别的按钮的记录，同一事项只留最新一次，新的 Done 点击会替换它。事项编号离开列表时删掉这一条。检查点文件（事件汇总存到磁盘上的那份副本）版本号 5 → 6，旧文件按现有机制整份重算，不写兼容读取。</td></tr>
+<tr><td>读状态接口 <span class="f">GET /api/internal/web/status</span></td><td class="edit">改</td><td>自己的每个事项多一个字段 <span class="f">sent</span>：<code>{"label": "Rewrite", "at": "2026-12-11T02:10:00Z"}</code>，只在这一项的点击记录的按钮名不是 Done 时带这个字段。<span class="f">answered</span> 字段不变（记录的按钮名是 Done 时为真）。</td></tr>
+<tr><td>合并页上每一题的所属属性（页面的 HTML，由写这张页的 session 写；只在选 A 时有）</td><td class="new">新增</td><td>题目块（页面里每一题的外框，代码里是 div.fork）上一个属性 <span class="f">data-owner="session &lt;session 编号&gt; · item &lt;事项编号&gt; · since &lt;时间&gt;"</span>，值就是 Waiting on you 点名行里 Waiting on you 之后的那一段。带这个属性的题，它的选项回答和写在题里的评论，发给属性里的 session，作为那一项的一次点击，格式见第 5 节第 2 题的完整说明。一张页面上的题要么全带这个属性，要么全不带；混着带的，页面检查不过，托盘也拒绝发送（见「合并页直发」的验收 6）。题目以外的评论和右侧栏的快捷按钮，照旧发给你正在看页面的 session。浏览器的草稿不多存字段：每一条发给谁，点 Send 时从它所在的题目块上读。</td></tr>
+<tr><td><span class="f">charliebot web status show</span> 的输出（只在选 A 时改）</td><td class="edit">改</td><td>每个子 session 那一行的括号里写完整编号，今天写的是前 8 位（rust/crates/features/web_reply/src/cli.rs:638-640、:728-730）。读状态接口今天已经给完整编号，不用改。</td></tr>
+</table></div>
+</details>
+<details class="details-layer">
+<summary>快捷表里 8 句要求的原文（和理解页逐字相同；比对结果：8 句全部相同，12-11 05:12 UTC 由脚本比过）</summary>
+<div style="overflow-x:auto"><table>
+<tr><th style="width:170px">按钮 · 对象</th><th>发出的要求</th></tr>
+<tr><td>Rewrite · Status 事项</td><td data-ins="rewrite_item">Rewrite what this item links to as a new version, from scratch and from my side: what I see, what I do, what I get. Keep my earlier answers. Say in one sentence what changed, link the old version, and point this item to the new one.</td></tr>
+<tr><td>Rewrite · 页面</td><td data-ins="rewrite_page">Rewrite this page as a new version, from scratch and from my side: what I see, what I do, what I get. Use my comments in this message, and keep my earlier answers. Say in one sentence what changed, and link this version.</td></tr>
+<tr><td>Explain · Status 事项</td><td data-ins="explain_item">I could not follow this item. Explain it on a separate page in plain words: what you need from me and why, with one example or figure, a before and after for each change, and full names for codes and pronouns. Then point this item to that page.</td></tr>
+<tr><td>Explain · 页面</td><td data-ins="explain_page">I could not follow this page. Explain it on a separate page in plain words: what you need from me and why, with one example or figure, a before and after for each change, and full names for codes and pronouns. Explain each block I comment on, and link the new page from this one.</td></tr>
+<tr><td>Consolidate · Status 列表</td><td data-ins="consolidate_list">Merge every open Waiting on you item of this session and its child sessions into one page that I answer once. Settle what my earlier choices already answer, each with its undo reply; give options and a recommendation for the rest. Leave one item that links to the page.</td></tr>
+<tr><td>Consolidate · 页面</td><td data-ins="consolidate_page">Merge this page and the other open pages of the same work into one page. Settle what my earlier choices already answer, each with its undo reply; keep each remaining question once, with options and a recommendation. Name the pages it replaces.</td></tr>
+<tr><td>Update · Status</td><td data-ins="update_status">Check the live state of this session's work and its child sessions now. Bring the Status up to date, and drop each item that is no longer needed. Reply in at most five lines: what changed since the last update, and what waits on me.</td></tr>
+<tr><td>take off · 种类为 takeoff 的 Status 事项</td><td data-ins="takeoff_item">take off. This releases only the step that this item names.</td></tr>
+</table></div>
+<p>Improve、Shorten、Verify 三句保持今天代码里的原文（artifact-comments.js:57-70），只换存放位置。</p>
+</details>
+<details class="details-layer">
+<summary>比过的几种数据结构，和为什么推荐最小的那种（比较的范围按 T1471（11-13：数据和接口都算，即记录、字段、状态、配置键、命令参数和接口字段）；合并页的三行只在选 A 时比）</summary>
+<div style="overflow-x:auto"><table>
+<tr><th style="width:200px">做法</th><th>多出的结构</th><th>结论</th></tr>
+<tr><td>每个事项一条点击记录，带按钮名和时间（推荐）</td><td>点击记录多 2 个字段（label、at），接口每项 1 个字段</td><td>够用：一条记录同时说明做完和已发；理解页要的「已发标记」只说了事项上的按钮。</td></tr>
+<tr><td>做完记录不动，另加一张「已发」表，每条三个字段</td><td>一张新表，3 个字段，接口每项 1 个字段</td><td>比需要的多：同一个事项的两件事要记在两处，多一张表；一条记录就能说清做完和已发。</td></tr>
+<tr><td>点击记录再带一个「对象」字段，列表和整个 Status 也能记</td><td>再加 1 个字段 <span class="f">target</span>（写明是事项、<code>list</code> 还是 <code>status</code>），接口在 Status 一层再加一个列表</td><td>能让 Consolidate、Update 的已发标记跨刷新保留。理解页没有提这个需要，所以不放进推荐；回复「sent 标记跨刷新也保留」就选它。</td></tr>
+<tr><td>保留每个事项的全部点击历史</td><td>每项一个列表</td><td>比需要的多：界面只显示最新一次。</td></tr>
+<tr><td>快捷表放进主机配置（配置键 <span class="f">ui.reply_shortcuts</span>，即主机配置文件里的一项，每条带按钮名、整句、出现位置）</td><td>1 个配置项、3 个字段、两条把配置送到页面的路</td><td>比需要的多：按钮是固定的一组（理解页已定的「放哪几个」那一件），改一句话是一次带评审的代码改动。</td></tr>
+<tr><td>已发标记只存在浏览器里</td><td>无服务器字段</td><td>做不到理解页的要求：刷新或换设备后标记就没了。</td></tr>
+<tr><td>合并页：所属写在题目块的一个属性上（推荐，选 A）</td><td>页面上每题 1 个属性，值里有 session、事项编号和 since 三样</td><td>够用：发给谁从页面上读，浏览器和服务器都不多存东西。</td></tr>
+<tr><td>合并页：所属另存进每条待发条目的草稿</td><td>草稿每条多 1 个字段</td><td>比需要的多：刷新后条目会重新挂回它的题目，从题目上就读得到。</td></tr>
+<tr><td>合并页：服务器登记每张合并页各题的所属，由服务器分发回答</td><td>1 张新表、1 个新接口</td><td>比需要的多：页面今天就能直接给任何一个 session 发消息。</td></tr>
+</table></div>
+</details>
+<p class="dropped">推荐的结构去掉了一项功能：Consolidate 和 Update 的已发标记在刷新页面或换设备后不保留，只留在打开的页面里，刷新后恢复普通按钮（T1057 的做法）。原因：理解页只对事项上的按钮要求已发标记，而这两个按钮办完后 Status 本身会变（列表变成一项、更新时间变成刚刚），变了就是回执。加回它的结构：点击记录多一个 <span class="f">target</span> 字段（写明是事项、<code>list</code> 还是 <code>status</code>），接口在 Status 一层多一个 <span class="f">sent</span> 列表；回复「sent 标记跨刷新也保留」就加回。合并页的所属属性没有去掉功能。</p>
+
+<h3><span class="sn">4.2</span>设计细节 · Design Details</h3>
+<p><b>分成 6 个实现任务。</b>「快捷表和页面按钮」（约 3 小时，它的 take off 那一行另等第 5 节第 1 题的回答和「take off 的规则」）、「服务器记点击」（约 3 小时）、「点击消息的规则」（约 1.5 小时）互不依赖，同时开工；「take off 的规则」（约 0.5 小时）等第 1 题的回答，之后开工；「Status 按钮」（约 5 小时）按 4.1 的点击记录（每个事项一条，带按钮名和消息时间）开工，等前三个合入后接上，它的 take off 那一行再等「take off 的规则」；「合并页直发」（约 3.5 小时，选 A 才做）和「快捷表和页面按钮」改的是同一批文件，排在它后面。评审另计约 5.5 小时，合计约 22 小时 worker 时间。并行的工期是 10.5 小时：「快捷表和页面按钮」或「服务器记点击」约 4 小时（含评审），接着「Status 按钮」约 6.5 小时（含评审），这一条链定工期。不含等你回复和等 CI 的时间。</p>
+<p><b>合入和上线。</b>「快捷表和页面按钮」「服务器记点击」「点击消息的规则」「Status 按钮」「合并页直发」合入 charlie-bot 主分支不用 take off：这个仓库只有你一个人用，直接合入主分支是可逆的步骤（prompts/master.md:498；host 记忆（这台主机上常驻的规则条目）workflow/approval-gates.md 里「Land directly on <code>main</code>」那一条）。「take off 的规则」不同：它合入的第 1、2 处决定「点击算不算起飞」，也就是「什么需要你批准」的规则文字（prompts/master.md:479），合入它要你先 take off。这次点击放行的就是这两处的内容：选「用这段文字」时，这次点击是这一步的 take off；选「take off 的两处不改」时，第 1、2 处不合入，也就没有这一步。「Status 按钮」和「合并页直发」还等你回复这一页：它们改了界面的样子，而你还没看过这个样子（prompts/master.md:513）。「Status 按钮」的 take off 那一行，等第 5 节第 1 题的回答和「take off 的规则」。六个任务都合入后一次上线，切换到已合入 main 的提交，按主机规则立即批准（host 记忆 release-restart 政策）。</p>
+<details class="details-layer">
+<summary>第 3 至 7 处规则文字：现在的文字和提议的文字（展开核对，想改哪一句就在句子上评论）</summary>
+<p>第 1、2 处在第 5 节第 1 题的表里，要你逐字批。第 3 至 5 处随「点击消息的规则」合入，不等你回答（T874）。第 6、7 处只在第 2 题选 A 时合入，随「合并页直发」。第 7 处是新增的，写在 BLOCK KIT 里（计划页模板中说明页面各种块怎么写的那段注释），它接在下面所指的那一句后面。</p>
+<div style="overflow-x:auto"><table>
+<tr><th style="width:44%">现在的文字（b3e9f431 的原文）</th><th>提议的文字（合入后的样子）</th></tr>
+<tr><td data-row="3" data-side="current"><b>第 3 处 · prompts/web_reply.md:148-151（Status 点击，点名的目标）</b>
+<div class="s">A message whose first line is `[Status · Waiting on you]` carries the user's clicks.</div>
+<div class="s">Each `▸` line names one of your items by its item id and its `since` time.</div>
+<div class="s">When the line's item id matches a current item in your Waiting on you list (`charliebot web status show`), that item is the clicked item; otherwise ask the user which item the click meant, and change nothing.</div></td>
+<td data-row="3" data-side="proposed"><span class="src">【随「点击消息的规则」合入，不等你回答】</span>
+<div class="s">A message whose first line is `[Status · Waiting on you]` carries the user's clicks.</div>
+<div class="s">Each `▸` line names the target of one click:</div>
+<div class="s">- one of your items, by its item id and its `since` time;</div>
+<div class="s">- your whole Waiting on you list;</div>
+<div class="s">- your session status.</div>
+<div class="s">When a line names an item and its item id matches a current item in your Waiting on you list (`charliebot web status show`), that item is the clicked item.</div>
+<div class="s">When a line names an item and its item id matches no current item, ask the user which item the click meant.</div>
+<div class="s">Keep the session status as it stands until the user answers.</div></td></tr>
+<tr><td data-row="4" data-side="current"><b>第 4 处 · prompts/web_reply.md:152-153（Status 点击，回答行）</b>
+<div class="s">The `↳` line below it is the user's answer.</div>
+<div class="s">`↳ Done` confirms that the user finished the item's own action, fact or review; it gives no take off and no approval.</div>
+<div class="s">Any other answer falls under Action Boundaries in `prompts/master.md`.</div></td>
+<td data-row="4" data-side="proposed"><span class="src">【随「点击消息的规则」合入，不等你回答】</span>
+<div class="s">The first `↳` line below it is the user's answer.</div>
+<div class="s">`↳ Done` confirms that the user finished the item's own action, fact or review; it gives no take off and no approval.</div>
+<div class="s">When a second `↳` line follows, it states the clicked button's request in full, for the target that the `▸` line names.</div>
+<div class="s">Any other answer falls under Action Boundaries in `prompts/master.md`.</div></td></tr>
+<tr><td data-row="5" data-side="current"><b>第 5 处 · prompts/web_reply.md:154（Status 的完成标记，第一句）</b>
+<div class="s">The Status view marks an item done from a click message while its item id remains in your current Waiting on you list.</div></td>
+<td data-row="5" data-side="proposed"><span class="src">【随「点击消息的规则」合入，不等你回答】</span>
+<div class="s">The Status view marks an item done from a `↳ Done` click while its item id remains in your current Waiting on you list.</div>
+<div class="s">For any other click on the item, the Status view shows the button name and the time of the click while that item id remains.</div></td></tr>
+<tr><td data-row="6" data-side="current"><b>第 6 处 · prompts/web_reply.md:126-127（页面上选项和评论的去向，两句原文）</b>
+<div class="s">Option picks on the page travel with its comments: one message to the same session, with one numbered entry per pick or comment in page order.</div>
+<div class="s">A pick's entry names its question `Q&lt;n&gt;` and carries the option's text.</div></td>
+<td data-row="6" data-side="proposed"><span class="src">【只在第 2 题选 A 时合入，随「合并页直发」】</span>
+<div class="s">Option picks on the page travel with its comments: one message to the same session, with one numbered entry per pick or comment in page order, except inside a question that names its owner.</div>
+<div class="s">A pick's entry names its question `Q&lt;n&gt;` and carries the option's text.</div>
+<div class="s">A page that holds the Waiting on you items of several sessions marks each question with its owner, as the fork grammar in `prompts/plan_template.html` (BLOCK KIT, section 5) states.</div>
+<div class="s">Each pick and comment inside a marked question reaches the owning session as a click on that item.</div></td></tr>
+<tr><td data-row="7" data-side="current"><b>第 7 处 · prompts/plan_template.html，BLOCK KIT 第 5 节，接在这一句后面（新增；这一句不改）</b>
+<div class="s">A second question takes its own div.fork.</div></td>
+<td data-row="7" data-side="proposed"><span class="src">【只在第 2 题选 A 时合入，随「合并页直发」】</span>
+<div class="s">A fork may carry the owner mark `data-owner="session &lt;session id&gt; · item &lt;item id&gt; · since &lt;time&gt;"`; a page marks every fork or none.</div></td></tr>
+</table></div>
+</details>
+<details class="details-layer">
+<summary>六个任务的交付、依赖、文件、验收测试和评审清单（展开核对）</summary>
+<div style="overflow-x:auto"><table>
+<tr><th style="width:150px">任务</th><th>交付</th><th style="width:150px">依赖</th><th style="width:120px">估计的 worker 时间</th></tr>
+<tr><td>「快捷表和页面按钮」</td><td>快捷表；页面右侧栏多一排 Rewrite、Consolidate、Explain；六种窗口尺寸截图。</td><td>第 5 节第 1 题的回答和「take off 的规则」（只为 take off 那一行）</td><td>3 小时，评审 1 小时</td></tr>
+<tr><td>「服务器记点击」</td><td>点击记录（按钮名和消息时间）；只有 <code>Done</code> 算做完；别的按钮记为已发，并从读状态接口给出。不改页面的样子。</td><td>无</td><td>3 小时，评审 1 小时</td></tr>
+<tr><td>「点击消息的规则」</td><td>第 3 至 5 处：prompts/web_reply.md 的 148–154 行，以及随提示词变化的快照测试文件。</td><td>无；不等你的回答</td><td>1.5 小时，评审 0.5 小时</td></tr>
+<tr><td>「take off 的规则」</td><td>第 1、2 处：prompts/master.md 的 482 行，prompts/web_reply.md 的 101 行。第 1 题选「用这段文字」才合入；第 1 处的第 2 句只在第 2 题选 A 时合入；以及快照测试文件。</td><td>第 5 节第 1 题选「用这段文字」；第 2 题的回答（只影响第 1 处的第 2 句）</td><td>0.5 小时，评审 0.5 小时</td></tr>
+<tr><td>「Status 按钮」</td><td>事项上的 Explain、Rewrite、take off，列表的 Consolidate，Now 旁的 Update；撤销条、已发标记；六种窗口尺寸截图。</td><td>「快捷表和页面按钮」「服务器记点击」「点击消息的规则」合入；你回复这一页（Consolidate 和 Update 的样子是新的，图在第 3 节）。它的 take off 那一行另等第 5 节第 1 题选「用这段文字」和「take off 的规则」合入</td><td>5 小时，评审 1.5 小时</td></tr>
+<tr><td>「合并页直发」</td><td>（选 A）合并页上带所属属性的题，回答由页面直接发给所属的 session；右侧栏写明发给几个 session；<code>charliebot web status show</code> 写全子 session 的编号；第 6、7 处规则文字；六种窗口尺寸截图。（选 B）不做代码，转交的规则改动另批。</td><td>「快捷表和页面按钮」合入（同一批文件）；「点击消息的规则」合入（第 3、4 处是合并页上点击的格式）；第 5 节第 2 题选 A；你回复这一页（合并页右侧栏的字样是新的，图在第 5 节第 2 题）</td><td>3.5 小时，评审 1 小时</td></tr>
+</table></div>
+<div style="overflow-x:auto"><table>
+<tr><th style="width:120px">任务</th><th>文件</th><th>验收测试</th><th>评审清单（Reviewer Checklist）</th></tr>
+<tr><td>「快捷表和页面按钮」</td><td>新：<span class="f">web/static/js/reply_shortcuts.js</span>、<span class="f">web/tests/reply_shortcuts.test.js</span>。改：<span class="f">web/features/artifacts/static/artifact-comments.js</span>（三句原文搬走，按钮列表读快捷表）、<span class="f">artifact-comments-tray.js</span>（两排按钮）、<span class="f">rust/crates/features/artifacts/src/artifact_view.rs</span>（页面多带一个脚本）、<span class="f">web/tests/artifact_comments.test.js</span>、<span class="f">artifact_comment_drafts.test.js</span>、<span class="f">artifact_comment_tray.integration.test.js</span>。其余要登记新脚本的地方由 worker 找全。</td><td>(1) 快捷表的 8 句和本页表格逐字相同（选「take off 的两处不改」时 take off 那一句不进快捷表，只剩 7 句），Improve、Shorten、Verify 三句和改前逐字相同（测试里放一份原文对照）。(2) 页面右侧栏两排：上排 Rewrite、Consolidate、Explain，下排 Improve、Shorten、Verify（手机上是底部抽屉）。(3) 点 Rewrite，再写一条评论，点 Send：session 收到一条消息，共 2 项，第 1 项是 <code>▸ Rewrite</code> 和整句。同一个按钮点第二次不重复添加；刷新后草稿里的 Rewrite 还在。(4) 六种窗口尺寸、各自的输入方式（触屏或桌面）下，评论界面每个控件都点得到（现有的遮挡检查 <span class="f">assertControlsReceivePointer</span>），原有的 Improve、Shorten、Verify、Send 都在。(5) 截图：页面「改后」和「点了之后」，六种尺寸，像素比 1，真实内容，用 <code>charliebot land</code> 合入。(6) <code>dev/check-key-file-growth.sh</code> 通过。</td><td>整句只出现在快捷表一个文件里；三句旧原文没有变；每张截图和理解页的同尺寸截图对照，无压字、无出界、无缺控件；截图不进提交。</td></tr>
+<tr><td>「服务器记点击」</td><td>改：<span class="f">rust/crates/runtime/store/src/waiting_clicks.rs</span>（读回答行，新逻辑都放这里）、<span class="f">task_tree.rs</span>（3539 行，净增不超过 20 行）、<span class="f">task_tree_state.rs</span>、<span class="f">fact_checkpoint.rs</span>（点击记录的 <span class="f">label</span> 和 <span class="f">at</span> 字段，版本 6）、<span class="f">status_facts.rs</span>、<span class="f">fact_scan.rs</span>（1668 行，净增 1 行）、<span class="f">chat_history_append.rs</span>、<span class="f">rust/crates/features/web_reply/src/status.rs</span>（1109 行，净增不超过 20 行）和各自的测试。</td><td>(1) 回答是 <code>Done</code> 的点击：这一项做完（<span class="f">answered</span> 为真），和今天一样（现有测试全绿）。(2) 回答第一行是 <code>Rewrite</code> 的点击：<span class="f">answered</span> 为假，这一项带 <span class="f">sent {label: "Rewrite", at: 消息时间}</span>。(3) 同一项再点 Explain：<span class="f">sent</span> 换成 Explain。(4) 这一项已经有 Done 的记录，之后再点 Rewrite：仍是做完，记录不换。(5) session 改了这一项的文字、背景或链接：<span class="f">sent</span> 消失。(6) 点名行是整个列表或整个 Status、点名别的 session、点名行下面没有回答行：不记做完，也不记已发。(7) 版本 5 的检查点文件触发整份重算，结果相同。(8) <code>cargo test --workspace --locked</code>、<code>cargo fmt --check</code>、clippy、<code>dev/check-key-file-growth.sh</code> 通过。</td><td>✓ 的行为没有变（<span class="f">web/tests/status_done.integration.test.js</span> 全绿）；没有给旧检查点写兼容读取；大文件里只留短调用；侧栏的待办记号只跟「做完」走。</td></tr>
+<tr><td>「点击消息的规则」</td><td>改：<span class="f">prompts/web_reply.md</span>（148–154 行的第 3、4、5 处）；以及随提示词变化的快照测试文件（worker 找全）。</td><td>(1) 每条合入的句子和本节折叠块里提议的文字逐字相同（脚本比对）；第 4 处的 <code>Any other answer…</code> 一句原文不变。(2) 提示词快照测试和 <code>charliebot backend check</code>（检查提示词和代码里没有写死的模型名的命令）通过。</td><td>进规则的三项检查（prompts/master.md「Text a model reads」）：(1) 每句讲的是结果、安全边界或外部约定，不写执行步骤；(2) 每句是一类情况的规则，并且是在原句上改，不另起一套；(3) 能由程序判定的检查放在代码里，规则只写约定。另查：句子是「现状或该做的动作」的写法，一句一件事，条件在前。</td></tr>
+<tr><td>「take off 的规则」</td><td>改：<span class="f">prompts/master.md</span>（482 行，Action Boundaries 的一句）、<span class="f">prompts/web_reply.md</span>（101 行）；第 1 题选「用这段文字」才合入；第 1 处的第 2 句只在第 2 题选 A 时合入；以及随提示词变化的快照测试文件（worker 找全）。</td><td>(1) 每条合入的句子和第 5 节第 1 题表里提议的文字逐字相同（脚本比对）；master.md:482 的第一句原文不变。(2) 提示词快照测试和 <code>charliebot backend check</code> 通过。(3) 合入等你起飞：第 1 题选「用这段文字」的点击就是起飞这一步（prompts/master.md:479 把改「什么需要你批准」的规则文字列为要 take off 的步骤）。</td><td>同「点击消息的规则」的三项检查；另查：合入的内容只由第 1 题的点击放行，没有别的路。</td></tr>
+<tr><td>「Status 按钮」</td><td>新：<span class="f">web/static/js/chat/status-shortcuts.js</span>、<span class="f">web/tests/status_shortcuts.integration.test.js</span>。改：<span class="f">web/static/js/chat/status-panel.js</span>（797 行，只加短调用）、<span class="f">web/templates/js/chat/status-panel.js</span>（加载器多下两个脚本）、<span class="f">web/static/js/offline-shell.js</span>（离线清单）、<span class="f">web/static/css/tailwind.css</span>（有新样式类时用 <span class="f">dev/build-css.sh</span> 重建）、<span class="f">web/tests/status_done.integration.test.js</span>、<span class="f">status_panel_loader.test.js</span>。</td><td>(1) 本 session 的、带 ✓ 的事项上有 Explain、Rewrite；种类是 <code>takeoff</code> 的事项上再多一个 take off，排最前；Now 的更新时间旁有 Update；列表里有事项时标签处有 Consolidate。(2) 点 Explain：撤销条出现在这一项下面，写着「Sending Explain: 事项文字」和 Undo；点 Undo，发出的请求数为 0。(3) 5 秒后恰好发出一条消息，内容的格式（头一行是 <code>[Status · Waiting on you]</code>，然后点名行和两行回答）和第 3 节手算例子逐字相同；这一项留着，✓ 没勾，按钮变成「Explain sent · 多久前」。(4) 5 秒内事项变了：不发，这一项下写「Not sent: the item changed before the send」。(5) ✓ 的路径不变，它的撤销条仍在列表最后。(6) 桌面三种宽度下，每个事项行的高度和没有按钮时相等（测试里量）；六种窗口尺寸和各自输入方式下，Status 里每个控件都点得到，没有横向滚动。(7) 截图：改后、点了之后（撤销条和已发标记）、等起飞的事项、Consolidate 和 Update 点了之后，六种尺寸，像素比 1，用协调会话最长的真实事项，用 <code>charliebot land</code> 合入。(8) 「sent」字样按第 3 节的规则各自清掉：Consolidate 在列表里有项的编号变了或少了时，Update 在 Now 变了或列表里有项的编号变了或少了时；刷新页面后都回到普通按钮。(9) take off 那一行只在种类为 <code>takeoff</code> 的事项上出现；没有种类的旧事项要等它的 session 下次改写时带上种类，才有这一行。选「take off 的两处不改」时不做这一行。</td><td>每张截图和理解页同尺寸的截图对照；你回复这一页后，样子和第 3 节的图对照；无压字、无出界、无缺控件；take off 按钮只在种类为 takeoff 的事项上；新代码在新模块里。</td></tr>
+<tr><td>「合并页直发」（选 A）</td><td>新：<span class="f">web/features/artifacts/static/artifact-comments-owners.js</span>、<span class="f">web/tests/artifact_comment_owners.test.js</span>。改：<span class="f">artifact-comments-tray.js</span>（Send 按所属分组发，只加短调用）、<span class="f">artifact-comments-blocks.js</span>（发送结果那一行字）、<span class="f">rust/crates/features/artifacts/src/artifact_view.rs</span>（页面多带一个脚本）、<span class="f">rust/crates/features/web_reply/src/cli.rs</span>（1010 行，净增 0 行）、<span class="f">web/tests/artifact_comment_tray.integration.test.js</span>。规则：<span class="f">prompts/web_reply.md</span>（126–127 行，第 6 处）、<span class="f">prompts/plan_template.html</span>（BLOCK KIT 第 5 节，第 7 处）。</td><td>(1) 一张有 3 个所属 session、6 题的页面：每题选一个选项，点一次 Send，恰好发出 3 个请求，各发给一个 session。每条消息是 Status 点击格式：每个选项和每条评论各是一个编号条目；▸ 行点名那一题属性里的 session、编号和 since；每个条目只有一行 ↳：选项写 <code>Q&lt;n&gt;</code> 和选项的原文，评论写引用的原文和评论本身，换行用空格连起来。(2) 没有所属属性的页面：发出的请求和今天逐字相同（现有测试全绿）；有属性的页面上，题目以外的评论和快捷按钮的条目，发给你正在看页面的 session；没有属性的题见（6）。(3) 写在带属性的题里的评论，和这一题的选项去同一个 session。(4) 其中一个 session 发送失败，或已经关闭：别的照常发出并离开待发列表，失败的留在列表里，托盘写出那个 session 的名字、没发出的条数和原因；再点 Send 只重发留下的。(5) 属性写了不存在的 session：这一组不发出，结果那一行写明（服务器对不存在的 session 回 404）。(6) 一页里有的题带属性、有的不带：页面检查（artifact 断言）拒绝这一页；托盘拒绝这次发送，一条都不发，并写出那个没有属性的题的题号。(7) 右侧栏：回答要发给两个以上 session 时，标题写「Pending (6) → 3 sessions」，桌面的发送钮写「Send 6 → 3 sessions」，手机的发送钮写「Send 6」（底部抽屉不写目标，artifact-comments-tray.js:65），发完状态行写「Sent 6 → 3 sessions」；只发给一个 session 时和今天一样。标题整行「Pending (6) → 3 sessions」在六种窗口尺寸下都完整显示，不截断。(8) <code>charliebot web status show</code> 每个子 session 那一行写完整编号。(9) 六种窗口尺寸、各自的输入方式下，评论界面每个控件都点得到（现有的遮挡检查）。(10) 同一项在合并页和子 session 自己的 Status 里都答了：先到的算数；第二个答案的编号已经离开列表，session 问你，什么都不改。(11) 截图：合并页答题前、点 Send 之后，六种尺寸，像素比 1，真实内容，用 <code>charliebot land</code> 合入。</td><td>发给谁只从页面上的属性读，不写进草稿；没有属性的页面行为不变；每个 session 收到的只有它自己的题；新代码在新模块里；截图和第 5 节第 2 题的图对照，无压字、无出界、无缺控件、标题无截断；截图不进提交。</td></tr>
+</table></div>
+<p>六个任务共有的一条评审项：交给你看的交付说明用日常的词，每个编号旁写名字（理解页已定的「这页怎么写」那一件）。</p>
+</details>
+<details class="details-layer">
+<summary>对照表：理解页的 13 件已定的事和 6 条验收，各由哪个设计、哪个任务交付</summary>
+<div style="overflow-x:auto"><table>
+<tr><th style="width:230px">理解页的条目</th><th>设计里的对应</th><th style="width:150px">任务</th></tr>
+<tr><td>已定 1：一个按钮是一个词加一整句</td><td>快捷表每行是按钮名加整句</td><td>「快捷表和页面按钮」</td></tr>
+<tr><td>已定 2：三条都满足才做成按钮，次数只当门槛</td><td>快捷表是固定的常量表，没有按历史自动加按钮的路；加一行是一次带评审的改动</td><td>「快捷表和页面按钮」</td></tr>
+<tr><td>已定 3：放 Rewrite、Consolidate、Explain、Update，不做 OK</td><td>快捷表新增的行就是这四个（加第 13 件的 take off），没有 OK</td><td>「快捷表和页面按钮」「Status 按钮」</td></tr>
+<tr><td>已定 4：按钮上写英文</td><td>快捷表的 <span class="f">label</span> 都是英文；已发标记和撤销条也是英文</td><td>「快捷表和页面按钮」「Status 按钮」</td></tr>
+<tr><td>已定 5：Consolidate 合成一页，一次答完</td><td>Consolidate 的两句要求（列表、页面）。合并页上的回答怎么发，理解页没有定，由第 5 节第 2 题定</td><td>「快捷表和页面按钮」「合并页直发」</td></tr>
+<tr><td>已定 6：页面上进待发列表，和评论一起 Send</td><td>新按钮走 Improve 今天的那条路，发给你正在看页面的 session；题外的评论和快捷按钮照这样发。题里的回答，选 A 时发给所属 session，这和理解页写的「发给你正在看这页的那个 session」不同，由第 5 节第 2 题定</td><td>「快捷表和页面按钮」「合并页直发」</td></tr>
+<tr><td>已定 7：Status 上点一下，5 秒内可撤销；撤销条在这一项下面，✓ 的不动</td><td>新模块复用 ✓ 的 5 秒撤销代码，把撤销条画在被点的事项下面；✓ 的撤销条位置不改。例外：take off 离开页面时取消（第 6 节）</td><td>「Status 按钮」</td></tr>
+<tr><td>已定 8：发出后留在列表，带已发标记；✓ 只表示做完</td><td>服务器只把 <code>Done</code> 记成做完，别的记成已发；页面按 <span class="f">sent</span> 字段画标记，只画在被点的那一项上</td><td>「服务器记点击」「Status 按钮」</td></tr>
+<tr><td>已定 9：只在事项所属 session 的 Status 视图有按钮</td><td>按钮画在本 session 带 ✓ 的事项上；上级视图里的下级事项今天就没有 ✓（status-panel.js:520-538）</td><td style="width:150px">「Status 按钮」</td></tr>
+<tr><td>已定 10：和聊天里的灯泡 Explain 重名，各管各的</td><td>快捷表的按钮名用 Explain；灯泡那个功能的代码不动</td><td>「快捷表和页面按钮」「Status 按钮」</td></tr>
+<tr><td>已定 11：按钮在事项行尾，桌面不加行高；六种尺寸都做，不压字</td><td>桌面和 859、954 宽在行尾、Open 前；411 宽在事项文字下一行；Consolidate 在标签处，Update 在更新时间旁；行高由测试量</td><td>「Status 按钮」；页面那一排归「快捷表和页面按钮」</td></tr>
+<tr><td>已定 12：给你看的字用日常的词，编号旁写名字</td><td>这份计划页，以及六个任务各自交给你看的交付说明，都照这个写法；每个任务的评审清单查这一条</td><td>六个任务（各自的交付说明）</td></tr>
+<tr><td>第 13 件（你在理解页上答的那一题）：加 take off 按钮</td><td>快捷表的 take off 行只对种类为 takeoff 的事项出现，且只在第 5 节第 1 题选「用这段文字」时合入；点击算不算起飞、放行什么，由第 1 题的两处规则文字写明</td><td>「Status 按钮」「take off 的规则」</td></tr>
+<tr><td>验收 1：打开 Status 看到各按钮，桌面行高不变</td><td>画按钮的规则和行高测量</td><td>「Status 按钮」</td></tr>
+<tr><td>验收 2：点了出现 5 秒撤销条，Undo 不发，5 秒后发出带按钮名、整句和事项的消息（take off 离开页面时取消，第 6 节）</td><td>撤销条、消息的三种点名行和两条回答行</td><td>「Status 按钮」</td></tr>
+<tr><td>验收 3：发出后事项留着，带已发标记，✓ 照旧</td><td>只认 <code>Done</code> 为做完；<span class="f">sent</span> 字段</td><td>「服务器记点击」「Status 按钮」</td></tr>
+<tr><td>验收 4：六类页面上点 Rewrite、Consolidate、Explain 进待发列表，一次 Send 发出</td><td>页面按钮和 Improve 在同样的页面上出现（凡是有右侧栏评论界面的页面，六类都在内）</td><td>「快捷表和页面按钮」</td></tr>
+<tr><td>验收 5：session 收到后交回新版页面、讲解页、合并页，或更新 Status 并用五行以内回复</td><td>8 句要求的原文；session 照整句办（可逆步骤，prompts/master.md:498），事项留到它改为止；合并页给每一题写所属属性（选 A）。上线后每个按钮各点一次真的，看交回的东西</td><td>「快捷表和页面按钮」「点击消息的规则」「take off 的规则」「合并页直发」；上线后的核对归这条线的负责 session</td></tr>
+<tr><td>验收 6：六种窗口尺寸下不压字、不出界，原有控件都在，上线后你看过实物</td><td>三个改页面的任务各带六种尺寸的截图验收；页面那一排由现有的遮挡检查覆盖；上线后你看实物</td><td>「快捷表和页面按钮」「Status 按钮」「合并页直发」；上线后给你看归这条线的负责 session</td></tr>
+</table></div>
+</details>
+<details class="details-layer">
+<summary>合并页直发（选 A）：手算一个例子，代码里决定这件事的几个事实，和它与你以前选择的关系（展开核对）</summary>
+<ul>
+<li><b>手算一个例子：</b>协调会话 12-10 22:17 UTC 的 Status 里，自己有 12 项，9 个子 session 共 13 项，一共 25 项。你点 Consolidate，它交回一张合并页，按你以前的选择能定的先定掉。假设剩 6 题要你答：协调会话自己的 3 题（第 1 到 3 题），按意图做事的理解线的 1 题（第 4 题，就是第 5 节第 2 题示意里的那一项），host-auth 页面的会话的 2 题（第 5、6 题）。你答完 6 题点一次 Send，页面发出 3 条消息，各到一个 session。按意图做事的理解线收到的是下面这一条，里面两个编号条目：第 1 条是你选的那个选项，第 2 条是你在同一题里写的一句评论。它读到的是你自己的消息：选项写的是批准和合入这一步；这一步放不放行，看它自己的事项文字（第 5 节第 1 题）。
+<pre style="white-space:pre-wrap">[Status · Waiting on you]
+
+1. ▸ Waiting on you · session 987f3857-a628-54a2-8252-896a71a20812 · item &lt;这一项的编号&gt; · since &lt;这一项的 since 时间&gt;
+   ↳ Q4 「批准，起飞合入」：批准规则改动计划，并把它合入 charlie-bot main。
+2. ▸ Waiting on you · session 987f3857-a628-54a2-8252-896a71a20812 · item &lt;这一项的编号&gt; · since &lt;这一项的 since 时间&gt;
+   ↳ 「批准规则改动计划」 先等 CI 跑完再合入</pre></li>
+<li><b>一条消息里的编号条目怎么分：</b>每个选项和每条评论各占一个编号条目。▸ 行点名所属的那一项；每个条目只有一行 ↳：选项写「Q&lt;n&gt;」和选项的原文，评论写引用的原文和评论本身，换行用空格连起来。一个 session 收到几条，就是这一次发给它的编号条目数。</li>
+<li><b>页面今天怎么选发给谁：</b>一次 Send 只有一个目标（现状那一节写着：一次 Send 只发给一个 session）。选 A 要改的只有这一处：点 Send 时把待发条目按所在题目块的属性分组，每组发一条。<span class="src">web/features/artifacts/static/artifact-comments-tray.js:530-560</span></li>
+<li><b>服务器收不收：</b>收。请求里没有 agent 凭证的，按你自己的消息记（caller.rs:88-92）；页面的浏览器请求没有 agent 凭证，所以按你的消息记。页面今天发消息用的就是这个接口，服务器不用改。<span class="src">rust/crates/runtime/tasks/src/routes.rs:60、:792-822；rust/crates/runtime/registry/src/caller.rs:82-106；web/static/js/comment_post.js:12-41</span></li>
+<li><b>选项和题号记在哪：</b>选 A 时只记在消息里：每个选项的回答是一个编号条目，▸ 行来自题的属性，↳ 行是选项的原文。浏览器只在页面刷新前记着「这一题已答」，服务器没有另一张表，所以分开发不会让哪一处记录对不上。<span class="src">web/features/artifacts/static/artifact-comments-blocks.js:165-172、:371-384、:575-584</span></li>
+<li><b>所属的 session 怎么认出写在别的 session 页面上的回答：</b>它不用去看页面：消息本身就是它自己的事项的一次点击，编号当前的才算。编号不是当前的，就问你，什么都不改（prompts/web_reply.md:148-151）。</li>
+<li><b>页面检查认不认这个属性：</b>认。把一题的题目块（代码里是 div.fork）加上属性 <span class="f">data-owner</span>，值是「session … · item … · since …」，然后页面检查照常全过。探针页只有这一题，题上的属性值是 <code>session 987f3857-a628-54a2-8252-896a71a20812 · item 58ae7031acbbbe7c · since 2026-12-01T14:02:52.966395Z</code>。复查的命令是 <code>charliebot artifact wrap --genre waiting</code>（把页面片段装上标准页头和样式的命令；<code>--genre waiting</code> 是等你回复的那一类页面）加上 <code>charliebot artifact check --genre waiting --assertions-only</code>；12-11 03:46 UTC 跑了 16 项检查，都通过，没有 FAIL 行（输出在 <span class="f">~/scripts/20261211_shortcut_plan/owner_mark_probe/probe_output.txt</span>）。</li>
+<li><b>和你以前的选择的关系：</b>T1737（11-20：页面上的点击发给看页面的那个 session，和评论走同一条路）那次的页面只属于一个 session，问的是发给「看页面的」还是「写页面的」。合并页不同：一页上有几个 session 的题，所以 T1737 的理由不能整个搬过来。选 A 保留了它的一部分：一题的选项和它的评论仍走同一条路，没有属性的页面完全不变。Status 上今天就是这个做法：T1661（11-19：以你的名义给所属 session 发消息，由它核对后划掉事项）。</li>
+</ul>
+</details>
+<details class="details-layer">
+<summary>按已有做法或已定的事定下的设计决定，和各自的另一种做法</summary>
+<ul>
+<li>快捷表放在一个两处页面都加载的脚本里，页面和 Status 共用。另一种做法：两处各写一份。依据：仓库规则「一件事一个负责模块」「一种通用机制」；两处今天已经共用 <span class="f">web/static/js/comment_post.js</span> 来拼消息。</li>
+<li>现有的 Improve、Shorten、Verify 三行搬进快捷表，文字和行为不变。另一种做法：留在原处，新表只放新按钮。依据：同上，一处定义。</li>
+<li>Status 的点击沿用今天的消息头 <code>[Status · Waiting on you]</code>。另一种做法：快捷按钮另起一个消息头。依据：session 已按这个消息头认点击（prompts/web_reply.md:148），一个消息头一条解析的路。</li>
+<li>按钮名单独占第一条回答行，整句占第二条。另一种做法：写在一行里用符号隔开。依据：拼消息的代码今天就支持一项多条回答行（comment_post.js:45-61），不用新造分隔符；也和页面消息「条目名一行、整句一行」一致。</li>
+<li>已发标记从服务器读，服务器从事件记录里算。另一种做法：存在浏览器里。依据：设计从无状态的形式出发（prompts/manager_workflows.md 的 Design 一节）；做完的记号今天就是这么来的。</li>
+<li>检查点文件升版本号，旧文件整份重算。另一种做法：写一段兼容旧文件的读取。依据：仓库规则「首次发布前不留兼容的路」；版本不同就重算是现有机制（fact_checkpoint.rs:41-42、:115）。</li>
+<li>Status 的新代码放进新模块 <span class="f">status-shortcuts.js</span>，<span class="f">status-panel.js</span> 只加短调用；服务器的新逻辑放进 <span class="f">waiting_clicks.rs</span>。另一种做法：直接写进原文件。依据：仓库规则「新代码进自己的模块」；1000 行以上的文件每次改动净增不得超过 20 行（dev/check-key-file-growth.sh:18-21）。</li>
+<li>（选 A）合并页上的回答由页面直接发给所属的 session。另一种做法（选 B）：出页的 session 把你的回答原话转给子 session。依据：prompts/master.md:107-108 不用改，起飞仍是你自己的消息直接到拥有这一步的 session；页面发消息和服务器收消息的路今天都有。A 在 prompts/web_reply.md 改两句、加两句（第 6 处），在 prompts/plan_template.html 加一行（第 7 处），随「合并页直发」合入。</li>
+<li>所属的 session 和事项的编号写在题目块的一个属性上，点 Send 时读。另一种做法：存进草稿，或由服务器登记后分发。依据：4.1 里比过，这是最小的数据结构。</li>
+<li>合并页直发的新代码放进新模块 <span class="f">artifact-comments-owners.js</span>，<span class="f">artifact-comments-tray.js</span> 只加短调用。另一种做法：直接写进原文件。依据：仓库规则「新代码进自己的模块」。</li>
+<li>页面右侧栏的两排用两个容器画。另一种做法：一个容器让它自动换行。依据：你看过的截图是上三个、下三个，859 宽时一行放得下六个，自动换行会变成一排。</li>
+</ul>
+</details>
+</section>
+<section class="plan-section">
+<h2><span class="n">5</span> 需要你定的 2 题 · Trade-offs</h2>
+
+<div class="fork">
+<p class="q"><span class="fn">1</span> take off 按钮点了算不算起飞？规则原文的第 1、2 处怎么改？</p>
+<ul>
+<li>「用这段文字」：下表第 1、2 处的提议文字合入规则（第 1 处的第 2 句只在第 2 题选 A 时合入）。合入后，Status 上点一下 take off，放行的正好是这一项自己的文字里写明的那一步，以及它要你批准的内容；文字里既没写步骤也没写要批准的事，session 回头问你，什么都不做。页面上选项的点击照旧，仍是 T1660（11-19：点的文字写明了具体步骤时，点选项可以算起飞）。选这个，同时就是起飞「把这两处规则合入 charlie-bot 主分支的 prompts/master.md 和 prompts/web_reply.md」这一步。
+<div class="demo"><span class="who">示意 · 等起飞的事项（和你在理解页上看过的是同一个）</span> ☐ 为了让 agent 按对齐后的目的做事，请批准规则改动计划，并回复「批准，起飞合入」放行合入 charlie-bot main。 <span class="st amb">take off</span> [Explain] [Rewrite] Open → 点 take off → <span class="st amb">Sending take off · Undo</span> → 5 秒后 <span class="st grn">take off sent</span> → session 按这一项自己的文字放行「合入 charlie-bot main」，并记下你对规则改动计划的批准；这一项没写的步骤不放行</div></li>
+<li>「take off 的两处不改，take off 按钮先不做」：第 1、2 处保持原样；快捷表和 Status 上都没有 take off 那一行，take off 仍打字，由 Action Boundaries 判（沿用今天的做法）。「只放行这一项写明的那一步」这个结果，要等第 1、2 处另批合入后才有。这是 T120（07-20：一版计划推荐了一个发出字面「take off」的按钮，你选的是「先不加按钮」）的做法；你在理解页上选的「加 take off 按钮」，对这个问题重新作了答复。第 3 至 5 处照常：「点击消息的规则」合入，不等你的回答。第 6、7 处只随第 2 题选 A 合入。
+<div class="demo"><span class="who">示意 · 等起飞的事项</span> ☐ 为了让 agent 按对齐后的目的做事，请批准规则改动计划，并回复「批准，起飞合入」放行合入 charlie-bot main。 [Explain] [Rewrite] Open → 到回复框打「批准，起飞合入」→ session 按今天的规则判这句话放行什么</div></li>
+</ul>
+<p>下表是第 1、2 处现在的文字和提议的文字，整段列出；每句前的标签写它何时合入。</p>
+<div style="overflow-x:auto"><table>
+<tr><th style="width:44%">现在的文字（b3e9f431 的原文，整段；位置写在前）</th><th>提议的文字（整段，合入后的样子；标签写出它何时合入）</th></tr>
+<tr><td data-row="1" data-side="current"><b>第 1 处 · prompts/master.md:482（Action Boundaries）</b>
+<div class="s">When the text of an option that the user clicks on a page names a high-consequence step, that click is the user's `take off` of exactly that step.</div></td>
+<td data-row="1" data-side="proposed"><span class="src">【第 1 句原样保留；第 2 句只在第 2 题选 A 时合入；第 3 至 6 句在第 1 题选「用这段文字」时合入】</span>
+<div class="s">When the text of an option that the user clicks on a page names a high-consequence step, that click is the user's `take off` of exactly that step.</div>
+<div class="s">When that click reaches you as a click on your item from a page that another session wrote, it is the user's `take off` of that step only when your item's own `text` also names the step.</div>
+<div class="s">A `↳ take off` answer in a `[Status · Waiting on you]` message is the user's `take off` of exactly the step that the clicked item's own `text` names.</div>
+<div class="s">When a rule requires an explicit approval for that item, the same answer gives that approval, for exactly what the `text` asks the user to approve.</div>
+<div class="s">When that `text` names neither a step nor a thing to approve, ask the user what the answer meant.</div>
+<div class="s">While that question is open, hold every step of that item.</div></td></tr>
+<tr><td data-row="2" data-side="current"><b>第 2 处 · prompts/web_reply.md:101（Form）</b>
+<div class="s">The high-consequence steps that one take off settles form one Waiting on you item.</div></td>
+<td data-row="2" data-side="proposed"><span class="src">【第 1 题选「用这段文字」时合入】</span>
+<div class="s">The high-consequence steps that one take off settles form one Waiting on you item of kind `takeoff`.</div>
+<div class="s">Its `text` names each of those steps.</div></td></tr>
+</table></div>
+<p class="rec"><b>推荐：</b>「用这段文字」。按钮发出的那一行回答是「take off」，规则里要有同样的话，各个 session 才会判得一样。</p>
+<p class="trade">取舍：「用这段文字」要你逐字批准两处规则（它们决定 take off 算什么，只有你能定），批准后按钮放行的范围固定为事项自己的文字写的步骤。「两处不改」不改规则，take off 按钮就先不做，take off 仍打字，这期间没有「只放行那一步」的保证。</p>
+<details class="details-layer">
+<summary>完整说明：以前的选择、为什么这样改、手算一个例子（展开核对）</summary>
+<ul>
+<li><b>以前的选择：</b>T24（07-01：保留 take off 口令，分叉的回复不单独放行实现：take off 口令留着，按钮发出的就是同一个口令，只是点击代替了打字）。T120（07-20：一版计划推荐的 take off 按钮，你选的是先不加，见选项二）。T582（09-12：记忆整理计划的设计细节，往 llm-context-guideline 里加了规则句子；你选的是提示词改动的全文批准，而不是随计划一起合入）：所以上面的表把第 1、2 处的原文整段列出来，你可以逐句批准，也可以在句子上评论来改它。T1953（12-09：GitHub 上的 ready 或批准，不强制在 CharlieBot 里 take off）：它说的是 PR 准备好，不是起飞，不替这一题定。</li>
+<li>今天的规则里，能算起飞的点击只有一种：页面上的选项，它的文字写明了步骤（prompts/master.md:482）。Status 上的点击只有 <code>Done</code> 被写明「不算起飞、不算批准」，别的回答一律「按 Action Boundaries 判」（prompts/web_reply.md:152-153）。take off 按钮是一种新的点击，所以要有句话说它算什么。</li>
+<li><b>第 1 句为什么不改：</b>verify 要求改写第 1 处的第一句本身；这一页保留那一句一字不动，让页面选项的点击（T1660）读起来和今天一样，改的是它后面的句子。</li>
+<li><b>为什么接在原句后面：</b>Status 的 take off 和页面的选项点击，都是「文字写明了哪一步，点击就放行哪一步」，所以 Status 的句子接在原句后面。仓库对规则文字的检查也要求在原句上改，不另起一套（prompts/master.md:186-187）。</li>
+<li><b>第 2 句为什么只在选 A 时：</b>合并页上一题的选项，是别的 session 写的页面上的点击；它算 take off 的前提是事项自己的文字也写明那一步。选 B 时没有这种点击，这一句没有用处。</li>
+<li><b>为什么加「批准」那一句：</b>种类名 <code>takeoff</code> 同时用于两类事项，一类等你起飞一步高后果动作，一类等规则要求的你的明确批准（prompts/master.md:100；rust/crates/features/web_reply/src/waiting_kind.rs:20-21）。理解页上的例子「请批准规则改动计划，并回复『批准，起飞合入』放行合入 charlie-bot main」两样都有；不写这一句，你点了 take off，session 还得回头再问一次批准。</li>
+<li><b>为什么是「事项自己的文字」：</b>点击消息靠事项编号点名事项，编号由事项的文字、背景和链接算出（waiting_item_id.rs:14-16）。所以你点的时候看到的那行文字，就是 session 能确定你看过的全部。</li>
+<li><b>第 6 句为什么写成先按住（「While that question is open, hold every step…」）：</b>它和第 3 处末句「Keep the session status…」都用正面的写法：一句写明应该怎么做，不写一串「不要」。理由见 T297（08-02：规则文字的否定写法改成正面写法，跟随写作技能）和 T415（08-14：计划模板的页数规则合入后仍是否定句，你选正面写法）。</li>
+<li><b>为什么第 2 处要求事项写出每一步：</b>今天没有检查保证 <code>takeoff</code> 事项的文字里写了步骤；有了这句，写事项的 session 有据可依，没写的就走「回头问你」。</li>
+<li><b>手算：</b>事项文字是「请起飞：把快捷按钮的规则文字合入 charlie-bot main」，种类是 <code>takeoff</code>。你点 take off，5 秒后 session 收到 <code>↳ take off</code>。它按六句读：第 1 句说的是页面选项的点击，这一次不是，不适用；第 2 句只在选 A 时，这里不适用；第 3 句：这是 Status 上的 take off，放行的是这一项自己的文字写明的「合入 charlie-bot main」这一步；第 4 句：没有规则要求这一项的明确批准，所以这一句不适用；第 5、6 句：文字写了步骤，不用回头问你，这两句不适用。同一个 session 另有一步「上线」没写在这一项的文字里：第 3 句只放行文字写明的那一步，所以「上线」不放行，要你另外起飞（prompts/master.md:482）。</li>
+<li><b>5 秒内事项变了的情况：</b>页面发现事项已经不是你点的那一条，就不发（status-panel.js:382-385、:391）。</li>
+<li><b>选 A 时，合并页上的一次选项点击：</b>仍按 T1660 放行选项文字写明的那一步，而且只在所属事项的文字也写明那一步时才放行（prompts/master.md:482 的第 2 句）。选项的文字不加宽范围。</li>
+</ul>
+</details>
+</div>
+
+<div class="fork">
+<p class="q"><span class="fn">2</span> 合并页上的回答，发给谁？</p>
+<ul>
+<li>「A：每题发给它所属的 session」（推荐）。每一题的选项，和写在那一题里的评论，发给那一题所属的 session，作为那一项 Waiting on you 的一次点击。题外的评论和右侧栏的快捷按钮，照旧发给你正在看的这个 session。合并页上有几个 session 的题，就发几条消息。选 A 同时是起飞「把第 1 处的第 2 句合入 charlie-bot 主分支」这一步：它把哪一种点击算作 take off 收窄到所属的那一项（prompts/master.md:482）。
+<p>样子见下：题上写着所属，右侧栏的标题写「Pending (6) → 3 sessions」。</p>
+<div class="demo"><span class="who">示意 · 选 A：合并页第 4 题（子 session 的起飞事项，所属写在题上，选了「批准，起飞合入」）</span>
+<div style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-start;margin:6px 0 2px">
+<figure style="margin:0;max-width:100%"><img alt="示意：手机 411 宽的合并页第 4 题，题上写着所属的 session 和两个选项" src="data:image/jpeg;base64,PAYLOAD" style="width:411px;max-width:100%;border:1px solid #d0d7de;border-radius:6px;display:block"><figcaption class="src">示意 · 手机 411 宽：所属写在题上。所属的名字是存下来的名字；题目那句话是这一项存着的原文；「批准，起飞合入」「先不合」、推荐和取舍是示意用的文字</figcaption></figure>
+<figure style="margin:0;flex:1 1 100%;max-width:100%;overflow-x:auto"><img alt="示意：桌面 1920 宽（局部）的合并页第 4 题" src="data:image/jpeg;base64,PAYLOAD" style="width:100%;min-width:1080px;max-width:none;border:1px solid #d0d7de;border-radius:6px;display:block"><figcaption class="src">示意 · 桌面 1920 宽（局部）：同一题，字的来源相同</figcaption></figure>
+</div></div>
+</li>
+<li>「B：全部发给写这张页的 session，由它转给各子 session」。每个回答都发给写这张页的 session，由它原话转给相关的 session；起飞仍在各自 session 的 Status 上点（想让起飞也在合并页上点，回「合并页用原话转交，起飞也在合并页上点」，这同样要另批）。转给的回答要先算数，这要改「别的 session 不转述」这一条规则（prompts/master.md:107-108），改规则要你另批。
+<p>样子见下：保留今天的右侧栏，标题写「Pending (6) → 页面所属 session 的名字」。</p>
+<div class="demo"><span class="who">示意 · 选 B：右侧栏保持今天的样子（手机 411 宽）</span>
+<div style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-start;margin:6px 0 2px">
+<figure style="margin:0;max-width:100%"><img alt="示意：手机 411 宽，今天的右侧栏，标题写 Pending (6) 和页面所属 session 的名字，发送钮写 Send 6" src="data:image/jpeg;base64,PAYLOAD" style="width:411px;max-width:100%;border:1px solid #d0d7de;border-radius:6px;display:block"><figcaption class="src">选 B 时右侧栏保持今天的样子：标题写「Pending (6) → 页面所属 session 的名字」，发送钮写「Send 6」。这是产品现在画的，B 的做法就是保留它</figcaption></figure>
+</div></div></li>
+</ul>
+<div class="demo"><span class="who">示意 · 点 Send 前的右侧栏（选 A 时）：标题整行写 Pending (6) → 3 sessions，发送钮写 Send 6 → 3 sessions</span>
+<div style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-start;margin:6px 0 2px">
+<figure style="margin:0;flex:0 0 411px;max-width:100%"><img alt="示意：手机 411 宽，改后的右侧栏，标题整行写 Pending (6) → 3 sessions，发送钮写 Send 6" src="data:image/jpeg;base64,PAYLOAD" style="width:411px;max-width:100%;border:1px solid #d0d7de;border-radius:6px;display:block"><figcaption class="src">改后（选 A）· 手机 411 宽：标题整行「Pending (6) → 3 sessions」完整显示；发送钮写「Send 6」，底部抽屉的发送钮不写目标（artifact-comments-tray.js:65）。「合并页直发」做完后要在六种窗口尺寸下都完整显示这一行</figcaption></figure>
+<figure style="margin:0;flex:0 0 320px;max-width:100%"><img alt="示意：桌面 1920 宽，改后的右侧栏，标题写 Pending (6) → 3 sessions，发送钮写 Send 6 → 3 sessions" src="data:image/jpeg;base64,PAYLOAD" style="width:320px;max-width:100%;border:1px solid #d0d7de;border-radius:6px;display:block"><figcaption class="src">改后（选 A）· 桌面 1920 宽：右侧栏的列表可以滚动，图里是第 3 题到第 6 题；标题写「Pending (6) → 3 sessions」，发送钮写「Send 6 → 3 sessions」。图下面的三个按钮是今天的那一排，没有变</figcaption></figure>
+</div></div>
+<div class="demo"><span class="who">示意 · 选 A：点 Send 之后</span>
+<div style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-start;margin:6px 0 2px">
+<figure style="margin:0;flex:0 0 411px;max-width:100%"><img alt="示意：手机 411 宽，点 Send 后，状态行写 Sent 6 → 3 sessions" src="data:image/jpeg;base64,PAYLOAD" style="width:411px;max-width:100%;border:1px solid #d0d7de;border-radius:6px;display:block"><figcaption class="src">示意 · 手机 411 宽，点 Send 后：状态行写「Sent 6 → 3 sessions」。从刷新后的页面开始画的，没有待发的回答</figcaption></figure>
+<figure style="margin:0;flex:0 0 320px;max-width:100%"><img alt="示意：桌面 1920 宽，点 Send 后的右侧栏，状态行写 Sent 6 → 3 sessions" src="data:image/jpeg;base64,PAYLOAD" style="width:320px;max-width:100%;border:1px solid #d0d7de;border-radius:6px;display:block"><figcaption class="src">示意 · 桌面 1920 宽，点 Send 后：状态行写「Sent 6 → 3 sessions」。从刷新后的页面开始画的，没有待发的回答，所以标题写的是页面自己所属的 session 的名字，和今天一样</figcaption></figure>
+</div></div>
+<p class="rec"><b>推荐：</b>「A：每题发给它所属的 session」。每一题的回答直接到拥有那件事的 session：依据是 prompts/master.md:107-108「没有 session 转述你的回答」，这一条不改。T1475（11-13：把 gemini-4-carbon 从网关下线，交给拥有它配置的网关会话去做）和 T1257（11-06：弱网那一项交给改同样客户端文件的慢网线去做）都是「活归拥有它的 session 或线」。T1781（11-21：你让负责协调的 session 把那件事直接交给拥有它的 session 办，不另派 worker）也是这个方向。B 的转达路线有两次先例：T1253（11-06：一条测试的选择属于另一条线，你选的是让 agent 帮你转告）和 T1899（12-05：卡住的 2482 会话，你选的是让调试会话把同一段话转给它）。它们和 A 的差别在一句话：转达的消息算 agent 的消息（T1253 的情况里 agent 写明了这一点），A 发出的是你自己的消息，起飞要的正是这一点。T1973（12-09：常规的分叉按过去的 taste 定掉，剩下的决定合成一页）只定了合成一页、一次答完的形式，它不是每题归谁的依据。推荐仍是 A。</p>
+<p class="trade">取舍：「A」的代价是每题要写一个属性（所属 session、那一项的编号和 since 时间），页面的 Send 按题分组，一次 Send 发出几条消息，规则文字多两处（第 6、7 处）。「B」的代价是先要改 prompts/master.md:107-108，让转述的回答算数，这一条改动要你另批。</p>
+<details class="details-layer">
+<summary>完整说明：两种做法发出的消息样子，选 B 要改的规则，第二种转交，和 T1737 的关系（展开核对）</summary>
+<ul>
+<li><b>选 A 发出的消息（举例）：</b>第 4 题是子 session 的起飞事项，你选了「批准，起飞合入」，并在同一题里写了一句评论。那个 session 收到的是下面这条，两个编号条目：第 1 条是选项，第 2 条是评论。事项的编号和 since 时间是页面上那一题属性里的值。
+<pre style="white-space:pre-wrap">[Status · Waiting on you]
+
+1. ▸ Waiting on you · session 987f3857-a628-54a2-8252-896a71a20812 · item &lt;这一项的编号&gt; · since &lt;这一项的 since 时间&gt;
+   ↳ Q4 「批准，起飞合入」：批准规则改动计划，并把它合入 charlie-bot main。
+2. ▸ Waiting on you · session 987f3857-a628-54a2-8252-896a71a20812 · item &lt;这一项的编号&gt; · since &lt;这一项的 since 时间&gt;
+   ↳ 「批准规则改动计划」 先等 CI 跑完再合入</pre>
+每个选项和每条评论各占一个编号条目，每条只有一行 ↳（选项是 <code>Q&lt;n&gt;</code> 加选项的原文，评论是引用的原文加评论，换行用空格连起来）。</li>
+<li><b>选 B 要改的规则：</b>prompts/master.md:107-108 的「没有 session 转述你的回答」，要改成转述的回答算数。改规则文字要你全文批准（T582：你选的是提示词改动的全文批准，见第 5 节第 1 题）。没有这一条改动，B 的转交只是一句话，session 收到后不算数。</li>
+<li><b>第二种转交（起飞也在写页的 session 上点）：</b>回「合并页用原话转交，起飞也在合并页上点」，选的是 B 的第二种：take off 也经写页的 session 转交。这是 take off 的规则要多改一句，同样另批。回「合并页用原话转交，起飞留在各自 session」就是 B 的第一种：take off 仍在各自 session 的 Status 上点。</li>
+<li><b>和 T1737 的关系：</b>T1737（11-20：页面上的点击发给看页面的那个 session，和评论走同一条路）那次的页面只属于一个 session，问的是发给「看页面的」还是「写页面的」。合并页上有几个 session 的题，同一条路就不够了，所以这次要选。</li>
+<li><b>没回的话：</b>第 2 题没回：第 1 处的第 2 句、第 6 处、第 7 处和「合并页直发」都不合入，别的任务照做（第 4.2 节）。</li>
+</ul>
+</details>
+<details class="details-layer">
+<summary>今天的右侧栏，桌面 1920 宽的样子（选 B 时保留，你已看过；展开看）</summary>
+<div class="demo"><span class="who">示意 · 今天的右侧栏：桌面</span>
+<div style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-start;margin:6px 0 2px">
+<figure style="margin:0;flex:0 0 320px;max-width:100%"><img alt="示意：桌面 1920 宽，今天的右侧栏，标题写 Pending (6) 和页面所属 session 的名字，发送钮写 Send 6 → 同一个名字" src="data:image/jpeg;base64,PAYLOAD" style="width:320px;max-width:100%;border:1px solid #d0d7de;border-radius:6px;display:block"><figcaption class="src">今天 · 桌面 1920 宽：标题写「Pending (6) → 页面所属 session 的名字」，发送钮写「Send 6 → 同一个名字」。图下面的三个按钮（Improve、Shorten、Verify）是今天的那一排，没有变</figcaption></figure>
+</div></div>
+</details>
+</div>
+</section>
+
+<section class="plan-section">
+<h2><span class="n">6</span> 其他细节 · Other Details</h2>
+<details class="details-layer">
+<summary>我自己定的 16 处小决定和理由（第 11 至 16 处只在第 2 题选 A 时有；展开看；想管哪一条，回复它的内容）</summary>
+<ul>
+<li>Status 上的按钮画在本 session 自己的、带 ✓ 的事项上（合并的登录行里属于本 session 的那一项也算）。<span class="m">理由：理解页的验收写的是「每个带 ✓ 的事项」，一条规则管到底。</span></li>
+<li>Consolidate 画在 Status 的标签处，列表里有事项（自己的或子 session 的）的时候。<span class="m">理由：仓库的界面规则要求每个新增的控件都有用（AGENTS.md:13-14）；列表里没有东西，Consolidate 就没有用。另一种做法：一直画。</span></li>
+<li>take off 画在种类为 <code>takeoff</code> 的事项上。没有种类的旧事项，它的 session 下次改写这一项时带上种类，take off 才出现。<span class="m">理由：种类名 takeoff 是 Waiting on you 的种类（waiting_kind.rs:20-27）；session 改写时带上种类，新事项就都有种类（waiting_kind.rs:44-48 拒绝没有种类的新事项）。</span></li>
+<li>种类为 <code>takeoff</code> 的事项同时有 ✓、take off、Explain、Rewrite 四个控件。<span class="m">理由：✓ 只表示做完，和起飞是两件事，见 T1662（11-19：✓ 只算「我做完了」，不算起飞）。</span></li>
+<li>已发标记不能再点；同一项先后点了两个按钮，只显示最新的那个。<span class="m">理由：标记是状态，不是按钮；要再催一次可以打字。</span></li>
+<li>5 秒内离开页面或切到别的 session：take off 的点击取消，事项留着，不发，也不标记；别的按钮和 ✓ 照常立即发出（status-panel.js:235-239）。<span class="m">理由：take off 发出后就不能再 Undo，离开页面后也没法撤，所以先取消，请你再点一次。这和 ✓ 不同：✓ 今天离开时照发。回复「take off 离开页面时也照发」，take off 也照发。</span></li>
+<li>发送失败时在这一项下写「Not sent: 原因」，不自动重试。<span class="m">理由：和 ✓ 相同（status-panel.js:387-388）。</span></li>
+<li>页面按钮在所有带右侧栏评论界面的页面上出现，不只六类页面。<span class="m">理由：和 Improve 今天出现的范围相同（artifact-comments-install.js:207-211）。另一种做法：只在六类页面上画；回复「页面按钮只放在六类页面上」，就只留六类。</span></li>
+<li>服务器改完后，回答不是 <code>Done</code> 的点击不再把事项勾掉。<span class="m">理由：这是这次唯一改到的现有行为；今天页面只会发 <code>Done</code>，所以 ✓ 的表现不变。</span></li>
+<li>六个任务都合入后一次上线；「take off 的规则」只在第 5 节第 1 题选「用这段文字」时进这次上线（两处规则，见第 1 题的表）。<span class="m">理由：take off 按钮和它的规则文字要同时生效。</span></li>
+<li>（选 A）合并页上每一题都写所属属性，出页的 session 自己的题也写。<span class="m">理由：发给谁只看属性，一条规则管到底。</span></li>
+<li>（选 A）合并页上，写在某一题里的评论跟这一题的选项去同一个 session；题目以外的评论和右侧栏的 Rewrite 等快捷按钮照旧发给你正在看的 session。<span class="m">理由：一题的回答不管是点选项还是打字，都要直接到拥有这件事的 session。想对整张合并页提要求，评论写在题目以外。</span></li>
+<li>（选 A）一次 Send 里某个 session 没发出去：别的照常发，没发出的留在待发列表，再点 Send 重发。<span class="m">理由：各 session 的消息互不依赖；Send 失败时条目留着是今天的做法（artifact-comments-tray.js:541-548）。</span></li>
+<li>（选 A）出合并页的 session 把它自己的那几项换成指向这一页的一项。子 session 的事项留在各自的 Status 里：合并页只列出它们，并按编号答；编号已经不在列表里的点击，按现有规则：问你，什么都不改（prompts/web_reply.md:148-151）。<span class="m">理由：子 session 的事项归它们自己办，写页的 session 不替它们撤（prompts/master.md:114-115）。</span></li>
+<li>（选 A）所属的 session 已经关闭，你在合并页上点 Send：它的几条留在待发列表，写明 session 名和原因，和别的发送失败一样；题目以外的评论请页面的 session 接管这一项。<span class="m">理由：服务器拒收发给已关闭 session 的消息。T1476（11-13：拥有 gemini-4-carbon 配置的网关会话已在 11-11 关闭，服务器拒收消息，你选「这里做」，由本会话接手）；页面的 session 接管这一项，是同一个做法。</span></li>
+<li>（选 A）同一项在合并页和子 session 自己的 Status 里都答了：先到的算数。第二个答案指向的编号已经离开列表，按现有规则办：session 问你，并保持它的状态不变。<span class="m">理由：一项答过一次就离开列表，第二个答案没有可以点的项；这和上一条「问你，什么都不改」是同一个规则。</span></li>
+</ul>
+</details>
+<details class="details-layer"><summary>没有采用、已经去掉的一种状态行（展开）</summary>
+<p>没有采用、已经去掉的一种样子（选 A 的状态行）：发完后列出每个 session 收到几条（<code>Sent 6: 3 to …, 1 to …, 2 to …</code>）。去掉的理由：发完的状态行一眼能看出发给了几个 session，长的写法在手机上要占三行、盖住题目。想要它，回复「发完后列出每个 session 收到几条」，它就加回，状态行改成这个写法。</p>
+</details>
+<details class="details-layer">
+<summary>别的产品怎么做一键回复，这里采用了什么</summary>
+<p><a href="https://docs.github.com/en/get-started/writing-on-github/working-with-saved-replies/using-saved-replies">GitHub 的 saved replies</a> 和 <a href="https://support.zendesk.com/hc/en-us/articles/4408844187034">Zendesk 的 macros</a> 都是把一段现成的话填进回复框，你可以再改再发：页面上的按钮采用这个做法（进待发列表，和评论一起发）。<a href="https://blog.google/products/gmail/how-to-unsend-email-gmail/">Gmail 的 Undo Send</a> 是点了就发、默认留 5 秒可撤销：Status 上的按钮采用这个做法。<a href="https://api.slack.com/automation/interactive-messages">Slack 消息里的批准按钮</a>被点之后，原来的按钮换成一行状态：已发标记采用这个做法。没有采用的是让用户自己增删这份清单（GitHub 和 Zendesk 都有），因为按钮是固定的一组。</p>
+</details>
+</section>
+
+<details class="details-layer" id="settled">
+<summary>按你以前的选择定好的 4 件事（展开看依据和撤销的回复）</summary>
+<ul>
+<li>快捷表放在代码里，还是做成主机配置里的一个列表？→「放在代码里」。依据：T636（10-05：线程上下文窗口那次，选写成代码常量）。撤销：回「快捷表放进配置」。</li>
+<li>Consolidate 和 Update 点了之后的「sent」字样，刷新页面还在吗？→「只留在打开的页面里」，刷新后恢复普通按钮。事项的已发标记存在服务器记录里；Consolidate 和 Update 的字样只存在打开的页面里，两处各管各的。依据：T1057（10-17：页面里的选择只留在页面内存里，刷新不保留，不存进浏览器）。撤销：回「sent 标记跨刷新也保留」，两处的标记就都放进服务器记录（点击记录多一个对象字段，写明是事项、整个列表还是整个 Status，接口在 Status 一层多一个 sent 列表），只存一处。和 T1057 的一点不同：字样丢了的时候，你可以再点一次，会把同一句话再发一遍。</li>
+<li>「sent」字样什么时候清掉？→ 按第 3 节的两条规则：Consolidate 在列表里有项的编号变了或少了时清掉；Update 在 Now 变了、或列表里有项的编号变了或少了时清掉，按每一项的编号算。依据：T1885（12-04：四项机制摩擦打包修，列表的版本号换成每项一个稳定编号）。撤销：回「sent 字样等 Status 任何更新就恢复」，两个字样就都在 Status 任何一次更新后清掉。</li>
+<li>不决定什么要你批准的规则文字，要不要你逐字批？→「随计划合入」。依据：T874（10-29：prompt 和 skill 的改动不各自等你看，你的理由是「我没时间每个都看」）。撤销：回「其余规则文字也要逐字批」。</li>
+</ul>
+</details>
+
+<div class="foot"><p><b>怎么回复：</b>回题的编号加选项，例如「1 用这段文字」「2 A」，或直接点选项；想改规则里的某一句，在那一句上评论。随时回复可以改它，也可以叫停这条线。没提到的事项，接受推荐。例外：第 1、2 题只有你能定，没回的不按推荐走。第 1 题没回：第 1、2 处（「take off 的规则」）不合入，快捷表和 Status 上的 take off 那一行也不做，别的照做，「点击消息的规则」照做。第 2 题没回：第 1 处的第 2 句、第 6 处、第 7 处和「合并页直发」都不合入，别的照做。两处新样子（Consolidate 和 Update 的「sent」字样，第 3 节的图；合并页右侧栏的「Pending (6) → 3 sessions」和「Sent 6 → 3 sessions」，第 5 节第 2 题的图）等你回复这一页才合入，「Status 按钮」和「合并页直发」也一样。另两个回复不等它们，任务照做：「目标里加上已发标记和撤销」（第 1 节的目标里加上已发标记和 5 秒撤销）；「没有 Status 的 session 也要 Update」（你问状况的 73 次里有 2 次是这种 session，它们照旧打字）。</p></div>
+</body>
+</html>

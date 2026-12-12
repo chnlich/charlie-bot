@@ -22,6 +22,23 @@ transfer time. Byte-class and ratio-class scenarios in the poor-network bench do
 whether a round whose change can affect one of those scenarios takes it as a topic.
 The poor-network rule sits in its own section, `## Poor-network scenarios`.
 
+A topic whose target is the first screen (first paint or first message) needs a first-paint metric,
+which the bench does not have. Skip such a topic in a round until a kit change adds that metric.
+
+## Closed topics
+
+- Topic: the chat page's sidebar rows deferred to the listing route.
+- Round: 20261212T1440Z. Report: `evidence/20261212T1440Z/report.md`, in the bench host evidence root.
+- Reason: the change adds a listing request that the page-load interval counts. The interval ends at the last
+  counted byte, so this design cannot shorten it.
+- Measured rows: fixed pair, median of 10, origin/main `9d51ad349` against the fixed commit `bcece5def`.
+  - chat cold: 17193.5 ms to 17243.5 ms (+50.0 ms).
+  - chat repeat: 4267.0 ms to 4698.5 ms (+431.5 ms).
+  - chat warm bytes: 12969 to 15554 (+2585 B).
+- Recovery: the topic branch `improve/perf/chat-sidebar-first-screen` is deleted. Commit `bcece5def` is in
+  `evidence/20261212T1440Z/chat-sidebar-first-screen-bcece5def.bundle`, a git bundle with prerequisite `9d51ad349`.
+- Date: 2026-12-12.
+
 ## Poor-network scenarios
 
 An improve round measures the serve trial.

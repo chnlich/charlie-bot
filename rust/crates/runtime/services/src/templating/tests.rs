@@ -208,7 +208,8 @@ async fn a_local_stylesheet_link_renders_inline() {
 }
 
 /// A page that inlines a script or a stylesheet carries the file's bytes as they stand. Without the build's table, the
-/// engine serves each `.js` include unchanged, and a stylesheet is never rewritten.
+/// engine serves each `.js` include unchanged. A stylesheet is served as its file has it while the CSS switch is off,
+/// and in its minified form while the switch is on.
 #[tokio::test]
 async fn an_inlined_script_or_stylesheet_is_served_as_its_source_stands() {
   let root = template_root();
@@ -230,6 +231,7 @@ async fn an_inlined_script_or_stylesheet_is_served_as_its_source_stands() {
   // The page's `page.js` is not a table name, so this test serves the engine without a table, the source as it stands.
   let mut templating = Templating::new(root.path(), &[], None);
   templating.minify_inline_js = None;
+  templating.minify_inline_css = false;
   let (parts, _) = Request::builder().method("GET").uri("/scripted").body(()).unwrap().into_parts();
 
   let response = templating.render_page(&features, "scripted.html", &json!({}), &parts).unwrap();
@@ -239,6 +241,20 @@ async fn an_inlined_script_or_stylesheet_is_served_as_its_source_stands() {
     concat!(
       "<script>// a note\n  let url = 'https://example.com'; // gone</script>",
       "<style>/* a note */\n.chat{display:flex}</style>",
+    )
+  );
+
+  // With the CSS switch on, the same stylesheet is served minified, and the script is still the source.
+  let mut minifying = Templating::new(root.path(), &[], None);
+  minifying.minify_inline_js = None;
+  minifying.minify_inline_css = true;
+  let response = minifying.render_page(&features, "scripted.html", &json!({}), &parts).unwrap();
+  let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+  assert_eq!(
+    body,
+    concat!(
+      "<script>// a note\n  let url = 'https://example.com'; // gone</script>",
+      "<style>.chat{display:flex}</style>",
     )
   );
 }

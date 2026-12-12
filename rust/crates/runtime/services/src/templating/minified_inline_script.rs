@@ -28,7 +28,7 @@ pub fn enabled_from_env() -> bool {
   enabled_from_value(std::env::var(USE_MINIFIED_INLINE_JS))
 }
 
-fn enabled_from_value(value: Result<String, std::env::VarError>) -> bool {
+pub(super) fn enabled_from_value(value: Result<String, std::env::VarError>) -> bool {
   match value {
     Ok(value) => {
       let value = value.trim();

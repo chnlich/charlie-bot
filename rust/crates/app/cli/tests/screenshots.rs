@@ -357,6 +357,26 @@ fn resolve_asks_the_live_server_with_its_credential_for_each_session_view() {
 
 #[test]
 #[ignore = "integration"]
+fn resolve_refuses_a_view_value_with_a_scheme_and_host_before_asking_the_server() {
+  // The home names no server, so a request would fail with a message of its own; the refusal must come before it.
+  let home = tempfile::tempdir().expect("a temporary profile home");
+  let value = "https://view.example.invalid/host-auth";
+  let view = format!("View: {value}");
+  let output = Command::new(env!("CARGO_BIN_EXE_charliebot"))
+    .env("CHARLIEBOT_HOME", home.path())
+    .args(["screenshots", "resolve"])
+    .arg(&view)
+    .output()
+    .expect("charliebot screenshots resolve runs");
+
+  assert_eq!(output.status.code(), Some(1), "{}", text(&output));
+  assert!(text(&output).contains(value), "{}", text(&output));
+  assert!(text(&output).contains("`/`"), "{}", text(&output));
+  assert!(!text(&output).contains("cannot reach the live server"), "{}", text(&output));
+}
+
+#[test]
+#[ignore = "integration"]
 fn sizes_prints_every_window_size() {
   let output = Command::new(env!("CARGO_BIN_EXE_charliebot"))
     .args(["screenshots", "sizes"])

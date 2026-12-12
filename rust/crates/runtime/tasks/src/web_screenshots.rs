@@ -35,11 +35,12 @@
 //! review run; a read counts when its `Read` call's result was not an error. The landing and the improve round's merge
 //! share the two readings of `landing_check`, which also decides when a logging-only change needs no screenshots.
 //!
-//! A landing's PR body also names the approved demo's file (`Demo: <file name>`) and a `View: <URL>` line naming the
-//! full URL, path and query, that opens the changed state. The body names the demo and each screenshot by file name
-//! only, and `charliebot land --evidence-dir` names the local directory that holds those files: a name that carries a
-//! directory is refused, and a name the directory lacks is refused by name. A landing carries each View line into the
-//! landed commit as a trailer, which `scripts/live-capture.sh` reads back to capture the live page after the switch.
+//! A landing's PR body also names the approved demo's file (`Demo: <file name>`) and a `View: <path and query>` line
+//! naming the path and query, starting with `/`, of the page that opens the changed state. The body names the demo and
+//! each screenshot by file name only, and `charliebot land --evidence-dir` names the local directory that holds those
+//! files: a name that carries a directory is refused, and a name the directory lacks is refused by name. A landing
+//! carries each View line into the landed commit as a trailer, which `scripts/live-capture.sh` reads back to capture
+//! the live page after the switch.
 //!
 //! The approved demo is a reference image that its user saw, often rendered at a higher device pixel ratio, so the
 //! directory check exempts each file that a `Demo:` line names from the window-size rule (`demo_names`). Such a file
@@ -153,14 +154,16 @@ pub struct BodyContract {
 
 /// What a web page change's PR body must name, as `charliebot land --help` and each refusal state it: the demo's
 /// file, a View line, and a screenshot at each window size, each named by its file name (`body_requirement`). The View
-/// line is `View: <URL>`, or `View (not-found): <URL>` when only a session the live server does not know opens the
-/// changed state.
+/// line's value is the path and query, starting with `/`, of the page on the CharlieBot server. The line is
+/// `View: <path and query>`, or `View (not-found): <path and query>` when only a session the live server does not know
+/// opens the changed state.
 pub fn body_requirement() -> String {
   format!(
-    "name the approved demo's file on a `Demo: <file name>` line, a `View: <URL>` line naming the full URL, path and \
-     query, that opens the changed state (or `View (not-found): <URL>` when the changed state opens only for a session \
-     the live server does not know), and a screenshot at each CSS window size ({}) at device pixel ratio 1, each named \
-     by its file name in the `--evidence-dir` directory",
+    "name the approved demo's file on a `Demo: <file name>` line, a `View: <path and query>` line naming the path and \
+     query, starting with `/`, of the page on the CharlieBot server that opens the changed state (or `View \
+     (not-found): <path and query>` when the changed state opens only for a session the live server does not know), \
+     and a screenshot at each CSS window size ({}) at device pixel ratio 1, each named by its file name in the \
+     `--evidence-dir` directory",
     window_sizes_text()
   )
 }
@@ -194,9 +197,10 @@ fn check_pr_body_with(
   Ok(BodyContract { demos, views: view_lines })
 }
 
-/// The Demo and View lines that a web page change's PR body names, each Demo file in the evidence directory and each View
-/// line a URL path. The directory comes back with the Demo files and the View lines, so the caller reads the screenshots
-/// from it. Both readings of `landing_check` run this first.
+/// The Demo and View lines that a web page change's PR body names, each Demo file in the evidence directory and each
+/// View line's value a path and query starting with `/` (`views::check_view_form`). The directory comes back with the
+/// Demo files and the View lines, so the caller reads the screenshots from it. Both readings of `landing_check` run
+/// this first.
 fn check_body_structure<'a>(
   body: &str,
   evidence_dir: Option<&'a Path>,
@@ -218,9 +222,7 @@ fn check_body_structure<'a>(
     bail!("{required}; the body has no View line");
   }
   for view in &view_lines {
-    if !view.url.starts_with('/') {
-      bail!("{required}; the body's View line names {}, which is not a URL path starting with `/`", view.url);
-    }
+    views::check_view_form(view).with_context(|| required.clone())?;
   }
   Ok((dir, demos, view_lines))
 }
@@ -700,22 +702,22 @@ mod tests {
   fn the_view_lines_of_a_commit_message_are_its_trimmed_values_without_blank_ones() {
     let message =
       "Show the plans\n\nView: /plans\nView:   \nnot a View: /x\n  View: /indented\nView: /?session=abc  \n";
-    let urls: Vec<String> = view_lines_of_message(message).into_iter().map(|view| view.url).collect();
-    assert_eq!(urls, vec!["/plans".to_string(), "/?session=abc".to_string()]);
+    let values: Vec<String> = view_lines_of_message(message).into_iter().map(|view| view.value).collect();
+    assert_eq!(values, vec!["/plans".to_string(), "/?session=abc".to_string()]);
   }
 
   #[test]
-  fn a_commit_message_view_keeps_the_punctuation_its_url_carries_as_the_capture_stage_reads_it() {
-    // The capture stage shoots the URL as the commit writes it, so the landing judges that same URL.
+  fn a_commit_message_view_keeps_the_punctuation_its_value_carries_as_the_capture_stage_reads_it() {
+    // The capture stage shoots the value as the commit writes it, so the landing judges that same value.
     let views = view_lines_of_message("Show the plans\n\nView: /plans.\nView: `/plans`\n");
-    let raw = |url: &str| ViewLine { url: url.to_string(), not_found: false };
+    let raw = |value: &str| ViewLine { value: value.to_string(), not_found: false };
     assert_eq!(views, vec![raw("/plans."), raw("`/plans`")]);
   }
 
   #[test]
-  fn a_body_view_sheds_the_punctuation_that_wraps_its_url() {
+  fn a_body_view_sheds_the_punctuation_that_wraps_its_value() {
     let views = views::body_view_lines("Demo: demo.png\nView: `/plans`\nView (not-found): /?session=abc.\n");
-    assert_eq!(views, vec![line("View: /plans"), ViewLine { url: "/?session=abc".to_string(), not_found: true }]);
+    assert_eq!(views, vec![line("View: /plans"), ViewLine { value: "/?session=abc".to_string(), not_found: true }]);
   }
 
   #[test]
@@ -723,6 +725,23 @@ mod tests {
     check_view_resolves(&line("View: /plans"), &answers(200)).expect("a served page resolves");
     let refusal = check_view_resolves(&line("View: /plans"), &answers(404)).unwrap_err().to_string();
     assert!(refusal.contains("GET /plans answered 404"), "{refusal}");
+  }
+
+  #[test]
+  fn a_view_value_with_a_scheme_and_host_is_refused_before_the_server_is_asked() {
+    // Each judge panics when it asks the server, so a refusal that names the value came before any request.
+    let asked = |path: &str| -> anyhow::Result<u16> { panic!("the server was asked for {path}") };
+    let value = "https://view.example.invalid/host-auth";
+    for text in [format!("View: {value}"), format!("View (not-found): {value}")] {
+      let refusal = check_view_resolves(&line(&text), &asked).unwrap_err().to_string();
+      assert!(refusal.contains(value) && refusal.contains("`/`"), "{refusal}");
+    }
+    let refusal = views::check_view_in_record(&line(&format!("View: {value}")), Path::new("/nonexistent/record"))
+      .unwrap_err()
+      .to_string();
+    assert!(refusal.contains(value) && refusal.contains("`/`"), "{refusal}");
+    let refusal = check_landing_views_with(&[line(&format!("View: {value}"))], &asked).unwrap_err().to_string();
+    assert!(refusal.contains(value) && refusal.contains("`/`"), "{refusal}");
   }
 
   /// `views::check_landing_sessions` over `views`, with the server's answers read from `status_of`: the commit-message

@@ -73,8 +73,9 @@ commit_failed() {
   [[ " $FAILED_SHORTS " == *" $1 "* ]]
 }
 
-# commit_view_lines SHA: each non-empty View trailer of commit SHA as written and trimmed, one per line: `View: <URL>`,
-# or `View (not-found): <URL>` for a session the live server must not know.
+# commit_view_lines SHA: each non-empty View trailer of commit SHA as written and trimmed, one per line:
+# `View: <value>`, or `View (not-found): <value>` for a session the live server must not know. The value is the path
+# and query, starting with `/`, of a page on the CharlieBot server.
 commit_view_lines() {
   local message views view
   message="$(git -C "$REPO_ROOT" log -1 --format=%B "$1")" || return 1
@@ -112,7 +113,7 @@ view_slug() {
   printf '%s-%s' "$prefix" "$hash"
 }
 
-# capture_commit SHORT LINES: the PNG of each `View:` line's URL at each window size, from the server on 127.0.0.1. A
+# capture_commit SHORT LINES: the PNG of each `View:` line's value at each window size, from the server on 127.0.0.1. A
 # View line the live server does not resolve as its marker says is refused before any picture of it is taken. A
 # `View (not-found):` line gets no picture, since the live server does not know its session. A capture that fails
 # leaves no PNG.
@@ -260,7 +261,7 @@ record_not_visible() {
 # judge_commit SHA SHORT LINES: each `View (not-found):` line of the commit is recorded `not-visible`. The `judge`
 # backend then checks the commit's `View:` screenshots, with the caller's run token unset so the home's access key
 # authenticates the run; a commit with no `View:` line is not judged. A judge failure or a verdict that fails the commit
-# is recorded. The judge reads each `View:` line's URL, without its prefix.
+# is recorded. The judge reads each `View:` line's value, without its prefix.
 judge_commit() {
   local sha=$1 short=$2 lines=$3 dir err line views=""
   dir="$STAGE_DIR/$short"

@@ -1,8 +1,10 @@
-//! The View lines of a web page change. A View line names the URL that opens the changed state on the live server. A
-//! `/?session=<id>` View line opens a session, and that session is read as the server reads it (`ViewLine::session`).
-//! The not-found marker, `View (not-found):`, names a session the server does not know, for a changed state that
-//! appears only for such a session. Every check of a session view goes through `check_session_view`, so the landing,
-//! the release switch's capture stage, the improve round's merge and the record check give the same answer.
+//! The View lines of a web page change. A View line's value is the path and query, starting with `/`, of the page that
+//! opens the changed state on the live server. `check_view_form` refuses any other value before a reader asks the
+//! server. A `/?session=<id>` View line opens a session, and that session is read as the server reads it
+//! (`ViewLine::session`). The not-found marker, `View (not-found):`, names a session the server does not know, for a
+//! changed state that appears only for such a session. Every check of a session view goes through `check_session_view`,
+//! so the landing, the release switch's capture stage, the improve round's merge and the record check give the same
+//! answer.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -17,41 +19,41 @@ pub const PATH_WRAPPERS: &[char] = &['`', '\'', '"', '(', ')', '[', ']', '<', '>
 /// The HTTP status the server answers for one GET of a path.
 pub type StatusOf = dyn Fn(&str) -> anyhow::Result<u16> + Sync;
 
-/// The line prefix of a View line that names the URL that opens the changed state.
+/// The line prefix of a View line that names the page that opens the changed state.
 pub const VIEW_PREFIX: &str = "View:";
 
 /// The line prefix of a View line whose changed state appears only for a session the live server does not know. It is
 /// the one place where the marker is spelled.
 pub const NOT_FOUND_VIEW_PREFIX: &str = "View (not-found):";
 
-/// One View line of a PR body or a commit message: the URL it names, and whether it carries the not-found marker.
+/// One View line of a PR body or a commit message: the value it names, and whether it carries the not-found marker.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ViewLine {
-  pub url: String,
+  pub value: String,
   pub not_found: bool,
 }
 
 impl ViewLine {
-  /// The View line that `line` is, or `None` for a line with neither prefix or with no URL after it. The URL is the
+  /// The View line that `line` is, or `None` for a line with neither prefix or with no value after it. The value is the
   /// text after the prefix, as written: a commit's trailer and the capture stage read it the same way.
   pub fn parse(line: &str) -> Option<Self> {
     let (rest, not_found) = match line.strip_prefix(NOT_FOUND_VIEW_PREFIX) {
       Some(rest) => (rest, true),
       None => (line.strip_prefix(VIEW_PREFIX)?, false),
     };
-    let url = rest.trim();
-    (!url.is_empty()).then(|| Self { url: url.to_string(), not_found })
+    let value = rest.trim();
+    (!value.is_empty()).then(|| Self { value: value.to_string(), not_found })
   }
 
-  /// The session that the URL opens: the last `session` parameter of a `/?` URL, read as the server reads it. A URL
-  /// with more than one `session` parameter is refused, because a page opens one session.
+  /// The session that the value opens: the last `session` parameter of a `/?` value, read as the server reads it. A
+  /// value with more than one `session` parameter is refused, because a page opens one session.
   pub fn session(&self) -> anyhow::Result<Option<String>> {
-    let Some(query) = self.url.strip_prefix("/?") else {
+    let Some(query) = self.value.strip_prefix("/?") else {
       return Ok(None);
     };
     let mut sessions = route::session_params(query);
     if sessions.len() > 1 {
-      bail!("the View line `{self}` names {} sessions, but a page opens one session per URL", sessions.len());
+      bail!("the View line `{self}` names {} sessions, but a View line opens one session", sessions.len());
     }
     Ok(sessions.pop())
   }
@@ -60,19 +62,33 @@ impl ViewLine {
 impl fmt::Display for ViewLine {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     let prefix = if self.not_found { NOT_FOUND_VIEW_PREFIX } else { VIEW_PREFIX };
-    write!(f, "{prefix} {}", self.url)
+    write!(f, "{prefix} {}", self.value)
   }
 }
 
+/// Refuses a View line whose value is not the path and query of a page on the CharlieBot server. The value starts with
+/// `/`, and every reader of a View line runs this check before it sends a request or judges a session, so the refusal
+/// comes before any request.
+pub fn check_view_form(view: &ViewLine) -> anyhow::Result<()> {
+  if view.value.starts_with('/') {
+    return Ok(());
+  }
+  bail!(
+    "the View line `{view}` names `{}`, which does not start with `/`: write the value as the path and query of the \
+     page on the CharlieBot server, as in `View: /host-auth` or `View: /?session=<id>`",
+    view.value
+  )
+}
+
 /// The View lines of a PR body, in the order the body names them. Each line sheds the space around it first, and each
-/// URL sheds the punctuation that wraps it (`PATH_WRAPPERS`), as the body's View lines always have.
+/// value sheds the punctuation that wraps it (`PATH_WRAPPERS`), as the body's View lines always have.
 pub fn body_view_lines(body: &str) -> Vec<ViewLine> {
   body
     .lines()
     .filter_map(|line| ViewLine::parse(line.trim()))
     .filter_map(|view| {
-      let url = view.url.trim_matches(PATH_WRAPPERS);
-      (!url.is_empty()).then(|| ViewLine { url: url.to_string(), not_found: view.not_found })
+      let value = view.value.trim_matches(PATH_WRAPPERS);
+      (!value.is_empty()).then(|| ViewLine { value: value.to_string(), not_found: view.not_found })
     })
     .collect()
 }
@@ -123,12 +139,13 @@ fn check_session_view(
 }
 
 /// Judges a View line by the sessions that `known` answers for, with `source` naming them in a refusal. A line that
-/// names no session passes, unless it carries the marker, which names a session.
+/// names no session passes, unless it carries the marker, which names a session. The form is checked first.
 pub fn check_view_sessions(
   view: &ViewLine,
   source: &str,
   known: impl FnOnce(&str) -> anyhow::Result<bool>,
 ) -> anyhow::Result<()> {
+  check_view_form(view)?;
   match view.session()? {
     Some(session) => check_session_view(view, &session, source, known),
     None if view.not_found => {
@@ -155,16 +172,18 @@ pub fn check_record_sessions(views: &[ViewLine], record: &Path) -> anyhow::Resul
 }
 
 /// Refuses a View line that the live server does not resolve: a session view by its session's known state
-/// (`check_view_sessions`), and any other unmarked view on a 2xx answer to its path.
+/// (`check_view_sessions`), and any other unmarked view on a 2xx answer to its path. The form is checked before the
+/// server is asked.
 pub fn check_view_resolves(view: &ViewLine, status_of: &StatusOf) -> anyhow::Result<()> {
+  check_view_form(view)?;
   if view.not_found || view.session()?.is_some() {
     return check_view_sessions(view, "the live server", |session| live_session_known(session, status_of));
   }
-  let status = status_of(&view.url)?;
+  let status = status_of(&view.value)?;
   if (200..300).contains(&status) {
     return Ok(());
   }
-  bail!("the View line `{view}` must name a view on the live server, but GET {} answered {status}, not 2xx", view.url)
+  bail!("the View line `{view}` must name a view on the live server, but GET {} answered {status}, not 2xx", view.value)
 }
 
 /// The read time and the session ids of a live sessions record: its first line is `read_at<TAB><time>`, and each

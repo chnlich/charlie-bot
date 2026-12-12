@@ -105,12 +105,12 @@ live_sessions_record() {
   printf '%s' "$content" > "$out" || return 1
 }
 
-# live_session_view_lines <body file>: print each View line of a PR body that may name a session, with its leading and
-# trailing space shed, in the order the body names them. The landing's parser sheds the same space, so an indented line
-# is checked here too. A `/?` query may carry a percent-encoded `session` parameter, so the shared resolver parses it;
-# a marked line is always checked so the resolver can refuse one that names no session.
+# live_session_view_lines <body file>: print each View line of a PR body, with its leading and trailing space shed, in
+# the order the body names them. The landing's parser sheds the same space, so an indented line is checked here too.
+# Each line goes to the shared resolver, which owns the form of the value and parses a `/?` query's percent-encoded
+# `session` parameter, so no line is left out here.
 live_session_view_lines() {
-  sed -n -E -e '/^[[:space:]]*View \(not-found\):/p' -e '/^[[:space:]]*View:[[:space:]]*\/\?/p' -- "$1" \
+  sed -n -E -e '/^[[:space:]]*View( \(not-found\))?:/p' -- "$1" \
     | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//'
 }
 
@@ -139,12 +139,12 @@ live_sessions_web_change() {
   return 2
 }
 
-# live_sessions_check <body file> <record file> <changed paths file> <base rev> <head rev> [confirm]: exit 0 when the PR may
-# go on. A PR whose View lines name no session passes. A PR that names a session passes unless its changed paths alter a
-# web page. A web page PR needs the record: it stops when the record is missing. Each View line that may name a session
-# is then judged by `charliebot screenshots resolve --record`, the check the landing shares: an unmarked line needs a
-# session the record lists, and a line with the not-found marker needs one it does not list. A refusal names the line,
-# the session and the record's read time. The callers print the outcome of the refusal.
+# live_sessions_check <body file> <record file> <changed paths file> <base rev> <head rev> [confirm]: exit 0 when the PR
+# may go on. A PR without a View line passes, and so does a PR whose changed paths alter no web page. Each View line of
+# a web page PR is judged by `charliebot screenshots resolve --record`, the check the landing shares: it refuses a value
+# that is not the path and query starting with `/`; an unmarked session line needs a session the record lists, and a
+# line with the not-found marker needs one it does not list. A session line stops when the record is missing. A refusal
+# names the line, the session and the record's read time. The callers print the outcome of the refusal.
 live_sessions_check() {
   local body=$1 record=$2 changed=$3 base=$4 head=$5 confirm=${6-0} web line judged
   local -a lines

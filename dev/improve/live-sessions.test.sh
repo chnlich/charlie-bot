@@ -174,27 +174,29 @@ check_other_error_fails_without_restart() {
   printf 'ok %s: another error fails at once, with no restart\n' "$case_name"
 }
 
-# live_session_view_lines selects each View line that names a session parameter, with or without a value, and each
-# marked line, with its leading and trailing space shed as the landing's parser sheds it; a line that names no session
-# is left out. The record check judges each selected line.
-check_view_lines_select_each_session_parameter() {
+# live_session_view_lines selects each View line, marked or not, with its leading and trailing space shed as the
+# landing's parser sheds it, and no other line. The record check judges each selected line, and the resolver refuses a
+# value that is not a path and query, so a scheme-and-host value is selected too.
+check_view_lines_select_each_view_line() {
   local selected want
-  case_name=view-lines-select-each-session-parameter
+  case_name=view-lines-select-each-view-line
   printf '%s\n' 'Demo: a.png' 'View: /?session' 'View: /plans' 'View (not-found): /?session=abc' 'View: /?session=' \
     'View:   /?session=x  ' 'View: /?%73ession=abc' '  View: /?session=known' '  View (not-found): /?session=gone' \
+    'View: https://view.example.invalid/host-auth' \
     >"$TMP_ROOT/body.md"
   selected=$(bash -c 'set -euo pipefail; source "$1"; live_session_view_lines "$2"' _ "$MODULE" \
     "$TMP_ROOT/body.md") || {
     printf 'FAIL %s: the selector exited non-zero\n' "$case_name" >&2
     exit 1
   }
-  want=$(printf '%s\n' 'View: /?session' 'View (not-found): /?session=abc' 'View: /?session=' 'View:   /?session=x' \
-    'View: /?%73ession=abc' 'View: /?session=known' 'View (not-found): /?session=gone')
+  want=$(printf '%s\n' 'View: /?session' 'View: /plans' 'View (not-found): /?session=abc' 'View: /?session=' \
+    'View:   /?session=x' 'View: /?%73ession=abc' 'View: /?session=known' 'View (not-found): /?session=gone' \
+    'View: https://view.example.invalid/host-auth')
   if [[ $selected != "$want" ]]; then
     printf 'FAIL %s: the selector printed [%s], want [%s]\n' "$case_name" "$selected" "$want" >&2
     exit 1
   fi
-  printf 'ok %s: a bare session parameter is selected beside the others\n' "$case_name"
+  printf 'ok %s: each View line is selected, a scheme-and-host value included\n' "$case_name"
 }
 
 # web_change <changed paths file> <confirm>: live_sessions_web_change's output and exit, run as the callers run it.
@@ -228,6 +230,6 @@ check_logging_only_confirmation_exempts_the_view_lines() {
 check_repaginate_once_restarts_and_writes_record
 check_repaginate_on_every_walk_fails_after_the_bound
 check_other_error_fails_without_restart
-check_view_lines_select_each_session_parameter
+check_view_lines_select_each_view_line
 check_protected_path_without_a_page_is_no_web_change
 check_logging_only_confirmation_exempts_the_view_lines

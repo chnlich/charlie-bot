@@ -130,8 +130,8 @@ delightful result the goal aims at.
   notice.
 - When a rewrite scan opened the goal line, a user reply to that notice judges the goal's delightful result. The
   production use before and after is supporting evidence only.
-- When a rewrite scan opened the goal line, the change's pull request body names the demo on a `Demo:` line, the full
-  URL that opens the changed state on a `View:` line, and each screenshot by file name, as `charliebot land --help`
-  requires for a web page change.
+- When a rewrite scan opened the goal line, the change's pull request body names the demo on a `Demo:` line, the path
+  and query, starting with `/`, of the page on the CharlieBot server that opens the changed state on a `View:` line, and
+  each screenshot by file name, as `charliebot land --help` requires for a web page change.
 - When a rewrite scan opened the goal line, its report names the demo, each screenshot and the landed commit, so that
   the release switch can compare each live screenshot of that commit with the demo.

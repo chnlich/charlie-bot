@@ -1562,7 +1562,7 @@ fn a_session_id_passes_only_as_the_session_value_of_a_view_line() {
     (format!("View: /?session={SESSION_ID}\nEvidence {SESSION_ID}\n"), "the same id on another line"),
     (format!("View: /?ref={SESSION_ID}\n"), "a View parameter other than session"),
     (format!("View: /{SESSION_ID}\n"), "the path outside the query"),
-    (format!("View: https://example.invalid/?session={SESSION_ID}\n"), "a URL with a host"),
+    (format!("View: https://example.invalid/?session={SESSION_ID}\n"), "a View value with a host"),
     (format!("View: /?session={SESSION_ID}&other={OTHER_ID}\n"), "a second UUID on the same View line"),
     (
       format!("View: /?session={SESSION_ID}\nView: /?ref={OTHER_ID}\n"),
@@ -2655,35 +2655,34 @@ fn a_pr_merge_refuses_a_web_page_change_without_a_view_line() {
   ]);
 
   assert_eq!(run.code, 2, "{}", run.describe());
-  assert!(
-    run.stderr.contains("a `View: <URL>` line naming the full URL, path and query, that opens the changed state"),
-    "{}",
-    run.stderr
-  );
+  assert!(run.stderr.contains("the body has no View line"), "{}", run.stderr);
   assert!(world.merge_calls().is_empty(), "nothing may merge: {}", run.describe());
 }
 
 #[test]
 #[ignore = "integration"]
-fn a_pr_merge_refuses_a_view_without_a_leading_slash() {
-  let names = shot_names(2);
-  let world = MergeWorld::new("web/static/ui.js\n", &body_naming(&names, "\nView: diff\n"));
-  world.write_screenshots(2);
-  let record = world.review_record(&names);
+fn a_pr_merge_refuses_a_view_value_that_is_not_a_path_and_query() {
+  // A bare word and a value with a scheme and host both fail the value's form, and each refusal names the value.
+  for value in ["diff", "https://view.example.invalid/host-auth"] {
+    let names = shot_names(2);
+    let world = MergeWorld::new("web/static/ui.js\n", &body_naming(&names, &format!("\nView: {value}\n")));
+    world.write_screenshots(2);
+    let record = world.review_record(&names);
 
-  let run = world.merge(&[
-    "--evidence-dir",
-    world.evidence.to_str().unwrap(),
-    "--review-record",
-    record.to_str().unwrap(),
-    "5046",
-  ]);
+    let run = world.merge(&[
+      "--evidence-dir",
+      world.evidence.to_str().unwrap(),
+      "--review-record",
+      record.to_str().unwrap(),
+      "5046",
+    ]);
 
-  assert_eq!(run.code, 2, "{}", run.describe());
-  assert!(run.stderr.contains("PR 5046"), "{}", run.stderr);
-  assert!(run.stderr.contains("names diff, which is not a URL path starting with `/`"), "{}", run.stderr);
-  assert!(world.merge_calls().is_empty(), "nothing may merge: {}", run.describe());
-  assert!(!world.merge_body.exists(), "no squash message was written");
+    assert_eq!(run.code, 2, "{value}: {}", run.describe());
+    assert!(run.stderr.contains("PR 5046"), "{value}: {}", run.stderr);
+    assert!(run.stderr.contains(&format!("names `{value}`")), "{value}: {}", run.stderr);
+    assert!(world.merge_calls().is_empty(), "{value}: nothing may merge: {}", run.describe());
+    assert!(!world.merge_body.exists(), "{value}: no squash message was written");
+  }
 }
 
 #[test]

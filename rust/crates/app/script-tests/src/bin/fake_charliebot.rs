@@ -40,7 +40,7 @@ fn main() {
 }
 
 /// `sizes` prints `FAKE_SCREENSHOT_SIZES` (one per line) or the list's first desktop size. `resolve VIEW` takes a View
-/// line and passes only the URLs listed in `KNOWN_VIEW` (one per line), and refuses any other with the shape the real
+/// line and passes only the values listed in `KNOWN_VIEW` (one per line), and refuses any other with the shape the real
 /// CLI prints.
 fn screenshots(args: &[OsString]) -> ! {
   let args: Option<Vec<&str>> = args.iter().map(|argument| argument.to_str()).collect();

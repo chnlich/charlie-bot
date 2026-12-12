@@ -14,5 +14,6 @@ If a screenshot shows an unrelated existing defect outside the changed region, r
 
 A scrollbar present on one side only of a comparison is neutral: it does not change the verdict.
 
-Emit exactly one line per listed View line and no other text, in this form, where `<view>` is the URL that line names:
+Emit exactly one line per listed View line and no other text, in this form, where `<view>` is the View line's value, the
+path and query, starting with `/`, of a page on the CharlieBot server:
 VERDICT <view> <shows|not-visible|broken> <one-sentence reason>

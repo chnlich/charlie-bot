@@ -84,10 +84,11 @@ enum ScreenshotsCommand {
   Sizes,
   /// Pass when the live server resolves the View line: a `/?session=<id>` view names a session the server's known
   /// state matches, and any other view answers 2xx. With --record, a session view is judged by the sessions that record
-  /// lists, and the server is not asked.
+  /// lists, and the server is not asked. The value is the path and query, starting with `/`, of a page on the
+  /// CharlieBot server; any other value is refused before the server is asked.
   Resolve {
-    /// The View line as a PR body writes it: `View: <URL>`, or `View (not-found): <URL>` for a session the server does
-    /// not know.
+    /// The View line as a PR body writes it: `View: <path and query>`, or `View (not-found): <path and query>` for a
+    /// session the server does not know.
     view: String,
     /// The live sessions record (`live-sessions.tsv`) that judges a session view in place of the live server.
     #[arg(long, value_name = "FILE")]
@@ -125,7 +126,9 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     }
     ScreenshotsCommand::Resolve { view, record } => {
       let line = web_screenshots::ViewLine::parse(view.trim()).ok_or_else(|| {
-        CliExit::error(format!("`{view}` is not a View line: write `View: <URL>` or `View (not-found): <URL>`"))
+        CliExit::error(format!(
+          "`{view}` is not a View line: write `View: <path and query>` or `View (not-found): <path and query>`"
+        ))
       })?;
       let judged = match record {
         Some(record) => web_screenshots::check_view_in_record(&line, &record),

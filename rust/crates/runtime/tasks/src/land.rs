@@ -18,10 +18,10 @@
 //! refuses the landing and names the test. A queued write runs it on the rebased head while it holds the turn.
 //!
 //! Before any push, a diff that changes a CharlieBot web page refuses the call unless its PR body names the
-//! approved demo, a `View: <URL>` line naming the full URL, path and query, that opens the changed state, and a
-//! screenshot at each window size (`web_screenshots`). The View lines are written into the head commit's trailer
-//! block before the push, so the commit that reaches the
-//! base branch carries them for the release switch's live capture.
+//! approved demo, a `View: <path and query>` line naming the path and query, starting with `/`, of the page that opens
+//! the changed state, and a screenshot at each window size (`web_screenshots`). The View lines are written into the
+//! head commit's trailer block before the push, so the commit that reaches the base branch carries them for the release
+//! switch's live capture.
 //!
 //! Under the gate the call rebases onto `origin/<base>` (a branch that holds a merge and whose base has moved is
 //! squashed onto it instead, see `squash.rs`), pushes the task branch with `--force-with-lease`, keeps one draft PR for

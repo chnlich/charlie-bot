@@ -22,10 +22,11 @@
 # The gh shim checks their arguments. gh 2.45 has no gh pr update-branch command,
 # so branch updates use the REST endpoint. A merge goes through pr-merge, which
 # refuses a draft pull request, a diff a live claim newly conflicts with (dev/improve/claim-check.sh), a web page change
-# whose evidence directory fails the screenshot check, whose body lacks a full-URL View line, or whose View value
-# does not start with `/`, and carries the View lines (`View:` or `View (not-found):`) into the squash commit message. A
-# web page change whose View line names a session that the round's live sessions record does not judge as its marker
-# says is refused too (dev/improve/live-sessions.sh).
+# whose evidence directory fails the screenshot check, whose body lacks a View line, or whose View value is not the
+# path and query, starting with `/`, of a page on the CharlieBot server (`charliebot screenshots check` and
+# `live_sessions_check` judge it), and carries the View lines (`View:` or `View (not-found):`) into the squash commit
+# message. A web page change whose View line names a session that the round's live sessions record does not judge as
+# its marker says is refused too (dev/improve/live-sessions.sh).
 # pr-merge also runs the main-movement gate (dev/improve/main-movement.sh) on every call before any wait, and again
 # right before the merge request: it refuses a merge when origin/main holds a commit that the head lacks and that
 # changes a file the pull request changes, with exit 77 and nothing merged.
@@ -549,9 +550,9 @@ case "$subcommand" in
     round_merge_refuse
     # The round's merge. A web page change passes the screenshot check of
     # `charliebot screenshots check`, which reads the changed paths on stdin and the base and head revisions of the
-    # pull request. Its pull request body must carry a full-URL View line starting with `/`. The check prints a
-    # `web page change:` line exactly when the change alters a web page, so this
-    # script keeps no second copy of the rule. The check also reads the review record, which must
+    # pull request. Its pull request body must carry a View line whose value is the path and query, starting with `/`,
+    # of a page on the CharlieBot server. The check prints a `web page change:` line exactly when the change alters a
+    # web page, so this script keeps no second copy of the rule. The check also reads the review record, which must
     # show a read of each screenshot the body names. The View lines go into the squash
     # commit message as trailers, which the release switch reads back to capture
     # the live page.
@@ -796,17 +797,10 @@ case "$subcommand" in
       sed -n -E 's/^(View( \(not-found\))?:)[[:space:]]*(.*[^[:space:]]|)[[:space:]]*$/\1 \3/p' "$tmp_dir/pr-body" \
         > "$tmp_dir/views"
       if [[ ! -s "$tmp_dir/views" ]]; then
-        printf 'PR %s changes a web page, so its body must carry a `View: <URL>` line naming the full URL, path and query, that opens the changed state; nothing was merged.\n' \
+        printf 'PR %s changes a web page, so its body must carry a `View: <path and query>` line naming the path and query, starting with `/`, of the page that opens the changed state; nothing was merged.\n' \
           "$pr_selector" >&2
         exit 2
       fi
-      while IFS= read -r view; do
-        if [[ "${view#*: }" != /* ]]; then
-          printf 'PR %s changes a web page, so each `View: <URL>` line naming the full URL, path and query, that opens the changed state must start with `/`; nothing was merged.\n' \
-            "$pr_selector" >&2
-          exit 2
-        fi
-      done < "$tmp_dir/views"
       # The View lines move to the message's end, so the squash commit carries each exactly once, as a trailer
       # block; a duplicate line would capture the live page twice at the release switch.
       {

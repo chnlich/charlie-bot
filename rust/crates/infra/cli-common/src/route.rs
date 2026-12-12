@@ -9,7 +9,7 @@ pub const SESSION_PATH: &str = "/api/sessions/{session_id}";
 
 /// The value of each `session` parameter in a page's query, in the order the query names them. A name or value is
 /// percent-decoded with `+` read as a space. The page server opens the last value, and a test in `routes::pages` pins
-/// its reader to this one. The screenshot check refuses a URL that names more than one.
+/// its reader to this one. The screenshot check refuses a View line that names more than one.
 pub fn session_params(query: &str) -> Vec<String> {
   query
     .split('&')

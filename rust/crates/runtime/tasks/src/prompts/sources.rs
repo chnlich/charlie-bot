@@ -2,7 +2,7 @@
 //! rule bodies, each read fresh, and the per-kind rule segments built from them.
 
 use std::fs;
-use std::io;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use charliebot_core::home::PROMPT_BODIES_DIR_NAME;
@@ -17,6 +17,7 @@ use super::{
   PROMPTS_DIR_NAME, PromptEnv, PromptSource, RuleSegment, TASK_MANAGER_PROMPT_FILE, TaskPromptError,
   VERIFY_PROMPT_FILE, WORKER_KINDS, prompt_doc_path,
 };
+use crate::session_archive::ArchiveMode;
 use crate::spawner_prompt::{self, TextReadError};
 use crate::{cold_read, review_text, session_archive};
 
@@ -203,7 +204,7 @@ fn host_supplement(env: &PromptEnv<'_>, meta: &SessionMetadata) -> anyhow::Resul
   // `Path.exists()` answers False for a missing path, or one whose parent is not a directory.
   match fs::metadata(&path) {
     Ok(_) => {}
-    Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => return Ok(None),
+    Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => return Ok(None),
     Err(error) => return Err(error.into()),
   }
   Ok(Some(read_source_file(&path, "host supplement")?.replace("YOUR_SESSION_UUID", &meta.id)))
@@ -221,10 +222,10 @@ fn sections_text(repo: &Path, filename: &str, section_ids: &[&str]) -> anyhow::R
 
 /// The section of the manager template that states the archive rule of a session's archive mode. Only that section is
 /// rendered, so a manager reads the rule of its own mode alone.
-fn archive_rule_section(mode: session_archive::ArchiveMode) -> &'static str {
+fn archive_rule_section(mode: ArchiveMode) -> &'static str {
   match mode {
-    session_archive::ArchiveMode::SelfMode => "archive_self",
-    session_archive::ArchiveMode::Ttl => "archive_ttl",
+    ArchiveMode::SelfMode => "archive_self",
+    ArchiveMode::Ttl => "archive_ttl",
   }
 }
 

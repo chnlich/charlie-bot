@@ -2,12 +2,13 @@
 //! another error, and the nodes whose failure was an upstream refusal.
 
 use std::collections::BTreeSet;
-use std::io;
+use std::io::ErrorKind;
+use std::path::Path;
 
 use anyhow::Context;
 use charliebot_core::home::boot_recovery_marker_path;
 use charliebot_store::metadata::UtcDateTime;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 /// The boot marker: the start of the last pass that wrote it, the nodes whose pass failed in that pass with another
 /// error, and the nodes whose failure was an upstream refusal. Every node outside both sets was clean at or after
@@ -21,11 +22,11 @@ pub(crate) struct BootMarker {
 
 /// The last clean pass's marker, or None when the marker is absent or unreadable. None makes the pass check every node
 /// in full. Other read errors, such as a permission error, propagate.
-pub(crate) fn read_boot_recovery_marker(home: &std::path::Path) -> anyhow::Result<Option<BootMarker>> {
+pub(crate) fn read_boot_recovery_marker(home: &Path) -> anyhow::Result<Option<BootMarker>> {
   let path = boot_recovery_marker_path(home);
   let raw = match std::fs::read(&path) {
     Ok(raw) => raw,
-    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
     Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
   };
   match parse_boot_recovery_marker(&raw) {
@@ -57,7 +58,7 @@ fn parse_boot_recovery_marker(raw: &[u8]) -> Result<BootMarker, &'static str> {
 }
 
 /// The marker's session-id list under `key`, as a set. A missing key reads as an empty set.
-fn session_id_set(fields: &serde_json::Map<String, Value>, key: &str) -> Result<BTreeSet<String>, &'static str> {
+fn session_id_set(fields: &Map<String, Value>, key: &str) -> Result<BTreeSet<String>, &'static str> {
   match fields.get(key) {
     None => Ok(BTreeSet::new()),
     Some(Value::Array(items)) => items
@@ -74,7 +75,7 @@ fn session_id_set(fields: &serde_json::Map<String, Value>, key: &str) -> Result<
 /// Writes the marker. Each session set is written only when non-empty, so a pass that leaves no failed or refused node
 /// writes the marker it always has.
 pub(crate) fn write_boot_recovery_marker(
-  home: &std::path::Path,
+  home: &Path,
   pass_started_at: UtcDateTime,
   failed_sessions: &BTreeSet<String>,
   refused_sessions: &BTreeSet<String>,
@@ -82,7 +83,7 @@ pub(crate) fn write_boot_recovery_marker(
   let path = boot_recovery_marker_path(home);
   let parent = path.parent().context("boot-recovery marker has no parent directory")?;
   std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
-  let mut payload = serde_json::Map::new();
+  let mut payload = Map::new();
   payload.insert("pass_started_at".to_string(), Value::String(pass_started_at.to_isoformat_text()));
   if !failed_sessions.is_empty() {
     payload.insert("failed_sessions".to_string(), serde_json::json!(failed_sessions));

@@ -41,8 +41,11 @@ pub(crate) fn parse_config(value: &YamlValue) -> Result<SectionValue, String> {
 }
 
 pub(crate) fn dump_config(value: &SectionValue) -> Result<Value, String> {
-  let config = value.downcast_ref::<UserTextChecksConfig>().ok_or("user_text_checks holds an unexpected value")?;
-  let patterns = config.patterns.iter().map(|pattern| Value::String(pattern.source.clone())).collect();
+  let config = value
+    .downcast_ref::<UserTextChecksConfig>()
+    .ok_or("user_text_checks holds an unexpected value")?;
+  let patterns =
+    config.patterns.iter().map(|pattern| Value::String(pattern.source.clone())).collect();
   let mut object = Map::new();
   object.insert("internal_id_patterns".to_string(), Value::Array(patterns));
   Ok(Value::Object(object))

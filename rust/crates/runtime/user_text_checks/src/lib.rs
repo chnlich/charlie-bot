@@ -13,8 +13,9 @@ mod tests;
 mod text;
 
 pub use api::{
-  CHECK_NAMES, COMMIT_NAMED, LINK_RENDERABLE, RULE_DEFINED_TERMS, SESSION_LINKED, TRACKER_ID_NEARBY, TextViolation,
-  UserTextChecks, VOCABULARY_RULE_TERM, page_failure_detail, reply_refusal_detail,
+  CHECK_NAMES, COMMIT_NAMED, LINK_RENDERABLE, RULE_DEFINED_TERMS, SESSION_LINKED,
+  TRACKER_ID_NEARBY, TextViolation, UserTextChecks, VOCABULARY_RULE_TERM, page_failure_detail,
+  reply_refusal_detail,
 };
 pub use config::UserTextChecksConfig;
 pub use entry::{CONFIG_SECTION, config_section, register};

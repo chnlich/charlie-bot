@@ -8,11 +8,13 @@ use charliebot_compat::file_urls;
 use fancy_regex::Regex;
 
 use crate::api::{
-  COMMIT_NAMED, LINK_RENDERABLE, RULE_DEFINED_TERMS, SESSION_LINKED, TRACKER_ID_NEARBY, TextViolation, UserTextChecks,
-  VOCABULARY_RULE_TERM,
+  COMMIT_NAMED, LINK_RENDERABLE, RULE_DEFINED_TERMS, SESSION_LINKED, TRACKER_ID_NEARBY,
+  TextViolation, UserTextChecks, VOCABULARY_RULE_TERM,
 };
 use crate::links::check_page_link;
-use crate::markup::{fenced_code_ranges, inline_code_spans, markdown_links, session_target_matches};
+use crate::markup::{
+  fenced_code_ranges, inline_code_spans, markdown_links, session_target_matches,
+};
 use crate::page::PageScan;
 use crate::text::{display_block, is_inside, is_url_or_path, line_for_span, within_linear_window};
 
@@ -53,7 +55,11 @@ impl UserTextChecks {
       let internal = self.internal_matches(block)?;
       for (range, snippet) in internal {
         if !linear.iter().any(|linear| within_linear_window(block, &range, linear)) {
-          violations.push(TextViolation::new(TRACKER_ID_NEARBY, snippet, Some(display_block(block))));
+          violations.push(TextViolation::new(
+            TRACKER_ID_NEARBY,
+            snippet,
+            Some(display_block(block)),
+          ));
         }
       }
     }
@@ -68,7 +74,12 @@ impl UserTextChecks {
         matches.insert((found.start(), found.end()));
       }
     }
-    Ok(matches.into_iter().map(|(start, end)| ((start..end), text[start..end].to_string())).collect())
+    Ok(
+      matches
+        .into_iter()
+        .map(|(start, end)| ((start..end), text[start..end].to_string()))
+        .collect(),
+    )
   }
 
   pub(crate) fn reply_session_violations(&self, text: &str) -> anyhow::Result<Vec<TextViolation>> {
@@ -99,7 +110,10 @@ impl UserTextChecks {
     Ok(violations)
   }
 
-  pub(crate) fn page_session_violations(&self, page: &PageScan) -> anyhow::Result<Vec<TextViolation>> {
+  pub(crate) fn page_session_violations(
+    &self,
+    page: &PageScan,
+  ) -> anyhow::Result<Vec<TextViolation>> {
     let mut violations = Vec::new();
     for text in &page.text {
       if text.in_pre {
@@ -109,7 +123,11 @@ impl UserTextChecks {
         if is_url_or_path(&text.text, &matched.range, &[]) {
           continue;
         }
-        if text.anchor_href.as_deref().is_some_and(|href| session_target_matches(href, &matched.full_id)) {
+        if text
+          .anchor_href
+          .as_deref()
+          .is_some_and(|href| session_target_matches(href, &matched.full_id))
+        {
           continue;
         }
         violations.push(TextViolation::new(
@@ -127,7 +145,11 @@ impl UserTextChecks {
         if code.text.trim() != matched.snippet || is_url_or_path(&code.text, &matched.range, &[]) {
           continue;
         }
-        if code.anchor_href.as_deref().is_some_and(|href| session_target_matches(href, &matched.full_id)) {
+        if code
+          .anchor_href
+          .as_deref()
+          .is_some_and(|href| session_target_matches(href, &matched.full_id))
+        {
           continue;
         }
         violations.push(TextViolation::new(
@@ -148,8 +170,10 @@ impl UserTextChecks {
     for target in targets {
       if is_inside(&fenced, &target.span)
         || inline_code.iter().any(|code| {
-          let closing_delimiters = text.as_bytes()[code.content.end..].iter().take_while(|byte| **byte == b'`').count();
-          code.content.start <= target.span.start && target.span.end <= code.content.end + closing_delimiters
+          let closing_delimiters =
+            text.as_bytes()[code.content.end..].iter().take_while(|byte| **byte == b'`').count();
+          code.content.start <= target.span.start
+            && target.span.end <= code.content.end + closing_delimiters
         })
       {
         continue;
@@ -183,11 +207,19 @@ impl UserTextChecks {
     let mut matches = Vec::new();
     for captures in SESSION_ID_RE.captures_iter(text) {
       let captures = captures?;
-      let id = captures.name("full").or_else(|| captures.name("short")).expect("the pattern captures one id");
-      let Some(full_id) = self.sessions.resolve(id.as_str(), captures.name("full").is_some()) else {
+      let id = captures
+        .name("full")
+        .or_else(|| captures.name("short"))
+        .expect("the pattern captures one id");
+      let Some(full_id) = self.sessions.resolve(id.as_str(), captures.name("full").is_some())
+      else {
         continue;
       };
-      matches.push(SessionMatch { range: id.range(), snippet: id.as_str().to_string(), full_id: full_id.to_string() });
+      matches.push(SessionMatch {
+        range: id.range(),
+        snippet: id.as_str().to_string(),
+        full_id: full_id.to_string(),
+      });
     }
     Ok(matches)
   }
@@ -218,14 +250,19 @@ impl UserTextChecks {
         continue;
       }
       if inline_code.iter().any(|code| {
-        code.content.start <= range.start && range.end <= code.content.end && text[code.content.clone()].trim() != s
+        code.content.start <= range.start
+          && range.end <= code.content.end
+          && text[code.content.clone()].trim() != s
       }) {
         continue;
       }
-      if let Some(link) = links.iter().find(|link| link.label.start <= range.start && range.end <= link.label.end) {
+      if let Some(link) =
+        links.iter().find(|link| link.label.start <= range.start && range.end <= link.label.end)
+      {
         let label = &text[link.label.clone()];
         let label_stripped = label.trim().trim_matches('`').trim();
-        if label_stripped != s && label.chars().any(|c| c.is_alphabetic() && !c.is_ascii_hexdigit()) {
+        if label_stripped != s && label.chars().any(|c| c.is_alphabetic() && !c.is_ascii_hexdigit())
+        {
           continue;
         }
       }
@@ -234,7 +271,10 @@ impl UserTextChecks {
     Ok(violations)
   }
 
-  pub(crate) fn reply_vocabulary_violations(&self, text: &str) -> anyhow::Result<Vec<TextViolation>> {
+  pub(crate) fn reply_vocabulary_violations(
+    &self,
+    text: &str,
+  ) -> anyhow::Result<Vec<TextViolation>> {
     let fenced = fenced_code_ranges(text);
     let mut violations = Vec::new();
     for &term in RULE_DEFINED_TERMS {

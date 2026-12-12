@@ -24,40 +24,50 @@ pub fn check_page_link(link: Option<&str>) -> Result<PageLinkTarget, String> {
     return Ok(PageLinkTarget::ApplicationRoute);
   }
 
-  let file_link =
-    file_urls::scan_file_link_target(link, None).map_err(|error| format!("link {link:?} cannot be parsed: {error}"))?;
+  let file_link = file_urls::scan_file_link_target(link, None)
+    .map_err(|error| format!("link {link:?} cannot be parsed: {error}"))?;
   if file_link.as_ref().is_some_and(|file| file.form == FileLinkForm::RetiredPrefix) {
     return Err(format!("link {link:?} uses a retired file-server prefix"));
   }
 
-  let url = Url::parse(link).map_err(|error| format!("link {link:?} is not a valid absolute URL: {error}"))?;
+  let url = Url::parse(link)
+    .map_err(|error| format!("link {link:?} is not a valid absolute URL: {error}"))?;
   if !matches!(url.scheme(), "http" | "https") {
-    return Err(format!("link {link:?} uses unsupported scheme {:?}; only http and https URLs render", url.scheme()));
+    return Err(format!(
+      "link {link:?} uses unsupported scheme {:?}; only http and https URLs render",
+      url.scheme()
+    ));
   }
 
-  let Some(path) =
-    file_urls::host_file(Some(link)).map_err(|error| format!("link {link:?} cannot be parsed: {error}"))?
+  let Some(path) = file_urls::host_file(Some(link))
+    .map_err(|error| format!("link {link:?} cannot be parsed: {error}"))?
   else {
     return Ok(PageLinkTarget::External);
   };
-  let metadata =
-    fs::metadata(&path).map_err(|error| format!("mapped link {link:?} cannot read {}: {error}", path.display()))?;
-  if ["md", "diff", "patch"]
-    .iter()
-    .any(|suffix| path.extension().is_some_and(|extension| extension.to_string_lossy().eq_ignore_ascii_case(suffix)))
-  {
+  let metadata = fs::metadata(&path)
+    .map_err(|error| format!("mapped link {link:?} cannot read {}: {error}", path.display()))?;
+  if ["md", "diff", "patch"].iter().any(|suffix| {
+    path
+      .extension()
+      .is_some_and(|extension| extension.to_string_lossy().eq_ignore_ascii_case(suffix))
+  }) {
     return Err(format!("mapped link {link:?} targets a non-page file at {}", path.display()));
   }
   if metadata.is_file() {
-    fs::File::open(&path).map_err(|error| format!("mapped link {link:?} cannot read {}: {error}", path.display()))?;
+    fs::File::open(&path)
+      .map_err(|error| format!("mapped link {link:?} cannot read {}: {error}", path.display()))?;
   } else if metadata.is_dir() {
-    for entry in
-      fs::read_dir(&path).map_err(|error| format!("mapped link {link:?} cannot read {}: {error}", path.display()))?
+    for entry in fs::read_dir(&path)
+      .map_err(|error| format!("mapped link {link:?} cannot read {}: {error}", path.display()))?
     {
-      entry.map_err(|error| format!("mapped link {link:?} cannot read {}: {error}", path.display()))?;
+      entry
+        .map_err(|error| format!("mapped link {link:?} cannot read {}: {error}", path.display()))?;
     }
   } else {
-    return Err(format!("mapped link {link:?} does not name a rendered file or directory at {}", path.display()));
+    return Err(format!(
+      "mapped link {link:?} does not name a rendered file or directory at {}",
+      path.display()
+    ));
   }
   Ok(PageLinkTarget::HostFile(path))
 }

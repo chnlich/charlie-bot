@@ -82,8 +82,13 @@ impl UserTextChecks {
     match fs::read_dir(&sessions_path) {
       Ok(entries) => {
         for entry in entries {
-          let entry = entry.with_context(|| format!("could not read an entry in {}", sessions_path.display()))?;
-          if entry.file_type().with_context(|| format!("could not inspect {}", entry.path().display()))?.is_dir() {
+          let entry = entry
+            .with_context(|| format!("could not read an entry in {}", sessions_path.display()))?;
+          if entry
+            .file_type()
+            .with_context(|| format!("could not inspect {}", entry.path().display()))?
+            .is_dir()
+          {
             names.push(
               entry
                 .file_name()
@@ -95,8 +100,9 @@ impl UserTextChecks {
       }
       Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
       Err(error) => {
-        return Err(error)
-          .with_context(|| format!("could not read session directories at {}", sessions_path.display()));
+        return Err(error).with_context(|| {
+          format!("could not read session directories at {}", sessions_path.display())
+        });
       }
     }
     names.sort();
@@ -116,7 +122,12 @@ impl UserTextChecks {
   /// The violations in one rendered HTML page, found in its configured text blocks and at its anchor targets.
   pub fn check_page(&self, html: &str) -> anyhow::Result<Vec<TextViolation>> {
     let page = parse_page(html)?;
-    let blocks = page.blocks.iter().enumerate().map(|(index, text)| (index, text.as_str())).collect::<Vec<_>>();
+    let blocks = page
+      .blocks
+      .iter()
+      .enumerate()
+      .map(|(index, text)| (index, text.as_str()))
+      .collect::<Vec<_>>();
     let mut violations = self.tracker_violations(blocks)?;
     violations.extend(self.page_session_violations(&page)?);
     violations.extend(self.page_link_violations(&page)?);
@@ -154,7 +165,10 @@ pub fn reply_refusal_detail(violations: &[TextViolation]) -> String {
   violations
     .iter()
     .map(|violation| {
-      format!("{}: snippet {:?}; fix: {}. {}", violation.check, violation.snippet, violation.fix, violation.purpose)
+      format!(
+        "{}: snippet {:?}; fix: {}. {}",
+        violation.check, violation.snippet, violation.fix, violation.purpose
+      )
     })
     .collect::<Vec<_>>()
     .join("\n")

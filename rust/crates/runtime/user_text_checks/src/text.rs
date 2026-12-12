@@ -6,7 +6,11 @@ use charliebot_compat::file_urls;
 
 use crate::markup::MarkdownLink;
 
-pub(crate) fn within_linear_window(block: &str, internal: &Range<usize>, linear: &Range<usize>) -> bool {
+pub(crate) fn within_linear_window(
+  block: &str,
+  internal: &Range<usize>,
+  linear: &Range<usize>,
+) -> bool {
   let gap = if linear.end <= internal.start {
     block[linear.end..internal.start].chars().count()
   } else if internal.end <= linear.start {
@@ -42,7 +46,9 @@ pub(crate) fn display_block(block: &str) -> String {
 }
 
 pub(crate) fn is_url_or_path(text: &str, span: &Range<usize>, links: &[MarkdownLink]) -> bool {
-  if file_urls::url_regex().find_iter(text).any(|url| url.start() <= span.start && span.end <= url.end())
+  if file_urls::url_regex()
+    .find_iter(text)
+    .any(|url| url.start() <= span.start && span.end <= url.end())
     || links.iter().any(|link| link.target.start <= span.start && span.end <= link.target.end)
   {
     return true;
@@ -65,7 +71,9 @@ pub(crate) fn is_url_or_path(text: &str, span: &Range<usize>, links: &[MarkdownL
   let uri = token.trim_start_matches(['(', '[', '{', '<']);
   if uri.split_once(':').is_some_and(|(scheme, _)| {
     scheme.chars().next().is_some_and(|first| first.is_ascii_alphabetic())
-      && scheme.chars().all(|character| character.is_ascii_alphanumeric() || matches!(character, '+' | '.' | '-'))
+      && scheme
+        .chars()
+        .all(|character| character.is_ascii_alphanumeric() || matches!(character, '+' | '.' | '-'))
   }) {
     return true;
   }

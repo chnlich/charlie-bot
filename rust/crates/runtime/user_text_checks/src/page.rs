@@ -3,8 +3,21 @@
 use anyhow::anyhow;
 use charliebot_html::{EventKind, VOID_TAGS, parse_with};
 
-const PAGE_BLOCK_TAGS: &[&str] =
-  &["p", "li", "tr", "dd", "dt", "h1", "h2", "h3", "h4", "blockquote", "figcaption", "summary", "pre"];
+const PAGE_BLOCK_TAGS: &[&str] = &[
+  "p",
+  "li",
+  "tr",
+  "dd",
+  "dt",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "blockquote",
+  "figcaption",
+  "summary",
+  "pre",
+];
 
 pub(crate) struct PageScan {
   pub(crate) blocks: Vec<String>,
@@ -43,7 +56,8 @@ struct ElementState {
 }
 
 pub(crate) fn parse_page(html: &str) -> anyhow::Result<PageScan> {
-  let mut page = PageScan { blocks: Vec::new(), text: Vec::new(), code: Vec::new(), links: Vec::new() };
+  let mut page =
+    PageScan { blocks: Vec::new(), text: Vec::new(), code: Vec::new(), links: Vec::new() };
   let mut stack = vec![ElementState {
     tag: "#root".to_string(),
     block: None,

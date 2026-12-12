@@ -29,9 +29,15 @@ pub(crate) fn markdown_links(text: &str) -> anyhow::Result<Vec<MarkdownLink>> {
   for captures in MARKDOWN_LINK_RE.captures_iter(text) {
     let captures = captures?;
     let label = captures.name("label").expect("the pattern captures the link label");
-    let target =
-      captures.name("angle").or_else(|| captures.name("bare")).expect("the pattern captures the link target");
-    links.push(MarkdownLink { label: label.range(), target: target.range(), target_text: target.as_str().to_string() });
+    let target = captures
+      .name("angle")
+      .or_else(|| captures.name("bare"))
+      .expect("the pattern captures the link target");
+    links.push(MarkdownLink {
+      label: label.range(),
+      target: target.range(),
+      target_text: target.as_str().to_string(),
+    });
   }
   Ok(links)
 }
@@ -42,9 +48,9 @@ pub(crate) fn session_target_matches(target: &str, full_id: &str) -> bool {
     return false;
   };
   link_path(before_query) == "/"
-    && query
-      .split('&')
-      .any(|parameter| parameter.split_once('=').is_some_and(|(name, value)| name == "session" && value == full_id))
+    && query.split('&').any(|parameter| {
+      parameter.split_once('=').is_some_and(|(name, value)| name == "session" && value == full_id)
+    })
 }
 
 pub(crate) fn fenced_code_ranges(text: &str) -> Vec<Range<usize>> {
@@ -57,14 +63,21 @@ pub(crate) fn fenced_code_ranges(text: &str) -> Vec<Range<usize>> {
     let indent_len = content.bytes().take_while(|byte| *byte == b' ').count();
     let rest = &content[indent_len..];
     let marker = rest.as_bytes().first().copied();
-    let marker_count = marker.map_or(0, |marker| rest.bytes().take_while(|byte| *byte == marker).count());
+    let marker_count =
+      marker.map_or(0, |marker| rest.bytes().take_while(|byte| *byte == marker).count());
     if let Some((active, minimum, start)) = fence {
-      if indent_len <= 3 && marker == Some(active) && marker_count >= minimum && rest[marker_count..].trim().is_empty()
+      if indent_len <= 3
+        && marker == Some(active)
+        && marker_count >= minimum
+        && rest[marker_count..].trim().is_empty()
       {
         ranges.push(start..offset + line.len());
         fence = None;
       }
-    } else if indent_len <= 3 && marker.is_some_and(|byte| matches!(byte, 0x60 | b'~')) && marker_count >= 3 {
+    } else if indent_len <= 3
+      && marker.is_some_and(|byte| matches!(byte, 0x60 | b'~'))
+      && marker_count >= 3
+    {
       fence = Some((marker.expect("a fence has a marker"), marker_count, offset));
     }
     offset += line.len();
@@ -114,7 +127,12 @@ fn escaped_backtick(bytes: &[u8], start: usize) -> bool {
   slashes % 2 == 1
 }
 
-fn matching_backtick_run(bytes: &[u8], mut cursor: usize, count: usize, fenced: &[Range<usize>]) -> Option<usize> {
+fn matching_backtick_run(
+  bytes: &[u8],
+  mut cursor: usize,
+  count: usize,
+  fenced: &[Range<usize>],
+) -> Option<usize> {
   while cursor < bytes.len() {
     if let Some(fence) = fenced.iter().find(|fence| fence.start <= cursor && cursor < fence.end) {
       cursor = fence.end;

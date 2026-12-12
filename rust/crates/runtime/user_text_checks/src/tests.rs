@@ -14,15 +14,19 @@ fn loaded_checks(config_text: &str) -> (TempDir, UserTextChecks) {
   fs::create_dir(&sessions).expect("the sessions directory exists");
   fs::write(home.path().join("config.yaml"), config_text).expect("the synthetic config writes");
   let mut registry = RuntimeHooks::new();
-  registry.install_package("tests.user_text_checks", register).expect("the user text checks package registers");
+  registry
+    .install_package("tests.user_text_checks", register)
+    .expect("the user text checks package registers");
   let config = registry.load_config(home.path()).expect("the synthetic config loads");
-  let checks = UserTextChecks::new(config.section::<UserTextChecksConfig>(CONFIG_SECTION), home.path())
-    .expect("the checker reads the synthetic session directories");
+  let checks =
+    UserTextChecks::new(config.section::<UserTextChecksConfig>(CONFIG_SECTION), home.path())
+      .expect("the checker reads the synthetic session directories");
   (home, checks)
 }
 
 fn add_session(home: &TempDir, id: &str) {
-  fs::create_dir(home.path().join("sessions").join(id)).expect("the synthetic session directory exists");
+  fs::create_dir(home.path().join("sessions").join(id))
+    .expect("the synthetic session directory exists");
 }
 
 fn file_server_link(host: &str, path: &Path) -> String {
@@ -50,9 +54,14 @@ fn invalid_pattern_refuses_config_load_with_the_pattern_named() {
   fs::write(home.path().join("config.yaml"), "user_text_checks:\n  internal_id_patterns: ['[']\n")
     .expect("the synthetic config writes");
   let mut registry = RuntimeHooks::new();
-  registry.install_package("tests.user_text_checks", register).expect("the user text checks package registers");
+  registry
+    .install_package("tests.user_text_checks", register)
+    .expect("the user text checks package registers");
 
-  let error = registry.load_config(home.path()).expect_err("the invalid pattern fails config load").to_string();
+  let error = registry
+    .load_config(home.path())
+    .expect_err("the invalid pattern fails config load")
+    .to_string();
 
   assert!(error.contains("pattern \"[\""), "{error}");
 }
@@ -82,7 +91,9 @@ fn page_tracker_blocks_include_table_rows_code_spans_and_pre_text() {
   assert_eq!(count_named(&checks.check_page(&at_41).unwrap(), TRACKER_ID_NEARBY), 1);
   let hits = checks.check_page(with_code).unwrap();
   assert_eq!(count_named(&hits, TRACKER_ID_NEARBY), 2);
-  assert!(hits.iter().all(|hit| hit.block.as_deref().is_some_and(|block| block.contains(&hit.snippet))));
+  assert!(
+    hits.iter().all(|hit| hit.block.as_deref().is_some_and(|block| block.contains(&hit.snippet)))
+  );
   assert!(home.path().join("sessions").is_dir());
 }
 
@@ -138,7 +149,11 @@ fn session_ids_beside_non_ascii_whitespace_get_the_ascii_verdicts() {
 
     assert_eq!(count_named(&checks.check_page(&before).unwrap(), SESSION_LINKED), 1, "{before}");
     assert_eq!(count_named(&checks.check_page(&after).unwrap(), SESSION_LINKED), 1, "{after}");
-    assert_eq!(count_named(&violations(&checks, &home, &scheme_token), SESSION_LINKED), 0, "{scheme_token}");
+    assert_eq!(
+      count_named(&violations(&checks, &home, &scheme_token), SESSION_LINKED),
+      0,
+      "{scheme_token}"
+    );
   }
 }
 
@@ -167,7 +182,8 @@ fn link_mapped_page_and_missing_target() {
   let page = directory.path().join("page.html");
   fs::write(&page, "<p>Rendered page</p>").expect("the mapped page writes");
   let page_link = file_server_link("https://synthetic.invalid", &page);
-  let missing_link = file_server_link("https://synthetic.invalid", &directory.path().join("missing.html"));
+  let missing_link =
+    file_server_link("https://synthetic.invalid", &directory.path().join("missing.html"));
 
   assert_eq!(check_page_link(Some(&page_link)), Ok(PageLinkTarget::HostFile(page)));
   let missing = check_page_link(Some(&missing_link)).expect_err("a missing mapped page is refused");
@@ -189,7 +205,8 @@ fn link_mapped_nonpage_extensions_refused() {
 #[test]
 fn link_retired_prefix_any_host_refused() {
   for link in ["https://public.example/files/old.html", "http://localhost/file/old.html"] {
-    let reason = check_page_link(Some(link)).expect_err("retired file prefixes are refused on every host");
+    let reason =
+      check_page_link(Some(link)).expect_err("retired file prefixes are refused on every host");
     assert!(reason.contains("retired"), "{reason}");
   }
 }
@@ -260,9 +277,12 @@ fn page_scripts_and_styles_are_not_user_text() {
   let mut registry = RuntimeHooks::new();
   registry.install_package("tests.user_text_checks", register).unwrap();
   let config = registry.load_config(home.path()).unwrap();
-  let checks = UserTextChecks::new(config.section::<UserTextChecksConfig>(CONFIG_SECTION), home.path()).unwrap();
-  let html =
-    format!("<script>const id = '{id}'; const run = 'zz123';</script><style>/* {id} zz123 */</style><p>visible</p>");
+  let checks =
+    UserTextChecks::new(config.section::<UserTextChecksConfig>(CONFIG_SECTION), home.path())
+      .unwrap();
+  let html = format!(
+    "<script>const id = '{id}'; const run = 'zz123';</script><style>/* {id} zz123 */</style><p>visible</p>"
+  );
 
   assert!(checks.check_page(&html).unwrap().is_empty());
 }
@@ -296,7 +316,8 @@ fn rule_defined_agent_terms_in_reply_are_flagged() {
   let text = "合入后我把提交和 xinjiang 读回要求交给主线安装。";
   let v = violations(&checks, &home, text);
   assert_eq!(count_named(&v, VOCABULARY_RULE_TERM), 2); // "读回" and "主线"
-  let snippets: Vec<_> = v.iter().filter(|x| x.check == VOCABULARY_RULE_TERM).map(|x| x.snippet.as_str()).collect();
+  let snippets: Vec<_> =
+    v.iter().filter(|x| x.check == VOCABULARY_RULE_TERM).map(|x| x.snippet.as_str()).collect();
   assert!(snippets.contains(&"读回"));
   assert!(snippets.contains(&"主线"));
 

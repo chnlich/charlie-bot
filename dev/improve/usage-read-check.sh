@@ -41,6 +41,32 @@ USAGE_HOST=api.anthropic.com
 USAGE_PATH=/api/oauth/usage
 TOKEN_HOST=platform.claude.com
 TOKEN_PATH=/v1/oauth/token
+SERVER_PID=
+SAMPLER_PID=
+
+stop_read_check_services() {
+  if [[ -n $SERVER_PID ]]; then
+    kill -TERM "$SERVER_PID" 2>/dev/null || true
+    wait "$SERVER_PID" 2>/dev/null || true
+    SERVER_PID=
+  fi
+  if [[ -n $SAMPLER_PID ]]; then
+    pkill -P "$SAMPLER_PID" 2>/dev/null || true
+    wait "$SAMPLER_PID" 2>/dev/null || true
+    SAMPLER_PID=
+  fi
+  usage_stub_stop || true
+}
+
+cleanup_on_exit() {
+  local status=$?
+  trap - EXIT
+  stop_read_check_services
+  exit "$status"
+}
+
+trap cleanup_on_exit EXIT
+
 # The stub's fixed reading, which the row prints as a percentage.
 STUB_PERCENT=$(node --input-type=module -e \
   "import { STUB_USAGE_PERCENT } from '$HERE/usage-stub.mjs'; console.log(STUB_USAGE_PERCENT);")
@@ -144,15 +170,12 @@ for _ in $(seq 1 900); do
   fi
   if ! kill -0 "$SERVER_PID" 2>/dev/null; then
     echo "the server exited before it was ready" >&2
-    usage_stub_stop
     exit 1
   fi
   sleep 1
 done
 if [[ $ready != 1 ]]; then
   echo "the server did not log server_ready within 900 s" >&2
-  kill -TERM "$SERVER_PID" 2>/dev/null || true
-  usage_stub_stop
   exit 1
 fi
 
@@ -179,12 +202,7 @@ CHARLIEBOT_SERVE_AUTH_HEADER="$CHECK_AUTH_HEADER" "$MOCK_HOME" check "$CH/sessio
   && echo 0 >"$WORK/check-late.exit" || echo $? >"$WORK/check-late.exit"
 
 echo "server child processes: $(pgrep -P "$SERVER_PID" | wc -l)" >"$WORK/children.txt"
-kill -TERM "$SERVER_PID"
-wait "$SERVER_PID" || true
-# The sampler's sleep ends the sampler's loop once the server has stopped, so no sampler process outlives the check.
-pkill -P "$SAMPLER_PID" 2>/dev/null || true
-wait "$SAMPLER_PID" 2>/dev/null || true
-usage_stub_stop
+stop_read_check_services
 sort -u "$WORK/peers-sampled.txt" >"$WORK/peers.txt"
 non_loopback_peers=$(grep -v -e '^127\.0\.0\.1:' -e '^\[::1\]:' "$WORK/peers.txt" | wc -l || true)
 

@@ -131,6 +131,7 @@ export async function startUsageStub({ logPath, caDir, port = 0 }) {
     logLine(logPath, 'TLS', '-', '-', error.code ?? error.message);
   });
 
+  const tunnelSockets = new Set();
   const proxy = http.createServer((req, res) => {
     logLine(logPath, req.method, hostOf(req.headers.host), req.url.split('?')[0], 403);
     res.writeHead(403, { 'content-type': 'text/plain', connection: 'close' });
@@ -150,6 +151,8 @@ export async function startUsageStub({ logPath, caDir, port = 0 }) {
     if (head.length > 0) {
       clientSocket.unshift(head);
     }
+    tunnelSockets.add(clientSocket);
+    clientSocket.once('close', () => tunnelSockets.delete(clientSocket));
     // The tunnel carries the client's TLS handshake, so the TLS server takes the socket as a new connection.
     tlsServer.emit('connection', clientSocket);
   });
@@ -171,6 +174,9 @@ export async function startUsageStub({ logPath, caDir, port = 0 }) {
       new Promise((resolve) => {
         proxy.close(resolve);
         proxy.closeAllConnections();
+        for (const socket of tunnelSockets) {
+          socket.destroy();
+        }
       }),
   };
 }

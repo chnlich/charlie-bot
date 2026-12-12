@@ -151,6 +151,57 @@ test('a CONNECT to any other host is refused and logged, and no tunnel opens', {
   );
 });
 
+test('stop closes an open CONNECT tunnel', { timeout: TIMEOUT_MS }, async () => {
+  const tunnelStub = await startUsageStub({
+    logPath: path.join(SCRATCH, 'open-tunnel.log'),
+    caDir: path.join(SCRATCH, 'open-tunnel-ca'),
+    port: 0,
+  });
+  let tunnelSocket;
+  let stopPromise;
+  let stopped = false;
+  try {
+    tunnelSocket = await new Promise((resolve, reject) => {
+      const connect = http.request({
+        host: '127.0.0.1',
+        port: tunnelStub.port,
+        method: 'CONNECT',
+        path: `${USAGE_HOST}:443`,
+        headers: { host: `${USAGE_HOST}:443` },
+        timeout: TIMEOUT_MS,
+      });
+      connect.on('error', reject);
+      connect.on('connect', (response, socket) => {
+        if (response.statusCode !== 200) {
+          socket.destroy();
+          reject(new Error(`CONNECT ${USAGE_HOST} answered ${response.statusCode}`));
+          return;
+        }
+        resolve(socket);
+      });
+      connect.end();
+    });
+
+    stopPromise = tunnelStub.stop();
+    let timeout;
+    stopped = await Promise.race([
+      stopPromise.then(() => true),
+      new Promise((resolve) => {
+        timeout = setTimeout(() => resolve(false), TIMEOUT_MS / 2);
+      }),
+    ]);
+    clearTimeout(timeout);
+  } finally {
+    tunnelSocket?.destroy();
+    if (stopPromise) {
+      await stopPromise;
+    } else {
+      await tunnelStub.stop();
+    }
+  }
+  assert.equal(stopped, true, 'stop resolves while the client still holds the CONNECT tunnel');
+});
+
 test('the stub binds loopback only', () => {
   assert.equal(stub.address, '127.0.0.1');
 });

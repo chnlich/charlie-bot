@@ -90,15 +90,15 @@ backends:
     - id: claude-synthetic
       label: Synthetic
       type: cc-claude
-      model: claude-fable-5-1
-    - id: claude-opus
+      model: synthetic-model-fable
+    - id: synthetic-opus
       label: Synthetic Opus
       type: cc-claude
-      model: claude-opus-5
-    - id: claude-fable
+      model: synthetic-model-opus
+    - id: synthetic-fable
       label: Synthetic Fable
       type: cc-claude
-      model: claude-fable-5-1
+      model: synthetic-model-fable
   calls:
     new_session: claude-synthetic
 CONFIG

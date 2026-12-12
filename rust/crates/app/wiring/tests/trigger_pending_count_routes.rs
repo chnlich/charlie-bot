@@ -39,8 +39,11 @@ impl Server {
   fn new() -> Self {
     let home = tempfile::tempdir().expect("the synthetic home is available");
     fs::write(home.path().join(CONFIG_FILENAME), "").expect("the empty config writes");
-    fs::write(home.path().join(CREDENTIALS_FILENAME), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))
-      .expect("the synthetic access key writes");
+    fs::write(
+      home.path().join(CREDENTIALS_FILENAME),
+      format!("charliebot:\n  access_key: {ACCESS_KEY}\n"),
+    )
+    .expect("the synthetic access key writes");
 
     let late = LateObjects::default();
     let mut registry = RuntimeHooks::new();
@@ -48,11 +51,15 @@ impl Server {
     let features = test_home::features_over(home.path(), Arc::new(registry));
     fill_late(&features, &late);
 
-    let session = SessionMetadata::new("slack-thread", "Synthetic Slack thread", TaskProfile::Manager);
+    let session =
+      SessionMetadata::new("slack-thread", "Synthetic Slack thread", TaskProfile::Manager);
     let session_dir = features.store.session_dir(&session.id);
     fs::create_dir_all(session_dir.join("data")).expect("the session directory is created");
-    fs::write(session_dir.join(METADATA_FILE_NAME), session.to_json_string(&features.hooks.metadata_slots(), true))
-      .expect("the session metadata writes");
+    fs::write(
+      session_dir.join(METADATA_FILE_NAME),
+      session.to_json_string(&features.hooks.metadata_slots(), true),
+    )
+    .expect("the session metadata writes");
     fs::write(session_dir.join("data/chat_events.jsonl"), "").expect("the chat event log writes");
     features.store.invalidate_cache(&session.id);
 
@@ -93,11 +100,14 @@ async fn trigger_registration_and_session_summary_share_the_pending_count() {
   let app = server.app();
 
   let detail = |app: Router| async move {
-    let request =
-      Request::builder().uri("/api/sessions/slack-thread").body(Body::empty()).expect("the detail request builds");
+    let request = Request::builder()
+      .uri("/api/sessions/slack-thread")
+      .body(Body::empty())
+      .expect("the detail request builds");
     let response = app.oneshot(request).await.expect("the detail route answers");
     assert_eq!(response.status(), StatusCode::OK);
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.expect("the detail response reads");
+    let bytes =
+      to_bytes(response.into_body(), usize::MAX).await.expect("the detail response reads");
     serde_json::from_slice::<Value>(&bytes).expect("the detail response is JSON")
   };
 
@@ -119,9 +129,12 @@ async fn trigger_registration_and_session_summary_share_the_pending_count() {
     .expect("the registration request builds");
   let response = app.clone().oneshot(request).await.expect("the registration route answers");
   assert_eq!(response.status(), StatusCode::OK);
-  let bytes = to_bytes(response.into_body(), usize::MAX).await.expect("the registration response reads");
-  let registration: Value = serde_json::from_slice(&bytes).expect("the registration response is JSON");
-  let trigger_id = registration["trigger_id"].as_str().expect("registration returns the trigger id");
+  let bytes =
+    to_bytes(response.into_body(), usize::MAX).await.expect("the registration response reads");
+  let registration: Value =
+    serde_json::from_slice(&bytes).expect("the registration response is JSON");
+  let trigger_id =
+    registration["trigger_id"].as_str().expect("registration returns the trigger id");
 
   let pending = detail(app.clone()).await;
   assert!(

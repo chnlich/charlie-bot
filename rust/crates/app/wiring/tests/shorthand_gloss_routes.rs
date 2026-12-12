@@ -33,7 +33,8 @@ const ROUTE_PACKAGES: &[(&str, SubsetRegister)] = &[
 ];
 
 /// The taste rows the tests cite: T636 decided 10-05 and T978 decided 10-19, in UTC.
-const ROWS: [(&str, &str); 2] = [("T636", "2026-10-05T23:02:19.223756Z"), ("T978", "2026-10-19T22:43:38.463373Z")];
+const ROWS: [(&str, &str); 2] =
+  [("T636", "2026-10-05T23:02:19.223756Z"), ("T978", "2026-10-19T22:43:38.463373Z")];
 
 struct Server {
   _home: TempDir,
@@ -45,11 +46,15 @@ impl Server {
   fn new(stored_status: Option<Value>) -> Self {
     let home = tempfile::tempdir().expect("the synthetic home is available");
     fs::write(home.path().join(CONFIG_FILENAME), "").expect("the empty config writes");
-    fs::write(home.path().join(CREDENTIALS_FILENAME), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))
-      .expect("the synthetic access key writes");
+    fs::write(
+      home.path().join(CREDENTIALS_FILENAME),
+      format!("charliebot:\n  access_key: {ACCESS_KEY}\n"),
+    )
+    .expect("the synthetic access key writes");
     let taste = home.path().join("taste");
     fs::create_dir_all(&taste).expect("the taste directory is created");
-    let rows: String = ROWS.iter().map(|(id, decided)| format!("{}\n", taste_row(id, decided))).collect();
+    let rows: String =
+      ROWS.iter().map(|(id, decided)| format!("{}\n", taste_row(id, decided))).collect();
     fs::write(taste.join("rows.jsonl"), rows).expect("the taste rows write");
 
     let late = LateObjects::default();
@@ -61,12 +66,14 @@ impl Server {
     let session = SessionMetadata::new(SESSION_ID, "Synthetic manager", TaskProfile::Manager);
     let session_dir = features.store.session_dir(&session.id);
     fs::create_dir_all(session_dir.join("data")).expect("the session directory is created");
-    let mut metadata: Value = serde_json::from_str(&session.to_json_string(&features.hooks.metadata_slots(), true))
-      .expect("the session metadata is JSON");
+    let mut metadata: Value =
+      serde_json::from_str(&session.to_json_string(&features.hooks.metadata_slots(), true))
+        .expect("the session metadata is JSON");
     if let Some(status) = stored_status {
       metadata["web_status"] = status;
     }
-    fs::write(session_dir.join(METADATA_FILE_NAME), metadata.to_string()).expect("the session metadata writes");
+    fs::write(session_dir.join(METADATA_FILE_NAME), metadata.to_string())
+      .expect("the session metadata writes");
     fs::write(session_dir.join("data/chat_events.jsonl"), "").expect("the chat event log writes");
     features.store.invalidate_cache(&session.id);
     Server { _home: home, features }
@@ -121,7 +128,8 @@ async fn post(app: &Router, path: &str, body: Value) -> (StatusCode, Value) {
 
 /// The status text a Waiting on you set submits: one item with its text, context and kind.
 fn waiting_text(text: &str, context: &str) -> String {
-  json!({"waiting": [{"text": text, "context": context, "link": null, "kind": "user_action"}]}).to_string()
+  json!({"waiting": [{"text": text, "context": context, "link": null, "kind": "user_action"}]})
+    .to_string()
 }
 
 #[tokio::test]
@@ -140,9 +148,13 @@ async fn a_status_set_refuses_a_bare_id_in_a_waiting_context_and_in_now() {
   assert!(detail.contains("shorthand-glossed: T636 has no gloss"), "{detail}");
 
   let now = json!({"now": "按 T978 推进"}).to_string();
-  let (status, body) = post(&app, STATUS_UNREAD, json!({"session_id": SESSION_ID, "text": now})).await;
+  let (status, body) =
+    post(&app, STATUS_UNREAD, json!({"session_id": SESSION_ID, "text": now})).await;
   assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-  assert!(body["detail"].as_str().is_some_and(|detail| detail.contains("shorthand-glossed: T978")), "{body}");
+  assert!(
+    body["detail"].as_str().is_some_and(|detail| detail.contains("shorthand-glossed: T978")),
+    "{body}"
+  );
 }
 
 #[tokio::test]
@@ -151,11 +163,14 @@ async fn a_status_text_glossed_with_the_wrong_date_names_the_expected_date() {
   let app = server.app();
   let now = json!({"now": "按 T978（10-18：中英混写要打回）推进"}).to_string();
 
-  let (status, body) = post(&app, STATUS_UNREAD, json!({"session_id": SESSION_ID, "text": now})).await;
+  let (status, body) =
+    post(&app, STATUS_UNREAD, json!({"session_id": SESSION_ID, "text": now})).await;
 
   assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
   assert!(
-    body["detail"].as_str().is_some_and(|detail| detail.contains("T978 gloss lacks its UTC date 10-19")),
+    body["detail"]
+      .as_str()
+      .is_some_and(|detail| detail.contains("T978 gloss lacks its UTC date 10-19")),
     "{body}"
   );
 }
@@ -165,13 +180,24 @@ async fn a_reply_with_a_bare_id_is_refused_before_any_cold_read_record_and_a_glo
   let server = Server::new(None);
   let app = server.app();
 
-  let (status, body) = post(&app, REPLY_UNREAD, json!({"session_id": SESSION_ID, "text": "推翻 T636 的做法"})).await;
-  assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-  assert!(body["detail"].as_str().is_some_and(|detail| detail.contains("shorthand-glossed: T636")), "{body}");
-  assert!(!server.events().contains("cold_read_check"), "a refused reply recorded a cold-read check");
-
   let (status, body) =
-    post(&app, REPLY_UNREAD, json!({"session_id": SESSION_ID, "text": "推翻 T636（10-05：一个代码常量）的做法"})).await;
+    post(&app, REPLY_UNREAD, json!({"session_id": SESSION_ID, "text": "推翻 T636 的做法"})).await;
+  assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+  assert!(
+    body["detail"].as_str().is_some_and(|detail| detail.contains("shorthand-glossed: T636")),
+    "{body}"
+  );
+  assert!(
+    !server.events().contains("cold_read_check"),
+    "a refused reply recorded a cold-read check"
+  );
+
+  let (status, body) = post(
+    &app,
+    REPLY_UNREAD,
+    json!({"session_id": SESSION_ID, "text": "推翻 T636（10-05：一个代码常量）的做法"}),
+  )
+  .await;
   assert_eq!(status, StatusCode::OK, "{body}");
   assert_eq!(body["unread"], json!(true));
 }
@@ -263,7 +289,10 @@ async fn an_edited_waiting_item_with_a_bare_id_is_refused_by_the_status_unread()
   .await;
 
   assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-  assert!(body["detail"].as_str().unwrap_or_default().contains("shorthand-glossed: T636"), "{body}");
+  assert!(
+    body["detail"].as_str().unwrap_or_default().contains("shorthand-glossed: T636"),
+    "{body}"
+  );
 }
 
 #[tokio::test]
@@ -271,10 +300,14 @@ async fn a_posted_reply_with_a_bare_id_is_refused_and_leaves_no_event() {
   let server = Server::new(None);
   let app = server.app();
 
-  let (status, body) = post(&app, REPLY_POST, json!({"session_id": SESSION_ID, "text": "推翻 T636 的做法"})).await;
+  let (status, body) =
+    post(&app, REPLY_POST, json!({"session_id": SESSION_ID, "text": "推翻 T636 的做法"})).await;
 
   assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-  assert!(body["detail"].as_str().is_some_and(|detail| detail.contains("shorthand-glossed: T636")), "{body}");
+  assert!(
+    body["detail"].as_str().is_some_and(|detail| detail.contains("shorthand-glossed: T636")),
+    "{body}"
+  );
   assert!(!server.events().contains("推翻 T636"), "a refused reply recorded its text");
 }
 
@@ -296,7 +329,10 @@ async fn an_unchanged_now_with_a_bare_id_passes_and_a_changed_one_is_refused() {
     json!({"session_id": SESSION_ID, "text": json!({"now": "推翻 T636 的做法"}).to_string()}),
   )
   .await;
-  assert!(!body["detail"].as_str().unwrap_or_default().contains("shorthand-glossed"), "{status} {body}");
+  assert!(
+    !body["detail"].as_str().unwrap_or_default().contains("shorthand-glossed"),
+    "{status} {body}"
+  );
 
   let (status, body) = post(
     &app,
@@ -305,5 +341,8 @@ async fn an_unchanged_now_with_a_bare_id_passes_and_a_changed_one_is_refused() {
   )
   .await;
   assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-  assert!(body["detail"].as_str().unwrap_or_default().contains("shorthand-glossed: T636"), "{body}");
+  assert!(
+    body["detail"].as_str().unwrap_or_default().contains("shorthand-glossed: T636"),
+    "{body}"
+  );
 }

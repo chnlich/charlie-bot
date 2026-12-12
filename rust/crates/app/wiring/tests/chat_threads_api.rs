@@ -30,12 +30,15 @@ const LISTING: (&str, SubsetRegister) =
   ("runtime.session_api", |hooks, late| charliebot_session_api::register(hooks, &late.handles));
 const CHAT_THREADS: (&str, SubsetRegister) =
   ("features.chat_threads", |hooks, late| charliebot_chat_threads::register(hooks, &late.handles));
-const SLACK: (&str, SubsetRegister) =
-  ("features.slack", |hooks, late| charliebot_chat_threads::platforms::slack::register(hooks, &late.handles));
-const DISCORD: (&str, SubsetRegister) =
-  ("features.discord", |hooks, late| charliebot_chat_threads::platforms::discord::register(hooks, &late.handles));
-const FEISHU: (&str, SubsetRegister) =
-  ("features.feishu", |hooks, late| charliebot_chat_threads::platforms::feishu::register(hooks, &late.handles));
+const SLACK: (&str, SubsetRegister) = ("features.slack", |hooks, late| {
+  charliebot_chat_threads::platforms::slack::register(hooks, &late.handles)
+});
+const DISCORD: (&str, SubsetRegister) = ("features.discord", |hooks, late| {
+  charliebot_chat_threads::platforms::discord::register(hooks, &late.handles)
+});
+const FEISHU: (&str, SubsetRegister) = ("features.feishu", |hooks, late| {
+  charliebot_chat_threads::platforms::feishu::register(hooks, &late.handles)
+});
 /// The server's order: the session-api's listing and per-session routes, this package, then the Slack, Discord and
 /// Feishu packages that own the origin slots.
 const SERVER: [(&str, SubsetRegister); 5] = [LISTING, CHAT_THREADS, SLACK, DISCORD, FEISHU];
@@ -87,7 +90,8 @@ fn session(id: &str, profile: TaskProfile, parent: Option<&str>) -> SessionMetad
 
 fn write_session(store: &Store, slots: &[MetadataSlot], meta: &SessionMetadata) {
   let path = store.metadata_path(&meta.id);
-  fs::create_dir_all(path.parent().expect("a session file has a directory")).expect("the session directory is created");
+  fs::create_dir_all(path.parent().expect("a session file has a directory"))
+    .expect("the session directory is created");
   fs::write(path, meta.to_json_string(slots, true)).expect("the metadata is written");
 }
 
@@ -99,14 +103,22 @@ fn seed(features: &FeatureContext) -> Corpus {
   let slots = features.hooks.metadata_slots();
   let store = &features.store;
   let mut thread = session("thread", TaskProfile::Manager, None);
-  thread.set_extra("discord_origin", json!({"guild_id": "900000000000000010", "thread_id": "900000000000000030"}));
+  thread.set_extra(
+    "discord_origin",
+    json!({"guild_id": "900000000000000010", "thread_id": "900000000000000030"}),
+  );
   let mut slack_thread = session("slack-thread", TaskProfile::Manager, None);
-  slack_thread.set_extra("slack_origin", json!({"channel_id": "C0SYNTHETIC", "thread_ts": "1767600000.000100"}));
+  slack_thread.set_extra(
+    "slack_origin",
+    json!({"channel_id": "C0SYNTHETIC", "thread_ts": "1767600000.000100"}),
+  );
   let child = session("child", TaskProfile::Manager, Some("thread"));
   let grandchild = session("grandchild", TaskProfile::Worker, Some("child"));
   let mut archived_thread = session("archived-thread", TaskProfile::Manager, None);
-  archived_thread
-    .set_extra("discord_origin", json!({"guild_id": "900000000000000010", "thread_id": "900000000000000040"}));
+  archived_thread.set_extra(
+    "discord_origin",
+    json!({"guild_id": "900000000000000010", "thread_id": "900000000000000040"}),
+  );
   archived_thread.status = SessionStatus::Archived;
   let plain = session("plain", TaskProfile::Manager, None);
   for meta in [&thread, &slack_thread, &child, &grandchild, &archived_thread, &plain] {
@@ -167,9 +179,11 @@ async fn an_empty_threads_view_lists_no_row_and_names_every_requested_id_gone() 
   let rows = json_list(send(&app, get_request("/api/sessions/chat-threads", false)).await).await;
   assert!(rows.is_empty(), "an empty Threads view lists no row");
 
-  let response = send(&app, get_request(&format!("/api/sessions/chat-threads?ids={}", plain.id), false)).await;
+  let response =
+    send(&app, get_request(&format!("/api/sessions/chat-threads?ids={}", plain.id), false)).await;
   assert_eq!(response.status(), StatusCode::OK);
-  let value: Value = serde_json::from_slice(&bytes(response).await).expect("the row refresh is JSON");
+  let value: Value =
+    serde_json::from_slice(&bytes(response).await).expect("the row refresh is JSON");
   assert_eq!(value["gone"], json!([plain.id]), "a row outside the empty view comes back gone");
 }
 
@@ -188,8 +202,10 @@ async fn the_threads_view_roots_each_thread_session_and_its_descendants() {
   assert!(!threads.contains_key(&corpus.plain));
 
   // The route lists the active members only: the archived thread session stays out.
-  let rows = json_list(send(&server.app(), get_request("/api/sessions/chat-threads", false)).await).await;
-  let expected = HashSet::from([corpus.thread, corpus.slack_thread, corpus.child, corpus.grandchild]);
+  let rows =
+    json_list(send(&server.app(), get_request("/api/sessions/chat-threads", false)).await).await;
+  let expected =
+    HashSet::from([corpus.thread, corpus.slack_thread, corpus.child, corpus.grandchild]);
   assert_eq!(row_ids(&rows), expected);
 }
 
@@ -212,9 +228,13 @@ async fn a_thread_session_nested_under_a_workspace_manager_lists_only_in_the_wor
   let app = server.app();
 
   let workspace = row_ids(&json_list(send(&app, get_request("/api/sessions/", false)).await).await);
-  let threads = row_ids(&json_list(send(&app, get_request("/api/sessions/chat-threads", false)).await).await);
+  let threads =
+    row_ids(&json_list(send(&app, get_request("/api/sessions/chat-threads", false)).await).await);
   assert!(workspace.contains(&nested.id), "the nested thread session lists in the Workspace");
-  assert!(!threads.contains(&nested.id), "the nested thread session does not list in the Threads view");
+  assert!(
+    !threads.contains(&nested.id),
+    "the nested thread session does not list in the Threads view"
+  );
 }
 
 #[tokio::test]
@@ -231,10 +251,17 @@ async fn a_top_level_thread_session_and_its_subtree_list_only_in_the_threads_vie
   let app = server.app();
 
   let workspace = row_ids(&json_list(send(&app, get_request("/api/sessions/", false)).await).await);
-  let threads = row_ids(&json_list(send(&app, get_request("/api/sessions/chat-threads", false)).await).await);
+  let threads =
+    row_ids(&json_list(send(&app, get_request("/api/sessions/chat-threads", false)).await).await);
   let subtree = HashSet::from([top.id.clone(), child.id.clone(), worker.id.clone()]);
-  assert!(subtree.is_subset(&threads), "the top-level thread session and its subtree list in the Threads view");
-  assert!(subtree.is_disjoint(&workspace), "the top-level thread session's subtree does not list in the Workspace");
+  assert!(
+    subtree.is_subset(&threads),
+    "the top-level thread session and its subtree list in the Threads view"
+  );
+  assert!(
+    subtree.is_disjoint(&workspace),
+    "the top-level thread session's subtree does not list in the Workspace"
+  );
 }
 
 #[tokio::test]
@@ -270,11 +297,19 @@ async fn the_workspace_and_threads_lists_partition_the_active_rows() {
   let shape = keys(row_for(&workspace, &corpus.plain));
   for row in &threads {
     let id = row["id"].as_str().expect("a row has an id");
-    let meta =
-      server.features.store.get_session(id).await.expect("the row's session reads").expect("the row's session exists");
+    let meta = server
+      .features
+      .store
+      .get_session(id)
+      .await
+      .expect("the row's session reads")
+      .expect("the row's session exists");
     let values = server.features.store.session_metadata_value(&meta);
     for field in shape.difference(&keys(row)) {
-      assert!(values.get(field).is_none_or(Value::is_null), "{field} is absent from a Threads row but holds a value");
+      assert!(
+        values.get(field).is_none_or(Value::is_null),
+        "{field} is absent from a Threads row but holds a value"
+      );
     }
   }
 }
@@ -289,13 +324,19 @@ async fn the_threads_route_serves_its_own_body_on_every_repeat() {
   let threads = bytes(send(&app, get_request("/api/sessions/chat-threads", false)).await).await;
   assert_ne!(workspace, threads);
   assert_eq!(bytes(send(&app, get_request("/api/sessions/", false)).await).await, workspace);
-  assert_eq!(bytes(send(&app, get_request("/api/sessions/chat-threads", false)).await).await, threads);
+  assert_eq!(
+    bytes(send(&app, get_request("/api/sessions/chat-threads", false)).await).await,
+    threads
+  );
 
   let gzip = send(&app, get_request("/api/sessions/chat-threads", true)).await;
   assert_eq!(gzip.headers()[header::CONTENT_ENCODING], "gzip");
   assert_eq!(gzip.headers()[header::VARY], "Accept-Encoding");
   let gzip_threads = bytes(gzip).await;
-  assert_eq!(bytes(send(&app, get_request("/api/sessions/chat-threads", true)).await).await, gzip_threads);
+  assert_eq!(
+    bytes(send(&app, get_request("/api/sessions/chat-threads", true)).await).await,
+    gzip_threads
+  );
   assert_ne!(bytes(send(&app, get_request("/api/sessions/", true)).await).await, gzip_threads);
 }
 
@@ -306,11 +347,13 @@ async fn the_threads_route_wins_over_the_per_session_route() {
   let app = server.app();
 
   let rows = json_list(send(&app, get_request("/api/sessions/chat-threads", false)).await).await;
-  let expected = HashSet::from([corpus.thread.clone(), corpus.slack_thread, corpus.child, corpus.grandchild]);
+  let expected =
+    HashSet::from([corpus.thread.clone(), corpus.slack_thread, corpus.child, corpus.grandchild]);
   assert_eq!(row_ids(&rows), expected);
 
   // The session-api's per-session route still answers the ids the static path does not claim.
-  let per_session = send(&app, get_request(&format!("/api/sessions/{}", corpus.thread), false)).await;
+  let per_session =
+    send(&app, get_request(&format!("/api/sessions/{}", corpus.thread), false)).await;
   assert_eq!(per_session.status(), StatusCode::OK);
   let body = serde_json::from_slice::<Value>(&bytes(per_session).await).expect("the body is JSON");
   assert_eq!(body["id"], json!(corpus.thread));
@@ -343,10 +386,13 @@ async fn a_listened_row_carries_its_place_label_and_scope_once_its_mark_refreshe
   let root = session("listening-root", TaskProfile::Manager, None);
   write_session(&server.features.store, &slots, &root);
   let app = server.app();
-  let listed_row = |rows: Vec<Value>| rows.into_iter().find(|row| row["id"] == root.id).expect("the root lists");
+  let listed_row =
+    |rows: Vec<Value>| rows.into_iter().find(|row| row["id"] == root.id).expect("the root lists");
 
   assert!(
-    listed_row(json_list(send(&app, get_request("/api/sessions/", false)).await).await).get("listener").is_none()
+    listed_row(json_list(send(&app, get_request("/api/sessions/", false)).await).await)
+      .get("listener")
+      .is_none()
   );
 
   // The attach writes the place's listener file and marks the session's row dirty, which rebuilds the row overlay.
@@ -357,7 +403,8 @@ async fn a_listened_row_carries_its_place_label_and_scope_once_its_mark_refreshe
     label: "Slack #alerts 2023-11-14 22:13".to_string(),
     read_points: BTreeMap::new(),
   };
-  listener_files::write_listener(&home, "slack", "T1-C2-1700000000.000100", &file, &guard).expect("the file writes");
+  listener_files::write_listener(&home, "slack", "T1-C2-1700000000.000100", &file, &guard)
+    .expect("the file writes");
   drop(guard);
   mark_sidebar_dirty(&root.id);
 
@@ -395,10 +442,12 @@ async fn an_archived_listened_row_carries_its_place_on_the_archived_route() {
   let app = server.app();
   let answered = send(&app, get_request("/api/sessions/archived", false)).await;
   assert_eq!(answered.status(), StatusCode::OK);
-  let body: Value = serde_json::from_slice(&bytes(answered).await).expect("the body is a JSON object");
+  let body: Value =
+    serde_json::from_slice(&bytes(answered).await).expect("the body is a JSON object");
   let rows: Vec<Value> =
     serde_json::from_value(body["sessions"].clone()).expect("the archived page lists its sessions");
-  let listed = rows.into_iter().find(|row| row["id"] == archived.id).expect("the archived row lists");
+  let listed =
+    rows.into_iter().find(|row| row["id"] == archived.id).expect("the archived row lists");
   assert_eq!(
     listed["listener"],
     json!({"platform": "slack", "label": "Slack #alerts 2023-11-14 22:13", "scope": "thread"})

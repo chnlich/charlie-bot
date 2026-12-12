@@ -365,7 +365,7 @@ impl ServerConfig {
   }
 }
 
-/// `remote_run:` section: the build host that `dev/remote-run` sends runs to, and the state directory it uses there. A
+/// `remote_run:` section: the build hosts that `dev/remote-run` sends runs to, and the state directory it uses there. A
 /// top-level section, not `server:` keys, because a live release refuses unknown `server:` keys: a host sets this
 /// section while the previous release still runs. The runner and the local work guard's refusal read these keys on
 /// each run, so an edit reaches the next run without a server restart.
@@ -376,6 +376,10 @@ pub struct RemoteRunConfig {
   /// runner stops with exit 2 and names this key.
   #[serde(default)]
   pub host: Option<String>,
+  /// The ssh aliases of the build hosts, in the order a run tries them. It has no default. The runner reads `host`
+  /// until it reads this list; a config may set either key or both.
+  #[serde(default)]
+  pub hosts: Vec<String>,
   /// The runner's state directory on the build host, relative to its home.
   #[serde(default = "default_remote_base")]
   pub remote_base: String,
@@ -383,7 +387,7 @@ pub struct RemoteRunConfig {
 
 impl Default for RemoteRunConfig {
   fn default() -> Self {
-    Self { host: None, remote_base: default_remote_base() }
+    Self { host: None, hosts: Vec::new(), remote_base: default_remote_base() }
   }
 }
 
@@ -1776,7 +1780,10 @@ mod tests {
     assert!(cfg.server.enable_local_work_guard);
     assert!(cfg.server.enable_foreground_guard_alert);
     assert!(cfg.server.enable_offline_shell);
-    assert_eq!(cfg.remote_run, RemoteRunConfig { host: None, remote_base: "scripts/remote-run".to_string() });
+    assert_eq!(
+      cfg.remote_run,
+      RemoteRunConfig { host: None, hosts: Vec::new(), remote_base: "scripts/remote-run".to_string() }
+    );
     assert_eq!(member_ids(cfg.backends.pool("pool").unwrap()), ["claude-fable"]);
     let option = cfg.get_backend_option("claude-fable").unwrap();
     assert_eq!(
@@ -1811,6 +1818,14 @@ mod tests {
     assert!(!cfg.server.enable_local_work_guard);
     assert_eq!(cfg.remote_run.host.as_deref(), Some("build-host"));
     assert_eq!(cfg.remote_run.remote_base, "scripts/remote-run");
+  }
+
+  #[test]
+  fn the_runner_section_takes_the_host_list_beside_the_host_key() {
+    let home = home_with("remote_run:\n  host: build-a\n  hosts: [build-a, build-b]\nvoice: {}\n");
+    let cfg = load(&home).unwrap();
+    assert_eq!(cfg.remote_run.host.as_deref(), Some("build-a"));
+    assert_eq!(cfg.remote_run.hosts, ["build-a", "build-b"]);
   }
 
   #[test]

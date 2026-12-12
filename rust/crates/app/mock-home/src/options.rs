@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 /// artifact-comment bubble and an open sudo request (`bubble_and_pending`). Version 19 copies version 18 and changes
 /// only the files it declares: the ledger leaves out the calls of the model with no list price, the home holds a
 /// synthetic Claude credential (`claude_credential`), the fixture session holds the artifact page its bubble names, and
-/// the manifest declares those files with their total byte count (`declared_files`).
+/// the manifest declares those files with their total byte count (`declared_files`). Version 19 also names
+/// `UNHOSTED_HOME_ROOT` as the home's final path in its artifact links and run records, where earlier versions name the
+/// output path (`names_output_path`), so no file of it carries the path of the host that generated it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, ValueEnum)]
 pub enum DataVersion {
   #[value(name = "14")]
@@ -74,6 +76,12 @@ impl DataVersion {
   /// Whether the fixture session holds the artifact page that its bubble names (`bubble_and_pending`).
   pub(crate) fn seeds_fixture_artifact_page(self) -> bool {
     self >= DataVersion::V19
+  }
+
+  /// Whether the artifact links and run records name the output path, as versions before 19 do. A version 19 home names
+  /// `UNHOSTED_HOME_ROOT` instead (`generate`).
+  pub(crate) fn names_output_path(self) -> bool {
+    self < DataVersion::V19
   }
 
   /// Whether the manifest declares the files beside the sessions and their total byte count (`declared_files`).

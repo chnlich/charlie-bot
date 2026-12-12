@@ -36,6 +36,7 @@ use crate::transport::follow;
 use crate::transport::identity::{self, ProcessIdentity};
 use crate::transport::kill;
 use crate::transport::rotation::rotate_stale_transport;
+use crate::transport::run_gate;
 use crate::transport::spawn::{self, AgentChild, RawStdin, SpawnSetup, SpawnSpec, read_stderr_tail};
 use charliebot_services::child_env::AgentBaseEnvironment;
 
@@ -256,10 +257,7 @@ impl AgentRunner {
     let original_program = command.first().context("backend command is empty")?.clone();
     let (program, args): (OsString, Vec<OsString>) =
       if request.child_waits_for_spawn_callback && transport != TransportKind::FinalStdout {
-        let mut args =
-          vec!["-c".into(), "kill -STOP $$; exec \"$@\"".into(), "charliebot-run-gate".into(), original_program.into()];
-        args.extend(command.iter().skip(1).cloned().map(Into::into));
-        ("/bin/sh".into(), args)
+        run_gate::gated_argv(original_program.into(), command.iter().skip(1).cloned().map(Into::into).collect())
       } else {
         (original_program.into(), command.iter().skip(1).cloned().map(Into::into).collect())
       };
@@ -497,10 +495,7 @@ impl AgentRunner {
       }
     };
     if request.child_waits_for_spawn_callback {
-      let mut gated = vec!["-c".into(), "kill -STOP $$; exec \"$@\"".into(), "charliebot-run-gate".into(), program];
-      gated.extend(args);
-      program = "/bin/sh".into();
-      args = gated;
+      (program, args) = run_gate::gated_argv(program, args);
     }
     let spec = SpawnSpec::new(
       program,
@@ -602,10 +597,7 @@ impl AgentRunner {
       watchdog::new_final_stdout_watch(&self.backend, self.launch.resume_session_id.as_deref(), log_dir, &request.cwd)
         .await?;
     if request.child_waits_for_spawn_callback {
-      let mut args = vec!["-c".into(), "kill -STOP $$; exec \"$@\"".into(), "charliebot-run-gate".into(), spec.program];
-      args.extend(spec.args);
-      spec.program = "/bin/sh".into();
-      spec.args = args;
+      (spec.program, spec.args) = run_gate::gated_argv(spec.program, spec.args);
     }
     let gated = request.child_waits_for_spawn_callback;
     let stdin_mode = if stdin_prompt.is_some() { RawStdin::Piped } else { RawStdin::Null };

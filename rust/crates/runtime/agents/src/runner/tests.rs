@@ -133,6 +133,64 @@ async fn gated_child_waits_until_spawn_callback_finishes() {
   assert!(marker.exists());
 }
 
+/// An npm upgrade retires the CLI's symlink before it restores the CLI, so the gate finds the command missing for a
+/// moment. The gate polls until the command returns, and the child then runs with exit code 0.
+#[tokio::test]
+#[ignore = "integration"]
+async fn gated_child_waits_for_a_command_that_an_upgrade_restores() {
+  let root = tempfile::tempdir().unwrap();
+  let target = root.path().join("npm-prefix").join("claude");
+  let link = root.path().join("bin").join("claude");
+  fs::create_dir_all(target.parent().unwrap()).unwrap();
+  fs::create_dir_all(link.parent().unwrap()).unwrap();
+  std::os::unix::fs::symlink(&target, &link).unwrap();
+  let marker = root.path().join("backend-started");
+  let logs = root.path().join("logs");
+  let runner = AgentRunner::new(
+    "shell",
+    Box::new(ShellBackend::starting(link)),
+    LaunchArgs {
+      log_dir: Some(logs.clone()),
+      extra_flags: Vec::new(),
+      buffer_limit: None,
+      instructions_content: None,
+      instructions_file: None,
+      resume_session_id: None,
+      cgroup_session_id: None,
+      remote_launch: None,
+      backend_kwargs: serde_json::Map::new(),
+      manager_turn: false,
+    },
+  );
+  let mut request = test_request(
+    "prompt".to_string(),
+    root.path().to_path_buf(),
+    Env::from([
+      ("PATH".to_string(), "/bin".to_string()),
+      ("MARKER".to_string(), marker.to_string_lossy().into_owned()),
+    ]),
+    root.path().join("cgroups"),
+  );
+  request.gate_child_until_on_spawn();
+  request.on_spawn = Some(Arc::new(move |_| {
+    let target = target.clone();
+    Box::pin(async move {
+      // The gate opens once this returns, so the restore lands inside the gate's poll window.
+      tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(275)).await;
+        write_executable(&target, "#!/bin/sh\ntouch \"$MARKER\"\nprintf '%s\\n' '{\"type\":\"result\"}'\n");
+      });
+      Ok(())
+    })
+  }));
+
+  let outcome = tokio::time::timeout(Duration::from_secs(30), runner.run(request)).await.unwrap().unwrap();
+
+  assert_eq!(outcome.exit_code, Some(0));
+  assert!(marker.exists());
+  assert!(fs::read_to_string(logs.join(RAW_LOG_NAME)).unwrap().contains("\"type\":\"result\""));
+}
+
 /// Kills the child a test pinned when the test ends, so a failed assertion leaves no stopped process behind.
 struct PinnedChildCleanup(Arc<Mutex<Option<ProcessIdentity>>>);
 
@@ -1007,19 +1065,43 @@ struct ShellBackend {
   pool_fill: Mutex<Option<PoolFill>>,
   /// Prepended to PATH in `prepare_env`, the way codex, antigravity and charlie-code put their CLI directory first.
   path_prepend: Option<PathBuf>,
+  /// The executable `build_command` starts in place of `/bin/sh`, with `script` ignored.
+  program: Option<PathBuf>,
 }
 
 impl ShellBackend {
   fn new(script: impl Into<String>) -> Self {
-    Self { script: script.into(), refusal: None, pool_fill: Mutex::new(None), path_prepend: None }
+    Self { script: script.into(), refusal: None, pool_fill: Mutex::new(None), path_prepend: None, program: None }
   }
 
   fn refusing_uploads(script: impl Into<String>, refusal: &str) -> Self {
-    Self { script: script.into(), refusal: Some(refusal.to_string()), pool_fill: Mutex::new(None), path_prepend: None }
+    Self {
+      script: script.into(),
+      refusal: Some(refusal.to_string()),
+      pool_fill: Mutex::new(None),
+      path_prepend: None,
+      program: None,
+    }
   }
 
   fn prepending_path(script: impl Into<String>, directory: PathBuf) -> Self {
-    Self { script: script.into(), refusal: None, pool_fill: Mutex::new(None), path_prepend: Some(directory) }
+    Self {
+      script: script.into(),
+      refusal: None,
+      pool_fill: Mutex::new(None),
+      path_prepend: Some(directory),
+      program: None,
+    }
+  }
+
+  fn starting(program: PathBuf) -> Self {
+    Self {
+      script: String::new(),
+      refusal: None,
+      pool_fill: Mutex::new(None),
+      path_prepend: None,
+      program: Some(program),
+    }
   }
 
   fn filling_the_blocking_pool(
@@ -1027,7 +1109,13 @@ impl ShellBackend {
     filled: tokio::sync::oneshot::Sender<()>,
     release: std::sync::mpsc::Receiver<()>,
   ) -> Self {
-    Self { script: script.into(), refusal: None, pool_fill: Mutex::new(Some((filled, release))), path_prepend: None }
+    Self {
+      script: script.into(),
+      refusal: None,
+      pool_fill: Mutex::new(Some((filled, release))),
+      path_prepend: None,
+      program: None,
+    }
   }
 }
 
@@ -1113,7 +1201,10 @@ impl AgentBackend for ShellBackend {
     }
   }
   fn build_command(&self, _: &str) -> anyhow::Result<Vec<String>> {
-    Ok(vec!["/bin/sh".to_string(), "-c".to_string(), self.script.clone()])
+    match &self.program {
+      Some(program) => Ok(vec![program.display().to_string()]),
+      None => Ok(vec!["/bin/sh".to_string(), "-c".to_string(), self.script.clone()]),
+    }
   }
   fn prepare_env(&self, env: Env) -> anyhow::Result<Env> {
     if let Some((filled, release)) = self.pool_fill.lock().expect("pool fill state is not poisoned").take() {

@@ -131,9 +131,10 @@ git -C "$REPO_ROOT" merge-base --is-ancestor "$COMMIT" origin/main 2> /dev/null 
 
 # ci_run_id: the newest push run of the ci.yml workflow for COMMIT whose release-build job succeeded: that job built the
 # release's artifact.
-# The workflow is named by its file: gh cannot resolve the display name CI, which two workflows share. gh's stderr is
-# not redirected, so gh's own error reaches the user. The function returns 3 when a gh call fails and 1 when no run
-# qualifies. gh filters its own JSON; the preflight runs before any release binary is downloaded.
+# The workflow is named by its file: a display name can be shared by two workflows or changed, and the file name
+# cannot. gh's stderr is not redirected, so gh's own error reaches the user. The function returns 3 when a gh call
+# fails and 1 when no run qualifies. gh filters its own JSON; the preflight runs before any release binary is
+# downloaded.
 ci_run_id() {
   local id runs green
   runs="$(gh run list --repo "$REPO_SLUG" --workflow ci.yml --commit "$COMMIT" --limit 20 \

@@ -180,11 +180,11 @@ fn preflight_refuses_a_commit_without_a_green_release_build_run(case: &str) {
   );
 }
 
-/// The stub gh refuses the display name CI, which two workflows share, so this release passes only when the lookup
-/// names the workflow by its file, ci.yml.
+/// The stub gh refuses a display name, as it would for a name that two workflows share, so this release passes only
+/// when the lookup names the workflow by its file, ci.yml.
 #[test]
 #[ignore = "integration"]
-fn test_a_release_finds_the_ci_run_by_its_workflow_file_when_two_workflows_share_the_name_ci() {
+fn test_a_release_finds_the_ci_run_by_its_workflow_file_when_the_display_name_is_shared() {
   let world = World::new();
 
   let run = world.release(&world.on_main);

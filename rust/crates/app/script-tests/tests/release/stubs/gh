@@ -28,8 +28,8 @@ case "$1 $2" in
     cat "$behavior/slug"
     ;;
   "run list")
-    # The repository has two workflows named CI, so gh resolves only the file name: any other selector fails with the
-    # live gh's text for the shared name. The ci.yml runs answer from the runs file; a non-empty runs_error file is the
+    # Only the file name answers, so a reader that selects a workflow by its display name fails here, as it would when
+    # two workflows share that name. The ci.yml runs answer from the runs file; a non-empty runs_error file is the
     # failure of that query itself.
     workflow=
     previous=

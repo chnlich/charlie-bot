@@ -579,7 +579,7 @@ Push the branch and open one pull request against `main` through the posting scr
 
 When the body names pending measurements, add `--draft` to the pr-create command (category rule).
 
-The body carries the direction's evidence under a `## Evidence` heading; the CI contract check rejects a pull request without it.
+The body carries the direction's evidence under a `## Evidence` heading; the `contract-check` job of `pr-body.yml` rejects a pull request without it.
 One pull request per round is the unit that CI and the reviewer check.
 
 ## Step 6: make the head current, then review the diff
@@ -784,11 +784,11 @@ Each step either clears the failure or names the main run that blocks the merge.
 
 ## Step 8: repair main first when main is red
 
-Main's CI state is the newest CI run on `main`:
+Main's CI state is the newest run of `ci.yml` on `main`:
 
     gh run list --repo "$IMPROVE_REPOSITORY" --branch main --workflow ci.yml --limit 1 --json databaseId,status,conclusion,headSha
 
-`--workflow` takes the workflow's file name: `ci.yml` resolves, and the display name `CI` does not.
+`--workflow` takes the workflow's file name, which stays unique when a display name is shared or changed.
 
 When that run is in progress, wait for it by re-checking in calls of 60 seconds or less.
 Each call reads the run once with `gh run view <run-id> --repo "$IMPROVE_REPOSITORY" --json status,conclusion`.

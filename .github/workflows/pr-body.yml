@@ -1,4 +1,4 @@
-name: CI
+name: PR body contract
 
 on:
   pull_request:

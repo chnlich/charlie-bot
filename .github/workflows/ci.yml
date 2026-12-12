@@ -36,6 +36,14 @@ jobs:
           dev/check-session-origin.sh
           dev/check-session-origin.sh --self-test
 
+      # The workflow-name guard: two workflow files that declare one name fail the job, so a reader that selects a run
+      # by display name cannot pick up the other workflow's run. The self-test proves on fixtures that equal names fail.
+      # It needs git alone, so it runs before the installs.
+      - name: Check workflow names
+        run: |
+          dev/check-workflow-names.sh
+          dev/check-workflow-names.sh --self-test
+
       - name: Install integration selector dependencies
         run: npm ci --prefix dev/integration-selection --ignore-scripts --no-audit --no-fund
 

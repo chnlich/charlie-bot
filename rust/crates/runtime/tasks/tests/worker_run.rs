@@ -53,6 +53,8 @@ use time::{Duration as TimeDuration, OffsetDateTime};
 
 /// The id of the priority pool that the Auto sessions of the failover tests run on.
 const AUTO_POOL_ID: &str = "auto";
+/// A task branch that a dispatch names as the start of a later task. Its name carries the task-branch prefix.
+const TASK_BRANCH: &str = "charliebot/task-1797030682-5aa9e482";
 
 /// The bound every wait in this file uses. The integration runner shares its CPUs with the build and the other
 /// selected tests, so a state that takes milliseconds locally can take seconds there; a wait reaches this bound only
@@ -342,6 +344,50 @@ async fn bare_branch_base_behind_starts_from_origin_tip() -> anyhow::Result<()> 
   settle_until(|| Ok(!stack.run_ids_of_kind(&manager.id, RunKind::ManagerTurn)?.is_empty())).await?;
   settle_node(&stack, &manager.id).await?;
   Ok(())
+}
+
+/// A work run dispatched from another task's branch starts at that branch's tip, and the run records main as its landing
+/// base: the task branch is only the start point.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_work_run_from_a_task_branch_starts_there_and_lands_on_main() -> anyhow::Result<()> {
+  let dir = tempfile::tempdir()?;
+  let scripts = Scripts::new(vec![result_script("implemented")]);
+  let stack = scripted_stack(&scripts).await?;
+  let (repo, origin) = init_repo_with_origin(dir.path())?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let mut task = implement_task(&repo, "## Goal\n\ncontinue the task branch\n");
+  task.base_branch = Some(TASK_BRANCH.to_string());
+  let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(task)).await?;
+  let task_tip = push_task_branch(dir.path(), &origin, TASK_BRANCH, "task-extra.txt")?;
+  // The run names no base of its own, so the task spec's base is the start, as a first run's dispatch has it.
+  let run = RunRecord { base_branch: None, ..work_run(&worker.id, "run-work", Some(&repo)) };
+  register_run(&stack, run, "## Goal\n\ncontinue the task branch\n").await?;
+  stack.adapter.launch(&worker.id, "run-work")?;
+
+  assert_eq!(stack.wait_terminal(&worker.id, "run-work").await?, RunOutcomeKind::Success);
+  let work = stack.store().read_run_sync(&worker.id, "run-work")?.expect("the run is recorded");
+  let worktree = work.worktree_path.clone().expect("a repository work Run has a worktree");
+  assert_eq!(synthetic_git(Path::new(&worktree), &["rev-parse", "HEAD"])?, task_tip, "the work starts at the task tip");
+  assert_eq!(work.base_branch.as_deref(), Some("origin/main"), "the landing base is the default branch");
+  settle_until(|| Ok(!stack.run_ids_of_kind(&manager.id, RunKind::ManagerTurn)?.is_empty())).await?;
+  settle_node(&stack, &manager.id).await?;
+  Ok(())
+}
+
+/// Push a task branch to origin from a second clone, with one commit of its own that main does not hold. Returns the
+/// branch's tip.
+fn push_task_branch(dir: &Path, origin: &Path, branch: &str, file: &str) -> anyhow::Result<String> {
+  let second = dir.join("task-branch");
+  synthetic_git(dir, &["clone", "-q", &origin.display().to_string(), &second.display().to_string()])?;
+  synthetic_git(&second, &["config", "user.email", "t@example.com"])?;
+  synthetic_git(&second, &["config", "user.name", "t"])?;
+  synthetic_git(&second, &["switch", "-q", "-c", branch])?;
+  std::fs::write(second.join(file), "task branch\n")?;
+  synthetic_git(&second, &["add", "-A"])?;
+  synthetic_git(&second, &["commit", "-q", "-m", "task branch extra"])?;
+  synthetic_git(&second, &["push", "-q", "origin", branch])?;
+  synthetic_git(&second, &["rev-parse", "HEAD"])
 }
 
 /// A repository work run whose task names an `improve_host` runs where the improve launcher decides: the server prepares

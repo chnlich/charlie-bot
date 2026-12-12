@@ -20,6 +20,7 @@ use super::junit::TestId;
 use crate::git;
 use crate::github_api::run_gh;
 use crate::land_queue;
+use crate::work_branch;
 
 pub(super) const GIT_READ_TIMEOUT: Duration = Duration::from_secs(30);
 pub(super) const GIT_WRITE_TIMEOUT: Duration = Duration::from_secs(120);
@@ -158,13 +159,15 @@ impl TaskLanding {
     branch_name: &str,
   ) -> anyhow::Result<Self> {
     let (repo, origin_on_github) = git::origin_repo_info(Path::new(repo_path)).await?;
+    // A task branch is a start point, never the base a landing writes; see `work_branch::land_base`.
+    let base_branch = work_branch::land_base(Path::new(repo_path), base_branch).await?;
     Ok(Self {
       session_id: session_id.to_string(),
       repo,
       origin_on_github,
       worktree: PathBuf::from(worktree),
       repo_path: PathBuf::from(repo_path),
-      base_branch: base_branch.to_string(),
+      base_branch,
       branch_name: branch_name.to_string(),
       session_dir,
       queue_program: PathBuf::from("charliebot"),

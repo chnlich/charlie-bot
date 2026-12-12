@@ -15,8 +15,10 @@
 //! branch. The section is part of the spec, so the worker, the reviewer and the server read one statement, and a later
 //! message cannot change it. `charliebot delegate` checks the section at dispatch (`validate`); the server reads it
 //! through `of_task`, which treats every spec that does not declare `branch` on a repo implement task as a landing.
-//! The work run's start checks that an implement task's base is a branch origin holds (`require_published_base`),
-//! because every landing fetches `origin/<base>` before it can publish or land anything.
+//! The work run's start checks that an implement task's landing base is a branch origin holds
+//! (`require_published_base`), because every landing fetches `origin/<landing base>` before it can publish or land
+//! anything. A task branch start is a start point only: its work lands on the default branch, so only another base is
+//! judged.
 
 use charliebot_core::git::strip_remote_ref;
 use charliebot_store::metadata::{TaskSpec, TaskType};
@@ -89,7 +91,7 @@ pub fn validate(spec: &str, task_type: TaskType, repo: Option<&str>, base_branch
   Ok(())
 }
 
-/// The start check of a work run: an implement task's base must be a branch that origin holds. Its review run's
+/// The start check of a work run: an implement task's landing base must be a branch that origin holds. Its review run's
 /// `charliebot land` fetches `origin/<base>` before it publishes or lands anything, so a base that only the local
 /// repository holds cannot be delivered, whatever the work does. A task that never lands has no fetch to fail.
 pub fn require_published_base(task_type: Option<TaskType>, base: &str, published: bool) -> Result<(), String> {

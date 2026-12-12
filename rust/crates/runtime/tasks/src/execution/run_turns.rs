@@ -14,6 +14,7 @@ use crate::no_work;
 use crate::prompts::{self, PromptSnapshot};
 use crate::session_anchors;
 use crate::task_input_prompt::compose_input_prompt;
+use crate::work_branch::{self, TASK_BRANCH_PREFIX};
 use crate::worker::{self, Worker, WorkerSpec};
 use anyhow::{Context, anyhow};
 use charliebot_agents::backend_pool;
@@ -611,18 +612,24 @@ impl TaskExecutionAdapter {
         }
       };
     let branch_name = run.branch_name.clone().unwrap_or_else(|| {
-      format!("charliebot/task-{}-{}", time::OffsetDateTime::now_utc().unix_timestamp(), &run.id[..8])
+      format!("{TASK_BRANCH_PREFIX}{}-{}", time::OffsetDateTime::now_utc().unix_timestamp(), &run.id[..8])
     });
     let worktree_root = PathBuf::from(&cfg.paths.worktree_dir);
     fs::create_dir_all(&worktree_root)
       .with_context(|| format!("creating worktree root {}", worktree_root.display()))?;
     let worktree_path = worktree_root.join(git::git_worktree_dir_name(&branch_name));
     let resolution = git::resolve_base_branch(repo_path, &base_branch, remote_tip.as_deref()).await?;
-    // Judged before the worktree exists: a base that origin lacks would fail the review's landing after the whole work.
+    // The record names the landing base. The start point is the requested base, which the worktree is cut from and
+    // which the returned value keeps for the worker's prompt. A task branch start lands on the default branch, which
+    // origin holds, so only another landing base is judged for publication.
+    let landing_base = work_branch::land_base(repo_path, &base_branch).await?;
+    let landing_published = landing_base != base_branch || resolution.published;
+    // Judged before the worktree exists: a landing base that origin lacks would fail the review's landing after the
+    // whole work.
     delivery_mode::require_published_base(
       meta.task.as_ref().and_then(|task| task.task_type),
-      &resolution.canonical,
-      resolution.published,
+      &landing_base,
+      landing_published,
     )
     .map_err(anyhow::Error::msg)?;
     git::git_add_worktree(repo_path, &resolution, &branch_name, &worktree_path).await?;
@@ -636,7 +643,7 @@ impl TaskExecutionAdapter {
         &run.id,
         Map::from_iter([
           (OBSERVATION_REPO_PATH.to_string(), json!(repo_path.to_string_lossy())),
-          (OBSERVATION_BASE_BRANCH.to_string(), json!(base_branch)),
+          (OBSERVATION_BASE_BRANCH.to_string(), json!(landing_base)),
           (OBSERVATION_BRANCH_NAME.to_string(), json!(branch_name)),
           (OBSERVATION_WORKTREE_PATH.to_string(), json!(worktree_path.to_string_lossy())),
         ]),

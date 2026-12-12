@@ -126,6 +126,12 @@ impl ListPrice {
     }
   }
 
+  /// The USD of `tokens` at this row's base rates, whatever the prompt length. A whole run row holds the requests of a
+  /// run, which are not priced one by one, so it takes the base rate.
+  pub fn base_usd(&self, tokens: TokenCounts) -> Result<f64, PriceError> {
+    self.base().usd(self.model, &tokens)
+  }
+
   /// The USD of one request's `tokens` at this row's rates. The request's prompt picks the long-prompt tier when the row
   /// has one and the prompt is over its threshold. A category the request uses with no rate is an error.
   pub fn usd(&self, tokens: TokenCounts) -> Result<f64, PriceError> {
@@ -544,6 +550,24 @@ static LIST_PRICES: &[ListPrice] = &[
     read_on: READ_ON,
   },
   ListPrice {
+    model: "gpt-6-sol",
+    input: 2.00,
+    cache_read: 0.20,
+    cache_write: Some(2.50),
+    cache_write_1h: None,
+    output: 10.00,
+    long_prompt: Some(LongPrompt {
+      above_tokens: 272_000.0,
+      input: 4.00,
+      cache_read: 0.40,
+      cache_write: Some(5.00),
+      cache_write_1h: None,
+      output: 15.00,
+    }),
+    source_url: OPENAI,
+    read_on: READ_ON,
+  },
+  ListPrice {
     model: "gpt-6.1-sol",
     input: 2.00,
     cache_read: 0.10,
@@ -850,6 +874,16 @@ mod tests {
   }
 
   #[test]
+  fn a_gpt_6_sol_cache_write_costs_its_published_rate_at_each_prompt_tier() {
+    let price = lookup("gpt-6-sol").unwrap();
+    // 100,000 cache writes at $2.50 per million: the prompt is under the threshold, so the base tier applies.
+    close(price.usd(tokens(0.0, 0.0, 100_000.0, 0.0, 0.0)).unwrap(), 0.25);
+    // 272,001 input tokens and 1,000,000 cache writes: over the threshold, so the writes are $5.00 per million.
+    let over = price.usd(tokens(272_001.0, 0.0, 1_000_000.0, 0.0, 0.0)).unwrap();
+    close(over, (272_001.0 * 4.00 + 1_000_000.0 * 5.00) / 1_000_000.0);
+  }
+
+  #[test]
   fn codex_auto_review_has_a_row_and_is_priced_as_its_stated_basis() {
     let review = lookup("codex-auto-review").expect("codex-auto-review has a row");
     let luna = lookup("gpt-6-luna").unwrap();
@@ -889,6 +923,7 @@ mod tests {
       ("gpt-6.3-astra", 8.0, 0.40, Some(10.0), 40.0),
       ("gpt-6.2-astra", 8.0, 0.40, Some(10.0), 40.0),
       ("gpt-6.2-sol", 2.0, 0.10, Some(2.5), 10.0),
+      ("gpt-6-sol", 2.0, 0.20, Some(2.5), 10.0),
       ("claude-opus-5", 5.0, 0.50, Some(6.25), 25.0),
       ("gemini-4-neon", 3.0, 0.15, None, 15.0),
       ("gpt-5.6-terra", 2.0, 0.20, Some(2.5), 12.0),

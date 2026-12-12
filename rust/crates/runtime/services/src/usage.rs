@@ -315,25 +315,13 @@ pub struct UsageRecord {
   pub ts: String,
   pub in_fresh: i64,
   pub cache_write: i64,
-  pub cache_write_1h: i64,
+  /// The part of `cache_write` written to the 1-hour cache, for a source that splits its cache writes by TTL. `None`
+  /// when the split is unknown or the source has no TTL split; the usage page lists such a Claude row as unpriced.
+  pub cache_write_1h: Option<i64>,
   pub cache_read: i64,
   pub output: i64,
   pub in_unsplit: i64,
   pub sessions: Vec<String>,
-}
-
-/// The cache writes of one usage object that were written with a one-hour duration. An object with no duration split
-/// has none.
-pub fn cache_write_1h_of(usage: &Map<String, Value>) -> anyhow::Result<i64> {
-  let Some(split) = usage.get(USAGE_CACHE_CREATION).and_then(Value::as_object) else {
-    return Ok(0);
-  };
-  match split.get(USAGE_EPHEMERAL_1H_INPUT_TOKENS) {
-    None => Ok(0),
-    Some(value) => value.as_i64().with_context(|| {
-      format!("usage {USAGE_CACHE_CREATION}.{USAGE_EPHEMERAL_1H_INPUT_TOKENS} is not an integer: {value}")
-    }),
-  }
 }
 
 impl UsageRecord {
@@ -355,6 +343,44 @@ pub enum FetchOutcome {
   Skipped,
   /// The fetch read no entry. The account's `last_error` says why.
   Failed,
+}
+
+/// The usage source of Claude Code. Its transcripts are the native rows, and its runs without a transcript are split
+/// per call by the usage capture.
+pub const CLAUDE_CODE_SOURCE: &str = "Claude Code";
+
+/// The 1-hour part of one message's cache writes, from its `cache_creation` split. A message with no cache write has no
+/// 1-hour part, so the result is `Some(0)`. A message that writes gives `None` when it carries no split. A split whose
+/// 5-minute and 1-hour parts do not add up to `cache_write` fails, naming `record_id`.
+pub fn cache_write_1h_split(
+  usage: &Map<String, Value>,
+  cache_write: i64,
+  record_id: &str,
+) -> anyhow::Result<Option<i64>> {
+  if cache_write == 0 {
+    return Ok(Some(0));
+  }
+  let Some(Value::Object(split)) = usage.get(USAGE_CACHE_CREATION) else {
+    return Ok(None);
+  };
+  let five_minute = split_count(split, "ephemeral_5m_input_tokens")?;
+  let one_hour = split_count(split, USAGE_EPHEMERAL_1H_INPUT_TOKENS)?;
+  if five_minute + one_hour != cache_write {
+    bail!(
+      "{record_id}: cache_creation splits {five_minute} + {one_hour} tokens, not the {cache_write} cache-write tokens"
+    );
+  }
+  Ok(Some(one_hour))
+}
+
+/// One count of a `cache_creation` split: a missing or falsy value is 0, and a truthy one must be an integer.
+fn split_count(split: &Map<String, Value>, key: &str) -> anyhow::Result<i64> {
+  match split.get(key) {
+    Some(value) if is_truthy(value) => {
+      value.as_i64().with_context(|| format!("cache_creation {key} is not an integer: {value}"))
+    }
+    Some(_) | None => Ok(0),
+  }
 }
 
 /// One account of a source on the quota panel, kept by the source between rounds (`QuotaAccount`). `provider` and

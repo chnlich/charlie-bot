@@ -8,9 +8,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, bail};
 
-use super::{backend_verdict, capture_charliebot, capture_runs, capture_usage, rebuild_run_records, thread_row_model};
+use super::{capture_charliebot, capture_runs, capture_usage};
 use crate::count::Count;
 use crate::ledger::{LedgerRow, UsageLedger};
+use crate::rebuild::rebuild_run_records;
+use crate::run_fields::{backend_verdict, thread_row_model};
+use crate::run_split::mark_keep_whole;
 use charliebot_core::config::{self, CharlieBotConfig, ConfigSchema};
 use charliebot_services::usage::{
   NativeCacheRead, RecordKind, UsageOps, UsageRecord, UsageSource, UsageSourceImpl, file_signature,
@@ -62,10 +65,10 @@ impl UsageSourceImpl for External {
         ts: TS_A.into(),
         in_fresh: 4,
         cache_write: 0,
-        cache_write_1h: 0,
         cache_read: 1,
         in_unsplit: 0,
         output: 3,
+        cache_write_1h: None,
         sessions: vec!["external-session".into()],
       }],
     ))
@@ -174,9 +177,9 @@ fn stub_record(item: &Value, source: &str, account: &str) -> anyhow::Result<Usag
     ts: text("ts")?,
     in_fresh: count("in_fresh")?,
     cache_write: count("cache_write")?,
-    cache_write_1h: 0,
     cache_read: count("cache_read")?,
     in_unsplit: 0,
+    cache_write_1h: None,
     output: count("output")?,
     sessions,
   })
@@ -1211,10 +1214,10 @@ fn charliebot_capture_reparses_a_file_the_bare_signature_recorded() {
     ts: "2026-09-11T20:00:00+00:00".into(),
     in_fresh: 100,
     cache_write: 0,
-    cache_write_1h: 0,
     cache_read: 0,
     in_unsplit: 0,
     output: 5,
+    cache_write_1h: None,
     sessions: Vec::new(),
   };
   let bare = file_signature(&metadata);
@@ -1290,7 +1293,7 @@ fn rebuild_run_records_recomputes_a_row_from_its_raw_run_and_refuses_a_missing_o
     .unwrap();
   drop(stale);
 
-  assert_eq!(rebuild_run_records(&mut ledger, HOST, &config, &registry).unwrap(), 1);
+  assert_eq!(rebuild_run_records(&mut ledger, HOST, &config, &registry, &[]).unwrap().rewritten, 1);
   let rows = page_rows(&mut ledger);
   let swe = row(&rows, "charlie-bot", "swe-2");
   assert_eq!((swe.in_fresh.int(), swe.cache_read.int(), swe.output.int()), (69_762, 3_901_760, 42_556));
@@ -1305,10 +1308,50 @@ fn rebuild_run_records_recomputes_a_row_from_its_raw_run_and_refuses_a_missing_o
   let stale = Connection::open(&ledger_path).unwrap();
   stale.execute("UPDATE usage SET in_fresh = 3971522, cache_read = 0 WHERE record_id = 'run:r1'", []).unwrap();
   drop(stale);
-  let error = rebuild_run_records(&mut ledger, HOST, &config, &registry).unwrap_err();
+  let error = rebuild_run_records(&mut ledger, HOST, &config, &registry, &[]).unwrap_err();
   assert!(format!("{error:#}").contains("is missing"), "{error:#}");
   let rows = page_rows(&mut ledger);
   assert_eq!(row(&rows, "charlie-bot", "swe-2").in_fresh.int(), 3_971_522, "a failed rebuild writes nothing");
+}
+
+/// A Claude Code run whose one message holds 30 input tokens while its result says 31.
+const CLAUDE_MISMATCH: &str = r#"{"type": "assistant", "message": {"id": "m1", "model": "vendor/claude-model", "usage": {"input_tokens": 30, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 4}}}
+{"type": "result", "usage": {"input_tokens": 31, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 4}}
+"#;
+
+/// A rebuild that meets a Claude Code run which does not add up writes no row, not even the native row it would
+/// rewrite first. The mismatched run is kept whole at capture, so the ledger holds it, then its mark is removed.
+#[test]
+fn a_rebuild_that_meets_a_run_that_does_not_add_up_writes_no_row() {
+  let dir = tempfile::tempdir().unwrap();
+  let home = dir.path().join("home");
+  let (config, registry) = fixture_with(&home, &option("devin-swe2", "devin", "vendor/swe-2"));
+  write_run(&home, "s1", "r1", "devin-swe2", Some("vendor/swe-2"), None, DEVIN_RUN);
+  write_run(
+    &home,
+    "s1",
+    "r2",
+    "claude-main",
+    Some("vendor/claude-model"),
+    Some("native-1"),
+    CLAUDE_MISMATCH.as_bytes(),
+  );
+  let ledger_path = dir.path().join("ledger.sqlite3");
+  let mut ledger = UsageLedger::open(ledger_path.clone()).unwrap();
+  mark_keep_whole(&ledger, &["r2".to_string()]).unwrap();
+  capture_round(&mut ledger, &config, &registry);
+  let stale = Connection::open(&ledger_path).unwrap();
+  stale.execute("UPDATE usage SET in_fresh = 3971522, cache_read = 0 WHERE record_id = 'run:r1'", []).unwrap();
+  stale.execute("DELETE FROM ledger_meta WHERE key = 'keep_whole:r2'", []).unwrap();
+  drop(stale);
+
+  let error = rebuild_run_records(&mut ledger, HOST, &config, &registry, &[]).unwrap_err();
+  assert!(format!("{error:#}").contains("run r2 does not split"), "{error:#}");
+  let conn = Connection::open(&ledger_path).unwrap();
+  let in_fresh: i64 =
+    conn.query_row("SELECT in_fresh FROM usage WHERE record_id = 'run:r1'", [], |row| row.get(0)).unwrap();
+  assert_eq!(in_fresh, 3_971_522, "the native row is not rewritten when the rebuild fails");
+  assert_eq!(record_ids(&ledger_path), ["run:r1", "run:r2"]);
 }
 
 // Result snapshots from the same Antigravity conversation, in run order: fresh input, cache read, output.
@@ -1380,7 +1423,7 @@ fn cumulative_conversation_runs_sum_to_the_last_real_snapshot_and_rebuild_identi
     (totals.calls, totals.in_fresh.int(), totals.cache_read.int(), totals.output.int()),
     (21, 2039802, 21761674, 259855)
   );
-  assert_eq!(rebuild_run_records(&mut ledger, HOST, &config, &registry).unwrap(), 21);
+  assert_eq!(rebuild_run_records(&mut ledger, HOST, &config, &registry, &[]).unwrap().rewritten, 21);
   let rows = page_rows(&mut ledger);
   let totals = row(&rows, "charlie-bot", "gemini");
   assert_eq!((totals.in_fresh.int(), totals.cache_read.int(), totals.output.int()), (2039802, 21761674, 259855));
@@ -2509,4 +2552,133 @@ fn revisiting_empty_captures_does_not_admit_unchanged_legacy_runs() {
   assert_eq!(capture_runs(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &captured).unwrap(), 0);
   let captured = ledger.captured_sigs(HOST).unwrap();
   assert_eq!(capture_runs(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &captured).unwrap(), 0);
+}
+
+/// A Claude Code run with two assistant messages and no transcript in the ledger. Its result sums the messages.
+const CLAUDE_CALLS: &str = r#"{"type": "assistant", "message": {"id": "m1", "model": "vendor/claude-model", "usage": {"input_tokens": 60, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 4, "output_tokens": 5}}}
+{"type": "assistant", "message": {"id": "m2", "model": "vendor/claude-model", "usage": {"input_tokens": 40, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 6, "output_tokens": 6}}}
+{"type": "result", "usage": {"input_tokens": 100, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 10, "output_tokens": 20}}
+"#;
+
+/// The record ids of the usage table, in order.
+fn record_ids(ledger_path: &Path) -> Vec<String> {
+  let conn = Connection::open(ledger_path).unwrap();
+  let mut statement = conn.prepare("SELECT record_id FROM usage ORDER BY record_id").unwrap();
+  statement.query_map([], |row| row.get(0)).unwrap().collect::<rusqlite::Result<Vec<String>>>().unwrap()
+}
+
+/// A Claude Code run the ledger holds no transcript for is captured as one row per call, its figures are the run's
+/// totals, and a rebuild after that finds nothing left to split.
+#[test]
+fn a_claude_code_run_without_a_transcript_captures_one_row_per_call() {
+  let dir = tempfile::tempdir().unwrap();
+  let home = dir.path().join("home");
+  let (config, registry) = claude_fixture(&home);
+  write_run(&home, "s1", "r1", "claude-main", Some("vendor/claude-model"), Some("native-1"), CLAUDE_CALLS.as_bytes());
+  let ledger_path = dir.path().join("ledger.sqlite3");
+  let mut ledger = UsageLedger::open(ledger_path.clone()).unwrap();
+  capture_round(&mut ledger, &config, &registry);
+
+  assert_eq!(record_ids(&ledger_path), ["call:r1/m1", "call:r1/m2"]);
+  let rows = page_rows(&mut ledger);
+  let claude: Vec<&LedgerRow> = rows.iter().filter(|row| row.model.ends_with("claude-model")).collect();
+  assert_eq!(claude.len(), 1, "the calls of one model read as one row");
+  let totals = claude[0];
+  assert_eq!((totals.in_fresh.int(), totals.cache_read.int(), totals.output.int()), (100, 10, 20));
+  let rebuilt = rebuild_run_records(&mut ledger, HOST, &config, &registry, &[]).unwrap();
+  assert!(rebuilt.split.split.is_empty());
+  assert_eq!(record_ids(&ledger_path), ["call:r1/m1", "call:r1/m2"]);
+}
+
+/// A run of a model other than Claude, which a Claude Code backend routes, keeps its row whole even when its per-call
+/// counts do not add up to its result. The split covers the Claude models, so the capture does not fail on this run.
+#[test]
+fn a_non_claude_run_routed_by_claude_code_stays_whole_and_its_mismatch_does_not_fail_a_capture() {
+  let dir = tempfile::tempdir().unwrap();
+  let home = dir.path().join("home");
+  let (config, registry) = claude_fixture(&home);
+  write_run(
+    &home,
+    "s1",
+    "r1",
+    "claude-main",
+    Some("vendor/deepseek-flash"),
+    Some("native-1"),
+    CLAUDE_MISMATCH.as_bytes(),
+  );
+  let ledger_path = dir.path().join("ledger.sqlite3");
+  let mut ledger = UsageLedger::open(ledger_path.clone()).unwrap();
+  capture_round(&mut ledger, &config, &registry);
+  assert_eq!(record_ids(&ledger_path), ["run:r1"]);
+}
+
+/// A run marked to stay whole is one `run:` row through a capture. Once its mark is removed, a rebuild splits it.
+#[test]
+fn a_run_kept_whole_stays_one_row_until_its_mark_is_removed_and_a_rebuild_splits_it() {
+  let dir = tempfile::tempdir().unwrap();
+  let home = dir.path().join("home");
+  let (config, registry) = claude_fixture(&home);
+  write_run(&home, "s1", "r1", "claude-main", Some("vendor/claude-model"), Some("native-1"), CLAUDE_CALLS.as_bytes());
+  let ledger_path = dir.path().join("ledger.sqlite3");
+  let mut ledger = UsageLedger::open(ledger_path.clone()).unwrap();
+  mark_keep_whole(&ledger, &["r1".to_string()]).unwrap();
+  capture_round(&mut ledger, &config, &registry);
+  assert_eq!(record_ids(&ledger_path), ["run:r1"]);
+
+  Connection::open(&ledger_path).unwrap().execute("DELETE FROM ledger_meta WHERE key = 'keep_whole:r1'", []).unwrap();
+  let rebuilt = rebuild_run_records(&mut ledger, HOST, &config, &registry, &[]).unwrap();
+  assert_eq!(rebuilt.split.split, ["r1"]);
+  assert_eq!(record_ids(&ledger_path), ["call:r1/m1", "call:r1/m2"]);
+}
+
+/// A rebuild names the runs it keeps whole in two kinds: the runs kept by `--keep-whole` (marked here), and the runs
+/// whose log holds no API call, which stay whole at 0 USD.
+#[test]
+fn a_rebuild_lists_kept_whole_runs_and_zero_call_runs_apart() {
+  let dir = tempfile::tempdir().unwrap();
+  let home = dir.path().join("home");
+  let (config, registry) = claude_fixture(&home);
+  write_run(&home, "s1", "r1", "claude-main", Some("vendor/claude-model"), Some("native-1"), CLAUDE_CALLS.as_bytes());
+  let result_only = b"{\"type\": \"result\", \"usage\": {\"input_tokens\": 5, \"cache_creation_input_tokens\": 0, \"cache_read_input_tokens\": 0, \"output_tokens\": 2}}\n";
+  write_run(&home, "s1", "r2", "claude-main", Some("vendor/claude-model"), Some("native-2"), result_only);
+  write_run(&home, "s1", "r3", "claude-main", Some("vendor/claude-model"), Some("native-3"), CLAUDE_CALLS.as_bytes());
+  let ledger_path = dir.path().join("ledger.sqlite3");
+  let mut ledger = UsageLedger::open(ledger_path.clone()).unwrap();
+  mark_keep_whole(&ledger, &["r1".to_string(), "r3".to_string()]).unwrap();
+  capture_round(&mut ledger, &config, &registry);
+  assert_eq!(record_ids(&ledger_path), ["run:r1", "run:r2", "run:r3"]);
+
+  Connection::open(&ledger_path).unwrap().execute("DELETE FROM ledger_meta WHERE key = 'keep_whole:r1'", []).unwrap();
+  let rebuilt = rebuild_run_records(&mut ledger, HOST, &config, &registry, &[]).unwrap();
+  assert_eq!(rebuilt.split.split, ["r1"]);
+  assert_eq!(rebuilt.split.kept_whole, ["r3"]);
+  assert_eq!(rebuilt.split.zero_calls, ["r2"]);
+  assert_eq!(record_ids(&ledger_path), ["call:r1/m1", "call:r1/m2", "run:r2", "run:r3"]);
+}
+
+/// A Claude Code run whose raw log rotated: its first message sits in the plain `.1` part, and the rest, with the result,
+/// in the live log, compressed. The capture reads both parts and splits the run into its two calls.
+#[test]
+fn a_claude_code_run_whose_log_rotated_splits_across_its_parts() {
+  let dir = tempfile::tempdir().unwrap();
+  let home = dir.path().join("home");
+  let (config, registry) = claude_fixture(&home);
+  let rotated = r#"{"type": "assistant", "message": {"id": "m1", "model": "vendor/claude-model", "usage": {"input_tokens": 60, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 4, "output_tokens": 5}}}
+"#;
+  let live = r#"{"type": "assistant", "message": {"id": "m2", "model": "vendor/claude-model", "usage": {"input_tokens": 40, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 6, "output_tokens": 6}}}
+{"type": "result", "usage": {"input_tokens": 100, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 10, "output_tokens": 20}}
+"#;
+  let run = write_run(&home, "s1", "r1", "claude-main", Some("vendor/claude-model"), Some("native-1"), b"");
+  fs::write(run.with_file_name("agent.raw.ndjson.1"), rotated).unwrap();
+  fs::remove_file(&run).unwrap();
+  fs::write(run.with_file_name("agent.raw.ndjson.zst"), zstd::stream::encode_all(live.as_bytes(), 0).unwrap()).unwrap();
+  let ledger_path = dir.path().join("ledger.sqlite3");
+  let mut ledger = UsageLedger::open(ledger_path.clone()).unwrap();
+  capture_round(&mut ledger, &config, &registry);
+
+  assert_eq!(record_ids(&ledger_path), ["call:r1/m1", "call:r1/m2"]);
+  let rows = page_rows(&mut ledger);
+  let claude: Vec<&LedgerRow> = rows.iter().filter(|row| row.model.ends_with("claude-model")).collect();
+  assert_eq!(claude.len(), 1);
+  assert_eq!((claude[0].in_fresh.int(), claude[0].cache_read.int(), claude[0].output.int()), (100, 10, 20));
 }

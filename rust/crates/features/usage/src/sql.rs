@@ -9,7 +9,7 @@ CREATE TABLE IF NOT EXISTS usage (
   ts TEXT NOT NULL,
   in_fresh INTEGER NOT NULL,
   cache_write INTEGER NOT NULL,
-  cache_write_1h INTEGER NOT NULL DEFAULT 0,
+  cache_write_1h INTEGER,
   cache_read INTEGER NOT NULL,
   in_unsplit INTEGER NOT NULL DEFAULT 0,
   output INTEGER NOT NULL,
@@ -35,6 +35,12 @@ CREATE TABLE IF NOT EXISTS fallback_sessions (
 CREATE TABLE IF NOT EXISTS ledger_meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS run_row_backup (
+  run_id TEXT PRIMARY KEY,
+  backed_up_at TEXT NOT NULL,
+  usage_json TEXT NOT NULL,
+  fallback_json TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS usage_agg (
   source TEXT NOT NULL,
@@ -206,11 +212,12 @@ pub fn model_rows_sql() -> String {
   )
 }
 
-/// Every counted row, one per request, for the list-price figures of the page. A request is priced on its own, so
-/// the rows are read unsummed.
+/// Every counted row, unsummed, for the list-price figures of the page. A request is priced on its own, so the rows
+/// are read one by one. The columns are record id, source, model, account, ts, the four token counts, the 1-hour part
+/// of the cache writes (NULL when the split is unknown) and the input and output counts.
 pub fn priced_rows_sql() -> String {
   format!(
-    "SELECT u.source, u.model, u.account, u.ts, u.in_fresh, u.cache_write, u.cache_write_1h, u.cache_read, \
+    "SELECT u.record_id, u.source, u.model, u.account, u.ts, u.in_fresh, u.cache_write, u.cache_write_1h, u.cache_read, \
      u.in_unsplit, u.output FROM usage u WHERE {COUNTED_ROW}"
   )
 }
@@ -300,3 +307,6 @@ pub const CAPTURED_FILE_UPSERT_SQL: &str = "INSERT INTO captured_files (host, pa
 
 pub const LEDGER_META_UPSERT_SQL: &str =
   "INSERT INTO ledger_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value";
+
+/// The ledger_meta key prefix of a run that stays whole: `keep_whole:<run id>`.
+pub(crate) const KEEP_WHOLE_PREFIX: &str = "keep_whole:";

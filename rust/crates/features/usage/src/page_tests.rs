@@ -62,10 +62,10 @@ fn record(record_id: &str, source: &str, model: &str, ts: &str, output: i64, acc
     ts: ts.to_string(),
     in_fresh: 10,
     cache_write: 0,
-    cache_write_1h: 0,
     cache_read: 5,
     output,
     in_unsplit: 0,
+    cache_write_1h: None,
     sessions: Vec::new(),
   }
 }
@@ -74,6 +74,7 @@ fn record(record_id: &str, source: &str, model: &str, ts: &str, output: i64, acc
 fn fallback(record_id: &str, source: &str, model: &str, ts: &str, output: i64, sessions: &[&str]) -> UsageRecord {
   UsageRecord {
     kind: RecordKind::Fallback,
+    cache_write_1h: None,
     sessions: sessions.iter().map(|session| session.to_string()).collect(),
     ..record(record_id, source, model, ts, output, "acct-a")
   }
@@ -891,7 +892,38 @@ async fn a_capture_after_a_view_reaches_the_next_one() {
   assert!(captured.contains("claude-opus-4"), "the captured row reaches the page");
 }
 
-/// The week's context and its rows' payload, from synthetic rows of the last and the week before.
+/// The page's `now` for the priced weeks: Thursday 2026-12-10, so the last Pacific week is 2026-11-30 to 12-06 and the
+/// week before it is 2026-11-23 to 11-29.
+const PRICED_NOW: &str = "2026-12-10T12:00:00Z";
+const LAST_WEEK_TS: &str = "2026-12-01T12:00:00+00:00";
+const PREVIOUS_WEEK_TS: &str = "2026-11-24T12:00:00+00:00";
+
+/// One native record per row, dated `ts`. Each record's 1-hour part is known and zero, so its cache writes price at the
+/// five-minute rate.
+fn week_records(rows: Vec<LedgerRow>, ts: &str, tag: &str) -> Vec<UsageRecord> {
+  rows
+    .into_iter()
+    .enumerate()
+    .map(|(index, row)| UsageRecord {
+      record_id: format!("{tag}-{index}"),
+      kind: RecordKind::Native,
+      source: row.source,
+      model: row.model,
+      account: "acct-a".to_string(),
+      ts: ts.to_string(),
+      in_fresh: row.in_fresh.int(),
+      cache_write: row.cache_write.int(),
+      cache_write_1h: Some(0),
+      cache_read: row.cache_read.int(),
+      in_unsplit: row.in_unsplit.int(),
+      output: row.output.int(),
+      sessions: Vec::new(),
+    })
+    .collect()
+}
+
+/// The week's context and its rows' payload. The rows go through the ledger, so the page reads the rows and the
+/// per-call windows from one snapshot, as it does in production.
 fn priced_week(last: Vec<LedgerRow>, previous: Vec<LedgerRow>) -> Value {
   priced_week_result(last, previous).expect("the context builds")
 }
@@ -899,11 +931,9 @@ fn priced_week(last: Vec<LedgerRow>, previous: Vec<LedgerRow>) -> Value {
 fn priced_week_result(last: Vec<LedgerRow>, previous: Vec<LedgerRow>) -> anyhow::Result<Value> {
   let home = tempfile::tempdir().expect("a temporary home");
   let features = page_features(home.path(), registry());
-  let mut read = read_of(&features, [last.clone(), previous.clone()].concat(), &[], None);
-  read.usd.week = one_request_each(&last);
-  read.usd.previous = one_request_each(&previous);
-  read.week_rows = last;
-  read.previous_week_rows = previous;
+  add_records(home.path(), "/logs/last.jsonl", "sig-last", &week_records(last, LAST_WEEK_TS, "last"));
+  add_records(home.path(), "/logs/previous.jsonl", "sig-previous", &week_records(previous, PREVIOUS_WEEK_TS, "prev"));
+  let read = read_ledger_at(&features, at(PRICED_NOW)).expect("the ledger reads");
   token_usage_context(&read, &features.hooks)
 }
 
@@ -964,16 +994,37 @@ fn list_price_equivalent_stops_the_week_at_a_model_the_table_cannot_price() {
 }
 
 #[test]
-fn a_week_before_with_no_priced_tokens_reads_its_change_as_n_a() {
+fn a_week_before_with_no_priced_total_reads_its_change_as_n_a() {
   let last = vec![row(CC, "claude-opus-5-5", [1_000_000, 0, 0, 0, 100_000], vec![])];
-  // The week before holds only an unsplit input, which is left out, so it has no priced tokens.
+  // The week before holds only an unsplit input, which is left out, so it has no priced total.
   let previous = vec![row(CC, "claude-opus-5-5", [0, 0, 0, 300_000, 50_000], vec![])];
   let context = priced_week(last, previous);
   let week = &context["ctx"]["week"];
 
   assert_eq!(week["usd_previous"], "$0.00");
-  assert!(week["usd_change"].is_null(), "no priced tokens the week before, so no change");
-  assert!(week["usd_change_pct"].is_null(), "no priced tokens the week before, so no percent");
+  assert!(week["usd_change"].is_null(), "no priced total the week before, so no change");
+  assert!(week["usd_change_pct"].is_null(), "no priced total the week before, so no percent");
+}
+
+#[test]
+fn a_week_before_whose_calls_are_all_listed_reads_its_change_as_n_a() {
+  // The week before holds one Claude call with cache writes and no 1-hour split. Its tokens are listed under not-counted,
+  // so the week's total is zero, and a change from zero has no percent.
+  let home = tempfile::tempdir().expect("a temporary home");
+  let features = page_features(home.path(), registry());
+  let last =
+    week_records(vec![row(CC, "claude-opus-5-5", [1_000_000, 0, 0, 0, 100_000], vec![])], LAST_WEEK_TS, "last");
+  let previous =
+    UsageRecord { cache_write: 5_000, ..record("prev-0", CC, "claude-opus-5-5", PREVIOUS_WEEK_TS, 10_000, "acct-a") };
+  add_records(home.path(), "/logs/last.jsonl", "sig-last", &last);
+  add_records(home.path(), "/logs/previous.jsonl", "sig-previous", &[previous]);
+  let read = read_ledger_at(&features, at(PRICED_NOW)).expect("the ledger reads");
+  let context = token_usage_context(&read, &features.hooks).expect("the context builds");
+  let week = &context["ctx"]["week"];
+
+  assert_eq!(week["usd_previous"], "$0.00");
+  assert!(week["usd_change"].is_null(), "no priced total the week before, so no change");
+  assert!(week["usd_change_pct"].is_null(), "no priced total the week before, so no percent");
 }
 
 #[test]

@@ -127,7 +127,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     ScreenshotsCommand::Resolve { view, record } => {
       let line = web_screenshots::ViewLine::parse(view.trim()).ok_or_else(|| {
         CliExit::error(format!(
-          "`{view}` is not a View line: write `View: <path and query>` or `View (not-found): <path and query>`"
+          "`{view}` is not a View line: write `View: <path-and-query>` or `View (not-found): <path-and-query>`"
         ))
       })?;
       let judged = match record {

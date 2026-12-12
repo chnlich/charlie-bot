@@ -159,9 +159,9 @@ pub struct BodyContract {
 /// opens the changed state.
 pub fn body_requirement() -> String {
   format!(
-    "name the approved demo's file on a `Demo: <file name>` line, a `View: <path and query>` line naming the path and \
+    "name the approved demo's file on a `Demo: <file name>` line, a `View: <path-and-query>` line naming the path and \
      query, starting with `/`, of the page on the CharlieBot server that opens the changed state (or `View \
-     (not-found): <path and query>` when the changed state opens only for a session the live server does not know), \
+     (not-found): <path-and-query>` when the changed state opens only for a session the live server does not know), \
      and a screenshot at each CSS window size ({}) at device pixel ratio 1, each named by its file name in the \
      `--evidence-dir` directory",
     window_sizes_text()

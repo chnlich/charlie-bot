@@ -10,7 +10,10 @@
 //! recorded, so a launch that finds the intent completes the note before it starts.
 
 use std::collections::HashMap;
+use std::io::ErrorKind;
 use std::path::Path;
+#[cfg(any(test, feature = "test-hooks"))]
+use std::sync::{LazyLock, Mutex};
 
 use anyhow::Context;
 use charliebot_agents::quota_ledger::{switch_cause, switch_recovery_label};
@@ -248,7 +251,7 @@ pub fn read_note(run_dir: &Path) -> anyhow::Result<Option<HandoffNote>> {
   let path = run_dir.join(HANDOFF_NOTE_FILENAME);
   let text = match std::fs::read_to_string(&path) {
     Ok(text) => text,
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
     Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
   };
   if text.starts_with('{') {
@@ -521,8 +524,7 @@ fn truncate(text: &str) -> String {
 
 /// The summary failures a test forces, keyed by the run whose summary it breaks.
 #[cfg(any(test, feature = "test-hooks"))]
-static FORCED_SUMMARY_FAILURES: std::sync::LazyLock<std::sync::Mutex<HashMap<String, String>>> =
-  std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+static FORCED_SUMMARY_FAILURES: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Force the summary assembly of `run_id` to fail with `reason`, as a test of the unavailable path needs.
 #[cfg(any(test, feature = "test-hooks"))]

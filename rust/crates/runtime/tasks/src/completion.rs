@@ -12,11 +12,11 @@ use charliebot_services::hooks::FeatureContext;
 use charliebot_services::sequence::{RestoreOutcome, SequenceCompletion};
 use charliebot_store::ChatEvent;
 use charliebot_store::compact::CompactValue;
-use charliebot_store::control_events::{self, ACTOR_AGENT, ACTOR_SERVER, ACTOR_SYSTEM, ACTOR_USER};
+use charliebot_store::control_events::{self, ACTOR_AGENT, ACTOR_SERVER, ACTOR_SYSTEM, ACTOR_USER, CloseFact};
 use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskProfile, TaskType};
 use charliebot_store::run_records::{self, RunDisplayState, RunKind, RunOutcomeKind, RunRecord};
 use charliebot_store::session_fork::ReplacedSourceArchive;
-use charliebot_store::{ControlGuard, StoreError, StoreHookFuture, StoreResult, layout};
+use charliebot_store::{ControlGuard, Store, StoreError, StoreHookFuture, StoreResult, TaskFacts, layout};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -27,7 +27,10 @@ use crate::initiator_notice;
 use crate::midturn_delivery;
 use crate::review_text;
 use crate::worker_processes;
-use crate::{archive_gate, session_archive};
+use crate::{
+  archive_gate,
+  session_archive::{self, ArchiveMode},
+};
 
 pub use crate::completion_evidence::{CompletionEvidence, LandingEvidence, RUN_REF_PREFIX, SequenceCloseOutcome};
 
@@ -129,7 +132,7 @@ impl TaskCompletion {
     assert!(self.triggers.set(triggers).is_ok(), "the completion owner takes its trigger owner once");
   }
 
-  fn store(&self) -> &charliebot_store::Store {
+  fn store(&self) -> &Store {
     &self.features.store
   }
 
@@ -351,7 +354,7 @@ impl TaskCompletion {
     meta: &SessionMetadata,
     result_ref: &str,
     records: &HashMap<String, RunRecord>,
-    facts: &charliebot_store::TaskFacts,
+    facts: &TaskFacts,
     evidence: &CompletionEvidence,
   ) -> Vec<String> {
     let mut blockers = Vec::new();
@@ -514,7 +517,7 @@ impl TaskCompletion {
     if meta.profile != TaskProfile::Manager {
       return Err(StoreError::forbidden("own-task archive requests come from manager tasks only"));
     }
-    if session_archive::mode_of(&meta)? == session_archive::ArchiveMode::Ttl {
+    if session_archive::mode_of(&meta)? == ArchiveMode::Ttl {
       return Err(StoreError::conflict(vec!["session archives by ttl; the server archives it".to_string()]));
     }
     let run = self
@@ -1091,7 +1094,7 @@ impl TaskCompletion {
       "completed" | "cancelled" => false,
       other => return Err(StoreError::new(format!("unknown task close outcome: {other}"))),
     };
-    let close_event = control_events::close_event(control_events::CloseFact {
+    let close_event = control_events::close_event(CloseFact {
       session_id,
       request_id,
       outcome,
@@ -1811,7 +1814,7 @@ impl TaskCompletion {
       return Ok(Some(Vec::new()));
     }
     let meta = self.store().load_task_meta(session_id).await?;
-    if session_archive::mode_of(&meta)? == session_archive::ArchiveMode::Ttl {
+    if session_archive::mode_of(&meta)? == ArchiveMode::Ttl {
       return Ok(Some(Vec::new()));
     }
     // A user-approved session closes after the user opens it. The wait is silent: no blocked notice, which would
@@ -2120,7 +2123,7 @@ impl RunFinishedCompletion for TaskCompletion {
 impl ReplacedSourceArchive for TaskCompletion {
   fn archive_replaced_source_locked<'a>(
     &'a self,
-    _store: &'a charliebot_store::Store,
+    _store: &'a Store,
     guard: &'a ControlGuard,
     source_id: &'a str,
     successor_id: &'a str,

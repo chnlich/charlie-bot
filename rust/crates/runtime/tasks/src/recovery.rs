@@ -5,10 +5,11 @@
 //! (`resume_refusal`); the follow-ups of terminal runs replay once; undelivered reports are recovered; pending inputs
 //! dispatch.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
-use std::io;
-use std::path::PathBuf;
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 #[cfg(feature = "test-hooks")]
 use std::sync::atomic::Ordering;
@@ -36,13 +37,13 @@ use charliebot_store::{HistoryWork, PromptScope, Store, StoreError, StoreResult}
 use futures_util::future::BoxFuture;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
-use tokio::sync::oneshot;
+use tokio::sync::oneshot::Receiver;
 
 use crate::boot_marker::{BootMarker, read_boot_recovery_marker};
 use crate::dispatch::{self, Dispatcher};
-use crate::execution::{TaskExecutionAdapter, is_out_of_space_error};
+use crate::execution::{ReviewSpawnOutcome, TaskExecutionAdapter, is_out_of_space_error};
 use crate::master_queue::SessionCallbacks;
-use crate::master_run;
+use crate::master_run::{self, TurnCancelled, TurnLetGo};
 use crate::master_state::{MasterResumeRecord, MasterResumeRequest, ResumeLiveness, TaskRunBinding, TaskSpawnCallback};
 use crate::spawner_prompt;
 
@@ -99,7 +100,7 @@ fn boot_skip_check(
       // not-found logs a warning, which keeps that error visible.
       match std::fs::symlink_metadata(worktree_path) {
         Ok(_) => return Ok(SkipCheck::Keep("worktree_exists")),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(error) => tracing::warn!(
           target: "charliebot_tasks",
           session_id,
@@ -462,7 +463,7 @@ pub async fn reconcile_task_tree(
         fact_scan_checkpoint_bytes += scan.checkpoint_bytes();
         let others = scan.report_recipients().filter(|recipient| !candidate_ids.contains(recipient));
         recipients.extend(others.map(str::to_string));
-        Ok::<bool, charliebot_store::StoreError>(features.store.seal_scanned_facts(&candidate.session_id, &scan)?)
+        Ok::<bool, StoreError>(features.store.seal_scanned_facts(&candidate.session_id, &scan)?)
       }
       None => Ok(false),
     });
@@ -594,7 +595,7 @@ pub async fn reconcile_task_tree(
 /// skips that node.
 fn examine_session_dir(
   features: &FeatureContext,
-  session_dir: &std::path::Path,
+  session_dir: &Path,
   marker: Option<&BootMarker>,
   proof: &BootProof,
 ) -> anyhow::Result<WalkEntry> {
@@ -798,7 +799,7 @@ impl StepTotals {
   /// text lists every step, in descending order of ms.
   fn texts(&self) -> (String, String, String) {
     let mut totals = self.0.clone();
-    totals.sort_by_key(|(_, cost)| std::cmp::Reverse(cost.elapsed));
+    totals.sort_by_key(|(_, cost)| Reverse(cost.elapsed));
     let text = |value: fn(&StepCost) -> u64| {
       totals.iter().map(|(name, cost)| format!("{name}={}", value(cost))).collect::<Vec<_>>().join(" ")
     };
@@ -1201,8 +1202,7 @@ async fn replay_followups_with_records(
           && run.repo_path.is_some()
           && completion.pause_delivery(session_id, &run.id)?.is_none()
           && review_facts.owes_review(task_facts.task_state == "open", run)
-          && let crate::execution::ReviewSpawnOutcome::NoReviewer(reason) =
-            adapter.maybe_spawn_review(session_id, run).await?
+          && let ReviewSpawnOutcome::NoReviewer(reason) = adapter.maybe_spawn_review(session_id, run).await?
         {
           let summary = format!("review of work run {} found no available reviewer backend; {reason}", run.id);
           adapter.report_failure_to_parent(session_id, run, "blocked", Some(&summary)).await?;
@@ -1272,7 +1272,7 @@ struct ReplayWorkFacts {
 struct ReplayReviewFacts<'a> {
   work_count: usize,
   unstarted_work_count: usize,
-  work_by_id: std::collections::HashMap<&'a str, ReplayWorkFacts>,
+  work_by_id: HashMap<&'a str, ReplayWorkFacts>,
   latest_started_work: Option<(UtcDateTime, &'a str)>,
   second_latest_started_work: Option<(UtcDateTime, &'a str)>,
 }
@@ -1456,7 +1456,7 @@ async fn enqueue_manager_resume(
   option: &BackendOption,
   is_alive: ResumeLiveness,
   ended_at: Option<UtcDateTime>,
-) -> anyhow::Result<oneshot::Receiver<anyhow::Result<Option<String>>>> {
+) -> anyhow::Result<Receiver<anyhow::Result<Option<String>>>> {
   let session_id = meta.id.as_str();
   let transport_dir = adapter.features.store.run_dir(session_id, &run.id);
   let raw_log = transport_dir.join(RAW_LOG_NAME);
@@ -1474,7 +1474,7 @@ async fn enqueue_manager_resume(
     option,
     raw_log.clone(),
     ended_at,
-    std::sync::Arc::clone(&callbacks.persist_and_broadcast),
+    Arc::clone(&callbacks.persist_and_broadcast),
   );
   let cfg = adapter.features.config.get().context("reading the configuration for a re-attach")?;
   let extra_env = adapter.child_env(session_id, &run.id, &meta.name, run)?;
@@ -1516,7 +1516,7 @@ fn track_manager_follow(
   adapter: &TaskExecutionAdapter,
   session_id: &str,
   run_id: &str,
-  receiver: oneshot::Receiver<anyhow::Result<Option<String>>>,
+  receiver: Receiver<anyhow::Result<Option<String>>>,
   hold: ReattachHold,
 ) {
   let adapter = adapter.clone();
@@ -1535,9 +1535,7 @@ fn track_manager_follow(
     match result {
       Ok(Ok(_)) => {}
       Ok(Err(error)) => {
-        if error.downcast_ref::<master_run::TurnLetGo>().is_none()
-          && error.downcast_ref::<master_run::TurnCancelled>().is_none()
-        {
+        if error.downcast_ref::<TurnLetGo>().is_none() && error.downcast_ref::<TurnCancelled>().is_none() {
           land_manager_resume_failure(&adapter, &session_id, &run_id, &error).await;
         }
         if is_out_of_space_error(error.as_ref()) {

@@ -41,6 +41,7 @@ script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$script_dir/outside-round.sh"
 source "$script_dir/kit-skills.sh"
 source "$script_dir/github-repo.sh"
+source "$script_dir/fresh-claims.sh"
 
 usage() {
   printf 'usage: merge-outside-round.sh --claims-dir <dir> --evidence-dir <dir> [--review-record <file>] <PR>\n' >&2
@@ -106,15 +107,8 @@ kit_skills_dir "$evidence_revision" > /dev/null \
   || refuse "the runner checkout holds no skills tree for kit revision $evidence_revision"
 
 # The claim directory is the list the merge checks. Its record must name the list's sha256, so the record the merge
-# prints is the list it checked.
-for fact in inflight-files.txt inflight-files.record repository; do
-  [[ -r $claims_dir/$fact ]] || refuse "the claim directory lacks $claims_dir/$fact"
-done
-recorded_sha=$(sed -n 's/^sha256 //p' "$claims_dir/inflight-files.record")
-recorded_built=$(sed -n 's/^built //p' "$claims_dir/inflight-files.record")
-checked_sha=$(sha256sum -- "$claims_dir/inflight-files.txt" | cut -d' ' -f1)
-[[ -n $recorded_sha && $recorded_sha == "$checked_sha" && -n $recorded_built ]] \
-  || refuse "$claims_dir/inflight-files.record does not name the sha256 and build time of the claim list"
+# prints is the list it checked (fresh-claims.sh).
+fresh_claims_verify "$claims_dir" || exit 2
 
 # The queue entry's push goes to the clone's origin over SSH, as a round's push does. The origin names the GitHub
 # repository that the push reaches; the origin URL is not printed, because it may carry a credential.
@@ -141,6 +135,6 @@ status=0
 "$live_script" "${args[@]}" "$pr" || status=$?
 # The record follows pr-merge's readback, so the merge's output names the list it checked, whatever the merge's result.
 printf 'claim list checked: %s (sha256 %s, built %s)\n' \
-  "$claims_dir/inflight-files.txt" "$checked_sha" "$recorded_built"
+  "$claims_dir/inflight-files.txt" "$fresh_claims_sha" "$fresh_claims_built"
 printf 'kit revision: %s\n' "$own_revision"
 exit "$status"

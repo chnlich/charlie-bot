@@ -187,7 +187,7 @@ grep -qF 'round merges are off' "$TMP_ROOT/stderr" && fail_case "the switch refu
 bare=$TMP_ROOT/bare-home
 kit=$bare/improve/runner/bin/0123456789abcdef0123456789abcdef01234567/kit/dev/improve
 mkdir -p -- "$kit"
-for name in merge-outside-round.sh outside-round.sh side-env.sh kit-skills.sh github-repo.sh; do
+for name in merge-outside-round.sh outside-round.sh side-env.sh kit-skills.sh github-repo.sh fresh-claims.sh; do
   ln -s -- "$SCRIPT_DIR/$name" "$kit/$name"
 done
 got=0
@@ -268,7 +268,7 @@ EOF
   chmod 755 -- "$runner/bin/$rev/kit/dev/improve/github-post.sh"
   # The kit runs its own merge script, which sources the repository's files beside it.
   local name
-  for name in merge-outside-round.sh outside-round.sh side-env.sh kit-skills.sh github-repo.sh; do
+  for name in merge-outside-round.sh outside-round.sh side-env.sh kit-skills.sh github-repo.sh fresh-claims.sh; do
     ln -s -- "$SCRIPT_DIR/$name" "$runner/bin/$rev/kit/dev/improve/$name"
   done
 
@@ -399,8 +399,8 @@ fresh_world() {
   printf 'base\n' >"$host/f.txt"
   mkdir -p -- "$host/skills"
   printf 'skill\n' >"$host/skills/readme.md"
-  cp -- "$SCRIPT_DIR/merge-outside-round-fresh.sh" "$SCRIPT_DIR/inflight-files.sh" "$SCRIPT_DIR/github-repo.sh" \
-    "$host/dev/improve/"
+  cp -- "$SCRIPT_DIR/merge-outside-round-fresh.sh" "$SCRIPT_DIR/create-outside-round-fresh.sh" \
+    "$SCRIPT_DIR/fresh-claims.sh" "$SCRIPT_DIR/inflight-files.sh" "$SCRIPT_DIR/github-repo.sh" "$host/dev/improve/"
   test_commit "$host" base
   git -C "$host" remote add origin https://github.com/chnlich/charlie-bot
   git -C "$host" push -q "$root/origin.git" main
@@ -448,6 +448,7 @@ case "$*" in
   *'--json isDraft'*) printf 'false\n' ;;
   *'--json headRefOid'*) printf '%s\n' "$GH_HEAD" ;;
   *'--json number --jq'*) printf '5\n' ;;
+  'pr create'*) printf 'https://github.com/chnlich/charlie-bot/pull/9\n' ;;
   *'--json headRefName'*) printf '%s\n' "$GH_PR_BRANCH" ;;
   *'--json body'*) cat -- "$GH_BODY" ;;
   *'--json comments'*) printf 'Review verdict on %s\nCode review: no issues found.\n' "$GH_HEAD" ;;
@@ -698,5 +699,159 @@ got=0
 (( got == 2 )) || fail_case "exit $got, want 2"
 grep -qxF 'Refused --bogus: pr-merge takes --evidence-dir, --claims-dir, --review-record, --repo and one PR selector.' \
   "$TMP_ROOT/stderr" || fail_case "the refusal of an unknown flag is not named"
+
+# The pr-create cases run create-outside-round-fresh.sh from this host's checkout, and the round host's
+# github-post-outside-round.sh under the revision's kit, in the fresh world. The direction clone holds the topic branch,
+# which changes f.txt from origin/main, as a round pushes it.
+
+# push_claimant <world> <branch> <content>: push a branch to origin that changes f.txt from main. No worktree of this
+# host holds it afterwards, so the fresh list names no claim for it, while origin still holds its commit for a claim
+# check.
+push_claimant() {
+  local root=$1 branch=$2 content=$3 wt
+  wt=$root/worktrees/pushed-${branch//\//_}
+  mkdir -p -- "$root/worktrees"
+  git -C "$root/host/charlie-bot" worktree add -q -b "$branch" "$wt" main
+  printf '%s\n' "$content" >"$wt/f.txt"
+  test_commit "$wt" "claim $branch"
+  git -C "$wt" push -q "$root/origin.git" "HEAD:refs/heads/$branch"
+  git -C "$root/host/charlie-bot" worktree remove --force -- "$wt"
+  git -C "$root/host/charlie-bot" branch -q -D "$branch"
+}
+
+# topic_branch <world>: the direction clone's topic branch, which changes f.txt from origin/main.
+topic_branch() {
+  local clone=$1/home/improve/perf/charlie-bot
+  git -C "$clone" switch -q -c improve/perf/topic origin/main
+  printf 'topic\n' >"$clone/f.txt"
+  test_commit "$clone" topic
+}
+
+# fresh_create <world> <entry argument...>: run the fresh pr-create entry from this host's checkout, as a line runs it.
+fresh_create() {
+  local root=$1
+  shift
+  got=0
+  rm -f -- "$root/gh.log" "$root/ssh.log"
+  (
+    fresh_env "$root"
+    cd -- "$root/host/charlie-bot"
+    ./dev/improve/create-outside-round-fresh.sh "$@"
+  ) >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr" || got=$?
+}
+
+# run_round_call <world> <claims dir> <verb> <argument...>: run the round host's github-post-outside-round.sh for a verb
+# in the direction clone, under the kit of the evidence's revision, with the evidence directory. An empty claims dir
+# runs with no --claims-dir. The status goes to got, the streams to the test's files, and gh's record to the gh.log.
+run_round_call() {
+  local root=$1 claims=$2 verb=$3 ev rev
+  local -a claim_args=()
+  shift 3
+  ev=$root/home/improve/perf/evidence/R1
+  rev=$(<"$ev/kit-revision")
+  [[ -z $claims ]] || claim_args=(--claims-dir "$claims")
+  got=0
+  rm -f -- "$root/gh.log"
+  (
+    fresh_env "$root"
+    export HOME=$root/home
+    cd -- "$root/home/improve/perf/charlie-bot"
+    "$root/home/improve/runner/bin/$rev/kit/dev/improve/github-post-outside-round.sh" "$verb" \
+      --evidence-dir "$ev" "${claim_args[@]}" "$@"
+  ) >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr" || got=$?
+}
+
+# expect_no_pr_create <message>: gh was not asked to create a pull request. A build's read of open pull requests
+# may reach gh before a refusal, so only a create call counts.
+expect_no_pr_create() {
+  if [[ -e $world/gh.log ]] && grep -qF 'pr create' "$world/gh.log"; then
+    fail_case "$1"
+  fi
+}
+
+case_name='a pr-create outside a round checks its claims against the fresh list, not the launch snapshot'
+fresh_world create-fresh
+ev=$world/home/improve/perf/evidence/R1
+push_claimant "$world" charliebot/task-closed closed
+topic_branch "$world"
+# The round's launch snapshot names the claimant's claim on f.txt, and the claim check refuses on it: origin's commit
+# of the claimant conflicts with the topic's change, while origin/main merges clean with it.
+printf 'f.txt\tcharliebot/task-closed\n' >"$ev/inflight-files.txt"
+claim_dir_from "$world/snapshot-claims" "$ev/inflight-files.txt" "$ev/local-only"
+run_round_call "$world" "$world/snapshot-claims" pr-create --title "clean topic" --body-file "$world/body" --base main \
+  --head improve/perf/topic
+(( got == 2 )) || fail_case "the snapshot claim gave exit $got, want 2"
+grep -qF 'claimed path f.txt, claimed by charliebot/task-closed' "$TMP_ROOT/stderr" \
+  || fail_case "the refusal does not name the snapshot's claim"
+expect_no_pr_create "the refused pull request reached gh"
+# The fresh entry builds the list now. No worktree names the claimant, so the list has no claim and the pull request
+# passes.
+fresh_create "$world" --evidence-dir "$ev" pr-create --title "clean topic" --body-file "$world/body" --base main \
+  --head improve/perf/topic
+(( got == 0 )) || fail_case "the fresh pull request gave exit $got, want 0"
+grep -qF 'pr create' "$world/gh.log" || fail_case "the fresh pull request sent no pr create call"
+grep -qF 'round-host.test' "$world/ssh.log" || fail_case "the fresh pull request did not reach the round host"
+claim_dirs=("$world"/home/improve/outside-round/claims/*)
+(( ${#claim_dirs[@]} == 1 )) || fail_case "the round host holds ${#claim_dirs[@]} claim directories, want 1"
+claims=${claim_dirs[0]}
+if grep -qF 'charliebot/task-closed' "$claims/inflight-files.txt"; then
+  fail_case "the fresh list still holds the closed claim"
+fi
+[[ -r $claims/body.md ]] || fail_case "the claim directory lacks the shipped body"
+grep -qF "claim list checked" "$TMP_ROOT/stdout" && fail_case "pr-create printed a merge's readback"
+snapshot_sha=$(sha256sum -- "$world/snapshot-claims/inflight-files.txt" | cut -d' ' -f1)
+[[ $(sha256sum -- "$ev/inflight-files.txt" | cut -d' ' -f1) == "$snapshot_sha" ]] \
+  || fail_case "the launch snapshot in the evidence directory was rewritten"
+
+case_name='a pr-create outside a round refuses a live claim that the fresh list builds'
+fresh_world create-live
+ev=$world/home/improve/perf/evidence/R1
+claimant "$world" charliebot/task-late late 2026-12-10T09:00:00Z
+topic_branch "$world"
+fresh_create "$world" --evidence-dir "$ev" pr-create --title "clean topic" --body-file "$world/body" --base main \
+  --head improve/perf/topic
+(( got == 2 )) || fail_case "exit $got, want 2"
+grep -qF 'claimed path f.txt, claimed by charliebot/task-late' "$TMP_ROOT/stderr" \
+  || fail_case "the refusal does not name the live claim"
+if [[ -e $world/gh.log ]] && grep -qF 'pr create' "$world/gh.log"; then
+  fail_case "the refused pull request reached gh"
+fi
+
+case_name='a pr-create whose fresh list cannot be built stops and sends nothing'
+fresh_world create-unbuilt
+ev=$world/home/improve/perf/evidence/R1
+topic_branch "$world"
+got=0
+(
+  fresh_env "$world"
+  unset CHARLIEBOT_HOME
+  cd -- "$world/host/charlie-bot"
+  ./dev/improve/create-outside-round-fresh.sh --evidence-dir "$ev" pr-create --title "clean topic" \
+    --body-file "$world/body" --base main --head improve/perf/topic
+) >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr" || got=$?
+(( got == 1 )) || fail_case "exit $got, want 1"
+grep -qF 'CHARLIEBOT_HOME is unset' "$TMP_ROOT/stderr" || fail_case "the builder's error is not named"
+grep -qF 'could not be built; nothing was sent' "$TMP_ROOT/stderr" || fail_case "the stop is not named"
+[[ ! -e $world/home/improve/outside-round/claims ]] || fail_case "the call sent a claim directory"
+expect_no_pr_create "the unbuilt list reached gh"
+
+case_name='the round host refuses a pr-create without a claim directory or with a record for another list'
+fresh_world create-round-refusals
+ev=$world/home/improve/perf/evidence/R1
+topic_branch "$world"
+run_round_call "$world" "" pr-create --title "clean topic" --body-file "$world/body" --base main \
+  --head improve/perf/topic
+(( got == 2 )) || fail_case "a pr-create without --claims-dir gave exit $got, want 2"
+grep -qF 'needs --claims-dir' "$TMP_ROOT/stderr" || fail_case "the refusal does not name --claims-dir"
+expect_no_pr_create "a pull request without a claim directory reached gh"
+claim_dir_from "$world/mismatched" "$ev/inflight-files.txt" "$ev/local-only"
+printf 'f.txt\tcharliebot/other\n' >>"$world/mismatched/inflight-files.txt"
+run_round_call "$world" "$world/mismatched" pr-create --title "clean topic" --body-file "$world/body" --base main \
+  --head improve/perf/topic
+(( got == 2 )) || fail_case "a mismatched claim directory gave exit $got, want 2"
+grep -qF 'does not name the sha256 and build time' "$TMP_ROOT/stderr" || fail_case "the mismatch is not named"
+expect_no_pr_create "a mismatched claim directory reached gh"
+run_round_call "$world" "$world/mismatched" pr-comment --body-file "$world/body" 5
+(( got == 2 )) || fail_case "pr-comment with --claims-dir gave exit $got, want 2"
 
 printf 'round-merge tests passed\n'

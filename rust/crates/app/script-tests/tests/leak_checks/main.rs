@@ -3652,7 +3652,14 @@ impl RoundHost {
     std::fs::create_dir_all(&kit_dir).unwrap();
     harness::write_executable(&kit_dir.join("github-post.sh"), kit_script);
     // The kit runs the repository's merge script and the files it sources, so each is linked beside the stub.
-    for name in ["merge-outside-round.sh", "outside-round.sh", "side-env.sh", "kit-skills.sh", "github-repo.sh"] {
+    for name in [
+      "merge-outside-round.sh",
+      "outside-round.sh",
+      "side-env.sh",
+      "kit-skills.sh",
+      "github-repo.sh",
+      "fresh-claims.sh",
+    ] {
       std::os::unix::fs::symlink(harness::repo_root().join("dev/improve").join(name), kit_dir.join(name)).unwrap();
     }
     let kit_revision = runner_checkout(&sandbox, &env, &["the round's kit rule\n"]).remove(0);
@@ -3824,11 +3831,16 @@ fn post_outside_round() -> PathBuf {
 /// A round host for the entry point that posts outside a round: the round profile home with its leak patterns file, and
 /// the runner's live revision whose kit is this checkout, so the real github-post.sh and leak scripts run. That
 /// revision's tool directory holds a gh stub that logs each call to `gh_log`. The environment names no ~/.charliebot.
+/// `claims` is the claim directory that a pr-create outside a round checks its claims against. `entry` is the entry
+/// point under the live revision's kit, the path the round host runs it from, so a pr-create runs under its own
+/// revision.
 struct PostHost {
   sandbox: Sandbox,
   env: Env,
   gh_log: PathBuf,
   evidence: PathBuf,
+  claims: PathBuf,
+  entry: PathBuf,
 }
 
 impl PostHost {
@@ -3856,6 +3868,9 @@ impl PostHost {
     std::fs::create_dir_all(&evidence).unwrap();
     std::fs::write(evidence.join("inflight-files.txt"), "").unwrap();
     std::fs::write(evidence.join("repository"), format!("{ROUND_REPOSITORY}\n")).unwrap();
+    // The claim directory that create-outside-round-fresh.sh sends: an empty list, built at call time.
+    let claims = home.join("claims");
+    write_claim_dir(&claims, "");
     env.insert("CLAUDE_CONFIG_DIR".to_string(), sandbox.dir("claude-config-unset").display().to_string());
     env.insert("CODEX_HOME".to_string(), sandbox.dir("codex-home-unset").display().to_string());
     env.insert("GIT_CONFIG_NOSYSTEM".to_string(), "1".to_string());
@@ -3866,22 +3881,25 @@ impl PostHost {
     for name in ["GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"] {
       env.insert(name.to_string(), "123+example@users.noreply.github.com".to_string());
     }
-    PostHost { sandbox, env: without_credential_env(env), gh_log, evidence }
+    let entry = live_dir.join("kit/dev/improve/github-post-outside-round.sh");
+    PostHost { sandbox, env: without_credential_env(env), gh_log, evidence, claims, entry }
   }
 
   /// Runs the entry point with `args` from `cwd`.
   fn post(&self, cwd: &Path, args: &[&str]) -> Run {
     let mut command = harness::command("bash", &self.env);
-    command.arg(post_outside_round()).args(args);
+    command.arg(&self.entry).args(args);
     run_in(&mut command, cwd)
   }
 
-  /// pr-create of the topic branch that `push_repo` makes, from `clone`, with `body` and the evidence directory.
+  /// pr-create of the topic branch that `push_repo` makes, from `clone`, with `body`, the evidence directory and the
+  /// claim directory.
   fn create(&self, clone: &Path, body: &Path) -> Run {
     let body = body.to_str().unwrap();
     let evidence = self.evidence.to_str().unwrap();
+    let claims = self.claims.to_str().unwrap();
     let args = ["pr-create", "--title", "clean topic", "--body-file", body];
-    let rest = ["--base", "main", "--head", HEAD_BRANCH, "--evidence-dir", evidence];
+    let rest = ["--base", "main", "--head", HEAD_BRANCH, "--evidence-dir", evidence, "--claims-dir", claims];
     self.post(clone, &[&args[..], &rest[..]].concat())
   }
 
@@ -3959,17 +3977,49 @@ fn an_outside_round_pr_create_refuses_a_term_of_the_round_home_pattern_file() {
 
 #[test]
 #[ignore = "integration"]
-fn an_outside_round_pr_create_refuses_a_claim_in_its_evidence_directory() {
+fn an_outside_round_pr_create_refuses_a_claim_in_its_claim_directory() {
   let host = PostHost::new();
   let clone = push_repo(&host.sandbox, &host.env);
-  // The topic also edits seed.txt, which origin/main has, and the evidence directory's in-flight list claims it.
+  // The topic also edits seed.txt, which origin/main has, and the claim directory's in-flight list claims it.
+  std::fs::write(clone.join("seed.txt"), "seed, edited\n").unwrap();
+  git(&host.env, &clone, &["commit", "-q", "-am", "edit the seed"]);
+  write_claims_into(&host.claims, &[("seed.txt", OTHER_CLAIMANT)]);
+  let clean = body_file(&host.sandbox, "clean.md", CLEAN_BODY);
+  let run = host.create(&clone, &clean);
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stderr.lines().any(|line| line.contains("seed.txt") && line.contains(OTHER_CLAIMANT)), "{}", run.stderr);
+  assert!(host.gh_calls().is_empty(), "no pull request was created");
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_outside_round_pr_create_takes_no_claim_from_its_evidence_directory() {
+  let host = PostHost::new();
+  let clone = push_repo(&host.sandbox, &host.env);
+  // The topic edits seed.txt. The launch snapshot in the evidence directory names a claim on it, and the claim
+  // directory, built at call time, names none: the pull request passes.
   std::fs::write(clone.join("seed.txt"), "seed, edited\n").unwrap();
   git(&host.env, &clone, &["commit", "-q", "-am", "edit the seed"]);
   write_claims_into(&host.evidence, &[("seed.txt", OTHER_CLAIMANT)]);
   let clean = body_file(&host.sandbox, "clean.md", CLEAN_BODY);
   let run = host.create(&clone, &clean);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let calls = host.gh_calls();
+  assert_eq!(calls.len(), 1, "{calls:?}");
+  assert!(calls[0].starts_with("pr create"), "{}", calls[0]);
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_outside_round_pr_create_refuses_a_claim_directory_whose_record_names_another_list() {
+  let host = PostHost::new();
+  let clone = push_repo(&host.sandbox, &host.env);
+  // The record names the empty list that PostHost::new wrote; the list now holds a claim.
+  std::fs::write(host.claims.join("inflight-files.txt"), format!("seed.txt\t{OTHER_CLAIMANT}\n")).unwrap();
+  let clean = body_file(&host.sandbox, "clean.md", CLEAN_BODY);
+  let run = host.create(&clone, &clean);
   assert_eq!(run.code, 2, "{}", run.describe());
-  assert!(run.stderr.lines().any(|line| line.contains("seed.txt") && line.contains(OTHER_CLAIMANT)), "{}", run.stderr);
+  assert!(run.stderr.contains("does not name the sha256"), "{}", run.stderr);
   assert!(host.gh_calls().is_empty(), "no pull request was created");
 }
 
@@ -3980,9 +4030,26 @@ fn an_outside_round_pr_create_needs_the_evidence_directory() {
   let clone = push_repo(&host.sandbox, &host.env);
   let clean = body_file(&host.sandbox, "clean.md", CLEAN_BODY);
   let args = ["pr-create", "--title", "clean topic", "--body-file", clean.to_str().unwrap()];
-  let run = host.post(&clone, &[&args[..], &["--base", "main", "--head", HEAD_BRANCH]].concat());
+  let claims = host.claims.to_str().unwrap();
+  let run =
+    host.post(&clone, &[&args[..], &["--base", "main", "--head", HEAD_BRANCH, "--claims-dir", claims]].concat());
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(run.stderr.contains("--evidence-dir"), "{}", run.describe());
+  assert!(host.gh_calls().is_empty(), "nothing was sent");
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_outside_round_pr_create_needs_a_claim_directory() {
+  let host = PostHost::new();
+  let clone = push_repo(&host.sandbox, &host.env);
+  let clean = body_file(&host.sandbox, "clean.md", CLEAN_BODY);
+  let args = ["pr-create", "--title", "clean topic", "--body-file", clean.to_str().unwrap()];
+  let evidence = host.evidence.to_str().unwrap();
+  let run =
+    host.post(&clone, &[&args[..], &["--base", "main", "--head", HEAD_BRANCH, "--evidence-dir", evidence]].concat());
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stderr.contains("--claims-dir"), "{}", run.describe());
   assert!(host.gh_calls().is_empty(), "nothing was sent");
 }
 
@@ -4034,9 +4101,10 @@ fn an_outside_round_pr_create_resolves_a_relative_evidence_directory_and_names_o
   let clone = push_repo(&host.sandbox, &host.env);
   let clean = body_file(&host.sandbox, "clean.md", CLEAN_BODY);
   let body = clean.to_str().unwrap();
+  let claims = host.claims.to_str().unwrap();
   let pr_create = |evidence: &str| {
     let mut args = vec!["pr-create", "--title", "clean topic", "--body-file", body];
-    args.extend(["--base", "main", "--head", HEAD_BRANCH, "--evidence-dir", evidence]);
+    args.extend(["--base", "main", "--head", HEAD_BRANCH, "--evidence-dir", evidence, "--claims-dir", claims]);
     host.post(&clone, &args)
   };
   // The entry runs in the clone, so ../evidence names the host's evidence directory.

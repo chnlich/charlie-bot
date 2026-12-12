@@ -45,7 +45,10 @@
 # runner uses for its clone scan. The runner reads origin once with
 # read_round_origin and sets USE_ROUND_ORIGIN_SNAPSHOT=1, so each branch is
 # compared with that snapshot and the scan makes no network call per clone.
-# Executed, it prints the list and asks origin for each branch.
+# Executed, it prints the list and asks origin for each branch. A sourced caller
+# must set INFLIGHT_LOCAL_ONLY_DIR before a local-only commit is read. An executed
+# run with it unset keeps its packs in a temporary directory that it removes at
+# exit, because a standalone run prints the list and nothing reads the packs.
 #
 # The branch state is read only after origin/main is fetched, because a stale
 # origin/main would make merge bases stale. The launches that read this list
@@ -854,6 +857,13 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     exit 2
   fi
   own_prefix=$1
+
+  # The packs of a local-only commit go to INFLIGHT_LOCAL_ONLY_DIR. A caller that keeps them sets it; a standalone run
+  # keeps them in a directory this run owns and removes at exit.
+  if [[ -z ${INFLIGHT_LOCAL_ONLY_DIR:-} ]]; then
+    INFLIGHT_LOCAL_ONLY_DIR=$(mktemp -d "${TMPDIR:-/tmp}/inflight-files-local-only.XXXXXXXX")
+    trap 'rm -rf -- "$INFLIGHT_LOCAL_ONLY_DIR"' EXIT
+  fi
 
   # Resolve the main checkout from the script's own location, so the script runs
   # from any worktree. The main checkout owns the shared worktree list.

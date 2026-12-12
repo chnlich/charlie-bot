@@ -151,6 +151,20 @@ run_list() {
   RUN_ERR=$(<"$CASE_DIR/err")
 }
 
+# run_list_standalone: run the case's copy of the script with INFLIGHT_LOCAL_ONLY_DIR unset and TMPDIR set to the case's
+# scratch directory, leaving its result as run_list does. LEFTOVER names what the run left in that directory.
+run_list_standalone() {
+  local scratch=$CASE_DIR/scratch
+  mkdir -p -- "$scratch"
+  RUN_STATUS=0
+  env -u INFLIGHT_LOCAL_ONLY_DIR PATH="$TMP_ROOT/bin:$PATH" GH_STATE="$CASE_GH" CHARLIEBOT_HOME="$CASE_HOME" \
+    TMPDIR="$scratch" "$CASE_REPO/dev/improve/inflight-files.sh" "improve/test/" >"$CASE_DIR/out" 2>"$CASE_DIR/err" \
+    || RUN_STATUS=$?
+  RUN_OUT=$(<"$CASE_DIR/out")
+  RUN_ERR=$(<"$CASE_DIR/err")
+  LEFTOVER=$(ls -A -- "$scratch")
+}
+
 # fail <message>: stop the suite, showing the case's output.
 fail() {
   printf 'inflight-files test %s: %s\n--- stdout\n%s\n--- stderr\n%s\n' "$CASE_NAME" "$*" "$RUN_OUT" "$RUN_ERR" >&2
@@ -270,5 +284,21 @@ run_list
 [[ $RUN_STATUS == 0 ]] || fail "the list exited $RUN_STATUS"
 expect_claim merged/old.txt charliebot/task-merged
 expect_no_notice "dropped the claim of branch"
+
+# The executed form with no INFLIGHT_LOCAL_ONLY_DIR exits 0 and prints a local-only claim with its commit. The run keeps
+# the commit's pack in a directory of its own, which is removed when the run exits.
+new_case standalone-local-only
+add_worktree standalone charliebot/task-standalone
+write_files "$WT" standalone/committed.txt
+commit_at "$WT" 2026-12-10T10:00:00Z "standalone: committed work" standalone/committed.txt
+task_record task-standalone "$WT"
+run_list_standalone
+[[ $RUN_STATUS == 0 ]] || fail "the standalone list exited $RUN_STATUS"
+expect_claim standalone/committed.txt charliebot/task-standalone
+printf '%s\n' "$RUN_OUT" \
+  | awk -F'\t' '$1 == "standalone/committed.txt" && $3 ~ /local-only$/ && NF == 4 && $4 ~ /^[0-9a-f]{40}$/ {
+      found = 1 } END { exit !found }' \
+  || fail "the claim carries no local-only field and commit"
+[[ -z $LEFTOVER ]] || fail "the standalone run left $LEFTOVER in its temporary directory"
 
 printf 'inflight-files tests passed\n'

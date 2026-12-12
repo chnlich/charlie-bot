@@ -14,8 +14,9 @@
 #
 # The merge checks its claims against the in-flight list as it stands now, so the list is built here, where the task
 # worktrees are:
-#   1. dev/improve/inflight-files.sh, the kit beside this script, builds the list and its local-only packs in a scratch
-#      directory. A failed build stops the merge with the builder's error, and nothing is sent.
+#   1. fresh_claims_build (fresh-claims.sh, the one owner of the list) runs dev/improve/inflight-files.sh, the kit
+#      beside this script, into a scratch directory with its local-only packs. A failed build stops the merge with the
+#      builder's error, and nothing is sent.
 #   2. The scratch directory also gets inflight-files.record, which names the list's sha256 and build time, and
 #      repository, this checkout's GitHub repository, as a round launch writes it.
 #   3. One ssh call, in the form remote-launch.sh uses, to the round host that IMPROVE_REMOTE_HOST names, unpacks the
@@ -37,10 +38,8 @@
 set -euo pipefail
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-source "$script_dir/github-repo.sh"
-
-# The ssh form of the round launch (remote-launch.sh): no tty, no prompt, and a bounded connect.
-readonly SSH=(ssh -T -o BatchMode=yes -o ConnectTimeout=10)
+# The fresh list, its kit check and its transfer belong to fresh-claims.sh, which create-outside-round-fresh.sh shares.
+source "$script_dir/fresh-claims.sh"
 
 usage() {
   printf 'usage: merge-outside-round-fresh.sh --evidence-dir <dir> [--review-record <file>] <PR>\n' >&2
@@ -81,38 +80,15 @@ revision=$(git -C "$script_dir/../.." rev-parse --verify --quiet 'HEAD^{commit}'
   || refuse "dev/improve differs from HEAD $revision in this checkout, so its kit is not at that revision"
 
 # The round host must hold that kit before anything reads GitHub: the list's builder reads the claims' pull requests.
-set +e
-kit_path="\$HOME/improve/runner/bin/$revision/kit/dev/improve/merge-outside-round.sh"
-"${SSH[@]}" -n "$IMPROVE_REMOTE_HOST" "test -x \"$kit_path\""
-kit_status=$?
-set -e
-case $kit_status in
-  0) ;;
-  1) refuse "the round host has no kit for revision $revision (its merge-outside-round.sh is missing);" \
-    "a round launch at that revision installs it, and the launch fetches the revision from origin, so push it first" ;;
-  *) printf '%s: cannot check the kit of revision %s on %s (ssh status %s); nothing was merged.\n' \
-    "${0##*/}" "$revision" "$IMPROVE_REMOTE_HOST" "$kit_status" >&2
-    exit 1 ;;
-esac
+fresh_claims_check_kit "$IMPROVE_REMOTE_HOST" "$revision" merge-outside-round.sh || exit $?
 
-# The fresh list and its packs, built by the kit beside this script, in the checkout that holds the task worktrees.
+# The fresh list, its record and its packs, built now in the checkout with the task worktrees. A failed build sends
+# nothing: the merge never falls back to the launch list.
 build_dir=$(mktemp -d "${TMPDIR:-/tmp}/merge-outside-round-fresh.XXXXXXXX")
 trap 'rm -rf -- "$build_dir"' EXIT
-mkdir -- "$build_dir/local-only"
-if ! INFLIGHT_LOCAL_ONLY_DIR="$build_dir/local-only" "$script_dir/inflight-files.sh" "improve/$direction/" \
-  > "$build_dir/inflight-files.txt"; then
-  printf '%s: the fresh in-flight list could not be built; nothing was merged.\n' "${0##*/}" >&2
-  exit 1
-fi
-printf 'sha256 %s\nbuilt %s\n' "$(sha256sum -- "$build_dir/inflight-files.txt" | cut -d' ' -f1)" \
-  "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$build_dir/inflight-files.record"
-
-# The repository fact is this checkout's origin, parsed as remote-launch.sh parses it for a launch.
-configured_origin=$(git -C "$script_dir/../.." config --get remote.origin.url) \
-  || refuse 'this checkout has no configured origin, so the claim directory names no repository'
-parse_github_origin "$configured_origin" \
-  || refuse "this checkout's origin names no GitHub repository, so the claim directory names no repository"
-printf '%s\n' "$gh_repository" > "$build_dir/repository"
+fresh_claims_build "$script_dir" "$direction" "$build_dir" \
+  || { printf '%s: the fresh in-flight list could not be built; nothing was merged.\n' "${0##*/}" >&2
+       exit 1; }
 
 # The round host's side runs as one bash -c with the call's arguments. It runs in the direction's clone on the round host,
 # ~/improve/<direction>/charlie-bot, as a round's merge does. It runs the kit of the checkout's revision, which the
@@ -135,10 +111,8 @@ EOF
 printf -v remote_command '%q ' bash -c "$remote_script" merge-outside-round \
   "$claim_rel" "$direction" "$evidence_dir" "$pr" "$review_record" "$revision"
 
-set +e
-tar -C "$build_dir" -cf - . | "${SSH[@]}" "$IMPROVE_REMOTE_HOST" "$remote_command"
-status=${PIPESTATUS[1]}
-set -e
+status=0
+fresh_claims_send "$IMPROVE_REMOTE_HOST" "$build_dir" "$remote_command" || status=$?
 if (( status == 255 )); then
   printf '%s: the ssh call to %s failed; the merge may have been sent: read the pull request state before a rerun\n' \
     "${0##*/}" "$IMPROVE_REMOTE_HOST" >&2

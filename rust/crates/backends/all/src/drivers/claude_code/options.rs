@@ -19,14 +19,8 @@ pub const ACCOUNT_KEY: &str = "account";
 /// so an option below it is refused at config load instead.
 pub const MIN_CONTEXT_WINDOW: u64 = 100_000;
 
-/// The `enable_review_image_reads` key of a Claude Code backend option: whether its review runs may `Read` image and
-/// PDF files. An endpoint that rejects image or document content blocks sets it false, and its review runs then
-/// carry the deny rules. The cc-anthropic-compatible and cc-openai-compatible types declare it; a cc-claude option
-/// reaches Anthropic's own API, which takes those blocks, so it has no such key.
-pub const ENABLE_REVIEW_IMAGE_READS_KEY: &str = "enable_review_image_reads";
-
-/// The value of an option that omits [`ENABLE_REVIEW_IMAGE_READS_KEY`]: its review runs read images and PDFs.
-pub const ENABLE_REVIEW_IMAGE_READS_DEFAULT: bool = true;
+// The option switch of review image reads lives in the registry's option model, which the reviewer selection reads too.
+pub use charliebot_services::option_model::{ENABLE_REVIEW_IMAGE_READS_DEFAULT, ENABLE_REVIEW_IMAGE_READS_KEY};
 
 /// The `cc-claude` option's type-specific fields in `CcClaudeBackend`'s declaration order, each with the value the
 /// option model holds when an entry omits it. `charliebot config get backends` renders them.

@@ -72,12 +72,22 @@ fn review_of(evidence: &Path, named: &[String], reads: &[String]) -> TempDir {
   dir
 }
 
-/// Runs `screenshots check` on the changed paths; with `review`, it names that directory's PR body and review record.
+/// The review backend that `review_of` records its reads for: a `cc-claude` run reads images through its Read tool.
+const REVIEW_BACKEND: &str = "cc-claude";
+
+/// Runs `screenshots check` on the changed paths; with `review`, it names that directory's PR body, its review record
+/// and the review run's backend, which picks the record's format.
 fn check(dir: &Path, changed: &str, review: Option<&Path>) -> Output {
   let mut command = Command::new(env!("CARGO_BIN_EXE_charliebot"));
   command.args(["screenshots", "check", "--dir"]).arg(dir);
   if let Some(review) = review {
-    command.arg("--pr-body").arg(review.join("pr-body.md")).arg("--review-record").arg(review.join("events.ndjson"));
+    command
+      .arg("--pr-body")
+      .arg(review.join("pr-body.md"))
+      .arg("--review-record")
+      .arg(review.join("events.ndjson"))
+      .arg("--review-backend")
+      .arg(REVIEW_BACKEND);
   }
   feed(command, changed)
 }
@@ -313,6 +323,8 @@ fn a_round_judges_a_session_view_by_the_live_sessions_record_without_the_server(
     .arg(review.path().join("pr-body.md"))
     .arg("--review-record")
     .arg(review.path().join("events.ndjson"))
+    .arg("--review-backend")
+    .arg(REVIEW_BACKEND)
     .arg("--live-sessions")
     .arg(&record);
   let output = feed(command, "web/static/app.js\n");

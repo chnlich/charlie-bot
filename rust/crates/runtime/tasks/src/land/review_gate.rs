@@ -10,6 +10,7 @@ use std::path::Path;
 
 use anyhow::Context as _;
 use charliebot_core::fsutil;
+use charliebot_services::RuntimeHooks;
 
 use super::shared::{LandOptions, TaskLanding};
 use crate::git;
@@ -38,6 +39,7 @@ pub(super) async fn first_call(
   base_ref: &str,
   pr_body: Option<String>,
   options: &LandOptions,
+  registry: &RuntimeHooks,
 ) -> anyhow::Result<FirstCall> {
   let pages = web_screenshots::range_web_pages(&ctx.worktree, base_ref).await?;
   let review_record =
@@ -56,7 +58,8 @@ pub(super) async fn first_call(
     review_record,
     logging_only_confirmed: options.logging_only_confirmed,
   };
-  let views = web_screenshots::judge_landing(&ctx.worktree, base_ref, "HEAD", &pages, &check).await?;
+  let cfg = registry.load_config(home)?;
+  let views = web_screenshots::judge_landing(&ctx.worktree, base_ref, "HEAD", &pages, &check, registry, &cfg).await?;
   Ok(FirstCall { views, check })
 }
 
@@ -67,11 +70,14 @@ pub(super) async fn recheck_queued(
   check: Option<&ScreenshotCheck>,
   base_ref: &str,
   head: &str,
+  registry: &RuntimeHooks,
+  home: &Path,
 ) -> anyhow::Result<()> {
   let check =
     check.context("the landing record holds no screenshot check, so the queued push cannot judge its change")?;
   let changed = git::changed_paths(&ctx.worktree, &format!("{base_ref}...{head}")).await?;
   let pages = web_screenshots::web_page_paths(&ctx.worktree, Some(base_ref), head, &changed).await;
-  web_screenshots::judge_landing(&ctx.worktree, base_ref, head, &pages, check).await?;
+  let cfg = registry.load_config(home)?;
+  web_screenshots::judge_landing(&ctx.worktree, base_ref, head, &pages, check, registry, &cfg).await?;
   Ok(())
 }

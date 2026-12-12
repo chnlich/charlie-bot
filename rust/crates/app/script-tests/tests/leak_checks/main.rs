@@ -106,6 +106,10 @@ printf '%s\n' "$*" >> "$GH_CALL_LOG"
   let launch = sandbox.dir("round-launch");
   std::fs::write(launch.join("inflight-files.txt"), "").unwrap();
   std::fs::write(launch.join("repository"), format!("{ROUND_REPOSITORY}\n")).unwrap();
+  // The review's launch record names the review backend that a web page change's screenshot check reads the record by.
+  std::fs::create_dir_all(launch.join("review")).unwrap();
+  std::fs::write(launch.join("review/option.json"), r#"{"option": {"id": "claude-review", "type": "cc-claude"}}"#)
+    .unwrap();
   write_live_sessions(&launch, &["abc", LIVE_SESSION]);
   env.insert("IMPROVE_LAUNCH_DIR".to_string(), launch.display().to_string());
   // The round's direction selects pr-create's code-style rule check. A test that runs inside a round must not inherit
@@ -1914,6 +1918,8 @@ fn a_round_pair_at_the_top_level_passes_the_screenshot_check_with_its_extra_shot
       body.to_str().unwrap(),
       "--review-record",
       record.to_str().unwrap(),
+      "--review-backend",
+      "cc-claude",
       "--live-sessions",
       launch_record.to_str().unwrap(),
     ],

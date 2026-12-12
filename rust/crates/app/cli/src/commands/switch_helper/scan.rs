@@ -54,10 +54,14 @@ const SHARED_NAMES_FILE: &str = "rust/crates/infra/core/src/backend_types.rs";
 /// The constant hops a registration's type name may take before the scan stops following them.
 const MAX_CONST_HOPS: usize = 4;
 
-/// One registration in a backend module: its type name (a string or a const) and its trait block.
+/// One registration in a backend module: its type name (a string or a const) and its trait block. A trait value may hold
+/// one brace pair, as `review_image_reads: ReviewImageReads::ReadTool { per_option: true }` does, so the block ends at
+/// the brace that closes it, not at the first `}`.
 static REGISTRATION: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(r#"(?s)type_name:\s*(?P<name>"[^"]+"|[A-Za-z0-9_:]+)\s*,\s*traits:\s*BackendTraits\s*\{(?P<body>.*?)\}"#)
-    .expect("the registration pattern")
+  Regex::new(
+    r#"(?s)type_name:\s*(?P<name>"[^"]+"|[A-Za-z0-9_:]+)\s*,\s*traits:\s*BackendTraits\s*\{(?P<body>(?:[^{}]|\{[^{}]*\})*)\}"#,
+  )
+  .expect("the registration pattern")
 });
 
 /// The `restart_reattach` value at the start of a registration's own line.
@@ -512,6 +516,16 @@ mod tests {
     let registration = REGISTRATION.captures(source).expect("the registration");
     assert_eq!(&registration["name"], "\"antigravity\"");
     assert_eq!(&REATTACH.captures(&registration["body"]).expect("the value")[1], "false");
+  }
+
+  #[test]
+  fn a_trait_value_with_a_brace_pair_keeps_the_re_attach_value() {
+    let source = "type_name: \"cc-openai-compatible\",\n  traits: BackendTraits {\n    review_image_reads: \
+                  ReviewImageReads::ReadTool { per_option: true },\n    restart_reattach: true,\n    ..default_traits(\
+                  ResumeStyle::CliFlag)\n  },";
+    let registration = REGISTRATION.captures(source).expect("the registration");
+    assert_eq!(&registration["name"], "\"cc-openai-compatible\"");
+    assert_eq!(&REATTACH.captures(&registration["body"]).expect("the value")[1], "true");
   }
 
   const CRATE_LIB: &str = "rust/crates/backends/fake/src/lib.rs";

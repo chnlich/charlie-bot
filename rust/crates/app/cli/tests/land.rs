@@ -45,6 +45,11 @@ const TASK_RUN: &str = "9a8b7c6d-1b2c-4d3e-8f40-516273849500";
 const TASK_BRANCH: &str = "charliebot/task-1794400000-9a8b7c6d";
 /// The review run of the task's work run, whose record a test adds with `Venue::review_run`.
 const REVIEW_RUN: &str = "b1c2d3e4-1b2c-4d3e-8f40-516273849500";
+/// The configured review backend that the review run names in its metadata. A landing reads the record's format from
+/// the backend type this option declares (`cc-claude` reads images through its Read tool).
+const REVIEW_OPTION: &str = "review-claude";
+const REVIEW_BACKENDS_CONFIG: &str =
+  "backends:\n  options:\n    - {id: review-claude, label: Review, type: cc-claude, model: review-model}\n";
 /// The operator access key the credentials hold; it signs the run token the review run's land calls carry.
 const ACCESS_KEY: &str = "test-key";
 
@@ -194,6 +199,7 @@ impl Venue {
       "worktree_path": worktree.display().to_string(),
     });
     fs::write(run_dir.join("metadata.json"), run.to_string()).expect("the run record is written");
+    fs::write(home.join("config.yaml"), REVIEW_BACKENDS_CONFIG).expect("the config is written");
 
     let stub_bin = root.path().join("stub-bin");
     fs::create_dir(&stub_bin).expect("the stub directory is created");
@@ -306,7 +312,8 @@ impl Venue {
     let routes: Vec<String> = sessions.iter().map(|session| format!("/api/sessions/{session}")).collect();
     let (port, _server) =
       stand_in::serve(2, move |path| if routes.iter().any(|route| route == path) { 200 } else { 404 });
-    fs::write(self.home.join("config.yaml"), format!("server:\n  port: {port}\n")).expect("the config is written");
+    fs::write(self.home.join("config.yaml"), format!("server:\n  port: {port}\n{REVIEW_BACKENDS_CONFIG}"))
+      .expect("the config is written");
     fs::write(self.home.join("credentials.yaml"), "charliebot:\n  access_key: test-key\n")
       .expect("the credentials are written");
   }
@@ -383,6 +390,7 @@ impl Venue {
       "session_id": TASK_SESSION,
       "kind": "review",
       "review_of_run_id": TASK_RUN,
+      "backend": REVIEW_OPTION,
       "repo_path": self.repo.display().to_string(),
       "base_branch": "main",
       "branch_name": TASK_BRANCH,

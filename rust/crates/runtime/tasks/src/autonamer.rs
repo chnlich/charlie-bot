@@ -428,7 +428,7 @@ mod tests {
 
     assert_eq!(*calls.lock().unwrap(), ["light-a".to_string(), "light-b".to_string()]);
     assert_eq!(generated, Some(("Synthetic title".to_string(), Some("Research".to_string()))));
-    let state = pool.selector(&cfg).member_state_reason("light-a", UtcDateTime::now()).unwrap();
+    let state = pool.selector(&cfg).member_state_reason("light-a", &SelectionContext::new(UtcDateTime::now())).unwrap();
     assert!(state.starts_with("access_refused"), "the refused backend is recorded out: {state}");
     assert_eq!(select_id(&pool, &cfg, ROTATION_POOL_ID), "light-b");
   }

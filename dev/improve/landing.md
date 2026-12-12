@@ -710,6 +710,9 @@ A claim check that cannot find the round head in the clone names `missing object
 - The merge names that directory with `--evidence-dir`. A merge outside a round needs it.
 - A pull request whose body names a screenshot file also passes `--review-record <that directory>/review-events.ndjson`.
   The check reads the record for a web page change, and it refuses a web page change whose body names no screenshot.
+  The merge reads the review backend type from `<that directory>/review/option.json`, the review's launch record that
+  the round keeps there, and the check reads the record in that backend type's format (with a Codex review's rollout
+  kept under `<that directory>/review-codex`).
 - A pull request whose body names no screenshot file merges without `--review-record`.
 
 After the merge attempt or the queue bound, pr-merge reports the state and head that GitHub reads back.

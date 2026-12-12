@@ -1192,14 +1192,18 @@ end_round_scope() {
 # keep_round_facts: copy the round's facts from the launch directory into the round's evidence directory, which outlives
 # the launch directory. A merge outside the round reads these copies: the in-flight list as the round read it, the event
 # log as it stands at the round's end, the kit revision, which names the round's skills, and the repository, which names
-# the GitHub repository that the merge's gh calls act on. The live sessions record is kept when the launch sent one. A
-# launch whose read failed sends none, and a web page PR of the round stops for it. The cleanup record names each
-# process that the round left in its cgroup and the cleanup ended; it is kept for the reader of the round's evidence.
+# the GitHub repository that the merge's gh calls act on, and the review's launch record (review/option.json), which
+# names the review backend whose record the screenshot check reads. The live sessions record is kept when the launch
+# sent one. A launch whose read failed sends none, and a web page PR of the round stops for it. The cleanup record
+# names each process that the round left in its cgroup and the cleanup ended; it is kept for the reader of the round's
+# evidence.
 keep_round_facts() {
   local fact
   for fact in inflight-files.txt round-events.ndjson kit-revision repository round-cleanup.txt; do
     cp -- "$LAUNCH_DIR/$fact" "$(round_evidence_dir)/$fact" || return 1
   done
+  mkdir -p -- "$(round_evidence_dir)/review" || return 1
+  cp -- "$LAUNCH_DIR/review/option.json" "$(round_evidence_dir)/review/option.json" || return 1
   if [[ -e $LAUNCH_DIR/live-sessions.tsv ]]; then
     cp -- "$LAUNCH_DIR/live-sessions.tsv" "$(round_evidence_dir)/live-sessions.tsv" || return 1
   fi

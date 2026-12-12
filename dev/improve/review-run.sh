@@ -106,10 +106,39 @@ stop_group() {
   kill -KILL -- "-$review_child" 2>/dev/null || true
 }
 
+# keep_codex_rollout <events file> <kept prefix> <evidence dir>: when the review started a Codex thread, copy that
+# thread's newest rollout from the review's CODEX_HOME into the evidence directory so pr-merge (both inside and outside
+# the round) can read its ImageView items without the temporary review login directory. Returns 1 and prints its cause
+# when a Codex thread started but no rollout file was found.
+keep_codex_rollout() {
+  local events=$1 kept=$2 evidence=$3 thread_id review_codex_home rollout
+  thread_id=$(jq -r 'select(.type == "thread.started") | .thread_id // empty' "$events" 2>/dev/null | head -n 1 || true)
+  [[ -n $thread_id ]] || return 0
+  review_codex_home=''
+  if [[ -r ${IMPROVE_LAUNCH_DIR:-}/review/login ]]; then
+    review_codex_home=$(sed -n 's/^CODEX_HOME=//p' "$IMPROVE_LAUNCH_DIR/review/login" | head -n 1)
+  fi
+  review_codex_home=${review_codex_home:-${CODEX_HOME:-$HOME/.codex}}
+  if [[ -d $review_codex_home/sessions ]]; then
+    rollout=$(find "$review_codex_home/sessions" -type f -name "rollout-*${thread_id}.jsonl" -printf '%T@ %p\n' \
+      | sort -rn | head -n 1 | cut -d' ' -f2-)
+  else
+    rollout=''
+  fi
+  if [[ -z $rollout ]]; then
+    printf 'the Codex review started thread %s, but no rollout was found under %s/sessions' \
+      "$thread_id" "$review_codex_home"
+    return 1
+  fi
+  cp -- "$rollout" "$kept-rollout.jsonl"
+  mkdir -p -- "$evidence/review-codex/sessions"
+  cp -- "$rollout" "$evidence/review-codex/sessions/${rollout##*/}"
+}
+
 # run_review <scratch> <evidence> <order> <head>: run the review and record
 # how it ended.
 run_review() {
-  local scratch=$1 evidence=$2 order=$3 head=$4 child_status=0 exit_status cause oom_before oom_after error_line kept
+  local scratch=$1 evidence=$2 order=$3 head=$4 child_status=0 exit_status cause oom_before oom_after error_line kept rollout_error
   kept=$evidence/review-$order
   trap 'stop_review TERM' TERM
   trap 'stop_review INT' INT
@@ -159,6 +188,10 @@ run_review() {
   if [[ -e $scratch/events.ndjson ]]; then
     cp -- "$scratch/events.ndjson" "$kept-events.ndjson"
     cp -- "$kept-events.ndjson" "$evidence/review-events.ndjson"
+    if ! rollout_error=$(keep_codex_rollout "$scratch/events.ndjson" "$kept" "$evidence") && (( exit_status == 0 )); then
+      exit_status=1
+      cause=$rollout_error
+    fi
   fi
   cp -- "$scratch/verdict.txt" "$kept-verdict.txt"
   printf 'review=%s\nhead=%s\nexit_status=%s\ncause=%s\n' "$order" "$head" "$exit_status" "$cause" \
@@ -204,6 +237,7 @@ start_review() {
     || fail "cannot read the head of PR $pr in $repo; no review started"
   [[ $head =~ ^[0-9a-f]{40}$ ]] || fail "the head of PR $pr is not a full 40-character sha: $head"
   order=$(review_order "$evidence")
+  rm -rf -- "$evidence/review-codex"
   rm -f -- "$evidence/review.status" "$evidence/review-events.ndjson"
   "$script_dir/review-task.sh" "$scratch/task.md" "$pr" "$evidence"
   cat >"$scratch/review.start" <<EOF

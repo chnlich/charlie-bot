@@ -41,8 +41,8 @@ pub use backend::{
   AnthropicEndpointBackend, CLAUDE_MODEL_ENV_NAMES, ClaudeCodeBackend, DISALLOWED_TOOLS_FLAG,
   EXCLUDE_DYNAMIC_SECTIONS_FLAG, GATEWAY_AUTH_TOKEN_ENV, GATEWAY_BASE_URL_ENV, GATEWAY_CUSTOM_HEADERS_ENV,
   GATEWAY_ENDPOINT_ENV_NAMES, GATEWAY_EXTRA_BODY_ENV, HEADLESS_DISALLOWED_TOOLS, INSTRUCTIONS_WRITTEN_EVENT,
-  base_disallowed_tools, claude_child_env, claude_model_env, claude_reading_limits, claude_reading_limits_from,
-  one_shot_env_from, out_of_family_served_models, without_gateway_env,
+  base_disallowed_tools, claude_child_env, claude_model_env, claude_option_reading_limits, claude_reading_limits,
+  claude_reading_limits_from, one_shot_env_from, out_of_family_served_models, without_gateway_env,
 };
 pub use entry::{PACKAGE, register, register_with_host};
 pub use login_dirs::ClaudeHost;

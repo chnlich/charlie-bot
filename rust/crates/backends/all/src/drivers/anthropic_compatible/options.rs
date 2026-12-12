@@ -62,16 +62,8 @@ impl CcAnthropicCompatibleOption {
     if api_base.trim_end_matches('/').ends_with("/v1") {
       return Err(format!("{TYPE_NAME} api_base must be the endpoint root without /v1"));
     }
-    let context_window = match fields.get(CONTEXT_WINDOW_KEY) {
-      None => return Err(format!("{TYPE_NAME} option context_window is required")),
-      Some(Value::Number(value)) => match value.as_u64() {
-        Some(window) if window > 0 => window,
-        _ => return Err(format!("{TYPE_NAME} option context_window must be an integer greater than 0")),
-      },
-      Some(_) => {
-        return Err(format!("{TYPE_NAME} option context_window must be an integer greater than 0"));
-      }
-    };
+    let context_window = options::context_window(fields, TYPE_NAME)?
+      .ok_or_else(|| format!("{TYPE_NAME} option context_window is required"))?;
     let credential = optional_text(fields, TYPE_NAME, CREDENTIAL_KEY)?;
     let effort = optional_text(fields, TYPE_NAME, EFFORT_KEY)?;
     let enable_review_image_reads = options::enable_review_image_reads(fields, TYPE_NAME)?;
@@ -110,5 +102,18 @@ mod tests {
       let error = CcAnthropicCompatibleOption::from_fields(&fixture_fields(&format!("{base}{key}: x\n"))).unwrap_err();
       assert!(error.contains(key), "{error}");
     }
+  }
+
+  /// The gateway's window takes the subscription option's contract: a required positive integer of at least the minimum.
+  #[test]
+  fn the_gateway_window_is_required_and_refused_below_the_minimum_by_name() {
+    let base = "api_base: https://upstream.example\n";
+    let missing = CcAnthropicCompatibleOption::from_fields(&fixture_fields(base)).unwrap_err();
+    assert_eq!(missing, "cc-anthropic-compatible option context_window is required");
+    let below = CcAnthropicCompatibleOption::from_fields(&fixture_fields(&format!("{base}context_window: 99999\n")));
+    assert_eq!(
+      below.unwrap_err(),
+      "cc-anthropic-compatible option context_window must be an integer of at least 100000"
+    );
   }
 }

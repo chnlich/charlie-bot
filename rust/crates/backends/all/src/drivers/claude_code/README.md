@@ -23,6 +23,13 @@ Each `cc-claude` option names its login with `account: <label>`, one of the labe
 refuses an option with no `account` while logins are listed, an unknown label (naming the option id and the label), and an
 `account` while no login is listed. An option runs only on its login; a pool of such options chooses between logins.
 
+A `cc-claude` option may set `context_window` (an integer of at least 100000) to replace the declared auto-compact
+window (433000) in the launch environment of its own runs, for every run kind, in the reading limits behind its usage
+panel, and in the compaction calls of its sessions. An option without the key keeps the existing default or
+host-exported window. The `cc-anthropic-compatible` type requires the same key; both types use `options::context_window`
+for validation and refuse invalid values with an error naming the option. Claude Code clamps a value below 100K to 100K
+with a warning, so CharlieBot refuses it at config load.
+
 ## Public API
 
 | Rust item |
@@ -37,6 +44,7 @@ refuses an option with no `account` while logins are listed, an unknown label (n
 | `event_types::CLAUDE_ACCOUNT_LOGIN_REQUIRED` |
 | `ClaudeCodeFactory` and its `BackendFactory::build` implementation |
 | `options::option_model` |
+| `options::{context_window, MIN_CONTEXT_WINDOW}` and `claude_option_reading_limits` |
 | `login_dirs::{CLAUDE_CONFIG_DIR_ENV, default_claude_dir, claude_config_dir, config_dir_path}` |
 | `claude_code::one_shot_text` implementation, and `charliebot_backends::drivers::claude_code::one_shot_env_from` |
 | `charliebot_backends::drivers::claude_code::AnthropicEndpointBackend`, `AnthropicEndpointBackend::new`, and its `AgentBackend` methods |

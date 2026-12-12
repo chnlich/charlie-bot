@@ -1,5 +1,7 @@
 //! The cc-claude command, environment, translator, and context reading.
 
+use charliebot_core::backend_types;
+use charliebot_core::config::BackendOption;
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::collections::{HashMap, HashSet};
 use std::env;
@@ -121,20 +123,33 @@ pub fn claude_child_env(env: &mut Env) {
   env.insert("CLAUDE_CODE_DISABLE_AUTO_MEMORY".to_string(), "1".to_string());
 }
 
-/// Return Claude's declared window and the reserve used to derive its compact point.
-pub fn claude_reading_limits(run_kind: RunKind) -> ContextLimits {
+/// The host values of the forwarded Claude variables, as the server process sees them.
+fn host_forwarded_env() -> Env {
   let mut source = Env::new();
   for name in claude_launch::HEADLESS_FORWARDED_ENV {
     if let Ok(value) = env::var(name) {
       source.insert(name.to_string(), value);
     }
   }
-  claude_reading_limits_from(run_kind, &source)
+  source
 }
 
-/// Return Claude's reading limits for a supplied host environment.
-pub fn claude_reading_limits_from(run_kind: RunKind, source: &Env) -> ContextLimits {
-  let env = claude_launch::headless_claude_env(run_kind, source);
+/// Return Claude's declared window and the reserve used to derive its compact point, for an entry that declares none.
+pub fn claude_reading_limits(run_kind: RunKind) -> ContextLimits {
+  claude_reading_limits_from(run_kind, None, &host_forwarded_env())
+}
+
+/// Return the reading limits of a `cc-claude` option: its `context_window` when it sets one, else the shared limits of
+/// the run kind. Validation at config load guarantees the window's form.
+pub fn claude_option_reading_limits(option: &BackendOption, run_kind: RunKind) -> ContextLimits {
+  let context_window = options::context_window(&option.type_fields, backend_types::CC_CLAUDE)
+    .expect("backend options are validated when the registry loads config");
+  claude_reading_limits_from(run_kind, context_window, &host_forwarded_env())
+}
+
+/// Return Claude's reading limits for a supplied host environment and the option's declared window.
+pub fn claude_reading_limits_from(run_kind: RunKind, context_window: Option<u64>, source: &Env) -> ContextLimits {
+  let env = claude_launch::headless_claude_env(run_kind, context_window, source);
   let raw_window =
     env.get(claude_launch::AUTO_COMPACT_WINDOW_ENV).expect("headless environment always carries the compact window");
   let window = match parse_positive_integer(raw_window) {
@@ -207,6 +222,9 @@ pub struct ClaudeCodeBackend {
   enable_review_image_reads: bool,
   use_pre_tool_use_guards: bool,
   run_kind: RunKind,
+  /// The `context_window` of the option that built this backend: the window of its runs in place of the declared one.
+  /// `None` when the option omits it.
+  context_window: Option<u64>,
   claude_session_id: Option<String>,
   claude_config_dir: Option<String>,
   cgroup_session_id: Option<String>,
@@ -288,6 +306,7 @@ impl ClaudeCodeBackend {
       enable_review_image_reads: options::ENABLE_REVIEW_IMAGE_READS_DEFAULT,
       use_pre_tool_use_guards,
       run_kind,
+      context_window: None,
       claude_session_id,
       claude_config_dir: claude_config_dir.filter(|value| !value.is_empty()),
       cgroup_session_id: launch.cgroup_session_id,
@@ -306,6 +325,12 @@ impl ClaudeCodeBackend {
   /// Set whether a review run may read image and PDF files: the backend option's `enable_review_image_reads`.
   pub fn with_enable_review_image_reads(mut self, enable_review_image_reads: bool) -> Self {
     self.enable_review_image_reads = enable_review_image_reads;
+    self
+  }
+
+  /// Set the window the option declares: its `context_window`, which replaces the declared window of its runs.
+  pub fn with_context_window(mut self, context_window: Option<u64>) -> Self {
+    self.context_window = context_window;
     self
   }
 
@@ -354,7 +379,7 @@ impl ClaudeCodeBackend {
   }
 
   fn prepare_env(&self, env: Env) -> anyhow::Result<Env> {
-    let headless = claude_launch::headless_claude_env(self.run_kind, &env);
+    let headless = claude_launch::headless_claude_env(self.run_kind, self.context_window, &env);
     let mut env = without_gateway_env(&env);
     env.extend(headless);
     insert_config_dir(self.claude_config_dir.as_deref(), &mut env)?;
@@ -643,7 +668,6 @@ pub struct AnthropicEndpointBackend {
   auth_token: String,
   model: String,
   server_port: u16,
-  context_window: Option<u64>,
   headers: Vec<(String, String)>,
   extra_body: Map<String, Value>,
 }
@@ -667,17 +691,9 @@ impl AnthropicEndpointBackend {
     cgroup_config: SessionCgroupConfig,
   ) -> anyhow::Result<Self> {
     let backend =
-      ClaudeCodeBackend::from_launch(None, effort, false, enable_subagents, claude_config_dir, launch, cgroup_config)?;
-    Ok(Self {
-      backend,
-      base_url,
-      auth_token,
-      model,
-      server_port,
-      context_window,
-      headers: Vec::new(),
-      extra_body: Map::new(),
-    })
+      ClaudeCodeBackend::from_launch(None, effort, false, enable_subagents, claude_config_dir, launch, cgroup_config)?
+        .with_context_window(context_window);
+    Ok(Self { backend, base_url, auth_token, model, server_port, headers: Vec::new(), extra_body: Map::new() })
   }
 
   /// Set whether a review run may read image and PDF files: the backend option's `enable_review_image_reads`.
@@ -750,10 +766,8 @@ impl AgentBackend for AnthropicEndpointBackend {
     if !self.extra_body.is_empty() {
       env.insert(GATEWAY_EXTRA_BODY_ENV.to_string(), Value::Object(self.extra_body.clone()).to_string());
     }
-    if let Some(context_window) = self.context_window {
-      let window = context_window.to_string();
-      env.insert(claude_launch::AUTO_COMPACT_WINDOW_ENV.to_string(), window.clone());
-      env.insert(claude_launch::MAX_CONTEXT_TOKENS_ENV.to_string(), window);
+    if let Some(context_window) = self.backend.context_window {
+      env.insert(claude_launch::MAX_CONTEXT_TOKENS_ENV.to_string(), context_window.to_string());
       env.remove(claude_launch::AUTOCOMPACT_PCT_OVERRIDE_ENV);
       env.remove(claude_launch::ANTHROPIC_API_KEY_ENV);
       env.remove(claude_launch::CLAUDE_CODE_OAUTH_TOKEN_ENV);

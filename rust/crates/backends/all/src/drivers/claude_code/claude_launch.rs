@@ -278,8 +278,10 @@ pub fn insert_request_env(env: &mut Env) {
   env.insert("CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK".to_string(), "1".to_string());
 }
 
-/// Build the Claude headless environment from the server snapshot and run kind.
-pub fn headless_claude_env(run_kind: RunKind, source: &Env) -> Env {
+/// Build the Claude headless environment from the server snapshot, the run kind and the option's `context_window`. The
+/// option's window replaces the declared window of the run kind and any forwarded host value of the same variable; an
+/// option without a window keeps both.
+pub fn headless_claude_env(run_kind: RunKind, context_window: Option<u64>, source: &Env) -> Env {
   let mut result = Env::from([
     ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS".to_string(), "1".to_string()),
     ("BASH_DEFAULT_TIMEOUT_MS".to_string(), "900000".to_string()),
@@ -293,14 +295,31 @@ pub fn headless_claude_env(run_kind: RunKind, source: &Env) -> Env {
       result.insert(name.to_string(), value.clone());
     }
   }
+  if let Some(window) = context_window {
+    result.insert(AUTO_COMPACT_WINDOW_ENV.to_string(), window.to_string());
+  }
   result
 }
 
 #[cfg(test)]
 mod tests {
-  use super::review_non_text_read_rules;
+  use super::{AUTO_COMPACT_WINDOW_ENV, Env, RunKind, headless_claude_env, review_non_text_read_rules};
   use crate::drivers::claude_code::test_support::default_backend;
   use charliebot_services::backend::LaunchArgs;
+
+  /// Every run kind carries the option's window when the option sets one, and the declared window when it does not. The
+  /// option's window overrides a forwarded host value, and an option without one keeps that value.
+  #[test]
+  fn the_option_window_replaces_the_declared_window_for_every_run_kind() {
+    let host = Env::from([(AUTO_COMPACT_WINDOW_ENV.to_string(), "300000".to_string())]);
+    for kind in [RunKind::ManagerTurn, RunKind::Work, RunKind::Review, RunKind::Iteration, RunKind::ScheduledStep] {
+      let window = |env: &Env| env[AUTO_COMPACT_WINDOW_ENV].clone();
+      assert_eq!(window(&headless_claude_env(kind, Some(128_000), &Env::new())), "128000", "{kind:?}");
+      assert_eq!(window(&headless_claude_env(kind, None, &Env::new())), "433000", "{kind:?}");
+      assert_eq!(window(&headless_claude_env(kind, Some(128_000), &host)), "128000", "{kind:?}");
+      assert_eq!(window(&headless_claude_env(kind, None, &host)), "300000", "{kind:?}");
+    }
+  }
 
   #[test]
   fn review_rules_deny_each_image_and_pdf_extension_in_both_cases() {

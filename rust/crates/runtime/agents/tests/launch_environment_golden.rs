@@ -106,6 +106,7 @@ fn complete_agent_child_environments_match_recorded_for_each_launch_kind() {
         Path::new("/synthetic/home/accounts/claude-one"),
         &base.values,
         RunKind::ManagerTurn,
+        None,
       )
       .unwrap(),
       _ => panic!("unsupported launch kind/backend pair: {}/{}", case.launch_kind, case.backend_type),

@@ -290,8 +290,9 @@ fn usage_run_kind_and_claude_resolution_match_for_session_profiles() {
   let mut registry = RuntimeHooks::new();
   registry
     .install_package("backends.claude_code", |registry| {
-      registry
-        .reading_limits(CLAUDE_READING_KIND, |run_kind| claude_code::claude_reading_limits_from(run_kind, &Env::new()))
+      registry.reading_limits(CLAUDE_READING_KIND, |run_kind| {
+        claude_code::claude_reading_limits_from(run_kind, None, &Env::new())
+      })
     })
     .unwrap();
 

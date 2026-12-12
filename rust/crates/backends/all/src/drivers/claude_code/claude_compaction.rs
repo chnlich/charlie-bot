@@ -225,12 +225,18 @@ pub fn compaction_command(session_id: &str, charliebot_session_id: &str, model: 
   ]
 }
 
-/// Build the compaction environment from the launch environment and selected account directory.
-pub fn compaction_env_from(config_dir: &Path, inherited: &Env, run_kind: RunKind) -> anyhow::Result<Env> {
+/// Build the compaction environment from the launch environment, the selected account directory and the compacted
+/// session's option window.
+pub fn compaction_env_from(
+  config_dir: &Path,
+  inherited: &Env,
+  run_kind: RunKind,
+  context_window: Option<u64>,
+) -> anyhow::Result<Env> {
   let mut env = inherited.clone();
   env.remove(charliebot_agents::launch_loop::SESSION_ID_ENV);
   super::claude_child_env(&mut env);
-  let headless = claude_launch::headless_claude_env(run_kind, &env);
+  let headless = claude_launch::headless_claude_env(run_kind, context_window, &env);
   env.extend(headless);
   env.remove(login_dirs::CLAUDE_CONFIG_DIR_ENV);
   let path = login_dirs::config_dir_path(
@@ -364,6 +370,7 @@ pub async fn compact_with_sonnet(
   trigger: &str,
   timeout_duration: StdDuration,
   run_kind: RunKind,
+  context_window: Option<u64>,
 ) -> anyhow::Result<bool> {
   compact_with_sonnet_inner(
     CompactionInput {
@@ -378,7 +385,7 @@ pub async fn compact_with_sonnet(
       trigger,
       timeout_duration,
     },
-    |config_dir| compaction_env_from(config_dir, base_env, run_kind),
+    |config_dir| compaction_env_from(config_dir, base_env, run_kind, context_window),
   )
   .await
 }
@@ -701,7 +708,7 @@ mod tests {
       ("CLAUDE_CONFIG_DIR".to_string(), "/synthetic/inherited".to_string()),
       (charliebot_agents::launch_loop::SESSION_ID_ENV.to_string(), "parent-session".to_string()),
     ]);
-    let env = compaction_env_from(config_dir, &inherited, RunKind::ManagerTurn).unwrap();
+    let env = compaction_env_from(config_dir, &inherited, RunKind::ManagerTurn, None).unwrap();
     assert!(!env.contains_key("CLAUDECODE"));
     assert!(!env.contains_key(charliebot_agents::launch_loop::SESSION_ID_ENV));
     assert_eq!(env.get("CLAUDE_CONFIG_DIR").unwrap(), &config_dir.to_string_lossy());
@@ -785,7 +792,7 @@ mod tests {
     let success_env = inherited.clone();
     let succeeded = compact_with_sonnet_inner(
       call("session-id", &cwd, &account, &emit, &cfg, StdDuration::from_secs(30)),
-      move |path| compaction_env_from(path, &success_env, RunKind::ManagerTurn),
+      move |path| compaction_env_from(path, &success_env, RunKind::ManagerTurn, None),
     )
     .await
     .unwrap();
@@ -815,7 +822,7 @@ mod tests {
     let failure_env = inherited.clone();
     let failed = compact_with_sonnet_inner(
       call("session-id", &cwd, &account, &emit, &cfg, StdDuration::from_secs(30)),
-      move |path| compaction_env_from(path, &failure_env, RunKind::ManagerTurn),
+      move |path| compaction_env_from(path, &failure_env, RunKind::ManagerTurn, None),
     )
     .await
     .unwrap();
@@ -827,7 +834,7 @@ mod tests {
     let timeout_env = inherited;
     let timed_out = compact_with_sonnet_inner(
       call("session-id", &cwd, &account, &emit, &cfg, StdDuration::from_millis(100)),
-      move |path| compaction_env_from(path, &timeout_env, RunKind::ManagerTurn),
+      move |path| compaction_env_from(path, &timeout_env, RunKind::ManagerTurn, None),
     )
     .await
     .unwrap();

@@ -7,12 +7,13 @@ use std::sync::Arc;
 
 use super::claude_accounts::ClaudeAccountState;
 use super::claude_pool::{self, PlaceRequest, Placement};
-use super::{claude_accounts, claude_compaction, claude_metadata, claude_relay};
+use super::{claude_accounts, claude_compaction, claude_metadata, claude_relay, options};
 use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::slot_reservation::relay_hold_key;
 use charliebot_agents::slot_scoring::Tier;
 use charliebot_agents::slot_selector::{SwitchMode, log_switch};
 use charliebot_core::accounts::ClaudeAccount;
+use charliebot_core::backend_types;
 use charliebot_core::config::BackendOption;
 use charliebot_core::event_types;
 use charliebot_services::backend::{
@@ -40,6 +41,8 @@ async fn compact_session_transcript(
   context_tokens: Option<i64>,
 ) -> anyhow::Result<bool> {
   let owner_session_id = session_metadata(ctx).id;
+  let context_window =
+    options::context_window(&ctx.option.type_fields, backend_types::CC_CLAUDE).map_err(anyhow::Error::msg)?;
   claude_compaction::compact_with_sonnet(
     session_id,
     &ctx.cwd,
@@ -53,6 +56,7 @@ async fn compact_session_transcript(
     trigger,
     claude_compaction::CLAUDE_COMPACTION_TIMEOUT,
     ctx.run_kind,
+    context_window,
   )
   .await
 }

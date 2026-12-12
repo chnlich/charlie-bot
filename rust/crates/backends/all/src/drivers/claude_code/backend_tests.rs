@@ -1,6 +1,7 @@
 use super::*;
 use crate::drivers::claude_code::test_support::default_backend;
 use crate::drivers::claude_code::test_support::{inherited_env, recorded_env, recorded_lines, stage_fake_claude};
+use crate::shared::test_support::backend_option;
 use charliebot_core::event_types::SKILL_TOOL;
 
 /// The launch kwargs of a worker run `worker-run`, which its compaction-context hook names.
@@ -428,7 +429,7 @@ fn headless_environment_forwards_host_settings_and_pins_defaults() {
     (claude_launch::AUTO_COMPACT_WINDOW_ENV.to_string(), "300000".to_string()),
     ("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE".to_string(), "0.7".to_string()),
   ]);
-  let result = claude_launch::headless_claude_env(RunKind::Work, &source);
+  let result = claude_launch::headless_claude_env(RunKind::Work, None, &source);
   assert_eq!(result["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"], "1");
   assert_eq!(result["BASH_DEFAULT_TIMEOUT_MS"], "900000");
   assert_eq!(result["BASH_MAX_TIMEOUT_MS"], "900000");
@@ -457,7 +458,7 @@ fn reading_limits_use_host_window_and_drop_unknown_compact_reserve() {
     (claude_launch::MAX_CONTEXT_TOKENS_ENV.to_string(), "200000".to_string()),
   ]);
   assert_eq!(
-    claude_reading_limits_from(RunKind::Work, &source),
+    claude_reading_limits_from(RunKind::Work, None, &source),
     ContextLimits { declared_window: Some(300_000), compact_reserve: None }
   );
 }
@@ -466,9 +467,19 @@ fn reading_limits_use_host_window_and_drop_unknown_compact_reserve() {
 fn reading_limits_parse_integer_whitespace_sign_and_separators() {
   let source = Env::from([(claude_launch::AUTO_COMPACT_WINDOW_ENV.to_string(), " +300_000 ".to_string())]);
   assert_eq!(
-    claude_reading_limits_from(RunKind::Work, &source),
+    claude_reading_limits_from(RunKind::Work, None, &source),
     ContextLimits { declared_window: Some(300_000), compact_reserve: Some(33_000) }
   );
+}
+
+/// A `cc-claude` option that sets `context_window` reads its declared window as its own, whatever the host exports.
+#[test]
+fn option_reading_limits_declare_the_option_window() {
+  let option = BackendOption {
+    type_fields: serde_yaml::from_str("context_window: 128000\n").unwrap(),
+    ..backend_option("synthetic-claude", backend_types::CC_CLAUDE, "synthetic-model", None)
+  };
+  assert_eq!(claude_option_reading_limits(&option, RunKind::Work).declared_window, Some(128_000));
 }
 
 #[test]

@@ -89,12 +89,11 @@ target_cache_in_use() {
   esac
 }
 
-# trim_own_cache <cache root> <direction>: bounds the direction's pinned target cache at the cap. Above the cap it
-# removes the incremental data, and then the whole target when the incremental data does not bring the cache under the
-# cap.
+# trim_own_cache <cache root> <direction> <size MiB>: bounds the direction's pinned target cache at the cap. The size is
+# the cache's size before the trim, which the caller reads. Above the cap it removes the incremental data, and then the
+# whole target when the incremental data does not bring the cache under the cap.
 trim_own_cache() {
-  local target_dir=$1/$2 before after action=none
-  before=$(target_size_mib "$target_dir")
+  local target_dir=$1/$2 before=$3 after action=none
   after=$before
   if (( before > TARGET_CACHE_CAP_MIB )); then
     remove_incremental_data "$target_dir"
@@ -110,22 +109,30 @@ trim_own_cache() {
     "$STDERR_PREFIX" "$before" "$action" "$after" "$TARGET_CACHE_CAP_MIB" >&2
 }
 
-# trim_other_caches <cache root> <direction>: removes the caches of the other listed directions that no running round
-# uses, largest first. Each cache loses its incremental data, and then its whole directory, with one log line per
-# removal. The loop ends at the first free-space reading at or above the floor.
-trim_other_caches() {
-  local cache_root=$1 direction=$2 name free reason
-  local -a candidates=()
+# target_idle_caches <cache root> <direction>: prints a "<MiB> <direction>" line for each other listed direction whose
+# cache no running round uses, and names each cache that a round keeps on stderr. The list is read once, before the trim
+# removes anything, so the projection and the removal see the same caches. A size that cannot be read returns 1, which
+# the caller's assignment turns into a stop: a command substitution does not inherit the runner's errexit.
+target_idle_caches() {
+  local cache_root=$1 direction=$2 name reason size
   for name in "${TARGET_CACHE_DIRECTIONS[@]}"; do
     [[ $name != "$direction" && -d $cache_root/$name ]] || continue
-    candidates+=("$(target_size_mib "$cache_root/$name") $name")
-  done
-  (( ${#candidates[@]} )) || return 0
-  while read -r _ name; do
     if reason=$(target_cache_in_use "$name"); then
       printf '%s target floor: keeps the cache of %s: %s\n' "$STDERR_PREFIX" "$name" "$reason" >&2
       continue
     fi
+    size=$(target_size_mib "$cache_root/$name") || return 1
+    printf '%s %s\n' "$size" "$name"
+  done
+}
+
+# trim_other_caches <cache root> <idle caches>: removes the idle caches, largest first. Each cache loses its incremental
+# data, and then its whole directory, with one log line per removal. The loop ends at the first free-space reading at or
+# above the floor. The list is the output of target_idle_caches.
+trim_other_caches() {
+  local cache_root=$1 idle=$2 name free
+  [[ -n $idle ]] || return 0
+  while read -r _ name; do
     remove_incremental_data "$cache_root/$name"
     free=$(target_free_mib "$cache_root")
     target_floor_log "removed the incremental data of $name" "$free"
@@ -138,14 +145,14 @@ trim_other_caches() {
     if (( free >= TARGET_FREE_FLOOR_MIB )); then
       return 0
     fi
-  done < <(printf '%s\n' "${candidates[@]}" | sort -k1,1nr)
+  done < <(sort -k1,1nr <<<"$idle")
 }
 
-# trim_for_floor <cache root> <direction>: while the free space is below the floor, removes the direction's own
-# incremental data, then its whole directory, then the caches of the other directions that no running round uses. The
-# free space is read after each removal. The round stops before any build when the floor is still not met.
+# trim_for_floor <cache root> <direction> <idle caches>: while the free space is below the floor, removes the
+# direction's own incremental data, then its whole directory, then the idle caches of the other directions, largest
+# first. The free space is read after each removal. trim_target_cache checks the floor after this returns.
 trim_for_floor() {
-  local cache_root=$1 direction=$2 free
+  local cache_root=$1 direction=$2 idle=$3 free
   local target_dir=$1/$2
   free=$(target_free_mib "$cache_root")
   (( free < TARGET_FREE_FLOOR_MIB )) || return 0
@@ -157,25 +164,44 @@ trim_for_floor() {
   free=$(target_free_mib "$cache_root")
   target_floor_log 'removed the target directory' "$free"
   (( free < TARGET_FREE_FLOOR_MIB )) || return 0
-  trim_other_caches "$cache_root" "$direction"
-  free=$(target_free_mib "$cache_root")
-  (( free >= TARGET_FREE_FLOOR_MIB )) || fail 1 \
-    "the round stops before any build: free space on $cache_root is ${free}MiB, below the floor of" \
-    "${TARGET_FREE_FLOOR_MIB}MiB, after every cache that may be trimmed is removed"
+  trim_other_caches "$cache_root" "$idle"
 }
 
 # trim_target_cache <home directory> <direction>: bounds the direction's pinned target cache, then keeps the
-# filesystem's free space at or above the floor. The trim holds the cache root's lock from its first read to its last
-# removal. So a trim of another round cannot remove a cache while this trim reads it, and this round's build never
-# starts while another round's trim removes a cache it may use.
+# filesystem's free space at or above the floor. Below the floor, the trim first projects the free space that the floor
+# step can reach: the free space now, plus the direction's own cache, which the step removes whole, plus the idle caches
+# of the other directions. When the projection stays below the floor, the trim removes nothing and the round stops. The
+# free space is logged before and after the trim, so every launch logs both, also one that removes nothing. The trim
+# holds the cache root's lock from its first read to its last removal. So a trim of another round cannot remove a cache
+# while this trim reads it, and this round's build never starts while another round's trim removes a cache it may use.
 trim_target_cache() {
   local home_dir=$1 direction=$2
-  local cache_root lock_fd
+  local cache_root lock_fd free own idle trimmable projected
   cache_root=$(target_cache_root "$home_dir")
   mkdir -p -- "$cache_root"
   exec {lock_fd}>"$cache_root.lock" || fail 1 "cannot open the target cache lock $cache_root.lock"
   flock -- "$lock_fd" || fail 1 "cannot take the target cache lock $cache_root.lock"
-  trim_own_cache "$cache_root" "$direction"
-  trim_for_floor "$cache_root" "$direction"
+  free=$(target_free_mib "$cache_root")
+  target_floor_log 'free space before the trim' "$free"
+  own=$(target_size_mib "$cache_root/$direction")
+  idle=
+  if (( free < TARGET_FREE_FLOOR_MIB )); then
+    idle=$(target_idle_caches "$cache_root" "$direction")
+    trimmable=$(awk -v total="$own" '{ total += $1 } END { print total }' <<<"$idle")
+    projected=$((free + trimmable))
+    if (( projected < TARGET_FREE_FLOOR_MIB )); then
+      target_floor_log 'free space after the trim' "$free"
+      fail 1 "the round stops before any build and removes no cache: free space on $cache_root is ${free}MiB, the" \
+        "trimmable caches hold ${trimmable}MiB, the projected free space is ${projected}MiB, below the floor of" \
+        "${TARGET_FREE_FLOOR_MIB}MiB"
+    fi
+  fi
+  trim_own_cache "$cache_root" "$direction" "$own"
+  trim_for_floor "$cache_root" "$direction" "$idle"
+  free=$(target_free_mib "$cache_root")
+  target_floor_log 'free space after the trim' "$free"
+  (( free >= TARGET_FREE_FLOOR_MIB )) || fail 1 \
+    "the round stops before any build: free space on $cache_root is ${free}MiB, below the floor of" \
+    "${TARGET_FREE_FLOOR_MIB}MiB, after every cache that may be trimmed is removed"
   exec {lock_fd}>&-
 }

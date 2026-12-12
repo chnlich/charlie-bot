@@ -1,10 +1,13 @@
 //! Process-group shutdown follows a TERM-then-KILL grace period.
 
 use charliebot_core::logging::AGENTS_LOG_TARGET;
+use charliebot_core::proc_identity;
 use std::future::Future;
+use std::io;
 use std::time::Duration;
 
 use anyhow::Context;
+use nix::errno::Errno;
 use nix::sys::signal::{self, Signal};
 use nix::unistd::{self, Pid};
 use tokio::task::JoinHandle;
@@ -21,7 +24,7 @@ pub fn kill_process_group(pid: u32, sig: Signal) -> bool {
   let process = Pid::from_raw(i32::try_from(pid).expect("process id fits pid_t"));
   let group = match unistd::getpgid(Some(process)) {
     Ok(group) => group,
-    Err(nix::errno::Errno::ESRCH | nix::errno::Errno::EPERM) => {
+    Err(error) if proc_identity::is_process_gone(&io::Error::from(error)) || error == Errno::EPERM => {
       tracing::debug!(target: AGENTS_LOG_TARGET, pid, sig = ?sig, "kill_pg_gone");
       return false;
     }
@@ -32,7 +35,7 @@ pub fn kill_process_group(pid: u32, sig: Signal) -> bool {
   };
   match signal::killpg(group, sig) {
     Ok(()) => true,
-    Err(nix::errno::Errno::ESRCH | nix::errno::Errno::EPERM) => {
+    Err(error) if proc_identity::is_process_gone(&io::Error::from(error)) || error == Errno::EPERM => {
       tracing::debug!(target: AGENTS_LOG_TARGET, pid, sig = ?sig, "kill_pg_gone");
       false
     }
@@ -48,9 +51,7 @@ pub fn process_group_matches_identity(identity: &ProcessIdentity) -> anyhow::Res
   let expected_start = identity.pid_start.as_deref().context("process identity has no pinned start time")?;
   let stat = match identity::try_read_pid_stat(identity.pid) {
     Ok(stat) => stat,
-    Err(charliebot_core::proc_identity::PidStatError::Unreadable(error))
-      if charliebot_core::proc_identity::is_process_gone(&error) =>
-    {
+    Err(charliebot_core::proc_identity::PidStatError::Unreadable(error)) if proc_identity::is_process_gone(&error) => {
       tracing::debug!(target: AGENTS_LOG_TARGET, pid = identity.pid, "kill_pg_identity_gone");
       return Ok(false);
     }
@@ -70,7 +71,7 @@ pub fn process_group_matches_identity(identity: &ProcessIdentity) -> anyhow::Res
   match unistd::getpgid(Some(process)) {
     Ok(group) if group == process => Ok(true),
     Ok(_) => anyhow::bail!("pid {} no longer owns its private process group", identity.pid),
-    Err(nix::errno::Errno::ESRCH) => {
+    Err(error) if proc_identity::is_process_gone(&io::Error::from(error)) => {
       tracing::debug!(target: AGENTS_LOG_TARGET, pid = identity.pid, "kill_pg_identity_gone");
       Ok(false)
     }
@@ -86,7 +87,7 @@ pub fn kill_process_group_for_identity(identity: &ProcessIdentity, sig: Signal) 
   let group = Pid::from_raw(i32::try_from(identity.pid).expect("process id fits pid_t"));
   match signal::killpg(group, sig) {
     Ok(()) => Ok(true),
-    Err(nix::errno::Errno::ESRCH) => {
+    Err(error) if proc_identity::is_process_gone(&io::Error::from(error)) => {
       tracing::debug!(target: AGENTS_LOG_TARGET, pid = identity.pid, sig = ?sig, "kill_pg_gone");
       Ok(false)
     }

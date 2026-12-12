@@ -27,7 +27,10 @@ pub const RUN_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The repository root. This crate sits at rust/crates/infra/shell-harness, four levels below it.
 pub fn repo_root() -> PathBuf {
-  Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..").canonicalize().expect("the repository root exists")
+  Path::new(env!("CARGO_MANIFEST_DIR"))
+    .join("../../../..")
+    .canonicalize()
+    .expect("the repository root exists")
 }
 
 /// A temporary root with `bin/`, the stub directory, first on PATH.
@@ -107,15 +110,17 @@ impl Sandbox {
   /// `--expand-environment=no`.
   pub fn install_systemd_stubs(&self) {
     let path = repo_root().join("scripts/systemd/charliebot-agents.slice");
-    let unit = fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-    let memory_max =
-      unit_setting(&unit, "MemoryMax").unwrap_or_else(|| panic!("{} declares no MemoryMax", path.display()));
-    let percent = memory_max
-      .strip_suffix('%')
-      .and_then(|percent| percent.parse::<u64>().ok())
-      .unwrap_or_else(|| panic!("{} declares MemoryMax={memory_max}, which is not a percentage", path.display()));
-    let setting =
-      |key: &str| unit_setting(&unit, key).unwrap_or_else(|| panic!("{} declares no {key}", path.display()));
+    let unit =
+      fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    let memory_max = unit_setting(&unit, "MemoryMax")
+      .unwrap_or_else(|| panic!("{} declares no MemoryMax", path.display()));
+    let percent =
+      memory_max.strip_suffix('%').and_then(|percent| percent.parse::<u64>().ok()).unwrap_or_else(
+        || panic!("{} declares MemoryMax={memory_max}, which is not a percentage", path.display()),
+      );
+    let setting = |key: &str| {
+      unit_setting(&unit, key).unwrap_or_else(|| panic!("{} declares no {key}", path.display()))
+    };
     let systemctl = SYSTEMCTL
       .replace("{memory_max}", &memtotal_percent_bytes(percent).to_string())
       .replace("{memory_swap_max}", setting("MemorySwapMax"))
@@ -154,7 +159,9 @@ pub fn built_binary(name: &str) -> PathBuf {
     .skip(1)
     .map(|directory| directory.join(name))
     .find(|candidate| candidate.is_file())
-    .unwrap_or_else(|| panic!("cargo builds {name} into the target directory that holds the test binary"))
+    .unwrap_or_else(|| {
+      panic!("cargo builds {name} into the target directory that holds the test binary")
+    })
 }
 
 /// A command for `program` that sees exactly the variables of `env`.
@@ -215,7 +222,9 @@ pub fn spawn(command: &mut Command) -> Child {
       Ok(())
     });
   }
-  command.spawn().unwrap_or_else(|error| panic!("cannot start {:?}: {error}", command.get_program()))
+  command
+    .spawn()
+    .unwrap_or_else(|error| panic!("cannot start {:?}: {error}", command.get_program()))
 }
 
 /// A file copied to `to` with its mode kept: a built program stays executable.
@@ -240,7 +249,9 @@ pub fn write_executable(to: &Path, contents: impl AsRef<[u8]>) {
   let directory = to.parent().unwrap_or_else(|| panic!("{} has no directory", to.display()));
   let mut staged = NamedTempFile::new_in(directory)
     .unwrap_or_else(|error| panic!("stage {} in {}: {error}", to.display(), directory.display()));
-  staged.write_all(contents.as_ref()).unwrap_or_else(|error| panic!("write {}: {error}", to.display()));
+  staged
+    .write_all(contents.as_ref())
+    .unwrap_or_else(|error| panic!("write {}: {error}", to.display()));
   // Closes the staged file's write descriptor. `copy_file` reads it by path.
   let staged = staged.into_temp_path();
   copy_file(&staged, to);
@@ -288,7 +299,10 @@ mod tests {
     });
     let pid = pid_rx.recv().expect("the child's pid");
     assert!(starter.join().is_err(), "the starting thread panicked");
-    assert!(ends_within(pid, Duration::from_secs(2)), "pid {pid} outlived the thread that started it");
+    assert!(
+      ends_within(pid, Duration::from_secs(2)),
+      "pid {pid} outlived the thread that started it"
+    );
   }
 
   /// A test that panics while a process it started still writes into its sandbox leaves no root behind. The writer is
@@ -316,7 +330,11 @@ mod tests {
       // The panic must find the writer already writing, so the test waits for its files before it begins.
       let started = Instant::now();
       while !path.join("f1000").exists() {
-        assert!(started.elapsed() < Duration::from_secs(10), "the writer made no files in {}", path.display());
+        assert!(
+          started.elapsed() < Duration::from_secs(10),
+          "the writer made no files in {}",
+          path.display()
+        );
         thread::sleep(Duration::from_millis(1));
       }
       root = Some(path);

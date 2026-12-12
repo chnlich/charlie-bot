@@ -63,8 +63,9 @@ impl TempRoot {
 
   fn create_in_dir(builder: &Builder<'_, '_>, parent: &Path, sweep_prefix: &str) -> Self {
     sweep_orphans(parent, sweep_prefix);
-    let dir =
-      builder.tempdir_in(parent).unwrap_or_else(|error| panic!("a temporary root in {}: {error}", parent.display()));
+    let dir = builder
+      .tempdir_in(parent)
+      .unwrap_or_else(|error| panic!("a temporary root in {}: {error}", parent.display()));
     Self { path: dir.keep() }
   }
 
@@ -123,19 +124,24 @@ fn is_kept(path: &Path) -> bool {
 /// Removes each directory in `parent` named with `prefix` whose owner has ended and that is not kept. A directory that
 /// another process removed first is already gone, which counts as removed. Any other failure panics with its path.
 fn sweep_orphans(parent: &Path, prefix: &str) {
-  let entries = fs::read_dir(parent)
-    .unwrap_or_else(|error| panic!("list {} for orphaned temporary roots: {error}", parent.display()));
+  let entries = fs::read_dir(parent).unwrap_or_else(|error| {
+    panic!("list {} for orphaned temporary roots: {error}", parent.display())
+  });
   for entry in entries {
-    let entry = entry.unwrap_or_else(|error| panic!("list {} for orphaned temporary roots: {error}", parent.display()));
+    let entry = entry.unwrap_or_else(|error| {
+      panic!("list {} for orphaned temporary roots: {error}", parent.display())
+    });
     let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
     let Some((pid, start)) = parse_owner(&name, prefix) else { continue };
     let path = entry.path();
-    let file_type = entry.file_type().unwrap_or_else(|error| panic!("stat {}: {error}", path.display()));
+    let file_type =
+      entry.file_type().unwrap_or_else(|error| panic!("stat {}: {error}", path.display()));
     if !file_type.is_dir() || !owner_has_ended(&path, pid, start) || is_kept(&path) {
       continue;
     }
-    remove_root(&path)
-      .unwrap_or_else(|error| panic!("cannot remove orphaned temporary root {}: {error}", path.display()));
+    remove_root(&path).unwrap_or_else(|error| {
+      panic!("cannot remove orphaned temporary root {}: {error}", path.display())
+    });
   }
 }
 
@@ -145,7 +151,9 @@ fn sweep_orphans(parent: &Path, prefix: &str) {
 fn finish_root(path: &Path, panicking: bool, keep: bool) {
   if panicking && keep {
     match fs::write(path.join(KEPT_MARKER), "") {
-      Ok(()) => eprintln!("kept {} for inspection ({KEEP_FAILED_SCRIPT_TEST_ROOTS_ENV}=1)", path.display()),
+      Ok(()) => {
+        eprintln!("kept {} for inspection ({KEEP_FAILED_SCRIPT_TEST_ROOTS_ENV}=1)", path.display())
+      }
       Err(error) => eprintln!("cannot keep {}: writing its marker failed: {error}", path.display()),
     }
     return;
@@ -198,7 +206,10 @@ mod tests {
     assert!(kept.join(KEPT_MARKER).is_file(), "a kept root carries its marker");
     let removed_on_success = make();
     finish_root(&removed_on_success, false, true);
-    assert!(!removed_on_success.exists(), "a passing test removes its root even with the switch on");
+    assert!(
+      !removed_on_success.exists(),
+      "a passing test removes its root even with the switch on"
+    );
     let removed_when_off = make();
     finish_root(&removed_when_off, true, false);
     assert!(!removed_when_off.exists(), "a panicked test removes its root with the switch off");
@@ -210,9 +221,21 @@ mod tests {
   fn a_root_name_carries_its_owner_and_an_older_name_has_none() {
     let prefix = SANDBOX_ROOT_PREFIX;
     assert_eq!(parse_owner("charliebot-script-1234.98765.AbC_12", prefix), Some((1234, "98765")));
-    assert_eq!(parse_owner("charliebot-script-AbCdEf", prefix), None, "a name from before owners has none");
-    assert_eq!(parse_owner("charliebot-script-12.x.abc", prefix), None, "a start tick must be digits");
-    assert_eq!(parse_owner("charliebot-script-12.34", prefix), None, "a name needs the random part after it");
+    assert_eq!(
+      parse_owner("charliebot-script-AbCdEf", prefix),
+      None,
+      "a name from before owners has none"
+    );
+    assert_eq!(
+      parse_owner("charliebot-script-12.x.abc", prefix),
+      None,
+      "a start tick must be digits"
+    );
+    assert_eq!(
+      parse_owner("charliebot-script-12.34", prefix),
+      None,
+      "a name needs the random part after it"
+    );
     assert_eq!(parse_owner("other-12.34.abc", prefix), None, "a name needs the prefix");
   }
 
@@ -312,7 +335,11 @@ mod tests {
     let (mut child, kept_root) = spawn_child("panic-after-root", Some("1"));
     let status = child.wait().expect("reap the panicking child helper");
     assert!(!status.success(), "the child helper panicked");
-    assert!(kept_root.join(KEPT_MARKER).is_file(), "the kept root is marked: {}", kept_root.display());
+    assert!(
+      kept_root.join(KEPT_MARKER).is_file(),
+      "the kept root is marked: {}",
+      kept_root.display()
+    );
     drop(TempRoot::owned(SANDBOX_ROOT_PREFIX));
     assert!(kept_root.is_dir(), "the kept root survives: {}", kept_root.display());
     fs::remove_dir_all(&kept_root).expect("remove the kept root");

@@ -10,8 +10,8 @@ mod internals;
 mod temp_root;
 
 pub use api::{
-  Env, RUN_TIMEOUT, Run, Sandbox, ScopeRecord, built_binary, command, copy_file, memtotal_percent_bytes, repo_root,
-  run, run_with_stdin, spawn, write_executable,
+  Env, RUN_TIMEOUT, Run, Sandbox, ScopeRecord, built_binary, command, copy_file,
+  memtotal_percent_bytes, repo_root, run, run_with_stdin, spawn, write_executable,
 };
 pub use git_hooks::install_pre_receive_leak_scan;
 pub use temp_root::{KEEP_FAILED_SCRIPT_TEST_ROOTS_ENV, TempRoot};

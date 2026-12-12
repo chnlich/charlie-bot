@@ -38,7 +38,12 @@ pub fn install_pre_receive_leak_scan(origin: &Path, scratch: &Path) -> io::Resul
     ("charliebot.queueTestCodex", codex.as_path()),
   ];
   for (key, value) in config {
-    let output = Command::new("git").arg("-C").arg(origin).args(["config", "--local", key]).arg(value).output()?;
+    let output = Command::new("git")
+      .arg("-C")
+      .arg(origin)
+      .args(["config", "--local", key])
+      .arg(value)
+      .output()?;
     if !output.status.success() {
       return Err(io::Error::other(format!(
         "git config {key} failed in {}: {}",

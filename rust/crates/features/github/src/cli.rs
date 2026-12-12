@@ -68,12 +68,16 @@ fn draft(args: &DraftArgs) -> Result<(), CliExit> {
 fn prepare_draft(args: &DraftArgs) -> Result<(Value, String), CliExit> {
   let target = if let Some(number) = args.number {
     if args.title.is_some() || args.head.is_some() || args.base.is_some() {
-      return Err(CliExit::usage("--number names a comment; --title, --head and --base belong to a pull request"));
+      return Err(CliExit::usage(
+        "--number names a comment; --title, --head and --base belong to a pull request",
+      ));
     }
     Target::comment(&args.repo, number)
   } else {
     let (Some(title), Some(head), Some(base)) = (&args.title, &args.head, &args.base) else {
-      return Err(CliExit::usage("a pull request needs --title, --head and --base, or use --number for a comment"));
+      return Err(CliExit::usage(
+        "a pull request needs --title, --head and --base, or use --number for a comment",
+      ));
     };
     Target::draft_pull_request(&args.repo, title, head, base)
   };
@@ -124,7 +128,10 @@ mod tests {
 
     let (target, body) = prepare_draft(&args).unwrap();
 
-    assert_eq!(target, json!({"repo": "owner/repo", "title": "A title", "head": "feature", "base": "main"}));
+    assert_eq!(
+      target,
+      json!({"repo": "owner/repo", "title": "A title", "head": "feature", "base": "main"})
+    );
     assert_eq!(body, "the body");
   }
 

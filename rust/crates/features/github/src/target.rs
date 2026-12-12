@@ -32,7 +32,8 @@ impl Target {
       return Err("the GitHub target must be an object".to_string());
     };
     let number = object.get(NUMBER);
-    let allowed: &[&str] = if number.is_some() { &[REPO, NUMBER] } else { &[REPO, TITLE, HEAD, BASE] };
+    let allowed: &[&str] =
+      if number.is_some() { &[REPO, NUMBER] } else { &[REPO, TITLE, HEAD, BASE] };
     if let Some(unknown) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
       return Err(format!("the GitHub target has no field {unknown}"));
     }
@@ -76,7 +77,12 @@ impl Target {
   }
 
   /// The draft pull-request target for these parts, validated as an object that carries `title`, `head` and `base`.
-  pub fn draft_pull_request(repo: &str, title: &str, head: &str, base: &str) -> Result<Target, String> {
+  pub fn draft_pull_request(
+    repo: &str,
+    title: &str,
+    head: &str,
+    base: &str,
+  ) -> Result<Target, String> {
     Self::parse(&json!({(REPO): repo, (TITLE): title, (HEAD): head, (BASE): base}))
   }
 
@@ -103,7 +109,9 @@ impl Target {
   /// The path and JSON body of the HTTP request that sends `body` to this target.
   pub fn request(&self, body: &str) -> (String, Value) {
     match self {
-      Target::Comment { repo, number } => (format!("repos/{repo}/issues/{number}/comments"), json!({"body": body})),
+      Target::Comment { repo, number } => {
+        (format!("repos/{repo}/issues/{number}/comments"), json!({"body": body}))
+      }
       Target::DraftPullRequest { repo, title, head, base } => (
         format!("repos/{repo}/pulls"),
         json!({(TITLE): title, (HEAD): head, (BASE): base, "body": body, "draft": true}),
@@ -160,7 +168,9 @@ fn valid_branch(branch: &str) -> bool {
 fn valid_branch_ref(branch: &str) -> bool {
   !branch.is_empty()
     && !branch.chars().any(char::is_whitespace)
-    && !branch.chars().any(|character| matches!(character, '~' | '^' | ':' | '?' | '*' | '[' | '\\'))
+    && !branch
+      .chars()
+      .any(|character| matches!(character, '~' | '^' | ':' | '?' | '*' | '[' | '\\'))
 }
 
 #[cfg(test)]
@@ -179,7 +189,10 @@ mod tests {
   #[test]
   fn a_pull_request_target_canonicalizes_its_four_fields() {
     assert_eq!(
-      validate_target(&json!({"repo": "owner/repo", "title": "T", "head": "feature", "base": "main"})).unwrap(),
+      validate_target(
+        &json!({"repo": "owner/repo", "title": "T", "head": "feature", "base": "main"})
+      )
+      .unwrap(),
       json!({"repo": "owner/repo", "title": "T", "head": "feature", "base": "main"})
     );
   }
@@ -198,7 +211,10 @@ mod tests {
       target_label(&json!({"repo": "owner/repo", "title": "T", "head": "feature", "base": "main"})),
       "GitHub draft PR owner/repo feature -> main: T"
     );
-    assert_eq!(target_label(&json!({"repo": "owner/repo", "number": 12})), "GitHub comment on owner/repo#12");
+    assert_eq!(
+      target_label(&json!({"repo": "owner/repo", "number": 12})),
+      "GitHub comment on owner/repo#12"
+    );
   }
 
   #[test]

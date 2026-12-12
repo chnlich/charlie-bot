@@ -9,7 +9,9 @@ use std::time::Duration;
 
 use charliebot_compat::http_client::{self, Settings};
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
-use charliebot_services::draft::{DraftContext, DraftPlatform, DraftPlatformFactory, DraftSendFailure, DraftSent};
+use charliebot_services::draft::{
+  DraftContext, DraftPlatform, DraftPlatformFactory, DraftSendFailure, DraftSent,
+};
 use futures_util::future::BoxFuture;
 use http::header;
 use reqwest::Client;
@@ -61,7 +63,10 @@ impl GithubDraftPlatform {
       .await
       .map_err(|error| DraftSendFailure::unknown(format!("POST {path}: {error}")))?;
     let status = response.status();
-    let bytes = response.bytes().await.map_err(|error| DraftSendFailure::unknown(format!("POST {path}: {error}")))?;
+    let bytes = response
+      .bytes()
+      .await
+      .map_err(|error| DraftSendFailure::unknown(format!("POST {path}: {error}")))?;
     let payload: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     if !status.is_success() {
       let message = payload.get("message").and_then(Value::as_str).unwrap_or("no message");
@@ -72,7 +77,9 @@ impl GithubDraftPlatform {
       .and_then(Value::as_str)
       .filter(|login| !login.is_empty())
       .ok_or_else(|| {
-        DraftSendFailure::unknown(format!("POST {path}: the response names no author, so the write may have landed"))
+        DraftSendFailure::unknown(format!(
+          "POST {path}: the response names no author, so the write may have landed"
+        ))
       })?
       .to_string();
     let url = payload
@@ -80,7 +87,9 @@ impl GithubDraftPlatform {
       .and_then(Value::as_str)
       .filter(|url| !url.is_empty())
       .ok_or_else(|| {
-        DraftSendFailure::unknown(format!("POST {path}: the response names no URL, so the write may have landed"))
+        DraftSendFailure::unknown(format!(
+          "POST {path}: the response names no URL, so the write may have landed"
+        ))
       })?
       .to_string();
     Ok(DraftSent { sender, url })
@@ -88,21 +97,25 @@ impl GithubDraftPlatform {
 
   /// The token the host's token command prints, from one run of that command.
   async fn operator_token(&self) -> Result<String, DraftSendFailure> {
-    let Some(command) = self.token_command.as_deref().filter(|command| !command.trim().is_empty()) else {
+    let Some(command) = self.token_command.as_deref().filter(|command| !command.trim().is_empty())
+    else {
       return Err(DraftSendFailure::rejected(
         "github.user_token_command is not configured, so a GitHub draft cannot be sent from the operator's account",
       ));
     };
     let Some(parts) = shlex::split(command).filter(|parts| !parts.is_empty()) else {
-      return Err(DraftSendFailure::rejected("github.user_token_command is not a valid command line"));
+      return Err(DraftSendFailure::rejected(
+        "github.user_token_command is not a valid command line",
+      ));
     };
-    let output = Command::new(&parts[0])
-      .args(&parts[1..])
-      .output()
-      .await
-      .map_err(|error| DraftSendFailure::rejected(format!("running github.user_token_command: {error}")))?;
+    let output = Command::new(&parts[0]).args(&parts[1..]).output().await.map_err(|error| {
+      DraftSendFailure::rejected(format!("running github.user_token_command: {error}"))
+    })?;
     if !output.status.success() {
-      return Err(DraftSendFailure::rejected(format!("github.user_token_command exited with {}", output.status)));
+      return Err(DraftSendFailure::rejected(format!(
+        "github.user_token_command exited with {}",
+        output.status
+      )));
     }
     let token = String::from_utf8_lossy(&output.stdout).trim().to_string();
     if token.is_empty() {
@@ -125,7 +138,11 @@ impl DraftPlatform for GithubDraftPlatform {
     target::target_label(target)
   }
 
-  fn send<'a>(&'a self, target: &'a Value, body: &'a str) -> BoxFuture<'a, Result<DraftSent, DraftSendFailure>> {
+  fn send<'a>(
+    &'a self,
+    target: &'a Value,
+    body: &'a str,
+  ) -> BoxFuture<'a, Result<DraftSent, DraftSendFailure>> {
     Box::pin(async move { Self::send(self, target, body).await })
   }
 }
@@ -215,11 +232,21 @@ mod tests {
     let path = request_line.split_whitespace().nth(1)?.to_string();
     let authorization = text
       .lines()
-      .find_map(|line| line.to_ascii_lowercase().strip_prefix("authorization:").map(|value| value.trim().to_string()))
+      .find_map(|line| {
+        line
+          .to_ascii_lowercase()
+          .strip_prefix("authorization:")
+          .map(|value| value.trim().to_string())
+      })
       .unwrap_or_default();
     let length: usize = text
       .lines()
-      .find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:").map(|value| value.trim().to_string()))
+      .find_map(|line| {
+        line
+          .to_ascii_lowercase()
+          .strip_prefix("content-length:")
+          .map(|value| value.trim().to_string())
+      })
       .and_then(|value| value.parse().ok())
       .unwrap_or(0);
     let body_start = text.find("\r\n\r\n")? + 4;
@@ -231,7 +258,11 @@ mod tests {
       }
       body.extend_from_slice(&buffer[..read]);
     }
-    Some(Recorded { path, authorization, body: serde_json::from_slice(&body).unwrap_or(Value::Null) })
+    Some(Recorded {
+      path,
+      authorization,
+      body: serde_json::from_slice(&body).unwrap_or(Value::Null),
+    })
   }
 
   fn write_response(stream: &mut TcpStream, status: u16, value: &Value) {
@@ -262,8 +293,10 @@ mod tests {
   #[tokio::test]
   async fn a_draft_pull_request_posts_its_four_fields_and_the_body() {
     let dir = tempfile::tempdir().unwrap();
-    let stub =
-      Stub::start(201, json!({"html_url": "https://github.example/o/r/pull/7", "user": {"login": "operator"}}));
+    let stub = Stub::start(
+      201,
+      json!({"html_url": "https://github.example/o/r/pull/7", "user": {"login": "operator"}}),
+    );
     let body = long_body();
 
     let sent = platform(&stub.base, Some(token_script(dir.path())))
@@ -277,14 +310,19 @@ mod tests {
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].path, "/repos/o/r/pulls");
     assert_eq!(requests[0].authorization.to_ascii_lowercase(), "bearer synthetic-github-token");
-    assert_eq!(requests[0].body, json!({"title": "T", "head": "feature", "base": "main", "body": body, "draft": true}));
+    assert_eq!(
+      requests[0].body,
+      json!({"title": "T", "head": "feature", "base": "main", "body": body, "draft": true})
+    );
   }
 
   #[tokio::test]
   async fn a_comment_posts_the_body_to_the_issue_comments_endpoint() {
     let dir = tempfile::tempdir().unwrap();
-    let stub =
-      Stub::start(201, json!({"html_url": "https://github.example/o/r/pull/7#c", "user": {"login": "operator"}}));
+    let stub = Stub::start(
+      201,
+      json!({"html_url": "https://github.example/o/r/pull/7#c", "user": {"login": "operator"}}),
+    );
 
     platform(&stub.base, Some(token_script(dir.path())))
       .send(&json!({"repo": "o/r", "number": 7}), "the comment")
@@ -334,11 +372,17 @@ mod tests {
   async fn an_absent_token_command_is_a_rejection_before_any_request() {
     let stub = Stub::start(201, json!({"html_url": "u", "user": {"login": "operator"}}));
 
-    let failure =
-      platform(&stub.base, None).send(&json!({"repo": "o/r", "number": 7}), "the comment").await.unwrap_err();
+    let failure = platform(&stub.base, None)
+      .send(&json!({"repo": "o/r", "number": 7}), "the comment")
+      .await
+      .unwrap_err();
 
     assert_eq!(failure.outcome, DraftFailureOutcome::Rejected);
-    assert!(failure.detail.contains("github.user_token_command is not configured"), "{}", failure.detail);
+    assert!(
+      failure.detail.contains("github.user_token_command is not configured"),
+      "{}",
+      failure.detail
+    );
     assert!(stub.requests().is_empty());
   }
 
@@ -367,6 +411,9 @@ mod tests {
       platform.validate_target(&json!({"repo": "o/r", "number": 3})).unwrap(),
       json!({"repo": "o/r", "number": 3})
     );
-    assert_eq!(platform.target_label(&json!({"repo": "o/r", "number": 3})), "GitHub comment on o/r#3");
+    assert_eq!(
+      platform.target_label(&json!({"repo": "o/r", "number": 3})),
+      "GitHub comment on o/r#3"
+    );
   }
 }

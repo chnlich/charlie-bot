@@ -175,7 +175,8 @@ fn verdict_index(line: &Line, checked: &[String]) -> Result<usize, String> {
   }
 }
 
-/// The reason the verdicts hold the page back: an omission it still has, or a settled decision still open.
+/// The reason the verdicts hold the page back: an omission it still has, a settled decision still open, or an uncovered
+/// decision whose step the rules let the session take still open.
 fn judge(
   page: &Path,
   verdicts: &[IndexedVerdict],
@@ -193,6 +194,15 @@ fn judge(
         &format!(
           "settled-by-taste decision is still open: \"{question}\"; write it as one line of the page's settled block \
          (details#settled)"
+        ),
+      ));
+    }
+    if line.settles_on_recommendation() && still_open {
+      return Some(refusal(
+        page,
+        &format!(
+          "uncovered decision is still open: \"{question}\"; settle it on its recommendation and record it as an \
+           Other Details entry with the reply that undoes it"
         ),
       ));
     }
@@ -377,6 +387,33 @@ mod tests {
     );
     home.events(SESSION, &[delegation("c1", &v1, &both), report("c1", "completed", &settled)]);
     assert!(gate(&home, &v1).expect("v1 is refused").contains("settled-by-taste decision is still open"));
+
+    let v2 = home.page(SESSION, "plan_export_v2.html", "<p>Pick.</p>", &["Which label?"]);
+
+    assert_eq!(gate(&home, &v2), None);
+  }
+
+  #[test]
+  fn an_uncovered_mismatch_still_open_is_refused_naming_it_and_one_settled_passes() {
+    let home = Home::new();
+    let both = ["Which store?", "Which label?"];
+    let v1 = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &both);
+    let uncovered = format!(
+      "mismatch | Which store? | {UNCOVERED}\n\
+       confirmed | Which label? | {UNCOVERED}\n\
+       RESULT: 1 mismatch (0 approval)"
+    );
+    home.events(SESSION, &[delegation("c1", &v1, &both), report("c1", "completed", &uncovered)]);
+
+    let reason = gate(&home, &v1).expect("the open uncovered mismatch is refused");
+
+    assert!(
+      reason.contains(
+        "uncovered decision is still open: \"Which store?\"; settle it on its recommendation and record it as an \
+         Other Details entry with the reply that undoes it"
+      ),
+      "{reason}"
+    );
 
     let v2 = home.page(SESSION, "plan_export_v2.html", "<p>Pick.</p>", &["Which label?"]);
 

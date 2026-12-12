@@ -88,8 +88,10 @@ mod tests {
   use super::*;
 
   const VALID: &str = "confirmed | [F1] Which store? | uncovered; none | no active precedent matches\nRESULT: clean";
-  const CONTRADICTED: &str = "mismatch | [F1] Which store? | uncovered; none | no active precedent matches\n\
+  const UNCOVERED_MISMATCH: &str = "mismatch | [F1] Which store? | uncovered; none | the rules let the session take the step\n\
      RESULT: 1 mismatch (0 approval)";
+  const CONTRADICTED: &str = "mismatch-approval | [F1] Which store? | uncovered; none | a boundary applies\n\
+     RESULT: 1 mismatch (1 approval)";
 
   /// A turn whose only event is one assistant message carrying `text`.
   fn turn(text: &str) -> Vec<Value> {
@@ -98,13 +100,14 @@ mod tests {
 
   #[test]
   fn a_malformed_taste_match_report_is_handed_back_in_its_own_turn() {
-    let reason = report_block(&turn(CONTRADICTED)).expect("the contradicted uncovered verdict is refused");
+    let reason = report_block(&turn(CONTRADICTED)).expect("the uncovered mismatch-approval verdict is refused");
     assert!(reason.contains("does not parse") && reason.contains("uncovered"), "{reason}");
   }
 
   #[test]
   fn a_valid_taste_match_report_passes() {
     assert!(report_block(&turn(VALID)).is_none());
+    assert!(report_block(&turn(UNCOVERED_MISMATCH)).is_none());
   }
 
   #[test]

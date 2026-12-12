@@ -73,6 +73,12 @@ impl Line {
   pub fn settles_by_precedent(&self) -> bool {
     self.category == Category::SettledByTaste
   }
+
+  /// Whether the line finds that no precedent matches an open decision whose step the rules let the session take, so
+  /// the page must settle that decision on its recommendation and no longer hold it open.
+  pub fn settles_on_recommendation(&self) -> bool {
+    self.is_mismatch() && self.category == Category::Uncovered
+  }
 }
 
 /// Whether `text` holds at least one verdict line and a `RESULT:` trailer that no verdict line follows. A summary without
@@ -110,7 +116,7 @@ pub fn parse(text: &str) -> Result<Vec<Line>, String> {
     let valid_verdict = match category {
       Category::SettledByTaste | Category::OmittedTaste => verdict == Verdict::Mismatch,
       Category::HighConsequence => verdict != Verdict::Unverifiable,
-      Category::Uncovered => verdict == Verdict::Confirmed,
+      Category::Uncovered => matches!(verdict, Verdict::Confirmed | Verdict::Mismatch),
     };
     if !valid_verdict {
       return Err(format!("the verdict contradicts the {} category: {line}", category_name(category)));
@@ -246,6 +252,24 @@ mod tests {
   fn a_clean_trailer_under_an_omitted_finding_is_refused() {
     let report = "confirmed | Q | omitted-taste; T1652 | a precedent applies\nRESULT: clean";
     assert!(parse(report).unwrap_err().contains("contradicts the omitted-taste category"));
+  }
+
+  #[test]
+  fn an_uncovered_mismatch_parses_and_settles_on_the_recommendation() {
+    let report = "mismatch | [F1] Which store? | uncovered; none | the rules let the session take the step\n\
+                  RESULT: 1 mismatch (0 approval)";
+    let lines = parse(report).expect("an uncovered mismatch is a verdict");
+
+    assert_eq!(lines[0].category, Category::Uncovered);
+    assert!(lines[0].settles_on_recommendation());
+    assert!(!lines[0].omits_precedent() && !lines[0].settles_by_precedent());
+  }
+
+  #[test]
+  fn an_uncovered_mismatch_approval_is_refused() {
+    let report = "mismatch-approval | [F1] Which store? | uncovered; none | a boundary applies\n\
+                  RESULT: 1 mismatch (1 approval)";
+    assert!(parse(report).unwrap_err().contains("contradicts the uncovered category"));
   }
 
   #[test]

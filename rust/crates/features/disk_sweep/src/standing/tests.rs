@@ -108,6 +108,20 @@ fn set_mtime(path: &Path, timestamp: SystemTime) {
   );
 }
 
+/// Creates a named pipe at `path` without opening it.
+fn make_fifo(path: &Path) {
+  let name = CString::new(path.as_os_str().as_bytes()).unwrap();
+  // SAFETY: `name` is NUL-terminated and remains valid until `mkfifo` returns.
+  let status = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+  assert_eq!(
+    status,
+    0,
+    "creating named pipe {}: {}",
+    path.display(),
+    std::io::Error::last_os_error()
+  );
+}
+
 /// The candidate paths one class selected, or none when the class did not run.
 fn candidate_paths(selections: &[ClassSelection], class: ClassName) -> Vec<PathBuf> {
   selections
@@ -211,6 +225,35 @@ fn test_listening_socket_keeps_its_parent_directories() {
 
   let selections = select(&section_for("scripts_dirs", &[&root], 72), fixed_inputs()).unwrap();
   assert_eq!(candidate_paths(&selections, ClassName::ScriptsDirs), vec![plain]);
+}
+
+#[test]
+fn test_tmp_trees_with_named_pipes_are_not_selected_or_deleted() {
+  let (base, root) = temp_root();
+  let nested = root.join("nested-fifo");
+  fs::create_dir_all(nested.join("sub")).unwrap();
+  let nested_fifo = nested.join("sub").join("pipe");
+  make_fifo(&nested_fifo);
+  set_tree_mtime(&nested, days_before_now(5));
+
+  let top_level_fifo = root.join("top-level-pipe");
+  make_fifo(&top_level_fifo);
+  set_mtime(&top_level_fifo, days_before_now(5));
+
+  let plain = make_tree(&root.join("plain"));
+  set_tree_mtime(&plain, days_before_now(5));
+  let selections = select(&section_for("tmp", &[&root], 24), fixed_inputs()).unwrap();
+  assert_eq!(candidate_paths(&selections, ClassName::Tmp), vec![plain.clone()]);
+
+  let proc_root = base.path().join("proc");
+  fs::create_dir_all(&proc_root).unwrap();
+  let deadline = never_expires();
+  let outcome = apply(&selections, &context(&[], &proc_root, &deadline));
+
+  assert_eq!(outcome_results(&outcome.outcomes), vec![(plain.clone(), PathResult::Deleted)]);
+  assert!(!plain.exists());
+  assert!(nested.is_dir() && nested_fifo.exists());
+  assert!(top_level_fifo.exists());
 }
 
 #[test]
@@ -795,6 +838,49 @@ fn test_a_path_a_process_opens_after_the_scan_is_kept() {
   assert_eq!(
     outcome_results(&outcome.outcomes),
     vec![(old.clone(), PathResult::Kept("in-use".to_string()))]
+  );
+  assert!(old.is_dir());
+}
+
+#[test]
+fn test_a_named_pipe_created_after_selection_keeps_the_candidate() {
+  let (base, root) = temp_root();
+  let old = make_tree(&root.join("old"));
+  set_tree_mtime(&old, days_before_now(5));
+  let proc_root = base.path().join("proc");
+  fs::create_dir_all(&proc_root).unwrap();
+  let deadline = never_expires();
+  let selections = select(&section_for("tmp", &[&root], 24), fixed_inputs()).unwrap();
+  assert_eq!(candidate_paths(&selections, ClassName::Tmp), vec![old.clone()]);
+
+  let fifo = old.join("inner").join("pipe");
+  make_fifo(&fifo);
+  let outcome = apply(&selections, &context(&[], &proc_root, &deadline));
+
+  assert_eq!(
+    outcome_results(&outcome.outcomes),
+    vec![(old.clone(), PathResult::Kept("fifo".to_string()))]
+  );
+  assert!(old.is_dir() && fifo.exists());
+}
+
+#[test]
+fn test_a_socket_created_after_selection_keeps_the_candidate_as_a_socket() {
+  let (base, root) = temp_root();
+  let old = make_tree(&root.join("old"));
+  set_tree_mtime(&old, days_before_now(5));
+  let proc_root = base.path().join("proc");
+  fs::create_dir_all(&proc_root).unwrap();
+  let deadline = never_expires();
+  let selections = select(&section_for("tmp", &[&root], 24), fixed_inputs()).unwrap();
+  assert_eq!(candidate_paths(&selections, ClassName::Tmp), vec![old.clone()]);
+
+  let _listener = UnixListener::bind(old.join("inner").join("sock")).unwrap();
+  let outcome = apply(&selections, &context(&[], &proc_root, &deadline));
+
+  assert_eq!(
+    outcome_results(&outcome.outcomes),
+    vec![(old.clone(), PathResult::Kept("socket".to_string()))]
   );
   assert!(old.is_dir());
 }

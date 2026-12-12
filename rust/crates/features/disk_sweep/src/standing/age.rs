@@ -22,6 +22,8 @@ pub(crate) struct TreeScan {
   pub(crate) bytes: u64,
   /// Whether any entry is a socket, listening or not.
   pub(crate) has_socket: bool,
+  /// Whether any entry is a named pipe.
+  pub(crate) has_fifo: bool,
   /// The tree's inodes, which give the bytes a removal of the tree frees once the run's earlier removals are counted.
   pub(crate) tree: TreeInodes,
 }
@@ -32,6 +34,7 @@ impl TreeScan {
   pub(crate) fn of(path: &Path) -> Result<Option<Self>> {
     let mut newest: Option<i128> = None;
     let mut has_socket = false;
+    let mut has_fifo = false;
     let mut tree = TreeInodes::default();
     for entry in WalkDir::new(path) {
       let entry = match entry {
@@ -51,12 +54,18 @@ impl TreeScan {
       newest =
         Some(newest.map_or(mtime_nanos(&metadata), |newest| newest.max(mtime_nanos(&metadata))));
       has_socket |= metadata.file_type().is_socket();
+      has_fifo |= metadata.file_type().is_fifo();
       tree.record(&metadata);
     }
     Ok(newest.map(|newest_nanos| {
       let bytes = tree.listed_bytes();
-      TreeScan { newest_nanos, bytes, has_socket, tree }
+      TreeScan { newest_nanos, bytes, has_socket, has_fifo, tree }
     }))
+  }
+
+  /// Whether any entry is a socket or named pipe.
+  pub(crate) fn has_ipc_entry(&self) -> bool {
+    self.has_socket || self.has_fifo
   }
 }
 

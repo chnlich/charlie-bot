@@ -247,7 +247,7 @@ fn children_candidates(
       let Some(scan) = TreeScan::of(&own)? else {
         continue;
       };
-      if scan.has_socket
+      if scan.has_ipc_entry()
         || !age::unchanged_longer_than(inputs.now, unchanged_hours, scan.newest_nanos)
       {
         continue;

@@ -52,7 +52,7 @@ pub(super) fn select(
       if release == current || rollback.as_deref() == Some(release) {
         continue;
       }
-      if log.scan.has_socket
+      if log.scan.has_ipc_entry()
         || !age::unchanged_longer_than(inputs.now, unchanged_hours, log.scan.newest_nanos)
       {
         continue;

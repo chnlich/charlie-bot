@@ -1,8 +1,8 @@
 //! The delete stage of the standing classes. Each selected path gets one outcome. Before the first delete, every path's
 //! root and protected checks run, so one bad path stops the run with nothing removed. Then, largest candidates first,
-//! the run stops at the deadline, rechecks each path, and removes it. A path a process holds, one that holds a socket,
-//! and one that changed after the scan are kept. A failed delete is recorded and the run goes on. A failed guard read
-//! stops the run at that path, and the paths after it are not run.
+//! the run stops at the deadline, rechecks each path, and removes it. A process-held path, a path with a socket or
+//! named pipe, and a path that changed after the scan are kept. A failed delete is recorded and the run goes on. A
+//! failed guard read stops the run at that path, and the paths after it are not run.
 
 use std::fs;
 use std::fs::Metadata;
@@ -98,14 +98,17 @@ fn remove(
   if used.contains(path) {
     return Ok((PathResult::Kept("in-use".to_string()), 0));
   }
-  // The tree scan does not follow links, so a link is aged, and checked for sockets, as the link itself.
+  // The tree scan does not follow links, so a link is aged, and checked for IPC entries, as the link itself.
   let Some(scan) = TreeScan::of(path)? else {
     return Ok((PathResult::Gone, 0));
   };
   if scan.has_socket {
     return Ok((PathResult::Kept("socket".to_string()), 0));
   }
-  // A class with no age line (`pkg_caches`) has no age to recheck; its process and socket checks still run.
+  if scan.has_fifo {
+    return Ok((PathResult::Kept("fifo".to_string()), 0));
+  }
+  // A class with no age line (`pkg_caches`) has no age to recheck; its process and IPC checks still run.
   if item
     .unchanged_hours
     .is_some_and(|hours| !age::unchanged_longer_than(ctx.now, hours, scan.newest_nanos))

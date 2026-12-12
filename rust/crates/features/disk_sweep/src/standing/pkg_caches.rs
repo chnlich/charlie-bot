@@ -32,7 +32,8 @@ const VERSIONED_GROUPS: [&str; 4] = ["wheels-v", "sdists-v", "simple-v", "interp
 /// The environment stores: installed environments rather than caches.
 const ENVIRONMENT_STORES: [&str; 2] = ["environments-v2", "cached-envs-v0"];
 
-/// The candidates of the class: each unit with no file holding a second hard link, and no socket, in each root.
+/// The candidates of the class: each unit with no file holding a second hard link, and no socket or named pipe, in
+/// each root.
 pub(super) fn select(
   settings: &ClassConfig,
   protected: &[PathBuf],
@@ -88,7 +89,7 @@ pub(super) fn select(
       let Some(scan) = TreeScan::of(&own)? else {
         continue;
       };
-      if scan.has_socket {
+      if scan.has_ipc_entry() {
         continue;
       }
       candidates.push(Candidate { path: own, bytes: scan.bytes, root: real_root.clone() });

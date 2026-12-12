@@ -64,8 +64,8 @@ impl Layout {
   }
 }
 
-/// The candidates of the transcript roots in `settings`: each unit that the age line, the socket guard, the resume guard
-/// and the reference guard keep. A unit a resume id or a reference record keeps is reported in `kept`, each member with
+/// The candidates of the transcript roots in `settings`: each unit that passes the age, socket or named-pipe, resume,
+/// and reference guards. A unit a resume id or a reference record keeps is reported in `kept`, each member with
 /// the record that names it. The deadline is checked before each unit, so a run that stops returns the units it has,
 /// with `expired` set.
 pub(super) fn select(
@@ -208,10 +208,10 @@ fn unit_members(
   Ok(units)
 }
 
-/// The candidates of one unit, or `None` when the unit is kept: a member is a symbolic link or holds a socket, a member
-/// names a resume id, a record names a member, or the unit changed within the age line. A unit that a resume id or a
-/// record keeps adds each member to `kept`, with the record that names it. Every member must resolve inside the root,
-/// or the run fails.
+/// The candidates of one unit, or `None` when the unit is kept: a member is a symbolic link or holds a socket or named
+/// pipe, a member names a resume id, a record names a member, or the unit changed within the age line. A unit that a
+/// resume id or a record names adds each member to `kept`, with the record that names it. Every member must resolve
+/// inside the root, or the run fails.
 fn admit(
   real_root: &Path,
   members: &[PathBuf],
@@ -244,7 +244,7 @@ fn admit(
     let Some(scan) = TreeScan::of(&own)? else {
       continue;
     };
-    if scan.has_socket {
+    if scan.has_ipc_entry() {
       return Ok(None);
     }
     newest = Some(newest.map_or(scan.newest_nanos, |newest| newest.max(scan.newest_nanos)));

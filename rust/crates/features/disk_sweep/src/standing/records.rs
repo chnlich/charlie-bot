@@ -26,7 +26,7 @@ pub fn dir_in(home: &Path) -> PathBuf {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PathResult {
   Deleted,
-  /// The path stayed, for the reason named: `in-use`, `socket`, `changed`, or a worktree skip reason.
+  /// The path stayed, for the reason named: `in-use`, `socket`, `fifo`, `changed`, or a worktree skip reason.
   Kept(String),
   /// The path was gone before the run reached it.
   Gone,

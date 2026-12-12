@@ -3126,3 +3126,115 @@ async fn a_review_with_no_image_reader_is_blocked_and_names_each_skipped_member(
   assert!(reason.contains("- worker: writer backend; 评审需要读图"), "{reason}");
   Ok(())
 }
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_continued_review_quota_failure_skips_a_member_that_cannot_read_images() -> anyhow::Result<()> {
+  let review_control = tempfile::tempdir()?;
+  let retry_control = tempfile::tempdir()?;
+  let stack = Stack::start_with(
+    vec![
+      script_option("fake", &result_script("implemented")),
+      script_option("fake2", &gated_review_then_script(review_control.path(), &spent_quota_script())),
+      script_option_without_image_reads("blind", &result_script("unused")),
+      script_option("fake3", &shared_gate_script(retry_control.path(), "review passed")),
+    ],
+    Vec::new(),
+  )
+  .await?;
+  let mut cfg = (*stack.cfg).clone();
+  cfg.backends.pools = vec![
+    PoolConfig {
+      id: "workpool".to_string(),
+      label: "Work".to_string(),
+      rule: PoolRule::Rotate,
+      members: vec![PoolMember { backend: "fake".to_string() }],
+      visible: true,
+    },
+    PoolConfig {
+      id: "reviewpool".to_string(),
+      label: "Review".to_string(),
+      rule: PoolRule::Rotate,
+      members: vec![
+        PoolMember { backend: "fake2".to_string() },
+        PoolMember { backend: "blind".to_string() },
+        PoolMember { backend: "fake3".to_string() },
+      ],
+      visible: true,
+    },
+  ];
+  cfg.backends.calls = [
+    (CallClass::Worker, CallTarget::Backend("workpool".to_string())),
+    (CallClass::Review, CallTarget::Backend("reviewpool".to_string())),
+  ]
+  .into_iter()
+  .collect();
+  stack.replace_config(cfg)?;
+  set_access_key(&stack)?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker = stack
+    .node_on("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("write a report", None)), "workpool")
+    .await?;
+  stack
+    .store()
+    .update_slot_fields(
+      &worker.id,
+      charliebot_agents::model_pool::OWNER,
+      serde_json::Map::from_iter([(POOL_MEMBER_FIELD.to_string(), json!("fake"))]),
+    )
+    .await?;
+  let guard = ProcessGroupGuard::new();
+  queue_and_launch_work(&stack, &worker.id, "run-work", "write a report").await?;
+  assert_eq!(wait_for_run(&stack, &guard, &worker.id, "run-work").await?, RunOutcomeKind::Success);
+
+  let first_review = wait_for_review(&stack, &worker.id, "run-work").await?;
+  assert_eq!(first_review.backend.as_deref(), Some("fake2"));
+  wait_for_file(&review_control.path().join("started-1"), "the first review run's start marker").await?;
+  if let Some(pid) = stack.store().read_run_sync(&worker.id, &first_review.id)?.and_then(|run| run.pid) {
+    guard.track(pid);
+  }
+  fs::create_dir_all(pending_trigger_path(&stack, &worker.id).parent().context("trigger directory exists")?)?;
+  fs::write(pending_trigger_path(&stack, &worker.id), pending_trigger_record(&worker.id))?;
+  fs::write(review_control.path().join("release-1"), "release")?;
+  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &first_review.id).await?, RunOutcomeKind::Success);
+  stack.node_pass(&worker.id).await?;
+
+  fs::remove_file(pending_trigger_path(&stack, &worker.id))?;
+  stack
+    .dispatch
+    .admit_input(
+      &worker.id,
+      event_types::SCHEDULED_TRIGGER,
+      "CI passed",
+      "system",
+      json!({"input_id": "synthetic-continued-review-image-failover"}),
+    )
+    .await?;
+  stack.dispatch.dispatch_pending(&worker.id).await?;
+  let continuation = wait_for_new_run(
+    &stack,
+    &worker.id,
+    &HashSet::from(["run-work".to_string(), first_review.id.clone()]),
+    RunKind::Review,
+  )
+  .await?;
+  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &continuation.id).await?, RunOutcomeKind::Failed);
+
+  let retry = wait_for_new_run(
+    &stack,
+    &worker.id,
+    &HashSet::from(["run-work".to_string(), first_review.id.clone(), continuation.id.clone()]),
+    RunKind::Review,
+  )
+  .await?;
+  wait_for_file(&retry_control.path().join("started"), "the review retry's start marker").await?;
+  if let Some(pid) = stack.store().read_run_sync(&worker.id, &retry.id)?.and_then(|run| run.pid) {
+    guard.track(pid);
+  }
+  assert_eq!(retry.backend.as_deref(), Some("fake3"));
+  stack.dispatch.set_executor(None);
+  fs::write(retry_control.path().join("release"), "release")?;
+  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &retry.id).await?, RunOutcomeKind::Success);
+  wait_for_task_state(&stack, &worker.id, "completed").await?;
+  Ok(())
+}

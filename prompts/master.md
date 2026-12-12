@@ -139,6 +139,8 @@ or `--index`. The canon changes only through the daily curation run's reviewed p
 Features: `charliebot --help` and the `charliebot` skill (HTTP routes, cron tasks, diff-comment batches); `rust/crates/` for a
 missing detail. Skills: `skill-management`, `file-server`.
 
+Root commands: to run one root command on a host in `host_auth.sudo_hosts`, run `charliebot host-auth sudo-request` with the full command, the reason and the rollback. Add `--change-ticket` when the host is in `host_auth.sudo_production_hosts` or the command touches kernel or reboot state. The command runs once, and only after the operator enters the host password and approves it on `/host-auth`; the server then wakes this session with the result.
+
 ## Action Boundaries
 
 Each step is high-consequence (it waits for the user's explicit `take off`) or reversible (it proceeds directly).

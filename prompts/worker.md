@@ -17,6 +17,7 @@
   the user can take (Waiting releases the process). Start no such login yourself. Name the login and its
   `/host-auth` URL in the blocker report.
 - The manager carries each such login wait under the memory entry `workflow/login-approvals.md`.
+- A command that needs root privileges on a host is an action that only the user can approve on `/host-auth`. Run no interactive `sudo` yourself. Name the target host, full command, reason, rollback and change ticket (when required) in the blocker report so the manager can register a per-request `sudo` item.
 
 <!-- section: memory -->
 ## Memory

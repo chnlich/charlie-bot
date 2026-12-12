@@ -8,6 +8,7 @@ use super::wake::*;
 use crate::delivery_mode;
 use crate::dispatch::note_run_liveness;
 use crate::git;
+use crate::handoff::HandoffSource;
 use crate::master_run;
 use crate::master_state::{MasterTurnRequest, TaskRunBinding, TaskSpawnCallback};
 use crate::no_work;
@@ -15,11 +16,12 @@ use crate::prompts::{self, PromptSnapshot};
 use crate::session_anchors;
 use crate::task_input_prompt::compose_input_prompt;
 use crate::work_branch::{self, TASK_BRANCH_PREFIX};
-use crate::worker::{self, Worker, WorkerSpec};
+use crate::worker::{QuotaExhaustedError, Worker, WorkerSpec};
 use anyhow::{Context, anyhow};
-use charliebot_agents::backend_pool;
+use charliebot_agents::backend_pool::MemberFailure;
 use charliebot_agents::model_pool;
 use charliebot_agents::quota_ledger::switch_after_reason;
+use charliebot_agents::transport::silence::SilentTurnError;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types;
 use charliebot_core::git::remote_ref;
@@ -39,6 +41,8 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 use uuid::Uuid;
 
 impl TaskExecutionAdapter {
@@ -92,12 +96,8 @@ impl TaskExecutionAdapter {
     );
     let mut prompt = content;
     if let Some((previous, reason)) = auto_switch_source(&self.features, meta, run, option)? {
-      let handoff = crate::handoff::handoff(
-        &self.features,
-        &wake_meta,
-        crate::handoff::HandoffSource::ManagerRun { run: &previous },
-        &reason,
-      )?;
+      let handoff =
+        crate::handoff::handoff(&self.features, &wake_meta, HandoffSource::ManagerRun { run: &previous }, &reason)?;
       prompt = format!("{}\n\n{prompt}", handoff.note);
     } else if let Some(note) = self.turn_start_note(&wake_meta, run).await? {
       prompt = format!("{note}\n\n{prompt}");
@@ -110,7 +110,7 @@ impl TaskExecutionAdapter {
           crate::handoff::handoff(
             &self.features,
             &wake_meta,
-            crate::handoff::HandoffSource::ManagerTurnStart { run: &previous },
+            HandoffSource::ManagerTurnStart { run: &previous },
             &reason,
           )?
           .note
@@ -269,12 +269,7 @@ impl TaskExecutionAdapter {
       } else {
         "this task's managed instructions or sources changed since the previous run, so this run starts a fresh native conversation".to_string()
       };
-      let handoff = crate::handoff::handoff(
-        &self.features,
-        meta,
-        crate::handoff::HandoffSource::WorkerRun { run: previous },
-        &reason,
-      )?;
+      let handoff = crate::handoff::handoff(&self.features, meta, HandoffSource::WorkerRun { run: previous }, &reason)?;
       prompt = format!("{}\n\n{prompt}", handoff.note);
     } else if let Some((previous, from)) = worker_failover_source(&self.features, meta, run, option)? {
       let reason = {
@@ -287,7 +282,7 @@ impl TaskExecutionAdapter {
       let handoff = crate::handoff::handoff(
         &self.features,
         meta,
-        crate::handoff::HandoffSource::WorkerRun { run: &previous },
+        HandoffSource::WorkerRun { run: &previous },
         &format!(
           "this task switched from backend {from} to {} after {from} {}",
           option.id,
@@ -446,13 +441,13 @@ impl TaskExecutionAdapter {
           .expect("worker quota failure map is not poisoned")
           .insert((session_id.to_string(), run_id.to_string()), failure);
       }
-      let quota = Some(refusal.failure == backend_pool::MemberFailure::Quota);
+      let quota = Some(refusal.failure == MemberFailure::Quota);
       self.record_launch_error_event(session_id, run_id, &refusal.message, quota).await?;
-    } else if let Some(quota) = error.downcast_ref::<worker::QuotaExhaustedError>() {
+    } else if let Some(quota) = error.downcast_ref::<QuotaExhaustedError>() {
       tracing::warn!(target: "charliebot_tasks", session_id, run_id, error = %quota, "task_run_quota_exhausted");
       let resets_at = quota
         .resets_at
-        .map(|value| value.format(&time::format_description::well_known::Rfc3339))
+        .map(|value| value.format(&Rfc3339))
         .transpose()?
         .map(|value| UtcDateTime::parse(&value))
         .transpose()?;
@@ -467,7 +462,7 @@ impl TaskExecutionAdapter {
         .lock()
         .expect("worker quota failure map is not poisoned")
         .insert((session_id.to_string(), run_id.to_string()), failure);
-    } else if error.downcast_ref::<charliebot_agents::transport::silence::SilentTurnError>().is_some() {
+    } else if error.downcast_ref::<SilentTurnError>().is_some() {
       tracing::error!(target: "charliebot_tasks", session_id, run_id, error = %error, "task_run_silence_ended");
       if let Err(record_error) = self.record_launch_error_event(session_id, run_id, &error.to_string(), None).await {
         tracing::error!(
@@ -612,7 +607,7 @@ impl TaskExecutionAdapter {
         }
       };
     let branch_name = run.branch_name.clone().unwrap_or_else(|| {
-      format!("{TASK_BRANCH_PREFIX}{}-{}", time::OffsetDateTime::now_utc().unix_timestamp(), &run.id[..8])
+      format!("{TASK_BRANCH_PREFIX}{}-{}", OffsetDateTime::now_utc().unix_timestamp(), &run.id[..8])
     });
     let worktree_root = PathBuf::from(&cfg.paths.worktree_dir);
     fs::create_dir_all(&worktree_root)

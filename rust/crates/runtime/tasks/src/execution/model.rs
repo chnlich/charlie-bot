@@ -9,6 +9,7 @@ use charliebot_services::sequence::QuotaFailure;
 use charliebot_store::run_records::RunRecord;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::error::Error;
+use std::fmt::{Display, Formatter};
 #[cfg(feature = "test-hooks")]
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
@@ -16,7 +17,7 @@ use std::time::Duration;
 
 use crate::completion::TaskCompletion;
 use charliebot_agents::backend_pool::BackendPool;
-use tokio::sync::watch;
+use tokio::sync::watch::Sender;
 use tokio::task::JoinHandle;
 
 #[derive(Debug)]
@@ -24,8 +25,8 @@ pub(super) struct SequenceRunWithoutControllerError {
   pub(super) message: String,
 }
 
-impl std::fmt::Display for SequenceRunWithoutControllerError {
-  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for SequenceRunWithoutControllerError {
+  fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
     formatter.write_str(&self.message)
   }
 }
@@ -37,7 +38,7 @@ pub(super) type LaunchKey = (String, String);
 #[derive(Default)]
 pub(crate) struct LaunchState {
   pub(super) inflight: HashSet<LaunchKey>,
-  pub(super) settlements: HashMap<LaunchKey, watch::Sender<Option<LaunchSettlement>>>,
+  pub(super) settlements: HashMap<LaunchKey, Sender<Option<LaunchSettlement>>>,
   /// The task of each scheduled launch until it ends; the let-go step cancels the ones left.
   pub(super) tasks: HashMap<LaunchKey, JoinHandle<()>>,
   /// Set when the let-go step begins: a launch scheduled after it starts no task.

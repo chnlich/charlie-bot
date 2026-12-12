@@ -14,8 +14,8 @@ use super::text::{object_or_empty, text_of};
 use super::usage_fields;
 use crate::shared::usage_io;
 
-/// The directory under the Codex home that holds the rollout files, named by `charliebot_core::home`.
-pub use charliebot_core::home::CODEX_SESSIONS_DIR_NAME;
+/// The directory under the Codex home that holds the rollout files. Codex names it, so the name stays here.
+pub const CODEX_SESSIONS_DIR_NAME: &str = "sessions";
 
 /// The rollout record-type names: `session_meta` opens a file, `turn_context` carries the model in force, and
 /// `event_msg` wraps the `token_count` payload the readers read.

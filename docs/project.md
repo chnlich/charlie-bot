@@ -138,7 +138,7 @@ The Master Agent delegates coding tasks to Workers via the CLI delegate command:
    - Events are streamed via WebSocket and persisted to `events.jsonl`
 
 3. **Review** (Phase 2 — Automatic on Worker Success):
-   - On successful work-run completion, `maybe_spawn_review` (`rust/crates/runtime/tasks/src/execution.rs`) registers a review Run on the same task and launches it, picking the reviewer backend with `select_reviewer_backend` (`rust/crates/runtime/tasks/src/review.rs`). A review that checks screenshots picks only a backend that reads images: each backend type declares how it reads them (`ReviewImageReads` in `BackendTraits`), and a compatible option's `enable_review_image_reads` turns its reads on
+   - On successful work-run completion, `maybe_spawn_review` (`rust/crates/runtime/tasks/src/execution.rs`) registers a review Run on the same task and launches it, picking the reviewer backend with `select_reviewer_backend` (`rust/crates/runtime/tasks/src/review.rs`)
    - The reviewer prefers a selectable backend outside the work and earlier work-run backends, using `backends.calls.review` or the route fallback
    - Reviewer reads session conversation + worker log for context, then:
      - Reviews `git diff base_branch...branch_name`

@@ -22,8 +22,7 @@ use charliebot_core::slot::{QuotaBucketKey, Slot};
 use charliebot_core::utc_datetime::UtcDateTime;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::account_usage::{AccountProvider, AccountUsageReading, ProviderAccount, option_bucket};
-use charliebot_services::backend::{IMPROVE_TOKEN_MIN_SECONDS, ReviewImageReads};
-use charliebot_services::option_model::{ENABLE_REVIEW_IMAGE_READS_DEFAULT, ENABLE_REVIEW_IMAGE_READS_KEY, flag};
+use charliebot_services::backend::IMPROVE_TOKEN_MIN_SECONDS;
 use serde_json::{Value, json};
 
 use crate::quota_ledger::{CooldownReason, LedgerEntry, QuotaLedger, REASON_TOKEN_SHORT};
@@ -36,12 +35,6 @@ pub const KEYED_MIN_TOKEN_TTL_SECONDS: i64 = IMPROVE_TOKEN_MIN_SECONDS as i64;
 
 /// The reason code of a login that no usage reading has measured, when the selection requires a measured login.
 pub const REASON_UNMEASURED: &str = "unmeasured";
-
-/// The reason code of an option whose review runs cannot read images, when the selection requires that they can.
-pub const REASON_NO_IMAGE_READS: &str = "review_needs_image_reads";
-
-/// The reason an option gives when its review runs cannot read images and the selection requires that they can.
-pub const REVIEW_NEEDS_IMAGE_READS: &str = "review requires image reads";
 
 /// What one selection reads: the moment, and which slots the caller leaves out or prefers.
 #[derive(Clone, Debug)]
@@ -64,9 +57,6 @@ pub struct SelectionContext {
   /// The key of the pending hold this selection writes on the slot it takes, when the caller launches that slot under the
   /// same key. The selection leaves out the pending hold of its own key, so a dispatch never penalizes its own launch.
   pub pending_hold_key: Option<String>,
-  /// When set, an option whose review runs cannot read images is left out. A reviewer must read the screenshots that a
-  /// review checks, so a reviewer selection sets it.
-  pub require_image_reads: bool,
 }
 
 impl SelectionContext {
@@ -81,14 +71,7 @@ impl SelectionContext {
       require_measured: false,
       ignore_reservations: false,
       pending_hold_key: None,
-      require_image_reads: false,
     }
-  }
-
-  /// The selection that also leaves out the options whose review runs cannot read images, when `required` is set.
-  pub fn with_image_reads(mut self, required: bool) -> Self {
-    self.require_image_reads = required;
-    self
   }
 
   /// The selection with the keyed round's token-life floor when `keyed` is set, and no floor otherwise.
@@ -254,24 +237,6 @@ impl<'a> SlotSelector<'a> {
     self.registry.account_provider_for(&option.backend_type)
   }
 
-  /// Whether a review run of `option` can read images: its type declares the read, and an option of a type that
-  /// declares a per-option switch reads images unless the switch is false.
-  fn reads_review_images(&self, option: &BackendOption) -> anyhow::Result<bool> {
-    let registration =
-      self.registry.backend_type_of(&option.backend_type).expect("the loader accepts only registered backend types");
-    Ok(match registration.traits.review_image_reads {
-      ReviewImageReads::None => false,
-      ReviewImageReads::ViewImage | ReviewImageReads::ReadTool { per_option: false } => true,
-      ReviewImageReads::ReadTool { per_option: true } => flag(
-        &option.type_fields,
-        &option.backend_type,
-        ENABLE_REVIEW_IMAGE_READS_KEY,
-        ENABLE_REVIEW_IMAGE_READS_DEFAULT,
-      )
-      .map_err(anyhow::Error::msg)?,
-    })
-  }
-
   /// The quota buckets that constrain `slot`. Its first bucket is the one a run's reservation holds. An account-backed
   /// option never appends its own bucket, so a legacy option bucket cannot hold every login out at once. A provider that
   /// names no account bucket for the slot keeps its own bucket, which a single-login provider shares by construction.
@@ -421,8 +386,8 @@ impl<'a> SlotSelector<'a> {
 
   /// Why one option is not selectable at `now`: its earliest recovering skip, or `not selectable` when no slot names
   /// a reason.
-  pub fn member_state_reason(&self, option_id: &str, ctx: &SelectionContext) -> anyhow::Result<String> {
-    let plan = self.plan(option_id, ctx)?;
+  pub fn member_state_reason(&self, option_id: &str, now: UtcDateTime) -> anyhow::Result<String> {
+    let plan = self.plan(option_id, &SelectionContext::new(now))?;
     Ok(member_state(&plan.skipped, option_id).unwrap_or_else(|| "not selectable".to_string()))
   }
 
@@ -526,9 +491,6 @@ impl<'a> SlotSelector<'a> {
     let now = ctx.now;
     if ctx.excluded_options.contains(&slot.option_id) || ctx.excluded_slots.contains(&slot) {
       return Ok(Err(left_out(&slot, "excluded by caller", "excluded", None)));
-    }
-    if ctx.require_image_reads && !self.reads_review_images(option)? {
-      return Ok(Err(left_out(&slot, REVIEW_NEEDS_IMAGE_READS, REASON_NO_IMAGE_READS, None)));
     }
     let provider = self.provider_of(option);
     let buckets = self.buckets(&slot)?;

@@ -32,7 +32,6 @@ fn register_route_backend(registry: &mut RuntimeHooks) -> Result<(), HookError> 
       manual_compact: false,
       compact_hint: None,
       resume_reloads_instructions: true,
-      review_image_reads: charliebot_services::backend::ReviewImageReads::None,
     },
     None,
   ))

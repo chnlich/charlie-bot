@@ -22,15 +22,13 @@ pub enum ResolveError {
 }
 
 /// The slot a call of `class` runs on. `author` is the backend of the run that asks: an `improve_review` call leaves
-/// that member out first, and falls back to it only when no other member in the target is selectable. A review call
-/// resolves only to a member whose review runs can read images, as the reviewer selection does.
+/// that member out first, and falls back to it only when no other member in the target is selectable.
 pub fn resolve_call(
   cfg: &CharlieBotConfig,
   selector: &SlotSelector<'_>,
   class: CallClass,
   author: Option<&str>,
 ) -> Result<Choice, ResolveError> {
-  let images = matches!(class, CallClass::Review | CallClass::ImproveReview);
   let id = match cfg.backends.calls.get(class) {
     None => {
       return Err(ResolveError::Refused(format!(
@@ -46,16 +44,16 @@ pub fn resolve_call(
           class.key()
         ))
       })?;
-      return select(selector, member, &[], images);
+      return select(selector, member, &[]);
     }
   };
   if class == CallClass::ImproveReview
     && let Some(author) = author
-    && let Some(choice) = select_choice(selector, id, &[author.to_string()], images)?
+    && let Some(choice) = select_choice(selector, id, &[author.to_string()])?
   {
     return Ok(choice);
   }
-  select(selector, id, &[], images)
+  select(selector, id, &[])
 }
 
 /// The target id and ordered member ids that `backends.calls.<class>` names: the members of the pool it names, in
@@ -88,28 +86,22 @@ pub fn call_target_members(cfg: &CharlieBotConfig, class: CallClass) -> Result<(
 /// The slot a backend id runs on: an option that selects itself, or a pool's selectable member.
 pub fn resolve_backend(cfg: &CharlieBotConfig, selector: &SlotSelector<'_>, id: &str) -> Result<Choice, ResolveError> {
   cfg.backends.check_backend_id(id).map_err(ResolveError::Refused)?;
-  select(selector, id, &[], false)
+  select(selector, id, &[])
 }
 
 /// The first slot of `id` that is selectable, or `None` when none is. Failures of the selection itself are errors.
-fn select_choice(
-  selector: &SlotSelector<'_>,
-  id: &str,
-  excluded: &[String],
-  images: bool,
-) -> Result<Option<Choice>, ResolveError> {
-  let mut ctx = SelectionContext::new(UtcDateTime::now()).with_image_reads(images);
+fn select_choice(selector: &SlotSelector<'_>, id: &str, excluded: &[String]) -> Result<Option<Choice>, ResolveError> {
+  let mut ctx = SelectionContext::new(UtcDateTime::now());
   ctx.excluded_options = excluded.to_vec();
   Ok(selector.select(id, &ctx).map_err(ResolveError::Failed)?.choice)
 }
 
-fn select(selector: &SlotSelector<'_>, id: &str, excluded: &[String], images: bool) -> Result<Choice, ResolveError> {
-  match select_choice(selector, id, excluded, images)? {
+fn select(selector: &SlotSelector<'_>, id: &str, excluded: &[String]) -> Result<Choice, ResolveError> {
+  match select_choice(selector, id, excluded)? {
     Some(choice) => Ok(choice),
     None => {
-      let message = selector
-        .exhausted_message(id, &SelectionContext::new(UtcDateTime::now()).with_image_reads(images))
-        .map_err(ResolveError::Failed)?;
+      let message =
+        selector.exhausted_message(id, &SelectionContext::new(UtcDateTime::now())).map_err(ResolveError::Failed)?;
       Err(ResolveError::Refused(message))
     }
   }
@@ -128,11 +120,8 @@ impl std::fmt::Display for ResolveError {
 mod tests {
   use std::sync::Arc;
 
-  use charliebot_core::config::{BackendOption, ConfigSchema, load_config};
+  use charliebot_core::config::{ConfigSchema, load_config};
   use charliebot_services::RuntimeHooks;
-  use charliebot_services::backend::{
-    AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, LaunchArgs, ResumeStyle, ReviewImageReads,
-  };
 
   use super::*;
   use charliebot_core::slot::QuotaBucketKey;
@@ -141,50 +130,11 @@ mod tests {
   use crate::slot_reservation::ReservationTable;
   use crate::slot_selector::RotationPositions;
 
-  /// The factory of the synthetic type, which no test launches.
-  struct Unlaunched;
-
-  impl BackendFactory for Unlaunched {
-    fn build(
-      &self,
-      _option: Option<&BackendOption>,
-      _cfg: &CharlieBotConfig,
-      _launch: LaunchArgs,
-    ) -> anyhow::Result<Box<dyn AgentBackend>> {
-      anyhow::bail!("the call resolution test backend is not launched")
-    }
-  }
-
-  /// The registry of the synthetic type: its review runs read images unless an option sets the switch false.
-  fn synthetic_registry() -> RuntimeHooks {
-    let mut hooks = RuntimeHooks::new();
-    hooks
-      .backend_type(BackendTypeRegistration {
-        type_name: "synthetic",
-        traits: BackendTraits {
-          resume: ResumeStyle::CliFlag,
-          restart_reattach: true,
-          preassigned_session_id: false,
-          family_prefix: None,
-          manual_compact: false,
-          compact_hint: None,
-          resume_reloads_instructions: true,
-          review_image_reads: ReviewImageReads::ReadTool { per_option: true },
-        },
-        option_model: |_| Ok(()),
-        factory: Arc::new(Unlaunched),
-        lifecycle: None,
-        translate_fallback: false,
-      })
-      .expect("the synthetic type registers");
-    hooks
-  }
-
   /// The selector over `cfg`, with an empty reservation table and the given ledger.
   fn selector_over<'a>(cfg: &'a CharlieBotConfig, ledger: &Arc<QuotaLedger>) -> SlotSelector<'a> {
     SlotSelector::new(
       cfg,
-      Arc::new(synthetic_registry()),
+      Arc::new(RuntimeHooks::new()),
       Arc::clone(ledger),
       Arc::new(ReservationTable::new(true)),
       Arc::new(RotationPositions::default()),
@@ -224,22 +174,6 @@ mod tests {
     hold_out(&ledger, "b", Some(future));
     let fallback = resolve_call(&cfg, &selector, CallClass::ImproveReview, Some("a")).unwrap();
     assert_eq!(fallback.option.id, "a");
-  }
-
-  #[test]
-  fn review_calls_resolve_only_to_an_option_whose_review_runs_read_images() {
-    let (home, cfg) = load(
-      "backends:\n  options:\n    - {id: blind, label: B, type: synthetic, model: m, enable_review_image_reads: false}\n    - {id: reader, label: R, type: synthetic, model: m}\n  pools:\n    - {id: rev, label: Rev, rule: rotate, members: [blind, reader]}\n  calls:\n    worker: rev\n    review: rev\n    improve_review: rev\n",
-    );
-    let selector = selector_over(&cfg, &Arc::new(QuotaLedger::open(home.path())));
-
-    let review = resolve_call(&cfg, &selector, CallClass::Review, None).unwrap();
-    assert_eq!(review.option.id, "reader");
-    let improve = resolve_call(&cfg, &selector, CallClass::ImproveReview, Some("reader")).unwrap();
-    assert_eq!(improve.option.id, "reader");
-    // A call that is not a review keeps every member of the pool.
-    let worker = resolve_call(&cfg, &selector, CallClass::Worker, None).unwrap();
-    assert_eq!(worker.option.id, "blind");
   }
 
   #[test]

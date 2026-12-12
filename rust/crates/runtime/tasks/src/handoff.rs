@@ -64,7 +64,7 @@ pub enum HandoffSource<'a> {
 }
 
 impl HandoffSource<'_> {
-  pub(crate) fn run(&self) -> &RunRecord {
+  fn run(&self) -> &RunRecord {
     match self {
       HandoffSource::ManagerRun { run }
       | HandoffSource::ManagerTurnStart { run }

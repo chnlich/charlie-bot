@@ -18,7 +18,6 @@ use charliebot_core::slot::Slot;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_services::sequence::QuotaFailure;
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
-use charliebot_store::run_records::RunKind;
 
 use crate::handoff::{self, HandoffSource};
 
@@ -75,18 +74,16 @@ pub async fn switch_member(
     }
     _ => None,
   };
-  let needs_image_reads = source.run().kind == RunKind::Review;
-  let mut ctx = model_pool::session_selection(session, now).with_image_reads(needs_image_reads);
+  let mut ctx = model_pool::session_selection(session, now);
   let excluded = crate::spawner_backends::switch_exclusions(&cfg, &features.store, session).await?;
   ctx.excluded_options.extend(excluded.iter().cloned());
   ctx.excluded_options.extend(left.iter().cloned());
   ctx.pending_hold_key = Some(session_hold_key(&session.id));
   let selection = selector.select(pool_id, &ctx)?;
   let Some(choice) = selection.choice else {
-    return Ok(MemberSwitch::Exhausted(selector.exhausted_message(
-      pool_id,
-      &model_pool::session_selection(session, now).with_image_reads(needs_image_reads),
-    )?));
+    return Ok(MemberSwitch::Exhausted(
+      selector.exhausted_message(pool_id, &model_pool::session_selection(session, now))?,
+    ));
   };
   let reason_code = failure.reason.as_deref().unwrap_or(REASON_TOKEN_SHORT);
   let (recovers_at, recovery) = match held {

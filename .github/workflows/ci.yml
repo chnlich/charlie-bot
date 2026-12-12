@@ -292,8 +292,11 @@ jobs:
     permissions:
       contents: read
     steps:
+      # The width check diffs against the base commit, so this job checks out the full history.
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.99.0
@@ -313,6 +316,17 @@ jobs:
       - name: Format
         working-directory: rust
         run: cargo fmt --check
+
+      # Fails when the Rust width rule breaks: the root sets 100 columns, each legacy override repeats the root with
+      # 120, and a pull request adds no override to a base that already sets 100. The base is empty outside a pull
+      # request, and the check then runs on the tree alone.
+      - name: Rust width self-test
+        run: dev/check-rust-width.sh --self-test
+
+      - name: Rust width
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: dev/check-rust-width.sh "$BASE_SHA"
 
       # Fails on a hardcoded backend choice in the repository's text source files, naming each file:line.
       - name: Backend check

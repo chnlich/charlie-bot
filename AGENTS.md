@@ -2,7 +2,8 @@
 
 ## Coding Standards
 - Google Code Style
-- 2-space indentation, 120-column limit
+- 2-space indentation. Rust width is 100 columns (`rust/rustfmt.toml`); other code keeps the 120-column limit.
+  A crate with a legacy `rustfmt.toml` is migrated by deleting it and formatting that crate.
 - `rustfmt` and `clippy` gate the Rust code: `cargo fmt --check` and
   `cargo clippy --workspace --all-targets -- -D warnings` from `rust/`. Run the clippy gate through
   `dev/remote-run/cargo-slot.sh` when `remote_run.host` is set.

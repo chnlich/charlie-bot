@@ -49,7 +49,8 @@ const DIVERGENT_CHECK: &str = "**Think divergently**: Beyond the diff, consider 
 
 const CORRECTNESS_CHECK: &str = "Check for: correctness, bugs, unintended side effects, missing edge cases.";
 
-const STYLE_CHECK: &str = "Style: Google Style, 2-space indent, 120-col (only flag if egregious — YAPF handles most).";
+const STYLE_CHECK: &str = "Style: Google Style, 2-space indent, 100-col for Rust, 120-col for other code \
+  (only flag if egregious — YAPF handles most).";
 
 const FIX_STEP: &str =
   "9. If you find issues, fix them and commit each kept change with a message that follows the commits-and-PRs genre.";

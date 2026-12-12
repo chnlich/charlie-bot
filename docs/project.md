@@ -243,8 +243,9 @@ A raw log that stops growing while the process is still alive is what the server
 ## 10. Development Guidelines
 
 ### 10.1 Code Style
-- **Standard**: Google Code Style (2-space indent, 120 column limit), applied to the Rust code by rustfmt
-  (`rust/rustfmt.toml`)
+- **Standard**: Google Code Style (2-space indent, 120 column limit for other code), applied to the Rust code by rustfmt
+  (`rust/rustfmt.toml`): Rust width is 100 columns. A crate with a legacy `rustfmt.toml` is migrated by deleting it and
+  formatting that crate.
 - **Rust**: CI (`.github/workflows/ci.yml`) runs `cargo clippy --all-targets --locked -- -D warnings` and
   `cargo fmt --check` from `rust/` on every pull request and push
 

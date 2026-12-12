@@ -3,7 +3,8 @@
 # source file under rust/, web/, dev/ or scripts/ of KEY_FILE_LINES lines or more at HEAD. The source files are Rust,
 # JavaScript, ES module and shell files. The guard measures each file's net growth as numstat added minus deleted,
 # except a Rust file: formatter output is not new code, so the guard formats a Rust key file's base version with rustfmt
-# under HEAD's rust/rustfmt.toml until a pass changes nothing, and counts only the growth that remains. CI runs it on
+# under the configuration that HEAD applies to that file (its nearest rustfmt.toml, as rustfmt finds it) until a pass
+# changes nothing, and counts only the growth that remains. CI runs it on
 # each pull request with the base commit as the argument; run it by hand from anywhere inside the checkout:
 # `dev/check-key-file-growth.sh <base-ref>`. With --self-test, it also proves on synthetic repositories that the guard
 # passes a diff that keeps the rule and fails a diff that breaks it.
@@ -20,8 +21,6 @@ shopt -s inherit_errexit
 KEY_FILE_LINES=1000
 # A key file may gain at most this many net lines in one diff.
 MAX_NET_GROWTH=20
-# The rustfmt configuration at HEAD that formats the base version of each Rust key file.
-RUSTFMT_CONFIG=rust/rustfmt.toml
 # The most rustfmt passes a file may take to stop changing. A file that still changes after them fails the guard.
 RUSTFMT_MAX_PASSES=5
 
@@ -44,9 +43,28 @@ format_to_fixed_point() {  # <config> <file>
   return 2
 }
 
-# Print the line count of the base version of the Rust file <path> after format_to_fixed_point under HEAD's rustfmt
-# configuration. The base version is the file at the merge base of <base> and HEAD; a file that the diff adds has none,
-# and its count is 0.
+# Print the path, at HEAD, of the rustfmt configuration that governs <path>: the nearest .rustfmt.toml or rustfmt.toml
+# in its directory or an ancestor, the lookup rustfmt makes for a file. Print nothing when no ancestor has one.
+head_rustfmt_config() {  # <root> <path>
+  local root=$1 dir name candidate
+  dir=$(dirname -- "$2")
+  while :; do
+    for name in .rustfmt.toml rustfmt.toml; do
+      candidate=$name
+      [[ $dir == . ]] || candidate=$dir/$name
+      if git -C "$root" cat-file -e "HEAD:$candidate" 2>/dev/null; then
+        printf '%s\n' "$candidate"
+        return 0
+      fi
+    done
+    [[ $dir == . ]] && return 0
+    dir=$(dirname -- "$dir")
+  done
+}
+
+# Print the line count of the base version of the Rust file <path> after format_to_fixed_point under the configuration
+# that HEAD applies to it. The base version is the file at the merge base of <base> and HEAD; a file that the diff adds
+# has none, and its count is 0.
 formatted_base_lines() {  # <root> <base> <path>
   local root=$1 base=$2 path=$3 work status=0
   work=$(mktemp -d) || return 2
@@ -56,14 +74,20 @@ formatted_base_lines() {  # <root> <base> <path>
 }
 
 formatted_base_in() {  # <work> <root> <base> <path>
-  local work=$1 root=$2 base=$3 path=$4 merge_base
+  local work=$1 root=$2 base=$3 path=$4 merge_base config
   merge_base=$(git -C "$root" merge-base "$base" HEAD) || return 2
   if ! git -C "$root" cat-file -e "$merge_base:$path" 2>/dev/null; then
     printf '0\n'
     return 0
   fi
   git -C "$root" show "$merge_base:$path" > "$work/base.rs" || return 2
-  git -C "$root" show "HEAD:$RUSTFMT_CONFIG" > "$work/rustfmt.toml" || return 2
+  config=$(head_rustfmt_config "$root" "$path") || return 2
+  # A file with no configuration in its ancestors gets rustfmt's defaults, as rustfmt formats it.
+  if [[ -n $config ]]; then
+    git -C "$root" show "HEAD:$config" > "$work/rustfmt.toml" || return 2
+  else
+    : > "$work/rustfmt.toml"
+  fi
   format_to_fixed_point "$work/rustfmt.toml" "$work/base.rs" || return 2
   wc -l < "$work/base.rs"
 }
@@ -172,7 +196,7 @@ raw_net_growth() {  # <base> <path>
 # Prove the guard on synthetic repositories. Each case starts from the base commit, so one case's edits never reach the
 # next case. The copy lives in a global so the EXIT trap can still name it after the function returns.
 self_test() {
-  local status=0 base
+  local status=0 base legacy_base
   self_test_dir=$(mktemp -d)
   trap 'rm -rf "$self_test_dir"' EXIT
   git init -q "$self_test_dir"
@@ -291,6 +315,29 @@ self_test() {
   seq 1001 1050 >> "$self_test_dir/scripts/check.test.sh"
   commit_all "$self_test_dir" small-test-and-data
   expect 'a small file, test files and a data file pass' "$self_test_dir" "$base" 0 '' || status=1
+  git -C "$self_test_dir" reset -q --hard "$base"
+
+  # A legacy crate keeps its own 120-column rustfmt.toml under the 100-column root. Its key file is formatted at 120
+  # columns, so the base version is formatted under that file's configuration: 50 new lines in it fail.
+  rustfmt_config 100 > "$self_test_dir/rust/rustfmt.toml"
+  mkdir -p "$self_test_dir/rust/legacy/src"
+  rustfmt_config 120 > "$self_test_dir/rust/legacy/rustfmt.toml"
+  { rust_items 1 200; wide_fns 1 300; } > "$self_test_dir/rust/legacy/src/key.rs"
+  format_to_fixed_point "$self_test_dir/rust/legacy/rustfmt.toml" "$self_test_dir/rust/legacy/src/key.rs" || status=1
+  commit_all "$self_test_dir" legacy-base
+  legacy_base=$(git -C "$self_test_dir" rev-parse HEAD)
+  rust_items 201 250 >> "$self_test_dir/rust/legacy/src/key.rs"
+  commit_all "$self_test_dir" legacy-grow
+  expect 'a legacy-crate key file that gains 50 lines fails at its path' "$self_test_dir" "$legacy_base" 1 \
+    'rust/legacy/src/key.rs: 50 lines of net growth' || status=1
+  git -C "$self_test_dir" reset -q --hard "$legacy_base"
+
+  # The migration deletes that override and formats the crate at 100 columns: the formatter output is not growth.
+  git -C "$self_test_dir" rm -q "$self_test_dir/rust/legacy/rustfmt.toml"
+  format_to_fixed_point "$self_test_dir/rust/rustfmt.toml" "$self_test_dir/rust/legacy/src/key.rs" || status=1
+  commit_all "$self_test_dir" legacy-migrate
+  expect 'a legacy crate whose override is deleted and formatted at 100 passes' "$self_test_dir" "$legacy_base" 0 '' ||
+    status=1
   git -C "$self_test_dir" reset -q --hard "$base"
 
   return "$status"

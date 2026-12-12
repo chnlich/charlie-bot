@@ -178,7 +178,7 @@
   function goalRow(goal) {
     const row = statusRow('goal');
     row.appendChild(labelSpan('Goal'));
-    row.appendChild(textSpan('min-w-0 break-words text-slate-200', goal || ''));
+    row.appendChild(textSpan('min-w-0 break-words text-slate-200', goal));
     return row;
   }
 
@@ -615,7 +615,8 @@
         el.appendChild(waitingRow([], held, panelLogins));
       }
     } else {
-      el.appendChild(goalRow(panelStatus.goal));
+      // The Goal row appears once the session reports a goal. A label with no value reads as missing content.
+      if (panelStatus.goal) el.appendChild(goalRow(panelStatus.goal));
       if (panelStatus.remaining.length) el.appendChild(remainingRow(panelStatus.remaining));
       el.appendChild(nowRow(panelStatus));
       el.appendChild(waitingRow(panelStatus.waiting, derivedFor(panelSessionId), panelLogins));

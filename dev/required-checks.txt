@@ -1,11 +1,11 @@
 # The required checks of charlie-bot: one job name per line, as the job key or the `name:` of the job in
 # .github/workflows/*.yml, for a workflow with a pull_request trigger.
 #
-# A landing writes main first and reads these checks on the written commit afterwards (land/post_merge.rs). The release
-# gate (scripts/release/required-checks.sh) refuses a commit unless each of these has a successful run on it. The
-# rust/crates/runtime/tasks tests keep this list equal to the job names of the pull_request workflows, except the
-# status jobs that land/tests.rs names (STATUS_JOBS). A new job must be added here, and a job
-# removed from the workflows must be removed here.
+# A landing waits for these checks on the head before it writes main (land/head_ci.rs), then reads them on the written
+# commit (land/post_merge.rs). The release gate (scripts/release/required-checks.sh) refuses a commit unless each of
+# these has a successful run on it. The rust/crates/runtime/tasks tests keep this list equal to the job names of the
+# pull_request workflows, except the status jobs that land/tests.rs names (STATUS_JOBS). A new job must be added here,
+# and a job removed from the workflows must be removed here.
 frontend-test
 key-file-growth
 release-build

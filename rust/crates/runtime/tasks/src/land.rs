@@ -79,6 +79,7 @@ use crate::web_screenshots;
 pub(crate) mod ci_gate;
 pub(crate) mod delivery;
 mod failure_key;
+mod head_ci;
 mod history;
 mod junit;
 mod main_verdict;
@@ -1117,6 +1118,20 @@ async fn hold_and_publish<R: LandRemote>(
         return Ok(QueueEnd::Superseded);
       }
       return Ok(QueueEnd::Record(Box::new(record)));
+    }
+    // The write waits for the head's own checks: a pending check never lets the head reach main.
+    if lane.gated
+      && let Some(end) = head_ci::await_head_checks(
+        ctx,
+        remote,
+        &round.sha,
+        round.head_pushed_at.as_deref().context("the round's head has no push time")?,
+        lane.cadence,
+        async || keep_turn_alive(lane, claim, &round.sha).await,
+      )
+      .await?
+    {
+      return Ok(end);
     }
 
     if let Some(end) = keep_turn_alive(lane, claim, &round.sha).await? {

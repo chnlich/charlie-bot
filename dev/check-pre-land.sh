@@ -4,8 +4,8 @@
 # so a head that edits the script does not change which checks run.
 #
 # The structure tests (`charliebot-structure`) are `#[ignore = "integration"]`, which `cargo test --workspace` skips.
-# This script runs them with the ignored tests included. A landing writes main before CI reads the head, so these
-# checks run here, first.
+# This script runs them with the ignored tests included. A landing runs it on the head before it waits for the head's
+# CI and writes main (land/head_ci.rs), so these checks run here, first.
 #
 # A `remote_run.host` that is set sends the run through dev/remote-run/cargo-slot.sh (AGENTS.md, "Test and
 # Verification"); an unset one runs it in this checkout with the toolchain on PATH. A failing run exits with the

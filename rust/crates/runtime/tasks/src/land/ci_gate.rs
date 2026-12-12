@@ -198,15 +198,31 @@ impl Expectation {
 
   /// The `name (event)` pairs that no run of `runs` holds yet.
   pub(crate) fn missing(&self, runs: &[ObservedRun]) -> Vec<String> {
+    self.missing_where(runs, |_| true)
+  }
+
+  /// The `name (event)` pairs of the events a pull request head runs on that no run of `runs` holds yet. A push run
+  /// exists only once its commit is on main, so a head's wait does not count the push events.
+  pub(crate) fn missing_on_head(&self, runs: &[ObservedRun]) -> Vec<String> {
+    self.missing_where(runs, |event| event != "push")
+  }
+
+  fn missing_where(&self, runs: &[ObservedRun], counts: impl Fn(&str) -> bool) -> Vec<String> {
     let mut missing = Vec::new();
     for (name, set) in &self.events {
-      for event in set {
+      for event in set.iter().filter(|event| counts(event)) {
         if !runs.iter().any(|run| &run.name == name && run.event.as_deref() == Some(event.as_str())) {
           missing.push(format!("{name} ({event})"));
         }
       }
     }
     missing
+  }
+
+  /// Whether the required check runs only on pull requests: no workflow that declares its job triggers on push, so a
+  /// commit on main never runs it.
+  pub(crate) fn runs_only_on_pull_requests(&self, check: &str) -> bool {
+    self.events.get(check).is_some_and(|set| !set.contains("push"))
   }
 
   /// Whether an expected run has not concluded.

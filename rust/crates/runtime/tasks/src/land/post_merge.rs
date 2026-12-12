@@ -280,7 +280,7 @@ pub(crate) async fn record_verdict<R: LandRemote>(
 }
 
 /// The expectation of the required checks at `sha`, from the workflow files and the required list at that commit.
-async fn expectation_at(ctx: &TaskLanding, sha: &str) -> anyhow::Result<Expectation> {
+pub(super) async fn expectation_at(ctx: &TaskLanding, sha: &str) -> anyhow::Result<Expectation> {
   let workflows = workflow_files_at(&ctx.worktree, sha).await?;
   Expectation::of(&required_checks(&ctx.worktree, sha).await?, &ci_gate::workflow_jobs(&workflows)?)
 }

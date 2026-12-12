@@ -3,8 +3,9 @@
 //! A failure of the head counts only when two things hold. The parent the write replaced did not have it, under the
 //! same test and detail (`inherits`). The newest main commit still holds it: main fixed a failure that is no longer
 //! there, and a flake that main did not reproduce is not there either. The newest main is the head itself while no
-//! later commit has landed, and then every failure the parent lacks counts. Each ignored failure names its reason, so
-//! the landing report can name it.
+//! later commit has landed, and then every failure the parent lacks counts. A check that runs only on pull requests is
+//! never cleared by the newest main: a main commit's run of it tests another diff. Each ignored failure names its
+//! reason, so the landing report can name it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -52,11 +53,13 @@ impl Reds {
   }
 }
 
-/// A failure of the head's red runs: the check, the failing test (`None` when the check names none) and the job's url.
+/// A failure of the head's red runs: the check, the failing test (`None` when the check names none), the job's url, and
+/// whether the check runs only on pull requests, so that no run on main can clear the failure.
 pub(crate) struct Finding {
   pub(super) check: String,
   pub(super) test: Option<TestId>,
   pub(super) url: Option<String>,
+  pub(super) pull_request_only: bool,
 }
 
 /// A failure the head does not count, with the reason it does not.
@@ -99,7 +102,7 @@ pub(crate) fn classify(findings: &[Finding], parent: &Reds, inherits: bool, curr
       Some("the parent commit fails the same test with the same detail, so the parent holds it".to_string())
     } else {
       match current {
-        Some((tip, reds)) if !reds.holds(&finding.check, finding.test.as_ref()) => {
+        Some((tip, reds)) if !finding.pull_request_only && !reds.holds(&finding.check, finding.test.as_ref()) => {
           Some(format!("the newest main {tip} does not fail it: main fixed it, or the run did not reproduce it"))
         }
         _ => None,
@@ -135,13 +138,14 @@ pub(crate) async fn findings<R: LandRemote>(
 ) -> anyhow::Result<Vec<Finding>> {
   let mut found = Vec::new();
   for run in expectation.red(runs) {
+    let pull_request_only = expectation.runs_only_on_pull_requests(&run.name);
     match remote.failing_tests(ctx, run).await? {
       Some(tests) if !tests.is_empty() => {
         for test in tests {
-          found.push(Finding { check: run.name.clone(), test: Some(test), url: run.url.clone() });
+          found.push(Finding { check: run.name.clone(), test: Some(test), url: run.url.clone(), pull_request_only });
         }
       }
-      _ => found.push(Finding { check: run.name.clone(), test: None, url: run.url.clone() }),
+      _ => found.push(Finding { check: run.name.clone(), test: None, url: run.url.clone(), pull_request_only }),
     }
   }
   Ok(found)

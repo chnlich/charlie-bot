@@ -594,7 +594,12 @@ fn reds_of(entries: &[(&str, Option<Vec<TestId>>)]) -> Reds {
 
 /// A failure of the head's red run of `check`.
 fn finding(check: &str, test: Option<TestId>) -> Finding {
-  Finding { check: check.to_string(), test, url: Some(format!("https://runs.example.test/{check}")) }
+  Finding {
+    check: check.to_string(),
+    test,
+    url: Some(format!("https://runs.example.test/{check}")),
+    pull_request_only: false,
+  }
 }
 
 /// The failures that count, named as `(check, test)` pairs.

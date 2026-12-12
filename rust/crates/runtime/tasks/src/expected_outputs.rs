@@ -16,9 +16,8 @@ use crate::expected_outputs_worktree::refuse_worktree_path;
 /// The forms one `## Expected Outputs` line may take. Dispatch refusals and `charliebot delegate --help` state these
 /// forms from this constant, so the forms are named in one place.
 pub const ACCEPTED_FORMS: &str = concat!(
-  "a bare absolute path or glob outside the configured worktree directory, ",
-  "with no space that matches files, not directories; ",
-  "ref:refs/heads/<branch> on origin with no space; or only - (none)"
+  "absolute path or glob of files outside the worktree directory, no space; ",
+  "ref:refs/heads/<branch> on origin, no space; or only - (none)"
 );
 
 /// The turn-end check that hands a worker's missing outputs back in its own turn. The turn-end hook list names it.

@@ -54,7 +54,8 @@ impl Home {
     metadata.task_parent_id = parent.map(str::to_string);
     let path = self.features.store.metadata_path(id);
     fs::create_dir_all(path.parent().expect("a session directory")).expect("the session directory");
-    fs::write(path, metadata.to_json_string(&self.features.hooks.metadata_slots(), true)).expect("the metadata");
+    fs::write(path, metadata.to_json_string(&self.features.hooks.metadata_slots(), true))
+      .expect("the metadata");
   }
 
   /// Writes the task file `name` in the home's cron directory: a master task on a synthetic prompt, bound to
@@ -68,7 +69,8 @@ impl Home {
   }
 
   fn write_raw_task(&self, name: &str, text: &str) {
-    fs::write(self.home.join("config.d/cron.d").join(format!("{name}.yaml")), text).expect("the task file");
+    fs::write(self.home.join("config.d/cron.d").join(format!("{name}.yaml")), text)
+      .expect("the task file");
   }
 
   /// Archives the task of `session_id` with its lifecycle fact, as a user's archive does. The scheduler reads that task
@@ -86,7 +88,12 @@ impl Home {
       &[],
       &[],
     );
-    self.features.store.append_control_fact(&guard, session_id, event).await.expect("the archive fact appends");
+    self
+      .features
+      .store
+      .append_control_fact(&guard, session_id, event)
+      .await
+      .expect("the archive fact appends");
     drop(guard);
     self.features.store.invalidate_tree_index();
   }
@@ -110,7 +117,9 @@ fn web_turn(session_id: &str) -> TurnInput {
     status_checked_at: None,
     status_checks: true,
     last_input_provenance: None,
-    turn: vec![json!({"type": "user", "id": "u1", "content": "go on", "received_at": "2026-11-19T10:00:00Z"})],
+    turn: vec![
+      json!({"type": "user", "id": "u1", "content": "go on", "received_at": "2026-11-19T10:00:00Z"}),
+    ],
   }
 }
 
@@ -175,10 +184,15 @@ async fn a_malformed_bound_session_history_holds_no_wake_and_its_state_read_fail
   home.seed_manager("root", None);
   home.write_task("bound-task", "root", true);
   let history = home.features.store.chat_events_path("root");
-  fs::create_dir_all(history.parent().expect("the history has a directory")).expect("the data directory");
-  fs::write(&history, "{\"id\":\"bad-import\",\"type\":\"task_imported\",\"pending_inputs\":[{}]}\n")
-    .expect("the malformed history writes");
-  let error = home.features.store.task_state("root").expect_err("the malformed task fold still fails");
+  fs::create_dir_all(history.parent().expect("the history has a directory"))
+    .expect("the data directory");
+  fs::write(
+    &history,
+    "{\"id\":\"bad-import\",\"type\":\"task_imported\",\"pending_inputs\":[{}]}\n",
+  )
+  .expect("the malformed history writes");
+  let error =
+    home.features.store.task_state("root").expect_err("the malformed task fold still fails");
   assert!(error.to_string().contains("without a stable input_id"), "{error}");
   let result = home.answer("root").await;
   assert!(is_block(&result), "{result:?}");

@@ -16,7 +16,9 @@ type PackageRegister = fn(&mut RuntimeHooks) -> Result<(), HookError>;
 
 const PACKAGES: [(&str, &str, PackageRegister); 3] = [
   ("web_reply", "features.web_reply", charliebot_web_reply::register),
-  ("slack", "features.slack", |hooks| charliebot_chat_threads::platforms::slack::register(hooks, &Late::default())),
+  ("slack", "features.slack", |hooks| {
+    charliebot_chat_threads::platforms::slack::register(hooks, &Late::default())
+  }),
   ("discord", "features.discord", |hooks| {
     charliebot_chat_threads::platforms::discord::register(hooks, &Late::default())
   }),
@@ -93,7 +95,11 @@ checkout_case_group!(missing_thread_format_checkout_group_5, "without-thread_rep
 checkout_case_group!(missing_thread_format_checkout_group_6, "without-thread_reply_format.md", 5);
 checkout_case_group!(missing_thread_format_checkout_group_7, "without-thread_reply_format.md", 6);
 
-fn assert_checkout_contributions_match_recorded_cases(checkout_name: &str, group: usize, package_index: usize) {
+fn assert_checkout_contributions_match_recorded_cases(
+  checkout_name: &str,
+  group: usize,
+  package_index: usize,
+) {
   let mut decoder = GzDecoder::new(checkout_fixture(checkout_name));
   let mut fixture_text = String::new();
   decoder.read_to_string(&mut fixture_text).unwrap();
@@ -117,13 +123,17 @@ fn assert_checkout_contributions_match_recorded_cases(checkout_name: &str, group
   if checkout_name == "real" && group == 0 {
     let segment_answers = cases
       .iter()
-      .filter(|case| case["expected"][key]["segments"].as_array().is_some_and(|segments| !segments.is_empty()))
+      .filter(|case| {
+        case["expected"][key]["segments"].as_array().is_some_and(|segments| !segments.is_empty())
+      })
       .count();
     assert!(segment_answers > 0, "{key} records segment answers");
   }
 
-  let cases_for_checkout =
-    cases.iter().filter(|case| case["checkout"].as_str() == Some(checkout_name)).collect::<Vec<_>>();
+  let cases_for_checkout = cases
+    .iter()
+    .filter(|case| case["checkout"].as_str() == Some(checkout_name))
+    .collect::<Vec<_>>();
   assert_eq!(cases_for_checkout.len(), 21);
   let group_start = group * 3;
   let group_end = group_start + 3;
@@ -132,7 +142,8 @@ fn assert_checkout_contributions_match_recorded_cases(checkout_name: &str, group
     let expected_failures = cases
       .iter()
       .filter(|case| {
-        case["checkout"].as_str() == Some(checkout_name) && case["expected"]["web_reply"].get("error").is_some()
+        case["checkout"].as_str() == Some(checkout_name)
+          && case["expected"]["web_reply"].get("error").is_some()
       })
       .count();
     assert_eq!(expected_failures, 5);
@@ -142,7 +153,10 @@ fn assert_checkout_contributions_match_recorded_cases(checkout_name: &str, group
     let repo_path = root.path().join(checkout_name);
     let actual = rust_answer(case, &repo_path, &registry);
     let expected = &case["expected"][key];
-    if checkout_name == "without-web_reply.md" && key == "web_reply" && expected.get("error").is_some() {
+    if checkout_name == "without-web_reply.md"
+      && key == "web_reply"
+      && expected.get("error").is_some()
+    {
       assert!(
         actual.get("error").is_some(),
         "expected the missing prompt to fail on both sides: case={case:?} python={expected} rust={actual}"
@@ -163,23 +177,29 @@ fn checkout_fixture(checkout_name: &str) -> &'static [u8] {
       include_bytes!("fixtures/instruction_segments_golden/without-web_reply.md.json.gz").as_slice()
     }
     "without-slack_reply_scope.md" => {
-      include_bytes!("fixtures/instruction_segments_golden/without-slack_reply_scope.md.json.gz").as_slice()
+      include_bytes!("fixtures/instruction_segments_golden/without-slack_reply_scope.md.json.gz")
+        .as_slice()
     }
     "without-discord_reply_scope.md" => {
-      include_bytes!("fixtures/instruction_segments_golden/without-discord_reply_scope.md.json.gz").as_slice()
+      include_bytes!("fixtures/instruction_segments_golden/without-discord_reply_scope.md.json.gz")
+        .as_slice()
     }
     "without-thread_reply_redline.md" => {
-      include_bytes!("fixtures/instruction_segments_golden/without-thread_reply_redline.md.json.gz").as_slice()
+      include_bytes!("fixtures/instruction_segments_golden/without-thread_reply_redline.md.json.gz")
+        .as_slice()
     }
     "without-thread_reply_format.md" => {
-      include_bytes!("fixtures/instruction_segments_golden/without-thread_reply_format.md.json.gz").as_slice()
+      include_bytes!("fixtures/instruction_segments_golden/without-thread_reply_format.md.json.gz")
+        .as_slice()
     }
     _ => unreachable!(),
   }
 }
 
 fn registered_package(package: &'static str, register: PackageRegister) -> RuntimeHooks {
-  for (platform, field) in [("slack", "slack_origin"), ("discord", "discord_origin"), ("feishu", "feishu_origin")] {
+  for (platform, field) in
+    [("slack", "slack_origin"), ("discord", "discord_origin"), ("feishu", "feishu_origin")]
+  {
     charliebot_services::thread_origin::register_origin_field(platform, field);
   }
   let mut registry = RuntimeHooks::new();
@@ -252,7 +272,9 @@ fn regenerate_fixtures() {
   let prompts_dir = crate_dir.join("../../../../prompts");
   let prompts: Vec<(&str, String)> = DOCUMENTS
     .iter()
-    .map(|name| (*name, fs::read_to_string(prompts_dir.join(name)).expect("the prompt document reads")))
+    .map(|name| {
+      (*name, fs::read_to_string(prompts_dir.join(name)).expect("the prompt document reads"))
+    })
     .collect();
   let registries: Vec<RuntimeHooks> =
     PACKAGES.iter().map(|(_, package, register)| registered_package(package, *register)).collect();
@@ -313,10 +335,12 @@ fn regenerate_fixtures() {
 fn with_placeholder_root(value: Value, root: &str) -> Value {
   match value {
     Value::String(text) => Value::String(text.replace(root, "$TMPROOT")),
-    Value::Array(items) => Value::Array(items.into_iter().map(|item| with_placeholder_root(item, root)).collect()),
-    Value::Object(map) => {
-      Value::Object(map.into_iter().map(|(key, item)| (key, with_placeholder_root(item, root))).collect())
+    Value::Array(items) => {
+      Value::Array(items.into_iter().map(|item| with_placeholder_root(item, root)).collect())
     }
+    Value::Object(map) => Value::Object(
+      map.into_iter().map(|(key, item)| (key, with_placeholder_root(item, root))).collect(),
+    ),
     other => other,
   }
 }
@@ -332,7 +356,10 @@ fn matches_materialized_paths(expected: &Value, actual: &Value, root: &str) -> b
     }
     (Value::Array(expected), Value::Array(actual)) => {
       expected.len() == actual.len()
-        && expected.iter().zip(actual).all(|(expected, actual)| matches_materialized_paths(expected, actual, root))
+        && expected
+          .iter()
+          .zip(actual)
+          .all(|(expected, actual)| matches_materialized_paths(expected, actual, root))
     }
     (Value::Object(expected), Value::Object(actual)) => {
       expected.len() == actual.len()

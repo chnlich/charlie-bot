@@ -657,7 +657,7 @@ mod tests {
 
     post_web_reply_with_identity(&home.features, &sid, revised_text, None, Some(request_id), Some(run_id))
       .await
-      .expect("the revised second submission posts");
+      .expect("the revised third submission posts");
     let posted = home.events(&sid).into_iter().find(|event| event["type"] == WEB_REPLY).unwrap();
     assert_eq!(posted["content"], revised_text);
     assert_eq!(posted["run_id"], run_id);

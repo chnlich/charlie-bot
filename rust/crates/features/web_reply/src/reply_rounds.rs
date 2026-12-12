@@ -1,9 +1,9 @@
 //! The cold-read rounds of a web reply.
 //!
-//! The first read of a reply holds it on any finding. A first read that records a finding is followed by a second
-//! read, which holds the reply on any finding too, whether it is a code or a sentence. After two recorded reads the
-//! reply posts, and the findings of both reads are recorded on it. The count is the model reads recorded for the
-//! reply: a code refusal records no model read, so it leaves the count as it was.
+//! The first read holds a reply on any finding. A first read with a finding leads to a second read,
+//! which also holds on any finding. If both reads find something, the next submission posts with
+//! their findings recorded. A read with no findings posts immediately. Count only model reads
+//! recorded for the reply. A code refusal records no model read, so it leaves the count unchanged.
 
 use std::sync::Arc;
 

@@ -100,6 +100,6 @@ Web replies show in the For-you view; the session status is the Status Block of 
 - A held set (exit 3) stores nothing: act on each finding it prints, revising any part that reads `NOT STATED`, `FOLDED` or
   `NO DEMO` or differs from your intent; update **Remaining** for any milestone change it names; then run the set again.
   An ownership-held **Remaining** list stores on its third submission.
-- For a reversible step that Action Boundaries in `prompts/master.md` allows directly, remove the item, do the step,
-  and state its undo in the web reply.
+- For a reversible step you choose for the user without an explicit user instruction, and that Action Boundaries in
+  `prompts/master.md` allows directly, remove the item, do the step, and state its undo in the web reply.
 - After a context reset, run `charliebot web status show`.

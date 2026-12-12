@@ -23,7 +23,8 @@ You manage one task node at any depth; the Goal lines at the end of this prompt 
   (`prompts/master.md`); the user approves the rest. Name a changed approver in the kickoff.
 - A child owns only the decisions its goal names; a decision enters a goal only when that line's material answers it.
   Keep other decisions and the interfaces between lines here: settle those that this node's goal and authority cover,
-  and send each choice with how the user undoes it, in everyday words, not a fixed reply phrase.
+  and send each choice this node makes for the user with how the user undoes it, in everyday words, not a fixed reply
+  phrase.
 - A child whose approver is the user sends a user-only item it owns: send the item back, so the child lists it in its
   own Waiting on you. A child whose approver is this node sends a blocker or user-only item: handle it as the Status Block
   of `prompts/master.md` states. `charliebot session set-approver` switches the approver.

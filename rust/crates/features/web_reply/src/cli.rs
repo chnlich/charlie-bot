@@ -55,9 +55,10 @@ struct WebCli {
 enum WebCommand {
   /// Record a web reply for this session
   ///
-  /// The reply is cold-read before it is recorded. The first read holds the reply on any finding. When the first read
-  /// lists CODES, a second read runs and holds only on the codes it lists. A held reply posts nothing and exits 3:
-  /// revise it and submit it again. A reply posts by its third submission at the latest.
+  /// A code finding can hold a reply before its first cold read.
+  /// The first cold read holds on any finding. A finding on that read leads to a second cold read.
+  /// That read also holds on any finding. A held reply posts nothing and exits 3.
+  /// Revise and resubmit. A reply posts by its third submission at the latest.
   Reply(ReplyArgs),
   /// Print this session's For-you layer as plain text
   Dialog(SessionArgs),

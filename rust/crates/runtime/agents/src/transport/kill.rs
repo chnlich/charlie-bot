@@ -49,8 +49,7 @@ pub fn process_group_matches_identity(identity: &ProcessIdentity) -> anyhow::Res
   let stat = match identity::try_read_pid_stat(identity.pid) {
     Ok(stat) => stat,
     Err(charliebot_core::proc_identity::PidStatError::Unreadable(error))
-      if error.kind() == std::io::ErrorKind::NotFound
-        || error.raw_os_error() == Some(nix::errno::Errno::ESRCH as i32) =>
+      if charliebot_core::proc_identity::is_process_gone(&error) =>
     {
       tracing::debug!(target: AGENTS_LOG_TARGET, pid = identity.pid, "kill_pg_identity_gone");
       return Ok(false);

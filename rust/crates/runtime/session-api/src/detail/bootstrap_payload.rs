@@ -2,6 +2,7 @@
 //! first-screen budget, and the inputs its memos key on.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::sync::Arc;
 
@@ -13,7 +14,7 @@ use charliebot_core::timefmt;
 use charliebot_services::RuntimeHooks;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::projection::{EVENT_COUNT_FIELD, PENDING_DRAFT_FIELD};
-use charliebot_store::{Store, StoreError, StoreResult, path_error};
+use charliebot_store::{ChatEvent, Store, StoreError, StoreResult, path_error};
 use serde_json::{Map, Value};
 
 use crate::{api, listener_overlay, listing, worker_transcript};
@@ -61,7 +62,7 @@ pub fn build_bootstrap_payload(
   // many. The events branch keeps the fold of the whole tail, which is the payload's first trim step.
   enum Tail {
     Slots { messages: Vec<Value>, start: usize },
-    Events { events: Vec<charliebot_store::ChatEvent>, start: usize, messages: Vec<Value> },
+    Events { events: Vec<ChatEvent>, start: usize, messages: Vec<Value> },
   }
   let (tail, pending_draft, event_count, newest) = if meta.profile == TaskProfile::Worker {
     let transcript = worker_transcript::load_worker_transcript(store, &meta.id)?;
@@ -246,7 +247,7 @@ impl NewestTurn {
 
 /// The first event of the turn after the separator at `index`. The run's `run_finished` closes the run behind its
 /// separator and folds to no message, so the turn starts past it.
-fn events_turn_start_after(events: &[charliebot_store::ChatEvent], index: usize) -> usize {
+fn events_turn_start_after(events: &[ChatEvent], index: usize) -> usize {
   let mut next = index + 1;
   while events.get(next).is_some_and(|event| event["type"] == event_types::RUN_FINISHED) {
     next += 1;
@@ -409,7 +410,7 @@ pub(super) fn live_event_log_identity(store: &Store, session_id: &str) -> StoreR
   let path = store.chat_events_path(session_id);
   match fs::metadata(&path) {
     Ok(metadata) => Ok(Some((timefmt::file_time_ns(metadata.mtime(), metadata.mtime_nsec()), metadata.len()))),
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
     Err(error) => Err(path_error(&path, error)),
   }
 }

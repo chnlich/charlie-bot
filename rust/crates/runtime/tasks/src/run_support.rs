@@ -1,6 +1,7 @@
 //! Helpers that the manager turn (`master_run`) and the task run (`worker`) share: the stderr tail, the subprocess
 //! buffer limit, the resume routing of a backend type, the extra flags of a launch, and the event channel of a runner.
 
+use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -15,12 +16,13 @@ use charliebot_services::backend::{EXTRA_FLAGS_BACKEND_KWARG, LaunchArgs};
 use charliebot_services::hooks::FeatureContext;
 use charliebot_store::run_records::RAW_LOG_NAME;
 use serde_json::{Map, Value};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc::{self, Receiver};
+use tokio::sync::oneshot::{self, Sender};
 
 /// One event handed from a runner to its consumer, with the channel the consumer acknowledges it on.
 pub(crate) struct StreamEvent {
   pub event: Value,
-  pub acknowledged: oneshot::Sender<Result<(), String>>,
+  pub acknowledged: Sender<Result<(), String>>,
 }
 
 /// The runner's event callback and the receiver its consumer reads. The callback returns only after the consumer
@@ -29,7 +31,7 @@ pub(crate) struct StreamEvent {
 pub(crate) fn stream_event_channel(
   stopped: &'static str,
   unacknowledged: &'static str,
-) -> (EventFn, mpsc::Receiver<StreamEvent>) {
+) -> (EventFn, Receiver<StreamEvent>) {
   let (sender, receiver) = mpsc::channel::<StreamEvent>(1);
   let on_event: EventFn = Arc::new(move |event| {
     let sender = sender.clone();
@@ -56,7 +58,7 @@ pub(crate) async fn read_stderr_tail(path: &Path) -> anyhow::Result<String> {
 
 /// Whether `error` is the open refusing because a run that wrote no stderr left no log behind.
 fn missing_log(error: &anyhow::Error) -> bool {
-  error.downcast_ref::<std::io::Error>().is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+  error.downcast_ref::<std::io::Error>().is_some_and(|error| error.kind() == ErrorKind::NotFound)
 }
 
 /// The subprocess buffer limit of the configuration, in bytes.

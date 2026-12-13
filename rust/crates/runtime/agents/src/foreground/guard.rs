@@ -3,7 +3,7 @@
 //! `cgroup.kill` and removes the call cgroup.
 
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
@@ -134,7 +134,7 @@ impl GuardHost for CgroupGuardHost {
     let directory = proc_identity::process_dir(pid.cast_unsigned());
     let bytes = match proc_identity::read_cmdline(&directory) {
       Ok(bytes) => bytes,
-      Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+      Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
       Err(error) => {
         let path = directory.join(proc_identity::CMDLINE_FIELD);
         return Err(io::Error::other(format!("cannot read {}: {error}", path.display())));

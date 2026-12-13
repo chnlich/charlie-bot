@@ -5,6 +5,7 @@
 //! repository, and its review run has none to land on. Each check reads the spec's `## Source Files` section or its
 //! whole text, and each refusal names the form the spec should take.
 
+use std::fmt::{Display, Formatter};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -23,8 +24,8 @@ pub enum SourceCheckError {
   Failed(String),
 }
 
-impl std::fmt::Display for SourceCheckError {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for SourceCheckError {
+  fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
     match self {
       Self::Refused(message) | Self::Failed(message) => f.write_str(message),
     }

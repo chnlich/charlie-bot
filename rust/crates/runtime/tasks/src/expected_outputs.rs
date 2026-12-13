@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use anyhow::{Context, anyhow, bail};
+use glob::Pattern;
 
 use charliebot_store::Store;
 use charliebot_store::StoreResult;
@@ -123,7 +124,7 @@ fn parse_item(item: &str) -> anyhow::Result<String> {
   if !Path::new(item).is_absolute() {
     bail!(refused_line(item, "it is not an absolute path"));
   }
-  glob::Pattern::new(item).with_context(|| format!("invalid expected output glob {item}"))?;
+  Pattern::new(item).with_context(|| format!("invalid expected output glob {item}"))?;
   Ok(item.to_string())
 }
 
@@ -556,7 +557,7 @@ fn check_pinned_hash(run: &RunRecord, path: &str, text: &str) -> anyhow::Result<
 pub fn declares_path(entries: &[String], path: &str) -> bool {
   entries
     .iter()
-    .any(|entry| !entry.starts_with("ref:") && glob::Pattern::new(entry).is_ok_and(|pattern| pattern.matches(path)))
+    .any(|entry| !entry.starts_with("ref:") && Pattern::new(entry).is_ok_and(|pattern| pattern.matches(path)))
 }
 
 async fn check_expected_outputs(store: &Store, meta: &SessionMetadata, run: &RunRecord) -> anyhow::Result<OutputCheck> {

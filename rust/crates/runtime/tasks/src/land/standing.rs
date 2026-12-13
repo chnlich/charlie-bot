@@ -20,7 +20,7 @@ use super::record::{
   STATE_LANDING_ERROR, STATE_WAITING, write_queued_record,
 };
 use super::shared::{LandRemote, TaskLanding, fetch_base};
-use crate::git;
+use crate::git::{self, GitProcError};
 use crate::land_queue;
 use crate::review_text;
 
@@ -113,8 +113,8 @@ async fn missing_from_main(repo: &Path, target: &str, sha: &str) -> anyhow::Resu
 async fn probe(repo: &Path, args: &[&str]) -> anyhow::Result<bool> {
   let proc =
     git::git_proc_bytes(repo, args, git::SUBPROCESS_GIT_READ_TIMEOUT_ASYNC).await.map_err(|error| match error {
-      git::GitProcError::TimedOut => anyhow::anyhow!("git {} timed out in {}", args[0], repo.display()),
-      git::GitProcError::Spawn(error) => {
+      GitProcError::TimedOut => anyhow::anyhow!("git {} timed out in {}", args[0], repo.display()),
+      GitProcError::Spawn(error) => {
         anyhow::anyhow!("git {} did not start in {}: {error}", args[0], repo.display())
       }
     })?;

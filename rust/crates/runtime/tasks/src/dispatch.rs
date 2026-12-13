@@ -10,7 +10,7 @@ use charliebot_services::hooks::FeatureContext;
 use charliebot_services::sequence::{SequenceCompletion, SequenceDispatch};
 use charliebot_store::compact::CompactValue;
 use charliebot_store::control_events::{ACTOR_AGENT, ACTOR_SYSTEM, ACTOR_USER, REPORT_TO_FIELD};
-use charliebot_store::metadata::{TaskProfile, UtcDateTime};
+use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::run_records::{RunKind, RunOutcome, RunOutcomeKind, RunRecord, run_not_found_in_task_text};
 use charliebot_store::session_fork::CloseReportRedelivery;
 use charliebot_store::{
@@ -20,6 +20,7 @@ use charliebot_store::{
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 
+use crate::midturn_delivery::ClaimEchoedInputs;
 use crate::turn_merge;
 
 mod closed_ancestor;
@@ -228,7 +229,7 @@ impl Dispatcher {
 
   fn authorize_agent_message(
     &self,
-    meta: &charliebot_store::metadata::SessionMetadata,
+    meta: &SessionMetadata,
     event_type: &str,
     from_session: Option<&str>,
   ) -> StoreResult<()> {
@@ -1118,7 +1119,7 @@ fn close_result_refs(close: &Value) -> Vec<String> {
 }
 
 /// The dispatcher's replay-evidence claim, as `midturn_delivery`'s finish scan reads it.
-impl crate::midturn_delivery::ClaimEchoedInputs for Dispatcher {
+impl ClaimEchoedInputs for Dispatcher {
   fn claim_echoed_user_inputs<'a>(
     &'a self,
     session_id: &'a str,

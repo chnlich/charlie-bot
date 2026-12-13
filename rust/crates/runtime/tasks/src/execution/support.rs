@@ -4,6 +4,7 @@
 use super::model::*;
 use super::wake::native_continuation_matches;
 
+use crate::git::BaseBranchResolutionError;
 use crate::review;
 use anyhow::Context;
 use charliebot_agents::quota_ledger::CooldownReason;
@@ -11,7 +12,7 @@ use charliebot_core::config::BackendOption;
 use charliebot_core::event_types;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_store::compact::CompactValue;
-use charliebot_store::metadata::{ColdReadSpec, SessionMetadata, ThreadMetadata, ThreadStatus, UtcDateTime};
+use charliebot_store::metadata::{ColdReadSpec, SessionMetadata, TaskSpec, ThreadMetadata, ThreadStatus, UtcDateTime};
 use charliebot_store::run_records::{RunKind, RunRecord, visit_events_from_end};
 use charliebot_store::{StoreError, StoreResult};
 use serde_json::{Map, Value};
@@ -20,7 +21,7 @@ use std::path::Path;
 /// The error class a launch failure's evidence records. `BaseBranchResolutionError` and `TaskInvalidError` are
 /// fixed for their Rust error types; any other failure records the class the call site names.
 pub(super) fn launch_error_class(error: &anyhow::Error, call_site: &'static str) -> &'static str {
-  if error.downcast_ref::<crate::git::BaseBranchResolutionError>().is_some() {
+  if error.downcast_ref::<BaseBranchResolutionError>().is_some() {
     return "BaseBranchResolutionError";
   }
   if error.downcast_ref::<SequenceRunWithoutControllerError>().is_some() {
@@ -121,9 +122,7 @@ pub(super) fn cold_spec<'a>(meta: &'a SessionMetadata, run_id: &str) -> anyhow::
     .with_context(|| format!("cold-read run {run_id} of task {} carries no cold_read spec", meta.id))
 }
 
-pub(crate) fn canonical_task_spec_text(
-  task: Option<&charliebot_store::metadata::TaskSpec>,
-) -> StoreResult<Option<String>> {
+pub(crate) fn canonical_task_spec_text(task: Option<&TaskSpec>) -> StoreResult<Option<String>> {
   task
     .map(serde_json::to_string)
     .transpose()

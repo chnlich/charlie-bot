@@ -1,11 +1,11 @@
 use std::fs;
 use std::path::Path;
 
-use charliebot_core::fsutil;
+use charliebot_core::fsutil::{self, FileBytes};
 use charliebot_core::text_repr::{self, JsonStyle};
 use memchr::memchr_iter;
 use serde::de::DeserializeSeed;
-use serde_json::Value;
+use serde_json::{Deserializer, Value};
 
 use crate::compact::{CompactValue, ParseKeys, ValueSeed};
 use crate::run_logs;
@@ -32,7 +32,7 @@ pub(crate) fn parse_file_line(raw: &[u8], keys: &ParseKeys) -> Option<CompactVal
 /// One line's text parsed with the object keys taken from one file's `keys`. `None` for malformed JSON.
 pub(crate) fn parse_file_text(text: &str, keys: &ParseKeys) -> Option<CompactValue> {
   // `serde_json::from_str` is this deserialize followed by the check that only whitespace remains.
-  let mut deserializer = serde_json::Deserializer::from_str(text);
+  let mut deserializer = Deserializer::from_str(text);
   let value = ValueSeed(keys).deserialize(&mut deserializer).ok()?;
   deserializer.end().ok()?;
   Some(value)
@@ -198,7 +198,7 @@ fn lines_of(bytes: &[u8], line: &impl Fn(&[u8], &ParseKeys) -> Option<CompactVal
 
 /// Read or map one event log through `run_logs`, so a compressed log reads as its decompressed bytes. `None` covers
 /// a missing log and a log with no bytes.
-fn open_log_map(path: &Path) -> StoreResult<Option<fsutil::FileBytes>> {
+fn open_log_map(path: &Path) -> StoreResult<Option<FileBytes>> {
   run_logs::read_bytes(path).map_err(|error| crate::path_error(path, error))
 }
 

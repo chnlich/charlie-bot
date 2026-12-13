@@ -2,7 +2,7 @@
 
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::collections::HashSet;
-use std::ffi::{OsStr, OsString};
+use std::ffi::{CString, OsStr, OsString};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -185,7 +185,7 @@ fn create_leaf(leaf: &Cgroup) -> io::Result<()> {
 
 /// Whether this user may write to `path`, by the `access(2)` check that the startup log also makes.
 fn is_writable(path: &Path) -> bool {
-  let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).expect("path has no NUL byte");
+  let path = CString::new(path.as_os_str().as_encoded_bytes()).expect("path has no NUL byte");
   // SAFETY: `path` is a NUL-terminated CString that lives through the call, and `access` reads only that path.
   unsafe { libc::access(path.as_ptr(), libc::W_OK) == 0 }
 }

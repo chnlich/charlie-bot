@@ -8,13 +8,14 @@ use charliebot_services::account_usage::{AccountUsageReading, QuotaWindowReading
 use charliebot_services::usage::{
   FIVE_HOUR_WINDOW_MINUTES, NEAR_EXHAUSTION_RESET_HORIZON, WARNING_UTILIZATION, WEEKLY_WINDOW_MINUTES,
 };
+use time::Duration;
 
 /// The remaining share at or below which a login is near full: the warning line's complement, shared with the usage bars.
 pub const NEAR_FULL_REMAINING: f64 = 1.0 - WARNING_UTILIZATION;
 
 /// A near-full login whose binding window resets within this span is healthy, because it returns soon. Shared with the
 /// usage bars, which turn `imminent_reset` on the same span.
-pub const NEAR_FULL_HORIZON: time::Duration = NEAR_EXHAUSTION_RESET_HORIZON;
+pub const NEAR_FULL_HORIZON: Duration = NEAR_EXHAUSTION_RESET_HORIZON;
 
 /// The score's hours floor, so that a login whose weekly reset is at hand does not divide by zero.
 pub const SCORE_HOURS_FLOOR: f64 = 0.5;

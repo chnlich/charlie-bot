@@ -15,6 +15,7 @@ use charliebot_core::slot::Slot;
 use charliebot_core::text_repr;
 use charliebot_core::timeouts::ROUTER_TIMEOUT_SECONDS;
 use charliebot_services::{HookError, RuntimeHooks};
+use nix::errno::Errno;
 use nix::sys::signal::{self, Signal};
 use nix::unistd::Pid;
 use serde::{Deserialize, Serialize};
@@ -552,7 +553,7 @@ fn stderr_tail(stderr: &[u8]) -> String {
 
 fn kill_router_group(pid: u32) -> nix::Result<()> {
   match signal::killpg(Pid::from_raw(i32::try_from(pid).expect("process id fits pid_t")), Signal::SIGKILL) {
-    Ok(()) | Err(nix::errno::Errno::ESRCH) => Ok(()),
+    Ok(()) | Err(Errno::ESRCH) => Ok(()),
     Err(error) => Err(error),
   }
 }

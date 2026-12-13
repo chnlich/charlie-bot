@@ -9,6 +9,7 @@
 //! task's commits, and otherwise forward to the repository's own hooks, so a work run's commits keep the repository's
 //! commit-time checks (a leak scan, a message format).
 
+use std::env::VarError;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -53,7 +54,7 @@ pub(crate) fn apply(env: &mut Env, home: &Path, run: &RunRecord, inherited_count
 pub(crate) fn inherited_config_count() -> anyhow::Result<usize> {
   match std::env::var(CONFIG_COUNT) {
     Ok(raw) => raw.parse::<usize>().map_err(|_| anyhow::anyhow!("{CONFIG_COUNT} is not a count: {raw:?}")),
-    Err(std::env::VarError::NotPresent) => Ok(0),
+    Err(VarError::NotPresent) => Ok(0),
     Err(error) => Err(anyhow::anyhow!("{CONFIG_COUNT} is not valid Unicode: {error}")),
   }
 }

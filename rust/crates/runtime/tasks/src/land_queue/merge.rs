@@ -10,6 +10,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
+use tokio::process::Command;
 
 use super::{
   Cadence, Change, Claim, EntryName, Owner, Pushed, Renewal, Site, TURN_ENV, Take, keeps_owner, may_take,
@@ -227,7 +228,7 @@ pub async fn release(site: &Site, owner: &str, pr: u64) -> anyhow::Result<()> {
 
 /// Runs `merge_cmd` under the turn, keeping the heartbeat while it runs, and returns its exit status.
 async fn merge_while_held(claim: &mut Claim, merge_cmd: &str, cadence: Cadence) -> anyhow::Result<i32> {
-  let mut command = tokio::process::Command::new("sh");
+  let mut command = Command::new("sh");
   command.arg("-c").arg(merge_cmd).env(TURN_ENV, &claim.holder).kill_on_drop(true);
   let mut child = command.spawn().with_context(|| format!("could not start the merge command: {merge_cmd}"))?;
   let status = loop {

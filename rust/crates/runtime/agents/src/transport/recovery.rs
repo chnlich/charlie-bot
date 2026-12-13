@@ -6,8 +6,8 @@ use std::path::Path;
 use anyhow::Context;
 use charliebot_core::event_types;
 use charliebot_core::ndjson::trim_horizontal_space;
-use serde_json::Value;
 use serde_json::value::RawValue;
+use serde_json::{Deserializer, Value};
 use time::OffsetDateTime;
 
 use super::spawn;
@@ -38,7 +38,7 @@ impl TypeLineFilter {
     }
     // `RawValue` finds the end of the quoted token without decoding it.
     let text = String::from_utf8_lossy(rest);
-    let Some(Ok(token)) = serde_json::Deserializer::from_str(&text).into_iter::<Box<RawValue>>().next() else {
+    let Some(Ok(token)) = Deserializer::from_str(&text).into_iter::<Box<RawValue>>().next() else {
       return false;
     };
     let Some(event_type) = token.get().strip_prefix('"').and_then(|value| value.strip_suffix('"')) else {

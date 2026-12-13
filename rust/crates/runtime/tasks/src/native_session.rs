@@ -1,8 +1,8 @@
 //! The conversation id that a task run's process writes into its raw log. Every backend type reads it through this
 //! module, so a finished run and a running turn name the same conversation.
 
-use std::fs;
-use std::io::BufRead;
+use std::fs::File;
+use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -26,8 +26,8 @@ pub async fn native_session_id(
   let mut translate = fresh_translate(features, option, raw_path.parent());
   let raw_path = raw_path.to_path_buf();
   tokio::task::spawn_blocking(move || {
-    let raw = fs::File::open(&raw_path).with_context(|| format!("reading raw run log {}", raw_path.display()))?;
-    for line in std::io::BufReader::new(raw).split(b'\n') {
+    let raw = File::open(&raw_path).with_context(|| format!("reading raw run log {}", raw_path.display()))?;
+    for line in BufReader::new(raw).split(b'\n') {
       let line = line.with_context(|| format!("reading raw run log {}", raw_path.display()))?;
       for event in charliebot_agents::transport::recovery::parse_raw_lines(&line) {
         if event.get("type").and_then(Value::as_str) == Some("system")

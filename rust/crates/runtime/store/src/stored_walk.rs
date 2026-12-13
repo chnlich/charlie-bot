@@ -6,6 +6,7 @@
 //! log's identity, never across the walk, so a walk does not stall other reads of the session.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 
@@ -39,7 +40,7 @@ impl Store {
     for archive in newest_first {
       let len = match fs::metadata(archive) {
         Ok(metadata) => metadata.len(),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+        Err(error) if error.kind() == ErrorKind::NotFound => continue,
         Err(error) => return Err(crate::path_error(archive, error)),
       };
       if let Some(value) = self.visit_lines_containing(archive, len, needle, &mut visit)? {

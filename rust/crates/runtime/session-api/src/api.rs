@@ -2,6 +2,8 @@
 //! `ROUTE_PATTERNS`, the paginated responses and the websocket use these consts too, so each one is spelled once. A
 //! `{session_id}` parameter is filled by the caller.
 
+use std::collections::HashSet;
+
 /// The session collection: `GET` lists the active sessions, `POST` creates one.
 pub const SESSIONS_PATH: &str = "/api/sessions/";
 pub const SESSION_TREE_PATH: &str = "/api/sessions/tree";
@@ -56,7 +58,7 @@ pub const SESSION_WEBSOCKET_PATH: &str = "/ws/sessions/{session_id}";
 /// The session ids a comma-separated `ids` query value names, trimmed, without empty entries, each once in first-seen
 /// order.
 pub fn parse_session_ids(raw: &str) -> Vec<String> {
-  let mut seen = std::collections::HashSet::new();
+  let mut seen = HashSet::new();
   let mut ids = Vec::new();
   let non_empty_ids = raw.split(',').map(str::trim).filter(|id| !id.is_empty());
   for id in non_empty_ids {

@@ -44,13 +44,16 @@ fn feature_context() -> (tempfile::TempDir, Arc<TaskRuntime>) {
 
 fn feature_context_with_config(config_yaml: Option<&str>) -> (tempfile::TempDir, Arc<TaskRuntime>) {
   let home = tempfile::tempdir().expect("temporary home");
-  std::fs::write(home.path().join(CREDENTIALS_FILENAME), "charliebot: {}\n").expect("credentials file");
+  std::fs::write(home.path().join(CREDENTIALS_FILENAME), "charliebot: {}\n")
+    .expect("credentials file");
   if let Some(config_yaml) = config_yaml {
     std::fs::write(home.path().join(CONFIG_FILENAME), config_yaml).expect("config file");
   }
   let mut hooks = RuntimeHooks::new();
   if config_yaml.is_some() {
-    hooks.install_package("test.improve_route_backend", register_route_backend).expect("scripted backend registers");
+    hooks
+      .install_package("test.improve_route_backend", register_route_backend)
+      .expect("scripted backend registers");
   }
   let features = test_home::features_over(home.path(), Arc::new(hooks));
   (home, task_runtime_over(features))
@@ -61,8 +64,11 @@ fn add_manager(features: &FeatureContext) {
   let metadata = SessionMetadata::new(SESSION, "Synthetic improve session", TaskProfile::Manager);
   let directory = features.store.session_dir(SESSION);
   std::fs::create_dir_all(directory.join("data")).expect("session data directory");
-  std::fs::write(directory.join("metadata.json"), metadata.to_json_string(&features.hooks.metadata_slots(), true))
-    .expect("session metadata");
+  std::fs::write(
+    directory.join("metadata.json"),
+    metadata.to_json_string(&features.hooks.metadata_slots(), true),
+  )
+  .expect("session metadata");
   std::fs::write(directory.join("data").join("chat_events.jsonl"), "").expect("empty event stream");
   features.store.invalidate_cache(SESSION);
 }
@@ -118,7 +124,10 @@ async fn start_for_a_closed_manager_is_forbidden() {
   let detail = body["detail"].as_str().unwrap_or_default();
   assert!(detail.contains("Delegation blocked:"), "the refusal names the closed state: {body}");
   let cfg = features.config.get().expect("the test config");
-  assert!(!command::active_lock_path(&cfg, SESSION).exists(), "a refused start leaves no active lock");
+  assert!(
+    !command::active_lock_path(&cfg, SESSION).exists(),
+    "a refused start leaves no active lock"
+  );
   assert!(!command::loops_dir(&cfg, SESSION).exists(), "a refused start creates no loop directory");
 }
 
@@ -131,9 +140,15 @@ async fn start_with_an_unknown_backend_is_a_bad_request_and_reserves_nothing() {
   let (status, body) = post(&tasks, START, start_body(SESSION, Some("no-such-backend"))).await;
 
   assert_eq!(status, StatusCode::BAD_REQUEST);
-  assert_eq!(body["detail"], "backend 'no-such-backend' is not a backends.options or backends.pools id; valid ids: []");
+  assert_eq!(
+    body["detail"],
+    "backend 'no-such-backend' is not a backends.options or backends.pools id; valid ids: []"
+  );
   let cfg = features.config.get().expect("the test config");
-  assert!(!command::active_lock_path(&cfg, SESSION).exists(), "a refused backend leaves no active lock");
+  assert!(
+    !command::active_lock_path(&cfg, SESSION).exists(),
+    "a refused backend leaves no active lock"
+  );
 }
 
 #[tokio::test]
@@ -154,14 +169,18 @@ async fn starting_a_second_loop_returns_conflict_with_the_running_loop_id() {
     resolved_backend: "claude-fable",
     resolved_model: "claude-fable-model",
   };
-  let first = command::reserve_loop_state(&cfg, SESSION, &reservation).expect("the first loop reserves");
+  let first =
+    command::reserve_loop_state(&cfg, SESSION, &reservation).expect("the first loop reserves");
 
   let (status, body) = post(&tasks, START, start_body(SESSION, Some("claude-fable"))).await;
 
   assert_eq!(status, StatusCode::CONFLICT);
   assert_eq!(
     body["detail"],
-    format!("Loop {} is already running for this session. Use charliebot improve stop first.", first.loop_id)
+    format!(
+      "Loop {} is already running for this session. Use charliebot improve stop first.",
+      first.loop_id
+    )
   );
   assert_eq!(
     command::find_running_loop(&cfg, SESSION).expect("the running loop reads").unwrap().loop_id,
@@ -214,6 +233,7 @@ async fn stop_marks_the_running_loop_stopped() {
 
   assert_eq!(status, StatusCode::OK);
   assert_eq!(body, json!({"status": "stopped", "session_id": SESSION}));
-  let stored = command::require_loop_state(&cfg, SESSION, state.loop_id).expect("the loop state reads");
+  let stored =
+    command::require_loop_state(&cfg, SESSION, state.loop_id).expect("the loop state reads");
   assert_eq!(stored.status, command::LoopStatus::Stopped);
 }

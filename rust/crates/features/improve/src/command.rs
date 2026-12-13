@@ -76,11 +76,14 @@ pub struct ImproveLoopAlreadyRunningError {
 impl Display for ImproveLoopAlreadyRunningError {
   fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
     match self.loop_id {
-      None => {
-        formatter.write_str("An improve loop is already running for this session. Use charliebot improve stop first.")
-      }
+      None => formatter.write_str(
+        "An improve loop is already running for this session. Use charliebot improve stop first.",
+      ),
       Some(loop_id) => {
-        write!(formatter, "Loop {loop_id} is already running for this session. Use charliebot improve stop first.")
+        write!(
+          formatter,
+          "Loop {loop_id} is already running for this session. Use charliebot improve stop first."
+        )
       }
     }
   }
@@ -160,7 +163,9 @@ pub fn read_loop_plan(loop_dir: &Path) -> anyhow::Result<Option<String>> {
   if !plan_path.exists() {
     return Ok(None);
   }
-  Ok(Some(std::fs::read_to_string(&plan_path).with_context(|| format!("read {}", plan_path.display()))?))
+  Ok(Some(
+    std::fs::read_to_string(&plan_path).with_context(|| format!("read {}", plan_path.display()))?,
+  ))
 }
 
 /// The loop id the session's active lock names. The lock holds the running loop's id and a newline.
@@ -188,7 +193,8 @@ pub fn read_loop_controller(loop_dir: &Path) -> anyhow::Result<Option<LoopContro
   let Some(server_pid) = state.get("server_pid").and_then(Value::as_i64) else {
     anyhow::bail!("{} has no server_pid for the controller", loop_dir.join(STATE_FILE).display());
   };
-  let status = status_in_state(&state).with_context(|| format!("read {}", loop_dir.join(STATE_FILE).display()))?;
+  let status = status_in_state(&state)
+    .with_context(|| format!("read {}", loop_dir.join(STATE_FILE).display()))?;
   Ok(Some(LoopController { status: status_text(status), server_pid }))
 }
 
@@ -221,7 +227,11 @@ fn read_state_file<T: DeserializeOwned>(path: &Path) -> anyhow::Result<T> {
 }
 
 /// The loop's state file, or `None` when it is missing.
-pub fn load_loop_state(cfg: &CharlieBotConfig, session_id: &str, loop_id: i64) -> anyhow::Result<Option<ImproveState>> {
+pub fn load_loop_state(
+  cfg: &CharlieBotConfig,
+  session_id: &str,
+  loop_id: i64,
+) -> anyhow::Result<Option<ImproveState>> {
   let path = state_path(cfg, session_id, loop_id);
   if !path.exists() {
     return Ok(None);
@@ -241,14 +251,22 @@ pub fn read_loop_state_value(loop_dir: &Path) -> anyhow::Result<Option<Value>> {
 }
 
 /// The loop's state file, which must exist.
-pub fn require_loop_state(cfg: &CharlieBotConfig, session_id: &str, loop_id: i64) -> anyhow::Result<ImproveState> {
+pub fn require_loop_state(
+  cfg: &CharlieBotConfig,
+  session_id: &str,
+  loop_id: i64,
+) -> anyhow::Result<ImproveState> {
   load_loop_state(cfg, session_id, loop_id)?
     .ok_or_else(|| anyhow::anyhow!("missing loop state for session {session_id} loop {loop_id}"))
 }
 
 /// The loop's state file, written as the atomic swap the readers need: the server, the CLI and the startup pass read
 /// it with no coordination.
-pub fn save_loop_state(cfg: &CharlieBotConfig, session_id: &str, state: &ImproveState) -> anyhow::Result<()> {
+pub fn save_loop_state(
+  cfg: &CharlieBotConfig,
+  session_id: &str,
+  state: &ImproveState,
+) -> anyhow::Result<()> {
   let path = state_path(cfg, session_id, state.loop_id);
   let parent = path.parent().expect("a state path has a loop directory");
   std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
@@ -270,7 +288,9 @@ pub fn clear_active_loop_lock(cfg: &CharlieBotConfig, session_id: &str) -> anyho
 /// the path is the directory itself, so "007" stays at its own path.
 fn numeric_loop_dirs(loops_dir: &Path) -> anyhow::Result<Vec<(PathBuf, i64)>> {
   let mut found = Vec::new();
-  for entry in std::fs::read_dir(loops_dir).with_context(|| format!("read {}", loops_dir.display()))? {
+  for entry in
+    std::fs::read_dir(loops_dir).with_context(|| format!("read {}", loops_dir.display()))?
+  {
     let child = entry?.path();
     if !child.is_dir() {
       continue;
@@ -302,7 +322,8 @@ fn next_loop_id(loops_dir: &Path) -> anyhow::Result<i64> {
   if !loops_dir.exists() {
     return Ok(1);
   }
-  let max_loop_id = numeric_loop_dirs(loops_dir)?.into_iter().map(|(_, loop_id)| loop_id).max().unwrap_or(0);
+  let max_loop_id =
+    numeric_loop_dirs(loops_dir)?.into_iter().map(|(_, loop_id)| loop_id).max().unwrap_or(0);
   Ok(if max_loop_id > 0 { max_loop_id + 1 } else { 1 })
 }
 
@@ -322,7 +343,10 @@ fn reserve_loop_dir(cfg: &CharlieBotConfig, session_id: &str) -> anyhow::Result<
 }
 
 /// The running loop of a session, if one exists. Loops are read in id order. The first running one wins.
-pub fn find_running_loop(cfg: &CharlieBotConfig, session_id: &str) -> anyhow::Result<Option<ImproveState>> {
+pub fn find_running_loop(
+  cfg: &CharlieBotConfig,
+  session_id: &str,
+) -> anyhow::Result<Option<ImproveState>> {
   let mut ids = state_loop_ids(&loops_dir(cfg, session_id))?;
   ids.sort_unstable();
   for loop_id in ids {
@@ -348,7 +372,8 @@ pub fn stop_improve_loop(cfg: &CharlieBotConfig, session_id: &str) -> anyhow::Re
 /// The resolved path, non-strictly: symlinks in the existing prefix are followed and
 /// the missing tail is kept as written.
 pub fn resolve_path(path: &Path) -> anyhow::Result<PathBuf> {
-  let absolute = std::path::absolute(path).with_context(|| format!("absolute path of {}", path.display()))?;
+  let absolute =
+    std::path::absolute(path).with_context(|| format!("absolute path of {}", path.display()))?;
   let mut existing = absolute.clone();
   let mut tail = Vec::new();
   while !existing.exists() {
@@ -356,7 +381,8 @@ pub fn resolve_path(path: &Path) -> anyhow::Result<PathBuf> {
     tail.push(name);
     existing.pop();
   }
-  let mut resolved = existing.canonicalize().with_context(|| format!("resolve {}", existing.display()))?;
+  let mut resolved =
+    existing.canonicalize().with_context(|| format!("resolve {}", existing.display()))?;
   let missing_root_first = tail.iter().rev();
   for name in missing_root_first {
     match Path::new(name).components().next() {
@@ -420,7 +446,8 @@ pub fn reserve_loop_state(
       blocked_reason: None,
     };
     save_loop_state(cfg, session_id, &state)?;
-    std::fs::write(&active, format!("{loop_id}\n")).with_context(|| format!("write {}", active.display()))?;
+    std::fs::write(&active, format!("{loop_id}\n"))
+      .with_context(|| format!("write {}", active.display()))?;
     Ok(state)
   });
   if reserved.is_err() {

@@ -6,7 +6,8 @@ use anyhow::Context;
 use charliebot_agents::backend_pool::QUOTA_ERROR_PATTERNS;
 use charliebot_core::event_types::{
   API_ERROR_STATUS, ASSISTANT, ASSISTANT_ERROR, ERROR, IS_ERROR, RATE_LIMIT_EVENT, RATE_LIMIT_INFO,
-  RATE_LIMIT_OVERAGE_STATUS, RATE_LIMIT_STATUS, RATE_LIMIT_STATUS_REJECTED, RATE_LIMIT_TYPE, RESULT,
+  RATE_LIMIT_OVERAGE_STATUS, RATE_LIMIT_STATUS, RATE_LIMIT_STATUS_REJECTED, RATE_LIMIT_TYPE,
+  RESULT,
 };
 use charliebot_core::str_methods;
 use charliebot_core::text_repr::{DEFAULT_JSON, value_str};
@@ -17,7 +18,8 @@ use serde_json::Value;
 /// The heading that starts the previous-summaries section of an iteration description.
 pub const ITERATION_SUMMARIES_HEADING: &str = "Previous iteration summaries:\n";
 /// The first line of the placeholder report the controller writes when the worker wrote none.
-pub const RUNNER_FALLBACK_REPORT_MARKER: &str = "<!-- runner fallback: worker wrote no report -->\n";
+pub const RUNNER_FALLBACK_REPORT_MARKER: &str =
+  "<!-- runner fallback: worker wrote no report -->\n";
 /// The error prefix of a loop whose worktree could not be created.
 pub const WORKTREE_CREATE_ERROR_PREFIX: &str = "Failed to create worktree: ";
 /// The error prefix of a loop whose controller raised.
@@ -44,7 +46,9 @@ pub fn commits_section_first_none(text: &str) -> bool {
 
 /// A leading `none` followed by a non-word character or the end.
 fn starts_with_word_none(text: &str) -> bool {
-  text.strip_prefix("none").is_some_and(|rest| rest.chars().next().is_none_or(|next| !str_methods::is_word_char(next)))
+  text
+    .strip_prefix("none")
+    .is_some_and(|rest| rest.chars().next().is_none_or(|next| !str_methods::is_word_char(next)))
 }
 
 /// The outcome of one iteration report check. An `Invalid` report carries the fixed reason code its summary and log
@@ -72,12 +76,18 @@ impl ReportValidity {
 
 /// The validity of an iteration's report: valid when it exists, carries its `## Iter <n>` heading, and either added
 /// commits or states an explicit zero-progress verdict.
-pub fn iter_report_validity(report_path: &Path, iteration: i64, commits_added: i64) -> anyhow::Result<ReportValidity> {
+pub fn iter_report_validity(
+  report_path: &Path,
+  iteration: i64,
+  commits_added: i64,
+) -> anyhow::Result<ReportValidity> {
   if !report_path.exists() {
     return Ok(ReportValidity::Invalid("missing_report"));
   }
-  let text = std::fs::read_to_string(report_path).with_context(|| format!("read {}", report_path.display()))?;
-  let heading = Regex::new(&format!(r"(?m)^## Iter {iteration}\b")).expect("iteration heading expression is valid");
+  let text = std::fs::read_to_string(report_path)
+    .with_context(|| format!("read {}", report_path.display()))?;
+  let heading = Regex::new(&format!(r"(?m)^## Iter {iteration}\b"))
+    .expect("iteration heading expression is valid");
   if !heading.is_match(&text) {
     return Ok(ReportValidity::Invalid("malformed_report"));
   }
@@ -105,7 +115,9 @@ pub fn invalid_iteration_summary(
 /// The text one event carries as a summary (at most 500 characters), or `None` when it carries none.
 pub fn summary_text(event: &Value) -> Option<String> {
   match event.get("type").and_then(Value::as_str) {
-    Some(RESULT) => event.get("result").and_then(Value::as_str).filter(|text| !text.is_empty()).map(take_500),
+    Some(RESULT) => {
+      event.get("result").and_then(Value::as_str).filter(|text| !text.is_empty()).map(take_500)
+    }
     Some(ASSISTANT) => {
       let text = message_text(event.get("message"));
       (!text.is_empty()).then(|| take_500(&text))
@@ -120,7 +132,8 @@ fn take_500(text: &str) -> String {
 
 /// The text blocks of an assistant message, joined in order.
 fn message_text(message: Option<&Value>) -> String {
-  let Some(blocks) = message.and_then(|message| message.get("content")).and_then(Value::as_array) else {
+  let Some(blocks) = message.and_then(|message| message.get("content")).and_then(Value::as_array)
+  else {
     return String::new();
   };
   blocks
@@ -164,7 +177,10 @@ pub fn failed_iteration_judgments_from_events(
       break;
     }
   }
-  Ok((blocker_reason, summary.unwrap_or_else(|| format!("Iteration {iteration} {status} (no summary available)."))))
+  Ok((
+    blocker_reason,
+    summary.unwrap_or_else(|| format!("Iteration {iteration} {status} (no summary available).")),
+  ))
 }
 
 /// The quota blocker an event names, or `None`: a rate-limit rejection, a refused launch flagged as quota exhausted,
@@ -185,7 +201,9 @@ pub fn quota_blocker_match(event: &Value) -> anyhow::Result<Option<String>> {
   }
 
   // A refused launch states its cause on the run's error event. A False flag leaves the text patterns to judge.
-  if event_type == Some(ERROR) && event.get(charliebot_core::event_types::QUOTA_EXHAUSTED) == Some(&Value::Bool(true)) {
+  if event_type == Some(ERROR)
+    && event.get(charliebot_core::event_types::QUOTA_EXHAUSTED) == Some(&Value::Bool(true))
+  {
     let message = event.get("message").context("the quota-exhausted error event has no message")?;
     return Ok(Some(format!("launch refused with quota exhausted: {}", value_str(message))));
   }
@@ -196,7 +214,9 @@ pub fn quota_blocker_match(event: &Value) -> anyhow::Result<Option<String>> {
   let is_plain_result = event_type == Some(RESULT)
     && event.get(IS_ERROR) != Some(&Value::Bool(true))
     && event.get(API_ERROR_STATUS).is_none_or(Value::is_null)
-    && !value_str(event.get("subtype").unwrap_or(&Value::String(String::new()))).to_lowercase().contains("error");
+    && !value_str(event.get("subtype").unwrap_or(&Value::String(String::new())))
+      .to_lowercase()
+      .contains("error");
   if is_plain_result {
     return Ok(None);
   }
@@ -240,7 +260,9 @@ fn event_text(event: &Value) -> String {
       continue;
     }
     match value {
-      Value::Object(_) | Value::Array(_) => parts.push(charliebot_core::text_repr::json_dumps(value, &DEFAULT_JSON)),
+      Value::Object(_) | Value::Array(_) => {
+        parts.push(charliebot_core::text_repr::json_dumps(value, &DEFAULT_JSON))
+      }
       other => parts.push(value_str(other)),
     }
   }
@@ -259,7 +281,10 @@ fn newest_first_judgment_inputs(
   events_path: &Path,
   keep_types: &'static [&'static str],
 ) -> anyhow::Result<impl Iterator<Item = Value>> {
-  Ok(NewestFirstEvents::open(events_path, keep_types)?.filter(move |event| is_judgment_input(event, keep_types)))
+  Ok(
+    NewestFirstEvents::open(events_path, keep_types)?
+      .filter(move |event| is_judgment_input(event, keep_types)),
+  )
 }
 
 fn is_judgment_input(event: &Value, keep_types: &[&str]) -> bool {
@@ -279,7 +304,8 @@ mod tests {
   fn reverse_judgment_walk_yields_the_candidate_event_and_not_the_irrelevant_line() {
     let home = tempfile::tempdir().unwrap();
     let path = home.path().join("events.jsonl");
-    let summary = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"summary"}]}}"#;
+    let summary =
+      r#"{"type":"assistant","message":{"content":[{"type":"text","text":"summary"}]}}"#;
     let irrelevant = format!(r#"{{"type":"tool_result","content":"{}"}}"#, "x".repeat(64 * 1024));
     std::fs::write(&path, format!("{summary}\n{irrelevant}\n")).unwrap();
 

@@ -10,9 +10,13 @@ use serde_json::{Value, json};
 pub fn render(value: &Value, indent: Option<usize>) -> String {
   let style = match indent {
     None => ONE_LINE_JSON,
-    Some(width) => {
-      JsonStyle { ensure_ascii: false, sort_keys: false, item_separator: ",", key_separator: ": ", indent: Some(width) }
-    }
+    Some(width) => JsonStyle {
+      ensure_ascii: false,
+      sort_keys: false,
+      item_separator: ",",
+      key_separator: ": ",
+      indent: Some(width),
+    },
   };
   format!("{}\n", text_repr::json_dumps(value, &style))
 }

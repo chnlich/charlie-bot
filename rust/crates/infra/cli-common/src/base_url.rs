@@ -26,7 +26,8 @@ fn in_round_home() -> Result<bool, CliExit> {
   if improve_round::in_improve_round()? {
     return Ok(true);
   }
-  let Some(charliebot_home) = home::explicit_charliebot_home().map_err(|error| CliExit::error(error.to_string()))?
+  let Some(charliebot_home) =
+    home::explicit_charliebot_home().map_err(|error| CliExit::error(error.to_string()))?
   else {
     return Ok(false);
   };
@@ -62,7 +63,8 @@ pub fn internal_base_url() -> Result<String, CliExit> {
 pub fn server_port(home: &Path) -> Result<u16, CliExit> {
   let path = home.join(config::CONFIG_FILENAME);
   let path_text = paths::display(&path);
-  let present = path.try_exists().map_err(|error| CliExit::error(format!("{path_text}: {error}")))?;
+  let present =
+    path.try_exists().map_err(|error| CliExit::error(format!("{path_text}: {error}")))?;
   if !present {
     return Err(CliExit::error(format!(
       "{path_text} is missing: the profile home {} has no config.yaml, so the server port is unknown; \
@@ -83,7 +85,9 @@ pub fn server_port(home: &Path) -> Result<u16, CliExit> {
   };
   let server: ServerConfig =
     serde_path_to_error::deserialize(section.unwrap_or_else(|| Value::Mapping(Mapping::new())))
-      .map_err(|error| CliExit::error(format!("{path_text}: invalid config key server: {}", error.into_inner())))?;
+      .map_err(|error| {
+        CliExit::error(format!("{path_text}: invalid config key server: {}", error.into_inner()))
+      })?;
   Ok(server.port)
 }
 
@@ -101,7 +105,8 @@ mod tests {
   #[test]
   fn a_config_without_a_server_section_takes_the_model_defaults() {
     let home = tempfile::tempdir().unwrap();
-    std::fs::write(home.path().join(config::CONFIG_FILENAME), "backends:\n  options: []\n").unwrap();
+    std::fs::write(home.path().join(config::CONFIG_FILENAME), "backends:\n  options: []\n")
+      .unwrap();
     assert_eq!(server_port(home.path()).unwrap(), 18498);
   }
 
@@ -117,9 +122,13 @@ mod tests {
   #[test]
   fn a_broken_server_section_is_an_error_naming_the_file() {
     let home = tempfile::tempdir().unwrap();
-    std::fs::write(home.path().join(config::CONFIG_FILENAME), "server:\n  port: not-a-port\n").unwrap();
+    std::fs::write(home.path().join(config::CONFIG_FILENAME), "server:\n  port: not-a-port\n")
+      .unwrap();
     let error = server_port(home.path()).unwrap_err();
-    assert!(error.body["error"].as_str().unwrap().contains("invalid config key server"), "{error:?}");
+    assert!(
+      error.body["error"].as_str().unwrap().contains("invalid config key server"),
+      "{error:?}"
+    );
     assert!(error.body["error"].as_str().unwrap().contains("config.yaml"), "{error:?}");
   }
 }

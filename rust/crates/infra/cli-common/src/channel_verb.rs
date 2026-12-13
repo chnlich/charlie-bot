@@ -74,7 +74,9 @@ pub fn post_read(
   extra: Option<Map<String, Value>>,
 ) -> Result<(), CliExit> {
   if !(READ_LIMIT_MIN..=READ_LIMIT_MAX).contains(&limit) {
-    return Err(CliExit::usage(format!("--limit must be between {READ_LIMIT_MIN} and {READ_LIMIT_MAX}, got: {limit}")));
+    return Err(CliExit::usage(format!(
+      "--limit must be between {READ_LIMIT_MIN} and {READ_LIMIT_MAX}, got: {limit}"
+    )));
   }
   let session_id = resolve::resolve_from_env(session)?;
   let mut payload = Map::new();

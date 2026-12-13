@@ -87,14 +87,15 @@ mod tests {
 
   #[test]
   fn parse_reads_a_unique_prefix_of_a_long_option() {
-    let parsed: TestCli = parse("charliebot test", &[OsString::from("--mess"), OsString::from("x")]);
+    let parsed: TestCli =
+      parse("charliebot test", &[OsString::from("--mess"), OsString::from("x")]);
     assert_eq!(parsed.message, "x");
   }
 
   #[test]
   fn the_setting_reaches_nested_subcommands_without_duplicating_them() {
-    let command =
-      Command::new("session").subcommand(Command::new("send").arg(clap::Arg::new("message").long("message")));
+    let command = Command::new("session")
+      .subcommand(Command::new("send").arg(clap::Arg::new("message").long("message")));
     let command = with_infer_long_args(command);
     assert_eq!(command.get_subcommands().count(), 1);
     // No public getter for the setting: parsing a unique prefix is the observable proof.

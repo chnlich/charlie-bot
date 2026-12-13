@@ -17,7 +17,10 @@ use crate::exit::{CliExit, charliebot_home_or_exit};
 /// carry `CALLER_SESSION_HEADER` with that value. The server records that header on operator
 /// caller identities only: an agent's session comes from its verified token, never the header.
 pub fn internal_api_auth_headers() -> Result<Vec<(String, String)>, CliExit> {
-  let token = std::env::var(RUN_TOKEN_ENV).ok().map(|value| value.trim().to_string()).filter(|value| !value.is_empty());
+  let token = std::env::var(RUN_TOKEN_ENV)
+    .ok()
+    .map(|value| value.trim().to_string())
+    .filter(|value| !value.is_empty());
   let bearer = match token {
     Some(token) => Some(token),
     None => access_key()?,
@@ -46,6 +49,7 @@ fn caller_session() -> Option<String> {
 /// load is an error.
 fn access_key() -> Result<Option<String>, CliExit> {
   let home = charliebot_home_or_exit()?;
-  let credentials = credentials::load_credentials(&home).map_err(|error| CliExit::error(error.0))?;
+  let credentials =
+    credentials::load_credentials(&home).map_err(|error| CliExit::error(error.0))?;
   Ok(credentials.access_key())
 }

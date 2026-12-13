@@ -27,7 +27,12 @@ pub struct ListenArgs {
 
 /// Attach the session to the place `link` names on `platform`, and print the server's answer. The session is `session`
 /// when given, else the one the server wrote into the environment.
-pub fn listen(platform: &str, link: &str, move_place: bool, session: Option<&str>) -> Result<(), CliExit> {
+pub fn listen(
+  platform: &str,
+  link: &str,
+  move_place: bool,
+  session: Option<&str>,
+) -> Result<(), CliExit> {
   let session_id = resolve::resolve_from_env(session)?;
   let payload = json!({"platform": platform, "link": link, "move": move_place});
   let result = client::put(&route::fill(route::LISTENER_PATH, &[&session_id]), payload, &[])?;

@@ -85,7 +85,8 @@ pub fn call_api(
   let url = build_url(&call_context.base_url, &call.endpoint, call.params.as_deref());
   // The default style: the request body escapes non-ASCII and uses `", "`/`": "`.
   let body = call.payload.as_ref().map(|payload| {
-    charliebot_core::text_repr::json_dumps(payload, &charliebot_core::text_repr::DEFAULT_JSON).into_bytes()
+    charliebot_core::text_repr::json_dumps(payload, &charliebot_core::text_repr::DEFAULT_JSON)
+      .into_bytes()
   });
   let mut headers = call_context.headers.clone();
   if body.is_some() {
@@ -187,13 +188,14 @@ fn rejection_exit(
     .and_then(|body| body.get("detail").cloned())
     .unwrap_or_else(fallback);
   // An ended run's refusal is no version skew: it takes the ended-run hint and sends no version probe.
-  let hint = message
-    .as_str()
-    .and_then(ended_run_hint)
-    .map(str::to_string)
-    .or_else(|| skew::version_skew_hint(&call_context.base_url, call_context.headers.as_slice(), transport));
-  let exit_code =
-    rejection_exit_codes.iter().find(|(status, _)| *status == response.status).map(|(_, code)| *code).unwrap_or(1);
+  let hint = message.as_str().and_then(ended_run_hint).map(str::to_string).or_else(|| {
+    skew::version_skew_hint(&call_context.base_url, call_context.headers.as_slice(), transport)
+  });
+  let exit_code = rejection_exit_codes
+    .iter()
+    .find(|(status, _)| *status == response.status)
+    .map(|(_, code)| *code)
+    .unwrap_or(1);
   CliExit::contract(contract_error(message, "server_error", EFFECT_NONE, hint), exit_code)
 }
 
@@ -215,7 +217,11 @@ pub fn post(
 }
 
 /// One PUT on the process transport: a mutation that replaces the addressed resource.
-pub fn put(endpoint: &str, payload: Value, rejection_exit_codes: &[(u16, i32)]) -> Result<Value, CliExit> {
+pub fn put(
+  endpoint: &str,
+  payload: Value,
+  rejection_exit_codes: &[(u16, i32)],
+) -> Result<Value, CliExit> {
   run_call(ApiCall {
     method: Method::Put,
     endpoint: endpoint.to_string(),
@@ -270,7 +276,8 @@ where
 {
   let payload = payload
     .map(|payload| {
-      serde_json::to_value(payload).map_err(|error| CliExit::error(format!("could not encode the request: {error}")))
+      serde_json::to_value(payload)
+        .map_err(|error| CliExit::error(format!("could not encode the request: {error}")))
     })
     .transpose()?;
   let value = run_call(ApiCall {
@@ -281,8 +288,9 @@ where
     readback,
     rejection_exit_codes,
   })?;
-  serde_json::from_value(value)
-    .map_err(|error| CliExit::error(format!("the response does not have the expected shape: {error}")))
+  serde_json::from_value(value).map_err(|error| {
+    CliExit::error(format!("the response does not have the expected shape: {error}"))
+  })
 }
 
 /// One typed POST: `payload` is the request body.
@@ -324,7 +332,9 @@ pub fn get_status(endpoint: &str) -> Result<u16, CliExit> {
     body: None,
     timeout: crate::timeouts::HTTP_INTERNAL_API_TIMEOUT,
   };
-  crate::http::send_http(&request).map(|response| response.status).map_err(|error| CliExit::error(error.message()))
+  crate::http::send_http(&request)
+    .map(|response| response.status)
+    .map_err(|error| CliExit::error(error.message()))
 }
 
 fn run_call(call: ApiCall<'_>) -> Result<Value, CliExit> {
@@ -398,7 +408,8 @@ mod tests {
     };
     let mut clock = FakeClock::new();
 
-    let error = call_api(call(Method::Post), &call_context(), &mut transport, &mut clock).unwrap_err();
+    let error =
+      call_api(call(Method::Post), &call_context(), &mut transport, &mut clock).unwrap_err();
 
     assert_eq!(error.code, 1);
     assert_eq!(
@@ -414,7 +425,8 @@ mod tests {
   }
 
   #[test]
-  fn a_sent_but_lost_post_runs_the_readback_once_and_prints_outcome_unknown_when_it_finds_nothing() {
+  fn a_sent_but_lost_post_runs_the_readback_once_and_prints_outcome_unknown_when_it_finds_nothing()
+  {
     let mut readback_runs = 0;
     let mut transport = |_request: &WireRequest| -> Result<WireResponse, TransportError> {
       Err(TransportError::SentButLost("[Errno 104] Connection reset by peer".to_string()))
@@ -442,9 +454,13 @@ mod tests {
     };
     let mut clock = FakeClock::new();
 
-    let error = call_api(call(Method::Get), &call_context(), &mut transport, &mut clock).unwrap_err();
+    let error =
+      call_api(call(Method::Get), &call_context(), &mut transport, &mut clock).unwrap_err();
 
-    assert_eq!(error.body, json!({ "error": "connection closed", "code": "outcome_unknown", "effect": "none" }));
+    assert_eq!(
+      error.body,
+      json!({ "error": "connection closed", "code": "outcome_unknown", "effect": "none" })
+    );
   }
 
   #[test]
@@ -504,7 +520,8 @@ mod tests {
     };
     let mut clock = FakeClock::new();
 
-    let error = call_api(call(Method::Get), &call_context(), &mut transport, &mut clock).unwrap_err();
+    let error =
+      call_api(call(Method::Get), &call_context(), &mut transport, &mut clock).unwrap_err();
 
     assert_eq!(error.body["error"], json!("HTTP 404 Not Found"));
   }
@@ -517,7 +534,9 @@ mod tests {
       let read = stream.read(&mut chunk).expect("the request arrives within the read timeout");
       assert!(read > 0, "the client closed before the request ended");
       buffer.extend_from_slice(&chunk[..read]);
-      let Some(head_end) = buffer.windows(4).position(|window| window == b"\r\n\r\n") else { continue };
+      let Some(head_end) = buffer.windows(4).position(|window| window == b"\r\n\r\n") else {
+        continue;
+      };
       let head = String::from_utf8_lossy(&buffer[..head_end]).to_ascii_lowercase();
       let length = head
         .lines()
@@ -564,7 +583,8 @@ mod tests {
       rejection_exit_codes: &[],
     };
 
-    let value = call_api(call, &call_context, &mut crate::http::send_http, &mut WallClock::new()).unwrap();
+    let value =
+      call_api(call, &call_context, &mut crate::http::send_http, &mut WallClock::new()).unwrap();
 
     assert_eq!(value, json!({ "ok": true }));
     let request = server.join().unwrap();

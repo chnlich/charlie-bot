@@ -21,7 +21,12 @@ pub const REPLACES: &str = "replaces";
 ///
 /// The caller validates the target and reads the body first: a failed validation never reaches this call, so an
 /// unparseable target registers nothing.
-pub fn register(platform: &str, target: Value, body: String, replaces: Option<&str>) -> Result<(), CliExit> {
+pub fn register(
+  platform: &str,
+  target: Value,
+  body: String,
+  replaces: Option<&str>,
+) -> Result<(), CliExit> {
   let session_id = resolve::resolve_from_env(None)?;
   let payload = json!({
     (SESSION_ID): session_id,

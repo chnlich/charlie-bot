@@ -54,7 +54,11 @@ async fn serve_root(State(features): State<Arc<FeatureContext>>, request: Reques
 }
 
 /// `GET /absolute_filepath/{path:path}`, where `path` is the decoded text below the mount.
-async fn serve(State(features): State<Arc<FeatureContext>>, Path(path): Path<String>, request: Request) -> Response {
+async fn serve(
+  State(features): State<Arc<FeatureContext>>,
+  Path(path): Path<String>,
+  request: Request,
+) -> Response {
   let (parts, _) = request.into_parts();
   answer(&features, &parts, &path).await
 }
@@ -70,9 +74,11 @@ async fn answer(features: &FeatureContext, parts: &Parts, path: &str) -> Respons
   }
   let templating = Arc::clone(&features.services.templating);
   let (path, method, headers) = (path.to_string(), parts.method.clone(), parts.headers.clone());
-  tokio::task::spawn_blocking(move || answer_from_disk(&path, &method, &headers, || listing_icons(&templating)))
-    .await
-    .expect("the file server's blocking work does not panic")
+  tokio::task::spawn_blocking(move || {
+    answer_from_disk(&path, &method, &headers, || listing_icons(&templating))
+  })
+  .await
+  .expect("the file server's blocking work does not panic")
 }
 
 /// The icon table the directory listing draws its glyphs from, for the current static-tree revision. The listing
@@ -97,9 +103,13 @@ fn answer_from_disk(
     Ok(Some(page)) => return responses::html(page),
     Ok(None) => {}
     // A missing path is 404 unless the compaction stored a run log here as `<name>.zst`.
-    Err(ListingError::Missing) => return answer_compressed_run_log(&fs_path, method).unwrap_or_else(not_found),
+    Err(ListingError::Missing) => {
+      return answer_compressed_run_log(&fs_path, method).unwrap_or_else(not_found);
+    }
     Err(ListingError::PermissionDenied) => return denied(&fs_path, &display, &url_prefix),
-    Err(ListingError::Failed { kind, detail }) => return responses::internal_error(kind.as_str(), detail),
+    Err(ListingError::Failed { kind, detail }) => {
+      return responses::internal_error(kind.as_str(), detail);
+    }
   }
   // Not a directory. The metadata read decides between 404, the refusal of a path that is not a regular file, and the
   // file answer.
@@ -111,8 +121,12 @@ fn answer_from_disk(
     // The open tells whether the server process may read the file, before the static answer opens it for its own read.
     Ok(_) => match fs::File::open(&fs_path) {
       Ok(_) => answer_file(&fs_path, method, headers),
-      Err(error) if error.kind() == ErrorKind::PermissionDenied => denied(&fs_path, &display, &url_prefix),
-      Err(error) => responses::internal_error(FailureKind::OSError.as_str(), format!("{display}: {error}")),
+      Err(error) if error.kind() == ErrorKind::PermissionDenied => {
+        denied(&fs_path, &display, &url_prefix)
+      }
+      Err(error) => {
+        responses::internal_error(FailureKind::OSError.as_str(), format!("{display}: {error}"))
+      }
     },
   }
 }
@@ -122,7 +136,8 @@ fn answer_from_disk(
 /// the server process cannot search, because its metadata is denied too.
 fn denied(fs_path: &FsPath, display: &str, url_prefix: &str) -> Response {
   let is_dir = fs::metadata(fs_path).is_ok_and(|metadata| metadata.is_dir());
-  let refusal = if is_dir { error_page::Refusal::DirectoryDenied } else { error_page::Refusal::EntryDenied };
+  let refusal =
+    if is_dir { error_page::Refusal::DirectoryDenied } else { error_page::Refusal::EntryDenied };
   error_page::refusal(refusal, display, url_prefix)
 }
 
@@ -131,12 +146,21 @@ fn denied(fs_path: &FsPath, display: &str, url_prefix: &str) -> Response {
 /// The static root is `/`, so the answer serves the resolved path wherever it lies.
 fn answer_file(fs_path: &FsPath, method: &Method, headers: &HeaderMap) -> Response {
   let Some(route_path) = fs_path.to_str() else {
-    return responses::internal_error(FailureKind::UnicodeEncodeError.as_str(), format!("{fs_path:?} is not UTF-8"));
+    return responses::internal_error(
+      FailureKind::UnicodeEncodeError.as_str(),
+      format!("{fs_path:?} is not UTF-8"),
+    );
   };
   let mut headers = headers.clone();
   headers.remove(header::IF_NONE_MATCH);
   headers.remove(header::IF_MODIFIED_SINCE);
-  static_files::serve(&StaticDirectory::new(PathBuf::from("/")), &MIME_TYPES, route_path, method, &headers)
+  static_files::serve(
+    &StaticDirectory::new(PathBuf::from("/")),
+    &MIME_TYPES,
+    route_path,
+    method,
+    &headers,
+  )
 }
 
 /// A run log whose plain file the compaction replaced with `<name>.zst`: the decompressed bytes answer the plain
@@ -149,7 +173,11 @@ fn answer_compressed_run_log(fs_path: &FsPath, method: &Method) -> Option<Respon
   let guessed = MIME_TYPES.guess_type(&paths::display(fs_path)).unwrap_or(TEXT_PLAIN);
   let content_type = mimetypes::with_utf8_charset(guessed);
   let size = bytes.len() as u64;
-  let body = if method == Method::HEAD { axum::body::Body::empty() } else { axum::body::Body::from(bytes.to_vec()) };
+  let body = if method == Method::HEAD {
+    axum::body::Body::empty()
+  } else {
+    axum::body::Body::from(bytes.to_vec())
+  };
   Response::builder()
     .status(StatusCode::OK)
     .header(header::CONTENT_TYPE, content_type)
@@ -193,7 +221,11 @@ mod tests {
     (home, features)
   }
 
-  async fn answer_text(features: &FeatureContext, parts: &Parts, path: &str) -> (StatusCode, String) {
+  async fn answer_text(
+    features: &FeatureContext,
+    parts: &Parts,
+    path: &str,
+  ) -> (StatusCode, String) {
     let response = answer(features, parts, path).await;
     let status = response.status();
     let body = to_bytes(response.into_body(), usize::MAX).await.expect("the body reads");
@@ -202,7 +234,13 @@ mod tests {
 
   /// A path below a temp dir, as the decoded text the route receives after the mount.
   fn below(dir: &tempfile::TempDir, name: &str) -> String {
-    dir.path().join(name).to_str().expect("the temp path is UTF-8").trim_start_matches('/').to_string()
+    dir
+      .path()
+      .join(name)
+      .to_str()
+      .expect("the temp path is UTF-8")
+      .trim_start_matches('/')
+      .to_string()
   }
 
   #[test]
@@ -303,8 +341,11 @@ mod tests {
     let plain = dir.path().join("events.jsonl");
     let content = "{\"type\": \"result\"}\n{\"type\": \"assistant\"}\n";
     let compressed = run_logs::compressed_path(&plain);
-    fs::write(&compressed, zstd::stream::encode_all(content.as_bytes(), 3).expect("the content compresses"))
-      .expect("the compressed log writes");
+    fs::write(
+      &compressed,
+      zstd::stream::encode_all(content.as_bytes(), 3).expect("the content compresses"),
+    )
+    .expect("the compressed log writes");
     let (_home, features) = test_features(RuntimeHooks::new());
     let path = below(&dir, "events.jsonl");
     let (status, body) = answer_text(&features, &parts(Method::GET, &[]), &path).await;
@@ -319,9 +360,14 @@ mod tests {
     let dir = tempfile::tempdir().expect("a temp dir");
     let plain = dir.path().join("notes.txt");
     let content = "notes";
-    fs::write(run_logs::compressed_path(&plain), zstd::stream::encode_all(content.as_bytes(), 3).unwrap()).unwrap();
+    fs::write(
+      run_logs::compressed_path(&plain),
+      zstd::stream::encode_all(content.as_bytes(), 3).unwrap(),
+    )
+    .unwrap();
     let (_home, features) = test_features(RuntimeHooks::new());
-    let (status, _) = answer_text(&features, &parts(Method::GET, &[]), &below(&dir, "notes.txt")).await;
+    let (status, _) =
+      answer_text(&features, &parts(Method::GET, &[]), &below(&dir, "notes.txt")).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
   }
 
@@ -369,7 +415,8 @@ mod tests {
     fs::create_dir_all(&locked).expect("the dirs create");
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("the mode sets");
     let (_home, features) = test_features(RuntimeHooks::new());
-    let (status, body) = answer_text(&features, &parts(Method::GET, &[]), &below(&dir, "a#b?c d%e/locked")).await;
+    let (status, body) =
+      answer_text(&features, &parts(Method::GET, &[]), &below(&dir, "a#b?c d%e/locked")).await;
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).expect("the mode restores");
     assert_eq!(status, StatusCode::FORBIDDEN);
     let href = body
@@ -404,9 +451,12 @@ mod tests {
     fs::write(&file, "plain bytes").expect("the file writes");
     let (_home, features) = test_features(RuntimeHooks::new());
     let far_future = "Wed, 01 Jan 2031 00:00:00 GMT";
-    let (status, body) =
-      answer_text(&features, &parts(Method::GET, &[("if-modified-since", far_future)]), &below(&dir, "notes.txt"))
-        .await;
+    let (status, body) = answer_text(
+      &features,
+      &parts(Method::GET, &[("if-modified-since", far_future)]),
+      &below(&dir, "notes.txt"),
+    )
+    .await;
     assert_eq!((status, body.as_str()), (StatusCode::OK, "plain bytes"));
   }
 }

@@ -29,7 +29,9 @@ impl Refusal {
     match self {
       Self::DirectoryDenied => "Permission denied: the file server cannot list this directory.",
       Self::EntryDenied => "Permission denied: the file server cannot read this entry.",
-      Self::NotRegularFile => "Not a regular file: the file server shows only files and directories.",
+      Self::NotRegularFile => {
+        "Not a regular file: the file server shows only files and directories."
+      }
     }
   }
 }
@@ -43,7 +45,8 @@ pub(crate) fn refusal(refusal: Refusal, display_path: &str, url_prefix: &str) ->
   let parent = if base == MOUNT {
     String::new()
   } else {
-    let (parent, _) = base.rsplit_once('/').expect("a listed URL runs under the mount, so it holds a slash");
+    let (parent, _) =
+      base.rsplit_once('/').expect("a listed URL runs under the mount, so it holds a slash");
     format!(
       r#"<p><a class="parent" href="{}">Parent directory</a></p>"#,
       escape(&quote_path(parent), EscapeContext::QuotedAttribute)

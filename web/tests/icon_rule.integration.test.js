@@ -26,6 +26,7 @@ const DIAGRAM_REASON = 'a data diagram in a prompt template: a chart of frames, 
 const CHART_REASON = 'the concurrency chart\'s SVG: a data chart, not an icon';
 const FIXTURE_REASON = 'an artifact check fixture: the SVG or flow text the check reads';
 const COLD_READ_FIXTURE_REASON = 'cold-read sanitizer test data: markup the sanitizer reads, not an icon';
+const PROVIDER_WARNING_REASON = 'a provider\'s quota warning sign the cold-read probe matches: text the probe reads, not an icon';
 const CHAT_TEXT_REASON = '▸ or ↳ text that a chat message carries: text sent to the chat, not drawn as an icon';
 const TIMES_REASON = 'a count written as ×N in text';
 const BREADCRUMB_REASON = 'the › between a comment heading and its question: text, not an icon';
@@ -114,6 +115,12 @@ const EXCEPTIONS = [
     ['let page = r#"<svg data-note=', COLD_READ_FIXTURE_REASON],
     ['let geometry = r#"<rect', COLD_READ_FIXTURE_REASON],
     ['<svg data-note="a > b"><text data-note="</svg>">图表</text>', COLD_READ_FIXTURE_REASON],
+  ]),
+  ...byFile('rust/crates/runtime/tasks/src/cold_read_probe_failure.rs', [
+    ['answer.strip_prefix("⚠️")', PROVIDER_WARNING_REASON],
+  ]),
+  ...byFile('rust/crates/runtime/tasks/src/cold_read_probe_tests.rs', [
+    ['"⚠ Individual quota reached. Please upgrade', PROVIDER_WARNING_REASON],
   ]),
   ...byFile('rust/crates/features/artifacts/src/artifact_view.rs', [
     [' = inject_artifact_ui("<body>page</body>", "计划😀", "v1", "v2", "window.CB_ICON_TABLE = {};");', TEST_DATA_REASON],

@@ -8,6 +8,7 @@
 //! The loader rejects the same file and raises its own broken-file alert for it.
 
 use std::collections::HashSet;
+use std::io::ErrorKind;
 use std::path::Path;
 
 use charliebot_core::config::{CONFIG_D_DIR_NAME, CRON_D_DIR_NAME};
@@ -21,7 +22,7 @@ pub(crate) fn bound_sessions(home: &Path) -> StoreResult<HashSet<String>> {
   let entries = match std::fs::read_dir(&directory) {
     Ok(entries) => entries,
     // A home with no cron directory binds no session.
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(HashSet::new()),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(HashSet::new()),
     Err(error) => return Err(crate::path_error(&directory, error)),
   };
   let mut bound = HashSet::new();

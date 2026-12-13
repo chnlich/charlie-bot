@@ -1,5 +1,7 @@
 //! The `user_text_checks` config section: its patterns compile when the config loads and dump back as source text.
 
+use std::sync::Arc;
+
 use charliebot_core::config::SectionValue;
 use fancy_regex::Regex;
 use serde::Deserialize;
@@ -37,7 +39,7 @@ pub(crate) fn parse_config(value: &YamlValue) -> Result<SectionValue, String> {
         .map_err(|error| format!("internal_id_patterns pattern {source:?} is invalid: {error}"))
     })
     .collect::<Result<Vec<_>, _>>()?;
-  Ok(std::sync::Arc::new(UserTextChecksConfig { patterns }))
+  Ok(Arc::new(UserTextChecksConfig { patterns }))
 }
 
 pub(crate) fn dump_config(value: &SectionValue) -> Result<Value, String> {

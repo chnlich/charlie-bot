@@ -3,6 +3,7 @@
 //! partial list.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -29,7 +30,7 @@ pub fn pending_in_sessions(sessions_root: &Path) -> Result<Vec<(PathBuf, Pending
     let dir = layout::triggers_dir(&session_dir);
     let entries = match fs::read_dir(&dir) {
       Ok(entries) => entries,
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+      Err(error) if error.kind() == ErrorKind::NotFound => continue,
       Err(error) => return Err(error).with_context(|| format!("reading trigger directory {}", dir.display())),
     };
     let mut paths = Vec::new();

@@ -32,9 +32,13 @@ pub fn compose_version_skew_hint(
   if server_sha == local_sha {
     return None;
   }
-  let started_clause =
-    started_at.filter(|started| !started.is_empty()).map(|started| format!(" (started {started})")).unwrap_or_default();
-  Some(format!("server running {server_sha}{started_clause}, repo at {local_sha} — server restart may be required"))
+  let started_clause = started_at
+    .filter(|started| !started.is_empty())
+    .map(|started| format!(" (started {started})"))
+    .unwrap_or_default();
+  Some(format!(
+    "server running {server_sha}{started_clause}, repo at {local_sha} — server restart may be required"
+  ))
 }
 
 /// The restart hint composed from the server and local SHAs, gathered here. Every failure while
@@ -87,7 +91,11 @@ mod tests {
 
   #[test]
   fn a_sha_pair_composes_the_hint_with_the_start_time() {
-    let hint = compose_version_skew_hint(Some("abc1234"), Some("2026-01-02T03:04:05+00:00"), Some("def5678"));
+    let hint = compose_version_skew_hint(
+      Some("abc1234"),
+      Some("2026-01-02T03:04:05+00:00"),
+      Some("def5678"),
+    );
     assert_eq!(
       hint.as_deref(),
       Some(
@@ -99,7 +107,10 @@ mod tests {
   #[test]
   fn a_missing_start_time_leaves_the_clause_out() {
     let hint = compose_version_skew_hint(Some("abc1234"), None, Some("def5678"));
-    assert_eq!(hint.as_deref(), Some("server running abc1234, repo at def5678 — server restart may be required"));
+    assert_eq!(
+      hint.as_deref(),
+      Some("server running abc1234, repo at def5678 — server restart may be required")
+    );
   }
 
   #[test]

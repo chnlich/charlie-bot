@@ -46,7 +46,8 @@ pub fn resolve_session_id(sources: SessionSources<'_>) -> Result<Resolved, CliEx
     if let Some(cwd_session) = &cwd_session
       && cwd_session != env_session
     {
-      note = Some(format!("cwd is session dir of {cwd_session}; using {SESSION_ID_ENV}={env_session}"));
+      note =
+        Some(format!("cwd is session dir of {cwd_session}; using {SESSION_ID_ENV}={env_session}"));
     }
     return Ok(Resolved { session_id: env_session.to_string(), note });
   }
@@ -59,7 +60,9 @@ pub fn resolve_session_id(sources: SessionSources<'_>) -> Result<Resolved, CliEx
     sources_in_order.push(("cwd", cwd_session));
   }
   if sources_in_order.is_empty() {
-    return Err(CliExit::usage("--session required when not running from a CharlieBot session dir"));
+    return Err(CliExit::usage(
+      "--session required when not running from a CharlieBot session dir",
+    ));
   }
   let mut ids: Vec<&str> = Vec::new();
   for (_, value) in &sources_in_order {
@@ -68,7 +71,11 @@ pub fn resolve_session_id(sources: SessionSources<'_>) -> Result<Resolved, CliEx
     }
   }
   if ids.len() > 1 {
-    let named = sources_in_order.iter().map(|(name, value)| format!("{name}={value}")).collect::<Vec<_>>().join(" ");
+    let named = sources_in_order
+      .iter()
+      .map(|(name, value)| format!("{name}={value}"))
+      .collect::<Vec<_>>()
+      .join(" ");
     return Err(ambiguous(named));
   }
   Ok(Resolved { session_id: ids[0].to_string(), note: None })
@@ -103,7 +110,9 @@ fn cwd_session(cwd: &Path, sessions_dir: &Path) -> Option<String> {
 }
 
 fn ambiguous(source_text: String) -> CliExit {
-  CliExit::usage(format!("session id mismatch: {source_text}; refusing to use an ambiguous session"))
+  CliExit::usage(format!(
+    "session id mismatch: {source_text}; refusing to use an ambiguous session"
+  ))
 }
 
 /// The refusal for an explicit `--session` that differs from the run's own session. The rule comes first, then the
@@ -149,8 +158,18 @@ mod tests {
     }
   }
 
-  fn resolve(layout: &Layout, cwd: &Path, arg: Option<&str>, env: Option<&str>) -> Result<Resolved, CliExit> {
-    resolve_session_id(SessionSources { arg_session: arg, env_session: env, cwd, sessions_dir: &layout.sessions_dir })
+  fn resolve(
+    layout: &Layout,
+    cwd: &Path,
+    arg: Option<&str>,
+    env: Option<&str>,
+  ) -> Result<Resolved, CliExit> {
+    resolve_session_id(SessionSources {
+      arg_session: arg,
+      env_session: env,
+      cwd,
+      sessions_dir: &layout.sessions_dir,
+    })
   }
 
   #[test]
@@ -161,7 +180,10 @@ mod tests {
     let cwd_dir = layout.session_dir("cwd-session");
     assert_eq!(resolve(&layout, &cwd_dir, None, None).unwrap().session_id, "cwd-session");
     let both = layout.session_dir("same-session");
-    assert_eq!(resolve(&layout, &both, Some("same-session"), None).unwrap().session_id, "same-session");
+    assert_eq!(
+      resolve(&layout, &both, Some("same-session"), None).unwrap().session_id,
+      "same-session"
+    );
   }
 
   #[test]
@@ -183,7 +205,10 @@ mod tests {
   fn a_cwd_outside_the_sessions_dir_supplies_nothing() {
     let layout = Layout::new();
     let error = resolve(&layout, &layout.outside(), None, None).unwrap_err();
-    assert_eq!(error, CliExit::usage("--session required when not running from a CharlieBot session dir"));
+    assert_eq!(
+      error,
+      CliExit::usage("--session required when not running from a CharlieBot session dir")
+    );
   }
 
   #[test]
@@ -215,7 +240,10 @@ mod tests {
     let error = resolve(&layout, &outside, Some("arg-session"), Some("env-session")).unwrap_err();
     assert_eq!(error.code, 2);
     let message = error.body["error"].as_str().unwrap();
-    assert!(message.contains("--session=arg-session CHARLIEBOT_SESSION_ID=env-session"), "{message}");
+    assert!(
+      message.contains("--session=arg-session CHARLIEBOT_SESSION_ID=env-session"),
+      "{message}"
+    );
     assert!(message.contains("the run's own session"), "{message}");
     assert!(message.contains("session conclusion"), "{message}");
   }

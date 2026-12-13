@@ -19,5 +19,8 @@ pub fn unavailable(section: &str, key: &str, path: Option<&Path>) -> CliExit {
     Some(path) => paths::display(path),
     None => home::display_path(CREDENTIALS_FILENAME),
   };
-  CliExit::contract(json!({"error": format!("credentials.{section}.{key} is unavailable in {where_text}")}), 3)
+  CliExit::contract(
+    json!({"error": format!("credentials.{section}.{key} is unavailable in {where_text}")}),
+    3,
+  )
 }

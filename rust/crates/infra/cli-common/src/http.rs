@@ -13,8 +13,9 @@ pub use charliebot_compat::http_client::ensure_crypto_provider;
 /// One request over the real HTTP client.
 pub fn send_http(request: &WireRequest) -> Result<WireResponse, TransportError> {
   static RUNTIME: OnceLock<Runtime> = OnceLock::new();
-  let runtime = RUNTIME
-    .get_or_init(|| Builder::new_current_thread().enable_all().build().expect("tokio current-thread runtime builds"));
+  let runtime = RUNTIME.get_or_init(|| {
+    Builder::new_current_thread().enable_all().build().expect("tokio current-thread runtime builds")
+  });
   runtime.block_on(send_async(request))
 }
 
@@ -43,7 +44,8 @@ async fn send_async(request: &WireRequest) -> Result<WireResponse, TransportErro
   let response = pending.send().await.map_err(map_response_head_error)?;
   let status = response.status();
   let reason = status.canonical_reason().unwrap_or("").to_string();
-  let body = response.bytes().await.map_err(|error| TransportError::SentButLost(error.to_string()))?;
+  let body =
+    response.bytes().await.map_err(|error| TransportError::SentButLost(error.to_string()))?;
   Ok(WireResponse { status: status.as_u16(), reason, body: body.to_vec() })
 }
 

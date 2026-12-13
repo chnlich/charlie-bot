@@ -53,7 +53,9 @@ impl RequestArgs {
     let url = parse_url(&self.url)?;
     let headers = self.headers()?;
     let body = match (&self.data_file, &self.json) {
-      (Some(path), _) => Some(std::fs::read(path).map_err(|_| CliExit::usage("could not read the request body"))?),
+      (Some(path), _) => {
+        Some(std::fs::read(path).map_err(|_| CliExit::usage("could not read the request body"))?)
+      }
       (None, Some(text)) => Some(text.clone().into_bytes()),
       (None, None) => None,
     };
@@ -146,8 +148,10 @@ pub struct HttpClient {
 impl HttpClient {
   /// The transport for one high-level command operation.
   pub fn new() -> Result<HttpClient, CliExit> {
-    let runtime =
-      Builder::new_current_thread().enable_all().build().map_err(|error| transport_failure(&error.to_string(), &[]))?;
+    let runtime = Builder::new_current_thread()
+      .enable_all()
+      .build()
+      .map_err(|error| transport_failure(&error.to_string(), &[]))?;
     let client = runtime
       .block_on(async {
         // curl without `-L` does not follow a redirect, and the command replaced curl in the skills.
@@ -168,12 +172,20 @@ impl HttpClient {
       if let Some(body) = &request.body {
         pending = pending.body(body.clone());
       }
-      let response =
-        pending.send().await.map_err(|error| transport_failure(&exit::source_chain(&error), redactions))?;
+      let response = pending
+        .send()
+        .await
+        .map_err(|error| transport_failure(&exit::source_chain(&error), redactions))?;
       let status = response.status().as_u16();
-      let content_type =
-        response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|value| value.to_str().ok()).map(str::to_owned);
-      let body = response.bytes().await.map_err(|error| transport_failure(&exit::source_chain(&error), redactions))?;
+      let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+      let body = response
+        .bytes()
+        .await
+        .map_err(|error| transport_failure(&exit::source_chain(&error), redactions))?;
       Ok(Response { status, body: body.to_vec(), content_type })
     })
   }
@@ -212,7 +224,10 @@ pub fn http_failure(status: u16, body: &[u8], redactions: &[&str]) -> CliExit {
 
 /// The exit-1 failure of a transport error: the redacted cause on stderr.
 pub fn transport_failure(cause: &str, redactions: &[&str]) -> CliExit {
-  CliExit::contract(json!({ "status": null, "response": "request failed", "error": redact(cause, redactions) }), 1)
+  CliExit::contract(
+    json!({ "status": null, "response": "request failed", "error": redact(cause, redactions) }),
+    1,
+  )
 }
 
 /// The redacted `text`: every non-empty secret replaced, so a credential never reaches a log or a transcript.
@@ -249,7 +264,8 @@ pub fn redact_bytes(body: &[u8], redactions: &[&str]) -> Vec<u8> {
 
 fn parse_method(method: &str) -> Result<Method, CliExit> {
   let upper = method.to_ascii_uppercase();
-  Method::from_bytes(upper.as_bytes()).map_err(|_| CliExit::usage("METHOD must be an HTTP method name"))
+  Method::from_bytes(upper.as_bytes())
+    .map_err(|_| CliExit::usage("METHOD must be an HTTP method name"))
 }
 
 fn parse_url(url: &str) -> Result<String, CliExit> {
@@ -272,7 +288,13 @@ mod tests {
   const TOKEN: &str = "synthetic-access-token";
 
   fn args(method: &str, url: &str) -> RequestArgs {
-    RequestArgs { method: method.to_string(), url: url.to_string(), data_file: None, json: None, header: Vec::new() }
+    RequestArgs {
+      method: method.to_string(),
+      url: url.to_string(),
+      data_file: None,
+      json: None,
+      header: Vec::new(),
+    }
   }
 
   fn stub(status: u16, body: &[u8]) -> (String, std::sync::mpsc::Receiver<Vec<u8>>) {
@@ -321,7 +343,8 @@ mod tests {
     arguments.header = vec!["Accept: application/json".to_string()];
 
     let body = fetch(&arguments.prepare().unwrap().bearer(TOKEN), &[TOKEN]).unwrap();
-    let request = String::from_utf8(receiver.recv_timeout(Duration::from_secs(2)).unwrap()).unwrap();
+    let request =
+      String::from_utf8(receiver.recv_timeout(Duration::from_secs(2)).unwrap()).unwrap();
     let lowered = request.to_ascii_lowercase();
 
     assert_eq!(body, br#"{"ok":true}"#.to_vec());

@@ -31,7 +31,9 @@ pub fn read_required_text_file(flag_name: &str, file_path: &str) -> Result<Strin
 pub fn read_reply_text(file_arg: &str) -> Result<String, CliExit> {
   if file_arg == "-" {
     let mut text = String::new();
-    std::io::stdin().read_to_string(&mut text).map_err(|error| CliExit::error(error.to_string()))?;
+    std::io::stdin()
+      .read_to_string(&mut text)
+      .map_err(|error| CliExit::error(error.to_string()))?;
     if text.trim().is_empty() {
       return Err(CliExit::usage("--file - read no text from stdin"));
     }
@@ -45,7 +47,9 @@ pub fn read_reply_text(file_arg: &str) -> Result<String, CliExit> {
 pub fn read_exact_text(file_arg: &str) -> Result<String, CliExit> {
   let text = if file_arg == "-" {
     let mut text = String::new();
-    std::io::stdin().read_to_string(&mut text).map_err(|error| CliExit::error(error.to_string()))?;
+    std::io::stdin()
+      .read_to_string(&mut text)
+      .map_err(|error| CliExit::error(error.to_string()))?;
     text
   } else {
     let path = Path::new(file_arg);

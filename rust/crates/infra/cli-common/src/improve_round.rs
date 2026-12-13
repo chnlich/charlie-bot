@@ -56,9 +56,12 @@ pub fn in_improve_round_in(env: &impl Environment) -> Result<bool, CliExit> {
   if env.var_os(LAUNCH_DIR_ENV).is_none_or(|value| value.is_empty()) {
     return Ok(false);
   }
-  let raw = env.var_os(CHARLIEBOT_HOME_ENV).map(|value| value.to_string_lossy().into_owned()).unwrap_or_default();
-  let charliebot_home =
-    resolve_home_with(&raw, || env.user_home()).map_err(|error| CliExit::error(error.to_string()))?;
+  let raw = env
+    .var_os(CHARLIEBOT_HOME_ENV)
+    .map(|value| value.to_string_lossy().into_owned())
+    .unwrap_or_default();
+  let charliebot_home = resolve_home_with(&raw, || env.user_home())
+    .map_err(|error| CliExit::error(error.to_string()))?;
   Ok(is_round_home(&charliebot_home, &env.user_home()))
 }
 
@@ -70,9 +73,9 @@ pub fn round_variable(name: &str) -> Result<String, CliExit> {
     Ok(_) | Err(VarError::NotPresent) => Err(CliExit::error(format!(
       "{name} is unset or empty in this improve round: the runner exports it, so the round's kit is defective"
     ))),
-    Err(VarError::NotUnicode(_)) => {
-      Err(CliExit::error(format!("{name} is not valid UTF-8 in this improve round: the runner's kit is defective")))
-    }
+    Err(VarError::NotUnicode(_)) => Err(CliExit::error(format!(
+      "{name} is not valid UTF-8 in this improve round: the runner's kit is defective"
+    ))),
   }
 }
 

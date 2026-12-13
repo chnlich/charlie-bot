@@ -12,7 +12,9 @@
 //! index is startup-only and is never synced: an unserved row costs one file read, never a wrong status.
 
 use std::collections::HashMap;
+use std::fs::Metadata;
 use std::io;
+use std::io::ErrorKind;
 use std::path::Path;
 
 use charliebot_core::home::boot_trigger_index_path;
@@ -31,7 +33,7 @@ pub(crate) struct TriggerFileIdentity {
 
 impl TriggerFileIdentity {
   /// The identity of a file's stat, the same stat the walk already made for it.
-  pub(crate) fn of(metadata: &std::fs::Metadata) -> Self {
+  pub(crate) fn of(metadata: &Metadata) -> Self {
     use std::os::unix::fs::MetadataExt;
     Self {
       size: metadata.size(),
@@ -64,7 +66,7 @@ impl TriggerIndex {
     let path = boot_trigger_index_path(home);
     let raw = match std::fs::read(&path) {
       Ok(raw) => raw,
-      Err(error) if error.kind() == io::ErrorKind::NotFound => return Self::default(),
+      Err(error) if error.kind() == ErrorKind::NotFound => return Self::default(),
       Err(error) => {
         tracing::warn!(target: TRIGGERS_LOG_TARGET, path = %path.display(), error = %error, "trigger_index_unreadable");
         return Self::default();

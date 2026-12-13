@@ -10,7 +10,7 @@
 
 use std::cmp::Ordering as CmpOrdering;
 use std::collections::{HashMap, HashSet};
-use std::fs;
+use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -267,8 +267,8 @@ impl Store {
   }
 }
 
-fn open_sessions_dir(sessions_dir: &Path) -> StoreResult<fs::File> {
-  fs::File::open(sessions_dir).map_err(|error| path_error(sessions_dir, error))
+fn open_sessions_dir(sessions_dir: &Path) -> StoreResult<File> {
+  File::open(sessions_dir).map_err(|error| path_error(sessions_dir, error))
 }
 
 /// Apply the refreshed sessions to `index` in memory, and report whether the index holds the change in place.
@@ -441,6 +441,7 @@ fn indexed_task_state<'a>(index: &'a TreeIndex, session_id: &str) -> Option<&'a 
 
 #[cfg(test)]
 mod tests {
+  use std::fs;
   use std::sync::Barrier;
   use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
   use std::thread;

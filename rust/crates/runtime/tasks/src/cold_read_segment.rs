@@ -35,6 +35,9 @@ pub fn segment_ranges(text: &str) -> Vec<(usize, usize)> {
 /// The byte offsets where `term` stands as whole segments of `text`: the term's first character starts a segment and
 /// its end ends one. A term that matches inside a longer segment is not a hit.
 pub fn whole_segment_hits(text: &str, term: &str) -> Vec<usize> {
+  if term.is_empty() || !text.contains(term) {
+    return Vec::new();
+  }
   let ranges = segment_ranges(text);
   text
     .match_indices(term)
@@ -75,13 +78,18 @@ pub fn segments(text: &str) -> Vec<&str> {
 mod tests {
   use super::*;
 
+  // Each #[ignore = "integration"] test below builds `Jieba::new()` from the 349k-entry embedded dictionary (~0.20 s
+  // per nextest process, over the 0.1 s unit gate), so Integration runs them.
+
   #[test]
+  #[ignore = "integration"]
   fn the_segments_cover_the_text_in_order() {
     let text = "放行了，这条线的主线";
     assert_eq!(segments(text).concat(), text);
   }
 
   #[test]
+  #[ignore = "integration"]
   fn a_term_is_a_hit_only_when_it_is_whole_segments() {
     // 这条线 is one segment of 这条线的 before 的, so it is a whole word.
     assert_eq!(whole_segment_hits("这条线的主线", "这条线"), [0]);

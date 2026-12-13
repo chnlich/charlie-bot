@@ -511,7 +511,11 @@ mod tests {
     latin_phrases(text, &[]).into_iter().map(|(start, end)| &text[start..end]).collect()
   }
 
+  // Tests marked #[ignore = "integration"] call `Jieba::new()` on Chinese text (~0.20 s per nextest process, over
+  // the 0.1 s unit gate), so Integration runs them.
+
   #[test]
+  #[ignore = "integration"]
   fn an_unexplained_agent_work_term_is_a_finding_and_a_known_term_is_nothing() {
     let (findings, candidates) = decided("CharlieBot 的 manager 写了这条线，Chao 放行。line 也是", &[], &[]);
     assert_eq!(findings, ["这条线", "放行", "line"]);
@@ -519,6 +523,7 @@ mod tests {
   }
 
   #[test]
+  #[ignore = "integration"]
   fn a_gloss_after_the_first_occurrence_explains_an_agent_work_term_after_optional_spaces() {
     assert!(decided("这条线（指线程）后再说", &[], &[]).0.is_empty());
     assert!(decided("这条线：指线程", &[], &[]).0.is_empty());
@@ -527,12 +532,14 @@ mod tests {
   }
 
   #[test]
+  #[ignore = "integration"]
   fn only_the_first_occurrence_decides_an_agent_work_term() {
     let (findings, _) = decided("这条线指线程。之后这条线（再次）出现", &[], &[]);
     assert_eq!(findings, ["这条线"]);
   }
 
   #[test]
+  #[ignore = "integration"]
   fn a_chinese_agent_work_term_inside_a_longer_word_is_not_a_hit() {
     // 主线 is a listed term; 主线程 is a longer word that contains it.
     assert!(decided("主线程在跑", &[], &[]).0.is_empty());
@@ -582,12 +589,14 @@ mod tests {
   }
 
   #[test]
+  #[ignore = "integration"]
   fn a_marked_term_counts_only_when_the_opening_contains_it_outside_quotes() {
     assert_eq!(decided("按意图做事是规则", &["按意图做事", "不在开头"], &[]).1, ["按意图做事"]);
     assert!(decided("「按意图做事」", &["按意图做事"], &[]).1.is_empty());
   }
 
   #[test]
+  #[ignore = "integration"]
   fn a_marked_term_reaches_the_judge_whatever_follows_it_but_a_proposed_latin_term_with_a_gloss_does_not() {
     assert_eq!(decided("按意图做事（指意图）", &["按意图做事"], &[]).1, ["按意图做事"]);
     assert_eq!(decided("按意图做事，然后 ext-4: 说明", &["按意图做事"], &[]).1, ["按意图做事"]);
@@ -596,6 +605,7 @@ mod tests {
   }
 
   #[test]
+  #[ignore = "integration"]
   fn a_marked_agent_work_term_without_a_gloss_is_a_code_finding_and_no_candidate() {
     let (findings, candidates) = decided("这条线写了，这条线之后", &["这条线"], &[]);
     assert_eq!(findings, ["这条线"]);
@@ -608,6 +618,7 @@ mod tests {
   }
 
   #[test]
+  #[ignore = "integration"]
   fn a_proposed_term_that_no_mark_holds_is_reported_and_never_a_candidate() {
     let selection = select("方向文件只列三类问题", &vocabulary(), &["方向文件".to_string()], &[], &[]).unwrap();
     assert_eq!(selection.reported_texts(), ["方向文件"]);
@@ -616,6 +627,7 @@ mod tests {
   }
 
   #[test]
+  #[ignore = "integration"]
   fn a_proposed_term_the_user_quoted_is_not_reported_even_where_the_page_repeats_it_unquoted() {
     let visible = "「方向文件」之外，方向文件只列三类问题";
     let user_texts = ["请按方向文件处理".to_string()];
@@ -627,6 +639,7 @@ mod tests {
   }
 
   #[test]
+  #[ignore = "integration"]
   fn a_proposed_term_that_a_mark_holds_is_a_candidate_and_known_or_agent_work_terms_are_not_reported() {
     let marked = ["方向文件".to_string()];
     let selection = select("方向文件只列三类问题", &vocabulary(), &["方向文件".to_string()], &marked, &[]).unwrap();
@@ -638,6 +651,7 @@ mod tests {
   }
 
   #[test]
+  #[ignore = "integration"]
   fn a_marked_known_term_reaches_the_judge_and_a_proposed_known_term_is_no_report() {
     let vocabulary = ReaderVocabulary { known_terms: vec!["take off".into(), "起飞".into()], ..vocabulary() };
     let marked = ["起飞".to_string(), "take off".to_string()];
@@ -699,6 +713,7 @@ mod tests {
   }
 
   #[test]
+  #[ignore = "integration"]
   fn the_failures_come_back_in_order_of_first_occurrence_across_code_and_judge() {
     let selection = select("放行的 ext-4 与「不转告」", &vocabulary(), &[], &["ext-4".to_string()], &[]).unwrap();
     assert_eq!(selection.candidate_texts(), ["ext-4"]);
@@ -707,12 +722,14 @@ mod tests {
   }
 
   #[test]
+  #[ignore = "integration"]
   fn a_chinese_term_followed_by_an_ordinary_verb_is_still_a_whole_word() {
     assert_eq!(decided("这条线写了草稿", &[], &[]).0, ["这条线"]);
     assert!(decided("主线程在这里", &[], &[]).0.is_empty());
   }
 
   #[test]
+  #[ignore = "integration"]
   fn a_session_id_is_a_finding_unless_its_first_occurrence_is_glossed() {
     let (findings, candidates) = decided("总控会话 · d7645e8f 写了这条线", &[], &[]);
     assert_eq!(findings, ["d7645e8f", "这条线"]);
@@ -732,6 +749,7 @@ mod tests {
   }
 
   #[test]
+  #[ignore = "integration"]
   fn an_id_never_reaches_the_judge_inside_a_phrase_or_a_proposal() {
     let (_, candidates) = decided("improve d7645e8f loop 与 总控会话 57bbd09d", &["总控会话 57bbd09d"], &[]);
     assert!(candidates.iter().all(|candidate| !candidate.contains("d7645e8f") && !candidate.contains("57bbd09d")));
@@ -739,6 +757,7 @@ mod tests {
   }
 
   #[test]
+  #[ignore = "integration"]
   fn a_chinese_term_is_whole_only_when_the_pinned_segmenter_cuts_it_so() {
     // 副主线 and 放行权 are each one segment, so neither holds 主线 or 放行 as a whole word.
     assert!(decided("副主线", &[], &[]).0.is_empty());
@@ -747,6 +766,7 @@ mod tests {
   }
 
   #[test]
+  #[ignore = "integration"]
   fn a_marked_everyday_phrase_or_dictionary_word_reaches_the_judge() {
     // The page marks these terms, so the judge decides them: the everyday and dictionary filters stand for proposals.
     assert_eq!(decided("设计保持简单", &["设计保持简单"], &[]).1, ["设计保持简单"]);
@@ -755,6 +775,7 @@ mod tests {
   }
 
   #[test]
+  #[ignore = "integration"]
   fn a_proposed_everyday_phrase_or_dictionary_word_is_no_report_and_a_noun_phrase_is() {
     let proposed = ["设计保持简单".to_string(), "退避".to_string(), "方向文件".to_string()];
     let selection = select("设计保持简单，退避，方向文件", &vocabulary(), &proposed, &[], &[]).unwrap();

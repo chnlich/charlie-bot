@@ -4,7 +4,7 @@ use charliebot_core::event_types;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_store::control_events::ACTOR_AGENT;
 use charliebot_store::metadata::SessionStatus;
-use charliebot_store::{StoreError, StoreResult};
+use charliebot_store::{Store, StoreError, StoreResult};
 use serde_json::{Map, Value};
 
 use crate::dispatch::Dispatcher;
@@ -81,7 +81,7 @@ pub async fn trigger_master(
 }
 
 async fn wake_task_node(
-  store: &charliebot_store::Store,
+  store: &Store,
   dispatcher: &Dispatcher,
   node_id: &str,
   request: TriggerMasterRequest<'_>,

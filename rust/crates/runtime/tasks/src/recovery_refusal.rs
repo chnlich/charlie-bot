@@ -3,6 +3,7 @@
 //! marker, so the next boot reads it.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use anyhow::Context;
 use charliebot_agents::upstream_refusal::is_upstream_refusal_error;
@@ -73,7 +74,7 @@ impl TaskExecutionAdapter {
   /// Write a finished boot pass's marker, with the refused set this process holds.
   pub(crate) fn write_pass_marker(
     &self,
-    home: &std::path::Path,
+    home: &Path,
     pass_started_at: UtcDateTime,
     failed_sessions: &BTreeSet<String>,
   ) -> anyhow::Result<()> {

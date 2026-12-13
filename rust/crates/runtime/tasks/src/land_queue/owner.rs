@@ -10,6 +10,7 @@ use charliebot_store::layout;
 use charliebot_store::metadata::read_metadata_value;
 use charliebot_store::trigger_files;
 use serde_json::Value;
+use tokio::process::Command;
 
 /// The longest wait a queued command registers, in seconds: the trigger cap.
 pub const WAKE_MAX_WAIT_SECS: i64 = 14400;
@@ -93,7 +94,7 @@ pub struct PendingWake {
 }
 
 async fn run_program(program: &Path, worktree: &Path, args: &[&str]) -> anyhow::Result<String> {
-  let mut command = tokio::process::Command::new(program);
+  let mut command = Command::new(program);
   command.args(args).current_dir(worktree).kill_on_drop(true);
   let output = tokio::time::timeout(CALL_TIMEOUT, command.output())
     .await

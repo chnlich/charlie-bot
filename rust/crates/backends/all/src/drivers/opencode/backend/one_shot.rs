@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use charliebot_agents::cli_base::apply_proxy_env;
+use charliebot_agents::one_shot_dir::one_shot_dir;
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_agents::transport::kill::kill_process_group;
 use charliebot_services::backend::Env;
@@ -87,10 +88,12 @@ pub(super) async fn run_one_shot(request: OpenCodeOneShotRequest) -> anyhow::Res
   args.push(model.into());
   args.push("--".into());
   args.push("Follow the task prompt in the attached file.".into());
+  // The one-shot starts in an empty directory, so opencode reads no project rule file of the caller's directory.
+  let work_dir = one_shot_dir()?;
   let spec = SpawnSpec::new(
     host.program.program.as_os_str(),
     args,
-    None,
+    Some(work_dir.path().to_path_buf()),
     env.into_iter().map(|(key, value)| (key.into(), value.into())).collect(),
     cgroup_session_id,
     cgroup_config,

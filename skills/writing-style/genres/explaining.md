@@ -5,12 +5,46 @@ rule and the pointers. The page length and folding rules live in `skills/file-se
 
 ## Vocabulary
 
+This section is the one home of the two lists that the opening and reply checks read: the agent-work terms and the terms
+the reader knows. `reader_vocabulary` loads each list from its nested names and fails when a list is missing.
+
 - Prefer commas, colons, parentheses, or restructuring over dashes in prose (code excepted), and the full form over
   contractions.
-- Text for the user names each thing in the user's own words or everyday words. Terms that the rules define for agent work
-  (such as node, line, read back, divergence, child session) stay between agents.
-- A coined concept or an unfamiliar word gets a gloss where it first appears. Each shorthand gets its gloss as the Naming
-  section of `prompts/master.md` states.
+- Text for the user names each thing in the user's own words or everyday words. A term that the rules define for agent
+  work stays in text between agents. In a page's opening, such a term takes its parenthetical or colon gloss directly
+  after its first occurrence. The agent-work terms and their established names:
+  - node, 父节点, 子节点
+  - line, 主线, 子线, 本线, 这条线
+  - read back, 读回
+  - divergence, 分歧
+  - child session, 子会话
+  - parent session, 上级会话
+  - cold read, 冷读
+  - trade-off, 取舍
+  - approver, 审批人
+  - 接手
+  - 放行
+  - Waiting on you
+- The reader knows general engineering and ML (PyTorch, SLURM, git, GPU architecture), the reader's own name, and the
+  established CharlieBot concepts:
+  - CharlieBot
+  - manager
+  - worker
+  - verify
+  - agent
+  - take off, 起飞
+  - understanding page
+  - plan page
+- A page marks each term it coins at its first use, in bold or code markup. Explain a concept the page coins, an opaque
+  internal codename, or a word a reader from another team would not know, in the sentence where it first appears, and
+  gloss each shorthand as the Naming section of `prompts/master.md` states. A term from the user's earlier messages takes
+  a gloss like any other term, unless the page quotes it as the user's own words.
+- A gloss lives in the sentence of the term's first occurrence, as a parenthetical or a colon clause; the gloss of a
+  shorthand is the bracket that Naming states. It re-hints in half a sentence when the term recurs far away. In a page's
+  opening, 「」 and “” quote marks hold only the user's words, verbatim, from this session or a session the opening links;
+  the opening check refuses any other quoted span. A term the page presents as the user's own quoted words stands as
+  quoted; any other quoted term takes a gloss like any other term. A definition list or table elsewhere on the page
+  moves the gloss away from its reader.
 
 ## Why Before What
 

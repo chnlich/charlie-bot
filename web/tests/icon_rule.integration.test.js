@@ -122,6 +122,11 @@ const EXCEPTIONS = [
   ...byFile('rust/crates/runtime/tasks/src/cold_read_probe_tests.rs', [
     ['"⚠ Individual quota reached. Please upgrade', PROVIDER_WARNING_REASON],
   ]),
+  ...byFile('rust/crates/runtime/tasks/src/cold_read_opening_terms.rs', [
+    ['const ELLIPSES: [&str; 2] = ["…", "..."];', PROSE_REASON],
+    ['let visible = "「先做…后看」是页面的话";', PROSE_REASON],
+    ['assert_eq!(decided(visible, &[], &["先做"]).0, ["先做…后看"]);', PROSE_REASON],
+  ]),
   ...byFile('rust/crates/features/artifacts/src/artifact_view.rs', [
     [' = inject_artifact_ui("<body>page</body>", "计划😀", "v1", "v2", "window.CB_ICON_TABLE = {};");', TEST_DATA_REASON],
     ['ns(r#"window.__cbcServerSessionId="\\u8ba1\\u5212\\ud83d\\ude00";"#));', TEST_DATA_REASON],

@@ -374,7 +374,7 @@ mod tests {
         pools: crate::test_support::recovery_support::rotation_pools(ids.map(str::to_string).to_vec()).0,
         calls: crate::test_support::recovery_support::rotation_pools(ids.map(str::to_string).to_vec()).1,
       },
-      ui: UiConfig { home_services: Vec::new() },
+      ui: UiConfig { home_services: Vec::new(), user_name: None },
       telegram: TelegramConfig { chat_id: None },
       remote_run: charliebot_core::config::RemoteRunConfig::default(),
       github: Default::default(),

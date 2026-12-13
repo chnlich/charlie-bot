@@ -4,26 +4,16 @@
 
 use std::path::Path;
 
-use anyhow::{Context, bail};
+use crate::master_section::master_section;
 
 /// The header that the probe input puts above the section.
 pub const BLOCK_HEADER: &str = "ACTION BOUNDARIES";
-/// The master prompt under the repo root, and the heading of its Action Boundaries section.
-const MASTER_PROMPT: &str = "prompts/master.md";
+/// The heading of the Action Boundaries section in the master prompt.
 const SECTION_HEADING: &str = "## Action Boundaries";
 
-/// The block for the probe input: the header, then the Action Boundaries section of the master prompt under `repo`, up
-/// to the next section heading.
+/// The block for the probe input: the header, then the Action Boundaries section of the master prompt under `repo`.
 pub fn action_boundaries_block(repo: &Path) -> anyhow::Result<String> {
-  let path = repo.join(MASTER_PROMPT);
-  let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-  let Some(start) = text.find(SECTION_HEADING) else {
-    bail!("{} has no `{SECTION_HEADING}` section", path.display());
-  };
-  let section = &text[start..];
-  let end =
-    section[SECTION_HEADING.len()..].find("\n## ").map_or(section.len(), |offset| SECTION_HEADING.len() + offset);
-  Ok(format!("{BLOCK_HEADER}\n{}", section[..end].trim_end()))
+  Ok(format!("{BLOCK_HEADER}\n{}", master_section(repo, SECTION_HEADING)?))
 }
 
 #[cfg(test)]
@@ -35,7 +25,7 @@ mod tests {
     let repo = tempfile::tempdir().expect("a temporary repo");
     std::fs::create_dir(repo.path().join("prompts")).expect("the prompts directory");
     std::fs::write(
-      repo.path().join(MASTER_PROMPT),
+      repo.path().join(crate::master_section::MASTER_PROMPT),
       "## Before\nkept out\n\n## Action Boundaries\nWait for a take off.\n- deleting data.\n\n## Lessons\nkept out\n",
     )
     .expect("the master prompt");

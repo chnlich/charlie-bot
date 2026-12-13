@@ -36,8 +36,12 @@ pub const SETTLE_QUESTIONS_SECTION: &str = "settle_questions";
 /// The Remaining prompt pair under `prompts/cold_read.md`.
 pub const REMAINING_SYSTEM_SECTION: &str = "remaining_system_prompt";
 pub const REMAINING_QUESTIONS_SECTION: &str = "remaining_questions";
-const OPENING_SYSTEM_SECTION: &str = "opening_system_prompt";
-const OPENING_QUESTIONS_SECTION: &str = "opening_questions";
+/// The opening check's judge prompt pair under `prompts/cold_read.md`: the registry row's pair.
+const OPENING_SYSTEM_SECTION: &str = "opening_judge_system_prompt";
+const OPENING_QUESTIONS_SECTION: &str = "opening_judge_questions";
+/// The opening check's proposal prompt pair under `prompts/cold_read.md`.
+pub const OPENING_PROPOSE_SYSTEM_SECTION: &str = "opening_propose_system_prompt";
+pub const OPENING_PROPOSE_QUESTIONS_SECTION: &str = "opening_propose_questions";
 /// The question counts of the Now-status and web-reply prompt pairs.
 pub const NOW_QUESTION_COUNT: usize = 3;
 pub const REPLY_QUESTION_COUNT: usize = 7;
@@ -47,7 +51,9 @@ pub const PAGE: &str = "page";
 pub const REPLY: &str = "reply";
 pub const ASK: &str = "ask";
 pub const ASK_OPTIONAL: &str = "ask_optional";
+/// Advisory: the answers of `settle` and `remaining` are recorded as the probe returns them, outside the reread path.
 pub const SETTLE: &str = "settle";
+/// Advisory, as `settle` is.
 pub const REMAINING: &str = "remaining";
 pub const NOW: &str = "now";
 pub const OPENING: &str = "opening";
@@ -323,6 +329,12 @@ pub fn ask_probe_input(
 /// questions. A web reply and the Now line both read through it.
 pub fn text_probe_input(text: &str, rule: &str, questions: &str) -> String {
   format!("{text}\n\n{rule}\n\n{questions}")
+}
+
+/// The whole input for a cold read of a web reply: the reply text, the READER VOCABULARY block, the SHORTHAND RULE block,
+/// then the questions.
+pub fn reply_probe_input(text: &str, vocabulary_block: &str, rule: &str, questions: &str) -> String {
+  format!("{text}\n\n{vocabulary_block}\n\n{rule}\n\n{questions}")
 }
 
 /// The settle probe's whole input: the kept items as JSON, then the turn's record, then the questions

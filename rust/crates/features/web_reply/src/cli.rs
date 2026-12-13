@@ -11,7 +11,6 @@
 //! read, the status is not stored: the verb exits 3 so the caller revises and runs it again.
 
 use std::ffi::OsString;
-use std::future::Future;
 use std::path::PathBuf;
 
 use charliebot_agents::cli_host::{CliHost, LazyHost};
@@ -26,7 +25,7 @@ use charliebot_compat::file_urls;
 use charliebot_core::event_types;
 use charliebot_core::str_methods::splitlines;
 use charliebot_core::text_repr;
-use charliebot_tasks::{cold_read, cold_read_boundaries, cold_read_optional, cold_read_shorthand};
+use charliebot_tasks::{cold_read, cold_read_boundaries, cold_read_optional, cold_read_shorthand, reader_vocabulary};
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
 
@@ -36,6 +35,7 @@ use crate::cold_read_record;
 use crate::now_claim;
 use crate::now_read::{self, NowRead, NowReading};
 use crate::opening_gate;
+use crate::probe_read::{block_on, read_probe, read_until_answer};
 use crate::remaining_rounds;
 use crate::route_paths::{
   COLD_READ_CHECK_PATH, DIALOG_PATH, REPLY_PATH, REPLY_UNREAD_PATH, STATUS_CONFIRM_PATH, STATUS_PATH,
@@ -161,8 +161,11 @@ fn reply(args: &ReplyArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
         .expect("the reply row is registered")
         .prompt_pair(&host.repo_root)
         .map_err(anyhow_exit)?;
-      let probe_prompt = cold_read::text_probe_input(&text, &rule, &questions);
-      let probe = block_on(cold_read::run_probe(host, &probe_prompt, &system_prompt))?.map_err(anyhow_exit)?;
+      let vocabulary =
+        reader_vocabulary::load(&host.repo_root, host.cfg.ui.user_name.as_deref()).map_err(anyhow_exit)?;
+      let probe_prompt = cold_read::reply_probe_input(&text, &vocabulary.block, &rule, &questions);
+      let probe =
+        read_probe(host, &probe_prompt, &system_prompt, crate::reply_rounds::read_findings).map_err(anyhow_exit)?;
       let Some(backend) = probe.backend_id else {
         for (backend, error) in &probe.attempts {
           eprintln!("attempt {backend} failed: {error}");
@@ -263,7 +266,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
   }
   let now_reading = match now_to_check {
     Some(now) => match now_read::read(host, &now, |budget, prompt, system_prompt| {
-      block_on(cold_read::run_probe_within(host, prompt, system_prompt, budget))?.map_err(anyhow_exit)
+      block_on(cold_read::run_probe_within(host, prompt, system_prompt, budget)).map_err(anyhow_exit)
     })? {
       NowRead::Answered(reading) => reading,
       NowRead::Unanswered { attempts } => {
@@ -292,10 +295,11 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
         None => None,
         Some(path) => Some(files::read_text_mode(&path)?),
       };
-      let rule = ask_rounds::item_rule(host, item).map_err(anyhow_exit)?;
+      let rule = cold_read_shorthand::item_rule(host, item).map_err(anyhow_exit)?;
       let probe_prompt = cold_read::ask_probe_input(item, linked_page.as_deref(), &rule, &boundaries, &questions)
         .map_err(anyhow_exit)?;
-      let probe = block_on(cold_read::run_probe(host, &probe_prompt, &system_prompt))?.map_err(anyhow_exit)?;
+      let probe = read_probe(host, &probe_prompt, &system_prompt, |answer| ask_rounds::holds(item, answer))
+        .map_err(anyhow_exit)?;
       let Some(backend) = probe.backend_id else {
         for (backend, error) in &probe.attempts {
           eprintln!("attempt {backend} failed: {error}");
@@ -344,7 +348,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
       }
       None => cold_read::settle_probe_input(&Value::Array(settle.clone()), &turn_text, &questions),
     };
-    let probe = block_on(cold_read::run_probe(host, &probe_prompt, &system_prompt))?.map_err(anyhow_exit)?;
+    let probe = block_on(cold_read::run_probe(host, &probe_prompt, &system_prompt)).map_err(anyhow_exit)?;
     let Some(backend) = probe.backend_id else {
       for (backend, error) in &probe.attempts {
         eprintln!("attempt {backend} failed: {error}");
@@ -387,7 +391,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
       &turn_text,
       &questions,
     );
-    let probe = block_on(cold_read::run_probe(host, &probe_prompt, &system_prompt))?.map_err(anyhow_exit)?;
+    let probe = block_on(cold_read::run_probe(host, &probe_prompt, &system_prompt)).map_err(anyhow_exit)?;
     let Some(backend) = probe.backend_id else {
       for (backend, error) in &probe.attempts {
         eprintln!("attempt {backend} failed: {error}");
@@ -514,7 +518,9 @@ fn gate_optional_items(host: &CliHost, unread: &[Value]) -> Result<(), CliExit> 
   let mut findings = Vec::new();
   for item in unread {
     let text = text_repr::value_str(field(item, "text")?);
-    let probe = block_on(cold_read_optional::probe(host, item))?.map_err(anyhow_exit)?;
+    let probe =
+      read_until_answer(|budget| block_on(cold_read_optional::probe(host, item, budget)), cold_read_optional::findings)
+        .map_err(anyhow_exit)?;
     let Some(answer) = probe.answer else {
       for (backend, error) in &probe.attempts {
         eprintln!("attempt {backend} failed: {error}");
@@ -739,15 +745,6 @@ fn or_not_set(value: &Value) -> String {
 
 fn list(value: &Value) -> Result<&Vec<Value>, CliExit> {
   value.as_array().ok_or_else(|| CliExit::error("the response carries a field that is not a list"))
-}
-
-/// Runs one async probe to completion on a single-threaded runtime owned by this process.
-fn block_on<F: Future>(future: F) -> Result<F::Output, CliExit> {
-  let runtime = tokio::runtime::Builder::new_current_thread()
-    .enable_all()
-    .build()
-    .map_err(|error| CliExit::error(error.to_string()))?;
-  Ok(runtime.block_on(future))
 }
 
 fn anyhow_exit(error: anyhow::Error) -> CliExit {

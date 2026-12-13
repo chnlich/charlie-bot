@@ -2798,9 +2798,9 @@ struct UiTextExemption {
   reason: &'static str,
 }
 
-/// The files whose Han, kana or Hangul letters are text that a model or a user reads, not product UI text. Each row
-/// names that reader. Product UI text never qualifies: a product string with such a letter is translated instead. A
-/// row whose file holds no such letter fails, so the table lists only live exemptions.
+/// The files whose Han, kana or Hangul letters are text that a model, a user or a segmenter reads, not product UI
+/// text. Each row names that reader. Product UI text never qualifies: a product string with such a letter is translated
+/// instead. A row whose file holds no such letter fails, so the table lists only live exemptions.
 const UI_TEXT_EXEMPTIONS: &[UiTextExemption] = &[
   UiTextExemption {
     file: "rust/crates/app/mock-home/src/text.rs",
@@ -2853,6 +2853,10 @@ const UI_TEXT_EXEMPTIONS: &[UiTextExemption] = &[
   UiTextExemption {
     file: "rust/crates/runtime/tasks/src/delegate_origin.rs",
     reason: "The preflight reads these Chinese task-spec terms but never displays them.",
+  },
+  UiTextExemption {
+    file: "rust/crates/runtime/tasks/src/cold_read_segment.rs",
+    reason: "The compound words that the pinned segmenter reads when it cuts Chinese text; no page or user shows them.",
   },
 ];
 

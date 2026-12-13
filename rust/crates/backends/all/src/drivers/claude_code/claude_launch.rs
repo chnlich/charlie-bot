@@ -15,6 +15,7 @@ pub const THINKING_DISPLAY_UPDATES_ENV: &str = "CLAUDE_CODE_THINKING_DISPLAY_UPD
 pub const ANTHROPIC_API_KEY_ENV: &str = "ANTHROPIC_API_KEY";
 pub const CLAUDE_CODE_OAUTH_TOKEN_ENV: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 pub const SIMPLE_SYSTEM_PROMPT_ENV: &str = "CLAUDE_CODE_SIMPLE_SYSTEM_PROMPT";
+pub const TOTAL_TOKENS_REMINDER_ENV: &str = "CLAUDE_CODE_TOTAL_TOKENS_REMINDER";
 pub const AUTO_COMPACT_DEFAULT: u64 = 433_000;
 pub const COMPACT_OUTPUT_RESERVE: u64 = 20_000;
 pub const COMPACT_CONTEXT_RESERVE: u64 = 13_000;
@@ -273,6 +274,16 @@ pub fn insert_request_env(env: &mut Env) {
   env.insert("CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK".to_string(), "1".to_string());
 }
 
+/// The environment of one `claude -p` one-shot: `env` with the total-tokens reminder off. The CLI reads that reminder's
+/// mode from the account's cached `tengu_lapis_anchor` flag in `.claude.json`, which every one-shot loads whatever its
+/// directory is. Left on, the reminder joins the user turn as `<total_tokens>15000000 tokens left</total_tokens>`, and
+/// a probe reads that line as part of its input. The variable outranks the account flag, so one-shots set it.
+pub fn one_shot_launch_env(env: &Env) -> Env {
+  let mut env = env.clone();
+  env.insert(TOTAL_TOKENS_REMINDER_ENV.to_string(), "off".to_string());
+  env
+}
+
 /// Build the Claude headless environment from the server snapshot, the run kind and the option's `context_window`. The
 /// option's window replaces the declared window of the run kind and any forwarded host value of the same variable; an
 /// option without a window keeps both.
@@ -298,9 +309,18 @@ pub fn headless_claude_env(run_kind: RunKind, context_window: Option<u64>, sourc
 
 #[cfg(test)]
 mod tests {
-  use super::{AUTO_COMPACT_WINDOW_ENV, Env, RunKind, headless_claude_env, review_non_text_read_rules};
+  use super::{AUTO_COMPACT_WINDOW_ENV, RunKind, headless_claude_env, one_shot_launch_env, review_non_text_read_rules};
   use crate::drivers::claude_code::test_support::default_backend;
-  use charliebot_services::backend::LaunchArgs;
+  use charliebot_services::backend::{Env, LaunchArgs};
+
+  #[test]
+  fn one_shot_env_turns_the_total_tokens_reminder_off_and_keeps_the_rest() {
+    let base = Env::from([("CLAUDE_CONFIG_DIR".to_string(), "/accounts/main".to_string())]);
+    let env = one_shot_launch_env(&base);
+    assert_eq!(env.get("CLAUDE_CODE_TOTAL_TOKENS_REMINDER").map(String::as_str), Some("off"));
+    assert_eq!(env.get("CLAUDE_CONFIG_DIR").map(String::as_str), Some("/accounts/main"));
+    assert!(!base.contains_key("CLAUDE_CODE_TOTAL_TOKENS_REMINDER"), "the caller's env is not changed");
+  }
 
   /// Every run kind carries the option's window when the option sets one, and the declared window when it does not. The
   /// option's window overrides a forwarded host value, and an option without one keeps that value.

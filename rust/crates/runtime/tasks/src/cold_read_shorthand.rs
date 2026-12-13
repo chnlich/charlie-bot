@@ -12,6 +12,7 @@ use std::path::Path;
 use anyhow::{Context, bail};
 use charliebot_agents::cli_host::CliHost;
 use charliebot_services::RuntimeHooks;
+use serde_json::Value;
 
 use crate::cold_read;
 
@@ -156,6 +157,13 @@ pub fn checked_ids(registry: &RuntimeHooks, home: &Path, texts: &[&str]) -> anyh
 pub fn text_rule(host: &CliHost, text: &str) -> anyhow::Result<String> {
   let checked = checked_ids(&host.registry, &host.cfg.charliebot_home, &[text])?;
   rule_block(&host.repo_root, &checked)
+}
+
+/// The SHORTHAND RULE block of a Waiting on you item: the item's text and context name the library ids the code judged.
+pub fn item_rule(host: &CliHost, item: &Value) -> anyhow::Result<String> {
+  let text = item.get("text").and_then(Value::as_str).context("a waiting item has no text")?;
+  let texts: Vec<&str> = [Some(text), item.get("context").and_then(Value::as_str)].into_iter().flatten().collect();
+  rule_block(&host.repo_root, &checked_ids(&host.registry, &host.cfg.charliebot_home, &texts)?)
 }
 
 /// The SHORTHAND RULE block of a page: the `CHECKED` line names the library ids that the page's visible text cites.

@@ -23,6 +23,7 @@ use serde_yaml::{Mapping, Value};
 use crate::accounts::{ACCOUNTS_SECTION_KEY, AccountsConfig, check_accounts, parse_accounts};
 use crate::linear_config::{LINEAR_KEY, LinearConfig};
 use crate::repo_root::{CONFIG_EXAMPLE_FILE_NAME, CONFIGS_DIR_NAME};
+use crate::ui_config::check_ui;
 use crate::{paths, text_repr};
 
 pub const CONFIG_FILENAME: &str = "config.yaml";
@@ -929,6 +930,10 @@ pub struct UiConfig {
   /// The service cards on the `/home` page, in config order. An empty list shows no service card.
   #[serde(default)]
   pub home_services: Vec<HomeService>,
+  /// The name the pages use for the user. The opening and reply checks count it as a term the reader knows
+  /// (`skills/writing-style/genres/explaining.md`, Vocabulary); unset, no name is exempt.
+  #[serde(default)]
+  pub user_name: Option<String>,
 }
 
 /// `telegram:` section. No code reads it since the cron Telegram alert was removed; it still parses so existing configs
@@ -1235,6 +1240,11 @@ pub fn load_config_file(
     ConfigError(format!("{config_path_text}: invalid config key {ACCOUNTS_SECTION_KEY}: {message}"))
   })?;
   check_accounts(&accounts).map_err(ConfigError)?;
+  let ui = typed_section(&config_path_text, UI_KEY, section(UI_KEY), || UiConfig {
+    home_services: Vec::new(),
+    user_name: None,
+  })?;
+  check_ui(UI_KEY, ui.user_name.as_deref()).map_err(ConfigError)?;
 
   Ok(CharlieBotConfig {
     charliebot_home: home.to_path_buf(),
@@ -1242,7 +1252,7 @@ pub fn load_config_file(
     server: typed_section(&config_path_text, SERVER_KEY, section(SERVER_KEY), default_server)?,
     paths: paths_config,
     backends,
-    ui: typed_section(&config_path_text, UI_KEY, section(UI_KEY), || UiConfig { home_services: Vec::new() })?,
+    ui,
     telegram: typed_section(&config_path_text, TELEGRAM_KEY, section(TELEGRAM_KEY), || TelegramConfig {
       chat_id: None,
     })?,

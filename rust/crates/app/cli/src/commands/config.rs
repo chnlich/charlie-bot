@@ -456,7 +456,10 @@ mod tests {
     let ui: Value = serde_json::from_str(get("ui", &cfg, &registry).unwrap().trim_end()).unwrap();
     assert_eq!(
       ui,
-      json!({ "home_services": [{ "name": "Svc", "description": "Desc", "url": "https://synthetic.example" }] })
+      json!({
+        "home_services": [{ "name": "Svc", "description": "Desc", "url": "https://synthetic.example" }],
+        "user_name": null,
+      })
     );
   }
 }

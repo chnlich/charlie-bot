@@ -12,8 +12,10 @@
     "home/config.yaml": "server:\n  port: {port}\nbackends:\n  pools:\n    - {id: pool, label: Pool, rule: rotate, members: [claude-light]}\n  calls:\n    worker: pool\n    improve: pool\n    verify: pool\n    review: pool\n    cold_read: pool\n    probe: pool\n    autoname: pool\n    triage: pool\n  options:\n    - id: claude-light\n      label: CC Light\n      type: cc-claude\n      model: claude-light-test\n",
     "home/sessions/abc/": "",
     "home/sessions/abc/artifacts/plan_01.html": "<section><p>The goal and reason are clear.</p></section>",
+    "repo/skills/writing-style/genres/explaining.md": "{file:skills/writing-style/genres/explaining.md}",
     "repo/prompts/cold_read.md": "{file:prompts/cold_read.md}",
-    "bin/claude": "#!/bin/sh\nprompt=$(/bin/cat)\nprintf '%s\\n' 'none'\n"
+    "repo/prompts/master.md": "{file:prompts/master.md}",
+    "bin/claude": "#!/bin/sh\nprompt=$(/bin/cat)\ncase \"$prompt\" in\n  *CANDIDATES*)\n    printf '%s\\n' \"$prompt\" | {\n      in_list=0\n      while IFS= read -r line; do\n        if [ \"$line\" = CANDIDATES ]; then in_list=1; continue; fi\n        if [ \"$in_list\" = 1 ]; then\n          [ -z \"$line\" ] && break\n          printf '%s | PASS\\n' \"$line\"\n        fi\n      done\n    } ;;\n  *) printf '%s\\n' 'none' ;;\nesac\n"
   },
   "env": {
     "PATH": "{root}/bin"

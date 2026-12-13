@@ -235,6 +235,13 @@ pub fn encode_line(value: &Value) -> String {
   line
 }
 
+/// The form that `encode_line` writes for `text` inside a JSON string: its escapes and its non-ASCII characters, without
+/// the enclosing quotes. A line that holds `text` as a string value holds this form.
+pub fn encode_string_body(text: &str) -> String {
+  let encoded = text_repr::json_dumps(&Value::String(text.to_owned()), &APPEND_JSON);
+  encoded[1..encoded.len() - 1].to_owned()
+}
+
 /// Append one JSON line with non-ASCII kept as is, and sync its data to disk.
 ///
 /// Returns the number of bytes the append wrote. A caller that keeps a count of the file's lines can check that its own

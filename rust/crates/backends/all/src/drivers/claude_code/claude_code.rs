@@ -23,6 +23,7 @@ use serde_json::{Map, Value};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use charliebot_agents::cli_base::{CapturedEvents, SKIP_PERMISSIONS_FLAG};
+use charliebot_agents::one_shot_dir::one_shot_dir;
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_agents::transport::kill::kill_process_group;
 use charliebot_agents::transport::spawn::{ChildStdin, SpawnSetup, SpawnSpec, spawn_with_setup};
@@ -408,24 +409,37 @@ impl ClaudeCodeBackend {
     let system_file = SystemPromptFile::write(system)?;
     let command = self.one_shot_command(&system_file.path);
     let env = one_shot_env_from(self.claude_config_dir.as_deref(), base_env)?;
-    run_one_shot_process(&command, &env, prompt, timeout, self.cgroup_session_id.as_deref(), &self.cgroup_config).await
+    let work_dir = one_shot_dir()?;
+    run_one_shot_process(
+      &command,
+      &env,
+      work_dir.path(),
+      prompt,
+      timeout,
+      self.cgroup_session_id.as_deref(),
+      &self.cgroup_config,
+    )
+    .await
   }
 }
 
-/// Run a `claude -p` text one-shot to completion and return its trimmed stdout. The process group is killed on
-/// timeout, and a non-zero exit reports the child's stderr.
+/// Run a `claude -p` text one-shot to completion and return its trimmed stdout. The process starts in `cwd`, an empty
+/// one-shot directory, with the total-tokens reminder off (`claude_launch::one_shot_launch_env`). The process group is
+/// killed on timeout, and a non-zero exit reports the child's stderr.
 async fn run_one_shot_process(
   command: &[String],
   env: &Env,
+  cwd: &Path,
   prompt: &str,
   timeout: Option<Duration>,
   cgroup_session_id: Option<&str>,
   cgroup_config: &SessionCgroupConfig,
 ) -> anyhow::Result<String> {
+  let env = claude_launch::one_shot_launch_env(env);
   let spec = SpawnSpec::new(
     &command[0],
     command[1..].iter().map(OsString::from).collect(),
-    None,
+    Some(cwd.to_path_buf()),
     env.iter().map(|(name, value)| (OsString::from(name), OsString::from(value))).collect::<HashMap<_, _>>(),
     cgroup_session_id.map(str::to_string),
     cgroup_config.clone(),
@@ -491,7 +505,8 @@ fn one_shot_argv(model_args: &[String], system_file: &str) -> Vec<String> {
 }
 
 /// The system prompt of one text one-shot, written to a file for `--system-prompt-file`. The file lives in its own
-/// temporary directory, which is removed when this guard drops, after the one-shot's process has ended.
+/// temporary directory, apart from the one-shot's working directory, which must stay empty. The directory is removed
+/// when this guard drops, after the one-shot's process has ended.
 struct SystemPromptFile {
   _directory: TempDir,
   path: String,
@@ -821,9 +836,11 @@ impl AgentBackend for AnthropicEndpointBackend {
       let system_file = SystemPromptFile::write(system)?;
       let command = self.one_shot_command(&system_file.path);
       let env = self.one_shot_env(base_env)?;
+      let work_dir = one_shot_dir()?;
       run_one_shot_process(
         &command,
         &env,
+        work_dir.path(),
         prompt,
         timeout,
         self.backend.cgroup_session_id.as_deref(),

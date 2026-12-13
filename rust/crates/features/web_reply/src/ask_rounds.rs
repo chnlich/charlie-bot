@@ -8,7 +8,6 @@
 use std::collections::HashSet;
 
 use anyhow::Context;
-use charliebot_agents::cli_host::CliHost;
 use charliebot_core::event_types::{COLD_READ_CHECK, USER};
 use charliebot_services::FeatureContext;
 use charliebot_store::CompactValue;
@@ -63,14 +62,6 @@ fn log_of(events: &[CompactValue]) -> AskLog {
     });
   }
   AskLog { accepted, window }
-}
-
-/// The SHORTHAND RULE block of an item's read: the item's text and context name the library ids the code judged.
-pub(crate) fn item_rule(host: &CliHost, item: &Value) -> anyhow::Result<String> {
-  let text = item.get("text").and_then(Value::as_str).context("a waiting item has no text")?;
-  let texts: Vec<&str> = [Some(text), item.get("context").and_then(Value::as_str)].into_iter().flatten().collect();
-  let checked = cold_read_shorthand::checked_ids(&host.registry, &host.cfg.charliebot_home, &texts)?;
-  cold_read_shorthand::rule_block(&host.repo_root, &checked)
 }
 
 /// The hold lines of an item's read: one for each code that its CODES line lists.

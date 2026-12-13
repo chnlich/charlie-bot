@@ -1,0 +1,3 @@
+The opening check now names only the terms that the page leaves unexplained. Session ids are findings unless the page
+glosses them, and the judge never sees an id. The acceptance runs come next, and their result comes back to you in
+this conversation.

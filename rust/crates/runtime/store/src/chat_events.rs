@@ -236,6 +236,35 @@ pub fn session_log_paths(session_dir: &Path) -> io::Result<Vec<PathBuf>> {
   Ok(paths)
 }
 
+/// The events of the chat event logs of `session_dirs` whose line holds one of `texts` as a JSON string value. Each
+/// session's logs are read in `session_log_paths` order (archives first, then the live log), and each log is read once
+/// for all `texts`. A line that holds none is not decoded. `before_line` runs before each line, and its error stops the
+/// read.
+pub fn events_containing_text(
+  session_dirs: &[PathBuf],
+  texts: &[&str],
+  mut before_line: impl FnMut() -> anyhow::Result<()>,
+) -> anyhow::Result<Vec<Value>> {
+  anyhow::ensure!(texts.iter().all(|text| !text.is_empty()), "an empty text would match every line of a log");
+  let finders: Vec<memchr::memmem::Finder<'static>> = texts
+    .iter()
+    .map(|text| memchr::memmem::Finder::new(ndjson::encode_string_body(text).as_bytes()).into_owned())
+    .collect();
+  let mut events = Vec::new();
+  for session_dir in session_dirs {
+    for path in session_log_paths(session_dir)? {
+      for line in read_chat_lines(&path, LineRule::PerLine)? {
+        before_line()?;
+        let line = line?;
+        if finders.iter().any(|finder| finder.find(line.text.as_bytes()).is_some()) {
+          events.push(line.decode()?);
+        }
+      }
+    }
+  }
+  Ok(events)
+}
+
 /// One chat event appended as a line and synced to disk. The file and its directory are created when absent.
 /// Returns the bytes the append wrote, which a caller that counts the log's lines needs.
 pub fn append_event(path: &Path, event: &Value) -> StoreResult<usize> {
@@ -296,7 +325,10 @@ mod tests {
 
   use crate::metadata::UtcDateTime;
 
-  use super::{LineRule, LogLine, LogReadError, decode_line, event_timestamp, find_in_lines, is_chat_events_archive};
+  use super::{
+    LineRule, LogLine, LogReadError, decode_line, event_timestamp, events_containing_text, find_in_lines,
+    is_chat_events_archive,
+  };
 
   /// A reader that counts the bytes it consumes, so the test can prove the walk stops at the matching line.
   struct CountingBufRead<R> {
@@ -549,5 +581,40 @@ mod tests {
       parse_line_compact(b"{\"text\": \"ok\xff\"}").map(|compact| compact.to_value()),
       Some(serde_json::json!({"text": "ok\u{fffd}"}))
     );
+  }
+
+  #[test]
+  fn events_containing_text_reads_the_archives_then_the_live_log_once_and_stops_at_its_error() {
+    use crate::layout;
+
+    let session = tempfile::tempdir().unwrap();
+    let archives = layout::archives_dir(session.path());
+    std::fs::create_dir_all(&archives).unwrap();
+    std::fs::write(archives.join("chat_events.20261201.jsonl"), "{\"type\": \"user\", \"content\": \"早先读意图\"}\n")
+      .unwrap();
+    let live = layout::chat_events_path(session.path());
+    std::fs::create_dir_all(live.parent().unwrap()).unwrap();
+    std::fs::write(
+      &live,
+      "{\"type\": \"user\", \"content\": \"今天放行\"}\n{\"type\": \"assistant\", \"content\": \"无关\"}\n",
+    )
+    .unwrap();
+    let dirs = vec![session.path().to_path_buf()];
+
+    let mut lines_read = 0;
+    let found = events_containing_text(&dirs, &["读意图", "放行"], || {
+      lines_read += 1;
+      Ok(())
+    })
+    .unwrap();
+
+    assert_eq!(
+      found.iter().map(|event| event["content"].as_str().unwrap()).collect::<Vec<_>>(),
+      ["早先读意图", "今天放行"]
+    );
+    assert_eq!(lines_read, 3, "each line is read once, archives and live log together");
+    assert!(events_containing_text(&dirs, &["不存在"], || Ok(())).unwrap().is_empty());
+    assert!(events_containing_text(&dirs, &[""], || Ok(())).is_err(), "an empty text matches every line");
+    assert!(events_containing_text(&dirs, &["读意图"], || anyhow::bail!("past the deadline")).is_err());
   }
 }

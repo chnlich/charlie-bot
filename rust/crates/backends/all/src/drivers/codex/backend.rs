@@ -37,6 +37,7 @@ use crate::shared::cli_driver::{CliBackend, CliDriver};
 use charliebot_agents::cli_base::prepend_path_dir;
 use charliebot_agents::gh_wrapper;
 use charliebot_agents::one_shot::{assistant_text, frame_system_prompt};
+use charliebot_agents::one_shot_dir::one_shot_dir;
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_agents::transport::kill::kill_process_group;
 use charliebot_agents::transport::spawn::{
@@ -290,10 +291,12 @@ impl CodexBackend {
     // user's `~/.local/bin` first, where the personal gh lives.
     let mut env = self.prepare_env(base_env.clone());
     gh_wrapper::require_gh_wrapper(&mut env)?;
+    // The one-shot starts in an empty directory, so codex reads no AGENTS.md of the caller's directory.
+    let work_dir = one_shot_dir()?;
     let spec = SpawnSpec::new(
       command[0].clone(),
       command[1..].iter().map(OsString::from).collect(),
-      None,
+      Some(work_dir.path().to_path_buf()),
       env.into_iter().map(|(name, value)| (OsString::from(name), OsString::from(value))).collect::<HashMap<_, _>>(),
       self.cgroup_session_id.clone(),
       self.cgroup_config.clone(),

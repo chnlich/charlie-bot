@@ -12,6 +12,7 @@ use serde_json::{Map, Value};
 use crate::cold_read::{self, ASK_OPTIONAL, LightProbe};
 use crate::cold_read_answer;
 use crate::cold_read_format::ITEM_JSON;
+use crate::cold_read_reread;
 
 /// The number of questions the optional check answers: one.
 const QUESTION_COUNT: usize = 1;
@@ -28,11 +29,11 @@ pub fn probe_input(item: &Value, questions: &str) -> String {
   format!("{}\n\n{questions}", text_repr::json_dumps(&Value::Object(fields), &ITEM_JSON))
 }
 
-/// Runs the optional probe on one item: the probe outcome, whose answer names each phrase the item quotes.
-pub async fn probe(host: &CliHost, item: &Value) -> anyhow::Result<LightProbe> {
+/// Runs the optional probe on one item within `budget`: the probe outcome, whose answer names each phrase the item quotes.
+pub async fn probe(host: &CliHost, item: &Value, budget: &cold_read_reread::ReadBudget) -> anyhow::Result<LightProbe> {
   let (system_prompt, questions) =
     cold_read::row(ASK_OPTIONAL).expect("the ask-optional row is registered").prompt_pair(&host.repo_root)?;
-  cold_read::run_probe(host, &probe_input(item, &questions), &system_prompt).await
+  cold_read::run_probe_within(host, &probe_input(item, &questions), &system_prompt, budget).await
 }
 
 /// The verbatim phrases that a probe answer quotes, in order. A reading whose verdict is none quotes none, whatever

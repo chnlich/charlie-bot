@@ -1,26 +1,37 @@
 //! The opening check: a cold read of the page's opening content that names each term it leaves a reader unable to
 //! explain.
 //!
-//! The probe reads plan section 1, or a page genre's opening conclusion, and nothing else. A term explained only further
-//! down therefore stays unexplained here. Two callers run the check and refuse on a listed term before anything is
-//! stored: the first registration of a plan lineage (`charliebot plan present`), and the web status set of each linked
-//! page that is not a plan page. A plan page's section 1 was checked at its lineage's first registration.
+//! The probe reads plan section 1, or a page genre's opening conclusion, and nothing else. A term explained only
+//! further down therefore stays unexplained here. Code decides the quoted spans the user did not write, the listed
+//! agent-work terms that no gloss explains, and the session ids (`cold_read_opening_terms`). The page's marked terms
+//! (`cold_read_coined`) and the Latin phrases that remain are the candidates. The judge decides them by a majority of
+//! `JUDGE_VOTES` independent calls on the same input, run in parallel (`cold_read_judge_vote`); a candidate list that
+//! is empty makes no judge call. A proposal call is a best-effort extra: the terms it names that no mark holds are
+//! reported, not decided. An off-form answer of any call is a reader fault that is read again for that call
+//! (`cold_read_reread::read_until_readable`), then ends the check with an error. Two callers run the check and refuse
+//! on a term before anything is stored: the first registration of a plan lineage (`charliebot plan present`), and the
+//! web status set of each linked page that is not a plan page. A plan page's section 1 was checked at its lineage's
+//! first registration.
 
-use std::io::ErrorKind;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use charliebot_agents::cli_host::CliHost;
-use charliebot_core::event_types;
 use charliebot_html::{EventKind, VOID_TAGS, parse_with};
-use charliebot_store::chat_events::{self, LineRule};
-use charliebot_store::layout;
 
-use crate::cold_read::{self, OPENING, VISIBLE_TEXT_HEADER};
+use crate::cold_read::{
+  self, OPENING, OPENING_PROPOSE_QUESTIONS_SECTION, OPENING_PROPOSE_SYSTEM_SECTION, VISIBLE_TEXT_HEADER,
+};
 use crate::cold_read_answer;
+use crate::cold_read_coined;
+use crate::cold_read_judge_vote::{self, CandidateVote};
+use crate::cold_read_opening_terms;
+use crate::cold_read_probe;
+use crate::cold_read_reread;
+use crate::reader_vocabulary;
 
 /// The file-name prefix of a plan page: the plan genre's `<genre>_` file name.
 pub const PLAN_FILE_PREFIX: &str = "plan_";
-
 /// Whether `file_name` names a plan page, whose section 1 the first registration already checked.
 pub fn is_plan_page(file_name: &str) -> bool {
   file_name.rsplit('/').next().unwrap_or(file_name).starts_with(PLAN_FILE_PREFIX)
@@ -33,25 +44,6 @@ pub fn page_opening<'a>(page: &'a str, file_name: &str) -> anyhow::Result<&'a st
     return first_element_source(page, "header", "p", Some("sub"));
   }
   first_section(page)
-}
-
-/// The latest user-authored message in the session, which supplies only the words the opening reader already knows.
-pub fn latest_user_words(session_dir: &Path) -> anyhow::Result<String> {
-  let path = layout::chat_events_path(session_dir);
-  let lines = match chat_events::read_lines(&path, LineRule::PerLine) {
-    Ok(lines) => lines,
-    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(String::new()),
-    Err(error) => return Err(error.into()),
-  };
-  let mut latest = None;
-  for line in lines {
-    let line = line?;
-    let event = line.decode()?;
-    if event_types::is_real_user_message(&event) {
-      latest = event.get("content").and_then(serde_json::Value::as_str).map(str::to_owned);
-    }
-  }
-  Ok(latest.unwrap_or_default())
 }
 
 /// The source of the page's first `section` element, its tags included. Nested sections stay inside it.
@@ -148,30 +140,230 @@ fn first_element_source<'a>(
   anyhow::bail!("the page has no matching <{tag}> element to check")
 }
 
-/// The probe input for one opening block and the user's words, then the questions, joined by blank lines.
-pub fn probe_input(opening: &str, user_words: &str, questions: &str) -> anyhow::Result<String> {
-  Ok(format!("{VISIBLE_TEXT_HEADER}\n{}\n\nUSER WORDS\n{user_words}\n\n{questions}", cold_read::visible_text(opening)?))
+/// The proposal call's input: the opening's VISIBLE TEXT, the READER VOCABULARY block, then the questions.
+pub fn propose_input(visible: &str, vocabulary_block: &str, questions: &str) -> String {
+  format!("{VISIBLE_TEXT_HEADER}\n{visible}\n\n{vocabulary_block}\n\n{questions}")
 }
 
-/// The unexplained terms of one opening block: the opening probe runs on it, and its answer is parsed. A probe that no
-/// light backend answers fails the check, with each failed attempt in the message.
-pub fn check_opening(host: &CliHost, opening: &str, user_words: &str) -> anyhow::Result<Vec<String>> {
-  let (system_prompt, questions) =
+/// The judge input that every vote receives: the VISIBLE TEXT, the READER VOCABULARY block, a CANDIDATES block with one
+/// term per line, then the questions.
+pub fn judge_input(visible: &str, vocabulary_block: &str, candidates: &[String], questions: &str) -> String {
+  format!(
+    "{VISIBLE_TEXT_HEADER}\n{visible}\n\n{vocabulary_block}\n\nCANDIDATES\n{}\n\n{questions}",
+    candidates.join("\n")
+  )
+}
+
+/// One model call of the check: its name, its seconds, the pool member that answered, and each member that failed before
+/// that answer with its error. A call with no answer is an error of the check, so its trace is not kept.
+pub struct CallTrace {
+  pub name: &'static str,
+  pub secs: f64,
+  pub backend: Option<String>,
+  pub attempts: Vec<(String, String)>,
+}
+
+/// What each step of one opening check produced. `failed` is the check's finding list.
+pub struct OpeningTrace {
+  /// The terms the proposal call named.
+  pub proposed: Vec<String>,
+  /// Every answer the proposal call read, in order: a reader fault is read again, so the last one is `proposal`'s.
+  pub proposal_reads: Vec<String>,
+  /// The terms code decided as findings, in order of first occurrence. The judge does not see them.
+  pub findings: Vec<String>,
+  /// The candidates that the judge votes received, in order. Empty when no candidate survived code's selection.
+  pub candidates: Vec<String>,
+  /// The judge input that every vote received: the prompt with the candidates. `None` when no judge call ran.
+  pub judge_input: Option<String>,
+  /// Each vote's reads in order, off-form reads included, one list per vote in vote order. Empty when no judge call
+  /// ran.
+  pub judge_reads: Vec<Vec<String>>,
+  /// Each vote's accepted answer, in vote order. Empty when no judge call ran.
+  pub judge_replies: Vec<String>,
+  /// Each candidate's verdict in each vote and its majority, in candidate order. Empty when no judge call ran.
+  pub judge_votes: Vec<CandidateVote>,
+  /// The check's findings: code's findings and the candidates the judge's majority fails, in order of first occurrence.
+  pub failed: Vec<String>,
+  /// The proposal's terms that no mark holds. They are reported, and they decide nothing.
+  pub reported: Vec<String>,
+  /// The model calls that ran, in order, with their seconds and members.
+  pub calls: Vec<CallTrace>,
+}
+
+/// The verdict of one opening block: the terms that refuse the page, and the proposal's terms that no mark holds.
+pub struct OpeningVerdict {
+  pub failed: Vec<String>,
+  pub reported: Vec<String>,
+}
+
+/// The verdict of one opening block; see `trace_opening`.
+pub fn check_opening(host: &CliHost, opening: &str, session_dir: &Path) -> anyhow::Result<OpeningVerdict> {
+  let trace = trace_opening(host, opening, session_dir)?;
+  Ok(OpeningVerdict { failed: trace.failed, reported: trace.reported })
+}
+
+/// One opening check with each step's output. The page's `?session=` links and `session_dir` supply the user's words
+/// that quoted spans may stand for. The calls and the log reads share one `ReadBudget` of `COLD_READ_TOTAL_TIMEOUT`,
+/// and each attempt of a call runs inside it. A call that no light backend answers fails the check, with each failed
+/// attempt in the message; an answer that is off-form is read again (`cold_read_reread::read_until_readable`), and the
+/// last off-form read ends the check with a reader-fault error.
+pub fn trace_opening(host: &CliHost, opening: &str, session_dir: &Path) -> anyhow::Result<OpeningTrace> {
+  let budget = cold_read_reread::ReadBudget::new(cold_read::COLD_READ_TOTAL_TIMEOUT);
+  let visible = cold_read::visible_text(opening)?;
+  let vocabulary = reader_vocabulary::load(&host.repo_root, host.cfg.ui.user_name.as_deref())?;
+  let (propose_system, propose_questions) =
+    cold_read::load_prompt_pair(&host.repo_root, OPENING_PROPOSE_SYSTEM_SECTION, OPENING_PROPOSE_QUESTIONS_SECTION)?;
+  let (judge_system, judge_questions) =
     cold_read::row(OPENING).expect("the opening row is registered").prompt_pair(&host.repo_root)?;
-  let prompt = probe_input(opening, user_words, &questions)?;
   let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-  let probe = runtime.block_on(cold_read::run_probe(host, &prompt, &system_prompt))?;
+  let mut calls = Vec::new();
+
+  let propose_prompt = propose_input(&visible, &vocabulary.opening_block, &propose_questions);
+  let mut proposal_reads = Vec::new();
+  let proposal = cold_read_reread::read_until_readable(
+    budget.remaining(),
+    |read_budget| {
+      let (answer, call) = runtime.block_on(ask(host, "proposal", &propose_prompt, &propose_system, read_budget))?;
+      calls.push(call);
+      proposal_reads.push(answer.clone());
+      Ok(answer)
+    },
+    |answer| cold_read_answer::parse_term_list(answer).err().map(|error| format!("{error:#}")),
+    |tries, reason| anyhow::anyhow!("cold-read reader fault after {tries} reads: {reason}"),
+  )?;
+  let proposed = cold_read_answer::parse_term_list(&proposal)?;
+
+  let mut session_dirs = vec![session_dir.to_path_buf()];
+  session_dirs.extend(cold_read_opening_terms::linked_session_dirs(opening, &host.cfg.sessions_dir())?);
+  let segments = cold_read_opening_terms::quoted_segments(&visible)?;
+  let user_texts = cold_read_opening_terms::user_texts(&session_dirs, &segments, || {
+    cold_read_probe::budget_left(&budget, &[]).map(|_| ())
+  })?;
+  let marked = cold_read_coined::marked_terms(opening)?;
+  let selection = cold_read_opening_terms::select(&visible, &vocabulary, &proposed, &marked, &user_texts)?;
+  let findings: Vec<String> = selection.findings.iter().map(|term| term.text.clone()).collect();
+  let reported = selection.reported_texts();
+  let candidates = selection.candidate_texts();
+  if cold_read_judge_vote::vote_count(&candidates) == 0 {
+    let failed = selection.failed(&[]);
+    return Ok(OpeningTrace {
+      proposed,
+      proposal_reads,
+      findings,
+      candidates,
+      judge_input: None,
+      judge_reads: Vec::new(),
+      judge_replies: Vec::new(),
+      judge_votes: Vec::new(),
+      failed,
+      reported,
+      calls,
+    });
+  }
+
+  let judge_prompt = judge_input(&visible, &vocabulary.opening_block, &candidates, &judge_questions);
+  let votes = judge_votes(host, &judge_prompt, &judge_system, &candidates, budget.remaining())?;
+  let mut judge_reads = Vec::new();
+  let mut judge_replies = Vec::new();
+  let mut failed_per_vote = Vec::new();
+  for vote in votes {
+    calls.extend(vote.calls);
+    judge_reads.push(vote.reads);
+    judge_replies.push(vote.answer);
+    failed_per_vote.push(vote.failed);
+  }
+  let tally = cold_read_judge_vote::tally(&candidates, &failed_per_vote);
+  let failed = selection.failed(&cold_read_judge_vote::majority_failed(&tally));
+  Ok(OpeningTrace {
+    proposed,
+    proposal_reads,
+    findings,
+    candidates,
+    judge_input: Some(judge_prompt),
+    judge_reads,
+    judge_replies,
+    judge_votes: tally,
+    failed,
+    reported,
+    calls,
+  })
+}
+
+/// One judge vote: its reads, its calls with their traces, its accepted answer and the candidates that answer fails.
+struct JudgeVote {
+  reads: Vec<String>,
+  calls: Vec<CallTrace>,
+  answer: String,
+  failed: Vec<String>,
+}
+
+/// The judge votes of one check: `cold_read_judge_vote::vote_count` votes on the same prompt. Each vote runs on its own
+/// thread with its own runtime, so the calls run in parallel, and every vote shares the `total` time left in the check's
+/// budget. A vote whose call fails ends the check with that call's error, as a single call would.
+fn judge_votes(
+  host: &CliHost,
+  prompt: &str,
+  system_prompt: &str,
+  candidates: &[String],
+  total: Duration,
+) -> anyhow::Result<Vec<JudgeVote>> {
+  std::thread::scope(|scope| {
+    let handles: Vec<_> = (0..cold_read_judge_vote::vote_count(candidates))
+      .map(|_| scope.spawn(|| judge_vote(host, prompt, system_prompt, candidates, total)))
+      .collect();
+    handles.into_iter().map(|handle| handle.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))).collect()
+  })
+}
+
+/// One judge vote: its answer is read until it reads (`cold_read_reread::read_until_readable`), within `total`.
+fn judge_vote(
+  host: &CliHost,
+  prompt: &str,
+  system_prompt: &str,
+  candidates: &[String],
+  total: Duration,
+) -> anyhow::Result<JudgeVote> {
+  let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+  let mut reads = Vec::new();
+  let mut calls = Vec::new();
+  let answer = cold_read_reread::read_until_readable(
+    total,
+    |read_budget| {
+      let (answer, call) = runtime.block_on(ask(host, "judge", prompt, system_prompt, read_budget))?;
+      calls.push(call);
+      reads.push(answer.clone());
+      Ok(answer)
+    },
+    |answer| cold_read_opening_terms::failed_terms(answer, candidates).err().map(|error| format!("{error:#}")),
+    |tries, reason| anyhow::anyhow!("cold-read reader fault after {tries} reads: {reason}"),
+  )?;
+  let failed = cold_read_opening_terms::failed_terms(&answer, candidates)?;
+  Ok(JudgeVote { reads, calls, answer, failed })
+}
+
+/// One call of the check: the answer of the first light backend that answers within the budget, with the call's
+/// trace. A call that no backend answers is an error, which names each failed attempt.
+async fn ask(
+  host: &CliHost,
+  name: &'static str,
+  prompt: &str,
+  system_prompt: &str,
+  budget: &cold_read_reread::ReadBudget,
+) -> anyhow::Result<(String, CallTrace)> {
+  let started = Instant::now();
+  let probe = cold_read::run_probe_within(host, prompt, system_prompt, budget).await?;
+  let trace = CallTrace {
+    name,
+    secs: started.elapsed().as_secs_f64(),
+    backend: probe.backend_id.clone(),
+    attempts: probe.attempts.clone(),
+  };
   let Some(answer) = probe.answer else {
     let attempts: Vec<String> =
       probe.attempts.iter().map(|(backend, error)| format!("attempt {backend} failed: {error}")).collect();
     anyhow::bail!("no light backend answered the opening check\n{}", attempts.join("\n"));
   };
-  terms_of_answer(&answer)
-}
-
-/// The unexplained terms of a probe answer, in the order the answer gives them. An answer that lists none returns none.
-pub fn terms_of_answer(answer: &str) -> anyhow::Result<Vec<String>> {
-  cold_read_answer::parse_term_list(answer)
+  Ok((answer, trace))
 }
 
 /// The refusal lines for one page: one `FAIL opening` line per unexplained term, naming the page. Empty when no term is
@@ -183,13 +375,21 @@ pub fn refusal_lines(page_label: &str, terms: &[String]) -> Vec<String> {
     .collect()
 }
 
+/// The note lines for one page: one `NOTE opening` line per proposed term that no mark holds. A note decides nothing and
+/// refuses nothing; it names a term that the page should mark at its first use.
+pub fn report_lines(page_label: &str, reported: &[String]) -> Vec<String> {
+  reported
+    .iter()
+    .map(|term| format!("NOTE opening ({page_label}): {term} is not marked where the page first uses it"))
+    .collect()
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
 
   const PLAN_OPENING: &str =
     "现行长期变更单只覆盖 A–D；可成交评测需要同批快照，所以在 D 读回后增加 E，并请用户批准完整修订单。";
-  const TERMS: [&str; 3] = ["长期变更单", "同批快照", "可成交评测"];
 
   fn plan_page(opening: &str) -> String {
     format!(
@@ -229,68 +429,31 @@ mod tests {
   }
 
   #[test]
-  fn latest_user_words_uses_the_most_recent_user_message() {
-    let session_dir = tempfile::tempdir().unwrap();
-    let path = layout::chat_events_path(session_dir.path());
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let events = [
-      serde_json::json!({"type": "user", "content": "first user wording"}),
-      serde_json::json!({"type": "assistant", "content": "agent reply"}),
-      serde_json::json!({"type": "user", "content": "latest user wording"}),
-    ];
-    let lines = events.iter().map(serde_json::Value::to_string).collect::<Vec<_>>().join("\n");
-    std::fs::write(&path, lines).unwrap();
-
-    assert_eq!(latest_user_words(session_dir.path()).unwrap(), "latest user wording");
-  }
-
-  #[test]
-  fn latest_user_words_is_empty_when_the_session_has_no_log() {
-    let session_dir = tempfile::tempdir().unwrap();
-    assert!(latest_user_words(session_dir.path()).unwrap().is_empty());
-  }
-
-  #[test]
-  fn the_probe_reads_only_the_first_section_so_a_later_explanation_does_not_count() {
+  fn the_check_reads_only_the_first_section_so_a_later_explanation_does_not_count() {
     let page = plan_page(PLAN_OPENING);
-    let input = probe_input(first_section(&page).unwrap(), "user terms", "questions").unwrap();
+    let input = propose_input(&cold_read::visible_text(first_section(&page).unwrap()).unwrap(), "BLOCK", "questions");
     assert!(input.contains(PLAN_OPENING), "{input}");
     assert!(!input.contains("后文解释"), "{input}");
     assert!(input.ends_with("\n\nquestions"), "{input}");
-    assert!(input.contains("USER WORDS\nuser terms"), "{input}");
+    assert!(input.contains("\n\nBLOCK\n\n"), "{input}");
+  }
+
+  #[test]
+  fn the_judge_input_lists_each_candidate_on_its_own_line_before_the_questions() {
+    let candidates = ["这条线".to_string(), "agent".to_string()];
+    let input = judge_input("visible", "BLOCK", &candidates, "questions");
+    assert!(input.ends_with("\n\nCANDIDATES\n这条线\nagent\n\nquestions"), "{input}");
   }
 
   #[test]
   fn an_unexplained_opening_names_each_term_in_the_refusal() {
-    let answer = "长期变更单\n同批快照\n可成交评测";
-    let terms = terms_of_answer(answer).unwrap();
-    assert_eq!(terms, TERMS);
+    let terms = ["长期变更单".to_string(), "同批快照".to_string()];
     let lines = refusal_lines("plan_01.html", &terms);
-    assert_eq!(lines.len(), TERMS.len());
-    for term in TERMS {
-      assert!(lines.iter().any(|line| line.contains(term)), "{term} missing from {lines:?}");
+    assert_eq!(lines.len(), terms.len());
+    for term in terms {
+      assert!(lines.iter().any(|line| line.contains(&term)), "{term} missing from {lines:?}");
     }
-  }
-
-  #[test]
-  fn recorded_answers_that_name_the_same_terms_give_the_same_findings() {
-    // Two runs judged one opening: one quoted its terms and repeated one, the other listed them bare in another order.
-    let quoted = terms_of_answer("\"长期变更单\"\n同批快照\n可成交评测\n长期变更单").unwrap();
-    let bare = terms_of_answer("可成交评测\n长期变更单\n「同批快照」").unwrap();
-    assert_eq!(quoted, TERMS);
-    assert_eq!(quoted.iter().collect::<std::collections::BTreeSet<_>>(), bare.iter().collect());
-  }
-
-  #[test]
-  fn an_opening_that_explains_every_term_passes() {
-    assert!(terms_of_answer("none").unwrap().is_empty());
     assert!(refusal_lines("plan_01.html", &[]).is_empty());
-  }
-
-  #[test]
-  fn a_none_line_beside_a_term_refuses_the_answer() {
-    assert!(terms_of_answer("同批快照\nnone").is_err());
-    assert!(terms_of_answer("   \n").is_err());
   }
 
   #[test]
@@ -298,5 +461,22 @@ mod tests {
     assert!(is_plan_page("plan_01.html"));
     assert!(!is_plan_page("waiting_page.html"));
     assert!(!is_plan_page("explain_page.html"));
+  }
+
+  #[test]
+  fn charliebot_and_the_configured_user_name_pass_the_check_of_a_plan_section() {
+    // `plan present` and `web status set` select with the same vocabulary, read from the Vocabulary section of the
+    // repo's explaining.md and the configured `ui.user_name`. The concept listed there and the name pass; no proposal
+    // is involved.
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+    let vocabulary = reader_vocabulary::load(&repo, Some("Morgan")).unwrap();
+    let page = plan_page("CharlieBot 的 manager 与 Morgan 的 worker 在这份计划里推进。");
+    let visible = cold_read::visible_text(first_section(&page).unwrap()).unwrap();
+    let selection = cold_read_opening_terms::select(&visible, &vocabulary, &[], &[], &[]).unwrap();
+    assert!(selection.findings.is_empty(), "{:?}", selection.failed(&[]));
+    // The heading's own words are the judge's to decide; the concept and the name are known, so no candidate holds them.
+    for known in ["CharlieBot", "manager", "worker", "Morgan"] {
+      assert!(!selection.candidate_texts().iter().any(|candidate| candidate == known), "{known}");
+    }
   }
 }

@@ -636,7 +636,7 @@ mod tests {
         scratch_dir: "/synthetic/scripts".to_string(),
       },
       backends: BackendsConfig { routing: None, options, pools, calls: CallsConfig::default() },
-      ui: UiConfig { home_services: Vec::new() },
+      ui: UiConfig { home_services: Vec::new(), user_name: None },
       telegram: TelegramConfig { chat_id: None },
       remote_run: charliebot_core::config::RemoteRunConfig::default(),
       github: Default::default(),

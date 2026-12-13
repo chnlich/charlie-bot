@@ -443,7 +443,7 @@ mod tests {
           visible: true,
         }],
       },
-      ui: UiConfig { home_services: Vec::new() },
+      ui: UiConfig { home_services: Vec::new(), user_name: None },
       telegram: TelegramConfig { chat_id: None },
       remote_run: charliebot_core::config::RemoteRunConfig::default(),
       github: Default::default(),

@@ -360,7 +360,7 @@ fn config(home: &Path) -> CharlieBotConfig {
       pools: Vec::new(),
       calls: charliebot_core::config::CallsConfig::default(),
     },
-    ui: UiConfig { home_services: Vec::new() },
+    ui: UiConfig { home_services: Vec::new(), user_name: None },
     telegram: TelegramConfig { chat_id: None },
     remote_run: charliebot_core::config::RemoteRunConfig::default(),
     github: Default::default(),
@@ -472,15 +472,15 @@ fn load_error(value: &Value) -> String {
 }
 
 /// The three damaged copies of the non-ASCII snapshot and their load errors. The body-ref copy recomputes its hash,
-/// so only the body-ref check can fail.
+/// so only the body-ref check can fail. The count copy stores 0, which no content measures, so its message names only
+/// the measured count.
 fn damaged_errors(snapshot: &PromptSnapshot) -> Value {
   let good = snapshot.to_json_dict();
-  let count = good["char_count"].as_u64().expect("char_count is a number") + 1;
   let mut body_damaged = snapshot.clone();
   body_damaged.blocks[0] = PromptBlock { body_ref: "1".repeat(64), ..body_damaged.blocks[0].clone() };
   json!({
     "hash": load_error(&with_field(&good, "prompt_hash", json!("0".repeat(64)))),
-    "char_count": load_error(&with_field(&good, "char_count", json!(count))),
+    "char_count": load_error(&with_field(&good, "char_count", json!(0))),
     "body_ref": load_error(&body_damaged.to_json_dict()),
   })
 }
@@ -520,18 +520,20 @@ fn snapshots_match_the_recorded_server_output_byte_for_byte() {
       expected_case["snapshot"]["char_count"] = json!(text.chars().count());
     }
   }
-  let damaged_hash = expected["cases"]
-    .as_array()
-    .unwrap()
-    .iter()
-    .find(|case| case["name"] == DAMAGED_CASE)
-    .unwrap()["snapshot"]["prompt_hash"]
-    .as_str()
-    .unwrap();
-  let hash_error = expected["from_json_errors"]["hash"].as_str().unwrap().replace("$DAMAGED_HASH", damaged_hash);
+  // The damaged messages take their hashes and counts from the materialized text, as the cases above do.
+  let damaged_case = expected["cases"].as_array().unwrap().iter().find(|case| case["name"] == DAMAGED_CASE).unwrap();
+  let damaged_snapshot = &damaged_case["snapshot"];
+  let damaged_hash = damaged_snapshot["prompt_hash"].as_str().unwrap().to_owned();
+  let measured = damaged_snapshot["char_count"].to_string();
+  let block_hash = sha256_hex(damaged_snapshot["blocks"][0]["text"].as_str().unwrap());
+  let errors = &expected["from_json_errors"];
+  let hash_error = errors["hash"].as_str().unwrap().replace("$DAMAGED_HASH", &damaged_hash);
+  let count_error = errors["char_count"].as_str().unwrap().replace("$CHAR_COUNT", &measured);
+  let body_error = errors["body_ref"].as_str().unwrap().replace("$BODY_REF", &block_hash);
   expected["from_json_errors"]["hash"] = json!(hash_error);
+  expected["from_json_errors"]["char_count"] = json!(count_error);
+  expected["from_json_errors"]["body_ref"] = json!(body_error);
   assert_eq!(expected["cases"].as_array().unwrap().len(), cases.len());
-  assert!(expected["from_json_errors"]["body_ref"].is_string());
 
   let registry = registry();
   let checkout = RepoRoot::new(Some(repo_root().into_os_string())).expect("repo root is valid");
@@ -611,7 +613,9 @@ fn regenerate_fixture() {
     let mut case_value: Value = serde_json::from_str(&text).unwrap();
     if case.name == DAMAGED_CASE {
       let hash = snapshot.prompt_hash();
-      damaged = Some((hash, snapshot));
+      let mut materialized = case_value.clone();
+      materialize_paths(&mut materialized, prepared.home.path(), &repo_root());
+      damaged = Some((hash, snapshot, materialized));
     }
     if let Some(blocks) = case_value.pointer_mut("/snapshot/blocks").and_then(Value::as_array_mut) {
       for block in blocks {
@@ -622,8 +626,20 @@ fn regenerate_fixture() {
     case_value["snapshot"]["char_count"] = json!("$CHAR_COUNT");
     results.push(case_value);
   }
-  let (damaged_hash, damaged) = damaged.expect("the damaged case is in the matrix");
-  let from_json = json_dumps(&damaged_errors(&damaged), &DEFAULT_STYLE).replace(&damaged_hash, "$DAMAGED_HASH");
+  let (damaged_hash, damaged, materialized) = damaged.expect("the damaged case is in the matrix");
+  // The count and the block hash measure the materialized text, which names the checkout path, so the fixture keeps
+  // their placeholders for the comparison to fill.
+  let texts: Vec<&str> = materialized["snapshot"]["blocks"]
+    .as_array()
+    .expect("the damaged case's blocks")
+    .iter()
+    .map(|block| block["text"].as_str().expect("a block text"))
+    .collect();
+  let measured = texts.join("\n\n").chars().count();
+  let from_json = json_dumps(&damaged_errors(&damaged), &DEFAULT_STYLE)
+    .replace(&damaged_hash, "$DAMAGED_HASH")
+    .replace(&format!("content measures {measured}"), "content measures $CHAR_COUNT")
+    .replace(&sha256_hex(texts[0]), "$BODY_REF");
   fixture["expected"] =
     json!({"cases": results, "from_json_errors": serde_json::from_str::<Value>(&from_json).unwrap()});
   fs::write(&fixture_path, serde_json::to_string_pretty(&fixture).unwrap() + "\n").expect("the fixture writes");

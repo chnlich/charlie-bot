@@ -23,7 +23,7 @@ pub async fn agent_one_shot_text(
 ) -> anyhow::Result<String> {
   built.launch.instructions_file = None;
   built.launch.instructions_content = None;
-  let cwd = charliebot_core::tempdir::mkdtemp("charliebot-oneshot-")?;
+  let cwd = crate::one_shot_dir::one_shot_dir()?;
   let result = FinalResult::default();
   let runner = AgentRunner::new(&built.backend_type, built.backend, built.launch.clone());
   let mut request = RunRequest::new(

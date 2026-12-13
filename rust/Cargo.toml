@@ -90,6 +90,8 @@ http-body = "1"
 http-body-util = "0.1"
 hyper-util = { version = "0.1", features = ["client-proxy"] }
 ignore = "0.4"
+# Pinned: the segmenter and its embedded dictionary come with the crate, so a version pin pins the segmentation.
+jieba-rs = "=0.10.4"
 matchit = "0.9"
 md-5 = "0.10"
 minijinja = { version = "2", features = ["loader", "json"] }

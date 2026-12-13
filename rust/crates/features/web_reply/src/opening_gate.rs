@@ -14,8 +14,8 @@ use serde_json::Value;
 /// and exits 3. Pages that are not served from this host, and plan pages, pass without a probe.
 pub fn gate(host: &CliHost, session_id: &str, unread: &[Value]) -> Result<(), CliExit> {
   let session_dir = paths::realpath(&host.cfg.sessions_dir().join(session_id));
-  let user_words = cold_read_opening::latest_user_words(&session_dir).map_err(anyhow_exit)?;
   let mut lines = Vec::new();
+  let mut notes = Vec::new();
   for item in unread {
     let link = item.get("link").and_then(Value::as_str);
     let Some(path) = file_urls::host_file(link).map_err(CliExit::error)? else {
@@ -27,8 +27,13 @@ pub fn gate(host: &CliHost, session_id: &str, unread: &[Value]) -> Result<(), Cl
     }
     let page = files::read_text_mode(&path)?;
     let section = cold_read_opening::page_opening(&page, &file_name).map_err(anyhow_exit)?;
-    let terms = cold_read_opening::check_opening(host, section, &user_words).map_err(anyhow_exit)?;
-    lines.extend(cold_read_opening::refusal_lines(&path.display().to_string(), &terms));
+    let verdict = cold_read_opening::check_opening(host, section, &session_dir).map_err(anyhow_exit)?;
+    let label = path.display().to_string();
+    notes.extend(cold_read_opening::report_lines(&label, &verdict.reported));
+    lines.extend(cold_read_opening::refusal_lines(&label, &verdict.failed));
+  }
+  for line in &notes {
+    eprintln!("{line}");
   }
   if lines.is_empty() {
     return Ok(());

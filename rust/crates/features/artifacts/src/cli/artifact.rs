@@ -25,7 +25,7 @@ use charliebot_store::metadata::{
   TaskProfile, TaskType,
 };
 use charliebot_tasks::cold_read;
-use charliebot_tasks::cold_read_reread::{self, Judgment};
+use charliebot_tasks::cold_read_reread;
 use charliebot_tasks::cold_read_shorthand;
 use charliebot_tasks::routes as task_routes;
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
@@ -399,10 +399,7 @@ fn read_until_readable(
   cold_read_reread::read_until_readable(
     cold_read::COLD_READ_TOTAL_TIMEOUT,
     read,
-    |probe| match probe.answer.as_deref().map(cold_read_reread::judge) {
-      Some(Judgment::ReaderFault(reason)) => Some(reason),
-      _ => None,
-    },
+    |probe| probe.answer.as_deref().and_then(cold_read_reread::reader_fault),
     |tries, reason| {
       CliExit::error(format!(
         "cold-read reader fault after {tries} reads: {reason}; the page got no verdict, so run the check again"
@@ -441,6 +438,8 @@ mod tests {
   use std::os::unix::fs::PermissionsExt;
   use std::sync::{Arc, Mutex};
 
+  use charliebot_tasks::cold_read_reread::READER_FAULT_TRIES;
+
   use super::*;
   use crate::test_support::{StubTasteHooks, plan_page, repo_root};
   use charliebot_agents::backend_pool::BackendPool;
@@ -448,7 +447,6 @@ mod tests {
   use charliebot_services::child_env::AgentBaseEnvironment;
   use charliebot_services::taste_hooks::{PageForksSource, TasteHooks};
   use charliebot_store::Store;
-  use charliebot_tasks::cold_read_reread::READER_FAULT_TRIES;
 
   /// The agent base environment the CLI's composition root builds, so a spawn from this host resolves `gh` to the
   /// wrapper.

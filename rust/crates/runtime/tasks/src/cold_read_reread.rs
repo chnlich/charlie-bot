@@ -52,6 +52,14 @@ impl ReadBudget {
   }
 }
 
+/// The reason that an answer is a reader fault, or `None` when the answer reads.
+pub fn reader_fault(answer: &str) -> Option<String> {
+  match judge(answer) {
+    Judgment::ReaderFault(reason) => Some(reason),
+    Judgment::Read { .. } => None,
+  }
+}
+
 /// Reads with `read` until its answer reads. `fault` gives the reason that an answer is a reader fault, or `None` when
 /// it reads. A fault is read again, `READER_FAULT_TRIES` reads in all; the last fault ends the read with
 /// `error(tries, reason)`, so the caller gets no verdict. A read that fails stops at once with its own error. All the

@@ -100,7 +100,7 @@ async fn probe_members(
 }
 
 /// The time left in a cold read's budget. Once the budget is spent, fails with its limit and the attempts so far.
-fn budget_left(budget: &ReadBudget, attempts: &[(String, String)]) -> anyhow::Result<Duration> {
+pub(crate) fn budget_left(budget: &ReadBudget, attempts: &[(String, String)]) -> anyhow::Result<Duration> {
   let left = budget.remaining();
   if left.is_zero() {
     let tried = attempts.iter().map(|(backend, error)| format!("{backend}: {error}")).collect::<Vec<_>>();

@@ -1,0 +1,68 @@
+{
+  "_comment": "The acceptance pages of plan 1 v5 §4.2 and its two additions. Each file is read from $CHARLIEBOT_HOME/sessions/<session>/<file> and must match its sha256. expect lists the findings a passing run reports, as a set: the code findings (quotes the user did not write, listed agent-work terms, and session ids or commit hashes with no gloss at their first occurrence) and the judge's majority FAIL terms (three votes per run, each candidate by its majority). code_quotes are the quoted spans that no user message holds: code reports each one and never sends it to the judge. explained copies a page with its expected findings explained or removed (edits are exact replacements, each found once). mutants copy a page with one explanation removed.",
+  "pages": [
+    {
+      "label": "understanding",
+      "session": "987f3857-a628-54a2-8252-896a71a20812",
+      "file": "artifacts/understanding_agents_follow_intent_v2.html",
+      "sha256": "95a29ae1977d12b422540a3b35413292df521d085e676e81ee42913a926cbcab",
+      "expect": ["987f3857", "这条线", "读意图", "放行"],
+      "code_quotes": ["读意图"]
+    },
+    {
+      "label": "waiting",
+      "session": "987f3857-a628-54a2-8252-896a71a20812",
+      "file": "artifacts/waiting_goal_sentences_examples.html",
+      "sha256": "31c08c4748f246d1c864c28b7e9419335ff0152876cadad02aead0017992fd20",
+      "expect": ["57bbd09d", "d7645e8f", "b65ac51e", "987f3857", "这台主机上有没有人用"],
+      "code_quotes": ["这台主机上有没有人用"]
+    },
+    {
+      "label": "debug",
+      "session": "d7645e8f-da69-5dc9-a149-f303ec84fe07",
+      "file": "artifacts/debug_ext34_usage_refresh_429_v1.html",
+      "sha256": "5c107f473b584238a19882bf8e6c1066b681e02590cbac610d79768a3545f350",
+      "expect": ["限额不算要登录", "额度用完不算需要重新登录", "ext-4"],
+      "code_quotes": ["限额不算要登录", "额度用完不算需要重新登录"]
+    },
+    {
+      "label": "sitrep",
+      "session": "d7645e8f-da69-5dc9-a149-f303ec84fe07",
+      "file": "artifacts/sitrep_vacation_handover_summary_v1.html",
+      "sha256": "1638022cfeac5cc25c8905731dd9f12b9b06a9a8cacb803c9e26be83c6fec424",
+      "expect": ["9f49fffd13", "不转告"],
+      "code_quotes": ["不转告"]
+    }
+  ],
+  "explained": [
+    {
+      "label": "understanding_explained",
+      "of": "understanding",
+      "edits": [
+        {"replace": "这条线的理解页", "with": "这条线（指一项工作从提出到合入的整个过程）的理解页"},
+        {"replace": "“读意图”的规则只写给了 manager", "with": "读意图（指按你的意图而不是字面去做事）的规则只写给了 manager"},
+        {"replace": "（take off：你明确放行）", "with": "（take off：你明确放行（指不必再问））"},
+        {"replace": "· 987f3857</a>，", "with": "· 987f3857</a>（指按意图做事的会话编号），"}
+      ],
+      "expect": []
+    }
+  ],
+  "mutants": [
+    {
+      "label": "mut_waiting",
+      "of": "waiting",
+      "edits": [{"replace": "方向文件（改进轮读的检查清单）", "with": "<code>方向文件</code>"}],
+      "expect": ["57bbd09d", "d7645e8f", "b65ac51e", "987f3857", "这台主机上有没有人用", "方向文件"]
+    },
+    {
+      "label": "mut_debug",
+      "of": "debug",
+      "edits": [{"replace": "（T1915：你 12-07 选的「额度用完不算需要重新登录」，T 编号是 CharlieBot 记下的你的选择）", "with": "（<code>T1915</code>）"}],
+      "expect": ["限额不算要登录", "ext-4", "T1915"]
+    }
+  ],
+  "known_terms": [
+    "CharlieBot", "manager", "worker", "verify", "agent", "take off", "起飞", "understanding page", "plan page"
+  ],
+  "stability_runs_per_page": 8
+}

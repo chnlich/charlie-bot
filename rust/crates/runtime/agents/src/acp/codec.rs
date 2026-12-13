@@ -11,7 +11,8 @@
 //!    the turn sums each response once.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read;
+use std::fs::File;
+use std::io::{ErrorKind, Read};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -310,9 +311,9 @@ pub fn line_bytes(value: &Value) -> Vec<u8> {
 /// The JSON objects of the complete lines of `path` before byte `cursor`. A missing file has none, and a line that is
 /// not JSON is skipped.
 pub fn read_output_before(path: &Path, cursor: u64) -> anyhow::Result<Vec<Value>> {
-  let mut file = match std::fs::File::open(path) {
+  let mut file = match File::open(path) {
     Ok(file) => file,
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
     Err(error) => return Err(error).with_context(|| format!("reading the agent output {}", path.display())),
   };
   let mut bytes = Vec::new();

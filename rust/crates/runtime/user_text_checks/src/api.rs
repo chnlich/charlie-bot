@@ -1,6 +1,7 @@
 //! The checks' public surface: the check names, the violation a check reports, and the checker for a reply or a page.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::Path;
 
 use anyhow::{Context as AnyhowContext, anyhow};
@@ -98,7 +99,7 @@ impl UserTextChecks {
           }
         }
       }
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+      Err(error) if error.kind() == ErrorKind::NotFound => {}
       Err(error) => {
         return Err(error).with_context(|| {
           format!("could not read session directories at {}", sessions_path.display())

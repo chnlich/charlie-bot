@@ -11,7 +11,7 @@ use charliebot_store::run_records::RunRecord;
 
 use crate::git;
 use crate::land::delivery::Delivery;
-use crate::land::{self, GitHub, LandingRecord};
+use crate::land::{self, GitHub, LandingRecord, TaskLanding};
 use crate::review_text;
 use crate::work_branch;
 
@@ -77,7 +77,7 @@ pub(crate) async fn landing_for_work(work_run: &RunRecord, session_dir: &Path) -
   let target = review_text::review_landing_target(base_branch);
   let settled = match land::read_landing_record(session_dir)? {
     Some(record) => {
-      let ctx = land::TaskLanding::for_work(work_run, session_dir).await?;
+      let ctx = TaskLanding::for_work(work_run, session_dir).await?;
       Some(land::standing::settle(&GitHub, &ctx, record, None).await?)
     }
     None => None,

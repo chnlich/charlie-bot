@@ -68,9 +68,15 @@
   code { font-family:var(--mono); background:var(--panel2); border:1px solid var(--bd);
     border-radius:4px; padding:1px 5px; font-size:12.5px; white-space:nowrap }
   .hero { display:grid; grid-template-columns:repeat(auto-fit,minmax(168px,1fr)); gap:12px; margin:0 0 4px }
-  .heroCard { background:var(--panel); border:1px solid var(--bd); border-radius:12px; padding:14px 16px; min-width:0 }
+  .heroCard { background:var(--panel); border:1px solid var(--bd); border-radius:12px; padding:14px 16px; min-width:0;
+    container-type:inline-size }
   .heroCard .lab { font-size:12px; color:var(--mut); margin:0 0 2px }
-  .heroCard .val { font-size:34px; line-height:1.1; font-weight:640; letter-spacing:-1px; font-variant-numeric:tabular-nums }
+  /* A week-over-week change can carry a long figure, such as +169654.7%, which is wider than the card's
+     content box at 1920 px (about 170 px). The value shrinks with its card's content box:
+     18 cqi of that box keeps the longest value inside the card's padding. A content box of 189 px or more
+     keeps the 34 px size. */
+  .heroCard .val { font-size:min(34px, 18cqi); line-height:1.1; font-weight:640; letter-spacing:-1px;
+    font-variant-numeric:tabular-nums }
   /* Every secondary figure on this page reads in the body muted tone. --mut2 falls
      under the 4.5:1 floor for text this small. It renders 3.70:1 on the white card
      and 3.38:1 on the page background. The --mut tone renders 5.77:1 and 5.28:1,

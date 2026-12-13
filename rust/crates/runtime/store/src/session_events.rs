@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::{Arc, Mutex as StdMutex};
 
 use serde_json::{Map, Value, json};
@@ -132,7 +133,7 @@ impl Store {
   pub async fn subscribe_session_before_load<T, F, Fut>(&self, session_id: &str, load: F) -> (Subscription, T)
   where
     F: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = T>,
+    Fut: Future<Output = T>,
   {
     let _event_guard = self.event_lock(session_id).await;
     let subscription = self.subscribe(&streaming::session_channel(session_id));

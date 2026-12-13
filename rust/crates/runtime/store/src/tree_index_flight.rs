@@ -15,6 +15,7 @@ use charliebot_core::logging::STORE_LOG_TARGET;
 use std::sync::Arc;
 use std::sync::Weak;
 use std::sync::atomic::Ordering;
+use std::thread::Builder;
 use std::time::Instant;
 
 use crate::task_tree::{TREE_INDEX_TTL, build_tree_index_until};
@@ -177,7 +178,7 @@ impl Store {
     let Some(store) = self.tree_index_self.get().and_then(Weak::upgrade) else { return false };
     let Some(leader) = self.tree_index_flight.try_begin() else { return true };
     let generation = self.task_tree_generation.load(Ordering::Acquire);
-    let spawned = std::thread::Builder::new().name("task-tree-index-refresh".to_string()).spawn(move || {
+    let spawned = Builder::new().name("task-tree-index-refresh".to_string()).spawn(move || {
       // The guard moves into the thread, so a spawn that fails drops it here and the flight clears as well.
       let _leader = leader;
       if store.renew_stale_tree_index(generation) {

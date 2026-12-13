@@ -57,10 +57,16 @@ pub fn expanduser(path: &str) -> String {
   let home = if end == 1 {
     match process_home() {
       Some(home) => Some(home.to_string_lossy().into_owned()),
-      None => User::from_uid(nix::unistd::getuid()).ok().flatten().map(|user| user.dir.to_string_lossy().into_owned()),
+      None => User::from_uid(nix::unistd::getuid())
+        .ok()
+        .flatten()
+        .map(|user| user.dir.to_string_lossy().into_owned()),
     }
   } else {
-    User::from_name(&path[1..end]).ok().flatten().map(|user| user.dir.to_string_lossy().into_owned())
+    User::from_name(&path[1..end])
+      .ok()
+      .flatten()
+      .map(|user| user.dir.to_string_lossy().into_owned())
   };
   match home {
     None => path.to_string(),
@@ -96,7 +102,8 @@ pub fn expanduser_under(path: &str, home: Option<&Path>) -> Option<PathBuf> {
 /// with the components after it. A symlink loop leaves the looping link unresolved.
 pub fn realpath(path: &Path) -> PathBuf {
   let filename = path.as_os_str().as_bytes();
-  let mut rest: Vec<Option<Vec<u8>>> = filename.split(|b| *b == b'/').rev().map(|part| Some(part.to_vec())).collect();
+  let mut rest: Vec<Option<Vec<u8>>> =
+    filename.split(|b| *b == b'/').rev().map(|part| Some(part.to_vec())).collect();
   let mut part_count = rest.len();
   let mut resolved: Vec<u8> = if filename.starts_with(b"/") {
     b"/".to_vec()
@@ -161,7 +168,8 @@ pub fn realpath(path: &Path) -> PathBuf {
     seen.insert(candidate.clone(), None);
     rest.push(Some(candidate));
     rest.push(None);
-    let target_parts: Vec<Vec<u8>> = target.split(|b| *b == b'/').map(|part| part.to_vec()).collect();
+    let target_parts: Vec<Vec<u8>> =
+      target.split(|b| *b == b'/').map(|part| part.to_vec()).collect();
     part_count += target_parts.len();
     rest.extend(target_parts.into_iter().rev().map(Some));
   }
@@ -204,7 +212,9 @@ pub fn is_executable(path: &Path) -> bool {
 /// The first executable `name` on `search_path`, a `PATH` value: its entries are searched in order, and an entry
 /// that holds no executable — or that cannot be read — is skipped.
 pub fn executable_on_path(name: &str, search_path: &OsStr) -> Option<PathBuf> {
-  std::env::split_paths(search_path).map(|directory| directory.join(name)).find(|candidate| is_executable(candidate))
+  std::env::split_paths(search_path)
+    .map(|directory| directory.join(name))
+    .find(|candidate| is_executable(candidate))
 }
 
 /// The data file beside a fake program's symlink: the behavior of every role the program plays.
@@ -256,7 +266,10 @@ mod tests {
   #[test]
   fn expanduser_under_reads_the_supplied_home_for_a_tilde_prefix() {
     let home = Path::new("/synthetic/home");
-    assert_eq!(expanduser_under("~/.claude-b", Some(home)), Some(PathBuf::from("/synthetic/home/.claude-b")));
+    assert_eq!(
+      expanduser_under("~/.claude-b", Some(home)),
+      Some(PathBuf::from("/synthetic/home/.claude-b"))
+    );
     assert_eq!(expanduser_under("/abs/.claude", Some(home)), Some(PathBuf::from("/abs/.claude")));
     assert_eq!(expanduser_under("~user/.claude", Some(home)), Some(PathBuf::from("~user/.claude")));
     assert_eq!(expanduser_under("~", Some(home)), Some(PathBuf::from("/synthetic/home")));
@@ -266,7 +279,10 @@ mod tests {
     );
     assert_eq!(expanduser_under("~", Some(Path::new("/"))), Some(PathBuf::from("/")));
     assert_eq!(expanduser_under("~/claude", Some(Path::new("/"))), Some(PathBuf::from("/claude")));
-    assert_eq!(expanduser_under("~//cache", Some(home)), Some(PathBuf::from("/synthetic/home/cache")));
+    assert_eq!(
+      expanduser_under("~//cache", Some(home)),
+      Some(PathBuf::from("/synthetic/home/cache"))
+    );
     assert_eq!(expanduser_under("~/", Some(home)), Some(PathBuf::from("/synthetic/home")));
     assert_eq!(expanduser_under("~/.claude-b", None), None);
   }

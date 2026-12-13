@@ -121,7 +121,8 @@ pub fn atomic_write_stream<E: From<std::io::Error>>(
 /// file never sits at a wider mode.
 pub fn atomic_write_mode(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
   let name = path.file_name().expect("an atomic write target names a file").to_string_lossy();
-  let directory = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+  let directory =
+    path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
   let temporary = path.with_file_name(format!(".{name}.{}.tmp", Uuid::new_v4().simple()));
   let result = (|| {
     let mut file = OpenOptions::new().write(true).create_new(true).mode(mode).open(&temporary)?;
@@ -168,10 +169,13 @@ pub fn atomic_build_mode<E: From<std::io::Error>>(
 /// Whether `name` has the shape of the sibling that the builders above give a write: `.<name>.<uuid hex>.tmp`. A
 /// listing of a directory that a write is filling skips these, because a crash mid-write can leave one behind.
 pub fn is_sibling_name(name: &OsStr) -> bool {
-  let Some(stem) = name.to_str().and_then(|text| text.strip_prefix('.')?.strip_suffix(".tmp")) else {
+  let Some(stem) = name.to_str().and_then(|text| text.strip_prefix('.')?.strip_suffix(".tmp"))
+  else {
     return false;
   };
-  stem.rsplit_once('.').is_some_and(|(_, uuid)| uuid.len() == 32 && uuid.bytes().all(|byte| byte.is_ascii_hexdigit()))
+  stem
+    .rsplit_once('.')
+    .is_some_and(|(_, uuid)| uuid.len() == 32 && uuid.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
 /// Append `line` to `path`, creating the file with the access bits `mode` when it is absent, and sync its data before
@@ -192,7 +196,8 @@ pub fn append_line(path: &Path, line: &[u8], mode: u32) -> std::io::Result<usize
 
 fn append_line_locked(path: &Path, line: &[u8], mode: u32) -> std::io::Result<usize> {
   let file = OpenOptions::new().create(true).read(true).append(true).mode(mode).open(path)?;
-  let mut file = Flock::lock(file, FlockArg::LockExclusive).map_err(|(_, errno)| io::Error::from(errno))?;
+  let mut file =
+    Flock::lock(file, FlockArg::LockExclusive).map_err(|(_, errno)| io::Error::from(errno))?;
   let before = file.metadata()?.len();
   let separate_tail = if before == 0 {
     false
@@ -222,7 +227,10 @@ fn append_line_locked(path: &Path, line: &[u8], mode: u32) -> std::io::Result<us
 fn roll_back_append(file: &File, before: u64, error: io::Error) -> io::Error {
   let kind = error.kind();
   match file.set_len(before) {
-    Ok(()) => io::Error::new(kind, format!("append failed; file rolled back to its {before} bytes: {error}")),
+    Ok(()) => io::Error::new(
+      kind,
+      format!("append failed; file rolled back to its {before} bytes: {error}"),
+    ),
     Err(truncate) => io::Error::new(
       kind,
       format!(
@@ -243,7 +251,8 @@ pub struct ExclusiveLock {
 /// belongs to the open file description, so a second call on the same path waits in this process too.
 pub fn lock_exclusive(path: &Path) -> io::Result<ExclusiveLock> {
   let file = OpenOptions::new().create(true).read(true).write(true).truncate(false).open(path)?;
-  let file = Flock::lock(file, FlockArg::LockExclusive).map_err(|(_, errno)| io::Error::from(errno))?;
+  let file =
+    Flock::lock(file, FlockArg::LockExclusive).map_err(|(_, errno)| io::Error::from(errno))?;
   Ok(ExclusiveLock { _file: file })
 }
 
@@ -256,7 +265,8 @@ pub fn page_bytes() -> u64 {
       let page_bytes = nix::unistd::sysconf(SysconfVar::PAGE_SIZE)
         .expect("sysconf(_SC_PAGESIZE) must succeed")
         .expect("sysconf(_SC_PAGESIZE) must report a page size");
-      let page_bytes = u64::try_from(page_bytes).expect("sysconf(_SC_PAGESIZE) must return a positive page size");
+      let page_bytes =
+        u64::try_from(page_bytes).expect("sysconf(_SC_PAGESIZE) must return a positive page size");
       NonZeroU64::new(page_bytes).expect("sysconf(_SC_PAGESIZE) must return a positive page size")
     })
     .get()
@@ -308,7 +318,8 @@ pub fn read_or_map_file(path: &Path) -> io::Result<Option<FileBytes>> {
     return Ok(None);
   }
   if len <= READ_WHOLE_MAX_BYTES {
-    let mut bytes = Vec::with_capacity(usize::try_from(len).expect("a small file's length fits in usize"));
+    let mut bytes =
+      Vec::with_capacity(usize::try_from(len).expect("a small file's length fits in usize"));
     file.read_to_end(&mut bytes)?;
     return Ok(Some(FileBytes::Read(bytes)));
   }
@@ -326,7 +337,8 @@ mod tests {
     let directory = tempfile::tempdir().expect("the test directory is created");
     let path = directory.path().join("state.lock");
     let held = lock_exclusive(&path).expect("the first lock is granted");
-    let second = OpenOptions::new().read(true).write(true).open(&path).expect("the lock file opens again");
+    let second =
+      OpenOptions::new().read(true).write(true).open(&path).expect("the lock file opens again");
     assert!(
       Flock::lock(second, FlockArg::LockExclusiveNonblock).is_err(),
       "a second non-blocking lock is refused while the first is held"
@@ -395,7 +407,8 @@ mod tests {
   /// This test binary, run again for the test `name` alone. A file-size limit is set inside the child, because
   /// `RLIMIT_FSIZE` applies to the whole process and must not reach the other tests of this binary.
   fn child_command(name: &str) -> std::process::Command {
-    let mut command = std::process::Command::new(std::env::current_exe().expect("the test binary path is known"));
+    let mut command =
+      std::process::Command::new(std::env::current_exe().expect("the test binary path is known"));
     command.args(["--exact", &format!("fsutil::tests::{name}"), "--nocapture"]);
     command
   }
@@ -415,7 +428,11 @@ mod tests {
     let soft = bytes.unwrap_or(current.rlim_max);
     let limit = libc::rlimit { rlim_cur: soft, rlim_max: current.rlim_max };
     // SAFETY: `setrlimit` only reads the live local `limit`; a value it rejects returns -1, which the assert reports.
-    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limit) }, 0, "the file-size limit is set");
+    assert_eq!(
+      unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limit) },
+      0,
+      "the file-size limit is set"
+    );
   }
 
   #[test]
@@ -438,7 +455,10 @@ mod tests {
     set_file_size_limit(Some(before + 10));
     let record = format!("{{\"id\":\"second\",\"content\":\"{}\"}}\n", "x".repeat(200));
     let error = append_line(&path, record.as_bytes(), 0o666).expect_err("the short write fails");
-    assert!(error.to_string().contains(&path.display().to_string()), "the error names the file: {error}");
+    assert!(
+      error.to_string().contains(&path.display().to_string()),
+      "the error names the file: {error}"
+    );
     assert_eq!(
       std::fs::metadata(&path).expect("the file exists").len(),
       before,
@@ -451,7 +471,8 @@ mod tests {
     let ids: Vec<String> = text
       .lines()
       .map(|line| {
-        let event: serde_json::Value = serde_json::from_str(line).expect("every line is a JSON record");
+        let event: serde_json::Value =
+          serde_json::from_str(line).expect("every line is a JSON record");
         event["id"].as_str().expect("every record has an id").to_string()
       })
       .collect();
@@ -467,9 +488,12 @@ mod tests {
     const RECORDS: usize = 30;
     const TEST_NAME: &str = "concurrent_appends_leave_whole_lines_and_a_failed_record_is_absent";
     if let Some(path) = std::env::var_os(PATH_ENV) {
-      let index: usize =
-        std::env::var(INDEX_ENV).expect("the writer index is set").parse().expect("the index is a number");
-      let limit: u64 = std::env::var(LIMIT_ENV).expect("the limit is set").parse().expect("the limit is a number");
+      let index: usize = std::env::var(INDEX_ENV)
+        .expect("the writer index is set")
+        .parse()
+        .expect("the index is a number");
+      let limit: u64 =
+        std::env::var(LIMIT_ENV).expect("the limit is set").parse().expect("the limit is a number");
       if limit > 0 {
         ignore_sigxfsz();
         set_file_size_limit(Some(limit));
@@ -518,7 +542,8 @@ mod tests {
     let text = std::fs::read_to_string(&path).expect("the log reads back");
     let mut written = std::collections::BTreeSet::new();
     for line in text.lines() {
-      let event: serde_json::Value = serde_json::from_str(line).expect("every line is one whole JSON record");
+      let event: serde_json::Value =
+        serde_json::from_str(line).expect("every line is one whole JSON record");
       let id = event["id"].as_str().expect("every record has an id").to_string();
       assert!(written.insert(id.clone()), "a record was written twice: {id}");
     }

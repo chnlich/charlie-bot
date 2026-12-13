@@ -11,7 +11,8 @@ use crate::repo_root::{CONFIG_EXAMPLE_FILE_NAME, CONFIGS_DIR_NAME, CREDENTIALS_E
 use crate::str_methods::universal_newlines;
 
 /// The default `config.yaml` for a checkout without the template.
-const DEFAULT_CONFIG_YAML: &str = "paths:\n  workspace_dirs:\n  - ~/workspace\n  worktree_dir: ~/worktrees\n";
+const DEFAULT_CONFIG_YAML: &str =
+  "paths:\n  workspace_dirs:\n  - ~/workspace\n  worktree_dir: ~/worktrees\n";
 
 /// The status a seed reports for an item that already exists.
 pub const SEED_EXISTS: &str = "exists";

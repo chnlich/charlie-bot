@@ -26,7 +26,9 @@ const CURRENT_LINK_NAME: &str = "current";
 
 /// The raw `CHARLIEBOT_RELEASES_DIR` value, or `""` when the variable is unset.
 fn raw_env_value() -> String {
-  std::env::var_os(RELEASES_DIR_ENV).map(|value| value.to_string_lossy().into_owned()).unwrap_or_default()
+  std::env::var_os(RELEASES_DIR_ENV)
+    .map(|value| value.to_string_lossy().into_owned())
+    .unwrap_or_default()
 }
 
 /// The releases root that a raw `CHARLIEBOT_RELEASES_DIR` value names: the value itself, or the default under

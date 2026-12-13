@@ -489,7 +489,10 @@ impl EventFields for Value {
   }
 
   fn string_items(&self) -> Vec<&str> {
-    self.as_array().map(|items| items.iter().filter_map(Value::as_str).collect()).unwrap_or_default()
+    self
+      .as_array()
+      .map(|items| items.iter().filter_map(Value::as_str).collect())
+      .unwrap_or_default()
   }
 
   fn is_null(&self) -> bool {
@@ -559,7 +562,7 @@ pub const THREAD_PLATFORM_KEYS: &[&str] = &["slack", "discord", "feishu"];
 /// has no `nudge_of`. A nudge wakes a session on a thread it already joined and repeats no request.
 pub fn is_platform_summon(event: &impl EventFields) -> bool {
   event.field("type").and_then(EventFields::as_str_field) == Some(AGENT_MESSAGE)
-    && THREAD_PLATFORM_KEYS
-      .iter()
-      .any(|key| event.field(key).is_some_and(|block| block.is_object() && !block.has_field(NUDGE_OF)))
+    && THREAD_PLATFORM_KEYS.iter().any(|key| {
+      event.field(key).is_some_and(|block| block.is_object() && !block.has_field(NUDGE_OF))
+    })
 }

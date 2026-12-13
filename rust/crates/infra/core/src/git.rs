@@ -90,8 +90,10 @@ static GIT_PROGRAM_OVERRIDE: Mutex<Option<(String, Vec<String>)>> = Mutex::new(N
 /// The git program this module spawns, with the arguments prepended before its own.
 #[cfg(feature = "test-hooks")]
 pub fn set_git_program_override(program: &str, prefix_args: &[&str]) {
-  let mut override_value = GIT_PROGRAM_OVERRIDE.lock().expect("git program override is not poisoned");
-  *override_value = Some((program.to_string(), prefix_args.iter().map(|argument| argument.to_string()).collect()));
+  let mut override_value =
+    GIT_PROGRAM_OVERRIDE.lock().expect("git program override is not poisoned");
+  *override_value =
+    Some((program.to_string(), prefix_args.iter().map(|argument| argument.to_string()).collect()));
 }
 
 /// Restores the plain `git` spawn.
@@ -152,7 +154,13 @@ pub fn run(repo_root: &Path, args: &[&str], timeout: Duration) -> Option<String>
 /// goes in with `-C`, so a missing directory reaches the caller as a failed status that git reports.
 pub fn output(repo_root: &Path, args: &[&str], env: &[(&str, &str)]) -> std::io::Result<Output> {
   let (program, prefix_args) = git_program();
-  Command::new(program).args(prefix_args).arg("-C").arg(repo_root).args(args).envs(env.iter().copied()).output()
+  Command::new(program)
+    .args(prefix_args)
+    .arg("-C")
+    .arg(repo_root)
+    .args(args)
+    .envs(env.iter().copied())
+    .output()
 }
 
 /// The output of `git <args>` run in `repo_root`, with `stdin` piped in when it is `Some` and `env` set on the child.
@@ -226,7 +234,8 @@ pub async fn output_async(repo_root: &Path, args: &[&str]) -> std::io::Result<Ou
 /// repository, so the command runs in the caller's directory. A spawn failure is the error.
 pub fn ref_name_is_valid(reference: &str) -> std::io::Result<bool> {
   let (program, prefix_args) = git_program();
-  let status = Command::new(program).args(prefix_args).args(["check-ref-format", reference]).status()?;
+  let status =
+    Command::new(program).args(prefix_args).args(["check-ref-format", reference]).status()?;
   Ok(status.success())
 }
 
@@ -254,7 +263,11 @@ pub fn ancestry_args<'a>(ancestor: &'a str, descendant: &'a str) -> [&'a str; 4]
 
 /// The arguments that add a worktree at `path` on a new branch `branch` started at `start`:
 /// `git worktree add -b <branch> <path> <start>`.
-pub fn worktree_add_new_branch_args<'a>(branch: &'a str, path: &'a str, start: &'a str) -> [&'a str; 6] {
+pub fn worktree_add_new_branch_args<'a>(
+  branch: &'a str,
+  path: &'a str,
+  start: &'a str,
+) -> [&'a str; 6] {
   ["worktree", "add", "-b", branch, path, start]
 }
 
@@ -298,7 +311,10 @@ mod tests {
 
   #[test]
   fn the_ancestry_args_carry_the_is_ancestor_flag() {
-    assert_eq!(ancestry_args("origin/main", "HEAD"), ["merge-base", "--is-ancestor", "origin/main", "HEAD"]);
+    assert_eq!(
+      ancestry_args("origin/main", "HEAD"),
+      ["merge-base", "--is-ancestor", "origin/main", "HEAD"]
+    );
   }
 
   #[test]
@@ -333,8 +349,15 @@ mod tests {
   fn run_returns_the_trimmed_stdout_of_a_successful_command() {
     let repo = repo_with_one_commit();
     let timeout = Duration::from_secs(30);
-    assert_eq!(run(repo.path(), &["rev-parse", "--is-inside-work-tree"], timeout).as_deref(), Some("true"));
-    let short = Command::new("git").args(["rev-parse", "--short", "HEAD"]).current_dir(repo.path()).output().unwrap();
+    assert_eq!(
+      run(repo.path(), &["rev-parse", "--is-inside-work-tree"], timeout).as_deref(),
+      Some("true")
+    );
+    let short = Command::new("git")
+      .args(["rev-parse", "--short", "HEAD"])
+      .current_dir(repo.path())
+      .output()
+      .unwrap();
     let expected = String::from_utf8(short.stdout).unwrap().trim().to_string();
     assert_eq!(head_sha(repo.path(), timeout), Some(expected));
   }
@@ -343,7 +366,10 @@ mod tests {
   #[test]
   fn run_is_none_when_the_command_fails() {
     let not_a_repo = tempfile::tempdir().unwrap();
-    assert_eq!(run(not_a_repo.path(), &["rev-parse", "--short", "HEAD"], Duration::from_secs(30)), None);
+    assert_eq!(
+      run(not_a_repo.path(), &["rev-parse", "--short", "HEAD"], Duration::from_secs(30)),
+      None
+    );
   }
 
   /// A git that outlives the timeout answers `None`, not an error: a caller bounds a hung git with it. The alias sleeps

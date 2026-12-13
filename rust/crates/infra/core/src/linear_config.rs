@@ -44,7 +44,8 @@ mod tests {
   fn load(linear_yaml: &str) -> Result<crate::config::CharlieBotConfig, String> {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join(crate::config::CONFIG_FILENAME), linear_yaml).unwrap();
-    let schema = ConfigSchema { sections: Vec::new(), legacy_keys: Vec::new(), backend_types: Vec::new() };
+    let schema =
+      ConfigSchema { sections: Vec::new(), legacy_keys: Vec::new(), backend_types: Vec::new() };
     load_config(home.path(), &schema).map_err(|error| error.to_string())
   }
 

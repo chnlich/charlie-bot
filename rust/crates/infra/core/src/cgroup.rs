@@ -103,8 +103,14 @@ pub const CHROME_EXE: &str = "chrome";
 pub const CRASHPAD_HANDLER_EXE: &str = "chrome_crashpad_handler";
 /// The `/proc/<pid>/exe` file names of the browser processes a session sweep ends. `exe` rather than `comm`, which
 /// truncates to 15 characters.
-const BROWSER_EXE_NAMES: [&str; 6] =
-  [CHROME_EXE, "chromium", "chromium-browser", "chrome-headless-shell", "headless_shell", CRASHPAD_HANDLER_EXE];
+const BROWSER_EXE_NAMES: [&str; 6] = [
+  CHROME_EXE,
+  "chromium",
+  "chromium-browser",
+  "chrome-headless-shell",
+  "headless_shell",
+  CRASHPAD_HANDLER_EXE,
+];
 /// How long a session browser sweep waits for the killed browsers to leave `cgroup.procs`.
 const SESSION_BROWSER_EXIT_WAIT: Duration = Duration::from_secs(5);
 /// How long a cancelled worker's processes get to exit after SIGTERM before SIGKILL is sent.
@@ -129,7 +135,8 @@ pub fn session_cgroup_base_dir() -> PathBuf {
 /// takes the place of the user's delegated cgroup base.
 #[doc(hidden)]
 pub fn use_test_cgroup_base_dir(base_dir: PathBuf) -> TestBaseDirGuard {
-  let previous = TEST_BASE_DIR.lock().expect("the test cgroup base lock is not poisoned").replace(base_dir);
+  let previous =
+    TEST_BASE_DIR.lock().expect("the test cgroup base lock is not poisoned").replace(base_dir);
   assert!(previous.is_none(), "a test cgroup base is already installed");
   TestBaseDirGuard
 }
@@ -221,7 +228,9 @@ fn session_procs(base_dir: &Path, session_id: &str) -> Vec<u32> {
   for slice in session_slice_dirs(base_dir) {
     let procs_path = session_cgroup_path(&slice, session_id).join(PROCS_FILE_NAME);
     match fs::read_to_string(&procs_path) {
-      Ok(procs) => pids.extend(procs.split_whitespace().filter_map(|entry| entry.parse::<u32>().ok())),
+      Ok(procs) => {
+        pids.extend(procs.split_whitespace().filter_map(|entry| entry.parse::<u32>().ok()))
+      }
       Err(error) if error.kind() == ErrorKind::NotFound => {}
       Err(error) => {
         let path = procs_path.display();
@@ -246,7 +255,8 @@ fn is_browser_process(pid: u32) -> bool {
 
 /// Send `signal` to `pid`; a process that is already gone is not an error.
 fn signal_process(pid: u32, signal: Signal) -> io::Result<()> {
-  let encoded = i32::try_from(pid).map_err(|error| io::Error::new(ErrorKind::InvalidInput, error))?;
+  let encoded =
+    i32::try_from(pid).map_err(|error| io::Error::new(ErrorKind::InvalidInput, error))?;
   match signal::kill(Pid::from_raw(encoded), signal) {
     Ok(()) | Err(Errno::ESRCH) => Ok(()),
     Err(error) => Err(io::Error::other(error.to_string())),
@@ -293,8 +303,12 @@ fn end_session_processes_with(
   signal_listed_until_empty(base_dir, session_id, Signal::SIGKILL, kill_wait, &send, &mut ended)?;
   let left = listed_session_procs(base_dir, session_id)?;
   if !left.is_empty() {
-    let listed: Vec<String> = left.iter().map(|(dir, pids)| format!("{} lists pids {pids:?}", dir.display())).collect();
-    let error = io::Error::other(format!("session {session_id} processes could not be stopped: {}", listed.join("; ")));
+    let listed: Vec<String> =
+      left.iter().map(|(dir, pids)| format!("{} lists pids {pids:?}", dir.display())).collect();
+    let error = io::Error::other(format!(
+      "session {session_id} processes could not be stopped: {}",
+      listed.join("; ")
+    ));
     tracing::warn!(target: AGENTS_LOG_TARGET, session_id, count = ended.len(), error = %error, "session_processes_retained");
     return Err(error);
   }
@@ -316,7 +330,8 @@ fn signal_listed_until_empty(
   let deadline = Instant::now() + wait;
   let mut sent = BTreeSet::new();
   loop {
-    let listed: Vec<u32> = listed_session_procs(base_dir, session_id)?.into_iter().flat_map(|(_, pids)| pids).collect();
+    let listed: Vec<u32> =
+      listed_session_procs(base_dir, session_id)?.into_iter().flat_map(|(_, pids)| pids).collect();
     if listed.is_empty() {
       return Ok(());
     }
@@ -350,13 +365,16 @@ fn listed_session_procs(base_dir: &Path, session_id: &str) -> io::Result<Vec<(Pa
     let procs_path = dir.join(PROCS_FILE_NAME);
     match fs::read_to_string(&procs_path) {
       Ok(procs) => {
-        let pids: Vec<u32> = procs.split_whitespace().filter_map(|entry| entry.parse().ok()).collect();
+        let pids: Vec<u32> =
+          procs.split_whitespace().filter_map(|entry| entry.parse().ok()).collect();
         if !pids.is_empty() {
           listed.push((dir, pids));
         }
       }
       Err(error) if error.kind() == ErrorKind::NotFound => {}
-      Err(error) => return Err(io::Error::new(error.kind(), format!("{}: {error}", procs_path.display()))),
+      Err(error) => {
+        return Err(io::Error::new(error.kind(), format!("{}: {error}", procs_path.display())));
+      }
     }
   }
   Ok(listed)
@@ -414,7 +432,8 @@ mod tests {
     fs::create_dir_all(&cgroup).unwrap();
     let (mut browser, _) = sleep_stub(directory.path(), "chrome");
     let (mut bystander, _) = sleep_stub(directory.path(), "sleeper");
-    fs::write(cgroup.join("cgroup.procs"), format!("{}\n{}\n", browser.id(), bystander.id())).unwrap();
+    fs::write(cgroup.join("cgroup.procs"), format!("{}\n{}\n", browser.id(), bystander.id()))
+      .unwrap();
 
     let ended = end_session_browsers_with_wait(&base, "synthetic-session", Duration::from_secs(2));
 
@@ -457,7 +476,10 @@ mod tests {
       user_slice_dir(&base, "charliebot-agents.slice"),
       base.join("charliebot.slice").join("charliebot-agents.slice")
     );
-    assert_eq!(user_slice_dir(&base, "a-b-c.slice"), base.join("a.slice").join("a-b.slice").join("a-b-c.slice"));
+    assert_eq!(
+      user_slice_dir(&base, "a-b-c.slice"),
+      base.join("a.slice").join("a-b.slice").join("a-b-c.slice")
+    );
   }
 
   #[test]
@@ -565,7 +587,9 @@ mod tests {
     let directory = tempfile::tempdir().unwrap();
     let base = directory.path().join("cgroup-base");
     let cgroup = fake_session_cgroup(&base, "synthetic-session");
-    let mut stubborn = charliebot_shell_harness::spawn(Command::new("sh").args(["-c", "trap '' TERM; exec sleep 300"]));
+    let mut stubborn = charliebot_shell_harness::spawn(
+      Command::new("sh").args(["-c", "trap '' TERM; exec sleep 300"]),
+    );
     wait_until_ignores_sigterm(stubborn.id());
     fs::write(cgroup.join(PROCS_FILE_NAME), format!("{}\n", stubborn.id())).unwrap();
     let grace = Duration::from_millis(300);
@@ -582,7 +606,10 @@ mod tests {
 
     assert_eq!(ended, 1);
     assert!(started.elapsed() >= grace, "the process got the grace before SIGKILL");
-    assert!(stubborn.try_wait().unwrap().is_some(), "SIGKILL ended the process that ignored SIGTERM");
+    assert!(
+      stubborn.try_wait().unwrap().is_some(),
+      "SIGKILL ended the process that ignored SIGTERM"
+    );
   }
 
   #[ignore = "integration"]
@@ -604,8 +631,14 @@ mod tests {
     .unwrap_err();
 
     let message = error.to_string();
-    assert!(message.contains(&cgroup.display().to_string()), "the error names the cgroup: {message}");
-    assert!(message.contains(&format!("[{}]", stuck.id())), "the error names the pid left: {message}");
+    assert!(
+      message.contains(&cgroup.display().to_string()),
+      "the error names the cgroup: {message}"
+    );
+    assert!(
+      message.contains(&format!("[{}]", stuck.id())),
+      "the error names the pid left: {message}"
+    );
     stuck.kill().unwrap();
     stuck.wait().unwrap();
   }
@@ -622,10 +655,20 @@ mod tests {
       Ok(())
     };
 
-    let empty =
-      end_session_processes_with(base.path(), "synthetic-session", Duration::ZERO, Duration::ZERO, count_signals);
-    let absent =
-      end_session_processes_with(base.path(), "absent-session", Duration::ZERO, Duration::ZERO, count_signals);
+    let empty = end_session_processes_with(
+      base.path(),
+      "synthetic-session",
+      Duration::ZERO,
+      Duration::ZERO,
+      count_signals,
+    );
+    let absent = end_session_processes_with(
+      base.path(),
+      "absent-session",
+      Duration::ZERO,
+      Duration::ZERO,
+      count_signals,
+    );
 
     assert_eq!(empty.unwrap(), 0);
     assert_eq!(absent.unwrap(), 0);

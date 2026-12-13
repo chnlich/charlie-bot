@@ -80,7 +80,10 @@ fn claim_until<T: Sync, R: Send>(
       });
     }
   });
-  slots.into_iter().map(|slot| slot.into_inner().expect("walk slot mutex is not poisoned")).collect()
+  slots
+    .into_iter()
+    .map(|slot| slot.into_inner().expect("walk slot mutex is not poisoned"))
+    .collect()
 }
 
 /// [`map_until`] for a walk that no stop request ends.

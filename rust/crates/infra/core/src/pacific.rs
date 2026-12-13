@@ -26,7 +26,8 @@ impl std::error::Error for PacificError {}
 
 /// The America/Los_Angeles zone (`zone`).
 pub fn zone() -> Result<TimeZone, PacificError> {
-  TimeZone::get(ZONE).map_err(|error| PacificError(format!("loading the time zone {ZONE}: {error}")))
+  TimeZone::get(ZONE)
+    .map_err(|error| PacificError(format!("loading the time zone {ZONE}: {error}")))
 }
 
 /// The Pacific calendar day an instant falls in (`day_of`).
@@ -37,8 +38,9 @@ pub fn day_of(moment: Timestamp) -> Result<Date, PacificError> {
 /// The Pacific calendar day a stored stamp holds (`day_of_stamp`). The server and the CLI write stamps as UTC ISO
 /// forms with an offset or a `Z` suffix and an optional fraction. A stamp outside those forms names no day.
 pub fn day_of_stamp(text: &str) -> Result<Date, PacificError> {
-  let moment: Timestamp =
-    text.parse().map_err(|error| PacificError(format!("stored stamp {text:?} is not an instant: {error}")))?;
+  let moment: Timestamp = text
+    .parse()
+    .map_err(|error| PacificError(format!("stored stamp {text:?} is not an instant: {error}")))?;
   day_of(moment)
 }
 

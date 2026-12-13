@@ -42,7 +42,8 @@ impl Drop for TempDir {
 }
 
 fn tempfile_directory() -> io::Result<PathBuf> {
-  let mut cached = TEMPFILE_DIRECTORY_CACHE.lock().expect("temporary directory cache mutex is not poisoned");
+  let mut cached =
+    TEMPFILE_DIRECTORY_CACHE.lock().expect("temporary directory cache mutex is not poisoned");
   if let Some(path) = cached.as_ref() {
     return Ok(path.clone());
   }
@@ -57,7 +58,8 @@ fn tempfile_directory() -> io::Result<PathBuf> {
       PathBuf::from(".")
     }
   };
-  let path = choose_tempdir(tmpdir.as_deref(), temp.as_deref(), tmp.as_deref(), &cwd, can_create_test_file)?;
+  let path =
+    choose_tempdir(tmpdir.as_deref(), temp.as_deref(), tmp.as_deref(), &cwd, can_create_test_file)?;
   *cached = Some(path.clone());
   Ok(path)
 }
@@ -71,8 +73,11 @@ fn choose_tempdir(
 ) -> io::Result<PathBuf> {
   let candidates = candidate_tempdir_list(tmpdir, temp, tmp, cwd);
   for candidate in &candidates {
-    let directory =
-      if candidate.as_os_str() == OsStr::new(".") { candidate.clone() } else { absolute_path(candidate, cwd) };
+    let directory = if candidate.as_os_str() == OsStr::new(".") {
+      candidate.clone()
+    } else {
+      absolute_path(candidate, cwd)
+    };
     if can_create_test_file(&directory)? {
       return Ok(directory);
     }
@@ -90,11 +95,17 @@ fn candidate_tempdir_list(
   cwd: &Path,
 ) -> Vec<PathBuf> {
   let mut candidates = Vec::new();
-  let non_empty_values = [tmpdir, temp, tmp].into_iter().flatten().filter(|value| !value.is_empty());
+  let non_empty_values =
+    [tmpdir, temp, tmp].into_iter().flatten().filter(|value| !value.is_empty());
   for value in non_empty_values {
     candidates.push(PathBuf::from(value));
   }
-  candidates.extend([PathBuf::from("/tmp"), PathBuf::from("/var/tmp"), PathBuf::from("/usr/tmp"), cwd.to_path_buf()]);
+  candidates.extend([
+    PathBuf::from("/tmp"),
+    PathBuf::from("/var/tmp"),
+    PathBuf::from("/usr/tmp"),
+    cwd.to_path_buf(),
+  ]);
   candidates
 }
 
@@ -114,7 +125,8 @@ fn absolute_path(path: &Path, cwd: &Path) -> PathBuf {
 }
 
 fn path_list_repr(paths: &[PathBuf]) -> String {
-  let values = paths.iter().map(|path| quoted_text(&path.to_string_lossy())).collect::<Vec<_>>().join(", ");
+  let values =
+    paths.iter().map(|path| quoted_text(&path.to_string_lossy())).collect::<Vec<_>>().join(", ");
   format!("[{values}]")
 }
 
@@ -225,7 +237,10 @@ fn create_private_dir(path: &Path) -> io::Result<()> {
       Ok(()) => Err(error),
       Err(cleanup_error) => Err(io::Error::new(
         error.kind(),
-        format!("setting permissions on {} failed: {error}; cleanup failed: {cleanup_error}", path.display()),
+        format!(
+          "setting permissions on {} failed: {error}; cleanup failed: {cleanup_error}",
+          path.display()
+        ),
       )),
     };
   }
@@ -251,11 +266,14 @@ mod tests {
     .unwrap();
     assert_eq!(tmpdir, Path::new("/synthetic/tmpdir"));
 
-    let temp =
-      choose_tempdir(None, Some(OsStr::new("/synthetic/temp")), Some(OsStr::new("/synthetic/tmp")), cwd, |path| {
-        Ok(path == Path::new("/synthetic/temp"))
-      })
-      .unwrap();
+    let temp = choose_tempdir(
+      None,
+      Some(OsStr::new("/synthetic/temp")),
+      Some(OsStr::new("/synthetic/tmp")),
+      cwd,
+      |path| Ok(path == Path::new("/synthetic/temp")),
+    )
+    .unwrap();
     assert_eq!(temp, Path::new("/synthetic/temp"));
 
     let tmp = choose_tempdir(None, None, Some(OsStr::new("/synthetic/tmp")), cwd, |path| {
@@ -296,7 +314,10 @@ mod tests {
     .unwrap();
 
     assert_eq!(selected, Path::new("/synthetic/writable"));
-    assert_eq!(attempted, [PathBuf::from("/synthetic/readonly"), PathBuf::from("/synthetic/writable")]);
+    assert_eq!(
+      attempted,
+      [PathBuf::from("/synthetic/readonly"), PathBuf::from("/synthetic/writable")]
+    );
   }
 
   #[test]
@@ -312,7 +333,12 @@ mod tests {
     assert_eq!(selected, cwd);
     assert_eq!(
       attempted,
-      [PathBuf::from("/tmp"), PathBuf::from("/var/tmp"), PathBuf::from("/usr/tmp"), cwd.to_path_buf()]
+      [
+        PathBuf::from("/tmp"),
+        PathBuf::from("/var/tmp"),
+        PathBuf::from("/usr/tmp"),
+        cwd.to_path_buf()
+      ]
     );
   }
 
@@ -330,7 +356,8 @@ mod tests {
 
   #[test]
   fn dot_candidate_is_probed_as_written() {
-    let selected = choose_tempdir(None, None, None, Path::new("."), |path| Ok(path == Path::new("."))).unwrap();
+    let selected =
+      choose_tempdir(None, None, None, Path::new("."), |path| Ok(path == Path::new("."))).unwrap();
     assert_eq!(selected, Path::new("."));
   }
 
@@ -340,12 +367,20 @@ mod tests {
     if env::var_os("CHARLIEBOT_TEST_TMPDIR_CHILD").is_none() {
       let root = tempfile::tempdir().unwrap();
       let output = Command::new(env::current_exe().unwrap())
-        .args(["--exact", "tempdir::tests::mkdtemp_matches_name_mode_parent_and_collision_behavior", "--ignored"])
+        .args([
+          "--exact",
+          "tempdir::tests::mkdtemp_matches_name_mode_parent_and_collision_behavior",
+          "--ignored",
+        ])
         .env("TMPDIR", root.path())
         .env("CHARLIEBOT_TEST_TMPDIR_CHILD", "1")
         .output()
         .unwrap();
-      assert!(output.status.success(), "tempdir child test failed: {}", String::from_utf8_lossy(&output.stderr));
+      assert!(
+        output.status.success(),
+        "tempdir child test failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+      );
       return;
     }
 
@@ -365,7 +400,8 @@ mod tests {
     let collision_path = parent.join("collision-aaaaaaaa");
     fs::create_dir(&collision_path).unwrap();
     let mut suffixes = ["aaaaaaaa", "bbbbbbbb"].into_iter();
-    let collision = mkdtemp_with("collision-", &parent, || Ok(suffixes.next().unwrap().to_string())).unwrap();
+    let collision =
+      mkdtemp_with("collision-", &parent, || Ok(suffixes.next().unwrap().to_string())).unwrap();
     assert_eq!(collision.path(), parent.join("collision-bbbbbbbb"));
     assert!(collision_path.is_dir());
 

@@ -73,7 +73,9 @@ pub enum PriceError {
 impl fmt::Display for PriceError {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self {
-      PriceError::NoRow { model } => write!(f, "model {model} has no list price in the price table"),
+      PriceError::NoRow { model } => {
+        write!(f, "model {model} has no list price in the price table")
+      }
       PriceError::NoRate { model, category } => {
         write!(f, "model {model} has no {category} rate in the price table")
       }
@@ -107,7 +109,12 @@ impl Rates {
 }
 
 /// The dollars of `tokens` at `rate`. Zero tokens need no rate; any other count needs one.
-fn charge(model: &str, category: &'static str, tokens: f64, rate: Option<f64>) -> Result<f64, PriceError> {
+fn charge(
+  model: &str,
+  category: &'static str,
+  tokens: f64,
+  rate: Option<f64>,
+) -> Result<f64, PriceError> {
   match (tokens > 0.0, rate) {
     (false, _) => Ok(0.0),
     (true, Some(rate)) => Ok(tokens * rate),
@@ -161,7 +168,8 @@ pub fn usd_of(model: &str, tokens: TokenCounts) -> Result<f64, PriceError> {
 /// The row of `model`, matched on its lower-case name or a known ledger alias.
 pub fn lookup(model: &str) -> Option<&'static ListPrice> {
   let lowered = model.to_lowercase();
-  let name = ALIASES.iter().find(|(alias, _)| *alias == lowered).map_or(lowered.as_str(), |(_, name)| *name);
+  let name =
+    ALIASES.iter().find(|(alias, _)| *alias == lowered).map_or(lowered.as_str(), |(_, name)| *name);
   LIST_PRICES.iter().find(|price| price.model == name)
 }
 
@@ -779,7 +787,13 @@ static LIST_PRICES: &[ListPrice] = &[
 mod tests {
   use super::*;
 
-  fn tokens(input: f64, cache_read: f64, cache_write: f64, cache_write_1h: f64, output: f64) -> TokenCounts {
+  fn tokens(
+    input: f64,
+    cache_read: f64,
+    cache_write: f64,
+    cache_write_1h: f64,
+    output: f64,
+  ) -> TokenCounts {
     TokenCounts { input, cache_read, cache_write, cache_write_1h, output }
   }
 
@@ -793,7 +807,11 @@ mod tests {
     names.sort_unstable();
     let distinct = names.len();
     names.dedup();
-    assert_eq!(names.len(), distinct, "a model name appears in two rows, so the lookup would shadow one of them");
+    assert_eq!(
+      names.len(),
+      distinct,
+      "a model name appears in two rows, so the lookup would shadow one of them"
+    );
   }
 
   #[test]
@@ -901,14 +919,20 @@ mod tests {
   #[test]
   fn a_cache_write_with_no_rate_is_an_error_naming_the_model() {
     let error = usd_of("gemini-4-neon", tokens(0.0, 0.0, 1.0, 0.0, 0.0)).unwrap_err();
-    assert_eq!(error, PriceError::NoRate { model: "gemini-4-neon".to_string(), category: "cache write" });
+    assert_eq!(
+      error,
+      PriceError::NoRate { model: "gemini-4-neon".to_string(), category: "cache write" }
+    );
     assert!(error.to_string().contains("gemini-4-neon"), "{error}");
   }
 
   #[test]
   fn a_one_hour_write_with_no_one_hour_rate_is_an_error() {
     let error = usd_of("kimi-k3.1-pro", tokens(0.0, 0.0, 1.0, 1.0, 0.0)).unwrap_err();
-    assert_eq!(error, PriceError::NoRate { model: "kimi-k3.1-pro".to_string(), category: "one-hour cache write" });
+    assert_eq!(
+      error,
+      PriceError::NoRate { model: "kimi-k3.1-pro".to_string(), category: "one-hour cache write" }
+    );
   }
 
   #[test]
@@ -930,7 +954,10 @@ mod tests {
       ("gpt-5.6-luna", 0.2, 0.02, Some(0.25), 1.2),
     ] {
       let price = lookup(name).unwrap();
-      assert_eq!((price.input, price.cache_read, price.cache_write, price.output), (input, read, write, output));
+      assert_eq!(
+        (price.input, price.cache_read, price.cache_write, price.output),
+        (input, read, write, output)
+      );
     }
   }
 }

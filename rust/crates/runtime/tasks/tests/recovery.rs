@@ -1233,6 +1233,233 @@ async fn a_reattached_worker_run_is_handed_its_missing_output_in_the_same_turn()
 }
 
 // ---------------------------------------------------------------------------
+// A re-attached worker run whose process a relaunch replaces
+// ---------------------------------------------------------------------------
+
+/// The run a relaunch replaces. Its first process is a live `sleep` that the test ends; the relaunch is the continuation
+/// the turn-end check starts once that process ends without the declared output.
+const RELAUNCH_RUN: &str = "run-relaunched";
+
+/// The turn the first process ends: its conversation is named and its turn has a success result.
+fn ended_turn_log() -> String {
+  let init = json!({"type": "system", "subtype": "init", "session_id": "native-1"});
+  let result = json!({"type": event_types::RESULT, "subtype": "success", "result": "the report is in my reply"});
+  format!("{init}\n{result}\n")
+}
+
+/// The relaunched process: it writes its pid to `started`, waits for `release`, then runs `tail`.
+fn relaunch_script(started: &Path, release: &Path, tail: &str) -> String {
+  format!(
+    "printf '%s' $$ > '{}'\nwhile [ ! -e '{}' ]; do sleep 0.05; done\n{tail}",
+    started.display(),
+    release.display()
+  )
+}
+
+/// The relaunched turn that writes the declared output and ends with a success result.
+fn relaunch_success_tail(output: &Path) -> anyhow::Result<String> {
+  let init = json!({"type": "system", "subtype": "init", "session_id": "native-1"});
+  let result = json!({"type": event_types::RESULT, "subtype": "success", "result": "the report is in my reply"});
+  Ok(format!(
+    "mkdir -p '{}' && printf 'report\\n' > '{}'\n{}",
+    output.parent().context("an output has a parent")?.display(),
+    output.display(),
+    events_script(&[init, result], 0)
+  ))
+}
+
+/// A worker run re-attached from its live first process. The first process ends without the declared output, so the
+/// turn-end check relaunches the run. `started` names the relaunched pid and `release` lets its turn begin.
+struct RelaunchedRun {
+  stack: Stack,
+  option: BackendOption,
+  manager_id: String,
+  worker_id: String,
+  first_pid: u32,
+  launched_started_at: Option<UtcDateTime>,
+  started: PathBuf,
+  release: PathBuf,
+}
+
+async fn relaunched_run(dir: &Path, output: &Path, tail: &str) -> anyhow::Result<RelaunchedRun> {
+  let started = dir.join("started");
+  let release = dir.join("release");
+  let option = script_option(BACKEND_ID, &relaunch_script(&started, &release, tail));
+  let stack = Stack::start_with(vec![option.clone()], vec![BACKEND_ID.to_string()]).await?;
+  let list = stack.features.services.repo_root.path().join("hooks/turn_end.json");
+  std::fs::write(list, json!(["expected-outputs"]).to_string())?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(script_run_spec())).await?;
+  let record = RunRecord {
+    backend: Some(BACKEND_ID.to_string()),
+    model: Some(format!("{BACKEND_ID}-model")),
+    ..synthetic_run(&worker.id, RELAUNCH_RUN, RunKind::Work)
+  };
+  stack.register_with_task_spec(record, &format!("## Expected Outputs\n- {}\n", output.display())).await?;
+
+  let mut first = Command::new("/bin/sleep").arg("30").process_group(0).spawn()?;
+  let pid_start = identity::pin_process_identity(first.id()).pid_start.context("the first process has a stat line")?;
+  let launched = stack.launch(&worker.id, RELAUNCH_RUN, first.id(), &pid_start).await?;
+  let run_dir = stack.store().run_dir(&worker.id, RELAUNCH_RUN);
+  std::fs::create_dir_all(&run_dir)?;
+  std::fs::write(run_dir.join(RAW_LOG_NAME), ended_turn_log())?;
+
+  stack.node_pass(&worker.id).await?;
+  let key = (worker.id.clone(), RELAUNCH_RUN.to_string());
+  settle_until(|| Ok(stack.adapter.resume_follows().contains(&key))).await?;
+  first.kill()?;
+  first.wait()?;
+  Ok(RelaunchedRun {
+    stack,
+    option,
+    manager_id: manager.id,
+    worker_id: worker.id,
+    first_pid: first.id(),
+    launched_started_at: launched.started_at,
+    started,
+    release,
+  })
+}
+
+/// The pid the relaunched process wrote to `started`, once it has begun.
+async fn relaunched_pid(started: &Path) -> anyhow::Result<u32> {
+  settle_until(|| Ok(std::fs::read_to_string(started).is_ok_and(|pid| pid.parse::<u32>().is_ok()))).await?;
+  Ok(std::fs::read_to_string(started)?.parse()?)
+}
+
+/// The running-descendant count of a root session's row in the task tree.
+fn running_descendants(stack: &Stack, session_id: &str) -> anyhow::Result<usize> {
+  let snapshot = stack.store().task_tree_snapshot()?;
+  let rows = stack.store().task_tree_page(&snapshot, None, true, None, 100)?.rows;
+  let row = rows.iter().find(|row| row.session_id == session_id).context("the session has a task-tree row")?;
+  Ok(row.running_descendant_count)
+}
+
+/// Stop the server the way a restart does: the let-go step, then the runtime's drop.
+fn restart_server(runtime: tokio::runtime::Runtime, stack: &Stack) -> anyhow::Result<()> {
+  runtime.block_on(recovery::let_go_step(Arc::clone(&stack.adapter)))?;
+  drop(runtime);
+  Ok(())
+}
+
+/// Boot a new server on the stack's home, as the next start does.
+fn boot_again(
+  runtime: &tokio::runtime::Runtime,
+  stack: &Stack,
+  option: &BackendOption,
+) -> anyhow::Result<(Stack, PassCounters)> {
+  runtime.block_on(async {
+    let next =
+      Stack::start_on_home(Arc::clone(&stack.home), vec![option.clone()], vec![BACKEND_ID.to_string()]).await?;
+    let counters = next.boot().await?;
+    anyhow::Ok((next, counters))
+  })
+}
+
+/// The replaced run's relaunch is recorded as its newest process, and a restart while it runs follows it: the task
+/// tree counts it running, and the next boot neither relaunches the run nor ends it.
+#[test]
+#[ignore = "integration"]
+fn a_relaunched_worker_run_records_its_replacement_and_a_restart_follows_it() -> anyhow::Result<()> {
+  let dir = tempfile::tempdir()?;
+  let output = dir.path().join("artifacts").join("report.md");
+  let tail = relaunch_success_tail(&output)?;
+  let runtime = server_runtime()?;
+  let run = runtime.block_on(relaunched_run(dir.path(), &output, &tail))?;
+  let replacement = runtime.block_on(relaunched_pid(&run.started))?;
+  let stack = &run.stack;
+  runtime.block_on(settle_until(|| {
+    Ok(stack.store().read_run_sync(&run.worker_id, RELAUNCH_RUN)?.and_then(|run| run.pid) == Some(replacement))
+  }))?;
+
+  let record = stack.store().read_run_sync(&run.worker_id, RELAUNCH_RUN)?.context("the run is recorded")?;
+  assert_ne!(record.pid, Some(run.first_pid), "the relaunch replaces the first process's identity");
+  assert_eq!(record.started_at, run.launched_started_at, "a relaunch keeps the run's first start time");
+  assert!(record.ended_at.is_none() && record.exit_code.is_none(), "{record:?}");
+  assert_eq!(stack.store().task_tree_activity(&run.worker_id)?.work_state, "running");
+  assert_eq!(running_descendants(stack, &run.manager_id)?, 1);
+
+  restart_server(runtime, stack)?;
+  let runtime = server_runtime()?;
+  let (next, counters) = boot_again(&runtime, stack, &run.option)?;
+  assert_eq!(counters.resumed, 1, "the restart re-attaches the replacement: {counters:?}");
+  let after = next.store().read_run_sync(&run.worker_id, RELAUNCH_RUN)?.context("the run is recorded")?;
+  assert_eq!(after.pid, Some(replacement), "the restart follows the replacement, not a new process");
+  assert_eq!(std::fs::read_to_string(&run.started)?, replacement.to_string(), "the restart launches nothing again");
+  assert!(after.ended_at.is_none(), "{after:?}");
+  assert!(!next.store().run_has_terminal_outcome(&run.worker_id, RELAUNCH_RUN)?);
+  Ok(())
+}
+
+/// A relaunched run whose replacement ends normally finishes once: one `run_finished`, its end metadata, one completed
+/// report to its parent, and no second finish or report on a later boot.
+#[test]
+#[ignore = "integration"]
+fn a_relaunched_worker_run_finishes_once_and_reports_once() -> anyhow::Result<()> {
+  let dir = tempfile::tempdir()?;
+  let output = dir.path().join("artifacts").join("report.md");
+  let tail = relaunch_success_tail(&output)?;
+  let runtime = server_runtime()?;
+  let run = runtime.block_on(relaunched_run(dir.path(), &output, &tail))?;
+  runtime.block_on(relaunched_pid(&run.started))?;
+  restart_server(runtime, &run.stack)?;
+
+  let runtime = server_runtime()?;
+  let (next, counters) = boot_again(&runtime, &run.stack, &run.option)?;
+  assert_eq!(counters.resumed, 1, "{counters:?}");
+  std::fs::write(&run.release, "")?;
+  runtime.block_on(settle_until(|| Ok(!next.child_reports(&run.manager_id)?.is_empty())))?;
+
+  assert_eq!(run_finished_count(&next, &run.worker_id, RELAUNCH_RUN)?, 1, "one run_finished");
+  let record = next.store().read_run_sync(&run.worker_id, RELAUNCH_RUN)?.context("the run is recorded")?;
+  assert!(record.ended_at.is_some() && record.exit_code == Some(0), "{record:?}");
+  let reports = next.child_reports(&run.manager_id)?;
+  assert_eq!(reports.len(), 1, "{reports:?}");
+  assert_eq!(reports[0]["outcome"], "completed");
+
+  let (later, _) = boot_again(&runtime, &next, &run.option)?;
+  assert_eq!(run_finished_count(&later, &run.worker_id, RELAUNCH_RUN)?, 1, "a later boot finishes nothing again");
+  assert_eq!(later.child_reports(&run.manager_id)?.len(), 1, "a later boot reports nothing again");
+  Ok(())
+}
+
+/// A relaunched run that errors while its replacement lives ends the replacement: the end handling reads the newest
+/// persisted identity, not the first process the re-attach began with.
+#[test]
+#[ignore = "integration"]
+fn an_error_after_a_relaunch_ends_the_replacement_process() -> anyhow::Result<()> {
+  let dir = tempfile::tempdir()?;
+  let output = dir.path().join("artifacts").join("report.md");
+  let tail = format!("printf '%s\\n' '{}'\nwhile :; do sleep 0.05; done", result_429());
+  let runtime = server_runtime()?;
+  let run = runtime.block_on(relaunched_run(dir.path(), &output, &tail))?;
+  let replacement = runtime.block_on(relaunched_pid(&run.started))?;
+  std::fs::write(&run.release, "")?;
+  let stack = &run.stack;
+  runtime.block_on(settle_until(|| {
+    Ok(run_records::terminal_outcome(&stack.run_events(&run.worker_id)?, RELAUNCH_RUN)?.is_some())
+  }))?;
+
+  assert_eq!(
+    run_records::terminal_outcome(&stack.run_events(&run.worker_id)?, RELAUNCH_RUN)?,
+    Some(RunOutcomeKind::Failed)
+  );
+  let record = stack.store().read_run_sync(&run.worker_id, RELAUNCH_RUN)?.context("the run is recorded")?;
+  assert_eq!(record.pid, Some(replacement), "the errored run keeps the replacement's identity");
+  let boot = identity::read_host_boot_time()?;
+  assert!(
+    !identity::is_run_alive(
+      record.pid,
+      record.pid_start.as_deref(),
+      record.started_at.map(UtcDateTime::into_inner),
+      boot
+    ),
+    "the replacement is not alive after its run ended on error"
+  );
+  Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // A run whose process ended on an API error ends through every entry
 // ---------------------------------------------------------------------------
 

@@ -3,10 +3,10 @@
 use super::failover::*;
 use super::manager_continuation;
 use super::model::*;
+use super::process_identity;
 use super::support::*;
 use super::wake::*;
 use crate::delivery_mode;
-use crate::dispatch::note_run_liveness;
 use crate::git;
 use crate::handoff::HandoffSource;
 use crate::master_run;
@@ -29,13 +29,12 @@ use charliebot_core::text_repr;
 use charliebot_services::backend::LaunchRefused;
 use charliebot_services::sequence::QuotaFailure;
 use charliebot_store::compact::CompactValue;
-use charliebot_store::metadata::{SessionMetadata, TaskType, ThreadMetadata, UtcDateTime};
+use charliebot_store::metadata::{SessionMetadata, TaskType, UtcDateTime};
 use charliebot_store::run_records::{
   self, OBSERVATION_BASE_BRANCH, OBSERVATION_BRANCH_NAME, OBSERVATION_NATIVE_SESSION_ID, OBSERVATION_REPO_PATH,
   OBSERVATION_WORKTREE_PATH, RunKind, RunOutcomeKind, RunRecord,
 };
 use charliebot_store::{NodeFacts, RunFacts, StoreError, StoreResult};
-use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 use std::fs;
@@ -334,22 +333,8 @@ impl TaskExecutionAdapter {
       fresh_run.worktree_path.clone()
     };
     let working_dir = worktree.map_or_else(|| run_dir.clone(), PathBuf::from);
-    let features = Arc::clone(&self.features);
-    let spawned_session = session_id.to_string();
-    let spawned_run = run_id.to_string();
-    let on_spawned = Arc::new(move |thread: ThreadMetadata| {
-      let features = Arc::clone(&features);
-      let session_id = spawned_session.clone();
-      let run_id = spawned_run.clone();
-      Box::pin(async move {
-        let pid_start =
-          thread.pid_start.as_deref().ok_or_else(|| anyhow!("run {run_id} spawned without a pinned pid_start"))?;
-        let pid = thread.pid.ok_or_else(|| anyhow!("run {run_id} spawned without a pid"))?;
-        let run = features.store.record_launch(&session_id, &run_id, pid, pid_start).await?;
-        note_run_liveness(&features.store, &session_id, &run).await;
-        Ok(())
-      }) as BoxFuture<'static, anyhow::Result<()>>
-    });
+    let on_spawned =
+      process_identity::record_spawned_process(Arc::clone(&self.features), session_id.to_string(), run_id.to_string());
     let mut worker = Worker::new(
       Arc::clone(&self.features),
       WorkerSpec {

@@ -9,6 +9,7 @@ mod launch_decision;
 mod launch_types;
 mod manager_continuation;
 mod model;
+mod process_identity;
 mod run_turns;
 mod support;
 mod wake;
@@ -390,7 +391,11 @@ impl TaskExecutionAdapter {
         cfg: self.features.config.get()?,
         backend_option: Some(option.clone()),
         extra_env: Env::new(),
-        on_spawned: None,
+        on_spawned: Some(process_identity::record_spawned_process(
+          Arc::clone(&self.features),
+          session_id.to_string(),
+          run_id.to_string(),
+        )),
         instructions_content: None,
         session_meta: Some(meta.clone()),
         held_native_id,
@@ -412,23 +417,10 @@ impl TaskExecutionAdapter {
     if self.features.store.run_has_terminal_outcome(session_id, run_id)? {
       return Ok(());
     }
-    if process_result.is_err()
-      && let Some(pid) = run.pid
-      && is_alive()
-    {
-      // A re-attached process can outlive the error that ended its run; the end handling must not leave it running.
-      let identity = charliebot_agents::transport::identity::ProcessIdentity { pid, pid_start: run.pid_start.clone() };
-      if let Err(error) =
-        charliebot_agents::transport::kill::kill_group_escalating_for_identity(&identity, || is_alive()).await
-      {
-        tracing::error!(
-          target: "charliebot_tasks",
-          session_id,
-          run_id,
-          error = %error,
-          "worker_resume_termination_failed"
-        );
-      }
+    if process_result.is_err() {
+      // A re-attached process, or a relay that replaced it, can outlive the error that ended the run; the end handling
+      // must not leave the newest process running.
+      process_identity::terminate_latest_process(&self.features, session_id, run_id).await?;
     }
     self.end_worker_run(meta, run, option, process_result, ended_at).await
   }

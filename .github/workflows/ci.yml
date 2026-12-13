@@ -94,7 +94,8 @@ jobs:
             ../dev/remote-wake/plan.test.mjs \
             ../dev/poor-network/aa.test.mjs ../dev/poor-network/before-store.test.mjs \
             ../dev/poor-network/byte-records.test.mjs \
-            ../dev/poor-network/chrome.test.mjs ../dev/poor-network/foryou-shots.test.mjs \
+            ../dev/poor-network/chrome.test.mjs ../dev/poor-network/document-record.test.mjs \
+            ../dev/poor-network/foryou-shots.test.mjs \
             ../dev/poor-network/proxy.test.mjs \
             ../dev/poor-network/reply-text.test.mjs ../dev/poor-network/report.test.mjs \
             ../dev/poor-network/row-names.test.mjs \

@@ -189,14 +189,22 @@ test('the segment probe skips the pre-background target while the reference open
   assert.doesNotThrow(() => assertOpenTarget(ctx, reference, 1, { role: 'web_reply_notice', event_index: 139 }));
 });
 
-test('a warm profile is measured only when its shell and its on-demand files both stored', () => {
+test('a warm of a shell page is measured only when its shell and its on-demand files both stored', () => {
   const stored = { stored: 2, revalidated: 0 };
-  assert.equal(warmFailure({ side: 'before', caseName: 'A', report: null, filesStored: null }), null);
-  assert.equal(warmFailure({ side: 'after', caseName: 'A', report: { stored: true }, filesStored: stored }), null);
-  assert.notEqual(warmFailure({ side: 'after', caseName: 'A', report: { stored: false }, filesStored: stored }), null);
-  assert.notEqual(warmFailure({ side: 'after', caseName: 'B', report: { stored: true }, filesStored: null }), null);
+  assert.equal(warmFailure({ carriesShell: false, caseName: 'A', report: null, filesStored: null }), null);
+  assert.equal(warmFailure({ carriesShell: true, caseName: 'A', report: { stored: true }, filesStored: stored }), null);
+  // The before side's page carries the shell too: a warm that reports nothing is a failure on either side.
+  assert.notEqual(warmFailure({ carriesShell: true, caseName: 'A', report: null, filesStored: null }), null);
   assert.notEqual(
-    warmFailure({ side: 'after', caseName: 'B', report: { stored: true }, filesStored: { error: 'fetch failed' } }),
+    warmFailure({ carriesShell: true, caseName: 'A', report: { stored: false }, filesStored: stored }),
+    null,
+  );
+  assert.notEqual(
+    warmFailure({ carriesShell: true, caseName: 'B', report: { stored: true }, filesStored: null }),
+    null,
+  );
+  assert.notEqual(
+    warmFailure({ carriesShell: true, caseName: 'B', report: { stored: true }, filesStored: { error: 'fetch failed' } }),
     null,
   );
 });

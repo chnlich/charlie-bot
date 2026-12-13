@@ -169,6 +169,11 @@ export class Tab {
   chunkBytes = new Map();
   // The responses that came without a request entry, by requestId, as {type, url}.
   unmatchedResponses = new Map();
+  // The wire headers of each request, by requestId, as Chrome's ExtraInfo events report them: `request` is the request
+  // headers Chrome sent, with the validators and encodings it adds itself, and `response` the headers the server
+  // answered with. `servedFromMemoryCache` is set when Chrome answered from its memory cache. document-record.mjs reads
+  // them; the trace does not carry them.
+  wireHeaders = new Map();
   // The URLs whose 200 bodies the tab keeps, as `request.body` text: a request's body reads after it finishes. A
   // request that finished before keepBodies has no `body`.
   #bodyPattern = null;
@@ -495,6 +500,17 @@ export class Tab {
     this.failures.push({ at, url: request.url, error, invalidates: !isAborted(error) });
   }
 
+  // The wire headers entry of a request, made on first use: Chrome's ExtraInfo events may arrive before or after the
+  // request's own event, so either one creates it.
+  #wireEntry(requestId) {
+    let entry = this.wireHeaders.get(requestId);
+    if (entry === undefined) {
+      entry = { request: null, response: null, servedFromMemoryCache: false };
+      this.wireHeaders.set(requestId, entry);
+    }
+    return entry;
+  }
+
   // Routes one CDP event of this tab.
   handle(message, assets) {
     const at = Date.now();
@@ -543,9 +559,18 @@ export class Tab {
         }
         return;
       }
+      case 'Network.requestWillBeSentExtraInfo': {
+        this.#wireEntry(message.params.requestId).request = message.params.headers;
+        return;
+      }
       case 'Network.responseReceivedExtraInfo': {
         const request = this.requests.get(message.params.requestId);
         if (request) request.wireStatus = message.params.statusCode;
+        this.#wireEntry(message.params.requestId).response = message.params.headers;
+        return;
+      }
+      case 'Network.requestServedFromCache': {
+        this.#wireEntry(message.params.requestId).servedFromMemoryCache = true;
         return;
       }
       case 'Network.dataReceived': {
@@ -777,6 +802,11 @@ export class Tabs {
 
   get all() {
     return this.#tabs;
+  }
+
+  // The origin's service worker record: the requests its workers sent, in the shape a page's record has.
+  get serviceWorker() {
+    return this.#worker;
   }
 
   // What the byte records read: every tab, the service worker and the other sessions, with the bench origin and the

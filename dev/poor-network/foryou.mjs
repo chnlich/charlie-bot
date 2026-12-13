@@ -399,12 +399,12 @@ export async function measureOpenCell(tabs, ctx, target, name, warmTimeoutMs) {
   if (warmReport.stored !== true) {
     return {
       failed: true,
-      reason: warmFailure({ side: 'after', caseName: name, report: warmReport, filesStored: null }),
+      reason: warmFailure({ carriesShell: true, caseName: name, report: warmReport, filesStored: null }),
       showAllClicks: measured.clickRecords(),
     };
   }
   const filesStored = await reportOnWindow(measured, '__filesStored', warmTimeoutMs);
-  const failure = warmFailure({ side: 'after', caseName: name, report: warmReport, filesStored });
+  const failure = warmFailure({ carriesShell: true, caseName: name, report: warmReport, filesStored });
   if (failure !== null) {
     return { failed: true, reason: failure, showAllClicks: measured.clickRecords() };
   }

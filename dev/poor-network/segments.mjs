@@ -110,9 +110,11 @@ export class Segments {
       const load1 = this.#loadAverage();
       const rep = await this.#probe();
       const endedAt = Date.now();
+      // The probe's chat page requests stay in the unit, so a probe that fails the rate gate shows what its document
+      // went out with.
       const unit = {
         kind: 'probe', name: `segment ${number}`, attempt: pass, status: 'ok',
-        startedAt: isoOf(startedAt), endedAt: isoOf(endedAt), segment: number,
+        startedAt: isoOf(startedAt), endedAt: isoOf(endedAt), segment: number, documents: rep.documents,
       };
       this.#gate.units.push(unit);
       const interference = hostInterference(rep);

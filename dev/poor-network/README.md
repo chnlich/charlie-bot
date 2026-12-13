@@ -569,9 +569,11 @@ invocations' loads. At rate 3.8, A link's tail was 309 to 412 ms, against the li
 repetitions only while they are fewer than half, so a comparison across invocations pins the rate with
 `--open-cpu-rate`.
 
-Case A's open is a `304` only while the server still serves the entity tag of the page the warm build cached. Two
-things would move that tag after the warm build, so the open scenario settles both before any warm profile caches a
-page. The page's sidebar rows carry each session's unread mark, and an opened page marks its session read; the bench's
+Case A's open answers from its cached page: the worker's stored shell when the warm stored one, else a `304` only while
+the server still serves the entity tag of the page the warm build cached. A warm of a page that carries the shell waits
+for the worker's store before it closes the browser, on either side; a warm that closed earlier leaves the open to the
+network, which downloads the whole page. Two things would move the tag after the warm build, so the open scenario
+settles both before any warm profile caches a page. The page's sidebar rows carry each session's unread mark, and an opened page marks its session read; the bench's
 sessions start unread, so the bench marks read the two sessions its opens read (`switchTarget` and `probes[0]`). The
 server compresses a chat page whole until a second chat page shares the first one's tail, and as the request's head
 plus the shared tail from then on (`compressed_page` in `rust/crates/app/server/src/routes/pages.rs`); the tag hashes
@@ -829,7 +831,7 @@ Each file runs in the CI job named here. A new file goes into one of these lists
 
 | Files | Runs in |
 |---|---|
-| `aa`, `before-store`, `byte-records`, `chrome`, `foryou-shots`, `proxy`, `reply-text`, `report`, `scenario-map`, `search`, `segments`, `turn-end-notice` (`.test.mjs`) | `ci.yml`, Test step: no browser, within the 0.1 s unit gate |
+| `aa`, `before-store`, `byte-records`, `chrome`, `document-record`, `foryou-shots`, `proxy`, `reply-text`, `report`, `scenario-map`, `search`, `segments`, `turn-end-notice` (`.test.mjs`) | `ci.yml`, Test step: no browser, within the 0.1 s unit gate |
 | `foryou`, `tabs` (`.test.mjs`) | `integration.yml`, step "Run poor-network suites without a browser": no browser, over the gate |
 | `open`, `scenarios` (`.test.mjs`) | `integration.yml`, step "Run poor-network browser suites", with `POOR_NETWORK_CHROME` set |
 | `chrome.integration`, `front.integration`, `harness-identity.integration`, `lock.integration`, `proxy.integration` (`.integration.test.mjs`) | `integration.yml`, selected by `dev/integration-paths.toml` |

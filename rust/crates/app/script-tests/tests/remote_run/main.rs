@@ -511,7 +511,7 @@ fn a_command_keeps_its_dashed_arguments_on_the_build_host() {
 
 #[test]
 #[ignore = "integration"]
-fn the_pinned_browser_reaches_the_build_host_and_no_other_caller_variable_does() {
+fn the_browser_variables_reach_the_build_host_and_no_other_caller_variable_does() {
   let sandbox = Sandbox::new();
   sandbox.stub("ssh", FAKE_SSH);
   sandbox.stub("rsync", FAKE_RSYNC);
@@ -519,13 +519,16 @@ fn the_pinned_browser_reaches_the_build_host_and_no_other_caller_variable_does()
   let project = project(&sandbox);
   let mut env = run_env(&sandbox, CONFIG);
   env.insert("IMPROVE_BROWSER".to_string(), "/home/build/chrome-linux/chrome".to_string());
+  env.insert("POOR_NETWORK_CHROME".to_string(), "/home/build/chrome-wrapper".to_string());
   env.insert("UNFORWARDED_CALLER_VARIABLE".to_string(), "not-for-the-build-host".to_string());
   let run = run_runner(&env, &project, &["echo", "ok"]);
   assert_eq!(run.code, 0, "{}", run.describe());
   let log = ssh_log(&sandbox);
   assert!(
-    log.contains("IMPROVE_BROWSER=/home/build/chrome-linux/chrome REMOTE_RUN_REMOTE_BASE="),
-    "the pinned browser did not reach the build host: {log}"
+    log.contains(
+      "IMPROVE_BROWSER=/home/build/chrome-linux/chrome POOR_NETWORK_CHROME=/home/build/chrome-wrapper REMOTE_RUN_REMOTE_BASE="
+    ),
+    "the pinned browsers did not reach the build host: {log}"
   );
   assert!(!log.contains("UNFORWARDED_CALLER_VARIABLE"), "a caller variable reached ssh: {log}");
 }

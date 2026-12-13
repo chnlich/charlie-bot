@@ -12,11 +12,13 @@ import path from 'node:path';
 
 import { launchBrowser, chromeBinary } from './chrome.mjs';
 import { cdnRoutes } from './cdn.mjs';
+import { documentRecords } from './document-record.mjs';
 import { LINK, OPEN, LIVE_CPU_TAIL } from './profile.mjs';
 import { assertSameTargetAsBefore, newestRowMessage, targetIdentity } from './newest-row.mjs';
 import { ShapingProxy } from './proxy.mjs';
 import { percentile } from './report.mjs';
 import { NETWORK_CHANGED_ERROR, PAGE_REPORT_BINDING, Tabs, sleep } from './tabs.mjs';
+import { OFFLINE_SHELL_WARM_EVENT } from './worker-records.mjs';
 
 const CONDITIONS = ['link', 'held', 'reset', 'flaps', 'offline'];
 const CASES = ['A', 'B', 'C'];
@@ -43,7 +45,7 @@ const DOCUMENT_WORKER_STATE = `(async () => {
 const REFERENCE = Object.freeze({ id: 'reference A link rate 1', case: 'A', condition: 'link', rate: 1 });
 const SETTLE_MS = 300000;
 // The warm's report arrives when the service worker has stored the release's shell and files, which takes the link's
-// transfer time after the page settles. A page that never reports (a side without the offline shell) times out here.
+// transfer time after the page settles. A page that carries the shell and never reports times out here.
 const WARM_REPORT_TIMEOUT_MS = 300000;
 // A reply turn's end and its stored-copy refresh's report wait at most this long. The turn is one message and the
 // stub's reply, whose transfer takes the link's time; a turn that outlives the bound failed the run that saw it.
@@ -285,14 +287,15 @@ async function release(ctx, sessionId) {
 // The service worker stores the release's shell and files after the first load, and it stores a session's copy when
 // the first screen is fetched through the stored shell. The warm waits for the worker's report and for the page's
 // on-demand file store, then opens the session a second time, so the profile holds the shell, the copies and the
-// on-demand files that a measured open reads. On the after side a profile without them is an error: its open rows would
-// measure the network path under a case that names the copies, or would fetch the on-demand files again in every open.
-// Returns the profile's directory and the page's reports (null when the page never reported).
+// on-demand files that a measured open reads. On a page that carries the shell, a profile without them is an error: its
+// open rows would measure the network path under a case that names the copies, or would fetch the on-demand files again
+// in every open. A page without the shell (a release that predates it) stores nothing, so its warm waits for nothing.
+// Returns the profile's directory and the page's reports (null when the page carries no shell).
 async function buildWarm(ctx, caseName) {
   const dir = path.join(ctx.runDir, `warm-${caseName}-${randomTag()}`);
   if (caseName === 'C') {
     fs.mkdirSync(dir, { recursive: true });
-    return { dir, report: null };
+    return { dir, report: null, documents: [] };
   }
   const session = caseName === 'A' ? ctx.sessions.switchTarget : ctx.sessions.probes[0];
   const link = await startLink(ctx);
@@ -300,8 +303,10 @@ async function buildWarm(ctx, caseName) {
     binary: chromeBinary(), proxyPort: link.port, userDataDir: dir, logPath: `${ctx.runDir}/chrome.log`,
     trustedSpki: [ctx.trustedSpki, ctx.cdnSpki].filter(Boolean).join(","),
   });
+  let carriesShell;
   let report;
   let filesStored;
+  let documents;
   try {
     const tabs = new Tabs({
       browser, assets: ctx.assets, accessKey: ctx.api.accessKey, origin: ctx.origin, cdn: 'link',
@@ -311,10 +316,12 @@ async function buildWarm(ctx, caseName) {
     await tab.ready();
     await tabs.show(tab);
     await tabs.waitIdle(SETTLE_MS);
-    // The main side has no offline-shell events, so only the after side waits for the worker's report and the page's
-    // on-demand file store.
-    report = ctx.side === 'after' ? await reportOnWindow(tab, '__warmReport', WARM_REPORT_TIMEOUT_MS) : null;
-    filesStored = ctx.side === 'after' ? await reportOnWindow(tab, '__filesStored', WARM_REPORT_TIMEOUT_MS) : null;
+    // The page's own shell script dispatches the warm report, so a page that names the event carries the shell and
+    // stores it. Only such a page's warm waits for the worker's report and the page's on-demand file store.
+    carriesShell = await tab.evaluate(
+      `document.documentElement.outerHTML.includes(${JSON.stringify(OFFLINE_SHELL_WARM_EVENT)})`);
+    report = carriesShell ? await reportOnWindow(tab, '__warmReport', WARM_REPORT_TIMEOUT_MS) : null;
+    filesStored = carriesShell ? await reportOnWindow(tab, '__filesStored', WARM_REPORT_TIMEOUT_MS) : null;
     const now = Date.now();
     const record = { first_open_ms: now, sessions: { [session.id]: now } };
     await tab.evaluate(`localStorage.setItem('charliebot_opened_pages', ${JSON.stringify(JSON.stringify(record))})`);
@@ -322,16 +329,17 @@ async function buildWarm(ctx, caseName) {
     await tab.ready();
     await tabs.show(tab);
     await tabs.waitIdle(SETTLE_MS);
+    documents = documentRecords({ tab, worker: tabs.serviceWorker }, session.id);
     await tabs.close(tab);
   } finally {
     await browser.shutdown();
     await link.proxy.stop();
   }
-  const failure = warmFailure({ side: ctx.side, caseName, report, filesStored });
+  const failure = warmFailure({ carriesShell, caseName, report, filesStored });
   if (failure !== null) {
     throw new Error(failure);
   }
-  return { dir, report, filesStored };
+  return { dir, report, filesStored, documents };
 }
 
 // The value the page reports on the window as `name`, or null when it reports none within `timeoutMs`.
@@ -346,11 +354,11 @@ export async function reportOnWindow(tab, name, timeoutMs) {
   }
 }
 
-// Why a warm profile cannot serve the after side's measured opens, or null when it can. The worker must have stored the
-// release's shell and copies, and the page's on-demand store must have answered without an error. The before side has
-// no offline shell, so its warm has nothing to check.
-export function warmFailure({ side, caseName, report, filesStored }) {
-  if (side !== 'after') {
+// Why a warm profile cannot serve its measured opens, or null when it can. A page that carries the offline shell must
+// have its worker store the release's shell and copies, and its on-demand store must have answered without an error. A
+// page without the shell has nothing to store, so its warm has nothing to check.
+export function warmFailure({ carriesShell, caseName, report, filesStored }) {
+  if (!carriesShell) {
     return null;
   }
   if (report === null || report.stored !== true) {
@@ -681,6 +689,8 @@ async function measureOnce(ctx, cell, repetition, { checkTarget = true } = {}) {
       reloadCauses: opened.reloadCauses,
       openInHoldMs: holdStart === null ? null : navStart - holdStart,
       elapsedMs: end - navStart,
+      // The chat page's requests in this open, with the headers each went out with and the answer it got.
+      documents: documentRecords({ tab, worker: tabs.serviceWorker }, session.id),
     };
   } finally {
     await browser.shutdown();
@@ -809,6 +819,8 @@ export async function openPrepare(ctx, result) {
   const warm = { A: await buildWarm(ctx, 'A'), B: await buildWarm(ctx, 'B'), C: await buildWarm(ctx, 'C') };
   result.warmReports = Object.fromEntries(Object.entries(warm).map(([name, built]) => [name, built.report]));
   result.warmFilesStored = Object.fromEntries(Object.entries(warm).map(([name, built]) => [name, built.filesStored]));
+  // The chat page's requests while each profile was built: the priming loads, and the probe read the page posted.
+  result.warmDocuments = Object.fromEntries(Object.entries(warm).map(([name, built]) => [name, built.documents]));
   const reference = { ...REFERENCE, warmDir: warm[REFERENCE.case].dir };
   return { warm, reference };
 }

@@ -19,7 +19,8 @@ use time::OffsetDateTime;
 use crate::document::document;
 use crate::human_size;
 
-const FILENAME_SET: &AsciiSet = &NON_ALPHANUMERIC.remove(b'_').remove(b'.').remove(b'-').remove(b'~');
+const FILENAME_SET: &AsciiSet =
+  &NON_ALPHANUMERIC.remove(b'_').remove(b'.').remove(b'-').remove(b'~');
 
 /// The ways the walk ends without a page. Each one is an answer of the route.
 #[derive(Debug)]
@@ -71,17 +72,18 @@ pub fn dir_listing_page(
   url_prefix: &str,
   load_icons: impl FnOnce() -> Result<Arc<Icons>, String>,
 ) -> Result<Option<String>, ListingError> {
-  let entries = match fs::read_dir(dir_path).and_then(|entries| entries.collect::<io::Result<Vec<_>>>()) {
-    Ok(entries) => entries,
-    Err(error) => {
-      return match error.kind() {
-        ErrorKind::NotADirectory => Ok(None),
-        ErrorKind::NotFound => Err(ListingError::Missing),
-        ErrorKind::PermissionDenied => Err(ListingError::PermissionDenied),
-        _ => Err(failed(FailureKind::OSError, format!("{}: {error}", dir_path.display()))),
-      };
-    }
-  };
+  let entries =
+    match fs::read_dir(dir_path).and_then(|entries| entries.collect::<io::Result<Vec<_>>>()) {
+      Ok(entries) => entries,
+      Err(error) => {
+        return match error.kind() {
+          ErrorKind::NotADirectory => Ok(None),
+          ErrorKind::NotFound => Err(ListingError::Missing),
+          ErrorKind::PermissionDenied => Err(ListingError::PermissionDenied),
+          _ => Err(failed(FailureKind::OSError, format!("{}: {error}", dir_path.display()))),
+        };
+      }
+    };
   let icons = load_icons().map_err(|detail| failed(FailureKind::RuntimeError, detail))?;
   let mut children = Vec::new();
   for entry in entries {
@@ -103,7 +105,8 @@ pub fn dir_listing_page(
   let mut rows = String::new();
   let base = url_prefix.trim_end_matches('/');
   if base != FILE_SERVER_MOUNT {
-    let (parent, _) = base.rsplit_once('/').expect("a listed URL runs under the mount, so it holds a slash");
+    let (parent, _) =
+      base.rsplit_once('/').expect("a listed URL runs under the mount, so it holds a slash");
     let folder = glyph(&icons, "folder")?;
     rows.push_str(&format!(
       r#"<tr><td class="icon">{folder}</td><td class="name"><a href="{}">..</a></td><td class="size"></td><td class="modified"></td></tr>"#,
@@ -116,9 +119,9 @@ pub fn dir_listing_page(
     rows.push_str(&row(child, &encoded_base, &icons)?);
     rows.push('\n');
   }
-  let display_path = dir_path
-    .to_str()
-    .ok_or_else(|| failed(FailureKind::UnicodeEncodeError, "the directory path is not UTF-8".into()))?;
+  let display_path = dir_path.to_str().ok_or_else(|| {
+    failed(FailureKind::UnicodeEncodeError, "the directory path is not UTF-8".into())
+  })?;
   Ok(Some(page(&escape(display_path, EscapeContext::QuotedAttribute), &rows)))
 }
 
@@ -130,8 +133,12 @@ fn glyph(icons: &Icons, key: &str) -> Result<String, ListingError> {
 /// One child's `<tr>`, without its newline. `encoded_base` is the request path with each segment quoted.
 fn row(child: &Child, encoded_base: &str, icons: &Icons) -> Result<String, ListingError> {
   let icon = glyph(icons, if child.is_dir { "folder" } else { "file" })?;
-  let name = escape(&format!("{}{}", child.name, if child.is_dir { "/" } else { "" }), EscapeContext::QuotedAttribute);
-  let href = escape(&format!("{encoded_base}/{}", quote(&child.name)), EscapeContext::QuotedAttribute);
+  let name = escape(
+    &format!("{}{}", child.name, if child.is_dir { "/" } else { "" }),
+    EscapeContext::QuotedAttribute,
+  );
+  let href =
+    escape(&format!("{encoded_base}/{}", quote(&child.name)), EscapeContext::QuotedAttribute);
   let size = if child.is_dir { String::new() } else { human_size::format_size(child.size) };
   let modified = modified_minute(child.modified)?;
   Ok(format!(
@@ -200,16 +207,22 @@ mod tests {
   const NOON: u64 = 1_767_268_800;
 
   fn icons() -> Arc<Icons> {
-    Arc::new(Icons::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../")).expect("the icon table loads"))
+    Arc::new(
+      Icons::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../"))
+        .expect("the icon table loads"),
+    )
   }
 
   fn listing(dir: &Path, url_prefix: &str) -> String {
-    dir_listing_page(dir, url_prefix, || Ok(icons())).expect("the directory lists").expect("the path is a directory")
+    dir_listing_page(dir, url_prefix, || Ok(icons()))
+      .expect("the directory lists")
+      .expect("the path is a directory")
   }
 
   /// The href of the link whose text is `text`, as the page holds it.
   fn href_of(page: &str, text: &str) -> String {
-    let end = page.find(&format!(">{text}</a>")).unwrap_or_else(|| panic!("{text} is linked in {page}"));
+    let end =
+      page.find(&format!(">{text}</a>")).unwrap_or_else(|| panic!("{text} is linked in {page}"));
     let anchor = &page[..end];
     let start = anchor.rfind(r#"href=""#).expect("the link has an href") + r#"href=""#.len();
     anchor[start..].strip_suffix('"').expect("the href closes").to_string()
@@ -223,7 +236,12 @@ mod tests {
 
   fn set_mtime(path: &Path, seconds: u64, nanos: u32) {
     let time = UNIX_EPOCH + Duration::new(seconds, nanos);
-    fs::File::options().write(true).open(path).expect("the file opens").set_modified(time).expect("mtime sets");
+    fs::File::options()
+      .write(true)
+      .open(path)
+      .expect("the file opens")
+      .set_modified(time)
+      .expect("mtime sets");
   }
 
   #[test]
@@ -266,7 +284,11 @@ mod tests {
     fs::write(inner.join("kid.txt"), "").expect("the file writes");
     fs::create_dir(inner.join("sub")).expect("the dir creates");
     let page = listing(&inner, &format!("{FILE_SERVER_MOUNT}{}", inner.display()));
-    assert_eq!(decoded_href(&href_of(&page, "..")), format!("{FILE_SERVER_MOUNT}{}", special.display()), "{page}");
+    assert_eq!(
+      decoded_href(&href_of(&page, "..")),
+      format!("{FILE_SERVER_MOUNT}{}", special.display()),
+      "{page}"
+    );
     assert_eq!(
       decoded_href(&href_of(&page, "kid.txt")),
       format!("{FILE_SERVER_MOUNT}{}", inner.join("kid.txt").display()),
@@ -310,7 +332,10 @@ mod tests {
     let file = dir.path().join("late.txt");
     fs::write(&file, "").expect("the file writes");
     set_mtime(&file, NOON + 59, 999_999_900);
-    assert!(listing(dir.path(), "/absolute_filepath").contains(r#"<td class="modified">2026-01-01 12:01</td>"#));
+    assert!(
+      listing(dir.path(), "/absolute_filepath")
+        .contains(r#"<td class="modified">2026-01-01 12:01</td>"#)
+    );
   }
 
   #[test]
@@ -330,7 +355,11 @@ mod tests {
     let dir = tempfile::tempdir().expect("a temp dir");
     let file = dir.path().join("plain.txt");
     fs::write(&file, "").expect("the file writes");
-    assert!(dir_listing_page(&file, "/absolute_filepath/plain.txt", || Ok(icons())).expect("no error").is_none());
+    assert!(
+      dir_listing_page(&file, "/absolute_filepath/plain.txt", || Ok(icons()))
+        .expect("no error")
+        .is_none()
+    );
   }
 
   #[test]
@@ -342,7 +371,10 @@ mod tests {
   fn a_missing_directory_is_missing() {
     let dir = tempfile::tempdir().expect("a temp dir");
     let gone = dir.path().join("gone");
-    assert!(matches!(dir_listing_page(&gone, "/absolute_filepath/gone", || Ok(icons())), Err(ListingError::Missing)));
+    assert!(matches!(
+      dir_listing_page(&gone, "/absolute_filepath/gone", || Ok(icons())),
+      Err(ListingError::Missing)
+    ));
   }
 
   #[test]

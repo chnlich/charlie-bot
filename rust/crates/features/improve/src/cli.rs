@@ -24,8 +24,7 @@ use crate::command;
 use crate::sequence;
 use crate::wire;
 
-const SESSION_HELP: &str =
-  "Session ID (optional; taken from the CHARLIEBOT_SESSION_ID the server writes into the master environment)";
+const SESSION_HELP: &str = "Session ID (optional; taken from the CHARLIEBOT_SESSION_ID the server writes into the master environment)";
 
 const IMPROVE_EPILOG: &str = r#"The CLI creates a live goal at loops/{loop_id}/goal.md. Each
 iteration re-reads it, so editing the file steers the remaining
@@ -69,7 +68,10 @@ struct StartArgs {
     help = "Path to a file containing the improvement goal (read and sent as the goal payload)"
   )]
   goal_file: String,
-  #[arg(long, help = "Optional path to a file containing the improvement plan (read and sent as the plan payload)")]
+  #[arg(
+    long,
+    help = "Optional path to a file containing the improvement plan (read and sent as the plan payload)"
+  )]
   plan_file: Option<String>,
   #[arg(long, required = true, help = "Base branch for iteration worktrees")]
   base_branch: String,
@@ -121,7 +123,8 @@ pub fn improve_main(args: &[OsString]) -> Result<(), CliExit> {
     Ok(matches) => matches,
     Err(error) => error.exit(),
   };
-  let cli = ImproveCli::from_arg_matches(&matches).expect("try_get_matches_from validated the arguments");
+  let cli =
+    ImproveCli::from_arg_matches(&matches).expect("try_get_matches_from validated the arguments");
   match cli.verb {
     ImproveVerb::Start(start) => {
       let start_command = command.find_subcommand_mut("start").expect("the start verb is declared");
@@ -158,9 +161,17 @@ fn start_loop(args: &StartArgs) -> Result<(), CliExit> {
   let readback_goal = goal.clone();
   let readback_plan = plan.clone();
   let iterations = args.iterations;
-  let readback =
-    move || Ok(readback_launch(&home, &readback_session, &readback_goal, readback_plan.as_deref(), iterations));
-  let result: Value = client::post_typed(wire::START_PATH, &request, Some(Box::new(readback)), &[])?;
+  let readback = move || {
+    Ok(readback_launch(
+      &home,
+      &readback_session,
+      &readback_goal,
+      readback_plan.as_deref(),
+      iterations,
+    ))
+  };
+  let result: Value =
+    client::post_typed(wire::START_PATH, &request, Some(Box::new(readback)), &[])?;
 
   json_out::print_result(&result);
   Ok(())
@@ -169,7 +180,12 @@ fn start_loop(args: &StartArgs) -> Result<(), CliExit> {
 /// `improve stop`: stop the session's running loop and report the server's ack.
 fn stop_loop(args: &StopArgs) -> Result<(), CliExit> {
   let session_id = resolve::resolve_from_env(args.session.as_deref())?;
-  client::post_typed::<_, Value>(wire::STOP_PATH, &StopRequest { session_id: &session_id }, None, &[])?;
+  client::post_typed::<_, Value>(
+    wire::STOP_PATH,
+    &StopRequest { session_id: &session_id },
+    None,
+    &[],
+  )?;
   println!("stopped");
   Ok(())
 }
@@ -178,7 +194,13 @@ fn stop_loop(args: &StopArgs) -> Result<(), CliExit> {
 /// launch landed. Returns the endpoint's response shape so the printed answer stays identical.
 ///
 /// Every missing piece returns `None`, so the caller reports `outcome_unknown`.
-fn readback_launch(home: &Path, session_id: &str, goal: &str, plan: Option<&str>, iterations: i64) -> Option<Value> {
+fn readback_launch(
+  home: &Path,
+  session_id: &str,
+  goal: &str,
+  plan: Option<&str>,
+  iterations: i64,
+) -> Option<Value> {
   let session_dir = config::sessions_dir_in(home).join(session_id);
   let loops_dir = command::loops_dir_of(&session_dir);
   if !loops_dir.is_dir() {
@@ -201,7 +223,9 @@ fn readback_launch(home: &Path, session_id: &str, goal: &str, plan: Option<&str>
   let loop_id = candidates.into_iter().max()?;
 
   // The session's metadata must have been written: the loop's child is admitted under it.
-  charliebot_store::metadata::read_session_metadata(&layout::metadata_path(&session_dir)).ok().flatten()?;
+  charliebot_store::metadata::read_session_metadata(&layout::metadata_path(&session_dir))
+    .ok()
+    .flatten()?;
 
   let loop_dir = loops_dir.join(loop_id.to_string());
   let mut response = Map::new();
@@ -209,10 +233,15 @@ fn readback_launch(home: &Path, session_id: &str, goal: &str, plan: Option<&str>
   response.insert(wire::SESSION_ID.to_string(), json!(session_id));
   response.insert(wire::ITERATIONS.to_string(), json!(iterations));
   response.insert(wire::LOOP_ID.to_string(), json!(loop_id));
-  response.insert(wire::GOAL_PATH.to_string(), json!(loop_dir.join(command::GOAL_FILE).to_string_lossy().into_owned()));
+  response.insert(
+    wire::GOAL_PATH.to_string(),
+    json!(loop_dir.join(command::GOAL_FILE).to_string_lossy().into_owned()),
+  );
   if plan.is_some() {
-    response
-      .insert(wire::PLAN_PATH.to_string(), json!(loop_dir.join(command::PLAN_FILE).to_string_lossy().into_owned()));
+    response.insert(
+      wire::PLAN_PATH.to_string(),
+      json!(loop_dir.join(command::PLAN_FILE).to_string_lossy().into_owned()),
+    );
   }
   // The v2 sequence's one worker child binds by its stable request id. Its presence (and only the
   // matching parent's) proves the v2 admission.

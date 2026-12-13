@@ -28,11 +28,16 @@ use charliebot_core::str_methods::take_chars;
 use charliebot_services::sequence::SequenceTree;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::{
-  BASE_BRANCH_FIELD, REPO_PATH_FIELD, SessionMetadata, TaskApprover, TaskProfile, TaskSpec, TaskType, UtcDateTime,
+  BASE_BRANCH_FIELD, REPO_PATH_FIELD, SessionMetadata, TaskApprover, TaskProfile, TaskSpec,
+  TaskType, UtcDateTime,
 };
 use charliebot_store::run_logs;
-use charliebot_store::run_records::{RUN_EVENTS_NAME, RunKind, RunOutcomeKind, RunRecord, SequenceRef};
-use charliebot_store::{CreateTask, SharedChatEvent, Store, StoreError, StoreResult, TaskCaller, control_events};
+use charliebot_store::run_records::{
+  RUN_EVENTS_NAME, RunKind, RunOutcomeKind, RunRecord, SequenceRef,
+};
+use charliebot_store::{
+  CreateTask, SharedChatEvent, Store, StoreError, StoreResult, TaskCaller, control_events,
+};
 use charliebot_tasks::completion::{RUN_REF_PREFIX, SequenceCloseOutcome};
 use charliebot_tasks::execution::TaskExecutionAdapter;
 use charliebot_tasks::{git, prompts, spawner_prompt};
@@ -41,8 +46,8 @@ use serde_json::{Map, Value, json};
 use crate::LOG_TARGET;
 use crate::command::{self, ImproveState, LoopStatus};
 use crate::judgment::{
-  ITERATION_SUMMARIES_HEADING, LOOP_FAILURE_ERROR_PREFIX, RUNNER_FALLBACK_REPORT_MARKER, ReportValidity,
-  WORKTREE_CREATE_ERROR_PREFIX,
+  ITERATION_SUMMARIES_HEADING, LOOP_FAILURE_ERROR_PREFIX, RUNNER_FALLBACK_REPORT_MARKER,
+  ReportValidity, WORKTREE_CREATE_ERROR_PREFIX,
 };
 use crate::landing;
 use crate::wire;
@@ -50,7 +55,8 @@ use crate::wire;
 /// The sequence kind every iteration Run carries.
 pub const SEQUENCE_KIND: &str = "improve";
 /// The per-iteration progress event: chat visibility only.
-pub const IMPROVE_ITERATION_COMPLETED: &str = charliebot_core::event_types::IMPROVE_ITERATION_COMPLETED;
+pub const IMPROVE_ITERATION_COMPLETED: &str =
+  charliebot_core::event_types::IMPROVE_ITERATION_COMPLETED;
 /// The final report's type when the loop completed.
 pub const IMPROVE_COMPLETED: &str = charliebot_core::event_types::IMPROVE_COMPLETED;
 /// The final report's type when the loop failed or was blocked.
@@ -140,11 +146,17 @@ pub async fn create_improve_child(
   };
   // The creation fact's actor is "agent": the task is created through the agent caller. Its runtime gate passes
   // here because the route has checked the manager's authorization and the child's parent is that manager.
-  store.create_task(request, TaskCaller::Agent { session_id: session_id.to_string() }, Map::new()).await
+  store
+    .create_task(request, TaskCaller::Agent { session_id: session_id.to_string() }, Map::new())
+    .await
 }
 
 /// The iteration report contract, rendered from the worker prompt's `iteration_reports` section.
-pub fn render_iteration_reports(repo_root: &RepoRoot, loop_dir: &str, iteration: i64) -> anyhow::Result<String> {
+pub fn render_iteration_reports(
+  repo_root: &RepoRoot,
+  loop_dir: &str,
+  iteration: i64,
+) -> anyhow::Result<String> {
   let sections = spawner_prompt::load_marker_sections(
     &repo_root.path().join(spawner_prompt::WORKER_PROMPT_PATH),
     &[spawner_prompt::ITERATION_REPORTS_SECTION],
@@ -155,7 +167,10 @@ pub fn render_iteration_reports(repo_root: &RepoRoot, loop_dir: &str, iteration:
     ("{{iteration_number_padded}}", format!("{iteration:04}")),
     ("{{iteration_number}}", iteration.to_string()),
   ];
-  Ok(spawner_prompt::substitute_tokens(&sections[spawner_prompt::ITERATION_REPORTS_SECTION], &tokens))
+  Ok(spawner_prompt::substitute_tokens(
+    &sections[spawner_prompt::ITERATION_REPORTS_SECTION],
+    &tokens,
+  ))
 }
 
 /// One iteration's full launch context: the session facts, the shared-worktree bindings, the loop's description and the
@@ -191,7 +206,11 @@ pub fn iteration_context(
 }
 
 /// The iteration description: the goal, the plan when one exists, and the previous iterations' summaries.
-pub fn compose_iteration_description(goal: &str, plan: Option<&str>, previous_summaries: &[String]) -> String {
+pub fn compose_iteration_description(
+  goal: &str,
+  plan: Option<&str>,
+  previous_summaries: &[String],
+) -> String {
   let mut parts = vec![goal.to_string()];
   if let Some(plan) = plan {
     parts.push(format!("Plan:\n{plan}"));
@@ -213,8 +232,10 @@ async fn register_iteration_run(
   pin: &Pin<'_>,
   pool_id: Option<&str>,
 ) -> anyhow::Result<RunRecord> {
-  let run_id =
-    control_events::stable_run_id(spec.child_id, &iteration_run_request_id(spec.loop_id, iteration, attempt));
+  let run_id = control_events::stable_run_id(
+    spec.child_id,
+    &iteration_run_request_id(spec.loop_id, iteration, attempt),
+  );
   if let Some(existing) = tree.get_run(spec.child_id, &run_id).await? {
     return Ok(existing);
   }
@@ -319,8 +340,12 @@ pub async fn run_improve_sequence(
   pool: &BackendPool,
   adapter: &TaskExecutionAdapter,
 ) {
-  let mut progress =
-    Progress { goal: spec.goal.to_string(), previous_summaries: Vec::new(), blocked: None, completed_iterations: 0 };
+  let mut progress = Progress {
+    goal: spec.goal.to_string(),
+    previous_summaries: Vec::new(),
+    blocked: None,
+    completed_iterations: 0,
+  };
   if let Err(error) = run_loop(spec, cfg, tree, repo_root, pool, adapter, &mut progress).await {
     tracing::error!(
       target: LOG_TARGET,
@@ -390,7 +415,9 @@ async fn run_loop(
   let resolved_repo = PathBuf::from(&state.repo_path);
   let work_branch = state.work_branch.clone();
   let merge_back = state.merge_back;
-  let executor = tree.executor().context("task execution adapter is not installed; cannot run an improve sequence")?;
+  let executor = tree
+    .executor()
+    .context("task execution adapter is not installed; cannot run an improve sequence")?;
 
   let wt_path = PathBuf::from(&cfg.paths.worktree_dir).join(work_branch.replace('/', "-"));
   let base_branch = match create_worktree(cfg, spec, &state, &resolved_repo, &wt_path).await {
@@ -433,7 +460,8 @@ async fn run_loop(
     // The live goal and plan are re-read every iteration, so a mid-loop edit steers the next one.
     progress.goal = command::read_loop_goal(&loop_dir)?;
     let plan = command::read_loop_plan(&loop_dir)?;
-    let description = compose_iteration_description(&progress.goal, plan.as_deref(), &progress.previous_summaries);
+    let description =
+      compose_iteration_description(&progress.goal, plan.as_deref(), &progress.previous_summaries);
     let tip_before = git::git_rev_parse(&wt_path, "HEAD").await.unwrap_or_default();
 
     let backend_id = state.backend.as_deref().expect("an improve loop records its backend id");
@@ -446,8 +474,11 @@ async fn run_loop(
     let (iteration_backend, iteration_model) = match member {
       Some(member) => (member.option.id, Some(member.option.model)),
       None => {
-        progress.blocked =
-          Some((iteration, selector.exhausted_message(backend_id, &SelectionContext::new(now))?, String::new()));
+        progress.blocked = Some((
+          iteration,
+          selector.exhausted_message(backend_id, &SelectionContext::new(now))?,
+          String::new(),
+        ));
         break;
       }
     };
@@ -463,13 +494,15 @@ async fn run_loop(
       work_branch: &work_branch,
       worktree_path: &worktree,
     };
-    let run = register_iteration_run(tree, spec, cfg, iteration, attempt, &pin, iteration_pool_id).await?;
+    let run =
+      register_iteration_run(tree, spec, cfg, iteration, attempt, &pin, iteration_pool_id).await?;
     let mut outcome = tree.terminal_outcome_of(spec.child_id, &run.id).await?;
     if outcome.is_none() {
       // The iteration's full context is composed here, where the repo root is in hand: the controller's launch hook
       // receives no startup state. A replayed registration of a live Run is followed, never relaunched.
       let context = {
-        let meta = tree.load_meta(spec.child_id).await?.context("the loop's child has no metadata")?;
+        let meta =
+          tree.load_meta(spec.child_id).await?.context("the loop's child has no metadata")?;
         let seq = run.sequence_ref.as_ref().context("an iteration run carries its sequence_ref")?;
         iteration_context(repo_root, &meta, &run, seq, &description)?
       };
@@ -481,12 +514,14 @@ async fn run_loop(
       outcome = settlement.outcome;
     }
     let outcome = outcome.context("the iteration's launch settled with no outcome")?;
-    let run =
-      tree.read_run_sync(spec.child_id, &run.id)?.context("the iteration run disappeared after its launch settled")?;
+    let run = tree
+      .read_run_sync(spec.child_id, &run.id)?
+      .context("the iteration run disappeared after its launch settled")?;
     progress.completed_iterations = iteration;
 
     if outcome != RunOutcomeKind::Success.as_str() {
-      let (blocker_reason, failed_summary) = iteration_blocker(tree, spec.child_id, &run.id, iteration, &outcome)?;
+      let (blocker_reason, failed_summary) =
+        iteration_blocker(tree, spec.child_id, &run.id, iteration, &outcome)?;
       let quota_failure = adapter.take_quota_failure(spec.child_id, &run.id);
       if let Some(pool_id) = state.backend.as_deref().filter(|id| cfg.backends.pool(id).is_some()) {
         // A token shortage records no member out: its round never started, and the member's login may serve other
@@ -496,11 +531,17 @@ async fn run_loop(
           progress.completed_iterations = iteration - 1;
           let selector = pool.selector(cfg);
           let now = UtcDateTime::now();
-          match selector.select(pool_id, &SelectionContext::new(now).excluding(&token_short_left))?.choice {
+          match selector
+            .select(pool_id, &SelectionContext::new(now).excluding(&token_short_left))?
+            .choice
+          {
             Some(member) => next_pool_member = Some(member),
             None => {
-              progress.blocked =
-                Some((iteration, selector.exhausted_message(pool_id, &SelectionContext::new(now))?, failed_summary));
+              progress.blocked = Some((
+                iteration,
+                selector.exhausted_message(pool_id, &SelectionContext::new(now))?,
+                failed_summary,
+              ));
               break;
             }
           }
@@ -514,14 +555,18 @@ async fn run_loop(
           let reason = failure.reason.as_deref()?;
           CooldownReason::from_event_reason(reason).is_some().then_some((failure, reason))
         });
-        if let Some(reason) =
-          blocker_reason.clone().or_else(|| member_failure.map(|(failure, _)| failure.message.clone()))
+        if let Some(reason) = blocker_reason
+          .clone()
+          .or_else(|| member_failure.map(|(failure, _)| failure.message.clone()))
         {
           let (resets_at, cooling_reason, message) = match member_failure {
-            Some((failure, cooling_reason)) => (failure.resets_at, cooling_reason, failure.message.clone()),
+            Some((failure, cooling_reason)) => {
+              (failure.resets_at, cooling_reason, failure.message.clone())
+            }
             None => (None, CooldownReason::IterationFailure.event_reason(), reason.clone()),
           };
-          let meta = tree.load_meta(spec.child_id).await?.context("the loop's child has no metadata")?;
+          let meta =
+            tree.load_meta(spec.child_id).await?.context("the loop's child has no metadata")?;
           let selector = pool.selector(cfg);
           slot_failure::record_session_failure(
             &selector,
@@ -534,7 +579,11 @@ async fn run_loop(
             UtcDateTime::now(),
           )?;
           if member_failure.is_some() && run.pid.is_none() && iteration < spec.iterations {
-            match pool.selector(cfg).select(pool_id, &SelectionContext::new(UtcDateTime::now()))?.choice {
+            match pool
+              .selector(cfg)
+              .select(pool_id, &SelectionContext::new(UtcDateTime::now()))?
+              .choice
+            {
               Some(member) => next_pool_member = Some(member),
               None => {
                 progress.blocked = Some((iteration, reason, failed_summary));
@@ -559,7 +608,8 @@ async fn run_loop(
 
     attempt = 0;
     token_short_left.clear();
-    let judgment = judge_iteration(tree, spec, &run.id, iteration, &wt_path, &loop_dir, &tip_before).await?;
+    let judgment =
+      judge_iteration(tree, spec, &run.id, iteration, &wt_path, &loop_dir, &tip_before).await?;
     progress.previous_summaries.push(judgment.summary.clone());
     broadcast_iteration_progress(tree, spec, &run.id, iteration, &outcome, &judgment).await?;
     deliver_iteration_report(tree, spec, &run, iteration, &outcome, &judgment).await?;
@@ -591,7 +641,8 @@ async fn run_loop(
     state.blocked_reason = Some(reason.clone());
   } else if stopped_by_user {
     state.status = LoopStatus::Stopped;
-  } else if merge_result.as_ref().and_then(|merge| merge.get("merged")) == Some(&Value::Bool(true)) {
+  } else if merge_result.as_ref().and_then(|merge| merge.get("merged")) == Some(&Value::Bool(true))
+  {
     state.status = LoopStatus::Completed;
   } else {
     // Exhausted iterations without proven delivery: never a fabricated success.
@@ -611,7 +662,8 @@ async fn run_loop(
       bail!("improve loop {} ended without a terminal status {:?}", spec.loop_id, state.status)
     }
   };
-  let mut payload = build_summary_payload(payload_type, &progress.goal, &progress.previous_summaries);
+  let mut payload =
+    build_summary_payload(payload_type, &progress.goal, &progress.previous_summaries);
   if let Some((iteration, reason, summary)) = &progress.blocked {
     payload.insert("blocked_iteration".to_string(), json!(iteration));
     payload.insert("reason".to_string(), json!(reason));
@@ -640,7 +692,8 @@ async fn create_worktree(
     Some(branch) => branch.to_string(),
     None => git::git_current_branch(resolved_repo).await?,
   };
-  let resolution = git::git_create_worktree(resolved_repo, &base, &state.work_branch, wt_path, None).await?;
+  let resolution =
+    git::git_create_worktree(resolved_repo, &base, &state.work_branch, wt_path, None).await?;
   let mut saved = state.clone();
   saved.base_branch = Some(resolution.canonical.clone());
   command::save_loop_state(cfg, spec.session_id, &saved)?;
@@ -672,7 +725,8 @@ async fn settle_withheld_iteration(
     reason,
     "improve_sequence_launch_withheld"
   );
-  let mut payload = build_summary_payload(IMPROVE_FAILED, &progress.goal, &progress.previous_summaries);
+  let mut payload =
+    build_summary_payload(IMPROVE_FAILED, &progress.goal, &progress.previous_summaries);
   payload.insert("blocked_iteration".to_string(), json!(iteration));
   payload.insert("reason".to_string(), json!(reason));
   payload.insert("withheld_run_id".to_string(), json!(run_id));
@@ -683,7 +737,11 @@ async fn settle_withheld_iteration(
 }
 
 /// The payload the final report and the failure reports share.
-fn build_summary_payload(payload_type: &str, goal: &str, summaries: &[String]) -> Map<String, Value> {
+fn build_summary_payload(
+  payload_type: &str,
+  goal: &str,
+  summaries: &[String],
+) -> Map<String, Value> {
   let mut payload = Map::new();
   payload.insert("type".to_string(), json!(payload_type));
   payload.insert("goal".to_string(), json!(goal));
@@ -727,7 +785,11 @@ async fn judge_iteration(
   }
   let validity = crate::judgment::iter_report_validity(&report_path, iteration, commits_added)?;
   let summary = if validity.is_valid() {
-    take_chars(&std::fs::read_to_string(&report_path).with_context(|| format!("read {}", report_path.display()))?, 500)
+    take_chars(
+      &std::fs::read_to_string(&report_path)
+        .with_context(|| format!("read {}", report_path.display()))?,
+      500,
+    )
   } else {
     crate::judgment::invalid_iteration_summary(
       iteration,
@@ -844,7 +906,12 @@ async fn deliver_iteration_report(
 /// The loop's worker child, closed once the loop has ended. It returns while the loop can still progress, and when a
 /// launched iteration still owes its terminal fact. That Run's finish runs the step again. A failure is logged and the
 /// child stays open for the next call point.
-pub async fn close_ended_loop_child(tree: &dyn SequenceTree, cfg: &CharlieBotConfig, session_id: &str, loop_id: i64) {
+pub async fn close_ended_loop_child(
+  tree: &dyn SequenceTree,
+  cfg: &CharlieBotConfig,
+  session_id: &str,
+  loop_id: i64,
+) {
   if let Err(error) = close_ended_loop_child_inner(tree, cfg, session_id, loop_id).await {
     tracing::error!(
       target: LOG_TARGET,
@@ -902,8 +969,13 @@ async fn close_ended_loop_child_inner(
       return Ok(());
     }
   }
-  let (outcome, evidence) = loop_close_verdict(tree, cfg, session_id, &state, &child_id, &run_records, &events).await?;
-  match tree.completion().close_sequence_child(&child_id, &request_id, outcome.as_str(), &evidence).await {
+  let (outcome, evidence) =
+    loop_close_verdict(tree, cfg, session_id, &state, &child_id, &run_records, &events).await?;
+  match tree
+    .completion()
+    .close_sequence_child(&child_id, &request_id, outcome.as_str(), &evidence)
+    .await
+  {
     Ok(_) => {}
     Err(error) => {
       // A raced close either landed under this request id (the loser returns quietly) or met a changed node.
@@ -994,7 +1066,8 @@ async fn loop_close_verdict(
     }
     LoopStatus::Failed => "Improve loop failed.".to_string(),
     LoopStatus::Interrupted => {
-      "Improve loop interrupted by a server restart; the loop is NOT resumed automatically.".to_string()
+      "Improve loop interrupted by a server restart; the loop is NOT resumed automatically."
+        .to_string()
     }
     LoopStatus::Running => bail!("improve loop {loop_id} has the non-terminal status running"),
   };
@@ -1010,23 +1083,33 @@ async fn loop_close_verdict(
       // An iteration the loop never judged has no summary.
       continue;
     }
-    let text = std::fs::read_to_string(&report_path).with_context(|| format!("read {}", report_path.display()))?;
-    summaries.push(take_chars(text.strip_prefix(RUNNER_FALLBACK_REPORT_MARKER).unwrap_or(&text), 500));
+    let text = std::fs::read_to_string(&report_path)
+      .with_context(|| format!("read {}", report_path.display()))?;
+    summaries
+      .push(take_chars(text.strip_prefix(RUNNER_FALLBACK_REPORT_MARKER).unwrap_or(&text), 500));
   }
-  let detail =
-    if summaries.is_empty() { String::new() } else { format!("\n\nIteration summaries:\n{}", summaries.join("\n\n")) };
+  let detail = if summaries.is_empty() {
+    String::new()
+  } else {
+    format!("\n\nIteration summaries:\n{}", summaries.join("\n\n"))
+  };
   // The end error rides after the outcome sentence, before the iteration summaries, verbatim.
-  let end_error_part =
-    state.end_error.as_deref().filter(|text| !text.is_empty()).map_or(String::new(), |text| format!(" {text}"));
+  let end_error_part = state
+    .end_error
+    .as_deref()
+    .filter(|text| !text.is_empty())
+    .map_or(String::new(), |text| format!(" {text}"));
   let base_to_land = state.base_branch.as_deref().filter(|_| state.status == LoopStatus::Completed);
   let landing = match base_to_land {
-    Some(base) => git::git_rev_parse(Path::new(&state.repo_path), &state.work_branch).await.map(|commit| {
-      json!({
-        "branch": charliebot_core::git::remote_ref(base),
-        "commit": commit,
-        (REPO_PATH_FIELD): state.repo_path,
+    Some(base) => {
+      git::git_rev_parse(Path::new(&state.repo_path), &state.work_branch).await.map(|commit| {
+        json!({
+          "branch": charliebot_core::git::remote_ref(base),
+          "commit": commit,
+          (REPO_PATH_FIELD): state.repo_path,
+        })
       })
-    }),
+    }
     None => None,
   };
   let evidence = json!({
@@ -1071,9 +1154,11 @@ pub async fn reconcile_interrupted_sequences(
   session_dirs.sort();
   // Only a session directory with a loops directory holds a loop. The stats that find those directories read nothing
   // the repairs below write, so they run in parallel before the repairs.
-  let Some(holds_loops) = parallel_walk::map_until(&session_dirs, &|| stop.is_cancelled(), |session_dir| {
-    session_dir.is_dir() && command::loops_dir_of(session_dir).is_dir()
-  }) else {
+  let Some(holds_loops) =
+    parallel_walk::map_until(&session_dirs, &|| stop.is_cancelled(), |session_dir| {
+      session_dir.is_dir() && command::loops_dir_of(session_dir).is_dir()
+    })
+  else {
     return Ok(repaired);
   };
   let session_dirs_with_holds_loops = session_dirs.into_iter().zip(holds_loops);
@@ -1084,7 +1169,8 @@ pub async fn reconcile_interrupted_sequences(
     if !holds_loops {
       continue;
     }
-    let session_id = session_dir.file_name().and_then(|name| name.to_str()).unwrap_or_default().to_string();
+    let session_id =
+      session_dir.file_name().and_then(|name| name.to_str()).unwrap_or_default().to_string();
     let loops_dir = command::loops_dir_of(&session_dir);
     let mut loop_ids = Vec::new();
     for entry in std::fs::read_dir(&loops_dir)? {

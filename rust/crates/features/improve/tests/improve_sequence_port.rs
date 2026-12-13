@@ -17,7 +17,9 @@ use charliebot_services::backend::{
 };
 use charliebot_services::sequence::SequenceTree;
 use charliebot_services::{Late, RuntimeHooks};
-use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskProfile, TaskSpec, UtcDateTime};
+use charliebot_store::metadata::{
+  SessionMetadata, TaskApprover, TaskProfile, TaskSpec, UtcDateTime,
+};
 use charliebot_store::run_records::{self, RunKind, RunOutcomeKind, SequenceRef};
 use charliebot_store::{CreateTask, StoreResult, TaskCaller};
 use charliebot_tasks::dispatch::DispatchExecutor;
@@ -42,7 +44,12 @@ fn test_pool() -> BackendPool {
 fn cooling(stack: &Stack, backend_id: &str) -> anyhow::Result<bool> {
   let cfg = stack.features.config.get()?;
   let pool = &stack.pool;
-  Ok(pool.selector(&cfg).cooling_until(backend_id, &SelectionContext::new(UtcDateTime::now()))?.is_some())
+  Ok(
+    pool
+      .selector(&cfg)
+      .cooling_until(backend_id, &SelectionContext::new(UtcDateTime::now()))?
+      .is_some(),
+  )
 }
 
 /// The quota ledger's entry of the synthetic `fake` option, read from the harness's home.
@@ -62,7 +69,8 @@ const QUOTA_RESET: &str = "2999-01-01T00:00:00Z";
 /// host delays, and the loop then fails before its first run. This limit lets the add finish.
 const LOOP_GIT_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
-static QUOTA_REJECTED_HOMES: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+static QUOTA_REJECTED_HOMES: LazyLock<Mutex<HashSet<PathBuf>>> =
+  LazyLock::new(|| Mutex::new(HashSet::new()));
 static TOKEN_SHORT_REJECTED_HOMES: LazyLock<Mutex<HashSet<(PathBuf, String)>>> =
   LazyLock::new(|| Mutex::new(HashSet::new()));
 static GIT_OVERRIDE_LOCK: LazyLock<AsyncMutex<()>> = LazyLock::new(|| AsyncMutex::new(()));
@@ -89,7 +97,10 @@ impl DispatchExecutor for ParentWakes {
 struct QuotaOnceLifecycle;
 
 impl BackendLifecycle for QuotaOnceLifecycle {
-  fn place<'a>(&'a self, context: &'a LaunchContext) -> BoxFuture<'a, Result<Launch, LaunchRefused>> {
+  fn place<'a>(
+    &'a self,
+    context: &'a LaunchContext,
+  ) -> BoxFuture<'a, Result<Launch, LaunchRefused>> {
     Box::pin(async move {
       if context.option.id == "quota"
         && QUOTA_REJECTED_HOMES
@@ -127,7 +138,9 @@ impl BackendLifecycle for QuotaOnceLifecycle {
   }
 }
 
-fn register_improve_port(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
+fn register_improve_port(
+  registry: &mut RuntimeHooks,
+) -> Result<(), charliebot_services::HookError> {
   registry.backend_type(recovery_support::scripted_type(
     TEST_BACKEND_TYPE,
     BackendTraits {
@@ -172,13 +185,21 @@ struct LoopHarness {
 }
 
 impl LoopHarness {
-  async fn new(pool_ids: &[&str], extra_ids: &[&str], scripts: Vec<String>) -> anyhow::Result<LoopHarness> {
+  async fn new(
+    pool_ids: &[&str],
+    extra_ids: &[&str],
+    scripts: Vec<String>,
+  ) -> anyhow::Result<LoopHarness> {
     LoopHarness::new_with_keyed(pool_ids, extra_ids, scripts, false).await
   }
 
   /// A loop whose worker child's task names an improve host, so every run of the loop is a keyed round. The host is a
   /// synthetic name, and the served checkout carries a launcher stub that runs the round on this host.
-  async fn new_keyed(pool_ids: &[&str], extra_ids: &[&str], scripts: Vec<String>) -> anyhow::Result<LoopHarness> {
+  async fn new_keyed(
+    pool_ids: &[&str],
+    extra_ids: &[&str],
+    scripts: Vec<String>,
+  ) -> anyhow::Result<LoopHarness> {
     LoopHarness::new_with_keyed(pool_ids, extra_ids, scripts, true).await
   }
 
@@ -199,7 +220,9 @@ impl LoopHarness {
     }
     let options = option_ids.iter().map(|id| scripts.option(id, TEST_BACKEND_TYPE)).collect();
     let pool = pool_ids.iter().map(|id| id.to_string()).collect();
-    let stack = Stack::start_with_package(options, pool, ("test.improve_port", register_improve_port)).await?;
+    let stack =
+      Stack::start_with_package(options, pool, ("test.improve_port", register_improve_port))
+        .await?;
     if keyed {
       install_local_improve_launcher(&stack)?;
     }
@@ -224,7 +247,10 @@ impl LoopHarness {
       .await?;
     stack
       .store()
-      .append_chat_event(&manager.id, json!({"type": "user", "content": "Take off the improve loop."}))
+      .append_chat_event(
+        &manager.id,
+        json!({"type": "user", "content": "Take off the improve loop."}),
+      )
       .await?;
     let pool_loop = !pool_ids.is_empty();
     let resolved_backend = if pool_loop { "pool" } else { "fake" };
@@ -295,7 +321,13 @@ impl LoopHarness {
     let goal = self.state.goal.clone();
     let loop_id = self.state.loop_id;
     let handle = tokio::spawn(async move {
-      let spec = sequence::LoopSpec { session_id: &session_id, loop_id, iterations, child_id: &child_id, goal: &goal };
+      let spec = sequence::LoopSpec {
+        session_id: &session_id,
+        loop_id,
+        iterations,
+        child_id: &child_id,
+        goal: &goal,
+      };
       sequence::run_improve_sequence(&spec, &cfg, &tree, &repo_root, &pool, &adapter).await;
     });
     ControllerTask { _abort_on_drop: AbortOnDrop(handle.abort_handle()), handle }
@@ -345,7 +377,9 @@ impl LoopHarness {
       .child_reports()
       .into_iter()
       .filter(|event| {
-        event["summary"].as_str().is_some_and(|summary| summary.starts_with("[Improve loop 1 · iteration "))
+        event["summary"]
+          .as_str()
+          .is_some_and(|summary| summary.starts_with("[Improve loop 1 · iteration "))
       })
       .collect()
   }
@@ -354,7 +388,9 @@ impl LoopHarness {
     self
       .child_reports()
       .into_iter()
-      .filter(|event| event["summary"].as_str().is_some_and(|summary| summary.starts_with("[Improve loop 1]")))
+      .filter(|event| {
+        event["summary"].as_str().is_some_and(|summary| summary.starts_with("[Improve loop 1]"))
+      })
       .collect()
   }
 
@@ -426,7 +462,8 @@ fn child_close_facts(events: &[charliebot_store::ChatEvent]) -> Vec<Value> {
 }
 
 fn run_events_of(harness: &LoopHarness, run_id: &str) -> anyhow::Result<Vec<Value>> {
-  let path = harness.stack.store().run_dir(&harness.child.id, run_id).join(run_records::RUN_EVENTS_NAME);
+  let path =
+    harness.stack.store().run_dir(&harness.child.id, run_id).join(run_records::RUN_EVENTS_NAME);
   std::fs::read_to_string(path)?
     .lines()
     .filter(|line| !line.is_empty())
@@ -440,7 +477,10 @@ async fn two_iterations_use_one_child_and_keep_their_run_order() -> anyhow::Resu
   let harness = LoopHarness::new(
     &[],
     &[],
-    vec![recovery_support::result_script("first words"), recovery_support::result_script("second words")],
+    vec![
+      recovery_support::result_script("first words"),
+      recovery_support::result_script("second words"),
+    ],
   )
   .await?;
 
@@ -448,12 +488,20 @@ async fn two_iterations_use_one_child_and_keep_their_run_order() -> anyhow::Resu
 
   let runs = harness.stack.run_records(&harness.child.id)?;
   assert_eq!(runs.len(), 2);
-  assert!(runs.iter().all(|run| run.session_id == harness.child.id && run.kind == RunKind::Iteration));
+  assert!(
+    runs.iter().all(|run| run.session_id == harness.child.id && run.kind == RunKind::Iteration)
+  );
   assert_eq!(
-    runs.iter().filter_map(|run| run.sequence_ref.as_ref().map(|seq| seq.position)).collect::<Vec<_>>(),
+    runs
+      .iter()
+      .filter_map(|run| run.sequence_ref.as_ref().map(|seq| seq.position))
+      .collect::<Vec<_>>(),
     [1, 2]
   );
-  assert_eq!(harness.child.id, sequence::improve_child_id(&harness.manager.id, harness.state.loop_id));
+  assert_eq!(
+    harness.child.id,
+    sequence::improve_child_id(&harness.manager.id, harness.state.loop_id)
+  );
   assert_eq!(harness.iteration_reports().len(), 2);
   assert_eq!(harness.final_reports().len(), 1);
   assert_eq!(child_close_facts(&harness.events(&harness.child.id)).len(), 1);
@@ -470,12 +518,20 @@ async fn the_second_iteration_reads_the_live_goal_file() -> anyhow::Result<()> {
     gate.display(),
     recovery_support::result_script("first words")
   );
-  let harness = LoopHarness::new(&[], &[], vec![first_script, recovery_support::result_script("second words")]).await?;
+  let harness =
+    LoopHarness::new(&[], &[], vec![first_script, recovery_support::result_script("second words")])
+      .await?;
   let controller = harness.start_loop(2);
   let wait_for_first_run = tokio::time::timeout(Duration::from_secs(10), async {
     loop {
       harness.track_processes();
-      if harness.stack.run_records(&harness.child.id).expect("child runs read").iter().any(|run| run.pid.is_some()) {
+      if harness
+        .stack
+        .run_records(&harness.child.id)
+        .expect("child runs read")
+        .iter()
+        .any(|run| run.pid.is_some())
+      {
         break;
       }
       tokio::time::sleep(Duration::from_millis(10)).await;
@@ -483,11 +539,14 @@ async fn the_second_iteration_reads_the_live_goal_file() -> anyhow::Result<()> {
   })
   .await;
   if let Err(timeout_error) = wait_for_first_run {
-    let state = command::require_loop_state(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id)?;
+    let state =
+      command::require_loop_state(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id)?;
     let mut run_diagnostics = Vec::new();
     for run in harness.stack.run_records(&harness.child.id)? {
-      let errors: Vec<Value> =
-        run_events_of(&harness, &run.id)?.into_iter().filter(|event| event["type"] == event_types::ERROR).collect();
+      let errors: Vec<Value> = run_events_of(&harness, &run.id)?
+        .into_iter()
+        .filter(|event| event["type"] == event_types::ERROR)
+        .collect();
       run_diagnostics.push(format!(
         "run {} (pid={:?}, backend={:?}, worktree={:?}) launch error and error events: {errors:#?}",
         run.id, run.pid, run.backend, run.worktree_path
@@ -520,7 +579,10 @@ async fn each_pooled_iteration_run_records_the_selected_backend() -> anyhow::Res
   let harness = LoopHarness::new(
     &["account-main"],
     &[],
-    vec![recovery_support::result_script("first words"), recovery_support::result_script("second words")],
+    vec![
+      recovery_support::result_script("first words"),
+      recovery_support::result_script("second words"),
+    ],
   )
   .await?;
 
@@ -538,8 +600,10 @@ async fn each_pooled_iteration_run_records_the_selected_backend() -> anyhow::Res
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_model_and_singleton_pool_select_the_same_improve_iteration_backend() -> anyhow::Result<()> {
-  let model = LoopHarness::new(&[], &[], vec![recovery_support::result_script("iteration done")]).await?;
+async fn a_model_and_singleton_pool_select_the_same_improve_iteration_backend() -> anyhow::Result<()>
+{
+  let model =
+    LoopHarness::new(&[], &[], vec![recovery_support::result_script("iteration done")]).await?;
   model.finish_loop(model.start_loop(1)).await;
   let model_runs = model.stack.run_records(&model.child.id)?;
   assert_eq!(model_runs.len(), 1);
@@ -548,7 +612,8 @@ async fn a_model_and_singleton_pool_select_the_same_improve_iteration_backend() 
   drop(model);
 
   let singleton_pool =
-    LoopHarness::new(&["fake"], &[], vec![recovery_support::result_script("iteration done")]).await?;
+    LoopHarness::new(&["fake"], &[], vec![recovery_support::result_script("iteration done")])
+      .await?;
   singleton_pool.finish_loop(singleton_pool.start_loop(1)).await;
   let pool_runs = singleton_pool.stack.run_records(&singleton_pool.child.id)?;
 
@@ -562,7 +627,8 @@ async fn a_model_and_singleton_pool_select_the_same_improve_iteration_backend() 
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_cooling_model_refuses_an_improve_iteration_with_the_exhaustion_message() -> anyhow::Result<()> {
+async fn a_cooling_model_refuses_an_improve_iteration_with_the_exhaustion_message()
+-> anyhow::Result<()> {
   let harness = LoopHarness::new(&[], &[], Vec::new()).await?;
   let features = &harness.stack.features;
   harness.stack.pool.record_member_failure(
@@ -576,9 +642,13 @@ async fn a_cooling_model_refuses_an_improve_iteration_with_the_exhaustion_messag
   harness.finish_loop(harness.start_loop(1)).await;
 
   assert!(harness.stack.run_records(&harness.child.id)?.is_empty());
-  let state = command::require_loop_state(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id)?;
+  let state =
+    command::require_loop_state(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id)?;
   assert_eq!(state.status, command::LoopStatus::Failed);
-  assert!(state.blocked_reason.as_deref().is_some_and(|reason| reason.contains("- fake: quota_error")), "{state:?}");
+  assert!(
+    state.blocked_reason.as_deref().is_some_and(|reason| reason.contains("- fake: quota_error")),
+    "{state:?}"
+  );
   assert!(harness.scripts.builds().is_empty());
   drop(harness);
 
@@ -593,10 +663,16 @@ async fn a_cooling_model_refuses_an_improve_iteration_with_the_exhaustion_messag
   )?;
   pool_harness.finish_loop(pool_harness.start_loop(1)).await;
   assert!(pool_harness.stack.run_records(&pool_harness.child.id)?.is_empty());
-  let state =
-    command::require_loop_state(&pool_harness.stack.cfg, &pool_harness.manager.id, pool_harness.state.loop_id)?;
+  let state = command::require_loop_state(
+    &pool_harness.stack.cfg,
+    &pool_harness.manager.id,
+    pool_harness.state.loop_id,
+  )?;
   assert_eq!(state.status, command::LoopStatus::Failed);
-  assert!(state.blocked_reason.as_deref().is_some_and(|reason| reason.contains("- fake: quota_error")), "{state:?}");
+  assert!(
+    state.blocked_reason.as_deref().is_some_and(|reason| reason.contains("- fake: quota_error")),
+    "{state:?}"
+  );
   assert!(pool_harness.scripts.builds().is_empty());
   Ok(())
 }
@@ -612,20 +688,37 @@ async fn a_launch_quota_failure_cools_the_only_member_with_its_reset() -> anyhow
   assert_eq!(runs.len(), 1);
   assert!(runs[0].pid.is_none());
   let run_events = run_events_of(&harness, &runs[0].id)?;
-  assert_eq!(run_events.iter().filter(|event| event["type"] == "error" && event["quota_exhausted"] == true).count(), 1);
+  assert_eq!(
+    run_events
+      .iter()
+      .filter(|event| event["type"] == "error" && event["quota_exhausted"] == true)
+      .count(),
+    1
+  );
   assert!(run_events.iter().any(|event| {
-    event["message"].as_str().is_some_and(|text| text.contains("earliest reset") && text.contains("UTC"))
+    event["message"]
+      .as_str()
+      .is_some_and(|text| text.contains("earliest reset") && text.contains("UTC"))
   }));
-  let state = command::require_loop_state(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id)?;
+  let state =
+    command::require_loop_state(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id)?;
   assert_eq!(state.status, command::LoopStatus::Failed);
   assert_eq!(state.blocked_iteration, Some(1));
   assert!(
-    state.blocked_reason.as_deref().is_some_and(|reason| reason.starts_with("launch refused with quota exhausted:"))
+    state
+      .blocked_reason
+      .as_deref()
+      .is_some_and(|reason| reason.starts_with("launch refused with quota exhausted:"))
   );
   assert_eq!(harness.iteration_reports().len(), 0);
   assert_eq!(harness.final_reports().len(), 1);
   assert_eq!(harness.wake_count(), 1);
-  assert!(harness.final_reports()[0]["summary"].as_str().unwrap().contains("launch refused with quota exhausted:"));
+  assert!(
+    harness.final_reports()[0]["summary"]
+      .as_str()
+      .unwrap()
+      .contains("launch refused with quota exhausted:")
+  );
   assert!(cooling(&harness.stack, "quota")?, "the spent member is recorded out");
   Ok(())
 }
@@ -633,13 +726,20 @@ async fn a_launch_quota_failure_cools_the_only_member_with_its_reset() -> anyhow
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_cooling_pool_member_is_followed_by_the_next_member() -> anyhow::Result<()> {
-  let harness =
-    LoopHarness::new(&["quota", "next"], &[], vec![recovery_support::result_script("second words")]).await?;
+  let harness = LoopHarness::new(
+    &["quota", "next"],
+    &[],
+    vec![recovery_support::result_script("second words")],
+  )
+  .await?;
 
   harness.finish_loop(harness.start_loop(2)).await;
 
   let runs = harness.stack.run_records(&harness.child.id)?;
-  assert_eq!(runs.iter().map(|run| run.backend.as_deref()).collect::<Vec<_>>(), [Some("quota"), Some("next")]);
+  assert_eq!(
+    runs.iter().map(|run| run.backend.as_deref()).collect::<Vec<_>>(),
+    [Some("quota"), Some("next")]
+  );
   assert_eq!(
     run_records::terminal_outcome(&harness.events(&harness.child.id), &runs[0].id)?,
     Some(RunOutcomeKind::Failed)
@@ -655,7 +755,8 @@ async fn a_cooling_pool_member_is_followed_by_the_next_member() -> anyhow::Resul
   assert!(cooling(&harness.stack, "quota")?, "the spent member is recorded out");
   assert!(!cooling(&harness.stack, "next")?, "the member that answered is not recorded out");
   assert_eq!(
-    command::require_loop_state(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id)?.status,
+    command::require_loop_state(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id)?
+      .status,
     command::LoopStatus::Blocked
   );
   Ok(())
@@ -663,7 +764,8 @@ async fn a_cooling_pool_member_is_followed_by_the_next_member() -> anyhow::Resul
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_textual_quota_error_blocks_when_the_next_selection_finds_no_member() -> anyhow::Result<()> {
+async fn a_textual_quota_error_blocks_when_the_next_selection_finds_no_member() -> anyhow::Result<()>
+{
   let quota_error = json!({"type": "error", "message": "Budget has been exceeded!"});
   let harness = LoopHarness::new(&["fake"], &[], vec![event_script(&quota_error, 1)]).await?;
 
@@ -671,21 +773,29 @@ async fn a_textual_quota_error_blocks_when_the_next_selection_finds_no_member() 
 
   let runs = harness.stack.run_records(&harness.child.id)?;
   assert_eq!(runs.len(), 1);
-  let state = command::require_loop_state(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id)?;
+  let state =
+    command::require_loop_state(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id)?;
   assert_eq!(state.status, command::LoopStatus::Failed);
   let final_report = harness.final_reports().remove(0);
   let summary = final_report["summary"].as_str().expect("final report summary is text");
-  assert!(summary.contains("pool 'pool' has no selectable member:"), "final report summary: {summary}");
+  assert!(
+    summary.contains("pool 'pool' has no selectable member:"),
+    "final report summary: {summary}"
+  );
   assert!(summary.contains("- fake: quota_error, recovers at"), "final report summary: {summary}");
   Ok(())
 }
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_token_short_round_runs_again_on_the_next_member_without_recording_it_out() -> anyhow::Result<()> {
-  let harness =
-    LoopHarness::new(&["short", "short_again", "next"], &[], vec![recovery_support::result_script("second words")])
-      .await?;
+async fn a_token_short_round_runs_again_on_the_next_member_without_recording_it_out()
+-> anyhow::Result<()> {
+  let harness = LoopHarness::new(
+    &["short", "short_again", "next"],
+    &[],
+    vec![recovery_support::result_script("second words")],
+  )
+  .await?;
 
   harness.finish_loop(harness.start_loop(1)).await;
 
@@ -693,8 +803,15 @@ async fn a_token_short_round_runs_again_on_the_next_member_without_recording_it_
   let runs = harness.stack.run_records(&harness.child.id)?;
   let backends = runs.iter().map(|run| run.backend.as_deref()).collect::<Vec<_>>();
   assert_eq!(backends.len(), 3);
-  assert!(backends[..2].contains(&Some("short")) && backends[..2].contains(&Some("short_again")), "{backends:?}");
-  assert_eq!(backends[2], Some("next"), "the retry chain excludes both short-token members: {backends:?}");
+  assert!(
+    backends[..2].contains(&Some("short")) && backends[..2].contains(&Some("short_again")),
+    "{backends:?}"
+  );
+  assert_eq!(
+    backends[2],
+    Some("next"),
+    "the retry chain excludes both short-token members: {backends:?}"
+  );
   assert_eq!(
     harness.iteration_reports().iter().map(|event| event["outcome"].as_str()).collect::<Vec<_>>(),
     [Some("success")]
@@ -703,13 +820,17 @@ async fn a_token_short_round_runs_again_on_the_next_member_without_recording_it_
   assert!(!cooling(&harness.stack, "short_again")?, "a token shortage records no member out");
   let pool = Arc::clone(&harness.stack.pool);
   let selection = SelectionContext::new(UtcDateTime::now());
-  let selected =
-    pool.selector(&harness.stack.cfg).select("pool", &selection)?.choice.map(|choice| choice.slot.option_id);
+  let selected = pool
+    .selector(&harness.stack.cfg)
+    .select("pool", &selection)?
+    .choice
+    .map(|choice| choice.slot.option_id);
   assert!(
     selected.as_deref().is_some_and(|member| member == "short" || member == "short_again"),
     "the exclusion ends with this retry chain: {selected:?}"
   );
-  let state = command::require_loop_state(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id)?;
+  let state =
+    command::require_loop_state(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id)?;
   assert_eq!(state.blocked_iteration, None);
   Ok(())
 }
@@ -718,7 +839,8 @@ async fn a_token_short_round_runs_again_on_the_next_member_without_recording_it_
 /// moves to the pool's next member, and the failed member is not recorded out for other sessions.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_keyed_round_that_loses_its_token_moves_to_the_next_member_without_recording_it_out() -> anyhow::Result<()> {
+async fn a_keyed_round_that_loses_its_token_moves_to_the_next_member_without_recording_it_out()
+-> anyhow::Result<()> {
   let lost = json!({
     "type": "result",
     "subtype": "error",
@@ -772,13 +894,19 @@ async fn three_iterations_deliver_reports_and_wake_the_parent_four_times() -> an
   assert_eq!(reports.len(), 3);
   assert_eq!(harness.final_reports().len(), 1);
   assert_eq!(harness.wake_count(), 4);
-  assert_eq!(reports.iter().map(|event| event["outcome"].as_str()).collect::<Vec<_>>(), [Some("success"); 3]);
-  let reported_run_refs =
-    reports.iter().map(|event| event["result_refs"][1].as_str().expect("run result ref is text")).collect::<Vec<_>>();
+  assert_eq!(
+    reports.iter().map(|event| event["outcome"].as_str()).collect::<Vec<_>>(),
+    [Some("success"); 3]
+  );
+  let reported_run_refs = reports
+    .iter()
+    .map(|event| event["result_refs"][1].as_str().expect("run result ref is text"))
+    .collect::<Vec<_>>();
   let expected_run_refs = runs.iter().map(|run| format!("run:{}", run.id)).collect::<Vec<_>>();
   assert_eq!(reported_run_refs, expected_run_refs.iter().map(String::as_str).collect::<Vec<_>>());
   for iteration in 1..=3 {
-    let loop_dir = command::loop_dir(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id);
+    let loop_dir =
+      command::loop_dir(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id);
     assert!(command::iteration_report_path(&loop_dir, iteration).is_file());
   }
   let child_events = harness.events(&harness.child.id);
@@ -790,14 +918,20 @@ async fn three_iterations_deliver_reports_and_wake_the_parent_four_times() -> an
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn an_iteration_report_carries_the_mechanical_header_and_fallback_file() -> anyhow::Result<()> {
-  let harness = LoopHarness::new(&[], &[], vec![recovery_support::result_script("worker words")]).await?;
+async fn an_iteration_report_carries_the_mechanical_header_and_fallback_file() -> anyhow::Result<()>
+{
+  let harness =
+    LoopHarness::new(&[], &[], vec![recovery_support::result_script("worker words")]).await?;
 
   harness.finish_loop(harness.start_loop(1)).await;
 
   let report = harness.iteration_reports().remove(0);
   let summary = report["summary"].as_str().expect("the report summary is text");
-  assert!(summary.starts_with("[Improve loop 1 · iteration 1/1] report_valid=false [invalid: no report file] "));
+  assert!(
+    summary.starts_with(
+      "[Improve loop 1 · iteration 1/1] report_valid=false [invalid: no report file] "
+    )
+  );
   assert!(summary.contains(" commits_added=0 "));
   assert!(summary.contains(" report="));
   assert!(summary.ends_with("\n\nworker words"));
@@ -811,10 +945,14 @@ async fn an_iteration_report_carries_the_mechanical_header_and_fallback_file() -
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_non_quota_failed_iteration_is_reported_and_the_loop_continues() -> anyhow::Result<()> {
-  let failed = json!({"type": "result", "subtype": "success", "result": "the build broke", "is_error": true});
-  let harness =
-    LoopHarness::new(&[], &[], vec![event_script(&failed, 1), recovery_support::result_script("recovered words")])
-      .await?;
+  let failed =
+    json!({"type": "result", "subtype": "success", "result": "the build broke", "is_error": true});
+  let harness = LoopHarness::new(
+    &[],
+    &[],
+    vec![event_script(&failed, 1), recovery_support::result_script("recovered words")],
+  )
+  .await?;
 
   harness.finish_loop(harness.start_loop(2)).await;
 
@@ -827,7 +965,8 @@ async fn a_non_quota_failed_iteration_is_reported_and_the_loop_continues() -> an
   );
   assert!(reports[0]["summary"].as_str().unwrap().ends_with("\n\nthe build broke"));
   assert_eq!(
-    command::require_loop_state(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id)?.status,
+    command::require_loop_state(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id)?
+      .status,
     command::LoopStatus::Blocked
   );
   Ok(())
@@ -835,7 +974,8 @@ async fn a_non_quota_failed_iteration_is_reported_and_the_loop_continues() -> an
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_textual_quota_error_without_an_adapter_failure_records_the_iteration_reason() -> anyhow::Result<()> {
+async fn a_textual_quota_error_without_an_adapter_failure_records_the_iteration_reason()
+-> anyhow::Result<()> {
   // The worker's transcript names the quota, but no launch refusal or worker quota error reached the adapter: the
   // record must not claim a quota failure the run never reported.
   let quota_text = json!({"type": "assistant_error", "content": "quota exceeded for this model"});
@@ -871,7 +1011,8 @@ async fn a_refused_iteration_is_recorded_with_the_refusal_reason() -> anyhow::Re
 #[tokio::test]
 #[ignore = "integration"]
 async fn replaying_an_iteration_report_is_idempotent() -> anyhow::Result<()> {
-  let harness = LoopHarness::new(&[], &[], vec![recovery_support::result_script("first words")]).await?;
+  let harness =
+    LoopHarness::new(&[], &[], vec![recovery_support::result_script("first words")]).await?;
 
   harness.finish_loop(harness.start_loop(1)).await;
 
@@ -908,7 +1049,8 @@ async fn replaying_an_iteration_report_is_idempotent() -> anyhow::Result<()> {
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn improve_controller_keeps_base_registry_lookups_and_skips_run_replay() -> anyhow::Result<()> {
+async fn improve_controller_keeps_base_registry_lookups_and_skips_run_replay() -> anyhow::Result<()>
+{
   let harness = LoopHarness::new(&[], &[], Vec::new()).await?;
   let controller = harness
     .stack
@@ -920,32 +1062,54 @@ async fn improve_controller_keeps_base_registry_lookups_and_skips_run_replay() -
   assert_eq!(controller.sequence_kind(), "improve");
   assert!(controller.binding(&harness.manager.id).is_none());
   assert!(!controller.owns_session(&harness.manager));
-  assert!(controller.listing_fields(std::slice::from_ref(&harness.manager.id), UtcDateTime::now()).is_empty());
+  assert!(
+    controller
+      .listing_fields(std::slice::from_ref(&harness.manager.id), UtcDateTime::now())
+      .is_empty()
+  );
   assert!(harness.stack.features.hooks.binding_for(&harness.manager.id)?.is_none());
 
   let controller_ids = [harness.manager.id.clone()];
   let mut base_listing = HashMap::from([(harness.manager.id.clone(), Map::new())]);
-  let bases = harness.stack.features.hooks.sequence_controllers().filter(|base| base.sequence_kind() != "improve");
+  let bases = harness
+    .stack
+    .features
+    .hooks
+    .sequence_controllers()
+    .filter(|base| base.sequence_kind() != "improve");
   for base in bases {
     for (session_id, fields) in base.listing_fields(&controller_ids, UtcDateTime::now()) {
       base_listing.entry(session_id).or_default().extend(fields);
     }
   }
-  assert_eq!(harness.stack.features.hooks.sequence_listing_fields(&controller_ids, UtcDateTime::now()), base_listing);
+  assert_eq!(
+    harness.stack.features.hooks.sequence_listing_fields(&controller_ids, UtcDateTime::now()),
+    base_listing
+  );
 
-  let run = recovery_support::synthetic_run(&harness.child.id, "synthetic-improve-run", RunKind::Iteration);
+  let run =
+    recovery_support::synthetic_run(&harness.child.id, "synthetic-improve-run", RunKind::Iteration);
   let mut run = run;
   run.sequence_ref = Some(SequenceRef {
     kind: sequence::SEQUENCE_KIND.to_string(),
-    owner_ref: sequence::loop_owner_ref(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id),
+    owner_ref: sequence::loop_owner_ref(
+      &harness.stack.cfg,
+      &harness.manager.id,
+      harness.state.loop_id,
+    ),
     position: 1,
   });
   let run = harness.stack.register(run).await?;
-  let tree = charliebot_tasks::recovery::sequence_tree(&harness.stack.features, &harness.stack.adapter)?;
+  let tree =
+    charliebot_tasks::recovery::sequence_tree(&harness.stack.features, &harness.stack.adapter)?;
   assert!(!controller.recover_run(&harness.child.id, &run, None, &tree).await?);
   assert!(harness.stack.store().task_state(&harness.child.id)? == "open");
   assert!(child_close_facts(&harness.events(&harness.child.id)).is_empty());
-  let stored = harness.stack.store().read_run_sync(&harness.child.id, &run.id)?.expect("the run is registered");
+  let stored = harness
+    .stack
+    .store()
+    .read_run_sync(&harness.child.id, &run.id)?
+    .expect("the run is registered");
   assert!(stored.pid.is_none());
   assert!(tree.terminal_outcome_of(&harness.child.id, &run.id).await?.is_none());
   Ok(())
@@ -1020,16 +1184,25 @@ async fn recovery_loads_a_legacy_failed_state_without_end_error() -> anyhow::Res
   state.end_error = None;
   command::save_loop_state(&harness.stack.cfg, &harness.manager.id, &state)?;
   command::clear_active_loop_lock(&harness.stack.cfg, &harness.manager.id)?;
-  let state_path = command::loop_dir(&harness.stack.cfg, &harness.manager.id, loop_id).join(command::STATE_FILE);
+  let state_path =
+    command::loop_dir(&harness.stack.cfg, &harness.manager.id, loop_id).join(command::STATE_FILE);
   let mut legacy = serde_json::to_value(&state)?;
   legacy.as_object_mut().expect("state serializes as an object").remove("end_error");
   std::fs::write(&state_path, serde_json::to_vec(&legacy)?)?;
-  assert!(command::load_loop_state(&harness.stack.cfg, &harness.manager.id, loop_id)?.unwrap().end_error.is_none());
+  assert!(
+    command::load_loop_state(&harness.stack.cfg, &harness.manager.id, loop_id)?
+      .unwrap()
+      .end_error
+      .is_none()
+  );
 
   let child_dir = command::loop_dir(&harness.stack.cfg, &harness.manager.id, loop_id);
   for (position, text) in [(1, "first report"), (2, "second report")] {
-    let mut run =
-      recovery_support::synthetic_run(&harness.child.id, &format!("legacy-iteration-{position}"), RunKind::Iteration);
+    let mut run = recovery_support::synthetic_run(
+      &harness.child.id,
+      &format!("legacy-iteration-{position}"),
+      RunKind::Iteration,
+    );
     run.sequence_ref = Some(SequenceRef {
       kind: sequence::SEQUENCE_KIND.to_string(),
       owner_ref: sequence::loop_owner_ref(&harness.stack.cfg, &harness.manager.id, loop_id),
@@ -1048,7 +1221,10 @@ async fn recovery_loads_a_legacy_failed_state_without_end_error() -> anyhow::Res
   let report = harness.final_reports().remove(0);
   assert_eq!(report["outcome"], "failed");
   assert!(
-    report["summary"].as_str().unwrap().starts_with("[Improve loop 1] Improve loop failed.\n\nIteration summaries:")
+    report["summary"]
+      .as_str()
+      .unwrap()
+      .starts_with("[Improve loop 1] Improve loop failed.\n\nIteration summaries:")
   );
   assert!(report["summary"].as_str().unwrap().contains("first report"));
   assert!(report["summary"].as_str().unwrap().contains("second report"));
@@ -1077,8 +1253,16 @@ async fn a_rejected_fast_forward_names_the_branch_that_was_pushed() {
   );
   let repo = tempfile::tempdir().expect("temporary repo path");
 
-  let landing =
-    landing::land_work_branch_after_loop(repo.path(), "improve/test", "main", true, false, 1, "session").await;
+  let landing = landing::land_work_branch_after_loop(
+    repo.path(),
+    "improve/test",
+    "main",
+    true,
+    false,
+    1,
+    "session",
+  )
+  .await;
 
   assert_eq!(
     landing.end_error.as_deref(),
@@ -1098,8 +1282,16 @@ async fn two_rejected_landing_pushes_name_the_branch_push_error() {
   let _override = install_git_script(script);
   let repo = tempfile::tempdir().expect("temporary repo path");
 
-  let landing =
-    landing::land_work_branch_after_loop(repo.path(), "improve/test", "main", true, false, 1, "session").await;
+  let landing = landing::land_work_branch_after_loop(
+    repo.path(),
+    "improve/test",
+    "main",
+    true,
+    false,
+    1,
+    "session",
+  )
+  .await;
 
   assert_eq!(
     landing.end_error.as_deref(),
@@ -1117,10 +1309,21 @@ async fn a_best_effort_branch_push_failure_is_reported_without_merge_back() {
   let _override = install_git_script("printf '%s\\n' 'auth expired' >&2; exit 1");
   let repo = tempfile::tempdir().expect("temporary repo path");
 
-  let landing =
-    landing::land_work_branch_after_loop(repo.path(), "improve/test", "main", false, false, 1, "session").await;
+  let landing = landing::land_work_branch_after_loop(
+    repo.path(),
+    "improve/test",
+    "main",
+    false,
+    false,
+    1,
+    "session",
+  )
+  .await;
 
-  assert_eq!(landing.end_error.as_deref(), Some("Pushing the work branch to origin failed (auth expired)."));
+  assert_eq!(
+    landing.end_error.as_deref(),
+    Some("Pushing the work branch to origin failed (auth expired).")
+  );
   assert!(landing.merge_result.is_none());
 }
 
@@ -1132,7 +1335,8 @@ async fn an_improve_request_naming_a_pool_launches_on_its_member() -> anyhow::Re
   let _git_override = GIT_OVERRIDE_LOCK.lock().await;
   let _write_timeout = charliebot_tasks::git::override_git_write_timeout(LOOP_GIT_WRITE_TIMEOUT);
   let scripts = Scripts::new(vec![recovery_support::result_script("iteration done")]);
-  let options = ["member-a", "member-b"].iter().map(|id| scripts.option(id, TEST_BACKEND_TYPE)).collect();
+  let options =
+    ["member-a", "member-b"].iter().map(|id| scripts.option(id, TEST_BACKEND_TYPE)).collect();
   let stack = Stack::start_with_package(
     options,
     vec!["member-a".to_string(), "member-b".to_string()],
@@ -1160,7 +1364,10 @@ async fn an_improve_request_naming_a_pool_launches_on_its_member() -> anyhow::Re
     .await?;
   stack
     .store()
-    .append_chat_event(&manager.id, json!({"type": "user", "content": "Take off the improve loop."}))
+    .append_chat_event(
+      &manager.id,
+      json!({"type": "user", "content": "Take off the improve loop."}),
+    )
     .await?;
   stack.dispatch.set_executor(Some(Arc::new(ParentWakes(Arc::new(Mutex::new(Vec::new()))))));
 
@@ -1179,10 +1386,16 @@ async fn an_improve_request_naming_a_pool_launches_on_its_member() -> anyhow::Re
     .body(Body::from(body.to_string()))?;
   let response = charliebot_improve::api::routes(&stack.tasks).oneshot(request).await?;
   assert_eq!(response.status(), StatusCode::OK, "the improve route accepts a pool id");
-  let started: Value = serde_json::from_slice(&axum::body::to_bytes(response.into_body(), usize::MAX).await?)?;
-  let child_id = started["child_session_id"].as_str().expect("the route returns its child").to_string();
+  let started: Value =
+    serde_json::from_slice(&axum::body::to_bytes(response.into_body(), usize::MAX).await?)?;
+  let child_id =
+    started["child_session_id"].as_str().expect("the route returns its child").to_string();
   let child = stack.store().require_session(&child_id).await?;
-  assert_eq!(child.backend, recovery_support::ROTATION_POOL_ID, "the child keeps the pool id the request named");
+  assert_eq!(
+    child.backend,
+    recovery_support::ROTATION_POOL_ID,
+    "the child keeps the pool id the request named"
+  );
 
   let guard = process_guard::ProcessGroupGuard::new();
   let deadline = std::time::Instant::now() + Duration::from_secs(30);
@@ -1192,7 +1405,10 @@ async fn an_improve_request_naming_a_pool_launches_on_its_member() -> anyhow::Re
       if let Some(pid) = run.pid {
         guard.track(pid);
       }
-      let launch = stack.store().run_dir(&child_id, &run.id).join(charliebot_tasks::prompts::LAUNCH_TEXT_FILENAME);
+      let launch = stack
+        .store()
+        .run_dir(&child_id, &run.id)
+        .join(charliebot_tasks::prompts::LAUNCH_TEXT_FILENAME);
       if launch.is_file() {
         break run.clone();
       }

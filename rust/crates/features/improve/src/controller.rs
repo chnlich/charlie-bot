@@ -6,7 +6,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, bail};
-use charliebot_services::sequence::{QuotaFailure, SequenceBinding, SequenceController, SequenceTree};
+use charliebot_services::sequence::{
+  QuotaFailure, SequenceBinding, SequenceController, SequenceTree,
+};
 use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::RunRecord;
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
@@ -24,7 +26,11 @@ impl SequenceController for ImproveSequenceController {
     SEQUENCE_KIND
   }
 
-  fn redrive<'a>(&'a self, _session_id: &'a str, _tree: &'a dyn SequenceTree) -> BoxFuture<'a, anyhow::Result<()>> {
+  fn redrive<'a>(
+    &'a self,
+    _session_id: &'a str,
+    _tree: &'a dyn SequenceTree,
+  ) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async { bail!("improve iteration replay is not supported") })
   }
 
@@ -69,7 +75,10 @@ impl SequenceController for ImproveSequenceController {
     })
   }
 
-  fn reconcile_interrupted<'a>(&'a self, tree: &'a dyn SequenceTree) -> BoxFuture<'a, anyhow::Result<()>> {
+  fn reconcile_interrupted<'a>(
+    &'a self,
+    tree: &'a dyn SequenceTree,
+  ) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
       reconcile_interrupted_sequences(tree.config(), tree, None).await?;
       Ok(())
@@ -84,7 +93,11 @@ impl SequenceController for ImproveSequenceController {
     false
   }
 
-  fn listing_fields(&self, _session_ids: &[String], _now: UtcDateTime) -> HashMap<String, Map<String, Value>> {
+  fn listing_fields(
+    &self,
+    _session_ids: &[String],
+    _now: UtcDateTime,
+  ) -> HashMap<String, Map<String, Value>> {
     HashMap::new()
   }
 
@@ -95,7 +108,8 @@ impl SequenceController for ImproveSequenceController {
 
 /// The owning loop's close step, run and located through the Run's `owner_ref`: `<sessions>/<session>/loops/<loop id>`.
 async fn close_loop_for_run(run: &RunRecord, tree: &dyn SequenceTree) -> anyhow::Result<()> {
-  let seq = run.sequence_ref.as_ref().with_context(|| format!("run {} carries no sequence_ref", run.id))?;
+  let seq =
+    run.sequence_ref.as_ref().with_context(|| format!("run {} carries no sequence_ref", run.id))?;
   let loop_dir = Path::new(&seq.owner_ref);
   let session_id = loop_dir
     .parent()

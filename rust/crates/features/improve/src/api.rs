@@ -105,7 +105,10 @@ fn refuse_runtime(error: impl Display) -> Refusal {
   Box::new(runtime_error(error))
 }
 
-async fn start_improve_loop(State(tasks): State<Arc<TaskRuntime>>, request: axum::http::Request<Body>) -> Response {
+async fn start_improve_loop(
+  State(tasks): State<Arc<TaskRuntime>>,
+  request: axum::http::Request<Body>,
+) -> Response {
   let features = &tasks.features;
   let (parts, stream) = request.into_parts();
   let json = match extract::read_json(&parts.headers, stream).await {
@@ -121,7 +124,12 @@ async fn start_improve_loop(State(tasks): State<Arc<TaskRuntime>>, request: axum
   };
   match features.store.get_session(&req.session_id).await {
     Ok(Some(_)) => {}
-    Ok(None) => return responses::json(StatusCode::NOT_FOUND, &json!({ "detail": SESSION_NOT_FOUND_DETAIL })),
+    Ok(None) => {
+      return responses::json(
+        StatusCode::NOT_FOUND,
+        &json!({ "detail": SESSION_NOT_FOUND_DETAIL }),
+      );
+    }
     Err(error) => return task_http_error(error),
   }
   match start_improve_sequence(&tasks, req).await {
@@ -132,20 +140,29 @@ async fn start_improve_loop(State(tasks): State<Arc<TaskRuntime>>, request: axum
 
 /// The v2 improve path: the runtime gate, the backend, the loop reservation, the worker child, and the controller task.
 /// A refusal answers with its status. A reservation is released when the child is refused.
-async fn start_improve_sequence(tasks: &Arc<TaskRuntime>, req: ImproveRequest) -> Result<Value, Refusal> {
+async fn start_improve_sequence(
+  tasks: &Arc<TaskRuntime>,
+  req: ImproveRequest,
+) -> Result<Value, Refusal> {
   let features = &tasks.features;
   let store = &features.store;
-  store.check_task_authorization(&req.session_id).map_err(|error| Box::new(task_http_error(error)))?;
+  store
+    .check_task_authorization(&req.session_id)
+    .map_err(|error| Box::new(task_http_error(error)))?;
   let cfg = features.config.get().map_err(refuse_runtime)?;
   let pool = Arc::clone(&tasks.pool);
 
   // The loop's child session takes its backend now: the requested id (a model or a pool), the improve class's target, or
   // the session's own default. A pool id stays the child's backend, and each iteration selects its member.
-  let meta = store.require_session(&req.session_id).await.map_err(|error| Box::new(task_http_error(error)))?;
-  let (resolved_backend, resolved_model) =
-    loop_backend(&cfg, &meta, req.backend.as_deref()).map_err(|error| Box::new(bad_request(error)))?;
+  let meta = store
+    .require_session(&req.session_id)
+    .await
+    .map_err(|error| Box::new(task_http_error(error)))?;
+  let (resolved_backend, resolved_model) = loop_backend(&cfg, &meta, req.backend.as_deref())
+    .map_err(|error| Box::new(bad_request(error)))?;
 
-  let work_branch = req.work_branch.clone().unwrap_or_else(|| format!("improve/{}", unix_seconds()));
+  let work_branch =
+    req.work_branch.clone().unwrap_or_else(|| format!("improve/{}", unix_seconds()));
   let reservation = Reservation {
     goal: &req.goal,
     work_branch: &work_branch,
@@ -156,13 +173,14 @@ async fn start_improve_sequence(tasks: &Arc<TaskRuntime>, req: ImproveRequest) -
     resolved_backend: &resolved_backend,
     resolved_model: resolved_model.as_deref().unwrap_or_default(),
   };
-  let state = command::reserve_loop_state(&cfg, &req.session_id, &reservation).map_err(|error| {
-    if error.is::<ImproveLoopAlreadyRunningError>() {
-      Box::new(responses::json(StatusCode::CONFLICT, &json!({ "detail": error.to_string() })))
-    } else {
-      refuse_runtime(error)
-    }
-  })?;
+  let state =
+    command::reserve_loop_state(&cfg, &req.session_id, &reservation).map_err(|error| {
+      if error.is::<ImproveLoopAlreadyRunningError>() {
+        Box::new(responses::json(StatusCode::CONFLICT, &json!({ "detail": error.to_string() })))
+      } else {
+        refuse_runtime(error)
+      }
+    })?;
 
   // The runner's collaborators come from the startup state. A failure after the reservation releases it, so no running
   // loop is left that no controller owns.
@@ -202,7 +220,8 @@ async fn start_improve_sequence(tasks: &Arc<TaskRuntime>, req: ImproveRequest) -
     (wire::CHILD_SESSION_ID): child.id,
   });
   if req.plan.is_some() {
-    response[wire::PLAN_PATH] = json!(command::loop_plan_path(&cfg, &req.session_id, loop_id).to_string_lossy());
+    response[wire::PLAN_PATH] =
+      json!(command::loop_plan_path(&cfg, &req.session_id, loop_id).to_string_lossy());
   }
 
   tracing::info!(
@@ -218,7 +237,8 @@ async fn start_improve_sequence(tasks: &Arc<TaskRuntime>, req: ImproveRequest) -
   let iterations = req.iterations;
   let child_id = child.id;
   tokio::spawn(async move {
-    let spec = LoopSpec { session_id: &session_id, loop_id, iterations, child_id: &child_id, goal: &goal };
+    let spec =
+      LoopSpec { session_id: &session_id, loop_id, iterations, child_id: &child_id, goal: &goal };
     run_improve_sequence(&spec, &cfg, tree.as_ref(), &repo_root, &pool, &adapter).await;
   });
   Ok(response)
@@ -248,7 +268,9 @@ fn loop_backend(
     Some(backend_id) => backend_id.to_string(),
     None => match cfg.backends.calls.get(CallClass::Improve) {
       Some(CallTarget::Backend(target)) => target.clone(),
-      None | Some(CallTarget::Session) => charliebot_agents::model_pool::session_backend_id_or_default(cfg, meta)?,
+      None | Some(CallTarget::Session) => {
+        charliebot_agents::model_pool::session_backend_id_or_default(cfg, meta)?
+      }
     },
   };
   cfg.backends.check_backend_id(&backend_id).map_err(anyhow::Error::msg)?;
@@ -261,17 +283,27 @@ fn loop_backend(
 
 /// The failure path of a freshly reserved loop whose child was refused: the state is marked failed and the active
 /// lock cleared. The refused request then leaves no running loop that no controller owns.
-fn fail_reserved_loop(cfg: &CharlieBotConfig, session_id: &str, mut state: ImproveState) -> anyhow::Result<()> {
+fn fail_reserved_loop(
+  cfg: &CharlieBotConfig,
+  session_id: &str,
+  mut state: ImproveState,
+) -> anyhow::Result<()> {
   state.status = LoopStatus::Failed;
   command::save_loop_state(cfg, session_id, &state)?;
   command::clear_active_loop_lock(cfg, session_id)
 }
 
 fn unix_seconds() -> u64 {
-  SystemTime::now().duration_since(UNIX_EPOCH).expect("the system clock is after the Unix epoch").as_secs()
+  SystemTime::now()
+    .duration_since(UNIX_EPOCH)
+    .expect("the system clock is after the Unix epoch")
+    .as_secs()
 }
 
-async fn stop_improve(State(features): State<Arc<FeatureContext>>, request: axum::http::Request<Body>) -> Response {
+async fn stop_improve(
+  State(features): State<Arc<FeatureContext>>,
+  request: axum::http::Request<Body>,
+) -> Response {
   let (parts, stream) = request.into_parts();
   let json = match extract::read_json(&parts.headers, stream).await {
     Ok(json) => json,
@@ -284,7 +316,12 @@ async fn stop_improve(State(features): State<Arc<FeatureContext>>, request: axum
   let session_id = model.session_id;
   match features.store.get_session(&session_id).await {
     Ok(Some(_)) => {}
-    Ok(None) => return responses::json(StatusCode::NOT_FOUND, &json!({ "detail": SESSION_NOT_FOUND_DETAIL })),
+    Ok(None) => {
+      return responses::json(
+        StatusCode::NOT_FOUND,
+        &json!({ "detail": SESSION_NOT_FOUND_DETAIL }),
+      );
+    }
     Err(error) => return task_http_error(error),
   }
   let cfg = match features.config.get() {
@@ -294,9 +331,15 @@ async fn stop_improve(State(features): State<Arc<FeatureContext>>, request: axum
   match command::stop_improve_loop(&cfg, &session_id) {
     Ok(true) => {
       tracing::info!(target: LOG_TARGET, session = session_id.as_str(), "improve_loop_stopped");
-      responses::json(StatusCode::OK, &json!({ (wire::STATUS): "stopped", (wire::SESSION_ID): session_id }))
+      responses::json(
+        StatusCode::OK,
+        &json!({ (wire::STATUS): "stopped", (wire::SESSION_ID): session_id }),
+      )
     }
-    Ok(false) => responses::json(StatusCode::CONFLICT, &json!({ "detail": "No active improve loop in this session" })),
+    Ok(false) => responses::json(
+      StatusCode::CONFLICT,
+      &json!({ "detail": "No active improve loop in this session" }),
+    ),
     Err(error) => runtime_error(error),
   }
 }
@@ -308,16 +351,22 @@ mod tests {
 
   use charliebot_core::config::{CREDENTIALS_FILENAME, CharlieBotConfig};
   use charliebot_services::RuntimeHooks;
-  use charliebot_services::backend::{BackendFactory, BackendTraits, BackendTypeRegistration, LaunchArgs, ResumeStyle};
+  use charliebot_services::backend::{
+    BackendFactory, BackendTraits, BackendTypeRegistration, LaunchArgs, ResumeStyle,
+  };
 
   use super::*;
 
   /// A feature context over a temporary home whose credentials carry an access key, for a caller that must verify.
   fn caller_context() -> (tempfile::TempDir, Arc<TaskRuntime>) {
     let home = tempfile::tempdir().expect("temporary home");
-    std::fs::write(home.path().join(CREDENTIALS_FILENAME), "charliebot:\n  access_key: synthetic-access-key\n")
-      .expect("credentials file");
-    let features = charliebot_services::test_home::features_over(home.path(), Arc::new(RuntimeHooks::new()));
+    std::fs::write(
+      home.path().join(CREDENTIALS_FILENAME),
+      "charliebot:\n  access_key: synthetic-access-key\n",
+    )
+    .expect("credentials file");
+    let features =
+      charliebot_services::test_home::features_over(home.path(), Arc::new(RuntimeHooks::new()));
     (home, charliebot_tasks::test_support::task_runtime_over(features))
   }
 
@@ -329,7 +378,8 @@ mod tests {
       run_id: "no-such-run".to_string(),
       agent: "synthetic".to_string(),
     };
-    let token = charliebot_core::run_token::sign_run_token(&claims, "synthetic-access-key").expect("run token");
+    let token = charliebot_core::run_token::sign_run_token(&claims, "synthetic-access-key")
+      .expect("run token");
     let request = axum::http::Request::builder()
       .method(axum::http::Method::POST)
       .uri(wire::START_PATH)
@@ -361,8 +411,11 @@ mod tests {
   /// caller names (an empty string leaves the key out).
   fn pool_config(home: &Path, improve_call: &str) -> CharlieBotConfig {
     std::fs::write(home.join(CREDENTIALS_FILENAME), "charliebot: {}\n").expect("credentials file");
-    let calls =
-      if improve_call.is_empty() { String::new() } else { format!("  calls:\n    improve: {improve_call}\n") };
+    let calls = if improve_call.is_empty() {
+      String::new()
+    } else {
+      format!("  calls:\n    improve: {improve_call}\n")
+    };
     let config = format!(
       "backends:\n  options:\n    - {{id: synthetic-a, label: A, type: synthetic, model: model-a}}\n  pools:\n    \
        - {{id: auto, label: Auto, rule: rotate, members: [synthetic-a]}}\n{calls}"
@@ -398,8 +451,11 @@ mod tests {
   #[test]
   fn a_pool_session_starts_the_loop_on_its_pool_id_when_calls_improve_is_unset_or_session() {
     let home = tempfile::tempdir().expect("temporary home");
-    let mut meta =
-      SessionMetadata::new("pool-session", "Pool session", charliebot_store::metadata::TaskProfile::Manager);
+    let mut meta = SessionMetadata::new(
+      "pool-session",
+      "Pool session",
+      charliebot_store::metadata::TaskProfile::Manager,
+    );
     meta.backend = "auto".to_string();
 
     for improve_call in ["", "session"] {

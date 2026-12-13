@@ -9,7 +9,7 @@ use crate::master_run;
 use crate::refused_turn;
 use crate::spawner_backends;
 use anyhow::{Context, anyhow};
-use charliebot_agents::backend_pool;
+use charliebot_agents::backend_pool::BackendRoute;
 use charliebot_agents::quota_ledger::{CooldownReason, switch_cause, switch_recovery_label};
 use charliebot_agents::slot_failure;
 use charliebot_agents::slot_selector::SelectionContext;
@@ -80,7 +80,7 @@ impl TaskExecutionAdapter {
         let route = meta
           .extra("route")
           .filter(|value| !value.is_null())
-          .map(|value| serde_json::from_value::<backend_pool::BackendRoute>(value.clone()))
+          .map(|value| serde_json::from_value::<BackendRoute>(value.clone()))
           .transpose()?;
         if let Some(route_pool) = route.as_ref().and_then(|route| {
           route.backends.iter().find(|backend| {

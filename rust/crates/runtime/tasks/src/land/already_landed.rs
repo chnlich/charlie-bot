@@ -8,7 +8,7 @@ use super::record::{LandingRecord, QueueEnd, STATE_LANDED_NO_CI, write_queued_re
 use super::shared::{LandRemote, TaskLanding, now_rfc3339};
 use super::standing;
 use crate::git;
-use crate::land_queue::{self, Cadence};
+use crate::land_queue::{Cadence, Claim};
 
 /// A commit on main that already contains the task branch's changes, and the base before that commit.
 pub(super) struct ExistingCommit {
@@ -45,7 +45,7 @@ pub(super) async fn find(
 pub(super) async fn try_finish<R: LandRemote>(
   remote: &R,
   ctx: &TaskLanding,
-  claim: &mut land_queue::Claim,
+  claim: &mut Claim,
   mut waiting: LandingRecord,
   tested_base: &str,
   queued_sha: &str,

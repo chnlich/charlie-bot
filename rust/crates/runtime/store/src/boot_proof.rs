@@ -24,6 +24,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
+use std::io::ErrorKind;
 use std::path::Path;
 
 use charliebot_core::home::boot_skip_proof_path;
@@ -135,7 +136,7 @@ impl BootProof {
     let path = boot_skip_proof_path(home);
     let raw = match std::fs::read(&path) {
       Ok(raw) => raw,
-      Err(error) if error.kind() == io::ErrorKind::NotFound => {
+      Err(error) if error.kind() == ErrorKind::NotFound => {
         tracing::info!(target: STORE_LOG_TARGET, path = %path.display(), "boot_proof_absent");
         return Self::default();
       }
@@ -242,7 +243,7 @@ fn file_stat(path: &Path) -> io::Result<Option<FileStat>> {
       charliebot_core::timefmt::file_time_ns(metadata.mtime(), metadata.mtime_nsec()),
       metadata.is_file(),
     ))),
-    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
     Err(error) => Err(error),
   }
 }

@@ -6,11 +6,12 @@
 //! only the compaction handler ever creates the compressed one.
 
 use std::fs::{self, File, Metadata};
-use std::io::{self, BufReader, Read};
+use std::io::{self, BufReader, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 use charliebot_core::event_types::{EventFields, SYSTEM};
 use charliebot_core::fsutil::{self, FileBytes};
+use zstd::stream::read::Decoder;
 
 /// The backend process output of a run, before any rotation suffix.
 pub const RAW_LOG_NAME: &str = "agent.raw.ndjson";
@@ -88,14 +89,13 @@ impl RunLog {
   pub fn open(&self) -> io::Result<Option<Box<dyn Read + Send>>> {
     let file = match File::open(&self.stored) {
       Ok(file) => file,
-      Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+      Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
       Err(error) => return Err(with_path(error, &self.stored)),
     };
     if !self.is_compressed() {
       return Ok(Some(Box::new(BufReader::new(file))));
     }
-    let decoder =
-      zstd::stream::read::Decoder::new(BufReader::new(file)).map_err(|error| with_path(error, &self.stored))?;
+    let decoder = Decoder::new(BufReader::new(file)).map_err(|error| with_path(error, &self.stored))?;
     Ok(Some(Box::new(decoder)))
   }
 }

@@ -3,6 +3,7 @@
 //! line that is only partly written.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::Path;
 
 use charliebot_core::fsutil;
@@ -15,7 +16,7 @@ use crate::{StoreResult, path_error};
 pub(crate) fn append_archive_lines(path: &Path, lines: &[&str]) -> StoreResult<()> {
   let mut text = match fs::read_to_string(path) {
     Ok(text) => text,
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+    Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
     Err(error) => return Err(path_error(path, error)),
   };
   for line in lines {

@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::io;
+use std::io::ErrorKind;
 use std::path::Path;
 
 use serde_json::Value;
@@ -39,7 +40,7 @@ fn is_v1_session(session_dir: &Path) -> Result<bool, String> {
   let path = crate::layout::metadata_path(session_dir);
   let metadata = match crate::metadata::read_metadata_value(&path) {
     Ok(metadata) => metadata,
-    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
     Err(error) => {
       return Err(match error {
         MetadataReadError::Io(error) => format!("{}: {error}", path.display()),

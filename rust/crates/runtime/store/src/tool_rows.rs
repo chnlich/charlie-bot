@@ -10,7 +10,7 @@ use charliebot_core::event_types::{
 };
 use charliebot_core::str_methods::take_chars;
 use charliebot_core::subagent::SUBAGENT_TOOL_NAMES;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::{StoreError, StoreResult};
 
@@ -383,7 +383,7 @@ pub fn tool_preview(tool: Value) -> Value {
   Value::Object(tool)
 }
 
-fn input_read_fields(name: Option<&Value>, input: &serde_json::Map<String, Value>) -> Vec<String> {
+fn input_read_fields(name: Option<&Value>, input: &Map<String, Value>) -> Vec<String> {
   match name.and_then(Value::as_str) {
     Some(SHELL_TOOL | "bash") => vec!["command".to_string()],
     Some(READ_TOOL | EDIT_TOOL | WRITE_TOOL) => vec![TOOL_INPUT_FILE_PATH.to_string()],

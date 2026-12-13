@@ -30,6 +30,7 @@ use page_rows::{
 };
 use serde_json::{Map, Value};
 
+use crate::route_support::Query;
 use crate::sidebar::{self, SidebarFields};
 
 pub use crate::sidebar::DerivedSidebarMap;
@@ -565,7 +566,7 @@ pub use compact::{CompactListingMemo, ListingForm};
 
 /// The ids a row-refresh request names, or `None` for a full-list request.
 pub fn row_refresh_ids(request: &Request<Body>) -> Option<Vec<String>> {
-  crate::route_support::Query::new(request).get("ids").map(crate::api::parse_session_ids)
+  Query::new(request).get("ids").map(crate::api::parse_session_ids)
 }
 
 /// The row refresh body: the compact column text of the rows of `page` that `ids` name. It also carries the ids the

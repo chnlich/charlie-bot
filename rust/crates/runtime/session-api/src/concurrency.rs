@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
@@ -477,7 +478,7 @@ fn sessions_directory_mtime(sessions_dir: &Path) -> StoreResult<Option<SystemTim
       let modified = metadata.modified().map_err(|error| charliebot_store::path_error(sessions_dir, error))?;
       Ok(Some(modified))
     }
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
     Err(error) => Err(charliebot_store::path_error(sessions_dir, error)),
   }
 }

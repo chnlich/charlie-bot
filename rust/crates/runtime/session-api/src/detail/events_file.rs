@@ -25,6 +25,7 @@ use charliebot_compat::static_files::{
 use charliebot_core::headers::ACCEPT_ENCODING;
 use charliebot_core::timefmt;
 use charliebot_store::{StoreError, StoreResult, path_error};
+use http::response::Builder;
 
 use super::events_read::{read_fstat, read_range, store_error};
 
@@ -245,7 +246,7 @@ fn identity_headers(
   content_length: u64,
   tag: &str,
   last_modified: &str,
-) -> http::response::Builder {
+) -> Builder {
   let builder = Response::builder()
     .status(status)
     .header(header::ACCEPT_RANGES, "bytes")

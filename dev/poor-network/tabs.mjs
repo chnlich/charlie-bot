@@ -6,6 +6,7 @@
 import { INTERCEPT_PATTERNS } from './assets.mjs';
 import { OTHER_SESSION_RECORD, SERVICE_WORKER_RECORD, clickRecord } from './byte-records.mjs';
 import { BrowserTeardownError } from './chrome.mjs';
+import { ACCESS_KEY_NAME, pageAccessScript } from './page-access.mjs';
 import { redactTokenText } from './netlog-redact.mjs';
 import { ABORTED_ERROR, initiatorFunctionOf, lifecycleOf, workerPathOf } from './worker-records.mjs';
 
@@ -13,8 +14,6 @@ const POLL_MS = 25;
 // The wait for a background tab to report hidden after the visible tab is activated: Chrome's visibility change
 // follows the activation command by a frame or more, and later while the host is loaded.
 const VISIBILITY_TIMEOUT_MS = 30000;
-// The localStorage key the web client reads its access key from (web/static/js/config.js).
-const ACCESS_KEY_NAME = 'charliebot_access_key';
 // The wait for a row that a group's "Show all" fetches: the full listing crosses the link beside the background load.
 const ROW_PAINT_TIMEOUT_MS = 180000;
 
@@ -855,7 +854,8 @@ export class Tabs {
       .sort((left, right) => left.at - right.at);
   }
 
-  // Opens a tab, with the access key on every request and, for `local` CDN files, the intercepted CDN patterns.
+  // Opens a tab, with the access key as its cookie and in its page's memory (page-access.mjs) and, for `local` CDN files,
+  // the intercepted CDN patterns.
   // `initScript`, when given, runs in each document of the tab before the page's own scripts. A background tab opens
   // hidden, so a scenario's other tabs never take the active state from the tab it shows.
   async open(name, initScript = null, { background = false } = {}) {
@@ -880,13 +880,12 @@ export class Tabs {
         patterns: INTERCEPT_PATTERNS.map((urlPattern) => ({ urlPattern, requestStage: 'Request' })),
       });
     }
-    // The page takes its access key from localStorage, where the login page leaves it: the fetch wrapper sends it as a
-    // Bearer header and every WebSocket URL carries it as a token. The script runs before each document's own scripts.
-    await page.send('Page.addScriptToEvaluateOnNewDocument', {
-      source: `localStorage.setItem(${JSON.stringify(ACCESS_KEY_NAME)}, ${JSON.stringify(this.#accessKey)});`,
-    });
-    // The server refuses the chat page's own navigation without the key, and a document request carries no
-    // localStorage. The key goes as the cookie the server reads for it, so the navigation loads the chat page.
+    // The page holds the key in memory only (page-access.mjs): nothing is written to localStorage, and the fetch wrapper's
+    // Authorization header never leaves the page, so the offline shell's cache stores no credential. The script runs
+    // before each document's own scripts.
+    await page.send('Page.addScriptToEvaluateOnNewDocument', { source: pageAccessScript(this.#accessKey) });
+    // The server reads the key of a page's HTTP requests from this cookie, the chat page's navigation included: a document
+    // request carries no page script's state, so the cookie is the page's only HTTP credential.
     await this.#browser.send('Storage.setCookies', {
       cookies: [{name: ACCESS_KEY_NAME, value: this.#accessKey, url: this.#origin}],
     });

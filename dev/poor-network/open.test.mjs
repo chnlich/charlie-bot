@@ -17,7 +17,13 @@ import {
 } from './open.mjs';
 import { LIVE_CPU_TAIL, OPEN } from './profile.mjs';
 import { assertSameTargetAsBefore, expectedTargetsFrom, newestRowMessage, targetIdentity } from './newest-row.mjs';
+import { accessKeyFiles } from './secret-scan.mjs';
 import { Tabs, waitFor } from './tabs.mjs';
+
+// The access key of the warm-profile test. accessKeyFiles reads the bench's key from CHARLIEBOT_SERVE_AUTH_HEADER, so the
+// suite names the same synthetic key there.
+const WARM_ACCESS_KEY = 'synthetic-warm-profile-access-key-5c1e';
+process.env.CHARLIEBOT_SERVE_AUTH_HEADER = `Authorization: Bearer ${WARM_ACCESS_KEY}`;
 
 // The suite drives the Chrome that chrome-binary.mjs resolves: POOR_NETWORK_CHROME when it is set, else the bench
 // browser. The check runs at load, so a missing Chrome exits here, before any test starts a server.
@@ -344,6 +350,122 @@ test('a page reload reports its cause through the binding that outlives it, and 
     }
     forward.close();
     server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The page a warm profile opens. It loads the product's own fetch wrapper (web/static/js/config.js), then fetches a
+// same-origin file and an API path, which the worker below stores as the offline shell stores a fetched file.
+const WARM_PAGE = `<!doctype html><title>warm</title>
+<script src="/static/js/config.js"></script>
+<script>
+  (async () => {
+    await navigator.serviceWorker.register('/warm-worker.js');
+    await navigator.serviceWorker.ready;
+    if (!navigator.serviceWorker.controller) {
+      await new Promise((resolve) => navigator.serviceWorker.addEventListener('controllerchange', resolve, {once: true}));
+    }
+    const file = await fetch('/static/warm.js');
+    const ping = await fetch('/api/ping');
+    window.__warm = {file: file.status, ping: ping.status, websocketToken: withAccessToken('/ws').includes('token=')};
+  })();
+</script>`;
+
+// The worker stores each same-origin file the page fetches with its request, as the offline shell's file cache does.
+const WARM_WORKER = `
+self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
+self.addEventListener('fetch', (event) => {
+  if (!new URL(event.request.url).pathname.startsWith('/static/')) return;
+  event.respondWith((async () => {
+    const response = await fetch(event.request);
+    await (await caches.open('warm-files')).put(event.request, response.clone());
+    return response;
+  })());
+});`;
+
+// The trial server's gate for the page: the API takes the key as a bearer or as the access-key cookie, as the server does.
+function warmServer() {
+  const cookie = `charliebot_access_key=${WARM_ACCESS_KEY}`;
+  return http.createServer((request, response) => {
+    const { pathname } = new URL(request.url, 'http://127.0.0.1');
+    const send = (type, body) => {
+      response.writeHead(200, { 'Content-Type': type });
+      response.end(body);
+    };
+    if (pathname === '/') {
+      send('text/html', WARM_PAGE);
+    } else if (pathname === '/static/js/config.js') {
+      send('text/javascript', fs.readFileSync(new URL('../../web/static/js/config.js', import.meta.url)));
+    } else if (pathname === '/static/warm.js') {
+      send('text/javascript', 'window.__warmFile = true;');
+    } else if (pathname === '/warm-worker.js') {
+      send('text/javascript', WARM_WORKER);
+    } else if (pathname === '/api/ping') {
+      const cookies = (request.headers.cookie ?? '').split(';').map((pair) => pair.trim());
+      const authorized = request.headers.authorization === `Bearer ${WARM_ACCESS_KEY}` || cookies.includes(cookie);
+      response.writeHead(authorized ? 200 : 401, { 'Content-Type': 'application/json' });
+      response.end(authorized ? '{"ok":true}' : '{"detail":"Unauthorized"}');
+    } else {
+      response.writeHead(404);
+      response.end();
+    }
+  });
+}
+
+// A warm profile is an evidence directory: the bench keeps it and the run's evidence copies it. The page's file and its
+// API call reach the server, and the profile's files hold no byte of the access key. The worker's file is stored, so the
+// scan has a cache entry to read.
+test('a warm profile holds no access key bytes after the page fetches through its offline shell worker', async () => {
+  const server = warmServer();
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  // The browser sends the page's plain-HTTP requests to the proxy the launch names, as the reload test does.
+  const forward = http.createServer((request, response) => {
+    const upstream = http.request(new URL(request.url), { method: request.method, headers: request.headers }, (answer) => {
+      response.writeHead(answer.statusCode, answer.headers);
+      answer.pipe(response);
+    });
+    upstream.on('error', (error) => response.destroy(error));
+    request.pipe(upstream);
+  });
+  await new Promise((resolve) => forward.listen(0, '127.0.0.1', resolve));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pn-warm-key-'));
+  const profile = path.join(dir, 'profile');
+  let browser = null;
+  try {
+    browser = await launchBrowser({
+      binary: chromeBinary(),
+      proxyPort: forward.address().port,
+      userDataDir: profile,
+      logPath: path.join(dir, 'chrome.log'),
+      trustedSpki: '',
+    });
+    const tabs = new Tabs({
+      browser,
+      assets: new Map(),
+      accessKey: WARM_ACCESS_KEY,
+      origin: `http://127.0.0.1:${server.address().port}`,
+      cdn: 'link',
+    });
+    const tab = await tabs.open('warm');
+    await tabs.navigate(tab, '/');
+    const warm = await waitFor(() => tab.evaluate('window.__warm ?? null'), 30000, 'the warm page to report its fetches');
+    assert.deepEqual(warm, { file: 200, ping: 200, websocketToken: true }, 'the page reaches the server with no header');
+    await tabs.close(tab);
+  } finally {
+    if (browser !== null) {
+      await browser.shutdown();
+    }
+    forward.close();
+    server.close();
+  }
+  try {
+    const cacheDir = path.join(profile, 'Default', 'Service Worker', 'CacheStorage');
+    const cached = fs.readdirSync(cacheDir, { recursive: true })
+      .filter((name) => fs.statSync(path.join(cacheDir, name)).isFile());
+    assert.ok(cached.length > 0, 'the worker stored no file in the profile, so the scan would prove nothing');
+    assert.deepEqual(accessKeyFiles(profile), [], 'files of the warm profile hold the access key');
+  } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

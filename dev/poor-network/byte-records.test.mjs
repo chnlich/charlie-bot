@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { createHash, createHmac } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -33,6 +33,7 @@ import {
 import { openDocumentPath } from './foryou.mjs';
 import { redactTokenText } from './netlog-redact.mjs';
 import { hostInterference } from './open.mjs';
+import { accessKeyFiles, assertNoAccessKeyFiles } from './secret-scan.mjs';
 import { TASK_TREE_LOAD } from './profile.mjs';
 import { measureWindow, traceInWindow, withBackground, withLink } from './scenarios.mjs';
 import { NETWORK_CHANGED_ERROR, PAGE_REPORT_BINDING, Tab, Tabs } from './tabs.mjs';
@@ -640,6 +641,32 @@ test('an AWS access key ID in a record text fails the rep and names its class, a
 
 test('the bench access key in a record text fails the rep and names its class, and clean text passes', () => {
   assertPlantedValueFailsRecords(SYNTHETIC_ACCESS_KEY, 'charliebot-access-key');
+});
+
+// A cache entry keeps its request headers as raw bytes beside binary framing, so the check reads the bytes of every file
+// at any depth, and names only the files that hold the key.
+test('accessKeyFiles names each file under a directory, at any depth and of any type, that holds the access key', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'pn-key-files-'));
+  try {
+    const cache = path.join(dir, 'Service Worker', 'CacheStorage', 'shell');
+    mkdirSync(cache, { recursive: true });
+    writeFileSync(path.join(cache, 'entry_0'), Buffer.concat([
+      Buffer.from([0, 255, 3]), Buffer.from(`Authorization: Bearer ${SYNTHETIC_ACCESS_KEY}`), Buffer.from([0]),
+    ]));
+    writeFileSync(path.join(dir, 'LocalStorage'), `value ${SYNTHETIC_ACCESS_KEY}`);
+    writeFileSync(path.join(dir, 'clean.bin'), Buffer.from([1, 2, 3]));
+    assert.deepEqual(accessKeyFiles(dir), [
+      'LocalStorage',
+      path.join('Service Worker', 'CacheStorage', 'shell', 'entry_0'),
+    ]);
+    // The run's check throws with the file names, and the message holds no byte of the key.
+    assert.throws(
+      () => assertNoAccessKeyFiles(dir),
+      (error) => error.message.includes('LocalStorage') && !error.message.includes(SYNTHETIC_ACCESS_KEY),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('the credential check throws, and does not skip, when the access key cannot be read', () => {

@@ -416,9 +416,12 @@ carrying the marker `bench-tools` prints the tool piece instead: 20 Bash call an
 770 bytes each, one call every 5 s, then a short reply. Each NDJSON line states its replay delay in `bench_delay_s`,
 which the stub sleeps for; a line that states none keeps 0.05 s. Scenario 7 sends that prompt.
 
-The web client reads its access key from `localStorage` and sends it as the `Authorization` header and as the `token`
-of each WebSocket URL. The bench writes the same `localStorage` entry before each page loads, so the page behaves as
-after a login.
+The web client reads its access key from `localStorage`: its fetch wrapper sends the key as the `Authorization` header,
+and each WebSocket URL carries it as the `token`. The bench never writes that `localStorage` entry. The offline shell's
+worker stores a fetched request with its headers, and `localStorage` is written to the profile's files, so either would
+keep the key in the warm profile. `page-access.mjs` gives the page the key in memory instead: the wrapper's header is
+removed before the request leaves the page, the access-key cookie authenticates the page's HTTP requests, and the
+WebSocket's `token` is still read from that memory.
 
 The TLS front serves a self-signed certificate. Chrome trusts its key by hash (`--ignore-certificate-errors-spki-list`),
 so the certificate verifies as Serve's does in a person's browser. Under `--ignore-certificate-errors` Chrome would
@@ -861,7 +864,9 @@ rerun, bounded, and its reruns recorded). The open record's tests check that a r
 navigation as its start, that the newest message counts at the first document that shows it, that the case and its
 starting record come from the first document, and that each reload is recorded with its cause. One of them drives a
 Chrome against a page that reloads once and holds an iframe, through a forward proxy: the cause reaches the tab from the
-reloaded document, and the frame adds no document. The lock tests check that one concurrent side attempt holds the bench
+reloaded document, and the frame adds no document. Another drives a Chrome page through the product's fetch wrapper and a
+worker that stores its fetched files, then checks that no file of the warm profile holds the access key's bytes
+(`accessKeyFiles`, in `secret-scan.mjs`). The byte-records tests check the same scan on a planted cache entry. The lock tests check that one concurrent side attempt holds the bench
 lock and the next waits for it, and that the bench lock's file name and `flock` call live only in `lock.sh`. They also
 check that an improve trial side stops with the bench lock named when the lock stays held, runs its command when the
 lock is free, and passes through a command exit of 75 without reporting a lock timeout. One test runs the bench's lock

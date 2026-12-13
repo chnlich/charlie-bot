@@ -2,7 +2,12 @@
 // the only place a pattern is written: byte-records.mjs asks credentialClasses, and no other file carries a copy.
 //
 // A class names one shape of value, or the bench's own access key. Only the class name is ever reported, never the text
-// it matched.
+// it matched. The record texts are the only text the bench checks by pattern. The files of an evidence directory, the
+// warm profiles' cache files included, are checked for the bench's own access key by its bytes (accessKeyFiles): a
+// pattern is not run over them, since a product file's comments hold shapes such as "Bearer header".
+
+import fs from 'node:fs';
+import path from 'node:path';
 
 import { parseAuthHeader } from './api.mjs';
 
@@ -55,4 +60,31 @@ function benchAccessKey() {
 export function credentialClasses(text) {
   const accessKey = benchAccessKey();
   return CLASSES.filter(([, matches]) => matches(text, accessKey)).map(([name]) => name);
+}
+
+// The files under `dir`, at any depth and of any type, whose bytes hold the bench's access key: their paths relative to
+// `dir`, sorted. Symbolic links are not followed. A missing `dir` throws; nothing is skipped.
+export function accessKeyFiles(dir) {
+  const needle = Buffer.from(benchAccessKey(), 'utf8');
+  const holders = [];
+  const visit = (current) => {
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const file = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        visit(file);
+      } else if (entry.isFile() && fs.readFileSync(file).includes(needle)) {
+        holders.push(path.relative(dir, file));
+      }
+    }
+  };
+  visit(dir);
+  return holders.sort();
+}
+
+// Throws when a file under `dir` holds the bench's access key. The error names each such file, never the key.
+export function assertNoAccessKeyFiles(dir) {
+  const holders = accessKeyFiles(dir);
+  if (holders.length > 0) {
+    throw new Error(`${holders.length} file(s) under ${dir} hold the access key: ${holders.join(', ')}`);
+  }
 }

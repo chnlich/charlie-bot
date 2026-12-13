@@ -17,6 +17,7 @@ import { LINK, OPEN, LIVE_CPU_TAIL } from './profile.mjs';
 import { assertSameTargetAsBefore, newestRowMessage, targetIdentity } from './newest-row.mjs';
 import { ShapingProxy } from './proxy.mjs';
 import { percentile } from './report.mjs';
+import { assertNoAccessKeyFiles } from './secret-scan.mjs';
 import { NETWORK_CHANGED_ERROR, PAGE_REPORT_BINDING, Tabs, sleep } from './tabs.mjs';
 import { OFFLINE_SHELL_WARM_EVENT } from './worker-records.mjs';
 
@@ -872,6 +873,8 @@ export async function openScenario(ctx, repetitions, result, prepared, condition
       await runCell(ctx, cell, repetitions);
     }
   }
+  // The run directory is the evidence: no file under it may hold the trial's access key (secret-scan.mjs).
+  assertNoAccessKeyFiles(ctx.runDir);
   result.releases = ctx.releases;
   return result;
 }

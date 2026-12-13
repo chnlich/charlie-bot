@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 pub use crate::hooks::{ListenerPlace, ListenerPlatform, ResolvedPlace};
+use crate::{HookError, RuntimeHooks};
 
 /// Whether a listener file key names one thread of a channel (`thread`) or the whole channel (`channel`). The
 /// platform's own key reader decides it: a thread key reads back as an origin, a channel key does not.
@@ -15,13 +16,13 @@ pub fn scope_of_key(platform: &dyn ListenerPlatform, key: &str) -> &'static str 
   if (platform.place().origin_of_key)(key).is_some() { "thread" } else { "channel" }
 }
 
-impl crate::RuntimeHooks {
+impl RuntimeHooks {
   /// The registration of one chat platform's listener hook. A name that another hook of this server holds fails.
   pub fn listener_platform(
     &mut self,
     name: &'static str,
     platform: Arc<dyn ListenerPlatform>,
-  ) -> Result<(), crate::HookError> {
+  ) -> Result<(), HookError> {
     self.listener_platforms.insert(name, platform)
   }
 

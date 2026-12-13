@@ -5,6 +5,7 @@
 
 use anyhow::anyhow;
 use charliebot_core::config::PoolBilling;
+use charliebot_core::slot::Slot;
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
 
 use crate::model_pool;
@@ -14,7 +15,7 @@ use crate::slot_selector::SlotSelector;
 /// Record `reason` against one already selected slot.
 pub fn record_slot_failure(
   selector: &SlotSelector<'_>,
-  slot: &charliebot_core::slot::Slot,
+  slot: &Slot,
   reason: &str,
   detail: &str,
   resets_at: Option<UtcDateTime>,
@@ -51,7 +52,7 @@ pub fn record_session_failure(
     .transpose()?
     .unwrap_or(false);
   let failed = if account_backed {
-    charliebot_core::slot::Slot { option_id: backend_id.to_string(), account_label: account_label.map(str::to_string) }
+    Slot { option_id: backend_id.to_string(), account_label: account_label.map(str::to_string) }
   } else {
     model_pool::slot_for_session_member(selector, selector.config(), session, backend_id)?
   };

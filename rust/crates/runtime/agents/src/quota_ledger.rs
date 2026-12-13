@@ -10,6 +10,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -20,6 +21,7 @@ use charliebot_core::event_types::{
   QUOTA_REASON_ACCESS_REFUSED, QUOTA_REASON_ITERATION_FAILURE, QUOTA_REASON_QUOTA_ERROR, QUOTA_REASON_TIMEOUT,
 };
 use charliebot_core::fsutil;
+use charliebot_core::fsutil::ExclusiveLock;
 use charliebot_core::home;
 use charliebot_core::slot::QuotaBucketKey;
 use charliebot_core::utc_datetime::UtcDateTime;
@@ -230,7 +232,7 @@ impl QuotaLedger {
   }
 
   /// Take the exclusive lock that serializes every process's read-merge-write of the ledger file.
-  fn lock(&self) -> anyhow::Result<fsutil::ExclusiveLock> {
+  fn lock(&self) -> anyhow::Result<ExclusiveLock> {
     let file_name = self.path.file_name().expect("the ledger path names a file").to_string_lossy().into_owned();
     let lock_path = self.path.with_file_name(format!("{file_name}{LOCK_SUFFIX}"));
     fs::create_dir_all(self.path.parent().expect("the ledger path has a state directory"))?;
@@ -242,7 +244,7 @@ impl QuotaLedger {
     let mut cache = self.cache.lock().expect("the quota ledger cache is not poisoned");
     let metadata = match fs::metadata(&self.path) {
       Ok(metadata) => metadata,
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+      Err(error) if error.kind() == ErrorKind::NotFound => {
         *cache = None;
         return Ok(BTreeMap::new());
       }

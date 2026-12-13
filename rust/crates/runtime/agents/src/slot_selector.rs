@@ -25,6 +25,8 @@ use charliebot_services::account_usage::{AccountProvider, AccountUsageReading, P
 use charliebot_services::backend::{IMPROVE_TOKEN_MIN_SECONDS, ReviewImageReads};
 use charliebot_services::option_model::{ENABLE_REVIEW_IMAGE_READS_DEFAULT, ENABLE_REVIEW_IMAGE_READS_KEY, flag};
 use serde_json::{Value, json};
+use time::UtcOffset;
+use time::format_description::FormatItem;
 
 use crate::quota_ledger::{CooldownReason, LedgerEntry, QuotaLedger, REASON_TOKEN_SHORT};
 use crate::slot_reservation::ReservationTable;
@@ -692,10 +694,10 @@ fn billing_label(billing: PoolBilling) -> &'static str {
 
 /// Render an instant in the minute-resolution UTC form the pool events and errors carry.
 pub fn format_minutes(datetime: UtcDateTime) -> String {
-  const MINUTES: &[time::format_description::FormatItem<'static>] = time::macros::format_description!(
+  const MINUTES: &[FormatItem<'static>] = time::macros::format_description!(
     "[year]-[month]-[day]T[hour]:[minute][offset_hour sign:mandatory]:[offset_minute]"
   );
-  datetime.into_inner().to_offset(time::UtcOffset::UTC).format(MINUTES).expect("a UTC timestamp formats")
+  datetime.into_inner().to_offset(UtcOffset::UTC).format(MINUTES).expect("a UTC timestamp formats")
 }
 
 /// How a switch moved a session off its slot. A relay moves the run's process onto another login of the same option. A

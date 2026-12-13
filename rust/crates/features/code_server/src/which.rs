@@ -8,7 +8,9 @@ pub(crate) fn which(command: &str, search_path: Option<&str>) -> anyhow::Result<
   let cwd = std::env::current_dir()?;
   match which::which_in(command, Some(search_path), cwd) {
     Ok(path) => Ok(Some(path.to_string_lossy().into_owned())),
-    Err(which::Error::CannotFindBinaryPath | which::Error::CannotGetCurrentDirAndPathListEmpty) => Ok(None),
+    Err(which::Error::CannotFindBinaryPath | which::Error::CannotGetCurrentDirAndPathListEmpty) => {
+      Ok(None)
+    }
     Err(error) => Err(error.into()),
   }
 }
@@ -43,7 +45,10 @@ mod tests {
     let search = format!("{}:{}", first.display(), second.display());
     assert_eq!(which("code-server", Some(&search)).unwrap(), None);
     executable(&second.join("code-server"));
-    assert_eq!(which("code-server", Some(&search)).unwrap(), Some(format!("{}/code-server", second.display())));
+    assert_eq!(
+      which("code-server", Some(&search)).unwrap(),
+      Some(format!("{}/code-server", second.display()))
+    );
   }
 
   #[test]

@@ -8,6 +8,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
+use std::thread::Builder;
 use std::time::{Duration, Instant};
 
 use charliebot_core::memo::BoundedMemo;
@@ -19,6 +20,7 @@ use charliebot_store::metadata::{
   WORK_STATE,
 };
 use charliebot_store::run_records::RUN_METADATA_NAME;
+use charliebot_store::sidebar_state::DerivedMapKey;
 use charliebot_store::{Store, StoreError, StoreResult};
 use serde_json::{Map, Value, json};
 
@@ -115,7 +117,7 @@ pub(crate) fn resolve_sidebar_state(
   let listeners = listener_overlay::listeners_by_session(registry, &store.config().charliebot_home)?;
   let flags = vec![include_running, include_trigger, include_plan, include_waiting];
   let generation = charliebot_store::sidebar_state::derived_generation();
-  let key = charliebot_store::sidebar_state::DerivedMapKey { rows: sessions.to_vec(), flags, generation };
+  let key = DerivedMapKey { rows: sessions.to_vec(), flags, generation };
   let force_full = charliebot_store::sidebar_state::register_poll(force);
   if !force && let Some(derived) = charliebot_store::sidebar_state::peek_derived_map(&key) {
     if force_full {
@@ -309,7 +311,7 @@ fn schedule_sidebar_sweep(
   // The pass owns its slice of the rows: a poll that schedules no sweep, which is most of them, hands the corpus back
   // without cloning every row's handle.
   let sessions = sweep_slice(sessions);
-  let spawned = std::thread::Builder::new().name("sidebar-self-heal-sweep".to_string()).spawn(move || {
+  let spawned = Builder::new().name("sidebar-self-heal-sweep".to_string()).spawn(move || {
     let _flight = SidebarSweepFlight;
     let mut selected = Vec::new();
     for meta in sessions {

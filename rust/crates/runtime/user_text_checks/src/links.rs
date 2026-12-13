@@ -1,6 +1,7 @@
 //! The route check: whether a page link names an application route, a host file or an external page.
 
 use std::fs;
+use std::fs::File;
 use std::path::PathBuf;
 
 use charliebot_compat::file_urls::{self, FileLinkForm};
@@ -54,7 +55,7 @@ pub fn check_page_link(link: Option<&str>) -> Result<PageLinkTarget, String> {
     return Err(format!("mapped link {link:?} targets a non-page file at {}", path.display()));
   }
   if metadata.is_file() {
-    fs::File::open(&path)
+    File::open(&path)
       .map_err(|error| format!("mapped link {link:?} cannot read {}: {error}", path.display()))?;
   } else if metadata.is_dir() {
     for entry in fs::read_dir(&path)

@@ -10,7 +10,8 @@ use charliebot_services::hooks::FeatureContext;
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value};
-use tokio::sync::{oneshot, watch};
+use tokio::sync::oneshot::Sender;
+use tokio::sync::watch::Receiver;
 
 use charliebot_agents::backend_pool::BackendPool;
 
@@ -135,8 +136,8 @@ pub(crate) struct WorkItem {
   pub on_task_spawn: TaskSpawnCallback,
   pub on_task_finish: TaskFinishCallback,
   pub extra_env: Option<Env>,
-  pub cancel: watch::Receiver<bool>,
-  pub completion: Option<oneshot::Sender<anyhow::Result<Option<String>>>>,
+  pub cancel: Receiver<bool>,
+  pub completion: Option<Sender<anyhow::Result<Option<String>>>>,
 }
 
 impl WorkItem {

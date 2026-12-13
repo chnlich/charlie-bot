@@ -7,6 +7,7 @@
 
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::Arc;
 
 use charliebot_agents::backend_types::{self, BuiltBackend};
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
@@ -136,7 +137,7 @@ pub fn build_resumed_backend(
     // A type no package registered has no lifecycle and no mid-turn input path; the build below reports it.
     Err(_) => LaunchArgs { log_dir: Some(log_dir.to_path_buf()), ..LaunchArgs::default() },
   };
-  match backend_types::build_backend(std::sync::Arc::clone(&features.hooks), option, cfg, launch) {
+  match backend_types::build_backend(Arc::clone(&features.hooks), option, cfg, launch) {
     Ok(built) => {
       if let Some(state) = built.backend.midturn_state() {
         state.set_run_dir(log_dir)?;
@@ -175,7 +176,7 @@ pub fn fresh_translate(
     // A type no package registered has no lifecycle and no mid-turn input path; the build below reports it.
     Err(_) => LaunchArgs::default(),
   };
-  match backend_types::build_backend(std::sync::Arc::clone(&features.hooks), option, cfg, launch) {
+  match backend_types::build_backend(Arc::clone(&features.hooks), option, cfg, launch) {
     Ok(built) => translator_from_backend(built.backend.as_ref(), log_dir),
     Err(error) => {
       tracing::warn!(target: "charliebot_tasks", backend = %option.id, error = %error, "master_cc_resume_translate_unresolved");

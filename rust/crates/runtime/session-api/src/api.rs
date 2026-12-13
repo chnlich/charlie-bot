@@ -52,9 +52,6 @@ pub const HAS_MORE_FIELD: &str = "has_more";
 pub const NEXT_BEFORE_FIELD: &str = "next_before";
 pub const OLDEST_MESSAGE_ORDINAL_FIELD: &str = "oldest_message_ordinal";
 
-/// The session replay websocket. A client connects with its cursor in the query string.
-pub const SESSION_WEBSOCKET_PATH: &str = "/ws/sessions/{session_id}";
-
 /// The session ids a comma-separated `ids` query value names, trimmed, without empty entries, each once in first-seen
 /// order.
 pub fn parse_session_ids(raw: &str) -> Vec<String> {

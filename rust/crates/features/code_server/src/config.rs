@@ -61,16 +61,23 @@ pub(crate) fn listen_port(config_path: &Path) -> Result<i64, String> {
   let bind_addr = match &data {
     Value::Mapping(map) => map.get("bind-addr"),
     Value::Null => None,
-    _ => return Err(format!("code-server config must be a YAML mapping: {}", paths::display(config_path))),
+    _ => {
+      return Err(format!(
+        "code-server config must be a YAML mapping: {}",
+        paths::display(config_path)
+      ));
+    }
   };
-  let missing = || format!("code-server config must define bind-addr: {}", paths::display(config_path));
+  let missing =
+    || format!("code-server config must define bind-addr: {}", paths::display(config_path));
   let Some(Value::String(bind_addr)) = bind_addr else {
     return Err(missing());
   };
   let Some((_, port_text)) = bind_addr.rsplit_once(':') else {
     return Err(missing());
   };
-  int_text::int_value(port_text).ok_or_else(|| format!("code-server bind-addr port must be an integer: {bind_addr}"))
+  int_text::int_value(port_text)
+    .ok_or_else(|| format!("code-server bind-addr port must be an integer: {bind_addr}"))
 }
 
 /// The document at `path`: `Null` when the file is missing or holds no document.
@@ -114,7 +121,8 @@ mod tests {
 
   #[test]
   fn a_section_without_keys_takes_the_defaults_and_an_unknown_key_is_refused() {
-    let defaults = (section().parse)(&serde_yaml::Value::Mapping(Default::default())).expect("defaults parse");
+    let defaults =
+      (section().parse)(&serde_yaml::Value::Mapping(Default::default())).expect("defaults parse");
     let defaults = defaults.downcast_ref::<CodeServerConfig>().expect("the section holds its type");
     assert_eq!(defaults.bin, None);
     assert_eq!(defaults.config, "configs/code-server.yaml");

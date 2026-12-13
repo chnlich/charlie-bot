@@ -13,7 +13,8 @@ use charliebot_shell_harness::write_executable;
 use serde_json::{Value, json};
 
 use crate::api::{
-  executable, open_code_server, open_code_server_on_listener, reads_working_directory, resolve_executable,
+  executable, open_code_server, open_code_server_on_listener, reads_working_directory,
+  resolve_executable,
 };
 use crate::config::CodeServerConfig;
 use crate::register;
@@ -46,7 +47,12 @@ fn write_code_server_config(repo_root: &Path, bind_addr: &str) {
 fn bound_socket() -> (OwnedFd, u16) {
   // SAFETY: socket creates an owned stream socket; SOCK_CLOEXEC keeps it in this process until Stdio hands it over.
   let raw_fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
-  assert_ne!(raw_fd, -1, "create the bound code-server test socket: {}", std::io::Error::last_os_error());
+  assert_ne!(
+    raw_fd,
+    -1,
+    "create the bound code-server test socket: {}",
+    std::io::Error::last_os_error()
+  );
   // SAFETY: socket returned a new descriptor and ownership transfers to OwnedFd.
   let listener = unsafe { OwnedFd::from_raw_fd(raw_fd) };
   // SAFETY: `sockaddr_in` holds only integers and a byte array, so its all-zero bit pattern is a valid value.
@@ -71,7 +77,12 @@ fn bound_socket() -> (OwnedFd, u16) {
       &mut address_length,
     )
   };
-  assert_ne!(named, -1, "read the code-server test socket address: {}", std::io::Error::last_os_error());
+  assert_ne!(
+    named,
+    -1,
+    "read the code-server test socket address: {}",
+    std::io::Error::last_os_error()
+  );
   (listener, u16::from_be(address.sin_port))
 }
 
@@ -84,7 +95,10 @@ fn listening_stub(path: &Path) {
 /// The example `name`, which `cargo test` builds beside the test binary's profile.
 fn built_example(name: &str) -> PathBuf {
   let test_binary = std::env::current_exe().expect("the test binary path reads");
-  let profile = test_binary.parent().and_then(Path::parent).expect("the test binary sits in a profile directory");
+  let profile = test_binary
+    .parent()
+    .and_then(Path::parent)
+    .expect("the test binary sits in a profile directory");
   let binary = profile.join("examples").join(name);
   assert!(binary.is_file(), "cargo test builds the example at {}", binary.display());
   binary
@@ -114,7 +128,8 @@ async fn a_missing_executable_answers_404() {
   );
   let folder = project_under(&workspace);
 
-  let (status, body) = body_of(open_code_server(&cfg, dir.path(), folder.to_str().unwrap()).await).await;
+  let (status, body) =
+    body_of(open_code_server(&cfg, dir.path(), folder.to_str().unwrap()).await).await;
   assert_eq!(status, StatusCode::NOT_FOUND);
   assert_eq!(body, json!({"detail": "code-server not available on this host"}));
 }
@@ -125,13 +140,18 @@ async fn a_folder_outside_the_workspace_and_the_worktrees_answers_400() {
   let bin = dir.path().join("code-server");
   write_executable(&bin, "#!/bin/sh\nexit 0\n");
   let workspace = dir.path().join("workspace");
-  let cfg = load_config(&dir.path().join("home"), json!({"bin": bin.to_str().unwrap()}), &workspace);
+  let cfg =
+    load_config(&dir.path().join("home"), json!({"bin": bin.to_str().unwrap()}), &workspace);
   let outside = dir.path().join("outside");
   fs::create_dir(&outside).expect("the folder exists");
 
-  let (status, body) = body_of(open_code_server(&cfg, dir.path(), outside.to_str().unwrap()).await).await;
+  let (status, body) =
+    body_of(open_code_server(&cfg, dir.path(), outside.to_str().unwrap()).await).await;
   assert_eq!(status, StatusCode::BAD_REQUEST);
-  assert_eq!(body, json!({"detail": "folder must be under configured paths.workspace_dirs or paths.worktree_dir"}));
+  assert_eq!(
+    body,
+    json!({"detail": "folder must be under configured paths.workspace_dirs or paths.worktree_dir"})
+  );
 }
 
 #[tokio::test]
@@ -140,14 +160,19 @@ async fn a_bind_addr_without_a_port_answers_500_with_the_config_error() {
   let bin = dir.path().join("code-server");
   write_executable(&bin, "#!/bin/sh\nexit 0\n");
   let workspace = dir.path().join("workspace");
-  let cfg = load_config(&dir.path().join("home"), json!({"bin": bin.to_str().unwrap()}), &workspace);
+  let cfg =
+    load_config(&dir.path().join("home"), json!({"bin": bin.to_str().unwrap()}), &workspace);
   write_code_server_config(dir.path(), "127.0.0.1");
   let folder = project_under(&workspace);
 
-  let (status, body) = body_of(open_code_server(&cfg, dir.path(), folder.to_str().unwrap()).await).await;
+  let (status, body) =
+    body_of(open_code_server(&cfg, dir.path(), folder.to_str().unwrap()).await).await;
   assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
   let config_file = dir.path().join("configs/code-server.yaml");
-  assert_eq!(body, json!({"detail": format!("code-server config must define bind-addr: {}", config_file.display())}));
+  assert_eq!(
+    body,
+    json!({"detail": format!("code-server config must define bind-addr: {}", config_file.display())})
+  );
 }
 
 #[tokio::test]
@@ -158,14 +183,20 @@ async fn a_stub_that_listens_on_the_configured_port_answers_200_with_the_port_an
   let bin = dir.path().join("code-server");
   listening_stub(&bin);
   let workspace = dir.path().join("workspace");
-  let cfg = load_config(&dir.path().join("home"), json!({"bin": bin.to_str().unwrap()}), &workspace);
+  let cfg =
+    load_config(&dir.path().join("home"), json!({"bin": bin.to_str().unwrap()}), &workspace);
   write_code_server_config(dir.path(), &format!("127.0.0.1:{port}"));
   let folder = project_under(&workspace);
 
-  let (status, body) =
-    body_of(open_code_server_on_listener(&cfg, dir.path(), folder.to_str().unwrap(), listener).await).await;
+  let (status, body) = body_of(
+    open_code_server_on_listener(&cfg, dir.path(), folder.to_str().unwrap(), listener).await,
+  )
+  .await;
   assert_eq!(status, StatusCode::OK);
-  assert_eq!(body, json!({"port": port, "folder": fs::canonicalize(&folder).unwrap().to_str().unwrap()}));
+  assert_eq!(
+    body,
+    json!({"port": port, "folder": fs::canonicalize(&folder).unwrap().to_str().unwrap()})
+  );
 }
 
 #[tokio::test]
@@ -175,11 +206,13 @@ async fn a_stub_that_exits_before_listening_answers_503() {
   let bin = dir.path().join("code-server");
   write_executable(&bin, "#!/bin/sh\nexit 3\n");
   let workspace = dir.path().join("workspace");
-  let cfg = load_config(&dir.path().join("home"), json!({"bin": bin.to_str().unwrap()}), &workspace);
+  let cfg =
+    load_config(&dir.path().join("home"), json!({"bin": bin.to_str().unwrap()}), &workspace);
   write_code_server_config(dir.path(), "127.0.0.1:0");
   let folder = project_under(&workspace);
 
-  let (status, body) = body_of(open_code_server(&cfg, dir.path(), folder.to_str().unwrap()).await).await;
+  let (status, body) =
+    body_of(open_code_server(&cfg, dir.path(), folder.to_str().unwrap()).await).await;
   assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
   assert_eq!(body, json!({"detail": "failed to start code-server"}));
 }
@@ -189,7 +222,8 @@ fn the_bin_setting_names_the_executable_and_an_unset_one_searches_the_path() {
   let dir = tempfile::tempdir().expect("a temp dir");
   let bin = dir.path().join("code-server");
   write_executable(&bin, "#!/bin/sh\nexit 0\n");
-  let cfg = load_config(&dir.path().join("home"), json!({"bin": bin.to_str().unwrap()}), dir.path());
+  let cfg =
+    load_config(&dir.path().join("home"), json!({"bin": bin.to_str().unwrap()}), dir.path());
   let section = cfg.section::<CodeServerConfig>("code_server");
   assert_eq!(executable(section).unwrap(), Some(bin.to_str().unwrap().to_string()));
 
@@ -231,5 +265,8 @@ fn a_bare_name_is_resolved_against_the_search_path_it_names() {
     Some(binary.to_str().unwrap().to_string())
   );
   assert_eq!(resolve_executable(Some("code-server"), Some(absent_path)).unwrap(), None);
-  assert_eq!(resolve_executable(None, Some(found_path)).unwrap(), Some(binary.to_str().unwrap().to_string()));
+  assert_eq!(
+    resolve_executable(None, Some(found_path)).unwrap(),
+    Some(binary.to_str().unwrap().to_string())
+  );
 }

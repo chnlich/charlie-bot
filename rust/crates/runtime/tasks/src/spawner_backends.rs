@@ -11,6 +11,8 @@ use charliebot_store::Store;
 use charliebot_store::StoreError;
 use charliebot_store::metadata::{SessionMetadata, TaskType, UtcDateTime};
 
+use crate::review::ReviewScope;
+
 /// Backend-resolution input errors that the improve route answers as bad requests.
 #[derive(Debug)]
 pub struct BackendResolutionValueError(String);
@@ -220,7 +222,7 @@ pub async fn select_verify_backend(
     cfg,
     &selector,
     class,
-    crate::review::ReviewScope {
+    ReviewScope {
       route: None,
       worker_backend: &session_backend,
       worker_model: session_model.as_deref(),

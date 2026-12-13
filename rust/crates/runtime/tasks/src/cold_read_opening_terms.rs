@@ -14,6 +14,7 @@ use anyhow::{Context, bail};
 use charliebot_core::event_types;
 use charliebot_store::chat_events;
 use serde_json::Value;
+use uuid::Uuid;
 
 use crate::cold_read_segment::{everyday_phrase, is_dictionary_word, is_han, whole_segment_hits};
 use crate::reader_vocabulary::ReaderVocabulary;
@@ -450,8 +451,7 @@ pub fn linked_session_dirs(opening: &str, sessions_dir: &Path) -> anyhow::Result
       .chars()
       .take_while(|c| !c.is_whitespace() && !LINK_VALUE_END.contains(c) && *c != '#')
       .collect();
-    uuid::Uuid::parse_str(&value)
-      .with_context(|| format!("the opening links {SESSION_LINK}{value}, not a session id"))?;
+    Uuid::parse_str(&value).with_context(|| format!("the opening links {SESSION_LINK}{value}, not a session id"))?;
     let dir = sessions_dir.join(&value);
     if chat_events::session_log_paths(&dir)?.is_empty() {
       bail!("the opening links session {value}, which has no chat log");

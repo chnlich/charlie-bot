@@ -14,8 +14,8 @@ use charliebot_store::{ControlGuard, Store};
 use std::sync::Arc;
 
 use super::{
-  COHERENCE_PASSES, ChainLink, OverlayError, PromptEnv, PromptSnapshot, RuleInputs, SessionGoals, TaskPromptError,
-  assemble_snapshot, build_segments,
+  COHERENCE_PASSES, ChainLink, OverlayError, PromptEnv, PromptSnapshot, RuleInputs, RuleSegment, SessionGoals,
+  TaskPromptError, assemble_snapshot, build_segments,
 };
 
 /// The coherent snapshot of one launch: the snapshot, the overlay read error (if any), and whether the overlay is
@@ -231,7 +231,7 @@ async fn build_segments_off_thread(
   kind: &str,
   overlay: Option<&str>,
   view: CapturedView,
-) -> anyhow::Result<(Vec<super::RuleSegment>, Option<OverlayError>)> {
+) -> anyhow::Result<(Vec<RuleSegment>, Option<OverlayError>)> {
   let cfg = Arc::clone(&env.cfg);
   let registry = Arc::clone(&env.registry);
   let checkout = Arc::clone(&env.checkout);

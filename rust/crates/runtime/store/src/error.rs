@@ -1,7 +1,7 @@
 //! The store's error type: the refusal and failure classes that the routes map to HTTP statuses, and the result alias
 //! that each store operation returns.
 
-use std::fmt;
+use std::fmt::{self, Display, Formatter};
 use std::path::Path;
 
 /// Store operation result.
@@ -96,12 +96,12 @@ impl StoreError {
 }
 
 /// The store error for a failure at `path`: the path, a colon, and the failure's display.
-pub fn path_error(path: &Path, error: impl fmt::Display) -> StoreError {
+pub fn path_error(path: &Path, error: impl Display) -> StoreError {
   StoreError::new(format!("{}: {error}", path.display()))
 }
 
-impl fmt::Display for StoreError {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Display for StoreError {
+  fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
     match self {
       Self::Failure(message)
       | Self::NotFound(message)

@@ -62,8 +62,8 @@ impl Hash for DerivedMapKey {
 
 struct State {
   dirty: HashSet<String>,
-  snapshot: std::collections::HashMap<String, Map<String, Value>>,
-  probe_signatures: std::collections::HashMap<String, Vec<Value>>,
+  snapshot: HashMap<String, Map<String, Value>>,
+  probe_signatures: HashMap<String, Vec<Value>>,
   poll_count: u64,
   derived_generation: u64,
   derived_maps: LruCache<DerivedMapKey, Arc<DerivedSidebarMap>>,
@@ -84,7 +84,9 @@ impl Default for State {
 
 #[cfg(not(test))]
 fn state() -> &'static Mutex<State> {
-  static STATE: std::sync::OnceLock<Mutex<State>> = std::sync::OnceLock::new();
+  use std::sync::OnceLock;
+
+  static STATE: OnceLock<Mutex<State>> = OnceLock::new();
   STATE.get_or_init(|| Mutex::new(State::default()))
 }
 

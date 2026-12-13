@@ -1,9 +1,9 @@
-use charliebot_core::event_types;
+use charliebot_core::event_types::{self, EventFields};
 use serde_json::{Value, json};
 
 use crate::metadata::SessionMetadata;
 use crate::projection::{self, MessageProjection};
-use crate::{ChatEvent, SharedChatEvent, Store, StoreResult};
+use crate::{ChatEvent, SharedChatEvent, Store, StoreError, StoreResult};
 
 /// Public detail for a missing session lookup.
 pub const SESSION_NOT_FOUND_DETAIL: &str = "Session not found";
@@ -40,13 +40,13 @@ pub fn build_agent_message_event(text: &str, provenance: MessageProvenance) -> C
 }
 
 /// The chat-event ids answered by one master_done event.
-pub fn master_done_input_event_ids<T: charliebot_core::event_types::EventFields>(event: &T) -> Vec<String> {
+pub fn master_done_input_event_ids<T: EventFields>(event: &T) -> Vec<String> {
   if let Some(ids) = event.field(event_types::INPUT_EVENT_IDS) {
     return ids.string_items().into_iter().map(str::to_string).collect();
   }
   event
     .field(event_types::INPUT_EVENT_ID)
-    .and_then(charliebot_core::event_types::EventFields::as_str_field)
+    .and_then(EventFields::as_str_field)
     .filter(|id| !id.is_empty())
     .map(|id| vec![id.to_string()])
     .unwrap_or_default()
@@ -59,7 +59,7 @@ impl Store {
   }
 
   /// The global input-event ids answered by a master_done event.
-  pub fn master_done_input_event_ids<T: charliebot_core::event_types::EventFields>(&self, event: &T) -> Vec<String> {
+  pub fn master_done_input_event_ids<T: EventFields>(&self, event: &T) -> Vec<String> {
     master_done_input_event_ids(event)
   }
 
@@ -108,7 +108,7 @@ impl Store {
 
   /// The session named `session_id`, or the error carrying the route's 404 detail.
   pub async fn require_session(&self, session_id: &str) -> StoreResult<SessionMetadata> {
-    self.get_session(session_id).await?.ok_or_else(|| crate::StoreError::not_found(SESSION_NOT_FOUND_DETAIL))
+    self.get_session(session_id).await?.ok_or_else(|| StoreError::not_found(SESSION_NOT_FOUND_DETAIL))
   }
 }
 

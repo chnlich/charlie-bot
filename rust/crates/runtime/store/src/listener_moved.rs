@@ -11,10 +11,12 @@
 //! The caller holds the store's control guard for the whole transfer, so a message that arrives during a move lands in
 //! one session only.
 
+use std::collections::HashSet;
+
 use charliebot_core::event_types;
 use serde_json::{Value, json};
 
-use crate::{CompactValue, ControlGuard, Store, StoreResult};
+use crate::{ChatEvent, CompactValue, ControlGuard, Store, StoreError, StoreResult};
 
 /// The place a release leaves the old session: its platform and key, the label and scope the page shows, why it left
 /// (one of the `event_types::LISTENER_*` kinds that name a departure), and the session that took it with that session's
@@ -39,12 +41,12 @@ pub async fn release_waiting_inputs(
   from_session: &str,
   place: &ReleasedPlace<'_>,
   inputs: &[Value],
-) -> StoreResult<Vec<crate::ChatEvent>> {
+) -> StoreResult<Vec<ChatEvent>> {
   let input_ids: Vec<String> = inputs
     .iter()
     .map(|input| input.get("id").and_then(Value::as_str).map(str::to_string))
     .collect::<Option<_>>()
-    .ok_or_else(|| crate::StoreError::new("a waiting input carries no id"))?;
+    .ok_or_else(|| StoreError::new("a waiting input carries no id"))?;
   let record = json!({
     "type": event_types::LISTENER_MOVED,
     event_types::LISTENER_PLATFORM: place.platform,
@@ -59,7 +61,7 @@ pub async fn release_waiting_inputs(
   let mut appended = Vec::with_capacity(inputs.len() + 1);
   appended.push(store.append_chat_event(from_session, record).await?);
   if let Some((to, _)) = place.to {
-    let held: std::collections::HashSet<String> = store
+    let held: HashSet<String> = store
       .load_all_facts_view_sync(to)?
       .iter()
       .filter_map(|event| event.get("id").and_then(CompactValue::as_str).map(str::to_string))

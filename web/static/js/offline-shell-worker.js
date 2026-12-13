@@ -16,14 +16,18 @@
 // offline open; a release that changes the copy shape bumps COPY_FORMAT, and activation drops the data cache of
 // any other format, so no copy the running page cannot read is ever answered. FILE_CACHE holds the shell's
 // same-origin files under their own versioned paths; a file that did not change keeps its path, so a release does
-// not fetch it again.
+// not fetch it again. Every stored entry is keyed by its URL, never by the request that fetched it, so no request
+// header (the access key's Authorization among them) is stored; FILE_FORMAT names that key shape, and activation drops
+// the file cache of any other format.
 
 const COPY_PREFIX = 'last-state-';
 // The copy shape the page reads. Bump it in the change that alters what a stored first screen or sidebar list holds.
 const COPY_FORMAT = 1;
+// The key shape of a stored file. Bump it in the change that alters how a stored file is keyed.
+const FILE_FORMAT = 1;
 const SHELL_CACHE = COPY_PREFIX + 'shell-' + WORKER_CONFIG.version;
 const DATA_CACHE = COPY_PREFIX + 'data-' + COPY_FORMAT;
-const FILE_CACHE = COPY_PREFIX + 'files';
+const FILE_CACHE = COPY_PREFIX + 'files-' + FILE_FORMAT;
 const SHELL_KEY = self.location.origin + '/shell';
 const INDEX_KEY = self.location.origin + '/index';
 // The worker's own state, outside the copy caches so activation keeps it. The stale-shell flag names this worker's
@@ -193,14 +197,15 @@ async function answerWhenWarmed(cache) {
   return shell;
 }
 
-// A same-origin file of the shell: the stored file, or an ETag-backed network answer that the next open can reuse.
+// A same-origin file of the shell: the stored file, or an ETag-backed network answer that the next open can reuse. The
+// file is keyed by its URL: a request object would carry its headers into the cache.
 async function answerFile(event, request) {
   const cache = await caches.open(FILE_CACHE);
-  const stored = await cache.match(request);
+  const stored = await cache.match(request.url);
   if (stored && responseMatchesRequestVersion(request.url, stored)) return stored;
   const response = await fetch(request);
   if (response.ok && response.headers.get('ETag') && responseMatchesRequestVersion(request.url, response)) {
-    event.waitUntil(cache.put(request, response.clone()));
+    event.waitUntil(cache.put(request.url, response.clone()));
   }
   return response;
 }

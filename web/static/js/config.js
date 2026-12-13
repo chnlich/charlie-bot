@@ -15,9 +15,16 @@ function accessTokenAuthorization() {
   return key ? 'Bearer ' + key : null;
 }
 
+// A same-origin /static/ file takes no Authorization header. The server's auth gate passes every /static/ path
+// without a credential (PUBLIC_PREFIXES, rust/crates/app/server/src/auth.rs), so the header is not needed there.
+function carriesAccessKey(url) {
+  const target = new URL(url, location.href);
+  return target.origin !== location.origin || !target.pathname.startsWith('/static/');
+}
+
 const _origFetch = window.fetch;
 window.fetch = function(url, opts = {}) {
-  const authorization = accessTokenAuthorization();
+  const authorization = carriesAccessKey(url) ? accessTokenAuthorization() : null;
   if (authorization) {
     opts.headers = { ...(opts.headers || {}), 'Authorization': authorization };
   }

@@ -25,6 +25,10 @@ const PAGE_CLIENT = 'client-page';
 // The copies sit in the data cache named for the copy format; the shell sits in the shell cache named for the release.
 const DATA_CACHE = 'last-state-data-1';
 const SHELL_CACHE = 'last-state-shell-v1';
+// The file cache's name for the key shape the worker stores files under (FILE_FORMAT).
+const FILE_CACHE = 'last-state-files-1';
+// A made-up access key: the tests check that no stored request carries its bytes.
+const ACCESS_KEY = 'test-access-key-not-a-credential';
 async function openStores(h) {
   return {copies: await h.caches.api.open(DATA_CACHE), shells: await h.caches.api.open(SHELL_CACHE)};
 }
@@ -52,6 +56,8 @@ function makeCaches() {
   const stores = new Map();
   const keyOf = (input) => new URL(typeof input === 'string' ? input : input.url, ORIGIN).href;
   const api = {
+    // Each key as the worker passed it to put: a request object keeps its headers, a URL string keeps none.
+    storedKeys: [],
     // Keys here miss their first match, the way a just-started worker's match can race the cache's
     // disk index; the index settles once per worker, so the first match per key misses and every
     // later match answers. The settle re-reads are what the race tests exercise.
@@ -77,6 +83,7 @@ function makeCaches() {
             throw error;
           }
           entries.set(keyOf(input), response);
+          api.storedKeys.push(input);
         },
         delete: async (input) => entries.delete(keyOf(input)),
         keys: async () => [...entries.keys()].map((url) => ({url})),
@@ -145,6 +152,42 @@ function harness({version = 'v1', enabled = true, cacheStorage = makeCaches()} =
 
 function request(url, {method = 'GET', mode = 'cors', headers = {}} = {}) {
   return {url, method, mode, headers: new Headers(headers)};
+}
+
+// Every key the worker stored: no Authorization header, and no copy of the access key in its URL or headers.
+function assertStoresNoCredential(api) {
+  assert.ok(api.storedKeys.length > 0, 'the worker stored a request to check');
+  for (const key of api.storedKeys) {
+    const url = typeof key === 'string' ? key : key.url;
+    const headers = typeof key === 'string' ? [] : [...key.headers];
+    assert.equal(headers.some(([name]) => name === 'authorization'), false,
+        'a stored request holds no Authorization header: ' + url);
+    assert.equal(JSON.stringify([url, headers]).includes(ACCESS_KEY), false,
+        'a stored request holds no copy of the access key: ' + url);
+  }
+}
+
+// The page's config.js, run as the browser runs it, over a fetch that records each call's init. The access key is in
+// localStorage, as after a login.
+const CONFIG_SOURCE = fs.readFileSync(path.join(__dirname, '..', 'static', 'js', 'config.js'), 'utf8');
+function pageWithAccessKey(key) {
+  const sent = [];
+  const window = {
+    fetch: async (url, init) => {
+      sent.push({url, init});
+      return new Response('{}', {status: 200});
+    },
+  };
+  const context = vm.createContext({
+    window,
+    location: new URL(ORIGIN + '/?session=' + SESSION),
+    localStorage: {getItem: (name) => (name === 'charliebot_access_key' ? key : null)},
+    THINKING_SINCE: null,
+    document: {getElementById: () => null},
+    URL, Response, Headers, Promise, Object, Array, JSON, String, Number, RegExp, Error, console,
+  });
+  vm.runInContext(CONFIG_SOURCE, context);
+  return {fetch: window.fetch, sent};
 }
 
 // A message channel the test reads the worker's replies from: the worker posts to the port it is given.
@@ -468,13 +511,13 @@ test('warming stores the shell and the same-origin files it names, and drops the
     throw new Error('unexpected ' + req.url);
   };
   const files = h.caches.api;
-  await (await files.open('last-state-files')).put(ORIGIN + '/static/old.css', new Response('old'));
+  await (await files.open(FILE_CACHE)).put(ORIGIN + '/static/old.css', new Response('old'));
   const channel = messageChannel();
   await Promise.all(h.fire('message', {data: {type: 'warm', copies: []}, ports: [channel.port2]}).waits);
   assert.equal(channel.replies.length, 1);
   assert.equal(channel.replies[0].stored, true);
 
-  const stored = await (await files.open('last-state-files')).keys();
+  const stored = await (await files.open(FILE_CACHE)).keys();
   assert.deepEqual(stored.map((entry) => entry.url), [ORIGIN + '/static/css/a.css?v=1'],
       'the file with an ETag is stored; the file without one is not, and the old file is dropped');
 });
@@ -490,12 +533,49 @@ test('a static file fetched on a cache miss is stored for the next request', asy
 
   const first = await answer(h, request(fileUrl));
   assert.equal(await first.response.text(), 'feature()');
-  const files = await h.caches.api.open('last-state-files');
+  const files = await h.caches.api.open(FILE_CACHE);
   assert.equal(await (await files.match(fileUrl)).text(), 'feature()');
 
   const second = await answer(h, request(fileUrl));
   assert.equal(await second.response.text(), 'feature()');
   assert.equal(calls, 1, 'the next request uses the stored response');
+});
+
+test('the offline shell stores no request that carries the access key, and an API request still sends it', async () => {
+  const h = harness();
+  const credentialed = {Authorization: 'Bearer ' + ACCESS_KEY};
+  const fileUrl = ORIGIN + '/static/features/cron/cron.js?v=1';
+  const sentAuthorization = new Map();
+  h.state.network = async (req) => {
+    sentAuthorization.set(req.url, new Headers(req.headers).get('authorization'));
+    if (req.url === BOOTSTRAP_URL) return firstScreen('fresh');
+    return new Response('feature()', {status: 200, headers: {ETag: '"asset"', 'X-Asset-Version': '1'}});
+  };
+  await answer(h, request(fileUrl, {headers: credentialed}));
+  const first = await answer(h, request(BOOTSTRAP_URL, {headers: credentialed}));
+  assert.equal((await first.response.json()).body, 'fresh');
+  assert.equal(sentAuthorization.get(BOOTSTRAP_URL), 'Bearer ' + ACCESS_KEY,
+      'an API request keeps its Authorization header');
+  assertStoresNoCredential(h.caches.api);
+});
+
+test('the page sends the key to the API but not to a static file, and the shell stores the file keyless', async () => {
+  const page = pageWithAccessKey(ACCESS_KEY);
+  const fileUrl = ORIGIN + '/static/features/cron/cron.js?v=1';
+  await page.fetch(fileUrl, {credentials: 'same-origin'});
+  await page.fetch(BOOTSTRAP_URL, {credentials: 'same-origin'});
+  const [fileCall, apiCall] = page.sent;
+  assert.equal(new Headers(fileCall.init.headers).get('authorization'), null,
+      'a static file goes out with no Authorization header');
+  assert.equal(new Headers(apiCall.init.headers).get('authorization'), 'Bearer ' + ACCESS_KEY,
+      'an API request keeps its Authorization header');
+
+  // The request the page's file fetch reaches the worker as, with the headers the page sent.
+  const h = harness();
+  h.state.network = async () =>
+    new Response('feature()', {status: 200, headers: {ETag: '"asset"', 'X-Asset-Version': '1'}});
+  await answer(h, request(fileUrl, {headers: fileCall.init.headers}));
+  assertStoresNoCredential(h.caches.api);
 });
 
 test('a first screen with no stored copy takes the network answer, however long it takes', async (t) => {
@@ -908,10 +988,10 @@ test('a release keeps the stored copies and drops the shell of the release befor
   const copies = await h.caches.api.open(DATA_CACHE);
   await copies.put(BOOTSTRAP_URL, firstScreen('stored by the previous release'));
   await copies.put(LIST_URL, new Response('{"sessions":[]}'));
-  await h.caches.api.open('last-state-files');
+  await h.caches.api.open(FILE_CACHE);
   await h.caches.api.open('other-cache');
   await Promise.all(h.fire('activate').waits);
-  assert.deepEqual((await h.caches.api.keys()).sort(), [DATA_CACHE, 'last-state-files', 'other-cache']);
+  assert.deepEqual((await h.caches.api.keys()).sort(), [DATA_CACHE, FILE_CACHE, 'other-cache']);
   assert.equal(h.state.unregistered, 0);
 
   h.state.network = async () => new Response('<html>network</html>', {status: 200});
@@ -938,10 +1018,20 @@ test('activation drops a copy cache of another format, which no copy of it answe
   assert.deepEqual(await h.caches.api.keys(), [DATA_CACHE]);
 });
 
+test('activation drops the file cache of an earlier key shape, which kept each request header', async () => {
+  const h = harness();
+  const earlier = await h.caches.api.open('last-state-files');
+  const fileUrl = ORIGIN + '/static/features/cron/cron.js?v=1';
+  await earlier.put(request(fileUrl, {headers: {Authorization: 'Bearer ' + ACCESS_KEY}}), new Response('feature()'));
+  await h.caches.api.open(FILE_CACHE);
+  await Promise.all(h.fire('activate').waits);
+  assert.deepEqual(await h.caches.api.keys(), [FILE_CACHE]);
+});
+
 test('the retired form empties the worker stores, claims the pages and unregisters itself', async () => {
   const h = harness({enabled: false});
   await h.caches.api.open(DATA_CACHE);
-  await h.caches.api.open('last-state-files');
+  await h.caches.api.open(FILE_CACHE);
   await h.caches.api.open('other-cache');
   await Promise.all(h.fire('activate').waits);
   assert.deepEqual(await h.caches.api.keys(), ['other-cache']);
@@ -975,7 +1065,7 @@ test('the store-files ask fetches each on-demand file the cache lacks, stores th
     if (req.url === untagged) return new Response('status()', {status: 200, headers: {'X-Asset-Version': '1'}});
     throw new Error('unexpected ' + req.url);
   };
-  const files = await h.caches.api.open('last-state-files');
+  const files = await h.caches.api.open(FILE_CACHE);
   await files.put(held, new Response('held', {headers: {'X-Asset-Version': '1'}}));
   const channel = messageChannel();
   await Promise.all(h.fire('message', {
@@ -997,7 +1087,7 @@ test('the store-files ask drops an earlier release copy when the page already ca
   const earlier = ORIGIN + '/static/js/chat/status-panel.js?v=1';
   const current = ORIGIN + '/static/js/chat/status-panel.js?v=2';
   const other = ORIGIN + '/static/css/other.css?v=1';
-  const files = await h.caches.api.open('last-state-files');
+  const files = await h.caches.api.open(FILE_CACHE);
   await files.put(earlier, new Response('status(1)', {
     status: 200, headers: {ETag: '"same"', 'X-Asset-Version': '1'},
   }));
@@ -1022,7 +1112,7 @@ test('a kept file whose bytes a release leaves unchanged is revalidated with its
   const h = harness();
   const earlier = ORIGIN + '/static/js/chat/status-panel.js?v=1';
   const current = '/static/js/chat/status-panel.js?v=2';
-  const files = await h.caches.api.open('last-state-files');
+  const files = await h.caches.api.open(FILE_CACHE);
   await files.put(earlier, new Response('status()', {status: 200, headers: {ETag: '"same"'}}));
   const sent = [];
   h.state.network = async (req, init) => {
@@ -1046,7 +1136,7 @@ test('a revalidated copy names the release that revalidated it in its asset-vers
   const h = harness();
   const earlier = ORIGIN + '/static/js/chat/status-panel.js?v=1';
   const current = '/static/js/chat/status-panel.js?v=2';
-  const files = await h.caches.api.open('last-state-files');
+  const files = await h.caches.api.open(FILE_CACHE);
   await files.put(earlier, new Response('status()', {
     status: 200,
     headers: {ETag: '"same"', 'Content-Type': 'text/javascript', 'X-Asset-Version': '1'},
@@ -1068,7 +1158,7 @@ test('a kept file whose bytes changed is fetched whole and stored, and its earli
   const h = harness();
   const earlier = ORIGIN + '/static/js/chat/status-panel.js?v=1';
   const current = '/static/js/chat/status-panel.js?v=2';
-  const files = await h.caches.api.open('last-state-files');
+  const files = await h.caches.api.open(FILE_CACHE);
   await files.put(earlier, new Response('status(1)', {status: 200, headers: {ETag: '"old"'}}));
   h.state.network = async (req, init) => {
     if (init.headers['If-None-Match'] === '"old"') return new Response('status(2)', {status: 200, headers: {ETag: '"new"', 'X-Asset-Version': '2'}});
@@ -1085,7 +1175,7 @@ test('a store-files response from a newer release keeps the newer cached file', 
   const h = harness({version: 'v2'});
   const newer = ORIGIN + '/static/js/chat/status-panel.js?v=v2';
   const requestedByOldPage = '/static/js/chat/status-panel.js?v=v1';
-  const files = await h.caches.api.open('last-state-files');
+  const files = await h.caches.api.open(FILE_CACHE);
   await files.put(newer, new Response('status(2)', {
     status: 200,
     headers: {ETag: '"new"', 'X-Asset-Version': 'v2'},
@@ -1115,7 +1205,7 @@ test('a warm keeps the earlier copy of a kept file until its replacement is stor
     if (req.url === ORIGIN + '/static/css/a.css?v=2') return new Response('a', {status: 200, headers: {ETag: '"a"'}});
     throw new Error('unexpected ' + req.url);
   };
-  const files = await h.caches.api.open('last-state-files');
+  const files = await h.caches.api.open(FILE_CACHE);
   await files.put(earlier, new Response('status(1)', {status: 200, headers: {ETag: '"old"'}}));
   const channel = messageChannel();
   await Promise.all(h.fire('message', {
@@ -1136,7 +1226,7 @@ test('a warm keeps the on-demand files it names and drops other stored files', a
     if (req.url === ORIGIN + '/static/css/a.css?v=2') return new Response('a', {status: 200, headers: {ETag: '"a"'}});
     throw new Error('unexpected ' + req.url);
   };
-  const files = await h.caches.api.open('last-state-files');
+  const files = await h.caches.api.open(FILE_CACHE);
   await files.put(onDemand, new Response('cron()'));
   await files.put(ORIGIN + '/static/old.css?v=1', new Response('old'));
   const channel = messageChannel();
@@ -1434,7 +1524,7 @@ test('a navigation that carries the reload parameter goes to the network, though
 test('a cache miss after a release switch never stores a new file under the old version', async () => {
   const shared = makeCaches();
   const oldWorker = harness({version: 'v1', cacheStorage: shared});
-  const files = await shared.api.open('last-state-files');
+  const files = await shared.api.open(FILE_CACHE);
   const cachedUrl = ORIGIN + '/static/feature-cached.js?v=v1';
   const missingUrl = ORIGIN + '/static/feature-missing.js?v=v1';
   await files.put(cachedUrl, new Response('old', {headers: {'X-Asset-Version': 'v1'}}));

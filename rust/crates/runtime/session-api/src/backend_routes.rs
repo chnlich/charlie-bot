@@ -16,7 +16,7 @@ use charliebot_core::config::{CallClass, CallTarget, yaml_mapping_to_json};
 use charliebot_services::FeatureContext;
 use charliebot_services::backend::{CLAUDE_CONFIG_DIR_ENV, CLAUDE_CONFIG_DIR_FIELD};
 use charliebot_services::caller_identity::CallerIdentity;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::route_support::store_error;
 use crate::{Handles, SessionRouteState};
@@ -112,7 +112,7 @@ async fn resolve(
   let claude_config_dir = account_env.get(CLAUDE_CONFIG_DIR_ENV).cloned();
   match yaml_mapping_to_json(&choice.option.record()) {
     Ok(record) => {
-      let mut answer = serde_json::Map::new();
+      let mut answer = Map::new();
       answer.insert("option".to_string(), Value::Object(record));
       if let Some(dir) = claude_config_dir {
         answer.insert(CLAUDE_CONFIG_DIR_FIELD.to_string(), Value::String(dir));

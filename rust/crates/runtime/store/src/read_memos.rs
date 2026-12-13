@@ -1,8 +1,8 @@
 //! Bounded stat-signature memos for the store's disk read paths.
 
-use std::fs::{self, File};
+use std::fs::{self, File, Metadata};
 use std::hash::Hash;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -25,7 +25,7 @@ pub(crate) struct FileSignature {
 }
 
 impl FileSignature {
-  pub(crate) fn from_metadata(metadata: &std::fs::Metadata) -> Self {
+  pub(crate) fn from_metadata(metadata: &Metadata) -> Self {
     Self { mtime_ns: timefmt::file_time_ns(metadata.mtime(), metadata.mtime_nsec()), size: metadata.size() }
   }
 
@@ -43,10 +43,10 @@ pub(crate) fn clock_ns() -> i128 {
   timefmt::file_time_ns(since_epoch.as_secs() as i64, i64::from(since_epoch.subsec_nanos()))
 }
 
-pub(crate) fn file_signature(path: &Path) -> StoreResult<Option<(fs::Metadata, FileSignature)>> {
+pub(crate) fn file_signature(path: &Path) -> StoreResult<Option<(Metadata, FileSignature)>> {
   match fs::metadata(path) {
     Ok(metadata) => Ok(Some((metadata.clone(), FileSignature::from_metadata(&metadata)))),
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
     Err(error) => Err(crate::path_error(path, error)),
   }
 }
@@ -60,7 +60,7 @@ pub(crate) struct StampedSignature {
 }
 
 /// [`file_signature`] with the clock read before the stat, so the reading is never later than the stat it bounds.
-pub(crate) fn stamped_file_signature(path: &Path) -> StoreResult<Option<(fs::Metadata, StampedSignature)>> {
+pub(crate) fn stamped_file_signature(path: &Path) -> StoreResult<Option<(Metadata, StampedSignature)>> {
   let observed_ns = clock_ns();
   Ok(file_signature(path)?.map(|(metadata, signature)| (metadata, StampedSignature { signature, observed_ns })))
 }

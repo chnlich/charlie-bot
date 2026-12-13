@@ -4,6 +4,8 @@
 
 use std::time::Duration;
 
+use charliebot_agents::backend_pool::MemberFailure;
+
 /// How many automatic retries one input gets, so an input runs at most four times.
 pub(crate) const MAX_AUTOMATIC_RETRIES: usize = 3;
 /// The longest stated reset that a caller waits out. A session's next message waits behind the retry, so a longer
@@ -18,8 +20,7 @@ pub(crate) fn waits(retries: usize, reset: Duration) -> bool {
 /// Whether a turn's error text and launch verdict mark a spent quota. A refused launch carries its own verdict; any
 /// other error counts only when the shared member-failure classification sorts it as a quota failure.
 pub(crate) fn is_quota_end(message: &str, quota_exhausted: Option<bool>) -> bool {
-  charliebot_agents::backend_pool::classify_member_failure(message, quota_exhausted)
-    == charliebot_agents::backend_pool::MemberFailure::Quota
+  charliebot_agents::backend_pool::classify_member_failure(message, quota_exhausted) == MemberFailure::Quota
 }
 
 /// The error text an input shows after its automatic retries ran out: the original text and a note that they ran.

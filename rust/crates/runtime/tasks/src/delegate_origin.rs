@@ -3,7 +3,7 @@
 
 use charliebot_core::config::{CharlieBotConfig, ConfigSection, SectionModel};
 use charliebot_core::text_repr::str_repr;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// The registered config section holding delegation preflight settings.
 pub const CONFIG_SECTION: &str = "delegate";
@@ -21,7 +21,7 @@ pub struct DelegateConfig {
 
 fn non_empty_entries<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
 where
-  D: serde::Deserializer<'de>,
+  D: Deserializer<'de>,
 {
   let entries = Vec::<String>::deserialize(deserializer)?;
   if entries.iter().any(|entry| entry.trim().is_empty()) {

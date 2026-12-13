@@ -2,11 +2,13 @@
 //! file is written, so that a renewal stamped in a file never undoes a cancel.
 
 use std::io;
+use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::{Arc, Mutex as StdMutex};
 
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::trigger_files::{self, PendingTrigger, TriggerStatus};
+use time::Duration;
 
 use super::wait_limits::MAX_TRIGGER_DELAY_SECONDS;
 
@@ -14,7 +16,7 @@ use super::wait_limits::MAX_TRIGGER_DELAY_SECONDS;
 #[derive(Clone)]
 pub(super) struct RenewalState {
   /// The longest a watch waits between liveness checks.
-  pub(super) check_interval: time::Duration,
+  pub(super) check_interval: Duration,
   /// Held by every trigger-file write. A renewal reads and rewrites its file under it, so a renewal never puts a
   /// cancelled trigger back to pending.
   record_lock: Arc<StdMutex<()>>,
@@ -22,10 +24,7 @@ pub(super) struct RenewalState {
 
 impl RenewalState {
   pub(super) fn new() -> Self {
-    Self {
-      check_interval: time::Duration::seconds(MAX_TRIGGER_DELAY_SECONDS),
-      record_lock: Arc::new(StdMutex::new(())),
-    }
+    Self { check_interval: Duration::seconds(MAX_TRIGGER_DELAY_SECONDS), record_lock: Arc::new(StdMutex::new(())) }
   }
 
   /// One trigger file written under the record lock. It blocks, so the caller runs it on a blocking thread.
@@ -60,5 +59,5 @@ impl RenewalState {
 
 /// Whether a trigger-file read failed because the file is gone.
 pub(super) fn is_not_found(error: &anyhow::Error) -> bool {
-  error.downcast_ref::<io::Error>().is_some_and(|io_error| io_error.kind() == io::ErrorKind::NotFound)
+  error.downcast_ref::<io::Error>().is_some_and(|io_error| io_error.kind() == ErrorKind::NotFound)
 }

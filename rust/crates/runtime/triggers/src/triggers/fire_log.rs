@@ -3,6 +3,7 @@
 use charliebot_core::logging::TRIGGERS_LOG_TARGET;
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::trigger_files::PendingTrigger;
+use time::OffsetDateTime;
 
 use super::model::*;
 use crate::end_record::{self, EndSource, RemoteTargetEnd};
@@ -10,11 +11,7 @@ use crate::end_record::{self, EndSource, RemoteTargetEnd};
 /// One wake's lag, in ms: the fire moment minus the later of the recorded remote end and the trigger's
 /// registration. Every end source reports this one quantity, and `seen_gone_at` never enters it: how long the server
 /// took to learn the end, or to read it back, is part of the wake rather than of the job's end.
-pub(super) fn fire_lag_ms(
-  fired_at: UtcDateTime,
-  end_at: time::OffsetDateTime,
-  created_at: time::OffsetDateTime,
-) -> i64 {
+pub(super) fn fire_lag_ms(fired_at: UtcDateTime, end_at: OffsetDateTime, created_at: OffsetDateTime) -> i64 {
   (fired_at.into_inner() - end_at.max(created_at)).whole_milliseconds() as i64
 }
 
@@ -93,7 +90,7 @@ pub(super) fn end_reading_or_warn(
   remote_now_ns: i128,
   local_midpoint_ns: i128,
   source: EndSource,
-  seen_gone_at: time::OffsetDateTime,
+  seen_gone_at: OffsetDateTime,
   trigger_id: &str,
   target: &str,
 ) -> Option<RemoteTargetEnd> {
@@ -107,7 +104,7 @@ pub(super) fn end_reading_or_warn(
 }
 
 /// The entry a target the server saw gone carries when no end was recorded.
-pub(super) fn seen_gone_only(seen_gone_at: time::OffsetDateTime) -> RemoteTargetEnd {
+pub(super) fn seen_gone_only(seen_gone_at: OffsetDateTime) -> RemoteTargetEnd {
   RemoteTargetEnd { end_at: None, source: None, clock_offset_ms: None, seen_gone_at }
 }
 

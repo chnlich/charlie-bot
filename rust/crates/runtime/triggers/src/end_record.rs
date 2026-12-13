@@ -12,12 +12,15 @@
 //! The remote end line always names the remote clock. The recorder and `date -r` print `date +%s.%N`, and the
 //! sacct `End` column states the remote host's local zone, which the readback ssh also prints.
 
+use std::fmt::{Display, Formatter};
 use std::time::SystemTime;
 
 use charliebot_core::ssh::REMOTE_RUNS_DIR;
+use shlex::QuoteError;
+use time::format_description::BorrowedFormatItem;
 use time::format_description::well_known::Rfc3339;
 use time::macros::format_description;
-use time::{OffsetDateTime, PrimitiveDateTime};
+use time::{Duration, OffsetDateTime, PrimitiveDateTime, UtcOffset};
 
 /// The name prefix of one watch's directory under `REMOTE_RUNS_DIR`, which holds that watch's end files.
 const WATCH_DIR_NAME_PREFIX: &str = "watch-";
@@ -46,7 +49,7 @@ pub const SLURM_TERMINAL_STATES: [&str; 11] = [
 pub const SACCT_REMOTE_CLOCK_PREFIX: &str = "date +%s.%N; date +%z";
 
 /// The format the sacct `End` column prints, without a zone.
-const SACCT_END_FORMAT: &[time::format_description::BorrowedFormatItem<'static>] =
+const SACCT_END_FORMAT: &[BorrowedFormatItem<'static>] =
   format_description!("[year]-[month]-[day]T[hour]:[minute]:[second]");
 
 /// Where a logged end time came from. The `trigger_fired` line prints `none` when no remote target recorded an
@@ -61,8 +64,8 @@ pub enum EndSource {
   EndRecorder,
 }
 
-impl std::fmt::Display for EndSource {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for EndSource {
+  fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
     f.write_str(end_source_label(Some(*self)))
   }
 }
@@ -134,7 +137,7 @@ pub fn probe_read_prefix(end_file: &str) -> String {
 
 /// The exit-read command for one `--cmd` launch: the date line the offset math reads, the exit file's content,
 /// and the file's mtime as the launch's end instant. A missing file prints only the date line.
-pub fn exit_read_command(exit_file: &str) -> Result<String, shlex::QuoteError> {
+pub fn exit_read_command(exit_file: &str) -> Result<String, QuoteError> {
   let quoted = shlex::try_quote(exit_file)?;
   Ok(format!("date +%s.%N; cat {quoted} 2>/dev/null; date -r {quoted} +%s.%N 2>/dev/null"))
 }
@@ -262,7 +265,7 @@ pub fn sacct_end_remote_ns(end_raw: &str, zone: i32) -> Option<i128> {
   // The `End` column states no zone. The readback ssh's `date +%z` carries it, so the parsed wall time is taken as
   // UTC first and shifted by the zone after.
   let local = PrimitiveDateTime::parse(end_raw, SACCT_END_FORMAT).ok()?;
-  Some((local.assume_utc() - time::Duration::seconds(i64::from(zone))).unix_timestamp_nanos())
+  Some((local.assume_utc() - Duration::seconds(i64::from(zone))).unix_timestamp_nanos())
 }
 
 /// The offset between the remote clock and the server clock, in ms: the remote epoch minus the local midpoint of
@@ -286,7 +289,7 @@ pub fn system_epoch_ns(at: SystemTime) -> Option<i128> {
 
 /// One epoch ns instant, as a UTC datetime.
 pub fn ns_to_datetime(ns: i128) -> Option<OffsetDateTime> {
-  OffsetDateTime::from_unix_timestamp_nanos(ns).ok().map(|datetime| datetime.to_offset(time::UtcOffset::UTC))
+  OffsetDateTime::from_unix_timestamp_nanos(ns).ok().map(|datetime| datetime.to_offset(UtcOffset::UTC))
 }
 
 /// One UTC datetime, as the RFC 3339 text the `trigger_fired` fields carry.

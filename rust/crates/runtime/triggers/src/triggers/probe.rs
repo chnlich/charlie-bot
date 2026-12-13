@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io;
+use std::io::ErrorKind;
 use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::process::Stdio;
@@ -237,18 +238,19 @@ pub(super) fn pidfd_available() -> bool {
 pub(super) fn open_pidfd(pid: i64) -> io::Result<OwnedFd> {
   #[cfg(target_os = "linux")]
   {
-    let raw = libc::pid_t::try_from(pid).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    use rustix::process::{Pid, PidfdFlags};
+    let raw = libc::pid_t::try_from(pid).map_err(|_| io::Error::from(ErrorKind::InvalidInput))?;
     if raw < 1 {
       // The kernel answers EINVAL for a pid below 1. rustix's `Pid` asserts on a negative pid, so the check comes first.
       return Err(io::Error::from_raw_os_error(libc::EINVAL));
     }
-    let pid = rustix::process::Pid::from_raw(raw).expect("a positive pid is a valid Pid");
-    rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty()).map_err(io::Error::from)
+    let pid = Pid::from_raw(raw).expect("a positive pid is a valid Pid");
+    rustix::process::pidfd_open(pid, PidfdFlags::empty()).map_err(io::Error::from)
   }
   #[cfg(not(target_os = "linux"))]
   {
     let _ = pid;
-    Err(io::Error::from(io::ErrorKind::Unsupported))
+    Err(io::Error::from(ErrorKind::Unsupported))
   }
 }
 

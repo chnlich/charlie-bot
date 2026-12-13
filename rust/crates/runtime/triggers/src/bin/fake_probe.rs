@@ -18,9 +18,11 @@ use std::fs;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
+use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use charliebot_core::paths::{HOME_ENV, PROBE_FILE_NAME, program_path};
+use serde_json::Value;
 
 fn main() {
   let argv: Vec<String> = std::env::args().collect();
@@ -30,13 +32,13 @@ fn main() {
   let data_path = link.with_file_name(PROBE_FILE_NAME);
   let body = fs::read_to_string(&data_path)
     .unwrap_or_else(|error| panic!("read probe behavior {}: {error}", data_path.display()));
-  let behavior: serde_json::Value =
+  let behavior: Value =
     serde_json::from_str(&body).unwrap_or_else(|error| panic!("parse probe behavior {}: {error}", data_path.display()));
   let role_behavior =
     behavior.get(&role).unwrap_or_else(|| panic!("probe behavior {} states no role {role}", data_path.display()));
   let entry = sequence_entry(role_behavior, &link, &role);
   record_invocation(&argv, &link, &role);
-  if role_behavior.get("run_remote").and_then(serde_json::Value::as_bool) == Some(true) {
+  if role_behavior.get("run_remote").and_then(Value::as_bool) == Some(true) {
     run_remote_command(&argv, &link);
   }
   let stdout = entry["stdout"].as_str().expect("probe behavior stdout is a string");
@@ -61,7 +63,7 @@ fn run_remote_command(argv: &[String], link: &Path) -> ! {
   let bin = link.parent().expect("a fake program sits in the fake bin directory");
   let remote_home = bin.parent().expect("the fake bin directory sits under the test's own home");
   let path = std::env::var("PATH").unwrap_or_default();
-  let status = std::process::Command::new("/bin/sh")
+  let status = Command::new("/bin/sh")
     .arg("-c")
     .arg(command)
     .env("PATH", format!("{}:{path}", bin.display()))
@@ -72,7 +74,7 @@ fn run_remote_command(argv: &[String], link: &Path) -> ! {
 }
 
 /// The answer this invocation gives: the next sequence entry, the last one past the end, or the static answer.
-fn sequence_entry(role_behavior: &serde_json::Value, link: &Path, role: &str) -> serde_json::Value {
+fn sequence_entry(role_behavior: &Value, link: &Path, role: &str) -> Value {
   let Some(sequence) = role_behavior.get("sequence") else {
     return role_behavior.clone();
   };

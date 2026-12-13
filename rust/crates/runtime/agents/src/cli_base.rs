@@ -1,6 +1,7 @@
 //! The module-level helpers that the CLI backend types share: the binary lookup, the child PATH and proxy edits, the
 //! Google key strip, and the value semantics of their translators.
 
+use std::env::VarError;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -49,7 +50,7 @@ impl CliHost {
     let home = paths::process_home().context("HOME must be set for the CLI backend types")?;
     let path = match paths::process_path_text() {
       Ok(path) => path,
-      Err(std::env::VarError::NotPresent) => DEFAULT_PATH.to_string(),
+      Err(VarError::NotPresent) => DEFAULT_PATH.to_string(),
       Err(error) => return Err(error).context("PATH must be valid Unicode for the CLI backend types"),
     };
     Ok(Self { path, home: PathBuf::from(home) })

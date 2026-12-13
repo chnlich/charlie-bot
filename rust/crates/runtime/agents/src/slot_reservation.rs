@@ -16,6 +16,7 @@
 //! [`ReservationTable::reserved_headroom`] and [`ReservationTable::reserved_count`] read `0`, so the selection reads the
 //! same structure either way.
 
+use std::env::VarError;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use anyhow::anyhow;
@@ -52,7 +53,7 @@ pub fn relay_hold_key(run_key: &str) -> String {
 pub fn herd_reservation_enabled() -> anyhow::Result<bool> {
   match std::env::var(ENABLE_HERD_RESERVATION) {
     Ok(value) => parse_herd_reservation(Some(&value)),
-    Err(std::env::VarError::NotPresent) => Ok(true),
+    Err(VarError::NotPresent) => Ok(true),
     Err(error) => Err(anyhow!("{ENABLE_HERD_RESERVATION} is not valid text: {error}")),
   }
 }

@@ -3,7 +3,7 @@
 //! foreground cap for the shell tool. The guard runs first, so it reads the command before the cap rewrites it.
 
 use std::fs;
-use std::io;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
 use charliebot_core::event_types::{DEVIN_EDIT_TOOL, DEVIN_SHELL_TOOL, DEVIN_WRITE_TOOL};
@@ -62,7 +62,7 @@ pub fn write_devin_config(target: &Path, user_config: &Path) -> io::Result<()> {
   let mut root = match fs::read_to_string(user_config) {
     Ok(text) => serde_json::from_str::<Value>(&text)
       .map_err(|error| io::Error::other(format!("Devin config {} is not JSON: {error}", user_config.display())))?,
-    Err(error) if error.kind() == io::ErrorKind::NotFound => Value::Object(Map::new()),
+    Err(error) if error.kind() == ErrorKind::NotFound => Value::Object(Map::new()),
     Err(error) => return Err(error),
   };
   let config = root

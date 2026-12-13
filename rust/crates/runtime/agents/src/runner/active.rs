@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use charliebot_services::backend::ServeTransport;
-use tokio::sync::watch;
+use tokio::sync::watch::Receiver;
 
 use crate::transport::identity::ProcessIdentity;
 
@@ -12,7 +12,7 @@ use crate::transport::identity::ProcessIdentity;
 pub(super) struct ActiveProcess {
   pub(super) pid: u32,
   pub(super) identity: ProcessIdentity,
-  pub(super) exit: watch::Receiver<Option<Result<i32, String>>>,
+  pub(super) exit: Receiver<Option<Result<i32, String>>>,
   pub(super) detached: AtomicBool,
   /// The serve transport of a serve run, which finishes the turn on terminate. `None` for the other transports.
   pub(super) serve: Option<Arc<dyn ServeTransport>>,

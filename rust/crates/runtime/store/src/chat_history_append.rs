@@ -4,6 +4,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::Value;
+use uuid::Uuid;
 
 use crate::chat_events::{append_event, event_timestamp};
 use crate::compact::CompactValue;
@@ -63,7 +64,7 @@ impl Store {
   ) -> StoreResult<Option<ChatEvent>> {
     let object = event.as_object_mut().ok_or_else(|| StoreError::new("chat event must be a JSON object"))?;
     if !object.contains_key("id") {
-      object.insert("id".to_string(), Value::String(uuid::Uuid::new_v4().to_string()));
+      object.insert("id".to_string(), Value::String(Uuid::new_v4().to_string()));
     }
     if !object.contains_key("timestamp") {
       object.insert("timestamp".to_string(), Value::String(event_timestamp(UtcDateTime::now())));

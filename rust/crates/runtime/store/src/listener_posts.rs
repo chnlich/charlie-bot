@@ -14,7 +14,7 @@ use charliebot_core::fsutil;
 use serde::{Deserialize, Serialize};
 
 use crate::listener_files::{LISTENERS_DIR, check_plain_key};
-use crate::{ControlGuard, StoreResult};
+use crate::{ControlGuard, StoreError, StoreResult};
 
 /// The directory under a platform's listener directory that holds the post records.
 pub const POSTED_DIR: &str = "posted";
@@ -46,7 +46,7 @@ pub fn posted_by(home: &Path, platform: &str, key: &str) -> StoreResult<Option<S
   match fs::read_to_string(&path) {
     Ok(text) => {
       let record: PostRecord = serde_json::from_str(&text)
-        .map_err(|error| crate::StoreError::new(format!("post record {} does not parse: {error}", path.display())))?;
+        .map_err(|error| StoreError::new(format!("post record {} does not parse: {error}", path.display())))?;
       Ok(Some(record.session_id))
     }
     Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),

@@ -1,6 +1,8 @@
 //! Read-only task-tree probes for the pending-wake check, plus the test seam that observes the page-row lock.
 
 use std::collections::HashSet;
+#[cfg(any(test, feature = "write-faults"))]
+use std::sync::MutexGuard;
 use std::sync::atomic::Ordering;
 
 use crate::metadata::SessionStatus;
@@ -57,7 +59,7 @@ impl Store {
 
   /// Hold `tree_rows_lock` in a cross-crate test that proves a reader does not wait for it.
   #[cfg(any(test, feature = "write-faults"))]
-  pub fn lock_tree_rows_for_test(&self) -> std::sync::MutexGuard<'_, ()> {
+  pub fn lock_tree_rows_for_test(&self) -> MutexGuard<'_, ()> {
     let guard = self.tree_rows_lock.lock().expect("tree rows lock is not poisoned");
     self.tree_rows_lock_acquisitions.fetch_add(1, Ordering::Relaxed);
     guard

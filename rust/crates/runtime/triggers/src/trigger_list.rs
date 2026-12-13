@@ -1,5 +1,7 @@
 //! The trigger-file list shared by the asynchronous manager API and blocking readers.
 
+use std::cmp::Reverse;
+use std::io::ErrorKind;
 use std::path::Path;
 
 use anyhow::Context;
@@ -10,7 +12,7 @@ use charliebot_store::trigger_files::{self, PendingTrigger};
 pub(crate) fn list(directory: &Path) -> anyhow::Result<Vec<PendingTrigger>> {
   match std::fs::metadata(directory) {
     Ok(_) => {}
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
     Err(error) => return Err(error).with_context(|| format!("stat {}", directory.display())),
   }
   let files = trigger_files::iter_trigger_file_stats(directory)?;
@@ -23,6 +25,6 @@ pub(crate) fn list(directory: &Path) -> anyhow::Result<Vec<PendingTrigger>> {
       }
     }
   }
-  triggers.sort_by_key(|trigger| std::cmp::Reverse(trigger.created_at));
+  triggers.sort_by_key(|trigger| Reverse(trigger.created_at));
   Ok(triggers)
 }

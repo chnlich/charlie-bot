@@ -2,6 +2,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
+use std::fs::Metadata;
+use std::io::ErrorKind;
 use std::num::NonZeroUsize;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -203,7 +205,7 @@ fn worker_signature(store: &Store, session_id: &str) -> StoreResult<Signature> {
         ]));
       }
     }
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+    Err(error) if error.kind() == ErrorKind::NotFound => {}
     Err(error) => return Err(path_error(&root, error)),
   }
   parts.push(json!(["chat", stat_signature(&store.chat_events_path(session_id))?]));
@@ -213,7 +215,7 @@ fn worker_signature(store: &Store, session_id: &str) -> StoreResult<Signature> {
 fn stat_signature(path: &Path) -> StoreResult<Value> {
   match fs::metadata(path) {
     Ok(metadata) => Ok(metadata_signature(&metadata)),
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Value::Null),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(Value::Null),
     Err(error) => Err(path_error(path, error)),
   }
 }
@@ -228,7 +230,7 @@ fn run_log_signature(plain: &Path) -> StoreResult<Value> {
   }
 }
 
-fn metadata_signature(metadata: &fs::Metadata) -> Value {
+fn metadata_signature(metadata: &Metadata) -> Value {
   json!([timefmt::file_time_ns(metadata.mtime(), metadata.mtime_nsec()) as i64, metadata.size()])
 }
 

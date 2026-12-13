@@ -8,9 +8,10 @@
 //! recorded as a [`MemberChange`].
 
 use charliebot_core::config::{CharlieBotConfig, PoolBilling, PoolRule};
+use charliebot_core::event_types;
 use charliebot_core::logging::AGENTS_LOG_TARGET;
+use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
 use charliebot_core::slot::Slot;
-use charliebot_core::{event_types, metadata_slot};
 use charliebot_services::hooks::FeatureContext;
 use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
@@ -104,11 +105,11 @@ pub enum TurnStart {
 /// Register the `pool_member` session slot.
 pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.metadata_slot_with_validator(
-    metadata_slot::MetadataSlot {
+    MetadataSlot {
       owner: OWNER,
-      on: metadata_slot::MetadataFile::Session,
+      on: MetadataFile::Session,
       after: Some("backend"),
-      fields: vec![metadata_slot::SlotField { name: POOL_MEMBER_FIELD, default: Value::Null }],
+      fields: vec![SlotField { name: POOL_MEMBER_FIELD, default: Value::Null }],
     },
     validate_pool_member,
   )

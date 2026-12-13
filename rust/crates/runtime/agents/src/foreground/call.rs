@@ -5,7 +5,8 @@
 //! deadline ends the command and leaves the entry alive to report it. The guard starts before the command, and a
 //! command that cannot be placed under a guard never runs.
 
-use std::ffi::CStr;
+use std::ffi::{CStr, CString};
+use std::fmt::{self, Display, Formatter};
 use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
@@ -150,8 +151,8 @@ impl GuardStartFailure {
   }
 }
 
-impl std::fmt::Display for GuardStartFailure {
-  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for GuardStartFailure {
+  fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
     formatter.write_str(&self.0)
   }
 }
@@ -198,7 +199,7 @@ fn start_guard(spec: &CallSpec, unit: &str, call_dir: &Path) -> io::Result<()> {
 
 /// Run `command` as `bash -c` with the child moved into the call cgroup before its exec.
 fn run_in_call(command: &str, call_dir: &Path) -> io::Result<ExitStatus> {
-  let procs = std::ffi::CString::new(call_dir.join(PROCS_FILE_NAME).as_os_str().as_bytes())
+  let procs = CString::new(call_dir.join(PROCS_FILE_NAME).as_os_str().as_bytes())
     .map_err(|error| io::Error::other(format!("call cgroup path has a NUL byte: {error}")))?;
   let mut child = Command::new("/bin/bash");
   child.arg("-c").arg(command);

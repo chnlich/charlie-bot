@@ -21,6 +21,8 @@ mod run_context;
 mod snapshot;
 mod sources;
 
+use std::fmt::{self, Display, Formatter};
+
 use charliebot_core::RepoRoot;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::run_kind::RunKind;
@@ -109,8 +111,8 @@ impl TaskPromptError {
   }
 }
 
-impl std::fmt::Display for TaskPromptError {
-  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for TaskPromptError {
+  fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
     formatter.write_str(&self.message)
   }
 }

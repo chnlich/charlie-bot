@@ -4,6 +4,8 @@
 //! `POST /api/backends/resolve` and the `charliebot backend` verbs both resolve here, so every caller reads the same
 //! pick. A refusal names the key or the id to change.
 
+use std::fmt::{self, Display, Formatter};
+
 use charliebot_core::config::{CallClass, CallTarget, CharlieBotConfig};
 use charliebot_store::metadata::UtcDateTime;
 
@@ -115,8 +117,8 @@ fn select(selector: &SlotSelector<'_>, id: &str, excluded: &[String], images: bo
   }
 }
 
-impl std::fmt::Display for ResolveError {
-  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for ResolveError {
+  fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
     match self {
       ResolveError::Refused(message) => formatter.write_str(message),
       ResolveError::Failed(error) => write!(formatter, "{error:#}"),

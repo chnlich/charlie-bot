@@ -4,6 +4,7 @@
 //! directory goes: the worktree's source, git metadata and uncommitted changes stay, so a continuation resumes in the
 //! same tree.
 
+use std::io::ErrorKind;
 use std::path::Path;
 
 use anyhow::Context;
@@ -27,7 +28,7 @@ async fn remove_rust_target(worktree: &Path) -> anyhow::Result<()> {
   let target = worktree.join(TARGET_DIR);
   let rust_metadata = match std::fs::symlink_metadata(&rust) {
     Ok(metadata) => metadata,
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
     Err(error) => return Err(anyhow::Error::from(error).context(format!("reading {}", rust.display()))),
   };
   if rust_metadata.file_type().is_symlink() {
@@ -39,7 +40,7 @@ async fn remove_rust_target(worktree: &Path) -> anyhow::Result<()> {
   }
   let metadata = match std::fs::symlink_metadata(&target) {
     Ok(metadata) => metadata,
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
     Err(error) => return Err(anyhow::Error::from(error).context(format!("reading {}", target.display()))),
   };
   if metadata.file_type().is_symlink() {

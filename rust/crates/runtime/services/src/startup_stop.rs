@@ -1,10 +1,10 @@
-use tokio::sync::watch;
+use tokio::sync::watch::{self, Receiver, Sender};
 
 /// A process-local startup stop request shared by startup steps.
 #[derive(Clone)]
 pub struct StartupStop {
-  sender: watch::Sender<StartupPhase>,
-  receiver: watch::Receiver<StartupPhase>,
+  sender: Sender<StartupPhase>,
+  receiver: Receiver<StartupPhase>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -16,7 +16,7 @@
 
 use std::ffi::CString;
 use std::fs;
-use std::io;
+use std::io::{self, ErrorKind};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -181,7 +181,7 @@ impl TreeWatch {
     let watch = unsafe { libc::inotify_add_watch(descriptor, path.as_ptr(), EVENTS) };
     if watch < 0 {
       let error = io::Error::last_os_error();
-      if error.kind() == io::ErrorKind::NotFound {
+      if error.kind() == ErrorKind::NotFound {
         // The path went away between the event that named it and this watch; nothing below it needs one now.
         return;
       }

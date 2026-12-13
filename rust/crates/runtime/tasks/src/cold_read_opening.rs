@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use charliebot_agents::cli_host::CliHost;
 use charliebot_html::{EventKind, VOID_TAGS, parse_with};
+use tokio::runtime::Builder;
 
 use crate::cold_read::{
   self, OPENING, OPENING_PROPOSE_QUESTIONS_SECTION, OPENING_PROPOSE_SYSTEM_SECTION, VISIBLE_TEXT_HEADER,
@@ -27,7 +28,7 @@ use crate::cold_read_coined;
 use crate::cold_read_judge_vote::{self, CandidateVote};
 use crate::cold_read_opening_terms;
 use crate::cold_read_probe;
-use crate::cold_read_reread;
+use crate::cold_read_reread::{self, ReadBudget};
 use crate::reader_vocabulary;
 
 /// The file-name prefix of a plan page: the plan genre's `<genre>_` file name.
@@ -208,14 +209,14 @@ pub fn check_opening(host: &CliHost, opening: &str, session_dir: &Path) -> anyho
 /// attempt in the message; an answer that is off-form is read again (`cold_read_reread::read_until_readable`), and the
 /// last off-form read ends the check with a reader-fault error.
 pub fn trace_opening(host: &CliHost, opening: &str, session_dir: &Path) -> anyhow::Result<OpeningTrace> {
-  let budget = cold_read_reread::ReadBudget::new(cold_read::COLD_READ_TOTAL_TIMEOUT);
+  let budget = ReadBudget::new(cold_read::COLD_READ_TOTAL_TIMEOUT);
   let visible = cold_read::visible_text(opening)?;
   let vocabulary = reader_vocabulary::load(&host.repo_root, host.cfg.ui.user_name.as_deref())?;
   let (propose_system, propose_questions) =
     cold_read::load_prompt_pair(&host.repo_root, OPENING_PROPOSE_SYSTEM_SECTION, OPENING_PROPOSE_QUESTIONS_SECTION)?;
   let (judge_system, judge_questions) =
     cold_read::row(OPENING).expect("the opening row is registered").prompt_pair(&host.repo_root)?;
-  let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+  let runtime = Builder::new_current_thread().enable_all().build()?;
   let mut calls = Vec::new();
 
   let propose_prompt = propose_input(&visible, &vocabulary.opening_block, &propose_questions);
@@ -323,7 +324,7 @@ fn judge_vote(
   candidates: &[String],
   total: Duration,
 ) -> anyhow::Result<JudgeVote> {
-  let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+  let runtime = Builder::new_current_thread().enable_all().build()?;
   let mut reads = Vec::new();
   let mut calls = Vec::new();
   let answer = cold_read_reread::read_until_readable(
@@ -348,7 +349,7 @@ async fn ask(
   name: &'static str,
   prompt: &str,
   system_prompt: &str,
-  budget: &cold_read_reread::ReadBudget,
+  budget: &ReadBudget,
 ) -> anyhow::Result<(String, CallTrace)> {
   let started = Instant::now();
   let probe = cold_read::run_probe_within(host, prompt, system_prompt, budget).await?;

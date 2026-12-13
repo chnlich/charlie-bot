@@ -25,10 +25,11 @@ use charliebot_core::text_repr::field_text;
 use charliebot_services::FeatureContext;
 use charliebot_services::colleague_gate;
 use charliebot_services::turn::{CheckResult, TurnContribution, TurnInput};
+use charliebot_store::CompactValue;
 use charliebot_store::MessageProvenance;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::reply_order::Receipt;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::completion::TaskCompletion;
 use crate::session_turn::RECEIVED_AT_FIELD;
@@ -112,7 +113,7 @@ pub fn load_check_names(repo: &RepoRoot) -> anyhow::Result<Vec<String>> {
 }
 
 /// Whether a run end belongs to an existing failure or quota handoff instead of the normal turn-end checkpoint.
-pub(crate) fn skips_checkpoint(finish_extras: &serde_json::Map<String, Value>) -> bool {
+pub(crate) fn skips_checkpoint(finish_extras: &Map<String, Value>) -> bool {
   finish_extras.contains_key(crate::master_run::FINISH_FAILURE_REASON)
     || finish_extras.contains_key(crate::master_run::FINISH_QUOTA_EXHAUSTED)
 }
@@ -139,9 +140,9 @@ fn read_log(features: &FeatureContext, session_id: &str) -> anyhow::Result<Sessi
   let status = loaded
     .iter()
     .rev()
-    .find(|event| event.get("type").and_then(charliebot_store::CompactValue::as_str) == Some(WEB_STATUS))
+    .find(|event| event.get("type").and_then(CompactValue::as_str) == Some(WEB_STATUS))
     .and_then(|event| event.get(WEB_STATUS))
-    .map_or(Value::Null, charliebot_store::CompactValue::to_value);
+    .map_or(Value::Null, CompactValue::to_value);
   let turn = crate::session_turn::split_turn(features, session_id, loaded.as_slice())?;
   let status_checked_at = crate::session_turn::status_checked_before_turn(loaded.as_slice());
   Ok(SessionLog { turn, status, status_checked_at })

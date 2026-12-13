@@ -2,7 +2,7 @@
 //! continued. The checkpoint's cap and a close's handback count both read the session's log through this leaf module.
 
 use charliebot_core::event_types::TURN_HOOKS;
-use charliebot_store::{Store, StoreResult};
+use charliebot_store::{CompactValue, Store, StoreResult};
 
 /// The field of a `turn_hooks` record that names the run whose turn its blocks continue. A record carries it only when
 /// the checkpoint continued that turn, so a block that ended the turn is not counted as a handback.
@@ -15,10 +15,10 @@ pub fn handbacks(store: &Store, session_id: &str, run_id: &str, name: &str) -> S
   Ok(
     loaded
       .iter()
-      .filter(|event| event.get("type").and_then(charliebot_store::CompactValue::as_str) == Some(TURN_HOOKS))
-      .filter(|event| event.get(HANDED_BACK_TO).and_then(charliebot_store::CompactValue::as_str) == Some(run_id))
+      .filter(|event| event.get("type").and_then(CompactValue::as_str) == Some(TURN_HOOKS))
+      .filter(|event| event.get(HANDED_BACK_TO).and_then(CompactValue::as_str) == Some(run_id))
       .filter(|event| {
-        event.get("results").map(charliebot_store::CompactValue::to_value).is_some_and(|results| {
+        event.get("results").map(CompactValue::to_value).is_some_and(|results| {
           results
             .as_array()
             .is_some_and(|items| items.iter().any(|result| result["name"] == name && result["result"] == "block"))

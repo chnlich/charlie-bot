@@ -1,6 +1,7 @@
 //! The recycle that moves a session's oldest live events into its archive and advances `archive_offset`.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use charliebot_core::{fsutil, str_methods, text_repr};
@@ -92,7 +93,7 @@ impl Store {
       self.status_fact_coverage(session_id, &previous_history, previous_identity, previous_archived);
     let raw = match fs::read(&live_path) {
       Ok(raw) => raw,
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+      Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
       Err(error) => return Err(path_error(&live_path, error)),
     };
     #[cfg(test)]

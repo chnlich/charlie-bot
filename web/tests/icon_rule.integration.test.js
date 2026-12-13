@@ -337,7 +337,7 @@ const EXCEPTIONS = [
     ['lines.push((i + 1) + \'. ▸ \' + referenceLines[0]);', CHAT_TEXT_REASON],
     ['lines.push(\'   ↳ \' + answerLines[0]);', CHAT_TEXT_REASON],
   ]),
-  ...byFile('web/static/js/concurrency-badge.js', [
+  ...byFile('web/static/js/concurrency-badge-chart.js', [
     ['setStatus(\'Loading…\');', PROSE_REASON],
     ['const axisTop = `<line class="cb-grid" x1="1" y1="${yAt(maximum)}"', CHART_REASON],
     ['<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${h', CHART_REASON],

@@ -18,11 +18,13 @@
     The stylesheet has two parts. `css/concurrency-badge.css` styles the badge at rest, is inlined here, and travels
     with both copies. The open panel's rules live in `concurrency-badge-panel.css`, named by the `data-panel-styles`
     attribute above and fetched on the panel's first open: a reader whose badge is never opened pays for neither the
-    chart's rules nor their bytes. -#}
+    chart's rules nor their bytes. The chart's script, `concurrency-badge-chart.js`, is named by `data-panel-chart` and
+    fetched on that same open. -#}
 <div class="cb-slot">
   <div class="cb-anchor">
     <button id="concurrency-badge" class="cb-badge" type="button" data-running="0"
             data-panel-styles="/static/css/concurrency-badge-panel.css?v={{ static_asset_version|urlencode }}"
+            data-panel-chart="/static/js/concurrency-badge-chart.js?v={{ static_asset_version|urlencode }}"
             aria-haspopup="dialog" aria-expanded="false" aria-controls="concurrency-panel"
             aria-label="0 running">
       {{ icon('dot', 7, 'cb-dot', 'aria-hidden="true"') }}<span id="concurrency-count">0 running</span>

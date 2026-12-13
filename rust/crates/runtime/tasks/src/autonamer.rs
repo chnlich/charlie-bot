@@ -16,9 +16,11 @@ use charliebot_core::str_methods::take_chars;
 use charliebot_core::text_repr::type_name;
 use charliebot_services::backend::LaunchArgs;
 use charliebot_services::hooks::FeatureContext;
+use charliebot_store::StoreError;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
-use serde_json::Value;
+use regex::Regex;
+use serde_json::{Map, Value};
 
 const LIGHT_ONESHOT_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -51,7 +53,7 @@ pub async fn name_after_round(
       .filter(|event| event.get("type").and_then(CompactValue::as_str) == Some(event_types::ASSISTANT))
       .map(|event| extract_text_from_message(event))
       .collect::<String>();
-    Ok::<_, charliebot_store::StoreError>((user_message, assistant_response))
+    Ok::<_, StoreError>((user_message, assistant_response))
   })
   .await
   .context("joining autonamer history reader")??;
@@ -203,7 +205,7 @@ async fn apply_name_to_session(
     .broadcast_sidebar(
       &session_meta.id,
       event_types::SESSION_RENAMED,
-      serde_json::Map::from_iter([("name".to_string(), serde_json::json!(name))]),
+      Map::from_iter([("name".to_string(), serde_json::json!(name))]),
     )
     .await?;
   tracing::info!(target: "charliebot_tasks", session_id = %session_meta.id, name, "session_auto_named");
@@ -218,7 +220,7 @@ async fn apply_name_to_session(
       .broadcast_sidebar(
         &session_meta.id,
         event_types::SESSION_GROUP_CHANGED,
-        serde_json::Map::from_iter([("group".to_string(), serde_json::json!(group))]),
+        Map::from_iter([("group".to_string(), serde_json::json!(group))]),
       )
       .await?;
     tracing::info!(target: "charliebot_tasks", session_id = %session_meta.id, group, "session_auto_grouped");
@@ -227,11 +229,11 @@ async fn apply_name_to_session(
 }
 
 pub fn is_default_session_name(name: &str) -> bool {
-  regex::Regex::new(r"^[CE]*(Session \d+|\d+: )$").expect("default session-name expression is valid").is_match(name)
+  Regex::new(r"^[CE]*(Session \d+|\d+: )$").expect("default session-name expression is valid").is_match(name)
 }
 
 pub fn prefix_session_number_if_default(session_name: &str, name: &str) -> String {
-  let expression = regex::Regex::new(r"^([CE]*)Session (\d+)$").expect("session-number expression is valid");
+  let expression = Regex::new(r"^([CE]*)Session (\d+)$").expect("session-number expression is valid");
   let captures = expression.captures(session_name);
   let Some(captures) = captures else { return name.to_string() };
   format!("{}{}: {name}", &captures[1], &captures[2])
@@ -275,8 +277,7 @@ pub fn fuzzy_match_group(group: &str, existing_groups: &[String]) -> String {
 }
 
 fn strip_markdown_fences(text: &str) -> &str {
-  let expression =
-    regex::Regex::new(r"(?s)^```(?:json)?\s*\n?(.*?)\n?\s*```$").expect("markdown-fence expression is valid");
+  let expression = Regex::new(r"(?s)^```(?:json)?\s*\n?(.*?)\n?\s*```$").expect("markdown-fence expression is valid");
   let Some(captures) = expression.captures(text) else { return text };
   captures.get(1).map_or(text, |body| body.as_str())
 }

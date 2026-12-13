@@ -3,12 +3,13 @@
 //! append of one event, and the readers that the other crates call. `find_in_log` is the first-match reader that
 //! backends use to find one value in a session's live log.
 
-use std::fmt;
+use std::fmt::{self, Display, Formatter};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, ErrorKind};
 use std::path::{Path, PathBuf};
 
 use charliebot_core::str_methods::universal_newlines;
+use memchr::memmem::Finder;
 use serde_json::Value;
 
 use crate::layout;
@@ -101,10 +102,10 @@ impl LogReadError {
   }
 }
 
-impl fmt::Display for LogReadError {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Display for LogReadError {
+  fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
     match self {
-      Self::Io(error) => fmt::Display::fmt(error, f),
+      Self::Io(error) => Display::fmt(error, f),
       Self::Line { path, number, error } => write!(f, "{}: line {number}: {error}", path.display()),
     }
   }
@@ -246,10 +247,8 @@ pub fn events_containing_text(
   mut before_line: impl FnMut() -> anyhow::Result<()>,
 ) -> anyhow::Result<Vec<Value>> {
   anyhow::ensure!(texts.iter().all(|text| !text.is_empty()), "an empty text would match every line of a log");
-  let finders: Vec<memchr::memmem::Finder<'static>> = texts
-    .iter()
-    .map(|text| memchr::memmem::Finder::new(ndjson::encode_string_body(text).as_bytes()).into_owned())
-    .collect();
+  let finders: Vec<Finder<'static>> =
+    texts.iter().map(|text| Finder::new(ndjson::encode_string_body(text).as_bytes()).into_owned()).collect();
   let mut events = Vec::new();
   for session_dir in session_dirs {
     for path in session_log_paths(session_dir)? {

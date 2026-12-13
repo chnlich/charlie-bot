@@ -5,6 +5,8 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use charliebot_core::event_types;
+use charliebot_services::backend::Env;
+use charliebot_services::child_env::AgentBaseEnvironment;
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 use tokio::time;
@@ -12,11 +14,12 @@ use tokio::time;
 use crate::backend_types::BuiltBackend;
 use crate::launch_loop::ChildEnvPolicy;
 use crate::runner::{AgentRunner, EventFn, RunRequest};
+use crate::transport::cgroup::SessionCgroupConfig;
 
 /// The final answer of one run of a built backend with `base_env` in a temporary working directory.
 pub async fn agent_one_shot_text(
   mut built: BuiltBackend,
-  base_env: &charliebot_services::backend::Env,
+  base_env: &Env,
   prompt: &str,
   system_prompt: &str,
   timeout: Option<Duration>,
@@ -29,8 +32,8 @@ pub async fn agent_one_shot_text(
   let mut request = RunRequest::new(
     frame_system_prompt(system_prompt, prompt),
     cwd.path().to_path_buf(),
-    charliebot_services::child_env::AgentBaseEnvironment { values: base_env.clone() },
-    crate::transport::cgroup::SessionCgroupConfig::disabled(),
+    AgentBaseEnvironment { values: base_env.clone() },
+    SessionCgroupConfig::disabled(),
     built.registry,
   );
   request.child_env_policy = ChildEnvPolicy::Inherited;
@@ -103,7 +106,7 @@ impl FinalResult {
 /// [`agent_one_shot_text`].
 pub async fn one_shot_text(
   mut built: BuiltBackend,
-  base_env: &charliebot_services::backend::Env,
+  base_env: &Env,
   prompt: &str,
   system_prompt: &str,
   timeout: Option<Duration>,

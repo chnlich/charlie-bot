@@ -1,5 +1,6 @@
 //! The refusal for run tokens that do not identify a registered, launched, active run.
 
+use std::fmt::Display;
 use std::path::Path;
 
 use charliebot_core::event_types;
@@ -82,7 +83,7 @@ impl Store {
   }
 }
 
-fn run_metadata_error(path: &Path, error: impl std::fmt::Display) -> StoreError {
+fn run_metadata_error(path: &Path, error: impl Display) -> StoreError {
   StoreError::new(format!("run metadata unreadable at {}: {error}", path.display()))
 }
 

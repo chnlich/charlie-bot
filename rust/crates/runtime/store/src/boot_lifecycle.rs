@@ -20,6 +20,7 @@
 //! A pass keeps each row it did not look up while the row's session still has a metadata file.
 
 use std::collections::{BTreeMap, HashSet};
+use std::io::ErrorKind;
 use std::ops::Range;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -257,7 +258,7 @@ impl Store {
     let path = layout::metadata_path(&self.session_dir(session_id));
     match std::fs::metadata(&path) {
       Ok(metadata) => Ok(metadata.is_file()),
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+      Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
       Err(error) => Err(crate::path_error(&path, error)),
     }
   }

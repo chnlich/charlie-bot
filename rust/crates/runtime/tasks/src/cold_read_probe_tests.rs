@@ -19,12 +19,14 @@ use futures_util::future::BoxFuture;
 use serde_json::Value;
 use serde_yaml::Mapping;
 
+use super::cold_read_probe_failure::{is_standalone_quota_error, parse_reset_duration, resets_at};
 use super::*;
 use charliebot_agents::slot_selector::SelectionContext;
 
 /// A backend whose one-shot answers with `message` as an error; nothing starts a process.
 struct FailingBackend {
   message: String,
+  answer: Option<String>,
   /// Whether the one-shot never answers: it waits out its timeout and then fails.
   hang: bool,
 }
@@ -71,6 +73,9 @@ impl AgentBackend for FailingBackend {
         Err(anyhow!("no answer before the timeout"))
       }));
     }
+    if let Some(answer) = self.answer.clone() {
+      return Some(Box::pin(async move { Ok(answer) }));
+    }
     let message = self.message.clone();
     Some(Box::pin(async move { Err(anyhow!(message)) }))
   }
@@ -103,7 +108,19 @@ impl BackendFactory for FailingFactory {
     } else {
       "kaput".to_string()
     };
-    Ok(Box::new(FailingBackend { message, hang: option.id.starts_with("hang") }))
+    let answer = match option.id.as_str() {
+      "quota-answer" => Some(
+        "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h15m47s."
+          .to_string(),
+      ),
+      "healthy-answer" => Some("healthy answer".to_string()),
+      "discussion-quota" => Some("FAIL: 页面提到 Individual quota reached 和 quota 限制未作解释".to_string()),
+      "discussion-reset" => Some("1. 无\n2. 提到 Resets in 54m34s 的说明不够清楚".to_string()),
+      "discussion-quota-word" => Some("quota".to_string()),
+      "discussion-rate-limit" => Some("rate limit".to_string()),
+      _ => None,
+    };
+    Ok(Box::new(FailingBackend { message, answer, hang: option.id.starts_with("hang") }))
   }
 }
 
@@ -200,6 +217,31 @@ fn probe_cfg(ids: [&str; 2]) -> CharlieBotConfig {
   }
 }
 
+fn probe_host(ids: [&str; 2]) -> (tempfile::TempDir, CliHost) {
+  let mut registry = RuntimeHooks::new();
+  registry.install_package("tests.cold_read", register_failing).unwrap();
+  let registry = Arc::new(registry);
+  let home = tempfile::tempdir().unwrap();
+  let host = CliHost {
+    cfg: probe_cfg(ids),
+    registry: Arc::clone(&registry),
+    repo_root: PathBuf::from("/synthetic/repo"),
+    base_env: charliebot_services::child_env::AgentBaseEnvironment {
+      values: Env::from([
+        ("PATH".to_string(), "/synthetic/gh-wrapper:/bin:/usr/bin".to_string()),
+        (charliebot_agents::gh_wrapper::WRAPPER_PATH_VAR.to_string(), "/synthetic/gh-wrapper/gh".to_string()),
+      ]),
+    },
+    pool: Arc::new(charliebot_agents::backend_pool::BackendPool::new(
+      Arc::clone(&registry),
+      Arc::new(charliebot_agents::quota_ledger::QuotaLedger::open(home.path())),
+      Arc::new(charliebot_agents::slot_reservation::ReservationTable::new(true)),
+      Arc::new(charliebot_agents::slot_selector::RotationPositions::default()),
+    )),
+  };
+  (home, host)
+}
+
 #[tokio::test]
 async fn test_probe_records_each_failed_attempt_with_its_exception_type() {
   // The probe records both failures as `RuntimeError`, the first with an empty message.
@@ -279,6 +321,50 @@ async fn test_probe_records_a_refused_member_with_the_refusal_reason() {
   assert_eq!(probe.answer, None);
 }
 
+#[tokio::test]
+async fn standalone_quota_answer_cools_the_member_and_uses_the_next_one() {
+  let (_home, host) = probe_host(["quota-answer", "healthy-answer"]);
+  let started = UtcDateTime::now();
+
+  let probe = run_probe(&host, "prompt", "system").await.unwrap();
+
+  assert_eq!(probe.attempts.len(), 1);
+  assert_eq!(probe.attempts[0].0, "quota-answer");
+  assert!(probe.attempts[0].1.contains("Individual quota reached"));
+  assert_eq!(probe.backend_id.as_deref(), Some("healthy-answer"));
+  assert_eq!(probe.answer.as_deref(), Some("healthy answer"));
+
+  let selector = host.pool.selector(&host.cfg);
+  let out_until = selector
+    .cooling_until("quota-answer", &SelectionContext::new(UtcDateTime::now()))
+    .unwrap()
+    .expect("the standalone quota error cools its member");
+  let remaining = (out_until.into_inner() - started.into_inner()).whole_seconds();
+  assert!((4_546..=4_549).contains(&remaining), "cooldown ends in {remaining}s instead of near 4547s");
+}
+
+#[tokio::test]
+async fn quota_discussion_in_a_normal_answer_does_not_cool_its_member() {
+  let answers = [
+    ("discussion-quota", "FAIL: 页面提到 Individual quota reached 和 quota 限制未作解释"),
+    ("discussion-reset", "1. 无\n2. 提到 Resets in 54m34s 的说明不够清楚"),
+    ("discussion-quota-word", "quota"),
+    ("discussion-rate-limit", "rate limit"),
+  ];
+
+  for (id, answer) in answers {
+    let (_home, host) = probe_host([id, "unused"]);
+    let probe = run_probe(&host, "prompt", "system").await.unwrap();
+
+    assert_eq!(probe.backend_id.as_deref(), Some(id));
+    assert_eq!(probe.answer.as_deref(), Some(answer));
+    assert!(
+      host.pool.selector(&host.cfg).cooling_until(id, &SelectionContext::new(UtcDateTime::now())).unwrap().is_none(),
+      "normal answer {answer:?} unexpectedly cooled its member"
+    );
+  }
+}
+
 // The clock is paused: the budget and each hung attempt's wait pass in virtual time, so the test takes no wall time.
 #[tokio::test(start_paused = true)]
 async fn a_cold_read_whose_models_never_answer_ends_at_the_total_limit() {
@@ -311,4 +397,50 @@ async fn a_cold_read_whose_models_never_answer_ends_at_the_total_limit() {
   let waited = started.elapsed();
   assert!(waited >= budget.total(), "the probe gave up before its limit: {waited:?}");
   assert!(waited < PROBE_TIMEOUT, "the probe waited {waited:?}, past one member's own timeout");
+}
+
+#[test]
+fn reset_duration_parser_reads_provider_formats() {
+  let examples =
+    [("1h15m47s", 4_547), ("1h0m16s", 3_616), ("54m34s", 3_274), ("45s", 45), ("2h", 7_200), ("1d2h3m4s", 93_784)];
+  for (text, seconds) in examples {
+    assert_eq!(parse_reset_duration(&format!("Resets in {text}.")), Some(Duration::from_secs(seconds)));
+  }
+
+  assert_eq!(parse_reset_duration("rEsEtS   iN  1 H 15 M 47 S."), Some(Duration::from_secs(4_547)));
+  assert_eq!(parse_reset_duration("Resets in 1h then try again"), Some(Duration::from_secs(3_600)));
+}
+
+#[test]
+fn reset_duration_parser_rejects_missing_invalid_and_zero_values() {
+  for text in ["no reset time", "Resets in 3w", "Resets in 0s", "Resets in 1h5q", "Resets in 1m2h"] {
+    assert_eq!(parse_reset_duration(text), None, "{text}");
+  }
+}
+
+#[test]
+fn reset_duration_becomes_an_absolute_utc_time() {
+  let now = UtcDateTime::parse("2026-12-12T10:00:00Z").unwrap();
+  let expected = UtcDateTime::from(now.into_inner() + time::Duration::seconds(4_547));
+
+  assert_eq!(resets_at("Resets in 1h15m47s.", now), Some(expected));
+}
+
+#[test]
+fn only_the_whole_provider_quota_error_answer_matches() {
+  let error =
+    "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h15m47s.";
+  assert!(is_standalone_quota_error(error));
+  assert!(is_standalone_quota_error(
+    "Warning: Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 45s"
+  ));
+  assert!(is_standalone_quota_error(
+    "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 0s!"
+  ));
+  assert!(!is_standalone_quota_error(
+    "The answer quotes: Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 45s."
+  ));
+  assert!(!is_standalone_quota_error(
+    "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 45s. More text."
+  ));
 }

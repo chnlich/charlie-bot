@@ -18,6 +18,8 @@ use charliebot_services::backend::LaunchArgs;
 use charliebot_store::metadata::UtcDateTime;
 
 use crate::cold_read_reread::ReadBudget;
+#[path = "cold_read_probe_failure.rs"]
+mod cold_read_probe_failure;
 
 /// The bounded timeout for one cold read probe attempt.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -75,20 +77,23 @@ async fn probe_members(
         Ok(built) => ("RuntimeError", one_shot_text(built, &env, prompt, system_prompt, Some(timeout)).await),
         Err(error) => ("ValueError", Err(error)),
       };
-    match outcome {
+    let (error_type, message) = match outcome {
+      Ok(answer) if cold_read_probe_failure::is_standalone_quota_error(&answer) => {
+        ("RuntimeError", format!("provider returned a quota error as the final answer: {answer}"))
+      }
       Ok(answer) => {
         return Ok(LightProbe { attempts, backend_id: Some(option.id), answer: Some(answer) });
       }
-      Err(error) => {
-        let message = format!("{error:#}");
-        if let Some(reason) = backend_pool::classify_member_failure(&message, None).availability_reason() {
-          slot_failure::record_slot_failure(&selector, &choice.slot, reason, &message, None, UtcDateTime::now())?;
-        }
-        attempts.push((option.id, format!("{error_type}: {message}")));
-        if let Some(budget) = budget {
-          budget_left(budget, &attempts)?;
-        }
-      }
+      Err(error) => (error_type, format!("{error:#}")),
+    };
+    if let Some(reason) = backend_pool::classify_member_failure(&message, None).availability_reason() {
+      let now = UtcDateTime::now();
+      let resets_at = cold_read_probe_failure::resets_at(&message, now);
+      slot_failure::record_slot_failure(&selector, &choice.slot, reason, &message, resets_at, now)?;
+    }
+    attempts.push((option.id, format!("{error_type}: {message}")));
+    if let Some(budget) = budget {
+      budget_left(budget, &attempts)?;
     }
   }
   Ok(LightProbe { attempts, backend_id: None, answer: None })

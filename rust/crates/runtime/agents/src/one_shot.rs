@@ -35,18 +35,20 @@ pub async fn agent_one_shot_text(
   );
   request.child_env_policy = ChildEnvPolicy::Inherited;
   request.on_event = result.on_event();
-  match timeout {
+  let outcome = match timeout {
     Some(limit) => match time::timeout(limit, runner.run(request)).await {
-      Ok(run) => {
-        run.context("running tool-capable one-shot backend")?;
-      }
+      Ok(run) => run.context("running tool-capable one-shot backend")?,
       Err(error) => {
         runner.terminate().await.context("terminating timed-out one-shot backend")?;
         return Err(error.into());
       }
     },
-    None => {
-      runner.run(request).await.context("running tool-capable one-shot backend")?;
+    None => runner.run(request).await.context("running tool-capable one-shot backend")?,
+  };
+  if let Some(exit_code) = outcome.exit_code.filter(|exit_code| *exit_code != 0) {
+    match result.text() {
+      Ok(text) => bail!("tool-capable one-shot backend exited with code {exit_code}; result: {text}"),
+      Err(error) => bail!("tool-capable one-shot backend exited with code {exit_code}: {error:#}"),
     }
   }
   result.text()
@@ -78,12 +80,18 @@ impl FinalResult {
   }
 
   /// The final answer, trimmed. It is empty when the result event's text is empty, which each caller judges. Fails when
-  /// the run emitted no result event, or when the result event carries no text field.
+  /// the run emitted no result event, carries no result text, or marks the result as an error.
   pub fn text(&self) -> anyhow::Result<String> {
     let slot = self.result_event.lock().expect("final result lock is not poisoned");
     let Some(event) = slot.as_ref() else {
       bail!("the run ended without a final result event");
     };
+    if event.get(event_types::IS_ERROR).and_then(Value::as_bool) == Some(true) {
+      match event.get("result").and_then(Value::as_str) {
+        Some(text) => bail!("the final result event is an error result: {text}"),
+        None => bail!("the final result event is an error result with no text"),
+      }
+    }
     match event.get("result").and_then(Value::as_str) {
       Some(text) => Ok(text.trim().to_string()),
       None => bail!("the final result event carries no text"),
@@ -223,6 +231,21 @@ pub(crate) mod tests {
     textless.on_event()(json!({"type":"result","usage":{}})).await.unwrap();
     let message = textless.text().unwrap_err().to_string();
     assert!(message.contains("carries no text"), "{message}");
+
+    let error_result = FinalResult::default();
+    let original_text = "Individual quota reached. Please upgrade your subscription.";
+    error_result.on_event()(json!({"type":"result","is_error":true,"result":original_text})).await.unwrap();
+    let message = error_result.text().unwrap_err().to_string();
+    assert!(message.contains(original_text), "{message}");
+
+    let error_without_text = FinalResult::default();
+    error_without_text.on_event()(json!({"type":"result","is_error":true})).await.unwrap();
+    let message = error_without_text.text().unwrap_err().to_string();
+    assert!(message.contains("error result with no text"), "{message}");
+
+    let explicit_success = FinalResult::default();
+    explicit_success.on_event()(json!({"type":"result","is_error":false,"result":"answer"})).await.unwrap();
+    assert_eq!(explicit_success.text().unwrap(), "answer");
   }
 
   #[tokio::test]
@@ -284,6 +307,32 @@ pub(crate) mod tests {
     let cwd = cwd.trim();
     assert!(cwd.rsplit('/').next().unwrap().starts_with("charliebot-oneshot-"), "unexpected one-shot cwd: {cwd}");
     assert!(!Path::new(cwd).exists(), "one-shot cwd survived the call: {cwd}");
+  }
+
+  #[tokio::test]
+  async fn agent_one_shot_text_rejects_nonzero_exit_with_result_text() {
+    let root = tempfile::tempdir().unwrap();
+    let script = concat!(
+      "cat <<'EVENTS'\n",
+      "{\"type\":\"result\",\"result\":\"Individual quota reached\"}\n",
+      "EVENTS\n",
+      "exit 7\n"
+    )
+    .to_string();
+    let built = BuiltBackend {
+      backend: Box::new(ScriptedBackend { script, native_answer: None, seen_log_dir: Arc::new(Mutex::new(None)) }),
+      launch: LaunchArgs::default(),
+      backend_type: "scripted".to_string(),
+      registry: Arc::new(RuntimeHooks::new()),
+    };
+    let base_env = crate::gh_wrapper::stub_environment(root.path(), "/bin:/usr/bin");
+
+    let error = agent_one_shot_text(built, &base_env, "prompt", "system", None)
+      .await
+      .expect_err("a nonzero process exit is a failed one-shot");
+    let message = format!("{error:#}");
+    assert!(message.contains("code 7"), "{message}");
+    assert!(message.contains("Individual quota reached"), "{message}");
   }
 
   #[tokio::test]

@@ -2,6 +2,7 @@
 
 use std::ffi::CStr;
 use std::fs;
+use std::io::ErrorKind;
 use std::os::fd::AsFd;
 use std::path::Path;
 use std::sync::Arc;
@@ -61,7 +62,7 @@ impl FileIdentity {
         size: metadata.size(),
         mtime_ns: timefmt::file_time_ns(metadata.mtime(), metadata.mtime_nsec()),
       })),
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+      Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
       Err(error) => Err(crate::path_error(path, error)),
     }
   }

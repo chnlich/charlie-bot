@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::io;
+use std::io::ErrorKind;
 use std::path::Path;
 
 use charliebot_store::run_records::{MIDTURN_INPUT_FIFO_NAME, MIDTURN_INPUT_LOG_NAME};
@@ -10,7 +11,7 @@ use charliebot_store::run_records::{MIDTURN_INPUT_FIFO_NAME, MIDTURN_INPUT_LOG_N
 fn remove_if_present(path: &Path) -> io::Result<()> {
   match fs::remove_file(path) {
     Ok(()) => Ok(()),
-    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
     Err(error) => Err(error),
   }
 }

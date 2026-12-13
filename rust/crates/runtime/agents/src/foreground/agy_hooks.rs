@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::io;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use charliebot_core::fsutil;
@@ -43,7 +44,7 @@ pub fn ensure_cap_hook(path: &Path) -> io::Result<bool> {
   let mut root = match fs::read_to_string(path) {
     Ok(text) => serde_json::from_str::<Value>(&text)
       .map_err(|error| io::Error::other(format!("agy hook file {} is not JSON: {error}", path.display())))?,
-    Err(error) if error.kind() == io::ErrorKind::NotFound => Value::Object(Map::new()),
+    Err(error) if error.kind() == ErrorKind::NotFound => Value::Object(Map::new()),
     Err(error) => return Err(error),
   };
   let entries = root

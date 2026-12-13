@@ -2,6 +2,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io;
+use std::io::ErrorKind;
 use std::os::fd::IntoRawFd;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
@@ -36,7 +37,7 @@ impl RawCursorWriter {
     let data = format!("{offset:0width$}", width = CURSOR_FIELD_BYTES);
     let written = self.file.as_ref().expect("cursor file opened").write_at(data.as_bytes(), 0)?;
     if written != data.len() {
-      return Err(io::Error::new(io::ErrorKind::WriteZero, "short cursor pwrite"));
+      return Err(io::Error::new(ErrorKind::WriteZero, "short cursor pwrite"));
     }
     Ok(())
   }

@@ -3,7 +3,8 @@
 //!
 //! The probe reads plan section 1, or a page genre's opening conclusion, and nothing else. A term explained only
 //! further down therefore stays unexplained here. Code decides the quoted spans the user did not write, the listed
-//! agent-work terms that no gloss explains, and the session ids (`cold_read_opening_terms`). The page's marked terms
+//! agent-work terms at their first use, glossed or not (a rule term takes plain words), and the session ids
+//! (`cold_read_opening_terms`). The page's marked terms
 //! (`cold_read_coined`) and the Latin phrases that remain are the candidates. The judge decides them by a majority of
 //! `JUDGE_VOTES` independent calls on the same input, run in parallel (`cold_read_judge_vote`); a candidate list that
 //! is empty makes no judge call. A proposal call is a best-effort extra: the terms it names that no mark holds are
@@ -172,6 +173,8 @@ pub struct OpeningTrace {
   pub proposal_reads: Vec<String>,
   /// The terms code decided as findings, in order of first occurrence. The judge does not see them.
   pub findings: Vec<String>,
+  /// The findings that are listed agent-work terms. The refusal asks for plain words in their place.
+  pub agent_work: Vec<String>,
   /// The candidates that the judge votes received, in order. Empty when no candidate survived code's selection.
   pub candidates: Vec<String>,
   /// The judge input that every vote received: the prompt with the candidates. `None` when no judge call ran.
@@ -191,16 +194,18 @@ pub struct OpeningTrace {
   pub calls: Vec<CallTrace>,
 }
 
-/// The verdict of one opening block: the terms that refuse the page, and the proposal's terms that no mark holds.
+/// The verdict of one opening block: the terms that refuse the page, the findings among them that are listed agent-work
+/// terms, and the proposal's terms that no mark holds.
 pub struct OpeningVerdict {
   pub failed: Vec<String>,
+  pub agent_work: Vec<String>,
   pub reported: Vec<String>,
 }
 
 /// The verdict of one opening block; see `trace_opening`.
 pub fn check_opening(host: &CliHost, opening: &str, session_dir: &Path) -> anyhow::Result<OpeningVerdict> {
   let trace = trace_opening(host, opening, session_dir)?;
-  Ok(OpeningVerdict { failed: trace.failed, reported: trace.reported })
+  Ok(OpeningVerdict { failed: trace.failed, agent_work: trace.agent_work, reported: trace.reported })
 }
 
 /// One opening check with each step's output. The page's `?session=` links and `session_dir` supply the user's words
@@ -251,6 +256,7 @@ pub fn trace_opening(host: &CliHost, opening: &str, session_dir: &Path) -> anyho
       proposed,
       proposal_reads,
       findings,
+      agent_work: selection.agent_work,
       candidates,
       judge_input: None,
       judge_reads: Vec::new(),
@@ -279,6 +285,7 @@ pub fn trace_opening(host: &CliHost, opening: &str, session_dir: &Path) -> anyho
     proposed,
     proposal_reads,
     findings,
+    agent_work: selection.agent_work,
     candidates,
     judge_input: Some(judge_prompt),
     judge_reads,
@@ -367,12 +374,23 @@ async fn ask(
   Ok((answer, trace))
 }
 
-/// The refusal lines for one page: one `FAIL opening` line per unexplained term, naming the page. Empty when no term is
-/// unexplained, which lets the page through.
-pub fn refusal_lines(page_label: &str, terms: &[String]) -> Vec<String> {
-  terms
+/// The refusal lines for one page: one `FAIL opening` line per failed term, naming the page. A listed agent-work term
+/// asks for plain words in its place, and a gloss does not pass it. Any other term asks for its gloss at its first use.
+/// Empty when no term fails, which lets the page through.
+pub fn refusal_lines(page_label: &str, verdict: &OpeningVerdict) -> Vec<String> {
+  verdict
+    .failed
     .iter()
-    .map(|term| format!("FAIL opening ({page_label}): {term} is not explained where the page first uses it"))
+    .map(|term| {
+      if verdict.agent_work.contains(term) {
+        format!(
+          "FAIL opening ({page_label}): {term} is a rule term for agent work; replace it with plain words, \
+           the user's own or everyday words"
+        )
+      } else {
+        format!("FAIL opening ({page_label}): {term} is not explained where the page first uses it")
+      }
+    })
     .collect()
 }
 
@@ -449,12 +467,49 @@ mod tests {
   #[test]
   fn an_unexplained_opening_names_each_term_in_the_refusal() {
     let terms = ["长期变更单".to_string(), "同批快照".to_string()];
-    let lines = refusal_lines("plan_01.html", &terms);
+    let verdict = OpeningVerdict { failed: terms.to_vec(), agent_work: Vec::new(), reported: Vec::new() };
+    let lines = refusal_lines("plan_01.html", &verdict);
     assert_eq!(lines.len(), terms.len());
     for term in terms {
       assert!(lines.iter().any(|line| line.contains(&term)), "{term} missing from {lines:?}");
     }
-    assert!(refusal_lines("plan_01.html", &[]).is_empty());
+    let passing = OpeningVerdict { failed: Vec::new(), agent_work: Vec::new(), reported: Vec::new() };
+    assert!(refusal_lines("plan_01.html", &passing).is_empty());
+  }
+
+  /// The refusal lines that the code decides for `visible`, with the repo's real reader vocabulary and no judge call.
+  fn code_refusal(visible: &str) -> Vec<String> {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+    let vocabulary = reader_vocabulary::load(&repo, None).unwrap();
+    let selection = cold_read_opening_terms::select(visible, &vocabulary, &[], &[], &[]).unwrap();
+    let verdict =
+      OpeningVerdict { failed: selection.failed(&[]), agent_work: selection.agent_work.clone(), reported: Vec::new() };
+    refusal_lines("sitrep_01.html", &verdict)
+  }
+
+  #[test]
+  #[ignore = "integration"]
+  fn a_rule_term_is_refused_even_with_its_gloss_and_the_refusal_asks_for_plain_words() {
+    let lines = code_refusal("线上读回（上线后用真实回合检查一次）通过");
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].contains("读回") && lines[1].contains("回合"), "{lines:?}");
+    for line in &lines {
+      assert!(line.contains("replace it with plain words"), "{line}");
+      assert!(!line.contains("gloss"), "the refusal never offers a gloss: {line}");
+    }
+  }
+
+  #[test]
+  #[ignore = "integration"]
+  fn the_same_point_in_plain_words_passes_the_check() {
+    assert!(code_refusal("上线后用一次真实对话检查，通过").is_empty());
+  }
+
+  #[test]
+  fn an_agent_message_has_no_opening_so_its_rule_terms_are_never_checked() {
+    // The check reads a page's opening: a plan's section 1 or a page genre's opening conclusion. A message between
+    // agents is not a page, so it has no opening to check, whatever rule term it holds.
+    assert!(page_opening("读回 是 agent 之间的话", "message.txt").is_err());
   }
 
   #[test]

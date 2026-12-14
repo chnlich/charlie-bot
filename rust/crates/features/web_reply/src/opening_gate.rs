@@ -30,7 +30,7 @@ pub fn gate(host: &CliHost, session_id: &str, unread: &[Value]) -> Result<(), Cl
     let verdict = cold_read_opening::check_opening(host, section, &session_dir).map_err(anyhow_exit)?;
     let label = path.display().to_string();
     notes.extend(cold_read_opening::report_lines(&label, &verdict.reported));
-    lines.extend(cold_read_opening::refusal_lines(&label, &verdict.failed));
+    lines.extend(cold_read_opening::refusal_lines(&label, &verdict));
   }
   for line in &notes {
     eprintln!("{line}");

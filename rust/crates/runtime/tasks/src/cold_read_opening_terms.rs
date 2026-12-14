@@ -1,12 +1,12 @@
 //! The term selection of the opening check. Code decides every term that needs no model. A quoted span that the user
-//! did not write is a finding, and so is a listed agent-work term whose first occurrence has no gloss. A term the
-//! reader knows, a marked or proposed term whose first occurrence a gloss follows, and the user's own quoted words are
-//! not. Every marked term without such a gloss is a candidate, whatever its words, and so is each Latin phrase of the
-//! visible text that no rule above decides. A Latin phrase is decided by its first occurrence, as the other terms are.
-//! The judge votes decide the candidates by majority (`cold_read_opening`,
-//! `cold_read_judge_vote`). A term the proposal call names and the page does not mark is only reported: the proposal is
-//! a best-effort extra. Each step is a pure function of the visible text, the reader vocabulary and the words that the
-//! session logs hold.
+//! did not write is a finding, and so is a listed agent-work term at its first occurrence outside quotes, glossed or
+//! not: a gloss explains a term the reader does not know, and a rule term is replaced by plain words instead. A term
+//! the reader knows, a marked or proposed term whose first occurrence a gloss follows, and the user's own quoted words
+//! are not. Every marked term without such a gloss is a candidate, whatever its words, and so is each Latin phrase of
+//! the visible text that no rule above decides. A Latin phrase is decided by its first occurrence, as the other terms
+//! are. The judge votes decide the candidates by majority (`cold_read_opening`, `cold_read_judge_vote`). A term the
+//! proposal call names and the page does not mark is only reported: the proposal is a best-effort extra. Each step is
+//! a pure function of the visible text, the reader vocabulary and the words that the session logs hold.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -52,9 +52,11 @@ pub struct Term {
 
 /// The terms of one opening, split by who decides them. `findings` are decided by code and are final. `candidates` go
 /// to the judge votes, in the order of their first occurrence. `reported` are the proposal's terms that no mark holds:
-/// the check names them and decides nothing about them.
+/// the check names them and decides nothing about them. `agent_work` names the findings that are listed agent-work
+/// terms: the refusal asks for plain words in their place.
 pub struct Selection {
   pub findings: Vec<Term>,
+  pub agent_work: Vec<String>,
   pub candidates: Vec<Term>,
   pub reported: Vec<Term>,
 }
@@ -84,8 +86,6 @@ pub struct AgentWorkHit {
   pub term: String,
   pub text: String,
   pub start: usize,
-  /// Whether a gloss follows this occurrence, after optional spaces.
-  pub glossed: bool,
 }
 
 /// The quoted spans of `visible`, in order. A quote mark with no closing mark is an error, because the reader would
@@ -312,18 +312,13 @@ fn latin_phrases(text: &str, removed: &[(usize, usize)]) -> Vec<(usize, usize)> 
   phrases
 }
 
-/// Every whole-word occurrence of a listed agent-work term in `masked`, in order. `visible` gives the glosses.
+/// Every whole-word occurrence of a listed agent-work term in `masked`, in order. `visible` gives each hit's words.
 fn agent_work_occurrences(visible: &str, masked: &str, vocabulary: &ReaderVocabulary) -> Vec<AgentWorkHit> {
   let mut hits = Vec::new();
   for term in &vocabulary.agent_work_terms {
     for start in whole_word_hits(masked, term) {
       let end = start + term.len();
-      hits.push(AgentWorkHit {
-        term: term.clone(),
-        text: visible[start..end].to_string(),
-        start,
-        glossed: glossed_at(visible, end),
-      });
+      hits.push(AgentWorkHit { term: term.clone(), text: visible[start..end].to_string(), start });
     }
   }
   hits.sort_by_key(|hit| hit.start);
@@ -379,16 +374,19 @@ pub fn select(
     }
   }
 
-  // A listed agent-work term is decided by its first occurrence outside quotes: a gloss after it explains it.
+  // A listed agent-work term is a finding at its first occurrence outside quotes, glossed or not: the refusal asks for
+  // plain words in its place, so no gloss makes it pass.
   let mut seen_terms = HashSet::new();
+  let mut agent_work_refused = Vec::new();
   for hit in agent_work_occurrences(visible, &masked, vocabulary) {
-    if seen_terms.insert(hit.term.clone()) && !hit.glossed && !exempt.contains(&hit.text) {
+    if seen_terms.insert(hit.term.clone()) && !exempt.contains(&hit.text) {
+      agent_work_refused.push(hit.text.clone());
       findings.push(Term { text: hit.text, start: hit.start });
     }
   }
 
-  // A session id or a commit hash is a finding unless its first occurrence outside quotes has a gloss, as an agent-work
-  // term's does. An id is never a candidate, so it never reaches the judge.
+  // A session id or a commit hash is a finding unless its first occurrence outside quotes has a gloss. An id is never a
+  // candidate, so it never reaches the judge.
   let ids = id_spans(&masked);
   let mut seen_ids = HashSet::new();
   for &(start, end) in &ids {
@@ -445,7 +443,12 @@ pub fn select(
   let findings = first_per_text(findings);
   let finding_texts: HashSet<&str> = findings.iter().map(|term| term.text.as_str()).collect();
   candidates.retain(|term| !finding_texts.contains(term.text.as_str()));
-  Ok(Selection { findings, candidates: first_per_text(candidates), reported: first_per_text(reported) })
+  Ok(Selection {
+    findings,
+    agent_work: agent_work_refused,
+    candidates: first_per_text(candidates),
+    reported: first_per_text(reported),
+  })
 }
 
 /// The session directories of the `?session=` links in one opening's source, each after `sessions_dir`. A link value
@@ -530,11 +533,10 @@ mod tests {
 
   #[test]
   #[ignore = "integration"]
-  fn a_gloss_after_the_first_occurrence_explains_an_agent_work_term_after_optional_spaces() {
-    assert!(decided("这条线（指线程）后再说", &[], &[]).0.is_empty());
-    assert!(decided("这条线：指线程", &[], &[]).0.is_empty());
-    assert!(decided("Waiting on you  (the user's turn)", &[], &[]).0.is_empty());
-    assert_eq!(decided("这条线 后面 (指线程)", &[], &[]).0, ["这条线"]);
+  fn a_gloss_does_not_explain_an_agent_work_term_because_text_for_the_user_takes_plain_words() {
+    assert_eq!(decided("这条线（指线程）后再说", &[], &[]).0, ["这条线"]);
+    assert_eq!(decided("这条线：指线程", &[], &[]).0, ["这条线"]);
+    assert_eq!(decided("Waiting on you  (the user's turn)", &[], &[]).0, ["Waiting on you"]);
   }
 
   #[test]
@@ -605,7 +607,7 @@ mod tests {
   #[ignore = "integration"]
   fn a_marked_term_whose_first_occurrence_is_glossed_is_explained_and_an_unglossed_one_reaches_the_judge() {
     assert!(decided("按意图做事（指意图）", &["按意图做事"], &[]).1.is_empty());
-    assert!(decided("这条线（指线程）后再说", &["这条线"], &[]).0.is_empty());
+    assert_eq!(decided("这条线（指线程）后再说", &["这条线"], &[]).0, ["这条线"]);
     assert!(decided("这条线（指线程）后再说", &["这条线"], &[]).1.is_empty());
     assert_eq!(decided("按意图做事，然后 ext-4: 说明", &["按意图做事"], &[]).1, ["按意图做事"]);
     // Only the first occurrence decides: a gloss after a bare first use explains nothing.

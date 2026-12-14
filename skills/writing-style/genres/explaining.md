@@ -11,19 +11,24 @@ the reader knows. `reader_vocabulary` loads each list from its nested names and 
 - Prefer commas, colons, parentheses, or restructuring over dashes in prose (code excepted), and the full form over
   contractions.
 - Text for the user names each thing in the user's own words or everyday words. A term that the rules define for agent
-  work stays in text between agents. In a page's opening, such a term takes its parenthetical or colon gloss directly
-  after its first occurrence. The agent-work terms and their established names:
+  work stays in text between agents, and text for the user uses plain words in its place; a gloss does not make such a
+  term pass. The agent-work terms and their established names:
   - node, 父节点, 子节点
   - line, 主线, 子线, 本线, 这条线
   - read back, 读回
+  - 回合
   - divergence, 分歧
   - child session, 子会话
-  - parent session, 上级会话
+  - parent session, 上级会话, 父会话
   - cold read, 冷读
   - trade-off, 取舍
-  - approver, 审批人
+  - approver, 审批人, 审批会话
   - 接手
   - 放行
+  - 主控, 协调会话, 负责人会话
+  - 决定框, 已按推荐定下
+  - 残留缺口
+  - 变化的量, 固定的量
   - Waiting on you
 - The reader knows general engineering and ML (PyTorch, SLURM, git, GPU architecture), the reader's own name, and the
   established CharlieBot concepts:

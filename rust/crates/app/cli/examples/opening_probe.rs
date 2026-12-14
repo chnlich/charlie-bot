@@ -165,7 +165,7 @@ fn hits(page: &str) -> anyhow::Result<()> {
   let visible = cold_read::visible_text(cold_read_opening::page_opening(&page_text, file_name)?)?;
   let vocabulary = reader_vocabulary::load(&host.repo_root, host.cfg.ui.user_name.as_deref())?;
   for hit in cold_read_opening_terms::agent_work_hits(&visible, &vocabulary)? {
-    println!("{}", json!({"term": hit.term, "text": hit.text, "start": hit.start, "glossed": hit.glossed}));
+    println!("{}", json!({"term": hit.term, "text": hit.text, "start": hit.start}));
   }
   Ok(())
 }

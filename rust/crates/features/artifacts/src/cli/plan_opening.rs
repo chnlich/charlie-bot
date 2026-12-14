@@ -25,7 +25,7 @@ pub fn gate(lazy_host: &LazyHost, session_id: &str, file: &str) -> Result<(), Cl
   for line in cold_read_opening::report_lines(file, &verdict.reported) {
     eprintln!("{line}");
   }
-  let lines = cold_read_opening::refusal_lines(file, &verdict.failed);
+  let lines = cold_read_opening::refusal_lines(file, &verdict);
   if lines.is_empty() {
     return Ok(());
   }

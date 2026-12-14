@@ -1,5 +1,5 @@
 {
-  "_comment": "The acceptance pages of plan 1 v5 §4.2 and its two additions. Each file is read from $CHARLIEBOT_HOME/sessions/<session>/<file> and must match its sha256. expect lists the findings a passing run reports, as a set: the code findings (quotes the user did not write, listed agent-work terms, and session ids or commit hashes with no gloss at their first occurrence) and the judge's majority FAIL terms (three votes per run, each candidate by its majority). code_quotes are the quoted spans that no user message holds: code reports each one and never sends it to the judge. explained copies a page with its expected findings explained or removed (edits are exact replacements, each found once). mutants copy a page with one explanation removed.",
+  "_comment": "The acceptance pages of plan 1 v5 §4.2 and its two additions. Each file is read from $CHARLIEBOT_HOME/sessions/<session>/<file> and must match its sha256. expect lists the findings a passing run reports, as a set: the code findings (quotes the user did not write, listed agent-work terms at their first occurrence, glossed or not, and session ids or commit hashes with no gloss at their first occurrence) and the judge's majority FAIL terms (three votes per run, each candidate by its majority). code_quotes are the quoted spans that no user message holds: code reports each one and never sends it to the judge. explained copies a page with its expected findings explained, removed, or replaced by plain words (a gloss does not pass a listed agent-work term, so those are replaced; edits are exact replacements, each found once). mutants copy a page with one explanation removed.",
   "pages": [
     {
       "label": "understanding",
@@ -30,7 +30,7 @@
       "session": "d7645e8f-da69-5dc9-a149-f303ec84fe07",
       "file": "artifacts/sitrep_vacation_handover_summary_v1.html",
       "sha256": "1638022cfeac5cc25c8905731dd9f12b9b06a9a8cacb803c9e26be83c6fec424",
-      "expect": ["9f49fffd13", "不转告"],
+      "expect": ["9f49fffd13", "不转告", "协调会话"],
       "code_quotes": ["不转告"]
     }
   ],
@@ -39,9 +39,9 @@
       "label": "understanding_explained",
       "of": "understanding",
       "edits": [
-        {"replace": "这条线的理解页", "with": "这条线（指一项工作从提出到合入的整个过程）的理解页"},
+        {"replace": "这条线的理解页", "with": "这项工作从提出到落实的理解页"},
         {"replace": "“读意图”的规则只写给了 manager", "with": "读意图（指按你的意图而不是字面去做事）的规则只写给了 manager"},
-        {"replace": "（take off：你明确放行）", "with": "（take off：你明确放行（指不必再问））"},
+        {"replace": "（take off：你明确放行）", "with": "（take off：你明确同意，不必再问）"},
         {"replace": "· 987f3857</a>，", "with": "· 987f3857</a>（指按意图做事的会话编号），"}
       ],
       "expect": []

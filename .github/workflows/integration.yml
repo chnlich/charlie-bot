@@ -226,6 +226,11 @@ jobs:
       - name: Run dev/improve clone-check suite
         run: bash dev/improve/clone-check.test.sh
 
+      # The ux driver batch install: the manifest check, the install's refusals, and its restore after a failed rename.
+      # It runs on a temporary HOME, so no selection gates it.
+      - name: Run dev/improve driver-batch-install suite
+        run: bash dev/improve/driver-batch-install.test.sh
+
       # The launcher heartbeat of a round: a round stops once its launcher ends, by any route, and a dropped connection
       # with a live launcher stops nothing (round-heartbeat.sh). It runs real processes, so no selection gates it.
       - name: Run dev/improve launcher heartbeat suite

@@ -11,6 +11,7 @@ use charliebot_services::{HookError, RuntimeHooks, registration_step};
 
 use crate::drivers::opencode::account_provider::OpenCodeLogin;
 use crate::drivers::opencode::backend::{OpenCodeFactory, OpenCodeLifecycle};
+use crate::drivers::opencode::options::OpenCodeOption;
 use crate::drivers::opencode::server::{OpenCodeHost, OpenCodeServerPool, ServerTimeouts};
 use crate::drivers::opencode::usage_logs::{OpencodeLogs, USAGE_SOURCE};
 use crate::drivers::opencode::usage_quota::OpenCodeQuotaState;
@@ -56,7 +57,7 @@ pub(crate) fn register_backend_type(
         restart_reattach: true,
         ..default_traits(ResumeStyle::NativeId)
       },
-      option_model: |fields| options::OpenCodeOption::from_fields(fields).map(|_| ()),
+      option_model: |fields| OpenCodeOption::from_fields(fields).map(|_| ()),
       schema: options::SCHEMA,
       factory: Arc::new(OpenCodeFactory::new(host, pool)),
       lifecycle: Some(Arc::new(OpenCodeLifecycle) as Arc<dyn BackendLifecycle>),

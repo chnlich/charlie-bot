@@ -9,7 +9,7 @@ use charliebot_services::usage::CLAUDE_READING_KIND;
 use charliebot_services::{HookError, RuntimeHooks};
 
 use crate::drivers::anthropic_compatible::factory::AnthropicCompatibleFactory;
-use crate::drivers::anthropic_compatible::options::{self, TYPE_NAME};
+use crate::drivers::anthropic_compatible::options::{self, CcAnthropicCompatibleOption, TYPE_NAME};
 use crate::drivers::anthropic_compatible::usage;
 use crate::shared::register::{TypeRegistration, Usage, default_traits, register_type};
 
@@ -29,7 +29,7 @@ pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
         restart_reattach: true,
         ..default_traits(ResumeStyle::CliFlag)
       },
-      option_model: |fields| options::CcAnthropicCompatibleOption::from_fields(fields).map(|_| ()),
+      option_model: |fields| CcAnthropicCompatibleOption::from_fields(fields).map(|_| ()),
       schema: options::SCHEMA,
       factory: Arc::new(AnthropicCompatibleFactory),
       lifecycle: Some(Arc::new(ClaudeCliLifecycle) as Arc<dyn BackendLifecycle>),

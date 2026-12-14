@@ -14,7 +14,7 @@ use std::fs::{File, FileTimes};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::UNIX_EPOCH;
-use tokio::sync::OnceCell;
+use tokio::sync::{Notify, OnceCell};
 
 use anyhow::{Context, anyhow};
 use charliebot_agents::slot_reservation::ReservationTable;
@@ -37,6 +37,7 @@ use serde_json::Value;
 use time::OffsetDateTime;
 
 use super::login_dirs;
+use super::oauth_refresh::RefreshStreak;
 use super::time_stamps::{to_utc_datetime, unix_seconds};
 use crate::shared::usage_io;
 
@@ -78,7 +79,7 @@ pub struct QuotaState {
   pub(super) user_agent: OnceCell<String>,
   pub(super) warned: std::sync::Mutex<Warned>,
   /// The refresh endpoint's run of consecutive 429s, which every login's refresh shares.
-  pub(super) refresh_streak: super::oauth_refresh::RefreshStreak,
+  pub(super) refresh_streak: RefreshStreak,
 }
 
 #[derive(Default)]
@@ -101,7 +102,7 @@ pub struct ClaudeAccountState {
   pub quota: QuotaState,
   /// Woken after each change to a login's live usage, rejection or refused authentication, so the usage panel can
   /// broadcast the change without waiting for its next poll.
-  pub changed: Arc<tokio::sync::Notify>,
+  pub changed: Arc<Notify>,
   /// The reservation table of the backend pool, bound at startup. The usage panel reads each login's reserved share from
   /// it, the same table the selection reads.
   reservations: OnceLock<Arc<ReservationTable>>,

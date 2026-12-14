@@ -12,7 +12,7 @@ use crate::drivers::claude_code::claude_lifecycle::ClaudeCliLifecycle;
 
 use crate::drivers::openai_compatible::anthropic_proxy;
 use crate::drivers::openai_compatible::factory::OpenAiCompatibleFactory;
-use crate::drivers::openai_compatible::options;
+use crate::drivers::openai_compatible::options::{self, CcOpenAiOption};
 use crate::shared::register::{TypeRegistration, Usage, default_traits, register_type};
 
 /// The package label the composition list registers this backend's package under.
@@ -31,7 +31,7 @@ pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
         restart_reattach: true,
         ..default_traits(ResumeStyle::CliFlag)
       },
-      option_model: |fields| options::CcOpenAiOption::from_fields(fields).map(|_| ()),
+      option_model: |fields| CcOpenAiOption::from_fields(fields).map(|_| ()),
       schema: options::SCHEMA,
       factory: Arc::new(OpenAiCompatibleFactory),
       lifecycle: Some(Arc::new(ClaudeCliLifecycle) as Arc<dyn BackendLifecycle>),

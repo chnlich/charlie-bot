@@ -3,7 +3,7 @@
 //! The trailing-slash redirect asks every router whether it claims the slash-toggled path. matchit rejects empty
 //! parameter captures.
 
-use matchit::Router;
+use matchit::{InsertError, Router};
 
 /// The route patterns of one router, in axum's syntax, such as `/api/sessions/{session_id}/retry`.
 pub struct RouteClaims {
@@ -12,7 +12,7 @@ pub struct RouteClaims {
 
 impl RouteClaims {
   /// The claims built from the patterns a router mounts. Fails when two patterns conflict.
-  pub fn new(patterns: &[&str]) -> Result<Self, matchit::InsertError> {
+  pub fn new(patterns: &[&str]) -> Result<Self, InsertError> {
     let mut routes = Router::new();
     for pattern in patterns {
       routes.insert(*pattern, ())?;

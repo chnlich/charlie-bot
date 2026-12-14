@@ -7,7 +7,7 @@
 use std::path::Path;
 
 use futures_util::future::BoxFuture;
-use serde_json::Map;
+use serde_json::{Map, Value};
 
 /// One worktree removal request.
 pub struct WorktreeRemoval<'a> {
@@ -24,7 +24,7 @@ pub struct WorktreeRemoval<'a> {
   /// The run directory the worktree's untracked and ignored files are archived into before the removal.
   pub run_dir: &'a Path,
   /// The caller's own log fields, carried into the removal's log lines.
-  pub log_fields: &'a Map<String, serde_json::Value>,
+  pub log_fields: &'a Map<String, Value>,
   /// The caller's name for the removal, in its failure message.
   pub label: &'a str,
   /// The event the removal logs when the worktree cannot be removed.

@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use charliebot_core::text_repr;
-use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
+use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::{Store, StoreError, StoreResult, TaskTreeRow};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -14,7 +14,7 @@ use serde_json::json;
 struct SessionRow<'a> {
   id: &'a str,
   name: &'a str,
-  profile: charliebot_store::metadata::TaskProfile,
+  profile: TaskProfile,
   task_parent_id: Option<&'a str>,
   task_state: &'a str,
   work_state: &'a str,

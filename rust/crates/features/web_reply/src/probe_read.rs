@@ -4,20 +4,22 @@
 use std::future::Future;
 
 use charliebot_agents::cli_host::CliHost;
-use charliebot_tasks::{cold_read, cold_read_reread};
+use charliebot_tasks::cold_read::{self, LightProbe};
+use charliebot_tasks::cold_read_reread::{self, ReadBudget};
+use tokio::runtime::Builder;
 
 /// Runs `future` to completion on a single-threaded runtime owned by this process.
 pub(crate) fn block_on<T>(future: impl Future<Output = anyhow::Result<T>>) -> anyhow::Result<T> {
-  let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+  let runtime = Builder::new_current_thread().enable_all().build()?;
   runtime.block_on(future)
 }
 
 /// Reads with `read` until `parse` accepts the answer, all reads within one total limit. The last refused read ends the
 /// check with a reader-fault error.
 pub(crate) fn read_until_answer<T>(
-  read: impl FnMut(&cold_read_reread::ReadBudget) -> anyhow::Result<cold_read::LightProbe>,
+  read: impl FnMut(&ReadBudget) -> anyhow::Result<LightProbe>,
   parse: impl Fn(&str) -> anyhow::Result<T>,
-) -> anyhow::Result<cold_read::LightProbe> {
+) -> anyhow::Result<LightProbe> {
   cold_read_reread::read_until_readable(
     cold_read::COLD_READ_TOTAL_TIMEOUT,
     read,
@@ -32,6 +34,6 @@ pub(crate) fn read_probe<T>(
   prompt: &str,
   system_prompt: &str,
   parse: impl Fn(&str) -> anyhow::Result<T>,
-) -> anyhow::Result<cold_read::LightProbe> {
+) -> anyhow::Result<LightProbe> {
   read_until_answer(|budget| block_on(cold_read::run_probe_within(host, prompt, system_prompt, budget)), parse)
 }

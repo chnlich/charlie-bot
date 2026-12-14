@@ -1,4 +1,5 @@
 use std::future::Future;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -14,6 +15,8 @@ use futures_util::future::BoxFuture;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tokio::sync::watch::Sender;
 use tokio::sync::{Mutex, mpsc, watch};
 use tokio::task::JoinHandle;
 
@@ -21,7 +24,8 @@ use crate::api::{DEVICE_FIELDS, Transcribed, log_voice_transcribed};
 use crate::audio::{AudioQueue, PREVIEW_QUEUE_SECONDS};
 use crate::config::{VOICE_SECTION_KEY, VoiceSettings};
 use crate::recordings;
-use crate::transcription::{self, Backend, TranscriptEvent, TranscriptKind};
+use crate::recordings::RelayCapture;
+use crate::transcription::{Backend, TranscriptEvent, TranscriptKind, TranscriptionError};
 
 type SocketWriter = Arc<Mutex<SplitSink<WebSocket, Message>>>;
 
@@ -198,9 +202,9 @@ struct StreamContext {
   backend_id: String,
   run_id: String,
   backend: Backend,
-  cancel: watch::Sender<bool>,
-  events: mpsc::UnboundedSender<TranscriptEvent>,
-  event_receiver: mpsc::UnboundedReceiver<TranscriptEvent>,
+  cancel: Sender<bool>,
+  events: UnboundedSender<TranscriptEvent>,
+  event_receiver: UnboundedReceiver<TranscriptEvent>,
   vocabulary: Vec<String>,
   languages: Vec<String>,
   recorded: Arc<AtomicBool>,
@@ -236,7 +240,7 @@ async fn record_relay_failure(run: &RelayRun<'_>, reason: &str) {
       &config,
       &session_id,
       &run_id,
-      recordings::RelayCapture {
+      RelayCapture {
         pcm_bytes: &pcm_bytes,
         chunk_arrived_ms: &chunk_arrived_ms,
         backend: &backend,
@@ -386,7 +390,7 @@ async fn archive_final_with<F, Fut>(
   deliver_final: F,
 ) -> Result<(), ArchiveFinalError>
 where
-  F: FnOnce(std::path::PathBuf, String) -> Fut,
+  F: FnOnce(PathBuf, String) -> Fut,
   Fut: Future<Output = Result<(), String>>,
 {
   let pcm_bytes = run.queue.recording_pcm().await;
@@ -404,7 +408,7 @@ where
       &cfg,
       &archive_session_id,
       &archive_run_id,
-      recordings::RelayCapture {
+      RelayCapture {
         pcm_bytes: &pcm_bytes,
         chunk_arrived_ms: &chunk_arrived_ms,
         backend: &archive_backend_id,
@@ -439,7 +443,7 @@ where
 async fn settle_sealed_socket(
   writer: &SocketWriter,
   reader: &mut SplitStream<WebSocket>,
-  cancel: &watch::Sender<bool>,
+  cancel: &Sender<bool>,
   streamer: &mut Option<JoinHandle<()>>,
   run: &RelayRun<'_>,
 ) {
@@ -501,11 +505,7 @@ async fn await_streamer(streamer: Option<JoinHandle<()>>) {
   }
 }
 
-async fn await_backend_worker(
-  worker: JoinHandle<Result<(), transcription::TranscriptionError>>,
-  session_id: &str,
-  backend_id: &str,
-) {
+async fn await_backend_worker(worker: JoinHandle<Result<(), TranscriptionError>>, session_id: &str, backend_id: &str) {
   match worker.await {
     Ok(Ok(())) => {}
     Ok(Err(error)) => {

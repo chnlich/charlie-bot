@@ -3,6 +3,7 @@
 //! backed up in `run_row_backup` in the same transaction, so `restore-runs` puts them back. Kept runs stay whole: a run
 //! named with `--keep-whole`, which the ledger marks, and a run with no assistant usage.
 
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, anyhow, bail};
@@ -420,8 +421,7 @@ pub fn backfill_cache_write_1h(ledger: &UsageLedger, registry: &RuntimeHooks) ->
     .ok_or_else(|| anyhow!("no {CLAUDE_CODE_SOURCE} usage source is registered"))?;
   let implementation =
     source.implementation.as_ref().ok_or_else(|| anyhow!("the {CLAUDE_CODE_SOURCE} usage source reads no logs"))?;
-  let mut by_transcript: std::collections::BTreeMap<(String, String), std::collections::HashSet<String>> =
-    std::collections::BTreeMap::new();
+  let mut by_transcript: BTreeMap<(String, String), HashSet<String>> = BTreeMap::new();
   for (record_id, origin, account) in targets {
     by_transcript.entry((origin, account)).or_default().insert(record_id);
   }

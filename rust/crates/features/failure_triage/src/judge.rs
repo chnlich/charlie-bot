@@ -7,6 +7,7 @@
 //! has a thirty-second cap, a failed call rotates to the next light backend, and an answer that breaks the contract
 //! fails only its own signature. The same function serves this CLI and the server-side handler the later task adds.
 
+use std::fmt::{Display, Formatter};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -73,8 +74,8 @@ pub enum JudgeError {
   Assertion(String),
 }
 
-impl std::fmt::Display for JudgeError {
-  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for JudgeError {
+  fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
     match self {
       JudgeError::Call(message)
       | JudgeError::Timeout(message)
@@ -327,8 +328,8 @@ impl NativeOneShotError {
   }
 }
 
-impl std::fmt::Display for NativeOneShotError {
-  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for NativeOneShotError {
+  fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
     formatter.write_str(&self.message)
   }
 }

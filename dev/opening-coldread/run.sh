@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The acceptance runs of the opening check (plan 1 v5 §4.2 and its two additions). Each model run executes on the
-# build host (`remote_run.host`) through dev/remote-run/run.sh, in a scratch CharlieBot home there: a copy of this
+# build host (first of `remote_run.hosts`) through dev/remote-run/run.sh, in a scratch home there: a copy of this
 # host's config with `ui.user_name` set for the acceptance only, the gateway credential that the probe backends read,
 # the pages, and the chat logs of the sessions that the pages link to. The config and credentials of this host are not
 # changed.
@@ -43,7 +43,11 @@ OUT=${OPENING_COLDREAD_OUT:-$LOCAL/out}
 # The pinned copy of each page: the bytes whose sha256 inputs.json names. A session may rewrite its artifact after the
 # pin; the runs measure this copy, not the live artifact.
 PINNED="$LOCAL/pinned"
-HOST=$(charliebot config get remote_run.host)
+# The staging calls (ssh, scp, rsync) and dev/remote-run/run.sh must reach the same build host, so the runs pin to the
+# first listed host: ENABLE_BUILD_HOST_FAILOVER=0 keeps run.sh from moving a run to the next listed host.
+export ENABLE_BUILD_HOST_FAILOVER=0
+HOST=$(charliebot config get remote_run.hosts | head -n 1) \
+  || { echo "run.sh: remote_run.hosts lists no build host" >&2; exit 1; }
 REMOTE_SCRATCH=scripts/20261209_opening_coldread
 # The probe's error texts for a run that no backend answered: an infra error, counted apart from verdict misses.
 INFRA_RE='no light backend answered|no answer from the build host'

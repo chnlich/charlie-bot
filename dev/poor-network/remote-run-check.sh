@@ -2,6 +2,10 @@
 # The remote runner's check for a poor-network bench run. dev/remote-run/module-checks.sh runs it on the tree before each
 # sync, and it passes every command but a run of dev/poor-network/run.sh.
 #
+# The bench holds the host's bench lock, which lives on the first listed build host only. A run that could move to another
+# listed host would measure there, so the check refuses a bench run unless ENABLE_BUILD_HOST_FAILOVER=0 keeps it on the
+# first listed host.
+#
 # A bench run takes the host's run lock through bench_run_lock_run in lock.sh. That function came in e9ba1d6535. A tree
 # whose lock.sh lacks it would run its builds and trial server beside a locked run on the bench host, so the check
 # refuses the run before the upload.
@@ -37,6 +41,13 @@ done
 if (( bench_run == 0 )); then
   exit 0
 fi
+case ${ENABLE_BUILD_HOST_FAILOVER-1} in
+  0|false) ;;
+  *)
+    printf 'remote-run: the poor-network bench runs on the first listed build host only: set ENABLE_BUILD_HOST_FAILOVER=0\n' >&2
+    exit 1
+    ;;
+esac
 
 lock_file=$root/dev/poor-network/lock.sh
 if ! lock_text=$(cat -- "$lock_file"); then

@@ -5,7 +5,7 @@
 //! and the one-shot calls run without them. The variables point into `dev/local-work-guard/` of the runtime checkout,
 //! the copy the server reads prompts and skills from. Each refusal script names the toolchains it refuses by the list
 //! in `dev/remote-run/README.md`. The build host is not part of this environment: the refusal and the runner read
-//! `remote_run.host` from `config.yaml` on each run.
+//! `remote_run.hosts` from `config.yaml` on each run.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;

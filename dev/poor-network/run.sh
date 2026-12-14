@@ -2,11 +2,11 @@
 # The poor-network bench's entry command. It runs on the build host inside a synced tree, through
 # dev/remote-run/run.sh, and drives the scenarios of README.md against a trial server on the mock home.
 #
-#   dev/remote-run/run.sh dev/poor-network/run.sh --side both --out-dir <dir> --build-dir <dir> \
+#   ENABLE_BUILD_HOST_FAILOVER=0 dev/remote-run/run.sh dev/poor-network/run.sh --side both --out-dir <dir> --build-dir <dir> \
 #     --before-rev <rev> --before-clone <clone>
-#   dev/remote-run/run.sh dev/poor-network/run.sh --side both --out-dir <dir> --build-dir <dir> \
+#   ENABLE_BUILD_HOST_FAILOVER=0 dev/remote-run/run.sh dev/poor-network/run.sh --side both --out-dir <dir> --build-dir <dir> \
 #     --before-clone <clone> --change-patch <file>
-#   dev/remote-run/run.sh dev/poor-network/run.sh --side after --out-dir <dir> --build-dir <dir> \
+#   ENABLE_BUILD_HOST_FAILOVER=0 dev/remote-run/run.sh dev/poor-network/run.sh --side after --out-dir <dir> --build-dir <dir> \
 #     --before-run <stored run dir> --before-bench-rev <rev> --open-cpu-rate <rate>
 #
 # --side before  measures --before-rev (default origin/main, a commit of --before-clone, which holds it);

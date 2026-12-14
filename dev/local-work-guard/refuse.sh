@@ -12,13 +12,19 @@ fi
 tool=$1
 here=$(cd -P -- "$(dirname -- "$0")" && pwd)
 checkout=$(cd -P -- "$here/../.." && pwd)
-# The build host is read from config.yaml at each refusal. While remote_run.host is unset, the text names
-# the key, so the refusal still prints in full; the runner it points to reports the CLI's error itself.
-if ! host=$(charliebot config get remote_run.host 2>/dev/null) || [[ -z "$host" ]]; then
-  host='the build host (set remote_run.host in config.yaml)'
+# The build hosts are read from config.yaml at each refusal, in their order. While remote_run.hosts is unset, the text
+# names the key, so the refusal still prints in full; the runner it points to reports the CLI's error itself.
+hosts=()
+if output=$(charliebot config get remote_run.hosts 2>/dev/null) && [[ -n "$output" ]]; then
+  mapfile -t hosts <<< "$output"
+fi
+if (( ${#hosts[@]} == 0 )); then
+  hosts_text='the build hosts (set remote_run.hosts in config.yaml)'
+else
+  hosts_text="the build hosts ($(IFS=', '; printf '%s' "${hosts[*]}"), in that order)"
 fi
 printf 'refused: %s compiles or runs tests on this host.\n' "$tool" >&2
-printf 'Agents run that work on %s, so one run does not slow every other agent.\n' "$host" >&2
+printf 'Agents run that work on %s, so one run does not slow every other agent.\n' "$hosts_text" >&2
 printf 'Run the same command from this directory through %s/dev/remote-run/run.sh (Cargo: cargo-slot.sh beside it).\n' \
   "$checkout" >&2
 printf 'When the runner exits 86 or 87, end this run and report the blocker with the link it prints.\n' >&2

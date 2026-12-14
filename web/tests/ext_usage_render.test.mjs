@@ -726,7 +726,8 @@ test('collapsed default is the summary row at every width, a stored choice wins,
     harness.fireDOMContentLoaded();
 
     assert.equal(harness.isCollapsed(), c.want, c.name + ': collapsed boolean');
-    assert.equal(storage.calls.set, 0, c.name + ': evaluating the default performs no writes');
+    assert.equal(storage.writes.filter((key) => key === COLLAPSE_STORAGE_KEY).length, 0,
+        c.name + ': evaluating the default performs no writes');
     assert.equal(storage.getItem(COLLAPSE_STORAGE_KEY), c.initial[COLLAPSE_STORAGE_KEY] ?? null,
         c.name + ': an absent or invalid preference is never written back');
 
@@ -746,7 +747,8 @@ test('a module that lands after the document starts the strip without a page eve
   assert.equal(harness.isCollapsed(), true, 'the stored choice applies as the module lands');
   assert.equal(storage.reads.filter((key) => key === COLLAPSE_STORAGE_KEY).length, 1,
       'the module reads the stored choice once');
-  assert.equal(storage.calls.set, 0, 'evaluating the default performs no writes');
+  assert.equal(storage.writes.filter((key) => key === COLLAPSE_STORAGE_KEY).length, 0,
+      'evaluating the default performs no writes');
 });
 
 test('repeated renders are structurally identical and click handlers never accumulate', () => {

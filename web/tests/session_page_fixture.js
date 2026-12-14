@@ -164,6 +164,8 @@ ${HLJS_STUB}
 <script src="${MARKDOWN_RENDER_PATH}"></script>
 <script src="${NAMESPACE_PATH}"></script>
 <script src="${MODALS_PATH}"></script>
+<script src="/static/js/view-requests.js"></script>
+<script src="/static/js/first-screen-layout.js"></script>
 <script src="${USAGE_MODULE_PATH}"></script>
 <script src="${CRON_MODULE_PATH}"></script>
 </body></html>`;

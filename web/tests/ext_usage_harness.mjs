@@ -127,8 +127,10 @@ function makeStorage(initial = {}) {
     calls: { get: 0, set: 0 },
     // The keys read, in order: the strip reads its collapse choice and its stored last answer.
     reads: [],
+    // The keys written, in order: the strip's stored last answer shares the storage with the collapse choice.
+    writes: [],
     getItem(key) { this.calls.get += 1; this.reads.push(key); return map.has(key) ? map.get(key) : null; },
-    setItem(key, value) { this.calls.set += 1; map.set(key, String(value)); },
+    setItem(key, value) { this.calls.set += 1; this.writes.push(key); map.set(key, String(value)); },
     removeItem(key) { map.delete(key); },
   };
 }

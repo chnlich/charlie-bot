@@ -136,7 +136,8 @@ function _assertCollapseConsistent(harness, expect, label) {
   const { strip, chip, storage } = harness;
   assert.equal(harness.isCollapsed(), expect.collapsed, label + ': in-memory boolean');
   assert.equal(storage.getItem(COLLAPSE_STORAGE_KEY), expect.stored, label + ': stored value');
-  assert.equal(storage.calls.set, expect.writes, label + ': only user toggles write storage');
+  assert.equal(storage.writes.filter((key) => key === COLLAPSE_STORAGE_KEY).length, expect.writes,
+      label + ': only user toggles write the collapse choice');
   assert.equal(strip.classList.contains('collapsed'), expect.collapsed,
       label + ': strip collapsed class mirrors the boolean');
   assert.equal(chip.classList.contains('hidden'), strip.classList.contains('hidden'),

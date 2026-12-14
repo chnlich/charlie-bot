@@ -51,7 +51,10 @@ const INITIAL_SESSIONS = []; const INITIAL_LOAD_ERRORS = []; const STATIC_ASSET_
 // The page's probe: one card per mount, built by the page's expandArtifactCard. The highlighter the card's source
 // view uses is the one piece of the page this test stubs, because it loads from a CDN.
 const PROBE_JS = `
-window.hljs = {highlight: (code) => ({value: code.replace(/&/g, '&amp;').replace(/</g, '&lt;')})};
+window.hljs = {
+  highlight: (code) => ({value: code.replace(/&/g, '&amp;').replace(/</g, '&lt;')}),
+  highlightAuto: (code) => ({value: code.replace(/&/g, '&amp;').replace(/</g, '&lt;')}),
+};
 window.gripProbe = {
   async mount(axis) {
     const old = document.getElementById('grip-section');

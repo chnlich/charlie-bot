@@ -1,6 +1,7 @@
 //! The file server's session artifact view: comment UI injection and the `?diff=` plan comparison.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use axum::http::request::Parts;
@@ -13,6 +14,7 @@ use charliebot_services::FeatureContext;
 use charliebot_services::hooks::FileView;
 use charliebot_services::pages::STATIC_URL_PREFIX;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
+use futures_util::future::BoxFuture;
 use http::{HeaderValue, StatusCode, header};
 
 use crate::plan_diff;
@@ -31,7 +33,7 @@ impl FileView for ArtifactView {
     features: &'a FeatureContext,
     request: &'a Parts,
     path: &'a str,
-  ) -> futures_util::future::BoxFuture<'a, Result<Option<Response>, Response>> {
+  ) -> BoxFuture<'a, Result<Option<Response>, Response>> {
     Box::pin(async move { serve(features, request, path).await.map_err(|response| *response) })
   }
 }
@@ -101,10 +103,10 @@ fn resolve_target(sessions_dir: &Path, path: &str, diff_param: Option<&str>) -> 
 
   let metadata = match fs::metadata(&fs_path) {
     Ok(metadata) => Some(metadata),
-    Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {
+    Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
       return Ok(None);
     }
-    Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => None,
+    Err(error) if error.kind() == ErrorKind::PermissionDenied => None,
     Err(error) => {
       return Err(internal_error("OSError", format!("{}: {error}", fs_path.display())));
     }
@@ -148,7 +150,7 @@ fn read_diff_base(sessions_dir: &Path, session_id: &str, diff_param: &str) -> Vi
   let candidate = resolve_diff_base(sessions_dir, session_id, diff_param)?;
   match fs::read_to_string(&candidate) {
     Ok(text) => Ok(text),
-    Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+    Err(error) if error.kind() == ErrorKind::InvalidData => {
       Err(internal_error("UnicodeDecodeError", error.to_string()))
     }
     Err(_) => Err(http_error(StatusCode::NOT_FOUND, format!("{DIFF_BASE_NOT_FOUND_DETAIL}{}", candidate.display()))),
@@ -158,7 +160,7 @@ fn read_diff_base(sessions_dir: &Path, session_id: &str, diff_param: &str) -> Vi
 async fn read_target_text(path: PathBuf) -> ViewResult<String> {
   tokio::task::spawn_blocking(move || match fs::read_to_string(&path) {
     Ok(text) => Ok(text),
-    Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+    Err(error) if error.kind() == ErrorKind::InvalidData => {
       Err(internal_error("UnicodeDecodeError", error.to_string()))
     }
     Err(error) => Err(internal_error("OSError", format!("{}: {error}", path.display()))),

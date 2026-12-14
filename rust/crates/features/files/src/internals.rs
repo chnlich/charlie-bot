@@ -4,11 +4,13 @@
 //! The public surface is `api.rs`, which hands the routes and the matcher to the registry.
 
 use std::fs;
+use std::fs::File;
 use std::io::ErrorKind;
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::{Arc, LazyLock};
 
 use axum::Router;
+use axum::body::Body;
 use axum::extract::{Path, Request, State};
 use axum::http::request::Parts;
 use axum::response::Response;
@@ -26,6 +28,7 @@ use http::{HeaderMap, Method, StatusCode, header};
 use serde_json::json;
 
 use crate::error_page;
+use crate::error_page::Refusal;
 use crate::listing::{self, FailureKind, ListingError};
 use crate::mount::MOUNT;
 
@@ -116,10 +119,10 @@ fn answer_from_disk(
   match fs::metadata(&fs_path) {
     Err(_) => not_found(),
     Ok(metadata) if !metadata.is_file() => {
-      error_page::refusal(error_page::Refusal::NotRegularFile, &display, &url_prefix)
+      error_page::refusal(Refusal::NotRegularFile, &display, &url_prefix)
     }
     // The open tells whether the server process may read the file, before the static answer opens it for its own read.
-    Ok(_) => match fs::File::open(&fs_path) {
+    Ok(_) => match File::open(&fs_path) {
       Ok(_) => answer_file(&fs_path, method, headers),
       Err(error) if error.kind() == ErrorKind::PermissionDenied => {
         denied(&fs_path, &display, &url_prefix)
@@ -136,8 +139,7 @@ fn answer_from_disk(
 /// the server process cannot search, because its metadata is denied too.
 fn denied(fs_path: &FsPath, display: &str, url_prefix: &str) -> Response {
   let is_dir = fs::metadata(fs_path).is_ok_and(|metadata| metadata.is_dir());
-  let refusal =
-    if is_dir { error_page::Refusal::DirectoryDenied } else { error_page::Refusal::EntryDenied };
+  let refusal = if is_dir { Refusal::DirectoryDenied } else { Refusal::EntryDenied };
   error_page::refusal(refusal, display, url_prefix)
 }
 
@@ -173,11 +175,7 @@ fn answer_compressed_run_log(fs_path: &FsPath, method: &Method) -> Option<Respon
   let guessed = MIME_TYPES.guess_type(&paths::display(fs_path)).unwrap_or(TEXT_PLAIN);
   let content_type = mimetypes::with_utf8_charset(guessed);
   let size = bytes.len() as u64;
-  let body = if method == Method::HEAD {
-    axum::body::Body::empty()
-  } else {
-    axum::body::Body::from(bytes.to_vec())
-  };
+  let body = if method == Method::HEAD { Body::empty() } else { Body::from(bytes.to_vec()) };
   Response::builder()
     .status(StatusCode::OK)
     .header(header::CONTENT_TYPE, content_type)

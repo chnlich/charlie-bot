@@ -6,6 +6,7 @@ use std::sync::LazyLock;
 use charliebot_core::str_methods;
 use charliebot_html::{BLOCK_TAGS, EscapeContext, EventKind, StreamEvent, escape, parse_with, unescape};
 use regex::Regex;
+use serde_json::Value;
 
 use crate::sequence_diff::{Opcode, OpcodeTag, opcodes};
 
@@ -180,7 +181,7 @@ impl Parser {
 
   fn append_data(&mut self, mut event: StreamEvent) {
     let text = match std::mem::take(&mut event.args[0]) {
-      serde_json::Value::String(text) => text,
+      Value::String(text) => text,
       other => unreachable!("data events have text, got {other:?}"),
     };
     let start = event.byte_offset;

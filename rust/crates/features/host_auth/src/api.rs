@@ -9,7 +9,7 @@ use axum::extract::{Path as RoutePath, Query, State};
 use axum::http::request::Parts;
 use axum::response::Response;
 use charliebot_compat::host_auth_page::PAGE_PATH;
-use charliebot_compat::responses;
+use charliebot_compat::responses::{self, Failure};
 use charliebot_compat::routing::{get_only, post_only};
 use charliebot_services::FeatureContext;
 use charliebot_tasks::dispatch::Dispatcher;
@@ -91,8 +91,7 @@ fn load_tailscale_hosts(features: &FeatureContext) -> anyhow::Result<Vec<String>
 /// is checked by the browser after the page is shown.
 async fn host_auth_page(State(features): State<Arc<FeatureContext>>, request: Parts) -> Response {
   let rendered = tokio::task::spawn_blocking(move || {
-    let state_path =
-      host_auth::default_state_path().map_err(|error| responses::Failure::new("Exception", error.to_string()))?;
+    let state_path = host_auth::default_state_path().map_err(|error| Failure::new("Exception", error.to_string()))?;
     let state = host_auth::load_state(&state_path);
     page::render(&features, &state, timestamps::utc_now(), &request)
   })

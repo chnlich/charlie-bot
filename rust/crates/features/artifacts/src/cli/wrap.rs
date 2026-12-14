@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
+use charliebot_core::repo_root::RepoRoot;
 use charliebot_services::pages::package_directory;
 use charliebot_tasks::prompts::prompt_doc_path;
-use clap::Args;
+use clap::{ArgAction, Args};
 
 use crate::artifact_check::Genre;
 use crate::fork_ids;
@@ -25,10 +26,10 @@ pub(super) struct WrapArgs {
   #[arg(long)]
   output: String,
   /// Pre-render math spans at assembly time
-  #[arg(long, action = clap::ArgAction::SetTrue)]
+  #[arg(long, action = ArgAction::SetTrue)]
   math: bool,
   /// Keep math source in the assembled page
-  #[arg(long = "no-math", action = clap::ArgAction::SetTrue)]
+  #[arg(long = "no-math", action = ArgAction::SetTrue)]
   no_math: bool,
 }
 
@@ -56,9 +57,8 @@ pub(super) fn run(args: &WrapArgs, argv: &[OsString]) -> Result<String, CliExit>
   let output_arg = PathBuf::from(&args.output);
   let output = resolve_path(&output_arg).map_err(|error| CliExit::error(error.to_string()))?;
   let home = charliebot_home_or_exit()?;
-  let repo_root =
-    charliebot_core::repo_root::RepoRoot::new(std::env::var_os(charliebot_core::repo_root::REPO_ROOT_ENV))
-      .map_err(|error| CliExit::error(error.to_string()))?;
+  let repo_root = RepoRoot::new(std::env::var_os(charliebot_core::repo_root::REPO_ROOT_ENV))
+    .map_err(|error| CliExit::error(error.to_string()))?;
   let vendor = home.join("vendor").join("katex").join("katex.min.js");
   let node = [OsString::from("node")];
   let written =

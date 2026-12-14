@@ -93,7 +93,8 @@ that reports this kind names the timeline file and the change or the uncleared m
 
 Evidence names the defect visible before and the resulting state after at each required width. For a click defect, the
 before evidence shows the screen before and after the click, with the recorded click result that shows no effect. For a
-first-screen defect, the evidence is the first-screen timeline described above, with its verdict at each required width.
+first-screen defect, the evidence is the first-screen timeline described above, with its verdict at each required
+width. The first-screen side writes that timeline into its side output as `first-screen-timeline.json`.
 
 ## Expected Outputs
 - (none)

@@ -111,7 +111,7 @@ function withoutOption(args, option) {
   return [...args.slice(0, index), ...args.slice(index + 2)];
 }
 
-const firstScreen = (f) => ['--sender', 'sender-session', '--view', '/?session=view-session', '--out', f.out];
+const firstScreen = () => ['--sender', 'sender-session', '--view', '/?session=view-session'];
 
 test('the entry refuses a missing or wrong required input by name with exit 2, and starts nothing', () => {
   const f = fixture();
@@ -160,9 +160,10 @@ test('the entry refuses a missing or wrong required input by name with exit 2, a
     assertRefused(f, baseArgs(f, 'screenshot', ['--view', '/?session=x', '--evidence-dir', f.evidence]), '--label');
     assertRefused(f, baseArgs(f, 'screenshot', ['--label', 'before', '--evidence-dir', f.evidence]), '--view');
     assertRefused(f, baseArgs(f, 'screenshot', ['--label', 'before', '--view', '/?session=x']), '--evidence-dir');
-    assertRefused(f, baseArgs(f, 'first-screen', ['--view', '/?session=x', '--out', f.out]), '--sender');
-    assertRefused(f, baseArgs(f, 'first-screen', ['--sender', 's', '--out', f.out]), '--view');
-    assertRefused(f, baseArgs(f, 'first-screen', ['--sender', 's', '--view', '/?session=x']), '--out');
+    assertRefused(f, baseArgs(f, 'first-screen', ['--view', '/?session=x']), '--sender');
+    assertRefused(f, baseArgs(f, 'first-screen', ['--sender', 's']), '--view');
+    // The timeline has no caller-chosen file: the side writes it into its output, so --out is an unknown option.
+    assertRefused(f, baseArgs(f, 'first-screen', [...firstScreen(), '--out', f.out]), 'unknown option: --out');
     assertRefused(f, baseArgs(f, 'page-load'), '--label');
     assertRefused(f, baseArgs(f, 'click'), '--side click');
 
@@ -178,7 +179,7 @@ test('the entry refuses to run on a host other than the round host, and starts n
   const f = fixture();
   try {
     // Every input is valid; only the host is wrong, because this temp HOME holds no round profile home.
-    const run = runEntry(f, baseArgs(f, 'first-screen', firstScreen(f)));
+    const run = runEntry(f, baseArgs(f, 'first-screen', firstScreen()));
     assert.equal(run.status, 2, `want exit 2, got ${run.status}: ${run.stderr}`);
     assert.match(run.stderr, /improve round host/, run.stderr);
     assertNothingStarted(f);
@@ -212,7 +213,7 @@ test('the entry refuses a live kit without scripts/release/trial.sh by name with
   const f = fixture();
   try {
     const trial = roundHost(f);
-    const run = runEntry(f, baseArgs(f, 'first-screen', firstScreen(f)));
+    const run = runEntry(f, baseArgs(f, 'first-screen', firstScreen()));
     assert.equal(run.status, 2, `want exit 2, got ${run.status}: ${run.stderr}`);
     assert.ok(run.stderr.includes(`has no trial.sh: ${trial}`), `the refusal does not name ${trial}: ${run.stderr}`);
     const calls = fs.existsSync(f.log) ? fs.readFileSync(f.log, 'utf8') : '';

@@ -7,8 +7,8 @@
 # The sides and their options:
 #   screenshot   --label <name> --view <path> --evidence-dir <absolute dir>
 #                runs the kit's dev/improve/shoot-side.sh for <view> into <dir>;
-#   first-screen --sender <session id> --view <path> --out <absolute file>
-#                runs the kit's dev/improve/first-screen-side.sh and writes its timeline to <file>;
+#   first-screen --sender <session id> --view <path>
+#                runs the kit's dev/improve/first-screen-side.sh, which writes its timeline into the side output;
 #   page-load    --label <name>
 #                runs the kit's dev/improve/page-load/perf-side.sh;
 #   click        a driver command after `--`
@@ -44,7 +44,7 @@ source "$SCRIPT_DIR/side-binary.sh" \
   || { printf 'side-outside-round.sh: cannot read %s\n' "$SCRIPT_DIR/side-binary.sh" >&2; exit 1; }
 
 side= tree_commit= seed_home= probe_answer= origin=
-label= view= sender= out= evidence_dir=
+label= view= sender= evidence_dir=
 driver=()
 value_of() {
   (( $# >= 2 )) || refuse "$1 names no value"
@@ -82,10 +82,6 @@ while (( $# )); do
       ;;
     --sender)
       sender=$(value_of "$@") || exit 2
-      shift 2
-      ;;
-    --out)
-      out=$(value_of "$@") || exit 2
       shift 2
       ;;
     --evidence-dir)
@@ -130,8 +126,6 @@ case $side in
   first-screen)
     [[ -n $sender ]] || refuse "--sender names the session the relayed message comes from"
     [[ -n $view ]] || refuse "--view names the session page to record"
-    [[ -n $out ]] || refuse "--out names the timeline file the check writes"
-    [[ $out == /* ]] || refuse "--out is an absolute path, got $out"
     ;;
   page-load)
     [[ -n $label ]] || refuse "--label names the side's output files"
@@ -230,9 +224,6 @@ case $side in
   screenshot)
     mkdir -p -- "$evidence_dir" || outside_round_fail "cannot make the evidence directory $evidence_dir"
     ;;
-  first-screen)
-    mkdir -p -- "$(dirname -- "$out")" || outside_round_fail "cannot make the directory of $out"
-    ;;
 esac
 
 # The pinned checkout and the build of it, outside the bench lock. Nothing here is a direction's round clone.
@@ -252,7 +243,7 @@ case $side in
     side_command=(bash "$live_kit_dir/dev/improve/shoot-side.sh" "$label" "$evidence_dir")
     ;;
   first-screen)
-    side_command=(bash "$live_kit_dir/dev/improve/first-screen-side.sh" "$sender" "$view" "$out")
+    side_command=(bash "$live_kit_dir/dev/improve/first-screen-side.sh" "$sender" "$view")
     ;;
   page-load)
     side_command=(bash "$live_kit_dir/dev/improve/page-load/perf-side.sh" "$label")

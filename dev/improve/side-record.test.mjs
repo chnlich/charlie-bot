@@ -14,6 +14,8 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { holdsFirstScreenVerdict } from './first-screen-verdict.mjs';
+
 const IMPROVE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const TRIAL_SIDE = path.join(IMPROVE_DIR, 'trial-side.sh');
 const SIDE_RECORD = path.join(IMPROVE_DIR, 'side-record.sh');
@@ -545,6 +547,117 @@ test('a side that runs first-screen-side.sh refuses the lock-off switch before i
   assert.match(side.stderr, /first-screen-side\.sh holds the bench lock/);
   assert.equal(fs.existsSync(ran), false, 'the first-screen side ran with the bench lock off');
   assert.equal(fs.existsSync(evidence), false, 'the side created its record before the refusal');
+});
+
+// The first-screen side's stand-ins: `mock-home` verifies nothing, and `node` stands in for the check. For
+// ux-first-screen.mjs it copies FIRST_SCREEN_TIMELINE to the out file that the side passes and exits with
+// FIRST_SCREEN_STATUS. The real side script runs under the real trial-side.sh; only these two commands are stand-ins.
+const FIRST_SCREEN_SIDE = path.join(IMPROVE_DIR, 'first-screen-side.sh');
+const FIRST_SCREEN_BIN = path.join(ROOT, 'first-screen-bin');
+const FIRST_SCREEN_TIMELINE = path.join(ROOT, 'first-screen-stub-timeline.json');
+const FIRST_SCREEN_CALLS = path.join(ROOT, 'first-screen-calls.log');
+const MOCK_HOME_SEED = path.join(ROOT, 'mock-home-seed');
+fs.mkdirSync(FIRST_SCREEN_BIN);
+fs.mkdirSync(MOCK_HOME_SEED);
+fs.writeFileSync(path.join(FIRST_SCREEN_BIN, 'mock-home'), '#!/usr/bin/env bash\nexit 0\n', { mode: 0o755 });
+fs.writeFileSync(
+  path.join(FIRST_SCREEN_BIN, 'node'),
+  [
+    '#!/usr/bin/env bash',
+    'printf \'%s\\n\' "$*" >>"$FIRST_SCREEN_CALLS"',
+    'if [[ ${1##*/} != ux-first-screen.mjs ]]; then',
+    "  printf 'stub node: unexpected call: %s\\n' \"$*\" >&2",
+    '  exit 2',
+    'fi',
+    'cp -- "$FIRST_SCREEN_TIMELINE" "$5"',
+    'exit "$FIRST_SCREEN_STATUS"',
+    '',
+  ].join('\n'),
+  { mode: 0o755 },
+);
+// The timeline the stub check writes: one size settled and one a finding, in the form ux-first-screen.mjs writes.
+fs.writeFileSync(
+  FIRST_SCREEN_TIMELINE,
+  `${JSON.stringify({
+    view: '/?session=view-session',
+    quiet_ms: 3000,
+    bound_ms: 30000,
+    sizes: [
+      { size: '800x900', verdict: 'settled' },
+      { size: '801x900', verdict: 'finding' },
+    ],
+  }, null, 2)}\n`,
+);
+
+// firstScreenEnv: the environment that the serve trial gives the first-screen side, with the stand-ins first on PATH.
+// The stub check exits with status.
+function firstScreenEnv(status, extra = {}) {
+  return sideEnv({
+    PATH: `${FIRST_SCREEN_BIN}:${process.env.PATH}`,
+    IMPROVE_MOCK_HOME: MOCK_HOME_SEED,
+    IMPROVE_BROWSER: path.join(ROOT, 'no-such-chrome'),
+    CHARLIEBOT_SERVE_URL: 'http://127.0.0.1:9',
+    CHARLIEBOT_SERVE_AUTH_HEADER: 'Authorization: Bearer test-key',
+    FIRST_SCREEN_TIMELINE,
+    FIRST_SCREEN_CALLS,
+    FIRST_SCREEN_STATUS: String(status),
+    ...extra,
+  });
+}
+
+// runFirstScreenSide: one serve trial side that runs the real first-screen side under trial-side.sh.
+// trial-side.sh refuses IMPROVE_MOCK_HOME without --seed-home, so the call names the seed home, as the round does.
+function runFirstScreenSide({ run, binary, env }) {
+  return spawnSync(
+    'bash',
+    [
+      STUB_KIT_SIDE, '--serve', '--seed-home', MOCK_HOME_SEED, COMMIT, binary,
+      '--', FIRST_SCREEN_SIDE, 'sender-session', '/?session=view-session',
+    ],
+    { env: { ...env, CHARLIEBOT_RELEASE_RUN_DIR: run }, encoding: 'utf8' },
+  );
+}
+
+test('a first-screen side under the trial environment leaves a timeline the gate accepts', () => {
+  const run = newRound('first-screen-timeline');
+  const binary = binaryOf('server-first-screen-timeline', 'server build\n');
+  const side = runFirstScreenSide({ run, binary, env: firstScreenEnv(1) });
+  assert.equal(side.status, 1, side.stderr);
+  const [record] = sideRecords(run);
+  const output = recordFields(record).output;
+  assert.equal(
+    holdsFirstScreenVerdict(output),
+    true,
+    `no first-screen verdict in ${output}: ${fs.readdirSync(output).join(', ')}`,
+  );
+  assert.equal(checkBody(run, [path.basename(record)], 0).status, 0);
+});
+
+test('a first-screen side run without IMPROVE_SIDE_OUTPUT stops with an error that names the variable', () => {
+  fs.rmSync(FIRST_SCREEN_CALLS, { force: true });
+  const env = firstScreenEnv(0);
+  delete env.IMPROVE_SIDE_OUTPUT;
+  const side = spawnSync('bash', [FIRST_SCREEN_SIDE, 'sender-session', '/?session=view-session'], {
+    env,
+    encoding: 'utf8',
+  });
+  assert.notEqual(side.status, 0);
+  assert.match(side.stderr, /IMPROVE_SIDE_OUTPUT/);
+  assert.equal(fs.existsSync(FIRST_SCREEN_CALLS), false, 'the check ran without a side output');
+});
+
+test('a first-screen side takes no output path: a third argument is refused and the check does not run', () => {
+  fs.rmSync(FIRST_SCREEN_CALLS, { force: true });
+  const output = fs.mkdtempSync(path.join(ROOT, 'first-screen-output-'));
+  const elsewhere = path.join(ROOT, 'first-screen-elsewhere.json');
+  const side = spawnSync('bash', [FIRST_SCREEN_SIDE, 'sender-session', '/?session=view-session', elsewhere], {
+    env: firstScreenEnv(0, { IMPROVE_SIDE_OUTPUT: output }),
+    encoding: 'utf8',
+  });
+  assert.equal(side.status, 2, side.stderr);
+  assert.match(side.stderr, /usage: first-screen-side\.sh <sender session id> <view path>/);
+  assert.equal(fs.existsSync(FIRST_SCREEN_CALLS), false, 'the check ran with a caller-chosen path');
+  assert.equal(fs.existsSync(elsewhere), false, 'the timeline went to a caller-chosen path');
 });
 
 test('a serve side runs the trial.sh of its own revision, naming the served checkout and the kit CLI', () => {

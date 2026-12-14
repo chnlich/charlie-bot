@@ -26,9 +26,11 @@ impl Fingerprint {
   pub(crate) fn of(path: &Path) -> Fingerprint {
     use std::os::unix::fs::MetadataExt;
     match std::fs::metadata(path) {
-      Ok(metadata) => {
-        Fingerprint { mtime_seconds: metadata.mtime(), mtime_nanoseconds: metadata.mtime_nsec(), size: metadata.size() }
-      }
+      Ok(metadata) => Fingerprint {
+        mtime_seconds: metadata.mtime(),
+        mtime_nanoseconds: metadata.mtime_nsec(),
+        size: metadata.size(),
+      },
       Err(_) => Fingerprint { mtime_seconds: 0, mtime_nanoseconds: 0, size: 0 },
     }
   }
@@ -58,7 +60,12 @@ impl<T> HotReload<T> {
       file,
       event,
       loader,
-      state: Mutex::new(ReloadState { value: None, loaded: None, failed: None, warned: HashSet::new() }),
+      state: Mutex::new(ReloadState {
+        value: None,
+        loaded: None,
+        failed: None,
+        warned: HashSet::new(),
+      }),
     }
   }
 
@@ -66,8 +73,8 @@ impl<T> HotReload<T> {
   pub fn get(&self) -> Result<Arc<T>, ConfigError> {
     let fingerprint = Fingerprint::of(&self.file);
     let mut state = self.state.lock().expect("the reload state lock is never poisoned");
-    let fresh_needed =
-      state.value.is_none() || (Some(fingerprint) != state.loaded && Some(fingerprint) != state.failed);
+    let fresh_needed = state.value.is_none()
+      || (Some(fingerprint) != state.loaded && Some(fingerprint) != state.failed);
     if fresh_needed {
       match (self.loader)() {
         Ok(fresh) => {
@@ -109,7 +116,11 @@ mod tests {
       "value_reload_failed",
       Box::new(move || {
         counter.fetch_add(1, Ordering::SeqCst);
-        std::fs::read_to_string(&path).unwrap().trim().parse::<i64>().map_err(|error| ConfigError(error.to_string()))
+        std::fs::read_to_string(&path)
+          .unwrap()
+          .trim()
+          .parse::<i64>()
+          .map_err(|error| ConfigError(error.to_string()))
       }),
     );
     assert_eq!(*cache.get().unwrap(), 1);
@@ -126,8 +137,11 @@ mod tests {
   #[test]
   fn a_first_load_failure_is_returned() {
     let dir = tempfile::tempdir().unwrap();
-    let cache: HotReload<i64> =
-      HotReload::new(dir.path().join("x"), "x_reload_failed", Box::new(|| Err(ConfigError("broken".to_string()))));
+    let cache: HotReload<i64> = HotReload::new(
+      dir.path().join("x"),
+      "x_reload_failed",
+      Box::new(|| Err(ConfigError("broken".to_string()))),
+    );
     assert_eq!(cache.get().unwrap_err().0, "broken");
   }
 }

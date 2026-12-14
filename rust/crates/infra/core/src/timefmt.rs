@@ -20,8 +20,9 @@ pub fn iso_from_system_time(instant: SystemTime) -> String {
   isoformat(OffsetDateTime::from(instant))
 }
 
-const ISO_WHOLE: &[BorrowedFormatItem<'static>] =
-  format_description!("[year]-[month]-[day]T[hour]:[minute]:[second][offset_hour sign:mandatory]:[offset_minute]");
+const ISO_WHOLE: &[BorrowedFormatItem<'static>] = format_description!(
+  "[year]-[month]-[day]T[hour]:[minute]:[second][offset_hour sign:mandatory]:[offset_minute]"
+);
 const ISO_FRACTION: &[BorrowedFormatItem<'static>] = format_description!(
   "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:6]\
    [offset_hour sign:mandatory]:[offset_minute]"
@@ -46,12 +47,16 @@ pub fn isoformat(moment: OffsetDateTime) -> String {
   moment.format(format).expect("a datetime formats as isoformat")
 }
 
-const COMPACT_UTC: &[BorrowedFormatItem<'static>] = format_description!("[year][month][day]T[hour][minute][second]");
+const COMPACT_UTC: &[BorrowedFormatItem<'static>] =
+  format_description!("[year][month][day]T[hour][minute][second]");
 
 /// The compact UTC stamp of `moment`: `YYYYMMDDTHHMMSS` of the UTC clock, with no zone marker. A caller that names
 /// the zone in its output appends `Z`.
 pub fn compact_utc(moment: OffsetDateTime) -> String {
-  moment.to_offset(UtcOffset::UTC).format(COMPACT_UTC).expect("a datetime formats as a compact UTC stamp")
+  moment
+    .to_offset(UtcOffset::UTC)
+    .format(COMPACT_UTC)
+    .expect("a datetime formats as a compact UTC stamp")
 }
 
 /// An HTTP date: `Sun, 18 Oct 2026 07:15:40 GMT`.
@@ -65,7 +70,8 @@ pub fn http_date(unix_seconds: i64) -> String {
     )
     .expect("the HTTP date format description is valid")
   });
-  let moment = OffsetDateTime::from_unix_timestamp(unix_seconds).expect("a file mtime is a representable instant");
+  let moment = OffsetDateTime::from_unix_timestamp(unix_seconds)
+    .expect("a file mtime is a representable instant");
   moment.format(HTTP_DATE.as_slice()).expect("an HTTP date formats")
 }
 

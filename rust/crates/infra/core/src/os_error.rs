@@ -40,7 +40,10 @@ mod tests {
     let error = io::Error::from_raw_os_error(2);
     assert_eq!(errno_line_of(&error).unwrap(), "[Errno 2] No such file or directory");
     assert_eq!(errno_line(2, "No such file or directory"), "[Errno 2] No such file or directory");
-    assert_eq!(errno_text(&error, "'/missing'").unwrap(), "[Errno 2] No such file or directory: '/missing'");
+    assert_eq!(
+      errno_text(&error, "'/missing'").unwrap(),
+      "[Errno 2] No such file or directory: '/missing'"
+    );
   }
 
   #[test]

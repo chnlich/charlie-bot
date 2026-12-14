@@ -183,10 +183,10 @@ const EXCEPTIONS = [
     ['\'\\u{1f600}\',', TEST_DATA_REASON],
   ]),
   ...byFile('rust/crates/infra/core/src/text_repr.rs', [
-    ['.chain([\'\\u{1f600}\', \'\\u{7f}\', \'\\u{1}\', \'\\u{b}\', \'\\u{c}\', \'"\', \'\\\\', TEST_DATA_REASON],
+    ['[\'\\u{1f600}\', \'\\u{7f}\', \'\\u{1}\', \'\\u{b}\', \'\\u{c}\', \'"\', \'\\\\', TEST_DATA_REASON],
     ['"caf\\u{e9} \\u{2014} \\u{4e2d}\\u{6587} \\u{1f600} \\u{10348}",', TEST_DATA_REASON],
     ['"\\u{0}a\\"b\\\\c\\t\\u{e9}\\u{4e2d}\\u{1f600}~",', TEST_DATA_REASON],
-    ['" back\\\\ nl\\newline\\r tab\\t del\\u{7f} \\u{e9} \\u{2014} \\u{1f600}");', TEST_DATA_REASON],
+    ['" back\\\\ nl\\newline\\r tab\\t del\\u{7f} \\u{e9} \\u{2014} \\u{1f600}"', TEST_DATA_REASON],
     ['on!("raw \\u{e9} \\u{2014} \\u{1f600} \\u{1} \\u{b} del\\u{7f}"), &STARL', TEST_DATA_REASON],
     ['"\\"raw \\u{e9} \\u{2014} \\u{1f600} \\\\u0001 \\\\u000b del\\u{7f}\\""', TEST_DATA_REASON],
   ]),
@@ -222,8 +222,8 @@ const EXCEPTIONS = [
   ]),
   ...byFile('rust/crates/infra/core/src/config.rs', [
     ['return format!("{} → {member_label}", pool.label);', PROSE_REASON],
-    ['"Pool → CC · Fable");', PROSE_REASON],
-    ['"Pool → Fable");', PROSE_REASON],
+    ['"Pool → CC · Fable"', PROSE_REASON],
+    ['"Pool → Fable"', PROSE_REASON],
     ['["Pool → CC · Fable".to_string(), "Pool → Fable".to_string()]', PROSE_REASON],
   ]),
   ...byFile('rust/crates/features/web_reply/src/status/tests.rs', [

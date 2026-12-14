@@ -21,7 +21,8 @@ pub fn int_digits(text: &str) -> Option<(bool, String)> {
     (Some(first), Some(last)) => first.is_ascii_digit() && last.is_ascii_digit(),
     _ => false,
   };
-  let digit_text = bytes.iter().all(|byte| byte.is_ascii_digit() || *byte == b'_') && !unsigned.contains("__");
+  let digit_text =
+    bytes.iter().all(|byte| byte.is_ascii_digit() || *byte == b'_') && !unsigned.contains("__");
   (ends_on_digits && digit_text).then(|| (negative, unsigned.replace('_', "")))
 }
 
@@ -53,7 +54,9 @@ mod tests {
 
   #[test]
   fn int_digits_refuses_a_text_that_is_not_an_int() {
-    for text in ["", "-", "+", "  ", "1_", "_1", "1__0", "12x", "1.0", "+-5", "0x10", "\u{661}\u{662}", "+ 5"] {
+    for text in
+      ["", "-", "+", "  ", "1_", "_1", "1__0", "12x", "1.0", "+-5", "0x10", "\u{661}\u{662}", "+ 5"]
+    {
       assert_eq!(int_digits(text), None, "{text:?}");
     }
   }

@@ -32,33 +32,68 @@ pub const INFINITY: &str = "Infinity";
 pub const NEGATIVE_INFINITY: &str = "-Infinity";
 
 /// The `tojson` filter's style: `ensure_ascii`, sorted keys, and the default separators.
-pub const JINJA_TOJSON: JsonStyle =
-  JsonStyle { ensure_ascii: true, sort_keys: true, item_separator: ", ", key_separator: ": ", indent: None };
+pub const JINJA_TOJSON: JsonStyle = JsonStyle {
+  ensure_ascii: true,
+  sort_keys: true,
+  item_separator: ", ",
+  key_separator: ": ",
+  indent: None,
+};
 
 /// The standard JSON response style: `ensure_ascii` off, compact separators, insertion order.
-pub const STARLETTE_JSON: JsonStyle =
-  JsonStyle { ensure_ascii: false, sort_keys: false, item_separator: ",", key_separator: ":", indent: None };
+pub const STARLETTE_JSON: JsonStyle = JsonStyle {
+  ensure_ascii: false,
+  sort_keys: false,
+  item_separator: ",",
+  key_separator: ":",
+  indent: None,
+};
 
 /// The default JSON style: every option at its default.
-pub const DEFAULT_JSON: JsonStyle =
-  JsonStyle { ensure_ascii: true, sort_keys: false, item_separator: ", ", key_separator: ": ", indent: None };
+pub const DEFAULT_JSON: JsonStyle = JsonStyle {
+  ensure_ascii: true,
+  sort_keys: false,
+  item_separator: ", ",
+  key_separator: ": ",
+  indent: None,
+};
 
 /// One line with non-ASCII characters passed through and the default separators.
-pub const ONE_LINE_JSON: JsonStyle =
-  JsonStyle { ensure_ascii: false, sort_keys: false, item_separator: ", ", key_separator: ": ", indent: None };
+pub const ONE_LINE_JSON: JsonStyle = JsonStyle {
+  ensure_ascii: false,
+  sort_keys: false,
+  item_separator: ", ",
+  key_separator: ": ",
+  indent: None,
+};
 
 /// The home writer fence identity record: indent 2 and sorted keys.
-pub const FENCE_RECORD_JSON: JsonStyle =
-  JsonStyle { ensure_ascii: true, sort_keys: true, item_separator: ",", key_separator: ": ", indent: Some(2) };
+pub const FENCE_RECORD_JSON: JsonStyle = JsonStyle {
+  ensure_ascii: true,
+  sort_keys: true,
+  item_separator: ",",
+  key_separator: ": ",
+  indent: Some(2),
+};
 
 /// The run-token payload: compact separators and sorted keys.
-pub const RUN_TOKEN_PAYLOAD_JSON: JsonStyle =
-  JsonStyle { ensure_ascii: true, sort_keys: true, item_separator: ",", key_separator: ":", indent: None };
+pub const RUN_TOKEN_PAYLOAD_JSON: JsonStyle = JsonStyle {
+  ensure_ascii: true,
+  sort_keys: true,
+  item_separator: ",",
+  key_separator: ":",
+  indent: None,
+};
 
 /// The compact ASCII style: `,` and `:` separators, and every character outside `' '..='~'` escaped. The launch
 /// record and the proxy's translated events write it.
-pub const COMPACT_ASCII_JSON: JsonStyle =
-  JsonStyle { ensure_ascii: true, sort_keys: false, item_separator: ",", key_separator: ":", indent: None };
+pub const COMPACT_ASCII_JSON: JsonStyle = JsonStyle {
+  ensure_ascii: true,
+  sort_keys: false,
+  item_separator: ",",
+  key_separator: ":",
+  indent: None,
+};
 
 /// The shortest round-trip decimal digits of a finite, nonzero magnitude and the exponent of the first digit.
 ///
@@ -128,7 +163,8 @@ pub fn format_g(x: f64) -> String {
   }
   // The exponent after rounding to PRECISION significant digits, as C's %e reports it.
   let scientific = format!("{x:.*e}", (PRECISION - 1) as usize);
-  let (mantissa, exponent) = scientific.split_once('e').expect("LowerExp output carries an exponent");
+  let (mantissa, exponent) =
+    scientific.split_once('e').expect("LowerExp output carries an exponent");
   let exponent: i32 = exponent.parse().expect("LowerExp exponent is an integer");
   if (-4..PRECISION).contains(&exponent) {
     let decimals = (PRECISION - 1 - exponent) as usize;
@@ -153,7 +189,11 @@ pub fn format_f(x: f64, precision: usize) -> String {
 
 /// Drops the trailing zeros, and a bare decimal point, from a fixed-notation number.
 fn trim_fraction_zeros(text: &str) -> String {
-  if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.').to_string() } else { text.to_string() }
+  if text.contains('.') {
+    text.trim_end_matches('0').trim_end_matches('.').to_string()
+  } else {
+    text.to_string()
+  }
 }
 
 /// The model float form: the shortest round-trip digits in fixed notation when the decimal
@@ -337,7 +377,9 @@ pub fn value_repr(value: &Value) -> String {
       _ => number.to_string(),
     },
     Value::String(text) => str_repr(text),
-    Value::Array(items) => format!("[{}]", items.iter().map(value_repr).collect::<Vec<_>>().join(", ")),
+    Value::Array(items) => {
+      format!("[{}]", items.iter().map(value_repr).collect::<Vec<_>>().join(", "))
+    }
     Value::Object(members) => format!(
       "{{{}}}",
       members
@@ -392,8 +434,11 @@ fn serde_style_dumps(value: &Value, style: &JsonStyle, floats: FloatForm) -> Str
   );
   // `sort_keys` is not a serde_json option, so only it takes the wrapping walk; the hot styles keep the
   // direct one.
-  let serialized =
-    if style.sort_keys { SortedValue { value }.serialize(serializer) } else { value.serialize(serializer) };
+  let serialized = if style.sort_keys {
+    SortedValue { value }.serialize(serializer)
+  } else {
+    value.serialize(serializer)
+  };
   serialized.expect("serializing a Value into a buffer cannot fail");
   String::from_utf8(buffer).expect("serde_json writes UTF-8")
 }
@@ -407,9 +452,12 @@ struct SortedValue<'a> {
 impl Serialize for SortedValue<'_> {
   fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
     match self.value {
-      Value::Array(items) => serializer.collect_seq(items.iter().map(|item| SortedValue { value: item })),
+      Value::Array(items) => {
+        serializer.collect_seq(items.iter().map(|item| SortedValue { value: item }))
+      }
       Value::Object(members) => {
-        let mut entries: Vec<(&str, &Value)> = members.iter().map(|(key, value)| (key.as_str(), value)).collect();
+        let mut entries: Vec<(&str, &Value)> =
+          members.iter().map(|(key, value)| (key.as_str(), value)).collect();
         entries.sort_unstable_by(|left, right| left.0.cmp(right.0));
         serializer.collect_map(entries.into_iter().map(|(key, value)| (key, SortedValue { value })))
       }
@@ -497,7 +545,8 @@ fn write_closing_indent(out: &mut String, style: &JsonStyle, level: usize) {
 /// Appends one `\uXXXX` escape without allocating: `format!` here runs per non-ASCII character, and a
 /// page's embedded JSON is mostly non-ASCII text.
 fn push_unicode_escape(out: &mut String, unit: u16) {
-  const HEX: [char; 16] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'];
+  const HEX: [char; 16] =
+    ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'];
   out.push('\\');
   out.push('u');
   for shift in [12, 8, 4, 0] {
@@ -554,7 +603,11 @@ struct StyleFormatter {
 
 impl StyleFormatter {
   /// Before a member: the item separator between members, then the newline and indent of an indented style.
-  fn member_prefix<W: ?Sized + io::Write>(&mut self, writer: &mut W, first: bool) -> io::Result<()> {
+  fn member_prefix<W: ?Sized + io::Write>(
+    &mut self,
+    writer: &mut W,
+    first: bool,
+  ) -> io::Result<()> {
     if !first {
       writer.write_all(self.style.item_separator.as_bytes())?;
     }
@@ -822,10 +875,14 @@ mod tests {
     };
     let alphabet: Vec<char> = (0u32..0x2fff)
       .filter_map(char::from_u32)
-      .chain(['\u{1f600}', '\u{7f}', '\u{1}', '\u{b}', '\u{c}', '"', '\\', '\n', 'a', ' ', '~'].map(|c| c))
+      .chain(
+        ['\u{1f600}', '\u{7f}', '\u{1}', '\u{b}', '\u{c}', '"', '\\', '\n', 'a', ' ', '~']
+          .map(|c| c),
+      )
       .collect();
     for length in 0..400 {
-      let text: String = (0..length).map(|_| alphabet[(next() % alphabet.len() as u64) as usize]).collect();
+      let text: String =
+        (0..length).map(|_| alphabet[(next() % alphabet.len() as u64) as usize]).collect();
       let mut fast = String::new();
       write_ascii_json_str(&mut fast, &text);
       let mut reference = String::new();
@@ -859,8 +916,14 @@ mod tests {
   #[test]
   fn ascii_json_str_escapes_everything_above_the_tilde() {
     let mut escaped = String::new();
-    write_ascii_json_str(&mut escaped, "quote\" back\\ nl\newline\r tab\t del\u{7f} \u{e9} \u{2014} \u{1f600}");
-    assert_eq!(escaped, "\"quote\\\" back\\\\ nl\\newline\\r tab\\t del\\u007f \\u00e9 \\u2014 \\ud83d\\ude00\"");
+    write_ascii_json_str(
+      &mut escaped,
+      "quote\" back\\ nl\newline\r tab\t del\u{7f} \u{e9} \u{2014} \u{1f600}",
+    );
+    assert_eq!(
+      escaped,
+      "\"quote\\\" back\\\\ nl\\newline\\r tab\\t del\\u007f \\u00e9 \\u2014 \\ud83d\\ude00\""
+    );
   }
 
   #[test]

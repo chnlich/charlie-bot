@@ -72,7 +72,10 @@ impl Credentials {
   /// The `charliebot.access_key` credential, or `None` when it is unset or
   /// falsy. `None` means every access-key gate lets unauthenticated readers through.
   pub fn access_key(&self) -> Option<String> {
-    self.get(CHARLIEBOT_SECTION, ACCESS_KEY_FIELD).filter(|value| value.is_truthy()).map(CredentialValue::value_str)
+    self
+      .get(CHARLIEBOT_SECTION, ACCESS_KEY_FIELD)
+      .filter(|value| value.is_truthy())
+      .map(CredentialValue::value_str)
   }
 
   /// The `charliebot.access_key` credential, or the error naming it and the file when it is unset. A falsy value such
@@ -84,10 +87,12 @@ impl Credentials {
   /// The value under `section`/`key` as text, or an error naming the key and the file
   /// when it is unset. A falsy value such as `""` or `False` is set.
   pub fn require(&self, section: &str, key: &str) -> Result<String, ConfigError> {
-    self
-      .get(section, key)
-      .map(CredentialValue::value_str)
-      .ok_or_else(|| ConfigError(format!("credentials.{section}.{key} is not set in {}", paths::display(&self.path))))
+    self.get(section, key).map(CredentialValue::value_str).ok_or_else(|| {
+      ConfigError(format!(
+        "credentials.{section}.{key} is not set in {}",
+        paths::display(&self.path)
+      ))
+    })
   }
 
   /// The non-empty `api_key` of `section`: the one section-to-key path for the backend factories. A missing
@@ -98,9 +103,9 @@ impl Credentials {
     if !self.sections.contains_key(section) {
       return Err(ConfigError(format!("credentials.{section} is not set in {path}")));
     }
-    let value = self
-      .get(section, API_KEY_FIELD)
-      .ok_or_else(|| ConfigError(format!("credentials.{section}.{API_KEY_FIELD} is not set in {path}")))?;
+    let value = self.get(section, API_KEY_FIELD).ok_or_else(|| {
+      ConfigError(format!("credentials.{section}.{API_KEY_FIELD} is not set in {path}"))
+    })?;
     if !value.is_truthy() {
       return Err(ConfigError(format!("credentials.{section}.{API_KEY_FIELD} is empty in {path}")));
     }
@@ -124,7 +129,9 @@ pub fn load_credentials(home: &Path) -> Result<Credentials, ConfigError> {
   for (section, keys) in &document {
     let section_name = key_text(section);
     let Value::Mapping(keys) = keys else {
-      return Err(ConfigError(format!("credentials.{section_name} must be a mapping of keys: {path_text}")));
+      return Err(ConfigError(format!(
+        "credentials.{section_name} must be a mapping of keys: {path_text}"
+      )));
     };
     let mut entry = BTreeMap::new();
     for (key, value) in keys {
@@ -133,7 +140,9 @@ pub fn load_credentials(home: &Path) -> Result<Credentials, ConfigError> {
         Value::Null => continue,
         Value::String(text) => CredentialValue::Text(text.clone()),
         Value::Bool(flag) => CredentialValue::Flag(*flag),
-        Value::Number(number) if number.is_i64() => CredentialValue::Integer(number.as_i64().expect("is_i64 checked")),
+        Value::Number(number) if number.is_i64() => {
+          CredentialValue::Integer(number.as_i64().expect("is_i64 checked"))
+        }
         _ => {
           return Err(ConfigError(format!(
             "credentials.{section_name}.{key_name} must be a string or integer: {path_text}"
@@ -150,14 +159,20 @@ pub fn load_credentials(home: &Path) -> Result<Credentials, ConfigError> {
 /// Write `bytes` over `<home>/credentials.yaml` in one rename. The file keeps its original mode; a new file is `0600`.
 pub fn write_credentials(home: &Path, bytes: &[u8]) -> Result<(), ConfigError> {
   let path = home.join(CREDENTIALS_FILENAME);
-  let mode = std::fs::metadata(&path).map(|metadata| metadata.permissions().mode() & 0o7777).unwrap_or(0o600);
+  let mode = std::fs::metadata(&path)
+    .map(|metadata| metadata.permissions().mode() & 0o7777)
+    .unwrap_or(0o600);
   fsutil::atomic_write_mode(&path, bytes, mode)
     .map_err(|error| ConfigError(format!("{}: {error}", paths::display(&path))))
 }
 
 /// The YAML text with `section`'s `key` value lines replaced by `values`, keeping every other byte:
 /// a token refresh rewrites only the two value lines it changes.
-pub fn with_credential_values(text: &str, section: &str, values: &[(&str, &str)]) -> Result<String, ConfigError> {
+pub fn with_credential_values(
+  text: &str,
+  section: &str,
+  values: &[(&str, &str)],
+) -> Result<String, ConfigError> {
   let mut lines: Vec<String> = text.split_inclusive('\n').map(str::to_string).collect();
   let Some(start) = section_start(&lines, section) else {
     return Err(ConfigError(format!("credentials.{section} is not set")));
@@ -196,7 +211,9 @@ fn section_start(lines: &[String], section: &str) -> Option<usize> {
       return false;
     }
     match body.split_once(':') {
-      Some((key, rest)) => key == section && (rest.is_empty() || rest.starts_with([' ', '\t', '#'])),
+      Some((key, rest)) => {
+        key == section && (rest.is_empty() || rest.starts_with([' ', '\t', '#']))
+      }
       None => false,
     }
   })
@@ -220,7 +237,9 @@ fn is_value_line(line: &str, key: &str) -> bool {
     return false;
   }
   match trimmed.strip_prefix(key) {
-    Some(rest) => rest.starts_with(':') && (rest[1..].is_empty() || rest[1..].starts_with([' ', '\t', '#'])),
+    Some(rest) => {
+      rest.starts_with(':') && (rest[1..].is_empty() || rest[1..].starts_with([' ', '\t', '#']))
+    }
     None => false,
   }
 }
@@ -232,9 +251,18 @@ fn trim_line_end(line: &str) -> &str {
 /// A YAML scalar for one value: the token itself when it is a plain scalar, otherwise a quoted string.
 fn yaml_scalar(value: &str) -> String {
   let plain = !value.is_empty()
-    && !matches!(value.to_ascii_lowercase().as_str(), "null" | "true" | "false" | "yes" | "no" | "on" | "off")
-    && value.chars().all(|character| character.is_ascii_alphanumeric() || "-_.~+/=".contains(character));
-  if plain { value.to_string() } else { format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\"")) }
+    && !matches!(
+      value.to_ascii_lowercase().as_str(),
+      "null" | "true" | "false" | "yes" | "no" | "on" | "off"
+    )
+    && value
+      .chars()
+      .all(|character| character.is_ascii_alphanumeric() || "-_.~+/=".contains(character));
+  if plain {
+    value.to_string()
+  } else {
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+  }
 }
 
 /// A mapping key as its text form prints the value loaded for it.
@@ -257,8 +285,14 @@ mod tests {
 
   #[test]
   fn the_access_key_follows_truthiness() {
-    assert_eq!(load("charliebot:\n  access_key: k-1\n").unwrap().access_key(), Some("k-1".to_string()));
-    assert_eq!(load("charliebot:\n  access_key: 42\n").unwrap().access_key(), Some("42".to_string()));
+    assert_eq!(
+      load("charliebot:\n  access_key: k-1\n").unwrap().access_key(),
+      Some("k-1".to_string())
+    );
+    assert_eq!(
+      load("charliebot:\n  access_key: 42\n").unwrap().access_key(),
+      Some("42".to_string())
+    );
     assert_eq!(load("charliebot:\n  access_key: \"\"\n").unwrap().access_key(), None);
     assert_eq!(load("charliebot:\n  access_key: null\n").unwrap().access_key(), None);
     assert_eq!(load("").unwrap().access_key(), None);
@@ -266,7 +300,10 @@ mod tests {
 
   #[test]
   fn require_access_key_names_the_credential_when_it_is_unset() {
-    assert_eq!(load("charliebot:\n  access_key: k-1\n").unwrap().require_access_key().unwrap(), "k-1");
+    assert_eq!(
+      load("charliebot:\n  access_key: k-1\n").unwrap().require_access_key().unwrap(),
+      "k-1"
+    );
     let credentials = load("").unwrap();
     let error = credentials.require_access_key().unwrap_err().to_string();
     assert!(error.contains("credentials.charliebot.access_key"), "{error}");
@@ -275,7 +312,10 @@ mod tests {
   #[test]
   fn malformed_shapes_name_the_key() {
     let error = load("charliebot:\n  access_key: [1]\n").unwrap_err().to_string();
-    assert!(error.starts_with("credentials.charliebot.access_key must be a string or integer: "), "{error}");
+    assert!(
+      error.starts_with("credentials.charliebot.access_key must be a string or integer: "),
+      "{error}"
+    );
     let error = load("charliebot: 3\n").unwrap_err().to_string();
     assert!(error.starts_with("credentials.charliebot must be a mapping of keys: "), "{error}");
     let error = load("- a\n").unwrap_err().to_string();
@@ -344,30 +384,42 @@ mod tests {
     )
     .unwrap();
 
-    assert_eq!(updated, TOKENS.replace("old-access", "new-access").replace("old-refresh", "new-refresh"));
+    assert_eq!(
+      updated,
+      TOKENS.replace("old-access", "new-access").replace("old-refresh", "new-refresh")
+    );
     assert_eq!(updated.lines().count(), TOKENS.lines().count());
   }
 
   #[test]
   fn a_missing_value_line_is_added_inside_its_section() {
     let text = "feishu:\n  app_id: a\nlinear:\n  api_key: l\n";
-    let updated = with_credential_values(text, "feishu", &[("user_access_token", "new-access")]).unwrap();
-    assert_eq!(updated, "feishu:\n  app_id: a\n  user_access_token: new-access\nlinear:\n  api_key: l\n");
+    let updated =
+      with_credential_values(text, "feishu", &[("user_access_token", "new-access")]).unwrap();
+    assert_eq!(
+      updated,
+      "feishu:\n  app_id: a\n  user_access_token: new-access\nlinear:\n  api_key: l\n"
+    );
   }
 
   #[test]
   fn a_replaced_value_on_the_last_line_keeps_its_missing_newline() {
     let text = "feishu:\n  user_access_token: old-access";
-    let updated = with_credential_values(text, "feishu", &[("user_access_token", "new-access")]).unwrap();
+    let updated =
+      with_credential_values(text, "feishu", &[("user_access_token", "new-access")]).unwrap();
     assert_eq!(updated, "feishu:\n  user_access_token: new-access");
   }
 
   #[test]
   fn an_unsafe_value_is_written_as_a_quoted_scalar() {
     let home = tempfile::tempdir().unwrap();
-    let updated = with_credential_values(TOKENS, "feishu", &[("refresh_token", "two words")]).unwrap();
+    let updated =
+      with_credential_values(TOKENS, "feishu", &[("refresh_token", "two words")]).unwrap();
     std::fs::write(home.path().join(CREDENTIALS_FILENAME), &updated).unwrap();
-    assert_eq!(load_credentials(home.path()).unwrap().require("feishu", "refresh_token").unwrap(), "two words");
+    assert_eq!(
+      load_credentials(home.path()).unwrap().require("feishu", "refresh_token").unwrap(),
+      "two words"
+    );
   }
 
   #[test]
@@ -379,7 +431,10 @@ mod tests {
 
     write_credentials(home.path(), b"feishu:\n  user_access_token: new-access\n").unwrap();
 
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "feishu:\n  user_access_token: new-access\n");
+    assert_eq!(
+      std::fs::read_to_string(&path).unwrap(),
+      "feishu:\n  user_access_token: new-access\n"
+    );
     assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o7777, 0o640);
     let names: Vec<String> = std::fs::read_dir(home.path())
       .unwrap()

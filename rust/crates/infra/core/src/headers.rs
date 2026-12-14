@@ -34,6 +34,9 @@ mod tests {
   #[test]
   fn the_bearer_value_is_the_wire_form_the_authorization_reader_takes_back() {
     assert_eq!(bearer_value("synthetic-token"), "Bearer synthetic-token");
-    assert_eq!(bearer_from_authorization(Some(&bearer_value("synthetic-token"))), "synthetic-token");
+    assert_eq!(
+      bearer_from_authorization(Some(&bearer_value("synthetic-token"))),
+      "synthetic-token"
+    );
   }
 }

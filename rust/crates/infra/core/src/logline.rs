@@ -64,13 +64,26 @@ impl Row {
 
 /// The level word a tracing level writes.
 pub fn level_word(level: &Level) -> &'static str {
-  LEVELS.iter().find(|(known, _)| known == level).map(|(_, word)| *word).expect("every tracing level has a word")
+  LEVELS
+    .iter()
+    .find(|(known, _)| known == level)
+    .map(|(_, word)| *word)
+    .expect("every tracing level has a word")
 }
 
 /// One line. `time` is a `timefmt::log_timestamp` stamp, `level` a level word, and `location` a `logging` location
 /// text, a bare `<path>:<line>`. A field value is a string, or a JSON value written in its JSON spelling.
-pub fn render(time: &str, level: &str, location: &str, event: &str, fields: &[(String, Value)]) -> String {
-  let mut line = format!("{time} [{level:<LEVEL_WIDTH$}] {location:<LOCATION_WIDTH$} {:<EVENT_WIDTH$}", written(event));
+pub fn render(
+  time: &str,
+  level: &str,
+  location: &str,
+  event: &str,
+  fields: &[(String, Value)],
+) -> String {
+  let mut line = format!(
+    "{time} [{level:<LEVEL_WIDTH$}] {location:<LOCATION_WIDTH$} {:<EVENT_WIDTH$}",
+    written(event)
+  );
   for (key, value) in fields {
     line.push(' ');
     line.push_str(key);
@@ -83,7 +96,8 @@ pub fn render(time: &str, level: &str, location: &str, event: &str, fields: &[(S
 
 /// Whether a value must be quoted: it is empty, or it holds whitespace, a control character, `=`, `'` or `"`.
 pub fn needs_quotes(text: &str) -> bool {
-  text.is_empty() || text.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '=' | '\'' | '"'))
+  text.is_empty()
+    || text.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '=' | '\'' | '"'))
 }
 
 /// A line read in either form. A JSON line is an object with an `event` key, and a text line follows the grammar.
@@ -285,7 +299,10 @@ mod tests {
     let mut all = vec![String::new()];
     let mut frontier = vec![String::new()];
     for _ in 0..2 {
-      frontier = frontier.iter().flat_map(|prefix| POOL.into_iter().map(move |c| format!("{prefix}{c}"))).collect();
+      frontier = frontier
+        .iter()
+        .flat_map(|prefix| POOL.into_iter().map(move |c| format!("{prefix}{c}")))
+        .collect();
       all.extend(frontier.iter().cloned());
     }
     all
@@ -294,8 +311,14 @@ mod tests {
   #[test]
   fn a_line_names_its_level_in_either_form() {
     assert_eq!(level(TIME).as_deref(), None);
-    assert_eq!(level("2026-10-29 07:11:32.244Z [error    ] server_ready").as_deref(), Some("error"));
-    assert_eq!(level("2026-10-29 07:11:32.244Z [warning  ] server_ready").as_deref(), Some("warning"));
+    assert_eq!(
+      level("2026-10-29 07:11:32.244Z [error    ] server_ready").as_deref(),
+      Some("error")
+    );
+    assert_eq!(
+      level("2026-10-29 07:11:32.244Z [warning  ] server_ready").as_deref(),
+      Some("warning")
+    );
     assert_eq!(level(r#"{"event":"server_ready","level":"error"}"#).as_deref(), Some("error"));
     assert_eq!(level(r#"{"event":"server_ready"}"#), None);
     assert_eq!(level("2026-10-29 07:11:32 [error    ] server_ready"), None);
@@ -324,20 +347,32 @@ mod tests {
     let line = render(TIME, "info", "server/request_log.rs:39", "http_request", &[]);
     assert_eq!(
       parse(&line).expect("the line is read"),
-      Row { location: "server/request_log.rs:39".to_string(), event: "http_request".to_string(), fields: vec![] }
+      Row {
+        location: "server/request_log.rs:39".to_string(),
+        event: "http_request".to_string(),
+        fields: vec![]
+      }
     );
-    let long = render(TIME, "info", "serde_json-1.0.145/src/de/serde/json.rs:1234", "http_request", &[]);
+    let long =
+      render(TIME, "info", "serde_json-1.0.145/src/de/serde/json.rs:1234", "http_request", &[]);
     assert!(long.contains(" http_request"), "{long}");
-    assert_eq!(parse(&long).expect("the line is read").location, "serde_json-1.0.145/src/de/serde/json.rs:1234");
+    assert_eq!(
+      parse(&long).expect("the line is read").location,
+      "serde_json-1.0.145/src/de/serde/json.rs:1234"
+    );
   }
 
   #[test]
   fn an_old_form_line_without_a_location_column_reads_to_an_empty_location() {
-    let old = "2026-10-29 07:11:32.244Z [info     ] http_request                   method=GET status=200";
+    let old =
+      "2026-10-29 07:11:32.244Z [info     ] http_request                   method=GET status=200";
     let row = parse(old).expect("the line is read");
     assert_eq!(row.location, "");
     assert_eq!(row.event, "http_request");
-    assert_eq!(row.fields, [("method".to_string(), "GET".to_string()), ("status".to_string(), "200".to_string())]);
+    assert_eq!(
+      row.fields,
+      [("method".to_string(), "GET".to_string()), ("status".to_string(), "200".to_string())]
+    );
   }
 
   #[test]
@@ -371,7 +406,8 @@ mod tests {
     let row = parse(&line).expect("the line is read");
     assert_eq!(row.event, "Exception in ASGI application");
     assert_eq!(row.field("error"), Some("TypeError"));
-    let old = "2026-10-29 07:12:05.118Z [error    ] 'Exception in ASGI application' error=TypeError";
+    let old =
+      "2026-10-29 07:12:05.118Z [error    ] 'Exception in ASGI application' error=TypeError";
     let row = parse(old).expect("the old line is read");
     assert_eq!(row.location, "");
     assert_eq!(row.event, "Exception in ASGI application");

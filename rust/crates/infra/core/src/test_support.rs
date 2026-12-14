@@ -19,7 +19,9 @@ use tracing::field::{Field, Visit};
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 
-use crate::config::{BackendsConfig, CharlieBotConfig, PathsConfig, Sections, ServerConfig, TelegramConfig, UiConfig};
+use crate::config::{
+  BackendsConfig, CharlieBotConfig, PathsConfig, Sections, ServerConfig, TelegramConfig, UiConfig,
+};
 
 thread_local! {
   /// The capture this thread installed. One thread holds one capture at a time; a thread without one logs nowhere.
@@ -111,7 +113,8 @@ fn install_capture(capture: Capture) -> CaptureGuard {
           .with_filter(tracing_subscriber::filter::LevelFilter::INFO),
       )
       .with(EventDispatch);
-    tracing::subscriber::set_global_default(subscriber).expect("the capture subscriber is the only global default");
+    tracing::subscriber::set_global_default(subscriber)
+      .expect("the capture subscriber is the only global default");
   });
   // A thread that reached a call site before the global default existed cached `never` there, and that store can
   // land after the `set_global_default` runs. Rebuilding on every install, before the test emits, recovers such a

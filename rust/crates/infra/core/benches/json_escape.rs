@@ -56,8 +56,10 @@ fn corpus(chars: usize, alphabet: &[char]) -> String {
 }
 
 fn main() {
-  let cjk: Vec<char> = (0x4e00..0x4f00).filter_map(char::from_u32).chain(['\u{1f600}', '\u{2014}']).collect();
-  let control: Vec<char> = (0u32..0x20).filter_map(char::from_u32).chain(['"', '\\', 'a']).collect();
+  let cjk: Vec<char> =
+    (0x4e00..0x4f00).filter_map(char::from_u32).chain(['\u{1f600}', '\u{2014}']).collect();
+  let control: Vec<char> =
+    (0u32..0x20).filter_map(char::from_u32).chain(['"', '\\', 'a']).collect();
   let mixed: Vec<char> = (0x20..0x7f)
     .filter_map(char::from_u32)
     .chain((0x4e00..0x4f00).filter_map(char::from_u32))
@@ -90,7 +92,8 @@ fn main() {
       sink += out.len();
     }
     black_box(sink);
-    let (old_per_call, new_per_call) = (old_time / *iterations as u128, new_time / *iterations as u128);
+    let (old_per_call, new_per_call) =
+      (old_time / *iterations as u128, new_time / *iterations as u128);
     let speedup = old_per_call as f64 / new_per_call as f64;
     println!("{name}\told\t{old_per_call}\tnew\t{new_per_call}\tspeedup\t{speedup:.3}");
   }

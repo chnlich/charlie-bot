@@ -80,7 +80,8 @@ pub fn b64url_decode(text: &str) -> Result<Vec<u8>, DecodeError> {
 }
 
 fn signature_of(payload_b64: &str, signing_key: &str) -> Vec<u8> {
-  let mut mac = HmacSha256::new_from_slice(signing_key.as_bytes()).expect("HMAC takes a key of any length");
+  let mut mac =
+    HmacSha256::new_from_slice(signing_key.as_bytes()).expect("HMAC takes a key of any length");
   mac.update(payload_b64.as_bytes());
   mac.finalize().into_bytes().to_vec()
 }
@@ -88,10 +89,14 @@ fn signature_of(payload_b64: &str, signing_key: &str) -> Vec<u8> {
 /// Sign `claims` with the operator access key.
 pub fn sign_run_token(claims: &RunTokenClaims, signing_key: &str) -> Result<String, RunTokenError> {
   if signing_key.is_empty() {
-    return Err(RunTokenError("cannot sign a run token without a configured charliebot.access_key"));
+    return Err(RunTokenError(
+      "cannot sign a run token without a configured charliebot.access_key",
+    ));
   }
-  let payload = json!({"session_id": claims.session_id, (RUN_ID): claims.run_id, "agent": claims.agent});
-  let payload_b64 = b64url_encode(text_repr::json_dumps(&payload, &text_repr::RUN_TOKEN_PAYLOAD_JSON).as_bytes());
+  let payload =
+    json!({"session_id": claims.session_id, (RUN_ID): claims.run_id, "agent": claims.agent});
+  let payload_b64 =
+    b64url_encode(text_repr::json_dumps(&payload, &text_repr::RUN_TOKEN_PAYLOAD_JSON).as_bytes());
   let signature = signature_of(&payload_b64, signing_key);
   Ok(format!("{payload_b64}.{}", b64url_encode(&signature)))
 }
@@ -101,21 +106,28 @@ pub fn verify_run_token(token: &str, signing_key: &str) -> Result<RunTokenClaims
   if signing_key.is_empty() {
     return Err(RunTokenError("run token presented but no signing key is configured"));
   }
-  let (payload_b64, signature_b64) = token.split_once('.').ok_or(RunTokenError("malformed run token"))?;
+  let (payload_b64, signature_b64) =
+    token.split_once('.').ok_or(RunTokenError("malformed run token"))?;
   let expected = signature_of(payload_b64, signing_key);
-  let presented = b64url_decode(signature_b64).map_err(|_| RunTokenError("malformed run token signature"))?;
+  let presented =
+    b64url_decode(signature_b64).map_err(|_| RunTokenError("malformed run token signature"))?;
   if !bool::from(presented.ct_eq(&expected)) {
     return Err(RunTokenError("run token signature mismatch"));
   }
-  let payload_bytes = b64url_decode(payload_b64).map_err(|_| RunTokenError("malformed run token payload"))?;
-  let payload: Value =
-    serde_json::from_slice(&payload_bytes).map_err(|_| RunTokenError("malformed run token payload"))?;
+  let payload_bytes =
+    b64url_decode(payload_b64).map_err(|_| RunTokenError("malformed run token payload"))?;
+  let payload: Value = serde_json::from_slice(&payload_bytes)
+    .map_err(|_| RunTokenError("malformed run token payload"))?;
   let Value::Object(payload) = payload else {
     return Err(RunTokenError("run token payload must be an object"));
   };
-  let field = |key: &str| payload.get(key).and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_string);
+  let field = |key: &str| {
+    payload.get(key).and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_string)
+  };
   match (field("session_id"), field(RUN_ID), field("agent")) {
-    (Some(session_id), Some(run_id), Some(agent)) => Ok(RunTokenClaims { session_id, run_id, agent }),
+    (Some(session_id), Some(run_id), Some(agent)) => {
+      Ok(RunTokenClaims { session_id, run_id, agent })
+    }
     _ => Err(RunTokenError("run token payload must bind session_id, run_id and agent")),
   }
 }
@@ -133,7 +145,11 @@ mod tests {
   use super::*;
 
   fn claims() -> RunTokenClaims {
-    RunTokenClaims { session_id: "s-1".to_string(), run_id: "r-1".to_string(), agent: "worker".to_string() }
+    RunTokenClaims {
+      session_id: "s-1".to_string(),
+      run_id: "r-1".to_string(),
+      agent: "worker".to_string(),
+    }
   }
 
   #[test]
@@ -149,11 +165,20 @@ mod tests {
   #[test]
   fn a_bad_signature_is_refused() {
     let token = sign_run_token(&claims(), "k").unwrap();
-    assert_eq!(verify_run_token(&token, "other-key").unwrap_err().0, "run token signature mismatch");
+    assert_eq!(
+      verify_run_token(&token, "other-key").unwrap_err().0,
+      "run token signature mismatch"
+    );
     let (payload, _) = token.split_once('.').unwrap();
-    assert_eq!(verify_run_token(&format!("{payload}.AAAA"), "k").unwrap_err().0, "run token signature mismatch");
+    assert_eq!(
+      verify_run_token(&format!("{payload}.AAAA"), "k").unwrap_err().0,
+      "run token signature mismatch"
+    );
     assert_eq!(verify_run_token("no-dot", "k").unwrap_err().0, "malformed run token");
-    assert_eq!(verify_run_token(&token, "").unwrap_err().0, "run token presented but no signing key is configured");
+    assert_eq!(
+      verify_run_token(&token, "").unwrap_err().0,
+      "run token presented but no signing key is configured"
+    );
   }
 
   #[test]

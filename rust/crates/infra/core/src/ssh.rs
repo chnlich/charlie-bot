@@ -111,7 +111,11 @@ mod tests {
         &["squeue", "-u", "alice", "--format=%i %T"],
         vec!["alice@gpu-login.example.test", "squeue", "-u", "alice", "--format=%i %T"],
       ),
-      ("192.0.2.10", &["sh", "-c", "echo 'a b' && exit 3"], vec!["192.0.2.10", "sh", "-c", "echo 'a b' && exit 3"]),
+      (
+        "192.0.2.10",
+        &["sh", "-c", "echo 'a b' && exit 3"],
+        vec!["192.0.2.10", "sh", "-c", "echo 'a b' && exit 3"],
+      ),
     ];
     for (host, remote, tail) in cases {
       let mut expected = vec![

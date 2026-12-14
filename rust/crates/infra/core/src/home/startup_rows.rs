@@ -62,7 +62,10 @@ mod tests {
   fn a_written_file_parses_back_into_its_rows() {
     let dir = tempfile::tempdir().expect("temporary directory exists");
     let path = dir.path().join("state").join("rows");
-    let rows = vec![vec!["session-a".to_string(), "12".to_string()], vec!["session-b".to_string(), String::new()]];
+    let rows = vec![
+      vec!["session-a".to_string(), "12".to_string()],
+      vec!["session-b".to_string(), String::new()],
+    ];
 
     write(&path, 3, &rows).expect("the file writes");
 
@@ -77,6 +80,10 @@ mod tests {
 
     let raw = std::fs::read(&path).expect("the file reads");
     assert_eq!(parse(&raw, 4), None, "a header of another version serves no row");
-    assert_eq!(parse(b"not a header\nsession-a\t12\n", 3), None, "a first line that is not JSON serves no row");
+    assert_eq!(
+      parse(b"not a header\nsession-a\t12\n", 3),
+      None,
+      "a first line that is not JSON serves no row"
+    );
   }
 }

@@ -138,7 +138,11 @@ mod tests {
   }
 
   fn schema() -> ConfigSchema {
-    ConfigSchema { sections: Vec::new(), legacy_keys: Vec::new(), backend_types: vec![backend_types::CC_CLAUDE] }
+    ConfigSchema {
+      sections: Vec::new(),
+      legacy_keys: Vec::new(),
+      backend_types: vec![backend_types::CC_CLAUDE],
+    }
   }
 
   fn with_option(accounts_yaml: &str) -> String {
@@ -152,10 +156,16 @@ mod tests {
     let yaml = "accounts:\n  claude:\n    - {label: main, config_dir: ~/.claude}\n    - {label: ext-1, config_dir: ~/.claude-ext-1}\n  claude_compaction:\n    families: [fable]\n    relay_tokens: 90000\n";
     let cfg = load(&with_option(yaml)).unwrap();
     assert_eq!(cfg.accounts.claude.len(), 2);
-    assert_eq!(cfg.accounts.claude[1], ClaudeAccount { label: "ext-1".into(), config_dir: "~/.claude-ext-1".into() });
+    assert_eq!(
+      cfg.accounts.claude[1],
+      ClaudeAccount { label: "ext-1".into(), config_dir: "~/.claude-ext-1".into() }
+    );
     assert_eq!(cfg.accounts.claude_compaction.relay_tokens, 90_000);
     assert_eq!(cfg.accounts.claude_compaction.expired_cache_tokens, 50_000);
-    assert_eq!(cfg.accounts.claude_compaction.families.as_deref(), Some(&["fable".to_string()][..]));
+    assert_eq!(
+      cfg.accounts.claude_compaction.families.as_deref(),
+      Some(&["fable".to_string()][..])
+    );
     let dumped = dump_accounts(&cfg.accounts).unwrap();
     assert_eq!(dumped["claude"][0]["label"], "main");
     assert_eq!(dumped["claude_compaction"]["idle_tokens"], 100_000);
@@ -174,22 +184,23 @@ mod tests {
     let error = load(&with_option(same_label)).unwrap_err().to_string();
     assert!(error.contains("two logins with the same label 'main'"), "{error}");
 
-    let same_dir =
-      "accounts:\n  claude:\n    - {label: a, config_dir: /synthetic/a}\n    - {label: b, config_dir: /synthetic/a}\n";
+    let same_dir = "accounts:\n  claude:\n    - {label: a, config_dir: /synthetic/a}\n    - {label: b, config_dir: /synthetic/a}\n";
     let error = load(&with_option(same_dir)).unwrap_err().to_string();
     assert!(error.contains("two logins with the same config_dir '/synthetic/a'"), "{error}");
   }
 
   #[test]
   fn unsupported_account_fields_fail_the_load() {
-    let config = "accounts:\n  claude:\n    - {label: a, config_dir: /synthetic/a}\n  unsupported: {}\n";
+    let config =
+      "accounts:\n  claude:\n    - {label: a, config_dir: /synthetic/a}\n  unsupported: {}\n";
     let error = load(&with_option(config)).unwrap_err().to_string();
     assert!(error.contains("unsupported"), "{error}");
   }
 
   #[test]
   fn the_retired_top_level_claude_keys_still_name_their_new_location() {
-    let error = load("claude_accounts:\n  - {label: a, config_dir: /synthetic/a}\n").unwrap_err().to_string();
+    let error =
+      load("claude_accounts:\n  - {label: a, config_dir: /synthetic/a}\n").unwrap_err().to_string();
     assert!(error.contains("claude_accounts -> accounts.claude"), "{error}");
   }
 }

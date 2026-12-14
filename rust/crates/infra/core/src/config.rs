@@ -188,14 +188,18 @@ impl ConfigSection {
   /// The section that `T` models, replacing the retired top-level keys `legacy_keys` names.
   ///
   /// The parse error carries [`SectionModel::KEY`] the way `charliebot config get <key>` reports the section.
-  pub fn of<T: SectionModel>(legacy_keys: &'static [(&'static str, &'static str)]) -> ConfigSection {
+  pub fn of<T: SectionModel>(
+    legacy_keys: &'static [(&'static str, &'static str)],
+  ) -> ConfigSection {
     fn parse<T: SectionModel>(raw: &Value) -> Result<SectionValue, String> {
-      let model: T = serde_yaml::from_value(raw.clone()).map_err(|error| format!("{}: {error}", T::KEY))?;
+      let model: T =
+        serde_yaml::from_value(raw.clone()).map_err(|error| format!("{}: {error}", T::KEY))?;
       Ok(Arc::new(model))
     }
     fn dump<T: SectionModel>(value: &SectionValue) -> Result<serde_json::Value, String> {
-      let model =
-        value.downcast_ref::<T>().ok_or_else(|| format!("the {} section holds an unexpected value", T::KEY))?;
+      let model = value
+        .downcast_ref::<T>()
+        .ok_or_else(|| format!("the {} section holds an unexpected value", T::KEY))?;
       serde_json::to_value(model).map_err(|error| error.to_string())
     }
     ConfigSection { key: T::KEY, legacy_keys, parse: parse::<T>, dump: dump::<T> }
@@ -421,8 +425,11 @@ fn default_switch_off() -> bool {
 
 /// The two session-weight switches of a parsed `config.yaml` as `(cpu, io)`. An absent switch reads as its
 /// `ServerConfig` default, the value the server starts with, so every reader of a home's switches goes through here.
-pub fn session_weight_switches(document: &serde_json::Value) -> Result<(bool, bool), serde_json::Error> {
-  let server = document.get(SERVER_KEY).cloned().unwrap_or_else(|| serde_json::Value::Object(Map::new()));
+pub fn session_weight_switches(
+  document: &serde_json::Value,
+) -> Result<(bool, bool), serde_json::Error> {
+  let server =
+    document.get(SERVER_KEY).cloned().unwrap_or_else(|| serde_json::Value::Object(Map::new()));
   let server: ServerConfig = serde_json::from_value(server)?;
   Ok((server.enable_session_cpu_weight, server.enable_session_io_weight))
 }
@@ -524,7 +531,10 @@ impl BackendOption {
 
 /// One backend entry given as a record, such as `charliebot backend resolve` prints. It is the loader's own option
 /// parse, so a record refuses for the reasons a `backends.options` entry does.
-pub fn parse_backend_record(record: &Value, backend_types: &[&str]) -> Result<BackendOption, ConfigError> {
+pub fn parse_backend_record(
+  record: &Value,
+  backend_types: &[&str],
+) -> Result<BackendOption, ConfigError> {
   parse_option("backend record", 0, record, backend_types)
 }
 
@@ -637,7 +647,8 @@ impl PoolConfig {
     let mut object = Map::new();
     object.insert(OPTION_ID_KEY.to_string(), serde_json::Value::String(self.id.clone()));
     object.insert(OPTION_LABEL_KEY.to_string(), serde_json::Value::String(self.label.clone()));
-    object.insert(POOL_RULE_KEY.to_string(), serde_json::Value::String(self.rule.key().to_string()));
+    object
+      .insert(POOL_RULE_KEY.to_string(), serde_json::Value::String(self.rule.key().to_string()));
     object.insert(POOL_MEMBERS_KEY.to_string(), serde_json::Value::Array(members));
     serde_json::Value::Object(object)
   }
@@ -728,7 +739,14 @@ impl CallClass {
 
   /// Whether the key accepts `session`: the five classes a session starts and that therefore have one to name.
   pub const fn allows_session(self) -> bool {
-    matches!(self, CallClass::Worker | CallClass::Improve | CallClass::Verify | CallClass::Review | CallClass::ColdRead)
+    matches!(
+      self,
+      CallClass::Worker
+        | CallClass::Improve
+        | CallClass::Verify
+        | CallClass::Review
+        | CallClass::ColdRead
+    )
   }
 }
 
@@ -788,17 +806,25 @@ impl BackendsConfig {
   /// `session_backend` with a member the pool lists reads `Pool → Member`; a pool without such a member reads its
   /// label alone; one option reads its label; an id no entry holds reads itself. `Compact` drops the member's or the
   /// option's backend-family prefix, for a row beside a timestamp or a status verdict.
-  pub fn session_model_label(&self, session_backend: &str, member: &str, style: LabelStyle) -> String {
+  pub fn session_model_label(
+    &self,
+    session_backend: &str,
+    member: &str,
+    style: LabelStyle,
+  ) -> String {
     let compact = style == LabelStyle::Compact;
     if let Some(pool) = self.pool(session_backend) {
       let Some(member) = self.display_pool_member(session_backend, member) else {
         return pool.label.clone();
       };
-      let member_label =
-        self.option_label(member).map_or_else(|| member.to_string(), |label| short_label(label, compact));
+      let member_label = self
+        .option_label(member)
+        .map_or_else(|| member.to_string(), |label| short_label(label, compact));
       return format!("{} → {member_label}", pool.label);
     }
-    self.option_label(session_backend).map_or_else(|| session_backend.to_string(), |label| short_label(label, compact))
+    self
+      .option_label(session_backend)
+      .map_or_else(|| session_backend.to_string(), |label| short_label(label, compact))
   }
 
   /// The label pairs the page's `BACKEND_LABELS` table carries: for every pool, its `""` key and each member, then
@@ -831,7 +857,9 @@ impl BackendsConfig {
 
   /// Check whether `id` names a configured model or pool; return the canonical refusal for an unknown id.
   pub fn check_backend_id(&self, id: &str) -> Result<(), String> {
-    if self.options.iter().any(|option| option.id == id) || self.pools.iter().any(|pool| pool.id == id) {
+    if self.options.iter().any(|option| option.id == id)
+      || self.pools.iter().any(|pool| pool.id == id)
+    {
       return Ok(());
     }
     let mut ids = self
@@ -842,7 +870,9 @@ impl BackendsConfig {
       .collect::<Vec<_>>();
     ids.sort_unstable();
     let valid_ids = ids.iter().map(|id| text_repr::str_repr(id)).collect::<Vec<_>>().join(", ");
-    Err(format!("backend '{id}' is not a backends.options or backends.pools id; valid ids: [{valid_ids}]"))
+    Err(format!(
+      "backend '{id}' is not a backends.options or backends.pools id; valid ids: [{valid_ids}]"
+    ))
   }
 
   /// The entries every web picker lists, as `(id, label)` pairs: the visible `backends.options` in config order,
@@ -853,7 +883,13 @@ impl BackendsConfig {
       .iter()
       .filter(|option| option.visible)
       .map(|option| (option.id.clone(), option.label.clone()))
-      .chain(self.pools.iter().filter(|pool| pool.visible).map(|pool| (pool.id.clone(), pool.label.clone())))
+      .chain(
+        self
+          .pools
+          .iter()
+          .filter(|pool| pool.visible)
+          .map(|pool| (pool.id.clone(), pool.label.clone())),
+      )
       .collect()
   }
 
@@ -869,7 +905,9 @@ impl BackendsConfig {
   pub fn new_session_backend(&self) -> Option<String> {
     self.calls.get(CallClass::NewSession).map(|target| match target {
       CallTarget::Backend(backend_id) => backend_id.clone(),
-      CallTarget::Session => unreachable!("the config loader refuses session on backends.calls.new_session"),
+      CallTarget::Session => {
+        unreachable!("the config loader refuses session on backends.calls.new_session")
+      }
     })
   }
 
@@ -877,17 +915,22 @@ impl BackendsConfig {
   /// loader has refused a pool for these classes, so the target is always a `backends.options` id.
   pub fn call_option(&self, class: CallClass) -> Option<&BackendOption> {
     self.calls.get(class).map(|target| match target {
-      CallTarget::Backend(option_id) => self
-        .options
-        .iter()
-        .find(|option| &option.id == option_id)
-        .unwrap_or_else(|| unreachable!("the config loader names an option for backends.calls.{}", class.key())),
-      CallTarget::Session => unreachable!("the config loader refuses session on backends.calls.{}", class.key()),
+      CallTarget::Backend(option_id) => {
+        self.options.iter().find(|option| &option.id == option_id).unwrap_or_else(|| {
+          unreachable!("the config loader names an option for backends.calls.{}", class.key())
+        })
+      }
+      CallTarget::Session => {
+        unreachable!("the config loader refuses session on backends.calls.{}", class.key())
+      }
     })
   }
 
   /// Renders `backends:` as `charliebot config get backends` prints it, given the schema-rendered options list.
-  pub fn dump_json(&self, options: Vec<serde_json::Value>) -> Result<serde_json::Value, serde_json::Error> {
+  pub fn dump_json(
+    &self,
+    options: Vec<serde_json::Value>,
+  ) -> Result<serde_json::Value, serde_json::Error> {
     let routing = serde_json::to_value(&self.routing)?;
     let pools: Vec<serde_json::Value> = self.pools.iter().map(PoolConfig::dump_json).collect();
     let calls: Map<String, serde_json::Value> = CallClass::ALL
@@ -1086,8 +1129,14 @@ impl CharlieBotConfig {
   /// Panics when no package registered `key` or `T` is not the parser's type: both are programming
   /// errors, so the failure names the key.
   pub fn section<T: Any + Send + Sync>(&self, key: &str) -> &T {
-    let value = self.sections.0.get(key).unwrap_or_else(|| panic!("config section {key:?} is not registered"));
-    value.downcast_ref::<T>().unwrap_or_else(|| panic!("config section {key:?} does not hold the requested type"))
+    let value = self
+      .sections
+      .0
+      .get(key)
+      .unwrap_or_else(|| panic!("config section {key:?} is not registered"));
+    value
+      .downcast_ref::<T>()
+      .unwrap_or_else(|| panic!("config section {key:?} does not hold the requested type"))
   }
 
   /// The parsed value of the registered section `key`, or `None` when no package registered it. A reader that
@@ -1102,8 +1151,10 @@ impl CharlieBotConfig {
 /// A structure key maps to its dotted location; a secret maps to `credentials.yaml <key path>`. The schema's
 /// legacy keys include every package section's keys.
 fn legacy_destination(key: &str, schema: &ConfigSchema) -> Option<String> {
-  let legacy: Vec<(&str, &str)> = CORE_LEGACY_KEYS.iter().copied().chain(schema.legacy_keys.iter().copied()).collect();
-  let lookup = |name: &str| legacy.iter().find(|(old, _)| *old == name).map(|(_, new)| new.to_string());
+  let legacy: Vec<(&str, &str)> =
+    CORE_LEGACY_KEYS.iter().copied().chain(schema.legacy_keys.iter().copied()).collect();
+  let lookup =
+    |name: &str| legacy.iter().find(|(old, _)| *old == name).map(|(_, new)| new.to_string());
   if let Some(new) = lookup(key) {
     return Some(new);
   }
@@ -1139,7 +1190,9 @@ pub fn load_config_file(
       .map_err(|error| ConfigError(format!("{}: {error}", paths::display(&config_d))))?;
     entries.sort();
     for entry in entries {
-      if entry.file_name().is_some_and(|name| name.to_string_lossy().ends_with(".yaml")) && entry.is_file() {
+      if entry.file_name().is_some_and(|name| name.to_string_lossy().ends_with(".yaml"))
+        && entry.is_file()
+      {
         return Err(ConfigError(format!(
           "{} is not a config location: package fragment files live in config.d/ subdirectories; keys belong in \
            config.yaml (structure) or credentials.yaml (secrets)",
@@ -1157,7 +1210,8 @@ pub fn load_config_file(
     .filter_map(|key| legacy_destination(key, schema).map(|new| (key.to_string(), new)))
     .collect();
   if !legacy_hits.is_empty() {
-    let lines: Vec<String> = legacy_hits.iter().map(|(key, new)| format!("  {key} -> {new}")).collect();
+    let lines: Vec<String> =
+      legacy_hits.iter().map(|(key, new)| format!("  {key} -> {new}")).collect();
     return Err(ConfigError(format!(
       "{config_path_text} still uses retired top-level keys; move each one:\n{}",
       lines.join("\n")
@@ -1190,7 +1244,8 @@ pub fn load_config_file(
     .keys()
     .filter(|key| {
       !key.as_str().is_some_and(|name| {
-        TOP_LEVEL_CONFIG_FIELD_NAMES.contains(&name) || schema.sections.iter().any(|section| section.key == name)
+        TOP_LEVEL_CONFIG_FIELD_NAMES.contains(&name)
+          || schema.sections.iter().any(|section| section.key == name)
       })
     })
     .map(yaml_key_repr)
@@ -1204,8 +1259,10 @@ pub fn load_config_file(
   }
 
   let section = |name: &str| data.get(name).cloned();
-  let mut paths_config: PathsConfig = typed_section(&config_path_text, PATHS_KEY, section(PATHS_KEY), default_paths)?;
-  paths_config.workspace_dirs = paths_config.workspace_dirs.iter().map(|dir| paths::expanduser(dir)).collect();
+  let mut paths_config: PathsConfig =
+    typed_section(&config_path_text, PATHS_KEY, section(PATHS_KEY), default_paths)?;
+  paths_config.workspace_dirs =
+    paths_config.workspace_dirs.iter().map(|dir| paths::expanduser(dir)).collect();
   paths_config.worktree_dir = paths::expanduser(&paths_config.worktree_dir);
   paths_config.scratch_dir = paths::expanduser(&paths_config.scratch_dir);
 
@@ -1222,9 +1279,13 @@ pub fn load_config_file(
 
   let mut sections = BTreeMap::new();
   for package_section in &schema.sections {
-    let raw = data.get(package_section.key).cloned().unwrap_or_else(|| Value::Mapping(Mapping::new()));
+    let raw =
+      data.get(package_section.key).cloned().unwrap_or_else(|| Value::Mapping(Mapping::new()));
     let parsed = (package_section.parse)(&raw).map_err(|message| {
-      ConfigError(format!("{config_path_text}: invalid config key {}: {message}", package_section.key))
+      ConfigError(format!(
+        "{config_path_text}: invalid config key {}: {message}",
+        package_section.key
+      ))
     })?;
     sections.insert(package_section.key, parsed);
   }
@@ -1235,7 +1296,8 @@ pub fn load_config_file(
   github.app_token_command = github.app_token_command.as_deref().map(paths::expanduser);
 
   let backends = parse_backends(&config_path_text, section(BACKENDS_KEY), &schema.backend_types)?;
-  let accounts_raw = section(ACCOUNTS_SECTION_KEY).unwrap_or_else(|| Value::Mapping(Mapping::new()));
+  let accounts_raw =
+    section(ACCOUNTS_SECTION_KEY).unwrap_or_else(|| Value::Mapping(Mapping::new()));
   let accounts = parse_accounts(&accounts_raw).map_err(|message| {
     ConfigError(format!("{config_path_text}: invalid config key {ACCOUNTS_SECTION_KEY}: {message}"))
   })?;
@@ -1253,11 +1315,21 @@ pub fn load_config_file(
     paths: paths_config,
     backends,
     ui,
-    telegram: typed_section(&config_path_text, TELEGRAM_KEY, section(TELEGRAM_KEY), || TelegramConfig {
-      chat_id: None,
+    telegram: typed_section(&config_path_text, TELEGRAM_KEY, section(TELEGRAM_KEY), || {
+      TelegramConfig { chat_id: None }
     })?,
-    remote_run: typed_section(&config_path_text, REMOTE_RUN_KEY, section(REMOTE_RUN_KEY), RemoteRunConfig::default)?,
-    linear: typed_section(&config_path_text, LINEAR_KEY, section(LINEAR_KEY), LinearConfig::default)?,
+    remote_run: typed_section(
+      &config_path_text,
+      REMOTE_RUN_KEY,
+      section(REMOTE_RUN_KEY),
+      RemoteRunConfig::default,
+    )?,
+    linear: typed_section(
+      &config_path_text,
+      LINEAR_KEY,
+      section(LINEAR_KEY),
+      LinearConfig::default,
+    )?,
     github,
     accounts,
     sections: Sections(sections),
@@ -1347,7 +1419,11 @@ fn typed_section<T: DeserializeOwned>(
 }
 
 /// Deserialize `value` as the config key `name`; a failure names the key and the path inside it.
-fn deserialize_at<T: DeserializeOwned>(config_path: &str, name: &str, value: Value) -> Result<T, ConfigError> {
+fn deserialize_at<T: DeserializeOwned>(
+  config_path: &str,
+  name: &str,
+  value: Value,
+) -> Result<T, ConfigError> {
   serde_path_to_error::deserialize(value).map_err(|error| {
     let location = error.path().to_string();
     let key = match location.as_str() {
@@ -1387,7 +1463,9 @@ fn parse_backends(
       Some(k) if k == BACKENDS_ROUTING_KEY || k == BACKENDS_OPTIONS_KEY || k == BACKENDS_POOLS_KEY || k == BACKENDS_CALLS_KEY
     ) {
       let shown = key.as_str().map_or_else(|| yaml_key_repr(key), str::to_string);
-      return Err(ConfigError(format!("{config_path}: invalid config key {BACKENDS_KEY}.{shown}: unknown field")));
+      return Err(ConfigError(format!(
+        "{config_path}: invalid config key {BACKENDS_KEY}.{shown}: unknown field"
+      )));
     }
   }
   let routing: Option<RoutingConfig> = typed_section(
@@ -1446,7 +1524,8 @@ fn parse_pool(config_path: &str, index: usize, entry: &Value) -> Result<PoolConf
   }
 
   let location = format!("backends.pools[{index}]");
-  let PoolEntry { id, label, rule, members, visible } = deserialize_at(config_path, &location, entry.clone())?;
+  let PoolEntry { id, label, rule, members, visible } =
+    deserialize_at(config_path, &location, entry.clone())?;
   let visible = visible.unwrap_or(true);
   let members = members
     .iter()
@@ -1466,7 +1545,11 @@ fn parse_pool(config_path: &str, index: usize, entry: &Value) -> Result<PoolConf
 /// Refuse pools that break the id rules, name a member that is not a `backends.options` id, or name a billingless
 /// option on a priority pool. Options ids, pool ids and the word `session` share one namespace, so each id is unique
 /// across them. The error names the entry.
-fn check_pools(config_path: &str, pools: &[PoolConfig], options: &[BackendOption]) -> Result<(), ConfigError> {
+fn check_pools(
+  config_path: &str,
+  pools: &[PoolConfig],
+  options: &[BackendOption],
+) -> Result<(), ConfigError> {
   let mut names = HashSet::new();
   let indexed_options = options.iter().enumerate();
   for (index, option) in indexed_options {
@@ -1477,7 +1560,10 @@ fn check_pools(config_path: &str, pools: &[PoolConfig], options: &[BackendOption
       )));
     }
     if !names.insert(option.id.as_str()) {
-      return Err(ConfigError(format!("{config_path}: backends.options[{index}] repeats id '{}'", option.id)));
+      return Err(ConfigError(format!(
+        "{config_path}: backends.options[{index}] repeats id '{}'",
+        option.id
+      )));
     }
   }
   let indexed_pools = pools.iter().enumerate();
@@ -1489,8 +1575,11 @@ fn check_pools(config_path: &str, pools: &[PoolConfig], options: &[BackendOption
       )));
     }
     if !names.insert(pool.id.as_str()) {
-      let kind =
-        if options.iter().any(|option| option.id == pool.id) { "a backends.options id" } else { "another pool id" };
+      let kind = if options.iter().any(|option| option.id == pool.id) {
+        "a backends.options id"
+      } else {
+        "another pool id"
+      };
       return Err(ConfigError(format!("{location}: id '{}' is already {kind}", pool.id)));
     }
     if pool.members.is_empty() {
@@ -1520,7 +1609,10 @@ fn check_pools(config_path: &str, pools: &[PoolConfig], options: &[BackendOption
         )));
       }
       if pool.rule == PoolRule::Priority && !seen.insert(member.backend.as_str()) {
-        return Err(ConfigError(format!("{member_location}: backend '{}' appears twice", member.backend)));
+        return Err(ConfigError(format!(
+          "{member_location}: backend '{}' appears twice",
+          member.backend
+        )));
       }
     }
   }
@@ -1585,8 +1677,12 @@ fn check_call_shape(
   id: &str,
   backends: &BackendsConfig,
 ) -> Result<(), ConfigError> {
-  let refuse =
-    |reason: String| ConfigError(format!("{config_path}: invalid config key backends.calls.{}: {reason}", class.key()));
+  let refuse = |reason: String| {
+    ConfigError(format!(
+      "{config_path}: invalid config key backends.calls.{}: {reason}",
+      class.key()
+    ))
+  };
   let option = backends.options.iter().find(|option| option.id == id);
   match class {
     CallClass::Compaction => match option {
@@ -1596,13 +1692,21 @@ fn check_call_shape(
         option.backend_type,
         crate::backend_types::CC_CLAUDE
       ))),
-      None => Err(refuse(format!("'{id}' is a pool; compaction takes one {} option", crate::backend_types::CC_CLAUDE))),
+      None => Err(refuse(format!(
+        "'{id}' is a pool; compaction takes one {} option",
+        crate::backend_types::CC_CLAUDE
+      ))),
     },
     CallClass::WebSearch | CallClass::Judge => match option {
-      Some(option) if option.type_fields.contains_key("api_base") && option.type_fields.contains_key("credential") => {
+      Some(option)
+        if option.type_fields.contains_key("api_base")
+          && option.type_fields.contains_key("credential") =>
+      {
         Ok(())
       }
-      Some(_) => Err(refuse(format!("'{id}' has no api_base and credential; this call takes one option with both"))),
+      Some(_) => Err(refuse(format!(
+        "'{id}' has no api_base and credential; this call takes one option with both"
+      ))),
       None => Err(refuse(format!("'{id}' is a pool; this call takes one option, not a pool"))),
     },
     _ => Ok(()),
@@ -1618,7 +1722,10 @@ fn parse_option(
 ) -> Result<BackendOption, ConfigError> {
   let location = format!("{config_path}: backends.options[{index}]");
   let Value::Mapping(entry) = entry else {
-    return Err(ConfigError(format!("{location}: a backend entry must be a mapping, got {}", yaml_value_kind(entry))));
+    return Err(ConfigError(format!(
+      "{location}: a backend entry must be a mapping, got {}",
+      yaml_value_kind(entry)
+    )));
   };
   let backend_type = match entry.get(OPTION_TYPE_KEY) {
     Some(Value::String(name)) if backend_types.contains(&name.as_str()) => name.clone(),
@@ -1637,7 +1744,10 @@ fn parse_option(
   let required_text = |key: &str| -> Result<String, ConfigError> {
     match entry.get(key) {
       Some(Value::String(text)) => Ok(text.clone()),
-      Some(other) => Err(ConfigError(format!("{location}.{key}: expected a string, got {}", yaml_value_kind(other)))),
+      Some(other) => Err(ConfigError(format!(
+        "{location}.{key}: expected a string, got {}",
+        yaml_value_kind(other)
+      ))),
       None => Err(ConfigError(format!("{location}.{key}: field required"))),
     }
   };
@@ -1645,20 +1755,27 @@ fn parse_option(
     match entry.get(key) {
       None | Some(Value::Null) => Ok(None),
       Some(Value::String(text)) => Ok(Some(text.clone())),
-      Some(other) => Err(ConfigError(format!("{location}.{key}: expected a string, got {}", yaml_value_kind(other)))),
+      Some(other) => Err(ConfigError(format!(
+        "{location}.{key}: expected a string, got {}",
+        yaml_value_kind(other)
+      ))),
     }
   };
   let id = required_text(OPTION_ID_KEY)?;
   let label = required_text(OPTION_LABEL_KEY)?;
   let model = optional_text(OPTION_MODEL_KEY)?.ok_or_else(|| {
-    ConfigError(format!("{location}: backend '{id}' (type '{backend_type}') requires '{OPTION_MODEL_KEY}'"))
+    ConfigError(format!(
+      "{location}: backend '{id}' (type '{backend_type}') requires '{OPTION_MODEL_KEY}'"
+    ))
   })?;
   let prompt_overlay = optional_text(OPTION_PROMPT_OVERLAY_KEY)?;
   let billing: Option<PoolBilling> = match entry.get(OPTION_BILLING_KEY) {
     None | Some(Value::Null) => None,
-    Some(value) => {
-      Some(deserialize_at(config_path, &format!("backends.options[{index}].{OPTION_BILLING_KEY}"), value.clone())?)
-    }
+    Some(value) => Some(deserialize_at(
+      config_path,
+      &format!("backends.options[{index}].{OPTION_BILLING_KEY}"),
+      value.clone(),
+    )?),
   };
   let visible = match entry.get(OPTION_VISIBLE_KEY) {
     None | Some(Value::Null) => true,
@@ -1688,7 +1805,16 @@ fn parse_option(
     })
     .map(|(key, value)| (key.clone(), value.clone()))
     .collect();
-  Ok(BackendOption { id, label, model, prompt_overlay, billing, backend_type, type_fields, visible })
+  Ok(BackendOption {
+    id,
+    label,
+    model,
+    prompt_overlay,
+    billing,
+    backend_type,
+    type_fields,
+    visible,
+  })
 }
 
 /// A YAML mapping key as its repr prints the value loaded for it.
@@ -1760,7 +1886,8 @@ mod tests {
       Ok(Arc::new(value.clone()))
     }
     fn dump(value: &SectionValue) -> Result<serde_json::Value, String> {
-      let value = value.downcast_ref::<Value>().ok_or("the voice section holds a raw YAML value")?;
+      let value =
+        value.downcast_ref::<Value>().ok_or("the voice section holds a raw YAML value")?;
       yaml_to_json(value)
     }
     ConfigSchema {
@@ -1792,7 +1919,11 @@ mod tests {
     assert!(cfg.server.enable_offline_shell);
     assert_eq!(
       cfg.remote_run,
-      RemoteRunConfig { host: None, hosts: Vec::new(), remote_base: "scripts/remote-run".to_string() }
+      RemoteRunConfig {
+        host: None,
+        hosts: Vec::new(),
+        remote_base: "scripts/remote-run".to_string()
+      }
     );
     assert_eq!(member_ids(cfg.backends.pool("pool").unwrap()), ["claude-fable"]);
     let option = cfg.get_backend_option("claude-fable").unwrap();
@@ -1809,7 +1940,9 @@ mod tests {
 
   #[test]
   fn session_weight_switches_take_their_explicit_values() {
-    let home = home_with("server:\n  enable_session_cpu_weight: false\n  enable_session_io_weight: false\nvoice: {}\n");
+    let home = home_with(
+      "server:\n  enable_session_cpu_weight: false\n  enable_session_io_weight: false\nvoice: {}\n",
+    );
     let cfg = load(&home).unwrap();
     assert!(!cfg.server.enable_session_cpu_weight);
     assert!(!cfg.server.enable_session_io_weight);
@@ -1857,7 +1990,10 @@ mod tests {
       type_fields: Mapping::new(),
       visible: true,
     };
-    assert_eq!(option.required_model("backend").unwrap_err(), "backend 'opencode' has no default model");
+    assert_eq!(
+      option.required_model("backend").unwrap_err(),
+      "backend 'opencode' has no default model"
+    );
   }
 
   /// The VALID config with one option and one pool hidden from the pickers.
@@ -1891,7 +2027,10 @@ voice: {}
     assert!(cfg.backends.pool("shown").unwrap().visible);
     assert_eq!(
       cfg.backends.picker_entries(),
-      vec![("codex-fake".to_string(), "Codex".to_string()), ("shown".to_string(), "Shown".to_string())]
+      vec![
+        ("codex-fake".to_string(), "Codex".to_string()),
+        ("shown".to_string(), "Shown".to_string())
+      ]
     );
     assert!(!cfg.backends.picker_visible("claude-fable"));
     assert!(!cfg.backends.picker_visible("pool"));
@@ -1907,7 +2046,10 @@ voice: {}
     assert!(cfg.backends.pool("pool").unwrap().visible);
     assert_eq!(
       cfg.backends.picker_entries(),
-      vec![("claude-fable".to_string(), "CC · Fable".to_string()), ("pool".to_string(), "Pool".to_string())]
+      vec![
+        ("claude-fable".to_string(), "CC · Fable".to_string()),
+        ("pool".to_string(), "Pool".to_string())
+      ]
     );
     assert!(cfg.backends.picker_visible("claude-fable") && cfg.backends.picker_visible("pool"));
   }
@@ -1916,13 +2058,20 @@ voice: {}
   fn a_visible_value_that_is_not_a_boolean_refuses_the_option_and_the_pool() {
     let home = home_with(&VISIBILITY.replace("      visible: false", "      visible: certainly"));
     let error = load(&home).unwrap_err().to_string();
-    assert!(error.contains("backends.options[0].visible: expected a boolean, got a string"), "{error}");
-
-    let home = home_with(
-      &VISIBILITY.replace("members: [claude-fable], visible: false}", "members: [claude-fable], visible: [true]}"),
+    assert!(
+      error.contains("backends.options[0].visible: expected a boolean, got a string"),
+      "{error}"
     );
+
+    let home = home_with(&VISIBILITY.replace(
+      "members: [claude-fable], visible: false}",
+      "members: [claude-fable], visible: [true]}",
+    ));
     let error = load(&home).unwrap_err().to_string();
-    assert!(error.contains("backends.pools[0].visible") && error.contains("expected a boolean"), "{error}");
+    assert!(
+      error.contains("backends.pools[0].visible") && error.contains("expected a boolean"),
+      "{error}"
+    );
   }
 
   #[test]
@@ -1942,7 +2091,8 @@ voice: {}
     let cfg = load(&home_with(VALID)).unwrap();
     assert_eq!(cfg.github.app_token_command, None);
 
-    let config_text = format!("{VALID}github:\n  app_token_command: ~/synthetic/app-token-command\n");
+    let config_text =
+      format!("{VALID}github:\n  app_token_command: ~/synthetic/app-token-command\n");
     let cfg = load(&home_with(&config_text)).unwrap();
     let expected = paths::expanduser("~/synthetic/app-token-command");
     assert_eq!(cfg.github.app_token_command.as_deref(), Some(expected.as_str()));
@@ -1957,7 +2107,8 @@ voice: {}
     let cfg = load(&home_with(VALID)).unwrap();
     assert_eq!(cfg.github.user_token_command, None);
 
-    let config_text = format!("{VALID}github:\n  user_token_command: ~/synthetic/user-token-command\n");
+    let config_text =
+      format!("{VALID}github:\n  user_token_command: ~/synthetic/user-token-command\n");
     let cfg = load(&home_with(&config_text)).unwrap();
     let expected = paths::expanduser("~/synthetic/user-token-command");
     assert_eq!(cfg.github.user_token_command.as_deref(), Some(expected.as_str()));
@@ -2019,7 +2170,8 @@ voice: {}
     let absent = load(&home_with("backends: {}\n")).unwrap();
     assert!(absent.backends.routing.is_none());
 
-    let home = home_with("backends:\n  routing:\n    command: [synthetic-router]\n    extra: refused\n");
+    let home =
+      home_with("backends:\n  routing:\n    command: [synthetic-router]\n    extra: refused\n");
     let error = load(&home).unwrap_err().to_string();
     assert!(error.contains("backends.routing.extra") && error.contains("unknown field"), "{error}");
   }
@@ -2030,7 +2182,10 @@ voice: {}
       "backends:\n  strong: synthetic-strong\n  options:\n    - {id: synthetic-strong, label: S, type: codex, model: m}\n",
     );
     let error = load(&home).unwrap_err().to_string();
-    assert!(error.contains("invalid config key backends.strong") && error.contains("unknown field"), "{error}");
+    assert!(
+      error.contains("invalid config key backends.strong") && error.contains("unknown field"),
+      "{error}"
+    );
   }
 
   #[test]
@@ -2052,13 +2207,22 @@ voice: {}
   fn a_session_model_label_names_the_pool_and_the_member_it_lists() {
     let home = home_with(VALID);
     let cfg = load(&home).unwrap();
-    assert_eq!(cfg.backends.session_model_label("pool", "claude-fable", LabelStyle::Full), "Pool → CC · Fable");
-    assert_eq!(cfg.backends.session_model_label("pool", "claude-fable", LabelStyle::Compact), "Pool → Fable");
+    assert_eq!(
+      cfg.backends.session_model_label("pool", "claude-fable", LabelStyle::Full),
+      "Pool → CC · Fable"
+    );
+    assert_eq!(
+      cfg.backends.session_model_label("pool", "claude-fable", LabelStyle::Compact),
+      "Pool → Fable"
+    );
     // A member the pool no longer lists, and a pool with no member, read the pool label alone.
     assert_eq!(cfg.backends.session_model_label("pool", "retired", LabelStyle::Full), "Pool");
     assert_eq!(cfg.backends.session_model_label("pool", "", LabelStyle::Compact), "Pool");
     // One option reads its own label, and an id no entry holds reads itself.
-    assert_eq!(cfg.backends.session_model_label("claude-fable", "", LabelStyle::Full), "CC · Fable");
+    assert_eq!(
+      cfg.backends.session_model_label("claude-fable", "", LabelStyle::Full),
+      "CC · Fable"
+    );
     assert_eq!(cfg.backends.session_model_label("claude-fable", "", LabelStyle::Compact), "Fable");
     assert_eq!(cfg.backends.session_model_label("removed", "", LabelStyle::Full), "removed");
   }
@@ -2069,7 +2233,10 @@ voice: {}
     let cfg = load(&home).unwrap();
     let labels = cfg.backends.session_labels();
     assert_eq!(labels["pool"][""], ["Pool".to_string(), "Pool".to_string()]);
-    assert_eq!(labels["pool"]["claude-fable"], ["Pool → CC · Fable".to_string(), "Pool → Fable".to_string()]);
+    assert_eq!(
+      labels["pool"]["claude-fable"],
+      ["Pool → CC · Fable".to_string(), "Pool → Fable".to_string()]
+    );
     assert_eq!(labels["claude-fable"][""], ["CC · Fable".to_string(), "Fable".to_string()]);
     assert_eq!(labels.len(), 2, "one entry per pool and per option");
   }
@@ -2095,7 +2262,9 @@ voice: {}
     let home = home_with(&format!("{TWO_OPTIONS}  pool: [a]\n"));
     let error = load(&home).unwrap_err().to_string();
     assert!(
-      error.contains("backends.pool") && error.contains("backends.pools") && error.contains("backends.calls"),
+      error.contains("backends.pool")
+        && error.contains("backends.pools")
+        && error.contains("backends.calls"),
       "{error}"
     );
 
@@ -2104,7 +2273,9 @@ voice: {}
     ));
     let error = load(&home).unwrap_err().to_string();
     assert!(
-      error.contains("backends.auto") && error.contains("backends.pools") && error.contains("backends.calls"),
+      error.contains("backends.auto")
+        && error.contains("backends.pools")
+        && error.contains("backends.calls"),
       "{error}"
     );
   }
@@ -2128,14 +2299,23 @@ voice: {}
       .concat(),
     );
     let cfg = load(&home).unwrap();
-    assert_eq!(cfg.backends.pools.iter().map(|pool| pool.id.as_str()).collect::<Vec<_>>(), ["auto", "light"]);
+    assert_eq!(
+      cfg.backends.pools.iter().map(|pool| pool.id.as_str()).collect::<Vec<_>>(),
+      ["auto", "light"]
+    );
     assert_eq!(member_ids(cfg.backends.pool("auto").unwrap()), ["a", "b"]);
     assert_eq!(member_ids(cfg.backends.pool("light").unwrap()), ["b", "a", "b"]);
     assert_eq!(billing_of(&cfg, "a"), Some(PoolBilling::Subscription));
     assert_eq!(billing_of(&cfg, "b"), Some(PoolBilling::Payg));
     assert_eq!(cfg.backends.calls.get(CallClass::Worker), Some(&CallTarget::Session));
-    assert_eq!(cfg.backends.calls.get(CallClass::Verify), Some(&CallTarget::Backend("light".to_string())));
-    assert_eq!(cfg.backends.calls.get(CallClass::NewSession), Some(&CallTarget::Backend("a".to_string())));
+    assert_eq!(
+      cfg.backends.calls.get(CallClass::Verify),
+      Some(&CallTarget::Backend("light".to_string()))
+    );
+    assert_eq!(
+      cfg.backends.calls.get(CallClass::NewSession),
+      Some(&CallTarget::Backend("a".to_string()))
+    );
     assert_eq!(cfg.backends.calls.get(CallClass::Probe), None, "an unset key stays unset");
   }
 
@@ -2161,8 +2341,9 @@ voice: {}
 
   #[test]
   fn a_priority_member_whose_option_has_no_billing_fails_naming_the_pool_and_option() {
-    let home =
-      home_with(&format!("{TWO_OPTIONS}  pools:\n    - {{id: auto, label: Auto, rule: priority, members: [a]}}\n"));
+    let home = home_with(&format!(
+      "{TWO_OPTIONS}  pools:\n    - {{id: auto, label: Auto, rule: priority, members: [a]}}\n"
+    ));
     let error = load(&home).unwrap_err().to_string();
     assert!(
       error.contains(
@@ -2182,7 +2363,10 @@ voice: {}
       ),
       ("  calls:\n    speculate: a\n", "backends.calls.speculate: unknown call class"),
       ("  calls:\n    probe: session\n", "backends.calls.probe: 'session' is allowed only on"),
-      ("  calls:\n    new_session: session\n", "backends.calls.new_session: 'session' is allowed only on"),
+      (
+        "  calls:\n    new_session: session\n",
+        "backends.calls.new_session: 'session' is allowed only on",
+      ),
       ("  calls:\n    worker:\n", "backends.calls.worker: expected a model or pool id, got null"),
     ] {
       let error = load(&home_with(&format!("{TWO_OPTIONS}{fragment}"))).unwrap_err().to_string();
@@ -2206,16 +2390,24 @@ voice: {}
   #[test]
   fn each_new_call_class_accepts_its_shape_and_refuses_the_others_naming_its_key() {
     for target in ["plain", "pool", "gateway"] {
-      assert_eq!(call_shape_refusal("improve_review", target), None, "improve_review takes an option or a pool");
+      assert_eq!(
+        call_shape_refusal("improve_review", target),
+        None,
+        "improve_review takes an option or a pool"
+      );
     }
     assert_eq!(call_shape_refusal("compaction", "claude"), None);
     for target in ["plain", "pool"] {
-      let error =
-        call_shape_refusal("compaction", target).expect("compaction refuses a non-cc-claude option or a pool");
+      let error = call_shape_refusal("compaction", target)
+        .expect("compaction refuses a non-cc-claude option or a pool");
       assert!(error.contains("backends.calls.compaction"), "{error}");
     }
     for class in ["web_search", "judge"] {
-      assert_eq!(call_shape_refusal(class, "gateway"), None, "{class} takes an option with api_base and credential");
+      assert_eq!(
+        call_shape_refusal(class, "gateway"),
+        None,
+        "{class} takes an option with api_base and credential"
+      );
       for target in ["plain", "pool"] {
         let error = call_shape_refusal(class, target).expect("refused");
         assert!(error.contains(&format!("backends.calls.{class}")), "{error}");
@@ -2229,7 +2421,10 @@ voice: {}
     assert_eq!(CallClass::from_key("judge"), Some(CallClass::Judge));
     assert_eq!(CallClass::from_key("speculate"), None);
     let cfg = load(&home_with(&format!("{CALL_SHAPES}  calls:\n    judge: gateway\n"))).unwrap();
-    assert_eq!(cfg.backends.calls.get(CallClass::Judge), Some(&CallTarget::Backend("gateway".to_string())));
+    assert_eq!(
+      cfg.backends.calls.get(CallClass::Judge),
+      Some(&CallTarget::Backend("gateway".to_string()))
+    );
     assert_eq!(cfg.backends.calls.get(CallClass::Compaction), None, "an unset key stays unset");
   }
 
@@ -2242,7 +2437,11 @@ voice: {}
       assert_eq!(&parsed, option, "{} round-trips through its record", option.id);
     }
     let gateway = cfg.get_backend_option("gateway").unwrap().record();
-    assert_eq!(gateway.get("credential").and_then(Value::as_str), Some("gw"), "the record names the credential");
+    assert_eq!(
+      gateway.get("credential").and_then(Value::as_str),
+      Some("gw"),
+      "the record names the credential"
+    );
   }
 
   #[test]
@@ -2316,14 +2515,16 @@ voice: {}
   fn require_backends_refuses_a_config_with_no_option() {
     let empty = load(&home_with("")).unwrap();
     assert!(
-      require_backends(&empty).unwrap_err().to_string().starts_with("config.yaml: backends.options lists no backend")
+      require_backends(&empty)
+        .unwrap_err()
+        .to_string()
+        .starts_with("config.yaml: backends.options lists no backend")
     );
   }
 
   #[test]
   fn require_backends_refuses_a_config_without_a_new_session_target_and_names_the_key() {
-    let options_only =
-      "backends:\n  options:\n    - {id: claude-fable, label: F, type: cc-claude, model: claude-fable-5-1}\n";
+    let options_only = "backends:\n  options:\n    - {id: claude-fable, label: F, type: cc-claude, model: claude-fable-5-1}\n";
     let cfg = load(&home_with(options_only)).unwrap();
     let error = require_backends(&cfg).unwrap_err().to_string();
     assert!(error.contains("backends.calls.new_session"), "{error}");
@@ -2331,7 +2532,8 @@ voice: {}
 
   #[test]
   fn require_backends_keeps_compaction_and_web_search_optional() {
-    let cfg = load(&home_with(&format!("{CALL_SHAPES}  calls:\n    new_session: claude\n"))).unwrap();
+    let cfg =
+      load(&home_with(&format!("{CALL_SHAPES}  calls:\n    new_session: claude\n"))).unwrap();
     require_backends(&cfg).unwrap();
     assert!(cfg.backends.call_option(CallClass::Compaction).is_none());
     assert!(cfg.backends.call_option(CallClass::WebSearch).is_none());
@@ -2371,14 +2573,20 @@ voice: {}
       search.type_fields.get("api_base").and_then(|value| value.as_str()),
       Some("https://generativelanguage.googleapis.com/v1beta")
     );
-    assert_eq!(search.type_fields.get("credential").and_then(|value| value.as_str()), Some("gemini"));
+    assert_eq!(
+      search.type_fields.get("credential").and_then(|value| value.as_str()),
+      Some("gemini")
+    );
     assert_eq!(
       cfg.backends.calls.get(CallClass::ImproveReview),
       Some(&CallTarget::Backend("claude-code-deepseek-flash".to_string()))
     );
     let review = cfg.get_backend_option("claude-code-deepseek-flash").expect("the review option");
     assert_eq!(review.model, "deepseek-flash");
-    assert_eq!(review.type_fields.get("api_base").and_then(|value| value.as_str()), Some("https://gateway.test"));
+    assert_eq!(
+      review.type_fields.get("api_base").and_then(|value| value.as_str()),
+      Some("https://gateway.test")
+    );
     assert_eq!(review.type_fields.get("credential").and_then(|value| value.as_str()), Some("gw"));
   }
 
@@ -2395,7 +2603,10 @@ voice: {}
   fn a_config_yaml_that_sets_the_home_is_refused() {
     let home = home_with("charliebot_home: /tmp/elsewhere\n");
     let error = load(&home).unwrap_err().to_string();
-    assert!(error.contains("sets 'charliebot_home'") && error.contains("CHARLIEBOT_HOME"), "{error}");
+    assert!(
+      error.contains("sets 'charliebot_home'") && error.contains("CHARLIEBOT_HOME"),
+      "{error}"
+    );
   }
 
   #[test]

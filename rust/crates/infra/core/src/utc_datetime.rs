@@ -29,8 +29,10 @@ impl UtcDateTime {
     let normalized = value.replace(' ', "T");
     let time_part = normalized.split_once('T').map_or("", |(_, time)| time);
     let has_offset = time_part.contains('+') || time_part.contains('-');
-    let with_utc = if normalized.ends_with('Z') || has_offset { normalized } else { format!("{normalized}Z") };
-    OffsetDateTime::parse(&with_utc, &Rfc3339).map(|datetime| Self(datetime.to_offset(UtcOffset::UTC)))
+    let with_utc =
+      if normalized.ends_with('Z') || has_offset { normalized } else { format!("{normalized}Z") };
+    OffsetDateTime::parse(&with_utc, &Rfc3339)
+      .map(|datetime| Self(datetime.to_offset(UtcOffset::UTC)))
   }
 
   /// Render the UTC datetime with microsecond precision.
@@ -120,7 +122,11 @@ pub fn instant_of_stamp(text: &str) -> Option<OffsetDateTime> {
         24 if (minute, second, microsecond) == (0, 0, 0) => (date.next_day()?, 0),
         _ => (date, hour),
       };
-      (date, Time::from_hms_micro(hour, minute, second, microsecond).ok()?, offset.unwrap_or(UtcOffset::UTC))
+      (
+        date,
+        Time::from_hms_micro(hour, minute, second, microsecond).ok()?,
+        offset.unwrap_or(UtcOffset::UTC),
+      )
     }
   };
   Some(PrimitiveDateTime::new(date, time).assume_offset(offset))
@@ -242,24 +248,33 @@ mod tests {
 
   /// The instant that an RFC 3339 text names, in UTC.
   fn at(text: &str) -> OffsetDateTime {
-    OffsetDateTime::parse(text, &Rfc3339).expect("the expected instant is RFC 3339").to_offset(UtcOffset::UTC)
+    OffsetDateTime::parse(text, &Rfc3339)
+      .expect("the expected instant is RFC 3339")
+      .to_offset(UtcOffset::UTC)
   }
 
   #[test]
   fn the_stored_form_keeps_microseconds_and_omits_a_zero_fraction() {
     let whole = UtcDateTime::parse("2026-11-03T09:53:21Z").expect("a whole second parses");
     assert_eq!(whole.to_str(), "2026-11-03T09:53:21Z");
-    let fractional = UtcDateTime::parse("2026-11-03T09:53:21.751733Z").expect("a microsecond value parses");
+    let fractional =
+      UtcDateTime::parse("2026-11-03T09:53:21.751733Z").expect("a microsecond value parses");
     assert_eq!(fractional.to_str(), "2026-11-03T09:53:21.751733Z");
   }
 
   #[test]
   fn an_offset_less_value_reads_as_utc_and_the_isoformat_text_reads_back() {
     let bare = UtcDateTime::parse("2026-11-03 09:53:21").expect("an offset-less value parses");
-    assert_eq!(bare, UtcDateTime::parse("2026-11-03T09:53:21Z").expect("the same instant with a Z parses"));
+    assert_eq!(
+      bare,
+      UtcDateTime::parse("2026-11-03T09:53:21Z").expect("the same instant with a Z parses")
+    );
     let fractional = UtcDateTime::parse("2026-11-03T09:53:21.5Z").expect("a fraction parses");
     assert_eq!(fractional.to_isoformat_text(), "2026-11-03T09:53:21.500000+00:00");
-    assert_eq!(UtcDateTime::parse(&fractional.to_isoformat_text()).expect("the text parses back"), fractional);
+    assert_eq!(
+      UtcDateTime::parse(&fractional.to_isoformat_text()).expect("the text parses back"),
+      fractional
+    );
   }
 
   #[test]
@@ -322,7 +337,10 @@ mod tests {
 
   #[test]
   fn fractions_keep_six_digits_and_offsets_keep_their_seconds() {
-    assert_eq!(instant_of_stamp("2026-08-05T12:00:00.1234567+00:00"), Some(at("2026-08-05T12:00:00.123456Z")));
+    assert_eq!(
+      instant_of_stamp("2026-08-05T12:00:00.1234567+00:00"),
+      Some(at("2026-08-05T12:00:00.123456Z"))
+    );
     assert_eq!(instant_of_stamp("2026-08-05T12:00:00,5Z"), Some(at("2026-08-05T12:00:00.5Z")));
     assert_eq!(instant_of_stamp("2026-08-05T12:00:00-23:59:59"), Some(at("2026-08-06T11:59:59Z")));
   }

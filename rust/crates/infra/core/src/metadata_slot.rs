@@ -38,7 +38,9 @@ pub fn valid_origin(value: &mut Value, required: &[&str], optional: &[&str]) -> 
   }
   let Some(object) = value.as_object_mut() else { return false };
   let valid = required.iter().all(|name| object.get(*name).is_some_and(Value::is_string))
-    && optional.iter().all(|name| object.get(*name).is_none_or(|field| field.is_null() || field.is_string()));
+    && optional
+      .iter()
+      .all(|name| object.get(*name).is_none_or(|field| field.is_null() || field.is_string()));
   if valid {
     object.retain(|name, _| required.contains(&name.as_str()) || optional.contains(&name.as_str()));
   }
@@ -120,11 +122,17 @@ mod tests {
     let sample = json!({"discord_origin": {"guild_id": "g", "thread_id": "t", "extra": "x"}});
     let mut values = sample.as_object().expect("the sample slot is an object").clone();
     assert_eq!(validate_thread_slot(&mut values, &SLOT), None);
-    assert_eq!(values, *json!({"discord_origin": {"guild_id": "g", "thread_id": "t"}}).as_object().unwrap());
+    assert_eq!(
+      values,
+      *json!({"discord_origin": {"guild_id": "g", "thread_id": "t"}}).as_object().unwrap()
+    );
 
     let mut missing_key = json!({"discord_origin": {"guild_id": "g"}});
     assert_eq!(
-      validate_thread_slot(missing_key.as_object_mut().expect("the sample slot is an object"), &SLOT),
+      validate_thread_slot(
+        missing_key.as_object_mut().expect("the sample slot is an object"),
+        &SLOT
+      ),
       Some("discord_origin must be a DiscordOrigin or null".to_string())
     );
   }

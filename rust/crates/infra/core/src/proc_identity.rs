@@ -62,14 +62,20 @@ pub const PROC_ROOT: &str = "/proc";
 /// whose name is not all digits is left out. The root's read failure is the outer error, and an entry's read failure is
 /// an item of the iterator, so each caller words its own message. `proc_root` is [`PROC_ROOT`] on this host; a test
 /// passes a fake root.
-pub fn list_process_dirs(proc_root: &Path) -> io::Result<impl Iterator<Item = io::Result<(u32, PathBuf)>>> {
+pub fn list_process_dirs(
+  proc_root: &Path,
+) -> io::Result<impl Iterator<Item = io::Result<(u32, PathBuf)>>> {
   Ok(fs::read_dir(proc_root)?.filter_map(|entry| {
     let entry = match entry {
       Ok(entry) => entry,
       Err(error) => return Some(Err(error)),
     };
     let name = entry.file_name();
-    let pid = name.to_str().filter(|name| name.bytes().all(|byte| byte.is_ascii_digit()))?.parse::<u32>().ok()?;
+    let pid = name
+      .to_str()
+      .filter(|name| name.bytes().all(|byte| byte.is_ascii_digit()))?
+      .parse::<u32>()
+      .ok()?;
     Some(Ok((pid, entry.path())))
   }))
 }
@@ -195,12 +201,16 @@ pub enum StatFieldError {
 impl Display for StatFieldError {
   fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
     match self {
-      StatFieldError::NoCommandDelimiter => write!(f, "has no command name: no closing parenthesis follows it"),
+      StatFieldError::NoCommandDelimiter => {
+        write!(f, "has no command name: no closing parenthesis follows it")
+      }
       StatFieldError::MissingState => write!(f, "has no process state"),
       StatFieldError::MissingParentPid => write!(f, "has no parent pid"),
       StatFieldError::InvalidParentPid(error) => write!(f, "has an invalid parent pid: {error}"),
       StatFieldError::MissingStartTick => write!(f, "has no process start time"),
-      StatFieldError::InvalidStartTick(error) => write!(f, "has an invalid process start time: {error}"),
+      StatFieldError::InvalidStartTick(error) => {
+        write!(f, "has an invalid process start time: {error}")
+      }
     }
   }
 }
@@ -208,13 +218,22 @@ impl Display for StatFieldError {
 /// The [`StatFields`] of a `/proc/<pid>/stat` text. Every field the struct names must be present and parse, because the
 /// kernel writes each one on every line.
 pub fn parse_stat_fields(stat: &str) -> Result<StatFields, StatFieldError> {
-  let fields: Vec<&str> =
-    stat_fields_after_command(stat).ok_or(StatFieldError::NoCommandDelimiter)?.split_whitespace().collect();
-  let state = fields.first().and_then(|field| field.chars().next()).ok_or(StatFieldError::MissingState)?;
-  let parent_pid: u32 =
-    fields.get(1).ok_or(StatFieldError::MissingParentPid)?.parse().map_err(StatFieldError::InvalidParentPid)?;
-  let start_tick: u64 =
-    fields.get(19).ok_or(StatFieldError::MissingStartTick)?.parse().map_err(StatFieldError::InvalidStartTick)?;
+  let fields: Vec<&str> = stat_fields_after_command(stat)
+    .ok_or(StatFieldError::NoCommandDelimiter)?
+    .split_whitespace()
+    .collect();
+  let state =
+    fields.first().and_then(|field| field.chars().next()).ok_or(StatFieldError::MissingState)?;
+  let parent_pid: u32 = fields
+    .get(1)
+    .ok_or(StatFieldError::MissingParentPid)?
+    .parse()
+    .map_err(StatFieldError::InvalidParentPid)?;
+  let start_tick: u64 = fields
+    .get(19)
+    .ok_or(StatFieldError::MissingStartTick)?
+    .parse()
+    .map_err(StatFieldError::InvalidStartTick)?;
   Ok(StatFields { state, parent_pid, start_tick })
 }
 
@@ -256,7 +275,8 @@ pub fn is_process_gone(error: &io::Error) -> bool {
 pub fn read_host_boot_time() -> io::Result<OffsetDateTime> {
   let seconds = i64::try_from(KernelStats::current().map_err(io::Error::other)?.btime)
     .map_err(|error| io::Error::new(ErrorKind::InvalidData, error))?;
-  OffsetDateTime::from_unix_timestamp(seconds).map_err(|error| io::Error::new(ErrorKind::InvalidData, error))
+  OffsetDateTime::from_unix_timestamp(seconds)
+    .map_err(|error| io::Error::new(ErrorKind::InvalidData, error))
 }
 
 /// This process's storage reads from `/proc/self/io`: the bytes fetched from the storage layer (`read_bytes`)
@@ -297,7 +317,8 @@ mod tests {
   #[test]
   fn parses_the_fields_after_a_command_name_that_holds_spaces_and_parentheses() {
     // The fields after `(chrome (renderer) x)`: state `S`, parent pid 4321, and start tick 98765 at field 22.
-    let stat = "1234 (chrome (renderer) x) S 4321 1234 1234 0 -1 4194560 1 2 3 4 5 6 7 8 9 10 11 12 98765 0";
+    let stat =
+      "1234 (chrome (renderer) x) S 4321 1234 1234 0 -1 4194560 1 2 3 4 5 6 7 8 9 10 11 12 98765 0";
     let fields = parse_stat_fields(stat).unwrap();
     assert_eq!(fields, StatFields { state: 'S', parent_pid: 4321, start_tick: 98765 });
   }
@@ -308,7 +329,8 @@ mod tests {
     for name in ["1", "42", "self", "sys", "4x", "+7"] {
       fs::create_dir(root.path().join(name)).unwrap();
     }
-    let mut pids: Vec<u32> = list_process_dirs(root.path()).unwrap().map(|entry| entry.unwrap().0).collect();
+    let mut pids: Vec<u32> =
+      list_process_dirs(root.path()).unwrap().map(|entry| entry.unwrap().0).collect();
     pids.sort_unstable();
     assert_eq!(pids, [1, 42]);
   }
@@ -317,7 +339,10 @@ mod tests {
   fn status_text_names_the_process_it_was_asked_for() {
     let pid = std::process::id();
     let status = read_status_text(pid).expect("the test process has a proc status");
-    let named = status.lines().find_map(|line| line.strip_prefix("Pid:")).expect("a status file has a Pid line");
+    let named = status
+      .lines()
+      .find_map(|line| line.strip_prefix("Pid:"))
+      .expect("a status file has a Pid line");
     assert_eq!(named.trim(), pid.to_string());
   }
 
@@ -340,9 +365,14 @@ mod tests {
     let deadline = Instant::now() + Duration::from_secs(1);
     let comparison = (|| -> Result<_, String> {
       loop {
-        let text = fs::read_to_string(format!("/proc/{pid}/stat")).map_err(|error| error.to_string())?;
-        let fields: Vec<&str> =
-          text.rsplit_once(')').ok_or("proc stat has no command delimiter")?.1.split_whitespace().collect();
+        let text =
+          fs::read_to_string(format!("/proc/{pid}/stat")).map_err(|error| error.to_string())?;
+        let fields: Vec<&str> = text
+          .rsplit_once(')')
+          .ok_or("proc stat has no command delimiter")?
+          .1
+          .split_whitespace()
+          .collect();
         if fields.first() == Some(&"S") {
           let stat = read_pid_stat(pid).ok_or("procfs did not read the sleeping child")?;
           return Ok((fields[19].to_owned(), fields[0].to_owned(), stat));
@@ -371,7 +401,8 @@ mod tests {
   #[test]
   fn boot_time_is_the_btime_line_of_proc_stat() {
     let text = fs::read_to_string("/proc/stat").unwrap();
-    let btime: i64 = text.lines().find_map(|line| line.strip_prefix("btime ")).unwrap().parse().unwrap();
+    let btime: i64 =
+      text.lines().find_map(|line| line.strip_prefix("btime ")).unwrap().parse().unwrap();
     assert_eq!(read_host_boot_time().unwrap().unix_timestamp(), btime);
   }
 
@@ -384,11 +415,29 @@ mod tests {
 
   #[test]
   fn a_read_error_says_a_process_is_gone_only_for_a_missing_entry_or_esrch() {
-    assert!(is_process_gone(&io::Error::from_raw_os_error(libc::ESRCH)), "ESRCH means the process exited");
-    assert!(is_process_gone(&io::Error::from(ErrorKind::NotFound)), "a missing entry means the process was reaped");
-    assert!(is_process_gone(&io::Error::from_raw_os_error(libc::ENOENT)), "ENOENT is a missing entry");
-    assert!(!is_process_gone(&io::Error::from_raw_os_error(libc::EACCES)), "a denied read is a failure");
-    assert!(!is_process_gone(&io::Error::from_raw_os_error(libc::EIO)), "an I/O error is a failure");
-    assert!(!is_process_gone(&io::Error::from(ErrorKind::PermissionDenied)), "a permission error is a failure");
+    assert!(
+      is_process_gone(&io::Error::from_raw_os_error(libc::ESRCH)),
+      "ESRCH means the process exited"
+    );
+    assert!(
+      is_process_gone(&io::Error::from(ErrorKind::NotFound)),
+      "a missing entry means the process was reaped"
+    );
+    assert!(
+      is_process_gone(&io::Error::from_raw_os_error(libc::ENOENT)),
+      "ENOENT is a missing entry"
+    );
+    assert!(
+      !is_process_gone(&io::Error::from_raw_os_error(libc::EACCES)),
+      "a denied read is a failure"
+    );
+    assert!(
+      !is_process_gone(&io::Error::from_raw_os_error(libc::EIO)),
+      "an I/O error is a failure"
+    );
+    assert!(
+      !is_process_gone(&io::Error::from(ErrorKind::PermissionDenied)),
+      "a permission error is a failure"
+    );
   }
 }

@@ -70,7 +70,9 @@ impl std::error::Error for HomeError {}
 /// The raw `CHARLIEBOT_HOME` value, or `""` when the variable is unset.
 fn raw_env_value() -> String {
   // Unset reads as "".
-  std::env::var_os(CHARLIEBOT_HOME_ENV).map(|value| value.to_string_lossy().into_owned()).unwrap_or_default()
+  std::env::var_os(CHARLIEBOT_HOME_ENV)
+    .map(|value| value.to_string_lossy().into_owned())
+    .unwrap_or_default()
 }
 
 /// The state directory this process belongs to.
@@ -126,7 +128,9 @@ pub fn resolve_home_with(raw: &str, user_home: impl Fn() -> PathBuf) -> Result<P
 /// `paths::expanduser` expands them.
 fn expand_home_prefix(raw: &str, user_home: &impl Fn() -> PathBuf) -> PathBuf {
   match raw.strip_prefix('~') {
-    Some(rest) if rest.is_empty() || rest.starts_with('/') => user_home().join(rest.trim_start_matches('/')),
+    Some(rest) if rest.is_empty() || rest.starts_with('/') => {
+      user_home().join(rest.trim_start_matches('/'))
+    }
     _ => PathBuf::from(paths::expanduser(raw)),
   }
 }
@@ -223,23 +227,41 @@ mod tests {
     let home = Path::new("/synthetic/profile");
     assert_eq!(opencode_store_in(home), PathBuf::from("/synthetic/profile/opencode"));
     assert_eq!(opencode_data_in(home), PathBuf::from("/synthetic/profile/opencode/data"));
-    assert_eq!(opencode_db_in(home), PathBuf::from("/synthetic/profile/opencode/data/opencode/opencode.db"));
+    assert_eq!(
+      opencode_db_in(home),
+      PathBuf::from("/synthetic/profile/opencode/data/opencode/opencode.db")
+    );
   }
 
   #[test]
   fn boot_state_paths_derive_from_the_profile() {
     let home = Path::new("/synthetic/profile");
     assert_eq!(state_dir(home), PathBuf::from("/synthetic/profile/state"));
-    assert_eq!(boot_recovery_marker_path(home), PathBuf::from("/synthetic/profile/state/boot_recovery.json"));
-    assert_eq!(boot_skip_proof_path(home), PathBuf::from("/synthetic/profile/state/boot_skip_proof.json"));
-    assert_eq!(boot_trigger_index_path(home), PathBuf::from("/synthetic/profile/state/boot_trigger_index.json"));
-    assert_eq!(state_rel_path(BOOT_SKIP_PROOF_FILE_NAME), format!("{STATE_DIR_NAME}/{BOOT_SKIP_PROOF_FILE_NAME}"));
+    assert_eq!(
+      boot_recovery_marker_path(home),
+      PathBuf::from("/synthetic/profile/state/boot_recovery.json")
+    );
+    assert_eq!(
+      boot_skip_proof_path(home),
+      PathBuf::from("/synthetic/profile/state/boot_skip_proof.json")
+    );
+    assert_eq!(
+      boot_trigger_index_path(home),
+      PathBuf::from("/synthetic/profile/state/boot_trigger_index.json")
+    );
+    assert_eq!(
+      state_rel_path(BOOT_SKIP_PROOF_FILE_NAME),
+      format!("{STATE_DIR_NAME}/{BOOT_SKIP_PROOF_FILE_NAME}")
+    );
   }
 
   #[test]
   fn a_relative_home_is_refused_with_the_message() {
     let error = resolve_home("rel/home").unwrap_err();
-    assert_eq!(error.to_string(), "CHARLIEBOT_HOME must be an absolute path or start with '~'; got 'rel/home'");
+    assert_eq!(
+      error.to_string(),
+      "CHARLIEBOT_HOME must be an absolute path or start with '~'; got 'rel/home'"
+    );
   }
 
   #[test]
@@ -254,7 +276,10 @@ mod tests {
     let dir = tempfile::tempdir().unwrap();
     let profile = dir.path().join("profile");
     std::fs::create_dir(&profile).unwrap();
-    assert_eq!(resolve_home(&format!("{}/", profile.display())).unwrap(), paths::realpath(&profile));
+    assert_eq!(
+      resolve_home(&format!("{}/", profile.display())).unwrap(),
+      paths::realpath(&profile)
+    );
   }
 
   #[test]
@@ -280,7 +305,10 @@ mod tests {
   #[test]
   fn an_explicit_home_resolves_a_set_value_and_refuses_a_relative_one() {
     let dir = tempfile::tempdir().unwrap();
-    assert_eq!(explicit_home(dir.path().to_str().unwrap()).unwrap(), Some(paths::realpath(dir.path())));
+    assert_eq!(
+      explicit_home(dir.path().to_str().unwrap()).unwrap(),
+      Some(paths::realpath(dir.path()))
+    );
     assert_eq!(explicit_home("rel/home").unwrap_err(), HomeError { raw: "rel/home".to_string() });
   }
 }

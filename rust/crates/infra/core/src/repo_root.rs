@@ -37,7 +37,9 @@ impl Display for RepoRootError {
   fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
     let detail = match self {
       RepoRootError::Missing => "is not set; set it to the charlie-bot checkout the server serves",
-      RepoRootError::Empty => "must not be empty; set it to the charlie-bot checkout the server serves",
+      RepoRootError::Empty => {
+        "must not be empty; set it to the charlie-bot checkout the server serves"
+      }
       RepoRootError::NonUnicode => "must be valid Unicode",
     };
     write!(f, "{REPO_ROOT_ENV} {detail}")
@@ -82,6 +84,11 @@ mod tests {
   fn constructor_rejects_a_non_unicode_path() {
     use std::os::unix::ffi::OsStringExt;
 
-    assert!(RepoRoot::new(Some(OsString::from_vec(vec![0xff]))).unwrap_err().to_string().contains(REPO_ROOT_ENV));
+    assert!(
+      RepoRoot::new(Some(OsString::from_vec(vec![0xff])))
+        .unwrap_err()
+        .to_string()
+        .contains(REPO_ROOT_ENV)
+    );
   }
 }

@@ -38,7 +38,8 @@ pub const STORE_LOG_TARGET: &str = "charliebot_store";
 pub fn init() {
   let filter = targets_filter();
   let subscriber = Registry::default().with(StdoutLines.with_filter(filter));
-  tracing::subscriber::set_global_default(subscriber).expect("logging initializes once, before any event");
+  tracing::subscriber::set_global_default(subscriber)
+    .expect("logging initializes once, before any event");
 }
 
 fn targets_filter() -> Targets {
@@ -67,7 +68,13 @@ pub fn render_line(event: &Event<'_>) -> String {
   let name = fields.event.or(fields.message).unwrap_or_default();
   let file = metadata.file().expect("tracing macros record the file");
   let line = metadata.line().expect("tracing macros record the line");
-  logline::render(&timefmt::log_timestamp(), level, &location_text(file, line), &name, &fields.fields)
+  logline::render(
+    &timefmt::log_timestamp(),
+    level,
+    &location_text(file, line),
+    &name,
+    &fields.fields,
+  )
 }
 
 /// The location column's text: the file and line of the tracing call, as `<path>:<line>` with the path shortened.
@@ -163,7 +170,11 @@ mod tests {
 
   impl<S: Subscriber> Layer<S> for Capture {
     fn on_event(&self, event: &Event<'_>, _context: Context<'_, S>) {
-      self.0.lock().unwrap().push((event.metadata().target().to_string(), event.metadata().level().to_string()));
+      self
+        .0
+        .lock()
+        .unwrap()
+        .push((event.metadata().target().to_string(), event.metadata().level().to_string()));
     }
   }
 
@@ -186,7 +197,8 @@ mod tests {
   #[test]
   fn target_filter_covers_charliebot_prefix_and_keeps_third_party_at_warn() {
     let events = Arc::new(Mutex::new(Vec::new()));
-    let subscriber = Registry::default().with(Capture(Arc::clone(&events)).with_filter(targets_filter()));
+    let subscriber =
+      Registry::default().with(Capture(Arc::clone(&events)).with_filter(targets_filter()));
     tracing::subscriber::with_default(subscriber, || {
       tracing::info!(target: "charliebot_tasks", "agent event");
       tracing::info!(target: "third_party", "filtered library event");
@@ -194,7 +206,10 @@ mod tests {
     });
     assert_eq!(
       *events.lock().unwrap(),
-      [("charliebot_tasks".to_string(), "INFO".to_string()), ("third_party".to_string(), "WARN".to_string()),]
+      [
+        ("charliebot_tasks".to_string(), "INFO".to_string()),
+        ("third_party".to_string(), "WARN".to_string()),
+      ]
     );
   }
 
@@ -240,7 +255,10 @@ mod tests {
   #[test]
   fn a_registry_path_keeps_the_package_and_the_rest() {
     assert_eq!(
-      location_text("/home/u/.cargo/registry/src/index.crates.io-6f17d22bba15001f/serde_json-1.0.145/src/lib.rs", 7),
+      location_text(
+        "/home/u/.cargo/registry/src/index.crates.io-6f17d22bba15001f/serde_json-1.0.145/src/lib.rs",
+        7
+      ),
       "serde_json-1.0.145/src/lib.rs:7"
     );
   }
@@ -248,21 +266,30 @@ mod tests {
   #[test]
   fn any_other_path_is_written_as_the_compiler_gave_it() {
     assert_eq!(location_text("src/main.rs", 3), "src/main.rs:3");
-    assert_eq!(location_text("crates/features/chat_threads/build.rs", 9), "crates/features/chat_threads/build.rs:9");
+    assert_eq!(
+      location_text("crates/features/chat_threads/build.rs", 9),
+      "crates/features/chat_threads/build.rs:9"
+    );
   }
 
   #[test]
   fn an_event_field_keeps_the_other_fields_in_call_order() {
-    let lines = rendered(|| tracing::info!(event = "slack_listener_connected", path = "/slack/events", count = 2));
+    let lines = rendered(|| {
+      tracing::info!(event = "slack_listener_connected", path = "/slack/events", count = 2)
+    });
     let [line] = lines.as_slice() else { panic!("one call rendered {:?}", lines) };
     let row = logline::parse(line).expect("the line reads back");
     assert_eq!(row.event, "slack_listener_connected");
-    assert_eq!(row.fields, [("path".to_string(), "/slack/events".to_string()), ("count".to_string(), "2".to_string())]);
+    assert_eq!(
+      row.fields,
+      [("path".to_string(), "/slack/events".to_string()), ("count".to_string(), "2".to_string())]
+    );
   }
 
   #[test]
   fn an_event_field_wins_over_the_message_as_the_json_writer_did() {
-    let lines = rendered(|| tracing::info!(event = "slack_listener_connected", "listener connected"));
+    let lines =
+      rendered(|| tracing::info!(event = "slack_listener_connected", "listener connected"));
     let [line] = lines.as_slice() else { panic!("one call rendered {:?}", lines) };
     let row = logline::parse(line).expect("the line reads back");
     assert_eq!(row.event, "slack_listener_connected");
@@ -271,7 +298,8 @@ mod tests {
 
   #[test]
   fn a_message_call_still_names_the_event_from_its_message() {
-    let lines = rendered(|| tracing::info!(path = "/api/internal/version", "charliebot_home_ready"));
+    let lines =
+      rendered(|| tracing::info!(path = "/api/internal/version", "charliebot_home_ready"));
     let [line] = lines.as_slice() else { panic!("one call rendered {:?}", lines) };
     let row = logline::parse(line).expect("the line reads back");
     assert_eq!(row.event, "charliebot_home_ready");

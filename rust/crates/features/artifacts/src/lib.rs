@@ -27,6 +27,7 @@ mod requester_opening;
 mod sequence_diff;
 mod sidebar;
 mod sitrep_check;
+mod sitrep_one_place;
 mod taste_gate;
 #[cfg(test)]
 mod test_support;

@@ -120,7 +120,8 @@ footer{margin-top:18px;color:#5b6774;font-size:13px;padding:0 6px}
 USAGE - reuse this file's head and style verbatim; the body is an example of a sitrep page to adapt.
 
 GRAMMAR — sitrep page contract:
-- Open with a plain-language conclusion and waiting actions so the reader grasps overall status within seconds.
+- Open with a plain-language conclusion so the reader grasps overall status within seconds; section 1 then names what waits on the reader.
+- one-topic-one-place: each topic is told fully in one place; anywhere else, at most one referencing sentence.
 - Summarize key changes per track and list open risks or blind spots in the body, keeping raw logs and full reconciliation tables out of the main reading path.
 - State verified facts in plain prose anchored to inline links or local-source markers, and pair each inference item with a deciding check or evidence anchor.
 - Omit empty sections; treat the 2000 px height report as a signal to prune unneeded content while preserving template typography and spacing.
@@ -128,7 +129,7 @@ GRAMMAR — sitrep page contract:
 <header class="hero">
   <p class="kicker">Sitrep - example</p>
   <h1>Batched data loader: status since the last report</h1>
-  <p class="sub">The batched loader is merged on the main branch. A full training day now loads in 2 seconds, down from 61. One decision is open: whether to repeat the measurement on the slower second host.</p>
+  <p class="sub">The batched loader is merged on the main branch; the decisions that wait on you are in section 1.</p>
   <p class="meta">Window 2026-12-01 to 2026-12-08, UTC; read-only: repository, cluster logs and the team channel; no messages sent</p>
   <nav class="toc">
     <a href="#s1">1 What waits on you</a>
@@ -145,42 +146,42 @@ GRAMMAR — sitrep page contract:
 
   <div class="answers">
     <div class="answer">
-      <p class="q">Overall status</p>
-      <p class="a"><b>The loader change is merged; the open question is the second host.</b> The batched loader reads a full day as one contiguous read. The main host passes its three runs, and the accuracy metric is unchanged. The second host has a slower disk and has no run yet.</p>
+      <p class="q">Checks behind the status</p>
+      <p class="a"><b>The main host passes its three runs.</b> The accuracy metric is unchanged.</p>
     </div>
     <div class="answer">
       <p class="q">Top decisions for you</p>
       <ol>
         <li><b>Widen the measurement to the second host.</b> Optional: the change already runs on the main host.</li>
-        <li><b>Approve a cleanup of the scratch area.</b> One run stopped when scratch filled.</li>
+        <li><b>Approve a cleanup of the scratch area.</b> The table below gives the reason.</li>
       </ol>
     </div>
   </div>
 
   <div class="bottom">
-    <b>No action needed now:</b> the main-host result is stable across three runs, and the accuracy metric is unchanged.
+    <b>No action needed now:</b> the chunk-size experiment needs no decision from you.
   </div>
 
   <div class="kpis">
     <div class="kpi good">
       <div class="kl">Full-day build time</div>
       <div class="kv">2 s</div>
-      <div class="ks">Down from 61 s before the merge.</div>
+      <div class="ks">Batched loader, one full training day. The baseline is in section 2.</div>
     </div>
     <div class="kpi ok">
       <div class="kl">Open decisions</div>
       <div class="kv">2</div>
-      <div class="ks">Both are listed in the table below.</div>
+      <div class="ks">Listed under Top decisions for you.</div>
     </div>
     <div class="kpi warn">
-      <div class="kl">Hosts not yet measured</div>
-      <div class="kv">1</div>
-      <div class="ks">The second host has no run with the new loader.</div>
+      <div class="kl">Blind spots</div>
+      <div class="kv">2</div>
+      <div class="ks">Listed in section 3.</div>
     </div>
     <div class="kpi bad">
       <div class="kl">Failed runs</div>
       <div class="kv">1 of 9</div>
-      <div class="ks">One run was killed when its scratch disk filled.</div>
+      <div class="ks">Run 4471; its record is in the appendix.</div>
     </div>
   </div>
 
@@ -189,13 +190,13 @@ GRAMMAR — sitrep page contract:
     <thead><tr><th>Item and impact</th><th>What you need to do</th><th>Source</th></tr></thead>
     <tbody>
       <tr>
-        <td data-h="Item and impact"><p><b>Second-host measurement.</b> The main-host speedup is not yet shown on the slower disk.</p></td>
-        <td data-h="What you need to do">Decide whether to schedule the run this week.</td>
+        <td data-h="Item and impact"><p><b>Speedup on other hardware.</b> The main-host result does not show it.</p></td>
+        <td data-h="What you need to do">Decide by the end of this week.</td>
         <td data-h="Source"><a class="dl" href="https://example.com/tickets/1204">Ticket 1204</a></td>
       </tr>
       <tr>
-        <td data-h="Item and impact"><p><b>Scratch disk full on one run.</b> Run 4471 stopped at step 3120 when scratch filled.</p></td>
-        <td data-h="What you need to do">Approve a cleanup of the scratch area.</td>
+        <td data-h="Item and impact"><p><b>Run 4471 stopped.</b> Its cause is in section 3.</p></td>
+        <td data-h="What you need to do">Decide before the next run starts.</td>
         <td data-h="Source"><a class="dl" href="https://example.com/runs/4471">Run 4471 log</a></td>
       </tr>
     </tbody>
@@ -212,7 +213,7 @@ GRAMMAR — sitrep page contract:
       <div class="chip"><small>Last report</small>one row per read, 61 s per day</div>
       <div class="arr">-></div>
       <div class="cur">
-        <div class="chip ok"><small>Now</small>batched read merged; a full day loads in 2 s on the main host</div>
+        <div class="chip ok"><small>Now</small>one contiguous read per full day</div>
         <div class="src"><a class="dl" href="https://example.com/pull/88">Pull request 88</a><span class="dl-local">run summaries, read-only</span></div>
       </div>
     </div>
@@ -230,7 +231,7 @@ GRAMMAR — sitrep page contract:
       <div class="chip same"><small>Last report</small>no measurement</div>
       <div class="arr">-></div>
       <div class="cur">
-        <div class="chip warn"><small>Now</small>still no measurement; its disk speed is not verified</div>
+        <div class="chip warn"><small>Now</small>still no measurement</div>
         <div class="src"><span class="dl-local">host inventory, read-only</span></div>
       </div>
     </div>
@@ -243,18 +244,17 @@ GRAMMAR — sitrep page contract:
   <p>Open judgments are listed below. Each one names the check that would settle it.</p>
   <ul>
     <li><span class="inf">Inference</span> The speedup comes from fewer disk seeks. Confidence: moderate.
-      <span class="check">Deciding check: rerun one day with the old loader; it should return near 61 seconds.</span></li>
-    <li><span class="inf">Inference</span> The slower second host shows the same gain. Confidence: low.
-      <span class="check">Deciding check: one batched run on the second host.</span></li>
+      <span class="check">Deciding check: rerun one day with the old loader and compare it with the baseline in section 2.</span></li>
+    <li><span class="inf">Inference</span> The second host, with its slower disk, shows the same gain. Confidence: low.
+      <span class="check">Deciding check: the batched run that decision 1 would schedule.</span></li>
     <li><span class="inf">Inference</span> Run 4471 failed from scratch use alone. Confidence: high.
       <a class="dl" href="https://example.com/runs/4471">Run 4471 log</a></li>
     <li><span class="inf">Inference</span> The chunk-size experiment competes with the nightly job for the same machines. Confidence: moderate.
       <span class="check">Deciding check: the scheduler queue for the two nights after the experiment starts.</span></li>
-    <li><b>Risk:</b> the batched loader has run on one host only, so its speed on other hardware is unknown.</li>
   </ul>
 
   <div class="note">
-    <b>Blind spots (2)</b>
+    <b>Blind spots</b>
     <ul>
       <li>The second host's scheduler log is not readable from this account.</li>
       <li>The team channel was read for the window only; direct messages were not read.</li>
@@ -266,10 +266,10 @@ GRAMMAR — sitrep page contract:
   <h2><span class="n">4</span> Appendix (folded by default)</h2>
   <p>The raw record of every run in the window, in time order. Read it when a row above needs its evidence.</p>
   <details>
-    <summary>Raw run record, nine runs in the window</summary>
+    <summary>Raw run record for the window</summary>
     <ol>
-      <li class="it"><b>Run 4466</b> Old loader, one row per read. 61 s per day. <span class="st">Status: complete.</span> <span class="dl-local">run 4466 log, read-only</span></li>
-      <li class="it"><b>Run 4468</b> Batched loader, main host, first trial. 2 s per day. <span class="st">Status: complete.</span> <span class="dl-local">run 4468 log, read-only</span></li>
+      <li class="it"><b>Run 4466</b> Old loader, full day. <span class="st">Status: complete.</span> <span class="dl-local">run 4466 log, read-only</span></li>
+      <li class="it"><b>Run 4468</b> Batched loader, first trial, main host. <span class="st">Status: complete.</span> <span class="dl-local">run 4468 log, read-only</span></li>
       <li class="it"><b>Run 4471</b> Batched loader, main host, scratch disk full at step 3120. <span class="st">Status: failed.</span> <a class="dl" href="https://example.com/runs/4471">Run 4471 log</a></li>
     </ol>
   </details>

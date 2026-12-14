@@ -26,6 +26,7 @@ use crate::height_report;
 use crate::page_dom::{Child, Element, descendants, element_text, find, folded_ancestor, parse_dom};
 use crate::requester_opening::{self, REQUESTER_OPENING};
 use crate::sitrep_check;
+use crate::sitrep_one_place;
 use crate::tracking_issue::{self, TRACKING_ISSUE};
 
 const STYLE_VERBATIM: &str = "style-verbatim";
@@ -224,6 +225,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       sitrep_check::NO_RAW_URL,
       sitrep_check::SOURCE_ANCHORED,
       sitrep_check::INF_GROUNDED,
+      sitrep_one_place::ONE_PLACE,
       PAGE_HEIGHT,
       ORDINAL_NAMED,
       TRACKER_ID_NEARBY,
@@ -439,6 +441,7 @@ pub(crate) fn run_assertions_sync_with_user_text(
       sitrep_check::NO_RAW_URL => |context| Ok(sitrep_check::check_no_raw_url(&context.nodes)),
       sitrep_check::SOURCE_ANCHORED => |context| Ok(sitrep_check::check_source_anchored(&context.nodes)),
       sitrep_check::INF_GROUNDED => |context| Ok(sitrep_check::check_inf_grounded(&context.nodes)),
+      sitrep_one_place::ONE_PLACE => |context| Ok(sitrep_one_place::check_one_place(&context.nodes)),
       RENDER_PATH => check_render_path,
       GOAL_SECTION => check_goal_section,
       PAGE_HEIGHT => check_page_height,

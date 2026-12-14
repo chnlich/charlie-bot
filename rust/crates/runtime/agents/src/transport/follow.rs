@@ -91,7 +91,8 @@ where
   }
 
   let mut file = tokio::fs::File::open(raw_path).await?;
-  let clamp_timestamps = !super::final_stdout::is_capture(raw_path.parent().expect("raw log has a parent"));
+  let clamp_timestamps =
+    !super::final_stdout::is_capture(raw_path.parent().expect("raw log has a parent"));
   file.seek(SeekFrom::Start(start_offset)).await?;
   let mut read_to = start_offset;
   let mut offset = start_offset;
@@ -110,7 +111,8 @@ where
     if size > read_to {
       last_growth = Instant::now();
       while read_to < size {
-        let limit = usize::try_from((size - read_to).min(READ_CHUNK_BYTES as u64)).expect("bounded read length");
+        let limit = usize::try_from((size - read_to).min(READ_CHUNK_BYTES as u64))
+          .expect("bounded read length");
         let count = file.read(&mut bytes[..limit]).await?;
         if count == 0 {
           break;
@@ -146,7 +148,8 @@ where
                 if clamp_timestamps {
                   clamp_event_timestamp(&mut translated, event_mtime);
                 }
-                let is_result = translated.get("type").and_then(Value::as_str) == Some(event_types::RESULT);
+                let is_result =
+                  translated.get("type").and_then(Value::as_str) == Some(event_types::RESULT);
                 let starts_turn = is_turn_start(&translated);
                 if let Err(error) = handle_event(translated).await {
                   // A run that ended on this event keeps its line in the checkpointed prefix: the event is durable,
@@ -264,7 +267,9 @@ where
       poll_interval,
     )
     .await;
-    let Some(watch) = watch.as_ref().filter(|watch| watch.end().message().is_some()) else { return followed };
+    let Some(watch) = watch.as_ref().filter(|watch| watch.end().message().is_some()) else {
+      return followed;
+    };
     if watch.confirm_end().is_some() {
       return followed;
     }
@@ -308,7 +313,9 @@ fn is_turn_start(event: &Value) -> bool {
 fn track_pending_tool_calls(event: &Value, pending: &mut HashSet<String>) {
   match event.get("type").and_then(Value::as_str) {
     Some(event_types::ASSISTANT) => {
-      if let Some(items) = event.pointer(event_types::MESSAGE_CONTENT_POINTER).and_then(Value::as_array) {
+      if let Some(items) =
+        event.pointer(event_types::MESSAGE_CONTENT_POINTER).and_then(Value::as_array)
+      {
         for item in items {
           if item.get("type").and_then(Value::as_str) == Some(event_types::TOOL_USE) {
             insert_id(item.get("id"), pending);
@@ -319,7 +326,9 @@ fn track_pending_tool_calls(event: &Value, pending: &mut HashSet<String>) {
     Some(event_types::TOOL_USE) => insert_id(event.get("id"), pending),
     Some(event_types::TOOL_RESULT) => remove_id(event.get(event_types::TOOL_USE_ID), pending),
     Some(event_types::USER) => {
-      if let Some(items) = event.pointer(event_types::MESSAGE_CONTENT_POINTER).and_then(Value::as_array) {
+      if let Some(items) =
+        event.pointer(event_types::MESSAGE_CONTENT_POINTER).and_then(Value::as_array)
+      {
         for item in items {
           if item.get("type").and_then(Value::as_str) == Some(event_types::TOOL_RESULT) {
             remove_id(item.get(event_types::TOOL_USE_ID), pending);
@@ -403,7 +412,8 @@ mod tests {
   async fn keeps_partial_lines_and_drops_a_torn_final_line() {
     let root = tempfile::tempdir().unwrap();
     let raw = root.path().join("agent.raw.ndjson");
-    fs::write(&raw, b"{\"type\":\"assistant\",\"seq\":1}\n{\"type\":\"assistant\",\"seq\":2").unwrap();
+    fs::write(&raw, b"{\"type\":\"assistant\",\"seq\":1}\n{\"type\":\"assistant\",\"seq\":2")
+      .unwrap();
     let mut events = Vec::new();
     default_follow(&raw, &mut events, None, 0).await.unwrap();
     assert_eq!(events.len(), 1);
@@ -436,7 +446,9 @@ mod tests {
           async { Ok(()) }
         },
         move || {
-          if let Some(sender) = partial_read.lock().expect("partial-read signal is not poisoned").take() {
+          if let Some(sender) =
+            partial_read.lock().expect("partial-read signal is not poisoned").take()
+          {
             sender.send(()).expect("test waits for the partial-line read");
           }
           alive_for_probe.load(Ordering::SeqCst)
@@ -562,7 +574,8 @@ mod tests {
   async fn an_oversized_complete_line_is_skipped() {
     let root = tempfile::tempdir().unwrap();
     let raw = root.path().join("agent.raw.ndjson");
-    fs::write(&raw, b"{\"type\":\"assistant\",\"pad\":\"123456789\"}\n{\"type\":\"result\"}\n").unwrap();
+    fs::write(&raw, b"{\"type\":\"assistant\",\"pad\":\"123456789\"}\n{\"type\":\"result\"}\n")
+      .unwrap();
     let cursor = root.path().join("agent.raw.cursor");
     let mut events = Vec::new();
     tail_follow_events(
@@ -643,7 +656,12 @@ mod tests {
     let writer = tokio::spawn(async move {
       use std::io::Write;
       let append = |bytes: &[u8]| {
-        fs::OpenOptions::new().append(true).open(&raw_for_writer).unwrap().write_all(bytes).unwrap();
+        fs::OpenOptions::new()
+          .append(true)
+          .open(&raw_for_writer)
+          .unwrap()
+          .write_all(bytes)
+          .unwrap();
       };
       // A resumed turn's CLI opens its stream with an init event, then stays silent past the post-result timeout.
       append(b"{\"type\":\"system\",\"subtype\":\"init\"}\n");

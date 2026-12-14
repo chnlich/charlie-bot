@@ -64,7 +64,8 @@ fn golden_usage_reference(profile: &str, events: &[Value], backend_option: Optio
 fn replace_fixture_hosts(value: &mut Value) {
   match value {
     Value::String(text) => {
-      *text = text.replace("api.$HOST", "api.synthetic.example").replace("$HOST", "synthetic.example");
+      *text =
+        text.replace("api.$HOST", "api.synthetic.example").replace("$HOST", "synthetic.example");
     }
     Value::Array(values) => values.iter_mut().for_each(replace_fixture_hosts),
     Value::Object(fields) => fields.values_mut().for_each(replace_fixture_hosts),
@@ -81,14 +82,16 @@ pub(crate) fn owner_over(home: &Path, registry: Arc<RuntimeHooks>) -> (SessionUs
     "session_usage_test_config_reload_failed",
     Box::new(move || Ok(reload_value.clone())),
   ));
-  let store = Arc::new(Store::new(config, registry.metadata_slots(), registry.store_hooks()).unwrap());
+  let store =
+    Arc::new(Store::new(config, registry.metadata_slots(), registry.store_hooks()).unwrap());
   (SessionUsage::new(hot_config, Arc::clone(&store), registry), store)
 }
 
 pub(crate) fn write_events(store: &Store, session_id: &str, events: &[Value]) {
   let path = store.chat_events_path(session_id);
   std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-  let body = events.iter().map(serde_json::to_string).collect::<Result<Vec<_>, _>>().unwrap().join("\n");
+  let body =
+    events.iter().map(serde_json::to_string).collect::<Result<Vec<_>, _>>().unwrap().join("\n");
   std::fs::write(path, format!("{body}\n")).unwrap();
 }
 
@@ -155,7 +158,8 @@ fn anthropic_compatible_usage_uses_the_option_context_window() {
       "context_window": 409_600,
     })),
   );
-  let usage = fold_usage(&event_refs(&events), RunKind::ManagerTurn, &registry, Some(option)).unwrap();
+  let usage =
+    fold_usage(&event_refs(&events), RunKind::ManagerTurn, &registry, Some(option)).unwrap();
 
   assert_eq!(serde_json::to_value(RunKind::ManagerTurn).unwrap(), python["run_kind"]);
   assert_eq!(usage, python["usage"]);
@@ -177,9 +181,14 @@ fn claude_tier_ignores_subagent_and_synthetic_assistant_events() {
 
 #[test]
 fn total_cost_sums_results_and_rounds_to_four_places() {
-  let events =
-    vec![json!({"type": "result", "total_cost_usd": 0.12345}), json!({"type": "result", "total_cost_usd": 0.00005})];
-  assert_eq!(fold_usage(&event_refs(&events), RunKind::Work, &registry(), None).unwrap()["total_cost_usd"], 0.1235);
+  let events = vec![
+    json!({"type": "result", "total_cost_usd": 0.12345}),
+    json!({"type": "result", "total_cost_usd": 0.00005}),
+  ];
+  assert_eq!(
+    fold_usage(&event_refs(&events), RunKind::Work, &registry(), None).unwrap()["total_cost_usd"],
+    0.1235
+  );
 }
 
 #[test]
@@ -198,7 +207,8 @@ fn an_event_type_or_subtype_no_arm_names_is_skipped_and_the_fold_goes_on() {
 
 #[test]
 fn records_with_no_type_log_once_per_pass_with_their_count() {
-  let absent: Vec<Value> = (0..1000).map(|index| json!({"id": format!("r{index}"), "content": "x"})).collect();
+  let absent: Vec<Value> =
+    (0..1000).map(|index| json!({"id": format!("r{index}"), "content": "x"})).collect();
   let log = LogCapture::default();
   let _capture = log.install();
   fold_usage(&event_refs(&absent), RunKind::Work, &registry(), None).unwrap();
@@ -262,8 +272,10 @@ fn the_stored_names_the_writers_emit_log_nothing_in_the_usage_fold() {
     event_types::TURN_DURATION,
     event_types::VCS_STATE_CHANGED,
   ];
-  let mut records: Vec<Value> = types.iter().map(|name| json!({"type": name, "id": name})).collect();
-  records.extend(subtypes.iter().map(|name| json!({"type": "system", "subtype": name, "id": name})));
+  let mut records: Vec<Value> =
+    types.iter().map(|name| json!({"type": name, "id": name})).collect();
+  records
+    .extend(subtypes.iter().map(|name| json!({"type": "system", "subtype": name, "id": name})));
   let log = LogCapture::default();
   let _capture = log.install();
   fold_usage(&event_refs(&records), RunKind::Work, &registry(), None).unwrap();
@@ -296,32 +308,54 @@ fn usage_run_kind_and_claude_resolution_match_for_session_profiles() {
     })
     .unwrap();
 
-  for (profile_name, profile) in [("manager", TaskProfile::Manager), ("worker", TaskProfile::Worker)] {
+  for (profile_name, profile) in
+    [("manager", TaskProfile::Manager), ("worker", TaskProfile::Worker)]
+  {
     let meta = SessionMetadata::new("synthetic-usage", "Synthetic usage", profile);
     let run_kind = usage_run_kind(&meta);
     let python = golden_usage_reference(profile_name, &events, None);
     assert_eq!(serde_json::to_value(run_kind).unwrap(), python["run_kind"]);
-    assert_eq!(fold_usage(&event_refs(&events), run_kind, &registry, None).unwrap(), python["usage"]);
+    assert_eq!(
+      fold_usage(&event_refs(&events), run_kind, &registry, None).unwrap(),
+      python["usage"]
+    );
   }
 }
 
 #[test]
 fn total_cost_is_unknown_when_all_result_reports_are_zero() {
-  let events = vec![json!({"type": "result", "total_cost_usd": 0.0}), json!({"type": "result", "total_cost_usd": 0.0})];
-  assert!(fold_usage(&event_refs(&events), RunKind::Work, &registry(), None).unwrap()["total_cost_usd"].is_null());
+  let events = vec![
+    json!({"type": "result", "total_cost_usd": 0.0}),
+    json!({"type": "result", "total_cost_usd": 0.0}),
+  ];
+  assert!(
+    fold_usage(&event_refs(&events), RunKind::Work, &registry(), None).unwrap()["total_cost_usd"]
+      .is_null()
+  );
 }
 
 #[test]
 fn an_unknown_cost_stays_unknown_through_a_later_report() {
-  let events =
-    vec![json!({"type": "result", "total_cost_usd": null}), json!({"type": "result", "total_cost_usd": 0.2})];
-  assert!(fold_usage(&event_refs(&events), RunKind::Work, &registry(), None).unwrap()["total_cost_usd"].is_null());
+  let events = vec![
+    json!({"type": "result", "total_cost_usd": null}),
+    json!({"type": "result", "total_cost_usd": 0.2}),
+  ];
+  assert!(
+    fold_usage(&event_refs(&events), RunKind::Work, &registry(), None).unwrap()["total_cost_usd"]
+      .is_null()
+  );
 }
 
 #[test]
 fn total_cost_sums_positive_result_reports() {
-  let events = vec![json!({"type": "result", "total_cost_usd": 0.1}), json!({"type": "result", "total_cost_usd": 0.2})];
-  assert_eq!(fold_usage(&event_refs(&events), RunKind::Work, &registry(), None).unwrap()["total_cost_usd"], 0.3);
+  let events = vec![
+    json!({"type": "result", "total_cost_usd": 0.1}),
+    json!({"type": "result", "total_cost_usd": 0.2}),
+  ];
+  assert_eq!(
+    fold_usage(&event_refs(&events), RunKind::Work, &registry(), None).unwrap()["total_cost_usd"],
+    0.3
+  );
 }
 
 #[test]
@@ -330,7 +364,10 @@ fn total_cost_rounds_the_exact_binary_value() {
   // Scaling by 10_000 gets the first wrong.
   for (cost, expected) in [(0.12345, 0.1235), (2.67895, 2.6789)] {
     let events = vec![json!({"type": "result", "total_cost_usd": cost})];
-    assert_eq!(fold_usage(&event_refs(&events), RunKind::Work, &registry(), None).unwrap()["total_cost_usd"], expected);
+    assert_eq!(
+      fold_usage(&event_refs(&events), RunKind::Work, &registry(), None).unwrap()["total_cost_usd"],
+      expected
+    );
   }
 }
 
@@ -340,12 +377,17 @@ fn native_result(native: &str, total_cost_usd: f64) -> Value {
 }
 
 fn total_cost_of(events: &[Value]) -> Value {
-  fold_usage(&event_refs(events), RunKind::Work, &registry(), None).unwrap()["total_cost_usd"].clone()
+  fold_usage(&event_refs(events), RunKind::Work, &registry(), None).unwrap()["total_cost_usd"]
+    .clone()
 }
 
 #[test]
 fn cumulative_readings_of_one_native_session_add_up_to_its_last_reading() {
-  let events = [native_result("native-a", 0.25), native_result("native-a", 0.5), native_result("native-a", 1.0)];
+  let events = [
+    native_result("native-a", 0.25),
+    native_result("native-a", 0.5),
+    native_result("native-a", 1.0),
+  ];
   assert_eq!(total_cost_of(&events), 1.0);
 }
 
@@ -366,8 +408,11 @@ fn a_native_reading_adds_its_increase_over_the_previous_reading_of_its_session()
   // The six manager turns of one native session, after its reading from the turn before them.
   let turns = [14.765944, 14.912121, 15.113857, 15.208510, 15.299786, 15.597326];
   let before = [native_result("native-root", 14.382913)];
-  let after: Vec<Value> =
-    before.iter().cloned().chain(turns.iter().map(|cost| native_result("native-root", *cost))).collect();
+  let after: Vec<Value> = before
+    .iter()
+    .cloned()
+    .chain(turns.iter().map(|cost| native_result("native-root", *cost)))
+    .collect();
   let added = total_cost_of(&after).as_f64().unwrap() - total_cost_of(&before).as_f64().unwrap();
   assert!((added - 1.2144).abs() < 0.0001, "the six turns add {added}");
 }
@@ -450,7 +495,9 @@ fn claude_reading_takes_the_smaller_of_model_and_declared_windows() {
   assert_eq!(usage["total_cost_usd"], 0.5);
 
   // A model absent from modelUsage falls back to the declared window alone.
-  let unlisted = vec![json!({"type": "assistant", "message": {"model": "model-b", "usage": {"input_tokens": 1}}})];
+  let unlisted = vec![
+    json!({"type": "assistant", "message": {"model": "model-b", "usage": {"input_tokens": 1}}}),
+  ];
   let usage = fold_usage(&event_refs(&unlisted), RunKind::Work, &registry, None).unwrap();
   assert_eq!(usage["context_full"], 500_000);
   assert_eq!(usage["context_compact_at"], 480_000);
@@ -532,9 +579,24 @@ fn snapshot_event(limit: Value) -> Value {
 fn snapshot_tier_uses_the_context_window_and_the_reserve_bounded_by_output() {
   let registry = registry_with_snapshot_limits(register_opencode_snapshot_limits);
   let cases = [
-    ("large-output-cap", json!({"context": 420_000, "output": 384_000}), Some(420_000), Some(400_000)),
-    ("output-above-reserve", json!({"context": 200_000, "output": 32_000}), Some(200_000), Some(180_000)),
-    ("output-below-reserve", json!({"context": 200_000, "output": 8_000}), Some(200_000), Some(192_000)),
+    (
+      "large-output-cap",
+      json!({"context": 420_000, "output": 384_000}),
+      Some(420_000),
+      Some(400_000),
+    ),
+    (
+      "output-above-reserve",
+      json!({"context": 200_000, "output": 32_000}),
+      Some(200_000),
+      Some(180_000),
+    ),
+    (
+      "output-below-reserve",
+      json!({"context": 200_000, "output": 8_000}),
+      Some(200_000),
+      Some(192_000),
+    ),
     ("missing-output", json!({"context": 200_000}), None, None),
     ("null-output", json!({"context": 200_000, "output": null}), None, None),
     ("string-output", json!({"context": 200_000, "output": "32000"}), None, None),
@@ -545,7 +607,12 @@ fn snapshot_tier_uses_the_context_window_and_the_reserve_bounded_by_output() {
       Some(300_000),
       Some(280_000),
     ),
-    ("input-without-output", json!({"context": 420_000, "input": 300_000}), Some(300_000), Some(300_000)),
+    (
+      "input-without-output",
+      json!({"context": 420_000, "input": 300_000}),
+      Some(300_000),
+      Some(300_000),
+    ),
   ];
   for (case, limit, expected_full, expected_compact_at) in cases {
     let events = [snapshot_event(limit)];
@@ -622,10 +689,12 @@ fn registered_codex_resolver_precedes_the_fold_and_is_cached_once() {
       }
     }),
   ];
-  let body = records.iter().map(serde_json::to_string).collect::<Result<Vec<_>, _>>().unwrap().join("\n");
+  let body =
+    records.iter().map(serde_json::to_string).collect::<Result<Vec<_>, _>>().unwrap().join("\n");
   std::fs::write(rollout, format!("{body}\n")).unwrap();
 
-  let mut meta = SessionMetadata::new("synthetic-codex-session", "Synthetic Codex", TaskProfile::Manager);
+  let mut meta =
+    SessionMetadata::new("synthetic-codex-session", "Synthetic Codex", TaskProfile::Manager);
   meta.backend = "codex-retired-option".to_string();
   meta.cc_session_id = Some(thread_id.to_string());
   // The thread's running total is the session cost. The resolver supplies the context only.
@@ -636,11 +705,13 @@ fn registered_codex_resolver_precedes_the_fold_and_is_cached_once() {
   assert_eq!(first["context_full"], 12345);
   assert_eq!(first["model"], "gpt-5.5");
   assert_eq!(first["total_cost_usd"], 0.42);
-  let first_resolver = usage_owner.usage_resolvers.lock().unwrap()["codex"].as_ref().unwrap().clone();
+  let first_resolver =
+    usage_owner.usage_resolvers.lock().unwrap()["codex"].as_ref().unwrap().clone();
 
   let second = usage_owner.resolve_session_usage(&meta.id, &meta).unwrap();
   assert_eq!(second, first);
-  let second_resolver = usage_owner.usage_resolvers.lock().unwrap()["codex"].as_ref().unwrap().clone();
+  let second_resolver =
+    usage_owner.usage_resolvers.lock().unwrap()["codex"].as_ref().unwrap().clone();
   assert!(Arc::ptr_eq(&first_resolver, &second_resolver));
 
   let (context_tokens, last_request_at) = usage_owner.context_state(&meta.id, &meta).unwrap();
@@ -669,7 +740,10 @@ async fn facts_memo_folds_only_appended_events_and_rebuilds_after_cache_replacem
   assert_eq!(first["context_tokens"], 20);
   assert_eq!(first["total_cost_usd"], 0.1);
 
-  store.append_chat_event(session_id, json!({"type": "result", "total_cost_usd": 0.2})).await.unwrap();
+  store
+    .append_chat_event(session_id, json!({"type": "result", "total_cost_usd": 0.2}))
+    .await
+    .unwrap();
   let appended = usage_owner.resolve_session_usage(session_id, &meta).unwrap();
   assert_eq!(appended["context_tokens"], 20);
   assert_eq!(appended["total_cost_usd"], 0.3);
@@ -707,7 +781,9 @@ fn context_compacted_post_tokens_becomes_the_claude_reading() {
 
   let home = tempfile::tempdir().unwrap();
   let mut registry = RuntimeHooks::new();
-  registry.install_package("backends.claude_code", |hooks| claude_code::register(hooks).map(|_| ())).unwrap();
+  registry
+    .install_package("backends.claude_code", |hooks| claude_code::register(hooks).map(|_| ()))
+    .unwrap();
   let cfg = registry.load_config(home.path()).unwrap();
   assert!(
     !claude_code::claude_compaction::expired_cache_compaction_wanted(

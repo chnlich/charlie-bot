@@ -25,9 +25,9 @@ pub fn user_devin_config_path() -> io::Result<PathBuf> {
   let config_home = match std::env::var_os("XDG_CONFIG_HOME").filter(|value| !value.is_empty()) {
     Some(config_home) => PathBuf::from(config_home),
     None => {
-      let home = paths::process_home()
-        .filter(|home| !home.is_empty())
-        .ok_or_else(|| io::Error::other("HOME is unset, so the Devin config file cannot be located"))?;
+      let home = paths::process_home().filter(|home| !home.is_empty()).ok_or_else(|| {
+        io::Error::other("HOME is unset, so the Devin config file cannot be located")
+      })?;
       PathBuf::from(home).join(".config")
     }
   };
@@ -40,9 +40,9 @@ pub fn devin_session_database() -> io::Result<PathBuf> {
   let data_home = match std::env::var_os("XDG_DATA_HOME").filter(|value| !value.is_empty()) {
     Some(data_home) => PathBuf::from(data_home),
     None => {
-      let home = paths::process_home()
-        .filter(|home| !home.is_empty())
-        .ok_or_else(|| io::Error::other("HOME is unset, so the Devin session store cannot be located"))?;
+      let home = paths::process_home().filter(|home| !home.is_empty()).ok_or_else(|| {
+        io::Error::other("HOME is unset, so the Devin session store cannot be located")
+      })?;
       PathBuf::from(home).join(".local/share")
     }
   };
@@ -51,8 +51,9 @@ pub fn devin_session_database() -> io::Result<PathBuf> {
 
 /// The Devin config path in the CharlieBot session directory that owns `run_dir`.
 pub fn session_devin_config_path(run_dir: &Path) -> io::Result<PathBuf> {
-  let session_dir = layout::session_dir_of_run(run_dir)
-    .ok_or_else(|| io::Error::other(format!("Devin run directory {} is not under data/runs", run_dir.display())))?;
+  let session_dir = layout::session_dir_of_run(run_dir).ok_or_else(|| {
+    io::Error::other(format!("Devin run directory {} is not under data/runs", run_dir.display()))
+  })?;
   Ok(session_dir.join("devin_config.json"))
 }
 
@@ -60,17 +61,21 @@ pub fn session_devin_config_path(run_dir: &Path) -> io::Result<PathBuf> {
 /// reads it) with the scan guard and the cap's `exec` entry appended to its `PreToolUse` hooks, in that order.
 pub fn write_devin_config(target: &Path, user_config: &Path) -> io::Result<()> {
   let mut root = match fs::read_to_string(user_config) {
-    Ok(text) => serde_json::from_str::<Value>(&text)
-      .map_err(|error| io::Error::other(format!("Devin config {} is not JSON: {error}", user_config.display())))?,
+    Ok(text) => serde_json::from_str::<Value>(&text).map_err(|error| {
+      io::Error::other(format!("Devin config {} is not JSON: {error}", user_config.display()))
+    })?,
     Err(error) if error.kind() == ErrorKind::NotFound => Value::Object(Map::new()),
     Err(error) => return Err(error),
   };
-  let config = root
-    .as_object_mut()
-    .ok_or_else(|| io::Error::other(format!("Devin config {} is not a JSON object", user_config.display())))?;
+  let config = root.as_object_mut().ok_or_else(|| {
+    io::Error::other(format!("Devin config {} is not a JSON object", user_config.display()))
+  })?;
   let hooks = config.entry("hooks").or_insert_with(|| json!({}));
   let hooks = hooks.as_object_mut().ok_or_else(|| {
-    io::Error::other(format!("the hooks of Devin config {} are not an object", user_config.display()))
+    io::Error::other(format!(
+      "the hooks of Devin config {} are not an object",
+      user_config.display()
+    ))
   })?;
   let pre_tool_use = hooks.entry(PRE_TOOL_USE_HOOK_EVENT).or_insert_with(|| json!([]));
   pre_tool_use
@@ -103,7 +108,10 @@ mod tests {
     let target = dir.path().join("devin_config.json");
     write_devin_config(&target, &dir.path().join("missing/config.json")).unwrap();
     let written: Value = serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
-    assert_eq!(written, json!({"hooks": {"PreToolUse": [scan_guard_entry(), pre_tool_use_entry("exec")]}}));
+    assert_eq!(
+      written,
+      json!({"hooks": {"PreToolUse": [scan_guard_entry(), pre_tool_use_entry("exec")]}})
+    );
   }
 
   #[test]
@@ -135,7 +143,10 @@ mod tests {
   #[test]
   fn the_per_launch_config_lives_in_its_session_directory() {
     let run_dir = Path::new("/profile/sessions/session-1/data/runs/run-1");
-    assert_eq!(session_devin_config_path(run_dir).unwrap(), Path::new("/profile/sessions/session-1/devin_config.json"));
+    assert_eq!(
+      session_devin_config_path(run_dir).unwrap(),
+      Path::new("/profile/sessions/session-1/devin_config.json")
+    );
   }
 
   #[test]

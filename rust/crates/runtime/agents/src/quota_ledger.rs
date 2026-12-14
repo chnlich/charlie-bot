@@ -18,7 +18,8 @@ use std::time::SystemTime;
 
 use anyhow::{Context, bail};
 use charliebot_core::event_types::{
-  QUOTA_REASON_ACCESS_REFUSED, QUOTA_REASON_ITERATION_FAILURE, QUOTA_REASON_QUOTA_ERROR, QUOTA_REASON_TIMEOUT,
+  QUOTA_REASON_ACCESS_REFUSED, QUOTA_REASON_ITERATION_FAILURE, QUOTA_REASON_QUOTA_ERROR,
+  QUOTA_REASON_TIMEOUT,
 };
 use charliebot_core::fsutil;
 use charliebot_core::fsutil::ExclusiveLock;
@@ -162,7 +163,11 @@ impl QuotaLedger {
   }
 
   /// The entry that holds the bucket out at `now`, if any.
-  pub fn active(&self, key: &QuotaBucketKey, now: UtcDateTime) -> anyhow::Result<Option<LedgerEntry>> {
+  pub fn active(
+    &self,
+    key: &QuotaBucketKey,
+    now: UtcDateTime,
+  ) -> anyhow::Result<Option<LedgerEntry>> {
     Ok(self.stored(key)?.filter(|entry| entry.out_until > now))
   }
 
@@ -200,7 +205,8 @@ impl QuotaLedger {
     resets_at: Option<UtcDateTime>,
     now: UtcDateTime,
   ) -> anyhow::Result<LedgerEntry> {
-    let out_until = resets_at.unwrap_or_else(|| UtcDateTime::from(now.into_inner() + DEFAULT_COOLDOWN));
+    let out_until =
+      resets_at.unwrap_or_else(|| UtcDateTime::from(now.into_inner() + DEFAULT_COOLDOWN));
     let _lock = self.lock()?;
     let mut buckets = self.read()?;
     let before = buckets.len();
@@ -233,7 +239,8 @@ impl QuotaLedger {
 
   /// Take the exclusive lock that serializes every process's read-merge-write of the ledger file.
   fn lock(&self) -> anyhow::Result<ExclusiveLock> {
-    let file_name = self.path.file_name().expect("the ledger path names a file").to_string_lossy().into_owned();
+    let file_name =
+      self.path.file_name().expect("the ledger path names a file").to_string_lossy().into_owned();
     let lock_path = self.path.with_file_name(format!("{file_name}{LOCK_SUFFIX}"));
     fs::create_dir_all(self.path.parent().expect("the ledger path has a state directory"))?;
     fsutil::lock_exclusive(&lock_path).with_context(|| format!("locking {}", self.path.display()))
@@ -252,7 +259,9 @@ impl QuotaLedger {
     };
     let identity = FileIdentity {
       inode: metadata.ino(),
-      mtime: metadata.modified().with_context(|| format!("reading the mtime of {}", self.path.display()))?,
+      mtime: metadata
+        .modified()
+        .with_context(|| format!("reading the mtime of {}", self.path.display()))?,
     };
     if let Some(cached) = cache.as_ref()
       && cached.identity == identity
@@ -268,7 +277,8 @@ impl QuotaLedger {
   fn write(&self, buckets: BTreeMap<QuotaBucketKey, LedgerEntry>) -> anyhow::Result<()> {
     let file = LedgerFile { version: LEDGER_VERSION, buckets };
     let text = serde_json::to_string_pretty(&file).context("serializing the quota ledger")?;
-    fsutil::atomic_write_text_synced(&self.path, &text).with_context(|| format!("writing {}", self.path.display()))?;
+    fsutil::atomic_write_text_synced(&self.path, &text)
+      .with_context(|| format!("writing {}", self.path.display()))?;
     *self.cache.lock().expect("the quota ledger cache is not poisoned") = None;
     Ok(())
   }
@@ -277,9 +287,14 @@ impl QuotaLedger {
 /// Parse the ledger file. Corrupt JSON, an unknown version, or any read error is an error that names the file.
 fn parse(path: &Path) -> anyhow::Result<BTreeMap<QuotaBucketKey, LedgerEntry>> {
   let text = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-  let file: LedgerFile = serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+  let file: LedgerFile =
+    serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
   if file.version != LEDGER_VERSION {
-    bail!("{} has ledger version {}; this server reads version {LEDGER_VERSION}", path.display(), file.version);
+    bail!(
+      "{} has ledger version {}; this server reads version {LEDGER_VERSION}",
+      path.display(),
+      file.version
+    );
   }
   Ok(file.buckets)
 }
@@ -296,7 +311,11 @@ mod tests {
   }
 
   fn bucket(index: usize) -> QuotaBucketKey {
-    QuotaBucketKey::Account { provider: "claude".into(), account: format!("t{index}"), scope: "*".into() }
+    QuotaBucketKey::Account {
+      provider: "claude".into(),
+      account: format!("t{index}"),
+      scope: "*".into(),
+    }
   }
 
   fn ledger_path(home: &Path) -> PathBuf {
@@ -317,11 +336,20 @@ mod tests {
     let ledger = QuotaLedger::open(home.path());
     let now = at("2026-12-04T10:00:00Z");
     let entry = ledger
-      .record(bucket(0), CooldownReason::QuotaError, "rate limit", Some(at("2026-12-04T19:00:00Z")), now)
+      .record(
+        bucket(0),
+        CooldownReason::QuotaError,
+        "rate limit",
+        Some(at("2026-12-04T19:00:00Z")),
+        now,
+      )
       .unwrap();
     assert_eq!(entry.out_until, at("2026-12-04T19:00:00Z"));
     assert!(ledger.active(&bucket(0), at("2026-12-04T18:59:00Z")).unwrap().is_some());
-    assert!(ledger.active(&bucket(0), at("2026-12-04T19:00:00Z")).unwrap().is_none(), "the reset ends the cooldown");
+    assert!(
+      ledger.active(&bucket(0), at("2026-12-04T19:00:00Z")).unwrap().is_none(),
+      "the reset ends the cooldown"
+    );
   }
 
   #[test]
@@ -341,14 +369,34 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let ledger = QuotaLedger::open(home.path());
     let now = at("2026-12-04T10:00:00Z");
-    ledger.record(bucket(0), CooldownReason::QuotaError, "first", Some(at("2026-12-04T19:00:00Z")), now).unwrap();
-    let earlier =
-      ledger.record(bucket(0), CooldownReason::QuotaError, "earlier", Some(at("2026-12-04T18:00:00Z")), now).unwrap();
-    assert_eq!(earlier.out_until, at("2026-12-04T19:00:00Z"), "an earlier end does not shorten the cooldown");
+    ledger
+      .record(bucket(0), CooldownReason::QuotaError, "first", Some(at("2026-12-04T19:00:00Z")), now)
+      .unwrap();
+    let earlier = ledger
+      .record(
+        bucket(0),
+        CooldownReason::QuotaError,
+        "earlier",
+        Some(at("2026-12-04T18:00:00Z")),
+        now,
+      )
+      .unwrap();
+    assert_eq!(
+      earlier.out_until,
+      at("2026-12-04T19:00:00Z"),
+      "an earlier end does not shorten the cooldown"
+    );
     assert_eq!(earlier.detail, "first");
 
-    let later =
-      ledger.record(bucket(0), CooldownReason::AccessRefused, "later", Some(at("2026-12-04T20:00:00Z")), now).unwrap();
+    let later = ledger
+      .record(
+        bucket(0),
+        CooldownReason::AccessRefused,
+        "later",
+        Some(at("2026-12-04T20:00:00Z")),
+        now,
+      )
+      .unwrap();
     assert_eq!(later.out_until, at("2026-12-04T20:00:00Z"));
     assert_eq!(later.reason, CooldownReason::AccessRefused);
   }
@@ -358,9 +406,28 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let ledger = QuotaLedger::open(home.path());
     let now = at("2026-12-04T10:00:00Z");
-    ledger.record(bucket(0), CooldownReason::QuotaError, "expired", Some(at("2026-12-04T09:00:00Z")), now).unwrap();
-    ledger.record(bucket(1), CooldownReason::QuotaError, "active", Some(at("2026-12-04T19:00:00Z")), now).unwrap();
-    assert!(ledger.stored(&bucket(0)).unwrap().is_none(), "the record of the next write removes the passed cooldown");
+    ledger
+      .record(
+        bucket(0),
+        CooldownReason::QuotaError,
+        "expired",
+        Some(at("2026-12-04T09:00:00Z")),
+        now,
+      )
+      .unwrap();
+    ledger
+      .record(
+        bucket(1),
+        CooldownReason::QuotaError,
+        "active",
+        Some(at("2026-12-04T19:00:00Z")),
+        now,
+      )
+      .unwrap();
+    assert!(
+      ledger.stored(&bucket(0)).unwrap().is_none(),
+      "the record of the next write removes the passed cooldown"
+    );
     assert!(ledger.stored(&bucket(1)).unwrap().is_some());
   }
 
@@ -369,14 +436,41 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let ledger = QuotaLedger::open(home.path());
     let now = at("2026-12-04T10:00:00Z");
-    let login =
-      |scope: &str| QuotaBucketKey::Account { provider: "claude".into(), account: "ext-3".into(), scope: scope.into() };
-    ledger.record(login("*"), CooldownReason::QuotaError, "all", Some(at("2026-12-04T11:00:00Z")), now).unwrap();
-    ledger.record(login("opus"), CooldownReason::QuotaError, "opus", Some(at("2026-12-04T12:00:00Z")), now).unwrap();
+    let login = |scope: &str| QuotaBucketKey::Account {
+      provider: "claude".into(),
+      account: "ext-3".into(),
+      scope: scope.into(),
+    };
     ledger
-      .record(login("sonnet"), CooldownReason::QuotaError, "passed", Some(at("2026-12-04T09:30:00Z")), now)
+      .record(login("*"), CooldownReason::QuotaError, "all", Some(at("2026-12-04T11:00:00Z")), now)
       .unwrap();
-    ledger.record(bucket(0), CooldownReason::QuotaError, "other login", Some(at("2026-12-04T11:00:00Z")), now).unwrap();
+    ledger
+      .record(
+        login("opus"),
+        CooldownReason::QuotaError,
+        "opus",
+        Some(at("2026-12-04T12:00:00Z")),
+        now,
+      )
+      .unwrap();
+    ledger
+      .record(
+        login("sonnet"),
+        CooldownReason::QuotaError,
+        "passed",
+        Some(at("2026-12-04T09:30:00Z")),
+        now,
+      )
+      .unwrap();
+    ledger
+      .record(
+        bucket(0),
+        CooldownReason::QuotaError,
+        "other login",
+        Some(at("2026-12-04T11:00:00Z")),
+        now,
+      )
+      .unwrap();
     ledger
       .record(
         QuotaBucketKey::Endpoint { provider: "claude".into(), endpoint: "oauth_refresh".into() },
@@ -396,7 +490,9 @@ mod tests {
       })
       .collect::<Vec<_>>();
     assert_eq!(scopes, [("*", CooldownReason::QuotaError), ("opus", CooldownReason::QuotaError)]);
-    assert!(ledger.active_for_account("claude", "ext-3", at("2026-12-04T11:00:00Z")).unwrap().len() == 1);
+    assert!(
+      ledger.active_for_account("claude", "ext-3", at("2026-12-04T11:00:00Z")).unwrap().len() == 1
+    );
   }
 
   #[test]
@@ -421,7 +517,11 @@ mod tests {
     assert!(restarted.active(&bucket(0), now).unwrap().is_some());
 
     QuotaLedger::open(home.path()).clear(&bucket(0)).unwrap();
-    assert_eq!(restarted.active(&bucket(0), now).unwrap(), None, "the cached copy reloads after the rewrite");
+    assert_eq!(
+      restarted.active(&bucket(0), now).unwrap(),
+      None,
+      "the cached copy reloads after the rewrite"
+    );
   }
 
   #[test]
@@ -485,7 +585,9 @@ mod tests {
     let ledger = QuotaLedger::open(Path::new(&home));
     let now = at("2026-12-04T10:00:00Z");
     for entry in 0..20 {
-      ledger.record(bucket(index * 100 + entry), CooldownReason::QuotaError, "child", None, now).unwrap();
+      ledger
+        .record(bucket(index * 100 + entry), CooldownReason::QuotaError, "child", None, now)
+        .unwrap();
     }
   }
 

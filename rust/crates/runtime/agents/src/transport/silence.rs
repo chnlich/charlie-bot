@@ -58,19 +58,24 @@ impl Drop for TestSilenceLimit {
 #[cfg(any(test, feature = "test-support"))]
 pub fn test_silence_limit(raw_log: &Path, limit: Duration) -> anyhow::Result<TestSilenceLimit> {
   anyhow::ensure!(!limit.is_zero(), "test silence limit must be positive");
-  let mut limits =
-    TEST_SILENCE_LIMITS.get_or_init(Default::default).lock().expect("test silence limit registry is not poisoned");
-  anyhow::ensure!(!limits.contains_key(raw_log), "test silence limit already exists for {}", raw_log.display());
+  let mut limits = TEST_SILENCE_LIMITS
+    .get_or_init(Default::default)
+    .lock()
+    .expect("test silence limit registry is not poisoned");
+  anyhow::ensure!(
+    !limits.contains_key(raw_log),
+    "test silence limit already exists for {}",
+    raw_log.display()
+  );
   limits.insert(raw_log.to_path_buf(), limit);
   Ok(TestSilenceLimit(raw_log.to_path_buf()))
 }
 
 fn silence_limit(_raw_log: &Path) -> Duration {
   #[cfg(any(test, feature = "test-support"))]
-  if let Some(limit) = TEST_SILENCE_LIMITS
-    .get()
-    .and_then(|limits| limits.lock().expect("test silence limit registry is not poisoned").get(_raw_log).copied())
-  {
+  if let Some(limit) = TEST_SILENCE_LIMITS.get().and_then(|limits| {
+    limits.lock().expect("test silence limit registry is not poisoned").get(_raw_log).copied()
+  }) {
     return limit;
   }
   TURN_SILENCE_LIMIT
@@ -122,8 +127,12 @@ impl ProgressSource {
   pub fn last_progress(&self) -> Result<Option<SystemTime>> {
     match self {
       Self::RawLog(path) => match std::fs::metadata(path) {
-        Ok(metadata) => Ok(Some(metadata.modified().with_context(|| format!("reading mtime of {}", path.display()))?)),
-        Err(error) => Err(error).with_context(|| format!("reading progress of raw log {}", path.display())),
+        Ok(metadata) => Ok(Some(
+          metadata.modified().with_context(|| format!("reading mtime of {}", path.display()))?,
+        )),
+        Err(error) => {
+          Err(error).with_context(|| format!("reading progress of raw log {}", path.display()))
+        }
       },
       Self::SessionStore(session) => session_store_progress(session),
     }
@@ -133,13 +142,18 @@ impl ProgressSource {
 /// Open the Devin session store read-only, or `None` when Devin has not created it yet: a fresh host or a clean
 /// environment has no session before its first Devin turn. An existing store that cannot be opened is an error.
 fn open_session_store(database: &Path) -> Result<Option<Connection>> {
-  let exists = database.try_exists().with_context(|| format!("checking session store {}", database.display()))?;
+  let exists = database
+    .try_exists()
+    .with_context(|| format!("checking session store {}", database.display()))?;
   if !exists {
     return Ok(None);
   }
-  Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
-    .map(Some)
-    .with_context(|| format!("opening session store {} read-only", database.display()))
+  Connection::open_with_flags(
+    database,
+    OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+  )
+  .map(Some)
+  .with_context(|| format!("opening session store {} read-only", database.display()))
 }
 
 /// The latest of a session's message-node times (epoch seconds) and live-row start times (RFC 3339). A session row
@@ -149,8 +163,10 @@ fn session_store_progress(session: &DevinSession) -> Result<Option<SystemTime>> 
   let session_id = match &session.native_session_id {
     Some(session_id) => Some(session_id.clone()),
     None => {
-      let new_session = session.new_session.as_ref().context("Devin run has no session identity selector")?;
-      let mut resolved_id = new_session.resolved_id.lock().expect("Devin session identity mutex is not poisoned");
+      let new_session =
+        session.new_session.as_ref().context("Devin run has no session identity selector")?;
+      let mut resolved_id =
+        new_session.resolved_id.lock().expect("Devin session identity mutex is not poisoned");
       if resolved_id.is_none() {
         *resolved_id = find_new_devin_session(&connection, new_session)?;
       }
@@ -159,13 +175,19 @@ fn session_store_progress(session: &DevinSession) -> Result<Option<SystemTime>> 
   };
   let Some(session_id) = session_id else { return Ok(None) };
   let found: bool = connection
-    .query_row("SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1)", [&session_id], |row| row.get(0))
+    .query_row("SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1)", [&session_id], |row| {
+      row.get(0)
+    })
     .with_context(|| format!("checking Devin session {session_id}"))?;
   if !found {
     return Ok(None);
   }
   let latest_node: Option<i64> = connection
-    .query_row("SELECT MAX(created_at) FROM message_nodes WHERE session_id = ?1", [&session_id], |row| row.get(0))
+    .query_row(
+      "SELECT MAX(created_at) FROM message_nodes WHERE session_id = ?1",
+      [&session_id],
+      |row| row.get(0),
+    )
     .with_context(|| format!("reading message nodes of session {session_id}"))?;
   let mut latest = match latest_node {
     Some(seconds) => Some(
@@ -183,7 +205,8 @@ fn session_store_progress(session: &DevinSession) -> Result<Option<SystemTime>> 
     .with_context(|| format!("reading live row times of session {session_id}"))?;
   for row in rows {
     let text = row.with_context(|| format!("reading live row time of session {session_id}"))?;
-    let started = OffsetDateTime::parse(&text, &Rfc3339).with_context(|| format!("parsing live row time {text}"))?;
+    let started = OffsetDateTime::parse(&text, &Rfc3339)
+      .with_context(|| format!("parsing live row time {text}"))?;
     let time = SystemTime::from(started);
     latest = Some(latest.map_or(time, |current| current.max(time)));
   }
@@ -199,16 +222,22 @@ fn existing_devin_sessions(
   run_started_at: SystemTime,
 ) -> Result<HashSet<String>> {
   let Some(connection) = open_session_store(database)? else { return Ok(HashSet::new()) };
+  let started_seconds = run_started_at
+    .duration_since(UNIX_EPOCH)
+    .context("run start time precedes the Unix epoch")?
+    .as_secs();
   let started_seconds =
-    run_started_at.duration_since(UNIX_EPOCH).context("run start time precedes the Unix epoch")?.as_secs();
-  let started_seconds = i64::try_from(started_seconds).context("run start time exceeds Devin's timestamp range")?;
+    i64::try_from(started_seconds).context("run start time exceeds Devin's timestamp range")?;
   let mut statement = connection
-    .prepare("SELECT id FROM sessions WHERE working_directory = ?1 AND model = ?2 AND created_at >= ?3")
+    .prepare(
+      "SELECT id FROM sessions WHERE working_directory = ?1 AND model = ?2 AND created_at >= ?3",
+    )
     .context("preparing Devin existing-session lookup")?;
   let rows = statement
-    .query_map(rusqlite::params![working_directory.to_string_lossy(), model, started_seconds], |row| {
-      row.get::<_, String>(0)
-    })
+    .query_map(
+      rusqlite::params![working_directory.to_string_lossy(), model, started_seconds],
+      |row| row.get::<_, String>(0),
+    )
     .context("querying Devin existing sessions")?;
   rows.map(|row| row.context("reading Devin existing-session id")).collect()
 }
@@ -242,10 +271,17 @@ struct TurnWatchSpec<'a> {
   started_at: SystemTime,
 }
 
-fn find_new_devin_session(connection: &Connection, new_session: &NewDevinSession) -> Result<Option<String>> {
+fn find_new_devin_session(
+  connection: &Connection,
+  new_session: &NewDevinSession,
+) -> Result<Option<String>> {
+  let started_seconds = new_session
+    .run_started_at
+    .duration_since(UNIX_EPOCH)
+    .context("run start time precedes the Unix epoch")?
+    .as_secs();
   let started_seconds =
-    new_session.run_started_at.duration_since(UNIX_EPOCH).context("run start time precedes the Unix epoch")?.as_secs();
-  let started_seconds = i64::try_from(started_seconds).context("run start time exceeds Devin's timestamp range")?;
+    i64::try_from(started_seconds).context("run start time exceeds Devin's timestamp range")?;
   let mut statement = connection
     .prepare(
       "SELECT id FROM sessions WHERE working_directory = ?1 AND model = ?2 AND created_at >= ?3 \
@@ -254,14 +290,19 @@ fn find_new_devin_session(connection: &Connection, new_session: &NewDevinSession
     .context("preparing Devin new-session lookup")?;
   let rows = statement
     .query_map(
-      rusqlite::params![new_session.working_directory.to_string_lossy(), new_session.model, started_seconds],
+      rusqlite::params![
+        new_session.working_directory.to_string_lossy(),
+        new_session.model,
+        started_seconds
+      ],
       |row| row.get::<_, String>(0),
     )
     .context("querying Devin new sessions")?;
   let mut candidates = Vec::with_capacity(2);
   for row in rows {
     let session_id = row.context("reading Devin new-session candidate")?;
-    if !new_session.sessions_present_at_start.as_ref().is_some_and(|ids| ids.contains(&session_id)) {
+    if !new_session.sessions_present_at_start.as_ref().is_some_and(|ids| ids.contains(&session_id))
+    {
       candidates.push(session_id);
       if candidates.len() == 2 {
         break;
@@ -293,7 +334,15 @@ pub fn turn_watch(
   started_at: SystemTime,
 ) -> Result<Option<Arc<SilenceWatch>>> {
   turn_watch_with_session_snapshot(
-    TurnWatchSpec { transport, raw_log, store, native_session_id, working_directory, model, started_at },
+    TurnWatchSpec {
+      transport,
+      raw_log,
+      store,
+      native_session_id,
+      working_directory,
+      model,
+      started_at,
+    },
     true,
   )
 }
@@ -310,7 +359,15 @@ pub fn reattached_turn_watch(
   started_at: SystemTime,
 ) -> Result<Option<Arc<SilenceWatch>>> {
   turn_watch_with_session_snapshot(
-    TurnWatchSpec { transport, raw_log, store, native_session_id, working_directory, model, started_at },
+    TurnWatchSpec {
+      transport,
+      raw_log,
+      store,
+      native_session_id,
+      working_directory,
+      model,
+      started_at,
+    },
     false,
   )
 }
@@ -319,15 +376,26 @@ fn turn_watch_with_session_snapshot(
   spec: TurnWatchSpec<'_>,
   snapshot_existing: bool,
 ) -> Result<Option<Arc<SilenceWatch>>> {
-  let TurnWatchSpec { transport, raw_log, store, native_session_id, working_directory, model, started_at } = spec;
+  let TurnWatchSpec {
+    transport,
+    raw_log,
+    store,
+    native_session_id,
+    working_directory,
+    model,
+    started_at,
+  } = spec;
   let source = match transport {
-    TransportKind::RawLog | TransportKind::Serve => return Ok(Some(raw_log_watch(raw_log, started_at))),
+    TransportKind::RawLog | TransportKind::Serve => {
+      return Ok(Some(raw_log_watch(raw_log, started_at)));
+    }
     TransportKind::FinalStdout => {
       let database = store.context("FinalStdout transport has no session store")?;
       let new_session = native_session_id
         .is_none()
         .then(|| {
-          let model = model.context("FinalStdout run has no native id or model for new-session lookup")?;
+          let model =
+            model.context("FinalStdout run has no native id or model for new-session lookup")?;
           new_devin_session(&database, working_directory, model, started_at, snapshot_existing)
         })
         .transpose()?;
@@ -343,7 +411,11 @@ fn turn_watch_with_session_snapshot(
 
 /// The silence rule of a turn whose progress is its raw log: a RawLog or Serve turn.
 pub fn raw_log_watch(raw_log: &Path, started_at: SystemTime) -> Arc<SilenceWatch> {
-  Arc::new(SilenceWatch::new(ProgressSource::RawLog(raw_log.to_path_buf()), started_at, silence_limit(raw_log)))
+  Arc::new(SilenceWatch::new(
+    ProgressSource::RawLog(raw_log.to_path_buf()),
+    started_at,
+    silence_limit(raw_log),
+  ))
 }
 
 /// End a silent turn through its transport and its private process group. A process that exited or changed identity
@@ -395,9 +467,9 @@ pub async fn terminate_confirmed_silent_turn(
   is_alive: impl FnMut() -> bool,
   serve: Option<&dyn ServeTransport>,
 ) -> Result<bool> {
-  terminate_silent_turn(identity, is_alive, serve)
-    .await
-    .map_err(|error| anyhow::Error::new(SilentTurnError(format!("{message}; termination failed: {error:#}"))))
+  terminate_silent_turn(identity, is_alive, serve).await.map_err(|error| {
+    anyhow::Error::new(SilentTurnError(format!("{message}; termination failed: {error:#}")))
+  })
 }
 
 /// Supervise a Serve turn while it follows its raw log, then end only that turn and its private relay when silent.
@@ -437,8 +509,13 @@ where
         }
         _ = std::future::ready(()) => {}
       }
-      if terminate_confirmed_silent_turn(&message, &identity, || is_alive() && !cancelled(), Some(serve.as_ref()))
-        .await?
+      if terminate_confirmed_silent_turn(
+        &message,
+        &identity,
+        || is_alive() && !cancelled(),
+        Some(serve.as_ref()),
+      )
+      .await?
       {
         silence_message = Some(message);
         break;
@@ -455,7 +532,10 @@ where
 
 /// The liveness that a wait on a turn uses: `is_alive`, narrowed by the silence rule when the turn has a `watch`. Once
 /// the rule ends the turn, the liveness is false and the watch's `end` holds the message.
-pub fn judged_alive(watch: Option<Arc<SilenceWatch>>, is_alive: impl Fn() -> bool) -> impl Fn() -> bool {
+pub fn judged_alive(
+  watch: Option<Arc<SilenceWatch>>,
+  is_alive: impl Fn() -> bool,
+) -> impl Fn() -> bool {
   move || {
     let alive = is_alive();
     watch.as_ref().map_or(alive, |watch| watch.keeps_running(alive))
@@ -590,13 +670,16 @@ impl SilenceWatch {
   /// clock reading it is judged against. A failed read ends the turn with the read's error, because the rule then
   /// cannot tell whether the turn is making progress.
   fn limit_message(&self, clock: impl FnOnce() -> SystemTime) -> Result<Option<String>> {
-    let last = self.source.last_progress()?.map_or(self.started_at, |time| time.max(self.started_at));
+    let last =
+      self.source.last_progress()?.map_or(self.started_at, |time| time.max(self.started_at));
     let now = clock();
-    let silent = now.duration_since(last).context("system clock precedes the last progress time")?;
+    let silent =
+      now.duration_since(last).context("system clock precedes the last progress time")?;
     if silent < self.limit {
       return Ok(None);
     }
-    let last_text = OffsetDateTime::from(last).format(&Rfc3339).context("formatting last progress time")?;
+    let last_text =
+      OffsetDateTime::from(last).format(&Rfc3339).context("formatting last progress time")?;
     Ok(Some(format!(
       "agent turn ended at the silence limit: no progress for {} s; last progress at {last_text}",
       self.limit.as_secs()

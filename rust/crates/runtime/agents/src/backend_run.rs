@@ -13,7 +13,9 @@ use charliebot_core::backend_types as type_names;
 use charliebot_core::config::BackendOption;
 use charliebot_core::event_types;
 use charliebot_services::RuntimeHooks;
-use charliebot_services::backend::{CLAUDE_CONFIG_DIR_FIELD, CLAUDE_SESSION_ID_FIELD, Env, LaunchArgs};
+use charliebot_services::backend::{
+  CLAUDE_CONFIG_DIR_FIELD, CLAUDE_SESSION_ID_FIELD, Env, LaunchArgs,
+};
 use charliebot_store::run_records::RAW_LOG_NAME;
 use serde_json::{Map, Value};
 
@@ -78,7 +80,9 @@ fn launch_for_option(
 ) -> (Option<String>, LaunchArgs) {
   let (session_id, run_id) = start.ids();
   let mut launch = match option.backend_type.as_str() {
-    type_names::CC_CLAUDE | type_names::CC_ANTHROPIC_COMPATIBLE | type_names::CC_OPENAI_COMPATIBLE => {
+    type_names::CC_CLAUDE
+    | type_names::CC_ANTHROPIC_COMPATIBLE
+    | type_names::CC_OPENAI_COMPATIBLE => {
       let mut launch = LaunchArgs {
         extra_flags: Vec::new(),
         buffer_limit: None,
@@ -172,7 +176,8 @@ pub async fn run_built(
   request.child_env_policy = ChildEnvPolicy::Inherited;
   request.environment_overlay = login;
   request.on_event = Arc::new(move |event| {
-    if event.get("type").and_then(Value::as_str) == Some(charliebot_core::event_types::SESSION_ATTACHED)
+    if event.get("type").and_then(Value::as_str)
+      == Some(charliebot_core::event_types::SESSION_ATTACHED)
       && let Some(id) = event.get("session_id").and_then(Value::as_str).filter(|id| !id.is_empty())
     {
       *attached_slot.lock().expect("attached session lock is not poisoned") = Some(id.to_string());
@@ -212,7 +217,11 @@ pub async fn one_shot_once(
 }
 
 /// Refuses a backend type without a native tool-less one-shot before its factory runs.
-fn require_tool_less_one_shot(registry: &RuntimeHooks, option_id: &str, backend_type: &str) -> anyhow::Result<()> {
+fn require_tool_less_one_shot(
+  registry: &RuntimeHooks,
+  option_id: &str,
+  backend_type: &str,
+) -> anyhow::Result<()> {
   if !registry.backend_type_has_tool_less_one_shot(backend_type) {
     bail!(
       "option {option_id} ({backend_type}) has no one-shot without tools, so backend run --one-shot refuses it: it \
@@ -311,23 +320,33 @@ mod tests {
     let stream = "printf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"intermediate\"}]}}' '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"the answer\"}]}}' '{\"type\":\"result\",\"result\":\"the answer\"}'";
     let events = cwd.join("events.ndjson");
     let report =
-      run_built(scripted(stream), &base_env, "prompt".into(), cwd.clone(), Env::new(), &events).await.unwrap();
+      run_built(scripted(stream), &base_env, "prompt".into(), cwd.clone(), Env::new(), &events)
+        .await
+        .unwrap();
     assert_eq!(report.final_text.unwrap(), "the answer");
     assert_eq!(report.exit_code, Some(0));
     let raw = fs::read_to_string(&events).unwrap();
     assert!(raw.contains("intermediate"), "the raw events keep the intermediate text: {raw}");
 
-    let no_result =
-      "printf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"cut off\"}]}}'";
+    let no_result = "printf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"cut off\"}]}}'";
     let unfinished =
-      run_built(scripted(no_result), &base_env, "prompt".into(), cwd.clone(), Env::new(), &events).await.unwrap();
+      run_built(scripted(no_result), &base_env, "prompt".into(), cwd.clone(), Env::new(), &events)
+        .await
+        .unwrap();
     assert_eq!(unfinished.exit_code, Some(0));
     let reason = unfinished.final_text.unwrap_err().to_string();
     assert!(reason.contains("without a final result event"), "{reason}");
 
-    let failing = run_built(scripted("echo reason >&2; exit 3"), &base_env, "prompt".into(), cwd, Env::new(), &events)
-      .await
-      .unwrap();
+    let failing = run_built(
+      scripted("echo reason >&2; exit 3"),
+      &base_env,
+      "prompt".into(),
+      cwd,
+      Env::new(),
+      &events,
+    )
+    .await
+    .unwrap();
     assert_eq!(failing.exit_code, Some(3));
     assert!(failing.final_text.is_err());
     assert!(failing.stderr_text.contains("reason"), "{}", failing.stderr_text);
@@ -350,9 +369,13 @@ mod tests {
     let (sid, launch) = launch_for_option(&base, &start, Some("/tmp/acct"));
     assert_eq!(sid.as_deref(), Some("s1"));
     assert_eq!(launch.backend_kwargs.get("claude_session_id"), Some(&serde_json::json!("s1")));
-    assert_eq!(launch.backend_kwargs.get("claude_config_dir"), Some(&serde_json::json!("/tmp/acct")));
+    assert_eq!(
+      launch.backend_kwargs.get("claude_config_dir"),
+      Some(&serde_json::json!("/tmp/acct"))
+    );
 
-    let openai = BackendOption { backend_type: type_names::CC_OPENAI_COMPATIBLE.into(), ..base.clone() };
+    let openai =
+      BackendOption { backend_type: type_names::CC_OPENAI_COMPATIBLE.into(), ..base.clone() };
     let (sid, launch) = launch_for_option(&openai, &start, None);
     assert_eq!(sid.as_deref(), Some("s1"));
     assert_eq!(launch.backend_kwargs.get("run_id"), Some(&serde_json::json!("r1")));
@@ -427,7 +450,11 @@ mod tests {
     let claude = option_of_type(type_names::CC_CLAUDE);
     let (sid, launch) = launch_for_option(&claude, &start, None);
     assert_eq!(sid.as_deref(), Some("old-session"));
-    assert!(!launch.backend_kwargs.contains_key("claude_session_id"), "{:?}", launch.backend_kwargs);
+    assert!(
+      !launch.backend_kwargs.contains_key("claude_session_id"),
+      "{:?}",
+      launch.backend_kwargs
+    );
     assert_eq!(launch.backend_kwargs.get("run_id"), Some(&serde_json::json!("new-run")));
     let launch = resumed_launch(&registry, &claude, &start, launch).unwrap();
     assert_eq!(launch.extra_flags, ["--resume", "old-session"]);
@@ -504,7 +531,9 @@ mod tests {
       registry: Arc::new(RuntimeHooks::new()),
     };
     let error =
-      one_shot_built("missing-native-option", missing_native, &base_env, "prompt", "system").await.unwrap_err();
+      one_shot_built("missing-native-option", missing_native, &base_env, "prompt", "system")
+        .await
+        .unwrap_err();
     assert!(error.to_string().contains("has no native one-shot path"), "{error:#}");
     assert!(seen_log_dir.lock().unwrap().is_none(), "the tool-capable runner was not started");
   }

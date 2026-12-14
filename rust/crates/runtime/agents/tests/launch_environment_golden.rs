@@ -10,8 +10,8 @@ use charliebot_backends::drivers::claude_code;
 use charliebot_backends::drivers::codex::CodexHost;
 use charliebot_backends::drivers::codex::factory::CodexFactory;
 use charliebot_core::config::{
-  BackendOption, BackendsConfig, CharlieBotConfig, GithubConfig, PathsConfig, Sections, ServerConfig, TelegramConfig,
-  UiConfig,
+  BackendOption, BackendsConfig, CharlieBotConfig, GithubConfig, PathsConfig, Sections,
+  ServerConfig, TelegramConfig, UiConfig,
 };
 use charliebot_services::RuntimeHooks;
 use charliebot_services::backend::{BackendFactory, Env, LaunchArgs};
@@ -46,7 +46,8 @@ fn complete_agent_child_environments_match_recorded_for_each_launch_kind() {
   fs::set_permissions(&cli, permissions).unwrap();
   symlink(env!("CARGO_BIN_EXE_fake_program"), system_bin.join("codex")).unwrap();
   fs::write(system_bin.join("probe.json"), json!({"codex": [{"exit": 0}]}).to_string()).unwrap();
-  let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).unwrap().to_path_buf();
+  let repository =
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).unwrap().to_path_buf();
   let gh_wrapper_dir = charliebot_agents::gh_wrapper::dir_under(&repository);
   let ssh_guard_dir = charliebot_agents::ssh_guard::dir_under(&repository);
   let cases = cases(&venv_bin, &system_bin, &server_bin_dir);
@@ -56,15 +57,21 @@ fn complete_agent_child_environments_match_recorded_for_each_launch_kind() {
   assert_eq!(python_cases.len(), cases.len());
 
   let mut registry = RuntimeHooks::new();
-  registry.install_package("backends.claude_code", |hooks| claude_code::register(hooks).map(|_| ())).unwrap();
+  registry
+    .install_package("backends.claude_code", |hooks| claude_code::register(hooks).map(|_| ()))
+    .unwrap();
   let registry = Arc::new(registry);
   let cfg = main_config();
   let mut rust_cases = Vec::new();
 
   for case in &cases {
-    let rewritten =
-      agent_environment::agent_environment(&case.process_env, &case.server_bin_dir, &gh_wrapper_dir, &ssh_guard_dir)
-        .unwrap();
+    let rewritten = agent_environment::agent_environment(
+      &case.process_env,
+      &case.server_bin_dir,
+      &gh_wrapper_dir,
+      &ssh_guard_dir,
+    )
+    .unwrap();
     let base = rewritten;
     let backend_option = backend_option(case.backend_type);
     let backend = if case.backend_type == "codex" {
@@ -75,19 +82,33 @@ fn complete_agent_child_environments_match_recorded_for_each_launch_kind() {
       .build(Some(&backend_option), &cfg, LaunchArgs::default())
       .unwrap()
     } else {
-      backend_types::build_backend(Arc::clone(&registry), &backend_option, &cfg, LaunchArgs::default()).unwrap().backend
+      backend_types::build_backend(
+        Arc::clone(&registry),
+        &backend_option,
+        &cfg,
+        LaunchArgs::default(),
+      )
+      .unwrap()
+      .backend
     };
     let child_env = match case.launch_kind {
       "tool-capable-one-shot" => {
-        let inherited =
-          launch_loop::build_child_env(&base.values, &registry, ChildEnvPolicy::Inherited, None, &Env::new());
+        let inherited = launch_loop::build_child_env(
+          &base.values,
+          &registry,
+          ChildEnvPolicy::Inherited,
+          None,
+          &Env::new(),
+        );
         backend.prepare_env(inherited).unwrap()
       }
       // The golden option names no account, so the one-shot runs on no account directory.
       "cli-native-one-shot" if case.backend_type == "cc-claude" => {
         claude_code::one_shot_env_from(None, &base.values).unwrap()
       }
-      "cli-native-one-shot" if case.backend_type == "codex" => backend.prepare_env(base.values.clone()).unwrap(),
+      "cli-native-one-shot" if case.backend_type == "codex" => {
+        backend.prepare_env(base.values.clone()).unwrap()
+      }
       "manager-turn" => {
         let overlay = Env::from([
           ("GIT_CEILING_DIRECTORIES".to_string(), "/synthetic/home".to_string()),
@@ -102,14 +123,18 @@ fn complete_agent_child_environments_match_recorded_for_each_launch_kind() {
         );
         backend.prepare_env(inherited).unwrap()
       }
-      "compaction" if case.backend_type == "cc-claude" => claude_code::claude_compaction::compaction_env_from(
-        Path::new("/synthetic/home/accounts/claude-one"),
-        &base.values,
-        RunKind::ManagerTurn,
-        None,
-      )
-      .unwrap(),
-      _ => panic!("unsupported launch kind/backend pair: {}/{}", case.launch_kind, case.backend_type),
+      "compaction" if case.backend_type == "cc-claude" => {
+        claude_code::claude_compaction::compaction_env_from(
+          Path::new("/synthetic/home/accounts/claude-one"),
+          &base.values,
+          RunKind::ManagerTurn,
+          None,
+        )
+        .unwrap()
+      }
+      _ => {
+        panic!("unsupported launch kind/backend pair: {}/{}", case.launch_kind, case.backend_type)
+      }
     };
     if case.launch_kind == "manager-turn" {
       assert_ssh_resolves_to_guard(&child_env["PATH"], &ssh_guard_dir);
@@ -125,8 +150,16 @@ fn complete_agent_child_environments_match_recorded_for_each_launch_kind() {
 }
 
 fn assert_ssh_resolves_to_guard(path: &str, guard_dir: &Path) {
-  let output = std::process::Command::new("/bin/sh").args(["-c", "command -v ssh"]).env("PATH", path).output().unwrap();
-  assert!(output.status.success(), "ssh lookup failed: {}", String::from_utf8_lossy(&output.stderr));
+  let output = std::process::Command::new("/bin/sh")
+    .args(["-c", "command -v ssh"])
+    .env("PATH", path)
+    .output()
+    .unwrap();
+  assert!(
+    output.status.success(),
+    "ssh lookup failed: {}",
+    String::from_utf8_lossy(&output.stderr)
+  );
   assert_eq!(
     String::from_utf8(output.stdout).unwrap().trim(),
     guard_dir.join("ssh").to_str().unwrap(),
@@ -195,8 +228,12 @@ fn replace_fixture_paths(value: &mut Value, replacements: &[(&str, &str)]) {
         *text = text.replace(placeholder, path);
       }
     }
-    Value::Array(values) => values.iter_mut().for_each(|value| replace_fixture_paths(value, replacements)),
-    Value::Object(fields) => fields.values_mut().for_each(|value| replace_fixture_paths(value, replacements)),
+    Value::Array(values) => {
+      values.iter_mut().for_each(|value| replace_fixture_paths(value, replacements))
+    }
+    Value::Object(fields) => {
+      fields.values_mut().for_each(|value| replace_fixture_paths(value, replacements))
+    }
     Value::Null | Value::Bool(_) | Value::Number(_) => {}
   }
 }

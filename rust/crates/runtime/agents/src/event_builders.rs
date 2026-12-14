@@ -93,7 +93,11 @@ pub fn make_compact_boundary_event(trigger: &str, pre_tokens: Option<i64>) -> Va
   })
 }
 
-pub fn make_context_compacted_event(trigger: &str, compact_metadata: Option<Value>, model: Option<&str>) -> Value {
+pub fn make_context_compacted_event(
+  trigger: &str,
+  compact_metadata: Option<Value>,
+  model: Option<&str>,
+) -> Value {
   let mut event = Map::from_iter([
     ("type".to_string(), json!(event_types::CONTEXT_COMPACTED)),
     ("trigger".to_string(), json!(trigger)),
@@ -107,7 +111,11 @@ pub fn make_context_compacted_event(trigger: &str, compact_metadata: Option<Valu
   Value::Object(event)
 }
 
-pub fn make_context_compact_failed_event(error: Option<&str>, model: Option<&str>, trigger: Option<&str>) -> Value {
+pub fn make_context_compact_failed_event(
+  error: Option<&str>,
+  model: Option<&str>,
+  trigger: Option<&str>,
+) -> Value {
   let mut event = Map::from_iter([
     ("type".to_string(), json!(event_types::CONTEXT_COMPACT_FAILED)),
     ("error".to_string(), json!(error)),

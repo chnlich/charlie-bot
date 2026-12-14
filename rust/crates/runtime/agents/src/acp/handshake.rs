@@ -9,7 +9,9 @@ use charliebot_services::midturn_delivery::ExitedProbe;
 use serde_json::{Value, json};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
-use crate::acp::codec::{INITIALIZE_ID, MODEL_ID, SESSION_ID, SharedSession, line_bytes, read_output_before};
+use crate::acp::codec::{
+  INITIALIZE_ID, MODEL_ID, SESSION_ID, SharedSession, line_bytes, read_output_before,
+};
 
 /// How often the handshake reads the raw log for its response.
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -45,7 +47,9 @@ pub async fn run(
 
   let cwd = spec.cwd.to_string_lossy().into_owned();
   let (method, params) = match &spec.start {
-    SessionStart::Load(id) => ("session/load", json!({"sessionId": id, "cwd": cwd, "mcpServers": []})),
+    SessionStart::Load(id) => {
+      ("session/load", json!({"sessionId": id, "cwd": cwd, "mcpServers": []}))
+    }
     SessionStart::New => ("session/new", json!({"cwd": cwd, "mcpServers": []})),
   };
   write_request(stdin, SESSION_ID, method, params).await?;
@@ -70,7 +74,10 @@ async fn write_request(
   params: Value,
 ) -> anyhow::Result<()> {
   let request = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-  stdin.write_all(&line_bytes(&request)).await.with_context(|| format!("writing {method} to ACP agent"))?;
+  stdin
+    .write_all(&line_bytes(&request))
+    .await
+    .with_context(|| format!("writing {method} to ACP agent"))?;
   stdin.flush().await.with_context(|| format!("flushing {method} to ACP agent"))?;
   Ok(())
 }
@@ -78,9 +85,9 @@ async fn write_request(
 /// Waits until the raw log holds the response to request `id`, and returns its result.
 async fn await_result(raw_path: &Path, exited: &ExitedProbe, id: u64) -> anyhow::Result<Value> {
   loop {
-    let response = read_output_before(raw_path, u64::MAX)?
-      .into_iter()
-      .find(|line| line.get("id").and_then(Value::as_u64) == Some(id) && line.get("method").is_none());
+    let response = read_output_before(raw_path, u64::MAX)?.into_iter().find(|line| {
+      line.get("id").and_then(Value::as_u64) == Some(id) && line.get("method").is_none()
+    });
     if let Some(response) = response {
       if let Some(error) = response.get("error") {
         bail!("ACP agent refused request {id}: {error}");

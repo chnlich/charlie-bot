@@ -5,9 +5,13 @@ use std::process::Command;
 use std::time::Duration;
 
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
-use charliebot_agents::transport::identity::{is_run_alive, pin_process_identity, read_host_boot_time};
+use charliebot_agents::transport::identity::{
+  is_run_alive, pin_process_identity, read_host_boot_time,
+};
 use charliebot_agents::transport::kill::{detach, kill_process_group};
-use charliebot_agents::transport::spawn::{AgentChild, RawStdin, SpawnSpec, spawn_one_shot, spawn_raw_log};
+use charliebot_agents::transport::spawn::{
+  AgentChild, RawStdin, SpawnSpec, spawn_one_shot, spawn_raw_log,
+};
 use nix::sys::signal::Signal;
 use time::OffsetDateTime;
 use tokio::runtime::{Builder, Runtime};
@@ -46,11 +50,15 @@ fn assert_pdeath_child_survives_blocking_keep_alive() {
       enable_io_weight: false,
     },
   );
-  let runtime =
-    Builder::new_current_thread().enable_all().thread_keep_alive(Duration::from_millis(100)).build().unwrap();
+  let runtime = Builder::new_current_thread()
+    .enable_all()
+    .thread_keep_alive(Duration::from_millis(100))
+    .build()
+    .unwrap();
   let boot_time = read_host_boot_time().unwrap();
   let started_at = OffsetDateTime::now_utc();
-  let spawned = runtime.block_on(async { spawn_one_shot(&spec, Some(Signal::SIGKILL)).await }).unwrap();
+  let spawned =
+    runtime.block_on(async { spawn_one_shot(&spec, Some(Signal::SIGKILL)).await }).unwrap();
   let child = spawned.child;
   let pid = child.id().unwrap();
   let _guard = ChildGroupGuard { child, pid, runtime: &runtime };
@@ -90,7 +98,11 @@ async fn child_survival_matches_parent_death_policy() {
       .env("CHARLIEBOT_SPAWN_HELPER_IDENTITY", &identity_path)
       .output()
       .unwrap();
-    assert!(output.status.success(), "spawn helper failed:\n{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+      output.status.success(),
+      "spawn helper failed:\n{}",
+      String::from_utf8_lossy(&output.stderr)
+    );
     let identity = fs::read_to_string(identity_path).unwrap();
     let mut fields = identity.split_whitespace();
     let pid = fields.next().unwrap().parse::<u32>().unwrap();
@@ -154,7 +166,8 @@ async fn spawn_and_exit_subprocess_entry() {
     },
   );
   let pid = if mode == "raw" {
-    let child = spawn_raw_log(&spec, &raw_path, &stderr_path, RawStdin::Null, |_| ()).await.unwrap().0.child;
+    let child =
+      spawn_raw_log(&spec, &raw_path, &stderr_path, RawStdin::Null, |_| ()).await.unwrap().0.child;
     let pid = child.id().unwrap();
     detach(child);
     pid

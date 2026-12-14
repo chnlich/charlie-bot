@@ -18,7 +18,9 @@ pub use agy_hooks::AGY_HOOK_KEY;
 pub use call::{REFUSAL_MARKER, call_parent_dir, session_cgroup_dir};
 pub use call_line::{call_command, decode_hex, encode_hex};
 pub use charliebot_core::cgroup::SESSION_CGROUP_ENV;
-pub use deadline::{DEADLINE_EXIT_CODE, FOREGROUND_DEADLINE_SECS, FOREGROUND_STOP_SECS, deadline_error_text};
+pub use deadline::{
+  DEADLINE_EXIT_CODE, FOREGROUND_DEADLINE_SECS, FOREGROUND_STOP_SECS, deadline_error_text,
+};
 pub use hook::HOOK_COMMAND;
 
 #[cfg(test)]
@@ -51,7 +53,9 @@ mod tests {
   fn a_hex_command_round_trips_through_the_call_command() {
     let command = "echo 'BEFORE'; sleep 25 \"x\" && echo \u{e9}";
     let line = call_command(command);
-    let hex = line.strip_prefix("charliebot foreground-call --cmd-hex ").expect("the call line names the entry");
+    let hex = line
+      .strip_prefix("charliebot foreground-call --cmd-hex ")
+      .expect("the call line names the entry");
     assert_eq!(decode_hex(hex).unwrap(), command);
   }
 

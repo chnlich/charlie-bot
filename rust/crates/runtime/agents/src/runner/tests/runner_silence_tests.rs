@@ -45,9 +45,17 @@ async fn a_quiet_command_can_finish_and_a_partial_line_resets_the_silence_limit(
   let root = tempfile::tempdir()?;
   let quiet = root.path().join("quiet");
   std::fs::create_dir_all(&quiet)?;
-  let outcome =
-    run_with_limit(&quiet, "sleep 0.16; printf '%s\\n' '{\"type\":\"result\"}'", Duration::from_millis(300)).await?;
-  assert_eq!(outcome.exit_code, Some(0), "a silent command that completes within the limit is kept");
+  let outcome = run_with_limit(
+    &quiet,
+    "sleep 0.16; printf '%s\\n' '{\"type\":\"result\"}'",
+    Duration::from_millis(300),
+  )
+  .await?;
+  assert_eq!(
+    outcome.exit_code,
+    Some(0),
+    "a silent command that completes within the limit is kept"
+  );
 
   let partial = root.path().join("partial");
   std::fs::create_dir_all(&partial)?;
@@ -98,10 +106,12 @@ async fn a_fresh_silent_backend_run_is_terminated_by_the_shared_silence_limit() 
 
   let error = runner.run(request).await.unwrap_err();
 
-  let message = error.downcast_ref::<silence::SilentTurnError>().expect("silence ending keeps its error type");
+  let message =
+    error.downcast_ref::<silence::SilentTurnError>().expect("silence ending keeps its error type");
   assert!(message.to_string().contains("silence limit"), "{message}");
   assert!(message.to_string().contains("last progress at"), "{message}");
-  let pid = spawned_pid.lock().expect("spawned pid mutex is not poisoned").expect("the backend spawned");
+  let pid =
+    spawned_pid.lock().expect("spawned pid mutex is not poisoned").expect("the backend spawned");
   tokio::time::timeout(Duration::from_secs(2), async {
     while unsafe { libc::kill(-(pid as libc::pid_t), 0) } == 0 {
       tokio::time::sleep(Duration::from_millis(10)).await;

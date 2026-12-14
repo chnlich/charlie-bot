@@ -23,7 +23,8 @@ const ACTIVATION_VARIABLES: [&str; 2] = ["VIRTUAL_ENV", "UV_RUN_RECURSION_DEPTH"
 /// live host config (`spawn_base_environment`) names a command. With no command it uses the host's stored gh login.
 /// Neither an inherited `GH_TOKEN` nor a stale command reaches an agent. The server's own environment and its
 /// non-agent children keep both.
-const GITHUB_ENVIRONMENT_VARIABLES: [&str; 3] = ["GH_TOKEN", "GITHUB_TOKEN", gh_wrapper::TOKEN_COMMAND_VAR];
+const GITHUB_ENVIRONMENT_VARIABLES: [&str; 3] =
+  ["GH_TOKEN", "GITHUB_TOKEN", gh_wrapper::TOKEN_COMMAND_VAR];
 
 /// Rewrite a supplied server environment with the agent `gh` wrapper, the agent `ssh` guard and the running server's
 /// directory first on agent PATH, in that order.
@@ -37,7 +38,9 @@ pub fn agent_environment(
   gh_wrapper::require_installed(gh_wrapper_dir)?;
   ssh_guard::require_installed(ssh_guard_dir)?;
   let Some(path) = inherited.get("PATH") else {
-    bail!("PATH is not set in the server environment; the agent environment places the server binary directory on it");
+    bail!(
+      "PATH is not set in the server environment; the agent environment places the server binary directory on it"
+    );
   };
   let mut values = inherited.clone();
   let names_to_remove = ACTIVATION_VARIABLES.into_iter().chain(GITHUB_ENVIRONMENT_VARIABLES);
@@ -46,7 +49,8 @@ pub fn agent_environment(
   }
   let leading = [gh_wrapper_dir, ssh_guard_dir, server_bin_dir];
   let mut rewritten_entries: Vec<PathBuf> = leading.iter().map(|dir| dir.to_path_buf()).collect();
-  rewritten_entries.extend(env::split_paths(path).filter(|entry| !leading.contains(&entry.as_path())));
+  rewritten_entries
+    .extend(env::split_paths(path).filter(|entry| !leading.contains(&entry.as_path())));
   let rewritten_path = env::join_paths(&rewritten_entries)
     .context("the agent PATH entries join with the path separator")?
     .into_string()
@@ -68,7 +72,8 @@ pub fn agent_environment(
 
 fn require_agent_cli(server_bin_dir: &Path) -> anyhow::Result<()> {
   let cli_path = server_bin_dir.join("charliebot");
-  let metadata = fs::metadata(&cli_path).with_context(|| format!("agent CLI must exist at {}", cli_path.display()))?;
+  let metadata = fs::metadata(&cli_path)
+    .with_context(|| format!("agent CLI must exist at {}", cli_path.display()))?;
   if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
     bail!("agent CLI must be an executable file at {}", cli_path.display());
   }
@@ -94,7 +99,10 @@ pub fn agent_base_environment(
 /// Name the server's checkout in the agent environment as `CHARLIEBOT_REPO_ROOT`, unless the environment already names
 /// one. The screenshots gate of `gh pr merge` reads the CharlieBot repository's origin from that checkout.
 pub fn add_repo_root(base: &mut AgentBaseEnvironment, repo_root: &RepoRoot) {
-  base.values.entry(REPO_ROOT_ENV.to_string()).or_insert_with(|| repo_root.path().to_string_lossy().into_owned());
+  base
+    .values
+    .entry(REPO_ROOT_ENV.to_string())
+    .or_insert_with(|| repo_root.path().to_string_lossy().into_owned());
 }
 
 /// The agent environment of one spawn: the startup environment plus the App token command the live config holds.
@@ -112,7 +120,11 @@ pub fn spawn_base_environment(features: &FeatureContext) -> anyhow::Result<Agent
 
 /// Log the cgroup startup line and sweep the empty session cgroups of `sessions_dir` under an injectable base. Negative
 /// limits are logged as they are. Each spawn applies them as well.
-pub fn run_session_cgroup_startup(base_dir: &Path, sessions_dir: &Path, server: &ServerConfig) -> anyhow::Result<()> {
+pub fn run_session_cgroup_startup(
+  base_dir: &Path,
+  sessions_dir: &Path,
+  server: &ServerConfig,
+) -> anyhow::Result<()> {
   run_session_cgroup_startup_inner(base_dir, sessions_dir, server, None)
 }
 
@@ -139,7 +151,9 @@ fn run_session_cgroup_startup_inner(
 }
 
 /// Log cgroup availability and remove this home's empty stale session cgroups before recovery.
-pub fn session_cgroup_step(features: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<()>> {
+pub fn session_cgroup_step(
+  features: Arc<FeatureContext>,
+) -> BoxFuture<'static, anyhow::Result<()>> {
   Box::pin(async move {
     let cfg = features.config.get()?;
     let stop = features.services.startup_stop.clone();
@@ -156,9 +170,12 @@ pub fn session_cgroup_step(features: Arc<FeatureContext>) -> BoxFuture<'static, 
 fn process_environment() -> anyhow::Result<Env> {
   let mut values = BTreeMap::new();
   for (name, value) in env::vars_os() {
-    let name = name.into_string().map_err(|_| anyhow::anyhow!("the server environment has a non-Unicode name"))?;
-    let value =
-      value.into_string().map_err(|_| anyhow::anyhow!("the server environment variable {name} is not Unicode"))?;
+    let name = name
+      .into_string()
+      .map_err(|_| anyhow::anyhow!("the server environment has a non-Unicode name"))?;
+    let value = value
+      .into_string()
+      .map_err(|_| anyhow::anyhow!("the server environment variable {name} is not Unicode"))?;
     values.insert(name, value);
   }
   Ok(values)
@@ -239,14 +256,16 @@ mod tests {
       ("KEPT".to_string(), "value".to_string()),
     ]);
 
-    let rewritten = agent_environment(&inherited, &server_bin_dir, &gh_wrapper_dir, &ssh_guard_dir).unwrap();
+    let rewritten =
+      agent_environment(&inherited, &server_bin_dir, &gh_wrapper_dir, &ssh_guard_dir).unwrap();
 
     assert!(!rewritten.values.contains_key("VIRTUAL_ENV"));
     assert!(!rewritten.values.contains_key("UV_RUN_RECURSION_DEPTH"));
     assert!(!rewritten.values.contains_key("GH_TOKEN"));
     assert!(!rewritten.values.contains_key("GITHUB_TOKEN"));
     assert!(!rewritten.values.contains_key(gh_wrapper::TOKEN_COMMAND_VAR));
-    let path_entries: Vec<_> = env::split_paths(std::ffi::OsStr::new(&rewritten.values["PATH"])).collect();
+    let path_entries: Vec<_> =
+      env::split_paths(std::ffi::OsStr::new(&rewritten.values["PATH"])).collect();
     assert_eq!(path_entries[0], gh_wrapper_dir);
     assert_eq!(path_entries[1], ssh_guard_dir);
     assert_eq!(path_entries[2], server_bin_dir);
@@ -263,7 +282,10 @@ mod tests {
         system
       ]
     );
-    assert_eq!(rewritten.values[gh_wrapper::WRAPPER_PATH_VAR], gh_wrapper_dir.join("gh").display().to_string());
+    assert_eq!(
+      rewritten.values[gh_wrapper::WRAPPER_PATH_VAR],
+      gh_wrapper_dir.join("gh").display().to_string()
+    );
     assert_eq!(rewritten.values["PYDANTIC_DISABLE_PLUGINS"], "__all__");
     assert_eq!(rewritten.values["KEPT"], "value");
     assert!(inherited.contains_key("VIRTUAL_ENV"));
@@ -282,7 +304,8 @@ mod tests {
       ("DBUS_SESSION_BUS_ADDRESS".to_string(), "unix:path=/run/user/1001/bus".to_string()),
     ]);
 
-    let rewritten = agent_environment(&inherited, &server_bin_dir, &gh_wrapper_dir, &ssh_guard_dir).unwrap();
+    let rewritten =
+      agent_environment(&inherited, &server_bin_dir, &gh_wrapper_dir, &ssh_guard_dir).unwrap();
 
     assert_eq!(rewritten.values["DBUS_SESSION_BUS_ADDRESS"], "disabled:");
   }
@@ -294,8 +317,9 @@ mod tests {
     add_repo_root(&mut absent, &checkout);
     assert_eq!(absent.values[REPO_ROOT_ENV], "/synthetic/checkout");
 
-    let mut named =
-      AgentBaseEnvironment { values: Env::from([(REPO_ROOT_ENV.to_string(), "/named/checkout".to_string())]) };
+    let mut named = AgentBaseEnvironment {
+      values: Env::from([(REPO_ROOT_ENV.to_string(), "/named/checkout".to_string())]),
+    };
     add_repo_root(&mut named, &checkout);
     assert_eq!(named.values[REPO_ROOT_ENV], "/named/checkout");
   }
@@ -311,9 +335,11 @@ mod tests {
       ("PYDANTIC_DISABLE_PLUGINS".to_string(), "custom".to_string()),
     ]);
 
-    let rewritten = agent_environment(&inherited, &server_bin_dir, &gh_wrapper_dir, &ssh_guard_dir).unwrap();
+    let rewritten =
+      agent_environment(&inherited, &server_bin_dir, &gh_wrapper_dir, &ssh_guard_dir).unwrap();
 
-    let entries: Vec<_> = env::split_paths(std::ffi::OsStr::new(&rewritten.values["PATH"])).collect();
+    let entries: Vec<_> =
+      env::split_paths(std::ffi::OsStr::new(&rewritten.values["PATH"])).collect();
     assert_eq!(entries, [gh_wrapper_dir, ssh_guard_dir, server_bin_dir, PathBuf::from("/usr/bin")]);
     assert_eq!(rewritten.values["PYDANTIC_DISABLE_PLUGINS"], "custom");
   }
@@ -328,7 +354,8 @@ mod tests {
     let inherited = Env::from([("PATH".to_string(), "/usr/bin:/bin".to_string())]);
     let expected_path = server_bin_dir.join("charliebot");
 
-    let error = agent_environment(&inherited, &server_bin_dir, &gh_wrapper_dir, &ssh_guard_dir).unwrap_err();
+    let error =
+      agent_environment(&inherited, &server_bin_dir, &gh_wrapper_dir, &ssh_guard_dir).unwrap_err();
 
     assert!(format!("{error:#}").contains(&expected_path.display().to_string()), "{error:#}");
 
@@ -336,7 +363,8 @@ mod tests {
     let mut permissions = fs::metadata(&expected_path).unwrap().permissions();
     permissions.set_mode(0o644);
     fs::set_permissions(&expected_path, permissions).unwrap();
-    let error = agent_environment(&inherited, &server_bin_dir, &gh_wrapper_dir, &ssh_guard_dir).unwrap_err();
+    let error =
+      agent_environment(&inherited, &server_bin_dir, &gh_wrapper_dir, &ssh_guard_dir).unwrap_err();
 
     assert!(format!("{error:#}").contains(&expected_path.display().to_string()), "{error:#}");
     assert!(format!("{error:#}").contains("executable file"), "{error:#}");
@@ -352,7 +380,8 @@ mod tests {
     let inherited = Env::from([("PATH".to_string(), "/usr/bin:/bin".to_string())]);
     let expected_path = gh_wrapper_dir.join("gh");
 
-    let error = agent_environment(&inherited, &server_bin_dir, &gh_wrapper_dir, &ssh_guard_dir).unwrap_err();
+    let error =
+      agent_environment(&inherited, &server_bin_dir, &gh_wrapper_dir, &ssh_guard_dir).unwrap_err();
 
     assert!(format!("{error:#}").contains(&expected_path.display().to_string()), "{error:#}");
 
@@ -360,7 +389,8 @@ mod tests {
     let mut permissions = fs::metadata(&expected_path).unwrap().permissions();
     permissions.set_mode(0o644);
     fs::set_permissions(&expected_path, permissions).unwrap();
-    let error = agent_environment(&inherited, &server_bin_dir, &gh_wrapper_dir, &ssh_guard_dir).unwrap_err();
+    let error =
+      agent_environment(&inherited, &server_bin_dir, &gh_wrapper_dir, &ssh_guard_dir).unwrap_err();
 
     assert!(format!("{error:#}").contains(&expected_path.display().to_string()), "{error:#}");
     assert!(format!("{error:#}").contains("executable file"), "{error:#}");
@@ -376,7 +406,8 @@ mod tests {
     let inherited = Env::from([("PATH".to_string(), "/usr/bin:/bin".to_string())]);
     let expected_path = ssh_guard_dir.join("ssh");
 
-    let error = agent_environment(&inherited, &server_bin_dir, &gh_wrapper_dir, &ssh_guard_dir).unwrap_err();
+    let error =
+      agent_environment(&inherited, &server_bin_dir, &gh_wrapper_dir, &ssh_guard_dir).unwrap_err();
 
     assert!(format!("{error:#}").contains(&expected_path.display().to_string()), "{error:#}");
   }
@@ -389,7 +420,8 @@ mod tests {
     let ssh_guard_dir = ssh_guard_dir_under(root.path());
     let inherited = Env::from([("KEPT".to_string(), "value".to_string())]);
 
-    let error = agent_environment(&inherited, &server_bin_dir, &gh_wrapper_dir, &ssh_guard_dir).unwrap_err();
+    let error =
+      agent_environment(&inherited, &server_bin_dir, &gh_wrapper_dir, &ssh_guard_dir).unwrap_err();
 
     assert!(error.to_string().contains("PATH"), "{error:#}");
   }
@@ -401,7 +433,8 @@ mod tests {
     let gh_wrapper_dir = gh_wrapper_dir_under(root.path());
     let ssh_guard_dir = ssh_guard_dir_under(root.path());
     let inherited = Env::from([("PATH".to_string(), "/usr/bin:/bin".to_string())]);
-    let mut agent = agent_environment(&inherited, &server_bin_dir, &gh_wrapper_dir, &ssh_guard_dir).unwrap();
+    let mut agent =
+      agent_environment(&inherited, &server_bin_dir, &gh_wrapper_dir, &ssh_guard_dir).unwrap();
     let home = tempfile::tempdir().unwrap();
     fs::write(
       home.path().join(charliebot_core::config::CONFIG_FILENAME),
@@ -434,14 +467,16 @@ mod tests {
     let absent = spawn_base_environment(&features).unwrap();
     assert!(!absent.values.contains_key(gh_wrapper::TOKEN_COMMAND_VAR));
 
-    fs::write(&config_path, "github:\n  app_token_command: ~/synthetic/app-token-command\n").unwrap();
+    fs::write(&config_path, "github:\n  app_token_command: ~/synthetic/app-token-command\n")
+      .unwrap();
     let added = spawn_base_environment(&features).unwrap();
     assert_eq!(
       added.values[gh_wrapper::TOKEN_COMMAND_VAR],
       charliebot_core::paths::expanduser("~/synthetic/app-token-command")
     );
 
-    fs::write(&config_path, "github:\n  app_token_command: ~/synthetic/other-token-command\n").unwrap();
+    fs::write(&config_path, "github:\n  app_token_command: ~/synthetic/other-token-command\n")
+      .unwrap();
     let changed = spawn_base_environment(&features).unwrap();
     assert_eq!(
       changed.values[gh_wrapper::TOKEN_COMMAND_VAR],
@@ -449,7 +484,8 @@ mod tests {
     );
   }
 
-  const STARTUP_TEST: &str = "agent_environment::tests::server_children_keep_the_operator_environment";
+  const STARTUP_TEST: &str =
+    "agent_environment::tests::server_children_keep_the_operator_environment";
   /// Set only in the child process: the file the child writes the grandchild's environment to.
   const CHILD_OUTPUT_ENV: &str = "CHARLIEBOT_STARTUP_ENV_OUTPUT";
   const SERVER_BIN_DIR_ENV: &str = "CHARLIEBOT_SERVER_BIN_DIR";
@@ -473,7 +509,8 @@ mod tests {
     let gh_wrapper_dir = gh_wrapper_dir_under(root.path());
     let ssh_guard_dir = ssh_guard_dir_under(root.path());
     let output = root.path().join("grandchild.env");
-    let path = [venv_bin.display().to_string(), "/usr/bin".to_string(), "/bin".to_string()].join(":");
+    let path =
+      [venv_bin.display().to_string(), "/usr/bin".to_string(), "/bin".to_string()].join(":");
 
     let status = Command::new(env::current_exe().unwrap())
       .args(["--exact", STARTUP_TEST, "--ignored"])
@@ -493,7 +530,8 @@ mod tests {
     // The server's own environment and its non-agent children keep the operator's values: gh resolves to the
     // operator's gh, and the wrapper's PATH entry and variables are absent.
     let grandchild = fs::read_to_string(&output).unwrap();
-    let vars: BTreeMap<&str, &str> = grandchild.lines().filter_map(|line| line.split_once('=')).collect();
+    let vars: BTreeMap<&str, &str> =
+      grandchild.lines().filter_map(|line| line.split_once('=')).collect();
     assert_eq!(vars["PATH"], path);
     assert_eq!(vars["VIRTUAL_ENV"], root.path().join("venv").to_str().unwrap());
     assert_eq!(vars["UV_RUN_RECURSION_DEPTH"], "1");
@@ -503,16 +541,23 @@ mod tests {
 
     // The agent environment built from the same process environment is the wrapper one.
     let agent = fs::read_to_string(output.with_extension("agent")).unwrap();
-    let agent_vars: BTreeMap<&str, &str> = agent.lines().filter_map(|line| line.split_once('=')).collect();
+    let agent_vars: BTreeMap<&str, &str> =
+      agent.lines().filter_map(|line| line.split_once('=')).collect();
     let entries: Vec<&str> = agent_vars["PATH"].split(':').collect();
     assert_eq!(entries[0], gh_wrapper_dir.to_str().unwrap());
     assert_eq!(entries[1], ssh_guard_dir.to_str().unwrap());
     assert_eq!(entries[2], server_bin_dir.to_str().unwrap());
-    assert!(entries.contains(&venv_bin.to_str().unwrap()), "the venv bin stays on PATH: {entries:?}");
+    assert!(
+      entries.contains(&venv_bin.to_str().unwrap()),
+      "the venv bin stays on PATH: {entries:?}"
+    );
     assert!(!agent_vars.contains_key("VIRTUAL_ENV"));
     assert!(!agent_vars.contains_key("UV_RUN_RECURSION_DEPTH"));
     assert!(!agent_vars.contains_key("GH_TOKEN"));
-    assert_eq!(agent_vars[gh_wrapper::WRAPPER_PATH_VAR], gh_wrapper_dir.join("gh").to_str().unwrap());
+    assert_eq!(
+      agent_vars[gh_wrapper::WRAPPER_PATH_VAR],
+      gh_wrapper_dir.join("gh").to_str().unwrap()
+    );
     assert_eq!(agent_vars["PYDANTIC_DISABLE_PLUGINS"], "__all__");
     assert_eq!(agent_vars["DBUS_SESSION_BUS_ADDRESS"], "disabled:");
   }
@@ -528,7 +573,8 @@ mod tests {
 
     let grandchild = Command::new("/usr/bin/env").output().unwrap();
     fs::write(output, grandchild.stdout).unwrap();
-    let values: String = agent.values.iter().map(|(name, value)| format!("{name}={value}\n")).collect();
+    let values: String =
+      agent.values.iter().map(|(name, value)| format!("{name}={value}\n")).collect();
     fs::write(output.with_extension("agent"), values).unwrap();
   }
 

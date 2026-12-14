@@ -19,8 +19,8 @@ pub fn dir_under(repo_root: &Path) -> PathBuf {
 /// Refuse a start without an executable guard script, the way `gh_wrapper::require_installed` does for the wrapper.
 pub fn require_installed(dir: &Path) -> anyhow::Result<()> {
   let script = dir.join("ssh");
-  let metadata =
-    fs::metadata(&script).with_context(|| format!("the agent ssh guard must exist at {}", script.display()))?;
+  let metadata = fs::metadata(&script)
+    .with_context(|| format!("the agent ssh guard must exist at {}", script.display()))?;
   if !charliebot_core::paths::metadata_is_executable(&metadata) {
     bail!("the agent ssh guard must be an executable file at {}", script.display());
   }

@@ -36,10 +36,14 @@ fn listener_shapes_fold_to_the_same_usage_and_log_no_unnamed_type() {
   with_listeners.extend(listener_shapes());
   let log = LogCapture::default();
   let _capture = log.install();
-  let folded = fold_usage(&event_refs(&with_listeners), RunKind::Work, &RuntimeHooks::new(), None).unwrap();
+  let folded =
+    fold_usage(&event_refs(&with_listeners), RunKind::Work, &RuntimeHooks::new(), None).unwrap();
   let text = log.text();
   assert_eq!(text.matches("store_fold_unnamed_type").count(), 0, "{text}");
-  assert_eq!(folded, fold_usage(&event_refs(&usage), RunKind::Work, &RuntimeHooks::new(), None).unwrap());
+  assert_eq!(
+    folded,
+    fold_usage(&event_refs(&usage), RunKind::Work, &RuntimeHooks::new(), None).unwrap()
+  );
 }
 
 #[test]

@@ -11,10 +11,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use cgfs::{Cgroup, EntryKind, Hierarchy, LeafSpec};
 use charliebot_core::cgroup::{
-  AGENTS_SLICE, CPU_WEIGHT_FILE_NAME, IO_WEIGHT_FILE_NAME, MEMORY_EVENTS_FILE_NAME, MEMORY_MAX_FILE_NAME,
-  MEMORY_SWAP_MAX_FILE_NAME, OOM_SCORE_ADJ_FILE_NAME, PIDS_MAX_FILE_NAME, PROCS_FILE_NAME,
-  SESSION_CGROUP_CREATED_EVENT, SESSION_CGROUP_ENABLED_EVENT, SESSION_CGROUP_OOM_SCORE_ADJ,
-  SESSION_CGROUP_SWEEP_REMOVED_EVENT, agents_slice_dir, session_cgroup_name, session_cgroup_path, session_slice_dirs,
+  AGENTS_SLICE, CPU_WEIGHT_FILE_NAME, IO_WEIGHT_FILE_NAME, MEMORY_EVENTS_FILE_NAME,
+  MEMORY_MAX_FILE_NAME, MEMORY_SWAP_MAX_FILE_NAME, OOM_SCORE_ADJ_FILE_NAME, PIDS_MAX_FILE_NAME,
+  PROCS_FILE_NAME, SESSION_CGROUP_CREATED_EVENT, SESSION_CGROUP_ENABLED_EVENT,
+  SESSION_CGROUP_OOM_SCORE_ADJ, SESSION_CGROUP_SWEEP_REMOVED_EVENT, agents_slice_dir,
+  session_cgroup_name, session_cgroup_path, session_slice_dirs,
 };
 pub use charliebot_core::cgroup::{SESSION_WEIGHT, SessionCgroupConfig};
 use charliebot_core::proc_identity;
@@ -34,13 +35,21 @@ pub struct SessionCgroup {
 impl SessionCgroup {
   /// Classify an exited process against this spawn's memory event counters.
   pub fn classify_exit(&self, returncode: Option<i32>) -> Option<String> {
-    classify_cgroup_exit(returncode, self.events_before, read_memory_events(&self.path), self.memory_max_mb)
+    classify_cgroup_exit(
+      returncode,
+      self.events_before,
+      read_memory_events(&self.path),
+      self.memory_max_mb,
+    )
   }
 }
 
 /// Create or refresh the session's cgroup under the agents' slice, returning the cgroup directory. A missing or
 /// unwritable slice is an error that names the slice: an unbounded spawn is the failure this guard exists to prevent.
-pub fn ensure_session_cgroup(config: &SessionCgroupConfig, session_id: &str) -> io::Result<PathBuf> {
+pub fn ensure_session_cgroup(
+  config: &SessionCgroupConfig,
+  session_id: &str,
+) -> io::Result<PathBuf> {
   let base_dir = &config.base_dir;
   let slice = agents_slice_dir(base_dir);
   if !slice.is_dir() || !is_writable(&slice) {
@@ -50,8 +59,9 @@ pub fn ensure_session_cgroup(config: &SessionCgroupConfig, session_id: &str) -> 
       slice.display()
     )));
   }
-  let hierarchy = open_hierarchy(base_dir)
-    .map_err(|error| io::Error::other(format!("session cgroup slice {AGENTS_SLICE} cannot be opened: {error}")))?;
+  let hierarchy = open_hierarchy(base_dir).map_err(|error| {
+    io::Error::other(format!("session cgroup slice {AGENTS_SLICE} cannot be opened: {error}"))
+  })?;
   let slice_cgroup = hierarchy.at_path(relative(base_dir, &slice)?)?;
   // systemd enables a slice's controllers for the units inside it only, and a session cgroup is no unit: without this
   // its limit files would not exist.
@@ -65,7 +75,12 @@ pub fn ensure_session_cgroup(config: &SessionCgroupConfig, session_id: &str) -> 
   // failed. The kernel takes a repeated `+controller` as a no-op, so the refresh path of an existing session
   // stays valid.
   if config.enable_cpu_weight {
-    enable_weight_controller(&slice_cgroup, &mut desired, "cpu", "server.enable_session_cpu_weight")?;
+    enable_weight_controller(
+      &slice_cgroup,
+      &mut desired,
+      "cpu",
+      "server.enable_session_cpu_weight",
+    )?;
   }
   if config.enable_io_weight {
     enable_weight_controller(&slice_cgroup, &mut desired, "io", "server.enable_session_io_weight")?;
@@ -74,12 +89,18 @@ pub fn ensure_session_cgroup(config: &SessionCgroupConfig, session_id: &str) -> 
   let leaf = slice_cgroup.child(OsStr::new(&session_cgroup_name(session_id)))?;
   let created = !path.exists();
   create_leaf(&leaf).map_err(|error| {
-    io::Error::other(format!("session cgroup slice {AGENTS_SLICE} cannot hold {}: {error}", path.display()))
+    io::Error::other(format!(
+      "session cgroup slice {AGENTS_SLICE} cannot hold {}: {error}",
+      path.display()
+    ))
   })?;
   let limits = [
     (MEMORY_MAX_FILE_NAME, (config.memory_max_mb * 1024 * 1024).to_string()),
     (MEMORY_SWAP_MAX_FILE_NAME, (config.swap_max_mb * 1024 * 1024).to_string()),
-    (PIDS_MAX_FILE_NAME, if config.tasks_max > 0 { config.tasks_max.to_string() } else { "max".to_string() }),
+    (
+      PIDS_MAX_FILE_NAME,
+      if config.tasks_max > 0 { config.tasks_max.to_string() } else { "max".to_string() },
+    ),
   ];
   for (file, value) in limits {
     leaf.control(file)?.write(value).map_err(|error| {
@@ -172,10 +193,13 @@ pub fn use_fake_cgroup_hierarchy() {
 
 /// The path of `path` relative to the hierarchy root `base_dir`, which is what a cgroup handle names.
 fn relative(base_dir: &Path, path: &Path) -> io::Result<PathBuf> {
-  path
-    .strip_prefix(base_dir)
-    .map(Path::to_path_buf)
-    .map_err(|_| io::Error::other(format!("{} is outside the cgroup base {}", path.display(), base_dir.display())))
+  path.strip_prefix(base_dir).map(Path::to_path_buf).map_err(|_| {
+    io::Error::other(format!(
+      "{} is outside the cgroup base {}",
+      path.display(),
+      base_dir.display()
+    ))
+  })
 }
 
 /// Create the leaf cgroup, keeping an existing one, as `mkdir` with `exist_ok` does.
@@ -247,7 +271,11 @@ pub fn prepare_session_cgroup(
     Some(_) | None => return Ok(None),
   };
   let path = ensure_session_cgroup(config, session_id)?;
-  Ok(Some(SessionCgroup { events_before: read_memory_events(&path), path, memory_max_mb: config.memory_max_mb }))
+  Ok(Some(SessionCgroup {
+    events_before: read_memory_events(&path),
+    path,
+    memory_max_mb: config.memory_max_mb,
+  }))
 }
 
 /// Move a spawned process into its cgroup and set its OOM priority. Failures log their warnings and do not fail
@@ -488,23 +516,39 @@ mod tests {
     let path = ensure_session_cgroup(&cgroup_config(root.path(), 64), SESSION_ID).unwrap();
     assert_eq!(path, leaf_path(root.path(), AGENTS_SLICE));
     assert_eq!(
-      fs::read_to_string(leaf_slice(root.path(), AGENTS_SLICE).join("cgroup.subtree_control")).unwrap(),
+      fs::read_to_string(leaf_slice(root.path(), AGENTS_SLICE).join("cgroup.subtree_control"))
+        .unwrap(),
       "+memory +pids +cpu +io\n"
     );
-    assert_eq!(fs::read_to_string(path.join("memory.max")).unwrap(), format!("{}\n", 64 * 1024 * 1024));
-    assert_eq!(fs::read_to_string(path.join("memory.swap.max")).unwrap(), format!("{}\n", 32 * 1024 * 1024));
+    assert_eq!(
+      fs::read_to_string(path.join("memory.max")).unwrap(),
+      format!("{}\n", 64 * 1024 * 1024)
+    );
+    assert_eq!(
+      fs::read_to_string(path.join("memory.swap.max")).unwrap(),
+      format!("{}\n", 32 * 1024 * 1024)
+    );
     assert_eq!(fs::read_to_string(path.join("pids.max")).unwrap(), "4096\n");
-    assert_eq!(fs::read_to_string(path.join("cpu.weight")).unwrap(), format!("{}\n", SESSION_WEIGHT));
-    assert_eq!(fs::read_to_string(path.join("io.weight")).unwrap(), format!("default {}\n", SESSION_WEIGHT));
+    assert_eq!(
+      fs::read_to_string(path.join("cpu.weight")).unwrap(),
+      format!("{}\n", SESSION_WEIGHT)
+    );
+    assert_eq!(
+      fs::read_to_string(path.join("io.weight")).unwrap(),
+      format!("default {}\n", SESSION_WEIGHT)
+    );
   }
 
   #[test]
   fn a_switched_off_weight_enables_no_controller_and_writes_no_weight() {
     let root = fake_slices();
     fake_leaf(root.path(), AGENTS_SLICE);
-    let path = ensure_session_cgroup(&cgroup_config_with(root.path(), 64, false, false), SESSION_ID).unwrap();
+    let path =
+      ensure_session_cgroup(&cgroup_config_with(root.path(), 64, false, false), SESSION_ID)
+        .unwrap();
     assert_eq!(
-      fs::read_to_string(leaf_slice(root.path(), AGENTS_SLICE).join("cgroup.subtree_control")).unwrap(),
+      fs::read_to_string(leaf_slice(root.path(), AGENTS_SLICE).join("cgroup.subtree_control"))
+        .unwrap(),
       "+memory +pids\n"
     );
     assert_eq!(fs::read_to_string(path.join("cpu.weight")).unwrap(), "");
@@ -525,11 +569,15 @@ mod tests {
     };
     let path = ensure_session_cgroup(&config, SESSION_ID).unwrap();
     assert_eq!(
-      fs::read_to_string(leaf_slice(root.path(), AGENTS_SLICE).join("cgroup.subtree_control")).unwrap(),
+      fs::read_to_string(leaf_slice(root.path(), AGENTS_SLICE).join("cgroup.subtree_control"))
+        .unwrap(),
       "+memory +pids +cpu\n"
     );
     assert_eq!(fs::read_to_string(path.join("pids.max")).unwrap(), "50\n");
-    assert_eq!(fs::read_to_string(path.join("cpu.weight")).unwrap(), format!("{}\n", SESSION_WEIGHT));
+    assert_eq!(
+      fs::read_to_string(path.join("cpu.weight")).unwrap(),
+      format!("{}\n", SESSION_WEIGHT)
+    );
     assert_eq!(fs::read_to_string(path.join("io.weight")).unwrap(), "");
   }
 
@@ -543,7 +591,12 @@ mod tests {
     let hierarchy = open_hierarchy(root.path()).unwrap();
     let slice_cgroup = hierarchy.at_path(format!("{CHARLIEBOT_SLICE}/{AGENTS_SLICE}")).unwrap();
     let mut desired = vec!["memory".to_string(), "pids".to_string()];
-    let result = enable_weight_controller(&slice_cgroup, &mut desired, "io", "server.enable_session_io_weight");
+    let result = enable_weight_controller(
+      &slice_cgroup,
+      &mut desired,
+      "io",
+      "server.enable_session_io_weight",
+    );
     assert!(
       matches!(
         &result,

@@ -30,8 +30,9 @@ async fn raw_log_runner_writes_instructions_follows_events_and_records_exit() {
     manager_turn: false,
   };
   // This test uses a tiny AgentBackend so the child is an explicit /bin/sh process.
-  let backend: Box<dyn AgentBackend> =
-    Box::new(ShellBackend::new("printf '%s\\n' '{\"type\":\"result\"}'; printf 'synthetic stderr' >&2"));
+  let backend: Box<dyn AgentBackend> = Box::new(ShellBackend::new(
+    "printf '%s\\n' '{\"type\":\"result\"}'; printf 'synthetic stderr' >&2",
+  ));
   let runner = AgentRunner::new("shell", backend, launch);
   let seen = Arc::new(Mutex::new(Vec::new()));
   let events = Arc::clone(&seen);
@@ -116,7 +117,8 @@ async fn gated_child_waits_until_spawn_callback_finishes() {
       Box::pin(async move {
         callback_entered.send(()).expect("test waits for spawn callback");
         callback_release_rx.await.expect("test releases spawn callback");
-        *callback_saw_stopped_child.lock().expect("spawn callback state is not poisoned") = Some(!marker.exists());
+        *callback_saw_stopped_child.lock().expect("spawn callback state is not poisoned") =
+          Some(!marker.exists());
         Ok(())
       })
     }
@@ -129,7 +131,10 @@ async fn gated_child_waits_until_spawn_callback_finishes() {
   let outcome = tokio::time::timeout(Duration::from_secs(30), run).await.unwrap().unwrap().unwrap();
 
   assert_eq!(outcome.exit_code, Some(0));
-  assert_eq!(*callback_saw_stopped_child.lock().expect("spawn callback state is not poisoned"), Some(true));
+  assert_eq!(
+    *callback_saw_stopped_child.lock().expect("spawn callback state is not poisoned"),
+    Some(true)
+  );
   assert!(marker.exists());
 }
 
@@ -178,13 +183,17 @@ async fn gated_child_waits_for_a_command_that_an_upgrade_restores() {
       // The gate opens once this returns, so the restore lands inside the gate's poll window.
       tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(275)).await;
-        write_executable(&target, "#!/bin/sh\ntouch \"$MARKER\"\nprintf '%s\\n' '{\"type\":\"result\"}'\n");
+        write_executable(
+          &target,
+          "#!/bin/sh\ntouch \"$MARKER\"\nprintf '%s\\n' '{\"type\":\"result\"}'\n",
+        );
       });
       Ok(())
     })
   }));
 
-  let outcome = tokio::time::timeout(Duration::from_secs(30), runner.run(request)).await.unwrap().unwrap();
+  let outcome =
+    tokio::time::timeout(Duration::from_secs(30), runner.run(request)).await.unwrap().unwrap();
 
   assert_eq!(outcome.exit_code, Some(0));
   assert!(marker.exists());
@@ -265,8 +274,11 @@ async fn a_launch_dropped_in_its_spawn_callback_kills_the_gated_child() {
   run.abort();
   assert!(run.await.expect_err("the launch was cancelled").is_cancelled());
 
-  let child =
-    pinned.lock().expect("pinned child state is not poisoned").clone().expect("the callback pinned the child");
+  let child = pinned
+    .lock()
+    .expect("pinned child state is not poisoned")
+    .clone()
+    .expect("the callback pinned the child");
   assert_gated_child_killed(&child, &marker).await;
 }
 
@@ -278,7 +290,11 @@ fn a_launch_dropped_while_its_child_spawns_kills_the_gated_child() {
   use tokio::sync::oneshot;
 
   // One blocking thread, which the backend fills, so the launch's spawn waits in the pool's queue.
-  let runtime = tokio::runtime::Builder::new_current_thread().enable_all().max_blocking_threads(1).build().unwrap();
+  let runtime = tokio::runtime::Builder::new_current_thread()
+    .enable_all()
+    .max_blocking_threads(1)
+    .build()
+    .unwrap();
   runtime.block_on(async {
     let root = tempfile::tempdir().unwrap();
     let marker = root.path().join("backend-started");
@@ -287,7 +303,11 @@ fn a_launch_dropped_while_its_child_spawns_kills_the_gated_child() {
     let (release_pool, pool_released) = std::sync::mpsc::channel();
     let runner = AgentRunner::new(
       "shell",
-      Box::new(ShellBackend::filling_the_blocking_pool("touch \"$MARKER\"", pool_filled, pool_released)),
+      Box::new(ShellBackend::filling_the_blocking_pool(
+        "touch \"$MARKER\"",
+        pool_filled,
+        pool_released,
+      )),
       LaunchArgs {
         log_dir: Some(log_dir.clone()),
         extra_flags: Vec::new(),
@@ -340,10 +360,14 @@ fn a_launch_dropped_while_its_child_spawns_kills_the_gated_child() {
 async fn assert_gated_child_killed(child: &ProcessIdentity, marker: &Path) {
   let pid_start = child.pid_start.as_deref().expect("the gated child has a stat line");
   let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
-  while let Some(stat) =
-    identity::read_pid_stat(child.pid).filter(|stat| stat.pid_start == pid_start && stat.state != "Z")
+  while let Some(stat) = identity::read_pid_stat(child.pid)
+    .filter(|stat| stat.pid_start == pid_start && stat.state != "Z")
   {
-    assert!(tokio::time::Instant::now() < deadline, "the gated child is still in state {}", stat.state);
+    assert!(
+      tokio::time::Instant::now() < deadline,
+      "the gated child is still in state {}",
+      stat.state
+    );
     tokio::time::sleep(Duration::from_millis(10)).await;
   }
   assert!(!marker.exists(), "the agent command never ran");
@@ -396,7 +420,9 @@ async fn stderr_outcome_is_the_last_64_kilobytes() {
   let logs = root.path().join("logs");
   let runner = AgentRunner::new(
     "shell",
-    Box::new(ShellBackend::new(r#"head -c 70000 /dev/zero | tr '\000' x >&2; printf '%s\n' '{"type":"result"}'"#)),
+    Box::new(ShellBackend::new(
+      r#"head -c 70000 /dev/zero | tr '\000' x >&2; printf '%s\n' '{"type":"result"}'"#,
+    )),
     LaunchArgs {
       log_dir: Some(logs.clone()),
       extra_flags: Vec::new(),
@@ -517,14 +543,22 @@ async fn outcome_reports_a_session_cgroup_memory_kill_from_the_injected_base() {
   let cgroup_dir = agents_slice.join("charliebot-sess-test1234");
   fs::create_dir(&cgroup_dir).unwrap();
   // The control files the kernel publishes for a cgroup, which the fake tree must carry.
-  for name in ["cgroup.procs", "cgroup.threads", "cgroup.subtree_control", "memory.max", "memory.swap.max", "pids.max"]
-  {
+  for name in [
+    "cgroup.procs",
+    "cgroup.threads",
+    "cgroup.subtree_control",
+    "memory.max",
+    "memory.swap.max",
+    "pids.max",
+  ] {
     fs::write(cgroup_dir.join(name), "").unwrap();
   }
   fs::write(cgroup_dir.join("memory.events"), "max 0\noom_kill 0\n").unwrap();
   fs::write(cgroup_dir.join("cgroup.procs"), "").unwrap();
-  let script =
-    format!("printf 'max 1\\noom_kill 0\\n' > {}; kill -KILL $$", cgroup_dir.join("memory.events").display());
+  let script = format!(
+    "printf 'max 1\\noom_kill 0\\n' > {}; kill -KILL $$",
+    cgroup_dir.join("memory.events").display()
+  );
   let runner = AgentRunner::new(
     "shell",
     Box::new(ShellBackend::new(script)),
@@ -596,7 +630,8 @@ async fn terminate_signals_the_child_group_and_waits_for_exit() {
   });
   wait_for_active_child(&runner).await;
   runner.terminate().await.unwrap();
-  let outcome = tokio::time::timeout(Duration::from_secs(30), task).await.unwrap().unwrap().unwrap();
+  let outcome =
+    tokio::time::timeout(Duration::from_secs(30), task).await.unwrap().unwrap().unwrap();
   assert!(outcome.exit_code.is_some_and(|code| code != 0));
 }
 
@@ -607,7 +642,10 @@ async fn refused_uploads_end_the_run_with_one_error_event_and_no_process() {
   let spawned = root.path().join("spawned");
   let runner = AgentRunner::new(
     "shell",
-    Box::new(ShellBackend::refusing_uploads(format!("touch {}", spawned.display()), "image refused")),
+    Box::new(ShellBackend::refusing_uploads(
+      format!("touch {}", spawned.display()),
+      "image refused",
+    )),
     LaunchArgs {
       log_dir: Some(root.path().join("logs")),
       extra_flags: Vec::new(),
@@ -686,7 +724,8 @@ async fn detach_stops_following_without_signalling_the_child() {
   });
   wait_for_active_child(&runner).await;
   runner.detach();
-  let outcome = tokio::time::timeout(Duration::from_secs(30), task).await.unwrap().unwrap().unwrap();
+  let outcome =
+    tokio::time::timeout(Duration::from_secs(30), task).await.unwrap().unwrap().unwrap();
   assert_eq!(outcome.exit_code, None);
   assert!(!finished.exists());
   fs::write(&release, "continue").unwrap();
@@ -709,7 +748,11 @@ async fn final_stdout_run_emits_the_backend_events_before_its_guard_error() {
   fs::write(logs.join(FINAL_STDOUT_LOG_NAME), "stale").unwrap();
   let runner = AgentRunner::new(
     "shell",
-    Box::new(FinalStdoutShell::new("printf 'answer'; printf 'warned' >&2; exit 0", Some("envelope guard"), None)),
+    Box::new(FinalStdoutShell::new(
+      "printf 'answer'; printf 'warned' >&2; exit 0",
+      Some("envelope guard"),
+      None,
+    )),
     LaunchArgs {
       log_dir: Some(logs.clone()),
       extra_flags: Vec::new(),
@@ -808,7 +851,12 @@ async fn final_stdout_capture_preserves_normal_and_signal_exit_codes() {
       },
     );
     let outcome = runner
-      .run(test_request("test".into(), root.path().to_path_buf(), Env::new(), root.path().join("cgroups")))
+      .run(test_request(
+        "test".into(),
+        root.path().to_path_buf(),
+        Env::new(),
+        root.path().join("cgroups"),
+      ))
       .await
       .unwrap();
     assert_eq!(outcome.exit_code, Some(code));
@@ -861,7 +909,8 @@ fn test_request(prompt: String, cwd: PathBuf, values: Env, cgroup_base: PathBuf)
   // Every agent environment carries the wrapper. A test that checks the spawn path supplies its own.
   let mut values = values;
   if !values.contains_key(crate::gh_wrapper::WRAPPER_PATH_VAR) {
-    let wrapper_dir = cgroup_base.parent().expect("the cgroup base has a parent").join("gh-wrapper-stub");
+    let wrapper_dir =
+      cgroup_base.parent().expect("the cgroup base has a parent").join("gh-wrapper-stub");
     fs::create_dir_all(&wrapper_dir).unwrap();
     let wrapper = wrapper_dir.join("gh");
     write_executable(&wrapper, "#!/bin/sh\n");
@@ -877,7 +926,13 @@ fn test_request(prompt: String, cwd: PathBuf, values: Env, cgroup_base: PathBuf)
     enable_cpu_weight: false,
     enable_io_weight: false,
   };
-  RunRequest::new(prompt, cwd, AgentBaseEnvironment { values }, cgroup_config, Arc::new(RuntimeHooks::new()))
+  RunRequest::new(
+    prompt,
+    cwd,
+    AgentBaseEnvironment { values },
+    cgroup_config,
+    Arc::new(RuntimeHooks::new()),
+  )
 }
 
 /// A directory with one executable stub file, as the gh wrapper check resolves it.
@@ -917,7 +972,10 @@ async fn a_spawn_whose_path_resolves_another_gh_is_refused() {
     root.path().to_path_buf(),
     Env::from([
       ("PATH".to_string(), format!("{}:/bin", other_dir.display())),
-      (crate::gh_wrapper::WRAPPER_PATH_VAR.to_string(), wrapper_dir.join("gh").display().to_string()),
+      (
+        crate::gh_wrapper::WRAPPER_PATH_VAR.to_string(),
+        wrapper_dir.join("gh").display().to_string(),
+      ),
     ]),
     root.path().join("cgroups"),
   );
@@ -939,7 +997,8 @@ async fn a_backend_that_prepends_a_gh_directory_keeps_the_wrapper_first() {
   let local_bin = gh_stub_dir(root.path(), "local-bin");
   let observed = root.path().join("child-path");
   let script = format!("printf '%s\\n' \"$PATH\" > '{}'", observed.display());
-  let backend: Box<dyn AgentBackend> = Box::new(ShellBackend::prepending_path(script, local_bin.clone()));
+  let backend: Box<dyn AgentBackend> =
+    Box::new(ShellBackend::prepending_path(script, local_bin.clone()));
   let runner = AgentRunner::new(
     "shell",
     backend,
@@ -961,7 +1020,10 @@ async fn a_backend_that_prepends_a_gh_directory_keeps_the_wrapper_first() {
     root.path().to_path_buf(),
     Env::from([
       ("PATH".to_string(), format!("{}:/bin", wrapper_dir.display())),
-      (crate::gh_wrapper::WRAPPER_PATH_VAR.to_string(), wrapper_dir.join("gh").display().to_string()),
+      (
+        crate::gh_wrapper::WRAPPER_PATH_VAR.to_string(),
+        wrapper_dir.join("gh").display().to_string(),
+      ),
     ]),
     root.path().join("cgroups"),
   );
@@ -979,7 +1041,8 @@ async fn a_backend_that_prepends_a_gh_directory_keeps_the_wrapper_first() {
 async fn a_spawn_whose_path_resolves_the_wrapper_starts() {
   let root = tempfile::tempdir().unwrap();
   let wrapper_dir = gh_stub_dir(root.path(), "wrapper");
-  let backend: Box<dyn AgentBackend> = Box::new(ShellBackend::new("printf '%s\\n' '{\"type\":\"result\"}'"));
+  let backend: Box<dyn AgentBackend> =
+    Box::new(ShellBackend::new("printf '%s\\n' '{\"type\":\"result\"}'"));
   let runner = AgentRunner::new(
     "shell",
     backend,
@@ -1001,7 +1064,10 @@ async fn a_spawn_whose_path_resolves_the_wrapper_starts() {
     root.path().to_path_buf(),
     Env::from([
       ("PATH".to_string(), format!("{}:/bin", wrapper_dir.display())),
-      (crate::gh_wrapper::WRAPPER_PATH_VAR.to_string(), wrapper_dir.join("gh").display().to_string()),
+      (
+        crate::gh_wrapper::WRAPPER_PATH_VAR.to_string(),
+        wrapper_dir.join("gh").display().to_string(),
+      ),
     ]),
     root.path().join("cgroups"),
   );
@@ -1020,7 +1086,10 @@ async fn a_round_on_another_host_starts_through_the_improve_launcher() {
   let record = root.path().join("record.txt");
   write_executable(
     &launcher,
-    format!("#!/bin/sh\nprintf '%s\\n' \"$IMPROVE_REMOTE_HOST\" \"$@\" > '{}'\nexec \"$@\"\n", record.display()),
+    format!(
+      "#!/bin/sh\nprintf '%s\\n' \"$IMPROVE_REMOTE_HOST\" \"$@\" > '{}'\nexec \"$@\"\n",
+      record.display()
+    ),
   );
   let backend: Box<dyn AgentBackend> = Box::new(ShellBackend::new("printf 'ran\\n'"));
   let runner = AgentRunner::new(
@@ -1028,7 +1097,10 @@ async fn a_round_on_another_host_starts_through_the_improve_launcher() {
     backend,
     LaunchArgs {
       log_dir: Some(root.path().join("logs")),
-      remote_launch: Some(RemoteLaunch { launcher: launcher.clone(), host: "remote-test-host".to_string() }),
+      remote_launch: Some(RemoteLaunch {
+        launcher: launcher.clone(),
+        host: "remote-test-host".to_string(),
+      }),
       extra_flags: Vec::new(),
       buffer_limit: None,
       instructions_content: None,
@@ -1071,7 +1143,13 @@ struct ShellBackend {
 
 impl ShellBackend {
   fn new(script: impl Into<String>) -> Self {
-    Self { script: script.into(), refusal: None, pool_fill: Mutex::new(None), path_prepend: None, program: None }
+    Self {
+      script: script.into(),
+      refusal: None,
+      pool_fill: Mutex::new(None),
+      path_prepend: None,
+      program: None,
+    }
   }
 
   fn refusing_uploads(script: impl Into<String>, refusal: &str) -> Self {
@@ -1178,9 +1256,16 @@ impl AgentBackend for FinalStdoutShell {
   fn session_store_model(&self) -> Option<&str> {
     Some("test-model")
   }
-  fn finish_final_stdout(&mut self, stdout: &str, stderr: &str, exit_code: i32) -> FinalStdoutOutcome {
+  fn finish_final_stdout(
+    &mut self,
+    stdout: &str,
+    stderr: &str,
+    exit_code: i32,
+  ) -> FinalStdoutOutcome {
     FinalStdoutOutcome {
-      events: vec![json!({"type": "seen", "stdout": stdout, "stderr": stderr, "exit_code": exit_code})],
+      events: vec![
+        json!({"type": "seen", "stdout": stdout, "stderr": stderr, "exit_code": exit_code}),
+      ],
       exit_code: self.exit_override.unwrap_or(exit_code),
       guard_error: self.guard_error.clone(),
     }
@@ -1207,7 +1292,9 @@ impl AgentBackend for ShellBackend {
     }
   }
   fn prepare_env(&self, env: Env) -> anyhow::Result<Env> {
-    if let Some((filled, release)) = self.pool_fill.lock().expect("pool fill state is not poisoned").take() {
+    if let Some((filled, release)) =
+      self.pool_fill.lock().expect("pool fill state is not poisoned").take()
+    {
       drop(tokio::task::spawn_blocking(move || release.recv()));
       filled.send(()).expect("the test waits for the filled pool");
     }

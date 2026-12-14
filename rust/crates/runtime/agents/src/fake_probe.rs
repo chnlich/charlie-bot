@@ -60,11 +60,13 @@ pub fn run() -> ! {
   let program = program_path(&invoked);
   let role = program.file_name().expect("argv[0] names the role").to_string_lossy().into_owned();
   let data_path = program.with_file_name(PROBE_FILE_NAME);
-  let body =
-    fs::read_to_string(&data_path).unwrap_or_else(|error| panic!("read probe steps {}: {error}", data_path.display()));
-  let mut roles: HashMap<String, Vec<Step>> =
-    serde_json::from_str(&body).unwrap_or_else(|error| panic!("parse probe steps {}: {error}", data_path.display()));
-  let steps = roles.remove(&role).unwrap_or_else(|| panic!("probe steps {} name no role {role}", data_path.display()));
+  let body = fs::read_to_string(&data_path)
+    .unwrap_or_else(|error| panic!("read probe steps {}: {error}", data_path.display()));
+  let mut roles: HashMap<String, Vec<Step>> = serde_json::from_str(&body)
+    .unwrap_or_else(|error| panic!("parse probe steps {}: {error}", data_path.display()));
+  let steps = roles
+    .remove(&role)
+    .unwrap_or_else(|| panic!("probe steps {} name no role {role}", data_path.display()));
   for step in steps {
     run_step(step);
   }
@@ -81,7 +83,8 @@ fn run_step(step: Step) {
         text.extend_from_slice(arg.as_encoded_bytes());
         text.push(b'\n');
       }
-      fs::write(&path, text).unwrap_or_else(|error| panic!("record argv to {}: {error}", path.display()));
+      fs::write(&path, text)
+        .unwrap_or_else(|error| panic!("record argv to {}: {error}", path.display()));
     }
     Step::RecordEnv(path) => {
       let mut text = Vec::new();
@@ -91,12 +94,14 @@ fn run_step(step: Step) {
         text.extend_from_slice(value.as_encoded_bytes());
         text.push(b'\n');
       }
-      fs::write(&path, text).unwrap_or_else(|error| panic!("record env to {}: {error}", path.display()));
+      fs::write(&path, text)
+        .unwrap_or_else(|error| panic!("record env to {}: {error}", path.display()));
     }
     Step::RecordStdin(path) => {
       let mut text = Vec::new();
       io::stdin().read_to_end(&mut text).expect("read stdin");
-      fs::write(&path, text).unwrap_or_else(|error| panic!("record stdin to {}: {error}", path.display()));
+      fs::write(&path, text)
+        .unwrap_or_else(|error| panic!("record stdin to {}: {error}", path.display()));
     }
     Step::Append { path, text } => {
       let mut file = OpenOptions::new()
@@ -104,7 +109,9 @@ fn run_step(step: Step) {
         .append(true)
         .open(&path)
         .unwrap_or_else(|error| panic!("open {} for append: {error}", path.display()));
-      file.write_all(text.as_bytes()).unwrap_or_else(|error| panic!("append to {}: {error}", path.display()));
+      file
+        .write_all(text.as_bytes())
+        .unwrap_or_else(|error| panic!("append to {}: {error}", path.display()));
     }
     Step::WriteInArgDir { arg_prefix, file, text } => {
       let directory = env::args_os()

@@ -27,7 +27,9 @@ pub fn kill_process_group(pid: u32, sig: Signal) -> bool {
   let process = Pid::from_raw(i32::try_from(pid).expect("process id fits pid_t"));
   let group = match unistd::getpgid(Some(process)) {
     Ok(group) => group,
-    Err(error) if proc_identity::is_process_gone(&io::Error::from(error)) || error == Errno::EPERM => {
+    Err(error)
+      if proc_identity::is_process_gone(&io::Error::from(error)) || error == Errno::EPERM =>
+    {
       tracing::debug!(target: AGENTS_LOG_TARGET, pid, sig = ?sig, "kill_pg_gone");
       return false;
     }
@@ -38,7 +40,9 @@ pub fn kill_process_group(pid: u32, sig: Signal) -> bool {
   };
   match signal::killpg(group, sig) {
     Ok(()) => true,
-    Err(error) if proc_identity::is_process_gone(&io::Error::from(error)) || error == Errno::EPERM => {
+    Err(error)
+      if proc_identity::is_process_gone(&io::Error::from(error)) || error == Errno::EPERM =>
+    {
       tracing::debug!(target: AGENTS_LOG_TARGET, pid, sig = ?sig, "kill_pg_gone");
       false
     }
@@ -51,7 +55,8 @@ pub fn kill_process_group(pid: u32, sig: Signal) -> bool {
 
 /// Verify that the same pinned process still owns a private process group; surface identity-read failures.
 pub fn process_group_matches_identity(identity: &ProcessIdentity) -> anyhow::Result<bool> {
-  let expected_start = identity.pid_start.as_deref().context("process identity has no pinned start time")?;
+  let expected_start =
+    identity.pid_start.as_deref().context("process identity has no pinned start time")?;
   let stat = match identity::try_read_pid_stat(identity.pid) {
     Ok(stat) => stat,
     Err(PidStatError::Unreadable(error)) if proc_identity::is_process_gone(&error) => {
@@ -59,7 +64,10 @@ pub fn process_group_matches_identity(identity: &ProcessIdentity) -> anyhow::Res
       return Ok(false);
     }
     Err(error) => {
-      return Err(anyhow::Error::new(error).context(format!("reading process identity for pid {}", identity.pid)));
+      return Err(
+        anyhow::Error::new(error)
+          .context(format!("reading process identity for pid {}", identity.pid)),
+      );
     }
   };
   if stat.pid_start != expected_start {
@@ -78,12 +86,17 @@ pub fn process_group_matches_identity(identity: &ProcessIdentity) -> anyhow::Res
       tracing::debug!(target: AGENTS_LOG_TARGET, pid = identity.pid, "kill_pg_identity_gone");
       Ok(false)
     }
-    Err(error) => Err(anyhow::Error::from(error).context(format!("reading process group for pid {}", identity.pid))),
+    Err(error) => Err(
+      anyhow::Error::from(error).context(format!("reading process group for pid {}", identity.pid)),
+    ),
   }
 }
 
 /// Signal only the process group of the same pinned, session-leading process that the runner spawned.
-pub fn kill_process_group_for_identity(identity: &ProcessIdentity, sig: Signal) -> anyhow::Result<bool> {
+pub fn kill_process_group_for_identity(
+  identity: &ProcessIdentity,
+  sig: Signal,
+) -> anyhow::Result<bool> {
   if !process_group_matches_identity(identity)? {
     return Ok(false);
   }
@@ -94,7 +107,10 @@ pub fn kill_process_group_for_identity(identity: &ProcessIdentity, sig: Signal) 
       tracing::debug!(target: AGENTS_LOG_TARGET, pid = identity.pid, sig = ?sig, "kill_pg_gone");
       Ok(false)
     }
-    Err(error) => Err(anyhow::Error::from(error).context(format!("signalling process group of pid {}", identity.pid))),
+    Err(error) => Err(
+      anyhow::Error::from(error)
+        .context(format!("signalling process group of pid {}", identity.pid)),
+    ),
   }
 }
 
@@ -176,7 +192,8 @@ mod tests {
   fn identity_signal_rejects_stale_and_shared_process_groups() {
     let mut child = std::process::Command::new("/bin/sleep").arg("30").spawn().unwrap();
     let pinned = identity::pin_process_identity(child.id());
-    let stale = ProcessIdentity { pid: pinned.pid, pid_start: Some("stale-start-tick".to_string()) };
+    let stale =
+      ProcessIdentity { pid: pinned.pid, pid_start: Some("stale-start-tick".to_string()) };
     let stale_result = kill_process_group_for_identity(&stale, Signal::SIGKILL);
     let shared_result = kill_process_group_for_identity(&pinned, Signal::SIGKILL);
     child.kill().unwrap();

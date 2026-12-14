@@ -80,7 +80,11 @@ pub fn child_env(inherited: &Env, registry: &RuntimeHooks) -> Env {
 }
 
 /// Copy the startup environment and apply the selected launch-loop child edits.
-pub fn child_env_with_policy(inherited: &Env, registry: &RuntimeHooks, policy: ChildEnvPolicy) -> Env {
+pub fn child_env_with_policy(
+  inherited: &Env,
+  registry: &RuntimeHooks,
+  policy: ChildEnvPolicy,
+) -> Env {
   let mut values = inherited.clone();
   match policy {
     ChildEnvPolicy::RegisteredEdits => {
@@ -119,9 +123,11 @@ fn apply_overlay(values: &mut Env, overlay: &Env) {
     let current: Vec<PathBuf> = env::split_paths(values.get("PATH").map_or("", String::as_str))
       .filter(|entry| !entry.as_os_str().is_empty())
       .collect();
-    let added: Vec<PathBuf> =
-      env::split_paths(value).filter(|entry| !entry.as_os_str().is_empty() && !current.contains(entry)).collect();
-    let joined = env::join_paths(added.into_iter().chain(current)).expect("a PATH entry holds no path separator");
+    let added: Vec<PathBuf> = env::split_paths(value)
+      .filter(|entry| !entry.as_os_str().is_empty() && !current.contains(entry))
+      .collect();
+    let joined = env::join_paths(added.into_iter().chain(current))
+      .expect("a PATH entry holds no path separator");
     values.insert(name.clone(), joined.into_string().expect("a PATH entry is valid Unicode"));
   }
 }
@@ -148,7 +154,9 @@ mod tests {
       ("KEPT".to_string(), "yes".to_string()),
     ]);
     let mut registry = RuntimeHooks::new();
-    registry.install_package("test.runtime", |registry| registry.child_env("claude", edit_child_env)).unwrap();
+    registry
+      .install_package("test.runtime", |registry| registry.child_env("claude", edit_child_env))
+      .unwrap();
 
     let result = child_env(&inherited, &registry);
 

@@ -63,7 +63,10 @@ pub fn resolve_call(
 /// The target id and ordered member ids that `backends.calls.<class>` names: the members of the pool it names, in
 /// config order, or the one option. A member id may name an option or a pool, so a caller that picks by a member's own
 /// keys resolves each in turn. `session` names no fixed member: the call runs on the calling session's own backend.
-pub fn call_target_members(cfg: &CharlieBotConfig, class: CallClass) -> Result<(String, Vec<String>), ResolveError> {
+pub fn call_target_members(
+  cfg: &CharlieBotConfig,
+  class: CallClass,
+) -> Result<(String, Vec<String>), ResolveError> {
   let id = match cfg.backends.calls.get(class) {
     None => {
       return Err(ResolveError::Refused(format!(
@@ -88,7 +91,11 @@ pub fn call_target_members(cfg: &CharlieBotConfig, class: CallClass) -> Result<(
 }
 
 /// The slot a backend id runs on: an option that selects itself, or a pool's selectable member.
-pub fn resolve_backend(cfg: &CharlieBotConfig, selector: &SlotSelector<'_>, id: &str) -> Result<Choice, ResolveError> {
+pub fn resolve_backend(
+  cfg: &CharlieBotConfig,
+  selector: &SlotSelector<'_>,
+  id: &str,
+) -> Result<Choice, ResolveError> {
   cfg.backends.check_backend_id(id).map_err(ResolveError::Refused)?;
   select(selector, id, &[], false)
 }
@@ -105,7 +112,12 @@ fn select_choice(
   Ok(selector.select(id, &ctx).map_err(ResolveError::Failed)?.choice)
 }
 
-fn select(selector: &SlotSelector<'_>, id: &str, excluded: &[String], images: bool) -> Result<Choice, ResolveError> {
+fn select(
+  selector: &SlotSelector<'_>,
+  id: &str,
+  excluded: &[String],
+  images: bool,
+) -> Result<Choice, ResolveError> {
   match select_choice(selector, id, excluded, images)? {
     Some(choice) => Ok(choice),
     None => {
@@ -133,7 +145,8 @@ mod tests {
   use charliebot_core::config::{BackendOption, ConfigSchema, load_config};
   use charliebot_services::RuntimeHooks;
   use charliebot_services::backend::{
-    AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, LaunchArgs, ResumeStyle, ReviewImageReads,
+    AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, LaunchArgs, ResumeStyle,
+    ReviewImageReads,
   };
 
   use super::*;
@@ -194,17 +207,31 @@ mod tests {
   }
 
   /// Hold the option `id` out until `until`, as a quota error.
-  fn hold_out(ledger: &QuotaLedger, id: &str, until: Option<charliebot_store::metadata::UtcDateTime>) {
+  fn hold_out(
+    ledger: &QuotaLedger,
+    id: &str,
+    until: Option<charliebot_store::metadata::UtcDateTime>,
+  ) {
     let now = charliebot_store::metadata::UtcDateTime::now();
     ledger
-      .record(QuotaBucketKey::Option { option_id: id.to_string() }, CooldownReason::QuotaError, "exhausted", until, now)
+      .record(
+        QuotaBucketKey::Option { option_id: id.to_string() },
+        CooldownReason::QuotaError,
+        "exhausted",
+        until,
+        now,
+      )
       .unwrap();
   }
 
   fn load(yaml: &str) -> (tempfile::TempDir, CharlieBotConfig) {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join("config.yaml"), yaml).unwrap();
-    let schema = ConfigSchema { sections: Vec::new(), legacy_keys: Vec::new(), backend_types: vec!["synthetic"] };
+    let schema = ConfigSchema {
+      sections: Vec::new(),
+      legacy_keys: Vec::new(),
+      backend_types: vec!["synthetic"],
+    };
     let cfg = load_config(home.path(), &schema).unwrap();
     (home, cfg)
   }
@@ -221,8 +248,9 @@ mod tests {
     assert_eq!(picked.option.id, "b");
 
     // When `b` is unavailable, fall back to `a` instead of failing on a single selectable member.
-    let future =
-      charliebot_store::metadata::UtcDateTime::from(time::OffsetDateTime::now_utc() + time::Duration::hours(1));
+    let future = charliebot_store::metadata::UtcDateTime::from(
+      time::OffsetDateTime::now_utc() + time::Duration::hours(1),
+    );
     hold_out(&ledger, "b", Some(future));
     let fallback = resolve_call(&cfg, &selector, CallClass::ImproveReview, Some("a")).unwrap();
     assert_eq!(fallback.option.id, "a");
@@ -252,7 +280,10 @@ mod tests {
     let selector = selector_over(&cfg, &Arc::new(QuotaLedger::open(home.path())));
 
     let err = resolve_call(&cfg, &selector, CallClass::Review, None).unwrap_err();
-    assert!(matches!(err, ResolveError::Refused(ref msg) if msg.contains("backends.calls.review")), "{err}");
+    assert!(
+      matches!(err, ResolveError::Refused(ref msg) if msg.contains("backends.calls.review")),
+      "{err}"
+    );
 
     let picked = resolve_call(&cfg, &selector, CallClass::Review, Some("a")).unwrap();
     assert_eq!(picked.option.id, "a");
@@ -262,13 +293,19 @@ mod tests {
   /// rather than falling back.
   #[test]
   fn each_new_call_class_refuses_its_unset_key_by_name() {
-    let (home, cfg) = load("backends:\n  options:\n    - {id: a, label: A, type: synthetic, model: m}\n");
+    let (home, cfg) =
+      load("backends:\n  options:\n    - {id: a, label: A, type: synthetic, model: m}\n");
     let selector = selector_over(&cfg, &Arc::new(QuotaLedger::open(home.path())));
 
-    for class in [CallClass::ImproveReview, CallClass::Compaction, CallClass::WebSearch, CallClass::Judge] {
+    for class in
+      [CallClass::ImproveReview, CallClass::Compaction, CallClass::WebSearch, CallClass::Judge]
+    {
       let err = resolve_call(&cfg, &selector, class, Some("a")).unwrap_err();
       let key = format!("backends.calls.{}", class.key());
-      assert!(matches!(err, ResolveError::Refused(ref message) if message.contains(&key)), "{class:?}: {err}");
+      assert!(
+        matches!(err, ResolveError::Refused(ref message) if message.contains(&key)),
+        "{class:?}: {err}"
+      );
     }
   }
 
@@ -295,9 +332,15 @@ mod tests {
     let (_home, cfg) = load("backends:\n  calls:\n    review: session\n");
 
     let err = call_target_members(&cfg, CallClass::Review).unwrap_err();
-    assert!(matches!(err, ResolveError::Refused(ref message) if message.contains("backends.calls.review")), "{err}");
+    assert!(
+      matches!(err, ResolveError::Refused(ref message) if message.contains("backends.calls.review")),
+      "{err}"
+    );
 
     let err = call_target_members(&cfg, CallClass::Probe).unwrap_err();
-    assert!(matches!(err, ResolveError::Refused(ref message) if message.contains("backends.calls.probe")), "{err}");
+    assert!(
+      matches!(err, ResolveError::Refused(ref message) if message.contains("backends.calls.probe")),
+      "{err}"
+    );
   }
 }

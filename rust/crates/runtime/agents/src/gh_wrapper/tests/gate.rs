@@ -10,7 +10,12 @@ fn gated_merge(stubs: &Stubs, state: &str, exit: &str, changed: &str) -> std::pr
   let output = classifier_output(exit, changed);
   stubs.run(
     &["pr", "merge", "-R", "stub-owner/stub-repo", "12", "--squash"],
-    &[("TOKEN_EXIT", "0"), ("SCREENSHOTS_EXIT", exit), ("SCREENSHOTS_OUT", output), ("STATUS_STATE", state)],
+    &[
+      ("TOKEN_EXIT", "0"),
+      ("SCREENSHOTS_EXIT", exit),
+      ("SCREENSHOTS_OUT", output),
+      ("STATUS_STATE", state),
+    ],
   )
 }
 
@@ -124,7 +129,11 @@ fn the_status_is_read_from_the_pull_requests_repository() {
   let stderr = String::from_utf8_lossy(&output.stderr);
   assert!(output.status.success(), "{stderr}");
   assert!(stubs.record().contains("argv:merge\n"), "{}", stubs.record());
-  assert!(!stubs.record().contains("cwd-owner"), "the status was read from the current directory: {}", stubs.record());
+  assert!(
+    !stubs.record().contains("cwd-owner"),
+    "the status was read from the current directory: {}",
+    stubs.record()
+  );
 }
 
 fn commit_in(dir: &Path, message: &str) {
@@ -169,7 +178,10 @@ fn a_merge_of_another_repositorys_pull_request_passes_untouched() {
   let output = Command::new(script())
     .args(["pr", "merge", "-R", "other/repo", "12", "--squash"])
     .current_dir(&fixture)
-    .env("PATH", format!("{}:{}:/usr/bin:/bin", stubs.bin.display(), real_git().parent().unwrap().display()))
+    .env(
+      "PATH",
+      format!("{}:{}:/usr/bin:/bin", stubs.bin.display(), real_git().parent().unwrap().display()),
+    )
     .env_remove("GH_TOKEN")
     .env_remove("GITHUB_TOKEN")
     .env(TOKEN_COMMAND_VAR, stubs.bin.join("token-cmd"))
@@ -183,7 +195,11 @@ fn a_merge_of_another_repositorys_pull_request_passes_untouched() {
   let stderr = String::from_utf8_lossy(&output.stderr);
   assert!(output.status.success(), "{stderr}");
   assert!(stubs.record().contains("argv:merge\n"), "{}", stubs.record());
-  assert!(charliebot_record(&stubs).is_empty(), "the classifier ran: {}", charliebot_record(&stubs));
+  assert!(
+    charliebot_record(&stubs).is_empty(),
+    "the classifier ran: {}",
+    charliebot_record(&stubs)
+  );
 }
 
 /// A gate that cannot read the CharlieBot repository or the pull request's repository refuses the merge before any
@@ -200,7 +216,8 @@ fn a_merge_whose_gate_cannot_read_an_identity_is_refused_by_name() {
     let stubs = Stubs::start();
     let mut environment = vec![("TOKEN_EXIT", "0")];
     environment.extend_from_slice(extra);
-    let output = stubs.run(&["pr", "merge", "-R", "stub-owner/stub-repo", "12", "--squash"], &environment);
+    let output =
+      stubs.run(&["pr", "merge", "-R", "stub-owner/stub-repo", "12", "--squash"], &environment);
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
@@ -218,9 +235,20 @@ fn a_merge_whose_gate_cannot_read_an_identity_is_refused_by_name() {
 fn rest_merges_and_commit_statuses_are_refused_for_agents() {
   let cases: Vec<Vec<&str>> = vec![
     vec!["api", "-X", "POST", "repos/stub-owner/stub-repo/pulls/12/merge"],
-    vec!["api", "-X", "PUT", "repos/stub-owner/stub-repo/pulls/12/merge", "-f", "merge_method=squash"],
+    vec![
+      "api",
+      "-X",
+      "PUT",
+      "repos/stub-owner/stub-repo/pulls/12/merge",
+      "-f",
+      "merge_method=squash",
+    ],
     vec!["api", "repos/stub-owner/stub-repo/pulls/12/merge", "-f", "merge_method=squash"],
-    vec!["api", "--method=POST", "https://api.github.com/repos/stub-owner/stub-repo/pulls/12/merge"],
+    vec![
+      "api",
+      "--method=POST",
+      "https://api.github.com/repos/stub-owner/stub-repo/pulls/12/merge",
+    ],
     vec!["api", "-X", "POST", "repos/{owner}/{repo}/pulls/12/merge"],
     vec!["api", "-X", "POST", "repos/o/r/statuses/abc123"],
     vec!["api", "-X", "POST", "repos/{owner}/{repo}/statuses/abc123"],
@@ -232,15 +260,22 @@ fn rest_merges_and_commit_statuses_are_refused_for_agents() {
   }
 
   let stubs = Stubs::start();
-  let output = stubs.run(&["api", "-X", "POST", "repos/o/r/pulls/12/merge"], &[("TOKEN_EXIT", "0")]);
+  let output =
+    stubs.run(&["api", "-X", "POST", "repos/o/r/pulls/12/merge"], &[("TOKEN_EXIT", "0")]);
   assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
   assert!(stubs.record().contains("argv:repos/o/r/pulls/12/merge\n"), "{}", stubs.record());
 
-  for args in [vec!["api", "repos/o/r/pulls/12/merge"], vec!["api", "repos/o/r/commits/abc123/statuses"]] {
+  for args in
+    [vec!["api", "repos/o/r/pulls/12/merge"], vec!["api", "repos/o/r/commits/abc123/statuses"]]
+  {
     let stubs = Stubs::start();
     let output = stubs.run(&args, &[]);
     assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
-    assert!(stubs.record().contains(&format!("argv:{}\n", args[1])), "{args:?}: {}", stubs.record());
+    assert!(
+      stubs.record().contains(&format!("argv:{}\n", args[1])),
+      "{args:?}: {}",
+      stubs.record()
+    );
   }
 }
 
@@ -254,12 +289,14 @@ fn graphql_merges_and_commit_statuses_are_refused_for_agents() {
   ];
   for mutation in mutations {
     let stubs = Stubs::start();
-    let output = stubs.run(&["api", "graphql", "-f", &format!("query={mutation}")], &[("TOKEN_EXIT", "0")]);
+    let output =
+      stubs.run(&["api", "graphql", "-f", &format!("query={mutation}")], &[("TOKEN_EXIT", "0")]);
     assert_refused(&output, &stubs, "this GraphQL merge or commit status write");
 
     let stubs = Stubs::start();
     fs::write(stubs.root.path().join("write.graphql"), mutation).unwrap();
-    let output = stubs.run(&["api", "graphql", "-F", "query=@write.graphql"], &[("TOKEN_EXIT", "0")]);
+    let output =
+      stubs.run(&["api", "graphql", "-F", "query=@write.graphql"], &[("TOKEN_EXIT", "0")]);
     assert_refused(&output, &stubs, "this GraphQL merge or commit status write");
   }
 }
@@ -270,7 +307,14 @@ fn graphql_merges_and_commit_statuses_are_refused_for_agents() {
 fn without_the_token_command_the_gate_and_the_refusals_are_off() {
   let stubs = Stubs::start();
   fs::write(stubs.root.path().join("changed.txt"), "dev/improve/web-evidence.sh\n").unwrap();
-  let output = stubs.run_without_token_command(&["pr", "merge", "-R", "stub-owner/stub-repo", "12", "--squash"]);
+  let output = stubs.run_without_token_command(&[
+    "pr",
+    "merge",
+    "-R",
+    "stub-owner/stub-repo",
+    "12",
+    "--squash",
+  ]);
   assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
   assert!(stubs.record().contains("argv:merge\n"), "{}", stubs.record());
   assert!(charliebot_record(&stubs).is_empty(), "the classifier ran");

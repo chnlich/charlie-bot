@@ -1,14 +1,18 @@
 use std::sync::Arc;
 
 use charliebot_core::config::{BackendOption, CharlieBotConfig, ConfigSchema, load_config};
-use charliebot_core::event_types::{self, QUOTA_REASON_QUOTA_ERROR, QUOTA_REASON_SUBSCRIPTION_RESET};
+use charliebot_core::event_types::{
+  self, QUOTA_REASON_QUOTA_ERROR, QUOTA_REASON_SUBSCRIPTION_RESET,
+};
 use charliebot_core::slot::QuotaBucketKey;
 use charliebot_services::account_usage::{
   AccountProvider, AccountUsageReading, ProviderAccount, QuotaWindowReading, option_bucket,
 };
 use charliebot_services::backend::Env;
 use charliebot_services::{HookError, RuntimeHooks};
-use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskProfile, TaskSpec, UtcDateTime};
+use charliebot_store::metadata::{
+  SessionMetadata, TaskApprover, TaskProfile, TaskSpec, UtcDateTime,
+};
 use serde_json::json;
 
 use super::*;
@@ -141,8 +145,11 @@ impl Fixture {
   fn build(config: &str, registry: RuntimeHooks) -> Self {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join("config.yaml"), config).unwrap();
-    let schema =
-      ConfigSchema { sections: Vec::new(), legacy_keys: Vec::new(), backend_types: vec!["synthetic", LIFE_TYPE] };
+    let schema = ConfigSchema {
+      sections: Vec::new(),
+      legacy_keys: Vec::new(),
+      backend_types: vec!["synthetic", LIFE_TYPE],
+    };
     let cfg = load_config(home.path(), &schema).unwrap();
     Self {
       ledger: Arc::new(QuotaLedger::open(home.path())),
@@ -232,7 +239,8 @@ fn moved(decision: TurnDecision) -> (String, Option<MemberChange>) {
 fn a_first_assignment_takes_the_declared_subscription_and_logs_no_change() {
   let fixture = Fixture::new();
   let selector = fixture.selector();
-  let (member, change) = moved(turn(&selector, &fixture.cfg, &session("auto", None), true).unwrap());
+  let (member, change) =
+    moved(turn(&selector, &fixture.cfg, &session("auto", None), true).unwrap());
   assert_eq!(member, "sub-a");
   assert_eq!(change, None);
 }
@@ -250,7 +258,8 @@ fn a_member_held_out_moves_with_its_ledger_reason_and_recovery() {
   let fixture = Fixture::new();
   fixture.hold_out("sub-b", "2026-12-04T05:00:00Z");
   let selector = fixture.selector();
-  let (member, change) = moved(turn(&selector, &fixture.cfg, &session("auto", Some("sub-b")), true).unwrap());
+  let (member, change) =
+    moved(turn(&selector, &fixture.cfg, &session("auto", Some("sub-b")), true).unwrap());
   assert_eq!(member, "sub-a");
   let change = change.expect("a held-out member is a change");
   assert_eq!(change.from, "sub-b");
@@ -264,7 +273,8 @@ fn a_member_held_out_moves_with_its_ledger_reason_and_recovery() {
 fn a_pay_as_you_go_member_moves_to_a_subscription_as_a_subscription_reset() {
   let fixture = Fixture::new();
   let selector = fixture.selector();
-  let (member, change) = moved(turn(&selector, &fixture.cfg, &session("auto", Some("payg")), true).unwrap());
+  let (member, change) =
+    moved(turn(&selector, &fixture.cfg, &session("auto", Some("payg")), true).unwrap());
   assert_eq!(member, "sub-a");
   let change = change.expect("the payg member gives way to a subscription");
   assert_eq!(change.reason, QUOTA_REASON_SUBSCRIPTION_RESET);
@@ -281,7 +291,10 @@ fn a_priority_pool_takes_a_subscription_before_a_listed_pay_as_you_go_member() {
 
   fixture.hold_out("sub-a", "2026-12-04T05:00:00Z");
   let (member, _) = moved(turn(&selector, &fixture.cfg, &session("cheap", None), true).unwrap());
-  assert_eq!(member, "payg", "pay-as-you-go is chosen only when no subscription member is selectable");
+  assert_eq!(
+    member, "payg",
+    "pay-as-you-go is chosen only when no subscription member is selectable"
+  );
 }
 
 #[test]
@@ -292,7 +305,9 @@ fn a_turn_with_no_selectable_member_ends_with_one_line_per_member() {
   fixture.hold_out("payg", "2026-12-04T07:00:00Z");
   let selector = fixture.selector();
   let decision = turn(&selector, &fixture.cfg, &session("auto", Some("sub-a")), true).unwrap();
-  let TurnDecision::Exhausted(message) = decision else { panic!("expected exhaustion, got {decision:?}") };
+  let TurnDecision::Exhausted(message) = decision else {
+    panic!("expected exhaustion, got {decision:?}")
+  };
   assert_eq!(
     message,
     "pool 'auto' has no selectable member:\n- sub-a (subscription): quota_error, recovers at 2026-12-04T05:00+00:00 \
@@ -315,7 +330,8 @@ fn a_rotate_session_moves_to_the_next_selectable_member_when_its_member_is_held_
   let fixture = Fixture::new();
   fixture.hold_out("sub-a", "2026-12-04T05:00:00Z");
   let selector = fixture.selector();
-  let (member, change) = moved(turn(&selector, &fixture.cfg, &session("rot", Some("sub-a")), true).unwrap());
+  let (member, change) =
+    moved(turn(&selector, &fixture.cfg, &session("rot", Some("sub-a")), true).unwrap());
   assert_eq!(member, "sub-b");
   assert_eq!(change.expect("the held-out member changes").from, "sub-a");
 }
@@ -329,19 +345,26 @@ fn a_fresh_rotate_turn_advances_the_rotation_only_when_it_starts() {
 
   let (member, _) = moved(turn(&selector, &fixture.cfg, &session("rot", None), true).unwrap());
   assert_eq!(member, "sub-a");
-  assert_eq!(fixture.positions.position("rot"), 1, "a started turn moves the walk past the member it takes");
+  assert_eq!(
+    fixture.positions.position("rot"),
+    1,
+    "a started turn moves the walk past the member it takes"
+  );
 }
 
 #[test]
 fn a_model_session_resolves_to_itself_and_refuses_when_held_out() {
   let fixture = Fixture::new();
   let selector = fixture.selector();
-  let (member, change) = moved(turn(&selector, &fixture.cfg, &session("sub-b", None), true).unwrap());
+  let (member, change) =
+    moved(turn(&selector, &fixture.cfg, &session("sub-b", None), true).unwrap());
   assert_eq!((member.as_str(), change), ("sub-b", None));
 
   fixture.hold_out("sub-b", "2026-12-04T05:00:00Z");
   let decision = turn(&selector, &fixture.cfg, &session("sub-b", None), true).unwrap();
-  let TurnDecision::Exhausted(message) = decision else { panic!("a held-out model refuses the turn") };
+  let TurnDecision::Exhausted(message) = decision else {
+    panic!("a held-out model refuses the turn")
+  };
   assert!(message.starts_with("pool 'sub-b' has no selectable member:\n- sub-b"), "{message}");
 }
 
@@ -381,12 +404,16 @@ fn a_round_starts_on_the_member_whose_login_clears_the_token_life_floor() {
   assert_eq!(member, "short-a");
 
   let decision = turn(&selector, &fixture.cfg, &round_session("round", None), true).unwrap();
-  let TurnDecision::Move { member, change, switch } = decision else { panic!("expected a move, got {decision:?}") };
+  let TurnDecision::Move { member, change, switch } = decision else {
+    panic!("expected a move, got {decision:?}")
+  };
   assert_eq!(member, "long-b", "the round starts on the member whose login clears the floor");
   assert_eq!(change, None, "a first assignment logs no change");
   assert_eq!(switch.from, None);
   assert_eq!(switch.to.option_id, "long-b");
-  let [skip] = switch.skipped.as_slice() else { panic!("one skip expected, got {:?}", switch.skipped) };
+  let [skip] = switch.skipped.as_slice() else {
+    panic!("one skip expected, got {:?}", switch.skipped)
+  };
   assert_eq!(skip.slot.option_id, "short-a");
   assert_eq!(skip.code, REASON_TOKEN_SHORT);
   assert_eq!(skip.reason, "token life 3600s is under 14400s");
@@ -397,7 +424,9 @@ fn a_round_with_no_member_whose_login_clears_the_floor_is_refused_at_selection()
   let fixture = Fixture::with_token_life();
   let selector = fixture.selector();
   let decision = turn(&selector, &fixture.cfg, &round_session("short-only", None), true).unwrap();
-  let TurnDecision::Exhausted(message) = decision else { panic!("expected exhaustion, got {decision:?}") };
+  let TurnDecision::Exhausted(message) = decision else {
+    panic!("expected exhaustion, got {decision:?}")
+  };
   assert_eq!(
     message,
     "pool 'short-only' has no selectable member:\n\
@@ -410,7 +439,8 @@ fn a_round_with_no_member_whose_login_clears_the_floor_is_refused_at_selection()
 fn a_round_whose_member_login_falls_short_moves_to_a_member_that_clears_the_floor() {
   let fixture = Fixture::with_token_life();
   let selector = fixture.selector();
-  let (member, change) = moved(turn(&selector, &fixture.cfg, &round_session("round", Some("short-a")), true).unwrap());
+  let (member, change) =
+    moved(turn(&selector, &fixture.cfg, &round_session("round", Some("short-a")), true).unwrap());
   assert_eq!(member, "long-b");
   let change = change.expect("a round whose member is short changes member");
   assert_eq!(change.from, "short-a");

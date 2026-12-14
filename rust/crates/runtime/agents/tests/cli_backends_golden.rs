@@ -17,7 +17,8 @@ use charliebot_backends::drivers::anthropic_compatible::factory::AnthropicCompat
 use charliebot_backends::drivers::charlie_code::factory::CharlieCodeFactory;
 use charliebot_backends::drivers::gemini::factory::GeminiFactory;
 use charliebot_core::config::{
-  BackendOption, BackendsConfig, CharlieBotConfig, PathsConfig, Sections, ServerConfig, TelegramConfig, UiConfig,
+  BackendOption, BackendsConfig, CharlieBotConfig, PathsConfig, Sections, ServerConfig,
+  TelegramConfig, UiConfig,
 };
 use charliebot_services::RuntimeHooks;
 use charliebot_services::backend::{AgentBackend, BackendFactory, Env, LaunchArgs};
@@ -133,7 +134,11 @@ fn cli_backends_match_the_package_on_synthetic_inputs() {
   let mut failures = Vec::new();
   check_argv(&fx, argv, &python, &mut failures);
   check_translate(&fx, streams, &python, &mut failures);
-  assert!(failures.is_empty(), "CLI backend sections differ from the Python package:\n{}", failures.join("\n"));
+  assert!(
+    failures.is_empty(),
+    "CLI backend sections differ from the Python package:\n{}",
+    failures.join("\n")
+  );
 }
 
 fn write_fixtures(root: &Path) -> Fixture {
@@ -152,7 +157,10 @@ fn write_fixtures(root: &Path) -> Fixture {
     &fx.charliebot_home.join("credentials.yaml"),
     "anthropic-main:\n  api_key: synthetic-anthropic-key\nclc-main:\n  api_key: synthetic-clc-key\n",
   );
-  write_text(&fx.no_credentials_home.join("credentials.yaml"), "not: a mapping of credential sections\n");
+  write_text(
+    &fx.no_credentials_home.join("credentials.yaml"),
+    "not: a mapping of credential sections\n",
+  );
   fx
 }
 
@@ -168,11 +176,15 @@ fn request(fx: &Fixture) -> Value {
   })
 }
 
-fn register_anthropic_compatible(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
+fn register_anthropic_compatible(
+  registry: &mut RuntimeHooks,
+) -> Result<(), charliebot_services::HookError> {
   anthropic_compatible::register(registry)
 }
 
-fn register_claude_usage_source(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
+fn register_claude_usage_source(
+  registry: &mut RuntimeHooks,
+) -> Result<(), charliebot_services::HookError> {
   registry.usage_source(UsageSource {
     name: "Claude Code",
     id_prefixes: &[],
@@ -208,9 +220,33 @@ fn argv_cases() -> Vec<Value> {
       None,
     ),
     argv_case("gemini_content", "gemini", json!({}), &[], None, None, Some(INSTRUCTIONS)),
-    argv_case("gemini_file_and_content", "gemini", json!({}), &[], None, Some(WORKER_FILE), Some(INSTRUCTIONS)),
-    argv_case("clc_minimal", "charlie-code", json!({"api_base": CLC_API_BASE}), &[], None, None, None),
-    argv_case("clc_full", "charlie-code", clc_full, &["--verbose"], Some("clc-sess-1"), Some(WORKER_FILE), None),
+    argv_case(
+      "gemini_file_and_content",
+      "gemini",
+      json!({}),
+      &[],
+      None,
+      Some(WORKER_FILE),
+      Some(INSTRUCTIONS),
+    ),
+    argv_case(
+      "clc_minimal",
+      "charlie-code",
+      json!({"api_base": CLC_API_BASE}),
+      &[],
+      None,
+      None,
+      None,
+    ),
+    argv_case(
+      "clc_full",
+      "charlie-code",
+      clc_full,
+      &["--verbose"],
+      Some("clc-sess-1"),
+      Some(WORKER_FILE),
+      None,
+    ),
     argv_case(
       "clc_no_stream_no_images",
       "charlie-code",
@@ -350,8 +386,7 @@ fn gemini_events() -> Vec<Value> {
 }
 
 fn charlie_code_events() -> Vec<Value> {
-  let long_command =
-    "python3 -m pytest   tests/unit/test_synthetic_module_with_a_long_name.py   -k 'alpha or beta or gamma or delta'";
+  let long_command = "python3 -m pytest   tests/unit/test_synthetic_module_with_a_long_name.py   -k 'alpha or beta or gamma or delta'";
   vec![
     json!({"type": "session", "session_id": "clc-sess-1"}),
     json!({"type": "thought", "text": "Planning the synthetic change"}),
@@ -406,8 +441,12 @@ fn replace_fixture_paths(value: &mut Value, replacements: &[(&str, &str)]) {
         *text = text.replace(placeholder, path);
       }
     }
-    Value::Array(values) => values.iter_mut().for_each(|value| replace_fixture_paths(value, replacements)),
-    Value::Object(fields) => fields.values_mut().for_each(|value| replace_fixture_paths(value, replacements)),
+    Value::Array(values) => {
+      values.iter_mut().for_each(|value| replace_fixture_paths(value, replacements))
+    }
+    Value::Object(fields) => {
+      fields.values_mut().for_each(|value| replace_fixture_paths(value, replacements))
+    }
     Value::Null | Value::Bool(_) | Value::Number(_) => {}
   }
 }
@@ -439,8 +478,16 @@ fn check_argv(fx: &Fixture, cases: &[Value], python: &Value, failures: &mut Vec<
 fn take_debug_record(argv: &mut Vec<String>, run_dir: &Path) {
   let Some(index) = argv.iter().position(|value| value == "--debug-file") else { return };
   let record = run_dir.join("claude_debug.log");
-  assert_eq!(argv.get(index + 1).map(String::as_str), record.to_str(), "the debug record names the run directory");
-  assert_eq!(argv.get(index + 2).map(String::as_str), Some("--debug=!hooks"), "the debug record filter");
+  assert_eq!(
+    argv.get(index + 1).map(String::as_str),
+    record.to_str(),
+    "the debug record names the run directory"
+  );
+  assert_eq!(
+    argv.get(index + 2).map(String::as_str),
+    Some("--debug=!hooks"),
+    "the debug record filter"
+  );
   argv.drain(index..index + 3);
 }
 
@@ -448,14 +495,22 @@ fn check_translate(fx: &Fixture, streams: &[Value], python: &Value, failures: &m
   for stream in streams {
     let backend = build_backend(fx, &option_of(stream), LaunchArgs::default());
     let mut translator = backend.translator();
-    let rust: Vec<Vec<Value>> =
-      stream["events"].as_array().unwrap().iter().map(|event| translator.translate(event.clone()).unwrap()).collect();
+    let rust: Vec<Vec<Value>> = stream["events"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .map(|event| translator.translate(event.clone()).unwrap())
+      .collect();
     let id = text(&stream["id"]);
     expect_eq(failures, &format!("translate {id}"), &json!(rust), &python["translate"][id]);
   }
 }
 
-fn build_backend(fx: &Fixture, option: &BackendOption, launch: LaunchArgs) -> Box<dyn AgentBackend> {
+fn build_backend(
+  fx: &Fixture,
+  option: &BackendOption,
+  launch: LaunchArgs,
+) -> Box<dyn AgentBackend> {
   let mut cfg = fx.config();
   if option.backend_type == "cc-anthropic-compatible"
     && !option.type_fields.contains_key(serde_yaml::Value::String("credential".to_string()))
@@ -479,7 +534,10 @@ fn option_of(case: &Value) -> BackendOption {
     prompt_overlay: None,
     billing: None,
     backend_type: text(&case["backend_type"]).to_string(),
-    type_fields: serde_yaml::from_value::<Mapping>(serde_yaml::to_value(&case["type_fields"]).unwrap()).unwrap(),
+    type_fields: serde_yaml::from_value::<Mapping>(
+      serde_yaml::to_value(&case["type_fields"]).unwrap(),
+    )
+    .unwrap(),
     visible: true,
   }
 }
@@ -497,15 +555,19 @@ fn anthropic_compatible_options_require_a_positive_window_and_endpoint_root() {
   let home = root.path().join("home");
   fs::create_dir_all(&home).unwrap();
 
-  fs::write(home.join("config.yaml"), config(ANTHROPIC_API_BASE, ANTHROPIC_CONTEXT_WINDOW as i64)).unwrap();
+  fs::write(home.join("config.yaml"), config(ANTHROPIC_API_BASE, ANTHROPIC_CONTEXT_WINDOW as i64))
+    .unwrap();
   let option = registry.load_config(&home).unwrap().backends.options.remove(0);
   assert!(!option.type_fields.contains_key(serde_yaml::Value::String("credential".to_string())));
   assert_eq!(option.type_fields["context_window"].as_u64(), Some(ANTHROPIC_CONTEXT_WINDOW));
 
   fs::write(home.join("config.yaml"), config(ANTHROPIC_API_BASE, 0)).unwrap();
   assert!(registry.load_config(&home).unwrap_err().to_string().contains("context_window"));
-  fs::write(home.join("config.yaml"), config(&format!("{ANTHROPIC_API_BASE}/v1///"), 409_600)).unwrap();
-  assert!(registry.load_config(&home).unwrap_err().to_string().contains("endpoint root without /v1"));
+  fs::write(home.join("config.yaml"), config(&format!("{ANTHROPIC_API_BASE}/v1///"), 409_600))
+    .unwrap();
+  assert!(
+    registry.load_config(&home).unwrap_err().to_string().contains("endpoint root without /v1")
+  );
   fs::write(home.join("config.yaml"), config("''", 409_600)).unwrap();
   assert!(registry.load_config(&home).unwrap_err().to_string().contains("api_base"));
 }
@@ -543,17 +605,22 @@ fn anthropic_compatible_registration_matches_traits_and_usage_attribution() {
     None,
     None,
   ));
-  let limits = registry.reading_limits_for(CLAUDE_READING_KIND, RunKind::ManagerTurn, Some(&option)).unwrap();
+  let limits =
+    registry.reading_limits_for(CLAUDE_READING_KIND, RunKind::ManagerTurn, Some(&option)).unwrap();
   assert_eq!(limits.declared_window, Some(ANTHROPIC_CONTEXT_WINDOW));
   assert_eq!(limits.compact_reserve, Some(33_000));
-  assert_eq!(registry.usage_source_for("cc-anthropic-compatible").unwrap().unwrap().name, "Claude Code");
+  assert_eq!(
+    registry.usage_source_for("cc-anthropic-compatible").unwrap().unwrap().name,
+    "Claude Code"
+  );
 }
 
 #[test]
 fn anthropic_compatible_round_reports_a_reply_from_outside_the_pinned_family() {
   let mut registry = RuntimeHooks::new();
   registry.install_package("backends.anthropic_compatible", register_anthropic_compatible).unwrap();
-  let lifecycle = registry.backend_type_of("cc-anthropic-compatible").unwrap().lifecycle.clone().unwrap();
+  let lifecycle =
+    registry.backend_type_of("cc-anthropic-compatible").unwrap().lifecycle.clone().unwrap();
   let option = option_of(&argv_case(
     "variant",
     "cc-anthropic-compatible",
@@ -631,7 +698,12 @@ fn strings(value: &Value) -> Vec<String> {
 }
 
 fn env_map(value: &Value) -> Env {
-  value.as_object().unwrap().iter().map(|(name, val)| (name.clone(), text(val).to_string())).collect()
+  value
+    .as_object()
+    .unwrap()
+    .iter()
+    .map(|(name, val)| (name.clone(), text(val).to_string()))
+    .collect()
 }
 
 fn path_text(path: &Path) -> String {

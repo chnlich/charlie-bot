@@ -15,15 +15,21 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use anyhow::anyhow;
-use charliebot_core::config::{BackendOption, CharlieBotConfig, PoolBilling, PoolConfig, PoolMember, PoolRule};
+use charliebot_core::config::{
+  BackendOption, CharlieBotConfig, PoolBilling, PoolConfig, PoolMember, PoolRule,
+};
 use charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR;
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use charliebot_core::slot::{QuotaBucketKey, Slot};
 use charliebot_core::utc_datetime::UtcDateTime;
 use charliebot_services::RuntimeHooks;
-use charliebot_services::account_usage::{AccountProvider, AccountUsageReading, ProviderAccount, option_bucket};
+use charliebot_services::account_usage::{
+  AccountProvider, AccountUsageReading, ProviderAccount, option_bucket,
+};
 use charliebot_services::backend::{IMPROVE_TOKEN_MIN_SECONDS, ReviewImageReads};
-use charliebot_services::option_model::{ENABLE_REVIEW_IMAGE_READS_DEFAULT, ENABLE_REVIEW_IMAGE_READS_KEY, flag};
+use charliebot_services::option_model::{
+  ENABLE_REVIEW_IMAGE_READS_DEFAULT, ENABLE_REVIEW_IMAGE_READS_KEY, flag,
+};
 use serde_json::{Value, json};
 use time::UtcOffset;
 use time::format_description::FormatItem;
@@ -167,8 +173,14 @@ pub fn selection_pool_for_id(cfg: &CharlieBotConfig, id: &str) -> anyhow::Result
   if let Some(pool) = cfg.backends.pool(id) {
     return Ok(ModelPool::from_config(pool));
   }
-  let option = cfg.get_backend_option(id).ok_or_else(|| anyhow!("backend '{id}' names no backends.options entry"))?;
-  Ok(ModelPool { id: id.to_string(), rule: PoolRule::Rotate, members: vec![PoolMember { backend: option.id.clone() }] })
+  let option = cfg
+    .get_backend_option(id)
+    .ok_or_else(|| anyhow!("backend '{id}' names no backends.options entry"))?;
+  Ok(ModelPool {
+    id: id.to_string(),
+    rule: PoolRule::Rotate,
+    members: vec![PoolMember { backend: option.id.clone() }],
+  })
 }
 
 /// The position of each rotate pool's walk, kept in process memory. A restart or a new CLI process starts every rotate
@@ -259,8 +271,10 @@ impl<'a> SlotSelector<'a> {
   /// Whether a review run of `option` can read images: its type declares the read, and an option of a type that
   /// declares a per-option switch reads images unless the switch is false.
   fn reads_review_images(&self, option: &BackendOption) -> anyhow::Result<bool> {
-    let registration =
-      self.registry.backend_type_of(&option.backend_type).expect("the loader accepts only registered backend types");
+    let registration = self
+      .registry
+      .backend_type_of(&option.backend_type)
+      .expect("the loader accepts only registered backend types");
     Ok(match registration.traits.review_image_reads {
       ReviewImageReads::None => false,
       ReviewImageReads::ViewImage | ReviewImageReads::ReadTool { per_option: false } => true,
@@ -314,7 +328,8 @@ impl<'a> SlotSelector<'a> {
   /// A provider that reserves none never launches through the reservation, so it writes no hold.
   fn hold_pending(&self, slot: &Slot, key: &str, now: UtcDateTime) -> anyhow::Result<()> {
     let option = self.option(&slot.option_id)?;
-    let reserves = self.provider_of(option).is_some_and(|provider| provider.reserves_five_hour_headroom());
+    let reserves =
+      self.provider_of(option).is_some_and(|provider| provider.reserves_five_hour_headroom());
     if !reserves {
       return Ok(());
     }
@@ -332,7 +347,11 @@ impl<'a> SlotSelector<'a> {
   }
 
   /// The first choice among the router's ordered backend ids. Each id may name an option or a pool.
-  pub fn ordered(&self, backend_ids: &[String], ctx: &SelectionContext) -> anyhow::Result<Option<Choice>> {
+  pub fn ordered(
+    &self,
+    backend_ids: &[String],
+    ctx: &SelectionContext,
+  ) -> anyhow::Result<Option<Choice>> {
     for backend_id in backend_ids {
       if let Some(choice) = self.select(backend_id, ctx)?.choice {
         return Ok(Some(choice));
@@ -342,7 +361,11 @@ impl<'a> SlotSelector<'a> {
   }
 
   /// The error that ends a call when no slot of `backend_id` is selectable: one line per member, in pool order.
-  pub fn exhausted_message(&self, backend_id: &str, ctx: &SelectionContext) -> anyhow::Result<String> {
+  pub fn exhausted_message(
+    &self,
+    backend_id: &str,
+    ctx: &SelectionContext,
+  ) -> anyhow::Result<String> {
     let plan = self.plan(backend_id, ctx)?;
     let lines = plan
       .pool
@@ -353,7 +376,8 @@ impl<'a> SlotSelector<'a> {
           (PoolRule::Priority, Some(billing)) => format!(" ({})", billing_label(billing)),
           (PoolRule::Priority, None) | (PoolRule::Rotate, _) => String::new(),
         };
-        let state = member_state(&plan.skipped, &member.backend).unwrap_or_else(|| "not selectable".to_string());
+        let state = member_state(&plan.skipped, &member.backend)
+          .unwrap_or_else(|| "not selectable".to_string());
         format!("- {}{label}: {state}", member.backend)
       })
       .collect::<Vec<_>>();
@@ -362,7 +386,11 @@ impl<'a> SlotSelector<'a> {
 
   /// The moment `backend_id` becomes selectable again: `None` while one of its slots is selectable, else the earliest
   /// recovery its slots name.
-  pub fn cooling_until(&self, backend_id: &str, ctx: &SelectionContext) -> anyhow::Result<Option<UtcDateTime>> {
+  pub fn cooling_until(
+    &self,
+    backend_id: &str,
+    ctx: &SelectionContext,
+  ) -> anyhow::Result<Option<UtcDateTime>> {
     let selection = self.peek(backend_id, ctx)?;
     if selection.choice.is_some() {
       return Ok(None);
@@ -400,7 +428,10 @@ impl<'a> SlotSelector<'a> {
       return Ok(None);
     }
     if account_backed
-      && !matches!(reason, CooldownReason::QuotaError | CooldownReason::AccessRefused | CooldownReason::AuthRefused)
+      && !matches!(
+        reason,
+        CooldownReason::QuotaError | CooldownReason::AccessRefused | CooldownReason::AuthRefused
+      )
     {
       return Ok(None);
     }
@@ -417,20 +448,29 @@ impl<'a> SlotSelector<'a> {
         .iter()
         .find(|bucket| matches!(bucket, QuotaBucketKey::Account { scope: bucket_scope, .. } if bucket_scope == scope)),
     };
-    let bucket = bucket.ok_or_else(|| anyhow!("slot {} has no quota bucket for scope {scope:?}", slot_text(slot)))?;
+    let bucket = bucket
+      .ok_or_else(|| anyhow!("slot {} has no quota bucket for scope {scope:?}", slot_text(slot)))?;
     self.ledger.record(bucket.clone(), reason, detail, resets_at, now).map(Some)
   }
 
   /// Why one option is not selectable at `now`: its earliest recovering skip, or `not selectable` when no slot names
   /// a reason.
-  pub fn member_state_reason(&self, option_id: &str, ctx: &SelectionContext) -> anyhow::Result<String> {
+  pub fn member_state_reason(
+    &self,
+    option_id: &str,
+    ctx: &SelectionContext,
+  ) -> anyhow::Result<String> {
     let plan = self.plan(option_id, ctx)?;
     Ok(member_state(&plan.skipped, option_id).unwrap_or_else(|| "not selectable".to_string()))
   }
 
   /// The reason code of one option's earliest recovering skip under `ctx`: the code a switch event names. `None` when no
   /// slot of the option names a reason.
-  pub fn member_reason_code(&self, option_id: &str, ctx: &SelectionContext) -> anyhow::Result<Option<&'static str>> {
+  pub fn member_reason_code(
+    &self,
+    option_id: &str,
+    ctx: &SelectionContext,
+  ) -> anyhow::Result<Option<&'static str>> {
     let plan = self.plan(option_id, ctx)?;
     Ok(
       plan
@@ -458,7 +498,8 @@ impl<'a> SlotSelector<'a> {
 
   /// Whether `option` draws on a login pool: a provider lists its logins, or a subscription option has a login.
   fn account_backed(&self, option: &BackendOption, accounts: &[ProviderAccount]) -> bool {
-    self.provider_of(option).is_some() && (!accounts.is_empty() || option.billing == Some(PoolBilling::Subscription))
+    self.provider_of(option).is_some()
+      && (!accounts.is_empty() || option.billing == Some(PoolBilling::Subscription))
   }
 
   fn billing(&self, option_id: &str) -> Option<PoolBilling> {
@@ -470,7 +511,10 @@ impl<'a> SlotSelector<'a> {
       let candidate = &plan.candidates[index];
       Choice {
         slot: candidate.slot.clone(),
-        option: self.option(&candidate.slot.option_id).expect("a candidate names a backends.options entry").clone(),
+        option: self
+          .option(&candidate.slot.option_id)
+          .expect("a candidate names a backends.options entry")
+          .clone(),
         tier: candidate.tier,
         resets_at: candidate.resets_at,
       }
@@ -513,7 +557,10 @@ impl<'a> SlotSelector<'a> {
       return Ok(vec![Slot { option_id: option.id.clone(), account_label: None }]);
     }
     Ok(
-      logins.into_iter().map(|login| Slot { option_id: option.id.clone(), account_label: Some(login.label) }).collect(),
+      logins
+        .into_iter()
+        .map(|login| Slot { option_id: option.id.clone(), account_label: Some(login.label) })
+        .collect(),
     )
   }
 
@@ -551,14 +598,24 @@ impl<'a> SlotSelector<'a> {
     for bucket in &buckets {
       if let Some(entry) = self.ledger.active(bucket, now)? {
         let reason = cooldown_text(&entry);
-        return Ok(Err(left_out(&slot, &reason, entry.reason.event_reason(), Some(entry.out_until))));
+        return Ok(Err(left_out(
+          &slot,
+          &reason,
+          entry.reason.event_reason(),
+          Some(entry.out_until),
+        )));
       }
     }
-    if ctx.require_measured && slot.account_label.is_some() && !slot_scoring::measured(reading.as_ref()) {
+    if ctx.require_measured
+      && slot.account_label.is_some()
+      && !slot_scoring::measured(reading.as_ref())
+    {
       return Ok(Err(left_out(&slot, "no usage reading yet", REASON_UNMEASURED, None)));
     }
     let reserved = match (&provider, buckets.first()) {
-      (Some(provider), Some(bucket)) if !ctx.ignore_reservations && provider.reserves_five_hour_headroom() => {
+      (Some(provider), Some(bucket))
+        if !ctx.ignore_reservations && provider.reserves_five_hour_headroom() =>
+      {
         self.reservations.reserved_headroom_excluding(bucket, ctx.pending_hold_key.as_deref(), now)
       }
       _ => 0.0,
@@ -604,15 +661,22 @@ fn choose(plan: &Plan, ctx: &SelectionContext) -> (Option<usize>, Option<usize>)
 /// no pay-as-you-go candidate the overflow subscription logins remain the fallback.
 fn choose_priority(candidates: &[Candidate], ctx: &SelectionContext) -> Option<usize> {
   let payg = candidates.iter().position(|candidate| !candidate.subscription);
-  let subscriptions = candidates.iter().enumerate().filter(|(_, candidate)| candidate.subscription).collect::<Vec<_>>();
+  let subscriptions = candidates
+    .iter()
+    .enumerate()
+    .filter(|(_, candidate)| candidate.subscription)
+    .collect::<Vec<_>>();
   let Some(tier) = subscriptions.iter().map(|(_, candidate)| candidate.tier).min() else {
     return payg;
   };
   if tier == Tier::Overflow && payg.is_some() {
     return payg;
   }
-  let in_tier =
-    subscriptions.iter().filter(|(_, candidate)| candidate.tier == tier).map(|(index, _)| *index).collect::<Vec<_>>();
+  let in_tier = subscriptions
+    .iter()
+    .filter(|(_, candidate)| candidate.tier == tier)
+    .map(|(index, _)| *index)
+    .collect::<Vec<_>>();
   pick_login(candidates, &in_tier, ctx)
 }
 
@@ -638,7 +702,8 @@ fn choose_rotate(
     let Some(tier) = logins.iter().map(|&index| candidates[index].tier).min() else {
       continue;
     };
-    let in_tier = logins.into_iter().filter(|&index| candidates[index].tier == tier).collect::<Vec<_>>();
+    let in_tier =
+      logins.into_iter().filter(|&index| candidates[index].tier == tier).collect::<Vec<_>>();
     if let Some(index) = pick_login(candidates, &in_tier, ctx) {
       return Some((index, member));
     }
@@ -665,13 +730,19 @@ fn pick_login(candidates: &[Candidate], logins: &[usize], ctx: &SelectionContext
   rank(&contenders).map(|index| logins[index])
 }
 
-fn left_out(slot: &Slot, reason: &str, code: &'static str, recovers_at: Option<UtcDateTime>) -> Skip {
+fn left_out(
+  slot: &Slot,
+  reason: &str,
+  code: &'static str,
+  recovers_at: Option<UtcDateTime>,
+) -> Skip {
   Skip { slot: slot.clone(), reason: reason.to_string(), code, recovers_at }
 }
 
 /// The text of a ledger entry that holds a bucket out: its reason, its recovery and its first detail line.
 fn cooldown_text(entry: &LedgerEntry) -> String {
-  let recovery = format!("{}, recovers at {}", entry.reason.event_reason(), format_minutes(entry.out_until));
+  let recovery =
+    format!("{}, recovers at {}", entry.reason.event_reason(), format_minutes(entry.out_until));
   let detail = entry.detail.lines().next().unwrap_or_default().trim();
   if detail.is_empty() { recovery } else { format!("{recovery} ({detail})") }
 }
@@ -723,9 +794,18 @@ pub fn slot_text(slot: &Slot) -> String {
 }
 
 /// Log one slot switch: the slot it left and the slot it took, how it moved, why, and every slot the selection left out.
-pub fn log_switch(from: Option<&Slot>, to: &Slot, mode: SwitchMode, reason: &str, skipped: &[Skip]) {
+pub fn log_switch(
+  from: Option<&Slot>,
+  to: &Slot,
+  mode: SwitchMode,
+  reason: &str,
+  skipped: &[Skip],
+) {
   let skipped = json!(
-    skipped.iter().map(|skip| json!({"slot": slot_text(&skip.slot), "reason": skip.reason})).collect::<Vec<Value>>()
+    skipped
+      .iter()
+      .map(|skip| json!({"slot": slot_text(&skip.slot), "reason": skip.reason}))
+      .collect::<Vec<Value>>()
   );
   tracing::info!(
     target: AGENTS_LOG_TARGET,

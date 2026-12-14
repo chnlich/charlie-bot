@@ -6,7 +6,8 @@
 use charliebot_core::utc_datetime::UtcDateTime;
 use charliebot_services::account_usage::{AccountUsageReading, QuotaWindowReading};
 use charliebot_services::usage::{
-  FIVE_HOUR_WINDOW_MINUTES, NEAR_EXHAUSTION_RESET_HORIZON, WARNING_UTILIZATION, WEEKLY_WINDOW_MINUTES,
+  FIVE_HOUR_WINDOW_MINUTES, NEAR_EXHAUSTION_RESET_HORIZON, WARNING_UTILIZATION,
+  WEEKLY_WINDOW_MINUTES,
 };
 use time::Duration;
 
@@ -62,7 +63,9 @@ impl Headroom {
       return Tier::Overflow;
     }
     let near_full = self.effective <= NEAR_FULL_REMAINING
-      && self.binding_reset.is_some_and(|reset| reset.into_inner() - now.into_inner() > NEAR_FULL_HORIZON);
+      && self
+        .binding_reset
+        .is_some_and(|reset| reset.into_inner() - now.into_inner() > NEAR_FULL_HORIZON);
     if near_full { Tier::NearFull } else { Tier::Healthy }
   }
 }
@@ -113,7 +116,9 @@ pub fn measured(reading: Option<&AccountUsageReading>) -> bool {
 
 /// The login's weekly window: the account-wide one when the reading has it, else any weekly one.
 fn weekly_window(reading: &AccountUsageReading) -> Option<&QuotaWindowReading> {
-  let weekly = |window: &&QuotaWindowReading| window.window_minutes.map(i64::from) == Some(WEEKLY_WINDOW_MINUTES);
+  let weekly = |window: &&QuotaWindowReading| {
+    window.window_minutes.map(i64::from) == Some(WEEKLY_WINDOW_MINUTES)
+  };
   reading
     .windows
     .iter()
@@ -152,7 +157,12 @@ pub fn weekly_share(reading: Option<&AccountUsageReading>, effective: f64, reser
 }
 
 /// A login's weekly score: its [`weekly_share`] times a week of hours over its [`weekly_hours`].
-pub fn weekly_score(reading: Option<&AccountUsageReading>, effective: f64, reserved: f64, now: UtcDateTime) -> f64 {
+pub fn weekly_score(
+  reading: Option<&AccountUsageReading>,
+  effective: f64,
+  reserved: f64,
+  now: UtcDateTime,
+) -> f64 {
   weekly_share(reading, effective, reserved) * SCORE_SCALE_HOURS / weekly_hours(reading, now)
 }
 
@@ -174,12 +184,15 @@ pub struct Contender {
 /// in order. `None` for an empty ranking.
 pub fn rank(contenders: &[Contender]) -> Option<usize> {
   let best = contenders.iter().map(|contender| contender.score).reduce(f64::max)?;
-  let read_key =
-    |contender: &Contender| contender.read_at.map_or(i128::MIN, |read_at| read_at.into_inner().unix_timestamp_nanos());
+  let read_key = |contender: &Contender| {
+    contender.read_at.map_or(i128::MIN, |read_at| read_at.into_inner().unix_timestamp_nanos())
+  };
   contenders
     .iter()
     .filter(|contender| best - contender.score <= SCORE_TIE)
-    .min_by(|left, right| right.weight.total_cmp(&left.weight).then(read_key(left).cmp(&read_key(right))))
+    .min_by(|left, right| {
+      right.weight.total_cmp(&left.weight).then(read_key(left).cmp(&read_key(right)))
+    })
     .map(|contender| contender.index)
 }
 
@@ -191,8 +204,18 @@ mod tests {
     UtcDateTime::parse(text).unwrap()
   }
 
-  fn window(utilization: f64, minutes: Option<u32>, resets_at: Option<&str>, scope: &str) -> QuotaWindowReading {
-    QuotaWindowReading { utilization, resets_at: resets_at.map(at), window_minutes: minutes, scope: scope.to_string() }
+  fn window(
+    utilization: f64,
+    minutes: Option<u32>,
+    resets_at: Option<&str>,
+    scope: &str,
+  ) -> QuotaWindowReading {
+    QuotaWindowReading {
+      utilization,
+      resets_at: resets_at.map(at),
+      window_minutes: minutes,
+      scope: scope.to_string(),
+    }
   }
 
   fn reading(windows: Vec<QuotaWindowReading>) -> AccountUsageReading {
@@ -215,13 +238,20 @@ mod tests {
     assert_eq!(held.tier(at(NOW)), Tier::Healthy);
     let spent = headroom(None, 1.0);
     assert!(spent.is_selectable());
-    assert_eq!(spent.tier(at(NOW)), Tier::Overflow, "a reservation that takes the whole implicit window overflows");
+    assert_eq!(
+      spent.tier(at(NOW)),
+      Tier::Overflow,
+      "a reservation that takes the whole implicit window overflows"
+    );
   }
 
   #[test]
   fn a_weekly_only_reading_takes_the_reservation_against_an_implicit_five_hour_window() {
     let weekly_only = reading(vec![window(0.10, Some(10_080), None, "*")]);
-    assert!((headroom(Some(&weekly_only), 0.05).effective - 0.90).abs() < 1e-12, "the weekly share is the tighter");
+    assert!(
+      (headroom(Some(&weekly_only), 0.05).effective - 0.90).abs() < 1e-12,
+      "the weekly share is the tighter"
+    );
     let full_reservation = reading(vec![window(0.10, Some(10_080), None, "*")]);
     assert_eq!(headroom(Some(&full_reservation), 1.0).tier(at(NOW)), Tier::Overflow);
   }
@@ -240,7 +270,10 @@ mod tests {
     ]);
     let headroom = headroom(Some(&reading), 0.05);
     assert!((headroom.raw - 0.50).abs() < 1e-12, "the tightest window is the five-hour one");
-    assert!((headroom.effective - 0.45).abs() < 1e-12, "the five-hour window alone gives up the reservation");
+    assert!(
+      (headroom.effective - 0.45).abs() < 1e-12,
+      "the five-hour window alone gives up the reservation"
+    );
     let weekly_only = self::reading(vec![window(0.80, Some(10_080), None, "*")]);
     assert!((self::headroom(Some(&weekly_only), 0.05).effective - 0.20).abs() < 1e-12);
   }
@@ -260,7 +293,11 @@ mod tests {
     let overflowing = reading(vec![window(0.97, Some(300), Some("2026-12-04T12:00:00Z"), "*")]);
     let headroom = headroom(Some(&overflowing), 0.05);
     assert!(headroom.is_selectable(), "the raw share is 0.03");
-    assert_eq!(headroom.tier(at(NOW)), Tier::Overflow, "the reservation takes the effective share below zero");
+    assert_eq!(
+      headroom.tier(at(NOW)),
+      Tier::Overflow,
+      "the reservation takes the effective share below zero"
+    );
   }
 
   #[test]
@@ -270,13 +307,26 @@ mod tests {
   }
 
   #[test]
-  fn a_reset_within_forty_five_minutes_keeps_a_login_healthy_and_a_missing_reset_never_makes_it_near_full() {
+  fn a_reset_within_forty_five_minutes_keeps_a_login_healthy_and_a_missing_reset_never_makes_it_near_full()
+   {
     let soon = reading(vec![window(0.93, Some(300), Some("2026-12-04T10:30:00Z"), "*")]);
-    assert_eq!(headroom(Some(&soon), 0.0).tier(at(NOW)), Tier::Healthy, "44 minutes is inside the horizon");
+    assert_eq!(
+      headroom(Some(&soon), 0.0).tier(at(NOW)),
+      Tier::Healthy,
+      "44 minutes is inside the horizon"
+    );
     let just_outside = reading(vec![window(0.93, Some(300), Some("2026-12-04T10:46:00Z"), "*")]);
-    assert_eq!(headroom(Some(&just_outside), 0.0).tier(at(NOW)), Tier::NearFull, "46 minutes is outside it");
+    assert_eq!(
+      headroom(Some(&just_outside), 0.0).tier(at(NOW)),
+      Tier::NearFull,
+      "46 minutes is outside it"
+    );
     let no_reset = reading(vec![window(0.95, Some(300), None, "*")]);
-    assert_eq!(headroom(Some(&no_reset), 0.0).tier(at(NOW)), Tier::Healthy, "a missing reset is never near full");
+    assert_eq!(
+      headroom(Some(&no_reset), 0.0).tier(at(NOW)),
+      Tier::Healthy,
+      "a missing reset is never near full"
+    );
   }
 
   #[test]
@@ -289,10 +339,16 @@ mod tests {
   #[test]
   fn the_weekly_score_floors_the_hours_and_counts_a_week_when_the_reset_is_absent_or_past() {
     let near = reading(vec![window(0.0, Some(10_080), Some("2026-12-04T10:10:00Z"), "*")]);
-    assert!((weekly_score(Some(&near), 1.0, 0.0, at(NOW)) - 336.0).abs() < 1e-9, "ten minutes floors to half an hour");
+    assert!(
+      (weekly_score(Some(&near), 1.0, 0.0, at(NOW)) - 336.0).abs() < 1e-9,
+      "ten minutes floors to half an hour"
+    );
     let absent = reading(vec![window(0.0, Some(10_080), None, "*")]);
     assert!((weekly_score(Some(&absent), 1.0, 0.0, at(NOW)) - 1.0).abs() < 1e-9);
-    assert!((weekly_score(None, 0.75, 0.0, at(NOW)) - 0.75).abs() < 1e-9, "no reading scores the effective headroom");
+    assert!(
+      (weekly_score(None, 0.75, 0.0, at(NOW)) - 0.75).abs() < 1e-9,
+      "no reading scores the effective headroom"
+    );
   }
 
   #[test]
@@ -305,13 +361,19 @@ mod tests {
   }
 
   #[test]
-  fn the_weekly_score_discounts_the_weekly_share_multiplicatively_and_never_zeroes_a_small_remainder() {
+  fn the_weekly_score_discounts_the_weekly_share_multiplicatively_and_never_zeroes_a_small_remainder()
+   {
     // 85% weekly used, 2 hours to the reset: the base score is 0.15 * 168 / 2 = 12.6. Three runs hold 0.15 of the
     // five-hour window, which discounts the share to 0.15 * 0.85 rather than subtracting it from the 0.15 remainder.
     let urgent = reading(vec![window(0.85, Some(10_080), Some("2026-12-04T12:00:00Z"), "*")]);
     assert!((weekly_score(Some(&urgent), 0.0, 0.0, at(NOW)) - 12.6).abs() < 1e-9);
-    assert!((weekly_score(Some(&urgent), 0.0, 0.15, at(NOW)) - 0.15 * 0.85 * 168.0 / 2.0).abs() < 1e-9);
-    assert!(weekly_score(Some(&urgent), 0.0, 0.15, at(NOW)) > 10.0, "the urgent login keeps a score");
+    assert!(
+      (weekly_score(Some(&urgent), 0.0, 0.15, at(NOW)) - 0.15 * 0.85 * 168.0 / 2.0).abs() < 1e-9
+    );
+    assert!(
+      weekly_score(Some(&urgent), 0.0, 0.15, at(NOW)) > 10.0,
+      "the urgent login keeps a score"
+    );
   }
 
   #[test]

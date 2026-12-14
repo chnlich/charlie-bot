@@ -56,14 +56,21 @@ pub fn supervise(args: &[OsString]) -> anyhow::Result<()> {
   };
   let directory = Path::new(directory);
   let context: CaptureContext = serde_json::from_slice(&fs::read(directory.join(CONTEXT_NAME))?)?;
-  let [program, arguments @ ..] = context.command.as_slice() else { bail!("supervised command is empty") };
+  let [program, arguments @ ..] = context.command.as_slice() else {
+    bail!("supervised command is empty")
+  };
   let stdout = OpenOptions::new().append(true).open(directory.join(STDOUT_LOG_NAME))?;
   let stderr = OpenOptions::new().append(true).open(directory.join(STDERR_LOG_NAME))?;
   // The agent starts before the supervisor catches SIGTERM. Until the handler is installed, a group SIGTERM ends the
   // supervisor and any agent with the default action, so no stop is absorbed. After it, the supervisor survives the
   // group SIGTERM to record the agent's wait status, and the agent, which has the default SIGTERM disposition after its
   // exec, ends on that signal.
-  let spawned = Command::new(program).args(arguments).stdin(Stdio::inherit()).stdout(stdout).stderr(stderr).spawn();
+  let spawned = Command::new(program)
+    .args(arguments)
+    .stdin(Stdio::inherit())
+    .stdout(stdout)
+    .stderr(stderr)
+    .spawn();
   let status = match spawned {
     Ok(mut agent) => {
       let handler = SigHandler::Handler(wait_for_agent);
@@ -110,8 +117,11 @@ pub fn prepare(
   wrapped.args = vec![SUPERVISOR_ARG.into(), directory.as_os_str().to_owned()];
   #[cfg(test)]
   if supervisor.is_none() {
-    wrapped.args =
-      vec!["--exact".into(), "transport::final_stdout::tests::supervisor_subprocess_entry".into(), "--ignored".into()];
+    wrapped.args = vec![
+      "--exact".into(),
+      "transport::final_stdout::tests::supervisor_subprocess_entry".into(),
+      "--ignored".into(),
+    ];
     wrapped.env.insert("CHARLIEBOT_TEST_CAPTURE_DIR".into(), directory.as_os_str().to_owned());
   }
   Ok(wrapped)

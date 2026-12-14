@@ -77,10 +77,12 @@ async fn share_cursors_follow_offsets_and_pid_start() {
     },
   );
   let spawned = spawn_one_shot(&spec, Some(Signal::SIGKILL)).await.unwrap();
-  let (mut spawned, pinned) = pin_identity_and_on_spawn(spawned, |_| async { Ok::<(), ()>(()) }).await.unwrap();
+  let (mut spawned, pinned) =
+    pin_identity_and_on_spawn(spawned, |_| async { Ok::<(), ()>(()) }).await.unwrap();
   assert_eq!(pinned, pin_process_identity(spawned.child.id().unwrap()));
   let pid_start = proc_start_time(pinned.pid);
-  let expected_pid_start = expected["pid_start"].as_str().unwrap().replace("$PID_START", &pid_start);
+  let expected_pid_start =
+    expected["pid_start"].as_str().unwrap().replace("$PID_START", &pid_start);
   assert_eq!(expected_pid_start, pinned.pid_start.as_deref().unwrap());
   terminate_child(&mut spawned.child).await.unwrap();
 }
@@ -91,7 +93,12 @@ fn proc_start_time(pid: u32) -> String {
   fields[19].to_string()
 }
 
-async fn rust_follow(raw: &Path, cursor: &Path, start_offset: u64, stop_after: usize) -> Vec<Value> {
+async fn rust_follow(
+  raw: &Path,
+  cursor: &Path,
+  start_offset: u64,
+  stop_after: usize,
+) -> Vec<Value> {
   let events = Arc::new(Mutex::new(Vec::new()));
   let events_for_handler = Arc::clone(&events);
   let events_for_liveness = Arc::clone(&events);

@@ -70,7 +70,13 @@ struct SlotSwitch {
 
 impl MemberChange {
   /// A turn-start change starts no retry. Its handoff summary is recorded in its event, not in this struct.
-  fn at_turn_start(pool: &str, from: String, to: String, reason: String, recovers_at: Option<String>) -> Self {
+  fn at_turn_start(
+    pool: &str,
+    from: String,
+    to: String,
+    reason: String,
+    recovers_at: Option<String>,
+  ) -> Self {
     Self { pool: pool.to_string(), from, to, reason, recovers_at, summary: None }
   }
 
@@ -82,7 +88,10 @@ impl MemberChange {
       ("to".to_string(), json!(self.to)),
       (event_types::QUOTA_FAILOVER_REASON.to_string(), json!(self.reason)),
       (event_types::QUOTA_FAILOVER_SET.to_string(), json!(self.pool)),
-      (event_types::QUOTA_FAILOVER_RECOVERS_AT.to_string(), json!(self.recovers_at.clone().unwrap_or_default())),
+      (
+        event_types::QUOTA_FAILOVER_RECOVERS_AT.to_string(),
+        json!(self.recovers_at.clone().unwrap_or_default()),
+      ),
     ]);
     if let Some(summary) = &self.summary {
       event.insert(event_types::QUOTA_FAILOVER_SUMMARY.to_string(), json!(summary));
@@ -199,8 +208,10 @@ fn decide_turn(
       .filter(|backend_id| pool.member(backend_id).is_some())
       .map(str::to_string)
   });
-  let current_slot =
-    current.as_deref().map(|option_id| slot_for_session_member(selector, cfg, meta, option_id)).transpose()?;
+  let current_slot = current
+    .as_deref()
+    .map(|option_id| slot_for_session_member(selector, cfg, meta, option_id))
+    .transpose()?;
 
   if let Some(current) = &current
     && let Some(own) = selector.peek(current, &ctx)?.choice
@@ -208,7 +219,15 @@ fn decide_turn(
     if pool.rule == PoolRule::Rotate {
       return Ok(TurnDecision::Keep(current.clone()));
     }
-    return decide_keep_or_switch(selector, &ctx, &meta.backend, current, &own, current_slot.as_ref(), advance);
+    return decide_keep_or_switch(
+      selector,
+      &ctx,
+      &meta.backend,
+      current,
+      &own,
+      current_slot.as_ref(),
+      advance,
+    );
   }
   decide_fresh(selector, &ctx, &meta.backend, current.as_deref(), current_slot.as_ref(), advance)
 }
@@ -227,8 +246,9 @@ pub fn slot_for_session_member(
     None => None,
     Some(provider) => {
       let accounts = provider.accounts_for_option(cfg, option)?;
-      let remembered =
-        provider.recorded_label(meta).filter(|label| accounts.iter().any(|account| account.label == *label));
+      let remembered = provider
+        .recorded_label(meta)
+        .filter(|label| accounts.iter().any(|account| account.label == *label));
       remembered.or_else(|| (accounts.len() == 1).then(|| accounts[0].label.clone()))
     }
   };
@@ -245,7 +265,8 @@ fn decide_fresh(
   current_slot: Option<&Slot>,
   advance: bool,
 ) -> anyhow::Result<TurnDecision> {
-  let selection = if advance { selector.select(pool_id, ctx)? } else { selector.peek(pool_id, ctx)? };
+  let selection =
+    if advance { selector.select(pool_id, ctx)? } else { selector.peek(pool_id, ctx)? };
   let Some(choice) = selection.choice else {
     return Ok(TurnDecision::Exhausted(selector.exhausted_message(pool_id, ctx)?));
   };
@@ -265,10 +286,17 @@ fn decide_fresh(
         Some(skip) => (skip.code.to_string(), skip.recovers_at.map(slot_selector::format_minutes)),
         None => (event_types::QUOTA_REASON_QUOTA_ERROR.to_string(), None),
       };
-      Some(MemberChange::at_turn_start(pool_id, from.to_string(), choice.option.id.clone(), reason, recovers_at))
+      Some(MemberChange::at_turn_start(
+        pool_id,
+        from.to_string(),
+        choice.option.id.clone(),
+        reason,
+        recovers_at,
+      ))
     }
   };
-  let switch = Box::new(SlotSwitch { from: current_slot.cloned(), to: choice.slot.clone(), skipped });
+  let switch =
+    Box::new(SlotSwitch { from: current_slot.cloned(), to: choice.slot.clone(), skipped });
   Ok(TurnDecision::Move { member: choice.option.id, change, switch })
 }
 
@@ -304,19 +332,25 @@ fn decide_keep_or_switch(
     return Ok(TurnDecision::Keep(current.to_string()));
   };
   // Another turn can move the rotation between `peek` and `select`, so a move records the choice `select` takes.
-  let selection = if advance { selector.select(pool_id, ctx)? } else { selector.peek(pool_id, ctx)? };
+  let selection =
+    if advance { selector.select(pool_id, ctx)? } else { selector.peek(pool_id, ctx)? };
   let Some(moved) = selection.choice else {
     return Ok(TurnDecision::Exhausted(selector.exhausted_message(pool_id, ctx)?));
   };
   let skipped = selection.skipped;
   let member = moved.option.id;
-  let change = MemberChange::at_turn_start(pool_id, current.to_string(), member.clone(), reason, recovers_at);
+  let change =
+    MemberChange::at_turn_start(pool_id, current.to_string(), member.clone(), reason, recovers_at);
   let switch = Box::new(SlotSwitch { from: current_slot.cloned(), to: moved.slot, skipped });
   Ok(TurnDecision::Move { member, change: Some(change), switch })
 }
 
 /// Persist `member` as the session's current member and mirror it into the in-memory metadata the resolver reads.
-async fn record_member(features: &FeatureContext, meta: &mut SessionMetadata, member: &str) -> anyhow::Result<()> {
+async fn record_member(
+  features: &FeatureContext,
+  meta: &mut SessionMetadata,
+  member: &str,
+) -> anyhow::Result<()> {
   set_current_member(features, &meta.id, member).await?;
   meta.set_extra(POOL_MEMBER_FIELD, json!(member));
   Ok(())
@@ -324,23 +358,33 @@ async fn record_member(features: &FeatureContext, meta: &mut SessionMetadata, me
 
 /// Persist `member` as the session's current member for a caller that holds no mutable metadata, as a mid-turn switch
 /// does.
-pub async fn set_current_member(features: &FeatureContext, session_id: &str, member: &str) -> anyhow::Result<()> {
+pub async fn set_current_member(
+  features: &FeatureContext,
+  session_id: &str,
+  member: &str,
+) -> anyhow::Result<()> {
   let values = Map::from_iter([(POOL_MEMBER_FIELD.to_string(), json!(member))]);
   let updated = features.store.update_slot_fields(session_id, OWNER, values).await?;
   if updated.is_none() {
-    return Err(anyhow::anyhow!("session '{session_id}' disappeared while recording {POOL_MEMBER_FIELD}"));
+    return Err(anyhow::anyhow!(
+      "session '{session_id}' disappeared while recording {POOL_MEMBER_FIELD}"
+    ));
   }
   tracing::info!(target: AGENTS_LOG_TARGET, session_id, member, "pool_member_recorded");
   Ok(())
 }
 
 /// The refusal of a session whose backend resolves to no `backends.options` entry.
-pub const MISSING_BACKEND_OPTION: &str = "session backend resolution requires a configured backends.options entry";
+pub const MISSING_BACKEND_OPTION: &str =
+  "session backend resolution requires a configured backends.options entry";
 
 /// The session's backend id: the one its metadata records, else the config's new-session default.
 ///
 /// A config whose `backends.options` names no entry is a refusal, and so is an id that names no option.
-pub fn session_backend_id_or_default(cfg: &CharlieBotConfig, meta: &SessionMetadata) -> anyhow::Result<String> {
+pub fn session_backend_id_or_default(
+  cfg: &CharlieBotConfig,
+  meta: &SessionMetadata,
+) -> anyhow::Result<String> {
   let backend_id = if meta.backend.is_empty() {
     cfg.backends.new_session_backend().ok_or_else(|| anyhow::anyhow!(MISSING_BACKEND_OPTION))?
   } else {

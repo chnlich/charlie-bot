@@ -166,6 +166,9 @@ impl FakeDiscord {
         |value| Reply::json(200, value.clone()),
       ),
       ("GET", ["", "api", "v10", "channels", channel, "messages", message]) => {
+        if self.hidden.iter().any(|hidden| hidden == channel) {
+          return Reply::json(403, json!({"code": 50001, "message": "Missing Access"}));
+        }
         match self.find_message(channel, message) {
           Some(message) => Reply::json(200, message),
           None => Reply::json(404, json!({"code": 10008, "message": "Unknown Message"})),

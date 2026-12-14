@@ -27,7 +27,7 @@ use tokio::time::Instant;
 
 use crate::platforms::discord::api_base::api_base_of;
 use crate::platforms::discord::config::DiscordConfig;
-use crate::platforms::discord::discord_client::{DiscordClient, is_not_found, nonce_of};
+use crate::platforms::discord::discord_client::{DiscordClient, Message, is_not_found, nonce_of};
 use crate::platforms::discord::listener_intake::{self, thread_message};
 use crate::platforms::discord::metadata::DiscordOrigin;
 use crate::platforms::discord::origin_keys::{CHANNEL_ID, GUILD_ID, PARENT_CHANNEL_ID, THREAD_ID};
@@ -159,6 +159,17 @@ impl DiscordThreadAdapter {
       .await?;
     Ok(id.as_str())
   }
+
+  /// The thread's starter message, read from the parent channel. A thread started from a parent-channel message keeps
+  /// that message out of its own listing. A 404 means the thread has no starter there, or the starter was deleted: None.
+  pub(crate) async fn starter_message(&self, origin: &DiscordOrigin) -> anyhow::Result<Option<Message>> {
+    let client = self.client().await?;
+    match client.get_message(&origin.parent_channel_id, &origin.thread_id).await {
+      Ok(message) => Ok(Some(message)),
+      Err(error) if is_not_found(&error) => Ok(None),
+      Err(error) => Err(error),
+    }
+  }
 }
 
 impl ThreadAdapter for DiscordThreadAdapter {
@@ -286,6 +297,26 @@ impl ThreadAdapter for DiscordThreadAdapter {
         Err(error) => return Err(error),
       };
       Ok(messages.iter().filter(|message| listener_intake::is_new_message(message)).map(thread_message).collect())
+    })
+  }
+
+  /// The thread's listing with its starter in front when the listing lacks it. A deleted starter stays absent, so the
+  /// freshness check refuses the answered message by name.
+  fn read_for_reply<'a>(
+    &'a self,
+    origin: &'a Value,
+    config: &'a CharlieBotConfig,
+  ) -> BoxFuture<'a, anyhow::Result<Vec<ThreadMessage>>> {
+    Box::pin(async move {
+      let mut messages = self.read_thread(origin, config).await?;
+      let origin = origin_of(origin)?;
+      if !messages.iter().any(|message| message.id == origin.thread_id)
+        && let Some(starter) = self.starter_message(&origin).await?
+        && listener_intake::is_new_message(&starter)
+      {
+        messages.insert(0, thread_message(&starter));
+      }
+      Ok(messages)
     })
   }
 

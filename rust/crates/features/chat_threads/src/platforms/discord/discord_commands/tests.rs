@@ -710,6 +710,85 @@ async fn an_answered_message_missing_from_the_thread_read_is_refused_by_name() {
   assert!(home.fake().posts.is_empty(), "no reply reaches Discord");
 }
 
+/// A thread started from a parent-channel message: the listing is empty and the starter answers from the parent.
+fn parent_starter(home: &Home) {
+  home.fake().channel_objects.insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
+  home.fake().channels.insert(PARENT.to_string(), vec![Msg::new(0, "please plan the release").id(THREAD).value()]);
+}
+
+/// A summon whose answered message is the starter, read at the thread's starter (`THREAD`).
+#[tokio::test]
+async fn reply_to_a_starter_summon_posts_into_the_thread() {
+  let home = Home::new(true).await;
+  parent_starter(&home);
+  thread_messages(&home, &[]);
+  let session_id = make_session(&home, Some(THREAD.to_string())).await;
+  crate::test_support::store_claimed_summon(&home.features, &session_id, summon_event(THREAD), "summon-run").await;
+
+  let (status, posted) =
+    send(home.router(), "/api/internal/discord/reply", json!({"session_id": session_id, "text": "the answer"})).await;
+
+  assert_eq!(status, StatusCode::OK);
+  assert_eq!(posted["posted"], true);
+  assert_eq!(home.fake().posts, [(THREAD.to_string(), "the answer".to_string())]);
+}
+
+/// The starter is read and an unread follow-up above the read point is refused: only the follow-up is listed.
+#[tokio::test]
+async fn reply_to_a_starter_summon_refuses_an_unread_follow_up_and_not_the_read_starter() {
+  let home = Home::new(true).await;
+  parent_starter(&home);
+  thread_messages(&home, &[Msg::new(1, "unread follow up")]);
+  let session_id = make_session(&home, Some(THREAD.to_string())).await;
+  crate::test_support::store_claimed_summon(&home.features, &session_id, summon_event(THREAD), "summon-run").await;
+
+  let (status, refused) =
+    send(home.router(), "/api/internal/discord/reply", json!({"session_id": session_id, "text": "the answer"})).await;
+
+  assert_eq!(status, StatusCode::PRECONDITION_FAILED);
+  assert_eq!(refused["detail"]["error"], "stale_thread");
+  let new_messages = refused["detail"]["new_messages"].as_array().unwrap();
+  assert_eq!(
+    new_messages.iter().map(|message| message["id"].clone()).collect::<Vec<_>>(),
+    [snowflake(1)].map(Value::String)
+  );
+  assert!(home.fake().posts.is_empty());
+}
+
+/// A starter the parent channel no longer holds (404) leaves the answered message absent from the read.
+#[tokio::test]
+async fn reply_to_a_deleted_starter_summon_is_refused_by_name() {
+  let home = Home::new(true).await;
+  home.fake().channel_objects.insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
+  thread_messages(&home, &[]);
+  let session_id = make_session(&home, None).await;
+  crate::test_support::store_claimed_summon(&home.features, &session_id, summon_event(THREAD), "summon-run").await;
+
+  let (status, refused) =
+    send(home.router(), "/api/internal/discord/reply", json!({"session_id": session_id, "text": "the answer"})).await;
+
+  assert_eq!(status, StatusCode::CONFLICT);
+  assert_eq!(refused["detail"]["error"], "answered_message_missing");
+  assert!(home.fake().posts.is_empty(), "no reply reaches Discord");
+}
+
+/// A starter read that fails with a non-404 Discord error is refused as a failed thread read, and nothing is posted.
+#[tokio::test]
+async fn reply_refuses_502_when_the_starter_read_fails_outside_404() {
+  let home = Home::new(true).await;
+  home.fake().hidden.push(PARENT.to_string());
+  thread_messages(&home, &[]);
+  let session_id = make_session(&home, None).await;
+  crate::test_support::store_claimed_summon(&home.features, &session_id, summon_event(THREAD), "summon-run").await;
+
+  let (status, refused) =
+    send(home.router(), "/api/internal/discord/reply", json!({"session_id": session_id, "text": "the answer"})).await;
+
+  assert_eq!(status, StatusCode::BAD_GATEWAY);
+  assert_eq!(refused["detail"]["error"], "thread_read_failed");
+  assert!(home.fake().posts.is_empty(), "no reply reaches Discord");
+}
+
 #[tokio::test]
 async fn reply_posts_after_reading_the_unread_thread() {
   let home = Home::new(true).await;

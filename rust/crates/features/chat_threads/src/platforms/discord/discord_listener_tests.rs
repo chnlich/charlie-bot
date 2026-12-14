@@ -949,6 +949,24 @@ async fn test_read_thread_pages_two_calls_and_keeps_bot_messages() {
   assert!(all.iter().filter(|message| message.id != "500000000000000500").all(|message| message.bot_id.is_none()));
 }
 
+/// A thread listing that already holds its starter answers it once, with no read of the starter in the parent channel.
+#[tokio::test]
+async fn test_read_for_reply_keeps_a_listed_starter_once_without_a_parent_read() {
+  let home = Home::new(true).await;
+  home.fake().channels.insert(THREAD.to_string(), vec![thread_message(THREAD, ALLOWED_USER, false, "starter")]);
+  let adapter = DiscordThreadAdapter::with_client(
+    Bot::new(Arc::clone(&home.handles), home.api.clone()),
+    (*discord_client(&home)).clone(),
+  );
+  let config = home.features.config.get().unwrap();
+
+  let messages = adapter.read_for_reply(&origin(THREAD), &config).await.unwrap();
+
+  assert_eq!(messages.iter().filter(|message| message.id == THREAD).count(), 1);
+  let starter_read = format!("GET /api/v10/channels/{PARENT}/messages/{THREAD}");
+  assert_eq!(home.fake().calls.iter().filter(|call| **call == starter_read).count(), 0);
+}
+
 async fn discord_session(home: &Home) -> String {
   let sid = summon_session_id(GUILD, THREAD);
   home.thread_session(&sid, origin(THREAD), None).await;

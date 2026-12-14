@@ -79,11 +79,7 @@ impl Bot {
     let adapter = Arc::new(DiscordThreadAdapter::new(self.clone()));
     let client = adapter.client().await.map_err(ThreadReplyError::failure)?;
     let thread_messages = client.all_messages(&origin.thread_id).await.map_err(discord_failure)?;
-    let starter = match client.get_message(&origin.parent_channel_id, &origin.thread_id).await {
-      Ok(message) => Some(message),
-      Err(error) if api_status(&error) == Some(404) => None,
-      Err(error) => return Err(discord_failure(error)),
-    };
+    let starter = adapter.starter_message(&origin).await.map_err(discord_failure)?;
     // One read feeds both the window and the unread flags. A message that lands after this fetch is simply not in the
     // readback, never an id the window pick misses.
     let judged: Vec<ThreadMessage> = thread_messages.iter().map(thread_message).collect();

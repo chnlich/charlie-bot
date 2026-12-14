@@ -41,7 +41,8 @@ impl TypeLineFilter {
     let Some(Ok(token)) = Deserializer::from_str(&text).into_iter::<Box<RawValue>>().next() else {
       return false;
     };
-    let Some(event_type) = token.get().strip_prefix('"').and_then(|value| value.strip_suffix('"')) else {
+    let Some(event_type) = token.get().strip_prefix('"').and_then(|value| value.strip_suffix('"'))
+    else {
       return false;
     };
     !self.keep_types.iter().any(|kind| kind == event_type)
@@ -60,7 +61,11 @@ pub fn raw_events_before_cursor(raw_path: &Path, cursor: u64) -> anyhow::Result<
   }
   let raw_bytes = fs::read(raw_path)?;
   let cursor = usize::try_from(cursor).context("raw-log cursor does not fit in memory")?;
-  anyhow::ensure!(cursor <= raw_bytes.len(), "raw-log cursor is beyond the end of {}", raw_path.display());
+  anyhow::ensure!(
+    cursor <= raw_bytes.len(),
+    "raw-log cursor is beyond the end of {}",
+    raw_path.display()
+  );
   anyhow::ensure!(
     cursor == 0 || raw_bytes[cursor - 1] == b'\n',
     "raw-log cursor does not end at a line boundary in {}",
@@ -70,7 +75,10 @@ pub fn raw_events_before_cursor(raw_path: &Path, cursor: u64) -> anyhow::Result<
 }
 
 /// One translation pass over each accepted event in file order, through a stateful translator.
-pub fn project_raw_events<T>(events: impl IntoIterator<Item = Value>, mut translate: T) -> anyhow::Result<Vec<Value>>
+pub fn project_raw_events<T>(
+  events: impl IntoIterator<Item = Value>,
+  mut translate: T,
+) -> anyhow::Result<Vec<Value>>
 where
   T: FnMut(Value) -> anyhow::Result<Vec<Value>>,
 {
@@ -114,19 +122,26 @@ pub fn raw_completion_time(raw_path: &Path) -> Option<OffsetDateTime> {
 
 /// The exit code of the last result: zero when it succeeded, minus one when it is absent or failed.
 pub fn result_exit_code(events: &[Value]) -> i32 {
-  let result = events.iter().rev().find(|event| event.get("type").and_then(Value::as_str) == Some(event_types::RESULT));
+  let result = events
+    .iter()
+    .rev()
+    .find(|event| event.get("type").and_then(Value::as_str) == Some(event_types::RESULT));
   let Some(result) = result else {
     return -1;
   };
-  let subtype_success = result.get("subtype").is_none_or(|value| value.is_null() || value == "success");
-  let error_absent = result
-    .get(event_types::IS_ERROR)
-    .is_none_or(|value| value.is_null() || value == false || value.as_f64().is_some_and(|number| number == 0.0));
+  let subtype_success =
+    result.get("subtype").is_none_or(|value| value.is_null() || value == "success");
+  let error_absent = result.get(event_types::IS_ERROR).is_none_or(|value| {
+    value.is_null() || value == false || value.as_f64().is_some_and(|number| number == 0.0)
+  });
   if subtype_success && error_absent { 0 } else { -1 }
 }
 
 /// The events, last result and exit code of a raw log that may be missing.
-pub fn scan_result_exit<T>(raw_path: &Path, translate: T) -> anyhow::Result<(Vec<Value>, Option<Value>, i32)>
+pub fn scan_result_exit<T>(
+  raw_path: &Path,
+  translate: T,
+) -> anyhow::Result<(Vec<Value>, Option<Value>, i32)>
 where
   T: FnMut(Value) -> anyhow::Result<Vec<Value>>,
 {
@@ -135,13 +150,17 @@ where
   } else {
     Vec::new()
   };
-  let result =
-    events.iter().rev().find(|event| event.get("type").and_then(Value::as_str) == Some(event_types::RESULT)).cloned();
-  let exit_code = match super::final_stdout::read_outcome(raw_path.parent().expect("raw log has a parent"))? {
-    Some(outcome) if outcome.guard_error.is_none() => outcome.exit_code,
-    Some(_) => -1,
-    None => result_exit_code(&events),
-  };
+  let result = events
+    .iter()
+    .rev()
+    .find(|event| event.get("type").and_then(Value::as_str) == Some(event_types::RESULT))
+    .cloned();
+  let exit_code =
+    match super::final_stdout::read_outcome(raw_path.parent().expect("raw log has a parent"))? {
+      Some(outcome) if outcome.guard_error.is_none() => outcome.exit_code,
+      Some(_) => -1,
+      None => result_exit_code(&events),
+    };
   Ok((events, result, exit_code))
 }
 
@@ -161,7 +180,10 @@ mod tests {
     .unwrap();
     let filter = TypeLineFilter::new(["assistant"]);
     let events = project_raw_file(&raw, |event| Ok(vec![event]), Some(&filter)).unwrap();
-    assert_eq!(events, [json!({"type":"assistant", "seq":1}), json!({"duration_api_ms":1,"type":"result"})]);
+    assert_eq!(
+      events,
+      [json!({"type":"assistant", "seq":1}), json!({"duration_api_ms":1,"type":"result"})]
+    );
   }
 
   #[test]
@@ -169,7 +191,10 @@ mod tests {
     assert_eq!(result_exit_code(&[json!({"type":"result", "subtype":"success"})]), 0);
     assert_eq!(result_exit_code(&[json!({"type":"result", "subtype":null, "is_error":null})]), 0);
     assert_eq!(
-      result_exit_code(&[json!({"type":"result", "subtype":"success"}), json!({"type":"result", "subtype":"error"})]),
+      result_exit_code(&[
+        json!({"type":"result", "subtype":"success"}),
+        json!({"type":"result", "subtype":"error"})
+      ]),
       -1
     );
     assert_eq!(result_exit_code(&[]), -1);
@@ -185,7 +210,8 @@ mod tests {
     assert_eq!(events.len(), 2);
     assert_eq!(result.unwrap()["subtype"], "error");
     assert_eq!(exit_code, -1);
-    let (events, result, exit_code) = scan_result_exit(&root.path().join("missing"), |event| Ok(vec![event])).unwrap();
+    let (events, result, exit_code) =
+      scan_result_exit(&root.path().join("missing"), |event| Ok(vec![event])).unwrap();
     assert!(events.is_empty());
     assert!(result.is_none());
     assert_eq!(exit_code, -1);
@@ -196,7 +222,9 @@ mod tests {
     let root = tempfile::tempdir().unwrap();
     let raw = root.path().join("agent.raw.ndjson");
     fs::write(&raw, b"{\"type\":\"assistant\"}\n").unwrap();
-    let error = project_raw_file(&raw, |_| Err(anyhow::anyhow!("synthetic translator failure")), None).unwrap_err();
+    let error =
+      project_raw_file(&raw, |_| Err(anyhow::anyhow!("synthetic translator failure")), None)
+        .unwrap_err();
     assert_eq!(error.to_string(), "synthetic translator failure");
   }
 

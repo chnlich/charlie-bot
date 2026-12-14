@@ -12,8 +12,12 @@ use std::env;
 
 fn main() {
   let args: Vec<_> = env::args_os().skip(1).collect();
-  if args.first().is_some_and(|arg| arg == charliebot_agents::transport::final_stdout::SUPERVISOR_ARG) {
-    charliebot_agents::transport::final_stdout::supervise(&args[1..]).expect("capture supervisor succeeds");
+  if args
+    .first()
+    .is_some_and(|arg| arg == charliebot_agents::transport::final_stdout::SUPERVISOR_ARG)
+  {
+    charliebot_agents::transport::final_stdout::supervise(&args[1..])
+      .expect("capture supervisor succeeds");
     return;
   }
   charliebot_agents::fake_probe::run();

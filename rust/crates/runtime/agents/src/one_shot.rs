@@ -50,7 +50,9 @@ pub async fn agent_one_shot_text(
   };
   if let Some(exit_code) = outcome.exit_code.filter(|exit_code| *exit_code != 0) {
     match result.text() {
-      Ok(text) => bail!("tool-capable one-shot backend exited with code {exit_code}; result: {text}"),
+      Ok(text) => {
+        bail!("tool-capable one-shot backend exited with code {exit_code}; result: {text}")
+      }
       Err(error) => bail!("tool-capable one-shot backend exited with code {exit_code}: {error:#}"),
     }
   }
@@ -122,7 +124,9 @@ pub fn frame_system_prompt(system_prompt: &str, prompt: &str) -> String {
 }
 
 pub fn assistant_text(event: &Value) -> String {
-  let Some(blocks) = event.get("message").and_then(|message| message.get("content")).and_then(Value::as_array) else {
+  let Some(blocks) =
+    event.get("message").and_then(|message| message.get("content")).and_then(Value::as_array)
+  else {
     return String::new();
   };
   blocks
@@ -155,7 +159,8 @@ pub(crate) mod tests {
     }
 
     fn prepare_transport(&mut self, log_dir: &Path) -> anyhow::Result<()> {
-      *self.seen_log_dir.lock().expect("seen log dir lock is not poisoned") = Some(log_dir.to_path_buf());
+      *self.seen_log_dir.lock().expect("seen log dir lock is not poisoned") =
+        Some(log_dir.to_path_buf());
       Ok(())
     }
 
@@ -207,7 +212,10 @@ pub(crate) mod tests {
       ),
       "visible"
     );
-    assert_eq!(frame_system_prompt("system", "user"), "<system-instructions>\nsystem\n</system-instructions>\n\nuser");
+    assert_eq!(
+      frame_system_prompt("system", "user"),
+      "<system-instructions>\nsystem\n</system-instructions>\n\nuser"
+    );
   }
 
   /// The answer is the first result event's text, trimmed. Assistant text is never the answer. A run with no result
@@ -219,7 +227,11 @@ pub(crate) mod tests {
     let no_result = final_result.text().unwrap_err().to_string();
     assert!(no_result.contains("without a final result event"), "{no_result}");
 
-    on_event(json!({"type":"assistant","message":{"content":[{"type":"text","text":"intermediate"}]}})).await.unwrap();
+    on_event(
+      json!({"type":"assistant","message":{"content":[{"type":"text","text":"intermediate"}]}}),
+    )
+    .await
+    .unwrap();
     assert!(final_result.text().unwrap_err().to_string().contains("without a final result event"));
 
     on_event(json!({"type":"result","result":"  final answer \n"})).await.unwrap();
@@ -237,7 +249,9 @@ pub(crate) mod tests {
 
     let error_result = FinalResult::default();
     let original_text = "Individual quota reached. Please upgrade your subscription.";
-    error_result.on_event()(json!({"type":"result","is_error":true,"result":original_text})).await.unwrap();
+    error_result.on_event()(json!({"type":"result","is_error":true,"result":original_text}))
+      .await
+      .unwrap();
     let message = error_result.text().unwrap_err().to_string();
     assert!(message.contains(original_text), "{message}");
 
@@ -247,7 +261,9 @@ pub(crate) mod tests {
     assert!(message.contains("error result with no text"), "{message}");
 
     let explicit_success = FinalResult::default();
-    explicit_success.on_event()(json!({"type":"result","is_error":false,"result":"answer"})).await.unwrap();
+    explicit_success.on_event()(json!({"type":"result","is_error":false,"result":"answer"}))
+      .await
+      .unwrap();
     assert_eq!(explicit_success.text().unwrap(), "answer");
   }
 
@@ -268,7 +284,11 @@ pub(crate) mod tests {
     let script = format!("pwd > {};\n{}", record.display(), script);
     let seen_log_dir = Arc::new(Mutex::new(None));
     let built = BuiltBackend {
-      backend: Box::new(ScriptedBackend { script, native_answer: None, seen_log_dir: Arc::clone(&seen_log_dir) }),
+      backend: Box::new(ScriptedBackend {
+        script,
+        native_answer: None,
+        seen_log_dir: Arc::clone(&seen_log_dir),
+      }),
       launch: LaunchArgs {
         instructions_content: Some("must not be written".to_string()),
         instructions_file: Some(instructions_file.clone()),
@@ -301,14 +321,21 @@ pub(crate) mod tests {
       .clone()
       .expect("prepare_transport did not observe the run's log dir");
     assert!(
-      log_dir.file_name().and_then(|name| name.to_str()).unwrap_or("").starts_with("charliebot-run-"),
+      log_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("")
+        .starts_with("charliebot-run-"),
       "unexpected run log dir name: {}",
       log_dir.display()
     );
     assert!(!log_dir.exists(), "run log dir survived the run: {}", log_dir.display());
     let cwd = fs::read_to_string(&record).unwrap();
     let cwd = cwd.trim();
-    assert!(cwd.rsplit('/').next().unwrap().starts_with("charliebot-oneshot-"), "unexpected one-shot cwd: {cwd}");
+    assert!(
+      cwd.rsplit('/').next().unwrap().starts_with("charliebot-oneshot-"),
+      "unexpected one-shot cwd: {cwd}"
+    );
     assert!(!Path::new(cwd).exists(), "one-shot cwd survived the call: {cwd}");
   }
 
@@ -323,7 +350,11 @@ pub(crate) mod tests {
     )
     .to_string();
     let built = BuiltBackend {
-      backend: Box::new(ScriptedBackend { script, native_answer: None, seen_log_dir: Arc::new(Mutex::new(None)) }),
+      backend: Box::new(ScriptedBackend {
+        script,
+        native_answer: None,
+        seen_log_dir: Arc::new(Mutex::new(None)),
+      }),
       launch: LaunchArgs::default(),
       backend_type: "scripted".to_string(),
       registry: Arc::new(RuntimeHooks::new()),
@@ -365,6 +396,9 @@ pub(crate) mod tests {
       backend_type: "scripted".to_string(),
       registry: Arc::new(RuntimeHooks::new()),
     };
-    assert_eq!(one_shot_text(tool_capable, &base_env, "prompt", "system", None).await.unwrap(), "tool-capable");
+    assert_eq!(
+      one_shot_text(tool_capable, &base_env, "prompt", "system", None).await.unwrap(),
+      "tool-capable"
+    );
   }
 }

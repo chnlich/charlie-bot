@@ -14,7 +14,12 @@ const RUN_GATE_SCRIPT: &str = r#"kill -STOP $$; if ! command -v "$1" >/dev/null 
 
 /// The argv that runs `program args` behind the gate: `/bin/sh -c <gate> charliebot-run-gate program args...`.
 pub(crate) fn gated_argv(program: OsString, args: Vec<OsString>) -> (OsString, Vec<OsString>) {
-  let mut gated = vec![OsString::from("-c"), OsString::from(RUN_GATE_SCRIPT), OsString::from(RUN_GATE_NAME), program];
+  let mut gated = vec![
+    OsString::from("-c"),
+    OsString::from(RUN_GATE_SCRIPT),
+    OsString::from(RUN_GATE_NAME),
+    program,
+  ];
   gated.extend(args);
   (OsString::from("/bin/sh"), gated)
 }
@@ -25,7 +30,8 @@ mod tests {
 
   #[test]
   fn gated_argv_runs_the_gate_script_before_the_program() {
-    let (program, args) = gated_argv(OsString::from("/usr/bin/claude"), vec![OsString::from("--print")]);
+    let (program, args) =
+      gated_argv(OsString::from("/usr/bin/claude"), vec![OsString::from("--print")]);
     assert_eq!(program, OsString::from("/bin/sh"));
     assert_eq!(
       args,

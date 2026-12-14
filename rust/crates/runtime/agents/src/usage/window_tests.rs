@@ -25,13 +25,13 @@ fn zero_usage_gateway_run_keeps_the_option_window_and_leaves_tokens_unknown() {
   .unwrap();
   let config = registry.load_config(home.path()).unwrap();
   let option = &config.backends.options[0];
-  let zero =
-    json!({"input_tokens": 0, "output_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0});
+  let zero = json!({"input_tokens": 0, "output_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0});
   let events = vec![
     json!({"type": "assistant", "message": {"model": "synthetic-gateway-model", "usage": zero}}),
     json!({"type": "result", "modelUsage": {"synthetic-gateway-model": {"contextWindow": 409_600}}}),
   ];
-  let usage = fold_usage(&event_refs(&events), RunKind::ManagerTurn, &registry, Some(option)).unwrap();
+  let usage =
+    fold_usage(&event_refs(&events), RunKind::ManagerTurn, &registry, Some(option)).unwrap();
 
   assert_eq!(usage["context_tokens"], Value::Null);
   assert_eq!(usage["context_full"], 409_600);
@@ -51,7 +51,8 @@ fn pool_session_reads_the_window_of_the_member_its_latest_run_launched_on() {
   .unwrap();
   let (usage_owner, store) = owner_over(home.path(), Arc::clone(&registry));
 
-  let mut meta = SessionMetadata::new("synthetic-pool-session", "Synthetic pool", TaskProfile::Manager);
+  let mut meta =
+    SessionMetadata::new("synthetic-pool-session", "Synthetic pool", TaskProfile::Manager);
   meta.backend = "synthetic-pool".to_string();
   let run_metadata = store.run_metadata_path(&meta.id, "synthetic-run");
   std::fs::create_dir_all(run_metadata.parent().unwrap()).unwrap();
@@ -60,8 +61,7 @@ fn pool_session_reads_the_window_of_the_member_its_latest_run_launched_on() {
     json!({"id": "synthetic-run", "session_id": meta.id, "backend": "gateway"}).to_string(),
   )
   .unwrap();
-  let zero =
-    json!({"input_tokens": 0, "output_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0});
+  let zero = json!({"input_tokens": 0, "output_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0});
   write_events(
     &store,
     &meta.id,
@@ -76,7 +76,8 @@ fn pool_session_reads_the_window_of_the_member_its_latest_run_launched_on() {
   assert_eq!(usage["context_full"], 409_600);
 
   // A pool session whose runs have not launched names no member, so its window is unknown rather than the pool's.
-  let mut idle = SessionMetadata::new("synthetic-idle-pool-session", "Idle pool", TaskProfile::Manager);
+  let mut idle =
+    SessionMetadata::new("synthetic-idle-pool-session", "Idle pool", TaskProfile::Manager);
   idle.backend = "synthetic-pool".to_string();
   write_events(&store, &idle.id, &[]);
   let usage = usage_owner.resolve_session_usage(&idle.id, &idle).unwrap();

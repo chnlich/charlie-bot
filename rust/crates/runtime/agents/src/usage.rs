@@ -28,12 +28,15 @@ use charliebot_core::text_repr;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::backend::{UsageResolver, UsageResolverHost};
 use charliebot_services::usage::{
-  CLAUDE_READING_KIND, SNAPSHOT_CACHE_READ_TOKENS, SNAPSHOT_CACHE_WRITE_TOKENS, SNAPSHOT_INPUT_TOKENS, SNAPSHOT_LIMIT,
-  SNAPSHOT_MODEL, SNAPSHOT_OUTPUT_TOKENS, SNAPSHOT_READING_KIND, SNAPSHOT_REASONING_TOKENS, SNAPSHOT_TOKENS,
+  CLAUDE_READING_KIND, SNAPSHOT_CACHE_READ_TOKENS, SNAPSHOT_CACHE_WRITE_TOKENS,
+  SNAPSHOT_INPUT_TOKENS, SNAPSHOT_LIMIT, SNAPSHOT_MODEL, SNAPSHOT_OUTPUT_TOKENS,
+  SNAPSHOT_READING_KIND, SNAPSHOT_REASONING_TOKENS, SNAPSHOT_TOKENS,
 };
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::run_records::RunKind;
-use charliebot_store::{ChatEvent, Store, StoreError, StoreResult, UnnamedPass, is_untyped_session_marker};
+use charliebot_store::{
+  ChatEvent, Store, StoreError, StoreResult, UnnamedPass, is_untyped_session_marker,
+};
 use serde_json::{Map, Value, json};
 
 use crate::usage::window::{declared_window, subtract_reserve, usage_option};
@@ -224,8 +227,12 @@ impl UsageFold {
     if truthy_field(event.field(event_types::PARENT_TOOL_USE_ID)) {
       return Ok(());
     }
-    let Some(message) = truthy_object(event.field("message"), "assistant.message")? else { return Ok(()) };
-    let Some(usage) = truthy_object(message.field("usage"), "assistant.message.usage")? else { return Ok(()) };
+    let Some(message) = truthy_object(event.field("message"), "assistant.message")? else {
+      return Ok(());
+    };
+    let Some(usage) = truthy_object(message.field("usage"), "assistant.message.usage")? else {
+      return Ok(());
+    };
     let tokens = add_int_fields(
       usage,
       &[
@@ -236,15 +243,22 @@ impl UsageFold {
     )?;
     if tokens > 0 {
       self.chosen_prompt_tokens = tokens;
-      self.chosen_model =
-        message.field("model").filter(|value| is_truthy(*value)).map_or_else(String::new, event_field_text);
+      self.chosen_model = message
+        .field("model")
+        .filter(|value| is_truthy(*value))
+        .map_or_else(String::new, event_field_text);
       self.post_compact_tokens = None;
       self.reading_kind = ReadingKind::Claude;
     }
     Ok(())
   }
 
-  fn feed_system<E: EventFields>(&mut self, event: &E, source: &str, unnamed: &mut UnnamedPass) -> StoreResult<()> {
+  fn feed_system<E: EventFields>(
+    &mut self,
+    event: &E,
+    source: &str,
+    unnamed: &mut UnnamedPass,
+  ) -> StoreResult<()> {
     match event.field("subtype").and_then(EventFields::as_str_field) {
       Some(event_types::COMPACT_BOUNDARY) => {
         if self.reading_kind == ReadingKind::Claude {
@@ -293,7 +307,9 @@ impl UsageFold {
   }
 
   fn feed_compaction_metadata<E: EventFields>(&mut self, event: &E) -> StoreResult<()> {
-    let Some(compact) = truthy_object(event.field(event_types::COMPACT_METADATA), "compact_metadata")? else {
+    let Some(compact) =
+      truthy_object(event.field(event_types::COMPACT_METADATA), "compact_metadata")?
+    else {
       return Ok(());
     };
     if let Some(tokens) = compact.field(event_types::COMPACT_POST_TOKENS).and_then(int_value) {
@@ -303,13 +319,20 @@ impl UsageFold {
   }
 
   fn feed_result<E: EventFields>(&mut self, event: &E) -> StoreResult<()> {
-    if let Some(model_usage) = truthy_object(event.field(event_types::MODEL_USAGE), "result.modelUsage")? {
+    if let Some(model_usage) =
+      truthy_object(event.field(event_types::MODEL_USAGE), "result.modelUsage")?
+    {
       // One result event per run: its model-usage table converts once into an owned JSON object.
       let model_usage = model_usage.to_owned_value();
-      let model_usage = model_usage.as_object().expect("a truthy modelUsage object reads as an object");
+      let model_usage =
+        model_usage.as_object().expect("a truthy modelUsage object reads as an object");
       for (model_name, info_value) in model_usage {
-        let Some(info) = truthy_object(Some(info_value), "result.modelUsage entry")? else { continue };
-        if info.get(event_types::COST_BASIS).and_then(Value::as_str) == Some(event_types::COST_BASIS_UNKNOWN) {
+        let Some(info) = truthy_object(Some(info_value), "result.modelUsage entry")? else {
+          continue;
+        };
+        if info.get(event_types::COST_BASIS).and_then(Value::as_str)
+          == Some(event_types::COST_BASIS_UNKNOWN)
+        {
           self.cost_total = CostTotal::Unknown;
         }
         if let Some(window) = info.get("contextWindow").and_then(int_value) {
@@ -317,12 +340,16 @@ impl UsageFold {
         }
       }
     }
-    if let Some(snapshot) = event.field(event_types::CONTEXT_SNAPSHOT).filter(|value| value.is_object()) {
+    if let Some(snapshot) =
+      event.field(event_types::CONTEXT_SNAPSHOT).filter(|value| value.is_object())
+    {
       self.snapshot = Some(snapshot.to_owned_value());
       self.reading_kind = ReadingKind::Snapshot;
     }
-    let native =
-      event.field(event_types::NATIVE_SESSION_ID).and_then(EventFields::as_str_field).filter(|id| !id.is_empty());
+    let native = event
+      .field(event_types::NATIVE_SESSION_ID)
+      .and_then(EventFields::as_str_field)
+      .filter(|id| !id.is_empty());
     match event.field(event_types::RESULT_TOTAL_COST_USD) {
       Some(value) if value.is_null() => self.cost_total = CostTotal::Unknown,
       Some(value) => {
@@ -424,7 +451,11 @@ impl UsageFold {
     Ok(usage_value(Some(context_tokens), context_full, compact_at, &self.chosen_model))
   }
 
-  fn resolve_snapshot(&self, registry: &RuntimeHooks, run_kind: RunKind) -> StoreResult<Map<String, Value>> {
+  fn resolve_snapshot(
+    &self,
+    registry: &RuntimeHooks,
+    run_kind: RunKind,
+  ) -> StoreResult<Map<String, Value>> {
     let snapshot = self.snapshot.as_ref().expect("snapshot reading kind carries a snapshot");
     let tokens = truthy_object(snapshot.get(SNAPSHOT_TOKENS), "context_snapshot.tokens")?;
     let token_sum = match tokens {
@@ -459,8 +490,10 @@ impl UsageFold {
       }
       None => (None, None),
     };
-    let model =
-      snapshot.get(SNAPSHOT_MODEL).filter(|value| is_truthy(*value)).map_or_else(String::new, event_field_text);
+    let model = snapshot
+      .get(SNAPSHOT_MODEL)
+      .filter(|value| is_truthy(*value))
+      .map_or_else(String::new, event_field_text);
     Ok(usage_value(Some(token_sum), context_full, compact_at, &model))
   }
 
@@ -472,7 +505,10 @@ impl UsageFold {
         value => int_value(value),
       })
     };
-    let model = reading.get("model").filter(|value| is_truthy(*value)).map_or_else(String::new, event_field_text);
+    let model = reading
+      .get("model")
+      .filter(|value| is_truthy(*value))
+      .map_or_else(String::new, event_field_text);
     usage_value(
       number(event_types::CONTEXT_TOKENS),
       number(event_types::CONTEXT_FULL),
@@ -502,7 +538,11 @@ pub struct SessionUsage {
 
 impl SessionUsage {
   /// An owner bound to this server's reloaded config, store, and registrations.
-  pub fn new(config: Arc<HotReload<CharlieBotConfig>>, store: Arc<Store>, registry: Arc<RuntimeHooks>) -> SessionUsage {
+  pub fn new(
+    config: Arc<HotReload<CharlieBotConfig>>,
+    store: Arc<Store>,
+    registry: Arc<RuntimeHooks>,
+  ) -> SessionUsage {
     SessionUsage {
       config,
       store,
@@ -514,7 +554,11 @@ impl SessionUsage {
   }
 
   /// One session's usage, resolved through its backend resolver and then the shared event-fold tiers.
-  pub fn resolve_session_usage(&self, session_id: &str, meta: &SessionMetadata) -> StoreResult<Value> {
+  pub fn resolve_session_usage(
+    &self,
+    session_id: &str,
+    meta: &SessionMetadata,
+  ) -> StoreResult<Value> {
     self.resolve_with_facts(session_id, meta).map(|(usage, _)| usage)
   }
 
@@ -542,7 +586,11 @@ impl SessionUsage {
     Ok((context_tokens, fold.last_request_at))
   }
 
-  fn resolve_with_facts(&self, session_id: &str, meta: &SessionMetadata) -> StoreResult<(Value, UsageFold)> {
+  fn resolve_with_facts(
+    &self,
+    session_id: &str,
+    meta: &SessionMetadata,
+  ) -> StoreResult<(Value, UsageFold)> {
     let fold = self.fold_cached(session_id)?;
     self.log_cost_error_once(session_id, &fold);
     if let Some(resolver) = self.usage_resolver(&meta.backend)? {
@@ -593,12 +641,16 @@ impl SessionUsage {
       return Ok(None);
     };
 
-    let mut resolvers = self.usage_resolvers.lock().expect("usage-resolver cache mutex is not poisoned");
+    let mut resolvers =
+      self.usage_resolvers.lock().expect("usage-resolver cache mutex is not poisoned");
     if let Some(resolver) = resolvers.get(&backend_type) {
       return Ok(resolver.clone());
     }
     let resolver = self.registry.usage_resolver_for(&backend_type).map(|constructor| {
-      constructor(&UsageResolverHost { config: Arc::clone(&self.config), store: Arc::clone(&self.store) })
+      constructor(&UsageResolverHost {
+        config: Arc::clone(&self.config),
+        store: Arc::clone(&self.store),
+      })
     });
     resolvers.insert(backend_type, resolver.clone());
     Ok(resolver)
@@ -622,10 +674,15 @@ impl SessionUsage {
     )?;
     // A stale entry must not seed the fold, because its generation or covered index no longer matches the events.
     let mut fold = match cached {
-      Some((generation, covered, fold)) if generation == delta.generation && covered == delta.start_index => fold,
+      Some((generation, covered, fold))
+        if generation == delta.generation && covered == delta.start_index =>
+      {
+        fold
+      }
       Some(_) | None => UsageFold::default(),
     };
-    let refs = delta.events[delta.start_index..].iter().map(Arc::as_ref).collect::<Vec<&ChatEvent>>();
+    let refs =
+      delta.events[delta.start_index..].iter().map(Arc::as_ref).collect::<Vec<&ChatEvent>>();
     fold.feed(&refs, session_id)?;
     let memo_entry = FactsMemoEntry {
       session_id: session_id.to_string(),
@@ -654,7 +711,11 @@ pub fn fold_usage<E: EventFields>(
   registry: &RuntimeHooks,
   backend_option: Option<&BackendOption>,
 ) -> StoreResult<Value> {
-  Ok(Value::Object(fold_events("fold_usage", events)?.resolve(registry, run_kind, backend_option)?))
+  Ok(Value::Object(fold_events("fold_usage", events)?.resolve(
+    registry,
+    run_kind,
+    backend_option,
+  )?))
 }
 
 /// The fold of an event slice, before any reading is resolved from it.
@@ -670,11 +731,18 @@ pub fn usage_run_kind(meta: &SessionMetadata) -> RunKind {
 }
 
 /// The compaction line of a snapshot reading: `full` minus the registered reserve, bounded by the output cap.
-fn snapshot_compact_at(full: i64, output: i64, registry: &RuntimeHooks, run_kind: RunKind) -> Option<i64> {
+fn snapshot_compact_at(
+  full: i64,
+  output: i64,
+  registry: &RuntimeHooks,
+  run_kind: RunKind,
+) -> Option<i64> {
   // The backend option selects only the claude limits.
-  let reserve =
-    registry.reading_limits_for(SNAPSHOT_READING_KIND, run_kind, None).and_then(|limits| limits.compact_reserve);
-  reserve.map(|reserve| full - i64::try_from(reserve).expect("compact reserve fits i64").min(output))
+  let reserve = registry
+    .reading_limits_for(SNAPSHOT_READING_KIND, run_kind, None)
+    .and_then(|limits| limits.compact_reserve);
+  reserve
+    .map(|reserve| full - i64::try_from(reserve).expect("compact reserve fits i64").min(output))
 }
 
 /// The context fields of a usage object. The cost fields are attached by [`UsageFold::attach_cost`].
@@ -697,7 +765,10 @@ fn truthy_field<E: EventFields>(value: Option<&E>) -> bool {
   value.is_some_and(is_truthy)
 }
 
-fn truthy_object<'a, E: EventFields>(value: Option<&'a E>, field: &str) -> StoreResult<Option<&'a E>> {
+fn truthy_object<'a, E: EventFields>(
+  value: Option<&'a E>,
+  field: &str,
+) -> StoreResult<Option<&'a E>> {
   let Some(value) = value else { return Ok(None) };
   if !is_truthy(value) {
     return Ok(None);

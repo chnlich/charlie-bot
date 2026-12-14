@@ -37,7 +37,9 @@ pub fn clean_control_characters(text: &str) -> String {
 pub fn failure_message(event: &Value) -> Option<String> {
   let text = match event.get("type").and_then(Value::as_str)? {
     event_types::ERROR => event.get("message").and_then(Value::as_str),
-    event_types::RESULT if event.get(event_types::IS_ERROR).and_then(Value::as_bool) == Some(true) => {
+    event_types::RESULT
+      if event.get(event_types::IS_ERROR).and_then(Value::as_bool) == Some(true) =>
+    {
       event.get("result").and_then(Value::as_str)
     }
     _ => None,
@@ -56,7 +58,10 @@ pub fn last_failure_message(messages: &[String]) -> Option<String> {
 }
 
 /// The failure reason of a run: its structured failure messages outrank the stderr tail.
-pub fn select_run_error<'a>(events: impl IntoIterator<Item = &'a Value>, stderr_text: &str) -> Option<String> {
+pub fn select_run_error<'a>(
+  events: impl IntoIterator<Item = &'a Value>,
+  stderr_text: &str,
+) -> Option<String> {
   select_error_hint(&failure_messages(events), stderr_text)
 }
 
@@ -66,7 +71,11 @@ pub fn select_error_hint(error_messages: &[String], stderr_text: &str) -> Option
   }
   let cleaned = clean_control_characters(stderr_text);
   let cleaned = cleaned.trim();
-  if cleaned.is_empty() { None } else { Some(cleaned.chars().take(STDERR_HINT_MAX_CHARS).collect()) }
+  if cleaned.is_empty() {
+    None
+  } else {
+    Some(cleaned.chars().take(STDERR_HINT_MAX_CHARS).collect())
+  }
 }
 
 pub fn run_alive_probe(
@@ -105,13 +114,15 @@ mod tests {
 
   #[test]
   fn a_successful_result_leaves_the_stderr_tail_as_the_failure_reason() {
-    let events = [json!({"type": "result", "subtype": "success", "is_error": false, "result": "done"})];
+    let events =
+      [json!({"type": "result", "subtype": "success", "is_error": false, "result": "done"})];
     assert_eq!(select_run_error(&events, "synthetic stderr"), Some("synthetic stderr".to_string()));
   }
 
   #[test]
   fn an_errored_result_with_empty_text_carries_no_failure_message() {
-    let events = [json!({"type": "result", "subtype": "success", "is_error": true, "result": "   "})];
+    let events =
+      [json!({"type": "result", "subtype": "success", "is_error": true, "result": "   "})];
     assert_eq!(select_run_error(&events, "synthetic stderr"), Some("synthetic stderr".to_string()));
   }
 
@@ -121,7 +132,10 @@ mod tests {
       json!({"type": "error", "message": "the backend went away", "content": "the backend went away"}),
       json!({"type": "result", "is_error": true, "result": "API Error: 500 the upstream failed"}),
     ];
-    assert_eq!(select_run_error(&events, MODEL_WARNING), Some("API Error: 500 the upstream failed".to_string()));
+    assert_eq!(
+      select_run_error(&events, MODEL_WARNING),
+      Some("API Error: 500 the upstream failed".to_string())
+    );
   }
 
   #[test]

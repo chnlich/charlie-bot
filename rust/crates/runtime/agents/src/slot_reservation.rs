@@ -130,13 +130,22 @@ impl ReservationTable {
     if let Some(key) = pending_hold_key {
       holds.pending.retain(|pending| pending.hold_key != key);
     }
-    let handle = Arc::new(ReservationHandle { bucket: bucket.clone(), run_id: run_id.to_string(), placed_at: now });
+    let handle = Arc::new(ReservationHandle {
+      bucket: bucket.clone(),
+      run_id: run_id.to_string(),
+      placed_at: now,
+    });
     holds.handles.push(Arc::downgrade(&handle));
     handle
   }
 
   /// Take back the hold of a run that a restart recovered. The hold counts from `now`, the moment it is reattached.
-  pub fn reattach_hold(&self, bucket: &QuotaBucketKey, run_id: &str, now: UtcDateTime) -> Arc<ReservationHandle> {
+  pub fn reattach_hold(
+    &self,
+    bucket: &QuotaBucketKey,
+    run_id: &str,
+    now: UtcDateTime,
+  ) -> Arc<ReservationHandle> {
     self.reserve_promoting(bucket, run_id, None, now)
   }
 
@@ -144,7 +153,9 @@ impl ReservationTable {
   /// bucket, is replaced, so one key holds at most one bucket.
   pub fn upsert_pending(&self, bucket: &QuotaBucketKey, hold_key: String, now: UtcDateTime) {
     let mut holds = self.holds();
-    holds.pending.retain(|pending| is_pending_live(pending.placed_at, now) && pending.hold_key != hold_key);
+    holds
+      .pending
+      .retain(|pending| is_pending_live(pending.placed_at, now) && pending.hold_key != hold_key);
     holds.pending.push(PendingHold { bucket: bucket.clone(), hold_key, placed_at: now });
   }
 
@@ -171,16 +182,28 @@ impl ReservationTable {
     self.count_holds(bucket, None, now)
   }
 
-  fn count_holds(&self, bucket: &QuotaBucketKey, exclude_key: Option<&str>, now: UtcDateTime) -> usize {
+  fn count_holds(
+    &self,
+    bucket: &QuotaBucketKey,
+    exclude_key: Option<&str>,
+    now: UtcDateTime,
+  ) -> usize {
     let mut holds = self.holds();
     holds.handles.retain(|weak| {
-      weak.upgrade().is_some_and(|handle| now.into_inner() - handle.placed_at.into_inner() < RESERVATION_HOLD)
+      weak
+        .upgrade()
+        .is_some_and(|handle| now.into_inner() - handle.placed_at.into_inner() < RESERVATION_HOLD)
     });
     holds.pending.retain(|pending| is_pending_live(pending.placed_at, now));
     if !self.enabled {
       return 0;
     }
-    let live = holds.handles.iter().filter_map(Weak::upgrade).filter(|handle| &handle.bucket == bucket).count();
+    let live = holds
+      .handles
+      .iter()
+      .filter_map(Weak::upgrade)
+      .filter(|handle| &handle.bucket == bucket)
+      .count();
     let pending = holds
       .pending
       .iter()
@@ -218,7 +241,11 @@ mod tests {
     let handle = table.reserve_promoting(&bucket("ext-1"), "run-a", None, now);
     assert_eq!(table.reserved_headroom(&bucket("ext-1"), now), RESERVED_HEADROOM_PER_RUN);
     drop(handle);
-    assert_eq!(table.reserved_headroom(&bucket("ext-1"), now), 0.0, "the RAII drop releases the hold");
+    assert_eq!(
+      table.reserved_headroom(&bucket("ext-1"), now),
+      0.0,
+      "the RAII drop releases the hold"
+    );
   }
 
   #[test]
@@ -226,7 +253,10 @@ mod tests {
     let table = ReservationTable::new(true);
     let placed = at("2026-12-04T10:00:00Z");
     let _handle = table.reserve_promoting(&bucket("ext-1"), "run-a", None, placed);
-    assert_eq!(table.reserved_headroom(&bucket("ext-1"), at("2026-12-04T10:29:59Z")), RESERVED_HEADROOM_PER_RUN);
+    assert_eq!(
+      table.reserved_headroom(&bucket("ext-1"), at("2026-12-04T10:29:59Z")),
+      RESERVED_HEADROOM_PER_RUN
+    );
     assert_eq!(table.reserved_headroom(&bucket("ext-1"), at("2026-12-04T10:30:00Z")), 0.0);
   }
 
@@ -247,8 +277,16 @@ mod tests {
       assert!(!enabled, "{spelling} turns the switch off");
       let table = ReservationTable::new(enabled);
       let _handle = table.reserve_promoting(&bucket("ext-1"), "run-a", None, now);
-      assert_eq!(table.reserved_headroom(&bucket("ext-1"), now), 0.0, "{spelling} reads zero reserved headroom");
-      assert_eq!(table.reserved_count(&bucket("ext-1"), now), 0, "{spelling} reads zero reserved count");
+      assert_eq!(
+        table.reserved_headroom(&bucket("ext-1"), now),
+        0.0,
+        "{spelling} reads zero reserved headroom"
+      );
+      assert_eq!(
+        table.reserved_count(&bucket("ext-1"), now),
+        0,
+        "{spelling} reads zero reserved count"
+      );
     }
   }
 
@@ -258,7 +296,10 @@ mod tests {
     assert!(parse_herd_reservation(Some("1")).unwrap());
     assert!(parse_herd_reservation(Some(" TRUE ")).unwrap());
     assert!(!parse_herd_reservation(Some("False")).unwrap());
-    assert!(parse_herd_reservation(Some("no")).is_err(), "an unnamed value is refused, not defaulted");
+    assert!(
+      parse_herd_reservation(Some("no")).is_err(),
+      "an unnamed value is refused, not defaulted"
+    );
   }
 
   #[test]
@@ -292,7 +333,11 @@ mod tests {
       "promotion does not double count"
     );
     drop(handle);
-    assert_eq!(table.reserved_headroom(&bucket("ext-1"), now), 0.0, "the handle's drop releases the promoted hold");
+    assert_eq!(
+      table.reserved_headroom(&bucket("ext-1"), now),
+      0.0,
+      "the handle's drop releases the promoted hold"
+    );
   }
 
   #[test]
@@ -300,7 +345,12 @@ mod tests {
     let table = ReservationTable::new(true);
     let now = at("2026-12-04T10:00:00Z");
     table.upsert_pending(&bucket("ext-1"), session_hold_key("s2"), now);
-    let _absent = table.reserve_promoting(&bucket("ext-1"), "run-s1", Some(session_hold_key("s1").as_str()), now);
+    let _absent = table.reserve_promoting(
+      &bucket("ext-1"),
+      "run-s1",
+      Some(session_hold_key("s1").as_str()),
+      now,
+    );
     assert_eq!(
       table.reserved_headroom(&bucket("ext-1"), now),
       RESERVED_HEADROOM_PER_RUN * 2.0,
@@ -344,7 +394,12 @@ mod tests {
     table.upsert_pending(&bucket("ext-1"), session_hold_key("s1"), now);
     assert_eq!(table.holds().pending.len(), 1, "the pending hold is written");
     assert_eq!(table.reserved_headroom(&bucket("ext-1"), now), 0.0);
-    let _handle = table.reserve_promoting(&bucket("ext-1"), "run-s1", Some(session_hold_key("s1").as_str()), now);
+    let _handle = table.reserve_promoting(
+      &bucket("ext-1"),
+      "run-s1",
+      Some(session_hold_key("s1").as_str()),
+      now,
+    );
     assert!(table.holds().pending.is_empty(), "the promotion consumes it");
   }
 }

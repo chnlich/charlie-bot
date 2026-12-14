@@ -125,7 +125,9 @@ impl GuardHost for CgroupGuardHost {
       .lines()
       .filter(|line| !line.is_empty())
       .map(|line| {
-        line.parse::<i32>().map_err(|error| io::Error::other(format!("cgroup.procs holds {line:?}: {error}")))
+        line
+          .parse::<i32>()
+          .map_err(|error| io::Error::other(format!("cgroup.procs holds {line:?}: {error}")))
       })
       .collect()
   }
@@ -274,16 +276,31 @@ mod tests {
   #[test]
   fn the_guard_terms_waits_kills_then_removes_in_that_order() {
     let mut host = Recorder::new(vec![11, 12], 0);
-    run_guard(&mut host, "621454ff068c8756", Some("session-1"), Duration::from_secs(895), Duration::from_secs(5))
-      .unwrap();
-    assert_eq!(host.ops, vec![Op::Sleep(895), Op::Term(11), Op::Term(12), Op::Sleep(5), Op::KillAll, Op::Remove]);
+    run_guard(
+      &mut host,
+      "621454ff068c8756",
+      Some("session-1"),
+      Duration::from_secs(895),
+      Duration::from_secs(5),
+    )
+    .unwrap();
+    assert_eq!(
+      host.ops,
+      vec![Op::Sleep(895), Op::Term(11), Op::Term(12), Op::Sleep(5), Op::KillAll, Op::Remove]
+    );
   }
 
   #[test]
   fn a_deadline_records_all_processes_before_the_first_term() {
     let mut host = Recorder::new(vec![11, 12], 0);
-    run_guard(&mut host, "621454ff068c8756", Some("session-1"), Duration::from_secs(895), Duration::from_secs(5))
-      .unwrap();
+    run_guard(
+      &mut host,
+      "621454ff068c8756",
+      Some("session-1"),
+      Duration::from_secs(895),
+      Duration::from_secs(5),
+    )
+    .unwrap();
 
     assert_eq!(
       host.notices,
@@ -298,7 +315,14 @@ mod tests {
   #[test]
   fn the_guard_waits_for_the_cgroup_to_empty_before_removing_it() {
     let mut host = Recorder::new(vec![11], 3);
-    run_guard(&mut host, "call-1", Some("session-1"), Duration::from_secs(15), Duration::from_secs(5)).unwrap();
+    run_guard(
+      &mut host,
+      "call-1",
+      Some("session-1"),
+      Duration::from_secs(15),
+      Duration::from_secs(5),
+    )
+    .unwrap();
     assert_eq!(host.ops.last(), Some(&Op::Remove));
     assert_eq!(host.polls_populated, 0);
   }
@@ -307,16 +331,33 @@ mod tests {
   fn the_guard_stops_when_the_call_already_removed_its_cgroup() {
     let mut host = Recorder::new(vec![], 0);
     host.present = false;
-    run_guard(&mut host, "call-1", Some("session-1"), Duration::from_secs(15), Duration::from_secs(5)).unwrap();
-    assert_eq!(host.ops, vec![Op::Sleep(15)], "the guard waits its deadline, then finds nothing to end");
+    run_guard(
+      &mut host,
+      "call-1",
+      Some("session-1"),
+      Duration::from_secs(15),
+      Duration::from_secs(5),
+    )
+    .unwrap();
+    assert_eq!(
+      host.ops,
+      vec![Op::Sleep(15)],
+      "the guard waits its deadline, then finds nothing to end"
+    );
     assert!(host.notices.is_empty());
   }
 
   #[test]
   fn a_cgroup_that_never_empties_is_an_error_and_is_kept() {
     let mut host = Recorder::new(vec![11], u32::MAX);
-    let error =
-      run_guard(&mut host, "call-1", Some("session-1"), Duration::from_secs(15), Duration::from_secs(5)).unwrap_err();
+    let error = run_guard(
+      &mut host,
+      "call-1",
+      Some("session-1"),
+      Duration::from_secs(15),
+      Duration::from_secs(5),
+    )
+    .unwrap_err();
     assert!(error.to_string().contains("after cgroup.kill"));
     assert!(!host.ops.contains(&Op::Remove));
   }

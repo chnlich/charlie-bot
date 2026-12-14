@@ -42,14 +42,15 @@ fn cap_entry() -> Value {
 /// changed. A missing file starts empty, and a file that is not a JSON object is an error.
 pub fn ensure_cap_hook(path: &Path) -> io::Result<bool> {
   let mut root = match fs::read_to_string(path) {
-    Ok(text) => serde_json::from_str::<Value>(&text)
-      .map_err(|error| io::Error::other(format!("agy hook file {} is not JSON: {error}", path.display())))?,
+    Ok(text) => serde_json::from_str::<Value>(&text).map_err(|error| {
+      io::Error::other(format!("agy hook file {} is not JSON: {error}", path.display()))
+    })?,
     Err(error) if error.kind() == ErrorKind::NotFound => Value::Object(Map::new()),
     Err(error) => return Err(error),
   };
-  let entries = root
-    .as_object_mut()
-    .ok_or_else(|| io::Error::other(format!("agy hook file {} is not a JSON object", path.display())))?;
+  let entries = root.as_object_mut().ok_or_else(|| {
+    io::Error::other(format!("agy hook file {} is not a JSON object", path.display()))
+  })?;
   let desired = cap_entry();
   if entries.get(AGY_HOOK_KEY) == Some(&desired) {
     return Ok(false);
@@ -61,7 +62,9 @@ pub fn ensure_cap_hook(path: &Path) -> io::Result<bool> {
 
 /// Write `value` to `path` through a synced temporary file in the same directory, renamed over `path`.
 fn write_atomically(path: &Path, value: &Value) -> io::Result<()> {
-  let parent = path.parent().ok_or_else(|| io::Error::other(format!("{} has no directory", path.display())))?;
+  let parent = path
+    .parent()
+    .ok_or_else(|| io::Error::other(format!("{} has no directory", path.display())))?;
   fs::create_dir_all(parent)?;
   let text = serde_json::to_string_pretty(value).map_err(io::Error::other)? + "\n";
   fsutil::atomic_write_text_synced(path, &text)
@@ -90,7 +93,10 @@ mod tests {
   fn the_merge_keeps_the_schedule_guard_and_any_other_key() {
     let dir = tempfile::tempdir().unwrap();
     let guard = json!({"PreToolUse": [{"matcher": "^schedule$", "hooks": [{"type": "command", "command": "/x/deny_schedule.py"}]}]});
-    let path = hook_file(dir.path(), &json!({"headless-schedule-guard": guard, "other": {"keep": true}}).to_string());
+    let path = hook_file(
+      dir.path(),
+      &json!({"headless-schedule-guard": guard, "other": {"keep": true}}).to_string(),
+    );
     assert!(ensure_cap_hook(&path).unwrap());
     let written: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(written["headless-schedule-guard"], guard);

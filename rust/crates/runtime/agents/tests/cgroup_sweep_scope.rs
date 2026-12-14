@@ -3,7 +3,9 @@
 use std::fs;
 use std::sync::Arc;
 
-use charliebot_agents::transport::cgroup::{sweep_stale_session_cgroups, use_fake_cgroup_hierarchy};
+use charliebot_agents::transport::cgroup::{
+  sweep_stale_session_cgroups, use_fake_cgroup_hierarchy,
+};
 use charliebot_core::cgroup::{AGENTS_SLICE, RETIRED_APP_SLICE, user_slice_dir};
 use charliebot_core::test_support::RecordedEvents;
 
@@ -43,7 +45,8 @@ fn sweep_removes_only_empty_cgroups_of_this_home_across_the_slices() {
 
   let recorded = RecordedEvents::default();
   let _capture = charliebot_core::test_support::install_events(Arc::new(recorded.clone()));
-  let removed = sweep_stale_session_cgroups(base.path(), &sessions).expect("the home sessions directory can be read");
+  let removed = sweep_stale_session_cgroups(base.path(), &sessions)
+    .expect("the home sessions directory can be read");
 
   assert_eq!(removed, 2);
   assert!(!agents_empty.exists());
@@ -55,7 +58,9 @@ fn sweep_removes_only_empty_cgroups_of_this_home_across_the_slices() {
   let events = recorded.events();
   let sweeps: Vec<_> = events
     .iter()
-    .filter(|fields| fields.get("message").is_some_and(|text| text == "session_cgroup_sweep_removed"))
+    .filter(|fields| {
+      fields.get("message").is_some_and(|text| text == "session_cgroup_sweep_removed")
+    })
     .collect();
   assert_eq!(sweeps.len(), 1);
   assert_eq!(sweeps[0]["count"], "2");

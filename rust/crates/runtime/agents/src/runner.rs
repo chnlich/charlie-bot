@@ -14,8 +14,8 @@ use anyhow::{Context, bail};
 use charliebot_core::proc_status;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::backend::{
-  AgentBackend, Env, ExitedProbe, IMPROVE_TOKEN_MIN_SECONDS, LaunchArgs, RetryAfter, ServeTransport, ServeTurnArgs,
-  TransportKind,
+  AgentBackend, Env, ExitedProbe, IMPROVE_TOKEN_MIN_SECONDS, LaunchArgs, RetryAfter,
+  ServeTransport, ServeTurnArgs, TransportKind,
 };
 use charliebot_store::run_logs::AGENT_STDOUT_LOG_NAME;
 use charliebot_store::run_records::{RAW_LOG_NAME, STDERR_LOG_NAME};
@@ -37,7 +37,9 @@ use crate::transport::identity::{self, ProcessIdentity};
 use crate::transport::kill;
 use crate::transport::rotation::rotate_stale_transport;
 use crate::transport::run_gate;
-use crate::transport::spawn::{self, AgentChild, RawStdin, SpawnSetup, SpawnSpec, read_stderr_tail};
+use crate::transport::spawn::{
+  self, AgentChild, RawStdin, SpawnSetup, SpawnSpec, read_stderr_tail,
+};
 use charliebot_services::child_env::AgentBaseEnvironment;
 
 use active::ActiveProcess;
@@ -52,7 +54,8 @@ const FINAL_STDOUT_LOG_NAME: &str = charliebot_store::run_records::STDOUT_LOG_NA
 const DIAGNOSTIC_CAPTURE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Callback invoked after the child identity is pinned and before tail-follow begins.
-pub type OnSpawnFn = Arc<dyn Fn(ProcessIdentity) -> BoxFuture<'static, anyhow::Result<()>> + Send + Sync>;
+pub type OnSpawnFn =
+  Arc<dyn Fn(ProcessIdentity) -> BoxFuture<'static, anyhow::Result<()>> + Send + Sync>;
 /// Callback invoked once for each translated event.
 pub type EventFn = Arc<dyn Fn(Value) -> BoxFuture<'static, anyhow::Result<()>> + Send + Sync>;
 
@@ -141,7 +144,12 @@ pub struct RunOutcome {
 impl RunOutcome {
   /// The outcome of a run that ended before any process started: no exit code, as `AgentRunner` never spawned.
   fn without_process() -> Self {
-    Self { exit_code: None, stderr_text: String::new(), cgroup_exit_report: None, hang_diagnostics: None }
+    Self {
+      exit_code: None,
+      stderr_text: String::new(),
+      cgroup_exit_report: None,
+      hang_diagnostics: None,
+    }
   }
 }
 
@@ -197,7 +205,12 @@ impl AgentRunner {
       (request.on_event)(crate::event_builders::make_error_event(&message)).await?;
       return Ok(RunOutcome::without_process());
     }
-    prepare_cwd(&self.launch, &request.cwd, self.backend.lock().await.as_ref().instructions_target()).await?;
+    prepare_cwd(
+      &self.launch,
+      &request.cwd,
+      self.backend.lock().await.as_ref().instructions_target(),
+    )
+    .await?;
 
     let _temporary_log_dir;
     let log_dir = match self.launch.log_dir.as_deref() {
@@ -239,9 +252,11 @@ impl AgentRunner {
     // its arguments and reads the host from `IMPROVE_REMOTE_HOST`. Every backend type takes this one path.
     let command = match &self.launch.remote_launch {
       Some(remote) => {
-        let launcher = remote.launcher.to_str().context("the improve launcher path is not UTF-8")?;
+        let launcher =
+          remote.launcher.to_str().context("the improve launcher path is not UTF-8")?;
         final_env.insert(IMPROVE_REMOTE_HOST_ENV.to_string(), remote.host.clone());
-        final_env.insert(IMPROVE_TOKEN_MIN_SECONDS_ENV.to_string(), IMPROVE_TOKEN_MIN_SECONDS.to_string());
+        final_env
+          .insert(IMPROVE_TOKEN_MIN_SECONDS_ENV.to_string(), IMPROVE_TOKEN_MIN_SECONDS.to_string());
         std::iter::once(launcher.to_string()).chain(command).collect()
       }
       None => command,
@@ -257,7 +272,10 @@ impl AgentRunner {
     let original_program = command.first().context("backend command is empty")?.clone();
     let (program, args): (OsString, Vec<OsString>) =
       if request.child_waits_for_spawn_callback && transport != TransportKind::FinalStdout {
-        run_gate::gated_argv(original_program.into(), command.iter().skip(1).cloned().map(Into::into).collect())
+        run_gate::gated_argv(
+          original_program.into(),
+          command.iter().skip(1).cloned().map(Into::into).collect(),
+        )
       } else {
         (original_program.into(), command.iter().skip(1).cloned().map(Into::into).collect())
       };
@@ -265,7 +283,10 @@ impl AgentRunner {
       program,
       args,
       Some(request.cwd.clone()),
-      final_env.into_iter().map(|(key, value)| (key.into(), value.into())).collect::<HashMap<_, _>>(),
+      final_env
+        .into_iter()
+        .map(|(key, value)| (key.into(), value.into()))
+        .collect::<HashMap<_, _>>(),
       self.launch.cgroup_session_id.clone(),
       request.cgroup_config.clone(),
     );
@@ -310,13 +331,14 @@ impl AgentRunner {
       None => None,
     };
     let on_spawn = request.on_spawn.clone();
-    let (mut spawned, identity) = spawn::pin_identity_and_on_spawn(spawned, move |identity| async move {
-      match on_spawn {
-        Some(callback) => callback(identity).await,
-        None => Ok(()),
-      }
-    })
-    .await?;
+    let (mut spawned, identity) =
+      spawn::pin_identity_and_on_spawn(spawned, move |identity| async move {
+        match on_spawn {
+          Some(callback) => callback(identity).await,
+          None => Ok(()),
+        }
+      })
+      .await?;
     if let Some(gate) = gate {
       gate.open()?;
     }
@@ -334,7 +356,9 @@ impl AgentRunner {
       serve: None,
     });
     if self.register_active(Arc::clone(&active)) {
-      self.graceful_shutdown(&active, kill::KILL_ESCALATION_GRACE, "backend_terminate_timeout").await?;
+      self
+        .graceful_shutdown(&active, kill::KILL_ESCALATION_GRACE, "backend_terminate_timeout")
+        .await?;
     }
 
     let turn_stopped = Arc::new(AtomicBool::new(false));
@@ -346,19 +370,20 @@ impl AgentRunner {
         Arc::new(move || exit.borrow().is_some())
       };
       let stdin_failed_task = Arc::clone(&stdin_failed);
-      stdin_task = Some(match backend.write_stdin_prompt(Box::new(stdin), exited, &prompt, &request.cwd) {
-        Some(write) => tokio::spawn(async move {
-          let result = write.await.map_err(|error| std::io::Error::other(format!("{error:#}")));
-          if result.is_err() {
-            stdin_failed_task.store(true, Ordering::Release);
-            if input_fifo {
-              kill::kill_process_group(pid, Signal::SIGTERM);
+      stdin_task =
+        Some(match backend.write_stdin_prompt(Box::new(stdin), exited, &prompt, &request.cwd) {
+          Some(write) => tokio::spawn(async move {
+            let result = write.await.map_err(|error| std::io::Error::other(format!("{error:#}")));
+            if result.is_err() {
+              stdin_failed_task.store(true, Ordering::Release);
+              if input_fifo {
+                kill::kill_process_group(pid, Signal::SIGTERM);
+              }
             }
-          }
-          result
-        }),
-        None => bail!("a mid-turn backend writes its own stdin prompt"),
-      });
+            result
+          }),
+          None => bail!("a mid-turn backend writes its own stdin prompt"),
+        });
     }
 
     drop(backend);
@@ -420,28 +445,31 @@ impl AgentRunner {
     let stdin_error = finish_stdin(stdin_task, request.cleanup_timeout, pid).await.err();
     let mut hang_diagnostics = None;
     let mut stopped_after_turn = false;
-    let mut exit_code = if turn_stopped.load(Ordering::Acquire) && !self.terminated.load(Ordering::Acquire) {
-      stopped_after_turn = true;
-      match wait_for_exit(&active, Duration::ZERO).await? {
-        Some(code) => Some(code),
-        None => {
-          let grace = request.cleanup_timeout.min(kill::KILL_ESCALATION_GRACE);
-          self.graceful_shutdown(&active, grace, "backend_sigkill_after_result").await?;
-          wait_for_exit(&active, request.cleanup_timeout).await?
+    let mut exit_code =
+      if turn_stopped.load(Ordering::Acquire) && !self.terminated.load(Ordering::Acquire) {
+        stopped_after_turn = true;
+        match wait_for_exit(&active, Duration::ZERO).await? {
+          Some(code) => Some(code),
+          None => {
+            let grace = request.cleanup_timeout.min(kill::KILL_ESCALATION_GRACE);
+            self.graceful_shutdown(&active, grace, "backend_sigkill_after_result").await?;
+            wait_for_exit(&active, request.cleanup_timeout).await?
+          }
         }
-      }
-    } else {
-      match wait_for_exit(&active, request.cleanup_timeout).await? {
-        Some(code) => Some(code),
-        None => {
-          tracing::warn!(target: AGENTS_LOG_TARGET, pid, "backend_wait_timeout_after_result");
-          hang_diagnostics = Some(capture_process_diagnostics(pid).await);
-          self.graceful_shutdown(&active, request.cleanup_timeout, "backend_sigkill_after_result").await?;
-          stopped_after_turn = true;
-          wait_for_exit(&active, request.cleanup_timeout).await?
+      } else {
+        match wait_for_exit(&active, request.cleanup_timeout).await? {
+          Some(code) => Some(code),
+          None => {
+            tracing::warn!(target: AGENTS_LOG_TARGET, pid, "backend_wait_timeout_after_result");
+            hang_diagnostics = Some(capture_process_diagnostics(pid).await);
+            self
+              .graceful_shutdown(&active, request.cleanup_timeout, "backend_sigkill_after_result")
+              .await?;
+            stopped_after_turn = true;
+            wait_for_exit(&active, request.cleanup_timeout).await?
+          }
         }
-      }
-    };
+      };
     // A process the runtime stopped after its codec ended the turn ends as success: the stop is the run's close, not
     // a failure. A process that exited without the turn end keeps its own exit code.
     if stopped_after_turn
@@ -501,7 +529,11 @@ impl AgentRunner {
       program,
       args,
       Some(request.cwd.clone()),
-      env.clone().into_iter().map(|(key, value)| (key.into(), value.into())).collect::<HashMap<_, _>>(),
+      env
+        .clone()
+        .into_iter()
+        .map(|(key, value)| (key.into(), value.into()))
+        .collect::<HashMap<_, _>>(),
       self.launch.cgroup_session_id.clone(),
       request.cgroup_config.clone(),
     );
@@ -517,13 +549,14 @@ impl AgentRunner {
       wait_until_stopped_or_terminate(&mut spawned.child).await?;
     }
     let on_spawn = request.on_spawn.clone();
-    let (mut spawned, identity) = spawn::pin_identity_and_on_spawn(spawned, move |identity| async move {
-      match on_spawn {
-        Some(callback) => callback(identity).await,
-        None => Ok(()),
-      }
-    })
-    .await?;
+    let (mut spawned, identity) =
+      spawn::pin_identity_and_on_spawn(spawned, move |identity| async move {
+        match on_spawn {
+          Some(callback) => callback(identity).await,
+          None => Ok(()),
+        }
+      })
+      .await?;
     if let Some(gate) = gate {
       gate.open()?;
     }
@@ -539,7 +572,9 @@ impl AgentRunner {
       serve: Some(Arc::clone(&serve)),
     });
     if self.register_active(Arc::clone(&active)) {
-      self.graceful_shutdown(&active, kill::KILL_ESCALATION_GRACE, "backend_terminate_timeout").await?;
+      self
+        .graceful_shutdown(&active, kill::KILL_ESCALATION_GRACE, "backend_terminate_timeout")
+        .await?;
     }
 
     let (run_result, silence_message) = watchdog::supervise_serve_turn(
@@ -568,8 +603,9 @@ impl AgentRunner {
     if wait_for_exit(&active, Duration::ZERO).await?.is_none() {
       self.graceful_shutdown(&active, request.cleanup_timeout, "backend_terminate_timeout").await?;
     }
-    let process_exit =
-      wait_for_exit(&active, request.cleanup_timeout).await?.context("serve turn process did not exit")?;
+    let process_exit = wait_for_exit(&active, request.cleanup_timeout)
+      .await?
+      .context("serve turn process did not exit")?;
     let stderr_text = String::new();
     let custom_exit = run_result.as_ref().ok().and_then(|result| result.exit_code);
     let exit_code = custom_exit.unwrap_or(process_exit);
@@ -582,7 +618,12 @@ impl AgentRunner {
     self.clear_active(&active);
     watchdog::check_serve_silence(&run_result, silence_message)?;
     run_result?;
-    Ok(RunOutcome { exit_code: Some(exit_code), stderr_text, cgroup_exit_report, hang_diagnostics: None })
+    Ok(RunOutcome {
+      exit_code: Some(exit_code),
+      stderr_text,
+      cgroup_exit_report,
+      hang_diagnostics: None,
+    })
   }
 
   async fn run_final_stdout(
@@ -592,37 +633,51 @@ impl AgentRunner {
     log_dir: &Path,
     stdin_prompt: Option<String>,
   ) -> anyhow::Result<RunOutcome> {
-    let mut spec = final_stdout::prepare(spec, log_dir, &self.launch, request.final_stdout_supervisor.as_deref())?;
-    let watch =
-      watchdog::new_final_stdout_watch(&self.backend, self.launch.resume_session_id.as_deref(), log_dir, &request.cwd)
-        .await?;
+    let mut spec = final_stdout::prepare(
+      spec,
+      log_dir,
+      &self.launch,
+      request.final_stdout_supervisor.as_deref(),
+    )?;
+    let watch = watchdog::new_final_stdout_watch(
+      &self.backend,
+      self.launch.resume_session_id.as_deref(),
+      log_dir,
+      &request.cwd,
+    )
+    .await?;
     if request.child_waits_for_spawn_callback {
       (spec.program, spec.args) = run_gate::gated_argv(spec.program, spec.args);
     }
     let gated = request.child_waits_for_spawn_callback;
     let stdin_mode = if stdin_prompt.is_some() { RawStdin::Piped } else { RawStdin::Null };
-    let (mut spawned, gate) =
-      spawn::spawn_raw_log(&spec, Path::new("/dev/null"), &log_dir.join(STDERR_LOG_NAME), stdin_mode, move |child| {
-        gated.then(|| SpawnGate::arm(child))
-      })
-      .await?;
+    let (mut spawned, gate) = spawn::spawn_raw_log(
+      &spec,
+      Path::new("/dev/null"),
+      &log_dir.join(STDERR_LOG_NAME),
+      stdin_mode,
+      move |child| gated.then(|| SpawnGate::arm(child)),
+    )
+    .await?;
     if gate.is_some() {
       wait_until_stopped_or_terminate(&mut spawned.child).await?;
     }
     let on_spawn = request.on_spawn.clone();
-    let (mut spawned, identity) = spawn::pin_identity_and_on_spawn(spawned, move |identity| async move {
-      match on_spawn {
-        Some(callback) => callback(identity).await,
-        None => Ok(()),
-      }
-    })
-    .await?;
+    let (mut spawned, identity) =
+      spawn::pin_identity_and_on_spawn(spawned, move |identity| async move {
+        match on_spawn {
+          Some(callback) => callback(identity).await,
+          None => Ok(()),
+        }
+      })
+      .await?;
     if let Some(gate) = gate {
       gate.open()?;
     }
     let stdin_task = match stdin_prompt {
       Some(prompt) => {
-        let mut stdin = spawned.child.stdin.take().context("final-stdout agent stdin was not piped")?;
+        let mut stdin =
+          spawned.child.stdin.take().context("final-stdout agent stdin was not piped")?;
         Some(tokio::spawn(async move {
           stdin.write_all(prompt.as_bytes()).await?;
           stdin.shutdown().await
@@ -641,9 +696,12 @@ impl AgentRunner {
       serve: None,
     });
     if self.register_active(Arc::clone(&active)) {
-      self.graceful_shutdown(&active, kill::KILL_ESCALATION_GRACE, "backend_terminate_timeout").await?;
+      self
+        .graceful_shutdown(&active, kill::KILL_ESCALATION_GRACE, "backend_terminate_timeout")
+        .await?;
     }
-    watchdog::wait_final_stdout(&self.terminated, || self.clear_active(&active), &active, watch).await?;
+    watchdog::wait_final_stdout(&self.terminated, || self.clear_active(&active), &active, watch)
+      .await?;
     if active.detached.load(Ordering::Acquire) {
       self.clear_active(&active);
       return Ok(RunOutcome {
@@ -655,7 +713,8 @@ impl AgentRunner {
     }
     let stdin_error = finish_stdin(stdin_task, request.cleanup_timeout, identity.pid).await.err();
     let observed_exit = wait_for_exit(&active, request.cleanup_timeout).await?;
-    let outcome = final_stdout::materialize(self.backend.lock().await.as_mut(), log_dir, observed_exit)?;
+    let outcome =
+      final_stdout::materialize(self.backend.lock().await.as_mut(), log_dir, observed_exit)?;
     let process_exit_code = final_stdout::process_exit_code(log_dir, observed_exit)?;
     self.record_exit_code(outcome.exit_code);
     let raw_path = log_dir.join(RAW_LOG_NAME);
@@ -689,7 +748,12 @@ impl AgentRunner {
     if let Some(error) = stdin_error {
       return Err(error);
     }
-    Ok(RunOutcome { exit_code: Some(outcome.exit_code), stderr_text, cgroup_exit_report, hang_diagnostics: None })
+    Ok(RunOutcome {
+      exit_code: Some(outcome.exit_code),
+      stderr_text,
+      cgroup_exit_report,
+      hang_diagnostics: None,
+    })
   }
 
   /// Send SIGTERM to the process group and escalate to SIGKILL after five seconds.
@@ -704,7 +768,9 @@ impl AgentRunner {
         Some(serve) => serve.finish_active_turn(active.pid).await,
         None => Ok(()),
       };
-      let shutdown = self.graceful_shutdown(&active, kill::KILL_ESCALATION_GRACE, "backend_terminate_timeout").await;
+      let shutdown = self
+        .graceful_shutdown(&active, kill::KILL_ESCALATION_GRACE, "backend_terminate_timeout")
+        .await;
       finish?;
       shutdown?;
     }
@@ -724,7 +790,9 @@ impl AgentRunner {
     timeout: Duration,
     timeout_event: &'static str,
   ) -> anyhow::Result<bool> {
-    if active.exit.borrow().is_some() || !kill::kill_process_group_for_identity(&active.identity, Signal::SIGTERM)? {
+    if active.exit.borrow().is_some()
+      || !kill::kill_process_group_for_identity(&active.identity, Signal::SIGTERM)?
+    {
       return Ok(false);
     }
     if wait_for_exit(active, timeout).await?.is_none() {
@@ -767,7 +835,10 @@ struct SpawnGate {
 
 impl SpawnGate {
   fn arm(child: &AgentChild) -> Self {
-    Self { child: identity::pin_process_identity(child.id().expect("spawned child has a process id")), opened: false }
+    Self {
+      child: identity::pin_process_identity(child.id().expect("spawned child has a process id")),
+      opened: false,
+    }
   }
 
   /// Continue the stopped child and disarm the guard.
@@ -784,7 +855,8 @@ impl Drop for SpawnGate {
     if self.opened || pid_start.is_none() {
       return;
     }
-    if identity::read_pid_stat(*pid).is_some_and(|stat| Some(&stat.pid_start) == pid_start.as_ref()) {
+    if identity::read_pid_stat(*pid).is_some_and(|stat| Some(&stat.pid_start) == pid_start.as_ref())
+    {
       let process = Pid::from_raw(i32::try_from(*pid).expect("process id fits pid_t"));
       if let Err(error) = nix::sys::signal::kill(process, Signal::SIGKILL) {
         tracing::warn!(target: AGENTS_LOG_TARGET, pid, error = %error, "spawn_gate_kill_failed");
@@ -795,9 +867,9 @@ impl Drop for SpawnGate {
 
 async fn wait_until_stopped_or_terminate(child: &mut AgentChild) -> anyhow::Result<()> {
   if let Err(wait_error) = spawn::wait_until_stopped(child).await {
-    kill::terminate_child(child)
-      .await
-      .with_context(|| format!("terminating and reaping the child after the spawn gate failed: {wait_error}"))?;
+    kill::terminate_child(child).await.with_context(|| {
+      format!("terminating and reaping the child after the spawn gate failed: {wait_error}")
+    })?;
     return Err(wait_error.into());
   }
   Ok(())
@@ -814,8 +886,12 @@ async fn reap_child(mut child: AgentChild, sender: Sender<Option<Result<i32, Str
 
 fn log_timeout(event: &str, pid: u32) {
   match event {
-    "backend_terminate_timeout" => tracing::warn!(target: AGENTS_LOG_TARGET, pid, "backend_terminate_timeout"),
-    "backend_sigkill_after_result" => tracing::warn!(target: AGENTS_LOG_TARGET, pid, "backend_sigkill_after_result"),
+    "backend_terminate_timeout" => {
+      tracing::warn!(target: AGENTS_LOG_TARGET, pid, "backend_terminate_timeout")
+    }
+    "backend_sigkill_after_result" => {
+      tracing::warn!(target: AGENTS_LOG_TARGET, pid, "backend_sigkill_after_result")
+    }
     _ => unreachable!("runner only uses named timeout events"),
   }
 }
@@ -898,12 +974,14 @@ fn diagnostic_commands(pid: u32, pgid: i64) -> [(&'static str, String); 4] {
 
 /// Runs `program args` under the diagnostic timeout and returns its output, or `<capture failed: <error>>`.
 async fn capture_command(pid: u32, key: &str, program: &str, args: &[String]) -> Value {
-  let error = match tokio::time::timeout(DIAGNOSTIC_CAPTURE_TIMEOUT, read_merged_output(program, args)).await {
-    Ok(Ok(bytes)) => return Value::String(String::from_utf8_lossy(&bytes).into_owned()),
-    Ok(Err(error)) => error.to_string(),
-    // A timeout carries no text, and the field records that empty text.
-    Err(_) => String::new(),
-  };
+  let error =
+    match tokio::time::timeout(DIAGNOSTIC_CAPTURE_TIMEOUT, read_merged_output(program, args)).await
+    {
+      Ok(Ok(bytes)) => return Value::String(String::from_utf8_lossy(&bytes).into_owned()),
+      Ok(Err(error)) => error.to_string(),
+      // A timeout carries no text, and the field records that empty text.
+      Err(_) => String::new(),
+    };
   tracing::warn!(target: AGENTS_LOG_TARGET, pid, key, error = %error, "hang_diagnostics_capture_failed");
   Value::String(format!("<capture failed: {error}>"))
 }
@@ -914,8 +992,13 @@ async fn read_merged_output(program: &str, args: &[String]) -> std::io::Result<V
   let (reader, writer) = std::io::pipe()?;
   let stderr = writer.try_clone()?;
   // The command holds the write ends until this statement ends, so the reader sees EOF when the child exits.
-  let mut child =
-    Command::new(program).args(args).stdin(Stdio::null()).stdout(writer).stderr(stderr).kill_on_drop(true).spawn()?;
+  let mut child = Command::new(program)
+    .args(args)
+    .stdin(Stdio::null())
+    .stdout(writer)
+    .stderr(stderr)
+    .kill_on_drop(true)
+    .spawn()?;
   let mut output = Receiver::from_owned_fd(reader.into())?;
   let mut bytes = Vec::new();
   output.read_to_end(&mut bytes).await?;

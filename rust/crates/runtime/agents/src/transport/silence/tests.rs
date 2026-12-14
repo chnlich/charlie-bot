@@ -10,7 +10,10 @@ const HOUR: Duration = Duration::from_secs(3600);
 struct TestServeTransport(Arc<std::sync::atomic::AtomicUsize>);
 
 impl ServeTransport for TestServeTransport {
-  fn take_turn(&self, _command: &[String]) -> anyhow::Result<Box<dyn charliebot_services::backend::ServeTurn>> {
+  fn take_turn(
+    &self,
+    _command: &[String],
+  ) -> anyhow::Result<Box<dyn charliebot_services::backend::ServeTurn>> {
     anyhow::bail!("the silence supervisor test does not take a backend turn")
   }
 
@@ -99,7 +102,8 @@ fn a_clock_behind_the_progress_surfaces_an_error() {
   let progress = SystemTime::now();
   let raw = raw_log_at(root.path(), progress);
   let watch = SilenceWatch::new(ProgressSource::RawLog(raw), progress - HOUR, TURN_SILENCE_LIMIT);
-  let message = watch.judge(progress - Duration::from_secs(600)).expect("a backward clock jump is an error");
+  let message =
+    watch.judge(progress - Duration::from_secs(600)).expect("a backward clock jump is an error");
   assert!(message.starts_with("silence check failed:"), "{message}");
 }
 
@@ -110,9 +114,15 @@ fn a_progress_write_during_the_judgment_is_not_later_than_its_clock_reading() {
   let root = tempfile::tempdir().unwrap();
   let base = SystemTime::now();
   let raw = raw_log_at(root.path(), base - Duration::from_secs(10));
-  let watch = SilenceWatch::new(ProgressSource::RawLog(raw.clone()), base - 2 * HOUR, TURN_SILENCE_LIMIT);
+  let watch =
+    SilenceWatch::new(ProgressSource::RawLog(raw.clone()), base - 2 * HOUR, TURN_SILENCE_LIMIT);
   let judged = watch.limit_message(|| {
-    fs::File::options().write(true).open(&raw).unwrap().set_modified(base + Duration::from_millis(1)).unwrap();
+    fs::File::options()
+      .write(true)
+      .open(&raw)
+      .unwrap()
+      .set_modified(base + Duration::from_millis(1))
+      .unwrap();
     base
   });
   assert!(judged.unwrap().is_none(), "ten seconds of silence keeps the turn");
@@ -156,13 +166,23 @@ fn a_session_store_takes_the_latest_step_boundary_of_the_session() {
       [],
     )
     .unwrap();
-  let session =
-    DevinSession { database: database.clone(), native_session_id: Some("luck-sunstone".into()), new_session: None };
+  let session = DevinSession {
+    database: database.clone(),
+    native_session_id: Some("luck-sunstone".into()),
+    new_session: None,
+  };
   let progress = session_store_progress(&session).unwrap();
   assert_eq!(progress, Some(UNIX_EPOCH + Duration::from_secs(3000) + Duration::from_nanos(1)));
-  let missing =
-    DevinSession { database: database.clone(), native_session_id: Some("no-such-session".into()), new_session: None };
-  assert_eq!(session_store_progress(&missing).unwrap(), None, "a session row Devin has not created holds no progress");
+  let missing = DevinSession {
+    database: database.clone(),
+    native_session_id: Some("no-such-session".into()),
+    new_session: None,
+  };
+  assert_eq!(
+    session_store_progress(&missing).unwrap(),
+    None,
+    "a session row Devin has not created holds no progress"
+  );
 }
 
 #[test]
@@ -176,7 +196,10 @@ fn a_session_store_step_boundary_every_59_minutes_keeps_a_devin_turn() {
     .execute("INSERT INTO sessions (id, working_directory, model, created_at) VALUES ('s', '/work', 'm', 1000000)", [])
     .unwrap();
   connection
-    .execute("INSERT INTO message_nodes (session_id, node_id, created_at) VALUES ('s', 1, 1000000)", [])
+    .execute(
+      "INSERT INTO message_nodes (session_id, node_id, created_at) VALUES ('s', 1, 1000000)",
+      [],
+    )
     .unwrap();
   let watch = SilenceWatch::new(
     ProgressSource::SessionStore(DevinSession {
@@ -194,8 +217,14 @@ fn a_session_store_step_boundary_every_59_minutes_keeps_a_devin_turn() {
       [i64::try_from(boundary.duration_since(UNIX_EPOCH).unwrap().as_secs()).unwrap()],
     )
     .unwrap();
-  assert!(watch.judge(start + Duration::from_secs(61 * 60)).is_none(), "a boundary at minute 59 keeps the turn");
-  assert!(watch.judge(boundary + HOUR + Duration::from_secs(1)).is_some(), "no boundary for 61 minutes ends it");
+  assert!(
+    watch.judge(start + Duration::from_secs(61 * 60)).is_none(),
+    "a boundary at minute 59 keeps the turn"
+  );
+  assert!(
+    watch.judge(boundary + HOUR + Duration::from_secs(1)).is_some(),
+    "no boundary for 61 minutes ends it"
+  );
 }
 
 #[test]
@@ -204,18 +233,42 @@ fn a_turn_is_watched_on_the_source_its_transport_writes() {
   let raw = root.path().join("agent.raw.ndjson");
   let store = Some(session_store(root.path()));
   let now = SystemTime::now();
-  assert!(turn_watch(TransportKind::RawLog, &raw, None, None, Path::new("/work"), None, now).unwrap().is_some());
-  assert!(turn_watch(TransportKind::Serve, &raw, None, None, Path::new("/work"), None, now).unwrap().is_some());
   assert!(
-    turn_watch(TransportKind::FinalStdout, &raw, store.clone(), None, Path::new("/work"), Some("m"), now)
+    turn_watch(TransportKind::RawLog, &raw, None, None, Path::new("/work"), None, now)
       .unwrap()
-      .is_some(),
+      .is_some()
+  );
+  assert!(
+    turn_watch(TransportKind::Serve, &raw, None, None, Path::new("/work"), None, now)
+      .unwrap()
+      .is_some()
+  );
+  assert!(
+    turn_watch(
+      TransportKind::FinalStdout,
+      &raw,
+      store.clone(),
+      None,
+      Path::new("/work"),
+      Some("m"),
+      now
+    )
+    .unwrap()
+    .is_some(),
     "a new Devin session is watched by its store identity"
   );
   assert!(
-    turn_watch(TransportKind::FinalStdout, &raw, store, Some("luck-sunstone"), Path::new("/work"), None, now)
-      .unwrap()
-      .is_some()
+    turn_watch(
+      TransportKind::FinalStdout,
+      &raw,
+      store,
+      Some("luck-sunstone"),
+      Path::new("/work"),
+      None,
+      now
+    )
+    .unwrap()
+    .is_some()
   );
 }
 
@@ -317,10 +370,16 @@ fn new_devin_session_lookup_excludes_sessions_present_at_launch() {
     )
     .unwrap();
   connection
-    .execute("INSERT INTO message_nodes (session_id, node_id, created_at) VALUES ('old', 1, 1000500)", [])
+    .execute(
+      "INSERT INTO message_nodes (session_id, node_id, created_at) VALUES ('old', 1, 1000500)",
+      [],
+    )
     .unwrap();
   connection
-    .execute("INSERT INTO message_nodes (session_id, node_id, created_at) VALUES ('new', 1, 1000030)", [])
+    .execute(
+      "INSERT INTO message_nodes (session_id, node_id, created_at) VALUES ('new', 1, 1000030)",
+      [],
+    )
     .unwrap();
 
   assert_eq!(watch.source.last_progress().unwrap(), Some(start + Duration::from_secs(30)));
@@ -368,12 +427,16 @@ fn a_progress_read_error_stays_failed_through_final_confirmation() {
 fn the_liveness_ends_a_silent_turn_once_and_keeps_the_first_message() {
   let root = tempfile::tempdir().unwrap();
   let raw = raw_log_at(root.path(), SystemTime::now() - 2 * HOUR);
-  let watch =
-    Arc::new(SilenceWatch::new(ProgressSource::RawLog(raw), SystemTime::now() - 2 * HOUR, TURN_SILENCE_LIMIT));
+  let watch = Arc::new(SilenceWatch::new(
+    ProgressSource::RawLog(raw),
+    SystemTime::now() - 2 * HOUR,
+    TURN_SILENCE_LIMIT,
+  ));
   let end = watch.end();
   let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
   let probe = Arc::clone(&alive);
-  let guarded = judged_alive(Some(Arc::clone(&watch)), move || probe.load(std::sync::atomic::Ordering::SeqCst));
+  let guarded =
+    judged_alive(Some(Arc::clone(&watch)), move || probe.load(std::sync::atomic::Ordering::SeqCst));
   assert!(!guarded(), "a turn silent for two hours is ended at the first judgment");
   let first = end.message().expect("the ending is set").to_string();
   assert!(!guarded(), "the ending stays set");
@@ -387,7 +450,8 @@ fn new_raw_log_progress_clears_a_pending_silence_end() {
   let root = tempfile::tempdir().unwrap();
   let started_at = SystemTime::now() - 2 * HOUR;
   let raw = raw_log_at(root.path(), started_at);
-  let watch = SilenceWatch::new(ProgressSource::RawLog(raw.clone()), started_at, TURN_SILENCE_LIMIT);
+  let watch =
+    SilenceWatch::new(ProgressSource::RawLog(raw.clone()), started_at, TURN_SILENCE_LIMIT);
   assert!(!watch.judge_now(true));
   assert!(watch.end().message().is_some());
 
@@ -401,7 +465,8 @@ fn new_raw_log_progress_clears_a_pending_silence_end() {
 async fn a_serve_turn_is_not_finished_when_the_pinned_process_identity_is_stale() {
   let finishes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
   let serve = TestServeTransport(Arc::clone(&finishes));
-  let identity = ProcessIdentity { pid: std::process::id(), pid_start: Some("stale-start-tick".to_string()) };
+  let identity =
+    ProcessIdentity { pid: std::process::id(), pid_start: Some("stale-start-tick".to_string()) };
 
   assert!(terminate_silent_turn(&identity, || true, Some(&serve)).await.is_err());
   assert_eq!(finishes.load(std::sync::atomic::Ordering::SeqCst), 0);
@@ -417,7 +482,9 @@ async fn a_completed_serve_turn_wins_a_silence_judgment() {
   let identity = ProcessIdentity { pid: std::process::id(), pid_start: None };
 
   let (result, silence_message) =
-    supervise_serve_turn(async { "finished" }, watch, identity, serve, || true, || false).await.unwrap();
+    supervise_serve_turn(async { "finished" }, watch, identity, serve, || true, || false)
+      .await
+      .unwrap();
 
   assert_eq!(result, "finished");
   assert_eq!(silence_message, None);
@@ -430,7 +497,10 @@ async fn a_silent_process_ignoring_sigterm_is_killed_after_five_seconds() {
   let root = tempfile::tempdir().unwrap();
   let ready = root.path().join("ready");
   let mut command = Command::new("/bin/sh");
-  command.arg("-c").arg("trap '' TERM; : > \"$READY\"; while :; do sleep 1; done").env("READY", &ready);
+  command
+    .arg("-c")
+    .arg("trap '' TERM; : > \"$READY\"; while :; do sleep 1; done")
+    .env("READY", &ready);
   // SAFETY: setsid changes only the child process's session before exec and touches no memory.
   unsafe {
     command.pre_exec(|| {
@@ -450,7 +520,8 @@ async fn a_silent_process_ignoring_sigterm_is_killed_after_five_seconds() {
   .unwrap();
   let identity = super::super::identity::pin_process_identity(child.id());
   let started = Instant::now();
-  let ended = terminate_silent_turn(&identity, || child.try_wait().unwrap().is_none(), None).await.unwrap();
+  let ended =
+    terminate_silent_turn(&identity, || child.try_wait().unwrap().is_none(), None).await.unwrap();
 
   assert!(ended);
   assert!(started.elapsed() >= super::super::kill::KILL_ESCALATION_GRACE);
@@ -463,7 +534,10 @@ async fn a_serve_timeout_finishes_its_turn_and_kills_only_the_private_relay_grou
   let root = tempfile::tempdir().unwrap();
   let ready = root.path().join("ready");
   let mut command = Command::new("/bin/sh");
-  command.arg("-c").arg("trap '' TERM; : > \"$READY\"; while :; do sleep 1; done").env("READY", &ready);
+  command
+    .arg("-c")
+    .arg("trap '' TERM; : > \"$READY\"; while :; do sleep 1; done")
+    .env("READY", &ready);
   // SAFETY: setsid changes only the child process's session before exec and touches no memory.
   unsafe {
     command.pre_exec(|| {

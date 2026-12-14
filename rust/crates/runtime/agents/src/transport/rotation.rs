@@ -38,7 +38,8 @@ pub fn rotate_stale_transport(
   }
   fs::rename(raw_path, log_dir.join(format!("{raw_name}.{suffix}")))?;
   if stderr_path.exists() {
-    let stderr_name = stderr_path.file_name().expect("stderr path has a filename").to_string_lossy();
+    let stderr_name =
+      stderr_path.file_name().expect("stderr path has a filename").to_string_lossy();
     fs::rename(stderr_path, log_dir.join(format!("{stderr_name}.{suffix}")))?;
   }
   if input_log_path.exists() {
@@ -87,8 +88,13 @@ mod tests {
     fs::write(&raw, b"").unwrap();
     fs::write(&input_log, b"{\"key\":\"4\",\"inputs\":[]}\n").unwrap();
     assert_eq!(
-      rotate_stale_transport(root.path(), &raw, &root.path().join("agent.stderr.log"), &root.path().join("cursor"))
-        .unwrap(),
+      rotate_stale_transport(
+        root.path(),
+        &raw,
+        &root.path().join("agent.stderr.log"),
+        &root.path().join("cursor")
+      )
+      .unwrap(),
       None
     );
     assert!(raw.exists());

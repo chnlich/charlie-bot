@@ -29,7 +29,9 @@ struct LocalWorkGuard {
 /// run. An error stops the start.
 pub fn configure(repo_root: &Path, server: &ServerConfig) -> Result<(), String> {
   let guard = LocalWorkGuard::from_server(repo_root, server)?;
-  GUARD.set(guard).map_err(|_| "the local work guard is configured twice in one process".to_string())
+  GUARD
+    .set(guard)
+    .map_err(|_| "the local work guard is configured twice in one process".to_string())
 }
 
 /// The registry's child-environment edit: adds the guard's variables to an agent child's environment when the guard is
@@ -124,7 +126,10 @@ mod tests {
   #[test]
   fn the_switch_off_configures_no_guard_and_the_switch_on_needs_no_runner_key() {
     let root = Path::new("/checkout");
-    assert_eq!(LocalWorkGuard::from_server(root, &server("enable_local_work_guard: false")).unwrap(), None);
+    assert_eq!(
+      LocalWorkGuard::from_server(root, &server("enable_local_work_guard: false")).unwrap(),
+      None
+    );
     assert_eq!(
       LocalWorkGuard::from_server(root, &server("enable_local_work_guard: true")).unwrap(),
       Some(LocalWorkGuard { dir: PathBuf::from("/checkout/dev/local-work-guard") })

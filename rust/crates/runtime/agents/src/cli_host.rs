@@ -46,7 +46,10 @@ impl LazyHost {
     if let Some(host) = self.host.get() {
       return Ok(host);
     }
-    assert!(self.host.set((self.factory)()?).is_ok(), "the CLI host factory cannot re-enter its LazyHost");
+    assert!(
+      self.host.set((self.factory)()?).is_ok(),
+      "the CLI host factory cannot re-enter its LazyHost"
+    );
     Ok(self.host.get().expect("the CLI host was composed above"))
   }
 }

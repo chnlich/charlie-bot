@@ -15,7 +15,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use std::time::{Duration, Instant};
 
-use charliebot_core::cgroup::{PROCS_FILE_NAME, agents_slice_dir, session_cgroup_path, system_cgroup_base_dir};
+use charliebot_core::cgroup::{
+  PROCS_FILE_NAME, agents_slice_dir, session_cgroup_path, system_cgroup_base_dir,
+};
 use charliebot_core::systemd::RUN_BINARY;
 
 use super::deadline::{DEADLINE_EXIT_CODE, deadline_error_text};
@@ -76,14 +78,15 @@ pub fn run_call(spec: &CallSpec) -> io::Result<i32> {
   let id = call_id()?;
   let call_dir = spec.parent.join(format!("{CALL_DIR_PREFIX}{id}"));
   let unit = format!("{GUARD_UNIT_PREFIX}{id}");
-  fs::create_dir(&call_dir)
-    .map_err(|error| io::Error::other(format!("cannot create call cgroup {}: {error}", call_dir.display())))?;
+  fs::create_dir(&call_dir).map_err(|error| {
+    io::Error::other(format!("cannot create call cgroup {}: {error}", call_dir.display()))
+  })?;
   if let Err(error) = start_guard(spec, &unit, &call_dir) {
     return Err(match fs::remove_dir(&call_dir) {
       Ok(()) => error,
-      Err(removal) => {
-        GuardStartFailure::error(format!("{error}; the call cgroup also could not be removed: {removal}"))
-      }
+      Err(removal) => GuardStartFailure::error(format!(
+        "{error}; the call cgroup also could not be removed: {removal}"
+      )),
     });
   }
   let status = match run_in_call(&spec.command, &call_dir) {
@@ -117,7 +120,8 @@ pub fn call_id_from_cgroup(call_dir: &Path) -> io::Result<&str> {
 /// A random id for one call, as 16 lowercase hex digits.
 fn call_id() -> io::Result<String> {
   let mut bytes = [0u8; 8];
-  getrandom::fill(&mut bytes).map_err(|error| io::Error::other(format!("cannot draw a call id: {error}")))?;
+  getrandom::fill(&mut bytes)
+    .map_err(|error| io::Error::other(format!("cannot draw a call id: {error}")))?;
   Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
@@ -211,7 +215,10 @@ fn run_in_call(command: &str, call_dir: &Path) -> io::Result<ExitStatus> {
   // The pre-exec move is the step that fails when the caller may not write the common ancestor of its cgroup and the
   // call's; the error names the call cgroup so the refusal says where the command could not go.
   let mut child = child.spawn().map_err(|error| {
-    io::Error::new(error.kind(), format!("cannot start the command in call cgroup {}: {error}", call_dir.display()))
+    io::Error::new(
+      error.kind(),
+      format!("cannot start the command in call cgroup {}: {error}", call_dir.display()),
+    )
   })?;
   child.wait()
 }
@@ -264,6 +271,9 @@ mod tests {
 
   #[test]
   fn the_call_id_comes_from_the_call_cgroup_name() {
-    assert_eq!(call_id_from_cgroup(Path::new("/agents/session/call-621454ff068c8756")).unwrap(), "621454ff068c8756");
+    assert_eq!(
+      call_id_from_cgroup(Path::new("/agents/session/call-621454ff068c8756")).unwrap(),
+      "621454ff068c8756"
+    );
   }
 }

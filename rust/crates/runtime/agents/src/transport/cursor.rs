@@ -32,7 +32,8 @@ impl RawCursorWriter {
       if let Some(parent) = self.path.parent() {
         fs::create_dir_all(parent)?;
       }
-      self.file = Some(OpenOptions::new().write(true).create(true).truncate(false).open(&self.path)?);
+      self.file =
+        Some(OpenOptions::new().write(true).create(true).truncate(false).open(&self.path)?);
     }
     let data = format!("{offset:0width$}", width = CURSOR_FIELD_BYTES);
     let written = self.file.as_ref().expect("cursor file opened").write_at(data.as_bytes(), 0)?;

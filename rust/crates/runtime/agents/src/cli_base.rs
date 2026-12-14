@@ -51,7 +51,9 @@ impl CliHost {
     let path = match paths::process_path_text() {
       Ok(path) => path,
       Err(VarError::NotPresent) => DEFAULT_PATH.to_string(),
-      Err(error) => return Err(error).context("PATH must be valid Unicode for the CLI backend types"),
+      Err(error) => {
+        return Err(error).context("PATH must be valid Unicode for the CLI backend types");
+      }
     };
     Ok(Self { path, home: PathBuf::from(home) })
   }
@@ -74,7 +76,8 @@ pub fn user_local_bin(home: &Path) -> PathBuf {
 
 /// The first executable `name` on `path`, else `fallback_dir/name` when that exists (`base.resolve_binary`).
 pub fn resolve_binary(name: &str, path: &str, fallback_dir: &Path) -> anyhow::Result<PathBuf> {
-  let cwd = std::env::current_dir().context("the current directory resolves for the binary search")?;
+  let cwd =
+    std::env::current_dir().context("the current directory resolves for the binary search")?;
   match which::which_in(name, Some(path), cwd) {
     Ok(found) => return Ok(found),
     Err(which::Error::CannotFindBinaryPath) => {}
@@ -96,7 +99,8 @@ pub fn prepend_path_dir(env: &mut Env, dir: &str) {
   }
   entries.insert(0, PathBuf::from(dir));
   let joined = std::env::join_paths(entries).expect("a child PATH entry holds no path separator");
-  env.insert("PATH".to_string(), joined.into_string().expect("a child PATH entry is valid Unicode"));
+  env
+    .insert("PATH".to_string(), joined.into_string().expect("a child PATH entry is valid Unicode"));
 }
 
 /// Merges `LOCAL_NO_PROXY_ENTRIES` into a NO_PROXY value, deduplicated and order-stable (`base.merge_local_no_proxy`).
@@ -120,7 +124,8 @@ pub fn merge_local_no_proxy(value: &str) -> String {
     }
     entries.push(raw_entry);
   }
-  entries.extend(LOCAL_NO_PROXY_ENTRIES.iter().copied().filter(|local| !seen_local.contains(local)));
+  entries
+    .extend(LOCAL_NO_PROXY_ENTRIES.iter().copied().filter(|local| !seen_local.contains(local)));
   entries.join(",")
 }
 
@@ -152,7 +157,11 @@ pub fn strip_google_api_keys(env: &Env) -> Env {
 }
 
 /// The string field `key` of a JSON object, or `default` when the object lacks it.
-pub fn str_field<'a>(fields: &'a Map<String, Value>, key: &str, default: &'a str) -> anyhow::Result<&'a str> {
+pub fn str_field<'a>(
+  fields: &'a Map<String, Value>,
+  key: &str,
+  default: &'a str,
+) -> anyhow::Result<&'a str> {
   match fields.get(key) {
     None => Ok(default),
     Some(Value::String(text)) => Ok(text),
@@ -174,7 +183,9 @@ pub fn required_str<'a>(fields: &'a Map<String, Value>, key: &str) -> anyhow::Re
 pub fn int_field(fields: &Map<String, Value>, key: &str) -> anyhow::Result<i64> {
   match fields.get(key) {
     None => Ok(0),
-    Some(value) => value.as_i64().with_context(|| format!("event field {key} must be an integer, got {value}")),
+    Some(value) => {
+      value.as_i64().with_context(|| format!("event field {key} must be an integer, got {value}"))
+    }
   }
 }
 
@@ -189,7 +200,11 @@ impl Translate for CapturedEvents {
 }
 
 /// The outcome of a final-stdout turn: the events it emitted, its exit code, and the guard error when one stopped it.
-pub fn finished(events: Vec<Value>, exit_code: i32, guard_error: Option<String>) -> FinalStdoutOutcome {
+pub fn finished(
+  events: Vec<Value>,
+  exit_code: i32,
+  guard_error: Option<String>,
+) -> FinalStdoutOutcome {
   FinalStdoutOutcome { events, exit_code, guard_error }
 }
 
@@ -199,7 +214,10 @@ mod tests {
 
   #[test]
   fn merge_keeps_caller_entries_and_appends_each_local_entry_once() {
-    assert_eq!(merge_local_no_proxy("internal.test,localhost,127.0.0.1"), "internal.test,localhost,127.0.0.1,::1");
+    assert_eq!(
+      merge_local_no_proxy("internal.test,localhost,127.0.0.1"),
+      "internal.test,localhost,127.0.0.1,::1"
+    );
     assert_eq!(merge_local_no_proxy(""), "localhost,127.0.0.1,::1");
     let once = merge_local_no_proxy("localhost, internal.test ,localhost");
     assert_eq!(once, "localhost, internal.test ,127.0.0.1,::1");

@@ -76,7 +76,10 @@ fn spawn_check_names_the_resolved_path_when_the_wrapper_is_not_on_path() {
 
 #[test]
 fn spawn_check_names_the_wrapper_when_no_gh_resolves() {
-  let mut env = env_with(&[(WRAPPER_PATH_VAR, "/synthetic/wrapper/gh".to_string()), ("PATH", "/bin".to_string())]);
+  let mut env = env_with(&[
+    (WRAPPER_PATH_VAR, "/synthetic/wrapper/gh".to_string()),
+    ("PATH", "/bin".to_string()),
+  ]);
 
   let error = require_gh_wrapper(&mut env).unwrap_err();
 
@@ -264,10 +267,16 @@ esac
     command.output().expect("the wrapper script runs")
   }
 
-  fn run_agent_gh_without_token_command(&self, args: &[&str], initial_path: &str) -> (std::process::Output, String) {
+  fn run_agent_gh_without_token_command(
+    &self,
+    args: &[&str],
+    initial_path: &str,
+  ) -> (std::process::Output, String) {
     let wrapper = script();
-    let mut environment =
-      env_with(&[(WRAPPER_PATH_VAR, wrapper.display().to_string()), ("PATH", initial_path.to_string())]);
+    let mut environment = env_with(&[
+      (WRAPPER_PATH_VAR, wrapper.display().to_string()),
+      ("PATH", initial_path.to_string()),
+    ]);
     require_gh_wrapper(&mut environment).unwrap();
     let path = environment["PATH"].clone();
     let agent_gh = resolve_gh(&path).expect("the agent PATH resolves gh");
@@ -310,8 +319,10 @@ fn agent_gh_uses_the_host_login_without_an_app_command_for_haiku_and_codex() {
       format!("{}:{}:/usr/bin:/bin", wrapper_dir.display(), stubs.bin.display())
     };
 
-    let (output, path) =
-      stubs.run_agent_gh_without_token_command(&["pr", "create", "-R", "o/r", "--title", "t"], &initial_path);
+    let (output, path) = stubs.run_agent_gh_without_token_command(
+      &["pr", "create", "-R", "o/r", "--title", "t"],
+      &initial_path,
+    );
 
     assert!(output.status.success(), "{backend}: {}", String::from_utf8_lossy(&output.stderr));
     let entries: Vec<PathBuf> = std::env::split_paths(&path).collect();
@@ -443,8 +454,22 @@ fn every_other_call_passes_through_without_a_token_lookup() {
     // An operation named mutation is still a query.
     vec!["api", "graphql", "-f", "query=query mutation { viewer { login } }"],
     vec!["api", "graphql", "-F", "query=query { viewer { login } }"],
-    vec!["api", "-X", "POST", "graphql", "-f", "query=# mutation in a comment\nquery { viewer { login } }"],
-    vec!["api", "-X", "POST", "graphql", "-f", "query=query { search(type: ISSUE, query: \"mutation\") { x } }"],
+    vec![
+      "api",
+      "-X",
+      "POST",
+      "graphql",
+      "-f",
+      "query=# mutation in a comment\nquery { viewer { login } }",
+    ],
+    vec![
+      "api",
+      "-X",
+      "POST",
+      "graphql",
+      "-f",
+      "query=query { search(type: ISSUE, query: \"mutation\") { x } }",
+    ],
     vec!["api", "-X", "GET", "graphql", "-f", "query={viewer{login}}"],
     // Bool-only clusters and clusters whose value letter is not a text flag read no text.
     vec!["pr", "merge", "-R", "o/r", "12", "-sd"],
@@ -574,8 +599,21 @@ fn graphql_documents_that_are_neither_query_nor_mutation_are_refused() {
     (vec!["api", "graphql", "-f", "query=query { a }", "--input", "body.json"], "unknown"),
     (vec!["api", "graphql", "-F", "query=@/synthetic/unreadable-query.graphql"], "unknown"),
     // Two query fields: gh's order for them is not read, so the document is unknown whichever one is a mutation.
-    (vec!["api", "graphql", "-f", "query={viewer{login}}", "-F", "query=@/synthetic/mutation.graphql"], "unknown"),
-    (vec!["api", "graphql", "-f", "query={viewer{login}}", "-f", "query={viewer{name}}"], "unknown"),
+    (
+      vec![
+        "api",
+        "graphql",
+        "-f",
+        "query={viewer{login}}",
+        "-F",
+        "query=@/synthetic/mutation.graphql",
+      ],
+      "unknown",
+    ),
+    (
+      vec!["api", "graphql", "-f", "query={viewer{login}}", "-f", "query={viewer{name}}"],
+      "unknown",
+    ),
   ];
 
   for (args, operation) in &cases {
@@ -644,7 +682,9 @@ fn text_writes_without_the_token_command_use_the_host_login() {
 #[test]
 #[ignore = "integration"]
 fn a_pass_through_call_needs_no_token_command() {
-  for args in [vec!["pr", "view", "-R", "o/r", "12"], vec!["api", "graphql", "-f", "query={viewer{login}}"]] {
+  for args in
+    [vec!["pr", "view", "-R", "o/r", "12"], vec!["api", "graphql", "-f", "query={viewer{login}}"]]
+  {
     let stubs = Stubs::start();
     let output = stubs.run_without_token_command(&args);
 
@@ -660,7 +700,11 @@ fn without_r_the_target_comes_from_the_current_directory() {
   let output = stubs.run(&["pr", "create", "--title", "t"], &[]);
 
   assert!(output.status.success(), "{}", stdout_of(&output));
-  assert!(stubs.token_record().contains("argv:--write\nargv:stub-owner/stub-repo\n"), "{}", stubs.token_record());
+  assert!(
+    stubs.token_record().contains("argv:--write\nargv:stub-owner/stub-repo\n"),
+    "{}",
+    stubs.token_record()
+  );
 }
 
 #[test]
@@ -735,5 +779,8 @@ printf 'stub-app-token\n'
   assert!(stderr.contains("checkout"), "{stderr}");
   assert!(!stderr.contains("-R"), "{stderr}");
   assert!(fs::read_to_string(&record).unwrap_or_default().is_empty(), "the real gh ran");
-  assert!(fs::read_to_string(&token_record).unwrap_or_default().is_empty(), "the token command ran");
+  assert!(
+    fs::read_to_string(&token_record).unwrap_or_default().is_empty(),
+    "the token command ran"
+  );
 }

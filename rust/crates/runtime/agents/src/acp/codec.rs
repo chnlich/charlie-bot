@@ -78,7 +78,8 @@ impl AcpCodec {
   /// The `session/prompt` line of one prompt id.
   fn prompt_line(&self, id: u64, text: &str) -> anyhow::Result<Vec<u8>> {
     let session_id = self.session.lock().expect("ACP session mutex is not poisoned");
-    let session_id = session_id.as_deref().context("the ACP handshake has not set a session before a prompt")?;
+    let session_id =
+      session_id.as_deref().context("the ACP handshake has not set a session before a prompt")?;
     let request = json!({
       "jsonrpc": "2.0",
       "id": id,
@@ -120,7 +121,8 @@ impl AcpCodec {
       if error.is_none()
         && let Some(session_id) = session_id
       {
-        *self.session.lock().expect("ACP session mutex is not poisoned") = Some(session_id.to_string());
+        *self.session.lock().expect("ACP session mutex is not poisoned") =
+          Some(session_id.to_string());
       }
       if emit {
         match (error, session_id) {
@@ -128,7 +130,9 @@ impl AcpCodec {
             events.push(json!({"type": event_types::SESSION_ATTACHED, "session_id": session_id}));
           }
           (Some(error), _) => events.push(error_event(error)),
-          (None, None) => events.push(make_error_event("the ACP session response carries no sessionId")),
+          (None, None) => {
+            events.push(make_error_event("the ACP session response carries no sessionId"))
+          }
         }
       }
       return Observed { events, signals };
@@ -191,10 +195,15 @@ impl AcpCodec {
       }
       Some("agent_thought_chunk") => {
         let text = update.pointer("/content/text").and_then(Value::as_str).unwrap_or_default();
-        if text.is_empty() { Vec::new() } else { vec![json!({"type": event_types::THINKING, "content": text})] }
+        if text.is_empty() {
+          Vec::new()
+        } else {
+          vec![json!({"type": event_types::THINKING, "content": text})]
+        }
       }
       Some("tool_call") => {
-        let input = update.get("rawInput").or_else(|| update.get("args")).cloned().unwrap_or(Value::Null);
+        let input =
+          update.get("rawInput").or_else(|| update.get("args")).cloned().unwrap_or(Value::Null);
         vec![json!({
           "type": event_types::TOOL_USE,
           "id": update.get("toolCallId").cloned().unwrap_or(Value::Null),
@@ -207,7 +216,8 @@ impl AcpCodec {
         if !matches!(status, Some("completed" | "failed")) {
           return Vec::new();
         }
-        let output = update.pointer("/rawOutput/output").and_then(Value::as_str).unwrap_or_default();
+        let output =
+          update.pointer("/rawOutput/output").and_then(Value::as_str).unwrap_or_default();
         vec![json!({
           event_types::TOOL_USE_ID: update.get("toolCallId").cloned().unwrap_or(Value::Null),
           "type": event_types::TOOL_RESULT,
@@ -251,7 +261,11 @@ impl MidturnCodec for AcpCodec {
     Ok(EncodedInput { key: id.to_string(), line })
   }
 
-  fn encode_input(&mut self, _input_id: &str, content: &str) -> anyhow::Result<Option<EncodedInput>> {
+  fn encode_input(
+    &mut self,
+    _input_id: &str,
+    content: &str,
+  ) -> anyhow::Result<Option<EncodedInput>> {
     if self.ended {
       return Ok(None);
     }
@@ -270,10 +284,19 @@ impl MidturnCodec for AcpCodec {
     self.outstanding.is_empty()
   }
 
-  fn resume(&mut self, logged_keys: &[String], transport_dir: &Path, cursor: u64) -> anyhow::Result<()> {
+  fn resume(
+    &mut self,
+    logged_keys: &[String],
+    transport_dir: &Path,
+    cursor: u64,
+  ) -> anyhow::Result<()> {
     let ids = logged_keys
       .iter()
-      .map(|key| key.parse::<u64>().with_context(|| format!("the input log names request {key}, not a JSON-RPC id")))
+      .map(|key| {
+        key
+          .parse::<u64>()
+          .with_context(|| format!("the input log names request {key}, not a JSON-RPC id"))
+      })
       .collect::<anyhow::Result<Vec<_>>>()?;
     let Some(&initial) = ids.first() else {
       return Ok(());
@@ -297,7 +320,8 @@ impl MidturnCodec for AcpCodec {
 
 /// The error event of one JSON-RPC error object.
 fn error_event(error: &Value) -> Value {
-  let message = error.get("message").and_then(Value::as_str).map_or_else(|| error.to_string(), str::to_string);
+  let message =
+    error.get("message").and_then(Value::as_str).map_or_else(|| error.to_string(), str::to_string);
   make_error_event(&message)
 }
 
@@ -314,7 +338,9 @@ pub fn read_output_before(path: &Path, cursor: u64) -> anyhow::Result<Vec<Value>
   let mut file = match File::open(path) {
     Ok(file) => file,
     Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-    Err(error) => return Err(error).with_context(|| format!("reading the agent output {}", path.display())),
+    Err(error) => {
+      return Err(error).with_context(|| format!("reading the agent output {}", path.display()));
+    }
   };
   let mut bytes = Vec::new();
   file
@@ -338,7 +364,10 @@ mod tests {
   fn codec() -> AcpCodec {
     let session: SharedSession = Arc::new(Mutex::new(Some("session-1".to_string())));
     let mut codec = AcpCodec::new(session);
-    codec.process(&json!({"jsonrpc": "2.0", "id": SESSION_ID, "result": {"sessionId": "session-1"}}), true);
+    codec.process(
+      &json!({"jsonrpc": "2.0", "id": SESSION_ID, "result": {"sessionId": "session-1"}}),
+      true,
+    );
     codec
   }
 
@@ -361,14 +390,18 @@ mod tests {
     let mut codec = codec();
     let initial = codec.encode_prompt("Run the steps").unwrap();
     assert_eq!(initial.key, "4");
-    let message = codec.encode_input("m2", "Also BRAVO1").unwrap().expect("the turn takes the message");
+    let message =
+      codec.encode_input("m2", "Also BRAVO1").unwrap().expect("the turn takes the message");
     assert_eq!(message.key, "5");
 
     let observed = codec.observe(&chunk("final BRAVO1")).unwrap();
     assert_eq!(observed.events, vec![make_text_event("final BRAVO1")]);
     let answered_initial = codec.observe(&response(4, usage(100, 10, 5))).unwrap();
     assert_eq!(answered_initial.signals, vec![MidturnSignal::Delivered(vec!["5".to_string()])]);
-    assert!(answered_initial.events.is_empty(), "the answer to the prompt that was superseded ends nothing");
+    assert!(
+      answered_initial.events.is_empty(),
+      "the answer to the prompt that was superseded ends nothing"
+    );
 
     let last = codec.observe(&response(5, usage(200, 20, 7))).unwrap();
     assert_eq!(last.signals, vec![MidturnSignal::TurnEnded { succeeded: true }]);
@@ -378,7 +411,10 @@ mod tests {
     assert_eq!(result["usage"][event_types::USAGE_INPUT_TOKENS], 300, "each response counts once");
     assert_eq!(result["usage"][event_types::USAGE_OUTPUT_TOKENS], 30);
     assert_eq!(result["usage"][event_types::USAGE_CACHE_READ_INPUT_TOKENS], 12);
-    assert!(codec.encode_input("late", "Too late").unwrap().is_none(), "no input after the turn end");
+    assert!(
+      codec.encode_input("late", "Too late").unwrap().is_none(),
+      "no input after the turn end"
+    );
   }
 
   #[test]
@@ -386,20 +422,27 @@ mod tests {
     let mut codec = codec();
     codec.encode_prompt("Run the steps").unwrap();
     codec.encode_input("m2", "Refused").unwrap().unwrap();
-    let refused =
-      codec.observe(&json!({"jsonrpc": "2.0", "id": 5, "error": {"code": -32000, "message": "nope"}})).unwrap();
+    let refused = codec
+      .observe(&json!({"jsonrpc": "2.0", "id": 5, "error": {"code": -32000, "message": "nope"}}))
+      .unwrap();
     assert_eq!(refused.events, vec![make_error_event("nope")]);
     assert!(refused.signals.is_empty());
 
     let answered = codec.observe(&response(4, usage(1, 1, 0))).unwrap();
-    assert_eq!(answered.signals, vec![MidturnSignal::TurnEnded { succeeded: true }], "no delivery after the error");
+    assert_eq!(
+      answered.signals,
+      vec![MidturnSignal::TurnEnded { succeeded: true }],
+      "no delivery after the error"
+    );
   }
 
   #[test]
   fn an_error_to_the_initial_prompt_ends_the_turn_as_a_failure() {
     let mut codec = codec();
     codec.encode_prompt("Run the steps").unwrap();
-    let failed = codec.observe(&json!({"jsonrpc": "2.0", "id": 4, "error": {"message": "quota exhausted"}})).unwrap();
+    let failed = codec
+      .observe(&json!({"jsonrpc": "2.0", "id": 4, "error": {"message": "quota exhausted"}}))
+      .unwrap();
     assert_eq!(failed.signals, vec![MidturnSignal::TurnEnded { succeeded: false }]);
     assert_eq!(failed.events[0]["message"], "quota exhausted");
   }
@@ -410,7 +453,10 @@ mod tests {
     let mut codec = AcpCodec::new(session);
     let replayed = codec.observe(&chunk("old answer")).unwrap();
     assert!(replayed.events.is_empty());
-    codec.process(&json!({"jsonrpc": "2.0", "id": SESSION_ID, "result": {"sessionId": "session-1"}}), true);
+    codec.process(
+      &json!({"jsonrpc": "2.0", "id": SESSION_ID, "result": {"sessionId": "session-1"}}),
+      true,
+    );
     codec.encode_prompt("Next").unwrap();
     let live = codec.observe(&chunk("new answer")).unwrap();
     assert_eq!(live.events, vec![make_text_event("new answer")]);
@@ -432,7 +478,11 @@ mod tests {
     assert!(codec.undelivered.is_empty(), "the earlier answer delivered the message");
     let last = codec.observe(&response(5, usage(20, 2, 0))).unwrap();
     assert_eq!(last.signals, vec![MidturnSignal::TurnEnded { succeeded: true }]);
-    assert_eq!(last.events[0]["usage"][event_types::USAGE_INPUT_TOKENS], 30, "the answer before the checkpoint counts");
+    assert_eq!(
+      last.events[0]["usage"][event_types::USAGE_INPUT_TOKENS],
+      30,
+      "the answer before the checkpoint counts"
+    );
   }
 
   #[test]
@@ -454,7 +504,8 @@ mod tests {
   fn an_errored_initial_prompt_marks_the_result_as_error() {
     let mut codec = codec();
     codec.encode_prompt("Fail").unwrap();
-    let failed = codec.observe(&json!({"jsonrpc": "2.0", "id": 4, "error": {"message": "bad"}})).unwrap();
+    let failed =
+      codec.observe(&json!({"jsonrpc": "2.0", "id": 4, "error": {"message": "bad"}})).unwrap();
     let result = failed.events.iter().find(|event| event["type"] == event_types::RESULT).unwrap();
     assert_eq!(result[event_types::IS_ERROR], json!(true));
   }
@@ -466,7 +517,9 @@ mod tests {
     let mut codec = AcpCodec::new(session);
     codec.resume(&["4".to_string()], dir.path(), 0).unwrap();
     assert!(codec.observe(&chunk("history replay")).unwrap().events.is_empty());
-    codec.observe(&json!({"jsonrpc": "2.0", "id": SESSION_ID, "result": {"sessionId": "session-1"}})).unwrap();
+    codec
+      .observe(&json!({"jsonrpc": "2.0", "id": SESSION_ID, "result": {"sessionId": "session-1"}}))
+      .unwrap();
     let live = codec.observe(&chunk("live answer")).unwrap();
     assert_eq!(live.events, vec![make_text_event("live answer")]);
   }

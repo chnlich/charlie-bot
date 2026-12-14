@@ -45,7 +45,10 @@ mod tests {
   fn a_vertex_policy_refusal_sorts_apart_from_an_authentication_failure() {
     assert_eq!(classify_member_failure(VERTEX_POLICY_REFUSAL, None), MemberFailure::PolicyRefused);
     // The member is recorded out with the access-refusal reason, as before, so the turn does not return to the route.
-    assert_eq!(MemberFailure::PolicyRefused.availability_reason(), Some(QUOTA_REASON_ACCESS_REFUSED));
+    assert_eq!(
+      MemberFailure::PolicyRefused.availability_reason(),
+      Some(QUOTA_REASON_ACCESS_REFUSED)
+    );
     let (message, failure) = report_exit_error(Some(VERTEX_POLICY_REFUSAL.to_string()), None);
     assert_eq!(failure, Some(MemberFailure::PolicyRefused));
     let message = message.expect("a policy refusal reports its own error");

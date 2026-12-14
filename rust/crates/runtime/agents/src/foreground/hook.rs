@@ -6,7 +6,8 @@ use serde_json::{Value, json};
 
 use charliebot_core::event_types;
 use charliebot_core::hooks::{
-  HOOK_EVENT_NAME_FIELD, HOOK_SPECIFIC_OUTPUT_FIELD, PERMISSION_DECISION_FIELD, PRE_TOOL_USE_HOOK_EVENT,
+  HOOK_EVENT_NAME_FIELD, HOOK_SPECIFIC_OUTPUT_FIELD, PERMISSION_DECISION_FIELD,
+  PRE_TOOL_USE_HOOK_EVENT,
 };
 
 use super::call_command;
@@ -60,7 +61,8 @@ fn rewrite_tool_input(event: &Value) -> Result<Value, String> {
     .get(event_types::TOOL_INPUT)
     .and_then(Value::as_object)
     .ok_or_else(|| "the matched shell hook event carries no object tool_input".to_string())?;
-  let keys: Vec<&str> = ["command", "cmd"].into_iter().filter(|key| tool_input.contains_key(*key)).collect();
+  let keys: Vec<&str> =
+    ["command", "cmd"].into_iter().filter(|key| tool_input.contains_key(*key)).collect();
   let key = match keys.as_slice() {
     [key] => *key,
     [] => return Err("the matched shell hook event carries neither command nor cmd".to_string()),
@@ -71,7 +73,9 @@ fn rewrite_tool_input(event: &Value) -> Result<Value, String> {
     Value::Array(words) => {
       let words = words
         .iter()
-        .map(|word| word.as_str().ok_or_else(|| format!("tool_input.{key} holds a non-string word: {word}")))
+        .map(|word| {
+          word.as_str().ok_or_else(|| format!("tool_input.{key} holds a non-string word: {word}"))
+        })
         .collect::<Result<Vec<&str>, String>>()?;
       let joined = words
         .iter()
@@ -109,7 +113,8 @@ mod tests {
 
   #[test]
   fn a_string_command_is_rewritten_into_the_call_entry_and_keeps_its_other_inputs() {
-    let event = bash_event(json!({"command": "echo BEFORE; sleep 25; echo AFTER", "timeout": 120000}));
+    let event =
+      bash_event(json!({"command": "echo BEFORE; sleep 25; echo AFTER", "timeout": 120000}));
     let answer = answer(&event, false).unwrap().unwrap();
     let updated = &answer["hookSpecificOutput"]["updatedInput"];
     assert_eq!(updated["timeout"], json!(120000));

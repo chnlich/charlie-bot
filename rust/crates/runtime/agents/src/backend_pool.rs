@@ -62,7 +62,8 @@ pub const QUOTA_ERROR_PATTERNS: &[&str] = &[
 
 /// Error substrings that mark a member refusing access: Claude Code's authentication-failure marker and the
 /// gateway's model-access refusal.
-pub const ACCESS_REFUSED_PATTERNS: &[&str] = &["failed to authenticate", "not allowed to access model"];
+pub const ACCESS_REFUSED_PATTERNS: &[&str] =
+  &["failed to authenticate", "not allowed to access model"];
 
 pub use charliebot_services::backend::MemberFailure;
 
@@ -211,33 +212,65 @@ impl BackendPool {
     candidates: &[String],
     session_backend: Option<&str>,
   ) -> Result<RouterAnswer, RouterError> {
-    let routing =
-      cfg.backends.routing.as_ref().ok_or_else(|| RouterError("backends.routing is not configured".to_string()))?;
+    let routing = cfg
+      .backends
+      .routing
+      .as_ref()
+      .ok_or_else(|| RouterError("backends.routing is not configured".to_string()))?;
     let payload = json!({
       (ROUTER_ROLE_FIELD): role,
       (ROUTER_TEXT_FIELD): text,
       (ROUTER_CANDIDATES_FIELD): self.route_candidates(cfg, candidates)?,
       (ROUTER_SESSION_BACKEND_FIELD): session_backend,
     });
-    self.route_command(&routing.command, payload, candidates, StdDuration::from_secs(ROUTER_TIMEOUT_SECONDS)).await
+    self
+      .route_command(
+        &routing.command,
+        payload,
+        candidates,
+        StdDuration::from_secs(ROUTER_TIMEOUT_SECONDS),
+      )
+      .await
   }
 
   /// Turn one router answer into the route the request keeps and the place it runs. A routed answer names exactly one
   /// id, which the delegation resolves. An id with no selectable member is `Cooling`.
-  pub fn decide(&self, cfg: &CharlieBotConfig, caller: &str, answer: RouterAnswer) -> anyhow::Result<RoutedRequest> {
+  pub fn decide(
+    &self,
+    cfg: &CharlieBotConfig,
+    caller: &str,
+    answer: RouterAnswer,
+  ) -> anyhow::Result<RoutedRequest> {
     let RouterAnswer { routed, backends, reason } = answer;
     if !routed {
-      return Ok(RoutedRequest { route: BackendRoute { backends, reason }, target: RouteTarget::NotRouted });
+      return Ok(RoutedRequest {
+        route: BackendRoute { backends, reason },
+        target: RouteTarget::NotRouted,
+      });
     }
     let [backend] = backends.as_slice() else {
-      anyhow::bail!("{caller}: a routed answer names exactly one backend id, got {}", backends.len());
+      anyhow::bail!(
+        "{caller}: a routed answer names exactly one backend id, got {}",
+        backends.len()
+      );
     };
     let backend = backend.clone();
-    if self.selector(cfg).peek(&backend, &SelectionContext::new(UtcDateTime::now()))?.choice.is_some() {
-      return Ok(RoutedRequest { route: BackendRoute { backends, reason }, target: RouteTarget::Backend(backend) });
+    if self
+      .selector(cfg)
+      .peek(&backend, &SelectionContext::new(UtcDateTime::now()))?
+      .choice
+      .is_some()
+    {
+      return Ok(RoutedRequest {
+        route: BackendRoute { backends, reason },
+        target: RouteTarget::Backend(backend),
+      });
     }
     let reason = format!("{reason}; {backend} cooling; ran on the default path");
-    Ok(RoutedRequest { route: BackendRoute { backends, reason }, target: RouteTarget::Cooling(backend) })
+    Ok(RoutedRequest {
+      route: BackendRoute { backends, reason },
+      target: RouteTarget::Cooling(backend),
+    })
   }
 
   /// Run the router command on `payload` and parse its answer against the candidate ids it was offered.
@@ -248,9 +281,11 @@ impl BackendPool {
     candidates: &[String],
     timeout: StdDuration,
   ) -> Result<RouterAnswer, RouterError> {
-    let program = command.first().ok_or_else(|| RouterError("backends.routing.command is empty".to_string()))?;
-    let input =
-      serde_json::to_vec(&payload).map_err(|error| RouterError(format!("could not encode router input: {error}")))?;
+    let program = command
+      .first()
+      .ok_or_else(|| RouterError("backends.routing.command is empty".to_string()))?;
+    let input = serde_json::to_vec(&payload)
+      .map_err(|error| RouterError(format!("could not encode router input: {error}")))?;
     let mut process = Command::new(program);
     process
       .args(&command[1..])
@@ -259,33 +294,44 @@ impl BackendPool {
       .stderr(Stdio::piped())
       .process_group(0)
       .kill_on_drop(true);
-    let mut child = process
-      .spawn()
-      .map_err(|error| RouterError(format!("backend router command {program} could not start: {error}")))?;
+    let mut child = process.spawn().map_err(|error| {
+      RouterError(format!("backend router command {program} could not start: {error}"))
+    })?;
     let pid = child.id().expect("a spawned router has a process id");
     let _group_guard = RouterProcessGroupGuard { pid };
     let output = match tokio::time::timeout(timeout, communicate(&mut child, &input)).await {
       Ok(Ok(output)) => output,
       Ok(Err(error)) => {
-        return Err(RouterError(format!("backend router command {program} communication failed: {error}")));
+        return Err(RouterError(format!(
+          "backend router command {program} communication failed: {error}"
+        )));
       }
       Err(_) => {
-        kill_router_group(pid)
-          .map_err(|error| RouterError(format!("could not stop backend router command {program}: {error}")))?;
+        kill_router_group(pid).map_err(|error| {
+          RouterError(format!("could not stop backend router command {program}: {error}"))
+        })?;
         child.wait().await.map_err(|error| {
           RouterError(format!("could not reap timed out backend router command {program}: {error}"))
         })?;
-        return Err(RouterError(format!("backend router command {program} timed out after {}s", timeout.as_secs())));
+        return Err(RouterError(format!(
+          "backend router command {program} timed out after {}s",
+          timeout.as_secs()
+        )));
       }
     };
-    kill_router_group(pid)
-      .map_err(|error| RouterError(format!("could not clean up backend router command {program}: {error}")))?;
+    kill_router_group(pid).map_err(|error| {
+      RouterError(format!("could not clean up backend router command {program}: {error}"))
+    })?;
     parse_router_output(program, output, candidates)
   }
 
   /// The candidate entries the router reads. A candidate names the moment it becomes selectable again, and no moment while
   /// one of its slots is selectable.
-  fn route_candidates(&self, cfg: &CharlieBotConfig, candidates: &[String]) -> Result<Vec<Value>, RouterError> {
+  fn route_candidates(
+    &self,
+    cfg: &CharlieBotConfig,
+    candidates: &[String],
+  ) -> Result<Vec<Value>, RouterError> {
     let now = UtcDateTime::now();
     let selector = self.selector(cfg);
     candidates
@@ -319,7 +365,9 @@ pub fn one_shot_members<'a>(
     let next = (|| -> anyhow::Result<Option<Choice>> {
       match target {
         None => Ok(None),
-        Some(CallTarget::Session) => Err(anyhow::anyhow!("backends.calls.{caller} cannot name the session")),
+        Some(CallTarget::Session) => {
+          Err(anyhow::anyhow!("backends.calls.{caller} cannot name the session"))
+        }
         Some(CallTarget::Backend(id)) => {
           let selector = pool.selector(cfg);
           let now = UtcDateTime::now();
@@ -417,9 +465,9 @@ fn api_error_status(line: &str) -> Option<&str> {
 /// absent status falls back to the text of the result.
 pub fn is_temporary_unavailable_result(event: &Value) -> bool {
   match event.get(API_ERROR_STATUS) {
-    None | Some(Value::Null) => {
-      is_temporary_unavailable_error(&event.get("result").map(text_repr::value_str).unwrap_or_default())
-    }
+    None | Some(Value::Null) => is_temporary_unavailable_error(
+      &event.get("result").map(text_repr::value_str).unwrap_or_default(),
+    ),
     Some(status) => status.as_i64().is_some_and(|code| code == 429 || code >= 500),
   }
 }
@@ -441,7 +489,11 @@ pub fn register(hooks: &mut RuntimeHooks) -> Result<(), HookError> {
 
 /// The process-wide pool: the quota ledger under `home`, the reservation table, the rotation positions, and the pool over
 /// them. The ledger reads its file on first use, so building the pool does not touch the disk.
-pub fn build_pool(home: &Path, hooks: Arc<RuntimeHooks>, reservations_enabled: bool) -> Arc<BackendPool> {
+pub fn build_pool(
+  home: &Path,
+  hooks: Arc<RuntimeHooks>,
+  reservations_enabled: bool,
+) -> Arc<BackendPool> {
   Arc::new(BackendPool::new(
     hooks,
     Arc::new(QuotaLedger::open(home)),
@@ -502,10 +554,13 @@ fn parse_router_output(
   output: RouterOutput,
   candidates: &[String],
 ) -> Result<RouterAnswer, RouterError> {
-  let status_code = output.status.code().map_or_else(|| "signal".to_string(), |code| code.to_string());
+  let status_code =
+    output.status.code().map_or_else(|| "signal".to_string(), |code| code.to_string());
   let stderr = stderr_tail(&output.stderr);
   if !output.status.success() {
-    return Err(RouterError(format!("backend router command {program} exited {status_code}; stderr: {stderr}")));
+    return Err(RouterError(format!(
+      "backend router command {program} exited {status_code}; stderr: {stderr}"
+    )));
   }
   let parsed: Value = serde_json::from_slice(&output.stdout).map_err(|error| {
     RouterError(format!(
@@ -552,7 +607,10 @@ fn stderr_tail(stderr: &[u8]) -> String {
 }
 
 fn kill_router_group(pid: u32) -> nix::Result<()> {
-  match signal::killpg(Pid::from_raw(i32::try_from(pid).expect("process id fits pid_t")), Signal::SIGKILL) {
+  match signal::killpg(
+    Pid::from_raw(i32::try_from(pid).expect("process id fits pid_t")),
+    Signal::SIGKILL,
+  ) {
     Ok(()) | Err(Errno::ESRCH) => Ok(()),
     Err(error) => Err(error),
   }
@@ -577,8 +635,8 @@ mod tests {
   use crate::slot_reservation::ReservationTable;
   use crate::slot_selector::SelectionContext;
   use charliebot_core::config::{
-    BackendOption, BackendsConfig, CallsConfig, PathsConfig, PoolConfig, PoolMember, PoolRule, Sections, ServerConfig,
-    TelegramConfig, UiConfig,
+    BackendOption, BackendsConfig, CallsConfig, PathsConfig, PoolConfig, PoolMember, PoolRule,
+    Sections, ServerConfig, TelegramConfig, UiConfig,
   };
   use charliebot_core::event_types::{QUOTA_REASON_ACCESS_REFUSED, QUOTA_REASON_QUOTA_ERROR};
   use charliebot_core::slot::QuotaBucketKey;
@@ -647,7 +705,12 @@ mod tests {
     }
   }
 
-  fn select_id(pool: &BackendPool, cfg: &CharlieBotConfig, _caller: &str, exclude: &[&str]) -> Option<String> {
+  fn select_id(
+    pool: &BackendPool,
+    cfg: &CharlieBotConfig,
+    _caller: &str,
+    exclude: &[&str],
+  ) -> Option<String> {
     let mut ctx = SelectionContext::new(UtcDateTime::now());
     ctx.excluded_options = exclude.iter().map(|member| (*member).to_string()).collect();
     pool.selector(cfg).select(POOL, &ctx).unwrap().choice.map(|choice| choice.option.id)
@@ -658,7 +721,12 @@ mod tests {
     pool.selector(cfg).peek(POOL, &ctx).unwrap().choice.map(|choice| choice.option.id)
   }
 
-  fn ordered_id(pool: &BackendPool, cfg: &CharlieBotConfig, backends: &[&str], exclude: &[&str]) -> Option<String> {
+  fn ordered_id(
+    pool: &BackendPool,
+    cfg: &CharlieBotConfig,
+    backends: &[&str],
+    exclude: &[&str],
+  ) -> Option<String> {
     let mut ctx = SelectionContext::new(UtcDateTime::now());
     ctx.excluded_options = exclude.iter().map(|member| (*member).to_string()).collect();
     let backends = backends.iter().map(|id| (*id).to_string()).collect::<Vec<_>>();
@@ -666,7 +734,10 @@ mod tests {
   }
 
   fn exhausted(pool: &BackendPool, cfg: &CharlieBotConfig, backend_id: &str) -> String {
-    pool.selector(cfg).exhausted_message(backend_id, &SelectionContext::new(UtcDateTime::now())).unwrap()
+    pool
+      .selector(cfg)
+      .exhausted_message(backend_id, &SelectionContext::new(UtcDateTime::now()))
+      .unwrap()
   }
 
   /// A pool whose owners hold no record and persist none: the selection tests never record.
@@ -699,7 +770,13 @@ mod tests {
   ) -> LedgerEntry {
     pool
       .ledger()
-      .record(QuotaBucketKey::Option { option_id: member.to_string() }, reason, detail, reset, UtcDateTime::now())
+      .record(
+        QuotaBucketKey::Option { option_id: member.to_string() },
+        reason,
+        detail,
+        reset,
+        UtcDateTime::now(),
+      )
       .unwrap()
   }
 
@@ -724,7 +801,10 @@ mod tests {
   fn rotation_follows_the_pool_order() {
     let cfg = config(&["a", "b", "c"]);
     let pool = pool();
-    assert_eq!((0..4).map(|_| select_id(&pool, &cfg, "test", &[]).unwrap()).collect::<Vec<_>>(), ["a", "b", "c", "a"]);
+    assert_eq!(
+      (0..4).map(|_| select_id(&pool, &cfg, "test", &[]).unwrap()).collect::<Vec<_>>(),
+      ["a", "b", "c", "a"]
+    );
   }
 
   #[test]
@@ -758,7 +838,11 @@ mod tests {
     assert_eq!(select_id(&pool, &cfg, "test", &[]), None);
     let sooner = UtcDateTime::parse("2000-01-02T03:04:00Z").unwrap();
     record(&pool, &cfg, "a", Some(sooner));
-    assert_eq!(select_id(&pool, &cfg, "test", &[]), None, "the later end wins for a bucket that is already out");
+    assert_eq!(
+      select_id(&pool, &cfg, "test", &[]),
+      None,
+      "the later end wins for a bucket that is already out"
+    );
   }
 
   #[test]
@@ -766,7 +850,8 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let cfg = config(&["a"]);
     let pool = pool_at(home.path());
-    let entry = record_reason(&pool, "a", None, CooldownReason::QuotaError, "synthetic quota error");
+    let entry =
+      record_reason(&pool, "a", None, CooldownReason::QuotaError, "synthetic quota error");
     let remaining = entry.out_until.into_inner() - OffsetDateTime::now_utc();
     assert!(remaining >= DEFAULT_COOLDOWN - Duration::seconds(5));
     assert!(remaining <= DEFAULT_COOLDOWN + Duration::seconds(5));
@@ -796,7 +881,10 @@ mod tests {
     record(&pool, &cfg, "a", Some(UtcDateTime::parse("2030-01-02T03:04:00Z").unwrap()));
     let message = exhausted(&pool, &cfg, POOL);
     assert!(message.starts_with("pool 'light' has no selectable member:\n"), "{message}");
-    assert!(message.contains("\n- a: ") && message.contains("recovers at 2030-01-02T03:04"), "{message}");
+    assert!(
+      message.contains("\n- a: ") && message.contains("recovers at 2030-01-02T03:04"),
+      "{message}"
+    );
     assert!(message.contains("(synthetic quota error)"), "{message}");
     assert!(message.ends_with("\n- b: not selectable"), "{message}");
   }
@@ -891,7 +979,10 @@ mod tests {
       classify_member_failure("API Error: 403 Forbidden: model access denied", None),
       MemberFailure::AccessRefused
     );
-    assert_eq!(classify_member_failure("Failed to authenticate", None), MemberFailure::AccessRefused);
+    assert_eq!(
+      classify_member_failure("Failed to authenticate", None),
+      MemberFailure::AccessRefused
+    );
 
     for text in [
       "400 Bad Request",
@@ -908,16 +999,25 @@ mod tests {
 
   #[test]
   fn the_shared_classification_keeps_each_member_failure_it_met_before() {
-    assert_eq!(classify_member_failure("API Error: 402 Insufficient Balance", None), MemberFailure::Quota);
+    assert_eq!(
+      classify_member_failure("API Error: 402 Insufficient Balance", None),
+      MemberFailure::Quota
+    );
     assert_eq!(
       classify_member_failure("Claude account pool has no available account", Some(true)),
       MemberFailure::Quota
     );
-    assert_eq!(classify_member_failure("500 Internal Server Error: quota exhausted", None), MemberFailure::Other);
+    assert_eq!(
+      classify_member_failure("500 Internal Server Error: quota exhausted", None),
+      MemberFailure::Other
+    );
     assert_eq!(classify_member_failure("at capacity", Some(false)), MemberFailure::Other);
     assert_eq!(classify_member_failure("the build broke", None), MemberFailure::Other);
     assert_eq!(MemberFailure::Quota.availability_reason(), Some(QUOTA_REASON_QUOTA_ERROR));
-    assert_eq!(MemberFailure::AccessRefused.availability_reason(), Some(QUOTA_REASON_ACCESS_REFUSED));
+    assert_eq!(
+      MemberFailure::AccessRefused.availability_reason(),
+      Some(QUOTA_REASON_ACCESS_REFUSED)
+    );
     assert_eq!(MemberFailure::Other.availability_reason(), None);
   }
 
@@ -925,7 +1025,11 @@ mod tests {
   fn selecting_an_unknown_pool_id_fails() {
     let cfg = config(&["a"]);
     assert_eq!(
-      pool().selector(&cfg).select("missing", &SelectionContext::new(UtcDateTime::now())).unwrap_err().to_string(),
+      pool()
+        .selector(&cfg)
+        .select("missing", &SelectionContext::new(UtcDateTime::now()))
+        .unwrap_err()
+        .to_string(),
       "backend 'missing' is not a backends.options or backends.pools id; valid ids: ['a', 'b', 'c', 'light']"
     );
   }
@@ -933,8 +1037,11 @@ mod tests {
   #[test]
   fn a_routed_answer_names_exactly_one_id() {
     let cfg = config(&["a", "b"]);
-    let answer =
-      RouterAnswer { routed: true, backends: vec!["a".to_string(), "b".to_string()], reason: "two ids".to_string() };
+    let answer = RouterAnswer {
+      routed: true,
+      backends: vec!["a".to_string(), "b".to_string()],
+      reason: "two ids".to_string(),
+    };
     let error = pool().decide(&cfg, "implement", answer).unwrap_err();
     assert!(error.to_string().contains("exactly one backend id, got 2"), "{error}");
   }
@@ -951,18 +1058,34 @@ mod tests {
         RouterAnswer { routed: true, backends: vec![POOL.to_string()], reason: "pool".to_string() },
       )
       .unwrap();
-    assert!(matches!(routed.target, RouteTarget::Backend(ref id) if id == POOL), "{:?}", routed.target);
+    assert!(
+      matches!(routed.target, RouteTarget::Backend(ref id) if id == POOL),
+      "{:?}",
+      routed.target
+    );
 
     record(&pool, &cfg, "b", Some(UtcDateTime::parse("2030-01-02T03:04:00Z").unwrap()));
     let cooling = pool
       .decide(
         &cfg,
         "implement",
-        RouterAnswer { routed: true, backends: vec!["b".to_string()], reason: "option".to_string() },
+        RouterAnswer {
+          routed: true,
+          backends: vec!["b".to_string()],
+          reason: "option".to_string(),
+        },
       )
       .unwrap();
-    assert!(matches!(cooling.target, RouteTarget::Cooling(ref id) if id == "b"), "{:?}", cooling.target);
-    assert!(cooling.route.reason.ends_with("b cooling; ran on the default path"), "{}", cooling.route.reason);
+    assert!(
+      matches!(cooling.target, RouteTarget::Cooling(ref id) if id == "b"),
+      "{:?}",
+      cooling.target
+    );
+    assert!(
+      cooling.route.reason.ends_with("b cooling; ran on the default path"),
+      "{}",
+      cooling.route.reason
+    );
   }
 
   #[test]
@@ -975,7 +1098,11 @@ mod tests {
         .decide(
           &cfg,
           "implement",
-          RouterAnswer { routed: true, backends: vec![backend_id.to_string()], reason: "routine".to_string() },
+          RouterAnswer {
+            routed: true,
+            backends: vec![backend_id.to_string()],
+            reason: "routine".to_string(),
+          },
         )
         .unwrap();
       assert!(
@@ -991,7 +1118,11 @@ mod tests {
         .decide(
           &cfg,
           "implement",
-          RouterAnswer { routed: true, backends: vec![backend_id.to_string()], reason: "routine".to_string() },
+          RouterAnswer {
+            routed: true,
+            backends: vec![backend_id.to_string()],
+            reason: "routine".to_string(),
+          },
         )
         .unwrap();
       assert!(
@@ -1019,7 +1150,10 @@ mod tests {
       let target = CallTarget::Backend(backend_id.to_string());
       let mut attempts = one_shot_members(&cfg, Arc::clone(&pool), "probe", Some(&target));
       let error = attempts.next().unwrap().unwrap_err().to_string();
-      assert!(error.contains("no selectable member") && error.contains("- a: quota_error"), "{backend_id}: {error}");
+      assert!(
+        error.contains("no selectable member") && error.contains("- a: quota_error"),
+        "{backend_id}: {error}"
+      );
     }
   }
 
@@ -1034,10 +1168,18 @@ mod tests {
           .decide(
             &cfg,
             "implement",
-            RouterAnswer { routed: true, backends: vec![POOL.to_string()], reason: "routine".to_string() },
+            RouterAnswer {
+              routed: true,
+              backends: vec![POOL.to_string()],
+              reason: "routine".to_string(),
+            },
           )
           .unwrap();
-        assert!(matches!(routed.target, RouteTarget::Backend(ref id) if id == POOL), "{:?}", routed.target);
+        assert!(
+          matches!(routed.target, RouteTarget::Backend(ref id) if id == POOL),
+          "{:?}",
+          routed.target
+        );
         select_id(&pool, &cfg, "worker", &[]).unwrap()
       })
       .collect::<Vec<_>>();
@@ -1056,11 +1198,17 @@ mod tests {
     let mut cfg = config(&["a", "b"]);
     configured_router(&mut cfg, command);
 
-    let answer =
-      pool().route(&cfg, "implement", "design task", &["a".to_string(), "b".to_string()], Some("a")).await.unwrap();
+    let answer = pool()
+      .route(&cfg, "implement", "design task", &["a".to_string(), "b".to_string()], Some("a"))
+      .await
+      .unwrap();
     assert_eq!(
       answer,
-      RouterAnswer { routed: true, backends: vec!["b".to_string(), "a".to_string()], reason: "ranked".to_string() }
+      RouterAnswer {
+        routed: true,
+        backends: vec!["b".to_string(), "a".to_string()],
+        reason: "ranked".to_string()
+      }
     );
   }
 
@@ -1082,8 +1230,10 @@ mod tests {
     record(&pool, &cfg, "a", Some(UtcDateTime::parse("2030-01-02T03:04:00Z").unwrap()));
     record(&pool, &cfg, "b", Some(UtcDateTime::parse("2000-01-02T03:04:00Z").unwrap()));
 
-    let answer =
-      pool.route(&cfg, "thread", "untrimmed thread", &["a".to_string(), "b".to_string()], Some("b")).await.unwrap();
+    let answer = pool
+      .route(&cfg, "thread", "untrimmed thread", &["a".to_string(), "b".to_string()], Some("b"))
+      .await
+      .unwrap();
     assert_eq!(answer.reason, "captured");
     let request: Value = serde_json::from_slice(&fs::read(capture).unwrap()).unwrap();
     assert_eq!(request["role"], "thread");
@@ -1116,21 +1266,31 @@ mod tests {
     assert!(missing.to_string().contains("missing-router"));
 
     let directory = tempfile::tempdir().unwrap();
-    let command = router_command(&directory, "cat >/dev/null\nprintf '%s' 'router boom' >&2\nexit 3", &[]);
-    let exited =
-      pool.route_command(&command, router_payload(), &candidates, StdDuration::from_secs(1)).await.unwrap_err();
+    let command =
+      router_command(&directory, "cat >/dev/null\nprintf '%s' 'router boom' >&2\nexit 3", &[]);
+    let exited = pool
+      .route_command(&command, router_payload(), &candidates, StdDuration::from_secs(1))
+      .await
+      .unwrap_err();
     assert!(exited.to_string().contains("exited 3") && exited.to_string().contains("router boom"));
 
     let command = router_command(&directory, "cat >/dev/null\nprintf '%s' 'not json'", &[]);
-    let malformed =
-      pool.route_command(&command, router_payload(), &candidates, StdDuration::from_secs(1)).await.unwrap_err();
+    let malformed = pool
+      .route_command(&command, router_payload(), &candidates, StdDuration::from_secs(1))
+      .await
+      .unwrap_err();
     assert!(malformed.to_string().contains("stdout outside the router contract"));
 
     // An answer without the routed flag is the old form, and the contract names the flag.
-    let command =
-      router_command(&directory, "cat >/dev/null\nprintf '%s' '{\"backends\":[\"a\"],\"reason\":\"old form\"}'", &[]);
-    let without_routed =
-      pool.route_command(&command, router_payload(), &candidates, StdDuration::from_secs(1)).await.unwrap_err();
+    let command = router_command(
+      &directory,
+      "cat >/dev/null\nprintf '%s' '{\"backends\":[\"a\"],\"reason\":\"old form\"}'",
+      &[],
+    );
+    let without_routed = pool
+      .route_command(&command, router_payload(), &candidates, StdDuration::from_secs(1))
+      .await
+      .unwrap_err();
     assert!(without_routed.to_string().contains("routed: bool"));
 
     let command = router_command(
@@ -1138,8 +1298,10 @@ mod tests {
       "cat >/dev/null\nprintf '%s' '{\"routed\":false,\"backends\":[\"a\"],\"reason\":\"contradiction\"}'",
       &[],
     );
-    let unrouted_with_backends =
-      pool.route_command(&command, router_payload(), &candidates, StdDuration::from_secs(1)).await.unwrap_err();
+    let unrouted_with_backends = pool
+      .route_command(&command, router_payload(), &candidates, StdDuration::from_secs(1))
+      .await
+      .unwrap_err();
     assert!(unrouted_with_backends.to_string().contains("routed false"));
 
     let command = router_command(
@@ -1147,13 +1309,17 @@ mod tests {
       "cat >/dev/null\nprintf '%s' '{\"routed\":true,\"backends\":[\"ghost\"],\"reason\":\"unknown\"}'",
       &[],
     );
-    let unknown =
-      pool.route_command(&command, router_payload(), &candidates, StdDuration::from_secs(1)).await.unwrap_err();
+    let unknown = pool
+      .route_command(&command, router_payload(), &candidates, StdDuration::from_secs(1))
+      .await
+      .unwrap_err();
     assert!(unknown.to_string().contains("ghost"));
 
     let command = router_command(&directory, "cat >/dev/null\nsleep 5", &[]);
-    let timeout =
-      pool.route_command(&command, router_payload(), &candidates, StdDuration::from_millis(100)).await.unwrap_err();
+    let timeout = pool
+      .route_command(&command, router_payload(), &candidates, StdDuration::from_millis(100))
+      .await
+      .unwrap_err();
     assert!(timeout.to_string().contains("timed out"));
   }
 

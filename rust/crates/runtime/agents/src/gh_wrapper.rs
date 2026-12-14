@@ -54,8 +54,8 @@ pub fn apply_token_command(values: &mut Env, command: Option<&str>) {
 /// Refuse a start without an executable wrapper script, the way `require_agent_cli` does for the CLI.
 pub fn require_installed(dir: &Path) -> anyhow::Result<()> {
   let script = script_path(dir);
-  let metadata =
-    fs::metadata(&script).with_context(|| format!("the agent gh wrapper must exist at {}", script.display()))?;
+  let metadata = fs::metadata(&script)
+    .with_context(|| format!("the agent gh wrapper must exist at {}", script.display()))?;
   if !charliebot_core::paths::metadata_is_executable(&metadata) {
     bail!("the agent gh wrapper must be an executable file at {}", script.display());
   }
@@ -73,7 +73,9 @@ pub fn require_installed(dir: &Path) -> anyhow::Result<()> {
 /// contract, so the spawn fails rather than letting `gh` resolve to the operator's personal login.
 pub fn require_gh_wrapper(env: &mut Env) -> anyhow::Result<()> {
   let Some(wrapper) = env.get(WRAPPER_PATH_VAR).cloned() else {
-    bail!("{WRAPPER_PATH_VAR} is not set, so the spawn has no agent gh wrapper; refusing to start the agent process");
+    bail!(
+      "{WRAPPER_PATH_VAR} is not set, so the spawn has no agent gh wrapper; refusing to start the agent process"
+    );
   };
   let wrapper_path = PathBuf::from(&wrapper);
   let Some(wrapper_dir) = wrapper_path.parent() else {

@@ -135,7 +135,9 @@ pub(super) async fn wait_final_stdout(
     let active = Arc::clone(active);
     move || active.exit.borrow().is_none() && !active.detached.load(Ordering::Acquire)
   };
-  let running = silence::judged_alive(watch.clone(), || process_running() && !terminated.load(Ordering::Acquire));
+  let running = silence::judged_alive(watch.clone(), || {
+    process_running() && !terminated.load(Ordering::Acquire)
+  });
   let silence_message = loop {
     while running() {
       tokio::time::sleep(follow::TAIL_POLL_INTERVAL).await;
@@ -150,7 +152,9 @@ pub(super) async fn wait_final_stdout(
     if terminated.load(Ordering::Acquire) || active.detached.load(Ordering::Acquire) {
       break None;
     }
-    if silence::terminate_confirmed_silent_turn(&message, &active.identity, &process_running, None).await? {
+    if silence::terminate_confirmed_silent_turn(&message, &active.identity, &process_running, None)
+      .await?
+    {
       break Some(message);
     }
     if process_running() {

@@ -25,7 +25,9 @@ use std::task::Poll;
 use std::thread::Builder;
 use std::time::Duration;
 
-use charliebot_core::cgroup::{PROCS_FILE_NAME, SELF_OOM_SCORE_ADJ_PATH, SESSION_CGROUP_OOM_SCORE_ADJ};
+use charliebot_core::cgroup::{
+  PROCS_FILE_NAME, SELF_OOM_SCORE_ADJ_PATH, SESSION_CGROUP_OOM_SCORE_ADJ,
+};
 use charliebot_core::paths::DEFAULT_PATH;
 use nix::errno::Errno;
 use nix::sys::signal::Signal;
@@ -33,7 +35,9 @@ use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 use nix::unistd::Pid;
 use serde_json::Value;
 use tokio::io::unix::AsyncFd;
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, Interest, ReadBuf};
+use tokio::io::{
+  AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, Interest, ReadBuf,
+};
 use tokio::sync::watch::{Receiver, Sender};
 use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
@@ -47,7 +51,8 @@ pub const STDERR_TAIL_BYTES: usize = 64 * 1024;
 /// Read the trimmed final 64 KiB of a process's stderr file.
 pub fn read_stderr_tail(path: &Path) -> anyhow::Result<String> {
   use anyhow::Context;
-  let mut file = File::open(path).with_context(|| format!("opening stderr log {}", path.display()))?;
+  let mut file =
+    File::open(path).with_context(|| format!("opening stderr log {}", path.display()))?;
   let length = file.metadata()?.len();
   let start = length.saturating_sub(STDERR_TAIL_BYTES as u64);
   file.seek(SeekFrom::Start(start))?;
@@ -172,17 +177,18 @@ pub async fn spawn_raw_log<C: Send + 'static>(
     stderr: ensure_fd_above_stdio(unsafe { OwnedFd::from_raw_fd(stderr.into_raw_fd()) })?,
   };
   let parent_io = ParentIo { stdin: parent_stdin, stdout: None, stderr: None };
-  let prepared = PreparedSpawn::new(spec, None, SpawnSetup::ParentSideTurnTree, cgroup.clone(), child_fds)?;
+  let prepared =
+    PreparedSpawn::new(spec, None, SpawnSetup::ParentSideTurnTree, cgroup.clone(), child_fds)?;
   #[cfg(test)]
   let test_raw_path = raw_path.to_path_buf();
   let (child, claimed) = tokio::task::spawn_blocking(move || {
     let outcome = clone_vfork_exec(prepared)?;
     let child = AgentChild::new(outcome, parent_io, None)?;
     #[cfg(test)]
-    TEST_RAW_LOG_CHILDREN
-      .lock()
-      .expect("test raw-log child list is not poisoned")
-      .push((test_raw_path, identity::pin_process_identity(child.id().expect("spawned child has a process id"))));
+    TEST_RAW_LOG_CHILDREN.lock().expect("test raw-log child list is not poisoned").push((
+      test_raw_path,
+      identity::pin_process_identity(child.id().expect("spawned child has a process id")),
+    ));
     let claimed = claim(&child);
     io::Result::Ok((child, claimed))
   })
@@ -193,7 +199,10 @@ pub async fn spawn_raw_log<C: Send + 'static>(
 }
 
 /// Spawn a one-shot child with `/dev/null` stdin, piped output, and optional parent-death signal.
-pub async fn spawn_one_shot(spec: &SpawnSpec, pdeathsig: Option<Signal>) -> io::Result<SpawnedChild> {
+pub async fn spawn_one_shot(
+  spec: &SpawnSpec,
+  pdeathsig: Option<Signal>,
+) -> io::Result<SpawnedChild> {
   spawn_with_setup(spec, pdeathsig, ChildStdin::Null, SpawnSetup::ParentSideTurnTree).await
 }
 
@@ -206,9 +215,9 @@ pub async fn spawn_with_setup(
 ) -> io::Result<SpawnedChild> {
   let cgroup = match setup {
     SpawnSetup::None => None,
-    SpawnSetup::ParentSideTurnTree | SpawnSetup::ChildSideTurnTree | SpawnSetup::ChildSideCgroup => {
-      spec.prepare_cgroup()?
-    }
+    SpawnSetup::ParentSideTurnTree
+    | SpawnSetup::ChildSideTurnTree
+    | SpawnSetup::ChildSideCgroup => spec.prepare_cgroup()?,
   };
   let (child_fds, parent_io) = captured_io(stdin)?;
   let prepared = PreparedSpawn::new(spec, pdeathsig, setup, cgroup.clone(), child_fds)?;
@@ -237,9 +246,9 @@ pub async fn spawn_detached_files(
   let stderr = OpenOptions::new().create(true).append(true).mode(0o644).open(stderr_path)?;
   let cgroup = match setup {
     SpawnSetup::None => None,
-    SpawnSetup::ParentSideTurnTree | SpawnSetup::ChildSideTurnTree | SpawnSetup::ChildSideCgroup => {
-      spec.prepare_cgroup()?
-    }
+    SpawnSetup::ParentSideTurnTree
+    | SpawnSetup::ChildSideTurnTree
+    | SpawnSetup::ChildSideCgroup => spec.prepare_cgroup()?,
   };
   let fds = ChildFds {
     stdin: devnull_fd()?,
@@ -250,7 +259,8 @@ pub async fn spawn_detached_files(
   };
   let prepared = PreparedSpawn::new(spec, None, setup, cgroup.clone(), fds)?;
   let (outcome, status) = spawn_prepared(prepared).await?;
-  let child = AgentChild::new(outcome, ParentIo { stdin: None, stdout: None, stderr: None }, status)?;
+  let child =
+    AgentChild::new(outcome, ParentIo { stdin: None, stdout: None, stderr: None }, status)?;
   if setup == SpawnSetup::ParentSideTurnTree {
     apply_turn_tree_limits(child.id().expect("spawned child has a process id"), cgroup.as_ref());
   }
@@ -280,9 +290,14 @@ async fn spawn_prepared(
         }
       }
     })?;
-    return result.await.map_err(io::Error::other)?.map(|(outcome, status)| (outcome, Some(status)));
+    return result
+      .await
+      .map_err(io::Error::other)?
+      .map(|(outcome, status)| (outcome, Some(status)));
   }
-  let outcome = tokio::task::spawn_blocking(move || clone_vfork_exec(prepared)).await.map_err(io::Error::other)??;
+  let outcome = tokio::task::spawn_blocking(move || clone_vfork_exec(prepared))
+    .await
+    .map_err(io::Error::other)??;
   Ok((outcome, None))
 }
 
@@ -339,12 +354,20 @@ impl PreparedSpawn {
   ) -> io::Result<Self> {
     let mut argv = Vec::with_capacity(spec.args.len() + 1);
     argv.push(c_string(spec.program.as_os_str().as_bytes())?);
-    argv.extend(spec.args.iter().map(|arg| c_string(arg.as_os_str().as_bytes())).collect::<io::Result<Vec<_>>>()?);
+    argv.extend(
+      spec
+        .args
+        .iter()
+        .map(|arg| c_string(arg.as_os_str().as_bytes()))
+        .collect::<io::Result<Vec<_>>>()?,
+    );
     let envp = spec
       .env
       .iter()
       .map(|(key, value)| {
-        let mut item = Vec::with_capacity(key.as_os_str().as_bytes().len() + value.as_os_str().as_bytes().len() + 1);
+        let mut item = Vec::with_capacity(
+          key.as_os_str().as_bytes().len() + value.as_os_str().as_bytes().len() + 1,
+        );
         item.extend_from_slice(key.as_os_str().as_bytes());
         item.push(b'=');
         item.extend_from_slice(value.as_os_str().as_bytes());
@@ -357,8 +380,11 @@ impl PreparedSpawn {
     let exec_paths = if program.contains(&b'/') {
       vec![c_string(program)?]
     } else {
-      let path =
-        spec.env.get(OsStr::new("PATH")).map(|value| value.as_os_str().as_bytes()).unwrap_or(DEFAULT_PATH.as_bytes());
+      let path = spec
+        .env
+        .get(OsStr::new("PATH"))
+        .map(|value| value.as_os_str().as_bytes())
+        .unwrap_or(DEFAULT_PATH.as_bytes());
       path
         .split(|byte| *byte == b':')
         .map(|directory| {
@@ -446,7 +472,9 @@ impl AgentChild {
       Some(status) => status,
       None => {
         let (sender, status) = watch::channel(None);
-        if let Err(error) = Builder::new().name(format!("agent-reap-{pid}")).spawn(move || reap_process(pid, sender)) {
+        if let Err(error) =
+          Builder::new().name(format!("agent-reap-{pid}")).spawn(move || reap_process(pid, sender))
+        {
           super::kill::kill_process_group(pid, Signal::SIGKILL);
           reap_pid(pid);
           return Err(error);
@@ -521,7 +549,8 @@ impl AgentChild {
     self.stdin.take();
     let stdout = self.stdout.take();
     let stderr = self.stderr.take();
-    let (stdout, stderr, status) = tokio::join!(read_pipe_to_end(stdout), read_pipe_to_end(stderr), self.wait());
+    let (stdout, stderr, status) =
+      tokio::join!(read_pipe_to_end(stdout), read_pipe_to_end(stderr), self.wait());
     Ok(Output { status: status?, stdout: stdout?, stderr: stderr? })
   }
 }
@@ -610,7 +639,9 @@ impl AsyncRead for AgentPipeReader {
       let available = buffer.initialize_unfilled();
       match ready.try_io(|fd| {
         // SAFETY: `fd` is the reader's open pipe, and `available` is writable for `available.len()` bytes.
-        let count = unsafe { libc::read(fd.get_ref().as_raw_fd(), available.as_mut_ptr().cast(), available.len()) };
+        let count = unsafe {
+          libc::read(fd.get_ref().as_raw_fd(), available.as_mut_ptr().cast(), available.len())
+        };
         if count < 0 { Err(io::Error::last_os_error()) } else { Ok(count as usize) }
       }) {
         Ok(Ok(count)) => {
@@ -638,7 +669,11 @@ impl AgentPipeWriter {
 }
 
 impl AsyncWrite for AgentPipeWriter {
-  fn poll_write(self: Pin<&mut Self>, context: &mut std::task::Context<'_>, buffer: &[u8]) -> Poll<io::Result<usize>> {
+  fn poll_write(
+    self: Pin<&mut Self>,
+    context: &mut std::task::Context<'_>,
+    buffer: &[u8],
+  ) -> Poll<io::Result<usize>> {
     let this = self.get_mut();
     if buffer.is_empty() {
       return Poll::Ready(Ok(0));
@@ -650,7 +685,8 @@ impl AsyncWrite for AgentPipeWriter {
       let mut ready = std::task::ready!(fd.poll_write_ready(context))?;
       match ready.try_io(|fd| {
         // SAFETY: `fd` is the writer's open pipe, and `buffer` is readable for `buffer.len()` bytes.
-        let count = unsafe { libc::write(fd.get_ref().as_raw_fd(), buffer.as_ptr().cast(), buffer.len()) };
+        let count =
+          unsafe { libc::write(fd.get_ref().as_raw_fd(), buffer.as_ptr().cast(), buffer.len()) };
         if count < 0 { Err(io::Error::last_os_error()) } else { Ok(count as usize) }
       }) {
         Ok(Ok(count)) => return Poll::Ready(Ok(count)),
@@ -661,11 +697,17 @@ impl AsyncWrite for AgentPipeWriter {
     }
   }
 
-  fn poll_flush(self: Pin<&mut Self>, _context: &mut std::task::Context<'_>) -> Poll<io::Result<()>> {
+  fn poll_flush(
+    self: Pin<&mut Self>,
+    _context: &mut std::task::Context<'_>,
+  ) -> Poll<io::Result<()>> {
     Poll::Ready(Ok(()))
   }
 
-  fn poll_shutdown(self: Pin<&mut Self>, _context: &mut std::task::Context<'_>) -> Poll<io::Result<()>> {
+  fn poll_shutdown(
+    self: Pin<&mut Self>,
+    _context: &mut std::task::Context<'_>,
+  ) -> Poll<io::Result<()>> {
     self.get_mut().fd.take();
     Poll::Ready(Ok(()))
   }
@@ -840,11 +882,17 @@ fn clone_vfork_exec(prepared: PreparedSpawn) -> io::Result<VforkOutcome> {
   // SAFETY: the stack top is one past the mapping, which `add` allows. `CLONE_VFORK` suspends this thread until
   // the child execs or exits, so `args` and the stack stay live.
   let pid = unsafe {
-    libc::clone(child_main, (stack as *mut u8).add(stack_size).cast(), flags, (&mut args as *mut ChildSetupArgs).cast())
+    libc::clone(
+      child_main,
+      (stack as *mut u8).add(stack_size).cast(),
+      flags,
+      (&mut args as *mut ChildSetupArgs).cast(),
+    )
   };
   let clone_error = io::Error::last_os_error();
   // SAFETY: `oldmask` is the mask saved by the `SIG_BLOCK` call, and a null old-set pointer is allowed.
-  let restore_result = unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &oldmask, std::ptr::null_mut()) };
+  let restore_result =
+    unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &oldmask, std::ptr::null_mut()) };
   // SAFETY: `clone` has returned, so the child has exec'd, exited or never started; none reads the stack now.
   unsafe { libc::munmap(stack, stack_size) };
   drop(report_write);
@@ -896,7 +944,8 @@ fn read_spawn_error(fd: RawFd) -> io::Result<Option<libc::c_int>> {
   let mut read = 0;
   while read < errno_bytes.len() {
     // SAFETY: the buffer is the unread tail of `errno_bytes`, and the length given is that tail's length.
-    let count = unsafe { libc::read(fd, errno_bytes[read..].as_mut_ptr().cast(), errno_bytes.len() - read) };
+    let count =
+      unsafe { libc::read(fd, errno_bytes[read..].as_mut_ptr().cast(), errno_bytes.len() - read) };
     if count == 0 {
       return if read == 0 {
         Ok(None)
@@ -985,7 +1034,11 @@ extern "C" fn child_main(argument: *mut libc::c_void) -> libc::c_int {
 unsafe fn report_spawn_error(args: &ChildSetupArgs, errno: libc::c_int) -> ! {
   // SAFETY: `errno` is a live local that `write` reads in full, and `_exit` ends the child without unwinding.
   unsafe {
-    libc::write(args.report_fd, (&errno as *const libc::c_int).cast(), std::mem::size_of_val(&errno));
+    libc::write(
+      args.report_fd,
+      (&errno as *const libc::c_int).cast(),
+      std::mem::size_of_val(&errno),
+    );
     libc::_exit(127);
   }
 }
@@ -1127,7 +1180,11 @@ pub(crate) async fn wait_until_stopped(child: &mut AgentChild) -> io::Result<()>
     match waitpid(process, Some(WaitPidFlag::WUNTRACED | WaitPidFlag::WNOHANG)) {
       Ok(WaitStatus::Stopped(_, _)) => return Ok(()),
       Ok(WaitStatus::StillAlive | WaitStatus::Continued(_)) => {}
-      Ok(status) => return Err(io::Error::other(format!("spawn gate child ended before stopping: {status:?}"))),
+      Ok(status) => {
+        return Err(io::Error::other(format!(
+          "spawn gate child ended before stopping: {status:?}"
+        )));
+      }
       Err(Errno::EINTR) => continue,
       Err(error) => return Err(io::Error::from_raw_os_error(error as i32)),
     }
@@ -1140,7 +1197,8 @@ pub(crate) async fn wait_until_stopped(child: &mut AgentChild) -> io::Result<()>
 
 pub(crate) fn continue_stopped_child(pid: u32) -> io::Result<()> {
   let process = Pid::from_raw(i32::try_from(pid).expect("process id fits pid_t"));
-  nix::sys::signal::kill(process, Signal::SIGCONT).map_err(|error| io::Error::from_raw_os_error(error as i32))
+  nix::sys::signal::kill(process, Signal::SIGCONT)
+    .map_err(|error| io::Error::from_raw_os_error(error as i32))
 }
 
 /// Read and parse each complete NDJSON stream line, awaiting the caller for every valid event.
@@ -1195,8 +1253,12 @@ fn parse_ndjson_line(line: &[u8], stream: LineStream) -> Option<Value> {
 
 fn log_not_json(stream: LineStream, error: &serde_json::Error) {
   match stream {
-    LineStream::Backend => tracing::debug!(target: AGENTS_LOG_TARGET, error = %error, "backend_line_not_json"),
-    LineStream::RawLog => tracing::debug!(target: AGENTS_LOG_TARGET, error = %error, "raw_line_not_json"),
+    LineStream::Backend => {
+      tracing::debug!(target: AGENTS_LOG_TARGET, error = %error, "backend_line_not_json")
+    }
+    LineStream::RawLog => {
+      tracing::debug!(target: AGENTS_LOG_TARGET, error = %error, "raw_line_not_json")
+    }
   }
 }
 
@@ -1242,9 +1304,14 @@ mod tests {
     let path = slice.join("charliebot-sess-test1234");
     fs::create_dir(&path).unwrap();
     // The control files the kernel publishes for a cgroup, which the fake tree must carry.
-    for name in
-      ["cgroup.procs", "cgroup.threads", "cgroup.subtree_control", "memory.max", "memory.swap.max", "pids.max"]
-    {
+    for name in [
+      "cgroup.procs",
+      "cgroup.threads",
+      "cgroup.subtree_control",
+      "memory.max",
+      "memory.swap.max",
+      "pids.max",
+    ] {
       fs::write(path.join(name), "").unwrap();
     }
     let procs = path.join("cgroup.procs");
@@ -1284,7 +1351,11 @@ mod tests {
     let stderr = root.path().join("agent.stderr.log");
     fs::write(&raw, b"old\n").unwrap();
     let mut spawned = spawn_raw_log(
-      &spec("/bin/sh", &["-c", "printf '%s ' \"$$\"; ps -o sid= -p $$; printf 'err\\n' >&2"], root.path()),
+      &spec(
+        "/bin/sh",
+        &["-c", "printf '%s ' \"$$\"; ps -o sid= -p $$; printf 'err\\n' >&2"],
+        root.path(),
+      ),
       &raw,
       &stderr,
       RawStdin::Null,
@@ -1333,14 +1404,18 @@ mod tests {
   #[ignore = "integration"]
   async fn parent_death_spawn_uses_one_shared_vm_vfork_clone() {
     let root = tempfile::tempdir().unwrap();
-    let mut command = spec("/bin/sh", &["-c", "while [ ! -e release ]; do /bin/sleep 0.01; done"], root.path());
+    let mut command =
+      spec("/bin/sh", &["-c", "while [ ! -e release ]; do /bin/sleep 0.01; done"], root.path());
     command.env.insert("PATH".into(), "/bin:/usr/bin".into());
     command.cwd = Some(root.path().to_path_buf());
     let mut spawned = spawn_one_shot(&command, Some(Signal::SIGKILL)).await.unwrap();
     let pid = spawned.child.id().unwrap();
 
     assert_eq!(spawned.child.clone_calls, 1);
-    assert_eq!(spawned.child.clone_flags & (libc::CLONE_VM | libc::CLONE_VFORK), libc::CLONE_VM | libc::CLONE_VFORK);
+    assert_eq!(
+      spawned.child.clone_flags & (libc::CLONE_VM | libc::CLONE_VFORK),
+      libc::CLONE_VM | libc::CLONE_VFORK
+    );
     // SAFETY: `getsid` takes a pid and no pointer, so it reads no memory.
     assert_eq!(unsafe { libc::getsid(pid as libc::pid_t) }, pid as libc::pid_t);
     fs::write(root.path().join("release"), "").unwrap();
@@ -1398,7 +1473,10 @@ mod tests {
         enable_io_weight: false,
       },
     );
-    let mut spawned = spawn_with_setup(&spec, Some(Signal::SIGKILL), ChildStdin::Null, SpawnSetup::None).await.unwrap();
+    let mut spawned =
+      spawn_with_setup(&spec, Some(Signal::SIGKILL), ChildStdin::Null, SpawnSetup::None)
+        .await
+        .unwrap();
     let pid = spawned.child.id().unwrap();
     let mut guard = ProcessGroupGuard::new(pid);
     // SAFETY: `getpriority` takes a pid, where 0 means this process, and no pointer, so it reads no memory.
@@ -1490,7 +1568,8 @@ mod tests {
     // SAFETY: `getpriority` takes a pid, where 0 means this process, and no pointer, so it reads no memory.
     let own_nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
     let expected_nice = (own_nice + TURN_TREE_NICE).min(19);
-    let script = r#"printf '%s\n' "$(ps -o ni= -p $$ | tr -d ' ')" "$(cat "$CGROUP_PROCS")"; read -r line"#;
+    let script =
+      r#"printf '%s\n' "$(ps -o ni= -p $$ | tr -d ' ')" "$(cat "$CGROUP_PROCS")"; read -r line"#;
     let env = HashMap::from([
       (OsString::from("CGROUP_PROCS"), procs.as_os_str().to_os_string()),
       (OsString::from("PATH"), OsString::from("/usr/bin:/bin")),
@@ -1510,8 +1589,10 @@ mod tests {
         enable_io_weight: false,
       },
     );
-    let mut child =
-      spawn_with_setup(&spec, None, ChildStdin::Piped, SpawnSetup::ChildSideTurnTree).await.unwrap().child;
+    let mut child = spawn_with_setup(&spec, None, ChildStdin::Piped, SpawnSetup::ChildSideTurnTree)
+      .await
+      .unwrap()
+      .child;
     let pid = child.id().unwrap();
     let mut guard = ProcessGroupGuard::new(pid);
     let mut stdout = tokio::io::BufReader::new(child.stdout.take().unwrap());
@@ -1541,7 +1622,8 @@ mod tests {
     // SAFETY: `getpriority` takes a pid, where 0 means this process, and no pointer, so it reads no memory.
     let own_nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
     assert!(own_nice < 19, "test process nice must be below 19, got {own_nice}");
-    let script = r#"printf '%s\n' "$(ps -o ni= -p $$ | tr -d ' ')" "$(cat "$CGROUP_PROCS")"; read -r line"#;
+    let script =
+      r#"printf '%s\n' "$(ps -o ni= -p $$ | tr -d ' ')" "$(cat "$CGROUP_PROCS")"; read -r line"#;
     let env = HashMap::from([
       (OsString::from("CGROUP_PROCS"), procs.as_os_str().to_os_string()),
       (OsString::from("PATH"), OsString::from("/usr/bin:/bin")),
@@ -1561,7 +1643,10 @@ mod tests {
         enable_io_weight: false,
       },
     );
-    let mut child = spawn_with_setup(&spec, None, ChildStdin::Piped, SpawnSetup::ChildSideCgroup).await.unwrap().child;
+    let mut child = spawn_with_setup(&spec, None, ChildStdin::Piped, SpawnSetup::ChildSideCgroup)
+      .await
+      .unwrap()
+      .child;
     let pid = child.id().unwrap();
     let mut guard = ProcessGroupGuard::new(pid);
     let mut stdout = tokio::io::BufReader::new(child.stdout.take().unwrap());
@@ -1590,7 +1675,10 @@ mod tests {
     let mut spawned = spawn_one_shot(
       &spec(
         "/bin/sh",
-        &["-c", "if read line; then printf 'input\\n'; else printf 'eof\\n'; fi; printf 'err\\n' >&2"],
+        &[
+          "-c",
+          "if read line; then printf 'input\\n'; else printf 'eof\\n'; fi; printf 'err\\n' >&2",
+        ],
         root.path(),
       ),
       None,
@@ -1612,7 +1700,9 @@ mod tests {
   #[ignore = "integration"]
   async fn pins_identity_before_awaiting_on_spawn_callback() {
     let root = tempfile::tempdir().unwrap();
-    let spawned = spawn_one_shot(&spec("/bin/sleep", &["30"], root.path()), Some(Signal::SIGKILL)).await.unwrap();
+    let spawned = spawn_one_shot(&spec("/bin/sleep", &["30"], root.path()), Some(Signal::SIGKILL))
+      .await
+      .unwrap();
     let pid = spawned.child.id().unwrap();
     let (mut spawned, pinned) = pin_identity_and_on_spawn(spawned, |identity| async move {
       let stat = identity::read_pid_stat(identity.pid).unwrap();
@@ -1630,7 +1720,9 @@ mod tests {
   #[ignore = "integration"]
   async fn callback_failure_terminates_the_child() {
     let root = tempfile::tempdir().unwrap();
-    let spawned = spawn_one_shot(&spec("/bin/sleep", &["30"], root.path()), Some(Signal::SIGKILL)).await.unwrap();
+    let spawned = spawn_one_shot(&spec("/bin/sleep", &["30"], root.path()), Some(Signal::SIGKILL))
+      .await
+      .unwrap();
     let pid = spawned.child.id().unwrap();
     let result = pin_identity_and_on_spawn(spawned, |_| async { Err("callback failed") }).await;
     assert!(matches!(result, Err("callback failed")));
@@ -1656,14 +1748,22 @@ mod tests {
   async fn wait_timeout_kills_the_process_group() {
     let root = tempfile::tempdir().unwrap();
     let mut child =
-      spawn_one_shot(&spec("/bin/sleep", &["30"], root.path()), Some(Signal::SIGKILL)).await.unwrap().child;
+      spawn_one_shot(&spec("/bin/sleep", &["30"], root.path()), Some(Signal::SIGKILL))
+        .await
+        .unwrap()
+        .child;
     let pid = child.id().unwrap();
     let stderr_task = tokio::spawn(async { tokio::time::sleep(Duration::from_secs(60)).await });
-    let result =
-      super::super::kill::wait_or_kill_group(child.wait(), Some(Duration::from_millis(10)), pid, stderr_task).await;
+    let result = super::super::kill::wait_or_kill_group(
+      child.wait(),
+      Some(Duration::from_millis(10)),
+      pid,
+      stderr_task,
+    )
+    .await;
     assert!(result.is_err());
-    let code =
-      charliebot_core::proc_status::code_of(child.wait().await.unwrap()).expect("an exit status has a code or signal");
+    let code = charliebot_core::proc_status::code_of(child.wait().await.unwrap())
+      .expect("an exit status has a code or signal");
     assert_eq!(code, -libc::SIGKILL);
   }
 

@@ -4,14 +4,14 @@
 use std::sync::Arc;
 
 use charliebot_core::backend_types;
-use charliebot_services::backend::{BackendTraits, ResumeStyle};
+use charliebot_services::backend::{BackendTraits, ResumeStyle, ReviewImageReads};
 use charliebot_services::usage::{NativeCacheRead, NativeInput, NativeScope, UsageSource};
 use charliebot_services::{HookError, RuntimeHooks, registration_step};
 
 use charliebot_agents::cli_base::CliHost;
 
 use crate::drivers::charlie_code::factory::CharlieCodeFactory;
-use crate::drivers::charlie_code::options;
+use crate::drivers::charlie_code::options::{self, CharlieCodeOption};
 use crate::shared::register::{TypeRegistration, Usage, default_traits, register_type};
 
 /// The ledger's source value and the usage page's card title for Charlie Code's usage.
@@ -37,10 +37,10 @@ pub fn register_with_host(registry: &mut RuntimeHooks, host: CliHost) -> Result<
       traits: BackendTraits {
         restart_reattach: true,
         resume_reloads_instructions: false,
-        review_image_reads: charliebot_services::backend::ReviewImageReads::None,
+        review_image_reads: ReviewImageReads::None,
         ..default_traits(ResumeStyle::NativeId)
       },
-      option_model: |fields| options::CharlieCodeOption::from_fields(fields).map(|_| ()),
+      option_model: |fields| CharlieCodeOption::from_fields(fields).map(|_| ()),
       schema: options::SCHEMA,
       factory: Arc::new(CharlieCodeFactory::new(host)),
       lifecycle: None,

@@ -201,6 +201,9 @@ function loadExtUsageScript(options = {}) {
     registerWsMessageHandler() {},
   };
   context.window = context;
+  // The strip stores each answer it renders as a stored piece (offline-shell-pieces.js). This harness has no service
+  // worker, so the store is a no-op.
+  context.offlineShellSupported = () => false;
   if (options.platform !== undefined) {
     context.platform = options.platform;
   }
@@ -214,6 +217,8 @@ function loadExtUsageScript(options = {}) {
   // page-timers.js loads first, matching the script order in index.html — the
   // strip's refresh timers register through it.
   vm.runInContext(pageTimersSource, context, { filename: pageTimersPath });
+  const piecesPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../static/js/offline-shell-pieces.js');
+  vm.runInContext(fs.readFileSync(piecesPath, 'utf8'), context, { filename: piecesPath });
   // Bridge the lexical module binding (a top-level binding is not a property
   // of the vm context object). This lets tests read the one in-memory collapsed
   // boolean rather than inferring it from DOM state.

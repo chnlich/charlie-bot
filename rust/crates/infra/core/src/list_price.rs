@@ -11,7 +11,7 @@
 //! The ledger keeps four token categories and splits cache writes by duration. `cache_write` counts every cache write,
 //! and `cache_write_1h` counts the part written with a one-hour duration; the rest were written for five minutes.
 
-use std::fmt;
+use std::fmt::{self, Display, Formatter};
 
 /// One model's standard rates, USD per million tokens.
 pub struct ListPrice {
@@ -70,8 +70,8 @@ pub enum PriceError {
   NoRate { model: String, category: &'static str },
 }
 
-impl fmt::Display for PriceError {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Display for PriceError {
+  fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
     match self {
       PriceError::NoRow { model } => {
         write!(f, "model {model} has no list price in the price table")

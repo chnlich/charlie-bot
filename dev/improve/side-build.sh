@@ -9,11 +9,14 @@
 # mock-home into <dir>, the mock-home that a trial of a seed with a usage ledger runs, and writes
 # <dir>/charliebot-server.source-commit, the record that dev/improve/side-binary.sh reads. <dir>
 # must not hold a charliebot-server already: each build takes a directory of its own, so no earlier side's binary
-# changes under its record.
+# changes under its record. The copy starts only when the filesystem of <dir> has TARGET_FREE_FLOOR_MIB free
+# (scripts/release/free-floor.sh); below it the script exits 74 and copies nothing.
 set -euo pipefail
 
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/side-binary.sh"
+source "$SCRIPT_DIR/target-cache.sh"
+source "$SCRIPT_DIR/../../scripts/release/free-floor.sh"
 
 fail() {
   printf 'side-build: %s\n' "$*" >&2
@@ -42,6 +45,7 @@ target="$HOME/.cache/improve-target/$IMPROVE_DIRECTION"
   -p charliebot-server -p charliebot-cli -p charliebot-mock-home ) \
   || fail "the build failed at $commit"
 mkdir -p -- "$dir"
+free_floor_check "$TARGET_FREE_FLOOR_MIB" "$dir" "the build copy"
 cp -- "$target/release/charliebot-server" "$target/release/charliebot" "$target/release/mock-home" "$dir/"
 side_binary_record_write "$dir/charliebot-server" "$commit"
 printf 'side-build: built %s into %s\n' "$commit" "$dir"

@@ -17,11 +17,16 @@
 #   commit=<the full sha that the trial serves: its <commit> argument>
 #   binary_sha256=<sha256 of its <server binary>, taken as the trial command starts>
 #   output=<the side's raw output directory, new for each side run>
-#   exit_status=<the side's exit status: the command's, 75 when the lock wait runs out, or 128 plus the signal number
+#   exit_status=<the side's exit status: the command's, 75 when the lock wait runs out, 74 when a copy stops below the
+#   free-space floor, or 128 plus the signal number
 #   when a signal stopped the side>
 #
 # When the seed holds a usage ledger, the trial writes its week shift to usage-ledger-weeks in the side's output
 # directory, and the record holds a fifth line before exit_status: usage_ledger_weeks=<the whole-number week shift>.
+#
+# A serve side passes the TARGET_FREE_FLOOR_MIB of target-cache.sh to trial.sh as --free-floor-mib. A copy that
+# finds less free space on its filesystem than the floor stops the trial with exit 74 before it writes, and the record
+# holds 74. The floor comes from target-cache.sh, not from the environment, so a caller cannot lower it with a variable.
 #
 # The command runs with IMPROVE_SIDE_OUTPUT and CHARLIEBOT_RELEASE_RUN_DIR set to the output directory, and it writes
 # its raw output there. The commit and the binary come from the trial's own arguments, so the record names the binary
@@ -83,6 +88,7 @@ source "$SCRIPT_DIR/side-record.sh"
 source "$SCRIPT_DIR/side-binary.sh"
 source "$SCRIPT_DIR/trial-serve-units.sh"
 source "$SCRIPT_DIR/side-env.sh"
+source "$SCRIPT_DIR/target-cache.sh"
 # The variables let the lock test shorten the wait and switch the lock; a round leaves them unset.
 readonly IMPROVE_TRIAL_LOCK_WAIT_SECONDS=${IMPROVE_TRIAL_LOCK_WAIT_SECONDS:-900}
 readonly IMPROVE_TRIAL_USE_LOCK=${IMPROVE_TRIAL_USE_LOCK-1}
@@ -208,7 +214,8 @@ if [[ -n $SIDE_COMMIT ]]; then
   # The serve command is the kit's trial.sh with the served checkout and the kit's charliebot named first; the caller's
   # arguments follow unchanged. An unset CHARLIEBOT_REPO_ROOT or IMPROVE_KIT_DIR stops the side here, by name.
   side_kit_cli=$(side_env_kit_cli) || exit 1
-  set -- "$SIDE_TRIAL_SCRIPT" --serve --source-repo "$CHARLIEBOT_REPO_ROOT" --helper-cli "$side_kit_cli" "${@:2}"
+  set -- "$SIDE_TRIAL_SCRIPT" --serve --source-repo "$CHARLIEBOT_REPO_ROOT" --helper-cli "$side_kit_cli" \
+    --free-floor-mib "$TARGET_FREE_FLOOR_MIB" "${@:2}"
 fi
 if [[ -n $SIDE_COMMIT && -z ${CHARLIEBOT_RELEASE_RUN_DIR:-} ]]; then
   printf 'improve trial side: a serve trial needs CHARLIEBOT_RELEASE_RUN_DIR for its side record\n' >&2

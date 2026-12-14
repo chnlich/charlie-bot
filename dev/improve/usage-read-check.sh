@@ -24,6 +24,9 @@ set -euo pipefail
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=usage-stub-env.sh
 source "$HERE/usage-stub-env.sh"
+# Each copy below starts only when the work directory's filesystem has the free-space floor of target-cache.sh free.
+source "$HERE/target-cache.sh"
+source "$HERE/../../scripts/release/free-floor.sh"
 
 if (( $# != 5 )); then
   echo "usage: ENABLE_USAGE_STUB=0|1 usage-read-check.sh <home> <work dir> <server> <mock-home> <repo root>" >&2
@@ -95,8 +98,10 @@ printf '%q ' "$0" "$@" >"$WORK/command.txt"
 printf '\nENABLE_USAGE_STUB=%s\n' "${ENABLE_USAGE_STUB-unset}" >>"$WORK/command.txt"
 
 # The copy is the trial's home. The server writes into the copy, so the generated home stays as it was.
+free_floor_check "$TARGET_FREE_FLOOR_MIB" "$CH" "the seed-home copy"
 cp -a "$HOME_SRC" "$CH/sessions"
 # The usage ledger the server reads: every call moved into the last Pacific week, and the weeks moved are printed.
+free_floor_check "$TARGET_FREE_FLOOR_MIB" "$CH" "the usage ledger copy"
 "$MOCK_HOME" copy-usage-ledger "$CH/sessions" "$CH/usage/ledger.sqlite3" >"$WORK/shift.txt"
 # The Claude credential sits in the HOME the server reads, the way a trial's login directory would.
 cp -a "$CH/sessions/.claude/." "$HOME_DIR/.claude/"

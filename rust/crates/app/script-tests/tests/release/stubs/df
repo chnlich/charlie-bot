@@ -1,0 +1,14 @@
+#!/bin/sh
+# The df stub of the serve tests. `df -P -k -- <directory>` reports the free KiB that df.free-kib beside it names, and
+# 1 TiB when that file is absent, so a trial runs above the free-space floor on any host. Any other call runs the real df.
+dir=$(dirname "$0")
+if [ "$1" = -P ] && [ "$2" = -k ] && [ "$3" = -- ]; then
+  free=1073741824
+  if [ -r "$dir/df.free-kib" ]; then
+    free=$(cat "$dir/df.free-kib")
+  fi
+  printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n'
+  printf 'stub 1 0 %s 0%% %s\n' "$free" "$4"
+  exit 0
+fi
+exec /usr/bin/df "$@"

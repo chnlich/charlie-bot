@@ -25,7 +25,9 @@ readonly TARGET_CACHE_CAP_MIB=$((128 * 1024))
 # summary.txt in the profile home's scratch directory, improve-floor-measure, on the host that ran the measurement.
 readonly TARGET_BUILD_GROWTH_MIB=12958
 # The filesystem that holds the target caches keeps this much free space before a round builds: the growth of one round
-# build times the directions that can build at once, which is every direction in TARGET_CACHE_DIRECTIONS.
+# build times the directions that can build at once, which is every direction in TARGET_CACHE_DIRECTIONS. The copies
+# that a serve trial or side makes check this same floor before each copy (scripts/release/free-floor.sh), so no caller
+# holds its own number.
 readonly TARGET_FREE_FLOOR_MIB=$((TARGET_BUILD_GROWTH_MIB * ${#TARGET_CACHE_DIRECTIONS[@]}))
 
 # target_cache_root <home directory>: the directory that holds every direction's pinned target cache.

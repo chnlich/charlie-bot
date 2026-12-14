@@ -1164,6 +1164,7 @@ fn copy_trial_scripts(repo: &Path) {
     "trial-seed-ledger.sh",
     "trial-serve-memory.sh",
     "trial-oomd.sh",
+    "free-floor.sh",
   ] {
     harness::copy_file(
       &harness::repo_root().join("scripts/release").join(name),
@@ -1189,6 +1190,11 @@ struct ServeWorld {
 impl ServeWorld {
   fn new() -> Self {
     let sandbox = Sandbox::new();
+    // The trial's free-space floor reads the free space through this df stub; a test sets df.free-kib beside it.
+    let df = sandbox.bin().join("df");
+    harness::copy_file(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/release/stubs/df"), &df);
+    fs::set_permissions(&df, fs::Permissions::from_mode(0o755))
+      .expect("make the df stub executable");
     // The tree root sits directly under the temporary directory, not under the sandbox. A --tree-root trial's Chrome
     // socket path is the root plus 68 bytes, and the sandbox's own name would exceed the limit under the runner's
     // TMPDIR. The socket budget is checked by the test_trial_preflight_* tests.
@@ -2007,6 +2013,24 @@ fn test_trial_serve_side_through_trial_side_receives_the_seed_home_as_improve_mo
   assert!(run.stdout.lines().any(|line| line == received), "{}", run.describe());
 }
 
+/// A serve side whose filesystem has less free space than the floor stops at its first copy with the retry status: the
+/// trial exits 74 and names the free MiB, and its command does not run.
+#[test]
+#[ignore = "integration"]
+fn test_trial_serve_side_below_the_free_floor_exits_74_and_runs_no_command() {
+  let world = ServeWorld::new();
+  let seed = world.seed_home("seed", "2");
+  // 1024 MiB free, far below the floor that the side passes from target-cache.sh.
+  fs::write(world.sandbox.bin().join("df.free-kib"), "1048576\n")
+    .expect("the df stub's free space");
+
+  let run = world.trial_side(Some(&seed), &["sh", "-c", PRINT_IMPROVE_MOCK_HOME]);
+
+  assert_eq!(run.code, 74, "{}", run.describe());
+  assert!(run.stderr.contains("free=1024MiB"), "{}", run.describe());
+  assert!(!run.stdout.contains("IMPROVE_MOCK_HOME="), "{}", run.describe());
+}
+
 /// A side that dev/improve/trial-side.sh starts without --seed-home gets no IMPROVE_MOCK_HOME: the shoot side stops at
 /// its own check of that variable, exits 1 and names it.
 #[test]
@@ -2222,7 +2246,8 @@ fn run_copy_seed_sessions(sandbox: &Sandbox, seed: &Path, home: &Path) -> Run {
   fs::write(
     &driver,
     format!(
-      "{}\n{}copy_seed_sessions\n",
+      "source {}\n{}\n{}copy_seed_sessions\n",
+      harness::repo_root().join("scripts/release/free-floor.sh").display(),
       trial_line("readonly HOST_AUTH_REQUESTS_DIR_NAME="),
       trial_function("copy_seed_sessions")
     ),
@@ -2233,6 +2258,7 @@ fn run_copy_seed_sessions(sandbox: &Sandbox, seed: &Path, home: &Path) -> Run {
   env.insert("SEED_HOME".to_string(), seed.display().to_string());
   env.insert("TRIAL_CB_HOME".to_string(), home.display().to_string());
   env.insert("SESSIONS_DIR".to_string(), home.join("sessions").display().to_string());
+  env.insert("FREE_FLOOR_MIB".to_string(), "0".to_string());
   let mut command = harness::command("bash", &env);
   command.arg(&driver);
   harness::run(&mut command)

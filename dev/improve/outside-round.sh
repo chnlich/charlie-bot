@@ -49,13 +49,15 @@
 #
 # outside_round_side_prepare <origin> <commit>: take this entry's setup lock, then run outside_round_side_tree and
 # outside_round_side_build. Two side runs on the host serialize here, so neither one's fetch, worktree or target writes
-# under the other.
+# under the other. Each copy that the setup makes (the bare mirror, a tree checkout and the installed binaries) first
+# checks the free-space floor of target-cache.sh with free-floor.sh, and exits 74 below it before it copies.
 #
 # Sourced, not run: this file defines functions and constants and runs nothing.
 
 # The round's home and runner root come from the side environment's one owner, which the round runner sources too.
-source "$(dirname -- "${BASH_SOURCE[0]}")/side-env.sh" \
-  || { printf 'outside-round.sh: cannot read %s\n' "$(dirname -- "${BASH_SOURCE[0]}")/side-env.sh" >&2; exit 1; }
+readonly OUTSIDE_ROUND_KIT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+source "$OUTSIDE_ROUND_KIT_DIR/side-env.sh" \
+  || { printf 'outside-round.sh: cannot read %s\n' "$OUTSIDE_ROUND_KIT_DIR/side-env.sh" >&2; exit 1; }
 readonly OUTSIDE_ROUND_HOME=$(side_env_round_home "$HOME")
 readonly OUTSIDE_ROUND_RUNNER_ROOT=$(side_env_runner_root "$HOME")
 # The outside-round root holds what a side outside a round needs that no round owns: the bare mirror, the pinned
@@ -159,14 +161,29 @@ outside_round_build_dir() {
   printf '%s\n' "$OUTSIDE_ROUND_ROOT/build/$1"
 }
 
+# outside_round_load_floor: load target-cache.sh and free-floor.sh when a side tree or build runs, so callers that
+# source outside-round.sh only for merges or GitHub posts need not carry those files.
+outside_round_load_floor() {
+  if [[ -z ${TARGET_FREE_FLOOR_MIB-} ]]; then
+    source "$OUTSIDE_ROUND_KIT_DIR/target-cache.sh" \
+      || outside_round_fail "cannot read $OUTSIDE_ROUND_KIT_DIR/target-cache.sh"
+  fi
+  if ! declare -F free_floor_check >/dev/null; then
+    source "$OUTSIDE_ROUND_KIT_DIR/../../scripts/release/free-floor.sh" \
+      || outside_round_fail "cannot read the free-floor module beside the kit"
+  fi
+}
+
 # outside_round_side_tree <origin> <commit>: set side_tree to a checkout of <commit>, pinned by that full sha.
 outside_round_side_tree() {
   local origin=$1 commit=$2 mirror="$OUTSIDE_ROUND_ROOT/repo.git" tree
   local head
+  outside_round_load_floor
   tree="$OUTSIDE_ROUND_ROOT/trees/$commit"
   mkdir -p -- "$OUTSIDE_ROUND_ROOT/trees" \
     || outside_round_fail "cannot make the outside-round trees directory under $OUTSIDE_ROUND_ROOT"
   if [[ ! -d $mirror ]]; then
+    free_floor_check "$TARGET_FREE_FLOOR_MIB" "$OUTSIDE_ROUND_ROOT" "the bare mirror clone"
     git clone --quiet --bare -- "$origin" "$mirror" \
       || outside_round_fail "cannot clone the origin $origin into $mirror; check the origin and the network"
   fi
@@ -180,6 +197,7 @@ outside_round_side_tree() {
     || outside_round_fail "cannot fetch origin/main from $origin into $mirror, which the serve trial reads the merge" \
       "base with"
   if [[ ! -d $tree ]]; then
+    free_floor_check "$TARGET_FREE_FLOOR_MIB" "$OUTSIDE_ROUND_ROOT/trees" "the tree checkout of $commit"
     git -C "$mirror" worktree add --quiet --detach "$tree" "$commit" \
       || outside_round_fail "cannot check out the tree commit $commit at $tree"
   else
@@ -194,6 +212,7 @@ outside_round_side_tree() {
 # outside_round_side_build <commit>: set side_build_dir to the build of the pinned tree, reusing a complete one.
 outside_round_side_build() {
   local commit=$1 tree=$side_tree build_dir record= target="$OUTSIDE_ROUND_ROOT/target"
+  outside_round_load_floor
   build_dir=$(outside_round_build_dir "$commit")
   if [[ -f $build_dir/charliebot-server.source-commit && -x $build_dir/charliebot-server \
     && -x $build_dir/charliebot && -x $build_dir/mock-home ]]; then
@@ -209,6 +228,7 @@ outside_round_side_build() {
       nice -n 19 cargo build --locked --release \
         -p charliebot-server -p charliebot-cli -p charliebot-mock-home ) \
     || outside_round_fail "the build of the tree commit $commit failed"
+  free_floor_check "$TARGET_FREE_FLOOR_MIB" "$build_dir" "the build copy of $commit"
   install -m 755 -- "$target/release/charliebot-server" "$build_dir/charliebot-server" \
     || outside_round_fail "cannot install charliebot-server for the tree commit $commit"
   install -m 755 -- "$target/release/charliebot" "$build_dir/charliebot" \

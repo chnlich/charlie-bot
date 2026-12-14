@@ -74,7 +74,10 @@
 # home), and the trial keeps its own config.yaml and credentials.yaml. The command runs with IMPROVE_MOCK_HOME set to
 # <dir>, as given. A seed that holds a usage ledger (usage_ledger.sqlite3 at its root) gets a copy moved into the
 # current Pacific weeks, written by the mock-home beside the server binary; the weeks moved go to usage-ledger-weeks in
-# the evidence directory.
+# the evidence directory. --free-floor-mib <MiB> (0 by default, which checks nothing) stops the trial before each copy
+# of its tree, its seed-home sessions and its usage ledger when the filesystem that receives the copy has less than
+# <MiB> MiB free: the trial exits 74 and that copy writes nothing. dev/improve/trial-side.sh passes the floor of
+# dev/improve/target-cache.sh; the check lives in free-floor.sh beside this file.
 # --in-caller-scope keeps the server in the caller's cgroup, which must already cap memory, and skips the scope probe
 # and the scope start and stop.
 # Split rule: --helper-cli (default: the charliebot beside <server binary>) runs each kit-role verb, whose input is the
@@ -87,7 +90,8 @@
 # Exit: the command's exit code; 1 a foreign cgroup removal, a remaining child process, a cleanup failure, a server
 # that did not become ready on its own port, a server that stopped before the wait for its runs ended, a server that
 # did not exit on SIGTERM, a server that its scope's OOM killer ended, a scope memory sample that cannot be read, or a
-# scheduled task that the started server does not read as disabled; 2 the preflight failed, nothing started.
+# scheduled task that the started server does not read as disabled; 2 the preflight failed, nothing started; 74 a copy
+# stopped below --free-floor-mib before it wrote anything.
 # Evidence goes to $CHARLIEBOT_RELEASE_RUN_DIR/trial-<UTC>/ (or a directory under $CHARLIEBOT_RELEASE_LOG_DIR) and is
 # kept after a failure.
 set -uo pipefail
@@ -101,6 +105,7 @@ source "$SCRIPT_DIR/trial-side-cli.sh"
 source "$SCRIPT_DIR/trial-seed-ledger.sh"
 source "$SCRIPT_DIR/trial-serve-memory.sh"
 source "$SCRIPT_DIR/trial-oomd.sh"
+source "$SCRIPT_DIR/free-floor.sh"
 readonly LIVE_HOME="${CHARLIEBOT_HOME:-$HOME/.charliebot}"
 # The trial exports HOME for its own tree; the evidence parent is resolved before that.
 readonly LOG_ROOT="${CHARLIEBOT_RELEASE_LOG_DIR:-$HOME/charliebot-release-logs}"
@@ -144,6 +149,7 @@ preflight_fail() {
 IN_CALLER_SCOPE=0
 TREE_ROOT=
 SEED_HOME=
+FREE_FLOOR_MIB=0
 BINARY=
 HELPER_CLI=
 COMMAND=()
@@ -154,6 +160,12 @@ if [[ ${1:-} == --serve ]]; then
       --tree-root)
         (( $# >= 2 )) || preflight_fail '--tree-root takes a directory'
         TREE_ROOT=$2
+        shift 2
+        ;;
+      --free-floor-mib)
+        (( $# >= 2 )) && [[ $2 =~ ^(0|[1-9][0-9]*)$ ]] \
+          || preflight_fail '--free-floor-mib takes a whole number of MiB'
+        FREE_FLOOR_MIB=$2
         shift 2
         ;;
       --seed-home)
@@ -204,6 +216,7 @@ readonly SEED_HOME
 readonly COMMIT
 readonly BINARY
 readonly COMMAND
+readonly FREE_FLOOR_MIB
 readonly SOURCE_REPO
 readonly TRIAL_CLI="$(dirname "$BINARY")/charliebot"
 readonly HELPER_CLI=${HELPER_CLI:-$TRIAL_CLI}
@@ -484,6 +497,7 @@ trial_probe_option() {
   fi
 }
 
+free_floor_check "$FREE_FLOOR_MIB" "$REPO_ROOT" "the tree extraction"
 if ! git -C "$SOURCE_REPO" archive "$COMMIT" | tar -x -C "$REPO_ROOT"; then
   printf 'trial setup failed: git archive extraction for %s\n' "$COMMIT" >&2
   exit 1
@@ -1043,9 +1057,11 @@ http_get() {
 # link: the server appends to the event logs it serves, and the seed must stay as generated for the next run. A seed's
 # boot marker and skip proof go where the task-tree walk reads them, so the walk compares the copied file times with the
 # seed's marker and serves the seed proof's rows while those times still hold. Its usage ledger, when it holds one, goes
-# last (copy_seed_ledger).
+# last (trial_seed_ledger_copy). The copy starts only when the trial home's filesystem has the floor free
+# (free_floor_check), so a stop writes nothing.
 copy_seed_sessions() {
   local entry
+  free_floor_check "$FREE_FLOOR_MIB" "$TRIAL_CB_HOME" "the seed-home copy"
   mkdir -m 700 -p "$SESSIONS_DIR" || return 1
   for entry in "$SEED_HOME"/*/; do
     [[ -d $entry ]] || continue
@@ -1589,7 +1605,7 @@ run_serve_mode() {
       return 1
     fi
     trial_seed_ledger_copy "$SEED_HOME" "$TRIAL_MOCK_HOME" "$TRIAL_CB_HOME" "$EVIDENCE_PARENT" \
-      "$TREE/copy-usage-ledger.err" || return 1
+      "$TREE/copy-usage-ledger.err" "$FREE_FLOOR_MIB" || return 1
     printf 'SERVE seed from=%s into=%s\n' "$SEED_HOME" "$SESSIONS_DIR"
   fi
   # The trial fires no scheduled task. The server seeds the repo's default tasks at its start, so the trial seeds them

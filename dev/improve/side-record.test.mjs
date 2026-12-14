@@ -35,6 +35,12 @@ const CHECK_LOG = path.join(ROOT, 'check.log');
 const LAUNCH = path.join(ROOT, 'launch');
 const WORK = path.join(ROOT, 'work');
 const ORIGIN = path.join(ROOT, 'origin.git');
+// The floor that trial-side.sh passes to trial.sh, read from its owner, so no expected argument names a number.
+const FREE_FLOOR_MIB = spawnSync(
+  'bash',
+  ['-c', 'source "$1"; printf %s "$TARGET_FREE_FLOOR_MIB"', 'floor', path.join(IMPROVE_DIR, 'target-cache.sh')],
+  { encoding: 'utf8' },
+).stdout;
 // The pull request's head, a commit of the scratch clone and of its origin: the main-movement gate refuses a merge
 // whose origin/main holds a commit the head lacks, so every pr-merge case reads this head and fetches that origin.
 const HEAD_FILE = path.join(ROOT, 'gh-head');
@@ -684,6 +690,8 @@ test('a serve side runs the trial.sh of its own revision, naming the served chec
     CHECKOUT,
     '--helper-cli',
     `${KIT_DIR}/../charliebot`,
+    '--free-floor-mib',
+    FREE_FLOOR_MIB,
     COMMIT,
     binary,
     '--',

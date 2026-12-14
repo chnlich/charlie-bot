@@ -4,6 +4,7 @@
 
 use axum::http::request::Parts;
 use axum::response::Response;
+use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -21,7 +22,7 @@ impl Templating {
     &self,
     features: &FeatureContext,
     name: &str,
-    context: &serde_json::Value,
+    context: &Value,
     request: &Parts,
   ) -> Result<Response, RenderError> {
     self.render_page_with_substitutions(features, name, context, request, &[])
@@ -37,7 +38,7 @@ impl Templating {
     &self,
     features: &FeatureContext,
     name: &str,
-    context: &serde_json::Value,
+    context: &Value,
     request: &Parts,
     substitutions: &[(&str, &str)],
   ) -> Result<Response, RenderError> {
@@ -58,7 +59,7 @@ impl Templating {
     &self,
     features: &FeatureContext,
     name: &str,
-    context: &serde_json::Value,
+    context: &Value,
     request: &Parts,
     substitutions: &[(&str, &str)],
   ) -> Result<String, RenderError> {
@@ -72,7 +73,7 @@ impl Templating {
     &self,
     features: &FeatureContext,
     name: &str,
-    context: &serde_json::Value,
+    context: &Value,
     request: &Parts,
   ) -> Result<Arc<String>, RenderError> {
     let globals = self.globals(features)?;

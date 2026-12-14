@@ -11,6 +11,7 @@
 //! registering run has ended, so a gate there would refuse every CI-gated landing; that path keeps the caller check of
 //! `landing_caller`.
 
+use std::fmt::Display;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -35,6 +36,6 @@ pub(super) fn refuse_ended_run(registry: &Arc<RuntimeHooks>, home: &Path, token:
   }
 }
 
-fn landing_failed(error: impl std::fmt::Display) -> CliExit {
+fn landing_failed(error: impl Display) -> CliExit {
   CliExit::error(format!("landing failed: {error:#}"))
 }

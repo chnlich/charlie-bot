@@ -11,6 +11,7 @@ use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
 use charliebot_cli_common::files;
 use charliebot_cli_common::json_out;
 use charliebot_cli_common::resolve;
+use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types;
 use charliebot_store::metadata::{REQUESTER_WORDS_HEADING, TaskType as StoreTaskType, requester_words_heading_line};
 use charliebot_store::requester_quotes::{RequesterKind, quote_in_events, session_chat_events};
@@ -318,7 +319,7 @@ fn source_check_exit(error: SourceCheckError) -> CliExit {
 }
 
 /// The profile's config, whose `paths` the dispatch checks read: the workspace dirs and the worktree dir.
-fn profile_config(home: &Path) -> Result<charliebot_core::config::CharlieBotConfig, CliExit> {
+fn profile_config(home: &Path) -> Result<CharlieBotConfig, CliExit> {
   let registry = charliebot_wiring::hooks().map_err(|error| CliExit::error(error.to_string()))?;
   registry.load_config(home).map_err(|error| CliExit::error(error.to_string()))
 }

@@ -10,7 +10,7 @@
 //! the repository's own hook with Git's arguments, environment and stdio, and the entry returns the hook's exit code.
 
 use std::ffi::OsString;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio, exit};
 
@@ -155,7 +155,7 @@ fn is_wrapper(hook: &Path, wrapper: &Path) -> anyhow::Result<bool> {
     .map_err(|error| anyhow::anyhow!("resolving the repository hook {}: {error}", hook.display()))?;
   let wrapper = match std::fs::canonicalize(wrapper) {
     Ok(path) => path,
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
     Err(error) => {
       return Err(anyhow::anyhow!("resolving the wrapper {}: {error}", wrapper.display()));
     }

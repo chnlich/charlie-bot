@@ -21,6 +21,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use oxc_allocator::Allocator;
+use oxc_ast::ast::Program;
 use oxc_codegen::{Codegen, CodegenOptions, CommentOptions};
 use oxc_minifier::{CompressOptions, MangleOptions, Minifier, MinifierOptions};
 use oxc_parser::Parser;
@@ -153,7 +154,7 @@ fn top_level_names(path: &Path, text: &str) -> BTreeSet<String> {
   scoping.get_bindings(root).values().map(|symbol| scoping.symbol_name(*symbol).to_string()).collect()
 }
 
-fn parse<'a>(allocator: &'a Allocator, path: &Path, text: &'a str) -> oxc_ast::ast::Program<'a> {
+fn parse<'a>(allocator: &'a Allocator, path: &Path, text: &'a str) -> Program<'a> {
   let parsed = Parser::new(allocator, text, SourceType::default().with_script(true)).parse();
   if !parsed.diagnostics.is_empty() {
     panic!("{}: does not parse as a classic script: {:?}", path.display(), parsed.diagnostics.first());

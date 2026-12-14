@@ -20,6 +20,7 @@ use chrono::{DateTime, TimeDelta};
 use clap::ValueEnum;
 use jiff::Timestamp;
 use jiff::civil::{Date, date};
+use rusqlite::Connection;
 
 use crate::DataVersion;
 use crate::manifest::Manifest;
@@ -212,7 +213,7 @@ pub fn copy_seed_ledger(seed: &Path, output: &Path) -> Result<i64> {
 /// Deletes the seeded calls of the model with no list price from the ledger at `path`, and returns how many rows it
 /// deleted. The usage page refuses a last week that holds that model, so a check of the page's layout removes them.
 pub fn remove_unpriced_calls(path: &Path) -> Result<usize> {
-  let conn = rusqlite::Connection::open(path).with_context(|| format!("opening the ledger at {}", path.display()))?;
+  let conn = Connection::open(path).with_context(|| format!("opening the ledger at {}", path.display()))?;
   conn.execute("DELETE FROM usage WHERE model = ?1", [UNPRICED_MODEL]).context("deleting the unpriced calls")
 }
 

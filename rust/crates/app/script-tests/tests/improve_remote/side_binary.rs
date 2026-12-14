@@ -5,6 +5,7 @@
 //! starts a server.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use charliebot_shell_harness::{self as harness, Env, Run, Sandbox};
@@ -16,18 +17,25 @@ const EMBEDDED_WEB: &str = "web/static/js/sidebar/groups.js";
 const PLAIN_WEB: &str = "web/static/css/site.css";
 /// A file that production Rust code includes with include_str!.
 const EMBEDDED_RUST: &str = "dev/improve/member_kinds.txt";
-const KIT_FILES: [&str; 10] = [
+/// The kit files the cases run, each copied from this checkout. A kit script sources the ones it names, so a file that
+/// a script sources is listed here too.
+const KIT_FILES: [&str; 12] = [
   "trial-side.sh",
   "side-env.sh",
   "side-record.sh",
   "poor-network-run.sh",
   "side-binary.sh",
   "side-build.sh",
+  "target-cache.sh",
+  "trial-serve-units.sh",
   "embedded-files.mjs",
   "rust-production-scan.mjs",
   "tracked-rust-files.mjs",
   "round-cargo.sh",
 ];
+/// The free-space floor's copies read the free space of their filesystem through df. The df stub of the serve tests
+/// reports 1 TiB, so the cases run above the floor on any runner, whatever its disk holds.
+const DF_STUB: &str = "tests/release/stubs/df";
 const IDENTITY: [(&str, &str); 4] = [
   ("GIT_AUTHOR_NAME", "test"),
   ("GIT_AUTHOR_EMAIL", "test@example.invalid"),
@@ -95,6 +103,13 @@ fn commit(sandbox: &Sandbox, repo: &Path, message: &str) -> String {
   git(sandbox, repo, &["rev-parse", "HEAD"])
 }
 
+/// Puts the df stub of the serve tests first on PATH, so the floor check reads the stub's free space, not the runner's.
+fn install_df_stub(sandbox: &Sandbox) {
+  let df = sandbox.bin().join("df");
+  harness::copy_file(&Path::new(env!("CARGO_MANIFEST_DIR")).join(DF_STUB), &df);
+  fs::set_permissions(&df, fs::Permissions::from_mode(0o755)).expect("make the df stub executable");
+}
+
 fn checkout() -> Checkout {
   let sandbox = Sandbox::new();
   let repo = sandbox.dir("repo");
@@ -107,6 +122,11 @@ fn checkout() -> Checkout {
   // A serve side runs the trial.sh of its kit, which is this synthetic repository's own; the stub records that it ran.
   let release = sandbox.dir("repo/scripts/release");
   harness::write_executable(&release.join("trial.sh"), format!("#!/usr/bin/env bash\n{TRIAL}"));
+  // side-build.sh sources the free-space floor's helper from the repository's release scripts.
+  harness::copy_file(
+    &harness::repo_root().join("scripts/release/free-floor.sh"),
+    &release.join("free-floor.sh"),
+  );
   write(&repo, "rust/crates/app/server/src/inline_js/names.rs", NAMES);
   write(&repo, "rust/crates/features/cron/src/rounds.rs", ROUNDS);
   write(&repo, EMBEDDED_RUST, "member\n");
@@ -136,6 +156,7 @@ fn checkout() -> Checkout {
     &["clone", "-q", &repo.display().to_string(), &clone.display().to_string()],
   );
   sandbox.stub("cargo", CARGO);
+  install_df_stub(&sandbox);
   Checkout {
     evidence: sandbox.dir("evidence"),
     cargo_log: sandbox.root().join("cargo.log"),

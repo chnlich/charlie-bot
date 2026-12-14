@@ -982,6 +982,7 @@ impl World {
       "codex-skill-roots.sh",
       "target-cache.sh",
       "round-cgroup.sh",
+      "round-heartbeat.sh",
       "round-memory.sh",
       "round-agent.sh",
       "trial-serve-units.sh",
@@ -1780,6 +1781,10 @@ impl World {
     harness::copy_file(
       &self.repo.join("dev/improve/round-cgroup.sh"),
       &launch.join("round-cgroup.sh"),
+    );
+    harness::copy_file(
+      &self.repo.join("dev/improve/round-heartbeat.sh"),
+      &launch.join("round-heartbeat.sh"),
     );
     harness::copy_file(
       &self.repo.join("dev/improve/round-memory.sh"),

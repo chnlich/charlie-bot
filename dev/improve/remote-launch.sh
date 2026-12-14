@@ -294,7 +294,7 @@ reattach_round() {
     call_status=0
     timeout --kill-after=5 "$REATTACH_CALL_SECONDS" "${SSH[@]}" "$REMOTE_HOST" \
       "bash -s -- --round-output $launch_id $(stat -c %s -- "$round_stream")" <"$SCRIPT_DIR/remote-runner.sh" \
-      2>"$failure_dir/reattach.stderr" | tee -a -- "$round_stream" || call_status=$?
+      2>"$failure_dir/reattach.stderr" | tee -a -- "$round_stream" 3>&- || call_status=$?
     if (( call_status == 0 )); then
       break
     fi
@@ -634,6 +634,9 @@ cp -- "$SCRIPT_DIR/codex-skill-roots.sh" "$payload/codex-skill-roots.sh"
 cp -- "$SCRIPT_DIR/target-cache.sh" "$payload/target-cache.sh"
 # The runner sources the round's cgroup functions from this copy: the round's guarded commands run in that cgroup.
 cp -- "$SCRIPT_DIR/round-cgroup.sh" "$payload/round-cgroup.sh"
+# The round's wrapper sources the launcher watch from this copy: it stops the round once the launcher's heartbeat has
+# stayed absent (round-heartbeat.sh).
+cp -- "$SCRIPT_DIR/round-heartbeat.sh" "$payload/round-heartbeat.sh"
 # The runner sources the memory facts and the failure record of the round's scope from this copy.
 cp -- "$SCRIPT_DIR/round-memory.sh" "$payload/round-memory.sh"
 # The runner sources the round's agent turns from this copy: a round ends with its final report, and the turns
@@ -732,13 +735,14 @@ fi
 
 # The heartbeat carries this launch id as its own argument. The host's next-start sweep uses that live process to keep
 # this launch's member-credential file between `--prepare` and the wrapper's start. Start it before preparing that
-# file, so the sweep sees an owner before the credential exists. The heartbeat stops no scope: when its connection ends,
-# the host sees the same end as a dropped connection, and a dropped connection never stops a round.
+# file, so the sweep sees an owner before the credential exists. While this launcher lives, the heartbeat stays
+# connected; when the launcher ends by any route, the host's watch stops the round (round-heartbeat.sh).
+source "$SCRIPT_DIR/round-heartbeat.sh"
 heartbeat_command="bash -c 'cat >/dev/null' improve-heartbeat $launch_id $direction"
 mkfifo "$payload/heartbeat"
-"${SSH[@]}" "$REMOTE_HOST" "$heartbeat_command" <"$payload/heartbeat" &
+exec 3<>"$payload/heartbeat"
+heartbeat_keep "$REMOTE_HOST" "$heartbeat_command" 3>&- &
 heartbeat_pid=$!
-exec 3>"$payload/heartbeat"
 
 # The member's record and the review's record from sections 1b and 1c go to the host on this channel's standard input
 # alone. The runner selects each record by its name and writes both into the launch's member-credential file. The
@@ -767,12 +771,14 @@ fi
 launch_step='the round start'
 # The main run sends the round's prompt, the copy that step 4 read, to the agent with the skill roots mapped. The
 # start's output passes through the stream file, so the launch knows the bytes it has passed on when a connection drops.
+# The tee lives as long as the round's output, so it closes descriptor 3: a writer it held would keep the heartbeat up
+# after this launcher ended (round-heartbeat.sh).
 : >"$round_stream"
 set +e
 map_skill_roots <"$prompt_copy" | "${SSH[@]}" "$REMOTE_HOST" \
   "${scratch_assignment}${memory_assignment}bash \$HOME/improve/launch/$launch_id/remote-runner.sh $launch_id $direction \
   $cli_commit $kind $member_version $review_kind $review_version" \
-  3>&- | tee -a -- "$round_stream"
+  3>&- | tee -a -- "$round_stream" 3>&-
 run_status=${PIPESTATUS[1]}
 set -e
 # A dropped connection leaves the round running on the host, so the launch reattaches to the round's record. A start that
@@ -787,8 +793,8 @@ launch_step='the round end'
 copy_evidence "$EVIDENCE_COPY_SECONDS"
 
 exec 3>&-
-# The heartbeat stops nothing on the host, so this bound only keeps a dead connection from holding the
-# launcher open.
+# Closing descriptor 3 ends the heartbeat connection, and its keeper ends with the connection. This bound only keeps a
+# stuck connection from holding the launcher open.
 for (( attempt = 0; attempt < 50; attempt++ )); do
   kill -0 "$heartbeat_pid" 2>/dev/null || break
   sleep 0.1

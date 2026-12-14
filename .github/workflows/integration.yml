@@ -225,6 +225,11 @@ jobs:
       - name: Run dev/improve clone-check suite
         run: bash dev/improve/clone-check.test.sh
 
+      # The launcher heartbeat of a round: a round stops once its launcher ends, by any route, and a dropped connection
+      # with a live launcher stops nothing (round-heartbeat.sh). It runs real processes, so no selection gates it.
+      - name: Run dev/improve launcher heartbeat suite
+        run: bash dev/improve/round-heartbeat.test.sh
+
       # The round's agent turns: a round ends with its final report, and a turn that ends before it resumes the session
       # (round-agent.sh), tested with stub agents.
       - name: Run dev/improve round-agent suite

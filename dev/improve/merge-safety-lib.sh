@@ -87,6 +87,7 @@ case "$*" in
     printf '%s\n' MERGED >"$GH_STATE/state"
     printf '%s\n' "$MERGE_SHA" >"$GH_STATE/mcommit"
     ;;
+  *'--json state --jq .state'*) printf '%s\n' "$state" ;;
   *'--json number,state,headRefOid,mergeCommit'*)
     printf '5\t%s\t%s\t%s\n' "$state" "$head" "$(<"$GH_STATE/mcommit")"
     ;;

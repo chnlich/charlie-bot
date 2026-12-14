@@ -2214,6 +2214,7 @@ case "$1 $2" in
       title) cat "$GH_PR_TITLE" ;;
       body) cat "$GH_PR_BODY" ;;
       isDraft) cat "$GH_PR_DRAFT" ;;
+      state) printf '%s\n' "${GH_PR_STATE:-OPEN}" ;;
       number,state,headRefOid,mergeCommit) jq --raw-output "${!#}" "$GH_READBACK" ;;
       headRefOid) printf '%s\n' "$GH_HEAD_SHA" ;;
       headRefName) printf '%s\n' "$GH_HEAD_BRANCH" ;;

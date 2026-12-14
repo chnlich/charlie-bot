@@ -1217,6 +1217,7 @@ keep_round_facts() {
 # the live round's files.
 OWNS_CODEX_AUTH=0
 SCOPE_PID=
+WATCH_PID=
 cleanup_launch_dir() {
   local exit_status=$?
   end_round_scope
@@ -1239,6 +1240,10 @@ cleanup_launch_dir() {
     kill "$SCOPE_PID" 2>/dev/null || true
     wait "$SCOPE_PID" 2>/dev/null || true
   fi
+  if [[ -n $WATCH_PID ]]; then
+    kill "$WATCH_PID" 2>/dev/null || true
+    wait "$WATCH_PID" 2>/dev/null || true
+  fi
   # The scope has ended, so the event log is the round's final one. A failed copy is named here, and a merge outside the
   # round then refuses the fact that is missing.
   if [[ -e $LAUNCH_DIR/started ]]; then
@@ -1258,6 +1263,8 @@ source "$LAUNCH_DIR/trial-serve-units.sh"
 source "$LAUNCH_DIR/round-tmpdir.sh"
 [[ -r $LAUNCH_DIR/round-cgroup.sh ]] || fail 1 "the round cgroup module is missing: $LAUNCH_DIR/round-cgroup.sh"
 source "$LAUNCH_DIR/round-cgroup.sh"
+[[ -r $LAUNCH_DIR/round-heartbeat.sh ]] || fail 1 "the heartbeat module is missing: $LAUNCH_DIR/round-heartbeat.sh"
+source "$LAUNCH_DIR/round-heartbeat.sh"
 [[ -r $LAUNCH_DIR/round-memory.sh ]] || fail 1 "the round memory module is missing: $LAUNCH_DIR/round-memory.sh"
 source "$LAUNCH_DIR/round-memory.sh"
 [[ -r $LAUNCH_DIR/round-merge.sh ]] || fail 1 "the round-merge module is missing: $LAUNCH_DIR/round-merge.sh"
@@ -1406,6 +1413,9 @@ systemd-run --user --scope --unit "improve-$direction" \
   -p "MemoryMax=$ROUND_MEMORY_MAX" -p MemorySwapMax=0 -- \
   bash "$LAUNCH_DIR/remote-runner.sh" --in-scope "$launch_id" "$direction" "$kind" <&0 2>"$scope_stderr" &
 SCOPE_PID=$!
+# The launcher watch stops the scope once the heartbeat stays absent. It stops only while this systemd-run lives.
+watch_launcher "$launch_id" "$direction" "$SCOPE_PID" &
+WATCH_PID=$!
 wait "$SCOPE_PID" || scope_status=$?
 SCOPE_PID=
 cat -- "$scope_stderr" >&2 || true

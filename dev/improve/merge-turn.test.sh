@@ -106,6 +106,7 @@ case "$*" in
       printf '%s\n' "$MERGE_SHA" >"$GH_STATE/mcommit"
     fi
     ;;
+  *'--json state --jq .state'*) printf '%s\n' "$state" ;;
   *'--json number,state,headRefOid,mergeCommit'*) printf '5\t%s\t%s\t%s\n' "$state" "$head" "$mcommit" ;;
   *'--json state,headRefOid,mergeCommit'*) printf '%s\t%s\t%s\n' "$state" "$head" "$mcommit" ;;
   # pr-merge writes the screenshots status on the head before it merges; the case reads the list.

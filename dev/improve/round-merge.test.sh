@@ -452,6 +452,9 @@ case "$*" in
   *'--json headRefName'*) printf '%s\n' "$GH_PR_BRANCH" ;;
   *'--json body'*) cat -- "$GH_BODY" ;;
   *'--json comments'*) printf 'Review verdict on %s\nCode review: no issues found.\n' "$GH_HEAD" ;;
+  *'--json state --jq .state'*)
+    if [[ -e $GH_STATE/merged ]]; then printf 'MERGED\n'; else printf 'OPEN\n'; fi
+    ;;
   *'--json number,state,headRefOid,mergeCommit'*)
     if [[ -e $GH_STATE/merged ]]; then
       printf '5\tMERGED\t%s\t%s\n' "$GH_HEAD" "$GH_MERGE_COMMIT"

@@ -172,5 +172,40 @@ grep -qF "origin/main commit $MAIN_SHA changes café.txt, which the pull request
   || fail_case "the refusal does not name the commit and the non-ASCII path"
 sent_merge && fail_case "a merge request was sent"
 
+# case 12: a pull request that is already closed refuses by name, before the merge request. GitHub would merge a closed
+# pull request, as it merged PR 6820, so the kit's own state read is what refuses it.
+case_name='a closed pull request refuses by name before the merge request'
+new_world
+pr_head seed.txt 10 "topic edit"
+set_pr "$HEAD_SHA" '[{"filename":"seed.txt"}]'
+printf 'CLOSED\n' >"$GH_STATE/state"
+run_merge
+(( got == 2 )) || fail_case "exit $got, want 2"
+grep -qF 'PR 5 is CLOSED, not open: nothing was merged.' "$TMP_ROOT/err" \
+  || fail_case "the refusal does not name the state"
+sent_merge && fail_case "a merge request was sent"
+
+# case 13: a pull request that closes while the call waits for the landing queue turn is refused when the turn comes,
+# before the merge request. The state is read after the turn, not at the call's start.
+case_name='a pull request closed while it waits for the landing queue turn is refused before the merge request'
+new_world
+pr_head seed.txt 10 "topic edit"
+set_pr "$HEAD_SHA" '[{"filename":"seed.txt"}]'
+(cd -- "$WORK" && "$POST" pr-merge 5) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err" &
+call=$!
+waited=0
+until grep -qF 'land queue acquire' "$CALLS_LOG" 2>/dev/null; do
+  (( (waited += 1) <= 100 )) || fail_case "the call never asked for the landing queue turn"
+  sleep 0.1
+done
+printf 'CLOSED\n' >"$GH_STATE/state"
+touch -- "$TURN_FILE"
+got=0
+wait "$call" || got=$?
+(( got == 2 )) || fail_case "exit $got, want 2"
+grep -qF 'PR 5 is CLOSED, not open: nothing was merged.' "$TMP_ROOT/err" \
+  || fail_case "the refusal does not name the state"
+sent_merge && fail_case "a merge request was sent"
+
 printf 'PASS merge-safety: the main-movement gate with its rename, fetch and head refusals, '
-printf 'and the stale-marker claim check\n'
+printf 'the stale-marker claim check, and the open-state refusal before the merge request\n'

@@ -126,6 +126,7 @@ source "$repo_root/dev/improve/github-repo.sh"
 source "$repo_root/dev/improve/round-merge.sh"
 source "$repo_root/dev/improve/merge-turn.sh"
 source "$repo_root/dev/improve/main-movement.sh"
+source "$repo_root/dev/improve/pr-open.sh"
 
 tmp_dir=$(mktemp -d)
 # The one exit trap, on every exit path: it removes the temp directory, which holds the credential values, deletes the
@@ -912,6 +913,9 @@ case "$subcommand" in
     # The gate runs again at the merge request, after the turn: the wait for the turn may outlast the move of
     # origin/main.
     main_movement_gate "$pr_selector" "$merge_head" "$tmp_dir/changed"
+    # The state is read here, after the queue turn, so a pull request closed while the call waited is refused. GitHub
+    # itself merges a closed pull request (pr-open.sh).
+    pr_must_be_open "$pr_selector" "$pr_repo" || exit 2
     # gh's own merge line goes to stderr, so stdout carries the readback below and nothing else. A refused merge still
     # reads back: the readback decides between a merge that GitHub did make and a refusal.
     merge_status=0

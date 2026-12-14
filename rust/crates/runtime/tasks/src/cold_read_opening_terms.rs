@@ -1,15 +1,16 @@
 //! The term selection of the opening check. Code decides every term that needs no model. A quoted span that the user
-//! did not write is a finding unless a gloss follows its first occurrence, and so is a listed agent-work term at its
-//! first occurrence outside quotes, glossed or not: a gloss explains a term the reader does not know, and a rule term is
-//! replaced by plain words instead. A term the reader knows, a marked or proposed term whose first occurrence a gloss
-//! follows, and the user's own quoted words are not. Every marked term without such a gloss is a candidate, whatever its
-//! words, and so is each Latin phrase of the visible text that no rule above decides. A Latin phrase is decided by its
-//! first occurrence, as the other terms are. The judge votes decide the candidates by majority (`cold_read_opening`,
+//! did not write is a finding unless a gloss follows its first occurrence or a fork option line defines it, and so is a
+//! listed agent-work term at its first occurrence outside quotes, glossed or not: a gloss explains a term the reader
+//! does not know, and a rule term is replaced by plain words instead. A term the reader knows, a marked or proposed term
+//! whose first occurrence a gloss follows, and the user's own quoted words are not. Every marked term without such a
+//! gloss is a candidate, whatever its words, and so is each Latin phrase of the visible text that no rule above decides,
+//! except the phrases that `cold_read_context` explains from their context. A Latin phrase is decided by its first
+//! occurrence, as the other terms are. The judge votes decide the candidates by majority (`cold_read_opening`,
 //! `cold_read_judge_vote`). A term the proposal call names and the page does not mark is only reported: the proposal is
-//! a best-effort extra. Each step is a pure function of the visible text, the reader vocabulary and the words that the
-//! session logs hold.
+//! a best-effort extra. Each step is a pure function of the visible text, the reader vocabulary, the fork option labels
+//! and the words that the session logs hold.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
@@ -154,6 +155,14 @@ fn quoted_by_user(segments: &[&str], user_texts: &[String]) -> bool {
   user_texts.iter().any(|text| segments.iter().all(|segment| text.contains(segment)))
 }
 
+/// Whether a quoted text is a fork option label, or the label with words after it, as an undo reply repeats it. The
+/// labels are the names that the page's fork option lines define (`charliebot_html::fork_options`).
+fn names_a_fork_label(text: &str, labels: &[String]) -> bool {
+  labels
+    .iter()
+    .any(|label| text.strip_prefix(label.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with(' ')))
+}
+
 /// The visible text with every quoted span blanked to spaces of the same length. The search then sees only the words
 /// outside quotes, and each offset still indexes the visible text.
 fn masked_text(visible: &str, quotes: &[Quote]) -> String {
@@ -270,7 +279,7 @@ fn id_spans(text: &str) -> Vec<(usize, usize)> {
 }
 
 /// Whether a Latin word looks like an identifier: it holds a digit or a dash, or a capital letter after its first one.
-fn identifier_shaped(word: &str) -> bool {
+pub(crate) fn identifier_shaped(word: &str) -> bool {
   word
     .char_indices()
     .any(|(index, c)| c.is_ascii_digit() || DASHES.contains(&c) || (index > 0 && c.is_ascii_uppercase()))
@@ -356,13 +365,14 @@ pub fn select(
   proposed: &[String],
   marked: &[String],
   user_texts: &[String],
-  _fork_labels: &[String],
+  fork_labels: &[String],
 ) -> anyhow::Result<Selection> {
   let quotes = quotes(visible)?;
   let masked = masked_text(visible, &quotes);
 
-  // A quote is decided by its first occurrence: the user's own words, or a gloss after the first occurrence, explain it,
-  // and so does the same text anywhere else on the opening. A quote with neither is a finding.
+  // A quote is decided by its first occurrence: the user's own words, a gloss after the first occurrence, or a fork
+  // option label that its own option line defines, explain it, and so does the same text anywhere else on the opening.
+  // A quote with none of these is a finding.
   let mut exempt: HashSet<String> = HashSet::new();
   let mut findings = Vec::new();
   let mut decided_quotes: HashSet<String> = HashSet::new();
@@ -375,7 +385,7 @@ pub fn select(
     if !decided_quotes.insert(text.clone()) {
       continue;
     }
-    if quoted_by_user(&parts, user_texts) || glossed_at(visible, quote.end) {
+    if quoted_by_user(&parts, user_texts) || glossed_at(visible, quote.end) || names_a_fork_label(&text, fork_labels) {
       exempt.insert(text);
     } else {
       findings.push(Term { text, start: quote.start });
@@ -422,7 +432,12 @@ pub fn select(
     let agent_work = vocabulary.agent_work_terms.iter().any(|listed| listed.eq_ignore_ascii_case(&term.text));
     !agent_work && !exempt.contains(&term.text) && !glossed_at(visible, term.start + term.text.len())
   });
-  candidates.retain(|term| !cold_read_context::explained(visible, &term.text, term.start));
+  // A candidate text is decided by its first candidate occurrence, so every occurrence of one text gets one decision.
+  let mut first_starts: HashMap<String, usize> = HashMap::new();
+  for term in &candidates {
+    first_starts.entry(term.text.clone()).and_modify(|start| *start = (*start).min(term.start)).or_insert(term.start);
+  }
+  candidates.retain(|term| !cold_read_context::explained(visible, &term.text, first_starts[&term.text]));
   // A marked term is decided by its first occurrence outside quotes, as a listed agent-work term is: a gloss after it
   // explains it, and a marked term without one reaches the judge, whatever its words. A marked known term is decided
   // from the vocabulary block. The everyday-phrase and dictionary filters stand for the proposal's terms only. An id is

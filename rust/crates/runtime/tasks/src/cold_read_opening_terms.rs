@@ -1,11 +1,12 @@
 //! The term selection of the opening check. Code decides every term that needs no model. A quoted span that the user
 //! did not write is a finding, and so is a listed agent-work term whose first occurrence has no gloss. A term the
-//! reader knows, a proposed term that a gloss follows, and the user's own quoted words are not. Every marked term that
-//! remains is a candidate, whatever its words, and so is each Latin phrase of the visible text that no rule above
-//! decides; the judge votes decide the candidates by majority (`cold_read_opening`, `cold_read_judge_vote`). A term the
-//! proposal call names and the page
-//! does not mark is only reported: the proposal is a best-effort extra. Each step is a pure function of the visible
-//! text, the reader vocabulary and the words that the session logs hold.
+//! reader knows, a marked or proposed term whose first occurrence a gloss follows, and the user's own quoted words are
+//! not. Every marked term without such a gloss is a candidate, whatever its words, and so is each Latin phrase of the
+//! visible text that no rule above decides. A Latin phrase is decided by its first occurrence, as the other terms are.
+//! The judge votes decide the candidates by majority (`cold_read_opening`,
+//! `cold_read_judge_vote`). A term the proposal call names and the page does not mark is only reported: the proposal is
+//! a best-effort extra. Each step is a pure function of the visible text, the reader vocabulary and the words that the
+//! session logs hold.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -404,19 +405,24 @@ pub fn select(
   }
   // A known term never forms a Latin candidate, since `removed` holds its spans. A proposed Latin term that a gloss
   // follows, or that a listed agent-work term decides, is no candidate.
-  let mut candidates = Vec::new();
-  for (start, end) in latin_phrases(&masked, &removed) {
-    candidates.push(Term { text: masked[start..end].to_string(), start });
-  }
+  // A Latin term is decided by its first occurrence outside quotes, as a marked term and an agent-work term are: a
+  // later unglossed use of a term whose first use has a gloss is no candidate.
+  let latin: Vec<Term> = latin_phrases(&masked, &removed)
+    .into_iter()
+    .map(|(start, end)| Term { text: masked[start..end].to_string(), start })
+    .collect();
+  let mut candidates = first_per_text(latin);
   candidates.retain(|term| {
     let agent_work = vocabulary.agent_work_terms.iter().any(|listed| listed.eq_ignore_ascii_case(&term.text));
     !agent_work && !exempt.contains(&term.text) && !glossed_at(visible, term.start + term.text.len())
   });
-  // Every marked term reaches the judge whatever its words and whatever follows it, so a marked known term is decided
+  // A marked term is decided by its first occurrence outside quotes, as a listed agent-work term is: a gloss after it
+  // explains it, and a marked term without one reaches the judge, whatever its words. A marked known term is decided
   // from the vocabulary block. The everyday-phrase and dictionary filters stand for the proposal's terms only. An id is
   // code's finding, so it is never a candidate, and the user's own quoted words stay exempt.
   for term in marked {
-    if let Some(&start) = whole_word_hits(&masked, term).first() {
+    let Some(&start) = whole_word_hits(&masked, term).first() else { continue };
+    if !glossed_at(visible, start + term.len()) {
       candidates.push(Term { text: term.clone(), start });
     }
   }
@@ -597,11 +603,36 @@ mod tests {
 
   #[test]
   #[ignore = "integration"]
-  fn a_marked_term_reaches_the_judge_whatever_follows_it_but_a_proposed_latin_term_with_a_gloss_does_not() {
-    assert_eq!(decided("按意图做事（指意图）", &["按意图做事"], &[]).1, ["按意图做事"]);
+  fn a_marked_term_whose_first_occurrence_is_glossed_is_explained_and_an_unglossed_one_reaches_the_judge() {
+    assert!(decided("按意图做事（指意图）", &["按意图做事"], &[]).1.is_empty());
+    assert!(decided("这条线（指线程）后再说", &["这条线"], &[]).0.is_empty());
+    assert!(decided("这条线（指线程）后再说", &["这条线"], &[]).1.is_empty());
     assert_eq!(decided("按意图做事，然后 ext-4: 说明", &["按意图做事"], &[]).1, ["按意图做事"]);
-    assert_eq!(decided("这条线（指线程）后再说", &["这条线"], &[]).1, ["这条线"]);
+    // Only the first occurrence decides: a gloss after a bare first use explains nothing.
+    assert_eq!(decided("按意图做事，之后按意图做事（指意图）", &["按意图做事"], &[]).1, ["按意图做事"]);
     assert!(decided("ext-4（指账号）", &[], &[]).1.is_empty());
+  }
+
+  #[test]
+  fn a_marked_term_explained_at_its_first_use_passes_and_an_unexplained_one_reaches_the_judge_and_fails() {
+    let (findings, candidates) = decided("tool-a（指远程构建机）后再说", &["tool-a"], &[]);
+    assert!(findings.is_empty() && candidates.is_empty(), "{findings:?} {candidates:?}");
+
+    let (findings, candidates) = decided("hot-d 后再说", &["hot-d"], &[]);
+    assert!(findings.is_empty());
+    assert_eq!(candidates, ["hot-d"]);
+    assert_eq!(failed_terms("hot-d | FAIL", &candidates).unwrap(), ["hot-d"]);
+  }
+
+  #[test]
+  fn repeated_runs_on_one_opening_select_the_same_terms() {
+    let visible = "tool-a（指远程构建机）上跑 run-b，hot-d 与 line 在 run-b 里；ext-4 的 hot-d 同样";
+    let marked = ["tool-a", "run-b", "hot-d"];
+    let first = decided(visible, &marked, &[]);
+    assert_eq!(first, (vec!["line".to_string()], vec!["run-b".to_string(), "hot-d".into(), "ext-4".into()]));
+    for _ in 0..5 {
+      assert_eq!(decided(visible, &marked, &[]), first);
+    }
   }
 
   #[test]
@@ -610,6 +641,13 @@ mod tests {
     let (findings, candidates) = decided("这条线写了，这条线之后", &["这条线"], &[]);
     assert_eq!(findings, ["这条线"]);
     assert!(candidates.is_empty(), "{candidates:?}");
+  }
+
+  #[test]
+  fn a_latin_term_is_decided_by_its_first_occurrence_outside_quotes() {
+    // A later unglossed use does not re-open a term whose first use is glossed.
+    assert!(decided("host-x（指远程机器）后，host-x 不可用", &[], &[]).1.is_empty());
+    assert_eq!(decided("host-x 不可用，之后 host-x（指远程机器）", &[], &[]).1, ["host-x"]);
   }
 
   #[test]

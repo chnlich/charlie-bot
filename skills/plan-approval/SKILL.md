@@ -207,8 +207,8 @@ The master prompt (E2E Handover) holds the approval boundary. This section holds
   decision) started in the same turn, folds the findings under the rules below, and receives plan approval.
 - Verify is a read-only repo-less delegation on a registered plan. It checks fidelity, scope (the ruler in
   `prompts/verify.md`), and adequacy (whether an accurate, implemented design entails the outcome section 1 claims).
-- A verify task's Source Files section names the lineage's first version and, when a new lineage replaces an old
-  one, the replaced lineage's first version.
+- A verify task's Source Files section names the lineage's first version, the understanding page when one exists,
+  and, when a new lineage replaces an old one, the replaced lineage's first version.
 - Requester Words names the originating request and each session whose user replies extend the ruler, by session id
   and user-event kind. The manager chooses these sessions; the worker reads all user replies only from those named
   sessions. Neither the rule nor the code proves that the manager's list is complete.

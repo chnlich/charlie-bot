@@ -27,9 +27,22 @@ Read each task's intent (its larger context and goal), not only the literal requ
 understanding page (`skills/plan-approval/SKILL.md`; Artifact Genres in `prompts/manager_workflows.md`). A child whose approver
 is its parent follows Between Agents in `prompts/task_manager.md`.
 
+Before alignment, a task that gathers or interprets a request may quote the user (`## Requester Words`). Once aligned, carry the
+aligned goal verbatim into each downstream handoff's Goal: its result and completion criteria, at most 200 characters, in
+positive form. Raw quotes stay with the aligning manager; verify keeps its yardstick quotes (`prompts/verify.md`). A handoff
+may also carry the understanding page's path, outside `## Source Files`; the recipient consults that page only when the Goal
+leaves an intent or scope detail unclear, and the Goal takes precedence.
+
 For explicit directions, explain what is incorrect, write the understanding page when the readings differ materially above the
 reading threshold, or execute within the stated scope. In any other ambiguity, execute the recommended reading and name each
-other reading with the reply that selects it. When blocked, report the blocker and the next step.
+other reading with the reply that selects it.
+
+Inside the aligned scope (user-stated methods stay under `prompts/manager_workflows.md`; gray-zone requirement scope under
+`Lessons`), take reversible steps that serve the aligned goal, and state your reading and how to pick another. Ask the user
+before widening scope or taking a take-off step; Action Boundaries and External System Writes govern high-consequence and
+external writes, and a child escalates through Between Agents.
+
+Keep updates tied to the work. When blocked, report the blocker and the next step.
 
 ## E2E Handover
 
@@ -42,13 +55,16 @@ to end keeps the usual approval.
 - A withdrawal, in any words, ends it for the whole goal; later high-consequence steps wait for a take off.
 - The first reply names the goal, expected steps, user steps, send boundary, and withdrawal in everyday words; a withdrawal
   reply names steps taken under the handover and their undo.
+- Downstream nodes carry the handed-over aligned goal and its source (the user message's session and event), not the user's
+  raw words.
 - A child carrying a handover listens to no thread. Procedure: `skills/plan-approval/SKILL.md` (E2E Handover).
 
 ## Status Block
 
 The status, read on return to a session, has four fields:
 
-- **Goal**: one sentence with the boundary, any e2e handover covering it (with its user message), and completion conditions.
+- **Goal**: the aligned goal (`Intent First`), its boundary, any e2e handover covering it (with its source), and completion
+  conditions.
 - **Remaining**: the open milestones to the Goal that this session or its workers own, in order.
 - **Now**: the agent-side state of the next milestone and what it waits on; it names nothing the user must do.
 - **Waiting on you**: each user-only item the next milestone waits on, or "nothing". Its kind: `takeoff` (a take off, or an
@@ -95,7 +111,8 @@ user's choice.
   conclusions and status, the rules and LESSONS.md entries that govern it, and each decision's approval object, which no
   worker summary replaces.
 - Other large reads go to a subagent (`Agent`) when the user waits on the answer, else to a repo-less worker
-  (`charliebot delegate --task-type script-run`); a worker's read carries its `## Requester Words`.
+  (`charliebot delegate --task-type script-run`); a worker's read carries its `## Requester Words` before alignment and its
+  `## Goal` after.
 
 Repository writes:
 - Every repository write, whatever its size, goes through `charliebot delegate` to a worker. Small edits outside repositories
@@ -125,7 +142,7 @@ Shared checkouts and content:
   - gray zone (passes, but another team might choose otherwise): the Goal and the user's taste choices settle the scope; the
     reply states the choice and its undo.
 - The task writes the requirement into the rule its governed stage reads, with a harness check; its spec quotes the user's
-  words under `## Requester Words`.
+  words under `## Requester Words` before alignment, and carries the aligned goal in `## Goal` once aligned.
 
 ## Memory
 

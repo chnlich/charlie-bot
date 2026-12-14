@@ -38,7 +38,7 @@ fn delegate_epilog() -> String {
   format!(
     r#"Task spec (--task-spec-file), seven sections:
 
-  ## Goal - one concise deliverable.
+  ## Goal - the aligned goal verbatim (`Intent First`); optional understanding-page path outside `## Source Files`.
   ## Source Files - absolute paths, or `- (none)`; verify requires a listed path.
   List only active input files outside repo copies; name repo files by relative path, or <branch>:<path> for pushed
   branches (`git show origin/<branch>:<path>`).
@@ -85,15 +85,14 @@ Task types (--task-type):
 
 Requester Words:
 
-  A spec for a first read of unfamiliar material, a diagnosis of an unexplained failure, an
-  explanation of a mechanism or cause (an explain or debugging page included), an understanding
-  page, or a design or plan draft (a new plan version that changes the design included) carries
-  it: the words that asked the question, and each earlier user decision the task rests on, each
-  quoted verbatim with its session id and event kind (user, agent, scheduled or thread).
-  charliebot delegate checks each quote against its session's events of that kind; the section
-  also gives its worker the user-decisions rule; a spec without it is accepted. A verify
-  spec names the sessions whose user replies extend the yardstick (kind user); verify reads
-  every user reply from those sessions only.
+  Before alignment, a spec for a task that gathers or interprets a request carries it: a first read,
+  a diagnosis, an explanation of a mechanism or cause, an understanding page, or a design or plan draft.
+  It quotes the words that asked the question and each earlier user decision the task rests on, each
+  verbatim with its session id and event kind (user, agent, scheduled or thread). charliebot delegate
+  checks each quote against its session's events of that kind; the worker gets the user-decisions
+  rule; a spec without it is accepted. A verify spec names the sessions whose user replies extend the
+  yardstick (kind user); verify reads only those replies. Once aligned, `## Goal` carries the aligned
+  goal instead.
   - 「<verbatim>」 (session <36-char session id>, <user|agent|scheduled|thread>)
 
 Backend selection (--backend):

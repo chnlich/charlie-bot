@@ -80,20 +80,18 @@ pub fn render_worktree_persistence(checkout: &RepoRoot) -> anyhow::Result<String
 /// The review run's context: the context section, the log pointer, and the run's git steps (`review_task_context`).
 /// `work_commits` is the commit count the review run recorded, which picks the delivery steps with the spec's
 /// `delivery`.
-#[allow(clippy::too_many_arguments)]
 pub fn review_task_context(
   branch_name: &str,
   wt_path: &str,
   base_branch: &str,
   work_commits: u64,
   delivery: Delivery,
-  chat_log_path: &Path,
   worker_log_path: &Path,
   context_section: &str,
 ) -> String {
   [
     format!("## Context\n{context_section}"),
-    review_text::review_log_pointer(chat_log_path, worker_log_path),
+    review_text::review_log_pointer(worker_log_path),
     review_text::review_git_venue(branch_name, wt_path),
     review_text::review_numbered_steps(branch_name, wt_path, base_branch, work_commits, delivery),
   ]
@@ -103,7 +101,6 @@ pub fn review_task_context(
 /// The repo-less review run's context: the spec, the later messages when the work claimed input after it, the work
 /// report's paths, and the note that there is no git to read (`repo_less_review_task_context`).
 pub fn repo_less_review_task_context(
-  chat_log_path: &Path,
   worker_log_path: &Path,
   spec_text: &str,
   later_messages: &str,
@@ -120,6 +117,6 @@ nothing to merge or push. Review the CURRENT state of the paths the work report 
 ### Task spec (acceptance tests included)\n{spec_text}{later}\n\n\
 ### Work report (every created, modified and deleted path, and each acceptance test's result)\n{report}\n\n\
 {}",
-    review_text::review_log_pointer(chat_log_path, worker_log_path)
+    review_text::review_log_pointer(worker_log_path)
   )
 }

@@ -230,6 +230,12 @@ impl RunTimingTracker {
     extras
   }
 
+  fn reset_attempt(&mut self) {
+    let mut fresh = Self::new(&self.session_id, &self.backend_type, self.model.as_deref());
+    (fresh.started, fresh.spawned, fresh.first_event) = (self.started, self.spawned, self.first_event);
+    *self = fresh;
+  }
+
   fn salvage_thinking_text(&self) -> Option<String> {
     if self.saw_result && !self.saw_assistant_text {
       let thinking = self.thinking_text.concat();
@@ -514,9 +520,64 @@ struct TurnProcess<'a> {
   relay_count: Arc<AtomicUsize>,
   was_built: bool,
   automatic_retries: usize,
+  temporary_retries: usize,
   /// The reset a retryable backend error stated, read off the turn's last retry candidate.
   quota_resets_at: Option<OffsetDateTime>,
   failure_account_label: Option<String>,
+}
+
+impl TurnProcess<'_> {
+  async fn handle_attempt_event(
+    &mut self,
+    attempt: &mut backend_retry::TurnAttemptRetry,
+    runner: &AgentRunner,
+    event: Value,
+    watch: Option<&mut (dyn LaunchWatch + '_)>,
+  ) -> anyhow::Result<()> {
+    let failure_message = charliebot_agents::runs::failure_message(&event);
+    crate::midturn_delivery::record_ack(&mut self.item.user_event_ids, &self.item.task_run.run_id, &event)?;
+    if attempt.observe_stream_event(&event, failure_message.is_some()) {
+      return backend_retry::TurnAttemptRetry::observe_watch(runner, watch, &event).await;
+    }
+    self.tracker.lock().expect("run timing mutex is not poisoned").on_event(&event);
+    let retry_after = match failure_message.as_deref() {
+      Some(message) => runner.retry_after(message).await,
+      None => None,
+    };
+    self.quota_resets_at = retry_after.map(|retry| retry.resets_at);
+    let retry_after =
+      retry_after.filter(|retry| backend_retry::waits(self.automatic_retries, retry.after)).map(|retry| retry.after);
+    let forward =
+      failure_message.and_then(|msg| attempt.classify_failure(&event, msg, retry_after, self.temporary_retries));
+    if attempt.candidate.is_none() || forward.is_some() {
+      if let Some(message) = forward {
+        self.error_event_messages.push(message);
+      }
+      self.emit_turn_event(event.clone()).await?;
+      backend_retry::TurnAttemptRetry::observe_watch(runner, watch, &event).await?;
+    }
+    Ok(())
+  }
+
+  async fn emit_turn_event(&mut self, event: Value) -> anyhow::Result<()> {
+    let session_id = self.item.session_metadata().id;
+    let mut cc_session_id = self.cc_session_id.lock().expect("native session id mutex is not poisoned").clone();
+    handle_event(&self.features, &self.item.callbacks, &session_id, event, &mut cc_session_id).await?;
+    *self.cc_session_id.lock().expect("native session id mutex is not poisoned") = cc_session_id;
+    Ok(())
+  }
+
+  async fn flush_attempt_events(&mut self, attempt: &mut backend_retry::TurnAttemptRetry) -> anyhow::Result<()> {
+    for event in std::mem::take(&mut attempt.held_api_error_events) {
+      self.tracker.lock().expect("run timing mutex is not poisoned").on_event(&event);
+      self.emit_turn_event(event).await?;
+    }
+    if let Some(candidate) = attempt.candidate.take() {
+      self.error_event_messages.push(candidate.message);
+      self.emit_turn_event(candidate.event).await?;
+    }
+    Ok(())
+  }
 }
 
 impl RunProcess for TurnProcess<'_> {
@@ -540,7 +601,7 @@ impl RunProcess for TurnProcess<'_> {
         }
         let process_prompt =
           launch.prompt.clone().or_else(|| self.continuation.clone()).unwrap_or_else(|| self.item.user_content.clone());
-        if relays == 0 && self.automatic_retries == 0 {
+        if relays == 0 && self.automatic_retries == 0 && self.temporary_retries == 0 {
           let resume_id = launch.resume_id.as_deref();
           if resume_id.is_none() && !self.item.task_run.fresh_native_context && metadata.cc_session_id.is_some() {
             tracing::error!(
@@ -637,7 +698,7 @@ impl RunProcess for TurnProcess<'_> {
         });
         let run_future = runner.run(request);
         tokio::pin!(run_future);
-        let mut retry_candidate = None;
+        let mut attempt = backend_retry::TurnAttemptRetry::new(&self.item.cfg, &metadata, &self.option.id)?;
         let outcome = loop {
           tokio::select! {
             result = &mut run_future => {
@@ -645,53 +706,14 @@ impl RunProcess for TurnProcess<'_> {
                 Ok(outcome) => break outcome,
                 Err(error) => {
                   let _ = runner.terminate().await;
+                  let _ = self.flush_attempt_events(&mut attempt).await;
                   return Err(error);
                 }
               }
             }
             Some(stream_event) = receiver.recv() => {
-              let result = async {
-                self.tracker.lock().expect("run timing mutex is not poisoned").on_event(&stream_event.event);
-                let failure_message = charliebot_agents::runs::failure_message(&stream_event.event);
-                let retry_after = match failure_message.as_deref() {
-                  Some(message) => runner.retry_after(message).await,
-                  None => None,
-                };
-                self.quota_resets_at = retry_after.map(|retry| retry.resets_at);
-                let retry_after = retry_after.filter(|retry| backend_retry::waits(self.automatic_retries, retry.after));
-                crate::midturn_delivery::record_ack(
-                  &mut self.item.user_event_ids,
-                  &self.item.task_run.run_id,
-                  &stream_event.event,
-                )?;
-                match (failure_message, retry_after) {
-                  (Some(message), Some(retry)) => {
-                    retry_candidate = Some((stream_event.event.clone(), message, retry.after));
-                  }
-                  (failure_message, _) => {
-                    if let Some(message) = failure_message {
-                      self.error_event_messages.push(message);
-                    }
-                    let mut cc_session_id =
-                      self.cc_session_id.lock().expect("native session id mutex is not poisoned").clone();
-                    handle_event(
-                      &self.features,
-                      &self.item.callbacks,
-                      &session_id,
-                      stream_event.event.clone(),
-                      &mut cc_session_id,
-                    )
-                    .await?;
-                    *self.cc_session_id.lock().expect("native session id mutex is not poisoned") = cc_session_id;
-                    if let Some(watch) = watch.as_deref_mut()
-                      && watch.observe(&stream_event.event)
-                    {
-                      runner.terminate().await?;
-                    }
-                  }
-                }
-                Ok::<(), anyhow::Error>(())
-              }.await;
+              let result =
+                self.handle_attempt_event(&mut attempt, &runner, stream_event.event, watch.as_deref_mut()).await;
               let ack_result = match &result {
                 Ok(()) => Ok(()),
                 Err(error) => Err(error.to_string()),
@@ -728,21 +750,17 @@ impl RunProcess for TurnProcess<'_> {
           return Err(TurnCancelled.into());
         }
         let exit_code = outcome.exit_code.unwrap_or(-1);
-        if exit_code != 0
-          && let Some((_, _, delay)) = retry_candidate.take()
-        {
-          let attempt = self.automatic_retries + 1;
-          let notice = backend_retry::retry_notice(&self.option.backend_type, delay, attempt);
-          (self.item.callbacks.persist_and_broadcast)(
-            metadata.id.clone(),
-            json!({
-              "type": event_types::SYSTEM,
-              "subtype": event_types::COMMAND_PROGRESS,
-              "content": notice,
-            }),
-          )
-          .await?;
-          self.automatic_retries = attempt;
+        if let Some((delay, notice)) = attempt.take_retry_step(
+          exit_code,
+          &self.option.backend_type,
+          &mut self.automatic_retries,
+          &mut self.temporary_retries,
+        ) {
+          (self.item.callbacks.persist_and_broadcast)(metadata.id.clone(), notice).await?;
+          self.tracker.lock().expect("run timing mutex is not poisoned").reset_attempt();
+          if launch.resume_id.is_none() {
+            *self.cc_session_id.lock().expect("native session id mutex is not poisoned") = None;
+          }
           if *self.item.cancel.borrow() {
             *self.cancelled.lock().expect("cancel state mutex is not poisoned") = Some(false);
             return Err(TurnCancelled.into());
@@ -756,12 +774,7 @@ impl RunProcess for TurnProcess<'_> {
           }
           continue;
         }
-        if let Some((event, message, _)) = retry_candidate {
-          self.error_event_messages.push(message);
-          let mut cc_session_id = self.cc_session_id.lock().expect("native session id mutex is not poisoned").clone();
-          handle_event(&self.features, &self.item.callbacks, &session_id, event, &mut cc_session_id).await?;
-          *self.cc_session_id.lock().expect("native session id mutex is not poisoned") = cc_session_id;
-        }
+        self.flush_attempt_events(&mut attempt).await?;
         self.last_exit_code = Some(exit_code);
         let relayed = watch.as_deref().is_some_and(LaunchWatch::decided_relay);
         self.failure_account_label = (exit_code != 0 && !relayed).then(|| launch.account_label.clone()).flatten();
@@ -945,6 +958,7 @@ pub(crate) async fn run_cc(
     relay_count: Arc::clone(&relay_count),
     was_built: false,
     automatic_retries: 0,
+    temporary_retries: 0,
     quota_resets_at: None,
     failure_account_label: None,
   };
@@ -1411,6 +1425,7 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
           relay_count: Arc::new(AtomicUsize::new(0)),
           was_built: false,
           automatic_retries: 0,
+          temporary_retries: 0,
           quota_resets_at: None,
           failure_account_label: None,
         },

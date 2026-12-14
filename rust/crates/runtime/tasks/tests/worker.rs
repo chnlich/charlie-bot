@@ -1378,6 +1378,10 @@ fn register_test_devin(registry: &mut RuntimeHooks) -> Result<(), HookError> {
 }
 
 /// The fake `devin` binary in `dir`, with its staged-response contract.
+/// The stderr of a devin turn that hit a temporary gateway outage, as the incident's session recorded it.
+const DEVIN_TEMPORARY: &str = "Error: Agent error: API Error: litellm.ServiceUnavailableError: Vertex_ai_betaException - \
+  UNAVAILABLE - The service is currently unavailable.";
+
 fn stage_fake_devin(dir: &Path) -> anyhow::Result<()> {
   fs::create_dir_all(dir)?;
   write_executable(&dir.join("devin"), FAKE_DEVIN);
@@ -1466,6 +1470,63 @@ async fn a_devin_worker_reports_the_rate_limit_after_three_retries() -> anyhow::
   assert!(message.contains("reset in 22 seconds"), "{message}");
   assert!(message.contains("automatic retries ran out after 3 attempts"), "{message}");
   assert_eq!(devin_call_count(&fake_bin)?, "4");
+  Ok(())
+}
+
+/// A worker on a single backend whose attempt fails temporarily reruns the same input on that backend once, and the run
+/// completes without an error.
+#[tokio::test(start_paused = true)]
+#[ignore = "integration"]
+async fn a_devin_worker_reruns_a_temporary_failure_on_its_backend() -> anyhow::Result<()> {
+  let root = Root::new()?;
+  let fake_bin = root.path().join("fake-bin");
+  stage_fake_devin(&fake_bin)?;
+  stage_devin_response(&fake_bin, 1, DEVIN_TEMPORARY, 1, false)?;
+  stage_devin_response(&fake_bin, 2, "", 0, true)?;
+  let setup = devin_setup(&root, &fake_bin)?;
+  let task_worker = setup.worker(setup.spec(&root, Some("devin"), None)?)?;
+
+  assert_eq!(task_worker.run().await?, 0);
+  assert_eq!(devin_call_count(&fake_bin)?, "2");
+  Ok(())
+}
+
+/// After the initial attempt and its three temporary retries all fail, the run ends with the original error.
+#[tokio::test(start_paused = true)]
+#[ignore = "integration"]
+async fn a_devin_worker_surfaces_a_temporary_failure_after_its_retries() -> anyhow::Result<()> {
+  let root = Root::new()?;
+  let fake_bin = root.path().join("fake-bin");
+  stage_fake_devin(&fake_bin)?;
+  for call in 1..=4 {
+    stage_devin_response(&fake_bin, call, DEVIN_TEMPORARY, 1, false)?;
+  }
+  let setup = devin_setup(&root, &fake_bin)?;
+  let task_worker = setup.worker(setup.spec(&root, Some("devin"), None)?)?;
+
+  let error = task_worker.run().await.expect_err("the run ends in the temporary failure");
+
+  assert!(error.to_string().contains("currently unavailable"), "{error}");
+  assert_eq!(devin_call_count(&fake_bin)?, "4");
+  Ok(())
+}
+
+/// A request error is not temporary: the run fails on its first attempt, with no rerun.
+#[tokio::test(start_paused = true)]
+#[ignore = "integration"]
+async fn a_devin_worker_fails_a_request_error_on_its_first_attempt() -> anyhow::Result<()> {
+  let root = Root::new()?;
+  let fake_bin = root.path().join("fake-bin");
+  stage_fake_devin(&fake_bin)?;
+  stage_devin_response(&fake_bin, 1, "Error: Agent error: API Error: 400 BadRequest: invalid model name", 1, false)?;
+  stage_devin_response(&fake_bin, 2, "", 0, true)?;
+  let setup = devin_setup(&root, &fake_bin)?;
+  let task_worker = setup.worker(setup.spec(&root, Some("devin"), None)?)?;
+
+  let outcome = task_worker.run().await;
+
+  assert!(!matches!(outcome, Ok(0)), "a request error does not complete the run: {outcome:?}");
+  assert_eq!(devin_call_count(&fake_bin)?, "1");
   Ok(())
 }
 

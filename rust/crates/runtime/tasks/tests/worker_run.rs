@@ -2911,8 +2911,27 @@ async fn launch_error_event_worker(first_events: &[Value], pool_chosen: bool) ->
 async fn launch_error_event_worker_on(first_events: &[Value], pool: ErrorEventPool) -> anyhow::Result<ErrorEventRun> {
   let retry_events =
     [json!({"type": event_types::ASSISTANT, "message": {"content": [{"type": "text", "text": "retry stopped"}]}})];
-  let scripts =
-    Scripts::new(vec![events_script(first_events, 1), events_script(&retry_events, 1), result_script("manager noted")]);
+  let launches = [events_script(first_events, 1), events_script(&retry_events, 1)];
+  launch_scripted_worker(&launches, pool).await
+}
+
+/// The same-backend reruns that a temporary failure takes before the bound is spent. `backend_retry::MAX_TEMPORARY_RETRIES`
+/// holds the bound and is crate-private, so this integration test states the same count.
+const TEMPORARY_RERUNS: usize = 3;
+
+/// Launch a named worker whose every launch ends on `event`, a temporary failure: the first run and each same-backend
+/// rerun, so the bound is spent and the run fails to its parent.
+async fn launch_named_temporary_worker(event: &Value) -> anyhow::Result<ErrorEventRun> {
+  let launch = events_script(std::slice::from_ref(event), 1);
+  launch_scripted_worker(&vec![launch; 1 + TEMPORARY_RERUNS], ErrorEventPool::Named).await
+}
+
+/// Launch an implement worker whose launches run `launches` in order, then the manager's turn after the failure report
+/// prints one result. A pool-chosen worker takes the pool's first member; a named worker takes `fake`.
+async fn launch_scripted_worker(launches: &[String], pool: ErrorEventPool) -> anyhow::Result<ErrorEventRun> {
+  let mut all = launches.to_vec();
+  all.push(result_script("manager noted"));
+  let scripts = Scripts::new(all);
   let options = ["fake", "fake2"]
     .map(|id| BackendOption { model: "fake-model".to_string(), ..scripts.option(id, BACKEND_TYPE) })
     .to_vec();
@@ -3140,6 +3159,16 @@ async fn assert_named_single_model_report(error: &ErrorEventRun) -> anyhow::Resu
     &line,
   )
   .await
+}
+
+/// The run's events log holds one `event_type` event for each launch: the first run and each same-backend rerun.
+fn assert_launches_logged(error: &ErrorEventRun, event_type: &str) -> anyhow::Result<()> {
+  let path = error.stack.store().run_dir(&error.worker_id, &error.failed.id).join(run_records::RUN_EVENTS_NAME);
+  let logged =
+    std::fs::read_to_string(path)?.lines().map(serde_json::from_str::<Value>).collect::<Result<Vec<_>, _>>()?;
+  let launches = logged.iter().filter(|event| event["type"] == event_type).count();
+  assert_eq!(launches, 1 + TEMPORARY_RERUNS, "{logged:?}");
+  Ok(())
 }
 
 /// The run's events log holds the `result` event that the test scripted.
@@ -3542,11 +3571,13 @@ async fn system_event_with_temporary_message_does_not_fail_over() -> anyhow::Res
   assert_no_failover(&error).await
 }
 
-/// A backend that the delegation named behaves like a named one: a quota failure fails the run to the parent.
-#[tokio::test]
+/// A backend that the delegation named has no other member: a temporary failure reruns on it until the bound is spent,
+/// then the run fails to the parent with no failover.
+#[tokio::test(start_paused = true)]
 #[ignore = "integration"]
 async fn a_named_backend_capacity_error_reports_failure_without_failover() -> anyhow::Result<()> {
-  let error = launch_error_event_worker(&[error_event(CAPACITY_MESSAGE, "")], false).await?;
+  let error = launch_named_temporary_worker(&error_event(CAPACITY_MESSAGE, "")).await?;
+  assert_launches_logged(&error, event_types::ERROR)?;
   assert_named_worker(&error).await?;
   assert_named_member_recorded_out(&error)?;
   assert_no_failover(&error).await?;
@@ -3678,14 +3709,61 @@ async fn non_error_claude_result_with_temporary_message_does_not_fail_over() -> 
   assert_no_failover(&error).await
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 #[ignore = "integration"]
 async fn a_named_backend_claude_result_error_reports_failure_without_failover() -> anyhow::Result<()> {
   let result = "API Error: 502 litellm.BadGatewayError: BadGatewayError: OpenAIException - Bad Gateway";
   let event = claude_error_result(json!(502), result);
-  let error = launch_error_event_worker(&[event], false).await?;
+  let error = launch_named_temporary_worker(&event).await?;
+  assert_launches_logged(&error, event_types::RESULT)?;
   assert_named_worker(&error).await?;
   assert_named_member_recorded_out(&error)?;
+  assert_no_failover(&error).await
+}
+
+/// A Claude Code synthetic API-error assistant event before `result` (`is_error: true`) is not real output: a named
+/// worker retries on the same backend and completes without surfacing an error.
+#[tokio::test(start_paused = true)]
+#[ignore = "integration"]
+async fn a_named_backend_synthetic_api_error_retries_and_completes() -> anyhow::Result<()> {
+  let message = "API Error: litellm.ServiceUnavailableError: Vertex_ai_betaException - UNAVAILABLE - The service is currently unavailable.";
+  let synthetic_error_assistant = json!({
+    "type": event_types::ASSISTANT,
+    "message": {"model": "<synthetic>", "content": [{"type": "text", "text": message}]},
+    "is_api_error_message": true,
+  });
+  let first = events_script(&[synthetic_error_assistant, claude_error_result(Value::Null, message)], 1);
+  let second = result_script("completed on retry");
+  let error = launch_scripted_worker(&[first, second], ErrorEventPool::Named).await?;
+  assert_eq!(error.outcome, RunOutcomeKind::Success);
+  let path = error.stack.store().run_dir(&error.worker_id, &error.failed.id).join(run_records::RUN_EVENTS_NAME);
+  let logged =
+    std::fs::read_to_string(path)?.lines().map(serde_json::from_str::<Value>).collect::<Result<Vec<_>, _>>()?;
+  let notices = logged
+    .iter()
+    .filter(|event| event["type"] == event_types::SYSTEM && event["subtype"] == event_types::COMMAND_PROGRESS)
+    .count();
+  assert_eq!(notices, 1, "one retry notice marks the same-backend rerun: {logged:?}");
+  Ok(())
+}
+
+/// An attempt that already produced real assistant text before a temporary failure is NOT retried: the worker fails on
+/// its first launch so the reply is never repeated.
+#[tokio::test(start_paused = true)]
+#[ignore = "integration"]
+async fn a_named_backend_temporary_failure_after_output_does_not_retry() -> anyhow::Result<()> {
+  let message = "API Error: litellm.ServiceUnavailableError: Vertex_ai_betaException - UNAVAILABLE - The service is currently unavailable.";
+  let assistant_output = json!({
+    "type": event_types::ASSISTANT,
+    "message": {"model": "fake-model", "content": [{"type": "text", "text": "already replied"}]},
+  });
+  let first = events_script(&[assistant_output, claude_error_result(Value::Null, message)], 1);
+  let error = launch_scripted_worker(&[first], ErrorEventPool::Named).await?;
+  let path = error.stack.store().run_dir(&error.worker_id, &error.failed.id).join(run_records::RUN_EVENTS_NAME);
+  let logged =
+    std::fs::read_to_string(path)?.lines().map(serde_json::from_str::<Value>).collect::<Result<Vec<_>, _>>()?;
+  let result_count = logged.iter().filter(|event| event["type"] == event_types::RESULT).count();
+  assert_eq!(result_count, 1, "an attempt that already produced output must not rerun: {logged:?}");
   assert_no_failover(&error).await
 }
 

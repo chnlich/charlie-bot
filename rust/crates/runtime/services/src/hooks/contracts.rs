@@ -535,6 +535,7 @@ pub struct LoginRecord {
 
 /// The plan for one process of a run: the factory arguments, the conversation to resume, and after a relay the
 /// prompt to send.
+#[derive(Clone)]
 pub struct Launch {
   pub backend_kwargs: Map<String, Value>,
   pub resume_id: Option<String>,

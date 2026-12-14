@@ -9,11 +9,10 @@ use crate::master_run;
 use crate::refused_turn;
 use crate::spawner_backends;
 use anyhow::{Context, anyhow};
-use charliebot_agents::backend_pool::BackendRoute;
 use charliebot_agents::quota_ledger::{CooldownReason, switch_cause, switch_recovery_label};
 use charliebot_agents::slot_failure;
 use charliebot_agents::slot_selector::SelectionContext;
-use charliebot_core::config::{BackendOption, CallClass, CallTarget, CharlieBotConfig};
+use charliebot_core::config::BackendOption;
 use charliebot_core::event_types;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_services::sequence::QuotaFailure;
@@ -66,43 +65,6 @@ impl TaskExecutionAdapter {
     control_events::stable_run_id(session_id, &Self::failover_request_id(session_id, run_id))
   }
 
-  /// Resolve the pool a continued review run fails over within: `backends.calls.review` when it names a pool, else
-  /// the session's route pool, the session's own pool backend, or the worker pool for a routed concrete session.
-  pub(super) fn review_failover_pool_id(
-    &self,
-    cfg: &CharlieBotConfig,
-    meta: &SessionMetadata,
-    failed_backend: &str,
-  ) -> anyhow::Result<Option<String>> {
-    match cfg.backends.calls.get(CallClass::Review) {
-      Some(CallTarget::Backend(target)) => Ok(cfg.backends.pool(target).map(|pool| pool.id.clone())),
-      None | Some(CallTarget::Session) => {
-        let route = meta
-          .extra("route")
-          .filter(|value| !value.is_null())
-          .map(|value| serde_json::from_value::<BackendRoute>(value.clone()))
-          .transpose()?;
-        if let Some(route_pool) = route.as_ref().and_then(|route| {
-          route.backends.iter().find(|backend| {
-            cfg
-              .backends
-              .pool(backend)
-              .is_some_and(|pool| pool.members.iter().any(|member| member.backend.as_str() == failed_backend))
-          })
-        }) {
-          return Ok(Some(route_pool.clone()));
-        }
-        if let Some(pool) = cfg.backends.pool(&meta.backend) {
-          return Ok(Some(pool.id.clone()));
-        }
-        if route.as_ref().is_some_and(|route| !route.backends.is_empty()) {
-          return Ok(spawner_backends::class_pool_id(cfg, CallClass::Worker).map(str::to_string));
-        }
-        Ok(None)
-      }
-    }
-  }
-
   /// Continue a failed run on the next member of its pool, as one retry run. A session whose backend is a pool id
   /// switches in that pool; a session bound to one model has no pool here, so the result is `NoMember`. The caller has
   /// already recorded a member that records out. `left` are the members the failover chain left before this run; this
@@ -121,11 +83,7 @@ impl TaskExecutionAdapter {
       .as_deref()
       .filter(|backend| !backend.is_empty())
       .ok_or_else(|| anyhow!("run {} records no backend; refusing to substitute one", run.id))?;
-    let pool_id = if run.kind == RunKind::Review {
-      self.review_failover_pool_id(&cfg, meta, from)?
-    } else {
-      cfg.backends.pool(&meta.backend).map(|pool| pool.id.clone())
-    };
+    let pool_id = spawner_backends::failover_pool_id(&cfg, meta, run.kind == RunKind::Review, from)?;
     let Some(pool_id) = pool_id else { return Ok(Failover::NoMember) };
     left.push(from.to_string());
     let switch =

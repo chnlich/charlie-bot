@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::fmt::{Display, Formatter};
 
-use charliebot_agents::backend_pool::BackendPool;
+use charliebot_agents::backend_pool::{BackendPool, BackendRoute};
 use charliebot_agents::slot_reservation::session_hold_key;
 use charliebot_agents::slot_selector::SelectionContext;
 use charliebot_core::config::{BackendOption, CallClass, CallTarget, CharlieBotConfig};
@@ -78,6 +78,47 @@ pub fn class_pool_id(cfg: &CharlieBotConfig, class: CallClass) -> Option<&str> {
   match cfg.backends.calls.get(class) {
     Some(CallTarget::Backend(target)) if cfg.backends.pool(target).is_some() => Some(target.as_str()),
     _ => None,
+  }
+}
+
+/// The pool a run that failed on `failed_backend` fails over within. A review run takes `backends.calls.review` when it
+/// names a pool, else the session's route pool, the session's own pool backend, or the worker pool for a routed concrete
+/// session. Any other run fails over within its session's own pool backend.
+pub(crate) fn failover_pool_id(
+  cfg: &CharlieBotConfig,
+  meta: &SessionMetadata,
+  review: bool,
+  failed_backend: &str,
+) -> anyhow::Result<Option<String>> {
+  if !review {
+    return Ok(cfg.backends.pool(&meta.backend).map(|pool| pool.id.clone()));
+  }
+  match cfg.backends.calls.get(CallClass::Review) {
+    Some(CallTarget::Backend(target)) => Ok(cfg.backends.pool(target).map(|pool| pool.id.clone())),
+    None | Some(CallTarget::Session) => {
+      let route = meta
+        .extra("route")
+        .filter(|value| !value.is_null())
+        .map(|value| serde_json::from_value::<BackendRoute>(value.clone()))
+        .transpose()?;
+      if let Some(route_pool) = route.as_ref().and_then(|route| {
+        route.backends.iter().find(|backend| {
+          cfg
+            .backends
+            .pool(backend)
+            .is_some_and(|pool| pool.members.iter().any(|member| member.backend.as_str() == failed_backend))
+        })
+      }) {
+        return Ok(Some(route_pool.clone()));
+      }
+      if let Some(pool) = cfg.backends.pool(&meta.backend) {
+        return Ok(Some(pool.id.clone()));
+      }
+      if route.as_ref().is_some_and(|route| !route.backends.is_empty()) {
+        return Ok(class_pool_id(cfg, CallClass::Worker).map(str::to_string));
+      }
+      Ok(None)
+    }
   }
 }
 

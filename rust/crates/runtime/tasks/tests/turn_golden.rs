@@ -73,6 +73,10 @@ const DEVIN_INCIDENT: &str = r#"Error: Agent error: Reached free model rate limi
   "cognition.ai/retryable": true
 }"#;
 
+/// The stderr of a devin turn that hit a temporary gateway outage, as the incident's session recorded it.
+const DEVIN_TEMPORARY: &str = "Error: Agent error: API Error: litellm.ServiceUnavailableError: Vertex_ai_betaException - \
+  UNAVAILABLE - The service is currently unavailable.";
+
 mod process_guard;
 use process_guard::ProcessGroupGuard;
 static CANCEL_ROUTE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -1524,6 +1528,203 @@ async fn manager_retries_devin_rate_limit_and_resumes_the_stored_native_session(
   for call in [1, 2] {
     let argv = std::fs::read_to_string(fake_bin.join(format!("call-{call}-argv.txt")))?;
     assert!(argv.lines().any(|argument| argument == format!("--resume={native_session_id}")));
+  }
+  Ok(())
+}
+
+/// A manager turn on a single backend whose attempt fails temporarily reruns the same input once, and the turn completes
+/// without an error event.
+#[tokio::test(start_paused = true)]
+#[ignore = "integration"]
+async fn manager_reruns_a_devin_temporary_failure_on_its_backend() -> anyhow::Result<()> {
+  let temp = tempfile::tempdir()?;
+  let fake_bin = temp.path().join("fake-bin");
+  stage_fake_devin(&fake_bin)?;
+  stage_devin_response(&fake_bin, 1, DEVIN_TEMPORARY, 1, false)?;
+  stage_devin_response(&fake_bin, 2, "", 0, true)?;
+
+  let (_outcome, _features, events) =
+    run_fake_devin_manager_turn(&temp.path().join("manager-home"), &fake_bin, "manager-devin-temporary", None).await?;
+
+  let values = events.iter().map(|event| event.to_value()).collect::<Vec<_>>();
+  let notices = values
+    .iter()
+    .filter(|event| event["type"] == event_types::SYSTEM && event["subtype"] == event_types::COMMAND_PROGRESS)
+    .count();
+  assert_eq!(notices, 1, "one notice marks the one temporary retry");
+  assert!(values.iter().any(|event| event["type"] == event_types::MASTER_DONE));
+  assert!(!values.iter().any(|event| event["type"] == event_types::ASSISTANT_ERROR));
+  assert_eq!(std::fs::read_to_string(fake_bin.join("call-count"))?.trim(), "2");
+  Ok(())
+}
+
+/// After the initial attempt and its three temporary retries all fail, the manager turn shows the original error.
+#[tokio::test(start_paused = true)]
+#[ignore = "integration"]
+async fn manager_surfaces_a_devin_temporary_failure_after_its_retries() -> anyhow::Result<()> {
+  let temp = tempfile::tempdir()?;
+  let fake_bin = temp.path().join("fake-bin");
+  stage_fake_devin(&fake_bin)?;
+  for call in 1..=4 {
+    stage_devin_response(&fake_bin, call, DEVIN_TEMPORARY, 1, false)?;
+  }
+
+  let (_outcome, _features, events) = run_fake_devin_manager_turn(
+    &temp.path().join("manager-home"),
+    &fake_bin,
+    "manager-devin-temporary-exhausted",
+    None,
+  )
+  .await?;
+
+  let values = events.iter().map(|event| event.to_value()).collect::<Vec<_>>();
+  let error = values
+    .iter()
+    .find(|event| event["type"] == event_types::ASSISTANT_ERROR)
+    .context("the exhausted manager turn reports its error")?;
+  assert!(error["content"].as_str().unwrap().contains("currently unavailable"));
+  assert_eq!(std::fs::read_to_string(fake_bin.join("call-count"))?.trim(), "4");
+  Ok(())
+}
+
+/// A Claude Code synthetic API-error assistant event + `result` (`is_error: true`) on a single-backend manager turn
+/// retries, drops the failed attempt's synthetic error message from chat history, captures the winning attempt's native
+/// session id, and succeeds without surfacing an error.
+#[tokio::test(start_paused = true)]
+#[ignore = "integration"]
+async fn manager_reruns_synthetic_api_error_and_records_winning_native_session() -> anyhow::Result<()> {
+  let temp = tempfile::tempdir()?;
+  let home = temp.path().join("manager-synthetic-retry-home");
+  let count_file = temp.path().join("call-count");
+  let message = "API Error: litellm.ServiceUnavailableError: Vertex_ai_betaException - UNAVAILABLE - The service is currently unavailable.";
+  let attempt1 = scripted_process(
+    &[
+      json!({"type": "system", "subtype": "init", "session_id": "failed-native-id"}),
+      json!({
+        "type": "assistant",
+        "message": {"model": "<synthetic>", "content": [{"type": "text", "text": message}]},
+        "is_api_error_message": true,
+      }),
+      json!({"type": "result", "is_error": true, "api_error_status": null, "result": message}),
+    ],
+    1,
+    "",
+  )?;
+  let attempt2 = scripted_process(
+    &[
+      json!({"type": "system", "subtype": "init", "session_id": "winning-native-id"}),
+      json!({"type": "assistant", "message": {"model": "fake-model", "content": [{"type": "text", "text": "all good"}]}}),
+      json!({"type": "result", "subtype": "success", "result": "all good", "usage": {"input_tokens": 1, "output_tokens": 1}}),
+    ],
+    0,
+    "",
+  )?;
+  let script = format!(
+    "count=0\nif [ -f '{cf}' ]; then count=$(cat '{cf}'); fi\ncount=$((count + 1))\nprintf '%s' \"$count\" > '{cf}'\n\
+     if [ \"$count\" -eq 1 ]; then\n{attempt1}\nelse\n{attempt2}\nfi\n",
+    cf = count_file.display(),
+  );
+  let option = backend_option(script);
+  let cfg = config(&home, Some(option.clone()));
+  let registry = registry();
+  let (cfg, tasks) = config_with_features_from_config(Arc::new(cfg), Arc::clone(&registry))?;
+  let features = &tasks.features;
+  let meta = features
+    .store
+    .create_task(
+      CreateTask {
+        request_id: "manager-synthetic-retry".to_string(),
+        task_parent_id: None,
+        profile: TaskProfile::Manager,
+        task: None,
+        name: Some("Synthetic retry".to_string()),
+        backend: Some("fake".to_string()),
+        group: None,
+        session_id: Some("manager-synthetic-retry-session".to_string()),
+      },
+      TaskCaller::Operator,
+      Map::new(),
+    )
+    .await?;
+  let queue = Arc::clone(&tasks.queue);
+  let callbacks = callbacks(&tasks, Arc::new(Mutex::new(Vec::new())));
+  let outcome = run_turn(queue.clone(), cfg, meta.clone(), callbacks, "retry me".to_string(), option).await?;
+  queue.shutdown().await?;
+
+  assert_eq!(outcome.as_deref(), Some("winning-native-id"));
+  assert_eq!(std::fs::read_to_string(&count_file)?.trim(), "2");
+  let values =
+    features.store.load_chat_events_sync(&meta.id)?.into_iter().map(|event| event.to_value()).collect::<Vec<_>>();
+  assert!(!values.iter().any(|event| event["type"] == event_types::ASSISTANT_ERROR));
+  assert!(
+    !values.iter().any(|event| event.get("is_api_error_message").and_then(Value::as_bool) == Some(true)),
+    "the retried attempt's synthetic API error must not persist to chat history: {values:?}"
+  );
+  assert!(values.iter().any(|event| event["type"] == event_types::MASTER_DONE));
+  Ok(())
+}
+
+/// A manager turn that already produced assistant text before a temporary failure is NOT retried, and a 400 BadRequest
+/// mentioning Bad Gateway fails on its first attempt.
+#[tokio::test(start_paused = true)]
+#[ignore = "integration"]
+async fn manager_does_not_retry_after_output_or_on_400_bad_request() -> anyhow::Result<()> {
+  let temp = tempfile::tempdir()?;
+  for (name, events) in [
+    (
+      "after-output",
+      vec![
+        json!({"type": "system", "subtype": "init", "session_id": "s1"}),
+        json!({"type": "assistant", "message": {"model": "fake-model", "content": [{"type": "text", "text": "partial reply"}]}}),
+        json!({"type": "result", "is_error": true, "api_error_status": null, "result": "API Error: litellm.ServiceUnavailableError: unavailable"}),
+      ],
+    ),
+    (
+      "bad-request-400",
+      vec![
+        json!({"type": "system", "subtype": "init", "session_id": "s2"}),
+        json!({"type": "result", "is_error": true, "api_error_status": 400, "result": "API Error: 400 litellm.BadRequestError: upstream reported Bad Gateway"}),
+      ],
+    ),
+  ] {
+    let home = temp.path().join(format!("manager-{name}-home"));
+    let count_file = temp.path().join(format!("call-count-{name}"));
+    let body = scripted_process(&events, 1, "")?;
+    let script = format!(
+      "count=0\nif [ -f '{cf}' ]; then count=$(cat '{cf}'); fi\ncount=$((count + 1))\nprintf '%s' \"$count\" > '{cf}'\n{body}\n",
+      cf = count_file.display(),
+    );
+    let option = backend_option(script);
+    let cfg = config(&home, Some(option.clone()));
+    let registry = registry();
+    let (cfg, tasks) = config_with_features_from_config(Arc::new(cfg), Arc::clone(&registry))?;
+    let features = &tasks.features;
+    let meta = features
+      .store
+      .create_task(
+        CreateTask {
+          request_id: format!("manager-{name}"),
+          task_parent_id: None,
+          profile: TaskProfile::Manager,
+          task: None,
+          name: Some(name.to_string()),
+          backend: Some("fake".to_string()),
+          group: None,
+          session_id: Some(format!("manager-{name}-session")),
+        },
+        TaskCaller::Operator,
+        Map::new(),
+      )
+      .await?;
+    let queue = Arc::clone(&tasks.queue);
+    let callbacks = callbacks(&tasks, Arc::new(Mutex::new(Vec::new())));
+    let _outcome = run_turn(queue.clone(), cfg, meta.clone(), callbacks, "fail fast".to_string(), option).await?;
+    queue.shutdown().await?;
+
+    assert_eq!(std::fs::read_to_string(&count_file)?.trim(), "1", "{name} must run only once");
+    let values =
+      features.store.load_chat_events_sync(&meta.id)?.into_iter().map(|event| event.to_value()).collect::<Vec<_>>();
+    assert!(values.iter().any(|event| event["type"] == event_types::ASSISTANT_ERROR), "{name} must surface error");
   }
   Ok(())
 }

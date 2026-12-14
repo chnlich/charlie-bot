@@ -21,7 +21,6 @@ use charliebot_agents::runner::{
   AgentRunner, DEFAULT_CLEANUP_TIMEOUT, DEFAULT_POST_RESULT_TIMEOUT, OnSpawnFn, RunRequest, capture_process_diagnostics,
 };
 use charliebot_agents::runs;
-use charliebot_agents::temporary_unavailable::is_temporary_unavailable_error;
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_agents::transport::cursor;
 use charliebot_agents::transport::final_stdout::GuardError;
@@ -94,6 +93,8 @@ pub struct QuotaExhaustedError {
   retry_after: Option<RetryAfter>,
   failure: MemberFailure,
   account_label: Option<String>,
+  /// A temporary provider or gateway failure, which the run may rerun on the same backend before it fails over.
+  temporary: bool,
 }
 
 impl QuotaExhaustedError {
@@ -111,7 +112,7 @@ impl QuotaExhaustedError {
     resets_at: Option<OffsetDateTime>,
     failure: MemberFailure,
   ) -> Self {
-    Self { message: message.into(), resets_at, retry_after: None, failure, account_label: None }
+    Self { message: message.into(), resets_at, retry_after: None, failure, account_label: None, temporary: false }
   }
 
   /// How the shared classification sorts this failure.
@@ -250,8 +251,7 @@ impl Worker {
   /// the last process (`Worker.run`).
   pub async fn run(&self) -> anyhow::Result<i32> {
     let sink = self.open_sink()?;
-    let mut process =
-      WorkerProcess { worker: self, sink: Arc::clone(&sink), env: self.process_env()?, automatic_retries: 0 };
+    let mut process = WorkerProcess::new(self, Arc::clone(&sink), self.process_env()?);
     match self.backend_option.as_ref() {
       None => {
         let launch = Launch {
@@ -339,7 +339,7 @@ impl Worker {
       worker: self,
       sink: Arc::clone(&sink),
       follow: Some(follow),
-      spawn: WorkerProcess { worker: self, sink: Arc::clone(&sink), env: self.process_env()?, automatic_retries: 0 },
+      spawn: WorkerProcess::new(self, Arc::clone(&sink), self.process_env()?),
     };
     match self.backend_option.as_ref() {
       Some(option) if self.held_native_id.is_some() && self.improve_host().is_none() => {
@@ -735,7 +735,7 @@ impl Worker {
       relays,
       "worker_starting"
     );
-    let turn_prompt = self.turn_prompt.lock().expect("turn prompt mutex is not poisoned").take();
+    let turn_prompt = self.turn_prompt.lock().expect("turn prompt mutex is not poisoned").clone();
     let prompt = launch.prompt.clone().or(turn_prompt).unwrap_or_else(|| self.task_description.clone());
     let (on_event, mut receiver) = stream_event_channel("event consumer stopped", "event acknowledgement stopped");
     let base_env = agent_environment::spawn_base_environment(&self.features)?;
@@ -906,7 +906,13 @@ struct WorkerProcess<'a> {
   worker: &'a Worker,
   sink: Arc<RunSink>,
   env: Env,
-  automatic_retries: usize,
+  retries: backend_retry::RetryCounters,
+}
+
+impl<'a> WorkerProcess<'a> {
+  fn new(worker: &'a Worker, sink: Arc<RunSink>, env: Env) -> Self {
+    Self { worker, sink, env, retries: Default::default() }
+  }
 }
 
 impl RunProcess for WorkerProcess<'_> {
@@ -918,8 +924,10 @@ impl RunProcess for WorkerProcess<'_> {
   ) -> BoxFuture<'a, anyhow::Result<ProcessResult>> {
     Box::pin(async move {
       let mut watch = watch;
+      let mut launch = launch.clone();
       loop {
-        let result = self.worker.run_process(&self.sink, &self.env, launch, watch.as_deref_mut(), relays).await;
+        backend_retry::reset_worker_attempt(&self.sink.produced_output, &self.sink.failure_messages);
+        let result = self.worker.run_process(&self.sink, &self.env, &launch, watch.as_deref_mut(), relays).await;
         // The improve launcher marks its token-life exit before it starts the round. Match both the code and marker,
         // because a remote agent can exit with the same numeric code during an ordinary run.
         let result = match result {
@@ -936,21 +944,24 @@ impl RunProcess for WorkerProcess<'_> {
         let Err(error) = result else { return result };
         let error = keyed_run_failure(error, self.worker.improve_host().is_some());
         let Some(quota) = error.downcast_ref::<QuotaExhaustedError>() else { return Err(error) };
+        let w = self.worker;
+        let opt = w.backend_option.as_ref().map(|o| (o.id.as_str(), o.backend_type.as_str()));
+        let scope = (&w.cfg, &w.features, w.session_meta.as_deref(), &w.thread, w.run_kind == RunKind::Review, opt);
+        let inputs = (quota.temporary, quota.failure(), quota.retry_after.map(|r| r.after));
+        let state = (&self.sink.produced_output, &mut launch.backend_kwargs, &mut self.retries);
+        if let Some((notice, delay)) = backend_retry::plan_worker_retry(inputs, scope, state).await? {
+          if let Some(notice) = notice {
+            self.sink.persist_and_broadcast(notice).await?;
+          }
+          tokio::time::sleep(delay).await;
+          continue;
+        }
         // Only a spent quota waits on its stated reset on this member; a refusal never retries where it was refused.
         if quota.failure() != MemberFailure::Quota {
           return Err(error);
         }
         let Some(retry) = quota.retry_after else { return Err(error) };
-        if backend_retry::waits(self.automatic_retries, retry.after) {
-          self.automatic_retries += 1;
-          tokio::time::sleep(retry.after).await;
-          continue;
-        }
-        let message = if self.automatic_retries == backend_retry::MAX_AUTOMATIC_RETRIES {
-          backend_retry::exhausted_message(&quota.message)
-        } else {
-          quota.message.clone()
-        };
+        let message = backend_retry::terminal_quota_message(self.retries.automatic, &quota.message);
         let mut quota = QuotaExhaustedError::new(message, quota.resets_at)
           .with_account_label(quota.account_label().map(str::to_string));
         quota.retry_after = Some(retry);
@@ -1044,6 +1055,8 @@ struct RunSink {
   on_session_event: Option<SessionEventFn>,
   context_tokens: Mutex<Option<i64>>,
   failure_messages: Mutex<Vec<String>>,
+  /// Whether the current attempt has produced output a rerun would repeat.
+  produced_output: AtomicBool,
 }
 
 impl RunSink {
@@ -1066,6 +1079,7 @@ impl RunSink {
       on_session_event,
       context_tokens: Mutex::new(None),
       failure_messages: Mutex::new(Vec::new()),
+      produced_output: AtomicBool::new(false),
     })
   }
 
@@ -1154,6 +1168,7 @@ async fn handle_event<W: LaunchWatch + ?Sized>(
 ) -> anyhow::Result<bool> {
   let event_type = event.get("type").and_then(Value::as_str).unwrap_or_default().to_string();
   sink.record_failure(&event);
+  backend_retry::record_output_if_any(&sink.produced_output, &event);
   // The run-start adoption signal carries no renderable content, so it is persisted and not broadcast.
   if event_type == ET::SESSION_ATTACHED {
     fill_timestamp(&mut event);
@@ -1216,10 +1231,12 @@ async fn handle_event<W: LaunchWatch + ?Sized>(
     return Err(QuotaExhaustedError::new(text, None).with_account_label(account.map(str::to_string)).into());
   }
 
-  if event_type == ET::ERROR && is_temporary_unavailable_error(&message) {
+  if event_type == ET::ERROR && backend_retry::is_temporary_failure(&event, &message) {
     sink.append(&event)?;
     let text = event.get("message").and_then(Value::as_str).unwrap_or(TEMPORARY_MESSAGE_FALLBACK);
-    return Err(QuotaExhaustedError::new(text, None).into());
+    let mut err = QuotaExhaustedError::new(text, None);
+    err.temporary = true;
+    return Err(err.into());
   }
 
   // A refused model access ends the run as a member failure. The quota patterns ran first, so a quota text keeps its
@@ -1252,7 +1269,9 @@ async fn handle_event<W: LaunchWatch + ?Sized>(
       sink.append(&event)?;
       let account_label =
         (!backend_pool::is_temporary_unavailable_result(&event)).then(|| account.map(str::to_string)).flatten();
-      return Err(QuotaExhaustedError::with_failure(text, None, failure).with_account_label(account_label).into());
+      let mut err = QuotaExhaustedError::with_failure(text.clone(), None, failure).with_account_label(account_label);
+      err.temporary = backend_retry::is_temporary_failure(&event, &text);
+      return Err(err.into());
     }
   }
 

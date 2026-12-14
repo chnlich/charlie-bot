@@ -63,7 +63,8 @@ pub fn matches(path: &str) -> bool {
 
 /// The login name of `/api/host-auth/logins/{name}/<action>`: one non-empty segment, as matchit's parameter captures.
 fn login_action_name<'a>(path: &'a str, action: &str) -> Option<&'a str> {
-  let name = path.strip_prefix("/api/host-auth/logins/")?.strip_suffix(action)?.strip_suffix('/')?;
+  let name =
+    path.strip_prefix("/api/host-auth/logins/")?.strip_suffix(action)?.strip_suffix('/')?;
   (!name.is_empty() && !name.contains('/')).then_some(name)
 }
 
@@ -91,7 +92,8 @@ fn load_tailscale_hosts(features: &FeatureContext) -> anyhow::Result<Vec<String>
 /// is checked by the browser after the page is shown.
 async fn host_auth_page(State(features): State<Arc<FeatureContext>>, request: Parts) -> Response {
   let rendered = tokio::task::spawn_blocking(move || {
-    let state_path = host_auth::default_state_path().map_err(|error| Failure::new("Exception", error.to_string()))?;
+    let state_path = host_auth::default_state_path()
+      .map_err(|error| Failure::new("Exception", error.to_string()))?;
     let state = host_auth::load_state(&state_path);
     page::render(&features, &state, timestamps::utc_now(), &request)
   })
@@ -122,7 +124,11 @@ async fn host_auth_status(State(features): State<Arc<FeatureContext>>) -> Respon
 }
 
 /// The status body: the state, with its `rows` and `summary` added.
-pub fn status_body(state_path: &Path, logins: &[BrowserLoginConfig], now: OffsetDateTime) -> anyhow::Result<Value> {
+pub fn status_body(
+  state_path: &Path,
+  logins: &[BrowserLoginConfig],
+  now: OffsetDateTime,
+) -> anyhow::Result<Value> {
   let mut state = host_auth::load_state(state_path);
   let rows = rows::rows(&state, logins, now)?;
   let summary = rows::summary(&rows);
@@ -132,7 +138,10 @@ pub fn status_body(state_path: &Path, logins: &[BrowserLoginConfig], now: Offset
 }
 
 /// `GET /api/host-auth/rows/{id}`: one row as the table shows it, from the state and the live attempt.
-async fn host_auth_row(State(features): State<Arc<FeatureContext>>, RoutePath(id): RoutePath<String>) -> Response {
+async fn host_auth_row(
+  State(features): State<Arc<FeatureContext>>,
+  RoutePath(id): RoutePath<String>,
+) -> Response {
   let logins = match load_logins(&features) {
     Ok(logins) => logins,
     Err(error) => return failure(error),
@@ -177,7 +186,15 @@ async fn host_auth_row_check(
   };
   let outcome: anyhow::Result<Option<Value>> = async {
     let (state_path, config_path) = host_auth::default_paths()?;
-    let answer = rows::check_row(&state_path, &config_path, &logins, &tailscale, &id, query.link_probe, host_probe);
+    let answer = rows::check_row(
+      &state_path,
+      &config_path,
+      &logins,
+      &tailscale,
+      &id,
+      query.link_probe,
+      host_probe,
+    );
     if answer.await?.is_none() {
       return Ok(None);
     }
@@ -211,7 +228,8 @@ async fn host_auth_probe(State(features): State<Arc<FeatureContext>>) -> Respons
 async fn manual_round(_slot: RoundSlot, logins: Vec<BrowserLoginConfig>, tailscale: Vec<String>) {
   let outcome = async {
     let (state_path, config_path) = host_auth::default_paths()?;
-    host_auth::run_round(true, &state_path, &config_path, &logins, &Borrow::new(&tailscale)).await?;
+    host_auth::run_round(true, &state_path, &config_path, &logins, &Borrow::new(&tailscale))
+      .await?;
     anyhow::Ok(())
   }
   .await;
@@ -270,7 +288,10 @@ async fn browser_login_input(
     Err(error) => return failure(error),
   };
   if login.input_prompt.is_none() {
-    return responses::http_exception_with_detail(StatusCode::CONFLICT, &format!("login '{name}' takes no input"));
+    return responses::http_exception_with_detail(
+      StatusCode::CONFLICT,
+      &format!("login '{name}' takes no input"),
+    );
   }
   let Some(value) = input_value(&body) else {
     return responses::http_exception_with_detail(
@@ -280,12 +301,16 @@ async fn browser_login_input(
   };
   match browser_login::give_input(&login.name, value).await {
     Ok(()) => responses::json(StatusCode::OK, &json!({ "ok": true })),
-    Err(InputRefused::NotAwaiting) => {
-      responses::http_exception_with_detail(StatusCode::CONFLICT, &format!("login '{name}' is not waiting for a value"))
-    }
+    Err(InputRefused::NotAwaiting) => responses::http_exception_with_detail(
+      StatusCode::CONFLICT,
+      &format!("login '{name}' is not waiting for a value"),
+    ),
     Err(InputRefused::Write(error)) => {
       tracing::error!(login = %name, error = %error, "browser_login_input_failed");
-      responses::internal_error("OSError", "the value could not be written to the login".to_string())
+      responses::internal_error(
+        "OSError",
+        "the value could not be written to the login".to_string(),
+      )
     }
   }
 }
@@ -299,18 +324,27 @@ fn input_value(body: &str) -> Option<String> {
 }
 
 /// The login `name` names in the current config, copied out, or `None` when no login has that name.
-fn login_named(features: &FeatureContext, name: &str) -> anyhow::Result<Option<BrowserLoginConfig>> {
+fn login_named(
+  features: &FeatureContext,
+  name: &str,
+) -> anyhow::Result<Option<BrowserLoginConfig>> {
   Ok(load_logins(features)?.into_iter().find(|login| login.name == name))
 }
 
 /// The 404 answer for a login name the config does not hold.
 fn no_such_login(name: &str) -> Response {
-  responses::http_exception_with_detail(StatusCode::NOT_FOUND, &format!("no browser login named '{name}'"))
+  responses::http_exception_with_detail(
+    StatusCode::NOT_FOUND,
+    &format!("no browser login named '{name}'"),
+  )
 }
 
 /// The 404 answer for a row id the table does not hold.
 fn no_such_row(id: &str) -> Response {
-  responses::http_exception_with_detail(StatusCode::NOT_FOUND, &format!("no host-auth row named '{id}'"))
+  responses::http_exception_with_detail(
+    StatusCode::NOT_FOUND,
+    &format!("no host-auth row named '{id}'"),
+  )
 }
 
 /// `ServerErrorMiddleware`'s answer to a handler that raised.

@@ -25,7 +25,9 @@ use tokio::sync::Notify;
 use tower::ServiceExt;
 
 use super::*;
-use crate::sudo_request::{CreateRequest, SUDO_DEFAULT_TIMEOUT_SEC, SUDO_MAX_TIMEOUT_SEC, fingerprint};
+use crate::sudo_request::{
+  CreateRequest, SUDO_DEFAULT_TIMEOUT_SEC, SUDO_MAX_TIMEOUT_SEC, fingerprint,
+};
 
 const HOST: &str = "blanc";
 const COMMAND: &str = "swapon --show";
@@ -80,7 +82,8 @@ async fn fixture() -> Fixture {
 
 async fn fixture_with_whitelist(whitelisted: bool) -> Fixture {
   let home = tempfile::tempdir().expect("a temporary home");
-  std::fs::write(home.path().join("credentials.yaml"), "charliebot:\n  access_key: test-key\n").expect("credentials");
+  std::fs::write(home.path().join("credentials.yaml"), "charliebot:\n  access_key: test-key\n")
+    .expect("credentials");
   let sudo_hosts = if whitelisted { format!("  sudo_hosts: [{HOST}]\n") } else { String::new() };
   std::fs::write(
       home.path().join("config.yaml"),
@@ -92,9 +95,14 @@ async fn fixture_with_whitelist(whitelisted: bool) -> Fixture {
   registry
     .install_package("features.host_auth", |hooks| crate::register(hooks, &tasks))
     .expect("the package registers");
-  registry.install_package("test.backend", register_test_backend).expect("the test backend registers");
+  registry
+    .install_package("test.backend", register_test_backend)
+    .expect("the test backend registers");
   let features = test_home::features_over(home.path(), Arc::new(registry));
-  let handles = build_handles(Arc::clone(&features), build_pool(home.path(), Arc::clone(&features.hooks), false));
+  let handles = build_handles(
+    Arc::clone(&features),
+    build_pool(home.path(), Arc::clone(&features.hooks), false),
+  );
   tasks.set(Arc::clone(&handles.tasks));
   let session = features
     .store
@@ -135,15 +143,23 @@ impl Drop for HomeEnv {
 }
 
 fn use_home(home: &Path) -> HomeEnv {
-  let previous = HomeEnv { charliebot_home: std::env::var_os(charliebot_core::home::CHARLIEBOT_HOME_ENV) };
+  let previous =
+    HomeEnv { charliebot_home: std::env::var_os(charliebot_core::home::CHARLIEBOT_HOME_ENV) };
   // SAFETY: every test that changes the process home holds the shared host-auth test lock.
   unsafe { std::env::set_var(charliebot_core::home::CHARLIEBOT_HOME_ENV, home) };
   previous
 }
 
-fn api_request(method: Method, path: &str, payload: Value, token: Option<&str>) -> HttpRequest<Body> {
-  let mut request =
-    HttpRequest::builder().method(method).uri(path).header(axum::http::header::CONTENT_TYPE, "application/json");
+fn api_request(
+  method: Method,
+  path: &str,
+  payload: Value,
+  token: Option<&str>,
+) -> HttpRequest<Body> {
+  let mut request = HttpRequest::builder()
+    .method(method)
+    .uri(path)
+    .header(axum::http::header::CONTENT_TYPE, "application/json");
   if let Some(token) = token {
     request = request.header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"));
   }
@@ -245,7 +261,11 @@ impl DispatchExecutor for WakeRecorder {
       let input_types = pending_inputs
         .iter()
         .map(|event| {
-          event.get("type").and_then(charliebot_store::compact::CompactValue::as_str).unwrap_or_default().to_string()
+          event
+            .get("type")
+            .and_then(charliebot_store::compact::CompactValue::as_str)
+            .unwrap_or_default()
+            .to_string()
         })
         .collect();
       self
@@ -267,7 +287,10 @@ fn install_wake_recorder(tasks: &TaskRuntime) -> Arc<WakeRecorder> {
 static EXECUTOR_STARTED: LazyLock<Notify> = LazyLock::new(Notify::new);
 static EXECUTOR_RELEASE: LazyLock<Notify> = LazyLock::new(Notify::new);
 
-fn held_verbatim_success(_record: SudoRecord, password: ZeroizingBytes) -> BoxFuture<'static, anyhow::Result<Outcome>> {
+fn held_verbatim_success(
+  _record: SudoRecord,
+  password: ZeroizingBytes,
+) -> BoxFuture<'static, anyhow::Result<Outcome>> {
   async move {
     let password_is_verbatim = password.as_bytes() == b"  preserve  ";
     EXECUTOR_STARTED.notify_one();
@@ -299,18 +322,30 @@ fn pending(fixture: &Fixture, expires_in_sec: i64) -> SudoRecord {
 
 /// How many session messages the lifecycle wrote for the fixture's session.
 fn messages(fixture: &Fixture) -> usize {
-  let events = fixture.features.store.load_all_facts_view_sync(&fixture.session).expect("the session events read");
+  let events = fixture
+    .features
+    .store
+    .load_all_facts_view_sync(&fixture.session)
+    .expect("the session events read");
   events
     .iter()
-    .filter(|event| event["type"] == event_types::AGENT_MESSAGE && event[event_types::FROM_SESSION_NAME] == SENDER)
+    .filter(|event| {
+      event["type"] == event_types::AGENT_MESSAGE && event[event_types::FROM_SESSION_NAME] == SENDER
+    })
     .count()
 }
 
-fn finished_ok(_record: SudoRecord, _password: ZeroizingBytes) -> BoxFuture<'static, anyhow::Result<Outcome>> {
+fn finished_ok(
+  _record: SudoRecord,
+  _password: ZeroizingBytes,
+) -> BoxFuture<'static, anyhow::Result<Outcome>> {
   async { Ok(Outcome { exit_code: Some(0), output_summary: "swap: none\n".to_string() }) }.boxed()
 }
 
-fn wrong_password(_record: SudoRecord, password: ZeroizingBytes) -> BoxFuture<'static, anyhow::Result<Outcome>> {
+fn wrong_password(
+  _record: SudoRecord,
+  password: ZeroizingBytes,
+) -> BoxFuture<'static, anyhow::Result<Outcome>> {
   async move {
     let answer = if password.as_bytes() == b"right" { 0 } else { 1 };
     Ok(Outcome { exit_code: Some(answer), output_summary: "wrong\n".to_string() })
@@ -325,7 +360,8 @@ fn status_of(fixture: &Fixture, id: &str) -> Status {
 /// Waits until the record leaves `running`, so the spawned executor's write is visible.
 async fn settled(fixture: &Fixture, id: &str) -> SudoRecord {
   for _ in 0..200 {
-    let record = store::read(fixture.home.path(), id).expect("the record reads").expect("the record exists");
+    let record =
+      store::read(fixture.home.path(), id).expect("the record reads").expect("the record exists");
     if record.status != Status::Running && messages(fixture) == 1 {
       return record;
     }
@@ -335,7 +371,12 @@ async fn settled(fixture: &Fixture, id: &str) -> SudoRecord {
 }
 
 /// One approval of the fixture's request. A refusal comes back as its status code.
-async fn approve_with(fixture: &Fixture, id: &str, password: &str, run: RunFn) -> Result<SudoRecord, StatusCode> {
+async fn approve_with(
+  fixture: &Fixture,
+  id: &str,
+  password: &str,
+  run: RunFn,
+) -> Result<SudoRecord, StatusCode> {
   let expected = fingerprint(HOST, COMMAND);
   let answer = start_execution(
     &fixture.features,
@@ -355,16 +396,22 @@ async fn approve_with(fixture: &Fixture, id: &str, password: &str, run: RunFn) -
 async fn an_approval_runs_detached_writes_done_and_wakes_the_session_once() {
   let fixture = fixture().await;
   let record = pending(&fixture, 1800);
-  let started = approve_with(&fixture, &record.id, "pw-secret", finished_ok).await.expect("the approval is accepted");
+  let started = approve_with(&fixture, &record.id, "pw-secret", finished_ok)
+    .await
+    .expect("the approval is accepted");
   assert_eq!(started.status, Status::Running, "the 202 answer carries the running record");
   let done = settled(&fixture, &record.id).await;
   assert_eq!(done.status, Status::Done);
   assert_eq!(done.exit_code, Some(0));
   assert_eq!(done.output_summary.as_deref(), Some("swap: none\n"));
   assert_eq!(messages(&fixture), 1, "one session message for the finished request");
-  let on_disk = std::fs::read(fixture.home.path().join(store::DIR_NAME).join(format!("{}.json", record.id)))
-    .expect("the file reads");
-  assert!(!String::from_utf8_lossy(&on_disk).contains("pw-secret"), "the password is never persisted");
+  let on_disk =
+    std::fs::read(fixture.home.path().join(store::DIR_NAME).join(format!("{}.json", record.id)))
+      .expect("the file reads");
+  assert!(
+    !String::from_utf8_lossy(&on_disk).contains("pw-secret"),
+    "the password is never persisted"
+  );
 }
 
 #[tokio::test]
@@ -377,7 +424,12 @@ async fn the_http_routes_enforce_run_token_scope_and_create_contract() {
 
   let created = router
     .clone()
-    .oneshot(api_request(Method::POST, REQUESTS_PATH, create_payload(&fixture.session), Some(&token)))
+    .oneshot(api_request(
+      Method::POST,
+      REQUESTS_PATH,
+      create_payload(&fixture.session),
+      Some(&token),
+    ))
     .await
     .expect("create route answers");
   let (status, value) = response_value(created).await;
@@ -387,14 +439,20 @@ async fn the_http_routes_enforce_run_token_scope_and_create_contract() {
   assert_eq!(value["status"], "pending");
   let id = value["id"].as_str().expect("the response has an id");
   assert_eq!(value["url"], sudo_request_link(id));
-  let stored = store::read(fixture.home.path(), id).expect("the record reads").expect("the request exists");
+  let stored =
+    store::read(fixture.home.path(), id).expect("the record reads").expect("the request exists");
   let created_at = timestamps::parse(&stored.created_at).expect("created_at parses");
   let expires_at = timestamps::parse(&stored.expires_at).expect("expires_at parses");
   assert_eq!((expires_at - created_at).whole_seconds(), SUDO_REQUEST_TTL_SEC as i64);
 
   let foreign_create = router
     .clone()
-    .oneshot(api_request(Method::POST, REQUESTS_PATH, create_payload("another-session"), Some(&token)))
+    .oneshot(api_request(
+      Method::POST,
+      REQUESTS_PATH,
+      create_payload("another-session"),
+      Some(&token),
+    ))
     .await
     .expect("cross-session create answers");
   assert_eq!(foreign_create.status(), StatusCode::FORBIDDEN);
@@ -414,7 +472,12 @@ async fn the_http_routes_enforce_run_token_scope_and_create_contract() {
   let body = json!({"password": "ignored", "expected_sha256": value["sha256"]});
   let approve = router
     .clone()
-    .oneshot(api_request(Method::POST, &format!("{REQUESTS_PATH}/{id}/approve"), body, Some(&token)))
+    .oneshot(api_request(
+      Method::POST,
+      &format!("{REQUESTS_PATH}/{id}/approve"),
+      body,
+      Some(&token),
+    ))
     .await
     .expect("agent approve answers");
   assert_eq!(approve.status(), StatusCode::FORBIDDEN);
@@ -489,7 +552,8 @@ async fn the_http_create_validates_timeout_and_change_ticket() {
   let (status, value) = response_value(accepted).await;
   assert_eq!(status, StatusCode::CREATED);
   let id = value["id"].as_str().expect("the response has an id");
-  let stored = store::read(fixture.home.path(), id).expect("the record reads").expect("the record exists");
+  let stored =
+    store::read(fixture.home.path(), id).expect("the record reads").expect("the record exists");
   assert_eq!(stored.timeout_sec, SUDO_MAX_TIMEOUT_SEC);
   assert_eq!(stored.change_ticket.as_deref(), Some("CHG-2026-1184"));
 }
@@ -517,7 +581,10 @@ async fn a_list_expires_an_old_request_and_wakes_its_session_once() {
   assert_eq!(messages(&fixture), 1);
   assert_eq!(
     wakes.launches(),
-    [Launch { session_id: fixture.session.clone(), input_types: vec![event_types::AGENT_MESSAGE.to_string()] }]
+    [Launch {
+      session_id: fixture.session.clone(),
+      input_types: vec![event_types::AGENT_MESSAGE.to_string()]
+    }]
   );
 }
 
@@ -527,15 +594,16 @@ async fn a_dropped_http_response_does_not_cancel_the_running_executor() {
   let fixture = fixture().await;
   let _home_env = use_home(fixture.home.path());
   let record = pending(&fixture, 1800);
-  let response = routes_with_runner(&fixture.features, &fixture.tasks.dispatch, held_verbatim_success)
-    .oneshot(api_request(
-      Method::POST,
-      &format!("{REQUESTS_PATH}/{}/approve", record.id),
-      json!({"password": "  preserve  ", "expected_sha256": record.sha256}),
-      None,
-    ))
-    .await
-    .expect("approve route answers");
+  let response =
+    routes_with_runner(&fixture.features, &fixture.tasks.dispatch, held_verbatim_success)
+      .oneshot(api_request(
+        Method::POST,
+        &format!("{REQUESTS_PATH}/{}/approve", record.id),
+        json!({"password": "  preserve  ", "expected_sha256": record.sha256}),
+        None,
+      ))
+      .await
+      .expect("approve route answers");
   let (status, value) = response_value(response).await;
   assert_eq!(status, StatusCode::ACCEPTED);
   assert_eq!(value["status"], "running");
@@ -554,7 +622,9 @@ async fn a_dropped_http_response_does_not_cancel_the_running_executor() {
     .load_all_facts_view_sync(&fixture.session)
     .expect("session events read")
     .iter()
-    .find(|event| event["type"] == event_types::AGENT_MESSAGE && event[event_types::FROM_SESSION_NAME] == SENDER)
+    .find(|event| {
+      event["type"] == event_types::AGENT_MESSAGE && event[event_types::FROM_SESSION_NAME] == SENDER
+    })
     .expect("the command result wakes the session")["content"]
     .as_str()
     .expect("the event content is text")
@@ -568,7 +638,8 @@ async fn concurrent_http_approvals_return_one_202_and_one_409() {
   let fixture = fixture().await;
   let _home_env = use_home(fixture.home.path());
   let record = pending(&fixture, 1800);
-  let router = routes_with_runner(&fixture.features, &fixture.tasks.dispatch, held_verbatim_success);
+  let router =
+    routes_with_runner(&fixture.features, &fixture.tasks.dispatch, held_verbatim_success);
   let approve = || {
     api_request(
       Method::POST,
@@ -581,7 +652,8 @@ async fn concurrent_http_approvals_return_one_202_and_one_409() {
   let (first, second) = tokio::join!(router.clone().oneshot(approve()), router.oneshot(approve()));
   let first = first.expect("first approval answers");
   let second = second.expect("second approval answers");
-  let (accepted, conflict) = if first.status() == StatusCode::ACCEPTED { (first, second) } else { (second, first) };
+  let (accepted, conflict) =
+    if first.status() == StatusCode::ACCEPTED { (first, second) } else { (second, first) };
   let (status, value) = response_value(accepted).await;
   assert_eq!(status, StatusCode::ACCEPTED);
   assert_eq!(value["status"], "running");
@@ -599,7 +671,9 @@ async fn concurrent_http_approvals_return_one_202_and_one_409() {
 async fn a_wrong_password_ends_failed_after_one_attempt() {
   let fixture = fixture().await;
   let record = pending(&fixture, 1800);
-  approve_with(&fixture, &record.id, "wrong", wrong_password).await.expect("the approval is accepted");
+  approve_with(&fixture, &record.id, "wrong", wrong_password)
+    .await
+    .expect("the approval is accepted");
   let failed = settled(&fixture, &record.id).await;
   assert_eq!(failed.status, Status::Failed, "strict single attempt: no return to pending");
   assert_eq!(failed.exit_code, Some(1));
@@ -611,7 +685,8 @@ async fn a_second_approval_is_refused_with_conflict_and_the_command_runs_once() 
   let fixture = fixture().await;
   let record = pending(&fixture, 1800);
   approve_with(&fixture, &record.id, "pw", finished_ok).await.expect("the first approval runs");
-  let second = approve_with(&fixture, &record.id, "pw", finished_ok).await.expect_err("the second is refused");
+  let second =
+    approve_with(&fixture, &record.id, "pw", finished_ok).await.expect_err("the second is refused");
   assert_eq!(second, StatusCode::CONFLICT);
   settled(&fixture, &record.id).await;
 }
@@ -653,10 +728,14 @@ async fn a_mismatched_fingerprint_is_refused_and_the_request_stays_pending() {
 async fn an_expired_request_is_refused_and_notified_once_even_when_swept_again() {
   let fixture = fixture().await;
   let record = pending(&fixture, -5);
-  let refusal = approve_with(&fixture, &record.id, "pw", finished_ok).await.expect_err("an expired request is refused");
+  let refusal = approve_with(&fixture, &record.id, "pw", finished_ok)
+    .await
+    .expect_err("an expired request is refused");
   assert_eq!(refusal, StatusCode::CONFLICT);
   assert_eq!(status_of(&fixture, &record.id), Status::Expired);
-  expire_due_in(&fixture.features, &fixture.tasks.dispatch, fixture.home.path()).await.expect("the sweep runs");
+  expire_due_in(&fixture.features, &fixture.tasks.dispatch, fixture.home.path())
+    .await
+    .expect("the sweep runs");
   assert_eq!(messages(&fixture), 1, "one expiry message in total");
 }
 
@@ -666,14 +745,25 @@ async fn the_poller_sweep_expires_a_due_request_and_wakes_the_session_once() {
   let wakes = install_wake_recorder(&fixture.tasks);
   let due = pending(&fixture, -1);
   let open = pending(&fixture, 1800);
-  expire_due_in(&fixture.features, &fixture.tasks.dispatch, fixture.home.path()).await.expect("the sweep runs");
-  expire_due_in(&fixture.features, &fixture.tasks.dispatch, fixture.home.path()).await.expect("a second sweep runs");
+  expire_due_in(&fixture.features, &fixture.tasks.dispatch, fixture.home.path())
+    .await
+    .expect("the sweep runs");
+  expire_due_in(&fixture.features, &fixture.tasks.dispatch, fixture.home.path())
+    .await
+    .expect("a second sweep runs");
   assert_eq!(status_of(&fixture, &due.id), Status::Expired);
-  assert_eq!(status_of(&fixture, &open.id), Status::Pending, "a request inside its TTL is left alone");
+  assert_eq!(
+    status_of(&fixture, &open.id),
+    Status::Pending,
+    "a request inside its TTL is left alone"
+  );
   assert_eq!(messages(&fixture), 1);
   assert_eq!(
     wakes.launches(),
-    [Launch { session_id: fixture.session.clone(), input_types: vec![event_types::AGENT_MESSAGE.to_string()] }]
+    [Launch {
+      session_id: fixture.session.clone(),
+      input_types: vec![event_types::AGENT_MESSAGE.to_string()]
+    }]
   );
 }
 
@@ -694,7 +784,10 @@ async fn a_running_record_left_by_a_restart_is_interrupted_and_announced_once() 
   assert_eq!(messages(&fixture), 1);
   assert_eq!(
     wakes.launches(),
-    [Launch { session_id: fixture.session.clone(), input_types: vec![event_types::AGENT_MESSAGE.to_string()] }]
+    [Launch {
+      session_id: fixture.session.clone(),
+      input_types: vec![event_types::AGENT_MESSAGE.to_string()]
+    }]
   );
 }
 
@@ -716,10 +809,16 @@ async fn a_rejection_ends_the_request_and_a_second_decision_is_refused() {
     Err(response) => panic!("the first rejection was refused with {}", response.status()),
   };
   assert_eq!(rejected.status, Status::Rejected);
-  let again = reject_locked(&fixture.features, &fixture.tasks.dispatch, fixture.home.path(), &record.id, None)
-    .await
-    .expect("the second rejection runs")
-    .expect_err("a rejected request takes no second decision");
+  let again = reject_locked(
+    &fixture.features,
+    &fixture.tasks.dispatch,
+    fixture.home.path(),
+    &record.id,
+    None,
+  )
+  .await
+  .expect("the second rejection runs")
+  .expect_err("a rejected request takes no second decision");
   assert_eq!(again.status(), StatusCode::CONFLICT);
   assert_eq!(messages(&fixture), 1);
 }
@@ -752,5 +851,8 @@ fn the_listing_hides_a_request_that_ended_over_a_day_ago_and_deletes_one_over_a_
   let ids: Vec<&str> = shown.iter().map(|record| record.id.as_str()).collect();
   assert!(ids.contains(&recent.id.as_str()));
   assert!(!ids.contains(&stale.id.as_str()), "a request ended two days ago is not listed");
-  assert!(store::read(home.path(), &expired_file.id).expect("reads").is_none(), "a week-old file is deleted");
+  assert!(
+    store::read(home.path(), &expired_file.id).expect("reads").is_none(),
+    "a week-old file is deleted"
+  );
 }

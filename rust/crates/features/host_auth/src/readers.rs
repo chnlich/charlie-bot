@@ -29,13 +29,22 @@ pub fn host_logins(features: &FeatureContext) -> anyhow::Result<Vec<HostLogin>> 
 
 /// The host's record from a probe of `alias` now over a new connection. The verdict is written into the state, and a
 /// verdict that approves the host records the approval on its bound login.
-pub fn probe_alias_now<'a>(features: &'a FeatureContext, alias: &'a str) -> BoxFuture<'a, anyhow::Result<HostLogin>> {
+pub fn probe_alias_now<'a>(
+  features: &'a FeatureContext,
+  alias: &'a str,
+) -> BoxFuture<'a, anyhow::Result<HostLogin>> {
   Box::pin(async move {
     let state_path = state_path(features)?;
     let cfg = features.config.get()?;
     let logins = config::browser_logins(&cfg);
-    let answer =
-      host_auth::probe_alias_with(&state_path, &host_auth::ssh_config_path(), alias, &logins, probe_host_fresh).await?;
+    let answer = host_auth::probe_alias_with(
+      &state_path,
+      &host_auth::ssh_config_path(),
+      alias,
+      &logins,
+      probe_host_fresh,
+    )
+    .await?;
     Ok(answer.login)
   })
 }
@@ -56,7 +65,15 @@ pub fn host_row_check<'a>(
     let cfg = features.config.get()?;
     let logins = config::browser_logins(&cfg);
     let tailscale = config::tailscale_check_hosts(&cfg);
-    check_with(&state_path(features)?, &host_auth::ssh_config_path(), &logins, &tailscale, id, probe_host_fresh).await
+    check_with(
+      &state_path(features)?,
+      &host_auth::ssh_config_path(),
+      &logins,
+      &tailscale,
+      id,
+      probe_host_fresh,
+    )
+    .await
   })
 }
 
@@ -91,8 +108,7 @@ mod tests {
   use crate::test_support::round_slot_lock;
 
   const CONFIG: &str = "Host gpu-box-2\n  HostName gpu-box-2.example.internal\n";
-  const CHECK_OUTPUT: &str =
-    "# Tailscale SSH requires an additional check.\nTo authenticate, visit: https://login.example.net/a\n";
+  const CHECK_OUTPUT: &str = "# Tailscale SSH requires an additional check.\nTo authenticate, visit: https://login.example.net/a\n";
 
   #[tokio::test]
   async fn the_registry_check_answers_what_the_row_check_answers_and_names_its_probe_finding() {
@@ -103,9 +119,11 @@ mod tests {
     let state_path = dir.path().join("state.json");
     let probe = |_alias: String| async { Ok::<_, io::Error>((1, CHECK_OUTPUT.to_string())) };
 
-    let registry =
-      check_with(&state_path, &config, &[], &[], "host:gpu-box-2", probe).await.expect("the check answers");
-    let row_check = rows::check_row(&state_path, &config, &[], &[], "host:gpu-box-2", false, probe).await;
+    let registry = check_with(&state_path, &config, &[], &[], "host:gpu-box-2", probe)
+      .await
+      .expect("the check answers");
+    let row_check =
+      rows::check_row(&state_path, &config, &[], &[], "host:gpu-box-2", false, probe).await;
     let row_check = row_check.expect("the check answers");
     assert_eq!(registry, row_check, "the registry reader and the row route share one check");
     assert_eq!(
@@ -113,7 +131,9 @@ mod tests {
       Some((RowState::NeedsUser, Finding::Probe(ProbeStatus::NeedsInteractiveAuth))),
       "a host row answers the finding of its probe"
     );
-    let absent = check_with(&state_path, &config, &[], &[], "login:nobody", probe).await.expect("the check answers");
+    let absent = check_with(&state_path, &config, &[], &[], "login:nobody", probe)
+      .await
+      .expect("the check answers");
     assert_eq!(absent, None, "a login the table lacks has no check");
   }
 }

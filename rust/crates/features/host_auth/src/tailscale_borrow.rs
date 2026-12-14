@@ -23,7 +23,8 @@ use crate::readback_rule::{self, RuleFacts};
 pub const SKIP_REASON_KEY: &str = "skip_reason";
 
 /// The reason a listed host's entry records when its round finds no open master.
-pub const SKIP_REASON: &str = "no open ssh connection to this check-mode host, so it was not probed";
+pub const SKIP_REASON: &str =
+  "no open ssh connection to this check-mode host, so it was not probed";
 
 /// The limit of the master probe in seconds. A master that does not answer within it is an error of the check.
 const MASTER_PROBE_LIMIT_SEC: u64 = 10;
@@ -116,7 +117,12 @@ pub async fn master_closed(argv: &[String], facts: &RuleFacts) -> io::Result<boo
 /// and a probe that does not answer in time is an error.
 async fn master_open(probe: &[String]) -> io::Result<bool> {
   let mut command = Command::new(&probe[0]);
-  command.args(&probe[1..]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
+  command
+    .args(&probe[1..])
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .kill_on_drop(true);
   let status = tokio::time::timeout(Duration::from_secs(MASTER_PROBE_LIMIT_SEC), command.status())
     .await
     .map_err(|_| io::Error::new(ErrorKind::TimedOut, "the ssh master probe did not answer"))??;
@@ -211,9 +217,13 @@ mod tests {
   #[test]
   fn a_call_to_an_unlisted_host_or_a_program_other_than_ssh_has_no_probe() {
     assert_eq!(master_probe_argv(&argv(&["ssh", "-n", "host1", "true"]), &facts(&["host3"])), None);
-    assert_eq!(master_probe_argv(&argv(&["aws", "sts", "get-caller-identity"]), &facts(&["host3"])), None);
     assert_eq!(
-      master_probe_argv(&argv(&["ssh", "-n", "user@host3", "true"]), &facts(&["host3"])).map(|p| p.len()),
+      master_probe_argv(&argv(&["aws", "sts", "get-caller-identity"]), &facts(&["host3"])),
+      None
+    );
+    assert_eq!(
+      master_probe_argv(&argv(&["ssh", "-n", "user@host3", "true"]), &facts(&["host3"]))
+        .map(|p| p.len()),
       Some(5)
     );
   }
@@ -224,8 +234,15 @@ mod tests {
     let reuse = borrow.reuse_argv("host3");
     assert!(reuse.contains(&"ControlMaster=no".to_string()), "{reuse:?}");
     assert!(reuse.contains(&"ProxyCommand=false".to_string()), "{reuse:?}");
-    assert!(reuse.iter().any(|word| word.starts_with("ControlPath=") && word.ends_with("/%C")), "{reuse:?}");
-    assert_eq!(&reuse[reuse.len() - 2..], &["host3".to_string(), "true".to_string()], "the probe runs `true` there");
+    assert!(
+      reuse.iter().any(|word| word.starts_with("ControlPath=") && word.ends_with("/%C")),
+      "{reuse:?}"
+    );
+    assert_eq!(
+      &reuse[reuse.len() - 2..],
+      &["host3".to_string(), "true".to_string()],
+      "the probe runs `true` there"
+    );
     let check = borrow.check_argv("host3");
     assert_eq!(check.last().map(String::as_str), Some("host3"));
     assert!(check.contains(&"-O".to_string()) && check.contains(&"check".to_string()), "{check:?}");
@@ -253,11 +270,19 @@ mod tests {
 
   fn borrow_over(dir: &Path, check_exit: i32, hosts: &[&str]) -> Borrow {
     let hosts: Vec<String> = hosts.iter().map(|host| host.to_string()).collect();
-    Borrow { hosts, program: stand_in(dir, check_exit).display().to_string(), control_dir: dir.join("controlmasters") }
+    Borrow {
+      hosts,
+      program: stand_in(dir, check_exit).display().to_string(),
+      control_dir: dir.join("controlmasters"),
+    }
   }
 
   fn calls(dir: &Path) -> Vec<String> {
-    fs::read_to_string(dir.join("calls.log")).unwrap_or_default().lines().map(str::to_string).collect()
+    fs::read_to_string(dir.join("calls.log"))
+      .unwrap_or_default()
+      .lines()
+      .map(str::to_string)
+      .collect()
   }
 
   #[tokio::test]
@@ -268,7 +293,10 @@ mod tests {
       assert_eq!(alias, "host1");
       Ok::<_, io::Error>((0, "probed".to_string()))
     };
-    assert_eq!(borrow.answer(&probe, "host1").await.expect("the answer"), Some((0, "probed".to_string())));
+    assert_eq!(
+      borrow.answer(&probe, "host1").await.expect("the answer"),
+      Some((0, "probed".to_string()))
+    );
     assert!(calls(dir.path()).is_empty(), "an unlisted host runs no master probe");
   }
 
@@ -302,15 +330,17 @@ mod tests {
 
     let log = calls(dir.path());
     assert_eq!(log.len(), 2, "the check, then the probe over the master: {log:?}");
-    assert!(log[1].contains("ControlMaster=no") && log[1].contains("ProxyCommand=false"), "{log:?}");
+    assert!(
+      log[1].contains("ControlMaster=no") && log[1].contains("ProxyCommand=false"),
+      "{log:?}"
+    );
   }
 
   /// A state file with `login-a`, a listed host that last needed approval an hour ago, and `gpu-box-1`, an unlisted host
   /// that has never been probed. The ssh config names both.
   fn round_fixture(dir: &Path) -> (PathBuf, PathBuf, String) {
     let config = dir.join("ssh_config");
-    let hosts =
-      "Host login-a\n  HostName login-a.example.internal\nHost gpu-box-1\n  HostName gpu-box-1.example.internal\n";
+    let hosts = "Host login-a\n  HostName login-a.example.internal\nHost gpu-box-1\n  HostName gpu-box-1.example.internal\n";
     fs::write(&config, hosts).expect("the config writes");
     let state_path = dir.join("host_auth.json");
     let an_hour_ago = isoformat(timestamps::utc_now() - time::Duration::hours(1));
@@ -344,17 +374,33 @@ mod tests {
       async move { Ok::<_, io::Error>((0, String::new())) }
     };
 
-    host_auth::run_round_with_now(false, &state_path, &config, &[], &borrow, OffsetDateTime::now_utc(), probe)
-      .await
-      .expect("the round runs");
+    host_auth::run_round_with_now(
+      false,
+      &state_path,
+      &config,
+      &[],
+      &borrow,
+      OffsetDateTime::now_utc(),
+      probe,
+    )
+    .await
+    .expect("the round runs");
 
-    assert_eq!(*probed.lock().expect("the probe log"), ["gpu-box-1"], "only the unlisted host is probed");
+    assert_eq!(
+      *probed.lock().expect("the probe log"),
+      ["gpu-box-1"],
+      "only the unlisted host is probed"
+    );
     let log = calls(dir.path());
     assert_eq!(log.len(), 1, "the listed host ran the master check alone: {log:?}");
     let saved = load_state(&state_path);
     let entry = &host_auth::host_entries(&saved).expect("the entries read")[0];
     assert_eq!(entry["status"], json!(ProbeStatus::NeedsInteractiveAuth.as_str()), "{entry:?}");
-    assert_eq!(entry["detail"], json!("To authenticate, visit: https://login.example.net/a"), "{entry:?}");
+    assert_eq!(
+      entry["detail"],
+      json!("To authenticate, visit: https://login.example.net/a"),
+      "{entry:?}"
+    );
     assert_eq!(entry["last_probe_at"], json!(an_hour_ago), "the last probe time is kept");
     assert_eq!(entry[SKIP_REASON_KEY], json!(SKIP_REASON), "{entry:?}");
   }
@@ -365,17 +411,30 @@ mod tests {
     let dir = TempDir::new().expect("temporary directory");
     let (state_path, config, an_hour_ago) = round_fixture(dir.path());
     // Only the listed host is in the ssh config, so it is the round's only due host.
-    fs::write(&config, "Host login-a\n  HostName login-a.example.internal\n").expect("the config writes");
+    fs::write(&config, "Host login-a\n  HostName login-a.example.internal\n")
+      .expect("the config writes");
     let borrow = borrow_over(dir.path(), 255, &["login-a"]);
     let probe = |_alias: String| async { Ok::<_, io::Error>((0, String::new())) };
 
-    host_auth::run_round_with_now(false, &state_path, &config, &[], &borrow, OffsetDateTime::now_utc(), probe)
-      .await
-      .expect("the round runs");
+    host_auth::run_round_with_now(
+      false,
+      &state_path,
+      &config,
+      &[],
+      &borrow,
+      OffsetDateTime::now_utc(),
+      probe,
+    )
+    .await
+    .expect("the round runs");
 
     assert_eq!(calls(dir.path()).len(), 1, "the listed host ran the master check alone");
     let saved = load_state(&state_path);
-    assert_eq!(saved["probed_at"], json!(an_hour_ago), "no probe ran, so the header keeps its last probe time");
+    assert_eq!(
+      saved["probed_at"],
+      json!(an_hour_ago),
+      "no probe ran, so the header keeps its last probe time"
+    );
   }
 
   #[tokio::test]
@@ -386,16 +445,34 @@ mod tests {
     let borrow = borrow_over(dir.path(), 0, &["login-a"]);
     let probe = |_alias: String| async { Ok::<_, io::Error>((0, String::new())) };
 
-    host_auth::run_round_with_now(false, &state_path, &config, &[], &borrow, OffsetDateTime::now_utc(), probe)
-      .await
-      .expect("the round runs");
+    host_auth::run_round_with_now(
+      false,
+      &state_path,
+      &config,
+      &[],
+      &borrow,
+      OffsetDateTime::now_utc(),
+      probe,
+    )
+    .await
+    .expect("the round runs");
 
     let saved = load_state(&state_path);
     let entry = &host_auth::host_entries(&saved).expect("the entries read")[0];
     assert_eq!(entry["status"], json!(ProbeStatus::Ok.as_str()), "{entry:?}");
-    assert!(entry.get(SKIP_REASON_KEY).is_none(), "a probe that answers clears the skip reason: {entry:?}");
-    assert_ne!(saved["probed_at"], json!(an_hour_ago), "a probe that ran moves the header's last probe time");
+    assert!(
+      entry.get(SKIP_REASON_KEY).is_none(),
+      "a probe that answers clears the skip reason: {entry:?}"
+    );
+    assert_ne!(
+      saved["probed_at"],
+      json!(an_hour_ago),
+      "a probe that ran moves the header's last probe time"
+    );
     let log = calls(dir.path());
-    assert!(log.iter().any(|line| line.contains("ControlMaster=no")), "the probe ran over the master: {log:?}");
+    assert!(
+      log.iter().any(|line| line.contains("ControlMaster=no")),
+      "the probe ran over the master: {log:?}"
+    );
   }
 }

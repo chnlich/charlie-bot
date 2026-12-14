@@ -57,7 +57,11 @@ pub struct LoginFacts {
 }
 
 impl RuleFacts {
-  pub fn new(profile_home: PathBuf, logins: &[BrowserLoginConfig], tailscale_hosts: &[String]) -> Self {
+  pub fn new(
+    profile_home: PathBuf,
+    logins: &[BrowserLoginConfig],
+    tailscale_hosts: &[String],
+  ) -> Self {
     let logins = logins
       .iter()
       .map(|login| LoginFacts {
@@ -71,7 +75,10 @@ impl RuleFacts {
 }
 
 /// The facts of the running profile: its home, from the environment, and the logins.
-pub fn profile_facts(logins: &[BrowserLoginConfig], tailscale_hosts: &[String]) -> Result<RuleFacts, String> {
+pub fn profile_facts(
+  logins: &[BrowserLoginConfig],
+  tailscale_hosts: &[String],
+) -> Result<RuleFacts, String> {
   let home = charliebot_core::home::charliebot_home_dir().map_err(|error| format!("{error}"))?;
   Ok(RuleFacts::new(home, logins, tailscale_hosts))
 }
@@ -98,7 +105,10 @@ pub struct Refusal {
 impl Refusal {
   /// The row's Broken text for a check that the sandbox refused before it ran.
   pub fn check_text(&self) -> String {
-    format!("the check ran {} (rule {}), so the sandbox refused it before it ran", self.what, self.rule)
+    format!(
+      "the check ran {} (rule {}), so the sandbox refused it before it ran",
+      self.what, self.rule
+    )
   }
 }
 
@@ -156,7 +166,12 @@ pub fn judge_exec(
 }
 
 /// `walk`: judge one command, then the commands its wrapper or script runs, with the environment they inherit.
-fn walk(facts: &RuleFacts, argv: &[String], env: Vec<(String, String)>, scope: Scope) -> Result<(), Refusal> {
+fn walk(
+  facts: &RuleFacts,
+  argv: &[String],
+  env: Vec<(String, String)>,
+  scope: Scope,
+) -> Result<(), Refusal> {
   judge_one(facts, argv, &env, scope, None)?;
   let Some(program) = argv.first() else { return Ok(()) };
   let (name, _) = program_and_args(argv);
@@ -177,14 +192,25 @@ fn walk(facts: &RuleFacts, argv: &[String], env: Vec<(String, String)>, scope: S
   }
 }
 
-fn walk_if_any(facts: &RuleFacts, argv: Vec<String>, env: Vec<(String, String)>, scope: Scope) -> Result<(), Refusal> {
+fn walk_if_any(
+  facts: &RuleFacts,
+  argv: Vec<String>,
+  env: Vec<(String, String)>,
+  scope: Scope,
+) -> Result<(), Refusal> {
   if argv.is_empty() { Ok(()) } else { walk(facts, &argv, env, scope) }
 }
 
 /// `walk_script`: each simple command of a script, with the environment it inherits and its own assignments.
-fn walk_script(facts: &RuleFacts, script: &str, base_env: &[(String, String)], scope: Scope) -> Result<(), Refusal> {
-  let commands = readback_shell::commands(script)
-    .map_err(|error| refusal("R0", format!("a script the load check cannot read ({error})"), "sh"))?;
+fn walk_script(
+  facts: &RuleFacts,
+  script: &str,
+  base_env: &[(String, String)],
+  scope: Scope,
+) -> Result<(), Refusal> {
+  let commands = readback_shell::commands(script).map_err(|error| {
+    refusal("R0", format!("a script the load check cannot read ({error})"), "sh")
+  })?;
   for command in commands {
     let mut env = base_env.to_vec();
     env.extend(command.assignments);
@@ -215,8 +241,9 @@ fn judge_one(
   if let Scope::Local(view) = scope {
     match name {
       "ssh" | "scp" | "sftp" => {
-        let text = ssh_config_text(program, name, args, view, env, cwd)
-          .map_err(|error| refusal("R1", format!("{name} whose options cannot be read ({error})"), program))?;
+        let text = ssh_config_text(program, name, args, view, env, cwd).map_err(|error| {
+          refusal("R1", format!("{name} whose options cannot be read ({error})"), program)
+        })?;
         if ssh_value(&text, "batchmode") != Some("yes") {
           return Err(refusal("R1", format!("{name} with BatchMode no"), program));
         }
@@ -251,7 +278,8 @@ pub(crate) fn program_and_args(argv: &[String]) -> (&str, &[String]) {
   let Some(program) = argv.first() else { return ("", &[]) };
   let name = basename(program);
   let args = &argv[1..];
-  if name.starts_with("python") && args.first().is_some_and(|script| basename(script) == "hibe.py") {
+  if name.starts_with("python") && args.first().is_some_and(|script| basename(script) == "hibe.py")
+  {
     return ("hibe.py", &args[1..]);
   }
   (name, args)
@@ -274,7 +302,9 @@ fn login_form(name: &str, args: &[String]) -> Option<String> {
     "claude" if contains_run(args, &["auth", "login"]) => "claude auth login",
     "claude" if args.iter().any(|arg| arg == "setup-token") => "claude setup-token",
     "rancher" if contains_run(args, &["login"]) => "rancher login",
-    "rancher" if contains_run(args, &["token"]) && auth_provider(args) != Some("readbackNoLogin") => {
+    "rancher"
+      if contains_run(args, &["token"]) && auth_provider(args) != Some("readbackNoLogin") =>
+    {
       "rancher token without --auth-provider readbackNoLogin"
     }
     "hibe.py" if args.first().is_some_and(|arg| arg == "login") => "hibe.py login",
@@ -287,9 +317,12 @@ fn login_form(name: &str, args: &[String]) -> Option<String> {
 /// is the same plugin, which kubectl runs for an exec entry.
 fn kubelogin_form(name: &str, args: &[String]) -> Option<String> {
   let get_token_args = match name {
-    "kubelogin" | "kubectl-oidc_login" if args.first().is_some_and(|arg| arg == "get-token") => &args[1..],
+    "kubelogin" | "kubectl-oidc_login" if args.first().is_some_and(|arg| arg == "get-token") => {
+      &args[1..]
+    }
     "kubectl"
-      if args.first().is_some_and(|arg| arg == "oidc-login") && args.get(1).is_some_and(|arg| arg == "get-token") =>
+      if args.first().is_some_and(|arg| arg == "oidc-login")
+        && args.get(1).is_some_and(|arg| arg == "get-token") =>
     {
       &args[2..]
     }
@@ -355,7 +388,9 @@ fn auth_provider(args: &[String]) -> Option<&str> {
 
 /// Whether `args` holds `run` as consecutive words.
 fn contains_run(args: &[String], run: &[&str]) -> bool {
-  args.windows(run.len()).any(|window| window.iter().zip(run).all(|(arg, word)| arg.as_str() == *word))
+  args
+    .windows(run.len())
+    .any(|window| window.iter().zip(run).all(|(arg, word)| arg.as_str() == *word))
 }
 
 /// Whether two paths name one file, comparing them as the file system resolves them. A path that does not exist
@@ -371,7 +406,9 @@ fn canonical_or_self(path: &Path) -> PathBuf {
 /// Whether `argv` starts with the login's command: the same program, then the same arguments.
 fn starts_with_login(argv: &[String], login: &[String]) -> bool {
   let Some((login_program, login_args)) = login.split_first() else { return false };
-  argv.len() >= login.len() && &argv[1..login.len()] == login_args && same_program(&argv[0], login_program)
+  argv.len() >= login.len()
+    && &argv[1..login.len()] == login_args
+    && same_program(&argv[0], login_program)
 }
 
 /// Whether two program names are the same file. A bare name resolves through `PATH` as an exec does.
@@ -416,7 +453,8 @@ fn ssh_config_text(
     command.args(["-F", "none"]);
   } else {
     // `ssh -G` must resolve the same per-user config as the process at the held exec.
-    command.current_dir(cwd.expect("runtime ssh checks have the readback process's working directory"));
+    command
+      .current_dir(cwd.expect("runtime ssh checks have the readback process's working directory"));
     for key in [HOME_ENV, "PATH"] {
       match env_value(env, key) {
         Some(value) => {
@@ -429,7 +467,8 @@ fn ssh_config_text(
     }
   }
   command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-  let output = process_tree::run_tracked(&mut command).map_err(|error| format!("{ssh} -G did not run: {error}"))?;
+  let output = process_tree::run_tracked(&mut command)
+    .map_err(|error| format!("{ssh} -G did not run: {error}"))?;
   if !output.status.success() {
     return Err(format!("{ssh} -G exited with {}", output.status));
   }
@@ -438,26 +477,40 @@ fn ssh_config_text(
 
 /// The value of one option in `ssh -G` output, or `None` when the output names no such option.
 fn ssh_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
-  text.lines().find_map(|line| line.strip_prefix(key).and_then(|rest| rest.strip_prefix(' '))).map(str::trim)
+  text
+    .lines()
+    .find_map(|line| line.strip_prefix(key).and_then(|rest| rest.strip_prefix(' ')))
+    .map(str::trim)
 }
 
 /// The refusal of an ssh call to a Tailscale check-mode host that could open a connection of its own: a call that does
 /// not reuse an open master, or that copies to such a host by `scp` or `sftp`. The call reuses a master only when its
 /// effective `ControlMaster` is off (`ssh -G` prints `false`), its `ControlPath` names a socket, and its `ProxyCommand`
 /// is `false`, so a missing master ends the call with no connection.
-fn tailscale_reuse_refusal(name: &str, args: &[String], text: &str, hosts: &[String]) -> Option<String> {
+fn tailscale_reuse_refusal(
+  name: &str,
+  args: &[String],
+  text: &str,
+  hosts: &[String],
+) -> Option<String> {
   if name == "ssh" {
-    let host = ssh_destination(args).map(strip_user).filter(|host| hosts.iter().any(|known| known == host))?;
+    let host = ssh_destination(args)
+      .map(strip_user)
+      .filter(|host| hosts.iter().any(|known| known == host))?;
     let reuses_master = matches!(ssh_value(text, "controlmaster"), Some("no" | "false"))
       && ssh_value(text, "controlpath").is_some_and(|path| path != "none")
       && ssh_value(text, "proxycommand") == Some("false");
-    return (!reuses_master)
-      .then(|| format!("ssh to the Tailscale check-mode host {host} that does not only reuse an open master"));
+    return (!reuses_master).then(|| {
+      format!("ssh to the Tailscale check-mode host {host} that does not only reuse an open master")
+    });
   }
   args.iter().filter(|arg| !arg.starts_with('-')).find_map(|arg| {
     let (dest, _) = arg.split_once(':')?;
     let host = strip_user(dest);
-    hosts.iter().any(|known| known == host).then(|| format!("{name} to the Tailscale check-mode host {host}"))
+    hosts
+      .iter()
+      .any(|known| known == host)
+      .then(|| format!("{name} to the Tailscale check-mode host {host}"))
   })
 }
 
@@ -480,8 +533,10 @@ pub(crate) fn ssh_destination_index(args: &[String]) -> usize {
       break;
     }
     let flags: Vec<char> = arg[1..].chars().collect();
-    let takes_next =
-      flags.iter().position(|flag| TAKES_VALUE.contains(*flag)).is_some_and(|position| position + 1 == flags.len());
+    let takes_next = flags
+      .iter()
+      .position(|flag| TAKES_VALUE.contains(*flag))
+      .is_some_and(|position| position + 1 == flags.len());
     index += if takes_next { 2 } else { 1 };
   }
   index
@@ -504,7 +559,11 @@ fn env_wrapped(argv: &[String], base: Env) -> Result<(Vec<String>, Env), Refusal
       break;
     }
     if arg.starts_with("--split-string") {
-      return Err(refusal("R0", "env -S, which splits a string the load check cannot read".to_string(), "env"));
+      return Err(refusal(
+        "R0",
+        "env -S, which splits a string the load check cannot read".to_string(),
+        "env",
+      ));
     }
     if let Some(name) = arg.strip_prefix("--unset=") {
       env.retain(|(key, _)| key != name);
@@ -518,7 +577,11 @@ fn env_wrapped(argv: &[String], base: Env) -> Result<(Vec<String>, Env), Refusal
       for (position, flag) in indexed_flags {
         match flag {
           'S' => {
-            return Err(refusal("R0", "env -S, which splits a string the load check cannot read".to_string(), "env"));
+            return Err(refusal(
+              "R0",
+              "env -S, which splits a string the load check cannot read".to_string(),
+              "env",
+            ));
           }
           'i' => env.clear(),
           'u' | 'C' => {

@@ -60,12 +60,20 @@ pub fn routes(features: &Arc<FeatureContext>, dispatch: &Arc<Dispatcher>) -> Rou
   routes_with_runner(features, dispatch, run_sudo)
 }
 
-fn routes_with_runner(features: &Arc<FeatureContext>, dispatch: &Arc<Dispatcher>, run: RunFn) -> Router {
+fn routes_with_runner(
+  features: &Arc<FeatureContext>,
+  dispatch: &Arc<Dispatcher>,
+  run: RunFn,
+) -> Router {
   Router::new()
     .route(REQUESTS_PATH, refuse_other_methods(axum::routing::get(list).post(create), "GET, POST"))
     .route("/api/host-auth/sudo-requests/{id}/approve", post_only(approve))
     .route("/api/host-auth/sudo-requests/{id}/reject", post_only(reject))
-    .with_state(SudoApiState { features: Arc::clone(features), dispatch: Arc::clone(dispatch), run })
+    .with_state(SudoApiState {
+      features: Arc::clone(features),
+      dispatch: Arc::clone(dispatch),
+      run,
+    })
 }
 
 /// The paths the sudo routes answer, for the trailing-slash redirect.
@@ -132,7 +140,9 @@ async fn create(State(state): State<SudoApiState>, headers: HeaderMap, body: Byt
   };
   let request: CreateRequest = match serde_json::from_slice(&body) {
     Ok(request) => request,
-    Err(error) => return refused(StatusCode::BAD_REQUEST, &format!("the request body is invalid: {error}")),
+    Err(error) => {
+      return refused(StatusCode::BAD_REQUEST, &format!("the request body is invalid: {error}"));
+    }
   };
   if caller.claims().is_some_and(|claims| claims.session_id != request.session_id) {
     return refused(StatusCode::FORBIDDEN, "the run token belongs to another session");
@@ -178,7 +188,11 @@ struct ListQuery {
 
 /// `GET /api/host-auth/sudo-requests`: the active requests and the ones that ended within 24 hours, newest first. An
 /// agent sees only its own session, and a foreign `session_id` is refused.
-async fn list(State(state): State<SudoApiState>, headers: HeaderMap, Query(query): Query<ListQuery>) -> Response {
+async fn list(
+  State(state): State<SudoApiState>,
+  headers: HeaderMap,
+  Query(query): Query<ListQuery>,
+) -> Response {
   let features = &state.features;
   let caller = match resolve_caller(&headers, features) {
     Ok(caller) => caller,
@@ -187,7 +201,10 @@ async fn list(State(state): State<SudoApiState>, headers: HeaderMap, Query(query
   let session = match caller.claims() {
     Some(claims) => match query.session_id {
       Some(requested) if requested != claims.session_id => {
-        return refused(StatusCode::FORBIDDEN, "an agent run lists only its own session's requests");
+        return refused(
+          StatusCode::FORBIDDEN,
+          "an agent run lists only its own session's requests",
+        );
       }
       _ => Some(claims.session_id.clone()),
     },
@@ -208,11 +225,16 @@ async fn list(State(state): State<SudoApiState>, headers: HeaderMap, Query(query
 
 /// The records a listing shows: every active request, and the finished ones that ended within 24 hours. A finished
 /// request older than 7 days is deleted. Newest first.
-fn visible(home: &Path, session: Option<&str>, now: OffsetDateTime) -> anyhow::Result<Vec<SudoRecord>> {
+fn visible(
+  home: &Path,
+  session: Option<&str>,
+  now: OffsetDateTime,
+) -> anyhow::Result<Vec<SudoRecord>> {
   let mut shown = Vec::new();
   for record in store::list(home)? {
     if !record.status.is_active() {
-      let ended = timestamps::parse(record.finished_at.as_deref().unwrap_or(record.created_at.as_str()))?;
+      let ended =
+        timestamps::parse(record.finished_at.as_deref().unwrap_or(record.created_at.as_str()))?;
       let age = (now - ended).whole_seconds();
       if age > RETAIN_SEC {
         store::remove(home, &record.id)?;
@@ -252,18 +274,26 @@ async fn approve(
     Err(response) => return response,
   };
   if !caller.is_operator() {
-    return refused(StatusCode::FORBIDDEN, "approving a sudo request requires operator credentials");
+    return refused(
+      StatusCode::FORBIDDEN,
+      "approving a sudo request requires operator credentials",
+    );
   }
   let body: ApproveBody = match serde_json::from_slice(&body) {
     Ok(body) => body,
-    Err(error) => return refused(StatusCode::BAD_REQUEST, &format!("the request body is invalid: {error}")),
+    Err(error) => {
+      return refused(StatusCode::BAD_REQUEST, &format!("the request body is invalid: {error}"));
+    }
   };
   if body.password.as_bytes().is_empty()
     || body.password.as_bytes().contains(&b'\n')
     || body.password.as_bytes().contains(&b'\r')
     || body.password.as_bytes().contains(&0)
   {
-    return refused(StatusCode::BAD_REQUEST, "the password is empty or holds a line break or a NUL byte");
+    return refused(
+      StatusCode::BAD_REQUEST,
+      "the password is empty or holds a line break or a NUL byte",
+    );
   }
   if !is_valid_id(&id) {
     return refused(StatusCode::NOT_FOUND, "no such sudo request");
@@ -272,7 +302,17 @@ async fn approve(
     Ok(home) => home,
     Err(error) => return failure(error),
   };
-  match start_execution(features, &state.dispatch, &home, &id, body.password, &body.expected_sha256, state.run).await {
+  match start_execution(
+    features,
+    &state.dispatch,
+    &home,
+    &id,
+    body.password,
+    &body.expected_sha256,
+    state.run,
+  )
+  .await
+  {
     Ok(Ok(record)) => responses::json(StatusCode::ACCEPTED, &json!(record)),
     Ok(Err(response)) => response,
     Err(error) => failure(error),
@@ -295,7 +335,10 @@ async fn start_execution(
     return Ok(Err(refused(StatusCode::NOT_FOUND, "no such sudo request")));
   };
   if record.status != Status::Pending {
-    return Ok(Err(refused(StatusCode::CONFLICT, &format!("request {id} is {}", status_word(record.status)))));
+    return Ok(Err(refused(
+      StatusCode::CONFLICT,
+      &format!("request {id} is {}", status_word(record.status)),
+    )));
   }
   let now = timestamps::utc_now();
   if is_due(&record, now)? {
@@ -303,21 +346,35 @@ async fn start_execution(
     return Ok(Err(refused(StatusCode::CONFLICT, &format!("request {id} is expired"))));
   }
   if record.sha256 != expected_sha256 {
-    return Ok(Err(refused(StatusCode::CONFLICT, "the command no longer matches the fingerprint that was shown")));
+    return Ok(Err(refused(
+      StatusCode::CONFLICT,
+      "the command no longer matches the fingerprint that was shown",
+    )));
   }
   record.status = Status::Running;
   record.decided_at = Some(rfc3339(now));
   store::write(home, &record)?;
   let started = record.clone();
-  tokio::spawn(execute(Arc::clone(features), Arc::clone(dispatch), home.to_path_buf(), record, password, run));
+  tokio::spawn(execute(
+    Arc::clone(features),
+    Arc::clone(dispatch),
+    home.to_path_buf(),
+    record,
+    password,
+    run,
+  ));
   Ok(Ok(started))
 }
 
 /// The production executor: the command runs as root on the record's host, through the channel that `sudo_exec` picks.
-fn run_sudo(record: SudoRecord, password: ZeroizingBytes) -> BoxFuture<'static, anyhow::Result<Outcome>> {
+fn run_sudo(
+  record: SudoRecord,
+  password: ZeroizingBytes,
+) -> BoxFuture<'static, anyhow::Result<Outcome>> {
   Box::pin(async move {
     let local = sudo_exec::local_hostname()?;
-    let (program, args) = sudo_exec::invocation(&record.host, &local, &record.command, record.timeout_sec);
+    let (program, args) =
+      sudo_exec::invocation(&record.host, &local, &record.command, record.timeout_sec);
     sudo_exec::run(&program, &args, password, record.timeout_sec).await
   })
 }
@@ -356,7 +413,8 @@ async fn finish(
   summary: String,
 ) -> anyhow::Result<()> {
   let _guard = lock::acquire(id).await;
-  let mut record = store::read(home, id)?.ok_or_else(|| anyhow::anyhow!("request {id} vanished while it ran"))?;
+  let mut record =
+    store::read(home, id)?.ok_or_else(|| anyhow::anyhow!("request {id} vanished while it ran"))?;
   record.status = status;
   record.exit_code = exit_code;
   record.output_summary = Some(summary);
@@ -386,14 +444,19 @@ async fn reject(
     Err(response) => return response,
   };
   if !caller.is_operator() {
-    return refused(StatusCode::FORBIDDEN, "rejecting a sudo request requires operator credentials");
+    return refused(
+      StatusCode::FORBIDDEN,
+      "rejecting a sudo request requires operator credentials",
+    );
   }
   let body: RejectBody = if body.is_empty() {
     RejectBody::default()
   } else {
     match serde_json::from_slice(&body) {
       Ok(body) => body,
-      Err(error) => return refused(StatusCode::BAD_REQUEST, &format!("the request body is invalid: {error}")),
+      Err(error) => {
+        return refused(StatusCode::BAD_REQUEST, &format!("the request body is invalid: {error}"));
+      }
     }
   };
   if !is_valid_id(&id) {
@@ -422,7 +485,10 @@ async fn reject_locked(
     return Ok(Err(refused(StatusCode::NOT_FOUND, "no such sudo request")));
   };
   if record.status != Status::Pending {
-    return Ok(Err(refused(StatusCode::CONFLICT, &format!("request {id} is {}", status_word(record.status)))));
+    return Ok(Err(refused(
+      StatusCode::CONFLICT,
+      &format!("request {id} is {}", status_word(record.status)),
+    )));
   }
   let now = timestamps::utc_now();
   if is_due(&record, now)? {
@@ -449,7 +515,9 @@ async fn expire_locked(
   record.finished_at = Some(rfc3339(now));
   match store::write(home, record) {
     Ok(()) => notify_logged(features, dispatch, record, None).await,
-    Err(error) => tracing::error!(request = %record.id, error = format!("{error:#}"), "sudo_request_expire_failed"),
+    Err(error) => {
+      tracing::error!(request = %record.id, error = format!("{error:#}"), "sudo_request_expire_failed")
+    }
   }
 }
 
@@ -460,7 +528,11 @@ pub async fn expire_due(features: &FeatureContext, dispatch: &Dispatcher) -> any
 }
 
 /// `expire_due` over the request directory of `home`.
-async fn expire_due_in(features: &FeatureContext, dispatch: &Dispatcher, home: &Path) -> anyhow::Result<()> {
+async fn expire_due_in(
+  features: &FeatureContext,
+  dispatch: &Dispatcher,
+  home: &Path,
+) -> anyhow::Result<()> {
   let now = timestamps::utc_now();
   for candidate in store::list(home)? {
     if candidate.status != Status::Pending || !is_due(&candidate, now)? {
@@ -479,12 +551,19 @@ async fn expire_due_in(features: &FeatureContext, dispatch: &Dispatcher, home: &
 
 /// At service start: a request that was `running` when the server stopped did not finish, so it is marked `interrupted`
 /// and never retried.
-pub async fn recover_interrupted(features: &FeatureContext, dispatch: &Dispatcher) -> anyhow::Result<()> {
+pub async fn recover_interrupted(
+  features: &FeatureContext,
+  dispatch: &Dispatcher,
+) -> anyhow::Result<()> {
   recover_interrupted_in(features, dispatch, &home()?).await
 }
 
 /// `recover_interrupted` over the request directory of `home`.
-async fn recover_interrupted_in(features: &FeatureContext, dispatch: &Dispatcher, home: &Path) -> anyhow::Result<()> {
+async fn recover_interrupted_in(
+  features: &FeatureContext,
+  dispatch: &Dispatcher,
+  home: &Path,
+) -> anyhow::Result<()> {
   for candidate in store::list(home)? {
     if candidate.status != Status::Running {
       continue;
@@ -516,7 +595,12 @@ async fn notify(
     Some(note) => note.to_string(),
     None => default_detail(record),
   };
-  let content = format!("Sudo request {} on {} is {}: {detail}", record.id, record.host, status_word(record.status));
+  let content = format!(
+    "Sudo request {} on {} is {}: {detail}",
+    record.id,
+    record.host,
+    status_word(record.status)
+  );
   let event = json!({
     "type": event_types::AGENT_MESSAGE,
     "content": content,
@@ -535,15 +619,24 @@ fn default_detail(record: &SudoRecord) -> String {
       format!("exit code {code}.\n{}", record.output_summary.as_deref().unwrap_or_default())
     }
     Status::Rejected => "rejected by the operator; the command did not run".to_string(),
-    Status::Expired => format!("no decision within {SUDO_REQUEST_TTL_SEC} seconds; the command did not run"),
-    Status::Interrupted => "the server restarted while the command ran; it is not retried".to_string(),
+    Status::Expired => {
+      format!("no decision within {SUDO_REQUEST_TTL_SEC} seconds; the command did not run")
+    }
+    Status::Interrupted => {
+      "the server restarted while the command ran; it is not retried".to_string()
+    }
     Status::Pending | Status::Running => "still awaiting a decision or running".to_string(),
   }
 }
 
 /// Notifies the session of an ended request. A failure is logged, not raised: the record is already written, so the
 /// request's outcome stands and the session is simply not woken.
-async fn notify_logged(features: &FeatureContext, dispatch: &Dispatcher, record: &SudoRecord, note: Option<&str>) {
+async fn notify_logged(
+  features: &FeatureContext,
+  dispatch: &Dispatcher,
+  record: &SudoRecord,
+  note: Option<&str>,
+) {
   if let Err(error) = notify(features, dispatch, record, note).await {
     tracing::error!(request = %record.id, error = format!("{error:#}"), "sudo_request_notify_failed");
   }

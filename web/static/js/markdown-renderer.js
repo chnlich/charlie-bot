@@ -601,7 +601,9 @@ function statusBlockParagraphLines(text) {
     const code = typeof token === 'object' ? token.text : token;
     const lang = (typeof token === 'object' ? token.lang : arguments[1]) || '';
     const trimmed = code.replace(/\n$/, '');
-    const resolvedLang = (lang && hljs.getLanguage(lang)) ? lang : '';
+    // Before the library loads no language resolves. The deferred path keeps the raw language, and the flush resolves it
+    // once the library is in. A direct render takes the plain branch below until then.
+    const resolvedLang = (lang && highlightReady() && hljs.getLanguage(lang)) ? lang : '';
     // The growing tail skips by token identity. recordCodeTokens recorded this
     // parse's code tokens in document order, and the unterminated block is the
     // last of them. Its raw not ending on a closing fence says it never
@@ -620,7 +622,7 @@ function statusBlockParagraphLines(text) {
     if (deferCodeHighlights && !isGrowingTail) {
       const id = String(++deferredSeq);
       deferredBlocks.set(id, {
-        lang: resolvedLang,
+        lang,
         code: trimmed,
         text: deferredBodyText,
         displayLang,
@@ -628,6 +630,11 @@ function statusBlockParagraphLines(text) {
         plainBlock: codeBlockHtml(displayLang, isMarkdown, escapeText(trimmed), id),
       });
       return codeBlockHtml(displayLang, isMarkdown, escapeText(trimmed), id);
+    }
+    if (!highlightReady()) {
+      requestHighlight();
+      const plain = isGrowingTail ? escapeStreamTail(trimmed) : escapeText(trimmed);
+      return codeBlockHtml(displayLang, isMarkdown, plain, null);
     }
     const run = () => (resolvedLang
       ? hljs.highlight(trimmed, { language: resolvedLang }).value

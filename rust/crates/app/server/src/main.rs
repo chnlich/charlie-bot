@@ -30,6 +30,7 @@ mod etag;
 mod gzip;
 mod home_fence;
 mod inline_js;
+mod lazy_highlight;
 mod listener;
 mod memory_accounting;
 mod request_log;

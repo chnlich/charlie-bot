@@ -446,11 +446,13 @@ pub fn select(
   candidates.retain(|term| !cold_read_context::explained(visible, &term.text, first_starts[&term.text]));
   // A marked term is decided by its first occurrence outside quotes, as a listed agent-work term is: a gloss after it
   // explains it, and a marked term without one reaches the judge, whatever its words. A marked known term is decided
-  // from the vocabulary block. The everyday-phrase and dictionary filters stand for the proposal's terms only. An id is
-  // code's finding, so it is never a candidate, and the user's own quoted words stay exempt.
+  // from the vocabulary block. The everyday-phrase and dictionary filters stand for the proposal's terms only. A marked
+  // number or identifier that the text explains from its context is no candidate, as on the other paths: the marking
+  // does not make it a coined term. An id is code's finding, so it is never a candidate, and the user's own quoted
+  // words stay exempt.
   for term in marked {
     let Some(&start) = whole_word_hits(&masked, term).first() else { continue };
-    if !glossed_at(visible, start + term.len()) {
+    if !glossed_at(visible, start + term.len()) && !cold_read_context::explained(visible, term, start) {
       candidates.push(Term { text: term.clone(), start });
     }
   }
@@ -633,8 +635,8 @@ mod tests {
   }
 
   #[test]
-  fn a_number_in_a_unit_the_text_defined_is_explained_when_its_clause_gives_its_role() {
-    // Every set24 form: a number and its unit word, a bare number, a range and a sum; each clause gives its role.
+  fn a_number_in_a_unit_the_text_defined_is_explained_when_its_sentence_gives_its_role() {
+    // Every set24 form: a number and its unit word, a bare number, a range and a sum; each sentence gives its role.
     let visible = "200K token 的上下文上限（一次对话最多装 200K token）。余量只有约 8–18K token，一份稍大的材料就会越线。\
       压缩后第 1 次调用约 61K token，每次涨 44–49K token，一次涨约 59K token：第 3 次约 149–159K token，\
       又一次约 179K token，之前模拟过上限约 161K token，压缩后第 1 次调用约 61K，推算第 3 次约 61 + 2×(44–49) = 149–159K token";
@@ -643,12 +645,34 @@ mod tests {
   }
 
   #[test]
+  fn a_marked_number_or_identifier_that_the_text_explains_is_no_candidate() {
+    // The page marks each number in bold or code at its first use. The marking does not make the number a coined term.
+    let visible = "200K 的上下文上限（一次对话最多装 200K token）。压缩后第 1 次调用约 61K token，第 3 次约 149–159K token，\
+      又一次约 179K token。12-14 失败的、名为 improve-decoupling 的那一轮的实测";
+    let marked = ["200K token", "61K token", "149–159K token", "179K token", "improve-decoupling"];
+    let (findings, candidates) = decided(visible, &marked, &[]);
+    assert!(findings.is_empty(), "{findings:?}");
+    // The first 200K defines nothing before it, so it stays a candidate; every marked term after it is explained.
+    assert_eq!(candidates, ["200K"]);
+  }
+
+  #[test]
   fn a_number_in_a_unit_the_text_did_not_define_or_with_no_role_stays_a_candidate() {
-    // M is defined nowhere in the text, and 6K's clause is empty: only the 200K definition stands.
+    // M is defined nowhere in the text, and 6K's sentence is empty: only the 200K definition stands.
     let (_, candidates) = decided("200K token 的上限；之前模拟过约 40M token", &[], &[]);
     assert!(candidates.contains(&"40M token".to_string()), "{candidates:?}");
-    let (_, candidates) = decided("200K token 的上限，6K", &[], &[]);
+    let (_, candidates) = decided("200K token 的上限。6K", &[], &[]);
     assert!(candidates.contains(&"6K".to_string()), "{candidates:?}");
+  }
+
+  #[test]
+  fn a_number_in_a_formula_takes_the_role_its_sentence_gives_before_the_formula() {
+    // The 179K sits after a formula `61 + 2×59 =`, which adds no Han characters: the wording before its colon gives
+    // its role. The page run showed this miss: the first visible 149–159K sat in a formula sentence and stayed a
+    // candidate.
+    let visible = "200K token 的上限。压缩后第 1 次调用约 61K token。推算，偏大的一轮：61 + 2×59 = 179K token";
+    let (_, candidates) = decided(visible, &[], &[]);
+    assert_eq!(candidates, ["200K token"]);
   }
 
   #[test]
@@ -667,6 +691,15 @@ mod tests {
   fn a_bare_identifier_with_no_naming_noun_stays_a_candidate() {
     let (_, candidates) = decided("（improve-decoupling）的实测；improve-decoupling 也是", &[], &[]);
     assert_eq!(candidates, ["improve-decoupling"]);
+  }
+
+  #[test]
+  fn a_bare_identifier_in_parentheses_after_a_verb_stays_a_candidate() {
+    // 定 is a verb: the Han character before the parenthesis does not make the identifier a noun phrase's name.
+    let visible = "限额不算要登录已由你定（T1915）";
+    let (findings, candidates) = decided(visible, &["T1915"], &[]);
+    assert!(findings.is_empty(), "{findings:?}");
+    assert_eq!(candidates, ["T1915"]);
   }
 
   #[test]

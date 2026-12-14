@@ -1,16 +1,18 @@
 //! The candidates that the visible text explains from its own context, so the judge never votes on them. A number in a
-//! unit that the text already defined is explained when its clause gives the number's role. An identifier is explained
-//! when a noun phrase names it: in parentheses directly after a Han character, or after a naming phrase and before 的.
+//! unit that the text already defined is explained when its sentence gives the number's role. An identifier is
+//! explained when a noun phrase names it: in parentheses after a noun phrase that a demonstrative opens, or after a
+//! naming phrase and before 的.
 //! `cold_read_opening_terms::select` asks each candidate's first occurrence, so one text gets one decision.
 
 use crate::cold_read_opening_terms::identifier_shaped;
 use crate::cold_read_segment::is_han;
 
-/// The characters that end a clause. A number's role is the wording between the last one and the number.
-const CLAUSE_MARKS: [char; 19] =
-  ['。', '！', '？', '；', '，', '、', '：', ':', ';', ',', '（', '）', '(', ')', '「', '」', '“', '”', '"'];
+/// The characters that end a sentence. A number's role is the wording between the last one and the number.
+const SENTENCE_MARKS: [char; 5] = ['。', '！', '？', '；', '\n'];
 /// The phrases that introduce an identifier before the noun phrase it names.
 const NAMING_PHRASES: [&str; 3] = ["名为", "称为", "叫"];
+/// The demonstratives that open a noun phrase of two or three Han characters, as 那 opens 那一轮.
+const DEMONSTRATIVES: [char; 6] = ['这', '那', '该', '此', '某', '本'];
 
 /// Whether the visible text explains the candidate `text`, whose first occurrence starts at byte `start`, from its
 /// context. `start` is a char boundary of `visible` where `text` stands.
@@ -35,23 +37,24 @@ fn counted_unit(token: &str) -> Option<&str> {
   (number_ok && unit.chars().all(|c| c.is_ascii_alphabetic())).then_some(unit)
 }
 
-/// Whether `text` is a number in a unit that an earlier counted token of `before` also has, and whose clause gives the
-/// number's role. A number in a unit that nothing before it defines stays a candidate.
+/// Whether `text` is a number in a unit that an earlier counted token of `before` also has, and whose sentence gives
+/// the number's role. A number in a unit that nothing before it defines stays a candidate.
 fn number_in_defined_unit(before: &str, text: &str) -> bool {
   let Some(unit) = tokens(text).next().and_then(counted_unit) else { return false };
   let defined = tokens(before).filter_map(counted_unit).any(|earlier| earlier == unit);
-  defined && clause_gives_role(before)
+  defined && sentence_gives_role(before)
 }
 
-/// Whether the clause that `before` ends with, from its last clause mark, holds at least two Han characters: the
-/// wording that says what the number counts.
-fn clause_gives_role(before: &str) -> bool {
-  let clause = before.rsplit(|c: char| CLAUSE_MARKS.contains(&c)).next().unwrap_or_default();
-  clause.chars().filter(|&c| is_han(c)).count() >= 2
+/// Whether the sentence that `before` ends with, from its last sentence mark, holds at least two Han characters: the
+/// wording that says what the number counts. A formula such as `61 + 2×59 = ` adds no Han characters, so the wording
+/// before its colon counts.
+fn sentence_gives_role(before: &str) -> bool {
+  let sentence = before.rsplit(|c: char| SENTENCE_MARKS.contains(&c)).next().unwrap_or_default();
+  sentence.chars().filter(|&c| is_han(c)).count() >= 2
 }
 
-/// Whether `text` is an identifier that a noun phrase names: directly inside parentheses after a Han character, or
-/// introduced by a naming phrase and followed by 的 and a Han character.
+/// Whether `text` is an identifier that a noun phrase names: directly inside parentheses after a noun phrase that a
+/// demonstrative opens, or introduced by a naming phrase and followed by 的 and a Han character.
 fn identifier_named_by_noun(before: &str, text: &str, after: &str) -> bool {
   if text.contains(char::is_whitespace) || !identifier_shaped(text) {
     return false;
@@ -59,10 +62,15 @@ fn identifier_named_by_noun(before: &str, text: &str, after: &str) -> bool {
   parenthesized_after_noun(before, after) || named_before_noun(before, after)
 }
 
-/// Whether the identifier stands directly inside （） or (), and the opening bracket follows a Han character.
+/// Whether the identifier stands directly inside （） or (), and the Han characters before the opening bracket form
+/// a noun phrase that a demonstrative opens: 那一轮, 这条线. A verb before the bracket, as in 已由你定（T1915）, opens none.
 fn parenthesized_after_noun(before: &str, after: &str) -> bool {
   let Some(noun) = before.strip_suffix(|c: char| c == '（' || c == '(') else { return false };
-  noun.chars().next_back().is_some_and(is_han) && (after.starts_with('）') || after.starts_with(')'))
+  let mut tail: Vec<char> = noun.chars().rev().take_while(|&c| is_han(c)).take(3).collect();
+  tail.reverse();
+  let opens_noun_phrase =
+    [2, 3].iter().any(|&len| tail.len() >= len && DEMONSTRATIVES.contains(&tail[tail.len() - len]));
+  opens_noun_phrase && (after.starts_with('）') || after.starts_with(')'))
 }
 
 /// Whether a naming phrase, with optional spaces, comes before the identifier, and 的 with a Han character after it.

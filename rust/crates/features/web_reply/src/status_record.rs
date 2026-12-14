@@ -1,11 +1,12 @@
 //! The stored web status of a session: the `WebStatus` record, the keys it is stored under, and the write gate that
 //! holds each `web_status` metadata write to that record's shape.
 //!
-//! `status.rs` sets and reads the record. `entry.rs` registers `validate_session_fields` with the metadata slot of the
+//! `status.rs` sets the record. `read_stored` and `stored_goal` read it here, as a leaf that the reply's probe inputs can
+//! reach without the status module. `entry.rs` registers `validate_session_fields` with the metadata slot of the
 //! `web_status` field, so every write to that field passes the gate.
 
 use charliebot_core::event_types;
-use charliebot_store::metadata::UtcDateTime;
+use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -71,6 +72,23 @@ pub(crate) fn effective_waiting(status: &WebStatus) -> Vec<WaitingItem> {
 pub(crate) fn shown_since(item: &WaitingItem, confirmed_at: Option<UtcDateTime>) -> UtcDateTime {
   let since = item.since.expect("an effective waiting item carries its start time");
   confirmed_at.map_or(since, |confirmed| confirmed.max(since))
+}
+
+/// The status a session stores, or `None` before its first set. An unreadable status is an error that names the session.
+pub(crate) fn read_stored(meta: &SessionMetadata) -> anyhow::Result<Option<WebStatus>> {
+  match meta.extra.get(event_types::WEB_STATUS) {
+    None | Some(Value::Null) => Ok(None),
+    Some(value) => Ok(Some(
+      serde_json::from_value(value.clone())
+        .map_err(|error| anyhow::anyhow!("session {} holds an unreadable web status: {error}", meta.id))?,
+    )),
+  }
+}
+
+/// The status Goal text the session stores, or `None` before it sets one. An unreadable status is an error that names
+/// the session.
+pub(crate) fn stored_goal(meta: &SessionMetadata) -> anyhow::Result<Option<String>> {
+  Ok(read_stored(meta)?.and_then(|status| status.goal))
 }
 
 /// The write gate of the web reply session fields. A `web_status` value that is neither null nor a stored status

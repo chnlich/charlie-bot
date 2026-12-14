@@ -8,7 +8,9 @@
 //! hits <page>                          every whole-word hit of a listed agent-work term outside quotes, no model call
 //! logread <session_dir> <segments>     times the log read over the quoted segments (one per line of the file)
 //! raw <prompt_file>                    one light probe of a prompt file, through the probe backend
-//! reply <text_file>                    the reply check's production input (reply_probe_input, READER VOCABULARY)
+//! reply <text_file> <turn_file> <message_file|-> <goal_file|->
+//!                                      the reply check's production input (reply_probe_input, READER VOCABULARY, TURN
+//!                                      RECORD, and the USER MESSAGE and SESSION GOAL blocks when their files are given)
 //! now <text_file>                      the Now check's production input (text_probe_input)
 //! ask <item_json> <linked_page|->      the ask check's production input (ask_probe_input, ACTION BOUNDARIES)
 //! settle <items_json> <turn_file>      the settle check's production input (settle_probe_input)
@@ -45,7 +47,7 @@ fn main() -> anyhow::Result<()> {
     Some("hits") if args.len() == 3 => hits(&args[2]),
     Some("logread") if args.len() == 4 => logread(&args[2], &args[3]),
     Some("raw") if args.len() == 3 => raw(&args[2]),
-    Some("reply") if args.len() == 3 => reply(&args[2]),
+    Some("reply") if args.len() == 6 => reply(&args[2], &args[3], &args[4], &args[5]),
     Some("now") if args.len() == 3 => now(&args[2]),
     Some("ask") if args.len() == 4 => ask(&args[2], &args[3]),
     Some("settle") if args.len() == 4 => settle(&args[2], &args[3]),
@@ -56,7 +58,8 @@ fn main() -> anyhow::Result<()> {
     Some("judge") if args.len() == 4 => judge(&args[2], &args[3]),
     _ => anyhow::bail!(
       "usage: opening_probe check <page> <session_dir> <label> | code <page> <session_dir> | hits <page> | \
-       logread <session_dir> <segments> | raw <prompt_file> | reply <text_file> | now <text_file> | \
+       logread <session_dir> <segments> | raw <prompt_file> | reply <text_file> <turn_file> <message_file|-> \
+       <goal_file|-> | now <text_file> | \
        ask <item_json> <linked_page|-> | settle <items_json> <turn_file> | remaining <list_json> <waiting_json> \
        <turn_file> | segments <page> | segment <text>... | judge <page> <candidates_file>"
     ),
@@ -216,18 +219,39 @@ fn row_probe(
   Ok(())
 }
 
-/// The reply check's input and verdict: its READER VOCABULARY block, and the findings of its five questions.
-fn reply(text_file: &str) -> anyhow::Result<()> {
+/// The reply check's input and verdict: its READER VOCABULARY, TURN RECORD, USER MESSAGE and SESSION GOAL blocks, and the
+/// findings of its questions. A `-` for the message or the Goal file leaves that block out, as a turn without one does.
+fn reply(text_file: &str, turn_file: &str, message_file: &str, goal_file: &str) -> anyhow::Result<()> {
   let host = charliebot_cli::host::compose()?;
   let row = cold_read::row(cold_read::REPLY).expect("the reply row is registered");
   let (system, questions) = row.prompt_pair(&host.repo_root)?;
   let text = std::fs::read_to_string(text_file)?;
+  let turn_text = std::fs::read_to_string(turn_file)?;
+  let user_message = optional_file(message_file)?;
+  let goal = optional_file(goal_file)?;
+  let asks_answer = user_message.is_some() || goal.is_some();
+  let answer_question = cold_read::load_reply_answer_question(&host.repo_root)?;
+  let questions = cold_read::reply_probe_questions(&questions, &answer_question, asks_answer);
+  let count = cold_read::reply_probe_question_count(asks_answer);
   let vocabulary = reader_vocabulary::load(&host.repo_root, host.cfg.ui.user_name.as_deref())?;
   let rule = cold_read_shorthand::text_rule(&host, &text)?;
-  let prompt = cold_read::reply_probe_input(&text, &vocabulary.block, &rule, &questions);
+  let prompt = cold_read::reply_probe_input(
+    &text,
+    &vocabulary.block,
+    &rule,
+    &turn_text,
+    user_message.as_deref(),
+    goal.as_deref(),
+    &questions,
+  );
   row_probe(&host, cold_read::REPLY, &prompt, &system, |answer| {
-    parse_verdict(cold_read_answer::parse_questions(answer, cold_read::REPLY_QUESTION_COUNT))
+    parse_verdict(cold_read_answer::parse_questions(answer, count))
   })
+}
+
+/// The text of the file that `path` names, or `None` for `-`.
+fn optional_file(path: &str) -> anyhow::Result<Option<String>> {
+  if path == "-" { Ok(None) } else { Ok(Some(std::fs::read_to_string(path)?)) }
 }
 
 /// The Now check's input and verdict: the Now text alone, and the findings of its two questions.

@@ -9,10 +9,12 @@ use std::sync::Arc;
 
 use charliebot_core::event_types::{COLD_READ_CHECK, RUN_ID, WEB_ASK_CHECK, WEB_REPLY, WEB_REPLY_CHECK};
 use charliebot_services::FeatureContext;
+use charliebot_services::hooks::PageGenreFn;
 use charliebot_store::{CompactValue, StoreError};
 use charliebot_tasks::{cold_read, cold_read_answer, cold_read_shorthand};
 
 use crate::cold_read_record;
+use crate::reply_decisions;
 use crate::reply_shared::{REPLY_SHA256, WebReplyError};
 
 /// One recorded model read of a reply: the findings the read records. A code refusal records no read.
@@ -61,15 +63,24 @@ pub(crate) fn check_record_of(event: &CompactValue) -> CheckRecord {
   }
 }
 
-/// The findings of a model read of a reply: the codes its CODES line lists, then the findings of its other questions.
-/// Each read holds the reply on any of them, and the read records them.
-pub(crate) fn read_findings(answer: &str) -> anyhow::Result<Vec<String>> {
-  let readings = cold_read_answer::parse_readings(answer, cold_read::REPLY_QUESTION_COUNT)?;
+/// The findings of a model read of a reply that answers `question_count` questions: the codes its CODES line lists, the
+/// findings of its other questions, then each decision sentence whose link is not a decision page. Each read holds the
+/// reply on any of them, and the read records them.
+pub(crate) fn read_findings(
+  answer: &str,
+  question_count: usize,
+  page_genre: PageGenreFn,
+) -> anyhow::Result<Vec<String>> {
+  let readings = cold_read_answer::parse_readings(answer, question_count)?;
   let mut findings: Vec<String> = cold_read_shorthand::codes_of(&readings[0].join("\n"))?
     .iter()
     .map(|code| cold_read_shorthand::finding_of(code))
     .collect();
-  findings.extend(cold_read_answer::findings_of(&readings, answer)?.iter().skip(1).flatten().cloned());
+  // The decision question is judged by its links, so it is cleared here rather than read as a finding of its own.
+  let mut other_questions = readings.clone();
+  other_questions[reply_decisions::DECISION_INDEX].clear();
+  findings.extend(cold_read_answer::findings_of(&other_questions, answer)?.iter().skip(1).flatten().cloned());
+  findings.extend(reply_decisions::findings(&readings[reply_decisions::DECISION_INDEX], page_genre)?);
   Ok(findings)
 }
 
@@ -126,13 +137,25 @@ mod tests {
   use serde_json::json;
 
   use super::*;
+  use crate::test_support::read_page_genre_fixture;
 
   fn model(findings: &[&str]) -> CheckRecord {
     CheckRecord { findings: findings.iter().map(|f| f.to_string()).collect() }
   }
 
+  fn read(answer: &str) -> anyhow::Result<Vec<String>> {
+    read_findings(answer, cold_read::REPLY_QUESTION_COUNT, read_page_genre_fixture)
+  }
+
   const SENTENCE_ANSWER: &str = "(1) CODES: none\n(2) none\n(3) none\n(4) none\n(5) none\n\
-    (6) 「要收回，回复“不是 e2e”」是指令菜单句。\n(7) none";
+    (6) 「要收回，回复“不是 e2e”」是指令菜单句。\n(7) none\n(8) none\n(9) none\n(10) none";
+
+  /// A full answer to the reply prompt's ten questions, with question (9) listing `decision`.
+  fn decision_answer(decision: &str) -> String {
+    format!(
+      "(1) CODES: none\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) {decision}\n(10) none"
+    )
+  }
 
   #[test]
   fn an_unchecked_reply_is_read_in_round_one() {
@@ -163,9 +186,9 @@ mod tests {
     // The live answer of 12-11 00:15Z: its CODES line opens with `none。`, and its comma split held the reply twice.
     let answer = "(1) CODES: none。T1474 列在 CHECKED 行中，\
       且原文已附说明（11-13：落地状态经现有路由发送）；4e7c15b1 前有「统计脚本」这个可读名称。\n\
-      (2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none";
+      (2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) none\n(10) none";
 
-    assert_eq!(read_findings(answer).expect("the first read"), Vec::<String>::new());
+    assert_eq!(read(answer).expect("the first read"), Vec::<String>::new());
     assert_eq!(round_of(&[model(&[])]), Round::Post { findings: Vec::new() });
   }
 
@@ -174,7 +197,7 @@ mod tests {
     // The sixth question judges sentences. Its finding holds the first read,
     // as the five earlier questions' findings do.
     assert_eq!(
-      read_findings(SENTENCE_ANSWER).expect("the first read"),
+      read(SENTENCE_ANSWER).expect("the first read"),
       vec!["「要收回，回复“不是 e2e”」是指令菜单句。".to_string()],
     );
   }
@@ -201,7 +224,7 @@ mod tests {
   fn a_second_read_that_still_quotes_the_sentence_finds_it_again() {
     // The CLI holds the reply on every finding of a read, so the repeated sentence holds it again.
     assert_eq!(
-      read_findings(SENTENCE_ANSWER).expect("the second read"),
+      read(SENTENCE_ANSWER).expect("the second read"),
       vec!["「要收回，回复“不是 e2e”」是指令菜单句。".to_string()],
     );
   }
@@ -285,16 +308,18 @@ mod tests {
     let sid = home.manager("session", None).await;
     let run_id = "sentence-round-run";
     let text = "基线已经派出去跑了。如果还想要对比，说一声「还是要做对比」我就加回来。";
-    let findings = read_findings(SENTENCE_ANSWER).expect("the sentence answer parses");
+    let findings = read(SENTENCE_ANSWER).expect("the sentence answer parses");
 
     let unread = unread_reply(&home.features, &sid, text, Some(run_id), None).await.expect("round one reads");
-    assert_eq!(unread, json!({"unread": true, "code_findings": [], "round": 1}));
+    assert_eq!((unread["unread"].clone(), unread["round"].clone()), (json!(true), json!(1)));
+    assert_eq!(unread["code_findings"], json!([]));
     record_reply_check(&home.features, &sid, text, "probe", &findings, Some(SENTENCE_ANSWER), Some(run_id))
       .await
       .expect("the first read is recorded");
 
     let unread = unread_reply(&home.features, &sid, text, Some(run_id), None).await.expect("round two reads");
-    assert_eq!(unread, json!({"unread": true, "code_findings": [], "round": 2}));
+    assert_eq!((unread["unread"].clone(), unread["round"].clone()), (json!(true), json!(2)));
+    assert_eq!(unread["code_findings"], json!([]));
     record_reply_check(&home.features, &sid, text, "probe", &findings, Some(SENTENCE_ANSWER), Some(run_id))
       .await
       .expect("the second read is recorded");
@@ -307,5 +332,68 @@ mod tests {
       .expect("the third submission posts");
     let posted = home.events(&sid).into_iter().find(|event| event["type"] == "web_reply").expect("the posted reply");
     assert_eq!(posted["web_reply"]["findings"], json!(findings));
+  }
+
+  #[tokio::test]
+  async fn a_decision_sentence_with_no_link_holds_the_reply_until_it_is_read_again() {
+    use crate::reply::{record_reply_check, unread_reply};
+    use crate::test_support::Home;
+
+    let home = Home::new();
+    let sid = home.manager("session", None).await;
+    let run_id = "decision-held-run";
+    let text = "要不要把 X 改成 Y？我这边不急，你定。";
+    let answer = decision_answer("要不要把 X 改成 Y？ | LINK: none");
+    let findings = read(&answer).expect("the answer parses");
+    assert_eq!(findings, ["decision sentence \"要不要把 X 改成 Y？\" has no link".to_string()]);
+
+    let unread = unread_reply(&home.features, &sid, text, Some(run_id), None).await.expect("round one reads");
+    assert_eq!((unread["unread"].clone(), unread["round"].clone()), (json!(true), json!(1)));
+    record_reply_check(&home.features, &sid, text, "probe", &findings, Some(answer.as_str()), Some(run_id))
+      .await
+      .expect("the first read is recorded");
+
+    let unread = unread_reply(&home.features, &sid, text, Some(run_id), None).await.expect("round two reads");
+    assert_eq!((unread["unread"].clone(), unread["round"].clone()), (json!(true), json!(2)));
+    assert!(home.events(&sid).iter().all(|event| event["type"] != "web_reply"), "the held reply posts nothing");
+  }
+
+  #[tokio::test]
+  async fn a_decision_sentence_with_a_plan_page_link_is_not_held_for_its_link() {
+    use crate::reply::post_web_reply_with_identity;
+    use crate::test_support::Home;
+
+    let home = Home::new();
+    let sid = home.manager("session", None).await;
+    let run_id = "decision-linked-run";
+    let text = "要不要把 X 改成 Y？计划在这里：计划页。";
+    let plan = "/absolute_filepath/srv/charliebot/sessions/s1/artifacts/plan_topic_v1.html";
+    let answer = decision_answer(&format!("要不要把 X 改成 Y？ | LINK: {plan}"));
+
+    let findings = read(&answer).expect("the answer parses");
+    assert!(findings.is_empty(), "{findings:?}");
+    post_web_reply_with_identity(&home.features, &sid, text, None, None, Some(run_id))
+      .await
+      .expect("the reply with a decision-page link posts without a held read");
+    assert!(home.events(&sid).iter().any(|event| event["type"] == "web_reply"));
+  }
+
+  #[test]
+  fn a_turn_with_no_message_or_goal_is_read_as_nine_questions() {
+    let nine = "(1) CODES: none\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) none";
+
+    assert!(read_findings(nine, 9, read_page_genre_fixture).expect("nine questions parse").is_empty());
+    assert!(read_findings(nine, 10, read_page_genre_fixture).is_err(), "the tenth reading is missing");
+  }
+
+  #[test]
+  fn a_result_that_does_not_answer_the_user_message_is_a_finding() {
+    let answer = decision_answer("none")
+      .replace("(10) none", "(10) The B fix is merged; A is still slow, so the question is not answered.");
+
+    assert_eq!(
+      read(&answer).expect("the answer parses"),
+      ["The B fix is merged; A is still slow, so the question is not answered"]
+    );
   }
 }

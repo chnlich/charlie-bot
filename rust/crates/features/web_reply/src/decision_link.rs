@@ -64,6 +64,13 @@ fn judge_link(link: Option<&str>, page_genre: PageGenreFn) -> Result<(), String>
   {
     return Ok(());
   }
+  decision_page_reason(link, page_genre)
+}
+
+/// `Ok` when the link names a decision page: its file name's genre, read through `page_genre`, is a decision genre. The
+/// action links fail this test, so a login row, a sudo request and a draft card are not decision pages. `Err` carries the
+/// reason the link is refused, which finishes the sentence `... <reason>`.
+pub(crate) fn decision_page_reason(link: &str, page_genre: PageGenreFn) -> Result<(), String> {
   if login_wait::resolve_link(link).is_some_and(|url| url.path() == file_urls::DIFF_PAGE_PATH) {
     return Err(format!(
       "links the diff page {link:?}, which is not a decision page; a review item links its delivery sitrep page, \

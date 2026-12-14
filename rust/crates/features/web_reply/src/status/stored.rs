@@ -8,7 +8,7 @@ use charliebot_store::metadata::SessionMetadata;
 use serde_json::Value;
 
 use crate::reply::WebReplyError;
-use crate::status_record::WebStatus;
+use crate::status_record::{WebStatus, read_stored};
 
 /// The owner the web reply package registers its metadata under.
 pub const OWNER: &str = WEB_REPLY;
@@ -33,10 +33,5 @@ pub(super) struct StatusDescendant {
 
 /// The status a session stores, or `None` before its first set.
 pub(super) fn stored_status(meta: &SessionMetadata) -> Result<Option<WebStatus>, WebReplyError> {
-  match meta.extra.get(WEB_STATUS) {
-    None | Some(Value::Null) => Ok(None),
-    Some(value) => Ok(Some(serde_json::from_value(value.clone()).map_err(|error| {
-      WebReplyError::Failed(anyhow::anyhow!("session {} holds an unreadable web status: {error}", meta.id))
-    })?)),
-  }
+  read_stored(meta).map_err(WebReplyError::Failed)
 }

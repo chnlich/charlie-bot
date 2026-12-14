@@ -240,24 +240,24 @@ mod tests {
 
   #[test]
   fn findings_parser_extracts_findings_and_ignores_none_answers() {
-    let clean = "(1) none\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none";
+    let clean = "(1) none\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) none\n(10) none";
     assert!(findings(clean, REPLY_QUESTION_COUNT).unwrap().is_empty());
 
     let with_findings = "(1) 0a1c1ef stands without a name.\n(2) 「读回」is a rule-defined agent term.\n\
-                         (3) none\n(4) none\n(5) none\n(6) none\n(7) none";
+                         (3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) none\n(10) none";
     assert_eq!(
       findings(with_findings, REPLY_QUESTION_COUNT).unwrap(),
       vec!["0a1c1ef stands without a name", "「读回」is a rule-defined agent term"]
     );
 
-    let current_state = "(1) none\n(2) none\n(3) none\n(4) The queue is empty now.\n(5) none\n(6) none\n(7) none";
+    let current_state = "(1) none\n(2) none\n(3) none\n(4) The queue is empty now.\n(5) none\n(6) none\n(7) none\n(8) none\n(9) none\n(10) none";
     assert_eq!(findings(current_state, REPLY_QUESTION_COUNT).unwrap(), vec!["The queue is empty now"]);
   }
 
   #[test]
   fn findings_parser_takes_a_missing_decision_fact_as_the_third_finding() {
     let answer = "(1) none\n(2) none\n\
-                  (3) The cost of option B is not stated; the deadline is missing.\n(4) none\n(5) none\n(6) none\n(7) none";
+                  (3) The cost of option B is not stated; the deadline is missing.\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) none\n(10) none";
 
     assert_eq!(
       findings(answer, REPLY_QUESTION_COUNT).unwrap(),
@@ -268,7 +268,7 @@ mod tests {
   #[test]
   fn findings_parser_takes_an_implementation_detail_as_the_fifth_finding() {
     let answer = "(1) none\n(2) none\n(3) none\n(4) none\n\
-                  (5) /etc/example/app.yaml and ~/.example/rc are raw file paths.\n(6) none\n(7) none";
+                  (5) /etc/example/app.yaml and ~/.example/rc are raw file paths.\n(6) none\n(7) none\n(8) none\n(9) none\n(10) none";
 
     assert_eq!(
       findings(answer, REPLY_QUESTION_COUNT).unwrap(),
@@ -281,7 +281,7 @@ mod tests {
     let answer = concat!(
       "(1) CODES: none\n(2) none\n(3) none\n(4) none\n(5) none\n",
       "(6) 你之前的「提前批准」照旧有效，不需要你再点；要收回，回复“不是 e2e”。\n",
-      "(7) none",
+      "(7) none\n(8) none\n(9) none\n(10) none",
     );
 
     assert_eq!(
@@ -394,13 +394,13 @@ mod tests {
   fn findings_parser_takes_an_english_rule_wording_sentence_as_the_sixth_finding() {
     let clean = concat!(
       "(1) CODES: none\n(2) none\n(3) none\n(4) none\n(5) none\n",
-      "(6) none. Every sentence reads as a colleague's speech.\n(7) none",
+      "(6) none. Every sentence reads as a colleague's speech.\n(7) none\n(8) none\n(9) none\n(10) none",
     );
     assert!(findings(clean, REPLY_QUESTION_COUNT).unwrap().is_empty());
 
     let answer = concat!(
       "(1) CODES: none\n(2) none\n(3) none\n(4) none\n(5) none\n",
-      "(6) \"To withdraw, reply 'not e2e'.\" tells the user to send a fixed phrase.\n(7) none",
+      "(6) \"To withdraw, reply 'not e2e'.\" tells the user to send a fixed phrase.\n(7) none\n(8) none\n(9) none\n(10) none",
     );
     let found = findings(answer, REPLY_QUESTION_COUNT).unwrap();
     assert_eq!(found.len(), 1, "{found:?}");
@@ -410,9 +410,9 @@ mod tests {
   #[test]
   fn findings_parser_accepts_chinese_answer_labels() {
     let answers = [
-      "（1）none\n（2）none\n（3）none\n（4）none\n（5）none\n（6）none\n（7）none",
-      "（1）：none\n（2）：none\n（3）：none\n（4）：none\n（5）：none\n（6）：无，每句都是同事的口吻。\n（7）：none",
-      "1、none\n2、none\n3、none\n4、none\n5、none\n6、none\n7、none",
+      "（1）none\n（2）none\n（3）none\n（4）none\n（5）none\n（6）none\n（7）none\n（8）none\n（9）none\n（10）none",
+      "（1）：none\n（2）：none\n（3）：none\n（4）：none\n（5）：none\n（6）：无，每句都是同事的口吻。\n（7）：none\n（8）：none\n（9）：none\n（10）：none",
+      "1、none\n2、none\n3、none\n4、none\n5、none\n6、none\n7、none\n8、none\n9、none\n10、none",
     ];
     for answer in answers {
       assert!(findings(answer, REPLY_QUESTION_COUNT).unwrap().is_empty(), "{answer}");
@@ -429,7 +429,9 @@ mod tests {
     ];
 
     for answer in clean_answers {
-      let response = format!("(1) {answer}\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none");
+      let response = format!(
+        "(1) {answer}\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) none\n(10) none"
+      );
       assert!(findings(&response, REPLY_QUESTION_COUNT).unwrap().is_empty(), "{response}");
     }
   }
@@ -456,7 +458,10 @@ mod tests {
 (4) none
 (5) none
 (6) none
-(7) none"#;
+(7) none
+(8) none
+(9) none
+(10) none"#;
 
     assert_eq!(findings(answer, REPLY_QUESTION_COUNT).unwrap(), [r#"有三个：一是 "session" stands bare. None"#]);
   }
@@ -474,7 +479,7 @@ mod tests {
 
   #[test]
   fn findings_parser_reads_the_seventh_reply_question() {
-    let answer = "(1) none\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) The clearance covers this page only.";
+    let answer = "(1) none\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) The clearance covers this page only.\n(8) none\n(9) none\n(10) none";
 
     assert_eq!(findings(answer, REPLY_QUESTION_COUNT).unwrap(), vec!["The clearance covers this page only"]);
   }

@@ -92,13 +92,6 @@ struct Problem {
   msg: &'static str,
 }
 
-/// The status Goal text the session stores, or `None` before it sets one. An unreadable status is the failure this
-/// package raises for it.
-pub fn stored_goal(meta: &SessionMetadata) -> anyhow::Result<Option<String>> {
-  let status = stored_status(meta).map_err(status_failure)?;
-  Ok(status.and_then(|status| status.goal))
-}
-
 /// Whether the session stores a Waiting on you item that no done click answered. The sidebar's waiting flag and the
 /// Status view's done checkboxes read this one rule: an item is answered when its done click names its id, and an edit
 /// to the item itself gives it a new id, so the click no longer names it. A click with another button marks the item

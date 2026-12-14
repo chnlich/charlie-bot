@@ -23,7 +23,7 @@ use charliebot_tasks::spawner_prompt::read_text;
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 
-use crate::{audit, pending_wake, reply, status};
+use crate::{audit, pending_wake, reply, status, status_record};
 
 /// The web-reply turn contribution.
 pub struct WebReplyTurnContribution;
@@ -73,7 +73,7 @@ impl TurnContribution for WebReplyTurnContribution {
     if meta.profile != TaskProfile::Manager {
       return Ok(None);
     }
-    status::stored_goal(meta)
+    status_record::stored_goal(meta)
   }
 
   /// The provisional Goal of a manager session that stores none, written before its first instruction snapshot.

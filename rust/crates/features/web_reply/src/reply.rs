@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 use crate::cold_read_record;
 use crate::history_relevance;
 use crate::reply_history;
+use crate::reply_probe_inputs;
 use crate::reply_rounds::{self, Round};
 use crate::reply_shared::REPLY_SHA256;
 use crate::shorthand_gloss;
@@ -204,7 +205,7 @@ pub async fn unread_reply(
   run_id: Option<&str>,
   request_id: Option<&str>,
 ) -> Result<Value, WebReplyError> {
-  require_manager_session(features, session_id).await?;
+  let meta = require_manager_session(features, session_id).await?;
   if str_methods::strip(text).is_empty() {
     return Err(WebReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, "Reply text is empty"));
   }
@@ -236,7 +237,7 @@ pub async fn unread_reply(
       _ => format!("{}: {}", v.check, v.snippet),
     })
     .collect();
-  Ok(json!({ "unread": true, "code_findings": code_findings, "round": round }))
+  reply_probe_inputs::unread_answer(features, &meta, code_findings, round).map_err(WebReplyError::Failed)
 }
 
 /// Record one cold read of `text` with its findings.
@@ -644,7 +645,8 @@ mod tests {
     let unread = unread_reply(&home.features, &sid, revised_text, Some(run_id), Some(request_id))
       .await
       .expect("the revised submission is read in round two");
-    assert_eq!(unread, json!({"unread": true, "code_findings": [], "round": 2}));
+    assert_eq!((unread["unread"].clone(), unread["round"].clone()), (json!(true), json!(2)));
+    assert_eq!(unread["code_findings"], json!([]));
     record_reply_check(&home.features, &sid, revised_text, "probe", &findings, Some(answer), Some(run_id))
       .await
       .expect("the second cold read is recorded");

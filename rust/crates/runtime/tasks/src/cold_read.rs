@@ -45,7 +45,9 @@ pub const OPENING_PROPOSE_SYSTEM_SECTION: &str = "opening_propose_system_prompt"
 pub const OPENING_PROPOSE_QUESTIONS_SECTION: &str = "opening_propose_questions";
 /// The question counts of the Now-status and web-reply prompt pairs.
 pub const NOW_QUESTION_COUNT: usize = 3;
-pub const REPLY_QUESTION_COUNT: usize = 7;
+/// The most questions the web-reply prompt numbers. Its tenth question is asked only when the turn has a user message or a
+/// Goal to answer, so a probe of a turn with neither reads nine.
+pub const REPLY_QUESTION_COUNT: usize = 10;
 
 /// The name of each registered cold read. A `cold_read_check` event carries its check's name.
 pub const PAGE: &str = "page";
@@ -335,10 +337,63 @@ pub fn text_probe_input(text: &str, rule: &str, questions: &str) -> String {
   format!("{text}\n\n{rule}\n\n{questions}")
 }
 
-/// The whole input for a cold read of a web reply: the reply text, the READER VOCABULARY block, the SHORTHAND RULE block,
-/// then the questions.
-pub fn reply_probe_input(text: &str, vocabulary_block: &str, rule: &str, questions: &str) -> String {
+/// The header of the TURN RECORD block of a web reply's probe input: the turn's events, one line each.
+pub const TURN_RECORD_HEADER: &str = "TURN RECORD";
+/// The header of the USER MESSAGE block: the user message that woke the turn.
+pub const USER_MESSAGE_HEADER: &str = "USER MESSAGE";
+/// The header of the SESSION GOAL block: the session's own Goal.
+pub const SESSION_GOAL_HEADER: &str = "SESSION GOAL";
+/// The section of `prompts/cold_read.md` that holds question (10) of the web-reply prompt.
+pub const REPLY_ANSWER_QUESTION_SECTION: &str = "reply_answer_question";
+
+/// The whole input for a cold read of a draft card: the draft text, the READER VOCABULARY block, the SHORTHAND RULE
+/// block, then the questions.
+pub fn draft_probe_input(text: &str, vocabulary_block: &str, rule: &str, questions: &str) -> String {
   format!("{text}\n\n{vocabulary_block}\n\n{rule}\n\n{questions}")
+}
+
+/// The whole input for a cold read of a web reply: the reply text, the READER VOCABULARY block, the SHORTHAND RULE block,
+/// the TURN RECORD block, the USER MESSAGE and SESSION GOAL blocks when given, then the questions.
+pub fn reply_probe_input(
+  text: &str,
+  vocabulary_block: &str,
+  rule: &str,
+  turn_text: &str,
+  user_message: Option<&str>,
+  goal: Option<&str>,
+  questions: &str,
+) -> String {
+  let mut blocks = vec![
+    text.to_string(),
+    vocabulary_block.to_string(),
+    rule.to_string(),
+    format!("{TURN_RECORD_HEADER}\n{turn_text}"),
+  ];
+  blocks.extend(user_message.map(|message| format!("{USER_MESSAGE_HEADER}\n{message}")));
+  blocks.extend(goal.map(|goal| format!("{SESSION_GOAL_HEADER}\n{goal}")));
+  blocks.push(questions.to_string());
+  blocks.join("\n\n")
+}
+
+/// The number of questions a reply probe asks: the tenth is asked only when the turn has a user message or a Goal.
+pub fn reply_probe_question_count(asks_answer_question: bool) -> usize {
+  if asks_answer_question { REPLY_QUESTION_COUNT } else { REPLY_QUESTION_COUNT - 1 }
+}
+
+/// The questions of a reply probe: the numbered questions of the reply prompt, then the answer question (question 10)
+/// when `asks_answer_question` holds.
+pub fn reply_probe_questions(questions: &str, answer_question: &str, asks_answer_question: bool) -> String {
+  if asks_answer_question { format!("{questions}\n{answer_question}") } else { questions.to_string() }
+}
+
+/// The answer question of the web-reply prompt, read fresh from `prompts/cold_read.md`.
+pub fn load_reply_answer_question(repo: &Path) -> anyhow::Result<String> {
+  let sections = spawner_prompt::load_marker_sections(
+    &repo.join("prompts").join(PROMPT_FILENAME),
+    &[REPLY_ANSWER_QUESTION_SECTION],
+    "cold-read",
+  )?;
+  Ok(sections[REPLY_ANSWER_QUESTION_SECTION].trim_end_matches('\n').to_string())
 }
 
 /// The settle probe's whole input: the kept items as JSON, then the turn's record, then the questions
@@ -659,7 +714,8 @@ mod tests {
   fn the_reply_questions_number_exactly_the_reply_question_count() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("repo root");
     let (_, questions) = row(REPLY).expect("the reply row is registered").prompt_pair(repo).unwrap();
-    let numbers = questions
+    let answer_question = load_reply_answer_question(repo).unwrap();
+    let numbers = format!("{questions}\n{answer_question}")
       .lines()
       .filter_map(|line| line.strip_prefix('(')?.split_once(") ")?.0.parse::<usize>().ok())
       .collect::<Vec<_>>();
@@ -675,6 +731,37 @@ mod tests {
       assert!(questions.contains(&format!("({number})")), "the Now questions lack ({number})");
     }
     assert!(!questions.contains(&format!("({})", NOW_QUESTION_COUNT + 1)));
+  }
+
+  #[test]
+  fn the_reply_probe_input_is_the_text_the_vocabulary_the_rule_the_turn_record_the_message_the_goal_then_the_questions()
+  {
+    let input = reply_probe_input(
+      "reply text",
+      "READER VOCABULARY",
+      "SHORTHAND RULE",
+      "[t] agent: done",
+      Some("Why is A slow?"),
+      Some("Make A fast"),
+      "questions",
+    );
+    assert_eq!(
+      input,
+      "reply text\n\nREADER VOCABULARY\n\nSHORTHAND RULE\n\nTURN RECORD\n[t] agent: done\n\nUSER MESSAGE\nWhy is A slow?\n\nSESSION GOAL\nMake A fast\n\nquestions"
+    );
+  }
+
+  #[test]
+  fn the_reply_probe_leaves_question_ten_out_when_the_turn_has_no_message_and_the_session_no_goal() {
+    let questions = reply_probe_questions("(1) first\n(9) last", "(10) What does the result answer?", false);
+    let input = reply_probe_input("reply text", "READER VOCABULARY", "SHORTHAND RULE", "turn", None, None, &questions);
+    assert!(input.ends_with("\n\n(1) first\n(9) last"), "{input}");
+    assert!(!input.contains("(10)") && !input.contains(USER_MESSAGE_HEADER) && !input.contains(SESSION_GOAL_HEADER));
+    assert_eq!(reply_probe_question_count(false), REPLY_QUESTION_COUNT - 1);
+
+    let with_goal = reply_probe_questions("(1) first\n(9) last", "(10) What does the result answer?", true);
+    assert!(with_goal.ends_with("\n(10) What does the result answer?"), "{with_goal}");
+    assert_eq!(reply_probe_question_count(true), REPLY_QUESTION_COUNT);
   }
 
   #[test]

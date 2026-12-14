@@ -100,7 +100,7 @@ fn register_taste_hooks(registry: &mut RuntimeHooks) -> Result<(), HookError> {
 const DECISION_PAGE: &str = "artifacts/waiting_decision.html";
 
 /// The page-genre reader the server's artifacts package registers; these tests judge a file name the same way.
-fn read_page_genre_fixture(page: &Path) -> Option<&'static str> {
+pub(crate) fn read_page_genre_fixture(page: &Path) -> Option<&'static str> {
   let name = page.file_name()?.to_str()?;
   ["waiting", "plan", "understanding", "debug", "sitrep", "explain"]
     .into_iter()

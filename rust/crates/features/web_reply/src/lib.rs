@@ -24,7 +24,10 @@ mod plan_links;
 pub mod remaining_reminder;
 mod remaining_rounds;
 mod reply;
+mod reply_decisions;
 mod reply_history;
+mod reply_probe;
+mod reply_probe_inputs;
 mod reply_rounds;
 mod reply_shared;
 pub mod route_paths;
@@ -249,7 +252,8 @@ mod tests {
     let (status, body) = home
       .send(Method::POST, "/api/internal/web/reply/unread", Some(json!({"session_id": sid, "text": plain_text})))
       .await;
-    assert_eq!((status, body), (StatusCode::OK, json!({"unread": true, "code_findings": [], "round": 1})));
+    assert_eq!((status, body["unread"].clone(), body["round"].clone()), (StatusCode::OK, json!(true), json!(1)));
+    assert_eq!(body["code_findings"], json!([]));
 
     let (status, body) =
       home.send(Method::POST, "/api/internal/web/reply", Some(json!({"session_id": sid, "text": plain_text}))).await;

@@ -362,7 +362,7 @@ accept_directory() {
   for n in $(seq 1 "$runs"); do
     for where in marker tree; do
       directory_run understanding "$where" "$n" check "$page" "$RH/sessions/$session" "$where#$n"
-      directory_run reply "$where" "$n" reply "$ROUT/samples/reply.txt"
+      directory_run reply "$where" "$n" reply "$ROUT/samples/reply.txt" "$ROUT/samples/turn.txt" - -
       directory_run now "$where" "$n" now "$ROUT/samples/now.txt"
       directory_run ask "$where" "$n" ask "$ROUT/samples/ask_item.json" "$page"
       directory_run settle "$where" "$n" settle "$ROUT/samples/settle_items.json" "$ROUT/samples/turn.txt"

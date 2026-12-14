@@ -18,14 +18,15 @@ pub(crate) struct VoiceSettings {
   /// The id a request names none of; unset, such a request fails with the key named.
   pub(crate) default_backend: Option<String>,
   /// Words the recognizer should favor, such as names and product terms. Gemini receives them as its custom vocabulary,
-  /// and Muse as keywords. An empty list sends no words.
+  /// and Muse as keywords. `openai_realtime` receives none: the gateway drops the session settings that would carry them.
+  /// An empty list sends no words.
   pub(crate) vocabulary: Vec<String>,
   /// The transcript languages, by code. Only `zh` (Mandarin Chinese) and `en` (English) map to a protocol language.
   /// Any other code is dropped without a message, and the service then gets no language hint for it.
   pub(crate) languages: Vec<String>,
-  /// One entry per backend id, `gemini` or `muse`; an entry's fields are described on [`BackendEntry`]. A backend with
-  /// no entry stays in the voice menu as unavailable, and its reason names the `voice.backends` key to set. An entry
-  /// that lacks a field fails the section's parse, and the error names that field.
+  /// One entry per backend id, `gemini`, `muse` or `openai_realtime`; an entry's fields are described on
+  /// [`BackendEntry`]. A backend with no entry stays in the voice menu as unavailable, and its reason names the
+  /// `voice.backends` key to set. An entry that lacks a field fails the section's parse, and the error names that field.
   pub(crate) backends: BTreeMap<String, BackendEntry>,
 }
 
@@ -203,7 +204,7 @@ mod tests {
     assert!(
       error
         .to_string()
-        .contains("voice.default_backend 'unknown\\\\backend' is not a transcription backend; known: gemini, muse"),
+        .contains("voice.default_backend 'unknown\\\\backend' is not a transcription backend; known: gemini, muse, openai_realtime"),
       "{error}"
     );
     let error = serde_yaml::from_str::<VoiceSettings>(&format!("backends:\n  whisper:\n{GEMINI_ENTRY}"))
@@ -232,6 +233,7 @@ mod tests {
     let rows = gemini_only.backend_rows(&credentials);
     assert_eq!(rows[1]["label"], "");
     assert_eq!(rows[1]["unavailable_reason"], "voice.backends.muse is not configured in config.yaml");
+    assert_eq!(rows[2]["id"], "openai_realtime");
   }
 
   #[test]

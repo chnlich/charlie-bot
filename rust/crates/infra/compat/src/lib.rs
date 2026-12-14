@@ -25,3 +25,4 @@ pub mod static_files;
 mod transport;
 pub mod urlquote;
 pub mod ws_client;
+mod ws_request;

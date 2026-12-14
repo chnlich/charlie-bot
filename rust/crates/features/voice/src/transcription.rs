@@ -1,155 +1,28 @@
-use std::fmt;
-use std::fmt::{Display, Formatter};
 use std::sync::Arc;
-use std::sync::OnceLock;
 use std::time::Duration;
 
 use base64::Engine;
-use charliebot_compat::ws_client::{self, Message, Options, Sender, WEBSOCKETS_16_DEFAULTS};
-use charliebot_compat::ws_client::{CloseFrame, Settings};
-use charliebot_core::credentials::{Credentials, REDACTED};
-use charliebot_core::logging::VOICE_LOG_TARGET;
-use charliebot_core::str_methods;
+use charliebot_compat::ws_client::{self, Message, Options, Sender, Settings, WEBSOCKETS_16_DEFAULTS};
+use charliebot_core::credentials::REDACTED;
 use charliebot_core::text_repr::{self, DEFAULT_JSON};
 use charliebot_services::service_task::cancel_and_wait;
 use futures_util::future::BoxFuture;
-use serde::Serialize;
-use serde::Serializer;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
-use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot, watch};
-use tokio::task::JoinHandle;
+use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
 
 use crate::audio::{AudioQueue, SAMPLE_RATE};
+use crate::openai_realtime;
+#[cfg(test)]
+use crate::transcription_session::EventLoopClock;
+pub(crate) use crate::transcription_session::{
+  AUDIO_BYTES_PER_SECOND, AudioPacer, AudioPacerConfig, BACKENDS, Backend, BackendEntry, BackendKind, Clock,
+  CredentialRef, TranscriptEvent, TranscriptKind, TranscriptionError, WS_CLIENT_CLOSE_TIMEOUT, abort_sender_task,
+  close_error, close_sender, emit, known_ids, message_text, missing_credential, normalize_transcript, parse_json,
+  protocol_spec, receive_result, unavailable_reason, wait_cancelled,
+};
 
-const WS_CLIENT_CLOSE_TIMEOUT: Duration = Duration::from_millis(1_000);
 const GEMINI_OPEN_TIMEOUT: Duration = Duration::from_secs(15);
-const AUDIO_LEAD_CAP_SECONDS: f64 = 4.0;
-const AUDIO_BYTES_PER_SECOND: f64 = SAMPLE_RATE as f64 * 2.0;
-
-#[derive(Debug)]
-pub(crate) enum TranscriptionError {
-  Rejected(String),
-  Failure(String),
-}
-
-impl Display for TranscriptionError {
-  fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
-    match self {
-      TranscriptionError::Rejected(message) | TranscriptionError::Failure(message) => formatter.write_str(message),
-    }
-  }
-}
-
-impl std::error::Error for TranscriptionError {}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum TranscriptKind {
-  Partial,
-  Final,
-}
-
-pub(crate) struct TranscriptEvent {
-  pub(crate) kind: TranscriptKind,
-  pub(crate) text: String,
-  pub(crate) samples: Option<usize>,
-  pub(crate) acknowledged: oneshot::Sender<()>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum BackendKind {
-  Gemini,
-  Muse,
-}
-
-/// One transcription protocol the feature speaks, with its capability bits.
-///
-/// The catalog holds protocol kinds only. A `voice.backends.<id>` entry names a kind by its id and supplies the
-/// label, model, endpoint and credential, so no model, endpoint or credential name is written in code.
-#[derive(Debug)]
-pub(crate) struct BackendSpec {
-  /// The kind's name: the `voice.backends` key that selects it.
-  pub(crate) id: &'static str,
-  pub(crate) live_partials: bool,
-  kind: BackendKind,
-}
-
-pub(crate) const BACKENDS: &[BackendSpec] = &[
-  BackendSpec { id: "gemini", live_partials: true, kind: BackendKind::Gemini },
-  BackendSpec { id: "muse", live_partials: true, kind: BackendKind::Muse },
-];
-
-/// The protocol a `voice.backends` key names, or `None` when no protocol has that name.
-pub(crate) fn protocol_spec(id: &str) -> Option<&'static BackendSpec> {
-  BACKENDS.iter().find(|spec| spec.id == id)
-}
-
-/// The protocol names in catalog order, as the refusal messages list them.
-pub(crate) fn known_ids() -> String {
-  BACKENDS.iter().map(|spec| spec.id).collect::<Vec<_>>().join(", ")
-}
-
-/// A credentials.yaml value a backend reads, written `section.field` in the config.
-#[derive(Clone, Debug)]
-pub(crate) struct CredentialRef {
-  pub(crate) section: String,
-  pub(crate) field: String,
-}
-
-impl CredentialRef {
-  /// The reference a config value names, or `None` when the value is not `section.field`.
-  pub(crate) fn parse(text: &str) -> Option<Self> {
-    let (section, field) = text.split_once('.')?;
-    (!section.is_empty() && !field.is_empty()).then(|| Self { section: section.to_string(), field: field.to_string() })
-  }
-}
-
-impl Serialize for CredentialRef {
-  fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-    serializer.collect_str(&format_args!("{}.{}", self.section, self.field))
-  }
-}
-
-/// One complete `voice.backends.<id>` entry: the protocol its id names and every value the config gives it.
-#[derive(Clone, Debug, Serialize)]
-pub(crate) struct BackendEntry {
-  /// The name the chat page's voice menu shows for this backend.
-  pub(crate) label: String,
-  /// The protocol the entry's id names. The id selects it when the entry is parsed; no config key holds it.
-  #[serde(skip)]
-  pub(crate) protocol: &'static BackendSpec,
-  /// The model id the session asks the service for: `setup.model` for Gemini and `model` in the handshake for Muse.
-  pub(crate) model: String,
-  /// The websocket URL the session connects to. Gemini gets `?key=<token>` appended to it. Muse gets the URL as
-  /// written and receives the token in its handshake.
-  pub(crate) endpoint: String,
-  /// The `section.field` in `credentials.yaml` that holds the token the session sends. While that value is unset, the
-  /// voice menu lists the backend as unavailable with the reason `needs section.field`.
-  pub(crate) credential: CredentialRef,
-}
-
-/// The message for a credential that is unset, as the config surface names it.
-fn needed_credential(credential: &CredentialRef) -> String {
-  format!("needs {}.{}", credential.section, credential.field)
-}
-
-/// The refusal for a credential that is unset when a session starts.
-fn missing_credential(credential: &CredentialRef) -> String {
-  format!("{}.{} is not set in credentials.yaml", credential.section, credential.field)
-}
-
-/// The credential's value when it is set: a numeric zero or boolean false counts as unset.
-fn credential_token(credentials: &Credentials, credential: &CredentialRef) -> Option<String> {
-  credentials
-    .get(&credential.section, &credential.field)
-    .filter(|value| value.is_truthy())
-    .map(|value| value.value_str())
-}
-
-/// Why an entry cannot run yet, or `None` when its credential is set.
-pub(crate) fn unavailable_reason(entry: &BackendEntry, credentials: &Credentials) -> Option<String> {
-  credential_token(credentials, &entry.credential).is_none().then(|| needed_credential(&entry.credential))
-}
 
 /// One transcript language the feature offers.
 ///
@@ -171,91 +44,7 @@ fn language_spec(code: &str) -> Option<&'static LanguageSpec> {
   LANGUAGES.iter().find(|spec| spec.code == code)
 }
 
-#[cfg(test)]
-fn spec_of(kind: BackendKind) -> &'static BackendSpec {
-  BACKENDS.iter().find(|spec| spec.kind == kind).expect("the catalog holds every backend kind")
-}
-
-pub(crate) struct Backend {
-  spec: &'static BackendSpec,
-  model: String,
-  endpoint: String,
-  credential: CredentialRef,
-  token: Option<String>,
-  clock: Arc<dyn Clock>,
-  #[cfg(test)]
-  muse_audio_bytes_per_second: f64,
-}
-
 impl Backend {
-  pub(crate) fn build(entry: &BackendEntry, credentials: &Credentials) -> Self {
-    Self {
-      spec: entry.protocol,
-      model: entry.model.clone(),
-      endpoint: entry.endpoint.clone(),
-      credential: entry.credential.clone(),
-      token: credential_token(credentials, &entry.credential),
-      clock: Arc::new(EventLoopClock),
-      #[cfg(test)]
-      muse_audio_bytes_per_second: AUDIO_BYTES_PER_SECOND,
-    }
-  }
-
-  #[cfg(test)]
-  pub(crate) fn gemini_for_test(token: &str, endpoint_url: &str) -> Self {
-    Self::for_test(
-      BackendKind::Gemini,
-      "models/gemini-3.5-transcribe-live",
-      token,
-      endpoint_url,
-      Arc::new(EventLoopClock),
-      AUDIO_BYTES_PER_SECOND,
-    )
-  }
-
-  #[cfg(test)]
-  fn muse_for_test(token: &str, endpoint_url: &str, clock: Arc<dyn Clock>, audio_bytes_per_second: f64) -> Self {
-    Self::for_test(BackendKind::Muse, "muse-voice-transcribe-1.0", token, endpoint_url, clock, audio_bytes_per_second)
-  }
-
-  #[cfg(test)]
-  fn for_test(
-    kind: BackendKind,
-    model: &str,
-    token: &str,
-    endpoint_url: &str,
-    clock: Arc<dyn Clock>,
-    muse_audio_bytes_per_second: f64,
-  ) -> Self {
-    Self {
-      spec: spec_of(kind),
-      model: model.to_string(),
-      endpoint: endpoint_url.to_string(),
-      credential: CredentialRef { section: "synthetic".to_string(), field: "api_key".to_string() },
-      token: Some(token.to_string()),
-      clock,
-      muse_audio_bytes_per_second,
-    }
-  }
-
-  pub(crate) fn id(&self) -> &'static str {
-    self.spec.id
-  }
-
-  pub(crate) fn unavailable_reason(&self) -> Option<String> {
-    self.token.is_none().then(|| needed_credential(&self.credential))
-  }
-
-  #[cfg(test)]
-  fn muse_audio_bytes_per_second(&self) -> f64 {
-    self.muse_audio_bytes_per_second
-  }
-
-  #[cfg(not(test))]
-  fn muse_audio_bytes_per_second(&self) -> f64 {
-    AUDIO_BYTES_PER_SECOND
-  }
-
   pub(crate) async fn transcribe(
     &self,
     audio: Arc<AudioQueue>,
@@ -331,26 +120,16 @@ impl Backend {
         )
         .await
       }
+      BackendKind::OpenAiRealtime => openai_realtime::transcribe(self, audio, &mut cancelled, events).await,
     }
   }
 }
 
-pub(crate) trait Clock: Send + Sync {
-  fn monotonic(&self) -> f64;
-  fn sleep<'a>(&'a self, seconds: f64) -> BoxFuture<'a, ()>;
-}
-
-struct EventLoopClock;
-
-impl Clock for EventLoopClock {
-  fn monotonic(&self) -> f64 {
-    static START: OnceLock<std::time::Instant> = OnceLock::new();
-    START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64()
-  }
-
-  fn sleep<'a>(&'a self, seconds: f64) -> BoxFuture<'a, ()> {
-    Box::pin(tokio::time::sleep(Duration::from_secs_f64(seconds)))
-  }
+struct GeminiSessionConfig {
+  model: String,
+  vocabulary: Vec<String>,
+  languages: Vec<String>,
+  pacing: AudioPacerConfig,
 }
 
 async fn run_gemini(
@@ -746,244 +525,11 @@ fn dumps_default(value: &Value) -> String {
   text_repr::json_dumps(value, &DEFAULT_JSON)
 }
 
-fn parse_json(raw: &str) -> Result<Value, String> {
-  serde_json::from_str(raw).map_err(|error| error.to_string())
-}
-
-fn message_text(message: Message) -> Result<String, TranscriptionError> {
-  match message {
-    Message::Text(text) => Ok(text),
-    Message::Binary(bytes) => String::from_utf8(bytes).map_err(|error| TranscriptionError::Failure(error.to_string())),
-    Message::Close(frame) => Err(
-      close_error(frame.as_ref())
-        .unwrap_or_else(|| TranscriptionError::Failure("connection closed before a final transcription".to_string())),
-    ),
-  }
-}
-
-fn receive_result(incoming: Option<Result<Message, ws_client::Error>>) -> Result<Option<Message>, TranscriptionError> {
-  match incoming {
-    Some(Ok(Message::Close(frame))) => match close_error(frame.as_ref()) {
-      Some(error) => Err(error),
-      None => Ok(None),
-    },
-    Some(Ok(message)) => Ok(Some(message)),
-    Some(Err(ws_client::Error::ConnectionClosed { received, .. })) => match close_error(received.as_ref()) {
-      Some(error) => Err(error),
-      None => Ok(None),
-    },
-    Some(Err(error)) => Err(TranscriptionError::Failure(error.to_string())),
-    None => Ok(None),
-  }
-}
-
-fn close_error(frame: Option<&CloseFrame>) -> Option<TranscriptionError> {
-  match frame {
-    Some(frame) if matches!(frame.code, 1000 | 1001 | 1005) => None,
-    Some(frame) => {
-      Some(TranscriptionError::Failure(format!("connection closed mid-stream (code {}: {})", frame.code, frame.reason)))
-    }
-    None => Some(TranscriptionError::Failure("connection closed mid-stream (code None: )".to_string())),
-  }
-}
-
-async fn emit(
-  events: &UnboundedSender<TranscriptEvent>,
-  kind: TranscriptKind,
-  text: String,
-  samples: Option<usize>,
-) -> bool {
-  let (acknowledged, wait) = oneshot::channel();
-  if events.send(TranscriptEvent { kind, text, samples, acknowledged }).is_err() {
-    return false;
-  }
-  wait.await.is_ok()
-}
-
-async fn audio_or_cancel(audio: &AudioQueue, cancelled: &mut watch::Receiver<bool>) -> Option<Vec<u8>> {
-  if *cancelled.borrow() {
-    return None;
-  }
-  tokio::select! {
-    frame = audio.next_audio() => frame,
-    _ = wait_cancelled(cancelled) => None,
-  }
-}
-
-struct AudioPacer {
-  audio: Arc<AudioQueue>,
-  config: AudioPacerConfig,
-  started_at: Option<f64>,
-  sent_bytes: usize,
-}
-
-struct AudioPacerConfig {
-  clock: Arc<dyn Clock>,
-  bytes_per_second: f64,
-}
-
-struct GeminiSessionConfig {
-  model: String,
-  vocabulary: Vec<String>,
-  languages: Vec<String>,
-  pacing: AudioPacerConfig,
-}
-
-impl AudioPacer {
-  fn new(audio: Arc<AudioQueue>, config: AudioPacerConfig) -> Self {
-    Self { audio, config, started_at: None, sent_bytes: 0 }
-  }
-
-  async fn next_audio(&mut self, cancelled: &mut watch::Receiver<bool>) -> Option<Vec<u8>> {
-    let chunk = audio_or_cancel(&self.audio, cancelled).await?;
-    let started_at = *self.started_at.get_or_insert_with(|| self.config.clock.monotonic());
-    let target = started_at + (self.sent_bytes as f64 / self.config.bytes_per_second - AUDIO_LEAD_CAP_SECONDS).max(0.0);
-    let delay = target - self.config.clock.monotonic();
-    if delay > 0.0 {
-      tokio::select! {
-        _ = self.config.clock.sleep(delay) => {}
-        _ = wait_cancelled(cancelled) => return None,
-      }
-    }
-    if *cancelled.borrow() { None } else { Some(chunk) }
-  }
-
-  fn mark_sent(&mut self, bytes: usize) {
-    self.sent_bytes += bytes;
-    self.audio.mark_sent(bytes);
-  }
-}
-
-async fn wait_cancelled(cancelled: &mut watch::Receiver<bool>) {
-  if *cancelled.borrow() {
-    return;
-  }
-  let _ = cancelled.changed().await;
-}
-
-async fn abort_sender_task(task: JoinHandle<Result<(), String>>) -> Result<(), TranscriptionError> {
-  task.abort();
-  match task.await {
-    Ok(Ok(())) => Ok(()),
-    Ok(Err(error)) => Err(TranscriptionError::Failure(error)),
-    Err(error) if error.is_cancelled() => Ok(()),
-    Err(error) => Err(TranscriptionError::Failure(error.to_string())),
-  }
-}
-
-async fn close_sender(sender: &Sender, result: Result<(), TranscriptionError>) -> Result<(), TranscriptionError> {
-  let close = match sender.close().await {
-    Ok(()) | Err(ws_client::Error::ConnectionClosed { .. }) => Ok(()),
-    Err(ws_client::Error::Protocol(message))
-      if message == "WebSocket protocol error: Connection reset without closing handshake" =>
-    {
-      Ok(())
-    }
-    Err(error) => Err(TranscriptionError::Failure(error.to_string())),
-  };
-  match (result, close) {
-    (Ok(()), Ok(())) => Ok(()),
-    (Err(error), Ok(())) => Err(error),
-    (Ok(()), Err(error)) => Err(error),
-    (Err(error), Err(close_error)) => {
-      tracing::debug!(target: VOICE_LOG_TARGET, error = %close_error, "voice_preview_close_failed");
-      Err(error)
-    }
-  }
-}
-
 fn sorted_object_keys(value: &Value) -> String {
   let mut keys: Vec<&str> =
     value.as_object().map(|object| object.keys().map(String::as_str).collect()).unwrap_or_default();
   keys.sort_unstable();
   format!("[{}]", keys.iter().map(|key| text_repr::str_repr(key)).collect::<Vec<_>>().join(", "))
-}
-
-fn is_cjk(char: char) -> bool {
-  let code = char as u32;
-  [
-    (0x3000, 0x303f),
-    (0x3040, 0x30ff),
-    (0x3400, 0x4dbf),
-    (0x4e00, 0x9fff),
-    (0xf900, 0xfaff),
-    (0xff00, 0xffef),
-    (0x20000, 0x2fa1f),
-  ]
-  .iter()
-  .any(|(low, high)| (*low..=*high).contains(&code))
-}
-
-fn normalize_transcript(text: String) -> String {
-  let source: Vec<char> = text.chars().collect();
-  let mut compact = Vec::with_capacity(source.len());
-  let indexed_source = source.iter().copied().enumerate();
-  for (index, char) in indexed_source {
-    if char == ' '
-      && compact.last().is_some_and(|previous| is_cjk(*previous))
-      && source.get(index + 1).is_some_and(|next| is_cjk(*next))
-    {
-      continue;
-    }
-    compact.push(char);
-  }
-
-  let mut before_marks_removed = Vec::with_capacity(compact.len());
-  let mut index = 0;
-  while index < compact.len() {
-    if compact[index] == ' ' {
-      let start = index;
-      while index < compact.len() && compact[index] == ' ' {
-        index += 1;
-      }
-      if let Some(mark) = compact.get(index).copied() {
-        let closes_clause = is_clause_mark(mark)
-          && compact.get(index + 1).is_none_or(|next| str_methods::is_whitespace(*next) || !next.is_ascii());
-        if closes_clause {
-          continue;
-        }
-      }
-      before_marks_removed.extend_from_slice(&compact[start..index]);
-      continue;
-    }
-    before_marks_removed.push(compact[index]);
-    index += 1;
-  }
-
-  let mut out = Vec::with_capacity(before_marks_removed.len());
-  let indexed_before_marks_removed = before_marks_removed.iter().copied().enumerate();
-  for (index, char) in indexed_before_marks_removed {
-    if char == ' '
-      && index > 0
-      && is_ascii_clause_mark(before_marks_removed[index - 1])
-      && before_marks_removed.get(index + 1).is_some_and(|next| !next.is_ascii())
-    {
-      continue;
-    }
-    out.push(char);
-  }
-  for index in 0..out.len() {
-    if index == 0 || !is_cjk(out[index - 1]) {
-      continue;
-    }
-    out[index] = match out[index] {
-      ',' => '，',
-      '?' => '？',
-      '!' => '！',
-      ';' => '；',
-      ':' => '：',
-      char => char,
-    };
-  }
-  out.into_iter().collect()
-}
-
-fn is_clause_mark(char: char) -> bool {
-  matches!(char, ',' | '?' | '!' | ';' | ':' | '.' | '、' | '。' | '，' | '？' | '！' | '；' | '：')
-}
-
-fn is_ascii_clause_mark(char: char) -> bool {
-  matches!(char, ',' | '?' | '!' | ';' | ':' | '.')
 }
 
 #[cfg(test)]
@@ -992,6 +538,7 @@ mod tests {
   use futures_util::{SinkExt, StreamExt};
   use std::sync::Mutex as StdMutex;
   use tokio::net::{TcpListener, TcpStream};
+  use tokio::task::JoinHandle;
   use tokio_tungstenite::tungstenite::Message as ServerMessage;
   use tokio_tungstenite::tungstenite::protocol::CloseFrame as ServerCloseFrame;
   use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
@@ -1436,6 +983,7 @@ mod tests {
       let reply = match backend_kind {
         BackendKind::Gemini => r#"{"setupComplete":{}}"#,
         BackendKind::Muse => r#"{"type":"sessionStarted"}"#,
+        BackendKind::OpenAiRealtime => unreachable!("openai_realtime cancellation is tested in its own module"),
       };
       socket.send(ServerMessage::Text(reply.into())).await.expect("send the session reply");
       if matches!(backend_kind, BackendKind::Gemini) {
@@ -1452,6 +1000,7 @@ mod tests {
       BackendKind::Muse => {
         Backend::muse_for_test("synthetic-token", &endpoint, Arc::new(EventLoopClock), AUDIO_BYTES_PER_SECOND)
       }
+      BackendKind::OpenAiRealtime => unreachable!("openai_realtime cancellation is tested in its own module"),
     };
     let audio = AudioQueue::new();
     assert!(audio.put(vec![0, 0]).await);

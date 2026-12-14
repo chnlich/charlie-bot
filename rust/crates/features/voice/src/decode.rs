@@ -8,8 +8,6 @@ use std::fs;
 use std::io::Cursor;
 use std::path::Path;
 
-use rubato::audioadapter_buffers::direct::SequentialSliceOfVecs;
-use rubato::{Fft, FixedSync, Resampler};
 use symphonia::core::codecs::CodecParameters;
 use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::codecs::audio::well_known::CODEC_ID_OPUS;
@@ -20,12 +18,11 @@ use symphonia::core::meta::MetadataOptions;
 use symphonia::default::{get_codecs, get_probe};
 
 use crate::edit_list::{self, AudioEdit};
+use crate::resample::{resample_clip, to_s16};
 use crate::{matroska, opus};
 
 /// The rate the transcription backend takes.
 pub(crate) const TARGET_RATE: u32 = 16_000;
-/// Input frames per resampler chunk.
-const RESAMPLE_CHUNK_FRAMES: usize = 1024;
 
 /// Decoded mono audio at `rate`, with the container's priming and padding already removed.
 struct Mono {
@@ -39,7 +36,7 @@ pub(crate) fn load_pcm(path: &Path) -> Result<Vec<u8>, String> {
     return fs::read(path).map_err(|error| format!("cannot read {}: {error}", path.display()));
   }
   let audio = decode(path)?;
-  let samples = resample(&audio.samples, audio.rate)?;
+  let samples = resample_clip(&audio.samples, audio.rate, TARGET_RATE)?;
   Ok(samples.iter().flat_map(|sample| to_s16(*sample).to_le_bytes()).collect())
 }
 
@@ -121,37 +118,6 @@ fn push_mono(planes: &[Vec<f32>], out: &mut Vec<f32>) {
   for frame in 0..frames {
     out.push(planes.iter().map(|plane| plane[frame]).sum::<f32>() * scale);
   }
-}
-
-/// The samples at `TARGET_RATE`, resampled with an FFT resampler.
-/// Its delay is a whole number of frames at both rates, so the output starts on the input's first frame.
-/// A sinc resampler truncates a fractional delay and shifts the output by up to one frame.
-fn resample(samples: &[f32], rate: u32) -> Result<Vec<f32>, String> {
-  if rate == TARGET_RATE {
-    return Ok(samples.to_vec());
-  }
-  let mut resampler = Fft::<f32>::new(rate as usize, TARGET_RATE as usize, RESAMPLE_CHUNK_FRAMES, 1, FixedSync::Both)
-    .map_err(|error| error.to_string())?;
-  let input = vec![samples.to_vec()];
-  let input_adapter = SequentialSliceOfVecs::new(&input, 1, samples.len()).map_err(|error| error.to_string())?;
-  let needed = resampler.process_all_needed_output_len(samples.len());
-  let mut output = vec![vec![0.0_f32; needed]];
-  let produced = {
-    let mut output_adapter =
-      SequentialSliceOfVecs::new_mut(&mut output, 1, needed).map_err(|error| error.to_string())?;
-    let (_, produced) = resampler
-      .process_all_into_buffer(&input_adapter, &mut output_adapter, samples.len(), None)
-      .map_err(|error| error.to_string())?;
-    produced
-  };
-  let mut mono = output.swap_remove(0);
-  mono.truncate(produced);
-  Ok(mono)
-}
-
-/// The sample as signed 16-bit PCM, rounded and clipped as libswresample converts it.
-fn to_s16(sample: f32) -> i16 {
-  (sample * 32_768.0).round().clamp(-32_768.0, 32_767.0) as i16
 }
 
 #[cfg(test)]

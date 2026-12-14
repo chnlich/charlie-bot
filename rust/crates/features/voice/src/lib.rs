@@ -9,11 +9,14 @@ mod edit_list;
 mod entry;
 mod file;
 mod matroska;
+mod openai_realtime;
 mod opus;
 mod recording;
 mod recordings;
 mod relay;
+mod resample;
 mod transcription;
+mod transcription_session;
 mod turn;
 mod wav;
 

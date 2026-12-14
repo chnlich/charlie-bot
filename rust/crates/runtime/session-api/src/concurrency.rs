@@ -39,8 +39,10 @@ use crate::sidebar::{self, SidebarFields};
 use crate::{Handles, SessionRouteState};
 
 use history_answer::{HistoryAnswer, HistoryMemo, RunRecords, history_response};
+use record_scan::{USE_PARALLEL_RECORD_SCAN, list_all_run_records};
 
 mod history_answer;
+mod record_scan;
 
 const NOW_PATH: &str = "/api/concurrency/now";
 const HISTORY_PATH: &str = "/api/concurrency/history";
@@ -464,7 +466,7 @@ fn scan_records(memo: &mut Option<RecordsMemo>, store: &Store) -> StoreResult<Re
     let entry = memo.as_ref().expect("the memo holds a scan");
     return Ok((Arc::clone(&entry.records), entry.records_generation));
   }
-  let records = Arc::new(store.list_all_run_records_sync()?);
+  let records = Arc::new(list_all_run_records(store, USE_PARALLEL_RECORD_SCAN)?);
   *memo = Some(RecordsMemo { sessions_dir, sessions_mtime, records_generation, records: Arc::clone(&records) });
   Ok((records, records_generation))
 }

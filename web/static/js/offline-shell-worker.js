@@ -40,6 +40,8 @@ const STALE_SHELL_KEY = self.location.origin + '/stale-shell';
 const STALE_NETWORK_CAP_MS = 5000;
 const STORED_AT_HEADER = 'X-CharlieBot-Stored-At';
 const NETWORK_ONLY_HEADER = 'X-CharlieBot-Network-Only';
+// The header of a stored-row request that takes its copy alone (view-requests.js).
+const STORED_ONLY_HEADER = 'X-CharlieBot-Stored-Only';
 // The address parameter a reload past the stored shell carries (release-reload.js reloadPastStoredShell). A navigation
 // that carries it goes to the network, so the stored shell never answers the reload the close asked for.
 const RELOAD_PAST_SHELL_PARAM = 'reloading';
@@ -110,6 +112,8 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(answerFile(event, request));
   } else if (isFirstScreenPath(url.pathname) || isSidebarListRequest(url)) {
     event.respondWith(answerCopy(event, request));
+  } else if (isPieceUrl(request.url) && request.headers.get(STORED_ONLY_HEADER) === '1') {
+    event.respondWith(answerStoredRow(request));
   }
 });
 
@@ -383,9 +387,31 @@ async function refreshStoredCopies(urls) {
 // ---------------------------------------------------------------------------
 
 function sessionIdOf(url) {
-  const match = /^\/api\/sessions\/([^/]+)\/bootstrap$/.exec(url.pathname);
+  const match = /^\/api\/sessions\/([^/]+)\/(?:bootstrap|pending-triggers|usage)$/.exec(url.pathname);
   if (match) return decodeURIComponent(match[1]);
   return url.pathname === '/api/sessions/' ? url.searchParams.get('active') : null;
+}
+
+// The rows beside the first screen keep their last answer as copies (offline-shell-pieces.js): the external usage
+// strip, a session's pending-triggers tray and a session's usage cell. Only those URLs take a stored row.
+const PIECE_PATH = /^\/api\/(?:ext-usage|sessions\/[^/]+\/(?:pending-triggers|usage))$/;
+
+function isPieceUrl(href) {
+  const url = new URL(href, self.location.href);
+  return url.origin === self.location.origin && PIECE_PATH.test(url.pathname);
+}
+
+async function storePieceRow(href, body) {
+  if (!isPieceUrl(href)) throw new Error('not a row copy: ' + href);
+  const url = new URL(href, self.location.href).href;
+  await storeCopy(url, new Response(JSON.stringify(body), {headers: {'Content-Type': 'application/json'}}));
+}
+
+// A stored row answers from its copy alone: no copy is a 404, so the page never waits on the network for a row.
+async function answerStoredRow(request) {
+  const cache = await openCopyCache();
+  const copy = await cache.match(request.url);
+  return copy ?? new Response(null, {status: 404});
 }
 
 async function storeCopy(url, response) {
@@ -728,6 +754,9 @@ self.addEventListener('message', (event) => {
     pageRequestEnded(data.id);
   } else if (data.type === 'drop-copies') {
     event.waitUntil(dropCopies());
+  } else if (data.type === 'store-piece') {
+    // The page keeps the answer a row rendered, so the next first screen paints the row (offline-shell-pieces.js).
+    event.waitUntil(storePieceRow(data.url, data.body));
   } else {
     throw new Error('unknown worker message: ' + data.type);
   }

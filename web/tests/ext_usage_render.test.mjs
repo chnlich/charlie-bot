@@ -1019,3 +1019,27 @@ test('each bar tone paints its own fill and percentage text', () => {
     assert.ok(_field(row, '5h-pct').classList.contains(textClass), key + ' text is ' + textClass);
   }
 });
+
+test('a stored strip paints until a live answer lands, and each live answer is stored as the row copy', () => {
+  const { context } = loadExtUsageScript();
+  const stored = [];
+  context.storeExtUsageCopy = (data) => stored.push(data);
+  let renders = 0;
+  const renderOnce = context.renderExtUsage;
+  context.renderExtUsage = (data) => {
+    renders += 1;
+    return renderOnce(data);
+  };
+
+  const copy = { providers: { 'claude:main': _claudePayload() } };
+  context.renderStoredExtUsage(copy);
+  assert.equal(renders, 1, 'the stored strip paints before any live answer');
+
+  const live = { providers: { 'claude:main': _claudePayload() } };
+  context.renderExtUsageAnswer(live);
+  assert.equal(renders, 2, 'a live answer paints the strip');
+  assert.deepEqual(stored, [live], 'the live answer is stored as the row copy');
+
+  context.renderStoredExtUsage(copy);
+  assert.equal(renders, 2, 'the stored strip does not repaint over a live answer');
+});

@@ -77,6 +77,14 @@
 
   function togglePendingTriggersTray() {}
 
+  // A first screen with a stored tray waits for the module before it paints (offline-shell-pieces.js). The module's
+  // own showStoredPendingTriggers replaces the no-op below once it runs.
+  function loadPendingTriggersTray() {
+    return load();
+  }
+
+  function showStoredPendingTriggers() {}
+
   function trayCancelClick() {}
 
   Chat.wire({
@@ -84,6 +92,8 @@
     setSessionPendingTriggerTrayStatus,
     togglePendingTriggersTray,
     expandPendingTriggersTray,
+    loadPendingTriggersTray,
+    showStoredPendingTriggers,
     trayCancelClick,
   }, {});
 })();

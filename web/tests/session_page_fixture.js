@@ -164,6 +164,8 @@ ${HLJS_STUB}
 <script src="${MARKDOWN_RENDER_PATH}"></script>
 <script src="${NAMESPACE_PATH}"></script>
 <script src="${MODALS_PATH}"></script>
+<!-- The offline shell's store of a row's answer (offline-shell-pieces.js) is not loaded here: this page runs no service worker. -->
+<script>function storeExtUsageCopy() {}</script>
 <script src="${USAGE_MODULE_PATH}"></script>
 <script src="${CRON_MODULE_PATH}"></script>
 </body></html>`;

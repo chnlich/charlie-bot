@@ -202,7 +202,7 @@ test('the usage package renders its strip from its event type', () => {
   const {context, handlers} = loadPackageScripts('usage', ['ext_usage.js']);
 
   assert.deepEqual([...handlers.keys()], ['ext_usage']);
-  assert.equal(handlers.get('ext_usage'), context.renderExtUsage);
+  assert.equal(handlers.get('ext_usage'), context.renderExtUsageAnswer);
 });
 
 test('a registered message post-processor runs over each rendered root', () => {

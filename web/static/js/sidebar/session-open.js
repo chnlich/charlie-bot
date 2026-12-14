@@ -263,6 +263,9 @@ async function openSession(sessionId, fromSessionId) {
     }
   }
 
+  // The rows beside the first screen paint their stored answers with it, in the same task (offline-shell-pieces.js).
+  const pieces = await readStoredPieces(sessionId);
+
   // Discard stale response from rapid clicks
   if (gen !== viewState.switchGeneration) {
     // Keep the fetched first screen so an immediate re-click skips the fetch.
@@ -284,6 +287,7 @@ async function openSession(sessionId, fromSessionId) {
   viewState.switchTiming = {fromSessionId, sessionId, generation: gen, startedAt: switchStartedAt, firstRowReported: false};
   try {
     globalThis.renderSessionView(screen.data);
+    paintStoredPieces(sessionId, pieces);
   } catch (err) {
     reportSwitchEvent('render_error', fromSessionId, sessionId, gen, {
       error: String(err?.message || err),
@@ -330,6 +334,14 @@ async function openSession(sessionId, fromSessionId) {
   scheduleLazySessionDataLoad();
 }
 
+// Paints the stored rows of a first screen right after its render, in the same task: the usage strip, the usage cell
+// and the tray (offline-shell-pieces.js). Each owner leaves a row alone once its live answer has landed.
+function paintStoredPieces(sessionId, pieces) {
+  if (pieces.ext !== null) globalThis.renderStoredExtUsage(pieces.ext);
+  if (pieces.usage !== null) renderUsageFromData(pieces.usage.usage);
+  if (pieces.triggers !== null) globalThis.showStoredPendingTriggers(sessionId, pieces.triggers);
+}
+
 // The owner sets a copy aside (last-state.js): its socket replay carries more bytes than the copy's first screen,
 // or its position lies past the session's end. The page fetches the first screen from the network, paints it, and
 // resumes the socket from its position. The sidebar list refresh the copy started keeps running, so the list state
@@ -347,9 +359,12 @@ async function refetchFirstScreen(open) {
     refetchFailed(open);
     return;
   }
+  // The render below hides the usage cell until a usage answer lands, so the stored rows paint again with it.
+  const pieces = await readStoredPieces(open.sessionId);
   if (screen === null || gen !== viewState.switchGeneration || catchUp !== open) return;
   if (screen.stored) throw new Error('a network-only first screen was answered from a copy');
   globalThis.renderSessionView(screen.data);
+  paintStoredPieces(open.sessionId, pieces);
   eventCursor = screen.data.event_count;
   beginCatchUp({
     sessionId: open.sessionId,

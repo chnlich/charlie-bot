@@ -209,6 +209,7 @@
           {signal: viewRequestSignal()});
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const records = await res.json();
+      storePendingTriggersCopy(sessionId, records);
       if (gen !== trayFetchGen || sessionId !== SESSION_ID) return;
       trayTriggers = records;
       disarmAllCancels();
@@ -217,6 +218,14 @@
       console.error('pending-triggers fetch failed:', err);
       return;
     }
+    renderTray();
+  }
+
+  // The stored tray of a first screen (offline-shell-pieces.js), painted in the screen's task. It stands only until the
+  // tray's own fetch for the session has landed, so a live answer is never overwritten by the stored one.
+  function showStoredPendingTriggers(sid, records) {
+    if (sid !== SESSION_ID || traySessionId !== sid || trayKnownStatus !== null) return;
+    trayTriggers = records;
     renderTray();
   }
 
@@ -333,6 +342,7 @@
     setSessionPendingTriggerTrayStatus,
     togglePendingTriggersTray,
     expandPendingTriggersTray,
+    showStoredPendingTriggers,
     trayCancelClick,
   }, {});
 

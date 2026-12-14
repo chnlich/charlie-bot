@@ -39,6 +39,14 @@ function baseSessionContext(overrides = {}) {
 
   const sessionStorageData = new Map();
   const context = {
+    // offline-shell-pieces.js: the stored rows of a first screen. The stub holds no copy, so a first screen paints the
+    // live answers alone, and the stores are no-ops.
+    readStoredPieces: async () => ({ext: null, triggers: null, usage: null}),
+    paintStoredPieces() {},
+    storePieceCopy() {},
+    storeExtUsageCopy() {},
+    storePendingTriggersCopy() {},
+    storeSessionUsageCopy() {},
     SESSION_ID: 'session-a',
     // The page global index.html renders next to the ?v= script URLs; websocket.js
     // is compared with the catch-up's asset_version.

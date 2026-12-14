@@ -32,8 +32,11 @@ function abortViewRequests() {
 //   the page caught up (sidebar/last-state.js).
 // - While the page is offline and holds no copy, the worker lets the request fail (fetch rejects). The page reads a
 //   rejected first-screen request made while offline as no local copy.
+// - A request with `X-CharlieBot-Stored-Only: 1` takes a stored row alone (offline-shell-pieces.js): the worker answers
+//   the row's stored body, or 404 when it holds none, and never reaches the network for it.
 const STORED_AT_HEADER = 'X-CharlieBot-Stored-At';
 const NETWORK_ONLY_HEADER = 'X-CharlieBot-Network-Only';
+const STORED_ONLY_HEADER = 'X-CharlieBot-Stored-Only';
 
 function isStoredResponse(response) {
   return response.headers.get(STORED_AT_HEADER) !== null;
@@ -41,6 +44,10 @@ function isStoredResponse(response) {
 
 function networkOnlyHeaders() {
   return {[NETWORK_ONLY_HEADER]: '1'};
+}
+
+function storedOnlyHeaders() {
+  return {[STORED_ONLY_HEADER]: '1'};
 }
 
 function pageIsOffline() {

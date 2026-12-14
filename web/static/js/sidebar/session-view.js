@@ -403,6 +403,7 @@ async function pollActiveSessionView(opts) {
     const res = await fetch('/api/sessions/' + pollSessionId + '/usage', {signal: viewRequestSignal()});
     if (!res.ok) throw new Error(res.status);
     const data = await res.json();
+    storeSessionUsageCopy(pollSessionId, data);
     if (pollSessionId !== SESSION_ID) return;
 
     THINKING_SINCE = data.session.thinking_since || null;

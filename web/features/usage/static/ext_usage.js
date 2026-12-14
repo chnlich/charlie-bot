@@ -715,7 +715,21 @@ function renderExtUsage(data) {
   _syncExtUsageChrome(strip);
 }
 
-registerWsMessageHandler('ext_usage', renderExtUsage, {advancesCursor: true, sidebar: true});
+// A live answer paints the strip and is kept as the row's copy (offline-shell-pieces.js). The stored copy paints the
+// strip of a first screen only while no live answer has landed.
+let _extUsageLiveAnswered = false;
+
+function renderExtUsageAnswer(data) {
+  _extUsageLiveAnswered = true;
+  storeExtUsageCopy(data);
+  renderExtUsage(data);
+}
+
+function renderStoredExtUsage(data) {
+  if (!_extUsageLiveAnswered) renderExtUsage(data);
+}
+
+registerWsMessageHandler('ext_usage', renderExtUsageAnswer, {advancesCursor: true, sidebar: true});
 
 // The 60s repaint recomputes each countdown and reading age from the clock. An
 // expiry change arrives with the server's next emit.
@@ -744,7 +758,7 @@ function startExtUsage() {
 
   fetch('/api/ext-usage')
     .then(r => r.json())
-    .then(data => renderExtUsage(data))
+    .then(data => renderExtUsageAnswer(data))
     .catch(err => console.warn('ext-usage fetch failed:', err));
 
   // Refresh countdown timers every 60s (client-side only)
@@ -754,7 +768,7 @@ function startExtUsage() {
   startPageTimer('ext-usage-poll', () => {
     fetch('/api/ext-usage')
       .then(r => r.json())
-      .then(data => renderExtUsage(data))
+      .then(data => renderExtUsageAnswer(data))
       .catch(err => console.warn('ext-usage poll failed:', err));
   }, 600000);
 }

@@ -13,6 +13,7 @@ const SHELL_URL = ORIGIN + '/?session=';
 const SHELL_KEY = ORIGIN + '/shell';
 const STORED_AT = 'X-CharlieBot-Stored-At';
 const NETWORK_ONLY = 'X-CharlieBot-Network-Only';
+const STORED_ONLY = 'X-CharlieBot-Stored-Only';
 const SESSION = 'session-a';
 const SHELL_FLAG_URL = ORIGIN + '/stale-shell';
 const STALE_NETWORK_CAP_MS = 5000;
@@ -1579,4 +1580,35 @@ test('a release warm leaves the next online open on the new shell, with no click
   // The tab that showed the notice is closed and nothing was clicked: a new online open gets the new release.
   const nextOpen = await answer(newWorker, request(SHELL_URL, {mode: 'navigate'}));
   assert.equal(await nextOpen.response.text(), 'shell v2');
+});
+
+test('a stored row keeps the last answer the page stored, and a stored-only read answers from the copy alone', async () => {
+  const h = harness();
+  const ext = ORIGIN + '/api/ext-usage';
+  const triggers = ORIGIN + '/api/sessions/' + SESSION + '/pending-triggers';
+  h.state.network = async () => { throw new Error('a stored-only read reached the network'); };
+  await Promise.all(h.fire('message', {data: {type: 'store-piece', url: ext, body: {providers: {a: 1}}}}).waits);
+  await Promise.all(h.fire('message', {data: {type: 'store-piece', url: ext, body: {providers: {a: 2}}}}).waits);
+  const storedOnly = {[STORED_ONLY]: '1'};
+  const copy = await answer(h, request(ext, {headers: storedOnly}));
+  assert.equal(JSON.stringify(await copy.response.json()), JSON.stringify({providers: {a: 2}}),
+      'a stored-only read answers the last answer the page stored');
+  const none = await answer(h, request(triggers, {headers: storedOnly}));
+  assert.equal(none.response.status, 404, 'a row with no copy answers 404 without the network');
+});
+
+test('a row request without the stored-only header is not answered from the copy', async () => {
+  const h = harness();
+  const ext = ORIGIN + '/api/ext-usage';
+  await Promise.all(h.fire('message', {data: {type: 'store-piece', url: ext, body: {providers: {}}}}).waits);
+  const plain = await answerNow(h, request(ext));
+  assert.equal(plain.responded, false, 'an ordinary row request goes to the network, not the worker');
+});
+
+test('the worker stores a row only under its own URL', async () => {
+  const h = harness();
+  const waits = h.fire('message', {
+    data: {type: 'store-piece', url: ORIGIN + '/api/sessions/' + SESSION + '/bootstrap', body: {}},
+  }).waits;
+  await assert.rejects(Promise.all(waits), /not a row copy/);
 });

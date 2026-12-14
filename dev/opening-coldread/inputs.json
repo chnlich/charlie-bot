@@ -32,6 +32,22 @@
       "sha256": "1638022cfeac5cc25c8905731dd9f12b9b06a9a8cacb803c9e26be83c6fec424",
       "expect": ["9f49fffd13", "不转告", "协调会话"],
       "code_quotes": ["不转告"]
+    },
+    {
+      "label": "haiku_200k_v1",
+      "session": "bc2c7485-85a0-5563-a84b-088c9a5f5f63",
+      "file": "artifacts/haiku_page_pin/waiting_haiku-200k-improve-managers.html",
+      "sha256": "2b37372758539ef9e5cca8539d3111ec8fa527bf49b63679fbcf93f83c51fa81",
+      "expect": [],
+      "code_quotes": []
+    },
+    {
+      "label": "haiku_200k_v2",
+      "session": "bc2c7485-85a0-5563-a84b-088c9a5f5f63",
+      "file": "artifacts/haiku_page_pin/waiting_haiku-200k-improve-managers_v2.html",
+      "sha256": "eb9b59f0ec4bf386f6b62940e3039a7944c1e5b3a8a9e7c7afac42afbf6c4dfc",
+      "expect": [],
+      "code_quotes": []
     }
   ],
   "explained": [

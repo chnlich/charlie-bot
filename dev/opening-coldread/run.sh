@@ -156,11 +156,15 @@ preflight() {
 stage() {
   ssh "$HOST" "mkdir -p '$REMOTE_SCRATCH/home/sessions' '$REMOTE_SCRATCH/pages' '$REMOTE_SCRATCH/out'"
   # The scratch copy drops host_auth.browser_logins: the opening check reads backends and ui only, and the tree's
-  # readback rule R2 refuses the host's okta-kubectl row, which would stop the probe's config load.
+  # readback rule R2 refuses the host's okta-kubectl row, which would stop the probe's config load. The superseded
+  # `remote_run.host` key goes too: the build reads `remote_run.hosts` only, and the host's own config keeps the key.
+  # A `ui.user_name` already in the host config goes too, so the reader's name set below is the copy's only one.
   awk '/^  browser_logins:/ {skip = 1; next}
        skip && /^  [A-Za-z_]+:/ {skip = 0}
        skip && /^[^ #]/ {skip = 0}
        !skip' "$CH/config.yaml" \
+    | awk '/^remote_run:/ {run = 1; print; next} /^[^ #]/ {run = 0} run && /^  host:/ {next} 1' \
+    | awk '/^ui:/ {ui = 1; print; next} /^[^ #]/ {ui = 0} ui && /^  user_name:/ {next} 1' \
     | sed "/^ui:\$/a\\  user_name: $READER" | ssh "$HOST" "cat > '$REMOTE_SCRATCH/home/config.yaml'"
   # The scratch home gets only the gateway key that the light probe backends read (the backends' `credential` rows).
   # Removing it is `run.sh unstage`, which `accept all` runs on every exit.

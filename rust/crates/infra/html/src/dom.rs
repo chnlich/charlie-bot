@@ -5,28 +5,29 @@ use std::collections::{HashMap, HashSet};
 
 use anyhow::anyhow;
 use charliebot_core::str_methods;
-use charliebot_html::{EventKind, folds_at_open, parse_with};
 use serde_json::Value;
 
+use crate::{EventKind, VOID_TAGS, folds_at_open, parse_with};
+
 #[derive(Clone, Debug)]
-pub(crate) struct Element {
-  pub(crate) tag: String,
-  pub(crate) classes: HashSet<String>,
+pub struct Element {
+  pub tag: String,
+  pub classes: HashSet<String>,
   /// Every attribute's raw value. A bare attribute is `None`.
-  pub(crate) attrs: HashMap<String, Option<String>>,
-  pub(crate) parent: Option<usize>,
-  pub(crate) children: Vec<Child>,
+  pub attrs: HashMap<String, Option<String>>,
+  pub parent: Option<usize>,
+  pub children: Vec<Child>,
   /// The byte offset just past the `>` that closes the element's start tag. The root holds 0.
-  pub(crate) open_end: usize,
+  pub open_end: usize,
 }
 
 #[derive(Clone, Debug)]
-pub(crate) enum Child {
+pub enum Child {
   Element(usize),
   Text(String),
 }
 
-pub(crate) fn parse_dom(source: &str) -> anyhow::Result<Vec<Element>> {
+pub fn parse_dom(source: &str) -> anyhow::Result<Vec<Element>> {
   let mut nodes = vec![Element {
     tag: "#root".to_owned(),
     classes: HashSet::new(),
@@ -52,9 +53,10 @@ pub(crate) fn parse_dom(source: &str) -> anyhow::Result<Vec<Element>> {
         })
         .collect::<HashMap<_, _>>();
       let class_value = attributes.get("class").and_then(Option::as_deref).unwrap_or("");
-      let classes = str_methods::split_whitespace(class_value).into_iter().map(str::to_owned).collect();
-      let open_end =
-        event.byte_offset + event.starttag_text.as_ref().expect("a start-tag event has its raw text").len();
+      let classes =
+        str_methods::split_whitespace(class_value).into_iter().map(str::to_owned).collect();
+      let open_end = event.byte_offset
+        + event.starttag_text.as_ref().expect("a start-tag event has its raw text").len();
       let parent = *stack.last().expect("the root remains on the parser stack");
       let index = nodes.len();
       nodes.push(Element {
@@ -66,13 +68,15 @@ pub(crate) fn parse_dom(source: &str) -> anyhow::Result<Vec<Element>> {
         open_end,
       });
       nodes[parent].children.push(Child::Element(index));
-      if event.kind == EventKind::StartTag && !crate::plan_diff::VOID_TAGS.contains(&tag.as_str()) {
+      if event.kind == EventKind::StartTag && !VOID_TAGS.contains(&tag.as_str()) {
         stack.push(index);
       }
     }
     EventKind::EndTag => {
       let tag = event.args[0].as_str().expect("an end-tag event has a tag");
-      if let Some(position) = (1..stack.len()).rev().find(|&position| nodes[stack[position]].tag == tag) {
+      if let Some(position) =
+        (1..stack.len()).rev().find(|&position| nodes[stack[position]].tag == tag)
+      {
         stack.truncate(position);
       }
     }
@@ -95,7 +99,7 @@ pub(crate) fn parse_dom(source: &str) -> anyhow::Result<Vec<Element>> {
   Ok(nodes)
 }
 
-pub(crate) fn descendants(nodes: &[Element], element: usize) -> Vec<usize> {
+pub fn descendants(nodes: &[Element], element: usize) -> Vec<usize> {
   fn walk(nodes: &[Element], element: usize, result: &mut Vec<usize>) {
     for child in &nodes[element].children {
       if let Child::Element(child) = child {
@@ -111,7 +115,7 @@ pub(crate) fn descendants(nodes: &[Element], element: usize) -> Vec<usize> {
 
 /// Whether a `details` that folds at open lies between `element` and its ancestor `up_to`, or among all of its
 /// ancestors when `up_to` is `None`.
-pub(crate) fn folded_ancestor(nodes: &[Element], element: usize, up_to: Option<usize>) -> bool {
+pub fn folded_ancestor(nodes: &[Element], element: usize, up_to: Option<usize>) -> bool {
   let mut ancestor = nodes[element].parent;
   while let Some(index) = ancestor {
     if Some(index) == up_to {
@@ -126,16 +130,17 @@ pub(crate) fn folded_ancestor(nodes: &[Element], element: usize, up_to: Option<u
   false
 }
 
-pub(crate) fn find(nodes: &[Element], element: usize, tag: &str, classes: &[&str]) -> Vec<usize> {
+pub fn find(nodes: &[Element], element: usize, tag: &str, classes: &[&str]) -> Vec<usize> {
   descendants(nodes, element)
     .into_iter()
     .filter(|&candidate| {
-      nodes[candidate].tag == tag && classes.iter().all(|class| nodes[candidate].classes.contains(*class))
+      nodes[candidate].tag == tag
+        && classes.iter().all(|class| nodes[candidate].classes.contains(*class))
     })
     .collect()
 }
 
-pub(crate) fn element_text(nodes: &[Element], element: usize) -> String {
+pub fn element_text(nodes: &[Element], element: usize) -> String {
   fn append(nodes: &[Element], element: usize, output: &mut String) {
     for child in &nodes[element].children {
       match child {

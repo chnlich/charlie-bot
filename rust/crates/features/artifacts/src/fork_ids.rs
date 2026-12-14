@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use charliebot_core::str_methods;
 
-use crate::page_dom::{Element, element_text, find, parse_dom};
+use charliebot_html::dom::{Element, element_text, find, parse_dom};
 
 /// The fragment with an `id` attribute added to each `div.fork`, in document order, and nothing else changed. A fork
 /// that already carries its own `fork-<n>` id keeps it. The write fails, and the page is not written, when a fork has no

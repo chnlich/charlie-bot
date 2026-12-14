@@ -1,8 +1,10 @@
 //! HTML tokenizer, character-reference, page-open fold primitives, and the page assembly of a genre template.
 
+pub mod dom;
 mod elements;
 mod entities;
 mod fold;
+pub mod fork_options;
 mod page_assembly;
 mod parser;
 

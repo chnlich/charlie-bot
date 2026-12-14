@@ -8,6 +8,8 @@ use anyhow::{Context as AnyhowContext, anyhow, bail};
 use charliebot_core::regex_classes::compile_regex;
 use charliebot_core::str_methods;
 use charliebot_core::text_repr;
+use charliebot_html::dom::{Child, Element, descendants, element_text, find, folded_ancestor, parse_dom};
+use charliebot_html::fork_options::{option_name, visible_option_lines};
 use charliebot_html::unescape;
 use charliebot_tasks::prompts::prompt_doc_path;
 use charliebot_tasks::spawner_prompt::PLAN_TEMPLATE_FILE;
@@ -23,7 +25,6 @@ use crate::fork_question;
 use crate::fork_resolved;
 use crate::headless_render::{self, RendererSlot};
 use crate::height_report;
-use crate::page_dom::{Child, Element, descendants, element_text, find, folded_ancestor, parse_dom};
 use crate::requester_opening::{self, REQUESTER_OPENING};
 use crate::sitrep_check;
 use crate::sitrep_one_place;
@@ -920,39 +921,6 @@ fn check_fork_open_shape(context: &Context<'_>) -> anyhow::Result<Vec<AssertionO
   Ok(failures)
 }
 
-/// Whether an element carrying `class` lies between `element` and its ancestor `up_to`, or among all of its
-/// ancestors when `up_to` is `None`.
-fn ancestor_with_class(nodes: &[Element], element: usize, up_to: Option<usize>, class: &str) -> bool {
-  let mut ancestor = nodes[element].parent;
-  while let Some(index) = ancestor {
-    if Some(index) == up_to {
-      return false;
-    }
-    if nodes[index].classes.contains(class) {
-      return true;
-    }
-    ancestor = nodes[index].parent;
-  }
-  false
-}
-
-/// The `li` lines of one fork that no folded `details` holds and no `div.demo` holds. These are the options the page
-/// shows at open, with the lists and menus a demo draws left out of the option count.
-fn visible_option_lines(nodes: &[Element], fork: usize) -> Vec<usize> {
-  find(nodes, fork, "li", &[])
-    .into_iter()
-    .filter(|&line| !folded_ancestor(nodes, line, Some(fork)) && !ancestor_with_class(nodes, line, Some(fork), "demo"))
-    .collect()
-}
-
-/// The name an option line opens with, in 「」, when a non-empty line follows the closing bracket.
-fn option_name(line: &str) -> Option<&str> {
-  let rest = line.trim_start().strip_prefix('「')?;
-  let (name, after) = rest.split_once('」')?;
-  let name = name.trim();
-  (!name.is_empty() && !after.trim().is_empty()).then_some(name)
-}
-
 /// The 「...」, “...” and "..." spans of a line, in order.
 fn quoted_spans(text: &str) -> Vec<&str> {
   let mut spans = Vec::new();
@@ -1007,7 +975,7 @@ fn page_forks(html: &str) -> anyhow::Result<Vec<PageFork>> {
     let options: Vec<PageForkOption> = visible_option_lines(&nodes, fork)
       .into_iter()
       .filter_map(|line| {
-        let text = str_methods::collapse_whitespace(&option_line_text(&nodes, line));
+        let text = str_methods::collapse_whitespace(&charliebot_html::fork_options::option_line_text(&nodes, line));
         let name = option_name(&text)?.to_owned();
         Some(PageForkOption { name, text })
       })
@@ -1032,24 +1000,6 @@ fn fork_number(nodes: &[Element], fork: usize) -> Option<String> {
     let number = str_methods::collapse_whitespace(&element_text(nodes, span));
     (!number.is_empty()).then_some(number)
   })
-}
-
-/// The text of an option line without its `div.demo` and `p.no-demo`, which draw or explain the option and name none.
-#[cfg(test)]
-fn option_line_text(nodes: &[Element], line: usize) -> String {
-  fn append(nodes: &[Element], element: usize, output: &mut String) {
-    for child in &nodes[element].children {
-      match child {
-        Child::Element(child)
-          if nodes[*child].classes.contains("demo") || nodes[*child].classes.contains("no-demo") => {}
-        Child::Element(child) => append(nodes, *child, output),
-        Child::Text(text) => output.push_str(text),
-      }
-    }
-  }
-  let mut text = String::new();
-  append(nodes, line, &mut text);
-  text
 }
 
 fn check_fork_options(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOutcome>> {

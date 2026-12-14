@@ -10,6 +10,7 @@ name = "charliebot_html"
 path = "src/lib.rs"
 
 [dependencies]
+anyhow.workspace = true
 charliebot-core.workspace = true
 fancy-regex.workspace = true
 html-escape.workspace = true

@@ -13,7 +13,7 @@ use charliebot_services::taste_hooks::{ApproverAnswer, PageForksReader, TasteHoo
 use crate::artifact_check::{self, AssertionOutcome, FORK_RESOLVED_SHAPE, Genre, TASTE_CITED};
 use crate::fork_resolved::is_resolved;
 use crate::fork_resolved_shape;
-use crate::page_dom::{Child, Element, element_text, find, parse_dom};
+use charliebot_html::dom::{Child, Element, element_text, find, parse_dom};
 
 /// The normalized question of each open fork of the page at `page`, in page order: the text of its `p.q` without the
 /// `span.fn` ordinal, with whitespace collapsed. The open forks come from `artifact_check::open_forks`, whose resolved

@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use charliebot_core::{str_methods, text_repr};
 
 use crate::fork_resolved::is_resolved;
-use crate::page_dom::{Element, element_text, find};
+use charliebot_html::dom::{Element, element_text, find};
 
 /// The attribute that marks a resolved fork's `p.resolved` as the approver's own answer.
 pub(crate) const APPROVER_ANSWER: &str = "data-approver-answer";
@@ -161,8 +161,8 @@ fn quote_count(text: &str) -> usize {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::page_dom::parse_dom;
   use crate::test_support::precedent_ids;
+  use charliebot_html::dom::parse_dom;
 
   /// The problems of a page whose body is `body`, with the artifacts tests' precedent scan.
   fn problems_of(body: &str) -> Vec<String> {

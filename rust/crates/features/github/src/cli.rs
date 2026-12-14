@@ -1,13 +1,16 @@
 //! The `github` verbs: `draft` registers a pull request or comment in the operator's name.
 //!
 //! The command validates the target and reads the body before anything is sent, so an unparseable target registers
-//! nothing. The server sends the approved card's body from the operator's own GitHub account.
+//! nothing. The body's cold read runs before the card registers. The server sends the approved card's body from the
+//! operator's own GitHub account.
 
 use std::ffi::OsString;
 
+use charliebot_agents::cli_host::LazyHost;
 use charliebot_cli_common::args as cli_args;
 use charliebot_cli_common::exit::CliExit;
-use charliebot_cli_common::{draft as draft_register, files};
+use charliebot_cli_common::files;
+use charliebot_tasks::cold_read_draft_card;
 use clap::{Args, Parser, Subcommand};
 use serde_json::Value;
 
@@ -52,16 +55,18 @@ struct DraftArgs {
 }
 
 /// The GitHub arguments, parsed and run as one verb. Parser errors print and exit on their own (help 0, usage error 2).
-pub fn main(args: &[OsString]) -> Result<(), CliExit> {
+/// `host` is the composed host that a draft's cold read reads through.
+pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
   let cli: GithubCli = cli_args::parse("charliebot github", args);
   match cli.command {
-    GithubCommand::Draft(args) => draft(&args),
+    GithubCommand::Draft(args) => draft(&args, host),
   }
 }
 
-fn draft(args: &DraftArgs) -> Result<(), CliExit> {
+/// The GitHub draft registration. The body's cold read runs before the card registers.
+fn draft(args: &DraftArgs, host: &LazyHost) -> Result<(), CliExit> {
   let (target, body) = prepare_draft(args)?;
-  draft_register::register("github", target, body, args.replaces.as_deref())
+  cold_read_draft_card::register_draft(host, "github", target, body, args.replaces.as_deref())
 }
 
 /// The validated target and the body, with no network call.

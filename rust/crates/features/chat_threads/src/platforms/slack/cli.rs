@@ -6,24 +6,26 @@
 //! reads the token inside this process, sends one request and prints the response body. `download` reads one Slack
 //! file's bytes into a named path. The user token is read-only in this CLI. It admits only the read methods in
 //! `token::USER_READ_METHODS` and a GET of a file on Slack's file host. The bot token keeps every method.
-//! `draft` registers a channel post, thread reply, DM, or group DM whose card the operator approves. The server sends
-//! the card's body from the operator's own account.
+//! `draft` registers a channel post, thread reply, DM, or group DM whose card the operator approves. The body's cold
+//! read runs before the card registers. The server sends the card's body from the operator's own account.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use charliebot_agents::cli_host::LazyHost;
 use charliebot_cli_common::args as cli_args;
 use charliebot_cli_common::channel_verb::{ReplyArgs, post_reply};
 use charliebot_cli_common::client;
 use charliebot_cli_common::credentials::unavailable;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_cli_common::fields::SESSION_ID;
+use charliebot_cli_common::files;
 use charliebot_cli_common::json_out;
 use charliebot_cli_common::listen::{self, ListenArgs};
 use charliebot_cli_common::request::{self, RequestArgs};
 use charliebot_cli_common::resolve;
-use charliebot_cli_common::{draft as draft_register, files};
 use charliebot_core::{config, home, paths};
+use charliebot_tasks::cold_read_draft_card;
 use clap::{Args, Parser, Subcommand};
 use reqwest::Url;
 use serde_json::{Map, Value, json};
@@ -126,8 +128,8 @@ struct DraftArgs {
 }
 
 /// The Slack CLI entry point, which parses the arguments and runs one verb. Parser errors print and exit on their own
-/// (argparse-compatible: help 0, usage error 2).
-pub fn main(args: &[OsString]) -> Result<(), CliExit> {
+/// (argparse-compatible: help 0, usage error 2). `host` is the composed host that a draft's cold read reads through.
+pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
   let cli: SlackCli = cli_args::parse("charliebot slack", args);
   match cli.command {
     SlackCommand::Reply(args) => reply(&args),
@@ -135,15 +137,15 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     SlackCommand::Listen(args) => listen::listen("slack", &args.link, args.move_place, args.session.as_deref()),
     SlackCommand::Request(args) => run_request(&args),
     SlackCommand::Download(args) => run_download(&args),
-    SlackCommand::Draft(args) => draft(&args),
+    SlackCommand::Draft(args) => draft(&args, host),
   }
 }
 
 /// The Slack draft registration. The target is validated and the body read before anything is sent, so an unparseable
-/// target registers nothing.
-fn draft(args: &DraftArgs) -> Result<(), CliExit> {
+/// target registers nothing. The body's cold read runs before the card registers.
+fn draft(args: &DraftArgs, host: &LazyHost) -> Result<(), CliExit> {
   let (target, body) = prepare_draft(args)?;
-  draft_register::register("slack", target, body, args.replaces.as_deref())
+  cold_read_draft_card::register_draft(host, "slack", target, body, args.replaces.as_deref())
 }
 
 /// The validated target and the body, with no network call.

@@ -25,8 +25,9 @@ const ASK_SYSTEM_SECTION: &str = "ask_system_prompt";
 const ASK_QUESTIONS_SECTION: &str = "ask_questions";
 const ASK_OPTIONAL_SYSTEM_SECTION: &str = "ask_optional_system_prompt";
 const ASK_OPTIONAL_QUESTIONS_SECTION: &str = "ask_optional";
-const REPLY_SYSTEM_SECTION: &str = "reply_system_prompt";
-const REPLY_QUESTIONS_SECTION: &str = "reply_questions";
+/// The reply prompt pair under `prompts/cold_read.md`; a draft's cold read reads its system prompt and questions too.
+pub const REPLY_SYSTEM_SECTION: &str = "reply_system_prompt";
+pub const REPLY_QUESTIONS_SECTION: &str = "reply_questions";
 /// The Now-status prompt pair under `prompts/cold_read.md`.
 pub const NOW_SYSTEM_SECTION: &str = "now_system_prompt";
 pub const NOW_QUESTIONS_SECTION: &str = "now_questions";
@@ -55,6 +56,8 @@ pub const ASK_OPTIONAL: &str = "ask_optional";
 pub const SETTLE: &str = "settle";
 /// Advisory, as `settle` is.
 pub const REMAINING: &str = "remaining";
+/// The cold read of a draft card before it registers: it reads the reply questions that `cold_read_draft` names.
+pub const DRAFT: &str = "draft";
 pub const NOW: &str = "now";
 pub const OPENING: &str = "opening";
 
@@ -64,7 +67,7 @@ pub enum RefusalRule {
   /// The answer is recorded for the page gate, which holds a share once a single read lists a code.
   RecordForGate,
   /// Findings hold the first and the second submission. The third submission posts with its findings recorded, and the
-  /// round limit lives in the web reply's `reply_rounds`.
+  /// round limit lives in the web reply's `reply_rounds` and in a draft card's `draft_rounds`.
   HoldOnFindings,
   /// The answer is recorded and the command refuses to store until the record exists.
   RequireRecord,
@@ -86,7 +89,8 @@ pub struct ColdReadRow {
   pub refusal: RefusalRule,
 }
 
-/// The registry: every command-side cold read, one row each.
+/// The registry: every command-side cold read that has its own prompt sections, one row each. The draft card's read
+/// reads the reply questions, so it is named by `DRAFT` and has no row here.
 pub const REGISTRY: [ColdReadRow; 8] = [
   ColdReadRow {
     name: PAGE,
@@ -150,8 +154,8 @@ impl ColdReadRow {
   }
 }
 
-/// The names a `cold_read_check` event may carry: the registry's recorded rows, in registry order.
-pub const RECORDED_NAMES: &[&str] = &[PAGE, REPLY, ASK, SETTLE, REMAINING];
+/// The names a `cold_read_check` event may carry: the registry's recorded rows, then the draft card's.
+pub const RECORDED_NAMES: &[&str] = &[PAGE, REPLY, ASK, SETTLE, REMAINING, DRAFT];
 /// The placeholder in the questions that the trigger message replaces.
 pub const TRIGGER_PLACEHOLDER: &str = "<trigger message verbatim>";
 
@@ -619,7 +623,7 @@ mod tests {
       assert_eq!((registered.name, registered.refusal), (name, refusal));
     }
     assert!(row("unknown-check").is_none());
-    assert_eq!(RECORDED_NAMES, [PAGE, REPLY, ASK, SETTLE, REMAINING]);
+    assert_eq!(RECORDED_NAMES, [PAGE, REPLY, ASK, SETTLE, REMAINING, DRAFT]);
   }
 
   /// Every registry row's prompt pair resolves from the sections it names, and no row shares a section with another.

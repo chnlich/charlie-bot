@@ -933,10 +933,12 @@ name = "charliebot-github"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "charliebot-agents",
  "charliebot-cli-common",
  "charliebot-compat",
  "charliebot-services",
  "charliebot-shell-harness",
+ "charliebot-tasks",
  "clap",
  "futures-util",
  "http 1.5.0",

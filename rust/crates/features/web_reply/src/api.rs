@@ -22,6 +22,7 @@ use http::StatusCode;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use crate::draft_rounds;
 use crate::remaining_reminder;
 use crate::reply::{self, WebReplyError};
 use crate::status;
@@ -117,6 +118,20 @@ pub async fn post_status_unread(State(features): State<Arc<FeatureContext>>, req
     Err(response) => return *response,
   };
   answer(status::unread_waiting(&features, &model.session_id, &model.text).await)
+}
+
+/// `POST /api/internal/web/draft/unread`: returns whether a draft card whose body is the text still needs a cold read.
+pub async fn post_draft_unread(State(features): State<Arc<FeatureContext>>, request: Request<Body>) -> Response {
+  let (parts, stream) = request.into_parts();
+  let json = match extract::read_json(&parts.headers, stream).await {
+    Ok(json) => json,
+    Err(response) => return *response,
+  };
+  let ValidatedJson(model) = match ValidatedJson::<SessionTextBody>::from_json(json) {
+    Ok(model) => model,
+    Err(response) => return *response,
+  };
+  answer(draft_rounds::unread(&features, &model.session_id, &model.text).await)
 }
 
 /// `POST /api/internal/web/reply/unread`: returns whether the reply text has not been cold-read yet.
@@ -271,6 +286,7 @@ impl ColdReadCheckBody {
     let (forbidden, required): (&[&str], &[&str]) = match body.name.as_str() {
       cold_read::REPLY => (&["item", "page"], &["text", "findings"]),
       cold_read::REMAINING => (&["item", "findings", "page"], &["text", "answer"]),
+      cold_read::DRAFT => (&["item", "page"], &["text", "findings", "answer"]),
       cold_read::PAGE => (&["text", "item", "findings"], &["page", "answer"]),
       _ => (&["text", "findings", "page"], &["item", "answer"]),
     };
@@ -335,6 +351,17 @@ async fn dispatch(
         model.text.as_deref().expect("a validated remaining check carries its text"),
         &model.backend,
         model.answer.as_deref().expect("a validated remaining check carries its answer"),
+      )
+      .await
+    }
+    cold_read::DRAFT => {
+      draft_rounds::record_check(
+        features,
+        &model.session_id,
+        model.text.as_deref().expect("a validated draft check carries its text"),
+        &model.backend,
+        model.findings.as_deref().expect("a validated draft check carries its findings"),
+        model.answer.as_deref().expect("a validated draft check carries its answer"),
       )
       .await
     }

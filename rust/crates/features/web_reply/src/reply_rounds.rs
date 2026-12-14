@@ -50,6 +50,17 @@ pub(crate) fn recorded_findings(records: &[CheckRecord]) -> Vec<String> {
   findings
 }
 
+/// The model read that a cold-read event records: its findings. A round count reads each record through this.
+pub(crate) fn check_record_of(event: &CompactValue) -> CheckRecord {
+  CheckRecord {
+    findings: event
+      .get("findings")
+      .and_then(CompactValue::as_array)
+      .map(|values| values.iter().filter_map(CompactValue::as_str).map(str::to_string).collect())
+      .unwrap_or_default(),
+  }
+}
+
 /// The findings of a model read of a reply: the codes its CODES line lists, then the findings of its other questions.
 /// Each read holds the reply on any of them, and the read records them.
 pub(crate) fn read_findings(answer: &str) -> anyhow::Result<Vec<String>> {
@@ -100,13 +111,7 @@ pub(crate) async fn check_records(
         && matches
         && event.get("answer").and_then(CompactValue::as_str).is_some()
       {
-        records.push(CheckRecord {
-          findings: event
-            .get("findings")
-            .and_then(CompactValue::as_array)
-            .map(|values| values.iter().filter_map(CompactValue::as_str).map(str::to_string).collect())
-            .unwrap_or_default(),
-        });
+        records.push(check_record_of(event));
       }
     }
     Ok(records)

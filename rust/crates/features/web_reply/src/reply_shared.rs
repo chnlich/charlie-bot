@@ -63,6 +63,8 @@ pub fn answered_user_id(event: &impl EventFields) -> Option<String> {
 pub const REPLY_SHA256: &str = "reply_sha256";
 /// The event field that holds an item's text digest, which the item cold reads and the status records share.
 pub const ITEM_SHA256: &str = "item_sha256";
+/// The event field that holds a draft card's body digest, which the draft cold reads of one card share.
+pub const DRAFT_SHA256: &str = "draft_sha256";
 
 #[cfg(test)]
 mod tests {

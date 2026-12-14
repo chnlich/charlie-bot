@@ -140,7 +140,7 @@ fn run_subcommand(subcommand: &str, args: &[OsString], host: &LazyHost) -> Resul
       Ok(())
     }
     "gc-trash" => commands::gc_trash::main(args, host),
-    "github" => charliebot_github::cli::main(args),
+    "github" => charliebot_github::cli::main(args, host),
     "google" => charliebot_google::cli::main(args),
     "host-auth" => charliebot_host_auth::cli::main(args),
     "improve" => charliebot_improve::cli::improve_main(args),
@@ -166,7 +166,7 @@ fn run_subcommand(subcommand: &str, args: &[OsString], host: &LazyHost) -> Resul
     "screenshots" => commands::screenshots::main(args),
     "session" => commands::session::main(args),
     "setup" => commands::setup::main(args),
-    "slack" => charliebot_chat_threads::platforms::slack::cli::main(args),
+    "slack" => charliebot_chat_threads::platforms::slack::cli::main(args, host),
     commands::switch_helper::SUBCOMMAND => commands::switch_helper::main(args),
     "taste" => {
       // The plan registry is composed only when `candidates` reads a session's notes.

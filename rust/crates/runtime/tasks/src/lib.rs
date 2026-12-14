@@ -12,6 +12,8 @@ pub mod cold_read;
 pub mod cold_read_answer;
 pub mod cold_read_boundaries;
 pub mod cold_read_coined;
+pub mod cold_read_draft;
+pub mod cold_read_draft_card;
 mod cold_read_format;
 pub mod cold_read_judge_vote;
 pub mod cold_read_opening;

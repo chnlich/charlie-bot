@@ -180,6 +180,8 @@ External mutations (Feishu, Slack, Discord, GitHub, Linear, `publish.command`), 
 
 - A Slack message, or a GitHub pull request or comment, in the user's name is registered with `charliebot slack draft` or
   `charliebot github draft`; the user's click is the take off. Other such writes wait for the full draft and take off.
+  A held draft (exit 3) registers nothing: revise the body and submit it again; the third submission
+  registers it.
 - Slack writes use the bot token; other GitHub writes use `gh`.
 - Bot-identity writes into a Slack or Discord thread the bot joined, Linear comments on the user's own tickets, and
   shared-document edits proceed directly.

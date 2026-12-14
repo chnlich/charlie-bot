@@ -1,9 +1,9 @@
 //! The one record of a command-side cold read: the `cold_read_check` event and the mapping that keeps the legacy
 //! `web_reply_check` and `web_ask_check` records readable.
 //!
-//! A recorded check is named by its row in `charliebot_tasks::cold_read::REGISTRY`: `reply`, `ask`, `settle` or
-//! `remaining`. Every
-//! writer writes one `cold_read_check` event carrying that name, and every reader asks
+//! A recorded check is named by its row in `charliebot_tasks::cold_read::REGISTRY` (`reply`, `ask`, `settle` or
+//! `remaining`), or by `draft` for a draft card's read. Every writer writes one `cold_read_check` event carrying that
+//! name, and every reader asks
 //! [`cold_read_record_name`] what a stored record was, so no log is migrated: a `web_reply_check` record reads as
 //! `reply` and a `web_ask_check` record reads as `ask`. The HTTP route that writes the event lives in `api`, so this
 //! module stays a leaf that `reply` and `status` can both read.
@@ -72,6 +72,7 @@ fn content(name: &str) -> &'static str {
     cold_read::ASK => "Cold read of a Waiting on you item",
     cold_read::SETTLE => "Cold read of the kept Waiting on you items",
     cold_read::REMAINING => "Cold read of the Remaining list",
+    cold_read::DRAFT => "Cold read of a draft card",
     other => unreachable!("no cold-read record is named {other}"),
   }
 }

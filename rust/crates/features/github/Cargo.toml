@@ -7,9 +7,11 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+charliebot-agents.workspace = true
 charliebot-cli-common.workspace = true
 charliebot-compat.workspace = true
 charliebot-services.workspace = true
+charliebot-tasks.workspace = true
 clap.workspace = true
 futures-util.workspace = true
 http.workspace = true

@@ -5,8 +5,8 @@
 //! may leave the number off, and its unnumbered lines are the reading of that one question. A one-question answer
 //! labels its question `(1)` or `（1）` only, so its `1.` and `1、` lines are list marks that stay in the reading before
 //! them. Markup around a label, such as bold marks, code ticks or a block-quote mark, does not change the label. The
-//! reply check, the Now check, the optional-item check and the kind line of the ask check all read their labels here,
-//! so the format has one owner.
+//! reply check, the draft check, the Now check, the optional-item check and the kind line of the ask check all read
+//! their labels here, so the format has one owner.
 
 /// The findings of each numbered question of an answer with `question_count` questions, in question order.
 ///
@@ -22,11 +22,22 @@ pub fn parse_questions(answer: &str, question_count: usize) -> anyhow::Result<Ve
 /// its lines joined by newlines, `none` readings included, so a caller that judges the raw lines sees every one.
 /// An answer that leaves a question without a reading is refused.
 pub fn parse_readings(answer: &str, question_count: usize) -> anyhow::Result<Vec<Vec<String>>> {
+  let numbers: Vec<usize> = (1..=question_count).collect();
+  parse_numbered_readings(answer, &numbers)
+}
+
+/// The readings of the questions numbered `numbers`, in the order `numbers` gives: `parse_readings` for a question set
+/// that is a part of the numbered questions, such as a draft's questions (2) and (6). Each question is labelled by its
+/// own number, and the rules of `parse_readings` apply to each.
+pub fn parse_numbered_readings(answer: &str, numbers: &[usize]) -> anyhow::Result<Vec<Vec<String>>> {
+  let question_count = numbers.len();
   let mut readings: Vec<Vec<String>> = vec![Vec::new(); question_count];
   let mut active = None;
   for line in answer.lines() {
-    let labelled =
-      (0..question_count).find_map(|index| label_rest(line, index + 1, question_count > 1).map(|rest| (index, rest)));
+    let labelled = numbers
+      .iter()
+      .enumerate()
+      .find_map(|(index, &number)| label_rest(line, number, question_count > 1).map(|rest| (index, rest)));
     let plain = plain_line(line);
     let trimmed = plain.as_str();
     if let Some((index, rest)) = labelled {

@@ -4,6 +4,7 @@
 //! answers in time therefore ends at the budget's limit with an error that names the limit, instead of waiting on each
 //! member's own timeout.
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,8 +17,11 @@ use charliebot_agents::{backend_types, one_shot_text};
 use charliebot_core::config::CallClass;
 use charliebot_services::backend::LaunchArgs;
 use charliebot_store::metadata::UtcDateTime;
+use tokio::runtime::Builder;
 
-use crate::cold_read_reread::ReadBudget;
+use crate::cold_read;
+use crate::cold_read_reread::{self, ReadBudget};
+use crate::{cold_read_shorthand, reader_vocabulary};
 #[path = "cold_read_probe_failure.rs"]
 mod cold_read_probe_failure;
 
@@ -111,6 +115,44 @@ pub(crate) fn budget_left(budget: &ReadBudget, attempts: &[(String, String)]) ->
     );
   }
   Ok(left)
+}
+
+/// Runs `future` to completion on a single-threaded runtime owned by this process.
+pub fn block_on<T>(future: impl Future<Output = anyhow::Result<T>>) -> anyhow::Result<T> {
+  let runtime = Builder::new_current_thread().enable_all().build()?;
+  runtime.block_on(future)
+}
+
+/// Reads with `read` until `parse` accepts the answer, all reads within one total limit. The last refused read ends the
+/// check with a reader-fault error.
+pub fn read_until_answer<T>(
+  read: impl FnMut(&ReadBudget) -> anyhow::Result<LightProbe>,
+  parse: impl Fn(&str) -> anyhow::Result<T>,
+) -> anyhow::Result<LightProbe> {
+  cold_read_reread::read_until_readable(
+    COLD_READ_TOTAL_TIMEOUT,
+    read,
+    |probe| cold_read_reread::answer_fault(probe.answer.as_deref(), &parse),
+    |tries, reason| anyhow::anyhow!("cold-read reader fault after {tries} reads: {reason}"),
+  )
+}
+
+/// One cold-read probe of a status, reply or draft check, read until `parse` accepts its answer.
+pub fn read_probe<T>(
+  host: &CliHost,
+  prompt: &str,
+  system_prompt: &str,
+  parse: impl Fn(&str) -> anyhow::Result<T>,
+) -> anyhow::Result<LightProbe> {
+  read_until_answer(|budget| block_on(run_probe_within(host, prompt, system_prompt, budget)), parse)
+}
+
+/// The probe input of a text read as a web reply or a draft card: the text, the READER VOCABULARY block, the SHORTHAND
+/// RULE block, then `questions`.
+pub fn text_probe_prompt(host: &CliHost, text: &str, questions: &str) -> anyhow::Result<String> {
+  let rule = cold_read_shorthand::text_rule(host, text)?;
+  let vocabulary = reader_vocabulary::load(&host.repo_root, host.cfg.ui.user_name.as_deref())?;
+  Ok(cold_read::reply_probe_input(text, &vocabulary.block, &rule, questions))
 }
 
 #[cfg(test)]

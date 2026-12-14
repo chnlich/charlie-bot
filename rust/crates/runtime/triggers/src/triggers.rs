@@ -285,11 +285,6 @@ impl TriggerManager {
     list_session_triggers(&self.features, session_id).await
   }
 
-  /// One session's trigger files for a caller already on a blocking thread, through the same list implementation.
-  pub fn list_triggers_sync(&self, session_id: &str) -> anyhow::Result<Vec<PendingTrigger>> {
-    list_session_triggers_sync(&self.features, session_id)
-  }
-
   /// One pending trigger cancelled, with its waiter stopped. Returns whether this call cancelled it: a trigger that is
   /// no longer pending, such as one that fired first, stays as it is and returns false.
   pub async fn cancel_trigger(&self, session_id: &str, trigger_id: &str) -> anyhow::Result<bool> {

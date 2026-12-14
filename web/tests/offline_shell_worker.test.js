@@ -730,6 +730,24 @@ async function answerListWithCapWait(t, h, req) {
 
 // The page's ask after a reply the socket delivered: the stored first screen is re-fetched and re-stored,
 // so an offline reopen reads a copy that carries the reply.
+// A piece's copy holds the answer the page stored for it under the piece's URL: a read names each URL in order, and
+// a URL with no stored answer reads null.
+test('a stored piece answers a read of its URL, and an unstored piece reads null', async () => {
+  const h = harness();
+  const usageUrl = ORIGIN + '/api/sessions/' + SESSION + '/usage';
+  const extUrl = ORIGIN + '/api/ext-usage';
+  await Promise.all(h.fire('message', {
+    data: {type: 'store-pieces', copies: [{url: usageUrl, body: {context_tokens: 5}}]},
+  }).waits);
+  const channel = messageChannel();
+  await Promise.all(h.fire('message', {
+    data: {type: 'read-pieces', urls: [extUrl, usageUrl]},
+    ports: [channel.port2],
+  }).waits);
+  assert.equal(channel.replies.length, 1, 'the read answers over its channel once');
+  assert.deepEqual(channel.replies[0].copies, [null, {context_tokens: 5}]);
+});
+
 test('a refresh-copies ask re-fetches the stored first screen and reports the copy it re-stored', async () => {
   const h = harness();
   h.state.network = async () => firstScreen('one');

@@ -79,12 +79,17 @@
 
   function trayCancelClick() {}
 
+  // A stored tray with triggers loads the module before the open renders it (offline-shell-pieces.js).
+  document.addEventListener('charliebot:stored-pieces-prepare', (event) => {
+    const records = event.detail.pieces.pendingTriggers;
+    if (records !== null && records.length > 0) event.detail.waits.push(load());
+  });
+
   Chat.wire({
     renderPendingTriggersTray,
     setSessionPendingTriggerTrayStatus,
     togglePendingTriggersTray,
     expandPendingTriggersTray,
     trayCancelClick,
-    loadPendingTriggersTray: load,
   }, {});
 })();

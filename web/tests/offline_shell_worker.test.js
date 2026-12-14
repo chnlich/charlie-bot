@@ -103,7 +103,7 @@ function harness({version = 'v1', enabled = true, cacheStorage = makeCaches()} =
   const state = {claimed: 0, unregistered: 0, preloadEnabled: 0, network: null, calls: []};
   const liveClients = new Set([PAGE_CLIENT]);
   const self = {
-    location: {origin: ORIGIN},
+    location: {origin: ORIGIN, href: ORIGIN + '/'},
     addEventListener(type, handler) {
       (listeners[type] ||= []).push(handler);
     },
@@ -734,8 +734,9 @@ async function answerListWithCapWait(t, h, req) {
 // a URL with no stored answer reads null.
 test('a stored piece answers a read of its URL, and an unstored piece reads null', async () => {
   const h = harness();
-  const usageUrl = ORIGIN + '/api/sessions/' + SESSION + '/usage';
-  const extUrl = ORIGIN + '/api/ext-usage';
+  // The page names each piece by its path, as the page fetched it: a relative url resolves to the worker's origin.
+  const usageUrl = '/api/sessions/' + SESSION + '/usage';
+  const extUrl = '/api/ext-usage';
   await Promise.all(h.fire('message', {
     data: {type: 'store-pieces', copies: [{url: usageUrl, body: {context_tokens: 5}}]},
   }).waits);

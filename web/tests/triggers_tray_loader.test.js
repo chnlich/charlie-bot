@@ -19,6 +19,7 @@ function loadPage() {
   const styleCalls = [];
   const replayed = [];
   const errors = [];
+  const listeners = {};
   let resolveLoad = null;
   let rejectLoad = null;
   const context = {
@@ -35,6 +36,7 @@ function loadPage() {
       });
     },
     console: {error: (message) => errors.push(message)},
+    document: {addEventListener: (type, fn) => (listeners[type] ||= []).push(fn)},
   };
   context.Chat = {
     wire(globals) {
@@ -57,8 +59,14 @@ function loadPage() {
     context.Chat.setSessionPendingTriggerTrayStatus = context.setSessionPendingTriggerTrayStatus;
     context.Chat.expandPendingTriggersTray = context.expandPendingTriggersTray;
   };
+  // A warm open's prepare event: the open passes its stored answers and the waits it must hold.
+  const prepare = (pieces) => {
+    const waits = [];
+    for (const fn of listeners['charliebot:stored-pieces-prepare'] || []) fn({detail: {pieces, waits}});
+    return waits;
+  };
   return {
-    context, downloadCalls, styleCalls, replayed, errors, land,
+    context, downloadCalls, styleCalls, replayed, errors, land, prepare,
     resolveLoad: () => resolveLoad(),
     rejectLoad: (error) => rejectLoad(error),
   };
@@ -71,6 +79,19 @@ test('an open and a zero pending count ask for nothing', () => {
   rig.context.renderPendingTriggersTray('sess-1');
   rig.context.setSessionPendingTriggerTrayStatus('sess-1', status(0));
   assert.deepEqual(Array.from(rig.downloadCalls), [], 'a session with no pending trigger loads no tray code');
+});
+
+test('a stored tray with triggers holds the open until the module lands; an empty one holds nothing', async () => {
+  const rig = loadPage();
+  const none = {extUsage: null, pendingTriggers: [], usage: null};
+  assert.deepEqual(rig.prepare(none), [], 'an empty stored tray asks for no download');
+  assert.deepEqual(Array.from(rig.downloadCalls), []);
+  const waits = rig.prepare({extUsage: null, pendingTriggers: [{id: 't1'}], usage: null});
+  assert.equal(waits.length, 1, 'a stored tray with triggers holds the open for its download');
+  await flush();
+  assert.equal(rig.downloadCalls.length, 1);
+  rig.resolveLoad();
+  await waits[0];
 });
 
 test('another session\'s pending count asks for nothing until it opens', () => {

@@ -17,7 +17,8 @@ pub(crate) struct DebugBackends {
 
 /// The dropdown's choices for `cfg`: the picker's visible entries in config order, then the default when the picker hides it.
 pub(crate) fn choices(cfg: &CharlieBotConfig) -> anyhow::Result<DebugBackends> {
-  let default = cfg.backends.new_session_backend().context("backends.calls.new_session is unset")?;
+  let default =
+    cfg.backends.new_session_backend().context("backends.calls.new_session is unset")?;
   let mut entries = cfg.backends.picker_entries();
   if !entries.iter().any(|(id, _)| id == &default) {
     entries.push((default.clone(), hidden_label(cfg, &default)));
@@ -36,7 +37,9 @@ fn hidden_label(cfg: &CharlieBotConfig, id: &str) -> String {
     .find(|option| option.id == id)
     .map(|option| option.label.clone())
     .or_else(|| backends.pools.iter().find(|pool| pool.id == id).map(|pool| pool.label.clone()))
-    .unwrap_or_else(|| unreachable!("the config loader names an option or pool for backends.calls.new_session"))
+    .unwrap_or_else(|| {
+      unreachable!("the config loader names an option or pool for backends.calls.new_session")
+    })
 }
 
 #[cfg(test)]
@@ -69,7 +72,8 @@ mod tests {
   fn config(yaml: &str) -> CharlieBotConfig {
     let dir = tempfile::tempdir().expect("a temporary home is available");
     fs::write(dir.path().join(CONFIG_FILENAME), yaml).expect("the config writes");
-    let schema = ConfigSchema { sections: Vec::new(), legacy_keys: Vec::new(), backend_types: vec!["codex"] };
+    let schema =
+      ConfigSchema { sections: Vec::new(), legacy_keys: Vec::new(), backend_types: vec!["codex"] };
     load_config(dir.path(), &schema).expect("the config loads")
   }
 
@@ -79,17 +83,24 @@ mod tests {
     assert_eq!(choices.default, "codex-b");
     assert_eq!(
       choices.entries,
-      vec![json!({"id": "codex-a", "label": "Codex A"}), json!({"id": "codex-b", "label": "Codex B"})]
+      vec![
+        json!({"id": "codex-a", "label": "Codex A"}),
+        json!({"id": "codex-b", "label": "Codex B"})
+      ]
     );
   }
 
   #[test]
   fn a_hidden_default_is_listed_after_the_visible_entries() {
-    let choices = choices(&config(HIDDEN_DEFAULT)).expect("the choices build with a hidden default");
+    let choices =
+      choices(&config(HIDDEN_DEFAULT)).expect("the choices build with a hidden default");
     assert_eq!(choices.default, "codex-hidden");
     assert_eq!(
       choices.entries,
-      vec![json!({"id": "codex-a", "label": "Codex A"}), json!({"id": "codex-hidden", "label": "Codex Hidden"})]
+      vec![
+        json!({"id": "codex-a", "label": "Codex A"}),
+        json!({"id": "codex-hidden", "label": "Codex Hidden"})
+      ]
     );
   }
 }

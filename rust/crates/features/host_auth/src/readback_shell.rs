@@ -20,7 +20,8 @@ const COMPOUND_WORDS: [&str; 9] = ["do", "done", "then", "else", "elif", "fi", "
 /// holds it. An error names the part that cannot be read.
 pub fn commands(script: &str) -> Result<Vec<SimpleCommand>, String> {
   let chars: Vec<char> = script.chars().collect();
-  let mut reader = Reader { chars: &chars, at: 0, done: Vec::new(), current: SimpleCommand::default() };
+  let mut reader =
+    Reader { chars: &chars, at: 0, done: Vec::new(), current: SimpleCommand::default() };
   reader.run()?;
   Ok(reader.done)
 }
@@ -328,7 +329,8 @@ mod tests {
 
   #[test]
   fn leading_assignments_are_kept_apart_from_the_words() {
-    let parsed = commands("KUBECONFIG=/a:/b timeout 20 kubectl get pods").expect("the script splits");
+    let parsed =
+      commands("KUBECONFIG=/a:/b timeout 20 kubectl get pods").expect("the script splits");
     assert_eq!(parsed.len(), 1);
     assert_eq!(parsed[0].assignments, vec![("KUBECONFIG".to_string(), "/a:/b".to_string())]);
     assert_eq!(parsed[0].words, vec!["timeout", "20", "kubectl", "get", "pods"]);
@@ -346,7 +348,10 @@ mod tests {
   fn a_loop_and_a_group_split_into_their_commands() {
     assert_eq!(
       words("for e in mgmt xinjiang; do KUBECONFIG=k timeout 20 kubectl auth whoami; done"),
-      vec![vec!["for", "e", "in", "mgmt", "xinjiang"], vec!["timeout", "20", "kubectl", "auth", "whoami"]]
+      vec![
+        vec!["for", "e", "in", "mgmt", "xinjiang"],
+        vec!["timeout", "20", "kubectl", "auth", "whoami"]
+      ]
     );
   }
 
@@ -356,7 +361,10 @@ mod tests {
       words("echo $(ssh -T host true)"),
       vec![vec!["ssh", "-T", "host", "true"], vec!["echo", "$(ssh -T host true)"]]
     );
-    assert_eq!(words("echo `aws sso login`"), vec![vec!["aws", "sso", "login"], vec!["echo", "aws sso login"]]);
+    assert_eq!(
+      words("echo `aws sso login`"),
+      vec![vec!["aws", "sso", "login"], vec!["echo", "aws sso login"]]
+    );
   }
 
   #[test]

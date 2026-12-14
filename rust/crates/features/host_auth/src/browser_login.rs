@@ -112,9 +112,14 @@ enum LinkState {
 /// empty when the link carries no user code.
 pub fn user_code_of(url: &str) -> &str {
   static USER_CODE_PARAM: OnceLock<Regex> = OnceLock::new();
-  let pattern = USER_CODE_PARAM
-    .get_or_init(|| Regex::new(r"[?&]user_code=([^&#]*)").expect("the built-in user-code pattern compiles"));
-  pattern.captures(url).and_then(|captures| captures.get(1)).map(|matched| matched.as_str()).unwrap_or("")
+  let pattern = USER_CODE_PARAM.get_or_init(|| {
+    Regex::new(r"[?&]user_code=([^&#]*)").expect("the built-in user-code pattern compiles")
+  });
+  pattern
+    .captures(url)
+    .and_then(|captures| captures.get(1))
+    .map(|matched| matched.as_str())
+    .unwrap_or("")
 }
 
 /// `missing_path`: the program or the script of an argv that has no file behind it. The program is the first argument,
@@ -123,7 +128,9 @@ pub fn user_code_of(url: &str) -> &str {
 pub fn missing_path(argv: &[String]) -> Option<&str> {
   let (program, arguments) = argv.split_first()?;
   let script = arguments.iter().map(String::as_str).find(|arg| arg.starts_with('/'));
-  std::iter::once(program.as_str()).chain(script).find(|path| path.starts_with('/') && !Path::new(path).exists())
+  std::iter::once(program.as_str())
+    .chain(script)
+    .find(|path| path.starts_with('/') && !Path::new(path).exists())
 }
 
 /// The files an attempt reads and writes: the host-auth state, and the ssh config that names the hosts its probe checks.
@@ -260,7 +267,8 @@ struct LiveEntry {
 }
 
 /// The live attempt of each login name. A newer attempt is always the live one.
-static LIVE: LazyLock<Mutex<HashMap<String, LiveEntry>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static LIVE: LazyLock<Mutex<HashMap<String, LiveEntry>>> =
+  LazyLock::new(|| Mutex::new(HashMap::new()));
 /// The login's attempt in progress, as a snapshot for the status table.
 pub fn live_attempt(name: &str) -> Option<LiveAttempt> {
   let core = {
@@ -292,8 +300,9 @@ pub async fn start_login(
   logins: &[BrowserLoginConfig],
   tailscale_hosts: &[String],
 ) -> Result<String, StartFailed> {
-  let state = host_auth::default_state_path()
-    .map_err(|error| StartFailed::Failed(format!("could not resolve the host-auth state path: {error}")))?;
+  let state = host_auth::default_state_path().map_err(|error| {
+    StartFailed::Failed(format!("could not resolve the host-auth state path: {error}"))
+  })?;
   let rules = readback_rule::profile_facts(logins, tailscale_hosts)
     .map_err(|error| StartFailed::Failed(format!("could not read the readback rules: {error}")))?;
   let paths = AttemptPaths { state, ssh_config: host_auth::ssh_config_path(), rules };
@@ -301,7 +310,10 @@ pub async fn start_login(
 }
 
 /// `start_login_with_paths`: start an attempt, which records its outcome in the state file of `paths`.
-async fn start_login_with_paths(login: &BrowserLoginConfig, paths: AttemptPaths) -> Result<String, StartFailed> {
+async fn start_login_with_paths(
+  login: &BrowserLoginConfig,
+  paths: AttemptPaths,
+) -> Result<String, StartFailed> {
   let mut link = match claim_slot(login, paths)? {
     Slot::Join(link) => link,
     Slot::Started { link, replaced } => {
@@ -328,7 +340,9 @@ fn claim_slot(login: &BrowserLoginConfig, paths: AttemptPaths) -> Result<Slot, S
   if link_probe::is_running(&login.name) {
     return Err(StartFailed::Failed("a link probe is in progress for this login".to_string()));
   }
-  if let Some(entry) = live.get(&login.name).filter(|entry| matches!(&*entry.link.borrow(), LinkState::Pending)) {
+  if let Some(entry) =
+    live.get(&login.name).filter(|entry| matches!(&*entry.link.borrow(), LinkState::Pending))
+  {
     return Ok(Slot::Join(entry.link.clone()));
   }
   let replaced = live.remove(&login.name).map(|entry| entry.core);
@@ -386,7 +400,8 @@ pub(crate) fn start_readback(argv: &[String], rules: &RuleFacts) -> Result<Child
   if let Some(path) = missing_path(argv) {
     return Err(format!("missing file: {path}"));
   }
-  spawn_readback(argv, rules).map_err(|error| format!("could not start the readback command: {error}"))
+  spawn_readback(argv, rules)
+    .map_err(|error| format!("could not start the readback command: {error}"))
 }
 
 /// `finish_readback`: the child's output and exit within the readback timeout. The capture runs as a task of its own, so
@@ -418,7 +433,10 @@ pub async fn probe_link(login: &BrowserLoginConfig) -> io::Result<Option<LinkMat
 
 /// [`probe_link`] with its timeout as a parameter, so a test can run a silent login without waiting out the start
 /// timeout.
-async fn probe_link_within(login: &BrowserLoginConfig, timeout: Duration) -> io::Result<Option<LinkMatch>> {
+async fn probe_link_within(
+  login: &BrowserLoginConfig,
+  timeout: Duration,
+) -> io::Result<Option<LinkMatch>> {
   if let Some(path) = missing_path(&login.login_command) {
     tracing::warn!(login = %login.name, path, "browser_login_link_probe_missing_file");
     return Ok(Some(LinkMatch::Fail));
@@ -434,7 +452,8 @@ async fn probe_link_within(login: &BrowserLoginConfig, timeout: Duration) -> io:
   if let Some(pid) = child.id() {
     link_probe::track(&login.name, pid)?;
   }
-  let matcher = Regex::new(&login.approval_url_pattern).expect("the config validated the approval-url pattern");
+  let matcher =
+    Regex::new(&login.approval_url_pattern).expect("the config validated the approval-url pattern");
   let printed = tokio::time::timeout(timeout, link_printed(&matcher, &mut output)).await;
   // The login leads its own process group or session, so the tree ends with its root, descendants included.
   if let Some(pid) = child.id() {
@@ -523,7 +542,10 @@ async fn drive(core: Arc<Mutex<AttemptCore>>) {
   }
   // The live slot is released after the record is written, so a status poll that sees no attempt in progress reads the
   // outcome as well.
-  LIVE.lock().expect("the live-attempt map lock is never poisoned").retain(|_, entry| !Arc::ptr_eq(&entry.core, &core));
+  LIVE
+    .lock()
+    .expect("the live-attempt map lock is never poisoned")
+    .retain(|_, entry| !Arc::ptr_eq(&entry.core, &core));
 }
 
 /// The attempt's run, from the spawned login to its outcome, with the output read for the approval link.
@@ -551,7 +573,8 @@ async fn run_attempt(core: &Arc<Mutex<AttemptCore>>) -> io::Result<()> {
   let Some(link) = read_until_link(core, &mut output).await? else {
     let concurrent = output.sees_concurrent_wait();
     child.start_kill().expect("a spawned child that has not been reaped takes the kill");
-    let login_exit = proc_status::code_of(child.wait().await?).expect("an exit status has a code or a signal");
+    let login_exit =
+      proc_status::code_of(child.wait().await?).expect("an exit status has a code or a signal");
     let failure = {
       let mut state = core.lock().expect("the attempt record lock is never poisoned");
       state.login_exit = Some(login_exit);
@@ -596,7 +619,10 @@ async fn record_link_pass(core: &Arc<Mutex<AttemptCore>>) {
 ///
 /// Once a link prints, the wait continues only for a user code the pattern has yet to capture, and the timeout then
 /// answers the link it already has. The enter prompt is answered as the output arrives, in either wait.
-async fn read_until_link(core: &Arc<Mutex<AttemptCore>>, output: &mut LoginReader) -> io::Result<Option<String>> {
+async fn read_until_link(
+  core: &Arc<Mutex<AttemptCore>>,
+  output: &mut LoginReader,
+) -> io::Result<Option<String>> {
   let deadline = tokio::time::Instant::now() + Duration::from_secs(START_TIMEOUT_SEC);
   let mut link: Option<String> = None;
   loop {
@@ -609,13 +635,17 @@ async fn read_until_link(core: &Arc<Mutex<AttemptCore>>, output: &mut LoginReade
     if link.is_none() {
       let matched = {
         let state = core.lock().expect("the attempt record lock is never poisoned");
-        state.approval_url_matcher.find(&strip_control_sequences(&line)).map(|matched| matched.as_str().to_string())
+        state
+          .approval_url_matcher
+          .find(&strip_control_sequences(&line))
+          .map(|matched| matched.as_str().to_string())
       };
       link = matched;
     }
     if link.is_some() {
       let user_code = user_code_in(core, &output.seen_text());
-      let needs_user_code = core.lock().expect("the attempt record lock is never poisoned").user_code_matcher.is_some();
+      let needs_user_code =
+        core.lock().expect("the attempt record lock is never poisoned").user_code_matcher.is_some();
       if !needs_user_code || user_code.is_some() {
         return Ok(link.map(|link| with_user_code(link, user_code.as_deref())));
       }
@@ -641,22 +671,31 @@ fn with_user_code(link: String, user_code: Option<&str>) -> String {
 }
 
 /// The login's output drained to its end and its exit awaited, within the hold limit. The check runs after that.
-async fn hold(core: &Arc<Mutex<AttemptCore>>, child: &mut Child, output: &mut LoginReader) -> io::Result<()> {
-  let login_exit =
-    match tokio::time::timeout(Duration::from_secs(HOLD_LIMIT_SEC), drain_and_wait(core, child, output)).await {
-      Ok(waited) => waited?,
-      Err(_elapsed) => {
-        child.start_kill().expect("a spawned child that has not been reaped takes the kill");
-        let login_exit = proc_status::code_of(child.wait().await?).expect("an exit status has a code or a signal");
-        {
-          let mut state = core.lock().expect("the attempt record lock is never poisoned");
-          state.login_exit = Some(login_exit);
-          state.child_pid = None;
-        }
-        end(core, Outcome::HoldLimit);
-        return Ok(());
+async fn hold(
+  core: &Arc<Mutex<AttemptCore>>,
+  child: &mut Child,
+  output: &mut LoginReader,
+) -> io::Result<()> {
+  let login_exit = match tokio::time::timeout(
+    Duration::from_secs(HOLD_LIMIT_SEC),
+    drain_and_wait(core, child, output),
+  )
+  .await
+  {
+    Ok(waited) => waited?,
+    Err(_elapsed) => {
+      child.start_kill().expect("a spawned child that has not been reaped takes the kill");
+      let login_exit =
+        proc_status::code_of(child.wait().await?).expect("an exit status has a code or a signal");
+      {
+        let mut state = core.lock().expect("the attempt record lock is never poisoned");
+        state.login_exit = Some(login_exit);
+        state.child_pid = None;
       }
-    };
+      end(core, Outcome::HoldLimit);
+      return Ok(());
+    }
+  };
   {
     let mut state = core.lock().expect("the attempt record lock is never poisoned");
     state.login_exit = Some(login_exit);
@@ -681,7 +720,8 @@ async fn record_approval(core: &Arc<Mutex<AttemptCore>>) {
     let state = core.lock().expect("the attempt record lock is never poisoned");
     (state.paths.clone(), state.login.name.clone())
   };
-  if let Err(error) = login_state::record_approval(&paths.state, &name, timestamps::utc_now()).await {
+  if let Err(error) = login_state::record_approval(&paths.state, &name, timestamps::utc_now()).await
+  {
     tracing::error!(error = %format!("{error:#}"), login = %name, "browser_login_approval_record_failed");
   }
 }
@@ -725,9 +765,19 @@ async fn read_back(core: &Arc<Mutex<AttemptCore>>) -> io::Result<()> {
 
 /// The single-host probe of a host-bound login: its return code, and its detail as the output. A probe that cannot run
 /// is a failed check, and the reason is its output.
-async fn probe_bound_host(paths: &AttemptPaths, login: &BrowserLoginConfig, alias: &str) -> (Option<i32>, String) {
-  match host_auth::probe_alias_with(&paths.state, &paths.ssh_config, alias, std::slice::from_ref(login), bound_probe)
-    .await
+async fn probe_bound_host(
+  paths: &AttemptPaths,
+  login: &BrowserLoginConfig,
+  alias: &str,
+) -> (Option<i32>, String) {
+  match host_auth::probe_alias_with(
+    &paths.state,
+    &paths.ssh_config,
+    alias,
+    std::slice::from_ref(login),
+    bound_probe,
+  )
+  .await
   {
     Ok(answer) => (Some(answer.returncode), answer.login.detail),
     Err(error) => {
@@ -754,7 +804,10 @@ async fn drain_and_wait(
 }
 
 /// The next output line, appended to the attempt's tail. It is `None` once the output has ended.
-async fn read_line(core: &Arc<Mutex<AttemptCore>>, output: &mut LoginReader) -> io::Result<Option<String>> {
+async fn read_line(
+  core: &Arc<Mutex<AttemptCore>>,
+  output: &mut LoginReader,
+) -> io::Result<Option<String>> {
   let Some(line) = output.next_line().await? else { return Ok(None) };
   {
     let mut state = core.lock().expect("the attempt record lock is never poisoned");
@@ -811,7 +864,8 @@ fn spawn_login(login: &BrowserLoginConfig) -> io::Result<(Child, LoginReader, Op
     let stdin = if takes_input { Stdio::piped() } else { Stdio::null() };
     let mut child = spawn(&login.login_command, stdin)?;
     let stdout = child.stdout.take().expect("the login child pipes its merged output");
-    let sink = takes_input.then(|| InputSink::Pipe(child.stdin.take().expect("the login child pipes its stdin")));
+    let sink = takes_input
+      .then(|| InputSink::Pipe(child.stdin.take().expect("the login child pipes its stdin")));
     Ok((child, LoginReader::new(OutputSource::Pipe(stdout), enter_after), sink))
   }
 }
@@ -838,7 +892,8 @@ impl LoginReader {
   fn new(source: OutputSource, enter_after: Option<&str>) -> Self {
     LoginReader {
       source,
-      enter_after: enter_after.map(|pattern| Regex::new(pattern).expect("the config validated the enter pattern")),
+      enter_after: enter_after
+        .map(|pattern| Regex::new(pattern).expect("the config validated the enter pattern")),
       entered: false,
       pending: Vec::new(),
       seen: Vec::new(),
@@ -879,7 +934,8 @@ impl LoginReader {
       let excess = self.seen.len() - SEEN_KEEP_BYTES;
       self.seen.drain(..excess);
     }
-    if !self.concurrent_wait && String::from_utf8_lossy(&self.seen).contains(CONCURRENT_WAIT_PREFIX) {
+    if !self.concurrent_wait && String::from_utf8_lossy(&self.seen).contains(CONCURRENT_WAIT_PREFIX)
+    {
       self.concurrent_wait = true;
     }
     Ok(true)
@@ -919,7 +975,11 @@ impl OutputSource {
 }
 
 impl AsyncRead for OutputSource {
-  fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+  fn poll_read(
+    self: Pin<&mut Self>,
+    cx: &mut Context<'_>,
+    buf: &mut ReadBuf<'_>,
+  ) -> Poll<io::Result<()>> {
     match self.get_mut() {
       OutputSource::Pipe(stdout) => Pin::new(stdout).poll_read(cx, buf),
       OutputSource::Pty(master) => master.poll_read_terminal(cx, buf),
@@ -945,12 +1005,17 @@ impl PtyMaster {
       return Err(io::Error::last_os_error());
     }
     // SAFETY: the owned descriptor stays open and unchanged inside the `AsyncFd` until the login ends.
-    let fd = unsafe { AsyncFd::register_with_interest(fd, Interest::READABLE | Interest::WRITABLE) }
-      .map_err(|error| error.into_parts().1)?;
+    let fd =
+      unsafe { AsyncFd::register_with_interest(fd, Interest::READABLE | Interest::WRITABLE) }
+        .map_err(|error| error.into_parts().1)?;
     Ok(Arc::new(PtyMaster { fd }))
   }
 
-  fn poll_read_terminal(&self, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+  fn poll_read_terminal(
+    &self,
+    cx: &mut Context<'_>,
+    buf: &mut ReadBuf<'_>,
+  ) -> Poll<io::Result<()>> {
     loop {
       let mut ready = match self.fd.poll_read_ready(cx) {
         Poll::Ready(Ok(ready)) => ready,
@@ -1037,7 +1102,9 @@ fn open_pty() -> io::Result<(OwnedFd, OwnedFd)> {
   // SAFETY: the descriptor is newly opened and no other owner holds it.
   let master = unsafe { OwnedFd::from_raw_fd(master) };
   // SAFETY: `master` is the open master descriptor from above, and both calls take no pointer argument.
-  if unsafe { libc::grantpt(master.as_raw_fd()) } == -1 || unsafe { libc::unlockpt(master.as_raw_fd()) } == -1 {
+  if unsafe { libc::grantpt(master.as_raw_fd()) } == -1
+    || unsafe { libc::unlockpt(master.as_raw_fd()) } == -1
+  {
     return Err(io::Error::last_os_error());
   }
   let mut name: [libc::c_char; 128] = [0; 128];
@@ -1130,7 +1197,11 @@ fn fail_start(core: &Arc<Mutex<AttemptCore>>, failure: StartFailed) {
   tracing::warn!(login = %name, login_exit = ?login_exit, outcome = outcome.label(), "browser_login_start_failed");
   end(core, outcome);
   // A click that joined the start awaits the watch. With no click waiting, nobody reads the failure.
-  let _ = core.lock().expect("the attempt record lock is never poisoned").link.send(LinkState::Failed(failure));
+  let _ = core
+    .lock()
+    .expect("the attempt record lock is never poisoned")
+    .link
+    .send(LinkState::Failed(failure));
 }
 
 /// An attempt ended after its driver failed mid-run, so that no live slot or waiting click is left behind.
@@ -1192,7 +1263,8 @@ mod tests {
 
   const LINK: &str = "https://device.sso.us-east-1.amazonaws.com/?user_code=7f3c9d21";
   /// The stub body that prints the approval link, in the shape the AWS CLI prints it.
-  const PRINT_LINK: &str = "printf '%s\\n' 'https://device.sso.us-east-1.amazonaws.com/?user_code=7f3c9d21'";
+  const PRINT_LINK: &str =
+    "printf '%s\\n' 'https://device.sso.us-east-1.amazonaws.com/?user_code=7f3c9d21'";
   const SSH_CONFIG: &str = "Host host1\n  HostName host1.example.internal\n";
   /// The tests share the module's records and the global stop, so they hold one lock for their whole run.
   static SERIAL: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(tokio::sync::Mutex::default);
@@ -1237,7 +1309,11 @@ mod tests {
     fn paths(&self) -> AttemptPaths {
       let ssh_config = self.dir.path().join("ssh_config");
       fs::write(&ssh_config, SSH_CONFIG).expect("the ssh config writes");
-      AttemptPaths { state: self.dir.path().join(host_auth::STATE_FILENAME), ssh_config, rules: self.rules() }
+      AttemptPaths {
+        state: self.dir.path().join(host_auth::STATE_FILENAME),
+        ssh_config,
+        rules: self.rules(),
+      }
     }
   }
 
@@ -1272,7 +1348,10 @@ mod tests {
 
   /// The attempt record of `name` once an attempt with `outcome` has ended and recorded, with its slot released.
   async fn recorded_outcome(paths: &AttemptPaths, name: &str, outcome: Outcome) -> AttemptRecord {
-    until(|| login_record(paths, name).last_attempt.is_some_and(|attempt| attempt.outcome == outcome)).await;
+    until(|| {
+      login_record(paths, name).last_attempt.is_some_and(|attempt| attempt.outcome == outcome)
+    })
+    .await;
     until(|| live_attempt(name).is_none()).await;
     login_record(paths, name).last_attempt.expect("the attempt is recorded")
   }
@@ -1288,7 +1367,10 @@ mod tests {
   #[test]
   fn user_code_reads_the_query_and_the_fragment_and_defaults_to_empty() {
     assert_eq!(user_code_of(LINK), "7f3c9d21");
-    assert_eq!(user_code_of("https://view.awsapps.com/start#/device?user_code=abc123&x=1"), "abc123");
+    assert_eq!(
+      user_code_of("https://view.awsapps.com/start#/device?user_code=abc123&x=1"),
+      "abc123"
+    );
     assert_eq!(user_code_of("https://device.sso/no-code-here"), "");
   }
 
@@ -1303,7 +1385,11 @@ mod tests {
       with_user_code("https://example.invalid/activate?x=1".to_string(), Some("ABCD-EFGH")),
       "https://example.invalid/activate?x=1&user_code=ABCD-EFGH"
     );
-    assert_eq!(with_user_code(plain.to_string(), None), plain, "a login without a code keeps its link");
+    assert_eq!(
+      with_user_code(plain.to_string(), None),
+      plain,
+      "a login without a code keeps its link"
+    );
   }
 
   #[test]
@@ -1322,13 +1408,16 @@ mod tests {
     let _slot_lock = crate::test_support::round_slot_lock().lock().await;
     let approved = LoginStub::new("approved", PRINT_LINK, "exit 0\n");
     let paths = approved.paths();
-    let link = start_login_with_paths(&approved.login, paths.clone()).await.expect("the login gives its link");
+    let link = start_login_with_paths(&approved.login, paths.clone())
+      .await
+      .expect("the login gives its link");
     assert_eq!(link, LINK);
     let attempt = recorded_outcome(&paths, "approved", Outcome::Approved).await;
     assert_eq!(attempt.readback_exit, Some(0));
     assert_eq!(login_record(&paths, "approved").status, Some(LoginStatus::Ok));
 
-    let failed = LoginStub::new("readback-failed", PRINT_LINK, "echo 'okta session expired'; exit 2\n");
+    let failed =
+      LoginStub::new("readback-failed", PRINT_LINK, "echo 'okta session expired'; exit 2\n");
     let paths = failed.paths();
     start_login_with_paths(&failed.login, paths.clone()).await.expect("the login gives its link");
     let attempt = recorded_outcome(&paths, "readback-failed", Outcome::ReadbackFailed).await;
@@ -1353,7 +1442,8 @@ mod tests {
       "exit 0\n",
     );
     let paths = osc.paths();
-    let link = start_login_with_paths(&osc.login, paths.clone()).await.expect("the login gives its link");
+    let link =
+      start_login_with_paths(&osc.login, paths.clone()).await.expect("the login gives its link");
     assert_eq!(link, LINK);
     recorded_outcome(&paths, "osc-link", Outcome::Approved).await;
   }
@@ -1362,17 +1452,27 @@ mod tests {
   async fn the_approval_is_recorded_before_a_slow_check_finishes() {
     let _serial = SERIAL.lock().await;
     let _slot_lock = crate::test_support::round_slot_lock().lock().await;
-    let slow = LoginStub::new("slow-check", PRINT_LINK, "while [ ! -e \"$0.release\" ]; do sleep 0.01; done\nexit 0\n");
+    let slow = LoginStub::new(
+      "slow-check",
+      PRINT_LINK,
+      "while [ ! -e \"$0.release\" ]; do sleep 0.01; done\nexit 0\n",
+    );
     let paths = slow.paths();
     start_login_with_paths(&slow.login, paths.clone()).await.expect("the login gives its link");
-    until(|| live_attempt("slow-check").is_some_and(|attempt| attempt.phase == Phase::ReadingBack)).await;
+    until(|| live_attempt("slow-check").is_some_and(|attempt| attempt.phase == Phase::ReadingBack))
+      .await;
     until(|| login_record(&paths, "slow-check").last_approved_at.is_some()).await;
     assert!(
       login_record(&paths, "slow-check").last_attempt.is_none(),
       "the approval shows before the attempt's own record is written"
     );
-    assert_eq!(login_record(&paths, "slow-check").link_match, Some(LinkMatch::Pass), "a started link passes its probe");
-    fs::write(format!("{}.release", slow.login.readback_command[0]), "").expect("the readback is released");
+    assert_eq!(
+      login_record(&paths, "slow-check").link_match,
+      Some(LinkMatch::Pass),
+      "a started link passes its probe"
+    );
+    fs::write(format!("{}.release", slow.login.readback_command[0]), "")
+      .expect("the readback is released");
     recorded_outcome(&paths, "slow-check", Outcome::Approved).await;
   }
 
@@ -1389,9 +1489,21 @@ mod tests {
       None,
       "a data path that a login creates is not a script"
     );
-    assert_eq!(missing_path(&argv(&[&program, &gone, &data])), Some(gone.as_str()), "a missing script is named");
-    assert_eq!(missing_path(&argv(&[&gone, &script])), Some(gone.as_str()), "a missing program is named");
-    assert_eq!(missing_path(&argv(&["ssh", "-o", "BatchMode=yes"])), None, "a bare program name is left to the spawn");
+    assert_eq!(
+      missing_path(&argv(&[&program, &gone, &data])),
+      Some(gone.as_str()),
+      "a missing script is named"
+    );
+    assert_eq!(
+      missing_path(&argv(&[&gone, &script])),
+      Some(gone.as_str()),
+      "a missing program is named"
+    );
+    assert_eq!(
+      missing_path(&argv(&["ssh", "-o", "BatchMode=yes"])),
+      None,
+      "a bare program name is left to the spawn"
+    );
   }
 
   #[tokio::test]
@@ -1400,18 +1512,27 @@ mod tests {
     let _serial = SERIAL.lock().await;
     let stub = LoginStub::new(
       "probe-linked",
-      &format!("echo $$ > \"$0.root\"\nsleep 600 &\necho $! > \"$0.child\"\n{PRINT_LINK}\nsleep 600\n"),
+      &format!(
+        "echo $$ > \"$0.root\"\nsleep 600 &\necho $! > \"$0.child\"\n{PRINT_LINK}\nsleep 600\n"
+      ),
       "touch \"$0.ran\"\nexit 0\n",
     );
-    let matched = probe_link_within(&stub.login, Duration::from_secs(5)).await.expect("the probe runs");
+    let matched =
+      probe_link_within(&stub.login, Duration::from_secs(5)).await.expect("the probe runs");
     assert_eq!(matched, Some(LinkMatch::Pass));
     let script = &stub.login.login_command[0];
     for pid_file in [format!("{script}.root"), format!("{script}.child")] {
-      let pid: u32 =
-        fs::read_to_string(&pid_file).expect("the login recorded its pid").trim().parse().expect("the pid parses");
+      let pid: u32 = fs::read_to_string(&pid_file)
+        .expect("the login recorded its pid")
+        .trim()
+        .parse()
+        .expect("the pid parses");
       until(|| !is_running(pid)).await;
     }
-    assert!(!stub.dir.path().join("probe-linked-readback.ran").exists(), "the probe ran no readback");
+    assert!(
+      !stub.dir.path().join("probe-linked-readback.ran").exists(),
+      "the probe ran no readback"
+    );
   }
 
   #[tokio::test]
@@ -1428,10 +1549,14 @@ mod tests {
     stub.login.use_pty = true;
     stub.login.enter_after_pattern = Some("Press Enter after approval".to_string());
 
-    let matched = probe_link_within(&stub.login, Duration::from_secs(5)).await.expect("the probe runs");
+    let matched =
+      probe_link_within(&stub.login, Duration::from_secs(5)).await.expect("the probe runs");
 
     assert_eq!(matched, Some(LinkMatch::Pass));
-    assert!(!Path::new(&format!("{}.entered", stub.login.login_command[0])).exists(), "the probe sent no Enter");
+    assert!(
+      !Path::new(&format!("{}.entered", stub.login.login_command[0])).exists(),
+      "the probe sent no Enter"
+    );
   }
 
   #[tokio::test]
@@ -1448,15 +1573,24 @@ mod tests {
     let script = &stub.login.login_command[0];
     let starts = format!("{script}.starts");
     let login = stub.login.clone();
-    let probe = tokio::spawn(async move { probe_link_within(&login, Duration::from_secs(5)).await });
+    let probe =
+      tokio::spawn(async move { probe_link_within(&login, Duration::from_secs(5)).await });
     until(|| Path::new(&starts).exists()).await;
 
-    let failure = start_login_with_paths(&stub.login, stub.paths()).await.expect_err("a probe owns the process slot");
+    let failure = start_login_with_paths(&stub.login, stub.paths())
+      .await
+      .expect_err("a probe owns the process slot");
 
-    assert!(matches!(&failure, StartFailed::Failed(body) if body.contains("link probe is in progress")), "{failure:?}");
+    assert!(
+      matches!(&failure, StartFailed::Failed(body) if body.contains("link probe is in progress")),
+      "{failure:?}"
+    );
     assert_eq!(fs::read_to_string(&starts).expect("the start count reads").lines().count(), 1);
     fs::write(format!("{script}.release"), "").expect("the login is released");
-    assert_eq!(probe.await.expect("the probe task completes").expect("the probe ends"), Some(LinkMatch::Pass));
+    assert_eq!(
+      probe.await.expect("the probe task completes").expect("the probe ends"),
+      Some(LinkMatch::Pass)
+    );
   }
 
   #[tokio::test]
@@ -1464,7 +1598,8 @@ mod tests {
   async fn a_link_probe_that_prints_no_link_fails_at_its_timeout_and_ends_its_process() {
     let _serial = SERIAL.lock().await;
     let stub = LoginStub::new("probe-silent", "echo $$ > \"$0.root\"\nsleep 600\n", "exit 0\n");
-    let matched = probe_link_within(&stub.login, Duration::from_millis(60)).await.expect("the probe runs");
+    let matched =
+      probe_link_within(&stub.login, Duration::from_millis(60)).await.expect("the probe runs");
     assert_eq!(matched, Some(LinkMatch::Fail));
     let pid: u32 = fs::read_to_string(format!("{}.root", stub.login.login_command[0]))
       .expect("the login recorded its pid")
@@ -1480,14 +1615,17 @@ mod tests {
     let stub = LoginStub::new("check", PRINT_LINK, "exit 0\n");
     let rules = stub.rules();
     let merged = write_script(stub.dir.path(), "merged", "echo valid; echo broken 1>&2\nexit 0\n");
-    let Readback::Exited { code, output } = check_readback(std::slice::from_ref(&merged), &rules).await else {
+    let Readback::Exited { code, output } =
+      check_readback(std::slice::from_ref(&merged), &rules).await
+    else {
       panic!("the check ends within its limit");
     };
     assert_eq!(code, 0);
     assert_eq!(output.trim(), "valid\nbroken", "the child's own stderr reaches the same capture");
 
     let gone = stub.dir.path().join("gone.py").display().to_string();
-    let Readback::CannotRun { reason } = check_readback(&[merged, gone.clone()], &rules).await else {
+    let Readback::CannotRun { reason } = check_readback(&[merged, gone.clone()], &rules).await
+    else {
       panic!("a check whose script is gone cannot run");
     };
     assert_eq!(reason, format!("missing file: {gone}"));
@@ -1512,7 +1650,10 @@ mod tests {
 
     let refused = LoginStub::new("bound-refused", PRINT_LINK, "exit 0\n").bound_to_host1();
     let paths = refused.paths();
-    crate::test_support::set_bound_answer(255, "ssh: connect to host host1 port 22: Connection timed out");
+    crate::test_support::set_bound_answer(
+      255,
+      "ssh: connect to host host1 port 22: Connection timed out",
+    );
     start_login_with_paths(&refused.login, paths.clone()).await.expect("the login gives its link");
     let attempt = recorded_outcome(&paths, "bound-refused", Outcome::ReadbackFailed).await;
     assert_eq!(attempt.readback_exit, Some(255));
@@ -1531,7 +1672,8 @@ mod tests {
     let _slot_lock = crate::test_support::round_slot_lock().lock().await;
     let failing = LoginStub::new("start-failed", "echo starting; exit 3\n", "exit 0\n");
     let paths = failing.paths();
-    let failure = start_login_with_paths(&failing.login, paths.clone()).await.expect_err("no link comes");
+    let failure =
+      start_login_with_paths(&failing.login, paths.clone()).await.expect_err("no link comes");
     assert_eq!(failure, StartFailed::Failed("exit 3\nstarting".to_string()));
     recorded_outcome(&paths, "start-failed", Outcome::StartFailed).await;
     let record = login_record(&paths, "start-failed");
@@ -1541,8 +1683,11 @@ mod tests {
     let mut missing = LoginStub::new("missing", PRINT_LINK, "exit 0\n");
     missing.login.login_command = vec![missing.dir.path().join("gone-login").display().to_string()];
     let paths = missing.paths();
-    let failure = start_login_with_paths(&missing.login, paths.clone()).await.expect_err("the script is gone");
-    let StartFailed::Failed(body) = &failure else { panic!("a missing script fails the start: {failure:?}") };
+    let failure =
+      start_login_with_paths(&missing.login, paths.clone()).await.expect_err("the script is gone");
+    let StartFailed::Failed(body) = &failure else {
+      panic!("a missing script fails the start: {failure:?}")
+    };
     assert!(body.starts_with("missing file: "), "{body}");
     recorded_outcome(&paths, "missing", Outcome::StartFailed).await;
     assert_eq!(login_record(&paths, "missing").status, Some(LoginStatus::Broken));
@@ -1551,7 +1696,11 @@ mod tests {
     let paths = refused.paths();
     start_login_with_paths(&refused.login, paths.clone()).await.expect("the login gives its link");
     recorded_outcome(&paths, "login-refused", Outcome::LoginFailed).await;
-    assert_eq!(login_record(&paths, "login-refused").status, None, "a login that did not finish keeps its status");
+    assert_eq!(
+      login_record(&paths, "login-refused").status,
+      None,
+      "a login that did not finish keeps its status"
+    );
   }
 
   /// The line a router prints while another Okta authorization holds its key.
@@ -1582,8 +1731,10 @@ mod tests {
       readback_exit: None,
       readback_output: String::new(),
     };
-    login_state::change_login(&mut state, login, |record| record.last_attempt = Some(failed_start.clone()))
-      .expect("the login record changes");
+    login_state::change_login(&mut state, login, |record| {
+      record.last_attempt = Some(failed_start.clone())
+    })
+    .expect("the login record changes");
     state_file::save_state(&state, &paths.state).expect("the state writes");
     fs::read(&paths.state).expect("the state reads")
   }
@@ -1591,20 +1742,31 @@ mod tests {
   #[tokio::test]
   async fn a_click_during_another_authorization_answers_a_concurrent_wait_and_writes_nothing() {
     let _serial = SERIAL.lock().await;
-    let held = LoginStub::new("held", &format!("{HELD_LINE}\nexit 255\n"), "exit 0\n").bound_to_host1();
+    let held =
+      LoginStub::new("held", &format!("{HELD_LINE}\nexit 255\n"), "exit 0\n").bound_to_host1();
     let paths = held.paths();
     let before = seed_router_rejected(&paths, "held");
 
-    let failure = start_login_with_paths(&held.login, paths.clone()).await.expect_err("the router is held");
+    let failure =
+      start_login_with_paths(&held.login, paths.clone()).await.expect_err("the router is held");
     assert_eq!(failure, StartFailed::ConcurrentWait);
     until(|| live_attempt("held").is_none()).await;
 
-    assert_eq!(fs::read(&paths.state).expect("the state reads"), before, "the click writes no byte of the state file");
+    assert_eq!(
+      fs::read(&paths.state).expect("the state reads"),
+      before,
+      "the click writes no byte of the state file"
+    );
     let state = host_auth::read_state(&paths.state).expect("the state reads");
-    let row = rows::row(&state, std::slice::from_ref(&held.login), "login:held", timestamps::utc_now())
-      .expect("the rows build")
-      .expect("the row is listed");
-    assert_eq!(row["state"], json!("needs_user"), "the row keeps asking the user for the router's approval");
+    let row =
+      rows::row(&state, std::slice::from_ref(&held.login), "login:held", timestamps::utc_now())
+        .expect("the rows build")
+        .expect("the row is listed");
+    assert_eq!(
+      row["state"],
+      json!("needs_user"),
+      "the row keeps asking the user for the router's approval"
+    );
   }
 
   #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1613,8 +1775,11 @@ mod tests {
     let _serial = SERIAL.lock().await;
     // The wait prints after a delay, so the second click arrives while the start is still pending. Each run appends a
     // line to a file named after its script, which counts the starts.
-    let held =
-      LoginStub::new("joined", &format!("echo started >> \"$0.starts\"\nsleep 1\n{HELD_LINE}\nexit 255\n"), "exit 0\n");
+    let held = LoginStub::new(
+      "joined",
+      &format!("echo started >> \"$0.starts\"\nsleep 1\n{HELD_LINE}\nexit 255\n"),
+      "exit 0\n",
+    );
     let paths = held.paths();
     let clicks = (0..2).map(|_| {
       let login = held.login.clone();
@@ -1622,10 +1787,14 @@ mod tests {
       tokio::spawn(async move { start_login_with_paths(&login, paths).await })
     });
     for click in futures_util::future::join_all(clicks).await {
-      assert_eq!(click.expect("the click task finishes").expect_err("the router is held"), StartFailed::ConcurrentWait);
+      assert_eq!(
+        click.expect("the click task finishes").expect_err("the router is held"),
+        StartFailed::ConcurrentWait
+      );
     }
     until(|| live_attempt("joined").is_none()).await;
-    let starts = fs::read_to_string(held.dir.path().join("joined-login.starts")).expect("the login ran");
+    let starts =
+      fs::read_to_string(held.dir.path().join("joined-login.starts")).expect("the login ran");
     assert_eq!(starts.lines().count(), 1, "the second click joined the first start");
   }
 
@@ -1633,7 +1802,8 @@ mod tests {
   async fn a_link_probe_that_sees_a_concurrent_wait_has_no_result_at_the_end_of_its_output() {
     let _serial = SERIAL.lock().await;
     let held = LoginStub::new("probe-held", &format!("{HELD_LINE}\nexit 255\n"), "exit 0\n");
-    let matched = probe_link_within(&held.login, Duration::from_secs(5)).await.expect("the probe runs");
+    let matched =
+      probe_link_within(&held.login, Duration::from_secs(5)).await.expect("the probe runs");
     assert_eq!(matched, None, "a probe that sees the wait records no result");
   }
 
@@ -1642,7 +1812,8 @@ mod tests {
   async fn a_link_probe_that_sees_a_concurrent_wait_has_no_result_at_its_timeout() {
     let _serial = SERIAL.lock().await;
     let held = LoginStub::new("probe-held-slow", &format!("{HELD_LINE}\nsleep 600\n"), "exit 0\n");
-    let matched = probe_link_within(&held.login, Duration::from_millis(300)).await.expect("the probe runs");
+    let matched =
+      probe_link_within(&held.login, Duration::from_millis(300)).await.expect("the probe runs");
     assert_eq!(matched, None, "a probe that times out after the wait records no result");
   }
 
@@ -1655,8 +1826,12 @@ mod tests {
       &format!("{HELD_LINE}\nhead -c 20000 /dev/zero | tr '\\0' x\necho\nexit 0\n"),
       "exit 0\n",
     );
-    let matched = probe_link_within(&held.login, Duration::from_secs(5)).await.expect("the probe runs");
-    assert_eq!(matched, None, "the wait is seen when its read happens, not at the end of the output");
+    let matched =
+      probe_link_within(&held.login, Duration::from_secs(5)).await.expect("the probe runs");
+    assert_eq!(
+      matched, None,
+      "the wait is seen when its read happens, not at the end of the output"
+    );
   }
 
   #[tokio::test]
@@ -1669,7 +1844,8 @@ mod tests {
       "exit 0\n",
     );
     let paths = held.paths();
-    let failure = start_login_with_paths(&held.login, paths.clone()).await.expect_err("the router is held");
+    let failure =
+      start_login_with_paths(&held.login, paths.clone()).await.expect_err("the router is held");
     assert_eq!(failure, StartFailed::ConcurrentWait);
     until(|| live_attempt("tail-held").is_none()).await;
   }
@@ -1684,10 +1860,13 @@ mod tests {
       "exit 0\n",
     );
     let paths = reworded.paths();
-    let failure = start_login_with_paths(&reworded.login, paths.clone()).await.expect_err("no link comes");
+    let failure =
+      start_login_with_paths(&reworded.login, paths.clone()).await.expect_err("no link comes");
     assert_eq!(
       failure,
-      StartFailed::Failed("exit 255\nAnother Okta authorization is pending; try again later.".to_string())
+      StartFailed::Failed(
+        "exit 255\nAnother Okta authorization is pending; try again later.".to_string()
+      )
     );
     recorded_outcome(&paths, "reworded", Outcome::StartFailed).await;
     assert_eq!(login_record(&paths, "reworded").status, Some(LoginStatus::Broken));
@@ -1714,7 +1893,8 @@ mod tests {
     for click in futures_util::future::join_all(clicks).await {
       assert_eq!(click.expect("the click task finishes").expect("the click gets the link"), LINK);
     }
-    let starts = fs::read_to_string(stub.dir.path().join("concurrent-login.starts")).expect("the login ran");
+    let starts =
+      fs::read_to_string(stub.dir.path().join("concurrent-login.starts")).expect("the login ran");
     assert_eq!(starts.lines().count(), 1, "one start serves every click");
     stop_all().await;
   }
@@ -1726,9 +1906,16 @@ mod tests {
     let _slot_lock = crate::test_support::round_slot_lock().lock().await;
     let stub = LoginStub::new("replaced", &format!("{PRINT_LINK}\nexec sleep 30\n"), "exit 0\n");
     let paths = stub.paths();
-    let first = start_login_with_paths(&stub.login, paths.clone()).await.expect("the first click gets its link");
-    until(|| live_attempt("replaced").is_some_and(|attempt| attempt.phase == Phase::WaitingForApproval)).await;
-    let second = start_login_with_paths(&stub.login, paths.clone()).await.expect("the second click starts its attempt");
+    let first = start_login_with_paths(&stub.login, paths.clone())
+      .await
+      .expect("the first click gets its link");
+    until(|| {
+      live_attempt("replaced").is_some_and(|attempt| attempt.phase == Phase::WaitingForApproval)
+    })
+    .await;
+    let second = start_login_with_paths(&stub.login, paths.clone())
+      .await
+      .expect("the second click starts its attempt");
     assert_eq!(second, first, "the same stub prints the same link");
 
     // The server stop kills the live child, and the driver records the outcome a cancelled driver would.
@@ -1748,7 +1935,10 @@ mod tests {
     let mut stub = LoginStub::new("with-input", &body, "echo valid\n");
     stub.login.input_prompt = Some("Paste the code".to_string());
     let paths = stub.paths();
-    assert!(matches!(give_input("with-input", value.to_string()).await, Err(InputRefused::NotAwaiting)));
+    assert!(matches!(
+      give_input("with-input", value.to_string()).await,
+      Err(InputRefused::NotAwaiting)
+    ));
     start_login_with_paths(&stub.login, paths.clone()).await.expect("the login gives its link");
     until(|| live_attempt("with-input").is_some_and(|attempt| attempt.input_open)).await;
     give_input("with-input", value.to_string()).await.expect("the value is given");
@@ -1757,7 +1947,8 @@ mod tests {
       "the value is given once"
     );
     recorded_outcome(&paths, "with-input", Outcome::Approved).await;
-    let got = fs::read_to_string(stub.dir.path().join("with-input-login.got")).expect("the login read its value");
+    let got = fs::read_to_string(stub.dir.path().join("with-input-login.got"))
+      .expect("the login read its value");
     assert_eq!(got, value);
     let state = fs::read_to_string(&paths.state).expect("the state reads");
     assert!(!state.contains(value), "the value is in no state file");
@@ -1772,7 +1963,9 @@ mod tests {
     let _serial = SERIAL.lock().await;
     let _slot_lock = crate::test_support::round_slot_lock().lock().await;
     let value = "CODE-PTY-4B2A";
-    let body = format!("{PRINT_LINK}\nread -r typed < /dev/tty\nprintf '%s' \"$typed\" > \"$0.got\"\nexit 0\n");
+    let body = format!(
+      "{PRINT_LINK}\nread -r typed < /dev/tty\nprintf '%s' \"$typed\" > \"$0.got\"\nexit 0\n"
+    );
     let mut stub = LoginStub::new("pty-input", &body, "echo valid\n");
     stub.login.use_pty = true;
     stub.login.input_prompt = Some("Paste the code".to_string());
@@ -1781,7 +1974,8 @@ mod tests {
     until(|| live_attempt("pty-input").is_some_and(|attempt| attempt.input_open)).await;
     give_input("pty-input", value.to_string()).await.expect("the value is given");
     recorded_outcome(&paths, "pty-input", Outcome::Approved).await;
-    let got = fs::read_to_string(stub.dir.path().join("pty-input-login.got")).expect("the login read its value");
+    let got = fs::read_to_string(stub.dir.path().join("pty-input-login.got"))
+      .expect("the login read its value");
     assert_eq!(got, value);
     let state = fs::read_to_string(&paths.state).expect("the state reads");
     assert!(!state.contains(value), "the echo of the value is in no record");

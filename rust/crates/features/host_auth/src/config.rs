@@ -7,7 +7,9 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 pub use charliebot_core::config::{BrowserLoginConfig, HostAuthConfig};
-use charliebot_core::config::{CharlieBotConfig, ConfigSection, HOST_AUTH_SECTION_KEY, SectionValue};
+use charliebot_core::config::{
+  CharlieBotConfig, ConfigSection, HOST_AUTH_SECTION_KEY, SectionValue,
+};
 use charliebot_core::ui_text::check_label;
 use regex::Regex;
 
@@ -42,18 +44,26 @@ pub fn login_bound_to<'a>(logins: &'a [BrowserLoginConfig], alias: &str) -> Opti
 }
 
 pub fn section() -> ConfigSection {
-  ConfigSection { key: HOST_AUTH_SECTION_KEY, legacy_keys: &[], parse: parse_section, dump: dump_section }
+  ConfigSection {
+    key: HOST_AUTH_SECTION_KEY,
+    legacy_keys: &[],
+    parse: parse_section,
+    dump: dump_section,
+  }
 }
 
 /// The section rendered as its model dumps it (`charliebot config get host_auth`).
 fn dump_section(value: &SectionValue) -> Result<serde_json::Value, String> {
-  let settings = value.downcast_ref::<HostAuthConfig>().ok_or("the host_auth section holds an unexpected value")?;
+  let settings = value
+    .downcast_ref::<HostAuthConfig>()
+    .ok_or("the host_auth section holds an unexpected value")?;
   serde_json::to_value(settings).map_err(|error| error.to_string())
 }
 
 /// The parsed section, with the field rules its entries carry checked.
 fn parse_section(raw: &serde_yaml::Value) -> Result<SectionValue, String> {
-  let settings: HostAuthConfig = serde_yaml::from_value(raw.clone()).map_err(|error| format!("host_auth: {error}"))?;
+  let settings: HostAuthConfig =
+    serde_yaml::from_value(raw.clone()).map_err(|error| format!("host_auth: {error}"))?;
   validate(&settings).map_err(|error| format!("host_auth: {error}"))?;
   Ok(Arc::new(settings))
 }
@@ -82,20 +92,27 @@ fn validate(settings: &HostAuthConfig) -> Result<(), String> {
       return Err(format!("browser_logins[{index}].login_command: must name a command"));
     }
     if let Err(error) = Regex::new(&login.approval_url_pattern) {
-      return Err(format!("browser_logins[{index}].approval_url_pattern: is not a valid regular expression: {error}"));
+      return Err(format!(
+        "browser_logins[{index}].approval_url_pattern: is not a valid regular expression: {error}"
+      ));
     }
     if login.readback_command.is_empty() {
       return Err(format!("browser_logins[{index}].readback_command: must name a command"));
     }
     if !seen.insert(login.name.as_str()) {
-      return Err(format!("browser_logins[{index}].name: name '{}' is used by more than one login", login.name));
+      return Err(format!(
+        "browser_logins[{index}].name: name '{}' is used by more than one login",
+        login.name
+      ));
     }
     if let Some(host) = &login.host {
       if host.trim().is_empty() {
         return Err(format!("browser_logins[{index}].host: must name an ssh alias"));
       }
       if !renewed_hosts.insert(host.as_str()) {
-        return Err(format!("browser_logins[{index}].host: host '{host}' is renewed by more than one login"));
+        return Err(format!(
+          "browser_logins[{index}].host: host '{host}' is renewed by more than one login"
+        ));
       }
     }
     if let Some(pattern) = &login.enter_after_pattern {
@@ -105,13 +122,17 @@ fn validate(settings: &HostAuthConfig) -> Result<(), String> {
         ));
       }
       if let Err(error) = Regex::new(pattern) {
-        return Err(format!("browser_logins[{index}].enter_after_pattern: is not a valid regular expression: {error}"));
+        return Err(format!(
+          "browser_logins[{index}].enter_after_pattern: is not a valid regular expression: {error}"
+        ));
       }
     }
     if let Some(pattern) = &login.user_code_pattern {
       match Regex::new(pattern) {
         Err(error) => {
-          return Err(format!("browser_logins[{index}].user_code_pattern: is not a valid regular expression: {error}"));
+          return Err(format!(
+            "browser_logins[{index}].user_code_pattern: is not a valid regular expression: {error}"
+          ));
         }
         Ok(user_code_pattern) if user_code_pattern.captures_len() < 2 => {
           return Err(format!(
@@ -191,7 +212,9 @@ browser_logins:
       ..HostAuthConfig::default()
     };
     assert!(
-      validate(&bad_pattern).expect_err("the approval-url pattern must compile").contains("is not a valid regular"),
+      validate(&bad_pattern)
+        .expect_err("the approval-url pattern must compile")
+        .contains("is not a valid regular"),
       "the error names the invalid pattern"
     );
     let repeated = HostAuthConfig {
@@ -243,7 +266,10 @@ browser_logins:
     assert_eq!(login.enter_after_pattern, None);
     assert_eq!(login.user_code_pattern, None);
     assert_eq!(login.input_prompt, None, "an entry without input_prompt takes no in-row input");
-    assert_eq!(login.lifetime_sec, None, "an entry without lifetime_sec shows only its last approval");
+    assert_eq!(
+      login.lifetime_sec, None,
+      "an entry without lifetime_sec shows only its last approval"
+    );
   }
 
   #[test]

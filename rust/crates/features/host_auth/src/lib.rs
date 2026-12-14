@@ -64,7 +64,8 @@ pub(crate) mod test_support {
   static BOUND_ANSWER: Mutex<(i32, String)> = Mutex::new((0, String::new()));
 
   pub(crate) fn set_bound_answer(returncode: i32, output: &str) {
-    *BOUND_ANSWER.lock().expect("the answer lock is never poisoned") = (returncode, output.to_string());
+    *BOUND_ANSWER.lock().expect("the answer lock is never poisoned") =
+      (returncode, output.to_string());
   }
 
   /// The probe a host-bound login's check and a host row's check run under test. It answers from `BOUND_ANSWER`, so no
@@ -85,7 +86,9 @@ mod tests {
   fn register_mounts_the_router_starts_the_service_and_lists_the_card() {
     let mut registry = RuntimeHooks::new();
     registry
-      .install_package("features.host_auth", |hooks| register(hooks, &charliebot_services::Late::default()))
+      .install_package("features.host_auth", |hooks| {
+        register(hooks, &charliebot_services::Late::default())
+      })
       .expect("the package registers");
     assert_eq!(registry.routers().len(), 1);
     let services = registry.services_in(Phase::Ready);

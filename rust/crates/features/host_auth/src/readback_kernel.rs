@@ -77,7 +77,12 @@ struct LandlockNetPortAttr {
 pub fn landlock_abi() -> io::Result<i64> {
   // SAFETY: a version query takes a null attribute and a zero size, and reads nothing else.
   let abi = unsafe {
-    libc::syscall(SYS_LANDLOCK_CREATE_RULESET, std::ptr::null::<u8>(), 0usize, LANDLOCK_CREATE_RULESET_VERSION)
+    libc::syscall(
+      SYS_LANDLOCK_CREATE_RULESET,
+      std::ptr::null::<u8>(),
+      0usize,
+      LANDLOCK_CREATE_RULESET_VERSION,
+    )
   };
   if abi < 0 {
     return Err(io::Error::last_os_error());
@@ -100,7 +105,8 @@ pub fn require_net_abi(abi: i64) -> io::Result<()> {
 /// `EPHEMERAL_PORT`. The rule set handles only the bind right and grants that right for that one port, so every
 /// other TCP bind fails.
 pub fn restrict_tcp_bind() -> io::Result<()> {
-  let attr = LandlockRulesetAttr { handled_access_fs: 0, handled_access_net: LANDLOCK_ACCESS_NET_BIND_TCP };
+  let attr =
+    LandlockRulesetAttr { handled_access_fs: 0, handled_access_net: LANDLOCK_ACCESS_NET_BIND_TCP };
   // SAFETY: the attribute is a live struct of the size passed, and the kernel reads it during the call.
   let fd = unsafe {
     libc::syscall(
@@ -115,7 +121,10 @@ pub fn restrict_tcp_bind() -> io::Result<()> {
   }
   // SAFETY: the kernel returned a new descriptor that nothing else owns.
   let ruleset = unsafe { OwnedFd::from_raw_fd(fd as RawFd) };
-  let port_attr = LandlockNetPortAttr { allowed_access: LANDLOCK_ACCESS_NET_BIND_TCP, port: u64::from(EPHEMERAL_PORT) };
+  let port_attr = LandlockNetPortAttr {
+    allowed_access: LANDLOCK_ACCESS_NET_BIND_TCP,
+    port: u64::from(EPHEMERAL_PORT),
+  };
   // SAFETY: the attribute is a live struct of the size the kernel reads for a net port rule, and the kernel
   // reads it during the call. The rule set is the descriptor created above.
   if unsafe {
@@ -173,7 +182,8 @@ fn gate_program() -> [libc::sock_filter; 11] {
 pub fn install_gate() -> io::Result<OwnedFd> {
   set_no_new_privs()?;
   let mut program = gate_program();
-  let header = libc::sock_fprog { len: program.len() as libc::c_ushort, filter: program.as_mut_ptr() };
+  let header =
+    libc::sock_fprog { len: program.len() as libc::c_ushort, filter: program.as_mut_ptr() };
   // SAFETY: the header and the program it points at live across the call, and the kernel copies the program.
   let fd = unsafe {
     libc::syscall(
@@ -185,7 +195,10 @@ pub fn install_gate() -> io::Result<OwnedFd> {
   };
   if fd < 0 {
     let error = io::Error::last_os_error();
-    return Err(io::Error::new(error.kind(), format!("seccomp user notification is unavailable: {error}")));
+    return Err(io::Error::new(
+      error.kind(),
+      format!("seccomp user notification is unavailable: {error}"),
+    ));
   }
   // SAFETY: the kernel returned a new descriptor that nothing else owns.
   Ok(unsafe { OwnedFd::from_raw_fd(fd as RawFd) })
@@ -196,7 +209,10 @@ pub fn receive(listener: RawFd) -> io::Result<libc::seccomp_notif> {
   // SAFETY: a zeroed notification is valid, and the ioctl overwrites it with one notification.
   let mut notif: libc::seccomp_notif = unsafe { std::mem::zeroed() };
   // SAFETY: the buffer is a live notification of the size the request names.
-  if unsafe { libc::ioctl(listener, libc::SECCOMP_IOCTL_NOTIF_RECV, &mut notif as *mut libc::seccomp_notif) } < 0 {
+  if unsafe {
+    libc::ioctl(listener, libc::SECCOMP_IOCTL_NOTIF_RECV, &mut notif as *mut libc::seccomp_notif)
+  } < 0
+  {
     return Err(io::Error::last_os_error());
   }
   Ok(notif)
@@ -205,13 +221,22 @@ pub fn receive(listener: RawFd) -> io::Result<libc::seccomp_notif> {
 /// Answer a held call. A call whose process has gone fails with ENOENT, which the caller takes as done.
 pub fn answer(listener: RawFd, id: u64, verdict: Verdict) -> io::Result<()> {
   let response = match verdict {
-    Verdict::Allow => {
-      libc::seccomp_notif_resp { id, val: 0, error: 0, flags: libc::SECCOMP_USER_NOTIF_FLAG_CONTINUE as u32 }
-    }
+    Verdict::Allow => libc::seccomp_notif_resp {
+      id,
+      val: 0,
+      error: 0,
+      flags: libc::SECCOMP_USER_NOTIF_FLAG_CONTINUE as u32,
+    },
     Verdict::Deny(errno) => libc::seccomp_notif_resp { id, val: 0, error: -errno, flags: 0 },
   };
   // SAFETY: the response is a live struct of the size the request names.
-  if unsafe { libc::ioctl(listener, libc::SECCOMP_IOCTL_NOTIF_SEND, &response as *const libc::seccomp_notif_resp) } < 0
+  if unsafe {
+    libc::ioctl(
+      listener,
+      libc::SECCOMP_IOCTL_NOTIF_SEND,
+      &response as *const libc::seccomp_notif_resp,
+    )
+  } < 0
   {
     return Err(io::Error::last_os_error());
   }
@@ -269,7 +294,9 @@ impl TargetMemory {
       bytes.extend_from_slice(&chunk);
       at += chunk.len() as u64;
       if bytes.len() > STRING_LIMIT {
-        return Err(io::Error::other("a string the held call passes is longer than the gate reads"));
+        return Err(io::Error::other(
+          "a string the held call passes is longer than the gate reads",
+        ));
       }
     }
   }
@@ -370,7 +397,8 @@ mod tests {
       restrict_tcp_bind().expect("the thread takes the Landlock domain");
       std::net::TcpListener::bind("127.0.0.1:0").expect("an IPv4 bind to port 0 succeeds");
       std::net::TcpListener::bind("[::1]:0").expect("an IPv6 bind to port 0 succeeds");
-      let refused = std::net::TcpListener::bind("127.0.0.1:8000").expect_err("a bind to a fixed port is refused");
+      let refused = std::net::TcpListener::bind("127.0.0.1:8000")
+        .expect_err("a bind to a fixed port is refused");
       assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied, "{refused}");
     })
     .join()

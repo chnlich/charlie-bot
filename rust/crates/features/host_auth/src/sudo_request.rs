@@ -86,7 +86,8 @@ pub struct CreateRequest {
 /// The request id shape: `sr_` and twelve lowercase hex digits. A path segment that fails it names no file.
 pub fn is_valid_id(id: &str) -> bool {
   id.strip_prefix("sr_").is_some_and(|hex| {
-    hex.len() == 12 && hex.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    hex.len() == 12
+      && hex.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
   })
 }
 
@@ -123,7 +124,10 @@ pub fn new_record(
     return Err("host must not be empty".to_string());
   }
   if !settings.sudo_hosts.iter().any(|host| host == &request.host) {
-    return Err(format!("host {:?} is not in host_auth.sudo_hosts; per-request sudo is refused for it", request.host));
+    return Err(format!(
+      "host {:?} is not in host_auth.sudo_hosts; per-request sudo is refused for it",
+      request.host
+    ));
   }
   check_text("command", &request.command, MAX_COMMAND_BYTES)?;
   check_text("reason", &request.reason, MAX_TEXT_BYTES)?;
@@ -145,7 +149,9 @@ pub fn new_record(
   }
   let timeout_sec = request.timeout_sec.unwrap_or(SUDO_DEFAULT_TIMEOUT_SEC);
   if !(1..=SUDO_MAX_TIMEOUT_SEC).contains(&timeout_sec) {
-    return Err(format!("timeout_sec must be between 1 and {SUDO_MAX_TIMEOUT_SEC}, not {timeout_sec}"));
+    return Err(format!(
+      "timeout_sec must be between 1 and {SUDO_MAX_TIMEOUT_SEC}, not {timeout_sec}"
+    ));
   }
   let expires = now + Duration::seconds(SUDO_REQUEST_TTL_SEC as i64);
   Ok(SudoRecord {
@@ -209,13 +215,16 @@ mod tests {
 
   #[test]
   fn an_empty_whitelist_refuses_every_host() {
-    let error = new_record(request("blanc", "swapon --show"), &settings(&[], &[]), now(), new_id()).unwrap_err();
+    let error = new_record(request("blanc", "swapon --show"), &settings(&[], &[]), now(), new_id())
+      .unwrap_err();
     assert!(error.contains("sudo_hosts"), "{error}");
   }
 
   #[test]
   fn a_whitelisted_host_records_the_fingerprint_the_ttl_and_the_default_timeout() {
-    let record = new_record(request("blanc", "swapon --show"), &settings(&["blanc"], &[]), now(), new_id()).unwrap();
+    let record =
+      new_record(request("blanc", "swapon --show"), &settings(&["blanc"], &[]), now(), new_id())
+        .unwrap();
     assert_eq!(record.sha256, sha256_hex("blanc\nswapon --show"));
     assert_eq!(record.timeout_sec, SUDO_DEFAULT_TIMEOUT_SEC);
     assert_eq!(record.status, Status::Pending);
@@ -243,18 +252,29 @@ mod tests {
     assert!(new_record(request("neptune", "true"), &production, now(), new_id()).is_err());
     let mut with_ticket = request("neptune", "true");
     with_ticket.change_ticket = Some("CHG-42".to_string());
-    assert_eq!(new_record(with_ticket, &production, now(), new_id()).unwrap().change_ticket.as_deref(), Some("CHG-42"));
+    assert_eq!(
+      new_record(with_ticket, &production, now(), new_id()).unwrap().change_ticket.as_deref(),
+      Some("CHG-42")
+    );
 
     let open = settings(&["blanc"], &[]);
     assert!(new_record(request("blanc", "sudo reboot"), &open, now(), new_id()).is_err());
     let mut blank = request("blanc", "update-initramfs -u");
     blank.change_ticket = Some("   ".to_string());
     assert!(new_record(blank, &open, now(), new_id()).is_err(), "a blank ticket is no ticket");
-    assert!(new_record(request("blanc", "swapon --show"), &open, now(), new_id()).unwrap().change_ticket.is_none());
+    assert!(
+      new_record(request("blanc", "swapon --show"), &open, now(), new_id())
+        .unwrap()
+        .change_ticket
+        .is_none()
+    );
 
     let mut optional_blank = request("blanc", "swapon --show");
     optional_blank.change_ticket = Some(String::new());
-    assert!(new_record(optional_blank, &open, now(), new_id()).is_err(), "an explicit blank ticket is invalid");
+    assert!(
+      new_record(optional_blank, &open, now(), new_id()).is_err(),
+      "an explicit blank ticket is invalid"
+    );
   }
 
   #[test]
@@ -275,7 +295,8 @@ mod tests {
     let id = new_id();
     assert!(is_valid_id(&id), "{id}");
     assert!(is_valid_id("sr_a1b2c3d4e5f6"));
-    for bad in ["sr_A1B2C3D4E5F6", "sr_a1b2c3d4e5f", "sr_a1b2c3d4e5f60", "../sr_a1b2c3d4e5f6", "x"] {
+    for bad in ["sr_A1B2C3D4E5F6", "sr_a1b2c3d4e5f", "sr_a1b2c3d4e5f60", "../sr_a1b2c3d4e5f6", "x"]
+    {
       assert!(!is_valid_id(bad), "{bad}");
     }
   }

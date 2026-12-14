@@ -28,7 +28,9 @@ pub fn unusable_link(name: &str, error: &http::Error) -> Response {
   tracing::warn!(login = %name, error = %error, "browser_login_link_not_a_location");
   responses::plain_text(
     StatusCode::BAD_GATEWAY,
-    &format!("login '{name}' printed an approval link that cannot be a redirect location: it holds a control byte"),
+    &format!(
+      "login '{name}' printed an approval link that cannot be a redirect location: it holds a control byte"
+    ),
   )
 }
 
@@ -44,7 +46,10 @@ mod tests {
   async fn a_plain_link_redirects_and_a_link_holding_a_control_byte_answers_502_with_its_login() {
     let redirect = see_other_to(LINK).expect("a plain link is a location");
     assert_eq!(redirect.status(), StatusCode::SEE_OTHER);
-    assert_eq!(redirect.headers().get(header::LOCATION).and_then(|value| value.to_str().ok()), Some(LINK));
+    assert_eq!(
+      redirect.headers().get(header::LOCATION).and_then(|value| value.to_str().ok()),
+      Some(LINK)
+    );
     let error = see_other_to("https://device.sso.example/\u{7}").expect_err("a BEL is no location");
     let answer = unusable_link("claude-ext-5", &error);
     assert_eq!(answer.status(), StatusCode::BAD_GATEWAY);

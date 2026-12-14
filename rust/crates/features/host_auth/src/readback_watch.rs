@@ -16,7 +16,8 @@ use crate::readback_sandbox::Readback;
 const SLOW_READBACK: Duration = Duration::from_secs(10);
 
 /// The text a router prints for a second authorization while one is pending. The router's wording, matched as printed.
-pub const CONCURRENT_WAIT_PREFIX: &str = "A previous Okta authorization is still waiting for browser confirmation";
+pub const CONCURRENT_WAIT_PREFIX: &str =
+  "A previous Okta authorization is still waiting for browser confirmation";
 
 /// One flagged check: the reason, the rule or sign it turned on, the detail, the exit code if it exited, and its time.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,15 +32,25 @@ pub struct Flag {
 /// `flag_of`: the line a check writes, or `None` for a check that writes none.
 pub fn flag_of(readback: &Readback, elapsed: Duration, facts: &RuleFacts) -> Option<Flag> {
   match readback {
-    Readback::Refused(refusal) => {
-      Some(Flag { reason: "refused", rule: Some(refusal.rule), detail: refusal.program.clone(), exit: None, elapsed })
-    }
+    Readback::Refused(refusal) => Some(Flag {
+      reason: "refused",
+      rule: Some(refusal.rule),
+      detail: refusal.program.clone(),
+      exit: None,
+      elapsed,
+    }),
     Readback::TimedOut { .. } => {
       Some(Flag { reason: "timed_out", rule: None, detail: String::new(), exit: None, elapsed })
     }
     Readback::Exited { code, output } => {
       if let Some(sign) = login_sign(output, facts) {
-        return Some(Flag { reason: "login_sign", rule: None, detail: sign, exit: Some(*code), elapsed });
+        return Some(Flag {
+          reason: "login_sign",
+          rule: None,
+          detail: sign,
+          exit: Some(*code),
+          elapsed,
+        });
       }
       (elapsed >= SLOW_READBACK).then(|| Flag {
         reason: "slow",
@@ -64,7 +75,10 @@ fn login_sign(output: &str, facts: &RuleFacts) -> Option<String> {
   }
   facts.logins.iter().find_map(|login| {
     let pattern = Regex::new(&login.approval_url_pattern).ok()?;
-    output.lines().any(|line| pattern.is_match(line)).then(|| format!("approval link of {}", login.name))
+    output
+      .lines()
+      .any(|line| pattern.is_match(line))
+      .then(|| format!("approval link of {}", login.name))
   })
 }
 
@@ -107,15 +121,25 @@ mod tests {
 
   #[test]
   fn a_refusal_a_timeout_a_sign_and_a_slow_check_each_name_their_reason() {
-    let refused =
-      Readback::Refused(Refusal { rule: "R1", what: "ssh with BatchMode no".into(), program: "/usr/bin/ssh".into() });
+    let refused = Readback::Refused(Refusal {
+      rule: "R1",
+      what: "ssh with BatchMode no".into(),
+      program: "/usr/bin/ssh".into(),
+    });
     let flag = flag_of(&refused, Duration::from_secs(1), &facts()).expect("a refusal is flagged");
-    assert_eq!((flag.reason, flag.rule, flag.detail.as_str()), ("refused", Some("R1"), "/usr/bin/ssh"));
+    assert_eq!(
+      (flag.reason, flag.rule, flag.detail.as_str()),
+      ("refused", Some("R1"), "/usr/bin/ssh")
+    );
 
     let timed = Readback::TimedOut { after_sec: 30 };
-    assert_eq!(flag_of(&timed, Duration::from_secs(30), &facts()).expect("a timeout").reason, "timed_out");
+    assert_eq!(
+      flag_of(&timed, Duration::from_secs(30), &facts()).expect("a timeout").reason,
+      "timed_out"
+    );
 
-    let sign = flag_of(&exited("https://device.example/abc"), Duration::from_secs(1), &facts()).expect("a link");
+    let sign = flag_of(&exited("https://device.example/abc"), Duration::from_secs(1), &facts())
+      .expect("a link");
     assert_eq!((sign.reason, sign.detail.as_str()), ("login_sign", "approval link of other-row"));
 
     let slow = flag_of(&exited("fine"), Duration::from_secs(12), &facts()).expect("a slow check");
@@ -132,7 +156,8 @@ mod tests {
   #[test]
   fn a_router_wait_text_is_a_login_sign_and_wins_over_slowness() {
     let waiting = format!("{CONCURRENT_WAIT_PREFIX}, so the login router refused this one");
-    let flag = flag_of(&exited(&waiting), Duration::from_secs(20), &facts()).expect("the router wait");
+    let flag =
+      flag_of(&exited(&waiting), Duration::from_secs(20), &facts()).expect("the router wait");
     assert_eq!((flag.reason, flag.detail.as_str()), ("login_sign", "router wait"));
   }
 }

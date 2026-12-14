@@ -24,7 +24,10 @@ pub(crate) fn message(row: &Row) -> anyhow::Result<String> {
   let env: Env = std::env::vars().collect();
   let server_log = log_dir_from_environment(&env).join(NEWEST_SERVER_LOG);
   let mut lines = vec![
-    format!("Debug the /host-auth row {}: find out what goes wrong with it, and say what would fix it.", row.name),
+    format!(
+      "Debug the /host-auth row {}: find out what goes wrong with it, and say what would fix it.",
+      row.name
+    ),
     String::new(),
   ];
   match row.login {
@@ -35,21 +38,36 @@ pub(crate) fn message(row: &Row) -> anyhow::Result<String> {
   lines.push("Where to read more:".to_string());
   match row.login {
     Some(login) => {
-      lines.push(format!("- Config entry: host_auth.browser_logins.{} in {}", login.name, config_file.display()));
+      lines.push(format!(
+        "- Config entry: host_auth.browser_logins.{} in {}",
+        login.name,
+        config_file.display()
+      ));
       lines.push(format!(
         "- State file: {}, the record logins.{} (its last attempt and its last check)",
         state_file.display(),
         login.name
       ));
-      lines.push(format!("- Server log: {}, the lines with login={}", server_log.display(), login.name));
+      lines.push(format!(
+        "- Server log: {}, the lines with login={}",
+        server_log.display(),
+        login.name
+      ));
     }
     None => {
       lines.push(
         "- Config entry: none; the host comes from the operator's ssh config, and no browser login renews it"
           .to_string(),
       );
-      lines.push(format!("- State file: {}, the hosts entry with alias {}", state_file.display(), row.name));
-      lines.push(format!("- Server log: {}; a host probe writes no line of its own", server_log.display()));
+      lines.push(format!(
+        "- State file: {}, the hosts entry with alias {}",
+        state_file.display(),
+        row.name
+      ));
+      lines.push(format!(
+        "- Server log: {}; a host probe writes no line of its own",
+        server_log.display()
+      ));
     }
   }
   Ok(lines.join("\n"))
@@ -69,7 +87,10 @@ fn login_facts(lines: &mut Vec<String>, row: &Row, login: &BrowserLoginConfig) {
     Some(attempt) => {
       lines.push(format!("Last attempt: {}", attempt.outcome.label()));
       lines.push(format!("  started at: {} (UTC)", attempt.started_at));
-      lines.push(format!("  finished at: {} (UTC)", attempt.finished_at.as_deref().unwrap_or("not recorded")));
+      lines.push(format!(
+        "  finished at: {} (UTC)",
+        attempt.finished_at.as_deref().unwrap_or("not recorded")
+      ));
       lines.push(format!("  last line of the login output: {}", or_empty(&attempt.last_line)));
       lines.push(format!(
         "  readback exit code: {}",
@@ -130,7 +151,11 @@ mod tests {
   }
 
   /// The debug message of the row `id` in the table built from `state` and `logins`.
-  fn message_of(state: &crate::host_auth::State, logins: &[BrowserLoginConfig], id: &str) -> String {
+  fn message_of(
+    state: &crate::host_auth::State,
+    logins: &[BrowserLoginConfig],
+    id: &str,
+  ) -> String {
     let now = timestamps::parse("2026-12-10T21:00:00+00:00").expect("the stamp parses");
     let table = rows::rows(state, logins, now).expect("the rows build");
     let row = table.iter().find(|row| row["id"] == json!(id)).expect("the row is listed");
@@ -177,7 +202,10 @@ mod tests {
   #[test]
   fn a_host_row_message_names_its_alias_and_no_login_line() {
     let mut state = empty_state();
-    state.insert("hosts".to_string(), json!([{"alias": "host0", "hostname": "host0.example.internal"}]));
+    state.insert(
+      "hosts".to_string(),
+      json!([{"alias": "host0", "hostname": "host0.example.internal"}]),
+    );
     let message = message_of(&state, &[], "host:host0");
     assert!(message.contains("host0"), "the message names the host row:\n{message}");
     assert!(message.contains("host_auth.json"), "the message names the state file:\n{message}");

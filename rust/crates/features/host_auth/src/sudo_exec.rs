@@ -125,10 +125,27 @@ pub fn posix_single_quote(text: &str) -> String {
 
 /// The program and argument vector that runs `command` as root on `host`. The local host calls `sudo` directly; any
 /// other host runs it over `ssh`, with the remote command as one single-quoted word.
-pub fn invocation(host: &str, local_host: &str, command: &str, timeout_sec: u64) -> (String, Vec<String>) {
+pub fn invocation(
+  host: &str,
+  local_host: &str,
+  command: &str,
+  timeout_sec: u64,
+) -> (String, Vec<String>) {
   let timed = format!("{timeout_sec}s");
   if host == local_host {
-    let args = ["-k", "-S", "-p", PROMPT_SENTINEL, "--", TIMEOUT_BIN, "--kill-after=5s", &timed, SHELL, "-c", command];
+    let args = [
+      "-k",
+      "-S",
+      "-p",
+      PROMPT_SENTINEL,
+      "--",
+      TIMEOUT_BIN,
+      "--kill-after=5s",
+      &timed,
+      SHELL,
+      "-c",
+      command,
+    ];
     return (LOCAL_SUDO.to_string(), args.iter().map(|arg| arg.to_string()).collect());
   }
   let remote = format!(
@@ -203,7 +220,10 @@ async fn drain<T>(task: JoinHandle<anyhow::Result<T>>) -> anyhow::Result<T> {
     .context("a child output reader panicked")?
 }
 
-async fn read_stdout(mut stdout: ChildStdout, buffer: Arc<Mutex<OutputCapture>>) -> anyhow::Result<()> {
+async fn read_stdout(
+  mut stdout: ChildStdout,
+  buffer: Arc<Mutex<OutputCapture>>,
+) -> anyhow::Result<()> {
   let mut chunk = [0u8; 4096];
   loop {
     let read = stdout.read(&mut chunk).await.context("reading the child's stdout")?;

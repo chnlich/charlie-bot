@@ -37,7 +37,8 @@ struct Running {
 }
 
 /// The checks in progress, by their id. A login can have more than one, as two requests can check it.
-static RUNNING: LazyLock<Mutex<HashMap<u64, Running>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static RUNNING: LazyLock<Mutex<HashMap<u64, Running>>> =
+  LazyLock::new(|| Mutex::new(HashMap::new()));
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
 /// `spawn_row_check`: start the readback check of `login` as a task. The row shows Checking until the task ends, and the
@@ -112,7 +113,11 @@ async fn run_row_check(
 
 /// Whether a Start ended the check with this id.
 fn ended_by_start(id: u64) -> bool {
-  RUNNING.lock().expect("the running-check map is never poisoned").get(&id).is_some_and(|entry| entry.ended_by_start)
+  RUNNING
+    .lock()
+    .expect("the running-check map is never poisoned")
+    .get(&id)
+    .is_some_and(|entry| entry.ended_by_start)
 }
 
 /// The registration of a check, removed when its task ends on every path. A task that panics or is dropped still tells the
@@ -127,7 +132,8 @@ impl Drop for Registration {
 
 /// Remove a finished check and tell its waiters it is done.
 fn finish(id: u64) {
-  if let Some(entry) = RUNNING.lock().expect("the running-check map is never poisoned").remove(&id) {
+  if let Some(entry) = RUNNING.lock().expect("the running-check map is never poisoned").remove(&id)
+  {
     entry.done.send_replace(true);
   }
 }
@@ -256,7 +262,8 @@ mod tests {
   async fn a_readback_that_execs_a_login_program_ends_refused_and_logs_one_line() {
     let _serial = SERIAL.lock().await;
     let dir = TempDir::new().expect("temporary directory exists");
-    let login_program = script(dir.path(), "login-now", "printf '%s\n' 'https://device.example/abc'\n");
+    let login_program =
+      script(dir.path(), "login-now", "printf '%s\n' 'https://device.example/abc'\n");
     let runner = script(dir.path(), "readback", "\"$1\"\n");
     let login = login("refused-row", vec![login_program.clone()], vec![runner, login_program]);
 
@@ -320,9 +327,17 @@ mod tests {
     fs::create_dir(&empty).expect("the empty PATH entry exists");
     let bin = dir.path().join("bin");
     fs::create_dir(&bin).expect("the PATH entry exists");
-    script(&bin, "ssh", "if [ \"$1\" = \"-G\" ]; then echo 'batchmode yes'; else echo 'ssh ran'; fi\nexit 0\n");
+    script(
+      &bin,
+      "ssh",
+      "if [ \"$1\" = \"-G\" ]; then echo 'batchmode yes'; else echo 'ssh ran'; fi\nexit 0\n",
+    );
     let runner = script(dir.path(), "runner", "ssh -T -n -o BatchMode=yes example true\n");
-    let readback = vec!["/usr/bin/env".to_string(), format!("PATH={}:{}", empty.display(), bin.display()), runner];
+    let readback = vec![
+      "/usr/bin/env".to_string(),
+      format!("PATH={}:{}", empty.display(), bin.display()),
+      runner,
+    ];
     let login = login("named-ssh-row", bystander_command(), readback);
 
     let checked = run_check(dir.path(), &login).await;
@@ -348,7 +363,11 @@ mod tests {
 
     let checked = run_check(dir.path(), &login).await;
 
-    assert!(checked.elapsed < Duration::from_secs(30), "the check ends within its bound: {:?}", checked.elapsed);
+    assert!(
+      checked.elapsed < Duration::from_secs(30),
+      "the check ends within its bound: {:?}",
+      checked.elapsed
+    );
     let record = recorded(&checked.state_path, "gate-row");
     assert_eq!(record.status, Some(LoginStatus::Broken));
     let detail = record.detail.expect("the failed check keeps its reason");
@@ -360,8 +379,10 @@ mod tests {
   async fn a_start_ends_its_own_rows_running_check_and_writes_nothing() {
     let _serial = SERIAL.lock().await;
     let dir = TempDir::new().expect("temporary directory exists");
-    let slow = login("slow-row", bystander_command(), vec![script(dir.path(), "slow", "sleep 60\n")]);
-    let other = login("other-row", bystander_command(), vec![script(dir.path(), "other", "sleep 60\n")]);
+    let slow =
+      login("slow-row", bystander_command(), vec![script(dir.path(), "slow", "sleep 60\n")]);
+    let other =
+      login("other-row", bystander_command(), vec![script(dir.path(), "other", "sleep 60\n")]);
     let state_path = dir.path().join(host_auth::STATE_FILENAME);
     let rules = RuleFacts::new(dir.path().to_path_buf(), &[slow.clone(), other.clone()], &[]);
     let slow_check = spawn_row_check(&state_path, &slow, &rules);
@@ -374,7 +395,10 @@ mod tests {
     assert!(!process_tree::is_running(slow_pid), "the Start ends the row's readback tree");
     slow_check.await.expect("the check task joins").expect("the ended check finishes");
     assert!(process_tree::is_running(other_pid), "another row's check keeps running");
-    assert!(!state_path.exists(), "an ended check writes nothing, so the row keeps its last result");
+    assert!(
+      !state_path.exists(),
+      "an ended check writes nothing, so the row keeps its last result"
+    );
 
     end_check("other-row").await.expect("the other row's check ends");
     other_check.await.expect("the check task joins").expect("the ended check finishes");
@@ -412,15 +436,22 @@ mod tests {
 
   #[tokio::test]
   #[ignore = "integration"]
-  async fn a_check_of_a_check_mode_host_with_no_open_master_opens_no_connection_and_writes_nothing() {
+  async fn a_check_of_a_check_mode_host_with_no_open_master_opens_no_connection_and_writes_nothing()
+  {
     let _serial = SERIAL.lock().await;
     let dir = TempDir::new().expect("temporary directory exists");
     let login = borrowing_login(dir.path(), false);
     let state_path = dir.path().join(host_auth::STATE_FILENAME);
-    let rules = RuleFacts::new(dir.path().to_path_buf(), std::slice::from_ref(&login), &["host3".to_string()]);
+    let rules = RuleFacts::new(
+      dir.path().to_path_buf(),
+      std::slice::from_ref(&login),
+      &["host3".to_string()],
+    );
 
-    let finding =
-      spawn_row_check(&state_path, &login, &rules).await.expect("the check task joins").expect("the check answers");
+    let finding = spawn_row_check(&state_path, &login, &rules)
+      .await
+      .expect("the check task joins")
+      .expect("the check answers");
 
     assert!(matches!(finding, Finding::Superseded), "{finding:?}");
     assert!(!state_path.exists(), "a check with no open master keeps the row's last result");
@@ -436,7 +467,11 @@ mod tests {
     let dir = TempDir::new().expect("temporary directory exists");
     let login = borrowing_login(dir.path(), true);
     let state_path = dir.path().join(host_auth::STATE_FILENAME);
-    let rules = RuleFacts::new(dir.path().to_path_buf(), std::slice::from_ref(&login), &["host3".to_string()]);
+    let rules = RuleFacts::new(
+      dir.path().to_path_buf(),
+      std::slice::from_ref(&login),
+      &["host3".to_string()],
+    );
 
     spawn_row_check(&state_path, &login, &rules)
       .await
@@ -446,6 +481,9 @@ mod tests {
     let record = recorded(&state_path, "borrowing-row");
     assert_eq!(record.status, Some(LoginStatus::Ok), "{record:?}");
     let calls = fs::read_to_string(dir.path().join("calls.log")).expect("the ssh stub ran");
-    assert!(calls.lines().any(|line| !line.contains("-O")), "the check ran over the master: {calls}");
+    assert!(
+      calls.lines().any(|line| !line.contains("-O")),
+      "the check ran over the master: {calls}"
+    );
   }
 }

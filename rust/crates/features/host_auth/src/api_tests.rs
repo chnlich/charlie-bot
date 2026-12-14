@@ -23,8 +23,7 @@ use crate::login_state::{self, LinkMatch, LoginStatus};
 use crate::process_tree::is_running;
 
 const LINK: &str = "https://device.sso.us-east-1.amazonaws.com/?user_code=7f3c9d21";
-const SSH_CONFIG: &str =
-  "Host host0\n  HostName host0.example.internal\n\nHost host1\n  HostName host1.example.internal\n";
+const SSH_CONFIG: &str = "Host host0\n  HostName host0.example.internal\n\nHost host1\n  HostName host1.example.internal\n";
 
 fn repo_root() -> &'static Path {
   Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("the crate lies under the repo")
@@ -58,20 +57,26 @@ struct Home {
 fn home(prefix: &str) -> Home {
   let dir = tempfile::tempdir().expect("temporary directory exists");
   let names = |suffix: &str| format!("{prefix}-{suffix}");
-  let (ok_name, failing_name, router_name) = (names("aws-sso"), names("failing-sso"), names("router-host1"));
+  let (ok_name, failing_name, router_name) =
+    (names("aws-sso"), names("failing-sso"), names("router-host1"));
   let (tree_name, missing_name, input_name, marked_name) =
     (names("tree"), names("missing"), names("input"), names("marked"));
   let link_name = names("needing-link");
   let live_name = names("live");
   let held_name = names("held-sso");
   let holder_name = names("holder-router");
-  let missing_readback = dir.path().join(format!("{prefix}-no-such-readback")).display().to_string();
+  let missing_readback =
+    dir.path().join(format!("{prefix}-no-such-readback")).display().to_string();
   // The login leaves a marker when it runs, so a test shows whether a request started it.
-  let login =
-    write_script(dir.path(), &format!("{prefix}-login"), &format!("touch \"$0.started\"\nprintf '%s\\n' '{LINK}'\n"));
+  let login = write_script(
+    dir.path(),
+    &format!("{prefix}-login"),
+    &format!("touch \"$0.started\"\nprintf '%s\\n' '{LINK}'\n"),
+  );
   let failing = write_script(dir.path(), &format!("{prefix}-failing"), "echo starting; exit 3\n");
   let readback = write_script(dir.path(), &format!("{prefix}-readback"), "echo valid\n");
-  let failing_readback = write_script(dir.path(), &format!("{prefix}-failing-readback"), "echo failed\nexit 1\n");
+  let failing_readback =
+    write_script(dir.path(), &format!("{prefix}-failing-readback"), "echo failed\nexit 1\n");
   // A router that another authorization holds: it prints the wait and exits with the router's refusal.
   let held = write_script(
     dir.path(),
@@ -99,11 +104,14 @@ if read -r answer < /dev/tty; then :; else exit 7; fi
 "#,
   );
   // The router's check runs only when the row is not host-bound, so a marker shows it ran.
-  let router_marker = write_script(dir.path(), &format!("{prefix}-router-marker"), "touch \"$0.ran\"\nexit 1\n");
+  let router_marker =
+    write_script(dir.path(), &format!("{prefix}-router-marker"), "touch \"$0.ran\"\nexit 1\n");
   let input_login = write_script(
     dir.path(),
     &format!("{prefix}-input-login"),
-    &format!("printf '%s\\n' '{LINK}'\nread -r typed\nprintf '%s' \"$typed\" > \"$0.got\"\nexit 0\n"),
+    &format!(
+      "printf '%s\\n' '{LINK}'\nread -r typed\nprintf '%s' \"$typed\" > \"$0.got\"\nexit 0\n"
+    ),
   );
   // A router row's Start that prints its link and waits: it holds the router until its process is ended.
   let holder = write_script(
@@ -112,14 +120,21 @@ if read -r answer < /dev/tty; then :; else exit 7; fi
     &format!("echo $$ > \"$0.root\"\nprintf '%s\\n' '{LINK}'\nsleep 600\n"),
   );
   // A readback that touches its marker, so a test shows whether a check ran it.
-  let marked_readback = write_script(dir.path(), &format!("{prefix}-marked-readback"), "touch \"$0.ran\"\nexit 0\n");
+  let marked_readback =
+    write_script(dir.path(), &format!("{prefix}-marked-readback"), "touch \"$0.ran\"\nexit 0\n");
   // A login that stays in progress until its release file appears, and a readback that appends a line for each run.
   let live_login = write_script(
     dir.path(),
     &format!("{prefix}-live-login"),
-    &format!("printf '%s\\n' '{LINK}'\nwhile [ ! -e \"$0.release\" ]; do sleep 0.01; done\nexit 0\n"),
+    &format!(
+      "printf '%s\\n' '{LINK}'\nwhile [ ! -e \"$0.release\" ]; do sleep 0.01; done\nexit 0\n"
+    ),
   );
-  let live_readback = write_script(dir.path(), &format!("{prefix}-live-readback"), "echo ran >> \"$0.runs\"\nexit 0\n");
+  let live_readback = write_script(
+    dir.path(),
+    &format!("{prefix}-live-readback"),
+    "echo ran >> \"$0.runs\"\nexit 0\n",
+  );
   let config = format!(
     "\
 backends:
@@ -203,7 +218,10 @@ host_auth:
     .install_package("host_auth_page_test", register_page_backend_type)
     .expect("the page test backend type registers");
   let features = test_home::features_at(dir.path(), repo_root(), Env::new(), Arc::new(registry));
-  let handles = build_handles(Arc::clone(&features), build_pool(dir.path(), Arc::clone(&features.hooks), false));
+  let handles = build_handles(
+    Arc::clone(&features),
+    build_pool(dir.path(), Arc::clone(&features.hooks), false),
+  );
   tasks.set(Arc::clone(&handles.tasks));
   let router = routes(&features, &handles.tasks.dispatch);
   Home {
@@ -303,9 +321,17 @@ fn use_home(home: &Home) -> HomeEnv {
 }
 
 /// One route call: its status, headers and body text.
-async fn call(router: Router, method: Method, path: &str, body: &str) -> (StatusCode, HeaderMap, String) {
-  let request =
-    Request::builder().method(method).uri(path).body(Body::from(body.to_string())).expect("the request builds");
+async fn call(
+  router: Router,
+  method: Method,
+  path: &str,
+  body: &str,
+) -> (StatusCode, HeaderMap, String) {
+  let request = Request::builder()
+    .method(method)
+    .uri(path)
+    .body(Body::from(body.to_string()))
+    .expect("the request builds");
   let response = router.oneshot(request).await.expect("the route answers");
   let status = response.status();
   let headers = response.headers().clone();
@@ -338,7 +364,8 @@ async fn the_start_route_redirects_to_the_approval_link() {
   let home = home("start-ok");
   let _home_env = use_home(&home);
   let (status, headers, body) =
-    call(home.router, Method::POST, &format!("/api/host-auth/logins/{}/start", home.ok_name), "").await;
+    call(home.router, Method::POST, &format!("/api/host-auth/logins/{}/start", home.ok_name), "")
+      .await;
   assert_eq!(status, StatusCode::SEE_OTHER);
   assert_eq!(
     headers.get(header::LOCATION),
@@ -353,10 +380,18 @@ async fn the_start_route_answers_502_with_the_exit_code_and_the_output_tail() {
   let _slot_lock = crate::test_support::round_slot_lock().lock().await;
   let home = home("start-fail");
   let _home_env = use_home(&home);
-  let (status, headers, body) =
-    call(home.router, Method::POST, &format!("/api/host-auth/logins/{}/start", home.failing_name), "").await;
+  let (status, headers, body) = call(
+    home.router,
+    Method::POST,
+    &format!("/api/host-auth/logins/{}/start", home.failing_name),
+    "",
+  )
+  .await;
   assert_eq!(status, StatusCode::BAD_GATEWAY);
-  assert_eq!(headers.get(header::CONTENT_TYPE).expect("a plain-text body names its type"), "text/plain; charset=utf-8");
+  assert_eq!(
+    headers.get(header::CONTENT_TYPE).expect("a plain-text body names its type"),
+    "text/plain; charset=utf-8"
+  );
   assert_eq!(body, "exit 3\nstarting");
 }
 
@@ -367,9 +402,13 @@ async fn the_start_route_answers_409_html_while_another_authorization_holds_the_
   let home = home("start-held");
   let _home_env = use_home(&home);
   let (status, headers, body) =
-    call(home.router, Method::POST, &format!("/api/host-auth/logins/{}/start", home.held_name), "").await;
+    call(home.router, Method::POST, &format!("/api/host-auth/logins/{}/start", home.held_name), "")
+      .await;
   assert_eq!(status, StatusCode::CONFLICT);
-  assert_eq!(headers.get(header::CONTENT_TYPE).expect("the page names its type"), "text/html; charset=utf-8");
+  assert_eq!(
+    headers.get(header::CONTENT_TYPE).expect("the page names its type"),
+    "text/html; charset=utf-8"
+  );
   // No Start or link check of this server holds the router, so the body names no holder and no link.
   assert!(body.contains("the login router refused this Start"), "{body}");
   assert!(!body.contains("<li>") && !body.contains("<a ") && !body.contains("<form"), "{body}");
@@ -388,21 +427,28 @@ async fn the_409_lists_the_router_row_whose_start_holds_the_router_with_its_late
   let (status, _, body) = call(home.router.clone(), Method::POST, &held_start, "").await;
   assert_eq!(status, StatusCode::CONFLICT);
   assert!(
-    body.contains("<li>the Start of &quot;remote-host-b login router&quot;, waiting for approval until "),
+    body.contains(
+      "<li>the Start of &quot;remote-host-b login router&quot;, waiting for approval until "
+    ),
     "{body}"
   );
   assert!(body.contains(" at the latest (approve it in that row to end it sooner)</li>"), "{body}");
   assert!(!body.contains("<form") && !body.contains("<a "), "{body}");
   // The holder's process is the start's own child; ending it ends the Start, so the test leaves no sleep behind.
   let root = home.dir.path().join(format!("{}-holder.root", home.prefix));
-  let pid: u32 = fs::read_to_string(root).expect("the holder recorded its pid").trim().parse().expect("the pid parses");
+  let pid: u32 = fs::read_to_string(root)
+    .expect("the holder recorded its pid")
+    .trim()
+    .parse()
+    .expect("the pid parses");
   crate::process_tree::kill_tree(pid).expect("the holder ends");
 }
 
 #[tokio::test]
 async fn an_unknown_login_name_answers_404_with_its_detail() {
   let home = home("start-unknown");
-  let (status, _, body) = call(home.router, Method::POST, "/api/host-auth/logins/nope/start", "").await;
+  let (status, _, body) =
+    call(home.router, Method::POST, "/api/host-auth/logins/nope/start", "").await;
   assert_eq!(status, StatusCode::NOT_FOUND);
   let detail: Value = serde_json::from_str(&body).expect("the detail is JSON");
   assert_eq!(detail["detail"], Value::String("no browser login named 'nope'".to_string()));
@@ -412,7 +458,8 @@ async fn an_unknown_login_name_answers_404_with_its_detail() {
 async fn the_readback_route_is_gone() {
   let home = home("readback-gone");
   let (status, _, _) =
-    call(home.router, Method::GET, &format!("/api/host-auth/logins/{}/readback", home.ok_name), "").await;
+    call(home.router, Method::GET, &format!("/api/host-auth/logins/{}/readback", home.ok_name), "")
+      .await;
   assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
@@ -423,21 +470,29 @@ async fn a_row_check_persists_its_result_and_answers_the_row() {
   let _home_env = use_home(&home);
   let check = |id: &str| format!("/api/host-auth/rows/{id}/check");
 
-  let (status, _, body) = call(home.router.clone(), Method::POST, &check(&format!("login:{}", home.ok_name)), "").await;
+  let (status, _, body) =
+    call(home.router.clone(), Method::POST, &check(&format!("login:{}", home.ok_name)), "").await;
   assert_eq!(status, StatusCode::OK);
   let row: Value = serde_json::from_str(&body).expect("the row is JSON");
   assert_eq!(row["state"], json!("ok"));
   assert_eq!(row["detail"], json!("valid"));
 
-  let (_, row) = get_json(home.router.clone(), &format!("/api/host-auth/rows/login:{}", home.failing_name)).await;
+  let (_, row) =
+    get_json(home.router.clone(), &format!("/api/host-auth/rows/login:{}", home.failing_name))
+      .await;
   assert_eq!(row["state"], json!("unchecked"), "a row no check has answered reads unchecked");
   let (status, _, _) =
-    call(home.router.clone(), Method::POST, &check(&format!("login:{}", home.failing_name)), "").await;
+    call(home.router.clone(), Method::POST, &check(&format!("login:{}", home.failing_name)), "")
+      .await;
   assert_eq!(status, StatusCode::OK);
-  let (_, row) = get_json(home.router.clone(), &format!("/api/host-auth/rows/login:{}", home.failing_name)).await;
+  let (_, row) =
+    get_json(home.router.clone(), &format!("/api/host-auth/rows/login:{}", home.failing_name))
+      .await;
   assert_eq!(row["state"], json!("needs_user"), "a failed check asks the user");
 
-  let (_, _, body) = call(home.router.clone(), Method::POST, &check(&format!("login:{}", home.missing_name)), "").await;
+  let (_, _, body) =
+    call(home.router.clone(), Method::POST, &check(&format!("login:{}", home.missing_name)), "")
+      .await;
   let row: Value = serde_json::from_str(&body).expect("the row is JSON");
   assert_eq!(row["state"], json!("broken"), "a readback whose script is gone is broken");
   assert!(row["detail"].as_str().expect("the detail is text").starts_with("missing file: "));
@@ -447,9 +502,12 @@ async fn a_row_check_persists_its_result_and_answers_the_row() {
   let (status, _) = get_json(home.router.clone(), "/api/host-auth/rows/host:nope").await;
   assert_eq!(status, StatusCode::NOT_FOUND);
 
-  let state =
-    host_auth::read_state(&host_auth::default_state_path().expect("the state path")).expect("the state reads");
-  assert_eq!(login_state::login_state(&state, &home.ok_name).expect("the record reads").status, Some(LoginStatus::Ok));
+  let state = host_auth::read_state(&host_auth::default_state_path().expect("the state path"))
+    .expect("the state reads");
+  assert_eq!(
+    login_state::login_state(&state, &home.ok_name).expect("the record reads").status,
+    Some(LoginStatus::Ok)
+  );
 }
 
 #[tokio::test]
@@ -460,23 +518,40 @@ async fn a_row_check_during_a_start_runs_no_readback_and_a_check_after_it_runs_o
   let row = format!("login:{}", home.live_name);
   let check = format!("/api/host-auth/rows/{row}/check");
   let runs = home.dir.path().join(format!("{}-live-readback.runs", home.prefix));
-  let runs_count = || if runs.exists() { fs::read_to_string(&runs).expect("the runs read").lines().count() } else { 0 };
+  let runs_count = || {
+    if runs.exists() {
+      fs::read_to_string(&runs).expect("the runs read").lines().count()
+    } else {
+      0
+    }
+  };
 
-  let (status, _, _) =
-    call(home.router.clone(), Method::POST, &format!("/api/host-auth/logins/{}/start", home.live_name), "").await;
+  let (status, _, _) = call(
+    home.router.clone(),
+    Method::POST,
+    &format!("/api/host-auth/logins/{}/start", home.live_name),
+    "",
+  )
+  .await;
   assert_eq!(status, StatusCode::SEE_OTHER);
   assert!(
-    browser_login::live_attempt(&home.live_name).is_some_and(|attempt| attempt.phase == Phase::WaitingForApproval),
+    browser_login::live_attempt(&home.live_name)
+      .is_some_and(|attempt| attempt.phase == Phase::WaitingForApproval),
     "the Start is live while its login waits"
   );
 
   let (status, _, body) = call(home.router.clone(), Method::POST, &check, "").await;
   assert_eq!(status, StatusCode::OK);
   let during: Value = serde_json::from_str(&body).expect("the row is JSON");
-  assert_eq!(during["state"], json!("unchecked"), "a check during a Start keeps the row's last state");
+  assert_eq!(
+    during["state"],
+    json!("unchecked"),
+    "a check during a Start keeps the row's last state"
+  );
   assert_eq!(runs_count(), 0, "a check during a Start runs no readback");
 
-  fs::write(home.dir.path().join(format!("{}-live-login.release", home.prefix)), "").expect("the login is released");
+  fs::write(home.dir.path().join(format!("{}-live-login.release", home.prefix)), "")
+    .expect("the login is released");
   let ended = settle(&home.router, &row).await;
   assert_eq!(ended["state"], json!("ok"), "the Start records its own outcome");
   assert_eq!(runs_count(), 1, "only the Start's own readback has run");
@@ -506,33 +581,50 @@ async fn a_link_probe_runs_only_for_a_login_that_needs_approval() {
 
   // A row that shows as working has no approval to find a link for: its probe is skipped as a normal answer, so the
   // check answers the row, no login starts, and nothing is recorded.
-  let (status, _, body) = call(home.router.clone(), Method::POST, &check(&ok_id, "?link_probe=true"), "").await;
+  let (status, _, body) =
+    call(home.router.clone(), Method::POST, &check(&ok_id, "?link_probe=true"), "").await;
   assert_eq!(status, StatusCode::OK, "a working login's link probe is skipped without an error");
   let row: Value = serde_json::from_str(&body).expect("the row is JSON");
   assert_eq!(row["state"], json!("ok"), "the skipped probe leaves the working row ok");
   assert!(!started.exists(), "a skipped probe starts no login");
   let state = host_auth::read_state(&state_path).expect("the state reads");
-  assert_eq!(login_state::login_state(&state, &home.ok_name).expect("the record reads").link_match, None);
+  assert_eq!(
+    login_state::login_state(&state, &home.ok_name).expect("the record reads").link_match,
+    None
+  );
 
   // A login that needs approval and prints its link records a pass, and its row still asks the user. No answer or
   // state file holds the link.
-  let (status, _, body) = call(home.router.clone(), Method::POST, &check(&needing_id, "?link_probe=true"), "").await;
+  let (status, _, body) =
+    call(home.router.clone(), Method::POST, &check(&needing_id, "?link_probe=true"), "").await;
   assert_eq!(status, StatusCode::OK);
   assert!(started.exists(), "the link probe starts the login");
   assert!(!body.contains(LINK), "the answer holds no link");
   let row: Value = serde_json::from_str(&body).expect("the row is JSON");
-  assert_eq!(row["state"], json!("needs_user"), "a link that prints leaves the row asking the user");
-  assert!(!fs::read_to_string(&state_path).expect("the state reads").contains(LINK), "the state file holds no link");
+  assert_eq!(
+    row["state"],
+    json!("needs_user"),
+    "a link that prints leaves the row asking the user"
+  );
+  assert!(
+    !fs::read_to_string(&state_path).expect("the state reads").contains(LINK),
+    "the state file holds no link"
+  );
   let state = host_auth::read_state(&state_path).expect("the state reads");
   let record = login_state::login_state(&state, &home.link_name).expect("the record reads");
   assert_eq!(record.link_match, Some(LinkMatch::Pass));
 
   // A login that needs approval and prints no link breaks its row, and a readback refresh that still needs approval
   // keeps that.
-  let (status, _, body) = call(home.router.clone(), Method::POST, &check(&failing_id, "?link_probe=true"), "").await;
+  let (status, _, body) =
+    call(home.router.clone(), Method::POST, &check(&failing_id, "?link_probe=true"), "").await;
   assert_eq!(status, StatusCode::OK);
   let row: Value = serde_json::from_str(&body).expect("the row is JSON");
-  assert_eq!(row["state"], json!("broken"), "a link probe with no link breaks the row, whatever the readback said");
+  assert_eq!(
+    row["state"],
+    json!("broken"),
+    "a link probe with no link breaks the row, whatever the readback said"
+  );
   let (_, _, body) = call(home.router.clone(), Method::POST, &check(&failing_id, ""), "").await;
   let row: Value = serde_json::from_str(&body).expect("the row is JSON");
   assert_eq!(row["state"], json!("broken"), "a readback refresh keeps the link failure");
@@ -542,9 +634,15 @@ async fn a_link_probe_runs_only_for_a_login_that_needs_approval() {
 
   // A stored link failure that outlived a passing check does not break the working row, and the next passing check
   // clears it.
-  login_state::record_link_match(&state_path, &home.ok_name, LinkMatch::Fail).await.expect("the link result records");
+  login_state::record_link_match(&state_path, &home.ok_name, LinkMatch::Fail)
+    .await
+    .expect("the link result records");
   let (_, row) = get_json(home.router.clone(), &format!("/api/host-auth/rows/{ok_id}")).await;
-  assert_eq!(row["state"], json!("ok"), "a stored link failure does not break a row whose check passes");
+  assert_eq!(
+    row["state"],
+    json!("ok"),
+    "a stored link failure does not break a row whose check passes"
+  );
   let (status, _, _) = call(home.router.clone(), Method::POST, &check(&ok_id, ""), "").await;
   assert_eq!(status, StatusCode::OK);
   let state = host_auth::read_state(&state_path).expect("the state reads");
@@ -552,9 +650,11 @@ async fn a_link_probe_runs_only_for_a_login_that_needs_approval() {
   assert_eq!(record.link_match, None, "a passing check clears the stored link result");
 
   // Only a login has a link to probe, and the route refuses a query key it does not know.
-  let (status, _, _) = call(home.router.clone(), Method::POST, &check("host:host0", "?link_probe=true"), "").await;
+  let (status, _, _) =
+    call(home.router.clone(), Method::POST, &check("host:host0", "?link_probe=true"), "").await;
   assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "a host row has no link to probe");
-  let (status, _, _) = call(home.router.clone(), Method::POST, &check(&ok_id, "?link-probe=true"), "").await;
+  let (status, _, _) =
+    call(home.router.clone(), Method::POST, &check(&ok_id, "?link-probe=true"), "").await;
   assert_eq!(status, StatusCode::BAD_REQUEST, "an unknown query key is refused");
 }
 
@@ -568,17 +668,30 @@ async fn a_host_bound_row_check_runs_the_single_host_probe_and_no_readback() {
   login_state::record_link_match(&state_path, &home.router_name, LinkMatch::Fail)
     .await
     .expect("the link result records");
-  let (status, _, body) =
-    call(home.router.clone(), Method::POST, &format!("/api/host-auth/rows/login:{}/check", home.router_name), "").await;
+  let (status, _, body) = call(
+    home.router.clone(),
+    Method::POST,
+    &format!("/api/host-auth/rows/login:{}/check", home.router_name),
+    "",
+  )
+  .await;
   assert_eq!(status, StatusCode::OK);
   let row: Value = serde_json::from_str(&body).expect("the row is JSON");
   assert_eq!(row["state"], json!("ok"), "the probe answered ok");
-  assert!(!home.dir.path().join(format!("{}-router-marker.ran", home.prefix)).exists(), "no readback ran");
+  assert!(
+    !home.dir.path().join(format!("{}-router-marker.ran", home.prefix)).exists(),
+    "no readback ran"
+  );
   let state = host_auth::read_state(&state_path).expect("the state reads");
   let host = host_auth::host_entries(&state).expect("the hosts read");
-  assert!(host.iter().any(|entry| entry["alias"] == json!("host1") && entry["status"] == json!("ok")));
+  assert!(
+    host.iter().any(|entry| entry["alias"] == json!("host1") && entry["status"] == json!("ok"))
+  );
   let record = login_state::login_state(&state, &home.router_name).expect("the record reads");
-  assert_eq!(record.link_match, None, "a passing host probe clears the bound login's stored link result");
+  assert_eq!(
+    record.link_match, None,
+    "a passing host probe clears the bound login's stored link result"
+  );
   assert!(row["expires_unix"].is_null(), "a row never approved has no expiry to sort by");
 }
 
@@ -589,21 +702,35 @@ async fn a_check_past_its_timeout_leaves_no_process_of_its_tree_and_answers_with
   let home = home("tree");
   let _home_env = use_home(&home);
   let started = tokio::time::Instant::now();
-  let (status, _, body) =
-    call(home.router.clone(), Method::POST, &format!("/api/host-auth/rows/login:{}/check", home.tree_name), "").await;
+  let (status, _, body) = call(
+    home.router.clone(),
+    Method::POST,
+    &format!("/api/host-auth/rows/login:{}/check", home.tree_name),
+    "",
+  )
+  .await;
   let elapsed = started.elapsed();
   assert_eq!(status, StatusCode::OK);
   let row: Value = serde_json::from_str(&body).expect("the row is JSON");
   assert_eq!(row["state"], json!("needs_user"), "a check its timeout ended asks the user");
-  assert!(elapsed <= Duration::from_secs(32), "the 30 s readback timeout ends the check by 32 s, took {elapsed:?}");
+  assert!(
+    elapsed <= Duration::from_secs(32),
+    "the 30 s readback timeout ends the check by 32 s, took {elapsed:?}"
+  );
 
   let script = home.dir.path().join(format!("{}-tree-readback", home.prefix));
   for pid_file in [script.with_extension("root"), script.with_extension("child")] {
-    let pid: u32 =
-      fs::read_to_string(&pid_file).expect("the readback recorded its pid").trim().parse().expect("the pid parses");
+    let pid: u32 = fs::read_to_string(&pid_file)
+      .expect("the readback recorded its pid")
+      .trim()
+      .parse()
+      .expect("the pid parses");
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     while is_running(pid) {
-      assert!(tokio::time::Instant::now() < deadline, "process {pid} of the timed-out tree survived");
+      assert!(
+        tokio::time::Instant::now() < deadline,
+        "process {pid} of the timed-out tree survived"
+      );
       tokio::time::sleep(Duration::from_millis(10)).await;
     }
   }
@@ -616,40 +743,62 @@ async fn the_input_route_answers_its_status_codes_and_gives_the_value_once() {
   let _home_env = use_home(&home);
   let input = |name: &str| format!("/api/host-auth/logins/{name}/input");
 
-  let (status, _, _) = call(home.router.clone(), Method::POST, &input("nope"), r#"{"value":"x"}"#).await;
-  assert_eq!(status, StatusCode::NOT_FOUND);
-  let (status, _, _) = call(home.router.clone(), Method::POST, &input(&home.ok_name), r#"{"value":"x"}"#).await;
-  assert_eq!(status, StatusCode::CONFLICT, "a login with no input_prompt takes no input");
-  let (status, _, _) = call(home.router.clone(), Method::POST, &input(&home.input_name), r#"{"value":"x"}"#).await;
-  assert_eq!(status, StatusCode::CONFLICT, "a login with no attempt waiting for approval takes no input");
-
   let (status, _, _) =
-    call(home.router.clone(), Method::POST, &format!("/api/host-auth/logins/{}/start", home.input_name), "").await;
+    call(home.router.clone(), Method::POST, &input("nope"), r#"{"value":"x"}"#).await;
+  assert_eq!(status, StatusCode::NOT_FOUND);
+  let (status, _, _) =
+    call(home.router.clone(), Method::POST, &input(&home.ok_name), r#"{"value":"x"}"#).await;
+  assert_eq!(status, StatusCode::CONFLICT, "a login with no input_prompt takes no input");
+  let (status, _, _) =
+    call(home.router.clone(), Method::POST, &input(&home.input_name), r#"{"value":"x"}"#).await;
+  assert_eq!(
+    status,
+    StatusCode::CONFLICT,
+    "a login with no attempt waiting for approval takes no input"
+  );
+
+  let (status, _, _) = call(
+    home.router.clone(),
+    Method::POST,
+    &format!("/api/host-auth/logins/{}/start", home.input_name),
+    "",
+  )
+  .await;
   assert_eq!(status, StatusCode::SEE_OTHER);
   let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
   while !live_input_open(&home.input_name) {
     assert!(tokio::time::Instant::now() < deadline, "the attempt waits for its value");
     tokio::time::sleep(Duration::from_millis(10)).await;
   }
-  for body in [r#"{"value":""}"#, r#"{"value":"   "}"#, "{\"value\":\"a\\nb\"}", r#"{"value":3}"#, "not json"] {
-    let (status, _, _) = call(home.router.clone(), Method::POST, &input(&home.input_name), body).await;
+  for body in
+    [r#"{"value":""}"#, r#"{"value":"   "}"#, "{\"value\":\"a\\nb\"}", r#"{"value":3}"#, "not json"]
+  {
+    let (status, _, _) =
+      call(home.router.clone(), Method::POST, &input(&home.input_name), body).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
   }
 
   let value = "CODE-ROUTE-5A6B";
-  let (status, _, answer) =
-    call(home.router.clone(), Method::POST, &input(&home.input_name), &format!(r#"{{"value":"  {value}  "}}"#)).await;
+  let (status, _, answer) = call(
+    home.router.clone(),
+    Method::POST,
+    &input(&home.input_name),
+    &format!(r#"{{"value":"  {value}  "}}"#),
+  )
+  .await;
   assert_eq!(status, StatusCode::OK);
   assert_eq!(answer, r#"{"ok":true}"#, "the answer carries no part of the value");
-  let (status, _, _) = call(home.router.clone(), Method::POST, &input(&home.input_name), r#"{"value":"again"}"#).await;
+  let (status, _, _) =
+    call(home.router.clone(), Method::POST, &input(&home.input_name), r#"{"value":"again"}"#).await;
   assert_eq!(status, StatusCode::CONFLICT, "a second value finds no sink");
 
   let row = settle(&home.router, &format!("login:{}", home.input_name)).await;
   assert_eq!(row["state"], json!("ok"));
-  let got =
-    fs::read_to_string(home.dir.path().join(format!("{}-input-login.got", home.prefix))).expect("the login read it");
+  let got = fs::read_to_string(home.dir.path().join(format!("{}-input-login.got", home.prefix)))
+    .expect("the login read it");
   assert_eq!(got, value);
-  let state = fs::read_to_string(host_auth::default_state_path().expect("the state path")).expect("the state reads");
+  let state = fs::read_to_string(host_auth::default_state_path().expect("the state path"))
+    .expect("the state reads");
   assert!(!state.contains(value), "the value is in no state file");
 }
 
@@ -671,7 +820,8 @@ async fn the_status_route_lists_every_row_once_and_its_summary_lists_are_disjoin
       {"alias": "host1", "hostname": "host1.example.internal", "status": "router-rejected", "detail": ""},
     ]),
   );
-  host_auth::save_state(&state, &host_auth::default_state_path().expect("the state path")).expect("the state writes");
+  host_auth::save_state(&state, &host_auth::default_state_path().expect("the state path"))
+    .expect("the state writes");
   let (status, body) = get_json(home.router.clone(), "/api/host-auth/status").await;
   assert_eq!(status, StatusCode::OK);
   let rows = body["rows"].as_array().expect("the rows are a list");
@@ -726,15 +876,24 @@ async fn the_page_renders_from_the_persisted_state_and_runs_no_check() {
   let (status, _, body) = call(home.router.clone(), Method::GET, "/host-auth", "").await;
   assert_eq!(status, StatusCode::OK);
   assert!(started.elapsed() < Duration::from_secs(1), "the page answers at once");
-  assert!(body.contains(&format!("data-row=\"login:{}\"", home.router_name)), "the login has a row");
+  assert!(
+    body.contains(&format!("data-row=\"login:{}\"", home.router_name)),
+    "the login has a row"
+  );
   assert!(body.contains("data-row=\"host:host0\""), "the host without a login has a row");
-  assert!(!home.dir.path().join(format!("{}-marked-readback.ran", home.prefix)).exists(), "no check ran");
+  assert!(
+    !home.dir.path().join(format!("{}-marked-readback.ran", home.prefix)).exists(),
+    "no check ran"
+  );
 }
 
 #[tokio::test]
 async fn the_page_and_the_row_routes_claim_their_slashed_forms_for_the_redirect() {
   assert!(!matches("/host-auth/logins"), "the removed logins page is no longer a route");
-  assert!(!matches("/api/host-auth/logins/aws-sso/readback"), "the removed readback route is not claimed");
+  assert!(
+    !matches("/api/host-auth/logins/aws-sso/readback"),
+    "the removed readback route is not claimed"
+  );
   assert!(matches("/api/host-auth/logins/aws-sso/start"));
   assert!(matches("/api/host-auth/logins/aws-sso/input"));
   assert!(matches("/api/host-auth/rows/login:aws-sso/check"));

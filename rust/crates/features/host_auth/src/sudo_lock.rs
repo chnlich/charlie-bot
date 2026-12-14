@@ -9,7 +9,8 @@ use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
-static LOCKS: LazyLock<Mutex<HashMap<String, Weak<AsyncMutex<()>>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static LOCKS: LazyLock<Mutex<HashMap<String, Weak<AsyncMutex<()>>>>> =
+  LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// The guard of one request's lock, awaited while another holder has it.
 pub async fn acquire(id: &str) -> OwnedMutexGuard<()> {
@@ -45,7 +46,8 @@ mod tests {
     tokio::time::sleep(Duration::from_millis(20)).await;
     assert!(!waiting.is_finished(), "the second holder of one request waits");
     drop(first);
-    let second = tokio::time::timeout(Duration::from_secs(1), waiting).await.expect("the lock releases");
+    let second =
+      tokio::time::timeout(Duration::from_secs(1), waiting).await.expect("the lock releases");
     drop(second.unwrap());
   }
 }

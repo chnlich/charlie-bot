@@ -195,8 +195,11 @@ impl World {
     // The switch's live capture stage runs beside it, and the stage calls the page capture beside itself.
     copy_repo_file("scripts/live-capture.sh", &scripts.join("live-capture.sh"));
     copy_repo_file("scripts/live-shot.mjs", &scripts.join("live-shot.mjs"));
-    // The page capture imports the input profile from the checkout's dev/improve, one directory above its scripts.
+    // The page capture imports the request guard, the page facts and the input profile from the checkout's dev/improve,
+    // one directory above its scripts.
     let improve = sandbox.dir("clone/dev/improve");
+    copy_repo_file("dev/improve/live-read-guard.mjs", &improve.join("live-read-guard.mjs"));
+    copy_repo_file("dev/improve/live-page-facts.mjs", &improve.join("live-page-facts.mjs"));
     copy_repo_file("dev/improve/ux-input-profile.mjs", &improve.join("ux-input-profile.mjs"));
     let prompts = sandbox.dir("clone/prompts");
     copy_repo_file("prompts/live_view_check.md", &prompts.join("live_view_check.md"));

@@ -8,7 +8,7 @@
 // product defect. Any other failure, such as a selector the page cannot parse, is an Error and propagates.
 //
 // The helper reads the page through the CDP session's send(method, params), as installWriteGuard does in
-// dev/improve/ux-frame-guard.mjs. The kit does not launch the driver, so loading this module is the driver's duty.
+// dev/improve/live-read-guard.mjs. The kit does not launch the driver, so loading this module is the driver's duty.
 // `node --test dev/improve/ux-click-target.test.mjs` runs the helper against a fake page.
 
 const POLL_MS = 100;

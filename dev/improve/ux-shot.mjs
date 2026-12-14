@@ -9,9 +9,10 @@
 // checkInputProfile reads the page's hover and pointer answers, and the capture follows only a passing check. A refused
 // size stops the run before any file is written, so a run writes either the PNG of every size or none.
 //
-// The access gate is the one of scripts/live-shot.mjs: the key reaches the base URL's origin only, the view must answer
-// 200, a keyless request to the view must answer 401, and the page must show neither the access-key login page nor the
-// app's access-key prompt. live-shot.mjs runs its capture as a script, so this module keeps its own copy of the gate.
+// The access gate is the one scripts/live-shot.mjs applies: the key reaches the base URL's origin only, the view must
+// answer 200, a keyless request to the view must answer 401, and the page must show neither the access-key login page
+// nor the app's access-key prompt. The request guard (live-read-guard.mjs) and the page facts (live-page-facts.mjs)
+// hold that gate, and both captures import them.
 //
 // Each capture freezes the page first, so two captures of one commit match: reduced motion is emulated, every CSS
 // animation and transition ends at its final state, the caret is hidden, and native audio controls are hidden with
@@ -27,6 +28,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { gateProbeStatus, refuseNonAppPage, renderedPageFacts } from './live-page-facts.mjs';
+import { installAccessKey, installLiveReadGuard } from './live-read-guard.mjs';
 import { freezePage } from './ux-freeze.mjs';
 import { applyInputProfile, checkInputProfile, INPUT_BROWSER_ARGS, WINDOW_SIZES } from './ux-input-profile.mjs';
 
@@ -111,7 +114,7 @@ export function pinnedBrowser() {
 }
 
 // Starts the Chrome at BINARY, by default the pinned Chrome, on a fresh profile that close() removes. Resolves to a
-// browser whose openPage opens one document of a view at a time.
+// browser whose openPage opens one document of a view at a time, and whose openDriverPage opens a driver's document.
 export async function launchChrome(binary = pinnedBrowser()) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'ux-shot-'));
   let browser;
@@ -123,6 +126,7 @@ export async function launchChrome(binary = pinnedBrowser()) {
   }
   return {
     openPage: browser.openPage,
+    openDriverPage: browser.openDriverPage,
     async close() {
       try {
         await browser.close();
@@ -163,6 +167,7 @@ export async function launchChromeOnProfile(binary, profile) {
   child.stdio[4].on('error', (error) => cdp.fail(error));
   const browser = {
     openPage: (target) => openPage(cdp, target),
+    openDriverPage: (target) => openDriverPage(cdp, target),
     async close() {
       // The browser may exit before it answers Browser.close, so the exit below decides the outcome, not the answer.
       let closeError = null;
@@ -189,31 +194,9 @@ export async function launchChromeOnProfile(binary, profile) {
   return browser;
 }
 
-// The script that sets the key in the base URL's origin before a document of that origin runs its own scripts.
-function seedAccessKey(origin, key) {
-  return `if (location.origin === ${JSON.stringify(origin)}) `
-    + `localStorage.setItem('charliebot_access_key', ${JSON.stringify(key)});`;
-}
-
-// Continues one paused request. The key goes to the base URL's origin, and the page's own Authorization header is
-// dropped from every request.
-async function answerPausedRequest(send, paused, origin, key) {
-  const headers = Object.entries(paused.request.headers)
-    .filter(([name]) => name.toLowerCase() !== 'authorization')
-    .map(([name, value]) => ({ name, value }));
-  if (new URL(paused.request.url).origin === origin) headers.push({ name: 'Authorization', value: `Bearer ${key}` });
-  await send('Fetch.continueRequest', { requestId: paused.requestId, headers });
-}
-
-// Evaluates EXPRESSION on the page of `send` and returns its value; awaitPromise waits for a promise it evaluates to.
-export async function evaluate(send, expression, awaitPromise = false) {
-  const result = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise });
-  if (result.exceptionDetails) throw new Error(`page script failed: ${result.exceptionDetails.text}`);
-  return result.result.value;
-}
-
-// Opens a target for one document of a view. The target's requests and its access key follow the gate above.
-async function openPage(cdp, { origin, key }) {
+// Opens a target for one document of a view. `install(send)` installs the target's request guard before the view is
+// navigated and resolves to the guard's `answer(paused)`.
+async function openTarget(cdp, install) {
   const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
   const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
   const send = (method, params = {}) => cdp.send(method, params, sessionId);
@@ -222,14 +205,6 @@ async function openPage(cdp, { origin, key }) {
   const interceptions = new Set();
   let open = true;
   let interceptFailure = null;
-  cdp.on('Fetch.requestPaused', (message) => {
-    if (message.sessionId !== sessionId || !open) return;
-    const answer = answerPausedRequest(send, message.params, origin, key).catch((error) => {
-      interceptFailure ??= error;
-    });
-    interceptions.add(answer);
-    answer.finally(() => interceptions.delete(answer));
-  });
   cdp.on('Page.lifecycleEvent', (message) => {
     if (message.sessionId === sessionId && message.params.name === 'load') loaded.add(message.params.loaderId);
   });
@@ -242,8 +217,15 @@ async function openPage(cdp, { origin, key }) {
   await send('Page.setLifecycleEventsEnabled', { enabled: true });
   await send('Runtime.enable');
   await send('Network.enable');
-  await send('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
-  await send('Page.addScriptToEvaluateOnNewDocument', { source: seedAccessKey(origin, key) });
+  const guard = await install(send);
+  cdp.on('Fetch.requestPaused', (message) => {
+    if (message.sessionId !== sessionId || !open) return;
+    const answer = guard.answer(message.params).catch((error) => {
+      interceptFailure ??= error;
+    });
+    interceptions.add(answer);
+    answer.finally(() => interceptions.delete(answer));
+  });
   return {
     send,
     // Resolves to the status the view's document answered with, once the document has loaded.
@@ -266,44 +248,21 @@ async function openPage(cdp, { origin, key }) {
   };
 }
 
-// The rendered page's facts that decide whether it is the app: the access-key login page's form, and the app's own
-// access-key prompt when it shows.
-async function renderedPageFacts(send) {
-  return evaluate(send, `(() => {
-    const prompt = document.getElementById('auth-overlay');
-    return {
-      loginForm: document.querySelector('input#k[type="password"]') !== null,
-      accessPrompt: prompt !== null && getComputedStyle(prompt).display !== 'none',
-    };
-  })()`);
+// Opens a live view's target: installLiveReadGuard applies the read table, the key and the Service Worker removal.
+function openPage(cdp, { origin, key }) {
+  return openTarget(cdp, (send) => installLiveReadGuard(send, origin, key));
 }
 
-// The status the view answers to a request that carries no key. The probe runs outside the browser.
-async function gateProbeStatus(url) {
-  try {
-    const probe = await fetch(url, { redirect: 'manual' });
-    return probe.status;
-  } catch (error) {
-    throw new Error(`the access-gate probe of the view failed: ${error.message}`);
-  }
+// Opens a driver's target on a side's copy: installAccessKey sets the key and continues each request, so the copy's
+// Service Worker and its writes go through as they do for a user of that copy.
+function openDriverPage(cdp, { origin, key }) {
+  return openTarget(cdp, (send) => installAccessKey(send, origin, key));
 }
 
 // Refuses a page that is not the app, as a capture does: the page of `send` after its load, the view's load status and
 // the view's URL.
 export async function checkAppPage(send, url, status) {
   refuseNonAppPage(status, await renderedPageFacts(send), await gateProbeStatus(url));
-}
-
-// Refuses a page that is not the app: the view must answer 200, the keyless probe must answer 401, and the page must
-// show neither the access-key login page nor the access-key prompt.
-function refuseNonAppPage(status, facts, gateStatus) {
-  if (facts.loginForm) throw new Error('the page is the access-key login page, not the app');
-  if (status !== 200) throw new Error(`the view answered ${status ?? 'with no status'}, not 200`);
-  if (gateStatus !== 401) {
-    throw new Error(`the page is not the CharlieBot app: the keyless access-gate probe answered ${gateStatus}, `
-      + 'not 401');
-  }
-  if (facts.accessPrompt) throw new Error("the app's access-key prompt covers the page, so the key was not accepted");
 }
 
 // The IHDR width and height of a PNG buffer.

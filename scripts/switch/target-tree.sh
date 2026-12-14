@@ -4,9 +4,15 @@
 set -euo pipefail
 
 # The files outside scripts/ that the exported scripts read at run time, each at its path in the target commit. The page
-# capture (scripts/live-shot.mjs) imports the input profile from dev/improve, and the profile imports the window-size
-# list. A commit that predates a file has no script that reads it, so the export takes each path only when it holds it.
-TARGET_TREE_FILES=(dev/improve/ux-input-profile.mjs dev/window-sizes.json)
+# capture (scripts/live-shot.mjs) imports the request guard, the page facts and the input profile from dev/improve, and
+# the profile imports the window-size list. A commit that predates a file has no script that reads it, so the export
+# takes each path only when it holds it.
+TARGET_TREE_FILES=(
+  dev/improve/live-read-guard.mjs
+  dev/improve/live-page-facts.mjs
+  dev/improve/ux-input-profile.mjs
+  dev/window-sizes.json
+)
 
 # export_target_tree REPO TARGET TREE: unpacks the scripts tree of TARGET, and each of TARGET_TREE_FILES that TARGET
 # holds, into TREE.

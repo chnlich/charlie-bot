@@ -259,7 +259,7 @@ which has its own home, port and process tree, so the screen shows what it shows
 which writes start work, and each names what enforces it:
 
 - A WebSocket write is dropped at send time when the driver installs the kit's frame guard
-  (`dev/improve/ux-frame-guard.mjs`, `installWriteGuard`) before the page's first navigation. The kit does not launch
+  (`dev/improve/live-read-guard.mjs`, `installWriteGuard`) before the page's first navigation. The kit does not launch
   the driver, so the install is the driver's duty. With the guard installed, every frame a page sends is dropped except a
   session socket's `subscribe` frame, so chat input and terminal input do not reach the server. Server frames and the
   page's handlers keep receiving, so the page's reads keep flowing. The guard records each dropped frame on the page

@@ -7,7 +7,10 @@
 // page only to a caller that carries the key. The key reaches the CharlieBot origin only. A script that runs before
 // any page script of a document sets the key in that origin's localStorage, where the page's own script reads it,
 // and the capture adds it as the Authorization header of each request to that origin. Other origins get no key, and
-// no cookie is written: a cookie reaches every port on the host.
+// no cookie is written: a cookie reaches every port on the host. The page's requests pass the capture form of
+// dev/improve/live-read-guard.mjs: a GET or HEAD of any path continues, a CORS preflight continues, and any other
+// request fails. The capture names no path table, so each view a release switch captures loads, and a request to
+// another origin loads without the key.
 //
 // The capture loads the view itself, with the key in place, so its first document is the view's. A document loaded
 // before the key is set opens the app's own access-key prompt (`initAuth` in web/static/js/config.js), and a capture
@@ -40,6 +43,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { gateProbeStatus, refuseNonAppPage, renderedPageFacts } from '../dev/improve/live-page-facts.mjs';
+import { installCaptureGuard } from '../dev/improve/live-read-guard.mjs';
 import {
   applyInputProfile,
   checkInputProfile,
@@ -194,67 +199,6 @@ async function launch(binary) {
   };
 }
 
-async function evaluate(page, expression) {
-  const result = await page.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
-  if (result.exceptionDetails) throw new Error(`page script failed: ${result.exceptionDetails.text}`);
-  return result.result.value;
-}
-
-// Sets the Authorization header of one paused request. The key goes only to the base URL's origin: the page's own
-// Authorization header is dropped from every request, and the base URL's origin gets the key.
-async function answerPausedRequest(page, paused, origin) {
-  const headers = Object.entries(paused.request.headers)
-    .filter(([name]) => name.toLowerCase() !== 'authorization')
-    .map(([name, value]) => ({ name, value }));
-  if (new URL(paused.request.url).origin === origin) headers.push({ name: 'Authorization', value: `Bearer ${key}` });
-  await page.send('Fetch.continueRequest', { requestId: paused.requestId, headers });
-}
-
-// The script that sets the key in the CharlieBot origin's localStorage before a document of that origin runs its own
-// scripts. Chrome runs it in every frame of the page, so the origin check keeps the key out of every other origin.
-function seedAccessKey(origin) {
-  return `if (location.origin === ${JSON.stringify(origin)}) ` +
-    `localStorage.setItem('charliebot_access_key', ${JSON.stringify(key)});`;
-}
-
-// The facts of the rendered page that decide whether it is the app: the access-key login page's form, and the app's
-// own access-key prompt when it is showing. The page's shell is no fact here: the server renders standalone pages
-// (`/diff`, `/token-usage`, the events viewer) with shells of their own, so the capture tells a served page from an
-// unrelated one by the server's access gate instead.
-async function renderedPageFacts(page) {
-  return evaluate(page, `(() => {
-    const prompt = document.getElementById('auth-overlay');
-    return {
-      loginForm: document.querySelector('input#k[type="password"]') !== null,
-      accessPrompt: prompt !== null && getComputedStyle(prompt).display !== 'none',
-    };
-  })()`);
-}
-
-// The status the view answers to a request that carries no key. Every page the CharlieBot server renders sits behind
-// its access gate, so the keyless request draws the 401 the gate answers with; a view that answers 200 to a request
-// without the key is an unrelated page the server did not render. The probe runs outside the browser, so it carries
-// no key and none of the capture's own interception headers.
-async function gateProbeStatus(url) {
-  try {
-    const probe = await fetch(url, { redirect: 'manual' });
-    return probe.status;
-  } catch (error) {
-    throw new Error(`the access-gate probe of the view failed: ${error.message}`);
-  }
-}
-
-// Refuses a capture that is not the app: the view must answer 200, the keyless access-gate probe must answer 401, and
-// the rendered page must show neither the access-key login page nor the app's access-key prompt.
-function refuseNonAppPage(status, facts, gateStatus) {
-  if (facts.loginForm) throw new Error('the page is the access-key login page, not the app');
-  if (status !== 200) throw new Error(`the view answered ${status ?? 'with no status'}, not 200`);
-  if (gateStatus !== 401) {
-    throw new Error(`the page is not the CharlieBot app: the keyless access-gate probe answered ${gateStatus}, not 401`);
-  }
-  if (facts.accessPrompt) throw new Error("the app's access-key prompt covers the page, so the key was not accepted");
-}
-
 async function capture(browser, url) {
   const { targetId } = await browser.cdp.send('Target.createTarget', { url: 'about:blank' });
   const { sessionId } = await browser.cdp.send('Target.attachToTarget', { targetId, flatten: true });
@@ -265,15 +209,6 @@ async function capture(browser, url) {
   const pendingInterceptions = new Set();
   let capturing = true;
   let interceptFailure = null;
-  browser.cdp.on('Fetch.requestPaused', (message) => {
-    if (message.sessionId !== sessionId || !capturing) return;
-    const pending = answerPausedRequest(page, message.params, origin).catch((error) => {
-      interceptFailure ??= error;
-      console.error(`live-shot: a paused request was not answered: ${error.message}`);
-    });
-    pendingInterceptions.add(pending);
-    pending.finally(() => pendingInterceptions.delete(pending));
-  });
   browser.cdp.on('Page.lifecycleEvent', (message) => {
     if (message.sessionId === sessionId && message.params.name === 'load') loaded.add(message.params.loaderId);
   });
@@ -287,9 +222,17 @@ async function capture(browser, url) {
     await page.send('Page.setLifecycleEventsEnabled', { enabled: true });
     await page.send('Runtime.enable');
     await page.send('Network.enable');
-    await page.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
+    const guard = await installCaptureGuard(page.send, origin, key);
+    browser.cdp.on('Fetch.requestPaused', (message) => {
+      if (message.sessionId !== sessionId || !capturing) return;
+      const pending = guard.answer(message.params).catch((error) => {
+        interceptFailure ??= error;
+        console.error(`live-shot: a paused request was not answered: ${error.message}`);
+      });
+      pendingInterceptions.add(pending);
+      pending.finally(() => pendingInterceptions.delete(pending));
+    });
     await applyInputProfile(page.send, size);
-    await page.send('Page.addScriptToEvaluateOnNewDocument', { source: seedAccessKey(origin) });
     const { loaderId, errorText } = await page.send('Page.navigate', { url });
     if (errorText) throw new Error(`the navigation failed: ${errorText}`);
     const deadline = Date.now() + 15000;
@@ -299,7 +242,7 @@ async function capture(browser, url) {
     }
     await sleep(1000);
     const gateStatus = await gateProbeStatus(url);
-    refuseNonAppPage(statuses.get(loaderId), await renderedPageFacts(page), gateStatus);
+    refuseNonAppPage(statuses.get(loaderId), await renderedPageFacts(page.send), gateStatus);
     const readings = await checkInputProfile(page.send, size);
     const { data } = await page.send('Page.captureScreenshot', { format: 'png' });
     return { png: Buffer.from(data, 'base64'), readings };

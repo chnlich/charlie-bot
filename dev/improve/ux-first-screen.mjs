@@ -40,9 +40,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { evaluate } from './live-page-facts.mjs';
 import { judge } from './ux-first-screen-judge.mjs';
 import { applyInputProfile, checkInputProfile, WINDOW_SIZES } from './ux-input-profile.mjs';
-import { checkAppPage, evaluate, launchChromeOnProfile, pinnedBrowser } from './ux-shot.mjs';
+import { checkAppPage, launchChromeOnProfile, pinnedBrowser } from './ux-shot.mjs';
 
 // The quiet window and the bound of the First screen section. judge() reads them; the recorder runs to BOUND_MS.
 const QUIET_MS = 3000;
@@ -544,7 +545,7 @@ export async function readOpenState(ctx, firstIndex, waitMs) {
 async function storeCopy(ctx, size, profile) {
   const browser = await launchChromeOnProfile(ctx.binary, profile);
   try {
-    const page = await browser.openPage({ origin: ctx.origin, key: ctx.key });
+    const page = await browser.openDriverPage({ origin: ctx.origin, key: ctx.key });
     try {
       await applyInputProfile(page.send, size);
       const status = await page.navigate(ctx.url);
@@ -567,7 +568,7 @@ async function storeCopy(ctx, size, profile) {
 async function openWarm(ctx, size, profile) {
   const browser = await launchChromeOnProfile(ctx.binary, profile);
   try {
-    const page = await browser.openPage({ origin: ctx.origin, key: ctx.key });
+    const page = await browser.openDriverPage({ origin: ctx.origin, key: ctx.key });
     try {
       await applyInputProfile(page.send, size);
       await installRecorder(page.send, BOUND_MS);

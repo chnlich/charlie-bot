@@ -11,11 +11,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
+import { evaluate } from './live-page-facts.mjs';
 import { DESKTOP, TOUCH } from './ux-input-profile-expected.mjs';
 import { WINDOW_SIZES } from './ux-input-profile.mjs';
 import { CATCH_UP_MARKER, cacheHoldsPath, installRecorder, judge, readRecord } from './ux-first-screen.mjs';
 import { KEY, MOTION_PAGE, gatedServer, originOf, pageServer } from './ux-shot-fixture.mjs';
-import { evaluate, launchChrome, launchChromeOnProfile, pinnedBrowser, shootView } from './ux-shot.mjs';
+import { launchChrome, launchChromeOnProfile, pinnedBrowser, shootView } from './ux-shot.mjs';
 
 // Read at load: without the pinned Chrome the file throws here, before any case starts, so no case runs or passes.
 const PINNED_BROWSER = pinnedBrowser();
@@ -312,7 +313,7 @@ async function withFixturePages(body) {
 
 // Records the first screen of the fixture at PATH from its first paint to the fixture bound.
 function recordFixture(browser, origin, path) {
-  return browser.openPage({ origin, key: KEY }).then(async (page) => {
+  return browser.openDriverPage({ origin, key: KEY }).then(async (page) => {
     try {
       await installRecorder(page.send, FIXTURE_BOUND_MS);
       await page.navigate(`${origin}${path}`);

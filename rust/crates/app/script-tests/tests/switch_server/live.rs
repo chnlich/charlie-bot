@@ -900,6 +900,179 @@ fn test_a_capture_accepts_the_charliebot_diff_page() {
   assert!(out.exists(), "the Diff Viewer page was not captured: {}", run.describe());
 }
 
+/// One view form the release switch captures, with the loads its page makes. Each load is the exact target the page
+/// sends, so a request that the guard refuses never reaches the origin.
+struct ViewForm {
+  /// Names the form in the failure messages and in its picture's file name.
+  name: &'static str,
+  /// The target the capture opens.
+  view: &'static str,
+  /// The loads the page makes after its shell: a stylesheet or a script by its path, and a fetch for any other target.
+  requests: &'static [&'static str],
+  /// Markup that the page adds after its loads, for a write the page makes.
+  extra: &'static str,
+}
+
+/// The view forms that recent switches captured: the index, a session, token usage, the perfetto viewer over a local
+/// trace, an artifact under an absolute path, and the diff page.
+const VIEW_FORMS: [ViewForm; 6] = [
+  ViewForm {
+    name: "root",
+    view: "/",
+    requests: &[
+      "/static/css/tailwind.css?v=1",
+      "/static/vendor/fira-code-v27.css",
+      "/static/vendor/marked-15.0.12-highlight-11.9.0.min.js",
+      "/api/sessions/groups",
+    ],
+    extra: "",
+  },
+  ViewForm {
+    name: "session",
+    view: "/?session=abc",
+    requests: &[
+      "/static/css/tailwind.css?v=1",
+      "/static/vendor/fira-code-v27.css",
+      "/static/vendor/marked-15.0.12-highlight-11.9.0.min.js",
+      "/api/sessions/abc/usage",
+    ],
+    // The page marks the session read on open; the switch path refuses that write, and the capture still loads.
+    extra: "<script>fetch('/api/sessions/abc/read', {method: 'POST'}).catch(() => {});</script>",
+  },
+  ViewForm {
+    name: "token-usage",
+    view: "/token-usage",
+    requests: &[
+      "/static/features/usage/usage.css",
+      "/static/features/usage/ext_usage.js",
+      "/api/ext-usage",
+    ],
+    extra: "",
+  },
+  ViewForm {
+    name: "perfetto",
+    view: "/perfetto?trace=/absolute_filepath/tmp/trace.json",
+    requests: &["/perfetto/merged?trace=%2Fabsolute_filepath%2Ftmp%2Ftrace.json"],
+    extra: "",
+  },
+  ViewForm {
+    name: "absolute-html",
+    view: "/absolute_filepath/tmp/plan.html",
+    // A stylesheet the page names by a relative path resolves beside the file, under the same absolute path.
+    requests: &["/absolute_filepath/tmp/plan.css"],
+    extra: "",
+  },
+  ViewForm {
+    name: "diff",
+    view: "/diff",
+    requests: &[
+      "/static/css/tailwind.css?v=1",
+      "/static/vendor/highlight-github-11.9.0.min.css",
+      "/static/vendor/highlight-11.9.0.min.js",
+      "/static/vendor/diff-9.0.0.min.js",
+      "/static/vendor/diff2html-3.5.0.min.css",
+      "/api/git/repos",
+    ],
+    extra: "",
+  },
+];
+
+/// The markup that makes one of a page's loads: a stylesheet or a script by its path, and a fetch for any other target.
+fn load_markup(request: &str) -> String {
+  let path = request.split('?').next().unwrap_or_default();
+  if path.ends_with(".css") {
+    format!("<link rel=\"stylesheet\" href=\"{request}\">")
+  } else if path.ends_with(".js") {
+    format!("<script src=\"{request}\"></script>")
+  } else {
+    format!("<script>fetch('{request}');</script>")
+  }
+}
+
+/// The answer a stand-in origin gives to one of a view form's loads: an empty asset or an empty JSON body.
+fn load_answer(request: &str) -> Answer {
+  let path = request.split('?').next().unwrap_or_default();
+  let content_type = if path.ends_with(".css") {
+    "text/css"
+  } else if path.ends_with(".js") {
+    "text/javascript"
+  } else {
+    "application/json"
+  };
+  (200, content_type, "{}".to_string())
+}
+
+/// The origin of one view form. A request with the key gets the view's page, which makes the form's loads, and gets
+/// each load's answer. A request without the key gets the login page, as the server answers it.
+fn view_form_origin(form: &ViewForm) -> Respond {
+  let (view, requests, extra) = (form.view, form.requests, form.extra);
+  Arc::new(move |target, head| {
+    if !carries_key(head) {
+      return (401, "text/html", LOGIN_PAGE.to_string());
+    }
+    if target == view {
+      let loads: String = requests.iter().map(|request| load_markup(request)).collect();
+      return (200, "text/html", format!("{APP_PAGE}{loads}{extra}"));
+    }
+    match requests.iter().find(|request| **request == target) {
+      Some(request) => load_answer(request),
+      None => (404, "text/plain", String::new()),
+    }
+  })
+}
+
+/// The release switch captures each view form with the guard on. Each form's page loads, each of its loads reaches the
+/// origin with the key, and no write reaches the origin. Every form runs, so a failure names each form that loses a view.
+#[test]
+#[ignore = "integration"]
+fn test_the_capture_loads_every_view_form_the_release_switch_captures() {
+  let sandbox = Sandbox::new();
+  let mut failures = Vec::new();
+  for form in VIEW_FORMS.iter() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+    let port = listener.local_addr().expect("the port").port();
+    let seen = stand_in_origin(listener, view_form_origin(form));
+    let out = sandbox.dir("shots").join(format!("{}.png", form.name));
+
+    let run = run_live_shot(&sandbox, &format!("http://127.0.0.1:{port}"), form.view, &out);
+
+    let seen = seen.lock().expect("the origin's log").clone();
+    let arrived: Vec<(&str, u16)> =
+      seen.iter().map(|request| (request.target.as_str(), request.status)).collect();
+    if run.code != 0 {
+      failures.push(format!("{}: the capture failed: {}", form.name, run.describe()));
+    }
+    if !out.exists() {
+      failures.push(format!("{}: no picture was written", form.name));
+    }
+    let loaded_keyed = |target: &str| {
+      seen.iter().any(|request| {
+        request.target == target && request.status == 200 && carries_key(&request.head)
+      })
+    };
+    if !loaded_keyed(form.view) {
+      failures.push(format!("{}: the view did not load with the key: {arrived:?}", form.name));
+    }
+    for request in form.requests {
+      if !loaded_keyed(request) {
+        failures.push(format!("{}: {request} did not load with the key: {arrived:?}", form.name));
+      }
+    }
+    for request in &seen {
+      let method = request.head.split_whitespace().next().unwrap_or_default();
+      if !matches!(method, "GET" | "HEAD" | "OPTIONS") {
+        failures
+          .push(format!("{}: a {method} reached the origin for {}", form.name, request.target));
+      }
+    }
+  }
+  assert!(
+    failures.is_empty(),
+    "the release switch loses views it captures today:\n{}",
+    failures.join("\n")
+  );
+}
+
 /// The app's page as the stand-in serves it to a request that carries the key, with `page` as its body. A request
 /// without the key gets the login page.
 fn keyed_page(page: String) -> Respond {

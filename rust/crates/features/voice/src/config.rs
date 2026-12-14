@@ -18,11 +18,11 @@ pub(crate) struct VoiceSettings {
   /// The id a request names none of; unset, such a request fails with the key named.
   pub(crate) default_backend: Option<String>,
   /// Words the recognizer should favor, such as names and product terms. Gemini receives them as its custom vocabulary,
-  /// and Muse as keywords. `openai_realtime` receives none: the gateway drops the session settings that would carry them.
-  /// An empty list sends no words.
+  /// Muse as keywords, and `openai_realtime` as its transcription prompt. An empty list sends no words.
   pub(crate) vocabulary: Vec<String>,
   /// The transcript languages, by code. Only `zh` (Mandarin Chinese) and `en` (English) map to a protocol language.
-  /// Any other code is dropped without a message, and the service then gets no language hint for it.
+  /// Any other code is dropped without a message, and the service then gets no language hint for it. `openai_realtime`
+  /// sends a language only when exactly one configured code maps: its transcription language takes one code.
   pub(crate) languages: Vec<String>,
   /// One entry per backend id, `gemini`, `muse` or `openai_realtime`; an entry's fields are described on
   /// [`BackendEntry`]. A backend with no entry stays in the voice menu as unavailable, and its reason names the

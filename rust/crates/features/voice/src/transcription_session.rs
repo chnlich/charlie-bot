@@ -85,6 +85,27 @@ pub(crate) fn known_ids() -> String {
   BACKENDS.iter().map(|spec| spec.id).collect::<Vec<_>>().join(", ")
 }
 
+/// One transcript language the feature offers.
+///
+/// The catalog is the one home for a language's config code and its name in each backend's protocol. Each protocol's
+/// setup reads its own name from it.
+pub(crate) struct LanguageSpec {
+  pub(crate) code: &'static str,
+  pub(crate) gemini_code: &'static str,
+  pub(crate) muse_bias: &'static str,
+  pub(crate) openai_code: &'static str,
+}
+
+const LANGUAGES: &[LanguageSpec] = &[
+  LanguageSpec { code: "zh", gemini_code: "cmn-Hans-CN", muse_bias: "Mandarin Chinese", openai_code: "zh" },
+  LanguageSpec { code: "en", gemini_code: "en-US", muse_bias: "English", openai_code: "en" },
+];
+
+/// The catalog entry for a config language code, or `None` when the feature does not map it.
+pub(crate) fn language_spec(code: &str) -> Option<&'static LanguageSpec> {
+  LANGUAGES.iter().find(|spec| spec.code == code)
+}
+
 /// A credentials.yaml value a backend reads, written `section.field` in the config.
 #[derive(Clone, Debug)]
 pub(crate) struct CredentialRef {

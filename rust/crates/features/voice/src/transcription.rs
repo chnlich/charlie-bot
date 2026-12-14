@@ -18,31 +18,11 @@ use crate::transcription_session::EventLoopClock;
 pub(crate) use crate::transcription_session::{
   AUDIO_BYTES_PER_SECOND, AudioPacer, AudioPacerConfig, BACKENDS, Backend, BackendEntry, BackendKind, Clock,
   CredentialRef, TranscriptEvent, TranscriptKind, TranscriptionError, WS_CLIENT_CLOSE_TIMEOUT, abort_sender_task,
-  close_error, close_sender, emit, known_ids, message_text, missing_credential, normalize_transcript, parse_json,
-  protocol_spec, receive_result, unavailable_reason, wait_cancelled,
+  close_error, close_sender, emit, known_ids, language_spec, message_text, missing_credential, normalize_transcript,
+  parse_json, protocol_spec, receive_result, unavailable_reason, wait_cancelled,
 };
 
 const GEMINI_OPEN_TIMEOUT: Duration = Duration::from_secs(15);
-
-/// One transcript language the feature offers.
-///
-/// The catalog below is the one home for a language's config code and its name in each backend's protocol.
-/// Both setups read it.
-struct LanguageSpec {
-  code: &'static str,
-  gemini_code: &'static str,
-  muse_bias: &'static str,
-}
-
-const LANGUAGES: &[LanguageSpec] = &[
-  LanguageSpec { code: "zh", gemini_code: "cmn-Hans-CN", muse_bias: "Mandarin Chinese" },
-  LanguageSpec { code: "en", gemini_code: "en-US", muse_bias: "English" },
-];
-
-/// The catalog entry for a config language code, or `None` when the feature does not map it.
-fn language_spec(code: &str) -> Option<&'static LanguageSpec> {
-  LANGUAGES.iter().find(|spec| spec.code == code)
-}
 
 impl Backend {
   pub(crate) async fn transcribe(
@@ -120,7 +100,9 @@ impl Backend {
         )
         .await
       }
-      BackendKind::OpenAiRealtime => openai_realtime::transcribe(self, audio, &mut cancelled, events).await,
+      BackendKind::OpenAiRealtime => {
+        openai_realtime::transcribe(self, audio, &mut cancelled, events, &vocabulary, &languages).await
+      }
     }
   }
 }

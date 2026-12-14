@@ -1,15 +1,17 @@
-//! The `openai_realtime` transcription protocol: the OpenAI Realtime wire format that the company LiteLLM gateway serves
-//! on `/v1/realtime`, here carrying Google's Gemini Transcribe Live 1.
+//! The `openai_realtime` transcription protocol: the OpenAI Realtime transcription format, spoken to any server that
+//! implements it on `/v1/realtime`.
 //!
 //! A session connects with the key in the `Authorization` header and waits for `session.created`. It sends one
-//! `session.update`, then streams the recording as 24 kHz PCM16 in `input_audio_buffer.append` events, and sends
-//! `input_audio_buffer.commit` when the recording ends.
+//! `session.update` that names the audio format, the transcription model, and the configured vocabulary and language
+//! as the transcription prompt and language. The server decides whether to use them. The session then streams the
+//! recording as 24 kHz PCM16 in `input_audio_buffer.append` events, and sends `input_audio_buffer.commit` when the
+//! recording ends.
 //!
-//! The gateway sends one `conversation.item.input_audio_transcription.completed` per segment that Google cuts. Each
-//! segment updates the preview with the text so far. A completed event before the commit contributes to that preview
-//! but does not end the turn. The first completed event after the commit ends the turn and sends the joined transcript.
-//! When none follows within `END_TIMEOUT`, the session fails with the observed event names: it does not stop waiting
-//! on a silence window.
+//! The server sends one `conversation.item.input_audio_transcription.completed` per segment it cuts. Each segment
+//! updates the preview with the text so far. A completed event before the commit contributes to that preview but does
+//! not end the turn. The first completed event after the commit ends the turn and sends the joined transcript. When
+//! none follows within `END_TIMEOUT`, the session fails with the observed event names: it does not stop waiting on a
+//! silence window.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,7 +27,7 @@ use crate::audio::{AudioQueue, SAMPLE_RATE};
 use crate::resample::{StreamResampler, s16_le_to_f32, to_s16};
 use crate::transcription_session::{
   AUDIO_BYTES_PER_SECOND, AudioPacer, AudioPacerConfig, Backend, TranscriptEvent, TranscriptKind, TranscriptionError,
-  WS_CLIENT_CLOSE_TIMEOUT, abort_sender_task, close_sender, emit, message_text, missing_credential,
+  WS_CLIENT_CLOSE_TIMEOUT, abort_sender_task, close_sender, emit, language_spec, message_text, missing_credential,
   normalize_transcript, parse_json, receive_result, wait_cancelled,
 };
 
@@ -33,22 +35,50 @@ use crate::transcription_session::{
 const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long the session waits after the commit for a completed transcription before it fails.
 const END_TIMEOUT: Duration = Duration::from_secs(30);
-/// The rate of the `pcm16` audio the protocol carries, and the rate the gateway declares to Google.
+/// The sample rate of the `pcm16` audio the format carries.
 const WIRE_RATE: u32 = 24_000;
+
+/// The transcription hints a session sends. The server decides whether to use them.
+#[derive(Debug, PartialEq)]
+struct SessionHints {
+  /// The vocabulary joined by commas, sent as the transcription prompt. Absent when the vocabulary is empty.
+  prompt: Option<String>,
+  /// The one language the transcription takes. Absent unless exactly one configured code maps to this protocol: the
+  /// field takes one code, so with several the server detects the language.
+  language: Option<&'static str>,
+}
+
+impl SessionHints {
+  fn new(vocabulary: &[String], languages: &[String]) -> Self {
+    let codes: Vec<&'static str> =
+      languages.iter().filter_map(|code| language_spec(code).map(|spec| spec.openai_code)).collect();
+    Self {
+      prompt: (!vocabulary.is_empty()).then(|| vocabulary.join(", ")),
+      language: match codes.as_slice() {
+        [code] => Some(*code),
+        _ => None,
+      },
+    }
+  }
+}
 
 /// What a session needs beyond its socket.
 struct SessionConfig {
   model: String,
+  hints: SessionHints,
   pacing: AudioPacerConfig,
   end_timeout: Duration,
 }
 
-/// Transcribe `audio` through the gateway that `backend` names, with its model and its token.
+/// Transcribe `audio` through the server that `backend` names, with its model, its token and the hints the
+/// configured `vocabulary` and `languages` give.
 pub(crate) async fn transcribe(
   backend: &Backend,
   audio: Arc<AudioQueue>,
   cancelled: &mut watch::Receiver<bool>,
   events: UnboundedSender<TranscriptEvent>,
+  vocabulary: &[String],
+  languages: &[String],
 ) -> Result<(), TranscriptionError> {
   let token =
     backend.token.as_deref().ok_or_else(|| TranscriptionError::Rejected(missing_credential(&backend.credential)))?;
@@ -69,7 +99,12 @@ pub(crate) async fn transcribe(
   };
   let (sender, receiver) = connected.map_err(|error| TranscriptionError::Failure(error.to_string()))?;
   let pacing = AudioPacerConfig { clock: Arc::clone(&backend.clock), bytes_per_second: AUDIO_BYTES_PER_SECOND };
-  let session = SessionConfig { model: backend.model.clone(), pacing, end_timeout: END_TIMEOUT };
+  let session = SessionConfig {
+    model: backend.model.clone(),
+    hints: SessionHints::new(vocabulary, languages),
+    pacing,
+    end_timeout: END_TIMEOUT,
+  };
   run_connected(sender, receiver, audio, cancelled, events, session).await
 }
 
@@ -108,7 +143,7 @@ async fn run_session(
     "error" => return Err(TranscriptionError::Rejected(format!("session rejected: {}", error_text(&first)))),
     _ => return Err(TranscriptionError::Rejected(format!("the first event was not session.created: {first}"))),
   }
-  send_json(sender, session_update(&config.model)).await.map_err(TranscriptionError::Failure)?;
+  send_json(sender, session_update(&config.model, &config.hints)).await.map_err(TranscriptionError::Failure)?;
 
   let committed = Arc::new(AtomicBool::new(false));
   let mut sender_task = Some(tokio::spawn(send_audio(
@@ -165,7 +200,7 @@ async fn run_session(
               break Ok(());
             }
           }
-          "error" => break Err(TranscriptionError::Failure(format!("gateway error: {}", error_text(&event)))),
+          "error" => break Err(TranscriptionError::Failure(format!("server error: {}", error_text(&event)))),
           _ => {}
         }
       }
@@ -217,13 +252,21 @@ async fn append_audio(sender: &Sender, samples: &[f32]) -> Result<(), String> {
   send_json(sender, json!({ "type": "input_audio_buffer.append", "audio": audio })).await
 }
 
-/// The session settings the protocol names: the audio format, the transcription model and server-side turn detection.
-fn session_update(model: &str) -> Value {
+/// The session settings the protocol names: the audio format, the transcription settings and server-side turn detection.
+/// The transcription `language` and `prompt` appear only when the hints set them.
+fn session_update(model: &str, hints: &SessionHints) -> Value {
+  let mut transcription = json!({ "model": model });
+  if let Some(language) = hints.language {
+    transcription["language"] = json!(language);
+  }
+  if let Some(prompt) = &hints.prompt {
+    transcription["prompt"] = json!(prompt);
+  }
   json!({
     "type": "session.update",
     "session": {
       "input_audio_format": "pcm16",
-      "input_audio_transcription": { "model": model },
+      "input_audio_transcription": transcription,
       "turn_detection": { "type": "server_vad" }
     }
   })
@@ -267,17 +310,17 @@ mod tests {
   use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request as ServerRequest, Response};
   use tokio_tungstenite::{WebSocketStream, accept_hdr_async};
 
-  type Gateway = WebSocketStream<TcpStream>;
+  type ServerSocket = WebSocketStream<TcpStream>;
 
-  /// The opening request a loopback gateway received: its request target and its `Authorization` header.
+  /// The opening request a loopback server received: its request target and its `Authorization` header.
   #[derive(Clone, Debug, PartialEq)]
   struct OpeningRequest {
     target: String,
     authorization: Option<String>,
   }
 
-  /// A loopback gateway that accepts one session and runs `script` on it. The endpoint has no query.
-  struct LoopbackGateway {
+  /// A loopback server that accepts one session and runs `script` on it. The endpoint has no query.
+  struct LoopbackServer {
     endpoint: String,
     opening: Arc<StdMutex<Option<OpeningRequest>>>,
     task: JoinHandle<Vec<Value>>,
@@ -285,13 +328,13 @@ mod tests {
 
   // `accept_hdr_async` fixes its callback error to `ErrorResponse`, an HTTP response object.
   #[allow(clippy::result_large_err)]
-  async fn loopback_gateway<F, Out>(script: F) -> LoopbackGateway
+  async fn loopback_server<F, Out>(script: F) -> LoopbackServer
   where
-    F: FnOnce(Gateway) -> Out + Send + 'static,
+    F: FnOnce(ServerSocket) -> Out + Send + 'static,
     Out: Future<Output = Vec<Value>> + Send + 'static,
   {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind a loopback gateway");
-    let endpoint = format!("ws://{}/v1/realtime", listener.local_addr().expect("read the gateway address"));
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind a loopback server");
+    let endpoint = format!("ws://{}/v1/realtime", listener.local_addr().expect("read the server address"));
     let opening = Arc::new(StdMutex::new(None));
     let recorded = Arc::clone(&opening);
     let task = tokio::spawn(async move {
@@ -306,14 +349,14 @@ mod tests {
       .expect("complete the WebSocket handshake");
       script(socket).await
     });
-    LoopbackGateway { endpoint, opening, task }
+    LoopbackServer { endpoint, opening, task }
   }
 
-  async fn send_event(socket: &mut Gateway, event: Value) {
-    socket.send(ServerMessage::Text(event.to_string().into())).await.expect("send a gateway event");
+  async fn send_event(socket: &mut ServerSocket, event: Value) {
+    socket.send(ServerMessage::Text(event.to_string().into())).await.expect("send a server event");
   }
 
-  async fn next_event(socket: &mut Gateway) -> Value {
+  async fn next_event(socket: &mut ServerSocket) -> Value {
     match socket.next().await.expect("the client sends a frame").expect("read a client frame") {
       ServerMessage::Text(text) => serde_json::from_str(&text).expect("client frames are JSON"),
       message => panic!("expected a text frame, got {message:?}"),
@@ -328,7 +371,7 @@ mod tests {
     AudioPacerConfig { clock: Arc::new(EventLoopClock), bytes_per_second: AUDIO_BYTES_PER_SECOND }
   }
 
-  /// The `openai_realtime` backend for the synthetic model and token, dialing the loopback gateway at `endpoint`.
+  /// The `openai_realtime` backend for the synthetic model and token, dialing the loopback server at `endpoint`.
   fn openai_backend(endpoint: &str) -> Backend {
     Backend::for_test(
       BackendKind::OpenAiRealtime,
@@ -358,10 +401,37 @@ mod tests {
     assert_eq!(error_text(&json!({ "type": "error" })), r#"{"type":"error"}"#);
   }
 
+  #[test]
+  fn configured_hints_reach_the_transcription_settings() {
+    let vocabulary = ["Ada", "Babbage"].map(str::to_string);
+    let languages = ["zh"].map(str::to_string);
+    let hints = SessionHints::new(&vocabulary, &languages);
+    assert_eq!(hints, SessionHints { prompt: Some("Ada, Babbage".to_string()), language: Some("zh") });
+    assert_eq!(
+      session_update("synthetic-model", &hints)["session"]["input_audio_transcription"],
+      json!({ "model": "synthetic-model", "language": "zh", "prompt": "Ada, Babbage" })
+    );
+  }
+
+  #[test]
+  fn unset_hints_are_absent_from_the_transcription_settings() {
+    let none = SessionHints::new(&[], &[]);
+    assert_eq!(
+      session_update("synthetic-model", &none)["session"]["input_audio_transcription"],
+      json!({ "model": "synthetic-model" })
+    );
+    // The field takes one code, so two configured languages leave it to the server's own detection.
+    let two = ["zh", "en"].map(str::to_string);
+    assert_eq!(SessionHints::new(&[], &two).language, None);
+    // A code the catalog does not map sends no language, and the English code maps to itself.
+    assert_eq!(SessionHints::new(&[], &["fr".to_string()]).language, None);
+    assert_eq!(SessionHints::new(&[], &["en".to_string()]).language, Some("en"));
+  }
+
   #[tokio::test]
   async fn pre_commit_completed_is_partial_and_post_commit_completed_finishes_the_turn() {
     let (early_completed_sent, wait_for_early_completed) = tokio::sync::oneshot::channel();
-    let gateway = loopback_gateway(|mut socket| async move {
+    let server = loopback_server(|mut socket| async move {
       send_event(&mut socket, json!({ "type": "session.created" })).await;
       let mut frames = vec![next_event(&mut socket).await];
       frames.push(next_event(&mut socket).await);
@@ -392,10 +462,13 @@ mod tests {
     assert!(audio.put(pcm_samples(6_000)).await);
     let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
     let (_cancel, mut cancelled) = watch::channel(false);
-    let backend = openai_backend(&gateway.endpoint);
+    let backend = openai_backend(&server.endpoint);
     let feeder_audio = Arc::clone(&audio);
-    let session = tokio::spawn(async move { transcribe(&backend, audio, &mut cancelled, events).await });
-    wait_for_early_completed.await.expect("the gateway sends a completed event before commit");
+    let vocabulary = ["Ada", "Babbage"].map(str::to_string);
+    let languages = ["zh"].map(str::to_string);
+    let session =
+      tokio::spawn(async move { transcribe(&backend, audio, &mut cancelled, events, &vocabulary, &languages).await });
+    wait_for_early_completed.await.expect("the server sends a completed event before commit");
     assert!(feeder_audio.put(pcm_samples(6_000)).await);
     assert!(feeder_audio.put(pcm_samples(4_000)).await);
     feeder_audio.end(None).await;
@@ -413,25 +486,29 @@ mod tests {
     assert_eq!(transcript[1], (TranscriptKind::Final, "先看一下网关再改配置".to_string(), None));
 
     assert_eq!(
-      *gateway.opening.lock().expect("read the opening request"),
+      *server.opening.lock().expect("read the opening request"),
       Some(OpeningRequest {
         target: "/v1/realtime?model=synthetic-model".to_string(),
         authorization: Some("Bearer synthetic-token".to_string()),
       })
     );
-    let frames = gateway.task.await.expect("the gateway completes");
+    let frames = server.task.await.expect("the server completes");
     assert_eq!(
       frames[0],
       json!({
         "type": "session.update",
         "session": {
           "input_audio_format": "pcm16",
-          "input_audio_transcription": { "model": "synthetic-model" },
+          "input_audio_transcription": {
+            "model": "synthetic-model",
+            "language": "zh",
+            "prompt": "Ada, Babbage"
+          },
           "turn_detection": { "type": "server_vad" }
         }
       })
     );
-    assert_eq!(frames.last().expect("the gateway saw frames"), &json!({ "type": "input_audio_buffer.commit" }));
+    assert_eq!(frames.last().expect("the server saw frames"), &json!({ "type": "input_audio_buffer.commit" }));
     let appended: usize = frames[1..frames.len() - 1]
       .iter()
       .map(|frame| {
@@ -448,7 +525,7 @@ mod tests {
   #[tokio::test]
   async fn timeout_after_commit_reports_the_last_observed_event_names() {
     let (events_delivered, wait_for_events_delivered) = tokio::sync::oneshot::channel();
-    let gateway = loopback_gateway(|mut socket| async move {
+    let server = loopback_server(|mut socket| async move {
       send_event(&mut socket, json!({ "type": "session.created" })).await;
       let _update = next_event(&mut socket).await;
       loop {
@@ -482,7 +559,7 @@ mod tests {
     let (events, _received) = tokio::sync::mpsc::unbounded_channel();
     let (_cancel, cancelled) = watch::channel(false);
     let connected = ws_client::connect_with_headers(
-      &format!("{}?model=synthetic-model", gateway.endpoint),
+      &format!("{}?model=synthetic-model", server.endpoint),
       &[("Authorization", "Bearer synthetic-token")],
       &Options {
         open_timeout: Some(OPEN_TIMEOUT),
@@ -494,17 +571,21 @@ mod tests {
       &Settings::from_env(),
     )
     .await
-    .expect("connect to the loopback gateway");
-    let config =
-      SessionConfig { model: "synthetic-model".to_string(), pacing: pacing(), end_timeout: Duration::from_millis(200) };
+    .expect("connect to the loopback server");
+    let config = SessionConfig {
+      model: "synthetic-model".to_string(),
+      hints: SessionHints::new(&[], &[]),
+      pacing: pacing(),
+      end_timeout: Duration::from_millis(200),
+    };
     let session = tokio::spawn(async move {
       let mut cancelled = cancelled;
       run_connected(connected.0, connected.1, audio, &mut cancelled, events, config).await
     });
     tokio::time::timeout(Duration::from_secs(3), wait_for_events_delivered)
       .await
-      .expect("gateway delivers post-commit events")
-      .expect("gateway signals event delivery");
+      .expect("server delivers post-commit events")
+      .expect("server signals event delivery");
     tokio::time::sleep(Duration::from_millis(5)).await;
     tokio::time::pause();
     let error = tokio::time::timeout(Duration::from_secs(3), session)
@@ -521,33 +602,33 @@ mod tests {
     );
     assert!(message.contains("input_audio_buffer.committed"), "{message}");
     assert!(message.contains("rate_limits.updated"), "{message}");
-    gateway.task.abort();
+    server.task.abort();
   }
 
   #[tokio::test]
   async fn an_error_before_session_created_rejects_the_session() {
-    let gateway = loopback_gateway(|mut socket| async move {
+    let server = loopback_server(|mut socket| async move {
       send_event(&mut socket, json!({ "type": "error", "error": { "message": "synthetic refusal" } })).await;
       Vec::new()
     })
     .await;
     let (events, _received) = tokio::sync::mpsc::unbounded_channel();
     let (_cancel, mut cancelled) = watch::channel(false);
-    let backend = openai_backend(&gateway.endpoint);
-    let error = transcribe(&backend, AudioQueue::new(), &mut cancelled, events)
+    let backend = openai_backend(&server.endpoint);
+    let error = transcribe(&backend, AudioQueue::new(), &mut cancelled, events, &[], &[])
       .await
       .expect_err("an error before session.created rejects the session");
     assert!(
       matches!(&error, TranscriptionError::Rejected(message) if message.contains("synthetic refusal")),
       "{error}"
     );
-    gateway.task.await.expect("the gateway completes");
+    server.task.await.expect("the server completes");
   }
 
   #[tokio::test]
   async fn cancellation_waits_for_the_one_second_close_timeout() {
     let (ready, wait_until_open) = tokio::sync::oneshot::channel();
-    let gateway = loopback_gateway(|mut socket| async move {
+    let server = loopback_server(|mut socket| async move {
       send_event(&mut socket, json!({ "type": "session.created" })).await;
       let _update = next_event(&mut socket).await;
       ready.send(()).expect("tell the test the session is open");
@@ -559,15 +640,15 @@ mod tests {
     let audio = AudioQueue::new();
     assert!(audio.put(pcm_samples(1_600)).await);
     let (cancel, cancelled) = watch::channel(false);
-    let backend = openai_backend(&gateway.endpoint);
+    let backend = openai_backend(&server.endpoint);
     let session = tokio::spawn(async move {
       let mut cancelled = cancelled;
-      transcribe(&backend, audio, &mut cancelled, events).await
+      transcribe(&backend, audio, &mut cancelled, events, &[], &[]).await
     });
     tokio::time::timeout(Duration::from_secs(3), wait_until_open)
       .await
       .expect("the session opens")
-      .expect("the gateway reports open");
+      .expect("the server reports open");
     tokio::time::pause();
     let started = Instant::now();
     cancel.send_replace(true);
@@ -579,6 +660,6 @@ mod tests {
     let elapsed = started.elapsed();
     assert!(elapsed >= Duration::from_millis(800), "close wait was only {elapsed:?}");
     assert!(elapsed < Duration::from_secs(2), "close wait exceeded its one-second limit: {elapsed:?}");
-    gateway.task.abort();
+    server.task.abort();
   }
 }

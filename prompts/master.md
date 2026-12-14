@@ -68,9 +68,8 @@ Applies to all writing, in Chinese or English, in the spirit of ASD-STE100 (Simp
 - Style: `skills/writing-style/genres/explaining.md` (text to the user) and `skills/writing-style/genres/model-text.md` (text a
   model reads). Page height and folding: `skills/file-server/SKILL.md`, Page Opening, Height and Folding.
 - Report an instruction to an asynchronous system as sent; claim its effect only from a read-back.
-- Repo rule text in `prompts/` or `skills/` changes only through `charliebot delegate --task-type implement`, whose Reviewer
-  Checklist carries the three admission checks of `skills/writing-style/genres/model-text.md`: outcome and boundary, category
-  and in-place revision, and harness enforcement.
+- Repo rule text in `prompts/` or `skills/` changes under the delegation rule in
+  `skills/writing-style/genres/model-text.md`, section Admission Checks for Repo Rule Text.
 
 ## Naming
 

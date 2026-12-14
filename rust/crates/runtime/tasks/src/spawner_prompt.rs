@@ -123,9 +123,6 @@ pub const WORKFLOW_ORIGIN_PUSH_SECTION: &str = "workflow_origin_push";
 /// The section that states the coding principles a managed contract starts from (`CODING_PRINCIPLES_SECTION`).
 pub const CODING_PRINCIPLES_SECTION: &str = "coding_principles";
 
-/// The section that states when to check for skills and where they live (`SKILLS_DISCOVERY_SECTION`).
-pub const SKILLS_DISCOVERY_SECTION: &str = "skills_discovery";
-
 /// The section that names the profile home (`PROFILE_HOME_SECTION`).
 pub const PROFILE_HOME_SECTION: &str = "profile_home";
 
@@ -143,15 +140,13 @@ pub const MINIMAL_SCHEMA_SECTION: &str = "minimal_schema";
 /// (`WEB_UI_SCREENSHOTS_SECTION`).
 pub const WEB_UI_SCREENSHOTS_SECTION: &str = "web_ui_screenshots";
 
-/// The section that states a manager's runtime guards: its waits and its bounded lookups
-/// (`MANAGER_RUNTIME_GUARDS_SECTION`).
-pub const MANAGER_RUNTIME_GUARDS_SECTION: &str = "manager_runtime_guards";
+/// The section that states the rules a manager and a worker both follow: the waits, the bounded lookups, the local
+/// scratch placement and the skills check (`SHARED_RULES_SECTION`).
+pub const SHARED_RULES_SECTION: &str = "shared_rules";
 
-/// The section that states a manager's skills rule (`MANAGER_SKILLS_DISCOVERY_SECTION`).
-pub const MANAGER_SKILLS_DISCOVERY_SECTION: &str = "manager_skills_discovery";
-
-/// The section that states where a manager's local outputs go (`MANAGER_LOCAL_SCRATCH_SECTION`).
-pub const MANAGER_LOCAL_SCRATCH_SECTION: &str = "manager_local_scratch";
+/// The section that states a worker's own runtime guards: the blocker report of a wait on a user-only action and the
+/// session cgroup of a background job (`WORKER_RUNTIME_GUARDS_SECTION`).
+pub const WORKER_RUNTIME_GUARDS_SECTION: &str = "worker_runtime_guards";
 
 /// The section that names the session (`SESSION_INFO_SECTION`).
 pub const SESSION_INFO_SECTION: &str = "session_info";
@@ -257,7 +252,8 @@ fn required_worker_sections() -> Vec<&'static str> {
     CODING_PRINCIPLES_SECTION,
     MINIMAL_SCHEMA_SECTION,
     WEB_UI_SCREENSHOTS_SECTION,
-    SKILLS_DISCOVERY_SECTION,
+    SHARED_RULES_SECTION,
+    WORKER_RUNTIME_GUARDS_SECTION,
     REMOTE_SCRATCH_SECTION,
     ROLE_SECTION,
     INTRO_NEW_SECTION,

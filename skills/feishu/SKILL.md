@@ -89,23 +89,25 @@ Default policy for Linear-linked docs:
 
 The user access token expires every **2 hours**. `charliebot feishu request` handles this itself. On a `401` or an expired-token code (`99991663` or `20005`), it mints an app access token from `app_id` and `app_secret`, exchanges the stored `refresh_token`, writes the new `user_access_token` and `refresh_token` to `credentials.yaml`, and retries the request once. Never mint, print or store a token by hand.
 
-If the refresh fails, the command exits 1 and leaves `credentials.yaml` unchanged. The refresh token's lifetime is the `refresh_token_expires_in` value in the token response, not a fixed period. When it expires, ask the user to re-authorize.
+If the refresh fails, the command exits 1 and leaves `credentials.yaml` unchanged. The refresh token's lifetime is the `refresh_token_expires_in` value in the token response, not a fixed period. When it expires, re-authorize as the OAuth2 Re-authorization section states.
 
 ## OAuth2 Re-authorization
 
-When the refresh token expires or new scopes are needed, the user re-authorizes. Request the complete scope list below in one `consent-url` call: a re-consent lists every scope the token keeps, and a scope left out is not requested again. The list is every user scope that this skill's sections use. When a section adds a scope, add it here. A scope that a section names only as a later addition stays out of the list until the user decides to add it.
+When the Feishu user token expires or needs new scopes, the agent lists the Feishu user login row of `/host-auth` (a row of `host_auth.browser_logins`) as a login item for the user, linked as `/host-auth#login:<name>`. `charliebot web status set` runs that row's readback first and refuses the item while the login is still valid; a write whose readback fails or times out is refused too and stores nothing. Once the login completes, a successful `user_info` request shows that the new token works:
+
+```bash
+charliebot feishu request GET https://open.feishu.cn/open-apis/authen/v1/user_info
+```
+
+The scope list below is the canonical record of the scopes the token keeps. Each `consent-url` call names the complete list: a re-consent lists every scope the token keeps, and a scope left out is not requested again. The list is every user scope that this skill's sections use. When a section adds a scope, add it here. A scope that a section names only as a later addition stays out of the list until the user decides to add it.
 
 ```bash
 charliebot feishu consent-url --scope search:docs:read docx:document wiki:wiki:readonly docs:permission.setting:read docs:permission.setting:write_only im:message:readonly im:message.p2p_msg:get_as_user im:message.group_msg:get_as_user im:chat:readonly search:message offline_access
 ```
 
-1. The user opens the authorize URL from `consent-url` in a browser. It redirects to `http://localhost:9999/callback?code=XXX`.
-2. Run `charliebot feishu exchange-code XXX`. It stores the new `user_access_token` and `refresh_token` in the `feishu` section of `credentials.yaml` and prints no token.
-3. Confirm with a request, for example `charliebot feishu request GET https://open.feishu.cn/open-apis/authen/v1/user_info`.
-
 - Each scope must be enabled for the app in the Feishu console before the authorization; otherwise it fails with error `20027`.
 - `offline_access` is required to receive a `refresh_token`.
-- Feishu does not report which scopes a user token holds, so this command's list is the record of the scopes the token should keep.
+- Feishu does not report which scopes a user token holds, so the list above is the record of the scopes the token should keep.
 
 ## URL Parsing
 

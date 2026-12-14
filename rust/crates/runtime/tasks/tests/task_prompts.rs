@@ -24,10 +24,11 @@ use charliebot_store::{
   StructuralBlockers, TaskCaller,
 };
 use charliebot_tasks::prompts::{
-  CoherentSnapshot, PARENT_GOAL_LABEL, PromptEnv, PromptSnapshot, RuleInputs, SNAPSHOT_FILENAME,
+  CoherentSnapshot, PARENT_GOAL_LABEL, PromptEnv, PromptSnapshot, RuleInputs, SNAPSHOT_FILENAME, SessionGoals,
   assemble_coherent_snapshot, assemble_snapshot, build_segments, capture_prompt_chain, capture_session_goals,
   prompt_task_type, read_run_context, resolve_launch_overlay,
 };
+use charliebot_tasks::spawner_prompt::{SHARED_RULES_SECTION, WORKER_RUNTIME_GUARDS_SECTION};
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 
@@ -397,14 +398,14 @@ async fn the_base_contract_splits_by_run_role() {
   let harness = Harness::new();
   let tree = harness.tree().await;
   // A manager edits no repository, so its base carries no coding principles and no screenshot procedure. A worker
-  // and a reviewer carry both, and every role carries the schema rule.
+  // and a reviewer carry both. Every role carries the schema rule and the shared runtime rules.
   let manager = harness.snapshot_for(&tree.root, "manager_turn").await.instructions_text();
   assert!(!has_heading(&manager, "Coding Principles") && !has_heading(&manager, "Web UI Screenshots"));
   assert!(has_heading(&manager, "Runtime Guards") && has_heading(&manager, "Minimal Schema"));
   for kind in ["work", "review"] {
     let worker = harness.snapshot_for(&tree.worker1, kind).await.instructions_text();
     assert!(has_heading(&worker, "Coding Principles") && has_heading(&worker, "Web UI Screenshots"), "{kind}");
-    assert!(has_heading(&worker, "Minimal Schema") && !has_heading(&worker, "Runtime Guards"), "{kind}");
+    assert!(has_heading(&worker, "Minimal Schema") && has_heading(&worker, "Runtime Guards"), "{kind}");
   }
 }
 
@@ -578,6 +579,63 @@ fn origin_push_rule_follows_the_push_guard_for_every_task_type() {
     charliebot_tasks::spawner_prompt::task_workflow_sections(Some(&repo_task(Some(TaskType::ScriptRun))))
       .expect("a script-run task renders workflow sections");
   assert!(!script_run.contains(&"workflow_origin_push"), "{script_run:?}");
+}
+
+/// The units of one section of a template: each level-two heading and each top-level bullet opens a unit, and the lines
+/// under it, indented or unbulleted, belong to that unit.
+fn rule_units(section: &str) -> Vec<String> {
+  let mut units: Vec<String> = Vec::new();
+  for line in section.lines() {
+    if units.is_empty() || line.starts_with("## ") || line.starts_with("- ") {
+      units.push(String::new());
+    }
+    let unit = units.last_mut().expect("a unit is open");
+    if !unit.is_empty() {
+      unit.push('\n');
+    }
+    unit.push_str(line);
+  }
+  units.into_iter().map(|unit| unit.trim().to_string()).filter(|unit| !unit.is_empty()).collect()
+}
+
+/// The instructions a launch of `kind` assembles for `meta` from the checkout, with no host supplement and no store.
+fn assembled_instructions(meta: &SessionMetadata, kind: &str) -> String {
+  let home = tempfile::tempdir().expect("temp home");
+  let cfg = config(home.path());
+  let registry = RuntimeHooks::new();
+  let checkout = PathBuf::from(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("repo root").to_path_buf();
+  let checkout = RepoRoot::new(Some(checkout.into_os_string())).expect("repo root is valid");
+  let env = PromptEnv { cfg: &cfg, registry: &registry, checkout: &checkout };
+  let goals = SessionGoals::default();
+  let inputs = RuleInputs { overlay: None, chain: &[], node_ref: None, goals: &goals };
+  let (segments, _overlay_error) = build_segments(&env, meta, kind, &inputs).expect("the prompt assembles");
+  assemble_snapshot(&segments).instructions_text()
+}
+
+/// Each shared rule of `prompts/task_base.md` renders once in the manager's prompt and once in the worker's, and each
+/// worker-only rule renders once, in the worker's prompt alone.
+#[test]
+fn shared_rules_render_once_per_role_and_worker_rules_only_in_the_worker() {
+  let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("repo root");
+  let sections = charliebot_tasks::spawner_prompt::load_worker_prompt_sections(checkout).expect("worker sections");
+  let shared = rule_units(&sections[SHARED_RULES_SECTION]);
+  let worker_only = rule_units(&sections[WORKER_RUNTIME_GUARDS_SECTION]);
+  assert!(!shared.is_empty() && !worker_only.is_empty());
+
+  let manager_meta = SessionMetadata::new("manager-session", "Manager", TaskProfile::Manager);
+  let mut worker_meta = SessionMetadata::new("worker-session", "Worker", TaskProfile::Worker);
+  worker_meta.task = Some(repo_task(Some(TaskType::Implement)));
+  let manager = assembled_instructions(&manager_meta, "manager_turn");
+  let worker = assembled_instructions(&worker_meta, "work");
+
+  for unit in &shared {
+    assert_eq!(manager.matches(unit.as_str()).count(), 1, "manager: {unit}");
+    assert_eq!(worker.matches(unit.as_str()).count(), 1, "worker: {unit}");
+  }
+  for unit in &worker_only {
+    assert_eq!(worker.matches(unit.as_str()).count(), 1, "worker: {unit}");
+    assert_eq!(manager.matches(unit.as_str()).count(), 0, "manager: {unit}");
+  }
 }
 
 /// The joined task_base and worker blocks are separate segments; the workflow contract lives in the worker block.

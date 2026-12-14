@@ -1,8 +1,8 @@
 # Text a Model Reads
 
 Rules for text that a model reads: prompts, skills, task specs, memory entries, messages to other agents, and
-`CLAUDE.md` and `AGENTS.md` files. Load this file before you write or revise such text. The master prompt keeps the
-three admission checks and the delegation rule for repo rule text.
+`CLAUDE.md` and `AGENTS.md` files. Load this file before you write or revise such text. This file holds the three
+admission checks and the delegation rule for repo rule text, in its section Admission Checks for Repo Rule Text.
 
 A model reads these kinds of text:
 - prompts;

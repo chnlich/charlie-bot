@@ -44,13 +44,6 @@ The codebase has a single user. Apply these principles:
   `debug`, `explain`, and `waiting` genres are assembled by `charliebot artifact wrap`. A complete standalone HTML page
   of another kind goes in through the write tool or a quoted heredoc. A string literal inside `python3 -c` makes the
   interpreter rewrite `\t`, `\n`, and `\\` sequences silently before the write.
-- **Waiting releases the process**: a held process delays every message to its session, so run work in the foreground only when it finishes within 15 minutes (or within a 60-second readback after an action such as a push). When a worker run waits on an action that only the user can take, its blocker report starts with `BLOCKED:` and names the action; the manager that receives the report carries the wait. Every other wait, a CI run or a server restart included, ends the turn through a registered trigger (see `charliebot session trigger --help`), and the trigger wake starts the next turn in the same conversation. When a background job must keep running after its foreground command ends, move it into the session cgroup that CHARLIEBOT_SESSION_CGROUP names; the job stays under the session's memory and process limits.
-- **Lookups stay bounded**: a lookup across the session store or the filesystem returns within
-  seconds, because a held command delays every message to its session.
-  - The `charliebot scan-guard` hook refuses a per-file process over the session store, a search
-    rooted at `/` or the home directory that neither limits depth nor prunes the session store, and a
-    recursive search of the session store or a parent directory that reaches run logs. Its refusal
-    names the bounded form.
 
 <!-- section: minimal_schema -->
 ## Minimal Schema
@@ -109,42 +102,14 @@ two routes. When such a change alters a page, or the list marks the file as coun
 screenshots. A change that only adds logging, comments or catch bindings, and that the caller confirms, needs no
 screenshots.
 
-<!-- section: manager_runtime_guards -->
+<!-- section: shared_rules -->
 ## Runtime Guards
-- **Waiting releases the process**: a held process delays its session's messages. Run foreground work only when it finishes within 15 minutes (or a 60-second readback after a push). Any other wait (a CI run, a server restart, a remote job) ends the turn through a trigger (`charliebot session trigger --help`).
-- **Lookups stay bounded**: a lookup across the session store or the filesystem returns within seconds. `charliebot scan-guard` refuses an unbounded search.
+- **Waiting releases the process**: a held process delays every message to its session, so run foreground work only when it finishes within 15 minutes (or within a 60-second readback after an action such as a push). Every other wait, a CI run, a server restart or a remote job included, ends the turn through a registered trigger (see `charliebot session trigger --help`); the trigger wake starts the next turn in the same conversation.
+- **Lookups stay bounded**: a lookup across the session store or the filesystem returns within seconds, because a held command delays every message to its session.
+  - The `charliebot scan-guard` hook refuses a per-file process over the session store, a search rooted at `/` or the home directory that neither limits depth nor prunes the session store, and a recursive search of the session store or a parent directory that reaches run logs. Its refusal names the bounded form.
 
-<!-- section: manager_skills_discovery -->
-## Skills Discovery
-- **Before starting any task**, check `~/.claude/skills/` or `~/.agents/skills/` for skills that match the repo or task, and read each one before you act.
-- A local run that the session memory cap kills is a routing error: re-run it through the host's remote-compute entry.
-- **Purpose over letter**: report a conflict before acting on an instruction whose literal action defeats its purpose.
-
-<!-- section: skills_discovery -->
-## Skills Discovery
-- **Before starting any task**, check for skills relevant to the target repo or task domain.
-  - Look in `~/.claude/skills/` or `~/.agents/skills/`: both symlink the two canonical sources, the charlie-bot checkout's `skills/` (general, writing-style included) and `$CHARLIEBOT_HOME/skills/` (host-specific).
-- Before you act on a task, read each matching skill to avoid wasting time on environment setup, tooling issues,
-  or reinventing existing workflows.
-- A local run killed by the session memory cap is a routing error: re-run that step through the host's declared remote-compute entry instead of retrying locally.
-- **Purpose over letter**: instructions include rules, task-spec items, and checks.
-  When a case falls outside every instruction, derive the action from the purposes of related instructions.
-  When an instruction's literal action would defeat its stated purpose, report the conflict before you act.
-  A step that defeats its own purpose costs the rework that the instruction exists to prevent.
-
-<!-- section: profile_home -->
-## Profile Home
-`CHARLIEBOT_HOME` holds the path of this instance's profile home: its config, credentials, sessions, memory store and host skills.
-The server sets it in every manager turn and worker run.
-Write each path under the profile home as `$CHARLIEBOT_HOME/<path>`.
-
-<!-- section: manager_local_scratch -->
 ## Local Scratch
-Place local outputs by lifetime: small disposable files in `/tmp`; virtual environments and tool caches in `~/scripts/<YYYYMMDD>_<slug>/`, `~/tools/`, or the tool's default cache location; files kept for a few days in `~/scripts/<YYYYMMDD>_<slug>/`; files kept long term in the session directory. Create no entries directly in the home directory.
-
-<!-- section: remote_scratch -->
-## Remote Scratch
-Place local outputs by their required lifetime:
+Place local outputs by lifetime:
 - Put small disposable files (scratch files, logs, and test temporary directories) in `/tmp`.
 - Put virtual environments and package or tool caches in `~/scripts/<YYYYMMDD>_<slug>/`, `~/tools/`, or the tool's default cache location, outside `/tmp` and other tmpfs paths.
 - Put files kept for a few days in `~/scripts/<YYYYMMDD>_<slug>/`.
@@ -152,6 +117,26 @@ Place local outputs by their required lifetime:
 
 Do not create entries directly in the home directory. Continue using existing entries there.
 
+## Skills Discovery
+- **Before starting any task**, check for skills relevant to the target repo or task domain.
+  - Look in `~/.claude/skills/` or `~/.agents/skills/`: both symlink the two canonical sources, the charlie-bot checkout's `skills/` (general, writing-style included) and `$CHARLIEBOT_HOME/skills/` (host-specific).
+- Before you act on a task, read each matching skill to avoid wasting time on environment setup, tooling issues, or reinventing existing workflows.
+- A local run killed by the session memory cap is a routing error: re-run that step through the host's declared remote-compute entry instead of retrying locally.
+- **Purpose over letter**: instructions include rules, task-spec items, and checks. When a case falls outside every instruction, derive the action from the purposes of related instructions. When an instruction's literal action would defeat its stated purpose, report the conflict before you act. A step that defeats its own purpose costs the rework that the instruction exists to prevent.
+
+<!-- section: worker_runtime_guards -->
+## Worker Runtime Guards
+- **Waiting on a user-only action**: when a worker run waits on an action that only the user can take, the run ends with a blocker report. The report starts with `BLOCKED:` and names the action; the manager that receives the report carries the wait.
+- **Background jobs**: a background job that must keep running after its foreground command ends moves into the session cgroup that `CHARLIEBOT_SESSION_CGROUP` names; the job stays under the session's memory and process limits.
+
+<!-- section: profile_home -->
+## Profile Home
+`CHARLIEBOT_HOME` holds the path of this instance's profile home: its config, credentials, sessions, memory store and host skills.
+The server sets it in every manager turn and worker run.
+Write each path under the profile home as `$CHARLIEBOT_HOME/<path>`.
+
+<!-- section: remote_scratch -->
+## Remote Scratch
 Your worktree lives on this host and the remote side mounts nothing from it, so work on a remote host needs a place of
 its own there: one directory per run, `~/scripts/<YYYYMMDD>_<slug>/`, named for the task by content. When the task
 spec's Expected Outputs names a local path for a result you create on a remote host, fetch that result to the named path

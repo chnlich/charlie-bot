@@ -19,7 +19,7 @@ use crate::browser_login::{self, LiveAttempt};
 use crate::checking::{self, CheckGuard};
 use crate::config::{BrowserLoginConfig, login_bound_to};
 use crate::debug_message;
-use crate::host_auth::{self, State};
+use crate::host_auth::{self, ProbeAnswer, State};
 use crate::login_state::{self, LinkMatch, LoginState, LoginStatus};
 use crate::probe::ProbeStatus;
 use crate::readback_rule;
@@ -300,7 +300,7 @@ where
 }
 
 /// The finding of one host probe: the verdict that the host's record names.
-fn probe_finding(answer: &host_auth::ProbeAnswer) -> anyhow::Result<Finding> {
+fn probe_finding(answer: &ProbeAnswer) -> anyhow::Result<Finding> {
   let word = answer.login.status.as_str();
   let verdict = ProbeStatus::from_word(word).with_context(|| format!("no probe verdict is named {word:?}"))?;
   Ok(Finding::Probe(verdict))

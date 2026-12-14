@@ -8,11 +8,17 @@
 //! (`cold_read_record::remaining_read_text`), and the reads of one digest after the turn's last input decide the next
 //! submission. The first and second reads may hold the list. The third submission stores it, and the findings of the
 //! reads stay on their records, as the findings of an ask read do.
+//!
+//! An answer whose `OWNERSHIP:` lines do not read is a reader-format fault. `read_answer` reads it again within the
+//! reader-fault bound, and the last unreadable read ends the check with the reader-fault error; no verdict is assumed.
 
 use axum::http::StatusCode;
+use charliebot_agents::cli_host::CliHost;
 use charliebot_core::event_types::WEB_STATUS;
 use charliebot_core::text_repr::sha256_bytes_hex;
 use charliebot_store::metadata::UtcDateTime;
+use charliebot_tasks::cold_read_probe::{LightProbe, block_on, read_until_answer, run_probe_within};
+use charliebot_tasks::cold_read_reread::ReadBudget;
 use charliebot_tasks::{cold_read, session_turn};
 use serde_json::{Value, json};
 
@@ -78,6 +84,17 @@ fn ownership_value(line: &str) -> Option<String> {
 /// Whether an ownership value says none: the word `none`, with any final full stop.
 fn is_none(value: &str) -> bool {
   value.trim_end_matches(['.', '。']).trim().eq_ignore_ascii_case("none")
+}
+
+/// Reads with `read` until the ownership lines of its answer read (`ownership_findings`), within the reader-fault bound.
+pub(crate) fn read_answer(read: impl FnMut(&ReadBudget) -> anyhow::Result<LightProbe>) -> anyhow::Result<LightProbe> {
+  read_until_answer(read, ownership_findings)
+}
+
+/// The Remaining probe of a status set: one light-backend read of `prompt`, read again through `read_answer` when its
+/// ownership lines do not read.
+pub(crate) fn read_remaining_probe(host: &CliHost, prompt: &str, system_prompt: &str) -> anyhow::Result<LightProbe> {
+  read_answer(|budget| block_on(run_probe_within(host, prompt, system_prompt, budget)))
 }
 
 /// The refusal lines of a read that holds the list: each finding, then the instruction to follow the ownership rule in
@@ -156,6 +173,7 @@ fn written_after(event: &Value, since: Option<UtcDateTime>) -> bool {
 #[cfg(test)]
 mod tests {
   use charliebot_core::event_types::COLD_READ_CHECK;
+  use charliebot_tasks::cold_read_reread::READER_FAULT_TRIES;
 
   use super::*;
 
@@ -239,5 +257,39 @@ mod tests {
     let lines = hold_lines(&["item 3: waits on the user only.".to_string()]);
     assert_eq!(lines[0], "FAIL Remaining: item 3: waits on the user only.");
     assert!(lines[1].contains("prompts/web_reply.md"), "{lines:?}");
+  }
+
+  /// A probe whose one backend answered `answer`.
+  fn probe(answer: &str) -> LightProbe {
+    LightProbe { attempts: Vec::new(), backend_id: Some("light".to_string()), answer: Some(answer.to_string()) }
+  }
+
+  #[test]
+  fn an_empty_ownership_line_is_read_again_and_the_second_read_passes() {
+    let answers = ["No.\nOWNERSHIP:", "No.\nOWNERSHIP: none"];
+    let mut reads = 0;
+    let answered = read_answer(|_| {
+      reads += 1;
+      Ok(probe(answers[reads - 1]))
+    })
+    .expect("the second read reads");
+
+    assert_eq!(reads, 2);
+    assert_eq!(answered.answer.as_deref(), Some("No.\nOWNERSHIP: none"));
+  }
+
+  #[test]
+  fn an_answer_that_stays_malformed_past_the_read_bound_ends_with_the_reader_fault() {
+    let mut reads = 0;
+    let error = read_answer(|_| {
+      reads += 1;
+      Ok(probe("No.\nOWNERSHIP:"))
+    })
+    .err()
+    .expect("the last unreadable read ends the check");
+
+    assert_eq!(reads, READER_FAULT_TRIES);
+    let prefix = format!("cold-read reader fault after {READER_FAULT_TRIES} reads: ");
+    assert!(error.to_string().starts_with(&prefix), "{error}");
   }
 }

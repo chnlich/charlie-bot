@@ -211,6 +211,13 @@ function standInForOfflineShell(context) {
   context.registerOfflineShellListingUrl = () => {};
   context.refreshStoredSessionCopies = () => {};
   context.warmReleaseShell = () => Promise.resolve({stored: true});
+  // The stored pieces of a first screen load for real (offline-shell-pieces.js), with no service worker behind them:
+  // each read finds no copy and each store is a no-op.
+  context.offlineShellSupported = () => false;
+  context.withOfflineShellWorker = () => Promise.resolve();
+  context.URL = URL;
+  context.location.href = 'http://localhost:8000/';
+  loadScripts(context, ['offline-shell-pieces.js']);
 }
 
 // usage.js loads between the chat and the sidebar modules on the page. These

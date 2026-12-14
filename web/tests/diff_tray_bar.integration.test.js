@@ -97,6 +97,8 @@ for (const size of WINDOW_SIZES) {
     try {
       await openFirstFile(page);
       await page.evaluate(`(${addCommentOnRow.toString()})(10, "first note")`);
+      // The folded tray carries a loading reason line until the target session loads, which exceeds the 8% height cap.
+      await until(() => page.evaluate(SEND_ENABLED), 'Send to be enabled');
       await settle();
       for (const where of ['top', 'middle']) {
         await measure(page, where, 'collapsed', `${sizeLabel}, 1 pending, ${where}, folded`);

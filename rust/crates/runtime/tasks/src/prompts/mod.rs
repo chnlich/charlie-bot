@@ -6,7 +6,7 @@
 //! 2. the segments of the registered turn contributions, in registration order;
 //! 3. each subtree rule from the root down to the node itself;
 //! 4. the node's own node rule;
-//! 5. the goal block: the parent session's Goal, then the session's own (`goal_segment`).
+//! 5. the goal block: the parent session's Goal as background only, then the session's own (`goal_segment`).
 //!
 //! Text that repeats is emitted once, at its first position, and each source of every repeat is merged there.
 //! Inputs, bindings and worktree facts are not managed instructions: the launch renders them separately.
@@ -41,7 +41,8 @@ pub use render::{
 pub use run_context::{ContextReadError, read_run_context};
 pub use snapshot::{PromptBlock, PromptSnapshot, SnapshotChange, assemble_snapshot, snapshot_change};
 pub use sources::{
-  ChainLink, OverlayError, RuleInputs, SessionGoals, build_segments, prompt_task_type, read_local_rule_body,
+  ChainLink, OverlayError, PARENT_GOAL_LABEL, RuleInputs, SessionGoals, build_segments, prompt_task_type,
+  read_local_rule_body,
 };
 
 /// The snapshot file a run directory holds (`SNAPSHOT_FILENAME`).

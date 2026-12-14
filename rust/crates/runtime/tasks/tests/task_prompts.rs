@@ -24,9 +24,9 @@ use charliebot_store::{
   StructuralBlockers, TaskCaller,
 };
 use charliebot_tasks::prompts::{
-  CoherentSnapshot, PromptEnv, PromptSnapshot, RuleInputs, SNAPSHOT_FILENAME, assemble_coherent_snapshot,
-  assemble_snapshot, build_segments, capture_prompt_chain, capture_session_goals, prompt_task_type, read_run_context,
-  resolve_launch_overlay,
+  CoherentSnapshot, PARENT_GOAL_LABEL, PromptEnv, PromptSnapshot, RuleInputs, SNAPSHOT_FILENAME,
+  assemble_coherent_snapshot, assemble_snapshot, build_segments, capture_prompt_chain, capture_session_goals,
+  prompt_task_type, read_run_context, resolve_launch_overlay,
 };
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
@@ -855,16 +855,16 @@ async fn the_goal_block_closes_each_role_prompt_with_the_goals_it_names() {
   );
   assert_eq!(
     goal_block_text(&harness.snapshot_for(&tree.mid, "manager_turn").await).as_deref(),
-    Some("Parent session's Goal: Root goal\nThis session's Goal: Mid goal")
+    Some(format!("{PARENT_GOAL_LABEL}: Root goal\nThis session's Goal: Mid goal").as_str())
   );
   assert_eq!(
     goal_block_text(&harness.snapshot_for(&tree.low, "manager_turn").await).as_deref(),
-    Some("Parent session's Goal: Mid goal\nThis session's Goal: not set"),
+    Some(format!("{PARENT_GOAL_LABEL}: Mid goal\nThis session's Goal: not set").as_str()),
     "the low manager has set no Goal"
   );
   assert_eq!(
     goal_block_text(&harness.snapshot_for(&tree.worker1, "work").await).as_deref(),
-    Some("Parent session's Goal: not set\nThis session's Goal: worker goal"),
+    Some(format!("{PARENT_GOAL_LABEL}: not set\nThis session's Goal: worker goal").as_str()),
     "a worker's own Goal comes from its task text"
   );
   let cold_snapshot = harness.snapshot_for(&cold.id, "work").await;

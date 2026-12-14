@@ -86,6 +86,7 @@ fn matrix() -> Vec<Case> {
   const NO_CHAIN: &[(&str, Option<&str>)] = &[];
   const THREE_NODES: &[(&str, Option<&str>)] =
     &[("root-session", Some("root_rule")), ("mid-session", None), ("leaf-session", Some("leaf_rule"))];
+  const UNDER_PARENT: &[(&str, Option<&str>)] = &[("root-session", None), ("worker-session", None)];
   const SHARED: &[(&str, Option<&str>)] = &[("root-session", Some("shared_rule")), ("leaf-session", None)];
   const NON_ASCII: &[(&str, Option<&str>)] = &[("root-session", Some("subtree_non_ascii"))];
   const THREE_BODIES: &[(&str, &str)] = &[
@@ -253,6 +254,16 @@ fn matrix() -> Vec<Case> {
       meta: worker("worker-session", "Worker", Some(REPO), Some("quick-edit")),
       overlay: None,
       chain: NO_CHAIN,
+      node_body: None,
+      host: None,
+      bodies: &[],
+    },
+    Case {
+      name: "scheduled_step_under_parent",
+      kind: "scheduled_step",
+      meta: worker("worker-session", "Worker", Some(REPO), Some("quick-edit")),
+      overlay: None,
+      chain: UNDER_PARENT,
       node_body: None,
       host: None,
       bodies: &[],

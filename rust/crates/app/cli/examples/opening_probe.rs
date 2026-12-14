@@ -152,7 +152,7 @@ fn code(page: &str, session_dir: &str) -> anyhow::Result<()> {
   let segments = cold_read_opening_terms::quoted_segments(&visible)?;
   let user_texts = cold_read_opening_terms::user_texts(&session_dirs, &segments, || Ok(()))?;
   let marked = cold_read_coined::marked_terms(opening)?;
-  let selection = cold_read_opening_terms::select(&visible, &vocabulary, &[], &marked, &user_texts)?;
+  let selection = cold_read_opening_terms::select(&visible, &vocabulary, &[], &marked, &user_texts, &[])?;
   let findings: Vec<&str> = selection.findings.iter().map(|term| term.text.as_str()).collect();
   println!("{}", json!({"findings": findings, "candidates": selection.candidate_texts()}));
   Ok(())

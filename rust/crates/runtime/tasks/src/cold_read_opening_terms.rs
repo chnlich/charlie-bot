@@ -17,6 +17,7 @@ use charliebot_store::chat_events;
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::cold_read_context;
 use crate::cold_read_segment::{everyday_phrase, is_dictionary_word, is_han, whole_segment_hits};
 use crate::reader_vocabulary::ReaderVocabulary;
 
@@ -354,6 +355,7 @@ pub fn select(
   proposed: &[String],
   marked: &[String],
   user_texts: &[String],
+  _fork_labels: &[String],
 ) -> anyhow::Result<Selection> {
   let quotes = quotes(visible)?;
   let masked = masked_text(visible, &quotes);
@@ -414,6 +416,7 @@ pub fn select(
     let agent_work = vocabulary.agent_work_terms.iter().any(|listed| listed.eq_ignore_ascii_case(&term.text));
     !agent_work && !exempt.contains(&term.text) && !glossed_at(visible, term.start + term.text.len())
   });
+  candidates.retain(|term| !cold_read_context::explained(visible, &term.text, term.start));
   // A marked term is decided by its first occurrence outside quotes, as a listed agent-work term is: a gloss after it
   // explains it, and a marked term without one reaches the judge, whatever its words. A marked known term is decided
   // from the vocabulary block. The everyday-phrase and dictionary filters stand for the proposal's terms only. An id is
@@ -511,7 +514,7 @@ mod tests {
   fn decided(visible: &str, marked: &[&str], user_texts: &[&str]) -> (Vec<String>, Vec<String>) {
     let marked: Vec<String> = marked.iter().map(|term| term.to_string()).collect();
     let user_texts: Vec<String> = user_texts.iter().map(|text| text.to_string()).collect();
-    let selection = select(visible, &vocabulary(), &[], &marked, &user_texts).unwrap();
+    let selection = select(visible, &vocabulary(), &[], &marked, &user_texts, &[]).unwrap();
     let findings = selection.findings.iter().map(|term| term.text.clone()).collect();
     (findings, selection.candidate_texts())
   }
@@ -576,10 +579,67 @@ mod tests {
   }
 
   #[test]
-  fn an_unfound_quote_is_a_finding_even_when_a_gloss_follows_it() {
+  fn an_unfound_quote_is_explained_when_a_gloss_follows_its_first_occurrence() {
     let (findings, candidates) = decided("「这台主机上有没有人用」（指主机）", &[], &[]);
+    assert!(findings.is_empty(), "{findings:?}");
+    assert!(candidates.is_empty(), "{candidates:?}");
+    // A later repeat of the quote does not change its first occurrence, which holds no gloss here.
+    let (findings, _) = decided("「这台主机上有没有人用」，之后「这台主机上有没有人用」（指主机）", &[], &[]);
     assert_eq!(findings, ["这台主机上有没有人用"]);
-    assert!(candidates.is_empty());
+    assert_eq!(decided("「这台主机上有没有人用」", &[], &[]).0, ["这台主机上有没有人用"]);
+  }
+
+  #[test]
+  fn an_unfound_quote_with_a_label_its_own_option_line_defines_is_explained() {
+    // The waiting genre's fork option line names its label with text after it and no gloss. The undo text repeats
+    // the label with a unit word, and that repeat is explained by the same definition.
+    let labels = ["管理会话也用 200K".to_string()];
+    let visible = "「管理会话也用 200K」这 12 个会话改回普通分组；撤销：回复“管理会话也用 200K token”，我再切回";
+    let selection = select(visible, &vocabulary(), &[], &[], &[], &labels).unwrap();
+    assert!(selection.findings.is_empty(), "{:?}", selection.failed(&[]));
+    // A label that no option line defines stays a finding, and so does a quote that holds no label.
+    let selection = select(visible, &vocabulary(), &[], &[], &[], &[]).unwrap();
+    assert_eq!(selection.failed(&[]), ["管理会话也用 200K", "管理会话也用 200K token"]);
+    let other = ["管理会话保持不限上限".to_string()];
+    let selection = select(visible, &vocabulary(), &[], &[], &[], &other).unwrap();
+    assert_eq!(selection.failed(&[]), ["管理会话也用 200K", "管理会话也用 200K token"]);
+  }
+
+  #[test]
+  fn a_number_in_a_unit_the_text_defined_is_explained_when_its_clause_gives_its_role() {
+    // Every set24 form: a number and its unit word, a bare number, a range and a sum; each clause gives its role.
+    let visible = "200K token 的上下文上限（一次对话最多装 200K token）。余量只有约 8–18K token，一份稍大的材料就会越线。\
+      压缩后第 1 次调用约 61K token，每次涨 44–49K token，一次涨约 59K token：第 3 次约 149–159K token，\
+      又一次约 179K token，之前模拟过上限约 161K token，压缩后第 1 次调用约 61K，推算第 3 次约 61 + 2×(44–49) = 149–159K token";
+    let (_, candidates) = decided(visible, &[], &[]);
+    assert_eq!(candidates, ["200K token"]);
+  }
+
+  #[test]
+  fn a_number_in_a_unit_the_text_did_not_define_or_with_no_role_stays_a_candidate() {
+    // M is defined nowhere in the text, and 6K's clause is empty: only the 200K definition stands.
+    let (_, candidates) = decided("200K token 的上限；之前模拟过约 40M token", &[], &[]);
+    assert!(candidates.contains(&"40M token".to_string()), "{candidates:?}");
+    let (_, candidates) = decided("200K token 的上限，6K", &[], &[]);
+    assert!(candidates.contains(&"6K".to_string()), "{candidates:?}");
+  }
+
+  #[test]
+  fn an_identifier_in_parentheses_after_the_noun_it_names_is_explained() {
+    let (_, candidates) = decided("12-14 失败那一轮（improve-decoupling）的实测", &[], &[]);
+    assert!(candidates.is_empty(), "{candidates:?}");
+  }
+
+  #[test]
+  fn an_identifier_that_a_naming_phrase_introduces_before_its_noun_is_explained() {
+    let (_, candidates) = decided("12-14 失败的、名为 improve-decoupling 的那一轮的实测", &[], &[]);
+    assert!(candidates.is_empty(), "{candidates:?}");
+  }
+
+  #[test]
+  fn a_bare_identifier_with_no_naming_noun_stays_a_candidate() {
+    let (_, candidates) = decided("（improve-decoupling）的实测；improve-decoupling 也是", &[], &[]);
+    assert_eq!(candidates, ["improve-decoupling"]);
   }
 
   #[test]
@@ -660,7 +720,7 @@ mod tests {
   #[test]
   #[ignore = "integration"]
   fn a_proposed_term_that_no_mark_holds_is_reported_and_never_a_candidate() {
-    let selection = select("方向文件只列三类问题", &vocabulary(), &["方向文件".to_string()], &[], &[]).unwrap();
+    let selection = select("方向文件只列三类问题", &vocabulary(), &["方向文件".to_string()], &[], &[], &[]).unwrap();
     assert_eq!(selection.reported_texts(), ["方向文件"]);
     assert!(selection.candidates.is_empty());
     assert!(selection.findings.is_empty());
@@ -672,7 +732,7 @@ mod tests {
     let visible = "「方向文件」之外，方向文件只列三类问题";
     let user_texts = ["请按方向文件处理".to_string()];
     let proposed = ["方向文件".to_string()];
-    let selection = select(visible, &vocabulary(), &proposed, &[], &user_texts).unwrap();
+    let selection = select(visible, &vocabulary(), &proposed, &[], &user_texts, &[]).unwrap();
     assert!(selection.reported.is_empty(), "{:?}", selection.reported_texts());
     assert!(selection.candidates.is_empty());
     assert!(selection.findings.is_empty());
@@ -682,11 +742,12 @@ mod tests {
   #[ignore = "integration"]
   fn a_proposed_term_that_a_mark_holds_is_a_candidate_and_known_or_agent_work_terms_are_not_reported() {
     let marked = ["方向文件".to_string()];
-    let selection = select("方向文件只列三类问题", &vocabulary(), &["方向文件".to_string()], &marked, &[]).unwrap();
+    let selection =
+      select("方向文件只列三类问题", &vocabulary(), &["方向文件".to_string()], &marked, &[], &[]).unwrap();
     assert_eq!(selection.candidate_texts(), ["方向文件"]);
     assert!(selection.reported.is_empty());
     let proposed = ["CharlieBot".to_string(), "take off".to_string(), "line".to_string()];
-    let selection = select("CharlieBot 的 take off 与 line", &vocabulary(), &proposed, &[], &[]).unwrap();
+    let selection = select("CharlieBot 的 take off 与 line", &vocabulary(), &proposed, &[], &[], &[]).unwrap();
     assert!(selection.reported.is_empty(), "{:?}", selection.reported_texts());
   }
 
@@ -695,7 +756,8 @@ mod tests {
   fn a_marked_known_term_reaches_the_judge_and_a_proposed_known_term_is_no_report() {
     let vocabulary = ReaderVocabulary { known_terms: vec!["take off".into(), "起飞".into()], ..vocabulary() };
     let marked = ["起飞".to_string(), "take off".to_string()];
-    let selection = select("现在起飞，take off 之后再看", &vocabulary, &["起飞".to_string()], &marked, &[]).unwrap();
+    let selection =
+      select("现在起飞，take off 之后再看", &vocabulary, &["起飞".to_string()], &marked, &[], &[]).unwrap();
     assert!(selection.reported.is_empty(), "{:?}", selection.reported_texts());
     assert!(selection.findings.is_empty());
     assert_eq!(selection.candidate_texts(), ["起飞", "take off"]);
@@ -703,7 +765,7 @@ mod tests {
 
   #[test]
   fn an_unclosed_quote_mark_is_an_error() {
-    assert!(select("「没有结束", &vocabulary(), &[], &[], &[]).is_err());
+    assert!(select("「没有结束", &vocabulary(), &[], &[], &[], &[]).is_err());
   }
 
   #[test]
@@ -755,7 +817,7 @@ mod tests {
   #[test]
   #[ignore = "integration"]
   fn the_failures_come_back_in_order_of_first_occurrence_across_code_and_judge() {
-    let selection = select("放行的 ext-4 与「不转告」", &vocabulary(), &[], &["ext-4".to_string()], &[]).unwrap();
+    let selection = select("放行的 ext-4 与「不转告」", &vocabulary(), &[], &["ext-4".to_string()], &[], &[]).unwrap();
     assert_eq!(selection.candidate_texts(), ["ext-4"]);
     assert_eq!(selection.failed(&["ext-4".to_string()]), ["放行", "ext-4", "不转告"]);
     assert_eq!(selection.failed(&[]), ["放行", "不转告"]);
@@ -818,7 +880,7 @@ mod tests {
   #[ignore = "integration"]
   fn a_proposed_everyday_phrase_or_dictionary_word_is_no_report_and_a_noun_phrase_is() {
     let proposed = ["设计保持简单".to_string(), "退避".to_string(), "方向文件".to_string()];
-    let selection = select("设计保持简单，退避，方向文件", &vocabulary(), &proposed, &[], &[]).unwrap();
+    let selection = select("设计保持简单，退避，方向文件", &vocabulary(), &proposed, &[], &[], &[]).unwrap();
     assert_eq!(selection.reported_texts(), ["方向文件"]);
   }
 

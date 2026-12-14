@@ -20,6 +20,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::cold_read_context;
+use crate::cold_read_identifier::{DASHES, identifier_shaped};
 use crate::cold_read_segment::{everyday_phrase, is_dictionary_word, is_han, whole_segment_hits};
 use crate::reader_vocabulary::ReaderVocabulary;
 
@@ -29,8 +30,6 @@ const GLOSS_OPENERS: [char; 4] = ['(', '（', ':', '：'];
 const QUOTE_PAIRS: [(char, char); 2] = [('「', '」'), ('“', '”')];
 /// The marks that split a quoted span into segments: the ellipsis and three ASCII periods.
 const ELLIPSES: [&str; 2] = ["…", "..."];
-/// The marks that a Latin term may hold beside its letters and digits.
-const DASHES: [char; 2] = ['-', '–'];
 /// The most Latin words that one phrase joins. A longer run of words is prose, and only its identifier-shaped words
 /// stand.
 const MAX_PHRASE_WORDS: usize = 3;
@@ -282,13 +281,6 @@ fn is_id_shaped(word: &str) -> bool {
 /// The byte ranges of the session ids and commit hashes in `text`, in order.
 fn id_spans(text: &str) -> Vec<(usize, usize)> {
   latin_words(text).into_iter().filter(|&(start, end)| is_id_shaped(&text[start..end])).collect()
-}
-
-/// Whether a Latin word looks like an identifier: it holds a digit or a dash, or a capital letter after its first one.
-pub(crate) fn identifier_shaped(word: &str) -> bool {
-  word
-    .char_indices()
-    .any(|(index, c)| c.is_ascii_digit() || DASHES.contains(&c) || (index > 0 && c.is_ascii_uppercase()))
 }
 
 /// Whether a Latin word is one letter. Such a word is never a candidate: a single letter names no term.

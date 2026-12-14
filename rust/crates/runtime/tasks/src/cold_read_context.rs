@@ -4,7 +4,7 @@
 //! naming phrase and before 的.
 //! `cold_read_opening_terms::select` asks each candidate's first occurrence, so one text gets one decision.
 
-use crate::cold_read_opening_terms::identifier_shaped;
+use crate::cold_read_identifier::identifier_shaped;
 use crate::cold_read_segment::is_han;
 
 /// The characters that end a sentence. A number's role is the wording between the last one and the number.

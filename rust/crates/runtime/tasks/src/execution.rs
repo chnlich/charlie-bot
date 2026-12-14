@@ -6,6 +6,7 @@ mod disk;
 mod failover;
 mod launch;
 mod launch_decision;
+mod launch_not_found;
 mod launch_types;
 mod manager_continuation;
 mod model;
@@ -290,7 +291,7 @@ impl TaskExecutionAdapter {
       return Ok(Some(run_id));
     }
     if let Some(key) = scheduled {
-      self.schedule_launch(key.0.clone(), key.1.clone(), None);
+      self.schedule_launch(key.0.clone(), key.1.clone(), None, None);
     }
     Ok(Some(run_id))
   }
@@ -630,7 +631,7 @@ impl SequenceExecutor for TaskExecutionAdapter {
       let (sender, _) = watch::channel(None);
       state.settlements.insert(key, sender);
       drop(state);
-      self.schedule_launch(session_id.to_string(), run_id.to_string(), prompt.map(str::to_string));
+      self.schedule_launch(session_id.to_string(), run_id.to_string(), prompt.map(str::to_string), None);
       Ok(())
     })
   }

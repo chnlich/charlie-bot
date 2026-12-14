@@ -1,6 +1,7 @@
 //! Chat message, chat cancel, retry, and run cancel routes.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use axum::Router;
 use axum::body::Body;
@@ -590,6 +591,7 @@ async fn delegate_bound_round(
       Default::default(),
     )
     .await?;
+  let created_at = Instant::now();
   if round.session_backend.is_some() {
     let member = serde_json::Map::from_iter([(model_pool::POOL_MEMBER_FIELD.to_string(), json!(round.run_backend))]);
     features.store.update_task_slot_fields_locked(&guard, &child.id, model_pool::OWNER, member).await?;
@@ -630,7 +632,7 @@ async fn delegate_bound_round(
   features.store.register_run_locked(&guard, &child.id, record, task_spec_text.as_deref()).await?;
   drop(guard);
   let adapter = Arc::clone(&runtime.adapter);
-  adapter.launch(&child.id, &run_id)?;
+  adapter.launch_created_at(&child.id, &run_id, created_at)?;
   let mut task_event = json!({
     "type": event_types::TASK_DELEGATED,
     "thread_id": run_id,
@@ -700,6 +702,7 @@ async fn delegate_task_tree(
   features.store.runtime_gate(&create_request, &caller)?;
   let guard = features.store.control_lock().await;
   let child = features.store.create_task_locked(&guard, create_request, caller, Default::default()).await?;
+  let created_at = Instant::now();
   let state = features.store.task_state(&child.id)?;
   // A reused request id replays its child only with the backend and spec the child was created with; a request that
   // differs in either starts nothing. The backend compared is the one this request resolves to, so an omitted flag
@@ -776,7 +779,7 @@ async fn delegate_task_tree(
   }
   drop(guard);
   let adapter = Arc::clone(&runtime.adapter);
-  adapter.launch(&child.id, &run_id)?;
+  adapter.launch_created_at(&child.id, &run_id, created_at)?;
   let mut task_event = json!({
     "type": charliebot_core::event_types::TASK_DELEGATED,
     "thread_id": run_id,
@@ -2368,3 +2371,7 @@ mod tests {
     .await;
   }
 }
+
+#[cfg(test)]
+#[path = "bound_round_launch_tests.rs"]
+mod bound_round_launch_tests;

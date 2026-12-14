@@ -4,6 +4,7 @@
 use super::disk::*;
 use super::failover::*;
 use super::launch_decision::LaunchDecision;
+use super::launch_not_found;
 use super::launch_types::LaunchSettlement;
 use super::model::*;
 use super::support::*;
@@ -28,12 +29,22 @@ use charliebot_store::run_records::{
 use charliebot_store::{StoreError, StoreResult};
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
 impl TaskExecutionAdapter {
   /// Schedule a registered run once.
   pub fn launch(&self, session_id: &str, run_id: &str) -> StoreResult<()> {
+    self.launch_with_created_at(session_id, run_id, None)
+  }
+
+  /// Schedule a registered run once. `created_at` is when the run's session create call returned; a launch that then
+  /// finds the session missing logs its state with the milliseconds since that instant.
+  pub fn launch_created_at(&self, session_id: &str, run_id: &str, created_at: Instant) -> StoreResult<()> {
+    self.launch_with_created_at(session_id, run_id, Some(created_at))
+  }
+
+  fn launch_with_created_at(&self, session_id: &str, run_id: &str, created_at: Option<Instant>) -> StoreResult<()> {
     let key = (session_id.to_string(), run_id.to_string());
     let mut state = self.launches.lock().expect("task execution launch state is not poisoned");
     if state.inflight.contains(&key) {
@@ -43,7 +54,7 @@ impl TaskExecutionAdapter {
     let (sender, _) = watch::channel(None);
     state.settlements.insert(key, sender);
     drop(state);
-    self.schedule_launch(session_id.to_string(), run_id.to_string(), None);
+    self.schedule_launch(session_id.to_string(), run_id.to_string(), None, created_at);
     Ok(())
   }
 
@@ -166,7 +177,13 @@ impl TaskExecutionAdapter {
     Ok(())
   }
 
-  pub(super) fn schedule_launch(&self, session_id: String, run_id: String, prompt: Option<String>) {
+  pub(super) fn schedule_launch(
+    &self,
+    session_id: String,
+    run_id: String,
+    prompt: Option<String>,
+    created_at: Option<Instant>,
+  ) {
     let key = (session_id.clone(), run_id.clone());
     let mut state = self.launches.lock().expect("task execution launch state is not poisoned");
     if state.let_go {
@@ -187,6 +204,18 @@ impl TaskExecutionAdapter {
             error.downcast_ref::<TurnLetGo>().is_some() || error.downcast_ref::<TurnCancelled>().is_some();
           if !shutdown_cancelled {
             tracing::error!(target: "charliebot_tasks", session_id, run_id, error = %error, "task_run_execution_failed");
+            if error
+              .downcast_ref::<StoreError>()
+              .is_some_and(|store_error| matches!(store_error, StoreError::NotFound(_)))
+            {
+              launch_not_found::log_session_not_found(
+                &adapter.features.store,
+                &session_id,
+                &run_id,
+                created_at,
+                &error,
+              );
+            }
           }
           if is_out_of_space_error(error.as_ref()) {
             adapter.note_launch_out_of_space(&session_id, &run_id);

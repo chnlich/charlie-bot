@@ -57,9 +57,16 @@ side_record_refuse() {
   return 1
 }
 
+# side_record_first_screen_verdict <output dir>: succeed when the directory holds a first-screen verdict, the timeline
+# that ux-first-screen.mjs writes once the judge has a verdict for each window size (first-screen-verdict.mjs).
+side_record_first_screen_verdict() {
+  node "$(dirname -- "${BASH_SOURCE[0]}")/first-screen-verdict.mjs" "$1"
+}
+
 # side_record_check_one <evidence dir> <record name>: pass when the named record is complete. A complete record has one
-# commit, one binary_sha256, an output directory that holds at least one entry, and an exit_status of 0. Its optional
-# usage_ledger_weeks, when present, is a whole number.
+# commit, one binary_sha256, an output directory that holds at least one entry, and an exit_status of 0. A first-screen
+# side's record is complete at exit 1 too, when its output holds the verdict of each size: exit 1 is that side's
+# finding. Its optional usage_ledger_weeks, when present, is a whole number.
 side_record_check_one() {
   local dir=$1 name=$2 file key value output
   local -A field=()
@@ -89,7 +96,13 @@ side_record_check_one() {
   [[ -n $(find "$output" -mindepth 1 -print -quit) ]] \
     || { side_record_refuse "$name" "the raw output location is empty: $output"; return 1; }
   [[ -n ${field[exit_status]+x} ]] || { side_record_refuse "$name" "no exit_status: the side did not end"; return 1; }
-  [[ ${field[exit_status]} == 0 ]] || { side_record_refuse "$name" "the side exited ${field[exit_status]}"; return 1; }
+  if [[ ${field[exit_status]} == 1 ]]; then
+    side_record_first_screen_verdict "$output" \
+      || { side_record_refuse "$name" "the side exited 1 and its output holds no first-screen verdict"; return 1; }
+  elif [[ ${field[exit_status]} != 0 ]]; then
+    side_record_refuse "$name" "the side exited ${field[exit_status]}"
+    return 1
+  fi
   if [[ -n ${field[usage_ledger_weeks]+x} && ! ${field[usage_ledger_weeks]} =~ ^-?[0-9]+$ ]]; then
     side_record_refuse "$name" "the week shift is not a whole number: ${field[usage_ledger_weeks]}"
     return 1

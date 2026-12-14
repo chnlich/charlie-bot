@@ -569,6 +569,8 @@ The round's evidence directory holds each cited run's result files under `extra/
 The merge gate refuses a `Poor-network run:` line when those result files are absent from the evidence directory, or when they record a different commit for that side, and it names the line in its refusal.
 The sentence that states a figure names the side that produced it.
 Each cited side record is complete, and its raw output location holds the side's output.
+A first-screen side that exits 1 is complete as well, when its output holds the judge's verdict for each window size: exit 1 is that side's finding, and exit 2 (the check did not run) is refused.
+A pull request that cites such a record lists each side's findings in its body, and the review judges whether the after side is free of the findings the fix targets.
 A ready pull request names at least one side record when the round's evidence directory holds side records.
 Step 9 carries the evidence files to the user.
 

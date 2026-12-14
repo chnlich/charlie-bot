@@ -685,6 +685,52 @@ test('the record check refuses a cited record of a side that exited non-zero', (
   assert.match(side.stderr, /the side exited 4/);
 });
 
+// writeFirstScreenVerdict: the judge's timeline in a side's output directory, one size per verdict, as
+// ux-first-screen.mjs writes it. A null verdict stands for a size the judge did not finish.
+function writeFirstScreenVerdict(record, verdicts) {
+  const sizes = verdicts.map((verdict, index) => ({ size: `${800 + index}x900`, verdict }));
+  const timeline = { view: '/?session=x', quiet_ms: 3000, bound_ms: 30000, sizes };
+  fs.writeFileSync(
+    path.join(recordFields(record).output, 'first-screen.json'),
+    `${JSON.stringify(timeline, null, 2)}\n`,
+  );
+}
+
+test('the record check passes a first-screen record that exited 1, once its output holds each size verdict', () => {
+  const run = newRound('first-screen-finding');
+  const binary = binaryOf('server-first-screen-finding', 'server build\n');
+  assert.equal(runSide({ run, binary, label: 'finding', status: 1 }).status, 1);
+  const [record] = sideRecords(run);
+  writeFirstScreenVerdict(record, ['settled', 'finding']);
+  assert.equal(checkBody(run, [path.basename(record)], 0).status, 0);
+  assert.equal(checkBody(run, [path.basename(record)], 1).status, 0);
+});
+
+test('the record check refuses an exit 1 record whose output holds no complete first-screen verdict', () => {
+  const run = newRound('exit-one-refused');
+  const binary = binaryOf('server-exit-one-refused', 'server build\n');
+  assert.equal(runSide({ run, binary, label: 'other-kind', status: 1 }).status, 1);
+  const [record] = sideRecords(run);
+  const none = checkBody(run, [path.basename(record)], 0);
+  assert.equal(none.status, 1);
+  assert.match(none.stderr, /the side exited 1 and its output holds no first-screen verdict/);
+  writeFirstScreenVerdict(record, ['settled', null]);
+  const partial = checkBody(run, [path.basename(record)], 0);
+  assert.equal(partial.status, 1);
+  assert.match(partial.stderr, /the side exited 1 and its output holds no first-screen verdict/);
+});
+
+test('the record check refuses a first-screen record that exited 2, even with a verdict in its output', () => {
+  const run = newRound('first-screen-exit-two');
+  const binary = binaryOf('server-first-screen-exit-two', 'server build\n');
+  assert.equal(runSide({ run, binary, label: 'not-run', status: 2 }).status, 2);
+  const [record] = sideRecords(run);
+  writeFirstScreenVerdict(record, ['settled']);
+  const side = checkBody(run, [path.basename(record)], 0);
+  assert.equal(side.status, 1);
+  assert.match(side.stderr, /the side exited 2/);
+});
+
 test('the record check refuses a timed-out record, which has no binary digest', async () => {
   const release = await holdLock();
   try {

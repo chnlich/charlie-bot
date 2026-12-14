@@ -110,6 +110,38 @@ test('one insert with no completion line shown is a finding', () => {
   assert.ok(verdict.reasons.some((reason) => reason.startsWith('missing completion signal')));
 });
 
+// The completion step alone, as the page makes it: the line shows from the paint, and one run inserts the missed
+// message, scrolls to the bottom and hides the line. The frame paints that run. Nothing else changes, so the side
+// exits 0. A second scroll after the frame is a jump, and the side exits 1.
+const completionStep = (...later) => [
+  paint,
+  { t: 0, run: 1, kind: 'line', shown: true },
+  {
+    t: 10,
+    run: 2,
+    kind: 'list',
+    inserted: 1,
+    rewritten: 0,
+    rewritten_keys: [],
+    outside: [],
+    inserted_ids: ['allowed-insert'],
+  },
+  { t: 10, run: 2, kind: 'scroll', from: 0, to: 400, bottom_gap_px: 0 },
+  { t: 10, run: 2, kind: 'line', shown: false },
+  { t: 12, run: 2, kind: 'frame', scroll_top: 400, scroll_height: 900, client_height: 500 },
+  ...later,
+];
+test('a warm open whose only change is the completion step exits 0, and a scroll jump after it exits 1', () => {
+  const settled = judgeEvents(completionStep());
+  assert.equal(settled.verdict, 'settled');
+  assert.equal(settled.allowed_insert_ms, 10);
+  assert.equal(exitStatusOf([settled]), 0);
+  const jump = judgeEvents(completionStep({ t: 20, run: 3, kind: 'scroll', from: 400, to: 300, bottom_gap_px: 120 }));
+  assert.equal(jump.verdict, 'finding');
+  assert.equal(countKind(jump, 'scroll'), 1);
+  assert.equal(exitStatusOf([jump]), 1);
+});
+
 test('the copy paint at 144.7 ms follows a placeholder at 80 ms', () => {
   const placeholder = recordedEvents.find((event, index) => index < paintIndex && event.kind === 'list');
   const copyPaint = recordedEvents[paintIndex];

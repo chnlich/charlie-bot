@@ -3,7 +3,8 @@
 //! The task-tree route lists every session, roots and children alike, archived ones included. The listed sessions must
 //! be the manifest's sessions (see `session_count_mismatches`). A search home also holds the archived match sets that
 //! the manifest does not list; `search_match_set_ids` recognizes them, and they are counted apart from the manifest's
-//! sessions. The newest chat message is read from the events route of the largest manager session and of two that the
+//! sessions. The manifest's event bytes must equal its session rows plus the archive files on disk (see `event_bytes`).
+//! The newest chat message is read from the events route of the largest manager session and of two that the
 //! manifest seed picks. Each scheduled task of the manifest must be listed by the task route, unbroken and bound to the
 //! manifest's session.
 
@@ -28,6 +29,7 @@ use tokio::runtime::Builder;
 
 use crate::Shape;
 use crate::declared_files;
+use crate::event_bytes;
 use crate::manifest::{MANIFEST_NAME, Manifest, ManifestSession};
 use crate::rng::Rng;
 use crate::task_tree::is_imported_chat;
@@ -59,9 +61,11 @@ pub fn check(output: &Path, base_url: &str) -> Result<CheckOutcome> {
   let checked = checked_sessions(&manifest);
   let match_sets = search_match_set_ids(output, &manifest)?;
   let runtime = Builder::new_current_thread().enable_all().build().context("cannot start the HTTP runtime")?;
-  let counted_dirs = session_dirs_in(output)? - match_sets.len();
+  let session_dirs = session_dir_paths(output)?;
+  let counted_dirs = session_dirs.len() - match_sets.len();
   let mut failures = session_count_field_mismatches(&manifest, counted_dirs);
   failures.extend(declared_files::mismatches(output, &manifest));
+  failures.extend(event_bytes::mismatches(&session_dirs, &manifest)?);
   failures.extend(runtime.block_on(read_back(&manifest, &checked, base, &headers, &match_sets))?);
   if !failures.is_empty() {
     for failure in &failures {
@@ -115,14 +119,10 @@ fn session_count_field_mismatches(manifest: &Manifest, home_sessions: usize) -> 
   vec![format!("session count: manifest {}, home {home_sessions} session directories", manifest.session_count)]
 }
 
-/// The number of session directories of `home`, the search shape's match sets included. A session directory is one
-/// that holds a session's `metadata.json`, except the imported chat of the task-tree shape, which `generate` writes
-/// beside the manifest's sessions. The cron, worktree and request directories hold none.
-pub(crate) fn session_dirs_in(home: &Path) -> Result<usize> {
-  Ok(session_dir_paths(home)?.len())
-}
-
-fn session_dir_paths(home: &Path) -> Result<Vec<PathBuf>> {
+/// The session directories of `home`, the search shape's match sets included. A session directory is one that holds a
+/// session's `metadata.json`, except the imported chat of the task-tree shape, which `generate` writes beside the
+/// manifest's sessions. The cron, worktree and request directories hold none.
+pub(crate) fn session_dir_paths(home: &Path) -> Result<Vec<PathBuf>> {
   let entries = fs::read_dir(home).with_context(|| format!("cannot read {}", home.display()))?;
   let mut paths = Vec::new();
   for entry in entries {
@@ -455,7 +455,7 @@ mod tests {
     }
     fs::create_dir_all(home.join(".cron.d")).expect("a cron directory");
     fs::write(home.join("manifest.json"), "{}").expect("a manifest file");
-    assert_eq!(session_dirs_in(home).expect("the home count"), 2);
+    assert_eq!(session_dir_paths(home).expect("the home count").len(), 2);
   }
 
   #[test]
@@ -476,7 +476,25 @@ mod tests {
       .filter(|path| !manifest.sessions.iter().any(|session| path.ends_with(&session.id)))
       .count();
     assert_eq!(unlisted, 1, "the imported chat is the one session directory that the manifest does not list");
-    let failures = session_count_field_mismatches(&manifest, session_dirs_in(&home).expect("the home count"));
+    let failures = session_count_field_mismatches(&manifest, session_dir_paths(&home).expect("the home count").len());
+    assert!(failures.is_empty(), "{failures:?}");
+  }
+
+  #[test]
+  #[ignore = "integration"]
+  fn a_task_tree_home_with_archive_files_passes_the_byte_check() {
+    // The 2000-session plan writes archive files, which the home's total must count; the 12-session home writes none.
+    // The 1/1000 scale keeps the write to a few seconds.
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let home = dir.path().join("home");
+    fs::create_dir(&home).expect("the home directory");
+    task_tree::write_home(&home, &home, 2000, 1, Language::Mixed, Shape::TaskTree, crate::DATA_VERSION, 1.0 / 1000.0)
+      .expect("the task-tree home");
+    let manifest = Manifest::read(&home).expect("the manifest");
+    let session_dirs = session_dir_paths(&home).expect("the home count");
+    let archived = session_dirs.iter().filter(|dir| layout::archives_dir(dir).is_dir()).count();
+    assert!(archived > 0, "the plan takes an archive, so the byte check reads one");
+    let failures = event_bytes::mismatches(&session_dirs, &manifest).expect("the byte check");
     assert!(failures.is_empty(), "{failures:?}");
   }
 

@@ -79,7 +79,7 @@ fn the_version_18_home_counts_its_fixture_session_and_resets() {
   let manifest = crate::manifest::Manifest::read(&home).expect("the manifest");
   assert_eq!(manifest.session_count, 44, "the 43 planned sessions and the fixture");
   assert_eq!(manifest.sessions.len(), 44, "the manifest lists the fixture");
-  assert_eq!(crate::check::session_dirs_in(&home).expect("the home count"), manifest.session_count);
+  assert_eq!(crate::check::session_dir_paths(&home).expect("the home count").len(), manifest.session_count);
   reset(&home, false).expect("the version 18 home resets");
 
   let fixture = manifest.sessions.last().expect("the manifest lists the fixture last");

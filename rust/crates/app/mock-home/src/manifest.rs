@@ -55,6 +55,9 @@ pub struct Manifest {
   /// The planned sessions and the version 18 fixture session. The task-tree shape's imported chat is a session
   /// directory that the count leaves out.
   pub session_count: usize,
+  /// The home's event bytes: the sum of each session's `event_log_bytes` in `sessions`, plus the size of each archive
+  /// file under each session directory's `data/archives`, the `chat_events.*.jsonl` files that hold a session's first
+  /// events. The check fails when the total differs from that sum (see `event_bytes`). The imported chat is in neither.
   pub event_log_bytes: u64,
   pub sessions: Vec<ManifestSession>,
   #[serde(default, skip_serializing_if = "Shape::is_default")]
@@ -74,6 +77,8 @@ pub struct Manifest {
 #[derive(Serialize, Deserialize)]
 pub struct ManifestSession {
   pub id: String,
+  /// The bytes of the session's live `data/chat_events.jsonl` as `generate` wrote it, replies and artifact cards
+  /// included. The session's archive files are not in this row: the manifest's top-level `event_log_bytes` adds them.
   pub event_log_bytes: u64,
   /// The checkpoint that the session's newest chat message holds. A worker's transcript is built from its run files,
   /// and a worker without a run serves no message, so a worker's entry holds `None` and the check does not read it.

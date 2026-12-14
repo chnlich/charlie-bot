@@ -87,6 +87,10 @@ function registerHighlightRoot(root) {
 
 function flushDeferredCodeHighlights() {
   if (!deferredBlocks.size) return;
+  if (!highlightReady()) {
+    requestHighlight(scheduleCodeHighlightFlush);
+    return;
+  }
   // The flush swaps the highlighted bytes into every marker the document and
   // the registered roots still hold. The turn-engine prerenders atoms detached
   // and holds the fragment alive until the segment materializes, so a root
@@ -111,10 +115,12 @@ function flushDeferredCodeHighlights() {
     // The memo swap rides the same first build: plainBlock embeds the record's
     // unique id, so a later pass can never find it again.
     if (rec.settledBlock === undefined) {
-      const run = () => (rec.lang
-        ? hljs.highlight(rec.code, { language: rec.lang }).value
+      // The deferred render kept the raw language, because no library existed to resolve it then.
+      const lang = (rec.lang && hljs.getLanguage(rec.lang)) ? rec.lang : '';
+      const run = () => (lang
+        ? hljs.highlight(rec.code, { language: lang }).value
         : hljs.highlightAuto(rec.code).value);
-      rec.highlighted = cachedHighlight(rec.lang, rec.code, run);
+      rec.highlighted = cachedHighlight(lang, rec.code, run);
       rec.settledBlock = codeBlockHtml(rec.displayLang, rec.isMarkdown, rec.highlighted, null);
       const cached = proseParseCache.get(rec.text);
       if (cached !== undefined && cached.includes(rec.plainBlock)) {
@@ -329,10 +335,12 @@ function closeTextModal() {
 // no open can complete before this script runs (markdown-renderer.js loads
 // before last-state.js, which is the only dispatcher).
 (function warmHighlighterAtIdle() {
-  if (typeof hljs === 'undefined' || typeof hljs.highlightAuto !== 'function') return;
   if (typeof requestIdleCallback !== 'function') return;
   if (typeof document !== 'object' || typeof document.addEventListener !== 'function') return;
   document.addEventListener('charliebot:page-current', function() {
+    // The library loads only when a code block asks for it (highlight-lazy.js). A page without one at page-current
+    // warms nothing, and its first flush pays the grammar compile.
+    if (!highlightReady()) return;
     requestIdleCallback(function() {
       hljs.highlightAuto('Some prose line here.\n\n```\nconst x = 1;\n```\n\nMore prose follows.\n');
     }, { timeout: 2000 });

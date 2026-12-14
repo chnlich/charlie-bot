@@ -257,7 +257,7 @@ function loadArtifactsScript(opts) {
   const context = {
     SESSION_ID,
     escapeHtml,
-    hljs: {highlight: (value) => ({value: escapeHtml(value)})},
+    hljs: {highlight: (value) => ({value: escapeHtml(value)}), highlightAuto: (value) => ({value: escapeHtml(value)})},
     localStorage: {getItem: () => null, setItem: () => {}},
     window: {addEventListener: () => {}, SESSIONS_ROOT, location: {href: o.pageUrl || PAGE_URL}},
     console: {warn: () => {}, error: () => {}},
@@ -283,7 +283,7 @@ function loadArtifactsScript(opts) {
   context.Chat = {registerMessagePostProcessor: () => {}, activeTurnEngineFor: () => null};
   vm.createContext(context);
   runIconModule(context);
-  loadScripts(context, ['chat/namespace.js', 'chat/file-links.js']);
+  loadScripts(context, ['highlight-lazy.js', 'chat/namespace.js', 'chat/file-links.js']);
   vm.runInContext(ARTIFACT_CARDS_JS, context, {filename: 'artifact-cards.js'});
   return {context, requests};
 }

@@ -233,6 +233,32 @@ const FIRST_SCREEN_FIXTURES = {
   ...MARKER_FIXTURES,
   ...REFETCH_FIXTURES,
   ...FIT_FIXTURES,
+  // Replaces row 20 with a copy of itself 500 ms after the paint: a re-render with the same id, text and box, and no
+  // other change.
+  '/rerender-only': fixturePage(`${NEVER_SHOWN_LINE}<div id="messages" style="height:200px;overflow:auto">`
+    + `${identifiedRowsOf(1, 20)}</div>`, `setTimeout(() => {
+    const row = document.querySelector('[data-message-id="message-20"]');
+    row.replaceWith(row.cloneNode(true));
+  }, 500);`),
+  // Row 20 already holds a round-button group at paint; 500 ms later it replaces the group with an identical one, as
+  // attachRoundButtons does on every projection.
+  '/rerender-with-round-group': fixturePage(`${NEVER_SHOWN_LINE}<div id="messages" style="height:200px;overflow:auto">`
+    + `${identifiedRowsOf(1, 19)}`
+    + '<div data-message-id="message-20">row 20'
+    + '<div class="round-buttons" data-round-event-index="124">Buttons</div></div></div>', `setTimeout(() => {
+    const row = document.querySelector('[data-message-id="message-20"]');
+    const stale = row.querySelector('.round-buttons');
+    const fresh = stale.cloneNode(true);
+    stale.remove();
+    row.appendChild(fresh);
+  }, 500);`),
+  // Attaches a round-button group to a fixed-height row whose box does not grow when the group is added.
+  '/round-attach-fixed-height': fixturePage(`${NEVER_SHOWN_LINE}<div id="messages" style="height:200px;overflow:auto">`
+    + `${identifiedRowsOf(1, 19)}`
+    + '<div data-message-id="message-20" style="height:40px;overflow:hidden">row 20</div></div>', `setTimeout(() => {
+    document.querySelector('[data-message-id="message-20"]').insertAdjacentHTML('beforeend',
+      '<div class="round-buttons" data-round-event-index="124">Buttons</div>');
+  }, 500);`),
   // Attaches a round-button group, event 124, to row 20 500 ms after the paint, as the For-you projection attaches a
   // round's button group to the round's last reply. The list gets no other change.
   '/round-attach': fixturePage(`${NEVER_SHOWN_LINE}<div id="messages" style="height:200px;overflow:auto">`
@@ -479,6 +505,52 @@ test('the first-screen recorder passes a refetch whose re-rendered rows keep the
   const verdict = judgeFixture(record);
   assert.equal(verdict.verdict, 'settled');
   assert.notEqual(verdict.allowed_insert_ms, null);
+}));
+
+test('the first-screen recorder passes a page whose only change is an invisible re-render', {
+  timeout: 120000,
+}, () => withFixturePages(async (browser, origin) => {
+  const record = await recordFixture(browser, origin, '/rerender-only');
+  const rewrite = record.events.find((event) => event.kind === 'list' && event.rewritten > 0);
+  assert.equal(rewrite.rewritten_rerender, 1);
+  assert.equal(rewrite.rewritten_changed, 0);
+  const verdict = judgeFixture(record);
+  assert.equal(verdict.verdict, 'settled');
+  assert.deepEqual(verdict.changes, []);
+}));
+
+test('the first-screen recorder keeps an identical round-button group replacement as an invisible re-render', {
+  timeout: 120000,
+}, () => withFixturePages(async (browser, origin) => {
+  const record = await recordFixture(browser, origin, '/rerender-with-round-group');
+  const rewrite = record.events.find((event) => event.kind === 'list' && event.rewritten > 0);
+  assert.equal(rewrite.rewritten_rerender, 1);
+  assert.equal(rewrite.rewritten_changed, 0);
+  const verdict = judge(record, {
+    quietMs: FIXTURE_QUIET_MS,
+    boundMs: FIXTURE_BOUND_MS,
+    catchUpIds: [],
+    lastEventIndex: 124,
+  });
+  assert.equal(verdict.verdict, 'settled');
+  assert.deepEqual(verdict.changes, []);
+}));
+
+test('the first-screen recorder counts a round-button group added inside a fixed-height row', {
+  timeout: 120000,
+}, () => withFixturePages(async (browser, origin) => {
+  const record = await recordFixture(browser, origin, '/round-attach-fixed-height');
+  const rewrite = record.events.find((event) => event.kind === 'list' && event.rewritten > 0);
+  assert.equal(rewrite.rewritten_rerender, 0);
+  assert.equal(rewrite.rewritten_changed, 1);
+  const verdict = judge(record, {
+    quietMs: FIXTURE_QUIET_MS,
+    boundMs: FIXTURE_BOUND_MS,
+    catchUpIds: [],
+    lastEventIndex: 124,
+  });
+  assert.equal(verdict.verdict, 'finding');
+  assert.deepEqual(verdict.changes.map((change) => change.kind), ['rewrite']);
 }));
 
 test('the first-screen recorder names the round-button event that caused a rewrite of its reply', {

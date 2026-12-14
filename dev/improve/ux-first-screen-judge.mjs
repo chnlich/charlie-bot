@@ -8,10 +8,11 @@
 //     data-message-id of each added node that has one (an added node without one counts only in `inserted`),
 //     `rewritten` counts existing message nodes it removed, replaced or changed (`rewritten_keys` names up to five),
 //     `rewritten_rerender` counts the rewritten nodes that re-render the same data-message-id, text content and box
-//     geometry, and `rewritten_changed` counts the rewritten nodes that change what shows, not counting a node hidden
-//     through the run. `rewritten_causes` holds one entry per rewritten node: `event_index`, the smallest event index
-//     of a round-button group that the run added or removed in the node (null when none); `message_id`, the node's
-//     data-message-id when no such group changed and the node still shows (null when none); and `text_changed`,
+//     geometry with no round-button group added or removed, and `rewritten_changed` counts the rewritten nodes that
+//     change what shows, not counting a node hidden through the run. `rewritten_causes` holds one entry per rewritten
+//     node: `event_index`, the smallest event index of a round-button group that the run added or removed in the node
+//     (null when none); `message_id`, the node's data-message-id when no such group changed and the node still shows
+//     (null when none); and `text_changed`,
 //     whether the node's own text changed or the node is gone. `outside` names up to five elements the run changed
 //     that are not message nodes: an element added or removed at the list's top level, or a change to such an element.
 //     `outside_shown` counts the names in `outside` that show through the run. A run that inserts and rewrites is both
@@ -61,7 +62,11 @@
 //   5. Settled: the quiet window of quietMs starts when the last change, the completion signal and the mark's clearing
 //      have all happened, and it passes with no change. The mark may clear after the line. A line or mark still shown
 //      at boundMs, or a window that ends after boundMs, is a finding.
-//   6. A rewrite of an existing message node is attributed to the event that caused it, read from the page's ids
+//   6. A rewrite of an existing message node is a change only when it changes what shows. A run whose
+//      `rewritten_changed` is 0 holds only re-renders (the same id, text and box, with no round-button group added or
+//      removed) and hidden nodes, so its rewrites do not count, and it is not a newer frame. A list event without
+//      `rewritten_changed` (a recording from before the recorder counted it) counts all its rewrites, as its recorder
+//      did. A changed rewrite is attributed to the event that caused it, read from the page's ids
 //      (`rewritten_causes`). A cause above the open-time last event index (`lastEventIndex`), or a message id the
 //      server did not hold before the open (`catchUpIds`), is a live update: the rewrite does not count. A cause the
 //      server held before the open counts, except in the run of the allowed insert, where it is part of the catch-up
@@ -111,6 +116,10 @@ function listFits(frame) {
 
 // The cause of a rewrite that a recording names no cause for: nothing attributes it, so it counts.
 const UNATTRIBUTED = { event_index: null, message_id: null, text_changed: false };
+
+// The rewritten nodes of a list event that change what shows (rule 6). A recording without `rewritten_changed` counts
+// every rewrite, as its recorder did.
+const changedRewrites = (event) => event.rewritten_changed ?? event.rewritten;
 
 // How many rewrites of a run count (rule 6). A rewrite counts when its text changed or it has no cause. A cause is a
 // live update when its event index is above lastEventIndex, or when its message is one the server did not hold before
@@ -235,7 +244,7 @@ export function judge(record, { quietMs, boundMs, catchUpIds, lastEventIndex }) 
       const shownBeforeRun = lineShown;
       const hiddenNow = !shownBeforeRun;
       const atMs = rel(event.t);
-      if ((event.inserted > 0 || event.rewritten > 0) && !firstNewerFrameSeen) {
+      if ((event.inserted > 0 || changedRewrites(event) > 0) && !firstNewerFrameSeen) {
         firstNewerFrameSeen = true;
         lineShownBeforeFirstNewerFrame = shownBeforeRun;
         markerSetByFirstNewerFrame = !lineEverShownBeforeFirstNewerFrame
@@ -260,7 +269,8 @@ export function judge(record, { quietMs, boundMs, catchUpIds, lastEventIndex }) 
           changes.push({ at_ms: atMs, kind: 'insert', hidden: hiddenNow, inserted: event.inserted });
         }
       }
-      if (event.rewritten > 0 && !refetchRun) {
+      // A run of re-renders alone changes nothing shown, so its rewrites do not count (rule 6).
+      if (changedRewrites(event) > 0 && !refetchRun) {
         const counted = countedRewrites(event, {
           allowedRun: allowedInsertEvent === event,
           lastEventIndex,

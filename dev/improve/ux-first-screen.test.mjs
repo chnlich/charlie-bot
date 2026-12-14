@@ -13,7 +13,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { catchUpIdsOf, readOpenState, relayNewerEvent } from './ux-first-screen.mjs';
+import { catchUpIdsOf, exitStatusOf, readOpenState, relayNewerEvent } from './ux-first-screen.mjs';
 import { judge } from './ux-first-screen-judge.mjs';
 
 const QUIET_MS = 3000;
@@ -570,6 +570,73 @@ test('a message re-render counts only for a message the server held before the o
   assert.equal(heldRerender.verdict, 'finding');
   const liveRerender = judgeEvents(rewriteAroundInsert([messageCause('written-after-open')]), HELD_IDS);
   assert.equal(liveRerender.verdict, 'settled');
+});
+
+// The side's exit status for one size's verdict, as the check's main() computes it from the judge.
+const exitOf = (events, catchUpIds = []) => exitStatusOf([judgeEvents(events, catchUpIds)]);
+
+// A run of re-renders: each node keeps its id, text and box, so the run changes nothing shown (rewritten_changed 0).
+const rerenderRun = (causes, t, run) => ({
+  t,
+  run,
+  kind: 'list',
+  inserted: 0,
+  inserted_ids: [],
+  rewritten: causes.length,
+  rewritten_keys: causes.map((_, index) => `id:copy-${index}`),
+  rewritten_causes: causes,
+  rewritten_rerender: causes.length,
+  rewritten_changed: 0,
+  outside: [],
+  outside_shown: 0,
+});
+
+// A timeline whose only changes after the paint are invisible re-renders settles and exits 0. The re-renders are of a
+// message the server held and of a node with no cause; neither changes what shows.
+test('a warm open with only invisible re-renders settles and exits 0', () => {
+  const events = [
+    paint,
+    rerenderRun([messageCause('held-message-1'), UNATTRIBUTED_CAUSE], 10, 2),
+    rerenderRun([messageCause('held-message-1')], 20, 3),
+  ];
+  const verdict = judgeEvents(events, HELD_IDS);
+  assert.equal(verdict.verdict, 'settled');
+  assert.equal(verdict.changes_after_paint, 0);
+  assert.deepEqual(verdict.reasons, []);
+  assert.equal(exitOf(events, HELD_IDS), 0);
+});
+
+// Each change that shows is a finding and exits 1: a round-button group attached in a held event, a text change, a box
+// move of a message the server held, an insert, and a change to an element outside the messages.
+test('a visible change after the paint is a finding and exits 1', () => {
+  const groupAttached = [paint, rewriteRun([causeOf(124)], 10, 2)];
+  const textChanged = [paint, rewriteRun([{ event_index: 130, message_id: null, text_changed: true }], 10, 2)];
+  const boxMoved = [paint, rewriteRun([messageCause('held-message-1')], 10, 2)];
+  const inserted = [paint, listInsert(10, 2, ['new-message'])];
+  const containerChanged = [paint, {
+    t: 10,
+    run: 2,
+    kind: 'list',
+    inserted: 0,
+    inserted_ids: [],
+    rewritten: 0,
+    rewritten_keys: [],
+    outside: ['div#load-more-sentinel.flex'],
+    outside_shown: 1,
+  }];
+  const cases = [
+    [groupAttached, 'rewrite'],
+    [textChanged, 'rewrite'],
+    [boxMoved, 'rewrite'],
+    [inserted, 'insert'],
+    [containerChanged, 'list'],
+  ];
+  for (const [events, kind] of cases) {
+    const verdict = judgeEvents(events, HELD_IDS);
+    assert.equal(verdict.verdict, 'finding');
+    assert.deepEqual(verdict.changes.map((change) => change.kind), [kind]);
+    assert.equal(exitOf(events, HELD_IDS), 1);
+  }
 });
 
 // The open waits for the relayed run's round end. A fake session: the events route holds the messages the server wrote,

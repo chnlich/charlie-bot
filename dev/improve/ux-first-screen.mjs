@@ -19,9 +19,9 @@
 // The recorder runs in the page before its first script. Its MutationObserver takes one run per callback. Each run
 // records the change it makes to the message nodes of the chat list (`#messages`), with the data-message-id of each
 // node it inserts, and for each node it rewrites whether the rewrite re-renders it unchanged (the same data-message-id,
-// text content and box) or changes what shows, not counting a node hidden through the run, and the event that caused
-// it, read from the page: the event index of a round-button group the run added or removed in the node, else the
-// node's data-message-id; and to the list's other
+// text content and box, with no round-button group added or removed) or changes what shows, not counting a node hidden
+// through the run, and the event that caused it, read from the page: the event index of a round-button group the run
+// added or removed in the node, else the node's data-message-id; and to the list's other
 // elements, the first paint of message content (the stored copy, or the first rendered messages on a network open),
 // each scroll position and its gap to the list's bottom, each show and hide of `#catch-up-line` and of
 // `#freshness-mark`, each set and clear of the catch-up marker on the list (CATCH_UP_MARKER), and, for a run that
@@ -29,8 +29,11 @@
 // heights. It keeps recording to the bound, so a change after a quiet window still lands in the timeline.
 //
 // The output is one JSON file with a record per size. Exit 0: every size settles with no finding. Exit 1: a size is a
-// finding. Exit 2: the check could not run (usage, a page that is not the app, a copy that was not stored, a warm open
-// that did not paint from the copy, or a relay that added no event).
+// finding, a change that shows after the first paint (an insert, a rewrite that changes a node's text, box or
+// round-button groups, another list change, or a scroll jump). A re-render that shows the same id, text, box and
+// round-button groups is recorded but is not a finding.
+// Exit 2: the check could not run (usage, a page that is not the app, a copy that was not stored, a warm open that did
+// not paint from the copy, or a relay that added no event).
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -141,13 +144,17 @@ function recorder(boundMs, marker) {
     for (const group of copy.querySelectorAll(ROUND_GROUP)) group.remove();
     return copy.textContent;
   };
-  // The state a run keeps of a message node for the next run: the node, its data-message-id, its text, its box and
-  // whether it is hidden.
+  // The round-button groups a message node carries, as serialized HTML, so an identical replacement of a group stays a
+  // re-render while adding, removing or changing a group counts as a change even in a fixed-height row.
+  const groupsOf = (el) => [...el.querySelectorAll(ROUND_GROUP)].map((group) => group.outerHTML);
+  // The state a run keeps of a message node for the next run: the node, its data-message-id, its text, its box, its
+  // round-button groups and whether it is hidden.
   const stateOf = (el, container) => ({
     el,
     id: el.dataset.messageId,
     text: textOf(el),
     box: boxOf(el, container),
+    groups: groupsOf(el),
     hidden: isHidden(el),
   });
   // The event indexes of the round-button groups that a child-list change adds or removes, each named by its group.
@@ -160,9 +167,13 @@ function recorder(boundMs, marker) {
     }
     return indexes;
   };
-  // A re-render keeps the same data-message-id, text content and box geometry.
+  // A re-render keeps the same data-message-id, text content, box geometry and round-button groups: a group shows or
+  // hides its buttons even when the node's box does not grow (a fixed-height row), while replacing a node or group with
+  // the same round-button groups keeps it a re-render.
   const isRerender = (before, after) => before.id !== undefined && before.id === after.id
-    && before.text === after.text && before.box.every((value, i) => value === after.box[i]);
+    && before.text === after.text && before.box.every((value, i) => value === after.box[i])
+    && before.groups.length === after.groups.length
+    && before.groups.every((group, i) => group === after.groups[i]);
   let run = 0;
   // The message nodes the list held after the previous run, by key, each with the state stateOf gives it.
   let known = new Map();
@@ -611,6 +622,11 @@ async function checkSize(ctx, size) {
   }
 }
 
+// The side's exit status for the sizes' verdicts: 1 when a size is a finding, else 0.
+export function exitStatusOf(sizes) {
+  return sizes.some((result) => result.verdict === 'finding') ? 1 : 0;
+}
+
 // The command: runs the check at each window size and writes the timeline file. Returns the exit status.
 export async function main(argv) {
   const [baseUrl, view, senderSession, outFile, ...rest] = argv;
@@ -641,7 +657,7 @@ export async function main(argv) {
       console.log(`ux-first-screen: ${view} at ${result.size} is ${result.verdict}${detail}`);
     }
     console.log(`ux-first-screen: wrote ${outFile}`);
-    return sizes.some((result) => result.verdict === 'finding') ? 1 : 0;
+    return exitStatusOf(sizes);
   } catch (error) {
     console.error(`ux-first-screen: ${view}: ${error.message}`);
     return 2;

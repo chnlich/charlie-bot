@@ -246,7 +246,9 @@ pub fn trace_opening(host: &CliHost, opening: &str, session_dir: &Path) -> anyho
     cold_read_probe::budget_left(&budget, &[]).map(|_| ())
   })?;
   let marked = cold_read_coined::marked_terms(opening)?;
-  let selection = cold_read_opening_terms::select(&visible, &vocabulary, &proposed, &marked, &user_texts, &[])?;
+  let fork_labels = cold_read_opening_terms::fork_labels(opening)?;
+  let selection =
+    cold_read_opening_terms::select(&visible, &vocabulary, &proposed, &marked, &user_texts, &fork_labels)?;
   let findings: Vec<String> = selection.findings.iter().map(|term| term.text.clone()).collect();
   let reported = selection.reported_texts();
   let candidates = selection.candidate_texts();

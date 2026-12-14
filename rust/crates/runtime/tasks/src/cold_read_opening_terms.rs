@@ -120,6 +120,12 @@ fn segments(content: &str) -> Vec<&str> {
   parts.into_iter().map(str::trim).filter(|segment| !segment.is_empty()).collect()
 }
 
+/// The fork option labels of an opening: the names that its visible option lines define, read by the waiting genre's
+/// fork grammar. `select` takes them as the labels that quotes may repeat.
+pub fn fork_labels(opening: &str) -> anyhow::Result<Vec<String>> {
+  charliebot_html::fork_options::option_labels(opening)
+}
+
 /// Every segment of every quoted span of `visible`: the texts that the session logs are searched for.
 pub fn quoted_segments(visible: &str) -> anyhow::Result<Vec<String>> {
   let mut all = Vec::new();

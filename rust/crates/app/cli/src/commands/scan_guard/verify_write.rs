@@ -5,6 +5,7 @@
 
 mod git;
 
+use std::env::VarError;
 use std::path::Path;
 
 use charliebot_core::home::{CHARLIEBOT_HOME_ENV, explicit_charliebot_home};
@@ -34,7 +35,7 @@ pub(super) fn refusal(event: &Value) -> Result<Option<String>, String> {
   }
   let token = match std::env::var(RUN_TOKEN_ENV) {
     Ok(token) => token,
-    Err(std::env::VarError::NotPresent) => return Ok(None),
+    Err(VarError::NotPresent) => return Ok(None),
     Err(error) => return Err(format!("{RUN_TOKEN_ENV} is not valid text: {error}")),
   };
   let home = explicit_charliebot_home()

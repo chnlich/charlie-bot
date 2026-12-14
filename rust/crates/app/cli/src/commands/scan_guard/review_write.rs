@@ -3,6 +3,7 @@
 //! `## Expected Outputs`. Every other write target is refused before the tool runs. A run without a token, a non-review
 //! run, and a review run without a worktree pass untouched; a token that does not verify is an error, never a pass.
 
+use std::env::VarError;
 use std::path::{Path, PathBuf};
 
 use charliebot_core::config::sessions_dir_in;
@@ -46,7 +47,7 @@ pub(super) fn refusal(event: &Value) -> Result<Option<String>, String> {
   }
   let token = match std::env::var(RUN_TOKEN_ENV) {
     Ok(token) => token,
-    Err(std::env::VarError::NotPresent) => return Ok(None),
+    Err(VarError::NotPresent) => return Ok(None),
     Err(error) => return Err(format!("{RUN_TOKEN_ENV} is not valid text: {error}")),
   };
   let home = explicit_charliebot_home()

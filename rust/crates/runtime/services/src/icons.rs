@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::error::Error;
-use std::fmt::{self, Write as FmtWrite};
+use std::fmt::{self, Display, Formatter, Write as FmtWrite};
 use std::fs;
 use std::path::Path;
 
@@ -21,8 +21,8 @@ impl IconError {
   }
 }
 
-impl fmt::Display for IconError {
-  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Display for IconError {
+  fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
     formatter.write_str(&self.0)
   }
 }

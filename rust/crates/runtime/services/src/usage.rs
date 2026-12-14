@@ -3,6 +3,7 @@
 //! only those that the source defines.
 
 use std::collections::{HashMap, HashSet};
+use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -252,7 +253,7 @@ pub struct UsageOps {
 /// a file whose signature still holds. The capture computes the same text from a fresh stat to skip the source's
 /// read. A source whose signature covers more than one file, such as opencode's database with its WAL, builds its
 /// own form.
-pub fn file_signature(metadata: &std::fs::Metadata) -> String {
+pub fn file_signature(metadata: &Metadata) -> String {
   use std::os::unix::fs::MetadataExt;
   format!("{}:{}", timefmt::file_time_ns(metadata.mtime(), metadata.mtime_nsec()), metadata.len())
 }

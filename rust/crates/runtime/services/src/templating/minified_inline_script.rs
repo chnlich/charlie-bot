@@ -8,6 +8,7 @@
 
 use charliebot_core::text_repr::sha256_bytes_hex;
 use minijinja::{Error, ErrorKind};
+use std::env::VarError;
 
 /// The environment variable that turns the minified form on or off.
 pub const USE_MINIFIED_INLINE_JS: &str = "USE_MINIFIED_INLINE_JS";
@@ -28,13 +29,13 @@ pub fn enabled_from_env() -> bool {
   enabled_from_value(std::env::var(USE_MINIFIED_INLINE_JS))
 }
 
-fn enabled_from_value(value: Result<String, std::env::VarError>) -> bool {
+fn enabled_from_value(value: Result<String, VarError>) -> bool {
   match value {
     Ok(value) => {
       let value = value.trim();
       value != "0" && !value.eq_ignore_ascii_case("false")
     }
-    Err(std::env::VarError::NotPresent | std::env::VarError::NotUnicode(_)) => true,
+    Err(VarError::NotPresent | VarError::NotUnicode(_)) => true,
   }
 }
 

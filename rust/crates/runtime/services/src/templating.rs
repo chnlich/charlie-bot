@@ -14,6 +14,7 @@
 //! the static tree is inlined too. The file sits at the link, so the first paint never waits for a second request.
 
 use std::collections::HashMap;
+use std::fmt::{Display, Formatter};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -36,6 +37,7 @@ use ignore::WalkBuilder;
 use minijinja::{Environment, Error, ErrorKind, Value};
 use serde_json::json;
 use sha1::{Digest, Sha1};
+use uuid::Uuid;
 
 use crate::icons::{IconError, Icons};
 use crate::pages::{self, STATIC_URL_PREFIX, package_static_directory, package_templates_directory};
@@ -72,7 +74,7 @@ const STATIC_TAIL_CLOSE: char = '\u{4}';
 
 /// The open marker of one compiled environment: the prefix and a fresh nonce, which the tail's name follows.
 fn static_tail_marker() -> String {
-  format!("{STATIC_TAIL_PREFIX}{}:", uuid::Uuid::new_v4().simple())
+  format!("{STATIC_TAIL_PREFIX}{}:", Uuid::new_v4().simple())
 }
 
 /// One served source file: its path as a URL path, `mtime_ns` and size.
@@ -720,8 +722,8 @@ impl RenderError {
   }
 }
 
-impl std::fmt::Display for RenderError {
-  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for RenderError {
+  fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
     match self {
       RenderError::DuplicateName(message) | RenderError::Global(message) | RenderError::Icons(message) => {
         formatter.write_str(message)

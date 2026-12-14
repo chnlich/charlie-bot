@@ -29,6 +29,7 @@ pub const COMPRESSED: &[&str] = &[
   "js/config.js",
   "js/file-upload.js",
   "js/hero-value-fit.js",
+  "js/highlight-lazy.js",
   "js/host-auth-debug.js",
   "js/icons.js",
   "js/markdown-render.js",

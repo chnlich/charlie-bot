@@ -29,8 +29,9 @@ function storePieceCopy(path, body) {
 
 const NO_STORED_PIECES = Object.freeze({extUsage: null, pendingTriggers: null, usage: null});
 // The read's cap. A worker that does not answer (a retired one, or an earlier release's, which predates the message)
-// must not hold the open, so the open goes on without the pieces past this wait.
-const PIECE_READ_CAP_MS = 500;
+// must not hold the open, so the open goes on without the pieces past this wait. The cap leaves room for a worker that
+// has just started: its cache index settles within the worker's own wait cap (WAIT_CAP_MS) and a read may wait for it.
+const PIECE_READ_CAP_MS = 2000;
 
 // The copies of the URLs in order: an array, or undefined when no worker holds this page.
 function readPieceCopies(urls) {

@@ -1,12 +1,13 @@
 //! The term selection of the opening check. Code decides every term that needs no model. A quoted span that the user
-//! did not write is a finding, and so is a listed agent-work term at its first occurrence outside quotes, glossed or
-//! not: a gloss explains a term the reader does not know, and a rule term is replaced by plain words instead. A term
-//! the reader knows, a marked or proposed term whose first occurrence a gloss follows, and the user's own quoted words
-//! are not. Every marked term without such a gloss is a candidate, whatever its words, and so is each Latin phrase of
-//! the visible text that no rule above decides. A Latin phrase is decided by its first occurrence, as the other terms
-//! are. The judge votes decide the candidates by majority (`cold_read_opening`, `cold_read_judge_vote`). A term the
-//! proposal call names and the page does not mark is only reported: the proposal is a best-effort extra. Each step is
-//! a pure function of the visible text, the reader vocabulary and the words that the session logs hold.
+//! did not write is a finding unless a gloss follows its first occurrence, and so is a listed agent-work term at its
+//! first occurrence outside quotes, glossed or not: a gloss explains a term the reader does not know, and a rule term is
+//! replaced by plain words instead. A term the reader knows, a marked or proposed term whose first occurrence a gloss
+//! follows, and the user's own quoted words are not. Every marked term without such a gloss is a candidate, whatever its
+//! words, and so is each Latin phrase of the visible text that no rule above decides. A Latin phrase is decided by its
+//! first occurrence, as the other terms are. The judge votes decide the candidates by majority (`cold_read_opening`,
+//! `cold_read_judge_vote`). A term the proposal call names and the page does not mark is only reported: the proposal is
+//! a best-effort extra. Each step is a pure function of the visible text, the reader vocabulary and the words that the
+//! session logs hold.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -360,16 +361,21 @@ pub fn select(
   let quotes = quotes(visible)?;
   let masked = masked_text(visible, &quotes);
 
-  // A quote the user wrote is exempt, and so is the same text anywhere else on the opening.
+  // A quote is decided by its first occurrence: the user's own words, or a gloss after the first occurrence, explain it,
+  // and so does the same text anywhere else on the opening. A quote with neither is a finding.
   let mut exempt: HashSet<String> = HashSet::new();
   let mut findings = Vec::new();
+  let mut decided_quotes: HashSet<String> = HashSet::new();
   for quote in &quotes {
     let parts = segments(&quote.content);
     if parts.is_empty() {
       continue;
     }
     let text = quote.content.trim().to_string();
-    if quoted_by_user(&parts, user_texts) {
+    if !decided_quotes.insert(text.clone()) {
+      continue;
+    }
+    if quoted_by_user(&parts, user_texts) || glossed_at(visible, quote.end) {
       exempt.insert(text);
     } else {
       findings.push(Term { text, start: quote.start });

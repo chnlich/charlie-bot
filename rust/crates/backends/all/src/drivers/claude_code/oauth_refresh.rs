@@ -7,11 +7,13 @@
 //! it calls the endpoint.
 
 use std::path::Path;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
 use charliebot_agents::quota_ledger::{CooldownReason, QuotaLedger};
 use charliebot_core::fsutil;
+use charliebot_core::fsutil::ExclusiveLock;
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use charliebot_core::oauth::{
   ACCESS_TOKEN_FIELD, CLIENT_ID_FIELD, EXPIRES_IN_FIELD, GRANT_TYPE_FIELD, REFRESH_TOKEN_FIELD, REFRESH_TOKEN_GRANT,
@@ -44,7 +46,7 @@ fn backoff_bucket() -> QuotaBucketKey {
 /// The consecutive 429s that the refresh endpoint has answered since its last successful refresh. It lives in the process,
 /// not in the ledger: the ledger drops an expired backoff row on its next write, and the streak must outlive that row.
 #[derive(Default)]
-pub(super) struct RefreshStreak(std::sync::Mutex<u32>);
+pub(super) struct RefreshStreak(Mutex<u32>);
 
 impl RefreshStreak {
   /// Count one more 429 and return the length of the streak it ends.
@@ -61,7 +63,7 @@ impl RefreshStreak {
 
 /// The exclusive lock that serializes one login's refreshes: `flock` on the lock file beside `credentials`, taken on a
 /// blocking thread so that no Tokio worker waits on it.
-pub(super) async fn lock(credentials: &Path) -> anyhow::Result<fsutil::ExclusiveLock> {
+pub(super) async fn lock(credentials: &Path) -> anyhow::Result<ExclusiveLock> {
   let lock_path = credentials.with_file_name(REFRESH_LOCK_FILE);
   tokio::task::spawn_blocking(move || fsutil::lock_exclusive(&lock_path))
     .await

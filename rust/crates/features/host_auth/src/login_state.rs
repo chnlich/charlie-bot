@@ -120,7 +120,11 @@ pub fn login_state(state: &State, name: &str) -> anyhow::Result<LoginState> {
 }
 
 /// `state` with `change` applied to the record of `name`. The logins map is created when the state has none.
-pub fn change_login(state: &mut State, name: &str, change: impl FnOnce(&mut LoginState)) -> anyhow::Result<()> {
+pub fn change_login(
+  state: &mut State,
+  name: &str,
+  change: impl FnOnce(&mut LoginState),
+) -> anyhow::Result<()> {
   let mut record = login_state(state, name)?;
   change(&mut record);
   let logins = state
@@ -133,7 +137,11 @@ pub fn change_login(state: &mut State, name: &str, change: impl FnOnce(&mut Logi
 }
 
 /// The application of `change` to a login record through [`update_state`].
-pub async fn update_login(state_path: &Path, name: &str, change: impl FnOnce(&mut LoginState)) -> anyhow::Result<()> {
+pub async fn update_login(
+  state_path: &Path,
+  name: &str,
+  change: impl FnOnce(&mut LoginState),
+) -> anyhow::Result<()> {
   update_state(state_path, |state| {
     change_login(state, name, change)?;
     Ok((true, ()))
@@ -156,13 +164,21 @@ async fn update_state<T>(
 }
 
 /// The approval time of a login, from its exit 0 or from a probe that approves its host.
-pub async fn record_approval(state_path: &Path, name: &str, at: OffsetDateTime) -> anyhow::Result<()> {
+pub async fn record_approval(
+  state_path: &Path,
+  name: &str,
+  at: OffsetDateTime,
+) -> anyhow::Result<()> {
   let approved = isoformat(at);
   update_login(state_path, name, |record| record.last_approved_at = Some(approved)).await
 }
 
 /// The result of a login's link probe or of an attempt that printed its link.
-pub async fn record_link_match(state_path: &Path, name: &str, matched: LinkMatch) -> anyhow::Result<()> {
+pub async fn record_link_match(
+  state_path: &Path,
+  name: &str,
+  matched: LinkMatch,
+) -> anyhow::Result<()> {
   update_login(state_path, name, |record| record.link_match = Some(matched)).await
 }
 
@@ -231,7 +247,12 @@ pub fn clear_broken(state: &mut State, name: &str) -> anyhow::Result<()> {
 /// status follows its outcome only when the start failed or the login approved again. Its availability
 /// stays the host's. A replaced attempt records nothing: the attempt that replaced it records its own. A concurrent
 /// wait records nothing either, so the stored record keeps the attempt the user last saw.
-pub async fn record_attempt(state_path: &Path, name: &str, bound: bool, attempt: &AttemptRecord) -> anyhow::Result<()> {
+pub async fn record_attempt(
+  state_path: &Path,
+  name: &str,
+  bound: bool,
+  attempt: &AttemptRecord,
+) -> anyhow::Result<()> {
   if matches!(attempt.outcome, Outcome::Replaced | Outcome::ConcurrentWait) {
     return Ok(());
   }
@@ -251,13 +272,17 @@ pub async fn record_attempt(state_path: &Path, name: &str, bound: bool, attempt:
 }
 
 /// The status and the detail an attempt's outcome leaves its login with. `None` leaves the record's status as it was.
-fn attempt_check(attempt: &AttemptRecord, bound: bool) -> anyhow::Result<Option<(Option<LoginStatus>, String)>> {
+fn attempt_check(
+  attempt: &AttemptRecord,
+  bound: bool,
+) -> anyhow::Result<Option<(Option<LoginStatus>, String)>> {
   Ok(match attempt.outcome {
     Outcome::Replaced | Outcome::ConcurrentWait | Outcome::LoginFailed | Outcome::HoldLimit => None,
     Outcome::ReadbackFailed if bound => None,
     Outcome::Approved if bound => Some((None, attempt.readback_output.clone())),
     Outcome::Approved | Outcome::ReadbackFailed => {
-      let state = classify_row_attention(Finding::CheckAfterApproval { exit: attempt.readback_exit });
+      let state =
+        classify_row_attention(Finding::CheckAfterApproval { exit: attempt.readback_exit });
       Some((Some(LoginStatus::of(state)?), attempt.readback_output.clone()))
     }
     Outcome::StartFailed => {
@@ -297,7 +322,8 @@ mod tests {
   fn a_record_from_before_link_probes_defaults_to_no_match() {
     let mut state = state_file::empty_state();
     state.insert(LOGINS_KEY.to_string(), json!({"aws-sso": {"status": "needs_user"}}));
-    let record = login_state(&state, "aws-sso").expect("an existing record reads without link_match");
+    let record =
+      login_state(&state, "aws-sso").expect("an existing record reads without link_match");
     assert_eq!(record.status, Some(LoginStatus::NeedsUser));
     assert_eq!(record.link_match, None);
   }
@@ -314,7 +340,8 @@ mod tests {
   fn a_present_logins_field_must_be_a_map() {
     let mut state = state_file::empty_state();
     state.insert(LOGINS_KEY.to_string(), json!([]));
-    let error = login_state(&state, "aws-sso").expect_err("a non-map logins field is not absent state");
+    let error =
+      login_state(&state, "aws-sso").expect_err("a non-map logins field is not absent state");
     assert!(format!("{error:#}").contains("logins is not an object"), "{error:#}");
   }
 
@@ -328,7 +355,10 @@ mod tests {
       last_attempt: None,
       link_match: None,
     };
-    assert_eq!(serde_json::to_value(&record).unwrap(), json!({"last_approved_at": "2026-11-18T08:16:29+00:00"}));
+    assert_eq!(
+      serde_json::to_value(&record).unwrap(),
+      json!({"last_approved_at": "2026-11-18T08:16:29+00:00"})
+    );
   }
 
   #[test]
@@ -341,13 +371,28 @@ mod tests {
       last_attempt: None,
       link_match: Some(LinkMatch::Fail),
     };
-    settle_check(&mut record, LoginStatus::NeedsUser, "not logged in".to_string(), "2026-11-18T16:00:00+00:00".into());
-    assert_eq!(record.link_match, Some(LinkMatch::Fail), "a check that needs approval keeps the link result");
-    settle_check(&mut record, LoginStatus::Ok, "valid".to_string(), "2026-11-18T16:05:00+00:00".into());
+    settle_check(
+      &mut record,
+      LoginStatus::NeedsUser,
+      "not logged in".to_string(),
+      "2026-11-18T16:00:00+00:00".into(),
+    );
+    assert_eq!(
+      record.link_match,
+      Some(LinkMatch::Fail),
+      "a check that needs approval keeps the link result"
+    );
+    settle_check(
+      &mut record,
+      LoginStatus::Ok,
+      "valid".to_string(),
+      "2026-11-18T16:05:00+00:00".into(),
+    );
     assert_eq!(record.link_match, None, "a passing check clears the link result");
 
     let mut state = state_file::empty_state();
-    change_login(&mut state, "aws-sso", |record| record.link_match = Some(LinkMatch::Fail)).unwrap();
+    change_login(&mut state, "aws-sso", |record| record.link_match = Some(LinkMatch::Fail))
+      .unwrap();
     clear_link_match(&mut state, "aws-sso").unwrap();
     assert_eq!(login_state(&state, "aws-sso").unwrap(), LoginState::default());
   }
@@ -358,12 +403,19 @@ mod tests {
     let dir = tempfile::tempdir().expect("a temporary home");
     let state_path = dir.path().join("host_auth.json");
     let mut state = state_file::empty_state();
-    change_login(&mut state, "aws-sso", |record| record.status = Some(LoginStatus::NeedsUser)).unwrap();
+    change_login(&mut state, "aws-sso", |record| record.status = Some(LoginStatus::NeedsUser))
+      .unwrap();
     state_file::save_state(&state, &state_path).expect("the initial state writes");
 
-    record_check(&state_path, "aws-sso", RowState::Ok, "valid".to_string(), OffsetDateTime::now_utc())
-      .await
-      .expect("the passing check records");
+    record_check(
+      &state_path,
+      "aws-sso",
+      RowState::Ok,
+      "valid".to_string(),
+      OffsetDateTime::now_utc(),
+    )
+    .await
+    .expect("the passing check records");
     let recorded = record_link_match_if(&state_path, "aws-sso", LinkMatch::Fail, |state| {
       Ok(login_state(state, "aws-sso")?.status == Some(LoginStatus::NeedsUser))
     })

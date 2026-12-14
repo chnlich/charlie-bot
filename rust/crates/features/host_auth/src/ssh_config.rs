@@ -76,7 +76,9 @@ impl Block {
 /// One pair of matching quotes around the whole value comes off.
 fn unquote(value: &str) -> &str {
   let bytes = value.as_bytes();
-  let quoted = bytes.len() >= 2 && (bytes[0] == b'"' || bytes[0] == b'\'') && bytes[0] == bytes[bytes.len() - 1];
+  let quoted = bytes.len() >= 2
+    && (bytes[0] == b'"' || bytes[0] == b'\'')
+    && bytes[0] == bytes[bytes.len() - 1];
   if quoted { &value[1..value.len() - 1] } else { value }
 }
 

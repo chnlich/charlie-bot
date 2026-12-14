@@ -185,14 +185,20 @@ where
   let cfg = features.config.get()?;
   let logins = browser_logins(&cfg);
   let borrow = Borrow::new(&tailscale_check_hosts(&cfg));
-  let state = host_auth::run_round_with_now(false, state_path, config_path, &logins, &borrow, now, probe).await?;
+  let state =
+    host_auth::run_round_with_now(false, state_path, config_path, &logins, &borrow, now, probe)
+      .await?;
   dm_step(features, &state, state_path).await?;
   Ok(())
 }
 
 /// The DM step: finds every host whose status awaits approval and differs from dm_status.
 /// Sends one Slack bot DM naming every listed host and status, and on success sets dm_status.
-pub async fn dm_step(features: &FeatureContext, state: &State, state_path: &Path) -> anyhow::Result<()> {
+pub async fn dm_step(
+  features: &FeatureContext,
+  state: &State,
+  state_path: &Path,
+) -> anyhow::Result<()> {
   let cfg = features.config.get()?;
   let host_auth_cfg = cfg.section::<HostAuthConfig>(HOST_AUTH_SECTION_KEY);
   if !host_auth_cfg.enable_slack_dm {
@@ -221,10 +227,13 @@ pub async fn dm_step(features: &FeatureContext, state: &State, state_path: &Path
     return Ok(());
   }
 
-  let items: Vec<String> = awaiting.iter().map(|(alias, status)| format!("{alias} ({status})")).collect();
+  let items: Vec<String> =
+    awaiting.iter().map(|(alias, status)| format!("{alias} ({status})")).collect();
   let hosts_text = items.join(", ");
   let public_url = cfg.server.public_url.as_deref().unwrap_or("").trim_end_matches('/');
-  let text = format!("<@{user}> SSH login approval needed: {hosts_text}.\nApprove on {public_url}{PAGE_PATH}");
+  let text = format!(
+    "<@{user}> SSH login approval needed: {hosts_text}.\nApprove on {public_url}{PAGE_PATH}"
+  );
 
   let host_aliases: Vec<String> = awaiting.iter().map(|(alias, _)| alias.clone()).collect();
   let send_result = match features.hooks.user_dm_sender() {
@@ -237,7 +246,10 @@ pub async fn dm_step(features: &FeatureContext, state: &State, state_path: &Path
       tracing::info!(ts = %ts, hosts = ?host_aliases, "host_auth_slack_dm_sent");
       let mut updated_state = state.clone();
       {
-        let hosts = updated_state.get_mut("hosts").and_then(Value::as_array_mut).context("hosts array in state")?;
+        let hosts = updated_state
+          .get_mut("hosts")
+          .and_then(Value::as_array_mut)
+          .context("hosts array in state")?;
         for (alias, status) in &awaiting {
           for entry in hosts.iter_mut() {
             if entry.get("alias").and_then(Value::as_str) == Some(alias.as_str())
@@ -272,7 +284,9 @@ mod tests {
   use crate::probe::ProbeStatus;
   use crate::timestamps::{self, isoformat};
 
-  type TestStateMap = Mutex<HashMap<PathBuf, (Arc<Mutex<Vec<(String, String)>>>, Arc<std::sync::atomic::AtomicBool>)>>;
+  type TestStateMap = Mutex<
+    HashMap<PathBuf, (Arc<Mutex<Vec<(String, String)>>>, Arc<std::sync::atomic::AtomicBool>)>,
+  >;
 
   fn test_states() -> &'static TestStateMap {
     static STATES: OnceLock<TestStateMap> = OnceLock::new();
@@ -341,7 +355,9 @@ mod tests {
     registry
       .install_package("features.host_auth", |hooks| crate::register(hooks, &Late::default()))
       .expect("host_auth registers");
-    registry.install_package("features.slack", |reg| reg.user_dm(test_user_dm)).expect("features.slack registers");
+    registry
+      .install_package("features.slack", |reg| reg.user_dm(test_user_dm))
+      .expect("features.slack registers");
 
     let features = test_home::features_over(dir.path(), Arc::new(registry));
 
@@ -363,17 +379,29 @@ mod tests {
     };
 
     assert_eq!(completed_before_ready, None, "the first round stays behind the startup gate");
-    assert_eq!(rounds.load(std::sync::atomic::Ordering::Relaxed), 0, "no state read starts before readiness");
+    assert_eq!(
+      rounds.load(std::sync::atomic::Ordering::Relaxed),
+      0,
+      "no state read starts before readiness"
+    );
     stop.mark_ready();
     let completed_before_delay = tokio::select! {
       completed = &mut initial_round => Some(completed),
       _ = tokio::task::yield_now() => None,
     };
     assert_eq!(completed_before_delay, None, "the startup tail finishes before the state read");
-    assert_eq!(rounds.load(std::sync::atomic::Ordering::Relaxed), 0, "no state read starts during the delay");
+    assert_eq!(
+      rounds.load(std::sync::atomic::Ordering::Relaxed),
+      0,
+      "no state read starts during the delay"
+    );
     tokio::time::advance(FIRST_ROUND_DELAY).await;
     assert!(initial_round.await, "the first round runs after the startup tail");
-    assert_eq!(rounds.load(std::sync::atomic::Ordering::Relaxed), 1, "one state read starts after readiness");
+    assert_eq!(
+      rounds.load(std::sync::atomic::Ordering::Relaxed),
+      1,
+      "one state read starts after readiness"
+    );
   }
 
   #[tokio::test(start_paused = true)]
@@ -406,10 +434,18 @@ mod tests {
     let interval = Duration::from_secs(POLL_WAKE_INTERVAL_SEC);
     tokio::time::advance(interval - Duration::from_millis(1)).await;
     tokio::task::yield_now().await;
-    assert_eq!(rounds.load(std::sync::atomic::Ordering::Relaxed), 1, "the next round waits for its interval");
+    assert_eq!(
+      rounds.load(std::sync::atomic::Ordering::Relaxed),
+      1,
+      "the next round waits for its interval"
+    );
     tokio::time::advance(Duration::from_millis(1)).await;
     tokio::task::yield_now().await;
-    assert_eq!(rounds.load(std::sync::atomic::Ordering::Relaxed), 2, "the next round starts at its interval");
+    assert_eq!(
+      rounds.load(std::sync::atomic::Ordering::Relaxed),
+      2,
+      "the next round starts at its interval"
+    );
 
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
@@ -419,7 +455,8 @@ mod tests {
   async fn ok_to_awaiting_sends_dm() {
     let _lock = test_lock().lock().await;
     let env = setup_test_env(true, Some("U_SYNTHETIC"));
-    std::fs::write(&env.config_path, "Host login-a\n  HostName login-a.example.internal\n").unwrap();
+    std::fs::write(&env.config_path, "Host login-a\n  HostName login-a.example.internal\n")
+      .unwrap();
     let minute_ago = isoformat(timestamps::utc_now() - time::Duration::minutes(30));
     let mut seed = empty_state();
     seed.insert(
@@ -437,8 +474,7 @@ mod tests {
     );
     save_state(&seed, &env.state_path).unwrap();
 
-    let check_out =
-      "# Tailscale SSH requires an additional check.\nTo authenticate, visit: https://login.example.net/a\n";
+    let check_out = "# Tailscale SSH requires an additional check.\nTo authenticate, visit: https://login.example.net/a\n";
     poller_round_with(&env.features, &env.state_path, &env.config_path, |_alias| async move {
       Ok((1, check_out.to_string()))
     })
@@ -462,7 +498,8 @@ mod tests {
   async fn awaiting_to_the_same_kind_does_not_send() {
     let _lock = test_lock().lock().await;
     let env = setup_test_env(true, Some("U_SYNTHETIC"));
-    std::fs::write(&env.config_path, "Host login-a\n  HostName login-a.example.internal\n").unwrap();
+    std::fs::write(&env.config_path, "Host login-a\n  HostName login-a.example.internal\n")
+      .unwrap();
     let minute_ago = isoformat(timestamps::utc_now() - time::Duration::minutes(30));
     let mut seed = empty_state();
     seed.insert(
@@ -495,7 +532,8 @@ mod tests {
   async fn needs_okta_to_needs_interactive_auth_sends() {
     let _lock = test_lock().lock().await;
     let env = setup_test_env(true, Some("U_SYNTHETIC"));
-    std::fs::write(&env.config_path, "Host login-a\n  HostName login-a.example.internal\n").unwrap();
+    std::fs::write(&env.config_path, "Host login-a\n  HostName login-a.example.internal\n")
+      .unwrap();
     let hours_ago = isoformat(timestamps::utc_now() - time::Duration::hours(7));
     let mut seed = empty_state();
     seed.insert(
@@ -533,7 +571,8 @@ mod tests {
   async fn unreachable_to_awaiting_sends() {
     let _lock = test_lock().lock().await;
     let env = setup_test_env(true, Some("U_SYNTHETIC"));
-    std::fs::write(&env.config_path, "Host login-a\n  HostName login-a.example.internal\n").unwrap();
+    std::fs::write(&env.config_path, "Host login-a\n  HostName login-a.example.internal\n")
+      .unwrap();
     let minute_ago = isoformat(timestamps::utc_now() - time::Duration::minutes(30));
     let mut seed = empty_state();
     seed.insert(
@@ -566,7 +605,8 @@ mod tests {
   async fn first_probe_that_awaits_sends() {
     let _lock = test_lock().lock().await;
     let env = setup_test_env(true, Some("U_SYNTHETIC"));
-    std::fs::write(&env.config_path, "Host login-a\n  HostName login-a.example.internal\n").unwrap();
+    std::fs::write(&env.config_path, "Host login-a\n  HostName login-a.example.internal\n")
+      .unwrap();
     save_state(&empty_state(), &env.state_path).unwrap();
 
     poller_round_with(&env.features, &env.state_path, &env.config_path, |_alias| async move {
@@ -584,7 +624,8 @@ mod tests {
   async fn ok_deletes_dm_status_in_poller() {
     let _lock = test_lock().lock().await;
     let env = setup_test_env(true, Some("U_SYNTHETIC"));
-    std::fs::write(&env.config_path, "Host login-a\n  HostName login-a.example.internal\n").unwrap();
+    std::fs::write(&env.config_path, "Host login-a\n  HostName login-a.example.internal\n")
+      .unwrap();
     let minute_ago = isoformat(timestamps::utc_now() - time::Duration::minutes(30));
     let mut seed = empty_state();
     seed.insert(
@@ -603,12 +644,9 @@ mod tests {
     );
     save_state(&seed, &env.state_path).unwrap();
 
-    poller_round_with(
-      &env.features,
-      &env.state_path,
-      &env.config_path,
-      |_alias| async move { Ok((0, "".to_string())) },
-    )
+    poller_round_with(&env.features, &env.state_path, &env.config_path, |_alias| async move {
+      Ok((0, "".to_string()))
+    })
     .await
     .unwrap();
 
@@ -632,13 +670,18 @@ mod tests {
     .unwrap();
     save_state(&empty_state(), &env.state_path).unwrap();
 
-    poller_round_with(&env.features, &env.state_path, &env.config_path, |alias: String| async move {
-      if alias == "login-a" {
-        Ok((1, "requires an additional check".to_string()))
-      } else {
-        Ok((124, "Okta verification required".to_string()))
-      }
-    })
+    poller_round_with(
+      &env.features,
+      &env.state_path,
+      &env.config_path,
+      |alias: String| async move {
+        if alias == "login-a" {
+          Ok((1, "requires an additional check".to_string()))
+        } else {
+          Ok((124, "Okta verification required".to_string()))
+        }
+      },
+    )
     .await
     .unwrap();
 
@@ -659,7 +702,8 @@ mod tests {
   async fn failed_send_is_retried_on_next_wake() {
     let _lock = test_lock().lock().await;
     let env = setup_test_env(true, Some("U_SYNTHETIC"));
-    std::fs::write(&env.config_path, "Host login-a\n  HostName login-a.example.internal\n").unwrap();
+    std::fs::write(&env.config_path, "Host login-a\n  HostName login-a.example.internal\n")
+      .unwrap();
     save_state(&empty_state(), &env.state_path).unwrap();
 
     // Wake 1: Slack fails
@@ -694,7 +738,8 @@ mod tests {
   async fn missing_state_file_gives_one_dm_per_awaiting_host() {
     let _lock = test_lock().lock().await;
     let env = setup_test_env(true, Some("U_SYNTHETIC"));
-    std::fs::write(&env.config_path, "Host login-a\n  HostName login-a.example.internal\n").unwrap();
+    std::fs::write(&env.config_path, "Host login-a\n  HostName login-a.example.internal\n")
+      .unwrap();
     // Do not create state_path!
 
     poller_round_with(&env.features, &env.state_path, &env.config_path, |_alias| async move {
@@ -719,13 +764,18 @@ mod tests {
   async fn status_cron_gate_writes_is_sent_on_next_wake() {
     let _lock = test_lock().lock().await;
     let env = setup_test_env(true, Some("U_SYNTHETIC"));
-    std::fs::write(&env.config_path, "Host login-a\n  HostName login-a.example.internal\n").unwrap();
+    std::fs::write(&env.config_path, "Host login-a\n  HostName login-a.example.internal\n")
+      .unwrap();
     save_state(&empty_state(), &env.state_path).unwrap();
 
     // Cron gate probes alias and writes verdict to state file without calling DM hook
-    host_auth::probe_alias_with(&env.state_path, &env.config_path, "login-a", &[], |_alias| async move {
-      Ok((1, "requires an additional check".to_string()))
-    })
+    host_auth::probe_alias_with(
+      &env.state_path,
+      &env.config_path,
+      "login-a",
+      &[],
+      |_alias| async move { Ok((1, "requires an additional check".to_string())) },
+    )
     .await
     .unwrap();
 
@@ -742,7 +792,10 @@ mod tests {
 
     assert_eq!(env.sent_dms.lock().unwrap().len(), 1, "poller wake sends the DM");
     let state = load_state(&env.state_path);
-    assert_eq!(host_entries(&state).unwrap()[0]["dm_status"], json!(ProbeStatus::NeedsInteractiveAuth.as_str()));
+    assert_eq!(
+      host_entries(&state).unwrap()[0]["dm_status"],
+      json!(ProbeStatus::NeedsInteractiveAuth.as_str())
+    );
   }
 
   #[test]
@@ -752,7 +805,17 @@ mod tests {
     let argv = ssh::fresh_argv(alias, &["true"]);
     assert_eq!(
       argv,
-      vec!["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-n", "synthetic-box", "true"]
+      vec![
+        "ssh",
+        "-T",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=10",
+        "-n",
+        "synthetic-box",
+        "true"
+      ]
     );
   }
 
@@ -760,7 +823,8 @@ mod tests {
   async fn paused_clock_off_grid_probe_and_lost_slot_sends_within_1765s() {
     let _lock = test_lock().lock().await;
     let env = setup_test_env(true, Some("U_SYNTHETIC"));
-    std::fs::write(&env.config_path, "Host login-a\n  HostName login-a.example.internal\n").unwrap();
+    std::fs::write(&env.config_path, "Host login-a\n  HostName login-a.example.internal\n")
+      .unwrap();
 
     // At T = 0: an off-grid probe occurs, recording ok.
     let t0 = timestamps::parse("2026-09-15T08:00:00+00:00").unwrap();
@@ -789,11 +853,16 @@ mod tests {
     let t_1620 = t0 + time::Duration::seconds(1620);
 
     // Wake 1 at T = 1620s tries to claim slot, fails, and skips.
-    let state_1 =
-      poller_round_with_now(&env.features, &env.state_path, &env.config_path, t_1620, |_alias| async move {
+    let state_1 = poller_round_with_now(
+      &env.features,
+      &env.state_path,
+      &env.config_path,
+      t_1620,
+      |_alias| async move {
         panic!("probe should not run when slot is held");
-      })
-      .await;
+      },
+    )
+    .await;
     assert!(state_1.is_ok(), "skipped wake returns Ok(())");
     assert_eq!(env.sent_dms.lock().unwrap().len(), 0, "no DM sent when slot was contested");
 
@@ -811,13 +880,19 @@ mod tests {
     };
 
     let wake_start = tokio::time::Instant::now();
-    poller_round_with_now(&env.features, &env.state_path, &env.config_path, t_1680, probe_fn).await.unwrap();
+    poller_round_with_now(&env.features, &env.state_path, &env.config_path, t_1680, probe_fn)
+      .await
+      .unwrap();
 
     let dms = env.sent_dms.lock().unwrap().clone();
     assert_eq!(dms.len(), 1, "DM sent on second wake");
 
     // Total elapsed time from T = 0: 1620 + 60 + 20 = 1700s <= 1765s!
     let total_elapsed = Duration::from_secs(1680) + wake_start.elapsed();
-    assert!(total_elapsed <= Duration::from_secs(1765), "DM sent within 1765s: {:?}", total_elapsed);
+    assert!(
+      total_elapsed <= Duration::from_secs(1765),
+      "DM sent within 1765s: {:?}",
+      total_elapsed
+    );
   }
 }

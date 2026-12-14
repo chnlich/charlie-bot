@@ -17,13 +17,18 @@ pub fn classify_row_attention(finding: Finding) -> RowState {
     Finding::Probe(status) => match status {
       ProbeStatus::Ok => RowState::Ok,
       ProbeStatus::Unreachable => RowState::Unreachable,
-      ProbeStatus::NeedsOkta | ProbeStatus::NeedsInteractiveAuth | ProbeStatus::RouterRejected => RowState::NeedsUser,
+      ProbeStatus::NeedsOkta | ProbeStatus::NeedsInteractiveAuth | ProbeStatus::RouterRejected => {
+        RowState::NeedsUser
+      }
     },
-    Finding::Check { exit: Some(0) } | Finding::CheckAfterApproval { exit: Some(0) } => RowState::Ok,
-    Finding::Check { .. } => RowState::NeedsUser,
-    Finding::CheckAfterApproval { .. } | Finding::CannotRun | Finding::StartFailed | Finding::LinkNotFound => {
-      RowState::Broken
+    Finding::Check { exit: Some(0) } | Finding::CheckAfterApproval { exit: Some(0) } => {
+      RowState::Ok
     }
+    Finding::Check { .. } => RowState::NeedsUser,
+    Finding::CheckAfterApproval { .. }
+    | Finding::CannotRun
+    | Finding::StartFailed
+    | Finding::LinkNotFound => RowState::Broken,
     Finding::Superseded => RowState::Unchecked,
   }
 }
@@ -36,14 +41,22 @@ mod tests {
   fn each_broken_cause_is_broken() {
     assert_eq!(classify_row_attention(Finding::CannotRun), RowState::Broken);
     assert_eq!(classify_row_attention(Finding::StartFailed), RowState::Broken);
-    assert_eq!(classify_row_attention(Finding::CheckAfterApproval { exit: Some(2) }), RowState::Broken);
-    assert_eq!(classify_row_attention(Finding::CheckAfterApproval { exit: None }), RowState::Broken);
+    assert_eq!(
+      classify_row_attention(Finding::CheckAfterApproval { exit: Some(2) }),
+      RowState::Broken
+    );
+    assert_eq!(
+      classify_row_attention(Finding::CheckAfterApproval { exit: None }),
+      RowState::Broken
+    );
     assert_eq!(classify_row_attention(Finding::LinkNotFound), RowState::Broken);
   }
 
   #[test]
   fn each_needs_user_cause_asks_the_user() {
-    for status in [ProbeStatus::NeedsOkta, ProbeStatus::NeedsInteractiveAuth, ProbeStatus::RouterRejected] {
+    for status in
+      [ProbeStatus::NeedsOkta, ProbeStatus::NeedsInteractiveAuth, ProbeStatus::RouterRejected]
+    {
       assert_eq!(classify_row_attention(Finding::Probe(status)), RowState::NeedsUser, "{status:?}");
     }
     assert_eq!(classify_row_attention(Finding::Check { exit: Some(1) }), RowState::NeedsUser);
@@ -55,7 +68,10 @@ mod tests {
     assert_eq!(classify_row_attention(Finding::Probe(ProbeStatus::Ok)), RowState::Ok);
     assert_eq!(classify_row_attention(Finding::Check { exit: Some(0) }), RowState::Ok);
     assert_eq!(classify_row_attention(Finding::CheckAfterApproval { exit: Some(0) }), RowState::Ok);
-    assert_eq!(classify_row_attention(Finding::Probe(ProbeStatus::Unreachable)), RowState::Unreachable);
+    assert_eq!(
+      classify_row_attention(Finding::Probe(ProbeStatus::Unreachable)),
+      RowState::Unreachable
+    );
   }
 
   #[test]

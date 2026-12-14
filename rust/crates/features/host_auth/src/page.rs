@@ -23,14 +23,18 @@ pub fn render(
   now: OffsetDateTime,
   request: &Parts,
 ) -> Result<Response, Failure> {
-  let cfg = features.config.get().map_err(|error| Failure::new("RuntimeError", error.to_string()))?;
+  let cfg =
+    features.config.get().map_err(|error| Failure::new("RuntimeError", error.to_string()))?;
   let logins: Vec<BrowserLoginConfig> = crate::config::browser_logins(&cfg);
-  let debug = debug_backends::choices(&cfg).map_err(|error| Failure::new("Exception", error.to_string()))?;
-  let mut context =
-    context(state, now, &logins, &debug).map_err(|error| Failure::new("Exception", error.to_string()))?;
+  let debug =
+    debug_backends::choices(&cfg).map_err(|error| Failure::new("Exception", error.to_string()))?;
+  let mut context = context(state, now, &logins, &debug)
+    .map_err(|error| Failure::new("Exception", error.to_string()))?;
   let templating = &features.services.templating;
   // The concurrency badge's script is the page's only static asset, so it carries the version that busts its cache.
-  let asset_version = templating.static_asset_version().map_err(|error| Failure::new("OSError", error.to_string()))?;
+  let asset_version = templating
+    .static_asset_version()
+    .map_err(|error| Failure::new("OSError", error.to_string()))?;
   if let Some(object) = context.as_object_mut() {
     object.insert(STATIC_ASSET_VERSION_KEY.to_string(), Value::String(asset_version));
   }
@@ -48,7 +52,8 @@ fn context(
   debug: &DebugBackends,
 ) -> anyhow::Result<Value> {
   let rows = rows::rows(state, logins, now)?;
-  let last_probe = timestamps::local_timestamp(host_auth::opt_str(state, "probed_at")?, LocalFormat::DateZone)?;
+  let last_probe =
+    timestamps::local_timestamp(host_auth::opt_str(state, "probed_at")?, LocalFormat::DateZone)?;
   Ok(json!({
     "rows": rows,
     "last_probe": last_probe,
@@ -95,8 +100,10 @@ mod tests {
       json!({"gh": {"status": "broken", "detail": "missing file: /x"}, "aws": {"status": "ok"}}),
     );
     let logins = [login("gh", None), login("aws", None), login("router", Some("host1"))];
-    let page = context(&state, now, &logins, &DebugBackends::default()).expect("the context builds");
-    let states: Vec<&Value> = page["rows"].as_array().expect("the rows").iter().map(|row| &row["state"]).collect();
+    let page =
+      context(&state, now, &logins, &DebugBackends::default()).expect("the context builds");
+    let states: Vec<&Value> =
+      page["rows"].as_array().expect("the rows").iter().map(|row| &row["state"]).collect();
     assert_eq!(
       states,
       [&json!("broken"), &json!("needs_user"), &json!("ok")],

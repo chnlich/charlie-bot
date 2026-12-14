@@ -11,7 +11,10 @@ fn main() {
   match charliebot_host_auth::readback_supervisor_entry(&args) {
     Some(code) => std::process::exit(code.into()),
     None => {
-      eprintln!("readback_supervisor: the first argument must be {}", charliebot_host_auth::READBACK_SUPERVISOR_ARG);
+      eprintln!(
+        "readback_supervisor: the first argument must be {}",
+        charliebot_host_auth::READBACK_SUPERVISOR_ARG
+      );
       std::process::exit(2);
     }
   }

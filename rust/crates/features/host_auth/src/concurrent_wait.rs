@@ -20,8 +20,7 @@ use crate::timestamps::{self, LocalFormat};
 const ROUTER_FLOW_LIMIT_SEC: i64 = 300;
 
 /// The router's own opening sentence: its refusal of a Start while another authorization waits.
-const ROUTER_REFUSAL: &str =
-  "A previous Okta authorization is still waiting for browser confirmation, so the login router refused this Start.";
+const ROUTER_REFUSAL: &str = "A previous Okta authorization is still waiting for browser confirmation, so the login router refused this Start.";
 /// The sentence that names the places a hold can come from when this server runs no holder. The login router also
 /// answers this way when one of its own steps fails, so the sentence says so.
 const NO_HOLDER: &str = "No Start or link check of this server runs now, so the hold came from outside this server: \
@@ -45,13 +44,22 @@ pub enum Holder {
 
 /// `holders`: the work of the router rows on this server, in config order, except the row `clicked` whose Start was
 /// refused. A row holds at most one of its two kinds of work at a time.
-pub fn holders(logins: &[BrowserLoginConfig], tailscale_hosts: &[String], clicked: &str) -> Vec<Holder> {
+pub fn holders(
+  logins: &[BrowserLoginConfig],
+  tailscale_hosts: &[String],
+  clicked: &str,
+) -> Vec<Holder> {
   logins
     .iter()
     .filter(|login| login.name != clicked && is_router_row(login, tailscale_hosts))
     .filter_map(|login| {
-      if let Some(attempt) = browser_login::live_attempt(&login.name).filter(|attempt| holds_router(attempt.phase)) {
-        return Some(Holder::Start { label: login.label.clone(), ends_by: latest_end(attempt.started_at) });
+      if let Some(attempt) =
+        browser_login::live_attempt(&login.name).filter(|attempt| holds_router(attempt.phase))
+      {
+        return Some(Holder::Start {
+          label: login.label.clone(),
+          ends_by: latest_end(attempt.started_at),
+        });
       }
       link_probe::is_running(&login.name).then(|| Holder::LinkCheck { label: login.label.clone() })
     })
@@ -62,7 +70,8 @@ pub fn holders(logins: &[BrowserLoginConfig], tailscale_hosts: &[String], clicke
 /// whole minute. The router starts its clock a moment after the Start, so the minute named is never before the release.
 fn latest_end(started_at: OffsetDateTime) -> OffsetDateTime {
   let limit = started_at + Duration::seconds(ROUTER_FLOW_LIMIT_SEC);
-  let into_minute = Duration::seconds(i64::from(limit.second())) + Duration::nanoseconds(i64::from(limit.nanosecond()));
+  let into_minute = Duration::seconds(i64::from(limit.second()))
+    + Duration::nanoseconds(i64::from(limit.nanosecond()));
   limit - into_minute + Duration::minutes(1)
 }
 
@@ -158,7 +167,10 @@ mod tests {
   fn a_router_row_link_check_is_a_holder_and_a_clicked_row_is_not() {
     let logins = [login("router-one", Some("host1")), login("router-two", Some("host2"))];
     let probe = link_probe::claim("router-one").expect("the probe slot is free");
-    assert_eq!(holders(&logins, &[], "router-two"), vec![Holder::LinkCheck { label: "router-one label".to_string() }]);
+    assert_eq!(
+      holders(&logins, &[], "router-two"),
+      vec![Holder::LinkCheck { label: "router-one label".to_string() }]
+    );
     assert!(holders(&logins, &[], "router-one").is_empty());
     drop(probe);
     assert!(holders(&logins, &[], "router-two").is_empty());
@@ -177,14 +189,20 @@ mod tests {
   fn the_latest_end_is_the_next_whole_minute_after_the_flow_limit() {
     assert_eq!(latest_end(datetime!(2026-12-04 12:37:20 UTC)), datetime!(2026-12-04 12:43:00 UTC));
     assert_eq!(latest_end(datetime!(2026-12-04 12:37:00 UTC)), datetime!(2026-12-04 12:43:00 UTC));
-    assert_eq!(latest_end(datetime!(2026-12-04 12:38:00.5 UTC)), datetime!(2026-12-04 12:44:00 UTC));
+    assert_eq!(
+      latest_end(datetime!(2026-12-04 12:38:00.5 UTC)),
+      datetime!(2026-12-04 12:44:00 UTC)
+    );
   }
 
   #[test]
   fn the_holder_body_lists_each_holder_with_its_latest_end_time_and_no_button() {
     let started = datetime!(2026-12-04 12:37:20 UTC);
     let holders = [
-      Holder::Start { label: "host1 login router (Okta)".to_string(), ends_by: latest_end(started) },
+      Holder::Start {
+        label: "host1 login router (Okta)".to_string(),
+        ends_by: latest_end(started),
+      },
       Holder::LinkCheck { label: "host2 login router (Okta)".to_string() },
     ];
     let body = page(&holders);
@@ -193,7 +211,10 @@ mod tests {
     assert_eq!(body.matches("<li>").count(), 2, "{body}");
     assert!(body.contains("the link check of &quot;host2 login router (Okta)&quot;"), "{body}");
     assert!(body.contains(HOLDERS_CLOSE), "{body}");
-    assert!(!body.contains("<form") && !body.contains("<button") && !body.contains("<a "), "{body}");
+    assert!(
+      !body.contains("<form") && !body.contains("<button") && !body.contains("<a "),
+      "{body}"
+    );
   }
 
   #[test]

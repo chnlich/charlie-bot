@@ -27,7 +27,9 @@ use std::thread;
 use charliebot_core::proc_identity;
 
 use crate::process_tree::{self, ROUTE_ERROR_PREFIX, SUPERVISOR_ARG};
-use crate::readback_kernel::{self as kernel, SYS_BIND, SYS_EXECVE, SYS_EXECVEAT, TargetMemory, Verdict};
+use crate::readback_kernel::{
+  self as kernel, SYS_BIND, SYS_EXECVE, SYS_EXECVEAT, TargetMemory, Verdict,
+};
 use crate::readback_rule::{self, Refusal, RuleFacts};
 
 /// The report's word for a refused check, followed by its tab-separated fields.
@@ -67,7 +69,11 @@ pub fn parse_report(output: &str) -> Report {
     if let (Some(rule), Some(program), Some(what)) = (fields.next(), fields.next(), fields.next())
       && let Some(rule) = readback_rule::rule_named(rule)
     {
-      return Report::Refused(Refusal { rule, what: what.to_string(), program: program.to_string() });
+      return Report::Refused(Refusal {
+        rule,
+        what: what.to_string(),
+        program: program.to_string(),
+      });
     }
   }
   Report::CannotRun(text.to_string())
@@ -122,7 +128,11 @@ pub fn supervise(args: &[OsString]) -> io::Result<u8> {
   };
   let facts: RuleFacts = match serde_json::from_str(&facts_text.to_string_lossy()) {
     Ok(facts) => facts,
-    Err(error) => return finish(Outcome::Failed(format!("the supervisor could not read its rule facts: {error}"))),
+    Err(error) => {
+      return finish(Outcome::Failed(format!(
+        "the supervisor could not read its rule facts: {error}"
+      )));
+    }
   };
   let Some((program, arguments)) = command.split_first() else {
     return finish(Outcome::Failed("readback supervisor needs a command".to_string()));
@@ -151,7 +161,11 @@ fn finish(outcome: Outcome) -> io::Result<u8> {
       code
     }
     Outcome::Refused(refusal) => {
-      writeln!(stdout, "{ROUTE_ERROR_PREFIX}{REFUSED}{}\t{}\t{}", refusal.rule, refusal.program, refusal.what)?;
+      writeln!(
+        stdout,
+        "{ROUTE_ERROR_PREFIX}{REFUSED}{}\t{}\t{}",
+        refusal.rule, refusal.program, refusal.what
+      )?;
       1
     }
     Outcome::Failed(reason) => {
@@ -219,13 +233,17 @@ fn run(facts: &RuleFacts, program: &str, arguments: &[OsString]) -> Outcome {
   }
   let output = match output.join() {
     Ok(Ok(bytes)) => bytes,
-    Ok(Err(error)) => return Outcome::Failed(format!("the readback output could not be read: {error}")),
+    Ok(Err(error)) => {
+      return Outcome::Failed(format!("the readback output could not be read: {error}"));
+    }
     Err(_) => return Outcome::Failed("the output reader panicked".to_string()),
   };
-  if let Some(refusal) = state.refusal.lock().expect("the refusal record is never poisoned").take() {
+  if let Some(refusal) = state.refusal.lock().expect("the refusal record is never poisoned").take()
+  {
     return Outcome::Refused(refusal);
   }
-  if let Some(failure) = state.failure.lock().expect("the failure record is never poisoned").take() {
+  if let Some(failure) = state.failure.lock().expect("the failure record is never poisoned").take()
+  {
     return Outcome::Failed(failure);
   }
   let code = match status.code() {
@@ -261,9 +279,9 @@ fn start_sandboxed(
       Ok(())
     });
   }
-  let child = command
-    .spawn()
-    .map_err(|error| io::Error::new(error.kind(), format!("the readback command could not start: {error}")))?;
+  let child = command.spawn().map_err(|error| {
+    io::Error::new(error.kind(), format!("the readback command could not start: {error}"))
+  })?;
   Ok((child, reader))
 }
 
@@ -354,7 +372,11 @@ fn read_call(facts: &RuleFacts, pid: u32, notif: &libc::seccomp_notif) -> io::Re
     let dirfd = args[0] as i32;
     let path = memory.cstring(args[1])?;
     if path.is_empty() {
-      return Ok(Call::Refused(refusal("R0", "a program named by a descriptor the gate cannot read", "execveat")));
+      return Ok(Call::Refused(refusal(
+        "R0",
+        "a program named by a descriptor the gate cannot read",
+        "execveat",
+      )));
     }
     let program = absolute_program(pid, Some(dirfd), &path)?;
     if !names_a_program(&program) {
@@ -385,14 +407,23 @@ fn read_call(facts: &RuleFacts, pid: u32, notif: &libc::seccomp_notif) -> io::Re
 /// the exec itself: the kernel runs nothing, so there is nothing to judge. Only a real program carries a rule.
 fn names_a_program(program: &str) -> bool {
   use std::os::unix::fs::PermissionsExt;
-  std::fs::metadata(program).is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+  std::fs::metadata(program)
+    .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 
 /// The verdict of the rules on one exec.
-fn exec_verdict(facts: &RuleFacts, program: &str, argv: &[String], env: &[String], cwd: Option<&Path>) -> Call {
+fn exec_verdict(
+  facts: &RuleFacts,
+  program: &str,
+  argv: &[String],
+  env: &[String],
+  cwd: Option<&Path>,
+) -> Call {
   let env: Vec<(String, String)> = env
     .iter()
-    .filter_map(|entry| entry.split_once('=').map(|(key, value)| (key.to_string(), value.to_string())))
+    .filter_map(|entry| {
+      entry.split_once('=').map(|(key, value)| (key.to_string(), value.to_string()))
+    })
     .collect();
   let args = argv.get(1..).unwrap_or(&[]);
   match readback_rule::judge_exec(facts, program, args, &env, cwd) {
@@ -407,7 +438,10 @@ fn process_cwd(pid: u32) -> io::Result<PathBuf> {
 }
 
 fn ssh_program(program: &str) -> bool {
-  matches!(PathBuf::from(program).file_name().and_then(|name| name.to_str()), Some("ssh" | "scp" | "sftp"))
+  matches!(
+    PathBuf::from(program).file_name().and_then(|name| name.to_str()),
+    Some("ssh" | "scp" | "sftp")
+  )
 }
 
 fn refusal(rule: &'static str, what: &str, program: &str) -> Refusal {
@@ -423,7 +457,9 @@ fn absolute_program(pid: u32, dirfd: Option<i32>, path: &str) -> io::Result<Stri
   let process = proc_identity::process_dir(pid);
   let base = match dirfd {
     None | Some(AT_FDCWD) => proc_identity::read_link_target(&process, proc_identity::CWD_LINK)?,
-    Some(fd) => proc_identity::read_link_target(&process.join(proc_identity::FD_DIR), &fd.to_string())?,
+    Some(fd) => {
+      proc_identity::read_link_target(&process.join(proc_identity::FD_DIR), &fd.to_string())?
+    }
   };
   Ok(base.join(path).to_string_lossy().into_owned())
 }
@@ -449,7 +485,11 @@ fn poll_readable(fd: RawFd) -> io::Result<Readiness> {
   let ready = unsafe { libc::poll(&mut entry, 1, GATE_POLL_MS) };
   if ready < 0 {
     let error = io::Error::last_os_error();
-    return if error.raw_os_error() == Some(libc::EINTR) { Ok(Readiness::Idle) } else { Err(error) };
+    return if error.raw_os_error() == Some(libc::EINTR) {
+      Ok(Readiness::Idle)
+    } else {
+      Err(error)
+    };
   }
   if ready == 0 {
     return Ok(Readiness::Idle);

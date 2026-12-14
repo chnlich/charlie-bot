@@ -23,7 +23,8 @@ struct Probe {
 }
 
 /// The probes in progress, by login name. A login has at most one.
-static PROBES: LazyLock<Mutex<HashMap<String, Probe>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static PROBES: LazyLock<Mutex<HashMap<String, Probe>>> =
+  LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// The slot of one probe. It is released when it drops, so the probe's login is free for a Start.
 pub struct ProbeSlot(String);
@@ -70,7 +71,11 @@ pub fn track(name: &str, pid: u32) -> io::Result<()> {
 
 /// `ended_by_start`: whether a Start ended the probe of `name`.
 pub fn ended_by_start(name: &str) -> bool {
-  PROBES.lock().expect("the link-probe map is never poisoned").get(name).is_some_and(|probe| probe.ended_by_start)
+  PROBES
+    .lock()
+    .expect("the link-probe map is never poisoned")
+    .get(name)
+    .is_some_and(|probe| probe.ended_by_start)
 }
 
 /// `end`: end the probe of `name`, a Start's own row. Its process tree is killed, and the call returns once the probe has
@@ -87,10 +92,9 @@ pub async fn end(name: &str) -> io::Result<()> {
     }
     probe.done.subscribe()
   };
-  released
-    .wait_for(|released| *released)
-    .await
-    .map_err(|_| io::Error::other(format!("the link probe of {name} ended without releasing its slot")))?;
+  released.wait_for(|released| *released).await.map_err(|_| {
+    io::Error::other(format!("the link probe of {name} ended without releasing its slot"))
+  })?;
   Ok(())
 }
 
@@ -110,7 +114,10 @@ mod tests {
   /// A login whose command records its pid and then prints no link, so its probe runs until something ends it.
   fn silent_login(dir: &Path, name: &str) -> BrowserLoginConfig {
     let script = dir.join(format!("{name}-login"));
-    charliebot_shell_harness::write_executable(&script, "#!/bin/sh\necho $$ > \"$0.root\"\nsleep 600\n");
+    charliebot_shell_harness::write_executable(
+      &script,
+      "#!/bin/sh\necho $$ > \"$0.root\"\nsleep 600\n",
+    );
     BrowserLoginConfig {
       name: name.to_string(),
       label: name.to_string(),
@@ -142,10 +149,17 @@ mod tests {
 
     end("probe-ended").await.expect("the Start ends the probe");
 
-    assert_eq!(probe.await.expect("the probe task joins").expect("the probe ends"), None, "no link result is recorded");
+    assert_eq!(
+      probe.await.expect("the probe task joins").expect("the probe ends"),
+      None,
+      "no link result is recorded"
+    );
     assert!(!is_running("probe-ended"), "the probe released its slot");
-    let pid: u32 =
-      fs::read_to_string(&root).expect("the login recorded its pid").trim().parse().expect("the pid parses");
+    let pid: u32 = fs::read_to_string(&root)
+      .expect("the login recorded its pid")
+      .trim()
+      .parse()
+      .expect("the pid parses");
     assert!(!process_tree::is_running(pid), "the probe's process tree ended");
   }
 

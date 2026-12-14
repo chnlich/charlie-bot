@@ -29,11 +29,13 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use charliebot_agents::cli_host::CliHost;
 use charliebot_tasks::{
   cold_read, cold_read_answer, cold_read_boundaries, cold_read_coined, cold_read_opening, cold_read_opening_terms,
   cold_read_segment, cold_read_shorthand, reader_vocabulary,
 };
-use serde_json::json;
+use serde_json::{Value, json};
+use tokio::runtime::Builder;
 
 fn main() -> anyhow::Result<()> {
   let args: Vec<String> = std::env::args().collect();
@@ -73,7 +75,7 @@ fn judge(page: &str, candidates_file: &str) -> anyhow::Result<()> {
   let (system, questions) =
     cold_read::row(cold_read::OPENING).expect("the opening row is registered").prompt_pair(&host.repo_root)?;
   let prompt = cold_read_opening::judge_input(&visible, &vocabulary.opening_block, &candidates, &questions);
-  let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+  let runtime = Builder::new_current_thread().enable_all().build()?;
   let started = Instant::now();
   let probe = runtime.block_on(cold_read::run_probe(&host, &prompt, &system))?;
   let secs = started.elapsed().as_secs_f64();
@@ -179,26 +181,26 @@ fn raw(prompt_file: &str) -> anyhow::Result<()> {
   let host = charliebot_cli::host::compose()?;
   let prompt = std::fs::read_to_string(prompt_file)?;
   let system = "You are a careful reader. Answer from the prompt alone.";
-  let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+  let runtime = Builder::new_current_thread().enable_all().build()?;
   let probe = runtime.block_on(cold_read::run_probe(&host, &prompt, system))?;
   println!("{}", json!({"answer": probe.answer, "backend": probe.backend_id, "attempts": probe.attempts}));
   Ok(())
 }
 
-fn read_json(path: &str) -> anyhow::Result<serde_json::Value> {
+fn read_json(path: &str) -> anyhow::Result<Value> {
   Ok(serde_json::from_str(&std::fs::read_to_string(path)?)?)
 }
 
 /// One light probe of a row's production input, printed as one JSON line with the row's verdict: the production parse
 /// of the answer, or `null` for a row whose answer has none.
 fn row_probe(
-  host: &charliebot_agents::cli_host::CliHost,
+  host: &CliHost,
   row: &str,
   prompt: &str,
   system: &str,
-  verdict: impl Fn(&str) -> serde_json::Value,
+  verdict: impl Fn(&str) -> Value,
 ) -> anyhow::Result<()> {
-  let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+  let runtime = Builder::new_current_thread().enable_all().build()?;
   let started = Instant::now();
   let probe = runtime.block_on(cold_read::run_probe(host, prompt, system))?;
   let secs = started.elapsed().as_secs_f64();
@@ -283,7 +285,7 @@ fn settle(items_file: &str, turn_file: &str) -> anyhow::Result<()> {
 /// The turn record of a session's live log: the events after its last `master_done`, through `turn_text`.
 fn turn(session_dir: &str) -> anyhow::Result<()> {
   let log = std::fs::read_to_string(charliebot_store::layout::chat_events_path(Path::new(session_dir)))?;
-  let events: Vec<serde_json::Value> =
+  let events: Vec<Value> =
     log.lines().filter(|line| !line.trim().is_empty()).map(serde_json::from_str).collect::<Result<_, _>>()?;
   let start = events
     .iter()
@@ -309,7 +311,7 @@ fn remaining(list_file: &str, waiting_file: &str, turn_file: &str) -> anyhow::Re
 }
 
 /// The verdict of a production parse: its readings, or the parse's error.
-fn parse_verdict(parsed: anyhow::Result<Vec<Vec<String>>>) -> serde_json::Value {
+fn parse_verdict(parsed: anyhow::Result<Vec<Vec<String>>>) -> Value {
   match parsed {
     Ok(questions) => json!(questions),
     Err(error) => json!({"error": format!("{error:#}")}),

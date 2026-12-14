@@ -9,11 +9,13 @@
 
 use std::io::Write;
 
+use serde_json::{Map, Value};
+
 include!(concat!(env!("OUT_DIR"), "/inline_js_bodies.rs"));
 
 fn main() {
-  let served: serde_json::Map<String, serde_json::Value> =
-    SERVED_BODIES.iter().map(|(name, text)| (name.to_string(), serde_json::Value::String(text.to_string()))).collect();
-  let json = serde_json::Value::Object(served).to_string();
+  let served: Map<String, Value> =
+    SERVED_BODIES.iter().map(|(name, text)| (name.to_string(), Value::String(text.to_string()))).collect();
+  let json = Value::Object(served).to_string();
   std::io::stdout().write_all(json.as_bytes()).expect("stdout is writable");
 }

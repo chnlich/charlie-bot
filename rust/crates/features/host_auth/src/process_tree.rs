@@ -72,8 +72,8 @@ fn children_of(parent: u32) -> io::Result<Vec<(u32, bool)>> {
       Err(error) if is_process_gone(&error) => continue,
       Err(error) => return Err(error),
     };
-    let fields =
-      parse_stat_fields(&stat).map_err(|error| io::Error::other(format!("the stat of process {pid} {error}")))?;
+    let fields = parse_stat_fields(&stat)
+      .map_err(|error| io::Error::other(format!("the stat of process {pid} {error}")))?;
     if fields.parent_pid == parent {
       children.push((pid, fields.state == 'Z'));
     }
@@ -106,7 +106,9 @@ pub fn kill_tree(root: u32) -> io::Result<()> {
 /// SIGKILL to the process group `target` when `group`, else to the process `target`.
 fn send_sigkill(target: libc::pid_t, group: bool) -> io::Result<()> {
   // SAFETY: kill and killpg send one signal. They touch only the kernel's process table.
-  let sent = unsafe { if group { libc::killpg(target, libc::SIGKILL) } else { libc::kill(target, libc::SIGKILL) } };
+  let sent = unsafe {
+    if group { libc::killpg(target, libc::SIGKILL) } else { libc::kill(target, libc::SIGKILL) }
+  };
   if sent == -1 {
     let error = io::Error::last_os_error();
     if error.raw_os_error() != Some(libc::ESRCH) {
@@ -144,8 +146,8 @@ fn parent_of(pid: u32) -> io::Result<Option<u32>> {
     Err(error) if is_process_gone(&error) => return Ok(None),
     Err(error) => return Err(error),
   };
-  let fields =
-    parse_stat_fields(&stat).map_err(|error| io::Error::other(format!("the stat of process {pid} {error}")))?;
+  let fields = parse_stat_fields(&stat)
+    .map_err(|error| io::Error::other(format!("the stat of process {pid} {error}")))?;
   Ok(Some(fields.parent_pid))
 }
 
@@ -177,7 +179,11 @@ mod tests {
       {
         return pid;
       }
-      assert!(tokio::time::Instant::now() < deadline, "the script did not write {}", path.display());
+      assert!(
+        tokio::time::Instant::now() < deadline,
+        "the script did not write {}",
+        path.display()
+      );
       tokio::time::sleep(Duration::from_millis(10)).await;
     }
   }
@@ -188,8 +194,11 @@ mod tests {
     let dir = TempDir::new().expect("temporary directory exists");
     let script = dir.path().join("tree.sh");
     // A background child stays in the group. A `setsid` child moves to a session of its own. Both outlive the shell.
-    fs::write(&script, "sleep 600 & echo $! > \"$0.group\"\nsetsid sleep 600 & echo $! > \"$0.session\"\nwait\n")
-      .expect("the script writes");
+    fs::write(
+      &script,
+      "sleep 600 & echo $! > \"$0.group\"\nsetsid sleep 600 & echo $! > \"$0.session\"\nwait\n",
+    )
+    .expect("the script writes");
     let mut root = tokio::process::Command::new("/bin/sh")
       .arg(&script)
       .process_group(0)

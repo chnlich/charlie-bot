@@ -16,8 +16,13 @@ pub const PROBE_INTERVAL_SEC: i64 = 1620;
 pub type State = Map<String, Value>;
 
 /// The state file's layout: JSON with two-space indent, non-ASCII text literal and a trailing newline, written atomically.
-const STATE_JSON: JsonStyle =
-  JsonStyle { ensure_ascii: false, sort_keys: false, item_separator: ",", key_separator: ": ", indent: Some(2) };
+const STATE_JSON: JsonStyle = JsonStyle {
+  ensure_ascii: false,
+  sort_keys: false,
+  item_separator: ",",
+  key_separator: ": ",
+  indent: Some(2),
+};
 
 /// `empty_state`: the state a fresh install serves.
 pub fn empty_state() -> State {
@@ -36,7 +41,9 @@ pub fn empty_state() -> State {
 /// not a state object is an error. A reader that decides on the hosts' verdicts must not take such a file for no hosts.
 pub fn read_state(path: &Path) -> anyhow::Result<State> {
   match fs::read(path) {
-    Ok(bytes) => parse_state(&bytes).map_err(|error| anyhow::anyhow!("{}: {error}", path.display())),
+    Ok(bytes) => {
+      parse_state(&bytes).map_err(|error| anyhow::anyhow!("{}: {error}", path.display()))
+    }
     Err(error) if error.kind() == ErrorKind::NotFound => Ok(empty_state()),
     Err(error) => Err(anyhow::Error::from(error).context(format!("reading {}", path.display()))),
   }

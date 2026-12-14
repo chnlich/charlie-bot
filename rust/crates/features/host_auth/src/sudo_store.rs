@@ -27,8 +27,13 @@ fn file_of(home: &Path, id: &str) -> PathBuf {
 /// Creates the request directory with owner-only permissions. An existing directory is brought to that mode too.
 fn ensure_dir(home: &Path) -> anyhow::Result<PathBuf> {
   let dir = dir_of(home);
-  DirBuilder::new().recursive(true).mode(0o700).create(&dir).with_context(|| format!("creating {}", dir.display()))?;
-  fs::set_permissions(&dir, Permissions::from_mode(0o700)).with_context(|| format!("chmod {}", dir.display()))?;
+  DirBuilder::new()
+    .recursive(true)
+    .mode(0o700)
+    .create(&dir)
+    .with_context(|| format!("creating {}", dir.display()))?;
+  fs::set_permissions(&dir, Permissions::from_mode(0o700))
+    .with_context(|| format!("chmod {}", dir.display()))?;
   Ok(dir)
 }
 
@@ -38,7 +43,8 @@ pub fn write(home: &Path, record: &SudoRecord) -> anyhow::Result<()> {
   let dir = ensure_dir(home)?;
   let target = dir.join(format!("{}.json", record.id));
   let body = serde_json::to_vec_pretty(record).context("serializing a sudo request")?;
-  fsutil::atomic_write_mode(&target, &body, 0o600).with_context(|| format!("writing {}", target.display()))?;
+  fsutil::atomic_write_mode(&target, &body, 0o600)
+    .with_context(|| format!("writing {}", target.display()))?;
   Ok(())
 }
 
@@ -47,7 +53,8 @@ pub fn read(home: &Path, id: &str) -> anyhow::Result<Option<SudoRecord>> {
   let path = file_of(home, id);
   match fs::read(&path) {
     Ok(bytes) => {
-      let record = serde_json::from_slice(&bytes).with_context(|| format!("parsing {}", path.display()))?;
+      let record =
+        serde_json::from_slice(&bytes).with_context(|| format!("parsing {}", path.display()))?;
       Ok(Some(record))
     }
     Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
@@ -72,7 +79,8 @@ pub fn list(home: &Path) -> anyhow::Result<Vec<SudoRecord>> {
       continue;
     }
     let bytes = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-    records.push(serde_json::from_slice(&bytes).with_context(|| format!("parsing {}", path.display()))?);
+    records
+      .push(serde_json::from_slice(&bytes).with_context(|| format!("parsing {}", path.display()))?);
   }
   Ok(records)
 }
@@ -125,7 +133,8 @@ mod tests {
     let back = read(home.path(), "sr_a1b2c3d4e5f6").unwrap().expect("the record exists");
     assert_eq!(back.command, "swapon --show");
     let dir_mode = fs::metadata(dir_of(home.path())).unwrap().permissions().mode() & 0o777;
-    let file_mode = fs::metadata(file_of(home.path(), "sr_a1b2c3d4e5f6")).unwrap().permissions().mode() & 0o777;
+    let file_mode =
+      fs::metadata(file_of(home.path(), "sr_a1b2c3d4e5f6")).unwrap().permissions().mode() & 0o777;
     assert_eq!((dir_mode, file_mode), (0o700, 0o600));
     assert_eq!(list(home.path()).unwrap().len(), 1, "the temporary file is not a record");
   }

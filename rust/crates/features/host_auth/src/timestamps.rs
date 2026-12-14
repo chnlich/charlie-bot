@@ -10,7 +10,9 @@ use time::{OffsetDateTime, UtcOffset};
 /// The now in UTC, truncated to microseconds and no finer.
 pub fn utc_now() -> OffsetDateTime {
   let now = OffsetDateTime::now_utc();
-  now.replace_nanosecond(now.microsecond() * 1_000).expect("a microsecond count is a valid nanosecond count")
+  now
+    .replace_nanosecond(now.microsecond() * 1_000)
+    .expect("a microsecond count is a valid nanosecond count")
 }
 
 /// The ISO form: the fraction appears only when the microsecond is not zero.
@@ -19,7 +21,8 @@ pub use charliebot_core::timefmt::isoformat;
 /// The ISO parse for a value with an offset. Naive text is refused: a naive value cannot be subtracted from the
 /// aware clock.
 pub fn parse(text: &str) -> anyhow::Result<OffsetDateTime> {
-  OffsetDateTime::parse(text, &Rfc3339).with_context(|| format!("{text:?} is not an ISO timestamp with an offset"))
+  OffsetDateTime::parse(text, &Rfc3339)
+    .with_context(|| format!("{text:?} is not an ISO timestamp with an offset"))
 }
 
 /// The page's two renderings of a stored timestamp.
@@ -30,13 +33,17 @@ pub enum LocalFormat {
 }
 
 /// The stored timestamp in the server's zone, or `None` when it is absent.
-pub fn local_timestamp(moment: Option<&str>, format: LocalFormat) -> anyhow::Result<Option<String>> {
+pub fn local_timestamp(
+  moment: Option<&str>,
+  format: LocalFormat,
+) -> anyhow::Result<Option<String>> {
   moment.map(|text| parse(text).map(|moment| local_text(moment, format))).transpose()
 }
 
 pub(crate) fn local_text(moment: OffsetDateTime, format: LocalFormat) -> String {
   let (offset, zone) = local_zone(moment.unix_timestamp());
-  let local = moment.to_offset(UtcOffset::from_whole_seconds(offset).expect("a zone offset is within a day"));
+  let local =
+    moment.to_offset(UtcOffset::from_whole_seconds(offset).expect("a zone offset is within a day"));
   match format {
     LocalFormat::DateZone => format!(
       "{:04}-{:02}-{:02} {:02}:{:02} {zone}",

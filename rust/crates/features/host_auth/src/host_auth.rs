@@ -26,7 +26,9 @@ use crate::timestamps::{self, isoformat};
 
 #[cfg(test)]
 pub use crate::state_file::empty_state;
-pub use crate::state_file::{PROBE_INTERVAL_SEC, RoundSlot, State, load_state, read_state, save_state};
+pub use crate::state_file::{
+  PROBE_INTERVAL_SEC, RoundSlot, State, load_state, read_state, save_state,
+};
 
 pub const BLOCKED_BACKOFF_SEC: i64 = 21600;
 
@@ -67,7 +69,12 @@ pub fn host_due(entry: Option<&Map<String, Value>>, now: OffsetDateTime) -> anyh
 
 /// `apply_probe_result`: fold one probe into the host's entry. Returns whether the probe approves the host's login: the
 /// answer is `ok` and the host held a router rejection or an interactive check before it.
-pub fn apply_probe_result(entry: &mut Map<String, Value>, status: ProbeStatus, detail: &str, probed: &str) -> bool {
+pub fn apply_probe_result(
+  entry: &mut Map<String, Value>,
+  status: ProbeStatus,
+  detail: &str,
+  probed: &str,
+) -> bool {
   let previous = stored_verdict(entry);
   entry.insert("status".to_string(), json!(status.as_str()));
   entry.insert("detail".to_string(), json!(detail));
@@ -80,7 +87,8 @@ pub fn apply_probe_result(entry: &mut Map<String, Value>, status: ProbeStatus, d
   if previous != Some(status) {
     entry.insert("last_change_at".to_string(), json!(probed));
   }
-  status == ProbeStatus::Ok && matches!(previous, Some(ProbeStatus::RouterRejected | ProbeStatus::NeedsInteractiveAuth))
+  status == ProbeStatus::Ok
+    && matches!(previous, Some(ProbeStatus::RouterRejected | ProbeStatus::NeedsInteractiveAuth))
 }
 
 /// `fold_probe`: apply one probe to the host at `index`. A probe that approves the host records the approval on the
@@ -98,7 +106,9 @@ fn fold_probe(
   let approved = apply_probe_result(entry, verdict.0, verdict.1, probed);
   if let Some(name) = login_bound_to(logins, &alias) {
     if approved {
-      login_state::change_login(state, name, |record| record.last_approved_at = Some(probed.to_string()))?;
+      login_state::change_login(state, name, |record| {
+        record.last_approved_at = Some(probed.to_string())
+      })?;
     }
     if verdict.0 == ProbeStatus::Ok {
       login_state::clear_broken(state, name)?;
@@ -119,7 +129,8 @@ pub fn opt_str<'a>(entry: &'a Map<String, Value>, key: &str) -> anyhow::Result<O
 
 /// The host entries of the state, in file order.
 pub fn host_entries(state: &State) -> anyhow::Result<Vec<&Map<String, Value>>> {
-  let hosts = state.get("hosts").and_then(Value::as_array).context("the state holds no host list")?;
+  let hosts =
+    state.get("hosts").and_then(Value::as_array).context("the state holds no host list")?;
   hosts.iter().map(|entry| entry.as_object().context("a host entry is not an object")).collect()
 }
 
@@ -133,9 +144,10 @@ fn host_login(entry: &Map<String, Value>) -> anyhow::Result<Option<HostLogin>> {
   let Some(status) = opt_str(entry, "status")? else {
     return Ok(None);
   };
-  let detail = opt_str(entry, "detail")?.with_context(|| format!("host {alias} has a status but no detail"))?;
-  let last_change_at =
-    opt_str(entry, "last_change_at")?.with_context(|| format!("host {alias} has a status but no last_change_at"))?;
+  let detail = opt_str(entry, "detail")?
+    .with_context(|| format!("host {alias} has a status but no detail"))?;
+  let last_change_at = opt_str(entry, "last_change_at")?
+    .with_context(|| format!("host {alias} has a status but no last_change_at"))?;
   Ok(Some(HostLogin {
     alias: alias.to_string(),
     status: status.to_string(),
@@ -188,8 +200,12 @@ fn merge_hosts(state: &mut State, host_list: &[(String, String)]) -> anyhow::Res
 }
 
 fn host_entry_mut(state: &mut State, index: usize) -> anyhow::Result<&mut Map<String, Value>> {
-  let hosts = state.get_mut("hosts").and_then(Value::as_array_mut).context("the state holds no host list")?;
-  hosts.get_mut(index).and_then(Value::as_object_mut).context("a merged host entry is not an object")
+  let hosts =
+    state.get_mut("hosts").and_then(Value::as_array_mut).context("the state holds no host list")?;
+  hosts
+    .get_mut(index)
+    .and_then(Value::as_object_mut)
+    .context("a merged host entry is not an object")
 }
 
 /// The indices, in config order, of the hosts this round probes: all of them when `force`, else those due.
@@ -281,7 +297,8 @@ where
   P: Fn(String) -> F,
   F: Future<Output = io::Result<(i32, String)>>,
 {
-  run_round_with_now(force, state_path, config_path, logins, borrow, timestamps::utc_now(), probe).await
+  run_round_with_now(force, state_path, config_path, logins, borrow, timestamps::utc_now(), probe)
+    .await
 }
 
 /// [`run_round_with`] with an explicit clock, for paused-clock verification. A listed host with no open master is not
@@ -335,7 +352,12 @@ where
     claim.state.insert("probed_at".to_string(), json!(probed));
   }
   let state = claim.release()?;
-  tracing::info!(hosts = host_list.len(), probed = due.len(), forced = force, "host_auth_probe_round");
+  tracing::info!(
+    hosts = host_list.len(),
+    probed = due.len(),
+    forced = force,
+    "host_auth_probe_round"
+  );
   Ok(state)
 }
 
@@ -374,7 +396,8 @@ where
   let mut state = read_state(state_path)?;
   merge_hosts(&mut state, &host_list)?;
   fold_probe(&mut state, logins, index, (verdict, &detail), &probed)?;
-  let login = host_login(host_entries(&state)?[index])?.context("the probed host holds no verdict")?;
+  let login =
+    host_login(host_entries(&state)?[index])?.context("the probed host holds no verdict")?;
   save_state(&state, state_path)?;
   Ok(ProbeAnswer { login, returncode })
 }
@@ -401,26 +424,43 @@ mod tests {
   #[test]
   fn only_a_router_or_interactive_host_that_answers_ok_is_approved() {
     let moment = "2026-09-15T08:05:00+00:00";
-    let mut router =
-      entry("login-a", "login-a.example.internal", &[("status", json!(ProbeStatus::RouterRejected.as_str()))]);
-    assert!(apply_probe_result(&mut router, ProbeStatus::Ok, "exit 0", moment), "router-rejected to ok approves");
+    let mut router = entry(
+      "login-a",
+      "login-a.example.internal",
+      &[("status", json!(ProbeStatus::RouterRejected.as_str()))],
+    );
+    assert!(
+      apply_probe_result(&mut router, ProbeStatus::Ok, "exit 0", moment),
+      "router-rejected to ok approves"
+    );
     assert_eq!(router["last_ok_at"], json!(moment));
 
-    let mut interactive =
-      entry("login-b", "login-b.example.internal", &[("status", json!(ProbeStatus::NeedsInteractiveAuth.as_str()))]);
+    let mut interactive = entry(
+      "login-b",
+      "login-b.example.internal",
+      &[("status", json!(ProbeStatus::NeedsInteractiveAuth.as_str()))],
+    );
     assert!(
       apply_probe_result(&mut interactive, ProbeStatus::Ok, "exit 0", moment),
       "needs-interactive-auth to ok approves"
     );
 
-    let mut held = entry("login-c", "login-c.example.internal", &[("status", json!(ProbeStatus::NeedsOkta.as_str()))]);
+    let mut held = entry(
+      "login-c",
+      "login-c.example.internal",
+      &[("status", json!(ProbeStatus::NeedsOkta.as_str()))],
+    );
     assert!(
       !apply_probe_result(&mut held, ProbeStatus::Ok, "exit 0", moment),
       "needs-okta to ok does not approve a login"
     );
 
-    let mut repeat = entry("login-d", "login-d.example.internal", &[("status", json!(ProbeStatus::Ok.as_str()))]);
-    assert!(!apply_probe_result(&mut repeat, ProbeStatus::Ok, "exit 0", moment), "a repeated ok approves nothing");
+    let mut repeat =
+      entry("login-d", "login-d.example.internal", &[("status", json!(ProbeStatus::Ok.as_str()))]);
+    assert!(
+      !apply_probe_result(&mut repeat, ProbeStatus::Ok, "exit 0", moment),
+      "a repeated ok approves nothing"
+    );
   }
 
   #[test]
@@ -441,16 +481,31 @@ mod tests {
     let mut state = empty_state();
     state.insert(
       "hosts".to_string(),
-      json!([entry("login-a", "login-a.example.internal", &[("status", json!(ProbeStatus::RouterRejected.as_str()))])]),
+      json!([entry(
+        "login-a",
+        "login-a.example.internal",
+        &[("status", json!(ProbeStatus::RouterRejected.as_str()))]
+      )]),
     );
     let probed = "2026-09-15T08:05:00+00:00";
-    fold_probe(&mut state, &logins, 0, (ProbeStatus::Ok, "exit 0"), probed).expect("the probe folds");
-    let record = login_state::login_state(&state, "router-login-a").expect("the record reads");
-    assert_eq!(record.last_approved_at.as_deref(), Some(probed));
-    fold_probe(&mut state, &logins, 0, (ProbeStatus::Unreachable, "exit 255"), "2026-09-15T08:35:00+00:00")
+    fold_probe(&mut state, &logins, 0, (ProbeStatus::Ok, "exit 0"), probed)
       .expect("the probe folds");
     let record = login_state::login_state(&state, "router-login-a").expect("the record reads");
-    assert_eq!(record.last_approved_at.as_deref(), Some(probed), "a failing probe leaves the approval");
+    assert_eq!(record.last_approved_at.as_deref(), Some(probed));
+    fold_probe(
+      &mut state,
+      &logins,
+      0,
+      (ProbeStatus::Unreachable, "exit 255"),
+      "2026-09-15T08:35:00+00:00",
+    )
+    .expect("the probe folds");
+    let record = login_state::login_state(&state, "router-login-a").expect("the record reads");
+    assert_eq!(
+      record.last_approved_at.as_deref(),
+      Some(probed),
+      "a failing probe leaves the approval"
+    );
   }
 
   #[test]
@@ -471,7 +526,11 @@ mod tests {
     let mut state = empty_state();
     state.insert(
       "hosts".to_string(),
-      json!([entry("login-a", "login-a.example.internal", &[("status", json!(ProbeStatus::RouterRejected.as_str()))])]),
+      json!([entry(
+        "login-a",
+        "login-a.example.internal",
+        &[("status", json!(ProbeStatus::RouterRejected.as_str()))]
+      )]),
     );
     let broken = |state: &mut State| {
       login_state::change_login(state, "router-login-a", |record| {
@@ -483,16 +542,27 @@ mod tests {
     let probed = "2026-11-19T09:54:09+00:00";
 
     broken(&mut state);
-    fold_probe(&mut state, &[], 0, (ProbeStatus::Ok, "exit 0"), probed).expect("the row check's probe folds");
+    fold_probe(&mut state, &[], 0, (ProbeStatus::Ok, "exit 0"), probed)
+      .expect("the row check's probe folds");
     let record = login_state::login_state(&state, "router-login-a").expect("the record reads");
-    assert_eq!(record.status, Some(LoginStatus::Broken), "a host row check passes no login, so it clears nothing");
+    assert_eq!(
+      record.status,
+      Some(LoginStatus::Broken),
+      "a host row check passes no login, so it clears nothing"
+    );
     assert_eq!(record.link_match, Some(LinkMatch::Fail));
 
-    fold_probe(&mut state, &logins, 0, (ProbeStatus::Unreachable, "exit 255"), probed).expect("the probe folds");
+    fold_probe(&mut state, &logins, 0, (ProbeStatus::Unreachable, "exit 255"), probed)
+      .expect("the probe folds");
     let record = login_state::login_state(&state, "router-login-a").expect("the record reads");
-    assert_eq!(record.status, Some(LoginStatus::Broken), "a probe that does not answer ok keeps the broken status");
+    assert_eq!(
+      record.status,
+      Some(LoginStatus::Broken),
+      "a probe that does not answer ok keeps the broken status"
+    );
 
-    fold_probe(&mut state, &logins, 0, (ProbeStatus::Ok, "exit 0"), probed).expect("the bound probe folds");
+    fold_probe(&mut state, &logins, 0, (ProbeStatus::Ok, "exit 0"), probed)
+      .expect("the bound probe folds");
     let record = login_state::login_state(&state, "router-login-a").expect("the record reads");
     assert_eq!(record.status, None, "the bound host's ok clears the stored broken status");
     assert_eq!(record.link_match, None, "and its stored link result");
@@ -503,7 +573,10 @@ mod tests {
     let mut item = entry(
       "login-a",
       "login-a.example.internal",
-      &[("status", json!(ProbeStatus::NeedsInteractiveAuth.as_str())), ("dm_status", json!("needs-interactive-auth"))],
+      &[
+        ("status", json!(ProbeStatus::NeedsInteractiveAuth.as_str())),
+        ("dm_status", json!("needs-interactive-auth")),
+      ],
     );
     apply_probe_result(&mut item, ProbeStatus::Ok, "exit 0", "2026-09-15T08:00:00+00:00");
     assert_eq!(item.get("dm_status"), None);
@@ -513,7 +586,12 @@ mod tests {
       "login-b.example.internal",
       &[("status", json!(ProbeStatus::NeedsOkta.as_str())), ("dm_status", json!("needs-okta"))],
     );
-    apply_probe_result(&mut awaiting, ProbeStatus::NeedsInteractiveAuth, "check required", "2026-09-15T08:00:00+00:00");
+    apply_probe_result(
+      &mut awaiting,
+      ProbeStatus::NeedsInteractiveAuth,
+      "check required",
+      "2026-09-15T08:00:00+00:00",
+    );
     assert_eq!(awaiting["dm_status"], json!("needs-okta"));
   }
 
@@ -525,7 +603,10 @@ mod tests {
     let held = entry(
       "login-a",
       "login-a.example.internal",
-      &[("status", json!(ProbeStatus::NeedsOkta.as_str())), ("last_probe_at", probed_30_min_ago.clone())],
+      &[
+        ("status", json!(ProbeStatus::NeedsOkta.as_str())),
+        ("last_probe_at", probed_30_min_ago.clone()),
+      ],
     );
     let direct = entry(
       "login-b",
@@ -592,8 +673,9 @@ mod tests {
       async move { Ok(outcome) }
     };
 
-    let state =
-      run_round_with(false, &state_path, &config, &[], &Borrow::new(&[]), &probe).await.expect("the round runs");
+    let state = run_round_with(false, &state_path, &config, &[], &Borrow::new(&[]), &probe)
+      .await
+      .expect("the round runs");
     // The held host probed a minute ago is inside its backoff. The new host is always due.
     assert_eq!(*probed.lock().expect("the probe log"), ["gpu-box-1"]);
     let hosts = host_entries(&state).expect("the hosts read");
@@ -603,12 +685,16 @@ mod tests {
     assert_eq!(state["probe_running"], json!(false));
     assert_eq!(state["interval_sec"], json!(1620));
     let published = load_state(&state_path);
-    let aliases: Vec<&str> =
-      host_entries(&published).expect("the hosts read").iter().map(|e| e["alias"].as_str().unwrap()).collect();
+    let aliases: Vec<&str> = host_entries(&published)
+      .expect("the hosts read")
+      .iter()
+      .map(|e| e["alias"].as_str().unwrap())
+      .collect();
     assert_eq!(aliases, ["login-a", "gpu-box-1"]);
 
-    let state =
-      run_round_with(true, &state_path, &config, &[], &Borrow::new(&[]), &probe).await.expect("the forced round runs");
+    let state = run_round_with(true, &state_path, &config, &[], &Borrow::new(&[]), &probe)
+      .await
+      .expect("the forced round runs");
     assert_eq!(*probed.lock().expect("the probe log"), ["gpu-box-1", "login-a", "gpu-box-1"]);
     // The manual round ignores the backoff, and the held host's answer is now the host's status.
     let hosts = host_entries(&state).expect("the hosts read");
@@ -620,11 +706,14 @@ mod tests {
   async fn a_failed_probe_leaves_the_claim_released_and_the_state_unmerged() {
     let dir = tempfile::tempdir().expect("a temporary home");
     let config = dir.path().join("ssh_config");
-    fs::write(&config, "Host gpu-box-1\n  HostName gpu-box-1.example.internal\n").expect("the config writes");
+    fs::write(&config, "Host gpu-box-1\n  HostName gpu-box-1.example.internal\n")
+      .expect("the config writes");
     let state_path = dir.path().join("state.json");
-    let probe = |_alias: String| async { Err::<(i32, String), _>(io::Error::other("ssh is missing")) };
-    let error =
-      run_round_with(true, &state_path, &config, &[], &Borrow::new(&[]), probe).await.expect_err("the round fails");
+    let probe =
+      |_alias: String| async { Err::<(i32, String), _>(io::Error::other("ssh is missing")) };
+    let error = run_round_with(true, &state_path, &config, &[], &Borrow::new(&[]), probe)
+      .await
+      .expect_err("the round fails");
     assert!(format!("{error:#}").contains("ssh is missing"));
     let published = load_state(&state_path);
     assert_eq!(published["probe_running"], json!(false));
@@ -633,8 +722,7 @@ mod tests {
 
   const LOGIN_CONFIG: &str = "Host gpu-box-2\n  HostName gpu-box-2.example.internal\n\n\
                               Host gpu-box-1\n  HostName gpu-box-1.example.internal\n";
-  const CHECK_OUTPUT: &str =
-    "# Tailscale SSH requires an additional check.\nTo authenticate, visit: https://login.example.net/a\n";
+  const CHECK_OUTPUT: &str = "# Tailscale SSH requires an additional check.\nTo authenticate, visit: https://login.example.net/a\n";
 
   #[tokio::test]
   async fn a_gate_probe_writes_its_verdict_and_returns_the_host_record() {
@@ -645,7 +733,10 @@ mod tests {
     let state_path = dir.path().join("state.json");
     let check = |_alias: String| async { Ok::<_, io::Error>((1, CHECK_OUTPUT.to_string())) };
 
-    let login = probe_alias_with(&state_path, &config, "gpu-box-2", &[], check).await.expect("the probe answers").login;
+    let login = probe_alias_with(&state_path, &config, "gpu-box-2", &[], check)
+      .await
+      .expect("the probe answers")
+      .login;
     assert_eq!(login.status, ProbeStatus::NeedsInteractiveAuth.as_str());
     assert!(login.awaits_approval);
     assert_eq!(login.detail, build_detail(1, CHECK_OUTPUT));
@@ -654,15 +745,19 @@ mod tests {
     assert_eq!(host_logins(&state).expect("the records read"), std::slice::from_ref(&login));
 
     // The same verdict again keeps the time it first changed.
-    let again = probe_alias_with(&state_path, &config, "gpu-box-2", &[], check).await.expect("the probe answers").login;
+    let again = probe_alias_with(&state_path, &config, "gpu-box-2", &[], check)
+      .await
+      .expect("the probe answers")
+      .login;
     assert_eq!(again.last_change_at, login.last_change_at);
 
-    let cleared = probe_alias_with(&state_path, &config, "gpu-box-2", &[], |_alias: String| async {
-      Ok::<_, io::Error>((0, String::new()))
-    })
-    .await
-    .expect("the probe answers")
-    .login;
+    let cleared =
+      probe_alias_with(&state_path, &config, "gpu-box-2", &[], |_alias: String| async {
+        Ok::<_, io::Error>((0, String::new()))
+      })
+      .await
+      .expect("the probe answers")
+      .login;
     assert_eq!(cleared.status, ProbeStatus::Ok.as_str());
     assert!(!cleared.awaits_approval);
     assert_eq!(cleared.detail, "exit 0");
@@ -680,7 +775,9 @@ mod tests {
       async { Ok::<_, io::Error>((0, String::new())) }
     };
 
-    let error = probe_alias_with(&state_path, &config, "host9", &[], probe).await.expect_err("the alias is unknown");
+    let error = probe_alias_with(&state_path, &config, "host9", &[], probe)
+      .await
+      .expect_err("the alias is unknown");
     assert!(format!("{error:#}").contains("host9"), "{error:#}");
     assert!(!probed.load(std::sync::atomic::Ordering::Relaxed), "an unknown alias runs no probe");
     assert!(!state_path.exists(), "an unknown alias writes no state");
@@ -731,6 +828,9 @@ mod tests {
     let path = dir.path().join(STATE_FILENAME);
     fs::write(&path, "[1, 2]").expect("the fixture writes");
     assert!(read_state(&path).is_err());
-    assert_eq!(read_state(&dir.path().join("absent.json")).expect("an absent state is empty"), empty_state());
+    assert_eq!(
+      read_state(&dir.path().join("absent.json")).expect("an absent state is empty"),
+      empty_state()
+    );
   }
 }

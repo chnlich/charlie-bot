@@ -71,7 +71,8 @@ pub async fn probe_host_fresh(alias: String) -> io::Result<(i32, String)> {
 /// negated signal number.
 pub async fn run_probe(argv: &[String], timeout: Duration) -> io::Result<(i32, String)> {
   let (program, arguments) = argv.split_first().expect("an ssh argv names a program");
-  let mut child = Command::new(program).args(arguments).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+  let mut child =
+    Command::new(program).args(arguments).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
   let stdout = child.stdout.take().expect("the stdout pipe was requested");
   let stderr = child.stderr.take().expect("the stderr pipe was requested");
   let stdout_read = tokio::spawn(read_to_end(stdout));
@@ -85,7 +86,8 @@ pub async fn run_probe(argv: &[String], timeout: Duration) -> io::Result<(i32, S
   };
   let mut output = stdout_read.await.expect("the stdout reader does not panic")?;
   output.extend(stderr_read.await.expect("the stderr reader does not panic")?);
-  let returncode = proc_status::code_of(status).expect("a process with no exit code ended by a signal");
+  let returncode =
+    proc_status::code_of(status).expect("a process with no exit code ended by a signal");
   Ok((returncode, String::from_utf8_lossy(&output).into_owned()))
 }
 
@@ -114,7 +116,10 @@ mod tests {
     assert_eq!(classify(0, ""), ProbeStatus::Ok);
     assert_eq!(classify(0, "some unrelated banner"), ProbeStatus::Ok);
     assert_eq!(
-      classify(1, "# Tailscale SSH requires an additional check.\nTo authenticate, visit: https://login.example.net/a"),
+      classify(
+        1,
+        "# Tailscale SSH requires an additional check.\nTo authenticate, visit: https://login.example.net/a"
+      ),
       ProbeStatus::NeedsInteractiveAuth
     );
     assert_eq!(classify(255, "Host key verification failed."), ProbeStatus::NeedsInteractiveAuth);
@@ -122,8 +127,14 @@ mod tests {
       classify(255, "someone@login-a.example.internal: Permission denied (keyboard-interactive)."),
       ProbeStatus::RouterRejected
     );
-    assert_eq!(classify(255, "ssh: connect to host port 22: Connection timed out"), ProbeStatus::Unreachable);
-    assert_eq!(classify(124, "ssh: connect to host port 22: Connection timed out"), ProbeStatus::Unreachable);
+    assert_eq!(
+      classify(255, "ssh: connect to host port 22: Connection timed out"),
+      ProbeStatus::Unreachable
+    );
+    assert_eq!(
+      classify(124, "ssh: connect to host port 22: Connection timed out"),
+      ProbeStatus::Unreachable
+    );
   }
 
   #[test]
@@ -131,7 +142,10 @@ mod tests {
     assert_eq!(build_detail(0, "  \n"), "exit 0");
     assert_eq!(build_detail(-9, ""), "exit -9");
     assert_eq!(
-      build_detail(1, "first line\nchatter\nTo authenticate, visit: https://x.example.net/a\nlater"),
+      build_detail(
+        1,
+        "first line\nchatter\nTo authenticate, visit: https://x.example.net/a\nlater"
+      ),
       "first line\nTo authenticate, visit: https://x.example.net/a"
     );
     let long = "x".repeat(DETAIL_MAX_CHARS + 50);
@@ -199,7 +213,8 @@ esac
   #[tokio::test]
   #[ignore = "integration"]
   async fn a_host_that_exits_255_with_a_connect_error_is_unreachable_with_that_error() {
-    let (returncode, output) = run_probe(&probe_argv("refused"), PROBE_TIMEOUT).await.expect("the probe runs");
+    let (returncode, output) =
+      run_probe(&probe_argv("refused"), PROBE_TIMEOUT).await.expect("the probe runs");
     assert_eq!(returncode, 255);
     assert_eq!(classify(returncode, &output), ProbeStatus::Unreachable);
     assert_eq!(
@@ -211,7 +226,8 @@ esac
   #[tokio::test]
   #[ignore = "integration"]
   async fn a_host_with_no_output_is_named_by_its_return_code() {
-    let (returncode, output) = run_probe(&probe_argv("silent"), PROBE_TIMEOUT).await.expect("the probe runs");
+    let (returncode, output) =
+      run_probe(&probe_argv("silent"), PROBE_TIMEOUT).await.expect("the probe runs");
     assert!(output.is_empty());
     assert_eq!(classify(returncode, &output), ProbeStatus::Unreachable);
     assert_eq!(build_detail(returncode, &output), "exit 255");
@@ -220,8 +236,12 @@ esac
   #[tokio::test]
   #[ignore = "integration"]
   async fn output_with_invalid_utf8_decodes_with_replacement_characters() {
-    let (returncode, output) = run_probe(&probe_argv("invalid-utf8"), PROBE_TIMEOUT).await.expect("the probe runs");
+    let (returncode, output) =
+      run_probe(&probe_argv("invalid-utf8"), PROBE_TIMEOUT).await.expect("the probe runs");
     assert_eq!(classify(returncode, &output), ProbeStatus::NeedsOkta);
-    assert_eq!(build_detail(returncode, &output), "Okta verification required \u{fffd}\u{fffd} tail");
+    assert_eq!(
+      build_detail(returncode, &output),
+      "Okta verification required \u{fffd}\u{fffd} tail"
+    );
   }
 }

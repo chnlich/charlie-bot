@@ -29,8 +29,7 @@ use crate::row::{Row, next_step};
 use crate::timestamps::{self, LocalFormat, isoformat};
 
 /// The detail of a row whose link probe found no approval link.
-const LINK_NOT_FOUND_DETAIL: &str =
-  "The link probe found no approval link: the login command is missing, did not start, or printed no matching link.";
+const LINK_NOT_FOUND_DETAIL: &str = "The link probe found no approval link: the login command is missing, did not start, or printed no matching link.";
 
 /// A row's id: `login:<name>` for a configured login, `host:<alias>` for an ssh host that no login renews.
 enum RowId<'a> {
@@ -61,7 +60,10 @@ fn state_of_status(status: LoginStatus) -> RowState {
 }
 
 /// The host entry of `alias`, when the state holds one.
-fn host_of<'s>(hosts: &[&'s Map<String, Value>], alias: &str) -> anyhow::Result<Option<&'s Map<String, Value>>> {
+fn host_of<'s>(
+  hosts: &[&'s Map<String, Value>],
+  alias: &str,
+) -> anyhow::Result<Option<&'s Map<String, Value>>> {
   for entry in hosts {
     if host_auth::alias_of(entry)? == alias {
       return Ok(Some(entry));
@@ -88,7 +90,10 @@ fn login_row<'a>(
     id: format!("login:{}", login.name),
     name: login.name.clone(),
     alias: login.host.clone(),
-    hostname: host.and_then(|entry| entry.get("hostname")).and_then(Value::as_str).map(str::to_string),
+    hostname: host
+      .and_then(|entry| entry.get("hostname"))
+      .and_then(Value::as_str)
+      .map(str::to_string),
     login: Some(login),
     state: RowState::Unchecked,
     detail: String::new(),
@@ -132,7 +137,8 @@ fn login_row<'a>(
 /// The state of a row whose host answers with the stored `status` word. A word that no probe writes fails the read:
 /// the state file then holds a verdict this build does not know.
 fn probe_row_state(status: &str) -> anyhow::Result<RowState> {
-  let verdict = ProbeStatus::from_word(status).with_context(|| format!("no probe verdict is named {status:?}"))?;
+  let verdict = ProbeStatus::from_word(status)
+    .with_context(|| format!("no probe verdict is named {status:?}"))?;
   Ok(classify_row_attention(Finding::Probe(verdict)))
 }
 
@@ -170,7 +176,11 @@ fn host_row(entry: &Map<String, Value>) -> anyhow::Result<Row<'static>> {
 
 /// The rows of the table in table order: the rows that need attention first, then the rows with an expiry, earliest
 /// first, then the rows without one. Each row carries its config position, which breaks every tie.
-pub fn rows(state: &State, logins: &[BrowserLoginConfig], now: OffsetDateTime) -> anyhow::Result<Vec<Value>> {
+pub fn rows(
+  state: &State,
+  logins: &[BrowserLoginConfig],
+  now: OffsetDateTime,
+) -> anyhow::Result<Vec<Value>> {
   let hosts = host_auth::host_entries(state)?;
   let mut table: Vec<Row> = Vec::new();
   for login in logins {
@@ -212,7 +222,11 @@ pub fn row(
 /// The ids of the rows that need the user and the rows that are broken. The two lists share no row.
 pub fn summary(rows: &[Value]) -> Value {
   let ids = |wanted: &str| {
-    rows.iter().filter(|row| row["state"] == json!(wanted)).map(|row| row["id"].clone()).collect::<Vec<Value>>()
+    rows
+      .iter()
+      .filter(|row| row["state"] == json!(wanted))
+      .map(|row| row["id"].clone())
+      .collect::<Vec<Value>>()
   };
   json!({
     (RowState::NeedsUser.id()): ids(RowState::NeedsUser.id()),
@@ -264,12 +278,19 @@ where
       let finding = match &login.host {
         Some(alias) => {
           let _checking = CheckGuard::start(id);
-          let answer = host_auth::probe_alias_with(state_path, config_path, alias, std::slice::from_ref(login), probe);
+          let answer = host_auth::probe_alias_with(
+            state_path,
+            config_path,
+            alias,
+            std::slice::from_ref(login),
+            probe,
+          );
           probe_finding(&answer.await?)?
         }
         None => {
           // The readback task marks the row as checking itself, so a request that goes away leaves no check unowned.
-          let rules = readback_rule::profile_facts(logins, tailscale_hosts).map_err(anyhow::Error::msg)?;
+          let rules =
+            readback_rule::profile_facts(logins, tailscale_hosts).map_err(anyhow::Error::msg)?;
           readback_task::spawn_row_check(state_path, login, &rules)
             .await
             .context("the readback check task did not finish")??
@@ -293,7 +314,9 @@ where
         return Ok(Some((classify_row_attention(Finding::Superseded), Finding::Superseded)));
       }
       let _checking = CheckGuard::start(id);
-      probe_finding(&host_auth::probe_alias_with(state_path, config_path, alias, &[], probe).await?)?
+      probe_finding(
+        &host_auth::probe_alias_with(state_path, config_path, alias, &[], probe).await?,
+      )?
     }
   };
   Ok(Some((classify_row_attention(finding), finding)))
@@ -302,7 +325,8 @@ where
 /// The finding of one host probe: the verdict that the host's record names.
 fn probe_finding(answer: &ProbeAnswer) -> anyhow::Result<Finding> {
   let word = answer.login.status.as_str();
-  let verdict = ProbeStatus::from_word(word).with_context(|| format!("no probe verdict is named {word:?}"))?;
+  let verdict =
+    ProbeStatus::from_word(word).with_context(|| format!("no probe verdict is named {word:?}"))?;
   Ok(Finding::Probe(verdict))
 }
 
@@ -329,7 +353,10 @@ pub fn catalog(state: &State, logins: &[BrowserLoginConfig]) -> anyhow::Result<V
 /// probe result. A row in any other state skips the probe, so a probe never records a link failure for a login that
 /// works. A probe that finds a concurrent wait has no result, and it records nothing. The answer is whether the probe
 /// ran.
-async fn probe_waiting_login(state_path: &Path, login: &BrowserLoginConfig) -> anyhow::Result<bool> {
+async fn probe_waiting_login(
+  state_path: &Path,
+  login: &BrowserLoginConfig,
+) -> anyhow::Result<bool> {
   if login_row_state(state_path, login)? != RowState::NeedsUser {
     return Ok(false);
   }
@@ -383,7 +410,9 @@ fn row_json(row: &Row, position: usize, now: OffsetDateTime) -> anyhow::Result<V
   let attempt = row.record.last_attempt.as_ref();
   let last_text = match attempt {
     Some(record) => match &record.finished_at {
-      Some(finished) => format!("Last attempt: {}, finished {}.", record.outcome.label(), local_text(finished)?),
+      Some(finished) => {
+        format!("Last attempt: {}, finished {}.", record.outcome.label(), local_text(finished)?)
+      }
       None => format!("Last attempt: {}.", record.outcome.label()),
     },
     None => String::new(),
@@ -395,7 +424,11 @@ fn row_json(row: &Row, position: usize, now: OffsetDateTime) -> anyhow::Result<V
   };
   let live = row.live.as_ref();
   let live_text = live.map_or_else(String::new, |attempt| {
-    format!("In progress: {}. User code: {}.", attempt.phase.label(), code_or_none(attempt.user_code()))
+    format!(
+      "In progress: {}. User code: {}.",
+      attempt.phase.label(),
+      code_or_none(attempt.user_code())
+    )
   });
   // A check shows on its row's button, so the busy line names only a login.
   let busy_text = match busy {
@@ -447,7 +480,10 @@ fn code_or_none(code: &str) -> &str {
 
 /// The instant a login's approval lapses: its last approval plus its configured lifetime. None when the login sets no
 /// lifetime, or has no approval to count from.
-fn expiry_of(lifetime_sec: Option<u64>, approved_at: Option<&str>) -> anyhow::Result<Option<OffsetDateTime>> {
+fn expiry_of(
+  lifetime_sec: Option<u64>,
+  approved_at: Option<&str>,
+) -> anyhow::Result<Option<OffsetDateTime>> {
   let (Some(lifetime), Some(approved)) = (lifetime_sec, approved_at) else {
     return Ok(None);
   };
@@ -541,7 +577,9 @@ mod tests {
     }))
     .expect("the login config parses");
 
-    let ran = probe_waiting_login(&state_path, &login).await.expect("a broken row skips its probe without an error");
+    let ran = probe_waiting_login(&state_path, &login)
+      .await
+      .expect("a broken row skips its probe without an error");
     assert!(!ran, "a broken row does not probe");
     let kept = crate::state_file::read_state(&state_path).expect("the state reads");
     assert_eq!(
@@ -571,7 +609,8 @@ mod tests {
     }))
     .expect("the login config parses");
 
-    let ran = probe_waiting_login(&state_path, &login).await.expect("a row that needs approval probes");
+    let ran =
+      probe_waiting_login(&state_path, &login).await.expect("a row that needs approval probes");
     assert!(ran, "a row that needs approval runs its probe");
     let kept = crate::state_file::read_state(&state_path).expect("the state reads");
     assert_eq!(
@@ -620,10 +659,20 @@ mod tests {
       }),
     );
     let table = rows(&state, &logins, now).expect("the rows build");
-    let row_of = |id: &str| table.iter().find(|row| row["id"] == json!(id)).expect("the row is listed").clone();
-    assert_eq!(row_of("login:working")["state"], json!("ok"), "a passing check is not broken by its link failure");
+    let row_of = |id: &str| {
+      table.iter().find(|row| row["id"] == json!(id)).expect("the row is listed").clone()
+    };
+    assert_eq!(
+      row_of("login:working")["state"],
+      json!("ok"),
+      "a passing check is not broken by its link failure"
+    );
     let needing = row_of("login:needing");
-    assert_eq!(needing["state"], json!("broken"), "a row that needs a login with a failed link probe is broken");
+    assert_eq!(
+      needing["state"],
+      json!("broken"),
+      "a row that needs a login with a failed link probe is broken"
+    );
     assert_eq!(needing["detail"], json!(LINK_NOT_FOUND_DETAIL));
   }
 
@@ -639,11 +688,18 @@ mod tests {
   }
 
   /// The table of one login named `login`, with its stored status and last approval, and the hosts in `hosts`.
-  fn table_of(lifetime: Option<u64>, status: &str, approved: Option<&str>, now: OffsetDateTime) -> Vec<Value> {
+  fn table_of(
+    lifetime: Option<u64>,
+    status: &str,
+    approved: Option<&str>,
+    now: OffsetDateTime,
+  ) -> Vec<Value> {
     let logins = vec![login_config("login", lifetime)];
     let mut state = crate::state_file::empty_state();
-    state
-      .insert("logins".to_string(), json!({"login": {"status": status, "detail": "", "last_approved_at": approved}}));
+    state.insert(
+      "logins".to_string(),
+      json!({"login": {"status": status, "detail": "", "last_approved_at": approved}}),
+    );
     rows(&state, &logins, now).expect("the rows build")
   }
 
@@ -664,10 +720,17 @@ mod tests {
     let now = timestamps::parse("2026-11-20T12:00:00+00:00").expect("the stamp parses");
     let approved = now - Duration::seconds(2 * 86400 + 9 * 3600);
     let row = table_of(Some(7 * 86400), "ok", Some(&isoformat(approved)), now).remove(0);
-    assert!(row["approved_text"].as_str().expect("the text").ends_with("\n2 d 9 h ago"), "{}", row["approved_text"]);
+    assert!(
+      row["approved_text"].as_str().expect("the text").ends_with("\n2 d 9 h ago"),
+      "{}",
+      row["approved_text"]
+    );
     let expires = row["expires_text"].as_str().expect("the text");
     assert!(expires.ends_with("\nin 4 d 15 h"), "{expires}");
-    assert_eq!(row["expires_unix"], json!((approved + Duration::seconds(7 * 86400)).unix_timestamp()));
+    assert_eq!(
+      row["expires_unix"],
+      json!((approved + Duration::seconds(7 * 86400)).unix_timestamp())
+    );
     assert_eq!(row["expiry_soon"], json!(false));
   }
 
@@ -676,7 +739,11 @@ mod tests {
     let now = timestamps::parse("2026-11-20T12:00:00+00:00").expect("the stamp parses");
     let approved = now - Duration::seconds(5400);
     let row = table_of(None, "ok", Some(&isoformat(approved)), now).remove(0);
-    assert!(row["approved_text"].as_str().expect("the text").ends_with("\n1 h 30 m ago"), "{}", row["approved_text"]);
+    assert!(
+      row["approved_text"].as_str().expect("the text").ends_with("\n1 h 30 m ago"),
+      "{}",
+      row["approved_text"]
+    );
     assert_eq!(row["expires_text"], json!(NO_LIFETIME));
     assert_eq!(row["expires_unix"], json!(null));
   }
@@ -689,15 +756,21 @@ mod tests {
     assert_eq!(with_lifetime["expires_text"], json!(NO_APPROVAL));
     let without_lifetime = table_of(None, "needs_user", None, now).remove(0);
     assert_eq!(without_lifetime["approved_text"], json!(NO_APPROVAL));
-    assert_eq!(without_lifetime["expires_text"], json!(NO_LIFETIME), "the lifetime is the first missing input");
+    assert_eq!(
+      without_lifetime["expires_text"],
+      json!(NO_LIFETIME),
+      "the lifetime is the first missing input"
+    );
   }
 
   #[test]
   fn a_host_row_without_a_login_shows_no_browser_login_in_both_cells() {
     let now = timestamps::parse("2026-11-20T12:00:00+00:00").expect("the stamp parses");
     let mut state = crate::state_file::empty_state();
-    state
-      .insert("hosts".to_string(), json!([{"alias": "host0", "hostname": "host0.example.internal", "status": "ok"}]));
+    state.insert(
+      "hosts".to_string(),
+      json!([{"alias": "host0", "hostname": "host0.example.internal", "status": "ok"}]),
+    );
     let row = rows(&state, &[], now).expect("the rows build").remove(0);
     assert_eq!(row["approved_text"], json!(NO_BROWSER_LOGIN));
     assert_eq!(row["expires_text"], json!(NO_BROWSER_LOGIN));
@@ -709,7 +782,11 @@ mod tests {
     let now = timestamps::parse("2026-11-20T00:00:00+00:00").expect("the stamp parses");
     let approved = Some("2026-11-18T00:16:29+00:00");
     let row = table_of(Some(86400), "ok", approved, now).remove(0);
-    assert_eq!(row["state"], json!("ok"), "a passed lifetime with a passing check is still available");
+    assert_eq!(
+      row["state"],
+      json!("ok"),
+      "a passed lifetime with a passing check is still available"
+    );
     assert!(
       row["expires_text"].as_str().expect("the text").ends_with("\nended 23 h 43 m ago"),
       "{}",
@@ -730,13 +807,21 @@ mod tests {
     let now = timestamps::parse("2026-11-20T12:00:00+00:00").expect("the stamp parses");
     let soon_with = |lifetime: i64, left: i64| {
       let approved = now - Duration::seconds(lifetime - left);
-      let row = table_of(Some(u64::try_from(lifetime).expect("a lifetime")), "ok", Some(&isoformat(approved)), now);
+      let row = table_of(
+        Some(u64::try_from(lifetime).expect("a lifetime")),
+        "ok",
+        Some(&isoformat(approved)),
+        now,
+      );
       row[0]["expiry_soon"].as_bool().expect("the flag")
     };
     assert!(!soon_with(86400, 23 * 3600), "23 h left of a day-long login is not soon");
     assert!(soon_with(86400, 5 * 3600), "5 h left of a day-long login is soon");
     assert!(soon_with(7 * 86400, 23 * 3600), "23 h left of a week-long login is soon");
-    assert!(!soon_with(7 * 86400, 30 * 3600), "the flag caps at 24 h, so 30 h left of a week-long login is not soon");
+    assert!(
+      !soon_with(7 * 86400, 30 * 3600),
+      "the flag caps at 24 h, so 30 h left of a week-long login is not soon"
+    );
   }
 
   #[test]
@@ -788,7 +873,9 @@ mod tests {
         "host:host0",
       ]
     );
-    let position = |id: &str| table.iter().find(|row| row["id"] == json!(id)).expect("the row")["position"].clone();
+    let position = |id: &str| {
+      table.iter().find(|row| row["id"] == json!(id)).expect("the row")["position"].clone()
+    };
     assert_eq!(position("login:needs"), json!(1), "a row keeps its config position");
     assert_eq!(position("host:host9"), json!(8), "host rows follow the logins");
   }

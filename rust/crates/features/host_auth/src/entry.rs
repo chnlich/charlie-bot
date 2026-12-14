@@ -26,7 +26,8 @@ pub fn register(registry: &mut RuntimeHooks, tasks: &Late<TaskRuntime>) -> Resul
   registry.config_section(config::section())?;
   registry.config_check("check_readback_commands", readback_rule::check_config)?;
   let router_tasks = tasks.clone();
-  registry.router(move |features| api::routes(features, &router_tasks.get().dispatch), api::matches)?;
+  registry
+    .router(move |features| api::routes(features, &router_tasks.get().dispatch), api::matches)?;
   registry.service(Arc::new(HostAuthPoller::new(tasks.clone())))?;
   registry.host_logins(readers::host_logins)?;
   registry.host_probe(readers::probe_alias_now)?;

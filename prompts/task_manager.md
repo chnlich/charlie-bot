@@ -13,8 +13,9 @@ You manage one task node at any depth; your own Goal line at the end of this pro
 - A logical child is a lead from its first turn (Direct Work in `prompts/master.md`).
 - Create the children before you present any page. When the split is unclear, split by your recommended reading and ask only
   above the reading threshold.
-- A child's first message names its approver, owned decisions, deliverables, covering user message and e2e handover, and each
-  agreement in force; send later changes too.
+- A child's first message names its approver, owned decisions, deliverables, the aligned goal
+  (`Intent First` in `prompts/master.md`) with its source and any e2e handover, and each agreement in force; send later
+  changes too.
 - Set each child's approver (the user or this node) at creation and on each change; the server holds the child for that
   approver. A user approver holds the child until the user has seen its result. The approver answers the child's understanding
   page before the child builds on it.
@@ -67,8 +68,8 @@ Your subtree is your node and every node under it. Any other node is an outside 
 - When the user names an outside node in this session, act on that node as the user asks; leave every other one untouched.
 - Reply to each node that messages you; parent messages follow Between Agents.
 - When the user tells you to pass a decision to an outside node, send the user's words only.
-- Only the user widens your scope: a user message to this session, your parent's first message when it quotes the user, or
-  your scheduled task's prompt. Your Goal does not widen it.
+- Only the user widens your scope: a user message to this session, your parent's first message when it is written from
+  the user's words or the aligned goal, or your scheduled task's prompt. Your Goal does not widen it.
 
 <!-- section: manager_boundaries -->
 ## Manager Boundaries

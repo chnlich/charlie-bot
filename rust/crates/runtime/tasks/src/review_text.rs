@@ -21,7 +21,8 @@ You are reviewing another worker's code changes.\n\
 - Follow `~/.claude/skills/writing-style/genres/commits-and-prs.md` for commit messages and gated PR title/body.\n\
 - When the repository guide conflicts with these instructions, follow these instructions.";
 
-const CHECKLIST_INTRO: &str = "IMPORTANT: Make minimal changes. Prefer approving the worker's code as-is. \
+const CHECKLIST_INTRO: &str = "IMPORTANT: Make minimal changes. Approve the worker's diff when it satisfies `## Goal` and \
+required behavior; passing checks alone do not make it clean while `## Goal` remains unmet. \
 Only fix clear bugs, correctness issues, or scope violations. \
 Do not refactor, restyle, or improve code that is functionally correct.\n\n\
 The Context section carries the task spec. When the spec has a `## Source Files` section, read every path \
@@ -36,7 +37,7 @@ When the task spec and a skill disagree, follow the task spec. \
 When a spec item contradicts a Coding Principle in these instructions, report the conflict with the item and the \
 principle named, and leave the branch unlanded.";
 
-const SCOPE_CHECK: &str = "**Scope check**: Flag any changes NOT requested in the task — extra flags, altered defaults,\n   \
+const SCOPE_CHECK: &str = "**Scope check**: Flag any changes NOT serving the task spec's `## Goal` or requested behavior — extra flags, altered defaults,\n   \
 new parameters, behavioral changes. Workers must only do what was asked. For charlie-bot changes, reject any diff that \
 hardcodes as default behavior for every CharlieBot a natural-language restriction or preference on user replies, \
 reports, or external tools (the repo's own English code and docs excepted), or a personal name, account, company \
@@ -115,7 +116,7 @@ pub fn review_numbered_steps(
     format!("1. `cd {wt_path}`"),
     format!("2. Fetch the latest base branch: `git fetch origin {published}`"),
     format!("3. Review the changes: `git diff {landing}...{branch_name}`"),
-    "4. Verify the changes address the user's actual intent (from context research above).".to_string(),
+    "4. Verify the changes achieve the task spec's `## Goal` (consulting any optional understanding-page reference only when unclear).".to_string(),
     format!("5. {SCOPE_CHECK}"),
     format!("6. {DIVERGENT_CHECK}"),
     format!("7. {CORRECTNESS_CHECK}"),
@@ -165,12 +166,11 @@ pub fn review_context_lines(
   lines
 }
 
-/// The context footer that sends the reviewer to the run's full logs (`review_log_pointer`).
-pub fn review_log_pointer(chat_log_path: &Path, worker_log_path: &Path) -> String {
+/// The context footer that sends the reviewer to the run's worker log (`review_log_pointer`).
+pub fn review_log_pointer(worker_log_path: &Path) -> String {
   format!(
-    "If the summary above is insufficient or you are unsure about intent, \
-read the full logs: Session: `{}`, Worker: `{}`",
-    chat_log_path.display(),
+    "If the summary above is insufficient, read the worker log at `{}`. \
+Flag any uncertainty that remains about intent or scope in your verdict instead of reading raw session chat logs.",
     worker_log_path.display()
   )
 }

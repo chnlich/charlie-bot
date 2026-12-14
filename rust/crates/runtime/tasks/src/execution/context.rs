@@ -130,7 +130,6 @@ impl TaskExecutionAdapter {
       work_run.base_branch.as_deref().expect("the review provenance was checked above"),
       work_commits,
       crate::delivery_mode::of_task(meta.task.as_ref()),
-      &self.features.store.chat_events_path(session_id),
       &worker_log_path,
       &context_lines.join("\n"),
     ))
@@ -153,7 +152,6 @@ impl TaskExecutionAdapter {
     let worker_log_path = self.features.store.run_dir(session_id, &work_run.id).join(run_records::RUN_EVENTS_NAME);
     let worker_summary = review::extract_review_context(session_id, &work_run.id, &worker_log_path).await;
     Ok(prompts::repo_less_review_task_context(
-      &self.features.store.chat_events_path(session_id),
       &worker_log_path,
       &spec,
       &self.later_messages_section(&meta, work_run, history).await?,

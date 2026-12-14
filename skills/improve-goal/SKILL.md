@@ -14,7 +14,7 @@ When writing the `--goal-file` content for an improve loop:
 
 1. **Name worker skills** — list `improve-worker` and each relevant domain or infrastructure skill in the goal.
 2. **Order goals by importance** — list goals from most important to least important, numbered (1), (2), (3)... Workers may not reach later goals if earlier ones consume all iterations.
-3. **State goals, not methods** — say "close the performance gap" not "try fusing kernel X with Y". Workers decide their own approach, and the goal directs them to measure and analyze before they guess.
+3. **State goals, not methods** — `## Goal` carries the aligned goal verbatim (`Intent First` in `prompts/master.md`); say "close the performance gap" not "try fusing kernel X with Y". Workers decide their own approach, and the goal directs them to measure and analyze before they guess.
 4. **Include reference numbers** — target and rough gap size, so workers can judge whether a change matters. Don't paste a precise measured baseline: the A/B protocol re-measures it every iteration, so a hard-coded number just goes stale.
 5. **Zero-progress outcome** — `improve-worker` defines the acceptable no-change outcome.
 6. **Point at existing working scripts** — if a benchmark/training script

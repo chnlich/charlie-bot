@@ -263,6 +263,10 @@ async function openSession(sessionId, fromSessionId) {
     }
   }
 
+  // The stored layout pieces render with this copy, so their modules load first (first-screen-layout.js). A newer click
+  // that lands during that wait is checked below like any other.
+  await firstScreenLayoutReady(sessionId);
+
   // Discard stale response from rapid clicks
   if (gen !== viewState.switchGeneration) {
     // Keep the fetched first screen so an immediate re-click skips the fetch.
@@ -425,8 +429,9 @@ function renderSessionView(data) {
   const evLink = document.getElementById('events-link');
   if (evLink) evLink.href = '/sessions/' + session.id + '/events';
 
-  // Update usage
-  renderUsageFromData(data.usage || null);
+  // Update usage: the bootstrap carries no reading, so the cell paints the session's last stored reading with the copy
+  // (first-screen-layout.js); the usage poll replaces it with the live one.
+  renderUsageFromData(storedSessionUsage(session.id));
 
   // Build message HTML — the turn window engine takes over when the DOM
   // supports it; every session switch tears the previous engine down with it.

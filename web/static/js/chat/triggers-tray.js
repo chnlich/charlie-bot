@@ -211,6 +211,7 @@
       const records = await res.json();
       if (gen !== trayFetchGen || sessionId !== SESSION_ID) return;
       trayTriggers = records;
+      storeSessionTriggers(sessionId, records);
       disarmAllCancels();
       trayKnownStatus = statusFromTriggers(records);
     } catch (err) {
@@ -238,11 +239,13 @@
     }
     if (traySessionId !== sessionId) {
       traySessionId = sessionId;
-      trayTriggers = [];
+      // The stored last list paints the tray with the open's copy; the fetch below replaces it with the live list.
+      trayTriggers = storedSessionTriggers(sessionId) ?? [];
       trayExpanded = trayExpandOnNextOpen;
       trayExpandOnNextOpen = false;
       trayKnownStatus = null;
       disarmAllCancels();
+      renderTray();
     }
     fetchAndRenderTray(sessionId);
   }

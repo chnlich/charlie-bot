@@ -744,7 +744,8 @@ test('a module that lands after the document starts the strip without a page eve
   const harness = loadExtUsageScript({ readyState: 'complete', storage });
 
   assert.equal(harness.isCollapsed(), true, 'the stored choice applies as the module lands');
-  assert.equal(storage.calls.get, 1, 'the module reads the stored choice once');
+  assert.equal(storage.reads.filter((key) => key === COLLAPSE_STORAGE_KEY).length, 1,
+      'the module reads the stored choice once');
   assert.equal(storage.calls.set, 0, 'evaluating the default performs no writes');
 });
 

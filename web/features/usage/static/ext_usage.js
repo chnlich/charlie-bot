@@ -691,6 +691,8 @@ function _buildSummaryRow(providers) {
 function renderExtUsage(data) {
   const strip = document.getElementById('ext-usage-strip');
   if (!strip) return;
+  // The last answer the strip shows is the one a warm open paints with the copy (first-screen-layout.js).
+  storeStripAnswer(data);
 
   const providers = (data && data.providers) || {};
   const nodes = [];
@@ -741,6 +743,11 @@ function startExtUsage() {
   if (chip) {
     chip.addEventListener('click', () => _setExtUsageCollapsed(!_extUsageCollapsed));
   }
+
+  // The stored last answer paints the strip now, before the live answer lands, so a warm open's copy paints the rows the
+  // strip ends with (first-screen-layout.js). Offline the strip shows nothing, as it does without a stored answer.
+  const storedStrip = pageIsOffline() ? null : storedStripAnswer();
+  if (storedStrip !== null) renderExtUsage(storedStrip);
 
   fetch('/api/ext-usage')
     .then(r => r.json())

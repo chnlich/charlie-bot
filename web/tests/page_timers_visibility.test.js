@@ -201,8 +201,12 @@ function buildExtUsageContext() {
     // must fail on assertions, not on a missing global.
     PROGRESS_BAR_FILL_CLASS: 'h-full rounded-full transition-all duration-300',
     registerWsMessageHandler() {},
+    // view-requests.js is not loaded here: the page is online in this test.
+    pageIsOffline: () => false,
+    // The window's 401 listener of first-screen-layout.js; no test sends a 401.
+    window: {addEventListener() {}},
   };
-  createVmContext(context, ['page-timers.js']);
+  createVmContext(context, ['page-timers.js', 'first-screen-layout.js']);
   vm.runInContext(EXT_USAGE_JS, context, {filename: 'ext_usage.js'});
   return {context, document, timers, fetches};
 }

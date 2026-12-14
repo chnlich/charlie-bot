@@ -125,7 +125,9 @@ function makeStorage(initial = {}) {
   const map = new Map(Object.entries(initial));
   return {
     calls: { get: 0, set: 0 },
-    getItem(key) { this.calls.get += 1; return map.has(key) ? map.get(key) : null; },
+    // The keys read, in order: the strip reads its collapse choice and its stored last answer.
+    reads: [],
+    getItem(key) { this.calls.get += 1; this.reads.push(key); return map.has(key) ? map.get(key) : null; },
     setItem(key, value) { this.calls.set += 1; map.set(key, String(value)); },
     removeItem(key) { map.delete(key); },
   };
@@ -199,6 +201,12 @@ function loadExtUsageScript(options = {}) {
     },
     clearInterval() {},
     registerWsMessageHandler() {},
+    // view-requests.js is not loaded here: the page is online in every test.
+    pageIsOffline() {
+      return false;
+    },
+    // The window's 401 listener of first-screen-layout.js; no test sends a 401.
+    addEventListener() {},
   };
   context.window = context;
   if (options.platform !== undefined) {
@@ -214,6 +222,9 @@ function loadExtUsageScript(options = {}) {
   // page-timers.js loads first, matching the script order in index.html — the
   // strip's refresh timers register through it.
   vm.runInContext(pageTimersSource, context, { filename: pageTimersPath });
+  // The stored last answers the strip renders from (first-screen-layout.js) load before the strip, as in index.html.
+  const layoutPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../static/js/first-screen-layout.js');
+  vm.runInContext(fs.readFileSync(layoutPath, 'utf8'), context, { filename: layoutPath });
   // Bridge the lexical module binding (a top-level binding is not a property
   // of the vm context object). This lets tests read the one in-memory collapsed
   // boolean rather than inferring it from DOM state.

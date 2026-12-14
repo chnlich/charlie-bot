@@ -198,6 +198,8 @@ function createChatSidebarContext(context, options = {}) {
   if (!options.realTimeForms) Object.assign(context, SANDBOX_TIME_FORMS);
   // The connection layer's request-abort registry; the page loads it before every chat and sidebar module.
   loadScripts(context, ['page-timers.js', 'view-requests.js']);
+  // The stored first-screen layout answers the open renders with the copy (partials/chat_scripts.html loads it here).
+  loadScripts(context, ['first-screen-layout.js']);
   runStaticModules(context, chatModules());
   standInForUsageJs(context);
   standInForOfflineShell(context);

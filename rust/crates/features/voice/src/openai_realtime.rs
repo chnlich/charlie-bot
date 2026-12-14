@@ -447,6 +447,7 @@ mod tests {
 
   #[tokio::test]
   async fn timeout_after_commit_reports_the_last_observed_event_names() {
+    let (events_delivered, wait_for_events_delivered) = tokio::sync::oneshot::channel();
     let gateway = loopback_gateway(|mut socket| async move {
       send_event(&mut socket, json!({ "type": "session.created" })).await;
       let _update = next_event(&mut socket).await;
@@ -455,9 +456,23 @@ mod tests {
           break;
         }
       }
-      send_event(&mut socket, json!({ "type": "input_audio_buffer.committed" })).await;
-      send_event(&mut socket, json!({ "type": "rate_limits.updated" })).await;
-      std::future::pending::<()>().await;
+      socket
+        .feed(ServerMessage::Text(json!({ "type": "input_audio_buffer.committed" }).to_string().into()))
+        .await
+        .expect("queue committed");
+      socket
+        .feed(ServerMessage::Text(json!({ "type": "rate_limits.updated" }).to_string().into()))
+        .await
+        .expect("queue rate_limits.updated");
+      socket.feed(ServerMessage::Ping(vec![1].into())).await.expect("queue ping");
+      socket.flush().await.expect("flush post-commit events");
+      while let Some(Ok(frame)) = socket.next().await {
+        if matches!(frame, ServerMessage::Pong(_)) {
+          let _ = events_delivered.send(());
+          break;
+        }
+      }
+      while socket.next().await.is_some() {}
       Vec::new()
     })
     .await;
@@ -482,9 +497,20 @@ mod tests {
     .expect("connect to the loopback gateway");
     let config =
       SessionConfig { model: "synthetic-model".to_string(), pacing: pacing(), end_timeout: Duration::from_millis(200) };
-    let mut cancelled = cancelled;
-    let error = run_connected(connected.0, connected.1, audio, &mut cancelled, events, config)
+    let session = tokio::spawn(async move {
+      let mut cancelled = cancelled;
+      run_connected(connected.0, connected.1, audio, &mut cancelled, events, config).await
+    });
+    tokio::time::timeout(Duration::from_secs(3), wait_for_events_delivered)
       .await
+      .expect("gateway delivers post-commit events")
+      .expect("gateway signals event delivery");
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    tokio::time::pause();
+    let error = tokio::time::timeout(Duration::from_secs(3), session)
+      .await
+      .expect("timeout_after_commit finishes")
+      .expect("session task completes")
       .expect_err("a session without completed transcription after commit must fail");
     let TranscriptionError::Failure(message) = error else {
       panic!("a missing end signal is a failure, got {error}");
@@ -542,6 +568,7 @@ mod tests {
       .await
       .expect("the session opens")
       .expect("the gateway reports open");
+    tokio::time::pause();
     let started = Instant::now();
     cancel.send_replace(true);
     tokio::time::timeout(Duration::from_secs(3), session)
@@ -552,5 +579,6 @@ mod tests {
     let elapsed = started.elapsed();
     assert!(elapsed >= Duration::from_millis(800), "close wait was only {elapsed:?}");
     assert!(elapsed < Duration::from_secs(2), "close wait exceeded its one-second limit: {elapsed:?}");
+    gateway.task.abort();
   }
 }

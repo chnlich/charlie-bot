@@ -393,7 +393,7 @@ function sessionIdOf(url) {
 
 async function storeCopy(url, response) {
   const body = await response.arrayBuffer();
-  const sessionId = sessionIdOf(new URL(url));
+  const sessionId = sessionIdOf(new URL(url, self.location.href));
   const cache = await openCopyCache();
   for (;;) {
     const headers = new Headers(response.headers);

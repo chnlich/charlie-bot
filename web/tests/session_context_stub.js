@@ -215,8 +215,6 @@ function standInForOfflineShell(context) {
   // each read finds no copy and each store is a no-op.
   context.offlineShellSupported = () => false;
   context.withOfflineShellWorker = () => Promise.resolve();
-  context.URL = URL;
-  context.location.href = 'http://localhost:8000/';
   loadScripts(context, ['offline-shell-pieces.js']);
 }
 

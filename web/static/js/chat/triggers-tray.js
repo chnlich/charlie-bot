@@ -250,13 +250,15 @@
 
   // A warm open paints the records the page stored for this session (offline-shell-pieces.js) in the open's own run,
   // as a fetch's records would paint them. The open's render names the session first; the live fetch replaces these.
-  function renderStoredPendingTriggers(sessionId, records) {
+  document.addEventListener('charliebot:stored-pieces-paint', (event) => {
+    const {sessionId, pieces} = event.detail;
+    if (pieces.pendingTriggers === null || pieces.pendingTriggers.length === 0) return;
     if (traySessionId !== sessionId) return;
-    trayTriggers = records;
+    trayTriggers = pieces.pendingTriggers;
     disarmAllCancels();
-    trayKnownStatus = statusFromTriggers(records);
+    trayKnownStatus = statusFromTriggers(trayTriggers);
     renderTray();
-  }
+  });
 
   // The status poll's handoff (applySessionStatus): refetch only when the
   // session's (pending_trigger_count, next_trigger_at) pair moved against what
@@ -341,7 +343,6 @@
 
   Chat.wire({
     renderPendingTriggersTray,
-    renderStoredPendingTriggers,
     setSessionPendingTriggerTrayStatus,
     togglePendingTriggersTray,
     expandPendingTriggersTray,

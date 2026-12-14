@@ -655,6 +655,7 @@ fn index_answer(
     (PENDING_DRAFT_FIELD): pending_draft,
     (EVENT_COUNT_FIELD): event_count,
     "web_protocol": session_routes::WEB_PROTOCOL,
+    "lazy_highlight": crate::lazy_highlight::enabled_from_env(),
     "backend_options": cfg.backends.options
       .iter()
       .map(|option| json!({"id": option.id, "label": option.label, "type": option.backend_type}))

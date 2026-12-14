@@ -153,7 +153,14 @@ function buildHtmlArtifactFrameHtml(opts) {
   var withScript = injectResizeScript(injectLinkBehavior(rawHtml, absPath), frameId);
   var srcdoc = escapeForSrcdoc(withScript);
   var openUrl = stampViewingSessionFragment(FILE_SERVER_PREFIX + absPath);
-  var sourceHighlighted = hljs.highlight(rawHtml, {language: 'xml'}).value;
+  // Until highlight.js loads, the source pane holds the escaped source. The load then fills the pane by its id, so the
+  // final pane is the highlighted one (highlight-lazy.js). A card collapsed before the load has no pane to fill.
+  var sourceId = 'hf-source-' + frameId;
+  var sourceHighlighted = highlightReady() ? hljs.highlight(rawHtml, {language: 'xml'}).value : escapeHtml(rawHtml);
+  if (!highlightReady()) requestHighlight(function() {
+    var code = document.getElementById(sourceId);
+    if (code) code.innerHTML = hljs.highlight(rawHtml, {language: 'xml'}).value;
+  });
   var savedSize = loadHtmlArtifactSavedSize(filePath);
   var iframeSizeStyle = 'min-height:60px;max-height:80vh;';
   var widthStyle = '';
@@ -188,7 +195,7 @@ function buildHtmlArtifactFrameHtml(opts) {
     + ' onpointerdown="startHtmlArtifactResize(event, this, \'xy\')">'
     + cbIcon('resize', 16, 'html-artifact-resize-grip') + '</div>'
     + '</div>'
-    + '<div class="html-artifact-source"><pre><code class="hljs language-html">'
+    + '<div class="html-artifact-source"><pre><code class="hljs language-html" id="' + sourceId + '">'
     + sourceHighlighted + '</code></pre></div>';
 }
 

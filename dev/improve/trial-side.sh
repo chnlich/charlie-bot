@@ -5,7 +5,7 @@
 #
 #   dev/improve/trial-side.sh <command> [args...]
 #   dev/improve/trial-side.sh --serve [--tree-root <dir>] [--seed-home <dir>] [--in-caller-scope] \
-#     <commit> <server binary> -- <command> [args...]
+#     [--rewrap-synthetic] <commit> <server binary> -- <command> [args...]
 #
 # The serve form runs the trial.sh of this revision, on the checkout that CHARLIEBOT_REPO_ROOT names, with the kit's
 # charliebot (side_env_kit_cli) as its --helper-cli. No caller names a trial.sh: a serve side's trial.sh is never the
@@ -36,6 +36,10 @@
 # A serve side that runs with IMPROVE_MOCK_HOME set in its environment must take --seed-home. The trial seeds only from
 # --seed-home, and its driver reads IMPROVE_MOCK_HOME, so a call without --seed-home exits 2 before the lock and the
 # record, and starts no trial.
+#
+# --rewrap-synthetic (trial.sh's flag, with --seed-home) re-wraps the seed's synthetic pages into the trial copy with
+# the charliebot beside the server binary, so the copy's pages carry the checkout's template. A serve side with that
+# flag and no --seed-home exits 2 before the lock and the record, as the IMPROVE_MOCK_HOME case does.
 #
 # Before a serve side takes the lock, its <server binary> must be built from a tree that the side's commit matches in
 # every file the server embeds at build time. The binary's source commit is in <binary>.source-commit, which
@@ -163,12 +167,13 @@ side_marker_root() {
 }
 
 # side_parse_serve <command args...>: for a serve trial, set SIDE_COMMIT and SIDE_BINARY from the arguments after its
-# --serve: [--tree-root <dir>] [--seed-home <dir>] [--in-caller-scope] <commit> <server binary> -- <command>. A command
-# without --serve leaves both empty. --serve must be the first argument: any argument before it, a trial.sh included,
-# exits 2. Arguments of any other shape exit 2 before the side takes the lock, since trial.sh would refuse them.
+# --serve: [--tree-root <dir>] [--seed-home <dir>] [--in-caller-scope] [--rewrap-synthetic] <commit> <server binary>
+# -- <command>. A command without --serve leaves both empty. --serve must be the first argument: any argument before it,
+# a trial.sh included, exits 2. Arguments of any other shape exit 2 before the side takes the lock, since trial.sh
+# would refuse them.
 side_parse_serve() {
   local -a args=("$@")
-  local i=0 count=${#args[@]} commit binary seed_given=
+  local i=0 count=${#args[@]} commit binary seed_given= rewrap_given=
   while (( i < count )) && [[ ${args[i]} != --serve ]]; do
     i=$((i + 1))
   done
@@ -190,6 +195,7 @@ side_parse_serve() {
         i=$((i + 2))
         ;;
       --in-caller-scope) i=$((i + 1)) ;;
+      --rewrap-synthetic) rewrap_given=1; i=$((i + 1)) ;;
       *) break ;;
     esac
   done
@@ -198,12 +204,17 @@ side_parse_serve() {
   if (( i + 3 >= count )) || [[ ${args[i + 2]} != -- ]] \
     || [[ ! $commit =~ ^[0-9a-fA-F]{40}$ ]] || [[ -z $binary ]]; then
     printf 'improve trial side: a serve trial takes --serve [--tree-root <dir>] [--seed-home <dir>]' >&2
-    printf ' [--in-caller-scope] <commit> <server binary> -- <command>\n' >&2
+    printf ' [--in-caller-scope] [--rewrap-synthetic] <commit> <server binary> -- <command>\n' >&2
     exit 2
   fi
   if [[ -n ${IMPROVE_MOCK_HOME-} && -z $seed_given ]]; then
     printf 'improve trial side: IMPROVE_MOCK_HOME is set (%s), but --seed-home is not: pass --seed-home "$IMPROVE_MOCK_HOME"\n' \
       "$IMPROVE_MOCK_HOME" >&2
+    exit 2
+  fi
+  if [[ -n $rewrap_given && -z $seed_given ]]; then
+    printf 'improve trial side: --rewrap-synthetic re-wraps the seed pages, but --seed-home is not given\n' >&2
+    printf 'improve trial side: pass --seed-home <dir>\n' >&2
     exit 2
   fi
   SIDE_COMMIT=${commit,,}

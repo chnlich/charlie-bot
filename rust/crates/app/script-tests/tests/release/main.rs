@@ -1162,6 +1162,7 @@ fn copy_trial_scripts(repo: &Path) {
     "trial-holders.sh",
     "trial-side-cli.sh",
     "trial-seed-ledger.sh",
+    "trial-synthetic-rewrap.sh",
     "trial-serve-memory.sh",
     "trial-oomd.sh",
     "free-floor.sh",

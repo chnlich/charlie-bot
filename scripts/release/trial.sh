@@ -2,7 +2,7 @@
 # Serve one caller command against a server binary with its paired CLI in the same directory.
 #
 #   scripts/release/trial.sh --serve [--source-repo <dir>] [--helper-cli <path>] [--tree-root <dir>] [--seed-home <dir>]
-#     [--in-caller-scope] <commit> <server binary> -- <command> [args...]
+#     [--in-caller-scope] [--rewrap-synthetic] <commit> <server binary> -- <command> [args...]
 #
 # The commit is extracted from --source-repo (this checkout by default) into an isolated tree with its own home, private
 # tmux server and a port in 18650-18669, and the server starts on it. The command then runs with CHARLIEBOT_SERVE_URL,
@@ -78,6 +78,9 @@
 # of its tree, its seed-home sessions and its usage ledger when the filesystem that receives the copy has less than
 # <MiB> MiB free: the trial exits 74 and that copy writes nothing. dev/improve/trial-side.sh passes the floor of
 # dev/improve/target-cache.sh; the check lives in free-floor.sh beside this file.
+# --rewrap-synthetic (with --seed-home) re-wraps each synthetic page of the seed (explain, debug, sitrep, understanding,
+# and plan) into the trial copy with the charliebot beside the server binary, so the copy's pages carry this checkout's
+# template; the seed stays unchanged (trial-synthetic-rewrap.sh). Without it the copy keeps the seed's pages.
 # --in-caller-scope keeps the server in the caller's cgroup, which must already cap memory, and skips the scope probe
 # and the scope start and stop.
 # Split rule: --helper-cli (default: the charliebot beside <server binary>) runs each kit-role verb, whose input is the
@@ -103,6 +106,7 @@ SOURCE_REPO="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/trial-holders.sh"
 source "$SCRIPT_DIR/trial-side-cli.sh"
 source "$SCRIPT_DIR/trial-seed-ledger.sh"
+source "$SCRIPT_DIR/trial-synthetic-rewrap.sh"
 source "$SCRIPT_DIR/trial-serve-memory.sh"
 source "$SCRIPT_DIR/trial-oomd.sh"
 source "$SCRIPT_DIR/free-floor.sh"
@@ -149,6 +153,7 @@ preflight_fail() {
 IN_CALLER_SCOPE=0
 TREE_ROOT=
 SEED_HOME=
+ENABLE_REWRAP_SYNTHETIC=0
 FREE_FLOOR_MIB=0
 BINARY=
 HELPER_CLI=
@@ -175,6 +180,10 @@ if [[ ${1:-} == --serve ]]; then
         ;;
       --in-caller-scope)
         IN_CALLER_SCOPE=1
+        shift
+        ;;
+      --rewrap-synthetic)
+        ENABLE_REWRAP_SYNTHETIC=1
         shift
         ;;
       --source-repo)
@@ -213,6 +222,7 @@ fi
 readonly IN_CALLER_SCOPE
 readonly TREE_ROOT
 readonly SEED_HOME
+readonly ENABLE_REWRAP_SYNTHETIC
 readonly COMMIT
 readonly BINARY
 readonly COMMAND
@@ -243,6 +253,9 @@ if [[ -n $TREE_ROOT && ( $TREE_ROOT != /* || ! -d $TREE_ROOT ) ]]; then
 fi
 if [[ -n $SEED_HOME && ! -d $SEED_HOME ]]; then
   preflight_fail "--seed-home is an existing directory: $SEED_HOME"
+fi
+if (( ENABLE_REWRAP_SYNTHETIC == 1 )) && [[ -z $SEED_HOME ]]; then
+  preflight_fail '--rewrap-synthetic re-wraps the pages of --seed-home, so it takes --seed-home <dir>'
 fi
 
 # The serve server runs beside the live server, and this host gives an unprivileged process no read-only view of
@@ -1607,6 +1620,9 @@ run_serve_mode() {
     trial_seed_ledger_copy "$SEED_HOME" "$TRIAL_MOCK_HOME" "$TRIAL_CB_HOME" "$EVIDENCE_PARENT" \
       "$TREE/copy-usage-ledger.err" "$FREE_FLOOR_MIB" || return 1
     printf 'SERVE seed from=%s into=%s\n' "$SEED_HOME" "$SESSIONS_DIR"
+  fi
+  if (( ENABLE_REWRAP_SYNTHETIC == 1 )); then
+    trial_synthetic_rewrap "$SEED_HOME" "$SESSIONS_DIR" "$TRIAL_CLI" "$TREE/rewrap-fragment.html" || return 1
   fi
   # The trial fires no scheduled task. The server seeds the repo's default tasks at its start, so the trial seeds them
   # first and disables every cron task of its home before the server starts.

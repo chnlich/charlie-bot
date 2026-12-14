@@ -24,9 +24,10 @@ use charliebot_cli_common::args as cli_args;
 use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
 use charliebot_services::backend::ReviewImageReads;
 use charliebot_tasks::land::LandingRecord;
-use charliebot_tasks::web_screenshots::{self, WebPagePath};
+use charliebot_tasks::web_screenshots::{self, ViewLine, WebPagePath};
 use clap::{Parser, Subcommand};
 use serde_json::json;
+use tokio::runtime::{Builder, Runtime};
 
 #[derive(Parser)]
 #[command(name = "screenshots", about = "Check the screenshots that a web page change carries")]
@@ -141,7 +142,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
       Ok(())
     }
     ScreenshotsCommand::Resolve { view, record } => {
-      let line = web_screenshots::ViewLine::parse(view.trim()).ok_or_else(|| {
+      let line = ViewLine::parse(view.trim()).ok_or_else(|| {
         CliExit::error(format!(
           "`{view}` is not a View line: write `View: <path-and-query>` or `View (not-found): <path-and-query>`"
         ))
@@ -170,10 +171,8 @@ fn check(options: CheckOptions) -> Result<(), CliExit> {
   }
   let worktree =
     std::env::current_dir().map_err(|error| CliExit::error(format!("cannot read the working directory: {error}")))?;
-  let runtime = tokio::runtime::Builder::new_current_thread()
-    .enable_all()
-    .build()
-    .map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let runtime =
+    Builder::new_current_thread().enable_all().build().map_err(|error| CliExit::error(format!("{error:#}")))?;
   let base = options.base.as_deref();
   let pages = runtime.block_on(web_screenshots::web_page_paths(&worktree, base, &options.head, &changed));
   for page in &pages {
@@ -202,7 +201,7 @@ fn print_web_change(pages: &[WebPagePath], exempt: bool) {
 /// The classification: prints the web page and protected lines, and exits 3 when the protected list covers a changed path.
 /// A web page change that the logging-only confirmation exempts passes here with its web page line, as it passes a judgment.
 fn classify(
-  runtime: &tokio::runtime::Runtime,
+  runtime: &Runtime,
   worktree: &Path,
   options: &CheckOptions,
   changed: &[String],
@@ -244,7 +243,7 @@ fn classify(
 /// The round reading: an improve round's merge judges the evidence directory, unless the caller's confirmation exempts the
 /// change as logging only.
 fn check_round(
-  runtime: &tokio::runtime::Runtime,
+  runtime: &Runtime,
   dir: &Path,
   options: &CheckOptions,
   worktree: &Path,
@@ -297,7 +296,7 @@ fn check_round(
 /// The landing reading: judges the screenshot inputs that the landing record holds. A change without a web page passes
 /// silently, as the classification does.
 fn check_landing(
-  runtime: &tokio::runtime::Runtime,
+  runtime: &Runtime,
   worktree: &Path,
   base: Option<&str>,
   head: &str,

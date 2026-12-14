@@ -20,7 +20,7 @@ use charliebot_cli_common::resolve;
 use charliebot_core::config;
 use charliebot_core::run_token::SESSION_ID_ENV;
 use charliebot_tasks::land::{LandState, QueueEnd};
-use charliebot_tasks::land_queue::merge::{Acquired, MergeGate};
+use charliebot_tasks::land_queue::merge::{Acquired, GitHubDraftState, MergeGate};
 use charliebot_tasks::land_queue::{self, Cadence, Owner, Site};
 use charliebot_tasks::landing_caller;
 use clap::{Arg, ArgAction, ArgMatches, Command};
@@ -187,7 +187,7 @@ fn run(args: &[OsString]) -> Result<(), CliExit> {
       repo,
       pr,
       merge_cmd,
-      land_queue::merge::GitHubDraftState,
+      GitHubDraftState,
       Cadence::PRODUCTION,
     ))
     .map_err(|error| CliExit::error(format!("queued merge of PR {pr} failed: {error:#}")))?;

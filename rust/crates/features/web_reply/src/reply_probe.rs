@@ -1,6 +1,7 @@
 //! The model read of a web reply, run by the `web reply` verb when no code finding holds the reply. The probe input is the
-//! reply text, the reader vocabulary, the shorthand rule, the action boundaries, the turn record, and the user message and
-//! Goal that the server answered with. A read that has findings records them, so the round count sees them.
+//! reply text, the reader vocabulary, the shorthand rule, the action boundaries, the turn record, the recent web replies
+//! and stored Now, and the user message and Goal that the server answered with. A read that has findings records them,
+//! so the round count sees them.
 
 use charliebot_agents::cli_host::LazyHost;
 use charliebot_cli_common::client;
@@ -27,6 +28,8 @@ pub(crate) fn model_findings(
     .ok_or_else(|| CliExit::error("the reply-unread response lacks a turn_text string"))?;
   let user_message = unread.get("user_message").and_then(Value::as_str);
   let goal = unread.get("goal").and_then(Value::as_str);
+  let current_now = unread.get("current_now").and_then(Value::as_str);
+  let recent_replies = recent_reply_texts(unread)?;
   let unread_sources = unread_sources(unread)?;
   let host = lazy_host.get().map_err(exit_error)?;
   let page_genre = host.registry.page_genre_reader().map_err(exit_error)?;
@@ -35,7 +38,7 @@ pub(crate) fn model_findings(
     .expect("the reply row is registered")
     .prompt_pair(&host.repo_root)
     .map_err(exit_error)?;
-  // Question (10) is asked when the turn has a user message, or the session a Goal, to answer. Question (11) is asked on
+  // Question (11) is asked when the turn has a user message, or the session a Goal, to answer. Question (12) is asked on
   // every reply.
   let asks_answer = user_message.is_some() || goal.is_some();
   let (answer_question, undo_question) = cold_read::load_reply_tail_questions(&host.repo_root).map_err(exit_error)?;
@@ -43,7 +46,14 @@ pub(crate) fn model_findings(
   let numbers = cold_read::reply_probe_numbers(asks_answer);
   let vocabulary = reader_vocabulary::load(&host.repo_root, host.cfg.ui.user_name.as_deref()).map_err(exit_error)?;
   let boundaries = cold_read_boundaries::action_boundaries_block(&host.repo_root).map_err(exit_error)?;
-  let turn = cold_read::ReplyTurn { turn_text, user_message, goal, unread_sources: &unread_sources };
+  let turn = cold_read::ReplyTurn {
+    turn_text,
+    recent_replies: &recent_replies,
+    current_now,
+    user_message,
+    goal,
+    unread_sources: &unread_sources,
+  };
   let probe_prompt = cold_read::reply_probe_input(text, &vocabulary.block, &rule, &boundaries, turn, &questions);
   let probe =
     read_probe(host, &probe_prompt, &system_prompt, |answer| reply_rounds::read_findings(answer, &numbers, page_genre))
@@ -69,6 +79,22 @@ pub(crate) fn model_findings(
     client::post_typed::<_, Value>(COLD_READ_CHECK_PATH, &check, None, &[])?;
   }
   Ok(findings)
+}
+
+/// The session's recent web replies that the unread answer carries, oldest first. The server omits the field when the
+/// session has no web reply yet, which reads as an empty list.
+fn recent_reply_texts(unread: &Value) -> Result<Vec<String>, CliExit> {
+  let Some(value) = unread.get("recent_replies") else {
+    return Ok(Vec::new());
+  };
+  let items =
+    value.as_array().ok_or_else(|| CliExit::error("the reply-unread response's recent_replies is not an array"))?;
+  items
+    .iter()
+    .map(|item| {
+      item.as_str().map(str::to_string).ok_or_else(|| CliExit::error("a recent_replies item is not a string"))
+    })
+    .collect()
 }
 
 /// The sources the server matched to the turn and the session has not read. The unread answer always carries the field:
@@ -136,20 +162,34 @@ mod tests {
   #[test]
   fn the_relevant_unread_sources_block_sits_before_the_questions_and_only_when_present() {
     let sources = vec!["repo:demo/CLAUDE.md (900 B): Demo guide".to_string()];
-    let turn = cold_read::ReplyTurn { turn_text: "turn", user_message: None, goal: None, unread_sources: &sources };
+    let turn = cold_read::ReplyTurn {
+      turn_text: "turn",
+      recent_replies: &[],
+      current_now: None,
+      user_message: None,
+      goal: None,
+      unread_sources: &sources,
+    };
     let input = cold_read::reply_probe_input("reply", "VOCAB", "RULE", "BOUNDARIES", turn, "questions");
     assert!(
       input.ends_with("\n\nRELEVANT UNREAD SOURCES\n- repo:demo/CLAUDE.md (900 B): Demo guide\n\nquestions"),
       "{input}"
     );
-    let turn = cold_read::ReplyTurn { turn_text: "turn", user_message: None, goal: None, unread_sources: &[] };
+    let turn = cold_read::ReplyTurn {
+      turn_text: "turn",
+      recent_replies: &[],
+      current_now: None,
+      user_message: None,
+      goal: None,
+      unread_sources: &[],
+    };
     let without = cold_read::reply_probe_input("reply", "VOCAB", "RULE", "BOUNDARIES", turn, "questions");
     assert!(!without.contains(cold_read::UNREAD_SOURCES_HEADER), "{without}");
   }
 
   #[test]
   fn the_reply_question_count_and_the_decision_index_keep_their_positions() {
-    assert_eq!(cold_read::REPLY_QUESTION_COUNT, 11);
+    assert_eq!(cold_read::REPLY_QUESTION_COUNT, 12);
     assert_eq!(DECISION_INDEX, 8);
   }
 }

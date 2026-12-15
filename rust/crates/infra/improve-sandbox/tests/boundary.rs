@@ -329,3 +329,17 @@ fn a_round_without_its_cgroup_is_refused_before_any_directory_or_command() {
     );
   }
 }
+
+#[test]
+fn ux_allows_the_live_sample_scratch_directory_and_other_directions_do_not() {
+  let home = Path::new("/tmp/synthetic-home");
+  let sample = PathBuf::from("/tmp/charliebot-live-sample");
+  assert!(
+    charliebot_improve_sandbox::direction_paths(home, "ux").owned.contains(&sample),
+    "ux must be allowed to write /tmp/charliebot-live-sample"
+  );
+  assert!(
+    !charliebot_improve_sandbox::direction_paths(home, "perf").owned.contains(&sample),
+    "non-ux directions must not write /tmp/charliebot-live-sample"
+  );
+}

@@ -30,6 +30,9 @@
 #     which holds the objects that origin lacks of each local-only commit the list names;
 #   - the live sessions record, which dev/improve/live-sessions.sh writes from the live server's task tree, including
 #     archived rows;
+#   - the live sample's selection, live-sample-select.tsv, which live-sample-select.sh writes when ENABLE_LIVE_SAMPLE is
+#     1 (empty when no session is eligible), and the current access token forwarded over ssh stdin to
+#     /tmp/charliebot-live-sample/access-key (mode 0600, local copy removed immediately); at 0, nothing is read or sent;
 #   - the kit revision: HEAD of this checkout, whose dev/ tree the runner fetches as the round's kit;
 #   - the skills revision: HEAD of this checkout, whose skills/ tree the runner archives as the round's skills;
 #   - the worker session's metadata.json, for task_parent_id;
@@ -159,6 +162,7 @@ source "$SCRIPT_DIR/round-merge.sh"
 source "$SCRIPT_DIR/settled-items.sh"
 source "$SCRIPT_DIR/evidence-age.sh"
 source "$SCRIPT_DIR/evidence-copy.sh"
+source "$SCRIPT_DIR/live-sample-select.sh"
 readonly HOME_DIR=${HOME:-}
 [[ $HOME_DIR == /* ]] || fail 1 'HOME must be an absolute path'
 readonly PROFILE_HOME=${CHARLIEBOT_HOME:-$HOME_DIR/.charliebot}
@@ -568,6 +572,9 @@ cleanup_payload() {
   if (( status != 0 && launch_failed == 0 )); then
     printf '%s exited %s during %s\n' "$STDERR_PREFIX" "$status" "$launch_step" >&2
   fi
+  if [[ ${ENABLE_LIVE_SAMPLE:-0} == 1 ]]; then
+    rm -f -- "${LIVE_SAMPLE_KEY_FILE:-/tmp/charliebot-live-sample/access-key}"
+  fi
   [[ $payload == "$payload_parent"/improve-launch.* ]] && rm -rf -- "$payload"
   [[ $failure_dir == "$payload_parent"/improve-failure.* ]] && rm -rf -- "$failure_dir"
   [[ $prompt_copy == "$payload_parent"/improve-prompt.* ]] && rm -f -- "$prompt_copy"
@@ -587,6 +594,10 @@ cat >"$prompt_copy"
 launch_step='the settled items section'
 settled_items_section "$prompt_copy" >"$payload/settled.md" || exit 1
 [[ -s $payload/settled.md ]] || rm -f -- "$payload/settled.md"
+# The live sample's selection goes with the launch when ENABLE_LIVE_SAMPLE is 1 (empty when no session is eligible);
+# at 0 it reads and writes nothing (live-sample-select.sh).
+launch_step='the live sample selection'
+live_sample_select "$payload" "$PROFILE_HOME/sessions" || exit 1
 
 # Each host path maps to the name of its copy in the launch directory; the runner prefixes the
 # launch directory, so this host never needs the remote home path.
@@ -765,6 +776,18 @@ fi
 if (( prepare_status != 0 )); then
   [[ -s $failure_dir/prepare.err ]] && cat -- "$failure_dir/prepare.err" >&2
   fail 1 "the runner could not write the round's credentials on $REMOTE_HOST"
+fi
+
+# When ENABLE_LIVE_SAMPLE is 1, forward the current access key over ssh stdin to the remote host (live-sample.sh).
+launch_step='the live sample access key'
+key_status=0
+live_sample_forward_key "$REMOTE_HOST" "$PROFILE_HOME" "$failure_dir" "${SSH[@]}" || key_status=$?
+if (( key_status == 255 )); then
+  key_output=
+  [[ -s $failure_dir/live-sample-key.err ]] && key_output=$(<"$failure_dir/live-sample-key.err")
+  fail_ssh_call 'live sample key forward' "$key_output" "ssh exited $key_status"
+elif (( key_status != 0 )); then
+  exit 1
 fi
 
 # ---------- 5. Start ----------

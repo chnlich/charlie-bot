@@ -6277,6 +6277,104 @@ fn worktree_at_main_with_uncommitted_edits(world: &World, name: &str) -> std::pa
   checkout
 }
 
+#[test]
+#[ignore = "integration"]
+fn enable_live_sample_forwards_selection_and_key_without_leaking_key_bytes() {
+  use std::os::unix::fs::PermissionsExt;
+  let world = World::new();
+  let sample_key = "synthetic-live-sample-token-42";
+  let local_key = world.sandbox.root().join("local-sample/access-key");
+  let remote_key = world.sandbox.root().join("remote-sample/access-key");
+  fs::create_dir_all(local_key.parent().unwrap()).expect("local key dir");
+  fs::write(&local_key, "stale-key-residue\n").expect("stale key residue");
+
+  // One eligible session updated within 24h with a human message.
+  let session_id = "11111111-aaaa-4aaa-8aaa-000000000001";
+  let session_dir = world.profile_home.join("sessions").join(session_id);
+  fs::create_dir_all(session_dir.join("data")).expect("session data dir");
+  fs::write(
+    session_dir.join("metadata.json"),
+    serde_json::json!({
+      "id": session_id,
+      "name": "live sample test",
+      "status": "active",
+      "updated_at": "2026-12-12T11:45:00.000000Z"
+    })
+    .to_string(),
+  )
+  .expect("session metadata");
+  fs::write(
+    session_dir.join("data/chat_events.jsonl"),
+    "{\"id\":\"u1\",\"type\":\"user\",\"timestamp\":\"2026-12-12T11:30:00.000000+00:00\",\"content\":\"hello\"}\n",
+  )
+  .expect("session chat events");
+
+  let copied_select = world.sandbox.root().join("copied-select.tsv");
+  let key_fixture = world.sandbox.root().join("sample-key.fixture");
+  fs::write(&key_fixture, format!("{sample_key}\n")).expect("key fixture");
+  let mut env = world.env();
+  env.insert("ENABLE_LIVE_SAMPLE".to_string(), "1".to_string());
+  env.insert("LIVE_SAMPLE_NOW_EPOCH".to_string(), "1797076800".to_string()); // 2026-12-12T12:00:00Z
+  env.insert("LIVE_SAMPLE_KEY_FILE".to_string(), local_key.display().to_string());
+  env.insert("FAKE_LIVE_SAMPLE_KEY_FILE".to_string(), key_fixture.display().to_string());
+  env.insert("FAKE_LIVE_SAMPLE_LOCAL_KEY".to_string(), local_key.display().to_string());
+  env.insert("FAKE_LIVE_SAMPLE_REMOTE_KEY".to_string(), remote_key.display().to_string());
+  env.insert(
+    "FAKE_CLAUDE_COMMAND".to_string(),
+    format!("cp -- \"$IMPROVE_LAUNCH_DIR/live-sample-select.tsv\" \"{}\"", copied_select.display()),
+  );
+
+  let run = world.run(&env);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(!local_key.exists(), "local access-key copy was not deleted after launch");
+  assert_eq!(fs::read_to_string(&remote_key).expect("remote key"), format!("{sample_key}\n"));
+  let mode = fs::metadata(&remote_key).expect("remote key metadata").permissions().mode() & 0o777;
+  assert_eq!(mode, 0o600, "remote key mode must be 0600, got {mode:o}");
+  assert_eq!(
+    fs::read_to_string(&copied_select).expect("selection file"),
+    format!("{session_id}\thttps://fixture.invalid:18498/?session={session_id}\n")
+  );
+  assert!(!run.stdout.contains(sample_key), "launch stdout leaked live sample key");
+  assert!(!run.stderr.contains(sample_key), "launch stderr leaked live sample key");
+  assert!(!world.ssh_arguments().contains(sample_key), "ssh arguments leaked live sample key");
+  let evidence_dir = world.local_home.join(format!("improve/{DIRECTION}/evidence"));
+  let leaked = files_holding(&world, &evidence_dir, sample_key);
+  assert!(leaked.is_empty(), "evidence files leaked live sample key: {leaked:?}");
+}
+
+#[test]
+#[ignore = "integration"]
+fn enable_live_sample_key_forward_failure_fails_closed_without_starting_round() {
+  let world = World::new();
+  let sample_key = "synthetic-live-sample-fail-token";
+  let local_key = world.sandbox.root().join("local-sample-fail/access-key");
+  let remote_key = world.sandbox.root().join("remote-sample-fail/access-key");
+  let key_fixture = world.sandbox.root().join("sample-fail-key.fixture");
+  fs::write(&key_fixture, format!("{sample_key}\n")).expect("key fixture");
+  let mut env = world.env();
+  env.insert("ENABLE_LIVE_SAMPLE".to_string(), "1".to_string());
+  env.insert("LIVE_SAMPLE_KEY_FILE".to_string(), local_key.display().to_string());
+  env.insert("FAKE_LIVE_SAMPLE_KEY_FILE".to_string(), key_fixture.display().to_string());
+  env.insert("FAKE_LIVE_SAMPLE_LOCAL_KEY".to_string(), local_key.display().to_string());
+  env.insert("FAKE_LIVE_SAMPLE_REMOTE_KEY".to_string(), remote_key.display().to_string());
+  env.insert("SSH_FAIL_LIVE_SAMPLE_KEY".to_string(), "1".to_string());
+
+  let run = world.run(&env);
+
+  assert_ne!(run.code, 0, "{}", run.describe());
+  assert!(
+    run.stderr.contains("cannot forward access key"),
+    "stderr must state key-forward failure reason:\n{}",
+    run.describe()
+  );
+  assert!(!local_key.exists(), "local access-key copy stayed behind after forward failure");
+  assert!(!remote_key.exists(), "remote access-key exists after forward failure");
+  assert!(world.cli_runs().is_empty(), "round started despite key forward failure");
+  assert!(!run.stdout.contains(sample_key), "launch stdout leaked live sample key");
+  assert!(!run.stderr.contains(sample_key), "launch stderr leaked live sample key");
+}
+
 /// The instant `days` days before now, for a change time that the in-flight list reads as old or recent.
 fn days_ago(days: u64) -> std::time::SystemTime {
   std::time::SystemTime::now() - Duration::from_secs(days * 86_400)

@@ -1,0 +1,2 @@
+{"id": "d1", "type": "user", "timestamp": "2026-12-11T11:00:00.000000+00:00", "content": "session D's human message, older than the window"}
+{"id": "d2", "type": "run_finished", "timestamp": "2026-12-12T11:50:00.000000+00:00", "outcome": "success"}

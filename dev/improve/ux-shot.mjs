@@ -202,6 +202,7 @@ async function openTarget(cdp, install) {
   const send = (method, params = {}) => cdp.send(method, params, sessionId);
   const loaded = new Set();
   const statuses = new Map();
+  const responses = [];
   const interceptions = new Set();
   let open = true;
   let interceptFailure = null;
@@ -209,9 +210,10 @@ async function openTarget(cdp, install) {
     if (message.sessionId === sessionId && message.params.name === 'load') loaded.add(message.params.loaderId);
   });
   cdp.on('Network.responseReceived', (message) => {
-    if (message.sessionId === sessionId && message.params.type === 'Document') {
-      statuses.set(message.params.loaderId, message.params.response.status);
-    }
+    if (message.sessionId !== sessionId) return;
+    const { type, loaderId, response } = message.params;
+    responses.push({ url: response.url, status: response.status });
+    if (type === 'Document') statuses.set(loaderId, response.status);
   });
   await send('Page.enable');
   await send('Page.setLifecycleEventsEnabled', { enabled: true });
@@ -228,6 +230,10 @@ async function openTarget(cdp, install) {
   });
   return {
     send,
+    // The number of requests the target's guard has refused so far.
+    refused: () => guard.refused,
+    // Every response the target has received so far, as { url, status }.
+    responses: () => responses.map((response) => ({ ...response })),
     // Resolves to the status the view's document answered with, once the document has loaded.
     async navigate(url) {
       const { loaderId, errorText } = await send('Page.navigate', { url });

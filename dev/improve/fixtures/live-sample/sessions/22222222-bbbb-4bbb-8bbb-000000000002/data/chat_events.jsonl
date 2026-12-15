@@ -1,0 +1,2 @@
+{"id": "b1", "type": "user", "timestamp": "2026-12-12T10:20:00.000000+00:00", "content": "session B's last human message"}
+{"id": "b2", "type": "run_finished", "timestamp": "2026-12-12T10:25:00.000000+00:00", "outcome": "success"}

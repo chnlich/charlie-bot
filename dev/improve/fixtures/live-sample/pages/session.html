@@ -1,0 +1,13 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>CharlieBot fixture session</title></head>
+<body>
+<div id="messages"><div data-message-id="fixture-message-1">The last human message of the fixture session.</div></div>
+<script>
+  // The app's own requests on load: the bootstrap read, and the read receipt that a write-refusing guard must refuse.
+  const id = new URLSearchParams(location.search).get('session');
+  fetch(`/api/sessions/${id}/bootstrap`).catch(() => {});
+  fetch(`/api/sessions/${id}/read`, { method: 'POST' }).catch(() => {});
+</script>
+</body>
+</html>

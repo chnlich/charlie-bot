@@ -96,6 +96,28 @@ before evidence shows the screen before and after the click, with the recorded c
 first-screen defect, the evidence is the first-screen timeline described above, with its verdict at each required
 width. The first-screen side writes that timeline into its side output as `first-screen-timeline.json`.
 
+## Live sample
+
+The round runs `dev/improve/live-sample.sh <round evidence directory>` after its evidence is written. The switch
+`ENABLE_LIVE_SAMPLE` defaults to 0 on both the launcher and the improve host.
+
+- When the host switch is 0 and the launcher did not select, the step prints 「线上样本：关闭」 and reads and sends
+  nothing.
+- When the launcher switch is 1 and the host switch is 0, the step writes 「线上样本未取：host3 开关为 0」 to stderr;
+  record 「线上样本未取：host3 开关为 0」 in the round report (`report.md`).
+- When the host switch is 1 and the launcher did not select (`live-sample-select.tsv` is absent), the step fails closed
+  with 「线上样本未取：启动端未选样」 and ends the round.
+- When `live-sample-select.tsv` is present and empty, the step prints 「没有可取的会话」 and the round passes.
+
+With `ENABLE_LIVE_SAMPLE=1` on both sides and a non-empty `live-sample-select.tsv`, the sample opens each page at every
+window size through the read guard (`dev/improve/live-read-guard.mjs`), which refuses each request that is not a GET;
+every refusal counts in the `refused` column of `live-sample.tsv`. A missing key, an unreadable selection, a page that
+does not load as a session page, or a failed screenshot ends the round with its reason.
+
+The captures and `live-sample.tsv` go under `<evidence directory>/live-sample/`. The pull request body does not name
+them, and the top-level screenshot check does not read that subfolder. The access token travels only in its key file and
+the node process's environment; no log or pull request body carries it.
+
 ## Expected Outputs
 - (none)
 

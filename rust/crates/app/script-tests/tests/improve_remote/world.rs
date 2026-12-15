@@ -182,6 +182,16 @@ if [[ ${SSH_DROP_BEFORE_START:-0} == 1 && $remote == *'remote-runner.sh '* && $r
   printf 'Connection reset by peer\n' >&2
   exit 255
 fi
+if [[ ${SSH_FAIL_LIVE_SAMPLE_KEY:-0} == 1 && $remote == *'umask 077 && mkdir -p --'*'cat >'* ]]; then
+  printf 'ssh: live sample key forward refused\n' >&2
+  exit 1
+fi
+if [[ -n ${FAKE_LIVE_SAMPLE_REMOTE_KEY:-} && $remote == *'umask 077 && mkdir -p --'*'cat >'* ]]; then
+  local_dir=${FAKE_LIVE_SAMPLE_LOCAL_KEY%/*}
+  remote_dir=${FAKE_LIVE_SAMPLE_REMOTE_KEY%/*}
+  remote=${remote//"$FAKE_LIVE_SAMPLE_LOCAL_KEY"/"$FAKE_LIVE_SAMPLE_REMOTE_KEY"}
+  remote=${remote//"$local_dir"/"$remote_dir"}
+fi
 # A state query that releases the round after it answers: the round's wait ends once the launch has read a running state.
 if [[ -n ${SSH_RELEASE_AFTER_STATE:-} && $remote == *'--round-state'* ]]; then
   cat | env -i "HOME=$SSH_REMOTE_HOME" "PATH=$SSH_REMOTE_PATH" "${environment[@]}" bash -c "$remote"
@@ -468,6 +478,23 @@ const RESOLVE_CHARLIEBOT: &str = r#"# Fake charliebot on the launching host: ans
 # live server from their fixtures, or refuse as an unset call class.
 if [[ ${1-} == release-helper && ${2-} == endpoint-option ]]; then
   cat -- "$FAKE_PROBE_ANSWER"
+  exit 0
+fi
+if [[ ${1-} == config && ${2-} == get && ${3-} == server.public_url ]]; then
+  printf '%s\n' "${FAKE_PUBLIC_URL:-https://fixture.invalid:18498}"
+  exit 0
+fi
+if [[ ${1-} == switch-helper && ${2-} == home-helper && ${3-} == access-key ]]; then
+  if [[ ${FAKE_LIVE_SAMPLE_KEY_FAIL:-0} == 1 ]]; then
+    printf 'no charliebot.access_key in credentials.yaml\n' >&2
+    exit 1
+  fi
+  if [[ -e $5 ]]; then
+    printf '%s: File exists\n' "$5" >&2
+    exit 1
+  fi
+  umask 077
+  cat -- "$FAKE_LIVE_SAMPLE_KEY_FILE" >"$5"
   exit 0
 fi
 if [[ ${1-} == config && ${2-} == get && ${3-} == disk_sweep ]]; then
@@ -1002,6 +1029,8 @@ impl World {
       "skill-reads.sh",
       "evidence-age.sh",
       "evidence-copy.sh",
+      "live-sample.sh",
+      "live-sample-select.sh",
     ] {
       harness::copy_file(&harness::repo_root().join("dev/improve").join(name), &scripts.join(name));
     }

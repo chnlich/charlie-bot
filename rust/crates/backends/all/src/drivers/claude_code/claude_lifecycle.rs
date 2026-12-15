@@ -23,11 +23,12 @@ use serde_json::{Map, Value, json};
 
 use super::claude_accounts::ClaudeAccountState;
 use super::claude_idle_compaction::IdleCompaction;
+use super::claude_idle_startup;
 use super::claude_pool::{self, BoundPool, Exhaustion, PlaceRequest, Placement};
 use super::claude_relay::RelayWatch;
 use super::{
-  EXCLUDE_DYNAMIC_SECTIONS_FLAG, claude_account_session, claude_accounts, claude_idle_compaction, claude_metadata,
-  claude_pinned, claude_relay, login_dirs, master_cc_relay, midturn_delivery, out_of_family_served_models,
+  EXCLUDE_DYNAMIC_SECTIONS_FLAG, claude_account_session, claude_accounts, claude_metadata, claude_pinned, claude_relay,
+  login_dirs, master_cc_relay, midturn_delivery, out_of_family_served_models,
 };
 
 pub struct ClaudeCliLifecycle;
@@ -416,8 +417,12 @@ impl BackendLifecycle for ClaudeCodeLifecycle {
     midturn_delivery::launch_kwargs(meta, turn, run_kind, run_id)
   }
 
+  fn supports_idle_compaction(&self) -> bool {
+    true
+  }
+
   fn arm_idle_compaction<'a>(&'a self, ctx: IdleArmContext<'a>) -> BoxFuture<'a, anyhow::Result<()>> {
-    claude_idle_compaction::arm_for_round(ctx)
+    claude_idle_startup::arm_within_cache_window(ctx)
   }
 
   fn disarm_idle_compaction(&self, session_id: &str) {

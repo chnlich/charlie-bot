@@ -24,6 +24,7 @@ use serde_json::json;
 
 use super::*;
 use crate::drivers::claude_code::account_provider::account_bucket;
+use crate::drivers::claude_code::claude_idle_compaction;
 use crate::drivers::claude_code::claude_pool::{self, Placement};
 use crate::drivers::claude_code::test_support::default_backend;
 use crate::drivers::claude_code::test_support::{PoolFixture, pool_fixture};

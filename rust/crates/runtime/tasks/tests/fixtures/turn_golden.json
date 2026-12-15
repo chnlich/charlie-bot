@@ -500,7 +500,8 @@
           "model": "fake-model",
           "total_ms": 1,
           "spawn_to_first_event_ms": 0,
-          "first_assistant_ms": 0
+          "first_assistant_ms": 0,
+          "native_backend": "fake"
         }
       ],
       "mark_unread": []
@@ -556,7 +557,8 @@
           "model": "fake-model",
           "total_ms": 1,
           "zero_output": true,
-          "spawn_to_first_event_ms": 0
+          "spawn_to_first_event_ms": 0,
+          "native_backend": "fake"
         }
       ],
       "mark_unread": [

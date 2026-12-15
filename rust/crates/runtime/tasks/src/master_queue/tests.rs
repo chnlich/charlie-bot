@@ -11,13 +11,14 @@ use charliebot_services::backend::UsageResolver;
 use charliebot_services::test_home::features_with_config;
 use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::metadata::TaskProfile;
+use charliebot_store::run_records::{RunKind, run_record_text};
 use charliebot_store::{CreateTask, SIDEBAR_CHANNEL, SharedChatEvent, Store, TaskCaller, session_channel};
 use serde_json::Map;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::*;
-use crate::master_state::{TaskFinishCallback, TaskRunBinding};
+use crate::master_state::{MasterResumeRecord, MasterResumeRequest, TaskFinishCallback, TaskRunBinding};
 use crate::test_fixtures;
 
 mod turn_end_spy;
@@ -41,7 +42,7 @@ fn register_synthetic_usage(registry: &mut RuntimeHooks) -> Result<(), HookError
 }
 
 /// A pool on a fresh home; these tests never record a member out, so the home needs no state file.
-fn test_pool() -> Arc<BackendPool> {
+pub(crate) fn test_pool() -> Arc<BackendPool> {
   let home = tempfile::tempdir().unwrap();
   Arc::new(BackendPool::new(
     Arc::new(RuntimeHooks::new()),
@@ -77,7 +78,7 @@ fn completion_of(features: &Arc<FeatureContext>) -> Arc<TaskCompletion> {
 }
 
 /// The session usage owner over `features`, as the task objects build it.
-fn usage_of(features: &Arc<FeatureContext>) -> Arc<SessionUsage> {
+pub(crate) fn usage_of(features: &Arc<FeatureContext>) -> Arc<SessionUsage> {
   Arc::new(SessionUsage::new(Arc::clone(&features.config), Arc::clone(&features.store), Arc::clone(&features.hooks)))
 }
 
@@ -497,22 +498,22 @@ const CC_SESSION_ID: &str = "11111111-2222-3333-4444-555555555555";
 
 /// One idle compaction the fake runner received, with the fields the trigger path passes.
 #[derive(Clone, Debug)]
-struct RecordedRun {
+pub(crate) struct RecordedRun {
   argv: Vec<String>,
   env: Env,
   cwd: PathBuf,
   config_dir: PathBuf,
-  session_id: String,
-  account_label: String,
+  pub(crate) session_id: String,
+  pub(crate) account_label: String,
   pre_tokens: Option<i64>,
-  trigger: String,
+  pub(crate) trigger: String,
   failure_trigger: Option<String>,
   model: String,
   family: String,
 }
 
 /// A compaction runner that records each run and reports a successful compaction.
-fn recording_runner(runs: Arc<Mutex<Vec<RecordedRun>>>) -> CompactionRunFn {
+pub(crate) fn recording_runner(runs: Arc<Mutex<Vec<RecordedRun>>>) -> CompactionRunFn {
   runner(move |run| {
     runs.lock().unwrap().push(RecordedRun {
       argv: run.argv.clone(),
@@ -732,16 +733,16 @@ async fn a_panicking_idle_run_leaves_no_running_entry_and_no_start_reservation()
   assert!(queue.reserve_idle_compaction(&meta.id), "the start reservation is released");
 }
 
-const POOL_MEMBER: &str = "claude-opus-ext-4";
-const OTHER_POOL_MEMBER: &str = "claude-fable-ext-1";
-const OPUS_POOL: &str = "claude-opus";
+pub(crate) const POOL_MEMBER: &str = "claude-opus-ext-4";
+pub(crate) const OTHER_POOL_MEMBER: &str = "claude-fable-ext-1";
+pub(crate) const OPUS_POOL: &str = "claude-opus";
 const MIXED_POOL: &str = "human-communication";
 const FABLE_POOL: &str = "claude-fable-5-2";
 
 /// The config.yaml of the login-pool sessions: two cc-claude options on the one login `acct-a`, and the pools
 /// `claude-opus` (listing `opus_members`), `human-communication` (which shares the `POOL_MEMBER` option) and
 /// `claude-fable-5-2`.
-fn pool_config(account_dir: &Path, opus_members: &str) -> String {
+pub(crate) fn pool_config(account_dir: &Path, opus_members: &str) -> String {
   format!(
     "backends:\n  options:\n    - id: {POOL_MEMBER}\n      label: Opus ext 4\n      type: cc-claude\n      model: claude-opus-5-1\n      account: acct-a\n    - id: {OTHER_POOL_MEMBER}\n      label: Fable ext 1\n      type: cc-claude\n      model: claude-fable-5-1\n      account: acct-a\n  pools:\n    - {{id: {OPUS_POOL}, label: Opus, rule: rotate, members: {opus_members}}}\n    - {{id: {MIXED_POOL}, label: Human communication, rule: rotate, members: [{POOL_MEMBER}]}}\n    - {{id: {FABLE_POOL}, label: Fable, rule: rotate, members: [{OTHER_POOL_MEMBER}]}}\naccounts:\n  claude:\n    - label: acct-a\n      config_dir: '{}'\n",
     account_dir.display()
@@ -749,7 +750,7 @@ fn pool_config(account_dir: &Path, opus_members: &str) -> String {
 }
 
 /// The feature context over `home` for the login-pool sessions: cc-claude, and the model pool's `pool_member` slot.
-fn pool_features(home: &Path, config_body: &str) -> Arc<FeatureContext> {
+pub(crate) fn pool_features(home: &Path, config_body: &str) -> Arc<FeatureContext> {
   test_fixtures::features_with(home, home, config_body, |hooks| {
     charliebot_backends::drivers::claude_code::register(hooks)?;
     charliebot_agents::model_pool::register(hooks)
@@ -775,7 +776,7 @@ fn pool_queue(features: &Arc<FeatureContext>, runs: Arc<Mutex<Vec<RecordedRun>>>
 }
 
 /// The instant the idle timer fires: 54 minutes after the request, the idle delay.
-fn idle_fire_instant(request: UtcDateTime) -> UtcDateTime {
+pub(crate) fn idle_fire_instant(request: UtcDateTime) -> UtcDateTime {
   UtcDateTime::from(request.into_inner() + time::Duration::minutes(54))
 }
 
@@ -937,4 +938,92 @@ impl Drop for ClaudeConfigDirGuard {
       }
     }
   }
+}
+
+/// The finish callback of a resumed turn, which records the finish extras the turn ended with.
+fn finish_extras_recorder(extras: Arc<Mutex<Option<Map<String, Value>>>>) -> TaskFinishCallback {
+  Arc::new(move |_: Option<String>, _: i32, finish_extras: Map<String, Value>, _: Value, _: Option<String>| {
+    let extras = Arc::clone(&extras);
+    Box::pin(async move {
+      *extras.lock().unwrap() = Some(finish_extras);
+      Ok(false)
+    })
+  })
+}
+
+/// A reattached manager turn whose process survived the restart, wrote its whole stream and exited cleanly relays
+/// nothing. Its finish still records the option it ran on, so the idle timer arms as it does after a fresh turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reattached_turn_that_exits_cleanly_records_its_option_and_arms_idle_compaction() {
+  let root = tempfile::tempdir().unwrap();
+  let account_dir = root.path().join("account-a");
+  test_fixtures::write_transcript(&account_dir, CC_SESSION_ID);
+  let home = root.path().join("home");
+  // The turn's checkpoint reads the served repo's turn-end check list, which this home's checkout provides.
+  test_fixtures::write_checkout(&home);
+  let features = test_fixtures::claude_features(&home, &test_fixtures::claude_config(Some(account_dir.as_path())));
+  let meta = test_fixtures::manager_session(
+    &features,
+    "a_reattached_turn_that_exits_cleanly_records_its_option_and_arms_idle_compaction",
+    "fable",
+    Some("acct-a"),
+    CC_SESSION_ID,
+  )
+  .await;
+  test_fixtures::append_reading_and_request(&features, &meta.id, 120_000, &UtcDateTime::now().to_str()).await;
+  let run_id = "resume-run";
+  let mut run = test_fixtures::run_record(&meta.id, run_id, RunKind::ManagerTurn);
+  run.started_at = Some(UtcDateTime::now());
+  let run_dir = features.store.run_dir(&meta.id, run_id);
+  std::fs::create_dir_all(&run_dir).unwrap();
+  std::fs::write(features.store.run_metadata_path(&meta.id, run_id), run_record_text(&run)).unwrap();
+  let raw_log = root.path().join("raw.ndjson");
+  let stream = [
+    json!({"type": "system", "subtype": "init", "session_id": CC_SESSION_ID}),
+    json!({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Resumed."}]}}),
+    json!({"type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "result": "Resumed."}),
+  ];
+  let body: String = stream.iter().map(|event| format!("{event}\n")).collect();
+  std::fs::write(&raw_log, body).unwrap();
+  let queue = Arc::new(MasterQueue::new(test_pool(), usage_of(&features)));
+  let cfg = features.config.get().unwrap();
+  let option = cfg.get_backend_option("fable").unwrap().clone();
+  let extras = Arc::new(Mutex::new(None));
+  let callbacks =
+    queue.session_callbacks(Arc::clone(&features), completion_of(&features), Arc::new(|_| Ok((false, String::new()))));
+
+  let receiver = queue
+    .enqueue_master_resume(MasterResumeRequest {
+      cfg: Arc::clone(&cfg),
+      session_meta: meta.clone(),
+      record: MasterResumeRecord {
+        pid: None,
+        pid_start: None,
+        started_at: UtcDateTime::now(),
+        raw_log,
+        native_session_id: Some(CC_SESSION_ID.to_string()),
+        user_event_ids: Vec::new(),
+      },
+      callbacks,
+      is_alive: Arc::new(|| false),
+      task_run: TaskRunBinding {
+        session_id: meta.id.clone(),
+        run_id: run_id.to_string(),
+        transport_dir: run_dir,
+        fresh_native_context: false,
+      },
+      on_task_spawn: Arc::new(|_: u32, _: Option<String>| -> BoxFuture<'static, anyhow::Result<()>> {
+        Box::pin(async { Ok(()) })
+      }),
+      on_task_finish: finish_extras_recorder(Arc::clone(&extras)),
+      extra_env: None,
+      backend_option: option,
+    })
+    .await
+    .unwrap();
+  receiver.await.unwrap().unwrap();
+
+  let finish_extras = extras.lock().unwrap().clone().expect("the resumed turn finished");
+  assert_eq!(finish_extras.get(NATIVE_BACKEND).and_then(Value::as_str), Some("fable"));
+  assert!(claude_idle_compaction::IdleCompaction::shared().has_timer(&meta.id));
 }

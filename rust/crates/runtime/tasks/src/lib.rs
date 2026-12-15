@@ -42,6 +42,7 @@ mod expected_outputs_worktree;
 pub mod git;
 pub mod github_api;
 pub mod handoff;
+pub mod idle_compaction_startup;
 mod initiator_notice;
 pub mod instructions_refresh;
 mod kept_worktree_detach;

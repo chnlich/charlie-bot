@@ -554,6 +554,12 @@ pub trait BackendLifecycle: Send + Sync {
     Ok(Map::new())
   }
 
+  /// Whether this type's sessions get an idle compaction: `arm_idle_compaction` arms a timer for them. The server start
+  /// arms only the sessions of a type that answers true. The default answers false.
+  fn supports_idle_compaction(&self) -> bool {
+    false
+  }
+
   /// Arms the session's idle compaction after a round (`claude_idle_compaction.arm`). The default arms none.
   fn arm_idle_compaction<'a>(&'a self, _ctx: IdleArmContext<'a>) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async { Ok(()) })

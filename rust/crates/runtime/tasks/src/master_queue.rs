@@ -84,19 +84,7 @@ impl MasterQueue {
     completion: Arc<TaskCompletion>,
     task_tree_activity: TaskTreeActivityFn,
   ) -> SessionCallbacks {
-    let persist_features = Arc::clone(&features);
-    let persist_and_broadcast = Arc::new(move |session_id: String, event: Value| {
-      let features = Arc::clone(&persist_features);
-      Box::pin(async move {
-        // The page renders no thinking-token frame, and no reader of the stored log uses the line, so the event is
-        // neither appended nor broadcast. The backend's raw run log still keeps it.
-        if run_logs::is_thinking_tokens_event(&event) {
-          return Ok(());
-        }
-        features.store.persist_and_broadcast(&session_id, event).await?;
-        Ok(())
-      }) as BoxFuture<'static, anyhow::Result<()>>
-    });
+    let persist_and_broadcast = persist_and_broadcast_of(&features);
     let unread_features = Arc::clone(&features);
     let mark_unread = Arc::new(move |session_id: String| {
       let features = Arc::clone(&unread_features);
@@ -242,8 +230,31 @@ impl MasterQueue {
       || state.idle_reservations.contains_key(session_id)
   }
 
+  /// Arms `session_id`'s idle compaction from its stored last request time, at server start. The timing is the round
+  /// end's own arm path (`ClaudeCodeLifecycle::arm_idle_compaction`), so a restart arms what the round would have.
+  pub(crate) async fn arm_idle_for_session(
+    self: &Arc<Self>,
+    features: Arc<FeatureContext>,
+    cfg: Arc<CharlieBotConfig>,
+    session_id: &str,
+    session_backend: &str,
+    backend_id: &str,
+  ) -> anyhow::Result<()> {
+    let persist_and_broadcast = persist_and_broadcast_of(&features);
+    arm_idle_compaction(
+      features,
+      Arc::downgrade(self),
+      cfg,
+      session_id.to_string(),
+      session_backend.to_string(),
+      backend_id.to_string(),
+      persist_and_broadcast,
+    )
+    .await
+  }
+
   /// Reserve an idle-compaction start only while no session turn is running or queued.
-  fn reserve_idle_compaction(&self, session_id: &str) -> bool {
+  pub(crate) fn reserve_idle_compaction(&self, session_id: &str) -> bool {
     let mut state = self.state.lock().expect("master queue mutex is not poisoned");
     let busy = state.current_items.contains(session_id)
       || state.session_queues.get(session_id).is_some_and(|queue| !queue.is_empty())
@@ -646,6 +657,23 @@ pub fn session_callbacks(
   queue.session_callbacks(features, completion, task_tree_activity)
 }
 
+/// The writer of one event to a session's stored log and its subscribers.
+fn persist_and_broadcast_of(features: &Arc<FeatureContext>) -> PersistAndBroadcastFn {
+  let features = Arc::clone(features);
+  Arc::new(move |session_id: String, event: Value| {
+    let features = Arc::clone(&features);
+    Box::pin(async move {
+      // The page renders no thinking-token frame, and no reader of the stored log uses the line, so the event is
+      // neither appended nor broadcast. The backend's raw run log still keeps it.
+      if run_logs::is_thinking_tokens_event(&event) {
+        return Ok(());
+      }
+      features.store.persist_and_broadcast(&session_id, event).await?;
+      Ok(())
+    }) as BoxFuture<'static, anyhow::Result<()>>
+  })
+}
+
 /// Arm the session's idle compaction when a round ends on any exit.
 async fn arm_idle_after_round(
   queue: &Arc<MasterQueue>,
@@ -855,4 +883,4 @@ async fn broadcast_running_changed(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

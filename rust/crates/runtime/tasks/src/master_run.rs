@@ -1316,7 +1316,6 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
   let mut let_go = cancelled && restart_reattach && has_process_identity;
   // The launches after the survivor: a relay runs the turn on another login, and its outcome is the turn's.
   let mut relays = 0;
-  let mut was_built = false;
   let mut failure = None;
   let mut refusal_resets_at = None;
   let mut quota_resets_at = None;
@@ -1481,15 +1480,13 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
           }
         }
       }
-      was_built = survivor.turn.was_built;
       quota_resets_at = survivor.turn.quota_resets_at;
       failure_account_label = survivor.turn.failure_account_label.take();
     }
   }
+  // The turn ran on this option, whether or not this process built its conversation: the idle timer reads it.
   let mut finish_extras = tracker.lock().expect("run timing mutex is not poisoned").finish_extras();
-  if was_built {
-    finish_extras.insert(NATIVE_BACKEND.to_string(), json!(option.id));
-  }
+  finish_extras.insert(NATIVE_BACKEND.to_string(), json!(option.id));
   if relays > 0 {
     finish_extras.insert("account_relays".to_string(), json!(relays));
   }

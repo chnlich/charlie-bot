@@ -119,6 +119,16 @@ fn a_number_in_a_unit_the_text_defined_is_explained_when_its_sentence_gives_its_
 }
 
 #[test]
+fn a_decimal_number_in_a_defined_unit_is_explained_when_its_sentence_gives_its_role() {
+  // 9.5K is one number, and the 200K before it defines K: the decimal point does not split the number.
+  let visible = "200K token 的上下文上限（一次对话最多装 200K token）。余量只有约 9.5K token，\
+    一份稍大的材料就会越线。";
+  let (findings, candidates) = decided(visible, &[], &[]);
+  assert!(findings.is_empty(), "{findings:?}");
+  assert_eq!(candidates, ["200K token"]);
+}
+
+#[test]
 fn a_marked_number_or_identifier_that_the_text_explains_is_no_candidate() {
   // The page marks each number in bold or code at its first use. The marking does not make the number a coined term.
   let visible = "200K 的上下文上限（一次对话最多装 200K token）。压缩后第 1 次调用约 61K token，第 3 次约 149–159K token，\

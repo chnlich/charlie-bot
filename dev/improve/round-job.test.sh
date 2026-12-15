@@ -5,10 +5,12 @@
 #
 # A round's shell call runs in a call cgroup under the round cgroup, and its guard ends the call's processes at the call
 # deadline. The test proves each half: a job started through the entry survives the deadline, a job started the old way
-# is ended by it, and the round's end ends a job the entry moved. The round's end signals only its own cgroup, and each
-# signal line names the round and the cause. The guard tests run the real call entry and guard with
-# the deadline shortened to 5 s and the stop grace to 2 s, so they need CHARLIEBOT_BIN. When IMPROVE_SANDBOX_BIN names
-# the boundary binary, the test also checks that the boundary allows the move.
+# is ended by it, and the round's end ends a job the entry moved. A job the entry starts also survives the kill of its
+# launcher's process group, which the harness makes when a shell call returns, still records its exit code, and ends at
+# the round's end. The round's end signals only its own cgroup, and each signal line names the round and the cause. The
+# guard tests run the real call entry and guard with the deadline shortened to 5 s and the stop grace to 2 s, so they
+# need CHARLIEBOT_BIN. When IMPROVE_SANDBOX_BIN names the boundary binary, the test also checks that the boundary allows
+# the move.
 #
 # The call entry moves its child between cgroups under the user manager's cgroup tree, so the test re-execs itself in a
 # user scope (systemd-run --user --scope) when its own cgroup sits outside user@<uid>.service, as an ssh session's does.
@@ -72,6 +74,16 @@ alive() {
   stat=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
   rest=${stat##*\)}
   [[ ${rest:1:1} != Z ]]
+}
+
+# wait_for_path <path>: wait up to 10 s for the path to exist, and fail when it does not.
+wait_for_path() {
+  local _
+  for _ in $(seq 1 100); do
+    [[ -e $1 ]] && return 0
+    sleep 0.1
+  done
+  return 1
 }
 
 # The refusal cases need no cgroup.
@@ -171,6 +183,40 @@ if alive "$old_pid"; then
   die "the deadline did not end the call-cgroup job $old_pid"
 fi
 
+# The launcher stands in for a shell call: it leads its own process group and starts its command in the background, as
+# the call's shell does. A command that stays in that group is reached by the group kill, so the cases check that the
+# entry moves the command out of it. The job creates its first argument once it runs, and writes its exit code to its
+# second argument when it exits.
+cat >"$TMP/launcher.sh" <<'EOF'
+#!/usr/bin/env bash
+# launcher.sh <pid file> <command...>: start the command in the background, write its pid, and wait for it.
+pid_file=$1
+shift
+"$@" &
+printf '%s\n' "$!" >"$pid_file"
+wait
+EOF
+cat >"$TMP/job.sh" <<'EOF'
+# job.sh <started file> <exit code file> <seconds>: create the started file, sleep, and exit 7.
+trap 'printf "%s" "$?" >"$2"' EXIT
+: >"$1"
+sleep "$3"
+exit 7
+EOF
+
+case_name='a job outlives the kill of its launcher group and records its exit code'
+launch_pid=$TMP/exit-job.pid started=$TMP/exit-job.started code=$TMP/exit-job.code
+rm -f -- "$launch_pid" "$started" "$code"
+setsid bash "$TMP/launcher.sh" "$launch_pid" "$ENTRY" sh "$TMP/job.sh" "$started" "$code" 2 &
+launcher=$!
+wait_for_path "$started" || die 'the job did not start'
+job=$(cat -- "$launch_pid")
+kill -KILL -- "-$launcher" || die "the launcher's process group is gone before the kill"
+wait "$launcher" 2>/dev/null || true
+alive "$job" || die "the kill of the launcher's process group ended the job $job"
+wait_for_path "$code" || die "the job $job wrote no exit code after its launcher's group was killed"
+[[ $(cat -- "$code") == 7 ]] || die "the job $job recorded exit code $(cat -- "$code"), want 7"
+
 if [[ -n $IMPROVE_SANDBOX_BIN ]]; then
   case_name='the write boundary allows the move'
   sandbox_home=$TMP/sandbox-home
@@ -225,5 +271,28 @@ alive "$running_pid" || die "the finished round's removal ended the running roun
 [[ ! -d $finished ]] || die "the finished round cgroup $finished remains"
 round_cgroup_remove || die 'the running round cgroup could not be removed'
 ROUND_CGROUP=
+
+case_name='round end ends a job that outlived its launcher group'
+round_cgroup_create "launcher-$$"
+long_pid=$TMP/long-job.pid long_started=$TMP/long-job.started long_code=$TMP/long-job.code
+rm -f -- "$long_pid" "$long_started" "$long_code"
+setsid bash "$TMP/launcher.sh" "$long_pid" "$ENTRY" sh "$TMP/job.sh" "$long_started" "$long_code" 120 &
+launcher=$!
+wait_for_path "$long_started" || die 'the long job did not start'
+long=$(cat -- "$long_pid")
+kill -KILL -- "-$launcher" || die "the launcher's process group is gone before the kill"
+wait "$launcher" 2>/dev/null || true
+alive "$long" || die "the kill of the launcher's process group ended the long job $long"
+removed=$ROUND_CGROUP
+round_cgroup_remove 2>"$TMP/launcher-removed.err" \
+  || die "the round end could not remove its cgroup: $(cat -- "$TMP/launcher-removed.err")"
+ROUND_CGROUP=
+grep -q "sent SIGTERM to the process $long " "$TMP/launcher-removed.err" \
+  || die "the round end named no process $long: $(cat -- "$TMP/launcher-removed.err")"
+sleep 1
+if alive "$long"; then
+  die "the round end did not end the job $long"
+fi
+[[ ! -d $removed ]] || die "the round cgroup $removed remains"
 
 printf 'ok: %s\n' "$(basename "$ENTRY")"

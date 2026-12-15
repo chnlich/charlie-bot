@@ -3668,18 +3668,21 @@ fn an_outside_round_pr_merge_without_the_turn_exits_75_and_a_retry_merges_once_t
 
 #[test]
 #[ignore = "integration"]
-fn a_signalled_in_round_pr_merge_removes_its_entry_on_exit() {
+fn a_signalled_in_round_pr_merge_leaves_its_entry_to_the_holder_bound() {
   let world = MergeWorld::new("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
   world.hold_turn("another writer");
-  // A cut tool call delivers its signal to the whole process group, the waiting merge included. The exit trap must
-  // remove the entry, so no stale entry waits out the 180 s heartbeat expiry in the queue's order.
-  let (name, status) = terminate_waiting_merge(&world, world.merge_command(&["5046"], &FAST_QUEUE));
+  // The holder runs in a session of its own, so a cut tool call's signal does not reach it. The holder keeps its place
+  // in the queue while the turn is held, and its bound ends it.
+  let mut bounded = FAST_QUEUE.to_vec();
+  bounded.push(("MERGE_TURN_HOLD_BOUND_SECS", "8"));
+  let (name, status) = terminate_waiting_merge(&world, world.merge_command(&["5046"], &bounded));
   assert_eq!(status.code(), Some(143), "the shell exits through its TERM trap");
+  assert!(!world.entry_refs().is_empty(), "the cut removed the holder's entry {name}");
   let start = Instant::now();
   while !world.entry_refs().is_empty() {
     assert!(
       start.elapsed() < Duration::from_secs(20),
-      "the entry {name} outlived the signalled call"
+      "the holder's bound did not remove the entry {name}"
     );
     std::thread::sleep(Duration::from_millis(50));
   }
@@ -3746,24 +3749,27 @@ fn an_in_round_pr_merge_removes_its_temp_directory_at_the_bound_exit_75() {
 
 #[test]
 #[ignore = "integration"]
-fn a_signalled_in_round_pr_merge_removes_its_temp_directory() {
+fn a_signalled_in_round_pr_merge_leaves_its_temp_directory_to_the_holder_bound() {
   let world = MergeWorld::new("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
   world.hold_turn("another writer");
+  let mut bounded = FAST_QUEUE.to_vec();
+  bounded.push(("MERGE_TURN_HOLD_BOUND_SECS", "8"));
 
-  let (_, status) = terminate_waiting_merge(&world, world.merge_command(&["5046"], &FAST_QUEUE));
+  let (_, status) = terminate_waiting_merge(&world, world.merge_command(&["5046"], &bounded));
 
   assert_eq!(status.code(), Some(143), "the shell exits through its TERM trap");
-  // The cut call's holder cleans its own state as it dies, and it writes its result last (merge-turn.sh): the done
-  // marker says both its temp directory and the entry are gone.
+  assert!(!world.holder_result_written(), "the holder wrote its result before its bound");
+  // The holder writes its result last, after its temp directory and its entry are gone (merge-turn.sh): the done
+  // marker says both are gone.
   let start = Instant::now();
   while !world.holder_result_written() {
     assert!(
       start.elapsed() < Duration::from_secs(20),
-      "the holder outlived the signalled call with no result"
+      "the holder did not reach its bound with a result"
     );
     std::thread::sleep(Duration::from_millis(50));
   }
-  world.assert_temp_dirs_removed("a TERM signal");
+  world.assert_temp_dirs_removed("the holder's bound");
 }
 
 #[test]

@@ -36,7 +36,9 @@ pub(crate) fn ext_usage_initial(_features: &FeatureContext) -> Result<TemplateVa
 fn initial_value(strip: Result<Option<InitialStrip>, String>) -> TemplateValue {
   match strip {
     Ok(None) => TemplateValue::from(()),
-    Ok(Some(strip)) => TemplateValue::from_serialize(json!({"summary": strip.summary, "json": strip.payload})),
+    Ok(Some(strip)) => {
+      TemplateValue::from_serialize(json!({"summary": strip.summary, "json": strip.payload}))
+    }
     Err(error) => {
       tracing::error!(error = %error, "ext_usage_initial_failed");
       TemplateValue::from(())
@@ -45,7 +47,10 @@ fn initial_value(strip: Result<Option<InitialStrip>, String>) -> TemplateValue {
 }
 
 /// The first paint for the panel's providers at `now`, or `None` when the panel holds none.
-pub(crate) fn initial_strip(panel: &Panel, now: UtcDateTime) -> Result<Option<InitialStrip>, String> {
+pub(crate) fn initial_strip(
+  panel: &Panel,
+  now: UtcDateTime,
+) -> Result<Option<InitialStrip>, String> {
   let providers = panel.annotated(now).map_err(|error| format!("{error:#}"))?;
   render(&providers)
 }
@@ -65,7 +70,8 @@ const SCRIPT_ESCAPES: [(char, &str); 3] =
 /// The payload as JSON that is safe inside a `<script>` element. JSON writes `<`, `>` and `&` only inside strings, so
 /// their `\u` escapes change no value, and no `</script>` in a value can end the element.
 fn payload_json(providers: &Map<String, Value>) -> Result<String, String> {
-  let mut text = serde_json::to_string(&json!({"providers": providers})).map_err(|error| error.to_string())?;
+  let mut text =
+    serde_json::to_string(&json!({"providers": providers})).map_err(|error| error.to_string())?;
   for (character, escape) in SCRIPT_ESCAPES {
     text = text.replace(character, escape);
   }
@@ -141,7 +147,9 @@ fn summary_row(providers: &Map<String, Value>) -> Result<String, String> {
           escape(name, EscapeContext::Text)
         ));
         if *count > 1 {
-          html.push_str(&format!(r#"<span class="text-slate-400" data-field="summary-count">×{count}</span>"#));
+          html.push_str(&format!(
+            r#"<span class="text-slate-400" data-field="summary-count">×{count}</span>"#
+          ));
         }
         let class = match reading.pct {
           None => "text-slate-400",
@@ -164,7 +172,8 @@ fn summary_row(providers: &Map<String, Value>) -> Result<String, String> {
 fn summary_segments(providers: &Map<String, Value>) -> Result<Vec<Segment<'_>>, String> {
   let mut groups: Vec<(&str, Vec<Account<'_>>)> = Vec::new();
   for (key, value) in providers {
-    let data = value.as_object().ok_or_else(|| format!("ext_usage: entry {key} is not an object"))?;
+    let data =
+      value.as_object().ok_or_else(|| format!("ext_usage: entry {key} is not an object"))?;
     let provider = text(data, "provider").unwrap_or(key.as_str());
     let account = Account { key: key.as_str(), data, reading: summary_reading(data) };
     match groups.iter_mut().find(|(name, _)| *name == provider) {
@@ -239,12 +248,17 @@ fn summary_reading(data: &Map<String, Value>) -> Reading<'_> {
     return Reading::words(format!("—{plan}"));
   };
   let pct = js_round(utilization);
-  Reading { text: format!("{pct}%{plan}"), pct: Some(pct), tone: window.get("bar_tone").and_then(Value::as_str) }
+  Reading {
+    text: format!("{pct}%{plan}"),
+    pct: Some(pct),
+    tone: window.get("bar_tone").and_then(Value::as_str),
+  }
 }
 
 /// `_poolReading`: the healthy logins out of all of them, and the healthy login with the lowest 5-hour use.
 fn pool_reading<'a>(accounts: &[Account<'a>]) -> Pool<'a> {
-  let healthy: Vec<&Account<'a>> = accounts.iter().filter(|account| is_healthy_login(account.data)).collect();
+  let healthy: Vec<&Account<'a>> =
+    accounts.iter().filter(|account| is_healthy_login(account.data)).collect();
   let mut lowest: Option<Lowest<'a>> = None;
   for account in &healthy {
     let Some(window) = five_hour_window(account.data) else { continue };
@@ -272,15 +286,19 @@ fn pool_sort_pct(pool: &Pool<'_>) -> Option<i64> {
 fn pool_html(html: &mut String, pool: &Pool<'_>) -> Result<(), String> {
   let healthy_text = format!("{}/{} ok", pool.healthy, pool.total);
   if pool.healthy == 0 {
-    html.push_str(&format!(r#"<span class="text-red-400" data-field="summary-pct">{healthy_text}</span>"#));
+    html.push_str(&format!(
+      r#"<span class="text-red-400" data-field="summary-pct">{healthy_text}</span>"#
+    ));
     return Ok(());
   }
   let tone = tone_text_class(pool.lowest.as_ref().map_or(Some("ok"), |lowest| lowest.tone))?;
   html.push_str(&format!(r#"<span class="{tone}" data-field="summary-pct">{healthy_text}</span>"#));
   let Some(lowest) = &pool.lowest else { return Ok(()) };
   html.push_str(r#"<span class="text-slate-400">· lowest</span>"#);
-  html
-    .push_str(&format!(r#"<span class="{tone}" data-field="summary-lowest">{}%</span>"#, js_round(lowest.utilization)));
+  html.push_str(&format!(
+    r#"<span class="{tone}" data-field="summary-lowest">{}%</span>"#,
+    js_round(lowest.utilization)
+  ));
   html.push_str(&format!(
     r#"<span class="text-slate-500" data-field="summary-label">({})</span>"#,
     escape(&lowest.label, EscapeContext::Text)
@@ -291,10 +309,14 @@ fn pool_html(html: &mut String, pool: &Pool<'_>) -> Result<(), String> {
 /// `_isHealthyLogin`: a live reading that no refusal, whole-login cooldown, near-full window or 5-hour-plus-reserved
 /// share has taken out of service.
 fn is_healthy_login(data: &Map<String, Value>) -> bool {
-  if truthy(data.get("pending")) || truthy(data.get("error")) || truthy(data.get("login_required")) {
+  if truthy(data.get("pending")) || truthy(data.get("error")) || truthy(data.get("login_required"))
+  {
     return false;
   }
-  if array_field(data, "cooldowns").iter().any(|cooldown| cooldown.get("scope").and_then(Value::as_str) == Some("*")) {
+  if array_field(data, "cooldowns")
+    .iter()
+    .any(|cooldown| cooldown.get("scope").and_then(Value::as_str) == Some("*"))
+  {
     return false;
   }
   let near_full = array_field(data, "windows")
@@ -329,8 +351,12 @@ fn tone_text_class(tone: Option<&str>) -> Result<&'static str, String> {
 }
 
 fn provider_pill(data: &Map<String, Value>) -> Result<String, String> {
-  let provider = data.get("provider").and_then(Value::as_str).ok_or("ext_usage: an entry has no provider")?;
-  let label = data.get("provider_label").and_then(Value::as_str).ok_or("ext_usage: an entry has no provider_label")?;
+  let provider =
+    data.get("provider").and_then(Value::as_str).ok_or("ext_usage: an entry has no provider")?;
+  let label = data
+    .get("provider_label")
+    .and_then(Value::as_str)
+    .ok_or("ext_usage: an entry has no provider_label")?;
   Ok(format!(
     r#"<span class="provider-pill provider-{}">{}</span>"#,
     escape(provider, EscapeContext::QuotedAttribute),
@@ -454,9 +480,15 @@ mod tests {
 
     assert_eq!(visible(&summary), "Claude2/3 ok· lowest21%(ext-2)");
     assert!(summary.contains(r#"data-summary-account="claude:pool""#));
-    assert!(summary.contains(r#"<span class="text-green-400" data-field="summary-pct">2/3 ok</span>"#));
-    assert!(summary.contains(r#"<span class="text-green-400" data-field="summary-lowest">21%</span>"#));
-    assert!(summary.contains(r#"<span class="text-slate-500" data-field="summary-label">(ext-2)</span>"#));
+    assert!(
+      summary.contains(r#"<span class="text-green-400" data-field="summary-pct">2/3 ok</span>"#)
+    );
+    assert!(
+      summary.contains(r#"<span class="text-green-400" data-field="summary-lowest">21%</span>"#)
+    );
+    assert!(
+      summary.contains(r#"<span class="text-slate-500" data-field="summary-label">(ext-2)</span>"#)
+    );
   }
 
   #[test]
@@ -467,7 +499,9 @@ mod tests {
     }));
 
     assert_eq!(visible(&summary), "Claude0/2 ok");
-    assert!(summary.contains(r#"<span class="text-red-400" data-field="summary-pct">0/2 ok</span>"#));
+    assert!(
+      summary.contains(r#"<span class="text-red-400" data-field="summary-pct">0/2 ok</span>"#)
+    );
   }
 
   #[test]
@@ -485,8 +519,14 @@ mod tests {
     }));
 
     assert_eq!(visible(&summary), "Codexmain×2cr 1,234 · plus");
-    assert!(summary.contains(r#"<span class="text-slate-400" data-field="summary-count">×2</span>"#));
-    assert!(summary.contains(r#"<span class="text-slate-400" data-field="summary-pct">cr 1,234 · plus</span>"#));
+    assert!(
+      summary.contains(r#"<span class="text-slate-400" data-field="summary-count">×2</span>"#)
+    );
+    assert!(
+      summary.contains(
+        r#"<span class="text-slate-400" data-field="summary-pct">cr 1,234 · plus</span>"#
+      )
+    );
   }
 
   #[test]
@@ -546,7 +586,10 @@ mod tests {
 
     assert!(initial_value(Ok(None)).is_none(), "an empty panel hides the strip");
     assert!(!initial_value(Ok(Some(strip))).is_none(), "a populated panel shows the strip");
-    assert!(initial_value(Err("ext_usage: a failed read".to_string())).is_none(), "a failed read hides the strip");
+    assert!(
+      initial_value(Err("ext_usage: a failed read".to_string())).is_none(),
+      "a failed read hides the strip"
+    );
   }
 
   /// A quota account with no fetch of its own: the test writes its readings into the panel directly.
@@ -599,7 +642,11 @@ mod tests {
     panel.record_fetch(account.as_ref(), Some(reading(95.0)));
     let second = initial_strip(&panel, now).unwrap().expect("the panel holds a provider");
     assert_eq!(visible(&second.summary), "Claudemain95%");
-    assert!(second.payload.contains("95.0"), "the payload carries the new reading: {}", second.payload);
+    assert!(
+      second.payload.contains("95.0"),
+      "the payload carries the new reading: {}",
+      second.payload
+    );
   }
 
   struct PanelReset;
@@ -630,12 +677,22 @@ mod tests {
     let (request, ()) = Request::new(()).into_parts();
     let context = json!({"static_asset_version": "test-v1"});
     let render = |template: &str| {
-      features.services.templating.render_page_html(&features, template, &context, &request, &[]).unwrap()
+      features
+        .services
+        .templating
+        .render_page_html(&features, template, &context, &request, &[])
+        .unwrap()
     };
 
     let empty = render("usage/page_below_header.html");
-    assert!(empty.contains("id='ext-usage-strip' class='hidden "), "empty panel hides strip: {empty}");
-    assert!(empty.contains("id=\"ext-usage-toggle\"\n                class=\"hidden "), "empty panel hides toggle");
+    assert!(
+      empty.contains("id='ext-usage-strip' class='hidden "),
+      "empty panel hides strip: {empty}"
+    );
+    assert!(
+      empty.contains("id=\"ext-usage-toggle\"\n                class=\"hidden "),
+      "empty panel hides toggle"
+    );
     assert!(!empty.contains("ext-usage-initial"), "empty panel omits inline payload");
     assert!(!empty.contains("<style>"), "empty panel omits usage.css");
 
@@ -647,18 +704,29 @@ mod tests {
     assert!(first.contains("collapsed'"), "populated panel starts collapsed");
     assert!(first.contains("<style>"), "populated panel inlines usage.css");
     assert!(first.contains("min-height: 49px;"), "inlined stylesheet carries strip geometry");
-    assert!(!first.contains("<link rel=\"stylesheet\""), "populated panel does not emit an external link");
+    assert!(
+      !first.contains("<link rel=\"stylesheet\""),
+      "populated panel does not emit an external link"
+    );
     assert!(visible(&first).contains("Claudemain30%"), "first render shows 30%");
     assert!(first.contains("30.0"), "first render payload carries 30.0");
 
     panel().record_fetch(account.as_ref(), Some(reading(95.0)));
     let second = render("usage/page_below_header.html");
-    assert!(visible(&second).contains("Claudemain95%"), "second render reflects updated 95% reading");
+    assert!(
+      visible(&second).contains("Claudemain95%"),
+      "second render reflects updated 95% reading"
+    );
     assert!(second.contains("95.0"), "second render payload carries 95.0");
 
     let scripts = render("usage/page_scripts.html");
-    assert!(scripts.contains("document.getElementById('ext-usage-initial')"), "scripts check DOM instead of global");
+    assert!(
+      scripts.contains("document.getElementById('ext-usage-initial')"),
+      "scripts check DOM instead of global"
+    );
     assert!(scripts.contains("loadPageStyles('ext-usage', ['/static/features/usage/usage.css'])"));
-    assert!(scripts.contains("loadPageScripts('ext-usage', ['/static/features/usage/ext_usage.js'])"));
+    assert!(
+      scripts.contains("loadPageScripts('ext-usage', ['/static/features/usage/ext_usage.js'])")
+    );
   }
 }

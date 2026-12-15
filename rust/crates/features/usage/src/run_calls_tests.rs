@@ -20,7 +20,14 @@ fn totals(input: i64, cache_write: i64, cache_read: i64, output: i64) -> RunTota
   RunTotals { input, cache_write, cache_read, output }
 }
 
-fn assistant(id: &str, model: &str, input: i64, cache_write: i64, cache_read: i64, output: i64) -> Value {
+fn assistant(
+  id: &str,
+  model: &str,
+  input: i64,
+  cache_write: i64,
+  cache_read: i64,
+  output: i64,
+) -> Value {
   json!({
     "type": "assistant",
     "message": {
@@ -37,7 +44,8 @@ fn assistant(id: &str, model: &str, input: i64, cache_write: i64, cache_read: i6
 }
 
 #[test]
-fn a_run_splits_into_one_call_per_message_sharing_the_unstreamed_output_and_the_last_call_takes_the_rest() {
+fn a_run_splits_into_one_call_per_message_sharing_the_unstreamed_output_and_the_last_call_takes_the_rest()
+ {
   let objects = [
     assistant("m1", "claude-haiku-5-5", 10, 0, 5, 4),
     assistant("m2", "claude-haiku-5-5", 20, 0, 5, 6),
@@ -74,7 +82,10 @@ fn a_split_whose_sums_differ_from_the_result_fails_and_names_the_run() {
 #[test]
 fn a_repeated_message_id_counts_once_with_its_last_copy() {
   // A message streams in several copies that repeat its usage. Summing the copies would count the input twice.
-  let objects = [assistant("m1", "claude-haiku-5-5", 10, 0, 0, 4), assistant("m1", "claude-haiku-5-5", 10, 0, 0, 9)];
+  let objects = [
+    assistant("m1", "claude-haiku-5-5", 10, 0, 0, 4),
+    assistant("m1", "claude-haiku-5-5", 10, 0, 0, 9),
+  ];
   let records = split_calls(&facts(), &objects, &totals(10, 0, 0, 9)).unwrap().unwrap();
   assert_eq!(records.len(), 1);
   assert_eq!(records[0].output.int(), 9);
@@ -91,14 +102,19 @@ fn a_synthetic_or_usage_free_message_is_not_a_call() {
   let real = assistant("m1", "claude-haiku-5-5", 10, 0, 0, 4);
   let objects = [user, real, no_usage, synthetic];
   let records = split_calls(&facts(), &objects, &totals(10, 0, 0, 4)).unwrap().unwrap();
-  assert_eq!(records.iter().map(|record| record.record_id.as_str()).collect::<Vec<_>>(), ["call:r1/m1"]);
+  assert_eq!(
+    records.iter().map(|record| record.record_id.as_str()).collect::<Vec<_>>(),
+    ["call:r1/m1"]
+  );
 }
 
 #[test]
 fn streamed_output_above_the_result_output_fails_and_names_the_run() {
   let objects = [assistant("m1", "claude-haiku-5-5", 10, 0, 0, 10)];
   let error = split_calls(&facts(), &objects, &totals(10, 0, 0, 5)).unwrap_err();
-  assert!(format!("{error:#}").contains("run r1: its streamed output 10 exceeds the result's output 5"));
+  assert!(
+    format!("{error:#}").contains("run r1: its streamed output 10 exceeds the result's output 5")
+  );
 }
 
 #[test]

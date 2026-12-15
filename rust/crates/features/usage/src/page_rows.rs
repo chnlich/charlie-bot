@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_services::RuntimeHooks;
-use charliebot_services::usage::{SNAPSHOT_CACHE_READ_TOKENS, SNAPSHOT_CACHE_WRITE_TOKENS, UsageSource};
+use charliebot_services::usage::{
+  SNAPSHOT_CACHE_READ_TOKENS, SNAPSHOT_CACHE_WRITE_TOKENS, UsageSource,
+};
 use serde_json::{Value, json};
 
 use crate::count::Count;
@@ -130,7 +132,9 @@ pub(crate) fn merge(
     .values()
     .map(|parts| merge_group(parts, usd, config, registry, cards))
     .collect::<anyhow::Result<Vec<_>>>()?;
-  merged.sort_by(|left, right| right.output.compare(left.output).then_with(|| left.model.cmp(&right.model)));
+  merged.sort_by(|left, right| {
+    right.output.compare(left.output).then_with(|| left.model.cmp(&right.model))
+  });
   Ok(merged)
 }
 
@@ -157,10 +161,22 @@ fn merge_group(
   let segments = cards
     .iter()
     .enumerate()
-    .filter_map(|(index, card)| card_tallies.remove(card.name).map(|tally| Segment { slot: index + 1, tally }))
+    .filter_map(|(index, card)| {
+      card_tallies.remove(card.name).map(|tally| Segment { slot: index + 1, tally })
+    })
     .collect();
-  let first = parts.iter().map(|part| part.first.as_str()).filter(|stamp| !stamp.is_empty()).min().unwrap_or("");
-  let last = parts.iter().map(|part| part.last.as_str()).filter(|stamp| !stamp.is_empty()).max().unwrap_or("");
+  let first = parts
+    .iter()
+    .map(|part| part.first.as_str())
+    .filter(|stamp| !stamp.is_empty())
+    .min()
+    .unwrap_or("");
+  let last = parts
+    .iter()
+    .map(|part| part.last.as_str())
+    .filter(|stamp| !stamp.is_empty())
+    .max()
+    .unwrap_or("");
   let spelling = first_max_by(parts, |part| part.total).expect("a group holds at least one part");
   Ok(PageRow {
     model: model_leaf(&spelling.model).to_string(),
@@ -171,7 +187,10 @@ fn merge_group(
     in_unsplit: sum_counts(parts.iter().map(|part| &part.in_unsplit), "page row in-unsplit")?,
     output: sum_counts(parts.iter().map(|part| &part.output), "page row output")?,
     total: sum_counts(parts.iter().map(|part| &part.total), "page row total")?,
-    fallback_output: sum_counts(parts.iter().map(|part| &part.fallback_output), "page row fallback output")?,
+    fallback_output: sum_counts(
+      parts.iter().map(|part| &part.fallback_output),
+      "page row fallback output",
+    )?,
     usd: sum_usd(parts, usd)?,
     accounts: ranked
       .into_iter()
@@ -183,7 +202,11 @@ fn merge_group(
       })
       .collect(),
     segments,
-    window: if first.is_empty() && last.is_empty() { String::new() } else { format!("{first} → {last}") },
+    window: if first.is_empty() && last.is_empty() {
+      String::new()
+    } else {
+      format!("{first} → {last}")
+    },
   })
 }
 
@@ -193,7 +216,12 @@ fn sum_usd(parts: &[&LedgerRow], usd: &UsdMap) -> anyhow::Result<UsdFigure> {
   for part in parts {
     for account in &part.accounts {
       let Some(figure) = usd.figure(&part.source, &part.model, &account.name) else {
-        anyhow::bail!("no list-price figure for {} · {} · {}", part.source, part.model, account.name);
+        anyhow::bail!(
+          "no list-price figure for {} · {} · {}",
+          part.source,
+          part.model,
+          account.name
+        );
       };
       total = match (total, figure) {
         (Ok(sum), Ok(usd)) => Ok(sum + usd),
@@ -229,7 +257,9 @@ pub(crate) fn backend_page_source<'a>(
   registry: &'a RuntimeHooks,
 ) -> anyhow::Result<&'a UsageSource> {
   backend_source(backend, config, registry)?.ok_or_else(|| {
-    anyhow::anyhow!("{backend}: neither a registered backend type nor a known type prefix has a usage source")
+    anyhow::anyhow!(
+      "{backend}: neither a registered backend type nor a known type prefix has a usage source"
+    )
   })
 }
 
@@ -296,7 +326,10 @@ pub(crate) fn count_json(count: Count) -> Value {
 }
 
 /// The sum of the counts.
-pub(crate) fn sum_counts<'a>(items: impl Iterator<Item = &'a Count>, label: &'static str) -> anyhow::Result<Count> {
+pub(crate) fn sum_counts<'a>(
+  items: impl Iterator<Item = &'a Count>,
+  label: &'static str,
+) -> anyhow::Result<Count> {
   let mut sum = Count::Int(0);
   for item in items {
     sum = sum.add(*item, label)?;
@@ -306,7 +339,9 @@ pub(crate) fn sum_counts<'a>(items: impl Iterator<Item = &'a Count>, label: &'st
 
 /// The first item of the largest key, so a tie keeps the earlier item.
 pub(crate) fn first_max_by<T>(items: &[T], key: impl Fn(&T) -> Count) -> Option<&T> {
-  items.iter().reduce(|best, item| if key(item).compare(key(best)) == Ordering::Greater { item } else { best })
+  items.iter().reduce(
+    |best, item| if key(item).compare(key(best)) == Ordering::Greater { item } else { best },
+  )
 }
 
 #[cfg(test)]

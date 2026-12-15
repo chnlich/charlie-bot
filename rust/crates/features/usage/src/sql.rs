@@ -65,8 +65,11 @@ const AGG_DAY_EXISTS_SQL: &str = "SELECT 1 FROM usage_agg a WHERE a.source = {r}
 pub fn agg_contribute_sql(which: &str, calls: &str) -> String {
   let subtract = calls.starts_with('-');
   let sign = if subtract { "-" } else { "" };
-  let day_guard =
-    if subtract { format!("    AND EXISTS ({})\n", AGG_DAY_EXISTS_SQL.replace("{r}", which)) } else { String::new() };
+  let day_guard = if subtract {
+    format!("    AND EXISTS ({})\n", AGG_DAY_EXISTS_SQL.replace("{r}", which))
+  } else {
+    String::new()
+  };
   format!(
     r#"
   INSERT INTO usage_agg (source, model, account, kind, day, calls, in_fresh, cache_write, cache_read, in_unsplit, output)
@@ -305,8 +308,7 @@ GROUP BY source, model, account, kind, day
 
 pub const CAPTURED_FILE_UPSERT_SQL: &str = "INSERT INTO captured_files (host, path, sig) VALUES (?, ?, ?)\n             ON CONFLICT(host, path) DO UPDATE SET sig = excluded.sig";
 
-pub const LEDGER_META_UPSERT_SQL: &str =
-  "INSERT INTO ledger_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value";
+pub const LEDGER_META_UPSERT_SQL: &str = "INSERT INTO ledger_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value";
 
 /// The ledger_meta key prefix of a run that stays whole: `keep_whole:<run id>`.
 pub(crate) const KEEP_WHOLE_PREFIX: &str = "keep_whole:";

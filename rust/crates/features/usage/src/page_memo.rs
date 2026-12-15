@@ -90,7 +90,10 @@ impl PageMemo {
   ) -> Result<&str, Failure> {
     self.connect(ledger_path).map_err(exception)?;
     let version = self.connection().data_version().map_err(exception)?;
-    let held = self.entry.as_ref().is_some_and(|entry| entry.version == version && entry.inputs.holds(&inputs));
+    let held = self
+      .entry
+      .as_ref()
+      .is_some_and(|entry| entry.version == version && entry.inputs.holds(&inputs));
     if !held {
       let html = build(self.connection_mut())?;
       self.entry = Some(Entry { inputs, version, html });
@@ -101,8 +104,8 @@ impl PageMemo {
   /// The memo's connection, opened at `ledger_path` unless the memo already reads that file. Another path, or a path
   /// that names another file, holds another ledger's body, so the entry goes with the connection.
   fn connect(&mut self, ledger_path: &Path) -> anyhow::Result<()> {
-    let reads_this_file =
-      self.ledger.as_ref().is_some_and(|ledger| ledger.path() == ledger_path) && self.file == file_id(ledger_path);
+    let reads_this_file = self.ledger.as_ref().is_some_and(|ledger| ledger.path() == ledger_path)
+      && self.file == file_id(ledger_path);
     if reads_this_file {
       return Ok(());
     }
@@ -136,7 +139,9 @@ mod tests {
   fn a_body_is_built_once_per_ledger_version_and_input_set() {
     let home = tempfile::tempdir().expect("the home directory");
     let path = default_ledger_path(home.path());
-    let config = Arc::new(config::load_config(home.path(), &ConfigSchema::default()).expect("the config loads"));
+    let config = Arc::new(
+      config::load_config(home.path(), &ConfigSchema::default()).expect("the config loads"),
+    );
     let inputs = |query: &str| PageInputs {
       host: "host-a".to_string(),
       week: "2026-11-02 → 2026-11-08".to_string(),
@@ -167,11 +172,19 @@ mod tests {
     assert_eq!(body(&mut memo, "", "three"), "three", "a capture's commit moves the version");
     assert_eq!(builds.get(), 2);
 
-    assert_eq!(body(&mut memo, "?view=week", "four"), "four", "a changed input renders its own body");
+    assert_eq!(
+      body(&mut memo, "?view=week", "four"),
+      "four",
+      "a changed input renders its own body"
+    );
     assert_eq!(builds.get(), 3);
 
     fs::remove_file(&path).expect("the ledger is deleted");
-    assert_eq!(body(&mut memo, "?view=week", "five"), "five", "a ledger created again under the path is read again");
+    assert_eq!(
+      body(&mut memo, "?view=week", "five"),
+      "five",
+      "a ledger created again under the path is read again"
+    );
     assert_eq!(builds.get(), 4);
   }
 }

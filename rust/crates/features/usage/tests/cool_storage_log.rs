@@ -21,7 +21,8 @@ thread_local! {
 }
 
 fn register_sources(registry: &mut RuntimeHooks) -> Result<(), HookError> {
-  let (claude, codex_host) = HOSTS.with(|slot| slot.borrow_mut().take()).expect("the test sets its hosts first");
+  let (claude, codex_host) =
+    HOSTS.with(|slot| slot.borrow_mut().take()).expect("the test sets its hosts first");
   let http = QuotaHttp::from_process().expect("the test HTTP client builds");
   claude_code::register_with_host(registry, claude, http)?;
   codex::register_with_host(registry, &codex_host)
@@ -35,8 +36,11 @@ fn sweep_done_event_carries_each_field() {
   fs::create_dir_all(&charlie).expect("the CharlieBot home");
   let worktrees = tree.path().join("worktrees");
   let claude_config = tree.path().join("claude-config");
-  fs::write(charlie.join("config.yaml"), format!("paths:\n  worktree_dir: '{}'\n", worktrees.display()))
-    .expect("the synthetic config");
+  fs::write(
+    charlie.join("config.yaml"),
+    format!("paths:\n  worktree_dir: '{}'\n", worktrees.display()),
+  )
+  .expect("the synthetic config");
   // The sandbox guard: the home and every store the sweep reads resolve inside the temporary tree.
   let codex_home = home.join(".codex");
   for path in [&charlie, &home, &claude_config, &worktrees, &codex_home] {
@@ -53,7 +57,9 @@ fn sweep_done_event_carries_each_field() {
     ))
   });
   let mut registry = RuntimeHooks::new();
-  registry.install_package("usage-cool-storage-log", register_sources).expect("the test sources register");
+  registry
+    .install_package("usage-cool-storage-log", register_sources)
+    .expect("the test sources register");
   let cfg = Arc::new(registry.load_config(&charlie).expect("the synthetic config loads"));
   let now = UtcDateTime::parse("2026-09-04T12:00:00+00:00").expect("the instant parses");
   let recorded = RecordedEvents::default();
@@ -65,10 +71,21 @@ fn sweep_done_event_carries_each_field() {
     .iter()
     .find(|fields| fields.get("message").is_some_and(|text| text == "storage_cool_sweep_done"))
     .expect("the sweep logs its summary");
-  let mut names: Vec<&str> = done.keys().map(String::as_str).filter(|name| *name != "message").collect();
+  let mut names: Vec<&str> =
+    done.keys().map(String::as_str).filter(|name| *name != "message").collect();
   names.sort_unstable();
   // The sweep summary logs dry_run, session_id and total_bytes, then one field per category.
-  assert_eq!(names, ["claude_transcripts", "codex_rollouts", "dry_run", "raw_transport", "session_id", "total_bytes"]);
+  assert_eq!(
+    names,
+    [
+      "claude_transcripts",
+      "codex_rollouts",
+      "dry_run",
+      "raw_transport",
+      "session_id",
+      "total_bytes"
+    ]
+  );
   assert_eq!(done["session_id"], "None");
   assert_eq!(done["dry_run"], "false");
 }

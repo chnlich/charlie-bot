@@ -239,15 +239,21 @@ fn kept_whole_records(conn: &Connection) -> anyhow::Result<HashSet<String>> {
   let mut kept = HashSet::new();
   for key in keys {
     let key = key?;
-    let run =
-      key.strip_prefix(KEEP_WHOLE_PREFIX).with_context(|| format!("ledger key {key:?} lacks the keep-whole prefix"))?;
+    let run = key
+      .strip_prefix(KEEP_WHOLE_PREFIX)
+      .with_context(|| format!("ledger key {key:?} lacks the keep-whole prefix"))?;
     kept.insert(format!("run:{run}"));
   }
   Ok(kept)
 }
 
 /// Prices every counted row once and adds each row's figure to the windows it falls in.
-pub(crate) fn price_page(conn: &Connection, week: &Week, previous: &Week, to_date: &Week) -> anyhow::Result<WindowUsd> {
+pub(crate) fn price_page(
+  conn: &Connection,
+  week: &Week,
+  previous: &Week,
+  to_date: &Week,
+) -> anyhow::Result<WindowUsd> {
   let windows = [
     Bounds { lo: None, hi: None },
     Bounds::of_week(week),
@@ -372,20 +378,28 @@ mod tests {
 
   #[test]
   fn a_bound_holds_its_lower_stamp_and_not_its_upper_one() {
-    let week = Bounds { lo: Some("2026-11-22T08:00:00".to_string()), hi: Some("2026-11-29T08:00:00".to_string()) };
+    let week = Bounds {
+      lo: Some("2026-11-22T08:00:00".to_string()),
+      hi: Some("2026-11-29T08:00:00".to_string()),
+    };
     assert!(week.holds("2026-11-22T08:00:00"));
     assert!(!week.holds("2026-11-29T08:00:00"));
     assert!(Bounds { lo: None, hi: None }.holds(""));
   }
 
   #[test]
-  fn a_per_call_request_at_the_threshold_pays_the_base_tier_and_one_token_more_pays_the_long_tier() {
+  fn a_per_call_request_at_the_threshold_pays_the_base_tier_and_one_token_more_pays_the_long_tier()
+  {
     let mut at = row("claude:m1", "claude-haiku-5-5");
     at.in_fresh = 100_000;
-    assert!((total_usd(place(&at, &HashSet::new())) - 100_000.0 * 0.10 / 1_000_000.0).abs() < 1e-12);
+    assert!(
+      (total_usd(place(&at, &HashSet::new())) - 100_000.0 * 0.10 / 1_000_000.0).abs() < 1e-12
+    );
     let mut over = row("claude:m2", "claude-haiku-5-5");
     over.in_fresh = 100_001;
-    assert!((total_usd(place(&over, &HashSet::new())) - 100_001.0 * 0.50 / 1_000_000.0).abs() < 1e-12);
+    assert!(
+      (total_usd(place(&over, &HashSet::new())) - 100_001.0 * 0.50 / 1_000_000.0).abs() < 1e-12
+    );
   }
 
   #[test]
@@ -394,11 +408,15 @@ mod tests {
     let mut hour = row("claude:h", "claude-haiku-5-5");
     hour.cache_write = 100_000;
     hour.cache_write_1h = Some(100_000);
-    assert!((total_usd(place(&hour, &HashSet::new())) - 100_000.0 * 0.20 / 1_000_000.0).abs() < 1e-12);
+    assert!(
+      (total_usd(place(&hour, &HashSet::new())) - 100_000.0 * 0.20 / 1_000_000.0).abs() < 1e-12
+    );
     let mut five = row("claude:f", "claude-haiku-5-5");
     five.cache_write = 100_000;
     five.cache_write_1h = Some(0);
-    assert!((total_usd(place(&five, &HashSet::new())) - 100_000.0 * 0.125 / 1_000_000.0).abs() < 1e-12);
+    assert!(
+      (total_usd(place(&five, &HashSet::new())) - 100_000.0 * 0.125 / 1_000_000.0).abs() < 1e-12
+    );
   }
 
   #[test]
@@ -407,7 +425,9 @@ mod tests {
     unknown.cache_write = 100_000;
     unknown.cache_write_1h = None;
     match place(&unknown, &HashSet::new()) {
-      Placed::Listed(Why::UnknownSplit, usd) => assert!((usd - 100_000.0 * 0.125 / 1_000_000.0).abs() < 1e-12),
+      Placed::Listed(Why::UnknownSplit, usd) => {
+        assert!((usd - 100_000.0 * 0.125 / 1_000_000.0).abs() < 1e-12)
+      }
       other => panic!("expected an unknown-split listing, got {:?}", priced(other)),
     }
   }
@@ -418,7 +438,9 @@ mod tests {
     run.cache_write = 100_000;
     run.cache_write_1h = None;
     match place(&run, &HashSet::new()) {
-      Placed::Listed(Why::UnknownSplit, usd) => assert!((usd - 100_000.0 * 0.125 / 1_000_000.0).abs() < 1e-12),
+      Placed::Listed(Why::UnknownSplit, usd) => {
+        assert!((usd - 100_000.0 * 0.125 / 1_000_000.0).abs() < 1e-12)
+      }
       other => panic!("expected an unknown-split listing, got {:?}", priced(other)),
     }
   }
@@ -427,7 +449,9 @@ mod tests {
   fn a_whole_claude_run_prices_at_base_and_a_kept_run_is_listed() {
     let mut run = row("run:r1", "claude-haiku-5-5");
     run.in_fresh = 200_000;
-    assert!((total_usd(place(&run, &HashSet::new())) - 200_000.0 * 0.10 / 1_000_000.0).abs() < 1e-12);
+    assert!(
+      (total_usd(place(&run, &HashSet::new())) - 200_000.0 * 0.10 / 1_000_000.0).abs() < 1e-12
+    );
     let kept: HashSet<String> = ["run:r1".to_string()].into_iter().collect();
     assert!(matches!(place(&run, &kept), Placed::Listed(Why::KeptWhole, _)));
   }

@@ -71,7 +71,9 @@ struct TreeHosts {
 }
 
 fn register_test_sources(registry: &mut RuntimeHooks) -> Result<(), HookError> {
-  let hosts = TREE_HOSTS.with(|slot| slot.borrow_mut().take()).expect("the test sets its hosts before it registers");
+  let hosts = TREE_HOSTS
+    .with(|slot| slot.borrow_mut().take())
+    .expect("the test sets its hosts before it registers");
   let http = QuotaHttp::from_process().expect("the test HTTP client builds");
   claude_code::register_with_host(registry, hosts.claude, http)?;
   codex::register_with_host(registry, &hosts.codex)?;
@@ -82,7 +84,11 @@ fn register_test_sources(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     native_input: charliebot_services::usage::NativeInput::Inclusive,
     native_scope: charliebot_services::usage::NativeScope::PerRun,
     native_cache_read: NativeCacheRead::CachedTokens,
-    implementation: Some(Arc::new(OpencodeLogs::new(hosts.opencode_db, PathBuf::from("/proc"), Arc::default()))),
+    implementation: Some(Arc::new(OpencodeLogs::new(
+      hosts.opencode_db,
+      PathBuf::from("/proc"),
+      Arc::default(),
+    ))),
   })
 }
 
@@ -103,8 +109,11 @@ impl Fixture {
     let worktrees = tree.path().join("worktrees");
     let opencode_db = charlie.join("opencode/data/opencode/opencode.db");
     fs::create_dir_all(&charlie).expect("the CharlieBot home");
-    fs::write(charlie.join("config.yaml"), format!("paths:\n  worktree_dir: '{}'\n", worktrees.display()))
-      .expect("the synthetic config");
+    fs::write(
+      charlie.join("config.yaml"),
+      format!("paths:\n  worktree_dir: '{}'\n", worktrees.display()),
+    )
+    .expect("the synthetic config");
     // The sandbox guard: every path a sweep reads resolves inside the temporary tree, checked before any sweep runs.
     for path in [&charlie, &home, &claude_config, &worktrees, &home.join(".codex"), &opencode_db] {
       assert_inside(tree.path(), path);
@@ -117,7 +126,9 @@ impl Fixture {
       })
     });
     let mut registry = RuntimeHooks::new();
-    registry.install_package("usage-cool-storage-tests", register_test_sources).expect("the test sources register");
+    registry
+      .install_package("usage-cool-storage-tests", register_test_sources)
+      .expect("the test sources register");
     let cfg = registry.load_config(&charlie).expect("the synthetic config loads");
     Self { tree, cfg: Arc::new(cfg), registry: Arc::new(registry) }
   }
@@ -175,7 +186,11 @@ const fn days(count: u64) -> u64 {
 
 /// The assertion that `path` resolves inside `tree` (the sandbox guard).
 fn assert_inside(tree: &Path, path: &Path) {
-  assert!(realpath(path).starts_with(realpath(tree)), "{} resolves outside the synthetic tree", path.display());
+  assert!(
+    realpath(path).starts_with(realpath(tree)),
+    "{} resolves outside the synthetic tree",
+    path.display()
+  );
 }
 
 /// The file at `path`, written with its parents created and its mtime set when one is given.
@@ -183,7 +198,12 @@ fn put(path: &Path, bytes: &[u8], mtime: Option<SystemTime>) -> PathBuf {
   fs::create_dir_all(path.parent().expect("a file has a parent")).expect("the parent directory");
   fs::write(path, bytes).expect("the file");
   if let Some(mtime) = mtime {
-    File::options().write(true).open(path).expect("the file reopens").set_modified(mtime).expect("the mtime is set");
+    File::options()
+      .write(true)
+      .open(path)
+      .expect("the file reopens")
+      .set_modified(mtime)
+      .expect("the mtime is set");
   }
   path.to_path_buf()
 }
@@ -214,7 +234,10 @@ fn encoded(path: &Path) -> String {
 }
 
 fn category<'a>(categories: &'a [CategoryResult], name: &str) -> &'a CategoryResult {
-  categories.iter().find(|category| category.name == name).unwrap_or_else(|| panic!("no {name} category"))
+  categories
+    .iter()
+    .find(|category| category.name == name)
+    .unwrap_or_else(|| panic!("no {name} category"))
 }
 
 /// Every file under `root`, keyed by its path relative to `root`, with its bytes.
@@ -233,7 +256,10 @@ fn collect(root: &Path, dir: &Path, files: &mut BTreeMap<PathBuf, Vec<u8>>) {
     if path.is_dir() {
       collect(root, &path, files);
     } else {
-      files.insert(path.strip_prefix(root).expect("under the root").to_path_buf(), fs::read(&path).expect("the file"));
+      files.insert(
+        path.strip_prefix(root).expect("under the root").to_path_buf(),
+        fs::read(&path).expect("the file"),
+      );
     }
   }
 }
@@ -247,7 +273,8 @@ fn claude_dir(projects: &Path, name: &str, mtime: Option<SystemTime>) -> PathBuf
 
 /// An opencode store with one assistant message for each session id. Its sweep never deletes a row.
 fn make_opencode_db(path: &Path, session_ids: &[&str]) {
-  fs::create_dir_all(path.parent().expect("the store has a directory")).expect("the store directory");
+  fs::create_dir_all(path.parent().expect("the store has a directory"))
+    .expect("the store directory");
   let connection = rusqlite::Connection::open(path).expect("the store opens");
   connection.execute_batch(OPENCODE_SCHEMA).expect("the schema is created");
   let indexed_session_ids = session_ids.iter().enumerate();
@@ -261,7 +288,12 @@ fn make_opencode_db(path: &Path, session_ids: &[&str]) {
       .execute(
         "INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data)
          VALUES (?1, ?2, 'assistant', 0, ?3, ?3, ?4)",
-        rusqlite::params![format!("msg-{index}"), session_id, 1_785_000_000_000_i64, data.to_string()],
+        rusqlite::params![
+          format!("msg-{index}"),
+          session_id,
+          1_785_000_000_000_i64,
+          data.to_string()
+        ],
       )
       .expect("the message is inserted");
   }
@@ -309,7 +341,8 @@ fn claude_dirs_delete_for_cold_sessions_and_keep_live_ones() {
   fixture.write_session(SID_WARM, live_meta());
   let projects = fixture.claude_projects();
   let cold = claude_dir(&projects, &encoded(&cold_session), None);
-  let cold_thread = claude_dir(&projects, &format!("{}-threads-{TID}", encoded(&cold_session)), None);
+  let cold_thread =
+    claude_dir(&projects, &format!("{}-threads-{TID}", encoded(&cold_session)), None);
   let live = claude_dir(&projects, &encoded(&fixture.sessions().join(SID_WARM)), None);
 
   let categories = fixture.sweep().expect("the sweep runs");
@@ -398,13 +431,18 @@ fn capture_failure_aborts_before_any_deletion() {
 fn capture_reads_a_transport_file_before_the_sweep_deletes_it() {
   let fixture = Fixture::new();
   let cold = fixture.write_session(SID_COLD, cold_meta());
-  let raw = put(&master_run(&cold, "2026-08-01T00:00:00+00:00").join(RAW_LOG_NAME), MASTER_USAGE.as_bytes(), None);
+  let raw = put(
+    &master_run(&cold, "2026-08-01T00:00:00+00:00").join(RAW_LOG_NAME),
+    MASTER_USAGE.as_bytes(),
+    None,
+  );
 
   fixture.sweep().expect("the sweep runs");
 
   assert!(!raw.exists(), "the cold transport file must be deleted");
   let mut ledger = UsageLedger::open(fixture.ledger()).expect("the ledger reopens");
-  let output: i64 = ledger.model_rows().expect("the ledger rows read").iter().map(|row| row.output.int()).sum();
+  let output: i64 =
+    ledger.model_rows().expect("the ledger rows read").iter().map(|row| row.output.int()).sum();
   assert_eq!(output, 7, "the usage in the deleted file must be captured");
 }
 
@@ -412,8 +450,13 @@ fn capture_reads_a_transport_file_before_the_sweep_deletes_it() {
 #[ignore = "integration"]
 fn run_reference_to_outside_path_is_ignored_not_created() {
   let fixture = Fixture::new();
-  let cold = fixture.write_session(SID_COLD, json!({"status": "archived", "updated_at": OLD, "schema_version": 2}));
-  let transport = put(&master_run(&cold, "2026-08-01T00:00:00+00:00").join(RAW_LOG_NAME), b"x", Some(ago(days(30))));
+  let cold = fixture
+    .write_session(SID_COLD, json!({"status": "archived", "updated_at": OLD, "schema_version": 2}));
+  let transport = put(
+    &master_run(&cold, "2026-08-01T00:00:00+00:00").join(RAW_LOG_NAME),
+    b"x",
+    Some(ago(days(30))),
+  );
   let run_meta = json!({
     "id": "run-outside",
     "session_id": SID_COLD,
@@ -433,8 +476,10 @@ fn run_reference_to_outside_path_is_ignored_not_created() {
 fn run_evidence_inside_a_managed_directory_survives_the_sweep() {
   let fixture = Fixture::new();
   let cold = fixture.write_session(SID_COLD, cold_meta());
-  let evidence = put(&master_run(&cold, "2026-08-02T00:00:00+00:00").join(RAW_LOG_NAME), b"evidence", None);
-  let sibling = put(&master_run(&cold, "2026-08-01T00:00:00+00:00").join(RAW_LOG_NAME), b"sibling", None);
+  let evidence =
+    put(&master_run(&cold, "2026-08-02T00:00:00+00:00").join(RAW_LOG_NAME), b"evidence", None);
+  let sibling =
+    put(&master_run(&cold, "2026-08-01T00:00:00+00:00").join(RAW_LOG_NAME), b"sibling", None);
   let run_meta = json!({"id": "run-migrated", "raw_log_ref": evidence.display().to_string()});
   put(&cold.join("data/runs/run-migrated/metadata.json"), run_meta.to_string().as_bytes(), None);
 
@@ -506,7 +551,10 @@ fn cold_rule_reads_updated_at_and_status() {
   let now = now();
   // The parser reads a date-only or naive value as UTC, and an integer binds as its digit text.
   assert!(is_cold_session(&meta(json!({"status": "archived", "updated_at": "2026-08-05"})), now));
-  assert!(is_cold_session(&meta(json!({"status": "archived", "updated_at": "2026-08-05T12:00:00"})), now));
+  assert!(is_cold_session(
+    &meta(json!({"status": "archived", "updated_at": "2026-08-05T12:00:00"})),
+    now
+  ));
   assert!(is_cold_session(&meta(json!({"status": "archived", "updated_at": 20_260_805})), now));
   // A falsy updated_at, a float whose text is not a date, and a status other than the string qualify for nothing.
   assert!(!is_cold_session(&meta(json!({"status": "archived", "updated_at": 0})), now));
@@ -579,13 +627,16 @@ fn symlinked_run_dirs_and_links_named_like_transport_files_are_skipped() {
   let outside = fixture.tree.path().join("outside/run");
   let behind_link = put(&outside.join(RAW_LOG_NAME), b"outside the managed directories", None);
   let linked = master_run(&cold, "2026-08-01T00:00:00+00:00");
-  fs::create_dir_all(linked.parent().expect("the master runs directory")).expect("the master runs directory");
+  fs::create_dir_all(linked.parent().expect("the master runs directory"))
+    .expect("the master runs directory");
   std::os::unix::fs::symlink(&outside, &linked).expect("the run directory link");
   // A dangling link and a looping link, each named like a transport file, read as absent. The plain file beside them goes.
   let run = master_run(&cold, "2026-08-02T00:00:00+00:00");
   fs::create_dir_all(&run).expect("the run directory");
-  std::os::unix::fs::symlink(run.join("missing"), run.join(STDERR_LOG_NAME)).expect("the dangling link");
-  std::os::unix::fs::symlink(run.join(CURSOR_NAME), run.join(CURSOR_NAME)).expect("the looping link");
+  std::os::unix::fs::symlink(run.join("missing"), run.join(STDERR_LOG_NAME))
+    .expect("the dangling link");
+  std::os::unix::fs::symlink(run.join(CURSOR_NAME), run.join(CURSOR_NAME))
+    .expect("the looping link");
   let sibling = put(&run.join(RAW_LOG_NAME), b"x", None);
 
   let categories = fixture.sweep().expect("the sweep runs");

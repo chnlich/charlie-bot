@@ -20,8 +20,8 @@ use crate::ledger::{StoredRecord, UsageLedger, clock_stamp};
 use crate::ndjson;
 use crate::run_calls::{self, CALL_PREFIX, RunFacts, RunTotals};
 use crate::run_fields::{
-  backend_source, last_result, run_id, run_markers, run_metadata, run_session_ids, sorted_ids, text_value,
-  thread_row_model, usage_counts, usage_object,
+  backend_source, last_result, run_id, run_markers, run_metadata, run_session_ids, sorted_ids,
+  text_value, thread_row_model, usage_counts, usage_object,
 };
 use crate::run_parts;
 use crate::sql::{self, KEEP_WHOLE_PREFIX};
@@ -115,7 +115,12 @@ pub(crate) fn claude_run_records(
   let Some(totals) = whole_totals(input, cache_write, cache_read, output) else {
     return Ok(RunSplit::Other);
   };
-  let facts = RunFacts { run_id: id, account: backend, started_at: text_value(metadata, STARTED_AT_FIELD)?, sessions };
+  let facts = RunFacts {
+    run_id: id,
+    account: backend,
+    started_at: text_value(metadata, STARTED_AT_FIELD)?,
+    sessions,
+  };
   Ok(match run_calls::split_calls(&facts, objects, &totals)? {
     Some(records) => RunSplit::Calls(records),
     None => RunSplit::NoCalls,
@@ -124,7 +129,12 @@ pub(crate) fn claude_run_records(
 
 /// The result's counts as integers. A result with a count that is not an integer returns `None`: such a run stays
 /// whole, in the shape the capture records it.
-fn whole_totals(input: Count, cache_write: Count, cache_read: Count, output: Count) -> Option<RunTotals> {
+fn whole_totals(
+  input: Count,
+  cache_write: Count,
+  cache_read: Count,
+  output: Count,
+) -> Option<RunTotals> {
   match (input, cache_write, cache_read, output) {
     (Count::Int(input), Count::Int(cache_write), Count::Int(cache_read), Count::Int(output)) => {
       Some(RunTotals { input, cache_write, cache_read, output })
@@ -199,14 +209,20 @@ pub(crate) fn record_run_file(
 /// Replaces a whole `run:` row with the rows it held: its usage row goes first, so the aggregate trigger subtracts it
 /// while its sessions still name it, then its sessions. The row and its sessions are backed up first. Returns whether
 /// a row was replaced. The caller holds the transaction.
-pub(crate) fn retire_whole_run(conn: &Connection, run_id: &str, backed_up_at: &str) -> anyhow::Result<bool> {
+pub(crate) fn retire_whole_run(
+  conn: &Connection,
+  run_id: &str,
+  backed_up_at: &str,
+) -> anyhow::Result<bool> {
   let record_id = format!("run:{run_id}");
   let Some(usage) = usage_row_json(conn, &record_id)? else {
     return Ok(false);
   };
-  let mut statement = conn.prepare("SELECT session FROM fallback_sessions WHERE record_id = ? ORDER BY session")?;
-  let sessions =
-    statement.query_map([&record_id], |row| row.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+  let mut statement =
+    conn.prepare("SELECT session FROM fallback_sessions WHERE record_id = ? ORDER BY session")?;
+  let sessions = statement
+    .query_map([&record_id], |row| row.get::<_, String>(0))?
+    .collect::<rusqlite::Result<Vec<_>>>()?;
   conn.execute(
     "INSERT OR IGNORE INTO run_row_backup (run_id, backed_up_at, usage_json, fallback_json) VALUES (?, ?, ?, ?)",
     params![run_id, backed_up_at, Value::Object(usage).to_string(), json!(sessions).to_string()],
@@ -217,7 +233,10 @@ pub(crate) fn retire_whole_run(conn: &Connection, run_id: &str, backed_up_at: &s
 }
 
 /// One row of the usage table as a JSON object keyed by column name, or `None` when the record id names no row.
-fn usage_row_json(conn: &Connection, record_id: &str) -> anyhow::Result<Option<Map<String, Value>>> {
+fn usage_row_json(
+  conn: &Connection,
+  record_id: &str,
+) -> anyhow::Result<Option<Map<String, Value>>> {
   let mut statement = conn.prepare("SELECT * FROM usage WHERE record_id = ?")?;
   let names: Vec<String> = statement.column_names().iter().map(|name| name.to_string()).collect();
   let mut rows = statement.query([record_id])?;
@@ -265,7 +284,9 @@ pub fn split_claude_runs(
        ORDER BY record_id",
     )?;
     statement
-      .query_map([host], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))?
+      .query_map([host], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+      })?
       .collect::<rusqlite::Result<Vec<_>>>()?
   };
   let keep = KeepWhole { ledger, named };
@@ -313,7 +334,8 @@ fn read_run(
   registry: &RuntimeHooks,
 ) -> anyhow::Result<RunSplit> {
   let path = PathBuf::from(origin);
-  let live = ndjson::parse_marker_lines(&path, &run_markers()).with_context(|| format!("reading {origin}"))?;
+  let live = ndjson::parse_marker_lines(&path, &run_markers())
+    .with_context(|| format!("reading {origin}"))?;
   let objects = run_parts::whole_run(&path, &live, &run_markers())?.into_owned();
   let metadata = run_metadata(&path)?;
   claude_run_records(keep, &path, &objects, &metadata, account, config, registry)
@@ -325,9 +347,12 @@ fn read_run(
 pub fn restore_runs(ledger: &UsageLedger) -> anyhow::Result<usize> {
   let conn = ledger.connection();
   let backups = {
-    let mut statement = conn.prepare("SELECT run_id, usage_json, fallback_json FROM run_row_backup ORDER BY run_id")?;
+    let mut statement = conn
+      .prepare("SELECT run_id, usage_json, fallback_json FROM run_row_backup ORDER BY run_id")?;
     statement
-      .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))?
+      .query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+      })?
       .collect::<rusqlite::Result<Vec<_>>>()?
   };
   conn.execute_batch("BEGIN IMMEDIATE")?;
@@ -335,18 +360,21 @@ pub fn restore_runs(ledger: &UsageLedger) -> anyhow::Result<usize> {
     for (run, usage_json, fallback_json) in &backups {
       let prefix = format!("{CALL_PREFIX}{run}/");
       let calls = {
-        let mut statement = conn.prepare("SELECT record_id FROM usage WHERE substr(record_id, 1, length(?1)) = ?1")?;
-        statement.query_map([&prefix], |row| row.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?
+        let mut statement = conn
+          .prepare("SELECT record_id FROM usage WHERE substr(record_id, 1, length(?1)) = ?1")?;
+        statement
+          .query_map([&prefix], |row| row.get::<_, String>(0))?
+          .collect::<rusqlite::Result<Vec<_>>>()?
       };
       for call in &calls {
         conn.execute("DELETE FROM usage WHERE record_id = ?", [call])?;
         conn.execute("DELETE FROM fallback_sessions WHERE record_id = ?", [call])?;
       }
-      let usage: Map<String, Value> =
-        serde_json::from_str(usage_json).with_context(|| format!("backup of run {run} is not a row"))?;
+      let usage: Map<String, Value> = serde_json::from_str(usage_json)
+        .with_context(|| format!("backup of run {run} is not a row"))?;
       insert_usage_row(conn, &usage)?;
-      let sessions: Vec<String> =
-        serde_json::from_str(fallback_json).with_context(|| format!("backup of run {run} has no session list"))?;
+      let sessions: Vec<String> = serde_json::from_str(fallback_json)
+        .with_context(|| format!("backup of run {run} has no session list"))?;
       let record_id = format!("run:{run}");
       for session in &sessions {
         conn.execute(
@@ -372,7 +400,10 @@ fn insert_usage_row(conn: &Connection, row: &Map<String, Value>) -> anyhow::Resu
   let placeholders = vec!["?"; columns.len()].join(", ");
   let values: Vec<SqlValue> = row.values().map(json_to_sql).collect::<anyhow::Result<_>>()?;
   conn
-    .execute(&format!("INSERT INTO usage ({}) VALUES ({placeholders})", columns.join(", ")), params_from_iter(values))
+    .execute(
+      &format!("INSERT INTO usage ({}) VALUES ({placeholders})", columns.join(", ")),
+      params_from_iter(values),
+    )
     .map_err(|error| anyhow!("restoring a usage row: {error}"))?;
   Ok(())
 }
@@ -382,7 +413,9 @@ fn json_to_sql(value: &Value) -> anyhow::Result<SqlValue> {
     Value::Null => SqlValue::Null,
     Value::Number(number) => match number.as_i64() {
       Some(integer) => SqlValue::Integer(integer),
-      None => SqlValue::Real(number.as_f64().ok_or_else(|| anyhow!("usage number {number} is not a real"))?),
+      None => SqlValue::Real(
+        number.as_f64().ok_or_else(|| anyhow!("usage number {number} is not a real"))?,
+      ),
     },
     Value::String(text) => SqlValue::Text(text.clone()),
     other => bail!("usage backup holds a {other} value, which no usage column does"),
@@ -402,7 +435,10 @@ pub struct BackfillReport {
 /// the Claude Code usage source, the same reader that captures it, so the split matches the capture's. A transcript
 /// that is gone leaves its rows unknown, and the report counts them by model. A row already stored as 0 whose transcript
 /// is gone is marked unknown as well: see `mark_gone_transcript_splits`.
-pub fn backfill_cache_write_1h(ledger: &UsageLedger, registry: &RuntimeHooks) -> anyhow::Result<BackfillReport> {
+pub fn backfill_cache_write_1h(
+  ledger: &UsageLedger,
+  registry: &RuntimeHooks,
+) -> anyhow::Result<BackfillReport> {
   let conn = ledger.connection();
   let targets = {
     let mut statement = conn.prepare(
@@ -419,8 +455,10 @@ pub fn backfill_cache_write_1h(ledger: &UsageLedger, registry: &RuntimeHooks) ->
     .usage_sources()
     .find(|source| source.name == CLAUDE_CODE_SOURCE)
     .ok_or_else(|| anyhow!("no {CLAUDE_CODE_SOURCE} usage source is registered"))?;
-  let implementation =
-    source.implementation.as_ref().ok_or_else(|| anyhow!("the {CLAUDE_CODE_SOURCE} usage source reads no logs"))?;
+  let implementation = source
+    .implementation
+    .as_ref()
+    .ok_or_else(|| anyhow!("the {CLAUDE_CODE_SOURCE} usage source reads no logs"))?;
   let mut by_transcript: BTreeMap<(String, String), HashSet<String>> = BTreeMap::new();
   for (record_id, origin, account) in targets {
     by_transcript.entry((origin, account)).or_default().insert(record_id);
@@ -444,8 +482,10 @@ pub fn backfill_cache_write_1h(ledger: &UsageLedger, registry: &RuntimeHooks) ->
           continue;
         };
         if ids.contains(&record.record_id) {
-          conn
-            .execute("UPDATE usage SET cache_write_1h = ? WHERE record_id = ?", params![one_hour, record.record_id])?;
+          conn.execute(
+            "UPDATE usage SET cache_write_1h = ? WHERE record_id = ?",
+            params![one_hour, record.record_id],
+          )?;
           updated += 1;
         }
       }
@@ -474,13 +514,18 @@ pub fn backfill_cache_write_1h(ledger: &UsageLedger, registry: &RuntimeHooks) ->
 /// The migration that added the column stored 0 on every row it already held, so when no transcript remains, a 0 is
 /// not a split any transcript gave. Rows whose transcript is present keep the split the backfill read from it. Returns
 /// the number of rows marked.
-fn mark_gone_transcript_splits(conn: &Connection, present: impl Fn(&str) -> bool) -> anyhow::Result<usize> {
+fn mark_gone_transcript_splits(
+  conn: &Connection,
+  present: impl Fn(&str) -> bool,
+) -> anyhow::Result<usize> {
   let origins = {
     let mut statement = conn.prepare(
       "SELECT DISTINCT origin FROM usage WHERE kind = 'native' AND source = ?1 AND cache_write > 0 \
        AND cache_write_1h = 0",
     )?;
-    statement.query_map([CLAUDE_CODE_SOURCE], |row| row.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?
+    statement
+      .query_map([CLAUDE_CODE_SOURCE], |row| row.get::<_, String>(0))?
+      .collect::<rusqlite::Result<Vec<_>>>()?
   };
   // One update over the table: a statement per transcript would scan every row once per transcript.
   conn.execute_batch("CREATE TEMP TABLE gone_origins (origin TEXT PRIMARY KEY)")?;

@@ -1202,7 +1202,7 @@ async fn replay_followups_with_records(
           && run.repo_path.is_some()
           && completion.pause_delivery(session_id, &run.id)?.is_none()
           && review_facts.owes_review(task_facts.task_state == "open", run)
-          && let ReviewSpawnOutcome::NoReviewer(reason) = adapter.maybe_spawn_review(session_id, run).await?
+          && let ReviewSpawnOutcome::NoReviewer(reason) = adapter.maybe_spawn_review(session_id, run, None).await?
         {
           let summary = format!("review of work run {} found no available reviewer backend; {reason}", run.id);
           adapter.report_failure_to_parent(session_id, run, "blocked", Some(&summary)).await?;

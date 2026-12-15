@@ -31,11 +31,11 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-/// Whether a work run of the node other than `run` follows it: a retry registers after its attempt ends and starts
-/// after it, and a retry that a crash left registered has not started. The run listing sorts unstarted runs first, so
-/// the listing's order cannot name the successor.
-fn work_run_follows(run: &RunRecord, work_runs: &[RunRecord]) -> bool {
-  work_runs.iter().any(|other| {
+/// The run of the node other than `run` that follows it: a retry registers after its attempt
+/// ends and starts after it, and a retry that a crash left registered has not started. The run
+/// listing sorts unstarted runs first, so the listing's order cannot name the successor.
+pub(super) fn follower_of<'a>(run: &RunRecord, runs: &'a [RunRecord]) -> Option<&'a RunRecord> {
+  runs.iter().find(|other| {
     other.id != run.id && other.started_at.is_none_or(|started| run.started_at.is_some_and(|own| started > own))
   })
 }
@@ -170,7 +170,7 @@ impl TaskExecutionAdapter {
         if completion.pause_delivery(session_id, &run.id)?.is_some() {
           return Ok(());
         }
-        if let ReviewSpawnOutcome::NoReviewer(reason) = self.maybe_spawn_review(session_id, run).await? {
+        if let ReviewSpawnOutcome::NoReviewer(reason) = self.maybe_spawn_review(session_id, run, None).await? {
           self
             .report_failure_to_parent(
               session_id,
@@ -233,7 +233,7 @@ impl TaskExecutionAdapter {
       .filter(|record| record.kind == RunKind::Work)
       .collect::<Vec<_>>();
     // A retry registers only for an open task's newest failed attempt: a later work run is this attempt's retry.
-    if work_run_follows(run, &work_runs) {
+    if follower_of(run, &work_runs).is_some() {
       tracing::info!(target: "charliebot_tasks", session_id, run_id = %run.id, "cold_read_retry_settled");
       return Ok(());
     }
@@ -390,10 +390,14 @@ impl TaskExecutionAdapter {
     Ok(cold_read::format_report(&cold.page_path, &page_sha256, &attempts, outcome))
   }
 
+  /// The work run's next review. `retry_of` names the empty review whose one retry this is
+  /// (`after_empty_review`); the other callers start the first review or the retry of a failed
+  /// review.
   pub(crate) async fn maybe_spawn_review(
     &self,
     session_id: &str,
     work_run: &RunRecord,
+    retry_of: Option<&RunRecord>,
   ) -> anyhow::Result<ReviewSpawnOutcome> {
     let store = &self.features.store;
     let guard = store.control_lock().await;
@@ -414,8 +418,19 @@ impl TaskExecutionAdapter {
       .filter(|run| run.kind == RunKind::Review && run.review_of_run_id.as_deref() == Some(work_run.id.as_str()))
       .cloned()
       .collect::<Vec<_>>();
+    if let Some(empty) = retry_of
+      && let Some(retry) = follower_of(empty, &existing)
+    {
+      // The empty review's retry is registered already: it carries the outcome, so the retry
+      // fires at most once.
+      return Ok(ReviewSpawnOutcome::Pending(retry.id.clone()));
+    }
     for review_run in &existing {
-      if run_records::terminal_outcome(&events, &review_run.id)? == Some(RunOutcomeKind::Success) {
+      // A retry follows the empty review that it retries: that review's Success does not block
+      // the retry.
+      if run_records::terminal_outcome(&events, &review_run.id)? == Some(RunOutcomeKind::Success)
+        && retry_of.is_none_or(|empty| empty.id != review_run.id)
+      {
         return Ok(ReviewSpawnOutcome::Pending(review_run.id.clone()));
       }
     }
@@ -480,6 +495,29 @@ impl TaskExecutionAdapter {
     Ok(ReviewSpawnOutcome::Pending(run_id))
   }
 
+  /// Reports a review blocked to its parent: the head states the work's landing, and the body
+  /// quotes the review's verdict. Then the work's worktree is removed when the work is delivered
+  /// (`cleanup_worktree_if_delivered`).
+  pub(super) async fn report_blocked_review(
+    &self,
+    session_id: &str,
+    run: &RunRecord,
+    work_run: &RunRecord,
+    head: &str,
+    verdict: &str,
+  ) -> anyhow::Result<()> {
+    self
+      .report_failure_to_parent_with_decider(
+        session_id,
+        work_run,
+        "blocked",
+        Some(&format!("{head}\n\nReview verdict:\n{verdict}")),
+        Some(run),
+      )
+      .await?;
+    self.cleanup_worktree_if_delivered(session_id, work_run).await
+  }
+
   pub(crate) async fn after_review_run(
     &self,
     meta: &SessionMetadata,
@@ -496,7 +534,7 @@ impl TaskExecutionAdapter {
       .read_run_sync(session_id, run.review_of_run_id.as_deref().unwrap_or_default())?
       .ok_or_else(|| anyhow!("review run {} names no recorded work Run", run.id))?;
     if durable_outcome == RunOutcomeKind::Failed.as_str() {
-      match self.maybe_spawn_review(session_id, &work_run).await? {
+      match self.maybe_spawn_review(session_id, &work_run, None).await? {
         ReviewSpawnOutcome::NoReviewer(reason) => {
           self
             .report_failure_to_parent_with_decider(
@@ -573,11 +611,6 @@ impl TaskExecutionAdapter {
         crate::work_landing::landing_for_work(&work_run, &session_dir).await?
       };
       let Some((branch, commit, repo_path)) = delivered else {
-        // A review that stopped before its push states its verdict in its closing words; the report quotes them.
-        let events_log = self.features.store.run_dir(session_id, &run.id).join(run_records::RUN_EVENTS_NAME);
-        let verdict = read_worker_summary_file(&events_log)
-          .await?
-          .unwrap_or_else(|| "The review run left no closing words, so its verdict is unknown.".to_string());
         // A commit that main holds is a landing: the head names it as landed, and the refusal says why it is not
         // delivered. Only a work that main does not hold is reported as not landed.
         let base = work_run.base_branch.as_deref().unwrap_or("the requested base");
@@ -590,17 +623,13 @@ impl TaskExecutionAdapter {
           ),
           None => format!("review run {} ended without landing work run {} on {base}: {reason}", run.id, work_run.id),
         };
-        self
-          .report_failure_to_parent_with_decider(
-            session_id,
-            &work_run,
-            "blocked",
-            Some(&format!("{head}\n\nReview verdict:\n{verdict}")),
-            Some(run),
-          )
-          .await?;
-        self.cleanup_worktree_if_delivered(session_id, &work_run).await?;
-        return Ok(());
+        // A review that stopped before its push states its verdict in its closing words; the
+        // report quotes them.
+        let events_log = self.features.store.run_dir(session_id, &run.id).join(run_records::RUN_EVENTS_NAME);
+        let Some(verdict) = read_worker_summary_file(&events_log).await? else {
+          return self.after_empty_review(session_id, run, &work_run, &head).await;
+        };
+        return self.report_blocked_review(session_id, run, &work_run, &head, &verdict).await;
       };
       let ref_prefix = if branch_only { crate::branch_delivery::APPROVED_REF_PREFIX } else { "landed:" };
       result_refs.push(format!("{ref_prefix}{branch}@{commit}"));

@@ -2400,18 +2400,16 @@ async fn a_landing_record_naming_a_commit_missing_from_main_still_refuses() -> a
   Ok(())
 }
 
-#[tokio::test]
-#[ignore = "integration"]
-async fn review_without_closing_words_reports_its_verdict_unknown() -> anyhow::Result<()> {
-  let repo = SyntheticRepo::create()?;
-  let stack = Stack::start("exit 0").await?;
-  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
-  let worker = stack
-    .node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo))))
-    .await?;
-  stack.dispatch.set_executor(None);
+/// Registers an unlanded work run of `worker_id` and its first review, a synthetic run that ends
+/// Success with `events` as its output. Returns the first review's id.
+async fn register_unlanded_work_and_first_review(
+  stack: &Stack,
+  repo: &SyntheticRepo,
+  worker_id: &str,
+  events: &[Value],
+) -> anyhow::Result<String> {
   let branch = "task/review-unpublished";
-  let worktree = Path::new(&stack.cfg.paths.worktree_dir).join(&worker.id);
+  let worktree = Path::new(&stack.cfg.paths.worktree_dir).join(worker_id);
   repo.add_worktree(&worktree, branch)?;
   git(&worktree, &["commit", "--allow-empty", "-m", "synthetic unlanded commit"])?;
   let work = RunRecord {
@@ -2421,30 +2419,135 @@ async fn review_without_closing_words_reports_its_verdict_unknown() -> anyhow::R
     base_branch: Some("main".to_string()),
     branch_name: Some(branch.to_string()),
     worktree_path: Some(worktree.to_string_lossy().into_owned()),
-    ..synthetic_run(&worker.id, "run-work", RunKind::Work)
+    ..synthetic_run(worker_id, "run-work", RunKind::Work)
   };
   stack.register_with_task_spec(work, &task_spec_markdown("add marker")).await?;
-  stack.record_terminal(&worker.id, "run-work", RunOutcomeKind::Success).await?;
+  stack.record_terminal(worker_id, "run-work", RunOutcomeKind::Success).await?;
+  let first_id = control_events::stable_run_id(worker_id, "review:run-work:1");
+  // The count is not the branch's own (one commit): a retry that reuses the first review's count
+  // shows it. A launched run records its start, which orders the retry after it.
   let review = RunRecord {
     backend: Some("fake2".to_string()),
     model: Some("fake2-model".to_string()),
     review_of_run_id: Some("run-work".to_string()),
-    ..synthetic_run(&worker.id, "review-run", RunKind::Review)
+    work_commits: Some(2),
+    started_at: Some(UtcDateTime::now()),
+    ..synthetic_run(worker_id, &first_id, RunKind::Review)
   };
   stack.register(review).await?;
-  stack.record_terminal(&worker.id, "review-run", RunOutcomeKind::Success).await?;
-  write_events(&events_file(&stack, &worker.id, "review-run"), &[json!({"type":"result","result":""})])?;
+  stack.record_terminal(worker_id, &first_id, RunOutcomeKind::Success).await?;
+  write_events(&events_file(stack, worker_id, &first_id), events)?;
+  Ok(first_id)
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn empty_review_starts_one_retry_that_is_judged_on_its_own() -> anyhow::Result<()> {
+  let repo = SyntheticRepo::create()?;
+  let control = tempfile::tempdir()?;
+  let stack = Stack::start_with(
+    vec![
+      script_option("fake", &result_script("implemented")),
+      script_option("fake2", &result_script("")),
+      script_option("fake3", &shared_gate_script(control.path(), "review retry ok")),
+    ],
+    vec!["fake".to_string(), "fake2".to_string(), "fake3".to_string()],
+  )
+  .await?;
+  set_access_key(&stack)?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker = stack
+    .node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo))))
+    .await?;
+  stack.dispatch.set_executor(None);
+  let guard = ProcessGroupGuard::new();
+  let first =
+    register_unlanded_work_and_first_review(&stack, &repo, &worker.id, &[json!({"type":"result","result":""})]).await?;
+
+  stack.node_pass(&worker.id).await?;
+  let retry = wait_for_new_run(&stack, &worker.id, &HashSet::from([first.clone()]), RunKind::Review).await?;
+  assert_eq!(retry.review_of_run_id.as_deref(), Some("run-work"));
+  assert_eq!(retry.backend.as_deref(), Some("fake3"));
+  assert_eq!(retry.work_commits, Some(2));
+  wait_for_file(&control.path().join("started"), "the retry review's start marker").await?;
+  if let Some(pid) = stack.store().read_run_sync(&worker.id, &retry.id)?.and_then(|run| run.pid) {
+    guard.track(pid);
+  }
+  // A replay of the empty review, and a later pass, start no second retry while the retry runs.
+  stack.node_pass(&worker.id).await?;
+  let reviews = stack.run_records(&worker.id)?.into_iter().filter(|run| run.kind == RunKind::Review).count();
+  assert_eq!(reviews, 2);
+  assert_eq!(stack.store().task_state(&worker.id)?, "open");
+  assert!(child_reports(&stack, &manager.id)?.is_empty());
+
+  fs::write(control.path().join("release"), "release")?;
+  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &retry.id).await?, RunOutcomeKind::Success);
+  let reports = wait_for_child_reports(&stack, &manager.id, 1).await?;
+  assert_eq!(reports[0]["outcome"], "blocked");
+  let summary = reports[0]["summary"].as_str().context("blocked report has a summary")?;
+  assert_eq!(summary.lines().last(), Some("review retry ok"), "{summary}");
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn empty_retry_reports_blocked_naming_both_review_runs() -> anyhow::Result<()> {
+  let repo = SyntheticRepo::create()?;
+  let stack = Stack::start_with(
+    vec![
+      script_option("fake", &result_script("implemented")),
+      script_option("fake2", &result_script("")),
+      script_option("fake3", &result_script("")),
+    ],
+    vec!["fake".to_string(), "fake2".to_string(), "fake3".to_string()],
+  )
+  .await?;
+  set_access_key(&stack)?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker = stack
+    .node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo))))
+    .await?;
+  stack.dispatch.set_executor(None);
+  let guard = ProcessGroupGuard::new();
+  let first =
+    register_unlanded_work_and_first_review(&stack, &repo, &worker.id, &[json!({"type":"result","result":""})]).await?;
+
+  stack.node_pass(&worker.id).await?;
+  let retry = wait_for_new_run(&stack, &worker.id, &HashSet::from([first.clone()]), RunKind::Review).await?;
+  if let Some(pid) = stack.store().read_run_sync(&worker.id, &retry.id)?.and_then(|run| run.pid) {
+    guard.track(pid);
+  }
+  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &retry.id).await?, RunOutcomeKind::Success);
+  let reports = wait_for_child_reports(&stack, &manager.id, 1).await?;
+  assert_eq!(reports.len(), 1);
+  assert_eq!(reports[0]["outcome"], "blocked");
+  let summary = reports[0]["summary"].as_str().context("blocked report has a summary")?;
+  assert!(summary.contains("retried once"), "{summary}");
+  assert!(summary.contains(&first) && summary.contains(&retry.id), "{summary}");
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn review_with_closing_words_that_did_not_land_reports_blocked_without_a_retry() -> anyhow::Result<()> {
+  let repo = SyntheticRepo::create()?;
+  let stack = Stack::start("exit 0").await?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker = stack
+    .node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo))))
+    .await?;
+  stack.dispatch.set_executor(None);
+  register_unlanded_work_and_first_review(&stack, &repo, &worker.id, &[json!({"type":"result","result":"review ok"})])
+    .await?;
 
   stack.node_pass(&worker.id).await?;
   let reports = child_reports(&stack, &manager.id)?;
   assert_eq!(reports.len(), 1);
   assert_eq!(reports[0]["outcome"], "blocked");
   let summary = reports[0]["summary"].as_str().context("blocked report has a summary")?;
-  assert_eq!(
-    summary.lines().last(),
-    Some("The review run left no closing words, so its verdict is unknown."),
-    "{summary}"
-  );
+  assert_eq!(summary.lines().last(), Some("review ok"), "{summary}");
+  let reviews = stack.run_records(&worker.id)?.into_iter().filter(|run| run.kind == RunKind::Review).count();
+  assert_eq!(reviews, 1);
   Ok(())
 }
 

@@ -100,7 +100,7 @@ async function sizeTarget(api, session) {
 // trigger turn holds no user message to attach to: the runner posts it as an agent message, and an agent message is an
 // input, so the notice starts a new turn that posts the same notice again and the session never idles. The keeper
 // trigger is the tail's wake: it is pending while every tail turn runs, and the seed cancels it after the last one, so
-// no turn wakes on it. The one-hour delay stays inside the four hours the check asks a wake trigger to fire within.
+// no turn wakes on it. The one-hour delay stays inside the four-hour limit for a trigger without a watch.
 const TAIL_KEEPER_DELAY_S = 3600;
 
 // Adds the tail's trigger turns. Each fires after its one-second delay and runs the stub backend; the wait is the

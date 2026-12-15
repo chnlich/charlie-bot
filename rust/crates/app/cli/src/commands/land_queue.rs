@@ -21,7 +21,7 @@ use charliebot_core::config;
 use charliebot_core::run_token::SESSION_ID_ENV;
 use charliebot_tasks::land::{LandState, QueueEnd};
 use charliebot_tasks::land_queue::merge::{Acquired, GitHubDraftState, MergeGate};
-use charliebot_tasks::land_queue::{self, Cadence, Owner, Site};
+use charliebot_tasks::land_queue::{self, Cadence, Owner, Site, WAKE_MAX_WAIT_SECS};
 use charliebot_tasks::landing_caller;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use serde_json::json;
@@ -107,7 +107,7 @@ fn list(args: &[OsString]) -> Result<(), CliExit> {
     args,
     Command::new("list"),
   )?;
-  let site = Site { worktree: working_dir()? };
+  let site = land_queue::Site::new(working_dir()?);
   let view = runtime()?
     .block_on(site.read())
     .map_err(|error| CliExit::error(format!("reading the landing queue failed: {error:#}")))?;
@@ -179,7 +179,7 @@ fn run(args: &[OsString]) -> Result<(), CliExit> {
     matches.get_one::<String>("merge-cmd").ok_or_else(|| CliExit::error("--pr-merge needs --merge-cmd"))?;
   refuse_caller(Some(&session_id))?;
   let owner = owner_of(session_id, &worktree)?;
-  let site = Site { worktree };
+  let site = Site::new(worktree);
   let code = runtime()?
     .block_on(land_queue::merge::run_pr_merge_queued(
       &site,
@@ -189,6 +189,7 @@ fn run(args: &[OsString]) -> Result<(), CliExit> {
       merge_cmd,
       GitHubDraftState,
       Cadence::PRODUCTION,
+      Duration::from_secs(WAKE_MAX_WAIT_SECS.unsigned_abs()),
     ))
     .map_err(|error| CliExit::error(format!("queued merge of PR {pr} failed: {error:#}")))?;
   if code != 0 {
@@ -254,7 +255,7 @@ fn pr_merge(args: &[OsString]) -> Result<(), CliExit> {
   refuse_caller(session.as_deref())?;
   let turn_env = std::env::var(land_queue::TURN_ENV).ok().filter(|value| !value.is_empty());
   let worktree = working_dir()?;
-  let site = Site { worktree: worktree.clone() };
+  let site = land_queue::Site::new(worktree.clone());
   let owner = session.map(|session| owner_of(session, &worktree)).transpose()?;
   let runtime = runtime()?;
   let repo = runtime
@@ -322,7 +323,7 @@ fn acquire(args: &[OsString]) -> Result<(), CliExit> {
       u64::try_from(land_queue::ROUND_WAIT_BOUND_SECS).expect("the round wait bound is a positive number of seconds"),
     );
   let worktree = working_dir()?;
-  let site = Site { worktree: worktree.clone() };
+  let site = land_queue::Site::new(worktree.clone());
   let runtime = runtime()?;
   let (head, order_ms) = runtime
     .block_on(async {
@@ -349,8 +350,21 @@ fn acquire(args: &[OsString]) -> Result<(), CliExit> {
       eprintln!("holding the turn for PR {pr} as {owner}");
       Ok(())
     }
-    Acquired::BoundReached => {
+    Acquired::BoundReached { last_read_error } => {
       eprintln!("PR {pr}: the turn did not come within {bound}s; the entry was removed and nothing was merged");
+      if let Some(error) = last_read_error {
+        eprintln!("the last landing-queue read failed: {error}");
+      }
+      std::process::exit(QUEUED_EXIT);
+    }
+    Acquired::BoundUnread { last_read_error } => {
+      eprintln!(
+        "PR {pr}: the turn did not come within {bound}s, and the landing queue could not be read, so this call \
+         queued and removed no entry; nothing was merged"
+      );
+      if let Some(error) = last_read_error {
+        eprintln!("the last landing-queue read failed: {error}");
+      }
       std::process::exit(QUEUED_EXIT);
     }
   }
@@ -369,7 +383,7 @@ fn release(args: &[OsString]) -> Result<(), CliExit> {
   let matches = parse("release", "Remove this owner's entry and the turn after the merge", args, command)?;
   let pr = pr_arg(&matches)?;
   let owner = matches.get_one::<String>("owner").expect("clap requires --owner").clone();
-  let site = Site { worktree: working_dir()? };
+  let site = land_queue::Site::new(working_dir()?);
   runtime()?
     .block_on(land_queue::merge::release(&site, &owner, pr))
     .map_err(|error| CliExit::error(format!("releasing the turn of PR {pr} failed: {error:#}")))?;

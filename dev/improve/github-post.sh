@@ -98,10 +98,10 @@
 # Exit codes: 0 sent, 1 leak hit (nothing sent), 2 setup refusal (nothing sent),
 # 3 credential hit (nothing sent; the round stops), 4 a merge was sent without a matching MERGED readback, or a
 # different merged head was read back.
-# pr-merge exits 1 when GitHub refuses the merge or the head moves during the wait and no matching merge is read back.
-# It reports GitHub's state. Its exit 75 means the landing queue's turn did not come within the bound and the entry was
-# removed; no merge was sent, and the result includes GitHub's state readback. Its exit 76 means a round's holder job
-# still waits and keeps the entry:
+# pr-merge exits 1 when GitHub refuses the merge, the head moves during the wait, or the landing queue's wait fails, and
+# no matching merge is read back. It reports GitHub's state. Its exit 75 means the landing queue's turn did not come
+# within the bound; no merge was sent, the result includes GitHub's state readback, and the queue's stderr says whether
+# it removed the entry. Its exit 76 means a round's holder job still waits and keeps the entry:
 # nothing merged yet, and the caller reruns the same pr-merge (merge-turn.sh; landing.md, Step 7).
 # Its exit 77 means origin/main holds a commit that the reviewed head lacks and that changes a file the pull request
 # changes (main-movement.sh): nothing merged, and the round rebases the pull request onto origin/main and gets a new
@@ -890,19 +890,25 @@ case "$subcommand" in
             "$pr_selector" "$merged_head" "${merge_commit:-none}" >&2
           exit 4
         fi
-        if [[ $merged_head != "$merge_head" ]]; then
-          printf 'PR %s: its head moved to %s while it waited; the queue bound removed the entry and no merge was sent.\n' \
+        if [[ -n $merged_head && $merged_head != "$merge_head" ]]; then
+          printf 'PR %s: its head moved to %s while it waited; no merge was sent.\n' \
             "$pr_selector" "$merged_head" >&2
           exit 1
         fi
-        printf 'PR %s: the landing queue bound was reached; the entry was removed and no merge was sent. ' \
+        printf 'PR %s: the landing queue bound was reached; no merge was sent. ' \
           "$pr_selector" >&2
         printf 'GitHub reads state %s at head %s.\n' "$merged_state" "$merged_head" >&2
         exit 75
       fi
       if [[ $acquire_status -eq 1 ]]; then
+        # The watch sets merge_turn_moved_head only for a non-empty head that differs; any other exit 1 is the queue's
+        # own failure, which the wait printed.
+        if [[ -n $merge_turn_moved_head ]]; then
+          merge_turn_refuse "$pr_selector" "$merge_head" "$pr_repo" \
+            "its head moved to $merge_turn_moved_head while it waited for the landing queue turn"
+        fi
         merge_turn_refuse "$pr_selector" "$merge_head" "$pr_repo" \
-          "its head moved to $merge_turn_moved_head while it waited for the landing queue turn"
+          "the landing queue wait failed: $merge_turn_queue_error"
       fi
       [[ $acquire_status -eq 0 ]] || {
         printf 'Cannot take the landing queue turn for PR %s (status %s); nothing was merged.\n' \

@@ -29,8 +29,11 @@ MERGE_TURN_WATCH_SECS=${MERGE_TURN_WATCH_SECS:-30}
 # The exit code of a call whose holder still waits at the call's bound: nothing merged, and the entry stays queued.
 MERGE_TURN_WAITING_EXIT=76
 
-# The head that the watch read when it ended a wait for a head move; set by merge_turn_acquire.
+# The head that the watch read when it ended a wait for a head move; set by merge_turn_acquire. Empty unless a non-empty
+# head differs from the reviewed head.
 merge_turn_moved_head=
+# The last line that the queue's own wait printed when it ended with an error; set by merge_turn_acquire.
+merge_turn_queue_error=
 
 # merge_turn_bound: the landing-queue wait's bound for this call. A holder job waits for the turn up to the hold bound;
 # any other call, which is one outside a round, waits in the foreground up to MERGE_TURN_WAIT_SECS.
@@ -164,29 +167,40 @@ merge_turn_finish() {
 }
 
 # merge_turn_acquire <pr> <owner> <reviewed head> <repo> <bound>: waits for the landing queue's turn for <owner> on <pr>.
-# While it waits, the pull request's head is read every MERGE_TURN_WATCH_SECS. Returns 0 when the turn is held, 75 when
-# the bound is reached (the queue removed the entry), 1 when the head moved (the wait is ended and the new head is in
-# merge_turn_moved_head), and 2 when a read or the queue fails. The caller releases the entry on every return but 75.
+# While it waits, the pull request's head is read every MERGE_TURN_WATCH_SECS. Returns the queue's exit status: 0 when
+# the turn is held, 75 when the bound is reached. It returns 1 with merge_turn_moved_head set when a non-empty head
+# differs from the reviewed head, and 2 when a head read fails or reads empty. A queue that fails with exit 1 returns 1
+# with merge_turn_moved_head empty and its last error line in merge_turn_queue_error. The queue's stderr is replayed
+# when the wait ends. The caller releases the entry on every return but 75.
 merge_turn_acquire() {
-  local pr=$1 owner=$2 head=$3 repo=$4 bound=$5 child now status=0
-  charliebot land queue acquire --pr "$pr" --owner "$owner" --bound "$bound" &
+  local pr=$1 owner=$2 head=$3 repo=$4 bound=$5 child now end= status=0 child_err
+  child_err=$(mktemp)
+  charliebot land queue acquire --pr "$pr" --owner "$owner" --bound "$bound" 2>"$child_err" &
   child=$!
   while sleep "$MERGE_TURN_WATCH_SECS" && kill -0 "$child" 2>/dev/null; do
-    now=$(gh pr view "$pr" --repo "$repo" --json headRefOid --jq .headRefOid) || {
+    now=$(gh pr view "$pr" --repo "$repo" --json headRefOid --jq .headRefOid) || now=
+    if [[ -z $now ]]; then
       printf 'Cannot read the head of PR %s while it waits for the landing queue turn; the wait ends.\n' "$pr" >&2
-      kill -TERM "$child" 2>/dev/null || true
-      wait "$child" || true
-      return 2
-    }
+      end=2
+      break
+    fi
     if [[ $now != "$head" ]]; then
       merge_turn_moved_head=$now
-      kill -TERM "$child" 2>/dev/null || true
-      wait "$child" || true
-      return 1
+      end=1
+      break
     fi
   done
-  wait "$child" || status=$?
-  return "$status"
+  if [[ -n $end ]]; then
+    kill -TERM "$child" 2>/dev/null || true
+    wait "$child" || true
+  else
+    wait "$child" || status=$?
+    end=$status
+  fi
+  cat -- "$child_err" >&2
+  merge_turn_queue_error=$(tail -n 1 -- "$child_err")
+  rm -f -- "$child_err"
+  return "$end"
 }
 
 # merge_turn_refuse <pr> <reviewed head> <repo> <reason>: reads and reports GitHub's state after the wait. It exits 0

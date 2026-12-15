@@ -12,9 +12,10 @@ use std::time::{Duration, Instant};
 use anyhow::Context as _;
 use tokio::process::Command;
 
+use super::read::TransientRead;
 use super::{
-  Cadence, Change, Claim, EntryName, Owner, Pushed, Renewal, Site, TURN_ENV, Take, keeps_owner, may_take,
-  pr_merge_wake, pr_merge_wake_cmd, turn_belongs_to, wait_for_turn,
+  Cadence, Change, Claim, EntryName, Owner, Pushed, Renewal, Site, Step, TURN_ENV, Take, keeps_owner, may_take,
+  pr_merge_wake, pr_merge_wake_cmd, turn_belongs_to, turn_step,
 };
 
 /// The result of the pull request merge gate.
@@ -115,7 +116,9 @@ pub async fn pr_merge_gate(
   Ok(MergeGate::Queued)
 }
 
-/// The queued command of a pull request merge: waits for its entry's turn, runs the merge command under it, releases.
+/// The queued command of a pull request merge: waits within `bound` for its entry's turn, runs the merge command under
+/// it, releases. A failed queue read the wait can retry keeps the entry, as in `acquire`.
+#[allow(clippy::too_many_arguments)]
 pub async fn run_pr_merge_queued<R: DraftState>(
   site: &Site,
   owner: &Owner,
@@ -124,9 +127,22 @@ pub async fn run_pr_merge_queued<R: DraftState>(
   merge_cmd: &str,
   draft_state: R,
   cadence: Cadence,
+  bound: Duration,
 ) -> anyhow::Result<i32> {
-  let mut claim = claim_of_entry(site, &owner.token()?, pr).await?;
-  match wait_for_turn(&mut claim, cadence).await {
+  let started = Instant::now();
+  let token = owner.token()?;
+  let mut claim = loop {
+    match claim_of_entry(site, &token, pr).await {
+      Ok(claim) => break claim,
+      Err(err) if err.is::<TransientRead>() => {
+        if !sleep_within(started, bound, cadence).await {
+          return Err(bound_error(bound, Some(format!("{err:#}"))));
+        }
+      }
+      Err(err) => return Err(err),
+    }
+  };
+  match wait_for_turn(&mut claim, cadence, bound.saturating_sub(started.elapsed())).await {
     Ok(()) => {
       let result = async {
         let is_draft = draft_state.is_draft(&site.worktree, repo, pr).await?;
@@ -137,6 +153,44 @@ pub async fn run_pr_merge_queued<R: DraftState>(
       claim.release_on_end(result).await
     }
     Err(error) => claim.release_on_end(Err(error)).await,
+  }
+}
+
+/// Polls the claim until it holds the turn, within `bound`. A failed read the wait can retry (`TransientRead`) keeps the
+/// claim and is polled again at the next poll; at the bound, that read is named in the error. Any other error ends the
+/// wait at once.
+async fn wait_for_turn(claim: &mut Claim, cadence: Cadence, bound: Duration) -> anyhow::Result<()> {
+  let started = Instant::now();
+  loop {
+    let last_read_error = match turn_step(claim, cadence).await {
+      Ok(Step::Held) => return Ok(()),
+      Ok(Step::Waiting) => None,
+      Err(err) if err.is::<TransientRead>() => Some(format!("{err:#}")),
+      Err(err) => return Err(err),
+    };
+    if !sleep_within(started, bound, cadence).await {
+      return Err(bound_error(bound, last_read_error));
+    }
+  }
+}
+
+/// Sleeps until the next poll of a wait that started at `started` and may run for `bound`. Returns false, without
+/// sleeping, once the bound has run out.
+async fn sleep_within(started: Instant, bound: Duration, cadence: Cadence) -> bool {
+  let remaining = bound.saturating_sub(started.elapsed());
+  if remaining.is_zero() {
+    return false;
+  }
+  tokio::time::sleep(remaining.min(cadence.poll)).await;
+  true
+}
+
+/// The error of a queued wait that reached its bound without the turn. A read that failed at the bound is named.
+fn bound_error(bound: Duration, last_read_error: Option<String>) -> anyhow::Error {
+  let turn = format!("the wait for the turn ended at its {bound:?} bound; nothing was merged");
+  match last_read_error {
+    Some(err) => anyhow::anyhow!("{turn}; the last landing-queue read failed: {err}"),
+    None => anyhow::anyhow!(turn),
   }
 }
 
@@ -158,19 +212,25 @@ pub async fn claim_of_entry(site: &Site, owner: &str, pr: u64) -> anyhow::Result
 }
 
 /// What a foreground wait for the turn found.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Acquired {
   /// The claim holds the turn.
   Held,
-  /// The wait reached its bound; the entry was removed.
-  BoundReached,
+  /// The wait reached its bound with the entry queued, and the entry was removed. `last_read_error` is the failed read
+  /// of the final poll, when that poll failed.
+  BoundReached { last_read_error: Option<String> },
+  /// The wait reached its bound before a poll queued the entry, so it queued and removed none. `last_read_error` is
+  /// the failed read of the final poll, when that poll failed. An entry of this owner from an earlier call expires
+  /// once its heartbeat stops.
+  BoundUnread { last_read_error: Option<String> },
 }
 
 /// The foreground wait of a pull request merge, inside a round or outside one: enters or resumes the entry of `owner`
-/// for `pr` at the head's CI pass time, keeps its heartbeat, and returns `Held` once it holds the turn or
-/// `BoundReached` when `bound` runs out and it has removed the entry. `owner` is the merge's owner id (a round's launch
-/// id, or an outside-round call's own id), which the entry carries as it is. No server is involved, so this runs on a
-/// host without one.
+/// for `pr` at the head's CI pass time, keeps its heartbeat, and returns `Held` once it holds the turn, or the bound's
+/// end when `bound` runs out. A failed read the wait can retry (`TransientRead`) keeps the entry and is polled again;
+/// any other error ends the wait, and a claim that exists releases its refs first. `owner` is the merge's owner id (a
+/// round's launch id, or an outside-round call's own id), which the entry carries as it is. No server is involved, so
+/// this runs on a host without one.
 pub async fn acquire(
   site: &Site,
   owner: &str,
@@ -180,18 +240,23 @@ pub async fn acquire(
   bound: Duration,
   cadence: Cadence,
 ) -> anyhow::Result<Acquired> {
-  let view = site.read_keeping(keeps_owner(owner)).await?;
-  let name = match view.entry_of(pr, owner) {
-    Some((existing, _)) => existing.clone(),
-    None => EntryName::new(order_ms, pr, owner),
-  };
-  let mut claim = Claim::enter_or_resume(site, &name, head).await?;
-  if claim.holds_turn() {
-    return Ok(Acquired::Held);
-  }
-  match wait_within(&mut claim, bound, cadence).await {
-    Ok(Acquired::Held) => Ok(Acquired::Held),
-    end => claim.release_on_end(end).await,
+  let started = Instant::now();
+  let mut claim = None;
+  loop {
+    let last_read_error = match poll_entry(site, owner, pr, head, order_ms, cadence, &mut claim).await {
+      Ok(true) => return Ok(Acquired::Held),
+      Ok(false) => None,
+      Err(err) if err.is::<TransientRead>() => Some(format!("{err:#}")),
+      Err(err) => return end_claim(claim.as_mut(), Err(err)).await,
+    };
+    if !sleep_within(started, bound, cadence).await {
+      let end = if claim.is_some() {
+        Acquired::BoundReached { last_read_error }
+      } else {
+        Acquired::BoundUnread { last_read_error }
+      };
+      return end_claim(claim.as_mut(), Ok(end)).await;
+    }
   }
 }
 
@@ -254,24 +319,38 @@ async fn register_pr_merge_wake(owner: &Owner, pr: u64, repo: &str, merge_cmd: &
   Ok(())
 }
 
-/// The wait of `acquire` once its entry is in place: `Held` when the claim takes the turn, or `BoundReached` at the
-/// bound. Any other end is an error for the caller to release the claim on.
-async fn wait_within(claim: &mut Claim, bound: Duration, cadence: Cadence) -> anyhow::Result<Acquired> {
-  let started = Instant::now();
-  loop {
-    if let Renewal::Removed(err) = claim.renew_if_due(cadence).await? {
-      claim.reenter_at_key(&err).await?;
-      continue;
-    }
-    let view = claim.read_own().await?;
-    if may_take(&view, claim.entry_refname()) && claim.take_turn().await? == Take::Taken {
-      return Ok(Acquired::Held);
-    }
-    let remaining = bound.saturating_sub(started.elapsed());
-    if remaining.is_zero() {
-      return Ok(Acquired::BoundReached);
-    }
-    tokio::time::sleep(remaining.min(cadence.poll)).await;
+/// One poll of a foreground wait, which returns whether the claim holds the turn. A poll before the entry is queued
+/// enters it, or resumes the owner's entry for `pr`; each later poll steps the claim toward the turn. A failed read
+/// leaves `claim` as it was, so the next poll repeats the step.
+async fn poll_entry(
+  site: &Site,
+  owner: &str,
+  pr: u64,
+  head: &str,
+  order_ms: u64,
+  cadence: Cadence,
+  claim: &mut Option<Claim>,
+) -> anyhow::Result<bool> {
+  if let Some(claim) = claim.as_mut() {
+    return Ok(turn_step(claim, cadence).await? == Step::Held);
+  }
+  let view = site.read_keeping(keeps_owner(owner)).await?;
+  let name = match view.entry_of(pr, owner) {
+    Some((existing, _)) => existing.clone(),
+    None => EntryName::new(order_ms, pr, owner),
+  };
+  let entered = Claim::enter_or_resume(site, &name, head).await?;
+  let held = entered.holds_turn();
+  *claim = Some(entered);
+  Ok(held)
+}
+
+/// Ends a foreground wait with `end`. A claim that exists releases its refs first, and a release that fails is named
+/// with the end's error.
+async fn end_claim(claim: Option<&mut Claim>, end: anyhow::Result<Acquired>) -> anyhow::Result<Acquired> {
+  match claim {
+    Some(claim) => claim.release_on_end(end).await,
+    None => end,
   }
 }
 
@@ -283,7 +362,7 @@ mod tests {
   /// would fail with a git error rather than the draft refusal.
   #[tokio::test]
   async fn a_draft_pr_is_refused_before_the_gate_reads_or_queues() {
-    let site = Site { worktree: std::env::temp_dir().join("charliebot-no-queue-worktree-for-draft-test") };
+    let site = Site::new(std::env::temp_dir().join("charliebot-no-queue-worktree-for-draft-test"));
     let error =
       pr_merge_gate(&site, None, 7, "owner/repo", true, "0123456789", Some("true"), None, Cadence::PRODUCTION, 1)
         .await

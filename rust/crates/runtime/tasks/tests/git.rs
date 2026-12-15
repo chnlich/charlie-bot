@@ -275,7 +275,7 @@ fn worktree_head(wt_path: &Path) -> String {
 async fn queue_read_retries_when_a_heartbeat_moves_between_listing_and_fetch() {
   let _guard = GIT_TEST_LOCK.lock().await;
   let repo = RepoFixture::create();
-  let writer = Site { worktree: repo.main_checkout.clone() };
+  let writer = Site::new(repo.main_checkout.clone());
   let parent = worktree_head(&repo.main_checkout);
   let name = EntryName::new(1_700_000_000_000, 41, "fixtureowner");
   let old_stamp = std::time::SystemTime::now()
@@ -353,7 +353,7 @@ exec "$real" "$@"
   let script_path = repo.tmp().join("interleave-git.sh");
   fs::write(&script_path, script).expect("the git interleaver is written");
   charliebot_core::git::set_git_program_override("/bin/sh", &[&script_path.display().to_string()]);
-  let result = Site { worktree: repo.seed.clone() }.read().await;
+  let result = Site::new(repo.seed.clone()).read().await;
   charliebot_core::git::clear_git_program_override();
 
   assert!(marker.exists(), "the remote heartbeat moved after ls-remote returned");

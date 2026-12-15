@@ -76,7 +76,7 @@ pub(crate) struct TaskLanding {
 impl TaskLanding {
   /// The queue's git side: the task's worktree, whose `origin` holds the queue refs.
   pub(super) fn queue_site(&self) -> land_queue::Site {
-    land_queue::Site { worktree: self.worktree.clone() }
+    land_queue::Site::new(self.worktree.clone())
   }
 
   /// The queue's session side: the waiting entries carry this session, and its wakes are its triggers.

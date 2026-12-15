@@ -38,6 +38,7 @@ export GH_LOG=$TMP_ROOT/gh.log
 export CALLS_LOG=$TMP_ROOT/charliebot.log
 export TURN_FILE=$TMP_ROOT/turn
 export BOUND_FILE=$TMP_ROOT/bound
+export WAIT_FAIL_FILE=$TMP_ROOT/wait-fail
 export GH_STATE=$TMP_ROOT/gh-state
 export IMPROVE_SKILLS_DIR=$TMP_ROOT/skills
 export MERGE_SHA=3f1a0c2b9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a
@@ -124,6 +125,10 @@ printf '%s\n' "$*" >>"$CALLS_LOG"
 case "$*" in
   'land queue '*'--help') ;;
   'land queue acquire --pr'*)
+    if [[ -e $WAIT_FAIL_FILE ]]; then
+      printf "%s\\n" '{"error": "waiting for the turn of PR 5 failed: git ls-remote timed out after 60.0s"}' >&2
+      exit 1
+    fi
     while [[ ! -e $TURN_FILE && ! -e $BOUND_FILE && ! -e $RELEASED_FILE ]]; do
       sleep 0.2
     done
@@ -168,7 +173,7 @@ fail_case() {
 # at the reviewed head with changed.txt as its one file, and the logs are empty.
 reset_case() {
   git -C "$CLONE" push -q -f origin "$BASE_SHA:refs/heads/main"
-  rm -f -- "$TURN_FILE" "$BOUND_FILE" "$RELEASED_FILE" "$GH_LOG" "$CALLS_LOG" "$GH_STATE/body"
+  rm -f -- "$TURN_FILE" "$BOUND_FILE" "$WAIT_FAIL_FILE" "$RELEASED_FILE" "$GH_LOG" "$CALLS_LOG" "$GH_STATE/body"
   printf '%s\n' "$REVIEWED_HEAD" >"$GH_STATE/head"
   printf '%s\n' OPEN >"$GH_STATE/state"
   : >"$GH_STATE/mcommit"
@@ -287,10 +292,11 @@ grep -qF "GitHub head: $MOVED_HEAD" "$TMP_ROOT/out" || fail_case "the report nam
 grep -qxF 'State: OPEN' "$TMP_ROOT/out" || fail_case "the report's state line is not OPEN"
 grep -qF 'Merge commit' "$TMP_ROOT/out" && fail_case "the report names a merge commit for an open pull request"
 grep -qF 'its head moved' "$TMP_ROOT/err" || fail_case "the reason for the refusal is not named"
+grep -qF "its head moved to $MOVED_HEAD" "$TMP_ROOT/err" || fail_case "the refusal does not print the moved head"
 (( $(count_lines 'land queue release --pr' "$CALLS_LOG") == 1 )) || fail_case "the holder did not release its entry"
 
-# case 4: the queue's bound. The holder ends with the queue's exit 75: the queue removed the entry, nothing merged, and
-# the report carries GitHub's state readback.
+# case 4: the queue's bound. The holder ends with the queue's exit 75: nothing merged, and the report carries GitHub's
+# state readback.
 case_name="the queue's bound ends the holder with 75"
 reset_case
 run_call 2
@@ -303,7 +309,8 @@ wait_background
 (( got == 75 )) || fail_case "the call exits $got, want 75 at the queue's bound"
 (( $(count_lines 'pr merge' "$GH_LOG") == 0 )) || fail_case "a merge was sent at the bound"
 (( $(count_lines 'land queue release --pr' "$CALLS_LOG") == 0 )) || fail_case "the holder released an entry the queue had removed"
-grep -qF 'the entry was removed' "$TMP_ROOT/err" || fail_case "the bound does not say the entry was removed"
+grep -qF 'the landing queue bound was reached' "$TMP_ROOT/err" || fail_case "the bound is not named"
+grep -qF 'no merge was sent' "$TMP_ROOT/err" || fail_case "the bound does not say that no merge was sent"
 grep -qxF 'State: OPEN' "$TMP_ROOT/out" || fail_case "the queue-bound report's state line is not OPEN"
 grep -qF 'GitHub reads state OPEN' "$TMP_ROOT/err" || fail_case "the queue-bound report names no readback state"
 
@@ -394,5 +401,35 @@ grep -qF 'needs --evidence-dir' "$TMP_ROOT/err" && fail_case "the classification
 (( $(count_lines 'pr merge' "$GH_LOG") == 0 )) || fail_case "a merge was sent"
 (( $(count_lines 'statuses/' "$GH_LOG") == 0 )) || fail_case "a status was written"
 
+# case 11: the queue wait fails on a git read and never reads a head. The report names the wait failure and its
+# underlying error, not a moved head, and nothing merges.
+case_name='a queue wait that fails with no head read names the wait failure'
+reset_case
+touch -- "$WAIT_FAIL_FILE"
+run_call 60
+rm -f -- "$WAIT_FAIL_FILE"
+(( got == 1 )) || fail_case "the call exits $got, want 1 for a failed queue wait"
+grep -qF 'the landing queue wait failed' "$TMP_ROOT/err" || fail_case "the failed wait is not named"
+grep -qF 'git ls-remote timed out after 60.0s' "$TMP_ROOT/err" || fail_case "the underlying read error is not printed"
+grep -qF 'its head moved' "$TMP_ROOT/err" && fail_case "a failed wait with no head read reports a moved head"
+(( $(count_lines 'pr merge' "$GH_LOG") == 0 )) || fail_case "a merge was sent after a failed wait"
+
+# case 12: the head read fails during a live wait. The watch loop reads an empty head, which is a failed read, not a
+# moved head: the wait ends with its read error, nothing merges, and no moved head is named.
+case_name='an empty head read during the wait is a failed read, not a moved head'
+reset_case
+run_call 2
+(( got == 76 )) || fail_case "the first call exits $got, want 76 at its bound"
+wait_for_acquire
+run_call 60 background
+sleep 1
+printf '' >"$GH_STATE/head"
+wait_background
+(( got == 2 )) || fail_case "the call exits $got, want 2 for a failed head read"
+grep -qF 'Cannot read the head' "$TMP_ROOT/err" || fail_case "the failed head read is not named"
+grep -qF 'its head moved' "$TMP_ROOT/err" && fail_case "an empty head read is reported as a moved head"
+(( $(count_lines 'pr merge' "$GH_LOG") == 0 )) || fail_case "a merge was sent after a failed head read"
+
 printf 'PASS merge-turn: the turn after the bound, open readback, a head move, the queue bound, '
-printf 'the main-movement gate, the screenshots status and classification of pr-merge, and the live sessions refusal\n'
+printf 'the main-movement gate, the screenshots status and classification of pr-merge, the live sessions refusal, '
+printf 'a failed queue wait, and an empty head read\n'

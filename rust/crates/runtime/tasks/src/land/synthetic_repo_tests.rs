@@ -1636,7 +1636,7 @@ async fn landings_and_a_merge_reach_main_in_enqueue_order() {
   let remote = QueueRemote::new(&remote_work);
   let registry = RuntimeHooks::new();
   // A holder keeps the turn while the four entries queue, so the order of the queue is the order they entered it.
-  let site = land_queue::Site { worktree: a_work.clone() };
+  let site = land_queue::Site::new(a_work.clone());
   let main_tip = git_async(&a_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
   let mut holder = land_queue::Claim::direct(&site, 900, &main_tip);
   assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
@@ -1649,7 +1649,7 @@ async fn landings_and_a_merge_reach_main_in_enqueue_order() {
   let mut a_run = Box::pin(queued_landing(&a, &registry, &home, &sha_a, &remote, CADENCE));
   wait_for_entry(&site, &owner_a, 101, &mut a_run).await;
   // The merge enters between A and B: its order key is the time it queues.
-  let merge_site = land_queue::Site { worktree: merge_work.clone() };
+  let merge_site = land_queue::Site::new(merge_work.clone());
   let (owner, _log) = stub_owner(root.path(), &merge_work, SESSION_MERGE);
   let merge_head = head(&merge_work);
   let merge_cmd = merge_command(&merge_work, 104);
@@ -1683,6 +1683,7 @@ async fn landings_and_a_merge_reach_main_in_enqueue_order() {
     &merge_cmd,
     ReadyDraftState,
     CADENCE,
+    Duration::from_secs(30),
   ));
 
   tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1792,7 +1793,7 @@ async fn a_repeat_landing_call_registers_nothing_and_a_new_head_replaces_the_ent
   let ctx = venue(&work, "task", SESSION_C);
   let sha = head(&work);
   write_landing_record(&ctx.session_dir, &queue_record(301, &sha)).expect("the landing record is written");
-  let site = land_queue::Site { worktree: work.clone() };
+  let site = land_queue::Site::new(work.clone());
   let (owner, log) = stub_owner(root.path(), &work, SESSION_C);
   let owner_key = land_queue::owner_token(SESSION_C).expect("the session id names a token");
   let remote = QueueRemote::new(&remote_work);
@@ -1801,7 +1802,7 @@ async fn a_repeat_landing_call_registers_nothing_and_a_new_head_replaces_the_ent
     land_queue::Armed::Registered
   );
   // A holder keeps the turn, so the queued command waits behind it.
-  let holder_site = land_queue::Site { worktree: holder_work.clone() };
+  let holder_site = land_queue::Site::new(holder_work.clone());
   let main_tip = git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
   let mut holder = land_queue::Claim::direct(&holder_site, 600, &main_tip);
   assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
@@ -1849,7 +1850,7 @@ async fn a_repeat_land_call_keeps_a_queued_landing_while_main_moves_behind_a_hol
   let mut ctx = TaskLanding::load(home, SESSION_REPEAT).await.expect("the task session loads");
   let sha = head(&work);
   write_landing_record(&ctx.session_dir, &queue_record(601, &sha)).expect("the landing record is written");
-  let site = land_queue::Site { worktree: work.clone() };
+  let site = land_queue::Site::new(work.clone());
   let (owner, program_log) = stub_owner(root.path(), &work, SESSION_REPEAT);
   // The wake of each queued command runs the stub program, which records its calls.
   ctx.queue_program = owner.program.clone();
@@ -1859,7 +1860,7 @@ async fn a_repeat_land_call_keeps_a_queued_landing_while_main_moves_behind_a_hol
     land_queue::Armed::Registered
   );
   // A holder takes the turn, so the queued command waits behind it.
-  let holder_site = land_queue::Site { worktree: holder_work.clone() };
+  let holder_site = land_queue::Site::new(holder_work.clone());
   let main_tip = git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
   let mut holder = land_queue::Claim::direct(&holder_site, 600, &main_tip);
   assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
@@ -1912,9 +1913,9 @@ async fn a_queued_task_merged_while_waiting_records_its_commit_not_the_later_mai
   let (owner, _) = stub_owner(root.path(), &work, SESSION_REPEAT);
   ctx.queue_program = owner.program.clone();
   let owner_key = land_queue::owner_token(SESSION_REPEAT).expect("the session id names a token");
-  let site = land_queue::Site { worktree: work.clone() };
+  let site = land_queue::Site::new(work.clone());
   let main_tip = git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
-  let mut holder = land_queue::Claim::direct(&land_queue::Site { worktree: holder_work.clone() }, 600, &main_tip);
+  let mut holder = land_queue::Claim::direct(&land_queue::Site::new(holder_work.clone()), 600, &main_tip);
   assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
   let remote = QueueRemote::new(&outside);
   let registry = RuntimeHooks::new();
@@ -2006,9 +2007,9 @@ async fn queued_landing_publishes_past_a_session_worktree_change(session_id: &st
   let ctx = TaskLanding::load(&home, session_id).await.expect("the task session loads");
   let holder_work = task_clone(root.path(), "holder");
   let outside = task_clone(root.path(), "outside");
-  let site = land_queue::Site { worktree: work.clone() };
+  let site = land_queue::Site::new(work.clone());
   let owner_key = land_queue::owner_token(session_id).expect("the session id names a token");
-  let holder_site = land_queue::Site { worktree: holder_work.clone() };
+  let holder_site = land_queue::Site::new(holder_work.clone());
   let main_tip = git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
   let mut holder = land_queue::Claim::direct(&holder_site, 700, &main_tip);
   assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
@@ -2885,7 +2886,7 @@ async fn a_queued_command_that_fails_after_its_turn_removes_its_entry_and_names_
     .expect("the credentials file is written");
   let ctx = TaskLanding::load(&home, SESSION_ERROR_EXIT).await.expect("the task session loads");
   let outside = task_clone(root.path(), "outside");
-  let site = land_queue::Site { worktree: outside.clone() };
+  let site = land_queue::Site::new(outside.clone());
   let owner_key = land_queue::owner_token(SESSION_ERROR_EXIT).expect("the session id names a token");
   let main_before = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
   let mut remote = QueueRemote::new(&outside);
@@ -3040,7 +3041,7 @@ async fn a_stop_signal_ends_a_queued_landing_and_removes_its_scratch_worktree() 
   let (home, work, sha) = queued_task(root.path(), SESSION_SIGNAL).await;
   let holder_work = task_clone(root.path(), "holder");
   let outside = task_clone(root.path(), "outside");
-  let holder_site = land_queue::Site { worktree: holder_work.clone() };
+  let holder_site = land_queue::Site::new(holder_work.clone());
   let main_tip = git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
   let mut holder = land_queue::Claim::direct(&holder_site, 700, &main_tip);
   assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
@@ -3056,7 +3057,7 @@ async fn a_stop_signal_ends_a_queued_landing_and_removes_its_scratch_worktree() 
     .env(CHILD_RESULT_ENV, &result)
     .spawn()
     .expect("the child starts");
-  let site = land_queue::Site { worktree: work.clone() };
+  let site = land_queue::Site::new(work.clone());
   let owner_key = land_queue::owner_token(SESSION_SIGNAL).expect("the session id names a token");
   tokio::time::timeout(Duration::from_secs(60), async {
     while site.read().await.expect("the queue reads").entry_of(701, &owner_key).is_none() {
@@ -3271,9 +3272,9 @@ async fn a_waiter_whose_heartbeat_push_is_declined_keeps_its_entry_and_takes_the
   let flag = root.path().join("decline-flag");
   let declined = decline_moves_of_the_flagged_ref(&root.path().join("origin.git"), &flag);
   let remote = QueueRemote::new(&remote_work);
-  let site = land_queue::Site { worktree: b_work.clone() };
+  let site = land_queue::Site::new(b_work.clone());
   let main_tip = git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
-  let mut holder = land_queue::Claim::direct(&land_queue::Site { worktree: holder_work.clone() }, 501, &main_tip);
+  let mut holder = land_queue::Claim::direct(&land_queue::Site::new(holder_work.clone()), 501, &main_tip);
   assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
   let registry = RuntimeHooks::new();
   let mut b_run = Box::pin(queued_landing(&b, &registry, &home, &sha_b, &remote, CADENCE));
@@ -3316,9 +3317,9 @@ async fn a_waiter_whose_entry_another_client_removes_re_enters_at_its_key_and_la
   let sha_b = head(&b_work);
   write_landing_record(&b.session_dir, &queue_record(503, &sha_b)).expect("the landing record is written");
   let remote = QueueRemote::new(&remote_work);
-  let site = land_queue::Site { worktree: b_work.clone() };
+  let site = land_queue::Site::new(b_work.clone());
   let main_tip = git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
-  let mut holder = land_queue::Claim::direct(&land_queue::Site { worktree: holder_work.clone() }, 504, &main_tip);
+  let mut holder = land_queue::Claim::direct(&land_queue::Site::new(holder_work.clone()), 504, &main_tip);
   assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
   let registry = RuntimeHooks::new();
   let mut b_run = Box::pin(queued_landing(&b, &registry, &home, &sha_b, &remote, CADENCE));
@@ -3356,9 +3357,8 @@ async fn a_refused_heartbeat_is_tried_again_at_once_and_the_entry_takes_the_new_
     702,
     &land_queue::owner_token(SESSION_B).expect("the session id names a token"),
   );
-  let mut claim = land_queue::Claim::enter(&land_queue::Site { worktree: b_work.clone() }, &name, &sha_b)
-    .await
-    .expect("the waiter enters");
+  let mut claim =
+    land_queue::Claim::enter(&land_queue::Site::new(b_work.clone()), &name, &sha_b).await.expect("the waiter enters");
   let before = origin_sha(&b_work, &name.refname()).await;
   let flag = root.path().join("decline-flag");
   let declined = decline_moves_of_the_flagged_ref(&root.path().join("origin.git"), &flag);
@@ -3388,9 +3388,8 @@ async fn a_live_owners_read_back_keeps_its_own_entry_when_its_heartbeat_is_old_a
     703,
     &land_queue::owner_token(SESSION_E).expect("the session id names a token"),
   );
-  let mut claim = land_queue::Claim::enter(&land_queue::Site { worktree: b_work.clone() }, &name, &sha_b)
-    .await
-    .expect("the owner enters");
+  let mut claim =
+    land_queue::Claim::enter(&land_queue::Site::new(b_work.clone()), &name, &sha_b).await.expect("the owner enters");
   let flag = root.path().join("decline-flag");
   decline_moves_of_the_flagged_ref(&root.path().join("origin.git"), &flag);
   fs::write(&flag, name.refname()).expect("the decline flag is written");
@@ -3415,11 +3414,11 @@ async fn a_waiter_whose_one_heartbeat_push_is_refused_keeps_its_entry_and_its_wa
   let other_work = task_clone(root.path(), "other-client");
   let sha_b = head(&b_work);
   let main_tip = git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
-  let mut holder = land_queue::Claim::direct(&land_queue::Site { worktree: holder_work.clone() }, 704, &main_tip);
+  let mut holder = land_queue::Claim::direct(&land_queue::Site::new(holder_work.clone()), 704, &main_tip);
   assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
   let owner = land_queue::owner_token(SESSION_B).expect("the session id names a token");
   let name = land_queue::EntryName::new(1_795_000_000_000, 705, &owner);
-  let mut waiter = land_queue::Claim::enter(&land_queue::Site { worktree: b_work.clone() }, &name, &sha_b)
+  let mut waiter = land_queue::Claim::enter(&land_queue::Site::new(b_work.clone()), &name, &sha_b)
     .await
     .expect("the waiter enters behind the holder");
   let flag = root.path().join("decline-flag");
@@ -3439,7 +3438,7 @@ async fn a_waiter_whose_one_heartbeat_push_is_refused_keeps_its_entry_and_its_wa
   assert!(declined.exists(), "the refused push was declined by origin");
   fs::remove_file(&flag).expect("the decline flag is removed");
   // A second queue client reads the waiter's entry: the refused heartbeat did not let it be pruned.
-  let seen = land_queue::Site { worktree: other_work.clone() }.read().await.expect("the second client reads");
+  let seen = land_queue::Site::new(other_work.clone()).read().await.expect("the second client reads");
   assert!(seen.entry_of(705, &owner).is_some(), "the second client still sees the waiter's entry");
   holder.release().await.expect("the holder releases the turn");
   tokio::time::timeout(Duration::from_secs(30), async {
@@ -3467,7 +3466,7 @@ async fn a_holder_whose_heartbeat_is_refused_after_a_newer_call_moved_its_entry_
   gated_repo(root.path(), "main");
   let a_work = task_clone(root.path(), "task-a");
   let a = venue(&a_work, "task-a", SESSION_A);
-  let site = land_queue::Site { worktree: a_work.clone() };
+  let site = land_queue::Site::new(a_work.clone());
   let sha_a = head(&a_work);
   write_landing_record(&a.session_dir, &queue_record(403, &sha_a)).expect("the landing record is written");
   let owner = land_queue::owner_token(SESSION_A).expect("the session id names a token");
@@ -3506,13 +3505,13 @@ async fn a_round_waiter_whose_heartbeats_are_declined_reaches_its_bound_and_remo
   synthetic_queue_repo(root.path(), "main");
   let round_work = task_clone(root.path(), "round");
   let holder_work = task_clone(root.path(), "holder");
-  let site = land_queue::Site { worktree: round_work.clone() };
+  let site = land_queue::Site::new(round_work.clone());
   let round_head = head(&round_work);
   // The round's owner key is its launch id, which the entry carries as it is.
   let launch = "20261127T120000-4242-fc8d9d";
   let order_ms = 1_795_000_000_000;
   let main_tip = git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
-  let mut holder = land_queue::Claim::direct(&land_queue::Site { worktree: holder_work.clone() }, 700, &main_tip);
+  let mut holder = land_queue::Claim::direct(&land_queue::Site::new(holder_work.clone()), 700, &main_tip);
   assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
   // The round's entry is queued first, so its heartbeat pushes move it while it still holds the round's sha.
   let name = land_queue::EntryName::new(order_ms, 701, launch);
@@ -3527,7 +3526,7 @@ async fn a_round_waiter_whose_heartbeats_are_declined_reaches_its_bound_and_remo
     .await
     .expect("the round's wait ends at its bound");
   let waited = started.elapsed();
-  assert_eq!(acquired, land_queue::merge::Acquired::BoundReached);
+  assert_eq!(acquired, land_queue::merge::Acquired::BoundReached { last_read_error: None });
   assert!(waited >= bound && waited < bound + Duration::from_secs(3), "the wait ended at its bound: {waited:?}");
   assert!(declined.exists(), "the heartbeat pushes were declined while the entry held the round's sha");
   let view = site.read().await.expect("the queue reads");
@@ -3568,7 +3567,7 @@ async fn a_stale_heartbeat_is_pruned_from_the_entry_and_the_turn() {
   let entry_e = land_queue::EntryName::new(1_795_000_000_000, 7, &session_e);
   stale(&entry_e.refname());
   stale(land_queue::TURN_REF);
-  let site = land_queue::Site { worktree: repo.clone() };
+  let site = land_queue::Site::new(repo.clone());
   let view = site.read().await.expect("the queue reads and prunes");
   assert!(view.turn.is_none(), "the stale turn is pruned");
   assert!(view.entries.is_empty(), "the stale entry is pruned");
@@ -3611,7 +3610,7 @@ async fn a_landing_takes_over_a_stale_turn_an_earlier_run_of_its_owner_left() {
   let entry = land_queue::EntryName::new(1_795_000_000_000, 706, &owner);
   stale(&entry.refname(), &entry.refname());
   stale(&entry.refname(), land_queue::TURN_REF);
-  let site = land_queue::Site { worktree: b_work.clone() };
+  let site = land_queue::Site::new(b_work.clone());
   let acquired =
     land_queue::merge::acquire(&site, &owner, 706, &sha_b, 1_795_000_000_000, Duration::from_secs(5), CADENCE)
       .await
@@ -3802,7 +3801,7 @@ async fn a_pr_merge_takes_the_turn_directly_and_completes_from_the_queue() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   gated_repo(root.path(), "main");
   let work = task_clone(root.path(), "task");
-  let site = land_queue::Site { worktree: work.clone() };
+  let site = land_queue::Site::new(work.clone());
   let head = head(&work);
   let direct_marker = root.path().join("direct-marker");
   let direct_cmd = format!("printf '%s' \"$CHARLIEBOT_LAND_TURN\" > {}", direct_marker.display());
@@ -3857,6 +3856,7 @@ async fn a_pr_merge_takes_the_turn_directly_and_completes_from_the_queue() {
     &queued_cmd,
     ReadyDraftState,
     CADENCE,
+    Duration::from_secs(30),
   ));
   tokio::select! {
     result = &mut runner => panic!("the merge ran before the turn was free: {:?}", result.err().map(|error| format!("{error:#}"))),
@@ -3878,7 +3878,7 @@ async fn a_direct_merge_whose_command_cannot_start_releases_the_turn_it_took() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   gated_repo(root.path(), "main");
   let work = task_clone(root.path(), "task");
-  let site = land_queue::Site { worktree: work.clone() };
+  let site = land_queue::Site::new(work.clone());
   let head = head(&work);
 
   let error = land_queue::merge::pr_merge_gate(
@@ -3906,7 +3906,7 @@ async fn a_queued_merge_whose_command_cannot_start_removes_its_entry_and_names_t
   let root = tempfile::tempdir().expect("temporary directory is available");
   gated_repo(root.path(), "main");
   let work = task_clone(root.path(), "task");
-  let site = land_queue::Site { worktree: work.clone() };
+  let site = land_queue::Site::new(work.clone());
   let head = head(&work);
   let mut holder = land_queue::Claim::direct(&site, 612, &head);
   assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
@@ -3939,6 +3939,7 @@ async fn a_queued_merge_whose_command_cannot_start_removes_its_entry_and_names_t
     "true\0",
     ReadyDraftState,
     CADENCE,
+    Duration::from_secs(30),
   )
   .await
   .expect_err("a queued merge whose command cannot start ends in an error");
@@ -3956,7 +3957,7 @@ async fn a_queued_merge_whose_wake_cannot_register_removes_its_entry_and_keeps_t
   let root = tempfile::tempdir().expect("temporary directory is available");
   gated_repo(root.path(), "main");
   let work = task_clone(root.path(), "task");
-  let site = land_queue::Site { worktree: work.clone() };
+  let site = land_queue::Site::new(work.clone());
   let head = head(&work);
   let mut holder = land_queue::Claim::direct(&site, 612, &head);
   assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
@@ -3985,18 +3986,41 @@ async fn a_queued_merge_whose_wake_cannot_register_removes_its_entry_and_keeps_t
   holder.release().await.expect("the holder releases the turn");
 }
 
+/// Routes every ls-remote and fetch of the clone `work` through a script in place of `git upload-pack`, which runs
+/// `body` on each call.
+fn reads_through_stub(root: &Path, work: &Path, body: &str) {
+  let script = root.join("upload-pack-stub.sh");
+  write_executable(&script, format!("#!/bin/sh\n{body}\n"));
+  git_ok(work, &["config", "remote.origin.uploadpack", script.to_str().expect("the script path is UTF-8")]);
+}
+
+/// `reads_through_stub` for a clone whose first read runs `first`, and whose later reads run the real upload-pack.
+fn first_read_through_stub(root: &Path, work: &Path, first: &str) {
+  let mark = root.join("upload-pack-stub.marked");
+  let body =
+    format!("if [ ! -e '{mark}' ]; then : > '{mark}'; {first}; fi\nexec git upload-pack \"$@\"", mark = mark.display());
+  reads_through_stub(root, work, &body);
+}
+
+/// A foreground wait whose first queue read fails is not lost: the read is tried again at the next poll, and the wait
+/// gains the turn once the holder releases it.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_foreground_wait_whose_queue_read_fails_removes_its_entry() {
+async fn a_foreground_wait_keeps_its_entry_through_one_failed_queue_read() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   synthetic_queue_repo(root.path(), "main");
   let round_work = task_clone(root.path(), "round");
   let holder_work = task_clone(root.path(), "holder");
-  let site = land_queue::Site { worktree: round_work.clone() };
+  let site = land_queue::Site::new(round_work.clone());
   let round_head = head(&round_work);
   let main_tip = git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
-  let mut holder = land_queue::Claim::direct(&land_queue::Site { worktree: holder_work.clone() }, 720, &main_tip);
+  let mut holder = land_queue::Claim::direct(&land_queue::Site::new(holder_work.clone()), 720, &main_tip);
   assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
+  first_read_through_stub(
+    root.path(),
+    &round_work,
+    "echo 'fatal: Could not read from remote repository.' >&2; exit 128",
+  );
 
   let launch = "20261210T120000-4343-aa11bb";
   let mut run = Box::pin(land_queue::merge::acquire(
@@ -4005,17 +4029,112 @@ async fn a_foreground_wait_whose_queue_read_fails_removes_its_entry() {
     721,
     &round_head,
     1_795_000_000_000,
-    Duration::from_secs(30),
+    Duration::from_secs(10),
     CADENCE,
   ));
-  wait_for_entry(&site, launch, 721, &mut run).await;
-  let error = fail_reads_then(&round_work, &root.path().join("origin.git"), run).await;
+  wait_for_entry(&land_queue::Site::new(holder_work.clone()), launch, 721, &mut run).await;
+  holder.release().await.expect("the holder releases the turn");
+  let acquired = run.await.expect("the wait gains the turn after the failed read");
 
-  assert!(format!("{error:#}").contains("git ls-remote"), "{error:#}");
+  assert_eq!(acquired, land_queue::merge::Acquired::Held);
   let view = site.read().await.expect("the queue reads");
-  assert!(view.entry_of(721, launch).is_none(), "the failed wait removed its entry");
+  let (name, _) = view.entry_of(721, launch).expect("the wait keeps its entry");
+  assert!(view.turn.as_ref().is_some_and(|turn| turn.holder == name.refname()), "the wait holds the turn");
+}
+
+/// Reads that keep failing end the wait at its bound, with the last read error and no turn. The entry is never queued
+/// because the queue was never read, so the bound removes none.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_foreground_wait_whose_queue_reads_keep_failing_ends_at_its_bound_with_the_last_error() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  synthetic_queue_repo(root.path(), "main");
+  let round_work = task_clone(root.path(), "round");
+  let holder_work = task_clone(root.path(), "holder");
+  let site = land_queue::Site::new(round_work.clone());
+  let round_head = head(&round_work);
+  let main_tip = git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
+  let mut holder = land_queue::Claim::direct(&land_queue::Site::new(holder_work.clone()), 720, &main_tip);
+  assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
+  reads_through_stub(root.path(), &round_work, "echo 'fatal: Could not read from remote repository.' >&2; exit 128");
+
+  let launch = "20261210T120000-4343-aa11bb";
+  let started = Instant::now();
+  let acquired =
+    land_queue::merge::acquire(&site, launch, 722, &round_head, 1_795_000_000_000, Duration::from_secs(1), CADENCE)
+      .await
+      .expect("the wait ends at its bound, not with the read error");
+
+  assert!(started.elapsed() >= Duration::from_secs(1), "the wait ended before its bound");
+  let land_queue::merge::Acquired::BoundUnread { last_read_error: Some(last_read_error) } = acquired else {
+    panic!("the wait ends unread at its bound with its last read error, got {acquired:?}");
+  };
+  assert!(last_read_error.contains("Could not read from remote repository"), "{last_read_error}");
+  git_ok(&round_work, &["config", "--unset", "remote.origin.uploadpack"]);
+  let view = site.read().await.expect("the queue reads once the stub is gone");
+  assert!(view.entry_of(722, launch).is_none(), "the wait never queued an entry");
   assert!(view.turn.as_ref().is_some_and(|turn| turn.holder == holder.holder), "the holder keeps its turn");
   holder.release().await.expect("the holder releases the turn");
+}
+
+/// A queue read that hangs past its limit is a failed read: the wait keeps its entry and gains the turn at a later poll.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_foreground_wait_keeps_its_entry_through_one_timed_out_queue_read() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  synthetic_queue_repo(root.path(), "main");
+  let round_work = task_clone(root.path(), "round");
+  let holder_work = task_clone(root.path(), "holder");
+  let site = land_queue::Site::with_read_limit(round_work.clone(), Duration::from_millis(300));
+  let round_head = head(&round_work);
+  let main_tip = git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
+  let mut holder = land_queue::Claim::direct(&land_queue::Site::new(holder_work.clone()), 720, &main_tip);
+  assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
+  first_read_through_stub(root.path(), &round_work, "sleep 5");
+
+  let launch = "20261210T120000-4343-aa11bb";
+  let mut run = Box::pin(land_queue::merge::acquire(
+    &site,
+    launch,
+    723,
+    &round_head,
+    1_795_000_000_000,
+    Duration::from_secs(10),
+    CADENCE,
+  ));
+  wait_for_entry(&land_queue::Site::new(holder_work.clone()), launch, 723, &mut run).await;
+  holder.release().await.expect("the holder releases the turn");
+  let acquired = run.await.expect("the wait gains the turn after the timed-out read");
+
+  assert_eq!(acquired, land_queue::merge::Acquired::Held);
+}
+
+/// A refusal that is not a read failure, here the queue remote's permission error, ends the wait at once.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_foreground_wait_refused_by_the_queue_remote_ends_at_once() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  synthetic_queue_repo(root.path(), "main");
+  let round_work = task_clone(root.path(), "round");
+  let site = land_queue::Site::new(round_work.clone());
+  let round_head = head(&round_work);
+  reads_through_stub(root.path(), &round_work, "echo 'Permission denied (publickey).' >&2; exit 255");
+
+  let started = Instant::now();
+  let error = land_queue::merge::acquire(
+    &site,
+    "20261210T120000-4343-aa11bb",
+    724,
+    &round_head,
+    1_795_000_000_000,
+    Duration::from_secs(30),
+    CADENCE,
+  )
+  .await
+  .expect_err("the permission error ends the wait");
+
+  assert!(format!("{error:#}").contains("Permission denied"), "{error:#}");
+  assert!(started.elapsed() < Duration::from_secs(10), "the wait retried a permission error");
 }
 
 #[tokio::test]
@@ -4024,7 +4143,7 @@ async fn a_queued_merge_whose_queue_read_fails_while_it_waits_removes_its_entry(
   let root = tempfile::tempdir().expect("temporary directory is available");
   gated_repo(root.path(), "main");
   let work = task_clone(root.path(), "task");
-  let site = land_queue::Site { worktree: work.clone() };
+  let site = land_queue::Site::new(work.clone());
   let head = head(&work);
   let mut holder = land_queue::Claim::direct(&site, 612, &head);
   assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
@@ -4056,6 +4175,7 @@ async fn a_queued_merge_whose_queue_read_fails_while_it_waits_removes_its_entry(
     "true",
     ReadyDraftState,
     CADENCE,
+    Duration::from_secs(2),
   ));
   // The command renews its heartbeat only once it holds its claim and waits, so the entry moves off the sha the gate
   // wrote. The reads fail from then on.
@@ -4085,6 +4205,58 @@ async fn a_queued_merge_whose_queue_read_fails_while_it_waits_removes_its_entry(
   holder.release().await.expect("the holder releases the turn");
 }
 
+/// A queued merge whose first queue read fails is not lost: the read is tried again at the next poll, and the merge
+/// runs from the turn.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_queued_merge_keeps_its_entry_through_one_failed_queue_read() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  gated_repo(root.path(), "main");
+  let work = task_clone(root.path(), "task");
+  let site = land_queue::Site::new(work.clone());
+  let head = head(&work);
+  let mut holder = land_queue::Claim::direct(&site, 614, &head);
+  assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
+  let (owner, _log) = stub_owner(root.path(), &work, SESSION_QUEUED);
+  assert_eq!(
+    land_queue::merge::pr_merge_gate(
+      &site,
+      Some(&owner),
+      615,
+      "synthetic/synthetic",
+      false,
+      &head,
+      Some("true"),
+      None,
+      CADENCE,
+      5,
+    )
+    .await
+    .expect("the merge queues"),
+    land_queue::merge::MergeGate::Queued
+  );
+  holder.release().await.expect("the holder releases the turn");
+  first_read_through_stub(root.path(), &work, "echo 'fatal: Could not read from remote repository.' >&2; exit 128");
+
+  let marker = root.path().join("merged.marker");
+  let merge_cmd = format!("touch '{}'", marker.display());
+  let merged = land_queue::merge::run_pr_merge_queued(
+    &site,
+    &owner,
+    "synthetic/synthetic",
+    615,
+    &merge_cmd,
+    ReadyDraftState,
+    CADENCE,
+    Duration::from_secs(30),
+  )
+  .await
+  .expect("the queued merge keeps its entry through the failed read and runs");
+
+  assert_eq!(merged, 0, "the queued merge exits 0");
+  assert!(marker.exists(), "the queued merge ran its merge command");
+}
+
 /// Makes origin's reads fail while its pushes still reach it, then drives `run` to its end. The push URL keeps the
 /// release of the run's refs working, so the refs it removes are the ones it held when its read failed.
 async fn fail_reads_then<T, F>(worktree: &Path, origin: &Path, run: Pin<Box<F>>) -> anyhow::Error
@@ -4108,7 +4280,7 @@ async fn a_pr_merge_replaces_its_entry_when_the_head_changes() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   gated_repo(root.path(), "main");
   let work = task_clone(root.path(), "task");
-  let site = land_queue::Site { worktree: work.clone() };
+  let site = land_queue::Site::new(work.clone());
   let old_head = head(&work);
   let (owner, log) = stub_owner(root.path(), &work, SESSION_REPLACEMENT);
   let key = owner.token().expect("the session id names a token");
@@ -4175,7 +4347,7 @@ async fn a_refused_release_keeps_its_refs_and_reports_the_failure() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   gated_repo(root.path(), "main");
   let work = task_clone(root.path(), "task");
-  let site = land_queue::Site { worktree: work.clone() };
+  let site = land_queue::Site::new(work.clone());
   let sha = head(&work);
   let key = land_queue::owner_token(SESSION_REFUSED).expect("the session id names a token");
   let name = land_queue::EntryName::new(1_795_000_000_000, 701, &key);
@@ -4204,8 +4376,8 @@ async fn a_full_queue_cycle_pushes_only_text_the_leak_scan_passes() {
   synthetic_queue_repo(root.path(), "main");
   let land = task_clone(root.path(), "task-a");
   let merge = task_clone(root.path(), "merge-work");
-  let site_land = land_queue::Site { worktree: land.clone() };
-  let site_merge = land_queue::Site { worktree: merge.clone() };
+  let site_land = land_queue::Site::new(land.clone());
+  let site_merge = land_queue::Site::new(merge.clone());
   let base = git_async(&land, &["rev-parse", "origin/main"]).await.expect("origin's main reads");
   let sha_land = head(&land);
   let sha_merge = head(&merge);
@@ -4249,6 +4421,7 @@ async fn a_full_queue_cycle_pushes_only_text_the_leak_scan_passes() {
     "true",
     ReadyDraftState,
     CADENCE,
+    Duration::from_secs(30),
   )
   .await
   .expect("the queued merge runs");
@@ -4309,7 +4482,7 @@ async fn main_that_keeps_moving_past_five_rounds_releases_the_turn() {
     Err(error) => error,
   };
   assert!(format!("{error:#}").contains("kept moving past 5"), "{error:#}");
-  let view = land_queue::Site { worktree: work.clone() }.read().await.expect("the queue reads");
+  let view = land_queue::Site::new(work.clone()).read().await.expect("the queue reads");
   assert!(view.turn.is_none() && view.entries.is_empty(), "the give-up released the turn and the entry");
 }
 

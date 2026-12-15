@@ -99,7 +99,7 @@ async fn the_queued_push_gives_the_push_hook_the_landing_record() {
   );
   let head = git_in(&work, &["rev-parse", "HEAD"]);
 
-  let pushed = Site { worktree: work.clone() }
+  let pushed = Site::new(work.clone())
     .push(
       &[Change::Create { refname: "refs/heads/topic".to_string(), new: head }],
       &[(SCREENSHOTS_LANDING_ENV, "/synthetic/landing.json")],

@@ -25,7 +25,7 @@
 //! whose entry another client removed while its owner lives re-enters at its original key, which carries its CI pass
 //! time, so the queue order holds. The heartbeat module (`heartbeat`) owns the renewal, the re-entry and the read.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
@@ -36,9 +36,12 @@ use time::format_description::well_known::Rfc3339;
 use crate::git;
 use crate::github_api::run_gh;
 use crate::land::ci_gate::{PagedRead, ci_passed_at, read_check_runs};
+use crate::land_push::{PushRejection, push_rejection_kind};
 
 pub mod merge;
 mod owner;
+mod read;
+mod site;
 
 /// The turn ref. Git's receive-pack refuses a one-level name under `refs/`, so the turn sits one level deeper.
 pub const TURN_REF: &str = "refs/land-turn/main";
@@ -60,7 +63,6 @@ pub const ROUND_WAIT_BOUND_SECS: i64 = 780;
 pub const ROUND_TOOL_CALL_SECS: i64 = 900;
 /// Git's empty tree, the tree of every heartbeat commit.
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-const GIT_TIMEOUT: Duration = Duration::from_secs(60);
 const PUSH_TIMEOUT: Duration = Duration::from_secs(120);
 const READ_ATTEMPTS: usize = 3;
 /// How many pushes of one heartbeat are tried in a row when origin refuses each. Each try is a new heartbeat commit on
@@ -92,15 +94,11 @@ impl Cadence {
   }
 }
 
-/// The repository a queue lives in: the worktree whose `origin` holds the refs.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Site {
-  pub worktree: PathBuf,
-}
-
 /// The session that owns a waiting entry and its wake lives in `owner`, with its token, its pending triggers and the
 /// wake registration.
 pub use owner::{Owner, PendingWake, WAKE_MAX_WAIT_SECS, owner_token};
+use site::GIT_TIMEOUT;
+pub use site::Site;
 
 /// One waiting entry's name: its order time in milliseconds, the PR, and its owner key, which is a session's token
 /// or a merge's owner id as it is. The derived order is the queue order: earliest order time first, then the lower PR
@@ -293,17 +291,13 @@ impl Site {
     Ok(if ok { Pushed::Done } else { Pushed::Refused(err) })
   }
 
-  /// Every queue ref on origin, read with its heartbeat. The refs are fetched as objects with no local ref kept.
+  /// Every queue ref on origin, read with its heartbeat. The refs are fetched as objects with no local ref kept. A read
+  /// that fails for a reason a later read may clear ends with a `TransientRead`.
   async fn beats(&self) -> anyhow::Result<Vec<Beat>> {
     let mut last_error = String::new();
     for _ in 0..READ_ATTEMPTS {
-      let listed = git_ok(
-        &self.worktree,
-        &["ls-remote", REMOTE_NAME, TURN_REF, "refs/land-queue/*"],
-        GIT_TIMEOUT,
-        "git ls-remote",
-      )
-      .await?;
+      let listed =
+        self.read_remote(&["ls-remote", REMOTE_NAME, TURN_REF, "refs/land-queue/*"], "git ls-remote").await?;
       let refs: Vec<(String, String)> = listed
         .lines()
         .filter_map(|line| line.split_once('\t'))
@@ -314,8 +308,15 @@ impl Site {
       }
       let mut fetch = vec!["fetch", "--no-write-fetch-head", "--no-tags", "--quiet", REMOTE_NAME];
       fetch.extend(refs.iter().map(|(_, name)| name.as_str()));
-      let (ok, _, err) = git::git_stdout(&self.worktree, &fetch, GIT_TIMEOUT, "git fetch queue").await;
+      let (ok, _, err) = git::git_stdout(&self.worktree, &fetch, self.read_limit, "git fetch queue").await;
       if !ok {
+        // A timeout is not retried here: a poll of the wait reads again, and a refusal of permission ends the read.
+        if matches!(push_rejection_kind(&err), PushRejection::Auth | PushRejection::Timeout) {
+          return Err(read::read_failure(
+            format!("git fetch queue failed in {}: {err}", self.worktree.display()),
+            &err,
+          ));
+        }
         // A ref listed a moment ago may have been deleted since; the listing is read again.
         last_error = err;
         continue;
@@ -335,7 +336,10 @@ impl Site {
       }
       return Ok(beats);
     }
-    anyhow::bail!("the landing queue kept changing while it was read in {}: {last_error}", self.worktree.display())
+    Err(read::transient(format!(
+      "the landing queue kept changing while it was read in {}: {last_error}",
+      self.worktree.display()
+    )))
   }
 
   async fn beat_of(&self, sha: &str, refname: &str) -> anyhow::Result<Option<Beat>> {
@@ -382,12 +386,8 @@ impl Site {
     if git::git_rev_parse(&self.worktree, sha).await.as_deref() == Some(sha) {
       return Ok(());
     }
-    let (ok, _, err) =
-      git::git_stdout(&self.worktree, &["fetch", "--no-tags", "--quiet", REMOTE_NAME, sha], GIT_TIMEOUT, "git fetch")
-        .await;
-    if !ok {
-      anyhow::bail!("git fetch origin {sha} failed in {}: {err}", self.worktree.display());
-    }
+    let label = format!("git fetch origin {sha}");
+    self.read_remote(&["fetch", "--no-tags", "--quiet", REMOTE_NAME, sha], &label).await?;
     Ok(())
   }
 
@@ -871,14 +871,6 @@ pub async fn turn_step(claim: &mut Claim, cadence: Cadence) -> anyhow::Result<St
     return Ok(Step::Held);
   }
   Ok(Step::Waiting)
-}
-
-/// Polls until the claim holds the turn.
-pub async fn wait_for_turn(claim: &mut Claim, cadence: Cadence) -> anyhow::Result<()> {
-  while turn_step(claim, cadence).await? == Step::Waiting {
-    tokio::time::sleep(cadence.poll).await;
-  }
-  Ok(())
 }
 
 /// The CI pass time of a head sha in milliseconds: the latest completed check run on it, or `now` when none completed.

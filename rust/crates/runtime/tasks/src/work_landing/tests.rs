@@ -1,11 +1,12 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use charliebot_store::run_records::RunRecord;
 use serde_json::json;
 
 use super::landing_for_work;
+use crate::land::{LandingRecord, STATE_LANDED, write_landing_record};
 
 fn git(dir: &Path, args: &[&str]) -> String {
   let output = Command::new("git")
@@ -70,6 +71,154 @@ async fn a_work_run_that_committed_on_another_branch_names_that_branch() {
   assert!(
     landing.reason.contains("assigned branch feature"),
     "the refusal names the assigned branch: {}",
+    landing.reason
+  );
+}
+
+const GITHUB_ORIGIN: &str = "https://github.com/synthetic/synthetic.git";
+
+/// A repository whose origin reads as a GitHub repository, since a landing names its repository by the origin URL. The
+/// URL is rewritten to a bare repository in `root`, so fetches and pushes stay local. `main` holds one commit and is
+/// pushed.
+fn github_repo(root: &Path) -> PathBuf {
+  let origin = root.join("origin.git");
+  fs::create_dir(&origin).expect("the origin directory is created");
+  git(&origin, &["init", "-q", "--bare", "--initial-branch=main"]);
+  let repo = root.join("repo");
+  fs::create_dir(&repo).expect("the repository directory is created");
+  git(&repo, &["init", "-q", "-b", "main"]);
+  commit(&repo, "base.txt", "base\n");
+  git(&repo, &["remote", "add", "origin", GITHUB_ORIGIN]);
+  let rewrite = format!("url.{}.insteadOf", origin.display());
+  git(&repo, &["config", rewrite.as_str(), GITHUB_ORIGIN]);
+  git(&repo, &["push", "-q", "-u", "origin", "main"]);
+  repo
+}
+
+/// The task branch a continuation starts from: one commit past main, published as `charliebot/task-parent`. Returns the
+/// sha of that commit, the inherited commit.
+fn publish_task_branch(repo: &Path) -> String {
+  git(repo, &["switch", "-q", "-c", "charliebot/task-parent"]);
+  commit(repo, "inherited.txt", "inherited\n");
+  let inherited = git(repo, &["rev-parse", "HEAD"]);
+  git(repo, &["push", "-q", "origin", "charliebot/task-parent"]);
+  git(repo, &["switch", "-q", "main"]);
+  inherited
+}
+
+/// The work run of a continuation whose assigned branch starts from the published task branch and adds no commit, the
+/// state a work run leaves when it does nothing.
+fn continuation_work_run(repo: &Path) -> RunRecord {
+  git(repo, &["fetch", "-q", "origin"]);
+  git(repo, &["branch", "charliebot/task-continuation", "origin/charliebot/task-parent"]);
+  work_run_on(repo, "charliebot/task-continuation")
+}
+
+fn work_run_on(repo: &Path, branch: &str) -> RunRecord {
+  serde_json::from_value(json!({
+    "id": "work-run",
+    "session_id": "synthetic-task",
+    "kind": "work",
+    "repo_path": repo.display().to_string(),
+    "base_branch": "origin/main",
+    "branch_name": branch,
+    "worktree_path": repo.display().to_string(),
+  }))
+  .expect("the run record parses")
+}
+
+fn landed_record(sha: &str) -> LandingRecord {
+  LandingRecord {
+    state: STATE_LANDED.to_string(),
+    repo: "synthetic/synthetic".to_string(),
+    base: "main".to_string(),
+    sha: sha.to_string(),
+    pr_url: None,
+    checks: Vec::new(),
+    head_pushed_at: None,
+    ci_passed_at: None,
+    pushed_at: None,
+    rebase_retries: 0,
+    queue_ref: None,
+    base_before: None,
+    fix_rounds: 0,
+    prior_write: None,
+    new_failures: None,
+    screenshot_check: None,
+    error: None,
+  }
+}
+
+/// The review's landing of the inherited commit: main takes it as a patch (a new sha), and the session's record names
+/// the landed sha. Returns that sha.
+fn land_inherited_commit(repo: &Path, session_dir: &Path, inherited: &str) -> String {
+  git(repo, &["switch", "-q", "main"]);
+  git(repo, &["cherry-pick", inherited]);
+  let landed = git(repo, &["rev-parse", "HEAD"]);
+  git(repo, &["push", "-q", "origin", "main"]);
+  write_landing_record(session_dir, &landed_record(&landed)).expect("the landing record is written");
+  landed
+}
+
+/// A continuation that adds no commit of its own, but whose task branch holds an inherited commit: the review landed
+/// that commit on main, so the work is delivered at the sha main holds.
+#[tokio::test]
+async fn a_continuation_that_adds_no_commit_delivers_the_inherited_commit_the_review_landed() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let repo = github_repo(root.path());
+  let inherited = publish_task_branch(&repo);
+  let work = continuation_work_run(&repo);
+  let session_dir = root.path().join("session");
+  fs::create_dir(&session_dir).expect("the session directory is created");
+  let landed = land_inherited_commit(&repo, &session_dir, &inherited);
+
+  let landing = landing_for_work(&work, &session_dir).await.expect("the check runs");
+
+  assert_eq!(
+    landing.delivered.as_ref().map(|(_, commit, _)| commit.as_str()),
+    Some(landed.as_str()),
+    "the landed commit is delivered: {}",
+    landing.reason
+  );
+  assert_eq!(landing.on_main.as_deref(), Some(landed.as_str()));
+}
+
+/// A branch from main that adds no commit is refused even when main holds a landing record: a record never makes an
+/// empty branch delivered.
+#[tokio::test]
+async fn a_branch_from_main_that_adds_no_commit_is_refused_even_when_a_landing_is_recorded() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let repo = github_repo(root.path());
+  git(&repo, &["branch", "charliebot/task-empty", "origin/main"]);
+  let work = work_run_on(&repo, "charliebot/task-empty");
+  let session_dir = root.path().join("session");
+  fs::create_dir(&session_dir).expect("the session directory is created");
+  let main = git(&repo, &["rev-parse", "origin/main"]);
+  write_landing_record(&session_dir, &landed_record(&main)).expect("the landing record is written");
+
+  let landing = landing_for_work(&work, &session_dir).await.expect("the check runs");
+
+  assert_eq!(landing.delivered, None);
+  assert!(landing.reason.contains("made no commit on charliebot/task-empty"), "the refusal: {}", landing.reason);
+}
+
+/// A continuation whose inherited commit the review never landed is refused: the work is not on main, so it is not
+/// delivered.
+#[tokio::test]
+async fn a_continuation_whose_review_recorded_no_landing_is_refused() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let repo = github_repo(root.path());
+  publish_task_branch(&repo);
+  let work = continuation_work_run(&repo);
+  let session_dir = root.path().join("session");
+  fs::create_dir(&session_dir).expect("the session directory is created");
+
+  let landing = landing_for_work(&work, &session_dir).await.expect("the check runs");
+
+  assert_eq!(landing.delivered, None);
+  assert!(
+    landing.reason.contains("holds no landing record"),
+    "the refusal names the missing record: {}",
     landing.reason
   );
 }

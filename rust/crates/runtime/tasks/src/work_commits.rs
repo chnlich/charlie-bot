@@ -1,9 +1,11 @@
 //! The commits a work run delivered: counted once when its review run starts, and read back by `charliebot land`.
 //!
-//! The count is the commits the task branch adds after its reflog's creation point. A base that moves forward after
-//! the branch was created does not change that start point, even when it advances to include a branch commit. The count
-//! is stored on the review run's record as `work_commits`. The review prompt and the landing caller check
-//! (`landing_caller`) read that field and never count again.
+//! The count is the commits the work branch delivers to its base (`work_branch::delivered_commit_count`): the commits
+//! it adds after its reflog's creation point, or, for a branch started from a task branch that adds none, the
+//! inherited commits that the base does not hold yet. A base that moves forward after the branch was created does not
+//! change that start point, even when it advances to include a branch commit. The count is stored on the review run's
+//! record as `work_commits`. The review prompt and the landing caller check (`landing_caller`) read that field and
+//! never count again, so a later landing of the inherited commits does not change the count.
 
 use std::path::Path;
 
@@ -12,7 +14,7 @@ use charliebot_store::control_events;
 use charliebot_store::run_records::RunRecord;
 use charliebot_store::{Store, StoreError, StoreResult};
 
-use crate::git;
+use crate::{git, review_text, work_branch};
 
 /// The stable record id of a work run's first review attempt. Every later review run of that work run reads its count
 /// from this record.
@@ -67,9 +69,11 @@ pub(crate) async fn work_commits_for_review(
   let creation = git::git_branch_creation_point(Path::new(repo_path), branch)
     .await
     .with_context(|| format!("reading the creation point of work run {} on base {base}", work_run.id))?;
-  let range = format!("{creation}..{branch}");
-  let count = git::git_rev_list_count_checked(Path::new(repo_path), &range).await?;
-  u64::try_from(count).map(Some).with_context(|| format!("git counted {count} commits in {range}"))
+  let target = review_text::review_landing_target(base);
+  let count = work_branch::delivered_commit_count(Path::new(repo_path), branch, &target, &creation).await?;
+  u64::try_from(count)
+    .map(Some)
+    .with_context(|| format!("git counted {count} delivered commits of work run {}", work_run.id))
 }
 
 #[cfg(test)]
@@ -117,16 +121,49 @@ mod tests {
   }
 
   fn work_run(repo: &Path) -> RunRecord {
+    work_run_on(repo, "task")
+  }
+
+  fn work_run_on(repo: &Path, branch: &str) -> RunRecord {
     serde_json::from_value(json!({
       "id": "work-run",
       "session_id": "task-session",
       "kind": "work",
       "repo_path": repo.display().to_string(),
       "base_branch": "main",
-      "branch_name": "task",
+      "branch_name": branch,
       "worktree_path": repo.display().to_string(),
     }))
     .expect("the work run record parses")
+  }
+
+  #[tokio::test]
+  #[ignore = "integration"]
+  async fn a_continuation_that_adds_no_commit_counts_the_inherited_commit_until_main_holds_it() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let repo = repo_with_task_branch(root.path());
+    git(&repo, &["checkout", "-q", "task"]);
+    commit(&repo, "inherited.txt");
+    let inherited = git(&repo, &["rev-parse", "HEAD"]);
+    git(&repo, &["push", "-q", "origin", "task:charliebot/task-parent"]);
+    git(&repo, &["fetch", "-q", "origin"]);
+    git(&repo, &["branch", "charliebot/task-continuation", "origin/charliebot/task-parent"]);
+    let run = work_run_on(&repo, "charliebot/task-continuation");
+    assert_eq!(
+      work_commits_for_review(&run, None).await.expect("the count runs"),
+      Some(1),
+      "the inherited commit is not on main, so the review may land it"
+    );
+
+    git(&repo, &["checkout", "-q", "main"]);
+    git(&repo, &["cherry-pick", &inherited]);
+    git(&repo, &["push", "-q", "origin", "main"]);
+
+    assert_eq!(
+      work_commits_for_review(&run, None).await.expect("the count runs"),
+      Some(0),
+      "main holds the inherited commit as a patch-equivalent, so nothing is unlanded"
+    );
   }
 
   #[tokio::test]

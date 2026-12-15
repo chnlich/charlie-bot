@@ -7,8 +7,9 @@
 //! this call (`landing_caller`), so the record is the review's approval of exactly that commit.
 //!
 //! `approved_branch` is the completion side. A branch delivery completes its task only while all of these hold: the
-//! record's state is `approved-not-landed`, the task branch still points at the recorded commit, the branch adds a
-//! commit past its creation point, and origin's task branch holds the recorded commit after a fetch. So a completed
+//! record's state is `approved-not-landed`, the task branch still points at the recorded commit, the branch delivers a
+//! commit (one past its creation point, or an inherited commit of the task branch it started from that the base does
+//! not hold), and origin's task branch holds the recorded commit after a fetch. So a completed
 //! repo implement task has either a landing verified on its base, or an approved commit verified on its published
 //! task branch. The completion evidence says which (an `approved:` ref in place of a `landed:` one), and so does the
 //! report the delegator receives (`expected_outputs::assess`). Every read is of git and of the record, so a server
@@ -102,10 +103,13 @@ pub(crate) async fn approved_branch(
   work_run: &RunRecord,
   session_dir: &Path,
 ) -> anyhow::Result<(Option<(String, String, String)>, String)> {
-  let (Some(repo_path), Some(branch_name), Some(worktree_path)) =
-    (work_run.repo_path.as_deref(), work_run.branch_name.as_deref(), work_run.worktree_path.as_deref())
-  else {
-    return Ok((None, format!("work run {} records no repo, branch and worktree to verify", work_run.id)));
+  let (Some(repo_path), Some(branch_name), Some(base_branch), Some(worktree_path)) = (
+    work_run.repo_path.as_deref(),
+    work_run.branch_name.as_deref(),
+    work_run.base_branch.as_deref(),
+    work_run.worktree_path.as_deref(),
+  ) else {
+    return Ok((None, format!("work run {} records no repo, branch, base and worktree to verify", work_run.id)));
   };
   let refuse = |reason: String| Ok((None, format!("the task spec declares branch delivery, and {reason}")));
   let repo = Path::new(repo_path);
@@ -116,8 +120,10 @@ pub(crate) async fn approved_branch(
     Ok(creation) => creation,
     Err(error) => return refuse(format!("the creation point of branch {branch_name} cannot be read: {error:#}")),
   };
-  // A run that made no commit is no approval gap: its own reason is the fact to report, so it is judged first.
-  match git::git_rev_list_count_checked(repo, &format!("{creation}..{tip}")).await {
+  // A run that made no commit is no approval gap: its own reason is the fact to report, so it is judged first. The base
+  // does not move in a branch delivery, so the inherited commits a task branch started from still count here.
+  let target = review_text::review_landing_target(base_branch);
+  match work_branch::delivered_commit_count(repo, branch_name, &target, &creation).await {
     Ok(0) => {
       let reason = work_branch::no_commit_reason(Path::new(worktree_path), branch_name, &tip, &creation).await?;
       return refuse(reason);

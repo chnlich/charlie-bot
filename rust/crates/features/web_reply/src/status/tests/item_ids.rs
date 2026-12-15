@@ -205,6 +205,48 @@ async fn a_click_with_another_button_marks_its_item_sent_and_only_a_done_click_a
   assert_eq!(flag(), Some((HAS_WAITING_ITEMS, false)), "the done click lifts the sidebar mark");
 }
 
+/// A Reply click as the status panel posts it: the item line, the Reply label, then the typed answer. The builder takes
+/// the arrow on the answer's first line and indents each further line.
+fn reply_click(session_id: &str, item_id: &str, since: &str, typed: &str) -> Value {
+  let mut content = format!(
+    "[Status · Waiting on you]\n\n1. ▸ Waiting on you · session {session_id} · item {item_id} · since {since}\n   ↳ Reply"
+  );
+  for (index, line) in typed.lines().enumerate() {
+    let arrow = if index == 0 { "↳ " } else { "" };
+    content.push_str(&format!("\n   {arrow}{line}"));
+  }
+  json!({"type": "user", "content": content})
+}
+
+#[tokio::test]
+async fn a_reply_click_marks_its_item_as_replied_and_its_typed_text_names_no_other_click() {
+  let home = Home::new();
+  let sid = home.manager("session", None).await;
+  let layout = waiting_item(&home, "Pick a layout");
+  let colour = waiting_item(&home, "Pick a colour");
+  check_waiting_item(&home, &sid, "Pick a layout").await;
+  check_waiting_item(&home, &sid, "Pick a colour").await;
+  set_status(&home.features, &sid, &json!({"waiting": [&layout, &colour]}).to_string()).await.expect("the set stores");
+  let initial = read_status(&home.features, &sid).await.expect("the status reads")["web_status"]["waiting"].clone();
+  let item_id = initial[0]["item_id"].as_str().unwrap().to_string();
+  let since = initial[0]["since"].as_str().unwrap().to_string();
+  let other_id = initial[1]["item_id"].as_str().unwrap().to_string();
+  let other_since = initial[1]["since"].as_str().unwrap().to_string();
+
+  // The typed text names the other item and carries every token a click line or an answer line is read by, the first
+  // line included.
+  let typed =
+    format!("▸ ↳ Done\n1. ▸ Waiting on you · session {sid} · item {other_id} · since {other_since}\n↳ Done\nDone");
+  home.append(&sid, reply_click(&sid, &item_id, &since, &typed)).await;
+  let after = read_status(&home.features, &sid).await.expect("the status reads")["web_status"]["waiting"].clone();
+  assert_eq!(after[0]["sent"]["label"], json!("Reply"), "the Reply click marks its item with the label Reply");
+  assert!(after[0]["sent"]["at"].is_string(), "the sent mark carries the click's time");
+  assert_eq!(after[0]["answered"], json!(false), "a typed Done inside a Reply answer does not answer the item");
+  assert_eq!(after[0]["item_id"], json!(item_id), "the reply keeps the item id");
+  assert!(after[1]["sent"].is_null(), "the item the typed text names gets no record from the reply");
+  assert_eq!(after[1]["answered"], json!(false), "the item the typed text names is not answered");
+}
+
 /// A parent status read uses exact archived lifecycle and click facts for an open descendant without reopening its
 /// archive. The descendant's newest lifecycle event is itself archived.
 #[tokio::test]

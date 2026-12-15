@@ -13,9 +13,10 @@
 // The session's own status, item ids and answered marks come from GET /api/internal/web/status. The descendant and
 // child rows use the same read, fetched at open and after status notifications.
 //
-// The shortcut buttons (Explain and Rewrite on each own item, Consolidate on the list, Update on the Now line) and the
-// Status click's undo window and post live in chat/status-shortcuts.js. This file draws them through short calls and
-// hands that module its redraw and its status read through StatusShortcuts.wire.
+// The shortcut buttons (Reply, Explain and Rewrite on each own item, Consolidate on the list, Update on the Now line),
+// the Status click's undo window and post, and each item's reply box live in chat/status-shortcuts.js. This file draws
+// them through short calls and hands that module its redraw, its status read and its release of a held redraw through
+// StatusShortcuts.wire. A redraw waits while a reply box holds the reader's typing (isPanelHeld).
 (function() {
   const Chat = globalThis.Chat;
 
@@ -415,7 +416,7 @@
     const click = own
       ? {sessionId, itemId: item.item_id, since: item.since, answers: [DONE_ANSWER], text: item.text}
       : null;
-    const shortcuts = own ? StatusShortcuts.itemButtons(sessionId, item) : null;
+    const shortcuts = own ? StatusShortcuts.itemButtons(sessionId, item, true) : null;
     el.appendChild(itemLine(item.text, item, item.link, click, item.answered === true, shortcuts));
     if (own) for (const node of StatusShortcuts.itemAfterLine(sessionId, item)) el.appendChild(node);
     const notice = own ? itemNotice(sessionId, item.item_id) : null;
@@ -445,7 +446,7 @@
     const click = own
       ? {sessionId: panelSessionId, itemId: own.item_id, since: own.since, answers: [DONE_ANSWER], text: own.text}
       : null;
-    const shortcuts = own ? StatusShortcuts.itemButtons(panelSessionId, own) : null;
+    const shortcuts = own ? StatusShortcuts.itemButtons(panelSessionId, own, false) : null;
     el.appendChild(itemLine(row.text, row, row.link, click, Boolean(own) && own.answered === true, shortcuts));
     if (own) for (const node of StatusShortcuts.itemAfterLine(panelSessionId, own)) el.appendChild(node);
     const notice = own ? itemNotice(panelSessionId, own.item_id) : null;
@@ -573,12 +574,14 @@
     column.className = 'min-w-0 flex-1 space-y-1 status-waiting-column';
     for (const node of StatusShortcuts.targetStrips('list', panelSessionId)) column.appendChild(node);
     const plain = plainItems(storedItems);
-    if (!plain.length && !derivedItems.length && !loginRows.length) {
+    const orphans = StatusShortcuts.orphanReplies(panelSessionId);
+    if (!plain.length && !derivedItems.length && !loginRows.length && !orphans.length) {
       const nothing = textSpan('text-slate-400', 'Nothing');
       nothing.dataset.waitingEmpty = 'true';
       column.appendChild(nothing);
     }
     for (const item of plain) column.appendChild(waitingItem(item, panelSessionId, true));
+    for (const node of orphans) column.appendChild(node);
     for (const item of derivedItems) column.appendChild(waitingItem(item, panelSessionId, false));
     for (const row of loginRows) column.appendChild(loginItem(row));
     for (const entry of pendingForSession(panelSessionId)) {
@@ -611,7 +614,9 @@
     if (!panelStatus) {
       el.appendChild(noStatusRow());
       const held = derivedFor(panelSessionId);
-      if (held.length || panelLogins.length || pendingForSession(panelSessionId).length || panelHeaderNotice) {
+      const hasItemRows = held.length || panelLogins.length || pendingForSession(panelSessionId).length
+        || panelHeaderNotice || StatusShortcuts.hasOpenReply(panelSessionId);
+      if (hasItemRows) {
         el.appendChild(waitingRow([], held, panelLogins));
       }
     } else {
@@ -628,14 +633,17 @@
   // The panel redraws on every status update, and the badge and the sidebar mark follow the same state. The panel
   // may be hidden while Status is not selected. Its content stays current, so selecting it shows the newest state.
   // A redraw replaces every control of the panel, so a control replaced between a pointer's press and its release gets
-  // no click. A redraw that arrives while a pointer is held on the panel waits for the hold to end (see endHold).
+  // no click, and a reply box's typing would be replaced with it. A redraw that arrives while a reason holds it waits
+  // for the reason to end (see endHold, and StatusShortcuts.typingInReply for the reply box).
   const TOUCH_CLICK_WAIT_MS = 300;
   const heldPointers = new Set();
   let redrawWaiting = false;
   let touchClickTimer = null;
 
+  // The reasons that hold the redraw: a primary press on the panel, a touch tap's delayed click, and the reader typing
+  // in a reply box. A page that becomes hidden ends the typing reason, since its focus leaves the page.
   function isPanelHeld() {
-    return heldPointers.size > 0 || touchClickTimer !== null;
+    return heldPointers.size > 0 || touchClickTimer !== null || StatusShortcuts.typingInReply();
   }
 
   function renderPanel() {
@@ -816,7 +824,7 @@
     refreshSessionStatusPanel();
   });
 
-  StatusShortcuts.wire({render: renderPanel, refresh: refreshSessionStatusPanel});
+  StatusShortcuts.wire({render: renderPanel, refresh: refreshSessionStatusPanel, release: scheduleHeldRedraw});
 
   Chat.wire({
     openSessionStatusPanel,

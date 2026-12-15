@@ -171,6 +171,11 @@ const EXCEPTIONS = [
   ...byFile('rust/crates/features/web_reply/src/status/tests.rs', [
     ['us · Waiting on you]\\n1. ▸ Waiting on you · session {session_id} ·', CHAT_TEXT_REASON],
   ]),
+  ...byFile('rust/crates/features/web_reply/src/status/tests/item_ids.rs', [
+    ['1. ▸ Waiting on you · session {session_id} · item {item_id} · since {since}\\n   ↳ Reply"', CHAT_TEXT_REASON],
+    ['let arrow = if index == 0 { "↳ " } else { "" };', CHAT_TEXT_REASON],
+    ['"▸ ↳ Done\\n1. ▸ Waiting on you · session {sid} · item {other_id} · since {other_since}\\n↳ Done\\nDone"', CHAT_TEXT_REASON],
+  ]),
   ...byFile('rust/crates/infra/compat/src/jinja.rs', [
     ['"caf\\u{e9} \\u{2014} \\u{4e2d}\\u{6587} \\u{1f600}",', TEST_DATA_REASON],
     ['"\\u{4e2d}<a href=\\"x\\">&\'\\u{1f600}\\\\', TEST_DATA_REASON],

@@ -699,10 +699,11 @@ body { overscroll-behavior: none; }
    buttons or their sent marks, and its Open link). Each button and sent mark is as wide as its own label, so a click
    changes the width of the one label it replaces and no other. The column the items sit in is a size container, so the
    placement follows the column's width and never the item's state.
-   The boundary is 671 px of column, from the widest state the page draws: the 16 px checkbox, three 8 px gaps, the
+   The boundary is 722 px of column, from the widest state the page draws: the 16 px checkbox, three 8 px gaps, the
    280 px text floor, the widest age "at least 999d" (79.3 px), and the actions "Explain sent · 999d ago" (155.8 px),
-   "Rewrite" (59.4 px) and Open (47.9 px) with two 4 px gaps (271.1 px). That sums to 670.4 px, rounded up. At 671 px and
-   wider the actions sit at the line's end after the age and the text keeps 280 px in that state. Narrower, the text
+   "Reply" (47.2 px), "Rewrite" (59.4 px) and Open (47.9 px) with three 4 px gaps (322.3 px). That sums to 721.6 px,
+   rounded up; "Rewrite sent · 999d ago" (157.2 px) with "Explain" (57.9 px) sums to the same within 0.1 px. At 722 px
+   and wider the actions sit at the line's end after the age and the text keeps 280 px in that state. Narrower, the text
    keeps the line and the age, and the actions take a row under it, lined up with the text (the checkbox's 16 px and its
    8 px gap are the indent). The 20 px buttons hang 2 px past the 16 px text line at the end, so the row keeps the height
    it has without them. */
@@ -710,7 +711,12 @@ body { overscroll-behavior: none; }
 .status-item-line { display: flex; align-items: flex-start; column-gap: 0.5rem; }
 .status-item-line > .status-item-text { flex: 0 1 auto; min-width: 0; }
 .status-item-actions { display: flex; align-items: center; gap: 0.25rem; flex: none; margin-block: -0.125rem; }
-@container status-waiting (max-width: 670.99px) {
+/* An own item's reply box sits under the item's line, lined up with the text past the 16 px checkbox and its 8 px gap.
+   It is at most 45 rem wide, so a wide column keeps the box near the text it answers. */
+.status-item-reply { margin: 0.375rem 0 0.375rem 1.5rem; max-width: 45rem; }
+.status-item-reply textarea { min-height: 3.25rem; }
+.status-item-reply-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: 0.375rem; }
+@container status-waiting (max-width: 721.99px) {
   .status-item-line { flex-wrap: wrap; row-gap: 0.25rem; }
   .status-item-line > .status-item-text { flex: 1 1 0%; }
   .status-item-line > .status-item-actions { flex-basis: 100%; margin-block: 0; }
@@ -720,17 +726,19 @@ body { overscroll-behavior: none; }
    tall with 13 px text and 11 px of padding each side, the size the approved touch demo draws: an item's Explain and
    Rewrite and their sent marks, the list's Consolidate and the status's Update, each in its plain, greyed and sent
    forms. The actions group keeps 8 px between neighbours and wraps inside the item when it is wider than the item.
-   The placement boundary is 714 px of column, from the widest state the touch page draws: the 16 px checkbox, three
-   8 px gaps, the 280 px text floor, the widest age "at least 999d" (79.3 px), and the actions with two 8 px gaps. The
-   wider actions are "Rewrite sent · 999d ago" (179.1 px) beside Explain (71.6 px) and Open (47.9 px), or "Explain
-   sent · 999d ago" (177.6 px) beside Rewrite (73.1 px) and Open: both sum to 314.6 px. The total is 713.9 px. */
+   The placement boundary is 782 px of column, from the widest state the touch page draws: the 16 px checkbox, three
+   8 px gaps, the 280 px text floor, the widest age "at least 999d" (79.3 px), and the actions with three 8 px gaps.
+   The wider actions are "Rewrite sent · 999d ago" (179.1 px) beside Reply (60 px), Explain (71.6 px) and Open
+   (47.9 px), or "Explain sent · 999d ago" (177.6 px) beside Reply, Rewrite (73.1 px) and Open: both sum to 382.6 px.
+   The total is 781.9 px, rounded up. Under the text the group takes the column's width, so a column narrower than
+   383 px (the 859 and 411 windows) wraps it: in the worst sent state Open then takes a second row. */
 @media (hover: none) {
   [data-shortcut-target] [data-shortcut-label],
   [data-shortcut-target] [data-sent-mark] {
     height: 28px; font-size: 0.8125rem; padding-left: 0.6875rem; padding-right: 0.6875rem;
   }
   .status-item-actions { flex-wrap: wrap; gap: 0.5rem; }
-  @container status-waiting (max-width: 713.99px) {
+  @container status-waiting (max-width: 781.99px) {
     .status-item-line { flex-wrap: wrap; row-gap: 0.25rem; }
     .status-item-line > .status-item-text { flex: 1 1 0%; }
     .status-item-line > .status-item-actions { flex-basis: 100%; margin-block: 0; }

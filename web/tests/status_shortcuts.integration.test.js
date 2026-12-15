@@ -141,7 +141,10 @@ function pageHtml({mobile, status}) {
     }
     if (String(url).startsWith('/api/chat/')) {
       window.__posts.push({url: String(url), body: JSON.parse(options.body)});
-      return {ok: true, status: 202, json: async () => ({})};
+      // A check makes the next posts fail: window.__postStatus names their HTTP status, window.__postFailure 'network'
+      // rejects them as a dropped connection does.
+      if (window.__postFailure === 'network') throw new TypeError('Failed to fetch');
+      return {ok: true, status: window.__postStatus || 202, json: async () => ({})};
     }
     return {ok: true, status: 200, json: async () => []};
   };
@@ -327,8 +330,8 @@ test('a local page answers its navigation at once in the test browser', async ()
 test('Explain waits its undo window; Undo sends nothing; the send is one message in the section 3 format', async () => {
   await withStatusPanel(async (page) => {
     assert.deepEqual(await page.evaluate(`Array.from(document.querySelectorAll(${JSON.stringify(
-      ITEM_BUTTONS + ' [data-shortcut-label]')})).map((b) => b.dataset.shortcutLabel)`), ['Explain', 'Rewrite'],
-    'the own item carries Explain, then Rewrite');
+      ITEM_BUTTONS + ' [data-shortcut-label]')})).map((b) => b.dataset.shortcutLabel)`),
+    ['Reply', 'Explain', 'Rewrite'], 'the own item carries Reply, then Explain, then Rewrite');
     assert.equal(await page.evaluate(
       'document.querySelectorAll("[data-child-item] [data-shortcut-label]").length'), 0,
     'a child item carries no button');
@@ -449,6 +452,294 @@ test('an item that changes inside the undo window sends nothing and leaves a not
     assert.equal(await page.evaluate(
       'Array.from(document.querySelectorAll("[data-shortcut-notice]")).map((n) => n.textContent).join("|")'),
     'Not sent: the item changed before the send', 'the notice names the reason');
+  });
+});
+
+// The reply box's parts, as selectors. The box is the reply region of the item.
+const REPLY_INPUT = '[data-reply-input]';
+const REPLY_BOX = '[data-shortcut-target="reply"]';
+const OWN_REFERENCE = `Waiting on you · session ${PARENT} · item ${OWN_ID} · since ${SINCE}`;
+
+// The Reply message for one item: the header, the reference line, the Reply label, then the typed text. The first line
+// of the text takes the arrow and each further line is indented three spaces, as the click builder writes it.
+function replyMessage(reference, text) {
+  const [first, ...rest] = text.split('\n');
+  const answer = [`   ↳ ${first}`, ...rest.map((line) => `   ${line}`)];
+  return [HEADER, '', `1. ▸ ${reference}`, '   ↳ Reply', ...answer].join('\n');
+}
+
+// The value of the open reply box's field, or null when no box is open.
+function replyText(page) {
+  return page.evaluate(`(() => { const box = document.querySelector(${JSON.stringify(REPLY_INPUT)});
+    return box ? box.value : null; })()`);
+}
+
+// Types into the open reply box as the reader's keys do: the field's value, then the input event the box reads.
+function typeReply(page, text) {
+  return page.evaluate(`(() => {
+    const box = document.querySelector(${JSON.stringify(REPLY_INPUT)});
+    box.value = ${JSON.stringify(text)};
+    box.dispatchEvent(new Event('input'));
+  })()`);
+}
+
+// Presses a key in the open reply box: the keydown the box's handler reads.
+function pressInReply(page, init) {
+  return page.evaluate(`document.querySelector(${JSON.stringify(REPLY_INPUT)}).dispatchEvent(
+    new KeyboardEvent('keydown', ${JSON.stringify({bubbles: true, cancelable: true, ...init})}))`);
+}
+
+// Opens the own item's reply box and waits for it to appear.
+async function openReplyBox(page) {
+  await clickButton(page, ITEM_BUTTONS, 'Reply');
+  await waitForSelector(page, REPLY_INPUT);
+}
+
+test('Reply opens a box under the item with the cursor in it; Send posts at once, with no undo strip or timer', async () => {
+  await withStatusPanel(async (page) => {
+    assert.equal(await page.evaluate(
+      'document.querySelectorAll("[data-child-item] [data-shortcut-label=\\"Reply\\"]").length'), 0,
+    'a child item carries no Reply');
+
+    await openReplyBox(page);
+    await sleep(50);
+    assert.equal(await page.evaluate(
+      `document.activeElement === document.querySelector(${JSON.stringify(REPLY_INPUT)})`), true,
+    'the cursor is in the box');
+    assert.equal(await page.evaluate(
+      `document.querySelector(${JSON.stringify(REPLY_INPUT)}).closest(${JSON.stringify(OWN_ITEM)}) !== null`), true,
+    'the box sits under the item');
+    assert.equal((await buttonState(page, ITEM_BUTTONS, 'Reply')).disabled, true,
+      'the Reply button greys while its box is open');
+
+    await typeReply(page, 'Yes, take it');
+    await clickButton(page, REPLY_BOX, 'Send');
+    const posts = await page.evaluate('window.__posts');
+    assert.equal(posts.length, 1, 'Send posts before the call returns: no timer stands between the click and the post');
+    assert.equal(posts[0].url, '/api/chat/' + PARENT + '/message', 'the message goes to the item owner');
+    assert.equal(posts[0].body.content, replyMessage(OWN_REFERENCE, 'Yes, take it'),
+      'the message is the header, the reference line, the Reply label and the typed text');
+    assert.equal(await page.evaluate('document.querySelectorAll("[data-undo-strip]").length'), 0,
+      'a reply shows no undo strip');
+    assert.equal(await replyText(page), null, 'the box closes once the message is sent');
+
+    // The server then marks the item with the Reply label: the grey mark stands in place of the button.
+    await sleep(100);
+    await page.evaluate(`status.web_status.waiting[0].sent = {label: 'Reply', at: new Date().toISOString()};
+      window.__status.refreshSessionStatusPanel()`);
+    await sleep(200);
+    assert.equal(await page.evaluate('document.querySelector("[data-sent-mark]").textContent'),
+      'Reply sent · just now', 'the sent mark names the label and the age');
+    assert.equal(await buttonState(page, ITEM_BUTTONS, 'Reply'), null, 'the sent label has no button');
+    assert.notEqual(await buttonState(page, ITEM_BUTTONS, 'Explain'), null, 'Explain keeps its button');
+    assert.equal(await page.evaluate('document.querySelectorAll("[data-waiting-item]").length'), 1,
+      'the item stays listed');
+  });
+});
+
+test('Ctrl+Enter or Meta+Enter sends a Reply of several lines; plain Enter adds nothing; Escape and Cancel discard', async () => {
+  await withStatusPanel(async (page) => {
+    await openReplyBox(page);
+    await typeReply(page, '   ');
+    assert.equal((await buttonState(page, REPLY_BOX, 'Send')).disabled, true, 'Send is off while the text is blank');
+    await pressInReply(page, {key: 'Enter', ctrlKey: true});
+    assert.equal(await page.evaluate('window.__posts.length'), 0, 'a blank reply sends nothing');
+
+    await typeReply(page, 'First line');
+    await pressInReply(page, {key: 'Enter'});
+    assert.equal(await page.evaluate('window.__posts.length'), 0, 'plain Enter does not send');
+
+    const several = 'First line\nSecond line\n1. ▸ a quoted line';
+    await typeReply(page, several);
+    await pressInReply(page, {key: 'Enter', metaKey: true});
+    const posts = await page.evaluate('window.__posts');
+    assert.equal(posts.length, 1, 'Meta+Enter sends the reply');
+    assert.equal(posts[0].body.content, replyMessage(OWN_REFERENCE, several),
+      'each further line of the reply is indented three spaces');
+
+    await sleep(100);
+    await openReplyBox(page);
+    await typeReply(page, 'discard me');
+    await pressInReply(page, {key: 'Escape'});
+    assert.equal(await replyText(page), null, 'Escape closes the box');
+    await openReplyBox(page);
+    assert.equal(await replyText(page), '', 'the next box opens empty: Escape discarded its text');
+    await typeReply(page, 'cancel me');
+    await clickButton(page, REPLY_BOX, 'Cancel');
+    assert.equal(await replyText(page), null, 'Cancel closes the box');
+    assert.equal(await page.evaluate('window.__posts.length'), 1, 'closing sends nothing');
+    assert.equal((await buttonState(page, ITEM_BUTTONS, 'Reply')).disabled, false,
+      'the Reply button is released once the box closes');
+  });
+});
+
+test('a reply whose send fails keeps its box open with the text and says why; a retry that lands closes it', async () => {
+  await withStatusPanel(async (page) => {
+    await page.evaluate('window.__postStatus = 500');
+    await openReplyBox(page);
+    await typeReply(page, 'Keep me');
+    await clickButton(page, REPLY_BOX, 'Send');
+    await sleep(200);
+    assert.equal(await replyText(page), 'Keep me', 'the box is open with its text after an HTTP failure');
+    assert.equal(await page.evaluate('document.querySelector("[data-shortcut-notice]").textContent'),
+      'Not sent: HTTP 500', 'the notice names the failure, as a failed shortcut send does');
+
+    await page.evaluate('window.__postStatus = null; window.__postFailure = "network"');
+    await clickButton(page, REPLY_BOX, 'Send');
+    await sleep(200);
+    assert.equal(await replyText(page), 'Keep me', 'the box keeps its text after a network failure');
+    assert.equal(await page.evaluate('document.querySelector("[data-shortcut-notice]").textContent'),
+      'Not sent: Failed to fetch', 'the notice names the network failure');
+
+    await page.evaluate('window.__postFailure = null');
+    await clickButton(page, REPLY_BOX, 'Send');
+    await sleep(200);
+    assert.equal(await replyText(page), null, 'a send that lands closes the box');
+    assert.equal(await page.evaluate('document.querySelectorAll("[data-shortcut-notice]").length'), 0,
+      'a landed send clears the notice of the failed one');
+    const posts = await page.evaluate('window.__posts');
+    assert.equal(posts.at(-1).body.content, replyMessage(OWN_REFERENCE, 'Keep me'),
+      'the retry sends the same message');
+  });
+});
+
+test('a Status refresh while the box has the focus keeps its text, cursor and selection; blur runs the held redraw', async () => {
+  await withStatusPanel(async (page) => {
+    await openReplyBox(page);
+    await typeReply(page, 'Ship it, then review');
+    await page.evaluate(`(() => {
+      const box = document.querySelector(${JSON.stringify(REPLY_INPUT)});
+      box.focus();
+      box.setSelectionRange(5, 7);
+      window.__box = box;
+    })()`);
+    await page.evaluate(`status.web_status.now = 'Changed while typing';
+      window.__status.refreshSessionStatusPanel()`);
+    await sleep(200);
+    assert.equal(await page.evaluate('document.querySelector(' + JSON.stringify(REPLY_INPUT) + ') === window.__box'),
+      true, 'the box is the same element: its composition and cursor are not reset');
+    assert.equal(await page.evaluate(`[window.__box.selectionStart, window.__box.selectionEnd,
+      document.activeElement === window.__box].join(',')`), '5,7,true', 'the selection and the focus stay');
+    assert.equal(await page.evaluate('document.querySelector("[data-status-row=\\"now\\"]").textContent.includes('
+      + '"Changed while typing")'), false, 'the held redraw has not run');
+
+    await page.evaluate('window.__box.blur()');
+    await sleep(200);
+    assert.equal(await page.evaluate('document.querySelector("[data-status-row=\\"now\\"]").textContent.includes('
+      + '"Changed while typing")'), true, 'blur runs the held redraw');
+    assert.equal(await replyText(page), 'Ship it, then review', 'the redrawn box keeps its text');
+  });
+});
+
+test('a hidden page runs a held redraw', async () => {
+  await withStatusPanel(async (page) => {
+    await openReplyBox(page);
+    await typeReply(page, 'Hidden page');
+    await page.evaluate(`document.querySelector(${JSON.stringify(REPLY_INPUT)}).focus()`);
+    await page.evaluate(`status.web_status.now = 'Changed while hidden';
+      window.__status.refreshSessionStatusPanel()`);
+    await sleep(200);
+    assert.equal(await page.evaluate('document.querySelector("[data-status-row=\\"now\\"]").textContent.includes('
+      + '"Changed while hidden")'), false, 'the focused box holds the redraw');
+
+    await page.evaluate(`Object.defineProperty(document, 'hidden', {configurable: true, get: () => true});
+      document.dispatchEvent(new Event('visibilitychange'))`);
+    await sleep(200);
+    assert.equal(await page.evaluate('document.querySelector("[data-status-row=\\"now\\"]").textContent.includes('
+      + '"Changed while hidden")'), true, 'a hidden page releases the held redraw');
+  });
+});
+
+test('a composition in progress survives a Status refresh; its key presses neither send nor close the box', async () => {
+  await withStatusPanel(async (page) => {
+    await openReplyBox(page);
+    await page.evaluate(`(() => {
+      const box = document.querySelector(${JSON.stringify(REPLY_INPUT)});
+      box.focus();
+      window.__box = box;
+      box.dispatchEvent(new CompositionEvent('compositionstart', {data: ''}));
+      box.value = ${JSON.stringify('にほん')};
+      box.dispatchEvent(new Event('input'));
+      box.setSelectionRange(2, 2);
+    })()`);
+    await page.evaluate(`(() => {
+      const box = window.__box;
+      box.dispatchEvent(new KeyboardEvent('keydown',
+        {key: 'Enter', ctrlKey: true, isComposing: true, bubbles: true, cancelable: true}));
+      const legacy = new KeyboardEvent('keydown', {key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true});
+      Object.defineProperty(legacy, 'keyCode', {get: () => 229});
+      box.dispatchEvent(legacy);
+      box.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true, isComposing: true}));
+    })()`);
+    assert.equal(await page.evaluate('window.__posts.length'), 0, 'the keys of a composition send nothing');
+    assert.equal(await replyText(page), 'にほん', 'the composition keys leave the box open with its text');
+
+    await page.evaluate(`status.web_status.now = 'Changed during composition';
+      window.__status.refreshSessionStatusPanel()`);
+    await sleep(200);
+    assert.equal(await page.evaluate('document.querySelector(' + JSON.stringify(REPLY_INPUT) + ') === window.__box'),
+      true, 'the box is the same element during the composition');
+    assert.equal(await page.evaluate('[window.__box.value, window.__box.selectionStart, window.__box.selectionEnd]'
+      + '.join("|")'), 'にほん|2|2', 'the composition text and the cursor stay');
+    assert.equal(await nowShows(page, 'Changed during composition'), false, 'the held redraw has not run');
+
+    await page.evaluate(`window.__box.value = ${JSON.stringify('日本')};
+      window.__box.dispatchEvent(new CompositionEvent('compositionend', {data: '日本'}));
+      window.__box.dispatchEvent(new Event('input'));
+      window.__box.blur()`);
+    await sleep(200);
+    assert.equal(await nowShows(page, 'Changed during composition'), true, 'the composition end runs the held redraw');
+    assert.equal(await replyText(page), '日本', 'the redrawn box keeps the committed text');
+  });
+});
+
+test('a Send or Ctrl+Enter from a box that Escape closed under a held press posts nothing and throws nothing', async () => {
+  await withStatusPanel(async (page) => {
+    await openReplyBox(page);
+    await typeReply(page, 'Closed by Escape');
+    await page.evaluate(`window.__errors = [];
+      window.addEventListener('error', (event) => window.__errors.push(String(event.message)))`);
+    const point = await centreOf(page, REPLY_INPUT);
+    await mouseAt(page, 'mouseMoved', point);
+    await mouseAt(page, 'mousePressed', point, PRIMARY_BUTTON);
+    await pressInReply(page, {key: 'Escape'});
+    assert.equal(await replyText(page), 'Closed by Escape',
+      'the held press keeps the closed box on screen until its release');
+
+    await pressInReply(page, {key: 'Enter', ctrlKey: true});
+    assert.equal(await page.evaluate('window.__posts.length'), 0, 'a closed box posts nothing');
+    assert.deepEqual(await page.evaluate('window.__errors'), [], 'a closed box throws nothing');
+
+    await mouseAt(page, 'mouseReleased', point, PRIMARY_BUTTON);
+    await sleep(200);
+    assert.equal(await replyText(page), null, 'the release runs the held redraw, which removes the box');
+    assert.equal(await page.evaluate('window.__posts.length'), 0, 'the release posts nothing');
+  });
+});
+
+test('a Reply whose item left the Status while its box was open posts to the item as the reader saw it', async () => {
+  await withStatusPanel(async (page) => {
+    await openReplyBox(page);
+    await typeReply(page, 'Still yes');
+    await page.evaluate(`status.web_status.waiting[0].item_id = ${JSON.stringify(REVISED_ID)};
+      status.web_status.waiting[0].text = 'Own decision, revised';
+      window.__status.refreshSessionStatusPanel()`);
+    await sleep(200);
+    assert.equal(await page.evaluate('document.querySelectorAll("[data-reply-box=\\"' + OWN_ID + '\\"]").length'), 1,
+      'the focused box keeps its place while the redraw is held');
+
+    await page.evaluate(`document.querySelector(${JSON.stringify(REPLY_INPUT)}).blur()`);
+    await sleep(200);
+    assert.equal(await replyText(page), 'Still yes', 'the box keeps its text after the item left the Status');
+    assert.equal(await page.evaluate('document.querySelectorAll("[data-waiting-item]").length'), 1,
+      'the changed item is listed with its new id');
+
+    await clickButton(page, REPLY_BOX, 'Send');
+    await sleep(100);
+    const posts = await page.evaluate('window.__posts');
+    assert.equal(posts.length, 1, 'Send posts although the item left the Status');
+    assert.equal(posts[0].body.content, replyMessage(OWN_REFERENCE, 'Still yes'),
+      'the message names the item the reader saw: its old reference, with the typed text');
   });
 });
 
@@ -625,8 +916,19 @@ for (const size of WINDOW_SIZES) {
       assert.equal(sent.below, plain.below, `${label} ${sentLabel} sent: the actions keep the plain state's placement`);
       for (const [state, layout] of [['undo', undo], [`${sentLabel} sent`, sent]]) {
         assert.equal(layout.controls.length, plain.controls.length, `${label} ${state}: the same controls`);
+        // Under the text the group takes the column's width. When the sent state's controls need more, Open takes a
+        // second row (the 411 px demo shows it, and the 859 px column is the same width); no other control moves.
+        // The gaps come from the plain state: a wrapped Open has no gap to its left in the layout that wrapped.
+        const gaps = plain.controls.reduce((sum, control) => sum + (control.gapBefore ?? 0), 0);
+        const needed = layout.controls.reduce((sum, control) => sum + control.width, 0) + gaps;
+        const openWraps = state !== 'undo' && layout.below && needed > layout.column;
         plain.controls.forEach((control, index) => {
           const moved = layout.controls[index];
+          if (openWraps && index === plain.controls.length - 1) {
+            assert.ok(moved.dy > control.dy + 1 && moved.inBox,
+              `${label} ${state}: Open takes a second row inside the item, at ${moved.dy}px below the first`);
+            return;
+          }
           assert.ok(Math.abs(moved.dy - control.dy) <= 1,
             `${label} ${state}: ${control.label.trim()} stays on its row at ${control.dy}px, and moved to ${moved.dy}px`);
         });

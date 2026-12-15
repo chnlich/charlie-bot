@@ -10,7 +10,8 @@ use super::{SUBPROCESS_GIT_READ_TIMEOUT_ASYNC, git_fetch, git_proc_bytes, git_st
 
 /// Whether *branch*'s commits past *creation* have reached *target*, each commit by ancestry or by a
 /// patch-equivalent commit. Returns the commit of *target* that holds the branch's tip: the tip itself
-/// when it is an ancestor, else the patch-equivalent commit that a rebase or cherry-pick made.
+/// when it is an ancestor, else the patch-equivalent commit that a rebase or cherry-pick made, or the
+/// one commit that a squash merge wrote for the branch's whole change.
 ///
 /// A rebased landing gives its commits new shas, so the ancestry check alone would refuse it. A commit
 /// with neither an ancestor nor a patch-equivalent commit fails the verification and the reason names it.
@@ -52,25 +53,34 @@ pub async fn git_verify_branch_landed(
   let base_range = format!("{base}..{target}");
   let base_patches = patch_ids_of_log(repo_path, &[&base_range], target).await?;
   let mut base_commit_of: HashMap<String, String> = HashMap::new();
-  for (patch, commit) in base_patches {
-    base_commit_of.entry(patch).or_insert(commit);
+  for (patch, commit) in &base_patches {
+    base_commit_of.entry(patch.clone()).or_insert_with(|| commit.clone());
   }
   // `missing` is oldest first and non-empty, so it ends with the tip: an ancestor of `target` has all
   // its ancestors reachable from `target` too, so a tip that `target` holds leaves `missing` empty.
   let mut tip_base = String::new();
+  let mut unmatched = None;
   for commit in &missing {
     let matched = branch_patches.iter().find(|(_, own)| own == commit).and_then(|(patch, _)| base_commit_of.get(patch));
     match matched {
       Some(base_commit) => tip_base = base_commit.clone(),
       None => {
-        return Err(format!(
-          "commit {commit} of work branch {branch} has no ancestor or patch-equivalent commit on {target} in {}",
-          repo_path.display()
-        ));
+        unmatched = Some(commit);
+        break;
       }
     }
   }
-  Ok(tip_base)
+  let Some(commit) = unmatched else {
+    return Ok(tip_base);
+  };
+  // A squash merge writes the branch's commits as one commit, whose patch no single commit of the branch has.
+  if let Some(squashed) = squash_commit_of(repo_path, creation, tip, &base_patches).await? {
+    return Ok(squashed);
+  }
+  Err(format!(
+    "commit {commit} of work branch {branch} has no ancestor or patch-equivalent commit on {target} in {}",
+    repo_path.display()
+  ))
 }
 
 /// The `(patch-id, commit)` pairs of the non-merge commits in the log of *revs*, computed with zero
@@ -85,26 +95,7 @@ async fn patch_ids_of_log(repo_path: &Path, revs: &[&str], label: &str) -> Resul
     }
     Err(error) => return Err(format!("git log of {label} failed: {}", error.text())),
   };
-  let patch_id = match output_within(
-    repo_path,
-    &["patch-id", "--stable"],
-    Some(log),
-    &[],
-    SUBPROCESS_GIT_READ_TIMEOUT_ASYNC,
-  )
-  .await
-  {
-    Ok(Some(output)) if output.status.success() => String::from_utf8_lossy(&output.stdout).into_owned(),
-    Ok(Some(output)) => {
-      return Err(format!(
-        "git patch-id of {label} failed in {}: {}",
-        repo_path.display(),
-        String::from_utf8_lossy(&output.stderr).trim()
-      ));
-    }
-    Ok(None) => return Err(format!("git patch-id of {label} timed out in {}", repo_path.display())),
-    Err(error) => return Err(format!("git patch-id of {label} failed to start: {error}")),
-  };
+  let patch_id = patch_id_output(repo_path, log, label).await?;
   Ok(
     patch_id
       .lines()
@@ -114,6 +105,51 @@ async fn patch_ids_of_log(repo_path: &Path, revs: &[&str], label: &str) -> Resul
       })
       .collect(),
   )
+}
+
+/// The `git patch-id --stable` output of *input*, a log or a diff with its patches. `label` names the input in
+/// errors.
+async fn patch_id_output(repo_path: &Path, input: Vec<u8>, label: &str) -> Result<String, String> {
+  let run = output_within(repo_path, &["patch-id", "--stable"], Some(input), &[], SUBPROCESS_GIT_READ_TIMEOUT_ASYNC);
+  match run.await {
+    Ok(Some(output)) if output.status.success() => Ok(String::from_utf8_lossy(&output.stdout).into_owned()),
+    Ok(Some(output)) => Err(format!(
+      "git patch-id of {label} failed in {}: {}",
+      repo_path.display(),
+      String::from_utf8_lossy(&output.stderr).trim()
+    )),
+    Ok(None) => Err(format!("git patch-id of {label} timed out in {}", repo_path.display())),
+    Err(error) => Err(format!("git patch-id of {label} failed to start: {error}")),
+  }
+}
+
+/// The commit of *base_patches* whose patch is the whole change from *creation* to *tip*, the one commit a squash
+/// merge of the branch writes. `None` when no such commit is on the base.
+async fn squash_commit_of(
+  repo_path: &Path,
+  creation: &str,
+  tip: &str,
+  base_patches: &[(String, String)],
+) -> Result<Option<String>, String> {
+  let diff = match git_proc_bytes(
+    repo_path,
+    &["diff", "-U0", "--no-color", "--no-ext-diff", creation, tip],
+    SUBPROCESS_GIT_READ_TIMEOUT_ASYNC,
+  )
+  .await
+  {
+    Ok(proc) if proc.returncode == 0 => proc.stdout,
+    Ok(proc) => {
+      return Err(format!("git diff {creation} {tip} failed in {}: {}", repo_path.display(), trimmed(&proc.stderr)));
+    }
+    Err(error) => return Err(format!("git diff {creation} {tip} failed: {}", error.text())),
+  };
+  let label = format!("the change from {creation} to {tip}");
+  let whole = patch_id_output(repo_path, diff, &label).await?;
+  let Some(patch) = whole.split_whitespace().next() else {
+    return Ok(None);
+  };
+  Ok(base_patches.iter().find(|(id, _)| id == patch).map(|(_, commit)| commit.clone()))
 }
 
 /// The non-empty lines of a git command's stdout, or the failure as the reason.

@@ -22,7 +22,6 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::dispatch::{self, Dispatcher, RunFinishedCompletion};
-use crate::git;
 use crate::initiator_notice;
 use crate::midturn_delivery;
 use crate::review_text;
@@ -451,7 +450,9 @@ impl TaskCompletion {
         blockers.push(format!("landing evidence unverified in {repo}: {branch}@{commit}: {reason}"));
         continue;
       }
-      let (landed, reason) = git::git_verify_commit_landed(Path::new(&repo), &branch, &commit).await;
+      let (landed, reason) =
+        crate::branch_delivery::claim_published(meta, landing_record.as_ref(), Path::new(&repo), &branch, &commit)
+          .await;
       if !landed {
         blockers.push(format!("landing evidence unverified in {repo}: {branch}@{commit}: {reason}"));
       }

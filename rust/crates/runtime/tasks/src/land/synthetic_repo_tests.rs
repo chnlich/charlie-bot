@@ -6,8 +6,9 @@ use std::time::Instant;
 use charliebot_shell_harness::write_executable;
 use charliebot_store::{layout, run_records};
 
-use super::ci_gate::ObservedRun;
+use super::ci_gate::{ObservedRun, RunsRead, TIMEOUT_SECS};
 use super::junit::{JobFailures, TestId};
+use super::watch_clock::RateLimited;
 
 use super::*;
 
@@ -1250,6 +1251,11 @@ struct QueueRemote {
   observe_error: Mutex<Option<String>>,
   /// Whether an unscripted commit's checks are still running, so its observation waits until a stop ends it.
   ci_pending: bool,
+  /// The epoch second that the primary rate limit of each sha returns at: a check-run read of that sha before the reset
+  /// answers rate-limited, and a read after it answers as scripted.
+  rate_limits: Mutex<HashMap<String, i64>>,
+  /// The scoped URL of each failing run whose report the rate limit refuses, with the epoch second the limit lifts.
+  report_limits: Mutex<HashMap<String, i64>>,
 }
 
 /// The runs of a commit whose checks are all still running: every synthetic run with no conclusion.
@@ -1275,7 +1281,20 @@ impl QueueRemote {
       pr_text: None,
       observe_error: Mutex::new(None),
       ci_pending: false,
+      rate_limits: Mutex::new(HashMap::new()),
+      report_limits: Mutex::new(HashMap::new()),
     }
+  }
+
+  /// Makes the check-run reads of `sha` answer rate-limited until the epoch second `reset`, as GitHub does while its
+  /// primary quota is spent.
+  fn rate_limit_until(&self, sha: &str, reset: i64) {
+    self.rate_limits.lock().expect("the rate limit lock").insert(sha.to_string(), reset);
+  }
+
+  /// Makes the JUnit report of the failing `run` of `sha` refused by the rate limit until the epoch second `reset`.
+  fn report_rate_limit_until(&self, sha: &str, run: &ObservedRun, reset: i64) {
+    self.report_limits.lock().expect("the report limit lock").insert(scoped_url(sha, run), reset);
   }
 
   /// Makes every check-run read fail with `message`, as a GitHub refusal would.
@@ -1313,11 +1332,16 @@ impl QueueRemote {
 }
 
 impl LandRemote for QueueRemote {
-  async fn observed_runs(&self, ctx: &TaskLanding, sha: &str) -> anyhow::Result<Option<Vec<ObservedRun>>> {
+  async fn observed_runs(&self, ctx: &TaskLanding, sha: &str) -> anyhow::Result<RunsRead> {
     if let Some(message) = self.observe_error.lock().expect("the observe lock").clone() {
       anyhow::bail!("{message}");
     }
     self.worktrees.lock().expect("the worktrees lock").push(ctx.worktree.clone());
+    if let Some(reset) = self.rate_limits.lock().expect("the rate limit lock").get(sha).copied()
+      && epoch_now() < reset
+    {
+      return Ok(RunsRead::RateLimited { reset });
+    }
     let count = {
       let mut reads = self.reads.lock().expect("the reads lock");
       let count = reads.entry(sha.to_string()).or_insert(0);
@@ -1338,11 +1362,16 @@ impl LandRemote for QueueRemote {
         None => synthetic_runs(&[]),
       }
     };
-    Ok(Some(runs))
+    Ok(RunsRead::Runs(runs))
   }
 
   async fn failing_tests(&self, _ctx: &TaskLanding, run: &ObservedRun) -> anyhow::Result<Option<JobFailures>> {
     let url = run.url.as_deref().unwrap_or_default();
+    if let Some(reset) = self.report_limits.lock().expect("the report limit lock").get(url).copied()
+      && epoch_now() < reset
+    {
+      return Err(RateLimited::new(format!("the report of {url}"), reset)?.into());
+    }
     Ok(self.failing.lock().expect("the failing lock").get(url).cloned().map(JobFailures::Tests))
   }
 
@@ -5347,4 +5376,111 @@ async fn a_queued_wait_whose_read_attempts_all_lose_a_listed_entry_keeps_its_ent
   );
   released.expect("the holder releases the turn");
   assert_eq!(landed_record(end, "the queued landing").state, STATE_LANDED_NO_CI);
+}
+
+/// How many seconds past now the rate limit of these tests holds: longer than the bound leaves a watch that started near
+/// its limit, so an observation that counts the limited time as CI time times out inside the window.
+const RATE_LIMIT_HOLD_SECS: i64 = 5;
+
+/// The current epoch second, the form GitHub's rate-limit reset takes.
+fn epoch_now() -> i64 {
+  time::OffsetDateTime::now_utc().unix_timestamp()
+}
+
+/// The RFC 3339 time `secs` seconds before now, as a push time is recorded.
+fn seconds_ago(secs: i64) -> String {
+  (time::OffsetDateTime::now_utc() - time::Duration::seconds(secs))
+    .format(&time::format_description::well_known::Rfc3339)
+    .expect("the RFC 3339 format accepts the time")
+}
+
+/// A newest main that the primary rate limit holds past the watch's bound lands the head once the limit resets: the time
+/// spent rate-limited does not count against the CI watch.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_newest_main_the_rate_limit_holds_past_the_bound_still_lands_the_head() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (_, ctx, sha, base, _) = head_task_verdict(root.path()).await;
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  let failing = red("rust-test", "push");
+  remote.fails(&sha, &failing, &["land::tests::breaks"]);
+  remote.script(&sha, vec![synthetic_runs(std::slice::from_ref(&failing))]);
+  let later = advance_main(&outside).await;
+  remote.script(&later, vec![synthetic_runs(&[])]);
+  remote.rate_limit_until(&later, epoch_now() + RATE_LIMIT_HOLD_SECS);
+  let written = LandingRecord {
+    pushed_at: Some(seconds_ago(TIMEOUT_SECS - 1)),
+    base_before: Some(base),
+    ..queue_record(701, &sha)
+  };
+  let record = post_merge::observe(&remote, &ctx, written, CADENCE).await.expect("the head observes");
+  assert_eq!(record.state, STATE_LANDED, "{:?}", record.error);
+}
+
+/// A head whose check runs the primary rate limit holds past the watch's bound lands once the limit resets.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_head_the_rate_limit_holds_past_the_bound_lands_once_the_limit_resets() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (_, ctx, sha, base, _) = head_task_verdict(root.path()).await;
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  remote.rate_limit_until(&sha, epoch_now() + RATE_LIMIT_HOLD_SECS);
+  let written = LandingRecord {
+    pushed_at: Some(seconds_ago(TIMEOUT_SECS - 1)),
+    base_before: Some(base),
+    ..queue_record(701, &sha)
+  };
+  let record = post_merge::observe(&remote, &ctx, written, CADENCE).await.expect("the head observes");
+  assert_eq!(record.state, STATE_LANDED, "{:?}", record.error);
+}
+
+/// A red head whose JUnit report the rate limit refuses waits for the reset and reads the report then: the parent failed
+/// the same test, so the head lands. A refused report is no landing error.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_report_the_rate_limit_refuses_is_read_after_the_reset_and_the_head_lands() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (_, ctx, sha, base, _) = head_task_verdict(root.path()).await;
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  let failing = red("rust-test", "push");
+  remote.fails(&base, &failing, &["land::tests::breaks"]);
+  remote.script(&base, vec![synthetic_runs(std::slice::from_ref(&failing))]);
+  remote.fails(&sha, &failing, &["land::tests::breaks"]);
+  remote.script(&sha, vec![synthetic_runs(std::slice::from_ref(&failing))]);
+  remote.report_rate_limit_until(&sha, &failing, epoch_now() + RATE_LIMIT_HOLD_SECS);
+  let written = LandingRecord { pushed_at: Some(seconds_ago(60)), base_before: Some(base), ..queue_record(701, &sha) };
+  let record = post_merge::observe(&remote, &ctx, written, CADENCE).await.expect("the head observes");
+  assert_eq!(record.state, STATE_LANDED, "{:?}", record.error);
+}
+
+/// A newest main that the primary rate limit holds beyond the watch's allowance ends the head's watch as ci-timeout. The
+/// record names the rate limit and the merged head, and does not claim the newest main is still running.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_newest_main_the_rate_limit_holds_beyond_the_allowance_names_the_limit_and_the_merge() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (_, ctx, sha, base, _) = head_task_verdict(root.path()).await;
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  let failing = red("rust-test", "push");
+  remote.fails(&sha, &failing, &["land::tests::breaks"]);
+  remote.script(&sha, vec![synthetic_runs(std::slice::from_ref(&failing))]);
+  let later = advance_main(&outside).await;
+  remote.script(&later, vec![synthetic_runs(&[])]);
+  remote.rate_limit_until(&later, epoch_now() + 7200);
+  let written = LandingRecord {
+    pushed_at: Some(seconds_ago(TIMEOUT_SECS - 1)),
+    base_before: Some(base),
+    ..queue_record(701, &sha)
+  };
+  let record = post_merge::observe(&remote, &ctx, written, CADENCE).await.expect("the head observes");
+  assert_eq!(record.state, STATE_CI_TIMEOUT);
+  let error = record.error.expect("the record names the rate limit");
+  assert!(error.contains("rate limit"), "{error}");
+  assert!(error.contains("merged"), "{error}");
+  assert!(error.contains(&sha), "{error}");
+  assert!(!error.contains("still running"), "{error}");
 }

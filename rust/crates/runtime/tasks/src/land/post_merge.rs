@@ -5,7 +5,9 @@
 //! concluded. It judges the red runs with `main_verdict`: a failure counts against the commit only when the parent
 //! commit (the main tip the write replaced, `base_before`) does not fail the same test with the same detail, and the
 //! newest main commit still does. The newest main is read once its checks settle, within the land watch time limit. A
-//! parent that is the chain's previous write inherits nothing (`inherits_parent`). The landing is `ci-failed` when a
+//! rate limit on a read is waited out to its reset, and the time it holds the reads is not counted against that limit
+//! (`watch_clock`). A limit past the watch's allowance ends the watch as `ci-timeout`, with the commit named as merged.
+//! A parent that is the chain's previous write inherits nothing (`inherits_parent`). The landing is `ci-failed` when a
 //! failure counts and `landed` otherwise. `new_failures` and the delivery read the same judgment back from GitHub
 //! (`record_verdict`), so a landing record never stores a second copy of it.
 
@@ -14,8 +16,10 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
+use charliebot_core::text_repr::string_field;
+use serde_json::Value;
 
-use super::ci_gate::{self, Expectation, NOT_STARTED_SECS, ObservedRun, TIMEOUT_SECS, elapsed_secs};
+use super::ci_gate::{self, Expectation, NOT_STARTED_SECS, ObservedRun, PagedRead, TIMEOUT_SECS, read_paged};
 use super::junit::{self, JobFailures};
 use super::main_verdict::{self, NewestMain, Reds, Verdict};
 use super::record::{
@@ -24,8 +28,9 @@ use super::record::{
 };
 use super::shared::{GIT_READ_TIMEOUT, LandRemote, TaskLanding, workflow_files_at};
 use super::time_limit;
+use super::watch_clock::{self, RateLimited, WatchClock};
 use crate::git;
-use crate::github_api::{GhOutput, run_gh};
+use crate::github_api::{GhOutput, RestOutcome, rest_get, run_gh};
 use crate::land_queue::Cadence;
 
 /// The file at the repository root that names the required checks, one job name per line.
@@ -54,7 +59,9 @@ pub(crate) fn parse_required_checks(text: &str) -> Vec<String> {
 
 /// Observes the CI of the commit that a queued landing has just written to main, and returns the landing record it
 /// ends with: `landed`, `ci-failed`, `ci-not-started` or `ci-timeout`. `written` is the record the write left:
-/// `waiting`, with `sha`, `base_before` and `pushed_at` set. The bounds count from `pushed_at`.
+/// `waiting`, with `sha`, `base_before` and `pushed_at` set. The bounds count from `pushed_at`, less the time that a
+/// rate limit held the reads. A read that a rate limit refuses is waited out to its reset, and the pass is made again;
+/// past the watch's allowance the watch ends as `ci-timeout`, with the commit named as merged.
 pub(crate) async fn observe<R: LandRemote>(
   remote: &R,
   ctx: &TaskLanding,
@@ -62,36 +69,58 @@ pub(crate) async fn observe<R: LandRemote>(
   cadence: Cadence,
 ) -> anyhow::Result<LandingRecord> {
   let sha = written.sha.clone();
-  let base = written.base_before.clone().context("a record written to main names no base before the write")?;
   let pushed_at = written.pushed_at.clone().context("a record written to main names no push time")?;
+  let mut clock = WatchClock::start(&pushed_at, cadence.poll)?;
+  let mut last = Vec::new();
+  loop {
+    match observe_pass(remote, ctx, written.clone(), cadence, &mut clock, &mut last).await {
+      Ok(record) => return Ok(record),
+      Err(error) => {
+        let limited = error.downcast::<RateLimited>()?;
+        if !clock.wait_out(limited.reset).await {
+          return Ok(rate_limit_end(written, &sha, &limited, &last));
+        }
+      }
+    }
+  }
+}
+
+/// One pass of the observation, read from its start: the head's checks until they settle, then the parent's, then the
+/// verdict. Each read of a pass is pure, so a pass that a rate limit refuses is made again. `last` keeps the head's
+/// check rows as the latest pass read them.
+async fn observe_pass<R: LandRemote>(
+  remote: &R,
+  ctx: &TaskLanding,
+  written: LandingRecord,
+  cadence: Cadence,
+  clock: &mut WatchClock,
+  last: &mut Vec<ObservedRun>,
+) -> anyhow::Result<LandingRecord> {
+  let sha = written.sha.clone();
+  let base = written.base_before.clone().context("a record written to main names no base before the write")?;
   let expectation = expectation_at(ctx, &sha).await?;
   let inherits = inherits_parent(&written);
-  let mut last = Vec::new();
   let head = loop {
-    let elapsed = elapsed_secs(&pushed_at)?;
-    if let Some(runs) = remote.observed_runs(ctx, &sha).await? {
-      let missing = expectation.missing(&runs);
-      if missing.is_empty() && !expectation.running(&runs) {
-        break runs;
-      }
-      if !missing.is_empty() && elapsed > NOT_STARTED_SECS {
-        return Ok(with_checks(written, STATE_CI_NOT_STARTED, &runs));
-      }
-      last = runs;
+    let runs = watch_clock::runs_of(remote.observed_runs(ctx, &sha).await?, &sha)?;
+    *last = runs.clone();
+    let missing = expectation.missing(&runs);
+    if missing.is_empty() && !expectation.running(&runs) {
+      break runs;
     }
-    if elapsed > TIMEOUT_SECS {
-      return Ok(with_checks(written, STATE_CI_TIMEOUT, &last));
+    if !missing.is_empty() && clock.ci_elapsed() > NOT_STARTED_SECS {
+      return Ok(with_checks(written, STATE_CI_NOT_STARTED, &runs));
+    }
+    if clock.ci_elapsed() > TIMEOUT_SECS {
+      return Ok(with_checks(written, STATE_CI_TIMEOUT, &runs));
     }
     tokio::time::sleep(cadence.poll).await;
   };
   let parent = loop {
-    let elapsed = elapsed_secs(&pushed_at)?;
-    if let Some(runs) = remote.observed_runs(ctx, &base).await?
-      && !expectation.running(&runs)
-    {
+    let runs = watch_clock::runs_of(remote.observed_runs(ctx, &base).await?, &base)?;
+    if !expectation.running(&runs) {
       break runs;
     }
-    if elapsed > TIMEOUT_SECS {
+    if clock.ci_elapsed() > TIMEOUT_SECS {
       return Ok(with_checks(written, STATE_CI_TIMEOUT, &head));
     }
     tokio::time::sleep(cadence.poll).await;
@@ -103,7 +132,7 @@ pub(crate) async fn observe<R: LandRemote>(
     log_ignored(&sha, &against_parent);
     return Ok(with_checks(written, STATE_LANDED, &head));
   }
-  let verdict = match main_verdict::newest_main(remote, ctx, &expectation, &sha, Some((&pushed_at, cadence))).await? {
+  let verdict = match main_verdict::newest_main(remote, ctx, &expectation, &sha, Some((&mut *clock, cadence))).await? {
     NewestMain::Head => against_parent,
     NewestMain::Settled { tip, reds } => main_verdict::classify(&findings, &parent_reds, inherits, Some((&tip, &reds))),
     NewestMain::Pending { tip, pending } => {
@@ -114,6 +143,13 @@ pub(crate) async fn observe<R: LandRemote>(
   log_ignored(&sha, &verdict);
   let state = if verdict.new.is_empty() { STATE_LANDED } else { STATE_CI_FAILED };
   Ok(with_checks(written, state, &head))
+}
+
+/// The `ci-timeout` record of a watch that GitHub's rate limit ended: the commit `sha` is merged to main, and the reason
+/// names the read the limit held, its reset and the allowance. `runs` are the check rows the watch had read.
+fn rate_limit_end(template: LandingRecord, sha: &str, limited: &RateLimited, runs: &[ObservedRun]) -> LandingRecord {
+  let error = format!("{sha} is merged to main, but {}", watch_clock::reason(limited));
+  LandingRecord { error: Some(error), ..with_checks(template, STATE_CI_TIMEOUT, runs) }
 }
 
 /// Logs each failure that the verdict of `sha` ignores, with its reason.
@@ -235,14 +271,8 @@ pub(crate) async fn read_verdict<R: LandRemote>(
 ) -> anyhow::Result<Read> {
   let base = record.base_before.as_deref().context("the record names no base before its write")?;
   let expectation = expectation_at(ctx, &record.sha).await?;
-  let head = remote
-    .observed_runs(ctx, &record.sha)
-    .await?
-    .context("the primary rate limit is spent; read the record again after it resets")?;
-  let parent = remote
-    .observed_runs(ctx, base)
-    .await?
-    .context("the primary rate limit is spent; read the record again after it resets")?;
+  let head = runs_once(remote, ctx, &record.sha).await?;
+  let parent = runs_once(remote, ctx, base).await?;
   if !expectation.missing(&head).is_empty() || expectation.running(&head) {
     return Ok(Read::Pending { detail: format!("the CI of {} is not complete", record.sha), head });
   }
@@ -266,6 +296,12 @@ pub(crate) async fn read_verdict<R: LandRemote>(
       head,
     }),
   }
+}
+
+/// The runs of `sha` for a one-shot read: an error that names the reset when GitHub's rate limit holds them. The read
+/// does not wait, since the caller ends its turn.
+async fn runs_once<R: LandRemote>(remote: &R, ctx: &TaskLanding, sha: &str) -> anyhow::Result<Vec<ObservedRun>> {
+  watch_clock::runs_of(remote.observed_runs(ctx, sha).await?, sha)
 }
 
 /// The verdict of a landed record's failures, read now; `read_verdict` for a caller that needs the verdict. A run that
@@ -327,20 +363,19 @@ where
     return Ok(None);
   };
   let artifact = format!("{}{JUNIT_SUFFIX}", run.name);
+  let report = format!("the report {artifact} of run {run_id}");
   // The repository's artifacts of this name, each with the id of the workflow run that uploaded it: one run's artifact
   // of that name is the report, and none means the job uploaded no report.
-  let listing = gh(vec![
-    "api".to_string(),
-    "--paginate".to_string(),
-    format!("repos/{repo}/actions/artifacts?name={artifact}&per_page=100"),
-    "--jq".to_string(),
-    format!(".artifacts[] | select(.workflow_run.id == {run_id}) | .name"),
-  ])
-  .await?;
-  if !listing.success {
-    anyhow::bail!("gh api the artifacts named {artifact} failed: {}", listing.stderr.trim());
-  }
-  if String::from_utf8_lossy(&listing.stdout).lines().all(|name| name != artifact) {
+  let endpoint = format!("repos/{repo}/actions/artifacts?name={artifact}");
+  let listed = match read_paged(gh, &endpoint, Some("artifacts")).await? {
+    PagedRead::Items(items) => items,
+    PagedRead::RateLimited { reset } => return Err(RateLimited::new(report, reset)?.into()),
+  };
+  let uploaded = listed.iter().any(|item| {
+    string_field(item, "name").as_deref() == Some(artifact.as_str())
+      && item.pointer("/workflow_run/id").and_then(Value::as_i64) == Some(run_id)
+  });
+  if !uploaded {
     return Ok(None);
   }
   let scratch = ScratchDir::create()?;
@@ -357,6 +392,11 @@ where
   ])
   .await?;
   if !download.success {
+    // gh's message names GitHub's rate limit when the limit refused the download.
+    if download.stderr.contains("rate limit") {
+      let reset = rate_limit_reset(gh).await?;
+      return Err(RateLimited::new(report, reset)?.into());
+    }
     anyhow::bail!("gh run download {run_id} --name {artifact} failed: {}", download.stderr.trim());
   }
   let mut reports = xml_files(scratch.path())?;
@@ -372,8 +412,25 @@ where
   Ok(Some(JobFailures::Tests(tests)))
 }
 
+/// The epoch second at which GitHub's core rate limit lifts. GitHub does not count `/rate_limit` against that limit, so
+/// the read answers while the limit holds.
+async fn rate_limit_reset<Run, Fut>(gh: &Run) -> anyhow::Result<i64>
+where
+  Run: Fn(Vec<String>) -> Fut,
+  Fut: Future<Output = anyhow::Result<GhOutput>>,
+{
+  match rest_get(gh, "rate_limit", None).await? {
+    RestOutcome::Body { value, .. } => {
+      value.pointer("/resources/core/reset").and_then(Value::as_i64).context("gh api rate_limit names no core reset")
+    }
+    RestOutcome::RateLimited { reset } => Ok(reset),
+    RestOutcome::NotModified => anyhow::bail!("gh api rate_limit answered 304 to a GET without an ETag"),
+  }
+}
+
 /// The failures of a job whose report does not parse: the time limit that cut the report off, when the run data names
-/// one. Otherwise the parse error stands; a lookup that fails joins it, so the report's cause is never lost.
+/// one. Otherwise the parse error stands; a lookup that fails joins it, so the report's cause is never lost. A lookup
+/// that a rate limit refuses is the `RateLimited` error, which the watch waits out before it reads the report again.
 async fn unparseable_report<Run, Fut>(
   gh: &Run,
   workdir: &Path,
@@ -392,6 +449,7 @@ where
   match lookup {
     Ok(Some(step)) => Ok(Some(JobFailures::CutOff(step.note()))),
     Ok(None) => Err(error),
+    Err(lookup) if lookup.is::<RateLimited>() => Err(lookup),
     Err(lookup) => Err(error.context(format!("its step's time limit cannot be read: {lookup:#}"))),
   }
 }

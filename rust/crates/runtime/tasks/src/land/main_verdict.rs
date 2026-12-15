@@ -9,10 +9,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::ci_gate::{Expectation, ObservedRun, TIMEOUT_SECS, elapsed_secs, is_green};
+use super::ci_gate::{Expectation, ObservedRun, TIMEOUT_SECS, is_green};
 use super::junit::{JobFailures, TestId};
 use super::record::{LandingRecord, NewFailure, STATE_CI_FAILED, STATE_LANDED};
 use super::shared::{LandRemote, TaskLanding, remote_main_tip};
+use super::watch_clock::{self, WatchClock};
 use crate::land_queue::Cadence;
 use crate::review_text;
 
@@ -191,14 +192,14 @@ pub(crate) enum NewestMain {
   Pending { tip: String, pending: Vec<String> },
 }
 
-/// Reads the newest main commit. With `watch` (the push time of the head and the poll cadence), it waits while that
-/// commit's checks are pending, until the land watch time limit counts from the push; without it, it reads once.
+/// Reads the newest main commit. With `watch`, a commit whose checks are pending waits until the watch time limit;
+/// without it, the newest main is read once. A rate limit on a read is the `RateLimited` error.
 pub(crate) async fn newest_main<R: LandRemote>(
   remote: &R,
   ctx: &TaskLanding,
   expectation: &Expectation,
   head: &str,
-  watch: Option<(&str, Cadence)>,
+  mut watch: Option<(&mut WatchClock, Cadence)>,
 ) -> anyhow::Result<NewestMain> {
   let published = review_text::review_published_branch(&ctx.base_branch);
   loop {
@@ -206,20 +207,15 @@ pub(crate) async fn newest_main<R: LandRemote>(
     if tip == head {
       return Ok(NewestMain::Head);
     }
-    let pending = match remote.observed_runs(ctx, &tip).await? {
-      Some(runs) => {
-        let pending = expectation.pending(&runs);
-        if pending.is_empty() {
-          return Ok(NewestMain::Settled { reds: reds(remote, ctx, expectation, &runs).await?, tip });
-        }
-        pending
-      }
-      None => vec!["the check runs, while the primary rate limit is spent".to_string()],
-    };
-    let Some((pushed_at, cadence)) = watch else {
+    let runs = watch_clock::runs_of(remote.observed_runs(ctx, &tip).await?, &tip)?;
+    let pending = expectation.pending(&runs);
+    if pending.is_empty() {
+      return Ok(NewestMain::Settled { reds: reds(remote, ctx, expectation, &runs).await?, tip });
+    }
+    let Some((clock, cadence)) = watch.as_mut() else {
       return Ok(NewestMain::Pending { tip, pending });
     };
-    if elapsed_secs(pushed_at)? > TIMEOUT_SECS {
+    if clock.ci_elapsed() > TIMEOUT_SECS {
       return Ok(NewestMain::Pending { tip, pending });
     }
     tokio::time::sleep(cadence.poll).await;

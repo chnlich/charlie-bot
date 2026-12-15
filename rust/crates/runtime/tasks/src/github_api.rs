@@ -2,9 +2,10 @@
 //!
 //! Each read runs `gh api -i`, so the status line and the response headers come back with the body. `gh` exits 1
 //! on a 304 and on every 4xx and 5xx, so the status line decides the outcome, never the exit code. A conditional GET
-//! answered 304 is `NotModified`; GitHub does not count it against the primary rate limit. A 403 whose
-//! `X-RateLimit-Remaining` is 0 is `RateLimited`, and its `X-RateLimit-Reset` names the epoch second the quota
-//! returns. Every other failure is an error. The caller decides what a rate limit means: a poller waits until the
+//! answered 304 is `NotModified`; GitHub does not count it against the primary rate limit. A 403 or 429 whose
+//! `X-RateLimit-Remaining` is 0 is `RateLimited` at the epoch second its `X-RateLimit-Reset` names, the primary quota's
+//! return. A 403 or 429 with a `Retry-After` is `RateLimited` too, a secondary limit that lifts that many seconds after
+//! the reply. Every other failure is an error. The caller decides what a rate limit means: a poller waits until the
 //! reset, a one-shot read ends its turn as waiting.
 
 use std::future::Future;
@@ -33,7 +34,8 @@ pub enum RestOutcome {
   Body { value: Value, etag: Option<String> },
   /// A conditional GET whose body is unchanged since the ETag it sent.
   NotModified,
-  /// The primary rate limit is spent; the quota returns at `reset`, an epoch second.
+  /// GitHub refused the read with a rate limit, primary or secondary; the read may be made again at `reset`, an epoch
+  /// second.
   RateLimited { reset: i64 },
 }
 
@@ -83,15 +85,27 @@ fn outcome(endpoint: &str, output: GhOutput) -> anyhow::Result<RestOutcome> {
       Ok(RestOutcome::Body { value, etag: header(head, "etag") })
     }
     304 => Ok(RestOutcome::NotModified),
-    403 if header(head, "x-ratelimit-remaining").as_deref() == Some("0") => {
+    403 | 429 if header(head, "x-ratelimit-remaining").as_deref() == Some("0") => {
       let reset = header(head, "x-ratelimit-reset")
-        .with_context(|| format!("gh api {endpoint} answered a rate-limit 403 with no X-RateLimit-Reset"))?
+        .with_context(|| format!("gh api {endpoint} answered a rate-limit {status} with no X-RateLimit-Reset"))?
         .parse::<i64>()
         .with_context(|| format!("gh api {endpoint} answered an X-RateLimit-Reset that is not an epoch second"))?;
       Ok(RestOutcome::RateLimited { reset })
     }
+    403 | 429 if header(head, "retry-after").is_some() => {
+      Ok(RestOutcome::RateLimited { reset: secondary_reset(endpoint, head)? })
+    }
     _ => bail!("gh api {endpoint} answered HTTP {status}: {}", output.stderr.trim()),
   }
+}
+
+/// The epoch second that a secondary limit lifts at: `Retry-After` seconds after the reply.
+fn secondary_reset(endpoint: &str, head: &str) -> anyhow::Result<i64> {
+  let retry_after = header(head, "retry-after").with_context(|| format!("gh api {endpoint} has no Retry-After"))?;
+  let seconds = retry_after
+    .parse::<i64>()
+    .with_context(|| format!("gh api {endpoint} answered a Retry-After that is not a number of seconds"))?;
+  Ok(time::OffsetDateTime::now_utc().unix_timestamp() + seconds)
 }
 
 /// The header block and the body of a `gh api -i` stdout, split at the first blank line.
@@ -210,6 +224,58 @@ mod tests {
     let error = outcome.unwrap_err().to_string();
     assert!(error.contains("answered HTTP 403"), "{error}");
     assert!(error.contains("Resource not accessible"), "{error}");
+  }
+
+  /// The current epoch second, the form a `Retry-After` reset is compared in.
+  fn epoch_now() -> i64 {
+    std::time::SystemTime::now()
+      .duration_since(std::time::UNIX_EPOCH)
+      .expect("the clock is after the epoch")
+      .as_secs()
+      .try_into()
+      .expect("the epoch second fits an i64")
+  }
+
+  #[tokio::test]
+  async fn a_secondary_limit_429_resets_after_its_retry_after() {
+    let before = epoch_now();
+    let (outcome, _) = scripted_get(
+      vec![reply(
+        "HTTP/2.0 429 Too Many Requests",
+        &["Retry-After: 60"],
+        "{\"message\":\"You have exceeded a secondary rate limit.\"}",
+        "gh: You have exceeded a secondary rate limit (HTTP 429)",
+        false,
+      )],
+      None,
+    )
+    .await;
+    let RestOutcome::RateLimited { reset } = outcome.unwrap() else {
+      panic!("a secondary limit is a rate limit");
+    };
+    let after = epoch_now();
+    assert!((before + 60..=after + 60).contains(&reset), "reset {reset} is the Retry-After past the reply");
+  }
+
+  #[tokio::test]
+  async fn a_secondary_limit_403_resets_after_its_retry_after() {
+    let before = epoch_now();
+    let (outcome, _) = scripted_get(
+      vec![reply(
+        "HTTP/2.0 403 Forbidden",
+        &["Retry-After: 30"],
+        "{\"message\":\"You have exceeded a secondary rate limit.\"}",
+        "gh: You have exceeded a secondary rate limit (HTTP 403)",
+        false,
+      )],
+      None,
+    )
+    .await;
+    let RestOutcome::RateLimited { reset } = outcome.unwrap() else {
+      panic!("a secondary limit is a rate limit");
+    };
+    let after = epoch_now();
+    assert!((before + 30..=after + 30).contains(&reset), "reset {reset} is the Retry-After past the reply");
   }
 
   #[tokio::test]

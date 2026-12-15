@@ -13,8 +13,6 @@ use anyhow::Context as _;
 use charliebot_core::text_repr::string_field;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use time::OffsetDateTime;
-use time::format_description::well_known::Rfc3339;
 
 use crate::github_api::{GhOutput, RestOutcome, rest_get, run_gh};
 
@@ -72,7 +70,16 @@ pub(crate) fn is_green(conclusion: &str) -> bool {
 pub(crate) enum PagedRead {
   /// Every item of the list, in the order GitHub lists them.
   Items(Vec<Value>),
-  /// The primary rate limit is spent until `reset`, an epoch second.
+  /// GitHub's rate limit holds the list until `reset`, an epoch second.
+  RateLimited { reset: i64 },
+}
+
+/// What reading the check runs of one commit came back as.
+pub(crate) enum RunsRead {
+  /// Every check run of the commit, each joined to its workflow run.
+  Runs(Vec<ObservedRun>),
+  /// GitHub's rate limit holds the read until `reset`, an epoch second; the caller waits for it instead of judging the
+  /// commit's checks, which it did not read.
   RateLimited { reset: i64 },
 }
 
@@ -117,27 +124,26 @@ where
   }
 }
 
-/// Every check run of `sha`, joined to its workflow run. `None` when the primary rate limit is spent: the caller
-/// reads again later instead of judging a state it did not read.
-pub(crate) async fn observed_runs(workdir: &Path, repo: &str, sha: &str) -> anyhow::Result<Option<Vec<ObservedRun>>> {
+/// Every check run of `sha`, joined to its workflow run; `RateLimited` when GitHub's rate limit holds the read.
+pub(crate) async fn observed_runs(workdir: &Path, repo: &str, sha: &str) -> anyhow::Result<RunsRead> {
   let run = |args: Vec<String>| async move { run_gh(workdir, &args).await };
   join_runs(&run, repo, sha).await
 }
 
 /// `observed_runs` over any `gh api` runner: the check runs of `sha`, each joined to the workflow run of its suite.
-pub(crate) async fn join_runs<Run, Fut>(run: &Run, repo: &str, sha: &str) -> anyhow::Result<Option<Vec<ObservedRun>>>
+pub(crate) async fn join_runs<Run, Fut>(run: &Run, repo: &str, sha: &str) -> anyhow::Result<RunsRead>
 where
   Run: Fn(Vec<String>) -> Fut,
   Fut: Future<Output = anyhow::Result<GhOutput>>,
 {
   let checks = match read_check_runs(run, repo, sha).await? {
     PagedRead::Items(items) => items,
-    PagedRead::RateLimited { .. } => return Ok(None),
+    PagedRead::RateLimited { reset } => return Ok(RunsRead::RateLimited { reset }),
   };
   let workflow_runs =
     match read_paged(run, &format!("repos/{repo}/actions/runs?head_sha={sha}"), Some("workflow_runs")).await? {
       PagedRead::Items(items) => items,
-      PagedRead::RateLimited { .. } => return Ok(None),
+      PagedRead::RateLimited { reset } => return Ok(RunsRead::RateLimited { reset }),
     };
   let mut by_suite: HashMap<i64, (i64, String)> = HashMap::new();
   for workflow_run in &workflow_runs {
@@ -162,7 +168,7 @@ where
       run_id: joined.map(|(id, _)| *id),
     });
   }
-  Ok(Some(observed))
+  Ok(RunsRead::Runs(observed))
 }
 
 /// The events a required check must have run on the commit: the two that land a commit's CI.
@@ -271,12 +277,6 @@ pub(crate) fn declares_pull_request(workflows: &[(String, String)]) -> anyhow::R
 /// The time of the last completed check run in a check-runs list: the pass time of the commit's CI.
 pub(crate) fn ci_passed_at(check_runs: &[Value]) -> Option<String> {
   check_runs.iter().filter_map(|check| string_field(check, "completed_at")).filter(|at| !at.is_empty()).max()
-}
-
-/// The seconds since a landing record's RFC 3339 instant.
-pub(crate) fn elapsed_secs(at: &str) -> anyhow::Result<i64> {
-  let then = OffsetDateTime::parse(at, &Rfc3339).map_err(|error| anyhow::anyhow!("{at} is not RFC 3339: {error}"))?;
-  Ok((OffsetDateTime::now_utc() - then).whole_seconds())
 }
 
 pub(crate) fn parse_workflow(path: &str, content: &str) -> anyhow::Result<serde_yaml::Value> {

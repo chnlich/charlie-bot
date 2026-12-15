@@ -15,7 +15,7 @@ use serde_json::Value;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-use super::ci_gate::ObservedRun;
+use super::ci_gate::{ObservedRun, RunsRead};
 use super::junit::JobFailures;
 use crate::git;
 use crate::github_api::run_gh;
@@ -181,12 +181,8 @@ impl TaskLanding {
 /// The GitHub calls of a queued landing: CI reads, task PR updates, and the close of a landed branch's PRs. The queued
 /// command takes its GitHub through this seam, so its queue protocol runs against a bare repository in tests.
 pub(crate) trait LandRemote {
-  /// The check runs of `sha`, each joined to its workflow run; `None` while the primary rate limit is spent.
-  fn observed_runs(
-    &self,
-    ctx: &TaskLanding,
-    sha: &str,
-  ) -> impl Future<Output = anyhow::Result<Option<Vec<ObservedRun>>>>;
+  /// The check runs of `sha`, each joined to its workflow run; `RateLimited` while GitHub's rate limit holds the read.
+  fn observed_runs(&self, ctx: &TaskLanding, sha: &str) -> impl Future<Output = anyhow::Result<RunsRead>>;
   /// The failures of one job's JUnit reports; `None` when the job uploaded no report.
   fn failing_tests(
     &self,

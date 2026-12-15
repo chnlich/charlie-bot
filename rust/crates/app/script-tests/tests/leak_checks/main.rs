@@ -2416,6 +2416,11 @@ impl MergeWorld {
     env.insert("GH_HEAD_SHA".to_string(), head.clone());
     env.insert("GH_HEAD_BRANCH".to_string(), HEAD_BRANCH.to_string());
     env.insert("GH_CHECK_RUNS".to_string(), check_runs.display().to_string());
+    // A merge waits for the landing queue's turn, which pauses for 30 s in production twice: the queue polls origin
+    // every CHARLIEBOT_LAND_QUEUE_POLL_MS, and merge-turn.sh reads the head every MERGE_TURN_WATCH_SECS. These test
+    // values keep every merge test from pausing for either.
+    env.insert("CHARLIEBOT_LAND_QUEUE_POLL_MS".to_string(), "50".to_string());
+    env.insert("MERGE_TURN_WATCH_SECS".to_string(), "1".to_string());
     let evidence = sandbox.dir("evidence");
     // The round's launch directory already holds its in-flight list; add an empty event log until a test writes its
     // tool calls.
@@ -3494,15 +3499,11 @@ fn a_pr_merge_outside_a_round_needs_an_evidence_directory() {
   assert!(world.merge_calls().is_empty(), "nothing may merge:\n{}", run.describe());
 }
 
-/// The fast cadence and a short bound a queue test uses: the production intervals and the production bound are too
-/// long for a test, and the round's tool call is not shortened by them. The merge's head watch reads every second, so
-/// a turn that frees reaches the merge within the test's wait.
-const FAST_QUEUE: [(&str, &str); 4] = [
-  ("CHARLIEBOT_LAND_QUEUE_POLL_MS", "50"),
-  ("CHARLIEBOT_LAND_QUEUE_BEAT_MS", "100"),
-  ("CHARLIEBOT_LAND_QUEUE_BOUND_SECS", "120"),
-  ("MERGE_TURN_WATCH_SECS", "1"),
-];
+/// The fast heartbeat and the short bound that a queue test sets on top of `MergeWorld`'s environment, which holds the
+/// fast poll and head watch. The production beat and bound are too long for a test, and the round's tool call is not
+/// shortened by them.
+const FAST_QUEUE: [(&str, &str); 2] =
+  [("CHARLIEBOT_LAND_QUEUE_BEAT_MS", "100"), ("CHARLIEBOT_LAND_QUEUE_BOUND_SECS", "120")];
 
 #[test]
 #[ignore = "integration"]

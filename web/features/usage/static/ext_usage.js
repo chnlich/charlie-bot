@@ -713,6 +713,7 @@ function renderExtUsage(data) {
     strip.classList.remove('hidden');
   }
   _syncExtUsageChrome(strip);
+  storePieceCopy('/api/ext-usage', data);
 }
 
 registerWsMessageHandler('ext_usage', renderExtUsage, {advancesCursor: true, sidebar: true});

@@ -5,31 +5,28 @@ runtime-owned ones (`src/commands/<name>.rs`, one file per subcommand). The shar
 headers, the retry/readback split, JSON output, session resolution — lives in `charliebot-cli-common`
 (`rust/crates/infra/cli-common`). This is the only CLI codebase.
 
-## Golden cases
+## Contract tests
 
-`tests/golden/<subcommand>/<case>.json` records one invocation: `argv`, `env`, `cwd`, `stdin` (piped
-to the process when present, otherwise stdin is null), `files` (written under a temp root before the
-run; files under `bin/` and entries in `executables` are written executable), `responses` (the stub
-server's scripted answers: `status` + `body`, or `refuse_connect`, or `drop_after_request`), and
-`expect` (`requests`, `stdout`, `stderr`, `exit`, `files`). `{root}`, `{port}` and `{repo}` in case
-strings become the temp root, stub port and canonical checkout root; `{root}` also substitutes in
-scripted responses. A file content of the form `{file:<checkout-relative path>}` reads that file from
-the checkout, so a case can use a shipped prompt or genre template. Recorded requests replace the
-temp root with `{root}`. `{uuid4}` and `{timestamp}` in `expect` match values of those shapes. Cases
-with `parser_generated: true` compare the exit code only. The golden harness filters the log
-console lines the cases were recorded with. A stub agent CLI runs from the case's temp
-`bin/` directory, so no test starts a real one.
+`tests/cli_contract/` runs the built `charliebot` binary as a process against a stub server. The stub answers each
+request with the next scripted `{"status", "body"}` (or drops the connection for `{"drop_after_request": true}`), and
+answers 500 once the script is spent. `main.rs` holds the root tests and lists the modules; `stub.rs` is the stub, and
+it records each request's method, path, query, authorization, caller session and body; `support.rs` is the sandbox,
+with a temp `CHARLIEBOT_HOME` whose config names the stub's port, a cleared environment and a 20 s timeout. Each other
+module covers one command group.
 
-Each CLI process runs with a cleared environment, a temp `CHARLIEBOT_HOME` and a 20 s timeout; the
-stub server binds `127.0.0.1` port 0, so no case can reach the live server or home.
+A test checks the exit code, the requests the stub received (the method, the path and the one or two fields that
+matter), and for a refusal or a dry run that nothing was sent or deleted. Tests do not compare stdout or stderr in full,
+so an intended wording change does not break them. Add a test for a behavior that would break silently and cost real
+damage: a token, a lost response, a dry run, a path escape. Do not record a command's output as a fixture.
 
-### Replay
+A test that needs an agent CLI puts a stub in the sandbox's `bin/` directory, so no test starts a real one. A test that
+reads a shipped prompt or template reads it from the checkout through `support::CHECKOUT`.
 
 From `rust/`:
 
 ```sh
-cargo-slot.sh test -p charliebot-cli --test golden -- --ignored
+cargo-slot.sh test -p charliebot-cli --locked --test cli_contract -- --include-ignored
 ```
 
-The cases replay against the built binary; the expectations stay as committed history. The replay is an
-integration test (`#[ignore = "integration"]`), so `--ignored` runs it; without that flag the target runs no case.
+The tests carry `#[ignore = "integration"]` because each one launches the binary, so `cargo test --workspace --locked`
+skips them. Run them with `--include-ignored`, as above.

@@ -1026,7 +1026,7 @@ fn test_trial_home_keeps_its_server_calls_inside_a_round_environment() {
 }
 
 // ---------------------------------------------------------------------------
-// ssh start failures: exit 3, nothing registered (the usage errors are golden cases)
+// ssh start failures: exit 3, nothing registered
 // ---------------------------------------------------------------------------
 
 #[test]

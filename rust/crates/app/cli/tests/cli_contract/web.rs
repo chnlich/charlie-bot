@@ -1,0 +1,228 @@
+//! `charliebot web status set` and `charliebot web reply`: the checks that run before a post, and the posts.
+//!
+//! A check runs an agent CLI from the sandbox's `bin/`. Each test writes the script that the check's answer needs.
+
+use serde_json::{Value, json};
+
+use super::stub::start_stub;
+use super::support::{CHECKOUT, Sandbox, run};
+
+/// Write a config whose pool `pool_id` holds `members`, each a `cc-claude` option, with every call routed through it.
+fn configure_pool(sandbox: &Sandbox, port: u16, pool_id: &str, members: &[&str]) {
+  let mut extra = String::from("backends:\n  pools:\n");
+  extra += &format!("    - {{id: {pool_id}, label: Pool, rule: rotate, members: [{}]}}\n", members.join(", "));
+  extra += "  calls:\n";
+  for call in ["worker", "improve", "verify", "review", "cold_read", "probe", "autoname", "triage"] {
+    extra += &format!("    {call}: {pool_id}\n");
+  }
+  extra += "  options:\n";
+  for member in members {
+    extra += &format!("    - id: {member}\n      label: {member}\n      type: cc-claude\n      model: {member}-test\n");
+  }
+  sandbox.configure(port, &extra);
+}
+
+/// Run the CLI with the sandbox's `bin/` as its whole `PATH`, so the stub agent CLI answers the check. The checks read
+/// their prompts from the checkout, so `CHARLIEBOT_REPO_ROOT` names it.
+fn web(sandbox: &Sandbox, args: &[&str]) -> std::process::Command {
+  let mut command = sandbox.charliebot(args);
+  command.env("PATH", sandbox.root().join("bin")).env("CHARLIEBOT_REPO_ROOT", CHECKOUT);
+  command
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_the_cli_status_set_holds_a_remaining_item_that_fails_the_ownership_rule_with_exit_three() {
+  let sandbox = Sandbox::new();
+  let stub = start_stub(&[
+    json!({"status": 200, "body": {
+      "unread": [],
+      "remaining": ["Hand the review to the parent"],
+      "previous_remaining": ["Milestone"],
+      "turn_text": "[2026-01-01T00:00:00] user: a milestone was reached\n[2026-01-01T00:00:01] agent: done"
+    }}),
+    json!({"status": 200, "body": {"web_status": {"waiting": []}, "descendants": [], "children": [], "derived_waiting": []}}),
+    json!({"status": 200, "body": {"remaining_sha256": "digest"}}),
+  ]);
+  sandbox.configure(stub.port, "");
+  configure_pool(&sandbox, stub.port, "pool", &["claude-light"]);
+  sandbox.write_executable(
+    "bin/claude",
+    "#!/bin/sh\n/bin/cat > /dev/null\nprintf '%s\\n' 'No. The item hands its review to the parent.' 'OWNERSHIP: item 1: the next step after its wait belongs to the parent session.'\n",
+  );
+  sandbox.write("status.json", r#"{"remaining": ["Hand the review to the parent"]}"#);
+  let status = sandbox.root().join("status.json");
+
+  let finished = run(&mut web(
+    &sandbox,
+    &["web", "status", "set", "--file", status.to_str().expect("a UTF-8 path"), "--session", "abc"],
+  ));
+
+  assert_eq!(finished.code, 3, "{}", finished.stderr);
+  assert_eq!(
+    stub.routes(),
+    ["POST /api/internal/web/status/unread", "GET /api/internal/web/status", "POST /api/internal/web/cold-read-check",]
+  );
+  let sent = stub.sent();
+  assert_eq!(sent[2].body["backend"], "claude-light");
+  assert_eq!(sent[2].body["name"], "remaining");
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_the_cli_status_set_fails_when_the_session_tree_read_fails_without_posting_status() {
+  let sandbox = Sandbox::new();
+  let stub = start_stub(&[
+    json!({"status": 200, "body": {"unread": []}}),
+    json!({"status": 200, "body": {"web_status": {"now": "Old step"}, "descendants": [], "children": [], "derived_waiting": []}}),
+    json!({"status": 500, "body": {"detail": "the session tree read failed"}}),
+    json!({"status": 500, "body": {"detail": "no version"}}),
+  ]);
+  sandbox.configure(stub.port, "");
+  configure_pool(&sandbox, stub.port, "probe-pool", &["probe-option"]);
+  sandbox.write_executable(
+    "bin/claude",
+    "#!/bin/sh\n/bin/cat > /dev/null\nprintf '%s\\n' '(1) none.' '(2) \"The worker reports back here.\"' '(3) none.'\n",
+  );
+  sandbox.write("status.json", r#"{"now": "New step"}"#);
+  let status = sandbox.root().join("status.json");
+
+  let finished = run(&mut web(
+    &sandbox,
+    &["web", "status", "set", "--file", status.to_str().expect("a UTF-8 path"), "--session", "abc"],
+  ));
+
+  assert_eq!(finished.code, 1);
+  assert!(finished.stdout.is_empty(), "{}", finished.stdout);
+  let refusal = finished.stderr_json();
+  assert_eq!(refusal["code"], "server_error");
+  assert_eq!(refusal["effect"], "none");
+  assert_eq!(
+    stub.routes(),
+    [
+      "POST /api/internal/web/status/unread",
+      "GET /api/internal/web/status",
+      "GET /api/sessions/tree",
+      "GET /api/internal/version",
+    ]
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_the_cli_status_set_posts_the_file_and_prints_the_stored_status_as_one_json_line_file() {
+  let sandbox = Sandbox::new();
+  let stub = start_stub(&[
+    json!({"status": 200, "body": {"unread": []}}),
+    json!({"status": 200, "body": {"goal": "g", "now": "n", "waiting": [], "updated_at": "2026-10-16T21:00:00+00:00"}}),
+  ]);
+  sandbox.configure(stub.port, "");
+  sandbox.write("status.json", r#"{"goal": "g"}"#);
+  let status = sandbox.root().join("status.json");
+
+  let finished = run(&mut sandbox.charliebot(&[
+    "web",
+    "status",
+    "set",
+    "--file",
+    status.to_str().expect("a UTF-8 path"),
+    "--session",
+    "abc",
+  ]));
+
+  assert_eq!(finished.code, 0, "{}", finished.stderr);
+  assert_eq!(finished.stdout.lines().count(), 1, "{}", finished.stdout);
+  let stored: Value = serde_json::from_str(finished.stdout.trim()).expect("the stored status is JSON");
+  assert_eq!(stored["goal"], "g");
+  assert_eq!(stub.routes(), ["POST /api/internal/web/status/unread", "POST /api/internal/web/status"]);
+  let sent = stub.sent();
+  assert_eq!(sent[1].body["session_id"], "abc");
+  assert_eq!(sent[1].body["text"], r#"{"goal": "g"}"#);
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_the_cli_status_set_prints_each_backend_error_and_records_no_failed_item() {
+  let sandbox = Sandbox::new();
+  let stub = start_stub(&[json!({"status": 200, "body": {"unread": [
+    {"text": "Approve the deploy", "context": "The release is ready now. Options are deploy or wait; deploy is recommended.", "link": null}
+  ]}})]);
+  sandbox.configure(stub.port, "");
+  configure_pool(&sandbox, stub.port, "pool", &["claude-a", "claude-b"]);
+  sandbox.write_executable("bin/claude", "#!/bin/sh\n/bin/cat > /dev/null\necho boom >&2\nexit 1\n");
+  sandbox.write(
+    "status.json",
+    r#"{"waiting": [{"text": "Approve the deploy", "context": "The release is ready now. Options are deploy or wait; deploy is recommended.", "link": null}]}"#,
+  );
+  let status = sandbox.root().join("status.json");
+
+  let finished = run(&mut web(
+    &sandbox,
+    &["web", "status", "set", "--file", status.to_str().expect("a UTF-8 path"), "--session", "abc"],
+  ));
+
+  assert_eq!(finished.code, 1);
+  assert!(finished.stdout.is_empty(), "{}", finished.stdout);
+  let attempts: Vec<&str> = finished.stderr.lines().collect();
+  assert_eq!(attempts.len(), 2, "{}", finished.stderr);
+  assert!(attempts[0].starts_with("attempt claude-a failed"), "{}", finished.stderr);
+  assert!(attempts[1].starts_with("attempt claude-b failed"), "{}", finished.stderr);
+  assert_eq!(stub.routes(), ["POST /api/internal/web/status/unread"]);
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_the_cli_web_reply_missing_a_decision_fact_is_sent_back() {
+  let sandbox = Sandbox::new();
+  let stub = start_stub(&[
+    json!({"status": 200, "body": {"unread": true, "unread_matched_sources": [], "code_findings": [], "round": 1, "turn_text": ""}}),
+    json!({"status": 200, "body": {"reply_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}),
+  ]);
+  sandbox.configure(stub.port, "");
+  configure_pool(&sandbox, stub.port, "pool", &["claude-light"]);
+  sandbox.write_executable(
+    "bin/claude",
+    "#!/bin/sh\n/bin/cat > /dev/null\nprintf '%s\\n' '(1) CODES: none' '(2) none' '(3) The cost of waiting under option B is not stated.' '(4) none' '(5) none' '(6) none' '(7) none' '(8) none' '(9) none' '(10) none' '(12) none'\n",
+  );
+  sandbox.write("reply.md", "建议部署方案 A。回复「B」则改为等待。");
+  let reply = sandbox.root().join("reply.md");
+
+  let finished =
+    run(&mut web(&sandbox, &["web", "reply", "--file", reply.to_str().expect("a UTF-8 path"), "--session", "abc"]));
+
+  assert_eq!(finished.code, 3, "{}", finished.stderr);
+  assert!(finished.stdout.contains("The cost of waiting under option B is not stated"), "{}", finished.stdout);
+  assert_eq!(stub.routes(), ["POST /api/internal/web/reply/unread", "POST /api/internal/web/cold-read-check"]);
+  let sent = stub.sent();
+  assert_eq!(sent[0].body["text"], "建议部署方案 A。回复「B」则改为等待。");
+  assert_eq!(sent[1].body["findings"], json!(["The cost of waiting under option B is not stated"]));
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_the_cli_web_reply_second_submission_of_sent_back_reply_posts() {
+  let sandbox = Sandbox::new();
+  let stub = start_stub(&[
+    json!({"status": 200, "body": {"unread": false, "remaining_findings": ["bare commit hash a6799847a stands without a readable name"]}}),
+    json!({"status": 200, "body": {"posted": true, "chars": 17, "over_budget": false}}),
+  ]);
+  sandbox.configure(stub.port, "");
+  sandbox.write("reply.md", "已合并 a6799847a 修复状态折叠。");
+  let reply = sandbox.root().join("reply.md");
+
+  let finished = run(&mut sandbox.charliebot(&[
+    "web",
+    "reply",
+    "--file",
+    reply.to_str().expect("a UTF-8 path"),
+    "--session",
+    "abc",
+  ]));
+
+  assert_eq!(finished.code, 0, "{}", finished.stderr);
+  let answer: Value = serde_json::from_str(&finished.stdout).expect("the answer is JSON");
+  assert_eq!(answer["posted"], true);
+  assert_eq!(stub.routes(), ["POST /api/internal/web/reply/unread", "POST /api/internal/web/reply"]);
+  let sent = stub.sent();
+  assert_eq!(sent[1].body["text"], "已合并 a6799847a 修复状态折叠。");
+}

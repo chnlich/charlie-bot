@@ -177,7 +177,8 @@ mod tests {
   use super::*;
 
   /// `test_gc_trash_yes_hard_deletes`: `--yes` removes every listed entry and keeps the trash
-  /// directory itself (the golden case pins the printed lines; this pins the deletion).
+  /// directory itself. The `cli_contract` gc_trash tests pin the printed lines and the dry run;
+  /// this pins the deletion.
   #[test]
   fn test_gc_trash_yes_hard_deletes() {
     let temp = tempfile::tempdir().unwrap();

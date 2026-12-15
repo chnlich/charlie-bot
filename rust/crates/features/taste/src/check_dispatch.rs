@@ -1,6 +1,7 @@
 //! The taste-match dispatch: starts a read-only `verify` child that judges a page's open decisions and settled lines
-//! against the taste table and the earlier answers, or reuses a check of this session that already covers them. The
-//! child's task is the shared spec template with the page, its items and the earlier answers filled in.
+//! against the taste table and the earlier answers. The child lists only the items that need a new verdict, and a running
+//! check of this session that already lists all of them is reused instead. The child's task is the shared spec template
+//! with the page, its items and the earlier answers filled in.
 
 use std::path::Path;
 
@@ -16,9 +17,10 @@ use serde_json::{Value, json};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-use crate::check_history::{self, ChildReport};
+use crate::check_history::{self, TasteCheck};
 use crate::delivery_gate;
 use crate::fork_tag::{self, Kind};
+use crate::item_verdicts;
 use crate::line_answers::{self, EarlierAnswer};
 
 /// The spec template, read from the repository.
@@ -30,8 +32,9 @@ const PAGE_PLACEHOLDER: &str = "{page}";
 const ITEMS_PLACEHOLDER: &str = "{items_list}";
 const EARLIER_ANSWERS_PLACEHOLDER: &str = "{earlier_answers}";
 
-/// Starts the taste-match check of `page` for the manager session `session_id`, or reuses a check of this session that
-/// covers every open decision and settled line of the page. Returns the line that says which.
+/// Starts the taste-match check of `page` for the manager session `session_id`, listing the open decisions and settled
+/// lines that need a new verdict (see `listed_items`). Reuses a running check of this session that lists all of them.
+/// Returns the line that says which.
 pub fn spawn(
   source: &dyn PageForksSource,
   repo_root: &Path,
@@ -43,7 +46,15 @@ pub fn spawn(
   let open = reader.open_fork_questions(page)?;
   let settled = reader.settled_lines(page)?;
   let events = check_history::session_events(None, home, session_id)?;
-  if let Some(check) = reusable_check(home, &events, page, &open, &settled)? {
+  let checks = check_history::lineage_checks(&events, page);
+  let (open, settled) = listed_items(home, page, &checks, &open, &settled)?;
+  if open.is_empty() && settled.is_empty() {
+    return Ok(
+      "taste check not needed: each open decision and settled line already has a verdict on this page as it stands\n"
+        .to_owned(),
+    );
+  }
+  if let Some(check) = running_check(&checks, &open, &settled) {
     return Ok(format!("taste check reused: session {}\n", check.child));
   }
   let earlier = line_answers::earlier_answers(source, home, session_id)?;
@@ -84,40 +95,48 @@ pub fn spawn(
   Ok(format!("taste check started: session {child} run {run}\n"))
 }
 
-/// The newest check of the page's lineage that is running or completed and whose spec covers every open decision and
-/// settled line, when it can be reused. A failed check is never reused. A running check is reused. A completed check is
-/// reused only when its report is usable, so a report the gate cannot judge leads to a fresh check instead of a refusal
-/// loop. A completed check is also not reused when the page changed after its report and the gate still holds the page
-/// back on its verdicts, because a fresh check must judge the page as it now stands.
-pub(crate) fn reusable_check(
+/// The open decisions and settled lines of the page that a new taste-match check must list: each one with no usable
+/// verdict in the page's lineage, and each one whose newest usable verdict the page has changed since and still holds
+/// back. An item whose verdict the page has not changed since is not listed, because a new check would judge the same
+/// page the same way.
+pub(crate) fn listed_items(
   home: &Path,
-  events: &[serde_json::Value],
   page: &Path,
+  checks: &[TasteCheck],
   open: &[String],
   settled: &[String],
-) -> anyhow::Result<Option<check_history::TasteCheck>> {
-  let Some(check) = check_history::lineage_checks(events, page)
-    .into_iter()
-    .rev()
-    .find(|check| check.reusable() && check.covers(open, settled))
-  else {
-    return Ok(None);
-  };
-  let Some(report) = check.completed_report() else {
-    return Ok(Some(check));
-  };
-  let Ok(verdicts) = delivery_gate::usable_verdicts(home, &check, report)? else {
-    return Ok(None);
-  };
-  if edited_after(page, report)? && delivery_gate::verdicts_hold_page(home, page, &check, &verdicts, open, settled)? {
-    return Ok(None);
+) -> anyhow::Result<(Vec<String>, Vec<String>)> {
+  let newest = item_verdicts::newest_verdicts(home, checks)?;
+  let mut listed_open = Vec::new();
+  let mut listed_settled = Vec::new();
+  let items =
+    open.iter().map(|question| (Kind::Open, question)).chain(settled.iter().map(|line| (Kind::Settled, line)));
+  for (kind, item) in items {
+    let needs_check = match newest.find(kind, item) {
+      None => true,
+      Some(verdict) => {
+        edited_after(page, verdict.timestamp.as_deref())?
+          && delivery_gate::holds_page(home, page, verdict, open, settled)?
+      }
+    };
+    if needs_check {
+      match kind {
+        Kind::Open => listed_open.push(item.clone()),
+        Kind::Settled => listed_settled.push(item.clone()),
+      }
+    }
   }
-  Ok(Some(check))
+  Ok((listed_open, listed_settled))
 }
 
-/// Whether the page's modification time is later than the completed report's timestamp.
-fn edited_after(page: &Path, report: &ChildReport) -> anyhow::Result<bool> {
-  let stamp = report.timestamp.as_deref().context("the completed taste-match report carries no timestamp")?;
+/// The newest running check of the lineage that lists every one of the items, which a new check would only repeat.
+fn running_check<'a>(checks: &'a [TasteCheck], open: &[String], settled: &[String]) -> Option<&'a TasteCheck> {
+  checks.iter().rev().find(|check| check.report.is_none() && check.covers(open, settled))
+}
+
+/// Whether the page's modification time is later than the report timestamp `stamp` of a completed check.
+fn edited_after(page: &Path, stamp: Option<&str>) -> anyhow::Result<bool> {
+  let stamp = stamp.context("the completed taste-match report carries no timestamp")?;
   let recorded = OffsetDateTime::parse(stamp, &Rfc3339)
     .with_context(|| format!("the completed taste-match report's timestamp is not RFC 3339: {stamp}"))?;
   let modified = std::fs::metadata(page)
@@ -208,147 +227,79 @@ mod tests {
 }
 
 #[cfg(test)]
-mod reuse_tests {
+mod listing_tests {
   use super::*;
   use crate::check_history::session_events;
   use crate::test_support::{Home, SESSION, active_row, delegation, report, report_at};
 
   const BOTH: [&str; 2] = ["Which store?", "Which label?"];
+  const UNCOVERED: &str = "uncovered; none | no active precedent matches";
 
   /// A report recorded before any page the tests write, so a page written after the report counts as edited after it.
   const BEFORE_THE_PAGE: OffsetDateTime = OffsetDateTime::UNIX_EPOCH;
 
-  /// The child of the newest check of the page that can be reused for the open decisions `questions` and no settled
-  /// line, read from the home's chat events.
-  fn reuse(home: &Home, page: &Path, questions: &[&str]) -> Option<String> {
-    reuse_items(home, page, questions, &[])
-  }
-
-  /// The child of the newest check of the page that can be reused for the open decisions `open` and the settled lines
-  /// `settled`, read from the home's chat events.
-  fn reuse_items(home: &Home, page: &Path, open: &[&str], settled: &[&str]) -> Option<String> {
+  /// The open decisions and settled lines a new check of `page` lists, when the page holds `open` and `settled`, read
+  /// from the home's chat events.
+  fn listed(home: &Home, page: &Path, open: &[&str], settled: &[&str]) -> (Vec<String>, Vec<String>) {
     let events = session_events(None, home.path(), SESSION).expect("the history reads");
+    let checks = check_history::lineage_checks(&events, page);
     let open: Vec<String> = open.iter().map(|question| (*question).to_owned()).collect();
     let settled: Vec<String> = settled.iter().map(|line| (*line).to_owned()).collect();
-    reusable_check(home.path(), &events, page, &open, &settled).expect("the reuse check reads").map(|check| check.child)
+    listed_items(home.path(), page, &checks, &open, &settled).expect("the listing reads")
   }
 
   #[test]
-  fn a_running_check_covering_every_open_decision_is_reused() {
-    let home = Home::new();
-    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &["Which store?"]);
-    home.events(SESSION, &[delegation("c1", &page, &["Which store?"])]);
-
-    assert_eq!(reuse(&home, &page, &["Which store?"]).as_deref(), Some("c1"));
-  }
-
-  #[test]
-  fn a_failed_check_is_not_reused_and_a_partial_check_is_not_reused() {
+  fn an_item_with_no_verdict_is_listed_and_an_unedited_verdict_is_not() {
     let home = Home::new();
     let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &BOTH);
-    home.events(SESSION, &[delegation("c1", &page, &BOTH), report("c1", "failed", "")]);
+    home.settle(&page, &["Which cache? yes"]);
 
-    assert_eq!(reuse(&home, &page, &BOTH), None);
+    let settled = ["Which cache? yes"];
+    let both_listed = (vec!["Which store?".to_owned(), "Which label?".to_owned()], vec![settled[0].to_owned()]);
+    assert_eq!(listed(&home, &page, &BOTH, &settled), both_listed);
+
+    let clean = format!(
+      "confirmed | [F1] Which store? | {UNCOVERED}\n\
+       confirmed | [F2] Which label? | {UNCOVERED}\n\
+       RESULT: clean"
+    );
+    home.events(SESSION, &[delegation("c1", &page, &BOTH), report("c1", "completed", &clean)]);
+
+    assert_eq!(listed(&home, &page, &BOTH, &[]), (vec![], vec![]));
+  }
+
+  #[test]
+  fn a_verdict_the_edited_page_still_holds_back_is_listed_again_and_one_it_now_meets_is_not() {
+    let home = Home::new();
+    home.rows(&[active_row("T1")]);
+    let v1 = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &BOTH);
+    let omitted = format!(
+      "mismatch | [F1] Which store? | omitted-taste; T1 | a precedent applies\n\
+       confirmed | [F2] Which label? | {UNCOVERED}\nRESULT: 1 mismatch (0 approval)"
+    );
+    home.events(SESSION, &[delegation("c1", &v1, &BOTH), report_at("c1", "completed", &omitted, BEFORE_THE_PAGE)]);
+
+    let v2 = home.page(SESSION, "plan_export_v2.html", "<p>Pick, still open.</p>", &BOTH);
+    assert_eq!(listed(&home, &v2, &BOTH, &[]), (vec!["Which store?".to_owned()], vec![]));
+
+    let v3 = home.page(SESSION, "plan_export_v3.html", "<p>Pick, as T1（1-1：test row）decided.</p>", &BOTH);
+    assert_eq!(listed(&home, &v3, &BOTH, &[]), (vec![], vec![]));
+  }
+
+  #[test]
+  fn a_running_check_is_reused_only_when_it_lists_every_listed_item() {
+    let home = Home::new();
+    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &BOTH);
+    let failed = vec![delegation("c1", &page, &BOTH), report("c1", "failed", "")];
+    home.events(SESSION, &failed);
+    let events = session_events(None, home.path(), SESSION).expect("the history reads");
+    let checks = check_history::lineage_checks(&events, &page);
+    assert!(running_check(&checks, &["Which store?".to_owned()], &[]).is_none());
 
     home.events(SESSION, &[delegation("c2", &page, &["Which store?"])]);
-    assert_eq!(reuse(&home, &page, &BOTH), None);
-  }
-
-  #[test]
-  fn a_completed_check_with_a_usable_report_is_reused_even_when_it_holds_findings() {
-    let home = Home::new();
-    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &BOTH);
-    let findings = "mismatch | [F1] Which store? | omitted-taste; T1 | a precedent applies\n\
-                    confirmed | [F2] Which label? | uncovered; none | no precedent matches\n\
-                    RESULT: 1 mismatch (0 approval)";
-    home.events(SESSION, &[delegation("c1", &page, &BOTH), report("c1", "completed", findings)]);
-
-    assert_eq!(reuse(&home, &page, &BOTH).as_deref(), Some("c1"));
-  }
-
-  #[test]
-  fn a_completed_check_whose_report_fails_verdict_to_question_matching_is_not_reused() {
-    let home = Home::new();
-    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &BOTH);
-    let paraphrased = "confirmed | Which store, the export one? | uncovered; none | no precedent\n\
-                       confirmed | Which label? | uncovered; none | no precedent\n\
-                       RESULT: clean";
-    home.events(SESSION, &[delegation("c1", &page, &BOTH), report("c1", "completed", paraphrased)]);
-
-    assert_eq!(reuse(&home, &page, &BOTH), None);
-  }
-
-  #[test]
-  fn a_completed_check_whose_report_is_unparseable_is_not_reused() {
-    let home = Home::new();
-    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &BOTH);
-    let unparseable = "confirmed | [F1] Which store? | uncovered | no precedent\nRESULT: clean";
-    home.events(SESSION, &[delegation("c1", &page, &BOTH), report("c1", "completed", unparseable)]);
-
-    assert_eq!(reuse(&home, &page, &BOTH), None);
-  }
-
-  #[test]
-  fn a_completed_check_with_no_report_text_is_not_reused() {
-    let home = Home::new();
-    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &BOTH);
-    home.events(SESSION, &[delegation("c1", &page, &BOTH), report("c1", "completed", "")]);
-
-    assert_eq!(reuse(&home, &page, &BOTH), None);
-  }
-
-  #[test]
-  fn a_completed_check_holding_a_settled_decision_is_not_reused_after_the_page_is_edited() {
-    let home = Home::new();
-    home.rows(&[active_row("T1")]);
-    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick, reworded.</p>", &["Which store?"]);
-    let settled =
-      "mismatch | [F1] Which store? | settled-by-taste; T1 | an active row answers it\nRESULT: 1 mismatch (0 approval)";
-    home.events(
-      SESSION,
-      &[delegation("c1", &page, &["Which store?"]), report_at("c1", "completed", settled, BEFORE_THE_PAGE)],
-    );
-
-    assert_eq!(reuse(&home, &page, &["Which store?"]), None);
-  }
-
-  #[test]
-  fn a_completed_check_whose_omission_the_edited_page_now_cites_is_reused() {
-    let home = Home::new();
-    home.rows(&[active_row("T1")]);
-    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick, as T1 decided.</p>", &["Which store?"]);
-    let omitted =
-      "mismatch | [F1] Which store? | omitted-taste; T1 | a precedent applies\nRESULT: 1 mismatch (0 approval)";
-    home.events(
-      SESSION,
-      &[delegation("c1", &page, &["Which store?"]), report_at("c1", "completed", omitted, BEFORE_THE_PAGE)],
-    );
-
-    assert_eq!(reuse(&home, &page, &["Which store?"]).as_deref(), Some("c1"));
-  }
-
-  #[test]
-  fn a_check_that_does_not_list_a_settled_line_is_not_reused() {
-    let home = Home::new();
-    home.rows(&[active_row("T1")]);
-    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &["Which store?"]);
-    home.settle(&page, &["Which label? yes"]);
-    let open_only = "confirmed | [F1] Which store? | uncovered; none | no precedent\nRESULT: clean";
-    home.events(SESSION, &[delegation("c1", &page, &["Which store?"]), report("c1", "completed", open_only)]);
-
-    assert_eq!(reuse_items(&home, &page, &["Which store?"], &["Which label? yes"]), None);
-    assert_eq!(reuse(&home, &page, &["Which store?"]).as_deref(), Some("c1"));
-  }
-
-  #[test]
-  fn a_completed_clean_check_is_reused_after_the_page_is_edited() {
-    let home = Home::new();
-    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick, reworded.</p>", &BOTH);
-    let clean = "confirmed | [F1] Which store? | uncovered; none | no precedent\n\
-                 confirmed | [F2] Which label? | uncovered; none | no precedent\n\
-                 RESULT: clean";
-    home.events(SESSION, &[delegation("c1", &page, &BOTH), report_at("c1", "completed", clean, BEFORE_THE_PAGE)]);
-
-    assert_eq!(reuse(&home, &page, &BOTH).as_deref(), Some("c1"));
+    let events = session_events(None, home.path(), SESSION).expect("the history reads");
+    let checks = check_history::lineage_checks(&events, &page);
+    assert_eq!(running_check(&checks, &["Which store?".to_owned()], &[]).map(|check| check.child.as_str()), Some("c2"));
+    assert!(running_check(&checks, &["Which store?".to_owned(), "Which label?".to_owned()], &[]).is_none());
   }
 }

@@ -114,7 +114,7 @@ impl TurnContribution for WebReplyTurnContribution {
   ) -> BoxFuture<'a, anyhow::Result<CheckResult>> {
     Box::pin(async move {
       match name {
-        audit::WEB_REPLY_ENTRY => audit::check_web_reply(input),
+        audit::WEB_REPLY_ENTRY => audit::check_web_reply(features, input).await,
         audit::WEB_STATUS_ENTRY => Ok(audit::check_web_status(input, UtcDateTime::now())),
         audit::STATUS_REREAD_ENTRY => Ok(audit::check_status_reread(input, UtcDateTime::now())),
         pending_wake::PENDING_WAKE_ENTRY => pending_wake::check_pending_wake(features, input).await,

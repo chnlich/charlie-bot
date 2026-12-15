@@ -45,9 +45,9 @@ pub const OPENING_PROPOSE_SYSTEM_SECTION: &str = "opening_propose_system_prompt"
 pub const OPENING_PROPOSE_QUESTIONS_SECTION: &str = "opening_propose_questions";
 /// The question counts of the Now-status and web-reply prompt pairs.
 pub const NOW_QUESTION_COUNT: usize = 3;
-/// The most questions the web-reply prompt numbers. Its tenth question is asked only when the turn has a user message or a
-/// Goal to answer, so a probe of a turn with neither reads nine.
-pub const REPLY_QUESTION_COUNT: usize = 10;
+/// The most questions the web-reply prompt numbers. Its eleventh question is asked only when the turn has a user message
+/// or a Goal to answer, so a probe of a turn with neither reads ten.
+pub const REPLY_QUESTION_COUNT: usize = 11;
 
 /// The name of each registered cold read. A `cold_read_check` event carries its check's name.
 pub const PAGE: &str = "page";
@@ -343,9 +343,13 @@ pub const TURN_RECORD_HEADER: &str = "TURN RECORD";
 pub const USER_MESSAGE_HEADER: &str = "USER MESSAGE";
 /// The header of the SESSION GOAL block: the session's own Goal.
 pub const SESSION_GOAL_HEADER: &str = "SESSION GOAL";
+/// The header of the RECENT WEB REPLIES block: the session's latest web replies, oldest first, each numbered.
+pub const RECENT_WEB_REPLIES_HEADER: &str = "RECENT WEB REPLIES";
+/// The header of the CURRENT NOW block: the session's stored Now.
+pub const CURRENT_NOW_HEADER: &str = "CURRENT NOW";
 /// The header of the RELEVANT UNREAD SOURCES block: the sources the turn matches that the session has not read.
 pub const UNREAD_SOURCES_HEADER: &str = "RELEVANT UNREAD SOURCES";
-/// The section of `prompts/cold_read.md` that holds question (10) of the web-reply prompt.
+/// The section of `prompts/cold_read.md` that holds the answer question of the web-reply prompt.
 pub const REPLY_ANSWER_QUESTION_SECTION: &str = "reply_answer_question";
 
 /// The whole input for a cold read of a draft card: the draft text, the READER VOCABULARY block, the SHORTHAND RULE
@@ -355,7 +359,8 @@ pub fn draft_probe_input(text: &str, vocabulary_block: &str, rule: &str, questio
 }
 
 /// The whole input for a cold read of a web reply: the reply text, the READER VOCABULARY block, the SHORTHAND RULE block,
-/// the TURN RECORD block, the USER MESSAGE and SESSION GOAL blocks when given, the RELEVANT UNREAD SOURCES block when
+/// the TURN RECORD block, the RECENT WEB REPLIES block when `recent_replies` is non-empty, the CURRENT NOW block when
+/// `current_now` is given, the USER MESSAGE and SESSION GOAL blocks when given, the RELEVANT UNREAD SOURCES block when
 /// `unread_sources` is non-empty, then the questions.
 #[allow(clippy::too_many_arguments)]
 pub fn reply_probe_input(
@@ -363,6 +368,8 @@ pub fn reply_probe_input(
   vocabulary_block: &str,
   rule: &str,
   turn_text: &str,
+  recent_replies: &[String],
+  current_now: Option<&str>,
   user_message: Option<&str>,
   goal: Option<&str>,
   unread_sources: &[String],
@@ -374,6 +381,12 @@ pub fn reply_probe_input(
     rule.to_string(),
     format!("{TURN_RECORD_HEADER}\n{turn_text}"),
   ];
+  if !recent_replies.is_empty() {
+    let lines: Vec<String> =
+      recent_replies.iter().enumerate().map(|(index, reply)| format!("{}. {reply}", index + 1)).collect();
+    blocks.push(format!("{RECENT_WEB_REPLIES_HEADER}\n{}", lines.join("\n")));
+  }
+  blocks.extend(current_now.map(|now| format!("{CURRENT_NOW_HEADER}\n{now}")));
   blocks.extend(user_message.map(|message| format!("{USER_MESSAGE_HEADER}\n{message}")));
   blocks.extend(goal.map(|goal| format!("{SESSION_GOAL_HEADER}\n{goal}")));
   if !unread_sources.is_empty() {
@@ -384,12 +397,12 @@ pub fn reply_probe_input(
   blocks.join("\n\n")
 }
 
-/// The number of questions a reply probe asks: the tenth is asked only when the turn has a user message or a Goal.
+/// The number of questions a reply probe asks: the eleventh is asked only when the turn has a user message or a Goal.
 pub fn reply_probe_question_count(asks_answer_question: bool) -> usize {
   if asks_answer_question { REPLY_QUESTION_COUNT } else { REPLY_QUESTION_COUNT - 1 }
 }
 
-/// The questions of a reply probe: the numbered questions of the reply prompt, then the answer question (question 10)
+/// The questions of a reply probe: the numbered questions of the reply prompt, then the answer question (question 11)
 /// when `asks_answer_question` holds.
 pub fn reply_probe_questions(questions: &str, answer_question: &str, asks_answer_question: bool) -> String {
   if asks_answer_question { format!("{questions}\n{answer_question}") } else { questions.to_string() }
@@ -750,6 +763,8 @@ mod tests {
       "READER VOCABULARY",
       "SHORTHAND RULE",
       "[t] agent: done",
+      &[],
+      None,
       Some("Why is A slow?"),
       Some("Make A fast"),
       &[],
@@ -761,17 +776,51 @@ mod tests {
     );
   }
 
+  /// The recent replies (numbered, oldest first) and the Now sit right after the turn record, and each is omitted when empty.
   #[test]
-  fn the_reply_probe_leaves_question_ten_out_when_the_turn_has_no_message_and_the_session_no_goal() {
-    let questions = reply_probe_questions("(1) first\n(9) last", "(10) What does the result answer?", false);
-    let input =
-      reply_probe_input("reply text", "READER VOCABULARY", "SHORTHAND RULE", "turn", None, None, &[], &questions);
-    assert!(input.ends_with("\n\n(1) first\n(9) last"), "{input}");
-    assert!(!input.contains("(10)") && !input.contains(USER_MESSAGE_HEADER) && !input.contains(SESSION_GOAL_HEADER));
+  fn the_recent_replies_and_the_current_now_follow_the_turn_record_and_are_omitted_when_empty() {
+    let replies = vec!["first reply".to_string(), "second reply".to_string()];
+    let input = reply_probe_input(
+      "reply text",
+      "VOCAB",
+      "RULE",
+      "turn",
+      &replies,
+      Some("Waiting on the build."),
+      Some("Why?"),
+      None,
+      &[],
+      "questions",
+    );
+    assert_eq!(
+      input,
+      "reply text\n\nVOCAB\n\nRULE\n\nTURN RECORD\nturn\n\nRECENT WEB REPLIES\n1. first reply\n2. second reply\n\nCURRENT NOW\nWaiting on the build.\n\nUSER MESSAGE\nWhy?\n\nquestions"
+    );
+    let bare = reply_probe_input("reply text", "VOCAB", "RULE", "turn", &[], None, None, None, &[], "questions");
+    assert!(!bare.contains(RECENT_WEB_REPLIES_HEADER) && !bare.contains(CURRENT_NOW_HEADER), "{bare}");
+  }
+
+  #[test]
+  fn the_reply_probe_leaves_question_eleven_out_when_the_turn_has_no_message_and_the_session_no_goal() {
+    let questions = reply_probe_questions("(1) first\n(10) last", "(11) What does the result answer?", false);
+    let input = reply_probe_input(
+      "reply text",
+      "READER VOCABULARY",
+      "SHORTHAND RULE",
+      "turn",
+      &[],
+      None,
+      None,
+      None,
+      &[],
+      &questions,
+    );
+    assert!(input.ends_with("\n\n(1) first\n(10) last"), "{input}");
+    assert!(!input.contains("(11)") && !input.contains(USER_MESSAGE_HEADER) && !input.contains(SESSION_GOAL_HEADER));
     assert_eq!(reply_probe_question_count(false), REPLY_QUESTION_COUNT - 1);
 
-    let with_goal = reply_probe_questions("(1) first\n(9) last", "(10) What does the result answer?", true);
-    assert!(with_goal.ends_with("\n(10) What does the result answer?"), "{with_goal}");
+    let with_goal = reply_probe_questions("(1) first\n(10) last", "(11) What does the result answer?", true);
+    assert!(with_goal.ends_with("\n(11) What does the result answer?"), "{with_goal}");
     assert_eq!(reply_probe_question_count(true), REPLY_QUESTION_COUNT);
   }
 

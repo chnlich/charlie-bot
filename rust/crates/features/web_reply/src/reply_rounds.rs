@@ -148,12 +148,12 @@ mod tests {
   }
 
   const SENTENCE_ANSWER: &str = "(1) CODES: none\n(2) none\n(3) none\n(4) none\n(5) none\n\
-    (6) 「要收回，回复“不是 e2e”」是指令菜单句。\n(7) none\n(8) none\n(9) none\n(10) none";
+    (6) 「要收回，回复“不是 e2e”」是指令菜单句。\n(7) none\n(8) none\n(9) none\n(10) none\n(11) none";
 
-  /// A full answer to the reply prompt's ten questions, with question (9) listing `decision`.
+  /// A full answer to the reply prompt's eleven questions, with question (9) listing `decision`.
   fn decision_answer(decision: &str) -> String {
     format!(
-      "(1) CODES: none\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) {decision}\n(10) none"
+      "(1) CODES: none\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) {decision}\n(10) none\n(11) none"
     )
   }
 
@@ -186,7 +186,7 @@ mod tests {
     // The live answer of 12-11 00:15Z: its CODES line opens with `none。`, and its comma split held the reply twice.
     let answer = "(1) CODES: none。T1474 列在 CHECKED 行中，\
       且原文已附说明（11-13：落地状态经现有路由发送）；4e7c15b1 前有「统计脚本」这个可读名称。\n\
-      (2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) none\n(10) none";
+      (2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) none\n(10) none\n(11) none";
 
     assert_eq!(read(answer).expect("the first read"), Vec::<String>::new());
     assert_eq!(round_of(&[model(&[])]), Round::Post { findings: Vec::new() });
@@ -379,17 +379,28 @@ mod tests {
   }
 
   #[test]
-  fn a_turn_with_no_message_or_goal_is_read_as_nine_questions() {
-    let nine = "(1) CODES: none\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) none";
+  fn a_turn_with_no_message_or_goal_is_read_as_ten_questions() {
+    let ten =
+      "(1) CODES: none\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) none\n(10) none";
 
-    assert!(read_findings(nine, 9, read_page_genre_fixture).expect("nine questions parse").is_empty());
-    assert!(read_findings(nine, 10, read_page_genre_fixture).is_err(), "the tenth reading is missing");
+    assert!(read_findings(ten, 10, read_page_genre_fixture).expect("ten questions parse").is_empty());
+    assert!(read_findings(ten, 11, read_page_genre_fixture).is_err(), "the eleventh reading is missing");
+  }
+
+  /// Question (10) is the filler question: its finding is read like the other questions', so it holds the first read.
+  #[test]
+  fn a_filler_finding_at_question_ten_is_read_as_a_finding() {
+    let answer =
+      decision_answer("none").replace("(10) none", "(10) The stored Now is repeated: \"Waiting on the build.\"");
+    let findings = read(&answer).expect("the answer parses");
+
+    assert_eq!(findings, ["The stored Now is repeated: \"Waiting on the build.\""]);
   }
 
   #[test]
   fn a_result_that_does_not_answer_the_user_message_is_a_finding() {
     let answer = decision_answer("none")
-      .replace("(10) none", "(10) The B fix is merged; A is still slow, so the question is not answered.");
+      .replace("(11) none", "(11) The B fix is merged; A is still slow, so the question is not answered.");
 
     assert_eq!(
       read(&answer).expect("the answer parses"),

@@ -4,7 +4,9 @@
 //! of its template, and the checks that read those blocks see the template's shape. A run of prose keeps the
 //! punctuation at its ends and the quoted option names inside it.
 
-use anyhow::{Result, bail};
+use std::collections::VecDeque;
+
+use anyhow::{Context, Result, bail};
 
 use crate::Language;
 use crate::rng::Rng;
@@ -31,6 +33,23 @@ const MIN_FILL_CHARS: usize = 6;
 const OPTION_OPEN: char = '「';
 const OPTION_CLOSE: char = '」';
 
+/// Where the sentences of a page come from. A sitrep page draws each sentence once from its deck, so no two of its
+/// slots repeat one (`sitrep_text`). Every other page draws from the shared pool, which repeats its sentences.
+pub(crate) enum Sentences {
+  Shared,
+  Deck(VecDeque<&'static str>),
+}
+
+impl Sentences {
+  /// The next sentence of a page. A deck that has run out is an error: the page needs more sentences than it holds.
+  fn draw(&mut self, rng: &mut Rng, language: Language) -> Result<&'static str> {
+    match self {
+      Sentences::Shared => Ok(text::phrase(rng, language)),
+      Sentences::Deck(deck) => deck.pop_front().context("the sitrep deck ran out of sentences"),
+    }
+  }
+}
+
 /// How a run of text fills: kept as it is, filled as a sentence, or filled as a short heading or label.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Fill {
@@ -48,8 +67,14 @@ struct Open {
 }
 
 /// The body with its prose filled. Comments are dropped, as the page never carries them. Each run of sentence prose
-/// takes `prose_scale` times its template length; headings and labels keep their length.
-pub(crate) fn fill_body(body: &str, rng: &mut Rng, language: Language, prose_scale: usize) -> Result<String> {
+/// takes `prose_scale` times its template length; headings and labels keep their length. Sentences come from `pool`.
+pub(crate) fn fill_body(
+  body: &str,
+  rng: &mut Rng,
+  language: Language,
+  prose_scale: usize,
+  pool: &mut Sentences,
+) -> Result<String> {
   let mut out = String::with_capacity(body.len());
   let mut open: Vec<Open> = Vec::new();
   let mut rest = body;
@@ -83,7 +108,7 @@ pub(crate) fn fill_body(body: &str, rng: &mut Rng, language: Language, prose_sca
       let end = rest[skip..].find('<').map_or(rest.len(), |index| index + skip);
       let run = &rest[..end];
       rest = &rest[end..];
-      out.push_str(&fill_run(run, &mut open, rng, language, prose_scale));
+      out.push_str(&fill_run(run, &mut open, rng, language, prose_scale, pool)?);
     }
   }
   Ok(out)
@@ -169,14 +194,21 @@ fn close(open: &mut Vec<Open>, name: &str) -> Result<()> {
 }
 
 /// One run of text, filled by the policy of the innermost open element.
-fn fill_run(run: &str, open: &mut [Open], rng: &mut Rng, language: Language, prose_scale: usize) -> String {
+fn fill_run(
+  run: &str,
+  open: &mut [Open],
+  rng: &mut Rng,
+  language: Language,
+  prose_scale: usize,
+  pool: &mut Sentences,
+) -> Result<String> {
   if run.trim().is_empty() || open.iter().any(|element| element.fill == Fill::Kept) {
-    return run.to_string();
+    return Ok(run.to_string());
   }
-  let Some(innermost) = open.last_mut() else { return run.to_string() };
+  let Some(innermost) = open.last_mut() else { return Ok(run.to_string()) };
   // A bold label ends with its colon (`<b>Recommendation:</b>`), and such a label keeps its bytes.
   if innermost.name == "b" && run.trim_end().ends_with(':') {
-    return run.to_string();
+    return Ok(run.to_string());
   }
   let fill = innermost.fill;
   let lead = innermost.lead.take();
@@ -197,11 +229,11 @@ fn fill_run(run: &str, open: &mut [Open], rng: &mut Rng, language: Language, pro
   for piece in option_pieces(body) {
     match piece {
       Piece::Option(text) => out.push_str(text),
-      Piece::Prose(text) => out.push_str(&fill_prose(text, fill, rng, language, prose_scale)),
+      Piece::Prose(text) => out.push_str(&fill_prose(text, fill, rng, language, prose_scale, pool)?),
     }
   }
   out.push_str(tail);
-  out
+  Ok(out)
 }
 
 /// A part of a run: an option name in its quotes, which keeps its bytes, or prose that fills.
@@ -237,50 +269,57 @@ fn joins_run(c: char) -> bool {
 
 /// A run of prose with its leading and trailing joins kept, replaced by synthetic text of its middle's length times
 /// `prose_scale`, or of its middle's length for a heading.
-fn fill_prose(text: &str, fill: Fill, rng: &mut Rng, language: Language, prose_scale: usize) -> String {
+fn fill_prose(
+  text: &str,
+  fill: Fill,
+  rng: &mut Rng,
+  language: Language,
+  prose_scale: usize,
+  pool: &mut Sentences,
+) -> Result<String> {
   let lead = &text[..text.len() - text.trim_start_matches(joins_run).len()];
   let rest = &text[lead.len()..];
   let middle = rest.trim_end_matches(joins_run);
   let trail = &rest[middle.len()..];
   let chars = middle.chars().count();
   if chars < MIN_FILL_CHARS {
-    return text.to_string();
+    return Ok(text.to_string());
   }
   let generated = match fill {
-    Fill::Heading => heading(rng, language, chars),
-    _ => sentences(rng, language, chars * prose_scale),
+    Fill::Heading => heading(rng, language, chars, pool)?,
+    _ => sentences(rng, language, chars * prose_scale, pool)?,
   };
-  format!("{lead}{generated}{trail}")
+  Ok(format!("{lead}{generated}{trail}"))
 }
 
 /// Sentences of the language, joined, until they reach `chars` characters. The text of at least `chars` characters
 /// comes first; the callers cut it to its length or trim its end.
-fn synthetic(rng: &mut Rng, language: Language, chars: usize) -> String {
+fn synthetic(rng: &mut Rng, language: Language, chars: usize, pool: &mut Sentences) -> Result<String> {
   let mut out = String::new();
   while out.chars().count() < chars {
-    let sentence = text::phrase(rng, language);
+    let sentence = pool.draw(rng, language)?;
     if !out.is_empty() && sentence.is_ascii() {
       out.push(' ');
     }
     out.push_str(sentence);
   }
-  out
+  Ok(out)
 }
 
 /// Sentences of `chars` characters or a little more. The result carries no trailing punctuation: the run keeps its own.
-fn sentences(rng: &mut Rng, language: Language, chars: usize) -> String {
-  synthetic(rng, language, chars).trim_end_matches(|c: char| !c.is_alphanumeric()).to_string()
+fn sentences(rng: &mut Rng, language: Language, chars: usize, pool: &mut Sentences) -> Result<String> {
+  Ok(synthetic(rng, language, chars, pool)?.trim_end_matches(|c: char| !c.is_alphanumeric()).to_string())
 }
 
 /// A heading of `chars` characters: the synthetic text cut to that length, at a word boundary when the cut splits a
 /// word.
-fn heading(rng: &mut Rng, language: Language, chars: usize) -> String {
-  let all = synthetic(rng, language, chars);
+fn heading(rng: &mut Rng, language: Language, chars: usize, pool: &mut Sentences) -> Result<String> {
+  let all = synthetic(rng, language, chars, pool)?;
   let mut cut: String = all.chars().take(chars).collect();
   let splits_word = all.chars().nth(chars).is_some_and(char::is_alphanumeric);
   let word_end = cut.rfind(' ').filter(|_| splits_word);
   if let Some(index) = word_end {
     cut.truncate(index);
   }
-  cut.trim_end_matches(|c: char| !c.is_alphanumeric()).to_string()
+  Ok(cut.trim_end_matches(|c: char| !c.is_alphanumeric()).to_string())
 }

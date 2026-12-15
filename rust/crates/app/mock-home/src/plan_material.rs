@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 
 use crate::Language;
 use crate::artifact_cards::{ARTIFACTS_DIR, SLUG_WORDS};
-use crate::page_fill::fill_body;
+use crate::page_fill::{Sentences, fill_body};
 use crate::replies::fnv1a;
 use crate::rng::Rng;
 use crate::text;
@@ -215,7 +215,7 @@ fn lineage(session: &str, number: u64, started_at: NaiveDateTime, language: Lang
   let mut sections: Vec<String> = Vec::new();
   for version in 1..=version_count {
     let mut fill_rng = Rng::new(fnv1a(format!("{session}/plan/{number}/v{version}").as_bytes()));
-    let filled = fill_body(body, &mut fill_rng, language, scale)?;
+    let filled = fill_body(body, &mut fill_rng, language, scale, &mut Sentences::Shared)?;
     let fresh = section_spans(&filled)?;
     if version == 1 {
       sections = fresh.iter().map(|span| filled[span.clone()].to_string()).collect();

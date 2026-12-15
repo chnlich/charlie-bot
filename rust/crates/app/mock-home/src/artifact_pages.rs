@@ -8,9 +8,10 @@ use charliebot_html::{assemble_page, template_body};
 use charliebot_tasks::prompts::{DEBUG_TEMPLATE, EXPLAIN_TEMPLATE, PLAN_TEMPLATE, SITREP_TEMPLATE};
 
 use crate::Language;
-use crate::page_fill::fill_body;
+use crate::page_fill::{Sentences, fill_body};
 use crate::replies;
 use crate::rng::Rng;
+use crate::sitrep_text;
 
 /// The genres that the live file names begin with (`prompts/manager_workflows.md`), in the order the file names draw
 /// them. An understanding page carries the plan template, as `artifact check` maps the genre (`genre_template`), so the
@@ -55,7 +56,9 @@ pub(crate) fn page(genre: &str, name: &str, session: &str, language: Language) -
   } else {
     raw.to_owned()
   };
-  let filled = fill_body(&body, &mut rng, language, 1)?;
+  let mut pool =
+    if genre == "sitrep" { Sentences::Deck(sitrep_text::deck(&mut rng, language)) } else { Sentences::Shared };
+  let filled = fill_body(&body, &mut rng, language, 1, &mut pool)?;
   assemble_page(genre, template, &filled).map_err(anyhow::Error::msg)
 }
 
@@ -174,6 +177,23 @@ mod tests {
       let first = page(genre, &name, "session-repeat", Language::Mixed).unwrap();
       let second = page(genre, &name, "session-repeat", Language::Mixed).unwrap();
       assert_eq!(first, second, "{genre}");
+    }
+  }
+
+  /// A sitrep page draws each sentence of its deck at most once, for every session and language: a sentence in two
+  /// slots would state one fact in two places, which `sitrep-one-place` refuses. The deck must also hold every draw.
+  #[test]
+  fn sitrep_pages_draw_each_sentence_at_most_once() {
+    for language in [Language::Mixed, Language::English] {
+      let sentences = sitrep_text::sentences(language);
+      for session in 0..40 {
+        let session = format!("session-deck-{session}");
+        let html = page("sitrep", &longest_name("sitrep"), &session, language).unwrap();
+        for sentence in &sentences {
+          let core = sentence.trim_end_matches(|c: char| !c.is_alphanumeric());
+          assert!(html.matches(core).count() <= 1, "{session}: {core:?} repeats in the sitrep page");
+        }
+      }
     }
   }
 

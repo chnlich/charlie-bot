@@ -11,7 +11,7 @@ use crate::rng::Rng;
 pub const BLOCK_POOL_SIZE: usize = 1500;
 pub const OUTPUT_LINE_POOL_SIZE: usize = 800;
 
-const ZH_SENTENCES: &[&str] = &[
+pub(crate) const ZH_SENTENCES: &[&str] = &[
   "我们先把请求入口拆成解析、校验和分发三段。",
   "这个缓存的失效规则目前只看时间，还需要加上版本号。",
   "测试数据要覆盖空字段、超长字段和重复的键。",
@@ -38,7 +38,7 @@ const ZH_SENTENCES: &[&str] = &[
   "上一轮的数字偏高，先找出是哪一个步骤引入的。",
 ];
 
-const EN_SENTENCES: &[&str] = &[
+pub(crate) const EN_SENTENCES: &[&str] = &[
   "The handler parses the request body once and passes the result down.",
   "Retries back off exponentially, with a cap of thirty seconds.",
   "The fixture covers empty fields, very long names and repeated keys.",
@@ -63,6 +63,100 @@ const EN_SENTENCES: &[&str] = &[
   "Pagination keeps each response small when a list has many rows.",
   "The retry budget resets when the run reaches a terminal state.",
   "A reviewer can rerun the command in the table and compare the output.",
+];
+
+/// The Chinese sentences that a sitrep deck adds to the shared pool.
+pub(crate) const SITREP_ZH_SENTENCES: &[&str] = &[
+  "重试超过三次就停下，并把原因写进日志。",
+  "导出的表格第一行固定住，方便向下翻看。",
+  "这次迁移先加列，再分批回填旧数据。",
+  "仪表盘每十五秒刷新一次，标签页隐藏时暂停。",
+  "健康检查依次探测数据库和缓存两个依赖。",
+  "批量工具的请求带着自己的令牌，不走会话缓存。",
+  "夜间任务错开五分钟启动，避免同时占满带宽。",
+  "校验器在扣款之前先拒绝负数的数量。",
+  "测试用的假服务器只读取固定的样例文件。",
+  "回滚时恢复上一版的软链接，然后重启服务。",
+  "发布说明里，每个破坏性改动都附一条迁移提示。",
+  "图表默认按七天的窗口把曲线抹平。",
+  "队列可以暂停，已经排队的消息不会丢失。",
+  "长文件名从中间截断，扩展名始终保持可见。",
+  "构建产物只在发布机上签名，开发机从不签名。",
+  "邮件通知按分钟合并，同一分钟内的只发一封。",
+  "菜单按下 Esc 关闭后，焦点回到打开它的按钮。",
+  "结账时库存预留十分钟，超时后自动释放。",
+  "依赖升级单独成一个提交，方便二分法定位问题。",
+  "同步循环只睡剩下的间隔，不再固定停顿。",
+  "配额计数器按账户所在时区的午夜清零。",
+  "解析遇到第一条格式错误的记录就停下，并报告行号。",
+];
+
+/// The English sentences that a sitrep deck adds to the shared pool.
+pub(crate) const SITREP_EN_SENTENCES: &[&str] = &[
+  "The importer skips rows whose checksum already appears in the ledger.",
+  "A failed upload leaves a marker file that the next sweep removes.",
+  "Each batch closes its transaction before the progress counter moves.",
+  "The dashboard refreshes every fifteen seconds unless the tab is hidden.",
+  "Cold starts read the index from disk, so the first query runs slower.",
+  "We pin the parser version so golden files stop drifting between hosts.",
+  "The queue drops duplicate messages that arrive within the same second.",
+  "Log lines carry the request identifier, which makes grep useful again.",
+  "The migration adds the column first and backfills it in small chunks.",
+  "Timeouts are measured from the first byte, not from the connection attempt.",
+  "The cleanup job runs at night because it locks the largest table.",
+  "Two alerts fired for one incident, so the rule needs a quiet period.",
+  "The old endpoint still answers, but it returns a deprecation header.",
+  "Batch size tops out at two hundred because responses grow quickly after that.",
+  "The fixture generator reads its seed once, before any page is written.",
+  "Missing files are reported as warnings and the run keeps going.",
+  "The retry wrapper gives up after the third attempt and records the reason.",
+  "Permissions on the export folder are narrowed before any file lands there.",
+  "The spreadsheet export keeps its header row frozen for easier reading.",
+  "Feature flags default to off in staging and on in the nightly build.",
+  "Schema changes ship behind a version check so older clients keep working.",
+  "The indexer ignores hidden folders unless the configuration names them.",
+  "Memory climbs during the import and drops back once the batch closes.",
+  "Each reviewer sees the diff only after the linter has finished its pass.",
+  "The health probe checks the database and then the cache, in that order.",
+  "A stalled worker is restarted by its supervisor after thirty quiet seconds.",
+  "The label text wraps onto a second line when the column is narrow.",
+  "Compression halves the payload but adds a few milliseconds per request.",
+  "The benchmark reports the median and the ninety-fifth percentile together.",
+  "Requests from the batch tool carry their own token and skip the session cache.",
+  "We keep the older format readable for one release before removing it.",
+  "The scheduler spreads nightly jobs across five minutes to avoid spikes.",
+  "Empty search results show the last query so the user can adjust it.",
+  "The validator rejects negative quantities before any money moves.",
+  "A cache miss costs one extra read, which is cheap next to the render.",
+  "The mock server answers from fixture files, so tests never touch the network.",
+  "Rollback restores the previous build symlink and restarts the service.",
+  "Tooltips appear after a short delay, so quick mouse movement stays quiet.",
+  "The release notes list each breaking change with a migration hint.",
+  "Errors from the vendor API map onto one local error type.",
+  "The chart smooths its line over a seven day window by default.",
+  "Admins can pause a queue without losing the messages already waiting.",
+  "The date picker uses the viewer's locale for the first day of the week.",
+  "Long file names are truncated in the middle so the extension stays visible.",
+  "The sampler keeps one trace in fifty and always keeps the failing ones.",
+  "Build artifacts are signed on the release host and never on laptops.",
+  "A profile run records allocator counts beside the wall clock time.",
+  "The mailer batches notifications that arrive within a single minute.",
+  "Empty directories are removed only after their last file is archived.",
+  "The menu closes on escape, and focus returns to the button that opened it.",
+  "The router matches the longest prefix first and then the exact path.",
+  "Unicode normalization runs before comparison so visually equal names match.",
+  "The checkout step holds inventory for ten minutes before releasing it.",
+  "Dependency bumps land in their own commit so a bisect can isolate them.",
+  "The sync loop sleeps for the remaining interval instead of a fixed pause.",
+  "Quota counters reset at midnight in the account's own time zone.",
+  "The batch job writes a summary file that the dashboard reads on load.",
+  "A pinned version keeps the reproduction build stable for the whole week.",
+  "Each shard exports its metrics on a separate port to keep scraping simple.",
+  "The table view loads the first page at once and fetches the rest lazily.",
+  "Parsing stops at the first malformed record and reports its line number.",
+  "The notebook writes its figures to disk so the report can rebuild them.",
+  "Access logs rotate daily and keep thirty days of compressed history.",
+  "Retention jobs delete expired snapshots but never the newest one.",
 ];
 
 const ZH_TOPICS: &[&str] = &[

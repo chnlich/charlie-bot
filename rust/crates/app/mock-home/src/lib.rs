@@ -40,6 +40,7 @@ pub mod recovery_check;
 mod replies;
 mod rng;
 mod session;
+mod sitrep_text;
 pub mod task_tree;
 mod text;
 pub mod usage_ledger;

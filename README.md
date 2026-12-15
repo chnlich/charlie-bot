@@ -1,87 +1,109 @@
 # CharlieBot
 
-CharlieBot is a self-hosted agent system for real work: you chat with a master agent, it plans the
-job, delegates it to worker agents that each work in an isolated git worktree, and a reviewer agent
-checks the result before it lands on the base branch. The whole tree runs on your own machine,
-across pluggable LLM CLI backends, and is operated through a web UI.
-Steps that should not happen silently — publishing, sending in your name, spending money — pass an
-approval, and the steps the agent proceeds with on its own are reported with how to undo them.
+CharlieBot is a highly autonomous agent team that runs on your own machine. You give it a goal. Leads plan and split the work, workers carry it out in parallel, and independent reviewers check and fix it. The team lands the result and reports back. Scheduled tasks also find work on their own. You step in at three points: confirm how the team read your goal, handle the few steps that are hard to undo or that only you can do, and look at the result. The team does everything else on its own. For each choice it makes for you, it reports the change and how to undo it.
 
 ## How it works
 
-Every conversation is a session, and sessions form a tree: the session you talk to is a manager,
-and the work it does not do itself it delegates to child sessions — worker agents that run in
-isolated git worktrees, and the reviewer that checks their result and pushes it to the base branch
-with a fast-forward-only push. A manager presents its approach as a plan in the plan registry
-before large work starts; plans carry versions and an approval record. What an agent may do on its
-own is bounded by two rules: a high-consequence step becomes a Waiting on you item that waits for your take off,
-and a reversible step proceeds with its undo stated in the reply.
+Every conversation is a session, and sessions form a tree. A session that plans and delegates is a lead. A lead delegates to workers and to other leads, so the tree nests as deep as the work needs. Each worker runs in its own git worktree on its own branch. When a worker succeeds, an independent reviewer runs on the same task: it checks the diff, fixes what it finds, and runs `charliebot land`. That call rebases the branch onto the base branch, writes it there, and reads CI on the commit it wrote. A scheduled task can start the same kind of work without a message from you.
+
+The team asks you to confirm its reading of a goal only when the work is large (about one worker-day) or its result reaches other people. A host rule that requires a tracking issue makes the team ask for that answer whatever the size. A goal you hand over in one message can also carry approval for its high-consequence steps, until it is delivered or you withdraw it. See [Where you step in](#where-you-step-in).
 
 ```mermaid
 flowchart TB
-  you["You"] -- "chat / Slack / Discord / Feishu" --> mgr["Manager session"]
-  mgr -- "delegates" --> w["Worker agent (isolated git worktree)"]
-  mgr -- "delegates" --> w2["Worker agent (isolated git worktree)"]
-  w -- "result" --> rev["Reviewer agent"]
-  rev -- "fast-forward push" --> base["Base branch"]
-  mgr -. "plan: present, amend, approve" .-> plans["Plan registry"]
-  mgr -. "Waiting on you item" .-> you
+  you(["You"])
+  cron(["Scheduled task"])
+
+  subgraph team ["Agent team: leads nest, and work starts from you or from a schedule"]
+    lead["Lead session"] -- "delegates" --> nested["Nested lead"]
+    nested -- "delegates" --> w1["Worker in its own git worktree"]
+    nested -- "delegates" --> w2["Worker in its own git worktree"]
+    cron -- "starts work" --> lead2["Lead session"]
+    lead2 -- "delegates" --> w3["Worker in its own git worktree"]
+    w1 -- "result" --> rev["Reviewer checks, fixes, lands"]
+    w2 -- "result" --> rev
+    w3 -- "result" --> rev2["Reviewer checks, fixes, lands"]
+    rev -- "charliebot land" --> base[("Base branch")]
+    rev2 -- "charliebot land" --> base
+  end
+
+  you -- "1 give a goal and confirm the reading" --> lead
+  lead -. "2 asks you only for the few steps hard to undo or only you can do" .-> you
+  base -- "3 look at the result" --> you
+  lead -. "reports each choice it makes for you, with how to undo it" .-> you
 ```
+
+The figure shows the three points where you step in, numbered 1, 2 and 3. Everything between them runs on the team's own reading of the goal.
+
+## Where you step in
+
+- **Confirm the reading.** When the work is large or its result reaches other people, the team writes an understanding page that states its reading and the steps it will take. You confirm it, or correct it, before the work builds on it. Below that threshold the team proceeds on its recommended reading and lists each place where you could choose otherwise.
+- **Handle the few steps that are hard to undo or that only you can do.** The team does not take these steps without you:
+  - deleting data that has no backup, or sending data out in a way that cannot be undone;
+  - sending a message in your name to other people;
+  - any other step that affects other people, even with a credential the team holds;
+  - spending beyond your budget, or displacing other people's queued cluster work;
+  - widening agent authority: a credential, a standing approval, or a rule that sets which steps need approval;
+  - merging into a shared main branch, unless memory grants direct merge for that repository;
+  - a step only you can take: a browser login, a sudo password on `/host-auth`, an approval in another system, a credential the team does not hold, or information only you hold;
+  - any other step that an active rule names for your approval.
+- **Hand over one goal end to end.** A real message that hands one goal to the team approves in advance that goal's high-consequence steps. A message in your name still waits for you to send it. A withdrawal, in any words, ends the handover for the whole goal.
+- **Look at the result.** You review what the team delivered. The Status view lists each item that is waiting on you.
+
+Every other reversible step proceeds at once. For each choice the team makes for you, the reply or report states the change and how to undo it.
+
+Approval rules live in [prompts/master.md](prompts/master.md) (Action Boundaries and E2E Handover) and [skills/plan-approval/SKILL.md](skills/plan-approval/SKILL.md).
 
 ## Features
 
 ### Orchestration
 
-- Master/worker/reviewer delegation in isolated git worktrees, integrated by fast-forward-only pushes to the base branch
-- Pluggable backends: Claude Code, Anthropic-compatible, OpenAI-compatible, Codex, Gemini CLI, OpenCode, Charlie Code, Antigravity CLI, and Devin
-- Backend router: a routing config maps classes of work to backends, and the pool rotates among the healthy ones
-- `charliebot improve start` runs an autonomous change-run-verify iteration loop on a task
-- Plan registry (`charliebot plan`): HTML plan artifacts with versions, anchored comments, and the present-amend-approve lifecycle
-- Cron scheduled tasks — a prompt (inline or from a file), a handler, or a task chain (`steps`); `POST /api/cron/tasks/{name}/run` fires one now
-- Delayed triggers (`charliebot session trigger`) watch local and remote PIDs and SLURM jobs — one trigger can watch many targets — and `--cmd` starts a detached command whose wake carries the exit code and log path
+- Leads at any level plan and delegate to workers in isolated git worktrees. `charliebot land` writes each reviewed change to the base branch.
+- Pluggable backends: Claude Code, Anthropic-compatible, OpenAI-compatible, Codex, Gemini CLI, OpenCode, Charlie Code, Antigravity CLI, and Devin.
+- Backend routing: `backends.calls` maps each class of work to an option or a pool. A pool rotates among its members, or takes the best one by its priority rule, and a member whose quota runs out cools down until it resets.
+- `charliebot improve start` runs an autonomous change, run and verify loop on a task. `charliebot improve stop` ends it after the current iteration.
+- Plan registry (`charliebot plan`): HTML plan artifacts with versions, anchored comments, and a present, amend, approve and close lifecycle.
+- Delayed triggers (`charliebot session trigger`) watch local and remote PIDs and SLURM jobs. One trigger can watch several targets, and `--cmd` starts a detached command whose wake carries its exit code and log path.
 
-### Approvals and oversight
+### Scheduled work
 
-- Action boundaries: a high-consequence step becomes a Waiting on you item that holds the work until you take it off; a reversible step proceeds and its reply states how to undo it
-- Draft cards: a message or publication in your name waits on an approval card only you can send
-- Failure triage: `charliebot triage scan` groups a time window of failed runs and error logs by signature and prints one verdict per signature
+- Cron tasks run a prompt file, a handler, or an ordered chain of worker steps (`steps`). `POST /api/cron/tasks/{name}/run` fires one now.
+- The default cron set includes `proactive-agent`, a master-mode task that looks for work on its own each day at 07:00 Pacific time. A task's `timezone` key sets another zone.
 
 ### Knowledge
 
-- Memory store: labeled entries with topic/audience scoping, queried mid-session via `charliebot memory`
-- Taste index: your choice precedents, recorded through `charliebot taste` and placed before every manager and worker run
-- Skills system: repo-shared (`skills/`) plus host-specific skills
+- Memory store: labeled entries with topic and audience scoping, queried mid-session with `charliebot memory query`.
+- Taste index: your choice precedents, recorded with `charliebot taste`.
+- Skills: repo-shared skills in `skills/`, plus host-specific skills.
 
 ### Web UI
 
-- Streaming chat over WebSockets, with a sessions sidebar that has groups, filters, and search; star / archive / fork sessions
-- Per-session reading views: For you shows the replies addressed to you, and Status shows the session's Goal, Remaining, Now and Waiting on you items
-- Worker (thread) and plan panels; HTML artifact viewer with line-anchored comments; GitHub-style diff viewer
-- Perfetto trace viewer, built-in web terminal (tmux), and the explain panel
-- Voice input with online speech transcription (Gemini and Muse backends)
-- Usage panels: external provider quotas and per-session context usage
-- File browser (`/absolute_filepath/`) and file uploads
-- Host login panel (`/host-auth`): a standing poller probes every ssh alias in the config, with each browser login's start and check in the same table
-- Access-key auth
+- Streaming chat over WebSockets. The sessions sidebar has groups and filters, and sessions can be starred, archived and forked.
+- Per-session views: For you shows the replies addressed to you, Everything shows the full transcript, and Status shows the session's Goal, Remaining, Now and Waiting on you items.
+- Plans panel with a version switcher and block-anchored comments; HTML artifact viewer; GitHub-style diff viewer.
+- Perfetto trace viewer and a built-in web terminal backed by tmux.
+- Voice input through online transcription (Gemini, Muse or OpenAI Realtime-compatible backends).
+- Usage panels for external provider quotas and per-session context usage.
+- Host login panel (`/host-auth`) for browser logins to hosts and for sudo approvals.
+- Access-key authentication.
 
 ### Chat platforms
 
-- Slack, Discord, and Feishu summon entrypoints on a shared thread core — see [docs/discord.md](docs/discord.md) and [docs/chat-platforms.md](docs/chat-platforms.md)
+- Slack, Discord and Feishu summon entrypoints on a shared thread core. See [docs/chat-platforms.md](docs/chat-platforms.md) and [docs/discord.md](docs/discord.md).
 
 ### Integrations
 
-- Web search for agents: `POST /api/web-search/mcp`, an MCP endpoint that grounds searches and resolves redirects to their real URLs
-- `charliebot github` opens draft pull requests and posts comments with your own token, behind a draft-target validation
-- `charliebot google` mints an account's access token in-process and sends authenticated Google requests; the token never reaches a command line or a run record
-- `charliebot linear` sends GraphQL requests to Linear with the stored credential
-- code-server proxying (browser VS Code)
-- Anthropic Messages-compatible proxy endpoint (`POST /api/anthropic-proxy/openai-compatible/{backend_id}/v1/messages`) fronting OpenAI-compatible backends
+- Web search for agents at `POST /api/web-search/mcp`, an MCP endpoint that grounds searches and resolves redirects to their real URLs.
+- Draft cards: a message or a GitHub pull request or comment that the team drafts waits on its card. The server sends it only through the card's approval endpoint.
+- `charliebot linear` sends one GraphQL request to Linear with the stored credential.
+- `charliebot google` sends authenticated Google requests for a configured account.
+- code-server proxying for browser VS Code.
+- An Anthropic Messages-compatible endpoint, `POST /api/anthropic-proxy/openai-compatible/{backend_id}/v1/messages`, that fronts OpenAI-compatible backends.
 
 ### Operations
 
-- Scheduled home backup to the configured restic repository, with tiered retention
-- Disk sweep: the daily `disk_sweep` handler removes only the standing classes that `disk_sweep.classes` names, each path rechecked for process use, sockets and age before its delete, and writes one record per path to `$CHARLIEBOT_HOME/disk-sweep/`. Finished task worktrees (the `task_worktrees` class) are removed only when that class is configured, after checks for unsaved commits, non-rebuildable ignored files, process use, open sessions, and the optional `disk_sweep.reference_command`
-- Run-log compaction: run logs past an age are stored compressed in place
+- Scheduled home backup to the restic repository set in `backup.repository`, with a retention pass after each snapshot.
+- Disk sweep: the `disk_sweep` handler removes only the standing classes that `disk_sweep.classes` names. Each path is checked for process use, sockets and age before it is deleted, and each path gets one record in `$CHARLIEBOT_HOME/disk-sweep/`.
+- Run-log compaction: run logs past a set age are stored compressed in place.
 
 ## Screenshots
 
@@ -92,7 +114,7 @@ flowchart TB
 <p align="center">
   <img src="docs/assets/readme/ui-status-desktop.png" alt="Desktop status view" width="880">
 </p>
-<p align="center"><i>Desktop: the same session's Status view — the Goal, Remaining, Now and Waiting on you items that hold work until you act.</i></p>
+<p align="center"><i>Desktop: the same session's Status view — the Goal, Remaining, Now and Waiting on you items.</i></p>
 <p align="center">
   <img src="docs/assets/readme/ui-plans-desktop.png" alt="Plans tab" width="880">
 </p>
@@ -117,12 +139,12 @@ scripts/release.sh <full main commit>   # download and install the release CI bu
 ./scripts/start-server.sh               # start the release that $CHARLIEBOT_RELEASES_DIR/current names
 ```
 
-A later update installs the next release and switches the live server onto it —
+A later update installs the next release and switches the live server onto it:
 `scripts/release.sh <commit>` then `scripts/switch-server.sh rust <commit>`. Each script's header
 comment is the one home of its stages, checks and exit codes; these scripts take no other
 documentation.
 
-The README you are reading is on `main`; a release serves the checkout of its own commit, so the
+The README you are reading is on `main`. A release serves the checkout of its own commit, so the
 [documentation](docs/project.md) and the prompts and skills it carries move with the release.
 
 ## CLI
@@ -132,42 +154,45 @@ release. By workflow:
 
 **Delegation and planning**
 
-- `charliebot delegate` — delegate a task to a worker agent
+- `charliebot delegate` — delegate a task to a worker agent in its own worktree
+- `charliebot land` — rebase a reviewed branch onto the base branch, write it there, and read CI on the written commit; a work run's own call is refused
 - `charliebot improve start` / `improve stop` — start, or stop after the current iteration, an autonomous improvement loop on this session
 - `charliebot plan` — present, amend, approve, close, diff, and list a session's plans
-- `charliebot session` — create sessions, page the task tree, relay a message to another session (`send`), archive, retry, and set a task's approver; `session trigger` schedules a delayed trigger, and `session trigger cancel` cancels a pending one; `session pending-triggers` prints a session's pending triggers
+- `charliebot session` — create sessions, page the task tree, send a message to another session (`send`), archive, retry, cancel, and set a task's approver; `session trigger` schedules a delayed trigger, `session trigger cancel` cancels one, and `session pending-triggers` lists them
 
-**Pages and replies**
+**Pages, replies and status**
 
-- `charliebot artifact` — check a page's genre assertions and cold read, or wrap a content fragment into a genre page
+- `charliebot artifact` — check a page's genre and cold read, or wrap a content fragment into a genre page
 - `charliebot files` — probe a file link before you rely on it
-- `charliebot publish` — publish an artifact to the URL readers beyond your devices open
-- `charliebot web` — record a web reply, print a session's For-you layer, or set, confirm and show its status
+- `charliebot publish` — publish an artifact to the URL that readers beyond your devices open
+- `charliebot web` — record a web reply, print a session's For-you layer, or set, confirm and show a session's status
 
-**Approvals and knowledge**
+**Knowledge**
 
-- `charliebot memory` — query, lint and propose from the memory store; `add` stages a capture
-- `charliebot taste` — add, query, mark and index the user's choice precedents
+- `charliebot memory` — query and lint the memory store; `add` stages a capture for curation
+- `charliebot taste` — add, query, mark, index and list candidates for the user's choice precedents
 
 **Chat platforms**
 
-- `charliebot slack` — reply to or ack the Slack thread a session was summoned from
+- `charliebot slack` — reply to, ack or draft a message in the Slack thread a session was summoned from, and download its files
 - `charliebot discord` — reply to or read the Discord thread a session was summoned from, and check the bot setup
-- `charliebot feishu` — reply to, read, or download from the Feishu thread a session was summoned from, check the app setup, and run the user-token verbs
+- `charliebot feishu` — reply to, read or download from the Feishu thread a session was summoned from, check the app setup, and run the user-token verbs
 
 **Other integrations**
 
-- `charliebot github` — open a draft pull request or post a comment as the operator
-- `charliebot google` — send one authenticated Google request, list the account table, and run the consent verbs
+- `charliebot github draft` — prepare a pull request or an issue comment as a draft card; it goes out only through the card's approval endpoint
+- `charliebot google` — send one authenticated Google request, list the account table, and run the consent steps
 - `charliebot linear` — send one GraphQL request to Linear
 - `charliebot voice` — transcribe an audio clip through the online transcription backend
 
 **Operations**
 
-- `charliebot triage` — scan a window of failed runs and error logs for grouped failure signatures
-- `charliebot gc-trash` — inspect and purge quarantined worktree trash
-- `charliebot disk-sweep list` — print each task-worktree candidate as a TSV row with its action and reason, the total line, then one `class` line per standing class that ran, one row per candidate it would select, one `in-use` row per candidate a live process holds (the delete stage keeps it in use too), and one `kept` row per path a guard keeps, naming the record file that keeps it (a session or run record for a resume id, a pending trigger, the host config, a cron file, a systemd unit or a crontab for a reference); the processes its guard cannot read go to stderr, and each withheld same-uid process there names its pid, command name and errno; removes nothing
-- `charliebot closed-task-roots` — print each local root whose task sessions are all closed, for the remote runner's sweep; removes nothing
+- `charliebot backend` — resolve the option a call class picks (`resolve`), or run one option once (`run`)
+- `charliebot host-auth` — request and list sudo approvals
+- `charliebot triage` — scan a window of failed runs and error logs, and print one JSON row per failure signature
+- `charliebot disk-sweep list` — print the disk-sweep candidates, the guard that keeps each path, and the action for each; it removes nothing
+- `charliebot closed-task-roots` — print each local root whose task sessions are all closed; it removes nothing
+- `charliebot gc-trash` — inspect and purge the quarantined worktree trash
 - `charliebot backup restore` — restore one snapshot of the profile home into an empty directory
 
 `charliebot --help` lists every subcommand the binary carries, including the internal hooks and
@@ -175,25 +200,25 @@ script helpers this page leaves out.
 
 ## Repository layout
 
-Every root entry, one line each:
+The main entries:
 
 - `.github/` — the CI workflows: the Rust jobs, the frontend suite, the release build and the PR-contract check
-- `.gitignore` — the build outputs, dependencies and local environments git ignores
 - `AGENTS.md` — the repository guide for agents working in this checkout
 - `LICENSE` — the MIT license
 - `README.md` — this file
 - `configs/` — example configuration and the repository's default cron tasks
-- `dev/` — repository maintenance: git hooks, leak and style checks, the remote build runner, the browser and live harnesses, the eval runners, and the improve cron prompts
-- `docs/` — the design documents, the project specification and supplementary assets
+- `dev/` — repository maintenance: git hooks, leak and style checks, the remote build runner, the browser and live harnesses, and the improve cron prompts
+- `docs/` — the project specification, the design documents and supplementary assets
+- `hooks/` — `hooks/turn_end.json`, the list of checks that run in process at the end of a turn
 - `prompts/` — the agent prompt definitions and page templates
-- `rust/` — the server and CLI workspace; `cargo` builds and tests here — see [rust/README.md](rust/README.md)
-- `scripts/` — operator scripts: release install and switch, server launcher, setup, skill sync, charlie-code preflight
+- `rust/` — the server and CLI workspace; see [rust/README.md](rust/README.md)
+- `scripts/` — operator scripts: release install and switch, server launcher, setup, skill sync, and the charlie-code preflight
 - `skills/` — repo-shared agent skills
-- `web/` — the frontend: Jinja2 templates and static assets, the page packages under `web/features` and `web/backends`, and the `node --test` suites under `web/tests`
+- `web/` — the frontend: Jinja2 templates, static assets, the page packages under `web/features` and `web/backends`, and the `node --test` suites under `web/tests`
 
 ## Documentation
 
-- [docs/project.md](docs/project.md) — the project specification
+- [docs/project.md](docs/project.md) — the project specification: how the team, its sessions and its landing work
 - [docs/registry.md](docs/registry.md) — how packages register routes, pages and services
 - [docs/store-api.md](docs/store-api.md) — the session store's API
 - [docs/chat-platforms.md](docs/chat-platforms.md) and [docs/discord.md](docs/discord.md) — the chat platform integrations

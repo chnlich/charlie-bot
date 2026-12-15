@@ -22,7 +22,7 @@ use charliebot_core::accounts::ClaudeAccount;
 use charliebot_core::backend_types;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types::{
-  RATE_LIMIT_RESETS_AT, RATE_LIMIT_STATUS, RATE_LIMIT_STATUS_REJECTED, RATE_LIMIT_TYPE,
+  RATE_LIMIT_IS_USING_OVERAGE, RATE_LIMIT_RESETS_AT, RATE_LIMIT_STATUS, RATE_LIMIT_STATUS_REJECTED, RATE_LIMIT_TYPE,
 };
 use charliebot_core::fsutil;
 use charliebot_core::model_id;
@@ -296,6 +296,8 @@ pub struct Rejection {
   /// The bucket scope the rejection holds: [`ALL_MODELS`] for the whole login, else the model's family.
   pub scope: String,
   pub resets_at: Option<UtcDateTime>,
+  /// Whether the run keeps drawing on the login's overage past the rejected window, so its use is pay-as-you-go.
+  pub overage: bool,
 }
 
 /// The rejection a rate-limit event for `model` states, or `None` when the event is not a rejection. A rejection holds the
@@ -315,7 +317,8 @@ pub fn rejection_of(info: &Value, model: Option<&str>) -> Option<Rejection> {
   };
   let scope = if whole_login { ALL_MODELS.to_string() } else { rejection_key(model) };
   let resets_at = info.get(RATE_LIMIT_RESETS_AT).and_then(Value::as_f64).map(unix_seconds);
-  Some(Rejection { scope, resets_at })
+  let overage = info.get(RATE_LIMIT_IS_USING_OVERAGE).and_then(Value::as_bool).unwrap_or(false);
+  Some(Rejection { scope, resets_at, overage })
 }
 
 /// The rejection key of `model`: its family, or [`ALL_MODELS`] when the model names no family.
@@ -767,6 +770,18 @@ mod tests {
     let other = json!({"status": RATE_LIMIT_STATUS_REJECTED, "rateLimitType": "opus_daily"});
     assert_eq!(rejection_of(&other, sonnet).unwrap().scope, "sonnet");
     assert!(rejection_of(&json!({"status": "allowed"}), sonnet).is_none());
+  }
+
+  #[test]
+  fn a_rejection_that_runs_on_overage_is_marked_and_a_plain_rejection_is_not() {
+    let sonnet = Some("claude-sonnet-5-5");
+    let on_overage =
+      json!({"status": RATE_LIMIT_STATUS_REJECTED, "rateLimitType": "five_hour", "isUsingOverage": true});
+    assert!(rejection_of(&on_overage, sonnet).unwrap().overage);
+    let plain = json!({"status": RATE_LIMIT_STATUS_REJECTED, "rateLimitType": "five_hour", "isUsingOverage": false});
+    assert!(!rejection_of(&plain, sonnet).unwrap().overage);
+    let unstated = json!({"status": RATE_LIMIT_STATUS_REJECTED, "rateLimitType": "five_hour"});
+    assert!(!rejection_of(&unstated, sonnet).unwrap().overage);
   }
 
   fn window(utilization: f64) -> Value {

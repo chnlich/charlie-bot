@@ -148,12 +148,19 @@ pub struct QuotaLedger {
   path: PathBuf,
   /// The last parsed file, kept while the file's identity is unchanged.
   cache: Mutex<Option<Cached>>,
+  /// The holds this process recorded on overage, each with the instant it ends. The file does not carry this mark,
+  /// so a process that starts after the hold was recorded reads the hold as a plain quota error.
+  overage: Mutex<BTreeMap<QuotaBucketKey, UtcDateTime>>,
 }
 
 impl QuotaLedger {
   /// The ledger of `home`. Nothing is read until a method needs it.
   pub fn open(home: &Path) -> Self {
-    Self { path: home::quota_ledger_path(home), cache: Mutex::new(None) }
+    Self {
+      path: home::quota_ledger_path(home),
+      cache: Mutex::new(None),
+      overage: Mutex::new(BTreeMap::new()),
+    }
   }
 
   /// The bucket's entry when it is still out at `now`, or `None` when the bucket is selectable.
@@ -205,6 +212,41 @@ impl QuotaLedger {
     resets_at: Option<UtcDateTime>,
     now: UtcDateTime,
   ) -> anyhow::Result<LedgerEntry> {
+    self.hold(key, reason, detail, resets_at, now, false)
+  }
+
+  /// Hold `key` out after a quota rejection that the login's run keeps on its overage. The file records the hold as
+  /// a quota error, as [`Self::record`] does; this process also marks it, so [`Self::is_overage`] reports the login
+  /// as drawing pay-as-you-go until the hold ends.
+  pub fn record_overage(
+    &self,
+    key: QuotaBucketKey,
+    detail: &str,
+    resets_at: Option<UtcDateTime>,
+    now: UtcDateTime,
+  ) -> anyhow::Result<LedgerEntry> {
+    self.hold(key, CooldownReason::QuotaError, detail, resets_at, now, true)
+  }
+
+  /// Whether `entry`, the hold that bucket `key` holds, is an overage hold this process recorded.
+  pub fn is_overage(&self, key: &QuotaBucketKey, entry: &LedgerEntry) -> bool {
+    self
+      .overage
+      .lock()
+      .expect("the quota ledger overage marks are not poisoned")
+      .get(key)
+      .is_some_and(|out_until| *out_until == entry.out_until)
+  }
+
+  fn hold(
+    &self,
+    key: QuotaBucketKey,
+    reason: CooldownReason,
+    detail: &str,
+    resets_at: Option<UtcDateTime>,
+    now: UtcDateTime,
+    overage: bool,
+  ) -> anyhow::Result<LedgerEntry> {
     let out_until =
       resets_at.unwrap_or_else(|| UtcDateTime::from(now.into_inner() + DEFAULT_COOLDOWN));
     let _lock = self.lock()?;
@@ -222,8 +264,14 @@ impl QuotaLedger {
       return Ok(kept);
     }
     let entry = LedgerEntry { out_until, reason, detail: detail.to_string(), recorded_at: now };
-    buckets.insert(key, entry.clone());
+    buckets.insert(key.clone(), entry.clone());
     self.write(buckets)?;
+    let mut overage_marks =
+      self.overage.lock().expect("the quota ledger overage marks are not poisoned");
+    overage_marks.remove(&key);
+    if overage {
+      overage_marks.insert(key, out_until);
+    }
     Ok(entry)
   }
 
@@ -362,6 +410,26 @@ mod tests {
     let auth = ledger.record(bucket(1), CooldownReason::AuthRefused, "401", None, now).unwrap();
     assert_eq!(auth.out_until, at("2026-12-04T10:30:00Z"));
     assert_eq!(auth.reason, CooldownReason::AuthRefused);
+  }
+
+  #[test]
+  fn an_overage_mark_belongs_to_its_own_hold_and_a_later_plain_hold_replaces_it() {
+    let home = tempfile::tempdir().unwrap();
+    let ledger = QuotaLedger::open(home.path());
+    let now = at("2026-12-04T10:00:00Z");
+    let overage = ledger
+      .record_overage(bucket(0), "rate limit", Some(at("2026-12-04T14:00:00Z")), now)
+      .unwrap();
+    assert!(ledger.is_overage(&bucket(0), &overage));
+    let plain = ledger
+      .record(bucket(0), CooldownReason::QuotaError, "quota", Some(at("2026-12-04T15:00:00Z")), now)
+      .unwrap();
+    assert!(!ledger.is_overage(&bucket(0), &plain), "a plain hold that ends later drops the mark");
+    let kept = ledger
+      .record_overage(bucket(0), "rate limit", Some(at("2026-12-04T14:30:00Z")), now)
+      .unwrap();
+    assert_eq!(kept, plain, "the later plain hold is kept, so the overage does not take it over");
+    assert!(!ledger.is_overage(&bucket(0), &kept));
   }
 
   #[test]

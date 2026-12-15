@@ -318,8 +318,8 @@ fn decide_keep_or_switch(
   if chosen.option.id == current {
     return Ok(TurnDecision::Keep(current.to_string()));
   }
-  let chosen_subscription = chosen.option.billing == Some(PoolBilling::Subscription);
-  let current_payg = own.option.billing == Some(PoolBilling::Payg);
+  let chosen_subscription = chosen.billing == Some(PoolBilling::Subscription);
+  let current_payg = own.billing == Some(PoolBilling::Payg);
   let (reason, recovers_at) = if current_payg && chosen_subscription {
     (event_types::QUOTA_REASON_SUBSCRIPTION_RESET.to_string(), None)
   } else if own.tier != Tier::Healthy && chosen_subscription && chosen.tier == Tier::Healthy {

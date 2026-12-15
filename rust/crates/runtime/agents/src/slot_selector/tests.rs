@@ -287,6 +287,18 @@ impl Fixture {
     self.ledger.record(key, reason, "rate limit rejected", resets_at.map(at), at(NOW)).unwrap();
   }
 
+  fn record_overage_out(&self, provider_account: &str, scope: &str, resets_at: Option<&str>) {
+    let key = QuotaBucketKey::Account {
+      provider: "fake".to_string(),
+      account: provider_account.to_string(),
+      scope: scope.to_string(),
+    };
+    self
+      .ledger
+      .record_overage(key, "rate limit rejected on overage", resets_at.map(at), at(NOW))
+      .unwrap();
+  }
+
   fn ctx(&self) -> SelectionContext {
     SelectionContext::new(at(NOW))
   }
@@ -966,6 +978,62 @@ fn a_payg_slot_is_taken_only_when_no_subscription_slot_is_selectable() {
   assert_eq!(chosen(&selection), Some(payg_slot("payg-1")));
   assert_eq!(selection.skipped[0].reason, "quota exhausted, resets at 2026-12-04T05:00+00:00");
   assert_eq!(selection.skipped[0].recovers_at, Some(at("2026-12-04T05:00:00Z")));
+}
+
+/// Hold `label`'s whole login on its overage until `resets_at`: a rejection the login keeps running past, so its use is
+/// pay-as-you-go and not the subscription's.
+fn record_overage(fixture: &Fixture, label: &str, resets_at: &str) {
+  fixture.record_overage_out(label, "*", Some(resets_at));
+}
+
+#[test]
+fn a_login_rejected_on_its_overage_yields_to_a_subscription_login_with_headroom() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  logins("haiku", &["main", "dataset"]);
+  record_overage(&fixture, "main", "2026-12-04T05:00:00Z");
+  let selection = fixture.selector().select("cheap", &fixture.ctx()).unwrap();
+  assert_eq!(chosen(&selection), Some(sub_slot("haiku", "dataset")));
+  assert_eq!(selection.choice.unwrap().billing, Some(PoolBilling::Subscription));
+}
+
+#[test]
+fn an_overage_login_is_used_as_pay_as_you_go_once_every_subscription_login_is_limited() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  logins("haiku", &["main", "dataset"]);
+  record_overage(&fixture, "main", "2026-12-04T05:00:00Z");
+  fixture.record_out("dataset", "*", CooldownReason::QuotaError, Some("2026-12-04T05:00:00Z"));
+  let selection = fixture.selector().select("haikus", &fixture.ctx()).unwrap();
+  assert_eq!(chosen(&selection), Some(sub_slot("haiku", "main")));
+  assert_eq!(selection.choice.unwrap().billing, Some(PoolBilling::Payg));
+}
+
+#[test]
+fn an_overage_login_yields_to_an_overflow_subscription_login_of_the_same_option() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  logins("haiku", &["main", "dataset"]);
+  record_overage(&fixture, "main", "2026-12-04T05:00:00Z");
+  // `dataset` is in Tier::Overflow (95% 5h usage), matching `main`'s tier, yet still a subscription login.
+  set_reading(
+    "haiku",
+    "dataset",
+    reading(&[(0.95, Some(300), Some("2026-12-04T04:00:00Z"))], None),
+  );
+  let selection = fixture.selector().select("haiku", &fixture.ctx()).unwrap();
+  assert_eq!(chosen(&selection), Some(sub_slot("haiku", "dataset")));
+  assert_eq!(selection.choice.unwrap().billing, Some(PoolBilling::Subscription));
+}
+
+#[test]
+fn multiple_overage_buckets_keep_the_latest_reset() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  logins("haiku", &["main"]);
+  record_overage(&fixture, "main", "2026-12-04T05:00:00Z");
+  fixture.record_overage_out("main", "family", Some("2026-12-04T07:00:00Z"));
+  let selection = fixture.selector().select("haiku", &fixture.ctx()).unwrap();
+  assert_eq!(chosen(&selection), Some(sub_slot("haiku", "main")));
+  let choice = selection.choice.unwrap();
+  assert_eq!(choice.billing, Some(PoolBilling::Payg));
+  assert_eq!(choice.resets_at, Some(at("2026-12-04T07:00:00Z")));
 }
 
 #[test]

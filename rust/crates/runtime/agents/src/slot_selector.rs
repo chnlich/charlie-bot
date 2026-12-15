@@ -8,8 +8,9 @@
 //!
 //! A priority pool takes subscription slots first, the healthy tier before the near-full one, then the login the weekly
 //! score ranks first across every member. Pay-as-you-go slots follow in declared order, when no subscription slot is
-//! selectable or when every subscription slot is in the overflow tier. A rotate pool walks its members from a position
-//! it keeps in memory.
+//! selectable or when every subscription slot is in the overflow tier. A login whose run keeps on its overage past a
+//! rejection is a pay-as-you-go slot until the rejected window resets, in the process that recorded the rejection. A
+//! rotate pool walks its members from a position it keeps in memory.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -136,6 +137,8 @@ pub struct Choice {
   pub tier: Tier,
   /// When the window that sets the slot's headroom resets, when the window states it.
   pub resets_at: Option<UtcDateTime>,
+  /// The billing the run draws on: pay-as-you-go for a login held on its overage, else the option's billing.
+  pub billing: Option<PoolBilling>,
 }
 
 /// The outcome of one selection: the slot taken, if any, and every slot left out with its reason.
@@ -220,6 +223,8 @@ struct Candidate {
   member: usize,
   /// Whether the option is a subscription.
   subscription: bool,
+  /// The billing the run would draw on, as [`Choice::billing`] states it.
+  billing: Option<PoolBilling>,
   tier: Tier,
   resets_at: Option<UtcDateTime>,
   effective: f64,
@@ -411,6 +416,37 @@ impl<'a> SlotSelector<'a> {
     resets_at: Option<UtcDateTime>,
     now: UtcDateTime,
   ) -> anyhow::Result<Option<LedgerEntry>> {
+    let Some(bucket) = self.failure_bucket(slot, scope, reason, detail)? else {
+      return Ok(None);
+    };
+    self.ledger.record(bucket, reason, detail, resets_at, now).map(Some)
+  }
+
+  /// Hold the bucket that [`Self::record_failure`] would hold for a quota rejection, as an overage hold: the login's
+  /// run keeps on its overage past the rejection, so the hold draws pay-as-you-go until it ends.
+  pub fn record_overage_failure(
+    &self,
+    slot: &Slot,
+    scope: Option<&str>,
+    detail: &str,
+    resets_at: Option<UtcDateTime>,
+    now: UtcDateTime,
+  ) -> anyhow::Result<Option<LedgerEntry>> {
+    let Some(bucket) = self.failure_bucket(slot, scope, CooldownReason::QuotaError, detail)? else {
+      return Ok(None);
+    };
+    self.ledger.record_overage(bucket, detail, resets_at, now).map(Some)
+  }
+
+  /// The bucket a failure of `reason` on `slot` holds, or `None` when the failure holds nothing out. The rules are
+  /// those of [`Self::record_failure`].
+  fn failure_bucket(
+    &self,
+    slot: &Slot,
+    scope: Option<&str>,
+    reason: CooldownReason,
+    detail: &str,
+  ) -> anyhow::Result<Option<QuotaBucketKey>> {
     let option = self.option(&slot.option_id)?;
     // A refusal of local selection names no upstream rejection, so it holds nothing out.
     if detail.contains("has no selectable member") || detail.contains("excluded by caller") {
@@ -450,7 +486,7 @@ impl<'a> SlotSelector<'a> {
     };
     let bucket = bucket
       .ok_or_else(|| anyhow!("slot {} has no quota bucket for scope {scope:?}", slot_text(slot)))?;
-    self.ledger.record(bucket.clone(), reason, detail, resets_at, now).map(Some)
+    Ok(Some(bucket.clone()))
   }
 
   /// Why one option is not selectable at `now`: its earliest recovering skip, or `not selectable` when no slot names
@@ -517,6 +553,7 @@ impl<'a> SlotSelector<'a> {
           .clone(),
         tier: candidate.tier,
         resets_at: candidate.resets_at,
+        billing: candidate.billing,
       }
     });
     Selection { choice, skipped: plan.skipped.clone() }
@@ -595,8 +632,13 @@ impl<'a> SlotSelector<'a> {
       let reason = format!("token life {ttl}s is under {min}s");
       return Ok(Err(left_out(&slot, &reason, REASON_TOKEN_SHORT, None)));
     }
+    let mut overage: Option<UtcDateTime> = None;
     for bucket in &buckets {
       if let Some(entry) = self.ledger.active(bucket, now)? {
+        if self.ledger.is_overage(bucket, &entry) {
+          overage = Some(overage.map_or(entry.out_until, |prev| prev.max(entry.out_until)));
+          continue;
+        }
         let reason = cooldown_text(&entry);
         return Ok(Err(left_out(
           &slot,
@@ -611,6 +653,20 @@ impl<'a> SlotSelector<'a> {
       && !slot_scoring::measured(reading.as_ref())
     {
       return Ok(Err(left_out(&slot, "no usage reading yet", REASON_UNMEASURED, None)));
+    }
+    // An overage login draws pay-as-you-go: its subscription headroom is spent, so no headroom or reservation applies.
+    if let Some(resets_at) = overage {
+      return Ok(Ok(Candidate {
+        slot,
+        member,
+        subscription: false,
+        billing: Some(PoolBilling::Payg),
+        tier: Tier::Overflow,
+        resets_at: Some(resets_at),
+        effective: 0.0,
+        reserved: 0.0,
+        reading,
+      }));
     }
     let reserved = match (&provider, buckets.first()) {
       (Some(provider), Some(bucket))
@@ -630,6 +686,7 @@ impl<'a> SlotSelector<'a> {
     }
     Ok(Ok(Candidate {
       subscription: option.billing == Some(PoolBilling::Subscription),
+      billing: option.billing,
       tier: headroom.tier(now),
       resets_at: headroom.binding_reset,
       effective: headroom.effective,
@@ -693,12 +750,16 @@ fn choose_rotate(
   }
   let rotation = (0..count).map(|offset| (start + offset) % count);
   for member in rotation {
-    let logins = candidates
+    let mut logins = candidates
       .iter()
       .enumerate()
       .filter(|(_, candidate)| candidate.member == member)
       .map(|(index, _)| index)
       .collect::<Vec<_>>();
+    // An overage login bills as pay-as-you-go, so a subscription login of the same member always takes precedence.
+    if logins.iter().any(|&index| candidates[index].subscription) {
+      logins.retain(|&index| candidates[index].subscription);
+    }
     let Some(tier) = logins.iter().map(|&index| candidates[index].tier).min() else {
       continue;
     };

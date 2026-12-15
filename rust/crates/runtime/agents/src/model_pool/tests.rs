@@ -184,6 +184,19 @@ impl Fixture {
       )
       .unwrap();
   }
+
+  /// Hold the option `id` out on its overage until `until`: the hold draws pay-as-you-go.
+  fn hold_overage(&self, id: &str, until: &str) {
+    self
+      .ledger
+      .record_overage(
+        QuotaBucketKey::Option { option_id: id.to_string() },
+        "rate limit",
+        Some(at(until)),
+        at(NOW),
+      )
+      .unwrap();
+  }
 }
 
 fn at(text: &str) -> UtcDateTime {
@@ -277,6 +290,19 @@ fn a_pay_as_you_go_member_moves_to_a_subscription_as_a_subscription_reset() {
     moved(turn(&selector, &fixture.cfg, &session("auto", Some("payg")), true).unwrap());
   assert_eq!(member, "sub-a");
   let change = change.expect("the payg member gives way to a subscription");
+  assert_eq!(change.reason, QUOTA_REASON_SUBSCRIPTION_RESET);
+  assert_eq!(change.recovers_at, None);
+}
+
+#[test]
+fn a_member_on_its_overage_gives_way_to_a_subscription_as_a_subscription_reset() {
+  let fixture = Fixture::new();
+  fixture.hold_overage("sub-a", "2026-12-04T05:00:00Z");
+  let selector = fixture.selector();
+  let (member, change) =
+    moved(turn(&selector, &fixture.cfg, &session("auto", Some("sub-a")), true).unwrap());
+  assert_eq!(member, "sub-b");
+  let change = change.expect("a member drawing pay-as-you-go gives way to a subscription");
   assert_eq!(change.reason, QUOTA_REASON_SUBSCRIPTION_RESET);
   assert_eq!(change.recovers_at, None);
 }

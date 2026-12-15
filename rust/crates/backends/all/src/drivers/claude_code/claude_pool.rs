@@ -126,15 +126,26 @@ pub fn place(
       Ok(Ok(Placement { account, handle, skipped }))
     }
     None => {
-      // A used set can leave the placement empty while selectable logins remain. That ends no member availability.
+      // A used set can leave the placement empty while non-overage logins remain. That ends no member availability.
       let mut judged = SelectionContext::new(request.now).with_keyed(request.keyed);
       judged.require_measured = request.require_measured;
       judged.same_option = request.same_option.then(|| option.id.clone());
-      if selector.peek(&option.id, &judged)?.choice.is_some() {
+      let judged_selection = selector.peek(&option.id, &judged)?;
+      if let Some(choice) = judged_selection.choice {
+        if choice.billing == option.billing {
+          return Ok(Err(Exhaustion {
+            message: format!("all selectable logins of option '{}' were already used by this turn", option.id),
+            failure: MemberFailure::Other,
+            recovers_at: None,
+          }));
+        }
+        // Only overage logins remain selectable and this turn already used them, so subscription headroom is gone.
+        let recovers_at =
+          judged_selection.skipped.iter().filter_map(|skip| skip.recovers_at).chain(choice.resets_at).min();
         return Ok(Err(Exhaustion {
-          message: format!("all selectable logins of option '{}' were already used by this turn", option.id),
-          failure: MemberFailure::Other,
-          recovers_at: None,
+          message: format!("all overage logins of option '{}' were already used by this turn", option.id),
+          failure: MemberFailure::Quota,
+          recovers_at,
         }));
       }
       let failure = match selector.member_reason_code(&option.id, &judged)? {
@@ -184,7 +195,8 @@ pub fn reattach(pool: &BackendPool, label: &str, run_id: &str, now: UtcDateTime)
 }
 
 /// Hold the scope a rejection names out on `label` until the rejection's reset, or the default cooldown when it names
-/// none.
+/// none. A rejection the run keeps on overage holds the login as a quota error that this process marks as
+/// pay-as-you-go.
 pub fn record_rejection(
   pool: &BackendPool,
   cfg: &CharlieBotConfig,
@@ -194,14 +206,20 @@ pub fn record_rejection(
   detail: &str,
   now: UtcDateTime,
 ) -> anyhow::Result<()> {
-  pool.selector(cfg).record_failure(
-    &login_slot(option, label),
-    Some(&rejection.scope),
-    CooldownReason::QuotaError,
-    detail,
-    rejection.resets_at,
-    now,
-  )?;
+  let slot = login_slot(option, label);
+  let selector = pool.selector(cfg);
+  if rejection.overage {
+    selector.record_overage_failure(&slot, Some(&rejection.scope), detail, rejection.resets_at, now)?;
+  } else {
+    selector.record_failure(
+      &slot,
+      Some(&rejection.scope),
+      CooldownReason::QuotaError,
+      detail,
+      rejection.resets_at,
+      now,
+    )?;
+  }
   Ok(())
 }
 
@@ -316,7 +334,10 @@ fn selectable(
   ctx.same_option = Some(option.id.clone());
   ctx.excluded_slots = others_than(cfg, option, current)?;
   let choice = pool.selector(cfg).peek(&option.id, &ctx)?.choice;
-  Ok(choice.is_some_and(|choice| choice.slot.account_label.as_deref() == Some(current)))
+  Ok(
+    choice
+      .is_some_and(|choice| choice.slot.account_label.as_deref() == Some(current) && choice.billing == option.billing),
+  )
 }
 
 /// The login a master turn runs on, and whether the turn starts cold (its prompt cache expired).
@@ -394,5 +415,67 @@ mod tests {
     );
 
     assert!(!warm_under_line(&fixture.state, &option, "a", now), "a reading at the line is past it");
+  }
+
+  #[test]
+  fn a_rejection_on_overage_marks_its_hold_as_overage_and_a_plain_rejection_does_not() {
+    let now = UtcDateTime::parse("2025-01-01T12:00:00Z").unwrap();
+    let resets_at = UtcDateTime::parse("2025-01-01T14:00:00Z").unwrap();
+    let held_after_rejection = |overage: bool| {
+      let root = tempfile::tempdir().unwrap();
+      let a = root.path().join("a");
+      std::fs::create_dir_all(&a).unwrap();
+      std::fs::write(
+        a.join(crate::drivers::claude_code::login_dirs::CREDENTIALS_FILE),
+        r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#,
+      )
+      .unwrap();
+      let fixture = pool_fixture(&root.path().join("home"), &claude_config(&[("a", &a)])).unwrap();
+      let option = fixture.cfg.backends.options[0].clone();
+      let rejection = Rejection { scope: ALL_MODELS.to_string(), resets_at: Some(resets_at), overage };
+      record_rejection(&fixture.pool, &fixture.cfg, &option, "a", &rejection, "rate limit", now).unwrap();
+      let ledger = fixture.pool.ledger();
+      let key = account_bucket("a", ALL_MODELS);
+      let entry = ledger.active(&key, now).unwrap()?;
+      Some((entry.reason, ledger.is_overage(&key, &entry)))
+    };
+    assert_eq!(held_after_rejection(true), Some((CooldownReason::QuotaError, true)));
+    assert_eq!(held_after_rejection(false), Some((CooldownReason::QuotaError, false)));
+  }
+
+  #[test]
+  fn an_overage_login_is_not_kept_warm_and_its_exhausted_relay_counts_as_quota() {
+    let root = tempfile::tempdir().unwrap();
+    let a = root.path().join("a");
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::write(
+      a.join(crate::drivers::claude_code::login_dirs::CREDENTIALS_FILE),
+      r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#,
+    )
+    .unwrap();
+    let fixture = pool_fixture(&root.path().join("home"), &claude_config(&[("a", &a)])).unwrap();
+    let option = fixture.cfg.backends.options[0].clone();
+    let now = UtcDateTime::parse("2025-01-01T12:00:00Z").unwrap();
+    let resets_at = UtcDateTime::parse("2025-01-01T14:00:00Z").unwrap();
+
+    assert!(selectable(&fixture.pool, &fixture.cfg, &option, "a", now).unwrap());
+    let excluded_healthy =
+      PlaceRequest { excluded: vec![login_slot(&option, "a")], ..PlaceRequest::new("run-healthy", false, now) };
+    let healthy_exhaustion = place(&fixture.pool, &fixture.cfg, &option, &excluded_healthy).unwrap().unwrap_err();
+    assert_eq!(healthy_exhaustion.failure, MemberFailure::Other);
+    assert_eq!(healthy_exhaustion.recovers_at, None);
+
+    let rejection = Rejection { scope: ALL_MODELS.to_string(), resets_at: Some(resets_at), overage: true };
+    record_rejection(&fixture.pool, &fixture.cfg, &option, "a", &rejection, "rate limit", now).unwrap();
+
+    assert!(
+      !selectable(&fixture.pool, &fixture.cfg, &option, "a", now).unwrap(),
+      "an overage login bills as pay-as-you-go so a warm turn does not stay on it as subscription"
+    );
+    let excluded_overage =
+      PlaceRequest { excluded: vec![login_slot(&option, "a")], ..PlaceRequest::new("run-overage", false, now) };
+    let overage_exhaustion = place(&fixture.pool, &fixture.cfg, &option, &excluded_overage).unwrap().unwrap_err();
+    assert_eq!(overage_exhaustion.failure, MemberFailure::Quota);
+    assert_eq!(overage_exhaustion.recovers_at, Some(resets_at));
   }
 }

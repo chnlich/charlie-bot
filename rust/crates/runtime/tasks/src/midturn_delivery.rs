@@ -490,12 +490,12 @@ mod tests {
     let parent =
       test_fixtures::manager_session(&features, "midturn-record", "fable", None, "claude-midturn-record").await;
     // Only the dispatched child names the skill, so the follow-up's own text does not match it.
-    test_fixtures::named_child_manager_session(
+    test_fixtures::dispatched_worker_session(
       &features,
       &parent.id,
       "midturn-record-child",
       "lantern-ledger",
-      "claude-midturn-record-child",
+      "/synthetic/worker-checkout",
     )
     .await;
     let run_id = "11111111-2222-3333-4444-555555555554";
@@ -522,7 +522,7 @@ mod tests {
     assert!(unread.iter().all(|line| !line.starts_with("skill:lantern-ledger")), "{unread:?}");
   }
 
-  /// A run launched before the session's Claude session started keeps its markers out of the session's window, even when
+  /// A run that ended before the session's Claude session started keeps its markers out of the session's window, even when
   /// a mid-turn follow-up moved the run's claim time into the window.
   #[tokio::test]
   async fn a_run_launched_before_the_window_does_not_carry_its_markers_into_it() {
@@ -543,6 +543,7 @@ mod tests {
     let run_id = "11111111-2222-3333-4444-555555555556";
     let mut run = test_fixtures::run_record(&session.id, run_id, RunKind::ManagerTurn);
     run.started_at = Some(UtcDateTime::parse("2000-01-01T00:00:00Z").unwrap());
+    run.ended_at = Some(UtcDateTime::parse("2000-01-01T00:00:05Z").unwrap());
     run.claimed_at = Some(UtcDateTime::now());
     let run_dir = features.store.run_dir(&session.id, run_id);
     std::fs::create_dir_all(&run_dir).unwrap();
@@ -557,6 +558,99 @@ mod tests {
       crate::on_demand_context::select_for_turn(&features, &session, "Please use lantern-ledger for this turn.", false)
         .unwrap();
     assert!(next.text.contains("Record each entry the day it lands."), "{}", next.text);
+  }
+
+  /// Write the manager run `run_id` of `session_id`, started at 2000-01-01 and ended at `ended` (`None` while it still
+  /// runs), with the launch prompt `launch` and the native session `native_session_id` it recorded, if any.
+  fn write_turn_run(
+    features: &FeatureContext,
+    session_id: &str,
+    run_id: &str,
+    ended: Option<&str>,
+    launch: &str,
+    native_session_id: Option<&str>,
+  ) {
+    let mut run = test_fixtures::run_record(session_id, run_id, RunKind::ManagerTurn);
+    run.started_at = Some(UtcDateTime::parse("2000-01-01T00:00:00Z").unwrap());
+    run.ended_at = ended.map(|time| UtcDateTime::parse(time).unwrap());
+    run.native_session_id = native_session_id.map(str::to_string);
+    let run_dir = features.store.run_dir(session_id, run_id);
+    std::fs::create_dir_all(&run_dir).unwrap();
+    std::fs::write(run_dir.join(crate::prompts::LAUNCH_TEXT_FILENAME), launch).unwrap();
+    std::fs::write(features.store.run_metadata_path(session_id, run_id), run_record_text(&run)).unwrap();
+  }
+
+  /// The first turn of a fresh native session starts before the session is stamped, so the stamp falls inside the turn.
+  /// The turn's marker counts while the turn still runs and after it ends: the next turn does not repeat the body.
+  #[tokio::test]
+  async fn a_first_turn_that_stamps_the_native_session_keeps_its_markers_while_it_runs_and_after_it_ends() {
+    let home = tempfile::tempdir().unwrap();
+    let checkout = home.path().join("home");
+    let features = test_fixtures::features_with(&checkout, &checkout, &test_fixtures::claude_config(None), |hooks| {
+      charliebot_backends::drivers::claude_code::register(hooks)?;
+      charliebot_web_reply::register(hooks)
+    });
+    write_skill(
+      &checkout,
+      "lantern-ledger",
+      "Keeps the synthetic entries dated",
+      "Record each entry the day it lands.",
+    );
+    let created =
+      test_fixtures::manager_session(&features, "window-first-turn", "fable", None, "claude-window-first").await;
+    let stamp = UtcDateTime::parse("2000-01-01T00:00:24Z").unwrap();
+    features.store.persist_cc_session_id_at(&created.id, "claude-window-native", None, stamp).await.unwrap();
+    let session = features.store.get_session(&created.id).await.unwrap().unwrap();
+    let run_id = "first-turn-run";
+    let launch = "Initial launch text\n\n<!-- on-demand-context: skill:lantern-ledger=full -->\n";
+
+    write_turn_run(&features, &session.id, run_id, None, launch, None);
+    let during =
+      crate::on_demand_context::select_for_turn(&features, &session, "Please use lantern-ledger again.", false)
+        .unwrap();
+    assert!(!during.text.contains("Record each entry the day it lands."), "{}", during.text);
+    let unread = crate::on_demand_context::unread_matched_sources(&features, &session, &[]).unwrap();
+    assert!(unread.iter().all(|line| !line.starts_with("skill:lantern-ledger")), "{unread:?}");
+
+    write_turn_run(&features, &session.id, run_id, Some("2000-01-01T00:00:25Z"), launch, None);
+    let next =
+      crate::on_demand_context::select_for_turn(&features, &session, "Please use lantern-ledger next.", false).unwrap();
+    assert!(next.text.is_empty(), "{}", next.text);
+  }
+
+  /// A resumed first turn can end before the stamp that its result writes. Its run names the stamped native session, so
+  /// its marker still counts for the next turn; a run that names no session and ended before the stamp does not.
+  #[tokio::test]
+  async fn a_resumed_first_turn_that_ends_before_its_stamp_keeps_its_markers_when_it_names_the_session() {
+    let home = tempfile::tempdir().unwrap();
+    let checkout = home.path().join("home");
+    let features = test_fixtures::features_with(&checkout, &checkout, &test_fixtures::claude_config(None), |hooks| {
+      charliebot_backends::drivers::claude_code::register(hooks)?;
+      charliebot_web_reply::register(hooks)
+    });
+    write_skill(
+      &checkout,
+      "lantern-ledger",
+      "Keeps the synthetic entries dated",
+      "Record each entry the day it lands.",
+    );
+    let created =
+      test_fixtures::manager_session(&features, "window-resumed-turn", "fable", None, "claude-window-resumed").await;
+    let stamp = UtcDateTime::parse("2000-01-01T00:00:24Z").unwrap();
+    features.store.persist_cc_session_id_at(&created.id, "claude-window-current", None, stamp).await.unwrap();
+    let session = features.store.get_session(&created.id).await.unwrap().unwrap();
+    let launch = "Initial launch text\n\n<!-- on-demand-context: skill:lantern-ledger=full -->\n";
+    let ended = Some("2000-01-01T00:00:20Z");
+
+    write_turn_run(&features, &session.id, "resumed-turn", ended, launch, Some("claude-window-current"));
+    let named =
+      crate::on_demand_context::select_for_turn(&features, &session, "Please use lantern-ledger next.", false).unwrap();
+    assert!(named.text.is_empty(), "{}", named.text);
+
+    write_turn_run(&features, &session.id, "resumed-turn", ended, launch, None);
+    let unnamed =
+      crate::on_demand_context::select_for_turn(&features, &session, "Please use lantern-ledger next.", false).unwrap();
+    assert!(unnamed.text.contains("Record each entry the day it lands."), "{}", unnamed.text);
   }
 
   #[tokio::test]

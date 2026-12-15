@@ -178,21 +178,32 @@ pub fn ranking_tokens(slug: &str, title: &str) -> BTreeSet<String> {
   tokens
 }
 
-/// The match triggers of a source with the given slug and title or description: its normalized slug when that is a usable
-/// name, and the entities that its text names. Entities are the backticked identifiers, the CamelCase and alphanumeric
-/// identifiers, the acronyms that are not generic, and the capitalized proper nouns that either appear mid-phrase or
-/// repeat a segment of the slug.
-pub fn entity_triggers(slug: &str, text: &str) -> BTreeSet<String> {
+/// The prefix of a skill name that marks a skill for one tool, as in `using-pixi`.
+const USING_PREFIX: &str = "using-";
+
+/// The entities that the title of a memory entry names. Entities are the backticked identifiers, the CamelCase and
+/// alphanumeric identifiers, the acronyms that are not generic, and the capitalized proper nouns that either appear
+/// mid-phrase or repeat a segment of the slug. The caller decides which of them the entry keeps.
+pub fn title_entities(slug: &str, title: &str) -> BTreeSet<String> {
   let slug = normalize(slug);
-  let mut triggers = BTreeSet::new();
-  if is_usable_name(&slug) {
-    triggers.insert(slug.clone());
-  }
-  triggers.extend(backticked_identifiers(text));
   let slug_segments: BTreeSet<&str> = slug.split('-').collect();
-  for (before, word) in words_with_context(text) {
+  let mut triggers = BTreeSet::new();
+  triggers.extend(backticked_identifiers(title));
+  for (before, word) in words_with_context(title) {
     named_entities(word, before, &slug_segments, &mut triggers);
   }
+  triggers
+}
+
+/// The match triggers of a skill: its normalized name when that is a usable name, and for a `using-<tool>` name the tool.
+/// A skill's description names other sources in prose, so it contributes no trigger.
+pub fn skill_triggers(name: &str) -> BTreeSet<String> {
+  let name = normalize(name);
+  let mut triggers = BTreeSet::new();
+  if let Some(tool) = name.strip_prefix(USING_PREFIX) {
+    push_usable(tool, &mut triggers);
+  }
+  push_usable(&name, &mut triggers);
   triggers
 }
 

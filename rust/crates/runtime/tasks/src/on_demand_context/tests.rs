@@ -12,18 +12,20 @@ use charliebot_core::event_types::{
 use charliebot_core::utc_datetime::UtcDateTime;
 use charliebot_services::memory_hooks::MemoryEntryView;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
+use charliebot_store::run_records::{RunKind, RunRecord};
 use charliebot_store::{ChatEvent, CompactValue};
 use serde_json::{Value, json};
 
 use super::catalog::{self, Catalog, Item, Kind, Roots};
 use super::read_events::{self, ToolRead, ToolUse};
-use super::render::{self, OUTLINE_MAX_LINES, SINGLE_ITEM_INLINE_BYTES};
+use super::render::{self, OUTLINE_MAX_LINES, SINGLE_ITEM_INLINE_BYTES, TURN_BLOCK_BYTES};
 use super::state::{self, Form};
-use super::triggers::{entity_triggers, ranking_tokens};
+use super::triggers::{ranking_tokens, skill_triggers, title_entities};
 use super::{
   Recorded, UNREAD_SOURCE_MAX_CHARS, UNREAD_SOURCES_MAX, due_items, matcher, push_session_signals, read_indices,
   record, unread_lines,
 };
+use crate::test_fixtures;
 
 const DOC: &str = "repo:demo-repo/CLAUDE.md";
 const MEMORY: &str = "memory:demo-topic/alpha";
@@ -213,20 +215,30 @@ fn memory_topics_and_entry_triggers_match_as_whole_words() {
 }
 
 #[test]
-fn skills_match_by_name_or_by_description_triggers_and_repo_skills_need_their_repo() {
+fn skills_match_by_their_name_and_repo_skills_need_their_repo() {
   let tree = Tree::new();
   let catalog = tree.catalog(&[]);
   assert_eq!(matched_keys(&catalog, "use home-skill now"), ["skill:home-skill"]);
-  assert_eq!(matched_keys(&catalog, "the widget pipeline"), ["skill:global-skill"]);
-  // The lower-case prose of a description (`when the user asks`) names no skill.
+  // The description of `global-skill` names the widget pipeline, but a description is prose and names no skill.
+  assert!(matched_keys(&catalog, "the widget pipeline").is_empty());
   assert!(matched_keys(&catalog, "the user asks about the pipeline").is_empty());
   assert_eq!(matched_keys(&catalog, "run repo-only-skill"), ["skill:demo-repo/repo-only-skill"]);
   assert!(matched_keys(&catalog, "private checks").is_empty());
-  assert_eq!(matched_keys(&catalog, "private checks in demo-repo"), [DOC, "skill:demo-repo/repo-only-skill"]);
+  // The description of `repo-only-skill` names its private checks, but a description names no skill.
+  assert_eq!(matched_keys(&catalog, "private checks in demo-repo"), [DOC]);
   // A multi-word skill slug names its skill only as the whole slug, never as its separate words.
   assert!(matched_keys(&catalog, "run the only skill").is_empty());
   assert!(matched_keys(&catalog, "use the global skill").is_empty());
   assert_eq!(matched_keys(&catalog, "use the global-skill"), ["skill:global-skill"]);
+}
+
+#[test]
+fn a_repository_tool_skill_matches_its_tool_only_together_with_its_repository() {
+  let tree = Tree::new();
+  write(&tree.workspace.join("demo-repo/.claude/skills/using-kiln/SKILL.md"), &skill("Runs the kiln jobs"));
+  let catalog = tree.catalog(&[]);
+  assert!(matched_keys(&catalog, "run kiln jobs").is_empty());
+  assert_eq!(matched_keys(&catalog, "run kiln in demo-repo"), [DOC, "skill:demo-repo/using-kiln"]);
 }
 
 #[test]
@@ -245,24 +257,83 @@ fn prose_slugs_and_titles_match_their_entities_and_never_their_generic_words() {
 }
 
 #[test]
-fn entity_triggers_name_identifiers_acronyms_and_proper_nouns_but_not_generic_words() {
+fn title_entities_name_identifiers_acronyms_and_proper_nouns_but_not_generic_words() {
   let title = "Use `LanternLedger` on synth-k8s, the API and QMX; RPL and KRN need Zerdon, while Varnex and Quillon \
                watch relay3.";
-  let triggers = entity_triggers("infra-notes", title);
-  let expected =
-    ["infra-notes", "krn", "lanternledger", "qmx", "quillon", "relay3", "rpl", "synth-k8s", "varnex", "zerdon"];
+  let triggers = title_entities("infra-notes", title);
+  let expected = ["krn", "lanternledger", "qmx", "quillon", "relay3", "rpl", "synth-k8s", "varnex", "zerdon"];
   assert_eq!(triggers.iter().map(String::as_str).collect::<Vec<_>>(), expected);
 }
 
 #[test]
-fn public_tool_names_in_a_title_are_triggers_and_a_sentence_start_word_is_not() {
+fn public_tool_names_in_a_title_are_entities_and_a_sentence_start_word_is_not() {
   let title = "Enroll with Okta and Tailscale; DCP and SLURM rules, Grafana dashboards";
-  let triggers = entity_triggers("access-notes", title);
-  let expected = ["access-notes", "dcp", "grafana", "okta", "slurm", "tailscale"];
+  let triggers = title_entities("access-notes", title);
+  let expected = ["dcp", "grafana", "okta", "slurm", "tailscale"];
   assert_eq!(triggers.iter().map(String::as_str).collect::<Vec<_>>(), expected);
   let tree = Tree::new();
   let catalog = tree.catalog(&[memory_view("access-topic", "access-notes", "Enroll with Okta and Tailscale", "Body.")]);
   assert_eq!(matched_keys(&catalog, "enroll with okta"), ["memory:access-topic/access-notes"]);
+}
+
+#[test]
+fn a_skill_matches_by_its_slug_and_its_using_tool_and_its_description_names_no_source() {
+  let tree = Tree::new();
+  write(
+    &tree.checkout.join("skills/prose-tool/SKILL.md"),
+    &skill("Tool maps terms from CharlieBot and Acme supplies meshes"),
+  );
+  write(&tree.checkout.join("skills/using-pixi/SKILL.md"), &skill("Runs the environment tasks"));
+  let catalog = tree.catalog(&[]);
+  assert!(matched_keys(&catalog, "charliebot acme meshes").is_empty());
+  assert_eq!(matched_keys(&catalog, "run prose-tool"), ["skill:prose-tool"]);
+  assert_eq!(matched_keys(&catalog, "use pixi here"), ["skill:using-pixi"]);
+  assert!(matched_keys(&catalog, "environment tasks").is_empty());
+}
+
+#[test]
+fn a_memory_title_claims_no_word_another_source_owns_nor_a_shared_organization_prefix() {
+  let tree = Tree::new();
+  write(&tree.workspace.join("acme-research/CLAUDE.md"), &guide("Research guide"));
+  write(&tree.workspace.join("acme-envelope/CLAUDE.md"), &guide("Envelope guide"));
+  write(&tree.checkout.join("skills/feishu/SKILL.md"), &skill("Reads the workspace pages"));
+  write(&tree.checkout.join("skills/linear/SKILL.md"), &skill("Reads the tracker"));
+  let catalog = tree.catalog(&[
+    memory_view(
+      "personal-assistant",
+      "remote-wfh-policy",
+      "The Acme WFH policy: canonical Feishu page",
+      "Policy body.",
+    ),
+    memory_view("training-cop", "slack-linear-wiring", "Ops alert: Linear wiring", "Wiring body."),
+  ]);
+  let policy = ["memory:personal-assistant/remote-wfh-policy"];
+  let wiring = ["memory:training-cop/slack-linear-wiring"];
+  // The entries keep the identifiers that they own: the `WFH` acronym, their topics and their full slugs.
+  assert_eq!(matched_keys(&catalog, "check the wfh rules"), policy);
+  assert_eq!(matched_keys(&catalog, "remote-wfh-policy"), policy);
+  assert_eq!(matched_keys(&catalog, "training-cop status"), wiring);
+  assert_eq!(matched_keys(&catalog, "slack-linear-wiring"), wiring);
+  // Another source owns `Feishu` and `Linear`, so only that source matches them, and `Acme` is a prefix that two
+  // repositories share, so no entry matches it.
+  assert_eq!(matched_keys(&catalog, "feishu"), ["skill:feishu"]);
+  assert_eq!(matched_keys(&catalog, "linear"), ["skill:linear"]);
+  assert!(matched_keys(&catalog, "acme").is_empty());
+}
+
+#[test]
+fn a_memory_title_keeps_the_tool_and_cluster_identifiers_that_its_entry_owns() {
+  let tree = Tree::new();
+  let catalog = tree.catalog(&[memory_view(
+    "access-topic",
+    "access-notes",
+    "Enroll with Okta, Tailscale and DCP; fpt-k8s and SLURM",
+    "Body.",
+  )]);
+  let access = ["memory:access-topic/access-notes"];
+  for signal in ["enroll with okta", "tailscale", "dcp", "fpt-k8s", "slurm"] {
+    assert_eq!(matched_keys(&catalog, signal), access, "signal: {signal}");
+  }
 }
 
 #[test]
@@ -288,7 +359,7 @@ fn a_dispatched_child_contributes_its_repository_name_and_web_goal() {
     "repo_path": "/synthetic/workspace/demo-repo"
   }))
   .unwrap();
-  child.extra.insert(WEB_STATUS.to_string(), json!({"goal": "Review the widget pipeline"}));
+  child.extra.insert(WEB_STATUS.to_string(), json!({"goal": "Review the global-skill pipeline"}));
   let mut signals = Vec::new();
   push_session_signals(&mut signals, &child);
   assert_eq!(matched_keys(&catalog, &signals.join("\n")), [DOC, "skill:global-skill"]);
@@ -366,7 +437,7 @@ fn skill_item(name: &str, text: String) -> Item {
     topic: None,
     bytes: text.len(),
     text,
-    match_triggers: entity_triggers(name, ""),
+    match_triggers: skill_triggers(name),
     ranking_tokens: ranking_tokens(name, ""),
   }
 }
@@ -408,6 +479,41 @@ fn the_turn_cap_moves_the_document_past_it_to_an_outline() {
   let forms: Vec<Form> = rendered.delivered.iter().map(|(_, form)| *form).collect();
   assert_eq!(forms, [Form::Full, Form::Full, Form::Pointer]);
   assert_eq!(rendered.text.matches("Not inlined: 3000 B").count(), 1);
+}
+
+#[test]
+fn a_turn_of_many_large_sources_renders_within_the_block_cap_and_its_marker_names_each_rendered_source() {
+  let docs: Vec<Item> = (1..=3)
+    .map(|n| {
+      let text = format!("# Doc {n}\n\n## Part\n{}", "d".repeat(4_400));
+      doc_item(&format!("repo:demo-repo/doc{n}.md"), &format!("/synthetic/demo-repo/doc{n}.md"), text)
+    })
+    .collect();
+  let memory: Vec<Item> =
+    (1..=4).map(|n| memory_item(&format!("demo-topic/entry{n}"), "demo-topic", &[], "m".repeat(2_000))).collect();
+  let skills: Vec<Item> =
+    (1..=3).map(|n| skill_item(&format!("skill-{n}"), format!("# Skill {n}\n{}", "s".repeat(2_000)))).collect();
+  let items: Vec<&Item> = docs.iter().chain(&memory).chain(&skills).collect();
+  let rendered = render::render(&items, &HashSet::new()).unwrap();
+  assert!(rendered.text.len() <= TURN_BLOCK_BYTES, "the block is {} B", rendered.text.len());
+  assert!(rendered.text.ends_with(&format!("{}\n", rendered.marker)));
+  for prefix in ["repo:", "memory:", "skill:"] {
+    assert!(rendered.delivered.iter().any(|(key, _)| key.starts_with(prefix)), "no {prefix} source rendered");
+  }
+  for (key, form) in &rendered.delivered {
+    let word = if *form == Form::Full { "full" } else { "pointer" };
+    assert!(rendered.marker.contains(&format!("{key}={word}")), "the marker misses {key}={word}");
+  }
+}
+
+#[test]
+fn a_document_whose_outline_cannot_fit_renders_as_one_path_line() {
+  let mut item = doc_item(DOC, "/synthetic/demo-repo/CLAUDE.md", format!("# Guide\n{}", "g".repeat(5_000)));
+  item.title = "t".repeat(8_000);
+  let rendered = render_one(&item);
+  assert!(rendered.text.contains(&format!("\n- {DOC} ({} B): /synthetic/demo-repo/CLAUDE.md\n", item.bytes)));
+  assert_eq!(rendered.delivered, [(DOC.to_string(), Form::Pointer)]);
+  assert!(rendered.text.len() <= TURN_BLOCK_BYTES);
 }
 
 #[test]
@@ -525,7 +631,7 @@ fn each_context_boundary_resets_the_window() {
     let events =
       chat(&[timed("before", USER, "2026-12-14T09:00:00Z"), reset, timed("after", USER, "2026-12-14T11:00:00Z")]);
     let history = refs(&events);
-    let window = state::window(&history, None).unwrap();
+    let window = state::window(&history, None, None, Vec::new()).unwrap();
     assert_eq!(ids(&window.events), ["after"]);
   }
 }
@@ -538,7 +644,7 @@ fn a_prompt_change_does_not_reset_the_window() {
     timed("after", USER, "2026-12-14T11:00:00Z"),
   ]);
   let history = refs(&events);
-  let window = state::window(&history, None).unwrap();
+  let window = state::window(&history, None, None, Vec::new()).unwrap();
   assert_eq!(ids(&window.events), ["before", "prompt", "after"]);
 }
 
@@ -551,7 +657,7 @@ fn the_later_of_the_boundary_and_the_native_start_sets_the_cutoff() {
   ]);
   let history = refs(&events);
   let started = UtcDateTime::parse("2026-12-14T10:30:00Z").unwrap();
-  let window = state::window(&history, Some(started)).unwrap();
+  let window = state::window(&history, Some(started), None, Vec::new()).unwrap();
   assert_eq!(ids(&window.events), ["late"]);
 }
 
@@ -560,7 +666,7 @@ fn a_native_session_start_alone_sets_the_cutoff() {
   let events = chat(&[timed("early", USER, "2026-12-14T09:00:00Z"), timed("late", USER, "2026-12-14T11:00:00Z")]);
   let history = refs(&events);
   let started = UtcDateTime::parse("2026-12-14T10:30:00Z").unwrap();
-  let window = state::window(&history, Some(started)).unwrap();
+  let window = state::window(&history, Some(started), None, Vec::new()).unwrap();
   assert_eq!(ids(&window.events), ["late"]);
 }
 
@@ -569,16 +675,101 @@ fn an_event_without_a_timestamp_stays_in_the_window() {
   let events = chat(&[json!({"id": "untimed", "type": USER}), timed("late", USER, "2026-12-14T11:00:00Z")]);
   let history = refs(&events);
   let started = UtcDateTime::parse("2026-12-14T10:30:00Z").unwrap();
-  let window = state::window(&history, Some(started)).unwrap();
+  let window = state::window(&history, Some(started), None, Vec::new()).unwrap();
   assert_eq!(ids(&window.events), ["untimed", "late"]);
 }
 
 #[test]
 fn a_boundary_without_a_timestamp_and_a_timestamp_that_does_not_parse_are_errors() {
   let untimed = chat(&[json!({"id": "b", "type": CONTEXT_COMPACTED})]);
-  assert!(state::window(&refs(&untimed), None).is_err());
+  assert!(state::window(&refs(&untimed), None, None, Vec::new()).is_err());
   let malformed = chat(&[timed("bad", USER, "not a time")]);
-  assert!(state::window(&refs(&malformed), None).is_err());
+  assert!(state::window(&refs(&malformed), None, None, Vec::new()).is_err());
+}
+
+/// A manager run of the session `session`, started at `started` and ended at `ended` when it has ended.
+fn manager_run(run_id: &str, started: &str, ended: Option<&str>) -> RunRecord {
+  let mut run = test_fixtures::run_record("session", run_id, RunKind::ManagerTurn);
+  run.started_at = Some(UtcDateTime::parse(started).unwrap());
+  run.ended_at = ended.map(|time| UtcDateTime::parse(time).unwrap());
+  run
+}
+
+fn run_ids(window: &state::Window<'_>) -> Vec<String> {
+  window.runs.iter().map(|run| run.id.clone()).collect()
+}
+
+#[test]
+fn a_first_turn_that_creates_the_native_session_stays_in_its_window_while_it_runs_and_after_it_ends() {
+  // The turn starts at 10:00:00 and stamps the native session at 10:00:24, before it ends at 10:00:25.
+  let stamp = UtcDateTime::parse("2026-12-14T10:00:24Z").unwrap();
+  for ended in [None, Some("2026-12-14T10:00:25Z")] {
+    let events = chat(&[timed("read", ASSISTANT, "2026-12-14T10:00:05Z")]);
+    let history = refs(&events);
+    let runs = vec![manager_run("turn-1", "2026-12-14T10:00:00Z", ended)];
+    let window = state::window(&history, Some(stamp), None, runs).unwrap();
+    assert_eq!(run_ids(&window), ["turn-1"]);
+    assert_eq!(ids(&window.events), ["read"]);
+  }
+}
+
+#[test]
+fn a_first_turn_read_before_the_native_stamp_counts_in_the_window() {
+  let stamp = UtcDateTime::parse("2026-12-14T10:00:24Z").unwrap();
+  let mut read = assistant_with(json!([tool_block("Skill", json!({"skill": "global-skill"}))]));
+  read["id"] = json!("read");
+  read["timestamp"] = json!("2026-12-14T10:00:05Z");
+  let events = chat(&[read]);
+  let history = refs(&events);
+  let runs = vec![manager_run("turn-1", "2026-12-14T10:00:00Z", None)];
+  let window = state::window(&history, Some(stamp), None, runs).unwrap();
+  assert_eq!(state::window_reads(&window), [ToolRead::Skill("global-skill".to_string())]);
+}
+
+#[test]
+fn a_run_that_ended_before_the_native_start_is_outside_the_window() {
+  let stamp = UtcDateTime::parse("2026-12-14T10:00:24Z").unwrap();
+  let runs = vec![
+    manager_run("old", "2026-12-14T09:00:00Z", Some("2026-12-14T09:00:05Z")),
+    manager_run("new", "2026-12-14T10:00:00Z", Some("2026-12-14T10:00:25Z")),
+  ];
+  let window = state::window(&[], Some(stamp), None, runs).unwrap();
+  assert_eq!(run_ids(&window), ["new"]);
+}
+
+#[test]
+fn a_run_of_the_current_native_session_stays_in_the_window_when_it_ends_before_the_stamp() {
+  // A turn resumed after a restart ends at 10:00:10, and its resumed result stamps the native session at 10:00:24.
+  let stamp = UtcDateTime::parse("2026-12-14T10:00:24Z").unwrap();
+  let mut resumed = manager_run("resumed", "2026-12-14T09:59:50Z", Some("2026-12-14T10:00:10Z"));
+  resumed.native_session_id = Some("claude-current".to_string());
+  let runs = vec![resumed];
+  let window = state::window(&[], Some(stamp), Some("claude-current"), runs.clone()).unwrap();
+  assert_eq!(run_ids(&window), ["resumed"]);
+  let window = state::window(&[], Some(stamp), Some("claude-other"), runs).unwrap();
+  assert!(run_ids(&window).is_empty());
+}
+
+#[test]
+fn each_context_boundary_resets_the_runs_and_a_run_still_running_across_it_is_outside_the_window() {
+  let mut system = boundary(SYSTEM);
+  system["subtype"] = json!(COMPACT_BOUNDARY);
+  let boundaries = [
+    boundary(CONTEXT_COMPACTED),
+    boundary(RESUME_CONTEXT_DROPPED),
+    boundary(BACKEND_SWITCHED),
+    boundary(QUOTA_FAILOVER),
+    system,
+  ];
+  for reset in boundaries {
+    // The boundary is at 10:00:00: the first run started before it and still runs, the second started after it.
+    let events = chat(&[reset]);
+    let history = refs(&events);
+    let runs =
+      vec![manager_run("across", "2026-12-14T09:59:00Z", None), manager_run("after", "2026-12-14T10:01:00Z", None)];
+    let window = state::window(&history, None, None, runs).unwrap();
+    assert_eq!(run_ids(&window), ["after"]);
+  }
 }
 
 fn assistant_with(blocks: Value) -> Value {
@@ -598,7 +789,7 @@ fn a_window_reads_come_from_its_assistant_events_only() {
   let user = json!({"id": "u", "type": USER, "timestamp": "2026-12-14T11:01:00Z", "message": {"content": [call]}});
   let events = chat(&[assistant, user]);
   let history = refs(&events);
-  let window = state::window(&history, None).unwrap();
+  let window = state::window(&history, None, None, Vec::new()).unwrap();
   assert_eq!(state::window_reads(&window), [ToolRead::Skill("global-skill".to_string())]);
 }
 

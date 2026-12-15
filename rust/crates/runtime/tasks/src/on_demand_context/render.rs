@@ -1,10 +1,12 @@
-//! Renders the due sources of one turn into the on-demand block. A source is inlined in full while it is at most
-//! [`SINGLE_ITEM_INLINE_BYTES`] and the turn's inline bodies stay within [`TURN_INLINE_BYTES`]. Any other document or
-//! skill gets an outline with its path, and any other memory entry is named by a topic pointer. The block ends with the
-//! marker line that records each source's form. The order is the repository documents, then the memory entries by topic,
-//! then the skills with the repository-private ones first.
+//! Renders the due sources of one turn into the on-demand block. A document or skill is inlined in full while it is at
+//! most [`SINGLE_ITEM_INLINE_BYTES`]. Otherwise it gets an outline with its path, shortened to the room that is left, or
+//! else a one-line path pointer. A memory entry that does not fit is named by a topic pointer. Every section counts
+//! against [`TURN_BLOCK_BYTES`] together with the header and the trailing marker line that records each source's form,
+//! so the block as returned never exceeds that cap. The order is the repository documents, then the memory entries by
+//! topic, then the skills with the repository-private ones first.
 
 use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
 
 use anyhow::Context;
 
@@ -13,10 +15,12 @@ use super::state::{Form, marker_line};
 
 /// The largest body that one source is inlined with.
 pub const SINGLE_ITEM_INLINE_BYTES: usize = 4_096;
-/// The largest total of inlined bodies in one turn.
-pub const TURN_INLINE_BYTES: usize = 8_192;
+/// The largest rendered block of one turn: its header, every section and its marker line together.
+pub const TURN_BLOCK_BYTES: usize = 8_192;
 /// The most headings that an outline lists.
 pub const OUTLINE_MAX_LINES: usize = 30;
+/// The first line of a rendered block.
+const BLOCK_HEADER: &str = "## On-demand context for this turn\n\n";
 
 /// The rendered block of one turn and the form of each source in it.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -49,7 +53,7 @@ pub fn render(items: &[&Item], words: &HashSet<String>) -> anyhow::Result<Render
   }
   for (topic, mut entries) in memory {
     entries.sort_by(|left, right| overlap(right, words).cmp(&overlap(left, words)).then(left.key.cmp(&right.key)));
-    out.memory_topic(topic, &entries);
+    out.memory_topic(topic, &entries)?;
   }
   for item in skills {
     out.document(item)?;
@@ -57,83 +61,117 @@ pub fn render(items: &[&Item], words: &HashSet<String>) -> anyhow::Result<Render
   out.finish()
 }
 
-/// The output being assembled: the sections in order, the bytes inlined so far, and the forms.
+/// The sections assembled so far, and the form of each source that they render.
 #[derive(Default)]
 struct Output {
   sections: Vec<String>,
-  inline_bytes: usize,
   delivered: Vec<(String, Form)>,
 }
 
 impl Output {
-  /// A document or a skill: inlined when it fits, otherwise its outline and its path.
+  /// A document or a skill: inlined when it is small enough and fits, otherwise an outline with its path, shortened to
+  /// the room that is left, and failing that a one-line path pointer. It is skipped when even the pointer does not fit.
   fn document(&mut self, item: &Item) -> anyhow::Result<()> {
-    if self.fits(item.bytes) {
+    let full = [(item.key.clone(), Form::Full)];
+    if item.bytes <= SINGLE_ITEM_INLINE_BYTES {
       let section = format!("### {} ({})\n\n{}", item.title, item.key, item.text.trim_end());
-      self.inline(item, section);
-      return Ok(());
+      if self.fits(&section, &full)? {
+        self.push(section, &full);
+        return Ok(());
+      }
     }
     let path =
       item.path.as_ref().with_context(|| format!("on-demand source {} has no path for its outline", item.key))?;
-    let mut section =
-      format!("### {} ({})\nNot inlined: {} B. Path: {}\n", item.title, item.key, item.bytes, path.display());
+    let pointer = [(item.key.clone(), Form::Pointer)];
     let outline = outline_lines(&item.text);
-    if outline.is_empty() {
-      section.push_str("Outline: no headings.\n");
-    } else {
-      section.push_str("Outline (line numbers in the file):\n");
-      for line in outline {
-        section.push_str(&line);
-        section.push('\n');
+    let counts: Vec<usize> = if outline.is_empty() { vec![0] } else { (1..=outline.len()).rev().collect() };
+    for count in counts {
+      let section = outline_section(item, path, &outline[..count]);
+      if self.fits(&section, &pointer)? {
+        self.push(section, &pointer);
+        return Ok(());
       }
     }
-    self.sections.push(section);
-    self.delivered.push((item.key.clone(), Form::Pointer));
+    let line = format!("- {} ({} B): {}\n", item.key, item.bytes, path.display());
+    if self.fits(&line, &pointer)? {
+      self.push(line, &pointer);
+    }
     Ok(())
   }
 
-  /// A topic's entries, in rank order: those that fit are inlined, and the rest are named by one pointer to the topic.
-  fn memory_topic(&mut self, topic: &str, entries: &[&Item]) {
+  /// A topic's entries, in rank order: those that are small enough and fit are inlined, and the rest are named by one
+  /// pointer to the topic, which is skipped when it does not fit either.
+  fn memory_topic(&mut self, topic: &str, entries: &[&Item]) -> anyhow::Result<()> {
     let mut overflow = Vec::new();
     for item in entries {
-      if self.fits(item.bytes) {
-        let section = format!("### Memory {topic}: {} ({})\n\n{}", item.title, item.key, item.text.trim_end());
-        self.inline(item, section);
+      let full = [(item.key.clone(), Form::Full)];
+      let section = format!("### Memory {topic}: {} ({})\n\n{}", item.title, item.key, item.text.trim_end());
+      if item.bytes <= SINGLE_ITEM_INLINE_BYTES && self.fits(&section, &full)? {
+        self.push(section, &full);
       } else {
         overflow.push(item.key.clone());
       }
     }
     if !overflow.is_empty() {
-      self.sections.push(format!(
+      let section = format!(
         "### Memory {topic}: {} more entries\nQuery them with: charliebot memory query --topic {topic}\n",
         overflow.len()
-      ));
-      self.delivered.extend(overflow.into_iter().map(|key| (key, Form::Pointer)));
+      );
+      let pointers: Vec<(String, Form)> = overflow.into_iter().map(|key| (key, Form::Pointer)).collect();
+      if self.fits(&section, &pointers)? {
+        self.push(section, &pointers);
+      }
     }
+    Ok(())
   }
 
-  fn fits(&self, bytes: usize) -> bool {
-    bytes <= SINGLE_ITEM_INLINE_BYTES && self.inline_bytes + bytes <= TURN_INLINE_BYTES
+  /// Whether the block still fits [`TURN_BLOCK_BYTES`] with `section` appended and `added` delivered.
+  fn fits(&self, section: &str, added: &[(String, Form)]) -> anyhow::Result<bool> {
+    let sections: Vec<&str> = self.sections.iter().map(String::as_str).chain([section]).collect();
+    let delivered: Vec<(String, Form)> = self.delivered.iter().chain(added).cloned().collect();
+    Ok(assemble(&sections, &delivered)?.text.len() <= TURN_BLOCK_BYTES)
   }
 
-  fn inline(&mut self, item: &Item, section: String) {
-    self.inline_bytes += item.bytes;
+  fn push(&mut self, section: String, added: &[(String, Form)]) {
     self.sections.push(section);
-    self.delivered.push((item.key.clone(), Form::Full));
+    self.delivered.extend_from_slice(added);
   }
 
   fn finish(self) -> anyhow::Result<Rendered> {
-    if self.delivered.is_empty() {
-      return Ok(Rendered::default());
-    }
-    let marker = marker_line(&self.delivered)?;
-    let mut text = String::from("## On-demand context for this turn\n\n");
-    text.push_str(&self.sections.join("\n"));
-    text.push('\n');
-    text.push_str(&marker);
-    text.push('\n');
-    Ok(Rendered { text, marker, delivered: self.delivered })
+    let sections: Vec<&str> = self.sections.iter().map(String::as_str).collect();
+    assemble(&sections, &self.delivered)
   }
+}
+
+/// The block of the sections and their deliveries: the header, the sections, and the marker line. No deliveries render
+/// no block.
+fn assemble(sections: &[&str], delivered: &[(String, Form)]) -> anyhow::Result<Rendered> {
+  if delivered.is_empty() {
+    return Ok(Rendered::default());
+  }
+  let marker = marker_line(delivered)?;
+  let mut text = String::from(BLOCK_HEADER);
+  text.push_str(&sections.join("\n"));
+  text.push('\n');
+  text.push_str(&marker);
+  text.push('\n');
+  Ok(Rendered { text, marker, delivered: delivered.to_vec() })
+}
+
+/// The section of a document that is not inlined: its title, key, size and path, then the given heading outline.
+fn outline_section(item: &Item, path: &Path, outline: &[String]) -> String {
+  let mut section =
+    format!("### {} ({})\nNot inlined: {} B. Path: {}\n", item.title, item.key, item.bytes, path.display());
+  if outline.is_empty() {
+    section.push_str("Outline: no headings.\n");
+  } else {
+    section.push_str("Outline (line numbers in the file):\n");
+    for line in outline {
+      section.push_str(line);
+      section.push('\n');
+    }
+  }
+  section
 }
 
 /// How many of the item's ranking tokens are words of the signal text. A topic's entries rank by it.

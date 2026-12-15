@@ -13,7 +13,8 @@ use charliebot_services::backend::{AGENTS_INSTRUCTIONS_FILE_NAME, CLAUDE_INSTRUC
 use charliebot_services::memory_hooks::MemoryEntryView;
 use serde::Deserialize;
 
-use super::triggers::{entity_triggers, ranking_tokens};
+use super::ownership::Ownership;
+use super::triggers::{ranking_tokens, skill_triggers};
 
 /// The repository documents that the scan reads, in the order a repository lists them.
 const REPO_DOC_NAMES: [&str; 2] = [CLAUDE_INSTRUCTIONS_FILE_NAME, AGENTS_INSTRUCTIONS_FILE_NAME];
@@ -141,12 +142,17 @@ pub fn scan(roots: &Roots<'_>, memory: &[MemoryEntryView]) -> anyhow::Result<Cat
       catalog.items.push(item);
     }
   }
-  for view in memory {
-    if view.is_resident || !view.audience.iter().any(|audience| audience == MASTER_AUDIENCE) {
-      continue;
-    }
-    catalog.topics.insert(view.topic.clone());
-    catalog.items.push(memory_item(view));
+  let master_memory: Vec<&MemoryEntryView> = memory
+    .iter()
+    .filter(|view| !view.is_resident && view.audience.iter().any(|audience| audience == MASTER_AUDIENCE))
+    .collect();
+  catalog.topics = master_memory.iter().map(|view| view.topic.clone()).collect();
+  let slugs: Vec<&str> = master_memory.iter().map(|view| view.slug.as_str()).collect();
+  let skill_names: Vec<&str> =
+    global_skills.iter().chain(repo_skills.iter().map(|(_, skill)| skill)).map(|skill| skill.name.as_str()).collect();
+  let ownership = Ownership::new(&catalog.repos, &catalog.topics, &skill_names, &slugs);
+  for view in master_memory {
+    catalog.items.push(memory_item(view, &ownership));
   }
   // Global skills claim their canonical paths first, so a repository copy of one of them is dropped; the items list the
   // repository skills before the global ones.
@@ -199,7 +205,7 @@ fn repo_doc_item(repo: &str, path: &Path, seen: &mut BTreeSet<PathBuf>) -> anyho
 }
 
 /// The memory entry as a catalog item.
-fn memory_item(view: &MemoryEntryView) -> Item {
+fn memory_item(view: &MemoryEntryView, ownership: &Ownership) -> Item {
   Item {
     key: format!("memory:{}", view.id),
     kind: Kind::Memory,
@@ -210,7 +216,7 @@ fn memory_item(view: &MemoryEntryView) -> Item {
     topic: Some(view.topic.clone()),
     bytes: view.body.len(),
     text: view.body.clone(),
-    match_triggers: entity_triggers(&view.slug, &view.title),
+    match_triggers: ownership.memory_triggers(&view.topic, &view.slug, &view.title),
     ranking_tokens: ranking_tokens(&view.slug, &view.title),
   }
 }
@@ -249,7 +255,7 @@ fn skill_item(repo: Option<&str>, skill: &SkillDir, seen: &mut BTreeSet<PathBuf>
     topic: None,
     bytes: text.len(),
     text,
-    match_triggers: entity_triggers(&skill.name, &header.description),
+    match_triggers: skill_triggers(&skill.name),
     ranking_tokens: ranking_tokens(&skill.name, &header.description),
   }))
 }

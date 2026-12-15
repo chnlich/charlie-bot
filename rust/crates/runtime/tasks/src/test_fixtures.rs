@@ -7,7 +7,7 @@ use charliebot_agents::gh_wrapper::stub_environment;
 use charliebot_backends::drivers::claude_code::login_dirs;
 use charliebot_services::test_home::{self, features_at};
 use charliebot_services::{FeatureContext, HookError, Late, RuntimeHooks};
-use charliebot_store::metadata::{SessionMetadata, TaskProfile};
+use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskSpec};
 use charliebot_store::run_records::{RunKind, RunRecord};
 use charliebot_store::{CreateTask, TaskCaller};
 use futures_util::future::BoxFuture;
@@ -107,6 +107,41 @@ pub async fn named_child_manager_session(
   cc_session_id: &str,
 ) -> SessionMetadata {
   create_manager(features, request_id, name, Some(parent_id), "fable", None, cc_session_id).await
+}
+
+/// A worker session named `name` that the session `parent_id` dispatched, on the repository `repo_path`. Its name and
+/// repository are signals that a turn's on-demand context matches.
+pub async fn dispatched_worker_session(
+  features: &FeatureContext,
+  parent_id: &str,
+  request_id: &str,
+  name: &str,
+  repo_path: &str,
+) -> SessionMetadata {
+  let spec = TaskSpec {
+    goal: "Synthetic worker goal.".to_string(),
+    repo_path: Some(repo_path.to_string()),
+    ..TaskSpec::default()
+  };
+  let created = features
+    .store
+    .create_task(
+      CreateTask {
+        request_id: request_id.to_string(),
+        task_parent_id: Some(parent_id.to_string()),
+        profile: TaskProfile::Worker,
+        task: Some(spec),
+        name: Some(name.to_string()),
+        backend: Some("fable".to_string()),
+        group: None,
+        session_id: None,
+      },
+      TaskCaller::System,
+      Map::new(),
+    )
+    .await
+    .unwrap();
+  features.store.get_session(&created.id).await.unwrap().unwrap()
 }
 
 /// The name of the manager sessions that the fixtures create when a test does not name them.

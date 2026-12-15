@@ -14,6 +14,7 @@ use charliebot_core::event_types::{
 };
 use charliebot_core::run_kind::RunKind;
 use charliebot_core::utc_datetime::UtcDateTime;
+use charliebot_store::run_records::RunRecord;
 use charliebot_store::{ChatEvent, CompactValue, Store};
 
 use super::read_events::{self, ToolRead};
@@ -111,17 +112,23 @@ fn event_time(event: &ChatEvent) -> anyhow::Result<Option<UtcDateTime>> {
     .map_err(|error| anyhow::anyhow!("event timestamp {text:?} does not parse: {error}"))
 }
 
-/// The events of one native session's window, and the window's cutoff time.
+/// The events and the manager runs of one native session's window.
 pub struct Window<'a> {
-  /// The later of the latest boundary's time and the native session's start, when either is known.
-  pub cutoff: Option<UtcDateTime>,
-  /// The events after the latest boundary whose time is at or after the cutoff, in history order.
+  /// The events after the latest boundary whose time is at or after the window's start, in history order.
   pub events: Vec<&'a ChatEvent>,
+  /// The manager runs that belong to the window, in the order the store lists them.
+  pub runs: Vec<RunRecord>,
 }
 
-/// The window of `history`, which is the whole session history in order. A boundary without a timestamp is an error,
-/// because the cutoff could not be placed.
-pub fn window<'a>(history: &[&'a ChatEvent], native_started: Option<UtcDateTime>) -> anyhow::Result<Window<'a>> {
+/// The window of `history`, the whole session history in order, and of the manager runs in `runs`. The current native
+/// session is the one named `native_id` and stamped at `native_started`. A boundary without a timestamp is an error,
+/// because the window could not be placed.
+pub fn window<'a>(
+  history: &[&'a ChatEvent],
+  native_started: Option<UtcDateTime>,
+  native_id: Option<&str>,
+  runs: Vec<RunRecord>,
+) -> anyhow::Result<Window<'a>> {
   let mut start = 0;
   let mut boundary_at = None;
   for (index, event) in history.iter().enumerate() {
@@ -131,10 +138,15 @@ pub fn window<'a>(history: &[&'a ChatEvent], native_started: Option<UtcDateTime>
       boundary_at = Some(at);
     }
   }
-  let cutoff = match (native_started, boundary_at) {
+  let runs: Vec<RunRecord> =
+    runs.into_iter().filter(|run| in_window(run, boundary_at, native_started, native_id)).collect();
+  let reset_at = match (native_started, boundary_at) {
     (Some(started), Some(boundary)) => Some(started.max(boundary)),
     (started, boundary) => started.or(boundary),
   };
+  // The window's events begin with its first run. The run that creates a native session usually stamps the session's
+  // start before it ends, but a resumed run can end before its stamp, so the reads it made can precede the start.
+  let cutoff = reset_at.map(|reset| runs.iter().filter_map(|run| run.started_at).min().unwrap_or(reset));
   let mut events = Vec::new();
   for event in &history[start..] {
     let at = event_time(event)?;
@@ -142,25 +154,39 @@ pub fn window<'a>(history: &[&'a ChatEvent], native_started: Option<UtcDateTime>
       events.push(*event);
     }
   }
-  Ok(Window { cutoff, events })
+  Ok(Window { events, runs })
 }
 
-/// The deliveries of the manager runs that started at or after the cutoff, read from each run's launch prompt. A run
-/// whose launch prompt does not exist was never launched and delivered nothing.
-pub fn launch_deliveries(
-  store: &Store,
-  session_id: &str,
-  cutoff: Option<UtcDateTime>,
-) -> anyhow::Result<Vec<(String, Form)>> {
+/// Whether a manager run belongs to the window. A run that started before the latest boundary belongs to an earlier
+/// window even while it still runs, because the boundary cut the context it was launched with. A run that recorded the
+/// current native session's id belongs to the window whatever its end time: a turn that resumes after a restart takes
+/// its end time from its raw log, which can fall before the stamp that the resumed turn writes. A run that still runs,
+/// or that ended at or after the start, belongs to the window too. A run that ended before the start was launched before
+/// that session.
+fn in_window(
+  run: &RunRecord,
+  boundary_at: Option<UtcDateTime>,
+  native_started: Option<UtcDateTime>,
+  native_id: Option<&str>,
+) -> bool {
+  if run.kind != RunKind::ManagerTurn {
+    return false;
+  }
+  let Some(started) = run.started_at else { return false };
+  if boundary_at.is_some_and(|boundary| started < boundary) {
+    return false;
+  }
+  if native_id.is_some_and(|id| run.native_session_id.as_deref() == Some(id)) {
+    return true;
+  }
+  native_started.is_none_or(|native| run.ended_at.is_none_or(|ended| ended >= native))
+}
+
+/// The deliveries recorded in the launch prompts of the window's manager runs. A run whose launch prompt does not exist
+/// was never launched and delivered nothing.
+pub fn launch_deliveries(store: &Store, session_id: &str, runs: &[RunRecord]) -> anyhow::Result<Vec<(String, Form)>> {
   let mut delivered = Vec::new();
-  for run in store.list_run_records_sync(session_id)? {
-    if run.kind != RunKind::ManagerTurn {
-      continue;
-    }
-    let Some(started) = run.started_at else { continue };
-    if cutoff.is_some_and(|cutoff| started < cutoff) {
-      continue;
-    }
+  for run in runs {
     delivered.extend(launch_file_deliveries(&store.run_dir(session_id, &run.id).join(LAUNCH_TEXT_FILENAME))?);
   }
   Ok(delivered)

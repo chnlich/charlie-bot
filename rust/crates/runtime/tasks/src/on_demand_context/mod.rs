@@ -9,9 +9,12 @@
 
 mod catalog;
 mod matcher;
+mod ownership;
 pub mod read_events;
 mod render;
 mod state;
+#[cfg(test)]
+mod store_tests;
 #[cfg(test)]
 mod tests;
 mod triggers;
@@ -21,7 +24,7 @@ use std::path::PathBuf;
 
 use charliebot_core::event_types::{INPUT_EVENT_TYPES, WEB_STATUS};
 use charliebot_services::FeatureContext;
-use charliebot_store::metadata::SessionMetadata;
+use charliebot_store::metadata::{SessionMetadata, SessionStatus, TaskProfile};
 use charliebot_store::{ChatEvent, Store};
 use serde_json::Value;
 
@@ -126,7 +129,8 @@ fn scan(features: &FeatureContext) -> anyhow::Result<Catalog> {
 }
 
 /// The signal text of a turn: the turn's own text, then the session's Goal, name, repository and web Goal, and the same
-/// fields of each dispatched child session.
+/// fields of each open worker child that the session dispatched. Archived children and manager children name other work,
+/// so they contribute nothing.
 fn signals_text(features: &FeatureContext, meta: &SessionMetadata, turn_text: &str) -> anyhow::Result<String> {
   let mut signals = vec![turn_text.to_string()];
   if let Some(goal) = features.hooks.status_goal(meta)? {
@@ -138,7 +142,13 @@ fn signals_text(features: &FeatureContext, meta: &SessionMetadata, turn_text: &s
       .store
       .get_session_cached_or_read_sync(&child)?
       .ok_or_else(|| anyhow::anyhow!("child session {child} has no metadata"))?;
-    push_session_signals(&mut signals, &child_meta);
+    let open_worker = matches!(child_meta.profile, TaskProfile::Worker)
+      && child_meta.task.is_some()
+      && child_meta.status != SessionStatus::Archived
+      && !features.store.archived_of_fresh(&child)?;
+    if open_worker {
+      push_session_signals(&mut signals, &child_meta);
+    }
   }
   Ok(signals.join("\n"))
 }
@@ -166,9 +176,14 @@ fn recorded(features: &FeatureContext, meta: &SessionMetadata, catalog: &Catalog
   let store = &*features.store;
   let loaded = store.load_all_facts_view_sync(&meta.id)?;
   let history: Vec<&ChatEvent> = loaded.iter().collect();
-  let window = state::window(&history, meta.cc_session_started_at)?;
+  let window = state::window(
+    &history,
+    meta.cc_session_started_at,
+    meta.cc_session_id.as_deref(),
+    store.list_run_records_sync(&meta.id)?,
+  )?;
   let mut forms = BTreeMap::new();
-  for (key, form) in state::launch_deliveries(store, &meta.id, window.cutoff)? {
+  for (key, form) in state::launch_deliveries(store, &meta.id, &window.runs)? {
     record(&mut forms, key, form);
   }
   let read = read_indices(catalog, &state::window_reads(&window));

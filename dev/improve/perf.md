@@ -68,7 +68,8 @@ The before and after servers' binaries follow landing.md's Web page evidence sec
 The 0.08 s limit applies only to the Rust unit tests that the pull request adds or changes. Each such test stays within
 0.08 s both in the parallel run and when run alone. The pull request evidence reports each such test's alone time.
 For every other test in the suite, the repository gate (`dev/check-unit-test-time.mjs`, 0.1 s by default) is the only
-time limit.
+time limit. The round runs the gate with `CARGO_TARGET_DIR` set to the direction's pinned target directory,
+`~/.cache/improve-target/<direction>`, so its builds stay out of the clone's `rust/target`.
 
 ## Serving
 

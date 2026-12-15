@@ -252,7 +252,10 @@ function isolateWithRust(suspects, options) {
   const filter = suspects
     .map((suspect) => `(test(=${filterLiteral(suspect.name)}) and binary_id(=${filterLiteral(suspect.binaryId)}))`)
     .join(' or ');
-  const junit = path.join(options.workspaceDir, 'target/nextest/check/junit.xml');
+  // cargo writes the report under its target directory. CARGO_TARGET_DIR moves that directory out of the workspace in
+  // an improve round, and a relative value is relative to the workspace, where the rerun runs.
+  const targetDir = path.resolve(options.workspaceDir, process.env.CARGO_TARGET_DIR || 'target');
+  const junit = path.join(targetDir, 'nextest/check/junit.xml');
   rmSync(junit, { force: true });
   const run = spawnSync(
     'cargo',

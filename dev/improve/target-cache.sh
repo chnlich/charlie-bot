@@ -2,11 +2,12 @@
 # space at or above a floor. remote-runner.sh sources this file in the round's scope, after the `started` marker,
 # and calls
 #
-#   trim_target_cache <home directory> <direction>
+#   trim_target_cache <home directory> <direction> <clone directory>
 #
-# once, before the round's agent or build starts. dev/poor-network/build-side.sh sources the file too, for
-# target_cache_root, the one place that names the cache root. The file defines functions and constants only. The trim
-# relies on the runner's `fail`, `round_is_live` and STDERR_PREFIX.
+# once, before the round's agent or build starts. The trim first removes the build directories of the round's own clone.
+# dev/poor-network/build-side.sh sources the file too, for target_cache_root, the one place that names the cache root.
+# The file defines functions and constants only. The trim relies on the runner's `fail`, `round_is_live` and
+# STDERR_PREFIX.
 
 # The directions whose rounds build in a pinned cache: each direction's cache is the directory of its name in the cache
 # root. The trim removes another direction's cache only when that direction is listed here and no round of it runs.
@@ -169,16 +170,34 @@ trim_for_floor() {
   trim_other_caches "$cache_root" "$idle"
 }
 
-# trim_target_cache <home directory> <direction>: bounds the direction's pinned target cache, then keeps the
-# filesystem's free space at or above the floor. Below the floor, the trim first projects the free space that the floor
-# step can reach: the free space now, plus the direction's own cache, which the step removes whole, plus the idle caches
-# of the other directions. When the projection stays below the floor, the trim removes nothing and the round stops. The
-# free space is logged before and after the trim, so every launch logs both, also one that removes nothing. The trim
-# holds the cache root's lock from its first read to its last removal. So a trim of another round cannot remove a cache
-# while this trim reads it, and this round's build never starts while another round's trim removes a cache it may use.
+# remove_round_build_dirs <clone directory>: removes the `rust/target` and `web/target` of the round's own clone, the
+# build outputs that the clone keeps between builds. Each removal prints its path and size. A directory that does not
+# exist is skipped. The clone's source, its untracked files and its git data stay.
+remove_round_build_dirs() {
+  local clone=$1 dir size
+  for dir in "$clone/rust/target" "$clone/web/target"; do
+    [[ -e $dir ]] || continue
+    size=$(target_size_mib "$dir")
+    rm -rf -- "$dir" || fail 1 "cannot remove the round clone's build directory $dir"
+    printf '%s round build directory: removed %s size=%sMiB\n' "$STDERR_PREFIX" "$dir" "$size" >&2
+  done
+}
+
+# trim_target_cache <home directory> <direction> <clone directory>: removes the round clone's build directories, then
+# bounds the direction's pinned target cache, then keeps the filesystem's free space at or above the floor. The build
+# directories go first, so their space counts in the free space that is read below. The caller's scope is the
+# direction's only round: the wrapper's sync_clone refused a live round of the direction before the scope started, so no
+# build of the direction uses the clone's build directories now. Below the floor, the trim first projects the free space
+# that the floor step can reach: the free space now, plus the direction's own cache, which the step removes whole, plus
+# the idle caches of the other directions. When the projection stays below the floor, the trim removes no cache and the
+# round stops. The free space is logged before and after the trim, so every launch logs both, also one that removes
+# nothing. The trim holds the cache root's lock from its first read to its last removal. So a trim of another round
+# cannot remove a cache while this trim reads it, and this round's build never starts while another round's trim removes
+# a cache it may use.
 trim_target_cache() {
-  local home_dir=$1 direction=$2
+  local home_dir=$1 direction=$2 clone=$3
   local cache_root lock_fd free own idle trimmable projected
+  remove_round_build_dirs "$clone"
   cache_root=$(target_cache_root "$home_dir")
   mkdir -p -- "$cache_root"
   exec {lock_fd}>"$cache_root.lock" || fail 1 "cannot open the target cache lock $cache_root.lock"

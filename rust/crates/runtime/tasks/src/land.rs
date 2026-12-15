@@ -93,6 +93,7 @@ mod shared;
 mod squash;
 pub(crate) mod standing;
 mod status_post;
+mod time_limit;
 mod write_credential;
 pub use ci_gate::CheckRow;
 pub(crate) use record::write_landing_record;
@@ -875,7 +876,7 @@ impl LandRemote for GitHub {
     &self,
     ctx: &TaskLanding,
     run: &ci_gate::ObservedRun,
-  ) -> anyhow::Result<Option<Vec<junit::TestId>>> {
+  ) -> anyhow::Result<Option<junit::JobFailures>> {
     post_merge::github_failing_tests(&ctx.worktree, &ctx.repo, run).await
   }
 

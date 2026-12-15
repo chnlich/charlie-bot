@@ -33,6 +33,10 @@ pub struct NewFailure {
   pub test: Option<String>,
   /// The URL of the failing job.
   pub url: Option<String>,
+  /// The note of the time limit that cut the job's JUnit report off: the step and its limit. Such a failure names no
+  /// test.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub cut_off: Option<String>,
 }
 
 /// The landing record the plan's schema pins: one JSON object on stdout, the same content in the

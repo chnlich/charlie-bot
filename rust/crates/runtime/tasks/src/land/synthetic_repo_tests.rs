@@ -7,7 +7,7 @@ use charliebot_shell_harness::write_executable;
 use charliebot_store::{layout, run_records};
 
 use super::ci_gate::ObservedRun;
-use super::junit::TestId;
+use super::junit::{JobFailures, TestId};
 
 use super::*;
 
@@ -1348,9 +1348,9 @@ impl LandRemote for QueueRemote {
     Ok(Some(runs))
   }
 
-  async fn failing_tests(&self, _ctx: &TaskLanding, run: &ObservedRun) -> anyhow::Result<Option<Vec<TestId>>> {
+  async fn failing_tests(&self, _ctx: &TaskLanding, run: &ObservedRun) -> anyhow::Result<Option<JobFailures>> {
     let url = run.url.as_deref().unwrap_or_default();
-    Ok(self.failing.lock().expect("the failing lock").get(url).cloned())
+    Ok(self.failing.lock().expect("the failing lock").get(url).cloned().map(JobFailures::Tests))
   }
 
   async fn close_task_prs(&self, _ctx: &TaskLanding, _published: &str, _sha: &str) -> anyhow::Result<()> {

@@ -1,11 +1,14 @@
 use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
+use std::fs;
 
 use super::ci_gate::{Expectation, ObservedRun, PagedRead, ci_passed_at, join_runs, read_check_runs, workflow_jobs};
+use super::delivery::ignored_note;
 use super::failure_key::failure_details;
-use super::junit::{TestId, failing_tests};
+use super::junit::{JobFailures, TestId, failing_tests};
 use super::main_verdict::{Finding, Reds, Verdict, classify};
-use super::post_merge::parse_required_checks;
+use super::post_merge::{github_failing_tests_with, parse_required_checks};
+use super::review_gate_tests::git_in;
 use super::shared::{parse_commit_messages, pr_text_genre_path};
 use super::*;
 use crate::github_api::GhOutput;
@@ -138,6 +141,134 @@ fn a_failing_testcase_without_a_name_or_binary_and_a_report_that_is_not_xml_are_
   let unbound = r#"<testsuites><testcase name="t"><failure/></testcase></testsuites>"#;
   assert!(failing_tests(unbound).is_err());
   assert!(failing_tests("<testsuites").is_err());
+}
+
+/// The workflow of the node job of integration run 49529210456: its step runs the node tests under `timeout 780`.
+const NODE_WORKFLOW: &str = r#"name: Integration
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+jobs:
+  node-integration:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run selected node integration tests
+        run: |
+          read -r -a files <<< "$NODE_INTEGRATION_FILES"
+          timeout 780 node --test \
+            --test-reporter=junit --test-reporter-destination="$RUNNER_TEMP/node-junit/selected.xml" \
+            "${files[@]}"
+"#;
+
+/// The JUnit file that the step wrote before `timeout` stopped it: its root element is open and never closed.
+const CUT_OFF_REPORT: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+"#;
+
+/// A `gh` runner for one red node job: its `<job>-junit` artifact holds `report`, its job object names the job and its
+/// failed step, and its check run holds `annotations`. Each call answers the endpoint the read makes.
+fn node_job_gh(
+  sha: &str,
+  report: &'static str,
+  annotations: Value,
+) -> impl Fn(Vec<String>) -> std::future::Ready<anyhow::Result<GhOutput>> {
+  let job = json!({
+    "id": 152488760325u64,
+    "name": "node-integration",
+    "head_sha": sha,
+    "check_run_url": "https://api.github.com/repos/chnlich/charlie-bot/check-runs/152488760325",
+    "steps": [
+      { "name": "Install selector dependencies", "conclusion": "success" },
+      { "name": "Run selected node integration tests", "conclusion": "failure" },
+      { "name": "Run poor-network browser suites", "conclusion": "skipped" },
+    ],
+  });
+  move |args: Vec<String>| {
+    let output = if args.first().map(String::as_str) == Some("run") {
+      let dir = args.iter().position(|arg| arg == "--dir").map(|index| &args[index + 1]).expect("a --dir");
+      fs::write(Path::new(dir).join("selected.xml"), report).expect("the report is written");
+      GhOutput { success: true, stdout: Vec::new(), stderr: String::new() }
+    } else if args.iter().any(|arg| arg.contains("/artifacts?")) {
+      GhOutput { success: true, stdout: b"node-integration-junit\n".to_vec(), stderr: String::new() }
+    } else if args.iter().any(|arg| arg == "repos/chnlich/charlie-bot/actions/jobs/152488760325") {
+      http_ok(&job)
+    } else if args.iter().any(|arg| arg.contains("/annotations?")) {
+      http_ok(&annotations)
+    } else {
+      panic!("the read made an unexpected gh call: {args:?}")
+    };
+    std::future::ready(Ok(output))
+  }
+}
+
+/// A REST answer of `gh api -i`: a 200 status line, the headers, and the JSON body.
+fn http_ok(body: &Value) -> GhOutput {
+  let stdout = format!("HTTP/2.0 200 OK\r\nContent-Type: application/json\r\n\r\n{body}").into_bytes();
+  GhOutput { success: true, stdout, stderr: String::new() }
+}
+
+/// The red node job of integration run 49529210456, whose workflow run is 49529210456.
+fn node_job_run() -> ObservedRun {
+  ObservedRun {
+    name: "node-integration".to_string(),
+    conclusion: Some("failure".to_string()),
+    url: Some("https://github.com/chnlich/charlie-bot/actions/runs/49529210456/job/152488760325".to_string()),
+    completed_at: Some("2026-12-15T11:41:32Z".to_string()),
+    event: Some("push".to_string()),
+    run_id: Some(49529210456),
+  }
+}
+
+/// A repository whose commit holds `NODE_WORKFLOW`, and the commit's sha.
+fn node_workflow_repo() -> (tempfile::TempDir, String) {
+  let root = tempfile::tempdir().unwrap();
+  git_in(root.path(), &["init", "--quiet"]);
+  fs::create_dir_all(root.path().join(".github/workflows")).unwrap();
+  fs::write(root.path().join(".github/workflows/integration.yml"), NODE_WORKFLOW).unwrap();
+  git_in(root.path(), &["add", "."]);
+  git_in(root.path(), &["commit", "--quiet", "-m", "synthetic workflow"]);
+  let sha = git_in(root.path(), &["rev-parse", "HEAD"]);
+  (root, sha)
+}
+
+/// A step that `timeout` stopped leaves the failure annotation that GitHub writes for exit status 124 on its job.
+fn exit_124_annotations() -> Value {
+  json!([{
+    "annotation_level": "failure",
+    "message": "Process completed with exit code 124.",
+    "path": ".github",
+    "start_line": 152,
+  }])
+}
+
+/// A report that a step's time limit cut off is no error: the verdict names the step and its limit, and the report
+/// names no test.
+#[tokio::test]
+async fn a_report_cut_off_at_its_step_time_limit_names_the_step_and_limit() {
+  let (root, sha) = node_workflow_repo();
+  let gh = node_job_gh(&sha, CUT_OFF_REPORT, exit_124_annotations());
+  let found = github_failing_tests_with(&gh, root.path(), "chnlich/charlie-bot", &node_job_run())
+    .await
+    .expect("the report is read");
+  assert_eq!(
+    found,
+    Some(JobFailures::CutOff(
+      "step \"Run selected node integration tests\" hit its 780 s time limit; its JUnit report is cut off".to_string()
+    ))
+  );
+}
+
+/// A report that is not XML for another reason stays an error: the step did not exit 124.
+#[tokio::test]
+async fn a_report_that_is_not_xml_without_a_time_limit_exit_stays_an_error() {
+  let (root, sha) = node_workflow_repo();
+  let gh = node_job_gh(&sha, CUT_OFF_REPORT, json!([]));
+  let error = github_failing_tests_with(&gh, root.path(), "chnlich/charlie-bot", &node_job_run())
+    .await
+    .expect_err("a report that is not XML is an error");
+  assert!(format!("{error:#}").contains("a JUnit report is not XML"), "{error:#}");
 }
 
 /// Reads a sha's check runs through a scripted `gh` that answers one page per call. Returns the read and the endpoint
@@ -455,6 +586,7 @@ fn the_landing_record_round_trips_through_landing_json() {
       check: "rust-test".to_string(),
       test: Some("land::tests::breaks".to_string()),
       url: Some("https://runs/1".to_string()),
+      cut_off: None,
     }]),
     screenshot_check: None,
     error: Some("GitHub refused the check-run read".to_string()),
@@ -599,12 +731,38 @@ fn finding(check: &str, test: Option<TestId>) -> Finding {
     test,
     url: Some(format!("https://runs.example.test/{check}")),
     pull_request_only: false,
+    cut_off: None,
   }
 }
 
 /// The failures that count, named as `(check, test)` pairs.
 fn counted(verdict: &Verdict) -> Vec<(String, Option<String>)> {
   verdict.new.iter().map(|failure| (failure.check.clone(), failure.test.clone())).collect()
+}
+
+/// A cut-off step is a CI failure of its check, which names no test and carries the note that names the step and limit.
+#[test]
+fn a_cut_off_step_counts_as_a_failure_of_its_check_with_its_note() {
+  let note = "step \"Run selected node integration tests\" hit its 780 s time limit; its JUnit report is cut off";
+  let mut cut = finding("node-integration", None);
+  cut.cut_off = Some(note.to_string());
+  let verdict = classify(&[cut], &Reds::default(), false, None);
+  assert_eq!(counted(&verdict), vec![("node-integration".to_string(), None)]);
+  assert_eq!(verdict.new[0].cut_off.as_deref(), Some(note));
+}
+
+/// A cut-off red that the newest main does not hold is ignored, and the note that names it still names the step and its
+/// limit rather than "no test named".
+#[test]
+fn an_ignored_cut_off_red_keeps_its_step_and_limit_in_the_note() {
+  let note = "step \"Run selected node integration tests\" hit its 780 s time limit; its JUnit report is cut off";
+  let mut cut = finding("node-integration", None);
+  cut.cut_off = Some(note.to_string());
+  let verdict = classify(&[cut], &Reds::default(), false, Some(("newer", &Reds::default())));
+  assert!(verdict.new.is_empty());
+  let text = ignored_note("abc", &verdict.ignored);
+  assert!(text.contains(&format!("node-integration ({note}): ")), "{text}");
+  assert!(!text.contains("no test named"), "{text}");
 }
 
 #[test]

@@ -83,22 +83,27 @@ fn refused(reason: String) -> Delivery {
 fn failure_names(failures: &[NewFailure]) -> String {
   failures
     .iter()
-    .map(|failure| match &failure.test {
-      Some(test) => format!("{} {test}", failure.check),
-      None => format!("{} (no test named)", failure.check),
+    .map(|failure| match (&failure.test, &failure.cut_off) {
+      (Some(test), _) => format!("{} {test}", failure.check),
+      (None, Some(note)) => format!("{} ({note})", failure.check),
+      (None, None) => format!("{} (no test named)", failure.check),
     })
     .collect::<Vec<_>>()
     .join(", ")
 }
 
 /// The note that names each CI red that `sha` does not count, with its reason; empty when there is none.
-fn ignored_note(sha: &str, ignored: &[Ignored]) -> String {
+pub(super) fn ignored_note(sha: &str, ignored: &[Ignored]) -> String {
   if ignored.is_empty() {
     return String::new();
   }
   let items: Vec<String> = ignored
     .iter()
-    .map(|item| format!("{} {}: {}", item.check, item.test.as_deref().unwrap_or("(no test named)"), item.reason))
+    .map(|item| match (&item.test, &item.cut_off) {
+      (Some(test), _) => format!("{} {test}: {}", item.check, item.reason),
+      (None, Some(note)) => format!("{} ({note}): {}", item.check, item.reason),
+      (None, None) => format!("{} (no test named): {}", item.check, item.reason),
+    })
     .collect();
   format!("CI reds not counted against {sha}: {}", items.join("; "))
 }

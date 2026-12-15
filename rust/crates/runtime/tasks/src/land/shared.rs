@@ -16,7 +16,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use super::ci_gate::ObservedRun;
-use super::junit::TestId;
+use super::junit::JobFailures;
 use crate::git;
 use crate::github_api::run_gh;
 use crate::land_queue;
@@ -184,12 +184,12 @@ pub(crate) trait LandRemote {
     ctx: &TaskLanding,
     sha: &str,
   ) -> impl Future<Output = anyhow::Result<Option<Vec<ObservedRun>>>>;
-  /// The failing tests of one job's JUnit report; `None` when the job uploaded no report.
+  /// The failures of one job's JUnit reports; `None` when the job uploaded no report.
   fn failing_tests(
     &self,
     ctx: &TaskLanding,
     run: &ObservedRun,
-  ) -> impl Future<Output = anyhow::Result<Option<Vec<TestId>>>>;
+  ) -> impl Future<Output = anyhow::Result<Option<JobFailures>>>;
   fn close_task_prs(&self, ctx: &TaskLanding, published: &str, sha: &str) -> impl Future<Output = anyhow::Result<()>>;
   /// Mark the landing PR ready before the main write when GitHub has it in draft.
   fn ready_pr(&self, ctx: &TaskLanding, pr_url: &str) -> impl Future<Output = anyhow::Result<()>>;

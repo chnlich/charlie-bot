@@ -19,6 +19,34 @@ pub(crate) struct TestId {
   pub(crate) detail: String,
 }
 
+/// What one job's JUnit reports say about its failures: the failing tests they name, or the time limit of a step that
+/// cut a report off, which names no test.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum JobFailures {
+  /// The failing tests of the job's reports, in document order.
+  Tests(Vec<TestId>),
+  /// A report that a step's time limit cut off: the note names the step and its limit.
+  CutOff(String),
+}
+
+impl JobFailures {
+  /// The failing tests the job's reports name; `None` when a time limit cut a report off, so the tests are unknown.
+  pub(crate) fn named_tests(self) -> Option<Vec<TestId>> {
+    match self {
+      Self::Tests(tests) => Some(tests),
+      Self::CutOff(_) => None,
+    }
+  }
+
+  /// The note of the time limit that cut a report off, when one did.
+  pub(crate) fn cut_off(&self) -> Option<&str> {
+    match self {
+      Self::Tests(_) => None,
+      Self::CutOff(note) => Some(note.as_str()),
+    }
+  }
+}
+
 /// The failures of the testcases of one JUnit report that carry a `failure` or `error` child, in document order.
 pub(crate) fn failing_tests(xml: &str) -> anyhow::Result<Vec<TestId>> {
   let document = Document::parse(xml).context("a JUnit report is not XML")?;

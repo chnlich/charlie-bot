@@ -10,20 +10,22 @@
 //! (`record_verdict`), so a landing record never stores a second copy of it.
 
 use std::fs;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
 
 use super::ci_gate::{self, Expectation, NOT_STARTED_SECS, ObservedRun, TIMEOUT_SECS, elapsed_secs};
-use super::junit::{self, TestId};
+use super::junit::{self, JobFailures};
 use super::main_verdict::{self, NewestMain, Reds, Verdict};
 use super::record::{
   LandingRecord, QueueEnd, STATE_CI_FAILED, STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT, STATE_LANDED, STATE_LANDING_ERROR,
   STATE_WAITING, read_landing_record, write_queued_record,
 };
 use super::shared::{GIT_READ_TIMEOUT, LandRemote, TaskLanding, workflow_files_at};
+use super::time_limit;
 use crate::git;
-use crate::github_api::run_gh;
+use crate::github_api::{GhOutput, run_gh};
 use crate::land_queue::Cadence;
 
 /// The file at the repository root that names the required checks, one job name per line.
@@ -299,29 +301,41 @@ pub(crate) fn with_checks(template: LandingRecord, state: &str, runs: &[Observed
   }
 }
 
-/// The failing tests in the JUnit reports of one run's job, read from its `<job>-junit` artifact. `None` when the run
-/// has no workflow run to hold an artifact, or the job uploaded no report. A report that is present must parse.
+/// The failures of one run's job, read from its `<job>-junit` artifact. `None` when the run has no workflow run to hold
+/// an artifact, or the job uploaded no report. A report that is present must parse.
 pub(crate) async fn github_failing_tests(
   workdir: &Path,
   repo: &str,
   run: &ObservedRun,
-) -> anyhow::Result<Option<Vec<TestId>>> {
+) -> anyhow::Result<Option<JobFailures>> {
+  let gh = |args: Vec<String>| async move { run_gh(workdir, &args).await };
+  github_failing_tests_with(&gh, workdir, repo, run).await
+}
+
+/// `github_failing_tests` over any `gh` runner, so a test answers each call that the read makes.
+pub(crate) async fn github_failing_tests_with<Run, Fut>(
+  gh: &Run,
+  workdir: &Path,
+  repo: &str,
+  run: &ObservedRun,
+) -> anyhow::Result<Option<JobFailures>>
+where
+  Run: Fn(Vec<String>) -> Fut,
+  Fut: Future<Output = anyhow::Result<GhOutput>>,
+{
   let Some(run_id) = run.run_id else {
     return Ok(None);
   };
   let artifact = format!("{}{JUNIT_SUFFIX}", run.name);
   // The repository's artifacts of this name, each with the id of the workflow run that uploaded it: one run's artifact
   // of that name is the report, and none means the job uploaded no report.
-  let listing = run_gh(
-    workdir,
-    &[
-      "api".to_string(),
-      "--paginate".to_string(),
-      format!("repos/{repo}/actions/artifacts?name={artifact}&per_page=100"),
-      "--jq".to_string(),
-      format!(".artifacts[] | select(.workflow_run.id == {run_id}) | .name"),
-    ],
-  )
+  let listing = gh(vec![
+    "api".to_string(),
+    "--paginate".to_string(),
+    format!("repos/{repo}/actions/artifacts?name={artifact}&per_page=100"),
+    "--jq".to_string(),
+    format!(".artifacts[] | select(.workflow_run.id == {run_id}) | .name"),
+  ])
   .await?;
   if !listing.success {
     anyhow::bail!("gh api the artifacts named {artifact} failed: {}", listing.stderr.trim());
@@ -330,20 +344,17 @@ pub(crate) async fn github_failing_tests(
     return Ok(None);
   }
   let scratch = ScratchDir::create()?;
-  let download = run_gh(
-    workdir,
-    &[
-      "run".to_string(),
-      "download".to_string(),
-      run_id.to_string(),
-      "--repo".to_string(),
-      repo.to_string(),
-      "--name".to_string(),
-      artifact.clone(),
-      "--dir".to_string(),
-      scratch.path().display().to_string(),
-    ],
-  )
+  let download = gh(vec![
+    "run".to_string(),
+    "download".to_string(),
+    run_id.to_string(),
+    "--repo".to_string(),
+    repo.to_string(),
+    "--name".to_string(),
+    artifact.clone(),
+    "--dir".to_string(),
+    scratch.path().display().to_string(),
+  ])
   .await?;
   if !download.success {
     anyhow::bail!("gh run download {run_id} --name {artifact} failed: {}", download.stderr.trim());
@@ -353,9 +364,36 @@ pub(crate) async fn github_failing_tests(
   let mut tests = Vec::new();
   for report in reports {
     let xml = fs::read_to_string(&report).with_context(|| format!("cannot read {}", report.display()))?;
-    tests.extend(junit::failing_tests(&xml).with_context(|| format!("{} of {artifact}", report.display()))?);
+    match junit::failing_tests(&xml).with_context(|| format!("{} of {artifact}", report.display())) {
+      Ok(found) => tests.extend(found),
+      Err(error) => return unparseable_report(gh, workdir, repo, run, error).await,
+    }
   }
-  Ok(Some(tests))
+  Ok(Some(JobFailures::Tests(tests)))
+}
+
+/// The failures of a job whose report does not parse: the time limit that cut the report off, when the run data names
+/// one. Otherwise the parse error stands; a lookup that fails joins it, so the report's cause is never lost.
+async fn unparseable_report<Run, Fut>(
+  gh: &Run,
+  workdir: &Path,
+  repo: &str,
+  run: &ObservedRun,
+  error: anyhow::Error,
+) -> anyhow::Result<Option<JobFailures>>
+where
+  Run: Fn(Vec<String>) -> Fut,
+  Fut: Future<Output = anyhow::Result<GhOutput>>,
+{
+  let lookup = match run.url.as_deref() {
+    Some(job_url) => time_limit::timed_out_step(gh, workdir, repo, job_url).await,
+    None => Err(anyhow::anyhow!("{} has no job page URL", run.name)),
+  };
+  match lookup {
+    Ok(Some(step)) => Ok(Some(JobFailures::CutOff(step.note()))),
+    Ok(None) => Err(error),
+    Err(lookup) => Err(error.context(format!("its step's time limit cannot be read: {lookup:#}"))),
+  }
 }
 
 /// The `.xml` files that directly hold a downloaded artifact.

@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::ci_gate::{Expectation, ObservedRun, TIMEOUT_SECS, elapsed_secs, is_green};
-use super::junit::TestId;
+use super::junit::{JobFailures, TestId};
 use super::record::{LandingRecord, NewFailure, STATE_CI_FAILED, STATE_LANDED};
 use super::shared::{LandRemote, TaskLanding, remote_main_tip};
 use crate::land_queue::Cadence;
@@ -54,19 +54,23 @@ impl Reds {
 }
 
 /// A failure of the head's red runs: the check, the failing test (`None` when the check names none), the job's url, and
-/// whether the check runs only on pull requests, so that no run on main can clear the failure.
+/// whether the check runs only on pull requests, so that no run on main can clear the failure. `cut_off` is the note of
+/// the time limit that cut the job's report off; such a finding names no test.
 pub(crate) struct Finding {
   pub(super) check: String,
   pub(super) test: Option<TestId>,
   pub(super) url: Option<String>,
   pub(super) pull_request_only: bool,
+  pub(super) cut_off: Option<String>,
 }
 
-/// A failure the head does not count, with the reason it does not.
+/// A failure the head does not count, with the reason it does not. `cut_off` is the note of the time limit that cut the
+/// job's report off, when one did.
 pub(crate) struct Ignored {
   pub(crate) check: String,
   pub(crate) test: Option<String>,
   pub(crate) reason: String,
+  pub(crate) cut_off: Option<String>,
 }
 
 /// The judgment of a commit's failures: the ones that count against it, and the ones it ignores.
@@ -113,12 +117,14 @@ pub(crate) fn classify(findings: &[Finding], parent: &Reds, inherits: bool, curr
         check: finding.check.clone(),
         test: finding.test.as_ref().map(|test| test.name.clone()),
         reason,
+        cut_off: finding.cut_off.clone(),
       }),
       None => {
         let failure = NewFailure {
           check: finding.check.clone(),
           test: finding.test.as_ref().map(|test| test.name.clone()),
           url: finding.url.clone(),
+          cut_off: finding.cut_off.clone(),
         };
         if !verdict.new.contains(&failure) {
           verdict.new.push(failure);
@@ -139,13 +145,23 @@ pub(crate) async fn findings<R: LandRemote>(
   let mut found = Vec::new();
   for run in expectation.red(runs) {
     let pull_request_only = expectation.runs_only_on_pull_requests(&run.name);
-    match remote.failing_tests(ctx, run).await? {
+    let failures = remote.failing_tests(ctx, run).await?;
+    let cut_off = failures.as_ref().and_then(JobFailures::cut_off).map(str::to_string);
+    match failures.and_then(JobFailures::named_tests) {
       Some(tests) if !tests.is_empty() => {
         for test in tests {
-          found.push(Finding { check: run.name.clone(), test: Some(test), url: run.url.clone(), pull_request_only });
+          found.push(Finding {
+            check: run.name.clone(),
+            test: Some(test),
+            url: run.url.clone(),
+            pull_request_only,
+            cut_off: None,
+          });
         }
       }
-      _ => found.push(Finding { check: run.name.clone(), test: None, url: run.url.clone(), pull_request_only }),
+      _ => {
+        found.push(Finding { check: run.name.clone(), test: None, url: run.url.clone(), pull_request_only, cut_off })
+      }
     }
   }
   Ok(found)
@@ -160,7 +176,7 @@ pub(crate) async fn reds<R: LandRemote>(
 ) -> anyhow::Result<Reds> {
   let mut reds = Reds::default();
   for run in expectation.red(runs) {
-    reds.add(&run.name, remote.failing_tests(ctx, run).await?);
+    reds.add(&run.name, remote.failing_tests(ctx, run).await?.and_then(JobFailures::named_tests));
   }
   Ok(reds)
 }

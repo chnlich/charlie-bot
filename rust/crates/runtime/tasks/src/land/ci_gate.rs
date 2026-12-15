@@ -82,12 +82,13 @@ where
   Run: Fn(Vec<String>) -> Fut,
   Fut: Future<Output = anyhow::Result<GhOutput>>,
 {
-  read_paged(run, &format!("repos/{repo}/commits/{sha}/check-runs"), "check_runs").await
+  read_paged(run, &format!("repos/{repo}/commits/{sha}/check-runs"), Some("check_runs")).await
 }
 
-/// Every item of a GitHub list under `key`, page by page through `run`. `base` is the endpoint without its paging
-/// query. A page holding fewer than `PER_PAGE` items is the last one.
-async fn read_paged<Run, Fut>(run: &Run, base: &str, key: &str) -> anyhow::Result<PagedRead>
+/// Every item of a GitHub list, page by page through `run`. `base` is the endpoint without its paging query, and `key`
+/// names the list in the body; `None` when the body is the list itself. A page holding fewer than `PER_PAGE` items is
+/// the last one.
+pub(crate) async fn read_paged<Run, Fut>(run: &Run, base: &str, key: Option<&str>) -> anyhow::Result<PagedRead>
 where
   Run: Fn(Vec<String>) -> Fut,
   Fut: Future<Output = anyhow::Result<GhOutput>>,
@@ -99,10 +100,11 @@ where
     let endpoint = format!("{base}{separator}per_page={PER_PAGE}&page={page}");
     match rest_get(run, &endpoint, None).await? {
       RestOutcome::Body { value, .. } => {
-        let listed = value
-          .get(key)
-          .and_then(Value::as_array)
-          .with_context(|| format!("gh api {endpoint} printed no {key} list"))?;
+        let listed = match key {
+          Some(key) => value.get(key).and_then(Value::as_array),
+          None => value.as_array(),
+        }
+        .with_context(|| format!("gh api {endpoint} printed no list in {}", key.unwrap_or("its body")))?;
         items.extend(listed.iter().cloned());
         if listed.len() < PER_PAGE {
           return Ok(PagedRead::Items(items));
@@ -133,7 +135,7 @@ where
     PagedRead::RateLimited { .. } => return Ok(None),
   };
   let workflow_runs =
-    match read_paged(run, &format!("repos/{repo}/actions/runs?head_sha={sha}"), "workflow_runs").await? {
+    match read_paged(run, &format!("repos/{repo}/actions/runs?head_sha={sha}"), Some("workflow_runs")).await? {
       PagedRead::Items(items) => items,
       PagedRead::RateLimited { .. } => return Ok(None),
     };
@@ -287,7 +289,7 @@ pub(crate) fn elapsed_secs(at: &str) -> anyhow::Result<i64> {
   Ok((OffsetDateTime::now_utc() - then).whole_seconds())
 }
 
-fn parse_workflow(path: &str, content: &str) -> anyhow::Result<serde_yaml::Value> {
+pub(crate) fn parse_workflow(path: &str, content: &str) -> anyhow::Result<serde_yaml::Value> {
   serde_yaml::from_str(content).map_err(|error| anyhow::anyhow!("{path} is not valid YAML: {error}"))
 }
 

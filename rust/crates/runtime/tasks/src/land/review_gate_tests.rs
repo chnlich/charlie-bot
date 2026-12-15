@@ -68,7 +68,7 @@ fn a_web_page_landing_from_the_review_run_names_its_event_stream() {
 }
 
 /// Runs git in `dir` with a synthetic identity, and returns its trimmed stdout; a failing git call fails the test.
-fn git_in(dir: &Path, args: &[&str]) -> String {
+pub(super) fn git_in(dir: &Path, args: &[&str]) -> String {
   let output = Command::new("git")
     .args(["-c", "user.name=synthetic", "-c", "user.email=synthetic@example.invalid", "-c", "commit.gpgsign=false"])
     .args(args)

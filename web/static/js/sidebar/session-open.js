@@ -263,6 +263,9 @@ async function openSession(sessionId, fromSessionId) {
     }
   }
 
+  // The stored answers of the first screen's pieces are read before the render, so the render's run paints them.
+  const pieces = await readStoredPieces(sessionId);
+
   // Discard stale response from rapid clicks
   if (gen !== viewState.switchGeneration) {
     // Keep the fetched first screen so an immediate re-click skips the fetch.

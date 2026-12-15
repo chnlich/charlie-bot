@@ -90,7 +90,7 @@ pub async fn judge_landing(
   let metadata = review_reads::run_metadata(record)?;
   let backend = metadata.backend.context("the review run's metadata names no backend")?;
   let format = review_reads::declared_reads(registry, cfg, &backend)?;
-  let reads = review_reads::read_paths(format, record, metadata.native_session_id.as_deref())?;
+  let reads = review_reads::read_paths(format, record)?;
   check_review_reads(record, &reads, dir, &named)?;
   Ok(contract.views)
 }
@@ -113,11 +113,7 @@ pub fn judge_round(
     Some(record) => views::check_record_sessions(&views, record)?,
     None => check_landing_views(&views)?,
   }
-  let thread_id = match review_format {
-    ReviewImageReads::ViewImage => Some(review_reads::record_thread_id(review_record)?),
-    ReviewImageReads::None | ReviewImageReads::ReadTool { .. } => None,
-  };
-  let reads = review_reads::read_paths(review_format, review_record, thread_id.as_deref())?;
+  let reads = review_reads::read_paths(review_format, review_record)?;
   check_review_reads(review_record, &reads, dir, &named_screenshots(pr_body))
 }
 

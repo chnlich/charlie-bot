@@ -174,7 +174,7 @@ merge_turn_finish() {
 # when the wait ends. The caller releases the entry on every return but 75.
 merge_turn_acquire() {
   local pr=$1 owner=$2 head=$3 repo=$4 bound=$5 child now end= status=0 child_err
-  child_err=$(mktemp)
+  child_err=$(mktemp "${tmp_dir:?tmp_dir is set by github-post.sh}/queue-stderr.XXXXXX")
   charliebot land queue acquire --pr "$pr" --owner "$owner" --bound "$bound" 2>"$child_err" &
   child=$!
   while sleep "$MERGE_TURN_WATCH_SECS" && kill -0 "$child" 2>/dev/null; do

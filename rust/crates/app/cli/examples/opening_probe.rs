@@ -240,6 +240,8 @@ fn reply(text_file: &str, turn_file: &str, message_file: &str, goal_file: &str) 
     &vocabulary.block,
     &rule,
     &turn_text,
+    &[],
+    None,
     user_message.as_deref(),
     goal.as_deref(),
     &[],

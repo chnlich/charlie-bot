@@ -209,16 +209,24 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     function deviceHovers() {
       return window.matchMedia('(hover: hover)').matches;
     }
-    // The body keeps the place its own CSS gives it. The margins go back to auto and the body is measured there; the
-    // reserved strip on the right then moves the body left only by the part of it that the strip would cover.
+    // The body keeps the place its own CSS gives it. Its box and left margin are read with the layer's margin rule
+    // lifted, then the rule applies the new margins. The reserved strip moves the body left by the part of it that the
+    // strip covers. A body the page centres (its left margin is auto) may move to 0, as it always has. Any other body
+    // keeps at least its own left margin, or its left edge when that is smaller, and narrows instead of moving further.
     function placeBodyMargins(reserved) {
-      var style = document.documentElement.style;
-      style.setProperty('--cbc-body-ml', 'auto');
-      style.setProperty('--cbc-body-mr', 'auto');
-      var page = document.body.getBoundingClientRect();
-      var overlap = Math.max(0, page.right - (window.innerWidth - reserved));
-      style.setProperty('--cbc-body-ml', Math.max(0, page.left - overlap) + 'px');
-      style.setProperty('--cbc-body-mr', reserved + 'px');
+      var root = document.documentElement;
+      var body = document.body;
+      root.classList.remove(GLOBAL_PREFIX + '-place-body');
+      var own = body.getBoundingClientRect();
+      var ownMargin = parseFloat(window.getComputedStyle(body).marginLeft);
+      root.classList.add(GLOBAL_PREFIX + '-place-body');
+      root.style.setProperty('--cbc-body-ml', 'auto');
+      root.style.setProperty('--cbc-body-mr', 'auto');
+      var centred = parseFloat(window.getComputedStyle(body).marginLeft) === ownMargin;
+      var overlap = Math.max(0, own.right - (window.innerWidth - reserved));
+      var floor = centred ? 0 : Math.min(ownMargin, own.left);
+      root.style.setProperty('--cbc-body-ml', Math.max(floor, ownMargin - overlap) + 'px');
+      root.style.setProperty('--cbc-body-mr', reserved + 'px');
     }
     // Places the rail for the window: its side class, the body's margins, and the gutter's column. Runs before the
     // cards are built, because a card's height depends on its width.

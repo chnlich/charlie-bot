@@ -8,6 +8,7 @@ pub mod claude_accounts;
 pub mod claude_compaction;
 pub mod claude_config;
 mod claude_debug_log;
+pub mod claude_idle_backend;
 pub mod claude_idle_compaction;
 pub mod claude_launch;
 pub mod claude_lifecycle;

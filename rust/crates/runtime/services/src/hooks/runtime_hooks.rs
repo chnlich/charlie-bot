@@ -457,6 +457,9 @@ pub struct IdleArmContext<'a> {
   pub features: &'a Arc<FeatureContext>,
   pub option: &'a BackendOption,
   pub session_id: &'a str,
+  /// The session's backend id when its round started. The queue keeps it in the round's in-memory metadata, so a
+  /// backend switch that lands on disk during the round does not change it.
+  pub session_backend: &'a str,
   /// The session's context tokens and last request time. The trigger path reads it again on each inspection.
   pub context_state: SessionContextStateFn,
   /// The session directory the compaction process runs in.

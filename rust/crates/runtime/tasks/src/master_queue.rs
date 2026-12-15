@@ -662,6 +662,7 @@ async fn arm_idle_after_round(
     Arc::downgrade(queue),
     Arc::clone(&item.cfg),
     session_id.to_string(),
+    item.session_metadata().backend,
     backend_id,
     Arc::clone(&item.callbacks.persist_and_broadcast),
   )
@@ -676,6 +677,7 @@ async fn arm_idle_compaction(
   queue: Weak<MasterQueue>,
   cfg: Arc<CharlieBotConfig>,
   session_id: String,
+  session_backend: String,
   backend_id: String,
   persist_and_broadcast: PersistAndBroadcastFn,
 ) -> anyhow::Result<()> {
@@ -705,6 +707,7 @@ async fn arm_idle_compaction(
       features: &features,
       option: &option,
       session_id: &session_id,
+      session_backend: &session_backend,
       context_state,
       cwd,
       base_env,

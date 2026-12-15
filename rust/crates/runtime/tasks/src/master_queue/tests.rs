@@ -552,7 +552,8 @@ where
   Arc::new(run)
 }
 
-/// Arm the trigger path for a session's last round, as `arm_idle_after_round` does at the round's end.
+/// Arm the trigger path for a session's last round, as `arm_idle_after_round` does at the round's end. The session
+/// and the round both name `backend`.
 async fn arm_round(queue: &Arc<MasterQueue>, features: &Arc<FeatureContext>, session_id: &str, backend: &str) {
   let persist: PersistAndBroadcastFn =
     Arc::new(|_: String, _: Value| -> BoxFuture<'static, anyhow::Result<()>> { Box::pin(async { Ok(()) }) });
@@ -561,6 +562,7 @@ async fn arm_round(queue: &Arc<MasterQueue>, features: &Arc<FeatureContext>, ses
     Arc::downgrade(queue),
     features.config.get().unwrap(),
     session_id.to_string(),
+    backend.to_string(),
     backend.to_string(),
     persist,
   )
@@ -728,6 +730,180 @@ async fn a_panicking_idle_run_leaves_no_running_entry_and_no_start_reservation()
   assert!(finished.is_ok(), "the compaction task ends normally: {finished:?}");
   assert!(!claude_idle_compaction::IdleCompaction::shared().is_running(&meta.id));
   assert!(queue.reserve_idle_compaction(&meta.id), "the start reservation is released");
+}
+
+const POOL_MEMBER: &str = "claude-opus-ext-4";
+const OTHER_POOL_MEMBER: &str = "claude-fable-ext-1";
+const OPUS_POOL: &str = "claude-opus";
+const MIXED_POOL: &str = "human-communication";
+const FABLE_POOL: &str = "claude-fable-5-2";
+
+/// The config.yaml of the login-pool sessions: two cc-claude options on the one login `acct-a`, and the pools
+/// `claude-opus` (listing `opus_members`), `human-communication` (which shares the `POOL_MEMBER` option) and
+/// `claude-fable-5-2`.
+fn pool_config(account_dir: &Path, opus_members: &str) -> String {
+  format!(
+    "backends:\n  options:\n    - id: {POOL_MEMBER}\n      label: Opus ext 4\n      type: cc-claude\n      model: claude-opus-5-1\n      account: acct-a\n    - id: {OTHER_POOL_MEMBER}\n      label: Fable ext 1\n      type: cc-claude\n      model: claude-fable-5-1\n      account: acct-a\n  pools:\n    - {{id: {OPUS_POOL}, label: Opus, rule: rotate, members: {opus_members}}}\n    - {{id: {MIXED_POOL}, label: Human communication, rule: rotate, members: [{POOL_MEMBER}]}}\n    - {{id: {FABLE_POOL}, label: Fable, rule: rotate, members: [{OTHER_POOL_MEMBER}]}}\naccounts:\n  claude:\n    - label: acct-a\n      config_dir: '{}'\n",
+    account_dir.display()
+  )
+}
+
+/// The feature context over `home` for the login-pool sessions: cc-claude, and the model pool's `pool_member` slot.
+fn pool_features(home: &Path, config_body: &str) -> Arc<FeatureContext> {
+  test_fixtures::features_with(home, home, config_body, |hooks| {
+    charliebot_backends::drivers::claude_code::register(hooks)?;
+    charliebot_agents::model_pool::register(hooks)
+  })
+}
+
+/// A login-pool session on `claude-opus` that last ran on `POOL_MEMBER`, with a transcript and a last request. Returns
+/// the features, the session as it now stands on disk, and the request instant.
+async fn login_pool_session(root: &Path, request_id: &str) -> (Arc<FeatureContext>, SessionMetadata, UtcDateTime) {
+  let account_dir = root.join("account-a");
+  test_fixtures::write_transcript(&account_dir, CC_SESSION_ID);
+  let features = pool_features(&root.join("home"), &pool_config(&account_dir, &format!("[{POOL_MEMBER}]")));
+  let created = test_fixtures::manager_session(&features, request_id, OPUS_POOL, Some("acct-a"), CC_SESSION_ID).await;
+  charliebot_agents::model_pool::set_current_member(&features, &created.id, POOL_MEMBER).await.unwrap();
+  let request = UtcDateTime::now();
+  test_fixtures::append_reading_and_request(&features, &created.id, 120_000, &request.to_str()).await;
+  let meta = features.store.get_session(&created.id).await.unwrap().unwrap();
+  (features, meta, request)
+}
+
+fn pool_queue(features: &Arc<FeatureContext>, runs: Arc<Mutex<Vec<RecordedRun>>>) -> Arc<MasterQueue> {
+  Arc::new(MasterQueue::with_compaction_runner(test_pool(), usage_of(features), recording_runner(runs)))
+}
+
+/// The instant the idle timer fires: 54 minutes after the request, the idle delay.
+fn idle_fire_instant(request: UtcDateTime) -> UtcDateTime {
+  UtcDateTime::from(request.into_inner() + time::Duration::minutes(54))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_login_pool_session_passes_the_backend_check_and_compacts_after_54_minutes() {
+  let root = tempfile::tempdir().unwrap();
+  let (features, meta, request) =
+    login_pool_session(root.path(), "a_login_pool_session_passes_the_backend_check_and_compacts_after_54_minutes")
+      .await;
+  let runs = Arc::new(Mutex::new(Vec::new()));
+  let queue = pool_queue(&features, Arc::clone(&runs));
+  let item = test_fixtures::work_item(&queue, &features, meta.clone());
+  arm_idle_after_round(&queue, &item, &meta.id, Some(POOL_MEMBER.to_string())).await;
+
+  let started = claude_idle_compaction::IdleCompaction::shared()
+    .fire_at(&meta.id, idle_fire_instant(request))
+    .unwrap()
+    .expect("a login-pool session still on its recorded member passes every idle condition");
+  started.await.unwrap();
+
+  let [run]: [RecordedRun; 1] = runs.lock().unwrap().clone().try_into().unwrap();
+  assert_eq!(run.session_id, CC_SESSION_ID);
+  assert_eq!(run.account_label, "acct-a");
+  assert_eq!(run.trigger, "idle");
+  assert!(!claude_idle_compaction::IdleCompaction::shared().is_running(&meta.id));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_backend_switch_that_lands_during_the_round_blocks_the_compaction_the_round_armed() {
+  let root = tempfile::tempdir().unwrap();
+  let (features, meta, request) = login_pool_session(
+    root.path(),
+    "a_backend_switch_that_lands_during_the_round_blocks_the_compaction_the_round_armed",
+  )
+  .await;
+  let runs = Arc::new(Mutex::new(Vec::new()));
+  let queue = pool_queue(&features, Arc::clone(&runs));
+  // The round's item is built before the switch, so it carries the turn-start backend.
+  let turn_start = test_fixtures::work_item(&queue, &features, meta.clone());
+  // The switch leaves the recorded member in place, which the mixed pool also lists.
+  features.store.switch_backend(&meta.id, MIXED_POOL).await.unwrap().expect("the session exists");
+  let on_disk = features.store.get_session(&meta.id).await.unwrap().unwrap();
+  assert_eq!(on_disk.backend, MIXED_POOL);
+  assert_eq!(on_disk.extra(charliebot_agents::model_pool::POOL_MEMBER_FIELD), Some(&json!(POOL_MEMBER)));
+  arm_idle_after_round(&queue, &turn_start, &meta.id, Some(POOL_MEMBER.to_string())).await;
+
+  let started = claude_idle_compaction::IdleCompaction::shared().fire_at(&meta.id, idle_fire_instant(request)).unwrap();
+
+  assert!(started.is_none(), "a session that switched backend during the round is not compacted");
+  assert!(runs.lock().unwrap().is_empty());
+  assert!(!claude_idle_compaction::IdleCompaction::shared().is_running(&meta.id));
+}
+
+/// Arms a login-pool round, switches the session's backend to `target` after arming, and checks the idle fire is
+/// intercepted. A pool target keeps the stale member for `POOL_MEMBER` only where the target lists it.
+async fn a_switch_after_arming_is_intercepted(request_id: &str, target: &str) {
+  let root = tempfile::tempdir().unwrap();
+  let (features, meta, request) = login_pool_session(root.path(), request_id).await;
+  let runs = Arc::new(Mutex::new(Vec::new()));
+  let queue = pool_queue(&features, Arc::clone(&runs));
+  let item = test_fixtures::work_item(&queue, &features, meta.clone());
+  arm_idle_after_round(&queue, &item, &meta.id, Some(POOL_MEMBER.to_string())).await;
+  features.store.switch_backend(&meta.id, target).await.unwrap().expect("the session exists");
+
+  let started = claude_idle_compaction::IdleCompaction::shared().fire_at(&meta.id, idle_fire_instant(request)).unwrap();
+
+  assert!(started.is_none(), "a session switched to {target} after arming is not compacted");
+  assert!(runs.lock().unwrap().is_empty());
+  assert!(!claude_idle_compaction::IdleCompaction::shared().is_running(&meta.id));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_after_arming_to_a_disjoint_pool_blocks_the_compaction() {
+  a_switch_after_arming_is_intercepted("a_switch_after_arming_to_a_disjoint_pool_blocks_the_compaction", FABLE_POOL)
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_after_arming_to_an_overlapping_pool_blocks_the_compaction() {
+  a_switch_after_arming_is_intercepted(
+    "a_switch_after_arming_to_an_overlapping_pool_blocks_the_compaction",
+    MIXED_POOL,
+  )
+  .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_missing_pool_member_at_fire_time_is_an_error_and_runs_nothing() {
+  let root = tempfile::tempdir().unwrap();
+  let (features, meta, request) =
+    login_pool_session(root.path(), "a_missing_pool_member_at_fire_time_is_an_error_and_runs_nothing").await;
+  let runs = Arc::new(Mutex::new(Vec::new()));
+  let queue = pool_queue(&features, Arc::clone(&runs));
+  let item = test_fixtures::work_item(&queue, &features, meta.clone());
+  arm_idle_after_round(&queue, &item, &meta.id, Some(POOL_MEMBER.to_string())).await;
+  let cleared = Map::from_iter([(charliebot_agents::model_pool::POOL_MEMBER_FIELD.to_string(), Value::Null)]);
+  features.store.update_slot_fields(&meta.id, charliebot_agents::model_pool::OWNER, cleared).await.unwrap();
+
+  let fired = claude_idle_compaction::IdleCompaction::shared().fire_at(&meta.id, idle_fire_instant(request));
+
+  assert!(fired.is_err(), "a pool session with no recorded member refuses the idle check");
+  assert!(runs.lock().unwrap().is_empty());
+  assert!(!claude_idle_compaction::IdleCompaction::shared().is_running(&meta.id));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recorded_member_the_config_drops_at_fire_time_is_an_error_and_runs_nothing() {
+  let root = tempfile::tempdir().unwrap();
+  let (features, meta, request) =
+    login_pool_session(root.path(), "a_recorded_member_the_config_drops_at_fire_time_is_an_error_and_runs_nothing")
+      .await;
+  let runs = Arc::new(Mutex::new(Vec::new()));
+  let queue = pool_queue(&features, Arc::clone(&runs));
+  let item = test_fixtures::work_item(&queue, &features, meta.clone());
+  arm_idle_after_round(&queue, &item, &meta.id, Some(POOL_MEMBER.to_string())).await;
+  // The config reloads at the next read, and the claude-opus pool no longer lists the recorded member.
+  let account_dir = root.path().join("account-a");
+  let edited = pool_config(&account_dir, &format!("[{OTHER_POOL_MEMBER}]"));
+  std::fs::write(root.path().join("home/config.yaml"), edited).unwrap();
+  let reloaded = features.config.get().unwrap();
+  let opus = reloaded.backends.pool(OPUS_POOL).expect("the claude-opus pool is configured");
+  assert!(opus.members.iter().all(|member| member.backend != POOL_MEMBER), "the reload dropped the member");
+
+  let fired = claude_idle_compaction::IdleCompaction::shared().fire_at(&meta.id, idle_fire_instant(request));
+
+  assert!(fired.is_err(), "a recorded member the config no longer lists refuses the idle check");
+  assert!(runs.lock().unwrap().is_empty());
+  assert!(!claude_idle_compaction::IdleCompaction::shared().is_running(&meta.id));
 }
 
 /// Sets `CLAUDE_CONFIG_DIR` for one test: the trigger path reads the process login directory from it.

@@ -27,7 +27,9 @@ use tokio::sync::watch::Receiver;
 use tokio::task::JoinHandle;
 use tokio::time::sleep;
 
-use super::{EXCLUDE_DYNAMIC_SECTIONS_FLAG, claude_accounts, claude_compaction, claude_metadata, login_dirs};
+use super::{
+  EXCLUDE_DYNAMIC_SECTIONS_FLAG, claude_accounts, claude_compaction, claude_idle_backend, claude_metadata, login_dirs,
+};
 
 pub const IDLE_DELAY: Duration = Duration::from_secs(54 * 60);
 
@@ -398,8 +400,20 @@ fn run_real_compaction<'a>(run: CompactionRun<'a>) -> BoxFuture<'a, anyhow::Resu
 /// rather than the arm-time snapshot.
 pub fn arm_for_round(ctx: IdleArmContext<'_>) -> BoxFuture<'_, anyhow::Result<()>> {
   Box::pin(async move {
-    let IdleArmContext { features, option, session_id, context_state, cwd, base_env, emit, compaction, gate } = ctx;
+    let IdleArmContext {
+      features,
+      option,
+      session_id,
+      session_backend,
+      context_state,
+      cwd,
+      base_env,
+      emit,
+      compaction,
+      gate,
+    } = ctx;
     let session_id = session_id.to_string();
+    let inspect_armed_backend = session_backend.to_string();
     let features = Arc::clone(features);
     let option = option.clone();
     let Some(metadata) = features.store.read_metadata_fresh(&session_id)? else {
@@ -465,7 +479,12 @@ pub fn arm_for_round(ctx: IdleArmContext<'_>) -> BoxFuture<'_, anyhow::Result<()
       };
       let facts = IdleFacts {
         archived: metadata.status == SessionStatus::Archived,
-        backend_unchanged: metadata.backend == inspect_option.id,
+        backend_unchanged: claude_idle_backend::backend_unchanged(
+          &current_cfg,
+          &metadata,
+          &inspect_armed_backend,
+          &inspect_option.id,
+        )?,
         turn_busy: false,
         armed_at: Some(inspect_armed_at),
         last_request_at,

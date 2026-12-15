@@ -63,12 +63,17 @@ pub(crate) fn check_record_of(event: &CompactValue) -> CheckRecord {
   }
 }
 
-/// The findings of a model read of a reply that answers the questions `numbers` names: the codes its CODES line lists, the
-/// findings of its other questions, then each decision sentence that is judged `other` or whose link is not a decision
-/// page. Each read holds the reply on any of them, and the read records them.
-pub(crate) fn read_findings(answer: &str, numbers: &[usize], page_genre: PageGenreFn) -> anyhow::Result<Vec<String>> {
+/// The findings of a model read of a reply that answers the questions `numbers` names: the codes its CODES line lists,
+/// other than the reader's known terms, the findings of its other questions, then each decision sentence that is judged
+/// `other` or whose link is not a decision page. Each read holds the reply on any of them, and the read records them.
+pub(crate) fn read_findings(
+  answer: &str,
+  numbers: &[usize],
+  page_genre: PageGenreFn,
+  known: &[String],
+) -> anyhow::Result<Vec<String>> {
   let readings = cold_read_answer::parse_numbered_readings(answer, numbers)?;
-  let mut findings: Vec<String> = cold_read_shorthand::codes_of(&readings[0].join("\n"))?
+  let mut findings: Vec<String> = cold_read_shorthand::unknown_codes_of(&readings[0].join("\n"), known)?
     .iter()
     .map(|code| cold_read_shorthand::finding_of(code))
     .collect();
@@ -145,7 +150,7 @@ mod tests {
   }
 
   fn read(answer: &str) -> anyhow::Result<Vec<String>> {
-    read_findings(answer, &all_numbers(), read_page_genre_fixture)
+    read_findings(answer, &all_numbers(), read_page_genre_fixture, &[])
   }
 
   const SENTENCE_ANSWER: &str = "(1) CODES: none\n(2) none\n(3) none\n(4) none\n(5) none\n\
@@ -389,8 +394,11 @@ mod tests {
     let ten = "(1) CODES: none\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) none\n(10) none\n(12) none";
 
     let numbers = cold_read::reply_probe_numbers(false);
-    assert!(read_findings(ten, &numbers, read_page_genre_fixture).expect("the ten questions parse").is_empty());
-    assert!(read_findings(ten, &all_numbers(), read_page_genre_fixture).is_err(), "the eleventh reading is missing");
+    assert!(read_findings(ten, &numbers, read_page_genre_fixture, &[]).expect("the ten questions parse").is_empty());
+    assert!(
+      read_findings(ten, &all_numbers(), read_page_genre_fixture, &[]).is_err(),
+      "the eleventh reading is missing"
+    );
   }
 
   #[test]

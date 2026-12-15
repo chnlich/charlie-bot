@@ -1,12 +1,13 @@
 //! The reader vocabulary of the opening and reply checks: the Vocabulary section of
 //! `skills/writing-style/genres/explaining.md`, and the reader's own name from `ui.user_name`. The section holds the two
 //! structured lists, the agent-work terms, which the rules define, and the terms the reader knows. Code decides the
-//! agent-work terms and removes the known terms from the opening check's candidates. The opening check's probes carry
-//! the known terms and the name; the reply check's carries the whole block.
+//! agent-work terms and removes the known terms from the opening check's candidates and from the parsed `CODES:` lists.
+//! The opening check's probes carry the known terms and the name; the reply check's carries the whole block.
 
 use std::path::Path;
 
 use anyhow::bail;
+use charliebot_services::FeatureContext;
 
 use crate::master_section::file_section;
 
@@ -57,6 +58,13 @@ pub fn load(repo: &Path, user_name: Option<&str>) -> anyhow::Result<ReaderVocabu
     [BLOCK_HEADER.to_string(), agent_work.lines.join("\n"), known.lines.join("\n"), name_line.clone()].join("\n");
   let opening_block = [BLOCK_HEADER.to_string(), known.lines.join("\n"), name_line].join("\n");
   Ok(ReaderVocabulary { agent_work_terms: agent_work.names.clone(), known_terms, block, opening_block })
+}
+
+/// The terms the reader knows under the server's profile: the vocabulary of its repo, with its configured user
+/// name. The server's checks read the known terms through this function, so they match the CLI's list.
+pub fn known_terms_of_server(features: &FeatureContext) -> anyhow::Result<Vec<String>> {
+  let user_name = features.config.get()?.ui.user_name.clone();
+  Ok(load(features.services.repo_root.path(), user_name.as_deref())?.known_terms)
 }
 
 /// The top-level bullets of `section` that carry nested names, each with its lines and its names. A name is one item of

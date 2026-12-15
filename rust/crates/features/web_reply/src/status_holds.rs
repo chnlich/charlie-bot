@@ -43,11 +43,21 @@ mod tests {
   #[test]
   fn a_waiting_read_that_passes_holds_nothing_and_stores() {
     let item = json!({"text": "Approve the release"});
-    let waiting = ask_rounds::holds(&item, "CODES: none").expect("the answer reads");
+    let waiting = ask_rounds::holds(&item, "CODES: none", &[]).expect("the answer reads");
     let holds = hold_lines(&[], &waiting, &[]);
 
     assert!(holds.is_empty(), "{holds:?}");
     assert!(stores(&holds, true));
+  }
+
+  #[test]
+  fn a_waiting_read_holds_on_its_unknown_code_and_not_on_a_known_word() {
+    let item = json!({"text": "Approve the release"});
+    let known = ["take off".to_string()];
+    let waiting = ask_rounds::holds(&item, "CODES: take off, F12", &known).expect("the answer reads");
+
+    assert_eq!(waiting.len(), 1, "{waiting:?}");
+    assert!(waiting[0].ends_with(": F12 stands without a gloss or a readable name"), "{waiting:?}");
   }
 
   #[test]
@@ -65,7 +75,7 @@ mod tests {
   #[test]
   fn a_waiting_finding_holds_with_a_line_that_names_its_item_and_finding() {
     let item = json!({"text": "Approve the release"});
-    let waiting = ask_rounds::holds(&item, "CODES: release train").expect("the answer reads");
+    let waiting = ask_rounds::holds(&item, "CODES: release train", &[]).expect("the answer reads");
     let holds = hold_lines(&[], &waiting, &[]);
 
     assert!(!stores(&holds, true));

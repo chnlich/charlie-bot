@@ -26,7 +26,7 @@ use charliebot_core::event_types;
 use charliebot_core::str_methods::splitlines;
 use charliebot_core::text_repr;
 use charliebot_tasks::cold_read_probe::{block_on, read_probe, read_until_answer};
-use charliebot_tasks::{cold_read, cold_read_boundaries, cold_read_optional, cold_read_shorthand};
+use charliebot_tasks::{cold_read, cold_read_boundaries, cold_read_optional, cold_read_shorthand, reader_vocabulary};
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
 
@@ -258,6 +258,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
       .prompt_pair(&host.repo_root)
       .map_err(anyhow_exit)?;
     let boundaries = cold_read_boundaries::action_boundaries_block(&host.repo_root).map_err(anyhow_exit)?;
+    let vocabulary = reader_vocabulary::load(&host.repo_root, host.cfg.ui.user_name.as_deref()).map_err(anyhow_exit)?;
     for item in unread {
       let link = item.get("link").and_then(Value::as_str);
       let linked_page = match file_urls::host_file(link).map_err(CliExit::error)? {
@@ -267,8 +268,10 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
       let rule = cold_read_shorthand::item_rule(host, item).map_err(anyhow_exit)?;
       let probe_prompt = cold_read::ask_probe_input(item, linked_page.as_deref(), &rule, &boundaries, &questions)
         .map_err(anyhow_exit)?;
-      let probe = read_probe(host, &probe_prompt, &system_prompt, |answer| ask_rounds::holds(item, answer))
-        .map_err(anyhow_exit)?;
+      let probe = read_probe(host, &probe_prompt, &system_prompt, |answer| {
+        ask_rounds::holds(item, answer, &vocabulary.known_terms)
+      })
+      .map_err(anyhow_exit)?;
       let Some(backend) = probe.backend_id else {
         for (backend, error) in &probe.attempts {
           eprintln!("attempt {backend} failed: {error}");
@@ -279,7 +282,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
         std::process::exit(1);
       };
       let answer = probe.answer.expect("a successful ask probe has the answering backend's response");
-      ask_holds.extend(ask_rounds::holds(item, &answer).map_err(anyhow_exit)?);
+      ask_holds.extend(ask_rounds::holds(item, &answer, &vocabulary.known_terms).map_err(anyhow_exit)?);
       let check = ColdReadCheck {
         session_id: &session_id,
         name: cold_read::ASK,

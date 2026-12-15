@@ -21,7 +21,7 @@ use charliebot_core::text_repr::{JsonStyle, json_dumps};
 use charliebot_services::FeatureContext;
 use charliebot_store::metadata::{SessionMetadata, SessionStatus, UtcDateTime};
 use charliebot_store::{ClickRecord, Store};
-use charliebot_tasks::{cold_read, session_turn};
+use charliebot_tasks::{cold_read, reader_vocabulary, session_turn};
 use charliebot_user_text_checks as user_text_checks;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -461,7 +461,8 @@ pub async fn record_item_check(
   if name == cold_read::ASK {
     waiting_kind::require_judged_kind(answer)?;
   }
-  let findings = ask_rounds::recorded_findings(name, answer).map_err(WebReplyError::Failed)?;
+  let known = reader_vocabulary::known_terms_of_server(features).map_err(WebReplyError::Failed)?;
+  let findings = ask_rounds::recorded_findings(name, answer, &known).map_err(WebReplyError::Failed)?;
   cold_read_record::record(
     features,
     session_id,

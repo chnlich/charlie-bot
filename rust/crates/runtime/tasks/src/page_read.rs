@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 use crate::cold_read;
 use crate::cold_read_shorthand;
+use crate::reader_vocabulary;
 
 /// The route that records a cold read; the web reply feature serves it.
 pub const COLD_READ_CHECK_PATH: &str = "/api/internal/web/cold-read-check";
@@ -51,8 +52,9 @@ pub async fn record_check(
   write_read(features, session_id, page, &Uuid::new_v4().to_string(), backend, answer).await
 }
 
-/// Writes one read record: the read id, the page, the backend and whole `answer`, with the codes the CODES line lists
-/// as `findings`. An answer without that line is refused, so no record holds a read the gate cannot judge.
+/// Writes one read record: the read id, the page, the backend and whole `answer`, with the codes the CODES line lists,
+/// other than the reader's known terms, as `findings`. An answer without that line is refused, so no record holds a
+/// read the gate cannot judge.
 async fn write_read(
   features: &FeatureContext,
   session_id: &str,
@@ -61,7 +63,8 @@ async fn write_read(
   backend: &str,
   answer: &str,
 ) -> anyhow::Result<()> {
-  let codes = cold_read_shorthand::codes_of(answer)?;
+  let known = reader_vocabulary::known_terms_of_server(features)?;
+  let codes = cold_read_shorthand::unknown_codes_of(answer, &known)?;
   let event = json!({
     "type": COLD_READ_CHECK,
     "content": "Cold read of a page",

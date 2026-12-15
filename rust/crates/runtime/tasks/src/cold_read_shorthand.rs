@@ -90,6 +90,15 @@ pub fn codes_of(answer: &str) -> anyhow::Result<Vec<String>> {
   Ok(terms)
 }
 
+/// The terms of `codes_of` that the reader does not know. A term that a known term matches ignoring ASCII case is
+/// no code, so a `CODES:` line that lists only the reader's known words lists none. `known` is the reader
+/// vocabulary's known terms.
+pub fn unknown_codes_of(answer: &str, known: &[String]) -> anyhow::Result<Vec<String>> {
+  let mut codes = codes_of(answer)?;
+  codes.retain(|code| !known.iter().any(|term| term.eq_ignore_ascii_case(code)));
+  Ok(codes)
+}
+
 /// The fragments of a `CODES:` value: its text cut at each list separator that stands outside every bracket. `None`
 /// when a bracket never closes, since the terms after it cannot be told apart from its reason.
 fn split_fragments(value: &str) -> Option<Vec<&str>> {
@@ -315,6 +324,15 @@ mod tests {
     assert_eq!(long.first().map(String::as_str), Some("T780"));
     assert_eq!(long.last().map(String::as_str), Some("lead 层"));
     assert!(long.iter().all(|term| !term.contains(['（', '）', '(', ')'])), "{long:?}");
+  }
+
+  #[test]
+  fn a_known_word_on_the_codes_line_is_no_code() {
+    let known = ["take off".to_string(), "起飞".to_string()];
+
+    assert_eq!(unknown_codes_of("(3) CODES: take off, F12", &known).expect("codes"), ["F12"]);
+    assert_eq!(unknown_codes_of("(3) CODES: Take Off", &known).expect("codes"), Vec::<String>::new());
+    assert_eq!(unknown_codes_of("(3) CODES: F12", &known).expect("codes"), ["F12"]);
   }
 
   /// The CODES line of the 3de7c902 answer, verbatim.

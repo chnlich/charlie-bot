@@ -9,7 +9,7 @@
 use std::collections::HashSet;
 
 use anyhow::Context;
-use charliebot_core::event_types::{COLD_READ_CHECK, USER};
+use charliebot_core::event_types::{self, COLD_READ_CHECK, USER};
 use charliebot_services::FeatureContext;
 use charliebot_store::CompactValue;
 use charliebot_tasks::{cold_read, cold_read_shorthand};
@@ -45,7 +45,7 @@ fn log_of(events: &[CompactValue]) -> AskLog {
   let mut accepted = HashSet::new();
   let mut window = Vec::new();
   for event in events {
-    if event.get("type").and_then(CompactValue::as_str) == Some(USER) {
+    if event_types::is_real_user_message(event) {
       window.clear();
       continue;
     }
@@ -73,24 +73,25 @@ fn log_of(events: &[CompactValue]) -> AskLog {
   AskLog { accepted, window }
 }
 
-/// The hold lines of an item's read: one for each code that its CODES line lists.
-pub(crate) fn holds(item: &Value, answer: &str) -> anyhow::Result<Vec<String>> {
+/// The hold lines of an item's read: one for each code that its CODES line lists, other than the reader's known terms.
+pub(crate) fn holds(item: &Value, answer: &str, known: &[String]) -> anyhow::Result<Vec<String>> {
   let text = item.get("text").and_then(Value::as_str).context("a waiting item has no text")?;
   Ok(
-    cold_read_shorthand::codes_of(answer)?
+    cold_read_shorthand::unknown_codes_of(answer, known)?
       .iter()
       .map(|code| format!("FAIL Waiting on you ({text}): {}", cold_read_shorthand::finding_of(code)))
       .collect(),
   )
 }
 
-/// The findings an item read records: the finding of each code that an ask read's CODES line lists. Other reads record
-/// none.
-pub(crate) fn recorded_findings(name: &str, answer: &str) -> anyhow::Result<Option<Vec<String>>> {
+/// The findings an item read records: the finding of each code that an ask read's CODES line lists, other than the
+/// reader's known terms. Other reads record none.
+pub(crate) fn recorded_findings(name: &str, answer: &str, known: &[String]) -> anyhow::Result<Option<Vec<String>>> {
   if name != cold_read::ASK {
     return Ok(None);
   }
-  Ok(Some(cold_read_shorthand::codes_of(answer)?.iter().map(|code| cold_read_shorthand::finding_of(code)).collect()))
+  let codes = cold_read_shorthand::unknown_codes_of(answer, known)?;
+  Ok(Some(codes.iter().map(|code| cold_read_shorthand::finding_of(code)).collect()))
 }
 
 /// Whether the item with the digest `digest` and the link `link` needs a cold read now.
@@ -136,6 +137,14 @@ mod tests {
 
   fn user() -> CompactValue {
     CompactValue::from_value(&json!({"type": USER, "content": "next"}))
+  }
+
+  /// A tool result, which the store keeps as a user event without top-level content.
+  fn tool_result() -> CompactValue {
+    CompactValue::from_value(&json!({
+      "type": USER,
+      "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "ok"}]},
+    }))
   }
 
   #[test]
@@ -237,5 +246,22 @@ mod tests {
 
     assert!(needs_read(&held, "a", Some("file:///a.html")) && held.window.is_empty());
     assert!(!needs_read(&accepted, "b", Some("file:///b.html")));
+  }
+
+  #[test]
+  fn a_tool_result_between_two_held_reads_keeps_the_count_at_the_limit() {
+    let finding = "F12 stands without a gloss or a readable name";
+    let log =
+      log_of(&[read("a", "file:///a.html", &[finding]), tool_result(), read("a", "file:///a.html", &[finding])]);
+
+    assert!(!needs_read(&log, "a", Some("file:///a.html")), "two held reads reach the limit across a tool result");
+  }
+
+  #[test]
+  fn a_real_user_message_between_two_held_reads_clears_the_count() {
+    let finding = "F12 stands without a gloss or a readable name";
+    let log = log_of(&[read("a", "file:///a.html", &[finding]), user(), read("a", "file:///a.html", &[finding])]);
+
+    assert!(needs_read(&log, "a", Some("file:///a.html")), "the user's message starts a new count");
   }
 }

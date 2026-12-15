@@ -770,6 +770,77 @@ mod tests {
   }
 
   #[test]
+  fn a_latin_identifier_with_an_underscore_is_one_term_and_a_gloss_after_it_explains_it() {
+    // The underscore joins the identifier's parts as a dot or a colon does: no fragment of it
+    // becomes a candidate.
+    assert_eq!(decided("这次要包含 im:message.group_msg；之后再说", &[], &[]).1, ["im:message.group_msg"]);
+    assert!(decided("这次要包含 im:message.group_msg（读群消息的权限）", &[], &[]).1.is_empty());
+    // A proposed part of an identifier is no hit: `im:message.group` does not stand in
+    // `im:message.group_msg`.
+    let part = ["im:message.group".to_string()];
+    let visible = "这次要包含 im:message.group_msg（读群消息的权限）";
+    let selection = select(visible, &vocabulary(), &part, &[], &[], &[]).unwrap();
+    assert!(selection.reported.is_empty(), "{:?}", selection.reported_texts());
+  }
+
+  #[test]
+  fn a_proposed_latin_term_that_a_gloss_follows_at_its_first_use_is_not_reported() {
+    let proposed = ["host-x".to_string()];
+    let glossed = select("host-x（指远程机器）不可用", &vocabulary(), &proposed, &[], &[], &[]).unwrap();
+    assert!(glossed.reported.is_empty(), "{:?}", glossed.reported_texts());
+    let bare = select("host-x 不可用", &vocabulary(), &proposed, &[], &[], &[]).unwrap();
+    assert_eq!(bare.reported_texts(), ["host-x"]);
+  }
+
+  #[test]
+  #[ignore = "integration"]
+  fn a_fork_label_glossed_at_its_first_use_and_defined_by_its_option_line_is_no_finding() {
+    let visible = "请你回复「已发布」（表示你在后台发布了含机器人能力的新版本并已获批）或「先不弄」（表示暂时不用飞书）。\n\
+      已发布：你在后台发布的版本已获批。先不弄：飞书入口继续关着。";
+    let fork_labels = ["已发布".to_string(), "先不弄".to_string()];
+    let proposed = ["已发布".to_string(), "先不弄".to_string()];
+    let selection = select(visible, &vocabulary(), &proposed, &[], &[], &fork_labels).unwrap();
+    let finding_texts: Vec<&str> =
+      selection.findings.iter().map(|term| term.text.as_str()).collect();
+    assert!(finding_texts.is_empty(), "{finding_texts:?}");
+    assert!(selection.candidates.is_empty(), "{:?}", selection.candidate_texts());
+    assert!(selection.reported.is_empty(), "{:?}", selection.reported_texts());
+  }
+
+  /// The first section of a waiting page. Its fork labels are glossed at their first use, in the
+  /// paragraph above the fork and in the option line. Its permission identifier sits in a clause
+  /// that names it.
+  #[test]
+  #[ignore = "integration"]
+  fn a_waiting_page_with_glossed_fork_labels_has_no_finding_and_no_identifier_part_candidate() {
+    let html = "<section id=\"q1\"><h2>1. 飞书机器人发布了吗</h2>\
+      <p>请你回复「已发布」（表示你在后台发布了含机器人能力的新版本并已获批）或「先不弄」（表示暂时不用飞书）。</p>\
+      <div class=\"fork\" id=\"fork-1\">\
+      <p class=\"q\"><span class=\"fn\">1</span> 机器人能力和新版本现在发布并通过审批了吗？</p>\
+      <ul>\
+      <li>「已发布」：你在后台发布的版本含机器人能力和读群消息权限并已获批。</li>\
+      <li>「先不弄」：飞书入口继续关着，本项从待办撤掉。</li>\
+      </ul>\
+      <p class=\"rec\"><b>推荐：</b>你有空时在后台发布版本，然后回「已发布」。</p>\
+      <p>依据的先例：T1195（11-4：读群里全部消息，需要管理员批敏感权限 im:message.group_msg；这次后台审批要包含这项权限）。</p>\
+      </div></section>";
+    let visible = crate::cold_read::visible_text(html).unwrap();
+    let marked = crate::cold_read_coined::marked_terms(html).unwrap();
+    let fork_labels = fork_labels(html).unwrap();
+    let proposed = ["已发布", "先不弄"].map(str::to_string);
+    let selection = select(&visible, &vocabulary(), &proposed, &marked, &[], &fork_labels).unwrap();
+    let finding_texts: Vec<&str> =
+      selection.findings.iter().map(|term| term.text.as_str()).collect();
+    assert!(finding_texts.is_empty(), "{finding_texts:?}");
+    assert!(selection.reported.is_empty(), "{:?}", selection.reported_texts());
+    let candidates = selection.candidate_texts();
+    assert!(!candidates.iter().any(|text| text == "已发布" || text == "先不弄"), "{candidates:?}");
+    let parts = ["msg", "im:message.group"];
+    assert!(!candidates.iter().any(|text| parts.contains(&text.as_str())), "{candidates:?}");
+    assert_eq!(candidates, ["im:message.group_msg"]);
+  }
+
+  #[test]
   #[ignore = "integration"]
   fn a_proposed_term_that_no_mark_holds_is_reported_and_never_a_candidate() {
     let selection = select("方向文件只列三类问题", &vocabulary(), &["方向文件".to_string()], &[], &[], &[]).unwrap();

@@ -313,7 +313,7 @@ fn stub_ssh_running_locally(sandbox: &Sandbox) {
 }
 
 /// What the remote shell prints for a launch that starts: its home, then the wrapper's PID.
-const REMOTE_REPLY: &str = "/home/remote\n24680\n";
+const REMOTE_REPLY: &str = "/home/remote\n24680\n13579\n";
 
 /// A stub `ssh` in the sandbox's bin directory: it records its first run's argv NUL-separated, prints `stdout`, and
 /// exits `code`. The first run is the start; a later release of the same launch runs the stub too and leaves that
@@ -586,6 +586,8 @@ fn test_registered_target_carries_exit_file_and_log() {
   let meta = only_launch_record(&sandbox);
   let _group = GroupGuard(pid_of(&meta));
   let bodies = stub.bodies();
+  let pid_start = bodies[0]["watch_targets"][0]["pid_start"].as_str().expect("the wrapper's start tick");
+  assert!(!pid_start.is_empty() && pid_start.bytes().all(|byte| byte.is_ascii_digit()), "pid_start: {pid_start}");
   assert_eq!(
     bodies[0]["watch_targets"],
     json!([{
@@ -593,6 +595,7 @@ fn test_registered_target_carries_exit_file_and_log() {
       "pid": meta["pid"],
       "exit_file": meta["exit_file"],
       "log": meta["log"],
+      "pid_start": pid_start,
     }])
   );
 }
@@ -1140,6 +1143,7 @@ fn test_launch_remote_parses_the_wrapper_pid() {
       "pid": 24680,
       "exit_file": format!("{remote_dir}/exit"),
       "log": format!("{remote_dir}/log"),
+      "pid_start": "13579",
     }])
   );
 }
@@ -1228,7 +1232,11 @@ fn test_launch_remote_unparseable_pid_raises() {
   ]);
 
   assert_eq!(run.code, Some(3), "stderr: {}", run.stderr);
-  assert!(run.stderr.contains("failed to parse the remote home and PID from ssh stdout"), "stderr: {}", run.stderr);
+  assert!(
+    run.stderr.contains("failed to parse the remote home, PID and start tick from ssh stdout"),
+    "stderr: {}",
+    run.stderr
+  );
 }
 
 /// Bounds the skip probe: 10 seconds around the ssh command.

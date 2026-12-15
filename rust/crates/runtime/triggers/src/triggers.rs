@@ -27,6 +27,7 @@ use crate::trigger_index::{self, TriggerIndex};
 use crate::trigger_list;
 
 mod fire_log;
+mod launch_end;
 mod local_verify;
 mod model;
 mod probe;
@@ -292,12 +293,15 @@ impl TriggerManager {
     if trigger.status != TriggerStatus::Pending {
       return Ok(false);
     }
+    // Checked before any state change, so a refused cancel leaves the trigger pending.
+    let ends = launch_end::command_ends(&trigger)?;
     trigger.status = TriggerStatus::Cancelled;
     self.save_trigger(&trigger).await?;
     if let Some(task) = self.tasks.lock().expect("trigger task map is not poisoned").remove(trigger_id) {
       task.abort();
     }
     tracing::info!(target: TRIGGERS_LOG_TARGET, trigger_id, session = session_id, "trigger_cancelled");
+    self.end_command_groups(trigger_id, &ends).await?;
     Ok(true)
   }
 
@@ -430,7 +434,10 @@ impl TriggerManager {
       reason,
       "trigger_cancelled_archived_session"
     );
-    Ok(())
+    // The trigger is saved cancelled before its command is ended, so a command that cannot be verified still leaves
+    // the trigger cancelled, and the error is returned to the caller that logs it.
+    let ends = launch_end::command_ends(trigger)?;
+    self.end_command_groups(&trigger.id, &ends).await
   }
 
   async fn fire_task_tree(&self, trigger: &mut PendingTrigger, message: &str) -> anyhow::Result<()> {
@@ -492,16 +499,33 @@ impl TriggerManager {
 impl PendingTriggerCancel for TriggerManager {
   fn cancel_pending<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, StoreResult<Vec<String>>> {
     Box::pin(async move {
+      // Every pending trigger is attempted: one whose command cannot be ended does not keep the others pending. The
+      // first failure is returned after the loop.
       let mut cancelled = Vec::new();
+      let mut first_error = None;
       for trigger in self.list_triggers(session_id).await.map_err(trigger_store_error)? {
         if trigger.status != TriggerStatus::Pending {
           continue;
         }
-        if self.cancel_trigger(session_id, &trigger.id).await.map_err(trigger_store_error)? {
-          cancelled.push(trigger.id);
+        match self.cancel_trigger(session_id, &trigger.id).await {
+          Ok(true) => cancelled.push(trigger.id),
+          Ok(false) => {}
+          Err(error) => {
+            tracing::error!(
+              target: TRIGGERS_LOG_TARGET,
+              trigger_id = %trigger.id,
+              session = session_id,
+              error = %error,
+              "trigger_cancel_failed"
+            );
+            first_error.get_or_insert(error);
+          }
         }
       }
-      Ok(cancelled)
+      match first_error {
+        Some(error) => Err(trigger_store_error(error)),
+        None => Ok(cancelled),
+      }
     })
   }
 }

@@ -24,6 +24,8 @@ impl TriggerManager {
   }
 }
 
+#[path = "triggers/tests/launch_end_tests.rs"]
+mod launch_end_tests;
 #[path = "triggers/tests/watch_renewal_tests.rs"]
 mod watch_renewal_tests;
 
@@ -568,7 +570,8 @@ async fn missing_local_pid_gets_the_gone_at_start_label() {
   let (_home, features) = feature_context();
   let manager = manager_value_over(&features);
   let trigger = pending_trigger("synthetic-gone", SESSION_ID, near_future(10), Vec::new());
-  let target = LocalPid { kind: "local_pid".to_string(), pid: 1_000_000_000, exit_file: None, log: None };
+  let target =
+    LocalPid { kind: "local_pid".to_string(), pid: 1_000_000_000, exit_file: None, log: None, pid_start: None };
   let WaitGroupOutcome { finished, still_alive, .. } =
     manager.wait_with_pidfd(&trigger, &[target]).await.expect("pidfd wait");
   assert_eq!(finished, ["1000000000 (gone at start)"]);
@@ -580,7 +583,13 @@ async fn local_pid_timeout_keeps_the_live_process() {
   let (_home, features) = feature_context();
   let manager = manager_value_over(&features);
   let trigger = pending_trigger("synthetic-live", SESSION_ID, near_future(0), Vec::new());
-  let target = LocalPid { kind: "local_pid".to_string(), pid: std::process::id() as i64, exit_file: None, log: None };
+  let target = LocalPid {
+    kind: "local_pid".to_string(),
+    pid: std::process::id() as i64,
+    exit_file: None,
+    log: None,
+    pid_start: None,
+  };
   let WaitGroupOutcome { finished, still_alive, .. } =
     manager.wait_with_pidfd(&trigger, std::slice::from_ref(&target)).await.expect("pidfd wait");
   assert!(finished.is_empty());
@@ -598,6 +607,7 @@ async fn local_finished_label_reads_the_exit_file() {
     pid: 42,
     exit_file: Some(exit_file.display().to_string()),
     log: Some("/synthetic/log".to_string()),
+    pid_start: None,
   };
   assert_eq!(manager.local_finished_label(&target, false).await.label, "42: exit 0, log /synthetic/log");
 }
@@ -611,6 +621,7 @@ async fn missing_local_exit_file_states_no_exit_code() {
     pid: 42,
     exit_file: Some("/synthetic/missing-exit".to_string()),
     log: Some("/synthetic/log".to_string()),
+    pid_start: None,
   };
   assert_eq!(manager.local_finished_label(&target, false).await.label, "42: exit file missing, log /synthetic/log");
 }
@@ -619,7 +630,7 @@ async fn missing_local_exit_file_states_no_exit_code() {
 async fn local_finished_label_without_exit_metadata_is_bare() {
   let (_home, features) = feature_context();
   let manager = manager_value_over(&features);
-  let target = LocalPid { kind: "local_pid".to_string(), pid: 42, exit_file: None, log: None };
+  let target = LocalPid { kind: "local_pid".to_string(), pid: 42, exit_file: None, log: None, pid_start: None };
   assert_eq!(manager.local_finished_label(&target, false).await.label, "42");
 }
 
@@ -631,7 +642,7 @@ fn still_alive_label_keeps_the_log_path() {
 #[test]
 fn legacy_local_watch_target_loads_without_exit_fields() {
   let target: WatchTarget = serde_json::from_value(json!({ "kind": "local_pid", "pid": 42 })).expect("target");
-  assert_eq!(target, WatchTarget::LocalPid { pid: 42, exit_file: None, log: None });
+  assert_eq!(target, WatchTarget::LocalPid { pid: 42, exit_file: None, log: None, pid_start: None });
 }
 
 #[tokio::test]
@@ -666,8 +677,14 @@ async fn schedule_route_accepts_mixed_watch_target_kinds() {
   assert_eq!(
     stored[0].watch_targets,
     vec![
-      WatchTarget::LocalPid { pid: local_pid, exit_file: None, log: None },
-      WatchTarget::RemotePid { host: "synthetic-host".to_string(), pid: 456, exit_file: None, log: None },
+      WatchTarget::LocalPid { pid: local_pid, exit_file: None, log: None, pid_start: None },
+      WatchTarget::RemotePid {
+        host: "synthetic-host".to_string(),
+        pid: 456,
+        exit_file: None,
+        log: None,
+        pid_start: None
+      },
       WatchTarget::SlurmJob { host: Some("synthetic-cluster".to_string()), job_id: 789 },
     ]
   );
@@ -680,7 +697,8 @@ async fn remote_pid_is_verified_before_its_trigger_is_saved() {
   let (home, features) = feature_context();
   let manager =
     fake_manager(Arc::clone(&features), home.path(), probe_behavior("ALIVE\n", "", 0), probe_behavior("", "", 0));
-  let target = WatchTarget::RemotePid { host: "synthetic-host".to_string(), pid: 41, exit_file: None, log: None };
+  let target =
+    WatchTarget::RemotePid { host: "synthetic-host".to_string(), pid: 41, exit_file: None, log: None, pid_start: None };
   let trigger = manager
     .create_trigger(SESSION_ID, 3600, "remote wake", Some(vec![target.clone()]), None, None, true)
     .await
@@ -700,7 +718,13 @@ async fn remote_pid_that_fails_verification_is_refused() {
       SESSION_ID,
       3600,
       "remote wake",
-      Some(vec![WatchTarget::RemotePid { host: "synthetic-host".to_string(), pid: 41, exit_file: None, log: None }]),
+      Some(vec![WatchTarget::RemotePid {
+        host: "synthetic-host".to_string(),
+        pid: 41,
+        exit_file: None,
+        log: None,
+        pid_start: None,
+      }]),
       None,
       None,
       true,
@@ -716,7 +740,7 @@ async fn remote_pid_that_fails_verification_is_refused() {
 
 /// The registration of one local pid as a `--watch` target, with no end file.
 async fn watch_local_pid(manager: &Arc<TriggerManager>, pid: u32) -> Result<PendingTrigger, TriggerCreateError> {
-  let target = WatchTarget::LocalPid { pid: i64::from(pid), exit_file: None, log: None };
+  let target = WatchTarget::LocalPid { pid: i64::from(pid), exit_file: None, log: None, pid_start: None };
   manager.create_trigger(SESSION_ID, 3600, "local wake", Some(vec![target]), None, None, true).await
 }
 
@@ -818,7 +842,10 @@ async fn live_local_pids_of_each_launch_shape_are_accepted() {
     let pid = child.id();
     wait_for_command_name(pid, settled_name);
     let trigger = watch_local_pid(&manager, pid).await.expect("a live local pid is accepted");
-    assert_eq!(trigger.watch_targets, [WatchTarget::LocalPid { pid: i64::from(pid), exit_file: None, log: None }]);
+    assert_eq!(
+      trigger.watch_targets,
+      [WatchTarget::LocalPid { pid: i64::from(pid), exit_file: None, log: None, pid_start: None }]
+    );
     assert!(manager.cancel_trigger(SESSION_ID, &trigger.id).await.expect("cancel the trigger"));
     end_sleeper(child);
   }
@@ -839,7 +866,10 @@ async fn live_sh_held_wrapper_pid_is_accepted() {
   let pid = child.id();
   wait_for_command_name(pid, "sh");
   let trigger = watch_local_pid(&manager, pid).await.expect("a live held shell pid is accepted");
-  assert_eq!(trigger.watch_targets, [WatchTarget::LocalPid { pid: i64::from(pid), exit_file: None, log: None }]);
+  assert_eq!(
+    trigger.watch_targets,
+    [WatchTarget::LocalPid { pid: i64::from(pid), exit_file: None, log: None, pid_start: None }]
+  );
   assert!(manager.cancel_trigger(SESSION_ID, &trigger.id).await.expect("cancel the trigger"));
   child.kill().expect("kill the held shell");
   child.wait().expect("reap the held shell");
@@ -864,6 +894,7 @@ fn remote_probe_and_readback_answer_alive_dead_and_zombie_dead() {
     pid: i64::from(pid),
     exit_file: None,
     log: None,
+    pid_start: None,
   };
 
   let sleeper = spawn_sleeper();
@@ -898,6 +929,7 @@ fn remote_probe_and_readback_fail_closed_when_process_state_is_unavailable() {
     pid,
     exit_file: None,
     log: None,
+    pid_start: None,
   };
   for command in [pid_probe_command(&target, None, None), pid_readback_command(pid, None)] {
     let output = std::process::Command::new("/bin/sh")
@@ -923,6 +955,7 @@ async fn remote_finished_label_reads_the_exit_file_over_ssh() {
     pid: 41,
     exit_file: Some("/synthetic/exit file".to_string()),
     log: Some("/synthetic/remote log".to_string()),
+    pid_start: None,
   };
   let (finish, end) =
     manager.remote_finish(&target, "synthetic-trigger", &dead_probe(), time::OffsetDateTime::now_utc()).await;
@@ -941,6 +974,7 @@ async fn remote_finished_label_names_a_missing_exit_file() {
     pid: 41,
     exit_file: Some("/synthetic/missing-exit".to_string()),
     log: None,
+    pid_start: None,
   };
   let (finish, _) =
     manager.remote_finish(&target, "synthetic-trigger", &dead_probe(), time::OffsetDateTime::now_utc()).await;
@@ -958,6 +992,7 @@ async fn remote_finished_label_without_exit_metadata_is_bare() {
     pid: 41,
     exit_file: None,
     log: None,
+    pid_start: None,
   };
   let (finish, end) =
     manager.remote_finish(&target, "synthetic-trigger", &dead_probe(), time::OffsetDateTime::now_utc()).await;
@@ -988,6 +1023,7 @@ async fn remote_pid_timeout_keeps_its_log_path() {
     pid: 41,
     exit_file: None,
     log: Some("/synthetic/remote log".to_string()),
+    pid_start: None,
   };
   let WaitGroupOutcome { finished, still_alive, .. } =
     manager.wait_with_remote_probe(&trigger, &[target]).await.expect("remote wait");
@@ -996,7 +1032,14 @@ async fn remote_pid_timeout_keeps_its_log_path() {
 }
 
 fn held_pid_target(pid: i64) -> RemotePid {
-  RemotePid { kind: REMOTE_PID_KIND.to_string(), host: "synthetic-host".to_string(), pid, exit_file: None, log: None }
+  RemotePid {
+    kind: REMOTE_PID_KIND.to_string(),
+    host: "synthetic-host".to_string(),
+    pid,
+    exit_file: None,
+    log: None,
+    pid_start: None,
+  }
 }
 
 fn held_pid(pid: i64) -> HeldTarget {
@@ -1245,7 +1288,13 @@ async fn startup_recovery_opens_the_held_session_at_once() {
   );
   let child = spawn_sleeper();
   let pid = i64::from(child.id());
-  let targets = vec![WatchTarget::RemotePid { host: "synthetic-host".to_string(), pid, exit_file: None, log: None }];
+  let targets = vec![WatchTarget::RemotePid {
+    host: "synthetic-host".to_string(),
+    pid,
+    exit_file: None,
+    log: None,
+    pid_start: None,
+  }];
   let trigger = pending_trigger("synthetic-held-recovery", SESSION_ID, near_future(3600), targets);
   manager.save_trigger(&trigger).await.expect("save the pending trigger");
   manager.recover_pending().await.expect("recover pending triggers");
@@ -1484,7 +1533,10 @@ async fn a_held_job_ends_a_mixed_wait_before_the_live_pid() {
     "synthetic-mixed-hold",
     SESSION_ID,
     near_future(3600),
-    vec![WatchTarget::LocalPid { pid, exit_file: None, log: None }, WatchTarget::SlurmJob { host: None, job_id: 123 }],
+    vec![
+      WatchTarget::LocalPid { pid, exit_file: None, log: None, pid_start: None },
+      WatchTarget::SlurmJob { host: None, job_id: 123 },
+    ],
   );
   let outcome = manager.wait_for_trigger(&trigger).await.expect("mixed wait");
   end_sleeper(child);
@@ -1496,10 +1548,10 @@ async fn a_held_job_ends_a_mixed_wait_before_the_live_pid() {
 #[test]
 fn unsettled_target_labels_distinguishes_settled_and_waiting() {
   let targets = vec![
-    WatchTarget::LocalPid { pid: 42, exit_file: None, log: None },
-    WatchTarget::LocalPid { pid: 43, exit_file: None, log: None },
-    WatchTarget::RemotePid { host: "neptune".to_string(), pid: 10, exit_file: None, log: None },
-    WatchTarget::RemotePid { host: "neptune".to_string(), pid: 11, exit_file: None, log: None },
+    WatchTarget::LocalPid { pid: 42, exit_file: None, log: None, pid_start: None },
+    WatchTarget::LocalPid { pid: 43, exit_file: None, log: None, pid_start: None },
+    WatchTarget::RemotePid { host: "neptune".to_string(), pid: 10, exit_file: None, log: None, pid_start: None },
+    WatchTarget::RemotePid { host: "neptune".to_string(), pid: 11, exit_file: None, log: None, pid_start: None },
     WatchTarget::SlurmJob { host: None, job_id: 12 },
     WatchTarget::SlurmJob { host: None, job_id: 123 },
   ];
@@ -1575,8 +1627,14 @@ fn a_cmd_readback_waits_for_no_recorder_file() {
 fn mixed_watch_groups_keep_the_first_seen_kind_order() {
   let targets = [
     WatchTarget::SlurmJob { host: None, job_id: 789 },
-    WatchTarget::RemotePid { host: "synthetic-host".to_string(), pid: 456, exit_file: None, log: None },
-    WatchTarget::LocalPid { pid: 1_000_000_000, exit_file: None, log: None },
+    WatchTarget::RemotePid {
+      host: "synthetic-host".to_string(),
+      pid: 456,
+      exit_file: None,
+      log: None,
+      pid_start: None,
+    },
+    WatchTarget::LocalPid { pid: 1_000_000_000, exit_file: None, log: None, pid_start: None },
   ];
   let groups = wait_groups(&targets);
   assert!(matches!(
@@ -1936,6 +1994,7 @@ async fn fire_cmd_watch(exit_code: &str, trigger_id: &str) -> (PendingTrigger, S
     pid: 1_000_000_000,
     exit_file: Some(exit_file.display().to_string()),
     log: Some("/synthetic/cmd.log".to_string()),
+    pid_start: None,
   };
   let trigger = pending_trigger(trigger_id, SESSION_ID, near_future(-1), vec![target]);
   manager.save_trigger(&trigger).await.expect("save trigger");
@@ -2596,7 +2655,13 @@ fn fire_log_takes_the_latest_end_and_lags_from_creation_when_the_end_precedes_it
     "synthetic-fire-log",
     SESSION_ID,
     near_future(10),
-    vec![WatchTarget::RemotePid { host: "synthetic-host".to_string(), pid: 41, exit_file: None, log: None }],
+    vec![WatchTarget::RemotePid {
+      host: "synthetic-host".to_string(),
+      pid: 41,
+      exit_file: None,
+      log: None,
+      pid_start: None,
+    }],
   );
   let created = trigger.created_at.into_inner();
   let seen_gone = |offset: time::Duration| created + offset;
@@ -2639,7 +2704,13 @@ fn fire_log_lags_from_the_fire_moment_for_every_end_source() {
     "synthetic-fire-log-source",
     SESSION_ID,
     near_future(10),
-    vec![WatchTarget::RemotePid { host: "synthetic-host".to_string(), pid: 41, exit_file: None, log: None }],
+    vec![WatchTarget::RemotePid {
+      host: "synthetic-host".to_string(),
+      pid: 41,
+      exit_file: None,
+      log: None,
+      pid_start: None,
+    }],
   );
   let created = trigger.created_at.into_inner();
   // The job ended 4 s after registration, the server learned it 8 s later, and the wake fired 38 s after that.
@@ -2665,7 +2736,13 @@ fn fire_log_counts_a_wait_registered_after_the_end_from_the_registration() {
     "synthetic-fire-log-early-end",
     SESSION_ID,
     near_future(10),
-    vec![WatchTarget::RemotePid { host: "synthetic-host".to_string(), pid: 41, exit_file: None, log: None }],
+    vec![WatchTarget::RemotePid {
+      host: "synthetic-host".to_string(),
+      pid: 41,
+      exit_file: None,
+      log: None,
+      pid_start: None,
+    }],
   );
   let created = trigger.created_at.into_inner();
   let end = RemoteTargetEnd {
@@ -2778,7 +2855,13 @@ async fn scripted_remote_pid_wake_wakes_and_logs_the_recorded_end() {
       SESSION_ID,
       3600,
       "scripted wake",
-      Some(vec![WatchTarget::RemotePid { host: "synthetic-host".to_string(), pid: 41, exit_file: None, log: None }]),
+      Some(vec![WatchTarget::RemotePid {
+        host: "synthetic-host".to_string(),
+        pid: 41,
+        exit_file: None,
+        log: None,
+        pid_start: None,
+      }]),
       None,
       None,
       true,
@@ -2860,7 +2943,13 @@ async fn a_recovered_remote_wake_logs_recovered_true() {
     "synthetic-recovered-remote",
     SESSION_ID,
     near_future(60),
-    vec![WatchTarget::RemotePid { host: "synthetic-host".to_string(), pid: 41, exit_file: None, log: None }],
+    vec![WatchTarget::RemotePid {
+      host: "synthetic-host".to_string(),
+      pid: 41,
+      exit_file: None,
+      log: None,
+      pid_start: None,
+    }],
   );
   manager.save_trigger(&trigger).await.expect("save the pending trigger");
   let log = LogCapture::default();
@@ -2931,6 +3020,7 @@ async fn scripted_remote_cmd_wake_reads_the_exit_file_mtime() {
     pid: 41,
     exit_file: Some("/synthetic/exit".to_string()),
     log: None,
+    pid_start: None,
   };
   let WaitGroupOutcome { finished, still_alive, remote_ends: ends, .. } =
     manager.wait_with_remote_probe(&trigger, &[target]).await.expect("remote wait");
@@ -2975,7 +3065,13 @@ async fn a_dead_probe_without_an_end_file_warns_and_fires_without_end_fields() {
       SESSION_ID,
       3600,
       "wake without an end file",
-      Some(vec![WatchTarget::RemotePid { host: "synthetic-host".to_string(), pid: 41, exit_file: None, log: None }]),
+      Some(vec![WatchTarget::RemotePid {
+        host: "synthetic-host".to_string(),
+        pid: 41,
+        exit_file: None,
+        log: None,
+        pid_start: None,
+      }]),
       None,
       None,
       true,

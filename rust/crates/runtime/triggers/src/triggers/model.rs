@@ -70,6 +70,8 @@ pub(super) enum SshPurpose {
   Check,
   /// The ssh that reads a finished `--cmd` target's exit file back.
   Readback,
+  /// The ssh that ends a cancelled trigger's `--cmd` process group after its identity check.
+  End,
 }
 
 impl std::fmt::Display for SshPurpose {
@@ -79,6 +81,7 @@ impl std::fmt::Display for SshPurpose {
       Self::Probe => "probe",
       Self::Check => "check",
       Self::Readback => "readback",
+      Self::End => "end",
     })
   }
 }
@@ -379,6 +382,9 @@ pub struct LocalPid {
   pub exit_file: Option<String>,
   /// The wrapper's log path, when the process came from `--cmd`.
   pub log: Option<String>,
+  /// The process's start tick, when the process came from `--cmd`.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub pid_start: Option<String>,
 }
 
 /// One watched process on a remote host.
@@ -394,6 +400,9 @@ pub struct RemotePid {
   pub exit_file: Option<String>,
   /// The wrapper's log path, when the process came from `--cmd`.
   pub log: Option<String>,
+  /// The remote process's start tick, when the process came from `--cmd`.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub pid_start: Option<String>,
 }
 
 /// One watched SLURM job.

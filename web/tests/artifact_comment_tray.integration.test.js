@@ -523,7 +523,8 @@ async function waitForBodyPlaced(page, kind, what) {
 }
 
 // Each page's body keeps the place its own CSS gives it at every window size, through a resize to each other size and
-// back and through the bottom strip's expand button. The rail is a column from 900 px up, so the resizes cross it.
+// back and through the bottom strip's expand button. A queued comment shows the tray, which holds the expand button.
+// The rail is a column from 900 px up, so the resizes cross it.
 for (const spec of BODY_PAGES) {
   for (const size of WINDOW_SIZES) {
     const label = `${size.width}x${size.height}${size.touch ? ' (touch)' : ''}`;
@@ -531,6 +532,9 @@ for (const spec of BODY_PAGES) {
       await withPlanPage(size, async (page) => {
         const touch = Boolean(size.touch);
         await waitForBodyPlaced(page, spec.kind, `${label}, as opened`);
+        assert.equal(await page.evaluate(MARK_ANCHORS), true, 'the template has long body paragraphs');
+        await addComment(page, 'A', FIRST, touch);
+        await waitForBodyPlaced(page, spec.kind, `${label}, with a comment in the tray`);
         for (const width of [1024, 1920, size.width]) {
           await page.send('Emulation.setDeviceMetricsOverride',
             {width, height: size.height, deviceScaleFactor: 1, mobile: false});

@@ -598,3 +598,25 @@ fn a_quote_that_no_option_line_defines_stays_a_finding_on_the_waiting_page() {
   let (findings, _, _) = decide_fork_labels(first_section(&page).unwrap(), &["已发布", "先不弄"]);
   assert_eq!(findings, ["后台审批通道"]);
 }
+
+#[test]
+#[ignore = "integration"]
+fn a_fork_label_without_a_gloss_is_defined_by_its_option_line_in_each_repeat() {
+  // Each option line names its label and no gloss follows it, and the top paragraph does not name the labels. The
+  // recommendation and the undo text repeat the label in quotes, and each repeat is explained by its option line.
+  let page = "<p>请你在下面的问题里选一项回复。</p>\
+    <section id=\"q1\"><h2>1. 飞书机器人发布了吗</h2>\
+    <div class=\"fork\" id=\"fork-1\">\
+    <p class=\"q\"><span class=\"fn\">1</span> 飞书开发者后台里，机器人能力现在发布并通过审批了吗？</p>\
+    <ul>\
+    <li>「已发布」在后台发布了含机器人能力的新版本，并已获批。</li>\
+    <li>「先不弄」暂时不用飞书，本项从待办撤掉。</li>\
+    </ul>\
+    <p class=\"rec\"><b>推荐：</b>你有空时在后台发布版本，然后回「已发布」。</p>\
+    <p>撤销：回复「已发布」，我再切回。</p>\
+    </div></section>";
+  for source in [first_section(page).unwrap(), page] {
+    let (findings, _, _) = decide_fork_labels(source, &[]);
+    assert!(findings.is_empty(), "{findings:?}");
+  }
+}

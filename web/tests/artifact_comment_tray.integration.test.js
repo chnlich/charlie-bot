@@ -8,6 +8,8 @@
 // - presses Edit on card B, types, and saves by blur (a press on the tray header);
 // - presses × on card A: the card and its draft entry go;
 // - presses card B's body: the page scrolls its quote to the middle of the viewport.
+// Each of three pages (a fixed body margin, a centred column and the padded template) keeps its body's left edge where
+// its own CSS puts it, and its right edge clear of the rail, at each size, through resizes and the bottom strip's list.
 // The presses go through pointerClick (web/tests/lib/hit_test.js): a cover of the element refuses the press and names
 // the covering element. Below 900 px the tray is the bottom strip and its list folds, so the test opens the list first.
 // CHARLIEBOT_TEST_CHROME_BIN names the headless Chrome binary. CHARLIEBOT_TRAY_EDIT_SHOTS names a directory: each
@@ -66,6 +68,17 @@ const EXTRA_QUESTION = `    <section class="plan-section">
     </section>
 `;
 
+// The pages whose body the comment layer places. Each is the template with one body rule added to its head, except the
+// padded one, which is the template as it is: its body has margin 0 and padding, and its .wrap is centred.
+const CENTRED_WIDTH = 720;
+const FIXED_PAGE_PATH = `/sessions/${OWNER}/artifacts/plan_margin_fixed.html`;
+const CENTRED_PAGE_PATH = `/sessions/${OWNER}/artifacts/plan_margin_centred.html`;
+const BODY_PAGES = [
+  {kind: 'fixed', path: FIXED_PAGE_PATH, css: 'body { margin: 24px; padding: 0; }'},
+  {kind: 'centred', path: CENTRED_PAGE_PATH, css: `body { margin: 0 auto; max-width: ${CENTRED_WIDTH}px; padding: 0; }`},
+  {kind: 'padded', path: PAGE_PATH, css: ''},
+];
+
 // The server: the template with the script tags the server injects into an artifact page, the page's API and the
 // static scripts. A message post is recorded, so a test can show that it sent nothing.
 function serve(sent) {
@@ -83,6 +96,8 @@ function serve(sent) {
     ...ARTIFACT_COMMENTS_PARTS.map((name) => `<script src="/static/features/artifacts/${name}"></script>`),
   ].join('\n');
   const page = template.replace('</body>', `${tags}\n</body>`);
+  const pages = new Map(BODY_PAGES.map((spec) => [spec.path,
+    spec.css ? page.replace('</head>', `<style>${spec.css}</style>\n</head>`) : page]));
   const statics = {
     '/static/js/icons.js': path.join(WEB_DIR, 'static', 'js', 'icons.js'),
     '/static/js/comment_post.js': path.join(WEB_DIR, 'static', 'js', 'comment_post.js'),
@@ -106,9 +121,9 @@ function serve(sent) {
       });
       return;
     }
-    if (req.method === 'GET' && url.pathname === PAGE_PATH) {
+    if (req.method === 'GET' && pages.has(url.pathname)) {
       res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});
-      res.end(page);
+      res.end(pages.get(url.pathname));
       return;
     }
     if (req.method === 'GET' && url.pathname.startsWith('/api/sessions/')) {
@@ -147,14 +162,14 @@ async function openPage(cdp, url, size) {
 
 // Runs one check against the served plan page at a window size, then tears everything down. The check gets the list of
 // posted messages; unless `sends` names how many the check's Send posts, no message may be posted.
-async function withPlanPage(size, check, {sends = 0} = {}) {
+async function withPlanPage(size, check, {sends = 0, pagePath = PAGE_PATH} = {}) {
   const sent = [];
   const {server, base} = await serve(sent);
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'artifact-tray-chrome-'));
   let chrome = null;
   try {
     chrome = await launchChrome(profileDir, null);
-    const page = await openPage(chrome.cdp, `${base}${PAGE_PATH}`, size);
+    const page = await openPage(chrome.cdp, `${base}${pagePath}`, size);
     await check(page, sent);
     assert.equal(sent.length, sends, sends === 0 ? 'no step sends a comment' : 'the steps send the expected messages');
   } finally {
@@ -465,4 +480,73 @@ for (const size of WINDOW_SIZES) {
       await assertControlsReceivePointer(page, `${label}, after the card press`, {roots: COMMENT_UI});
     });
   });
+}
+
+// The comment layer's rail: a right-hand column from 900 px up, and on a hovering device a 40 px trigger strip beside it.
+const RAIL_WIDTH = 320;
+const TRIGGER_STRIP = 40;
+
+// The body's rendered edges at the window's current size, read once.
+const BODY_EDGES = `(() => {
+  const rect = document.body.getBoundingClientRect();
+  return {left: rect.left, right: rect.right, innerWidth: window.innerWidth,
+    hovers: window.matchMedia('(hover: hover)').matches};
+})()`;
+
+// The left edge a page's own rule gives its body at a window size, and the right limit the rail leaves. A fixed margin
+// keeps its 24 px and the padded body keeps 0. A centred column sits in the middle and moves left only by the part the
+// strip covers, down to 0.
+function expectedBody(kind, {innerWidth, hovers}) {
+  const reserved = (innerWidth >= RAIL_SIDE_MIN_WIDTH ? RAIL_WIDTH : 0) + (hovers ? TRIGGER_STRIP : 0);
+  const limit = innerWidth - reserved;
+  if (kind === 'fixed') return {left: 24, limit};
+  if (kind === 'padded') return {left: 0, limit};
+  const centred = (innerWidth - CENTRED_WIDTH) / 2;
+  return {left: Math.max(0, Math.min(centred, limit - CENTRED_WIDTH)), limit};
+}
+
+// Waits until the body sits where its page's rule puts it at the window's size and its right edge clears the rail. The
+// layer places the body on the next frame after a resize, so the check polls; a body that never settles fails by name.
+async function waitForBodyPlaced(page, kind, what) {
+  const deadline = Date.now() + WAIT_MS;
+  let edges;
+  let want;
+  do {
+    edges = await page.evaluate(BODY_EDGES);
+    want = expectedBody(kind, edges);
+    if (Math.abs(edges.left - want.left) < 0.5 && edges.right <= want.limit + 0.5) return;
+    await sleep(POLL_MS);
+  } while (Date.now() < deadline);
+  assert.equal(edges.left, want.left, `${what}: the body's left edge at ${edges.innerWidth} px`);
+  assert.ok(edges.right <= want.limit + 0.5,
+    `${what}: the body's right edge (${edges.right}) clears the rail, which starts at ${want.limit}`);
+}
+
+// Each page's body keeps the place its own CSS gives it at every window size, through a resize to each other size and
+// back and through the bottom strip's expand button. A queued comment shows the tray, which holds the expand button.
+// The rail is a column from 900 px up, so the resizes cross it.
+for (const spec of BODY_PAGES) {
+  for (const size of WINDOW_SIZES) {
+    const label = `${size.width}x${size.height}${size.touch ? ' (touch)' : ''}`;
+    test(`the ${spec.kind} page's body keeps its place at ${label}, through resizes and the tray list`, async () => {
+      await withPlanPage(size, async (page) => {
+        const touch = Boolean(size.touch);
+        await waitForBodyPlaced(page, spec.kind, `${label}, as opened`);
+        assert.equal(await page.evaluate(MARK_ANCHORS), true, 'the template has long body paragraphs');
+        await addComment(page, 'A', FIRST, touch);
+        await waitForBodyPlaced(page, spec.kind, `${label}, with a comment in the tray`);
+        for (const width of [1024, 1920, size.width]) {
+          await page.send('Emulation.setDeviceMetricsOverride',
+            {width, height: size.height, deviceScaleFactor: 1, mobile: false});
+          await waitForBodyPlaced(page, spec.kind, `${label}, resized to ${width} px`);
+        }
+        if (size.width < RAIL_SIDE_MIN_WIDTH) {
+          await pointerClick(page, '.__cbc-tray-expand', {touch});
+          await waitForBodyPlaced(page, spec.kind, `${label}, after the tray list's first toggle`);
+          await pointerClick(page, '.__cbc-tray-expand', {touch});
+          await waitForBodyPlaced(page, spec.kind, `${label}, after the tray list's second toggle`);
+        }
+      }, {pagePath: spec.path});
+    });
+  }
 }

@@ -948,6 +948,7 @@ test('an ultra-wide window leaves a centred 860 px page where its own CSS puts i
   });
   // The page's own `margin: 2em auto` centres an 860 px column: its left edge is (5120 - 860) / 2.
   body.getBoundingClientRect = () => ({left: 2130, top: 0, right: 2990, bottom: 700, width: 860, height: 700});
+  body.marginLeftPx = '2130px';
   fireResize(listeners);
   await flushPromises(3);
   assert.equal(documentElement.style['--cbc-body-ml'], '2130px',
@@ -968,6 +969,7 @@ test('a narrow window moves the page left only by the part that the right strip 
   // runs 278 px past the strip's edge (664). The free margin beside it is 82 px, so the page moves left by those
   // 82 px and no more: its left margin reaches 0, and the rest of the overlap is left to the body's width.
   body.getBoundingClientRect = () => ({left: 82, top: 0, right: 942, bottom: 700, width: 860, height: 700});
+  body.marginLeftPx = '82px';
   fireResize(listeners);
   await flushPromises(3);
   assert.equal(documentElement.style['--cbc-body-ml'], '0px',

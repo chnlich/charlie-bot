@@ -16,8 +16,9 @@ Write this text at the level of outcomes, boundaries, and contracts so the agent
 
 - State three kinds of rule: the target outcome, the permission or safety boundary, and the system or
   tool contracts that come from outside the code.
-- Leave execution steps, command pipelines, HTML slot layouts, and sentence phrasing to the agent's
-  judgment; put deterministic checks in the harness (code and CLI assertions).
+- Use the fewest words that keep each rule's behavior: leave execution steps, command pipelines, HTML slot
+  layouts, and sentence phrasing to the agent's judgment; put deterministic checks in the harness (code and
+  CLI assertions).
 - State rules at the category level so one rule covers the whole fault class, and revise or replace an
   existing rule in place when it fails in practice.
 - Name things with plain words and the established terms of the domain.

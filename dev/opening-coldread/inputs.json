@@ -38,7 +38,7 @@
       "session": "bc2c7485-85a0-5563-a84b-088c9a5f5f63",
       "file": "artifacts/haiku_page_pin/waiting_haiku-200k-improve-managers.html",
       "sha256": "2b37372758539ef9e5cca8539d3111ec8fa527bf49b63679fbcf93f83c51fa81",
-      "expect": [],
+      "expect": ["取舍"],
       "code_quotes": []
     },
     {
@@ -46,7 +46,7 @@
       "session": "bc2c7485-85a0-5563-a84b-088c9a5f5f63",
       "file": "artifacts/haiku_page_pin/waiting_haiku-200k-improve-managers_v2.html",
       "sha256": "eb9b59f0ec4bf386f6b62940e3039a7944c1e5b3a8a9e7c7afac42afbf6c4dfc",
-      "expect": [],
+      "expect": ["取舍"],
       "code_quotes": []
     }
   ],

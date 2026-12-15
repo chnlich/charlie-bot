@@ -195,7 +195,7 @@ longer than a socket's setup takes, and the send floor assumes an open socket.
 
 That wait fixes the send's phase in the repetition, so a link hold would land on it in every repetition. A 1 s delay
 spike is the link's time and not the page's, so the send's click waits out a hold that covers the next second
-(`holdEndWithin` in `proxy.mjs`). 计量导航的前 30 秒不含尖峰，与场景 3 的发送「等过尖峰」是同一原则。这是测量定义改动，新旧 kit 的 chat.repeat 不能直接比。
+(`holdEndWithin` in `proxy.mjs`). 计量导航的前 30 秒不含尖峰。这是测量定义改动，新旧 kit 的 chat.repeat 不能直接比。
 
 Each scenario's median and 90th percentile go in the table, with the raw median next to them for the time metrics.
 

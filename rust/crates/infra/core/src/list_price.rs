@@ -188,6 +188,7 @@ const ALIASES: &[(&str, &str)] = &[
   ("gemini-3.8-flash-high", "gemini-3.8-flash"),
   ("deepseek-v4-1-flash-1017-max", "deepseek-flash"),
   ("deepseek-v4.1-flash", "deepseek-flash"),
+  ("swe-2-flash-max", "swe-2-flash-medium"),
 ];
 
 const ANTHROPIC: &str = "https://platform.claude.com/docs/en/about-claude/pricing";
@@ -202,9 +203,9 @@ const READ_ON: &str = "2026-12-10";
 /// The day the Kimi and Devin rows were last read. Their pages were not read again on 2026-12-10.
 const LAST_READ_ON: &str = "2026-11-19";
 
-/// Every priced model. A ledger model the table cannot price (no row, or no rate for a category it uses) fails the
-/// usage page with an error that names it, when the model has tokens in the last or the previous week. `lookup` is the
-/// table's only reader outside this module.
+/// Every priced model. A ledger model with no row is listed by name on the usage page's not-counted line and adds nothing
+/// to its totals. A model with a row but no rate for a category it uses fails the usage page with an error that names
+/// it. `lookup` is the table's only reader outside this module.
 ///
 /// Anthropic: a cache write is priced by its duration. A five-minute write is 1.25 times the base input rate and a
 /// one-hour write is 2 times it, and the two rates are in each row. Claude Haiku 5.5 prices a request whose prompt is
@@ -769,7 +770,9 @@ static LIST_PRICES: &[ListPrice] = &[
     read_on: LAST_READ_ON,
   },
   // Devin's SWE-2 Flash list rates. Pro, Max and Teams have it free with no set end (page read 2026-12-10); the
-  // Enterprise 25% discount ended 2026-11-18 18:00 UTC. The three SWE-2 Flash variants share these rates.
+  // Enterprise 25% discount ended 2026-11-18 18:00 UTC. The three SWE-2 Flash variants share these rates, Medium, High
+  // and Max (page read 2026-12-15). The page names no exact model id, so the ledger's `swe-2-flash-max` is an alias of
+  // this row and no High spelling is added.
   ListPrice {
     model: "swe-2-flash-medium",
     input: 0.10,
@@ -779,7 +782,7 @@ static LIST_PRICES: &[ListPrice] = &[
     output: 0.50,
     long_prompt: None,
     source_url: DEVIN,
-    read_on: LAST_READ_ON,
+    read_on: "2026-12-15",
   },
 ];
 
@@ -932,6 +935,17 @@ mod tests {
     assert_eq!(
       error,
       PriceError::NoRate { model: "kimi-k3.1-pro".to_string(), category: "one-hour cache write" }
+    );
+  }
+
+  #[test]
+  fn swe_2_flash_max_gives_the_rates_of_swe_2_flash_medium() {
+    let max = lookup("swe-2-flash-max").expect("the table prices swe-2-flash-max");
+    let medium = lookup("swe-2-flash-medium").expect("the table prices swe-2-flash-medium");
+    assert_eq!(max.model, medium.model);
+    assert_eq!(
+      (max.input, max.cache_read, max.cache_write, max.cache_write_1h, max.output),
+      (0.10, 0.01, Some(0.125), None, 0.50)
     );
   }
 

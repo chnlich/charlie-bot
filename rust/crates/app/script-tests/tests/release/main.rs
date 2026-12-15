@@ -2153,12 +2153,12 @@ fn test_trial_serve_answers_the_chat_page_with_200() {
 const FETCH_USAGE_PAGE: &str =
   r#"curl -s -f -H "$CHARLIEBOT_SERVE_AUTH_HEADER" "$CHARLIEBOT_SERVE_URL/token-usage" -o "$1""#;
 
-/// A version 16 seed's usage ledger reaches the trial's usage page, and the page refuses it: the page's last Pacific
-/// week holds the unpriced model, which has no list price, so the page fails rather than sum that model to zero. The
-/// evidence names the week shift the copy moved by.
+/// A version 16 seed's usage ledger reaches the trial's usage page, and the page answers it. The page's last Pacific week
+/// holds the unpriced model, which has no list price, so the page names that model on its not-counted line and leaves
+/// it out of the USD total. The evidence names the week shift the copy moved by.
 #[test]
 #[ignore = "integration"]
-fn test_trial_serve_v16_seed_refuses_the_usage_page_for_its_unpriced_model() {
+fn test_trial_serve_v16_seed_lists_its_unpriced_model_as_not_counted_on_the_usage_page() {
   let world = ServeWorld::new();
   let seed = world.seed_home_of_version("seed", "2", "16");
   let tree_root = world.tree_root();
@@ -2167,7 +2167,13 @@ fn test_trial_serve_v16_seed_refuses_the_usage_page_for_its_unpriced_model() {
 
   let run = world.serve(tree_root, &seed, &["sh", "-c", FETCH_USAGE_PAGE, "sh", &page_text]);
 
-  assert_eq!(run.code, 22, "curl -f fails on the page's server error: {}", run.describe());
+  assert_eq!(run.code, 0, "curl -f fetches the page, which answers 200: {}", run.describe());
+  let saved = fs::read_to_string(&page).expect("the saved usage page");
+  assert!(
+    saved.contains("no list price, synthetic-model-unpriced:"),
+    "the page names the unpriced model on its not-counted line: {}",
+    run.describe()
+  );
   let weeks = fs::read_to_string(world.sandbox.dir("evidence").join("usage-ledger-weeks"))
     .expect("the week shift");
   assert!(weeks.trim().parse::<i64>().is_ok(), "the evidence names a whole week shift: {weeks:?}");

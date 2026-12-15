@@ -987,10 +987,22 @@ fn list_price_equivalent_prices_the_week_from_its_requests() {
 }
 
 #[test]
-fn list_price_equivalent_stops_the_week_at_a_model_the_table_cannot_price() {
-  let last = vec![row(CC, "unlisted-model", [300_000, 0, 0, 0, 477_000], vec![])];
-  let error = priced_week_result(last, vec![]).expect_err("the week names an unpriced model");
-  assert!(error.to_string().contains("unlisted-model"), "{error}");
+fn a_model_with_no_list_price_is_not_counted_and_adds_nothing_to_the_week_total() {
+  let opus = row(CC, "claude-opus-5-5", [1_000_000, 0, 0, 0, 100_000], vec![]);
+  let unpriced = row(CC, "unlisted-model", [300_000, 0, 0, 0, 477_000], vec![]);
+  let priced_only = priced_week(vec![opus.clone()], vec![]);
+  let context = priced_week_result(vec![opus, unpriced], vec![]).expect("the page answers a model with no list price");
+  let week = &context["ctx"]["week"];
+
+  assert_eq!(week["usd"], priced_only["ctx"]["week"]["usd"], "the total is the priced model's USD alone");
+  assert_eq!(week["usd_left_out"], "777,000", "unpriced tokens count among the tokens left out of USD");
+  assert_eq!(week["usd_unlisted"]["no_price"], json!([{"model": "unlisted-model", "rows": "1"}]));
+  assert_eq!(week["usd_unlisted"]["rows"], "1", "the not-counted line counts the unpriced row");
+  assert_eq!(week["usd_unlisted"]["usd"], "$0.00", "the unpriced row adds no USD to the not-counted line");
+
+  let models = week_payload(&context);
+  assert!(models["unlisted-model"]["usd"].is_null(), "the unpriced row's USD cell is empty, not zero");
+  assert_eq!(models["unlisted-model"]["usd_reason"], "no_published_price");
 }
 
 #[test]

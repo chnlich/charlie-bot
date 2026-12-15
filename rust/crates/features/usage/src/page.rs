@@ -323,6 +323,11 @@ fn unlisted_json(unlisted: &Unlisted) -> Value {
     "unknown_split": listed_json(unlisted.unknown_split),
     "tiered_whole": listed_json(unlisted.tiered_whole),
     "kept_whole": listed_json(unlisted.kept_whole),
+    "no_price": unlisted
+      .no_price
+      .iter()
+      .map(|(model, rows)| json!({"model": model, "rows": group_thousands(Count::Int(*rows))}))
+      .collect::<Vec<_>>(),
   })
 }
 

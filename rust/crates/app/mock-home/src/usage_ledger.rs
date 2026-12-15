@@ -20,7 +20,6 @@ use chrono::{DateTime, TimeDelta};
 use clap::ValueEnum;
 use jiff::Timestamp;
 use jiff::civil::{Date, date};
-use rusqlite::Connection;
 
 use crate::DataVersion;
 use crate::manifest::Manifest;
@@ -34,8 +33,8 @@ const HOST: &str = "mock-host";
 const SIGNATURE: &str = "synthetic-v16";
 /// The `captured_at` stamp of every seeded row.
 const CAPTURED_AT: &str = "2026-12-03T00:00:00+00:00";
-/// The model with no list price in the seeded calls. The usage page refuses a last week that holds it, so version 19
-/// leaves its calls out (`holds`).
+/// The model with no list price in the seeded calls. Version 19 leaves its calls out (`holds`); the usage page lists the
+/// model as not counted when a home holds its calls.
 pub const UNPRICED_MODEL: &str = "synthetic-model-unpriced";
 
 /// The Monday of the seeded week that holds the priced model's 24 November call, the unpriced model's 26 November call
@@ -208,13 +207,6 @@ pub fn copy_seed_ledger(seed: &Path, output: &Path) -> Result<i64> {
   let weeks = weeks_to_last_pacific_week()?;
   write_shifted_to(output, weeks, data_version)?;
   Ok(weeks)
-}
-
-/// Deletes the seeded calls of the model with no list price from the ledger at `path`, and returns how many rows it
-/// deleted. The usage page refuses a last week that holds that model, so a check of the page's layout removes them.
-pub fn remove_unpriced_calls(path: &Path) -> Result<usize> {
-  let conn = Connection::open(path).with_context(|| format!("opening the ledger at {}", path.display()))?;
-  conn.execute("DELETE FROM usage WHERE model = ?1", [UNPRICED_MODEL]).context("deleting the unpriced calls")
 }
 
 /// The data version that the seed home's manifest names.

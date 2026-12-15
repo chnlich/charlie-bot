@@ -4,11 +4,12 @@
 //! requests: a charlie-bot `run:` row or a `thread:` row. Its requests are not priced one by one, so it takes the base
 //! rate. Three kinds of row are listed apart from the total, with their count and USD: a whole row of an OpenAI tiered
 //! model, a run that `--keep-whole` keeps whole, and a per-call Claude row whose 1-hour split the ledger does not hold
-//! (it is listed at the five-minute rate). An ACP run record carries one cache-write total with no duration, so its
-//! cache writes are priced at the five-minute rate. A page figure is a sum over rows, so the windows are priced here,
-//! row by row, and not from the tokens a group sums to.
+//! (it is listed at the five-minute rate). A fourth kind is a row of a model with no list price: it is listed by model
+//! name with its row count, and its USD cell reads that no price exists. An ACP run record carries one cache-write total
+//! with no duration, so its cache writes are priced at the five-minute rate. A page figure is a sum over rows, so the
+//! windows are priced here, row by row, and not from the tokens a group sums to.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use anyhow::Context;
 use charliebot_core::list_price::{self, PriceError, TokenCounts};
@@ -16,6 +17,9 @@ use rusqlite::Connection;
 
 use crate::pacific::Week;
 use crate::sql::{self, KEEP_WHOLE_PREFIX};
+
+/// The event a model with no list price is logged under, once per page build.
+const NO_LIST_PRICE_EVENT: &str = "usage_model_without_list_price";
 
 /// One account's list-price figure in one window: the sum over its requests, or the first request's error.
 pub(crate) type UsdFigure = Result<f64, PriceError>;
@@ -49,22 +53,30 @@ pub(crate) enum Why {
   KeptWhole,
 }
 
-/// The rows one window keeps out of its total, by why.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// The rows one window keeps out of its total, by why, and the rows of each model with no list price.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Unlisted {
   pub unknown_split: Listed,
   pub tiered_whole: Listed,
   pub kept_whole: Listed,
+  /// The rows of each model the table has no list price for, by model name. These rows have no USD figure.
+  pub no_price: BTreeMap<String, i64>,
 }
 
 impl Unlisted {
-  /// The rows of every kind, for the page's not-counted line.
+  /// The rows of every kind, for the page's not-counted line. The rows of a model with no list price count here, and
+  /// add no USD.
   pub(crate) fn total(&self) -> Listed {
     let mut total = Listed::default();
     total.absorb(self.unknown_split);
     total.absorb(self.tiered_whole);
     total.absorb(self.kept_whole);
+    total.rows += self.no_price.values().sum::<i64>();
     total
+  }
+
+  fn add_no_price(&mut self, model: &str) {
+    *self.no_price.entry(model.to_string()).or_default() += 1;
   }
 
   fn add(&mut self, why: Why, usd: f64) {
@@ -177,17 +189,19 @@ impl CountedRow {
 enum Placed {
   Total(UsdFigure),
   Listed(Why, f64),
+  /// A row of a model with no list price: no USD, and listed by model name.
+  Unpriced,
 }
 
-/// Places one counted row. A row whose input is unsplit adds zero. A row of a model with no list price is an error
-/// naming the model. A listed row whose rate is missing is an error too, so the page never shows a partial figure.
+/// Places one counted row. A row of a model with no list price is `Unpriced`, whatever its input. A row whose input is
+/// unsplit adds zero. A listed row whose rate is missing is an error, so the page never shows a partial figure.
 fn place(row: &CountedRow, kept: &HashSet<String>) -> Placed {
+  let Some(price) = list_price::lookup(&row.model) else {
+    return Placed::Unpriced;
+  };
   if row.in_unsplit > 0 {
     return Placed::Total(Ok(0.0));
   }
-  let Some(price) = list_price::lookup(&row.model) else {
-    return Placed::Total(Err(PriceError::NoRow { model: row.model.clone() }));
-  };
   let claude = price.cache_write_1h.is_some();
   let tokens = row.tokens();
   // An unknown split is listed whether the row is whole or per call; `tokens` already reads it as zero.
@@ -242,6 +256,7 @@ pub(crate) fn price_page(conn: &Connection, week: &Week, previous: &Week, to_dat
   ];
   let kept = kept_whole_records(conn)?;
   let mut maps = [UsdMap::default(), UsdMap::default(), UsdMap::default(), UsdMap::default()];
+  let mut unpriced_models = BTreeSet::new();
   let mut statement = conn.prepare(&sql::priced_rows_sql())?;
   let mut rows = statement.query([])?;
   while let Some(row) = rows.next()? {
@@ -259,6 +274,9 @@ pub(crate) fn price_page(conn: &Connection, week: &Week, previous: &Week, to_dat
       output: row.get(10)?,
     };
     let placed = place(&counted, &kept);
+    if matches!(placed, Placed::Unpriced) {
+      unpriced_models.insert(counted.model.clone());
+    }
     for (bounds, map) in windows.iter().zip(maps.iter_mut()) {
       if !bounds.holds(&counted.ts) {
         continue;
@@ -272,8 +290,17 @@ pub(crate) fn price_page(conn: &Connection, week: &Week, previous: &Week, to_dat
           map.slot(&counted.source, &counted.model, &counted.account);
           map.unlisted.add(*why, *usd);
         }
+        Placed::Unpriced => {
+          // The group's cell reads that no price exists, and the model is listed apart with its rows.
+          let no_price = PriceError::NoRow { model: counted.model.clone() };
+          UsdMap::add(map.slot(&counted.source, &counted.model, &counted.account), &Err(no_price));
+          map.unlisted.add_no_price(&counted.model);
+        }
       }
     }
+  }
+  for model in &unpriced_models {
+    tracing::warn!(model = %model, "{}", NO_LIST_PRICE_EVENT);
   }
   let [all, week, previous, to_date] = maps;
   Ok(WindowUsd { all, week, previous, to_date })
@@ -310,6 +337,7 @@ mod tests {
       Placed::Total(Ok(_)) => Ok(()),
       Placed::Total(Err(error)) => Err(error.to_string()),
       Placed::Listed(why, _) => Err(format!("listed as {why:?}")),
+      Placed::Unpriced => Err("listed as unpriced".to_string()),
     }
   }
 
@@ -318,6 +346,7 @@ mod tests {
       Placed::Total(Ok(usd)) => usd,
       Placed::Total(Err(error)) => panic!("expected a figure, got {error}"),
       Placed::Listed(why, _) => panic!("expected a total, got {why:?}"),
+      Placed::Unpriced => panic!("expected a total, got an unpriced row"),
     }
   }
 
@@ -412,11 +441,17 @@ mod tests {
   }
 
   #[test]
-  fn a_model_with_no_list_price_fails_its_row_with_the_models_name() {
-    let unpriced = row("master:s/1", "no-such-model");
-    match place(&unpriced, &HashSet::new()) {
-      Placed::Total(Err(PriceError::NoRow { model })) => assert_eq!(model, "no-such-model"),
-      _ => panic!("expected the model's name as the row's error"),
-    }
+  fn a_model_with_no_list_price_is_unpriced_whatever_its_input() {
+    let mut unpriced = row("master:s/1", "no-such-model");
+    assert!(matches!(place(&unpriced, &HashSet::new()), Placed::Unpriced));
+    unpriced.in_unsplit = 5;
+    assert!(matches!(place(&unpriced, &HashSet::new()), Placed::Unpriced));
+  }
+
+  #[test]
+  fn a_row_of_a_priced_model_with_unsplit_input_still_adds_zero() {
+    let mut priced = row("claude:u1", "claude-haiku-5-5");
+    priced.in_unsplit = 5;
+    assert_eq!(total_usd(place(&priced, &HashSet::new())), 0.0);
   }
 }

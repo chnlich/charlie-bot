@@ -64,7 +64,7 @@ impl DataVersion {
   }
 
   /// Whether the usage ledger holds the calls of the model with no list price (`usage_ledger::UNPRICED_MODEL`). Version
-  /// 19 leaves them out, so the usage page reads a last week whose every model has a price.
+  /// 19 leaves them out. The usage page answers a last week with such a model either way.
   pub(crate) fn keeps_unpriced_calls(self) -> bool {
     self < DataVersion::V19
   }

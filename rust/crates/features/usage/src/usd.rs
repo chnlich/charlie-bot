@@ -1,7 +1,8 @@
 //! The usage page's API list-price equivalent: a week's merged rows, each priced from its requests at the shared table
 //! (`charliebot_core::list_price`, through `list_usd`). A row whose input is unsplit carries the reason instead of a USD
-//! figure, and its tokens leave the week's total and are counted apart. A row of a model the table cannot price is an
-//! error naming the model: the week's total stops there, and the row's USD reads the reason.
+//! figure, and its tokens leave the week's total and are counted apart. A row of a model with no list price carries the
+//! reason too, and adds nothing to the total; the page lists its model under not-counted. A row whose model has a price
+//! but no rate for a category it uses is an error naming the model: the week's total stops there.
 
 use charliebot_core::list_price::PriceError;
 
@@ -12,7 +13,7 @@ use crate::page_rows::{PageRow, group_thousands};
 pub(crate) struct WeekUsd {
   /// The list-price equivalent of the priced models, in USD.
   pub usd: f64,
-  /// The tokens of the rows whose input is unsplit.
+  /// The tokens of rows whose input is unsplit or whose model has no list price.
   pub left_out_tokens: Count,
 }
 
@@ -25,6 +26,10 @@ impl WeekUsd {
           week.usd += usd;
         }
         RowUsd::UnsplitInput => week.left_out_tokens = week.left_out_tokens.add(row.total, "page left-out tokens")?,
+        // A model with no list price adds no USD; the page lists its model and tokens as not-counted.
+        RowUsd::Unpriced(PriceError::NoRow { .. }) => {
+          week.left_out_tokens = week.left_out_tokens.add(row.total, "page left-out tokens")?
+        }
         RowUsd::Unpriced(error) => return Err(error.into()),
       }
     }
@@ -39,7 +44,8 @@ pub(crate) struct UsdWeeks {
 }
 
 impl UsdWeeks {
-  /// The figures of the two weeks' merged rows. An error when a row names a model the table cannot price.
+  /// The figures of the two weeks' merged rows. An error when a row's model has a price but no rate for a category the
+  /// row uses; a model with no list price adds nothing and is listed under not-counted.
   pub fn of(last_rows: &[PageRow], previous_rows: &[PageRow]) -> anyhow::Result<UsdWeeks> {
     Ok(UsdWeeks { last: WeekUsd::of(last_rows)?, previous: WeekUsd::of(previous_rows)? })
   }

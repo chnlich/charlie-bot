@@ -1,8 +1,7 @@
 //! The server's `/token-usage` page reads the seeded ledger of the current data version. The page computes its weeks
 //! from the server's clock, and the seeded calls are dated in November 2026, so the check moves them by whole weeks
 //! into the Pacific week before the one the clock is in. In that week a version 17 home's calls hold a model with no
-//! list price, so the page refuses the request: it fails rather than sum that model to zero. A version 19 home leaves
-//! that model out, so its page answers with the Claude Code rows.
+//! list price: the page answers, lists that model on its not-counted line, and leaves it out of the USD total.
 
 #[allow(dead_code)] // Each check uses part of the shared server module.
 mod support;
@@ -36,7 +35,7 @@ fn get(server: &Server, path: &str) -> (u16, String) {
 // The check starts a server and waits for its readiness, so it runs in the integration tier with the minified check.
 #[test]
 #[ignore = "integration"]
-fn the_token_usage_page_refuses_a_last_week_with_a_model_that_has_no_list_price() {
+fn the_token_usage_page_lists_a_last_week_model_with_no_list_price_as_not_counted() {
   let server_bin = PathBuf::from(env!("CARGO_BIN_EXE_charliebot-server"));
   assert!(server_bin.is_file(), "the server binary is missing: {}", server_bin.display());
   let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..");
@@ -61,8 +60,12 @@ fn the_token_usage_page_refuses_a_last_week_with_a_model_that_has_no_list_price(
 
   let log = root.path().join("server.log");
   let server = Server::start(root.path(), &home, &log, &server_bin, &repo_root, &[]);
-  let (status, _body) = get(&server, "/token-usage");
-  assert_eq!(status, 500, "the page refuses a last week that holds a model with no list price");
+  let (status, body) = get(&server, "/token-usage");
+  assert_eq!(status, 200, "the page answers a last week that holds a model with no list price");
+  assert!(
+    body.contains("no list price, synthetic-model-unpriced:"),
+    "the page names the unpriced model on its not-counted line"
+  );
 }
 
 /// A version 19 serve home answers `/token-usage` with 200 and its Claude Code rows, and `mock-home check` reads the

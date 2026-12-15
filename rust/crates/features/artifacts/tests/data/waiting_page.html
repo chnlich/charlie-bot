@@ -43,10 +43,10 @@
   .callout{background:rgba(88,166,255,.08);border:1px solid #b6d3f2;border-left:3px solid var(--acc);border-radius:8px;padding:11px 14px;margin:14px 0;font-size:12.5px;color:#1c3f66}
   .callout p{margin:0}
   .callout.warn{background:rgba(210,153,34,.08);border-color:#e6d09b;border-left-color:var(--amb);color:#6b4e00}
-  .flow{display:flex;flex-wrap:wrap;align-items:center;gap:6px;background:var(--panel);border:1px solid var(--bd);border-radius:9px;padding:13px;margin:6px 0 0;font-size:12.5px}
-  .flow .b{background:var(--panel2);border:1px solid var(--bd);border-radius:6px;padding:5px 9px;font-family:var(--mono);font-size:11.5px;white-space:normal;overflow-wrap:anywhere}
-  .flow .b.n{border-color:var(--grn);color:#187f37}
-  .flow .ar{color:var(--mut)}
+  figure.drawn{margin:6px 0 0;background:var(--panel);border:1px solid var(--bd);border-radius:9px;padding:13px}
+  svg.wide,svg.narrow{display:block;width:100%;height:auto}
+  svg.narrow{display:none}
+  @media(max-width:700px){svg.wide{display:none}svg.narrow{display:block}}
   .fork{background:var(--panel);border:1px solid var(--bd);border-left:3px solid var(--amb);border-radius:8px;padding:12px 15px;margin:12px 0}
   .fork .q{font-weight:600;margin:0 0 4px}
   .fork .fn{display:inline-flex;width:20px;height:20px;border-radius:6px;background:var(--amb);color:#ffffff;font-size:11.5px;font-weight:700;align-items:center;justify-content:center;margin-right:9px;vertical-align:-3px}

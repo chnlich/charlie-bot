@@ -54,7 +54,7 @@
             "genre": "sitrep",
             "trigger": "where are we?"
           },
-          "request_id": "cold-read:sess-manager-1:2f2b0eaef7b0:{timestamp}"
+          "request_id": "cold-read:sess-manager-1:0685319b2e99:{timestamp}"
         }
       }
     ]

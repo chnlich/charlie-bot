@@ -14,9 +14,6 @@ header.hero{background:#fff;border:1px solid #d9dfe6;border-radius:12px;padding:
 .kicker{margin:0 0 4px;font-size:12px;letter-spacing:.8px;text-transform:uppercase;color:#1163c0;font-weight:700}
 h1{font-size:28px;line-height:1.25;margin:0 0 10px;letter-spacing:-.3px}
 .sub{margin:0 0 8px;color:#3d4753;font-size:15px}
-.meta{margin:0 0 14px;color:#5b6774;font-size:13px}
-nav.toc{display:flex;flex-wrap:wrap;gap:8px}
-nav.toc a{font-size:13px;color:#1163c0;text-decoration:none;background:#eef4fb;border:1px solid #c9ddf3;border-radius:999px;padding:3px 11px}
 section{padding-top:8px;scroll-margin-top:12px}
 section h2{font-size:22px;margin:30px 0 12px;padding-bottom:8px;border-bottom:1px solid #d9dfe6;display:flex;align-items:center;gap:10px}
 section h2 .n{display:inline-flex;width:28px;height:28px;border-radius:8px;background:#1163c0;color:#fff;font-size:14px;font-weight:700;align-items:center;justify-content:center;flex:none}
@@ -30,8 +27,6 @@ a{color:#1163c0}
 .answer{border:1px solid #d9dfe6;border-left:4px solid #1163c0;border-radius:8px;padding:14px 16px;background:#fbfcfe}
 .answer .q{margin:0 0 6px;font-weight:650;color:#1b2430}
 .answer .a{margin:0;font-size:14.5px}
-.answer ol{margin:0;padding-left:20px;font-size:14.5px}
-.answer ol li{margin:4px 0}
 .bottom{margin:14px 0 4px;background:#eef8f1;border:1px solid #b7dcc2;border-radius:8px;padding:12px 16px;font-size:14.5px}
 .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin:18px 0 6px}
 .kpi{background:#fff;border:1px solid #d9dfe6;border-top:4px solid #8c96a3;border-radius:10px;padding:12px 14px}
@@ -52,6 +47,8 @@ figcaption{font-size:13px;color:#3d4753;margin-top:8px;line-height:1.5}
 .chip small{display:inline;font-size:13px;color:#5b6774;font-weight:650;margin-right:6px}
 figure.chart .inf{font-size:13px}
 figure.chart a.dl,figure.chart span.dl-local{font-size:13px}
+svg.wide,svg.narrow{display:block;width:100%;height:auto}
+svg.narrow{display:none}
 .track .src{display:flex;flex-wrap:wrap;align-items:center;margin-top:6px}
 .chip.same{background:#f4f6f9;color:#3d4753}
 .chip.run{border-color:#c9ddf3;background:#eef4fb;color:#0f4d91}
@@ -113,6 +110,7 @@ footer{margin-top:18px;color:#5b6774;font-size:13px;padding:0 6px}
   .track{grid-template-columns:1fr;gap:6px;padding:12px 0}
   .track .arr{display:none}
 }
+@media (max-width:700px){svg.wide{display:none}svg.narrow{display:block}}
 </style>
 </head>
 <body>
@@ -120,68 +118,115 @@ footer{margin-top:18px;color:#5b6774;font-size:13px;padding:0 6px}
 USAGE - reuse this file's head and style verbatim; the body is an example of a sitrep page to adapt.
 
 GRAMMAR — sitrep page contract:
-- Open with a plain-language conclusion so the reader grasps overall status within seconds; section 1 then names what waits on the reader.
+- Open with a plain conclusion: the title and first figure alone tell what changed; text before the figure has no commit, file name or test count.
 - one-topic-one-place: each topic is told fully in one place; anywhere else, at most one referencing sentence.
-- Summarize key changes per track and list open risks or blind spots in the body, keeping raw logs and full reconciliation tables out of the main reading path.
-- State verified facts in plain prose anchored to inline links or local-source markers, and pair each inference item with a deciding check or evidence anchor.
-- Omit empty sections; treat the 2000 px height report as a signal to prune unneeded content while preserving template typography and spacing.
+- The first figure is a drawing, not prose boxes; keep decisions and blind spots in the body, and fold commits, files, test counts and logs.
+- State verified facts in prose anchored to inline links or local-source markers; pair each inference with a deciding check or evidence anchor.
+- Omit empty sections; a change too small to draw needs no sitrep page unless a rule requires it; the 2000 px height is a prune signal, keeping typography and spacing.
 -->
 <header class="hero">
   <p class="kicker">Sitrep - example</p>
-  <h1>Batched data loader: status since the last report</h1>
-  <p class="sub">The batched loader is merged on the main branch; the decisions that wait on you are in section 1.</p>
-  <p class="meta">Window 2026-12-01 to 2026-12-08, UTC; read-only: repository, cluster logs and the team channel; no messages sent</p>
-  <nav class="toc">
-    <a href="#s1">1 What waits on you</a>
-    <a href="#s2">2 Changes since the last report</a>
-    <a href="#s3">3 Risks, inferences and blind spots</a>
-    <a href="#s4">4 Appendix (folded by default)</a>
-  </nav>
+  <h1>The batched loader reads each full day in one contiguous block</h1>
+  <p class="sub">The change is merged on the main branch and builds a full day much faster; two decisions wait on you, listed in section 3.</p>
 </header>
 
 <main>
 
 <section id="s1">
-  <h2><span class="n">1</span> Conclusion and what waits on you</h2>
+  <h2><span class="n">1</span> What changed</h2>
+  <figure class="chart">
+    <svg class="wide" viewBox="0 0 960 200" role="img" aria-label="Last report: training asks for one day, the loader reads one row per read, and the day is ready after many reads. Now: the loader reads one contiguous block, and the day is ready after one read.">
+      <defs><marker id="sr-ah-w" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" fill="#5b6774"/></marker></defs>
+      <g fill="#1b2430">
+        <text x="0" y="20" font-size="14" font-weight="700" fill="#3d4753">Last report</text>
+        <rect x="0" y="30" width="250" height="62" rx="8" fill="#f4f6f9" stroke="#c3ccd6"/>
+        <text x="125" y="67" font-size="14" font-weight="650" text-anchor="middle">Training asks for one day</text>
+        <line x1="256" y1="61" x2="290" y2="61" stroke="#5b6774" stroke-width="2" marker-end="url(#sr-ah-w)"/>
+        <rect x="296" y="30" width="300" height="62" rx="8" fill="#fdf1f2" stroke="#cf222e" stroke-width="2" stroke-dasharray="5 4"/>
+        <text x="446" y="53" font-size="14" font-weight="650" text-anchor="middle">Loader reads one row per read</text>
+        <text x="446" y="75" font-size="13" fill="#3d4753" text-anchor="middle">many small reads from disk</text>
+        <line x1="602" y1="61" x2="636" y2="61" stroke="#5b6774" stroke-width="2" marker-end="url(#sr-ah-w)"/>
+        <rect x="642" y="30" width="318" height="62" rx="8" fill="#f4f6f9" stroke="#c3ccd6"/>
+        <text x="801" y="67" font-size="14" font-weight="650" text-anchor="middle">Day is ready after many reads</text>
+        <text x="0" y="118" font-size="14" font-weight="700" fill="#3d4753">Now</text>
+        <rect x="0" y="128" width="250" height="62" rx="8" fill="#f4f6f9" stroke="#c3ccd6"/>
+        <text x="125" y="165" font-size="14" font-weight="650" text-anchor="middle">Training asks for one day</text>
+        <line x1="256" y1="159" x2="290" y2="159" stroke="#5b6774" stroke-width="2" marker-end="url(#sr-ah-w)"/>
+        <rect x="296" y="128" width="300" height="62" rx="8" fill="#e3effc" stroke="#1163c0" stroke-width="2"/>
+        <text x="446" y="151" font-size="14" font-weight="650" text-anchor="middle">Loader reads one contiguous block</text>
+        <text x="446" y="173" font-size="13" fill="#3d4753" text-anchor="middle">one read per full day</text>
+        <line x1="602" y1="159" x2="636" y2="159" stroke="#5b6774" stroke-width="2" marker-end="url(#sr-ah-w)"/>
+        <rect x="642" y="128" width="318" height="62" rx="8" fill="#e3effc" stroke="#1163c0" stroke-width="2"/>
+        <text x="801" y="165" font-size="14" font-weight="650" text-anchor="middle">Day is ready after one read</text>
+      </g>
+    </svg>
+    <svg class="narrow" viewBox="0 0 334 466" role="img" aria-label="Last report: training asks for one day, the loader reads one row per read, and the day is ready after many reads. Now: the loader reads one contiguous block, and the day is ready after one read.">
+      <defs><marker id="sr-ah-n" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" fill="#5b6774"/></marker></defs>
+      <g fill="#1b2430">
+        <text x="0" y="14" font-size="13" font-weight="700" fill="#3d4753">Last report</text>
+        <rect x="17" y="24" width="300" height="46" rx="8" fill="#f4f6f9" stroke="#c3ccd6"/>
+        <text x="167" y="52" font-size="14" font-weight="650" text-anchor="middle">Training asks for one day</text>
+        <line x1="167" y1="72" x2="167" y2="92" stroke="#5b6774" stroke-width="2" marker-end="url(#sr-ah-n)"/>
+        <rect x="17" y="94" width="300" height="58" rx="8" fill="#fdf1f2" stroke="#cf222e" stroke-width="2" stroke-dasharray="5 4"/>
+        <text x="167" y="117" font-size="14" font-weight="650" text-anchor="middle">Loader reads one row per read</text>
+        <text x="167" y="137" font-size="13" fill="#3d4753" text-anchor="middle">many small reads from disk</text>
+        <line x1="167" y1="154" x2="167" y2="174" stroke="#5b6774" stroke-width="2" marker-end="url(#sr-ah-n)"/>
+        <rect x="17" y="176" width="300" height="46" rx="8" fill="#f4f6f9" stroke="#c3ccd6"/>
+        <text x="167" y="204" font-size="14" font-weight="650" text-anchor="middle">Day is ready after many reads</text>
+        <text x="0" y="250" font-size="13" font-weight="700" fill="#3d4753">Now</text>
+        <rect x="17" y="260" width="300" height="46" rx="8" fill="#f4f6f9" stroke="#c3ccd6"/>
+        <text x="167" y="288" font-size="14" font-weight="650" text-anchor="middle">Training asks for one day</text>
+        <line x1="167" y1="308" x2="167" y2="328" stroke="#5b6774" stroke-width="2" marker-end="url(#sr-ah-n)"/>
+        <rect x="17" y="330" width="300" height="58" rx="8" fill="#e3effc" stroke="#1163c0" stroke-width="2"/>
+        <text x="167" y="353" font-size="14" font-weight="650" text-anchor="middle">Loader reads one contiguous block</text>
+        <text x="167" y="373" font-size="13" fill="#3d4753" text-anchor="middle">one read per full day</text>
+        <line x1="167" y1="390" x2="167" y2="410" stroke="#5b6774" stroke-width="2" marker-end="url(#sr-ah-n)"/>
+        <rect x="17" y="412" width="300" height="46" rx="8" fill="#e3effc" stroke="#1163c0" stroke-width="2"/>
+        <text x="167" y="440" font-size="14" font-weight="650" text-anchor="middle">Day is ready after one read</text>
+      </g>
+    </svg>
+    <figcaption>Blue marks the changed step; the dashed red box is what the last report did. <a class="dl" href="https://example.com/pull/88">Pull request 88</a></figcaption>
+  </figure>
+</section>
 
+<section id="s2">
+  <h2><span class="n">2</span> The numbers that moved</h2>
+  <figure class="chart">
+    <svg class="wide" viewBox="0 0 960 150" role="img" aria-label="Full-day build time: 61 seconds at the last report, 2 seconds now">
+      <g fill="#1b2430">
+        <text x="0" y="18" font-size="14" font-weight="700">Full-day build time</text>
+        <line x1="150" y1="34" x2="150" y2="138" stroke="#8c96a3"/>
+        <text x="0" y="62" font-size="14" fill="#3d4753">Last report</text>
+        <rect x="150" y="42" width="640" height="26" rx="5" fill="#8c96a3"/>
+        <text x="802" y="61" font-size="14" font-weight="650">61 s</text>
+        <text x="0" y="122" font-size="14" fill="#3d4753">Now</text>
+        <rect x="150" y="102" width="21" height="26" rx="5" fill="#1163c0"/>
+        <text x="183" y="121" font-size="14" font-weight="650">2 s</text>
+      </g>
+    </svg>
+    <svg class="narrow" viewBox="0 0 334 130" role="img" aria-label="Full-day build time: 61 seconds at the last report, 2 seconds now">
+      <g fill="#1b2430" font-size="13">
+        <text x="0" y="14" font-weight="700">Full-day build time</text>
+        <text x="0" y="38" fill="#3d4753">Last report: 61 s</text>
+        <rect x="0" y="46" width="300" height="20" rx="4" fill="#8c96a3"/>
+        <text x="0" y="94" fill="#3d4753">Now: 2 s</text>
+        <rect x="0" y="102" width="10" height="20" rx="4" fill="#1163c0"/>
+      </g>
+    </svg>
+    <figcaption>Measured on the main host. <span class="dl-local">run summaries, read-only</span></figcaption>
+  </figure>
+</section>
+
+<section id="s3">
+  <h2><span class="n">3</span> What you need to know or decide</h2>
   <div class="answers">
     <div class="answer">
-      <p class="q">Checks behind the status</p>
-      <p class="a"><b>The main host passes its three runs.</b> The accuracy metric is unchanged.</p>
+      <p class="q">What holds</p>
+      <p class="a">The accuracy metric is unchanged on the main host.</p>
     </div>
     <div class="answer">
-      <p class="q">Top decisions for you</p>
-      <ol>
-        <li><b>Widen the measurement to the second host.</b> Optional: the change already runs on the main host.</li>
-        <li><b>Approve a cleanup of the scratch area.</b> The table below gives the reason.</li>
-      </ol>
-    </div>
-  </div>
-
-  <div class="bottom">
-    <b>No action needed now:</b> the chunk-size experiment needs no decision from you.
-  </div>
-
-  <div class="kpis">
-    <div class="kpi good">
-      <div class="kl">Full-day build time</div>
-      <div class="kv">2 s</div>
-      <div class="ks">Batched loader, one full training day. The baseline is in section 2.</div>
-    </div>
-    <div class="kpi ok">
-      <div class="kl">Open decisions</div>
-      <div class="kv">2</div>
-      <div class="ks">Listed under Top decisions for you.</div>
-    </div>
-    <div class="kpi warn">
-      <div class="kl">Blind spots</div>
-      <div class="kv">2</div>
-      <div class="ks">Listed in section 3.</div>
-    </div>
-    <div class="kpi bad">
-      <div class="kl">Failed runs</div>
-      <div class="kv">1 of 9</div>
-      <div class="ks">Run 4471; its record is in the appendix.</div>
+      <p class="q">What you decide</p>
+      <p class="a">Two items, in the table below, each with its deadline.</p>
     </div>
   </div>
 
@@ -195,76 +240,50 @@ GRAMMAR — sitrep page contract:
         <td data-h="Source"><a class="dl" href="https://example.com/tickets/1204">Ticket 1204</a></td>
       </tr>
       <tr>
-        <td data-h="Item and impact"><p><b>Run 4471 stopped.</b> Its cause is in section 3.</p></td>
+        <td data-h="Item and impact"><p><b>Run 4471 stopped.</b> Its record is in section 4.</p></td>
         <td data-h="What you need to do">Decide before the next run starts.</td>
         <td data-h="Source"><a class="dl" href="https://example.com/runs/4471">Run 4471 log</a></td>
       </tr>
     </tbody>
   </table>
   </div>
-</section>
 
-<section id="s2">
-  <h2><span class="n">2</span> Changes since the last report</h2>
+  <div class="bottom">
+    <b>No action needed now:</b> the chunk-size experiment needs no decision from you.
+  </div>
 
-  <figure class="chart" aria-label="Three work tracks: the last report's baseline against the current state">
-    <div class="track">
-      <div class="nm">Data loader</div>
-      <div class="chip"><small>Last report</small>one row per read, 61 s per day</div>
-      <div class="arr">-></div>
-      <div class="cur">
-        <div class="chip ok"><small>Now</small>one contiguous read per full day</div>
-        <div class="src"><a class="dl" href="https://example.com/pull/88">Pull request 88</a><span class="dl-local">run summaries, read-only</span></div>
-      </div>
-    </div>
-    <div class="track">
-      <div class="nm">Chunk-size experiment</div>
-      <div class="chip"><small>Last report</small>not started</div>
-      <div class="arr">-></div>
-      <div class="cur">
-        <div class="chip run"><small>Now</small>running on the main host; two of its five trials are done</div>
-        <div class="src"><a class="dl" href="https://example.com/experiments/chunk">Experiment record</a></div>
-      </div>
-    </div>
-    <div class="track">
-      <div class="nm">Second host</div>
-      <div class="chip same"><small>Last report</small>no measurement</div>
-      <div class="arr">-></div>
-      <div class="cur">
-        <div class="chip warn"><small>Now</small>still no measurement</div>
-        <div class="src"><span class="dl-local">host inventory, read-only</span></div>
-      </div>
-    </div>
-    <figcaption>Each row compares the last report's baseline with the current state. Green is merged or done, blue is running, red is stopped, amber is not yet verified, grey is unchanged.</figcaption>
-  </figure>
-</section>
-
-<section id="s3">
-  <h2><span class="n">3</span> Risks, inferences and blind spots</h2>
-  <p>Open judgments are listed below. Each one names the check that would settle it.</p>
   <ul>
     <li><span class="inf">Inference</span> The speedup comes from fewer disk seeks. Confidence: moderate.
-      <span class="check">Deciding check: rerun one day with the old loader and compare it with the baseline in section 2.</span></li>
-    <li><span class="inf">Inference</span> The second host, with its slower disk, shows the same gain. Confidence: low.
-      <span class="check">Deciding check: the batched run that decision 1 would schedule.</span></li>
-    <li><span class="inf">Inference</span> Run 4471 failed from scratch use alone. Confidence: high.
-      <a class="dl" href="https://example.com/runs/4471">Run 4471 log</a></li>
-    <li><span class="inf">Inference</span> The chunk-size experiment competes with the nightly job for the same machines. Confidence: moderate.
-      <span class="check">Deciding check: the scheduler queue for the two nights after the experiment starts.</span></li>
+      <span class="check">Deciding check: rerun one day with the old loader and compare it with the chart in section 2.</span></li>
   </ul>
 
   <div class="note">
     <b>Blind spots</b>
     <ul>
-      <li>The second host's scheduler log is not readable from this account.</li>
+      <li>The second host's scheduler log is not readable from this account, so the second host has no measurement.</li>
       <li>The team channel was read for the window only; direct messages were not read.</li>
     </ul>
   </div>
 </section>
 
 <section id="s4">
-  <h2><span class="n">4</span> Appendix (folded by default)</h2>
-  <p>The raw record of every run in the window, in time order. Read it when a row above needs its evidence.</p>
+  <h2><span class="n">4</span> Evidence (folded by default)</h2>
+  <details>
+    <summary>Changes: window, commits, files and the default</summary>
+    <ul>
+      <li class="it">Window 2026-12-01 to 2026-12-08, UTC. Read-only: repository, cluster logs and the team channel; no messages sent.</li>
+      <li class="it">Commits: <code>3f9e2ab</code> adds the contiguous read; <code>7c10d4e</code> makes it the default.</li>
+      <li class="it">Files: <code>loader/batched.py</code> and <code>config/loader.yaml</code>.</li>
+      <li class="it">Default: <code>USE_BATCHED_LOADER</code> is 1. Set it to 0 to return to the row reader.</li>
+    </ul>
+  </details>
+  <details>
+    <summary>Checks: test counts</summary>
+    <ul>
+      <li class="it">Unit tests: 41 of 41 pass.</li>
+      <li class="it">Integration checks: 6 of 6 pass.</li>
+    </ul>
+  </details>
   <details>
     <summary>Raw run record for the window</summary>
     <ol>
@@ -276,6 +295,6 @@ GRAMMAR — sitrep page contract:
 </section>
 
 </main>
-<footer>Sitrep example - read-only summary, no messages sent.</footer>
+<footer>Sitrep example.</footer>
 </body>
 </html>

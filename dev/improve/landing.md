@@ -464,7 +464,7 @@ A claim that both merges conflict on refuses when the round's conflict regions c
 A clean merge passes, and the check names it on stderr as `claim passed`.
 A claim that passes while origin/main's merge also conflicts on its path is named stale against origin/main in its `claim passed` line, with its claimant and path: its owner needs to rebase the claimant branch onto main.
 A generated lock file, such as `rust/Cargo.lock`, takes the merge test above like any other path, so a claim on it refuses only as that rule states, and a clean merge passes.
-For `rust/Cargo.lock`, this test does not decide whether the merged lock matches the Rust manifests. The CI `rust-test` job runs `cargo nextest run --locked --profile ci` (`.github/workflows/ci.yml:217`), and the landing gate waits for that run on the rebased head before the base moves (`rust/crates/runtime/tasks/src/land.rs:23-33`).
+For `rust/Cargo.lock`, this test does not decide whether the merged lock matches the Rust manifests. The CI `rust-test` job runs `cargo nextest run --locked --profile ci` (`.github/workflows/ci.yml:217`). The landing gate writes the rebased head without waiting for that run and reads it on the written commit, where a failure that the parent commit lacks is recorded as `ci-failed` (`rust/crates/runtime/tasks/src/land/post_merge.rs`).
 Other cases refuse, each named in the refusal, and none passes on an unknown result.
 Uncommitted work that origin does not carry refuses (`local-only`, three fields), because no merge can test work that no commit holds.
 A branch's commits that origin's copy of the branch does not hold (`local-only`, with the commit's id as a fourth field) are merge-tested on that commit, as an origin claim is.

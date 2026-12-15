@@ -1238,21 +1238,16 @@ struct QueueRemote {
   scripts: Mutex<HashMap<String, VecDeque<Vec<ObservedRun>>>>,
   failing: Mutex<HashMap<String, Vec<TestId>>>,
   reads: Mutex<HashMap<String, usize>>,
-  /// The tip of origin's main at each read of a sha, in read order: a read before the write sees the tip the write
-  /// replaces, and a read after it sees the sha.
-  main_at_reads: Mutex<HashMap<String, Vec<String>>>,
+  /// The tip of origin's main when each sha was first read, which tells whether the write came before the read.
+  main_at_first_read: Mutex<HashMap<String, String>>,
   /// The worktree that each CI read ran in: the landing's own git, read from the task venue it was given.
   worktrees: Mutex<Vec<PathBuf>>,
   work: PathBuf,
   /// The title and body the scripted draft PR holds; a read of PR text with none set fails.
   pr_text: Option<(String, String)>,
-  /// The message that every check-run read fails with once set.
+  /// The message that every check-run read fails with once set: GitHub refuses the reads after the write.
   observe_error: Mutex<Option<String>>,
-  /// The message that a check-run read fails with once set, when main holds the read's commit: GitHub refuses the reads
-  /// after the write.
-  observe_error_after_write: Mutex<Option<String>>,
-  /// Whether an unscripted commit's checks are still running once main holds it, so its observation waits until a stop
-  /// ends it.
+  /// Whether an unscripted commit's checks are still running, so its observation waits until a stop ends it.
   ci_pending: bool,
 }
 
@@ -1273,12 +1268,11 @@ impl QueueRemote {
       scripts: Mutex::new(HashMap::new()),
       failing: Mutex::new(HashMap::new()),
       reads: Mutex::new(HashMap::new()),
-      main_at_reads: Mutex::new(HashMap::new()),
+      main_at_first_read: Mutex::new(HashMap::new()),
       worktrees: Mutex::new(Vec::new()),
       work: work.to_path_buf(),
       pr_text: None,
       observe_error: Mutex::new(None),
-      observe_error_after_write: Mutex::new(None),
       ci_pending: false,
     }
   }
@@ -1286,11 +1280,6 @@ impl QueueRemote {
   /// Makes every check-run read fail with `message`, as a GitHub refusal would.
   fn fail_observation(&self, message: &str) {
     *self.observe_error.lock().expect("the observe lock") = Some(message.to_string());
-  }
-
-  /// Makes the check-run reads of a commit that main holds fail with `message`: the reads after the write.
-  fn fail_observation_after_write(&self, message: &str) {
-    *self.observe_error_after_write.lock().expect("the observe lock") = Some(message.to_string());
   }
 
   /// Scripts the check-run reads of `sha`: each read takes the next run list, and the last one repeats. A run's url
@@ -1316,32 +1305,35 @@ impl QueueRemote {
     self.reads.lock().expect("the reads lock").get(sha).copied().unwrap_or(0)
   }
 
-  /// The tip of origin's main at each read of `sha`, in read order.
-  fn main_at_reads_of(&self, sha: &str) -> Vec<String> {
-    self.main_at_reads.lock().expect("the main lock").get(sha).cloned().unwrap_or_default()
+  /// The tip of origin's main at the first read of `sha`.
+  fn main_at_first_read_of(&self, sha: &str) -> Option<String> {
+    self.main_at_first_read.lock().expect("the main lock").get(sha).cloned()
   }
 }
 
 impl LandRemote for QueueRemote {
   async fn observed_runs(&self, ctx: &TaskLanding, sha: &str) -> anyhow::Result<Option<Vec<ObservedRun>>> {
-    self.worktrees.lock().expect("the worktrees lock").push(ctx.worktree.clone());
-    let tip = git_async(&self.work, &["ls-remote", "origin", "refs/heads/main"]).await?;
-    let tip = tip.split_whitespace().next().unwrap_or_default().to_string();
-    let written = tip == sha;
-    self.main_at_reads.lock().expect("the main lock").entry(sha.to_string()).or_default().push(tip);
     if let Some(message) = self.observe_error.lock().expect("the observe lock").clone() {
       anyhow::bail!("{message}");
     }
-    if written && let Some(message) = self.observe_error_after_write.lock().expect("the observe lock").clone() {
-      anyhow::bail!("{message}");
+    self.worktrees.lock().expect("the worktrees lock").push(ctx.worktree.clone());
+    let count = {
+      let mut reads = self.reads.lock().expect("the reads lock");
+      let count = reads.entry(sha.to_string()).or_insert(0);
+      *count += 1;
+      *count
+    };
+    if count == 1 {
+      let tip = git_async(&self.work, &["ls-remote", "origin", "refs/heads/main"]).await?;
+      let tip = tip.split_whitespace().next().unwrap_or_default().to_string();
+      self.main_at_first_read.lock().expect("the main lock").insert(sha.to_string(), tip);
     }
-    *self.reads.lock().expect("the reads lock").entry(sha.to_string()).or_insert(0) += 1;
     let runs = {
       let mut scripts = self.scripts.lock().expect("the scripts lock");
       match scripts.get_mut(sha) {
         Some(reads) if reads.len() > 1 => reads.pop_front().expect("the script holds a read"),
         Some(reads) => reads.front().cloned().expect("the script holds a read"),
-        None if self.ci_pending && written => pending_runs(),
+        None if self.ci_pending => pending_runs(),
         None => synthetic_runs(&[]),
       }
     };
@@ -1752,12 +1744,54 @@ async fn a_landing_writes_main_while_the_landing_before_it_still_waits_for_its_c
   let (a_end, b_end, ()) = tokio::time::timeout(Duration::from_secs(60), async { tokio::join!(a_run, b_run, watch) })
     .await
     .expect("B writes while A's CI still runs, and both settle");
-  let main_at_reads = remote.main_at_reads_of(&sha_a);
-  assert_ne!(main_at_reads.first(), Some(&sha_a), "A's head is first read before its write");
-  assert!(main_at_reads.contains(&sha_a), "A's commit is read again after its write");
+  assert_eq!(remote.main_at_first_read_of(&sha_a).as_deref(), Some(sha_a.as_str()), "A's write came before its read");
   assert_eq!(landed_record(a_end, "A").state, STATE_LANDED);
   assert_eq!(landed_record(b_end, "B").state, STATE_LANDED);
   assert!(remote.reads_of(&sha_a) > 1, "A's CI was read again before it settled");
+}
+
+/// A queued head whose pull-request check is still running is written at once: the write does not wait for the check,
+/// the landing after it takes the turn and writes too, and the check is read again after the write until it concludes.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_queued_head_with_a_running_pull_request_check_writes_main_without_waiting_for_it() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  gated_repo(root.path(), "main");
+  let a_work = task_clone(root.path(), "task-a");
+  let b_work = task_clone(root.path(), "task-b");
+  let remote_work = task_clone(root.path(), "remote-work");
+  let home = root.path().join("home");
+  fs::create_dir_all(&home).expect("the home is created");
+  let a = venue(&a_work, "task-a", SESSION_A);
+  let b = venue(&b_work, "task-b", SESSION_B);
+  let (sha_a, sha_b) = (head(&a_work), head(&b_work));
+  write_landing_record(&a.session_dir, &queue_record(201, &sha_a)).expect("the landing record is written");
+  write_landing_record(&b.session_dir, &queue_record(202, &sha_b)).expect("the landing record is written");
+  let remote = QueueRemote::new(&remote_work);
+  // A's pull-request check is still running until the test concludes it, after B has written main.
+  remote.script(&sha_a, vec![synthetic_runs(&[synthetic_run("rust-test", "pull_request", None)])]);
+  let registry = RuntimeHooks::new();
+  let a_run = queued_landing(&a, &registry, &home, &sha_a, &remote, CADENCE);
+  let b_run = async {
+    // B enters the queue after A, so A holds the earlier place.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    queued_landing(&b, &registry, &home, &sha_b, &remote, CADENCE).await
+  };
+  let watch = async {
+    wait_until_on_main(&a_work, "task-b.txt").await;
+    remote.script(&sha_a, vec![synthetic_runs(&[])]);
+  };
+  let (a_end, b_end, ()) = tokio::time::timeout(Duration::from_secs(60), async { tokio::join!(a_run, b_run, watch) })
+    .await
+    .expect("A writes without waiting for its check, and B writes after it");
+  assert_eq!(
+    remote.main_at_first_read_of(&sha_a).as_deref(),
+    Some(sha_a.as_str()),
+    "A's first read comes after its write"
+  );
+  assert_eq!(landed_record(a_end, "A").state, STATE_LANDED);
+  assert_eq!(landed_record(b_end, "B").state, STATE_LANDED);
+  assert!(remote.reads_of(&sha_a) > 1, "A's check is read again after its write until it concludes");
 }
 
 /// Waits until origin's main holds a commit with the file `file`, polling it every 50 ms. A poll whose fetch fails is
@@ -2417,12 +2451,8 @@ async fn a_head_whose_workflow_does_not_parse_is_refused_before_its_write_to_mai
   assert!(cause.contains("is not valid YAML"), "the record names the unparseable workflow: {cause}");
 }
 
-const SESSION_INTEGRATION_REFUSED: &str = "00000000-0000-4000-8000-000000000031";
-const SESSION_INTEGRATION_UNREGISTERED: &str = "00000000-0000-4000-8000-000000000032";
-const SESSION_INTEGRATION_WAITS: &str = "00000000-0000-4000-8000-000000000033";
 const SESSION_INTEGRATION_INHERITED: &str = "00000000-0000-4000-8000-000000000034";
 const SESSION_INTEGRATION_NEW: &str = "00000000-0000-4000-8000-000000000035";
-const SESSION_INTEGRATION_READ_FAILS: &str = "00000000-0000-4000-8000-000000000036";
 
 /// Amends a task's one commit with the workflow `file` and the required list `required`.
 fn amend_head_workflow(work: &Path, file: &str, workflow: &str, required: &str) {
@@ -2470,15 +2500,9 @@ fn pull_request_only_runs(set: &[ObservedRun]) -> Vec<ObservedRun> {
   runs
 }
 
-/// A queued task whose head carries the Integration job. Its record names `head_pushed_at` when given, so a test can age
-/// the head's push past the land watch limit.
-async fn integration_task(root: &Path, session_id: &str, head_pushed_at: Option<&str>) -> (PathBuf, String) {
+/// A queued task whose head carries the Integration job.
+async fn integration_task(root: &Path, session_id: &str) -> (PathBuf, String) {
   let (home, _work, sha) = queued_task_changed(root, session_id, add_integration_job).await;
-  if let Some(pushed_at) = head_pushed_at {
-    let ctx = TaskLanding::load(&home, session_id).await.expect("the task session loads");
-    let record = LandingRecord { head_pushed_at: Some(pushed_at.to_string()), ..queue_record(701, &sha) };
-    write_landing_record(&ctx.session_dir, &record).expect("the landing record is written");
-  }
   (home, sha)
 }
 
@@ -2499,123 +2523,13 @@ fn integration_runs(set: &[ObservedRun]) -> Vec<ObservedRun> {
   runs
 }
 
-/// A head whose Integration check is still running at its write is refused before the write, and the refusal names the
-/// run. The head's push is older than the land watch limit, so the one read decides.
-#[tokio::test]
-#[ignore = "integration"]
-async fn a_head_whose_integration_check_is_still_running_is_refused_before_its_write_and_names_the_run() {
-  let root = tempfile::tempdir().expect("temporary directory is available");
-  let (home, sha) = integration_task(root.path(), SESSION_INTEGRATION_REFUSED, Some("2020-01-01T00:00:00Z")).await;
-  let ctx = TaskLanding::load(&home, SESSION_INTEGRATION_REFUSED).await.expect("the task session loads");
-  let outside = task_clone(root.path(), "outside");
-  let main_before = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
-  let remote = QueueRemote::new(&outside);
-  // CI is green, but both Integration jobs on the pull request are still running.
-  let running =
-    [synthetic_run("rust-integration", "pull_request", None), synthetic_run("node-integration", "pull_request", None)];
-  remote.script(&sha, vec![integration_runs(&running)]);
-
-  let end = tokio::time::timeout(
-    Duration::from_secs(60),
-    queued_landing(&ctx, &RuntimeHooks::new(), &home, &sha, &remote, CADENCE),
-  )
-  .await
-  .expect("the refusal comes within 60 s");
-
-  let cause = match end {
-    Err(error) => format!("{error:#}"),
-    Ok(_) => panic!("the landing is refused while the Integration check runs"),
-  };
-  assert!(cause.contains("rust-integration (pull_request)"), "the refusal names the check: {cause}");
-  assert!(
-    cause.contains("https://runs.example.test/rust-integration/pull_request"),
-    "the refusal names its run: {cause}"
-  );
-  assert!(cause.contains("node-integration (pull_request)"), "the refusal names the sibling job: {cause}");
-  assert!(
-    cause.contains("https://runs.example.test/node-integration/pull_request"),
-    "the refusal names the sibling run: {cause}"
-  );
-  let main_after = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
-  assert_eq!(main_after, main_before, "main is untouched");
-  let stored = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
-  assert_eq!(stored.state, STATE_LANDING_ERROR, "the stored record is not waiting");
-  assert_eq!(stored.pushed_at, None, "nothing reached main");
-  assert!(stored.error.unwrap_or_default().contains("rust-integration (pull_request)"), "the record names the check");
-  assert!(scratch_worktrees(&home).is_empty(), "the scratch worktree is removed: {:?}", scratch_worktrees(&home));
-}
-
-/// A head whose required Integration check has no run on its pull request is refused once its push is older than the
-/// not-started bound, and the refusal names the check as not started.
-#[tokio::test]
-#[ignore = "integration"]
-async fn a_head_whose_integration_check_has_no_run_is_refused_as_not_started() {
-  let root = tempfile::tempdir().expect("temporary directory is available");
-  let (home, sha) = integration_task(root.path(), SESSION_INTEGRATION_UNREGISTERED, Some("2020-01-01T00:00:00Z")).await;
-  let ctx = TaskLanding::load(&home, SESSION_INTEGRATION_UNREGISTERED).await.expect("the task session loads");
-  let outside = task_clone(root.path(), "outside");
-  let remote = QueueRemote::new(&outside);
-  let without_pr_run: Vec<ObservedRun> = integration_runs(&[])
-    .into_iter()
-    .filter(|run| !(run.name == "rust-integration" && run.event.as_deref() == Some("pull_request")))
-    .collect();
-  remote.script(&sha, vec![without_pr_run]);
-
-  let end = tokio::time::timeout(
-    Duration::from_secs(60),
-    queued_landing(&ctx, &RuntimeHooks::new(), &home, &sha, &remote, CADENCE),
-  )
-  .await
-  .expect("the refusal comes within 60 s");
-
-  let cause = match end {
-    Err(error) => format!("{error:#}"),
-    Ok(_) => panic!("the landing is refused while the Integration check has no run"),
-  };
-  assert!(cause.contains("rust-integration (pull_request) not started"), "the refusal names the check: {cause}");
-  let stored = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
-  assert_eq!(stored.state, STATE_LANDING_ERROR, "the stored record is not waiting");
-  assert_eq!(stored.pushed_at, None, "nothing reached main");
-}
-
-/// A head whose Integration check is still running waits for its conclusion before the write. The write follows the read
-/// that sees the check concluded, and the landing ends `landed`.
-#[tokio::test]
-#[ignore = "integration"]
-async fn a_head_whose_integration_check_is_still_running_is_written_once_it_concludes() {
-  let root = tempfile::tempdir().expect("temporary directory is available");
-  let (home, sha) = integration_task(root.path(), SESSION_INTEGRATION_WAITS, None).await;
-  let ctx = TaskLanding::load(&home, SESSION_INTEGRATION_WAITS).await.expect("the task session loads");
-  let outside = task_clone(root.path(), "outside");
-  let remote = QueueRemote::new(&outside);
-  let running = synthetic_run("rust-integration", "pull_request", None);
-  let green = synthetic_run("rust-integration", "pull_request", Some("success"));
-  remote.script(
-    &sha,
-    vec![
-      integration_runs(std::slice::from_ref(&running)),
-      integration_runs(std::slice::from_ref(&running)),
-      integration_runs(std::slice::from_ref(&green)),
-    ],
-  );
-
-  let record = land_scripted(&home, &ctx, &sha, &remote).await;
-
-  assert_eq!(record.state, STATE_LANDED);
-  // Reads 0 and 1 saw the check running and read 2 saw it concluded, so the write follows read 2 and read 3 is the
-  // observation after the write.
-  let first_on_main = remote.main_at_reads_of(&sha).iter().position(|tip| tip == &sha);
-  assert_eq!(first_on_main, Some(3), "the write came after the read that saw the check concluded");
-  assert_eq!(main_tip(&outside).await, sha, "main holds the head");
-}
-
 /// The Integration check fails the same test on the head and on its parent: the failure is inherited, the head lands, and
 /// no failure is new.
 #[tokio::test]
 #[ignore = "integration"]
 async fn an_integration_failure_the_parent_also_had_is_inherited() {
   let root = tempfile::tempdir().expect("temporary directory is available");
-  let (home, sha) = integration_task(root.path(), SESSION_INTEGRATION_INHERITED, None).await;
+  let (home, sha) = integration_task(root.path(), SESSION_INTEGRATION_INHERITED).await;
   let ctx = TaskLanding::load(&home, SESSION_INTEGRATION_INHERITED).await.expect("the task session loads");
   let outside = task_clone(root.path(), "outside");
   let base = git_async(&outside, &["rev-parse", "origin/main"]).await.expect("the parent reads");
@@ -2641,7 +2555,7 @@ async fn an_integration_failure_the_parent_also_had_is_inherited() {
 #[ignore = "integration"]
 async fn an_integration_failure_only_the_head_has_is_new() {
   let root = tempfile::tempdir().expect("temporary directory is available");
-  let (home, sha) = integration_task(root.path(), SESSION_INTEGRATION_NEW, None).await;
+  let (home, sha) = integration_task(root.path(), SESSION_INTEGRATION_NEW).await;
   let ctx = TaskLanding::load(&home, SESSION_INTEGRATION_NEW).await.expect("the task session loads");
   let outside = task_clone(root.path(), "outside");
   let remote = QueueRemote::new(&outside);
@@ -2742,32 +2656,6 @@ async fn a_pull_request_only_red_is_not_cleared_by_a_later_main_commit_that_pass
   assert_eq!(new_failure_names(&remote, &ctx, &record).await, vec![named("key-file-growth", None)]);
 }
 
-/// A check-run read that fails before the write stops the landing with its error, and the head is not written.
-#[tokio::test]
-#[ignore = "integration"]
-async fn a_failed_check_run_read_before_the_write_stops_the_landing_with_its_error() {
-  let root = tempfile::tempdir().expect("temporary directory is available");
-  let (home, sha) = integration_task(root.path(), SESSION_INTEGRATION_READ_FAILS, None).await;
-  let ctx = TaskLanding::load(&home, SESSION_INTEGRATION_READ_FAILS).await.expect("the task session loads");
-  let outside = task_clone(root.path(), "outside");
-  let main_before = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
-  let remote = QueueRemote::new(&outside);
-  remote.fail_observation("GitHub refused the check-run read");
-
-  let end = queued_landing(&ctx, &RuntimeHooks::new(), &home, &sha, &remote, CADENCE).await;
-
-  let cause = match end {
-    Err(error) => format!("{error:#}"),
-    Ok(_) => panic!("the landing stops on the read's error"),
-  };
-  assert!(cause.contains("GitHub refused the check-run read"), "the landing names the read's error: {cause}");
-  let main_after = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
-  assert_eq!(main_after, main_before, "main is untouched");
-  let stored = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
-  assert_eq!(stored.state, STATE_LANDING_ERROR, "the stored record is not waiting");
-  assert_eq!(stored.pushed_at, None, "nothing reached main");
-}
-
 /// A write that reached main whose observation then fails ends in a `landing-error` record that names the cause: main
 /// holds the commit, and the record does not stay `waiting`.
 #[tokio::test]
@@ -2778,7 +2666,7 @@ async fn a_failed_observation_after_the_write_ends_in_a_landing_error_that_names
   let ctx = TaskLanding::load(&home, SESSION_OBSERVE_FAILS).await.expect("the task session loads");
   let outside = task_clone(root.path(), "outside");
   let remote = QueueRemote::new(&outside);
-  remote.fail_observation_after_write("GitHub refused the check-run read");
+  remote.fail_observation("GitHub refused the check-run read");
 
   let end = queued_landing(&ctx, &RuntimeHooks::new(), &home, &sha, &remote, CADENCE).await;
 
@@ -2806,7 +2694,7 @@ async fn a_failed_observation_of_a_rebased_write_ends_in_a_stored_landing_error_
   let outside = task_clone(root.path(), "outside");
   push_main_commit(&outside).await.expect("the other landing moves main");
   let remote = QueueRemote::new(&outside);
-  remote.fail_observation_after_write("GitHub refused the check-run read");
+  remote.fail_observation("GitHub refused the check-run read");
 
   let end = queued_landing(&ctx, &RuntimeHooks::new(), &home, &sha, &remote, CADENCE).await;
 

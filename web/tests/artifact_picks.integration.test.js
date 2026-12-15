@@ -40,6 +40,7 @@ const test = require('node:test');
 
 const {iconTable, iconTableScript, ARTIFACT_COMMENTS_PARTS} = require('./lib/static_sources');
 const {launchChrome, stopChrome} = require('./lib/browser_driver');
+const {until} = require('./session_page_fixture');
 const {
   EXPANDED_SHEET,
   assertControlsReceivePointer,
@@ -167,11 +168,7 @@ async function openPage(cdp, url, viewport, ready) {
     if (viewport.touch) await page.send('Emulation.setTouchEmulationEnabled', {enabled: true, maxTouchPoints: 1});
   }
   await page.send('Page.navigate', {url});
-  const deadline = Date.now() + 15000;
-  while (!(await page.evaluate(ready))) {
-    if (Date.now() > deadline) throw new Error('timed out waiting for the tray');
-    await sleep(50);
-  }
+  await until(() => page.evaluate(ready), 'the tray', 15000);
   return page;
 }
 
@@ -979,10 +976,8 @@ const HIT_LIST_SHOWN = '(() => { const list = document.querySelector(".__cbc-tra
   ' return !!list && list.getClientRects().length > 0; })()';
 
 async function waitForSelector(page, selector) {
-  for (let waited = 0; !(await page.evaluate(`!!document.querySelector(${JSON.stringify(selector)})`)); waited += 50) {
-    assert.ok(waited < 3000, `${selector} appears`);
-    await sleep(50);
-  }
+  const present = `!!document.querySelector(${JSON.stringify(selector)})`;
+  await until(() => page.evaluate(present), selector, 3000);
 }
 
 // Types one comment on the anchor `mark` with real pointer input: a press on the anchor opens the composer, the text

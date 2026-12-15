@@ -278,8 +278,9 @@ async function openPage(cdp, url, {width, height, touch = false}) {
   return page;
 }
 
-async function until(check, what) {
-  const deadline = Date.now() + 20000;
+// Polls `check` until it is true; throws `timed out waiting for <what>` once timeoutMs has passed.
+async function until(check, what, timeoutMs = 20000) {
+  const deadline = Date.now() + timeoutMs;
   while (!(await check())) {
     if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
     await new Promise((resolve) => setTimeout(resolve, 50));

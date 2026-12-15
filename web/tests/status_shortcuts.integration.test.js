@@ -44,6 +44,7 @@ const test = require('node:test');
 
 const {iconTableScript} = require('./lib/static_sources');
 const {launchChrome, stopChrome} = require('./lib/browser_driver');
+const {until} = require('./session_page_fixture');
 
 const WEB_DIR = path.join(__dirname, '..');
 const PARENT = 'parent-session';
@@ -197,25 +198,15 @@ async function openPage(cdp, url) {
   await page.send('Page.enable');
   await page.send('Runtime.enable');
   await page.send('Page.navigate', {url});
-  const deadline = Date.now() + 15000;
   const wired = 'typeof window.__status === "object" && typeof window.__status.openSessionStatusPanel === "function"';
-  while (!(await page.evaluate(wired))) {
-    if (Date.now() > deadline) {
-      throw new Error('timed out waiting for the status panel module to wire openSessionStatusPanel');
-    }
-    await sleep(50);
-  }
+  await until(() => page.evaluate(wired), 'the status panel module to wire openSessionStatusPanel', 15000);
   return page;
 }
 
 // Waits until the status read has answered and the own item's checkbox is on the page.
 async function waitForCheckbox(page) {
-  const deadline = Date.now() + 15000;
   const ready = 'document.querySelectorAll("[data-waiting-item] [data-done-check]").length === 1';
-  while (!(await page.evaluate(ready))) {
-    if (Date.now() > deadline) throw new Error('timed out waiting for the own done checkbox');
-    await sleep(50);
-  }
+  await until(() => page.evaluate(ready), 'the own done checkbox', 15000);
 }
 
 // The window a check runs at unless it names one: a desktop window or a phone, each with its input mode. A window is a
@@ -293,13 +284,9 @@ function clickButton(page, region, label) {
 async function reloadPage(page) {
   await page.evaluate('window.__beforeReload = true');
   await page.send('Page.reload');
-  const deadline = Date.now() + 15000;
   const reloaded = 'typeof window.__beforeReload === "undefined" && typeof window.__status === "object"'
     + ' && typeof window.__status.openSessionStatusPanel === "function"';
-  while (!(await page.evaluate(reloaded))) {
-    if (Date.now() > deadline) throw new Error('timed out waiting for the reloaded status panel module');
-    await sleep(50);
-  }
+  await until(() => page.evaluate(reloaded), 'the reloaded status panel module', 15000);
 }
 
 const OWN_ITEM = '[data-waiting-item]';
@@ -307,6 +294,35 @@ const LIST = '[data-shortcut-target="list"]';
 const NOW = '[data-status-row="now"]';
 const ITEM_BUTTONS = `${OWN_ITEM} [data-shortcut-target="item"]`;
 const ITEM_BUTTON_MARKS = `${ITEM_BUTTONS} [data-shortcut-label], ${ITEM_BUTTONS} [data-sent-mark]`;
+
+// A local page's navigation answers well inside this bound; the keyring stall measured on host3 is about 25 s.
+const PROMPT_NAVIGATE_MS = 5000;
+
+// Fails when the test browser's first page request waits on the desktop keyring: the launch then leaves the navigation
+// unanswered for about 25 s on each page load, and every page-opening test pays that wait.
+test('a local page answers its navigation at once in the test browser', async () => {
+  const {server, base} = await serve('<!doctype html><title>load</title>');
+  const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'status-shortcuts-load-'));
+  let chrome = null;
+  try {
+    chrome = await launchChrome(profileDir, null);
+    const {Page} = await import('../../dev/poor-network/chrome.mjs');
+    const {targetId} = await chrome.cdp.send('Target.createTarget', {url: 'about:blank'});
+    const {sessionId} = await chrome.cdp.send('Target.attachToTarget', {targetId, flatten: true});
+    const page = new Page(chrome.cdp, sessionId, targetId);
+    await page.send('Page.enable');
+    const started = Date.now();
+    await page.send('Page.navigate', {url: `${base}${PAGE_PATH}`});
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed < PROMPT_NAVIGATE_MS,
+      `Page.navigate to a local page took ${elapsed} ms, over ${PROMPT_NAVIGATE_MS} ms`);
+  } finally {
+    if (chrome) stopChrome(chrome);
+    server.closeAllConnections();
+    server.close();
+    fs.rmSync(profileDir, {recursive: true, force: true});
+  }
+});
 
 test('Explain waits its undo window; Undo sends nothing; the send is one message in the section 3 format', async () => {
   await withStatusPanel(async (page) => {
@@ -670,11 +686,8 @@ test('a window narrower than any listed size wraps the touch actions group insid
 
 // Waits until the page holds the selector, or throws after the timeout.
 async function waitForSelector(page, selector, timeoutMs = 5000) {
-  const deadline = Date.now() + timeoutMs;
-  while (!(await page.evaluate(`document.querySelector(${JSON.stringify(selector)}) !== null`))) {
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${selector}`);
-    await sleep(50);
-  }
+  const present = `document.querySelector(${JSON.stringify(selector)}) !== null`;
+  await until(() => page.evaluate(present), selector, timeoutMs);
 }
 
 // A press and its release that straddle a status read. The clicks go in through the browser's input path, so the page

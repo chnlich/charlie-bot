@@ -213,6 +213,7 @@
       trayTriggers = records;
       disarmAllCancels();
       trayKnownStatus = statusFromTriggers(records);
+      storePieceCopy('/api/sessions/' + sessionId + '/pending-triggers', records);
     } catch (err) {
       console.error('pending-triggers fetch failed:', err);
       return;
@@ -245,6 +246,16 @@
       disarmAllCancels();
     }
     fetchAndRenderTray(sessionId);
+  }
+
+  // A warm open paints the records the page stored for this session (offline-shell-pieces.js) in the open's own run,
+  // as a fetch's records would paint them. The open's render names the session first; the live fetch replaces these.
+  function renderStoredPendingTriggers(sessionId, records) {
+    if (traySessionId !== sessionId) return;
+    trayTriggers = records;
+    disarmAllCancels();
+    trayKnownStatus = statusFromTriggers(records);
+    renderTray();
   }
 
   // The status poll's handoff (applySessionStatus): refetch only when the
@@ -330,6 +341,7 @@
 
   Chat.wire({
     renderPendingTriggersTray,
+    renderStoredPendingTriggers,
     setSessionPendingTriggerTrayStatus,
     togglePendingTriggersTray,
     expandPendingTriggersTray,

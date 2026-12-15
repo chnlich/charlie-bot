@@ -66,10 +66,23 @@ pub trait TasteHooks: Send + Sync {
   ) -> anyhow::Result<Option<String>>;
 }
 
-/// The artifacts package's reader of a page's open forks.
+/// One answer the approver marked on a page: the question of a resolved fork and the text of its answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApproverAnswer {
+  /// The fork's question, whitespace collapsed.
+  pub question: String,
+  /// The text of the fork's `p.resolved` that carries the approver's answer marker, whitespace collapsed.
+  pub answer: String,
+}
+
+/// The artifacts package's reader of a page's open forks, settled lines and approver answers.
 pub trait PageForksReader: Send + Sync {
   /// The normalized question of each open fork of `page`, in page order.
   fn open_fork_questions(&self, page: &Path) -> anyhow::Result<Vec<String>>;
+  /// The normalized text of each line of the page's settled block (`details#settled`), in page order.
+  fn settled_lines(&self, page: &Path) -> anyhow::Result<Vec<String>>;
+  /// The answers the approver marked on the page's resolved forks, in page order.
+  fn approver_answers(&self, page: &Path) -> anyhow::Result<Vec<ApproverAnswer>>;
 }
 
 /// The registry's page-forks reader, looked up by a check only when the check reads a page's open forks. `RuntimeHooks`

@@ -46,17 +46,57 @@ fn assert_carries(text: &str, phrases: &[&str], place: &str) {
 }
 
 #[test]
-fn action_boundaries_settles_a_reversible_question_by_a_clearly_matching_row() {
+fn action_boundaries_settles_a_reversible_question_by_its_matching_rows_and_earlier_answers() {
   let section = squeeze(&action_boundaries_section());
   assert_carries(
     &section,
     &[
       "When a question is reversible",
-      "an active row in the taste store clearly matches its situation",
-      "without conflicting with another active row",
-      "settle the question directly by that row's chosen option",
+      "at least one matching row or earlier answer exists",
+      "every matching row and earlier answer points to one option",
+      "settle the question directly by that option",
     ],
     "Action Boundaries",
+  );
+}
+
+#[test]
+fn action_boundaries_defines_a_row_and_an_earlier_answer_as_matching_a_question() {
+  let section = squeeze(&action_boundaries_section());
+  assert_carries(
+    &section,
+    &[
+      "An active row in the taste store matches a question when the row's situation contains the step that the question decides",
+      "An earlier answer matches a question when the user answered the same step on an earlier page of the line",
+      "in a resolved item marked `data-approver-answer` whose approver is the user",
+    ],
+    "Action Boundaries",
+  );
+}
+
+#[test]
+fn action_boundaries_records_an_earlier_answer_and_keeps_a_parent_approved_user_question_open() {
+  let section = squeeze(&action_boundaries_section());
+  assert_carries(
+    &section,
+    &[
+      "When a page holds a question that an earlier answer settles, record it as the user's answer",
+      "When a parent node approves a page, an uncovered question that only the user makes stays open until the user answers it",
+    ],
+    "Action Boundaries",
+  );
+}
+
+#[test]
+fn session_history_answers_a_question_about_past_work_from_the_precedents_before_the_code() {
+  let history = squeeze(&section(&repo_file("prompts/master.md"), "## Session History"));
+  assert_carries(
+    &history,
+    &[
+      "When the user asks how something was done before, answer first from the matching active taste rows and the earlier answers on the pages of this session and its parent sessions",
+      "Then read the code. Name each place where the code departs from them.",
+    ],
+    "the Session History section",
   );
 }
 
@@ -80,7 +120,7 @@ fn the_settled_choice_names_its_t_id_and_its_undo_reply_in_the_reply_or_report()
   assert_carries(
     &section,
     &[
-      "State the chosen option, the matching `T<id>` with its gloss (Naming), and how the user undoes the choice",
+      "State the chosen option, each matching `T<id>` with its gloss (Naming) or the earlier answer, and how the user undoes the choice",
       "in one concise line in the reader's own everyday words",
       "and not a fixed reply phrase",
       "in the settled block (`details#settled`",
@@ -114,7 +154,8 @@ fn the_keep_with_the_user_list_holds_its_three_kinds() {
     &["high-consequence step above", "resident memory assigns to the user", "explicit approval that a rule requires"],
     &["only the user has", "the review of a delivered product", "whether to pursue an open cause", "Waiting on you"],
     &[
-      "matching active rows disagree",
+      "matching active rows or earlier answers disagree",
+      "the recommended option departs from a matching row or earlier answer",
       "no reversible non-waiting option exists for a `This should not be a question` entry",
       "a matching row outside such an entry chose to wait for the user",
     ],
@@ -208,7 +249,7 @@ fn the_three_shorthand_kinds_are_defined_once_in_naming() {
 fn the_pointers_do_not_restate_the_contract() {
   for file in ["skills/plan-approval/SKILL.md", "prompts/web_reply.md"] {
     let text = squeeze(&repo_file(file));
-    for phrase in ["clearly matches its situation", "settle the question directly by that row's chosen option"] {
+    for phrase in ["clearly matches its situation", "settle the question directly by that option"] {
       assert!(!text.contains(phrase), "{file} restates the contract: `{phrase}` belongs only in prompts/master.md");
     }
   }

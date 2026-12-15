@@ -14,13 +14,15 @@ use std::sync::LazyLock;
 use charliebot_tasks::verify_trailer::VERIFY_RESULT_TRAILER_PATTERN;
 use regex::Regex;
 
+use crate::fork_tag::{self, Kind};
+
 /// The verdicts a verify line may carry.
 const VERDICTS: [&str; 4] = ["confirmed", "mismatch", "mismatch-approval", "unverifiable"];
 
 /// The category words that a taste finding's line names.
 const OMITTED: &str = "omitted-taste";
 const SETTLED: &str = "settled-by-taste";
-const HIGH_CONSEQUENCE: &str = "high-consequence";
+const STAYS_WITH_USER: &str = "stays-with-user";
 const UNCOVERED: &str = "uncovered";
 
 static TRAILER: LazyLock<Regex> = LazyLock::new(|| {
@@ -44,7 +46,7 @@ pub enum Verdict {
 pub enum Category {
   SettledByTaste,
   OmittedTaste,
-  HighConsequence,
+  StaysWithUser,
   Uncovered,
 }
 
@@ -66,7 +68,7 @@ impl Line {
 
   /// Whether the line reports a precedent the page leaves out of an open decision: its gate needs the precedent cited.
   pub fn omits_precedent(&self) -> bool {
-    self.is_mismatch() && matches!(self.category, Category::OmittedTaste | Category::HighConsequence)
+    self.is_mismatch() && matches!(self.category, Category::OmittedTaste | Category::StaysWithUser)
   }
 
   /// Whether the line settles an open decision by a precedent, so the page must no longer hold that decision open.
@@ -113,10 +115,14 @@ pub fn parse(text: &str) -> Result<Vec<Line>, String> {
       return Err(format!("a taste-match decision is unverifiable: {line}"));
     }
     let category = category_of(fields[2], line)?;
-    let valid_verdict = match category {
-      Category::SettledByTaste | Category::OmittedTaste => verdict == Verdict::Mismatch,
-      Category::HighConsequence => verdict != Verdict::Unverifiable,
-      Category::Uncovered => matches!(verdict, Verdict::Confirmed | Verdict::Mismatch),
+    let settled = fork_tag::tags_in(fields[1]).iter().any(|(kind, _)| *kind == Kind::Settled);
+    let valid_verdict = match (settled, category) {
+      // A settled line that the page settles by a precedent is confirmed; any other settled line is a mismatch.
+      (true, Category::SettledByTaste) => verdict == Verdict::Confirmed,
+      (true, _) => verdict == Verdict::Mismatch,
+      (false, Category::SettledByTaste | Category::OmittedTaste) => verdict == Verdict::Mismatch,
+      (false, Category::StaysWithUser) => verdict != Verdict::Unverifiable,
+      (false, Category::Uncovered) => matches!(verdict, Verdict::Confirmed | Verdict::Mismatch),
     };
     if !valid_verdict {
       return Err(format!("the verdict contradicts the {} category: {line}", category_name(category)));
@@ -172,7 +178,7 @@ fn category_of(anchor: &str, line: &str) -> Result<Category, String> {
   let categories = [
     (SETTLED, Category::SettledByTaste),
     (OMITTED, Category::OmittedTaste),
-    (HIGH_CONSEQUENCE, Category::HighConsequence),
+    (STAYS_WITH_USER, Category::StaysWithUser),
     (UNCOVERED, Category::Uncovered),
   ];
   let found: Vec<Category> =
@@ -188,7 +194,7 @@ fn category_name(category: Category) -> &'static str {
   match category {
     Category::SettledByTaste => SETTLED,
     Category::OmittedTaste => OMITTED,
-    Category::HighConsequence => HIGH_CONSEQUENCE,
+    Category::StaysWithUser => STAYS_WITH_USER,
     Category::Uncovered => UNCOVERED,
   }
 }
@@ -243,6 +249,36 @@ mod tests {
   }
 
   #[test]
+  fn a_settled_line_is_confirmed_only_when_a_precedent_settles_it() {
+    let settled = "confirmed | [S1] Which store? | settled-by-taste; T507 | one row matches\nRESULT: clean";
+    assert!(
+      parse(settled).expect("a settled line the precedent settles").iter().all(|line| line.claim.contains("[S1]"))
+    );
+    let moved =
+      "mismatch | [S1] Which store? | stays-with-user; T507 | the step is a boundary\nRESULT: 1 mismatch (0 approval)";
+    assert_eq!(parse(moved).expect("a settled line that is not settleable").len(), 1);
+    let kept = "confirmed | [S1] Which store? | stays-with-user; T507 | the step is a boundary\nRESULT: clean";
+    assert!(parse(kept).unwrap_err().contains("contradicts the stays-with-user category"));
+    let uncovered = "confirmed | [S1] Which store? | uncovered; none | no row matches\nRESULT: clean";
+    assert!(parse(uncovered).unwrap_err().contains("contradicts the uncovered category"));
+  }
+
+  #[test]
+  fn an_earlier_answer_anchor_pairs_with_the_verdict_of_its_kind() {
+    let open = "mismatch | [F1] Which store? | settled-by-taste; A1 | the earlier answer settles it\n\
+                RESULT: 1 mismatch (0 approval)";
+    let open_line = parse(open).expect("an open decision that an earlier answer settles");
+    assert_eq!(open_line[0].anchor, "settled-by-taste; A1");
+    let settled = "confirmed | [S1] Which store? | settled-by-taste; A1 | the earlier answer settles it\nRESULT: clean";
+    assert!(parse(settled).is_ok());
+    let stays = "confirmed | [F1] Which store? | stays-with-user; A1 | a boundary applies\nRESULT: clean";
+    assert!(parse(stays).is_ok());
+    let confirmed_open =
+      "confirmed | [F1] Which store? | settled-by-taste; A1 | the earlier answer settles it\nRESULT: clean";
+    assert!(parse(confirmed_open).unwrap_err().contains("contradicts the settled-by-taste category"));
+  }
+
+  #[test]
   fn a_clean_trailer_under_a_mismatch_is_refused() {
     let report = format!("{CONFIRMED}\nmismatch | Q | omitted-taste; T901 | a precedent applies\nRESULT: clean");
     assert!(parse(&report).unwrap_err().contains("contradicts 1 mismatch"));
@@ -275,7 +311,7 @@ mod tests {
   #[test]
   fn counted_trailers_must_match_the_lines() {
     let good = "mismatch | Q | omitted-taste; T1652 | a precedent applies\n\
-                mismatch-approval | R | high-consequence; T2 | a boundary applies\n\
+                mismatch-approval | R | stays-with-user; T2 | a boundary applies\n\
                 RESULT: 2 mismatches (1 approval)";
     assert_eq!(parse(good).expect("counts agree").len(), 2);
     let wrong = "mismatch | Q | omitted-taste; T1652 | a precedent applies\nRESULT: 2 mismatches (0 approval)";
@@ -336,7 +372,7 @@ mod tests {
 
   #[test]
   fn a_category_missing_from_the_anchor_is_refused_even_when_a_later_pipe_holds_one() {
-    let report = "confirmed | Q | fork B | high-consequence; T1691 | rationale\nRESULT: clean";
+    let report = "confirmed | Q | fork B | stays-with-user; T1691 | rationale\nRESULT: clean";
     assert!(parse(report).unwrap_err().contains("names no decision category"));
   }
 

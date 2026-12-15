@@ -95,10 +95,7 @@ fn part_name(tag: &str, classes: &[&str]) -> String {
 /// The one settled-block problem of the page, or `None` when the page has no settled block or the block passes. The
 /// reasons join into one line, which starts with the block's name.
 fn settled_block_problem(nodes: &[Element], precedent_ids: &dyn Fn(&str) -> BTreeSet<String>) -> Option<String> {
-  let blocks: Vec<usize> = find(nodes, 0, "details", &[])
-    .into_iter()
-    .filter(|&block| nodes[block].attrs.get("id").and_then(Option::as_deref) == Some(SETTLED_BLOCK_ID))
-    .collect();
+  let blocks = settled_blocks(nodes);
   let &block = blocks.first()?;
   let mut reasons = Vec::new();
   if blocks.len() > 1 {
@@ -122,6 +119,26 @@ fn settled_block_problem(nodes: &[Element], precedent_ids: &dyn Fn(&str) -> BTre
     }
   }
   (!reasons.is_empty()).then(|| format!("details#settled {}", reasons.join("; ")))
+}
+
+/// The settled blocks of the page, in page order: each `details` element whose id is the settled block's.
+fn settled_blocks(nodes: &[Element]) -> Vec<usize> {
+  find(nodes, 0, "details", &[])
+    .into_iter()
+    .filter(|&block| nodes[block].attrs.get("id").and_then(Option::as_deref) == Some(SETTLED_BLOCK_ID))
+    .collect()
+}
+
+/// The collapsed text of each line of the page's settled block, in page order. The block is the page's first settled
+/// block; a page with none has no lines.
+pub(crate) fn settled_lines(nodes: &[Element]) -> Vec<String> {
+  let Some(&block) = settled_blocks(nodes).first() else {
+    return Vec::new();
+  };
+  find(nodes, block, "li", &[])
+    .into_iter()
+    .map(|item| str_methods::collapse_whitespace(&element_text(nodes, item)))
+    .collect()
 }
 
 /// The collapsed text of a section's first h2, or `<unnamed section>` when the section has none.

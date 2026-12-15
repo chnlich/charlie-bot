@@ -10,7 +10,7 @@ use charliebot_store::metadata::{TASK_TYPE_FIELD, TaskType};
 use charliebot_store::{ChatEvent, Store, layout};
 use serde_json::Value;
 
-use crate::fork_tag;
+use crate::fork_tag::{self, Kind};
 
 /// The scope line that marks a delegation as a taste-match check.
 pub(crate) const SCOPE_LINE: &str = "Scope: taste-match.";
@@ -30,22 +30,24 @@ pub struct ChildReport {
   pub timestamp: Option<String>,
 }
 
-/// One taste-match check that the session delegated: the child, its first run, the open forks its spec checked, and
-/// its report once the child has reported.
+/// One taste-match check that the session delegated: the child, its first run, the items its spec checked, and its
+/// report once the child has reported.
 #[derive(Debug, Clone)]
 pub struct TasteCheck {
   pub child: String,
   pub run: Option<String>,
-  /// The normalized question of each checked open fork, without its tag. In a spec that tags its forks, `checked[k]` is
-  /// the fork tagged `[F{k+1}]`.
+  /// The normalized question of each checked open fork, without its tag. `checked[k]` is the fork tagged `[F{k+1}]`.
   pub checked: Vec<String>,
+  /// The normalized text of each checked settled line, without its tag. `settled[k]` is the line tagged `[S{k+1}]`.
+  pub settled: Vec<String>,
   pub report: Option<ChildReport>,
 }
 
 impl TasteCheck {
-  /// Whether the check's spec lists every one of `questions`.
-  pub fn covers(&self, questions: &[String]) -> bool {
-    questions.iter().all(|question| self.checked.contains(question))
+  /// Whether the check's spec lists every one of the open forks `open` and every settled line `settled`.
+  pub fn covers(&self, open: &[String], settled: &[String]) -> bool {
+    open.iter().all(|question| self.checked.contains(question))
+      && settled.iter().all(|line| self.settled.contains(line))
   }
 
   /// Whether the check is still running or has completed. A failed check is not reusable.
@@ -85,6 +87,21 @@ pub fn session_events_of(
   Ok(events)
 }
 
+/// The open-decision questions and the settled-line texts that a spec's `### Items Checked` section lists, each without
+/// its tag and normalized. A listed item with no tag is an open decision.
+fn checked_items(description: &str) -> (Vec<String>, Vec<String>) {
+  let mut checked = Vec::new();
+  let mut settled = Vec::new();
+  for line in section(description, "### Items Checked").into_iter().filter_map(|line| line.strip_prefix("- ")) {
+    let item = normalize(fork_tag::strip_leading(line));
+    match fork_tag::leading_kind(line) {
+      Some(Kind::Settled) => settled.push(item),
+      Some(Kind::Open) | None => checked.push(item),
+    }
+  }
+  (checked, settled)
+}
+
 /// The taste-match checks of the page's lineage in `events`, oldest first, each with its child's report when one
 /// exists. A withheld repeat of a completed check is not a check of its own.
 pub fn lineage_checks(events: &[Value], page: &Path) -> Vec<TasteCheck> {
@@ -107,14 +124,12 @@ pub fn lineage_checks(events: &[Value], page: &Path) -> Vec<TasteCheck> {
         return None;
       }
       let description = event.get("description")?.as_str()?;
+      let (checked, settled) = checked_items(description);
       Some(TasteCheck {
         child,
         run: event.get(THREAD_FIELD).and_then(Value::as_str).map(str::to_owned),
-        checked: section(description, "### Open Forks Checked")
-          .into_iter()
-          .filter_map(|line| line.strip_prefix("- "))
-          .map(|question| normalize(fork_tag::strip_leading(question)))
-          .collect(),
+        checked,
+        settled,
         report: None,
       })
     })
@@ -235,7 +250,7 @@ mod tests {
     let forks: String = checked.iter().map(|question| format!("- {question}\n")).collect();
     let description = format!(
       "# Taste check\n\nJudge the open decisions. Scope: taste-match.\n\n## Source Files\n- {source}\n\n## Required \
-       Behavior\nNone.\n\n### Open Forks Checked\n{forks}\n## Expected Outputs\n- (none)\n"
+       Behavior\nNone.\n\n### Items Checked\n{forks}\n## Expected Outputs\n- (none)\n"
     );
     json!({
       "type": event_types::TASK_DELEGATED,
@@ -303,7 +318,7 @@ mod tests {
 
     assert_eq!(tagged[0].checked, both);
     assert_eq!(tagged[0].checked, legacy[0].checked);
-    assert!(tagged[0].covers(&both) && legacy[0].covers(&both));
+    assert!(tagged[0].covers(&both, &[]) && legacy[0].covers(&both, &[]));
   }
 
   #[test]

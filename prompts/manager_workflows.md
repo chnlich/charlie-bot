@@ -23,8 +23,9 @@ explicit user approval and a stated reason; the plan names each piece.
 - Core first; defer non-core work, such as internal security hardening, to a task the user raises.
 - Reuse an existing name, setting, record, or interface that serves; carry only the parts the user's method names.
 - Build the stated method in its simplest form; each addition names the requirement it serves.
-- A departure from the stated method is a divergence: the understanding page quotes the method and gives the reason. Only the
-  user answers it, at any reading threshold; until then, work follows the method.
+- A departure from the stated method is a divergence. A matching active taste row or an earlier answer of the user states the
+  method, as the user's own words do. The understanding page or plan lists the departure as an open decision that quotes the
+  method and gives the reason. Only the user answers it, at any reading threshold; until then, work follows the method.
 - No deadline: target the earliest feasible completion; schedule independent work in parallel.
 
 ## Delegation

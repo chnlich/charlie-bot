@@ -311,8 +311,8 @@ pub(super) fn session_profile(config: &CharlieBotConfig, session_id: &str) -> Re
 }
 
 /// The manager's background checks of a page, started in one turn: the taste-match check when the page has an open
-/// fork, then the cold read. The returned lines name the taste check that started or was reused, then the cold read, or
-/// the note that a waiting page's cold read runs elsewhere.
+/// fork or a settled line, then the cold read. The returned lines name the taste check that started or was reused, then
+/// the cold read, or the note that a waiting page's cold read runs elsewhere.
 fn delegate_manager_checks(
   host: &CliHost,
   args: &CheckArgs,
@@ -322,7 +322,8 @@ fn delegate_manager_checks(
 ) -> Result<String, CliExit> {
   let mut started = String::new();
   let open_forks = taste_gate::open_fork_questions(artifact).map_err(|error| CliExit::error(format!("{error:#}")))?;
-  if !open_forks.is_empty() {
+  let settled_lines = taste_gate::settled_lines(artifact).map_err(|error| CliExit::error(format!("{error:#}")))?;
+  if !open_forks.is_empty() || !settled_lines.is_empty() {
     let taste = host.registry.taste_hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
     let line = taste
       .spawn_taste_check(&*host.registry, &inputs.repo_root, &inputs.home, session_id, artifact)
@@ -819,6 +820,36 @@ mod tests {
     assert_eq!(output.exit, 0, "{}", output.stdout);
     assert!(!output.stdout.contains("taste check"), "{}", output.stdout);
     assert!(!taste_check_started_for(&artifact));
+  }
+
+  #[test]
+  fn a_settled_only_page_starts_the_taste_check() {
+    let home = tempfile::tempdir().unwrap();
+    let page = home.path().join("plan_settled_v1.html");
+    fs::write(
+      &page,
+      "<!DOCTYPE html><html><body><details id=\"settled\"><ul><li>Which store? 「A」, T1（1-1：test）, \
+       「undo」</li></ul></details></body></html>",
+    )
+    .unwrap();
+    let host = test_host(home.path(), &repo_root());
+    let args = CheckArgs {
+      file: page.display().to_string(),
+      genre: artifact_check::Genre::Waiting,
+      trigger: None,
+      assertions_only: false,
+    };
+    let inputs = CheckInputs {
+      home: home.path().to_path_buf(),
+      cwd: home.path().to_path_buf(),
+      session_env: Some("sess-s".to_owned()),
+      repo_root: repo_root(),
+    };
+
+    let started = delegate_manager_checks(&host, &args, &page, "sess-s", &inputs).unwrap();
+
+    assert!(started.contains("taste check started"), "{started}");
+    assert!(taste_check_started_for(&page));
   }
 
   #[test]

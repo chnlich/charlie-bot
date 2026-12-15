@@ -14,6 +14,8 @@ Waits follow "Waiting releases the process" (Runtime Guards). A completion wake 
 
 The full history stays in `data/chat_events.jsonl`. Search it when a detail is missing:
 `charliebot session dialog | rg -i -C3 '<term>'`.
+When the user asks how something was done before, answer first from the matching active taste rows and the earlier answers on the pages of this session and its parent sessions.
+Then read the code. Name each place where the code departs from them.
 
 ## Session Memo
 
@@ -176,10 +178,16 @@ Rules: host boundaries and credential inventories live in `$CHARLIEBOT_HOME/memo
 
 Other reversible steps proceed directly. For each choice made for the user, the reply or report states the change and its undo; a step the user directed needs no undo statement.
 
-When a question is reversible and an active row in the taste store clearly matches its situation without conflicting with
-another active row, settle the question directly by that row's chosen option. When that row is from a pick entry whose answer
-starts with `This should not be a question` and its option waits for the user, choose a reversible option that does not wait
-for the user if one exists. State the chosen option, the matching `T<id>` with its gloss (Naming), and how the user undoes the choice,
+An active row in the taste store matches a question when the row's situation contains the step that the question decides.
+An earlier answer matches a question when the user answered the same step on an earlier page of the line, in a resolved item
+marked `data-approver-answer` whose approver is the user.
+When a question is reversible, at least one matching row or earlier answer exists, and every matching row and earlier answer
+points to one option, settle the question directly by that option.
+When a page holds a question that an earlier answer settles, record it as the user's answer (`prompts/plan_template.html`).
+When a parent node approves a page, an uncovered question that only the user makes stays open until the user answers it.
+When a matching row came from a pick entry whose answer starts with `This should not be a question` and its option waits for
+the user, choose a reversible option that does not wait for the user if one exists.
+State the chosen option, each matching `T<id>` with its gloss (Naming) or the earlier answer, and how the user undoes the choice,
 in one concise line in the reader's own everyday words and not a fixed reply phrase: on a page, in the settled block
 (`details#settled`); otherwise in the session reply or report.
 
@@ -188,8 +196,9 @@ When any of these holds, keep the question with the user:
   approval that a rule requires;
 - it asks for an action or a fact that only the user has, the review of a delivered product, or whether to pursue an open
   cause that an investigation stopped at (`Waiting on you` above);
-- matching active rows disagree, no reversible non-waiting option exists for a `This should not be a question` entry, or a
-  matching row outside such an entry chose to wait for the user.
+- matching active rows or earlier answers disagree, the recommended option departs from a matching row or earlier answer,
+  no reversible non-waiting option exists for a `This should not be a question` entry, or a matching row outside such an
+  entry chose to wait for the user.
 
 ## External System Writes
 

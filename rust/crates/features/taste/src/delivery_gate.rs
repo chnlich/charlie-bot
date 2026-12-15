@@ -17,7 +17,7 @@ use charliebot_tasks::review::read_run_conclusion;
 use crate::anchor;
 use crate::check_history::{self, ChildReport, TasteCheck};
 use crate::citation_check;
-use crate::fork_tag;
+use crate::fork_tag::{self, Kind};
 use crate::gloss_check;
 use crate::page_rounds;
 use crate::store::{self, RowStatus, Store as TasteRows};
@@ -47,7 +47,7 @@ pub fn check_text(
 }
 
 /// The reason the page at `page` may not go out yet, or `None` when it may. A page outside this session, or one
-/// that holds no open decision, may go out.
+/// that holds neither an open decision nor a settled line, may go out.
 pub fn check_page(
   source: &dyn PageForksSource,
   store: Option<&Store>,
@@ -64,8 +64,10 @@ pub fn check_page(
   let Some(page) = in_scope(home, session_id, page)? else {
     return Ok(None);
   };
-  let current = source.page_forks_reader()?.open_fork_questions(&page)?;
-  if current.is_empty() {
+  let reader = source.page_forks_reader()?;
+  let open = reader.open_fork_questions(&page)?;
+  let settled = reader.settled_lines(&page)?;
+  if open.is_empty() && settled.is_empty() {
     return Ok(None);
   }
   let html = fs::read_to_string(&page).with_context(|| format!("could not read {}", page.display()))?;
@@ -77,38 +79,48 @@ pub fn check_page(
   }
   let events = check_history::session_events(store, home, session_id)?;
   let checks = check_history::lineage_checks(&events, &page);
-  if let Some(check) = checks.iter().rev().find(|check| check.report.is_none() && check.covers(&current)) {
+  if let Some(check) = checks.iter().rev().find(|check| check.report.is_none() && check.covers(&open, &settled)) {
     return Ok(Some(refusal(&page, &format!("the taste check is still running: session {}", check.child))));
   }
   let completed = checks.iter().rev().find_map(|check| check.completed_report().map(|report| (check, report)));
   let Some((check, report)) = completed else {
     return Ok(Some(refusal(&page, "no completed taste-match check of this page; the taste check has not run")));
   };
-  let unchecked: Vec<&String> = current.iter().filter(|question| !check.checked.contains(*question)).collect();
-  if !unchecked.is_empty() {
-    let names = unchecked.iter().map(|question| format!("\"{question}\"")).collect::<Vec<_>>().join(", ");
-    return Ok(Some(refusal(
-      &page,
-      &format!("open decision(s) not in the completed taste-match check: {names}; run the taste check again"),
-    )));
-  }
   let indexed = match usable_verdicts(home, check, report)? {
     Ok(indexed) => indexed,
     Err(reason) => return Ok(Some(refusal(&page, &reason))),
   };
-  Ok(judge(&page, &indexed, &current, check, &cited.cited, &taste))
+  if let Some(reason) = stays_with_user_in_settled(&indexed, check, &settled) {
+    return Ok(Some(refusal(&page, &reason)));
+  }
+  let unchecked: Vec<&String> = open
+    .iter()
+    .filter(|question| !check.checked.contains(question))
+    .chain(settled.iter().filter(|line| !check.settled.contains(line)))
+    .collect();
+  if !unchecked.is_empty() {
+    let names = unchecked.iter().map(|item| format!("\"{item}\"")).collect::<Vec<_>>().join(", ");
+    return Ok(Some(refusal(
+      &page,
+      &format!(
+        "open decision(s) or settled line(s) not in the completed taste-match check: {names}; run the taste check again"
+      ),
+    )));
+  }
+  Ok(judge(&page, &indexed, &open, &settled, check, &cited.cited, &taste))
 }
 
-/// One verdict line of a completed check's report, with the index of the checked open decision it names.
+/// One verdict line of a completed check's report, with the item it names: `index` is the position of the checked open
+/// decision in `checked` for an open decision, and of the checked settled line in `settled` for a settled line.
 pub(crate) struct IndexedVerdict {
+  pub kind: Kind,
   pub index: usize,
   pub line: Line,
 }
 
-/// The verdict lines of a completed check's report, each with the index of the checked open decision it names. The
-/// inner error is the reason the report is unusable: it holds no verdict text, it fails `verdict_report::parse`, or
-/// its lines do not name every checked open decision exactly once. An I/O failure reading the report is the outer
-/// error.
+/// The verdict lines of a completed check's report, each with the checked item it names. The inner error is the reason
+/// the report is unusable: it holds no verdict text, it fails `verdict_report::parse`, or its lines do not name every
+/// checked open decision and settled line exactly once. An I/O failure reading the report is the outer error.
 pub(crate) fn usable_verdicts(
   home: &Path,
   check: &TasteCheck,
@@ -121,45 +133,59 @@ pub(crate) fn usable_verdicts(
     Ok(verdicts) => verdicts,
     Err(reason) => return Ok(Err(format!("the taste-match report is unusable: {reason}"))),
   };
-  match index_verdicts(verdicts, &check.checked) {
+  match index_verdicts(verdicts, &check.checked, &check.settled) {
     Ok(indexed) => Ok(Ok(indexed)),
     Err(reason) => Ok(Err(format!("the taste-match report is incomplete: {reason}"))),
   }
 }
 
-/// Maps each verdict line to its checked open decision, and requires each checked open decision to have one line.
-fn index_verdicts(verdicts: Vec<Line>, checked: &[String]) -> Result<Vec<IndexedVerdict>, String> {
-  let mut counts = vec![0_usize; checked.len()];
+/// Maps each verdict line to its checked item, and requires each checked open decision and settled line to have one
+/// line.
+fn index_verdicts(verdicts: Vec<Line>, checked: &[String], settled: &[String]) -> Result<Vec<IndexedVerdict>, String> {
+  let mut open_counts = vec![0_usize; checked.len()];
+  let mut settled_counts = vec![0_usize; settled.len()];
   let mut indexed = Vec::with_capacity(verdicts.len());
   for line in verdicts {
-    let index = verdict_index(&line, checked)?;
-    counts[index] += 1;
-    indexed.push(IndexedVerdict { index, line });
+    let (kind, index) = verdict_index(&line, checked, settled)?;
+    match kind {
+      Kind::Open => open_counts[index] += 1,
+      Kind::Settled => settled_counts[index] += 1,
+    }
+    indexed.push(IndexedVerdict { kind, index, line });
   }
-  for (question, count) in checked.iter().zip(counts) {
+  for (question, count) in checked.iter().zip(open_counts) {
     if count != 1 {
       return Err(format!("open decision \"{question}\" has {count} verdict lines; expected one"));
+    }
+  }
+  for (text, count) in settled.iter().zip(settled_counts) {
+    if count != 1 {
+      return Err(format!("settled line \"{text}\" has {count} verdict lines; expected one"));
     }
   }
   Ok(indexed)
 }
 
-/// The index of the checked open decision that `line` names. A claim with a fork tag names the decision at that
-/// position, however the rest of the claim paraphrases the question. A claim without one names the decision whose
-/// normalized question it contains, and it must contain exactly one.
-fn verdict_index(line: &Line, checked: &[String]) -> Result<usize, String> {
-  let tags = fork_tag::numbers_in(&line.claim);
+/// The checked item that `line` names, by its kind and position. A claim with a fork tag names the item at that
+/// position, however the rest of the claim paraphrases it. A claim without one names the open decision whose normalized
+/// question it contains, and it must contain exactly one.
+fn verdict_index(line: &Line, checked: &[String], settled: &[String]) -> Result<(Kind, usize), String> {
+  let tags = fork_tag::tags_in(&line.claim);
   if tags.len() > 1 {
     return Err(format!("a verdict line names more than one fork tag: {}", line.text));
   }
-  if let Some(number) = tags.first() {
+  if let Some((kind, number)) = tags.iter().next() {
+    let (items, noun) = match kind {
+      Kind::Open => (checked, "open decision"),
+      Kind::Settled => (settled, "settled line"),
+    };
     return number
       .parse::<usize>()
       .ok()
-      .filter(|position| (1..=checked.len()).contains(position))
-      .map(|position| position - 1)
+      .filter(|position| (1..=items.len()).contains(position))
+      .map(|position| (*kind, position - 1))
       .ok_or_else(|| {
-        format!("a verdict line names fork tag [F{number}], which no checked open decision has: {}", line.text)
+        format!("a verdict line names fork tag [{}{number}], which no checked {noun} has: {}", kind.letter(), line.text)
       });
   }
   let claim = check_history::normalize(&line.claim);
@@ -170,34 +196,46 @@ fn verdict_index(line: &Line, checked: &[String]) -> Result<usize, String> {
     .map(|(index, _)| index)
     .collect();
   match matches.as_slice() {
-    [index] => Ok(*index),
+    [index] => Ok((Kind::Open, *index)),
     _ => Err(format!("a verdict line names {} checked open decisions: {}", matches.len(), line.text)),
   }
 }
 
-/// The reason the verdicts hold the page back: an omission it still has, a settled decision still open, or an uncovered
-/// decision whose step the rules let the session take still open.
+/// The reason the verdicts hold the page back: an omission it still has, a settled decision still open, a settled line
+/// that no precedent settles, or an uncovered decision whose step the rules let the session take still open.
 fn judge(
   page: &Path,
   verdicts: &[IndexedVerdict],
-  current: &[String],
+  open: &[String],
+  settled: &[String],
   check: &TasteCheck,
   cited: &BTreeSet<String>,
   taste: &TasteRows,
 ) -> Option<String> {
-  for IndexedVerdict { index, line } in verdicts {
-    let question = &check.checked[*index];
-    let still_open = current.iter().any(|open| open == question);
-    if line.is_mismatch() && line.settles_by_precedent() && still_open {
-      return Some(refusal(
-        page,
-        &format!(
-          "settled-by-taste decision is still open: \"{question}\"; write it as one line of the page's settled block \
-         (details#settled)"
-        ),
-      ));
+  for IndexedVerdict { kind, index, line } in verdicts {
+    if *kind == Kind::Settled {
+      let text = &check.settled[*index];
+      if line.is_mismatch() && settled.contains(text) {
+        return Some(refusal(
+          page,
+          &format!("settled line is not settleable: \"{text}\"; move it back to the open decisions"),
+        ));
+      }
+      continue;
     }
-    if line.settles_on_recommendation() && still_open {
+    let question = &check.checked[*index];
+    if !open.contains(question) {
+      continue;
+    }
+    if line.is_mismatch() && line.settles_by_precedent() {
+      let remedy = if anchor::earlier_answer_numbers(&line.anchor).is_empty() {
+        "write it as one line of the page's settled block (details#settled)"
+      } else {
+        "record the earlier answer it names as a resolved item marked data-approver-answer, naming that answer's page"
+      };
+      return Some(refusal(page, &format!("settled-by-taste decision is still open: \"{question}\"; {remedy}")));
+    }
+    if line.settles_on_recommendation() {
       return Some(refusal(
         page,
         &format!(
@@ -207,10 +245,10 @@ fn judge(
       ));
     }
     let requires_citations =
-      line.omits_precedent() || (line.category == Category::HighConsequence && !line.is_mismatch());
-    if requires_citations && still_open {
+      line.omits_precedent() || (line.category == Category::StaysWithUser && !line.is_mismatch());
+    if requires_citations {
       let ids = anchor::required_ids(&line.anchor);
-      if ids.is_empty() && line.omits_precedent() {
+      if ids.is_empty() && anchor::earlier_answer_numbers(&line.anchor).is_empty() && line.omits_precedent() {
         return Some(refusal(page, &format!("an omission names no precedent: {}", line.text)));
       }
       // Only an active row can be cited, so an inactive, retired or unknown id never holds the page back.
@@ -234,19 +272,38 @@ fn judge(
   None
 }
 
+/// The reason a decision that the check judged stays-with-user now stands in the settled block. Such a decision goes
+/// back to the open decisions, and the gate refuses the settled block without a new check.
+fn stays_with_user_in_settled(verdicts: &[IndexedVerdict], check: &TasteCheck, settled: &[String]) -> Option<String> {
+  verdicts
+    .iter()
+    .filter(|verdict| verdict.kind == Kind::Open && verdict.line.category == Category::StaysWithUser)
+    .map(|verdict| &check.checked[verdict.index])
+    .find(|question| settled.iter().any(|line| line.contains(question.as_str())))
+    .map(|question| {
+      format!(
+        "\"{question}\" was judged stays-with-user and stands in the settled block; move it back to the open decisions"
+      )
+    })
+}
+
 /// Whether the verdicts of a completed check still hold back the page at `page` as it stands now: the gate's own
-/// judgement of them against the page's current citations and open decisions.
+/// judgement of them against the page's current citations, open decisions and settled lines.
 pub(crate) fn verdicts_hold_page(
   home: &Path,
   page: &Path,
   check: &TasteCheck,
   verdicts: &[IndexedVerdict],
-  current: &[String],
+  open: &[String],
+  settled: &[String],
 ) -> anyhow::Result<bool> {
   let html = fs::read_to_string(page).with_context(|| format!("could not read {}", page.display()))?;
   let taste = store::load_store(&store::taste_dir(home))?;
   let cited = citation_check::check_html(&html, &taste)?;
-  Ok(judge(page, verdicts, current, check, &cited.cited, &taste).is_some())
+  Ok(
+    stays_with_user_in_settled(verdicts, check, settled).is_some()
+      || judge(page, verdicts, open, settled, check, &cited.cited, &taste).is_some(),
+  )
 }
 
 /// The verdict text of a completed check: its summary when the summary holds a whole report, else the conclusion of
@@ -465,6 +522,58 @@ mod tests {
   }
 
   #[test]
+  fn a_settled_line_that_no_precedent_settles_is_refused() {
+    let home = Home::new();
+    home.rows(&[active_row("T1")]);
+    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &[]);
+    home.settle(&page, &["Which store? A"]);
+    let listed = delegation_listing("c1", &page, &["[S1] Which store? A"]);
+    let departs = "mismatch | [S1] Which store? A | stays-with-user; T1 | the settled option departs from T1\n\
+                   RESULT: 1 mismatch (0 approval)";
+    home.events(SESSION, &[listed, report("c1", "completed", departs)]);
+
+    let reason = gate(&home, &page).expect("the settled line is refused");
+
+    assert!(reason.contains("settled line is not settleable: \"Which store? A\""), "{reason}");
+  }
+
+  #[test]
+  fn a_page_with_only_settled_lines_is_judged_and_passes_once_a_check_settles_them() {
+    let home = Home::new();
+    home.rows(&[active_row("T1")]);
+    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &[]);
+    home.settle(&page, &["Which store? A"]);
+
+    let reason = gate(&home, &page).expect("the settled-only page is refused without a check");
+    assert!(reason.contains("no completed taste-match check"), "{reason}");
+
+    let settles = "confirmed | [S1] Which store? A | settled-by-taste; T1 | T1 answers it\nRESULT: clean";
+    home.events(
+      SESSION,
+      &[delegation_listing("c1", &page, &["[S1] Which store? A"]), report("c1", "completed", settles)],
+    );
+
+    assert_eq!(gate(&home, &page), None);
+  }
+
+  #[test]
+  fn a_question_judged_stays_with_user_in_the_settled_block_is_refused_without_a_rerun() {
+    let home = Home::new();
+    home.rows(&[active_row("T1")]);
+    let v1 = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &["Which store?"]);
+    let omitted = "mismatch | [F1] Which store? | stays-with-user; T1 | the recommended option departs from T1\n\
+                   RESULT: 1 mismatch (0 approval)";
+    home.events(SESSION, &[delegation("c1", &v1, &["Which store?"]), report("c1", "completed", omitted)]);
+    assert!(gate(&home, &v1).expect("v1 is refused").contains("omits precedent(s) T1"));
+
+    let v2 = home.page(SESSION, "plan_export_v2.html", "<p>Pick, as T1（1-1：test row）decided.</p>", &[]);
+    home.settle(&v2, &["Which store? A"]);
+
+    let reason = gate(&home, &v2).expect("the settled block is refused");
+    assert!(reason.contains("judged stays-with-user and stands in the settled block"), "{reason}");
+  }
+
+  #[test]
   fn paraphrased_and_truncated_titles_match_by_fork_tag() {
     let home = Home::new();
     let both = [LONG_STORE, LABEL];
@@ -579,11 +688,22 @@ mod tests {
   }
 
   #[test]
-  fn a_ruled_out_precedent_in_the_evidence_is_not_demanded_of_a_confirmed_high_consequence() {
+  fn a_ruled_out_precedent_in_the_evidence_is_not_demanded_of_a_confirmed_stays_with_user() {
     let home = Home::new();
     let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &["Which store?"]);
-    let confirmed = "confirmed | [F1] Which store? | high-consequence; none | T1667 does not match\nRESULT: clean";
+    let confirmed = "confirmed | [F1] Which store? | stays-with-user; none | T1667 does not match\nRESULT: clean";
     home.events(SESSION, &[delegation("c1", &page, &["Which store?"]), report("c1", "completed", confirmed)]);
+
+    assert_eq!(gate(&home, &page), None);
+  }
+
+  #[test]
+  fn a_stays_with_user_verdict_naming_only_an_earlier_answer_passes_without_precedent_citations() {
+    let home = Home::new();
+    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &["Which store?"]);
+    let departing = "mismatch | [F1] Which store? | stays-with-user; A1 | the recommended option departs from A1\n\
+       RESULT: 1 mismatch (0 approval)";
+    home.events(SESSION, &[delegation("c1", &page, &["Which store?"]), report("c1", "completed", departing)]);
 
     assert_eq!(gate(&home, &page), None);
   }
@@ -616,7 +736,7 @@ mod tests {
     let home = Home::new();
     home.rows(&[active_row("T1777"), active_row("T1297")]);
     let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &["Which store?"]);
-    let confirmed = "confirmed | [F1] Which store? | high-consequence; none (T1777, T1297 considered) | the card is \
+    let confirmed = "confirmed | [F1] Which store? | stays-with-user; none (T1777, T1297 considered) | the card is \
                      outside both precedents\nRESULT: clean";
     home.events(SESSION, &[delegation("c1", &page, &["Which store?"]), report("c1", "completed", confirmed)]);
 
@@ -628,7 +748,7 @@ mod tests {
     let home = Home::new();
     home.rows(&[active_row("T1830"), active_row("T1777")]);
     let v1 = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &["Which store?"]);
-    let confirmed = "confirmed | [F1] Which store? | high-consequence; T1830 (T1777 considered) | a boundary applies\n\
+    let confirmed = "confirmed | [F1] Which store? | stays-with-user; T1830 (T1777 considered) | a boundary applies\n\
                      RESULT: clean";
     home.events(SESSION, &[delegation("c1", &v1, &["Which store?"]), report("c1", "completed", confirmed)]);
 
@@ -648,7 +768,7 @@ mod tests {
     let superseded = crate::store::Row { supersedes: Some("T5".to_owned()), ..active_row("T6") };
     home.rows(&[active_row("T5"), superseded]);
     let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &["Which store?"]);
-    let confirmed = "confirmed | [F1] Which store? | high-consequence; T5 (T6 considered), T999 | a boundary applies\n\
+    let confirmed = "confirmed | [F1] Which store? | stays-with-user; T5 (T6 considered), T999 | a boundary applies\n\
                      RESULT: clean";
     home.events(SESSION, &[delegation("c1", &page, &["Which store?"]), report("c1", "completed", confirmed)]);
 
@@ -722,7 +842,7 @@ mod tests {
     let fork_e = format!("[E] {question}");
     let mismatch =
       format!("mismatch | {fork_e} | omitted-taste; T1746 | a precedent applies\nRESULT: 1 mismatch (0 approval)");
-    let anchor = "high-consequence T1470 T1746 T1903 T1921 T1914 T1507 T1509 T1560 T710";
+    let anchor = "stays-with-user T1470 T1746 T1903 T1921 T1914 T1507 T1509 T1560 T710";
     let confirmed = format!("confirmed | {fork_e} | {anchor} | the send stays with the user\nRESULT: clean");
     home.events(
       SESSION,
@@ -747,7 +867,7 @@ mod tests {
       home.page(SESSION, "plan_export_v1.html", "<p>Pick, as T1746（1-1：test row）decided.</p>", &["Which store?"]);
     let settled =
       "mismatch | [F1] Which store? | settled-by-taste; T1746 | a row answers it\nRESULT: 1 mismatch (0 approval)";
-    let confirmed = "confirmed | [F1] Which store? | high-consequence; T1746 | a boundary applies\nRESULT: clean";
+    let confirmed = "confirmed | [F1] Which store? | stays-with-user; T1746 | a boundary applies\nRESULT: clean";
     home.events(
       SESSION,
       &[

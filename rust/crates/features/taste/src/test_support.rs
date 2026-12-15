@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use charliebot_core::config::sessions_dir_in;
 use charliebot_core::event_types;
-use charliebot_services::taste_hooks::PageForksReader;
+use charliebot_services::taste_hooks::{ApproverAnswer, PageForksReader};
 use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::layout;
 use serde_json::{Value, json};
@@ -47,6 +47,27 @@ impl Home {
     fs::write(&path, format!("<!DOCTYPE html><html><body>{body}</body></html>")).expect("the page writes");
     fs::write(path.with_extension("forks"), open.join("\n")).expect("the open decisions write");
     path
+  }
+
+  /// Writes the settled lines of the page at `page`, which the page-forks reader reports, one per line.
+  pub fn settle(&self, page: &Path, lines: &[&str]) {
+    fs::write(page.with_extension("settled"), lines.join("\n")).expect("the settled lines write");
+  }
+
+  /// Writes the metadata of `session`, whose parent session is `parent`. Its task names the parent node as approver
+  /// when `parent_approved`; a session without a task is approved by the user.
+  pub fn metadata(&self, session: &str, parent: Option<&str>, parent_approved: bool) {
+    let task = if parent_approved { json!({ "approver": "parent" }) } else { Value::Null };
+    let value = json!({
+      "id": session,
+      "name": session,
+      "profile": "manager",
+      "parent_session_id": parent,
+      "task": task,
+    });
+    let dir = self.session_dir(session);
+    fs::create_dir_all(&dir).expect("the session directory is created");
+    fs::write(layout::metadata_path(&dir), value.to_string()).expect("the metadata writes");
   }
 
   /// Replaces the chat events of `session` with `events`, one JSON object per line.
@@ -98,12 +119,12 @@ pub fn delegation(child: &str, source: &Path, checked: &[&str]) -> Value {
 }
 
 /// A `task_delegated` event of a verify child that checks the page `source`, with each of `lines` listed verbatim under
-/// `### Open Forks Checked`, as a hand-written spec lists them.
+/// `### Items Checked`, as a hand-written spec lists them.
 pub fn delegation_listing(child: &str, source: &Path, lines: &[&str]) -> Value {
   let forks: String = lines.iter().map(|line| format!("- {line}\n")).collect();
   let description = format!(
     "# Taste check\n\nJudge the open decisions. Scope: taste-match.\n\n## Source Files\n- {}\n\n## Required Behavior\n\
-     None.\n\n### Open Forks Checked\n{forks}\n## Expected Outputs\n- (none)\n",
+     None.\n\n### Items Checked\n{forks}\n## Expected Outputs\n- (none)\n",
     source.display()
   );
   json!({
@@ -131,13 +152,41 @@ pub fn report_at(child: &str, outcome: &str, summary: &str, at: OffsetDateTime) 
   })
 }
 
-/// Reads each page's open decisions from the sidecar beside it.
+/// Reads each page's open decisions from the `.forks` sidecar beside it, its settled lines from the `.settled` sidecar
+/// and its answer marks from the `.answers` sidecar, one `question<TAB>answer` line per mark. A page with no sidecar of a
+/// kind has none of that kind.
 struct SidecarForks;
 
 impl PageForksReader for SidecarForks {
   fn open_fork_questions(&self, page: &Path) -> anyhow::Result<Vec<String>> {
     let text = fs::read_to_string(page.with_extension("forks"))?;
     Ok(text.lines().filter(|line| !line.trim().is_empty()).map(str::to_owned).collect())
+  }
+
+  fn settled_lines(&self, page: &Path) -> anyhow::Result<Vec<String>> {
+    let path = page.with_extension("settled");
+    if !path.exists() {
+      return Ok(Vec::new());
+    }
+    let text = fs::read_to_string(path)?;
+    Ok(text.lines().filter(|line| !line.trim().is_empty()).map(str::to_owned).collect())
+  }
+
+  fn approver_answers(&self, page: &Path) -> anyhow::Result<Vec<ApproverAnswer>> {
+    let path = page.with_extension("answers");
+    if !path.exists() {
+      return Ok(Vec::new());
+    }
+    let text = fs::read_to_string(path)?;
+    text
+      .lines()
+      .filter(|line| !line.trim().is_empty())
+      .map(|line| -> anyhow::Result<ApproverAnswer> {
+        let (question, answer) =
+          line.split_once('\t').ok_or_else(|| anyhow::anyhow!("an answer mark has no tab: {line}"))?;
+        Ok(ApproverAnswer { question: question.to_owned(), answer: answer.to_owned() })
+      })
+      .collect()
   }
 }
 

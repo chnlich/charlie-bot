@@ -6,10 +6,12 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Context as AnyhowContext;
+use charliebot_core::str_methods;
 use charliebot_services::RuntimeHooks;
-use charliebot_services::taste_hooks::{PageForksReader, TasteHooks};
+use charliebot_services::taste_hooks::{ApproverAnswer, PageForksReader, TasteHooks};
 
 use crate::artifact_check::{self, AssertionOutcome, FORK_RESOLVED_SHAPE, Genre, TASTE_CITED};
+use crate::fork_resolved::is_resolved;
 use crate::fork_resolved_shape;
 use crate::page_dom::{Child, Element, element_text, find, parse_dom};
 
@@ -26,6 +28,36 @@ pub fn open_fork_questions(page: &Path) -> anyhow::Result<Vec<String>> {
     })
     .collect();
   Ok(questions)
+}
+
+/// The text of each line of the page's settled block, in page order, whitespace collapsed.
+pub fn settled_lines(page: &Path) -> anyhow::Result<Vec<String>> {
+  Ok(fork_resolved_shape::settled_lines(&parse_page(page)?))
+}
+
+/// The answers the approver marked on the page's resolved forks, in page order: each resolved fork's question, and the
+/// text of its direct `p.resolved` that carries the approver's answer marker.
+pub fn approver_answers(page: &Path) -> anyhow::Result<Vec<ApproverAnswer>> {
+  let nodes = parse_page(page)?;
+  let answers = find(&nodes, 0, "div", &["fork"])
+    .into_iter()
+    .filter(|&fork| is_resolved(&nodes, fork))
+    .filter_map(|fork| {
+      let answer = find(&nodes, fork, "p", &["resolved"]).into_iter().find(|&paragraph| {
+        nodes[paragraph].parent == Some(fork)
+          && nodes[paragraph].attrs.contains_key(fork_resolved_shape::APPROVER_ANSWER)
+      })?;
+      let question = find(&nodes, fork, "p", &["q"]).first().map_or_else(String::new, |&q| question_text(&nodes, q));
+      let answer = str_methods::collapse_whitespace(&element_text(&nodes, answer));
+      Some(ApproverAnswer { question, answer })
+    })
+    .collect();
+  Ok(answers)
+}
+
+fn parse_page(page: &Path) -> anyhow::Result<Vec<Element>> {
+  let source = std::fs::read_to_string(page).with_context(|| format!("could not read {}", page.display()))?;
+  parse_dom(&source)
 }
 
 /// The text of a question element, without its ordinal span, whitespace collapsed.
@@ -103,6 +135,14 @@ pub struct PageForks;
 impl PageForksReader for PageForks {
   fn open_fork_questions(&self, page: &Path) -> anyhow::Result<Vec<String>> {
     open_fork_questions(page)
+  }
+
+  fn settled_lines(&self, page: &Path) -> anyhow::Result<Vec<String>> {
+    settled_lines(page)
+  }
+
+  fn approver_answers(&self, page: &Path) -> anyhow::Result<Vec<ApproverAnswer>> {
+    approver_answers(page)
   }
 }
 
@@ -217,5 +257,26 @@ mod tests {
     let ran = taste_cited(Genre::Plan, &plan, home.path(), &hooks).expect("the check runs");
 
     assert_eq!(ran.len(), 1);
+  }
+
+  #[test]
+  fn settled_lines_and_approver_answers_read_only_marked_user_and_settled_items() {
+    let body = concat!(
+      "<div class=\"fork resolved\"><p class=\"q\"><span class=\"fn\">1.</span> Where do logs go?</p>",
+      "<p class=\"resolved\" data-approver-answer>Resolved: 「stdout」.</p></div>",
+      "<div class=\"fork resolved\"><p class=\"q\"><span class=\"fn\">2.</span> Unmarked?</p>",
+      "<p class=\"resolved\">Resolved: 「no」.</p></div>",
+      "<details id=\"settled\"><ul><li>Which store? 「A」, T1（1-1：test）, 「undo」</li></ul></details>",
+    );
+    let (_dir, page) = write_page("plan_export_v1.html", body);
+
+    assert_eq!(
+      settled_lines(&page).expect("settled lines read"),
+      vec!["Which store? 「A」, T1（1-1：test）, 「undo」".to_owned()]
+    );
+    assert_eq!(
+      approver_answers(&page).expect("approver answers read"),
+      vec![ApproverAnswer { question: "Where do logs go?".to_owned(), answer: "Resolved: 「stdout」.".to_owned() }]
+    );
   }
 }

@@ -172,16 +172,18 @@ the facts.
 
 ### Taste Check
 
-Every page with an open decision (a `div.fork` without `p.resolved` or class `resolved`) passes a read-only taste-match
-check before it reaches the user.
+Every page with an open decision (a `div.fork` without `p.resolved` or class `resolved`) or a line in its settled block
+(`details#settled`) passes a read-only taste-match check before it reaches the user.
 
 - `taste_check_spec.md` in this skill's directory defines the worker contract (`Scope: taste-match`) for every page genre.
-- An open-decision page reaches the user after its taste-match check has run; on a non-assertions-only check, the page
-  checker dispatches that check with the cold read.
+- A page with an open decision or a settled line reaches the user after its taste-match check has run; on a
+  non-assertions-only check, the page checker dispatches that check with the cold read.
   A waiting page's check dispatches the taste-match worker alone, because its cold read runs at `web status set`. A page
   whose cold read runs separately dispatches the same contract through read-only verify delegation before delivery.
 - A pure merge revision that adds or modifies no open decision reuses its lineage's taste-match check, when that check is
   running or has completed with a usable report.
 - The harness enforces two deterministic contracts. Page assertions verify every cited choice-precedent identifier against
-  the taste store (`taste-cited`). The pre-delivery gate refuses replies, status updates, and publishes whose open decisions
-  lack a completed taste-match verdict, with every reported omission or settled precedent addressed.
+  the taste store (`taste-cited`). The pre-delivery gate checks pages only. It refuses a page, a status update, or a publish
+  of a page, whose open decisions or settled lines lack a completed taste-match verdict, whose reported omission or settled
+  precedent is unaddressed, or whose settled line the check did not judge `settled-by-taste`. Chat replies and reports are not
+  checked by the gate; the rule text in `prompts/master.md` governs them.

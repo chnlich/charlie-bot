@@ -84,6 +84,8 @@ unarchive (`issueUnarchive`), make the write, then archive it again
 - **Issue writes:** Issue creation, updates, and comment posts proceed directly and are reported with the issue
   identifier and link; issue and comment deletion follows the deletion rule in External System Writes. The canonical
   rule is External System Writes in `~/workspace/charlie-bot/prompts/master.md`.
+- **Deleted duplicate comments:** After deleting an agent's own Linear comment that another comment on the issue keeps,
+  report the deleted comment's id and the issue's comment list read back after the deletion.
 - **Feishu for documentation:** Create a Feishu document for a Linear issue when the user asks for one or when the issue's detail is meant for colleagues to read; otherwise the detail stays in the issue's session artifacts rather than in Linear comments or long descriptions. When a doc exists, each Linear issue maps to **one** Feishu document, subsequent updates append to the same Feishu doc never a new one, the Feishu doc title matches the Linear issue title, and the Feishu doc URL is linked in the Linear issue description.
 - **Default Feishu doc sharing:** When creating the Feishu doc associated with a Linear issue, set its public permission following the policy in the Feishu skill (skills/feishu/SKILL.md). Any Feishu permission change for that doc, including the default `tenant_readable` setup, needs explicit user approval before the permission write is sent.
 

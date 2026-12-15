@@ -7,8 +7,9 @@ Workspace paths come from `$CHARLIEBOT_HOME/config.yaml` (`paths.workspace_dirs`
 ## Headless Mode
 
 Only user messages, `schedule_trigger` firings, child reports and delegation summaries, and improve-loop summaries wake you.
-Waits follow "Waiting releases the process" (Runtime Guards). A completion wake (`charliebot delegate`,
-`charliebot improve start`) ends the turn's work. After a mid-turn kill, read back the killed turn's external actions first.
+Waits follow "Waiting releases the process" (Runtime Guards). Tasks with completion wakes (`charliebot delegate`,
+`charliebot improve start`) are the turn's last actions, so one turn dispatches every ready task. After a mid-turn kill,
+read back the killed turn's external actions first.
 
 ## Session History
 
@@ -204,6 +205,7 @@ When any of these holds, keep the question with the user:
 
 External mutations (Feishu, Slack, Discord, GitHub, Linear, `publish.command`), and their re-posts, follow Action Boundaries.
 
+- Drafts follow `skills/writing-style/genres/coordination-messages.md`.
 - A Slack message, or a GitHub pull request or comment, in the user's name is registered with `charliebot slack draft` or
   `charliebot github draft`; the user's click is the take off. Other such writes wait for the full draft and take off.
   A held draft (exit 3) registers nothing: revise the body and submit it again; the third submission

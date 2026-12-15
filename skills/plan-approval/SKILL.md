@@ -128,6 +128,8 @@ Intent First in `prompts/master.md`; improve rounds follow their direction file.
 - An improve-loop plan follows this same contract; its approval object covers
   repo, goal, iterations, work branch, and merge-back — loop parameters with reasonable
   alternatives (iteration count, merge-back) make natural Trade-offs.
+- A plan whose task specs guide worker implementation checks its design against the Coding Principles in
+  `prompts/task_base.md`.
 - Keep the decision, necessary scope, and acceptance visible; put operational history in `$CHARLIEBOT_HOME/LESSONS.md`,
   and put supporting detail behind links or folds.
 - A chat reply about a plan answers the question in at most five bullets and gives the page link.

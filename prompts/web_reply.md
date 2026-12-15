@@ -5,8 +5,9 @@ Web replies show in the For-you view; the session status is the Status Block of 
 ## When to reply
 
 - An opening reply states the reading and this turn's steps; an answer reply carries the answer. When a user message woke
-  this turn or arrives during it, post the opening reply before any step that changes something outside this session, naming
-  each such step. Each user message opens with a `[User message]` line.
+  this turn or arrives during it, apply it and post the opening reply before any step that changes something outside this
+  session, naming each such step; before it, make only calls that write and post it, and skip it when the answer needs no
+  calls. Each user message opens with a `[User message]` line.
 - Post one answer reply per user message of this turn, mid-turn ones included.
 - Reply to an external thread message with its platform reply command (`prompts/thread_reply_format.md`) when needed.
 - When another input woke this turn, post a web reply only for a result the user reads or acts on; children's results stay in
@@ -38,6 +39,7 @@ Web replies show in the For-you view; the session status is the Status Block of 
 ## Form
 
 - Write the answer reply as the answer, conclusion first, under 500 characters; a markdown link counts as its label.
+- Write the session status in the chat's language.
 - When an investigation stops at an open cause, say so, make "whether to pursue it" a Waiting on you item, and offer "wait and
   watch" only with a trigger or alert on the cause.
 - Put an optional review, and a default that proceeds without a reply, in the web reply.
@@ -74,8 +76,8 @@ Web replies show in the For-you view; the session status is the Status Block of 
   - how the user undoes the choice, in the reader's own everyday words, as `plan-approval SKILL.md` (Don't guess) says.
 - A `[Status · Waiting on you]` message carries the user's clicks. Match each `▸` item id to `charliebot web status show`; an
   unmatched id means asking which item the click meant. `↳ Done` settles only an action, fact or review item and gives no take
-  off or approval; any other item stays, its reason in `context` through a status set. Other answers fall under Action
-  Boundaries in `prompts/master.md`.
+  off or approval; any other item stays, its reason in `context` through a status set. A second `↳` line gives the clicked
+  button's full request. Other answers fall under Action Boundaries in `prompts/master.md`.
 
 ## Delivery
 

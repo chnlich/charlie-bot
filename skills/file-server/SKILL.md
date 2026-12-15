@@ -57,6 +57,8 @@ checkpoints), and directories the user may want to browse.
    path as a dead link. Wrap only a file-server URL in `[descriptive text](url)`.
 5. An artifact shared beyond the operator (a Slack post, a group report) ships comment-disabled. The comment tray belongs
    to the operator's own review flow.
+6. A delegated spec that changes the CharlieBot Web UI's appearance follows the Web UI Screenshots section of
+   `prompts/task_base.md`.
 
 ## HTML Artifacts
 
@@ -94,6 +96,7 @@ place. Version numbers are reserved for legs compared side by side.
   (on a debug, explain, or understanding page), the conclusion, one figure, one worked example the reader can check by
   hand, and every choice with its options, demos, recommendation, and tradeoff open. On an explain page, the GRAMMAR
   comment of `prompts/explain_template.html` sets the figures and examples instead.
+- A delegated page spec states the 2000 px height as a soft target, never as a hard gate.
 - Use folding alone for an overage, and keep all page text and the template style verbatim. When a draft is over 2000 px,
   fold its secondary material; the three tallest open blocks that `charliebot artifact check` names are the first
   candidates. When only the required content stays open, stop folding, even above 2000 px. `charliebot artifact check`

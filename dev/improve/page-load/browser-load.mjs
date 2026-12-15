@@ -11,6 +11,7 @@ import path from 'node:path';
 import { launchBrowser } from '../../poor-network/chrome.mjs';
 import { startFront } from '../../poor-network/front.mjs';
 import { ShapingProxy } from '../../poor-network/proxy.mjs';
+import { CODE_BLOCK_TRANSIENT_SOURCE, readCodeBlockTransient } from './code-block-transient.mjs';
 import { isStatusHref, STATUS_PATH } from './devtools-netlog-correlation.mjs';
 
 // The serve's access key is kept in this local storage item, as the bench's tabs and the capture keep it.
@@ -280,13 +281,18 @@ export class NavigationWatch {
 
 // The tab of one session. It sends the serve's access key as the capture does, with the Authorization header and the
 // local storage item. Returns `navigate(url, expectedPaths)`, which loads the URL and resolves once it has settled.
-async function openTab(browser, { accessKey, origin }) {
+// With `enableCodeBlockTransient` the code-block observer is added before the page's scripts, and each navigation's
+// trace carries its record as `code_block_transient`.
+async function openTab(browser, { accessKey, origin, enableCodeBlockTransient }) {
   const page = await browser.newPage();
   await page.send('Network.setExtraHTTPHeaders', { headers: { Authorization: `Bearer ${accessKey}` } });
   await page.send('Page.addScriptToEvaluateOnNewDocument', {
     source: `if (location.origin === ${JSON.stringify(origin)}) `
       + `localStorage.setItem(${JSON.stringify(ACCESS_KEY_NAME)}, ${JSON.stringify(accessKey)});`,
   });
+  if (enableCodeBlockTransient) {
+    await page.send('Page.addScriptToEvaluateOnNewDocument', { source: CODE_BLOCK_TRANSIENT_SOURCE });
+  }
   const watch = new NavigationWatch(page.sessionId);
   browser.onMessage((message) => watch.onMessage(message));
   return async (url, expectedPaths) => {
@@ -295,13 +301,18 @@ async function openTab(browser, { accessKey, origin }) {
     if (navigation.errorText) {
       throw new Error(`the navigation to ${url} failed: ${navigation.errorText}`);
     }
-    return watch.settled();
+    const settled = await watch.settled();
+    if (!enableCodeBlockTransient) return settled;
+    return { ...settled, code_block_transient: await readCodeBlockTransient(page) };
   };
 }
 
 // One Chrome session: a fresh profile behind a fresh shaping proxy, and one tab. `drive(navigate)` loads the pages it
 // needs. The browser then shuts down, which completes the network log at `netLogPath`; the profile is removed.
-export async function recordSession({ link, binary, accessKey, profileDir, logPath, netLogPath }, drive) {
+export async function recordSession(
+  { link, binary, accessKey, profileDir, logPath, netLogPath, enableCodeBlockTransient },
+  drive,
+) {
   const proxy = await link.startProxy();
   let result;
   try {
@@ -314,7 +325,7 @@ export async function recordSession({ link, binary, accessKey, profileDir, logPa
       netLogPath,
     });
     try {
-      result = await drive(await openTab(browser, { accessKey, origin: link.origin }));
+      result = await drive(await openTab(browser, { accessKey, origin: link.origin, enableCodeBlockTransient }));
     } finally {
       await browser.shutdown();
     }

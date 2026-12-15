@@ -1,8 +1,10 @@
 // Tests of perf-side.sh's mock home: the side takes it from IMPROVE_MOCK_HOME, which the round sets, and it stops
 // before its first read of the home when the home lacks a session directory that the side uses. Each case runs the
 // script itself, with mock-home, curl and node stubbed on PATH by shell scripts that log their calls, so no browser
-// starts and no server runs. The --only-row cases run the same way. The session ids and row names
-// come from the script's own assignments, so this file names none.
+// starts and no server runs. The --only-row and --code-block-transient cases run the same way. The session ids and row
+// names come from the script's own assignments, so this file names none. The code-block observer's cases
+// (code-block-transient.mjs) run its injected source in a vm with a fake document, MutationObserver and clock, so no
+// browser starts there either.
 //   node --test dev/improve/page-load/perf-side.test.mjs
 
 import assert from 'node:assert/strict';
@@ -12,6 +14,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+
+import {
+  CODE_BLOCK_TIMEOUT_MS, CODE_BLOCK_TRANSIENT_SOURCE, readCodeBlockTransient, withCodeBlockTransient,
+} from './code-block-transient.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const KIT_DIR = path.resolve(HERE, '../../..');
@@ -178,4 +185,192 @@ test('an unknown --only-row name exits 2 and lists the rows, and no stub runs', 
     }
     assert.equal(fs.existsSync(sandbox.log), false, 'no stub ran before the row check failed');
   });
+});
+
+test('--code-block-transient reaches pageloads.mjs ahead of --only-row in either order, and selects that row', () => {
+  for (const args of [
+    ['--code-block-transient', '--only-row', 'chat-warm'],
+    ['--only-row', 'chat-warm', '--code-block-transient'],
+  ]) {
+    withSandbox((sandbox) => {
+      for (const session of [SESSION, ...PREWARM_SESSIONS]) {
+        fs.mkdirSync(path.join(sandbox.home, session));
+      }
+      const { status, output } = runSide(sandbox, sandbox.home, { args });
+      const calls = callsOf(sandbox);
+      assert.equal(status, 0, output);
+      const captures = calls.filter((call) => call.includes('capture-requests.mjs'));
+      assert.equal(captures.length, 1, output);
+      assert.ok(captures[0].includes(`/?session=${SESSION}`), output);
+      const pageloads = `node ${KIT_DIR}/dev/improve/page-load/pageloads.mjs `
+        + `--code-block-transient --only-row chat-warm test ${sandbox.out}`;
+      assert.ok(calls.includes(pageloads), `${args.join(' ')}: ${output}`);
+      assert.ok(!calls.some((call) => call.includes('measure-server.mjs')), output);
+    }, ROW_NODE);
+  }
+});
+
+test('without --code-block-transient the full run passes pageloads.mjs no switch, as before the switch existed', () => {
+  withSandbox((sandbox) => {
+    for (const session of [SESSION, ...PREWARM_SESSIONS]) {
+      fs.mkdirSync(path.join(sandbox.home, session));
+    }
+    const { status, output } = runSide(sandbox, sandbox.home);
+    const calls = callsOf(sandbox);
+    assert.equal(status, 0, output);
+    assert.ok(calls.includes(`node ${KIT_DIR}/dev/improve/page-load/pageloads.mjs test ${sandbox.out}`), output);
+    assert.ok(calls.some((call) => call.includes('measure-server.mjs')), output);
+  }, ROW_NODE);
+});
+
+// The observer's source runs in a vm context whose globals are a fake document, MutationObserver, timer and clock. The
+// test delivers each mutation batch to the callback, sets the clock, and fires the timer itself.
+function observedPage() {
+  const page = { now: 0, observers: [], timers: [], disconnects: 0 };
+  const sandbox = {
+    document: {},
+    performance: { now: () => page.now },
+    MutationObserver: class {
+      constructor(callback) {
+        this.callback = callback;
+        this.options = null;
+        page.observers.push(this);
+      }
+
+      observe(target, options) {
+        this.target = target;
+        this.options = options;
+      }
+
+      disconnect() {
+        page.disconnects += 1;
+      }
+    },
+    setTimeout: (callback, ms) => {
+      const timer = { callback, ms, cleared: false };
+      page.timers.push(timer);
+      return timer;
+    },
+    clearTimeout: (timer) => {
+      timer.cleared = true;
+    },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(CODE_BLOCK_TRANSIENT_SOURCE, sandbox);
+  page.observer = page.observers[0];
+  page.timer = page.timers[0];
+  page.done = sandbox.__codeBlockTransient;
+  page.deliver = (at, mutations) => {
+    page.now = at;
+    page.observer.callback(mutations);
+  };
+  return page;
+}
+
+// A <code> element inside a <pre>, as the parse leaves it: escaped plain text as its only child, a data-hl marker, and
+// a class that the highlighter does not touch.
+function codeBlock() {
+  return {
+    nodeType: 1,
+    tagName: 'CODE',
+    parentElement: { tagName: 'PRE' },
+    className: 'language-js',
+    attributes: { 'data-hl': 'marker' },
+    childNodes: [{ nodeType: 3, textContent: 'const x = 1;' }],
+    get firstElementChild() {
+      return this.childNodes.find((node) => node.nodeType === 1) ?? null;
+    },
+    querySelectorAll: () => [],
+  };
+}
+
+// The highlighter's deferred write, as markdown-render.js makes it: `el.innerHTML` replaces the block's children with
+// the highlighted markup, and `el.removeAttribute('data-hl')` drops the marker. The class is not changed. The write
+// applies at the call; the test delivers its childList mutation to the observer's callback. Returns that mutation.
+function highlight(block) {
+  const token = { nodeType: 1, tagName: 'SPAN', className: 'kw', childNodes: [], querySelectorAll: () => [] };
+  const removed = block.childNodes;
+  block.childNodes = [token];
+  delete block.attributes['data-hl'];
+  return [{ type: 'childList', target: block, addedNodes: [token], removedNodes: removed }];
+}
+
+function inserted(...nodes) {
+  return [{ type: 'childList', addedNodes: nodes }];
+}
+
+// Reads the record as a driver would, from the observer's promise, and returns it with plain objects.
+async function recordOf(page) {
+  return JSON.parse(JSON.stringify(await readCodeBlockTransient({ evaluate: async () => page.done })));
+}
+
+test('the observer watches childList mutations under the document, where the highlighter writes', () => {
+  const page = observedPage();
+  assert.deepEqual(JSON.parse(JSON.stringify(page.observer.options)), { childList: true, subtree: true });
+  assert.equal(page.timer.ms, CODE_BLOCK_TIMEOUT_MS);
+  assert.equal(CODE_BLOCK_TIMEOUT_MS, 15000);
+});
+
+test('three blocks at known times each get the delta to the first callback that sees their tokens', async () => {
+  const page = observedPage();
+  const first = codeBlock();
+  const second = codeBlock();
+  const third = codeBlock();
+  page.deliver(100, inserted(first));
+  page.deliver(110, inserted(second));
+  page.deliver(120, inserted(third));
+  // The highlighter writes each block between two callbacks: first at 148 ms, second at 157 ms, third at 171 ms. The
+  // callback after each write is the first to see its tokens, at 150, 160 and 175 ms.
+  page.deliver(150, highlight(first));
+  page.deliver(160, highlight(second));
+  page.deliver(175, highlight(third));
+
+  const record = await recordOf(page);
+  assert.deepEqual(record, {
+    timed_out: false,
+    block_count: 3,
+    blocks: [
+      { inserted_ms: 100, token_ms: 150, delta_ms: 50 },
+      { inserted_ms: 110, token_ms: 160, delta_ms: 50 },
+      { inserted_ms: 120, token_ms: 175, delta_ms: 55 },
+    ],
+  });
+  assert.equal(page.disconnects, 1);
+  assert.equal(page.timer.cleared, true);
+});
+
+test('a block with no token child node is null, and the 15 second bound sets timed_out', async () => {
+  const page = observedPage();
+  const highlighted = codeBlock();
+  const plain = codeBlock();
+  page.deliver(100, inserted(highlighted, plain));
+  page.deliver(130, highlight(highlighted));
+  assert.equal(page.disconnects, 0, 'the observer keeps running while a recorded block has no token child node');
+
+  page.now = CODE_BLOCK_TIMEOUT_MS;
+  page.timer.callback();
+
+  const record = await recordOf(page);
+  assert.equal(record.timed_out, true);
+  assert.equal(record.block_count, 2);
+  assert.deepEqual(record.blocks, [
+    { inserted_ms: 100, token_ms: 130, delta_ms: 30 },
+    { inserted_ms: 100, token_ms: null, delta_ms: null },
+  ]);
+  assert.equal(page.disconnects, 1);
+});
+
+test('a failure in the observer callback reaches no page script and fails the driver read', async () => {
+  const page = observedPage();
+  assert.doesNotThrow(() => page.observer.callback([{ type: 'childList' }]));
+  assert.equal(page.disconnects, 1);
+  await assert.rejects(
+    readCodeBlockTransient({ evaluate: async () => page.done }),
+    /the code-block observer failed in the page/,
+  );
+});
+
+test('a sample without a code-block record is returned unchanged, so the switch-off output has no new field', () => {
+  const sample = { interval_ms: 1234, netlog: 'netlog-chat-cold-0.json' };
+  assert.equal(withCodeBlockTransient(sample, { host: {} }), sample);
 });

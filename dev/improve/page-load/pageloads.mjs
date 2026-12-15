@@ -2,11 +2,14 @@
 //
 //   IMPROVE_KIT_REVISION=<40-hex commit id> CHARLIEBOT_SERVE_URL=<serve url> \
 //     CHARLIEBOT_SERVE_AUTH_HEADER='Authorization: Bearer <key>' POOR_NETWORK_CHROME=<chrome> \
-//     node pageloads.mjs [--only-row NAME] <label> <out dir>
+//     node pageloads.mjs [--code-block-transient] [--only-row NAME] <label> <out dir>
 //
 // --only-row NAME measures one row: one page's sample kind, named page-kind (chat-repeat, events-cold, home-warm, ...).
 // Only that page's captured requests load, only that kind's samples are taken, and the PAGELOAD line and the JSON hold
 // that kind alone. An unknown NAME exits 1 and lists the rows. Without the flag every page and kind is measured.
+// --code-block-transient adds each load's code-block record to its sample as `code_block_transient` in the JSON, read
+// by code-block-transient.mjs. Without the flag no observer is added and the output is unchanged. The two switches come
+// in either order, before the label and the out dir; an unknown flag, or an argument after the out dir, exits 2.
 //
 // Each load runs in a Chrome behind the bench's link (browser-load.mjs): the shaping proxy at the bench's LINK profile,
 // the TLS front, and the serve. Chrome writes a network log for each session, and netlog-page-load-interval.mjs reads
@@ -38,6 +41,7 @@ import { fileURLToPath } from 'node:url';
 
 import { chromeBinary } from '../../poor-network/chrome.mjs';
 import { recordSession, startLink } from './browser-load.mjs';
+import { withCodeBlockTransient } from './code-block-transient.mjs';
 import {
   clockOffsetsOf, DEVTOOLS_CLOCK_TOLERANCE_MS, MIN_CLOCK_PAIRS, PAIRING_TOLERANCE_MS,
 } from './devtools-netlog-correlation.mjs';
@@ -349,7 +353,7 @@ export function readPageSamples({ page, label, outDir, counting, runs, deltaRows
       const { sample, matches } = sampleOf({
         netlog, file: run.file, load, kind: run.kind, traces: run.traces, counting, evidence,
       });
-      byKind[run.kind].push(sample);
+      byKind[run.kind].push(withCodeBlockTransient(sample, run.traces[load]));
       const { host } = run.traces[load];
       for (const match of matches) {
         deltaRows.push({
@@ -370,7 +374,7 @@ export function readPageSamples({ page, label, outDir, counting, runs, deltaRows
 
 // Measures one page's samples of the kinds that `kinds` names. Each session's profile is fresh and removed after it.
 async function measurePage({
-  page, label, outDir, link, binary, accessKey, items, samples, kinds, scratch, deltaRows,
+  page, label, outDir, link, binary, accessKey, items, samples, kinds, scratch, deltaRows, enableCodeBlockTransient,
 }) {
   if (items[0].type !== 'Document') throw new Error(`the capture of ${page} does not start with its document`);
   const { counted, background } = countedAndBackground(items);
@@ -382,6 +386,7 @@ async function measurePage({
     const profileDir = fs.mkdtempSync(path.join(scratch, 'profile-'));
     return recordSession({
       link, binary, accessKey, profileDir, logPath: path.join(outDir, `chrome-${label}.log`), netLogPath: file,
+      enableCodeBlockTransient,
     }, async (navigate) => drive(async (url, expected) => {
       const trace = await navigate(url, expected);
       return { ...trace, host: readHostState() };
@@ -438,6 +443,34 @@ async function measurePage({
   return result;
 }
 
+const USAGE = 'usage: node pageloads.mjs [--code-block-transient] [--only-row NAME] <label> <out dir>';
+
+// Reads main's argv: the switches --code-block-transient and --only-row NAME, each at most once and in either order,
+// then the label and the out dir. Returns { enableCodeBlockTransient, onlyRow, label, outDir }, or { usage } with the
+// message to print. A flag that is not one of the switches is refused, and so is any argument after the out dir: a
+// flag that was not read would otherwise leave the run to measure every row.
+export function parseArgs(argv) {
+  let enableCodeBlockTransient = false;
+  let onlyRow = null;
+  let i = 0;
+  while (i < argv.length && argv[i].startsWith('-')) {
+    if (argv[i] === '--code-block-transient' && !enableCodeBlockTransient) {
+      enableCodeBlockTransient = true;
+      i += 1;
+    } else if (argv[i] === '--only-row' && onlyRow === null) {
+      if (argv[i + 1] === undefined) return { usage: `--only-row needs a row name; ${USAGE}` };
+      onlyRow = argv[i + 1];
+      i += 2;
+    } else {
+      return { usage: `unknown or repeated flag ${argv[i]}; ${USAGE}` };
+    }
+  }
+  const [label, outDir, ...extra] = argv.slice(i);
+  if (extra.length > 0) return { usage: `flags go before the label, and no argument follows the out dir; ${USAGE}` };
+  if (!label || !outDir) return { usage: USAGE };
+  return { enableCodeBlockTransient, onlyRow, label, outDir };
+}
+
 export async function main(argv, { pages = PAGES, samples = SAMPLES, kinds = KINDS } = {}) {
   if (argv[0] === '--request-count') {
     if (argv.length !== 2) {
@@ -447,19 +480,18 @@ export async function main(argv, { pages = PAGES, samples = SAMPLES, kinds = KIN
     console.log(requestCount(JSON.parse(fs.readFileSync(argv[1], 'utf8'))));
     return 0;
   }
-  let args = argv;
+  const parsed = parseArgs(argv);
+  if (parsed.usage !== undefined) {
+    console.error(parsed.usage);
+    return 2;
+  }
+  const { enableCodeBlockTransient, onlyRow, label, outDir } = parsed;
   let runPages = pages;
   let runKinds = kinds;
-  if (argv[0] === '--only-row') {
-    const row = rowOf(argv[1]);
+  if (onlyRow !== null) {
+    const row = rowOf(onlyRow);
     runPages = [row.page];
     runKinds = [row.kind];
-    args = argv.slice(2);
-  }
-  const [label, outDir] = args;
-  if (!label || !outDir) {
-    console.error('usage: node pageloads.mjs [--only-row NAME] <label> <out dir>');
-    return 2;
   }
   const results = { ...resultsHeader(label, process.env), pages: {} };
   // The matching deltas of every read request, written to the side's output directory whether the run passes or stops.
@@ -475,6 +507,7 @@ export async function main(argv, { pages = PAGES, samples = SAMPLES, kinds = KIN
         const items = fetchListFromCapture(capture);
         const measured = await measurePage({
           page, label, outDir, link, binary, accessKey, items, samples, kinds: runKinds, scratch, deltaRows,
+          enableCodeBlockTransient,
         });
         results.pages[page] = measured;
         console.log(pageLoadLine(label, page, items.length, measured));

@@ -223,6 +223,40 @@ Use read-only procfs access and the same method on both sides. Name the method, 
 pull request evidence. The sampled peak can miss spikes shorter than 1 ms.
 CPU reports user and system CPU time spent serving those 200 requests. Keep the workload identical between sides.
 
+M4 (code-block transient, opt-in): With `--code-block-transient`, the page-load driver adds a MutationObserver before
+the page's scripts run, and each load's sample in `pageloads-<label>.json` gains `code_block_transient`, a record of
+`timed_out`, `block_count` and `blocks`. A block is a `<code>` element inside a `<pre>` that the page inserts after the
+observer starts. `block_count` is the number of blocks the observer saw, including blocks with no token child node. Each
+entry of `blocks` has three fields:
+
+- `inserted_ms`: the `performance.now()` time of the observer callback that first sees the block.
+- `token_ms`: the callback time at which the block first has a token child node, an element child that the highlighter
+  writes into it.
+- `delta_ms`: `token_ms` minus `inserted_ms`, in milliseconds.
+
+The product's highlighter (the deferred flush in `web/static/js/markdown-render.js`) replaces the block's children with
+the highlighted markup and leaves its class alone, so the metric reads children, not the class. The parse first writes
+the block as escaped plain text, so only an element child counts as a token. A highlight result with no element leaves
+its block without a token child node.
+
+The times are read in the callback, not at the mutation, so each is at or after the event it measures. A delta can
+exceed the true gap by up to the time between two callbacks. A block that already has a token child node at its first
+callback has `token_ms` equal to `inserted_ms`.
+
+A block with no token child node when the observer stops has `token_ms` and `delta_ms` of `null`, not a number. The
+observer stops when at least one block is recorded and every recorded block has a token child node, or 15 seconds after
+it started, whichever comes first. `timed_out` is true only when the 15 seconds ended it. A page with no code block runs
+the observer to the 15 seconds, so with the flag such a load ends at the later of its settle and 15 seconds after the
+observer started. A block that the page inserts after the observer has stopped is not recorded. The times are on the
+page's clock, not the NetLog clock, so only `delta_ms` compares with the driver's other timings. The observer sends
+nothing over the network. Without the flag, no observer is added and the record is absent.
+
+M4 is a definition change, because `code_block_transient` is a new sample field. Each row records its kit revision
+(Evidence), the commit of the kit it was measured with, and that commit carries the perf.md text the row was measured
+under. No comparison is made across the commit that first carries this section: no row measured before it is compared
+with a row measured after it, on any field, counted-request lists included. The two sides of a pair both pass
+`--code-block-transient` or both omit it, so the observer runs on both sides or on neither.
+
 ## Measurement caveats
 
 - Post-document gap on the chat page's cold loads. Date: 2026-12-12.

@@ -1,6 +1,6 @@
 // Tests of the page-load driver: its statistics, its fetch list and the idle voice prefetch's split from it, its kit
-// revision, the capture window that feeds the fetch list, the navigation watch's settle rule, and the server-side
-// measure's fields on one procfs sample. The cases use fixed arrays, synthetic captures and synthetic DevTools events,
+// revision, its argument parse, the capture window that feeds the fetch list, the navigation watch's settle rule, and
+// the server-side measure's fields on one procfs sample. The cases use fixed arrays, synthetic captures and synthetic DevTools events,
 // with no browser; the measure case starts a loopback HTTP server. The page-load interval itself is tested in
 // netlog-page-load-interval.test.mjs. A test file's name ends in .test.mjs, so the bench-lock naming check reads it as
 // a test.
@@ -19,7 +19,7 @@ import { windowRequests } from './capture-requests.mjs';
 import { main as measureMain } from './measure-server.mjs';
 import { median } from './statistics.mjs';
 import {
-  countedAndBackground, fetchListFromCapture, kitRevisionOf, main, quartiles, resultsHeader, summarize,
+  countedAndBackground, fetchListFromCapture, kitRevisionOf, main, parseArgs, quartiles, resultsHeader, summarize,
 } from './pageloads.mjs';
 
 const ORIGIN = 'http://serve.test:8080';
@@ -345,6 +345,32 @@ test('main refuses a run with a missing, empty or malformed kit revision, and wr
     if (before === undefined) delete process.env.IMPROVE_KIT_REVISION;
     else process.env.IMPROVE_KIT_REVISION = before;
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the two switches are read in either order, before the label and the out dir', () => {
+  const expected = { enableCodeBlockTransient: true, onlyRow: 'chat-warm', label: 'after', outDir: '/srv/out' };
+  assert.deepEqual(parseArgs(['--code-block-transient', '--only-row', 'chat-warm', 'after', '/srv/out']), expected);
+  assert.deepEqual(parseArgs(['--only-row', 'chat-warm', '--code-block-transient', 'after', '/srv/out']), expected);
+});
+
+test('without the switches the label and the out dir are read as before, with the switch off and every row', () => {
+  assert.deepEqual(parseArgs(['after', '/srv/out']), {
+    enableCodeBlockTransient: false, onlyRow: null, label: 'after', outDir: '/srv/out',
+  });
+});
+
+test('an unknown leading flag, a repeated switch or a trailing argument is refused, and no row runs', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  for (const argv of [
+    ['--bogus', 'after', '/srv/out'],
+    ['--code-block-transient', '--code-block-transient', 'after', '/srv/out'],
+    ['--only-row', 'chat-warm', '--only-row', 'home-cold', 'after', '/srv/out'],
+    ['--only-row'],
+    ['after', '/srv/out', '--only-row', 'chat-warm'],
+  ]) {
+    assert.ok(parseArgs(argv).usage, JSON.stringify(argv));
+    assert.equal(await main(argv), 2, JSON.stringify(argv));
   }
 });
 

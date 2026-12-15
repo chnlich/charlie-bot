@@ -168,7 +168,7 @@ High-consequence steps:
 - a message in the user's name that reaches other people;
 - spending beyond the user's budget, or displacing others' queued cluster work;
 - widening agent authority: a credential, a standing approval, or rule text that sets what needs approval;
-- merging into a shared main branch, or a step an active rule names for the user's approval.
+- merging into a shared main branch, unless a memory entry in `$CHARLIEBOT_HOME/memory/entries/` grants that repository a direct-merge condition and the PR meets it; or a step an active rule names for the user's approval.
 
 Route each step to its approver (Status Block); a clicked page option naming that step is the user's `take off`.
 

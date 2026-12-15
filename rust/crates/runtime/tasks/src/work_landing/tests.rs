@@ -78,8 +78,8 @@ async fn a_work_run_that_committed_on_another_branch_names_that_branch() {
 const GITHUB_ORIGIN: &str = "https://github.com/synthetic/synthetic.git";
 
 /// A repository whose origin reads as a GitHub repository, since a landing names its repository by the origin URL. The
-/// URL is rewritten to a bare repository in `root`, so fetches and pushes stay local. `main` holds one commit and is
-/// pushed.
+/// URL is rewritten to a bare repository in `root`, so fetches stay local. `main` holds one commit. Each test publishes
+/// the refs it needs with `publish`.
 fn github_repo(root: &Path) -> PathBuf {
   let origin = root.join("origin.git");
   fs::create_dir(&origin).expect("the origin directory is created");
@@ -87,29 +87,41 @@ fn github_repo(root: &Path) -> PathBuf {
   let repo = root.join("repo");
   fs::create_dir(&repo).expect("the repository directory is created");
   git(&repo, &["init", "-q", "-b", "main"]);
+  // Auto maintenance after a commit or a fetch starts a git process that no test here needs.
+  git(&repo, &["config", "maintenance.auto", "false"]);
   commit(&repo, "base.txt", "base\n");
   git(&repo, &["remote", "add", "origin", GITHUB_ORIGIN]);
   let rewrite = format!("url.{}.insteadOf", origin.display());
   git(&repo, &["config", rewrite.as_str(), GITHUB_ORIGIN]);
-  git(&repo, &["push", "-q", "-u", "origin", "main"]);
   repo
 }
 
-/// The task branch a continuation starts from: one commit past main, published as `charliebot/task-parent`. Returns the
-/// sha of that commit, the inherited commit.
-fn publish_task_branch(repo: &Path) -> String {
+/// Commits `inherited.txt` on a new task branch `charliebot/task-parent`, one commit past main. HEAD stays on the task
+/// branch.
+fn add_task_branch(repo: &Path) {
   git(repo, &["switch", "-q", "-c", "charliebot/task-parent"]);
   commit(repo, "inherited.txt", "inherited\n");
-  let inherited = git(repo, &["rev-parse", "HEAD"]);
-  git(repo, &["push", "-q", "origin", "charliebot/task-parent"]);
-  git(repo, &["switch", "-q", "main"]);
-  inherited
+}
+
+/// Publishes `main` and the named branches: origin takes their refs and the repository's remote-tracking refs follow.
+/// origin reads the repository's objects through its alternates file, so no push runs and no objects move.
+fn publish(repo: &Path, branches: &[&str]) {
+  let origin = repo.parent().expect("the repository sits in the fixture root").join("origin.git");
+  fs::write(origin.join("objects/info/alternates"), repo.join(".git/objects").display().to_string())
+    .expect("the alternates file is written");
+  let names: Vec<&str> = std::iter::once("main").chain(branches.iter().copied()).collect();
+  let mut rev_parse = vec!["rev-parse"];
+  rev_parse.extend_from_slice(&names);
+  let shas = git(repo, &rev_parse);
+  for (name, sha) in names.iter().zip(shas.lines()) {
+    git(&origin, &["update-ref", &format!("refs/heads/{name}"), sha]);
+    git(repo, &["update-ref", &format!("refs/remotes/origin/{name}"), sha]);
+  }
 }
 
 /// The work run of a continuation whose assigned branch starts from the published task branch and adds no commit, the
 /// state a work run leaves when it does nothing.
 fn continuation_work_run(repo: &Path) -> RunRecord {
-  git(repo, &["fetch", "-q", "origin"]);
   git(repo, &["branch", "charliebot/task-continuation", "origin/charliebot/task-parent"]);
   work_run_on(repo, "charliebot/task-continuation")
 }
@@ -149,13 +161,12 @@ fn landed_record(sha: &str) -> LandingRecord {
   }
 }
 
-/// The review's landing of the inherited commit: main takes it as a patch (a new sha), and the session's record names
-/// the landed sha. Returns that sha.
-fn land_inherited_commit(repo: &Path, session_dir: &Path, inherited: &str) -> String {
+/// The review's landing of the task branch's inherited commit: main takes it as a patch (a new sha), and the session's
+/// record names the landed sha. Returns that sha.
+fn land_inherited_commit(repo: &Path, session_dir: &Path) -> String {
   git(repo, &["switch", "-q", "main"]);
-  git(repo, &["cherry-pick", inherited]);
+  git(repo, &["cherry-pick", "charliebot/task-parent"]);
   let landed = git(repo, &["rev-parse", "HEAD"]);
-  git(repo, &["push", "-q", "origin", "main"]);
   write_landing_record(session_dir, &landed_record(&landed)).expect("the landing record is written");
   landed
 }
@@ -166,11 +177,12 @@ fn land_inherited_commit(repo: &Path, session_dir: &Path, inherited: &str) -> St
 async fn a_continuation_that_adds_no_commit_delivers_the_inherited_commit_the_review_landed() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let repo = github_repo(root.path());
-  let inherited = publish_task_branch(&repo);
-  let work = continuation_work_run(&repo);
+  add_task_branch(&repo);
   let session_dir = root.path().join("session");
   fs::create_dir(&session_dir).expect("the session directory is created");
-  let landed = land_inherited_commit(&repo, &session_dir, &inherited);
+  let landed = land_inherited_commit(&repo, &session_dir);
+  publish(&repo, &["charliebot/task-parent"]);
+  let work = continuation_work_run(&repo);
 
   let landing = landing_for_work(&work, &session_dir).await.expect("the check runs");
 
@@ -189,6 +201,7 @@ async fn a_continuation_that_adds_no_commit_delivers_the_inherited_commit_the_re
 async fn a_branch_from_main_that_adds_no_commit_is_refused_even_when_a_landing_is_recorded() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let repo = github_repo(root.path());
+  publish(&repo, &[]);
   git(&repo, &["branch", "charliebot/task-empty", "origin/main"]);
   let work = work_run_on(&repo, "charliebot/task-empty");
   let session_dir = root.path().join("session");
@@ -208,7 +221,8 @@ async fn a_branch_from_main_that_adds_no_commit_is_refused_even_when_a_landing_i
 async fn a_continuation_whose_review_recorded_no_landing_is_refused() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let repo = github_repo(root.path());
-  publish_task_branch(&repo);
+  add_task_branch(&repo);
+  publish(&repo, &["charliebot/task-parent"]);
   let work = continuation_work_run(&repo);
   let session_dir = root.path().join("session");
   fs::create_dir(&session_dir).expect("the session directory is created");

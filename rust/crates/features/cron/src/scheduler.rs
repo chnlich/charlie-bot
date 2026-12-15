@@ -15,7 +15,7 @@ use charliebot_store::metadata::{
   LAST_RUN_STATUS, LAST_SCHEDULED_CRON, LAST_SCHEDULED_RUN, SCHEDULED_TASK, SessionMetadata, SessionStatus,
   TASK_SCHEDULE_SLOTS, TaskApprover, TaskProfile, TaskSpec, UtcDateTime,
 };
-use charliebot_store::run_records::{RunKind, RunRecord, SequenceRef};
+use charliebot_store::run_records::{RunKind, RunOutcome, RunOutcomeKind, RunRecord, SequenceRef};
 use charliebot_store::{CreateTask, TaskCaller};
 use charliebot_tasks::task_runtime::TaskRuntime;
 use chrono::{DateTime, Utc};
@@ -27,6 +27,7 @@ use crate::boundary::BoundaryNotice;
 use crate::config::ScheduledTaskConfig;
 use crate::firing::{firing_ref, round_request_id};
 use crate::handler_runs::HandlerRuns;
+use crate::occurrence::{self, AdmittedOccurrence, UNLAUNCHED_STEP_ZERO_ERROR};
 use crate::schedule::{CronExpression, isoformat_text, next_fire_iso};
 use crate::steps::{SEQUENCE_KIND, StepMember};
 use crate::task_slots::update_task_slot;
@@ -369,6 +370,19 @@ impl CronScheduler {
       self.refuse_fire(&session, task, now.with_timezone(&Utc), &reason).await?;
       return Ok(());
     }
+    // An archived binding skips the occurrence in `skip_reason`, so the store's work is resolved only for an open one.
+    if self.features.store.task_state(&session.id)? == "open"
+      && let Some(admitted) = occurrence::admitted_occurrence(
+        &self.features,
+        &self.tasks.dispatch,
+        task,
+        &session.id,
+        &isoformat_text(&due)?,
+      )?
+    {
+      self.resolve_admitted_occurrence(&session, task, admitted, now.with_timezone(&Utc)).await?;
+      return Ok(());
+    }
     if let Some(reason) = self.skip_reason(task, cfg, &session).await? {
       self.record_skip(&session.id, &task.name, isoformat_text(&now)?, reason).await?;
       return Ok(());
@@ -601,6 +615,35 @@ impl CronScheduler {
       }
     }
     Ok(TaskRunResult { session_id: session.id.clone(), thread_id: None })
+  }
+
+  /// Resolves a due occurrence whose work the store already holds (see `occurrence`). The occurrence is recorded as
+  /// delivered or failed, and is not skipped. A queued prompt input is dispatched, not admitted again. A step 0 that
+  /// never launched ends failed with the restart named, so its occurrence starts no second run and the next due fire
+  /// is not held by it.
+  async fn resolve_admitted_occurrence(
+    &self,
+    session: &SessionMetadata,
+    task: &ScheduledTaskConfig,
+    admitted: AdmittedOccurrence,
+    now: DateTime<Utc>,
+  ) -> anyhow::Result<()> {
+    match admitted {
+      AdmittedOccurrence::PromptInput => {
+        self.tasks.dispatch.dispatch_pending(&session.id).await?;
+        self.record_bound_fire(session, task, now, Some("delivered")).await?;
+      }
+      AdmittedOccurrence::StepZeroStarted => self.record_bound_fire(session, task, now, None).await?,
+      AdmittedOccurrence::StepZeroUnlaunched { leaf_id, run_id } => {
+        tracing::warn!(task = %task.name, run = %run_id, "scheduled_step_zero_unlaunched_after_restart");
+        let outcome =
+          RunOutcome { error: Some(UNLAUNCHED_STEP_ZERO_ERROR.to_string()), ..RunOutcome::new(RunOutcomeKind::Failed) };
+        self.tasks.dispatch.finish_run(&leaf_id, &run_id, outcome).await?;
+        self.tasks.completion.archive_unsuccessful_worker(&leaf_id, &run_id, RunOutcomeKind::Failed.as_str()).await?;
+        self.record_bound_fire(session, task, now, Some("failed")).await?;
+      }
+    }
+    Ok(())
   }
 
   /// Post a fire's refusal to the bound session as an error, so the user reads why nothing ran. A quota refusal also

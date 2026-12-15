@@ -30,7 +30,7 @@ use crate::task_slots::update_task_slot;
 
 /// The suffix of a retry's input id. The retry of `cron:<task>:<firing>` is `cron:<task>:<firing>:retry`, which keeps
 /// the task's prefix, so the task's skip rules read it as the task's queued input.
-const RETRY_SUFFIX: &str = ":retry";
+pub(crate) const RETRY_SUFFIX: &str = ":retry";
 /// The key, in a task's entry of `TASK_SCHEDULE_SLOTS`, holding the retry that the task's session has pending, or null.
 const PENDING_RETRY: &str = "pending_retry";
 

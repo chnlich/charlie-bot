@@ -150,8 +150,18 @@ pub(crate) fn trigger_input_in_flight(
   session_id: &str,
 ) -> anyhow::Result<Option<String>> {
   let prefix = input_prefix(task);
-  let is_trigger = |event: &CompactValue| event_id(event).starts_with(&prefix);
-  if let Some(event) = dispatcher.pending_inputs(session_id)?.iter().find(|event| is_trigger(event)) {
+  input_in_flight(features, dispatcher, session_id, |input_id| input_id.starts_with(&prefix))
+}
+
+/// The input of `session_id` that `is_input` selects and that is still queued there, or claimed by a live run there.
+/// Returns the input or the run that holds it.
+pub(crate) fn input_in_flight(
+  features: &FeatureContext,
+  dispatcher: &Dispatcher,
+  session_id: &str,
+  is_input: impl Fn(&str) -> bool,
+) -> anyhow::Result<Option<String>> {
+  if let Some(event) = dispatcher.pending_inputs(session_id)?.iter().find(|event| is_input(event_id(event))) {
     return Ok(Some(format!("input {}", event_id(event))));
   }
   let runs = features.store.list_run_records_sync(session_id)?;
@@ -172,7 +182,7 @@ pub(crate) fn trigger_input_in_flight(
     let holds_trigger = run
       .input_event_ids
       .iter()
-      .any(|input_id| events.iter().any(|event| event_id(event) == input_id.as_str() && is_trigger(event)));
+      .any(|input_id| events.iter().any(|event| event_id(event) == input_id.as_str() && is_input(event_id(event))));
     if holds_trigger {
       return Ok(Some(format!("run {}", run.id)));
     }

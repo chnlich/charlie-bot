@@ -18,6 +18,7 @@ mod host_gate;
 mod late_scheduler;
 mod loader;
 pub mod must_schedule;
+mod occurrence;
 mod remote_tree_sweep;
 mod rounds;
 #[cfg(test)]

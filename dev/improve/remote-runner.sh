@@ -1041,10 +1041,12 @@ run_in_scope() {
   # so a heartbeat that closes cannot stop the previous round's scope.
   : >"$LAUNCH_DIR/started"
   : >>"$ROUND_EVENTS"
-  # The scope admits one round of the direction, so no build of it runs during the trim. The marker comes first, so a
-  # signal during the trim ends the scope as it does during the round.
+  # The scope admits one round of the direction, so no build of it runs during the trim: the wrapper's sync_clone
+  # refuses a live round of the direction (exit 5) before the scope starts, and the scope's unit name admits one scope
+  # at a time.
+  # The marker comes first, so a signal during the trim ends the scope as it does during the round.
   source "$LAUNCH_DIR/target-cache.sh"
-  trim_target_cache "$HOME_DIR" "$direction"
+  trim_target_cache "$HOME_DIR" "$direction" "$ROUND_ROOT/charlie-bot"
   prepare_scope_tmpdir
   check_browser_starts "$IMPROVE_BROWSER"
   export_round_credentials

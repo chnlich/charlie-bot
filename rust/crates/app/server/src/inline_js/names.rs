@@ -32,6 +32,7 @@ pub const COMPRESSED: &[&str] = &[
   "js/markdown-render.js",
   "js/markdown-renderer.js",
   "js/math-scanner.js",
+  "js/offline-shell-pieces.js",
   "js/offline-shell.js",
   "js/opened-sessions.js",
   "js/page-timers.js",

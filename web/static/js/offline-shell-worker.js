@@ -10,7 +10,8 @@
 // of its user-waiting requests (offline-shell.js); the worker only holds its own installs against them.
 //
 // Storage has three parts. The shell is the page code of one release: it lives in the shell cache, named for
-// the release, and activation drops every other release's shell cache. The copies of the first screen and the
+// the release, and activation drops every other release's shell cache. The copies of the first screen, of its pieces
+// (the usage strip, the pending-triggers tray and the usage cell, each the answer the page last rendered) and of the
 // sidebar list, and an index of session ids with their last open time, live in the data cache, named for
 // COPY_FORMAT, the copy shape the page reads. A release keeps the data cache, so the copies answer its first
 // offline open; a release that changes the copy shape bumps COPY_FORMAT, and activation drops the data cache of
@@ -21,7 +22,7 @@
 // the file cache of any other format.
 
 const COPY_PREFIX = 'last-state-';
-// The copy shape the page reads. Bump it in the change that alters what a stored first screen or sidebar list holds.
+// The copy shape the page reads. Bump it in the change that alters what a stored first screen, piece or list holds.
 const COPY_FORMAT = 1;
 // The key shape of a stored file. Bump it in the change that alters how a stored file is keyed.
 const FILE_FORMAT = 1;
@@ -382,8 +383,10 @@ async function refreshStoredCopies(urls) {
 // Stored copies
 // ---------------------------------------------------------------------------
 
+// A session's copies are its first screen and the pieces the first screen paints beside its messages (its usage
+// cell and its pending-triggers tray), so evicting the session drops all of them.
 function sessionIdOf(url) {
-  const match = /^\/api\/sessions\/([^/]+)\/bootstrap$/.exec(url.pathname);
+  const match = /^\/api\/sessions\/([^/]+)\/(?:bootstrap|usage|pending-triggers)$/.exec(url.pathname);
   if (match) return decodeURIComponent(match[1]);
   return url.pathname === '/api/sessions/' ? url.searchParams.get('active') : null;
 }
@@ -414,6 +417,15 @@ async function storePageCopies(copies) {
     });
     await storeCopy(copy.url, response);
   }
+}
+
+// The stored answers of the pieces, in the order the urls name; null where no copy is stored.
+async function readPieceCopies(urls) {
+  const cache = await openCopyCache();
+  return Promise.all(urls.map(async (url) => {
+    const copy = await cache.match(url);
+    return copy === undefined ? null : copy.json();
+  }));
 }
 
 async function readIndex(cache) {
@@ -720,6 +732,13 @@ self.addEventListener('message', (event) => {
     // the link that carried the reply can carry the refresh (offline-shell.js).
     event.waitUntil(refreshStoredCopies(data.urls).then(
         (refreshed) => replyTo(event, {refreshed}),
+        (error) => replyTo(event, {error: String(error)})));
+  } else if (data.type === 'store-pieces') {
+    // The page keeps the answer it last rendered for a piece of the first screen (offline-shell-pieces.js).
+    event.waitUntil(storePageCopies(data.copies));
+  } else if (data.type === 'read-pieces') {
+    event.waitUntil(readPieceCopies(data.urls).then(
+        (copies) => replyTo(event, {copies}),
         (error) => replyTo(event, {error: String(error)})));
   } else if (data.type === 'page-request-start') {
     // The start carries no client id: the client that posted it is event.source.

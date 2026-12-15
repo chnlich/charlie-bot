@@ -43,6 +43,8 @@ export GH_STATE=$TMP_ROOT/gh-state
 export IMPROVE_SKILLS_DIR=$TMP_ROOT/skills
 export MERGE_SHA=3f1a0c2b9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a
 export RELEASED_FILE=$TMP_ROOT/released
+export HEAD_READ_FAIL=$TMP_ROOT/head-read-fail
+export HEAD_READ_FAIL_ONCE=$TMP_ROOT/head-read-fail-once
 # The gate fetches origin/main, and the claim check reads each head, from the clone a case runs in. Its origin is a
 # local repository that holds main; the moved head and the reviewed head are commits on main above that base.
 export ORIGIN=$TMP_ROOT/origin.git
@@ -71,7 +73,8 @@ chmod 755 -- "$TMP_ROOT/launcher"
 export MERGE_TURN_JOB_LAUNCHER=$TMP_ROOT/launcher
 
 # The stub gh answers the reads of pr-merge and the merge itself. Its state is in GH_STATE: head, state, mcommit and the
-# pull request's files, which the files endpoint answers through the call's own --jq filter (GH_STATE/files.json).
+# pull request's files, which the files endpoint answers through the call's own --jq filter (GH_STATE/files.json). A
+# head read fails while HEAD_READ_FAIL exists, and once while HEAD_READ_FAIL_ONCE exists, which that read removes.
 cat >"$HOME/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$GH_LOG"
@@ -89,7 +92,18 @@ case "$*" in
     jq --raw-output "$filter" "$GH_STATE/files.json"
     ;;
   *'--json isDraft'*) printf 'false\n' ;;
-  *'--json headRefOid --jq'*) printf '%s\n' "$head" ;;
+  *'--json headRefOid --jq'*)
+    if [[ -e $HEAD_READ_FAIL_ONCE ]]; then
+      rm -f -- "$HEAD_READ_FAIL_ONCE"
+      printf 'stub gh: the head read failed once\n' >&2
+      exit 1
+    fi
+    if [[ -e $HEAD_READ_FAIL ]]; then
+      printf 'stub gh: the head read failed\n' >&2
+      exit 1
+    fi
+    printf '%s\n' "$head"
+    ;;
   *'--json comments'*) printf 'Review verdict on %s\n\nCode review: no issues found.\n' "$REVIEWED_HEAD" ;;
   *'--json body'*)
     if [[ -e $GH_STATE/body ]]; then cat -- "$GH_STATE/body"; else printf 'No screenshot is named.\n'; fi
@@ -173,7 +187,8 @@ fail_case() {
 # at the reviewed head with changed.txt as its one file, and the logs are empty.
 reset_case() {
   git -C "$CLONE" push -q -f origin "$BASE_SHA:refs/heads/main"
-  rm -f -- "$TURN_FILE" "$BOUND_FILE" "$WAIT_FAIL_FILE" "$RELEASED_FILE" "$GH_LOG" "$CALLS_LOG" "$GH_STATE/body"
+  rm -f -- "$TURN_FILE" "$BOUND_FILE" "$WAIT_FAIL_FILE" "$RELEASED_FILE" "$HEAD_READ_FAIL" "$HEAD_READ_FAIL_ONCE" \
+    "$GH_LOG" "$CALLS_LOG" "$GH_STATE/body"
   printf '%s\n' "$REVIEWED_HEAD" >"$GH_STATE/head"
   printf '%s\n' OPEN >"$GH_STATE/state"
   : >"$GH_STATE/mcommit"
@@ -414,9 +429,9 @@ grep -qF 'git ls-remote timed out after 60.0s' "$TMP_ROOT/err" || fail_case "the
 grep -qF 'its head moved' "$TMP_ROOT/err" && fail_case "a failed wait with no head read reports a moved head"
 (( $(count_lines 'pr merge' "$GH_LOG") == 0 )) || fail_case "a merge was sent after a failed wait"
 
-# case 12: the head read fails during a live wait. The watch loop reads an empty head, which is a failed read, not a
-# moved head: the wait ends with its read error, nothing merges, and no moved head is named.
-case_name='an empty head read during the wait is a failed read, not a moved head'
+# case 12: a head read that reads empty during the wait is a failed read, not a moved head. The wait goes on: the next
+# poll reads the head again, the entry keeps its place, and the turn that then arrives merges the reviewed head.
+case_name='an empty head read during the wait keeps the entry and the wait'
 reset_case
 run_call 2
 (( got == 76 )) || fail_case "the first call exits $got, want 76 at its bound"
@@ -424,12 +439,89 @@ wait_for_acquire
 run_call 60 background
 sleep 1
 printf '' >"$GH_STATE/head"
+sleep 2
+kill -0 "$call_pid" 2>/dev/null || fail_case "the call ended on an empty head read, before the turn"
+(( $(count_lines 'Cannot read the head of PR 5' "$TMPDIR/merge-turn/$OWNER/5/err") >= 1 )) ||
+  fail_case "the empty head read is not named"
+(( $(count_lines 'land queue release --pr' "$CALLS_LOG") == 0 )) ||
+  fail_case "the entry was released on an empty head read"
+printf '%s\n' "$REVIEWED_HEAD" >"$GH_STATE/head"
+touch -- "$TURN_FILE"
 wait_background
-(( got == 2 )) || fail_case "the call exits $got, want 2 for a failed head read"
-grep -qF 'Cannot read the head' "$TMP_ROOT/err" || fail_case "the failed head read is not named"
+(( got == 0 )) || fail_case "the attached call exits $got, want 0 after the merge"
+(( $(count_lines 'pr merge' "$GH_LOG") == 1 )) || fail_case "the merge was not sent exactly once"
+grep -qF -- "--match-head-commit $REVIEWED_HEAD" "$GH_LOG" || fail_case "the merge is not pinned to the reviewed head"
 grep -qF 'its head moved' "$TMP_ROOT/err" && fail_case "an empty head read is reported as a moved head"
-(( $(count_lines 'pr merge' "$GH_LOG") == 0 )) || fail_case "a merge was sent after a failed head read"
+
+# case 13: a head read fails once during the wait. The next poll reads the head again and it matches the reviewed head,
+# so the wait goes on, the turn arrives, and the reviewed head merges. The failed read is named once.
+case_name='a head read that fails once during the wait does not end the wait'
+reset_case
+run_call 2
+(( got == 76 )) || fail_case "the first call exits $got, want 76 at its bound"
+wait_for_acquire
+run_call 60 background
+sleep 1
+touch -- "$HEAD_READ_FAIL_ONCE"
+sleep 2
+[[ ! -e $HEAD_READ_FAIL_ONCE ]] || fail_case "the failing head read did not run"
+touch -- "$TURN_FILE"
+wait_background
+(( got == 0 )) || fail_case "the attached call exits $got, want 0 after the merge"
+(( $(count_lines 'pr merge' "$GH_LOG") == 1 )) || fail_case "the merge was not sent exactly once"
+grep -qF -- "--match-head-commit $REVIEWED_HEAD" "$GH_LOG" || fail_case "the merge is not pinned to the reviewed head"
+(( $(count_lines 'Cannot read the head of PR 5' "$TMP_ROOT/err") == 1 )) ||
+  fail_case "the failed head read is not named once"
+(( $(count_lines 'land queue acquire --pr' "$CALLS_LOG") == 1 )) || fail_case "the entry was acquired more than once"
+(( $(count_lines 'land queue release --pr' "$CALLS_LOG") == 1 )) ||
+  fail_case "the holder did not release its entry once"
+
+# case 14: every head read fails during the wait. The wait goes on past several polls with the entry queued, and the
+# queue's bound ends it: nothing merges.
+case_name='head reads that always fail leave the wait to the queue bound'
+reset_case
+run_call 2
+(( got == 76 )) || fail_case "the first call exits $got, want 76 at its bound"
+wait_for_acquire
+run_call 60 background
+sleep 1
+touch -- "$HEAD_READ_FAIL"
+sleep 3
+kill -0 "$call_pid" 2>/dev/null || fail_case "the call ended on failed head reads, before the queue's bound"
+(( $(count_lines 'Cannot read the head of PR 5' "$TMPDIR/merge-turn/$OWNER/5/err") >= 2 )) ||
+  fail_case "the failed head reads are not each named"
+(( $(count_lines 'land queue release --pr' "$CALLS_LOG") == 0 )) || fail_case "the entry was released during the wait"
+touch -- "$BOUND_FILE"
+wait_background
+(( got == 75 )) || fail_case "the call exits $got, want 75 at the queue's bound"
+(( $(count_lines 'pr merge' "$GH_LOG") == 0 )) || fail_case "a merge was sent with no head read"
+(( $(count_lines 'land queue release --pr' "$CALLS_LOG") == 0 )) ||
+  fail_case "the holder released an entry the queue had removed"
+grep -qF 'the landing queue bound was reached' "$TMP_ROOT/err" || fail_case "the queue's bound is not named"
+
+# case 15: the head moves at GitHub while every head read fails, so the watch never sees the move. The turn then
+# arrives, and GitHub's pin to the reviewed head refuses the merge: nothing merges, and the report names the moved head.
+case_name='a head moved behind failed head reads is refused by the head pin at the merge'
+reset_case
+run_call 2
+(( got == 76 )) || fail_case "the first call exits $got, want 76 at its bound"
+wait_for_acquire
+run_call 60 background
+sleep 1
+touch -- "$HEAD_READ_FAIL"
+printf '%s\n' "$MOVED_HEAD" >"$GH_STATE/head"
+sleep 2
+touch -- "$TURN_FILE"
+wait_background
+(( got == 1 )) || fail_case "the call exits $got, want 1: nothing merged"
+(( $(count_lines 'pr merge' "$GH_LOG") == 1 )) || fail_case "the merge was not sent once, at the pin"
+grep -qF -- "--match-head-commit $REVIEWED_HEAD" "$GH_LOG" || fail_case "the merge is not pinned to the reviewed head"
+grep -qxF 'State: OPEN' "$TMP_ROOT/out" || fail_case "the report's state line is not OPEN"
+grep -qF "GitHub head: $MOVED_HEAD" "$TMP_ROOT/out" || fail_case "the report names no moved head"
+(( $(count_lines 'land queue release --pr' "$CALLS_LOG") == 1 )) ||
+  fail_case "the holder did not release its entry once"
 
 printf 'PASS merge-turn: the turn after the bound, open readback, a head move, the queue bound, '
 printf 'the main-movement gate, the screenshots status and classification of pr-merge, the live sessions refusal, '
-printf 'a failed queue wait, and an empty head read\n'
+printf 'a failed queue wait, an empty head read, a head read that fails once or always during the wait, and a head '
+printf 'moved behind failed reads\n'

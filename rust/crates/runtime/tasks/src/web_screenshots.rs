@@ -918,7 +918,7 @@ mod tests {
   /// The check of a review record in the Claude format, with its reads taken as a `ReadTool` run's record is read.
   fn check_record(record: &Path, dir: &Path, named: &[String]) -> anyhow::Result<()> {
     let format = charliebot_services::backend::ReviewImageReads::ReadTool { per_option: false };
-    let reads = super::review_reads::read_paths(format, record, None)?;
+    let reads = super::review_reads::read_paths(format, record)?;
     check_review_reads(record, &reads, dir, named)
   }
 

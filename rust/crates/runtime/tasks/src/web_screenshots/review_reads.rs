@@ -28,7 +28,7 @@ const EVENT_MSG: &str = "event_msg";
 const ITEM_COMPLETED: &str = "item_completed";
 const IMAGE_VIEW_ITEM: &str = "ImageView";
 /// Reads the metadata of the review run whose raw record is `record`, from the record's own run directory. Its `backend`
-/// names the backend that ran the review, and its `native_session_id` names the Codex rollout.
+/// names the backend that ran the review.
 pub fn run_metadata(record: &Path) -> anyhow::Result<RunRecord> {
   let path = record.parent().context("the review record has no run directory")?.join(METADATA_FILE_NAME);
   read_run_record_file(&path).with_context(|| format!("cannot read the review run's {}", path.display()))
@@ -81,18 +81,17 @@ pub fn record_thread_id(record: &Path) -> anyhow::Result<String> {
   bail!("the review record {} holds no thread.started event", record.display())
 }
 
-/// The image paths that the review run in `record` read, as the record writes them. A `ViewImage` run reads the rollout
-/// of `thread_id`, the thread the run names, under the Codex home.
-pub fn read_paths(format: ReviewImageReads, record: &Path, thread_id: Option<&str>) -> anyhow::Result<Vec<PathBuf>> {
+/// The image paths that the review run in `record` read, as the record writes them. A `ViewImage` run reads the
+/// rollout of the thread that the record's `thread.started` event names, under the Codex home. That event is written
+/// when the run starts. The run's metadata names its native session only when the run's turn finishes, so a landing
+/// that the run makes inside its turn cannot read the thread from it.
+pub fn read_paths(format: ReviewImageReads, record: &Path) -> anyhow::Result<Vec<PathBuf>> {
   match format {
     ReviewImageReads::None => {
       bail!("the review's backend type cannot read images, so its review run shows no read of a screenshot")
     }
     ReviewImageReads::ReadTool { .. } => claude_read_paths(record),
-    ReviewImageReads::ViewImage => {
-      let thread_id = thread_id.context("the Codex review run names no native session id to find its rollout")?;
-      codex_view_paths(&codex_home()?, thread_id)
-    }
+    ReviewImageReads::ViewImage => codex_view_paths(&codex_home()?, &record_thread_id(record)?),
   }
 }
 
@@ -205,9 +204,10 @@ fn modified(path: &Path) -> anyhow::Result<SystemTime> {
 #[cfg(test)]
 mod tests {
   use std::fs;
+  use std::sync::{Mutex, MutexGuard};
 
   use super::*;
-  use crate::web_screenshots::check_review_reads;
+  use crate::web_screenshots::{ScreenshotCheck, WebPagePath, check_review_reads, judge_landing};
 
   /// The Codex positive: the rollout 01a26861 of run 4777b481, which views the seven screenshots its review names and the
   /// demo. Each path is re-rooted at the test's evidence directory.
@@ -221,24 +221,34 @@ mod tests {
 
   const CODEX_THREAD: &str = "01a26861-85cc-7290-bee1-b3237d236dac";
   const FAILED_VIEW_THREAD: &str = "01a268fd-6595-74d3-8bc5-170a4f8feab9";
-  /// The seven screenshots that the review of run 4777b481 was asked to read, by file name.
-  const NAMED: [&str; 7] = [
-    "sitrep_new_1920x955.png",
-    "sitrep_new_1920x955_full.png",
-    "sitrep_new_2560x955.png",
-    "sitrep_new_3840x955.png",
-    "sitrep_new_411x830.png",
-    "sitrep_new_859x826.png",
-    "sitrep_new_954x730.png",
+  /// The seven screenshots that the review of run 4777b481 was asked to read, by file name and pixel size.
+  const NAMED: [(&str, u32, u32); 7] = [
+    ("sitrep_new_1920x955.png", 1920, 955),
+    ("sitrep_new_1920x955_full.png", 1920, 955),
+    ("sitrep_new_2560x955.png", 2560, 955),
+    ("sitrep_new_3840x955.png", 3840, 955),
+    ("sitrep_new_411x830.png", 411, 830),
+    ("sitrep_new_859x826.png", 859, 826),
+    ("sitrep_new_954x730.png", 954, 730),
   ];
 
-  /// The evidence directory of a test: the seven named screenshots, each an empty file.
+  /// The evidence directory of a test: the seven named screenshots and the demo, each a PNG of its pixel size.
   fn evidence_dir() -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("temporary directory is available");
-    for name in NAMED.iter().chain(["demo_approved_1920x955.png"].iter()) {
-      fs::write(dir.path().join(name), b"").expect("the screenshot is written");
+    for (name, width, height) in NAMED.iter().copied().chain([("demo_approved_1920x955.png", 1920, 955)]) {
+      fs::write(dir.path().join(name), png_header(width, height)).expect("the screenshot is written");
     }
     dir
+  }
+
+  /// The signature and IHDR chunk of a PNG file of `width` by `height` pixels, which is all a size check reads.
+  fn png_header(width: u32, height: u32) -> Vec<u8> {
+    let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+    bytes.extend_from_slice(&13u32.to_be_bytes());
+    bytes.extend_from_slice(b"IHDR");
+    bytes.extend_from_slice(&width.to_be_bytes());
+    bytes.extend_from_slice(&height.to_be_bytes());
+    bytes
   }
 
   /// A fixture with its evidence placeholder replaced by the test's evidence directory.
@@ -247,7 +257,80 @@ mod tests {
   }
 
   fn named() -> Vec<String> {
-    NAMED.iter().map(|name| name.to_string()).collect()
+    NAMED.iter().map(|(name, _, _)| name.to_string()).collect()
+  }
+
+  /// A registry that holds the Codex backend type, whose image reads are the `ViewImage` format.
+  fn codex_registry() -> RuntimeHooks {
+    use charliebot_core::config::BackendOption;
+    use charliebot_services::backend::{
+      AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, LaunchArgs, ResumeStyle,
+    };
+    use std::sync::Arc;
+
+    struct NoFactory;
+    impl BackendFactory for NoFactory {
+      fn build(
+        &self,
+        _option: Option<&BackendOption>,
+        _cfg: &CharlieBotConfig,
+        _launch: LaunchArgs,
+      ) -> anyhow::Result<Box<dyn AgentBackend>> {
+        anyhow::bail!("unused")
+      }
+    }
+
+    let mut hooks = RuntimeHooks::new();
+    hooks
+      .backend_type(BackendTypeRegistration {
+        type_name: "codex",
+        traits: BackendTraits {
+          resume: ResumeStyle::NativeId,
+          restart_reattach: true,
+          preassigned_session_id: false,
+          family_prefix: None,
+          manual_compact: false,
+          compact_hint: None,
+          resume_reloads_instructions: true,
+          review_image_reads: ReviewImageReads::ViewImage,
+        },
+        option_model: |_| Ok(()),
+        factory: Arc::new(NoFactory),
+        lifecycle: None,
+        translate_fallback: false,
+      })
+      .unwrap();
+    hooks
+  }
+
+  /// Points `CODEX_HOME` at a directory for one test. It holds `CODEX_HOME_LOCK` until it drops, and then restores the
+  /// value that it found.
+  struct CodexHomeGuard {
+    _lock: MutexGuard<'static, ()>,
+    previous: Option<std::ffi::OsString>,
+  }
+
+  /// Serializes the tests that set `CODEX_HOME`, which a landing's rollout reads resolve.
+  static CODEX_HOME_LOCK: Mutex<()> = Mutex::new(());
+
+  impl CodexHomeGuard {
+    fn set(dir: &Path) -> Self {
+      let lock = CODEX_HOME_LOCK.lock().expect("the Codex home lock is not poisoned");
+      let previous = std::env::var_os("CODEX_HOME");
+      // SAFETY: every test that sets CODEX_HOME holds CODEX_HOME_LOCK.
+      unsafe { std::env::set_var("CODEX_HOME", dir) };
+      Self { _lock: lock, previous }
+    }
+  }
+
+  impl Drop for CodexHomeGuard {
+    fn drop(&mut self) {
+      // SAFETY: the guard still holds CODEX_HOME_LOCK here.
+      match &self.previous {
+        Some(value) => unsafe { std::env::set_var("CODEX_HOME", value) },
+        None => unsafe { std::env::remove_var("CODEX_HOME") },
+      }
+    }
   }
 
   /// A Codex home whose rollout of `thread` holds `text`, at the path the Codex CLI writes.
@@ -290,8 +373,7 @@ mod tests {
     let record = evidence.path().join("agent.raw.ndjson");
     fs::write(&record, rooted(CLAUDE_PNG_READS, evidence.path())).expect("the record is written");
 
-    let reads =
-      read_paths(ReviewImageReads::ReadTool { per_option: false }, &record, None).expect("the record is read");
+    let reads = read_paths(ReviewImageReads::ReadTool { per_option: false }, &record).expect("the record is read");
     assert!(reads.is_empty(), "every PNG read answered with an error: {reads:?}");
 
     let refusal = check_review_reads(&record, &reads, evidence.path(), &named()).expect_err("no read succeeded");
@@ -308,14 +390,13 @@ mod tests {
   }
 
   #[test]
-  fn the_run_metadata_names_the_backend_and_the_native_session_of_its_record() {
+  fn the_run_metadata_names_the_backend_of_its_record() {
     let dir = tempfile::tempdir().expect("temporary directory is available");
     fs::write(dir.path().join("metadata.json"), CODEX_RUN_METADATA).expect("the metadata is written");
     let record = dir.path().join("agent.raw.ndjson");
 
     let metadata = run_metadata(&record).expect("the metadata reads");
     assert_eq!(metadata.backend.as_deref(), Some("codex-gpt-luna"));
-    assert_eq!(metadata.native_session_id.as_deref(), Some(CODEX_THREAD));
   }
 
   #[test]
@@ -323,52 +404,66 @@ mod tests {
     let dir = tempfile::tempdir().expect("temporary directory is available");
     let record = dir.path().join("agent.raw.ndjson");
 
-    let refusal = read_paths(ReviewImageReads::None, &record, None).expect_err("no format reads an image").to_string();
+    let refusal = read_paths(ReviewImageReads::None, &record).expect_err("no format reads an image").to_string();
     assert!(refusal.contains("cannot read images"), "{refusal}");
   }
 
   #[test]
   fn round_reads_resolve_a_registered_backend_type_without_config_yaml() {
-    use charliebot_core::config::BackendOption;
-    use charliebot_services::backend::{
-      AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, LaunchArgs, ResumeStyle,
-    };
-    use std::sync::Arc;
-
-    struct NoFactory;
-    impl BackendFactory for NoFactory {
-      fn build(
-        &self,
-        _option: Option<&BackendOption>,
-        _cfg: &CharlieBotConfig,
-        _launch: LaunchArgs,
-      ) -> anyhow::Result<Box<dyn AgentBackend>> {
-        anyhow::bail!("unused")
-      }
-    }
-
-    let mut hooks = RuntimeHooks::new();
-    hooks
-      .backend_type(BackendTypeRegistration {
-        type_name: "codex",
-        traits: BackendTraits {
-          resume: ResumeStyle::NativeId,
-          restart_reattach: true,
-          preassigned_session_id: false,
-          family_prefix: None,
-          manual_compact: false,
-          compact_hint: None,
-          resume_reloads_instructions: true,
-          review_image_reads: ReviewImageReads::ViewImage,
-        },
-        option_model: |_| Ok(()),
-        factory: Arc::new(NoFactory),
-        lifecycle: None,
-        translate_fallback: false,
-      })
-      .unwrap();
+    let hooks = codex_registry();
     let home = tempfile::tempdir().expect("temporary directory is available");
     let format = declared_reads_for_round(&hooks, home.path(), "codex").expect("type resolves without config.yaml");
     assert_eq!(format, ReviewImageReads::ViewImage);
+  }
+
+  /// A landing that a Codex review run makes inside its turn. The run's metadata names no native session yet, as a run
+  /// reads before its turn finishes, and its raw record starts with the `thread.started` event that names the rollout.
+  #[test]
+  fn a_landing_inside_a_codex_review_turn_reads_the_rollout_of_the_thread_its_record_starts() {
+    use charliebot_core::config::BackendOption;
+
+    let evidence = evidence_dir();
+    let run = tempfile::tempdir().expect("temporary directory is available");
+    let record = run.path().join("agent.raw.ndjson");
+    fs::write(&record, CODEX_RUN_RECORD).expect("the record is written");
+    let mut metadata: Value = serde_json::from_str(CODEX_RUN_METADATA).expect("the metadata fixture is JSON");
+    metadata["native_session_id"] = Value::Null;
+    fs::write(run.path().join("metadata.json"), metadata.to_string()).expect("the metadata is written");
+    let codex_home = codex_home_with_rollout(CODEX_THREAD, &rooted(CODEX_IMAGE_VIEWS, evidence.path()));
+    let _codex_home = CodexHomeGuard::set(codex_home.path());
+
+    let body = evidence.path().join("pr-body.md");
+    let shots: Vec<&str> = NAMED.iter().map(|(name, _, _)| *name).collect();
+    fs::write(&body, format!("Demo: demo_approved_1920x955.png\nView: /plans\n{}\n", shots.join(" ")))
+      .expect("the body is written");
+    let check = ScreenshotCheck {
+      body: Some(body),
+      evidence_dir: Some(evidence.path().to_path_buf()),
+      review_record: Some(record),
+      logging_only_confirmed: false,
+    };
+    let pages = [WebPagePath { path: "web/static/app.js".to_string(), undecided: None }];
+
+    let registry = codex_registry();
+    let config_home = tempfile::tempdir().expect("temporary directory is available");
+    let mut cfg = registry.load_config(config_home.path()).expect("the default configuration loads");
+    cfg.backends.options.push(BackendOption {
+      id: "codex-gpt-luna".to_string(),
+      label: "Codex GPT Luna".to_string(),
+      model: "gpt-6-luna".to_string(),
+      prompt_overlay: None,
+      billing: None,
+      backend_type: "codex".to_string(),
+      type_fields: Default::default(),
+      visible: true,
+    });
+
+    let views = tokio::runtime::Builder::new_current_thread()
+      .enable_all()
+      .build()
+      .expect("a runtime")
+      .block_on(judge_landing(Path::new("."), "main", "HEAD", &pages, &check, &registry, &cfg))
+      .expect("the rollout views every named screenshot");
+    assert_eq!(views.len(), 1, "the body's View line is carried into the landing");
   }
 }

@@ -90,7 +90,7 @@ pub async fn judge_landing(
   let metadata = review_reads::run_metadata(record)?;
   let backend = metadata.backend.context("the review run's metadata names no backend")?;
   let format = review_reads::declared_reads(registry, cfg, &backend)?;
-  let reads = review_reads::read_paths(format, record, metadata.native_session_id.as_deref())?;
+  let reads = review_reads::read_paths(format, record)?;
   check_review_reads(record, &reads, dir, &named)?;
   Ok(contract.views)
 }
@@ -98,8 +98,8 @@ pub async fn judge_landing(
 /// The round reading: judges an improve round's web page change by the evidence directory, the PR body and the review
 /// record that the caller names. The body's Demo and View lines are checked as the landing reading checks them. A View
 /// line's session is judged by the live sessions record that `live_sessions` names, or by the live server without one.
-/// `review_format` is the image-read format that the review backend's type declares; the round's record names no run, so
-/// a Codex review's thread id is the one its record's `thread.started` event names.
+/// `review_format` is the image-read format that the review backend's type declares. `review_reads::read_paths` reads the
+/// record in that format.
 pub fn judge_round(
   dir: &Path,
   pr_body: &str,
@@ -113,11 +113,7 @@ pub fn judge_round(
     Some(record) => views::check_record_sessions(&views, record)?,
     None => check_landing_views(&views)?,
   }
-  let thread_id = match review_format {
-    ReviewImageReads::ViewImage => Some(review_reads::record_thread_id(review_record)?),
-    ReviewImageReads::None | ReviewImageReads::ReadTool { .. } => None,
-  };
-  let reads = review_reads::read_paths(review_format, review_record, thread_id.as_deref())?;
+  let reads = review_reads::read_paths(review_format, review_record)?;
   check_review_reads(review_record, &reads, dir, &named_screenshots(pr_body))
 }
 

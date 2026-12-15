@@ -58,8 +58,10 @@ fn answer(report: &str, handbacks: usize) -> CheckResult {
   };
   if handbacks == 0 {
     CheckResult::Block(format!(
-      "The taste-match report does not parse: {error}. Send the final report again in the verdict format: one \
-       `<verdict> | <claim> | <anchor> | <evidence>` line per checked open decision, then the RESULT: trailer."
+      "The taste-match report does not parse: {error}. Send the final report again. Each checked open decision and \
+       each settled line has one verdict line of four `|`-separated fields, in this order: the verdict word alone \
+       (`confirmed`, `mismatch`, `mismatch-approval` or `unverifiable`), the claim (which begins with the item's tag), \
+       the anchor, and the evidence. Then the RESULT: trailer."
     ))
   } else {
     CheckResult::Fail(format!("The taste-match report still does not parse after its rewrite: {error}."))
@@ -118,24 +120,32 @@ mod tests {
     assert!(reason.contains("does not parse"), "{reason}");
   }
 
-  /// The saved off-form reports of taste checks 860fae1a and 160e1de6 (see `verdict_report`'s tests).
-  const OFF_FORM_860FAE1A: &str = include_str!("../tests/fixtures/taste_report_860fae1a.md");
-  const OFF_FORM_160E1DE6: &str = include_str!("../tests/fixtures/taste_report_160e1de6.md");
+  /// The saved reports of taste checks 860fae1a, 160e1de6 and 5e075e35, whose first verdict lines are off-form (see
+  /// `verdict_report`'s tests). Each parses on its first turn, so the check passes it.
+  const SAVED_860FAE1A: &str = include_str!("../tests/fixtures/taste_report_860fae1a.md");
+  const SAVED_160E1DE6: &str = include_str!("../tests/fixtures/taste_report_160e1de6.md");
+  const SAVED_5E075E35: &str = include_str!("../tests/fixtures/taste_report_5e075e35.md");
 
   #[test]
-  fn a_saved_off_form_report_is_handed_back_once_then_fails_the_run() {
-    for report in [OFF_FORM_860FAE1A, OFF_FORM_160E1DE6] {
-      let CheckResult::Block(reason) = answer(report, 0) else {
-        panic!("the off-form report is handed back");
-      };
-      assert!(reason.contains("a non-verdict line appears before the RESULT: trailer"), "{reason}");
-      assert!(matches!(answer(report, 1), CheckResult::Fail(_)));
+  fn the_saved_off_form_reports_pass_on_their_first_turn() {
+    for report in [SAVED_860FAE1A, SAVED_160E1DE6, SAVED_5E075E35] {
+      assert_eq!(answer(report, 0), CheckResult::Pass);
     }
   }
 
   #[test]
+  fn an_unreadable_first_line_is_handed_back_once_then_fails_the_run() {
+    let unreadable = SAVED_160E1DE6.replacen("[F1] confirmed | ", "confirm | ", 1);
+    let CheckResult::Block(reason) = answer(&unreadable, 0) else {
+      panic!("a first line with a misspelled verdict word is handed back");
+    };
+    assert!(reason.contains("a non-verdict line appears before the RESULT: trailer"), "{reason}");
+    assert!(matches!(answer(&unreadable, 1), CheckResult::Fail(_)));
+  }
+
+  #[test]
   fn a_rewrite_with_the_canonical_first_line_passes() {
-    let rewritten = OFF_FORM_160E1DE6.replacen("[F1] confirmed | ", "confirmed | ", 1);
+    let rewritten = SAVED_160E1DE6.replacen("[F1] confirmed | ", "confirmed | ", 1);
     assert_eq!(answer(&rewritten, 1), CheckResult::Pass);
   }
 }

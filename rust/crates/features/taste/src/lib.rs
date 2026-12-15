@@ -17,6 +17,7 @@ mod page_rounds;
 mod report_check;
 pub mod store;
 mod turn_contribution;
+mod verdict_line;
 mod verdict_report;
 
 #[cfg(test)]

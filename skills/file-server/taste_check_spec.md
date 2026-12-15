@@ -25,6 +25,7 @@ Each verdict follows the item's kind:
 {earlier_answers}
 ## Acceptance Tests
 - Each listed item has one harness verify line `<verdict> | <claim> | <anchor> | <one-line evidence>`.
+  `<verdict>` is the line's first field alone, one of `confirmed`, `mismatch`, `mismatch-approval`, `unverifiable`.
   `<claim>` begins with the item's listed tag (`[F1]` for an open decision, `[S1]` for a settled line).
   `<anchor>` holds only its single category, its matching active `T<id>`s and earlier-answer tags (`A1`), or `none` after the category.
   `<one-line evidence>` names the step that the item decides, each matching row or earlier answer with its option, and each considered `T<id>` that does not match, with the step its situation lacks.

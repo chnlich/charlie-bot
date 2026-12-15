@@ -4,7 +4,7 @@
 // icon_rule_scan.js; this file holds the scan test and the exception list.
 //
 // This is an integration suite, not a unit suite: the scan reads every scanned source with several passes, and
-// that does not fit the 0.1 s unit-time gate (dev/check-unit-test-time.mjs). The Integration workflow runs every
+// that does not fit the 0.15 s unit-time gate (dev/check-unit-test-time.mjs). The Integration workflow runs every
 // *.integration.test.* on implement landing PRs and on push to main, and selects this file for web/, prompts and
 // rust source changes (dev/integration-paths.toml).
 // ---------------------------------------------------------------------------

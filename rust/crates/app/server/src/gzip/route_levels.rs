@@ -348,8 +348,8 @@ async fn the_search_gzip_answer_names_the_identity_tag_with_gzip() {
   assert_gzip_answer_names_identity_tag(&fixture.app, "search", "/api/sessions/search?q=needle").await;
 }
 
-// A 12-session fixture takes over 0.1 s alone on a loaded runner, so the unit gate flags this test; the integration set
-// runs it.
+// A 12-session fixture takes over 0.1 s alone on a loaded runner, near the unit gate's 0.15 s
+// limit, so the integration set runs it.
 #[tokio::test]
 #[ignore = "integration"]
 async fn the_compact_listing_gzip_answer_names_the_identity_tag_with_gzip() {

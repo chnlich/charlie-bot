@@ -841,7 +841,7 @@ Each file runs in the CI job named here. A new file goes into one of these lists
 
 | Files | Runs in |
 |---|---|
-| `aa`, `before-store`, `byte-records`, `chrome`, `document-record`, `foryou-shots`, `proxy`, `reply-text`, `report`, `scenario-map`, `search`, `segments`, `turn-end-notice` (`.test.mjs`) | `ci.yml`, Test step: no browser, within the 0.1 s unit gate |
+| `aa`, `before-store`, `byte-records`, `chrome`, `document-record`, `foryou-shots`, `proxy`, `reply-text`, `report`, `scenario-map`, `search`, `segments`, `turn-end-notice` (`.test.mjs`) | `ci.yml`, Test step: no browser, within the 0.15 s unit gate |
 | `foryou`, `tabs` (`.test.mjs`) | `integration.yml`, step "Run poor-network suites without a browser": no browser, over the gate |
 | `open`, `scenarios` (`.test.mjs`) | `integration.yml`, step "Run poor-network browser suites", with `POOR_NETWORK_CHROME` set |
 | `chrome.integration`, `front.integration`, `harness-identity.integration`, `lock.integration`, `proxy.integration` (`.integration.test.mjs`) | `integration.yml`, selected by `dev/integration-paths.toml` |

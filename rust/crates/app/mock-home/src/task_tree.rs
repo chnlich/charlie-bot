@@ -1416,7 +1416,8 @@ pub fn append_growth(home: &Path, bytes: u64) -> Result<()> {
 mod tests {
   use super::*;
 
-  /// The session count of the plan tests. Each builds a full plan, and the unit-test time check allows 0.1 s per test.
+  /// The session count of the plan tests. Each builds a full plan, and the unit-test time check
+  /// allows 0.15 s per test.
   pub(super) const SCALED_SESSIONS: usize = 1_200;
 
   /// The reference start's follow-up totals, scaled to `sessions`.

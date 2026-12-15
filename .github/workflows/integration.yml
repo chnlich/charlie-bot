@@ -190,9 +190,9 @@ jobs:
             --test-reporter=spec --test-reporter-destination=stdout \
             dev/poor-network/open.test.mjs dev/poor-network/scenarios.test.mjs
 
-      # foryou and tabs drive no browser, and their tests run over the 0.1 s unit gate, so they run here. step-gate also
-      # drives no browser. Its name does not end in .integration.test.mjs, so the selection does not name it, and no
-      # other CI job runs it.
+      # foryou and tabs drive no browser, and their tests run over the 0.15 s unit gate, so they run here.
+      # step-gate also drives no browser. Its name does not end in .integration.test.mjs, so the selection does
+      # not name it, and no other CI job runs it.
       - name: Run poor-network suites without a browser
         if: steps.selection.outputs.node_files != ''
         run: |
@@ -202,7 +202,7 @@ jobs:
             dev/poor-network/foryou.test.mjs dev/poor-network/tabs.test.mjs \
             dev/poor-network/step-gate.test.mjs
 
-      # The kit's suites that drive no browser run over the 0.1 s unit gate, so they run here, as foryou and tabs do.
+      # The kit's suites that drive no browser run over the 0.15 s unit gate, so they run here, as foryou and tabs do.
       - name: Run dev/improve suites without a browser
         if: steps.selection.outputs.node_files != ''
         run: |

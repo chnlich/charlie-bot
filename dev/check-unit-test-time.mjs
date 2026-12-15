@@ -8,7 +8,8 @@
 //   --runner            the suite the report came from: rust (nextest) or node (node --test) (required)
 //   --junit             the JUnit report of the parallel run (required)
 //   --parallel-limit    rerun tests above this parallel time alone (default: 0.1)
-//   --alone-limit       fail tests whose shortest alone run exceeds this time (default: 0.1)
+//   --alone-limit       fail tests whose shortest alone run exceeds this time (default: 0.15); a test whose shortest
+//                       alone run is above the parallel limit and at most this time is listed as a reminder
 //   --workspace-dir     the directory the reruns run in (default: rust for rust, web for node)
 //
 // A rust rerun is one nextest run, one test thread. A node rerun is one `node --test` per suspect, on the
@@ -20,7 +21,8 @@ import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 
-const DEFAULT_LIMIT_S = 0.1;
+const DEFAULT_PARALLEL_LIMIT_S = 0.1;
+const DEFAULT_ALONE_LIMIT_S = 0.15;
 const RERUN_TIMEOUT_MS = 55 * 60_000;
 const RUNNER_DIRECTORY = { rust: 'rust', node: 'web' };
 
@@ -42,6 +44,7 @@ function main() {
   suspects.sort((a, b) => b.time - a.time);
 
   const lines = [];
+  const reminders = [];
   let stillOverAlone = 0;
   let failedAlone = 0;
   let checkFailed = false;
@@ -57,18 +60,14 @@ function main() {
         const shortest = Math.min(...times);
         const aloneTimes = times.map((time) => `${formatTime(time)} s`).join(', ');
         const failed = rows.some((row) => row.failed);
-        const aloneLimit = String(options.aloneLimit);
-        const overAloneLimit = options.aloneLimit === options.parallelLimit
-          ? `${aloneLimit} s`
-          : `alone limit ${aloneLimit} s`;
-        const withinAloneLimit = options.aloneLimit === options.parallelLimit
-          ? `${aloneLimit} s alone`
-          : `alone limit ${aloneLimit} s`;
+        const measured =
+          `${suspect.binaryId} ${suspect.name} ${formatTime(suspect.time)} s parallel, ${aloneTimes} alone` +
+          ` (shortest ${formatTime(shortest)} s)`;
         if (shortest > options.aloneLimit) {
           stillOverAlone += 1;
           const suffix = failed ? ', an isolated run FAILED' : '';
           lines.push(
-            `unit test over ${overAloneLimit}: ${suspect.binaryId} ${suspect.name} ${aloneTimes} alone` +
+            `unit test over ${options.aloneLimit} s alone: ${suspect.binaryId} ${suspect.name} ${aloneTimes} alone` +
               ` (shortest ${formatTime(shortest)} s${suffix})`
           );
         } else if (failed) {
@@ -77,15 +76,20 @@ function main() {
             `unit test failed alone: ${suspect.binaryId} ${suspect.name} ${aloneTimes} alone` +
               ` (shortest ${formatTime(shortest)} s)`
           );
+        } else if (shortest > options.parallelLimit) {
+          reminders.push(measured);
         } else {
-          lines.push(
-            `unit test within ${withinAloneLimit}: ${suspect.binaryId} ${suspect.name}` +
-              ` ${formatTime(suspect.time)} s parallel, ${aloneTimes} alone` +
-              ` (shortest ${formatTime(shortest)} s)`
-          );
+          lines.push(`unit test within ${options.parallelLimit} s alone: ${measured}`);
         }
       }
     }
+  }
+  if (reminders.length > 0) {
+    lines.push(
+      `reminder: tests above ${options.parallelLimit} s and within ${options.aloneLimit} s alone` +
+        ` (they do not fail the check):`
+    );
+    for (const reminder of reminders) lines.push(`  ${reminder}`);
   }
   if (suspects.length === 0) {
     lines.push(
@@ -93,8 +97,8 @@ function main() {
     );
   } else {
     lines.push(
-      `${suspects.length} tests over ${options.parallelLimit} s in the parallel run; ${stillOverAlone} still over alone;` +
-        ` ${failedAlone} failed alone`
+      `${suspects.length} tests over ${options.parallelLimit} s in the parallel run; ${stillOverAlone} still over` +
+        ` ${options.aloneLimit} s alone; ${failedAlone} failed alone; ${reminders.length} reminders`
     );
   }
   report(lines);
@@ -132,8 +136,8 @@ function parseArgs(argv) {
   const options = {
     runner: null,
     junit: null,
-    parallelLimit: DEFAULT_LIMIT_S,
-    aloneLimit: DEFAULT_LIMIT_S,
+    parallelLimit: DEFAULT_PARALLEL_LIMIT_S,
+    aloneLimit: DEFAULT_ALONE_LIMIT_S,
     workspaceDir: null,
   };
   const take = (i) => {

@@ -81,6 +81,10 @@ step, leave the base branch untouched and never merge into it. Never push the ba
 named landing step fails, or your verdict is not clean and you cannot fix the defect, do not run `charliebot land`; \
 end the run blocked and name the failure or defect.";
 
+/// The rule that the overlap block states after its list of open pull requests and base commits (`overlap_context`).
+pub const REVIEW_OVERLAP_RULE: &str =
+  "When one of them already makes the same fix, report the task as superseded and do not land it.";
+
 /// The reviewer contract's stable rules: the managed instruction block of a review Run (`review_rules_text`).
 pub fn review_rules_text() -> String {
   let checklist = format!("## Review Checklist\n{CHECKLIST_INTRO}\n\n");
@@ -148,11 +152,13 @@ pub fn review_spec_text(task: &TaskSpec) -> anyhow::Result<String> {
 }
 
 /// The review prompt's context lines: the spec, the later messages when the worker got any, the worker summary when
-/// one was extracted, and the delegator's hint (`review_context_lines`).
+/// one was extracted, the overlap block when the read found an overlap or failed, and the delegator's hint
+/// (`review_context_lines`).
 pub fn review_context_lines(
   spec_text: &str,
   later_messages: &str,
   worker_summary: Option<&str>,
+  overlap: Option<&str>,
   delegator_hint: &str,
 ) -> Vec<String> {
   let mut lines = vec![format!("**Task spec:**\n{spec_text}")];
@@ -162,6 +168,7 @@ pub fn review_context_lines(
   if let Some(summary) = worker_summary.filter(|summary| !summary.is_empty()) {
     lines.push(format!("**Worker summary:** {summary}"));
   }
+  lines.extend(overlap.map(str::to_string));
   lines.push(format!("**Delegator hint:** {delegator_hint}"));
   lines
 }

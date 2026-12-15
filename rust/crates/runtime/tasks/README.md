@@ -323,6 +323,7 @@ the validated checkout root held in typed startup state.
 - `review_text::review_context_lines`
 - `review_text::review_log_pointer`
 - `review_text::review_git_venue`
+- `review_overlap::overlap_context`
 - `cold_read::PROMPT_FILENAME`, `TRIGGER_PLACEHOLDER`, `EVIDENCE_FILENAME`
 - `cold_read::load_texts`
 - `cold_read::probe_input`

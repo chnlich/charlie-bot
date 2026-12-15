@@ -6,6 +6,7 @@ use super::support::*;
 use crate::cold_read::{self};
 use crate::prompts::{self};
 use crate::review;
+use crate::review_overlap;
 use crate::review_text;
 use crate::task_input_prompt::compose_input_prompt;
 use crate::{cold_read_shorthand, reader_vocabulary};
@@ -20,6 +21,7 @@ use charliebot_store::run_records::{self, RunKind, RunRecord};
 use serde_json::{Map, json};
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::path::Path;
 
 impl TaskExecutionAdapter {
   pub(super) async fn batch_only_context(
@@ -115,19 +117,24 @@ impl TaskExecutionAdapter {
     let spec = review_text::review_spec_text(meta.task.as_ref().expect("the task record was checked above"))?;
     let worker_log_path = self.features.store.run_dir(session_id, &work_run.id).join(run_records::RUN_EVENTS_NAME);
     let worker_summary = review::extract_review_context(session_id, &work_run.id, &worker_log_path).await;
+    let branch = work_run.branch_name.as_deref().expect("the review provenance was checked above");
+    let worktree = work_run.worktree_path.as_deref().expect("the review provenance was checked above");
+    let base = work_run.base_branch.as_deref().expect("the review provenance was checked above");
+    let overlap = review_overlap::overlap_context(Path::new(worktree), branch, base).await;
     let context_lines = review_text::review_context_lines(
       &spec,
       &self.later_messages_section(&meta, work_run, history).await?,
       worker_summary.as_deref(),
+      overlap.as_deref(),
       &format!("(work run {})", work_run.id),
     );
     let work_commits = review_run.work_commits.ok_or_else(|| {
       anyhow!("review run {} of a repo task records no work_commits; the review cannot pick its steps", review_run.id)
     })?;
     Ok(prompts::review_task_context(
-      work_run.branch_name.as_deref().expect("the review provenance was checked above"),
-      work_run.worktree_path.as_deref().expect("the review provenance was checked above"),
-      work_run.base_branch.as_deref().expect("the review provenance was checked above"),
+      branch,
+      worktree,
+      base,
       work_commits,
       crate::delivery_mode::of_task(meta.task.as_ref()),
       &worker_log_path,

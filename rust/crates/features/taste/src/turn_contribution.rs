@@ -32,6 +32,12 @@ impl TurnContribution for TasteTurn {
     &[REPORT_CHECK]
   }
 
+  /// The report check runs on the turns of verify tasks. Without this, the registry never offers the check a turn, and a
+  /// malformed taste-match report passes unread.
+  fn applies_to_turn(&self, _features: &FeatureContext, meta: &SessionMetadata) -> Result<bool> {
+    Ok(report_check::judges(meta))
+  }
+
   fn run_turn_end_check<'a>(
     &'a self,
     name: &'a str,
@@ -76,6 +82,8 @@ mod tests {
 
   use charliebot_core::test_support::synthetic_config;
   use charliebot_services::turn::TurnContribution;
+  use charliebot_services::{RuntimeHooks, test_home};
+  use charliebot_store::metadata::{TaskSpec, TaskType};
   use serde_json::json;
 
   use super::*;
@@ -139,5 +147,21 @@ mod tests {
     assert_eq!(segment.delivery, "index");
     assert_eq!(segment.sources[0].scope, "taste");
     assert_eq!(segment.sources[0].source_ref, "taste:index");
+  }
+
+  /// The checkpoint asks the registry which contributions apply to a turn, and runs a turn-end check only on those. The
+  /// report check must reach a verify turn through that path, so a verify turn's report is read at all.
+  #[test]
+  fn a_verify_turn_is_checked_and_other_turns_are_not() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("config.yaml"), test_home::config_with_workspace(home.path(), "")).unwrap();
+    let mut hooks = RuntimeHooks::new();
+    hooks.install_package("taste", crate::register).expect("the taste package registers");
+    let features = test_home::features_over(home.path(), Arc::new(hooks));
+    let mut verify = SessionMetadata::new("s", "s", charliebot_store::metadata::TaskProfile::Worker);
+    verify.task = Some(TaskSpec { task_type: Some(TaskType::Verify), ..TaskSpec::default() });
+    let work = SessionMetadata::new("s", "s", charliebot_store::metadata::TaskProfile::Worker);
+    assert_eq!(features.hooks.turn_contributions_for(&features, &verify).unwrap().len(), 1);
+    assert!(features.hooks.turn_contributions_for(&features, &work).unwrap().is_empty());
   }
 }

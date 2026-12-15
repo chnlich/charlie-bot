@@ -478,4 +478,20 @@ mod tests {
     let report = "mismatch | Q | T901 | omitted-taste\nRESULT: 1 mismatch (0 approval)";
     assert!(parse(report).unwrap_err().contains("names no decision category"));
   }
+
+  /// The reports of taste checks 860fae1a and 160e1de6. Each has an off-form first verdict line: `F1 |` with no verdict
+  /// word, and `[F1] confirmed |` with a label before the verdict. The parser refuses each, and the check hands the run
+  /// back for a rewrite; the parser does not normalize either line.
+  const OFF_FORM_860FAE1A: &str = include_str!("../tests/fixtures/taste_report_860fae1a.md");
+  const OFF_FORM_160E1DE6: &str = include_str!("../tests/fixtures/taste_report_160e1de6.md");
+
+  #[test]
+  fn the_saved_off_form_reports_are_refused_at_their_first_verdict_line() {
+    for (check, report) in [("860fae1a", OFF_FORM_860FAE1A), ("160e1de6", OFF_FORM_160E1DE6)] {
+      let Err(error) = parse(report) else {
+        panic!("taste check {check} parses, but its first verdict line is off-form");
+      };
+      assert!(error.contains("a non-verdict line appears before the RESULT: trailer"), "{check}: {error}");
+    }
+  }
 }

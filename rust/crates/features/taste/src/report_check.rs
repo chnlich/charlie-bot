@@ -5,7 +5,7 @@
 use anyhow::Context;
 use charliebot_services::FeatureContext;
 use charliebot_services::turn::{CheckResult, TurnInput};
-use charliebot_store::metadata::TaskType;
+use charliebot_store::metadata::{SessionMetadata, TaskType};
 use charliebot_store::run_records::RUN_EVENTS_NAME;
 use charliebot_tasks::review::read_worker_summary_file;
 use charliebot_tasks::turn_handbacks;
@@ -16,6 +16,12 @@ use crate::verdict_report;
 /// The turn-end check name that `hooks/turn_end.json` lists for this check.
 pub const REPORT_CHECK: &str = "taste-match-report";
 
+/// Whether a turn of a session with `meta` gets the report check: the session is a verify task. The registry asks this
+/// through `TasteTurn::applies_to_turn`, so the check runs on a verify task's turns only.
+pub fn judges(meta: &SessionMetadata) -> bool {
+  meta.task.as_ref().and_then(|task| task.task_type) == Some(TaskType::Verify)
+}
+
 /// Runs the report check for the turn `input`. It passes every turn except one that ends a taste-match verify run whose
 /// final report does not parse; for that turn, `answer` decides between a handback and a failure of the run.
 pub async fn check(features: &FeatureContext, input: &TurnInput) -> anyhow::Result<CheckResult> {
@@ -25,13 +31,6 @@ pub async fn check(features: &FeatureContext, input: &TurnInput) -> anyhow::Resu
   let store = &features.store;
   // A task that is no longer open was cancelled or closed, and its run gets no handback.
   if store.task_state(&input.session_id)? != "open" {
-    return Ok(CheckResult::Pass);
-  }
-  let meta = store
-    .load_meta(&input.session_id)
-    .await?
-    .with_context(|| format!("session {} has no metadata for its turn-end check", input.session_id))?;
-  if meta.task.as_ref().and_then(|task| task.task_type) != Some(TaskType::Verify) {
     return Ok(CheckResult::Pass);
   }
   let run = store
@@ -117,5 +116,26 @@ mod tests {
       panic!("a run with no report is refused");
     };
     assert!(reason.contains("does not parse"), "{reason}");
+  }
+
+  /// The saved off-form reports of taste checks 860fae1a and 160e1de6 (see `verdict_report`'s tests).
+  const OFF_FORM_860FAE1A: &str = include_str!("../tests/fixtures/taste_report_860fae1a.md");
+  const OFF_FORM_160E1DE6: &str = include_str!("../tests/fixtures/taste_report_160e1de6.md");
+
+  #[test]
+  fn a_saved_off_form_report_is_handed_back_once_then_fails_the_run() {
+    for report in [OFF_FORM_860FAE1A, OFF_FORM_160E1DE6] {
+      let CheckResult::Block(reason) = answer(report, 0) else {
+        panic!("the off-form report is handed back");
+      };
+      assert!(reason.contains("a non-verdict line appears before the RESULT: trailer"), "{reason}");
+      assert!(matches!(answer(report, 1), CheckResult::Fail(_)));
+    }
+  }
+
+  #[test]
+  fn a_rewrite_with_the_canonical_first_line_passes() {
+    let rewritten = OFF_FORM_160E1DE6.replacen("[F1] confirmed | ", "confirmed | ", 1);
+    assert_eq!(answer(&rewritten, 1), CheckResult::Pass);
   }
 }

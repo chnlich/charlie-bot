@@ -4,8 +4,8 @@
 //! model opened. Nothing here is stored beyond those launch prompts: each read derives the state from the history that
 //! the server already keeps.
 
-use std::fs;
-use std::io::{self, Write};
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Write};
 use std::path::Path;
 
 use anyhow::Context;
@@ -195,7 +195,7 @@ pub fn launch_deliveries(store: &Store, session_id: &str, runs: &[RunRecord]) ->
 fn launch_file_deliveries(path: &Path) -> anyhow::Result<Vec<(String, Form)>> {
   match fs::read_to_string(path) {
     Ok(text) => Ok(markers_in(&text)),
-    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
     Err(error) => Err(error).with_context(|| format!("reading {}", path.display())),
   }
 }
@@ -204,7 +204,7 @@ fn launch_file_deliveries(path: &Path) -> anyhow::Result<Vec<(String, Form)>> {
 /// records every delivery of the run.
 pub fn append_marker(store: &Store, session_id: &str, run_id: &str, marker: &str) -> anyhow::Result<()> {
   let path = store.run_dir(session_id, run_id).join(LAUNCH_TEXT_FILENAME);
-  let mut file = fs::OpenOptions::new()
+  let mut file = OpenOptions::new()
     .append(true)
     .create(true)
     .open(&path)

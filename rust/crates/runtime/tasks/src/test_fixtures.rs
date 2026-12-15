@@ -49,7 +49,9 @@ pub fn features_with(
   register: impl FnOnce(&mut RuntimeHooks) -> Result<(), HookError>,
 ) -> Arc<FeatureContext> {
   std::fs::create_dir_all(home).unwrap();
-  std::fs::write(home.join("config.yaml"), config_body).unwrap();
+  // No workspace root: the default ~/workspace would make the scan read the host's files.
+  let config = format!("{config_body}\npaths:\n  workspace_dirs: []\n");
+  std::fs::write(home.join("config.yaml"), config).unwrap();
   let mut hooks = RuntimeHooks::new();
   crate::test_support::empty_memory::register(&mut hooks).expect("the memory entries reader registers");
   register(&mut hooks).expect("the fixture packages register");

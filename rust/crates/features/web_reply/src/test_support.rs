@@ -324,7 +324,9 @@ impl Home {
     gate: Option<Arc<dyn ColleagueGate>>,
   ) -> Self {
     let dir = tempfile::tempdir().expect("temporary directory exists");
-    fs::write(dir.path().join("config.yaml"), config_yaml).expect("the synthetic config writes");
+    // No workspace root: the default ~/workspace would make the scan read the host's files.
+    let config = format!("{config_yaml}\npaths:\n  workspace_dirs: []\n");
+    fs::write(dir.path().join("config.yaml"), config).expect("the synthetic config writes");
     if matches!(packages, PackageSet::Full) {
       fs::write(dir.path().join(CREDENTIALS_FILENAME), "charliebot:\n  access_key: synthetic-access-key\n")
         .expect("the synthetic access key writes");

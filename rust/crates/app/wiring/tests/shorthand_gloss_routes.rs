@@ -45,7 +45,9 @@ impl Server {
   /// A home with a manager session and the taste rows, and the session's stored status when `stored_status` is set.
   fn new(stored_status: Option<Value>) -> Self {
     let home = tempfile::tempdir().expect("the synthetic home is available");
-    fs::write(home.path().join(CONFIG_FILENAME), "").expect("the empty config writes");
+    // No workspace root: the default ~/workspace would make the scan read the host's files.
+    fs::write(home.path().join(CONFIG_FILENAME), "paths:\n  workspace_dirs: []\n")
+      .expect("the synthetic config writes");
     fs::write(
       home.path().join(CREDENTIALS_FILENAME),
       format!("charliebot:\n  access_key: {ACCESS_KEY}\n"),

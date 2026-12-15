@@ -2,6 +2,7 @@
 //! identifier and fork-label rules behind them.
 
 use super::*;
+use crate::cold_read_opening::first_section;
 
 fn vocabulary() -> ReaderVocabulary {
   ReaderVocabulary {
@@ -344,8 +345,7 @@ fn a_proposed_term_the_user_quoted_is_not_reported_even_where_the_page_repeats_i
 #[ignore = "integration"]
 fn a_proposed_term_that_a_mark_holds_is_a_candidate_and_known_or_agent_work_terms_are_not_reported() {
   let marked = ["方向文件".to_string()];
-  let selection =
-    select("方向文件只列三类问题", &vocabulary(), &["方向文件".to_string()], &marked, &[], &[]).unwrap();
+  let selection = select("方向文件只列三类问题", &vocabulary(), &["方向文件".to_string()], &marked, &[], &[]).unwrap();
   assert_eq!(selection.candidate_texts(), ["方向文件"]);
   assert!(selection.reported.is_empty());
   let proposed = ["CharlieBot".to_string(), "take off".to_string(), "line".to_string()];
@@ -358,8 +358,7 @@ fn a_proposed_term_that_a_mark_holds_is_a_candidate_and_known_or_agent_work_term
 fn a_marked_known_term_reaches_the_judge_and_a_proposed_known_term_is_no_report() {
   let vocabulary = ReaderVocabulary { known_terms: vec!["take off".into(), "起飞".into()], ..vocabulary() };
   let marked = ["起飞".to_string(), "take off".to_string()];
-  let selection =
-    select("现在起飞，take off 之后再看", &vocabulary, &["起飞".to_string()], &marked, &[], &[]).unwrap();
+  let selection = select("现在起飞，take off 之后再看", &vocabulary, &["起飞".to_string()], &marked, &[], &[]).unwrap();
   assert!(selection.reported.is_empty(), "{:?}", selection.reported_texts());
   assert!(selection.findings.is_empty());
   assert_eq!(selection.candidate_texts(), ["起飞", "take off"]);
@@ -444,10 +443,7 @@ fn a_session_id_is_a_finding_unless_its_first_occurrence_is_glossed() {
 
 #[test]
 fn a_uuid_and_a_commit_hash_are_ids_and_a_short_word_is_not() {
-  assert_eq!(
-    decided("见 d7645e8f-da69-5dc9-a149-f303ec84fe07", &[], &[]).0,
-    ["d7645e8f-da69-5dc9-a149-f303ec84fe07"]
-  );
+  assert_eq!(decided("见 d7645e8f-da69-5dc9-a149-f303ec84fe07", &[], &[]).0, ["d7645e8f-da69-5dc9-a149-f303ec84fe07"]);
   assert_eq!(decided("提交 9f49fffd13", &[], &[]).0, ["9f49fffd13"]);
   assert!(decided("ext-4 与 UTC 与 A1 与 deadbeef", &[], &[]).0.is_empty());
 }
@@ -528,4 +524,67 @@ fn user_texts_are_the_string_messages_of_the_user_in_archives_and_the_live_log()
   assert_eq!(user_texts(&dirs, &segments, || Ok(())).unwrap(), ["先做，然后后看"]);
   assert!(user_texts(&dirs, &segments, || anyhow::bail!("past the deadline")).is_err());
   assert!(user_texts(&dirs, &[], || anyhow::bail!("never read")).unwrap().is_empty());
+}
+
+/// A waiting page of the feishu item as the page writes it: its top paragraph sits before its
+/// first section, and the section holds the fork. `publish` and `hold` are the option names,
+/// written the same in every place they appear. `extra` goes into the section before the fork.
+fn feishu_waiting_page(publish: &str, hold: &str, extra: &str) -> String {
+  format!(
+    "<p>请你回复「{publish}」（表示你在后台发布了含机器人能力的新版本并已获批）或「{hold}」（表示暂时不用飞书）。</p>\
+    <section id=\"q1\"><h2>1. 飞书机器人发布了吗</h2>\
+    <p>你 12-15 在汇总页上回复飞书应用设置已做好。我们查了：飞书接口仍然返回错误码 11205。</p>{extra}\
+    <div class=\"fork\" id=\"fork-1\">\
+    <p class=\"q\"><span class=\"fn\">1</span> 飞书开发者后台里，机器人能力和新版本现在发布并通过审批了吗？</p>\
+    <ul>\
+    <li>「{publish}」：你在后台发布的版本含机器人能力和读群消息权限并已获批。</li>\
+    <li>「{hold}」：飞书入口继续关着，本项从待办撤掉。</li>\
+    </ul>\
+    <p class=\"rec\"><b>推荐：</b>你有空时在后台发布版本，然后回「{publish}」。只有你的账号能改开发者后台。</p>\
+    <p>依据的先例：T1195（11-4：读群里全部消息，需要管理员批敏感权限 im:message.group_msg；这次后台审批要包含这项权限）。</p>\
+    </div></section>"
+  )
+}
+
+/// The opening check's decisions on `source`, the opening or the whole page, with `proposed` as
+/// the proposal's terms: the findings, the reported terms and the candidates.
+fn decide_fork_labels(source: &str, proposed: &[&str]) -> (Vec<String>, Vec<String>, Vec<String>) {
+  let visible = crate::cold_read::visible_text(source).unwrap();
+  let marked = crate::cold_read_coined::marked_terms(source).unwrap();
+  let fork_labels = fork_labels(source).unwrap();
+  let proposed: Vec<String> = proposed.iter().map(|term| term.to_string()).collect();
+  let selection = select(&visible, &vocabulary(), &proposed, &marked, &[], &fork_labels).unwrap();
+  let findings = selection.findings.iter().map(|term| term.text.clone()).collect();
+  (findings, selection.reported_texts(), selection.candidate_texts())
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_fork_option_label_is_defined_by_its_option_line_wherever_the_waiting_page_repeats_it() {
+  // The labels as first written, and renamed to words that explain themselves. Each option line
+  // defines its label, and the top paragraph and the recommendation repeat it. The precedent's
+  // im:message.group_msg makes im:message.group a prefix that is no term of its own. Each decision
+  // comes on each of eight runs.
+  for (publish, hold) in [("已发布", "先不弄"), ("后台新版本已发布", "暂时不用飞书")] {
+    let page = feishu_waiting_page(publish, hold, "");
+    let proposed = [publish, hold, "im:message.group"];
+    let opening = first_section(&page).unwrap();
+    for source in [opening, page.as_str()] {
+      let first = decide_fork_labels(source, &proposed);
+      assert!(first.0.is_empty(), "{publish} / {hold}: findings {:?}", first.0);
+      assert!(first.1.is_empty(), "{publish} / {hold}: reported {:?}", first.1);
+      assert!(!first.2.iter().any(|text| proposed.contains(&text.as_str())), "{:?}", first.2);
+      for _ in 0..8 {
+        assert_eq!(decide_fork_labels(source, &proposed), first);
+      }
+    }
+  }
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_quote_that_no_option_line_defines_stays_a_finding_on_the_waiting_page() {
+  let page = feishu_waiting_page("已发布", "先不弄", "<p>另外「后台审批通道」还没开。</p>");
+  let (findings, _, _) = decide_fork_labels(first_section(&page).unwrap(), &["已发布", "先不弄"]);
+  assert_eq!(findings, ["后台审批通道"]);
 }

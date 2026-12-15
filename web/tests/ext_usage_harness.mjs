@@ -166,8 +166,12 @@ function _stampBarTones(data) {
 function loadExtUsageScript(options = {}) {
   const strip = new FakeElement('div', 'hidden flex items-center gap-4');
   const chip = new FakeElement('button', 'hidden absolute');
+  // The payload the server inlines as `#ext-usage-initial`, when the caller gives one.
+  const initialNode = options.initialPayload === undefined ? null : new FakeElement('script');
+  if (initialNode) initialNode.textContent = JSON.stringify(options.initialPayload);
   const storage = options.storage || makeStorage();
   const documentHandlers = {};
+  const fetched = [];
   const document = {
     readyState: options.readyState || 'loading',
     addEventListener(type, handler) {
@@ -176,6 +180,7 @@ function loadExtUsageScript(options = {}) {
     getElementById(id) {
       if (id === 'ext-usage-strip') return strip;
       if (id === 'ext-usage-toggle') return chip;
+      if (id === 'ext-usage-initial') return initialNode;
       return null;
     },
     createElement(tag) {
@@ -191,7 +196,8 @@ function loadExtUsageScript(options = {}) {
     PROGRESS_BAR_FILL_CLASS: 'h-full rounded-full transition-all duration-300',
     // Never settles: the DOMContentLoaded bootstrap chain must not resolve
     // fetches during unit tests, and must not throw out of the handler either.
-    fetch() {
+    fetch(url) {
+      fetched.push(url);
       return new Promise(() => {});
     },
     setInterval() {
@@ -229,6 +235,7 @@ function loadExtUsageScript(options = {}) {
     strip,
     chip,
     storage,
+    fetched,
     isCollapsed: () => context._peekExtUsageCollapsed(),
     fireDOMContentLoaded() {
       assert.ok(documentHandlers.DOMContentLoaded, 'ext_usage.js registered a DOMContentLoaded handler');

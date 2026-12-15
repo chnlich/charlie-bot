@@ -1427,6 +1427,7 @@ dependencies = [
  "charliebot-backends",
  "charliebot-compat",
  "charliebot-core",
+ "charliebot-html",
  "charliebot-services",
  "charliebot-store",
  "flate2",

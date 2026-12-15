@@ -103,6 +103,28 @@ function renderJinja(markup) {
     .replace(/\{%[\s\S]*?%\}/g, '');
 }
 
+// The usage strip as the server renders it: without `ssr` the `usage` branches take their empty side, keeping the strip
+// and its chip hidden; with `ssr` (`{summary, json}`) the strip starts visible and collapsed with `usage.css` inlined.
+function renderUsageStrip(markup, ssr = null) {
+  if (!ssr) {
+    return renderJinja(markup
+      .replace(/\{%-?\s*set usage = ext_usage_initial\(\)\s*-?%\}/g, '')
+      .replace(/\{%-?\s*if usage\s*-?%\}[\s\S]*?\{%-?\s*endif\s*-?%\}/g, '')
+      .replace(/\{\{ "" if usage else "hidden " \}\}/g, 'hidden ')
+      .replace(/\{\{ " collapsed" if usage else "" \}\}/g, ''));
+  }
+  const css = readPackageStatic('features', 'usage', 'usage.css');
+  return renderJinja(markup
+    .replace(/\{%-?\s*set usage = ext_usage_initial\(\)\s*-?%\}/g, '')
+    .replace(/\{%-?\s*if usage\s*-?%\}/g, '')
+    .replace(/\{%-?\s*endif\s*-?%\}/g, '')
+    .replace(/\{%\s*include 'usage\.css'\s*%\}/g, css)
+    .replace(/\{\{\s*usage\.summary\|safe\s*\}\}/g, () => ssr.summary)
+    .replace(/\{\{\s*usage\.json\|safe\s*\}\}/g, () => ssr.json)
+    .replace(/\{\{ "" if usage else "hidden " \}\}/g, '')
+    .replace(/\{\{ " collapsed" if usage else "" \}\}/g, ' collapsed'));
+}
+
 // The Task & context dialog's overlay: from its opening tag to the blank line that ends its block in index.html.
 function dialogHtml() {
   const start = INDEX_HTML.indexOf('<div id="task-context-modal-overlay"');
@@ -112,19 +134,20 @@ function dialogHtml() {
 }
 
 // The page: its header and tab column, in the order index.html places them, then the dialog and its scripts.
-function sessionPageHtml() {
+function sessionPageHtml({ssr = null, holdExtUsage = false} = {}) {
   const styles = fs.readFileSync(path.join(WEB_DIR, 'static', 'css', 'styles.css'), 'utf8');
   const header = renderJinja(section(INDEX_HTML, '<header data-session-header class="flex items-center border-b', '</header>'));
   // The page's below_header slot: the usage quota strip is the part that fills it.
-  const usageStrip = renderJinja(readPackageStatic('features', 'usage', 'page_below_header.html'));
+  const usageStrip = renderUsageStrip(readPackageStatic('features', 'usage', 'page_below_header.html'), ssr);
   const column = renderJinja(section(INDEX_HTML, '<div class="flex-1 flex min-h-0">',
     '<!-- end tab content wrapper -->'));
+  const usageLink = ssr ? '' : `\n<link rel="stylesheet" href="${USAGE_STYLE_PATH}">`;
+  const usageScriptAttr = holdExtUsage ? 'async ' : '';
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>${styles}</style>
-<link rel="stylesheet" href="/static/css/tailwind.css">
-<link rel="stylesheet" href="${USAGE_STYLE_PATH}">
+<link rel="stylesheet" href="/static/css/tailwind.css">${usageLink}
 </head>
 <body class="dark bg-slate-900 text-slate-100 overflow-hidden" style="height:var(--app-h,100dvh)">
 <div id="auth-overlay" class="fixed inset-0 z-[9999] bg-slate-900 flex items-center justify-center" style="display:none"></div>
@@ -150,6 +173,11 @@ window.registerWsMessageHandler = () => {};
 window.startPageTimer = () => {};
 window.PROGRESS_BAR_FILL_CLASS = 'h-full rounded-full transition-all duration-300';
 window.cbIcon = (key, size) => '<span style="display:inline-block;width:' + size + 'px;height:' + size + 'px"></span>';
+window.setChatView = window.setChatView || ((view) => {
+  for (const btn of document.querySelectorAll('[data-chat-view-option]')) {
+    btn.setAttribute('aria-pressed', btn.getAttribute('data-chat-view-option') === view ? 'true' : 'false');
+  }
+});
 // The page's escapeHtml (web/static/js/chat/shared.js), which cron.js and the dialog call.
 function escapeHtml(str) {
   const d = document.createElement('div');
@@ -164,7 +192,7 @@ ${HLJS_STUB}
 <script src="${MARKDOWN_RENDER_PATH}"></script>
 <script src="${NAMESPACE_PATH}"></script>
 <script src="${MODALS_PATH}"></script>
-<script src="${USAGE_MODULE_PATH}"></script>
+<script ${usageScriptAttr}src="${USAGE_MODULE_PATH}"></script>
 <script src="${CRON_MODULE_PATH}"></script>
 </body></html>`;
 }
@@ -185,19 +213,23 @@ async function loadMarkedSource() {
 // mode serves one prompt task for SESSION_ID, the unbound mode none), and the files the page links under web/static and
 // web/features. `served.cronModule` counts the cron module's fetches and `served.extUsage` the usage reads, so a caller
 // waits for the modules to load before it measures.
-async function startFixtureServer({usage = {providers: {}}, bound = false} = {}) {
-  const page = sessionPageHtml();
+async function startFixtureServer({usage = {providers: {}}, bound = false, ssr = null, holdExtUsage = false} = {}) {
+  const page = sessionPageHtml({ssr, holdExtUsage});
   const marked = await loadMarkedSource();
   const cronTasks = bound ? [BOUND_TASK] : [];
   const served = {cronModule: 0, extUsage: 0};
+  let releaseExtUsageGate;
+  const extUsageGate = holdExtUsage ? new Promise((resolve) => { releaseExtUsageGate = resolve; }) : Promise.resolve();
   const server = http.createServer((req, res) => {
     const {pathname} = new URL(req.url, 'http://127.0.0.1');
     if (req.method !== 'GET') return reply(res, 405, 'text/plain; charset=utf-8', 'method not allowed');
     if (pathname === '/') return reply(res, 200, 'text/html; charset=utf-8', page);
     if (pathname === MARKED_PATH) return reply(res, 200, 'application/javascript; charset=utf-8', marked);
     if (pathname === '/api/ext-usage') {
-      served.extUsage += 1;
-      return reply(res, 200, 'application/json; charset=utf-8', JSON.stringify(usage));
+      return extUsageGate.then(() => {
+        served.extUsage += 1;
+        return reply(res, 200, 'application/json; charset=utf-8', JSON.stringify(usage));
+      });
     }
     if (pathname === '/api/cron/tasks') {
       return reply(res, 200, 'application/json; charset=utf-8', JSON.stringify(cronTasks));
@@ -213,12 +245,20 @@ async function startFixtureServer({usage = {providers: {}}, bound = false} = {})
     if (!roots.some((root) => file.startsWith(root + path.sep)) || !fs.existsSync(file)) {
       return reply(res, 404, 'text/plain; charset=utf-8', 'not found');
     }
+    if (pathname === USAGE_MODULE_PATH) {
+      return extUsageGate.then(() => reply(res, 200, 'application/javascript; charset=utf-8', fs.readFileSync(file)));
+    }
     if (pathname === CRON_MODULE_PATH) served.cronModule += 1;
     const type = file.endsWith('.css') ? 'text/css; charset=utf-8' : 'application/javascript; charset=utf-8';
     return reply(res, 200, type, fs.readFileSync(file));
   });
   return new Promise((resolve) => {
-    server.listen(0, '127.0.0.1', () => resolve({server, served, base: `http://127.0.0.1:${server.address().port}`}));
+    server.listen(0, '127.0.0.1', () => resolve({
+      server,
+      served,
+      base: `http://127.0.0.1:${server.address().port}`,
+      releaseExtUsage: () => { if (releaseExtUsageGate) releaseExtUsageGate(); },
+    }));
   });
 }
 

@@ -1,5 +1,5 @@
-//! The usage package's registrations: the routers, the ext-usage service, the home card, the scheduled handlers and the
-//! backend ids check.
+//! The usage package's registrations: the routers, the ext-usage service and its first-paint template global, the home
+//! card, the scheduled handlers and the backend ids check.
 
 use std::sync::Arc;
 
@@ -12,14 +12,15 @@ use serde_json::{Map, Value};
 
 use crate::capture::capture_into_default_ledger;
 use crate::poller::ExtUsagePoller;
-use crate::{api, backend_ids, cool_storage, page};
+use crate::{api, backend_ids, cool_storage, initial_strip, page};
 
-/// `register`: the `/api` router of `ext_usage`, the page router, the `ext_usage`
-/// service in phase Ready, the home card, the `usage_ledger` and `cool_storage` scheduled handlers, then the
+/// `register`: the `/api` router of `ext_usage`, the page router, the live `ext_usage_initial` template global, the
+/// `ext_usage` service in phase Ready, the home card, the `usage_ledger` and `cool_storage` scheduled handlers, then the
 /// `backend_ids` startup check.
 pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.router(api::routes, api::matches)?;
   registry.router(page::routes, page::matches)?;
+  registry.template_global("ext_usage_initial", initial_strip::ext_usage_initial)?;
   registry.service(Arc::new(ExtUsagePoller::default()))?;
   registry.home_card(HomeCard {
     name: "Token usage by model",

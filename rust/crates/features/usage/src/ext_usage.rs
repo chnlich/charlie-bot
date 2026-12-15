@@ -68,7 +68,7 @@ impl Panel {
   /// The start of one round: the round's accounts adopted, and the cache rebuilt in derivation order. Each kept account
   /// keeps its entry, a pending marker is seeded for each account not yet read, and the entries of dropped accounts
   /// are pruned.
-  fn begin_round(&self, cycle: &[Arc<dyn QuotaAccount>]) {
+  pub(crate) fn begin_round(&self, cycle: &[Arc<dyn QuotaAccount>]) {
     let mut state = self.lock();
     let PanelState { cached, accounts } = &mut *state;
     *accounts = cycle.iter().map(|account| (cache_key(account.as_ref()), Arc::clone(account))).collect();
@@ -87,7 +87,7 @@ impl Panel {
 
   /// One fetch's outcome, written into the panel. A reading replaces the entry. A failed fetch (`None`) keeps a real
   /// reading, and otherwise writes the error entry. The live fields are not stored: [`Panel::annotated`] adds them.
-  fn record_fetch(&self, account: &dyn QuotaAccount, reading: Option<Map<String, Value>>) {
+  pub(crate) fn record_fetch(&self, account: &dyn QuotaAccount, reading: Option<Map<String, Value>>) {
     let key = cache_key(account);
     let mut state = self.lock();
     let cached = &mut state.cached;

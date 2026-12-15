@@ -10,6 +10,7 @@ pub mod cool_storage;
 mod count;
 mod entry;
 mod ext_usage;
+mod initial_strip;
 pub mod ledger;
 mod list_usd;
 mod ndjson;
@@ -38,7 +39,7 @@ pub use rebuild::{RunRebuild, rebuild_run_records};
 #[cfg(test)]
 mod tests {
   use charliebot_services::RuntimeHooks;
-  use charliebot_services::hooks::Phase;
+  use charliebot_services::hooks::{Phase, TemplateGlobalScope};
 
   use super::*;
 
@@ -47,6 +48,8 @@ mod tests {
     let mut registry = RuntimeHooks::new();
     registry.install_package("features.usage", register).expect("the package registers");
     assert_eq!(registry.routers().len(), 2);
+    let globals = registry.template_globals().map(|(name, global)| (name, global.scope)).collect::<Vec<_>>();
+    assert_eq!(globals, [("ext_usage_initial", TemplateGlobalScope::Live)]);
     let services = registry.services_in(Phase::Ready);
     assert_eq!(services.iter().map(|service| service.name()).collect::<Vec<_>>(), ["ext_usage"]);
     assert!(registry.services_in(Phase::Early).is_empty());

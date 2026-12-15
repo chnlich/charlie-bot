@@ -314,6 +314,11 @@ const EXCEPTIONS = [
   ...byFile('web/features/usage/static/ext_usage.js', [
     ['countEl.textContent = \'×\' + segment.count;', TIMES_REASON],
   ]),
+  ...byFile('rust/crates/features/usage/src/initial_strip.rs', [
+    ['data-field="summary-count">×{count}</span>', TIMES_REASON],
+    ['data-field="summary-count">×2</span>', TIMES_REASON],
+    ['Codexmain×2cr 1,234 · plus', TIMES_REASON],
+  ]),
   ...byFile('web/features/usage/templates/token_usage.html', [
     ['&middot; {{ window[0] }} &rarr; {{ window[1] }} {{ zone }}</span>{', PROSE_REASON],
     ['<span class="ts">{{ ctx.to_date.start }} &rarr;</span>', PROSE_REASON],

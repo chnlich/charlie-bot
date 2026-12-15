@@ -146,6 +146,7 @@ function _assertCollapseConsistent(harness, expect, label) {
 
   if (expect.providers === 0) {
     assert.equal(strip.children.length, 0, label + ': no providers renders no rows');
+    assert.equal(strip.classList.contains('hidden'), true, label + ': no providers hides the strip');
     return;
   }
   assert.equal(strip.children.length, expect.providers + 1,
@@ -210,8 +211,8 @@ test('collapse state stays internally consistent across render and toggle sequen
     _assertCollapseConsistent(harness, expect, 're-render ' + name);
   }
 
-  // An empty payload renders no rows; the strip's hidden class is only ever
-  // removed (pre-existing behaviour), so the chip stays put and in sync.
+  // An empty payload renders no rows and hides the strip, so no empty bar shows;
+  // the chip follows the strip's hidden class.
   expect.providers = 0;
   context.renderExtUsage({ providers: {} });
   _assertCollapseConsistent(harness, expect, 'render empty payload');
@@ -360,4 +361,19 @@ test('the strip paints from bar_tone alone, every colour class it names is compi
     if (!stateClasses.some((name) => selector.includes('.' + name))) continue;
     assert.ok(!selector.includes('['), 'usage.css state rule must not use an attribute selector: ' + selector.trim());
   }
+});
+
+test('the inlined readings paint the strip at startup, and the page still reads them once from the network', () => {
+  // The server stamps each window's bar_tone itself; the startup path renders the inlined payload as it arrives.
+  const windows = [
+    { window_minutes: 300, utilization: 42.0, resets_at: _iso(2 * HOUR), bar_tone: 'ok' },
+    { window_minutes: 10080, utilization: 10.0, resets_at: _iso(3 * DAY), bar_tone: 'ok' },
+  ];
+  const harness = loadExtUsageScript({ initialPayload: { providers: { 'claude:main': _claudePayload({ windows }) } } });
+  harness.fireDOMContentLoaded();
+
+  // The fetch stub never answers, so the strip can only have been painted from the inlined payload.
+  assert.equal(harness.strip.classList.contains('hidden'), false, 'the strip shows at startup');
+  assert.ok(harness.strip.children.length > 0, 'the strip paints the inlined summary before any fetch answers');
+  assert.deepEqual(harness.fetched, ['/api/ext-usage'], 'the page reads the readings once from the network');
 });

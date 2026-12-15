@@ -1,9 +1,15 @@
-  {#- The external-usage strip is a sidebar poller, not first-paint content, so the page fetches its stylesheet and
-      its module here instead of carrying their bytes. The module's own readyState guard starts the poll as soon as
-      it lands, whether that is before or after DOMContentLoaded. The stylesheet comes first so the strip is painted
-      when it appears; a stylesheet that fails still lets the strip load. -#}
+  {#- The external-usage strip is a sidebar poller, not first-paint content, so the page fetches its module here instead
+      of carrying its bytes. When the server rendered the strip, page_below_header.html already inlined the stylesheet
+      and #ext-usage-initial, so this loads only the module; checking the DOM in JS keeps partials/chat_scripts.html
+      static across requests. Otherwise the stylesheet comes first so the strip is painted when it appears; a
+      stylesheet that fails still lets the strip load. The module's own readyState guard starts the poll as soon as it
+      lands, whether that is before or after DOMContentLoaded. -#}
   <script>
-    loadPageStyles('ext-usage', ['/static/features/usage/usage.css'])
-      .catch((error) => console.error('external usage: ' + error.message))
-      .then(() => loadPageScripts('ext-usage', ['/static/features/usage/ext_usage.js']));
+    if (document.getElementById('ext-usage-initial')) {
+      loadPageScripts('ext-usage', ['/static/features/usage/ext_usage.js']);
+    } else {
+      loadPageStyles('ext-usage', ['/static/features/usage/usage.css'])
+        .catch((error) => console.error('external usage: ' + error.message))
+        .then(() => loadPageScripts('ext-usage', ['/static/features/usage/ext_usage.js']));
+    }
   </script>

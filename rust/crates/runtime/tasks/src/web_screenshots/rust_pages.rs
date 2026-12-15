@@ -44,6 +44,7 @@ pub const PAGE_SOURCES: &[&str] = &[
   "rust/crates/features/trace/src/api.rs", // /perfetto and /perfetto/merged
   "rust/crates/features/usage/src/api.rs", // GET /api/ext-usage, the body of the usage panel
   "rust/crates/features/usage/src/ext_usage.rs", // the usage panel's cache, its annotated entries and its poll loop
+  "rust/crates/features/usage/src/initial_strip.rs", // GET /'s first paint of the usage strip and its inline readings
   "rust/crates/features/usage/src/pacific.rs", // the /token-usage calendar: the Pacific weeks and stamps it prints
   "rust/crates/features/usage/src/page.rs", // /token-usage
   "rust/crates/features/usage/src/page_rows.rs", // the /token-usage rows: the ledger's rows folded into one per model

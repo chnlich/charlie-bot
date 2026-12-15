@@ -709,9 +709,7 @@ function renderExtUsage(data) {
 
   strip.replaceChildren(...nodes);
   _extUsageRows = rows;
-  if (nodes.length > 0) {
-    strip.classList.remove('hidden');
-  }
+  strip.classList.toggle('hidden', nodes.length === 0);
   _syncExtUsageChrome(strip);
 }
 
@@ -730,6 +728,12 @@ function _refreshResetTimers() {
   }
 }
 
+// The payload the server inlined with the strip (`#ext-usage-initial`), or null when the page carries none.
+function _readInitialPayload() {
+  const node = document.getElementById('ext-usage-initial');
+  return node ? JSON.parse(node.textContent) : null;
+}
+
 function startExtUsage() {
   // Evaluate the collapsed default exactly once: a recorded preference wins.
   // A missing or invalid one folds the strip to its summary line at every
@@ -742,6 +746,11 @@ function startExtUsage() {
     chip.addEventListener('click', () => _setExtUsageCollapsed(!_extUsageCollapsed));
   }
 
+  // The server inlined the readings it painted the strip from, so the first paint needs no round trip. The fetch below
+  // still runs: an offline shell stores this page with the readings of its warm, and the fetch replaces them with live
+  // ones once the network answers. A page without the payload (a fixture) renders from the fetch alone.
+  const initial = _readInitialPayload();
+  if (initial !== null) renderExtUsage(initial);
   fetch('/api/ext-usage')
     .then(r => r.json())
     .then(data => renderExtUsage(data))

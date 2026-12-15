@@ -20,6 +20,7 @@ import {createRequire} from 'node:module';
 const require = createRequire(import.meta.url);
 const {SESSION_ID, openPage, renderJinja, startFixtureServer, until} = require('./session_page_fixture');
 const {launchChrome, stopChrome} = require('./lib/browser_driver');
+const {pointerClick} = require('./lib/hit_test');
 
 // One Chrome serves the file's cases; each case opens its own page and closes it.
 let profileDir = null;
@@ -762,3 +763,78 @@ for (const size of STATUS_WINDOWS) {
         `the column leaves ${leftGap} px left and ${rightGap} px right at ${size.width} px`);
     });
 }
+
+// The server-rendered usage strip paints at first paint with its inline stylesheet and summary, so the Status tab
+// keeps its y coordinate from first paint through hydration and a load-window click hits Status rather than the strip.
+const SSR_SUMMARY = '<div class="flex items-center gap-1.5" data-field="summary">'
+  + '<span class="inline-flex items-center gap-1.5" data-summary-account="claude:main">'
+  + '<span class="provider-pill provider-claude">Claude</span>'
+  + '<span class="text-slate-300 font-medium">main</span>'
+  + '<span class="text-green-400" data-field="summary-pct">42%</span></span></div>';
+
+const SSR_VIEWPORTS = [
+  {width: 1920, height: 955, touch: false},
+  {width: 411, height: 830, touch: true},
+];
+
+for (const {width, height, touch} of SSR_VIEWPORTS) {
+  test(`the SSR usage strip keeps Status y unchanged across hydration and takes a load-window click at `
+    + `${width}x${height}`, {timeout: 120000}, async () => {
+      const {server, served, base, releaseExtUsage} = await startFixtureServer({
+        usage: USAGE,
+        ssr: {summary: SSR_SUMMARY, json: JSON.stringify(USAGE)},
+        holdExtUsage: true,
+      });
+      try {
+        const page = await openPage(chrome.cdp, `${base}/`, {width, height, touch});
+        try {
+          await until(async () => served.cronModule > 0 && await page.evaluate(
+            `document.readyState !== 'loading' && !!document.querySelector('[data-chat-view-option="status"]')`
+            + ` && getComputedStyle(document.getElementById('ext-usage-strip')).minHeight === '49px'`,
+          ), 'first-paint DOM and usage CSS ready');
+          const firstPaint = await page.evaluate(`(() => {
+            const status = document.querySelector('[data-chat-view-option="status"]');
+            status.classList.remove('hidden');
+            const strip = document.getElementById('ext-usage-strip');
+            return {
+              statusY: status.getBoundingClientRect().y,
+              stripHeight: strip.getBoundingClientRect().height,
+              stripHidden: strip.classList.contains('hidden'),
+              stripCollapsed: strip.classList.contains('collapsed'),
+              hasInitial: !!document.getElementById('ext-usage-initial'),
+            };
+          })()`);
+          assert.equal(firstPaint.stripHidden, false, 'the SSR strip is visible at first paint');
+          assert.equal(firstPaint.stripCollapsed, true, 'the SSR strip starts collapsed');
+          assert.equal(firstPaint.hasInitial, true, 'the SSR payload is inlined');
+          assert.equal(served.extUsage, 0, 'ext_usage fetch is still held back during the load window');
+
+          await pointerClick(page, '[data-chat-view-option="status"]', {touch});
+          const clicked = await page.evaluate(`(() => ({
+            pressed: document.querySelector('[data-chat-view-option="status"]').getAttribute('aria-pressed'),
+            stripCollapsed: document.getElementById('ext-usage-strip').classList.contains('collapsed'),
+          }))()`);
+          assert.equal(clicked.pressed, 'true', 'load-window click hit Status instead of the usage strip');
+          assert.equal(clicked.stripCollapsed, true, 'load-window click did not expand the usage strip');
+
+          releaseExtUsage();
+          await until(() => served.extUsage > 0, 'the /api/ext-usage fetch to resolve');
+          await until(() => page.evaluate(`!!document.querySelector('#ext-usage-strip [data-key]')`),
+            'ext_usage.js hydration to render detail rows');
+          const hydrated = await page.evaluate(`(() => ({
+            statusY: document.querySelector('[data-chat-view-option="status"]').getBoundingClientRect().y,
+            stripHeight: document.getElementById('ext-usage-strip').getBoundingClientRect().height,
+          }))()`);
+          assert.equal(hydrated.statusY, firstPaint.statusY,
+            `Status y shifted from ${firstPaint.statusY} to ${hydrated.statusY} at ${width}x${height}`);
+          assert.equal(hydrated.stripHeight, firstPaint.stripHeight,
+            `strip height shifted from ${firstPaint.stripHeight} to ${hydrated.stripHeight} at ${width}x${height}`);
+        } finally {
+          await chrome.cdp.send('Target.closeTarget', {targetId: page.targetId});
+        }
+      } finally {
+        server.close();
+      }
+    });
+}
+

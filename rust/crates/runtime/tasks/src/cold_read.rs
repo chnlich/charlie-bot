@@ -45,13 +45,13 @@ pub const OPENING_PROPOSE_SYSTEM_SECTION: &str = "opening_propose_system_prompt"
 pub const OPENING_PROPOSE_QUESTIONS_SECTION: &str = "opening_propose_questions";
 /// The question counts of the Now-status and web-reply prompt pairs.
 pub const NOW_QUESTION_COUNT: usize = 3;
-/// The most questions the web-reply prompt numbers. Its tenth question is asked only when the turn has a user message or a
-/// Goal to answer, so a probe of a turn with neither reads nine and the eleventh.
-pub const REPLY_QUESTION_COUNT: usize = 11;
+/// The most questions the web-reply prompt numbers. Its eleventh question is asked only when the turn has a user message
+/// or a Goal to answer, so a probe of a turn with neither reads ten and the twelfth.
+pub const REPLY_QUESTION_COUNT: usize = 12;
 /// The number of the web-reply question that asks whether the reply answers the user message or the Goal.
-pub const REPLY_ANSWER_QUESTION_NUMBER: usize = 10;
+pub const REPLY_ANSWER_QUESTION_NUMBER: usize = 11;
 /// The number of the web-reply question that asks for the undo of a reversible step; every reply is asked it.
-pub const REPLY_UNDO_QUESTION_NUMBER: usize = 11;
+pub const REPLY_UNDO_QUESTION_NUMBER: usize = 12;
 
 /// The name of each registered cold read. A `cold_read_check` event carries its check's name.
 pub const PAGE: &str = "page";
@@ -347,11 +347,15 @@ pub const TURN_RECORD_HEADER: &str = "TURN RECORD";
 pub const USER_MESSAGE_HEADER: &str = "USER MESSAGE";
 /// The header of the SESSION GOAL block: the session's own Goal.
 pub const SESSION_GOAL_HEADER: &str = "SESSION GOAL";
+/// The header of the RECENT WEB REPLIES block: the session's latest web replies, oldest first, each numbered.
+pub const RECENT_WEB_REPLIES_HEADER: &str = "RECENT WEB REPLIES";
+/// The header of the CURRENT NOW block: the session's stored Now.
+pub const CURRENT_NOW_HEADER: &str = "CURRENT NOW";
 /// The header of the RELEVANT UNREAD SOURCES block: the sources the turn matches that the session has not read.
 pub const UNREAD_SOURCES_HEADER: &str = "RELEVANT UNREAD SOURCES";
-/// The section of `prompts/cold_read.md` that holds question (10) of the web-reply prompt.
+/// The section of `prompts/cold_read.md` that holds the answer question of the web-reply prompt.
 pub const REPLY_ANSWER_QUESTION_SECTION: &str = "reply_answer_question";
-/// The section of `prompts/cold_read.md` that holds question (11) of the web-reply prompt.
+/// The section of `prompts/cold_read.md` that holds the undo question of the web-reply prompt.
 pub const REPLY_UNDO_QUESTION_SECTION: &str = "reply_undo_question";
 
 /// The whole input for a cold read of a draft card: the draft text, the READER VOCABULARY block, the SHORTHAND RULE
@@ -360,19 +364,23 @@ pub fn draft_probe_input(text: &str, vocabulary_block: &str, rule: &str, questio
   format!("{text}\n\n{vocabulary_block}\n\n{rule}\n\n{questions}")
 }
 
-/// The turn that a web reply's probe reads: the TURN RECORD block, the USER MESSAGE and SESSION GOAL blocks when given, and
+/// The turn that a web reply's probe reads: the TURN RECORD block, the RECENT WEB REPLIES block when `recent_replies` is
+/// non-empty, the CURRENT NOW block when `current_now` is given, the USER MESSAGE and SESSION GOAL blocks when given, and
 /// the RELEVANT UNREAD SOURCES block when `unread_sources` is non-empty.
 #[derive(Clone, Copy)]
 pub struct ReplyTurn<'a> {
   pub turn_text: &'a str,
+  pub recent_replies: &'a [String],
+  pub current_now: Option<&'a str>,
   pub user_message: Option<&'a str>,
   pub goal: Option<&'a str>,
   pub unread_sources: &'a [String],
 }
 
 /// The whole input for a cold read of a web reply: the reply text, the READER VOCABULARY block, the SHORTHAND RULE block,
-/// the ACTION BOUNDARIES block, the TURN RECORD block, the USER MESSAGE and SESSION GOAL blocks when given, the RELEVANT
-/// UNREAD SOURCES block when the turn has any, then the questions.
+/// the ACTION BOUNDARIES block, the TURN RECORD block, the RECENT WEB REPLIES and CURRENT NOW blocks when the turn has
+/// them, the USER MESSAGE and SESSION GOAL blocks when given, the RELEVANT UNREAD SOURCES block when the turn has any,
+/// then the questions.
 pub fn reply_probe_input(
   text: &str,
   vocabulary_block: &str,
@@ -388,6 +396,12 @@ pub fn reply_probe_input(
     boundaries.to_string(),
     format!("{TURN_RECORD_HEADER}\n{}", turn.turn_text),
   ];
+  if !turn.recent_replies.is_empty() {
+    let lines: Vec<String> =
+      turn.recent_replies.iter().enumerate().map(|(index, reply)| format!("{}. {reply}", index + 1)).collect();
+    blocks.push(format!("{RECENT_WEB_REPLIES_HEADER}\n{}", lines.join("\n")));
+  }
+  blocks.extend(turn.current_now.map(|now| format!("{CURRENT_NOW_HEADER}\n{now}")));
   blocks.extend(turn.user_message.map(|message| format!("{USER_MESSAGE_HEADER}\n{message}")));
   blocks.extend(turn.goal.map(|goal| format!("{SESSION_GOAL_HEADER}\n{goal}")));
   if !turn.unread_sources.is_empty() {
@@ -398,21 +412,21 @@ pub fn reply_probe_input(
   blocks.join("\n\n")
 }
 
-/// The numbers of the questions a reply probe asks, in order: questions (1) to (9), question (10) when `asks_answer`
-/// holds, then question (11).
+/// The numbers of the questions a reply probe asks, in order: questions (1) to (10), question (11) when `asks_answer`
+/// holds, then question (12).
 pub fn reply_probe_numbers(asks_answer: bool) -> Vec<usize> {
   let answer = asks_answer.then_some(REPLY_ANSWER_QUESTION_NUMBER);
   (1..REPLY_ANSWER_QUESTION_NUMBER).chain(answer).chain([REPLY_UNDO_QUESTION_NUMBER]).collect()
 }
 
-/// The questions of a reply probe: the numbered questions of the reply prompt, then the answer question (question 10)
-/// when `asks_answer` holds, then the undo question (question 11).
+/// The questions of a reply probe: the numbered questions of the reply prompt, then the answer question (question 11)
+/// when `asks_answer` holds, then the undo question (question 12).
 pub fn reply_probe_questions(questions: &str, answer_question: &str, undo_question: &str, asks_answer: bool) -> String {
   let answer = if asks_answer { format!("\n{answer_question}") } else { String::new() };
   format!("{questions}{answer}\n{undo_question}")
 }
 
-/// The answer question (10) and the undo question (11) of the web-reply prompt, read fresh from `prompts/cold_read.md`.
+/// The answer question (11) and the undo question (12) of the web-reply prompt, read fresh from `prompts/cold_read.md`.
 pub fn load_reply_tail_questions(repo: &Path) -> anyhow::Result<(String, String)> {
   let sections = spawner_prompt::load_marker_sections(
     &repo.join("prompts").join(PROMPT_FILENAME),
@@ -766,6 +780,8 @@ mod tests {
   fn the_reply_probe_input_is_the_text_the_blocks_the_turn_record_the_message_the_goal_then_the_questions() {
     let turn = ReplyTurn {
       turn_text: "[t] agent: done",
+      recent_replies: &[],
+      current_now: None,
       user_message: Some("Why is A slow?"),
       goal: Some("Make A fast"),
       unread_sources: &[],
@@ -778,19 +794,55 @@ mod tests {
     );
   }
 
+  /// The recent replies (numbered, oldest first) and the Now sit right after the turn record, and each is omitted when empty.
   #[test]
-  fn the_reply_probe_leaves_question_ten_out_when_the_turn_has_no_message_and_the_session_no_goal() {
-    let turn = ReplyTurn { turn_text: "turn", user_message: None, goal: None, unread_sources: &[] };
+  fn the_recent_replies_and_the_current_now_follow_the_turn_record_and_are_omitted_when_empty() {
+    let replies = vec!["first reply".to_string(), "second reply".to_string()];
+    let turn = ReplyTurn {
+      turn_text: "turn",
+      recent_replies: &replies,
+      current_now: Some("Waiting on the build."),
+      user_message: Some("Why?"),
+      goal: None,
+      unread_sources: &[],
+    };
+    let input = reply_probe_input("reply text", "VOCAB", "RULE", "BOUNDARIES", turn, "questions");
+    assert_eq!(
+      input,
+      "reply text\n\nVOCAB\n\nRULE\n\nBOUNDARIES\n\nTURN RECORD\nturn\n\nRECENT WEB REPLIES\n1. first reply\n2. second reply\n\nCURRENT NOW\nWaiting on the build.\n\nUSER MESSAGE\nWhy?\n\nquestions"
+    );
+    let bare_turn = ReplyTurn {
+      turn_text: "turn",
+      recent_replies: &[],
+      current_now: None,
+      user_message: None,
+      goal: None,
+      unread_sources: &[],
+    };
+    let bare = reply_probe_input("reply text", "VOCAB", "RULE", "BOUNDARIES", bare_turn, "questions");
+    assert!(!bare.contains(RECENT_WEB_REPLIES_HEADER) && !bare.contains(CURRENT_NOW_HEADER), "{bare}");
+  }
+
+  #[test]
+  fn the_reply_probe_leaves_question_eleven_out_when_the_turn_has_no_message_and_the_session_no_goal() {
+    let turn = ReplyTurn {
+      turn_text: "turn",
+      recent_replies: &[],
+      current_now: None,
+      user_message: None,
+      goal: None,
+      unread_sources: &[],
+    };
     let questions =
-      reply_probe_questions("(1) first\n(9) last", "(10) What does the result answer?", "(11) Undo?", false);
+      reply_probe_questions("(1) first\n(10) last", "(11) What does the result answer?", "(12) Undo?", false);
     let input = reply_probe_input("reply text", "READER VOCABULARY", "SHORTHAND RULE", "BOUNDARIES", turn, &questions);
-    assert!(input.ends_with("\n\n(1) first\n(9) last\n(11) Undo?"), "{input}");
-    assert!(!input.contains("(10)") && !input.contains(USER_MESSAGE_HEADER) && !input.contains(SESSION_GOAL_HEADER));
-    assert_eq!(reply_probe_numbers(false), [1, 2, 3, 4, 5, 6, 7, 8, 9, 11]);
+    assert!(input.ends_with("\n\n(1) first\n(10) last\n(12) Undo?"), "{input}");
+    assert!(!input.contains("(11)") && !input.contains(USER_MESSAGE_HEADER) && !input.contains(SESSION_GOAL_HEADER));
+    assert_eq!(reply_probe_numbers(false), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12]);
 
     let with_goal =
-      reply_probe_questions("(1) first\n(9) last", "(10) What does the result answer?", "(11) Undo?", true);
-    assert!(with_goal.ends_with("\n(10) What does the result answer?\n(11) Undo?"), "{with_goal}");
+      reply_probe_questions("(1) first\n(10) last", "(11) What does the result answer?", "(12) Undo?", true);
+    assert!(with_goal.ends_with("\n(11) What does the result answer?\n(12) Undo?"), "{with_goal}");
     assert_eq!(reply_probe_numbers(true), (1..=REPLY_QUESTION_COUNT).collect::<Vec<_>>());
   }
 

@@ -152,6 +152,7 @@ backends:
   #   autoname: fast
   #   triage: fast
   #   thread: human-communication
+  #   rule_text_judge: <option or pool id>   # a full check's judge of marked rule-text blocks; unset, they print as not judged
   #   # The four below are unset by default and each caller refuses until one is set.
   #   improve_review: <option or pool id>   # the improve round's review, avoiding the author's member
   #   compaction: <cc-claude option id>

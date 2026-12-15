@@ -65,6 +65,8 @@ pub const VERIFY_PROMPT_FILE: &str = "verify.md";
 pub const MODEL_OVERLAYS_DIR_NAME: &str = "model_overlays";
 /// The failure-triage judge contract, the checkout's `prompts/failure_triage_judge.md` (`FAILURE_TRIAGE_JUDGE`).
 pub const FAILURE_TRIAGE_JUDGE: &str = include_str!("../../../../../../prompts/failure_triage_judge.md");
+/// The rule-text judge's system prompt, the checkout's `prompts/rule_text_judge.md` (`RULE_TEXT_JUDGE`).
+pub const RULE_TEXT_JUDGE: &str = include_str!("../../../../../../prompts/rule_text_judge.md");
 /// The explain genre's template: the head and style of every explain page, and its body's blocks (`EXPLAIN_TEMPLATE`).
 pub const EXPLAIN_TEMPLATE: &str = include_str!("../../../../../../prompts/explain_template.html");
 /// The debug genre's template (`DEBUG_TEMPLATE`).

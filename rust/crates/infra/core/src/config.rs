@@ -661,11 +661,14 @@ pub enum CallClass {
   /// Week labelling, week review, and release-switch live screenshot checks; one vision-capable option with an
   /// endpoint and a credential, never a pool.
   Judge,
+  /// The model or pool that names the words each marked block of proposed rule text can lose, in a full page check.
+  /// Unset, the check prints those blocks as not judged and continues.
+  RuleTextJudge,
 }
 
 impl CallClass {
   /// Every call class, in the order the `backends.calls` table lists them.
-  pub const ALL: [CallClass; 14] = [
+  pub const ALL: [CallClass; 15] = [
     CallClass::Worker,
     CallClass::Improve,
     CallClass::Verify,
@@ -680,6 +683,7 @@ impl CallClass {
     CallClass::Compaction,
     CallClass::WebSearch,
     CallClass::Judge,
+    CallClass::RuleTextJudge,
   ];
 
   /// The `backends.calls` key that configures this class.
@@ -699,6 +703,7 @@ impl CallClass {
       CallClass::Compaction => "compaction",
       CallClass::WebSearch => "web_search",
       CallClass::Judge => "judge",
+      CallClass::RuleTextJudge => "rule_text_judge",
     }
   }
 

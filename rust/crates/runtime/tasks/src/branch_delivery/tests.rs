@@ -74,6 +74,7 @@ impl Venue {
       branch_name: BRANCH.to_string(),
       session_dir: self.session_dir.clone(),
       queue_program: PathBuf::from("charliebot"),
+      queue_wait: crate::land_queue::merge::QueueWait::WAKE,
     }
   }
 

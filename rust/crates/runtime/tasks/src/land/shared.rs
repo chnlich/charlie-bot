@@ -71,12 +71,14 @@ pub(crate) struct TaskLanding {
   pub(crate) session_dir: PathBuf,
   /// The program that registers and cancels the queued command's wake.
   pub(crate) queue_program: PathBuf,
+  /// The bounds of a queued landing's wait for the turn: `load` gives a wake its own, and a test shortens them.
+  pub(crate) queue_wait: land_queue::merge::QueueWait,
 }
 
 impl TaskLanding {
   /// The queue's git side: the task's worktree, whose `origin` holds the queue refs.
   pub(super) fn queue_site(&self) -> land_queue::Site {
-    land_queue::Site::new(self.worktree.clone())
+    land_queue::Site::with_read_limit(self.worktree.clone(), self.queue_wait.read_limit)
   }
 
   /// The queue's session side: the waiting entries carry this session, and its wakes are its triggers.
@@ -171,6 +173,7 @@ impl TaskLanding {
       branch_name: branch_name.to_string(),
       session_dir,
       queue_program: PathBuf::from("charliebot"),
+      queue_wait: land_queue::merge::QueueWait::WAKE,
     })
   }
 }

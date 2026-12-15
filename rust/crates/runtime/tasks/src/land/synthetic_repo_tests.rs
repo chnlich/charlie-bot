@@ -137,6 +137,7 @@ fn landing_ctx(worktree: &Path, branch: &str) -> TaskLanding {
     branch_name: branch.to_string(),
     session_dir: worktree.join("session"),
     queue_program: PathBuf::from("charliebot"),
+    queue_wait: land_queue::merge::QueueWait::WAKE,
   }
 }
 
@@ -3978,7 +3979,7 @@ async fn a_foreground_wait_keeps_its_entry_through_one_timed_out_queue_read() {
   let main_tip = git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
   let mut holder = land_queue::Claim::direct(&land_queue::Site::new(holder_work.clone()), 720, &main_tip);
   assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
-  first_read_through_stub(root.path(), &round_work, "sleep 5");
+  first_read_through_stub(root.path(), &round_work, HANG);
 
   let launch = "20261210T120000-4343-aa11bb";
   let mut run = Box::pin(land_queue::merge::acquire(
@@ -5076,4 +5077,274 @@ async fn an_inherited_red_does_not_wait_on_a_running_newest_main() {
   let verdict = post_merge::record_verdict(&remote, &ctx, &record).await.expect("the record reads back");
   assert!(verdict.new.is_empty());
   assert_eq!(verdict.ignored.len(), 1, "the inherited red is named");
+}
+
+const SESSION_WAIT_TIMEOUT: &str = "00000000-0000-4000-8000-000000000050";
+const SESSION_WAIT_ENTER: &str = "00000000-0000-4000-8000-000000000051";
+const SESSION_WAIT_FAILS: &str = "00000000-0000-4000-8000-000000000052";
+const SESSION_WAIT_REFUSED: &str = "00000000-0000-4000-8000-000000000053";
+const SESSION_WAIT_RACED: &str = "00000000-0000-4000-8000-000000000054";
+
+/// A queued task at `pr` in the profile home `root`, with the clones a queued wait uses. The queued landing runs in a
+/// scratch worktree of `repo`, the task session's repository, so a stub of its queue reads goes on `repo`'s `origin`.
+/// `holder_work` takes the turn, and `outside` is the merge remote of the landing.
+struct Waiting {
+  repo: PathBuf,
+  holder_work: PathBuf,
+  outside: PathBuf,
+  ctx: TaskLanding,
+  sha: String,
+}
+
+async fn waiting_task(root: &Path, session_id: &str, pr: u64) -> Waiting {
+  let repo = synthetic_queue_repo(root, "main");
+  // `TaskLanding::load` reads the repository's owner and name from its origin URL, which a file URL carries.
+  let origin_url = format!("file://{}", root.join("origin.git").display());
+  git_ok(&repo, &["remote", "set-url", "origin", &origin_url]);
+  let work = task_clone(root, "task");
+  // The repository a worktree is cut from holds the task's commits, so the queued landing reads the head from it.
+  git_ok(&repo, &["fetch", "-q", "origin", "task"]);
+  let holder_work = task_clone(root, "holder");
+  let outside = task_clone(root, "outside");
+  write_task_session(root, session_id, &repo, &work, "task");
+  let mut ctx = TaskLanding::load(root, session_id).await.expect("the task session loads");
+  let sha = head(&work);
+  write_landing_record(&ctx.session_dir, &queue_record(pr, &sha)).expect("the landing record is written");
+  let (owner, _program_log) = stub_owner(root, &work, session_id);
+  ctx.queue_program = owner.program.clone();
+  Waiting { repo, holder_work, outside, ctx, sha }
+}
+
+/// Takes the turn in `holder_work`, so a queued landing waits behind it until the returned claim releases it.
+async fn hold_turn(holder_work: &Path) -> land_queue::Claim {
+  let holder_site = land_queue::Site::new(holder_work.to_path_buf());
+  let main_tip = git_async(holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
+  let mut holder = land_queue::Claim::direct(&holder_site, 600, &main_tip);
+  assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
+  holder
+}
+
+/// A queued wait whose queue read reaches its limit once keeps its entry, polls the queue again, and lands once the
+/// holder releases the turn.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_queued_wait_keeps_its_entry_through_one_timed_out_queue_read_and_lands() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let mut task = waiting_task(root.path(), SESSION_WAIT_TIMEOUT, 901).await;
+  task.ctx.queue_wait =
+    land_queue::merge::QueueWait { bound: Duration::from_secs(30), read_limit: Duration::from_millis(300) };
+  let owner_key = land_queue::owner_token(SESSION_WAIT_TIMEOUT).expect("the session id names a token");
+  let observer = land_queue::Site::new(task.holder_work.clone());
+  let mut holder = hold_turn(&task.holder_work).await;
+  let remote = QueueRemote::new(&task.outside);
+  let registry = RuntimeHooks::new();
+  let mut run = Box::pin(queued_landing(&task.ctx, &registry, root.path(), &task.sha, &remote, CADENCE));
+  let entry = wait_for_entry(&observer, &owner_key, 901, &mut run).await;
+  // The landing's next queue read hangs past its limit once; the reads after it run the real upload-pack.
+  first_read_through_stub(root.path(), &task.repo, HANG);
+  let marked = root.path().join("upload-pack-stub.marked");
+  let (released, end) = tokio::join!(
+    async {
+      tokio::time::timeout(Duration::from_secs(10), async {
+        while !marked.exists() {
+          tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+      })
+      .await
+      .expect("the landing's queue read ran");
+      // Past the read limit, the wait has polled again, with its entry still queued.
+      tokio::time::sleep(Duration::from_millis(700)).await;
+      let view = observer.read().await.expect("the queue reads");
+      assert!(
+        view.entry_of(901, &owner_key).is_some_and(|(name, _)| name.refname() == entry.refname),
+        "the entry stayed queued through the timed-out read"
+      );
+      holder.release().await
+    },
+    run
+  );
+  released.expect("the holder releases the turn");
+  assert_eq!(landed_record(end, "the queued landing").state, STATE_LANDED_NO_CI);
+}
+
+/// The body of a stub call that hangs past the read limit. `cat` waits on the client's stdin, which the client holds
+/// open until the read limit kills it; then `cat` reads end-of-file and exits, so no process outlives the test.
+const HANG: &str = "exec cat >/dev/null";
+
+/// Routes the clone's reads through a script in place of `git upload-pack`: the `call`-th call hangs past the read
+/// limit, and each other call runs the real upload-pack. The calls are counted from the first one after the script.
+fn hang_read_on_call(root: &Path, work: &Path, call: usize) {
+  let counter = root.join("upload-pack-calls.count");
+  let body = format!(
+    "n=$(cat '{counter}' 2>/dev/null || echo 0); n=$((n + 1)); echo $n > '{counter}'\n\
+     if [ $n -eq {call} ]; then {HANG}; fi\n\
+     exec git upload-pack \"$@\"",
+    counter = counter.display()
+  );
+  reads_through_stub(root, work, &body);
+}
+
+/// A queued landing whose enter read, its second queue read, reaches its limit once still lands. The first read is
+/// the gate's default-branch read, which runs before the queue is entered.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_queued_landing_whose_enter_read_times_out_once_lands() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let mut task = waiting_task(root.path(), SESSION_WAIT_ENTER, 902).await;
+  task.ctx.queue_wait =
+    land_queue::merge::QueueWait { bound: Duration::from_secs(30), read_limit: Duration::from_millis(300) };
+  hang_read_on_call(root.path(), &task.repo, 2);
+  let remote = QueueRemote::new(&task.outside);
+  let registry = RuntimeHooks::new();
+  let end = queued_landing(&task.ctx, &registry, root.path(), &task.sha, &remote, CADENCE).await;
+  assert_eq!(landed_record(end, "the queued landing").state, STATE_LANDED_NO_CI);
+}
+
+/// A queue remote that keeps failing ends a queued wait at its bound, names the failed read, and removes the entry.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_queued_wait_whose_queue_reads_keep_failing_ends_at_its_bound_and_names_the_read() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let mut task = waiting_task(root.path(), SESSION_WAIT_FAILS, 903).await;
+  let bound = Duration::from_secs(3);
+  task.ctx.queue_wait = land_queue::merge::QueueWait { bound, read_limit: Duration::from_millis(300) };
+  let owner_key = land_queue::owner_token(SESSION_WAIT_FAILS).expect("the session id names a token");
+  let observer = land_queue::Site::new(task.holder_work.clone());
+  let mut holder = hold_turn(&task.holder_work).await;
+  let remote = QueueRemote::new(&task.outside);
+  let registry = RuntimeHooks::new();
+  // The bound counts from the start of the queued landing, so the clock starts before the landing does.
+  let queued_at = Instant::now();
+  let mut run = Box::pin(queued_landing(&task.ctx, &registry, root.path(), &task.sha, &remote, CADENCE));
+  wait_for_entry(&observer, &owner_key, 903, &mut run).await;
+  // Every queue read fails from now on. Pushes do not run upload-pack, so the landing's refs can still be removed.
+  reads_through_stub(root.path(), &task.repo, "echo 'fatal: the remote end hung up unexpectedly' >&2; exit 128");
+  let error = match run.await {
+    Err(error) => error,
+    Ok(_) => panic!("the wait ends in an error at its bound"),
+  };
+  let waited = queued_at.elapsed();
+  let text = format!("{error:#}");
+  // The wait polls, its reads fail, and it ends only at its bound.
+  assert!(waited >= bound, "the wait polled until its bound: {waited:?}; {text}");
+  assert!(text.contains("git ls-remote failed"), "the error names the failed read: {text}");
+  assert!(text.contains("hung up unexpectedly"), "the error carries the remote's text: {text}");
+  let recorded = read_landing_record(&task.ctx.session_dir).expect("the record reads").expect("the record is written");
+  assert_eq!(recorded.state, STATE_LANDING_ERROR);
+  assert!(recorded.error.unwrap_or_default().contains("git ls-remote failed"), "the record names the failed read");
+  let view = observer.read().await.expect("the queue reads");
+  assert!(view.entry_of(903, &owner_key).is_none(), "the ended landing removed its entry");
+  holder.release().await.expect("the holder releases the turn");
+}
+
+/// A queue remote that refuses a waiting landing ends it at the refused read: the refusal is not retried in the wait.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_queued_wait_refused_by_the_queue_remote_ends_at_the_refused_read() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let mut task = waiting_task(root.path(), SESSION_WAIT_REFUSED, 904).await;
+  task.ctx.queue_wait =
+    land_queue::merge::QueueWait { bound: Duration::from_secs(30), read_limit: Duration::from_millis(300) };
+  let owner_key = land_queue::owner_token(SESSION_WAIT_REFUSED).expect("the session id names a token");
+  let observer = land_queue::Site::new(task.holder_work.clone());
+  let mut holder = hold_turn(&task.holder_work).await;
+  let remote = QueueRemote::new(&task.outside);
+  let registry = RuntimeHooks::new();
+  let mut run = Box::pin(queued_landing(&task.ctx, &registry, root.path(), &task.sha, &remote, CADENCE));
+  wait_for_entry(&observer, &owner_key, 904, &mut run).await;
+  // Every queue read is refused from now on. Each read is logged, so the log counts the reads the wait made.
+  let reads_log = root.path().join("upload-pack-reads.log");
+  reads_through_stub(
+    root.path(),
+    &task.repo,
+    &format!("echo read >> '{}'; echo 'Permission denied (publickey).' >&2; exit 255", reads_log.display()),
+  );
+  let started = Instant::now();
+  let error = match run.await {
+    Err(error) => error,
+    Ok(_) => panic!("the queue remote refuses the waiting landing"),
+  };
+  assert!(started.elapsed() < Duration::from_secs(10), "the refusal ended the landing at once");
+  assert!(format!("{error:#}").contains("Permission denied"), "the error carries the refusal: {error:#}");
+  let reads = fs::read_to_string(&reads_log).expect("the stub logged its reads");
+  assert_eq!(reads.lines().count(), 1, "the landing ended on the first refused read: {reads}");
+  assert!(observer.read().await.expect("the queue reads").entry_of(904, &owner_key).is_none(), "the entry is removed");
+  holder.release().await.expect("the holder releases the turn");
+}
+
+/// Enters `count` entries of other pull requests from the outside clone, behind the waiting landing. Returns their refs.
+async fn enter_decoys(task: &Waiting, count: u64) -> Vec<String> {
+  let site = land_queue::Site::new(task.outside.clone());
+  let main_tip = git_async(&task.outside, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
+  let mut refnames = Vec::new();
+  for k in 0..count {
+    let name = land_queue::EntryName::new(1_797_000_000_000 + k, 9100 + k, "0123456789abcdef");
+    land_queue::Claim::enter(&site, &name, &main_tip).await.expect("the other entry enters");
+    refnames.push(name.refname());
+  }
+  refnames
+}
+
+/// Routes the clone's reads through a script in place of `git upload-pack`. Each call runs upload-pack, then removes the
+/// `n`-th of `removed` from origin, where `n` counts the calls. The script's stdout closes only when it exits, so the
+/// client's next read starts after that removal. A read that lists a ref the call before removed fails at its fetch.
+fn remove_after_each_read(root: &Path, work: &Path, origin: &Path, removed: &[String]) {
+  let counter = root.join("upload-pack-race.count");
+  let mut body = format!(
+    "n=$(cat '{c}' 2>/dev/null || echo 0); n=$((n + 1)); echo $n > '{c}'\n\
+     git upload-pack \"$@\"; rc=$?\n",
+    c = counter.display()
+  );
+  for (k, refname) in removed.iter().enumerate() {
+    body.push_str(&format!(
+      "if [ $n -eq {} ]; then git --git-dir='{}' update-ref -d '{refname}'; fi\n",
+      k + 1,
+      origin.display()
+    ));
+  }
+  body.push_str("exit $rc");
+  reads_through_stub(root, work, &body);
+}
+
+/// The number of calls that the stub of `remove_after_each_read` has counted.
+fn read_count(counter: &Path) -> usize {
+  std::fs::read_to_string(counter).ok().and_then(|text| text.trim().parse().ok()).unwrap_or(0)
+}
+
+/// A queued wait whose three attempts of one queue read each lose a listed entry to another client's removal keeps its
+/// entry, reads again at its next poll, and lands once the holder releases the turn.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_queued_wait_whose_read_attempts_all_lose_a_listed_entry_keeps_its_entry_and_lands() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let mut task = waiting_task(root.path(), SESSION_WAIT_RACED, 904).await;
+  task.ctx.queue_wait =
+    land_queue::merge::QueueWait { bound: Duration::from_secs(30), read_limit: Duration::from_millis(300) };
+  let owner_key = land_queue::owner_token(SESSION_WAIT_RACED).expect("the session id names a token");
+  let observer = land_queue::Site::new(task.holder_work.clone());
+  let mut holder = hold_turn(&task.holder_work).await;
+  let remote = QueueRemote::new(&task.outside);
+  let registry = RuntimeHooks::new();
+  let mut run = Box::pin(queued_landing(&task.ctx, &registry, root.path(), &task.sha, &remote, CADENCE));
+  wait_for_entry(&observer, &owner_key, 904, &mut run).await;
+  // Three attempts of one read make six calls, and each attempt lists one entry that its fetch then finds removed.
+  let removed = enter_decoys(&task, 6).await;
+  let counter = root.path().join("upload-pack-race.count");
+  remove_after_each_read(root.path(), &task.repo, &root.path().join("origin.git"), &removed);
+  let (released, end) = tokio::join!(
+    async {
+      tokio::time::timeout(Duration::from_secs(10), async {
+        // Calls 7 and 8 are the wait's next read, which finds the queue without the removed entries.
+        while read_count(&counter) < 8 {
+          tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+      })
+      .await
+      .expect("the wait read again after its three failed attempts");
+      holder.release().await
+    },
+    run
+  );
+  released.expect("the holder releases the turn");
+  assert_eq!(landed_record(end, "the queued landing").state, STATE_LANDED_NO_CI);
 }

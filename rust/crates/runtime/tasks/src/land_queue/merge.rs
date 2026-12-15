@@ -14,9 +14,22 @@ use tokio::process::Command;
 
 use super::read::TransientRead;
 use super::{
-  Cadence, Change, Claim, EntryName, Owner, Pushed, Renewal, Site, Step, TURN_ENV, Take, keeps_owner, may_take,
-  pr_merge_wake, pr_merge_wake_cmd, turn_belongs_to, turn_step,
+  Cadence, Change, Claim, EntryName, GIT_TIMEOUT, Owner, Pushed, Renewal, Site, Step, TURN_ENV, Take,
+  WAKE_MAX_WAIT_SECS, keeps_owner, may_take, pr_merge_wake, pr_merge_wake_cmd, turn_belongs_to, turn_step,
 };
+
+/// The bounds of a queued landing's wait for the turn: the wait's total time, and the limit of each read of the queue
+/// remote. A wake runs its wait at `WAKE`, whose total time is the limit its `timeout` wrapper already applies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QueueWait {
+  pub bound: Duration,
+  pub read_limit: Duration,
+}
+
+impl QueueWait {
+  pub const WAKE: QueueWait =
+    QueueWait { bound: Duration::from_secs(WAKE_MAX_WAIT_SECS.unsigned_abs()), read_limit: GIT_TIMEOUT };
+}
 
 /// The result of the pull request merge gate.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -131,18 +144,9 @@ pub async fn run_pr_merge_queued<R: DraftState>(
 ) -> anyhow::Result<i32> {
   let started = Instant::now();
   let token = owner.token()?;
-  let mut claim = loop {
-    match claim_of_entry(site, &token, pr).await {
-      Ok(claim) => break claim,
-      Err(err) if err.is::<TransientRead>() => {
-        if !sleep_within(started, bound, cadence).await {
-          return Err(bound_error(bound, Some(format!("{err:#}"))));
-        }
-      }
-      Err(err) => return Err(err),
-    }
-  };
-  match wait_for_turn(&mut claim, cadence, bound.saturating_sub(started.elapsed())).await {
+  let mut claim =
+    poll_within(started, bound, cadence, async || claim_of_entry(site, &token, pr).await.map(Some)).await?;
+  match wait_for_turn(&mut claim, cadence, started, bound).await {
     Ok(()) => {
       let result = async {
         let is_draft = draft_state.is_draft(&site.worktree, repo, pr).await?;
@@ -156,15 +160,19 @@ pub async fn run_pr_merge_queued<R: DraftState>(
   }
 }
 
-/// Polls the claim until it holds the turn, within `bound`. A failed read the wait can retry (`TransientRead`) keeps the
-/// claim and is polled again at the next poll; at the bound, that read is named in the error. Any other error ends the
-/// wait at once.
-async fn wait_for_turn(claim: &mut Claim, cadence: Cadence, bound: Duration) -> anyhow::Result<()> {
-  let started = Instant::now();
+/// Polls `step` until it yields a value, within `bound` of `started`. `step` returns `None` to be polled again. A failed
+/// read the wait can retry (`TransientRead`) is polled again at the next poll; at the bound, that read is named in the
+/// error. Any other error ends the wait at once.
+pub async fn poll_within<T>(
+  started: Instant,
+  bound: Duration,
+  cadence: Cadence,
+  mut step: impl AsyncFnMut() -> anyhow::Result<Option<T>>,
+) -> anyhow::Result<T> {
   loop {
-    let last_read_error = match turn_step(claim, cadence).await {
-      Ok(Step::Held) => return Ok(()),
-      Ok(Step::Waiting) => None,
+    let last_read_error = match step().await {
+      Ok(Some(value)) => return Ok(value),
+      Ok(None) => None,
       Err(err) if err.is::<TransientRead>() => Some(format!("{err:#}")),
       Err(err) => return Err(err),
     };
@@ -172,6 +180,15 @@ async fn wait_for_turn(claim: &mut Claim, cadence: Cadence, bound: Duration) -> 
       return Err(bound_error(bound, last_read_error));
     }
   }
+}
+
+/// Polls the claim until it holds the turn, within `bound` of `started`, with the failed-read rules of `poll_within`.
+async fn wait_for_turn(claim: &mut Claim, cadence: Cadence, started: Instant, bound: Duration) -> anyhow::Result<()> {
+  poll_within(started, bound, cadence, async || {
+    let step = turn_step(claim, cadence).await?;
+    Ok((step == Step::Held).then_some(()))
+  })
+  .await
 }
 
 /// Sleeps until the next poll of a wait that started at `started` and may run for `bound`. Returns false, without
@@ -370,5 +387,56 @@ mod tests {
         .to_string();
     assert!(error.contains("PR 7 is a draft"), "{error}");
     assert!(error.contains("nothing was merged"), "{error}");
+  }
+
+  fn fast_cadence() -> Cadence {
+    Cadence { poll: Duration::from_millis(1), beat: Duration::from_millis(1) }
+  }
+
+  /// A transient read failure is polled again, and the next value ends the wait.
+  #[tokio::test]
+  async fn a_poll_retries_a_transient_read_and_returns_the_next_value() {
+    let mut calls = 0;
+    let value = poll_within(Instant::now(), Duration::from_secs(5), fast_cadence(), async || {
+      calls += 1;
+      if calls == 1 {
+        return Err(crate::land_queue::read::transient("git fetch queue timed out".to_string()));
+      }
+      Ok(Some(7))
+    })
+    .await
+    .unwrap();
+    assert_eq!((value, calls), (7, 2));
+  }
+
+  /// An error that is not a transient read ends the wait at its first poll.
+  #[tokio::test]
+  async fn a_poll_ends_at_once_on_an_error_that_is_not_a_transient_read() {
+    let mut calls = 0;
+    let started = Instant::now();
+    let error = poll_within::<()>(started, Duration::from_secs(5), fast_cadence(), async || {
+      calls += 1;
+      anyhow::bail!("the queue refused the entry")
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(calls, 1);
+    assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+    assert!(error.to_string().contains("the queue refused the entry"), "{error}");
+  }
+
+  /// A wait that reaches its bound while reads keep failing names the last failed read.
+  #[tokio::test]
+  async fn a_poll_at_its_bound_names_the_last_transient_read() {
+    let started = Instant::now();
+    let error = poll_within::<()>(started, Duration::from_millis(20), fast_cadence(), async || {
+      Err(crate::land_queue::read::transient("git ls-remote failed in /w: fatal: hung up".to_string()))
+    })
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("nothing was merged"), "{error}");
+    assert!(error.contains("git ls-remote failed in /w: fatal: hung up"), "{error}");
+    assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
   }
 }

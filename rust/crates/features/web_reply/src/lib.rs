@@ -12,6 +12,7 @@ mod cold_read_record;
 mod decision_link;
 mod draft_rounds;
 mod entry;
+mod handoff;
 mod history_relevance;
 mod login_wait;
 pub mod metadata;

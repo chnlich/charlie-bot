@@ -3,9 +3,9 @@
 //! lists after the turn's last input (`status-reread`).
 //!
 //! All three are names in the turn-end check list, and the web contribution answers each one in process from the
-//! shared input (`TurnInput`), so the checks read only the turn's events. The two status checks judge a turn only when
-//! the session's status is a day old (`status_age`); a fresher status passes both without a status command. A first
-//! miss blocks the turn with the reason.
+//! shared input (`TurnInput`). `web-reply` also checks delegation events, pending triggers and direct children for a
+//! post-receipt async handoff. The two status checks judge a turn only when the session's status is a day old
+//! (`status_age`); a fresher status passes both without a status command. A first miss blocks the turn with the reason.
 //! A second miss passes: `web-reply` then shows the user the no-reply notice, `web-status` passes quietly, and
 //! `status-reread` shows the lists it left. A continuation that failed is a second miss too: `web-status` then shows
 //! its notice, so the failed turn never passes. A turn with a close request, and a turn that exits with an error other
@@ -30,6 +30,7 @@ use charliebot_tasks::task_input_prompt::input_text;
 use charliebot_tasks::turn_hooks::{last_received_index, received_receipts};
 use serde_json::{Value, json};
 
+use crate::handoff;
 use crate::reply;
 use crate::reply_history;
 use crate::status_age::status_command_due;
@@ -83,20 +84,21 @@ fn blocked_before(turn: &[Value], name: &str) -> bool {
   })
 }
 
-/// The `web-reply` entry: each user message the turn received has a web reply later than its receipt. The first miss
-/// blocks with the nudge text of each unanswered message; a miss after that passes with the notice.
-pub fn check_web_reply(input: &TurnInput) -> anyhow::Result<CheckResult> {
+/// The `web-reply` entry: each user message the turn received has a web reply later than its receipt, or an async
+/// handoff after its receipt (`handoff::has_async_handoff_after`). The first miss blocks with the nudge text of each
+/// open message; a miss after that passes with the notice.
+pub async fn check_web_reply(features: &Arc<FeatureContext>, input: &TurnInput) -> anyhow::Result<CheckResult> {
   if !web_turn_checks_apply(input) {
     return Ok(CheckResult::Pass);
   }
-  let unanswered = unanswered_user_messages(&input.turn)?;
-  if unanswered.is_empty() {
+  let open = open_user_messages(features, &input.session_id, &input.turn).await?;
+  if open.is_empty() {
     return Ok(CheckResult::Pass);
   }
   if blocked_before(&input.turn, WEB_REPLY_ENTRY) {
     return Ok(CheckResult::Notice(reply::NOTICE_TEXT.to_string()));
   }
-  let reasons: Vec<String> = unanswered.iter().map(|(_, text)| reply::nudge_text(text)).collect();
+  let reasons: Vec<String> = open.iter().map(|(_, text)| reply::nudge_text(text)).collect();
   Ok(CheckResult::Block(reasons.join("\n\n")))
 }
 
@@ -238,8 +240,9 @@ fn left_items_notice(unset: &[StatusList]) -> String {
   )
 }
 
-/// The user messages the turn received that no web reply later than their receipt answers, each with its id and text.
-fn unanswered_user_messages(turn: &[Value]) -> anyhow::Result<Vec<(String, String)>> {
+/// The user messages the turn received that no web reply later than their receipt answers, each with its id, its text
+/// and its receipt instant.
+fn unanswered_user_messages(turn: &[Value]) -> anyhow::Result<Vec<(String, String, UtcDateTime)>> {
   let events: Vec<ChatEvent> = turn.iter().map(CompactValue::from_value).collect();
   let mut seen = HashSet::new();
   let mut unanswered = Vec::new();
@@ -260,28 +263,44 @@ fn unanswered_user_messages(turn: &[Value]) -> anyhow::Result<Vec<(String, Strin
       .and_then(|event| event.get("content").and_then(CompactValue::as_str))
       .unwrap_or_default()
       .to_string();
-    unanswered.push((user_id, text));
+    unanswered.push((user_id, text, receipt.at));
   }
   Ok(unanswered)
 }
 
-/// Shows the notice `message` for each user message of the turn that no web reply answers, then marks the session
-/// unread. A message that already holds this notice gets none, so a retried delivery adds nothing; another notice
-/// on the same message still shows. A turn with no such message attaches nothing and resolves to `false`: the
-/// turn-end runner then records the notice itself, as a notice that admits no input.
+/// The user messages of the turn that no web reply answers and no async handoff after their receipt covers, each with
+/// its id and text.
+async fn open_user_messages(
+  features: &Arc<FeatureContext>,
+  session_id: &str,
+  turn: &[Value],
+) -> anyhow::Result<Vec<(String, String)>> {
+  let mut open = Vec::new();
+  for (user_id, text, received_at) in unanswered_user_messages(turn)? {
+    if !handoff::has_async_handoff_after(features, session_id, turn, received_at).await? {
+      open.push((user_id, text));
+    }
+  }
+  Ok(open)
+}
+
+/// Shows the notice `message` for each user message of the turn that no later web reply answers and no post-receipt async
+/// handoff covers, then marks the session unread. A message that already holds this notice gets none, so a retried
+/// delivery adds nothing; another notice on the same message still shows. A turn with no such message attaches nothing
+/// and resolves to `false`: the turn-end runner then records the notice itself, as a notice that admits no input.
 pub async fn show_notice(
   features: &Arc<FeatureContext>,
   session_id: &str,
   turn: &[Value],
   message: &str,
 ) -> anyhow::Result<bool> {
-  let unanswered = unanswered_user_messages(turn)?;
-  if unanswered.is_empty() {
+  let open = open_user_messages(features, session_id, turn).await?;
+  if open.is_empty() {
     return Ok(false);
   }
   // Only earlier no-reply notices can suppress this notice; the rest of the session history is irrelevant here.
   let notices = reply_history::facts_of_types(features, session_id, &[WEB_REPLY_NOTICE]).await?;
-  for (user_id, _) in unanswered {
+  for (user_id, _) in open {
     if notices.iter().any(|event| {
       event.get("content").and_then(CompactValue::as_str) == Some(message)
         && event.get(WEB_REPLY_NOTICE).and_then(|record| record.get(INPUT_EVENT_ID)).and_then(CompactValue::as_str)
@@ -330,7 +349,8 @@ pub(crate) async fn close_request_pending(store: &Arc<Store>, session_id: &str) 
 
 #[cfg(test)]
 mod tests {
-  use charliebot_core::event_types::{AGENT_MESSAGE, CHILD_REPORT, COLD_READ_CHECK, SCHEDULED_TRIGGER};
+  use charliebot_core::event_types::{AGENT_MESSAGE, CHILD_REPORT, COLD_READ_CHECK, SCHEDULED_TRIGGER, TASK_DELEGATED};
+  use charliebot_store::trigger_files::{self, PendingTrigger, TriggerStatus};
   use charliebot_tasks::task_input_prompt::child_report_text;
 
   use super::*;
@@ -362,11 +382,6 @@ mod tests {
     super::check_status_reread(input, UtcDateTime::parse("2026-01-02T00:00:00Z").unwrap())
   }
 
-  /// The input of a turn that is the failed continuation of a block.
-  fn failed_continuation(turn: Vec<Value>) -> TurnInput {
-    TurnInput { continuation_failed: true, ..input(false, 1, turn) }
-  }
-
   /// A user message received at `received_at`.
   fn user(id: &str, text: &str, received_at: &str) -> Value {
     json!({"type": "user", "id": id, "content": text, "timestamp": received_at, "received_at": received_at})
@@ -387,29 +402,38 @@ mod tests {
     }
   }
 
-  #[test]
-  fn an_unanswered_user_message_blocks_once_then_passes_with_the_notice() {
+  #[tokio::test]
+  async fn an_unanswered_user_message_blocks_once_then_passes_with_the_notice() {
+    let home = Home::new();
+    let session = home.manager("web", None).await;
     let turn = vec![user("u1", "the question", "2026-01-01T00:00:01Z")];
-    let first = check_web_reply(&input(false, 0, turn.clone())).unwrap();
+    let first = check_web_reply(&home.features, &input_of(&session, false, 0, turn.clone())).await.unwrap();
     assert!(matches!(first, CheckResult::Block(_)), "{first:?}");
     assert!(text_of(&first).contains("The unanswered message begins: \"the question\"."));
 
     let mut second_turn = turn;
     second_turn.push(block_record(WEB_REPLY_ENTRY));
-    let second = check_web_reply(&input(false, 0, second_turn)).unwrap();
+    let second = check_web_reply(&home.features, &input_of(&session, false, 0, second_turn)).await.unwrap();
     assert_eq!(second, CheckResult::Notice(reply::NOTICE_TEXT.to_string()));
   }
 
-  #[test]
-  fn a_web_reply_after_the_receipt_answers_the_message() {
+  #[tokio::test]
+  async fn a_web_reply_after_the_receipt_answers_the_message() {
+    let home = Home::new();
+    let session = home.manager("web", None).await;
     let turn = vec![user("u1", "the question", "2026-01-01T00:00:01Z"), reply_at("r1", "2026-01-01T00:00:05Z")];
-    assert_eq!(check_web_reply(&input(false, 0, turn)).unwrap(), CheckResult::Pass);
+    assert_eq!(check_web_reply(&home.features, &input_of(&session, false, 0, turn)).await.unwrap(), CheckResult::Pass);
   }
 
-  #[test]
-  fn a_reply_at_the_receipt_instant_does_not_answer_it() {
+  #[tokio::test]
+  async fn a_reply_at_the_receipt_instant_does_not_answer_it() {
+    let home = Home::new();
+    let session = home.manager("web", None).await;
     let turn = vec![user("u1", "the question", "2026-01-01T00:00:01Z"), reply_at("r1", "2026-01-01T00:00:01Z")];
-    assert!(matches!(check_web_reply(&input(false, 0, turn)).unwrap(), CheckResult::Block(_)));
+    assert!(matches!(
+      check_web_reply(&home.features, &input_of(&session, false, 0, turn)).await.unwrap(),
+      CheckResult::Block(_)
+    ));
   }
 
   #[test]
@@ -430,62 +454,175 @@ mod tests {
     assert_eq!(check_web_status(&input(false, 0, second)), CheckResult::Pass);
   }
 
-  #[test]
-  fn a_session_with_status_checks_off_owes_no_status_and_still_owes_its_reply() {
+  #[tokio::test]
+  async fn a_session_with_status_checks_off_owes_no_status_and_still_owes_its_reply() {
+    let home = Home::new();
+    let session = home.manager("web", None).await;
     let bare = vec![user("u1", "q", "2026-01-01T00:00:01Z")];
-    let off = TurnInput { status_checks: false, ..input(false, 0, bare.clone()) };
+    let off = TurnInput { status_checks: false, ..input_of(&session, false, 0, bare.clone()) };
     assert_eq!(check_web_status(&off), CheckResult::Pass);
     assert_eq!(check_status_reread(&off), CheckResult::Pass);
-    assert!(matches!(check_web_reply(&off).unwrap(), CheckResult::Block(_)));
+    assert!(matches!(check_web_reply(&home.features, &off).await.unwrap(), CheckResult::Block(_)));
   }
 
-  #[test]
-  fn a_failed_continuation_misses_both_checks_again_and_never_passes() {
+  #[tokio::test]
+  async fn a_failed_continuation_misses_both_checks_again_and_never_passes() {
+    let home = Home::new();
+    let session = home.manager("web", None).await;
     let mut turn = vec![user("u1", "q", "2026-01-01T00:00:01Z")];
     turn.push(block_record(WEB_REPLY_ENTRY));
     turn.push(block_record(WEB_STATUS_ENTRY));
-    let text = text_of(&check_web_status(&failed_continuation(turn.clone()))).to_string();
+    let text = text_of(&check_web_status(&failed_continuation_of(&session, turn.clone()))).to_string();
     assert_eq!(text, FAILED_CONTINUATION_STATUS_NOTICE);
     assert_eq!(
-      check_web_reply(&failed_continuation(turn.clone())).unwrap(),
+      check_web_reply(&home.features, &failed_continuation_of(&session, turn.clone())).await.unwrap(),
       CheckResult::Notice(reply::NOTICE_TEXT.to_string())
     );
 
     // A failed continuation that set its status before it ended still passes the status check.
     turn.push(json!({"type": WEB_STATUS, "id": "s1"}));
-    assert_eq!(check_web_status(&failed_continuation(turn)), CheckResult::Pass);
+    assert_eq!(check_web_status(&failed_continuation_of(&session, turn)), CheckResult::Pass);
   }
 
-  #[test]
-  fn the_checks_pass_for_a_failed_turn_and_a_close_request() {
+  #[tokio::test]
+  async fn the_checks_pass_for_a_failed_turn_and_a_close_request() {
+    let home = Home::new();
+    let session = home.manager("web", None).await;
     let unanswered = vec![user("u1", "q", "2026-01-01T00:00:01Z")];
-    assert_eq!(check_web_reply(&input(false, 1, unanswered.clone())).unwrap(), CheckResult::Pass);
+    assert_eq!(
+      check_web_reply(&home.features, &input_of(&session, false, 1, unanswered.clone())).await.unwrap(),
+      CheckResult::Pass
+    );
 
     let mut closing = unanswered;
     closing.push(json!({"type": TASK_CLOSE_REQUESTED, "id": "close-1"}));
-    assert_eq!(check_web_reply(&input(false, 0, closing.clone())).unwrap(), CheckResult::Pass);
-    assert_eq!(check_web_status(&input(false, 0, closing)), CheckResult::Pass);
+    assert_eq!(
+      check_web_reply(&home.features, &input_of(&session, false, 0, closing.clone())).await.unwrap(),
+      CheckResult::Pass
+    );
+    assert_eq!(check_web_status(&input_of(&session, false, 0, closing)), CheckResult::Pass);
   }
 
   /// A read-only turn is judged by every web write-side check as the operator's turn is: its reply and its status are
   /// writes to the operator's page, which the gate admits.
-  #[test]
-  fn a_read_only_turn_is_judged_by_every_web_write_check() {
+  #[tokio::test]
+  async fn a_read_only_turn_is_judged_by_every_web_write_check() {
+    let home = Home::new();
+    let session = home.manager("web", None).await;
     let turn = vec![user("u1", "q", "2026-01-01T00:00:01Z")];
     let status = json!({"goal": "g", "waiting": [{"text": "an answer", "context": "c"}]});
-    let mut read_only = input(true, 0, turn.clone());
+    let mut read_only = input_of(&session, true, 0, turn.clone());
     read_only.status = status.clone();
-    let mut operator = input(false, 0, turn);
+    let mut operator = input_of(&session, false, 0, turn);
     operator.status = status;
-    assert!(matches!(check_web_reply(&read_only).unwrap(), CheckResult::Block(_)));
+    assert!(matches!(check_web_reply(&home.features, &read_only).await.unwrap(), CheckResult::Block(_)));
     assert!(matches!(check_web_status(&read_only), CheckResult::Block(_)));
     assert!(matches!(check_status_reread(&read_only), CheckResult::Block(_)));
-    assert_eq!(check_web_reply(&read_only).unwrap(), check_web_reply(&operator).unwrap());
+    assert_eq!(
+      check_web_reply(&home.features, &read_only).await.unwrap(),
+      check_web_reply(&home.features, &operator).await.unwrap()
+    );
+  }
+
+  /// The input of a turn of `session`, so the reads of the turn-end check reach that session's triggers and children.
+  fn input_of(session: &str, colleague_read_only: bool, exit_code: i64, turn: Vec<Value>) -> TurnInput {
+    TurnInput { session_id: session.to_string(), ..input(colleague_read_only, exit_code, turn) }
+  }
+
+  /// The input of a turn of `session` that is the failed continuation of a block.
+  fn failed_continuation_of(session: &str, turn: Vec<Value>) -> TurnInput {
+    TurnInput { continuation_failed: true, ..input_of(session, false, 1, turn) }
+  }
+
+  /// A `task_delegated` event stamped `timestamp`, as `charliebot delegate` writes it into the turn.
+  fn delegated(timestamp: &str) -> Value {
+    json!({"type": TASK_DELEGATED, "id": "d1", "timestamp": timestamp})
+  }
+
+  /// Arms a pending trigger of `session` created at `created_at`.
+  fn arm_trigger(home: &Home, session: &str, created_at: &str) {
+    let at = UtcDateTime::parse(created_at).unwrap();
+    let trigger = PendingTrigger {
+      id: "trigger-1".to_string(),
+      session_id: session.to_string(),
+      fire_at: at,
+      message: "wake".to_string(),
+      created_at: at,
+      status: TriggerStatus::Pending,
+      fired_at: None,
+      watch_targets: Vec::new(),
+      fire_reason: None,
+      renewed_at: Vec::new(),
+    };
+    trigger_files::write_trigger(&home.features.store.session_dir(session), &trigger).unwrap();
+  }
+
+  #[tokio::test]
+  async fn a_delegation_after_the_receipt_hands_the_message_off() {
+    let home = Home::new();
+    let session = home.manager("delegating", None).await;
+    let turn = vec![user("u1", "the question", "2026-01-01T00:00:01Z"), delegated("2026-01-01T00:00:05Z")];
+    assert_eq!(check_web_reply(&home.features, &input_of(&session, false, 0, turn)).await.unwrap(), CheckResult::Pass);
+  }
+
+  #[tokio::test]
+  async fn a_trigger_armed_after_the_receipt_hands_the_message_off() {
+    let home = Home::new();
+    let session = home.manager("triggering", None).await;
+    arm_trigger(&home, &session, "2026-01-01T00:00:05Z");
+    let turn = vec![user("u1", "the question", "2026-01-01T00:00:01Z")];
+    assert_eq!(check_web_reply(&home.features, &input_of(&session, false, 0, turn)).await.unwrap(), CheckResult::Pass);
+  }
+
+  #[tokio::test]
+  async fn an_open_child_created_after_the_receipt_hands_the_message_off() {
+    let home = Home::new();
+    let session = home.manager("parent", None).await;
+    home.child(&session, "helper").await;
+    let turn = vec![user("u1", "the question", "2000-01-01T00:00:01Z")];
+    assert_eq!(check_web_reply(&home.features, &input_of(&session, false, 0, turn)).await.unwrap(), CheckResult::Pass);
+  }
+
+  #[tokio::test]
+  async fn a_trigger_and_a_child_that_predate_the_receipt_do_not_hand_it_off() {
+    let home = Home::new();
+    let session = home.manager("predating", None).await;
+    arm_trigger(&home, &session, "2025-12-31T00:00:00Z");
+    let turn = vec![user("u1", "the question", "2026-01-01T00:00:01Z")];
+    assert!(matches!(
+      check_web_reply(&home.features, &input_of(&session, false, 0, turn)).await.unwrap(),
+      CheckResult::Block(_)
+    ));
+
+    home.child(&session, "helper").await;
+    let turn = vec![user("u1", "the question", "2100-01-01T00:00:01Z")];
+    assert!(matches!(
+      check_web_reply(&home.features, &input_of(&session, false, 0, turn)).await.unwrap(),
+      CheckResult::Block(_)
+    ));
+  }
+
+  /// A second message that arrives after the turn's delegation keeps its own reply owed.
+  #[tokio::test]
+  async fn a_mid_turn_message_after_a_delegation_still_owes_its_reply() {
+    let home = Home::new();
+    let session = home.manager("mid-turn", None).await;
+    let turn = vec![
+      user("u1", "the first question", "2026-01-01T00:00:01Z"),
+      delegated("2026-01-01T00:00:05Z"),
+      user("u2", "the second question", "2026-01-01T00:00:10Z"),
+    ];
+    let result = check_web_reply(&home.features, &input_of(&session, false, 0, turn)).await.unwrap();
+    assert!(matches!(result, CheckResult::Block(_)), "{result:?}");
+    assert!(text_of(&result).contains("the second question"), "{result:?}");
+    assert!(!text_of(&result).contains("the first question"), "{result:?}");
   }
 
   /// A thread summon alone is no unanswered web message, so it never blocks the web-reply check.
-  #[test]
-  fn a_thread_summon_alone_never_blocks_the_web_reply_check() {
+  #[tokio::test]
+  async fn a_thread_summon_alone_never_blocks_the_web_reply_check() {
+    let home = Home::new();
+    let session = home.manager("web", None).await;
     let summon = json!({
       "type": "agent_message",
       "id": "s1",
@@ -493,7 +630,10 @@ mod tests {
       "slack": {"channel_id": "C1", "thread_ts": "1.0", "mention_ts": "1.1"},
       "received_at": "2026-01-01T00:00:01Z",
     });
-    assert_eq!(check_web_reply(&input(false, 0, vec![summon])).unwrap(), CheckResult::Pass);
+    assert_eq!(
+      check_web_reply(&home.features, &input_of(&session, false, 0, vec![summon])).await.unwrap(),
+      CheckResult::Pass
+    );
   }
 
   /// A parent-approved session's legacy Waiting on you list is exempt: an input turn that holds only that list passes

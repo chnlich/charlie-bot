@@ -1,16 +1,18 @@
-//! The dispatch refusal of an implement spec that names a repository path under `web/` and no demo.
+//! The dispatch refusal of an implement spec that names a repository path under `web/`, or a web-change file of the
+//! protected list, and no demo.
 //!
 //! `charliebot land` refuses a web page change whose PR body has no `Demo:` line (`web_screenshots::check_pr_body`), and
 //! a reviewed fix that reaches that refusal ends blocked after its review run. Dispatch states the same requirement for
 //! the spec: an implement task with a repository whose path sections (Source Files, Required Behavior, Acceptance Tests
-//! or Reviewer Checklist) name a `web/` path names its demo. The `Demo:` line is read by the land check's own reading
-//! (`web_screenshots::demo_names`), so a line that dispatch accepts has the form that the land check reads.
+//! or Reviewer Checklist) name a `web/` path or a path that `protected::counts_as_web` marks names its demo. The
+//! `Demo:` line is read by the land check's own reading (`web_screenshots::demo_names`), so a line that dispatch
+//! accepts has the form that the land check reads.
 
 use charliebot_services::pages::WEB_DIR_NAME;
 use charliebot_store::metadata::TaskType;
 
 use crate::task_spec_headings::{is_heading, is_next_heading};
-use crate::web_screenshots::demo_names;
+use crate::web_screenshots::{demo_names, protected};
 
 /// The sections whose text can name the paths that a change touches.
 const PATH_SECTIONS: [&str; 4] = ["Source Files", "Required Behavior", "Acceptance Tests", "Reviewer Checklist"];
@@ -22,9 +24,9 @@ const WORD_WRAPPERS: &[char] = &['`', '"', '\'', '(', ')', '[', ']', '<', '>', '
 pub const DEMO_FORMS: &str = "a `Demo: <file name>` line, or a line that says the change keeps the look and names its \
   approved `.png` picture";
 
-/// Refuse an implement spec with a repository that names a `web/` path in its path sections and names no demo. Every
-/// other spec passes: a quick-edit, script-run or verify task, a repo-less implement, and a spec whose path sections
-/// name no `web/` path.
+/// Refuse an implement spec with a repository that names a web change path in its path sections and names no demo.
+/// Every other spec passes: a quick-edit, script-run or verify task, a repo-less implement, and a spec whose path
+/// sections name no web change path.
 pub fn refuse_unnamed_web_demo(spec: &str, task_type: Option<TaskType>, has_repo: bool) -> Result<(), String> {
   if task_type != Some(TaskType::Implement) || !has_repo {
     return Ok(());
@@ -56,10 +58,14 @@ fn web_path_in_path_sections(spec: &str) -> Option<&str> {
   })
 }
 
-/// The word as a repository path under `web/`, relative to the repository (`web/static/js/chat/status-panel.js`).
-/// The word `web` in prose, and a `web/` inside a longer path such as `rust/web/x`, name no such path.
+/// The word as a web change path: a repository path under `web/`, relative to the repository
+/// (`web/static/js/chat/status-panel.js`), or a path that the protected list marks as a web change, as the gate
+/// counts it. The word `web` in prose, and a `web/` inside a longer path such as `rust/web/x`, name no such path.
 fn web_repo_path(word: &str) -> Option<&str> {
   let path = word.trim_matches(WORD_WRAPPERS);
+  if protected::counts_as_web(path) {
+    return Some(path);
+  }
   let rest = path.strip_prefix(WEB_DIR_NAME)?.strip_prefix('/')?;
   (!rest.is_empty()).then_some(path)
 }
@@ -97,6 +103,17 @@ mod tests {
       .expect_err("a spec with no demo is refused");
     assert!(refusal.contains("has no Demo line"), "{refusal}");
     assert!(refusal.contains("web/static/js/chat/status-panel.js"), "{refusal}");
+  }
+
+  #[test]
+  fn a_protected_web_change_path_without_a_demo_is_refused() {
+    let gate_edit = WEB_NO_DEMO.replace(
+      "`web/static/js/chat/status-panel.js`",
+      "`rust/crates/runtime/tasks/src/web_screenshots/change_gate.rs`",
+    );
+    let refusal = refuse_unnamed_web_demo(&gate_edit, Some(TaskType::Implement), true)
+      .expect_err("a spec that names a protected web change path with no demo is refused");
+    assert!(refusal.contains("rust/crates/runtime/tasks/src/web_screenshots/change_gate.rs"), "{refusal}");
   }
 
   #[test]

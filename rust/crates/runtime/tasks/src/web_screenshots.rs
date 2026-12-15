@@ -2,10 +2,11 @@
 //! merge: a change that alters a CharlieBot web page must carry a screenshot of the changed state at each
 //! window size in [`window_sizes`].
 //!
-//! A web page change is a changed path that the server serves or renders, or a page template directly under
-//! `prompts/` (`*_template.html`), which the plan, understanding, sitrep and report pages follow. The served set
-//! is the registry's (`pages::is_served_path`), so a new page package under `web/features/` or `web/backends/` is
-//! counted without an edit here. The counted set is:
+//! A web page change is a changed path that the server serves or renders, a page template directly under `prompts/`
+//! (`*_template.html`), which the plan, understanding, sitrep and report pages follow, or a file that the protected
+//! list marks as a web change (`protected::PROTECTED_PATHS`). The served set is the registry's
+//! (`pages::is_served_path`), so a new page package under `web/features/` or `web/backends/` is counted without an
+//! edit here. The counted set is:
 //!
 //! - `web/templates/**` and `web/static/**`, such as `web/static/js/websocket.js` and `web/templates/index.html`;
 //! - each page package's `templates/**` and `static/**` under `web/features/<name>` or `web/backends/<name>`, such
@@ -18,7 +19,9 @@
 //!   `rust/crates/features/usage/src/ext_usage.rs` (the usage panel's entries). `rust_pages::PAGE_SOURCES` lists them.
 //!   The harness check in `rust_pages.rs` fails a new markup source until it is listed; a data source is listed by
 //!   hand. A listed Rust source counts only when its served code changes between the base and the head
-//!   (`change_gate`), and an undecided one counts as a change.
+//!   (`change_gate`), and an undecided one counts as a change;
+//! - the files and directories that `protected::PROTECTED_PATHS` marks with `counts_as_web`, counted by path alone.
+//!   The list names them, so this module does not repeat them.
 //!
 //! The exempt set passes the gate: every other path under `web/`, such as `web/tests/**`, `web/package.json`,
 //! `web/package-lock.json`, `web/tailwind*.config.js` and a package's own file outside its `templates/` and
@@ -107,12 +110,17 @@ pub fn window_sizes() -> &'static [WindowSize] {
 }
 
 /// What a web page change is, as `charliebot land --help` states it: a served web asset or page template, an HTML page
-/// source, or the non-test code of a listed Rust source, which is server code that builds a page or the data a page
-/// renders (`rust_pages::PAGE_SOURCES`).
-pub const WEB_PAGE_CHANGE: &str = concat!(
-  "A web page change is a change to a served web asset or page template, to an HTML page source, ",
-  "or to the non-test code of a listed Rust source: server code that builds a page or the data a page renders."
-);
+/// source, the non-test code of a listed Rust source (server code that builds a page or the data a page renders,
+/// `rust_pages::PAGE_SOURCES`), or a file that the protected list marks as a web change. The gate counts that last set
+/// by path (`change_gate`), from the same list (`protected::counts_as_web`).
+pub fn web_page_change() -> String {
+  format!(
+    "A web page change is a change to a served web asset or page template, to an HTML page source, to the non-test \
+     code of a listed Rust source (server code that builds a page or the data a page renders), or to a file that the \
+     protected list marks as a web change: {}.",
+    protected::web_change_paths_text()
+  )
+}
 
 /// The screenshots each window size needs from a landing: one, the changed state.
 pub const LANDING_SHOTS_PER_SIZE: usize = 1;

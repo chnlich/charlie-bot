@@ -1262,6 +1262,23 @@ fn the_help_says_which_base_the_ci_gate_covers() {
   assert!(help.contains("landed-no-ci"), "the help names the ungated record state: {help}");
 }
 
+#[test]
+#[ignore = "integration"]
+fn the_help_names_every_protected_web_change_path() {
+  let output = Command::new(env!("CARGO_BIN_EXE_charliebot"))
+    .args(["land", "--help"])
+    .output()
+    .expect("charliebot land --help runs");
+
+  assert_eq!(output.status.code(), Some(0));
+  // clap wraps the summary at the terminal width; a path holds no space, so it stays whole on one line.
+  let help = String::from_utf8_lossy(&output.stdout).split_whitespace().collect::<Vec<_>>().join(" ");
+  let entries = charliebot_tasks::web_screenshots::protected::PROTECTED_PATHS;
+  for entry in entries.iter().filter(|entry| entry.counts_as_web) {
+    assert!(help.contains(entry.path), "the help names the web change path {}: {help}", entry.path);
+  }
+}
+
 /// A review run whose work run delivered no commit only verifies: its land call is refused, and the refusal lands
 /// nothing on origin.
 fn assert_refused_before_push(venue: &Venue) -> String {

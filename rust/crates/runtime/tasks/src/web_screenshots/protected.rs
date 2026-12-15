@@ -53,6 +53,21 @@ pub fn counts_as_web(path: &str) -> bool {
   protected_entry(path).is_some_and(|entry| entry.counts_as_web)
 }
 
+/// The entries that mark a web page change, as `charliebot land --help` names them: a file in backticks, and a
+/// directory as the files under it, in the list's order.
+pub fn web_change_paths_text() -> String {
+  let names: Vec<String> = PROTECTED_PATHS
+    .iter()
+    .filter(|entry| entry.counts_as_web)
+    .map(|entry| match entry.path.strip_suffix('/') {
+      Some(directory) => format!("the files under `{directory}/`"),
+      None => format!("`{}`", entry.path),
+    })
+    .collect();
+  let (last, rest) = names.split_last().expect("the protected list marks at least one web change");
+  if rest.is_empty() { last.clone() } else { format!("{} and {last}", rest.join(", ")) }
+}
+
 #[cfg(test)]
 mod tests {
   use std::path::Path;

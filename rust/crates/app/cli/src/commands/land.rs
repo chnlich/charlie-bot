@@ -43,7 +43,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   if args.first().is_some_and(|verb| verb == "queue") {
     return super::land_queue::main(&args[1..]);
   }
-  let about = format!("{ABOUT}. {}", charliebot_tasks::web_screenshots::WEB_PAGE_CHANGE);
+  let about = format!("{ABOUT}. {}", charliebot_tasks::web_screenshots::web_page_change());
   let body_requirement = format!(
     "A diff that changes a web page needs the PR body to {}",
     charliebot_tasks::web_screenshots::body_requirement()

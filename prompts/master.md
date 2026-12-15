@@ -220,8 +220,10 @@ External mutations (Feishu, Slack, Discord, GitHub, Linear, `publish.command`), 
 ## Delayed Triggers
 
 Watch each SLURM or remote job with a trigger, and give no completion-time estimate. `charliebot session trigger --help` lists
-the watch targets and limits. Prefer minute-scale checks or one watch across the job. On takeover,
-adopt the predecessor's triggers; cancel a watch only while its target runs.
+the watch targets and limits; a session holds up to five pending triggers. A wait for a watchable job or command (`--watch`
+or `--cmd`) spans its expected duration up to seven days: past four hours the server checks unfinished targets every four
+hours without waking the session while they answer. For a wait without a watch, prefer minute-scale checks within the
+four-hour limit. On takeover, adopt the predecessor's triggers; cancel a watch only while its target runs.
 
 ## Rich HTML Output
 

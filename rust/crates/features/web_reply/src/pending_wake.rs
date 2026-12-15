@@ -21,7 +21,9 @@ use charliebot_store::TaskTreeSnapshot;
 use charliebot_store::listener_files;
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::trigger_files::TriggerStatus;
-use charliebot_triggers::triggers::{list_session_triggers, list_session_triggers_sync};
+use charliebot_triggers::triggers::{
+  MAX_TRIGGER_DELAY_SECONDS, MAX_WATCH_WAIT_SECONDS, list_session_triggers, list_session_triggers_sync,
+};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -35,17 +37,25 @@ pub const PENDING_WAKE_ENTRY: &str = "pending-wake";
 /// The switch that turns the direct snapshot traversal on or off.
 pub const USE_DIRECT_PENDING_WAKE: &str = "USE_DIRECT_PENDING_WAKE";
 
-/// The reason of a turn's first miss: the states a line can be in when its turn ends with the task open.
-const BLOCK_REASON: &str = concat!(
-  "pending-wake check: a turn that ends with the task open leaves the line in one of these states:\n",
-  "- When the work can go on now, continue it in this turn or in a delegated task.\n",
-  "- When a job, a restart or another session is still waited on, set a trigger that fires within four hours ",
-  "and checks the awaited state.\n",
-  "- When a wait on the user exists, list each one in Waiting on you.\n",
-  "- When the work is delivered, send it with a close request.\n",
-  "- When the line cannot go on, list one Waiting on you item that says the line has stopped, why, ",
-  "and the reply that restarts it.",
-);
+/// The reason of a turn's first miss: the states a line can be in when its turn ends with the task open. The wait
+/// limits come from the trigger constants, so the text follows a change to either limit.
+pub(crate) fn block_reason() -> String {
+  let watch_days = MAX_WATCH_WAIT_SECONDS / 86_400;
+  let delay_hours = MAX_TRIGGER_DELAY_SECONDS / 3_600;
+  format!(
+    "pending-wake check: a turn that ends with the task open leaves the line in one of these states:\n\
+     - When the work can go on now, continue it in this turn or in a delegated task.\n\
+     - When a job, a restart or another session is still waited on, set a trigger \
+     (`charliebot session trigger --help`): a wait with `--watch` or `--cmd` accepts up to \
+     {watch_days} days ({MAX_WATCH_WAIT_SECONDS}s) and the server checks unfinished targets every \
+     {delay_hours} hours without waking the session while they answer; a wait without a watch stays \
+     within {delay_hours} hours ({MAX_TRIGGER_DELAY_SECONDS}s).\n\
+     - When a wait on the user exists, list each one in Waiting on you.\n\
+     - When the work is delivered, send it with a close request.\n\
+     - When the line cannot go on, list one Waiting on you item that says the line has stopped, \
+     why, and the reply that restarts it."
+  )
+}
 
 /// The notice of a miss after a block in the same turn: the turn left no wake, so the line has stopped.
 const NOTICE: &str = "pending-wake check: this turn left no wake, so the line has stopped. A reply restarts it.";
@@ -104,7 +114,7 @@ async fn check_pending_wake_slow_after(
   if blocked_before(&input.turn) {
     return Ok(CheckResult::Notice(NOTICE.to_string()));
   }
-  Ok(CheckResult::Block(BLOCK_REASON.to_string()))
+  Ok(CheckResult::Block(block_reason()))
 }
 
 /// Whether the switch leaves the direct snapshot traversal on: unset means on, and `0` or `false` (any case) off.
@@ -434,7 +444,7 @@ mod tests {
     json!({
       "type": TURN_HOOKS,
       "id": "record-1",
-      "results": [{"name": PENDING_WAKE_ENTRY, "result": "block", "reason": BLOCK_REASON}],
+      "results": [{"name": PENDING_WAKE_ENTRY, "result": "block", "reason": block_reason()}],
     })
   }
 
@@ -467,25 +477,30 @@ mod tests {
     fs::write(run_path, run.to_string()).expect("the run record");
   }
 
-  /// Writes one pending trigger for `session_id`.
-  fn add_pending_trigger(home: &Home, session_id: &str, trigger_id: &str) {
+  /// Writes one pending trigger for `session_id` that is due at `fire_at`, an RFC 3339 instant.
+  fn add_pending_trigger_at(home: &Home, session_id: &str, trigger_id: &str, fire_at: &str) {
     let directory = home.features.store.session_dir(session_id).join("triggers");
     fs::create_dir_all(&directory).expect("the triggers directory");
     let record = json!({
       "id": trigger_id,
       "session_id": session_id,
-      "fire_at": "2026-11-22T00:00:00Z",
+      "fire_at": fire_at,
       "message": "wake",
       "status": "pending",
     });
     fs::write(directory.join(format!("{trigger_id}.json")), record.to_string()).expect("the trigger record");
   }
 
+  /// Writes one pending trigger for `session_id` whose deadline has passed.
+  fn add_pending_trigger(home: &Home, session_id: &str, trigger_id: &str) {
+    add_pending_trigger_at(home, session_id, trigger_id, "2026-11-22T00:00:00Z");
+  }
+
   #[tokio::test]
   async fn a_turn_that_leaves_no_wake_is_blocked_with_the_check_text() {
     let home = Home::new();
     let root = home.manager("root", None).await;
-    assert_eq!(answer(&home, &web_turn(&root)).await, CheckResult::Block(BLOCK_REASON.to_string()));
+    assert_eq!(answer(&home, &web_turn(&root)).await, CheckResult::Block(block_reason()));
   }
 
   /// A `--no-wake` message starts no turn, so a turn that claimed one was started by another input. The mark changes
@@ -497,7 +512,7 @@ mod tests {
     let mut events = vec![json!({"type": "agent_message", "id": "m1", "content": "fyi", "no_wake": true})];
     events.extend(user_turn());
     let input = turn(&root, false, 0, json!({"goal": "a goal", "waiting": []}), events);
-    assert_eq!(answer(&home, &input).await, CheckResult::Block(BLOCK_REASON.to_string()));
+    assert_eq!(answer(&home, &input).await, CheckResult::Block(block_reason()));
     add_pending_trigger(&home, &root, "trigger-1");
     assert_eq!(answer(&home, &input).await, CheckResult::Pass);
   }
@@ -518,6 +533,34 @@ mod tests {
     let root = home.manager("root", None).await;
     add_pending_trigger(&home, &root, "t0");
     assert_eq!(answer(&home, &web_turn(&root)).await, CheckResult::Pass);
+  }
+
+  /// A watched wait spans the seven-day watch limit, so a trigger due that far ahead still passes the check.
+  #[tokio::test]
+  async fn a_pending_trigger_due_at_the_seven_day_watch_limit_passes() {
+    let home = Home::new();
+    let root = home.manager("root", None).await;
+    let fire_at = time::OffsetDateTime::now_utc() + time::Duration::seconds(MAX_WATCH_WAIT_SECONDS);
+    let fire_at = fire_at.format(&time::format_description::well_known::Rfc3339).expect("the fire time formats");
+    add_pending_trigger_at(&home, &root, "t-watch", &fire_at);
+    assert_eq!(answer(&home, &web_turn(&root)).await, CheckResult::Pass);
+  }
+
+  /// The reason names the watch and delay limits from the trigger constants, not the four-hour trigger.
+  #[test]
+  fn the_block_reason_states_the_limits_from_the_trigger_constants() {
+    let reason = block_reason();
+    let watch_days = MAX_WATCH_WAIT_SECONDS / 86_400;
+    let delay_hours = MAX_TRIGGER_DELAY_SECONDS / 3_600;
+    let watch_limit = format!("up to {watch_days} days ({MAX_WATCH_WAIT_SECONDS}s)");
+    let check_interval = format!("every {delay_hours} hours");
+    let delay_limit = format!("within {delay_hours} hours ({MAX_TRIGGER_DELAY_SECONDS}s)");
+    assert!(!reason.contains("fires within four hours"), "the reason names the four-hour trigger: {reason}");
+    let expected =
+      ["--watch", "--cmd", "without a watch", watch_limit.as_str(), check_interval.as_str(), delay_limit.as_str()];
+    for text in expected {
+      assert!(reason.contains(text), "the reason lacks {text:?}: {reason}");
+    }
   }
 
   #[tokio::test]
@@ -561,7 +604,7 @@ mod tests {
     })
     .await;
 
-    assert_eq!(answer(&home, &web_turn(&new_parent)).await, CheckResult::Block(BLOCK_REASON.to_string()));
+    assert_eq!(answer(&home, &web_turn(&new_parent)).await, CheckResult::Block(block_reason()));
 
     home
       .features
@@ -651,7 +694,7 @@ mod tests {
     for index in 0..101 {
       home.seed_worker(&format!("child-{index:03}"), Some(&root));
     }
-    assert_eq!(answer(&home, &web_turn(&root)).await, CheckResult::Block(BLOCK_REASON.to_string()));
+    assert_eq!(answer(&home, &web_turn(&root)).await, CheckResult::Block(block_reason()));
   }
 
   pub(super) async fn close_task(home: &Home, session_id: &str) {
@@ -722,7 +765,7 @@ mod tests {
       .expect("the tree-page subtree answers");
     assert_eq!(direct, legacy, "the direct and tree-page archived-child filters differ");
     assert!(!direct);
-    assert_eq!(answer(&home, &web_turn(&root)).await, CheckResult::Block(BLOCK_REASON.to_string()));
+    assert_eq!(answer(&home, &web_turn(&root)).await, CheckResult::Block(block_reason()));
   }
 
   #[tokio::test]
@@ -733,7 +776,7 @@ mod tests {
     let grandchild = home.worker(&child, "grandchild").await;
     close_task(&home, &grandchild).await;
     let calls = home.features.store.task_tree_activity_call_count();
-    assert_eq!(answer(&home, &web_turn(&root)).await, CheckResult::Block(BLOCK_REASON.to_string()));
+    assert_eq!(answer(&home, &web_turn(&root)).await, CheckResult::Block(block_reason()));
     assert_eq!(home.features.store.task_tree_activity_call_count() - calls, 1, "only the open child itself is read");
   }
 
@@ -754,7 +797,7 @@ mod tests {
     let result = tokio::time::timeout(std::time::Duration::from_secs(1), answer(&home, &web_turn(&root)))
       .await
       .expect("the check answers within one second");
-    assert_eq!(result, CheckResult::Block(BLOCK_REASON.to_string()));
+    assert_eq!(result, CheckResult::Block(block_reason()));
     assert_eq!(home.features.store.tree_rows_lock_count(), locks);
     drop(release_send);
     holder.join().expect("the lock holder finishes");
@@ -820,7 +863,7 @@ mod tests {
       .await
       .expect("the check answers");
 
-    assert_eq!(answered, CheckResult::Block(BLOCK_REASON.to_string()));
+    assert_eq!(answered, CheckResult::Block(block_reason()));
     let events = recorded.events();
     assert_eq!(
       logged_steps(&events),
@@ -851,7 +894,7 @@ mod tests {
 
     assert_eq!(
       check_pending_wake(&home.features, &web_turn(&root)).await.expect("the check answers"),
-      CheckResult::Block(BLOCK_REASON.to_string())
+      CheckResult::Block(block_reason())
     );
 
     assert!(logged_steps(&recorded.events()).is_empty());

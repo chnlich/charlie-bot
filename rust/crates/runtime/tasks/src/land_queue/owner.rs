@@ -12,7 +12,8 @@ use charliebot_store::trigger_files;
 use serde_json::Value;
 use tokio::process::Command;
 
-/// The longest wait a queued command registers, in seconds: the trigger cap.
+/// The longest wait a queued landing command registers, in seconds: a four-hour bound for the
+/// landing queue.
 pub const WAKE_MAX_WAIT_SECS: i64 = 14400;
 
 /// The bound of one `charliebot` call that registers or cancels a wake.

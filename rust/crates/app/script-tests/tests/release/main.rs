@@ -1263,8 +1263,8 @@ impl ServeWorld {
           "backends:\n  options:\n",
           "    - id: charlie-code-serve-test\n      label: Serve test\n      type: charlie-code\n",
           "      model: openai/test-model\n      api_base: http://127.0.0.1:9/v1\n      credential: serve-test\n",
-          // The default memory-curator seed names claude-opus and claude-fable, so the live server refuses to start
-          // without them.
+          // The default memory-curator seed names claude-opus and claude-fable; without them the seed skips that entry,
+          // and this test reads its file.
           "    - id: claude-opus\n      label: Opus\n      type: cc-claude\n      model: claude-opus-5-5\n",
           "      effort: xhigh\n",
           "    - id: claude-fable\n      label: Fable\n      type: cc-claude\n      model: claude-fable-5-1\n",

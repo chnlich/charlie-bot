@@ -28,8 +28,9 @@ scheduled_tasks:
         backend: claude-fable
         # The reviewer runs on a different model from the drafter it reviews.
         # Both steps of the pair carry their own backend. These ids name
-        # options of configs/config.example.yaml. The seed writes this file only
-        # when the host config holds them.
+        # options of configs/config.example.yaml. While the host config lacks
+        # either id, the seed skips this whole entry with one warning, and a
+        # later start writes its file once the host config holds both.
         distinct_backend_from: selector
   - name: storage-cool
     cron: "30 4 * * *"

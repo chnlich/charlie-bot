@@ -46,10 +46,23 @@ fn config_text(port: u16) -> String {
   )
 }
 
+/// `config_text` with its `claude-fable` option removed, so a default cron entry names a backend the config lacks.
+fn config_text_without_fable(port: u16) -> String {
+  let fable =
+    "    - id: claude-fable\n      label: Synthetic Fable\n      type: cc-claude\n      model: claude-fable-5-1\n";
+  let text = config_text(port).replace(fable, "");
+  assert!(!text.contains("id: claude-fable"), "the fable option is removed: {text}");
+  text
+}
+
 fn prepare_home(root: &Path, port: u16) -> PathBuf {
+  prepare_home_with_config(root, &config_text(port))
+}
+
+fn prepare_home_with_config(root: &Path, config: &str) -> PathBuf {
   let home = root.join("home");
   std::fs::create_dir_all(&home).expect("the synthetic home is created");
-  std::fs::write(home.join("config.yaml"), config_text(port)).expect("the synthetic config is written");
+  std::fs::write(home.join("config.yaml"), config).expect("the synthetic config is written");
   std::fs::write(home.join("credentials.yaml"), "").expect("the synthetic credentials file is written");
   home
 }
@@ -322,6 +335,42 @@ fn startup_seeds_the_missing_default_cron_files() {
     !restarted_lines.iter().any(|line| is_event(line, "cron_default_task_seeded")),
     "the restart finds all default files and seeds none: {restarted_lines:?}"
   );
+  send_signal(&restarted, Signal::SIGTERM);
+  let (status, elapsed) = wait_for_exit(&mut restarted, &restarted_receiver, &mut restarted_lines, BOOT_STOP_TIMEOUT);
+  drain_logs(&restarted_receiver, &mut restarted_lines);
+  assert_eq!(status.signal(), Some(Signal::SIGTERM as i32), "{status:?}");
+  assert!(elapsed < BOOT_STOP_TIMEOUT, "the restarted server took {elapsed:?} to stop");
+}
+
+/// A fresh home whose config lacks the backend that the memory-curator default names starts: the entry is skipped with
+/// one warning that names it and the backend, the other default files are seeded, and the next boot starts too.
+#[test]
+#[ignore = "integration"]
+fn a_default_cron_entry_naming_a_missing_backend_does_not_stop_the_start() {
+  let temporary = tempfile::tempdir().expect("the synthetic home tempdir is created");
+  let home = prepare_home_with_config(temporary.path(), &config_text_without_fable(0));
+  let (mut server, receiver) = start_server(temporary.path(), &home, false, Cpus::All);
+  let mut lines = wait_for_event(&mut server, &receiver, "server_ready", Duration::from_secs(30));
+  assert!(
+    lines.iter().any(|line| {
+      is_event(line, "cron_default_task_skipped_missing_backend")
+        && field_of(line, "task").as_deref() == Some("memory-curator")
+        && field_of(line, "backends").as_deref() == Some("claude-fable")
+    }),
+    "the start skips memory-curator and names its missing backend: {lines:?}"
+  );
+  assert!(!home.join("config.d/cron.d/memory-curator.yaml").exists(), "memory-curator is not seeded");
+  assert!(home.join("config.d/cron.d/proactive-agent.yaml").is_file());
+
+  send_signal(&server, Signal::SIGTERM);
+  let (status, elapsed) = wait_for_exit(&mut server, &receiver, &mut lines, BOOT_STOP_TIMEOUT);
+  drain_logs(&receiver, &mut lines);
+  assert_eq!(status.signal(), Some(Signal::SIGTERM as i32), "{status:?}");
+  assert!(elapsed < BOOT_STOP_TIMEOUT, "the server took {elapsed:?} to stop");
+
+  let (mut restarted, restarted_receiver) = start_server(temporary.path(), &home, false, Cpus::All);
+  let mut restarted_lines =
+    wait_for_event(&mut restarted, &restarted_receiver, "server_ready", Duration::from_secs(30));
   send_signal(&restarted, Signal::SIGTERM);
   let (status, elapsed) = wait_for_exit(&mut restarted, &restarted_receiver, &mut restarted_lines, BOOT_STOP_TIMEOUT);
   drain_logs(&restarted_receiver, &mut restarted_lines);

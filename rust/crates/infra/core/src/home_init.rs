@@ -20,6 +20,8 @@ pub const SEED_EXISTS: &str = "exists";
 pub const SEED_WOULD_CREATE: &str = "would-create";
 /// The status a seed reports for an item this run created.
 pub const SEED_CREATED: &str = "created";
+/// The status a seed reports for an item it leaves unwritten because the host config lacks a backend it names.
+pub const SEED_SKIPPED: &str = "skipped";
 
 /// The provisioned home: `sessions/` and `config.d/` created, and `config.yaml` and `credentials.yaml` (mode 0600)
 /// seeded from the checkout's `configs/` templates when missing.

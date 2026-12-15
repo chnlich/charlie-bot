@@ -28,8 +28,14 @@ pub struct SeedReport {
 /// host file `cron.d/<name>.yaml` is created from its body minus `name`, keeping the `prompt_file` pointer. An
 /// existing host file is left unchanged, and host-only files are never rewritten or dropped.
 ///
+/// A default entry whose step backend ids the host config does not hold is skipped: one
+/// `cron_default_task_skipped_missing_backend` warning names the entry and the missing ids, and the entry reports
+/// `skipped`. The server refuses every cron file that names an unknown backend at each start
+/// (`loader::backend_refs_check`), so the seed writes no such file. A later start seeds the entry once the host config
+/// holds those ids.
+///
 /// With `dry_run` the same validation runs and nothing is written; a would-be seed reports `would-create`, so the
-/// `./scripts/setup.sh -n` preview fails exactly where the real run fails. `loader::validate_body` checks every
+/// `./scripts/setup.sh -n` preview reports exactly where the real run skips or fails. `loader::validate_body` checks every
 /// body first, each step's `prompt_file` included, and a failed check writes nothing.
 ///
 /// Creates `config.d/cron.d/` when absent, and each new host file goes through [`loader::write_task_file`], the
@@ -74,11 +80,13 @@ pub fn seed_default_cron_tasks(
     if !dry_run || cfg.config_file().exists() {
       let missing = missing_step_backend_ids(cfg, &body);
       if !missing.is_empty() {
-        return Err(format!(
-          "default cron entry {name:?} names backend ids that the host config does not hold, so its file is \
-           not seeded: {}",
-          missing.join(", ")
-        ));
+        tracing::warn!(
+          task = %name,
+          backends = %missing.join(", "),
+          "cron_default_task_skipped_missing_backend"
+        );
+        report.push(SeedReport { name, status: home_init::SEED_SKIPPED });
+        continue;
       }
     }
     if dry_run {
@@ -98,9 +106,9 @@ pub fn setup_step(cfg: &CharlieBotConfig, repo_root: &Path, dry_run: bool) -> Re
   println!("==> Seeding default cron tasks");
   // Per-task created/exists for repo-default cron entries, keyed on whether the
   // per-job host file config.d/cron.d/<name>.yaml exists. The dry-run runs the
-  // same validation as the real run and writes nothing, so the preview fails
-  // where the real run would; the one exception is the backend-id check on a
-  // home without config.yaml (see seed_default_cron_tasks).
+  // same validation as the real run and writes nothing, so the preview reports
+  // what the real run would seed, skip or fail on; the one exception is the
+  // backend-id check on a home without config.yaml (see seed_default_cron_tasks).
   for item in seed_default_cron_tasks(cfg, repo_root, dry_run)? {
     println!("  cron {}: {}", item.name, item.status);
   }
@@ -354,21 +362,74 @@ mod tests {
   }
 
   #[test]
-  fn a_missing_default_step_backend_id_refuses_the_seed_before_writing_memory_curator() {
+  fn a_default_entry_whose_backend_is_missing_is_skipped_with_one_warning_and_a_later_start_seeds_it() {
     let repo = repo_with_defaults();
     for (present, missing) in [("claude-fable", "claude-opus"), ("claude-opus", "claude-fable")] {
       let (_home, tasks) = crate::test_support::feature_context_with_extra_backends(&[present]);
       let features = &tasks.features;
       let cfg = features.config.get().expect("the test config loads");
+      let capture = charliebot_core::test_support::LogCapture::default();
+      let guard = capture.install();
 
-      let error = seed_default_cron_tasks(&cfg, repo.path(), false).expect_err("the missing backend refuses the seed");
+      let report = seed_default_cron_tasks(&cfg, repo.path(), false).expect("the seed succeeds");
 
-      assert!(error.contains(missing), "the error names {missing}: {error}");
-      assert!(!error.contains(present), "the error does not name configured id {present}: {error}");
-      assert!(
-        !loader::cron_path(&cfg, "memory-curator").exists(),
-        "the seed does not write memory-curator when {missing} is missing"
+      assert_eq!(
+        report.iter().map(|item| (item.name.as_str(), item.status)).collect::<Vec<_>>(),
+        [
+          ("memory-curator", home_init::SEED_SKIPPED),
+          ("storage-cool", home_init::SEED_CREATED),
+          ("proactive-agent", home_init::SEED_CREATED),
+        ],
+        "the entry naming {missing} is skipped; the other entries are seeded"
       );
+      assert!(!loader::cron_path(&cfg, "memory-curator").exists(), "the seed writes no memory-curator");
+      let warnings: Vec<String> = capture
+        .text()
+        .lines()
+        .filter(|line| line.contains("cron_default_task_skipped_missing_backend"))
+        .map(str::to_string)
+        .collect();
+      assert_eq!(warnings.len(), 1, "{warnings:?}");
+      assert!(warnings[0].contains("memory-curator") && warnings[0].contains(missing), "{}", warnings[0]);
+      for entry in default_entries(repo.path()) {
+        let (name, body) = split_entry(&entry).expect("a default entry");
+        if name == "memory-curator" {
+          continue;
+        }
+        let text = fs::read_to_string(loader::cron_path(&cfg, &name)).expect("the seeded host file");
+        let seeded: Value = serde_yaml::from_str(&text).expect("the seeded host file is YAML");
+        assert_eq!(seeded, body, "{name} is seeded unchanged");
+      }
+      let snapshot = loader::load_snapshot_for_paths(
+        &loader::cron_dir(&cfg),
+        repo.path(),
+        &crate::config::browser_login_hosts(&cfg),
+      )
+      .expect("the next start's snapshot");
+      assert!(snapshot.errors.is_empty(), "the next start loads no bad file: {:?}", snapshot.errors);
+
+      let mut configured = (*cfg).clone();
+      configured.backends.options.push(charliebot_core::config::BackendOption {
+        id: missing.to_string(),
+        label: missing.to_string(),
+        prompt_overlay: None,
+        billing: None,
+        model: format!("{missing}-model"),
+        backend_type: "synthetic".to_string(),
+        type_fields: Default::default(),
+        visible: true,
+      });
+      let report = seed_default_cron_tasks(&configured, repo.path(), false).expect("the later seed");
+      assert_eq!(
+        report.iter().map(|item| (item.name.as_str(), item.status)).collect::<Vec<_>>(),
+        [
+          ("memory-curator", home_init::SEED_CREATED),
+          ("storage-cool", home_init::SEED_EXISTS),
+          ("proactive-agent", home_init::SEED_EXISTS),
+        ],
+        "a later start seeds the skipped entry once {missing} is configured"
+      );
+      drop(guard);
     }
   }
 

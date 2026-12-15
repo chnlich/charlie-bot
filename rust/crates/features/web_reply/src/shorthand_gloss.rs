@@ -1,20 +1,22 @@
-//! The `shorthand-glossed` gate of a web reply and of a status set. Each command checks its text in the unread step,
-//! before any cold read starts, so a refused text records no cold-read check. A goal, Now, Remaining step or Waiting on
-//! you item that the stored status already holds unchanged is not checked: the stored status was either checked when it
-//! was written or written before the check existed, and an unchanged text says nothing new. An edited text is checked.
-//! This needs no cutover instant: the comparison is with the stored text, whatever time it was written.
+//! The `shorthand-glossed` gate of a web reply and of a status set. A reply's unglossed ids are wording findings: they
+//! hold the reply and count as one of its submissions (`reply_holds`). A status set refuses on them before it writes.
+//! A goal, Now, Remaining step or Waiting on you item that the stored status already holds unchanged is not checked: the
+//! stored status was either checked when it was written or written before the check existed, and an unchanged text says
+//! nothing new. An edited text is checked. This needs no cutover instant: the comparison is with the stored text,
+//! whatever time it was written.
 
 use axum::http::StatusCode;
 use charliebot_services::FeatureContext;
+use charliebot_tasks::cold_read_advice;
 
 use crate::metadata::WaitingItem;
 use crate::reply_shared::WebReplyError;
 use crate::status_patch::StatusPatch;
 use crate::status_record::WebStatus;
 
-/// Refuse a reply text that the check judges unglossed.
-pub(crate) fn refuse_unglossed_reply(features: &FeatureContext, text: &str) -> Result<(), WebReplyError> {
-  refuse(features, &[text])
+/// The `shorthand-glossed` findings of a reply text, empty when it passes.
+pub(crate) fn reply_findings(features: &FeatureContext, text: &str) -> Result<Vec<String>, WebReplyError> {
+  features.unglossed_findings(&[text]).map_err(WebReplyError::Failed)
 }
 
 /// Refuse a status set whose texts the check judges unglossed. `stored` is the status the set would replace.
@@ -27,7 +29,8 @@ pub(crate) fn refuse_unglossed_status(
 }
 
 fn refuse(features: &FeatureContext, texts: &[&str]) -> Result<(), WebReplyError> {
-  match features.refuse_unglossed(texts).map_err(WebReplyError::Failed)? {
+  let findings = features.unglossed_findings(texts).map_err(WebReplyError::Failed)?;
+  match cold_read_advice::refusal_of(&findings) {
     Some(reason) => Err(WebReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, reason)),
     None => Ok(()),
   }

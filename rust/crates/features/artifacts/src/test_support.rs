@@ -109,8 +109,8 @@ impl charliebot_services::taste_hooks::TasteHooks for StubTasteHooks {
     precedent_ids(text)
   }
 
-  fn check_shorthand_texts(&self, _texts: &[&str], _home: &Path) -> anyhow::Result<Option<String>> {
-    Ok(None)
+  fn check_shorthand_texts(&self, _texts: &[&str], _home: &Path) -> anyhow::Result<Vec<String>> {
+    Ok(Vec::new())
   }
 
   fn check_shorthand_page(&self, page: &Path, _home: &Path) -> anyhow::Result<Option<String>> {

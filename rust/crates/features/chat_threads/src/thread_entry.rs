@@ -58,6 +58,7 @@ use charliebot_store::message_utils::SESSION_NOT_FOUND_DETAIL;
 use charliebot_store::metadata::{SessionMetadata, SessionStatus, TaskProfile, UtcDateTime};
 use charliebot_store::reply_order::{self, Receipt};
 use charliebot_store::{CompactValue, CreateTask, Store, StoreError, StoreResult, TaskCaller};
+use charliebot_tasks::cold_read_advice;
 use charliebot_tasks::master_queue;
 use charliebot_tasks::master_trigger::{self, TriggerMasterRequest};
 use charliebot_tasks::prompts::{PROMPTS_DIR_NAME, prompt_doc_path};
@@ -590,7 +591,8 @@ pub async fn post_reply_to_thread(
 ) -> Result<Value, ThreadReplyError> {
   let features = &handles.features;
   let _session_guard = session_lock_for(session_id).lock_owned().await;
-  if let Some(reason) = features.refuse_unglossed(&[text]).map_err(ThreadReplyError::failure)? {
+  let findings = features.unglossed_findings(&[text]).map_err(ThreadReplyError::failure)?;
+  if let Some(reason) = cold_read_advice::refusal_of(&findings) {
     return Err(ThreadReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, reason));
   }
   let platform = adapter.platform();

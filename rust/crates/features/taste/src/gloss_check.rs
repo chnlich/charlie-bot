@@ -21,7 +21,7 @@ use std::time::SystemTime;
 
 use anyhow::Context;
 use charliebot_core::release_start::release_started_at;
-use charliebot_tasks::cold_read_advice::GLOSS_HINT;
+use charliebot_tasks::cold_read_advice::refusal_of;
 use time::OffsetDateTime;
 use time::UtcOffset;
 use time::format_description::well_known::Rfc3339;
@@ -32,15 +32,15 @@ use crate::store::{self, Row, Store};
 /// The quote pairs that make an id alone inside them a quoted id, which is under discussion and not cited.
 const QUOTE_PAIRS: [(char, char); 4] = [('「', '」'), ('『', '』'), ('“', '”'), ('"', '"')];
 
-/// The refusal for the texts a command would deliver, or `None` when every text passes. A caller passes only the texts
-/// that it must judge: an unchanged text the stored state already holds is not among them.
-pub fn check_texts(texts: &[&str], home: &Path) -> anyhow::Result<Option<String>> {
+/// The findings of the texts a command would deliver, in text order; empty when every text passes. A caller passes only
+/// the texts that it must judge: an unchanged text the stored state already holds is not among them.
+pub fn findings_of_texts(texts: &[&str], home: &Path) -> anyhow::Result<Vec<String>> {
   let taste = store::load_store(&store::taste_dir(home))?;
   let mut findings = Vec::new();
   for text in texts {
     findings.extend(text_findings(text, &taste)?);
   }
-  Ok(refusal(findings))
+  Ok(findings)
 }
 
 /// The library ids that `texts` cite, each as `T<id>`, for the ids the library holds. The scan is the one the gloss check
@@ -87,7 +87,7 @@ pub(crate) fn check_page_with(
   if modified < released()? {
     return Ok(None);
   }
-  Ok(refusal(findings))
+  Ok(refusal_of(&findings))
 }
 
 /// The findings of one text: each store id whose first occurrence in the text lacks its gloss, in text order.
@@ -222,11 +222,6 @@ fn number(text: &str, span: (usize, usize)) -> Option<u32> {
   text[span.0..span.1].parse().ok()
 }
 
-/// The refusal that names every finding and ends with the closing sentence, or `None` when there is no finding.
-fn refusal(findings: Vec<String>) -> Option<String> {
-  (!findings.is_empty()).then(|| format!("{}. {GLOSS_HINT}", findings.join("; ")))
-}
-
 #[cfg(test)]
 mod tests {
   use std::time::Duration;
@@ -320,10 +315,12 @@ mod tests {
 
   #[test]
   fn a_refusal_names_each_finding_and_ends_with_the_closing_sentence() {
-    let refused = refusal(findings("T978（10-18：中英混写要打回）")).unwrap();
+    use charliebot_tasks::cold_read_advice::GLOSS_HINT;
+
+    let refused = refusal_of(&findings("T978（10-18：中英混写要打回）")).unwrap();
 
     assert_eq!(refused, format!("shorthand-glossed: T978 gloss lacks its UTC date 10-19. {GLOSS_HINT}"));
-    assert_eq!(refusal(Vec::new()), None);
+    assert_eq!(refusal_of(&[]), None);
   }
 
   #[test]
@@ -389,8 +386,8 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     home_with_rows(home.path());
 
-    assert!(check_texts(&["推翻 T636"], home.path()).unwrap().is_some());
-    assert_eq!(check_texts(&["推翻 T636（10-05：一个代码常量）"], home.path()).unwrap(), None);
+    assert!(!findings_of_texts(&["推翻 T636"], home.path()).unwrap().is_empty());
+    assert!(findings_of_texts(&["推翻 T636（10-05：一个代码常量）"], home.path()).unwrap().is_empty());
   }
 
   /// Writes a page whose visible text holds `text`, last modified at `modified`.

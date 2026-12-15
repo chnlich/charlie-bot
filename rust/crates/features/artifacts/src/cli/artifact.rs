@@ -499,8 +499,8 @@ mod tests {
       StubTasteHooks.precedent_ids_in(text)
     }
 
-    fn check_shorthand_texts(&self, _texts: &[&str], _home: &Path) -> anyhow::Result<Option<String>> {
-      Ok(None)
+    fn check_shorthand_texts(&self, _texts: &[&str], _home: &Path) -> anyhow::Result<Vec<String>> {
+      Ok(Vec::new())
     }
 
     fn check_shorthand_page(&self, _page: &Path, _home: &Path) -> anyhow::Result<Option<String>> {

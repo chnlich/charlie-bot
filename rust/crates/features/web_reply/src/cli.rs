@@ -167,7 +167,7 @@ fn reply(args: &ReplyArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
       for finding in &findings {
         println!("FAIL: {finding}");
       }
-      println!("Nothing was posted.");
+      println!("Wording hold: nothing was posted.");
       if let Some(hint) = cold_read_advice::gloss_hint(&findings) {
         println!("{hint}");
       }
@@ -177,6 +177,13 @@ fn reply(args: &ReplyArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
 
   let request = ReplyRequest { session_id: &session_id, text: &text, keep_language: args.keep_language.as_deref() };
   let readback: Value = client::post_typed(REPLY_PATH, &request, None, &[])?;
+  let remaining = readback.get("remaining_findings").and_then(Value::as_array).cloned().unwrap_or_default();
+  for finding in &remaining {
+    println!("FINDING: {}", text_repr::value_str(finding));
+  }
+  if !remaining.is_empty() {
+    println!("Posted with the findings above recorded.");
+  }
   print!("{}", json_out::render(&readback, None));
   Ok(())
 }
@@ -762,8 +769,8 @@ mod tests {
       unreachable!("the web reply test stub judges no artifact page's precedent ids")
     }
 
-    fn check_shorthand_texts(&self, _texts: &[&str], _home: &Path) -> anyhow::Result<Option<String>> {
-      Ok(None)
+    fn check_shorthand_texts(&self, _texts: &[&str], _home: &Path) -> anyhow::Result<Vec<String>> {
+      Ok(Vec::new())
     }
 
     fn check_shorthand_page(&self, _page: &Path, _home: &Path) -> anyhow::Result<Option<String>> {

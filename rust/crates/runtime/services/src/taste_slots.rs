@@ -9,9 +9,9 @@ use crate::hooks::{HookError, RuntimeHooks};
 use crate::taste_hooks::{PageForksReader, PageForksSource, TasteHooks};
 
 impl FeatureContext {
-  /// The `shorthand-glossed` refusal for the texts a command would deliver, under this profile's home, or `None` when
-  /// each text passes. Each command that delivers text calls it before it records or sends anything.
-  pub fn refuse_unglossed(&self, texts: &[&str]) -> anyhow::Result<Option<String>> {
+  /// The `shorthand-glossed` findings of the texts a command would deliver, under this profile's home, empty when each
+  /// text passes. Each command that delivers text calls it before it records or sends anything.
+  pub fn unglossed_findings(&self, texts: &[&str]) -> anyhow::Result<Vec<String>> {
     let config = self.config.get()?;
     self.hooks.taste_hooks()?.check_shorthand_texts(texts, &config.charliebot_home)
   }

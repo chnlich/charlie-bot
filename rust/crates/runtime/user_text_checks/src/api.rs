@@ -145,6 +145,11 @@ impl TextViolation {
     };
     TextViolation { check, snippet, block, fix, purpose }
   }
+
+  /// The finding that names this hit, its snippet and the fix the writer applies to it.
+  pub fn correction(&self) -> String {
+    format!("{}: snippet {:?}; fix: {}", self.check, self.snippet, self.fix)
+  }
 }
 
 /// One page failure as a line of text, with its snippet, containing block, fix and reason.
@@ -156,18 +161,4 @@ pub fn page_failure_detail(violation: &TextViolation) -> String {
     violation.fix,
     violation.purpose
   )
-}
-
-/// Web-reply refusals as one line per hit, with each correction's purpose.
-pub fn reply_refusal_detail(violations: &[TextViolation]) -> String {
-  violations
-    .iter()
-    .map(|violation| {
-      format!(
-        "{}: snippet {:?}; fix: {}. {}",
-        violation.check, violation.snippet, violation.fix, violation.purpose
-      )
-    })
-    .collect::<Vec<_>>()
-    .join("\n")
 }

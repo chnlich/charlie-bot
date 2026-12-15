@@ -40,6 +40,11 @@ pub fn gloss_hint(findings: &[String]) -> Option<&'static str> {
   findings.iter().any(|finding| finding.ends_with(SHORTHAND_TAIL)).then_some(GLOSS_HINT)
 }
 
+/// The refusal of the shorthand gloss check: every finding, then the gloss line; `None` when there is no finding.
+pub fn refusal_of(findings: &[String]) -> Option<String> {
+  (!findings.is_empty()).then(|| format!("{}. {GLOSS_HINT}", findings.join("; ")))
+}
+
 /// A finding with its advice after it.
 pub fn with_advice(finding: &str, advice: &str) -> String {
   format!("{finding}; {advice}")

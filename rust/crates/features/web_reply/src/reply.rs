@@ -19,18 +19,17 @@ use charliebot_store::for_you;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
 use charliebot_store::reply_order;
 use charliebot_store::{SESSION_NOT_FOUND_DETAIL, SharedChatEvent, Store};
-use charliebot_tasks::{cold_read, cold_read_advice, cold_read_shorthand};
-use charliebot_user_text_checks::{self as user_text_checks, UserTextChecks, UserTextChecksConfig};
+use charliebot_tasks::{cold_read, cold_read_shorthand};
 use regex::{Captures, Regex};
 use serde_json::{Value, json};
 
 use crate::cold_read_record;
 use crate::history_relevance;
 use crate::reply_history;
+use crate::reply_holds;
 use crate::reply_probe_inputs;
 use crate::reply_rounds::{self, Round};
 use crate::reply_shared::REPLY_SHA256;
-use crate::shorthand_gloss;
 // Re-exported so the crate's other modules keep one import path for the shared error and fact lookups.
 #[cfg(test)]
 use crate::reply_shared::nudge_of;
@@ -72,15 +71,6 @@ pub const NOTICE_TEXT: &str = "No reply was posted for this message. The Everyth
 const LANGUAGE_CHECK_MIN_USER_HAN: usize = 5;
 /// The language check holds a reply whose Han share, Han / (Han + Latin letters), is below this.
 const LANGUAGE_CHECK_MAX_REPLY_HAN_SHARE: f64 = 0.05;
-/// The 409 detail of a held reply. The agent reads it: it rewrites the reply in Chinese, or adds `--keep-language`.
-const LANGUAGE_HOLD_DETAIL: &str = concat!(
-  "Language check: the user's last message is in Chinese.\n",
-  "This reply has almost no Chinese.\n",
-  "The command posted nothing.\n",
-  "Rewrite the reply in Chinese.\n",
-  "Then post the reply again.\n",
-  "To post the reply as written, add --keep-language \"<reason>\" to the command."
-);
 
 static CODE_FENCE_RE: LazyLock<Regex> = LazyLock::new(|| compile_automata_regex(r"(?s)```.*?```"));
 static INLINE_CODE_RE: LazyLock<Regex> = LazyLock::new(|| compile_automata_regex(r"`[^`]*`"));
@@ -183,7 +173,10 @@ pub fn refuse_dead_links<'a>(
   if dead.is_empty() {
     return Ok(());
   }
-  Err(WebReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, file_urls::dead_links_detail(&dead)))
+  Err(WebReplyError::refused(
+    StatusCode::UNPROCESSABLE_ENTITY,
+    format!("{}{}", reply_holds::BOUNDARY_REFUSAL, file_urls::dead_links_detail(&dead)),
+  ))
 }
 
 /// The characters the reader counts in `text`: each inline markdown link counts as its label (`visible_reply_chars`).
@@ -195,11 +188,6 @@ pub fn visible_reply_chars(text: &str) -> anyhow::Result<usize> {
 /// The SHA-256 that names a web reply text as it stands.
 pub fn reply_sha256(text: &str) -> String {
   charliebot_core::text_repr::sha256_bytes_hex(text.as_bytes())
-}
-
-/// The finding that a reply's listed agent-work term makes: the term stays out of text for the user, whatever its gloss.
-fn agent_work_finding(term: &str) -> String {
-  cold_read_advice::with_advice(&format!("rule-defined agent-work term '{term}'"), cold_read_advice::AGENT_WORK_ADVICE)
 }
 
 /// Return whether `text` has no matching cold-read check in the session yet, running code assertions if unread.
@@ -214,7 +202,6 @@ pub async fn unread_reply(
   if str_methods::strip(text).is_empty() {
     return Err(WebReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, "Reply text is empty"));
   }
-  shorthand_gloss::refuse_unglossed_reply(features, text)?;
   if let Some(request_id) = request_id
     && reply_history::replay(features, session_id, text, request_id).await?.is_some()
   {
@@ -228,21 +215,11 @@ pub async fn unread_reply(
   };
   let file_scan_context = file_link_scan_context(features, session_id)?;
   refuse_dead_links([text], &file_scan_context)?;
-  let config = features.config.get().map_err(|error| WebReplyError::Failed(error.into()))?;
-  let checks = UserTextChecks::new(
-    config.section::<UserTextChecksConfig>(user_text_checks::CONFIG_SECTION),
-    &config.charliebot_home,
-  )?;
-  let violations = checks.check_reply(text)?;
-  let code_findings: Vec<String> = violations
-    .into_iter()
-    .map(|v| match v.check {
-      user_text_checks::COMMIT_NAMED => format!("bare commit hash {} stands without a readable name", v.snippet),
-      user_text_checks::VOCABULARY_RULE_TERM => agent_work_finding(&v.snippet),
-      _ => format!("{}: {}", v.check, v.snippet),
-    })
-    .collect();
-  reply_probe_inputs::unread_answer(features, &meta, code_findings, round).map_err(WebReplyError::Failed)
+  let wording = reply_holds::wording_of(features, text)?;
+  if !wording.is_empty() {
+    record_reply_check(features, session_id, text, reply_holds::HELD_BACKEND, &wording, None, run_id).await?;
+  }
+  reply_probe_inputs::unread_answer(features, &meta, wording, round).map_err(WebReplyError::Failed)
 }
 
 /// Record one cold read of `text` with its findings.
@@ -306,44 +283,18 @@ pub async fn post_web_reply_with_identity(
   if str_methods::strip(text).is_empty() {
     return Err(WebReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, "Reply text is empty"));
   }
-  shorthand_gloss::refuse_unglossed_reply(features, text)?;
   let file_scan_context = file_link_scan_context(features, session_id)?;
   refuse_dead_links([text], &file_scan_context)?;
   let config = features.config.get().map_err(|error| WebReplyError::Failed(error.into()))?;
   if let Some(reason) = unchecked_taste_reason(features, &config.charliebot_home, session_id, text)? {
+    let reason = format!("{}{reason}", reply_holds::BOUNDARY_REFUSAL);
     tracing::info!(session = %session_id, reason = %reason, "web_reply_taste_refused");
     return Err(WebReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, reason));
   }
-  let checks = UserTextChecks::new(
-    config.section::<UserTextChecksConfig>(user_text_checks::CONFIG_SECTION),
-    &config.charliebot_home,
-  )?;
-  let violations = checks.check_reply(text)?;
+  let mut wording = reply_holds::wording_of(features, text)?;
   let digest = reply_sha256(text);
   let records = reply_rounds::check_records(features, session_id, &digest, run_id).await?;
-  let prior_check = (!records.is_empty()).then(|| reply_rounds::recorded_findings(&records));
-  let remaining_findings = if let Some(checked_findings) = prior_check {
-    let mut findings = checked_findings;
-    for v in &violations {
-      let code_finding = match v.check {
-        user_text_checks::COMMIT_NAMED => format!("bare commit hash {} stands without a readable name", v.snippet),
-        user_text_checks::VOCABULARY_RULE_TERM => agent_work_finding(&v.snippet),
-        _ => format!("{}: {}", v.check, v.snippet),
-      };
-      if !findings.contains(&code_finding) {
-        findings.push(code_finding);
-      }
-    }
-    (!findings.is_empty()).then_some(findings)
-  } else {
-    if !violations.is_empty() {
-      return Err(WebReplyError::refused(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        user_text_checks::reply_refusal_detail(&violations),
-      ));
-    }
-    None
-  };
+  let counts_post = matches!(reply_rounds::round_of(&records), Round::Post { .. });
   if keep_language.is_some_and(|reason| str_methods::strip(reason).is_empty()) {
     return Err(WebReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, "Keep-language reason is empty"));
   }
@@ -354,6 +305,16 @@ pub async fn post_web_reply_with_identity(
   if let Some(existing) = snapshot.replay.as_ref() {
     return Ok(web_reply_receipt(existing));
   }
+  if keep_language.is_none() && language_check_holds(snapshot.received_user_texts.as_deref(), text)? {
+    wording.push(reply_holds::LANGUAGE_FINDING.to_string());
+  }
+  let findings = if counts_post || wording.is_empty() {
+    reply_holds::union(reply_rounds::recorded_findings(&records), wording)
+  } else {
+    record_reply_check(features, session_id, text, reply_holds::HELD_BACKEND, &wording, None, run_id).await?;
+    tracing::info!(session = %session_id, chars, "web_reply_held");
+    return Err(reply_holds::hold_refusal(&wording));
+  };
   let event = {
     let _guard = features.store.control_lock().await;
     let Some(checked_version) =
@@ -377,15 +338,11 @@ pub async fn post_web_reply_with_identity(
         "The running turn changed while checking the reply; retry the reply",
       ));
     }
-    if keep_language.is_none() && language_check_holds(snapshot.received_user_texts.as_deref(), text)? {
-      tracing::info!(session = %session_id, chars, "web_reply_held");
-      return Err(WebReplyError::refused(StatusCode::CONFLICT, LANGUAGE_HOLD_DETAIL));
-    }
     let mut web_reply = json!({"chars": chars});
     if let Some(reason) = keep_language {
       web_reply["keep_language"] = json!(reason);
     }
-    if let Some(findings) = &remaining_findings {
+    if !findings.is_empty() {
       web_reply["findings"] = json!(findings);
     }
     let mut event = json!({"type": WEB_REPLY, "content": text, WEB_REPLY: web_reply});
@@ -424,17 +381,25 @@ pub async fn post_web_reply_with_identity(
   features.store.mark_unread(session_id).await?;
   let over_budget = is_over_budget(chars);
   tracing::info!(session = %session_id, chars, over_budget, "web_reply_posted");
-  Ok(json!({"posted": true, "chars": chars, (OVER_BUDGET_FIELD): over_budget}))
+  let mut receipt = json!({"posted": true, "chars": chars, (OVER_BUDGET_FIELD): over_budget});
+  if !findings.is_empty() {
+    receipt["remaining_findings"] = json!(findings);
+  }
+  Ok(receipt)
 }
 
 fn web_reply_receipt(event: &Value) -> Value {
   let reply = event.get(WEB_REPLY).expect("a stored web reply contains its payload");
   let chars = reply.get("chars").and_then(Value::as_u64).expect("a stored web reply contains its character count");
-  json!({
+  let mut receipt = json!({
     "posted": true,
     "chars": chars,
     (OVER_BUDGET_FIELD): is_over_budget(chars as usize),
-  })
+  });
+  if let Some(findings) = reply.get("findings") {
+    receipt["remaining_findings"] = findings.clone();
+  }
+  receipt
 }
 
 /// The For-you layer: the user's messages, the replies and the notices, in log order, as `{role, content}` rows.
@@ -715,10 +680,11 @@ mod tests {
     let detail = response["detail"].as_str().expect("the refusal has text detail");
     let lines = detail.lines().collect::<Vec<_>>();
     assert_eq!(lines.len(), 1, "{detail}");
-    assert!(lines[0].starts_with(&format!("{check}:")), "{detail}");
+    assert!(lines[0].starts_with(&format!("{}{check}:", crate::reply_holds::WORDING_HOLD)), "{detail}");
     assert!(lines[0].contains(snippet), "{detail}");
     assert!(lines[0].contains(fix), "{detail}");
-    assert_eq!(home.events(sid), events_before);
+    // The refused submission is one recorded hold; no reply is stored.
+    assert_eq!(home.events(sid).len(), events_before.len() + 1, "{detail}");
     assert!(replies(home, sid).is_empty());
     assert!(!home.meta(sid).await.has_unread);
   }
@@ -799,7 +765,7 @@ mod tests {
       let (status, response) = post_reply(&home, &sid, &format!("See {link}"), None).await;
 
       assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "form {form}");
-      assert_eq!(response["detail"], json!(detail), "form {form}");
+      assert_eq!(response["detail"], json!(format!("{}{detail}", crate::reply_holds::BOUNDARY_REFUSAL)), "form {form}");
       assert_eq!(home.events(&sid).len(), events_before, "form {form}");
       assert!(replies(&home, &sid).is_empty(), "form {form}");
       assert!(!home.meta(&sid).await.has_unread, "form {form}");
@@ -867,8 +833,10 @@ mod tests {
     let (status, response) = post_reply(&home, sid, ENGLISH_REPLY, None).await;
 
     assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(response["detail"], json!(LANGUAGE_HOLD_DETAIL));
-    assert_eq!(home.events(sid).len(), events_before);
+    assert_eq!(response["detail"], json!(crate::reply_holds::LANGUAGE_HOLD_DETAIL));
+    // The hold is one recorded submission; no reply is stored.
+    assert_eq!(home.events(sid).len(), events_before + 1);
+    assert!(replies(&home, sid).is_empty());
   }
 
   /// A session whose newest manager run ended has no running turn, so the language check has no received message to
@@ -987,7 +955,7 @@ mod tests {
   );
 
   #[tokio::test]
-  async fn an_english_reply_after_a_chinese_message_is_held_and_records_nothing() {
+  async fn an_english_reply_after_a_chinese_message_is_held_and_posts_nothing() {
     let home = Home::new();
     let sid = home.manager("session", None).await;
     running_user_message(&home, &sid, user_message(CHINESE_MESSAGE)).await;
@@ -996,8 +964,10 @@ mod tests {
     let (status, response) = post_reply(&home, &sid, ENGLISH_REPLY, None).await;
 
     assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(response["detail"], json!(LANGUAGE_HOLD_DETAIL));
-    assert_eq!(home.events(&sid).len(), events_before);
+    assert_eq!(response["detail"], json!(crate::reply_holds::LANGUAGE_HOLD_DETAIL));
+    // The hold is one recorded submission; no reply is stored.
+    assert_eq!(home.events(&sid).len(), events_before + 1);
+    assert!(replies(&home, &sid).is_empty());
     assert!(!home.meta(&sid).await.has_unread);
   }
 

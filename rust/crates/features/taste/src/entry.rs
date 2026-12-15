@@ -30,8 +30,8 @@ impl TasteHooks for TasteGate {
     citation_check::named_ids(text)
   }
 
-  fn check_shorthand_texts(&self, texts: &[&str], home: &Path) -> anyhow::Result<Option<String>> {
-    gloss_check::check_texts(texts, home)
+  fn check_shorthand_texts(&self, texts: &[&str], home: &Path) -> anyhow::Result<Vec<String>> {
+    gloss_check::findings_of_texts(texts, home)
   }
 
   fn check_shorthand_page(&self, page: &Path, home: &Path) -> anyhow::Result<Option<String>> {

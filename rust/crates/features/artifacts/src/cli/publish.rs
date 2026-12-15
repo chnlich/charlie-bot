@@ -329,7 +329,7 @@ mod tests {
       anyhow::bail!("the publish test checks a page directly")
     }
 
-    fn check_shorthand_texts(&self, _texts: &[&str], _home: &Path) -> anyhow::Result<Option<String>> {
+    fn check_shorthand_texts(&self, _texts: &[&str], _home: &Path) -> anyhow::Result<Vec<String>> {
       anyhow::bail!("the publish test checks a page only")
     }
 

@@ -107,14 +107,14 @@ function serve() {
   });
 }
 
-// Runs one check on the chat column at the desktop size, then tears everything down.
-async function withChatColumn(check) {
+// Runs one check on the chat column at one window size, then tears everything down.
+async function withChatColumn(check, size = DESKTOP) {
   const {server, base} = await serve();
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tag-row-mark-chrome-'));
   let chrome = null;
   try {
     chrome = await launchChrome(profileDir, null);
-    const page = await openPage(chrome.cdp, `${base}${PAGE_PATH}`, DESKTOP);
+    const page = await openPage(chrome.cdp, `${base}${PAGE_PATH}`, size);
     await until(() => page.evaluate('typeof beginCatchUp === "function"'), 'the last-state owner to load', 15000);
     await check(page);
   } finally {
@@ -164,4 +164,75 @@ test('a catch-up hint that shows after its delay leaves the list height and the 
     assert.equal(afterHint.clientHeight, beforeHint.clientHeight, '#messages keeps its height when the hint shows');
     assert.equal(afterHint.scrollTop, beforeHint.scrollTop, '#messages keeps its scroll place when the hint shows');
   });
+});
+
+// The tag row's boxes in the state the page is in: its height, each tab's box, the Status badge's line count, and the
+// mark that shows at the row's right end.
+const ROW_BOXES = `(() => {
+  const box = (el) => {
+    const r = el.getBoundingClientRect();
+    return {left: r.left, top: r.top, width: r.width, height: r.height, right: r.right};
+  };
+  const row = document.getElementById('chat-view-toggle');
+  const tabs = {};
+  for (const tab of row.querySelectorAll('[data-chat-view-option]')) tabs[tab.dataset.chatViewOption] = box(tab);
+  const shown = [document.getElementById('freshness-mark'), document.getElementById('catch-up-line')]
+    .filter((el) => el.getClientRects().length > 0);
+  return {
+    viewportWidth: window.innerWidth,
+    row: box(row),
+    tabs,
+    badgeLines: document.getElementById('status-waiting-count').getClientRects().length,
+    mark: shown.length === 1 ? {text: shown[0].textContent.trim(), ...box(shown[0])} : null,
+  };
+})()`;
+
+const WINDOW_SIZES = JSON.parse(fs.readFileSync(path.join(WEB_DIR, '..', 'dev', 'window-sizes.json'), 'utf8'));
+const TAB_IDS = ['foryou', 'everything', 'status'];
+const STATUS_BADGE_COUNT = '3';
+
+test('the tag row keeps its height and tab places whichever mark shows, at each window size', async (t) => {
+  for (const size of WINDOW_SIZES) {
+    const label = `${size.width}x${size.height}`;
+    await withChatColumn(async (page) => {
+      // The Status tab shows as it does for a manager session, with a badge that counts waiting items.
+      await page.evaluate(`(() => {
+        document.querySelector('[data-chat-view-option="status"]').classList.remove('hidden');
+        const badge = document.getElementById('status-waiting-count');
+        badge.textContent = ${JSON.stringify(STATUS_BADGE_COUNT)};
+        badge.classList.remove('hidden');
+      })()`);
+      const none = await page.evaluate(ROW_BOXES);
+      await page.evaluate('setNotCurrent(true)');
+      const notCurrent = await page.evaluate(ROW_BOXES);
+      // A catch-up of a stored copy: the hint takes the slot once the catch-up runs past its delay.
+      await page.evaluate(`beginCatchUp({
+        sessionId: ${JSON.stringify(SESSION_ID)}, storedPosition: null, copyBytes: 100, listPending: true, readDot: null,
+      })`);
+      await until(() => page.evaluate(`document.getElementById('catch-up-line').getClientRects().length > 0`),
+          'the catch-up hint to show', HINT_WAIT_MS);
+      const catching = await page.evaluate(ROW_BOXES);
+
+      assert.equal(none.mark, null, `${label}: no mark shows with no copy and no catch-up`);
+      assert.equal(notCurrent.mark?.text, 'Not current', `${label}: a copy shows the not-current mark`);
+      assert.equal(catching.mark?.text, 'Catching up', `${label}: a catch-up shows the hint alone in the slot`);
+      for (const [name, state] of [['not-current', notCurrent], ['catching-up', catching]]) {
+        assert.equal(state.row.height, none.row.height, `${label}: the tag row keeps its height with ${name} shown`);
+        for (const id of TAB_IDS) {
+          assert.deepEqual(state.tabs[id], none.tabs[id], `${label}: the ${id} tab keeps its place with ${name} shown`);
+        }
+      }
+      assert.equal(none.badgeLines, 1, `${label}: the Status badge stays on one line`);
+      assert.equal(none.tabs.status.height, none.tabs.foryou.height, `${label}: the Status tab does not wrap`);
+      for (const state of [none, notCurrent, catching]) {
+        assert.ok(state.tabs.status.right <= state.row.right, `${label}: the Status tab stays inside the row`);
+        if (state.mark) {
+          assert.ok(state.mark.right <= state.row.right, `${label}: the ${state.mark.text} mark stays inside the row`);
+          assert.ok(state.mark.right <= state.viewportWidth, `${label}: the ${state.mark.text} mark stays on screen`);
+        }
+      }
+      t.diagnostic(`${label}: row ${none.row.height} px tall; Status tab ${none.tabs.status.left}-${none.tabs.status.right} `
+          + `of row ${none.row.right}; Not current ${notCurrent.mark.width} px, Catching up ${catching.mark.width} px`);
+    }, size);
+  }
 });

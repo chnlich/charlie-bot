@@ -148,7 +148,7 @@ fn run_subcommand(subcommand: &str, args: &[OsString], host: &LazyHost) -> Resul
     "kill-guard" => commands::kill_guard::main(args),
     "land" => commands::land::main(args),
     "linear" => commands::linear::main(args),
-    "memory" => charliebot_memory::cli::main(args),
+    "memory" => charliebot_memory::cli::main(args, &commands::memory::workspace_dirs),
     "plan" => charliebot_artifacts::cli::plan::main(args, host),
     "preflight-charlie-code" => commands::preflight_charlie_code::main(args),
     "publish" => charliebot_artifacts::cli::publish::main(args, host),

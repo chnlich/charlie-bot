@@ -12,6 +12,7 @@ use clap::{Args, Parser, Subcommand};
 use tar::Archive;
 
 use super::proposal_check;
+use super::repo_home::{self, WorkspaceDirs};
 use super::store;
 use crate::memory::TOPICS_FILENAME;
 use crate::store_root;
@@ -57,7 +58,7 @@ struct LandArgs {
   sha: String,
 }
 
-enum ProposalError {
+pub(super) enum ProposalError {
   Refusal(String),
   Cli(CliExit),
 }
@@ -71,7 +72,7 @@ struct GitOutput {
 type ProposalResult<T> = Result<T, ProposalError>;
 
 /// The proposal CLI entry point, which parses the arguments and runs one local store operation.
-pub(super) fn main(args: &[OsString]) -> Result<(), CliExit> {
+pub(super) fn main(args: &[OsString], workspace_dirs: WorkspaceDirs<'_>) -> Result<(), CliExit> {
   let cli: ProposalCli = cli_args::parse("charliebot memory proposal", args);
 
   let home_dir = charliebot_home_or_exit()?;
@@ -80,7 +81,7 @@ pub(super) fn main(args: &[OsString]) -> Result<(), CliExit> {
   let memory_dir = fs::canonicalize(&memory_dir)
     .map_err(|error| CliExit::error(format!("resolve {}: {error}", memory_dir.display())))?;
 
-  match run_proposal(&memory_dir, cli.command) {
+  match run_proposal(&memory_dir, cli.command, workspace_dirs) {
     Ok(output) => {
       for warning in output.warnings {
         eprintln!("warning: {warning}");
@@ -110,12 +111,17 @@ impl Output {
   }
 }
 
-fn run_proposal(memory_dir: &Path, command: ProposalCommand) -> ProposalResult<Output> {
+fn run_proposal(
+  memory_dir: &Path,
+  command: ProposalCommand,
+  workspace_dirs: WorkspaceDirs<'_>,
+) -> ProposalResult<Output> {
   match command {
     ProposalCommand::Open => open_proposal(memory_dir).map(Output::from_fields),
     ProposalCommand::Status => status(memory_dir).map(Output::from_fields),
     ProposalCommand::Commit(args) => {
-      let committed = commit(memory_dir, &args.path, &args.message_file, args.replace_pr_lines)?;
+      let committed =
+        commit(memory_dir, &args.path, &args.message_file, args.replace_pr_lines, workspace_dirs)?;
       let mut fields = vec![("committed".to_string(), committed.sha)];
       if let Some(body_lines) = committed.body_lines {
         fields.push(("body_lines".to_string(), body_lines.to_string()));
@@ -321,7 +327,7 @@ fn status(memory_dir: &Path) -> ProposalResult<Vec<(String, String)>> {
 type LineCounts = BTreeMap<String, usize>;
 
 /// The new head SHA, negation warnings, and body line count of a committed entry.
-struct Committed {
+pub(super) struct Committed {
   sha: String,
   warnings: Vec<String>,
   body_lines: Option<usize>,
@@ -400,17 +406,66 @@ fn repeated_lines(counts: &LineCounts) -> Vec<String> {
   counts.iter().flat_map(|(line, count)| std::iter::repeat_n(line.clone(), *count)).collect()
 }
 
+/// The topic of an entry path, `entries/<topic>/<slug>.md`, or `None` for any other store path.
+fn entry_topic(relative: &Path) -> Option<&str> {
+  let entry = relative.starts_with(MEMORY_ENTRIES_DIR_NAME)
+    && relative.components().count() == 3
+    && relative.extension().is_some_and(|extension| extension == "md");
+  if !entry {
+    return None;
+  }
+  Some(
+    relative
+      .iter()
+      .nth(1)
+      .expect("an entry path has a topic")
+      .to_str()
+      .expect("a store path is UTF-8"),
+  )
+}
+
+/// The commit gate of an entry whose topic names a workspace repository. The repository keeps the entry's docs, so the
+/// commit message must state a substantive `Why-not-repo:` reason. The caller runs this only for an entry that exists
+/// in the worktree, so `remove:` commits pass.
+fn require_repository_reason(
+  relative: &Path,
+  path: &str,
+  message_file: &Path,
+  workspace_dirs: WorkspaceDirs<'_>,
+) -> ProposalResult<()> {
+  let Some(topic) = entry_topic(relative) else {
+    return Ok(());
+  };
+  let dirs = workspace_dirs().map_err(ProposalError::Cli)?;
+  let Some(repository) =
+    repo_home::repository_for_topic(topic, &dirs).map_err(ProposalError::Cli)?
+  else {
+    return Ok(());
+  };
+  let message = store::read_text(message_file).map_err(ProposalError::Cli)?;
+  if repo_home::has_substantive_reason(&message) {
+    return Ok(());
+  }
+  Err(ProposalError::Refusal(format!(
+    "{path}: topic '{topic}' names the workspace repository {}; move the content into that repository's docs or skill, \
+     or add a 'Why-not-repo: <reason>' line to the commit message that says why the repository cannot hold it",
+    repository.display()
+  )))
+}
+
 /// Commit exactly one store-relative path on the proposal branch.
 ///
 /// Every non-blank line the PR already added to the path must still be in the worktree's file, unless
-/// `replace_pr_lines` lists the lost ones under `Replaced PR lines:`. The prose check then refuses a commit whose
+/// `replace_pr_lines` lists the lost ones under `Replaced PR lines:`. An entry whose topic names a workspace repository
+/// needs a substantive `Why-not-repo:` line (`require_repository_reason`). The prose check then refuses a commit whose
 /// added or rewritten text breaks the writing rules. The negation check never refuses: its hits come back as warnings
 /// and land under `Negation warnings:`.
-fn commit(
+pub(super) fn commit(
   memory_dir: &Path,
   path: &str,
   message_file: &Path,
   replace_pr_lines: bool,
+  workspace_dirs: WorkspaceDirs<'_>,
 ) -> ProposalResult<Committed> {
   let relative = store_path(path)?;
   let message_file = caller_path(message_file)?;
@@ -432,6 +487,9 @@ fn commit(
   } else {
     None
   };
+  if current_text.is_some() {
+    require_repository_reason(&relative, path, &message_file, workspace_dirs)?;
+  }
   let current = current_text.as_deref().map(non_blank_counts).unwrap_or_default();
   let replaced = repeated_lines(&counts_minus(&added, &current));
   if !replaced.is_empty() && !replace_pr_lines {
@@ -458,10 +516,7 @@ fn commit(
       )));
     }
     warnings = proposal_check::negation_warnings(text, base_text.as_deref());
-    if relative.starts_with(MEMORY_ENTRIES_DIR_NAME)
-      && relative.components().count() == 3
-      && relative.extension().is_some_and(|extension| extension == "md")
-    {
+    if entry_topic(&relative).is_some() {
       body_lines = Some(store::entry_body(text).len());
     }
   }

@@ -42,8 +42,10 @@ only these:
 Everything else stays out by default. When in doubt, reject the candidate and name it in the PR page. The model itself is
 the canonical home for general engineering and statistical reasoning. An entry records what holds across models, fixes,
 and runs: rules, mechanisms, and contracts. Execution logs and `LESSONS.md` keep ephemeral identifiers, transient instance
-names, and active incident telemetry. Repository guides and skills keep documentation and reference procedures, and the
-store carries at most a pointer line for them. Runtime inspection resolves on-demand system facts.
+names, and active incident telemetry. Repository-specific knowledge (engineering docs, commands, architecture,
+workflows, repo conventions) belongs in the owning repository's docs (`CLAUDE.md`, `AGENTS.md`, or repo docs) or in its
+owning skill, not in `$CHARLIEBOT_HOME/memory/entries/`. Entries carry at most a pointer line to such content, unless
+the exception in `## Commit message prefixes` applies. Runtime inspection resolves on-demand system facts.
 
 State each fact at the category level in its most concise form, bounded to one to three lines of core conclusion. Keep
 narrative deduction and case histories in session records. Phrase each line by the `## Phrasing for model context` rule.
@@ -137,6 +139,13 @@ Curation commits use one of four prefixes, so `git log` enumerates the canon's h
 
 A commit body carries the entry's three proof lines, each headed by the question it answers, plus one `Staging: <file>` line
 per staging candidate the commit consumed.
+
+An `admit:` or `revise:` commit on an entry whose topic names a workspace repository needs a `Why-not-repo: <reason>`
+line in its body. A workspace repository is a git repository directly under a `paths.workspace_dirs` directory, matched
+by name case-insensitively. The reason states why the owning repository cannot hold it, for example a host-local
+toolchain pin, a personal approval boundary, or a private host or cluster binding that a shared or public repository
+cannot carry. `charliebot memory proposal commit` refuses the commit when the line is missing or its reason is a
+placeholder without substance. A `remove:` commit, and an entry on any other topic, needs no such line.
 
 ## Proposal review and landing
 

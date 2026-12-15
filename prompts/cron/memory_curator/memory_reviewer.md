@@ -27,6 +27,10 @@ a. Align admission to canonical homes:
    `LESSONS.md`, route procedures and documentation to owning repository guides or skills, and
    leave discoverable tool facts to runtime query. Restore a file whose content belongs in an
    external home (`git -C <worktree> checkout -- <file>`, or delete it when the PR created it).
+   An admit or revise on a workspace-repository topic (see `## Commit message prefixes` in that skill) must be unable to
+   live in that repository. Its commit message carries a `Why-not-repo: <reason>` line stating why. Restore or delete
+   the content that the repository can hold. The commit gate checks that the line is present and substantive; you judge
+   whether the reason holds.
 
 b. Distill to category-level conclusions:
    Condense drafts into concise category-level conclusions within the entry brevity bar in
@@ -44,7 +48,8 @@ Step 3.
 
 Step 3: commit entry by entry.
 Commit each changed file on its own. Its commit body holds the entry's three proof lines plus one `Staging: <file>`
-line per consumed candidate. The subject follows the store's convention as the skill's "Commit message prefixes"
+line per consumed candidate, and for an entry on a workspace-repository topic its `Why-not-repo:` line. The subject
+follows the store's convention as the skill's "Commit message prefixes"
 chapter words it (`admit:` / `revise:` / `remove:` / `scaffold:`).
 The commit's prose check refuses a commit with a prose violation, and its negation check prints each warning.
 When a commit lists PR lines that the worktree lost, restore their PR wording and record the conflict as a report row:

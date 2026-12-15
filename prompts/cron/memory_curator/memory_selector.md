@@ -32,6 +32,11 @@ llm-context-guideline skill (retaining durable mechanisms and routing execution 
 procedures, or discoverable facts to their canonical homes), and write the proof lines it
 requires. Draft each bullet at the category level within the entry brevity bar in the
 llm-context-guideline skill, and write every sentence by the rules in `skills/writing-style/genres/model-text.md`.
+Before you draft an admit or revise whose topic names a workspace repository (see `## Commit message prefixes` in the
+llm-context-guideline skill), check whether that repository's docs or skill can hold the content. If so, reject the
+candidate and name that repository as its home. If not, the entry carries the `Why-not-repo: <reason>` line that the
+commit gate requires.
+
 For each passing candidate, decide and finalize its `topic`, `scope`, `audience`, and `title`;
 the default action is a merge:
 - **revise (merge)**: fold the candidate into the existing entry whose theme covers it,
@@ -58,7 +63,8 @@ Step 4: deliver the handoff sheet.
 The final message is the handoff sheet: one line per staging file with its disposition
 (`revise <entry path>`, `admit <entry path>`, or `reject: <one-sentence reason>`), and one
 block per entry holding that entry's three proof lines plus a `Staging:` line naming each
-staging file the entry consumed. The selector's output is the handoff sheet alone.
+staging file the entry consumed, and for an entry on a workspace-repository topic its `Why-not-repo:` line. The
+selector's output is the handoff sheet alone.
 
 Session mining reads user messages at daily curation, and its findings reach curation as
 staging captures judged by the same admission test. The day's canon edits live in the PR

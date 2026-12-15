@@ -9,6 +9,7 @@ use super::digest;
 use super::lint::{self, LintArgs};
 use super::proposal;
 use super::query::{self, QueryArgs};
+use super::repo_home::WorkspaceDirs;
 
 #[derive(Parser)]
 #[command(name = "memory", about = "Labeled-entry memory store: query, add captures, and lint")]
@@ -31,10 +32,11 @@ enum MemoryCommand {
   UserDigest,
 }
 
-/// The memory CLI entry point, which parses the arguments and runs one local store verb.
-pub fn main(args: &[OsString]) -> Result<(), CliExit> {
+/// The memory CLI entry point, which parses the arguments and runs one local store verb. `workspace_dirs` yields the
+/// configured `paths.workspace_dirs`, which only the proposal commit reads.
+pub fn main(args: &[OsString], workspace_dirs: WorkspaceDirs<'_>) -> Result<(), CliExit> {
   if args.first().and_then(|arg| arg.to_str()) == Some("proposal") {
-    return proposal::main(&args[1..]);
+    return proposal::main(&args[1..], workspace_dirs);
   }
   let cli: MemoryCli = cli_args::parse("charliebot memory", args);
   match cli.command {

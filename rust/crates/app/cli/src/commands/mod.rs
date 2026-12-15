@@ -20,6 +20,7 @@ pub mod land;
 pub mod land_ended_run;
 pub mod land_queue;
 pub mod linear;
+pub mod memory;
 pub mod preflight_charlie_code;
 pub mod push_guard;
 pub mod read_budget;

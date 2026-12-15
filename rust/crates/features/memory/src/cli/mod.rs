@@ -8,6 +8,7 @@ mod lint;
 mod proposal;
 mod proposal_check;
 mod query;
+mod repo_home;
 mod store;
 #[cfg(test)]
 mod tests;

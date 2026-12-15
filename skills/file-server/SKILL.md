@@ -93,9 +93,9 @@ place. Version numbers are reserved for legs compared side by side.
 - For debug, explain, plan, understanding, sitrep, and waiting pages, aim for an open-part height of 2000 px or less at
   the 1280 px probe width. The 2000 px height is a soft target: a page over it passes the check with `ok`, and no height
   blocks page sharing, plan registration, or `web status set`. Keep the requester's opening words and their restatement
-  (on a debug, explain, or understanding page), the conclusion, one figure, one worked example the reader can check by
-  hand, and every choice with its options, demos, recommendation, and tradeoff open. On an explain page, the GRAMMAR
-  comment of `prompts/explain_template.html` sets the figures and examples instead.
+  (on a debug, explain, or understanding page), the conclusion, one drawn figure that shows the change, one worked
+  example the reader can check by hand, and every choice with its options, demos, recommendation, and tradeoff open.
+  On an explain page, the GRAMMAR comment of `prompts/explain_template.html` sets the figures and examples instead.
 - A delegated page spec states the 2000 px height as a soft target, never as a hard gate.
 - Use folding alone for an overage, and keep all page text and the template style verbatim. When a draft is over 2000 px,
   fold its secondary material; the three tallest open blocks that `charliebot artifact check` names are the first

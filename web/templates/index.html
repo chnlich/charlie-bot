@@ -230,11 +230,15 @@
                session's waiting count, hidden at 0 (chat/status-panel.js). -->
           <button type="button" data-chat-view-option="status" onclick="setChatView('status')" aria-pressed="false"
                   class="hidden px-2.5 py-1 text-xs rounded-md text-slate-400 hover:text-slate-200 transition-colors aria-pressed:bg-blue-600/20 aria-pressed:text-blue-300">Status<span id="status-waiting-count" class="hidden ml-1 rounded-full bg-blue-600 px-2 py-0.5 text-xs text-white"></span></button>
-          <!-- The not-current mark: shown while the messages are a stored copy the page has not caught up
-               (sidebar/last-state.js sets data-freshness on it). -->
+          <!-- The mark slot at the right end of the row holds one mark at a time (sidebar/last-state.js). The catch-up
+               hint takes it while a catch-up runs past its delay; otherwise the not-current mark shows while the
+               messages are a stored copy the page has not caught up (it sets data-freshness on the mark). -->
           <span id="freshness-mark"
-                class="hidden ml-auto self-center px-2 py-0.5 text-xs rounded-md bg-amber-900/40
+                class="hidden ml-auto self-center whitespace-nowrap px-2 py-0.5 text-xs rounded-md bg-amber-900/40
                        text-amber-300">Not current</span>
+          <span id="catch-up-line"
+                class="hidden ml-auto self-center whitespace-nowrap px-2 py-0.5 text-xs rounded-md bg-slate-800
+                       text-slate-400">Catching up</span>
         </div>
         <div id="messages" class="flex-1 overflow-y-auto overflow-x-hidden p-4 space-y-3">
           <!-- Streaming target (initialized from pending_draft if present) -->
@@ -266,13 +270,6 @@
                 title="Scroll to bottom">
           {{ icon('scroll-bottom', 20, 'block') }}
         </button>
-
-        <!-- Catch-up line: shown while an opened session's shown list is incomplete (sidebar/last-state.js). It sits
-             outside the message list, which the turn engine rebuilds on each projection. -->
-        <div id="catch-up-line" class="hidden px-4 py-2 flex items-center gap-2 text-sm text-slate-400">
-          {{ icon('dot', 8, 'text-blue-400 animate-pulse-dot') }}
-          Catching up to latest...
-        </div>
 
         <!-- Thinking indicator -->
         <div id="thinking" class="hidden px-4 py-2 flex items-center gap-2 text-sm text-slate-400">

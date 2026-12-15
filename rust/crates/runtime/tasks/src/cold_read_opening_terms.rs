@@ -452,15 +452,17 @@ pub fn select(
   }
   candidates.retain(|term| id_spans(&term.text).is_empty() && !exempt.contains(&term.text));
 
-  // The proposal's terms that no mark holds are reported, and the check decides nothing about them. A term that the
-  // vocabulary, an id, an everyday phrase or the user's own quote covers is no coined term, so it is not reported. The
+  // The proposal's terms that no mark holds are reported, and the check decides nothing about them.
+  // A term that the vocabulary, an id, an everyday phrase or the user's own quote covers is no
+  // coined term, so it is not reported. Neither is one that a gloss follows at its first use. The
   // user's quoted words are exempt here as they are for the candidates.
   let mut reported = Vec::new();
   for term in proposed {
     let Some(&start) = whole_word_hits(&masked, term).first() else { continue };
     let known = vocabulary.known_terms.iter().any(|known| known.eq_ignore_ascii_case(term));
     let agent_work = vocabulary.agent_work_terms.iter().any(|listed| listed.eq_ignore_ascii_case(term));
-    let covered = known || agent_work || marked.contains(term) || exempt.contains(term);
+    let glossed = glossed_at(visible, start + term.len());
+    let covered = known || agent_work || glossed || marked.contains(term) || exempt.contains(term);
     if !covered && id_spans(term).is_empty() && !everyday_proposal(term) {
       reported.push(Term { text: term.clone(), start });
     }

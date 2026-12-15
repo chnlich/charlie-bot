@@ -73,7 +73,9 @@ struct ReadArgs {
   /// The next page of a main-chat or topic listing
   #[arg(long, value_name = "TOKEN")]
   page: Option<String>,
-  /// Session ID (optional). It is taken from the CHARLIEBOT_SESSION_ID the server writes into the master environment
+  /// Session ID (optional; without it, the session of CHARLIEBOT_SESSION_ID or of the session directory the command
+  /// runs in). With --chat or --topic (pure reads), --session names any session; plain read marks unread messages read
+  /// and acts only on the run's own session.
   #[arg(long)]
   session: Option<String>,
 }
@@ -147,7 +149,8 @@ fn reply(args: &FeishuReplyArgs) -> Result<(), CliExit> {
 
 fn read(args: &ReadArgs) -> Result<(), CliExit> {
   let extra = read_mode_fields(args)?;
-  post_read(READ_PATH, args.session.as_deref(), args.limit, extra)
+  let pure_read = args.chat || args.topic.is_some();
+  post_read(READ_PATH, args.session.as_deref(), args.limit, pure_read, extra)
 }
 
 fn read_mode_fields(args: &ReadArgs) -> Result<Option<Map<String, Value>>, CliExit> {

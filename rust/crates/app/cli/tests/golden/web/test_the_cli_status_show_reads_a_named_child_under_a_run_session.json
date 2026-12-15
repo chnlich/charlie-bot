@@ -1,0 +1,61 @@
+{
+  "argv": [
+    "web",
+    "status",
+    "show",
+    "--session",
+    "child-session"
+  ],
+  "cwd": "{root}/home/sessions/manager-session",
+  "env": {
+    "CHARLIEBOT_SESSION_ID": "manager-session"
+  },
+  "files": {
+    "home/config.yaml": "server:\n  port: {port}\n"
+  },
+  "responses": [
+    {
+      "status": 200,
+      "body": {
+        "session_id": "child-session",
+        "web_status": {
+          "goal": "Ship",
+          "remaining": [],
+          "now": "Testing",
+          "waiting": [
+            {
+              "text": "Pick a layout",
+              "context": "The line is ready. Options are fold or show; fold is recommended.",
+              "link": null,
+              "since": "2026-10-16T18:00:00Z",
+              "since_exact": true,
+              "item_id": "2592f44eeaa2fe16"
+            }
+          ],
+          "updated_at": "2026-10-16T21:00:00+00:00"
+        },
+        "descendants": [],
+        "children": [],
+        "derived_waiting": []
+      }
+    }
+  ],
+  "expect": {
+    "stdout": "Goal: Ship\nRemaining: Nothing\nNow: Testing (updated 2026-10-16T21:00:00+00:00)\nWaiting on you:\n- Pick a layout\n  item_id: 2592f44eeaa2fe16\n  since: 2026-10-16T18:00:00Z\n  since_exact: true\n  context: The line is ready. Options are fold or show; fold is recommended.\n",
+    "stderr": "",
+    "exit": 0,
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/internal/web/status",
+        "query": "session_id=child-session",
+        "headers": {
+          "Authorization": null,
+          "X-CharlieBot-Caller-Session": null,
+          "Content-Type": null
+        },
+        "body": null
+      }
+    ]
+  }
+}

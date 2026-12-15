@@ -66,11 +66,14 @@ pub fn post_reply(
 }
 
 /// The read of one thread: refuse a page size outside the bounds, then post the resolved `session_id`, the `limit`,
-/// and `extra`'s keys, and print the readback.
+/// and `extra`'s keys, and print the readback. `pure_read` is true when the read marks nothing read and changes no
+/// session state, so `--session` may name another session; when false, the read acks unread messages and keeps the
+/// write session guard.
 pub fn post_read(
   endpoint: &str,
   session: Option<&str>,
   limit: i64,
+  pure_read: bool,
   extra: Option<Map<String, Value>>,
 ) -> Result<(), CliExit> {
   if !(READ_LIMIT_MIN..=READ_LIMIT_MAX).contains(&limit) {
@@ -78,7 +81,11 @@ pub fn post_read(
       "--limit must be between {READ_LIMIT_MIN} and {READ_LIMIT_MAX}, got: {limit}"
     )));
   }
-  let session_id = resolve::resolve_from_env(session)?;
+  let session_id = if pure_read {
+    resolve::resolve_read_from_env(session)?
+  } else {
+    resolve::resolve_from_env(session)?
+  };
   let mut payload = Map::new();
   payload.insert(SESSION_ID.to_string(), json!(session_id));
   payload.insert(LIMIT.to_string(), json!(limit));

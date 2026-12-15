@@ -81,13 +81,35 @@ pub fn resolve_session_id(sources: SessionSources<'_>) -> Result<Resolved, CliEx
   Ok(Resolved { session_id: ids[0].to_string(), note: None })
 }
 
-/// The process-level entry: reads the environment and cwd, then prints the non-fatal note.
+/// The session a read names. An explicit `--session` is the session read, whatever the run's own session is: a read
+/// changes nothing, and the server checks the caller's credential against the session it reads. Without the flag,
+/// the write rule applies.
+pub fn resolve_read_session(sources: SessionSources<'_>) -> Result<Resolved, CliExit> {
+  match sources.arg_session {
+    Some(arg_session) => Ok(Resolved { session_id: arg_session.to_string(), note: None }),
+    None => resolve_session_id(sources),
+  }
+}
+
+/// The process-level entry for a write: reads the environment and cwd, then prints the non-fatal note.
 pub fn resolve_from_env(arg_session: Option<&str>) -> Result<String, CliExit> {
+  resolve_process(arg_session, resolve_session_id)
+}
+
+/// The process-level entry for a read: the write entry's inputs and note, with the read rule for `--session`.
+pub fn resolve_read_from_env(arg_session: Option<&str>) -> Result<String, CliExit> {
+  resolve_process(arg_session, resolve_read_session)
+}
+
+fn resolve_process(
+  arg_session: Option<&str>,
+  resolve: fn(SessionSources<'_>) -> Result<Resolved, CliExit>,
+) -> Result<String, CliExit> {
   let home = charliebot_home_or_exit()?;
   let sessions_dir = config::sessions_dir_in(&home);
   let cwd = std::env::current_dir().map_err(|error| CliExit::error(error.to_string()))?;
   let env_session = std::env::var(SESSION_ID_ENV).ok().filter(|value| !value.is_empty());
-  let resolved = resolve_session_id(SessionSources {
+  let resolved = resolve(SessionSources {
     arg_session,
     env_session: env_session.as_deref(),
     cwd: &cwd,
@@ -115,15 +137,14 @@ fn ambiguous(source_text: String) -> CliExit {
   ))
 }
 
-/// The refusal for an explicit `--session` that differs from the run's own session. The rule comes first, then the
-/// reads that work from a run.
+/// The refusal for an explicit `--session` that differs from the run's own session on a write. The rule comes first,
+/// then the reads that may name another session.
 fn run_session_mismatch(arg_session: &str, env_session: &str) -> CliExit {
   CliExit::usage(format!(
     "session id mismatch: --session={arg_session} {SESSION_ID_ENV}={env_session}; refusing to use an ambiguous \
-     session. A command inside a run acts as the run's own session ({env_session}), so --session must name it or be \
-     omitted. From a run, `charliebot session conclusion --session <id>` prints a child session's result. In the \
-     owning manager's own turn, `charliebot web status show` with no --session prints its descendants' Waiting on you \
-     items and each child's Now."
+     session. A write acts as the run's own session ({env_session}), so --session must name it or be omitted. A read \
+     may name another session with --session, as in `charliebot web status show --session <id>`, `charliebot session \
+     dialog --session <id>` or `charliebot session conclusion --session <id>`."
   ))
 }
 
@@ -246,5 +267,24 @@ mod tests {
     );
     assert!(message.contains("the run's own session"), "{message}");
     assert!(message.contains("session conclusion"), "{message}");
+  }
+
+  #[test]
+  fn a_read_names_the_explicit_session_whatever_the_run_session_is() {
+    let layout = Layout::new();
+    let outside = layout.outside();
+    let read = |arg: Option<&str>, env: Option<&str>| {
+      resolve_read_session(SessionSources {
+        arg_session: arg,
+        env_session: env,
+        cwd: &outside,
+        sessions_dir: &layout.sessions_dir,
+      })
+      .unwrap()
+      .session_id
+    };
+    assert_eq!(read(Some("child-session"), Some("manager-session")), "child-session");
+    assert_eq!(read(Some("child-session"), None), "child-session");
+    assert_eq!(read(None, Some("manager-session")), "manager-session");
   }
 }

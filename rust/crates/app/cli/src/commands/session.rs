@@ -244,8 +244,8 @@ struct SendArgs {
 
 #[derive(Args)]
 struct DialogArgs {
-  /// Session ID (optional; taken from the CHARLIEBOT_SESSION_ID the server writes). Inside a run, a command acts as
-  /// the run's own session, so --session must name that session or be omitted.
+  /// Session ID to read (optional; without it, the session of CHARLIEBOT_SESSION_ID or of the session directory the
+  /// command runs in). A read names any session; the server still checks that the caller may read it.
   #[arg(long)]
   session: Option<String>,
   /// Print only the last N complete turns plus the turn in progress
@@ -560,7 +560,7 @@ fn dialog(args: &DialogArgs) -> Result<(), CliExit> {
   if args.turns.is_some_and(|turns| turns < 1) {
     return Err(CliExit::usage("--turns must be an integer of at least 1"));
   }
-  let session_id = resolve::resolve_from_env(args.session.as_deref())?;
+  let session_id = resolve::resolve_read_from_env(args.session.as_deref())?;
   // The bootstrap payload is the newest page the chat UI opens with; its oldest_message_ordinal is
   // the cursor backward paging starts from, in the events endpoint's own cursor space.
   let boot = client::get(&route::fill(session_routes::SESSION_BOOTSTRAP_PATH, &[session_id.as_str()]), None)?;

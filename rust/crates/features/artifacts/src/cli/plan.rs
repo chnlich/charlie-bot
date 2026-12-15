@@ -132,7 +132,8 @@ struct CloseArgs {
 
 #[derive(Args)]
 pub struct DiffArgs {
-  /// Session ID (optional). Taken from the CHARLIEBOT_SESSION_ID the server writes.
+  /// Session ID to read (optional; without it, the session of CHARLIEBOT_SESSION_ID or of the session directory the
+  /// command runs in). A read names any session; the server still checks that the caller may read it.
   #[arg(long)]
   pub session: Option<String>,
   /// Target plan id (required when the session holds several)
@@ -145,7 +146,8 @@ pub struct DiffArgs {
 
 #[derive(Args)]
 struct ListArgs {
-  /// Session ID (optional). Taken from the CHARLIEBOT_SESSION_ID the server writes.
+  /// Session ID to read (optional; without it, the session of CHARLIEBOT_SESSION_ID or of the session directory the
+  /// command runs in). A read names any session; the server still checks that the caller may read it.
   #[arg(long)]
   session: Option<String>,
 }
@@ -162,7 +164,11 @@ pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
     PlanCommand::Diff(args) => (args.session.clone(), Verb::Diff(args)),
     PlanCommand::List(args) => (args.session.clone(), Verb::List),
   };
-  let session_id = resolve::resolve_from_env(session.as_deref())?;
+  // `list` and `diff` only read the session's plans, so they may name another session; the other verbs write to it.
+  let session_id = match &verb {
+    Verb::List | Verb::Diff(_) => resolve::resolve_read_from_env(session.as_deref())?,
+    _ => resolve::resolve_from_env(session.as_deref())?,
+  };
   match verb {
     Verb::List => json_out::print_result(&client::get(&route::fill(api::PLANS_PATH, &[session_id.as_str()]), None)?),
     Verb::Diff(args) => json_out::print_result(&build_diff(&session_id, &args, host)?),

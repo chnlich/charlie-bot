@@ -98,8 +98,8 @@ struct ReplyArgs {
 
 #[derive(Args)]
 struct SessionArgs {
-  /// Session ID (optional; taken from the CHARLIEBOT_SESSION_ID the server writes into the master environment).
-  /// Inside a run, a command acts as the run's own session, so --session must name that session or be omitted.
+  /// Session ID to read (optional; without it, the session of CHARLIEBOT_SESSION_ID or of the session directory the
+  /// command runs in). A read names any session; the server still checks that the caller may read it.
   #[arg(long)]
   session: Option<String>,
 }
@@ -176,7 +176,7 @@ fn reply(args: &ReplyArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
 }
 
 fn dialog(args: &SessionArgs) -> Result<(), CliExit> {
-  let session_id = resolve::resolve_from_env(args.session.as_deref())?;
+  let session_id = resolve::resolve_read_from_env(args.session.as_deref())?;
   let result = client::get(DIALOG_PATH, Some(vec![("session_id".to_string(), session_id)]))?;
   let mut blocks = Vec::new();
   for entry in list(field(&result, "entries")?)? {
@@ -524,7 +524,7 @@ fn status_confirm() -> Result<(), CliExit> {
 }
 
 fn status_show(args: &SessionArgs) -> Result<(), CliExit> {
-  let session_id = resolve::resolve_from_env(args.session.as_deref())?;
+  let session_id = resolve::resolve_read_from_env(args.session.as_deref())?;
   let result = status_read(&session_id)?;
   println!("{}", render_status(&result)?);
   Ok(())

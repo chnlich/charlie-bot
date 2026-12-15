@@ -1,0 +1,65 @@
+{
+  "argv": [
+    "session",
+    "dialog",
+    "--session",
+    "child-session"
+  ],
+  "cwd": "{root}/home/sessions/manager-session",
+  "env": {
+    "CHARLIEBOT_SESSION_ID": "manager-session"
+  },
+  "files": {
+    "home/config.yaml": "server:\n  port: {port}\n"
+  },
+  "responses": [
+    {
+      "status": 200,
+      "body": {
+        "session": {
+          "id": "child-session",
+          "name": "child-session",
+          "archive_offset": 0
+        },
+        "messages": [
+          {
+            "role": "user",
+            "content": "the child's ask",
+            "timestamp": "2026-07-10T08:00:00Z",
+            "event_index": 0,
+            "id": "legacy:0"
+          },
+          {
+            "role": "assistant",
+            "content": "the child's answer",
+            "timestamp": "2026-07-10T08:00:01Z",
+            "event_index": 1,
+            "id": "legacy:1"
+          }
+        ],
+        "pending_draft": null,
+        "event_count": 2,
+        "oldest_message_ordinal": 0,
+        "has_more": false
+      }
+    }
+  ],
+  "expect": {
+    "stdout": "## user · 2026-07-10T08:00:00Z · event 0\nthe child's ask\n\n## assistant · 2026-07-10T08:00:01Z · event 1\nthe child's answer\n",
+    "stderr": "",
+    "exit": 0,
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/sessions/child-session/bootstrap",
+        "query": "",
+        "headers": {
+          "Authorization": null,
+          "X-CharlieBot-Caller-Session": null,
+          "Content-Type": null
+        },
+        "body": null
+      }
+    ]
+  }
+}

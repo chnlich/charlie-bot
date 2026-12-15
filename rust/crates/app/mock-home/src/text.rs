@@ -11,7 +11,7 @@ use crate::rng::Rng;
 pub const BLOCK_POOL_SIZE: usize = 1500;
 pub const OUTPUT_LINE_POOL_SIZE: usize = 800;
 
-const ZH_SENTENCES: &[&str] = &[
+pub(crate) const ZH_SENTENCES: &[&str] = &[
   "我们先把请求入口拆成解析、校验和分发三段。",
   "这个缓存的失效规则目前只看时间，还需要加上版本号。",
   "测试数据要覆盖空字段、超长字段和重复的键。",
@@ -38,7 +38,51 @@ const ZH_SENTENCES: &[&str] = &[
   "上一轮的数字偏高，先找出是哪一个步骤引入的。",
 ];
 
-const EN_SENTENCES: &[&str] = &[
+/// Extra Chinese sentences used by `page_fill` so a whole page draws without repeating a slot's text.
+pub(crate) const PAGE_ZH_SENTENCES: &[&str] = &[
+  "工作线程启动后会在两分钟内把热点数据预热完成。",
+  "每个队列分区都把当前偏移量记在独立的日志里。",
+  "解析器会先跳过空白注释行，再读取后面的头部配置。",
+  "两个只读副本负责分担查询，主节点专注处理写入。",
+  "后台巡检任务每天凌晨清理过期的临时凭证。",
+  "指标采集器每隔五秒把累计计数批量刷出一次。",
+  "严格校验会在加载配置前拒绝任何未声明的字段。",
+  "每次保存检查点都会同时写入权重和元数据的校验和。",
+  "空闲连接在保活窗口到期后会自动关闭释放句柄。",
+  "路由器把健康检查请求直接转发到本地监听套接字。",
+  "合并小批量写入能减少刷盘次数，同时不增加尾延迟。",
+  "单独的读取线程负责清空标准错误流，避免管道阻塞。",
+  "清单文件里同时保存每个产物的字节数和内容摘要。",
+  "窄屏下操作栏会自动折到主标题下方保持对齐。",
+  "快照目录一旦写入完成标记就不再允许原地修改。",
+  "调度器把等待中的任务均匀分配到空闲的计算节点。",
+  "请求截止时间会从入口网关一路透传到最内层调用。",
+  "紧凑索引把会话编号直接映射到对应的存储目录路径。",
+  "超过三十天未访问的历史归档会迁移到低频存储区。",
+  "差异对比工具会标出移动过的段落，不重复打印上下文。",
+  "较短的超时限制能防止上游故障拖垮整个工作池。",
+  "数据回填期间每张新表都会保持原有主键顺序不变。",
+  "构建脚本在编译前先核对固定工具链的版本号。",
+  "优雅停机流程会先刷完缓冲事件，再释放监听端口。",
+  "每次发布都会附带一份经过签名的二进制文件清单。",
+  "过滤阶段会丢弃同一时间窗内重复到达的事件记录。",
+  "测试环境与生产环境使用相互隔离的访问凭证。",
+  "预演模式只打印即将修改的文件列表，不实际落盘。",
+  "审计日志完整记录了每次部署变更的审批人信息。",
+  "列宽对齐能让包含大量数字的宽表更容易快速扫读。",
+  "未显式开启开关时，旧的兼容分支默认保持关闭状态。",
+  "每个进程都会随步数一并上报当前的内存占用峰值。",
+  "配置写入操作通过专用锁防止多个进程同时覆盖。",
+  "所有子系统全部正常时，健康检查接口返回零值。",
+  "增量备份只复制上次归档之后发生过改动的块。",
+  "校验器会对照页面锚点逐一检查内部跳转链接。",
+  "异步调用链上的每个跨度都会携带相同的请求编号。",
+  "热备节点通过持续同步日志与主节点保持状态一致。",
+  "有界通道在下游消费变慢时会向上游施加背压。",
+  "清理步骤负责删掉异常中断后遗留的临时目录。",
+];
+
+pub(crate) const EN_SENTENCES: &[&str] = &[
   "The handler parses the request body once and passes the result down.",
   "Retries back off exponentially, with a cap of thirty seconds.",
   "The fixture covers empty fields, very long names and repeated keys.",
@@ -63,6 +107,50 @@ const EN_SENTENCES: &[&str] = &[
   "Pagination keeps each response small when a list has many rows.",
   "The retry budget resets when the run reaches a terminal state.",
   "A reviewer can rerun the command in the table and compare the output.",
+];
+
+/// Extra English sentences used by `page_fill` so a whole page draws without repeating a slot's text.
+pub(crate) const PAGE_EN_SENTENCES: &[&str] = &[
+  "A cold cache warms within two minutes after the worker pool starts.",
+  "Each queue partition tracks its own offset in a compact journal.",
+  "The parser skips blank comment lines before reading the header block.",
+  "Two replicas answer read queries while the leader drains pending writes.",
+  "A background sweep prunes expired tokens every night at midnight.",
+  "The metric collector flushes batched counters at five-second intervals.",
+  "Strict schema checks reject unknown keys before the config file loads.",
+  "Every checkpoint stores a checksum covering both weights and metadata.",
+  "An idle connection closes cleanly once its keep-alive window expires.",
+  "The router forwards health probes straight to the local socket.",
+  "Batching small updates reduces disk flushes without raising tail latency.",
+  "A separate thread drains stderr lines so the pipe never stalls.",
+  "The manifest records exact file sizes alongside their content hashes.",
+  "Narrow viewports stack the action bar below the primary heading.",
+  "Each snapshot directory stays immutable once its final marker lands.",
+  "The scheduler balances pending jobs across available compute nodes.",
+  "Deadlines propagate from the gateway down to every leaf task.",
+  "A compact index maps session identifiers directly to storage paths.",
+  "Old archives move to cold storage after thirty days without access.",
+  "The diff tool highlights moved blocks without duplicating unchanged lines.",
+  "Short timeouts keep failing upstream calls from exhausting worker slots.",
+  "Every migrated table retains its primary key order during backfill.",
+  "The build script verifies pinned tool versions before compiling crates.",
+  "A clean shutdown flushes buffered telemetry before releasing the port.",
+  "Each release bundle ships with a signed list of included binaries.",
+  "The filter step drops duplicate events arriving within one window.",
+  "Separate credentials isolate staging environments from production traffic.",
+  "A dry run prints planned file edits without touching the target tree.",
+  "The audit log records which operator approved each deployment step.",
+  "Aligned column widths keep wide numeric tables easy to scan.",
+  "The fallback path stays disabled unless an explicit flag turns it on.",
+  "Each worker reports memory usage alongside its current step count.",
+  "A dedicated lock guards config writes against concurrent updates.",
+  "The status endpoint returns zero when every subsystem reports healthy.",
+  "Incremental backups copy only blocks modified since the prior run.",
+  "The validator checks link targets against every section anchor.",
+  "Each trace span carries the request identifier across async boundaries.",
+  "Warm standby instances stay synced through continuous log shipping.",
+  "A bounded channel applies backpressure whenever consumers fall behind.",
+  "The cleanup pass removes temporary directories left by aborted runs.",
 ];
 
 const ZH_TOPICS: &[&str] = &[

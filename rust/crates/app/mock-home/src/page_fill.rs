@@ -47,11 +47,41 @@ struct Open {
   lead: Option<char>,
 }
 
+/// A non-repeating deck of sentences per language, reshuffled only once every sentence in that language is used.
+struct PhraseDeck<'a> {
+  rng: &'a mut Rng,
+  language: Language,
+  zh: Vec<&'static str>,
+  en: Vec<&'static str>,
+}
+
+impl<'a> PhraseDeck<'a> {
+  fn new(rng: &'a mut Rng, language: Language) -> Self {
+    Self { rng, language, zh: Vec::new(), en: Vec::new() }
+  }
+
+  fn next(&mut self) -> &'static str {
+    let chinese = self.rng.unit() < 0.5 && self.language == Language::Mixed;
+    let (deck, base, extra) = if chinese {
+      (&mut self.zh, text::ZH_SENTENCES, text::PAGE_ZH_SENTENCES)
+    } else {
+      (&mut self.en, text::EN_SENTENCES, text::PAGE_EN_SENTENCES)
+    };
+    if deck.is_empty() {
+      deck.extend_from_slice(base);
+      deck.extend_from_slice(extra);
+      self.rng.shuffle(deck);
+    }
+    deck.pop().expect("a non-empty sentence pool")
+  }
+}
+
 /// The body with its prose filled. Comments are dropped, as the page never carries them. Each run of sentence prose
 /// takes `prose_scale` times its template length; headings and labels keep their length.
 pub(crate) fn fill_body(body: &str, rng: &mut Rng, language: Language, prose_scale: usize) -> Result<String> {
   let mut out = String::with_capacity(body.len());
   let mut open: Vec<Open> = Vec::new();
+  let mut deck = PhraseDeck::new(rng, language);
   let mut rest = body;
   while !rest.is_empty() {
     if rest.starts_with("<!--") {
@@ -83,7 +113,7 @@ pub(crate) fn fill_body(body: &str, rng: &mut Rng, language: Language, prose_sca
       let end = rest[skip..].find('<').map_or(rest.len(), |index| index + skip);
       let run = &rest[..end];
       rest = &rest[end..];
-      out.push_str(&fill_run(run, &mut open, rng, language, prose_scale));
+      out.push_str(&fill_run(run, &mut open, &mut deck, prose_scale));
     }
   }
   Ok(out)
@@ -169,7 +199,7 @@ fn close(open: &mut Vec<Open>, name: &str) -> Result<()> {
 }
 
 /// One run of text, filled by the policy of the innermost open element.
-fn fill_run(run: &str, open: &mut [Open], rng: &mut Rng, language: Language, prose_scale: usize) -> String {
+fn fill_run(run: &str, open: &mut [Open], deck: &mut PhraseDeck<'_>, prose_scale: usize) -> String {
   if run.trim().is_empty() || open.iter().any(|element| element.fill == Fill::Kept) {
     return run.to_string();
   }
@@ -197,7 +227,7 @@ fn fill_run(run: &str, open: &mut [Open], rng: &mut Rng, language: Language, pro
   for piece in option_pieces(body) {
     match piece {
       Piece::Option(text) => out.push_str(text),
-      Piece::Prose(text) => out.push_str(&fill_prose(text, fill, rng, language, prose_scale)),
+      Piece::Prose(text) => out.push_str(&fill_prose(text, fill, deck, prose_scale)),
     }
   }
   out.push_str(tail);
@@ -237,7 +267,7 @@ fn joins_run(c: char) -> bool {
 
 /// A run of prose with its leading and trailing joins kept, replaced by synthetic text of its middle's length times
 /// `prose_scale`, or of its middle's length for a heading.
-fn fill_prose(text: &str, fill: Fill, rng: &mut Rng, language: Language, prose_scale: usize) -> String {
+fn fill_prose(text: &str, fill: Fill, deck: &mut PhraseDeck<'_>, prose_scale: usize) -> String {
   let lead = &text[..text.len() - text.trim_start_matches(joins_run).len()];
   let rest = &text[lead.len()..];
   let middle = rest.trim_end_matches(joins_run);
@@ -247,18 +277,18 @@ fn fill_prose(text: &str, fill: Fill, rng: &mut Rng, language: Language, prose_s
     return text.to_string();
   }
   let generated = match fill {
-    Fill::Heading => heading(rng, language, chars),
-    _ => sentences(rng, language, chars * prose_scale),
+    Fill::Heading => heading(deck, chars),
+    _ => sentences(deck, chars * prose_scale),
   };
   format!("{lead}{generated}{trail}")
 }
 
 /// Sentences of the language, joined, until they reach `chars` characters. The text of at least `chars` characters
 /// comes first; the callers cut it to its length or trim its end.
-fn synthetic(rng: &mut Rng, language: Language, chars: usize) -> String {
+fn synthetic(deck: &mut PhraseDeck<'_>, chars: usize) -> String {
   let mut out = String::new();
   while out.chars().count() < chars {
-    let sentence = text::phrase(rng, language);
+    let sentence = deck.next();
     if !out.is_empty() && sentence.is_ascii() {
       out.push(' ');
     }
@@ -268,14 +298,14 @@ fn synthetic(rng: &mut Rng, language: Language, chars: usize) -> String {
 }
 
 /// Sentences of `chars` characters or a little more. The result carries no trailing punctuation: the run keeps its own.
-fn sentences(rng: &mut Rng, language: Language, chars: usize) -> String {
-  synthetic(rng, language, chars).trim_end_matches(|c: char| !c.is_alphanumeric()).to_string()
+fn sentences(deck: &mut PhraseDeck<'_>, chars: usize) -> String {
+  synthetic(deck, chars).trim_end_matches(|c: char| !c.is_alphanumeric()).to_string()
 }
 
 /// A heading of `chars` characters: the synthetic text cut to that length, at a word boundary when the cut splits a
 /// word.
-fn heading(rng: &mut Rng, language: Language, chars: usize) -> String {
-  let all = synthetic(rng, language, chars);
+fn heading(deck: &mut PhraseDeck<'_>, chars: usize) -> String {
+  let all = synthetic(deck, chars);
   let mut cut: String = all.chars().take(chars).collect();
   let splits_word = all.chars().nth(chars).is_some_and(char::is_alphanumeric);
   let word_end = cut.rfind(' ').filter(|_| splits_word);
@@ -283,4 +313,23 @@ fn heading(rng: &mut Rng, language: Language, chars: usize) -> String {
     cut.truncate(index);
   }
   cut.trim_end_matches(|c: char| !c.is_alphanumeric()).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+  use std::collections::HashSet;
+
+  use super::*;
+
+  #[test]
+  fn phrase_deck_draws_every_sentence_once_before_reshuffling() {
+    for language in [Language::English, Language::Mixed] {
+      let mut rng = Rng::new(42);
+      let mut deck = PhraseDeck::new(&mut rng, language);
+      let pool_size = text::EN_SENTENCES.len() + text::PAGE_EN_SENTENCES.len();
+      let drawn: Vec<&str> = (0..pool_size).map(|_| deck.next()).collect();
+      let unique: HashSet<&str> = drawn.iter().copied().collect();
+      assert_eq!(unique.len(), pool_size, "{language:?}: repeated a sentence before exhausting the pool");
+    }
+  }
 }

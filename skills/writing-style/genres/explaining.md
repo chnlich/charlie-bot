@@ -30,8 +30,9 @@ the reader knows. `reader_vocabulary` loads each list from its nested names and 
   - 残留缺口
   - 变化的量, 固定的量
   - Waiting on you
-- The reader knows general engineering and ML (PyTorch, SLURM, git, GPU architecture), the reader's own name, and the
-  established CharlieBot concepts:
+- The reader knows general engineering and ML (PyTorch, SLURM, git, GPU architecture), the public AI models and tools
+  that CharlieBot runs on, the reader's own name, and the established CharlieBot concepts:
+  - Claude, Claude Code, Haiku
   - CharlieBot
   - manager
   - worker

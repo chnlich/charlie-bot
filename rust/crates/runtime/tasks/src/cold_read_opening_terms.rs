@@ -178,9 +178,9 @@ fn masked_text(visible: &str, quotes: &[Quote]) -> String {
   masked
 }
 
-/// Whether a character can be part of a Latin term: a letter, a digit or a dash.
+/// Whether a character can be part of a Latin term: a letter, a digit, a dash or an underscore.
 fn is_term_char(c: char) -> bool {
-  c.is_ascii_alphanumeric() || DASHES.contains(&c)
+  c.is_ascii_alphanumeric() || DASHES.contains(&c) || c == '_'
 }
 
 /// The byte offsets where `term` stands as a whole word in `text`. A Latin term matches ignoring ASCII case, and no
@@ -223,9 +223,9 @@ fn known_spans(text: &str, known: &[String]) -> Vec<(usize, usize)> {
   spans
 }
 
-/// The Latin words of `text`: each run of letters, digits and dashes that holds a letter, where a dot or a colon
-/// between two letters or digits belongs to the word too, as in `23:02:15.289Z`. A run's edge dashes are not part of
-/// the word.
+/// The Latin words of `text`: each run of letters, digits and dashes that holds a letter, where a
+/// dot, a colon or an underscore between two letters or digits belongs to the word too, as in
+/// `23:02:15.289Z` and `im:message.group_msg`. A run's edge dashes are not part of the word.
 fn latin_words(text: &str) -> Vec<(usize, usize)> {
   let chars: Vec<(usize, char)> = text.char_indices().collect();
   let in_word = |index: usize| -> bool {
@@ -236,7 +236,9 @@ fn latin_words(text: &str) -> Vec<(usize, usize)> {
     let alphanumeric = |position: Option<usize>| {
       position.and_then(|position| chars.get(position)).is_some_and(|(_, next)| next.is_ascii_alphanumeric())
     };
-    (c == '.' || c == ':') && alphanumeric(index.checked_sub(1)) && alphanumeric(Some(index + 1))
+    (c == '.' || c == ':' || c == '_')
+      && alphanumeric(index.checked_sub(1))
+      && alphanumeric(Some(index + 1))
   };
   let mut words = Vec::new();
   let mut index = 0;

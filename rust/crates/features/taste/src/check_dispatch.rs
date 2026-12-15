@@ -153,7 +153,7 @@ fn render_spec(
       .iter()
       .enumerate()
       .map(|(index, answer)| {
-        format!("- A{} {} → {} ({})", index + 1, answer.question, answer.answer, paths::display(&answer.page))
+        format!("- A{} {} -> {} ({})", index + 1, answer.question, answer.answer, paths::display(&answer.page))
       })
       .collect::<Vec<_>>()
       .join("\n")
@@ -199,7 +199,7 @@ mod tests {
     assert!(spec.contains("- /synthetic/home/sessions/s1/plan_export_v1.html"));
     assert!(spec.contains(
       "### Items Checked\n- [F1] Which store?\n- [F2] Which label?\n- [S1] Which cache? yes\n### Earlier Answers\n- A1 \
-       Where do logs go? → stdout (/synthetic/home/sessions/s0/plan_export_v0.html)\n## Expected"
+       Where do logs go? -> stdout (/synthetic/home/sessions/s0/plan_export_v0.html)\n## Expected"
     ));
     assert!(!spec.contains("{page}") && !spec.contains("{items_list}") && !spec.contains("{earlier_answers}"));
     let none = render_spec(repo.path(), page, &open, &settled, &[]).unwrap();

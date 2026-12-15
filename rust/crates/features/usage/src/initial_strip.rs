@@ -25,12 +25,23 @@ pub(crate) struct InitialStrip {
 }
 
 /// The template global `ext_usage_initial`. It is registered live, so each `GET /` reads the panel again: `none` when
-/// the panel holds no provider (the strip stays hidden), else `{summary, json}`.
+/// the panel holds no provider (the strip stays hidden), else `{summary, json}`. The strip is an enhancement of the
+/// page, so a failed read hides it and never fails `GET /`.
 pub(crate) fn ext_usage_initial(_features: &FeatureContext) -> Result<TemplateValue, String> {
-  Ok(match initial_strip(panel(), UtcDateTime::now())? {
-    None => TemplateValue::from(()),
-    Some(strip) => TemplateValue::from_serialize(json!({"summary": strip.summary, "json": strip.payload})),
-  })
+  Ok(initial_value(initial_strip(panel(), UtcDateTime::now())))
+}
+
+/// The template value of one first-paint read: the strip's payload, or `none` (hidden) when the panel holds no
+/// provider or the read failed. A failure is logged with its real error text.
+fn initial_value(strip: Result<Option<InitialStrip>, String>) -> TemplateValue {
+  match strip {
+    Ok(None) => TemplateValue::from(()),
+    Ok(Some(strip)) => TemplateValue::from_serialize(json!({"summary": strip.summary, "json": strip.payload})),
+    Err(error) => {
+      tracing::error!(error = %error, "ext_usage_initial_failed");
+      TemplateValue::from(())
+    }
+  }
 }
 
 /// The first paint for the panel's providers at `now`, or `None` when the panel holds none.
@@ -527,6 +538,15 @@ mod tests {
     let error = render(providers.as_object().unwrap()).err().expect("the render fails");
 
     assert_eq!(error, "ext_usage: unknown bar_tone purple");
+  }
+
+  #[test]
+  fn a_failed_first_paint_read_hides_the_strip() {
+    let strip = InitialStrip { summary: "row".to_string(), payload: "{}".to_string() };
+
+    assert!(initial_value(Ok(None)).is_none(), "an empty panel hides the strip");
+    assert!(!initial_value(Ok(Some(strip))).is_none(), "a populated panel shows the strip");
+    assert!(initial_value(Err("ext_usage: a failed read".to_string())).is_none(), "a failed read hides the strip");
   }
 
   /// A quota account with no fetch of its own: the test writes its readings into the panel directly.

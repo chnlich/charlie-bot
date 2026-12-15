@@ -2,7 +2,8 @@
 //!
 //! The event fires once the response body has been sent or dropped. Its fields are `method`, the decoded
 //! `path` without the query string (the terminal WebSocket carries its credential there), `status`,
-//! `duration_ms`, `client` and `forwarded_for`. A failed request adds `error`, the failure's kind.
+//! `duration_ms`, `client` and `forwarded_for`. A failed request adds `error`, the failure's kind, and `detail`, the
+//! failure's text, so a render error names its cause in the access line.
 //! `client` is the TCP peer address. `forwarded_for` is the first `X-Forwarded-For` address, which the
 //! Tailscale Serve proxy sets to the browser's address, and `-` when the request reaches the server directly.
 //! The layer sits outside the auth gate, so the gate's refusals are logged too.
@@ -32,13 +33,13 @@ struct PendingEvent {
   started: Instant,
   client: String,
   forwarded_for: String,
-  error: Option<String>,
+  failure: Option<Failure>,
 }
 
 impl Drop for PendingEvent {
   fn drop(&mut self) {
     let duration_ms = duration_millis(self.started.elapsed());
-    match &self.error {
+    match &self.failure {
       None => tracing::info!(
         method = %self.method,
         path = %self.path,
@@ -48,14 +49,15 @@ impl Drop for PendingEvent {
         forwarded_for = %self.forwarded_for,
         "http_request"
       ),
-      Some(error) => tracing::info!(
+      Some(failure) => tracing::info!(
         method = %self.method,
         path = %self.path,
         status = self.status,
         duration_ms,
         client = %self.client,
         forwarded_for = %self.forwarded_for,
-        error = %error,
+        error = %failure.kind,
+        detail = %failure.detail,
         "http_request"
       ),
     }
@@ -106,7 +108,7 @@ pub async fn layer(request: Request, next: Next) -> Response {
     started,
     client,
     forwarded_for,
-    error: response.extensions().get::<Failure>().map(|failure| failure.kind.clone()),
+    failure: response.extensions().get::<Failure>().cloned(),
   };
   let (parts, body) = response.into_parts();
   Response::from_parts(parts, Body::new(LoggedBody { inner: body, _event: event }))
@@ -127,10 +129,14 @@ mod tests {
   use tracing::field::{Field, Visit};
 
   use charliebot_compat::forwarded::X_FORWARDED_FOR;
+  use charliebot_compat::responses;
 
   use super::layer;
   use crate::connection::ConnectionInfo;
   use crate::request_path;
+
+  /// The text a failed render's error carries: the template engine's message, not the variant name.
+  const RENDER_FAILURE: &str = "index.html: unknown filter `nope`";
 
   /// The `(name, value)` pairs of one event, in the order the event records them.
   type Recorded = Vec<(String, String)>;
@@ -174,6 +180,7 @@ mod tests {
   fn app() -> axum::Router {
     axum::Router::new()
       .route("/probe", get(|| async { "ok" }))
+      .route("/fail", get(|| async { responses::internal_error("TemplateError", RENDER_FAILURE.to_string()) }))
       .layer(axum::middleware::from_fn(layer))
       .layer(axum::middleware::from_fn(request_path::layer))
   }
@@ -210,5 +217,25 @@ mod tests {
       // The TCP peer keeps its own address; the forwarded header never reaches it.
       assert_eq!(field(event, "client"), "127.0.0.1", "event: {event:?}");
     }
+  }
+
+  #[tokio::test]
+  async fn a_failed_request_logs_its_failure_detail_beside_the_kind() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let _capture = install_events(Arc::new(Capture(Arc::clone(&events))));
+    let mut failing = request(None);
+    *failing.uri_mut() = "/fail".parse().expect("the path is a URI");
+
+    let response = app().oneshot(failing).await.expect("the route answers");
+    assert_eq!(response.status(), axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+    drop(response);
+
+    let events = events.lock().unwrap();
+    let access = events
+      .iter()
+      .find(|event| event.iter().any(|(name, value)| name == "path" && value == "/fail"))
+      .expect("the failed request logs an http_request event");
+    assert_eq!(field(access, "error"), "TemplateError", "event: {access:?}");
+    assert_eq!(field(access, "detail"), RENDER_FAILURE, "event: {access:?}");
   }
 }

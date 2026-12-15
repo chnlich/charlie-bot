@@ -11,7 +11,7 @@ use std::sync::Arc;
 use charliebot_core::event_types;
 use charliebot_services::FeatureContext;
 use charliebot_store::listener_files::{self, ListenerFile};
-use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
+use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::{ChatEvent, CompactValue, control_events};
 use serde_json::{Map, Value, json};
 
@@ -20,11 +20,6 @@ use crate::listener::sender_role::{SENDER_ROLE, SenderRole};
 use crate::listener::skip_log::{self, Refusal};
 use crate::thread_base::{ThreadAdapter, ThreadPlatform, ThreadReplyError};
 use crate::thread_message::ThreadMessage;
-
-/// The label a session's listener file carries: the session's group, or its name when the group is empty.
-pub fn listener_label(meta: &SessionMetadata) -> String {
-  meta.group.as_deref().filter(|group| !group.is_empty()).unwrap_or(&meta.name).to_string()
-}
 
 /// The profile home the listener files live under.
 pub fn home_of(features: &FeatureContext) -> Result<PathBuf, ThreadReplyError> {

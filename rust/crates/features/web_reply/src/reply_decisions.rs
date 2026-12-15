@@ -48,13 +48,13 @@ pub(crate) fn findings(readings: &[String], page_genre: PageGenreFn) -> anyhow::
 }
 
 /// The sentence, the kind and the link of one listed line: the link follows the line's last `|` as `LINK:`, and the kind
-/// follows the one before it as `KIND:`, which must name a judged kind.
+/// follows the one before it as `KIND:`, which must begin with a judged kind word, as in `KIND: other — reason`.
 fn sentence_kind_and_link(line: &str) -> anyhow::Result<(&str, &'static str, &str)> {
   let (rest, link) = line.rsplit_once('|').with_context(|| format!("decision line names no link: {line}"))?;
   let link = link.trim().strip_prefix("LINK:").with_context(|| format!("decision line has no LINK field: {line}"))?;
   let (sentence, kind) = rest.rsplit_once('|').with_context(|| format!("decision line names no kind: {line}"))?;
   let kind = kind.trim().strip_prefix("KIND:").with_context(|| format!("decision line has no KIND field: {line}"))?;
-  let kind = waiting_kind::judged_kind_of_token(kind)
+  let kind = waiting_kind::judged_kind_of_text(kind)
     .with_context(|| format!("decision line names no judged kind {:?}: {line}", kind.trim()))?;
   let sentence = sentence.trim().trim_start_matches(['-', '•']).trim();
   ensure!(!sentence.is_empty(), "decision line has no sentence: {line}");
@@ -80,9 +80,11 @@ mod tests {
 
   #[test]
   fn a_sentence_judged_other_is_a_finding_even_with_a_decision_page_link() {
-    let found = findings_of(&format!("{QUESTION} | KIND: other | LINK: {PLAN}"));
-    assert_eq!(found.len(), 1, "{found:?}");
-    assert!(found[0].contains("is judged other"), "{found:?}");
+    for kind in ["KIND: other", "KIND: other — the reason"] {
+      let found = findings_of(&format!("{QUESTION} | {kind} | LINK: {PLAN}"));
+      assert_eq!(found.len(), 1, "{kind}: {found:?}");
+      assert!(found[0].contains("is judged other"), "{kind}: {found:?}");
+    }
   }
 
   #[test]

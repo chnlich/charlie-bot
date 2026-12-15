@@ -71,30 +71,39 @@ pub(crate) enum Judgement {
   NoKind,
 }
 
-/// The kind that a cold read's answer judges: the one token its `KIND:` lines name, when that token is a judged kind.
-/// Lines that repeat the same kind judge it. `None` for an answer with no such line, with a token outside the judged
-/// kinds, or with lines that name different kinds.
+/// The kind that a cold read's answer judges: the one kind its `KIND:` lines name. Lines that repeat the same kind judge
+/// it. `None` for an answer with no such line, with a line that names no judged kind, or with lines that name different
+/// kinds.
 pub(crate) fn judged_kind(answer: &str) -> Option<&'static str> {
-  let mut tokens = answer.lines().filter_map(kind_token);
-  let token = tokens.next()?;
-  if tokens.any(|other| other != token) {
+  let mut kinds = answer.lines().filter_map(kind_text).map(judged_kind_of_text);
+  let kind = kinds.next()??;
+  kinds.all(|other| other == Some(kind)).then_some(kind)
+}
+
+/// The characters that may follow a kind word and set off the reason after it: the em dash, the en dash, the hyphen and
+/// the colon, in ASCII and full width.
+const KIND_SEPARATORS: [char; 5] = ['—', '–', '-', ':', '：'];
+
+/// The judged kind that a kind line's text names: `takeoff`, `user_action`, `review`, `open_cause` or `other`, with the
+/// code ticks around it. The kind word must end the text, or be followed by whitespace, a separator of `KIND_SEPARATORS`
+/// or a code tick; the free text after it gives the reason and does not change the kind. `None` for any other text.
+pub(crate) fn judged_kind_of_text(text: &str) -> Option<&'static str> {
+  let text = text.trim().trim_start_matches('`');
+  let word_end = text.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(text.len());
+  let (word, after) = text.split_at(word_end);
+  let after = after.trim_start_matches('`');
+  let ends_word = after.is_empty() || after.starts_with(|c: char| c.is_whitespace() || KIND_SEPARATORS.contains(&c));
+  if !ends_word {
     return None;
   }
-  judged_kind_of_token(token)
+  JUDGED_KINDS.into_iter().find(|kind| *kind == word)
 }
 
-/// The judged kind that a token names, with the code ticks around it trimmed: `takeoff`, `user_action`, `review`,
-/// `open_cause` or `other`. `None` for any other token.
-pub(crate) fn judged_kind_of_token(token: &str) -> Option<&'static str> {
-  let token = token.trim().trim_matches('`');
-  JUDGED_KINDS.into_iter().find(|kind| *kind == token)
-}
-
-/// The token that a line names after the `KIND:` label, for a line that starts with the label under any question number
+/// The text that a line gives after the `KIND:` label, for a line that starts with the label under any question number
 /// (`cold_read_answer::strip_any_question_label`).
-fn kind_token(line: &str) -> Option<&str> {
+fn kind_text(line: &str) -> Option<&str> {
   let rest = cold_read_answer::strip_any_question_label(line);
-  Some(rest.strip_prefix(KIND_LABEL)?.trim().trim_matches('`'))
+  Some(rest.strip_prefix(KIND_LABEL)?.trim())
 }
 
 /// Refuse a cold-read answer that names no single judged kind, so that no record is stored without a judgement. The
@@ -176,10 +185,32 @@ mod tests {
   fn a_judged_kind_is_the_kind_that_the_kind_lines_name() {
     assert_eq!(judged_kind("Options are deploy or wait.\nKIND: takeoff"), Some(TAKEOFF));
     assert_eq!(judged_kind("KIND: `other`"), Some(OTHER));
+    assert_eq!(judged_kind("KIND: other"), Some(OTHER));
+    assert_eq!(judged_kind("KIND: other — reason"), Some(OTHER), "a reason after an em dash");
+    assert_eq!(judged_kind("KIND: takeoff - reason"), Some(TAKEOFF), "a reason after a hyphen");
     assert_eq!(judged_kind("KIND: takeoff\n**(9)** KIND: takeoff"), Some(TAKEOFF), "a repeated line of the same kind");
+    assert_eq!(
+      judged_kind("KIND: takeoff\n**(9)** KIND: takeoff — reason"),
+      Some(TAKEOFF),
+      "a repeated kind with a reason"
+    );
     assert_eq!(judged_kind("The page is clear. No kind line here."), None, "an answer with no kind line");
     assert_eq!(judged_kind("KIND: takeoff\nKIND: review"), None, "an answer whose kind lines name two kinds");
+    assert_eq!(judged_kind("KIND: other — reason\nKIND: takeoff"), None, "a reason does not join two kinds");
     assert_eq!(judged_kind("KIND: wording_choice"), None, "a token outside the judged kinds");
+    assert_eq!(judged_kind("KIND: banana — reason"), None, "a word outside the judged kinds, with a reason");
+    assert_eq!(judged_kind("KIND: others"), None, "a word that only starts with a kind is not that kind");
+    assert_eq!(judged_kind("KIND: takeoffs — reason"), None, "a longer word that starts with a kind");
+  }
+
+  #[test]
+  fn every_judged_kind_takes_a_reason_after_each_separator() {
+    for kind in JUDGED_KINDS {
+      for separator in ["—", "–", "-", ":", "："] {
+        let line = format!("9. KIND: {kind} {separator} the reason");
+        assert_eq!(judged_kind(&line), Some(kind), "{line:?}");
+      }
+    }
   }
 
   #[test]

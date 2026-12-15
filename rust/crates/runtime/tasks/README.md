@@ -345,8 +345,9 @@ Behavior notes:
 
 ## Tests
 
-`tests/prompt_snapshot_golden.rs` compares the 20-case golden matrix (`fixtures/prompt_snapshot_golden.json`) byte for
-byte, with each `prompt_hash` and `char_count`, and the damaged-snapshot error texts. `tests/task_prompts.rs` covers the
+`tests/prompt_snapshot_golden.rs` checks the block order of the manager, worker, review, verify and cold-read contracts,
+and that a stored snapshot whose `prompt_hash`, `char_count` or block `body_ref` does not match its content is refused.
+It compares no prompt text, so a wording edit does not change it. `tests/task_prompts.rs` covers the
 task-tree and run-context cases over a temporary store; the staged-memory case is not covered. Unit tests cover the
 verify trailer, the worker prompt loader, the review steps and the snapshot dedup and hash.
 

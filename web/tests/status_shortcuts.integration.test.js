@@ -13,6 +13,8 @@
 // - a click that is not undone sends one message in the Status click format: the header, the reference line that names
 //   the target, the label line and the request line. Item clicks name the item; Consolidate names the whole list;
 //   Update names the status;
+// - the Status tab's count holds the open own items: an answered item leaves it and the badge hides at zero; an accepted
+//   Reply drops it before the next status read, and a failed send keeps it;
 // - an item's sent mark is the server's `sent` field: the button is replaced by "<label> sent · <age>";
 // - Consolidate and Update read "<label> sent" until the list or the Now they were sent with changes, and a reload
 //   brings back the plain buttons;
@@ -52,6 +54,7 @@ const CHILD = 'child-session';
 const SINCE = '2026-11-19T08:00:00Z';
 // The item ids the server derives from each item's text, context and link.
 const OWN_ID = 'b10818d6144c1e88';
+const SECOND_OWN_ID = '5a1f0c3e9b7d2e48';
 const CHILD_ID = 'ea29d443a033f88a';
 const REVISED_ID = '0123456789abcdef';
 const PAGE_PATH = '/chat';
@@ -74,7 +77,9 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 // The status read's answer: the parent's own item, and its one child's item. A fresh copy per page, so a check may
 // change the copy the page reads without touching another check.
-function statusFixture({sent = null, ownText = 'Own decision', shownAgo = {days: 1, exact: true}} = {}) {
+function statusFixture({
+  sent = null, ownText = 'Own decision', shownAgo = {days: 1, exact: true}, twoOwn = false,
+} = {}) {
   // The server always writes shown_since, so the item shows its age; the link gives the item its Open link.
   const own = {
     text: ownText, context: 'Own context', link: '/chat', since: SINCE, item_id: OWN_ID, answered: false,
@@ -83,6 +88,13 @@ function statusFixture({sent = null, ownText = 'Own decision', shownAgo = {days:
   if (sent !== null) {
     own.sent = {label: sent.label, at: new Date(Date.now() - sent.minutesAgo * 60000 - 5000).toISOString()};
   }
+  const waiting = [own];
+  if (twoOwn) {
+    waiting.push({
+      text: 'Second decision', context: 'Second context', link: '/chat', since: SINCE, item_id: SECOND_OWN_ID,
+      answered: false, shown_since: own.shown_since, since_exact: true,
+    });
+  }
   return {
     session_id: PARENT,
     own_task_state: 'open',
@@ -90,7 +102,7 @@ function statusFixture({sent = null, ownText = 'Own decision', shownAgo = {days:
       goal: null,
       now: 'Waiting for the review',
       remaining: [],
-      waiting: [own],
+      waiting,
       updated_at: '2026-11-19T08:05:00Z',
     },
     descendants: [{
@@ -113,6 +125,7 @@ function pageHtml({mobile, status}) {
 <title>Status shortcuts</title>
 <link rel="stylesheet" href="/static/css/tailwind.css">
 <link rel="stylesheet" href="/static/css/styles.css"></head><body>
+<span id="status-waiting-count" class="hidden"></span>
 <div class="flex" style="height:100vh">
   <aside id="sidebar" class="flex-shrink-0" style="width:320px"></aside>
   <div id="resize-handle" class="resize-handle"></div>
@@ -137,6 +150,8 @@ function pageHtml({mobile, status}) {
   };
   window.fetch = async (url, options = {}) => {
     if (String(url).startsWith('/api/internal/web/status')) {
+      // A check holds the read while window.__holdStatus is set, so the page's state before the read is observable.
+      if (window.__holdStatus) await window.__holdStatus;
       return {ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(status))};
     }
     if (String(url).startsWith('/api/chat/')) {
@@ -206,10 +221,10 @@ async function openPage(cdp, url) {
   return page;
 }
 
-// Waits until the status read has answered and the own item's checkbox is on the page.
-async function waitForCheckbox(page) {
-  const ready = 'document.querySelectorAll("[data-waiting-item] [data-done-check]").length === 1';
-  await until(() => page.evaluate(ready), 'the own done checkbox');
+// Waits until the status read has answered and each own item's checkbox is on the page.
+async function waitForCheckbox(page, count) {
+  const ready = `document.querySelectorAll("[data-waiting-item] [data-done-check]").length === ${count}`;
+  await until(() => page.evaluate(ready), 'the own done checkboxes');
 }
 
 // The window a check runs at unless it names one: a desktop window or a phone, each with its input mode. A window is a
@@ -228,9 +243,9 @@ function inputProfile() {
 // stub's layout, and `viewport` the window the page is laid out at: a window size of dev/window-sizes.json, whose input
 // profile is applied and checked before the panel opens.
 async function withStatusPanel(check, {
-  mobile = false, sent = null, ownText = 'Own decision', viewport = null, shownAgo = undefined,
+  mobile = false, sent = null, ownText = 'Own decision', viewport = null, shownAgo = undefined, twoOwn = false,
 } = {}) {
-  const status = statusFixture({sent, ownText, shownAgo});
+  const status = statusFixture({sent, ownText, shownAgo, twoOwn});
   const size = viewport || (mobile ? PHONE_VIEWPORT : DESKTOP_VIEWPORT);
   const {server, base} = await serve(pageHtml({mobile, status}));
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'status-shortcuts-chrome-'));
@@ -243,7 +258,7 @@ async function withStatusPanel(check, {
     await applyInputProfile(send, size);
     await checkInputProfile(send, size);
     await page.evaluate('window.__status.openSessionStatusPanel({id: ' + JSON.stringify(PARENT) + '})');
-    await waitForCheckbox(page);
+    await waitForCheckbox(page, twoOwn ? 2 : 1);
     return await check(page);
   } finally {
     if (chrome) stopChrome(chrome);
@@ -414,7 +429,7 @@ test('Consolidate names the whole list; its sent mark clears with the list; a re
     assert.equal((await page.evaluate('window.__posts')).length, 2, 'a second click sends a second message');
     await reloadPage(page);
     await page.evaluate('window.__status.openSessionStatusPanel({id: ' + JSON.stringify(PARENT) + '})');
-    await waitForCheckbox(page);
+    await waitForCheckbox(page, 1);
     assert.deepEqual(await buttonState(page, LIST, 'Consolidate'), {text: 'Consolidate', disabled: false},
       'a reload brings back the plain button');
   });
@@ -581,6 +596,8 @@ test('a reply whose send fails keeps its box open with the text and says why; a 
     await clickButton(page, REPLY_BOX, 'Send');
     await sleep(200);
     assert.equal(await replyText(page), 'Keep me', 'the box is open with its text after an HTTP failure');
+    assert.equal(await page.evaluate('document.querySelector("[data-waiting-item] [data-done-check]").checked'), false,
+      'the item stays open after a failed send');
     assert.equal(await page.evaluate('document.querySelector("[data-shortcut-notice]").textContent'),
       'Not sent: HTTP 500', 'the notice names the failure, as a failed shortcut send does');
 
@@ -601,6 +618,83 @@ test('a reply whose send fails keeps its box open with the text and says why; a 
     assert.equal(posts.at(-1).body.content, replyMessage(OWN_REFERENCE, 'Keep me'),
       'the retry sends the same message');
   });
+});
+
+test('an accepted Reply closes its item on the page before the status read that follows it', async () => {
+  await withStatusPanel(async (page) => {
+    await openReplyBox(page);
+    await typeReply(page, 'Yes, take it');
+    await page.evaluate(`(() => {
+      window.__holdStatus = new Promise((release) => { window.__releaseStatus = release; });
+    })()`);
+    await clickButton(page, REPLY_BOX, 'Send');
+    await sleep(200);
+    assert.equal(await page.evaluate('window.__posts.length'), 1, 'the reply posts');
+
+    const box = 'document.querySelector("[data-waiting-item] [data-done-check]")';
+    assert.equal(await page.evaluate(`${box}.checked`), true, 'the box is checked before the next status read');
+    assert.equal(await page.evaluate(`${box}.disabled`), true, 'the box is disabled before the next status read');
+    assert.equal(await page.evaluate('document.querySelector("[data-sent-mark]").textContent'),
+      'Reply sent · just now', 'the item carries the Reply sent mark');
+    assert.equal(await buttonState(page, ITEM_BUTTONS, 'Reply'), null, 'the sent mark replaces the Reply button');
+
+    // The server's read then answers the item closed, and the release lets that read through.
+    await page.evaluate(`status.web_status.waiting[0].answered = true;
+      status.web_status.waiting[0].sent = {label: 'Reply', at: new Date().toISOString()};
+      window.__holdStatus = null; window.__releaseStatus()`);
+    await sleep(200);
+    assert.equal(await page.evaluate(`${box}.checked`), true, 'the status read that follows keeps the item closed');
+    assert.equal(await page.evaluate('document.querySelector("[data-sent-mark]").textContent'),
+      'Reply sent · just now', 'the read keeps the Reply sent mark');
+  });
+});
+
+test('the Status tab count holds the open own items: an answered item leaves it, and the badge hides at zero', async () => {
+  await withStatusPanel(async (page) => {
+    const count = 'document.getElementById("status-waiting-count")';
+    assert.equal(await page.evaluate(`${count}.textContent`), '2', 'both open own items are counted');
+
+    await page.evaluate(`status.web_status.waiting[0].answered = true; window.__status.refreshSessionStatusPanel()`);
+    await sleep(200);
+    assert.equal(await page.evaluate(`${count}.textContent`), '1', 'the answered item leaves the count');
+    assert.equal(await page.evaluate(`${count}.classList.contains("hidden")`), false,
+      'the badge stays shown while one item is open');
+
+    await page.evaluate(`status.web_status.waiting[1].answered = true; window.__status.refreshSessionStatusPanel()`);
+    await sleep(200);
+    assert.equal(await page.evaluate(`${count}.classList.contains("hidden")`), true,
+      'the badge hides when every own item is answered');
+    assert.equal(await page.evaluate(`${count}.textContent`), '', 'the hidden badge holds no count');
+  }, {twoOwn: true});
+});
+
+test('a Reply the page accepts drops the Status tab count before the next status read; a failed send keeps it', async () => {
+  await withStatusPanel(async (page) => {
+    const count = 'document.getElementById("status-waiting-count").textContent';
+    assert.equal(await page.evaluate(count), '2', 'both open own items are counted');
+
+    await page.evaluate('window.__postStatus = 500');
+    await openReplyBox(page);
+    await typeReply(page, 'Keep me');
+    await clickButton(page, REPLY_BOX, 'Send');
+    await sleep(200);
+    assert.equal(await page.evaluate(count), '2', 'a failed send keeps the count');
+
+    await page.evaluate(`(() => {
+      window.__postStatus = null;
+      window.__holdStatus = new Promise((release) => { window.__releaseStatus = release; });
+    })()`);
+    await clickButton(page, REPLY_BOX, 'Send');
+    await sleep(200);
+    assert.equal(await page.evaluate(count), '1', 'the accepted Reply drops the count before the status read');
+
+    // The server's read then answers the replied item closed, and the release lets that read through.
+    await page.evaluate(`status.web_status.waiting[0].answered = true;
+      status.web_status.waiting[0].sent = {label: 'Reply', at: new Date().toISOString()};
+      window.__holdStatus = null; window.__releaseStatus()`);
+    await sleep(200);
+    assert.equal(await page.evaluate(count), '1', 'the status read that follows keeps the count');
+  }, {twoOwn: true});
 });
 
 test('a Status refresh while the box has the focus keeps its text, cursor and selection; blur runs the held redraw', async () => {

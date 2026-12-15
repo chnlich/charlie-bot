@@ -5,13 +5,16 @@
 // carries Update. Every label and request sentence comes from the shortcut table (reply_shortcuts.js), read per target,
 // so this file writes no sentence. A click waits the five-second undo window, then posts one click message to the
 // session: the header, a reference line that names the target (one item, the whole list or the status), and two answer
-// lines, the button's label and its request. The server marks an item sent when its latest click carries another
-// label. The Done click of the ✓ box uses this file's undo window and post too, so every Status click takes one path.
+// lines, the button's label and its request. The server marks an item answered by its Done or Reply click and
+// sent by its click record; a Done or Reply record stays through a click that closes nothing. A Reply also closes its
+// item on the page at once (finishReply). The Done click of the ✓ box uses this file's undo window and post too, so
+// every Status click takes one path.
 // A primary press on a strip's Undo holds that click's send while the press is down, and the send goes out once the
 // press ends if the window has closed (followPress, startUndoableSend).
 //
 // Reply is the one control that takes a typed answer. Its box opens under the item, and Send posts at once through the
-// same post: the label Reply, then the typed text as the answer. A reply has no undo window.
+// same post: the label Reply, then the typed text as the answer. A reply has no undo window. An accepted reply closes
+// its item, and a failed one leaves the item open with its text in the box.
 //
 // The status panel (chat/status-panel.js) draws these controls through the calls below and redraws through the hooks
 // it wires. A Consolidate or Update sent mark lives in the open page only, so a reload brings back plain buttons.
@@ -452,7 +455,7 @@
   }
 
   // The Reply control of one own item: its button, greyed while its box is open or its post is under way, or the sent
-  // mark of a reply that went out. The mark replaces the button until another click of the item replaces the mark.
+  // mark of a reply that went out. The mark replaces the button until the item's click record changes.
   function replyControl(sessionId, item) {
     if (item.sent && item.sent.label === REPLY_LABEL) return sentMark(REPLY_LABEL, item.sent.at);
     const key = buttonKey(sessionId, 'item', item.item_id, REPLY_LABEL);
@@ -477,7 +480,7 @@
 
   // Send: the message posts at once, with no undo window, and the post starts before this returns. The box closes and
   // its Reply button greys until the post settles. A failed post reopens the box with its text and leaves a notice. A
-  // post that lands reads the status again, so the item shows its Reply sent mark.
+  // post that lands closes the item on the page at once, then reads the status again.
   function sendReply(key) {
     const draft = replyDrafts.get(key);
     // A box that Escape or Cancel closed while a held press kept it on screen has no draft: its text is discarded, so
@@ -495,13 +498,15 @@
   }
 
   // The reply's post settled. A failure puts the draft back, so the box reopens with its text, and leaves a notice.
-  // A post that landed reads the status again, and the Reply button stays greyed until that read has applied.
+  // A post that landed closes the item at once, then reads the status again; the Reply button stays greyed until that
+  // read has applied.
   async function finishReply(key, draft, postError) {
     if (postError) {
       replyDrafts.set(key, draft);
       replyFocusKey = key;
       notices.set(key, 'Not sent: ' + postError.message);
     } else {
+      hooks.markReplied(draft.sessionId, draft.item.item_id);
       await hooks.refresh();
     }
     replySending.delete(key);
@@ -601,8 +606,8 @@
     return openStrips((entry) => entry.kind === kind && entry.sessionId === sessionId);
   }
 
-  // The status panel's wiring: its redraw; its status read, which resolves once the read has applied; and the release
-  // that runs a redraw held for a reply box once the box loses the focus.
+  // The status panel's wiring: its redraw; its status read, which resolves once the read has applied; the release that
+  // runs a redraw held for a reply box once the box loses the focus; and the close of a replied item on the page.
   function wire(panelHooks) {
     hooks = panelHooks;
   }

@@ -17,6 +17,7 @@
 // the Status click's undo window and post, and each item's reply box live in chat/status-shortcuts.js. This file draws
 // them through short calls and hands that module its redraw, its status read and its release of a held redraw through
 // StatusShortcuts.wire. A redraw waits while a press on the panel or a reply box's typing holds it (isPanelHeld).
+// An accepted Reply closes its item on the page at once (markRepliedItem), before the status read that follows it.
 (function() {
   const Chat = globalThis.Chat;
 
@@ -372,6 +373,18 @@
     renderPanel();
   }
 
+  // An accepted Reply closes its item on this page at once: the item reads answered and carries the Reply sent mark, so
+  // its box is checked and the session's sidebar mark drops before the status read that follows the post. That read
+  // replaces this view with the server's status.
+  function markRepliedItem(sessionId, itemId) {
+    if (sessionId !== panelSessionId || !panelStatus) return;
+    const item = panelStatus.waiting.find((candidate) => candidate.item_id === itemId);
+    if (!item) return;
+    item.answered = true;
+    item.sent = {label: 'Reply', at: new Date().toISOString()};
+    renderPanel();
+  }
+
   // The notice a click left on one own stored item, or null.
   function itemNotice(sessionId, itemId) {
     const notice = itemNotices.get(doneKey(sessionId, itemId));
@@ -674,13 +687,15 @@
     globalThis.Sidebar.reportWaitingCheckState(panelSessionId, hasUncheckedWaiting());
   }
 
-  // The toggle option's waiting count holds this session's own stored Waiting on you
-  // items. A child session's waiting items show in the Status view's child rows. Hidden at 0 and when
-  // the page shows no manager session.
+  // The toggle option's waiting count holds this session's own stored Waiting on you items whose done box does not read
+  // checked (itemChecked, the rule the box and the sidebar mark follow). A child session's waiting items show in the
+  // Status view's child rows. Hidden at 0 and when the page shows no manager session.
   function renderWaitingBadge() {
     const badge = document.getElementById(BADGE_ID);
     if (!badge) return;
-    const count = panelSessionId && panelStatus ? panelStatus.waiting.length : 0;
+    const count = panelSessionId && panelStatus
+      ? panelStatus.waiting.filter((item) => !itemChecked(panelSessionId, item.item_id, item.answered)).length
+      : 0;
     badge.textContent = count ? String(count) : '';
     badge.classList.toggle('hidden', !count);
   }
@@ -791,7 +806,12 @@
     refreshSessionStatusPanel();
   });
 
-  StatusShortcuts.wire({render: renderPanel, refresh: refreshSessionStatusPanel, release: scheduleHeldRedraw});
+  StatusShortcuts.wire({
+    render: renderPanel,
+    refresh: refreshSessionStatusPanel,
+    release: scheduleHeldRedraw,
+    markReplied: markRepliedItem,
+  });
 
   Chat.wire({
     openSessionStatusPanel,

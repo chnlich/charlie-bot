@@ -43,10 +43,10 @@
   .callout{background:rgba(88,166,255,.08);border:1px solid #b6d3f2;border-left:3px solid var(--acc);border-radius:8px;padding:11px 14px;margin:14px 0;font-size:12.5px;color:#1c3f66}
   .callout p{margin:0}
   .callout.warn{background:rgba(210,153,34,.08);border-color:#e6d09b;border-left-color:var(--amb);color:#6b4e00}
-  .flow{display:flex;flex-wrap:wrap;align-items:center;gap:6px;background:var(--panel);border:1px solid var(--bd);border-radius:9px;padding:13px;margin:6px 0 0;font-size:12.5px}
-  .flow .b{background:var(--panel2);border:1px solid var(--bd);border-radius:6px;padding:5px 9px;font-family:var(--mono);font-size:11.5px;white-space:normal;overflow-wrap:anywhere}
-  .flow .b.n{border-color:var(--grn);color:#187f37}
-  .flow .ar{color:var(--mut)}
+  figure.drawn{margin:6px 0 0;background:var(--panel);border:1px solid var(--bd);border-radius:9px;padding:13px}
+  svg.wide,svg.narrow{display:block;width:100%;height:auto}
+  svg.narrow{display:none}
+  @media(max-width:700px){svg.wide{display:none}svg.narrow{display:block}}
   .fork{background:var(--panel);border:1px solid var(--bd);border-left:3px solid var(--amb);border-radius:8px;padding:12px 15px;margin:12px 0}
   .fork .q{font-weight:600;margin:0 0 4px}
   .fork .fn{display:inline-flex;width:20px;height:20px;border-radius:6px;background:var(--amb);color:#ffffff;font-size:11.5px;font-weight:700;align-items:center;justify-content:center;margin-right:9px;vertical-align:-3px}
@@ -117,8 +117,8 @@
                     components involved. Every current-reality claim carries a checkable source anchor.
                     Supporting background and extended evidence follow the canonical Length contract.
       3. High Level Solution: the overall mechanism, component relationships, data flow, state ownership,
-                    and the high-level observable contract the user judges. Include one figure and one worked example
-                    the reader can check by hand.
+                    and the high-level observable contract the user judges. Include one drawn figure that shows the
+                    change, and one worked example the reader can check by hand.
                     Supporting detail belongs in 4.2 and follows the canonical Length contract.
                     Before p.non-goals, High Level Solution carries one p.added-state paragraph outside every fold.
                     It names each piece of state the design adds (prompts/manager_workflows.md, Design) with the reason
@@ -193,7 +193,7 @@
                     conclusion imported from an earlier plan, run, comment, or review in the current plan and
                     anchor it directly to stable, checkable evidence.
       Shared blocks: p, ul/li, ol/li, blockquote, pre, table, and td are comment-friendly text blocks;
-      div.callout highlights a note (.warn for amber); div.flow with span.b and span.ar sketches a data flow;
+      div.callout highlights a note (.warn for amber); figure.drawn holds a wide and a narrow SVG of one data flow;
       div.meta > span.mtag gives small metadata chips near the top of a plan.
     -->
     <!-- Proposed rule text: text a delivery adds to a prompt, skill, task spec or prompt constant in code. -->
@@ -213,17 +213,36 @@
     <section class="plan-section">
       <h2><span class="n nb">3</span> High Level Solution</h2>
       <p>Add a read-only <code>charliebot triggers list</code> command that resolves the current session, loads its trigger records through the existing manager, and formats them for inspection. Trigger files remain the single source of truth in their existing persisted format; the command owns no state.</p>
-      <div class="flow">
-        <span class="b">sessions/{id}/triggers/*.json</span><span class="ar"><svg class="cb-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-  <path d="M5 12h14" />
-  <path d="m12 5 7 7-7 7" />
-</svg></span>
-        <span class="b n">triggers list</span><span class="ar"><svg class="cb-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-  <path d="M5 12h14" />
-  <path d="m12 5 7 7-7 7" />
-</svg></span>
-        <span class="b">one row per trigger</span>
-      </div>
+      <figure class="drawn">
+        <svg class="wide" viewBox="0 0 960 120" role="img" aria-label="Trigger files in sessions/{id}/triggers are read by the new triggers list command, which prints one row per trigger">
+          <defs><marker id="pl-ah-w" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" fill="#5b6774"/></marker></defs>
+          <g fill="#1b2430" font-size="14">
+            <rect x="0" y="22" width="270" height="76" rx="8" fill="#eef1f5" stroke="#d9dfe6"/>
+            <text x="135" y="66" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" text-anchor="middle">sessions/{id}/triggers/*.json</text>
+            <line x1="280" y1="60" x2="335" y2="60" stroke="#5b6774" stroke-width="2" marker-end="url(#pl-ah-w)"/>
+            <rect x="345" y="22" width="270" height="76" rx="8" fill="#ffffff" stroke="#187f37" stroke-width="2"/>
+            <text x="480" y="58" font-weight="650" text-anchor="middle">triggers list</text>
+            <text x="480" y="80" font-size="12" fill="#187f37" text-anchor="middle">new, read-only</text>
+            <line x1="625" y1="60" x2="680" y2="60" stroke="#5b6774" stroke-width="2" marker-end="url(#pl-ah-w)"/>
+            <rect x="690" y="22" width="270" height="76" rx="8" fill="#eef1f5" stroke="#d9dfe6"/>
+            <text x="825" y="66" text-anchor="middle">one row per trigger</text>
+          </g>
+        </svg>
+        <svg class="narrow" viewBox="0 0 334 246" role="img" aria-label="Trigger files in sessions/{id}/triggers are read by the new triggers list command, which prints one row per trigger">
+          <defs><marker id="pl-ah-n" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" fill="#5b6774"/></marker></defs>
+          <g fill="#1b2430" font-size="14">
+            <rect x="17" y="0" width="300" height="56" rx="8" fill="#eef1f5" stroke="#d9dfe6"/>
+            <text x="167" y="33" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" text-anchor="middle">sessions/{id}/triggers/*.json</text>
+            <line x1="167" y1="56" x2="167" y2="92" stroke="#5b6774" stroke-width="2" marker-end="url(#pl-ah-n)"/>
+            <rect x="17" y="94" width="300" height="56" rx="8" fill="#ffffff" stroke="#187f37" stroke-width="2"/>
+            <text x="167" y="116" font-weight="650" text-anchor="middle">triggers list</text>
+            <text x="167" y="136" font-size="12" fill="#187f37" text-anchor="middle">new, read-only</text>
+            <line x1="167" y1="150" x2="167" y2="186" stroke="#5b6774" stroke-width="2" marker-end="url(#pl-ah-n)"/>
+            <rect x="17" y="188" width="300" height="56" rx="8" fill="#eef1f5" stroke="#d9dfe6"/>
+            <text x="167" y="221" text-anchor="middle">one row per trigger</text>
+          </g>
+        </svg>
+      </figure>
       <p class="added-state">Added state: none.</p>
       <p class="non-goals">Non-goals: trigger scheduling and persistence.</p>
     </section>

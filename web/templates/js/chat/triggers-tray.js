@@ -85,5 +85,6 @@
     togglePendingTriggersTray,
     expandPendingTriggersTray,
     trayCancelClick,
+    loadPendingTriggersTray: load,
   }, {});
 })();

@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use charliebot_agents::gh_wrapper::stub_environment;
 use charliebot_backends::drivers::claude_code::login_dirs;
-use charliebot_services::test_home::features_at;
+use charliebot_services::test_home::{self, features_at};
 use charliebot_services::{FeatureContext, HookError, Late, RuntimeHooks};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
 use charliebot_store::run_records::{RunKind, RunRecord};
@@ -49,7 +49,7 @@ pub fn features_with(
   register: impl FnOnce(&mut RuntimeHooks) -> Result<(), HookError>,
 ) -> Arc<FeatureContext> {
   std::fs::create_dir_all(home).unwrap();
-  std::fs::write(home.join("config.yaml"), config_body).unwrap();
+  std::fs::write(home.join("config.yaml"), test_home::config_with_workspace(home, config_body)).unwrap();
   let mut hooks = RuntimeHooks::new();
   crate::test_support::empty_memory::register(&mut hooks).expect("the memory entries reader registers");
   register(&mut hooks).expect("the fixture packages register");

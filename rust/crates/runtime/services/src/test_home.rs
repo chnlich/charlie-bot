@@ -19,6 +19,15 @@ use crate::runtime_services::RuntimeServices;
 use crate::startup_stop::StartupStop;
 use crate::templating::Templating;
 
+/// The text of a synthetic home's config.yaml: `body`, then `paths.workspace_dirs` naming `home/workspace`. That
+/// directory is created empty, so a scan of the workspace reads no repository of the host. Without the entry the config
+/// takes the default `~/workspace`, which the test process would read from whichever host runs it.
+pub fn config_with_workspace(home: &Path, body: &str) -> String {
+  let workspace = home.join("workspace");
+  std::fs::create_dir_all(&workspace).expect("the synthetic workspace directory is created");
+  format!("{body}\npaths:\n  workspace_dirs:\n  - '{}'\n", workspace.display())
+}
+
 /// The feature context over `home`, whose repo root is the home itself. The config is loaded now, so an invalid home
 /// panics here.
 pub fn features_over(home: &Path, hooks: Arc<RuntimeHooks>) -> Arc<FeatureContext> {

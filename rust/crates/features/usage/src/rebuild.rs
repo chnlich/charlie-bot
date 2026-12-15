@@ -69,8 +69,9 @@ fn rewrite_native_runs(
       .ok_or_else(|| anyhow!("origin {origin} of {record_id} is missing"))?;
     let records = run_file_records(&path, config, registry, &mut live, &mut conversations, ledger)
       .with_context(|| format!("rebuilding {record_id} from {origin}"))?;
-    let [record] = <[StoredRecord; 1]>::try_from(records)
-      .map_err(|records| anyhow!("origin {origin} of {record_id} yields {} run records, not one", records.len()))?;
+    let [record] = <[StoredRecord; 1]>::try_from(records).map_err(|records| {
+      anyhow!("origin {origin} of {record_id} yields {} run records, not one", records.len())
+    })?;
     if record.record_id != record_id {
       bail!("origin {origin} yields record {}, not {record_id}", record.record_id);
     }

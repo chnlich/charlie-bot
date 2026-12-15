@@ -21,7 +21,10 @@ const TRIGGER_NAMES: [&str; 5] = [
 fn recorded_usage_ledger_schema_and_repair_results_match_rust() {
   let fixture = fixture();
   assert_eq!(fixture["source"]["base_commit"], "a572e7ca71858d9ba52f0abc2726fa44213210ac");
-  assert_eq!(fixture["python_helper_error"], "AttributeError: 'UsageLedger' object has no attribute 'model_rows'");
+  assert_eq!(
+    fixture["python_helper_error"],
+    "AttributeError: 'UsageLedger' object has no attribute 'model_rows'"
+  );
 
   let temp = tempdir().unwrap();
   let python_path = temp.path().join("python.sqlite3");
@@ -32,8 +35,10 @@ fn recorded_usage_ledger_schema_and_repair_results_match_rust() {
   assert_eq!(before, fixture["python_created_snapshot"]);
 
   let rust_path = temp.path().join("rust.sqlite3");
-  let output =
-    Command::new(env!("CARGO_BIN_EXE_usage-fixture")).args(["fill", rust_path.to_str().unwrap()]).output().unwrap();
+  let output = Command::new(env!("CARGO_BIN_EXE_usage-fixture"))
+    .args(["fill", rust_path.to_str().unwrap()])
+    .output()
+    .unwrap();
   assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
   let rust_before = trigger_and_aggregate(&rust_path);
   UsageLedger::open(&rust_path).unwrap().close().unwrap();
@@ -75,10 +80,16 @@ fn write_database(fixture: &Value, path: &Path, temp_root: &Path) {
   let connection = Connection::open(path).unwrap();
   let rooted = temp_root.join("sessions/log.jsonl").to_string_lossy().into_owned();
   connection
-    .execute("UPDATE usage SET origin = ?1 WHERE origin = '$TMPROOT/sessions/log.jsonl'", params![rooted])
+    .execute(
+      "UPDATE usage SET origin = ?1 WHERE origin = '$TMPROOT/sessions/log.jsonl'",
+      params![rooted],
+    )
     .unwrap();
   connection
-    .execute("UPDATE captured_files SET path = ?1 WHERE path = '$TMPROOT/sessions/log.jsonl'", params![rooted])
+    .execute(
+      "UPDATE captured_files SET path = ?1 WHERE path = '$TMPROOT/sessions/log.jsonl'",
+      params![rooted],
+    )
     .unwrap();
 }
 
@@ -112,7 +123,9 @@ fn sql_value(value: rusqlite::types::Value) -> Value {
     rusqlite::types::Value::Integer(value) => json!(value),
     rusqlite::types::Value::Real(value) => json!(value),
     rusqlite::types::Value::Text(value) => Value::String(value),
-    rusqlite::types::Value::Blob(value) => Value::Array(value.into_iter().map(|byte| json!(byte)).collect()),
+    rusqlite::types::Value::Blob(value) => {
+      Value::Array(value.into_iter().map(|byte| json!(byte)).collect())
+    }
   }
 }
 

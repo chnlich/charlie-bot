@@ -44,8 +44,15 @@ fn run_usage_ledger(context: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::
       capture_into_default_ledger(config.as_ref(), context_for_capture.hooks.as_ref())
     })
     .await??;
-    let summary = written.iter().map(|(source, count)| format!("{source} {count}")).collect::<Vec<_>>().join("; ");
-    let sources = written.iter().map(|(source, count)| (source.clone(), Value::from(*count))).collect::<Map<_, _>>();
+    let summary = written
+      .iter()
+      .map(|(source, count)| format!("{source} {count}"))
+      .collect::<Vec<_>>()
+      .join("; ");
+    let sources = written
+      .iter()
+      .map(|(source, count)| (source.clone(), Value::from(*count)))
+      .collect::<Map<_, _>>();
     tracing::info!(sources = ?sources, "usage_ledger_handler_done");
     Ok(summary)
   }

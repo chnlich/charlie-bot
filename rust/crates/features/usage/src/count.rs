@@ -31,9 +31,10 @@ impl Count {
   /// The sum, bounded to the signed 64-bit range that an INTEGER column holds. `label` names the sum in the error.
   pub fn add(self, other: Count, label: &str) -> anyhow::Result<Count> {
     match (self, other) {
-      (Count::Int(left), Count::Int(right)) => {
-        left.checked_add(right).map(Count::Int).ok_or_else(|| anyhow!("{label} exceed the signed 64-bit range"))
-      }
+      (Count::Int(left), Count::Int(right)) => left
+        .checked_add(right)
+        .map(Count::Int)
+        .ok_or_else(|| anyhow!("{label} exceed the signed 64-bit range")),
       (Count::Int(_), Count::Real(_)) | (Count::Real(_), Count::Int(_) | Count::Real(_)) => {
         Ok(Count::Real(self.as_f64() + other.as_f64()))
       }
@@ -43,9 +44,10 @@ impl Count {
   /// The difference, bounded like `add`.
   pub fn sub(self, other: Count, label: &str) -> anyhow::Result<Count> {
     match (self, other) {
-      (Count::Int(left), Count::Int(right)) => {
-        left.checked_sub(right).map(Count::Int).ok_or_else(|| anyhow!("{label} exceed the signed 64-bit range"))
-      }
+      (Count::Int(left), Count::Int(right)) => left
+        .checked_sub(right)
+        .map(Count::Int)
+        .ok_or_else(|| anyhow!("{label} exceed the signed 64-bit range")),
       (Count::Int(_), Count::Real(_)) | (Count::Real(_), Count::Int(_) | Count::Real(_)) => {
         Ok(Count::Real(self.as_f64() - other.as_f64()))
       }

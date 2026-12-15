@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, anyhow, bail};
-use charliebot_services::usage::{RecordKind, SNAPSHOT_CACHE_READ_TOKENS, SNAPSHOT_CACHE_WRITE_TOKENS, UsageRecord};
+use charliebot_services::usage::{
+  RecordKind, SNAPSHOT_CACHE_READ_TOKENS, SNAPSHOT_CACHE_WRITE_TOKENS, UsageRecord,
+};
 use rusqlite::types::{Type, Value};
 use rusqlite::{Connection, OptionalExtension, Params, Row, params};
 use time::OffsetDateTime;
@@ -235,9 +237,12 @@ pub struct UsageLedger {
 impl UsageLedger {
   pub fn open(path: impl AsRef<Path>) -> anyhow::Result<Self> {
     let path = path.as_ref().to_path_buf();
-    let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    fs::create_dir_all(parent).with_context(|| format!("creating ledger directory {}", parent.display()))?;
-    let conn = Connection::open(&path).with_context(|| format!("opening usage ledger {}", path.display()))?;
+    let parent =
+      path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    fs::create_dir_all(parent)
+      .with_context(|| format!("creating ledger directory {}", parent.display()))?;
+    let conn = Connection::open(&path)
+      .with_context(|| format!("opening usage ledger {}", path.display()))?;
     Self::from_connection(path, conn)
   }
 
@@ -249,7 +254,9 @@ impl UsageLedger {
   fn from_connection(path: PathBuf, conn: Connection) -> anyhow::Result<Self> {
     // The lock wait the ledger gives its writers, set on the connection.
     conn.busy_timeout(Duration::from_secs(LOCK_WAIT_SECONDS))?;
-    conn.execute_batch(sql::SCHEMA).with_context(|| format!("creating ledger schema at {}", path.display()))?;
+    conn
+      .execute_batch(sql::SCHEMA)
+      .with_context(|| format!("creating ledger schema at {}", path.display()))?;
     let mut ledger = Self { path, conn };
     ledger.add_cache_write_1h_column()?;
     ledger.refresh_agg_triggers()?;
@@ -284,7 +291,8 @@ impl UsageLedger {
   }
 
   pub(crate) fn run_origins(&self, host: &str) -> anyhow::Result<HashSet<String>> {
-    let mut statement = self.conn.prepare("SELECT origin FROM usage WHERE host = ? AND record_id LIKE 'run:%'")?;
+    let mut statement =
+      self.conn.prepare("SELECT origin FROM usage WHERE host = ? AND record_id LIKE 'run:%'")?;
     let rows = statement.query_map([host], |row| row.get(0))?;
     rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
   }
@@ -294,13 +302,20 @@ impl UsageLedger {
     let mut statement = self.conn.prepare(
       "SELECT record_id, origin FROM usage WHERE host = ? AND kind = ? AND record_id LIKE 'run:%' ORDER BY record_id",
     )?;
-    let rows =
-      statement.query_map(params![host, kind_value(RecordKind::Native)], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let rows = statement.query_map(params![host, kind_value(RecordKind::Native)], |row| {
+      Ok((row.get(0)?, row.get(1)?))
+    })?;
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
   }
 
   /// Records `records` from one file of `host`, stamping each row's `captured_at` with the clock.
-  pub fn record_file(&mut self, host: &str, path: &str, sig: &str, records: &[UsageRecord]) -> anyhow::Result<usize> {
+  pub fn record_file(
+    &mut self,
+    host: &str,
+    path: &str,
+    sig: &str,
+    records: &[UsageRecord],
+  ) -> anyhow::Result<usize> {
     self.record_file_at(host, path, sig, records, &clock_stamp())
   }
 
@@ -416,7 +431,10 @@ impl UsageLedger {
     Ok(())
   }
 
-  pub fn batch<T>(&mut self, capture: impl FnOnce(&mut Self) -> anyhow::Result<T>) -> anyhow::Result<T> {
+  pub fn batch<T>(
+    &mut self,
+    capture: impl FnOnce(&mut Self) -> anyhow::Result<T>,
+  ) -> anyhow::Result<T> {
     self.conn.execute_batch("SAVEPOINT usage_capture_batch")?;
     let result = capture(self);
     self.conn.execute_batch("RELEASE usage_capture_batch")?;
@@ -426,7 +444,10 @@ impl UsageLedger {
   pub fn mark_capture_finished(&mut self, host: &str) -> anyhow::Result<()> {
     self.conn.execute(
       sql::LEDGER_META_UPSERT_SQL,
-      params![format!("last_capture_at:{host}"), charliebot_core::timefmt::isoformat(OffsetDateTime::now_utc())],
+      params![
+        format!("last_capture_at:{host}"),
+        charliebot_core::timefmt::isoformat(OffsetDateTime::now_utc())
+      ],
     )?;
     Ok(())
   }
@@ -434,9 +455,11 @@ impl UsageLedger {
   pub fn last_capture_at(&self, host: &str) -> anyhow::Result<Option<OffsetDateTime>> {
     let value = self
       .conn
-      .query_row("SELECT value FROM ledger_meta WHERE key = ?", [format!("last_capture_at:{host}")], |row| {
-        row.get::<_, String>(0)
-      })
+      .query_row(
+        "SELECT value FROM ledger_meta WHERE key = ?",
+        [format!("last_capture_at:{host}")],
+        |row| row.get::<_, String>(0),
+      )
       .optional()?;
     value.map(|value| parse_capture_time(&value)).transpose()
   }
@@ -446,7 +469,9 @@ impl UsageLedger {
   fn last_captured_row_at(&self, host: &str) -> anyhow::Result<Option<OffsetDateTime>> {
     self
       .conn
-      .query_row("SELECT MAX(captured_at) FROM usage WHERE host = ?", [host], |row| row.get::<_, Option<String>>(0))?
+      .query_row("SELECT MAX(captured_at) FROM usage WHERE host = ?", [host], |row| {
+        row.get::<_, Option<String>>(0)
+      })?
       .map(|value| parse_capture_time(&value))
       .transpose()
   }
@@ -455,7 +480,9 @@ impl UsageLedger {
     self.model_rows_with_native_starts().map(|(rows, _)| rows)
   }
 
-  pub fn model_rows_with_native_starts(&mut self) -> anyhow::Result<(Vec<LedgerRow>, BTreeMap<String, String>)> {
+  pub fn model_rows_with_native_starts(
+    &mut self,
+  ) -> anyhow::Result<(Vec<LedgerRow>, BTreeMap<String, String>)> {
     let aggregate_serves = self.aggregate_ready()?;
     rows_from_accs(self.all_time_accs(aggregate_serves)?)
   }
@@ -474,11 +501,18 @@ impl UsageLedger {
       (Ok(snapshot), Ok(())) => Ok(snapshot),
       (Ok(_), Err(error)) => Err(error.into()),
       (Err(error), Ok(())) => Err(error),
-      (Err(error), Err(closing)) => Err(error.context(format!("closing the read transaction also failed: {closing}"))),
+      (Err(error), Err(closing)) => {
+        Err(error.context(format!("closing the read transaction also failed: {closing}")))
+      }
     }
   }
 
-  fn read_in_snapshot(&self, aggregate_serves: bool, this_week: Week, host: &str) -> anyhow::Result<PageSnapshot> {
+  fn read_in_snapshot(
+    &self,
+    aggregate_serves: bool,
+    this_week: Week,
+    host: &str,
+  ) -> anyhow::Result<PageSnapshot> {
     let week = this_week.previous()?;
     let previous = week.previous()?;
     let (rows, native_starts) = rows_from_accs(self.all_time_accs(aggregate_serves)?)?;
@@ -551,7 +585,8 @@ impl UsageLedger {
       .is_some();
     let aggregate_table_empty =
       self.conn.query_row("SELECT 1 FROM usage_agg LIMIT 1", [], |_| Ok(())).optional()?.is_none();
-    let usage_table_nonempty = self.conn.query_row("SELECT 1 FROM usage LIMIT 1", [], |_| Ok(())).optional()?.is_some();
+    let usage_table_nonempty =
+      self.conn.query_row("SELECT 1 FROM usage LIMIT 1", [], |_| Ok(())).optional()?.is_some();
     if ready && !(aggregate_table_empty && usage_table_nonempty) {
       return Ok(true);
     }
@@ -572,7 +607,14 @@ impl UsageLedger {
       };
       let (first, last) = self.conn.query_row(
         &edge_sql,
-        params![kind_value(group.kind), group.source, group.model, group.account, first_day, last_day],
+        params![
+          kind_value(group.kind),
+          group.source,
+          group.model,
+          group.account,
+          first_day,
+          last_day
+        ],
         |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, Option<String>>(1)?)),
       )?;
       group.first = first;
@@ -619,7 +661,12 @@ impl UsageLedger {
     Ok(rows)
   }
 
-  fn group_slice(&self, slice_sql: &str, group: &GroupRow, bounds: &(String, String)) -> anyhow::Result<GroupRow> {
+  fn group_slice(
+    &self,
+    slice_sql: &str,
+    group: &GroupRow,
+    bounds: &(String, String),
+  ) -> anyhow::Result<GroupRow> {
     Ok(self.conn.query_row(
       slice_sql,
       params![kind_value(group.kind), group.source, group.model, group.account, bounds.0, bounds.1],
@@ -666,7 +713,8 @@ impl UsageLedger {
 }
 
 fn parse_capture_time(value: &str) -> anyhow::Result<OffsetDateTime> {
-  OffsetDateTime::parse(value, &Rfc3339).map_err(|error| anyhow!("invalid ledger timestamp {value:?}: {error}"))
+  OffsetDateTime::parse(value, &Rfc3339)
+    .map_err(|error| anyhow!("invalid ledger timestamp {value:?}: {error}"))
 }
 
 fn kind_value(kind: RecordKind) -> &'static str {
@@ -686,7 +734,8 @@ fn stored_trigger_sql(statement: &str) -> anyhow::Result<String> {
 
 fn triggers_match(conn: &Connection, expected: &[(&str, String)]) -> anyhow::Result<bool> {
   let mut statement = conn.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger'")?;
-  let rows = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+  let rows =
+    statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
   let stored = rows.collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
   Ok(expected.iter().all(|(name, sql)| stored.get(*name) == Some(sql)))
 }
@@ -714,7 +763,10 @@ fn read_group_row(row: &Row<'_>) -> rusqlite::Result<GroupRow> {
   })
 }
 
-fn fold_grouped_row(accs: &mut BTreeMap<(String, String), ModelSum>, row: GroupRow) -> anyhow::Result<()> {
+fn fold_grouped_row(
+  accs: &mut BTreeMap<(String, String), ModelSum>,
+  row: GroupRow,
+) -> anyhow::Result<()> {
   let key = (row.source.clone(), row.model.clone());
   let acc = accs.entry(key).or_default();
   acc.sums.add(&row)?;
@@ -775,7 +827,9 @@ fn rows_from_accs(accs: Accs) -> anyhow::Result<(Vec<LedgerRow>, BTreeMap<String
         total: sums.total()?,
       });
     }
-    accounts.sort_by(|left, right| right.total.compare(left.total).then_with(|| left.name.cmp(&right.name)));
+    accounts.sort_by(|left, right| {
+      right.total.compare(left.total).then_with(|| left.name.cmp(&right.name))
+    });
     let (first, last) = (pacific_day(&acc.first)?, pacific_day(&acc.last)?);
     rows.push(LedgerRow {
       source,

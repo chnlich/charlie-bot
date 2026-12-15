@@ -6,8 +6,8 @@ use rusqlite::types::Value as SqlValue;
 use serde_json::{Value, json};
 
 use super::{
-  CLAUDE_CODE_SOURCE, KeepWhole, mark_gone_transcript_splits, mark_keep_whole, record_run_file, restore_runs,
-  retire_whole_run,
+  CLAUDE_CODE_SOURCE, KeepWhole, mark_gone_transcript_splits, mark_keep_whole, record_run_file,
+  restore_runs, retire_whole_run,
 };
 use crate::ledger::UsageLedger;
 use crate::run_calls::{RunFacts, RunTotals, split_calls};
@@ -61,7 +61,9 @@ fn table_rows(conn: &Connection, query: &str) -> Vec<Vec<SqlValue>> {
   let width = statement.column_count();
   let mapped = statement
     .query_map([], |row| {
-      (0..width).map(|index| row.get::<_, SqlValue>(index)).collect::<rusqlite::Result<Vec<SqlValue>>>()
+      (0..width)
+        .map(|index| row.get::<_, SqlValue>(index))
+        .collect::<rusqlite::Result<Vec<SqlValue>>>()
     })
     .unwrap();
   mapped.collect::<rusqlite::Result<Vec<_>>>().unwrap()
@@ -103,18 +105,27 @@ fn a_gone_transcripts_zero_one_hour_part_becomes_unknown_and_a_present_or_nonzer
   let mut ledger = UsageLedger::in_memory().unwrap();
   let gone = [claude_write("gone-zero", Some(0)), claude_write("gone-split", Some(7))];
   ledger.record_file(HOST, "/gone.jsonl", "sig-gone", &gone).unwrap();
-  ledger.record_file(HOST, "/present.jsonl", "sig-present", &[claude_write("present-zero", Some(0))]).unwrap();
+  ledger
+    .record_file(HOST, "/present.jsonl", "sig-present", &[claude_write("present-zero", Some(0))])
+    .unwrap();
   let split = |ledger: &UsageLedger, record_id: &str| -> Option<i64> {
     ledger
       .connection()
-      .query_row("SELECT cache_write_1h FROM usage WHERE record_id = ?1", [record_id], |row| row.get(0))
+      .query_row("SELECT cache_write_1h FROM usage WHERE record_id = ?1", [record_id], |row| {
+        row.get(0)
+      })
       .unwrap()
   };
 
-  let marked = mark_gone_transcript_splits(ledger.connection(), |origin| origin == "/present.jsonl").unwrap();
+  let marked =
+    mark_gone_transcript_splits(ledger.connection(), |origin| origin == "/present.jsonl").unwrap();
 
   assert_eq!(marked, 1);
-  assert_eq!(split(&ledger, "gone-zero"), None, "a gone transcript cannot say whether its 0 is a split");
+  assert_eq!(
+    split(&ledger, "gone-zero"),
+    None,
+    "a gone transcript cannot say whether its 0 is a split"
+  );
   assert_eq!(split(&ledger, "gone-split"), Some(7), "a split already stored is kept");
   assert_eq!(split(&ledger, "present-zero"), Some(0), "a present transcript's 0 is its split");
 }
@@ -143,7 +154,10 @@ fn a_failed_restore_changes_nothing_and_keeps_the_backup() {
   ledger.record_file(HOST, PATH, "sig-1", &[run_record("r1", &["s-a"])]).unwrap();
   retire_whole_run(ledger.connection(), "r1", STAMP).unwrap();
   ledger.write_records(HOST, PATH, &split_run("r1", &["s-a"]), STAMP).unwrap();
-  ledger.connection().execute("UPDATE run_row_backup SET fallback_json = 'not a list'", []).unwrap();
+  ledger
+    .connection()
+    .execute("UPDATE run_row_backup SET fallback_json = 'not a list'", [])
+    .unwrap();
   let before = (dump(ledger.connection()), ledger.model_rows().unwrap());
 
   let error = restore_runs(&ledger).unwrap_err();
@@ -167,9 +181,16 @@ fn a_capture_that_fails_while_it_splits_a_run_leaves_its_row_sessions_and_backup
     )
     .unwrap();
   let run_path = "/logs/r1/agent.raw.ndjson";
-  let error =
-    record_run_file(&mut ledger, HOST, Path::new(run_path), run_path, "sig-2", &split_run("r1", &["s-a"]), STAMP)
-      .unwrap_err();
+  let error = record_run_file(
+    &mut ledger,
+    HOST,
+    Path::new(run_path),
+    run_path,
+    "sig-2",
+    &split_run("r1", &["s-a"]),
+    STAMP,
+  )
+  .unwrap_err();
   assert!(format!("{error:#}").contains("injected failure"), "{error:#}");
   assert_eq!((dump(ledger.connection()), ledger.model_rows().unwrap()), before);
   assert_eq!(backups(ledger.connection()), 0);

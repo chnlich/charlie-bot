@@ -7,10 +7,9 @@ use std::path::Path;
 use anyhow::anyhow;
 use charliebot_agents::cli_host::CliHost;
 use charliebot_core::config::CallClass;
+use charliebot_html::dom;
 use charliebot_tasks::cold_read_probe::{self, LightProbe};
 use charliebot_tasks::prompts::RULE_TEXT_JUDGE;
-
-use crate::page_dom;
 
 /// The attribute that marks a block of proposed rule text (`RULE_TEXT_ATTRIBUTE`).
 pub const RULE_TEXT_ATTRIBUTE: &str = "data-rule-text";
@@ -49,11 +48,11 @@ fn hint_lines(page: &str, ask: &mut dyn FnMut(&str) -> anyhow::Result<String>) -
 
 /// The text of each block the page marks, in page order, with its whitespace collapsed to single spaces.
 fn marked_blocks(page: &str) -> anyhow::Result<Vec<String>> {
-  let nodes = page_dom::parse_dom(page)?;
+  let nodes = dom::parse_dom(page)?;
   Ok(
     (0..nodes.len())
       .filter(|&index| nodes[index].attrs.contains_key(RULE_TEXT_ATTRIBUTE))
-      .map(|index| page_dom::element_text(&nodes, index).split_whitespace().collect::<Vec<_>>().join(" "))
+      .map(|index| dom::element_text(&nodes, index).split_whitespace().collect::<Vec<_>>().join(" "))
       .collect(),
   )
 }

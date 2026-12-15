@@ -181,10 +181,11 @@ function whenUpdateTakesOver(registration) {
 // needs no stored code. offline_shell_page.test.js fails when a loader names a same-origin file neither list names.
 //
 // Kept: status-panel.js draws the Status view with its offline mark and sends each done click; comment_post.js is
-// loaded before it and builds each click's message; worker-summary.js paints the For-you row's summary
-// from the stored bootstrap; file-links.js marks file links in stored messages, and a failed probe is not a missing
-// file; draft-cards.js paints the stored draft rows; artifact-cards.js renders artifact-page links in stored messages
-// as cards. Each stylesheet follows its script.
+// loaded before it, builds each click's message, and writes a post the server has not answered to the pending-send
+// store when its page closes (the chat page inlines that store, so a stored page carries it). worker-summary.js paints
+// the For-you row's summary from the stored bootstrap; file-links.js marks file links in stored messages, and a failed
+// probe is not a missing file; draft-cards.js paints the stored draft rows; artifact-cards.js renders artifact-page
+// links in stored messages as cards. Each stylesheet follows its script.
 const ON_DEMAND_FILES = Object.freeze([
   '/static/js/chat/status-panel.js',
   '/static/js/comment_post.js',

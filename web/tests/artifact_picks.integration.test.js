@@ -42,6 +42,10 @@ const {iconTable, iconTableScript, ARTIFACT_COMMENTS_PARTS} = require('./lib/sta
 const {launchChrome, stopChrome} = require('./lib/browser_driver');
 const {until} = require('./session_page_fixture');
 const {
+  acceptChatPost, answerChatRequest, chatPageState, createChatStore, openChatPage, waitForHistory,
+} = require('./chat_page.fixture');
+const {RECORD_POST_KEEPALIVE, readPendingSendRecord} = require('./lib/comment_post_probe');
+const {
   EXPANDED_SHEET,
   assertControlsReceivePointer,
   hitTestControls,
@@ -90,33 +94,50 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // `reply` is the status and body the fake server answers each message post with. `pagePath` names the
 // address the page is served at, so a genre's own file name reaches the page's pick pattern. `sessionDetail`
-// is the body the fake server answers each session fetch with.
+// is the body the fake server answers each session fetch with. `postControl.mode` answers each message post:
+// 'answer' replies at once, 'hold' keeps each reply in postControl.held until the test calls it, and 'down' drops
+// the connection. postControl.attempts counts the posts that arrive.
 function serve(sent, sourcePath, reply = {status: 202, body: {status: 'accepted'}}, pagePath = PAGE_PATH,
-  sessionDetail = {name: 'Viewing session'}) {
+  sessionDetail = {name: 'Viewing session'}, postControl = {mode: 'answer', attempts: 0, held: []}) {
   const template = fs.readFileSync(sourcePath, 'utf8');
   const tags = `<script>window.__cbcServerSessionId=${JSON.stringify(OWNER)};</script>\n` +
     `<script>${iconTableScript()}</script>\n` +
     '<script src="/static/js/icons.js"></script>\n' +
+    '<script src="/static/js/chat/pending-send.js"></script>\n' +
     '<script src="/static/js/comment_post.js"></script>\n' +
     '<script src="/static/js/reply_shortcuts.js"></script>\n' +
     '<script src="/static/features/artifacts/fork-counts.js"></script>\n' +
     ARTIFACT_COMMENTS_PARTS.map((name) => `<script src="/static/features/artifacts/${name}"></script>`).join('\n');
   const page = template.replace('</body>', `${tags}\n</body>`);
+  const chatStore = createChatStore(VIEWER);
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
     if (req.method === 'POST' && url.pathname.startsWith('/api/chat/') && url.pathname.endsWith('/message')) {
+      postControl.attempts += 1;
+      if (postControl.mode === 'down') {
+        req.socket.destroy();
+        return;
+      }
       let body = '';
       req.on('data', (chunk) => { body += chunk; });
       req.on('end', () => {
         const session = url.pathname.split('/')[3];
-        sent.push({session, body: JSON.parse(body)});
-        res.writeHead(reply.status, {'Content-Type': 'application/json'});
-        res.end(JSON.stringify(reply.body));
+        const message = JSON.parse(body);
+        sent.push({session, body: message});
+        // The server holds a message it takes at once; a held answer does not hold the message back.
+        if (session === chatStore.sessionId) acceptChatPost(chatStore, message);
+        const answer = () => {
+          res.writeHead(reply.status, {'Content-Type': 'application/json'});
+          res.end(JSON.stringify(reply.body));
+        };
+        if (postControl.mode === 'hold') postControl.held.push(answer);
+        else answer();
       });
       return;
     }
     const statics = {
       '/static/js/icons.js': path.join(WEB_DIR, 'static', 'js', 'icons.js'),
+      '/static/js/chat/pending-send.js': path.join(WEB_DIR, 'static', 'js', 'chat', 'pending-send.js'),
       '/static/js/comment_post.js': path.join(WEB_DIR, 'static', 'js', 'comment_post.js'),
       '/static/js/reply_shortcuts.js': path.join(WEB_DIR, 'static', 'js', 'reply_shortcuts.js'),
       '/static/features/artifacts/fork-counts.js':
@@ -125,6 +146,7 @@ function serve(sent, sourcePath, reply = {status: 202, body: {status: 'accepted'
         `/static/features/artifacts/${name}`, path.join(WEB_DIR, 'features', 'artifacts', 'static', name),
       ])),
     };
+    if (answerChatRequest(req, res, chatStore)) return;
     if (req.method === 'GET' && url.pathname === pagePath) {
       res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});
       res.end(page);
@@ -150,7 +172,9 @@ function serve(sent, sourcePath, reply = {status: 202, body: {status: 'accepted'
     res.end('not found');
   });
   return new Promise((resolve) => {
-    server.listen(0, '127.0.0.1', () => resolve({server, base: `http://127.0.0.1:${server.address().port}`}));
+    server.listen(0, '127.0.0.1', () => resolve({
+      server, chatStore, base: `http://127.0.0.1:${server.address().port}`,
+    }));
   });
 }
 
@@ -191,6 +215,8 @@ function inPanelFrame(page) {
 // another file, and the browser opens `url`: by default the plan page opened from the viewing session. `inFrame` gives
 // the check the plan page inside the plan panel. A viewport, when given, is set before the page loads. `pagePath`
 // moves the address the page is served at, and `sessionDetail` the body each session fetch is answered with.
+// `postControl` answers the message posts as `serve` describes. The check gets the browser's CDP client third, for
+// the tests that close the page's tab.
 async function withPlanPage(check, {
   viewport,
   source = TEMPLATE_PATH,
@@ -200,9 +226,10 @@ async function withPlanPage(check, {
   reply,
   pagePath = PAGE_PATH,
   sessionDetail,
+  postControl,
 } = {}) {
   const sent = [];
-  const {server, base} = await serve(sent, source, reply, pagePath, sessionDetail);
+  const {server, base, chatStore} = await serve(sent, source, reply, pagePath, sessionDetail, postControl);
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'artifact-picks-chrome-'));
   let chrome = null;
   try {
@@ -210,7 +237,7 @@ async function withPlanPage(check, {
     const {INPUT_BROWSER_ARGS} = await import('../../dev/improve/ux-input-profile.mjs');
     chrome = await launchChrome(profileDir, null, INPUT_BROWSER_ARGS);
     const page = await openPage(chrome.cdp, `${base}${url}`, viewport, ready);
-    await check(inFrame ? inPanelFrame(page) : page, sent);
+    await check(inFrame ? inPanelFrame(page) : page, sent, chrome.cdp, chatStore);
   } finally {
     if (chrome) stopChrome(chrome);
     server.closeAllConnections();
@@ -1100,3 +1127,122 @@ for (const size of HIT_TEST_SIZES) {
     }, {viewport: {width: size.width, height: size.height, touch: size.touch}});
   });
 }
+
+// ---------------------------------------------------------------------------
+// The plan page's Send when its tab closes right after it (comment_post.js). A Send the server holds reaches it once
+// though the tab closes first. A Send the server does not take, closed while it retries, stays in the pending-send
+// store under the comment target session. A plan page that stays open and retries writes no record.
+// ---------------------------------------------------------------------------
+const PLAN_COMMENT = 'Check the tray against the page text.';
+
+// Picks and comments on the two-question page, then clicks Send. The page records the keepalive flag of its POSTs.
+async function pickCommentAndSend(page) {
+  await page.evaluate(RECORD_POST_KEEPALIVE);
+  await pickTwoAndComment(page);
+  await sleep(FRAME_WAIT_MS);
+  await pointerClick(page, '.__cbc-tray-send');
+}
+
+test('a Send the server holds reaches it once, though the plan tab closes before the answer', async () => {
+  const postControl = {mode: 'hold', attempts: 0, held: []};
+  await withTwoQuestionPage(async (page, sent, cdp) => {
+    await pickCommentAndSend(page);
+    await until(() => sent.length === 1, 'the POST to reach the server');
+    assert.deepEqual(await page.evaluate('window.postKeepalive'), [true], 'the POST asks to outlive the page');
+    await cdp.send('Target.closeTarget', {targetId: page.targetId});
+    postControl.held.forEach((answer) => answer());
+    await sleep(500);
+    assert.equal(sent.length, 1, 'the server takes the message once');
+    assert.equal(sent[0].session, VIEWER, 'the message goes to the comment target');
+    assert.ok(sent[0].body.content.includes(PLAN_COMMENT), 'the message carries the comment');
+  }, {postControl});
+});
+
+test('a Send the server does not take is kept under the viewer session when the plan tab closes', async () => {
+  const postControl = {mode: 'down', attempts: 0, held: []};
+  await withTwoQuestionPage(async (page, sent, cdp) => {
+    await pickCommentAndSend(page);
+    await until(() => postControl.attempts >= 2, 'the POST to be tried, and its plain resend');
+    const origin = await page.evaluate('location.origin');
+    await cdp.send('Target.closeTarget', {targetId: page.targetId});
+    const sends = await readPendingSendRecord(cdp, origin, VIEWER);
+    assert.ok(sends, 'the unanswered message is in the store');
+    assert.equal(sends.length, 1, 'one record for the one message');
+    assert.ok(sends[0].content.includes(PLAN_COMMENT), 'the record carries the comment');
+    assert.equal(typeof sends[0].request_id, 'string', 'the record carries the request id');
+    assert.equal(sent.length, 0, 'the server took nothing');
+  }, {postControl});
+});
+
+test('a plan page that stays open and retries writes no record', async () => {
+  const postControl = {mode: 'down', attempts: 0, held: []};
+  await withTwoQuestionPage(async (page, sent, cdp) => {
+    await pickCommentAndSend(page);
+    // The first retry waits one second after the two tries above.
+    await until(() => postControl.attempts >= 3, 'the post to retry after its wait');
+    const origin = await page.evaluate('location.origin');
+    assert.equal(await readPendingSendRecord(cdp, origin, VIEWER), null,
+      'an open page keeps its post out of the store');
+  }, {postControl});
+});
+
+test('a Send the server does not take is in the viewer session\'s chat composer once the plan tab closes', async () => {
+  const postControl = {mode: 'down', attempts: 0, held: []};
+  await withTwoQuestionPage(async (page, sent, cdp) => {
+    await pickCommentAndSend(page);
+    await until(() => postControl.attempts >= 2, 'the POST to be tried, and its plain resend');
+    const origin = await page.evaluate('location.origin');
+    await cdp.send('Target.closeTarget', {targetId: page.targetId});
+
+    const chat = await openChatPage(cdp, origin, VIEWER);
+    try {
+      const state = await chatPageState(chat.page, PLAN_COMMENT);
+      assert.ok(state.composer.includes(PLAN_COMMENT), 'the composer holds the unsent comment');
+      assert.equal(state.inHistory, false, 'the server never took the message, so the history lacks it');
+    } finally {
+      await cdp.send('Target.closeTarget', {targetId: chat.targetId});
+    }
+  }, {postControl});
+});
+
+test('a Send the server takes after the plan tab closed is in the viewer session\'s chat history, the composer empty',
+  async () => {
+    const postControl = {mode: 'hold', attempts: 0, held: []};
+    await withTwoQuestionPage(async (page, sent, cdp) => {
+      await pickCommentAndSend(page);
+      await until(() => sent.length === 1, 'the POST to reach the server');
+      const origin = await page.evaluate('location.origin');
+      await cdp.send('Target.closeTarget', {targetId: page.targetId});
+      postControl.held.forEach((answer) => answer());
+
+      const chat = await openChatPage(cdp, origin, VIEWER);
+      try {
+        await waitForHistory(chat.page, PLAN_COMMENT);
+        const state = await chatPageState(chat.page, PLAN_COMMENT);
+        assert.equal(state.composer, '', 'the composer stays empty');
+        assert.equal(state.inHistory, true, 'the history shows the message the server took');
+      } finally {
+        await cdp.send('Target.closeTarget', {targetId: chat.targetId});
+      }
+    }, {postControl});
+  });
+
+test('a chat tab that renders the session while the plan page retries leaves the composer empty', async () => {
+  const postControl = {mode: 'down', attempts: 0, held: []};
+  await withTwoQuestionPage(async (page, sent, cdp) => {
+    await pickCommentAndSend(page);
+    await until(() => postControl.attempts >= 2, 'the POST to be tried, and its plain resend');
+    const origin = await page.evaluate('location.origin');
+
+    const chat = await openChatPage(cdp, origin, VIEWER);
+    try {
+      const state = await chatPageState(chat.page, PLAN_COMMENT);
+      assert.equal(state.composer, '', 'the composer stays empty while the plan page still holds the post');
+      assert.equal(state.inHistory, false, 'the history does not show a message still on its way');
+      const attemptsBefore = postControl.attempts;
+      await until(() => postControl.attempts > attemptsBefore, 'the plan page to retry while the chat tab is open');
+    } finally {
+      await cdp.send('Target.closeTarget', {targetId: chat.targetId});
+    }
+  }, {postControl});
+});

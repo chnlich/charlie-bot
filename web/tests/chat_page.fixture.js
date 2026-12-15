@@ -1,0 +1,186 @@
+// ---------------------------------------------------------------------------
+// The session's chat page in a headless Chrome, served beside a sending page on the same origin, for the tests of a
+// tab closed right after Send (comment_post_leave.integration.test.js, artifact_picks.integration.test.js). The page
+// is web/templates/index.html's header and chat column, its constants rendered for one session, and each script the
+// page loads in document order (indexScriptPaths), served from web/static/js or web/templates/js.
+//
+// The history is a store the sending fixture appends to: a POST the server takes becomes a user message that carries
+// its request_id, as the server's bootstrap carries it. The page reads the store when it is served, so a chat tab
+// opened after a send renders what the server then held.
+//
+// openChatPage counts the page's charliebot:session-rendered events in window.sessionRendered, so a test reads the
+// composer only after the render has run the pending-send reconciliation.
+// ---------------------------------------------------------------------------
+const fs = require('node:fs');
+const path = require('node:path');
+
+const {FOR_YOU_RULE, LOADER_PREREQUISITES, iconTableScript, indexScriptPaths} = require('./lib/static_sources');
+const {bootstrapPayload} = require('./session_context_stub');
+const {section, renderJinja, until} = require('./session_page_fixture');
+
+const WEB_DIR = path.join(__dirname, '..');
+const INDEX_HTML = fs.readFileSync(path.join(WEB_DIR, 'templates', 'index.html'), 'utf8');
+const SESSION_NAME = 'Chat page under test';
+const BACKEND_ID = 'claude-opus-4.6';
+
+// The page's session render counter, installed before the page's scripts run.
+const COUNT_SESSION_RENDERED = 'window.sessionRendered = 0;'
+  + " document.addEventListener('charliebot:session-rendered', () => { window.sessionRendered += 1; });";
+
+// A session's history as the server holds it: the user messages it took, in arrival order.
+function createChatStore(sessionId) {
+  return {sessionId, messages: []};
+}
+
+// Adds a message the server took: a user message with the request id the POST carried.
+function acceptChatPost(store, body) {
+  store.messages.push({
+    role: 'user', content: body.content, request_id: body.request_id, event_index: store.messages.length,
+    timestamp: null, input_mode: null, uploaded_files: null,
+  });
+}
+
+// A value as a JavaScript literal inside a script tag: `<` is escaped so no string can end the tag.
+const literal = (value) => JSON.stringify(value).replace(/</g, '\\u003c');
+
+// The page's constants block for one session, as index.html renders it: the session's bootstrap carries its history.
+function constantsScript(store) {
+  const bootstrap = bootstrapPayload(store.sessionId, 0, false);
+  bootstrap.session.name = SESSION_NAME;
+  bootstrap.messages = store.messages;
+  bootstrap.event_count = store.messages.length;
+  return `
+let SESSION_ID = ${literal(store.sessionId)};
+let DRAFT_KEY = 'charliebot-draft-' + SESSION_ID;
+let THINKING_SINCE = null;
+let eventCursor = ${store.messages.length};
+const WEB_PROTOCOL = 1;
+const STATIC_ASSET_VERSION = 'chat-page-fixture';
+const SESSION_NAME = ${literal(SESSION_NAME)};
+const SESSION_PROFILE = 'manager';
+const PAGE_HOSTNAME = 'chat-page-fixture';
+const SESSION_BOOTSTRAP = ${literal(bootstrap)};
+const INITIAL_SESSIONS = [];
+const FOR_YOU_RULE = ${literal(FOR_YOU_RULE)};
+const INITIAL_LOAD_ERRORS = [];
+const BACKEND_OPTIONS = {};
+const BACKEND_TYPES = {};
+const BACKEND_COMPACT = false;
+const BACKEND_POOLS = [];
+const BACKEND_LABELS = {};
+const BACKEND_PICKER_ENTRIES = [];
+globalThis.ACTIVE_SESSION_BACKEND = ${literal(BACKEND_ID)};
+globalThis.ACTIVE_POOL_MEMBER = null;
+globalThis.ACTIVE_NATIVE_MODEL = null;
+const DEFAULT_BACKEND_ID = ${literal(BACKEND_ID)};
+globalThis.ACTIVE_BACKEND_ID = ${literal(BACKEND_ID)};
+const AUTH_ENABLED = false;
+window.SESSIONS_ROOT = '/tmp';
+`;
+}
+
+// The page's document: the header and chat column of index.html, the constants, and the page's scripts in order.
+function chatPageHtml(store) {
+  const styles = fs.readFileSync(path.join(WEB_DIR, 'static', 'css', 'styles.css'), 'utf8');
+  const header = renderJinja(section(INDEX_HTML, '<header data-session-header class="flex items-center border-b',
+    '</header>'));
+  const column = renderJinja(section(INDEX_HTML, '<div class="flex-1 flex min-h-0">',
+    '<!-- end tab content wrapper -->'));
+  const scripts = pageScriptNames().map((name) => `<script src="/static/js/${name}"></script>`).join('\n');
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>${styles}</style>
+<link rel="stylesheet" href="/static/css/tailwind.css">
+</head>
+<body class="dark bg-slate-900 text-slate-100 overflow-hidden" style="height:var(--app-h,100dvh)">
+<!-- The sidebar's rows are not in this page. Its resize hook (sidebar/modals.js) binds the two elements it reads. -->
+<div id="sidebar" style="display:none"></div>
+<div id="resize-handle" style="display:none"></div>
+<div class="flex" style="height:var(--app-h,100dvh)">
+<main class="flex-1 flex flex-col min-w-0">
+${header}
+${column}
+</main>
+</div>
+<script>${constantsScript(store)}</script>
+<script>${iconTableScript()}</script>
+<script src="/static/vendor/marked-15.0.12-highlight-11.9.0.min.js"></script>
+${scripts}
+</body></html>`;
+}
+
+// The scripts the page loads, in order. The tag of icons.js sits behind the icon_script() call, which the derived list
+// does not read, so it leads the list. A module the page loads on demand runs its prerequisites first, as its loader
+// does (LOADER_PREREQUISITES).
+function pageScriptNames() {
+  return ['icons.js', ...indexScriptPaths().flatMap((name) => [...(LOADER_PREREQUISITES[name] || []), name])];
+}
+
+// The file a page script or static path names, under web/static or web/, or null when none is there. A script name
+// resolves as the page's includes do: templates/js first (the page's own copy of a module), then static/js. A name that
+// leaves its root names no file.
+function staticFile(pathname) {
+  const roots = pathname.startsWith('/static/js/')
+    ? [path.join(WEB_DIR, 'templates', 'js'), path.join(WEB_DIR, 'static', 'js')]
+    : pathname.startsWith('/static/') ? [path.join(WEB_DIR, 'static')] : [];
+  const prefix = pathname.startsWith('/static/js/') ? '/static/js/' : '/static/';
+  for (const root of roots) {
+    const file = path.normalize(path.join(root, pathname.slice(prefix.length)));
+    if (file.startsWith(root + path.sep) && fs.existsSync(file)) return file;
+  }
+  return null;
+}
+
+// Answers a GET for the chat page of the store's session, or for one of its files. Returns false when the request is
+// not the chat page's, so the caller answers it.
+function answerChatRequest(req, res, store) {
+  if (req.method !== 'GET') return false;
+  const url = new URL(req.url, 'http://127.0.0.1');
+  if (url.pathname === '/' && url.searchParams.get('session') === store.sessionId) {
+    res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});
+    res.end(chatPageHtml(store));
+    return true;
+  }
+  const file = staticFile(url.pathname);
+  if (!file) return false;
+  const type = file.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8';
+  res.writeHead(200, {'Content-Type': type});
+  res.end(fs.readFileSync(file));
+  return true;
+}
+
+// Opens the chat page of the store's session at `base` in a new tab of the browser at `cdp`, and waits for its
+// session render. The tab's viewport is the desktop size the sending fixtures use.
+async function openChatPage(cdp, base, sessionId) {
+  const {Page} = await import('../../dev/poor-network/chrome.mjs');
+  const {targetId} = await cdp.send('Target.createTarget', {url: 'about:blank'});
+  const {sessionId: cdpSessionId} = await cdp.send('Target.attachToTarget', {targetId, flatten: true});
+  const page = new Page(cdp, cdpSessionId, targetId);
+  await page.send('Page.enable');
+  await page.send('Runtime.enable');
+  await page.send('Emulation.setDeviceMetricsOverride',
+    {width: 1280, height: 900, deviceScaleFactor: 1, mobile: false});
+  await page.send('Page.addScriptToEvaluateOnNewDocument', {source: COUNT_SESSION_RENDERED});
+  await page.send('Page.navigate', {url: `${base}/?session=${encodeURIComponent(sessionId)}`});
+  await until(() => page.evaluate('window.sessionRendered >= 1'), 'the chat page to render its session');
+  return {page, targetId};
+}
+
+// What an open chat page shows of `text`: the composer's value and whether the history holds the text. Read it after
+// openChatPage, which waits for the session render.
+async function chatPageState(page, text) {
+  return {
+    composer: await page.evaluate('document.getElementById("msg-input").value'),
+    inHistory: await page.evaluate(`document.getElementById("messages").textContent.includes(${literal(text)})`),
+  };
+}
+
+// Waits until the chat page's history shows `text`. The history paints after the session render event that the
+// composer's reconciliation runs on, so a test that expects the message in the history waits for it.
+async function waitForHistory(page, text) {
+  await until(() => page.evaluate(`document.getElementById("messages").textContent.includes(${literal(text)})`),
+    'the chat history to show the message');
+}
+
+module.exports = {createChatStore, acceptChatPost, answerChatRequest, chatPageState, openChatPage, waitForHistory};

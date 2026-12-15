@@ -93,7 +93,8 @@ function loadChatContext(elements) {
   loadChatRenderingModules(context);
   loadPageTimersOnce(context);
   loadScripts(context, [
-    'websocket.js', 'chat/displayed-session.js', 'stream-draft.js', 'websocket-handlers.js', 'chat/input.js',
+    'websocket.js', 'chat/displayed-session.js', 'stream-draft.js', 'websocket-handlers.js', 'chat/pending-send.js',
+    'chat/input.js',
   ]);
   return context;
 }

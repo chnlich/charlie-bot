@@ -7,11 +7,57 @@ function commentRequestBody(content, requestId) {
   return JSON.stringify({content, uploaded_files: [], request_id: requestId});
 }
 
+// A keepalive request outlives its page, so a post closed right after Send still reaches the server. The browser
+// budgets 64 KiB of body across all keepalive requests in flight, and a larger body posts without keepalive.
+const KEEPALIVE_BODY_BYTES = 65536;
+
+// The posts whose answer has not arrived, by request id. A post that the server answers, or that fails, leaves it.
+const unansweredPosts = new Map();
+// The posts this page wrote to the pending-send store when it was hidden, by request id. A restore from the
+// back/forward cache removes them, since the page goes on with those posts.
+const recordedAtLeave = new Map();
+let leaveListenersAdded = false;
+
+// A page takes its leave listeners at its first post, so a page that never posts registers none.
+function listenForLeave() {
+  if (leaveListenersAdded) return;
+  leaveListenersAdded = true;
+  window.addEventListener('pagehide', () => {
+    for (const [requestId, post] of unansweredPosts) {
+      recordPendingSend(post.sessionId, requestId, post.content);
+      recordedAtLeave.set(requestId, post.sessionId);
+    }
+  });
+  window.addEventListener('pageshow', () => {
+    for (const [requestId, sessionId] of recordedAtLeave) removePendingSend(sessionId, requestId);
+    recordedAtLeave.clear();
+  });
+}
+
+// One POST. A keepalive request that the browser refuses (a full budget, or a body it will not hold) goes out at
+// once without keepalive under the same request id; a throw from that plain request is a network error to the caller.
+async function postCommentRequest(url, body, keepalive) {
+  const init = {method: 'POST', headers: {'Content-Type': 'application/json'}, credentials: 'same-origin', body};
+  if (keepalive) {
+    try {
+      return await fetch(url, {...init, keepalive: true});
+    } catch (error) {
+      console.warn('Comment post refused as keepalive, posting without it: ' + error);
+    }
+  }
+  return fetch(url, {...init, keepalive: false});
+}
+
 // A network error or a 502, 503 or 504 is a lost connection or a server restart: the post retries with the same
 // request_id, which the server dedupes. Every other failure throws at once, so the caller shows it and Send runs again.
+// A post that is still waiting for its answer is recorded in the pending-send store if its page closes (pagehide).
 async function postCommentMessage(sessionId, content) {
   const requestId = crypto.randomUUID();
   const body = commentRequestBody(content, requestId);
+  const keepalive = new TextEncoder().encode(body).length <= KEEPALIVE_BODY_BYTES;
+  const url = `/api/chat/${encodeURIComponent(sessionId)}/message`;
+  listenForLeave();
+  unansweredPosts.set(requestId, {sessionId, content});
   let retryDelay = 1000;
   const waitBeforeRetry = async () => {
     await new Promise((resolve) => setTimeout(resolve, retryDelay));
@@ -20,12 +66,7 @@ async function postCommentMessage(sessionId, content) {
   while (true) {
     let response;
     try {
-      response = await fetch(`/api/chat/${encodeURIComponent(sessionId)}/message`, {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        credentials: 'same-origin',
-        body,
-      });
+      response = await postCommentRequest(url, body, keepalive);
     } catch (error) {
       await waitBeforeRetry();
       continue;
@@ -34,6 +75,7 @@ async function postCommentMessage(sessionId, content) {
       await waitBeforeRetry();
       continue;
     }
+    unansweredPosts.delete(requestId);
     if (response.status === 401) throw new Error('log in to comment');
     if (!response.ok) throw new Error(`Comment post failed: HTTP ${response.status}`);
     return response.json();

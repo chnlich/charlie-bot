@@ -305,6 +305,7 @@ async function until(check, what, timeoutMs = WAIT_BOUND_MS) {
 
 module.exports = {
   SESSION_ID,
+  section,
   renderJinja,
   sessionPageHtml,
   startFixtureServer,

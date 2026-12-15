@@ -90,6 +90,7 @@ function serve(sent) {
     `<script>window.__cbcServerSessionId=${JSON.stringify(OWNER)};</script>`,
     `<script>${iconTableScript()}</script>`,
     '<script src="/static/js/icons.js"></script>',
+    '<script src="/static/js/chat/pending-send.js"></script>',
     '<script src="/static/js/comment_post.js"></script>',
     '<script src="/static/js/reply_shortcuts.js"></script>',
     '<script src="/static/features/artifacts/fork-counts.js"></script>',
@@ -100,6 +101,7 @@ function serve(sent) {
     spec.css ? page.replace('</head>', `<style>${spec.css}</style>\n</head>`) : page]));
   const statics = {
     '/static/js/icons.js': path.join(WEB_DIR, 'static', 'js', 'icons.js'),
+    '/static/js/chat/pending-send.js': path.join(WEB_DIR, 'static', 'js', 'chat', 'pending-send.js'),
     '/static/js/comment_post.js': path.join(WEB_DIR, 'static', 'js', 'comment_post.js'),
     '/static/js/reply_shortcuts.js': path.join(WEB_DIR, 'static', 'js', 'reply_shortcuts.js'),
     '/static/features/artifacts/fork-counts.js':

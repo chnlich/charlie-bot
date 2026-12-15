@@ -192,4 +192,5 @@ module.exports = {
   iconTable,
   FOR_YOU_RULE,
   iconTableScript,
+  LOADER_PREREQUISITES,
 };

@@ -2,7 +2,7 @@
 
 use std::fmt::{self, Display, Formatter};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use charliebot_compat::ws_client::{self, CloseFrame, Message, Sender};
 use charliebot_core::credentials::Credentials;
@@ -12,7 +12,7 @@ use futures_util::future::BoxFuture;
 use serde::{Serialize, Serializer};
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{oneshot, watch::Receiver};
 use tokio::task::JoinHandle;
 
 use crate::audio::{AudioQueue, SAMPLE_RATE};
@@ -270,8 +270,8 @@ pub(crate) struct EventLoopClock;
 
 impl Clock for EventLoopClock {
   fn monotonic(&self) -> f64 {
-    static START: OnceLock<std::time::Instant> = OnceLock::new();
-    START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64()
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_secs_f64()
   }
 
   fn sleep<'a>(&'a self, seconds: f64) -> BoxFuture<'a, ()> {
@@ -335,7 +335,7 @@ pub(crate) async fn emit(
   wait.await.is_ok()
 }
 
-async fn audio_or_cancel(audio: &AudioQueue, cancelled: &mut watch::Receiver<bool>) -> Option<Vec<u8>> {
+async fn audio_or_cancel(audio: &AudioQueue, cancelled: &mut Receiver<bool>) -> Option<Vec<u8>> {
   if *cancelled.borrow() {
     return None;
   }
@@ -362,7 +362,7 @@ impl AudioPacer {
     Self { audio, config, started_at: None, sent_bytes: 0 }
   }
 
-  pub(crate) async fn next_audio(&mut self, cancelled: &mut watch::Receiver<bool>) -> Option<Vec<u8>> {
+  pub(crate) async fn next_audio(&mut self, cancelled: &mut Receiver<bool>) -> Option<Vec<u8>> {
     let chunk = audio_or_cancel(&self.audio, cancelled).await?;
     let started_at = *self.started_at.get_or_insert_with(|| self.config.clock.monotonic());
     let target = started_at + (self.sent_bytes as f64 / self.config.bytes_per_second - AUDIO_LEAD_CAP_SECONDS).max(0.0);
@@ -382,7 +382,7 @@ impl AudioPacer {
   }
 }
 
-pub(crate) async fn wait_cancelled(cancelled: &mut watch::Receiver<bool>) {
+pub(crate) async fn wait_cancelled(cancelled: &mut Receiver<bool>) {
   if *cancelled.borrow() {
     return;
   }

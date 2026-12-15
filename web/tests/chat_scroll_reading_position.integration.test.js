@@ -269,7 +269,13 @@ async function resetTranscript(context, prefix, turns, revision) {
   const messages = ePage(prefix, turns);
   context.fetch = async () => ({
     ok: true,
-    json: async () => ({reset: true, messages, total: messages.length, revision}),
+    json: async () => ({
+      reset: true,
+      messages,
+      total: messages.length,
+      revision,
+      summary: {task_state: 'open', runs: [], closing: {}},
+    }),
   });
   let poll = null;
   const prevInterval = context.setInterval;

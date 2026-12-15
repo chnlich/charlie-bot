@@ -174,6 +174,8 @@ impl Dispatcher {
       if task_state != "open" && meta.profile == TaskProfile::Worker && task_state != "archived" {
         return Err(StoreError::forbidden(finished_worker_refusal(session_id, task_state)));
       }
+      // A cold-read worker refuses a user message in every state, so it is checked before the restore as well.
+      crate::cold_read_input::refuse_user_message(&meta, event_type)?;
       let mut payload = vec![("content".to_string(), Value::String(content.to_string()))];
       if let Some(request_id) = fields.request_id.as_deref() {
         payload.push((event_types::REQUEST_ID.to_string(), Value::String(request_id.to_string())));

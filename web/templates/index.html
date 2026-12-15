@@ -14,7 +14,7 @@
     const STATIC_ASSET_VERSION = {{ static_asset_version|tojson }};
     // The name the header and tab title show at page load; the displayed-session module starts from it.
     const SESSION_NAME = {{ active_session.name|tojson if active_session else 'null' }};
-    // The profile the composer's visibility starts from; a worker node takes no messages. An
+    // The profile the composer's visibility starts from; a worker node's composer then follows its task state. An
     // empty profile renders through tojson too: autoescape would write a bare "" as &#34;&#34;, and
     // the script cannot parse that.
     const SESSION_PROFILE = {{ (active_session.profile|tojson) if active_session and active_session.profile else (''|tojson) }};
@@ -286,7 +286,7 @@
         <!-- Pending delayed triggers tray (the tray module owns rendering). -->
         <div id="pending-triggers-tray" class="hidden px-4 pt-3"></div>
 
-        <!-- Input (a worker node takes no messages). -->
+        <!-- Input (a worker node shows it while its task is open or archived). -->
         <div id="input-area" class="border-t border-slate-700 p-4">
           <!-- Uploaded file chips -->
           <div id="file-chips" class="hidden flex flex-wrap gap-1 mb-2"></div>

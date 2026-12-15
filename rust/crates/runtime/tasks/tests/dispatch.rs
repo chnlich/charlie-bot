@@ -172,6 +172,23 @@ async fn agent_message_to_worker_passes_without_user_message_and_requires_parent
   }
 }
 
+/// A cold-read worker refuses a user message with a reason that names its parent manager session and stores no
+/// message; an implement worker accepts the same message.
+#[tokio::test]
+async fn user_message_to_a_cold_read_worker_is_refused_with_the_parent_reason() {
+  let harness = Harness::new();
+  let root = harness.create_task("root", None, TaskProfile::Manager, "Root").await;
+  let cold_read = typed_child(&harness, &root.id, TaskType::ColdRead).await;
+  assert!(matches!(
+    harness.dispatcher.admit_input(&cold_read.id, event_types::USER, "one more question", "user", json!({})).await,
+    Err(StoreError::Forbidden(message))
+      if message.contains("reads one page and answers fixed questions") && message.contains("parent manager session")
+  ));
+  assert!(harness.store.load_all_facts(&cold_read.id).unwrap().iter().all(|event| event["type"] != event_types::USER));
+  let implement = typed_child(&harness, &root.id, TaskType::Implement).await;
+  harness.dispatcher.admit_input(&implement.id, event_types::USER, "one more change", "user", json!({})).await.unwrap();
+}
+
 /// A worker child of `parent` whose task record names `task_type`; a cold-read child names a page too.
 async fn typed_child(harness: &Harness, parent: &str, task_type: TaskType) -> SessionMetadata {
   let cold_read = (task_type == TaskType::ColdRead).then(|| ColdReadSpec {

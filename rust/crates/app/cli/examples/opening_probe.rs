@@ -238,6 +238,8 @@ fn reply(text_file: &str, turn_file: &str, message_file: &str, goal_file: &str) 
   let boundaries = cold_read_boundaries::action_boundaries_block(&host.repo_root)?;
   let turn = cold_read::ReplyTurn {
     turn_text: &turn_text,
+    recent_replies: &[],
+    current_now: None,
     user_message: user_message.as_deref(),
     goal: goal.as_deref(),
     unread_sources: &[],

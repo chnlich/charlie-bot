@@ -28,6 +28,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::audit::web_turn_checks_apply;
+use crate::handoff::OPEN;
 use crate::pending_wake_timing::{SLOW_CHECK, StepTimes};
 use crate::status_record::WAITING_FIELD;
 
@@ -63,7 +64,6 @@ const NOTICE: &str = "pending-wake check: this turn left no wake, so the line ha
 /// The state of a tree row whose run is in progress.
 const RUNNING: &str = "running";
 /// The task state of a tree row whose task is still open.
-const OPEN: &str = "open";
 /// The rows of one session-tree page that the wake search reads.
 const TREE_PAGE_LIMIT: usize = 100;
 

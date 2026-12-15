@@ -139,7 +139,7 @@ mod tests {
     CheckRecord { findings: findings.iter().map(|f| f.to_string()).collect() }
   }
 
-  /// The numbers of a reply probe that asks question (10), as a turn with a user message or a Goal does.
+  /// The numbers of a reply probe that asks question (11), as a turn with a user message or a Goal does.
   fn all_numbers() -> Vec<usize> {
     cold_read::reply_probe_numbers(true)
   }
@@ -151,10 +151,15 @@ mod tests {
   const SENTENCE_ANSWER: &str = "(1) CODES: none\n(2) none\n(3) none\n(4) none\n(5) none\n\
     (6) 「要收回，回复“不是 e2e”」是指令菜单句。\n(7) none\n(8) none\n(9) none\n(10) none\n(11) none";
 
-  /// A full answer to the reply prompt's eleven questions, with question (9) listing `decision`.
+  /// The sentence answer with its twelfth reading, the undo question, appended to the eleven that the constant holds.
+  fn sentence_answer() -> String {
+    format!("{SENTENCE_ANSWER}\n(12) none")
+  }
+
+  /// A full answer to the reply prompt's twelve questions, with question (9) listing `decision`.
   fn decision_answer(decision: &str) -> String {
     format!(
-      "(1) CODES: none\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) {decision}\n(10) none\n(11) none"
+      "(1) CODES: none\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) {decision}\n(10) none\n(11) none\n(12) none"
     )
   }
 
@@ -187,7 +192,7 @@ mod tests {
     // The live answer of 12-11 00:15Z: its CODES line opens with `none。`, and its comma split held the reply twice.
     let answer = "(1) CODES: none。T1474 列在 CHECKED 行中，\
       且原文已附说明（11-13：落地状态经现有路由发送）；4e7c15b1 前有「统计脚本」这个可读名称。\n\
-      (2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) none\n(10) none\n(11) none";
+      (2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) none\n(10) none\n(11) none\n(12) none";
 
     assert_eq!(read(answer).expect("the first read"), Vec::<String>::new());
     assert_eq!(round_of(&[model(&[])]), Round::Post { findings: Vec::new() });
@@ -198,7 +203,7 @@ mod tests {
     // The sixth question judges sentences. Its finding holds the first read,
     // as the five earlier questions' findings do.
     assert_eq!(
-      read(SENTENCE_ANSWER).expect("the first read"),
+      read(&sentence_answer()).expect("the first read"),
       vec!["「要收回，回复“不是 e2e”」是指令菜单句。".to_string()],
     );
   }
@@ -225,7 +230,7 @@ mod tests {
   fn a_second_read_that_still_quotes_the_sentence_finds_it_again() {
     // The CLI holds the reply on every finding of a read, so the repeated sentence holds it again.
     assert_eq!(
-      read(SENTENCE_ANSWER).expect("the second read"),
+      read(&sentence_answer()).expect("the second read"),
       vec!["「要收回，回复“不是 e2e”」是指令菜单句。".to_string()],
     );
   }
@@ -309,19 +314,19 @@ mod tests {
     let sid = home.manager("session", None).await;
     let run_id = "sentence-round-run";
     let text = "基线已经派出去跑了。如果还想要对比，说一声「还是要做对比」我就加回来。";
-    let findings = read(SENTENCE_ANSWER).expect("the sentence answer parses");
+    let findings = read(&sentence_answer()).expect("the sentence answer parses");
 
     let unread = unread_reply(&home.features, &sid, text, Some(run_id), None).await.expect("round one reads");
     assert_eq!((unread["unread"].clone(), unread["round"].clone()), (json!(true), json!(1)));
     assert_eq!(unread["code_findings"], json!([]));
-    record_reply_check(&home.features, &sid, text, "probe", &findings, Some(SENTENCE_ANSWER), Some(run_id))
+    record_reply_check(&home.features, &sid, text, "probe", &findings, Some(sentence_answer().as_str()), Some(run_id))
       .await
       .expect("the first read is recorded");
 
     let unread = unread_reply(&home.features, &sid, text, Some(run_id), None).await.expect("round two reads");
     assert_eq!((unread["unread"].clone(), unread["round"].clone()), (json!(true), json!(2)));
     assert_eq!(unread["code_findings"], json!([]));
-    record_reply_check(&home.features, &sid, text, "probe", &findings, Some(SENTENCE_ANSWER), Some(run_id))
+    record_reply_check(&home.features, &sid, text, "probe", &findings, Some(sentence_answer().as_str()), Some(run_id))
       .await
       .expect("the second read is recorded");
 
@@ -380,19 +385,18 @@ mod tests {
   }
 
   #[test]
-  fn a_turn_with_no_message_or_goal_is_read_as_nine_questions_and_the_undo_question() {
-    let nine =
-      "(1) CODES: none\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) none\n(11) none";
+  fn a_turn_with_no_message_or_goal_is_read_as_ten_questions_and_the_undo_question() {
+    let ten = "(1) CODES: none\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) none\n(10) none\n(12) none";
 
     let numbers = cold_read::reply_probe_numbers(false);
-    assert!(read_findings(nine, &numbers, read_page_genre_fixture).expect("the ten questions parse").is_empty());
-    assert!(read_findings(nine, &all_numbers(), read_page_genre_fixture).is_err(), "the tenth reading is missing");
+    assert!(read_findings(ten, &numbers, read_page_genre_fixture).expect("the ten questions parse").is_empty());
+    assert!(read_findings(ten, &all_numbers(), read_page_genre_fixture).is_err(), "the eleventh reading is missing");
   }
 
   #[test]
   fn a_result_that_does_not_answer_the_user_message_is_a_finding() {
     let answer = decision_answer("none")
-      .replace("(10) none", "(10) The B fix is merged; A is still slow, so the question is not answered.");
+      .replace("(11) none", "(11) The B fix is merged; A is still slow, so the question is not answered.");
 
     assert_eq!(
       read(&answer).expect("the answer parses"),
@@ -403,7 +407,7 @@ mod tests {
   #[test]
   fn a_reply_that_reports_an_agent_chosen_step_without_its_undo_is_a_finding() {
     let answer = decision_answer("none")
-      .replace("(11) none", "(11) The agent named the field `retry_budget`; the reply gives no way to rename it.");
+      .replace("(12) none", "(12) The agent named the field `retry_budget`; the reply gives no way to rename it.");
 
     assert_eq!(
       read(&answer).expect("the answer parses"),

@@ -5,6 +5,8 @@
 // between the modules run as they do in the browser.
 // ---------------------------------------------------------------------------
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const test = require('node:test');
 
 const {
@@ -16,6 +18,11 @@ const {
   OFFLINE_PANEL_MARK,
 } = require('./session_context_stub');
 const { createElement } = require('./lib/dom_vm');
+
+// The delay the catch-up line waits for, as sidebar/last-state.js names it.
+const CATCH_UP_LINE_DELAY_MS = Number(
+  fs.readFileSync(path.join(__dirname, '..', 'static', 'js', 'sidebar', 'last-state.js'), 'utf8')
+    .match(/const CATCH_UP_LINE_DELAY_MS = (\d+);/)[1]);
 
 const STORED_AT_HEADER = 'X-CharlieBot-Stored-At';
 const NETWORK_ONLY_HEADER = 'X-CharlieBot-Network-Only';
@@ -33,7 +40,7 @@ function responseHeaders({stored}) {
 // first screen, the list refresh and the socket's catch-up land. The Starred view is the list the refresh reads: it
 // has no workspace badges to answer beside it.
 function buildOpenHarness() {
-  const page = {requests: [], readPosts: [], log: []};
+  const page = {requests: [], readPosts: [], log: [], paints: [], markerWhenRendered: []};
   const h = buildSwitchFlowHarness({
     rows: [makeSidebarRow('session-a', 'Alpha'), makeSidebarRow('session-b', 'Beta')],
     scrollHeight: 100,
@@ -59,8 +66,14 @@ function buildOpenHarness() {
         });
       });
     },
-    contextTweaks: (context) => {
+    contextTweaks: (context, harness) => {
       context.TextEncoder = TextEncoder;
+      // The frame hold's render records the completion marker the list carries when the held frames render.
+      const renderHeld = context.endFrameHold;
+      context.endFrameHold = () => {
+        page.markerWhenRendered.push(harness.elements.get('messages').getAttribute('data-catch-up') ?? null);
+        renderHeld();
+      };
       const handlers = new Map();
       context.document.addEventListener = (type, handler) => {
         if (!handlers.has(type)) handlers.set(type, []);
@@ -75,9 +88,10 @@ function buildOpenHarness() {
   h.elements.set('session-list', createElement());
   h.context.currentFilter = 'starred';
   const paint = h.context.renderSessionView;
-  h.context.renderSessionView = (data) => {
+  h.context.renderSessionView = (data, options) => {
     page.log.push('paint ' + data.session.id);
-    return paint(data);
+    page.paints.push(options);
+    return paint(data, options);
   };
   return {h, page};
 }
@@ -98,9 +112,38 @@ function markOf(h) {
   return {shown: !mark.classList.contains('hidden'), state: mark.getAttribute('data-freshness') ?? null};
 }
 
+// The message list, which carries the catch-up completion marker.
+function messagesOf(h) {
+  return h.elements.get('messages');
+}
+
 // The catch-up line under the message list: shown while the open's shown list is incomplete.
 function lineShown(h) {
   return !h.elements.get('catch-up-line').classList.contains('hidden');
+}
+
+// The page's timers are held rather than run, so a test says when the catch-up line's delay has passed. A timer
+// the page clears is cancelled, as the browser would cancel it.
+function holdTimers(h) {
+  const held = [];
+  h.context.setTimeout = (fn, ms) => {
+    const timer = {fn, ms, cancelled: false};
+    held.push(timer);
+    return timer;
+  };
+  h.context.clearTimeout = (timer) => {
+    if (timer) timer.cancelled = true;
+  };
+  const lineDelays = () => held.filter((timer) => !timer.cancelled && timer.ms === CATCH_UP_LINE_DELAY_MS);
+  return {
+    pendingLineDelays: () => lineDelays().length,
+    passLineDelay() {
+      for (const timer of lineDelays()) {
+        timer.cancelled = true;
+        timer.fn();
+      }
+    },
+  };
 }
 
 // Opens a session whose first screen answers from a stored copy, and leaves the sidebar list refresh and the
@@ -116,6 +159,22 @@ function dispatchPage(h, type, detail) {
   h.context.document.dispatchEvent(new h.context.CustomEvent(type, {detail}));
 }
 
+test('a network open paints the header usage row from its first screen, with no usage request', async () => {
+  const {h, page} = buildOpenHarness();
+  for (const [id, el] of buildUsageElements()) h.elements.set(id, el);
+  const usage = {context_tokens: 1000, context_full: 10000, context_compact_at: 8000, total_cost_usd: null,
+    total_cost_error: null};
+
+  const opened = h.context.openSession('session-b', null);
+  page.requests[0].respond({...bootstrapPayload('session-b', 0, false), usage});
+  await opened;
+
+  assert.equal(h.elements.get('usage-indicator').classList.contains('hidden'), false, 'the row shows on the first paint');
+  assert.notEqual(h.elements.get('usage-text').textContent, '', 'the row names the session context');
+  assert.deepEqual(page.log.filter((entry) => /\/usage$/.test(entry.replace(/^fetch /, ''))), [],
+      'the first screen carries the usage, so the open requests none');
+});
+
 test('a stored first screen paints its messages before the sidebar list refresh starts', async () => {
   const {h, page} = buildOpenHarness();
 
@@ -125,6 +184,8 @@ test('a stored first screen paints its messages before the sidebar list refresh 
   const refreshedAt = page.log.indexOf('fetch ' + STARRED_URL);
   assert.ok(paintedAt >= 0 && refreshedAt >= 0, page.log.join(', '));
   assert.ok(paintedAt < refreshedAt, 'the messages paint before the list refresh is requested');
+  // The copy's paint names it as stored, so the turn engine builds its first window before the paint.
+  assert.equal(page.paints[0].stored, true, 'the copy paints with its stored flag');
 });
 
 test('the first screen\'s render announces its messages for the page\'s own timing', async () => {
@@ -199,28 +260,106 @@ test('a socket replay larger than the stored first screen fetches the first scre
   assert.equal(firstScreens[1].headers[NETWORK_ONLY_HEADER], '1');
 });
 
-test('a stored copy shows the catch-up line until the shown list is complete, and holds the frames until then', async () => {
+test('a stored copy whose catch-up ends before the line delay never shows the catch-up line', async () => {
   const {h, page} = buildOpenHarness();
+  const timers = holdTimers(h);
   await openFromCopy(h, page, 'session-b', bootstrapPayload('session-b', 0, false));
 
-  assert.equal(lineShown(h), true, 'the copy paints under the catch-up line');
+  assert.equal(lineShown(h), false, 'the copy paints without the line: the line waits for its delay');
+  assert.equal(timers.pendingLineDelays(), 1, 'the open holds one delay for the line');
+  assert.deepEqual(h.context.frameHolds, ['begin']);
+
+  h.context.onSocketCatchupComplete(6);
+  assert.equal(timers.pendingLineDelays(), 0, 'the end of the catch-up cancels the delay');
+  timers.passLineDelay();
+  assert.equal(lineShown(h), false, 'the line never enters the layout, so it never leaves');
+  assert.deepEqual(h.context.frameHolds, ['begin', 'end'], 'the held frames render in the same step');
+  assert.deepEqual(markOf(h), {shown: true, state: 'not-current'}, 'the mark still waits on the list refresh');
+  assert.equal(messagesOf(h).getAttribute('data-catch-up'), 'done', 'the completion marker shows the catch-up ended');
+});
+
+test('a warm open renders the frames its replay carries before the completion marker is set', async () => {
+  const {h, page} = buildOpenHarness();
+  holdTimers(h);
+  await openFromCopy(h, page, 'session-b', bootstrapPayload('session-b', 0, false));
+
+  // The copy holds six events. Two more were written before the open: the socket replays them inside the catch-up,
+  // then ends it at a total of eight events.
+  dispatchPage(h, 'charliebot:client-socket-replay', {bytes: 1});
+  dispatchPage(h, 'charliebot:client-socket-replay', {bytes: 1});
+  h.context.onSocketCatchupComplete(8);
+
+  assert.deepEqual(page.markerWhenRendered, [null], 'the replayed frames render while the marker is still unset');
+  assert.equal(messagesOf(h).getAttribute('data-catch-up'), 'done', 'the marker follows the render');
+});
+
+test('a stored copy shows the catch-up line once its catch-up runs past the delay, until the shown list is complete', async () => {
+  const {h, page} = buildOpenHarness();
+  const timers = holdTimers(h);
+  await openFromCopy(h, page, 'session-b', bootstrapPayload('session-b', 0, false));
+  assert.equal(lineShown(h), false);
+
+  timers.passLineDelay();
+  assert.equal(lineShown(h), true, 'a catch-up still running past the delay shows the line');
   assert.deepEqual(h.context.frameHolds, ['begin']);
 
   h.context.onSocketCatchupComplete(6);
   assert.equal(lineShown(h), false, 'the line leaves when the replay ends');
   assert.deepEqual(h.context.frameHolds, ['begin', 'end'], 'the held frames render in the same step');
-  assert.deepEqual(markOf(h), {shown: true, state: 'not-current'}, 'the mark still waits on the list refresh');
+  assert.equal(messagesOf(h).getAttribute('data-catch-up'), 'done', 'the completion marker shows the catch-up ended');
 });
 
-test('a network open shows the catch-up line until its replay completes', async () => {
+test('a catch-up marks its list running until it ends, and a later open clears the previous mark', async () => {
   const {h, page} = buildOpenHarness();
+  holdTimers(h);
+  await openFromCopy(h, page, 'session-b', bootstrapPayload('session-b', 0, false));
+  assert.notEqual(messagesOf(h).getAttribute('data-catch-up'), 'done', 'a running catch-up carries no done mark');
+
+  h.context.onSocketCatchupComplete(6);
+  assert.equal(messagesOf(h).getAttribute('data-catch-up'), 'done');
+
+  await openFromCopy(h, page, 'session-a', bootstrapPayload('session-a', 0, false));
+  assert.notEqual(messagesOf(h).getAttribute('data-catch-up'), 'done', 'the next open starts without the previous done mark');
+});
+
+test('a stored copy pins a reader the engine keeps at the bottom once its first screen is in the list', async () => {
+  const {h, page} = buildOpenHarness();
+  holdTimers(h);
+  let pins = 0;
+  h.context.scrollToBottom = () => { pins += 1; };
+  // The engine's other methods are no-ops here: only its pin state is under test.
+  const engine = new Proxy({pinnedIntent: true}, {get: (target, key) => (key in target ? target[key] : () => {})});
+  h.context.Chat.activeTurnEngineFor = () => engine;
+  await openFromCopy(h, page, 'session-b', bootstrapPayload('session-b', 0, false));
+  assert.equal(lineShown(h), false, 'the line still waits for its delay');
+  assert.equal(pins, 1, 'the open pins the reader once, after the first screen, in place of the line\'s entry pin');
+});
+
+test('a stored copy leaves a reader the engine does not pin where the mount put it', async () => {
+  const {h, page} = buildOpenHarness();
+  holdTimers(h);
+  let pins = 0;
+  h.context.scrollToBottom = () => { pins += 1; };
+  // The engine's other methods are no-ops here: only its pin state is under test.
+  const engine = new Proxy({pinnedIntent: false}, {get: (target, key) => (key in target ? target[key] : () => {})});
+  h.context.Chat.activeTurnEngineFor = () => engine;
+  await openFromCopy(h, page, 'session-b', bootstrapPayload('session-b', 0, false));
+  assert.equal(pins, 0, 'a reader mid-history keeps its place');
+});
+
+test('a network open shows the catch-up line only once its replay runs past the delay', async () => {
+  const {h, page} = buildOpenHarness();
+  const timers = holdTimers(h);
 
   const opened = h.context.openSession('session-b', null);
   page.requests[0].respond(bootstrapPayload('session-b', 0, false));
   await opened;
 
-  assert.equal(lineShown(h), true, 'the network first screen waits for its replay under the line');
+  assert.equal(lineShown(h), false, 'the network first screen waits for the line delay before it shows the line');
   assert.deepEqual(h.context.frameHolds, ['begin']);
+
+  timers.passLineDelay();
+  assert.equal(lineShown(h), true, 'the network first screen waits for its replay under the line');
 
   h.context.onSocketCatchupComplete(6);
   assert.equal(lineShown(h), false);
@@ -229,7 +368,9 @@ test('a network open shows the catch-up line until its replay completes', async 
 
 test('a replay past the copy sends one first-screen refetch per open, however many frames pass the copy', async () => {
   const {h, page} = buildOpenHarness();
+  const timers = holdTimers(h);
   await openFromCopy(h, page, 'session-b', bootstrapPayload('session-b', 0, false));
+  timers.passLineDelay();
 
   for (let i = 0; i < 5; i += 1) dispatchPage(h, 'charliebot:client-socket-replay', {bytes: 1000000});
   assert.equal(requestsTo(page, '/bootstrap').length, 2, 'one refetch request, not one per replay frame');
@@ -259,11 +400,30 @@ test('a first-screen refetch the server refuses keeps the copy and its mark, and
   assert.equal(lineShown(h), false, 'no answer is pending for the line to wait on');
   assert.deepEqual(h.context.frameHolds, ['begin', 'end'], 'the socket\'s frames render as they arrive from here on');
   assert.deepEqual(markOf(h), {shown: true, state: 'not-current'}, 'the copy stays marked as not current');
+  assert.equal(messagesOf(h).getAttribute('data-catch-up') ?? null, null, 'the marker waits for the replay still running');
+
+  h.context.onSocketCatchupComplete(6);
+  assert.equal(messagesOf(h).getAttribute('data-catch-up'), 'done', 'the replay\'s end ends the refused catch-up');
+});
+
+test('a first-screen refetch refused after its replay has ended sets the marker at the refusal', async () => {
+  const {h, page} = buildOpenHarness();
+  await openFromCopy(h, page, 'session-b', bootstrapPayload('session-b', 0, false));
+
+  dispatchPage(h, 'charliebot:client-socket-replay', {bytes: 1000000});
+  h.context.onSocketCatchupComplete(6);
+  assert.equal(messagesOf(h).getAttribute('data-catch-up') ?? null, null, 'the refetch still owns the shown list');
+
+  requestsTo(page, '/bootstrap')[1].refuse(404);
+  await flush();
+  assert.equal(messagesOf(h).getAttribute('data-catch-up'), 'done', 'the refusal ends a catch-up whose replay ended');
 });
 
 test('a switch away from an open still catching up drops its line and its held frames', async () => {
   const {h, page} = buildOpenHarness();
+  const timers = holdTimers(h);
   await openFromCopy(h, page, 'session-b', bootstrapPayload('session-b', 0, false));
+  timers.passLineDelay();
   assert.equal(lineShown(h), true);
 
   h.context.switchSession('session-a');

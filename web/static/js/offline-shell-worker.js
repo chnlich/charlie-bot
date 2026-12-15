@@ -22,7 +22,7 @@
 
 const COPY_PREFIX = 'last-state-';
 // The copy shape the page reads. Bump it in the change that alters what a stored first screen or sidebar list holds.
-const COPY_FORMAT = 1;
+const COPY_FORMAT = 2;
 // The key shape of a stored file. Bump it in the change that alters how a stored file is keyed.
 const FILE_FORMAT = 1;
 const SHELL_CACHE = COPY_PREFIX + 'shell-' + WORKER_CONFIG.version;

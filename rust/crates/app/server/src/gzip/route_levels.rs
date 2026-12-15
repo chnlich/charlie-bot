@@ -9,7 +9,6 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode, header};
@@ -17,9 +16,7 @@ use axum::response::Response;
 use charliebot_compat::brotli_form;
 use charliebot_compat::compression::entity_tag_hashes;
 use charliebot_compat::file_urls::FILE_SERVER_MOUNT;
-use charliebot_compat::mimetypes::MimeTypes;
 use charliebot_compat::responses::Failure;
-use charliebot_services::FeatureContext;
 use charliebot_store::metadata::TaskProfile;
 use charliebot_store::{CreateTask, TaskCaller};
 use http_body_util::BodyExt;
@@ -27,10 +24,8 @@ use serde_json::Map;
 use tower::ServiceExt;
 use tower::util::BoxCloneSyncService;
 
-use crate::app;
-use crate::buildinfo::BuildInfo;
-use crate::composition::composed_app;
-use crate::state::{AppState, StaticMount};
+use crate::composition::composed_app_with_mounts;
+use crate::state::StaticMount;
 
 type App = BoxCloneSyncService<Request<Body>, Response, std::convert::Infallible>;
 
@@ -72,19 +67,6 @@ struct Fixture {
   _home: tempfile::TempDir,
 }
 
-/// The composed app's router over `features`, with the `/static` mount the server's startup gives the web app's static
-/// tree (`main.rs`). `composed_app` builds with no static mounts, so a `/static` path would answer 404 there.
-fn app_with_static_mount(features: Arc<FeatureContext>) -> App {
-  let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
-  let state = Arc::new(AppState {
-    features,
-    build_info: BuildInfo { sha: "synthetic".to_string(), started_at: "synthetic".to_string() },
-    static_mounts: StaticMount::app_mounts(&repo_root, &[]),
-    mime_types: MimeTypes::builtin(),
-  });
-  app::build(state)
-}
-
 async fn fixture() -> Fixture {
   fixture_over(SESSIONS, true).await
 }
@@ -100,8 +82,11 @@ async fn fixture_over(sessions: usize, static_mount: bool) -> Fixture {
     "backends:\n  options:\n    - {id: synthetic-claude, label: Synthetic, type: cc-claude, model: claude-opus-5}\n  calls:\n    new_session: synthetic-claude\n",
   )
   .expect("the config file");
-  let (composed, features) = composed_app(home.path());
-  let app = if static_mount { app_with_static_mount(Arc::clone(&features)) } else { composed };
+  // The `/static` mount the server's startup gives the web app's static tree (`main.rs`); `composed_app` alone has none,
+  // so a `/static` path would answer 404 there.
+  let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+  let static_mounts = if static_mount { StaticMount::app_mounts(&repo_root, &[]) } else { Vec::new() };
+  let (app, features) = composed_app_with_mounts(home.path(), static_mounts);
   let mut ids = Vec::new();
   for index in 0..sessions {
     let meta = features

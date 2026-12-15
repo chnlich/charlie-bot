@@ -147,7 +147,7 @@ test('a page that answers 401 to the key fails the sample, prints no key, and wr
     const out = path.join(work, 'out');
     const { status, output } = await sample([selection, out], { profileDir, key: wrongKey });
     assert.equal(status, 1);
-    assert.match(output, /the navigation failed: net::ERR_HTTP_RESPONSE_CODE_FAILURE/);
+    assert.match(output, /the view answered 401, not 200/);
     assert.equal(output.includes(wrongKey), false, 'the console output names no key');
     assert.equal(fs.existsSync(path.join(out, 'live-sample.tsv')), false);
     assert.equal(fs.existsSync(profileDir), false, 'the profile directory is removed on failure');

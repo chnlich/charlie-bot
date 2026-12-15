@@ -49,6 +49,18 @@ test('hideStreaming cancels a pending trailing paint', () => {
   assert.equal(h.context.document.getElementById('streaming-content').innerHTML, '');
 });
 
+test('a hide of an already hidden holder adds no class to it', () => {
+  const h = loadUsage();
+  const holder = h.context.document.getElementById('streaming-msg');
+  h.context.hideStreaming();
+  assert.ok(holder.classList.contains('hidden'));
+  let adds = 0;
+  const add = holder.classList.add;
+  holder.classList.add = (name) => { adds += 1; add(name); };
+  h.context.hideStreaming();
+  assert.equal(adds, 0, 'a hide of a hidden holder rewrote its class list');
+});
+
 test('deltas spaced past the cadence each paint at the leading edge', () => {
   const h = loadUsage();
   for (let i = 0; i < 4; i++) {

@@ -22,14 +22,21 @@
 // - socketPending, listPending: what still has to land before the shown list (socketPending) and the content
 //   (listPending) are current;
 // - refetchRequested: the open has asked for its first-screen refetch, which it asks for once;
+// - replayEnded, refetchFailed: the socket's replay has ended, and the refetch the open asked for was refused. The
+//   marker waits for the replay's end, so a refused refetch never sets it ahead of a replayed event;
 // - readDot: the dot the row showed when the open landed, which the session's read reports once current; null when
 //   the open posts no read.
 
 const LIST_REFRESH_RETRY_BASE_MS = 1000;
 const LIST_REFRESH_RETRY_MAX_MS = 30000;
+// The catch-up line shows only once a catch-up has run this long. Catch-ups at the six window sizes on both test
+// sessions end within 102 ms of the first paint, so a catch-up that ends like them never shows the line, and the line
+// never enters the layout after the stored paint only to leave it again. 300 ms is about three times that worst case.
+const CATCH_UP_LINE_DELAY_MS = 300;
 
 let catchUp = null;
 let storedListPending = false;
+let catchUpLineTimer = null;
 
 // The source of the content the page's first open painted: 'stored' for a copy, 'network' otherwise. page_load
 // reports it as content_source; null until the page opens a session.
@@ -50,6 +57,14 @@ function setNotCurrent(on) {
   mark.classList.toggle('hidden', !on);
   if (on) mark.setAttribute('data-freshness', 'not-current');
   else mark.removeAttribute('data-freshness');
+}
+
+// The completion marker: #messages carries data-catch-up="done" once its open's catch-up has ended and none while one
+// runs. The kit's first-screen judge reads it as the completion signal when the line never shows.
+function setCatchUpMarker(done) {
+  const container = document.getElementById('messages');
+  if (done) container.setAttribute('data-catch-up', 'done');
+  else container.removeAttribute('data-catch-up');
 }
 
 // The catch-up line sits under the message list while the shown list is incomplete. The list's height changes with
@@ -78,6 +93,29 @@ function catchUpPending() {
 }
 registerStatusPollHold(catchUpPending);
 
+// The catch-up line enters the layout only when its catch-up is still running after CATCH_UP_LINE_DELAY_MS. The timer
+// belongs to the open that starts it: the open's end, its drop or its refetch failure clears it.
+function scheduleCatchUpLine(open) {
+  clearCatchUpLineTimer();
+  catchUpLineTimer = setTimeout(() => {
+    catchUpLineTimer = null;
+    if (catchUp === open && open.socketPending) setCatchUpLine(true);
+  }, CATCH_UP_LINE_DELAY_MS);
+}
+
+function clearCatchUpLineTimer() {
+  if (catchUpLineTimer !== null) clearTimeout(catchUpLineTimer);
+  catchUpLineTimer = null;
+}
+
+// The mount pins the reader at the bottom before the first screen's sentinel and rows are in the list, so a reader the
+// engine keeps pinned is pinned again here, after the whole first screen. The catch-up line used to do this pin when
+// it entered the layout; the line now waits for its delay, so this pin takes its place.
+function pinOpenToBottom() {
+  const engine = Chat.activeTurnEngineFor(document.getElementById('messages'));
+  if (engine && engine.pinnedIntent) scrollToBottom();
+}
+
 // Starts the catch-up of an open. A copy's open also starts the sidebar list refresh. A restart passes
 // the list state it inherits and starts no second refresh, since the first one still runs.
 function beginCatchUp({sessionId, storedPosition, copyBytes, listPending, readDot}) {
@@ -93,10 +131,14 @@ function beginCatchUp({sessionId, storedPosition, copyBytes, listPending, readDo
     socketPending: true,
     listPending,
     refetchRequested: false,
+    replayEnded: false,
+    refetchFailed: false,
     readDot,
   };
   setNotCurrent(copyBytes !== null || listPending);
-  setCatchUpLine(true);
+  setCatchUpMarker(false);
+  scheduleCatchUpLine(catchUp);
+  pinOpenToBottom();
   beginFrameHold();
   if (refreshList) requestListRefresh(sessionId, 0);
 }
@@ -119,6 +161,8 @@ function noteStoredList() {
       socketPending: false,
       listPending: false,
       refetchRequested: false,
+      replayEnded: false,
+      refetchFailed: false,
       readDot: null,
     };
   }
@@ -158,11 +202,17 @@ function requestFirstScreenRefetch(open) {
 }
 
 // The shown list is complete: the replay has ended and no refetch is pending. The held frames render in one run,
-// and the catch-up line leaves in the same step.
+// and the catch-up line leaves in the same step. The reader's place is read before the line leaves. The line's
+// removal does not move the scroll itself, so a reader at the bottom is moved once, to the bottom after the insert.
+// The marker is set after the held frames render, so it never names a list that still lacks a replayed event.
 function shownListComplete(open) {
   open.socketPending = false;
-  setCatchUpLine(false);
+  const wasAtBottom = shouldAutoScroll(document.getElementById('messages'));
+  clearCatchUpLineTimer();
+  document.getElementById('catch-up-line').classList.add('hidden');
   endFrameHold();
+  setCatchUpMarker(true);
+  if (wasAtBottom) scrollToBottom();
   finishCatchUp(open);
 }
 
@@ -170,9 +220,11 @@ function shownListComplete(open) {
 function onSocketCatchupComplete(eventTotal) {
   const open = catchUp;
   if (open === null || !open.socketPending || open.sessionId !== SESSION_ID) return;
-  // The refetch the open sent answers for the shown list, so this replay's end does not decide it.
-  if (open.refetchRequested) return;
-  if (open.copyBytes !== null && open.storedPosition > eventTotal) {
+  open.replayEnded = true;
+  // The refetch the open sent answers for the shown list, so this replay's end does not decide it, unless the
+  // refetch was refused: then the copy stays shown and this replay's end decides it.
+  if (open.refetchRequested && !open.refetchFailed) return;
+  if (!open.refetchRequested && open.copyBytes !== null && open.storedPosition > eventTotal) {
     requestFirstScreenRefetch(open);
     return;
   }
@@ -190,11 +242,15 @@ function onSocketReplayBytes(bytes) {
 
 // The first-screen refetch failed with an answer the page does not retry (session-view.js). The copy stays on
 // screen with its mark. No answer is pending that the line could wait for, so the line leaves and the held frames
-// render; the socket's frames then render as they arrive.
+// render. The socket's replay still runs: its frames render as they arrive, and the open ends when that replay has
+// ended, so the marker is never set ahead of a replayed event.
 function refetchFailed(open) {
   if (catchUp !== open) return;
+  open.refetchFailed = true;
+  clearCatchUpLineTimer();
   setCatchUpLine(false);
   endFrameHold();
+  if (open.replayEnded) shownListComplete(open);
 }
 
 // The view is torn down for a switch, a new session or the welcome view (session-view.js). The shown list of the
@@ -203,6 +259,7 @@ function refetchFailed(open) {
 // shown list is pending has no line and no hold to drop.
 function dropCatchUp() {
   if (catchUp === null || !catchUp.socketPending) return;
+  clearCatchUpLineTimer();
   setCatchUpLine(false);
   dropFrameHold();
 }

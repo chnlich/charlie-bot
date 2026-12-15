@@ -111,17 +111,18 @@
     },
     // Hangs the round's button group on the reply bubble's time row. The
     // attach recomputes from the reply and the round-end event on every
-    // projection. The group is built fresh from the current rating and Explain
-    // state, and a group left by an earlier mapping goes.
+    // projection. The group is rebuilt from the current rating and Explain state;
+    // the page's group stays when its markup is the same.
     attachRoundButtons(entry, roundEnd) {
       if (!entry.node) return;
       const timeRow = entry.node.querySelector('.bubble-time-row');
       if (!timeRow) return;
-      const stale = timeRow.querySelector('.round-buttons');
-      if (stale) stale.remove();
       const group = Chat.buildRoundButtonGroup(this.sessionId, roundEnd);
-      timeRow.appendChild(group);
       Chat.repaintRoundButtons(group);
+      const stale = timeRow.querySelector('.round-buttons');
+      if (stale && stale.dataset.roundId === group.dataset.roundId && stale.innerHTML === group.innerHTML) return;
+      if (stale) stale.remove();
+      timeRow.appendChild(group);
     },
     forYouEntryNode(entry) {
       if (!entry.ready) this.renderAtom(entry, true);

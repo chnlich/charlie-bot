@@ -11,19 +11,31 @@ mod thread_rules_tests;
 #[cfg(test)]
 mod web_search_gate;
 
-/// The composed app over `home`, whose access key is the one its `credentials.yaml` names, with the repository's
-/// templates rendering the pages. Returns the features beside the service, so a test seeds the store the app reads.
+/// The composed router beside the features it serves.
 #[cfg(test)]
-pub(crate) fn composed_app(
-  home: &std::path::Path,
-) -> (
+type ComposedApp = (
   tower::util::BoxCloneSyncService<
     axum::http::Request<axum::body::Body>,
     axum::response::Response,
     std::convert::Infallible,
   >,
   std::sync::Arc<charliebot_services::FeatureContext>,
-) {
+);
+
+/// The composed app over `home` with no static mounts; see [`composed_app_with_mounts`].
+#[cfg(test)]
+pub(crate) fn composed_app(home: &std::path::Path) -> ComposedApp {
+  composed_app_with_mounts(home, Vec::new())
+}
+
+/// The composed app over `home`, whose access key is the one its `credentials.yaml` names, with the repository's
+/// templates rendering the pages and `static_mounts` serving the `/static` tree. Returns the features beside the
+/// service, so a test seeds the store the app reads.
+#[cfg(test)]
+pub(crate) fn composed_app_with_mounts(
+  home: &std::path::Path,
+  static_mounts: Vec<crate::state::StaticMount>,
+) -> ComposedApp {
   use std::sync::Arc;
 
   use charliebot_compat::mimetypes::MimeTypes;
@@ -40,8 +52,9 @@ pub(crate) fn composed_app(
   charliebot_wiring::build_objects(Arc::clone(&features), &wired.late).expect("the task objects build");
   let state = Arc::new(AppState {
     features: Arc::clone(&features),
+    handles: wired.late.handles.clone(),
     build_info: BuildInfo { sha: "synthetic".to_string(), started_at: "synthetic".to_string() },
-    static_mounts: Vec::new(),
+    static_mounts,
     mime_types: MimeTypes::builtin(),
   });
   (app::build(state), features)

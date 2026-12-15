@@ -6,6 +6,7 @@ use charliebot_services::RuntimeHooks;
 
 use charliebot_store::for_you::{self, FOR_YOU_MAX_JSON_BYTES, FOR_YOU_MAX_ROWS};
 use charliebot_store::run_records::RunKind;
+use charliebot_store::trigger_files::{PendingTrigger, TriggerStatus};
 use charliebot_store::{CompactValue, CreateTask, SESSION_NOT_FOUND_DETAIL, TaskCaller};
 
 use charliebot_compat::compression::{gzip_level_four, zstd_request_body};
@@ -298,18 +299,29 @@ fn run(id: &str, inputs: &[&str], pid: Option<u32>) -> RunRecord {
   }
 }
 
-async fn bootstrap_body(features: &Arc<FeatureContext>, session_id: &str, gzip: bool) -> Vec<u8> {
+/// The body a bootstrap request answers with.
+pub(super) async fn bootstrap_body(handles: &Arc<Handles>, session_id: &str, gzip: bool) -> Vec<u8> {
   let mut request = Request::builder().uri("/bootstrap");
   if gzip {
     request = request.header(header::ACCEPT_ENCODING, "gzip");
   }
   let response = session_bootstrap(
-    State(Arc::clone(features)),
+    State(Arc::clone(&handles.features)),
+    State(SessionRouteState(Arc::clone(handles))),
     AxumPath(session_id.to_string()),
     request.body(Body::empty()).expect("the bootstrap request builds"),
   )
   .await;
   axum::body::to_bytes(response.into_body(), usize::MAX).await.expect("bootstrap body").to_vec()
+}
+
+/// The payload object a fresh bootstrap request answers with: the payload with the live state the route reads now.
+fn fresh_payload(handles: &Arc<Handles>, cfg: &Arc<CharlieBotConfig>, meta: &SessionMetadata) -> Value {
+  let mut value = build_bootstrap_payload(&handles.features.store, &handles.features.hooks, cfg, meta).unwrap().value;
+  live_state(&handles.usage, &handles.features, meta)
+    .unwrap()
+    .insert_into(value.as_object_mut().expect("the bootstrap payload is an object"));
+  value
 }
 
 /// The bootstrap's body memo: a repeat serves the body it built until an event moves the projection. The first
@@ -325,11 +337,11 @@ async fn a_repeat_bootstrap_serves_its_body_until_an_event_moves_the_projection(
     .append_chat_event(&meta.id, json!({"type": "user", "content": "a question for the gzip memo"}))
     .await
     .unwrap();
-  let plain = bootstrap_body(&features, &meta.id, false).await;
-  assert_eq!(bootstrap_body(&features, &meta.id, false).await, plain, "an unchanged payload keeps its body");
+  let plain = bootstrap_body(&handles, &meta.id, false).await;
+  assert_eq!(bootstrap_body(&handles, &meta.id, false).await, plain, "an unchanged payload keeps its body");
 
   let before = charliebot_compat::compression::level_one_bytes_deflated();
-  let first = bootstrap_body(&features, &meta.id, true).await;
+  let first = bootstrap_body(&handles, &meta.id, true).await;
   assert_eq!(
     charliebot_compat::compression::level_one_bytes_deflated() - before,
     plain.len() as u64,
@@ -337,7 +349,7 @@ async fn a_repeat_bootstrap_serves_its_body_until_an_event_moves_the_projection(
   );
 
   let before = charliebot_compat::compression::level_one_bytes_deflated();
-  let second = bootstrap_body(&features, &meta.id, true).await;
+  let second = bootstrap_body(&handles, &meta.id, true).await;
   assert_eq!(charliebot_compat::compression::level_one_bytes_deflated() - before, 0);
   assert_eq!(first, second, "the memo serves the stored gzip bytes");
 
@@ -346,7 +358,13 @@ async fn a_repeat_bootstrap_serves_its_body_until_an_event_moves_the_projection(
     .header(header::ACCEPT_ENCODING, "gzip, zstd")
     .body(Body::empty())
     .expect("the zstd bootstrap request builds");
-  let zstd_response = session_bootstrap(State(Arc::clone(&features)), AxumPath(meta.id.clone()), zstd_request).await;
+  let zstd_response = session_bootstrap(
+    State(Arc::clone(&features)),
+    State(SessionRouteState(Arc::clone(&handles))),
+    AxumPath(meta.id.clone()),
+    zstd_request,
+  )
+  .await;
   assert_eq!(zstd_response.headers()[header::CONTENT_ENCODING], "zstd");
   let zstd_bytes = axum::body::to_bytes(zstd_response.into_body(), usize::MAX).await.expect("zstd body");
   assert_eq!(zstd_bytes.as_ref(), zstd_request_body(&plain), "the bootstrap answer is served at the request level");
@@ -357,10 +375,8 @@ async fn a_repeat_bootstrap_serves_its_body_until_an_event_moves_the_projection(
     .append_chat_event(&meta.id, json!({"type": "assistant", "content": "a reply that moves the projection"}))
     .await
     .unwrap();
-  let after = bootstrap_body(&features, &meta.id, false).await;
-  let fresh = charliebot_compat::json::fast_json_bytes(
-    &build_bootstrap_payload(&features.store, &features.hooks, &cfg, &meta).unwrap().value,
-  );
+  let after = bootstrap_body(&handles, &meta.id, false).await;
+  let fresh = charliebot_compat::json::fast_json_bytes(&fresh_payload(&handles, &cfg, &meta));
   assert_ne!(after, plain, "a new event rebuilds the body");
   assert_eq!(after, fresh, "the rebuilt body matches a fresh payload");
 }
@@ -381,13 +397,15 @@ async fn a_page_bootstrap_keeps_its_text_until_an_event_moves_the_projection() {
     .unwrap();
   let memo = PageBootstrapMemo::default();
   let cfg = features.config.get().expect("the test config loads");
-  let page_bootstrap_text =
-    |memo: &PageBootstrapMemo| page_bootstrap(memo, &features.store, &features.hooks, &cfg, &meta).unwrap();
+  let page_bootstrap_text = |memo: &PageBootstrapMemo| {
+    let live = live_state(&handles.usage, &features, &meta).unwrap();
+    page_bootstrap(memo, &features.store, &features.hooks, &cfg, &meta, &live).unwrap()
+  };
 
   let first = page_bootstrap_text(&memo);
-  let payload = build_bootstrap_payload(&features.store, &features.hooks, &cfg, &meta).unwrap();
-  assert_eq!(first.text.as_str(), charliebot_compat::jinja::tojson_text(&payload.value));
-  assert_eq!(*first.session, payload.value["session"]);
+  let payload = fresh_payload(&handles, &cfg, &meta);
+  assert_eq!(first.text.as_str(), charliebot_compat::jinja::tojson_text(&payload));
+  assert_eq!(*first.session, payload["session"]);
 
   let repeat = page_bootstrap_text(&memo);
   assert!(Arc::ptr_eq(&first.text, &repeat.text), "an unchanged payload keeps its text");
@@ -399,8 +417,8 @@ async fn a_page_bootstrap_keeps_its_text_until_an_event_moves_the_projection() {
     .await
     .unwrap();
   let after = page_bootstrap_text(&memo);
-  let payload_after = build_bootstrap_payload(&features.store, &features.hooks, &cfg, &meta).unwrap();
-  assert_eq!(after.text.as_str(), charliebot_compat::jinja::tojson_text(&payload_after.value));
+  let payload_after = fresh_payload(&handles, &cfg, &meta);
+  assert_eq!(after.text.as_str(), charliebot_compat::jinja::tojson_text(&payload_after));
   assert_ne!(after.text.as_str(), first.text.as_str(), "a new event rebuilds the text");
 }
 
@@ -414,7 +432,10 @@ async fn a_page_bootstrap_keeps_the_sessions_it_served_before() {
   let second = crate::test_support::create_node(&features.store, "page-bootstrap-b", None, TaskProfile::Manager).await;
   let memo = PageBootstrapMemo::default();
   let cfg = features.config.get().expect("the test config loads");
-  let served = |session: &SessionMetadata| page_bootstrap(&memo, &features.store, &features.hooks, &cfg, session);
+  let served = |session: &SessionMetadata| {
+    let live = live_state(&handles.usage, &features, session).unwrap();
+    page_bootstrap(&memo, &features.store, &features.hooks, &cfg, session, &live)
+  };
 
   let first_a = served(&first).unwrap();
   let first_b = served(&second).unwrap();
@@ -925,6 +946,7 @@ async fn the_bootstrap_route_names_the_untrimmed_wire_size() {
     .unwrap();
   let response = session_bootstrap(
     State(Arc::clone(&features)),
+    State(SessionRouteState(Arc::clone(&handles))),
     AxumPath(meta.id.clone()),
     Request::builder().uri("/bootstrap").body(Body::empty()).expect("the bootstrap request builds"),
   )
@@ -1342,16 +1364,16 @@ fn displayed_backend_uses_worker_map_and_metadata_fallback() {
   assert_eq!(payload["switchable_backends"], json!(["synthetic-retired-backend", "synthetic-a", "synthetic-b"]));
 }
 
-const TRIGGER_SESSION_ID: &str = "synthetic-trigger-session";
+pub(super) const TRIGGER_SESSION_ID: &str = "synthetic-trigger-session";
 
-fn add_trigger_session(features: &FeatureContext) {
+pub(super) fn add_trigger_session(features: &FeatureContext) {
   let metadata = SessionMetadata::new(TRIGGER_SESSION_ID, "Synthetic trigger session", TaskProfile::Manager);
   let path = features.store.metadata_path(TRIGGER_SESSION_ID);
   std::fs::create_dir_all(path.parent().unwrap()).unwrap();
   std::fs::write(&path, metadata.to_json_string(&features.hooks.metadata_slots(), true)).unwrap();
 }
 
-fn trigger_record(id: &str, status: TriggerStatus, fire_at: &str, created_at: &str) -> PendingTrigger {
+pub(super) fn trigger_record(id: &str, status: TriggerStatus, fire_at: &str, created_at: &str) -> PendingTrigger {
   PendingTrigger {
     id: id.to_string(),
     session_id: TRIGGER_SESSION_ID.to_string(),
@@ -1366,13 +1388,13 @@ fn trigger_record(id: &str, status: TriggerStatus, fire_at: &str, created_at: &s
   }
 }
 
-fn write_trigger(features: &FeatureContext, trigger: &PendingTrigger) {
+pub(super) fn write_trigger(features: &FeatureContext, trigger: &PendingTrigger) {
   let directory = features.store.session_dir(&trigger.session_id).join("triggers");
   std::fs::create_dir_all(&directory).unwrap();
   std::fs::write(directory.join(format!("{}.json", trigger.id)), serde_json::to_vec_pretty(trigger).unwrap()).unwrap();
 }
 
-async fn pending_triggers_response(handles: &Arc<Handles>, session_id: &str) -> (StatusCode, Value) {
+pub(super) async fn pending_triggers_response(handles: &Arc<Handles>, session_id: &str) -> (StatusCode, Value) {
   let response = pending_triggers(
     State(Arc::clone(&handles.features)),
     State(SessionRouteState(Arc::clone(handles))),

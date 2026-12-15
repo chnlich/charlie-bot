@@ -17,6 +17,7 @@ use charliebot_store::projection::{EVENT_COUNT_FIELD, PENDING_DRAFT_FIELD};
 use charliebot_store::{ChatEvent, Store, StoreError, StoreResult, path_error};
 use serde_json::{Map, Value};
 
+use super::live_state::LiveState;
 use crate::{api, listener_overlay, listing, worker_transcript};
 
 pub(super) const BOOTSTRAP_MESSAGE_LIMIT: usize = 40;
@@ -319,7 +320,8 @@ pub(super) type EventLogIdentity = (i128, u64);
 ///
 /// The tail the payload renders is the log's last events, so the log's identity names that tail: an appended event
 /// moves it. The metadata compares by content, because the store hands a caller its own copy of the row. Everything
-/// else compares by value, except the config, which compares by pointer because a reload builds a new one.
+/// else compares by value, except the config, which compares by pointer because a reload builds a new one. The live
+/// state the payload carries compares by value too.
 pub(super) struct PageBootstrapKey {
   session_id: String,
   meta: SessionMetadata,
@@ -329,6 +331,7 @@ pub(super) struct PageBootstrapKey {
   listener: Option<Value>,
   config: Arc<CharlieBotConfig>,
   events: EventLogIdentity,
+  live: LiveState,
 }
 
 /// One request's payload inputs, borrowed from the row the request read, so a memo hit compares them without
@@ -342,6 +345,7 @@ pub(super) struct PageBootstrapInputs<'a> {
   listener: Option<Value>,
   config: &'a Arc<CharlieBotConfig>,
   events: EventLogIdentity,
+  live: &'a LiveState,
 }
 
 impl PageBootstrapKey {
@@ -356,6 +360,7 @@ impl PageBootstrapKey {
       listener: inputs.listener.clone(),
       config: Arc::clone(inputs.config),
       events: inputs.events,
+      live: inputs.live.clone(),
     }
   }
 
@@ -369,6 +374,7 @@ impl PageBootstrapKey {
       && self.listener == inputs.listener
       && Arc::ptr_eq(&self.config, inputs.config)
       && self.events == inputs.events
+      && self.live == *inputs.live
   }
 }
 
@@ -381,6 +387,7 @@ pub(super) fn page_bootstrap_inputs<'a>(
   hooks: &RuntimeHooks,
   cfg: &'a Arc<CharlieBotConfig>,
   meta: &'a SessionMetadata,
+  live: &'a LiveState,
 ) -> StoreResult<Option<PageBootstrapInputs<'a>>> {
   if meta.profile == TaskProfile::Worker || meta.archive_offset != 0 {
     return Ok(None);
@@ -399,6 +406,7 @@ pub(super) fn page_bootstrap_inputs<'a>(
     listener,
     config: cfg,
     events,
+    live,
   }))
 }
 

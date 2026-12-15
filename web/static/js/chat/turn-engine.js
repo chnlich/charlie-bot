@@ -71,13 +71,16 @@
     );
   }
 
-  // Replaces a container's children with `children`. A list that already is
-  // the container's children writes nothing.
+  // Makes a container's children `children`, in order. A node that stays keeps its DOM place: a list that only grows
+  // at its end writes only its arrivals, and a list already in order writes nothing.
   function setChildren(container, children) {
-    const current = container.children;
-    if (current.length === children.length && children.every((el, i) => el === current[i])) return;
-    while (container.firstChild) container.removeChild(container.firstChild);
-    children.forEach((child) => container.appendChild(child));
+    const wanted = new Set(children);
+    Array.from(container.childNodes).forEach((node) => { if (!wanted.has(node)) container.removeChild(node); });
+    let next = container.firstChild;
+    children.forEach((child) => {
+      if (child === next) next = next.nextSibling;
+      else container.insertBefore(child, next);
+    });
   }
 
   function isStable(msg) {
@@ -192,6 +195,8 @@
       // The first For-you row this view paints calls the mount's onForYouFirstRow once; null when no caller asks.
       this.onForYouFirstRow = null;
       this.forYouFirstRowReported = false;
+      // True only inside the mount that builds its first window before the paint (mount, useSyncFirstWindow).
+      this.buildWindowNow = false;
       // A worker page's pagination sentinel (holdWorkerSentinel), or null.
       this.workerSentinel = null;
       // Every message entry in server (time) order: a prepended page lands at
@@ -583,8 +588,13 @@
     }
 
     // Returns the DOM node for one segment under the current policy — a READY
-    // fragment or an estimated-height placeholder. Never builds HTML here.
+    // fragment or an estimated-height placeholder. Never builds HTML here. A
+    // mount that builds its first window now (buildWindowNow) renders the
+    // open and flat segments' entries here, so no placeholder waits for idle.
     materialize(seg) {
+      if (this.buildWindowNow && (seg.kind === 'flat' || this.effectiveOpen(seg))) {
+        seg.entries.forEach((entry) => { if (!entry.ready) this.renderAtom(entry, true); });
+      }
       let node;
       if (seg.kind === 'turn') {
         const open = this.effectiveOpen(seg);

@@ -106,6 +106,10 @@ function hideStreaming() {
   // only when the next draft's fixed text extends the parsed prefix and parses
   // fresh otherwise, so a switch's re-show of the same pending draft re-parses
   // only the appended tail instead of the whole accumulated draft.
-  document.getElementById('streaming-msg').classList.add('hidden');
-  document.getElementById('streaming-content').innerHTML = '';
+  // A hide of an already hidden, empty holder writes nothing: each write to the holder is a mutation of the list that
+  // the catch-up of an open watches (every commit and error hides it).
+  const holder = document.getElementById('streaming-msg');
+  if (!holder.classList.contains('hidden')) holder.classList.add('hidden');
+  const content = document.getElementById('streaming-content');
+  if (content.firstChild !== null) content.innerHTML = '';
 }

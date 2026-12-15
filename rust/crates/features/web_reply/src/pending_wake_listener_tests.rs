@@ -46,7 +46,7 @@ fn after_block(session_id: &str) -> TurnInput {
 }
 
 fn block() -> CheckResult {
-  CheckResult::Block(BLOCK_REASON.to_string())
+  CheckResult::Block(block_reason())
 }
 
 fn notice() -> CheckResult {

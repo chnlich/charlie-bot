@@ -388,6 +388,11 @@ async fn run_delegation(
   if let Err(refusal) = crate::existing_pr_landing::refuse_existing_pr_landing(&task_spec.goal, task_spec.task_type) {
     return delegate_error_response(DelegateError::Refused(StatusCode::BAD_REQUEST, refusal));
   }
+  if let Err(refusal) =
+    crate::web_demo_spec::refuse_unnamed_web_demo(&task_spec.goal, task_spec.task_type, task_spec.repo_path.is_some())
+  {
+    return delegate_error_response(DelegateError::Refused(StatusCode::BAD_REQUEST, refusal));
+  }
   // The CLI runs the same two checks before it posts, so a request that skips the CLI meets them here.
   let source_check = match request.repo_path.as_deref() {
     Some(repo) => delegate_sources::check_source_files(&request.description, std::path::Path::new(repo)),

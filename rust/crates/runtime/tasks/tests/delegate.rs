@@ -489,6 +489,36 @@ async fn implement_spec_that_lands_a_pull_request_is_refused_and_quick_edit_pass
   Ok(())
 }
 
+#[tokio::test]
+#[ignore = "integration"]
+async fn implement_spec_naming_a_web_path_is_refused_until_it_names_its_demo() -> anyhow::Result<()> {
+  let dir = tempfile::tempdir()?;
+  let (repo, _origin) = init_repo_with_origin(dir.path())?;
+  let scripts = Scripts::new(vec![result_script("done")]);
+  let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
+  let manager = node(&stack, "pm", None, TaskProfile::Manager, BACKEND_ID).await?;
+  let router = routes::routes(&stack.tasks);
+  let spec = |demo: &str| {
+    task_spec_markdown(&format!(
+      "## Goal\nKeep the Status click through a redraw.\n\n## Required Behavior\n\
+       - Change `web/static/js/chat/status-panel.js`.\n{demo}\n## Acceptance Tests\n- The Status suite passes."
+    ))
+  };
+
+  let mut implement = delegate_body(&manager.id, &repo, "implement");
+  implement["description"] = json!(spec(""));
+  let (status, response) = post_delegate(&router, implement.clone()).await?;
+  assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
+  assert!(text(&response, "detail")?.contains("has no Demo line"), "{response}");
+  assert!(stack.store().child_ids(&manager.id)?.is_empty());
+
+  implement["description"] = json!(spec("Demo: status-panel.png\n"));
+  let (status, response) = post_delegate(&router, implement).await?;
+  assert_eq!(status, StatusCode::OK, "{response}");
+  settle_runs(&stack, &text(&response, "session_id")?).await?;
+  Ok(())
+}
+
 /// The CLI's run token delegates a read-only verify with no user instruction anywhere, and the repo-less child runs to
 /// a result.
 #[tokio::test]

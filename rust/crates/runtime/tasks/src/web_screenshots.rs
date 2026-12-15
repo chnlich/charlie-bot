@@ -367,7 +367,7 @@ fn check_size_coverage(
 
 /// The demo file names that a PR body's `Demo:` lines name, in the order the body names them. A line names one or more
 /// files, separated by spaces or commas, and each name is shed of the punctuation that wraps it (`demo_names`).
-fn demo_names(body: &str) -> Vec<&str> {
+pub(crate) fn demo_names(body: &str) -> Vec<&str> {
   body
     .lines()
     .filter_map(|line| line.trim().strip_prefix(DEMO_PREFIX))

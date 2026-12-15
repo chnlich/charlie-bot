@@ -92,6 +92,7 @@ pub mod turn_merge;
 pub mod upload;
 pub mod verify_trailer;
 mod waiting_block;
+pub mod web_demo_spec;
 pub mod web_screenshots;
 mod work_branch;
 mod work_commits;

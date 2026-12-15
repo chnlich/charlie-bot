@@ -43,6 +43,8 @@ fn delegate_epilog() -> String {
   List only active input files outside repo copies; name repo files by relative path, or <branch>:<path> for pushed
   branches (`git show origin/<branch>:<path>`).
   ## Required Behavior - the target outcomes, permission or safety boundaries, and external contracts.
+  An implement with --repo whose path sections (Source Files, Required Behavior, Acceptance Tests, Reviewer
+  Checklist) name a `web/` path names its demo: {demo_forms}.
   ## Expected Outputs - one bullet per output, each one of: {accepted_forms}.
   Relative paths, paths with a space, and notes after a path are refused. Refs take no commit id (`= <sha>`,
   `@<sha>`); `host:path` is refused.
@@ -110,7 +112,8 @@ Backend selection (--backend):
   A work Run that uses the last login of its single-model backend fails.
   Its failure report names the model and its recovery time.
 "#,
-    accepted_forms = charliebot_tasks::expected_outputs::ACCEPTED_FORMS
+    accepted_forms = charliebot_tasks::expected_outputs::ACCEPTED_FORMS,
+    demo_forms = charliebot_tasks::web_demo_spec::DEMO_FORMS
   )
 }
 
@@ -553,7 +556,7 @@ mod tests {
     assert!(compact_help.contains("default review landing target"));
     assert!(compact_help.contains("## Delivery` `- branch` publishes the task branch instead"));
     let char_count = help.chars().count();
-    assert!(char_count <= 6400, "help is {char_count} characters");
+    assert!(char_count <= 6700, "help is {char_count} characters");
     for name in [
       "--session",
       "--repo",

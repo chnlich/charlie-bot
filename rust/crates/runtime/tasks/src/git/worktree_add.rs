@@ -24,6 +24,33 @@ pub async fn git_create_worktree(
   Ok(resolution)
 }
 
+/// Attach a worktree at `wt_path` to the existing local branch `branch_name`. Git prunes first: the registration of a
+/// worktree whose directory is gone would make git refuse the branch as checked out elsewhere. The branch keeps its
+/// commits; nothing is reset.
+pub async fn git_attach_worktree(repo_path: &Path, branch_name: &str, wt_path: &Path) -> anyhow::Result<()> {
+  let add_lock = worktree_add_lock(repo_path);
+  let _permit = add_lock.lock().await;
+  run_worktree_git(repo_path, &worktree_prune_args(), &format!("pruning worktrees before {branch_name}")).await?;
+  let wt_text = wt_path.display().to_string();
+  let add = worktree_add_existing_branch_args(&wt_text, branch_name);
+  run_worktree_git(repo_path, &add, &format!("attaching {branch_name} at {wt_text}")).await
+}
+
+/// Run one `git worktree` command, failing with `what` in the error when git refuses it.
+async fn run_worktree_git(repo_path: &Path, args: &[&str], what: &str) -> anyhow::Result<()> {
+  let proc = match git_proc_bytes(repo_path, args, subprocess_git_write_timeout()).await {
+    Ok(proc) => proc,
+    Err(GitProcError::TimedOut) => {
+      anyhow::bail!("git worktree command timed out after {}s while {what}", secs_text(subprocess_git_write_timeout()))
+    }
+    Err(GitProcError::Spawn(error)) => anyhow::bail!("git worktree command failed to spawn while {what}: {error}"),
+  };
+  if proc.returncode != 0 {
+    anyhow::bail!("git worktree command failed while {what}: {}", trimmed(&proc.stderr));
+  }
+  Ok(())
+}
+
 /// Create the worktree of `branch_name` at the start point that `resolution` names. A caller that must judge the
 /// resolution before the worktree exists resolves the base first, then calls this.
 pub async fn git_add_worktree(

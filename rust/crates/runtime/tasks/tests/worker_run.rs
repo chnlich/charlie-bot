@@ -602,6 +602,64 @@ async fn a_follow_up_upload_on_a_worker_node_reaches_its_continuation_prompt() -
   Ok(())
 }
 
+/// A worker that a user message reopens after its archive resumes the native conversation of its last run, and works
+/// on the branch that run committed to. The first run's worktree is removed first, so the reopened run attaches a new
+/// worktree of the branch. The scripted backend keeps no memory, so the case shows the resume flag and the branch's
+/// last commit, not the model's recall of the commit.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_reopened_worker_resumes_its_conversation_and_its_branch() -> anyhow::Result<()> {
+  let dir = tempfile::tempdir()?;
+  let (repo, _origin) = init_repo_with_origin(dir.path())?;
+  let init = json!({"type": "system", "subtype": "init", "session_id": "native-1"});
+  let commit = concat!(
+    "printf 'one\\n' > reopened.txt && git add reopened.txt && ",
+    "git -c user.name=Test -c user.email=test@example.invalid commit -qm 'work one'"
+  );
+  // Build order: the work run, its review (which ends without landing, so the server archives the worker), the manager
+  // turn that receives the blocked report, then the reopened run.
+  let scripts = Scripts::new(vec![
+    format!("{commit}; printf '%s\\n' '{init}'; {}", result_script("committed one change")),
+    result_script("review: no findings"),
+    result_script("noted the blocked review"),
+    result_script("continued the branch"),
+  ]);
+  let stack = scripted_stack(&scripts).await?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let goal = "## Goal\n\nadd the first change\n";
+  let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(implement_task(&repo, goal))).await?;
+  register_run(&stack, work_run(&worker.id, "first-run", Some(&repo)), goal).await?;
+  stack.adapter.launch(&worker.id, "first-run")?;
+  assert_eq!(stack.wait_terminal(&worker.id, "first-run").await?, RunOutcomeKind::Success);
+  settle_node(&stack, &worker.id).await?;
+  let first = stack.store().read_run_sync(&worker.id, "first-run")?.expect("the first run is recorded");
+  assert_eq!(first.native_session_id.as_deref(), Some("native-1"));
+  let first_worktree = first.worktree_path.clone().expect("a repository work run has a worktree");
+  let last_commit = synthetic_git(Path::new(&first_worktree), &["rev-parse", "HEAD"])?;
+
+  synthetic_git(&repo, &["worktree", "remove", "--force", first_worktree.as_str()])?;
+  assert_eq!(stack.store().task_state(&worker.id)?, "archived", "the server archived the worker after its review");
+  stack.dispatch.reopen_chain_for_input(&worker.id, "reopen-by-message", "user message").await?;
+  stack.dispatch.admit_input(&worker.id, event_types::USER, "Continue the work.", "user", json!({})).await?;
+  let run2 = launched_run_id(&stack.dispatch.dispatch_pending(&worker.id).await?)?;
+  let outcome = stack.wait_terminal(&worker.id, &run2).await?;
+  assert_eq!(outcome, RunOutcomeKind::Success, "{}", error_text(&stack, &worker.id, &run2)?);
+
+  let second = stack.store().read_run_sync(&worker.id, &run2)?.expect("the reopened run is recorded");
+  assert_eq!(second.branch_name, first.branch_name, "the reopened run works on the branch of its last run");
+  let builds = scripts.builds();
+  assert_eq!(builds[3].launch.extra_flags, ["--resume", "native-1"], "the conversation resumes");
+  assert!(!builds[3].prompt_contains("fresh native conversation"), "no handoff says the conversation restarted");
+  assert!(!builds[3].prompt_contains("[Branch note"), "the branch is kept, so no note says it is gone");
+  let second_worktree = second.worktree_path.clone().expect("the reopened run has a worktree");
+  assert_eq!(
+    synthetic_git(Path::new(&second_worktree), &["rev-parse", "HEAD"])?,
+    last_commit,
+    "the run starts at the last commit of the old conversation"
+  );
+  Ok(())
+}
+
 /// A run's persisted prompt snapshot (`_snapshot_of`).
 fn snapshot_of(record: &RunRecord) -> anyhow::Result<Value> {
   let path =

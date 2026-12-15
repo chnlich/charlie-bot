@@ -12,6 +12,7 @@ mod launch_types;
 mod manager_continuation;
 mod model;
 mod process_identity;
+mod reopen;
 mod run_turns;
 mod support;
 mod wake;
@@ -684,3 +685,6 @@ mod review_commits_tests;
 #[cfg(test)]
 #[path = "execution_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod reopen_tests;

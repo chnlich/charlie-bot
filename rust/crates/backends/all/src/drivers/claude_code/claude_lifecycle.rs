@@ -4,7 +4,7 @@ use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::any::Any;
 use std::collections::HashSet;
 use std::fmt::Display;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use charliebot_agents::backend_pool::BackendPool;
@@ -343,6 +343,23 @@ impl Default for ClaudeCodeLifecycle {
 }
 
 impl BackendLifecycle for ClaudeCodeLifecycle {
+  fn holds_native_conversation(&self, cfg: &CharlieBotConfig, native_id: &str) -> anyhow::Result<bool> {
+    // A pooled login holds the transcript a resumed session moves onto its option's login, so any login's copy keeps
+    // the conversation. Without a pool, the default login's directory holds it.
+    let accounts = claude_accounts::pool(cfg)?;
+    let dirs: Vec<PathBuf> = if accounts.is_empty() {
+      vec![login_dirs::claude_config_dir()?]
+    } else {
+      accounts.iter().map(|account| PathBuf::from(&account.config_dir)).collect()
+    };
+    for dir in dirs {
+      if !claude_accounts::transcript_matches(&dir, native_id)?.is_empty() {
+        return Ok(true);
+      }
+    }
+    Ok(false)
+  }
+
   fn place<'a>(&'a self, ctx: &'a LaunchContext) -> BoxFuture<'a, Result<Launch, LaunchRefused>> {
     Box::pin(async move {
       if ctx.kind == LaunchKind::Turn {

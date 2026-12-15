@@ -16,8 +16,8 @@ use charliebot_core::git::{ancestry_args, object_exists_args};
 use super::main_verdict;
 use super::post_merge::{self, Read};
 use super::record::{
-  LandingRecord, STATE_CI_FAILED, STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT, STATE_LANDED, STATE_LANDED_NO_CI,
-  STATE_LANDING_ERROR, STATE_WAITING, write_queued_record,
+  LandingRecord, STATE_CI_FAILED, STATE_CI_TIMEOUT, STATE_LANDED, STATE_LANDING_ERROR, STATE_WAITING, STATES_ON_MAIN,
+  write_queued_record,
 };
 use super::shared::{LandRemote, TaskLanding, fetch_base};
 use crate::git::{self, GitProcError};
@@ -87,9 +87,8 @@ async fn observed(ctx: &TaskLanding, sha: &str, armed: Option<&str>) -> anyhow::
 /// command observes. A `waiting` record before its write, and a `landing-error`, name none.
 fn names_main_landing(record: &LandingRecord, unobserved_wait: bool) -> bool {
   match record.state.as_str() {
-    STATE_LANDED | STATE_LANDED_NO_CI | STATE_CI_FAILED | STATE_CI_TIMEOUT | STATE_CI_NOT_STARTED => true,
     STATE_WAITING => unobserved_wait && record.pushed_at.is_some(),
-    _ => false,
+    state => STATES_ON_MAIN.contains(&state),
   }
 }
 

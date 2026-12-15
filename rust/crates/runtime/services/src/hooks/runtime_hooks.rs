@@ -601,6 +601,13 @@ pub trait BackendLifecycle: Send + Sync {
   /// The record on `thread` of the conversation id the runtime chose for the task.
   fn assign_thread_native_id(&self, _thread: &mut ThreadMetadata, _native_id: Option<&str>) {}
 
+  /// Whether the backend still holds the native conversation `native_id` on this host. A run that resumes a
+  /// conversation asks first, so a conversation that is gone starts fresh with its handoff. The default holds every
+  /// conversation.
+  fn holds_native_conversation(&self, _cfg: &CharlieBotConfig, _native_id: &str) -> anyhow::Result<bool> {
+    Ok(true)
+  }
+
   /// The serve transport of this type's processes, when they answer each turn over a local protocol
   /// (`TransportKind::Serve`). The default is `None`: the processes write a raw log or their final stdout.
   fn serve_transport(&self) -> Option<Arc<dyn ServeTransport>> {

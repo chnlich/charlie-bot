@@ -136,6 +136,13 @@ pub trait SequenceController: Send + Sync {
     (bound, fields)
   }
 
+  /// Whether a worker that `request_id` created resumes its conversation and branch when a user message reopens it.
+  /// A controller whose workers each run one round or one iteration answers `false` for those requests. The default
+  /// answers `true`.
+  fn resumes_reopened_worker(&self, _request_id: Option<&str>) -> bool {
+    true
+  }
+
   /// The move of every binding of `source` onto `new`, the node that replaced it. `true` when a binding moved.
   fn move_bindings<'a>(&'a self, _source: &'a str, _new: &'a str) -> BoxFuture<'a, anyhow::Result<bool>> {
     Box::pin(async { Ok(false) })

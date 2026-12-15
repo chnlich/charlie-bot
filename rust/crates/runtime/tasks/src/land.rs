@@ -99,7 +99,7 @@ pub(crate) use record::write_landing_record;
 pub use record::{
   LANDING_FILE_NAME, LandingRecord, NewFailure, QueueEnd, STATE_APPROVED_NOT_LANDED, STATE_CI_FAILED,
   STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT, STATE_LANDED, STATE_LANDED_NO_CI, STATE_LANDING_ERROR,
-  STATE_PR_MERGE_REQUIRED, STATE_REBASE_CONFLICT, STATE_WAITING, read_landing_record,
+  STATE_PR_MERGE_REQUIRED, STATE_REBASE_CONFLICT, STATE_WAITING, STATES_ON_MAIN, read_landing_record,
 };
 use record::{superseded, write_queued_record};
 pub use shared::LandOptions;

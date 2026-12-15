@@ -87,9 +87,17 @@ pub fn loop_owner_ref(cfg: &CharlieBotConfig, session_id: &str, loop_id: i64) ->
   command::loop_dir(cfg, session_id, loop_id).to_string_lossy().into_owned()
 }
 
+/// The prefix of every loop worker child's create request id.
+const IMPROVE_CHILD_REQUEST_PREFIX: &str = "improve:";
+
 /// The stable create request id of one loop's worker child.
 pub fn improve_child_request_id(loop_id: i64) -> String {
-  format!("improve:{loop_id}")
+  format!("{IMPROVE_CHILD_REQUEST_PREFIX}{loop_id}")
+}
+
+/// Whether `request_id` is a loop worker child's create request id.
+pub fn is_improve_child_request(request_id: &str) -> bool {
+  request_id.starts_with(IMPROVE_CHILD_REQUEST_PREFIX)
 }
 
 /// The stable run request id of one iteration: a replayed finalization binds to the same Run. A token-short attempt

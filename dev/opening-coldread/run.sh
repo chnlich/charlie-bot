@@ -6,8 +6,9 @@
 # changed.
 #
 #   run.sh pin                fetch each page's pinned copy from the build host, checked against inputs.json (once)
-#   run.sh preflight          the pinned pages' sha256, the build host's claude binary and accounts, the staged files
 #   run.sh stage              copy the config copy, the pages and the linked chat logs to the build host
+#   run.sh preflight          the pinned pages' sha256, the build host's claude binary and accounts, the staged files
+#                             (run after stage: it checks what stage copied, and unstage removes the credential copy)
 #   run.sh build              build the probe example on the build host (opening_probe); starts a new result set
 #   run.sh mutants            build the explained copy and the two gap pages, and copy them to the build host
 #   run.sh code               each page's code-side findings and candidates, no model call

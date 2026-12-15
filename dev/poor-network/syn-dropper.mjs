@@ -84,15 +84,15 @@ export class LoopbackSynDropper {
     this.#arm();
   }
 
-  // Ends the drop even when the delete fails, so the handlers never outlive it. The delete's error reaches the caller.
+  // A failed delete leaves the drop active, so the handlers stay armed and a later restore(), the exit event or a
+  // signal can delete the rule again. The delete's error reaches the caller.
   restore() {
     if (this.#spec === null) {
       throw new Error(`the loopback SYN drop for port ${this.#port} is not active`);
     }
-    const spec = this.#spec;
+    iptables(this.#runIptables, ['-D', 'OUTPUT', ...this.#spec]);
     this.#spec = null;
     this.#disarm();
-    iptables(this.#runIptables, ['-D', 'OUTPUT', ...spec]);
   }
 
   #owner() {
@@ -140,12 +140,14 @@ export class LoopbackSynDropper {
   }
 
   // A listener this module did not install handles the signal, so the signal is left to it, and the exit event still
-  // removes the rule. Otherwise the rule goes, and the signal ends the process as it would without this drop.
+  // removes the rule. Otherwise the rule goes, the handlers go, and the signal ends the process as it would without
+  // this drop. A failed removal is logged; the rule then waits for the next sweep.
   #onSignal(signal) {
     if (process.listeners(signal).some((listener) => !armedHandlers.has(listener))) {
       return;
     }
     this.#removeRule(signal);
+    this.#disarm();
     if (process.listenerCount(signal) === 0) {
       process.kill(process.pid, signal);
     }

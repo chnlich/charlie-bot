@@ -407,13 +407,21 @@ describe('the loopback SYN dropper, with an injected iptables runner', () => {
     }
   });
 
-  test('restore() throws when its rule is already gone, and the handlers are removed anyway', () => {
+  test('a restore() whose delete fails keeps the drop active, so a later restore() removes the rule', () => {
     const chain = fakeChain();
     const baseline = handlerCounts();
     const dropper = new LoopbackSynDropper(40002, dropOptions(chain));
     dropper.drop();
-    chain.rules.length = 0;
+    const inserted = chain.rules.splice(0);
     assert.throws(() => dropper.restore(), /exited 1/);
+    assert.deepEqual(
+      handlerCounts(),
+      Object.fromEntries(HANDLED.map((event) => [event, baseline[event] + 1])),
+      'the failed restore() removed the handlers of a drop that is still active',
+    );
+    chain.rules.push(...inserted);
+    dropper.restore();
+    assert.equal(chain.rules.length, 0);
     assert.deepEqual(handlerCounts(), baseline);
   });
 

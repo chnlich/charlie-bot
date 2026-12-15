@@ -16,7 +16,7 @@
 // The shortcut buttons (Reply, Explain and Rewrite on each own item, Consolidate on the list, Update on the Now line),
 // the Status click's undo window and post, and each item's reply box live in chat/status-shortcuts.js. This file draws
 // them through short calls and hands that module its redraw, its status read and its release of a held redraw through
-// StatusShortcuts.wire. A redraw waits while a reply box holds the reader's typing (isPanelHeld).
+// StatusShortcuts.wire. A redraw waits while a press on the panel or a reply box's typing holds it (isPanelHeld).
 (function() {
   const Chat = globalThis.Chat;
 
@@ -276,10 +276,10 @@
   }
 
   // The strip under the Waiting on you item of each done click still inside its window. It names the item being sent
-  // and carries the Undo control, which cancels the click.
+  // and carries the Undo control, which cancels the click; a press on that Undo holds the click's send.
   function undoStrip(entry) {
     const key = doneKey(entry.sessionId, entry.itemId);
-    return StatusShortcuts.undoStrip('Sending: ' + entry.text, () => cancelDone(key));
+    return StatusShortcuts.undoStrip('Sending: ' + entry.text, () => cancelDone(key), entry.undo);
   }
 
   // The one click path of the Status view: a checked done checkbox. The click waits its undo window, then posts one
@@ -634,16 +634,14 @@
   // may be hidden while Status is not selected. Its content stays current, so selecting it shows the newest state.
   // A redraw replaces every control of the panel, so a control replaced between a pointer's press and its release gets
   // no click, and a reply box's typing would be replaced with it. A redraw that arrives while a reason holds it waits
-  // for the reason to end (see endHold, and StatusShortcuts.typingInReply for the reply box).
-  const TOUCH_CLICK_WAIT_MS = 300;
-  const heldPointers = new Set();
+  // for the reason to end (see scheduleHeldRedraw, and StatusShortcuts.typingInReply for the reply box).
+  let panelPresses = 0;
   let redrawWaiting = false;
-  let touchClickTimer = null;
 
-  // The reasons that hold the redraw: a primary press on the panel, a touch tap's delayed click, and the reader typing
-  // in a reply box. A page that becomes hidden ends the typing reason, since its focus leaves the page.
+  // The reasons that hold the redraw: a primary press on the panel that has not ended, and the reader typing in a reply
+  // box. A page that becomes hidden ends the typing reason, since its focus leaves the page.
   function isPanelHeld() {
-    return heldPointers.size > 0 || touchClickTimer !== null || StatusShortcuts.typingInReply();
+    return panelPresses > 0 || StatusShortcuts.typingInReply();
   }
 
   function renderPanel() {
@@ -755,39 +753,10 @@
     return panelSessionId ? fetchStatus(panelSessionId) : null;
   }
 
-  // A primary-button pointer pressed on the panel holds the redraw until that pointer's release or cancel. A press
-  // that starts elsewhere holds nothing, and so does a press of another button, which sends no click and whose
-  // release a context menu may take. A mouse click is dispatched synchronously with its release, before a timer runs.
-  // A touch tap's click is dispatched in a later task after touchend, so a touch release also holds until that click
-  // arrives or its fallback timer expires (so a disabled control or non-tap gesture never leaves the panel stale). A
-  // window that loses focus or a page that becomes hidden can end a press with no release that reaches the page, so it
-  // ends every hold.
-  function clearTouchClickWait() {
-    if (touchClickTimer === null) return;
-    clearTimeout(touchClickTimer);
-    touchClickTimer = null;
-  }
-
-  function startTouchClickWait() {
-    clearTouchClickWait();
-    touchClickTimer = setTimeout(() => {
-      touchClickTimer = null;
-      if (redrawWaiting && !isPanelHeld()) renderPanel();
-    }, TOUCH_CLICK_WAIT_MS);
-  }
-
-  function endHold(pointerId, waitTouchClick) {
-    const wasHeld = heldPointers.delete(pointerId);
-    if (wasHeld && waitTouchClick && heldPointers.size === 0) startTouchClickWait();
-    scheduleHeldRedraw();
-  }
-
-  function endAllHolds() {
-    heldPointers.clear();
-    clearTouchClickWait();
-    scheduleHeldRedraw();
-  }
-
+  // A primary-button pointer pressed on the panel holds the redraw until that press ends (StatusShortcuts.followPress:
+  // a mouse or pen release, a touch tap's click or its fallback wait, a pointer cancel, a window blur, a hidden
+  // page). A press that starts elsewhere holds nothing, and so does a press of another button, which sends no click
+  // and whose release a context menu may take.
   function scheduleHeldRedraw() {
     if (!redrawWaiting || isPanelHeld()) return;
     setTimeout(() => {
@@ -797,21 +766,19 @@
 
   document.addEventListener('pointerdown', (event) => {
     if (event.button !== 0) return;
-    clearTouchClickWait();
     const view = document.getElementById(VIEW_ID);
-    if (view && view.contains(event.target)) heldPointers.add(event.pointerId);
-    else endHold(event.pointerId, false);
+    if (!view || !view.contains(event.target)) return;
+    panelPresses += 1;
+    StatusShortcuts.followPress(event.pointerId, event.pointerType, () => {
+      panelPresses -= 1;
+      scheduleHeldRedraw();
+    });
   }, true);
-  document.addEventListener('pointerup', (event) => endHold(event.pointerId, event.pointerType === 'touch'), true);
-  document.addEventListener('pointercancel', (event) => endHold(event.pointerId, false), true);
-  document.addEventListener('click', () => {
-    if (touchClickTimer === null) return;
-    clearTouchClickWait();
-    scheduleHeldRedraw();
-  }, true);
-  window.addEventListener('blur', endAllHolds);
+
+  // A hidden page ends a reply box's typing hold (StatusShortcuts.typingInReply) while the box keeps the focus, so no
+  // blur releases the redraw it held: run it here.
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) endAllHolds();
+    if (document.hidden) scheduleHeldRedraw();
   });
 
   // A fold-out or rotation changes the platform layout, so redraw the panel.

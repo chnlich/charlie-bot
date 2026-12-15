@@ -7,6 +7,8 @@
 // session: the header, a reference line that names the target (one item, the whole list or the status), and two answer
 // lines, the button's label and its request. The server marks an item sent when its latest click carries another
 // label. The Done click of the ✓ box uses this file's undo window and post too, so every Status click takes one path.
+// A primary press on a strip's Undo holds that click's send while the press is down, and the send goes out once the
+// press ends if the window has closed (followPress, startUndoableSend).
 //
 // Reply is the one control that takes a typed answer. Its box opens under the item, and Send posts at once through the
 // same post: the label Reply, then the typed text as the answer. A reply has no undo window.
@@ -16,6 +18,8 @@
 (function() {
   const CLICK_HEADER = '[Status · Waiting on you]';
   const UNDO_MS = 5000;
+  // The wait a touch press's click gets after its release, before the press ends without one (see followPress).
+  const TOUCH_CLICK_WAIT_MS = 300;
   const BUTTON_CLASS = 'inline-flex h-5 shrink-0 items-center whitespace-nowrap rounded border border-slate-600 ' +
     'px-1.5 text-xs text-slate-200 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40';
   // The order an item's buttons sit in, by label, as the approved look draws them. A row the list does not name sorts
@@ -80,12 +84,59 @@
     if (response.status !== 202) throw new Error('HTTP ' + response.status);
   }
 
-  // The one delayed send: the message waits UNDO_MS for Undo, then post runs once. Leaving the page or tearing down
-  // the session view flushes the open window at once instead of cancelling it, so a reader who leaves does not lose
-  // the send. post receives `{keepalive}`, true only on a leave flush. The handle's sent promise settles with post's
-  // result, or with null when cancel() wins the window; cancel() returns false once post has begun.
+  // The press a pointer makes, from its primary-button pointerdown to its end. It serves the status panel's redraw hold
+  // and each Undo control's send hold alike. A mouse or pen press ends one task after its release, so a click that the
+  // release dispatches runs first. A touch press ends at its click, or TOUCH_CLICK_WAIT_MS after its release when no
+  // click comes, since a touch tap's click follows touchend in a later task. A pointer cancel, a window blur and a
+  // hidden page end the press at once, since no release reaches the page for them. onEnd runs once.
+  function followPress(pointerId, pointerType, onEnd) {
+    let timer = null;
+    let released = false;
+    function settle(ms) {
+      clearTimeout(timer);
+      timer = setTimeout(end, ms);
+    }
+    function end() {
+      clearTimeout(timer);
+      document.removeEventListener('pointerup', onUp, true);
+      document.removeEventListener('pointercancel', onCancel, true);
+      document.removeEventListener('click', onClick, true);
+      document.removeEventListener('visibilitychange', onVisibility, true);
+      window.removeEventListener('blur', end);
+      onEnd();
+    }
+    function onUp(event) {
+      if (event.pointerId !== pointerId) return;
+      released = true;
+      settle(pointerType === 'touch' ? TOUCH_CLICK_WAIT_MS : 0);
+    }
+    function onCancel(event) {
+      if (event.pointerId === pointerId) end();
+    }
+    function onClick() {
+      if (released) settle(0);
+    }
+    function onVisibility() {
+      if (document.hidden) end();
+    }
+    document.addEventListener('pointerup', onUp, true);
+    document.addEventListener('pointercancel', onCancel, true);
+    document.addEventListener('click', onClick, true);
+    document.addEventListener('visibilitychange', onVisibility, true);
+    window.addEventListener('blur', end);
+  }
+
+  // The one delayed send: the message waits UNDO_MS for Undo, then post runs once. A primary press on Undo holds the
+  // send while the press is down: a window that closes under the press waits for the press to end, and a press that
+  // ends after the window closed sends at once. Undo's click cancels the send before its press ends. Leaving the page
+  // or tearing down the session view flushes the open window at once, held or not, instead of cancelling it, so a
+  // reader who leaves does not lose the send. post receives `{keepalive}`, true only on a leave flush. The handle's
+  // sent promise settles with post's result, or with null when cancel() wins the window; cancel() returns false once
+  // post has begun.
   function startUndoableSend(post) {
     let state = 'undo';
+    let holds = 0;
+    let due = false;
     let resolveSent = null;
     let rejectSent = null;
     const sent = new Promise((resolve, reject) => {
@@ -114,18 +165,34 @@
       resolveSent(null);
       return true;
     }
+    function windowClosed() {
+      if (holds > 0) due = true;
+      else run(false);
+    }
+    function pressEnded() {
+      holds -= 1;
+      if (holds === 0 && due && state === 'undo') run(false);
+    }
+    // Only a primary press holds the send, and only while the window is open.
+    function holdPress(event) {
+      if (event.button !== 0 || state !== 'undo') return;
+      holds += 1;
+      followPress(event.pointerId, event.pointerType, pressEnded);
+    }
     window.addEventListener('pagehide', flushOnLeave);
     document.addEventListener('charliebot:session-view-teardown', flushOnLeave);
-    const timer = setTimeout(() => run(false), UNDO_MS);
+    const timer = setTimeout(windowClosed, UNDO_MS);
     return {
       sent,
       cancel,
+      holdPress,
       get sending() { return state === 'sending'; },
     };
   }
 
-  // The strip a click shows while its undo window is open: its text names the click, and Undo cancels it.
-  function undoStrip(text, onUndo) {
+  // The strip a click shows while its undo window is open: its text names the click, and Undo cancels it. A primary
+  // press on Undo holds the click's send through the handle.
+  function undoStrip(text, onUndo, send) {
     const strip = document.createElement('div');
     strip.className = 'flex flex-wrap items-center gap-2 rounded border border-amber-700 px-2 py-1 text-xs';
     strip.dataset.undoStrip = 'true';
@@ -138,6 +205,7 @@
     undo.textContent = 'Undo';
     undo.dataset.undoClick = 'true';
     undo.onclick = onUndo;
+    undo.addEventListener('pointerdown', (event) => send.holdPress(event));
     strip.appendChild(label);
     strip.appendChild(undo);
     return strip;
@@ -257,7 +325,7 @@
   // The undo strip of one open click, named by its label and its subject.
   function stripFor(entry) {
     const subject = entry.kind === 'item' ? entry.text : STRIP_SUBJECT[entry.kind];
-    return undoStrip('Sending ' + entry.label + ': ' + subject, () => cancelClick(entry.key));
+    return undoStrip('Sending ' + entry.label + ': ' + subject, () => cancelClick(entry.key), entry.undo);
   }
 
   // The undo strips of the open clicks that match a test, in the order they were started.
@@ -552,6 +620,7 @@
     targetStrips,
     undoStrip,
     startUndoableSend,
+    followPress,
     postClick,
     referenceFor,
   };

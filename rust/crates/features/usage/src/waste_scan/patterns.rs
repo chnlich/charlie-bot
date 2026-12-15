@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 use super::report::totals_json;
 use super::run_logs::{RunLogSummary, ToolClass, ToolResult, ToolUse};
 use super::types::{
-  Analysis, ExtractedData, RunMeta, SessionMeta, UsageCall, Window, median, percentage, price_parts, ratio,
-  ratio_value, run_in_window,
+  Analysis, ExtractedData, RunMeta, SessionMeta, UsageCall, Window, median, percentage,
+  price_parts, ratio, ratio_value, run_in_window,
 };
 
 const TOKENS_PER_TOOL_CHARACTER: f64 = 0.541;
@@ -53,7 +53,12 @@ struct PatternEvents {
 
 impl PatternEvents {
   fn push(&mut self, session: &str, run: &str, usd: f64, detail: impl Into<String>) {
-    self.values.push(Example { session: session.to_string(), run: run.to_string(), usd, detail: detail.into() });
+    self.values.push(Example {
+      session: session.to_string(),
+      run: run.to_string(),
+      usd,
+      detail: detail.into(),
+    });
   }
 
   fn cost(&self) -> f64 {
@@ -140,7 +145,9 @@ impl RateEvents {
 
   fn value(&self) -> Option<f64> {
     if !self.samples.is_empty() {
-      return Some(median(&self.samples.values().flat_map(|values| values.iter().copied()).collect::<Vec<_>>()));
+      return Some(median(
+        &self.samples.values().flat_map(|values| values.iter().copied()).collect::<Vec<_>>(),
+      ));
     }
     ratio_value(self.numerator, self.denominator, self.metric)
   }
@@ -233,17 +240,20 @@ pub(crate) fn analyze(
     sequences.entry(call.native_key.clone()).or_default().push(call.clone());
   }
   for sequence in sequences.values_mut() {
-    sequence.sort_by(|left, right| left.timestamp.cmp(&right.timestamp).then(left.id.cmp(&right.id)));
+    sequence
+      .sort_by(|left, right| left.timestamp.cmp(&right.timestamp).then(left.id.cmp(&right.id)));
     if let Some(first) = sequence.first() {
-      let compactions = compactions_by_native.get(&first.native_key).map(Vec::as_slice).unwrap_or(&[]);
+      let compactions =
+        compactions_by_native.get(&first.native_key).map(Vec::as_slice).unwrap_or(&[]);
       assign_segments(sequence, compactions);
       scan_sequence(sequence, window, &mut patterns, &mut rates, &mut e_cost_by_run);
     }
   }
-  let by_run = observed.iter().fold(BTreeMap::<String, Vec<&ObservedCall>>::new(), |mut grouped, call| {
-    grouped.entry(call.run_id.clone()).or_default().push(call);
-    grouped
-  });
+  let by_run =
+    observed.iter().fold(BTreeMap::<String, Vec<&ObservedCall>>::new(), |mut grouped, call| {
+      grouped.entry(call.run_id.clone()).or_default().push(call);
+      grouped
+    });
   for run in &window_runs {
     if run.kind != RunKind::ManagerTurn {
       continue;
@@ -262,7 +272,12 @@ pub(crate) fn analyze(
           };
           if failed_submissions.contains(family) {
             retries += 1;
-            patterns.get_mut("G").expect("G pattern exists").push(&call.session_id, &call.run_id, call.usd, label);
+            patterns.get_mut("G").expect("G pattern exists").push(
+              &call.session_id,
+              &call.run_id,
+              call.usd,
+              label,
+            );
           }
           let held_or_failed = tool.result.as_ref().is_some_and(is_held_or_failed);
           if held_or_failed {
@@ -274,10 +289,15 @@ pub(crate) fn analyze(
       }
     }
     rates.get_mut("G").expect("G rate exists").add_ratio(&day, retries as f64, 1.0);
-    let outward_action = run_calls.iter().any(|call| call.tools.iter().any(|tool| tool.outward_action));
+    let outward_action =
+      run_calls.iter().any(|call| call.tools.iter().any(|tool| tool.outward_action));
     let user_wake = log_by_id.get(run.id.as_str()).is_some_and(|log| log.user_wake);
     let no_action = no_action_turn(user_wake, outward_action);
-    rates.get_mut("F").expect("F rate exists").add_ratio(&day, if no_action { 1.0 } else { 0.0 }, 1.0);
+    rates.get_mut("F").expect("F rate exists").add_ratio(
+      &day,
+      if no_action { 1.0 } else { 0.0 },
+      1.0,
+    );
     if no_action {
       let run_usd = run_costs.get(&run.id).copied().unwrap_or(0.0);
       let adjusted_usd = (run_usd - e_cost_by_run.get(&run.id).copied().unwrap_or(0.0)).max(0.0);
@@ -291,12 +311,25 @@ pub(crate) fn analyze(
   }
   for run in &window_runs {
     let cost = run_costs.get(&run.id).copied().unwrap_or(0.0);
-    let errored = error_ended(run.exit_code, log_by_id.get(run.id.as_str()).is_some_and(|log| log.result_error));
+    let errored = error_ended(
+      run.exit_code,
+      log_by_id.get(run.id.as_str()).is_some_and(|log| log.result_error),
+    );
     if errored {
-      patterns.get_mut("K").expect("K pattern exists").push(&run.session_id, &run.id, cost, "error-ended run");
+      patterns.get_mut("K").expect("K pattern exists").push(
+        &run.session_id,
+        &run.id,
+        cost,
+        "error-ended run",
+      );
     }
     if retry_run(run.retry_of.as_deref()) {
-      patterns.get_mut("L").expect("L pattern exists").push(&run.session_id, &run.id, cost, "retry run");
+      patterns.get_mut("L").expect("L pattern exists").push(
+        &run.session_id,
+        &run.id,
+        cost,
+        "retry run",
+      );
     }
   }
   for call in observed.iter().filter(|call| call.in_window(window)) {
@@ -316,10 +349,12 @@ pub(crate) fn analyze(
     .iter()
     .filter(|run| {
       run.kind == RunKind::Work
-        && data.sessions.get(&run.session_id).and_then(|session| session.task_type.as_deref()) == Some("implement")
+        && data.sessions.get(&run.session_id).and_then(|session| session.task_type.as_deref())
+          == Some("implement")
     })
     .count();
-  let review_runs = window_runs.iter().filter(|run| run.kind == RunKind::Review && run.review_of.is_some()).count();
+  let review_runs =
+    window_runs.iter().filter(|run| run.kind == RunKind::Review && run.review_of.is_some()).count();
   let guardrails = json!({
     "error_runs": error_runs,
     "error_run_pct": percentage(error_runs as f64, window_runs.len() as f64),
@@ -330,11 +365,20 @@ pub(crate) fn analyze(
   });
   let totals = totals_json(&ledger_calls, data, window, caller_session_id)?;
   let total_usd = totals["list_usd"].as_f64().unwrap_or(0.0);
-  let pattern_json =
-    patterns.iter().map(|(id, events)| (id.clone(), events.to_json(total_usd))).collect::<serde_json::Map<_, _>>();
-  let rate_json =
-    rates.iter().map(|(id, events)| (id.clone(), events.to_json(&window.dates))).collect::<serde_json::Map<_, _>>();
-  Ok(Analysis { totals, patterns: Value::Object(pattern_json), rates: Value::Object(rate_json), guardrails })
+  let pattern_json = patterns
+    .iter()
+    .map(|(id, events)| (id.clone(), events.to_json(total_usd)))
+    .collect::<serde_json::Map<_, _>>();
+  let rate_json = rates
+    .iter()
+    .map(|(id, events)| (id.clone(), events.to_json(&window.dates)))
+    .collect::<serde_json::Map<_, _>>();
+  Ok(Analysis {
+    totals,
+    patterns: Value::Object(pattern_json),
+    rates: Value::Object(rate_json),
+    guardrails,
+  })
 }
 
 impl ObservedCall {
@@ -343,11 +387,19 @@ impl ObservedCall {
   }
 }
 
-fn set_call_denominators(rates: &mut BTreeMap<String, RateEvents>, calls: &[UsageCall], dates: &[String]) {
+fn set_call_denominators(
+  rates: &mut BTreeMap<String, RateEvents>,
+  calls: &[UsageCall],
+  dates: &[String],
+) {
   let daily_calls = daily_call_counts(calls, dates);
   for id in ["D", "H"] {
     let events = rates.get_mut(id).expect("call rate exists");
-    let numerators = events.daily.iter().map(|(day, value)| (day.clone(), value.numerator)).collect::<BTreeMap<_, _>>();
+    let numerators = events
+      .daily
+      .iter()
+      .map(|(day, value)| (day.clone(), value.numerator))
+      .collect::<BTreeMap<_, _>>();
     events.daily.clear();
     events.numerator = 0.0;
     events.denominator = 0.0;
@@ -361,7 +413,11 @@ fn set_call_denominators(rates: &mut BTreeMap<String, RateEvents>, calls: &[Usag
   }
 }
 
-fn attributed_calls(data: &ExtractedData, logs: &[RunLogSummary], window: &Window) -> anyhow::Result<Vec<UsageCall>> {
+fn attributed_calls(
+  data: &ExtractedData,
+  logs: &[RunLogSummary],
+  window: &Window,
+) -> anyhow::Result<Vec<UsageCall>> {
   let mut calls_by_id = HashMap::<String, String>::new();
   for log in logs {
     let run = data.runs.get(&log.run_id).context("run-log summary has no run metadata")?;
@@ -410,7 +466,8 @@ fn observed_calls(
     let native_key = native_key_of(run);
     for logged in &log.calls {
       let ledger = ledger_by_call.get(&logged.id).copied();
-      let timestamp = logged.timestamp.or_else(|| ledger.map(|call| call.timestamp)).or(run.started_at);
+      let timestamp =
+        logged.timestamp.or_else(|| ledger.map(|call| call.timestamp)).or(run.started_at);
       let Some(timestamp) = timestamp else { continue };
       if timestamp < window.lookback_start || timestamp >= window.end {
         continue;
@@ -474,7 +531,9 @@ fn assign_segments(sequence: &mut [ObservedCall], compactions: &[Timestamp]) {
     if index > 0 {
       let previous = &sequence[index - 1];
       let current = &sequence[index];
-      while compaction_index < compactions.len() && compactions[compaction_index] <= current.timestamp {
+      while compaction_index < compactions.len()
+        && compactions[compaction_index] <= current.timestamp
+      {
         if compactions[compaction_index] > previous.timestamp {
           segment += 1;
         }
@@ -559,7 +618,10 @@ fn scan_sequence(
           &call.session_id,
           &call.run_id,
           carry.usd,
-          format!("{}-character tool output carried through {} later calls", result.chars, carry.carried_calls),
+          format!(
+            "{}-character tool output carried through {} later calls",
+            result.chars, carry.carried_calls
+          ),
         );
         rates.get_mut("D").expect("D rate exists").add_ratio(&call.day, 1.0, 0.0);
       }
@@ -579,12 +641,18 @@ fn scan_sequence(
       if tool.classes.iter().any(|class| matches!(class, ToolClass::Read | ToolClass::MemoRead))
         && result.chars >= 1_500
       {
-        if let Some(pattern) = duplicate_read_pattern(seen_reads.get(&result.hash).copied(), call.segment) {
+        if let Some(pattern) =
+          duplicate_read_pattern(seen_reads.get(&result.hash).copied(), call.segment)
+        {
           patterns.get_mut(pattern).expect("duplicate-read pattern exists").push(
             &call.session_id,
             &call.run_id,
             carry.usd,
-            if pattern == "P" { "duplicate read in the same context" } else { "duplicate read after compaction" },
+            if pattern == "P" {
+              "duplicate read in the same context"
+            } else {
+              "duplicate read after compaction"
+            },
           );
         }
         seen_reads.insert(result.hash, call.segment);
@@ -623,7 +691,12 @@ fn token_cost(model: &str, tokens: f64, cache_write: bool) -> f64 {
   price_parts(model, counts, 0.0, false).map_or(0.0, |(parts, _)| parts.total())
 }
 
-fn idle_rewrite_tokens(gap_seconds: i64, previous_prompt: f64, cache_write: f64, same_context: bool) -> Option<f64> {
+fn idle_rewrite_tokens(
+  gap_seconds: i64,
+  previous_prompt: f64,
+  cache_write: f64,
+  same_context: bool,
+) -> Option<f64> {
   (same_context && gap_seconds >= 3_600 && previous_prompt >= 20_000.0 && cache_write > 0.0)
     .then_some(cache_write.min(previous_prompt))
 }
@@ -638,7 +711,9 @@ fn is_large_memo(chars: usize) -> bool {
 
 fn is_polling_call(tools: &[ToolUse]) -> bool {
   tools.iter().any(|tool| {
-    tool.classes.iter().any(|class| matches!(class, ToolClass::Sleep | ToolClass::CiPolling | ToolClass::QueuePolling))
+    tool.classes.iter().any(|class| {
+      matches!(class, ToolClass::Sleep | ToolClass::CiPolling | ToolClass::QueuePolling)
+    })
   })
 }
 
@@ -650,7 +725,10 @@ fn no_action_turn(user_wake: bool, outward_action: bool) -> bool {
   !user_wake && !outward_action
 }
 
-fn duplicate_read_pattern(previous_segment: Option<usize>, current_segment: usize) -> Option<&'static str> {
+fn duplicate_read_pattern(
+  previous_segment: Option<usize>,
+  current_segment: usize,
+) -> Option<&'static str> {
   previous_segment.map(|previous| if previous == current_segment { "P" } else { "Q" })
 }
 
@@ -679,7 +757,8 @@ fn retry_run(retry_of: Option<&str>) -> bool {
 }
 
 fn all_tool_results_error(tools: &[ToolUse]) -> bool {
-  !tools.is_empty() && tools.iter().all(|tool| tool.result.as_ref().is_some_and(|result| result.is_error))
+  !tools.is_empty()
+    && tools.iter().all(|tool| tool.result.as_ref().is_some_and(|result| result.is_error))
 }
 
 fn costs_by_run(calls: &[UsageCall], window: &Window) -> BTreeMap<String, f64> {
@@ -731,7 +810,8 @@ mod tests {
 
   #[test]
   fn h_detects_polling_tools_and_ignores_reads() {
-    let polling = ToolUse { classes: vec![ToolClass::QueuePolling], outward_action: false, result: None };
+    let polling =
+      ToolUse { classes: vec![ToolClass::QueuePolling], outward_action: false, result: None };
     let reading = ToolUse { classes: vec![ToolClass::Read], outward_action: false, result: None };
     assert!(is_polling_call(&[polling]));
     assert!(!is_polling_call(&[reading]));
@@ -739,9 +819,27 @@ mod tests {
 
   #[test]
   fn g_requires_a_held_or_failed_result_and_f_excludes_wakes_with_actions() {
-    assert!(is_held_or_failed(&ToolResult { chars: 1, hash: 0, is_error: false, held: true, done: false }));
-    assert!(!is_held_or_failed(&ToolResult { chars: 1, hash: 0, is_error: false, held: true, done: true }));
-    assert!(is_held_or_failed(&ToolResult { chars: 1, hash: 0, is_error: true, held: false, done: false }));
+    assert!(is_held_or_failed(&ToolResult {
+      chars: 1,
+      hash: 0,
+      is_error: false,
+      held: true,
+      done: false
+    }));
+    assert!(!is_held_or_failed(&ToolResult {
+      chars: 1,
+      hash: 0,
+      is_error: false,
+      held: true,
+      done: true
+    }));
+    assert!(is_held_or_failed(&ToolResult {
+      chars: 1,
+      hash: 0,
+      is_error: true,
+      held: false,
+      done: false
+    }));
     assert!(no_action_turn(false, false));
     assert!(!no_action_turn(true, false));
     assert!(!no_action_turn(false, true));
@@ -757,7 +855,10 @@ mod tests {
   #[test]
   fn c_uses_fixed_prompt_estimates_for_new_and_continuing_turns() {
     assert_eq!(fixed_start_prompt_tokens(50_000.0, 0.0, Some(20_000.0), None), 10_820.0);
-    assert_eq!(fixed_start_prompt_tokens(50_000.0, 30_000.0, Some(20_000.0), None), CONTINUING_PROMPT_TOKENS);
+    assert_eq!(
+      fixed_start_prompt_tokens(50_000.0, 30_000.0, Some(20_000.0), None),
+      CONTINUING_PROMPT_TOKENS
+    );
     assert_eq!(fixed_start_prompt_tokens(100_000.0, 0.0, None, None), CONTINUING_PROMPT_TOKENS);
   }
 

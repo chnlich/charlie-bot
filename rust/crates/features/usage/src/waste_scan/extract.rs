@@ -11,7 +11,8 @@ use charliebot_store::metadata::{
   SCHEDULE_CRON, SCHEDULED_TASK, TASK_PARENT_ID_FIELD, TASK_TYPE_FIELD, read_metadata_value,
 };
 use charliebot_store::run_records::{
-  NATIVE_SESSION_ID_FIELD, RETRY_OF_RUN_ID_FIELD, REVIEW_OF_RUN_ID_FIELD, RUN_METADATA_NAME, read_run_metadata,
+  NATIVE_SESSION_ID_FIELD, RETRY_OF_RUN_ID_FIELD, REVIEW_OF_RUN_ID_FIELD, RUN_METADATA_NAME,
+  read_run_metadata,
 };
 use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
@@ -29,7 +30,9 @@ pub(crate) fn extract(home: &Path, window: &Window) -> anyhow::Result<ExtractedD
 fn read_sessions(home: &Path) -> anyhow::Result<BTreeMap<String, SessionMeta>> {
   let root = charliebot_core::config::sessions_dir_in(home);
   let mut sessions = BTreeMap::new();
-  for entry in fs::read_dir(&root).with_context(|| format!("listing sessions in {}", root.display()))? {
+  for entry in
+    fs::read_dir(&root).with_context(|| format!("listing sessions in {}", root.display()))?
+  {
     let entry = entry.with_context(|| format!("reading an entry in {}", root.display()))?;
     if !entry.file_type()?.is_dir() {
       continue;
@@ -39,11 +42,16 @@ fn read_sessions(home: &Path) -> anyhow::Result<BTreeMap<String, SessionMeta>> {
     if !metadata_path.is_file() {
       continue;
     }
-    let value = read_metadata_value(&metadata_path).with_context(|| format!("reading {}", metadata_path.display()))?;
-    let folder_id = entry.file_name().into_string().map_err(|_| anyhow!("session directory name is not UTF-8"))?;
+    let value = read_metadata_value(&metadata_path)
+      .with_context(|| format!("reading {}", metadata_path.display()))?;
+    let folder_id = entry
+      .file_name()
+      .into_string()
+      .map_err(|_| anyhow!("session directory name is not UTF-8"))?;
     let id = string_field(&value, "id").unwrap_or(folder_id.as_str()).to_string();
     let profile = string_field(&value, "profile").unwrap_or("").to_string();
-    let task_type = value.get("task").and_then(|task| string_field(task, TASK_TYPE_FIELD)).map(str::to_string);
+    let task_type =
+      value.get("task").and_then(|task| string_field(task, TASK_TYPE_FIELD)).map(str::to_string);
     let scheduled = value.get(SCHEDULED_TASK).and_then(Value::as_str).is_some()
       || value.get(SCHEDULE_CRON).and_then(Value::as_str).is_some();
     let parent_id = string_field(&value, TASK_PARENT_ID_FIELD).map(str::to_string);
@@ -67,7 +75,9 @@ fn read_runs(
     if run_root_modified < dir_cutoff {
       continue;
     }
-    for entry in fs::read_dir(&run_root).with_context(|| format!("listing {}", run_root.display()))? {
+    for entry in
+      fs::read_dir(&run_root).with_context(|| format!("listing {}", run_root.display()))?
+    {
       let entry = entry.with_context(|| format!("reading an entry in {}", run_root.display()))?;
       if !entry.file_type()?.is_dir() {
         continue;
@@ -78,7 +88,8 @@ fn read_runs(
       if modified < cutoff {
         continue;
       }
-      let value = read_run_metadata(&metadata_path).with_context(|| format!("reading {}", metadata_path.display()))?;
+      let value = read_run_metadata(&metadata_path)
+        .with_context(|| format!("reading {}", metadata_path.display()))?;
       let run = parse_run(&value, &metadata_path, directory)?;
       if !overlaps_window(&run, window) {
         continue;
@@ -95,8 +106,8 @@ fn parse_run(value: &Value, path: &Path, directory: PathBuf) -> anyhow::Result<R
   let id = required_string(value, "id", path)?;
   let session_id = required_string(value, "session_id", path)?;
   let kind_name = string_field(value, "kind").unwrap_or("work");
-  let kind =
-    RunKind::parse(kind_name).ok_or_else(|| anyhow!("{} has unknown run kind {kind_name:?}", path.display()))?;
+  let kind = RunKind::parse(kind_name)
+    .ok_or_else(|| anyhow!("{} has unknown run kind {kind_name:?}", path.display()))?;
   Ok(RunMeta {
     id,
     session_id,
@@ -127,7 +138,9 @@ fn read_usage(
   let ledger = crate::UsageLedger::open_read_only(&path)?;
   let conn = ledger.connection();
   let agg_ready = conn
-    .query_row("SELECT value FROM ledger_meta WHERE key = 'agg_backfilled'", [], |row| row.get::<_, String>(0))
+    .query_row("SELECT value FROM ledger_meta WHERE key = 'agg_backfilled'", [], |row| {
+      row.get::<_, String>(0)
+    })
     .optional()?;
   if agg_ready.as_deref() != Some("1") {
     bail!("usage ledger aggregates are not ready; capture usage before scanning");
@@ -139,7 +152,12 @@ fn read_usage(
   )?;
   let groups = groups_statement
     .query_map(params![first_utc_day, last_utc_day], |row| {
-      Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?))
+      Ok((
+        row.get::<_, String>(0)?,
+        row.get::<_, String>(1)?,
+        row.get::<_, String>(2)?,
+        row.get::<_, String>(3)?,
+      ))
     })?
     .collect::<rusqlite::Result<Vec<_>>>()?;
   drop(groups_statement);
@@ -152,8 +170,9 @@ fn read_usage(
   let mut calls = Vec::new();
   for (source, model, account, kind) in groups {
     let mut statement = conn.prepare(&query)?;
-    let rows =
-      statement.query_map(params![kind, source, model, account, window.lookback_utc(), window.end_utc()], |row| {
+    let rows = statement.query_map(
+      params![kind, source, model, account, window.lookback_utc(), window.end_utc()],
+      |row| {
         Ok((
           row.get::<_, String>(0)?,
           row.get::<_, String>(1)?,
@@ -165,13 +184,31 @@ fn read_usage(
           row.get::<_, f64>(7)?,
           row.get::<_, String>(8)?,
         ))
-      })?;
+      },
+    )?;
     for row in rows {
-      let (record_id, stamp, fresh, cache_write, cache_write_1h, cache_read, in_unsplit, output, origin) = row?;
-      let timestamp: Timestamp = stamp.parse().with_context(|| format!("parsing usage timestamp {stamp:?}"))?;
+      let (
+        record_id,
+        stamp,
+        fresh,
+        cache_write,
+        cache_write_1h,
+        cache_read,
+        in_unsplit,
+        output,
+        origin,
+      ) = row?;
+      let timestamp: Timestamp =
+        stamp.parse().with_context(|| format!("parsing usage timestamp {stamp:?}"))?;
       let (parts, priced) = price_parts(
         &model,
-        TokenCounts { input: fresh, cache_read, cache_write, cache_write_1h: cache_write_1h.unwrap_or(0.0), output },
+        TokenCounts {
+          input: fresh,
+          cache_read,
+          cache_write,
+          cache_write_1h: cache_write_1h.unwrap_or(0.0),
+          output,
+        },
         in_unsplit,
         record_id.starts_with("run:") || record_id.starts_with("thread:"),
       )
@@ -187,7 +224,8 @@ fn read_usage(
         .and_then(|id| runs.get(id).map(|run| run.session_id.clone()))
         .or(origin_session)
         .filter(|id| sessions.contains_key(id));
-      let call_id = record_id.strip_prefix("call:").map(|id| id.split('/').next().unwrap_or(id).to_string());
+      let call_id =
+        record_id.strip_prefix("call:").map(|id| id.split('/').next().unwrap_or(id).to_string());
       calls.push(UsageCall {
         record_id,
         call_id,
@@ -211,18 +249,25 @@ fn read_usage(
     }
   }
   ledger.close()?;
-  calls.sort_by(|left, right| left.timestamp.cmp(&right.timestamp).then(left.record_id.cmp(&right.record_id)));
+  calls.sort_by(|left, right| {
+    left.timestamp.cmp(&right.timestamp).then(left.record_id.cmp(&right.record_id))
+  });
   Ok(calls)
 }
 
 fn ids_from_origin(origin: &str) -> (Option<String>, Option<String>) {
-  let components =
-    Path::new(origin).components().filter_map(|component| component.as_os_str().to_str()).collect::<Vec<_>>();
-  let Some(index) = components.iter().position(|part| *part == "sessions") else { return (None, None) };
+  let components = Path::new(origin)
+    .components()
+    .filter_map(|component| component.as_os_str().to_str())
+    .collect::<Vec<_>>();
+  let Some(index) = components.iter().position(|part| *part == "sessions") else {
+    return (None, None);
+  };
   let Some(session) = components.get(index + 1) else { return (None, None) };
-  let run =
-    (index + 4 < components.len() && components[index + 2] == DATA_DIR_NAME && components[index + 3] == RUNS_DIR_NAME)
-      .then(|| components[index + 4].to_string());
+  let run = (index + 4 < components.len()
+    && components[index + 2] == DATA_DIR_NAME
+    && components[index + 3] == RUNS_DIR_NAME)
+    .then(|| components[index + 4].to_string());
   (Some((*session).to_string()), run)
 }
 
@@ -231,7 +276,9 @@ fn string_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 fn required_string(value: &Value, key: &str, path: &Path) -> anyhow::Result<String> {
-  string_field(value, key).map(str::to_string).ok_or_else(|| anyhow!("{} has no string {key}", path.display()))
+  string_field(value, key)
+    .map(str::to_string)
+    .ok_or_else(|| anyhow!("{} has no string {key}", path.display()))
 }
 
 fn timestamp_field(value: &Value, key: &str, path: &Path) -> anyhow::Result<Option<Timestamp>> {
@@ -244,13 +291,18 @@ fn timestamp_field(value: &Value, key: &str, path: &Path) -> anyhow::Result<Opti
 
 fn modified_at(path: &Path) -> anyhow::Result<Option<SystemTime>> {
   match fs::metadata(path) {
-    Ok(metadata) => Ok(Some(metadata.modified().with_context(|| format!("reading mtime of {}", path.display()))?)),
+    Ok(metadata) => {
+      Ok(Some(metadata.modified().with_context(|| format!("reading mtime of {}", path.display()))?))
+    }
     Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
     Err(error) => Err(error).with_context(|| format!("stating {}", path.display())),
   }
 }
 
 fn system_time(timestamp: Timestamp) -> anyhow::Result<SystemTime> {
-  let seconds = u64::try_from(timestamp.as_second()).context("scan window predates the Unix epoch")?;
-  UNIX_EPOCH.checked_add(Duration::from_secs(seconds)).ok_or_else(|| anyhow!("scan window timestamp is out of range"))
+  let seconds =
+    u64::try_from(timestamp.as_second()).context("scan window predates the Unix epoch")?;
+  UNIX_EPOCH
+    .checked_add(Duration::from_secs(seconds))
+    .ok_or_else(|| anyhow!("scan window timestamp is out of range"))
 }

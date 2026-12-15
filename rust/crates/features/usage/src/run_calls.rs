@@ -55,9 +55,9 @@ pub(crate) fn split_calls(
   if calls.is_empty() {
     return Ok(None);
   }
-  let log = calls
-    .iter()
-    .fold((0, 0, 0), |sums, call| (sums.0 + call.input, sums.1 + call.cache_write, sums.2 + call.cache_read));
+  let log = calls.iter().fold((0, 0, 0), |sums, call| {
+    (sums.0 + call.input, sums.1 + call.cache_write, sums.2 + call.cache_read)
+  });
   let ledger = (totals.input, totals.cache_write, totals.cache_read);
   if log != ledger {
     bail!(
@@ -75,7 +75,11 @@ pub(crate) fn split_calls(
   let streamed: i64 = calls.iter().map(|call| call.streamed_output).sum();
   let remainder = totals.output - streamed;
   if remainder < 0 {
-    bail!("run {}: its streamed output {streamed} exceeds the result's output {}", run.run_id, totals.output);
+    bail!(
+      "run {}: its streamed output {streamed} exceeds the result's output {}",
+      run.run_id,
+      totals.output
+    );
   }
   let count = calls.len() as i64;
   let share = remainder / count;
@@ -125,7 +129,9 @@ fn messages(objects: &[Value]) -> anyhow::Result<Vec<Call>> {
     let Some(id) = message.get("id").and_then(Value::as_str).filter(|id| !id.is_empty()) else {
       continue;
     };
-    let Some(model) = message.get("model").and_then(Value::as_str).filter(|model| !model.is_empty()) else {
+    let Some(model) =
+      message.get("model").and_then(Value::as_str).filter(|model| !model.is_empty())
+    else {
       continue;
     };
     if model == "<synthetic>" {

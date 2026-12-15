@@ -7,8 +7,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, anyhow};
 use charliebot_core::event_types::{
-  EDIT_TOOL, IS_ERROR, NOTEBOOK_EDIT_TOOL, PARENT_TOOL_USE_ID, READ_TOOL, SHELL_TOOL, TOOL_INPUT_FILE_PATH,
-  TOOL_USE_ID, USAGE_CACHE_CREATION, USAGE_EPHEMERAL_1H_INPUT_TOKENS, WRITE_TOOL,
+  EDIT_TOOL, IS_ERROR, NOTEBOOK_EDIT_TOOL, PARENT_TOOL_USE_ID, READ_TOOL, SHELL_TOOL,
+  TOOL_INPUT_FILE_PATH, TOOL_USE_ID, USAGE_CACHE_CREATION, USAGE_EPHEMERAL_1H_INPUT_TOKENS,
+  WRITE_TOOL,
 };
 use charliebot_core::list_price::TokenCounts;
 use charliebot_store::run_logs::{self, RAW_LOG_NAME};
@@ -67,11 +68,14 @@ pub(crate) struct RunLogSummary {
   pub user_wake: bool,
 }
 
-pub(crate) fn scan_runs(runs: &std::collections::BTreeMap<String, RunMeta>) -> anyhow::Result<Vec<RunLogSummary>> {
+pub(crate) fn scan_runs(
+  runs: &std::collections::BTreeMap<String, RunMeta>,
+) -> anyhow::Result<Vec<RunLogSummary>> {
   if runs.is_empty() {
     return Ok(Vec::new());
   }
-  let parallelism = std::thread::available_parallelism().context("reading available CPU parallelism")?.get();
+  let parallelism =
+    std::thread::available_parallelism().context("reading available CPU parallelism")?.get();
   let worker_count = parallelism.min(4).min(runs.len());
   let jobs = runs.values().collect::<Vec<_>>();
   let next_job = AtomicUsize::new(0);
@@ -113,20 +117,31 @@ fn scan_run(run: &RunMeta) -> anyhow::Result<RunLogSummary> {
     let mut line = Vec::new();
     loop {
       line.clear();
-      if reader.read_until(b'\n', &mut line).with_context(|| format!("reading {}", path.display()))? == 0 {
+      if reader
+        .read_until(b'\n', &mut line)
+        .with_context(|| format!("reading {}", path.display()))?
+        == 0
+      {
         break;
       }
       if line.last() != Some(&b'\n') || !is_relevant_event(&line) {
         continue;
       }
-      let event: Value = serde_json::from_slice(&line).with_context(|| format!("parsing {}", path.display()))?;
+      let event: Value =
+        serde_json::from_slice(&line).with_context(|| format!("parsing {}", path.display()))?;
       match event.get("type").and_then(Value::as_str) {
-        Some("assistant") => assistant_event(&event, &mut calls, &mut call_indices, &mut tool_indices)?,
+        Some("assistant") => {
+          assistant_event(&event, &mut calls, &mut call_indices, &mut tool_indices)?
+        }
         Some("user") => user_event(&event, &mut calls, &tool_indices)?,
-        Some("system") if event.get("subtype").and_then(Value::as_str) == Some("compact_boundary") => {
+        Some("system")
+          if event.get("subtype").and_then(Value::as_str) == Some("compact_boundary") =>
+        {
           compactions.push(event_timestamp(&event)?);
         }
-        Some("result") => result_error |= event.get(IS_ERROR).and_then(Value::as_bool).unwrap_or(false),
+        Some("result") => {
+          result_error |= event.get(IS_ERROR).and_then(Value::as_bool).unwrap_or(false)
+        }
         _ => {}
       }
     }
@@ -155,7 +170,9 @@ fn scan_run(run: &RunMeta) -> anyhow::Result<RunLogSummary> {
 
 fn raw_parts(directory: &Path) -> anyhow::Result<Vec<PathBuf>> {
   let mut parts = std::collections::BTreeMap::<u64, PathBuf>::new();
-  for entry in fs::read_dir(directory).with_context(|| format!("listing run directory {}", directory.display()))? {
+  for entry in fs::read_dir(directory)
+    .with_context(|| format!("listing run directory {}", directory.display()))?
+  {
     let entry = entry.with_context(|| format!("reading an entry in {}", directory.display()))?;
     if !entry.file_type()?.is_file() {
       continue;
@@ -176,7 +193,8 @@ fn raw_parts(directory: &Path) -> anyhow::Result<Vec<PathBuf>> {
         .ok_or_else(|| anyhow!("unexpected raw log file name {name:?}"))?
     };
     let plain_path = directory.join(plain_name);
-    let resolved = run_logs::resolve(&plain_path).ok_or_else(|| anyhow!("raw log {} disappeared", stored.display()))?;
+    let resolved = run_logs::resolve(&plain_path)
+      .ok_or_else(|| anyhow!("raw log {} disappeared", stored.display()))?;
     parts.insert(sequence, resolved.stored_path().to_path_buf());
   }
   Ok(parts.into_values().collect())
@@ -276,7 +294,9 @@ fn user_event(
   calls: &mut [LoggedCall],
   tool_indices: &HashMap<String, (usize, usize)>,
 ) -> anyhow::Result<()> {
-  let Some(content) = event.get("message").and_then(|message| message.get("content")).and_then(Value::as_array) else {
+  let Some(content) =
+    event.get("message").and_then(|message| message.get("content")).and_then(Value::as_array)
+  else {
     return Ok(());
   };
   for block in content {
@@ -368,7 +388,10 @@ fn is_outward_action(name: &str, input: &str, classes: &[ToolClass]) -> bool {
       return false;
     }
     if classes.iter().any(|class| {
-      matches!(class, ToolClass::Sleep | ToolClass::CiPolling | ToolClass::QueuePolling | ToolClass::StatusSet)
+      matches!(
+        class,
+        ToolClass::Sleep | ToolClass::CiPolling | ToolClass::QueuePolling | ToolClass::StatusSet
+      )
     }) {
       return false;
     }
@@ -410,7 +433,9 @@ fn optional_read(path: &Path) -> anyhow::Result<Option<Vec<u8>>> {
 
 fn user_wake_regex() -> &'static Regex {
   static REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-  REGEX.get_or_init(|| Regex::new(r"(?m)^\[User message\]").expect("the user-wake expression is valid"))
+  REGEX.get_or_init(|| {
+    Regex::new(r"(?m)^\[User message\]").expect("the user-wake expression is valid")
+  })
 }
 
 fn memo_regex() -> &'static Regex {
@@ -434,18 +459,22 @@ fn ci_regex() -> &'static Regex {
 fn queue_regex() -> &'static Regex {
   static REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
   REGEX.get_or_init(|| {
-    Regex::new(r"\b(?:squeue|sacct|sbatch|scontrol|scancel)\b").expect("the queue polling expression is valid")
+    Regex::new(r"\b(?:squeue|sacct|sbatch|scontrol|scancel)\b")
+      .expect("the queue polling expression is valid")
   })
 }
 
 fn status_regex() -> &'static Regex {
   static REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-  REGEX.get_or_init(|| Regex::new(r"charliebot web status set\b").expect("the status expression is valid"))
+  REGEX.get_or_init(|| {
+    Regex::new(r"charliebot web status set\b").expect("the status expression is valid")
+  })
 }
 
 fn reply_regex() -> &'static Regex {
   static REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-  REGEX.get_or_init(|| Regex::new(r"charliebot web reply\b").expect("the reply expression is valid"))
+  REGEX
+    .get_or_init(|| Regex::new(r"charliebot web reply\b").expect("the reply expression is valid"))
 }
 
 fn read_only_command_regex() -> &'static Regex {
@@ -461,8 +490,10 @@ fn read_only_command_regex() -> &'static Regex {
 fn read_command_regex() -> &'static Regex {
   static REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
   REGEX.get_or_init(|| {
-    Regex::new(r"\b(?:cat|sed -n|head|tail|grep|rg|ls|jq|find|awk|wc|git status|git diff|git log)\b")
-      .expect("the read command expression is valid")
+    Regex::new(
+      r"\b(?:cat|sed -n|head|tail|grep|rg|ls|jq|find|awk|wc|git status|git diff|git log)\b",
+    )
+    .expect("the read command expression is valid")
   })
 }
 

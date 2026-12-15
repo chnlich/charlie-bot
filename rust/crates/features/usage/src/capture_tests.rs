@@ -42,7 +42,13 @@ struct External;
 
 impl UsageSourceImpl for External {
   fn ops(&self) -> UsageOps {
-    UsageOps { logs: true, read: true, live_cli_sessions: false, quota_accounts: false, sweep: false }
+    UsageOps {
+      logs: true,
+      read: true,
+      live_cli_sessions: false,
+      quota_accounts: false,
+      sweep: false,
+    }
   }
 
   fn logs(&self, config: &CharlieBotConfig) -> anyhow::Result<Vec<(PathBuf, String)>> {
@@ -50,7 +56,12 @@ impl UsageSourceImpl for External {
     Ok(path.exists().then_some((path, "fixture-account".into())).into_iter().collect())
   }
 
-  fn read(&self, path: &Path, _account: &str, _previous: Option<&str>) -> anyhow::Result<(String, Vec<UsageRecord>)> {
+  fn read(
+    &self,
+    path: &Path,
+    _account: &str,
+    _previous: Option<&str>,
+  ) -> anyhow::Result<(String, Vec<UsageRecord>)> {
     EXTERNAL_READS.fetch_add(1, Ordering::SeqCst);
     let metadata = fs::metadata(path)?;
     let signature = file_signature(&metadata);
@@ -90,7 +101,13 @@ struct CliStub {
 
 impl UsageSourceImpl for CliStub {
   fn ops(&self) -> UsageOps {
-    UsageOps { logs: true, read: true, live_cli_sessions: self.codex, quota_accounts: false, sweep: false }
+    UsageOps {
+      logs: true,
+      read: true,
+      live_cli_sessions: self.codex,
+      quota_accounts: false,
+      sweep: false,
+    }
   }
 
   fn logs(&self, config: &CharlieBotConfig) -> anyhow::Result<Vec<(PathBuf, String)>> {
@@ -100,7 +117,8 @@ impl UsageSourceImpl for CliStub {
       Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
       Err(error) => return Err(error).with_context(|| format!("listing {}", directory.display())),
     };
-    let mut paths = entries.map(|entry| entry.map(|entry| entry.path())).collect::<std::io::Result<Vec<_>>>()?;
+    let mut paths =
+      entries.map(|entry| entry.map(|entry| entry.path())).collect::<std::io::Result<Vec<_>>>()?;
     paths.sort();
     Ok(
       paths
@@ -111,19 +129,30 @@ impl UsageSourceImpl for CliStub {
     )
   }
 
-  fn read(&self, path: &Path, account: &str, _previous: Option<&str>) -> anyhow::Result<(String, Vec<UsageRecord>)> {
+  fn read(
+    &self,
+    path: &Path,
+    account: &str,
+    _previous: Option<&str>,
+  ) -> anyhow::Result<(String, Vec<UsageRecord>)> {
     READS.with(|reads| reads.borrow_mut().push(path.to_path_buf()));
     if let Some(ledger_path) = PROBE.with(|probe| probe.borrow().clone()) {
       let reader = Connection::open_with_flags(&ledger_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-      let has_committed_files: bool =
-        reader.query_row("SELECT EXISTS(SELECT 1 FROM captured_files WHERE host = ?)", [HOST], |row| row.get(0))?;
+      let has_committed_files: bool = reader.query_row(
+        "SELECT EXISTS(SELECT 1 FROM captured_files WHERE host = ?)",
+        [HOST],
+        |row| row.get(0),
+      )?;
       PROBED.with(|probed| probed.borrow_mut().push(if has_committed_files { 1 } else { 0 }));
     }
     let items: Vec<Value> = serde_json::from_slice(&fs::read(path)?)?;
     if items.iter().any(|item| item["fail"] == true) {
       bail!("{} is a failing fixture", path.display());
     }
-    let records = items.iter().map(|item| stub_record(item, self.name, account)).collect::<anyhow::Result<Vec<_>>>()?;
+    let records = items
+      .iter()
+      .map(|item| stub_record(item, self.name, account))
+      .collect::<anyhow::Result<Vec<_>>>()?;
     let metadata = fs::metadata(path)?;
     Ok((file_signature(&metadata), records))
   }
@@ -154,9 +183,14 @@ impl UsageSourceImpl for CliStub {
 }
 
 fn stub_record(item: &Value, source: &str, account: &str) -> anyhow::Result<UsageRecord> {
-  let text =
-    |key: &str| item[key].as_str().map(str::to_string).with_context(|| format!("record field {key} is not a string"));
-  let count = |key: &str| item[key].as_i64().with_context(|| format!("record field {key} is not an integer"));
+  let text = |key: &str| {
+    item[key]
+      .as_str()
+      .map(str::to_string)
+      .with_context(|| format!("record field {key} is not a string"))
+  };
+  let count =
+    |key: &str| item[key].as_i64().with_context(|| format!("record field {key} is not an integer"));
   let kind = match item["kind"].as_str() {
     Some("native") => RecordKind::Native,
     Some("fallback") => RecordKind::Fallback,
@@ -232,7 +266,12 @@ fn register_sources(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     native_input: charliebot_services::usage::NativeInput::Inclusive,
     native_scope: charliebot_services::usage::NativeScope::PerRun,
     native_cache_read: NativeCacheRead::CachedTokens,
-    implementation: Some(Arc::new(CliStub { name: "Codex", dir: "codex", account: "codex-main", codex: true })),
+    implementation: Some(Arc::new(CliStub {
+      name: "Codex",
+      dir: "codex",
+      account: "codex-main",
+      codex: true,
+    })),
   })?;
   registry.attribute_backend_type("codex", "Codex")?;
   registry.usage_source(UsageSource {
@@ -333,7 +372,11 @@ fn claude_fixture(home: &Path) -> (CharlieBotConfig, RuntimeHooks) {
     format!("backends:\n  options:\n{}", option("claude-main", "cc-claude", "vendor/claude-model")),
   )
   .unwrap();
-  let schema = ConfigSchema { sections: Vec::new(), legacy_keys: Vec::new(), backend_types: vec!["cc-claude"] };
+  let schema = ConfigSchema {
+    sections: Vec::new(),
+    legacy_keys: Vec::new(),
+    backend_types: vec!["cc-claude"],
+  };
   let config = config::load_config(home, &schema).unwrap();
   CODEX_ROOT.with(|root| *root.borrow_mut() = Some(home.join("cli/codex")));
   READS.with(|reads| reads.borrow_mut().clear());
@@ -368,7 +411,13 @@ fn write_thread(
   write_thread_json(home, session, thread, metadata.as_deref(), events)
 }
 
-fn write_thread_json(home: &Path, session: &str, thread: &str, metadata: Option<&str>, events: &[u8]) -> PathBuf {
+fn write_thread_json(
+  home: &Path,
+  session: &str,
+  thread: &str,
+  metadata: Option<&str>,
+  events: &[u8],
+) -> PathBuf {
   let directory = home.join("sessions").join(session).join("threads").join(thread);
   fs::create_dir_all(directory.join("data")).unwrap();
   if let Some(metadata) = metadata {
@@ -380,7 +429,12 @@ fn write_thread_json(home: &Path, session: &str, thread: &str, metadata: Option<
 }
 
 fn write_master(home: &Path, session: &str, started: &str, events: &[u8]) -> PathBuf {
-  let path = home.join("sessions").join(session).join("data/master_runs").join(started).join("agent.raw.ndjson");
+  let path = home
+    .join("sessions")
+    .join(session)
+    .join("data/master_runs")
+    .join(started)
+    .join("agent.raw.ndjson");
   fs::create_dir_all(path.parent().unwrap()).unwrap();
   fs::write(&path, events).unwrap();
   path
@@ -396,8 +450,10 @@ fn write_run(
   events: &[u8],
 ) -> PathBuf {
   let model = model.map_or(String::new(), |model| format!(", \"model\": \"{model}\""));
-  let native = native_session_id.map_or(String::new(), |id| format!(", \"native_session_id\": \"{id}\""));
-  let metadata = format!("{{\"backend\": \"{backend}\", \"started_at\": \"{TS_A}\"{model}{native}}}");
+  let native =
+    native_session_id.map_or(String::new(), |id| format!(", \"native_session_id\": \"{id}\""));
+  let metadata =
+    format!("{{\"backend\": \"{backend}\", \"started_at\": \"{TS_A}\"{model}{native}}}");
   write_run_json(home, session, id, &metadata, events)
 }
 
@@ -410,7 +466,13 @@ fn write_run_json(home: &Path, session: &str, id: &str, metadata: &str, events: 
   path
 }
 
-fn result_line(timestamp: &str, input: i64, cache_write: i64, cache_read: i64, output: i64) -> String {
+fn result_line(
+  timestamp: &str,
+  input: i64,
+  cache_write: i64,
+  cache_read: i64,
+  output: i64,
+) -> String {
   format!(
     "{{\"type\": \"result\", \"timestamp\": \"{timestamp}\", \"usage\": {{\"input_tokens\": {input}, \"cache_creation_input_tokens\": {cache_write}, \"cache_read_input_tokens\": {cache_read}, \"output_tokens\": {output}}}}}\n"
   )
@@ -459,7 +521,12 @@ fn claude_codex_corpus(home: &Path) {
   cli_file(home, "claude", "sess1", std::slice::from_ref(&original));
   cli_file(home, "claude", "replay", &[original]);
   cli_file(home, "claude", "sess2", &[]);
-  cli_file(home, "claude", "subagent", &[call("sub-id", NAME, "2024-01-02T00:00:00Z", [50, 10, 0, 5], &["sess2"])]);
+  cli_file(
+    home,
+    "claude",
+    "subagent",
+    &[call("sub-id", NAME, "2024-01-02T00:00:00Z", [50, 10, 0, 5], &["sess2"])],
+  );
   cli_file(
     home,
     "codex",
@@ -468,12 +535,20 @@ fn claude_codex_corpus(home: &Path) {
   );
 }
 
-fn capture_round(ledger: &mut UsageLedger, config: &CharlieBotConfig, registry: &RuntimeHooks) -> Vec<(String, usize)> {
+fn capture_round(
+  ledger: &mut UsageLedger,
+  config: &CharlieBotConfig,
+  registry: &RuntimeHooks,
+) -> Vec<(String, usize)> {
   capture_usage(ledger, HOST, &config.sessions_dir(), config, registry).unwrap()
 }
 
 fn count_of(counts: &[(String, usize)], source: &str) -> usize {
-  counts.iter().find(|(name, _)| name == source).map(|(_, count)| *count).unwrap_or_else(|| panic!("no {source} count"))
+  counts
+    .iter()
+    .find(|(name, _)| name == source)
+    .map(|(_, count)| *count)
+    .unwrap_or_else(|| panic!("no {source} count"))
 }
 
 fn page_rows(ledger: &mut UsageLedger) -> Vec<LedgerRow> {
@@ -488,8 +563,10 @@ fn row<'a>(rows: &'a [LedgerRow], source: &str, model: &str) -> &'a LedgerRow {
 }
 
 fn fallback_sessions(ledger: &UsageLedger, record_id: &str) -> Vec<String> {
-  let mut statement =
-    ledger.connection().prepare("SELECT session FROM fallback_sessions WHERE record_id = ? ORDER BY session").unwrap();
+  let mut statement = ledger
+    .connection()
+    .prepare("SELECT session FROM fallback_sessions WHERE record_id = ? ORDER BY session")
+    .unwrap();
   let sessions = statement.query_map([record_id], |row| row.get::<_, String>(0)).unwrap();
   sessions.collect::<rusqlite::Result<Vec<_>>>().unwrap()
 }
@@ -520,7 +597,8 @@ fn capture_runs_sources_in_order_skips_unchanged_files_and_keeps_recorded_rows()
     ]
   );
   assert_eq!(EXTERNAL_READS.load(Ordering::SeqCst), 1);
-  let second = capture_usage(&mut ledger, HOST, &config.sessions_dir(), &config, &registry).unwrap();
+  let second =
+    capture_usage(&mut ledger, HOST, &config.sessions_dir(), &config, &registry).unwrap();
   assert_eq!(
     second,
     [
@@ -555,16 +633,27 @@ fn capture_charliebot_threads_masters_and_runs_together() {
   );
   write_master(&home, "master-session", "2026-09-01T00:00:00Z", master_events.as_bytes());
 
-  let native_run =
-    "{\"type\": \"result\", \"usage\": {\"input_tokens\": 18, \"cached_tokens\": 4, \"output_tokens\": 7}}\n";
-  write_run(&home, "run-session", "run-native", "charlie-code-native", None, None, native_run.as_bytes());
+  let native_run = "{\"type\": \"result\", \"usage\": {\"input_tokens\": 18, \"cached_tokens\": 4, \"output_tokens\": 7}}\n";
+  write_run(
+    &home,
+    "run-session",
+    "run-native",
+    "charlie-code-native",
+    None,
+    None,
+    native_run.as_bytes(),
+  );
 
   let mut ledger = UsageLedger::open(dir.path().join("ledger.sqlite3")).unwrap();
   let counts = capture_round(&mut ledger, &config, &registry);
   assert_eq!(count_of(&counts, "charlie-bot"), 3);
-  let mut statement = ledger.connection().prepare("SELECT record_id FROM usage ORDER BY record_id").unwrap();
-  let record_ids =
-    statement.query_map([], |row| row.get::<_, String>(0)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+  let mut statement =
+    ledger.connection().prepare("SELECT record_id FROM usage ORDER BY record_id").unwrap();
+  let record_ids = statement
+    .query_map([], |row| row.get::<_, String>(0))
+    .unwrap()
+    .collect::<rusqlite::Result<Vec<_>>>()
+    .unwrap();
   assert_eq!(
     record_ids,
     vec![
@@ -591,10 +680,18 @@ fn charliebot_capture_replaces_a_bare_stat_signature_with_the_p2_signature() {
   let bare_signature = file_signature(&metadata);
   let captured = BTreeMap::from([(path.to_string_lossy().into_owned(), bare_signature)]);
   let mut ledger = UsageLedger::open(dir.path().join("ledger.sqlite3")).unwrap();
-  assert_eq!(capture_charliebot(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &captured).unwrap(), 1);
+  assert_eq!(
+    capture_charliebot(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &captured)
+      .unwrap(),
+    1
+  );
   let stored = ledger.captured_sigs(HOST).unwrap();
   assert!(stored[path.to_str().unwrap()].starts_with("p2:"));
-  assert_eq!(capture_charliebot(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &stored).unwrap(), 0);
+  assert_eq!(
+    capture_charliebot(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &stored)
+      .unwrap(),
+    0
+  );
 }
 
 #[test]
@@ -604,7 +701,8 @@ fn capture_without_a_registered_source_raises() {
   let (config, registry) = fixture(&home);
   let mut ledger = UsageLedger::open(dir.path().join("ledger.sqlite3")).unwrap();
   let empty = RuntimeHooks::new();
-  let error = capture_usage(&mut ledger, HOST, &config.sessions_dir(), &config, &empty).unwrap_err();
+  let error =
+    capture_usage(&mut ledger, HOST, &config.sessions_dir(), &config, &empty).unwrap_err();
   assert_eq!(
     error.to_string(),
     "no usage source is registered: the entry point must call registrations.register_all()"
@@ -636,11 +734,17 @@ fn capture_usage_rows_are_absolutely_correct() {
   );
   assert_eq!(
     claude.total.int(),
-    claude.in_fresh.int() + claude.cache_write.int() + claude.cache_read.int() + claude.output.int()
+    claude.in_fresh.int()
+      + claude.cache_write.int()
+      + claude.cache_read.int()
+      + claude.output.int()
   );
   // Stamps print their Pacific day: a UTC midnight on New Year's Day is still December 31 in Los Angeles.
   assert_eq!((claude.first.as_str(), claude.last.as_str()), ("2023-12-31", "2024-01-01"));
-  assert_eq!(claude.accounts.iter().map(|account| account.total.int()).sum::<i64>(), claude.total.int());
+  assert_eq!(
+    claude.accounts.iter().map(|account| account.total.int()).sum::<i64>(),
+    claude.total.int()
+  );
   let codex = row(&rows, "Codex", "codex-some");
   assert_eq!((codex.in_fresh.int(), codex.cache_read.int(), codex.output.int()), (40, 20, 7));
   assert_eq!((codex.first.as_str(), codex.last.as_str()), ("2024-01-02", "2024-01-02"));
@@ -652,13 +756,23 @@ fn appends_are_visible() {
   let dir = tempfile::tempdir().unwrap();
   let home = dir.path().join("home");
   let (config, registry) = fixture(&home);
-  cli_file(&home, "claude", "sess1", &[call("m1", NAME, "2024-01-01T00:00:00Z", [10, 0, 0, 5], &["sess1"])]);
+  cli_file(
+    &home,
+    "claude",
+    "sess1",
+    &[call("m1", NAME, "2024-01-01T00:00:00Z", [10, 0, 0, 5], &["sess1"])],
+  );
   let mut ledger = UsageLedger::open(dir.path().join("ledger.sqlite3")).unwrap();
   capture_round(&mut ledger, &config, &registry);
   let before = row(&page_rows(&mut ledger), "Claude Code", NAME).clone();
 
   // A later session file records the same model: its total rises by exactly those tokens.
-  cli_file(&home, "claude", "sess2", &[call("m2", NAME, "2024-01-02T00:00:00Z", [1000, 0, 0, 2], &["sess2"])]);
+  cli_file(
+    &home,
+    "claude",
+    "sess2",
+    &[call("m2", NAME, "2024-01-02T00:00:00Z", [1000, 0, 0, 2], &["sess2"])],
+  );
   capture_round(&mut ledger, &config, &registry);
   let after = row(&page_rows(&mut ledger), "Claude Code", NAME).clone();
   assert_eq!(after.total.int(), before.total.int() + 1002);
@@ -670,7 +784,12 @@ fn replays_are_not_double_counted() {
   let dir = tempfile::tempdir().unwrap();
   let home = dir.path().join("home");
   let (config, registry) = claude_fixture(&home);
-  cli_file(&home, "claude", "sess1", &[call("m1", NAME, "2024-01-01T00:00:00Z", [100, 0, 0, 10], &["sess1"])]);
+  cli_file(
+    &home,
+    "claude",
+    "sess1",
+    &[call("m1", NAME, "2024-01-01T00:00:00Z", [100, 0, 0, 10], &["sess1"])],
+  );
   let mut ledger = UsageLedger::open(":memory:").unwrap();
   capture_round(&mut ledger, &config, &registry);
   let before = row(&page_rows(&mut ledger), "Claude Code", NAME).clone();
@@ -688,7 +807,12 @@ fn a_rewritten_file_reads_whole() {
   let dir = tempfile::tempdir().unwrap();
   let home = dir.path().join("home");
   let (config, registry) = fixture(&home);
-  cli_file(&home, "claude", "sess1", &[call("m1", NAME, "2024-01-01T00:00:00Z", [10, 0, 0, 5], &["sess1"])]);
+  cli_file(
+    &home,
+    "claude",
+    "sess1",
+    &[call("m1", NAME, "2024-01-01T00:00:00Z", [10, 0, 0, 5], &["sess1"])],
+  );
   let mut ledger = UsageLedger::open(dir.path().join("ledger.sqlite3")).unwrap();
   capture_round(&mut ledger, &config, &registry);
 
@@ -706,7 +830,12 @@ fn a_rewritten_file_reads_whole() {
   let row_now = row(&page_rows(&mut ledger), "Claude Code", NAME).clone();
   assert_eq!((row_now.calls, row_now.total.int()), (2, 29));
 
-  cli_file(&home, "claude", "sess1", &[call("m2", NAME, "2024-01-02T00:00:00Z", [3, 0, 0, 3], &["sess1"])]);
+  cli_file(
+    &home,
+    "claude",
+    "sess1",
+    &[call("m2", NAME, "2024-01-02T00:00:00Z", [3, 0, 0, 3], &["sess1"])],
+  );
   assert_eq!(count_of(&capture_round(&mut ledger, &config, &registry), "Claude Code"), 1);
   let row_now = row(&page_rows(&mut ledger), "Claude Code", NAME).clone();
   assert_eq!((row_now.calls, row_now.total.int()), (3, 35)); // m2 joins the records the ledger keeps
@@ -728,7 +857,9 @@ fn backend_page_source_attributes_by_type_prefix_and_master_account() {
   ]
   .concat();
   let (config, registry) = fixture_with(&home, &options);
-  let source_of = |backend: &str| backend_verdict(backend, &config, &registry).unwrap().map(|(_, source)| source.name);
+  let source_of = |backend: &str| {
+    backend_verdict(backend, &config, &registry).unwrap().map(|(_, source)| source.name)
+  };
   assert_eq!(source_of("charlie-code-glm"), Some("CLC"));
   assert_eq!(source_of("codex-gpt"), Some("Codex"));
   assert_eq!(source_of("claude-opus"), Some("Claude Code"));
@@ -762,8 +893,10 @@ fn charliebot_thread_row_takes_the_recorded_model_first() {
   // without a recorded model takes the config model, and a retired id without one takes the id minus its prefix.
   let dir = tempfile::tempdir().unwrap();
   let home = dir.path().join("home");
-  let (config, registry) =
-    fixture_with(&home, &option("charlie-code-glm-flash", "charlie-code", "openai/zai-org/GLM-5.4-Flash"));
+  let (config, registry) = fixture_with(
+    &home,
+    &option("charlie-code-glm-flash", "charlie-code", "openai/zai-org/GLM-5.4-Flash"),
+  );
   write_thread(
     &home,
     "s1",
@@ -832,7 +965,8 @@ fn opencode_deleted_source_row_keeps_ledger_record() {
       ],
     )
     .unwrap();
-  let (signature, records) = charliebot_backends::drivers::opencode::usage_logs::read(&path, "fixture", None).unwrap();
+  let (signature, records) =
+    charliebot_backends::drivers::opencode::usage_logs::read(&path, "fixture", None).unwrap();
   assert_eq!(records.len(), 1);
   let mut ledger = UsageLedger::in_memory().unwrap();
   ledger.record_file(HOST, path.to_str().unwrap(), &signature, &records).unwrap();
@@ -841,7 +975,8 @@ fn opencode_deleted_source_row_keeps_ledger_record() {
 
   source.execute("DELETE FROM session_message", []).unwrap();
   let (signature, records) =
-    charliebot_backends::drivers::opencode::usage_logs::read(&path, "fixture", Some(&signature)).unwrap();
+    charliebot_backends::drivers::opencode::usage_logs::read(&path, "fixture", Some(&signature))
+      .unwrap();
   assert!(records.is_empty());
   ledger.record_file(HOST, path.to_str().unwrap(), &signature, &records).unwrap();
   assert_eq!(page_rows(&mut ledger), before);
@@ -912,7 +1047,9 @@ fn codex_p2_signature_rereads_the_unchanged_rollout_once() {
   );
   let mut ledger = UsageLedger::open(dir.path().join("ledger.sqlite3")).unwrap();
   let metadata = fs::metadata(&path).unwrap();
-  ledger.record_file(HOST, path.to_str().unwrap(), &format!("p2:{}", file_signature(&metadata)), &[]).unwrap();
+  ledger
+    .record_file(HOST, path.to_str().unwrap(), &format!("p2:{}", file_signature(&metadata)), &[])
+    .unwrap();
   assert_eq!(count_of(&capture_round(&mut ledger, &config, &registry), "Codex"), 1);
   assert_eq!(count_of(&capture_round(&mut ledger, &config, &registry), "Codex"), 0);
 }
@@ -924,8 +1061,10 @@ fn charliebot_capture_rows() {
   // second capture writes nothing.
   let dir = tempfile::tempdir().unwrap();
   let home = dir.path().join("home");
-  let (config, registry) =
-    fixture_with(&home, &option("charlie-code-glm-flash", "charlie-code", "openai/zai-org/GLM-5.4-Flash"));
+  let (config, registry) = fixture_with(
+    &home,
+    &option("charlie-code-glm-flash", "charlie-code", "openai/zai-org/GLM-5.4-Flash"),
+  );
   write_thread(
     &home,
     "s1",
@@ -970,7 +1109,10 @@ fn charliebot_capture_rows() {
   );
   // t2's input is unsplit like t1's. The master's carries no cached reads.
   let merged = row(&rows, "charlie-bot", "GLM-5.4-Flash");
-  assert_eq!((merged.calls, merged.in_fresh.int(), merged.in_unsplit.int(), merged.output.int()), (2, 300, 200, 6 + 7));
+  assert_eq!(
+    (merged.calls, merged.in_fresh.int(), merged.in_unsplit.int(), merged.output.int()),
+    (2, 300, 200, 6 + 7)
+  );
 }
 
 #[test]
@@ -1000,8 +1142,10 @@ fn charliebot_clc_thread_lands_whole_in_unsplit() {
   // in_unsplit instead of reading as a fresh miss in in_fresh.
   let dir = tempfile::tempdir().unwrap();
   let home = dir.path().join("home");
-  let (config, registry) =
-    fixture_with(&home, &option("charlie-code-glm-flash", "charlie-code", "openai/zai-org/GLM-5.4-Flash"));
+  let (config, registry) = fixture_with(
+    &home,
+    &option("charlie-code-glm-flash", "charlie-code", "openai/zai-org/GLM-5.4-Flash"),
+  );
   write_thread(
     &home,
     "s1",
@@ -1033,10 +1177,17 @@ fn charliebot_cc_claude_thread_keeps_the_claude_split() {
   // stay the envelope's own, whatever the codex and CLC envelopes needed.
   let dir = tempfile::tempdir().unwrap();
   let home = dir.path().join("home");
-  let (config, registry) = fixture_with(&home, &option("claude-opus-5", "cc-claude", "anthropic/claude-opus-5-5"));
+  let (config, registry) =
+    fixture_with(&home, &option("claude-opus-5", "cc-claude", "anthropic/claude-opus-5-5"));
   let mut thread = result_line("2026-09-11T20:00:00+00:00", 100, 20, 40, 5);
   thread.push_str(&session_line("cl-sess"));
-  write_thread(&home, "s1", "t1", Some(("claude-opus-5", Some("claude-opus-5-5"))), thread.as_bytes());
+  write_thread(
+    &home,
+    "s1",
+    "t1",
+    Some(("claude-opus-5", Some("claude-opus-5-5"))),
+    thread.as_bytes(),
+  );
   let mut ledger = UsageLedger::open(dir.path().join("ledger.sqlite3")).unwrap();
   assert_eq!(count_of(&capture_round(&mut ledger, &config, &registry), "charlie-bot"), 1);
   let rows = page_rows(&mut ledger);
@@ -1060,8 +1211,10 @@ fn charliebot_master_counts_its_cached_reads_once() {
   // They land in cache_read, not in in_fresh beside them.
   let dir = tempfile::tempdir().unwrap();
   let home = dir.path().join("home");
-  let (config, registry) =
-    fixture_with(&home, &option("charlie-code-glm53-flash", "charlie-code", "openai/zai-org/GLM-5.4-Flash"));
+  let (config, registry) = fixture_with(
+    &home,
+    &option("charlie-code-glm53-flash", "charlie-code", "openai/zai-org/GLM-5.4-Flash"),
+  );
   write_master(
     &home,
     "s1",
@@ -1098,9 +1251,15 @@ fn charliebot_codex_thread_is_skipped_while_a_rollout_of_it_exists() {
   let home = dir.path().join("home");
   let (config, registry) = fixture_with(&home, &option("codex-gpt", "codex", "openai/gpt-5"));
   let sid = "rolloutsid1";
-  let rollout =
-    cli_file(&home, "codex", sid, &[call(sid, "codex-gpt5", "2026-09-10T00:00:00Z", [40, 0, 20, 7], &[sid])]);
-  for (thread, ids) in [("t1", vec![sid]), ("t2", vec![sid, "pruned-sid"]), ("t3", vec!["orphan-sid"])] {
+  let rollout = cli_file(
+    &home,
+    "codex",
+    sid,
+    &[call(sid, "codex-gpt5", "2026-09-10T00:00:00Z", [40, 0, 20, 7], &[sid])],
+  );
+  for (thread, ids) in
+    [("t1", vec![sid]), ("t2", vec![sid, "pruned-sid"]), ("t3", vec!["orphan-sid"])]
+  {
     let mut events_text = result_line("2026-09-11T20:00:00+00:00", 100, 0, 0, 5);
     for id in ids {
       events_text.push_str(&session_line(id));
@@ -1108,12 +1267,19 @@ fn charliebot_codex_thread_is_skipped_while_a_rollout_of_it_exists() {
     write_thread(&home, "s1", thread, Some(("codex-gpt", None)), events_text.as_bytes());
   }
   let mut ledger = UsageLedger::in_memory().unwrap();
-  let native =
-    stub_record(&call(sid, "codex-gpt5", "2026-09-10T00:00:00Z", [40, 0, 20, 7], &[sid]), "Codex", "codex-main")
-      .unwrap();
+  let native = stub_record(
+    &call(sid, "codex-gpt5", "2026-09-10T00:00:00Z", [40, 0, 20, 7], &[sid]),
+    "Codex",
+    "codex-main",
+  )
+  .unwrap();
   ledger.record_file(HOST, rollout.to_str().unwrap(), "synthetic", &[native]).unwrap();
   let captured = ledger.captured_sigs(HOST).unwrap();
-  assert_eq!(capture_charliebot(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &captured).unwrap(), 1);
+  assert_eq!(
+    capture_charliebot(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &captured)
+      .unwrap(),
+    1
+  );
   let rows = page_rows(&mut ledger);
   assert_eq!(row(&rows, "Codex", "codex-gpt5").calls, 1);
   let fallback = row(&rows, "charlie-bot", "gpt-5");
@@ -1122,7 +1288,11 @@ fn charliebot_codex_thread_is_skipped_while_a_rollout_of_it_exists() {
 
   fs::remove_dir_all(home.join("cli/codex")).unwrap();
   let captured = ledger.captured_sigs(HOST).unwrap();
-  assert_eq!(capture_charliebot(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &captured).unwrap(), 0);
+  assert_eq!(
+    capture_charliebot(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &captured)
+      .unwrap(),
+    0
+  );
   assert_eq!(page_rows(&mut ledger), rows); // the native rows survive the deletion
 }
 
@@ -1135,8 +1305,11 @@ fn charliebot_fallback_rows_count_until_the_cli_log_is_captured() {
   let home = dir.path().join("home");
   let (config, registry) = fixture_with(
     &home,
-    &[option("codex-gpt", "codex", "openai/gpt-5"), option("claude-sonnet", "cc-claude", "anthropic/claude-sonnet-4")]
-      .concat(),
+    &[
+      option("codex-gpt", "codex", "openai/gpt-5"),
+      option("claude-sonnet", "cc-claude", "anthropic/claude-sonnet-4"),
+    ]
+    .concat(),
   );
   let mut codex_thread = result_line("2026-09-11T20:00:00+00:00", 100, 0, 0, 5);
   codex_thread.push_str(&session_line("orphan-sid"));
@@ -1149,13 +1322,23 @@ fn charliebot_fallback_rows_count_until_the_cli_log_is_captured() {
   let rows = page_rows(&mut ledger);
   let codex_fallback = row(&rows, "charlie-bot", "gpt-5");
   assert_eq!(
-    (codex_fallback.calls, codex_fallback.fallback_calls, codex_fallback.in_fresh.int(), codex_fallback.output.int()),
+    (
+      codex_fallback.calls,
+      codex_fallback.fallback_calls,
+      codex_fallback.in_fresh.int(),
+      codex_fallback.output.int()
+    ),
     (1, 1, 100, 5)
   );
   let claude_fallback = row(&rows, "charlie-bot", "claude-sonnet-4");
   assert_eq!((claude_fallback.calls, claude_fallback.fallback_calls), (1, 1));
 
-  cli_file(&home, "claude", "cl-sess", &[call("m1", NAME, "2026-09-12T20:00:00Z", [200, 0, 0, 6], &["cl-sess"])]);
+  cli_file(
+    &home,
+    "claude",
+    "cl-sess",
+    &[call("m1", NAME, "2026-09-12T20:00:00Z", [200, 0, 0, 6], &["cl-sess"])],
+  );
   assert_eq!(count_of(&capture_round(&mut ledger, &config, &registry), "Claude Code"), 1);
   let rows = page_rows(&mut ledger);
   assert!(!rows.iter().any(|row| row.source == "charlie-bot" && row.model == "claude-sonnet-4")); // the transcript is captured
@@ -1193,8 +1376,10 @@ fn charliebot_capture_reparses_a_file_the_bare_signature_recorded() {
   // same record ids. A file whose p2 signature the ledger holds is skipped.
   let dir = tempfile::tempdir().unwrap();
   let home = dir.path().join("home");
-  let (config, registry) =
-    fixture_with(&home, &option("charlie-code-glm-flash", "charlie-code", "openai/zai-org/GLM-5.4-Flash"));
+  let (config, registry) = fixture_with(
+    &home,
+    &option("charlie-code-glm-flash", "charlie-code", "openai/zai-org/GLM-5.4-Flash"),
+  );
   let path = write_thread(
     &home,
     "s1",
@@ -1226,7 +1411,10 @@ fn charliebot_capture_reparses_a_file_the_bare_signature_recorded() {
   let rows = page_rows(&mut ledger);
   let row = row(&rows, "charlie-bot", "GLM-5.3-Flash");
   // same id, corrected values
-  assert_eq!((row.calls, row.in_fresh.int(), row.in_unsplit.int(), row.output.int()), (1, 0, 100, 5));
+  assert_eq!(
+    (row.calls, row.in_fresh.int(), row.in_unsplit.int(), row.output.int()),
+    (1, 0, 100, 5)
+  );
   assert!(ledger.captured_sigs(HOST).unwrap()[path.to_str().unwrap()].starts_with("p2:"));
   assert_eq!(count_of(&capture_round(&mut ledger, &config, &registry), "charlie-bot"), 0); // the p2 signature serves
 }
@@ -1237,8 +1425,10 @@ fn capture_runs_clc_run_is_native_with_the_cached_split() {
   // field. An unchanged run file is never re-parsed: a re-parse would count its record again.
   let dir = tempfile::tempdir().unwrap();
   let home = dir.path().join("home");
-  let (config, registry) =
-    fixture_with(&home, &option("charlie-code-glm53-flash", "charlie-code", "openai/zai-org/GLM-5.4-Flash"));
+  let (config, registry) = fixture_with(
+    &home,
+    &option("charlie-code-glm53-flash", "charlie-code", "openai/zai-org/GLM-5.4-Flash"),
+  );
   write_run(
     &home,
     "s1",
@@ -1252,7 +1442,10 @@ fn capture_runs_clc_run_is_native_with_the_cached_split() {
   assert_eq!(count_of(&capture_round(&mut ledger, &config, &registry), "charlie-bot"), 1);
   let rows = page_rows(&mut ledger);
   let row = row(&rows, "charlie-bot", "GLM-5.3-Flash");
-  assert_eq!((row.calls, row.in_fresh.int(), row.cache_read.int(), row.output.int()), (1, 60, 40, 5));
+  assert_eq!(
+    (row.calls, row.in_fresh.int(), row.cache_read.int(), row.output.int()),
+    (1, 60, 40, 5)
+  );
   assert_eq!(count_of(&capture_round(&mut ledger, &config, &registry), "charlie-bot"), 0); // the unchanged run file is skipped
 }
 
@@ -1270,7 +1463,10 @@ fn capture_runs_devin_run_splits_the_cache_reads_its_result_names() {
   assert_eq!(count_of(&capture_round(&mut ledger, &config, &registry), "charlie-bot"), 1);
   let rows = page_rows(&mut ledger);
   let row = row(&rows, "charlie-bot", "swe-2");
-  assert_eq!((row.calls, row.in_fresh.int(), row.cache_read.int(), row.output.int()), (1, 69_762, 3_901_760, 42_556));
+  assert_eq!(
+    (row.calls, row.in_fresh.int(), row.cache_read.int(), row.output.int()),
+    (1, 69_762, 3_901_760, 42_556)
+  );
 }
 
 #[test]
@@ -1296,7 +1492,10 @@ fn rebuild_run_records_recomputes_a_row_from_its_raw_run_and_refuses_a_missing_o
   assert_eq!(rebuild_run_records(&mut ledger, HOST, &config, &registry, &[]).unwrap().rewritten, 1);
   let rows = page_rows(&mut ledger);
   let swe = row(&rows, "charlie-bot", "swe-2");
-  assert_eq!((swe.in_fresh.int(), swe.cache_read.int(), swe.output.int()), (69_762, 3_901_760, 42_556));
+  assert_eq!(
+    (swe.in_fresh.int(), swe.cache_read.int(), swe.output.int()),
+    (69_762, 3_901_760, 42_556)
+  );
   let account: String = Connection::open(&ledger_path)
     .unwrap()
     .query_row("SELECT account FROM usage WHERE record_id = 'run:r1'", [], |row| row.get(0))
@@ -1306,12 +1505,18 @@ fn rebuild_run_records_recomputes_a_row_from_its_raw_run_and_refuses_a_missing_o
 
   fs::remove_file(&origin).unwrap();
   let stale = Connection::open(&ledger_path).unwrap();
-  stale.execute("UPDATE usage SET in_fresh = 3971522, cache_read = 0 WHERE record_id = 'run:r1'", []).unwrap();
+  stale
+    .execute("UPDATE usage SET in_fresh = 3971522, cache_read = 0 WHERE record_id = 'run:r1'", [])
+    .unwrap();
   drop(stale);
   let error = rebuild_run_records(&mut ledger, HOST, &config, &registry, &[]).unwrap_err();
   assert!(format!("{error:#}").contains("is missing"), "{error:#}");
   let rows = page_rows(&mut ledger);
-  assert_eq!(row(&rows, "charlie-bot", "swe-2").in_fresh.int(), 3_971_522, "a failed rebuild writes nothing");
+  assert_eq!(
+    row(&rows, "charlie-bot", "swe-2").in_fresh.int(),
+    3_971_522,
+    "a failed rebuild writes nothing"
+  );
 }
 
 /// A Claude Code run whose one message holds 30 input tokens while its result says 31.
@@ -1341,15 +1546,18 @@ fn a_rebuild_that_meets_a_run_that_does_not_add_up_writes_no_row() {
   mark_keep_whole(&ledger, &["r2".to_string()]).unwrap();
   capture_round(&mut ledger, &config, &registry);
   let stale = Connection::open(&ledger_path).unwrap();
-  stale.execute("UPDATE usage SET in_fresh = 3971522, cache_read = 0 WHERE record_id = 'run:r1'", []).unwrap();
+  stale
+    .execute("UPDATE usage SET in_fresh = 3971522, cache_read = 0 WHERE record_id = 'run:r1'", [])
+    .unwrap();
   stale.execute("DELETE FROM ledger_meta WHERE key = 'keep_whole:r2'", []).unwrap();
   drop(stale);
 
   let error = rebuild_run_records(&mut ledger, HOST, &config, &registry, &[]).unwrap_err();
   assert!(format!("{error:#}").contains("run r2 does not split"), "{error:#}");
   let conn = Connection::open(&ledger_path).unwrap();
-  let in_fresh: i64 =
-    conn.query_row("SELECT in_fresh FROM usage WHERE record_id = 'run:r1'", [], |row| row.get(0)).unwrap();
+  let in_fresh: i64 = conn
+    .query_row("SELECT in_fresh FROM usage WHERE record_id = 'run:r1'", [], |row| row.get(0))
+    .unwrap();
   assert_eq!(in_fresh, 3_971_522, "the native row is not rewritten when the rebuild fails");
   assert_eq!(record_ids(&ledger_path), ["run:r1", "run:r2"]);
 }
@@ -1414,7 +1622,10 @@ fn cumulative_conversation_runs_sum_to_the_last_real_snapshot_and_rebuild_identi
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
       )
       .unwrap();
-    assert_eq!(actual, (snapshot[0] - previous[0], snapshot[1] - previous[1], snapshot[2] - previous[2]));
+    assert_eq!(
+      actual,
+      (snapshot[0] - previous[0], snapshot[1] - previous[1], snapshot[2] - previous[2])
+    );
     previous = *snapshot;
   }
   let rows = page_rows(&mut ledger);
@@ -1423,10 +1634,16 @@ fn cumulative_conversation_runs_sum_to_the_last_real_snapshot_and_rebuild_identi
     (totals.calls, totals.in_fresh.int(), totals.cache_read.int(), totals.output.int()),
     (21, 2039802, 21761674, 259855)
   );
-  assert_eq!(rebuild_run_records(&mut ledger, HOST, &config, &registry, &[]).unwrap().rewritten, 21);
+  assert_eq!(
+    rebuild_run_records(&mut ledger, HOST, &config, &registry, &[]).unwrap().rewritten,
+    21
+  );
   let rows = page_rows(&mut ledger);
   let totals = row(&rows, "charlie-bot", "gemini");
-  assert_eq!((totals.in_fresh.int(), totals.cache_read.int(), totals.output.int()), (2039802, 21761674, 259855));
+  assert_eq!(
+    (totals.in_fresh.int(), totals.cache_read.int(), totals.output.int()),
+    (2039802, 21761674, 259855)
+  );
 }
 
 #[test]
@@ -1449,14 +1666,21 @@ fn cumulative_conversation_skips_an_errored_run_without_a_snapshot() {
 
   let reader = Connection::open(dir.path().join("ledger.sqlite3")).unwrap();
   let actual: (i64, i64, i64) = reader
-    .query_row("SELECT in_fresh, cache_read, output FROM usage WHERE record_id = 'run:run-02'", [], |row| {
-      Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-    })
+    .query_row(
+      "SELECT in_fresh, cache_read, output FROM usage WHERE record_id = 'run:run-02'",
+      [],
+      |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )
     .unwrap();
-  assert_eq!(actual, (5, 5, 5), "the next snapshot subtracts the last snapshot the conversation emitted");
+  assert_eq!(
+    actual,
+    (5, 5, 5),
+    "the next snapshot subtracts the last snapshot the conversation emitted"
+  );
   assert_eq!(
     reader
-      .query_row("SELECT COUNT(*) FROM usage WHERE record_id = 'run:run-01'", [], |row| row.get::<_, i64>(0))
+      .query_row("SELECT COUNT(*) FROM usage WHERE record_id = 'run:run-01'", [], |row| row
+        .get::<_, i64>(0))
       .unwrap(),
     0,
     "the errored run holds no usage row"
@@ -1472,11 +1696,13 @@ fn cumulative_conversation_rejects_decrease_and_missing_predecessor() {
   write_conversation_run(&home, 1, [9, 21, 31]);
   let mut ledger = UsageLedger::open(dir.path().join("ledger.sqlite3")).unwrap();
   let error =
-    capture_runs(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &BTreeMap::new()).unwrap_err();
+    capture_runs(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &BTreeMap::new())
+      .unwrap_err();
   assert!(format!("{error:#}").contains("run-01"), "{error:#}");
   fs::remove_file(first).unwrap();
   let error =
-    capture_runs(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &BTreeMap::new()).unwrap_err();
+    capture_runs(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &BTreeMap::new())
+      .unwrap_err();
   assert!(format!("{error:#}").contains("run-00"), "{error:#}");
 }
 
@@ -1496,7 +1722,11 @@ fn capture_runs_attributes_a_pool_sessions_runs_to_the_members_they_ran_on() {
     ),
   )
   .unwrap();
-  let schema = ConfigSchema { sections: Vec::new(), legacy_keys: Vec::new(), backend_types: vec!["charlie-code"] };
+  let schema = ConfigSchema {
+    sections: Vec::new(),
+    legacy_keys: Vec::new(),
+    backend_types: vec!["charlie-code"],
+  };
   let config = config::load_config(&home, &schema).unwrap();
   let mut registry = RuntimeHooks::new();
   registry.install_package("usage-fixture", register_sources).unwrap();
@@ -1524,7 +1754,8 @@ fn capture_runs_cc_claude_fallback_retires_when_the_transcript_is_captured() {
   // retires the run.
   let dir = tempfile::tempdir().unwrap();
   let home = dir.path().join("home");
-  let (config, registry) = fixture_with(&home, &option("claude-opus-5", "cc-claude", "anthropic/claude-opus-5-5"));
+  let (config, registry) =
+    fixture_with(&home, &option("claude-opus-5", "cc-claude", "anthropic/claude-opus-5-5"));
   write_run(
     &home,
     "s1",
@@ -1566,15 +1797,29 @@ fn capture_runs_cc_claude_fallback_retires_when_the_transcript_is_captured() {
     (2, 2, 8, 20, 200, 14)
   );
 
-  cli_file(&home, "claude", "cl-sess-1", &[call("m1", NAME, "2026-09-27T17:50:39Z", [4, 0, 0, 404], &["cl-sess-1"])]);
+  cli_file(
+    &home,
+    "claude",
+    "cl-sess-1",
+    &[call("m1", NAME, "2026-09-27T17:50:39Z", [4, 0, 0, 404], &["cl-sess-1"])],
+  );
   assert_eq!(count_of(&capture_round(&mut ledger, &config, &registry), "Claude Code"), 1);
   let rows = page_rows(&mut ledger);
   let stored = row(&rows, "charlie-bot", "claude-opus-5-5");
   assert_eq!((stored.calls, stored.fallback_calls), (1, 1)); // r1 retired, the stream-id run r2 stays
 
-  cli_file(&home, "claude", "cl-sess-2", &[call("m2", NAME, "2026-09-28T12:46:23Z", [4, 0, 0, 404], &["cl-sess-2"])]);
+  cli_file(
+    &home,
+    "claude",
+    "cl-sess-2",
+    &[call("m2", NAME, "2026-09-28T12:46:23Z", [4, 0, 0, 404], &["cl-sess-2"])],
+  );
   assert_eq!(count_of(&capture_round(&mut ledger, &config, &registry), "Claude Code"), 1);
-  assert!(!page_rows(&mut ledger).iter().any(|row| row.source == "charlie-bot" && row.model == "claude-opus-5-5")); // r2 retired too
+  assert!(
+    !page_rows(&mut ledger)
+      .iter()
+      .any(|row| row.source == "charlie-bot" && row.model == "claude-opus-5-5")
+  ); // r2 retired too
 }
 
 #[test]
@@ -1624,7 +1869,9 @@ fn capture_runs_codex_sums_turns_and_retires_on_the_captured_rollout() {
     &[call("codex-sid-1", "gpt-5", "2026-09-27T18:00:00Z", [120, 0, 30, 8], &["codex-sid-1"])],
   );
   assert_eq!(count_of(&capture_round(&mut ledger, &config, &registry), "Codex"), 1);
-  assert!(!page_rows(&mut ledger).iter().any(|row| row.source == "charlie-bot" && row.model == "gpt-5")); // excluded: its session has a native record
+  assert!(
+    !page_rows(&mut ledger).iter().any(|row| row.source == "charlie-bot" && row.model == "gpt-5")
+  ); // excluded: its session has a native record
 }
 
 #[test]
@@ -1633,8 +1880,10 @@ fn capture_runs_writes_no_record_for_a_resultless_run_and_recaptures_nothing() {
   // re-parsed), and an unchanged corpus's second capture writes nothing.
   let dir = tempfile::tempdir().unwrap();
   let home = dir.path().join("home");
-  let (config, registry) =
-    fixture_with(&home, &option("charlie-code-glm53-flash", "charlie-code", "openai/zai-org/GLM-5.4-Flash"));
+  let (config, registry) = fixture_with(
+    &home,
+    &option("charlie-code-glm53-flash", "charlie-code", "openai/zai-org/GLM-5.4-Flash"),
+  );
   let lost = write_run_json(
     &home,
     "s1",
@@ -1656,7 +1905,8 @@ fn capture_runs_writes_no_record_for_a_resultless_run_and_recaptures_nothing() {
   let row = row(&rows, "charlie-bot", "GLM-5.3-Flash");
   assert_eq!((row.calls, row.in_fresh.int(), row.output.int()), (1, 20, 2));
   let captured = ledger.captured_sigs(HOST).unwrap().into_keys().collect::<BTreeSet<_>>();
-  let expected = [lost, done].iter().map(|path| path.to_string_lossy().into_owned()).collect::<BTreeSet<_>>();
+  let expected =
+    [lost, done].iter().map(|path| path.to_string_lossy().into_owned()).collect::<BTreeSet<_>>();
   assert_eq!(captured, expected); // the resultless file is marked captured too: never re-parsed
   assert_eq!(count_of(&capture_round(&mut ledger, &config, &registry), "charlie-bot"), 0);
 }
@@ -1668,8 +1918,10 @@ fn capture_runs_second_capture_skips_by_stat_and_recaptures_an_append() {
   // upserts the run's record on the new usage.
   let dir = tempfile::tempdir().unwrap();
   let home = dir.path().join("home");
-  let (config, registry) =
-    fixture_with(&home, &option("charlie-code-glm53-flash", "charlie-code", "openai/zai-org/GLM-5.4-Flash"));
+  let (config, registry) = fixture_with(
+    &home,
+    &option("charlie-code-glm53-flash", "charlie-code", "openai/zai-org/GLM-5.4-Flash"),
+  );
   let log = write_run(
     &home,
     "s1",
@@ -1692,7 +1944,10 @@ fn capture_runs_second_capture_skips_by_stat_and_recaptures_an_append() {
   assert_eq!(count_of(&capture_round(&mut ledger, &config, &registry), "charlie-bot"), 1); // the append moved the stat: re-parsed
   let rows = page_rows(&mut ledger);
   let row = row(&rows, "charlie-bot", "GLM-5.3-Flash");
-  assert_eq!((row.calls, row.in_fresh.int(), row.cache_read.int(), row.output.int()), (1, 190, 10, 9));
+  assert_eq!(
+    (row.calls, row.in_fresh.int(), row.cache_read.int(), row.output.int()),
+    (1, 190, 10, 9)
+  );
 }
 
 #[test]
@@ -1702,16 +1957,28 @@ fn capture_usage_covers_every_source_and_zeroes_on_the_second_round() {
   // the charlie-bot label reports its records.
   let dir = tempfile::tempdir().unwrap();
   let home = dir.path().join("home");
-  let (config, registry) =
-    fixture_with(&home, &option("charlie-code-glm-flash", "charlie-code", "openai/zai-org/GLM-5.3-Flash"));
-  cli_file(&home, "claude", "sess1", &[call("m1-id", NAME, "2024-01-01T00:00:00Z", [100, 0, 0, 30], &["sess1"])]);
+  let (config, registry) = fixture_with(
+    &home,
+    &option("charlie-code-glm-flash", "charlie-code", "openai/zai-org/GLM-5.3-Flash"),
+  );
+  cli_file(
+    &home,
+    "claude",
+    "sess1",
+    &[call("m1-id", NAME, "2024-01-01T00:00:00Z", [100, 0, 0, 30], &["sess1"])],
+  );
   cli_file(
     &home,
     "codex",
     "codex-sid-1",
     &[call("codex-solo", "gpt-5", "2024-01-03T00:00:00Z", [40, 0, 20, 8], &["codex-sid-1"])],
   );
-  cli_file(&home, "opencode", "m1", &[call("oc-m1", NAME, "2024-01-01T00:00:00Z", [50, 0, 0, 5], &["sess-a"])]);
+  cli_file(
+    &home,
+    "opencode",
+    "m1",
+    &[call("oc-m1", NAME, "2024-01-01T00:00:00Z", [50, 0, 0, 5], &["sess-a"])],
+  );
   write_thread(
     &home,
     "s1",
@@ -1740,7 +2007,12 @@ fn a_file_at_its_stored_signature_is_never_read() {
   let dir = tempfile::tempdir().unwrap();
   let home = dir.path().join("home");
   let (config, registry) = fixture(&home);
-  cli_file(&home, "claude", "sess1", &[call("m1-id", NAME, "2024-01-01T00:00:00Z", [100, 20, 40, 30], &["sess1"])]);
+  cli_file(
+    &home,
+    "claude",
+    "sess1",
+    &[call("m1-id", NAME, "2024-01-01T00:00:00Z", [100, 20, 40, 30], &["sess1"])],
+  );
   cli_file(
     &home,
     "codex",
@@ -1784,7 +2056,8 @@ fn a_finished_capture_stamps_last_capture_at_and_a_failed_one_does_not() {
 
   // A file that fails the read: sorted after the clean files, so the failure comes after the stamp would have.
   cli_file(&home, "claude", "zz-broken", &[json!({"fail": true})]);
-  let error = capture_usage(&mut ledger, HOST, &config.sessions_dir(), &config, &registry).unwrap_err();
+  let error =
+    capture_usage(&mut ledger, HOST, &config.sessions_dir(), &config, &registry).unwrap_err();
   assert!(error.to_string().contains("zz-broken"), "{error}");
   assert_eq!(ledger.last_capture_at(HOST).unwrap(), stamped);
 }
@@ -1814,13 +2087,27 @@ fn capture_runs_opencode_run_is_a_fallback_through_the_claude_envelope_keys() {
   let rows = page_rows(&mut ledger);
   let row = row(&rows, "charlie-bot", "qwen3");
   assert_eq!(
-    (row.calls, row.fallback_calls, row.in_fresh.int(), row.cache_write.int(), row.cache_read.int(), row.output.int()),
+    (
+      row.calls,
+      row.fallback_calls,
+      row.in_fresh.int(),
+      row.cache_write.int(),
+      row.cache_read.int(),
+      row.output.int()
+    ),
     (1, 1, 4, 10, 100, 7)
   );
 
-  cli_file(&home, "opencode", "m1", &[call("oc-m1", NAME, "2026-09-27T17:50:39Z", [4, 0, 0, 7], &["oc-sess-1"])]);
+  cli_file(
+    &home,
+    "opencode",
+    "m1",
+    &[call("oc-m1", NAME, "2026-09-27T17:50:39Z", [4, 0, 0, 7], &["oc-sess-1"])],
+  );
   assert_eq!(count_of(&capture_round(&mut ledger, &config, &registry), "opencode"), 1);
-  assert!(!page_rows(&mut ledger).iter().any(|row| row.source == "charlie-bot" && row.model == "qwen3")); // the opencode session is captured: retired
+  assert!(
+    !page_rows(&mut ledger).iter().any(|row| row.source == "charlie-bot" && row.model == "qwen3")
+  ); // the opencode session is captured: retired
 }
 
 #[test]
@@ -1830,7 +2117,12 @@ fn a_capture_commits_once_and_a_failed_one_keeps_its_finished_files() {
   let dir = tempfile::tempdir().unwrap();
   let home = dir.path().join("home");
   let (config, registry) = fixture(&home);
-  cli_file(&home, "claude", "sess1", &[call("m1-id", NAME, "2024-01-01T00:00:00Z", [100, 20, 40, 30], &["sess1"])]);
+  cli_file(
+    &home,
+    "claude",
+    "sess1",
+    &[call("m1-id", NAME, "2024-01-01T00:00:00Z", [100, 20, 40, 30], &["sess1"])],
+  );
   cli_file(
     &home,
     "codex",
@@ -1932,21 +2224,43 @@ fn malformed_type_shapes_capture_the_recorded_rows() {
     ),
     (1, 10, 2, 3, 4, 19)
   );
-  assert_eq!((claude.first.as_str(), claude.last.as_str(), claude.fallback_calls), ("2026-09-11", "2026-09-11", 1));
-  assert_eq!(claude.accounts.iter().map(|account| account.name.as_str()).collect::<Vec<_>>(), ["claude-main"]);
+  assert_eq!(
+    (claude.first.as_str(), claude.last.as_str(), claude.fallback_calls),
+    ("2026-09-11", "2026-09-11", 1)
+  );
+  assert_eq!(
+    claude.accounts.iter().map(|account| account.name.as_str()).collect::<Vec<_>>(),
+    ["claude-main"]
+  );
   assert_eq!(fallback_sessions(&ledger, "thread:s-type/t1/0"), ["claude-kept", "null-type-sid"]);
   let native = row(&rows, "charlie-bot", "native-model");
   assert_eq!(
-    (native.calls, native.in_fresh.int(), native.cache_read.int(), native.output.int(), native.total.int()),
+    (
+      native.calls,
+      native.in_fresh.int(),
+      native.cache_read.int(),
+      native.output.int(),
+      native.total.int()
+    ),
     (1, 16, 4, 7, 27)
   );
   assert_eq!((native.first.as_str(), native.last.as_str()), ("2026-08-31", "2026-08-31"));
   let gpt = row(&rows, "charlie-bot", "gpt-run");
   assert_eq!(
-    (gpt.calls, gpt.in_fresh.int(), gpt.cache_read.int(), gpt.output.int(), gpt.total.int(), gpt.fallback_calls),
+    (
+      gpt.calls,
+      gpt.in_fresh.int(),
+      gpt.cache_read.int(),
+      gpt.output.int(),
+      gpt.total.int(),
+      gpt.fallback_calls
+    ),
     (1, 40, 20, 8, 68, 1)
   );
-  assert_eq!(gpt.accounts.iter().map(|account| account.name.as_str()).collect::<Vec<_>>(), ["codex-main"]);
+  assert_eq!(
+    gpt.accounts.iter().map(|account| account.name.as_str()).collect::<Vec<_>>(),
+    ["codex-main"]
+  );
   assert_eq!(fallback_sessions(&ledger, "run:run-type"), ["run-type-thread"]);
   assert_eq!(ledger.captured_sigs(HOST).unwrap().len(), 3);
 }
@@ -2074,7 +2388,10 @@ fn malformed_falsy_values_capture_the_recorded_rows() {
     "s-values",
     "t1",
     Some(r#"{"backend": "claude-main", "model": false}"#),
-    &events(&[r#"{"type": "result", "timestamp": false, "usage": false}"#, r#"{"session_id": "claude-kept"}"#]),
+    &events(&[
+      r#"{"type": "result", "timestamp": false, "usage": false}"#,
+      r#"{"session_id": "claude-kept"}"#,
+    ]),
   );
   write_thread_json(
     &home,
@@ -2112,13 +2429,25 @@ fn malformed_falsy_values_capture_the_recorded_rows() {
   assert_eq!(rows.len(), 2);
   let claude = row(&rows, "charlie-bot", "claude-model");
   assert_eq!(
-    (claude.calls, claude.in_fresh.int(), claude.output.int(), claude.total.int(), claude.fallback_calls),
+    (
+      claude.calls,
+      claude.in_fresh.int(),
+      claude.output.int(),
+      claude.total.int(),
+      claude.fallback_calls
+    ),
     (3, 13, 6, 19, 3)
   );
   assert_eq!((claude.first.as_str(), claude.last.as_str()), ("", ""));
-  assert_eq!(claude.accounts.iter().map(|account| account.name.as_str()).collect::<Vec<_>>(), ["claude-main"]);
+  assert_eq!(
+    claude.accounts.iter().map(|account| account.name.as_str()).collect::<Vec<_>>(),
+    ["claude-main"]
+  );
   let native = row(&rows, "charlie-bot", "native-model");
-  assert_eq!((native.calls, native.in_fresh.int(), native.output.int(), native.total.int()), (1, 5, 2, 7));
+  assert_eq!(
+    (native.calls, native.in_fresh.int(), native.output.int(), native.total.int()),
+    (1, 5, 2, 7)
+  );
   assert_eq!((native.first.as_str(), native.last.as_str()), ("2026-09-01", "2026-09-01"));
 }
 
@@ -2184,7 +2513,9 @@ fn malformed_count_shapes_capture_the_recorded_rows() {
     "run-session",
     "run-clc",
     r#"{"backend": "charlie-code-native", "model": "vendor/native-run-count", "started_at": "2026-09-11T20:00:00+00:00"}"#,
-    &events(&[r#"{"type": "result", "usage": {"input_tokens": true, "cached_tokens": 1.5, "output_tokens": 4}}"#]),
+    &events(&[
+      r#"{"type": "result", "usage": {"input_tokens": true, "cached_tokens": 1.5, "output_tokens": 4}}"#,
+    ]),
   );
   write_run_json(
     &home,
@@ -2200,48 +2531,101 @@ fn malformed_count_shapes_capture_the_recorded_rows() {
   assert_eq!(count_of(&capture_round(&mut ledger, &config, &registry), "charlie-bot"), 7);
   assert_eq!(
     stored_counts(&ledger, "thread:s-count/claude/0"),
-    [SqlValue::Real(1.5), SqlValue::Integer(1), SqlValue::Integer(3), SqlValue::Integer(0), SqlValue::Integer(4)]
+    [
+      SqlValue::Real(1.5),
+      SqlValue::Integer(1),
+      SqlValue::Integer(3),
+      SqlValue::Integer(0),
+      SqlValue::Integer(4)
+    ]
   );
   assert_eq!(
     stored_counts(&ledger, "thread:s-count/claude/1"),
-    [SqlValue::Integer(1), SqlValue::Integer(2), SqlValue::Integer(3), SqlValue::Integer(0), SqlValue::Real(1.5)]
+    [
+      SqlValue::Integer(1),
+      SqlValue::Integer(2),
+      SqlValue::Integer(3),
+      SqlValue::Integer(0),
+      SqlValue::Real(1.5)
+    ]
   );
   assert_eq!(
     stored_counts(&ledger, "thread:s-count/codex/0"),
-    [SqlValue::Real(-1.5), SqlValue::Integer(0), SqlValue::Integer(3), SqlValue::Integer(0), SqlValue::Integer(1)]
+    [
+      SqlValue::Real(-1.5),
+      SqlValue::Integer(0),
+      SqlValue::Integer(3),
+      SqlValue::Integer(0),
+      SqlValue::Integer(1)
+    ]
   );
   assert_eq!(
     stored_counts(&ledger, "thread:s-count/native/0"),
-    [SqlValue::Integer(0), SqlValue::Integer(0), SqlValue::Integer(0), SqlValue::Real(1.5), SqlValue::Integer(4)]
+    [
+      SqlValue::Integer(0),
+      SqlValue::Integer(0),
+      SqlValue::Integer(0),
+      SqlValue::Real(1.5),
+      SqlValue::Integer(4)
+    ]
   );
   assert_eq!(
     stored_counts(&ledger, "run:run-claude"),
-    [SqlValue::Real(1.5), SqlValue::Integer(0), SqlValue::Real(0.5), SqlValue::Integer(0), SqlValue::Integer(1)]
+    [
+      SqlValue::Real(1.5),
+      SqlValue::Integer(0),
+      SqlValue::Real(0.5),
+      SqlValue::Integer(0),
+      SqlValue::Integer(1)
+    ]
   );
   assert_eq!(
     stored_counts(&ledger, "run:run-clc"),
-    [SqlValue::Real(-0.5), SqlValue::Integer(0), SqlValue::Real(1.5), SqlValue::Integer(0), SqlValue::Integer(4)]
+    [
+      SqlValue::Real(-0.5),
+      SqlValue::Integer(0),
+      SqlValue::Real(1.5),
+      SqlValue::Integer(0),
+      SqlValue::Integer(4)
+    ]
   );
   assert_eq!(
     stored_counts(&ledger, "run:run-codex"),
-    [SqlValue::Integer(1), SqlValue::Integer(0), SqlValue::Real(0.5), SqlValue::Integer(0), SqlValue::Integer(1)]
+    [
+      SqlValue::Integer(1),
+      SqlValue::Integer(0),
+      SqlValue::Real(0.5),
+      SqlValue::Integer(0),
+      SqlValue::Integer(1)
+    ]
   );
   let rows = charlie_rows(&mut ledger);
   let claude = row(&rows, "charlie-bot", "claude-model");
   assert_eq!(
-    (claude.calls, claude.in_fresh, claude.cache_write, claude.cache_read, claude.output, claude.total),
+    (
+      claude.calls,
+      claude.in_fresh,
+      claude.cache_write,
+      claude.cache_read,
+      claude.output,
+      claude.total
+    ),
     (2, Count::Real(2.5), Count::Int(3), Count::Int(6), Count::Real(5.5), Count::Real(17.0))
   );
 }
 
 #[test]
 fn an_array_output_count_refuses_capture() {
-  malformed_count_shape_refuses_capture(r#"{"type": "result", "usage": {"input_tokens": 1, "output_tokens": [1]}}"#);
+  malformed_count_shape_refuses_capture(
+    r#"{"type": "result", "usage": {"input_tokens": 1, "output_tokens": [1]}}"#,
+  );
 }
 
 #[test]
 fn an_object_input_count_refuses_capture() {
-  malformed_count_shape_refuses_capture(r#"{"type": "result", "usage": {"input_tokens": {"a": 1}}}"#);
+  malformed_count_shape_refuses_capture(
+    r#"{"type": "result", "usage": {"input_tokens": {"a": 1}}}"#,
+  );
 }
 
 fn malformed_count_shape_refuses_capture(line: &str) {
@@ -2249,14 +2633,23 @@ fn malformed_count_shape_refuses_capture(line: &str) {
   let home = dir.path().join("home");
   let (config, registry) = fixture(&home);
   let session = r#"{"session_id": "raise-kept"}"#;
-  write_thread(&home, "s-raise", "t", Some(("claude-main", Some("vendor/claude-model"))), &events(&[line, session]));
+  write_thread(
+    &home,
+    "s-raise",
+    "t",
+    Some(("claude-main", Some("vendor/claude-model"))),
+    &events(&[line, session]),
+  );
   let mut ledger = UsageLedger::open(dir.path().join("ledger.sqlite3")).unwrap();
   assert!(capture_usage(&mut ledger, HOST, &config.sessions_dir(), &config, &registry).is_err());
 }
 
 /// The stored timestamp of one row, as the TEXT column holds it.
 fn stored_ts(ledger: &UsageLedger, record_id: &str) -> SqlValue {
-  ledger.connection().query_row("SELECT ts FROM usage WHERE record_id = ?", [record_id], |row| row.get(0)).unwrap()
+  ledger
+    .connection()
+    .query_row("SELECT ts FROM usage WHERE record_id = ?", [record_id], |row| row.get(0))
+    .unwrap()
 }
 
 #[test]
@@ -2283,8 +2676,9 @@ fn malformed_timestamp_scalars_capture_the_recorded_rows() {
     r#"{"session_id": "claude-run-ts"}"#,
     r#"{"type": "result", "usage": {"input_tokens": 13, "output_tokens": 6}}"#,
   ]);
-  let clc_usage =
-    events(&[r#"{"type": "result", "usage": {"input_tokens": 18, "cached_tokens": 4, "output_tokens": 7}}"#]);
+  let clc_usage = events(&[
+    r#"{"type": "result", "usage": {"input_tokens": 18, "cached_tokens": 4, "output_tokens": 7}}"#,
+  ]);
   write_run_json(
     &home,
     "run-session",
@@ -2332,7 +2726,13 @@ fn assert_thread_timestamp_fails(line: &str) {
   let home = dir.path().join("home");
   let (config, registry) = fixture(&home);
   let session = r#"{"session_id": "raise-kept"}"#;
-  write_thread(&home, "s-raise", "t", Some(("claude-main", Some("vendor/claude-model"))), &events(&[line, session]));
+  write_thread(
+    &home,
+    "s-raise",
+    "t",
+    Some(("claude-main", Some("vendor/claude-model"))),
+    &events(&[line, session]),
+  );
   let mut ledger = UsageLedger::open(dir.path().join("ledger.sqlite3")).unwrap();
   assert!(capture_usage(&mut ledger, HOST, &config.sessions_dir(), &config, &registry).is_err());
 }
@@ -2352,22 +2752,30 @@ fn assert_run_started_at_fails(metadata: &str) {
 
 #[test]
 fn a_thread_array_timestamp_fails_capture() {
-  assert_thread_timestamp_fails(r#"{"type": "result", "timestamp": [1], "usage": {"input_tokens": 1}}"#);
+  assert_thread_timestamp_fails(
+    r#"{"type": "result", "timestamp": [1], "usage": {"input_tokens": 1}}"#,
+  );
 }
 
 #[test]
 fn a_thread_map_timestamp_fails_capture() {
-  assert_thread_timestamp_fails(r#"{"type": "result", "timestamp": {"a": 1}, "usage": {"input_tokens": 1}}"#);
+  assert_thread_timestamp_fails(
+    r#"{"type": "result", "timestamp": {"a": 1}, "usage": {"input_tokens": 1}}"#,
+  );
 }
 
 #[test]
 fn a_run_array_started_at_fails_capture() {
-  assert_run_started_at_fails(r#"{"backend": "claude-main", "model": "vendor/claude-run-ts", "started_at": [1]}"#);
+  assert_run_started_at_fails(
+    r#"{"backend": "claude-main", "model": "vendor/claude-run-ts", "started_at": [1]}"#,
+  );
 }
 
 #[test]
 fn a_run_map_started_at_fails_capture() {
-  assert_run_started_at_fails(r#"{"backend": "claude-main", "model": "vendor/claude-run-ts", "started_at": {"a": 1}}"#);
+  assert_run_started_at_fails(
+    r#"{"backend": "claude-main", "model": "vendor/claude-run-ts", "started_at": {"a": 1}}"#,
+  );
 }
 
 const MASTER_RESULT: &str =
@@ -2392,10 +2800,23 @@ fn malformed_master_model_shapes_capture_the_recorded_rows() {
       MASTER_RESULT,
     ]),
   );
-  write_master(&home, "s-model", "2026-09-02T00:00:00Z", &events(&[r#"{"type": "context", "model": 7}"#]));
+  write_master(
+    &home,
+    "s-model",
+    "2026-09-02T00:00:00Z",
+    &events(&[r#"{"type": "context", "model": 7}"#]),
+  );
   let mut ledger = UsageLedger::in_memory().unwrap();
   assert_eq!(
-    capture_charliebot(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &BTreeMap::new()).unwrap(),
+    capture_charliebot(
+      &mut ledger,
+      HOST,
+      &config.sessions_dir(),
+      &config,
+      &registry,
+      &BTreeMap::new()
+    )
+    .unwrap(),
     1
   );
   let rows = charlie_rows(&mut ledger);
@@ -2405,16 +2826,26 @@ fn malformed_master_model_shapes_capture_the_recorded_rows() {
     (1, Count::Int(16), Count::Int(4), Count::Int(7), Count::Int(27))
   );
   assert_eq!((native.first.as_str(), native.last.as_str()), ("2026-08-31", "2026-08-31"));
-  assert_eq!(native.accounts.iter().map(|account| account.name.as_str()).collect::<Vec<_>>(), ["charlie-code-native"]);
+  assert_eq!(
+    native.accounts.iter().map(|account| account.name.as_str()).collect::<Vec<_>>(),
+    ["charlie-code-native"]
+  );
   // A non-string model that is the last truthy one when the row is built fails the model split, so the capture raises.
   let raising: [[&str; 3]; 2] = [
-    [r#"{"type": "context", "model": "vendor/native-model"}"#, r#"{"type": "context", "model": 7}"#, MASTER_RESULT],
+    [
+      r#"{"type": "context", "model": "vendor/native-model"}"#,
+      r#"{"type": "context", "model": 7}"#,
+      MASTER_RESULT,
+    ],
     [r#"{"type": "context", "model": 7}"#, r#"{"type": "context", "model": ""}"#, MASTER_RESULT],
   ];
   for lines in raising {
     let path = write_master(&home, "s-invalid-model", "2026-09-03T00:00:00Z", &events(&lines));
     let captured = ledger.captured_sigs(HOST).unwrap();
-    assert!(capture_charliebot(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &captured).is_err());
+    assert!(
+      capture_charliebot(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &captured)
+        .is_err()
+    );
     fs::remove_file(path).unwrap();
   }
 }
@@ -2438,18 +2869,24 @@ fn a_compressed_run_log_keeps_the_same_usage_totals() {
     &events(&[&session_line("claude-run"), &result_line(TS_A, 13, 3, 2, 6)]),
   );
   let mut ledger = UsageLedger::open(dir.path().join("ledger.sqlite3")).unwrap();
-  capture_runs(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &BTreeMap::new()).unwrap();
+  capture_runs(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &BTreeMap::new())
+    .unwrap();
   let before = page_rows(&mut ledger);
   assert!(!before.is_empty(), "the run log recorded usage");
 
   let compressed = charliebot_store::run_logs::compressed_path(&raw);
-  fs::write(&compressed, zstd::stream::encode_all(fs::read(&raw).unwrap().as_slice(), 3).unwrap()).unwrap();
+  fs::write(&compressed, zstd::stream::encode_all(fs::read(&raw).unwrap().as_slice(), 3).unwrap())
+    .unwrap();
   fs::remove_file(&raw).unwrap();
   assert!(compressed.is_file() && !raw.exists(), "the run log is stored compressed");
 
   let captured = ledger.captured_sigs(HOST).unwrap();
   capture_runs(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &captured).unwrap();
-  assert_eq!(page_rows(&mut ledger), before, "the compressed log yields the same totals, none counted twice");
+  assert_eq!(
+    page_rows(&mut ledger),
+    before,
+    "the compressed log yields the same totals, none counted twice"
+  );
 }
 
 #[test]
@@ -2470,9 +2907,14 @@ fn acp_response_usage_is_captured_once_after_an_empty_capture() {
   );
   let ledger_path = dir.path().join("ledger.sqlite3");
   let mut ledger = UsageLedger::open(&ledger_path).unwrap();
-  ledger.record_file(HOST, raw.to_str().unwrap(), &file_signature(&fs::metadata(&raw).unwrap()), &[]).unwrap();
+  ledger
+    .record_file(HOST, raw.to_str().unwrap(), &file_signature(&fs::metadata(&raw).unwrap()), &[])
+    .unwrap();
   let captured = ledger.captured_sigs(HOST).unwrap();
-  assert_eq!(capture_runs(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &captured).unwrap(), 1);
+  assert_eq!(
+    capture_runs(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &captured).unwrap(),
+    1
+  );
   let conn = Connection::open(&ledger_path).unwrap();
   let counts: (i64, i64, i64, i64) = conn
     .query_row(
@@ -2483,7 +2925,10 @@ fn acp_response_usage_is_captured_once_after_an_empty_capture() {
     .unwrap();
   assert_eq!(counts, (498781, 6931, 1956197, 0));
   let captured = ledger.captured_sigs(HOST).unwrap();
-  assert_eq!(capture_runs(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &captured).unwrap(), 0);
+  assert_eq!(
+    capture_runs(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &captured).unwrap(),
+    0
+  );
 }
 
 #[test]
@@ -2505,7 +2950,11 @@ fn acp_response_usage_sums_rotated_segments_with_restarted_response_ids() {
   let rotated = raw.with_file_name("agent.raw.ndjson.1");
   fs::rename(&raw, &rotated).unwrap();
   let compressed = charliebot_store::run_logs::compressed_path(&rotated);
-  fs::write(&compressed, zstd::stream::encode_all(fs::read(&rotated).unwrap().as_slice(), 3).unwrap()).unwrap();
+  fs::write(
+    &compressed,
+    zstd::stream::encode_all(fs::read(&rotated).unwrap().as_slice(), 3).unwrap(),
+  )
+  .unwrap();
   fs::remove_file(&rotated).unwrap();
   fs::write(
     &raw,
@@ -2516,9 +2965,14 @@ fn acp_response_usage_sums_rotated_segments_with_restarted_response_ids() {
   .unwrap();
   let ledger_path = dir.path().join("ledger.sqlite3");
   let mut ledger = UsageLedger::open(&ledger_path).unwrap();
-  ledger.record_file(HOST, raw.to_str().unwrap(), &file_signature(&fs::metadata(&raw).unwrap()), &[]).unwrap();
+  ledger
+    .record_file(HOST, raw.to_str().unwrap(), &file_signature(&fs::metadata(&raw).unwrap()), &[])
+    .unwrap();
   let captured = ledger.captured_sigs(HOST).unwrap();
-  assert_eq!(capture_runs(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &captured).unwrap(), 1);
+  assert_eq!(
+    capture_runs(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &captured).unwrap(),
+    1
+  );
   let conn = Connection::open(&ledger_path).unwrap();
   let counts: (i64, i64, i64, i64) = conn
     .query_row(
@@ -2529,7 +2983,10 @@ fn acp_response_usage_sums_rotated_segments_with_restarted_response_ids() {
     .unwrap();
   assert_eq!(counts, (110, 8, 55, 5));
   let captured = ledger.captured_sigs(HOST).unwrap();
-  assert_eq!(capture_runs(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &captured).unwrap(), 0);
+  assert_eq!(
+    capture_runs(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &captured).unwrap(),
+    0
+  );
 }
 
 #[test]
@@ -2547,11 +3004,19 @@ fn revisiting_empty_captures_does_not_admit_unchanged_legacy_runs() {
     &events(&[r#"{"type":"result","usage":{"input_tokens":30,"output_tokens":5}}"#]),
   );
   let mut ledger = UsageLedger::in_memory().unwrap();
-  ledger.record_file(HOST, raw.to_str().unwrap(), &file_signature(&fs::metadata(&raw).unwrap()), &[]).unwrap();
+  ledger
+    .record_file(HOST, raw.to_str().unwrap(), &file_signature(&fs::metadata(&raw).unwrap()), &[])
+    .unwrap();
   let captured = ledger.captured_sigs(HOST).unwrap();
-  assert_eq!(capture_runs(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &captured).unwrap(), 0);
+  assert_eq!(
+    capture_runs(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &captured).unwrap(),
+    0
+  );
   let captured = ledger.captured_sigs(HOST).unwrap();
-  assert_eq!(capture_runs(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &captured).unwrap(), 0);
+  assert_eq!(
+    capture_runs(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &captured).unwrap(),
+    0
+  );
 }
 
 /// A Claude Code run with two assistant messages and no transcript in the ledger. Its result sums the messages.
@@ -2564,7 +3029,11 @@ const CLAUDE_CALLS: &str = r#"{"type": "assistant", "message": {"id": "m1", "mod
 fn record_ids(ledger_path: &Path) -> Vec<String> {
   let conn = Connection::open(ledger_path).unwrap();
   let mut statement = conn.prepare("SELECT record_id FROM usage ORDER BY record_id").unwrap();
-  statement.query_map([], |row| row.get(0)).unwrap().collect::<rusqlite::Result<Vec<String>>>().unwrap()
+  statement
+    .query_map([], |row| row.get(0))
+    .unwrap()
+    .collect::<rusqlite::Result<Vec<String>>>()
+    .unwrap()
 }
 
 /// A Claude Code run the ledger holds no transcript for is captured as one row per call, its figures are the run's
@@ -2574,14 +3043,23 @@ fn a_claude_code_run_without_a_transcript_captures_one_row_per_call() {
   let dir = tempfile::tempdir().unwrap();
   let home = dir.path().join("home");
   let (config, registry) = claude_fixture(&home);
-  write_run(&home, "s1", "r1", "claude-main", Some("vendor/claude-model"), Some("native-1"), CLAUDE_CALLS.as_bytes());
+  write_run(
+    &home,
+    "s1",
+    "r1",
+    "claude-main",
+    Some("vendor/claude-model"),
+    Some("native-1"),
+    CLAUDE_CALLS.as_bytes(),
+  );
   let ledger_path = dir.path().join("ledger.sqlite3");
   let mut ledger = UsageLedger::open(ledger_path.clone()).unwrap();
   capture_round(&mut ledger, &config, &registry);
 
   assert_eq!(record_ids(&ledger_path), ["call:r1/m1", "call:r1/m2"]);
   let rows = page_rows(&mut ledger);
-  let claude: Vec<&LedgerRow> = rows.iter().filter(|row| row.model.ends_with("claude-model")).collect();
+  let claude: Vec<&LedgerRow> =
+    rows.iter().filter(|row| row.model.ends_with("claude-model")).collect();
   assert_eq!(claude.len(), 1, "the calls of one model read as one row");
   let totals = claude[0];
   assert_eq!((totals.in_fresh.int(), totals.cache_read.int(), totals.output.int()), (100, 10, 20));
@@ -2618,14 +3096,25 @@ fn a_run_kept_whole_stays_one_row_until_its_mark_is_removed_and_a_rebuild_splits
   let dir = tempfile::tempdir().unwrap();
   let home = dir.path().join("home");
   let (config, registry) = claude_fixture(&home);
-  write_run(&home, "s1", "r1", "claude-main", Some("vendor/claude-model"), Some("native-1"), CLAUDE_CALLS.as_bytes());
+  write_run(
+    &home,
+    "s1",
+    "r1",
+    "claude-main",
+    Some("vendor/claude-model"),
+    Some("native-1"),
+    CLAUDE_CALLS.as_bytes(),
+  );
   let ledger_path = dir.path().join("ledger.sqlite3");
   let mut ledger = UsageLedger::open(ledger_path.clone()).unwrap();
   mark_keep_whole(&ledger, &["r1".to_string()]).unwrap();
   capture_round(&mut ledger, &config, &registry);
   assert_eq!(record_ids(&ledger_path), ["run:r1"]);
 
-  Connection::open(&ledger_path).unwrap().execute("DELETE FROM ledger_meta WHERE key = 'keep_whole:r1'", []).unwrap();
+  Connection::open(&ledger_path)
+    .unwrap()
+    .execute("DELETE FROM ledger_meta WHERE key = 'keep_whole:r1'", [])
+    .unwrap();
   let rebuilt = rebuild_run_records(&mut ledger, HOST, &config, &registry, &[]).unwrap();
   assert_eq!(rebuilt.split.split, ["r1"]);
   assert_eq!(record_ids(&ledger_path), ["call:r1/m1", "call:r1/m2"]);
@@ -2638,17 +3127,44 @@ fn a_rebuild_lists_kept_whole_runs_and_zero_call_runs_apart() {
   let dir = tempfile::tempdir().unwrap();
   let home = dir.path().join("home");
   let (config, registry) = claude_fixture(&home);
-  write_run(&home, "s1", "r1", "claude-main", Some("vendor/claude-model"), Some("native-1"), CLAUDE_CALLS.as_bytes());
+  write_run(
+    &home,
+    "s1",
+    "r1",
+    "claude-main",
+    Some("vendor/claude-model"),
+    Some("native-1"),
+    CLAUDE_CALLS.as_bytes(),
+  );
   let result_only = b"{\"type\": \"result\", \"usage\": {\"input_tokens\": 5, \"cache_creation_input_tokens\": 0, \"cache_read_input_tokens\": 0, \"output_tokens\": 2}}\n";
-  write_run(&home, "s1", "r2", "claude-main", Some("vendor/claude-model"), Some("native-2"), result_only);
-  write_run(&home, "s1", "r3", "claude-main", Some("vendor/claude-model"), Some("native-3"), CLAUDE_CALLS.as_bytes());
+  write_run(
+    &home,
+    "s1",
+    "r2",
+    "claude-main",
+    Some("vendor/claude-model"),
+    Some("native-2"),
+    result_only,
+  );
+  write_run(
+    &home,
+    "s1",
+    "r3",
+    "claude-main",
+    Some("vendor/claude-model"),
+    Some("native-3"),
+    CLAUDE_CALLS.as_bytes(),
+  );
   let ledger_path = dir.path().join("ledger.sqlite3");
   let mut ledger = UsageLedger::open(ledger_path.clone()).unwrap();
   mark_keep_whole(&ledger, &["r1".to_string(), "r3".to_string()]).unwrap();
   capture_round(&mut ledger, &config, &registry);
   assert_eq!(record_ids(&ledger_path), ["run:r1", "run:r2", "run:r3"]);
 
-  Connection::open(&ledger_path).unwrap().execute("DELETE FROM ledger_meta WHERE key = 'keep_whole:r1'", []).unwrap();
+  Connection::open(&ledger_path)
+    .unwrap()
+    .execute("DELETE FROM ledger_meta WHERE key = 'keep_whole:r1'", [])
+    .unwrap();
   let rebuilt = rebuild_run_records(&mut ledger, HOST, &config, &registry, &[]).unwrap();
   assert_eq!(rebuilt.split.split, ["r1"]);
   assert_eq!(rebuilt.split.kept_whole, ["r3"]);
@@ -2668,17 +3184,26 @@ fn a_claude_code_run_whose_log_rotated_splits_across_its_parts() {
   let live = r#"{"type": "assistant", "message": {"id": "m2", "model": "vendor/claude-model", "usage": {"input_tokens": 40, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 6, "output_tokens": 6}}}
 {"type": "result", "usage": {"input_tokens": 100, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 10, "output_tokens": 20}}
 "#;
-  let run = write_run(&home, "s1", "r1", "claude-main", Some("vendor/claude-model"), Some("native-1"), b"");
+  let run =
+    write_run(&home, "s1", "r1", "claude-main", Some("vendor/claude-model"), Some("native-1"), b"");
   fs::write(run.with_file_name("agent.raw.ndjson.1"), rotated).unwrap();
   fs::remove_file(&run).unwrap();
-  fs::write(run.with_file_name("agent.raw.ndjson.zst"), zstd::stream::encode_all(live.as_bytes(), 0).unwrap()).unwrap();
+  fs::write(
+    run.with_file_name("agent.raw.ndjson.zst"),
+    zstd::stream::encode_all(live.as_bytes(), 0).unwrap(),
+  )
+  .unwrap();
   let ledger_path = dir.path().join("ledger.sqlite3");
   let mut ledger = UsageLedger::open(ledger_path.clone()).unwrap();
   capture_round(&mut ledger, &config, &registry);
 
   assert_eq!(record_ids(&ledger_path), ["call:r1/m1", "call:r1/m2"]);
   let rows = page_rows(&mut ledger);
-  let claude: Vec<&LedgerRow> = rows.iter().filter(|row| row.model.ends_with("claude-model")).collect();
+  let claude: Vec<&LedgerRow> =
+    rows.iter().filter(|row| row.model.ends_with("claude-model")).collect();
   assert_eq!(claude.len(), 1);
-  assert_eq!((claude[0].in_fresh.int(), claude[0].cache_read.int(), claude[0].output.int()), (100, 10, 20));
+  assert_eq!(
+    (claude[0].in_fresh.int(), claude[0].cache_read.int(), claude[0].output.int()),
+    (100, 10, 20)
+  );
 }

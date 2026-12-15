@@ -29,7 +29,9 @@ fn router() -> Router {
 async fn get_ext_usage() -> Response {
   match snapshot(panel(), UtcDateTime::now()) {
     Ok(snapshot) => responses::json(StatusCode::OK, &snapshot),
-    Err(error) => responses::json(StatusCode::INTERNAL_SERVER_ERROR, &json!({"error": format!("{error:#}")})),
+    Err(error) => {
+      responses::json(StatusCode::INTERNAL_SERVER_ERROR, &json!({"error": format!("{error:#}")}))
+    }
   }
 }
 
@@ -59,7 +61,9 @@ mod tests {
   #[tokio::test]
   async fn get_answers_the_error_text_while_the_shared_panel_is_empty() {
     let response = router()
-      .oneshot(Request::builder().method(Method::GET).uri("/api/ext-usage").body(Body::empty()).unwrap())
+      .oneshot(
+        Request::builder().method(Method::GET).uri("/api/ext-usage").body(Body::empty()).unwrap(),
+      )
       .await
       .unwrap();
 
@@ -72,7 +76,9 @@ mod tests {
   async fn head_and_other_methods_answer_405_with_allow_get() {
     for method in [Method::HEAD, Method::POST] {
       let response = router()
-        .oneshot(Request::builder().method(method).uri("/api/ext-usage").body(Body::empty()).unwrap())
+        .oneshot(
+          Request::builder().method(method).uri("/api/ext-usage").body(Body::empty()).unwrap(),
+        )
         .await
         .unwrap();
 

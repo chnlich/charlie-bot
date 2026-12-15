@@ -7,8 +7,8 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
 use charliebot_services::usage::{
-  FetchOutcome, PANEL_EXPIRED, PANEL_PROVIDER, PANEL_PROVIDER_LABEL, PANEL_RESETS_AT, PANEL_UTILIZATION, PANEL_WINDOWS,
-  POLL_ERROR_EVENT, QuotaAccount, bar_tone,
+  FetchOutcome, PANEL_EXPIRED, PANEL_PROVIDER, PANEL_PROVIDER_LABEL, PANEL_RESETS_AT,
+  PANEL_UTILIZATION, PANEL_WINDOWS, POLL_ERROR_EVENT, QuotaAccount, bar_tone,
 };
 use charliebot_store::metadata::UtcDateTime;
 use futures_util::future::BoxFuture;
@@ -71,13 +71,14 @@ impl Panel {
   pub(crate) fn begin_round(&self, cycle: &[Arc<dyn QuotaAccount>]) {
     let mut state = self.lock();
     let PanelState { cached, accounts } = &mut *state;
-    *accounts = cycle.iter().map(|account| (cache_key(account.as_ref()), Arc::clone(account))).collect();
+    *accounts =
+      cycle.iter().map(|account| (cache_key(account.as_ref()), Arc::clone(account))).collect();
     let mut previous = std::mem::take(cached);
     for account in cycle {
       let key = cache_key(account.as_ref());
-      let entry = previous
-        .remove(&key)
-        .unwrap_or_else(|| json!({PANEL_PROVIDER: account.provider(), "account": account.label(), "pending": true}));
+      let entry = previous.remove(&key).unwrap_or_else(
+        || json!({PANEL_PROVIDER: account.provider(), "account": account.label(), "pending": true}),
+      );
       cached.entry(key).or_insert(entry);
     }
     drop(state);
@@ -87,7 +88,11 @@ impl Panel {
 
   /// One fetch's outcome, written into the panel. A reading replaces the entry. A failed fetch (`None`) keeps a real
   /// reading, and otherwise writes the error entry. The live fields are not stored: [`Panel::annotated`] adds them.
-  pub(crate) fn record_fetch(&self, account: &dyn QuotaAccount, reading: Option<Map<String, Value>>) {
+  pub(crate) fn record_fetch(
+    &self,
+    account: &dyn QuotaAccount,
+    reading: Option<Map<String, Value>>,
+  ) {
     let key = cache_key(account);
     let mut state = self.lock();
     let cached = &mut state.cached;
@@ -97,10 +102,9 @@ impl Panel {
         cached.insert(key, Value::Object(reading));
       }
       None => {
-        let keeps_reading = cached
-          .get(&key)
-          .and_then(Value::as_object)
-          .is_some_and(|previous| !previous.contains_key("error") && !previous.contains_key("pending"));
+        let keeps_reading = cached.get(&key).and_then(Value::as_object).is_some_and(|previous| {
+          !previous.contains_key("error") && !previous.contains_key("pending")
+        });
         if !keeps_reading {
           cached.insert(
             key,
@@ -123,7 +127,10 @@ impl Panel {
         let mut marked = entry.as_object().expect("a cache entry is an object").clone();
         account.annotate(&mut marked, now)?;
         mark_bar_tones(&mut marked, now);
-        marked.insert(PANEL_PROVIDER_LABEL.to_string(), Value::String(account.provider_label().to_string()));
+        marked.insert(
+          PANEL_PROVIDER_LABEL.to_string(),
+          Value::String(account.provider_label().to_string()),
+        );
         Ok((key.clone(), Value::Object(marked)))
       })
       .collect()
@@ -260,7 +267,9 @@ async fn change_broadcasts(panel: &Panel, host: &dyn PollHost) {
 
 /// One broadcast of the whole panel, as it shows at the host's clock.
 async fn broadcast_panel(panel: &Panel, host: &dyn PollHost) -> anyhow::Result<()> {
-  host.broadcast_sidebar(json!({"type": "ext_usage", "providers": panel.annotated(host.now())?})).await
+  host
+    .broadcast_sidebar(json!({"type": "ext_usage", "providers": panel.annotated(host.now())?}))
+    .await
 }
 
 #[cfg(test)]
@@ -315,7 +324,9 @@ mod tests {
       if self.skipping {
         return Box::pin(async { Ok(FetchOutcome::Skipped) });
       }
-      Box::pin(async move { Ok(self.fetch().await?.map_or(FetchOutcome::Failed, FetchOutcome::Reading)) })
+      Box::pin(async move {
+        Ok(self.fetch().await?.map_or(FetchOutcome::Failed, FetchOutcome::Reading))
+      })
     }
 
     fn change_notifier(&self) -> Option<Arc<Notify>> {
@@ -325,7 +336,8 @@ mod tests {
     fn annotate(&self, entry: &mut Map<String, Value>, now: UtcDateTime) -> anyhow::Result<()> {
       if let Some(Value::Array(windows)) = entry.get_mut(PANEL_WINDOWS) {
         for window in windows {
-          let resets_at = window.get(PANEL_RESETS_AT).and_then(Value::as_str).filter(|reset| !reset.is_empty());
+          let resets_at =
+            window.get(PANEL_RESETS_AT).and_then(Value::as_str).filter(|reset| !reset.is_empty());
           if resets_at.is_some_and(|reset| UtcDateTime::parse(reset).unwrap() <= now) {
             window.as_object_mut().unwrap().insert(PANEL_EXPIRED.to_string(), Value::Bool(true));
           }
@@ -365,7 +377,11 @@ mod tests {
 
   /// An account whose every round is skipped, and whose live changes wake `changed`.
   fn skipping_account(changed: Option<Arc<Notify>>) -> Arc<dyn QuotaAccount> {
-    Arc::new(StubAccount { skipping: true, changed, ..stub("claude", "Claude", "main", "no data", Vec::new()) })
+    Arc::new(StubAccount {
+      skipping: true,
+      changed,
+      ..stub("claude", "Claude", "main", "no data", Vec::new())
+    })
   }
 
   fn reading(utilization: f64, resets_at: &str) -> Outcome {
@@ -436,7 +452,10 @@ mod tests {
   /// The loop, run until `at` after `start`. The loop never ends, so the timeout must fire.
   async fn run_until(poll: &mut PollFuture, start: Instant, at: Duration) {
     let remaining = (start + at).saturating_duration_since(Instant::now());
-    assert!(tokio::time::timeout(remaining, poll.as_mut()).await.is_err(), "the poll loop never ends");
+    assert!(
+      tokio::time::timeout(remaining, poll.as_mut()).await.is_err(),
+      "the poll loop never ends"
+    );
   }
 
   fn providers(frame: &Value) -> &Map<String, Value> {
@@ -452,8 +471,10 @@ mod tests {
     let main = account("claude", "Claude", "main", "no data", vec![reading(1.0, "")]);
     let ext = account("claude", "Claude", "ext-1", "credentials not found", vec![Ok(None)]);
     let codex = account("codex", "Codex", "main", "no data", vec![Ok(Some(Map::new()))]);
-    let host =
-      StubHost::new(move |_| Ok(vec![Arc::clone(&main), Arc::clone(&ext), Arc::clone(&codex)]), "2026-01-01T00:00:00Z");
+    let host = StubHost::new(
+      move |_| Ok(vec![Arc::clone(&main), Arc::clone(&ext), Arc::clone(&codex)]),
+      "2026-01-01T00:00:00Z",
+    );
     let panel = Arc::new(Panel::default());
     let mut poll = start_loop(&panel, &host);
     let start = Instant::now();
@@ -485,10 +506,17 @@ mod tests {
 
   #[tokio::test(start_paused = true)]
   async fn a_dropped_account_is_pruned_when_the_next_round_no_longer_lists_it() {
-    let main = account("claude", "Claude", "main", "no data", vec![reading(1.0, ""), reading(3.0, "")]);
+    let main =
+      account("claude", "Claude", "main", "no data", vec![reading(1.0, ""), reading(3.0, "")]);
     let gone = account("claude", "Claude", "gone", "no data", vec![reading(2.0, "")]);
     let host = StubHost::new(
-      move |round| Ok(if round == 0 { vec![Arc::clone(&main), Arc::clone(&gone)] } else { vec![Arc::clone(&main)] }),
+      move |round| {
+        Ok(if round == 0 {
+          vec![Arc::clone(&main), Arc::clone(&gone)]
+        } else {
+          vec![Arc::clone(&main)]
+        })
+      },
       "2026-01-01T00:00:00Z",
     );
     let panel = Arc::new(Panel::default());
@@ -503,14 +531,19 @@ mod tests {
 
   #[tokio::test(start_paused = true)]
   async fn an_account_the_config_inserts_takes_its_position_at_the_next_round() {
-    let main = account("claude", "Claude", "main", "no data", vec![reading(1.0, ""), reading(1.0, "")]);
-    let ext_1 = account("claude", "Claude", "ext-1", "no data", vec![reading(2.0, ""), reading(2.0, "")]);
+    let main =
+      account("claude", "Claude", "main", "no data", vec![reading(1.0, ""), reading(1.0, "")]);
+    let ext_1 =
+      account("claude", "Claude", "ext-1", "no data", vec![reading(2.0, ""), reading(2.0, "")]);
     let ext_5 = account("claude", "Claude", "ext-5", "no data", vec![reading(5.0, "")]);
-    let dataset = account("claude", "Claude", "dataset", "no data", vec![reading(3.0, ""), reading(3.0, "")]);
+    let dataset =
+      account("claude", "Claude", "dataset", "no data", vec![reading(3.0, ""), reading(3.0, "")]);
     let host = StubHost::new(
       move |round| match round {
         0 => Ok(vec![Arc::clone(&main), Arc::clone(&ext_1), Arc::clone(&dataset)]),
-        _ => Ok(vec![Arc::clone(&main), Arc::clone(&ext_1), Arc::clone(&ext_5), Arc::clone(&dataset)]),
+        _ => {
+          Ok(vec![Arc::clone(&main), Arc::clone(&ext_1), Arc::clone(&ext_5), Arc::clone(&dataset)])
+        }
       },
       "2026-01-01T00:00:00Z",
     );
@@ -524,7 +557,10 @@ mod tests {
     assert_eq!(frames.len(), 7);
     assert_eq!(keys(providers(&frames[2])), ["claude:main", "claude:ext-1", "claude:dataset"]);
     for frame in &frames[3..] {
-      assert_eq!(keys(providers(frame)), ["claude:main", "claude:ext-1", "claude:ext-5", "claude:dataset"]);
+      assert_eq!(
+        keys(providers(frame)),
+        ["claude:main", "claude:ext-1", "claude:ext-5", "claude:dataset"]
+      );
     }
     assert_eq!(providers(&frames[6])["claude:dataset"]["windows"][0]["utilization"], 3.0);
     let body = panel.annotated(UtcDateTime::now()).unwrap();
@@ -533,7 +569,8 @@ mod tests {
 
   #[tokio::test(start_paused = true)]
   async fn a_failed_fetch_after_a_real_reading_keeps_the_reading() {
-    let main = account("claude", "Claude", "main", "rate limited", vec![reading(42.0, ""), Ok(None)]);
+    let main =
+      account("claude", "Claude", "main", "rate limited", vec![reading(42.0, ""), Ok(None)]);
     let host = StubHost::new(move |_| Ok(vec![Arc::clone(&main)]), "2026-01-01T00:00:00Z");
     let panel = Arc::new(Panel::default());
     let mut poll = start_loop(&panel, &host);
@@ -553,8 +590,15 @@ mod tests {
 
   #[tokio::test(start_paused = true)]
   async fn a_5xx_error_after_a_real_reading_keeps_the_reading() {
-    let outage = "Server error '503 Service Unavailable' for url 'https://api.anthropic.com/api/oauth/usage'";
-    let main = account("claude", "Claude", "main", "no data", vec![reading(42.0, ""), Err(outage.to_string())]);
+    let outage =
+      "Server error '503 Service Unavailable' for url 'https://api.anthropic.com/api/oauth/usage'";
+    let main = account(
+      "claude",
+      "Claude",
+      "main",
+      "no data",
+      vec![reading(42.0, ""), Err(outage.to_string())],
+    );
     let host = StubHost::new(move |_| Ok(vec![Arc::clone(&main)]), "2026-01-01T00:00:00Z");
     let panel = Arc::new(Panel::default());
     let mut poll = start_loop(&panel, &host);
@@ -575,7 +619,8 @@ mod tests {
   async fn a_failed_fetch_after_a_pending_marker_writes_the_error_entry() {
     let main = account("claude", "Claude", "main", "no data", vec![reading(1.0, "")]);
     let ext = account("claude", "Claude", "ext-1", "rate limited", vec![Ok(None)]);
-    let host = StubHost::new(move |_| Ok(vec![Arc::clone(&main), Arc::clone(&ext)]), "2026-01-01T00:00:00Z");
+    let host =
+      StubHost::new(move |_| Ok(vec![Arc::clone(&main), Arc::clone(&ext)]), "2026-01-01T00:00:00Z");
     let panel = Arc::new(Panel::default());
     let mut poll = start_loop(&panel, &host);
     let start = Instant::now();
@@ -708,9 +753,16 @@ mod tests {
       })
     };
 
-    assert!(tokio::time::timeout(Duration::from_secs(600), counted).await.is_err(), "the branch never completes");
+    assert!(
+      tokio::time::timeout(Duration::from_secs(600), counted).await.is_err(),
+      "the branch never completes"
+    );
     // The timeout polls the branch at its start and once more when it fires. A timer-driven loop would poll it every 2 s.
-    assert_eq!(polls.load(Ordering::SeqCst), 2, "the branch is polled at start and at the deadline, never between");
+    assert_eq!(
+      polls.load(Ordering::SeqCst),
+      2,
+      "the branch is polled at start and at the deadline, never between"
+    );
     assert!(host.frames().is_empty(), "no live change means no broadcast");
   }
 

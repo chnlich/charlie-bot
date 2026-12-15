@@ -19,8 +19,8 @@ use charliebot_core::str_methods;
 use charliebot_core::text_repr;
 use charliebot_core::utc_datetime::instant_of_stamp;
 use charliebot_services::usage::{
-  CLAUDE_TRANSCRIPTS_CATEGORY, CODEX_ROLLOUTS_CATEGORY, CategoryResult, SWEEP_DIR_SCAN_FAILED_EVENT, SessionFacts,
-  SweepScope,
+  CLAUDE_TRANSCRIPTS_CATEGORY, CODEX_ROLLOUTS_CATEGORY, CategoryResult,
+  SWEEP_DIR_SCAN_FAILED_EVENT, SessionFacts, SweepScope,
 };
 use charliebot_services::usage_sweep::SweepCounter;
 use charliebot_services::{FeatureContext, RuntimeHooks};
@@ -30,8 +30,8 @@ use charliebot_store::metadata::{
 };
 use charliebot_store::run_records::{
   CURSOR_NAME, DATA_DIR_NAME, LEGACY_STDERR_LOG_NAME, MASTER_RUNS_DIR_NAME, OBSERVATION_EVENTS_REF,
-  OBSERVATION_RAW_LOG_REF, OBSERVATION_RESULT_REF, RAW_LOG_NAME, RUN_METADATA_NAME, STDERR_LOG_NAME, STDOUT_LOG_NAME,
-  THREADS_DIR_NAME,
+  OBSERVATION_RAW_LOG_REF, OBSERVATION_RESULT_REF, RAW_LOG_NAME, RUN_METADATA_NAME,
+  STDERR_LOG_NAME, STDOUT_LOG_NAME, THREADS_DIR_NAME,
 };
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
@@ -48,7 +48,8 @@ const ORPHAN_IDLE_DAYS: i64 = 2;
 const RAW_TRANSPORT_NAMES: [&str; 5] =
   [RAW_LOG_NAME, STDERR_LOG_NAME, CURSOR_NAME, STDOUT_LOG_NAME, LEGACY_STDERR_LOG_NAME];
 /// The run-record keys that name transport evidence a migrated run keeps readable.
-const RUN_EVIDENCE_KEYS: [&str; 3] = [OBSERVATION_RAW_LOG_REF, OBSERVATION_EVENTS_REF, OBSERVATION_RESULT_REF];
+const RUN_EVIDENCE_KEYS: [&str; 3] =
+  [OBSERVATION_RAW_LOG_REF, OBSERVATION_EVENTS_REF, OBSERVATION_RESULT_REF];
 
 /// The `cool_storage` scheduled handler: the real sweep at the wall clock, off the async runtime.
 pub fn run_handler(context: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<String>> {
@@ -77,7 +78,8 @@ pub fn run_cool_sweep(
   let facts = scan_sessions(&cfg.sessions_dir(), now)?;
   let references = scan_references(&facts);
   let mut transport = SweepCounter::default();
-  let mut cold: Vec<&str> = facts.values().filter(|owner| owner.cold).map(|owner| owner.id.as_str()).collect();
+  let mut cold: Vec<&str> =
+    facts.values().filter(|owner| owner.cold).map(|owner| owner.id.as_str()).collect();
   cold.sort_unstable();
   for session_id in cold {
     sweep_raw_transport(&cfg.sessions_dir().join(session_id), &mut transport)?;
@@ -115,7 +117,15 @@ pub fn run_cool_sweep(
 pub fn format_sweep_line(categories: &[CategoryResult]) -> String {
   let parts: Vec<String> = categories
     .iter()
-    .map(|category| format!("{} {} {} {:.2} GiB", category.name, category.count, category.unit, gib(category.bytes)))
+    .map(|category| {
+      format!(
+        "{} {} {} {:.2} GiB",
+        category.name,
+        category.count,
+        category.unit,
+        gib(category.bytes)
+      )
+    })
     .collect();
   format!("total {:.2} GiB ({})", gib(total_bytes(categories)), parts.join("; "))
 }
@@ -134,21 +144,29 @@ fn gib(bytes: u64) -> f64 {
 
 /// Every session's cold verdict and backend reference. A session whose metadata cannot be read is
 /// skipped. A document that is not a JSON object fails the run.
-fn scan_sessions(sessions_dir: &Path, now: UtcDateTime) -> anyhow::Result<HashMap<String, SessionFacts>> {
+fn scan_sessions(
+  sessions_dir: &Path,
+  now: UtcDateTime,
+) -> anyhow::Result<HashMap<String, SessionFacts>> {
   let mut facts = HashMap::new();
   if !is_dir(sessions_dir) {
     return Ok(facts);
   }
   let mut session_dirs = fs::read_dir(sessions_dir)
-    .and_then(|entries| entries.map(|entry| entry.map(|entry| entry.path())).collect::<Result<Vec<_>, _>>())
+    .and_then(|entries| {
+      entries.map(|entry| entry.map(|entry| entry.path())).collect::<Result<Vec<_>, _>>()
+    })
     .with_context(|| format!("list {}", sessions_dir.display()))?;
   session_dirs.sort();
   for session_dir in session_dirs {
     if !is_dir(&session_dir) {
       continue;
     }
-    let id = session_dir.file_name().expect("a directory entry has a name").to_string_lossy().into_owned();
-    let Some(meta) = read_metadata(&layout::metadata_path(&session_dir), "storage_cool_meta_read_failed")? else {
+    let id =
+      session_dir.file_name().expect("a directory entry has a name").to_string_lossy().into_owned();
+    let Some(meta) =
+      read_metadata(&layout::metadata_path(&session_dir), "storage_cool_meta_read_failed")?
+    else {
       continue;
     };
     let Value::Object(meta) = meta else {
@@ -171,11 +189,13 @@ fn scan_sessions(sessions_dir: &Path, now: UtcDateTime) -> anyhow::Result<HashMa
 /// missing or unusable never qualifies.
 fn is_cold_session(meta: &Map<String, Value>, now: UtcDateTime) -> bool {
   // A status of any JSON type other than the string never qualifies.
-  if !matches!(meta.get(STATUS_FIELD), Some(Value::String(status)) if *status == SessionStatus::Archived.as_str()) {
+  if !matches!(meta.get(STATUS_FIELD), Some(Value::String(status)) if *status == SessionStatus::Archived.as_str())
+  {
     return false;
   }
   // The falsy values drop before the text read takes the rest.
-  let Some(raw_updated) = meta.get(UPDATED_AT_FIELD).filter(|value| text_repr::is_truthy(value)) else {
+  let Some(raw_updated) = meta.get(UPDATED_AT_FIELD).filter(|value| text_repr::is_truthy(value))
+  else {
     return false;
   };
   let Some(updated_at) = instant_of_stamp(&text_repr::value_str(raw_updated)) else {
@@ -278,16 +298,17 @@ fn is_transport_name(path: &Path) -> bool {
   if RAW_TRANSPORT_NAMES.contains(&name) {
     return true;
   }
-  name
-    .rsplit_once('.')
-    .is_some_and(|(base, suffix)| RAW_TRANSPORT_NAMES.contains(&base) && str_methods::isdigit(suffix))
+  name.rsplit_once('.').is_some_and(|(base, suffix)| {
+    RAW_TRANSPORT_NAMES.contains(&base) && str_methods::isdigit(suffix)
+  })
 }
 
 /// One directory's entries, sorted. A failed listing logs and yields None, so one unreadable directory never stops the
 /// run.
 fn sorted_scan(root: &Path) -> Option<Vec<PathBuf>> {
-  let listing = fs::read_dir(root)
-    .and_then(|entries| entries.map(|entry| entry.map(|entry| entry.path())).collect::<Result<Vec<_>, _>>());
+  let listing = fs::read_dir(root).and_then(|entries| {
+    entries.map(|entry| entry.map(|entry| entry.path())).collect::<Result<Vec<_>, _>>()
+  });
   match listing {
     Ok(mut entries) => {
       entries.sort();

@@ -38,7 +38,10 @@ pub(crate) fn whole_run<'a, M: AsRef<[u8]>>(
   }
   let mut objects = Vec::new();
   for part in parts {
-    objects.extend(ndjson::parse_marker_lines(&part, markers).with_context(|| format!("reading {}", part.display()))?);
+    objects.extend(
+      ndjson::parse_marker_lines(&part, markers)
+        .with_context(|| format!("reading {}", part.display()))?,
+    );
   }
   objects.extend_from_slice(live);
   Ok(Cow::Owned(objects))

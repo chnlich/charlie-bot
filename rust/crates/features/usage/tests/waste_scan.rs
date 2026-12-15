@@ -59,12 +59,14 @@ fn scan_reads_sqlite_and_plain_and_compressed_logs_and_writes_outputs() -> Resul
   let _caller = CallerEnvGuard::clear();
   let fixture = fixture()?;
   let out = fixture.home.join("output");
-  let output = scan_window(&fixture.home, &ScanOptions { days: 7, out: Some(out.clone()), baseline: None })?;
+  let output =
+    scan_window(&fixture.home, &ScanOptions { days: 7, out: Some(out.clone()), baseline: None })?;
   let ScanOutput::Pointer(pointer) = output else {
     anyhow::bail!("--out should return a JSON pointer");
   };
   let json_path = PathBuf::from(pointer["json"].as_str().context("pointer has no JSON path")?);
-  let markdown_path = PathBuf::from(pointer["markdown"].as_str().context("pointer has no Markdown path")?);
+  let markdown_path =
+    PathBuf::from(pointer["markdown"].as_str().context("pointer has no Markdown path")?);
   let snapshot: Value = serde_json::from_slice(&fs::read(&json_path)?)?;
   let markdown = fs::read_to_string(&markdown_path)?;
   assert_eq!(snapshot["schema_version"], 1);
@@ -99,19 +101,23 @@ fn scan_reads_sqlite_and_plain_and_compressed_logs_and_writes_outputs() -> Resul
   let baseline_path = fixture.home.join("baseline.json");
   fs::write(&baseline_path, serde_json::to_vec_pretty(&baseline)?)?;
   let baseline_out = fixture.home.join("baseline-output");
-  let baseline_result =
-    scan_window(&fixture.home, &ScanOptions { days: 7, out: Some(baseline_out), baseline: Some(baseline_path) })?;
+  let baseline_result = scan_window(
+    &fixture.home,
+    &ScanOptions { days: 7, out: Some(baseline_out), baseline: Some(baseline_path) },
+  )?;
   let ScanOutput::Pointer(baseline_pointer) = baseline_result else {
     anyhow::bail!("baseline scan with --out should return a pointer");
   };
-  let compared: Value =
-    serde_json::from_slice(&fs::read(PathBuf::from(baseline_pointer["json"].as_str().context("no JSON path")?))?)?;
+  let compared: Value = serde_json::from_slice(&fs::read(PathBuf::from(
+    baseline_pointer["json"].as_str().context("no JSON path")?,
+  ))?)?;
   assert_eq!(compared["baseline_diff"]["rates"]["F"]["current_value"], 1.0);
   assert_eq!(compared["baseline_diff"]["rates"]["F"]["delta"], 0.5);
   assert_eq!(compared["baseline_diff"]["rates"]["F"]["delta_pct"], 100.0);
   assert_eq!(compared["baseline_diff"]["rates"]["F"]["beyond_spread"], true);
 
-  let markdown_output = scan_window(&fixture.home, &ScanOptions { days: 7, out: None, baseline: None })?;
+  let markdown_output =
+    scan_window(&fixture.home, &ScanOptions { days: 7, out: None, baseline: None })?;
   let ScanOutput::Markdown(markdown) = markdown_output else {
     anyhow::bail!("omitting --out should return Markdown");
   };
@@ -223,24 +229,51 @@ fn fixture() -> Result<Fixture> {
     ("tool-status-held", "Bash", json!({"command": "charliebot web status set --text queued"})),
     ("tool-read-c", "Read", json!({"file_path": "third.txt"})),
   ];
-  root_events.push(assistant_event("call-manager-2", rewrite_at, &model, 0, 60_000, 0, &retry_tools));
+  root_events.push(assistant_event(
+    "call-manager-2",
+    rewrite_at,
+    &model,
+    0,
+    60_000,
+    0,
+    &retry_tools,
+  ));
   root_events.push(tool_results_event(&[
     ("tool-status-held", "Nothing was stored (exit=3)".to_string(), false),
     ("tool-read-c", "duplicate".repeat(300), false),
   ]));
   let compact_at = rewrite_at.checked_add(Span::new().minutes(2))?;
-  root_events.push(json!({"type": "system", "subtype": "compact_boundary", "written_at": compact_at.to_string()}));
-  let retry_again = [("tool-status-retry", "Bash", json!({"command": "charliebot web status set --text queued"}))];
+  root_events.push(
+    json!({"type": "system", "subtype": "compact_boundary", "written_at": compact_at.to_string()}),
+  );
+  let retry_again =
+    [("tool-status-retry", "Bash", json!({"command": "charliebot web status set --text queued"}))];
   root_events.push(assistant_event("call-manager-3", retry_at, &model, 0, 0, 50_000, &retry_again));
   root_events.push(tool_results_event(&[("tool-status-retry", "updated_at".to_string(), false)]));
   let after_compaction = [("tool-read-after", "Read", json!({"file_path": "fourth.txt"}))];
-  root_events.push(assistant_event("call-manager-4", final_at, &model, 0, 0, 50_000, &after_compaction));
+  root_events.push(assistant_event(
+    "call-manager-4",
+    final_at,
+    &model,
+    0,
+    0,
+    50_000,
+    &after_compaction,
+  ));
   root_events.push(tool_results_event(&[("tool-read-after", "duplicate".repeat(300), false)]));
   write_log(&root_run_dir.join("agent.raw.ndjson"), &root_events, false)?;
 
   let child_tools = [("tool-child-error", "Bash", json!({"command": "run task"}))];
   let child_events = vec![
-    assistant_event("call-worker", base.checked_add(Span::new().hours(1))?, &model, 1_000, 0, 0, &child_tools),
+    assistant_event(
+      "call-worker",
+      base.checked_add(Span::new().hours(1))?,
+      &model,
+      1_000,
+      0,
+      0,
+      &child_tools,
+    ),
     tool_results_event(&[("tool-child-error", "failed".to_string(), true)]),
     json!({"type": "result", "is_error": true}),
   ];
@@ -257,13 +290,46 @@ fn fixture() -> Result<Fixture> {
     usage_record("call-manager-3", &model, retry_at, 0, 0, 50_000, vec![]),
     usage_record("call-manager-4", &model, final_at, 0, 0, 50_000, vec![]),
   ];
-  ledger.record_file_at(std::env::consts::OS, &origin_root, "root", &root_records, &base.to_string())?;
+  ledger.record_file_at(
+    std::env::consts::OS,
+    &origin_root,
+    "root",
+    &root_records,
+    &base.to_string(),
+  )?;
   let origin_child = child_run_dir.join("agent.raw.ndjson").to_string_lossy().into_owned();
-  let child_record =
-    [usage_record("call-worker", &model, base.checked_add(Span::new().hours(1))?, 1_000, 0, 0, vec![])];
-  ledger.record_file_at(std::env::consts::OS, &origin_child, "child", &child_record, &base.to_string())?;
-  let detached = [usage_record("call-detached", &model, base.checked_add(Span::new().hours(1))?, 1_000, 0, 0, vec![])];
-  ledger.record_file_at(std::env::consts::OS, "detached-capture", "detached", &detached, &base.to_string())?;
+  let child_record = [usage_record(
+    "call-worker",
+    &model,
+    base.checked_add(Span::new().hours(1))?,
+    1_000,
+    0,
+    0,
+    vec![],
+  )];
+  ledger.record_file_at(
+    std::env::consts::OS,
+    &origin_child,
+    "child",
+    &child_record,
+    &base.to_string(),
+  )?;
+  let detached = [usage_record(
+    "call-detached",
+    &model,
+    base.checked_add(Span::new().hours(1))?,
+    1_000,
+    0,
+    0,
+    vec![],
+  )];
+  ledger.record_file_at(
+    std::env::consts::OS,
+    "detached-capture",
+    "detached",
+    &detached,
+    &base.to_string(),
+  )?;
   ledger.model_rows()?;
   ledger.close()?;
 
@@ -290,16 +356,25 @@ fn run_dir(session: &Path, id: &str) -> PathBuf {
   directory
 }
 
-fn write_session(directory: &Path, id: &str, parent: Option<&str>, task_type: Option<&str>) -> Result<()> {
+fn write_session(
+  directory: &Path,
+  id: &str,
+  parent: Option<&str>,
+  task_type: Option<&str>,
+) -> Result<()> {
   fs::create_dir_all(directory)?;
-  let mut metadata = json!({"id": id, "profile": if parent.is_some() { "worker" } else { "manager" }});
+  let mut metadata =
+    json!({"id": id, "profile": if parent.is_some() { "worker" } else { "manager" }});
   if let Some(parent) = parent {
     metadata["task_parent_id"] = json!(parent);
   }
   if let Some(task_type) = task_type {
     metadata["task"] = json!({"task_type": task_type});
   }
-  fs::write(directory.join(charliebot_core::metadata_slot::METADATA_FILE_NAME), serde_json::to_vec(&metadata)?)?;
+  fs::write(
+    directory.join(charliebot_core::metadata_slot::METADATA_FILE_NAME),
+    serde_json::to_vec(&metadata)?,
+  )?;
   Ok(())
 }
 

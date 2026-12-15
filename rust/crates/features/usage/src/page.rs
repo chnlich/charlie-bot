@@ -17,7 +17,9 @@ use charliebot_core::text_repr::{self, JsonStyle};
 use charliebot_services::FeatureContext;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::templating::STATIC_ASSET_VERSION_KEY;
-use charliebot_services::usage::{SNAPSHOT_CACHE_READ_TOKENS, SNAPSHOT_CACHE_WRITE_TOKENS, UsageSource};
+use charliebot_services::usage::{
+  SNAPSHOT_CACHE_READ_TOKENS, SNAPSHOT_CACHE_WRITE_TOKENS, UsageSource,
+};
 use http::request::Parts;
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
@@ -39,12 +41,19 @@ const TEMPLATE: &str = "token_usage.html";
 const SERIES_COUNT: usize = 6;
 
 /// The rows payload the page's script reads its rows from.
-const PAYLOAD_JSON: JsonStyle =
-  JsonStyle { ensure_ascii: false, sort_keys: false, item_separator: ", ", key_separator: ": ", indent: None };
+const PAYLOAD_JSON: JsonStyle = JsonStyle {
+  ensure_ascii: false,
+  sort_keys: false,
+  item_separator: ", ",
+  key_separator: ": ",
+  indent: None,
+};
 
 /// The router of the page's one route. The feature context is the route's state.
 pub fn routes(features: &Arc<FeatureContext>) -> Router {
-  Router::new().route("/token-usage", routing::get_only(token_usage_viewer)).with_state(Arc::clone(features))
+  Router::new()
+    .route("/token-usage", routing::get_only(token_usage_viewer))
+    .with_state(Arc::clone(features))
 }
 
 /// The paths the routes answer, for the trailing-slash redirect.
@@ -57,7 +66,10 @@ static PAGE_MEMO: LazyLock<Mutex<PageMemo>> = LazyLock::new(|| Mutex::new(PageMe
 
 /// The page from the ledger's rows. The read and the render run off the async runtime, in a blocking thread. A
 /// repeat view of the same ledger version answers with the body the memo holds.
-async fn token_usage_viewer(State(features): State<Arc<FeatureContext>>, request: Parts) -> Response {
+async fn token_usage_viewer(
+  State(features): State<Arc<FeatureContext>>,
+  request: Parts,
+) -> Response {
   let rendered = tokio::task::spawn_blocking(move || view(&features, &request))
     .await
     .expect("rendering the token usage page does not panic");
@@ -74,7 +86,9 @@ fn view(features: &FeatureContext, request: &Parts) -> Result<Response, Failure>
   let this_week = Week::containing(now).map_err(exception)?;
   let templating = &features.services.templating;
   // The concurrency badge's script is the page's only static asset, so it carries the version that busts its cache.
-  let asset_version = templating.static_asset_version().map_err(|error| Failure::new("OSError", error.to_string()))?;
+  let asset_version = templating
+    .static_asset_version()
+    .map_err(|error| Failure::new("OSError", error.to_string()))?;
   let config = features.config.get().map_err(|error| exception(anyhow::Error::new(error)))?;
   let ledger_path = default_ledger_path(&config.charliebot_home);
   let inputs = PageInputs {
@@ -161,9 +175,15 @@ fn read_in_ledger(
 
 /// The page from one ledger read, rendered through the shared template engine.
 #[cfg(test)]
-fn render(features: &FeatureContext, read: &LedgerRead, request: &Parts) -> Result<Response, Failure> {
+fn render(
+  features: &FeatureContext,
+  read: &LedgerRead,
+  request: &Parts,
+) -> Result<Response, Failure> {
   let templating = &features.services.templating;
-  let asset_version = templating.static_asset_version().map_err(|error| Failure::new("OSError", error.to_string()))?;
+  let asset_version = templating
+    .static_asset_version()
+    .map_err(|error| Failure::new("OSError", error.to_string()))?;
   let html = render_html(features, read, request, &asset_version)?;
   Ok(templating.page_response(TEMPLATE, html, request))
 }
@@ -196,16 +216,26 @@ pub(crate) fn cards(registry: &RuntimeHooks) -> Vec<&UsageSource> {
 
 /// The template context of one ledger read. `payload` is the JSON the page's script reads its
 /// rows from, and the other keys are the figures and stamps the template prints.
-pub(crate) fn token_usage_context(read: &LedgerRead, registry: &RuntimeHooks) -> anyhow::Result<Value> {
+pub(crate) fn token_usage_context(
+  read: &LedgerRead,
+  registry: &RuntimeHooks,
+) -> anyhow::Result<Value> {
   let cards = cards(registry);
-  ensure!(cards.len() <= SERIES_COUNT, "the usage page has {SERIES_COUNT} series colours for {} sources", cards.len());
+  ensure!(
+    cards.len() <= SERIES_COUNT,
+    "the usage page has {SERIES_COUNT} series colours for {} sources",
+    cards.len()
+  );
   let tot = Totals::of(&read.rows)?;
   let week_tot = Totals::of(&read.week_rows)?;
   let previous = Totals::of(&read.previous_week_rows)?;
   let merged = page_rows::merge(&read.rows, &read.usd.all, &read.config, registry, &cards)?;
-  let week_merged = page_rows::merge(&read.week_rows, &read.usd.week, &read.config, registry, &cards)?;
-  let previous_merged = page_rows::merge(&read.previous_week_rows, &read.usd.previous, &read.config, registry, &cards)?;
-  let to_date_merged = page_rows::merge(&read.to_date_rows, &read.usd.to_date, &read.config, registry, &cards)?;
+  let week_merged =
+    page_rows::merge(&read.week_rows, &read.usd.week, &read.config, registry, &cards)?;
+  let previous_merged =
+    page_rows::merge(&read.previous_week_rows, &read.usd.previous, &read.config, registry, &cards)?;
+  let to_date_merged =
+    page_rows::merge(&read.to_date_rows, &read.usd.to_date, &read.config, registry, &cards)?;
   let usd_weeks = UsdWeeks::of(&week_merged, &previous_merged)?;
   let rows = Value::Array(merged.iter().map(PageRow::to_json).collect());
   let week_rows = Value::Array(week_merged.iter().map(week_row_json).collect());
@@ -352,13 +382,15 @@ fn per_source(
   cards: &[&UsageSource],
   tot: &Totals,
 ) -> anyhow::Result<Map<String, Value>> {
-  let mut sums: BTreeMap<&str, Bucket> = cards.iter().map(|card| (card.name, Bucket::default())).collect();
+  let mut sums: BTreeMap<&str, Bucket> =
+    cards.iter().map(|card| (card.name, Bucket::default())).collect();
   for row in &read.rows {
     let canonical = canonical_model(&row.model);
     for account in &row.accounts {
       let (source, _) = page_rows::account_source(row, &account.name, &read.config, registry)?;
-      let bucket =
-        sums.get_mut(source.as_str()).with_context(|| format!("usage source {source:?} is not a card of the page"))?;
+      let bucket = sums
+        .get_mut(source.as_str())
+        .with_context(|| format!("usage source {source:?} is not a card of the page"))?;
       bucket.total = bucket.total.add(account.total, "usage source total")?;
       bucket.models.insert(canonical.clone());
     }

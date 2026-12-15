@@ -48,11 +48,24 @@ fn page_features(home: &Path, mut registry: RuntimeHooks) -> Arc<FeatureContext>
 }
 
 fn parts(path: &str) -> http::request::Parts {
-  Request::builder().method(Method::GET).uri(path).body(()).expect("the request builds").into_parts().0
+  Request::builder()
+    .method(Method::GET)
+    .uri(path)
+    .body(())
+    .expect("the request builds")
+    .into_parts()
+    .0
 }
 
 /// A native record of `account`, with the default in-fresh and cache-read tokens.
-fn record(record_id: &str, source: &str, model: &str, ts: &str, output: i64, account: &str) -> UsageRecord {
+fn record(
+  record_id: &str,
+  source: &str,
+  model: &str,
+  ts: &str,
+  output: i64,
+  account: &str,
+) -> UsageRecord {
   UsageRecord {
     record_id: record_id.to_string(),
     kind: RecordKind::Native,
@@ -71,7 +84,14 @@ fn record(record_id: &str, source: &str, model: &str, ts: &str, output: i64, acc
 }
 
 /// A counted-fallback record of the sessions its CLI log names.
-fn fallback(record_id: &str, source: &str, model: &str, ts: &str, output: i64, sessions: &[&str]) -> UsageRecord {
+fn fallback(
+  record_id: &str,
+  source: &str,
+  model: &str,
+  ts: &str,
+  output: i64,
+  sessions: &[&str],
+) -> UsageRecord {
   UsageRecord {
     kind: RecordKind::Fallback,
     cache_write_1h: None,
@@ -83,13 +103,20 @@ fn fallback(record_id: &str, source: &str, model: &str, ts: &str, output: i64, s
 /// The records written into the ledger under `home`, one file signature per call.
 fn add_records(home: &Path, path: &str, signature: &str, records: &[UsageRecord]) {
   let mut ledger = UsageLedger::open(default_ledger_path(home)).expect("the ledger opens");
-  ledger.record_file(&host_name().expect("the host has a name"), path, signature, records).expect("the records write");
+  ledger
+    .record_file(&host_name().expect("the host has a name"), path, signature, records)
+    .expect("the records write");
   ledger.close().expect("the ledger closes");
 }
 
 /// Seeds one native record per source plus one counted-fallback Codex record.
 fn seed_ledger(home: &Path) {
-  add_records(home, "/logs/cc.jsonl", "sig-cc", &[record("cc-1", CC, "claude-sonnet-4", CC_TS, 100, "acct-a")]);
+  add_records(
+    home,
+    "/logs/cc.jsonl",
+    "sig-cc",
+    &[record("cc-1", CC, "claude-sonnet-4", CC_TS, 100, "acct-a")],
+  );
   add_records(
     home,
     "/logs/codex.jsonl",
@@ -101,7 +128,12 @@ fn seed_ledger(home: &Path) {
     ],
   );
   add_records(home, "/logs/oc.jsonl", "sig-oc", &[record("oc-1", OC, "o3", OC_TS, 300, "acct-a")]);
-  add_records(home, "/logs/cb.jsonl", "sig-cb", &[record("cb-1", CB, "claude-haiku-4", CB_TS, 400, "charlie-code-x")]);
+  add_records(
+    home,
+    "/logs/cb.jsonl",
+    "sig-cb",
+    &[record("cb-1", CB, "claude-haiku-4", CB_TS, 400, "charlie-code-x")],
+  );
 }
 
 /// The page's read of the ledger under the features' home.
@@ -123,7 +155,9 @@ async fn page_body(features: &FeatureContext, read: &LedgerRead) -> String {
 /// starts after the assignment sign.
 fn const_value_start(body: &str, name: &str) -> usize {
   let marker = format!("const {name}");
-  let after_name = body.find(&marker).unwrap_or_else(|| panic!("the page carries a {name} payload")) + marker.len();
+  let after_name =
+    body.find(&marker).unwrap_or_else(|| panic!("the page carries a {name} payload"))
+      + marker.len();
   after_name + body[after_name..].find('=').expect("the payload names its value") + 1
 }
 
@@ -171,7 +205,10 @@ fn value_end(body: &str, start: usize) -> usize {
 }
 
 fn by_model(rows: &[Value]) -> BTreeMap<String, Value> {
-  rows.iter().map(|row| (row["model"].as_str().expect("a row names its model").to_string(), row.clone())).collect()
+  rows
+    .iter()
+    .map(|row| (row["model"].as_str().expect("a row names its model").to_string(), row.clone()))
+    .collect()
 }
 
 fn read_of(
@@ -191,7 +228,10 @@ fn read_of(
     previous_week_rows: Vec::new(),
     to_date: Week::containing(now).expect("the week resolves").to_date(None),
     to_date_rows: Vec::new(),
-    native_starts: native_starts.iter().map(|(source, start)| (source.to_string(), start.to_string())).collect(),
+    native_starts: native_starts
+      .iter()
+      .map(|(source, start)| (source.to_string(), start.to_string()))
+      .collect(),
     last_capture,
     elapsed: Duration::ZERO,
     config: features.config.get().expect("the config loads"),
@@ -200,12 +240,14 @@ fn read_of(
 
 /// The page context of synthetic rows, with no ledger behind them.
 fn context_of(features: &FeatureContext, rows: Vec<LedgerRow>) -> Value {
-  token_usage_context(&read_of(features, rows, &[], None), &features.hooks).expect("the context builds")
+  token_usage_context(&read_of(features, rows, &[], None), &features.hooks)
+    .expect("the context builds")
 }
 
 /// The serialized rows the page's script would feed its charts and table from.
 fn payload_rows(context: &Value) -> Vec<Value> {
-  let payload: Value = serde_json::from_str(context["payload"].as_str().expect("the payload is text")).expect("JSON");
+  let payload: Value =
+    serde_json::from_str(context["payload"].as_str().expect("the payload is text")).expect("JSON");
   payload["rows"].as_array().expect("the payload holds rows").clone()
 }
 
@@ -341,7 +383,8 @@ async fn page_lists_seeded_models_with_output_totals() {
     .iter()
     .map(|row| (row["model"].as_str().unwrap().to_string(), row["output"].as_i64().unwrap()))
     .collect();
-  let pairs: [(&str, i64); 4] = [("claude-sonnet-4", 100), ("gpt-5", 7200), ("o3", 300), ("claude-haiku-4", 400)];
+  let pairs: [(&str, i64); 4] =
+    [("claude-sonnet-4", 100), ("gpt-5", 7200), ("o3", 300), ("claude-haiku-4", 400)];
   let expected: BTreeSet<(String, i64)> =
     pairs.into_iter().map(|(model, output)| (model.to_string(), output)).collect();
   assert_eq!(outputs, expected);
@@ -355,9 +398,15 @@ async fn an_empty_ledger_renders_an_empty_state_without_the_charts() {
   let body = page_body(&features, &read_page_ledger(&features)).await;
   assert!(body.contains("id=\"usage-empty\""), "the page marks its empty state");
   assert!(!body.contains("id=\"c_week\""), "no chart renders");
-  assert!(body.contains("id=\"tbl_week\"") && body.contains("id=\"tbl_all\""), "the tables keep their skeletons");
+  assert!(
+    body.contains("id=\"tbl_week\"") && body.contains("id=\"tbl_all\""),
+    "the tables keep their skeletons"
+  );
   assert!(!body.contains("Scale by platform:"), "the platform sentence needs a source with tokens");
-  assert!(!body.contains("% of tokens were cache reads"), "the summary states no share of zero tokens");
+  assert!(
+    !body.contains("% of tokens were cache reads"),
+    "the summary states no share of zero tokens"
+  );
   assert!(data_rows(&body).is_empty(), "the payload carries no rows");
 }
 
@@ -382,9 +431,12 @@ async fn each_source_native_start_appears() {
   let features = page_features(home.path(), registry());
   seed_ledger(home.path());
   let body = page_body(&features, &read_page_ledger(&features)).await;
-  let (_, retention) = body.split_once("<li><b>Retention:</b>").expect("the page names its retention");
+  let (_, retention) =
+    body.split_once("<li><b>Retention:</b>").expect("the page names its retention");
   let (retention, _) = retention.split_once("</li>").expect("the retention item closes");
-  for (source, date) in [(CC, &CC_TS[..10]), (CODEX, &CODEX_TS[..10]), (OC, &OC_TS[..10]), (CLC, &CB_TS[..10])] {
+  for (source, date) in
+    [(CC, &CC_TS[..10]), (CODEX, &CODEX_TS[..10]), (OC, &OC_TS[..10]), (CLC, &CB_TS[..10])]
+  {
     assert!(retention.contains(source), "{source} in {retention}");
     assert!(retention.contains(date), "{date} in {retention}");
   }
@@ -445,7 +497,12 @@ fn per_source_tiles_count_attributed_accounts() {
     row(OC, "moonshotai/Kimi-K3", [5, 0, 0, 0, 0], vec![account("a", 1, 0, 5)]),
     row(OC, "Kimi-K3 (amd-kimi-k3)", [0, 0, 0, 0, 7], vec![account("a", 1, 7, 7)]),
     row(OC, "zai-org/GLM-5.3-Flash", [0, 0, 0, 0, 4], vec![account("a", 1, 4, 4)]),
-    row(CB, "GLM-5.3-Flash", [0, 0, 0, 0, 3], vec![account("charlie-code-x", 1, 2, 2), account("codex-y", 1, 1, 1)]),
+    row(
+      CB,
+      "GLM-5.3-Flash",
+      [0, 0, 0, 0, 3],
+      vec![account("charlie-code-x", 1, 2, 2), account("codex-y", 1, 1, 1)],
+    ),
   ];
   let context = context_of(&features, rows);
   let ctx = &context["ctx"];
@@ -481,8 +538,10 @@ async fn rendered_page_has_one_row_per_canonical_model() {
   ];
   let body = page_body(&features, &read_of(&features, rows, &[], None)).await;
   let data = data_rows(&body);
-  let totals: Vec<(String, i64)> =
-    data.iter().map(|row| (row["model"].as_str().unwrap().to_string(), row["total"].as_i64().unwrap())).collect();
+  let totals: Vec<(String, i64)> = data
+    .iter()
+    .map(|row| (row["model"].as_str().unwrap().to_string(), row["total"].as_i64().unwrap()))
+    .collect();
   assert_eq!(totals, [("claude-sonnet-4".to_string(), 100), ("GLM-5.3-Flash".to_string(), 40)]);
   let glm = &data[1];
   assert_eq!(names(glm), ["opencode · a", "CLC · charlie-code-b"]);
@@ -495,9 +554,11 @@ async fn rendered_page_has_one_row_per_canonical_model() {
 fn charlie_bot_native_accounts_read_as_clc() {
   let home = tempfile::tempdir().expect("a temporary home");
   let features = page_features(home.path(), registry());
-  let rows = vec![row(CB, "glm-z", [0, 0, 0, 100, 40], vec![account("charlie-code-x", 2, 40, 140)])];
-  let context = token_usage_context(&read_of(&features, rows, &[(CB, "2026-01-01")], None), &features.hooks)
-    .expect("the context builds");
+  let rows =
+    vec![row(CB, "glm-z", [0, 0, 0, 100, 40], vec![account("charlie-code-x", 2, 40, 140)])];
+  let context =
+    token_usage_context(&read_of(&features, rows, &[(CB, "2026-01-01")], None), &features.hooks)
+      .expect("the context builds");
   let payload = payload_rows(&context);
   assert_eq!(slots_and_totals(&payload[0]), [(5, 140)]);
   assert_eq!(names(&payload[0]), ["CLC · charlie-code-x"]);
@@ -510,9 +571,11 @@ fn charlie_bot_native_accounts_read_as_clc() {
 fn charlie_bot_antigravity_accounts_read_as_antigravity() {
   let home = tempfile::tempdir().expect("a temporary home");
   let features = page_features(home.path(), registry());
-  let rows = vec![row(CB, "gem-2-5", [0, 0, 0, 0, 40], vec![account("agy-antigravity", 2, 40, 140)])];
-  let context = token_usage_context(&read_of(&features, rows, &[(CB, "2026-01-01")], None), &features.hooks)
-    .expect("the context builds");
+  let rows =
+    vec![row(CB, "gem-2-5", [0, 0, 0, 0, 40], vec![account("agy-antigravity", 2, 40, 140)])];
+  let context =
+    token_usage_context(&read_of(&features, rows, &[(CB, "2026-01-01")], None), &features.hooks)
+      .expect("the context builds");
   let payload = payload_rows(&context);
   assert_eq!(slots_and_totals(&payload[0]), [(4, 140)]);
   assert_eq!(names(&payload[0]), ["Antigravity · agy-antigravity"]);
@@ -535,7 +598,10 @@ async fn page_builds_with_a_ledger_row_attributed_to_antigravity() {
   let body = page_body(&features, &read_page_ledger(&features)).await;
   let rows = by_model(&data_rows(&body));
   assert_eq!(rows["gem-2-5"]["output"], json!(50));
-  assert_eq!(slots_and_totals(&rows["gem-2-5"]).iter().map(|(slot, _)| *slot).collect::<Vec<_>>(), [4]);
+  assert_eq!(
+    slots_and_totals(&rows["gem-2-5"]).iter().map(|(slot, _)| *slot).collect::<Vec<_>>(),
+    [4]
+  );
   assert_eq!(names(&rows["gem-2-5"]), ["Antigravity · agy-antigravity"]);
 }
 
@@ -573,10 +639,12 @@ fn every_tile_total_sums_to_the_page_total() {
     row(CB, "glm-z", [0, 0, 0, 100, 40], vec![account("charlie-code-x", 2, 40, 140)]),
     row(OC, "o3", [0, 0, 0, 0, 300], vec![account("acct-a", 3, 300, 300)]),
   ];
-  let page_total = rows.iter().fold(Count::Int(0), |sum, row| sum.add(row.total, "test page total").unwrap());
+  let page_total =
+    rows.iter().fold(Count::Int(0), |sum, row| sum.add(row.total, "test page total").unwrap());
   let context = context_of(&features, rows);
   let per_src = &context["ctx"]["per_src"];
-  let tiles: f64 = [CC, CODEX, OC, AGY, CLC].iter().map(|source| per_src[source]["total"].as_f64().unwrap()).sum();
+  let tiles: f64 =
+    [CC, CODEX, OC, AGY, CLC].iter().map(|source| per_src[source]["total"].as_f64().unwrap()).sum();
   assert_eq!(Count::Real(tiles).compare(page_total), std::cmp::Ordering::Equal);
   assert_eq!(per_src[AGY]["total"], json!(0));
 }
@@ -594,7 +662,11 @@ async fn page_legend_names_the_cli_sources_without_charlie_bot() {
   assert_eq!(legend, json!([CC, CODEX, OC, AGY, CLC, "Devin"]));
   // Every legend entry takes a series colour. A source past the palette would draw no swatch.
   let colours = body.matches("'var(--series-").count();
-  assert_eq!(colours, legend.as_array().expect("the legend is a list").len(), "the page has one colour per source");
+  assert_eq!(
+    colours,
+    legend.as_array().expect("the legend is a list").len(),
+    "the page has one colour per source"
+  );
   assert!(!body.contains("charlie-bot"), "the page names no charlie-bot source");
 }
 
@@ -603,7 +675,9 @@ async fn page_legend_names_the_cli_sources_without_charlie_bot() {
 async fn cards_follow_registration_order_with_run_log_sources_last() {
   let home = tempfile::tempdir().expect("a temporary home");
   let mut reordered = RuntimeHooks::new();
-  reordered.install_package("test.usage_sources", register_reordered).expect("the sources register");
+  reordered
+    .install_package("test.usage_sources", register_reordered)
+    .expect("the sources register");
   let features = page_features(home.path(), reordered);
   seed_ledger(home.path());
   let body = page_body(&features, &read_page_ledger(&features)).await;
@@ -612,7 +686,10 @@ async fn cards_follow_registration_order_with_run_log_sources_last() {
   let legend: Value = serde_json::from_str(&body[start..end]).expect("the legend is JSON");
   assert_eq!(legend, json!([OC, CC, CODEX, CLC]));
   let rows = by_model(&data_rows(&body));
-  assert_eq!(slots_and_totals(&rows["claude-sonnet-4"]).iter().map(|(slot, _)| *slot).collect::<Vec<_>>(), [2]);
+  assert_eq!(
+    slots_and_totals(&rows["claude-sonnet-4"]).iter().map(|(slot, _)| *slot).collect::<Vec<_>>(),
+    [2]
+  );
   assert_eq!(slots_and_totals(&rows["o3"]).iter().map(|(slot, _)| *slot).collect::<Vec<_>>(), [1]);
 }
 
@@ -641,8 +718,14 @@ fn at(text: &str) -> Timestamp {
 #[test]
 #[ignore = "integration"]
 fn stamps_read_in_pacific_time_whatever_the_server_zone() {
-  assert_eq!(pacific::stamp(at("2026-10-26T07:00:00Z")).expect("the stamp formats"), "2026-10-26 00:00 PDT");
-  assert_eq!(pacific::stamp(at("2027-01-15T08:00:00Z")).expect("the stamp formats"), "2027-01-15 00:00 PST");
+  assert_eq!(
+    pacific::stamp(at("2026-10-26T07:00:00Z")).expect("the stamp formats"),
+    "2026-10-26 00:00 PDT"
+  );
+  assert_eq!(
+    pacific::stamp(at("2027-01-15T08:00:00Z")).expect("the stamp formats"),
+    "2027-01-15 00:00 PST"
+  );
 }
 
 #[test]
@@ -658,7 +741,10 @@ fn ledger_stamps_name_their_pacific_day_and_the_week_holds_them() {
     &[record("cc-edge", CC, "claude-sonnet-4", "2026-10-26T06:30:00.123Z", 100, "acct-a")],
   );
   let read = read_ledger_at(&features, at("2026-10-30T20:00:00Z")).expect("the ledger reads");
-  assert_eq!((read.rows[0].first.as_str(), read.rows[0].last.as_str()), ("2026-10-25", "2026-10-25"));
+  assert_eq!(
+    (read.rows[0].first.as_str(), read.rows[0].last.as_str()),
+    ("2026-10-25", "2026-10-25")
+  );
   assert_eq!(read.native_starts[CC], "2026-10-25");
   assert_eq!(read.week_rows.len(), 1);
   assert_eq!(read.week_rows[0].output, Count::Int(100));
@@ -684,8 +770,16 @@ fn last_week_reads_the_same_rows_on_the_table_and_the_aggregate() {
   let table = read_ledger_at(&features, now).expect("the ledger reads");
   let aggregate = read_ledger_at(&features, now).expect("the ledger reads");
   assert_eq!(table.week_rows[0].output, Count::Int(10), "the window starts at its first instant");
-  assert_eq!(table.previous_week_rows[0].output, Count::Int(20), "the instant before it is the week before");
-  assert_eq!(table.rows[0].output, Count::Int(70), "the all-time rows keep the instant after the window");
+  assert_eq!(
+    table.previous_week_rows[0].output,
+    Count::Int(20),
+    "the instant before it is the week before"
+  );
+  assert_eq!(
+    table.rows[0].output,
+    Count::Int(70),
+    "the all-time rows keep the instant after the window"
+  );
   assert_eq!(table.week_rows, aggregate.week_rows);
   assert_eq!(table.previous_week_rows, aggregate.previous_week_rows);
   assert_eq!(table.rows, aggregate.rows);
@@ -789,9 +883,15 @@ async fn this_week_heading_anchors_and_breaks_only_between_its_stamps() {
   let start = context["ctx"]["to_date"]["start"].as_str().expect("the start stamp is text");
   let end = context["ctx"]["to_date"]["end"].as_str().expect("the end stamp is text");
   let body = page_body(&features, &read).await;
-  assert!(body.contains("<h2 id=\"this-week\">"), "the section 1 heading carries the this-week anchor");
+  assert!(
+    body.contains("<h2 id=\"this-week\">"),
+    "the section 1 heading carries the this-week anchor"
+  );
   let window = format!("<span class=\"ts\">{start} &rarr;</span> <span class=\"ts\">{end}</span>");
-  assert!(body.contains(&window), "the window renders as one stamp span, a space, and the end stamp span");
+  assert!(
+    body.contains(&window),
+    "the window renders as one stamp span, a space, and the end stamp span"
+  );
 }
 
 #[test]
@@ -849,7 +949,9 @@ async fn the_route_answers_get_and_refuses_other_methods() {
     (Method::POST, StatusCode::METHOD_NOT_ALLOWED),
   ] {
     let response = routes(&features)
-      .oneshot(Request::builder().method(method.clone()).uri("/token-usage").body(Body::empty()).unwrap())
+      .oneshot(
+        Request::builder().method(method.clone()).uri("/token-usage").body(Body::empty()).unwrap(),
+      )
       .await
       .unwrap();
     assert_eq!(response.status(), status, "{method}");
@@ -860,7 +962,11 @@ async fn the_route_answers_get_and_refuses_other_methods() {
 async fn served_body(features: &Arc<FeatureContext>) -> String {
   let response = routes(features)
     .oneshot(
-      Request::builder().method(Method::GET).uri("/token-usage").body(Body::empty()).expect("the request builds"),
+      Request::builder()
+        .method(Method::GET)
+        .uri("/token-usage")
+        .body(Body::empty())
+        .expect("the request builds"),
     )
     .await
     .expect("the route answers");
@@ -879,7 +985,11 @@ async fn a_capture_after_a_view_reaches_the_next_one() {
 
   let first = served_body(&features).await;
   let repeat = served_body(&features).await;
-  assert_eq!(data_rows(&first), data_rows(&repeat), "a repeat view serves the rows of the version it holds");
+  assert_eq!(
+    data_rows(&first),
+    data_rows(&repeat),
+    "a repeat view serves the rows of the version it holds"
+  );
 
   add_records(
     home.path(),
@@ -931,14 +1041,25 @@ fn priced_week(last: Vec<LedgerRow>, previous: Vec<LedgerRow>) -> Value {
 fn priced_week_result(last: Vec<LedgerRow>, previous: Vec<LedgerRow>) -> anyhow::Result<Value> {
   let home = tempfile::tempdir().expect("a temporary home");
   let features = page_features(home.path(), registry());
-  add_records(home.path(), "/logs/last.jsonl", "sig-last", &week_records(last, LAST_WEEK_TS, "last"));
-  add_records(home.path(), "/logs/previous.jsonl", "sig-previous", &week_records(previous, PREVIOUS_WEEK_TS, "prev"));
+  add_records(
+    home.path(),
+    "/logs/last.jsonl",
+    "sig-last",
+    &week_records(last, LAST_WEEK_TS, "last"),
+  );
+  add_records(
+    home.path(),
+    "/logs/previous.jsonl",
+    "sig-previous",
+    &week_records(previous, PREVIOUS_WEEK_TS, "prev"),
+  );
   let read = read_ledger_at(&features, at(PRICED_NOW)).expect("the ledger reads");
   token_usage_context(&read, &features.hooks)
 }
 
 fn week_payload(context: &Value) -> BTreeMap<String, Value> {
-  let payload: Value = serde_json::from_str(context["payload"].as_str().expect("the payload is text")).expect("JSON");
+  let payload: Value =
+    serde_json::from_str(context["payload"].as_str().expect("the payload is text")).expect("JSON");
   by_model(payload["week"].as_array().expect("the payload holds the week's rows"))
 }
 
@@ -953,7 +1074,12 @@ fn printed_dollars(text: &Value) -> f64 {
     Some(rest) => (-1.0, rest),
     None => (1.0, text.trim_start_matches('+')),
   };
-  sign * amount.trim_start_matches('$').replace(',', "").parse::<f64>().expect("the printed amount parses")
+  sign
+    * amount
+      .trim_start_matches('$')
+      .replace(',', "")
+      .parse::<f64>()
+      .expect("the printed amount parses")
 }
 
 #[test]
@@ -973,7 +1099,10 @@ fn list_price_equivalent_prices_the_week_from_its_requests() {
   // The card prints cents, so each printed figure matches its hand-computed value to half a cent.
   let cent = 0.005 + 1e-9;
   assert!((printed_dollars(&week["usd"]) - week_usd).abs() <= cent, "the week's total");
-  assert!((printed_dollars(&week["usd_previous"]) - previous_usd).abs() <= cent, "the week before's total");
+  assert!(
+    (printed_dollars(&week["usd_previous"]) - previous_usd).abs() <= cent,
+    "the week before's total"
+  );
   assert!((printed_dollars(&week["usd_change"]) - change).abs() <= cent, "the change");
   assert_usd(
     week["usd_change_pct"].as_f64().expect("the change is a percent"),
@@ -983,7 +1112,11 @@ fn list_price_equivalent_prices_the_week_from_its_requests() {
   assert_eq!(week["usd_left_out"], "0", "no row of the week has an unsplit input");
 
   let models = week_payload(&context);
-  assert_usd(models["claude-opus-5-5"]["usd"].as_f64().expect("the priced model has a USD"), week_usd, "opus");
+  assert_usd(
+    models["claude-opus-5-5"]["usd"].as_f64().expect("the priced model has a USD"),
+    week_usd,
+    "opus",
+  );
 }
 
 #[test]
@@ -991,17 +1124,30 @@ fn a_model_with_no_list_price_is_not_counted_and_adds_nothing_to_the_week_total(
   let opus = row(CC, "claude-opus-5-5", [1_000_000, 0, 0, 0, 100_000], vec![]);
   let unpriced = row(CC, "unlisted-model", [300_000, 0, 0, 0, 477_000], vec![]);
   let priced_only = priced_week(vec![opus.clone()], vec![]);
-  let context = priced_week_result(vec![opus, unpriced], vec![]).expect("the page answers a model with no list price");
+  let context = priced_week_result(vec![opus, unpriced], vec![])
+    .expect("the page answers a model with no list price");
   let week = &context["ctx"]["week"];
 
-  assert_eq!(week["usd"], priced_only["ctx"]["week"]["usd"], "the total is the priced model's USD alone");
-  assert_eq!(week["usd_left_out"], "777,000", "unpriced tokens count among the tokens left out of USD");
+  assert_eq!(
+    week["usd"], priced_only["ctx"]["week"]["usd"],
+    "the total is the priced model's USD alone"
+  );
+  assert_eq!(
+    week["usd_left_out"], "777,000",
+    "unpriced tokens count among the tokens left out of USD"
+  );
   assert_eq!(week["usd_unlisted"]["no_price"], json!([{"model": "unlisted-model", "rows": "1"}]));
   assert_eq!(week["usd_unlisted"]["rows"], "1", "the not-counted line counts the unpriced row");
-  assert_eq!(week["usd_unlisted"]["usd"], "$0.00", "the unpriced row adds no USD to the not-counted line");
+  assert_eq!(
+    week["usd_unlisted"]["usd"], "$0.00",
+    "the unpriced row adds no USD to the not-counted line"
+  );
 
   let models = week_payload(&context);
-  assert!(models["unlisted-model"]["usd"].is_null(), "the unpriced row's USD cell is empty, not zero");
+  assert!(
+    models["unlisted-model"]["usd"].is_null(),
+    "the unpriced row's USD cell is empty, not zero"
+  );
   assert_eq!(models["unlisted-model"]["usd_reason"], "no_published_price");
 }
 
@@ -1024,10 +1170,15 @@ fn a_week_before_whose_calls_are_all_listed_reads_its_change_as_n_a() {
   // so the week's total is zero, and a change from zero has no percent.
   let home = tempfile::tempdir().expect("a temporary home");
   let features = page_features(home.path(), registry());
-  let last =
-    week_records(vec![row(CC, "claude-opus-5-5", [1_000_000, 0, 0, 0, 100_000], vec![])], LAST_WEEK_TS, "last");
-  let previous =
-    UsageRecord { cache_write: 5_000, ..record("prev-0", CC, "claude-opus-5-5", PREVIOUS_WEEK_TS, 10_000, "acct-a") };
+  let last = week_records(
+    vec![row(CC, "claude-opus-5-5", [1_000_000, 0, 0, 0, 100_000], vec![])],
+    LAST_WEEK_TS,
+    "last",
+  );
+  let previous = UsageRecord {
+    cache_write: 5_000,
+    ..record("prev-0", CC, "claude-opus-5-5", PREVIOUS_WEEK_TS, 10_000, "acct-a")
+  };
   add_records(home.path(), "/logs/last.jsonl", "sig-last", &last);
   add_records(home.path(), "/logs/previous.jsonl", "sig-previous", &[previous]);
   let read = read_ledger_at(&features, at(PRICED_NOW)).expect("the ledger reads");
@@ -1042,7 +1193,8 @@ fn a_week_before_whose_calls_are_all_listed_reads_its_change_as_n_a() {
 #[test]
 fn list_price_equivalent_stops_the_week_at_a_cache_write_the_row_cannot_price() {
   let last = vec![row(CC, "gemini-3.8-flash", [300_000, 200_000, 0, 0, 100_000], vec![])];
-  let error = priced_week_result(last, vec![]).expect_err("the week names a cache write with no rate");
+  let error =
+    priced_week_result(last, vec![]).expect_err("the week names a cache write with no rate");
   assert!(error.to_string().contains("gemini-3.8-flash"), "{error}");
   assert!(error.to_string().contains("cache write"), "{error}");
 }
@@ -1070,7 +1222,11 @@ fn list_price_equivalent_includes_ledger_aliases() {
   assert_eq!(context["ctx"]["week"]["usd_left_out"], "0");
   assert_usd(printed_dollars(&context["ctx"]["week"]["usd"]), 73.51, "week total rounded to cents");
   let models = week_payload(&context);
-  assert_usd(models["deepseek-v4-1-flash-1017-max"]["usd"].as_f64().unwrap(), 1.506, "DeepSeek alias");
+  assert_usd(
+    models["deepseek-v4-1-flash-1017-max"]["usd"].as_f64().unwrap(),
+    1.506,
+    "DeepSeek alias",
+  );
   assert_usd(models["gemini-4-argon-high"]["usd"].as_f64().unwrap(), 24.0, "Gemini alias");
   assert_usd(models["swe-2-max"]["usd"].as_f64().unwrap(), 18.0, "SWE alias");
   assert_usd(models["swe-2-1-max"]["usd"].as_f64().unwrap(), 12.0, "SWE 2.1 alias");
@@ -1087,7 +1243,11 @@ fn list_price_equivalent_prices_claude_opus_5_and_gemini_4_neon() {
   let context = priced_week(last, vec![]);
   assert_eq!(context["ctx"]["week"]["usd_left_out"], "0");
   let models = week_payload(&context);
-  assert_usd(models["claude-opus-5-5"]["usd"].as_f64().unwrap(), 4.0, "Opus 5.5 keeps its own rate");
+  assert_usd(
+    models["claude-opus-5-5"]["usd"].as_f64().unwrap(),
+    4.0,
+    "Opus 5.5 keeps its own rate",
+  );
   // Opus 5 at $5 input, $6.25 cache write, $0.50 cache read and $25 output per million tokens.
   assert_usd(models["claude-opus-5"]["usd"].as_f64().unwrap(), 36.75, "Claude Opus 5");
   // Neon at $3 input, $0.15 cache read and $15 output per million tokens.

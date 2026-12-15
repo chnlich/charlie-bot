@@ -7,20 +7,23 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, anyhow, bail};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types::{
-  RESULT, USAGE_CACHE_READ_INPUT_TOKENS, USAGE_CACHED_INPUT_TOKENS, USAGE_INPUT_TOKENS, USAGE_OUTPUT_TOKENS,
+  RESULT, USAGE_CACHE_READ_INPUT_TOKENS, USAGE_CACHED_INPUT_TOKENS, USAGE_INPUT_TOKENS,
+  USAGE_OUTPUT_TOKENS,
 };
 use charliebot_core::metadata_slot::METADATA_FILE_NAME;
 use charliebot_core::paths;
 use charliebot_core::text_repr::is_truthy;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::usage::{
-  CODEX_TURN_COMPLETED, NativeCacheRead, NativeInput, NativeScope, RecordKind, UsageSource, UsageSourceImpl,
-  file_signature,
+  CODEX_TURN_COMPLETED, NativeCacheRead, NativeInput, NativeScope, RecordKind, UsageSource,
+  UsageSourceImpl, file_signature,
 };
 use charliebot_store::layout;
 use charliebot_store::metadata::read_metadata_object;
 use charliebot_store::run_logs as run_log_files;
-use charliebot_store::run_records::{RAW_LOG_NAME, RUN_EVENTS_NAME, RUN_METADATA_NAME, STARTED_AT_FIELD};
+use charliebot_store::run_records::{
+  RAW_LOG_NAME, RUN_EVENTS_NAME, RUN_METADATA_NAME, STARTED_AT_FIELD,
+};
 use rusqlite::types::Value as SqlValue;
 use serde_json::{Map, Value};
 
@@ -28,10 +31,10 @@ use crate::count::Count;
 use crate::ledger::{StoredRecord, UsageLedger, clock_stamp, default_ledger_path};
 use crate::ndjson;
 use crate::run_fields::{
-  CHARLIE_BOT_SOURCE, LiveSessions, Verdict, admitted, as_object, backend_source, backend_verdict, bare_model,
-  cache_write_1h_of_counts, count, is_type, last_result, metadata_read_error, run_id, run_logs_only, run_markers,
-  run_metadata, run_session_ids, session_text, sorted_ids, text_value, thread_row_model, truthy_string, usage_counts,
-  usage_object, verdict_counts,
+  CHARLIE_BOT_SOURCE, LiveSessions, Verdict, admitted, as_object, backend_source, backend_verdict,
+  bare_model, cache_write_1h_of_counts, count, is_type, last_result, metadata_read_error, run_id,
+  run_logs_only, run_markers, run_metadata, run_session_ids, session_text, sorted_ids, text_value,
+  thread_row_model, truthy_string, usage_counts, usage_object, verdict_counts,
 };
 use crate::run_split;
 
@@ -60,11 +63,13 @@ pub fn capture_usage(
       };
       let ops = implementation.ops();
       if ops.logs && ops.read {
-        let count = capture_source(ledger, host, config, source, implementation.as_ref(), &captured)?;
+        let count =
+          capture_source(ledger, host, config, source, implementation.as_ref(), &captured)?;
         written.push((source.name.to_string(), count));
       }
     }
-    let charliebot_count = capture_charliebot(ledger, host, sessions_dir, config, registry, &captured)?;
+    let charliebot_count =
+      capture_charliebot(ledger, host, sessions_dir, config, registry, &captured)?;
     let run_count = capture_runs(ledger, host, sessions_dir, config, registry, &captured)?;
     let count = charliebot_count + run_count;
     written.push((CHARLIE_BOT_SOURCE.to_string(), count));
@@ -112,7 +117,8 @@ pub fn capture_charliebot(
   let mut written = 0;
   for (kind, path, metadata) in charliebot_logs(sessions_dir)? {
     let signature = format!("p2:{}", file_signature(&metadata));
-    let path_text = paths::utf8(&path).ok_or_else(|| anyhow!("path is not valid UTF-8: {}", path.display()))?;
+    let path_text =
+      paths::utf8(&path).ok_or_else(|| anyhow!("path is not valid UTF-8: {}", path.display()))?;
     if captured.get(path_text) == Some(&signature) {
       continue;
     }
@@ -138,9 +144,11 @@ pub fn capture_runs(
   let mut conversations = ConversationRuns::new(sessions_dir);
   let origins = ledger.run_origins(host)?;
   for (path, metadata) in run_logs(sessions_dir)? {
-    let path_text = paths::utf8(&path).ok_or_else(|| anyhow!("path is not valid UTF-8: {}", path.display()))?;
+    let path_text =
+      paths::utf8(&path).ok_or_else(|| anyhow!("path is not valid UTF-8: {}", path.display()))?;
     let stat = file_signature(&metadata);
-    let signature = if captured.get(path_text).is_some_and(|sig| sig.starts_with("p2:")) || !origins.contains(path_text)
+    let signature = if captured.get(path_text).is_some_and(|sig| sig.starts_with("p2:"))
+      || !origins.contains(path_text)
     {
       format!("p2:{stat}")
     } else {
@@ -158,7 +166,15 @@ pub fn capture_runs(
     }
     let records = run_file_records(&path, config, registry, &mut live, &mut conversations, ledger)
       .with_context(|| format!("capturing run {}", run_id(&path).unwrap_or("unknown")))?;
-    written += run_split::record_run_file(ledger, host, &path, path_text, &signature, &records, &clock_stamp())?;
+    written += run_split::record_run_file(
+      ledger,
+      host,
+      &path,
+      path_text,
+      &signature,
+      &records,
+      &clock_stamp(),
+    )?;
   }
   Ok(written)
 }
@@ -177,13 +193,16 @@ pub(crate) fn run_file_records(
   let metadata = run_metadata(path)?;
   let backend = truthy_string(&metadata, "backend")?;
   if let Some(backend) = backend.as_deref()
-    && let Some(calls) = run_split::claude_call_records(ledger, path, &objects, &metadata, backend, config, registry)?
+    && let Some(calls) =
+      run_split::claude_call_records(ledger, path, &objects, &metadata, backend, config, registry)?
   {
     return Ok(calls);
   }
   let record = backend
     .as_deref()
-    .map(|backend| run_record(&objects, &metadata, config, registry, backend, path, (live, conversations)))
+    .map(|backend| {
+      run_record(&objects, &metadata, config, registry, backend, path, (live, conversations))
+    })
     .transpose()?
     .flatten();
   Ok(record.into_iter().collect())
@@ -198,17 +217,21 @@ fn capture_source(
   captured: &BTreeMap<String, String>,
 ) -> anyhow::Result<usize> {
   let mut written = 0;
-  for (path, account) in implementation.logs(config).with_context(|| format!("listing {} usage logs", source.name))? {
-    let path_text = paths::utf8(&path).ok_or_else(|| anyhow!("path is not valid UTF-8: {}", path.display()))?;
+  for (path, account) in
+    implementation.logs(config).with_context(|| format!("listing {} usage logs", source.name))?
+  {
+    let path_text =
+      paths::utf8(&path).ok_or_else(|| anyhow!("path is not valid UTF-8: {}", path.display()))?;
     let metadata = fs::metadata(&path).with_context(|| format!("statting {}", path.display()))?;
     let previous = captured.get(path_text);
     let stat_signature = file_signature(&metadata);
     if previous == Some(&stat_signature) {
       continue;
     }
-    let (signature, records) = implementation
-      .read(&path, &account, previous.map(String::as_str))
-      .with_context(|| format!("reading {} usage log {}", source.name, path.display()))?;
+    let (signature, records) =
+      implementation
+        .read(&path, &account, previous.map(String::as_str))
+        .with_context(|| format!("reading {} usage log {}", source.name, path.display()))?;
     if previous == Some(&signature) && records.is_empty() {
       continue;
     }
@@ -217,7 +240,9 @@ fn capture_source(
   Ok(written)
 }
 
-fn charliebot_logs(sessions_dir: &Path) -> anyhow::Result<Vec<(CharlieLogKind, PathBuf, Metadata)>> {
+fn charliebot_logs(
+  sessions_dir: &Path,
+) -> anyhow::Result<Vec<(CharlieLogKind, PathBuf, Metadata)>> {
   let Some(sessions) = subdirs(sessions_dir)? else {
     return Ok(Vec::new());
   };
@@ -291,7 +316,8 @@ fn subdirs(path: &Path) -> anyhow::Result<Option<Vec<PathBuf>>> {
   let mut dirs = Vec::new();
   for entry in entries {
     let entry = entry.with_context(|| format!("listing {}", path.display()))?;
-    let file_type = entry.file_type().with_context(|| format!("reading entry under {}", path.display()))?;
+    let file_type =
+      entry.file_type().with_context(|| format!("reading entry under {}", path.display()))?;
     if file_type.is_dir() && !file_type.is_symlink() {
       dirs.push(entry.path());
     }
@@ -481,12 +507,16 @@ fn run_record(
             && let Some((previous, previous_objects)) =
               conversations.previous(path, objects, metadata, source, config, registry)?
           {
-            let result = last_result(&previous_objects)?.expect("previous returns a run with a result");
+            let result =
+              last_result(&previous_objects)?.expect("previous returns a run with a result");
             let previous_counts = native_counts(usage_object(result.get("usage"))?, source)?;
             let pairs = counts.iter_mut().zip(previous_counts);
             for (current, prior) in pairs {
               if current.compare(prior).is_lt() {
-                bail!("run {id} has a lower cumulative snapshot than predecessor run {}", run_id(&previous)?);
+                bail!(
+                  "run {id} has a lower cumulative snapshot than predecessor run {}",
+                  run_id(&previous)?
+                );
               }
               *current = current.sub(prior, "cumulative usage")?;
             }
@@ -578,12 +608,16 @@ impl<'a> ConversationRuns<'a> {
       for session in subdirs(self.sessions_dir)?.unwrap_or_default() {
         for run in subdirs(&layout::runs_dir(&session))?.unwrap_or_default() {
           let candidate = run.join(RAW_LOG_NAME);
-          if !run.join(RUN_METADATA_NAME).try_exists()? && run_log_files::stored_metadata(&candidate)?.is_none() {
+          if !run.join(RUN_METADATA_NAME).try_exists()?
+            && run_log_files::stored_metadata(&candidate)?.is_none()
+          {
             continue;
           }
           let meta = run_metadata(&candidate)?;
           let Some(backend) = truthy_string(&meta, "backend")? else { continue };
-          let Some(candidate_source) = backend_source(&backend, config, registry)? else { continue };
+          let Some(candidate_source) = backend_source(&backend, config, registry)? else {
+            continue;
+          };
           if candidate_source.native_scope != NativeScope::Conversation {
             continue;
           }
@@ -627,8 +661,10 @@ impl<'a> ConversationRuns<'a> {
     while index > 0 {
       index -= 1;
       let candidate = runs[index].2.clone();
-      let candidate_objects = ndjson::parse_marker_lines(&candidate, &run_markers())
-        .with_context(|| format!("reading predecessor run {}", run_id(&candidate).unwrap_or("unknown")))?;
+      let candidate_objects =
+        ndjson::parse_marker_lines(&candidate, &run_markers()).with_context(|| {
+          format!("reading predecessor run {}", run_id(&candidate).unwrap_or("unknown"))
+        })?;
       if last_result(&candidate_objects)?.is_some() {
         return Ok(Some((candidate, candidate_objects)));
       }

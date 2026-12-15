@@ -35,6 +35,7 @@ mod shorthand_gloss;
 mod sidebar;
 pub mod status;
 pub mod status_age;
+mod status_holds;
 mod status_patch;
 mod status_record;
 mod taste_delivery;

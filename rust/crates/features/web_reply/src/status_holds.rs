@@ -1,0 +1,81 @@
+//! The hold of one `charliebot web status set`: the set stores only when no check holds it.
+//!
+//! A check holds the set through the lines it prints, and each line names the check and the finding that holds it. A
+//! check whose read finds nothing adds no line, so a read that passes cannot hold the set. A held set always prints at
+//! least one such line: each hold line here, or the FAIL Now lines that `now_claim::check_claims` prints for a claim
+//! without a source.
+
+use crate::now_read::NowFinding;
+
+/// The hold lines of the checks, in print order: each Now finding, then each Waiting on you hold, then each Remaining
+/// hold. The Waiting on you and Remaining holds arrive as lines that already name their check and finding.
+pub(crate) fn hold_lines(now: &[NowFinding], waiting: &[String], remaining: &[String]) -> Vec<String> {
+  now.iter().map(NowFinding::refusal_line).chain(waiting.iter().cloned()).chain(remaining.iter().cloned()).collect()
+}
+
+/// Whether the set stores: no check holds it, and the Now claims have a source.
+pub(crate) fn stores(holds: &[String], claims_have_source: bool) -> bool {
+  holds.is_empty() && claims_have_source
+}
+
+#[cfg(test)]
+mod tests {
+  use serde_json::json;
+
+  use super::*;
+  use crate::ask_rounds;
+  use crate::now_read::NowTest;
+  use crate::remaining_rounds;
+
+  #[test]
+  fn a_remaining_read_that_passes_holds_nothing_and_stores() {
+    let remaining = remaining_rounds::hold_lines(
+      &remaining_rounds::ownership_findings("Remaining: yes.\nOWNERSHIP: none").expect("the answer reads"),
+    );
+    let holds = hold_lines(&[], &[], &remaining);
+
+    assert!(holds.is_empty(), "{holds:?}");
+    assert!(stores(&holds, true));
+  }
+
+  #[test]
+  fn a_waiting_read_that_passes_holds_nothing_and_stores() {
+    let item = json!({"text": "Approve the release"});
+    let waiting = ask_rounds::holds(&item, "CODES: none").expect("the answer reads");
+    let holds = hold_lines(&[], &waiting, &[]);
+
+    assert!(holds.is_empty(), "{holds:?}");
+    assert!(stores(&holds, true));
+  }
+
+  #[test]
+  fn a_remaining_finding_holds_with_a_line_that_names_its_check_and_item() {
+    let remaining = remaining_rounds::hold_lines(
+      &remaining_rounds::ownership_findings("No.\nOWNERSHIP: item 2: the next step belongs to the parent session.")
+        .expect("the answer reads"),
+    );
+    let holds = hold_lines(&[], &[], &remaining);
+
+    assert!(!stores(&holds, true));
+    assert!(holds.iter().any(|line| line.contains("Remaining") && line.contains("item 2")), "{holds:?}");
+  }
+
+  #[test]
+  fn a_waiting_finding_holds_with_a_line_that_names_its_item_and_finding() {
+    let item = json!({"text": "Approve the release"});
+    let waiting = ask_rounds::holds(&item, "CODES: release train").expect("the answer reads");
+    let holds = hold_lines(&[], &waiting, &[]);
+
+    assert!(!stores(&holds, true));
+    assert!(holds.iter().any(|line| line.contains("Approve the release")), "{holds:?}");
+  }
+
+  #[test]
+  fn a_now_finding_holds_with_a_line_that_quotes_it() {
+    let now = [NowFinding { test: NowTest::UserAction, quote: "Pick A or B on the plan page.".to_string() }];
+    let holds = hold_lines(&now, &[], &[]);
+
+    assert!(!stores(&holds, true));
+    assert!(holds[0].contains("Pick A or B on the plan page."), "{holds:?}");
+  }
+}

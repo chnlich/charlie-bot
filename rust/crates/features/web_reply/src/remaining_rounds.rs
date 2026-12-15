@@ -6,8 +6,9 @@
 //! The Remaining cold read answers one `OWNERSHIP:` line for each item that fails the ownership boundary, or one
 //! `OWNERSHIP: none` line. Rounds count per submitted list content: a read records the digest of the list it judged
 //! (`cold_read_record::remaining_read_text`), and the reads of one digest after the turn's last input decide the next
-//! submission. The first and second reads may hold the list. The third submission stores it, and the findings of the
-//! reads stay on their records, as the findings of an ask read do.
+//! submission. A read holds the list only through a finding, an `OWNERSHIP:` line that names a failing item; a read that
+//! passes does not hold it. The first and second reads of one content may hold the list, the third submission stores
+//! it, and the findings of the reads stay on their records, as the findings of an ask read do.
 //!
 //! An answer whose `OWNERSHIP:` lines do not read is a reader-format fault. `read_answer` reads it again within the
 //! reader-fault bound, and the last unreadable read ends the check with the reader-fault error; no verdict is assumed.

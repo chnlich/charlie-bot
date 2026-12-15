@@ -42,6 +42,7 @@ use crate::route_paths::{
   COLD_READ_CHECK_PATH, DIALOG_PATH, REPLY_PATH, REPLY_UNREAD_PATH, STATUS_CONFIRM_PATH, STATUS_PATH,
   STATUS_UNREAD_PATH,
 };
+use crate::status_holds;
 use crate::status_record::{GOAL_FIELD, NOW_FIELD, REMAINING_FIELD, UPDATED_AT_FIELD, WAITING_FIELD};
 use crate::taste_delivery;
 
@@ -377,19 +378,13 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
     println!("Remaining:\nBackend: {backend}\n{answer}\n");
   }
 
-  for finding in &now_reading.findings {
-    println!("{}", finding.refusal_line());
-  }
-  for hold in ask_holds.iter().chain(&remaining_holds) {
+  // A check holds the set only through a line it prints, so a read that finds nothing cannot hold it.
+  let holds = status_holds::hold_lines(&now_reading.findings, &ask_holds, &remaining_holds);
+  for hold in &holds {
     println!("{hold}");
   }
   let claims_have_source = now_claim::check_claims(&session_id, &now_reading.claims)?;
-  if now_reading.findings.is_empty()
-    && claims_have_source
-    && unread.is_empty()
-    && settle.is_empty()
-    && remaining.is_none()
-  {
+  if status_holds::stores(&holds, claims_have_source) {
     let result: Value = client::post_typed(STATUS_PATH, &request, None, &[])?;
     print!("{}", json_out::render(&result, None));
     return Ok(());

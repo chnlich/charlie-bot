@@ -117,7 +117,7 @@ function messagesOf(h) {
   return h.elements.get('messages');
 }
 
-// The catch-up line under the message list: shown while the open's shown list is incomplete.
+// The catch-up hint in the tag row: shown while the open's shown list is incomplete.
 function lineShown(h) {
   return !h.elements.get('catch-up-line').classList.contains('hidden');
 }

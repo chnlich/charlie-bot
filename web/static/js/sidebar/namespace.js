@@ -202,9 +202,10 @@
     return statusPollHolds.some((holds) => holds());
   }
 
-  // The Status view's done boxes are where a person clears a Waiting on you mark. The panel of the open session
-  // reports its box state here, and sidebar/status.js registers the writer that applies it to the waiting fact, so
-  // the shown session's mark follows its boxes at once. Every other page follows the status poll.
+  // The Status view's done boxes are where a person clears a Waiting on you mark, and a sent Reply checks its box too.
+  // The panel of the open session reports its box state here, and sidebar/status.js registers the writer that applies
+  // it to the waiting fact, so the shown session's mark follows its boxes at once. Every other page follows the status
+  // poll.
   const waitingCheckWriters = [];
   function registerWaitingCheckWriter(write) {
     waitingCheckWriters.push(write);

@@ -17,6 +17,7 @@
 // the Status click's undo window and post, and each item's reply box live in chat/status-shortcuts.js. This file draws
 // them through short calls and hands that module its redraw, its status read and its release of a held redraw through
 // StatusShortcuts.wire. A redraw waits while a press on the panel or a reply box's typing holds it (isPanelHeld).
+// An accepted Reply closes its item on the page at once (markRepliedItem), before the status read that follows it.
 (function() {
   const Chat = globalThis.Chat;
 
@@ -369,6 +370,18 @@
       else setHeaderNotice(entry.sessionId, 'Status unknown: ' + err.message);
     }
     if (entry.sessionId !== panelSessionId) refreshSessionStatusPanel();
+    renderPanel();
+  }
+
+  // An accepted Reply closes its item on this page at once: the item reads answered and carries the Reply sent mark, so
+  // its box is checked and the session's sidebar mark drops before the status read that follows the post. That read
+  // replaces this view with the server's status.
+  function markRepliedItem(sessionId, itemId) {
+    if (sessionId !== panelSessionId || !panelStatus) return;
+    const item = panelStatus.waiting.find((candidate) => candidate.item_id === itemId);
+    if (!item) return;
+    item.answered = true;
+    item.sent = {label: 'Reply', at: new Date().toISOString()};
     renderPanel();
   }
 
@@ -791,7 +804,12 @@
     refreshSessionStatusPanel();
   });
 
-  StatusShortcuts.wire({render: renderPanel, refresh: refreshSessionStatusPanel, release: scheduleHeldRedraw});
+  StatusShortcuts.wire({
+    render: renderPanel,
+    refresh: refreshSessionStatusPanel,
+    release: scheduleHeldRedraw,
+    markReplied: markRepliedItem,
+  });
 
   Chat.wire({
     openSessionStatusPanel,

@@ -85,13 +85,13 @@ fn is_panel_row(link: Option<&str>) -> bool {
   login_target_name(link).is_some() || sudo_target_id(link).is_some()
 }
 
-/// Whether a stored list holds a Waiting on you item that no done click answered and that is not a panel row. The
-/// sidebar's mark follows this rule: a login or sudo item is a row of the Status panel, so the sidebar counts none. A
-/// click with another button leaves its item unanswered.
+/// Whether a stored list holds a Waiting on you item that no done or reply click answered and that is not a panel row.
+/// The sidebar's mark follows this rule: a login or sudo item is a row of the Status panel, so the sidebar counts none.
+/// A click with another button leaves its item unanswered.
 pub(crate) fn sidebar_unanswered(items: &[WaitingItem], clicked: &[ClickRecord]) -> bool {
   items.iter().any(|item| {
     !is_panel_row(item.link.as_deref())
-      && !clicked.iter().any(|click| click.is_done() && click.item_id == waiting_id::item_id(item))
+      && !clicked.iter().any(|click| click.closes_item() && click.item_id == waiting_id::item_id(item))
   })
 }
 

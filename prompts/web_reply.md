@@ -73,8 +73,10 @@ Web replies show in the For-you view; the session status is the Status Block of 
   - how the user undoes the choice, in the reader's own everyday words, as `plan-approval SKILL.md` (Don't guess) says.
 - A `[Status · Waiting on you]` message carries the user's clicks. Match each `▸` item id to `charliebot web status show`; an
   unmatched id means asking which item the click meant. `↳ Done` settles only an action, fact or review item and gives no take
-  off or approval; any other item stays, its reason in `context` through a status set. A second `↳` line gives the clicked
-  button's full request. Other answers fall under Action Boundaries in `prompts/master.md`.
+  off or approval; any other item stays, its reason in `context` through a status set. `↳ Reply` closes its item: act on
+  the text below it, then remove the item. When the item still needs the user, store it again with the reason in
+  `context`, which reopens it. A second `↳` line gives the clicked button's full request. Other answers fall under Action
+  Boundaries in `prompts/master.md`.
 
 ## Delivery
 

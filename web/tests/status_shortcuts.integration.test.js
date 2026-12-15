@@ -137,6 +137,8 @@ function pageHtml({mobile, status}) {
   };
   window.fetch = async (url, options = {}) => {
     if (String(url).startsWith('/api/internal/web/status')) {
+      // A check holds the read while window.__holdStatus is set, so the page's state before the read is observable.
+      if (window.__holdStatus) await window.__holdStatus;
       return {ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(status))};
     }
     if (String(url).startsWith('/api/chat/')) {
@@ -581,6 +583,8 @@ test('a reply whose send fails keeps its box open with the text and says why; a 
     await clickButton(page, REPLY_BOX, 'Send');
     await sleep(200);
     assert.equal(await replyText(page), 'Keep me', 'the box is open with its text after an HTTP failure');
+    assert.equal(await page.evaluate('document.querySelector("[data-waiting-item] [data-done-check]").checked'), false,
+      'the item stays open after a failed send');
     assert.equal(await page.evaluate('document.querySelector("[data-shortcut-notice]").textContent'),
       'Not sent: HTTP 500', 'the notice names the failure, as a failed shortcut send does');
 
@@ -600,6 +604,35 @@ test('a reply whose send fails keeps its box open with the text and says why; a 
     const posts = await page.evaluate('window.__posts');
     assert.equal(posts.at(-1).body.content, replyMessage(OWN_REFERENCE, 'Keep me'),
       'the retry sends the same message');
+  });
+});
+
+test('an accepted Reply closes its item on the page before the status read that follows it', async () => {
+  await withStatusPanel(async (page) => {
+    await openReplyBox(page);
+    await typeReply(page, 'Yes, take it');
+    await page.evaluate(`(() => {
+      window.__holdStatus = new Promise((release) => { window.__releaseStatus = release; });
+    })()`);
+    await clickButton(page, REPLY_BOX, 'Send');
+    await sleep(200);
+    assert.equal(await page.evaluate('window.__posts.length'), 1, 'the reply posts');
+
+    const box = 'document.querySelector("[data-waiting-item] [data-done-check]")';
+    assert.equal(await page.evaluate(`${box}.checked`), true, 'the box is checked before the next status read');
+    assert.equal(await page.evaluate(`${box}.disabled`), true, 'the box is disabled before the next status read');
+    assert.equal(await page.evaluate('document.querySelector("[data-sent-mark]").textContent'),
+      'Reply sent · just now', 'the item carries the Reply sent mark');
+    assert.equal(await buttonState(page, ITEM_BUTTONS, 'Reply'), null, 'the sent mark replaces the Reply button');
+
+    // The server's read then answers the item closed, and the release lets that read through.
+    await page.evaluate(`status.web_status.waiting[0].answered = true;
+      status.web_status.waiting[0].sent = {label: 'Reply', at: new Date().toISOString()};
+      window.__holdStatus = null; window.__releaseStatus()`);
+    await sleep(200);
+    assert.equal(await page.evaluate(`${box}.checked`), true, 'the status read that follows keeps the item closed');
+    assert.equal(await page.evaluate('document.querySelector("[data-sent-mark]").textContent'),
+      'Reply sent · just now', 'the read keeps the Reply sent mark');
   });
 });
 

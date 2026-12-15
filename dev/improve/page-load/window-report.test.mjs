@@ -14,6 +14,10 @@ const REPORT = fileURLToPath(new URL('./window-report.mjs', import.meta.url));
 const CREDENTIAL = 'SYNTHETIC-CREDENTIAL';
 const FETCH_LIST = [`/api/concurrency/now?access_token=${CREDENTIAL}`, '/api/cron/tasks', '/app.js'];
 const SWAPPED_FETCH_LIST = [FETCH_LIST[1], FETCH_LIST[0], FETCH_LIST[2]];
+// Acceptance 1's lists keep the page document, FETCH_LIST[0], first, except where a case moves it.
+const ORDER_ONLY_FETCH_LIST = [FETCH_LIST[0], FETCH_LIST[2], FETCH_LIST[1]];
+const DUPLICATED_FETCH_LIST = [FETCH_LIST[0], FETCH_LIST[1], FETCH_LIST[1]];
+const MISSING_FETCH_LIST = [FETCH_LIST[0], FETCH_LIST[1]];
 
 const rep = (interval_ms, bytes) => ({ interval_ms, bytes });
 
@@ -46,12 +50,39 @@ function runCompare(origin, patched) {
 
 const failLines = (stdout) => stdout.split('\n').filter((line) => line.startsWith('FAIL '));
 
-test('acceptance 1: a pair that differs only in the order of two chat fetches fails chat.fetch_list', () => {
+test('acceptance 1a: an order-only swap of two chat fetches, with the document first, passes chat.fetch_list', () => {
+  const result = runCompare(pageloads(), pageloads({ chatFetch: ORDER_ONLY_FETCH_LIST }));
+
+  assert.equal(result.stderr, '');
+  assert.equal(result.status, 0);
+  assert.deepEqual(failLines(result.stdout), []);
+});
+
+test('acceptance 1b: one chat request duplicated and another missing, at equal length, fails chat.fetch_list', () => {
+  const result = runCompare(pageloads(), pageloads({ chatFetch: DUPLICATED_FETCH_LIST }));
+
+  assert.equal(result.stderr, '');
+  assert.notEqual(result.status, 0);
+  assert.deepEqual(failLines(result.stdout), ['FAIL chat.fetch_list requests differ as a multiset; lengths 3 and 3']);
+  assert.doesNotMatch(result.stdout, /first differs at position/);
+  assert.doesNotMatch(result.stdout, new RegExp(CREDENTIAL));
+});
+
+test('acceptance 1c: a chat request missing on one side fails chat.fetch_list', () => {
+  const result = runCompare(pageloads(), pageloads({ chatFetch: MISSING_FETCH_LIST }));
+
+  assert.equal(result.stderr, '');
+  assert.notEqual(result.status, 0);
+  assert.deepEqual(failLines(result.stdout), ['FAIL chat.fetch_list requests differ as a multiset; lengths 3 and 2']);
+  assert.doesNotMatch(result.stdout, new RegExp(CREDENTIAL));
+});
+
+test('acceptance 1d: a swap that moves the document off the first position fails chat.fetch_list', () => {
   const result = runCompare(pageloads(), pageloads({ chatFetch: SWAPPED_FETCH_LIST }));
 
   assert.equal(result.stderr, '');
   assert.notEqual(result.status, 0);
-  assert.deepEqual(failLines(result.stdout), ['FAIL chat.fetch_list first differs at position 0; lengths 3 and 3']);
+  assert.deepEqual(failLines(result.stdout), ['FAIL chat.fetch_list document is not first; lengths 3 and 3']);
   assert.doesNotMatch(result.stdout, new RegExp(CREDENTIAL));
   assert.doesNotMatch(result.stdout, /\/api\//);
 });

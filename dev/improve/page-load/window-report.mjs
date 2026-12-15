@@ -3,10 +3,12 @@
 //     prints the medians of interval_ms per row (page.kind) and the slow-repeat count: the repeat rows' loads whose
 //     interval_ms is in the 5 to 6 s mode, out of all repeat loads.
 //   node window-report.mjs compare <origin pageloads.json> <patched pageloads.json>
-//     acceptance test 3: the fetch lists and each row's per-load bytes must be equal, and the patched output must hold
-//     no code_block_transient key (the switch is off). Every check runs. Each failing check prints one FAIL line with
-//     its name, the first position at which its two lists differ, and the two list lengths; no list value is printed.
-//     The check names are pages, rows, <page>.fetch_list, <page>.<kind>.bytes and code_block_transient.
+//     acceptance test 3: each page's fetch list must match as a multiset, with the page document first on both sides
+//     (the order of concurrent requests is not compared), each row's per-load bytes must be equal, and the patched
+//     output must hold no code_block_transient key (the switch is off). Every check runs. A fetch-list failure prints
+//     either "requests differ as a multiset" or "document is not first", with both list lengths. Every other failing
+//     check prints its name, the first position at which its two lists differ, and the two list lengths. No list value
+//     is printed. The check names are pages, rows, <page>.fetch_list, <page>.<kind>.bytes and code_block_transient.
 //     Exit 1 when any check fails, 0 when none does.
 import fs from 'node:fs';
 
@@ -50,6 +52,9 @@ function findKey(node, key, path = '$') {
   return null;
 }
 
+// A list's length in a FAIL line, or "absent" for a list that the page lacks on one side.
+const lengthOf = (list) => (list === undefined ? 'absent' : list.length);
+
 // One failing check's FAIL line: its name, the first position at which its two lists differ (the shorter length when
 // one list is a prefix of the other), and the two lengths. A list passed as undefined counts as empty for the position
 // and prints as absent. No list value is printed.
@@ -64,8 +69,28 @@ function failureOf(name, origin, patched) {
       break;
     }
   }
-  const length = (list) => (list === undefined ? 'absent' : list.length);
-  return `FAIL ${name} first differs at position ${position}; lengths ${length(origin)} and ${length(patched)}`;
+  return `FAIL ${name} first differs at position ${position}; lengths ${lengthOf(origin)} and ${lengthOf(patched)}`;
+}
+
+// Two fetch lists match as multisets: the same length, and the same items once each list is sorted. Order is not
+// compared, so two concurrent requests may arrive in either order.
+function sameMultiset(a, b) {
+  return a.length === b.length && JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
+}
+
+// The FAIL lines of one page's fetch list. The first item of a fetch list is the page document, which must be first on
+// both sides; that check gets its own line, apart from the multiset line. A list present on one side only fails with
+// the multiset line, its lengths naming the missing list as absent. A list absent on both sides passes, as before.
+function fetchListFailures(name, origin, patched) {
+  const counts = `lengths ${lengthOf(origin)} and ${lengthOf(patched)}`;
+  const multisetLine = `FAIL ${name} requests differ as a multiset; ${counts}`;
+  if (origin === undefined || patched === undefined) return origin === patched ? [] : [multisetLine];
+  const lines = [];
+  if (!sameMultiset(origin, patched)) lines.push(multisetLine);
+  if (JSON.stringify(origin[0]) !== JSON.stringify(patched[0])) {
+    lines.push(`FAIL ${name} document is not first; ${counts}`);
+  }
+  return lines;
 }
 
 if (mode === 'summary') {
@@ -94,11 +119,8 @@ if (mode === 'summary') {
     failures.push(failureOf('pages', Object.keys(origin.pages), Object.keys(patched.pages)));
   }
   for (const page of Object.keys(origin.pages)) {
-    const a = JSON.stringify(origin.pages[page].fetch_list);
-    const b = JSON.stringify(patched.pages[page]?.fetch_list);
-    if (a !== b) {
-      failures.push(failureOf(`${page}.fetch_list`, origin.pages[page].fetch_list, patched.pages[page]?.fetch_list));
-    }
+    const name = `${page}.fetch_list`;
+    failures.push(...fetchListFailures(name, origin.pages[page].fetch_list, patched.pages[page]?.fetch_list));
   }
   const rowsOrigin = rowsOf(origin);
   const rowsPatched = rowsOf(patched);

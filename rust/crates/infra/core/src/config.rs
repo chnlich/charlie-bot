@@ -22,6 +22,7 @@ use serde_yaml::{Mapping, Value};
 
 use crate::accounts::{ACCOUNTS_SECTION_KEY, AccountsConfig, check_accounts, parse_accounts};
 use crate::linear_config::{LINEAR_KEY, LinearConfig};
+pub use crate::remote_run_config::{REMOTE_RUN_KEY, RemoteRunConfig};
 use crate::repo_root::{CONFIG_EXAMPLE_FILE_NAME, CONFIGS_DIR_NAME};
 use crate::ui_config::check_ui;
 use crate::{paths, text_repr};
@@ -105,7 +106,6 @@ pub const PATHS_KEY: &str = "paths";
 pub const BACKENDS_KEY: &str = "backends";
 pub const UI_KEY: &str = "ui";
 pub const TELEGRAM_KEY: &str = "telegram";
-pub const REMOTE_RUN_KEY: &str = "remote_run";
 pub const GITHUB_KEY: &str = "github";
 
 /// The top-level names `CharlieBotConfig` declares as fields.
@@ -368,32 +368,6 @@ impl ServerConfig {
       "public_url": self.public_url,
     })
   }
-}
-
-/// `remote_run:` section: the build hosts that `dev/remote-run` sends runs to, in the order a run tries them, and the
-/// state directory it uses there. A top-level section, not `server:` keys, because a live release refuses unknown
-/// `server:` keys: a host sets this section while the previous release still runs. The runner and the local work
-/// guard's refusal read these keys on each run, so an edit reaches the next run without a server restart.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct RemoteRunConfig {
-  /// The ssh aliases of the build hosts, as `~/.ssh/config` names them. It has no default: until the host lists one,
-  /// the runner stops with exit 2 and names this key. A run uses the first host that answers its check.
-  #[serde(default)]
-  pub hosts: Vec<String>,
-  /// The runner's state directory on each build host, relative to its home.
-  #[serde(default = "default_remote_base")]
-  pub remote_base: String,
-}
-
-impl Default for RemoteRunConfig {
-  fn default() -> Self {
-    Self { hosts: Vec::new(), remote_base: default_remote_base() }
-  }
-}
-
-fn default_remote_base() -> String {
-  "scripts/remote-run".to_string()
 }
 
 // The schema defaults of `ServerConfig`.
@@ -1915,7 +1889,11 @@ mod tests {
     assert!(cfg.server.enable_offline_shell);
     assert_eq!(
       cfg.remote_run,
-      RemoteRunConfig { hosts: Vec::new(), remote_base: "scripts/remote-run".to_string() }
+      RemoteRunConfig {
+        hosts: Vec::new(),
+        min_free_gib: 100,
+        remote_base: "scripts/remote-run".to_string(),
+      }
     );
     assert_eq!(member_ids(cfg.backends.pool("pool").unwrap()), ["claude-fable"]);
     let option = cfg.get_backend_option("claude-fable").unwrap();
@@ -1953,13 +1931,6 @@ mod tests {
     assert!(!cfg.server.enable_local_work_guard);
     assert_eq!(cfg.remote_run.hosts, ["build-a", "build-b"]);
     assert_eq!(cfg.remote_run.remote_base, "scripts/remote-run");
-  }
-
-  #[test]
-  fn an_unknown_remote_run_key_names_the_section() {
-    let home = home_with("remote_run:\n  base: scripts/remote-run\nvoice: {}\n");
-    let error = load(&home).unwrap_err().to_string();
-    assert!(error.contains("remote_run") && error.contains("unknown field"), "{error}");
   }
 
   #[test]

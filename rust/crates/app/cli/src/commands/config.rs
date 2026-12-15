@@ -12,7 +12,7 @@
 //! mappings and models as compact JSON — so a caller can substitute `$(charliebot config get <key>)` into a command.
 //! Diagnostics go to stderr: an unknown key exits 2, an unset (null) value exits 1. The nested keys the command
 //! reads are `server.public_url`, the local work guard's `server.enable_local_work_guard`, the runner's
-//! `remote_run.hosts` and `remote_run.remote_base`, and the delegate preflight's
+//! `remote_run.hosts`, `remote_run.min_free_gib` and `remote_run.remote_base`, and the delegate preflight's
 //! `delegate.origin_reading_entries`.
 
 use std::ffi::OsString;
@@ -119,6 +119,7 @@ const DEFAULT_HOME_KEY: &str = "default_charliebot_home";
 const PUBLIC_URL_KEY: &str = "server.public_url";
 const GUARD_SWITCH_KEY: &str = "server.enable_local_work_guard";
 const RUNNER_HOSTS_KEY: &str = "remote_run.hosts";
+const RUNNER_MIN_FREE_KEY: &str = "remote_run.min_free_gib";
 const RUNNER_BASE_KEY: &str = "remote_run.remote_base";
 
 /// True for a top-level field, a registered section, the default-home fact, or one of the nested keys.
@@ -127,6 +128,7 @@ fn known_key(key: &str, registry: &RuntimeHooks) -> bool {
     || key == PUBLIC_URL_KEY
     || key == GUARD_SWITCH_KEY
     || key == RUNNER_HOSTS_KEY
+    || key == RUNNER_MIN_FREE_KEY
     || key == RUNNER_BASE_KEY
     || key == ORIGIN_READING_ENTRIES_KEY
     || config::TOP_LEVEL_CONFIG_FIELD_NAMES.contains(&key)
@@ -165,6 +167,7 @@ fn value(key: &str, cfg: &CharlieBotConfig, registry: &RuntimeHooks) -> Result<O
     GUARD_SWITCH_KEY => Rendered::Scalar(cfg.server.enable_local_work_guard.to_string()),
     config::REMOTE_RUN_KEY => Rendered::Json(serialize_section(&cfg.remote_run)?),
     RUNNER_HOSTS_KEY => host_lines_or_null(&cfg.remote_run.hosts),
+    RUNNER_MIN_FREE_KEY => Rendered::Scalar(cfg.remote_run.min_free_gib.to_string()),
     RUNNER_BASE_KEY => Rendered::Scalar(cfg.remote_run.remote_base.clone()),
     ORIGIN_READING_ENTRIES_KEY => {
       Rendered::Json(json!(cfg.section::<DelegateConfig>(DELEGATE_CONFIG_SECTION).origin_reading_entries))
@@ -370,9 +373,16 @@ mod tests {
       get("remote_run.remote_base", &cfg, &registry).expect("the default base prints"),
       "scripts/remote-run\n",
     );
+    assert_eq!(get("remote_run.min_free_gib", &cfg, &registry).expect("the default floor prints"), "100\n");
+    let set = "remote_run:\n  hosts: [build-a]\n  min_free_gib: 250\n";
+    let (_set_home, set_registry, set_cfg) = load_yaml(set);
+    assert_eq!(get("remote_run.min_free_gib", &set_cfg, &set_registry).expect("the set floor prints"), "250\n");
     let printed: Value =
       serde_json::from_str(get("remote_run", &cfg, &registry).expect("the section prints").trim_end()).unwrap();
-    assert_eq!(printed, json!({ "hosts": ["build-a", "build-b"], "remote_base": "scripts/remote-run" }));
+    assert_eq!(
+      printed,
+      json!({ "hosts": ["build-a", "build-b"], "min_free_gib": 100, "remote_base": "scripts/remote-run" })
+    );
     let unset = "server:\n  enable_local_work_guard: false\n";
     let (_unset_home, unset_registry, unset_cfg) = load_yaml(unset);
     let failure = get("remote_run.hosts", &unset_cfg, &unset_registry).expect_err("an empty host list is null");

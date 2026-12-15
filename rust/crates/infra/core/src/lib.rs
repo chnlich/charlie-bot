@@ -43,6 +43,7 @@ pub mod providers;
 pub mod proxy_env;
 pub mod regex_classes;
 pub mod release_start;
+pub mod remote_run_config;
 pub mod reply;
 pub mod repo_root;
 pub mod run_kind;

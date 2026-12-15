@@ -60,6 +60,8 @@ missing, follow the usual stranded-commit recovery: cherry-pick it from the loca
 - Each delegation carries one task. Never put improve-loop revert or keep-only-report rules in a delegate prompt: the worker's change is the artifact regardless of outcome, so failed attempts still commit.
 - Do not push worker-side rules for failures that master can recover after the fact (for example, a stranded local commit that master can cherry-pick). Fix the master-side recovery path, and keep delegation prompts focused on the deliverable.
 - Surface file-op failures. When a worker meets a failure on a command that touches real data (`cp -r`, `mv`, `rm`, `rsync`, a directory rename), it stops and asks the user before it retries, switches strategy, or works around the failure. The T0 deletion rule in the memory store's `rulings` topic is the floor; this extends it to every non-trivial file op on persisted data (model reports, checkpoints, eval npz files, datasets).
+- A worker's blocked report ends its task and archives it, so a brief does not ask the worker to pause for a later wake.
+- Work that continues after a blocked report is a new task, dispatched from the task branch that carries the commits already made.
 
 ### Delegation spec format
 
@@ -226,7 +228,10 @@ The web terminal keeps tmux mouse mode on. tmux-side selection preserves logical
 
 ## Repo-to-Host Content Split
 
-- The ownership cut comes first. A repository whose only user is the user (charlie-bot) keeps its agent machinery in that repository. A repository with other users keeps none there: the machinery lives in the profile home, and host files point into the repository (the category rule in `prompts/master.md`).
+- The ownership cut comes first. A repository whose only user is the user (charlie-bot) keeps its agent machinery in that repository. A repository with other users keeps none there: the machinery lives in the profile home (`$CHARLIEBOT_HOME`), and host files point into the repository.
+- The agent machinery of a repository is everything that equips an agent to work on it: procedures and scripts (improve kits, round scripts, landing rules); the hosts where agents build and test, and the notices about those hosts' resources; CharlieBot configuration keys and profile paths.
+- The host rules name the repositories whose only user is the user, in the Action approval boundaries entry of `$CHARLIEBOT_HOME/memory/entries/workflow/`. A repository the host rules do not name has other users. Read the host rules before placing agent machinery in a repository.
+- Before publishing host content to a repository with other users, scan it for personal absolute paths and usernames, internal infrastructure names, and session-derived material that identifies a real person.
 - In a repository whose only user is the user, the repo-to-host invariant cuts by evolution. Evolving bodies stay in the repo behind pointers, while non-evolving entry skeletons (name, cron, timezone, prompt_file) may be seeded once into host files.
 - Seeding runs on each server start. It writes each default cron entry whose host file is missing and leaves every existing host file unchanged. It seeds from `configs/cron.default.yaml` only when the host config holds every backend id that file names.
 - A cron task file names no task-level backend. The bound session's backend runs the session's own turns, each round that the session starts with `charliebot delegate --bound-task`, and each `steps` step that names no `backend` of its own. Both steps of a `distinct_backend_from` pair carry their own `backend`, and the loader refuses a pair step without one. A pair whose two steps resolve to the same model stops its firing before the second step.

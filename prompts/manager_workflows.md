@@ -20,7 +20,8 @@ Start from a stateless form: an external store with concurrency control holds st
 explicit user approval and a stated reason; the plan names each piece.
 
 - For a platform change, describe the end state first, then the migration. Survey industry and open-source solutions first.
-- Core first; defer non-core work, such as internal security hardening, to a task the user raises.
+- Core first; defer non-core work, such as internal security hardening, to a task the user raises. When an outside party can
+  reach a leaked credential, rotate it at once.
 - Reuse an existing name, setting, record, or interface that serves; carry only the parts the user's method names.
 - Build the stated method in its simplest form; each addition names the requirement it serves.
 - A departure from the stated method is a divergence: the understanding page quotes the method and gives the reason. Only the
@@ -30,7 +31,8 @@ explicit user approval and a stated reason; the plan names each piece.
 ## Delegation
 
 Delegate every repository change; `charliebot delegate --help` gives the spec. A task that
-explains, measures, or reviews a deliverable names its URL and head revision, and lists its local path under Source Files.
+explains, measures, or reviews a deliverable names its URL and head revision, lists its local path under Source Files, and
+waits until the deliverable exists.
 
 ## Improve Loop
 

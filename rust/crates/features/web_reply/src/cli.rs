@@ -76,6 +76,7 @@ enum StatusCommand {
   /// before storing the status
   ///
   /// A held set exits 3 and stores nothing: revise each finding it prints, then submit the file again.
+  /// An ownership-held Remaining list stores on its third submission.
   Set(StatusSetArgs),
   /// Confirm that the stored status needs no change
   Confirm,

@@ -78,6 +78,14 @@ pub enum LinkMatch {
   Fail,
 }
 
+/// How an attempt's login came to its check: by the approval the attempt gave, or already signed in, so the check ran with
+/// no approval. It is held in memory and never stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttemptKind {
+  Approval,
+  SignedIn,
+}
+
 /// The last attempt of a login, as it ended.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttemptRecord {
@@ -245,18 +253,20 @@ pub fn clear_broken(state: &mut State, name: &str) -> anyhow::Result<()> {
 
 /// A finished attempt: its record, and the status its outcome leaves the login with. A host-bound login's
 /// status follows its outcome only when the start failed or the login approved again. Its availability
-/// stays the host's. A replaced attempt records nothing: the attempt that replaced it records its own. A concurrent
-/// wait records nothing either, so the stored record keeps the attempt the user last saw.
+/// stays the host's, except that a failed check of a login that was already signed in breaks it: the check is then the
+/// only verdict on that login. A replaced attempt records nothing: the attempt that replaced it records its own. A
+/// concurrent wait records nothing either, so the stored record keeps the attempt the user last saw.
 pub async fn record_attempt(
   state_path: &Path,
   name: &str,
   bound: bool,
   attempt: &AttemptRecord,
+  kind: AttemptKind,
 ) -> anyhow::Result<()> {
   if matches!(attempt.outcome, Outcome::Replaced | Outcome::ConcurrentWait) {
     return Ok(());
   }
-  let check = attempt_check(attempt, bound)?;
+  let check = attempt_check(attempt, bound, kind)?;
   update_login(state_path, name, |record| {
     record.last_attempt = Some(attempt.clone());
     if let Some((status, detail)) = check {
@@ -275,9 +285,13 @@ pub async fn record_attempt(
 fn attempt_check(
   attempt: &AttemptRecord,
   bound: bool,
+  kind: AttemptKind,
 ) -> anyhow::Result<Option<(Option<LoginStatus>, String)>> {
   Ok(match attempt.outcome {
     Outcome::Replaced | Outcome::ConcurrentWait | Outcome::LoginFailed | Outcome::HoldLimit => None,
+    Outcome::ReadbackFailed if bound && kind == AttemptKind::SignedIn => {
+      Some((Some(LoginStatus::Broken), attempt.readback_output.clone()))
+    }
     Outcome::ReadbackFailed if bound => None,
     Outcome::Approved if bound => Some((None, attempt.readback_output.clone())),
     Outcome::Approved | Outcome::ReadbackFailed => {

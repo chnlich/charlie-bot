@@ -4,7 +4,8 @@
 //!
 //! - A *login* is one `host_auth.browser_logins` entry.
 //! - An *attempt* is one login process started by one click, from the click until its outcome is recorded. The check
-//!   that follows an approval is part of the attempt.
+//!   that follows an approval is part of the attempt. A login that exits 0 without printing a link is already signed
+//!   in when that same check passes, and it is the attempt's check too (`without_link`).
 //! - A *readback* is a login's check command. It exits 0 while the login is valid. A login bound to a host checks with
 //!   the single-host probe instead, so its readback is that probe.
 //!
@@ -16,21 +17,17 @@
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::io::ErrorKind;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
-use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use charliebot_core::proc_status;
 use charliebot_services::host_row::READBACK_TIMEOUT_SEC;
 use regex::Regex;
-use tokio::io::unix::AsyncFd;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, Interest, ReadBuf};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
-use tokio::process::{Child, ChildStdin, ChildStdout};
+use tokio::process::{Child, ChildStdin};
 use tokio::sync::watch;
 use tokio::sync::watch::{Receiver, Sender};
 use tokio::task::JoinHandle;
@@ -38,14 +35,20 @@ use tokio::task::JoinHandle;
 use crate::config::BrowserLoginConfig;
 use crate::host_auth;
 use crate::link_probe::{self, ProbeSlot};
-use crate::login_state::{self, AttemptRecord, LinkMatch, Outcome};
+use crate::login_state::{self, AttemptKind, AttemptRecord, LinkMatch, Outcome};
 use crate::process_tree::{self, ROUTE_ERROR_PREFIX};
 use crate::readback_rule::{self, RuleFacts};
 use crate::readback_sandbox::{self, Readback, Report};
 use crate::readback_watch::{self, CONCURRENT_WAIT_PREFIX};
 use crate::terminal_controls::strip_control_sequences;
 use crate::timestamps::{self, isoformat};
+use pty::{OutputSource, PtyMaster, spawn_pty, text_of};
 use time::OffsetDateTime;
+
+mod pty;
+#[cfg(test)]
+mod signed_in_tests;
+mod without_link;
 
 /// The approval link must print within this many seconds of the click. The AWS CLI prints it after at most two
 /// requests, so a longer wait means the network or the config is broken.
@@ -97,6 +100,13 @@ pub enum InputRefused {
   Write(io::Error),
 }
 
+/// What a start gives its click: the approval link to redirect to, or the answer that the login is already signed in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartAnswer {
+  Link(String),
+  SignedIn,
+}
+
 /// The state the link watch of one attempt carries.
 #[derive(Debug, Clone)]
 enum LinkState {
@@ -104,6 +114,8 @@ enum LinkState {
   Pending,
   /// The link was found. Every joined click redirects to it.
   Link(String),
+  /// The login is already signed in: it gave no link, and its check passed. Every joined click answers that.
+  SignedIn,
   /// The start gave no link. Every click that waited on it answers with this failure.
   Failed(StartFailed),
 }
@@ -171,6 +183,8 @@ struct AttemptCore {
   child_pid: Option<u32>,
   /// The link watch of this start: the approval link, or the 502 body. Every click of this start awaits it.
   link: Sender<LinkState>,
+  /// How the login came to its check: by the approval this attempt gave, or already signed in. Kept in memory only.
+  kind: AttemptKind,
   approval_url_matcher: Regex,
   user_code_matcher: Option<Regex>,
 }
@@ -192,6 +206,7 @@ impl AttemptCore {
       input: None,
       input_submitted: false,
       child_pid: None,
+      kind: AttemptKind::Approval,
       link,
       approval_url_matcher: Regex::new(&login.approval_url_pattern)
         .expect("the config validated the approval-url pattern"),
@@ -285,11 +300,13 @@ pub fn live_attempt(name: &str) -> Option<LiveAttempt> {
   })
 }
 
-/// `start_login`: start an attempt of *login* and return its approval link. A click during a start joins that start,
-/// while a click on a live attempt ends it with the outcome REPLACED. A live attempt holds its login's slot.
+/// `start_login`: start an attempt of *login* and return its answer: the approval link, or that the login is already
+/// signed in. A click during a start joins that start, while a click on a live attempt ends it with the outcome
+/// REPLACED. A live attempt holds its login's slot.
 ///
 /// The attempt is registered before the first await, so a click that arrives while this start waits joins it rather
-/// than starting a second process. Fails with the 502 body when the login gives no link or its state path is invalid.
+/// than starting a second process. Fails with the 502 body when the login gives no link and is not signed in, when its
+/// check fails, or when its state path is invalid.
 ///
 /// A login with `use_pty` runs its command under a pseudo-terminal in a new session, so a keyboard-interactive prompt
 /// reaches that terminal rather than the server's. Such a login may name an `enter_after_pattern`, which writes one
@@ -299,7 +316,7 @@ pub async fn start_login(
   login: &BrowserLoginConfig,
   logins: &[BrowserLoginConfig],
   tailscale_hosts: &[String],
-) -> Result<String, StartFailed> {
+) -> Result<StartAnswer, StartFailed> {
   let state = host_auth::default_state_path().map_err(|error| {
     StartFailed::Failed(format!("could not resolve the host-auth state path: {error}"))
   })?;
@@ -313,7 +330,7 @@ pub async fn start_login(
 async fn start_login_with_paths(
   login: &BrowserLoginConfig,
   paths: AttemptPaths,
-) -> Result<String, StartFailed> {
+) -> Result<StartAnswer, StartFailed> {
   let mut link = match claim_slot(login, paths)? {
     Slot::Join(link) => link,
     Slot::Started { link, replaced } => {
@@ -354,10 +371,11 @@ fn claim_slot(login: &BrowserLoginConfig, paths: AttemptPaths) -> Result<Slot, S
 }
 
 /// The link watch's answer to a waiting click: the link, or the 502 body of a start that gave none.
-async fn await_link(link: &mut Receiver<LinkState>) -> Result<String, StartFailed> {
+async fn await_link(link: &mut Receiver<LinkState>) -> Result<StartAnswer, StartFailed> {
   loop {
     match link.borrow_and_update().clone() {
-      LinkState::Link(url) => return Ok(url),
+      LinkState::Link(url) => return Ok(StartAnswer::Link(url)),
+      LinkState::SignedIn => return Ok(StartAnswer::SignedIn),
       LinkState::Failed(failure) => return Err(failure),
       LinkState::Pending => {}
     }
@@ -532,12 +550,13 @@ async fn drive(core: Arc<Mutex<AttemptCore>>) {
     tracing::warn!(error = %error, login = %login, "browser_login_driver_failed");
     abandon(&core);
   }
-  let (paths, name, bound, record) = {
+  let (paths, name, bound, kind, record) = {
     let state = core.lock().expect("the attempt record lock is never poisoned");
-    (state.paths.clone(), state.login.name.clone(), state.login.host.is_some(), state.record())
+    let bound = state.login.host.is_some();
+    (state.paths.clone(), state.login.name.clone(), bound, state.kind, state.record())
   };
   let record = record.expect("a driver that returns has recorded its outcome");
-  if let Err(error) = login_state::record_attempt(&paths.state, &name, bound, &record).await {
+  if let Err(error) = login_state::record_attempt(&paths.state, &name, bound, &record, kind).await {
     tracing::error!(error = %format!("{error:#}"), login = %name, "browser_login_attempt_record_failed");
   }
   // The live slot is released after the record is written, so a status poll that sees no attempt in progress reads the
@@ -570,19 +589,24 @@ async fn run_attempt(core: &Arc<Mutex<AttemptCore>>) -> io::Result<()> {
   record_child(core, child.id());
   tracing::info!(login = %login.name, "browser_login_started");
 
-  let Some(link) = read_until_link(core, &mut output).await? else {
+  let deadline = tokio::time::Instant::now() + Duration::from_secs(START_TIMEOUT_SEC);
+  let Some(link) = read_until_link(core, &mut output, deadline).await? else {
     let concurrent = output.sees_concurrent_wait();
-    child.start_kill().expect("a spawned child that has not been reaped takes the kill");
-    let login_exit =
-      proc_status::code_of(child.wait().await?).expect("an exit status has a code or a signal");
-    let failure = {
+    let exit = without_link::finish(&mut child, deadline, concurrent).await?;
+    {
       let mut state = core.lock().expect("the attempt record lock is never poisoned");
-      state.login_exit = Some(login_exit);
+      state.login_exit = Some(exit.code);
       state.child_pid = None;
-      if concurrent && login_exit != 0 {
+    }
+    if exit.signed_in {
+      return signed_in(core).await;
+    }
+    let failure = {
+      let state = core.lock().expect("the attempt record lock is never poisoned");
+      if concurrent && exit.code != 0 {
         StartFailed::ConcurrentWait
       } else {
-        StartFailed::Failed(failure_text(login_exit, &state.output))
+        StartFailed::Failed(failure_text(exit.code, &state.output))
       }
     };
     fail_start(core, failure);
@@ -599,6 +623,25 @@ async fn run_attempt(core: &Arc<Mutex<AttemptCore>>) -> io::Result<()> {
   tracing::info!(login = %name, "browser_login_link_found");
   record_link_pass(core).await;
   hold(core, &mut child, &mut output).await
+}
+
+/// The check of a login that is already signed in. Its result answers every click that waits on the start: the login is
+/// signed in when the check passes, and the check's output is the 502 body when it fails. The watch stays pending until
+/// then, so a click that arrives during the check joins this start.
+async fn signed_in(core: &Arc<Mutex<AttemptCore>>) -> io::Result<()> {
+  core.lock().expect("the attempt record lock is never poisoned").kind = AttemptKind::SignedIn;
+  read_back(core).await?;
+  let answer = {
+    let state = core.lock().expect("the attempt record lock is never poisoned");
+    if state.outcome == Some(Outcome::Approved) {
+      LinkState::SignedIn
+    } else {
+      LinkState::Failed(StartFailed::Failed(state.readback_output.clone()))
+    }
+  };
+  // A click that joined the start awaits the watch. With no click waiting, nobody reads the answer.
+  let _ = core.lock().expect("the attempt record lock is never poisoned").link.send(answer);
+  Ok(())
 }
 
 /// The link a started attempt printed, recorded as a pass: an earlier link-probe failure does not outlive a start that
@@ -622,8 +665,8 @@ async fn record_link_pass(core: &Arc<Mutex<AttemptCore>>) {
 async fn read_until_link(
   core: &Arc<Mutex<AttemptCore>>,
   output: &mut LoginReader,
+  deadline: tokio::time::Instant,
 ) -> io::Result<Option<String>> {
-  let deadline = tokio::time::Instant::now() + Duration::from_secs(START_TIMEOUT_SEC);
   let mut link: Option<String> = None;
   loop {
     let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -729,13 +772,14 @@ async fn record_approval(core: &Arc<Mutex<AttemptCore>>) {
 /// The check that follows an approval: the single-host probe for a host-bound login, else the login's readback. Its
 /// result is the attempt's readback, and an approved login whose check passes is approved.
 async fn read_back(core: &Arc<Mutex<AttemptCore>>) -> io::Result<()> {
-  let (login, paths) = {
+  let (login, paths, kind) = {
     let mut state = core.lock().expect("the attempt record lock is never poisoned");
     state.phase = Phase::ReadingBack;
-    (state.login.clone(), state.paths.clone())
+    (state.login.clone(), state.paths.clone(), state.kind)
   };
   let (readback_exit, readback_output) = match &login.host {
-    Some(alias) => probe_bound_host(&paths, &login, alias).await,
+    // A login already signed in keeps its approval time: its check is no new approval.
+    Some(alias) => probe_bound_host(&paths, &login, alias, kind == AttemptKind::Approval).await,
     None => match start_readback(&login.readback_command, &paths.rules) {
       Ok(child) => {
         record_child(core, child.id());
@@ -769,13 +813,15 @@ async fn probe_bound_host(
   paths: &AttemptPaths,
   login: &BrowserLoginConfig,
   alias: &str,
+  stamp_approval: bool,
 ) -> (Option<i32>, String) {
-  match host_auth::probe_alias_with(
+  match host_auth::probe_alias_stamping(
     &paths.state,
     &paths.ssh_config,
     alias,
     std::slice::from_ref(login),
     bound_probe,
+    stamp_approval,
   )
   .await
   {
@@ -957,203 +1003,6 @@ impl LoginReader {
   }
 }
 
-/// The login child's output: a pipe for a login without `use_pty`, or the master side of its pseudo-terminal.
-enum OutputSource {
-  Pipe(ChildStdout),
-  Pty(Arc<PtyMaster>),
-}
-
-impl OutputSource {
-  /// *bytes* written to the login's terminal. A pipe carries no terminal, and validation makes
-  /// `enter_after_pattern` require `use_pty`, so no entry asks a pipe to answer.
-  async fn write_terminal(&self, bytes: &[u8]) -> io::Result<()> {
-    match self {
-      OutputSource::Pipe(_) => Ok(()),
-      OutputSource::Pty(master) => master.write_terminal(bytes).await,
-    }
-  }
-}
-
-impl AsyncRead for OutputSource {
-  fn poll_read(
-    self: Pin<&mut Self>,
-    cx: &mut Context<'_>,
-    buf: &mut ReadBuf<'_>,
-  ) -> Poll<io::Result<()>> {
-    match self.get_mut() {
-      OutputSource::Pipe(stdout) => Pin::new(stdout).poll_read(cx, buf),
-      OutputSource::Pty(master) => master.poll_read_terminal(cx, buf),
-    }
-  }
-}
-
-/// The master side of a pseudo-terminal, read for the login's output and written to answer its prompt.
-struct PtyMaster {
-  fd: AsyncFd<OwnedFd>,
-}
-
-impl PtyMaster {
-  /// The master in its async wrapper, whose reads and writes the wrapper drives without blocking.
-  fn new(fd: OwnedFd) -> io::Result<Arc<PtyMaster>> {
-    // SAFETY: `fd` is an open descriptor this function owns, and `F_GETFL` takes no pointer argument.
-    let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
-    if flags == -1 {
-      return Err(io::Error::last_os_error());
-    }
-    // SAFETY: `fd` is still open, and `F_SETFL` takes an integer argument, so it reads no memory of this program.
-    if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1 {
-      return Err(io::Error::last_os_error());
-    }
-    // SAFETY: the owned descriptor stays open and unchanged inside the `AsyncFd` until the login ends.
-    let fd =
-      unsafe { AsyncFd::register_with_interest(fd, Interest::READABLE | Interest::WRITABLE) }
-        .map_err(|error| error.into_parts().1)?;
-    Ok(Arc::new(PtyMaster { fd }))
-  }
-
-  fn poll_read_terminal(
-    &self,
-    cx: &mut Context<'_>,
-    buf: &mut ReadBuf<'_>,
-  ) -> Poll<io::Result<()>> {
-    loop {
-      let mut ready = match self.fd.poll_read_ready(cx) {
-        Poll::Ready(Ok(ready)) => ready,
-        Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
-        Poll::Pending => return Poll::Pending,
-      };
-      let outcome = {
-        let unfilled = buf.initialize_unfilled();
-        ready.try_io(|inner| read_bytes(inner.get_ref().as_raw_fd(), unfilled))
-      };
-      match outcome {
-        Ok(Ok(read)) => {
-          buf.advance(read);
-          return Poll::Ready(Ok(()));
-        }
-        // A master read answers EIO once no process holds the slave: the login's output has ended.
-        Ok(Err(error)) if error.raw_os_error() == Some(libc::EIO) => return Poll::Ready(Ok(())),
-        Ok(Err(error)) => return Poll::Ready(Err(error)),
-        Err(_would_block) => {}
-      }
-    }
-  }
-
-  async fn write_terminal(&self, bytes: &[u8]) -> io::Result<()> {
-    let mut written = 0;
-    while written < bytes.len() {
-      let mut ready = self.fd.writable().await?;
-      let rest = &bytes[written..];
-      match ready.try_io(|inner| write_bytes(inner.get_ref().as_raw_fd(), rest)) {
-        Ok(Ok(count)) => written += count,
-        Ok(Err(error)) => return Err(error),
-        Err(_would_block) => {}
-      }
-    }
-    Ok(())
-  }
-}
-
-/// A child running *argv* under a pseudo-terminal of its own session, so ssh reads keyboard-interactive answers from
-/// `/dev/tty` on that terminal instead of on the server's own. With `echo` off the terminal does not echo what is typed
-/// into it, so a value typed for the login stays out of the login's output.
-fn spawn_pty(argv: &[String], echo: bool) -> io::Result<(Child, Arc<PtyMaster>)> {
-  let (program, arguments) = argv.split_first().expect("the config requires a non-empty command");
-  let (master, slave) = open_pty()?;
-  if !echo {
-    disable_echo(slave.as_raw_fd())?;
-  }
-  let master = PtyMaster::new(master)?;
-  let mut command = Command::new(program);
-  command
-    .args(arguments)
-    .stdin(Stdio::from(slave.try_clone()?))
-    .stdout(Stdio::from(slave.try_clone()?))
-    .stderr(Stdio::from(slave));
-  // SAFETY: `setsid` and `ioctl` are async-signal-safe, and the closure runs between fork and exec with nothing
-  // else to touch. The child's standard descriptors are the terminal by the time this runs.
-  unsafe {
-    command.pre_exec(|| {
-      if libc::setsid() == -1 {
-        return Err(io::Error::last_os_error());
-      }
-      if libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY, 0) == -1 {
-        return Err(io::Error::last_os_error());
-      }
-      Ok(())
-    });
-  }
-  let child = command.spawn()?;
-  // The child holds its own copies of the slave. The parent closes its copies with this command, so a master read
-  // ends at the child's exit.
-  Ok((child, master))
-}
-
-/// A pseudo-terminal: the master side and the slave the login child owns.
-///
-/// Both carry close-on-exec. An unrelated fork of this process may hold the descriptors until it execs. A copy
-/// of the slave that survived an exec would keep a master read from ending at the login's exit.
-fn open_pty() -> io::Result<(OwnedFd, OwnedFd)> {
-  // SAFETY: `posix_openpt` takes only flag integers and returns a new descriptor or -1, which the next check rejects.
-  let master = unsafe { libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC) };
-  if master == -1 {
-    return Err(io::Error::last_os_error());
-  }
-  // SAFETY: the descriptor is newly opened and no other owner holds it.
-  let master = unsafe { OwnedFd::from_raw_fd(master) };
-  // SAFETY: `master` is the open master descriptor from above, and both calls take no pointer argument.
-  if unsafe { libc::grantpt(master.as_raw_fd()) } == -1
-    || unsafe { libc::unlockpt(master.as_raw_fd()) } == -1
-  {
-    return Err(io::Error::last_os_error());
-  }
-  let mut name: [libc::c_char; 128] = [0; 128];
-  // SAFETY: `ptsname_r` writes the NUL-terminated name into `name` and stops at its `name.len()` bytes.
-  if unsafe { libc::ptsname_r(master.as_raw_fd(), name.as_mut_ptr(), name.len()) } != 0 {
-    return Err(io::Error::last_os_error());
-  }
-  // SAFETY: `ptsname_r` wrote a NUL-terminated path into `name`.
-  let slave = unsafe { libc::open(name.as_ptr(), libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC) };
-  if slave == -1 {
-    return Err(io::Error::last_os_error());
-  }
-  // SAFETY: the descriptor is newly opened and no other owner holds it.
-  Ok((master, unsafe { OwnedFd::from_raw_fd(slave) }))
-}
-
-/// The clearing of the terminal's echo of typed input.
-fn disable_echo(fd: libc::c_int) -> io::Result<()> {
-  // SAFETY: `termios` holds integers only, so the zeroed value is valid.
-  let mut term: libc::termios = unsafe { std::mem::zeroed() };
-  // SAFETY: `fd` is the open terminal the caller holds for the call, and `tcgetattr` writes only into `term`.
-  if unsafe { libc::tcgetattr(fd, &mut term) } == -1 {
-    return Err(io::Error::last_os_error());
-  }
-  term.c_lflag &= !libc::ECHO;
-  // SAFETY: `term` is the attribute set `tcgetattr` just read, with the echo flag cleared.
-  if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &term) } == -1 {
-    return Err(io::Error::last_os_error());
-  }
-  Ok(())
-}
-
-fn read_bytes(fd: libc::c_int, buffer: &mut [u8]) -> io::Result<usize> {
-  // SAFETY: the caller passes an open descriptor, and `read` writes at most `buffer.len()` bytes into `buffer`.
-  let read = unsafe { libc::read(fd, buffer.as_mut_ptr().cast(), buffer.len()) };
-  if read < 0 { Err(io::Error::last_os_error()) } else { Ok(read as usize) }
-}
-
-fn write_bytes(fd: libc::c_int, bytes: &[u8]) -> io::Result<usize> {
-  // SAFETY: the caller passes an open descriptor, and `write` reads at most `bytes.len()` bytes from `bytes`.
-  let written = unsafe { libc::write(fd, bytes.as_ptr().cast(), bytes.len()) };
-  if written < 0 { Err(io::Error::last_os_error()) } else { Ok(written as usize) }
-}
-
-/// One output line decoded, with its line ending removed.
-fn text_of(bytes: &[u8]) -> String {
-  String::from_utf8_lossy(bytes).trim_end_matches(['\r', '\n']).to_string()
-}
-
 /// A captured child's [`Readback`]: its exit code and merged output once its output ends and it exits. Past `limit`,
 /// the child's whole process tree is killed, so no descendant keeps the output pipe open.
 async fn finish_capture(mut child: Child, limit: Duration) -> io::Result<Readback> {
@@ -1267,15 +1116,16 @@ mod tests {
     "printf '%s\\n' 'https://device.sso.us-east-1.amazonaws.com/?user_code=7f3c9d21'";
   const SSH_CONFIG: &str = "Host host1\n  HostName host1.example.internal\n";
   /// The tests share the module's records and the global stop, so they hold one lock for their whole run.
-  static SERIAL: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(tokio::sync::Mutex::default);
+  pub(super) static SERIAL: LazyLock<tokio::sync::Mutex<()>> =
+    LazyLock::new(tokio::sync::Mutex::default);
   /// A login whose commands are stub scripts under a temporary home. Its state file and ssh config live there too.
-  struct LoginStub {
-    dir: TempDir,
-    login: BrowserLoginConfig,
+  pub(super) struct LoginStub {
+    pub(super) dir: TempDir,
+    pub(super) login: BrowserLoginConfig,
   }
 
   impl LoginStub {
-    fn new(name: &str, login_body: &str, readback_body: &str) -> Self {
+    pub(super) fn new(name: &str, login_body: &str, readback_body: &str) -> Self {
       let dir = tempfile::tempdir().expect("temporary directory exists");
       let login_script = write_script(dir.path(), &format!("{name}-login"), login_body);
       let readback_script = write_script(dir.path(), &format!("{name}-readback"), readback_body);
@@ -1296,7 +1146,7 @@ mod tests {
     }
 
     /// The same stub, renewing the host `host1`.
-    fn bound_to_host1(mut self) -> Self {
+    pub(super) fn bound_to_host1(mut self) -> Self {
       self.login.host = Some("host1".to_string());
       self
     }
@@ -1306,7 +1156,7 @@ mod tests {
       RuleFacts::new(self.dir.path().to_path_buf(), std::slice::from_ref(&self.login), &[])
     }
 
-    fn paths(&self) -> AttemptPaths {
+    pub(super) fn paths(&self) -> AttemptPaths {
       let ssh_config = self.dir.path().join("ssh_config");
       fs::write(&ssh_config, SSH_CONFIG).expect("the ssh config writes");
       AttemptPaths {
@@ -1332,7 +1182,7 @@ mod tests {
   }
 
   /// The wait until `check` holds, bounded so a driver that never reaches its state fails the test.
-  async fn until(check: impl Fn() -> bool) {
+  pub(super) async fn until(check: impl Fn() -> bool) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while !check() {
       assert!(tokio::time::Instant::now() < deadline, "the driver did not reach its state in time");
@@ -1341,13 +1191,17 @@ mod tests {
   }
 
   /// The stored record of `name`.
-  fn login_record(paths: &AttemptPaths, name: &str) -> login_state::LoginState {
+  pub(super) fn login_record(paths: &AttemptPaths, name: &str) -> login_state::LoginState {
     let state = host_auth::read_state(&paths.state).expect("the state reads");
     login_state::login_state(&state, name).expect("the record reads")
   }
 
   /// The attempt record of `name` once an attempt with `outcome` has ended and recorded, with its slot released.
-  async fn recorded_outcome(paths: &AttemptPaths, name: &str, outcome: Outcome) -> AttemptRecord {
+  pub(super) async fn recorded_outcome(
+    paths: &AttemptPaths,
+    name: &str,
+    outcome: Outcome,
+  ) -> AttemptRecord {
     until(|| {
       login_record(paths, name).last_attempt.is_some_and(|attempt| attempt.outcome == outcome)
     })
@@ -1356,7 +1210,7 @@ mod tests {
     login_record(paths, name).last_attempt.expect("the attempt is recorded")
   }
 
-  fn host_entry<'a>(state: &'a State, alias: &str) -> &'a Map<String, Value> {
+  pub(super) fn host_entry<'a>(state: &'a State, alias: &str) -> &'a Map<String, Value> {
     host_auth::host_entries(state)
       .expect("the hosts read")
       .into_iter()
@@ -1411,7 +1265,7 @@ mod tests {
     let link = start_login_with_paths(&approved.login, paths.clone())
       .await
       .expect("the login gives its link");
-    assert_eq!(link, LINK);
+    assert_eq!(link, StartAnswer::Link(LINK.to_string()));
     let attempt = recorded_outcome(&paths, "approved", Outcome::Approved).await;
     assert_eq!(attempt.readback_exit, Some(0));
     assert_eq!(login_record(&paths, "approved").status, Some(LoginStatus::Ok));
@@ -1444,7 +1298,7 @@ mod tests {
     let paths = osc.paths();
     let link =
       start_login_with_paths(&osc.login, paths.clone()).await.expect("the login gives its link");
-    assert_eq!(link, LINK);
+    assert_eq!(link, StartAnswer::Link(LINK.to_string()));
     recorded_outcome(&paths, "osc-link", Outcome::Approved).await;
   }
 
@@ -1891,7 +1745,10 @@ mod tests {
       tokio::spawn(async move { start_login_with_paths(&login, paths).await })
     });
     for click in futures_util::future::join_all(clicks).await {
-      assert_eq!(click.expect("the click task finishes").expect("the click gets the link"), LINK);
+      assert_eq!(
+        click.expect("the click task finishes").expect("the click gets the link"),
+        StartAnswer::Link(LINK.to_string())
+      );
     }
     let starts =
       fs::read_to_string(stub.dir.path().join("concurrent-login.starts")).expect("the login ran");

@@ -18,7 +18,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 
-use crate::browser_login::{self, InputRefused, StartFailed};
+use crate::already_signed_in;
+use crate::browser_login::{self, InputRefused, StartAnswer, StartFailed};
 use crate::concurrent_wait;
 use crate::config::{self, BrowserLoginConfig};
 use crate::host_auth::{self, RoundSlot};
@@ -238,9 +239,10 @@ async fn manual_round(_slot: RoundSlot, logins: Vec<BrowserLoginConfig>, tailsca
   }
 }
 
-/// `POST /api/host-auth/logins/{name}/start`: start the named login and redirect to its approval link. It answers 409
-/// with the concurrent-wait page when another Okta authorization holds the router, and 502 with the failure body when
-/// the login gives no link for any other reason, or gives a link that cannot be a redirect location.
+/// `POST /api/host-auth/logins/{name}/start`: start the named login and redirect to its approval link. It answers 200
+/// with the already-signed-in page when the login gives no link and its check passes, 409 with the concurrent-wait page
+/// when another Okta authorization holds the router, and 502 with the failure body when the login gives no link and is
+/// not signed in, or gives a link that cannot be a redirect location.
 async fn browser_login_start(
   State(features): State<Arc<FeatureContext>>,
   RoutePath(name): RoutePath<String>,
@@ -264,10 +266,11 @@ async fn browser_login_start(
     return failure(anyhow::Error::from(error));
   }
   match browser_login::start_login(login, &logins, &tailscale).await {
-    Ok(link) => match see_other_to(&link) {
+    Ok(StartAnswer::Link(link)) => match see_other_to(&link) {
       Ok(redirect) => redirect,
       Err(error) => unusable_link(&name, &error),
     },
+    Ok(StartAnswer::SignedIn) => already_signed_in::response(&login.name, &login.label),
     Err(StartFailed::ConcurrentWait) => {
       concurrent_wait::response(&concurrent_wait::holders(&logins, &tailscale, &name))
     }

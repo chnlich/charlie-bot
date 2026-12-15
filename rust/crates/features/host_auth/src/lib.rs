@@ -2,6 +2,7 @@
 //! and keeps the result in `<home>/host_auth.json`. The feature serves that result at `/host-auth` and
 //! `/api/host-auth/*`, with the browser logins on that same page.
 
+mod already_signed_in;
 mod api;
 mod attention;
 mod browser_login;
@@ -52,6 +53,7 @@ pub use sudo_store::DIR_NAME;
 #[cfg(test)]
 pub(crate) mod test_support {
   use std::io;
+  use std::sync::atomic::{AtomicUsize, Ordering};
   use std::sync::{LazyLock, Mutex};
 
   pub(crate) fn round_slot_lock() -> &'static tokio::sync::Mutex<()> {
@@ -62,15 +64,22 @@ pub(crate) mod test_support {
   /// The answer of the single-host probe that a host-bound login's check runs under test: a return code and output.
   /// The tests that set it hold `round_slot_lock`, so no two of them answer differently at once.
   static BOUND_ANSWER: Mutex<(i32, String)> = Mutex::new((0, String::new()));
+  /// How many times the probe has run, so a test can count the checks a login ran.
+  static BOUND_CALLS: AtomicUsize = AtomicUsize::new(0);
 
   pub(crate) fn set_bound_answer(returncode: i32, output: &str) {
     *BOUND_ANSWER.lock().expect("the answer lock is never poisoned") =
       (returncode, output.to_string());
   }
 
+  pub(crate) fn bound_probe_calls() -> usize {
+    BOUND_CALLS.load(Ordering::SeqCst)
+  }
+
   /// The probe a host-bound login's check and a host row's check run under test. It answers from `BOUND_ANSWER`, so no
   /// ssh runs.
   pub(crate) async fn bound_probe(_alias: String) -> io::Result<(i32, String)> {
+    BOUND_CALLS.fetch_add(1, Ordering::SeqCst);
     Ok(BOUND_ANSWER.lock().expect("the answer lock is never poisoned").clone())
   }
 }

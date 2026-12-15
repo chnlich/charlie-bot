@@ -230,23 +230,21 @@ fn reply(text_file: &str, turn_file: &str, message_file: &str, goal_file: &str) 
   let user_message = optional_file(message_file)?;
   let goal = optional_file(goal_file)?;
   let asks_answer = user_message.is_some() || goal.is_some();
-  let answer_question = cold_read::load_reply_answer_question(&host.repo_root)?;
-  let questions = cold_read::reply_probe_questions(&questions, &answer_question, asks_answer);
-  let count = cold_read::reply_probe_question_count(asks_answer);
+  let (answer_question, undo_question) = cold_read::load_reply_tail_questions(&host.repo_root)?;
+  let questions = cold_read::reply_probe_questions(&questions, &answer_question, &undo_question, asks_answer);
+  let numbers = cold_read::reply_probe_numbers(asks_answer);
   let vocabulary = reader_vocabulary::load(&host.repo_root, host.cfg.ui.user_name.as_deref())?;
   let rule = cold_read_shorthand::text_rule(&host, &text)?;
-  let prompt = cold_read::reply_probe_input(
-    &text,
-    &vocabulary.block,
-    &rule,
-    &turn_text,
-    user_message.as_deref(),
-    goal.as_deref(),
-    &[],
-    &questions,
-  );
+  let boundaries = cold_read_boundaries::action_boundaries_block(&host.repo_root)?;
+  let turn = cold_read::ReplyTurn {
+    turn_text: &turn_text,
+    user_message: user_message.as_deref(),
+    goal: goal.as_deref(),
+    unread_sources: &[],
+  };
+  let prompt = cold_read::reply_probe_input(&text, &vocabulary.block, &rule, &boundaries, turn, &questions);
   row_probe(&host, cold_read::REPLY, &prompt, &system, |answer| {
-    parse_verdict(cold_read_answer::parse_questions(answer, count))
+    parse_verdict(cold_read_answer::parse_numbered_readings(answer, &numbers))
   })
 }
 

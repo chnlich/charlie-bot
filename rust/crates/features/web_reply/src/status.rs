@@ -304,12 +304,11 @@ fn item_sha256(item: &WaitingItem) -> Result<String, WebReplyError> {
   Ok(charliebot_core::text_repr::sha256_bytes_hex(&bytes))
 }
 
-/// The item digests that an `ask` cold read judged, each with the kind it judged. A digest that a read left without a
-/// kind is absent, so the item still needs a read.
+/// The item digests that an `ask` cold read judged, each with what its latest read judged.
 async fn read_item_kinds(
   features: &FeatureContext,
   session_id: &str,
-) -> Result<HashMap<String, &'static str>, WebReplyError> {
+) -> Result<HashMap<String, waiting_kind::Judgement>, WebReplyError> {
   let events = reply_history::facts_of_types(features, session_id, &[COLD_READ_CHECK]).await?;
   Ok(waiting_kind::judged_kinds(&events, ITEM_SHA256))
 }
@@ -770,11 +769,12 @@ pub async fn set_status(features: &FeatureContext, session_id: &str, text: &str)
         Err(_) if page_refusals.iter().any(|(refused_index, _)| *refused_index == index) => continue,
         Err(error) => return Err(error),
       };
-      if ask_rounds::needs_read(&ask_log, &digest, item.link.as_deref()) {
+      let needs_read = ask_rounds::needs_read(&ask_log, &digest, item.link.as_deref());
+      if needs_read {
         refusal_details.push(format!("Waiting on you item {:?} needs a cold read", item.text));
         refused = true;
       }
-      if let Some(detail) = waiting_kind::judged_mismatch(index, item, read_kinds.get(&digest).copied()) {
+      if let Some(detail) = waiting_kind::judged_mismatch(index, item, read_kinds.get(&digest).copied(), needs_read) {
         refusal_details.push(detail);
         refused = true;
       }

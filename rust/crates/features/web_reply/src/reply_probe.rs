@@ -1,13 +1,13 @@
 //! The model read of a web reply, run by the `web reply` verb when no code finding holds the reply. The probe input is the
-//! reply text, the reader vocabulary, the shorthand rule, the turn record, and the user message and Goal that the server
-//! answered with. A read that has findings records them, so the round count sees them.
+//! reply text, the reader vocabulary, the shorthand rule, the action boundaries, the turn record, and the user message and
+//! Goal that the server answered with. A read that has findings records them, so the round count sees them.
 
 use charliebot_agents::cli_host::LazyHost;
 use charliebot_cli_common::client;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_tasks::cold_read_probe::read_probe;
 use charliebot_tasks::on_demand_context::{UNREAD_MATCHED_SOURCES_FIELD, UNREAD_SOURCE_MAX_CHARS, UNREAD_SOURCES_MAX};
-use charliebot_tasks::{cold_read, cold_read_shorthand, reader_vocabulary};
+use charliebot_tasks::{cold_read, cold_read_boundaries, cold_read_shorthand, reader_vocabulary};
 use serde_json::Value;
 
 use crate::cli_requests::ColdReadCheck;
@@ -35,26 +35,19 @@ pub(crate) fn model_findings(
     .expect("the reply row is registered")
     .prompt_pair(&host.repo_root)
     .map_err(exit_error)?;
-  // Question (10) is asked when the turn has a user message, or the session a Goal, to answer.
+  // Question (10) is asked when the turn has a user message, or the session a Goal, to answer. Question (11) is asked on
+  // every reply.
   let asks_answer = user_message.is_some() || goal.is_some();
-  let answer_question = cold_read::load_reply_answer_question(&host.repo_root).map_err(exit_error)?;
-  let questions = cold_read::reply_probe_questions(&questions, &answer_question, asks_answer);
-  let question_count = cold_read::reply_probe_question_count(asks_answer);
+  let (answer_question, undo_question) = cold_read::load_reply_tail_questions(&host.repo_root).map_err(exit_error)?;
+  let questions = cold_read::reply_probe_questions(&questions, &answer_question, &undo_question, asks_answer);
+  let numbers = cold_read::reply_probe_numbers(asks_answer);
   let vocabulary = reader_vocabulary::load(&host.repo_root, host.cfg.ui.user_name.as_deref()).map_err(exit_error)?;
-  let probe_prompt = cold_read::reply_probe_input(
-    text,
-    &vocabulary.block,
-    &rule,
-    turn_text,
-    user_message,
-    goal,
-    &unread_sources,
-    &questions,
-  );
-  let probe = read_probe(host, &probe_prompt, &system_prompt, |answer| {
-    reply_rounds::read_findings(answer, question_count, page_genre)
-  })
-  .map_err(exit_error)?;
+  let boundaries = cold_read_boundaries::action_boundaries_block(&host.repo_root).map_err(exit_error)?;
+  let turn = cold_read::ReplyTurn { turn_text, user_message, goal, unread_sources: &unread_sources };
+  let probe_prompt = cold_read::reply_probe_input(text, &vocabulary.block, &rule, &boundaries, turn, &questions);
+  let probe =
+    read_probe(host, &probe_prompt, &system_prompt, |answer| reply_rounds::read_findings(answer, &numbers, page_genre))
+      .map_err(exit_error)?;
   let Some(backend) = probe.backend_id else {
     for (backend, error) in &probe.attempts {
       eprintln!("attempt {backend} failed: {error}");
@@ -62,7 +55,7 @@ pub(crate) fn model_findings(
     return Err(CliExit::error("No light backend was available for this reply."));
   };
   let answer = probe.answer.expect("a successful reply probe has the answering backend's response");
-  let findings = reply_rounds::read_findings(&answer, question_count, page_genre).map_err(exit_error)?;
+  let findings = reply_rounds::read_findings(&answer, &numbers, page_genre).map_err(exit_error)?;
   if !findings.is_empty() {
     let check = ColdReadCheck {
       session_id,
@@ -143,18 +136,20 @@ mod tests {
   #[test]
   fn the_relevant_unread_sources_block_sits_before_the_questions_and_only_when_present() {
     let sources = vec!["repo:demo/CLAUDE.md (900 B): Demo guide".to_string()];
-    let input = cold_read::reply_probe_input("reply", "VOCAB", "RULE", "turn", None, None, &sources, "questions");
+    let turn = cold_read::ReplyTurn { turn_text: "turn", user_message: None, goal: None, unread_sources: &sources };
+    let input = cold_read::reply_probe_input("reply", "VOCAB", "RULE", "BOUNDARIES", turn, "questions");
     assert!(
       input.ends_with("\n\nRELEVANT UNREAD SOURCES\n- repo:demo/CLAUDE.md (900 B): Demo guide\n\nquestions"),
       "{input}"
     );
-    let without = cold_read::reply_probe_input("reply", "VOCAB", "RULE", "turn", None, None, &[], "questions");
+    let turn = cold_read::ReplyTurn { turn_text: "turn", user_message: None, goal: None, unread_sources: &[] };
+    let without = cold_read::reply_probe_input("reply", "VOCAB", "RULE", "BOUNDARIES", turn, "questions");
     assert!(!without.contains(cold_read::UNREAD_SOURCES_HEADER), "{without}");
   }
 
   #[test]
   fn the_reply_question_count_and_the_decision_index_keep_their_positions() {
-    assert_eq!(cold_read::REPLY_QUESTION_COUNT, 10);
+    assert_eq!(cold_read::REPLY_QUESTION_COUNT, 11);
     assert_eq!(DECISION_INDEX, 8);
   }
 }

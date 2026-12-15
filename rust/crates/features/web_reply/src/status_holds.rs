@@ -2,8 +2,10 @@
 //!
 //! A check holds the set through the lines it prints, and each line names the check and the finding that holds it. A
 //! check whose read finds nothing adds no line, so a read that passes cannot hold the set. A held set always prints at
-//! least one such line: each hold line here, or the FAIL Now lines that `now_claim::check_claims` prints for a claim
-//! without a source.
+//! least one such line: each hold line here, the FAIL Now lines that `now_claim::check_claims` prints for a claim
+//! without a source, or the server's refusal. The server decides the Waiting on you rounds that need a re-read or name
+//! no kind (`status.rs`), so a Waiting on you item of that kind is held by the refusal, which names the item. The
+//! refusal is printed as the command's error.
 
 use crate::now_read::NowFinding;
 

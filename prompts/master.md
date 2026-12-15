@@ -176,7 +176,7 @@ Credentials: a credential this host holds is used directly, and the reply names 
 
 Rules: host boundaries and credential inventories live in `$CHARLIEBOT_HOME/memory/entries/`. Subtree rules (`subtree_prompt_ref` and their project rule files) apply the authorizations in those entries or in recorded user rulings, with event references. They never add or widen high-consequence steps; within their project they override general host rules.
 
-Other reversible steps proceed directly. For each choice made for the user, the reply or report states the change and its undo; a step the user directed needs no undo statement.
+Other reversible steps proceed directly: by the option that the next paragraph settles, else by the recommendation. A reversible step lies outside the high-consequence list above, and the agent can undo its effect without anyone else's action, such as a wording, layout or design choice, editing an unsent draft, changing its own task branch, or choosing a name. For each choice made for the user, the reply or report states the change and its undo; a step the user directed needs no undo statement.
 
 An active row in the taste store matches a question when the row's situation contains the step that the question decides.
 An earlier answer matches a question when the user answered the same step on an earlier page of the line, in a resolved item

@@ -1018,7 +1018,10 @@ sub run_command_in_tree {
     @command = (@$argv[0, 1], '--python', $python_version, @$argv[2 .. $#$argv]);
   }
   fail(127, 'required remote tool nice is missing') unless which($env->{PATH}, 'nice');
-  @command = ('nice', '-n', '10', @command);
+  # The runner sets REMOTE_RUN_NICE to 19 on every build; 19 is also the default when it is unset.
+  my $nice = $ENV{REMOTE_RUN_NICE} // '19';
+  fail(2, "REMOTE_RUN_NICE must be an integer from 0 to 19: $nice") unless $nice =~ /\A(?:[0-9]|1[0-9])\z/;
+  @command = ('nice', '-n', $nice, @command);
   my $status;
   if (defined $shutdown_signal) {
     $descendant_stop_failed ||= stop_descendants();

@@ -21,6 +21,8 @@ REMOTE_RUN_OWNER_FORMAT=''
 REMOTE_RUN_HOSTS=()
 REMOTE_RUN_HOST=''
 REMOTE_RUN_REMOTE_BASE=''
+# remote_run.min_free_gib (the floor a new tree needs, 0 for off), set by remote_run_read_config.
+REMOTE_RUN_MIN_FREE_GIB=''
 # The file name of this checkout's remote-exec.pl on the build host, set by remote_run_refresh_remote_exec.
 REMOTE_RUN_EXEC_NAME=''
 # The connectivity check's time limit in seconds. Tailscale's check mode otherwise waits 30
@@ -55,6 +57,10 @@ remote_run_read_config() {
     remote_run_fail 'set remote_run.hosts in config.yaml to the ssh aliases of the build hosts, in the order to try them'
   fi
   mapfile -t REMOTE_RUN_HOSTS <<< "$REMOTE_RUN_CONFIG_VALUE"
+  if ! remote_run_config_get remote_run.min_free_gib; then
+    remote_run_fail 'cannot read remote_run.min_free_gib from config.yaml'
+  fi
+  REMOTE_RUN_MIN_FREE_GIB=$REMOTE_RUN_CONFIG_VALUE
   if ! remote_run_config_get remote_run.remote_base; then
     remote_run_fail 'cannot read remote_run.remote_base from config.yaml'
   fi
@@ -386,9 +392,10 @@ remote_run_remote_command() {
   if [[ ${POOR_NETWORK_CHROME+x} ]]; then
     browser_assignment+=$(printf 'POOR_NETWORK_CHROME=%q ' "$POOR_NETWORK_CHROME")
   fi
-  printf '%sREMOTE_RUN_REMOTE_BASE="%s" exec "%s/%s" --run-tree "%s" "%s"' \
-    "$browser_assignment" "$REMOTE_RUN_REMOTE_BASE" "$(remote_run_base_path)" "$REMOTE_RUN_EXEC_NAME" "$tree_path" \
-    "$payload"
+  # Every build runs at nice 19 on every listed host, which other users share, so their processes get the CPU first.
+  printf 'REMOTE_RUN_NICE=19 %sREMOTE_RUN_REMOTE_BASE="%s" exec "%s/%s" --run-tree "%s" "%s"' \
+    "$browser_assignment" "$REMOTE_RUN_REMOTE_BASE" "$(remote_run_base_path)" \
+    "$REMOTE_RUN_EXEC_NAME" "$tree_path" "$payload"
 }
 
 # The origin of this upload: the caller's HEAD commit and its tree, read from the caller's clone. Only a git worktree has

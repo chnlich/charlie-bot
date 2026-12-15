@@ -57,6 +57,11 @@ const CONFIG: &str =
 /// The config of two listed build hosts, tried in this order.
 const TWO_HOSTS: &str = "server:\n  public_url: https://charlie.example.test:18498\nremote_run:\n  hosts: [build-a, build-b]\n";
 
+/// Free space in KiB that passes the default floor of 100 GiB: the probe's answer for a roomy host, 1 TiB.
+const ROOMY_KIB: u64 = 1024 * 1024 * 1024;
+/// Free space in KiB below the default floor: 45 GiB, a level that a build host's root can reach.
+const LOW_KIB: u64 = 45 * 1024 * 1024;
+
 /// The fake ssh answers the runner's remote queries and plays the cases the connectivity check
 /// must tell apart. Its behavior comes from the environment, one case per variable. With
 /// `FAKE_BUILD_HOME` set, the sweep and marker commands run against a local stand-in for the build
@@ -96,7 +101,7 @@ case "$last" in
     HOME="$FAKE_BUILD_HOME" eval "$last"
     ;;
   *" exec "*) exit "${FAKE_REMOTE_STATUS:-0}" ;;
-  true)
+  true|*remote-run-probe*)
     # The check names its host as the second word from the end. FAKE_LINK_HOST and FAKE_CHECK_FAIL_HOST limit the link
     # and the failure to one host; unset, each applies to every host.
     check_host="${*: -2:1}"
@@ -108,6 +113,12 @@ case "$last" in
       exit 7
     fi
     [[ -n "${FAKE_CHECK_HANG:-}" ]] && exec sleep 30
+    if [[ "$last" == *remote-run-probe* ]]; then
+      # The probe runs in the host's probe home, and its df reports the free space that the test set for the host.
+      probe_home="${FAKE_PROBE_ROOT:?}/$check_host"
+      FAKE_DF_KIB=$(cat -- "$probe_home/free-kib") HOME="$probe_home" eval "$last"
+      exit $?
+    fi
     ;;
   *commit-tree*)
     [[ -n "${FAKE_BUILD_HOME:-}" ]] || exit 0
@@ -169,6 +180,11 @@ fn project(sandbox: &Sandbox) -> PathBuf {
   project
 }
 
+/// The `df` that the probe reads: its available column is the free space the fake ssh set for the host.
+const FAKE_DF: &str = r##"
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\nfake 1 1 %s 1%% /\n' "${FAKE_DF_KIB:?}"
+"##;
+
 /// The `charliebot` on PATH is the built CLI, which reads `config.yaml` from `CHARLIEBOT_HOME` on each call.
 fn install_cli(sandbox: &Sandbox) {
   let cli = harness::built_binary("charliebot");
@@ -178,12 +194,30 @@ fn install_cli(sandbox: &Sandbox) {
 /// The environment of one run: a CharlieBot home whose `config.yaml` is `config`, and the fake ssh's log.
 fn run_env(sandbox: &Sandbox, config: &str) -> Env {
   sandbox.stub("hostname", "printf 'host-a\\n'\n");
+  sandbox.stub("df", FAKE_DF);
   let home = sandbox.dir("home");
   fs::write(home.join("config.yaml"), config).expect("write the config");
+  for host in ["build-host", "build-a", "build-b"] {
+    set_free_kib(sandbox, host, ROOMY_KIB);
+  }
   let mut env = sandbox.env();
   env.insert("CHARLIEBOT_HOME".to_string(), home.display().to_string());
   env.insert("FAKE_SSH_LOG".to_string(), sandbox.root().join("ssh.log").display().to_string());
+  env.insert("FAKE_PROBE_ROOT".to_string(), sandbox.root().join("probe").display().to_string());
   env
+}
+
+/// Sets the free space, in KiB, that the fake probe reports for `host`.
+fn set_free_kib(sandbox: &Sandbox, host: &str, kib: u64) {
+  let home = sandbox.root().join("probe").join(host);
+  fs::create_dir_all(&home).expect("the probe home");
+  fs::write(home.join("free-kib"), format!("{kib}\n")).expect("the free space");
+}
+
+/// Makes the build tree `name` exist in `host`'s probe home, as an earlier run on that host left it.
+fn install_remote_tree(sandbox: &Sandbox, host: &str, name: &str) {
+  let tree = sandbox.root().join("probe").join(host).join("scripts/remote-run/trees").join(name);
+  fs::create_dir_all(&tree).expect("the remote tree");
 }
 
 /// Runs the runner from `directory`, the run's working directory (the project root unless a test names another).
@@ -415,6 +449,129 @@ fn a_failed_check_on_the_first_host_runs_the_command_on_the_next_listed_host() {
 
 #[test]
 #[ignore = "integration"]
+fn a_build_host_below_the_free_floor_is_skipped_for_the_next_listed_host() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli(&sandbox);
+  let project = project(&sandbox);
+  let env = run_env(&sandbox, TWO_HOSTS);
+  set_free_kib(&sandbox, "build-a", LOW_KIB);
+  let run = run_runner(&env, &project, &["echo", "remote"]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(
+    run.stderr.contains("skipped build host build-a: free 45 GiB < floor 100 GiB"),
+    "{}",
+    run.describe()
+  );
+  assert!(run.stderr.contains("using build host build-b"), "{}", run.describe());
+  let log = ssh_log(&sandbox);
+  assert!(
+    log.lines().any(|line| line.contains("build-b") && line.contains(" exec ")),
+    "the command never ran on build-b: {log}"
+  );
+  assert!(
+    !log.lines().any(|line| line.contains("build-a") && line.contains(" exec ")),
+    "the command ran on build-a: {log}"
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_build_tree_on_a_listed_host_keeps_that_host_whatever_its_free_space() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli(&sandbox);
+  let project = project(&sandbox);
+  let env = run_env(&sandbox, TWO_HOSTS);
+  set_free_kib(&sandbox, "build-b", LOW_KIB);
+  install_remote_tree(&sandbox, "build-b", &tree_name(&project));
+  let run = run_runner(&env, &project, &["echo", "remote"]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stderr.contains("using build host build-b"), "{}", run.describe());
+  let log = ssh_log(&sandbox);
+  assert!(
+    log.lines().any(|line| line.contains("build-b") && line.contains(" exec ")),
+    "the command never ran on build-b: {log}"
+  );
+  assert!(
+    !log.lines().any(|line| line.contains("build-a") && line.contains(" exec ")),
+    "the command ran on build-a: {log}"
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn every_build_host_below_the_free_floor_keeps_the_first_listed_host() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli(&sandbox);
+  let project = project(&sandbox);
+  let env = run_env(&sandbox, TWO_HOSTS);
+  set_free_kib(&sandbox, "build-a", LOW_KIB);
+  set_free_kib(&sandbox, "build-b", LOW_KIB);
+  let run = run_runner(&env, &project, &["echo", "remote"]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stderr.contains("using build host build-a"), "{}", run.describe());
+  assert!(!run.stderr.contains("skipped build host build-a"), "{}", run.describe());
+  let log = ssh_log(&sandbox);
+  assert!(
+    !log.lines().any(|line| line.contains("build-b") && line.contains(" exec ")),
+    "the command ran on build-b: {log}"
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_zero_free_floor_takes_the_first_answering_host_and_runs_no_probe() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli(&sandbox);
+  let project = project(&sandbox);
+  let off = "server:\n  public_url: https://charlie.example.test:18498\nremote_run:\n  hosts: [build-a, build-b]\n  min_free_gib: 0\n";
+  let env = run_env(&sandbox, off);
+  set_free_kib(&sandbox, "build-a", LOW_KIB);
+  install_remote_tree(&sandbox, "build-b", &tree_name(&project));
+  let run = run_runner(&env, &project, &["echo", "remote"]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stderr.contains("using build host build-a"), "{}", run.describe());
+  let log = ssh_log(&sandbox);
+  assert!(!log.contains("remote-run-probe"), "the floor probed a host with 0: {log}");
+  assert!(
+    !log.lines().any(|line| line.contains("build-b") && line.contains(" exec ")),
+    "the command ran on build-b: {log}"
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn every_build_host_runs_its_command_at_nice_19() {
+  // Each listed host is the only one above the floor in turn, so each one in turn runs the command.
+  for (chosen, below) in [("build-a", "build-b"), ("build-b", "build-a")] {
+    let sandbox = Sandbox::new();
+    sandbox.stub("ssh", FAKE_SSH);
+    sandbox.stub("rsync", FAKE_RSYNC);
+    install_cli(&sandbox);
+    let project = project(&sandbox);
+    let env = run_env(&sandbox, TWO_HOSTS);
+    set_free_kib(&sandbox, below, LOW_KIB);
+    let run = run_runner(&env, &project, &["echo", "remote"]);
+    assert_eq!(run.code, 0, "{}", run.describe());
+    let log = ssh_log(&sandbox);
+    assert!(
+      log.lines().any(|line| line.contains(chosen)
+        && line.contains(" exec ")
+        && line.contains("REMOTE_RUN_NICE=19 ")),
+      "{chosen}'s command did not run at nice 19: {log}"
+    );
+  }
+}
+
+#[test]
+#[ignore = "integration"]
 fn a_host_that_answers_without_a_listed_tool_stops_the_run_and_tries_no_next_host() {
   let sandbox = Sandbox::new();
   sandbox.stub("ssh", FAKE_SSH);
@@ -430,9 +587,11 @@ fn a_host_that_answers_without_a_listed_tool_stops_the_run_and_tries_no_next_hos
   assert!(run.stderr.contains("run setup.sh"), "{}", run.describe());
   assert!(!run.stderr.contains("build-b"), "{}", run.describe());
   let log = ssh_log(&sandbox);
+  // The free-space probe reaches every listed host before the choice, and it is read-only. Only the
+  // probe may reach the host after the first: no sync, preflight or command runs there.
   assert!(
-    !log.lines().any(|line| line.contains("build-b")),
-    "a host after the first was tried: {log}"
+    !log.lines().any(|line| line.contains("build-b") && !line.contains("remote-run-probe")),
+    "a host after the first ran a command or its preflight: {log}"
   );
   assert!(
     !log.lines().any(|line| line.contains(" exec ")),
@@ -634,7 +793,7 @@ fn a_passing_check_leaves_a_remote_255_unchanged() {
     "the remote command never ran this checkout's remote-exec copy: {log}"
   );
   assert!(
-    log.lines().any(|line| line.contains(HOST) && line.ends_with(" true")),
+    log.lines().any(|line| line.contains(HOST) && line.contains("remote-run-probe")),
     "the check named no host: {log}"
   );
 }

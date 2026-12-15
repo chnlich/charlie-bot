@@ -58,6 +58,9 @@ remote_run:
   hosts: []
   # The runner's state directory on the build host, relative to its home.
   # remote_base: scripts/remote-run
+  # GiB a host's remote base filesystem needs free before a new build tree goes there; a tree already on a listed host
+  # keeps that host. 0 turns the check off. Default 100.
+  # min_free_gib: 100
 
 # Linear: the language of the Linear text this instance writes. `en` makes `charliebot linear request` refuse a title,
 # description or comment body with CJK characters, unless a subtree's `Linear-Language` directive overrides it. Absent,

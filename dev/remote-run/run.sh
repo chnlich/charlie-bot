@@ -11,10 +11,10 @@
 # only when ENABLE_HOURLY_TREE_SWEEP is 0; by default the hourly handler runs --sweep instead. --dry-run runs the
 # sweep as a report only, and --sweep runs it alone. The command's exit code comes back unchanged once the
 # connectivity check has passed, 255 included; a failed copy-back is printed and does not replace a non-zero code.
-# The build host is the first of remote_run.hosts that answers its connectivity check; a host that shows a Tailscale login
-# link is skipped at once. Exit 2 is this script's own refusal: an argument, configuration or module check, or a sync
-# check. 86 is the exit when no listed host answered and one asked for a Tailscale login, and 87 when none answered
-# otherwise.
+# The build host is the first of remote_run.hosts that answers its check and has at least remote_run.min_free_gib GiB
+# free, or the host that already holds the run's tree; a host that shows a Tailscale login link is skipped at once.
+# Exit 2 is this script's own refusal: an argument, configuration or module check, or a sync check. 86 is the exit
+# when no listed host answered and one asked for a Tailscale login, and 87 when none answered otherwise.
 #
 # -h or --help, given alone, prints the usage to stdout and exits 0. Any other first argument that
 # starts with "-" exits 2 with the usage on stderr, except --dry-run and --sweep given alone. Both checks run
@@ -30,7 +30,8 @@ usage: $0 <command> [args...]
        $0 --sweep
        $0 -h | --help
 
-Syncs the current tree to the first listed build host that answers, runs <command> there, and copies the results back.
+Syncs the current tree to a listed build host that answers and has the free space floor (remote_run.min_free_gib, default
+100), runs <command> there, and copies the results back. A host that already holds the run's tree keeps the run.
 Before each command the run sweeps every listed build host's trees unless ENABLE_HOURLY_TREE_SWEEP is 1, which leaves the
 sweep to the hourly handler. ENABLE_BUILD_HOST_FAILOVER=0 limits the command to the first listed host.
 The sweep removes a tree whose local directory is gone, a tree whose task is closed, and a tree unused for longer than
@@ -160,7 +161,8 @@ if (( sweep_only )); then
   remote_run_exit_after_sweep
 fi
 
-# The command goes to the first listed build host that answers; its name goes to stderr with the run's output.
+# The command goes to the build host that remote_run_select_host chooses; its name and free space go to stderr with the
+# run's output.
 remote_run_select_host
 remote_run_refresh_remote_exec
 remote_run_toolchain_preflight

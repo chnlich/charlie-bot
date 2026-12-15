@@ -1,8 +1,8 @@
 # Remote runner
 
 The runner compiles and tests a local tree on a build host. It syncs the tree, runs the command there, and copies the
-results back to the original directory. The build host is the first host of `remote_run.hosts` that answers its
-connectivity check (see "Build hosts").
+results back to the original directory. The build host is the first host of `remote_run.hosts` that answers its check and
+has the free space for a new tree, or the host that already holds the run's tree (see "Build hosts").
 
 ## Invoke
 
@@ -30,12 +30,35 @@ cd /tmp/<any project>
 
 ## Build hosts
 
-`remote_run.hosts` lists the build hosts in the order a run tries them. A run checks each listed host in turn, and the
-first that answers becomes the run's host: the run names it on stderr (`remote-run: using build host <alias>`), and every
-step after the check talks to that host. A host whose check shows a Tailscale login link is skipped at once: ssh-guard
-stops that check at the link, so the run never waits on the approval while another listed host remains. A host whose
-check fails any other way is skipped too, and the run goes on to the next. When no listed host answers, the run stops
-with exit 86 if a host asked for a login and 87 otherwise, and names each host and its failure.
+`remote_run.hosts` lists the build hosts in the order a run tries them. Each listed host is checked in turn. A host whose
+check shows a Tailscale login link is skipped at once: ssh-guard stops that check at the link, so the run never waits on
+the approval while another listed host remains. A host whose check fails any other way is skipped too. Every listed host
+is checked, not only the hosts up to the first that answers, because a later host may already hold the run's tree. A down
+host can add up to `REMOTE_RUN_CONNECT_TIMEOUT` (60 seconds) to a run.
+
+The run's host is then chosen from the hosts that answered, in this order:
+
+1. The host whose remote base already holds the run's tree (`trees/<tree name>`), whatever its free space, so an
+   incremental build stays where its tree is.
+2. Else the first host with at least `remote_run.min_free_gib` GiB free on the filesystem that holds its remote base. A
+   host that has no remote base yet is measured at its nearest existing directory.
+3. Else the first host that answered. This case waits for nothing and fails nothing: the run goes on, and its output says
+   that no checked host has the floor free.
+
+The run names its host and that host's free space on stderr, for example `remote-run: using build host <alias> (free <N>
+GiB, floor <F> GiB)`. A host that answered below the floor and was not chosen gets `remote-run: skipped build host
+<alias>: free <X> GiB < floor <Y> GiB`. A host that did not answer is named with its reason: a failed connectivity check,
+or a Tailscale approval that is required. When no listed host answers, the run stops with exit 86 if a host asked for a
+login and 87 otherwise, and names each host and its failure.
+
+`remote_run.min_free_gib` is an integer in GiB, default 100. The default keeps one new full tree build (19 to 27 GB) from
+pushing a host under the improve rounds' floor of 64,790 MiB (63.3 GiB) on the same filesystem. `0` turns the check off:
+every run then takes the first host that answers, and no later host is probed for its tree, as the runner did before the
+floor existed. With `ENABLE_BUILD_HOST_FAILOVER=0`, only the first listed host is checked, so the run stays on it whatever
+its free space.
+
+Every build runs under `nice -n 19` on every listed host, so other users' processes on a shared host get the CPU
+first. The nice level limits CPU only, not memory or disk.
 
 Each build host keeps its own state: its synced trees, tree-owner records, cargo slots and toolchain. A host that has not
 been set up stops a run that selects it, so set up each listed host with `setup.sh` before it is first needed.
@@ -61,8 +84,9 @@ that belongs to one machine. The runner reads the CharlieBot `config.yaml` on ea
 | Value | Where it comes from | Meaning |
 |---|---|---|
 | `remote_run.hosts` | the CharlieBot `config.yaml`; no default | The ssh aliases of the build hosts, as `~/.ssh/config` names them, in the order a run tries them. `charliebot config get remote_run.hosts` prints one per line. Until the list names a host, the runner stops with exit 2 and names the key. |
-| `ENABLE_BUILD_HOST_FAILOVER` | the environment; default `1` | `1` or `true` lets a run move on to the next listed host when one does not answer. `0` or `false` keeps every run on the first listed host, which the perf benches need (see "Benches"). Any other value stops every run with exit 2. |
+| `ENABLE_BUILD_HOST_FAILOVER` | the environment; default `1` | `1` or `true` lets a run move on to the next listed host when one does not answer or is below the free-space floor. `0` or `false` keeps every run on the first listed host, which the perf benches need (see "Benches"). Any other value stops every run with exit 2. |
 | `remote_run.remote_base` | the CharlieBot `config.yaml`; default `scripts/remote-run` | The runner's state directory on each build host, relative to its `$HOME`. A host with runner state installed elsewhere sets this. |
+| `remote_run.min_free_gib` | the CharlieBot `config.yaml`; default `100` | The GiB of free space the filesystem holding `remote_run.remote_base` needs on a listed host before a new build tree goes there. A tree already on a listed host keeps that host. `0` turns the check off (see "Build hosts"). Read with `charliebot config get remote_run.min_free_gib`. |
 | `REMOTE_RUN_CONNECT_TIMEOUT` | the environment; default `60` | The connectivity check's time limit in seconds, for tests. |
 | `IMPROVE_BROWSER` | the environment; no default | The Chrome that the Node browser tests start, as a path on the build host. A run passes it to the build host when the caller sets it; unset, the build host gets none. |
 | `POOR_NETWORK_CHROME` | the environment; no default | The Chrome that the poor-network bench drives, as a path on the build host (a wrapper that adds Chrome flags is one such path). A run passes it to the build host when the caller sets it, even when empty, which the bench refuses; unset, the build host's own discovery applies. |
@@ -133,8 +157,9 @@ check, so start a run of a tree that predates `e9ba1d6535` with the runner of a 
 
 Before step 1, the module checks run; a run they refuse makes no remote call.
 
-1. The build host: the connectivity check of each listed host in order, `ssh <host> true`, limited to 60 seconds. The
-   first host that answers is the run's host (see "Build hosts" and "Exit codes").
+1. The build host: a check of each listed host in order, `ssh <host> true`, limited to 60 seconds. With the floor on (the
+   default), the check is a free-space probe in the same call. The run's host is chosen as "Build hosts" describes (see
+   also "Exit codes").
 2. Preflights: the build host has node, npm, cargo, uv, rsync, git, flock, nice, perl, base64, sha256sum,
    mktemp, and rustc; a project with `pyproject.toml` has a matching CPython patch release on the build host.
 3. The sweep, which covers every listed host (only the first, with `ENABLE_BUILD_HOST_FAILOVER=0`). It runs before a command, and before step 1, only when
@@ -193,7 +218,7 @@ Before step 1, the module checks run; a run they refuse makes no remote call.
      `~/.pixi/bin`, and `~/.local/bin`.
 7. The command: cargo and cargo-capable uv commands take one of four build slots, get sccache and
    `CARGO_BUILD_JOBS=4`, and log their slot wait to `slot-waits.log`; every command runs under
-   `nice -n 10`.
+   `nice -n 19`.
 8. The copy-back: rsync of the command's changes to the original directory. Its failure is printed, and the run's
    status follows the Exit codes table.
 

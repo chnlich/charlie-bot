@@ -23,9 +23,9 @@ The screen space then goes to content and controls.
 ## Test and Verification
 
 - Route compiles and tests by `remote_run.hosts`: when `charliebot config get remote_run.hosts` prints the build hosts,
-  run them through `dev/remote-run/`, which uses the first listed host that answers, using `run.sh` for any command and
-  `cargo-slot.sh` for Cargo; when it reports the key unset, run them directly from the worktree with the toolchain on
-  `PATH`.
+  run them through `dev/remote-run/`, which picks the host for the run by its tree and free space (see its README,
+  "Build hosts"), using `run.sh` for any command and `cargo-slot.sh` for Cargo; when it reports the key unset, run them
+  directly from the worktree with the toolchain on `PATH`.
 - The Rust suite is `cargo test --workspace --locked` from `rust/`. It skips the `#[ignore = "integration"]` structure
   tests; `dev/check-pre-land.sh` runs them, and `charliebot land` runs that script before it writes main.
 - The frontend JavaScript tests are `node --test` from `web/`, as CI does.

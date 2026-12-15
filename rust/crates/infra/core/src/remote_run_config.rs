@@ -16,7 +16,8 @@ pub const REMOTE_RUN_KEY: &str = "remote_run";
 #[serde(deny_unknown_fields)]
 pub struct RemoteRunConfig {
   /// The ssh aliases of the build hosts, as `~/.ssh/config` names them. It has no default: until the host lists one,
-  /// the runner stops with exit 2 and names this key. A run uses the first host that answers its check.
+  /// the runner stops with exit 2 and names this key. A run uses the host that already holds its tree, else the first
+  /// host that answers its check and has the free space.
   #[serde(default)]
   pub hosts: Vec<String>,
   /// The least free GiB that a build host's remote base filesystem must have before a run starts a new tree there.

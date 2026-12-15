@@ -178,6 +178,12 @@ pub fn command() -> Command {
   with_infer_long_args(
     Command::new("trigger")
       .about("Schedule a delayed trigger for a CharlieBot session; `trigger cancel` cancels a pending one")
+      .long_about(format!(
+        "Schedule a delayed trigger for a CharlieBot session; `trigger cancel` cancels a pending one. A session holds at \
+         most {} pending triggers; a registration past that limit is refused, so pass every target to one trigger: \
+         --watch A B.",
+        triggers::MAX_PENDING_TRIGGERS
+      ))
       .args_conflicts_with_subcommands(true)
       .subcommand_negates_reqs(true)
       .subcommand(cancel_command())

@@ -3,12 +3,16 @@
 // proxy.integration.test.mjs.
 
 import assert from 'node:assert/strict';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
-import { test } from 'node:test';
+import os from 'node:os';
+import path from 'node:path';
+import { after, before, describe, test } from 'node:test';
 
 import { LINK } from './profile.mjs';
 import { ShapingProxy } from './proxy.mjs';
+import { LoopbackSynDropper } from './syn-dropper.mjs';
 
 // The body of a `Connection: close` answer. The response, head and body together, is not a whole number of 1 KB
 // quanta, so its last quantum is a partial one.
@@ -196,4 +200,233 @@ test('a tunnel record names the CONNECT authority, not the server the route reac
   } finally {
     await new Promise((resolve) => upstream.close(resolve));
   }
+});
+
+// The loopback SYN dropper with an injected iptables runner: no test runs sudo or changes the host's rules.
+describe('the loopback SYN dropper, with an injected iptables runner', () => {
+  const TAG_PREFIX = 'charliebot-syn-drop';
+  const SELF = process.pid;
+  const SELF_START = '777000111';
+  const HANDLED = ['exit', 'SIGINT', 'SIGTERM', 'SIGHUP'];
+
+  let savedPath;
+  let stubDir;
+  before(() => {
+    // A `sudo` stub on PATH fails any call that bypasses the injection, so such a call fails its test instead of
+    // reaching the firewall.
+    stubDir = mkdtempSync(path.join(os.tmpdir(), 'syn-dropper-unit-'));
+    writeFileSync(path.join(stubDir, 'sudo'), '#!/bin/sh\necho "unit test reached real sudo: $*" >&2\nexit 1\n');
+    chmodSync(path.join(stubDir, 'sudo'), 0o755);
+    savedPath = process.env.PATH;
+    process.env.PATH = `${stubDir}${path.delimiter}${savedPath}`;
+  });
+  after(() => {
+    process.env.PATH = savedPath;
+    rmSync(stubDir, { recursive: true, force: true });
+  });
+
+  // The SYN match for one port: the arguments the insert, the existence check and the delete share.
+  function match(port) {
+    return ['-p', 'tcp', '-d', '127.0.0.1/32', '--dport', String(port), '--tcp-flags', 'SYN,RST,ACK', 'SYN'];
+  }
+
+  function taggedRule(port, pid, startTime) {
+    return [...match(port), '-m', 'comment', '--comment', `${TAG_PREFIX}:pid=${pid}:start=${startTime}`, '-j', 'DROP'];
+  }
+
+  function untaggedRule(port) {
+    return [...match(port), '-m', 'comment', '--comment', 'hand made', '-j', 'DROP'];
+  }
+
+  // A fake OUTPUT chain. Rules are token lists. -D matches a rule token for token, as iptables does, so a tagged rule
+  // does not match a spec without its comment. -S quotes a comment that holds a space, as iptables does.
+  function fakeChain() {
+    const rules = [];
+    const calls = [];
+    const render = (tokens) => tokens
+      .map((token, i) => (tokens[i - 1] === '--comment' && token.includes(' ') ? `"${token}"` : token))
+      .join(' ');
+    const same = (a, b) => a.length === b.length && a.every((token, i) => token === b[i]);
+    const run = (args) => {
+      calls.push(args);
+      if (args[0] === '-L' || args[0] === '-S') {
+        const lines = rules.map((rule) => `-A OUTPUT ${render(rule)}`);
+        return { status: 0, stdout: ['-P OUTPUT ACCEPT', ...lines].join('\n') + '\n', stderr: '' };
+      }
+      if (args[0] === '-I') {
+        rules.unshift(args.slice(3));
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      const index = rules.findIndex((rule) => same(rule, args.slice(2)));
+      if (args[0] === '-D') {
+        if (index < 0) {
+          return { status: 1, stdout: '', stderr: 'Bad rule (does a matching rule exist in that chain?).\n' };
+        }
+        rules.splice(index, 1);
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      throw new Error(`fake iptables: unexpected arguments ${args.join(' ')}`);
+    };
+    return { rules, calls, run };
+  }
+
+  // Owner processes by pid. A pid absent from the table has no process; the test's own pid is always alive.
+  function fakeOwners(entries) {
+    const table = new Map([[SELF, { state: 'S', startTime: SELF_START }], ...entries]);
+    return (pid) => table.get(Number(pid)) ?? null;
+  }
+
+  function dropOptions(chain, { owners = [], logs = [] } = {}) {
+    return { runIptables: chain.run, readOwner: fakeOwners(owners), log: (line) => logs.push(line) };
+  }
+
+  function handlerCounts() {
+    return Object.fromEntries(HANDLED.map((event) => [event, process.listenerCount(event)]));
+  }
+
+  const portsOf = (rules) => rules.map((rule) => rule[rule.indexOf('--dport') + 1]);
+
+  test('drop() inserts one DROP rule for the port, tagged with its owner pid and start time', () => {
+    const chain = fakeChain();
+    const dropper = new LoopbackSynDropper(40002, dropOptions(chain));
+    dropper.drop();
+    try {
+      assert.equal(chain.rules.length, 1);
+      const [rule] = chain.rules;
+      assert.deepEqual(portsOf(chain.rules), ['40002']);
+      const comment = rule[rule.indexOf('--comment') + 1];
+      assert.ok(comment?.startsWith(TAG_PREFIX), `the inserted rule's comment "${comment}" lacks the owner tag`);
+      assert.ok(comment.includes(`pid=${SELF}:`), `the comment "${comment}" does not name pid ${SELF}`);
+      assert.ok(comment.includes(`start=${SELF_START}`), `the comment "${comment}" does not name the start time`);
+      assert.equal(rule.at(-1), 'DROP');
+    } finally {
+      dropper.restore();
+    }
+  });
+
+  test('restore() deletes exactly the rule that drop() inserted', () => {
+    const chain = fakeChain();
+    const dropper = new LoopbackSynDropper(40002, dropOptions(chain));
+    dropper.drop();
+    dropper.restore();
+    assert.equal(chain.rules.length, 0);
+    const inserted = chain.calls.find((args) => args[0] === '-I');
+    const deleted = chain.calls.find((args) => args[0] === '-D');
+    assert.deepEqual(deleted.slice(2), inserted.slice(3));
+  });
+
+  test('drop() deletes tagged rules whose owner has exited, and logs each port and owner', () => {
+    const chain = fakeChain();
+    chain.rules.push(taggedRule(40001, 999991, '555'));
+    chain.rules.push(taggedRule(40004, 999993, '333'));
+    const logs = [];
+    const owners = [[999993, { state: 'Z', startTime: '333' }]];
+    const dropper = new LoopbackSynDropper(40002, dropOptions(chain, { owners, logs }));
+    dropper.drop();
+    try {
+      assert.deepEqual(portsOf(chain.rules), ['40002'], 'the rules of exited owners were not removed');
+      assert.equal(logs.length, 2, `expected one log line per deletion, got ${JSON.stringify(logs)}`);
+      assert.ok(logs.some((line) => line.includes('40001') && line.includes('999991')), JSON.stringify(logs));
+      assert.ok(logs.some((line) => line.includes('40004') && line.includes('999993')), JSON.stringify(logs));
+    } finally {
+      dropper.restore();
+    }
+  });
+
+  test('drop() deletes a tagged rule whose pid now runs another process (start time differs)', () => {
+    const chain = fakeChain();
+    chain.rules.push(taggedRule(40001, 999992, '111'));
+    const logs = [];
+    const owners = [[999992, { state: 'S', startTime: '222' }]];
+    const dropper = new LoopbackSynDropper(40002, dropOptions(chain, { owners, logs }));
+    dropper.drop();
+    try {
+      assert.deepEqual(portsOf(chain.rules), ['40002']);
+      assert.equal(logs.length, 1);
+      assert.ok(logs[0].includes('40001') && logs[0].includes('999992'), logs[0]);
+    } finally {
+      dropper.restore();
+    }
+  });
+
+  test('drop() keeps an untagged rule and a tagged rule whose owner is alive', () => {
+    const chain = fakeChain();
+    chain.rules.push(untaggedRule(40003));
+    chain.rules.push(taggedRule(40005, 999994, '444'));
+    const logs = [];
+    const owners = [[999994, { state: 'S', startTime: '444' }]];
+    const dropper = new LoopbackSynDropper(40002, dropOptions(chain, { owners, logs }));
+    dropper.drop();
+    try {
+      assert.deepEqual(portsOf(chain.rules), ['40002', '40003', '40005']);
+      assert.deepEqual(logs, []);
+    } finally {
+      dropper.restore();
+    }
+  });
+
+  test('drop() refuses a port with an untagged drop rule already in place, and inserts nothing', () => {
+    const chain = fakeChain();
+    chain.rules.push([...match(40002), '-j', 'DROP']);
+    const dropper = new LoopbackSynDropper(40002, dropOptions(chain));
+    assert.throws(() => dropper.drop(), /already exists/);
+    assert.equal(chain.rules.length, 1);
+  });
+
+  test('drop() inserts beside a UDP drop rule on the same port number, which is not a TCP duplicate', () => {
+    const chain = fakeChain();
+    chain.rules.push(['-p', 'udp', '-d', '127.0.0.1/32', '--dport', '40002', '-j', 'DROP']);
+    const dropper = new LoopbackSynDropper(40002, dropOptions(chain));
+    dropper.drop();
+    try {
+      assert.equal(chain.rules.length, 2);
+    } finally {
+      dropper.restore();
+    }
+  });
+
+  test('drop() refuses a port that a tagged rule of a live owner already drops, and inserts nothing', () => {
+    const chain = fakeChain();
+    chain.rules.push(taggedRule(40002, 999995, '666'));
+    const owners = [[999995, { state: 'S', startTime: '666' }]];
+    const dropper = new LoopbackSynDropper(40002, dropOptions(chain, { owners }));
+    assert.throws(() => dropper.drop(), /already exists/);
+    assert.equal(chain.rules.length, 1);
+  });
+
+  test('a second drop() throws without a second rule, and restore() without a drop() throws', () => {
+    const chain = fakeChain();
+    const dropper = new LoopbackSynDropper(40002, dropOptions(chain));
+    assert.throws(() => dropper.restore(), /is not active/);
+    dropper.drop();
+    try {
+      assert.throws(() => dropper.drop(), /is already active/);
+      assert.equal(chain.rules.length, 1);
+    } finally {
+      dropper.restore();
+    }
+  });
+
+  test('restore() throws when its rule is already gone, and the handlers are removed anyway', () => {
+    const chain = fakeChain();
+    const baseline = handlerCounts();
+    const dropper = new LoopbackSynDropper(40002, dropOptions(chain));
+    dropper.drop();
+    chain.rules.length = 0;
+    assert.throws(() => dropper.restore(), /exited 1/);
+    assert.deepEqual(handlerCounts(), baseline);
+  });
+
+  test('exit and signal handlers exist only while a rule is active', () => {
+    const chain = fakeChain();
+    const baseline = handlerCounts();
+    const dropper = new LoopbackSynDropper(40002, dropOptions(chain));
+    dropper.drop();
+    try {
+      assert.deepEqual(handlerCounts(), Object.fromEntries(HANDLED.map((event) => [event, baseline[event] + 1])));
+    } finally {
+      dropper.restore();
+    }
+    assert.deepEqual(handlerCounts(), baseline);
+  });
 });

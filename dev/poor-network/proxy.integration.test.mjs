@@ -3,7 +3,7 @@
 // resolution; it may not run shorter than 90% of its link time.
 
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import net from 'node:net';
 import readline from 'node:readline';
@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 
 import { LINK } from './profile.mjs';
 import { ShapingProxy } from './proxy.mjs';
+import { LoopbackSynDropper } from './syn-dropper.mjs';
 
 const BPS = LINK.bytesPerSecond;
 const RELAY = fileURLToPath(new URL('./relay.mjs', import.meta.url));
@@ -326,5 +327,158 @@ test('a body ending mid-quantum arrives on schedule, its end after the last byte
   } finally {
     await proxy.stop();
     await new Promise((resolve) => target.close(resolve));
+  }
+});
+
+// The loopback SYN dropper against the host's OUTPUT chain, through `sudo -n iptables`. Each case runs a child process
+// that drops SYNs to a free loopback port, then checks the rule the child leaves or removes. The cases skip, with the
+// reason, where `sudo -n iptables` does not work.
+const DROP_URL = new URL('./syn-dropper.mjs', import.meta.url).href;
+const DROP_PROBE = spawnSync('sudo', ['-n', 'iptables', '-w', '-S', 'OUTPUT'], { encoding: 'utf8' });
+const DROP_SKIP = DROP_PROBE.status === 0
+  ? false
+  : `sudo -n iptables -w -S OUTPUT does not work here (status ${DROP_PROBE.status}: `
+    + `${DROP_PROBE.error?.message ?? DROP_PROBE.stderr.trim()})`;
+const DROP_CASE = { skip: DROP_SKIP, timeout: 30000 };
+
+// The child drops SYNs to the port in argv and prints `ready`. In `exit` mode it then returns, so the process exits
+// normally; in `wait` mode it stays alive until a signal ends it.
+const DROP_CHILD = `
+const [port, mode, url] = process.argv.slice(1);
+const { LoopbackSynDropper } = await import(url);
+new LoopbackSynDropper(Number(port)).drop();
+console.log('ready');
+if (mode === 'wait') {
+  setInterval(() => {}, 1000);
+}
+`;
+
+async function waitFor(check, what) {
+  const deadline = Date.now() + 10000;
+  while (!check()) {
+    if (Date.now() > deadline) {
+      throw new Error(`timed out waiting for ${what}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+function startDropChild(port, mode) {
+  const args = ['--input-type=module', '-e', DROP_CHILD, String(port), mode, DROP_URL];
+  const child = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+  const lines = [];
+  readline.createInterface({ input: child.stdout }).on('line', (line) => lines.push(line));
+  return { child, lines };
+}
+
+function stopDropChild(child) {
+  if (child.exitCode === null && child.signalCode === null) {
+    child.kill('SIGKILL');
+  }
+}
+
+function dropIptables(args) {
+  const result = spawnSync('sudo', ['-n', 'iptables', '-w', ...args], { encoding: 'utf8' });
+  if (result.error) {
+    throw result.error;
+  }
+  return result;
+}
+
+// The OUTPUT rules, as `iptables -S` lists them, that drop SYNs to `port`.
+function dropRulesFor(port) {
+  const listing = dropIptables(['-S', 'OUTPUT']);
+  if (listing.status !== 0) {
+    throw new Error(`sudo iptables -S OUTPUT exited ${listing.status}: ${listing.stderr.trim()}`);
+  }
+  const onPort = new RegExp(`--dport ${port}(\\s|$)`);
+  return listing.stdout.split('\n').filter((line) => line.startsWith('-A OUTPUT ') && onPort.test(line));
+}
+
+// Deletes every OUTPUT rule for one of `ports`, whatever its comment, so a failed case leaves no rule behind.
+function removeDropRules(ports) {
+  for (const port of ports) {
+    for (const line of dropRulesFor(port)) {
+      const spec = line.slice('-A OUTPUT '.length).replace(/"/g, '').split(' ');
+      const result = dropIptables(['-D', 'OUTPUT', ...spec]);
+      if (result.status !== 0) {
+        throw new Error(`could not remove the test rule "${line}": ${result.stderr.trim()}`);
+      }
+    }
+  }
+}
+
+async function freeLoopbackPort() {
+  const server = net.createServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const { port } = server.address();
+  await new Promise((resolve) => server.close(resolve));
+  return port;
+}
+
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+  test(`a child that ${signal} ends inside a drop removes its rule and ends by ${signal}`, DROP_CASE, async () => {
+    const port = await freeLoopbackPort();
+    const { child, lines } = startDropChild(port, 'wait');
+    try {
+      await waitFor(() => lines.includes('ready'), 'the child to drop');
+      assert.equal(dropRulesFor(port).length, 1, 'the child did not insert its rule');
+      child.kill(signal);
+      const [code, received] = await once(child, 'close');
+      assert.equal(received, signal, `the child closed with code ${code}, not by ${signal}`);
+      assert.deepEqual(dropRulesFor(port), [], `the rule for port ${port} survived ${signal}`);
+    } finally {
+      stopDropChild(child);
+      removeDropRules([port]);
+    }
+  });
+}
+
+test('a child that exits normally inside a drop removes its rule', DROP_CASE, async () => {
+  const port = await freeLoopbackPort();
+  const { child, lines } = startDropChild(port, 'exit');
+  try {
+    const [code, signal] = await once(child, 'close');
+    assert.ok(lines.includes('ready'), 'the child did not reach its drop');
+    assert.equal(code, 0);
+    assert.equal(signal, null);
+    assert.deepEqual(dropRulesFor(port), [], 'the rule survived a normal exit');
+  } finally {
+    stopDropChild(child);
+    removeDropRules([port]);
+  }
+});
+
+test('a child killed with SIGKILL leaves its tagged rule, and the next drop() removes it', DROP_CASE, async () => {
+  const killedPort = await freeLoopbackPort();
+  const nextPort = await freeLoopbackPort();
+  const { child, lines } = startDropChild(killedPort, 'wait');
+  const logs = [];
+  const next = new LoopbackSynDropper(nextPort, { log: (line) => logs.push(line) });
+  let nextDropped = false;
+  try {
+    await waitFor(() => lines.includes('ready'), 'the child to drop');
+    child.kill('SIGKILL');
+    const [, signal] = await once(child, 'close');
+    assert.equal(signal, 'SIGKILL');
+    const [left] = dropRulesFor(killedPort);
+    assert.ok(
+      left?.includes('charliebot-syn-drop') && left.includes(`pid=${child.pid}:`),
+      `no tagged rule for the killed child is left: ${left}`,
+    );
+    next.drop();
+    nextDropped = true;
+    assert.deepEqual(dropRulesFor(killedPort), [], 'the next drop() did not remove the dead owner\'s rule');
+    assert.ok(
+      logs.some((line) => line.includes(String(killedPort)) && line.includes(String(child.pid))),
+      `no log line names the removed rule: ${JSON.stringify(logs)}`,
+    );
+  } finally {
+    stopDropChild(child);
+    if (nextDropped) {
+      next.restore();
+    }
+    removeDropRules([killedPort, nextPort]);
   }
 });

@@ -161,6 +161,11 @@ The link is in `LINK` and the targets are in `TARGETS` of `profile.mjs`. No othe
   scenarios require `sudo -n iptables` access; `run.sh` checks it before building. In `hold` mode established
   connections survive and their bytes travel again at restore. In `reset` mode every established tunnel is reset when
   the blackout starts.
+  Each SYN-drop rule's comment names its owner, `charliebot-syn-drop:pid=<pid>:start=<start time>`, where the start
+  time is field 22 of `/proc/<pid>/stat`. The rule goes on `restore()`, on exit, and on SIGINT, SIGTERM or SIGHUP that
+  nothing else handles. A run that is killed leaves its rule; the next `drop()` first deletes every tagged rule whose
+  owner has exited or whose pid now has another start time, and prints one line per deletion. Untagged rules and rules
+  of live owners stay.
 
 | Scenario | Measures | Target |
 |---|---|---|

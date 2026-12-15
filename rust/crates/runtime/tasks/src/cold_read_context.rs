@@ -22,18 +22,23 @@ pub fn explained(visible: &str, text: &str, start: usize) -> bool {
   number_in_defined_unit(before, text) || identifier_named_by_noun(before, text, after)
 }
 
-/// The words of a text that hold digits, dashes and ASCII letters, as `61K` or `149–159K`, split from the text's other
-/// characters.
+/// The words of a text that hold digits, dashes, dots and ASCII letters, as `9.5K` or `149–159K`.
+/// A dot at a word's edge is the sentence's, so it is trimmed.
 fn tokens(text: &str) -> impl Iterator<Item = &str> {
-  text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '–')).filter(|token| !token.is_empty())
+  text
+    .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '–' | '.')))
+    .map(|token| token.trim_matches('.'))
+    .filter(|token| !token.is_empty())
 }
 
-/// The unit of a counted token: digits and dashes, then ASCII letters, as `K` in `149–159K`. None for any other token.
+/// The unit of a counted token: a number ending in a digit, then ASCII letters, as `K` in `9.5K`. None for any other
+/// token.
 fn counted_unit(token: &str) -> Option<&str> {
   let letters = token.find(|c: char| c.is_ascii_alphabetic())?;
   let (number, unit) = token.split_at(letters);
   let number_ok = number.starts_with(|c: char| c.is_ascii_digit())
-    && number.chars().all(|c| c.is_ascii_digit() || c == '-' || c == '–');
+    && number.ends_with(|c: char| c.is_ascii_digit())
+    && number.chars().all(|c| c.is_ascii_digit() || matches!(c, '-' | '–' | '.'));
   (number_ok && unit.chars().all(|c| c.is_ascii_alphabetic())).then_some(unit)
 }
 

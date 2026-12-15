@@ -19,13 +19,10 @@ use std::sync::{Arc, Mutex};
 use crate::event_builders::{make_error_event, make_result_event, make_text_event};
 use anyhow::{Context, bail};
 use charliebot_core::event_types;
+use charliebot_services::acp_usage::{FIRST_PROMPT_ID, Usage};
 use charliebot_services::midturn_delivery::{EncodedInput, MidturnCodec, MidturnSignal, Observed};
 use charliebot_store::run_records::RAW_LOG_NAME;
 use serde_json::{Value, json};
-
-use crate::acp::usage::Usage;
-
-pub use crate::acp::usage::FIRST_PROMPT_ID;
 
 /// The request id of `initialize`, the first line the handshake writes.
 pub const INITIALIZE_ID: u64 = 1;

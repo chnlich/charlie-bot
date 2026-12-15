@@ -50,12 +50,16 @@
    "body": {
     "item_sha256": "digest"
    }
+  },
+  {
+   "status": 200,
+   "body": {"goal": null, "now": null, "waiting": [{"text": "Should we use the file page?", "context": "The line is ready now. Options are keep or change; keep is recommended.", "link": "http://localhost:9443/absolute_filepath{root}/linked-page.html"}, {"text": "Should we use the remote page?", "context": "The review is open now. Options are merge or wait; wait is recommended.", "link": "https://code.example/example/project/pull/12"}], "updated_at": "2026-10-16T21:00:00+00:00"}
   }
  ],
  "expect": {
-  "stdout": "Waiting on you: Should we use the file page?\nBackend: claude-light\nKeep the file page.\nCODES: none\n\nWaiting on you: Should we use the remote page?\nBackend: claude-light\nKeep the file page.\nCODES: none\n\nNothing was stored.\nFrom now on, gloss each shorthand at its first occurrence in every reply, every page and every Waiting on you item you write, as Naming in `prompts/master.md` states.\n",
+  "stdout": "Waiting on you: Should we use the file page?\nBackend: claude-light\nKeep the file page.\nCODES: none\n\nWaiting on you: Should we use the remote page?\nBackend: claude-light\nKeep the file page.\nCODES: none\n\n{\"goal\": null, \"now\": null, \"waiting\": [{\"text\": \"Should we use the file page?\", \"context\": \"The line is ready now. Options are keep or change; keep is recommended.\", \"link\": \"http://localhost:9443/absolute_filepath{root}/linked-page.html\"}, {\"text\": \"Should we use the remote page?\", \"context\": \"The review is open now. Options are merge or wait; wait is recommended.\", \"link\": \"https://code.example/example/project/pull/12\"}], \"updated_at\": \"2026-10-16T21:00:00+00:00\"}\n",
   "stderr": "",
-  "exit": 3,
+  "exit": 0,
   "requests": [
    {
     "method": "POST",
@@ -111,6 +115,20 @@
      "backend": "claude-light",
      "answer": "Keep the file page.\nCODES: none",
      "name": "ask"
+    }
+   },
+   {
+    "method": "POST",
+    "path": "/api/internal/web/status",
+    "query": "",
+    "headers": {
+     "Authorization": null,
+     "X-CharlieBot-Caller-Session": null,
+     "Content-Type": "application/json"
+    },
+    "body": {
+     "session_id": "abc",
+     "text": "{\"waiting\": [{\"text\": \"Should we use the file page?\", \"context\": \"The line is ready now. Options are keep or change; keep is recommended.\", \"link\": \"http://localhost:9443/absolute_filepath{root}/linked-page.html\"}, {\"text\": \"Should we use the remote page?\", \"context\": \"The review is open now. Options are merge or wait; wait is recommended.\", \"link\": \"https://code.example/example/project/pull/12\"}]}"
     }
    }
   ]

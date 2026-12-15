@@ -5,12 +5,21 @@ In an improve round, follow `$IMPROVE_KIT_DIR/dev/improve/landing.md` for the ro
 That file carries the shared round contract.
 Your branch prefix is `improve/ux/`.
 
+## Round start
+
+The round's first step runs `dev/improve/driver-manifest-check.sh` from the kit (`$IMPROVE_KIT_DIR`), on host3, against
+the installed driver directory `~/improve/ux/drivers`. The check passes when each driver file matches its line in that
+directory's MANIFEST.sha256, and when no driver file is missing from the MANIFEST or unlisted in it. A failing check
+stops the round before any other step, including landing.md Step 1, and the round's report names each file that the
+check lists on stderr.
+
 ## Scope
 
 Keep UX changes in these areas:
 
 - `web/`
 - the `static/` and `templates/` directories of features under `web/features/`
+- the style and layout of the page templates `prompts/*_template.html`
 - endpoints those files call
 
 landing.md's moved-code rule covers the references outside this scope.
@@ -19,16 +28,23 @@ A change to a web page takes its screenshots and serve trial from landing.md's W
 A page change may include its endpoint. An endpoint-only change belongs to the performance direction. Each direction
 keeps one category of change so the review has one scope owner.
 
+A page template's style and layout are in scope; its block grammar is not. The round may change a template's style
+rules and the arrangement of its parts in `prompts/*_template.html`. The block grammar, where a template defines one
+(the BLOCK KIT comment in `prompts/plan_template.html`), belongs to its rule owner, and the round leaves it unchanged.
+The round edits a template only after the claim check passes for that template's path (landing.md Step 3).
+
 ## Topics
 
 Choose a defect at a required window size on the shared mock home. Use the widths in the Web UI Screenshots
 rule in `prompts/task_base.md`, and apply the screen-space rule in `AGENTS.md` to each chosen defect.
 
-A defect is one of three kinds:
+A defect is one of four kinds:
 
 - a layout defect that the before screenshot shows;
 - a click defect, as the Clicks section defines;
-- a first screen that keeps changing after it paints, as the First screen section defines.
+- a first screen that keeps changing after it paints, as the First screen section defines;
+- a missing control: a control that the page should show is absent. The demo that Chao approved for the page sets what
+  the page should show; a page without an approved demo is judged by its open review (Open review below).
 
 ## Clicks
 
@@ -89,6 +105,19 @@ profile whose stored copy is present, with the server holding events newer than 
 change and when it came, when the completion signal came, and whether the freshness mark, if it showed, cleared. A round
 that reports this kind names the timeline file and the change or the uncleared mark that its verdict gives.
 
+## Open review
+
+Each page that the round samples gets one open review, with no limit on kind. The round looks at the page at each
+sampled window size and names each defect it sees, a missing control included. A finding can become a topic; the
+round's review judges whether it is a false positive. The round's report states each page's review result: its
+findings, or that it found none. A review result does not fail the round; the report carries it for a human to assess.
+
+## Reported issues
+
+An interface defect that Chao reports becomes the topic of the next round, and the round adds a standing check for it
+that later rounds run. If a session already has a fix for the defect in progress, the round adds the standing check and
+does not fix the defect again.
+
 ## Evidence
 
 Evidence names the defect visible before and the resulting state after at each required width. For a click defect, the
@@ -117,6 +146,17 @@ does not load as a session page, or a failed screenshot ends the round with its 
 The captures and `live-sample.tsv` go under `<evidence directory>/live-sample/`. The pull request body does not name
 them, and the top-level screenshot check does not read that subfolder. The access token travels only in its key file and
 the node process's environment; no log or pull request body carries it.
+
+## Appearance fixes
+
+A fix that changes how a page looks follows two rules, both set by T2037 (12-11):
+
+- A reversible fix lands first. The round's report then carries the before and after screenshots of the fix, at each
+  required width, to Chao, and the fix is reverted on Chao's word.
+- A look change beyond a defect fix, such as a new layout or a new control, is shown to Chao before it lands, and it
+  lands after his reply.
+
+T2037 supersedes T1813 (11-23), which held a fix that changed an appearance until Chao had seen it and replied.
 
 ## Expected Outputs
 - (none)

@@ -114,9 +114,10 @@ findings, or that it found none. A review result does not fail the round; the re
 
 ## Reported issues
 
-An interface defect that Chao reports becomes the topic of the next round, and the round adds a standing check for it
-that later rounds run. If a session already has a fix for the defect in progress, the round adds the standing check and
-does not fix the defect again.
+An interface defect that Chao reports becomes the topic of the next round. The coordinating session enters it in the
+Session note as a Reported candidate line and adds its standing-checklist row; the round reads that row and does not
+write it (Standing checklist and reported issues, below). If a session already has a fix for the defect in progress,
+the round checks the row and does not fix the defect again.
 
 ## Evidence
 
@@ -157,6 +158,46 @@ A fix that changes how a page looks follows two rules, both set by T2037 (12-11)
   lands after his reply.
 
 T2037 supersedes T1813 (11-23), which held a fix that changed an appearance until Chao had seen it and replied.
+
+## Standing checklist and reported issues
+
+The round's note is the Session note in its prompt. The coordinating session writes that note, and the round reads it
+without writing it. The note holds the standing checklist, the Reported candidate lines and the recheck schedule.
+
+### Standing checklist
+
+Each round checks every row of the standing checklist (rows SC-n) on the shared mock home, at the widths in the Web UI
+Screenshots rule in `prompts/task_base.md`. A row that fails and names `ux` as its fix party is a defect that the round
+fixes. A fix to such a row that changes how a page looks follows the rule in Appearance fixes above. A row that names a
+session is checked and reported, and the round does not fix it.
+
+### Live samples
+
+The live-sample step's switches, its launcher selection, the read guard and the output paths are in the Live sample
+section above. This section sets how the round uses and reports the samples:
+
+- Samples are read-only: the round takes screenshots of live session pages without clicking or writing on them. Clicks
+  run only on the mock home.
+- The round's report gives the sample table, one row per page. The pull request body carries no image.
+- A defect that the mock home does not reproduce is reported and not fixed in the round.
+- When the live-sample step is off, the report says so, and the round does not fail.
+
+### Recheck
+
+- Full recheck: once each UTC day, the first round that starts at or after 08:00 UTC rechecks every row of the Survey
+  surfaces table in the Session note at every required width. With no record, the round runs one.
+- Change recheck: when the digest of the Session note differs from the digest in the latest record, the round rechecks
+  each Survey surfaces row whose text digest differs from the record's, or that the record does not hold.
+- Record: each round writes `note-recheck.txt` in its evidence directory. It holds the SHA-256 digest of the Session
+  note the round read, a SHA-256 digest of each Survey surfaces row's text keyed by the row's number, and the UTC time
+  of the last full recheck. A round that runs no full recheck copies that time from the latest record, which is the one
+  in the newest evidence directory that holds the file.
+
+### Claim conflicts
+
+When the claim check refuses a path because another session holds a claim on it, the round takes the path out of its
+diff and sends the topic to the claim holder, not to the coordinating session. The claim rule and its local-only case
+are in landing.md, Step 3 (lines 436–459 and 471).
 
 ## Expected Outputs
 - (none)

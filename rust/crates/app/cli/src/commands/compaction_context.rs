@@ -25,16 +25,16 @@ use charliebot_cli_common::args::with_infer_long_args;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_cli_common::json_out;
 use charliebot_core::config;
-use charliebot_core::event_types::{ASSISTANT, READ_TOOL, SHELL_TOOL, SKILL_TOOL, TOOL_INPUT_FILE_PATH, TOOL_USE};
 use charliebot_core::home;
 use charliebot_core::hooks::{ADDITIONAL_CONTEXT_FIELD, HOOK_EVENT_NAME_FIELD, HOOK_SPECIFIC_OUTPUT_FIELD};
 use charliebot_core::paths;
 use charliebot_core::regex_classes::compile_regex;
 use charliebot_core::repo_root;
 use charliebot_core::session_memo::SESSION_MEMO_NOTE;
-use charliebot_core::text_repr::{is_truthy, str_repr};
+use charliebot_core::text_repr::str_repr;
 use charliebot_store::chat_events::{self, LineRule, LogReadError};
 use charliebot_store::layout;
+use charliebot_tasks::on_demand_context::read_events::{self, ToolUse};
 use charliebot_tasks::spawner_prompt::{self, TextReadError};
 use clap::{CommandFactory, FromArgMatches, Parser};
 use fancy_regex::Regex;
@@ -161,16 +161,11 @@ fn latest_skill_reads(events_path: &Path) -> Result<Vec<SkillRead>, String> {
     let event = line.decode().map_err(|error| {
       format!("{}: line {}: {}", events_path.display(), line.number, json_error(&line.text, &error))
     })?;
-    let object =
-      event.as_object().ok_or_else(|| format!("{}: line {}: not a JSON object", events_path.display(), line.number))?;
-    let Some(message) = assistant_message(object) else { continue };
-    let Some(content) = message.get("content").and_then(Value::as_array) else { continue };
-    for block in content {
-      let Some(block) = block.as_object() else { continue };
-      if block.get("type").and_then(Value::as_str) != Some(TOOL_USE) {
-        continue;
-      }
-      for (name, named_path, command_cwd) in reads_from_tool(block) {
+    if !event.is_object() {
+      return Err(format!("{}: line {}: not a JSON object", events_path.display(), line.number));
+    }
+    for tool_use in read_events::tool_uses(&event) {
+      for (name, named_path, command_cwd) in reads_from_tool(tool_use) {
         let read = SkillRead { read_at: timestamp(&event)?, order: line.number, name, named_path, command_cwd };
         match latest.iter_mut().find(|previous| previous.name == read.name) {
           Some(previous) => {
@@ -187,16 +182,6 @@ fn latest_skill_reads(events_path: &Path) -> Result<Vec<SkillRead>, String> {
   Ok(latest)
 }
 
-/// The event's `message` when the event is an assistant message with a mapping payload.
-fn assistant_message(event: &serde_json::Map<String, Value>) -> Option<&Value> {
-  if event.get("type").and_then(Value::as_str) != Some(ASSISTANT) {
-    return None;
-  }
-  let message = event.get("message")?;
-  message.as_object()?;
-  Some(message)
-}
-
 fn timestamp(event: &Value) -> Result<i64, String> {
   match event.get("timestamp") {
     Some(Value::String(raw)) => parse_iso_moment(raw),
@@ -204,53 +189,35 @@ fn timestamp(event: &Value) -> Result<i64, String> {
   }
 }
 
-/// The reads one tool_use block records: `(name, named path, command cwd)`.
-fn reads_from_tool(block: &serde_json::Map<String, Value>) -> Vec<(String, Option<String>, Option<PathBuf>)> {
-  let Some(tool_input) = block.get("input").and_then(Value::as_object) else { return Vec::new() };
-  match block.get("name").and_then(Value::as_str) {
-    Some(SKILL_TOOL) => {
-      let skill = or_value(tool_input.get("skill"), tool_input.get("skill_name"));
-      match skill {
-        Some(Value::String(skill_name)) if !skill_name.is_empty() => vec![(skill_name.clone(), None, None)],
-        _ => Vec::new(),
-      }
-    }
-    Some(READ_TOOL) => {
-      let Some(Value::String(file_path)) = tool_input.get(TOOL_INPUT_FILE_PATH) else { return Vec::new() };
-      if posix_name(file_path) != "SKILL.md" {
+/// The skill reads one tool use records: `(name, named path, command cwd)`.
+fn reads_from_tool(tool_use: ToolUse) -> Vec<(String, Option<String>, Option<PathBuf>)> {
+  match tool_use {
+    ToolUse::Skill(skill_name) => vec![(skill_name, None, None)],
+    ToolUse::Read(file_path) => {
+      if posix_name(&file_path) != "SKILL.md" {
         return Vec::new();
       }
-      skill_locations(file_path)
+      skill_locations(&file_path)
         .into_iter()
         .map(|(name, directory)| (name, Some(named_path(&directory)), None))
         .collect()
     }
-    Some(SHELL_TOOL) => {
-      let Some(Value::String(command)) = tool_input.get("command") else { return Vec::new() };
+    ToolUse::Shell(command) => {
       if !command.contains("SKILL.md") {
         return Vec::new();
       }
-      let cwd = command_cwd(command);
-      skill_locations(command)
+      let cwd = command_cwd(&command);
+      skill_locations(&command)
         .into_iter()
         .map(|(name, directory)| (name, Some(named_path(&directory)), cwd.clone()))
         .collect()
     }
-    _ => Vec::new(),
   }
 }
 
 /// `f"{directory}/SKILL.md"` — the concrete skill file the Read or Bash event named.
 fn named_path(directory: &str) -> String {
   format!("{directory}/SKILL.md")
-}
-
-/// The truthy `left` value, otherwise `right`, over two optional JSON values.
-fn or_value<'a>(left: Option<&'a Value>, right: Option<&'a Value>) -> Option<&'a Value> {
-  match left {
-    Some(value) if is_truthy(value) => Some(value),
-    _ => right,
-  }
 }
 
 /// The final path component, with `\` read as `/`.

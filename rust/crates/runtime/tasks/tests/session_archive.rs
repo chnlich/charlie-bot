@@ -49,6 +49,7 @@ impl Harness {
     fs::write(home.path().join("config.yaml"), config).expect("config writes");
     let late = Late::default();
     let mut registry = RuntimeHooks::new();
+    charliebot_tasks::test_support::empty_memory::register(&mut registry).expect("the memory entries reader registers");
     registry
       .install_package("runtime.tasks", |hooks| charliebot_tasks::register(hooks, &late))
       .expect("runtime tasks register");
@@ -322,6 +323,7 @@ fn session_archive_config_defaults_and_refuses_unknown_or_invalid_keys() {
     let home = tempfile::tempdir().unwrap();
     fs::write(home.path().join("config.yaml"), body).unwrap();
     let mut registry = RuntimeHooks::new();
+    charliebot_tasks::test_support::empty_memory::register(&mut registry).expect("the memory entries reader registers");
     registry
       .install_package("runtime.tasks", |hooks| {
         charliebot_tasks::register(hooks, &charliebot_services::Late::default())
@@ -335,6 +337,7 @@ fn session_archive_config_defaults_and_refuses_unknown_or_invalid_keys() {
     let home = tempfile::tempdir().unwrap();
     fs::write(home.path().join("config.yaml"), body).unwrap();
     let mut registry = RuntimeHooks::new();
+    charliebot_tasks::test_support::empty_memory::register(&mut registry).expect("the memory entries reader registers");
     registry
       .install_package("runtime.tasks", |hooks| {
         charliebot_tasks::register(hooks, &charliebot_services::Late::default())

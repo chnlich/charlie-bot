@@ -343,6 +343,8 @@ pub const TURN_RECORD_HEADER: &str = "TURN RECORD";
 pub const USER_MESSAGE_HEADER: &str = "USER MESSAGE";
 /// The header of the SESSION GOAL block: the session's own Goal.
 pub const SESSION_GOAL_HEADER: &str = "SESSION GOAL";
+/// The header of the RELEVANT UNREAD SOURCES block: the sources the turn matches that the session has not read.
+pub const UNREAD_SOURCES_HEADER: &str = "RELEVANT UNREAD SOURCES";
 /// The section of `prompts/cold_read.md` that holds question (10) of the web-reply prompt.
 pub const REPLY_ANSWER_QUESTION_SECTION: &str = "reply_answer_question";
 
@@ -353,7 +355,9 @@ pub fn draft_probe_input(text: &str, vocabulary_block: &str, rule: &str, questio
 }
 
 /// The whole input for a cold read of a web reply: the reply text, the READER VOCABULARY block, the SHORTHAND RULE block,
-/// the TURN RECORD block, the USER MESSAGE and SESSION GOAL blocks when given, then the questions.
+/// the TURN RECORD block, the USER MESSAGE and SESSION GOAL blocks when given, the RELEVANT UNREAD SOURCES block when
+/// `unread_sources` is non-empty, then the questions.
+#[allow(clippy::too_many_arguments)]
 pub fn reply_probe_input(
   text: &str,
   vocabulary_block: &str,
@@ -361,6 +365,7 @@ pub fn reply_probe_input(
   turn_text: &str,
   user_message: Option<&str>,
   goal: Option<&str>,
+  unread_sources: &[String],
   questions: &str,
 ) -> String {
   let mut blocks = vec![
@@ -371,6 +376,10 @@ pub fn reply_probe_input(
   ];
   blocks.extend(user_message.map(|message| format!("{USER_MESSAGE_HEADER}\n{message}")));
   blocks.extend(goal.map(|goal| format!("{SESSION_GOAL_HEADER}\n{goal}")));
+  if !unread_sources.is_empty() {
+    let lines: Vec<String> = unread_sources.iter().map(|source| format!("- {source}")).collect();
+    blocks.push(format!("{UNREAD_SOURCES_HEADER}\n{}", lines.join("\n")));
+  }
   blocks.push(questions.to_string());
   blocks.join("\n\n")
 }
@@ -743,6 +752,7 @@ mod tests {
       "[t] agent: done",
       Some("Why is A slow?"),
       Some("Make A fast"),
+      &[],
       "questions",
     );
     assert_eq!(
@@ -754,7 +764,8 @@ mod tests {
   #[test]
   fn the_reply_probe_leaves_question_ten_out_when_the_turn_has_no_message_and_the_session_no_goal() {
     let questions = reply_probe_questions("(1) first\n(9) last", "(10) What does the result answer?", false);
-    let input = reply_probe_input("reply text", "READER VOCABULARY", "SHORTHAND RULE", "turn", None, None, &questions);
+    let input =
+      reply_probe_input("reply text", "READER VOCABULARY", "SHORTHAND RULE", "turn", None, None, &[], &questions);
     assert!(input.ends_with("\n\n(1) first\n(9) last"), "{input}");
     assert!(!input.contains("(10)") && !input.contains(USER_MESSAGE_HEADER) && !input.contains(SESSION_GOAL_HEADER));
     assert_eq!(reply_probe_question_count(false), REPLY_QUESTION_COUNT - 1);

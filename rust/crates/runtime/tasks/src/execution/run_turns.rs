@@ -93,6 +93,7 @@ impl TaskExecutionAdapter {
       option,
       reloads_instructions,
     );
+    let on_demand = crate::on_demand_context::select_for_turn(&self.features, &wake_meta, &content, fresh_native)?.text;
     let mut prompt = content;
     if let Some((previous, reason)) = auto_switch_source(&self.features, meta, run, option)? {
       let handoff =
@@ -122,6 +123,9 @@ impl TaskExecutionAdapter {
       let previous_run = previous_launched_manager_run(&self.features, &wake_meta.id, run_id);
       let note = manager_continuation::instructions_changed_note(previous_run, &wake_meta, run_id, snapshot);
       prompt = format!("{note}\n\n{prompt}");
+    }
+    if !on_demand.is_empty() {
+      prompt = format!("{prompt}\n\n{on_demand}");
     }
     self.persist_launch_text(session_id, run_id, &prompt)?;
     tracing::info!(

@@ -99,6 +99,7 @@ impl RuntimeHooks {
       lost_triggers: HookTable::new("lost trigger owner"),
       bound_next_fire: HookTable::new("bound next fire reader"),
       fork_assertions: HookTable::new("fork assertions"),
+      memory_entries: HookTable::new("memory entries reader"),
       taste_hooks: HookTable::new("taste hooks"),
       page_forks: HookTable::new("page forks reader"),
       page_genre: HookTable::new("page genre reader"),

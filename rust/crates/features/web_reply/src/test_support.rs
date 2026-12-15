@@ -12,12 +12,15 @@ use axum::Router;
 use axum::body::Body;
 use charliebot_agents::backend_pool::build_pool;
 use charliebot_compat::file_urls;
-use charliebot_core::config::{BackendOption, CREDENTIALS_FILENAME, PoolConfig, PoolMember, PoolRule};
+use charliebot_core::config::{
+  BackendOption, CREDENTIALS_FILENAME, CharlieBotConfig, PoolConfig, PoolMember, PoolRule,
+};
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
 use charliebot_services::hooks::ColleagueGate;
 use charliebot_services::hooks::OpenWaitingRow;
 use charliebot_services::hooks::{HostRowReaders, SudoRequestReaders};
 use charliebot_services::host_row::{Finding, HostLoginRow, RowState};
+use charliebot_services::memory_hooks::{MemoryEntriesReader, MemoryEntryView};
 use charliebot_services::taste_hooks::{PageForksSource, TasteHooks};
 use charliebot_services::{FeatureContext, HookError, RuntimeHooks, test_home};
 use charliebot_session_api::{Handles, build_handles};
@@ -94,6 +97,19 @@ impl TasteHooks for StubTasteHooks {
 
 fn register_taste_hooks(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.register_taste_hooks(Arc::new(StubTasteHooks))
+}
+
+/// The memory-entry reader that the on-demand context reads on every turn. These tests hold no memory entries.
+struct NoMemoryEntries;
+
+impl MemoryEntriesReader for NoMemoryEntries {
+  fn list_entries(&self, _cfg: &CharlieBotConfig) -> anyhow::Result<Vec<MemoryEntryView>> {
+    Ok(Vec::new())
+  }
+}
+
+fn register_memory_entries(registry: &mut RuntimeHooks) -> Result<(), HookError> {
+  registry.register_memory_entries(Arc::new(NoMemoryEntries))
 }
 
 /// The page of each home that its waiting items link: a waiting page in the artifacts directory.
@@ -321,6 +337,9 @@ impl Home {
     }
     registry.install_package("features.web_reply", crate::register).expect("the web reply package registers");
     registry.install_package("tests.taste", register_taste_hooks).expect("the taste hooks register");
+    registry
+      .install_package("tests.memory_entries", register_memory_entries)
+      .expect("the memory entries reader registers");
     registry.install_package("tests.page_genre", register_page_genre).expect("the page genre reader registers");
     if matches!(packages, PackageSet::Full) {
       registry.install_package("tests.origins", register_origins).expect("the origin slots register");

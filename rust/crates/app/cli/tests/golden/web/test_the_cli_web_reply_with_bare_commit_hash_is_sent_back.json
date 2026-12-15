@@ -17,6 +17,7 @@
    "status": 200,
    "body": {
     "unread": true,
+    "unread_matched_sources": [],
     "code_findings": [
      "bare commit hash a6799847a stands without a readable name"
     ],

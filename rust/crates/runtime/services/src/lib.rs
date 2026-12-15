@@ -24,6 +24,8 @@ pub mod lifespan;
 pub mod listener;
 pub mod lost_turn;
 pub mod member_failure;
+pub mod memory_hooks;
+mod memory_slots;
 pub mod midturn_delivery;
 mod must_schedule;
 pub mod option_model;

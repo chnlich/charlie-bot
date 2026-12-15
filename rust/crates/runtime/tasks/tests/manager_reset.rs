@@ -237,3 +237,40 @@ async fn a_user_switch_into_the_pool_keeps_the_plain_reset_note() -> anyhow::Res
   assert!(!prompt.contains(&previous_dir.display().to_string()), "{prompt}");
   Ok(())
 }
+
+const LEDGER_SKILL: &str = "lantern-ledger";
+
+/// A global skill that a turn names joins that turn's launch prompt, and the turn's saved snapshot is the one an
+/// unmatched turn saved: the on-demand context never enters the system prompt or its hash.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_matched_skill_joins_the_launch_prompt_and_leaves_the_snapshot_unchanged() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![result_script("started"), result_script("continued")]);
+  let web_reply: PackageRegistration = ("charliebot.web_reply", charliebot_web_reply::register);
+  let stack =
+    Stack::start_with_package(vec![scripts.option(BACKEND_ID, BACKEND_TYPE)], vec![BACKEND_ID.to_string()], web_reply)
+      .await?;
+  stack.write_access_key()?;
+  let skill_dir = stack.cfg.charliebot_home.join("skills").join(LEDGER_SKILL);
+  fs::create_dir_all(&skill_dir)?;
+  fs::write(
+    skill_dir.join("SKILL.md"),
+    format!(
+      "---\nname: {LEDGER_SKILL}\ndescription: Keeps the synthetic entries dated\n---\n\nRecord each entry the day it lands.\n"
+    ),
+  )?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, Some(manager_task())).await?;
+
+  let (first_run, first_prompt) = run_turn(&stack, &manager.id, "start the work", &[]).await?;
+  assert!(!first_prompt.contains(LEDGER_SKILL), "{first_prompt}");
+  let (second_run, second_prompt) =
+    run_turn(&stack, &manager.id, "continue with lantern-ledger now", std::slice::from_ref(&first_run)).await?;
+  assert!(second_prompt.contains("<!-- on-demand-context:"), "{second_prompt}");
+  assert!(second_prompt.contains("Record each entry the day it lands."), "{second_prompt}");
+
+  let first = saved_prompt(&stack, &manager.id, &first_run)?;
+  let second = saved_prompt(&stack, &manager.id, &second_run)?;
+  assert_eq!(second["prompt_hash"], first["prompt_hash"], "the matched skill leaves the prompt hash unchanged");
+  assert_eq!(second["blocks"], first["blocks"], "the matched skill leaves every snapshot block unchanged");
+  Ok(())
+}

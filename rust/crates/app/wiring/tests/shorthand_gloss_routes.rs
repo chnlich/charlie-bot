@@ -60,6 +60,9 @@ impl Server {
     let late = LateObjects::default();
     let mut registry = RuntimeHooks::new();
     install(&mut registry, &late, ROUTE_PACKAGES);
+    registry
+      .register_memory_entries(Arc::new(charliebot_memory::MemoryEntries))
+      .expect("the memory entries reader registers");
     let features = test_home::features_over(home.path(), Arc::new(registry));
     fill_late(&features, &late);
 

@@ -242,6 +242,7 @@ fn reply(text_file: &str, turn_file: &str, message_file: &str, goal_file: &str) 
     &turn_text,
     user_message.as_deref(),
     goal.as_deref(),
+    &[],
     &questions,
   );
   row_probe(&host, cold_read::REPLY, &prompt, &system, |answer| {

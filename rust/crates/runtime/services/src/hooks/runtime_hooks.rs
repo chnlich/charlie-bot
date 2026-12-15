@@ -7,6 +7,7 @@ use crate::child_env::Env;
 use crate::draft::DraftPlatformFactory;
 use crate::host_row::{Finding, HostLoginRow, RowState};
 use crate::lost_turn::LostTurn;
+use crate::memory_hooks::MemoryEntriesReader;
 use crate::runtime_services::RuntimeServices;
 use crate::sequence::SequenceController;
 use crate::sidebar::SidebarContribution;
@@ -143,6 +144,8 @@ pub struct RuntimeHooks {
   pub(crate) bound_next_fire: HookTable<BoundNextFireFn>,
   /// The one fork-assertion runner of a page, which `features/artifacts` registers.
   pub(crate) fork_assertions: HookTable<ForkAssertionsFn>,
+  /// The one memory-entry reader, which `app/wiring` registers for the on-demand context engine.
+  pub(crate) memory_entries: HookTable<Arc<dyn MemoryEntriesReader>>,
   /// The one set of taste hooks, which `features/taste` registers.
   pub(crate) taste_hooks: HookTable<Arc<dyn TasteHooks>>,
   /// The one page-forks reader, which `features/artifacts` registers.

@@ -1,6 +1,6 @@
 ---
 name: voice-notes
-description: Handle Slack voice notes and other audio messages: hear the clip natively when the model can, otherwise transcribe it through the online transcription backend.
+description: "Handle Slack voice notes and other audio messages: hear the clip natively when the model can, otherwise transcribe it through the online transcription backend."
 ---
 
 # Voice Message Handling

@@ -135,6 +135,15 @@ receiver is `RuntimeHooks`, and every method returns `Result<(), HookError>` unl
   Rust code writes a thread metadata file.
 - Example: `registry.metadata_slot(MetadataSlot { owner: "cron", on: MetadataFile::Session, after: Some("backend"), fields })?;`
 
+### Memory entries
+
+- Rust: `register_memory_entries(reader: Arc<dyn MemoryEntriesReader>)`, where the trait `MemoryEntriesReader`
+  (`charliebot_services::memory_hooks`) has `list_entries(&self, cfg)`. `features/memory` is the one owner, and a second
+  registration fails.
+- `memory_entries()` returns the registered reader. A registry without one fails at that read, so the on-demand context
+  never builds without the memory entries.
+- Example: `registry.register_memory_entries(Arc::new(charliebot_memory::MemoryEntries))?;`
+
 ### Page packages
 
 - Rust: no method. `register_package` records the package after its `register` succeeds, so its `static/` mounts at

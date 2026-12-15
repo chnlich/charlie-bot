@@ -216,7 +216,7 @@ fn turn_entries(turn: &[Value]) -> Vec<Entry> {
 }
 
 /// The text an input event carries: its content, or a child report's summary.
-fn input_body(event: &Value) -> String {
+pub fn input_body(event: &Value) -> String {
   if let Some(content) = event["content"].as_str() {
     return content.to_string();
   }

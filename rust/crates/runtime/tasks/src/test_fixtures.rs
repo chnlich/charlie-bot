@@ -51,6 +51,7 @@ pub fn features_with(
   std::fs::create_dir_all(home).unwrap();
   std::fs::write(home.join("config.yaml"), config_body).unwrap();
   let mut hooks = RuntimeHooks::new();
+  crate::test_support::empty_memory::register(&mut hooks).expect("the memory entries reader registers");
   register(&mut hooks).expect("the fixture packages register");
   features_at(home, checkout, stub_environment(home, "/usr/bin"), Arc::new(hooks))
 }
@@ -82,7 +83,7 @@ pub async fn manager_session(
   account: Option<&str>,
   cc_session_id: &str,
 ) -> SessionMetadata {
-  create_manager(features, request_id, None, backend, account, cc_session_id).await
+  create_manager(features, request_id, IDLE_SESSION_NAME, None, backend, account, cc_session_id).await
 }
 
 /// A manager session under the task `parent_id` on the `fable` option, holding the Claude session `cc_session_id`. Its
@@ -93,12 +94,28 @@ pub async fn child_manager_session(
   request_id: &str,
   cc_session_id: &str,
 ) -> SessionMetadata {
-  create_manager(features, request_id, Some(parent_id), "fable", None, cc_session_id).await
+  create_manager(features, request_id, IDLE_SESSION_NAME, Some(parent_id), "fable", None, cc_session_id).await
 }
+
+/// A manager session named `name` under the task `parent_id` on the `fable` option, holding the Claude session
+/// `cc_session_id`. The name is one of the signals that a turn's on-demand context matches.
+pub async fn named_child_manager_session(
+  features: &FeatureContext,
+  parent_id: &str,
+  request_id: &str,
+  name: &str,
+  cc_session_id: &str,
+) -> SessionMetadata {
+  create_manager(features, request_id, name, Some(parent_id), "fable", None, cc_session_id).await
+}
+
+/// The name of the manager sessions that the fixtures create when a test does not name them.
+const IDLE_SESSION_NAME: &str = "Synthetic idle session";
 
 async fn create_manager(
   features: &FeatureContext,
   request_id: &str,
+  name: &str,
   task_parent_id: Option<&str>,
   backend: &str,
   account: Option<&str>,
@@ -112,7 +129,7 @@ async fn create_manager(
         task_parent_id: task_parent_id.map(str::to_string),
         profile: TaskProfile::Manager,
         task: None,
-        name: Some("Synthetic idle session".to_string()),
+        name: Some(name.to_string()),
         backend: Some(backend.to_string()),
         group: None,
         session_id: None,

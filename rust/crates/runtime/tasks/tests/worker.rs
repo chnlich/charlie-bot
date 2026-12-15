@@ -231,6 +231,7 @@ fn register_scripted_claude(registry: &mut RuntimeHooks) -> Result<(), HookError
 fn scripted_registry(state: &Arc<ClaudeAccountState>) -> anyhow::Result<RuntimeHooks> {
   CLAUDE_STATE.with(|cell| *cell.borrow_mut() = Some(Arc::clone(state)));
   let mut registry = RuntimeHooks::new();
+  charliebot_tasks::test_support::empty_memory::register(&mut registry).expect("the memory entries reader registers");
   registry.install_package("test.worker_scripts", register_scripted_types)?;
   registry.install_package("test.worker_claude", register_scripted_claude)?;
   Ok(registry)
@@ -1010,6 +1011,7 @@ fn register_hidden_binary_types(registry: &mut RuntimeHooks) -> Result<(), HookE
 async fn test_launcher_build_still_fails_without_binaries() -> anyhow::Result<()> {
   let root = Root::new()?;
   let mut registry = RuntimeHooks::new();
+  charliebot_tasks::test_support::empty_memory::register(&mut registry).expect("the memory entries reader registers");
   register_hidden_binary_types(&mut registry)?;
   let types = ["antigravity", "codex", "gemini", "charlie-code"];
   let options: Vec<String> = types
@@ -1043,6 +1045,7 @@ async fn test_launcher_build_still_fails_without_binaries() -> anyhow::Result<()
 async fn test_claude_resume_launch_still_passes_the_run_instructions_file() -> anyhow::Result<()> {
   let root = Root::new()?;
   let mut registry = RuntimeHooks::new();
+  charliebot_tasks::test_support::empty_memory::register(&mut registry).expect("the memory entries reader registers");
   registry.install_package("test.claude_code", |hooks| claude_code::register(hooks).map(|_| ()))?;
   let config = config_text(&root, &[], &[option_yaml("fable", "cc-claude", None)])?;
   let setup = Setup::new(&root, registry, &config)?;
@@ -1320,6 +1323,7 @@ fn anthropic_compatible_option_requires_a_resolved_model_and_keeps_its_endpoint(
   let option = option_yaml("anthro", "cc-anthropic-compatible", None);
   fs::write(root.home().join("config.yaml"), config_text(&root, &[], &[option])?)?;
   let mut registry = RuntimeHooks::new();
+  charliebot_tasks::test_support::empty_memory::register(&mut registry).expect("the memory entries reader registers");
   registry.install_package("backends.anthropic_compatible", anthropic_compatible::register)?;
   let config = registry.load_config(&root.home())?;
 
@@ -1418,6 +1422,7 @@ fn devin_setup(root: &Root, fake_bin: &Path) -> anyhow::Result<Setup> {
   DEVIN_HOST
     .with(|cell| *cell.borrow_mut() = Some(CliHost { path: fake_bin.display().to_string(), home: root.home() }));
   let mut registry = RuntimeHooks::new();
+  charliebot_tasks::test_support::empty_memory::register(&mut registry).expect("the memory entries reader registers");
   registry.install_package("test.devin", register_test_devin)?;
   let config = config_text(root, &[], &[option_yaml("devin", "devin", None)])?;
   Setup::new(root, registry, &config)

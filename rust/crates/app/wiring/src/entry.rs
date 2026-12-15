@@ -69,7 +69,10 @@ pub fn register_all() -> Result<Wired, HookError> {
   package(hooks_ref, "features.explain", |hooks| charliebot_explain::register(hooks, &late.tasks))?;
   package(hooks_ref, "features.failure_triage", charliebot_failure_triage::register)?;
   package(hooks_ref, "features.improve", |hooks| charliebot_improve::register(hooks, &late.tasks))?;
-  package(hooks_ref, "features.memory", charliebot_memory::register)?;
+  package(hooks_ref, "features.memory", |hooks| {
+    charliebot_memory::register(hooks)?;
+    hooks.register_memory_entries(Arc::new(charliebot_memory::MemoryEntries))
+  })?;
   package(hooks_ref, "features.taste", charliebot_taste::register)?;
   package(hooks_ref, "features.terminal", charliebot_terminal::register)?;
   package(hooks_ref, "features.trace", charliebot_trace::register)?;

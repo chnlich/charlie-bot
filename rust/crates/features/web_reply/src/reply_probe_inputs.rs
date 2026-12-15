@@ -4,12 +4,14 @@
 
 use charliebot_services::FeatureContext;
 use charliebot_store::metadata::SessionMetadata;
+use charliebot_tasks::on_demand_context::{self, UNREAD_MATCHED_SOURCES_FIELD};
 use charliebot_tasks::session_turn;
 use serde_json::{Value, json};
 
 use crate::status_record;
 
-/// The answer to a reply that the cold read reads: its code findings, its round, and the inputs the probe reads with it.
+/// The answer to a reply that the cold read reads: its code findings, its round, the inputs the probe reads with it, and
+/// the matched sources the session has not read.
 pub(crate) fn unread_answer(
   features: &FeatureContext,
   meta: &SessionMetadata,
@@ -29,6 +31,7 @@ pub(crate) fn unread_answer(
   if let Some(goal) = status_record::stored_goal(meta)? {
     answer["goal"] = json!(goal);
   }
+  answer[UNREAD_MATCHED_SOURCES_FIELD] = json!(on_demand_context::unread_matched_sources(features, meta, &turn)?);
   Ok(answer)
 }
 
@@ -58,6 +61,7 @@ mod tests {
     assert!(unread["turn_text"].as_str().unwrap().contains("Why is A slow?"), "{unread}");
     assert_eq!(unread["user_message"], json!("Why is A slow?"));
     assert!(unread.get("goal").is_none(), "parent Goal must never reach the probe: {unread}");
+    assert!(unread["unread_matched_sources"].is_array(), "the matched sources are always present: {unread}");
 
     // With its own Goal set, the child carries its own Goal.
     set_status(&home.features, &child, r#"{"goal": "Own child goal"}"#).await.expect("own Goal stores");

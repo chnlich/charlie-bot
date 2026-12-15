@@ -9,7 +9,7 @@ pub mod memory;
 mod store_root;
 mod turn_contribution;
 
-pub use entry::{register, seed_at_boot};
+pub use entry::{MemoryEntries, register, seed_at_boot};
 
 #[cfg(test)]
 mod tests;

@@ -192,6 +192,7 @@ impl AcpStack {
     let cfg = Arc::new(test_config(home.path(), vec![agy_option("gemini-3.8-flash-low")], calls));
     let late_tasks = Late::default();
     let mut registry = RuntimeHooks::new();
+    charliebot_tasks::test_support::empty_memory::register(&mut registry).expect("the memory entries reader registers");
     let host = CliHost { path: format!("{}:/usr/bin:/bin", bin_dir.display()), home: home.path().to_path_buf() };
     TEST_HOST.with(|slot| *slot.borrow_mut() = Some(host));
     register_test_antigravity(&mut registry)?;
@@ -694,6 +695,7 @@ done
 "#,
   );
   let mut registry = RuntimeHooks::new();
+  charliebot_tasks::test_support::empty_memory::register(&mut registry).expect("the memory entries reader registers");
   let host = CliHost { path: format!("{}:/usr/bin:/bin", bin.display()), home: root.path().to_path_buf() };
   TEST_HOST.with(|slot| *slot.borrow_mut() = Some(host));
   registry.install_package(charliebot_backends::drivers::antigravity::PACKAGE, register_test_antigravity)?;

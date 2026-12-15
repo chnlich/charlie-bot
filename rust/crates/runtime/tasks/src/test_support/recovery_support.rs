@@ -386,6 +386,8 @@ fn registry(extra: Option<PackageRegistration>) -> anyhow::Result<RuntimeHooks> 
   // The taste hooks that a status set reads through its gloss gate, which the server registers at startup.
   super::passing_taste::register(&mut registry)?;
   registry.add_page_package("tests.taste")?;
+  // The memory entries reader that the on-demand context reads on every turn, which the server registers at startup.
+  super::empty_memory::register(&mut registry)?;
   if let Some((package, register)) = extra {
     register(&mut registry)?;
     registry.add_page_package(package)?;

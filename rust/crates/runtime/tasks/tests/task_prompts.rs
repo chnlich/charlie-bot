@@ -168,6 +168,7 @@ impl Harness {
     let home = tempfile::tempdir().expect("temp home");
     let cfg = config(home.path());
     let mut registry = RuntimeHooks::new();
+    charliebot_tasks::test_support::empty_memory::register(&mut registry).expect("the memory entries reader registers");
     registry.install_package("charliebot.web_reply", charliebot_web_reply::register).expect("web_reply registers");
     let hooks = StoreHooks {
       account_labels: Some(Arc::new(NoHooks)),
@@ -602,7 +603,8 @@ fn rule_units(section: &str) -> Vec<String> {
 fn assembled_instructions(meta: &SessionMetadata, kind: &str) -> String {
   let home = tempfile::tempdir().expect("temp home");
   let cfg = config(home.path());
-  let registry = RuntimeHooks::new();
+  let mut registry = RuntimeHooks::new();
+  charliebot_tasks::test_support::empty_memory::register(&mut registry).expect("the memory entries reader registers");
   let checkout = PathBuf::from(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("repo root").to_path_buf();
   let checkout = RepoRoot::new(Some(checkout.into_os_string())).expect("repo root is valid");
   let env = PromptEnv { cfg: &cfg, registry: &registry, checkout: &checkout };

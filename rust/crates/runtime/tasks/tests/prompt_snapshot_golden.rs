@@ -333,6 +333,7 @@ fn register_golden(registry: &mut RuntimeHooks) -> Result<(), HookError> {
 
 fn registry() -> RuntimeHooks {
   let mut registry = RuntimeHooks::new();
+  charliebot_tasks::test_support::empty_memory::register(&mut registry).expect("the memory entries reader registers");
   registry.install_package("test.golden_contribution", register_golden).unwrap();
   registry
 }

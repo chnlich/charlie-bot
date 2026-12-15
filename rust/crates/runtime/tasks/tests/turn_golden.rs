@@ -281,6 +281,7 @@ fn register_scripted_backend(registry: &mut RuntimeHooks) -> Result<(), charlieb
 
 fn registry() -> Arc<RuntimeHooks> {
   let mut registry = RuntimeHooks::new();
+  charliebot_tasks::test_support::empty_memory::register(&mut registry).expect("the memory entries reader registers");
   registry.install_package("test.scripted_backend", register_scripted_backend).unwrap();
   registry
     .install_package("charliebot_agents.claude_code", |hooks| {
@@ -321,6 +322,7 @@ impl TurnContribution for GateCheck {
 /// The standard registry with the gate ahead of the web contribution, so the gate owns the sessions it marks.
 fn registry_with_gate() -> Arc<RuntimeHooks> {
   let mut registry = RuntimeHooks::new();
+  charliebot_tasks::test_support::empty_memory::register(&mut registry).expect("the memory entries reader registers");
   registry.install_package("test.scripted_backend", register_scripted_backend).unwrap();
   registry
     .install_package("charliebot_agents.claude_code", |hooks| {
@@ -347,6 +349,7 @@ fn registry_with_devin(fake_bin: &Path, fake_home: &Path) -> Arc<RuntimeHooks> {
     *cell.borrow_mut() = Some(CliHost { path: fake_bin.to_string_lossy().into_owned(), home: fake_home.to_path_buf() })
   });
   let mut registry = RuntimeHooks::new();
+  charliebot_tasks::test_support::empty_memory::register(&mut registry).expect("the memory entries reader registers");
   registry.install_package("test.scripted_backend", register_scripted_backend).unwrap();
   registry
     .install_package("charliebot_agents.claude_code", |hooks| {

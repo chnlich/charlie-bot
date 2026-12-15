@@ -341,6 +341,7 @@ impl Harness {
     let cfg = Arc::new(config(home.path()));
     let mut registry = RuntimeHooks::new();
     register_origin_slots(&mut registry).expect("origin slots register");
+    charliebot_tasks::test_support::empty_memory::register(&mut registry).expect("memory entries reader registers");
     let registry = Arc::new(registry);
     let hooks = Arc::new(TestHooks::default());
     let store = Arc::new(

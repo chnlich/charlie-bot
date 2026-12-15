@@ -16,6 +16,7 @@ use futures_util::future::BoxFuture;
 use crate::completion::PendingTriggerCancel;
 use crate::task_runtime::TaskRuntime;
 
+pub mod empty_memory;
 mod passing_taste;
 pub mod process_guard;
 pub mod recovery_support;

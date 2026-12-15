@@ -48,6 +48,7 @@ fn cooled_until(pool: &BackendPool, option: &str) -> Option<time::OffsetDateTime
 fn test_pool() -> BackendPool {
   let home = tempfile::tempdir().unwrap();
   let mut hooks = RuntimeHooks::new();
+  charliebot_tasks::test_support::empty_memory::register(&mut hooks).expect("the memory entries reader registers");
   recovery_support::register_scripted_backend(&mut hooks).unwrap();
   BackendPool::new(
     std::sync::Arc::new(hooks),

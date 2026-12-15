@@ -20,9 +20,12 @@ Then read the code. Name each place where the code departs from them.
 
 ## Session Memo
 
-`memo.md` in your session directory records each agreement that the user or your parent sets (with its setter and source
-event) and each fact later work needs (with its source). Name a memory entry by topic only. Replace an agreement when its
-setter changes it. After a compaction, a context reset, or a model switch, read the whole memo first.
+`memo.md` in your session directory holds what is in force: each agreement that the user or your parent sets (with its
+setter and source event) and each fact later work needs (with its source). Name a memory entry by topic only. Replace an
+agreement when its setter changes it. Closed work keeps at most one line. The memo stays at or under 60,000 bytes: text
+that leaves it moves to an archive file in the session directory, where a search finds it. The server reports a memo
+over that bound at the end of a turn, at most once a day. After a compaction, a context reset, or a model switch, read
+the whole memo first.
 
 ## Intent First
 

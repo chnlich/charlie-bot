@@ -10,7 +10,7 @@ use crate::archive_scanner::SessionArchiveScanner;
 use crate::expected_outputs_turn;
 use crate::idle_compaction_startup::IdleCompactionStartupService;
 use crate::task_runtime::TaskRuntime;
-use crate::{delegate_origin, git, recovery, routes, session_archive, ssh_gpu_guard};
+use crate::{delegate_origin, git, memo_size, recovery, routes, session_archive, ssh_gpu_guard};
 
 /// Register the task routes, the config sections, the recovery and let-go steps, the worktree removal hook, the session
 /// archive metadata, the TTL scanner and the idle compaction startup arm. Each contribution reads the task objects the
@@ -27,6 +27,7 @@ pub fn register(hooks: &mut RuntimeHooks, runtime: &Late<TaskRuntime>) -> Result
   )?;
   hooks.worktree_removal(git::remove_worktree_hook)?;
   expected_outputs_turn::register(hooks)?;
+  memo_size::register(hooks)?;
   session_archive::register(hooks)?;
   hooks.service(Arc::new(SessionArchiveScanner::new(runtime.clone())))?;
   hooks.service(Arc::new(IdleCompactionStartupService::new(runtime.clone())))?;

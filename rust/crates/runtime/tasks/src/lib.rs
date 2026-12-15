@@ -57,6 +57,7 @@ pub mod master_run;
 pub mod master_section;
 pub mod master_state;
 pub mod master_trigger;
+pub mod memo_size;
 pub mod midturn_delivery;
 mod native_session;
 mod no_work;

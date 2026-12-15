@@ -49,6 +49,7 @@ use time::OffsetDateTime;
 use charliebot_services::hooks::FeatureContext;
 
 use crate::backend_retry;
+use crate::backend_retry::RetryCounters;
 use crate::completion::TaskCompletion;
 use crate::midturn_delivery::FreshTranslate;
 use crate::run_support::{
@@ -906,7 +907,7 @@ struct WorkerProcess<'a> {
   worker: &'a Worker,
   sink: Arc<RunSink>,
   env: Env,
-  retries: backend_retry::RetryCounters,
+  retries: RetryCounters,
 }
 
 impl<'a> WorkerProcess<'a> {

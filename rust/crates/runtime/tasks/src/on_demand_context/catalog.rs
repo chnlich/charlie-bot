@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -294,7 +294,7 @@ fn child_dirs(dir: &Path) -> anyhow::Result<Vec<PathBuf>> {
 fn child_dirs_or_empty(dir: &Path) -> anyhow::Result<Vec<PathBuf>> {
   match fs::metadata(dir) {
     Ok(_) => child_dirs(dir),
-    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
     Err(error) => Err(error).with_context(|| format!("reading {}", dir.display())),
   }
 }
@@ -304,7 +304,7 @@ fn child_dirs_or_empty(dir: &Path) -> anyhow::Result<Vec<PathBuf>> {
 fn existing_canonical(path: &Path) -> anyhow::Result<Option<PathBuf>> {
   match fs::canonicalize(path) {
     Ok(canonical) => Ok(Some(canonical)),
-    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
     Err(error) => Err(error).with_context(|| format!("resolving {}", path.display())),
   }
 }

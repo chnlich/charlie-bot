@@ -30,6 +30,7 @@ use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
 
 use crate::backend_retry;
+use crate::backend_retry::TurnAttemptRetry;
 use crate::completion::RUN_NOT_RERUN_CLOSING;
 use crate::master_state::{ContextStateFn, RunTracking, SessionCallbacks, WorkItem};
 use crate::midturn_delivery::FreshTranslate;
@@ -529,7 +530,7 @@ struct TurnProcess<'a> {
 impl TurnProcess<'_> {
   async fn handle_attempt_event(
     &mut self,
-    attempt: &mut backend_retry::TurnAttemptRetry,
+    attempt: &mut TurnAttemptRetry,
     runner: &AgentRunner,
     event: Value,
     watch: Option<&mut (dyn LaunchWatch + '_)>,
@@ -537,7 +538,7 @@ impl TurnProcess<'_> {
     let failure_message = charliebot_agents::runs::failure_message(&event);
     crate::midturn_delivery::record_ack(&mut self.item.user_event_ids, &self.item.task_run.run_id, &event)?;
     if attempt.observe_stream_event(&event, failure_message.is_some()) {
-      return backend_retry::TurnAttemptRetry::observe_watch(runner, watch, &event).await;
+      return TurnAttemptRetry::observe_watch(runner, watch, &event).await;
     }
     self.tracker.lock().expect("run timing mutex is not poisoned").on_event(&event);
     let retry_after = match failure_message.as_deref() {
@@ -554,7 +555,7 @@ impl TurnProcess<'_> {
         self.error_event_messages.push(message);
       }
       self.emit_turn_event(event.clone()).await?;
-      backend_retry::TurnAttemptRetry::observe_watch(runner, watch, &event).await?;
+      TurnAttemptRetry::observe_watch(runner, watch, &event).await?;
     }
     Ok(())
   }
@@ -567,7 +568,7 @@ impl TurnProcess<'_> {
     Ok(())
   }
 
-  async fn flush_attempt_events(&mut self, attempt: &mut backend_retry::TurnAttemptRetry) -> anyhow::Result<()> {
+  async fn flush_attempt_events(&mut self, attempt: &mut TurnAttemptRetry) -> anyhow::Result<()> {
     for event in std::mem::take(&mut attempt.held_api_error_events) {
       self.tracker.lock().expect("run timing mutex is not poisoned").on_event(&event);
       self.emit_turn_event(event).await?;
@@ -698,7 +699,7 @@ impl RunProcess for TurnProcess<'_> {
         });
         let run_future = runner.run(request);
         tokio::pin!(run_future);
-        let mut attempt = backend_retry::TurnAttemptRetry::new(&self.item.cfg, &metadata, &self.option.id)?;
+        let mut attempt = TurnAttemptRetry::new(&self.item.cfg, &metadata, &self.option.id)?;
         let outcome = loop {
           tokio::select! {
             result = &mut run_future => {

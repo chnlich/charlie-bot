@@ -31,6 +31,7 @@ use serde_json::Value;
 use crate::session_turn;
 use catalog::{Catalog, Item, Roots};
 use read_events::ToolRead;
+use render::Rendered;
 use state::Form;
 
 /// The field of the unread answer that carries the unread matched sources.
@@ -49,7 +50,7 @@ pub fn select_for_turn(
   meta: &SessionMetadata,
   turn_text: &str,
   fresh_native: bool,
-) -> anyhow::Result<render::Rendered> {
+) -> anyhow::Result<Rendered> {
   let catalog = scan(features)?;
   let signals = signals_text(features, meta, turn_text)?;
   let recorded = if fresh_native { Recorded::default() } else { recorded(features, meta, &catalog)? };

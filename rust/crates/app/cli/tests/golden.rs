@@ -369,9 +369,8 @@ fn golden_cases() {
   let mut failures = Vec::new();
   let mut cases = 0;
   let unnumbered_optional_resubmission = [
-    Path::new(CASES_DIR).join(
-      "web/test_the_cli_status_set_passes_an_unnumbered_none_answer_to_the_optional_read_and_reads_the_item.json",
-    ),
+    Path::new(CASES_DIR)
+      .join("web/test_the_cli_status_set_passes_an_unnumbered_none_answer_to_the_optional_read_and_stores.json"),
     Path::new(CASES_DIR).join("web/test_the_cli_status_set_resubmits_after_an_unnumbered_none_answer_and_stores.json"),
   ];
   for path in case_files() {
@@ -519,15 +518,15 @@ const GOLDEN_CASE_TESTS: &[&str] = &[
   "test_the_cli_status_set_does_not_start_a_cold_read_after_a_link_rejection",
   "test_the_cli_status_set_refuses_a_pull_request_link_and_posts_no_status",
   "test_the_cli_status_set_stops_on_missing_context_before_calling_a_light_backend",
-  "test_the_cli_status_set_reads_and_records_each_unread_item_then_exits_three_before_storing",
+  "test_the_cli_status_set_reads_and_records_each_unread_item_then_stores",
   "test_the_cli_status_set_refuses_an_optional_waiting_item_with_exit_three_and_stores_nothing",
   "test_the_cli_status_set_refuses_an_unnumbered_optional_answer_with_exit_three_and_stores_nothing",
-  "test_the_cli_status_set_passes_an_unnumbered_none_answer_to_the_optional_read_and_reads_the_item",
+  "test_the_cli_status_set_passes_an_unnumbered_none_answer_to_the_optional_read_and_stores",
   "test_the_cli_status_set_resubmits_after_an_unnumbered_none_answer_and_stores",
-  "test_the_cli_status_set_reads_the_kept_items_then_exits_three_before_storing",
-  "test_the_cli_status_set_reads_the_remaining_list_then_exits_three_before_storing",
+  "test_the_cli_status_set_reads_the_kept_items_then_stores",
+  "test_the_cli_status_set_reads_the_remaining_list_then_stores",
   "test_the_cli_status_set_holds_a_remaining_item_that_fails_the_ownership_rule_with_exit_three",
-  "test_the_cli_status_set_reads_the_kept_items_and_the_remaining_list_in_one_probe_then_exits_three",
+  "test_the_cli_status_set_reads_the_kept_items_and_the_remaining_list_in_one_probe_then_stores",
   "test_the_cli_status_set_prints_each_backend_error_and_records_no_failed_item",
   "test_the_cli_status_confirm_posts_the_session_and_prints_the_stored_status",
   "test_the_cli_status_show_prints_the_status_and_one_block_per_child_with_waiting_items",

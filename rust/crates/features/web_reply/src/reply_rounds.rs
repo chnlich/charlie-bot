@@ -63,15 +63,11 @@ pub(crate) fn check_record_of(event: &CompactValue) -> CheckRecord {
   }
 }
 
-/// The findings of a model read of a reply that answers `question_count` questions: the codes its CODES line lists, the
-/// findings of its other questions, then each decision sentence whose link is not a decision page. Each read holds the
-/// reply on any of them, and the read records them.
-pub(crate) fn read_findings(
-  answer: &str,
-  question_count: usize,
-  page_genre: PageGenreFn,
-) -> anyhow::Result<Vec<String>> {
-  let readings = cold_read_answer::parse_readings(answer, question_count)?;
+/// The findings of a model read of a reply that answers the questions `numbers` names: the codes its CODES line lists, the
+/// findings of its other questions, then each decision sentence that is judged `other` or whose link is not a decision
+/// page. Each read holds the reply on any of them, and the read records them.
+pub(crate) fn read_findings(answer: &str, numbers: &[usize], page_genre: PageGenreFn) -> anyhow::Result<Vec<String>> {
+  let readings = cold_read_answer::parse_numbered_readings(answer, numbers)?;
   let mut findings: Vec<String> = cold_read_shorthand::codes_of(&readings[0].join("\n"))?
     .iter()
     .map(|code| cold_read_shorthand::finding_of(code))
@@ -143,17 +139,22 @@ mod tests {
     CheckRecord { findings: findings.iter().map(|f| f.to_string()).collect() }
   }
 
+  /// The numbers of a reply probe that asks question (10), as a turn with a user message or a Goal does.
+  fn all_numbers() -> Vec<usize> {
+    cold_read::reply_probe_numbers(true)
+  }
+
   fn read(answer: &str) -> anyhow::Result<Vec<String>> {
-    read_findings(answer, cold_read::REPLY_QUESTION_COUNT, read_page_genre_fixture)
+    read_findings(answer, &all_numbers(), read_page_genre_fixture)
   }
 
   const SENTENCE_ANSWER: &str = "(1) CODES: none\n(2) none\n(3) none\n(4) none\n(5) none\n\
-    (6) 「要收回，回复“不是 e2e”」是指令菜单句。\n(7) none\n(8) none\n(9) none\n(10) none";
+    (6) 「要收回，回复“不是 e2e”」是指令菜单句。\n(7) none\n(8) none\n(9) none\n(10) none\n(11) none";
 
-  /// A full answer to the reply prompt's ten questions, with question (9) listing `decision`.
+  /// A full answer to the reply prompt's eleven questions, with question (9) listing `decision`.
   fn decision_answer(decision: &str) -> String {
     format!(
-      "(1) CODES: none\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) {decision}\n(10) none"
+      "(1) CODES: none\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) {decision}\n(10) none\n(11) none"
     )
   }
 
@@ -186,7 +187,7 @@ mod tests {
     // The live answer of 12-11 00:15Z: its CODES line opens with `none。`, and its comma split held the reply twice.
     let answer = "(1) CODES: none。T1474 列在 CHECKED 行中，\
       且原文已附说明（11-13：落地状态经现有路由发送）；4e7c15b1 前有「统计脚本」这个可读名称。\n\
-      (2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) none\n(10) none";
+      (2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) none\n(10) none\n(11) none";
 
     assert_eq!(read(answer).expect("the first read"), Vec::<String>::new());
     assert_eq!(round_of(&[model(&[])]), Round::Post { findings: Vec::new() });
@@ -343,7 +344,7 @@ mod tests {
     let sid = home.manager("session", None).await;
     let run_id = "decision-held-run";
     let text = "要不要把 X 改成 Y？我这边不急，你定。";
-    let answer = decision_answer("要不要把 X 改成 Y？ | LINK: none");
+    let answer = decision_answer("要不要把 X 改成 Y？ | KIND: review | LINK: none");
     let findings = read(&answer).expect("the answer parses");
     assert_eq!(findings, ["decision sentence \"要不要把 X 改成 Y？\" has no link".to_string()]);
 
@@ -368,7 +369,7 @@ mod tests {
     let run_id = "decision-linked-run";
     let text = "要不要把 X 改成 Y？计划在这里：计划页。";
     let plan = "/absolute_filepath/srv/charliebot/sessions/s1/artifacts/plan_topic_v1.html";
-    let answer = decision_answer(&format!("要不要把 X 改成 Y？ | LINK: {plan}"));
+    let answer = decision_answer(&format!("要不要把 X 改成 Y？ | KIND: review | LINK: {plan}"));
 
     let findings = read(&answer).expect("the answer parses");
     assert!(findings.is_empty(), "{findings:?}");
@@ -379,11 +380,13 @@ mod tests {
   }
 
   #[test]
-  fn a_turn_with_no_message_or_goal_is_read_as_nine_questions() {
-    let nine = "(1) CODES: none\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) none";
+  fn a_turn_with_no_message_or_goal_is_read_as_nine_questions_and_the_undo_question() {
+    let nine =
+      "(1) CODES: none\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) none\n(11) none";
 
-    assert!(read_findings(nine, 9, read_page_genre_fixture).expect("nine questions parse").is_empty());
-    assert!(read_findings(nine, 10, read_page_genre_fixture).is_err(), "the tenth reading is missing");
+    let numbers = cold_read::reply_probe_numbers(false);
+    assert!(read_findings(nine, &numbers, read_page_genre_fixture).expect("the ten questions parse").is_empty());
+    assert!(read_findings(nine, &all_numbers(), read_page_genre_fixture).is_err(), "the tenth reading is missing");
   }
 
   #[test]
@@ -395,5 +398,23 @@ mod tests {
       read(&answer).expect("the answer parses"),
       ["The B fix is merged; A is still slow, so the question is not answered"]
     );
+  }
+
+  #[test]
+  fn a_reply_that_reports_an_agent_chosen_step_without_its_undo_is_a_finding() {
+    let answer = decision_answer("none")
+      .replace("(11) none", "(11) The agent named the field `retry_budget`; the reply gives no way to rename it.");
+
+    assert_eq!(
+      read(&answer).expect("the answer parses"),
+      ["The agent named the field retry_budget; the reply gives no way to rename it"]
+    );
+  }
+
+  #[test]
+  fn a_reply_that_states_the_undo_of_its_reversible_step_holds_nothing() {
+    let answer = decision_answer("none");
+
+    assert!(read(&answer).expect("the answer parses").is_empty());
   }
 }

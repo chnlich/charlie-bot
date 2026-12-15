@@ -46,8 +46,12 @@ pub const OPENING_PROPOSE_QUESTIONS_SECTION: &str = "opening_propose_questions";
 /// The question counts of the Now-status and web-reply prompt pairs.
 pub const NOW_QUESTION_COUNT: usize = 3;
 /// The most questions the web-reply prompt numbers. Its tenth question is asked only when the turn has a user message or a
-/// Goal to answer, so a probe of a turn with neither reads nine.
-pub const REPLY_QUESTION_COUNT: usize = 10;
+/// Goal to answer, so a probe of a turn with neither reads nine and the eleventh.
+pub const REPLY_QUESTION_COUNT: usize = 11;
+/// The number of the web-reply question that asks whether the reply answers the user message or the Goal.
+pub const REPLY_ANSWER_QUESTION_NUMBER: usize = 10;
+/// The number of the web-reply question that asks for the undo of a reversible step; every reply is asked it.
+pub const REPLY_UNDO_QUESTION_NUMBER: usize = 11;
 
 /// The name of each registered cold read. A `cold_read_check` event carries its check's name.
 pub const PAGE: &str = "page";
@@ -345,6 +349,8 @@ pub const USER_MESSAGE_HEADER: &str = "USER MESSAGE";
 pub const SESSION_GOAL_HEADER: &str = "SESSION GOAL";
 /// The section of `prompts/cold_read.md` that holds question (10) of the web-reply prompt.
 pub const REPLY_ANSWER_QUESTION_SECTION: &str = "reply_answer_question";
+/// The section of `prompts/cold_read.md` that holds question (11) of the web-reply prompt.
+pub const REPLY_UNDO_QUESTION_SECTION: &str = "reply_undo_question";
 
 /// The whole input for a cold read of a draft card: the draft text, the READER VOCABULARY block, the SHORTHAND RULE
 /// block, then the questions.
@@ -352,48 +358,63 @@ pub fn draft_probe_input(text: &str, vocabulary_block: &str, rule: &str, questio
   format!("{text}\n\n{vocabulary_block}\n\n{rule}\n\n{questions}")
 }
 
+/// The turn that a web reply's probe reads: the TURN RECORD block, and the USER MESSAGE and SESSION GOAL blocks when given.
+#[derive(Clone, Copy)]
+pub struct ReplyTurn<'a> {
+  pub turn_text: &'a str,
+  pub user_message: Option<&'a str>,
+  pub goal: Option<&'a str>,
+}
+
 /// The whole input for a cold read of a web reply: the reply text, the READER VOCABULARY block, the SHORTHAND RULE block,
-/// the TURN RECORD block, the USER MESSAGE and SESSION GOAL blocks when given, then the questions.
+/// the ACTION BOUNDARIES block, the TURN RECORD block, the USER MESSAGE and SESSION GOAL blocks when given, then the
+/// questions.
 pub fn reply_probe_input(
   text: &str,
   vocabulary_block: &str,
   rule: &str,
-  turn_text: &str,
-  user_message: Option<&str>,
-  goal: Option<&str>,
+  boundaries: &str,
+  turn: ReplyTurn,
   questions: &str,
 ) -> String {
   let mut blocks = vec![
     text.to_string(),
     vocabulary_block.to_string(),
     rule.to_string(),
-    format!("{TURN_RECORD_HEADER}\n{turn_text}"),
+    boundaries.to_string(),
+    format!("{TURN_RECORD_HEADER}\n{}", turn.turn_text),
   ];
-  blocks.extend(user_message.map(|message| format!("{USER_MESSAGE_HEADER}\n{message}")));
-  blocks.extend(goal.map(|goal| format!("{SESSION_GOAL_HEADER}\n{goal}")));
+  blocks.extend(turn.user_message.map(|message| format!("{USER_MESSAGE_HEADER}\n{message}")));
+  blocks.extend(turn.goal.map(|goal| format!("{SESSION_GOAL_HEADER}\n{goal}")));
   blocks.push(questions.to_string());
   blocks.join("\n\n")
 }
 
-/// The number of questions a reply probe asks: the tenth is asked only when the turn has a user message or a Goal.
-pub fn reply_probe_question_count(asks_answer_question: bool) -> usize {
-  if asks_answer_question { REPLY_QUESTION_COUNT } else { REPLY_QUESTION_COUNT - 1 }
+/// The numbers of the questions a reply probe asks, in order: questions (1) to (9), question (10) when `asks_answer`
+/// holds, then question (11).
+pub fn reply_probe_numbers(asks_answer: bool) -> Vec<usize> {
+  let answer = asks_answer.then_some(REPLY_ANSWER_QUESTION_NUMBER);
+  (1..REPLY_ANSWER_QUESTION_NUMBER).chain(answer).chain([REPLY_UNDO_QUESTION_NUMBER]).collect()
 }
 
 /// The questions of a reply probe: the numbered questions of the reply prompt, then the answer question (question 10)
-/// when `asks_answer_question` holds.
-pub fn reply_probe_questions(questions: &str, answer_question: &str, asks_answer_question: bool) -> String {
-  if asks_answer_question { format!("{questions}\n{answer_question}") } else { questions.to_string() }
+/// when `asks_answer` holds, then the undo question (question 11).
+pub fn reply_probe_questions(questions: &str, answer_question: &str, undo_question: &str, asks_answer: bool) -> String {
+  let answer = if asks_answer { format!("\n{answer_question}") } else { String::new() };
+  format!("{questions}{answer}\n{undo_question}")
 }
 
-/// The answer question of the web-reply prompt, read fresh from `prompts/cold_read.md`.
-pub fn load_reply_answer_question(repo: &Path) -> anyhow::Result<String> {
+/// The answer question (10) and the undo question (11) of the web-reply prompt, read fresh from `prompts/cold_read.md`.
+pub fn load_reply_tail_questions(repo: &Path) -> anyhow::Result<(String, String)> {
   let sections = spawner_prompt::load_marker_sections(
     &repo.join("prompts").join(PROMPT_FILENAME),
-    &[REPLY_ANSWER_QUESTION_SECTION],
+    &[REPLY_ANSWER_QUESTION_SECTION, REPLY_UNDO_QUESTION_SECTION],
     "cold-read",
   )?;
-  Ok(sections[REPLY_ANSWER_QUESTION_SECTION].trim_end_matches('\n').to_string())
+  Ok((
+    sections[REPLY_ANSWER_QUESTION_SECTION].trim_end_matches('\n').to_string(),
+    sections[REPLY_UNDO_QUESTION_SECTION].trim_end_matches('\n').to_string(),
+  ))
 }
 
 /// The settle probe's whole input: the kept items as JSON, then the turn's record, then the questions
@@ -714,8 +735,8 @@ mod tests {
   fn the_reply_questions_number_exactly_the_reply_question_count() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("repo root");
     let (_, questions) = row(REPLY).expect("the reply row is registered").prompt_pair(repo).unwrap();
-    let answer_question = load_reply_answer_question(repo).unwrap();
-    let numbers = format!("{questions}\n{answer_question}")
+    let (answer_question, undo_question) = load_reply_tail_questions(repo).unwrap();
+    let numbers = format!("{questions}\n{answer_question}\n{undo_question}")
       .lines()
       .filter_map(|line| line.strip_prefix('(')?.split_once(") ")?.0.parse::<usize>().ok())
       .collect::<Vec<_>>();
@@ -734,34 +755,31 @@ mod tests {
   }
 
   #[test]
-  fn the_reply_probe_input_is_the_text_the_vocabulary_the_rule_the_turn_record_the_message_the_goal_then_the_questions()
-  {
-    let input = reply_probe_input(
-      "reply text",
-      "READER VOCABULARY",
-      "SHORTHAND RULE",
-      "[t] agent: done",
-      Some("Why is A slow?"),
-      Some("Make A fast"),
-      "questions",
-    );
+  fn the_reply_probe_input_is_the_text_the_blocks_the_turn_record_the_message_the_goal_then_the_questions() {
+    let turn =
+      ReplyTurn { turn_text: "[t] agent: done", user_message: Some("Why is A slow?"), goal: Some("Make A fast") };
+    let input =
+      reply_probe_input("reply text", "READER VOCABULARY", "SHORTHAND RULE", "ACTION BOUNDARIES", turn, "questions");
     assert_eq!(
       input,
-      "reply text\n\nREADER VOCABULARY\n\nSHORTHAND RULE\n\nTURN RECORD\n[t] agent: done\n\nUSER MESSAGE\nWhy is A slow?\n\nSESSION GOAL\nMake A fast\n\nquestions"
+      "reply text\n\nREADER VOCABULARY\n\nSHORTHAND RULE\n\nACTION BOUNDARIES\n\nTURN RECORD\n[t] agent: done\n\nUSER MESSAGE\nWhy is A slow?\n\nSESSION GOAL\nMake A fast\n\nquestions"
     );
   }
 
   #[test]
   fn the_reply_probe_leaves_question_ten_out_when_the_turn_has_no_message_and_the_session_no_goal() {
-    let questions = reply_probe_questions("(1) first\n(9) last", "(10) What does the result answer?", false);
-    let input = reply_probe_input("reply text", "READER VOCABULARY", "SHORTHAND RULE", "turn", None, None, &questions);
-    assert!(input.ends_with("\n\n(1) first\n(9) last"), "{input}");
+    let turn = ReplyTurn { turn_text: "turn", user_message: None, goal: None };
+    let questions =
+      reply_probe_questions("(1) first\n(9) last", "(10) What does the result answer?", "(11) Undo?", false);
+    let input = reply_probe_input("reply text", "READER VOCABULARY", "SHORTHAND RULE", "BOUNDARIES", turn, &questions);
+    assert!(input.ends_with("\n\n(1) first\n(9) last\n(11) Undo?"), "{input}");
     assert!(!input.contains("(10)") && !input.contains(USER_MESSAGE_HEADER) && !input.contains(SESSION_GOAL_HEADER));
-    assert_eq!(reply_probe_question_count(false), REPLY_QUESTION_COUNT - 1);
+    assert_eq!(reply_probe_numbers(false), [1, 2, 3, 4, 5, 6, 7, 8, 9, 11]);
 
-    let with_goal = reply_probe_questions("(1) first\n(9) last", "(10) What does the result answer?", true);
-    assert!(with_goal.ends_with("\n(10) What does the result answer?"), "{with_goal}");
-    assert_eq!(reply_probe_question_count(true), REPLY_QUESTION_COUNT);
+    let with_goal =
+      reply_probe_questions("(1) first\n(9) last", "(10) What does the result answer?", "(11) Undo?", true);
+    assert!(with_goal.ends_with("\n(10) What does the result answer?\n(11) Undo?"), "{with_goal}");
+    assert_eq!(reply_probe_numbers(true), (1..=REPLY_QUESTION_COUNT).collect::<Vec<_>>());
   }
 
   #[test]

@@ -10,8 +10,7 @@ use std::collections::HashMap;
 use axum::http::StatusCode;
 use charliebot_store::ChatEvent;
 use charliebot_store::compact::CompactValue;
-use charliebot_tasks::cold_read;
-use charliebot_tasks::cold_read_answer;
+use charliebot_tasks::{cold_read, cold_read_answer};
 
 use crate::cold_read_record;
 use crate::metadata::WaitingItem;
@@ -26,7 +25,7 @@ pub(crate) const REVIEW: &str = "review";
 /// Whether to pursue an open cause that an investigation stopped at.
 pub(crate) const OPEN_CAUSE: &str = "open_cause";
 /// The judgement of a decision that no user-only kind fits, such as a reversible wording or design choice.
-const OTHER: &str = "other";
+pub(crate) const OTHER: &str = "other";
 
 /// The user-only kinds, in the order the Status Block lists them.
 const USER_ONLY_KINDS: [&str; 4] = [TAKEOFF, USER_ACTION, REVIEW, OPEN_CAUSE];
@@ -34,10 +33,8 @@ const USER_ONLY_KINDS: [&str; 4] = [TAKEOFF, USER_ACTION, REVIEW, OPEN_CAUSE];
 const JUDGED_KINDS: [&str; 5] = [TAKEOFF, USER_ACTION, REVIEW, OPEN_CAUSE, OTHER];
 /// The label of the answer line that names the kind a cold read judged.
 const KIND_LABEL: &str = "KIND:";
-/// The number of the question that asks for the kind: question (9) of the ask section in `prompts/cold_read.md`.
-const KIND_QUESTION: usize = 9;
 /// The record field that holds a cold read's answer.
-const ANSWER_FIELD: &str = "answer";
+pub(crate) const ANSWER_FIELD: &str = "answer";
 
 /// Refuse a Waiting on you list that holds an item of no kind or of a kind that is not user-only. The refusal names
 /// each such item with the kind it found, the user-only kinds, and the two ways to settle the other items.
@@ -67,22 +64,36 @@ pub(crate) fn refuse_non_user_only(items: &[WaitingItem]) -> Result<(), WebReply
   ))
 }
 
+/// What a cold read of an item judged: a kind, or no kind when the answer names none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Judgement {
+  Kind(&'static str),
+  NoKind,
+}
+
 /// The kind that a cold read's answer judges: the one token its `KIND:` lines name, when that token is a judged kind.
 /// Lines that repeat the same kind judge it. `None` for an answer with no such line, with a token outside the judged
 /// kinds, or with lines that name different kinds.
-fn judged_kind(answer: &str) -> Option<&'static str> {
+pub(crate) fn judged_kind(answer: &str) -> Option<&'static str> {
   let mut tokens = answer.lines().filter_map(kind_token);
   let token = tokens.next()?;
   if tokens.any(|other| other != token) {
     return None;
   }
+  judged_kind_of_token(token)
+}
+
+/// The judged kind that a token names, with the code ticks around it trimmed: `takeoff`, `user_action`, `review`,
+/// `open_cause` or `other`. `None` for any other token.
+pub(crate) fn judged_kind_of_token(token: &str) -> Option<&'static str> {
+  let token = token.trim().trim_matches('`');
   JUDGED_KINDS.into_iter().find(|kind| *kind == token)
 }
 
-/// The token that a line names after the `KIND:` label, for a line that starts with the label. The label may follow the
-/// number of question (9), as in the captured answers `9. KIND: takeoff` and `**(9)** KIND: takeoff`.
+/// The token that a line names after the `KIND:` label, for a line that starts with the label under any question number
+/// (`cold_read_answer::strip_any_question_label`).
 fn kind_token(line: &str) -> Option<&str> {
-  let rest = cold_read_answer::strip_question_label(line, KIND_QUESTION).unwrap_or(line.trim());
+  let rest = cold_read_answer::strip_any_question_label(line);
   Some(rest.strip_prefix(KIND_LABEL)?.trim().trim_matches('`'))
 }
 
@@ -102,30 +113,48 @@ pub(crate) fn require_judged_kind(answer: &str) -> Result<(), WebReplyError> {
   }
 }
 
-/// The judged kind of each item digest that an `ask` record names, read from the events of a session's cold-read
-/// checks. The latest record of a digest wins. A record whose answer names no kind is absent, so its item needs a read.
-pub(crate) fn judged_kinds(events: &[ChatEvent], digest_field: &str) -> HashMap<String, &'static str> {
+/// What the latest `ask` cold read of each item digest judged, read from the events of a session's cold-read checks.
+/// The latest record of a digest wins, so a read that names no kind replaces an earlier judgement of the same text.
+pub(crate) fn judged_kinds(events: &[ChatEvent], digest_field: &str) -> HashMap<String, Judgement> {
   let mut kinds = HashMap::new();
   for event in events {
     if cold_read_record::cold_read_record_name(event) != Some(cold_read::ASK) {
       continue;
     }
     let digest = event.get(digest_field).and_then(CompactValue::as_str);
-    let judged = event.get(ANSWER_FIELD).and_then(CompactValue::as_str).and_then(judged_kind);
-    if let (Some(digest), Some(judged)) = (digest, judged) {
-      kinds.insert(digest.to_string(), judged);
+    let answer = event.get(ANSWER_FIELD).and_then(CompactValue::as_str);
+    if let (Some(digest), Some(answer)) = (digest, answer) {
+      let judgement = judged_kind(answer).map_or(Judgement::NoKind, Judgement::Kind);
+      kinds.insert(digest.to_string(), judgement);
     }
   }
   kinds
 }
 
 /// The refusal line of an item whose cold read judged a kind other than its declared kind, or judged a kind that is
-/// not user-only. `None` when the cold read judged the declared kind and that kind is user-only, and when no cold read
-/// has judged the item.
-pub(crate) fn judged_mismatch(index: usize, item: &WaitingItem, judged: Option<&str>) -> Option<String> {
-  let judged = judged?;
+/// not user-only, or named no kind at all once it has had its re-read. `None` when the cold read judged the declared kind
+/// and that kind is user-only, when no cold read has judged the item, and when the item still needs its re-read.
+pub(crate) fn judged_mismatch(
+  index: usize,
+  item: &WaitingItem,
+  judgement: Option<Judgement>,
+  needs_read: bool,
+) -> Option<String> {
+  let judgement = judgement?;
   let declared =
     item.kind.as_deref().expect("a status set refuses an item without a kind before it checks the cold read");
+  let judged = match judgement {
+    Judgement::NoKind if needs_read => return None,
+    Judgement::NoKind => {
+      return Some(format!(
+        "- waiting.{index} {:?} has kind {declared:?}, but its cold read named no kind after its re-read. Its cold read \
+         must name one kind on a `KIND:` line, one of {}.",
+        item.text,
+        JUDGED_KINDS.join(", ")
+      ));
+    }
+    Judgement::Kind(judged) => judged,
+  };
   if declared == judged && USER_ONLY_KINDS.contains(&judged) {
     return None;
   }
@@ -155,9 +184,12 @@ mod tests {
 
   #[test]
   fn each_captured_form_of_the_kind_line_judges_its_kind() {
-    // The kind line of each captured cold read of a Chinese takeoff item: the plain line, and the line under a number
-    // label, as `9.` and `(9)` put it, and under a bold number label, as `**(9)**` puts it.
-    for line in ["KIND: takeoff", "9. KIND: takeoff", "(9) KIND: takeoff", "**(9)** KIND: takeoff"] {
+    // Each form a cold read gives its kind line: the plain line, the line under a number label as `9.` and `(9)` put
+    // it, under a bold number label as `**(9)**` puts it, and under the number of another question with the label in
+    // backticks, as a live read of an English takeoff item put it.
+    for line in
+      ["KIND: takeoff", "9. KIND: takeoff", "(9) KIND: takeoff", "**(9)** KIND: takeoff", "8. `KIND: takeoff`"]
+    {
       let answer = format!("8. NOT STATED: 回滚方案。\n{line}");
 
       assert_eq!(judged_kind(&answer), Some(TAKEOFF), "{line:?}");
@@ -180,16 +212,36 @@ mod tests {
   }
 
   #[test]
-  fn a_legacy_record_without_a_kind_line_is_not_a_judgement() {
+  fn a_record_without_a_kind_line_judges_no_kind_and_a_later_read_replaces_an_earlier_kind() {
     let legacy = json!({"type": "cold_read_check", "name": cold_read::ASK, "item_sha256": "d1", "answer": "Clear."});
     let judged = json!({
       "type": "cold_read_check", "name": cold_read::ASK, "item_sha256": "d2", "answer": "Clear.\nKIND: review",
     });
-    let events: Vec<ChatEvent> = [legacy, judged].iter().map(ChatEvent::from_value).collect();
+    let reread = json!({
+      "type": "cold_read_check", "name": cold_read::ASK, "item_sha256": "d2", "answer": "Clear.",
+    });
+    let events: Vec<ChatEvent> = [legacy, judged, reread].iter().map(ChatEvent::from_value).collect();
 
     let kinds = judged_kinds(&events, "item_sha256");
 
-    assert_eq!(kinds.get("d1"), None);
-    assert_eq!(kinds.get("d2"), Some(&REVIEW));
+    assert_eq!(kinds.get("d1"), Some(&Judgement::NoKind));
+    assert_eq!(kinds.get("d2"), Some(&Judgement::NoKind), "the later read names no kind");
+  }
+
+  #[test]
+  fn an_unjudged_item_is_refused_only_once_its_re_read_names_no_kind() {
+    let item = WaitingItem {
+      text: "Deploy the release".to_string(),
+      context: None,
+      link: None,
+      kind: Some(TAKEOFF.to_string()),
+      since: None,
+      since_exact: None,
+    };
+
+    assert_eq!(judged_mismatch(0, &item, None, true), None, "never read");
+    assert_eq!(judged_mismatch(0, &item, Some(Judgement::NoKind), true), None, "the re-read is the refusal");
+    let refusal = judged_mismatch(0, &item, Some(Judgement::NoKind), false).expect("the item is refused");
+    assert!(refusal.contains("waiting.0") && refusal.contains("named no kind"), "{refusal}");
   }
 }

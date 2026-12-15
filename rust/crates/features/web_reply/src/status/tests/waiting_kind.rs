@@ -1,10 +1,12 @@
 //! The Waiting on you kind tests: a status set refuses an item whose declared kind is not user-only or is missing, and
-//! an item whose cold read judges another kind than the declared one or a kind that is not user-only. It stores each
-//! user-only item that its cold read judges the same. The helpers they share are in the status tests module.
+//! an item whose cold read judges another kind than the declared one or a kind that is not user-only. An item whose
+//! cold read names no kind is read again once, then refused. It stores each user-only item that its cold read judges
+//! the same. The helpers they share are in the status tests module.
 
 use std::time::Duration;
 
 use super::*;
+use crate::cold_read_record::{self, CheckRecord};
 use crate::test_support::{StubCheck, set_login_rows, set_stub_check};
 use charliebot_services::host_row::{Finding, HostLoginRow, RowState};
 
@@ -191,4 +193,40 @@ async fn a_chinese_takeoff_item_whose_cold_read_numbers_its_kind_line_stores_wit
   set_status(&home.features, &sid, &json!({"waiting": [item]}).to_string()).await.expect("the takeoff item stores");
 
   assert_eq!(stored(&home, &sid).await["waiting"][0]["kind"], json!("takeoff"));
+}
+
+#[tokio::test]
+async fn an_ask_read_without_a_kind_line_is_read_again_and_then_refused() {
+  let home = Home::new();
+  let sid = home.manager("session", None).await;
+  let item = waiting_item(&home, "Deploy the release");
+  let digest = item_sha256(&parse_item(&item).expect("the item parses")).expect("the item digests");
+  let link = item["link"].as_str().map(str::to_string);
+  let text = json!({"waiting": [item]}).to_string();
+
+  legacy_ask_read(&home, &sid, &digest, link.as_deref(), "Deploy is recommended.\nCODES: none").await;
+  let first = detail(set_status(&home.features, &sid, &text).await.expect_err("the first set is refused"));
+  assert!(first.contains("needs a cold read"), "{first}");
+  assert_eq!(stored(&home, &sid).await, Value::Null);
+
+  legacy_ask_read(&home, &sid, &digest, link.as_deref(), "Deploy is still recommended.\nCODES: none").await;
+  let second = detail(set_status(&home.features, &sid, &text).await.expect_err("the second set is refused"));
+  assert!(second.contains("waiting.0") && second.contains("named no kind"), "{second}");
+  assert_eq!(stored(&home, &sid).await, Value::Null);
+  assert!(status_events(&home, &sid).is_empty());
+}
+
+/// Writes an ask read of the item `digest` the way a record from before the KIND check did: with no `KIND:` line.
+async fn legacy_ask_read(home: &Home, session_id: &str, digest: &str, link: Option<&str>, answer: &str) {
+  let read = CheckRecord {
+    name: cold_read::ASK,
+    backend: "synthetic-haiku",
+    answer: Some(answer),
+    digest_field: ITEM_SHA256,
+    digest,
+    findings: None,
+    run: None,
+    link,
+  };
+  cold_read_record::record(&home.features, session_id, read).await.expect("the legacy read records");
 }

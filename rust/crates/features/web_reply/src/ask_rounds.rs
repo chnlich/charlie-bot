@@ -1,9 +1,10 @@
 //! The cold-read rounds of a Waiting on you item.
 //!
-//! An item needs a cold read until a read of its current text lists no codes on its `CODES:` line. A read that lists
-//! codes holds the item, and the item is read again, text unchanged or not. The third submission after two code-listing
-//! reads stores the item, and the findings of those reads stay on the record. Items are identified by their linked page,
-//! so an edited text does not restart the count, and the count covers the reads since the user's last message.
+//! An item needs a cold read until a read of its current text lists no codes on its `CODES:` line and names a kind on its
+//! `KIND:` line. A read that lists codes, or that names no kind, holds the item, and the item is read again, text
+//! unchanged or not. The third submission after two held reads stores the item, and the findings of those reads stay on
+//! the record. Items are identified by their linked page, so an edited text does not restart the count, and the count
+//! covers the reads since the user's last message.
 
 use std::collections::HashSet;
 
@@ -17,19 +18,21 @@ use serde_json::Value;
 use crate::cold_read_record;
 use crate::reply_history;
 use crate::reply_shared::WebReplyError;
+use crate::waiting_kind;
 
-/// The item cold reads of one session, in the form the rounds read: the digests of every read that listed no codes,
-/// and the reads since the user's last message, oldest first.
+/// The item cold reads of one session, in the form the rounds read: the digests of every read that held nothing, and the
+/// reads since the user's last message, oldest first.
 pub(crate) struct AskLog {
   accepted: HashSet<String>,
   window: Vec<AskRead>,
 }
 
-/// One item read: the digest of the text it read, the item's link, and whether it listed codes.
+/// One item read: the digest of the text it read, the item's link, and whether it holds the item: it listed codes, or
+/// its answer names no kind.
 pub(crate) struct AskRead {
   digest: String,
   link: Option<String>,
-  listed_codes: bool,
+  held: bool,
 }
 
 /// The item cold reads of the session's events, which are in log order.
@@ -52,13 +55,19 @@ fn log_of(events: &[CompactValue]) -> AskLog {
     let Some(digest) = event.get(crate::reply_shared::ITEM_SHA256).and_then(CompactValue::as_str) else { continue };
     let listed_codes =
       event.get("findings").and_then(CompactValue::as_array).is_some_and(|findings| !findings.is_empty());
-    if !listed_codes {
+    let named_kind = event
+      .get(waiting_kind::ANSWER_FIELD)
+      .and_then(CompactValue::as_str)
+      .and_then(waiting_kind::judged_kind)
+      .is_some();
+    let held = listed_codes || !named_kind;
+    if !held {
       accepted.insert(digest.to_string());
     }
     window.push(AskRead {
       digest: digest.to_string(),
       link: event.get("link").and_then(CompactValue::as_str).map(str::to_string),
-      listed_codes,
+      held,
     });
   }
   AskLog { accepted, window }
@@ -87,10 +96,10 @@ pub(crate) fn recorded_findings(name: &str, answer: &str) -> anyhow::Result<Opti
 /// Whether the item with the digest `digest` and the link `link` needs a cold read now.
 pub(crate) fn needs_read(log: &AskLog, digest: &str, link: Option<&str>) -> bool {
   let own: Vec<&AskRead> = log.window.iter().filter(|read| read.link.as_deref() == link).collect();
-  let holds = own.iter().filter(|read| read.listed_codes).count();
+  let holds = own.iter().filter(|read| read.held).count();
   match holds {
     0 => !log.accepted.contains(digest),
-    1 => !own.last().is_some_and(|read| !read.listed_codes && read.digest == digest),
+    1 => !own.last().is_some_and(|read| !read.held && read.digest == digest),
     _ => false,
   }
 }
@@ -101,6 +110,7 @@ mod tests {
 
   use super::*;
 
+  /// An ask read that names a kind, so that only its codes decide whether it holds the item.
   fn read(digest: &str, link: &str, findings: &[&str]) -> CompactValue {
     CompactValue::from_value(&json!({
       "type": COLD_READ_CHECK,
@@ -108,6 +118,19 @@ mod tests {
       "item_sha256": digest,
       "link": link,
       "findings": findings,
+      "answer": "Clear.\nKIND: takeoff",
+    }))
+  }
+
+  /// An ask read that names no kind: it holds the item whatever its codes.
+  fn unjudged_read(digest: &str, link: &str) -> CompactValue {
+    CompactValue::from_value(&json!({
+      "type": COLD_READ_CHECK,
+      "name": cold_read::ASK,
+      "item_sha256": digest,
+      "link": link,
+      "findings": [],
+      "answer": "Clear.",
     }))
   }
 
@@ -190,6 +213,20 @@ mod tests {
     let checks: Vec<Value> = home.events(&sid).into_iter().filter(|event| event["name"] == cold_read::ASK).collect();
     assert_eq!(checks.len(), 2);
     assert_eq!(checks[1]["findings"], json!(["F12 stands without a gloss or a readable name"]));
+  }
+
+  #[test]
+  fn an_unjudged_read_is_read_again_and_a_second_one_stops_the_rounds() {
+    let once = log_of(&[unjudged_read("a", "file:///a.html")]);
+    let twice = log_of(&[unjudged_read("a", "file:///a.html"), unjudged_read("a", "file:///a.html")]);
+
+    assert!(needs_read(&once, "a", Some("file:///a.html")), "the first unjudged read asks for a re-read");
+    assert!(!needs_read(&twice, "a", Some("file:///a.html")), "the second leaves the judgement to the status set");
+  }
+
+  #[test]
+  fn a_judged_read_with_no_codes_accepts_the_text() {
+    assert!(!needs_read(&log_of(&[read("a", "file:///a.html", &[])]), "a", Some("file:///a.html")));
   }
 
   #[test]

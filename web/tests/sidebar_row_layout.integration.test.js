@@ -4,7 +4,8 @@
 // of the title, in a lead slot whose width every row shares. Each status mark sits on the title line right before its
 // name, on the line's middle, and the name truncates before any mark does. A row without marks starts its title at the
 // lead slot's end, the same x in a tree level and in the flat search paint; a row with marks starts its title after
-// them. A cron row's Last line wraps inside its box and shows its whole text.
+// them. A cron row's Last line wraps inside its box and shows its whole text. The phone drawer's width and its close
+// control are measured on the sidebar's head: the logo row over the New Session row.
 //
 // CHARLIEBOT_TEST_CHROME_BIN names the headless Chrome binary. launchChrome throws when it is unset or names no file.
 // ---------------------------------------------------------------------------
@@ -24,6 +25,7 @@ const WEB_DIR = path.join(__dirname, '..');
 const STYLES = fs.readFileSync(path.join(WEB_DIR, 'static', 'css', 'styles.css'), 'utf8');
 const TAILWIND = fs.readFileSync(path.join(WEB_DIR, 'static', 'css', 'tailwind.css'), 'utf8');
 const INDEX_HTML = fs.readFileSync(path.join(WEB_DIR, 'templates', 'index.html'), 'utf8');
+const APP_JS = fs.readFileSync(path.join(WEB_DIR, 'static', 'js', 'app.js'), 'utf8');
 
 // The sidebar widths the page takes: the default 320 px, and the 593 px width of the 1432 px window in the review.
 const SIDEBAR_WIDTHS = [320, 593];
@@ -84,18 +86,34 @@ function newSessionRowMarkup() {
     .replace(/\{% endif %\}/, '');
 }
 
-function newSessionRowPage(sidebarWidth, mobile) {
+// index.html's logo row with its Jinja tags resolved. The drawer's close control is the row's second child.
+function logoRowMarkup() {
+  const start = INDEX_HTML.indexOf('<!-- Logo. ');
+  const end = INDEX_HTML.indexOf('<!-- New session -->', start);
+  if (start < 0 || end < 0) throw new Error('index.html has no complete logo row');
+  return INDEX_HTML.slice(start, end)
+    .replace(/\{\{\s*icon\('close',\s*20,\s*'text-slate-400'\)\s*\}\}/,
+      '<span style="display:inline-block;width:20px;height:20px"></span>')
+    .replace(/\{% if version %\}/, '')
+    .replace(/\{\{ version \}\}/, '0.0.0')
+    .replace(/\{% endif %\}/, '');
+}
+
+// The sidebar's head as index.html places it, the logo row over the New Session row, in an aside of one width. The
+// viewport tag is prologue.html's: an emulated phone without it lays the page out at 980 px, not at its width.
+function sidebarHeadPage(sidebarWidth, mobile) {
   const mobileClass = mobile ? ' open' : '';
   return '<!doctype html><html lang="en" class="dark"><head><meta charset="utf-8">'
+    + '<meta name="viewport" content="width=device-width, initial-scale=1.0">'
     + '<style>' + STYLES + '</style><style>' + TAILWIND + '</style></head>'
     + '<body class="bg-slate-900 text-slate-100">'
     + '<aside id="sidebar" class="flex-shrink-0 bg-slate-850 border-r border-slate-700 flex flex-col'
-    + mobileClass + '" style="width:' + sidebarWidth + 'px">' + newSessionRowMarkup() + '</aside>'
-    + '</body></html>';
+    + mobileClass + '" style="width:' + sidebarWidth + 'px">' + logoRowMarkup() + newSessionRowMarkup()
+    + '</aside></body></html>';
 }
 
-async function measureNewSessionRow({viewportWidth, sidebarWidth, mobile}) {
-  const html = newSessionRowPage(sidebarWidth, mobile);
+// Serves `html` at one viewport, runs the script `measure` in the loaded page and returns its result.
+async function measureSidebarHead(html, viewportWidth, measure) {
   const server = http.createServer((req, res) => {
     res.writeHead(200, {'content-type': 'text/html; charset=utf-8'});
     res.end(html);
@@ -105,35 +123,40 @@ async function measureNewSessionRow({viewportWidth, sidebarWidth, mobile}) {
     const page = await openPage(chrome.cdp, 'http://127.0.0.1:' + server.address().port + '/',
       {width: viewportWidth, height: 900});
     try {
-      await until(async () => (await page.evaluate('document.readyState')) === 'complete', 'the New Session row');
-      const script = '(() => {'
-        + 'const button = document.getElementById("new-session-btn");'
-        + 'const labelSpan = button.querySelector("span.truncate");'
-        + 'const sessionWord = labelSpan.querySelector(".new-session-word");'
-        + 'const select = document.getElementById("new-session-backend");'
-        + 'const row = button.parentElement.parentElement;'
-        + 'const style = getComputedStyle(select);'
-        + 'const box = select.getBoundingClientRect();'
-        + 'const canvas = document.createElement("canvas").getContext("2d");'
-        + 'canvas.font = style.font;'
-        + 'const label = select.options[select.selectedIndex].text;'
-        + 'const labelWidth = canvas.measureText(label).width;'
-        + 'const textRoom = box.width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)'
-        + ' - parseFloat(style.borderLeftWidth) - parseFloat(style.borderRightWidth) - 18;'
-        + 'const buttonText = labelSpan.textContent.replace(/\\s+/g," ").trim();'
-        + 'const visibleButtonText = sessionWord && getComputedStyle(sessionWord).display === "none"'
-        + ' ? labelSpan.childNodes[0].textContent.trim() : buttonText;'
-        + 'return {buttonText:visibleButtonText,buttonTitle:button.title,'
-        + 'selectLabel:label,labelWidth,textRoom,containerType:getComputedStyle(row).containerType,'
-        + 'buttonWidth:button.getBoundingClientRect().width,selectWidth:box.width};'
-        + '})()';
-      return await page.evaluate(script);
+      await until(async () => (await page.evaluate('document.readyState')) === 'complete', 'the sidebar head');
+      return await page.evaluate(measure);
     } finally {
       await chrome.cdp.send('Target.closeTarget', {targetId: page.targetId});
     }
   } finally {
     server.close();
   }
+}
+
+const NEW_SESSION_MEASURE = '(() => {'
+  + 'const button = document.getElementById("new-session-btn");'
+  + 'const labelSpan = button.querySelector("span.truncate");'
+  + 'const sessionWord = labelSpan.querySelector(".new-session-word");'
+  + 'const select = document.getElementById("new-session-backend");'
+  + 'const row = button.parentElement.parentElement;'
+  + 'const style = getComputedStyle(select);'
+  + 'const box = select.getBoundingClientRect();'
+  + 'const canvas = document.createElement("canvas").getContext("2d");'
+  + 'canvas.font = style.font;'
+  + 'const label = select.options[select.selectedIndex].text;'
+  + 'const labelWidth = canvas.measureText(label).width;'
+  + 'const textRoom = box.width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)'
+  + ' - parseFloat(style.borderLeftWidth) - parseFloat(style.borderRightWidth) - 18;'
+  + 'const buttonText = labelSpan.textContent.replace(/\\s+/g," ").trim();'
+  + 'const visibleButtonText = sessionWord && getComputedStyle(sessionWord).display === "none"'
+  + ' ? labelSpan.childNodes[0].textContent.trim() : buttonText;'
+  + 'return {buttonText:visibleButtonText,buttonTitle:button.title,'
+  + 'selectLabel:label,labelWidth,textRoom,containerType:getComputedStyle(row).containerType,'
+  + 'buttonWidth:button.getBoundingClientRect().width,selectWidth:box.width};'
+  + '})()';
+
+function measureNewSessionRow({viewportWidth, sidebarWidth, mobile}) {
+  return measureSidebarHead(sidebarHeadPage(sidebarWidth, mobile), viewportWidth, NEW_SESSION_MEASURE);
 }
 
 // Each visible row: its title's left edge and line, the lead's marker and count boxes, and each status mark's box.
@@ -363,7 +386,7 @@ const LAST_LINE_SIDEBAR_WIDTHS = [250, 260];
 const NEW_SESSION_ROW_CASES = [
   {name: '1536 px default sidebar', viewportWidth: 1536, sidebarWidth: 320, mobile: false},
   {name: '1400 px default sidebar', viewportWidth: 1400, sidebarWidth: 320, mobile: false},
-  {name: '390 px phone drawer', viewportWidth: 390, sidebarWidth: 320, mobile: true},
+  {name: '390 px phone drawer', viewportWidth: 390, sidebarWidth: 390, mobile: true},
   {name: '593 px sidebar', viewportWidth: 1432, sidebarWidth: 593, mobile: false},
 ];
 
@@ -378,6 +401,120 @@ for (const rowCase of NEW_SESSION_ROW_CASES) {
     assert.equal(m.buttonText, rowCase.sidebarWidth === 320 ? 'New' : 'New Session');
   });
 }
+
+// The phone drawer's geometry: the panel's left edge and width, and the close control's box beside the logo title.
+const DRAWER_MEASURE = `(() => {
+  const box = (el) => el.getBoundingClientRect();
+  const panel = box(document.getElementById('sidebar'));
+  const row = box(document.getElementById('sidebar-brand'));
+  const title = box(document.querySelector('#sidebar-brand h1'));
+  const close = document.getElementById('sidebar-close');
+  const control = box(close);
+  return {
+    panelLeft: panel.left,
+    panelWidth: panel.width,
+    // A flex item's computed display is blockified (inline-flex reads as flex), so the rendered boxes say whether it shows.
+    closeShown: close.getClientRects().length > 0,
+    closeLabel: close.getAttribute('aria-label'),
+    closeWidth: control.width,
+    closeHeight: control.height,
+    closeAfterTitle: control.left >= title.right,
+    closeInset: row.right - control.right,
+    closeMidOffset: (control.top + control.height / 2) - (title.top + title.height / 2),
+    rowHeight: row.height,
+  };
+})()`;
+
+// At 768 px and below the open drawer is as wide as the window, and its close control (the menu button's 36 px box)
+// sits at the logo row's right end on the title's line.
+for (const viewportWidth of [390, 411, 707, 768]) {
+  test(`the open drawer spans the ${viewportWidth} px window and shows its close control at the logo row's end`,
+    {timeout: 120000}, async () => {
+      const m = await measureSidebarHead(sidebarHeadPage(320, true), viewportWidth, DRAWER_MEASURE);
+      assert.equal(m.panelLeft, 0, 'the panel starts at the window\'s left edge');
+      assert.equal(m.panelWidth, viewportWidth, 'the panel is as wide as the window');
+      assert.equal(m.closeShown, true, 'the close control shows');
+      assert.equal(m.closeLabel, 'Close menu', 'the close control has an accessible label');
+      assert.equal(m.closeWidth, 36, 'the close control is 36 px wide');
+      assert.equal(m.closeHeight, 36, 'the close control is 36 px tall');
+      assert.equal(m.closeAfterTitle, true, 'the close control does not overlap the title');
+      assert.ok(m.closeInset >= 0 && m.closeInset <= 16,
+        `the close control ends ${m.closeInset} px short of the row's right edge`);
+      assert.ok(Math.abs(m.closeMidOffset) <= 1,
+        `the close control's middle is ${m.closeMidOffset} px off the title's middle`);
+    });
+}
+
+// From 769 px the drawer keeps its 320 px desktop width and shows no close control, and the logo row keeps the height
+// it has at 768 px.
+test('the sidebar keeps its 320 px width at 769 px with no close control, and the logo row keeps its height',
+  {timeout: 120000}, async () => {
+    const desktop = await measureSidebarHead(sidebarHeadPage(320, false), 769, DRAWER_MEASURE);
+    assert.equal(desktop.panelWidth, 320, 'the desktop sidebar keeps its width');
+    assert.equal(desktop.closeShown, false, 'the close control stays hidden');
+    const phone = await measureSidebarHead(sidebarHeadPage(320, true), 768, DRAWER_MEASURE);
+    assert.equal(phone.rowHeight, desktop.rowHeight, 'the logo row is as tall at 768 px as at 769 px');
+  });
+
+// index.html's header menu button and the drawer's overlay, with the icon call resolved to a box of its size, and the
+// two drawer functions of app.js. A click on either control then runs the page's own handlers.
+function drawerPage() {
+  const start = APP_JS.indexOf('function closeMobileSidebar() {');
+  const end = APP_JS.indexOf("// A phone's sidebar is a drawer over the chat", start);
+  if (start < 0 || end < 0) throw new Error('app.js has no complete drawer function pair');
+  const menuStart = INDEX_HTML.indexOf('<button class="hamburger-btn');
+  if (menuStart < 0) throw new Error('index.html has no menu button');
+  const menuEnd = INDEX_HTML.indexOf('</button>', menuStart) + '</button>'.length;
+  const menu = INDEX_HTML.slice(menuStart, menuEnd)
+    .replace(/\{\{\s*icon\('menu',\s*20,\s*'text-slate-400'\)\s*\}\}/,
+      () => '<span style="display:inline-block;width:20px;height:20px"></span>');
+  const overlay = '<div id="sidebar-overlay" class="sidebar-overlay" onclick="toggleMobileSidebar()"></div>';
+  const script = '<script>' + APP_JS.slice(start, end) + '</script>';
+  return sidebarHeadPage(320, false)
+    .replace('<body class="bg-slate-900 text-slate-100">', () => '<body class="bg-slate-900 text-slate-100">' + menu + overlay)
+    .replace('</body></html>', () => script + '</body></html>');
+}
+
+// Taps the menu button, then the ✕, then the menu button again, and records the drawer after each tap. A page marker
+// set before the taps shows whether a tap reloaded the document, and the URL shows whether a tap navigated.
+const DRAWER_TAPS = `(() => {
+  const sidebar = document.getElementById('sidebar');
+  const overlay = document.getElementById('sidebar-overlay');
+  const menu = document.querySelector('.hamburger-btn');
+  const close = document.getElementById('sidebar-close');
+  const state = () => ({
+    open: sidebar.classList.contains('open'),
+    overlayActive: overlay.classList.contains('active'),
+    panelWidth: sidebar.getBoundingClientRect().width,
+    href: location.href,
+    marker: window.__pageMarker,
+  });
+  window.__pageMarker = 'kept';
+  const steps = {initial: state()};
+  menu.click();
+  steps.menuOpened = state();
+  close.click();
+  steps.closed = state();
+  menu.click();
+  steps.reopened = state();
+  return steps;
+})()`;
+
+test('at a phone width the ✕ closes the drawer in the same document and the menu button reopens it',
+  {timeout: 120000}, async () => {
+    const steps = await measureSidebarHead(drawerPage(), 411, DRAWER_TAPS);
+    assert.equal(steps.initial.open, false, 'the drawer starts closed');
+    assert.equal(steps.menuOpened.open, true, 'the menu button opens the drawer');
+    assert.equal(steps.menuOpened.overlayActive, true, 'the menu button shows the overlay');
+    assert.equal(steps.menuOpened.panelWidth, 411, 'the open drawer is as wide as the window');
+    assert.equal(steps.closed.open, false, 'the ✕ closes the drawer');
+    assert.equal(steps.closed.overlayActive, false, 'the ✕ removes the overlay');
+    assert.equal(steps.reopened.open, true, 'the menu button reopens the drawer');
+    for (const step of Object.values(steps)) {
+      assert.equal(step.marker, 'kept', 'no tap reloads the page');
+      assert.equal(step.href, steps.initial.href, 'no tap navigates away from the page');
+    }
+  });
 
 for (const width of LAST_LINE_SIDEBAR_WIDTHS) {
   test(`every cron row's Last line shows its whole text at a ${width} px sidebar`, {timeout: 120000}, async () => {

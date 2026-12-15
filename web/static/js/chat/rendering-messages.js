@@ -661,8 +661,16 @@ function appendMessage(role, content, inputMode, timestamp, uploadedFiles, reque
   return msg;
 }
 
+// The send path's delivery status. A mounted engine holds the message's node, cached across view switches, so the
+// engine writes the status into that node (turn-engine-api.js setDeliveryStatus). A page without an engine renders
+// into the document, and the marker is the one place the status shows.
 function setMessageDeliveryStatus(msg, status) {
   msg.delivery_status = status;
+  const engine = Chat.activeTurnEngineFor(document.getElementById('messages'));
+  if (engine) {
+    engine.setDeliveryStatus(msg.request_id, status);
+    return;
+  }
   const marker = document.getElementById('message-delivery-' + msg.request_id);
   if (!marker) return;
   marker.textContent = status;

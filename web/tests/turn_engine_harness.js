@@ -48,8 +48,8 @@ function fakeRowMarginTop(el) {
   return 0;
 }
 
-// Selector support the turn engine's reading-anchor lookups need: '.class',
-// '[data-attr]' and '[data-attr="value"]'. Anything else stays unsupported.
+// Selector support the turn engine's reading-anchor and delivery-marker lookups need: '.class', '[data-attr]',
+// '[data-attr="value"]' and '[id="value"]'. Anything else stays unsupported.
 function fakeElementMatches(el, selector) {
   if (selector === 'button') return el.tagName === 'BUTTON';
   const classes = [...selector.matchAll(/\.([a-zA-Z0-9_-]+)/g)].map((match) => match[1]);
@@ -58,6 +58,7 @@ function fakeElementMatches(el, selector) {
   if (!remainder && (classes.length || attrs.length)) {
     if (!classes.every((className) => el.classList.contains(className))) return false;
     return attrs.every((attr) => {
+      if (attr[1] === 'id') return attr[2] == null ? el.id !== '' : el.id === attr[2];
       const key = attr[1].replace(/^data-/, '').replace(/-([a-z])/g, (_, c) => c.toUpperCase());
       const value = el.dataset ? el.dataset[key] : undefined;
       if (attr[2] == null) return value != null && value !== '';

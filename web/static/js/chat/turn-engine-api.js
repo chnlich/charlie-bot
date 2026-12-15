@@ -42,8 +42,8 @@
         readingAnchor: this.pinnedIntent ? null : this.captureReadingAnchor(),
       };
     },
-    // A worker's For you holds only its summary card, so a worker page's
-    // pagination sentinel shows at the head of Everything alone. The engine
+    // A worker's For you holds its summary card and its refused sends' rows, so a
+    // worker page's pagination sentinel shows at the head of Everything alone. The engine
     // keeps it across view switches: session-view.js, which knows whether
     // older messages remain, hands it over (a sentinel) and takes it back
     // (null) once none do.
@@ -79,21 +79,20 @@
         if (returning) this.followNextTurn = false;
       }
     },
-    // The list's children, in order: the pagination sentinel, the shown rows or
-    // the empty-state row, and the stream holder (hidden: the streaming output
-    // sits in it, off the list). A worker session's For you holds its one
-    // summary card instead of the empty-state row — item rows never show there.
-    // A finished round's last reply carries the round's button group in its
-    // bubble's time row, and an open panel's slot follows the reply.
+    // The list's children, in order: the pagination sentinel, the summary card
+    // or the empty-state row, the shown rows, and the stream holder (hidden: the
+    // streaming output sits in it, off the list). A worker session's For you
+    // holds its one summary card and no empty-state row; the rows the rules show
+    // there follow it (the refused sends' rows, for-you.js). A finished round's
+    // last reply carries the round's button group in its bubble's time row, and
+    // an open panel's slot follows the reply.
     syncForYouChildren() {
       const children = [];
       const sentinel = registered.forYouRules.isWorker() ? null : document.getElementById('load-more-sentinel');
       if (sentinel) children.push(sentinel);
       const shown = registered.forYouRules.items(this.forYouHead.concat(this.entries));
-      if (!shown.length) {
-        if (registered.forYouRules.isWorker()) children.push(registered.forYouRules.summaryCard());
-        else children.push(this.forYouEmptyNode());
-      }
+      if (registered.forYouRules.isWorker()) children.push(registered.forYouRules.summaryCard());
+      else if (!shown.length) children.push(this.forYouEmptyNode());
       const roundEnds = registered.forYouRules.roundButtonRows(this.forYouHead.concat(this.entries));
       for (const entry of shown) {
         children.push(this.forYouEntryNode(entry));
@@ -514,6 +513,16 @@
       // For you lists no tool rows, so its projection has nothing to redraw. A switch back to Everything
       // projects the replaced entry.
       if (this.view === VIEW_EVERYTHING) this.reproject('replace');
+    },
+    // The delivery status the send path sets on the message with this request id. The entry's node is cached and
+    // a view switch re-attaches it, so the status goes into the node's marker too. A node For you kept off the page
+    // would otherwise keep the text it was first rendered with. An entry not rendered yet takes the status at render.
+    setDeliveryStatus(requestId, status) {
+      const entry = this.entries.find((candidate) => candidate.msg.request_id === requestId);
+      if (!entry) return;
+      entry.msg.delivery_status = status;
+      const marker = entry.node ? entry.node.querySelector('[id="message-delivery-' + requestId + '"]') : null;
+      if (marker) marker.textContent = status;
     },
     // ---- user-driven state -----------------------------------------------------
     // Manual fold-open jumps the pre-render queue: this single turn renders

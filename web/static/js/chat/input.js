@@ -181,6 +181,12 @@ document.addEventListener('charliebot:session-rendered', (event) => {
   reconcilePendingSends(event.detail.sessionId, event.detail.messages || []);
 });
 
+// A row a refused send adds to the list: a system line that For you shows in every session, as it shows the
+// refused bubble (for-you.js isRefusedSendRow).
+function refusedSendLine(content) {
+  return {role: 'system', content, input_mode: null, timestamp: null, uploaded_files: null, refused_send: true};
+}
+
 // Resolves true when the server accepted the message and false when it refused it with a 4xx.
 // The session is the one the message was typed in: a retry after a view switch still lands there.
 async function submitUserMessage(sessionId, content, extra, requestId, optimisticMessage) {
@@ -194,9 +200,11 @@ async function submitUserMessage(sessionId, content, extra, requestId, optimisti
     if (!(error.status >= 400 && error.status < 500)) throw error;
     // A refused send keeps its store entry: the server never took the text, so the reload puts it back.
     pendingUserRequestIds.delete(requestId);
+    // The flag goes on before the status and the lines land: the list's projection reads it when the lines append.
+    optimisticMessage.refused_send = true;
     setMessageDeliveryStatus(optimisticMessage, 'Failed');
-    appendMessage('system', 'Failed to send message');
-    if (error.detail) appendMessage('system', error.detail);
+    appendMessageObject(refusedSendLine('Failed to send message'), sessionId, false);
+    if (error.detail) appendMessageObject(refusedSendLine(error.detail), sessionId, false);
     return false;
   }
 }

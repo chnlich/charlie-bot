@@ -326,6 +326,10 @@ function captureSendMessages(h) {
     message.delivery_status = status;
     statusUpdates.push(status);
   };
+  // A refusal's lines are whole messages (input.js refusedSendLine), appended through appendMessageObject.
+  h.context.appendMessageObject = (message) => {
+    messages.push(message);
+  };
   return {messages, statusUpdates};
 }
 

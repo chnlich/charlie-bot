@@ -13,8 +13,8 @@
 // thread received (thread_reply, or a legacy `Posted to <Platform>:` system
 // line), the platform summons that started a thread (agent_message with a
 // platform block), draft cards waiting for the user's click (draft), and error
-// rows. Nothing else. It reads the store's server order, never the segment
-// order that Everything shows.
+// rows, and a refused send's rows (refused_send, input.js). Nothing else. It
+// reads the store's server order, never the segment order that Everything shows.
 // The shared span rule (shared.js splitTurnSpan) carries an input that arrives
 // after a turn's first assistant message into the next turn. The segment order
 // would put that input below the web replies that followed it. When none of
@@ -23,8 +23,11 @@
 //
 // A manager session opens in For you, root or child, whether or not it is
 // bound to a Slack, Discord or Feishu thread. So does a worker session. A
-// worker's For you holds its one summary card (chat/worker-summary.js) —
-// nothing else. A manual switch holds for that session until the page reloads.
+// worker's For you holds its one summary card (chat/worker-summary.js) and the
+// rows of its refused sends, nothing else. A refused send (input.js) shows in
+// every session: its bubble, its failure line and its reason line carry
+// refused_send, and For you shows those rows. A manual switch holds for that
+// session until the page reloads.
 //
 // turn-engine.js builds the list from the store. This file holds the rules
 // (what shows, the manager-session test and the default view), the empty-state
@@ -40,8 +43,8 @@ const SHOWN_ROLES = FOR_YOU_RULE.roles;
 // empties the map, as the sidebar's expanded nodes reset.
 const manualViews = new Map();
 // The session this page shows, set by every open path (session-view.js
-// renderSessionView). The worker's For you holds only its summary card. The row
-// filter and the empty row need to know that, and the toggle's Status option
+// renderSessionView). The worker's For you holds its summary card and the rows of
+// its refused sends. The row filter and the empty row need to know that, and the toggle's Status option
 // shows for a manager session only.
 let currentSession = null;
 let summaryCardRenderer = null;
@@ -50,8 +53,8 @@ function setSession(session) {
   currentSession = session;
 }
 
-// A worker session's For you holds its one summary card and nothing else —
-// no message rows, no empty-state row.
+// A worker session's For you holds its one summary card and the rows of its
+// refused sends, and no empty-state row.
 function isWorker() {
   return currentSession != null && currentSession.profile === 'worker';
 }
@@ -76,9 +79,15 @@ function summaryCard() {
   return summaryCardRenderer();
 }
 
+// The rows of one refused send: the user's bubble, the failure line and the server's reason line. The send path
+// sets refused_send on each (input.js); the store never holds them, so the flag is client-side only.
+function isRefusedSendRow(msg) {
+  return msg.refused_send === true;
+}
+
 function showsInForYou(msg) {
   return SHOWN_ROLES.includes(msg.role) || isErrorRow(msg) || threadReplyOf(msg) !== null
-    || summonPlatformOf(msg) !== null;
+    || summonPlatformOf(msg) !== null || isRefusedSendRow(msg);
 }
 
 // The entries the last projection was handed. The engine passes every entry of the session to items()
@@ -93,11 +102,11 @@ let emptyRow = null;
 let emptyRowLine = null;
 let emptyRowNamesComposer = null;
 
-// The store's entries that For you shows, in order.
+// The store's entries that For you shows, in order. A worker session shows only its refused sends' rows.
 function items(entries) {
   lastEntryCount = entries.length;
   if (emptyRow && emptyRowNamesComposer !== (lastEntryCount === 0)) renderEmptyRow();
-  if (isWorker()) return [];
+  if (isWorker()) return entries.filter((entry) => isRefusedSendRow(entry.msg));
   return entries.filter((entry) => showsInForYou(entry.msg));
 }
 

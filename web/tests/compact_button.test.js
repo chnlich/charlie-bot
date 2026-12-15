@@ -194,9 +194,10 @@ test('a /compact the server refuses fails its bubble without ending a thinking r
   const systemLines = [];
   let stopped = 0;
   let attempts = 0;
-  context.appendMessage = (role, content) => {
-    if (role === 'system') systemLines.push(content);
-    return {};
+  context.appendMessage = () => ({});
+  // A refusal's lines are whole messages (input.js refusedSendLine), appended through appendMessageObject.
+  context.appendMessageObject = (msg) => {
+    if (msg.role === 'system') systemLines.push(msg.content);
   };
   context.setMessageDeliveryStatus = () => {};
   context.stopThinking = () => {

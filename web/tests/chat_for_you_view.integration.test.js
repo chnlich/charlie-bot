@@ -1172,3 +1172,122 @@ test('the first For-you row reports once to the mount, and an empty For you repo
   rig.engine.setView('foryou');
   assert.equal(reports, 1, 'a later projection reports nothing new');
 });
+
+// ---------------------------------------------------------------------------
+// A refused send through the page's send path (chat/input.js) on the mounted engine. The bubble, the failure line and
+// the reason line show in For you, a worker's included, and the bubble reads Failed in every view.
+// ---------------------------------------------------------------------------
+const REFUSAL_REASON = 'worker task w-done has finished (completed) and takes no new messages; '
+    + 'new work goes through its parent manager session';
+const FINISHED_WORKER_SUMMARY = {task_state: 'cancelled', runs: [], closing: {work: null, review: null}, links: {}};
+
+// The page globals the send path reads that these rigs do not load: the thinking indicator, the in-flight set, the
+// draft key, the browser's storage and event constructor, and the retry delays.
+function loadSendPath(rig) {
+  const {context} = rig;
+  loadScripts(context, ['file-upload.js']);
+  let sequence = 0;
+  Object.assign(context, {
+    startThinking() {},
+    stopThinking() {},
+    DRAFT_KEY: null,
+    PAGE_REQUEST_RETRY_BASE_MS: 1000,
+    PAGE_REQUEST_RETRY_MAX_MS: 8000,
+    pendingUserRequestIds: new Set(),
+    localStorage: {getItem: () => null, setItem() {}, removeItem() {}},
+    CustomEvent: class {
+      constructor(type, init) {
+        this.type = type;
+        this.detail = init && init.detail;
+      }
+    },
+    crypto: {randomUUID: () => `request-${++sequence}`},
+  });
+  context.document.dispatchEvent = () => true;
+  // The user bubble's delivery marker, as renderUserMessageBubble writes it. The fake node carries none.
+  const build = context.Chat.buildTurnEngineMessageNode;
+  context.Chat.buildTurnEngineMessageNode = (msg, sessionId) => {
+    const node = build(msg, sessionId);
+    if (msg.role === 'user') {
+      const marker = new FakeElement('SPAN', {id: 'message-delivery-' + msg.request_id});
+      marker.textContent = msg.delivery_status;
+      node.appendChild(marker);
+    }
+    return node;
+  };
+}
+
+// Sends the composer's text through sendMessage; the POST answers with the given status and body.
+async function sendThrough(rig, text, status, body) {
+  const input = new FakeElement('TEXTAREA', {id: 'msg-input'});
+  input.style = {};
+  input.value = text;
+  const lookUp = rig.context.document.getElementById;
+  rig.context.document.getElementById = (id) => (id === 'msg-input' ? input : lookUp(id));
+  rig.context.fetch = async () => jsonResponse(body, status);
+  await rig.context.sendMessage();
+  settle(rig.timers);
+}
+
+// The rows For you paints from the store and the send path: the message rows, in order.
+function messageRows(rig) {
+  return rig.root.children.filter((el) => el.dataset.messageRole);
+}
+
+test('a worker For you shows a refused send under its summary card: bubble, failure line and reason line', async () => {
+  const rig = forYouRig([], {profile: 'worker', workerSummary: FINISHED_WORKER_SUMMARY});
+  loadSendPath(rig);
+  await sendThrough(rig, 'sent to a finished worker', 403, {detail: REFUSAL_REASON});
+
+  assert.ok(rig.root.children.some((el) => /worker-summary/.test(el.className)), 'the summary card stays');
+  const [bubble, failure, reason] = messageRows(rig);
+  assert.deepEqual(messageRows(rig).map((el) => el.dataset.messageRole), ['user', 'system', 'system']);
+  assert.match(bubble.textContent, /sent to a finished worker/);
+  assert.equal(failure.textContent, 'Failed to send message');
+  assert.equal(reason.textContent, REFUSAL_REASON);
+  assert.equal(rig.root.querySelector('[id="message-delivery-request-1"]').textContent, 'Failed');
+});
+
+test('a refused bubble reads Failed in Everything, not the Sending label it was rendered with', async () => {
+  const rig = forYouRig([], {profile: 'worker', workerSummary: FINISHED_WORKER_SUMMARY});
+  loadSendPath(rig);
+  await sendThrough(rig, 'sent to a finished worker', 403, {detail: REFUSAL_REASON});
+
+  rig.engine.setView('everything');
+  settle(rig.timers);
+
+  assert.equal(rig.root.querySelector('[id="message-delivery-request-1"]').textContent, 'Failed');
+  assert.match(rig.root.textContent, /Failed to send message/);
+  assert.ok(rig.root.textContent.includes(REFUSAL_REASON), 'Everything keeps the reason line');
+});
+
+test('a manager For you shows a refused send the same way, and Everything reads Failed', async () => {
+  const rig = forYouRig([], {profile: 'manager'});
+  loadSendPath(rig);
+  await sendThrough(rig, 'sent to a stopped manager', 403, {detail: REFUSAL_REASON});
+
+  assert.deepEqual(messageRows(rig).map((el) => el.dataset.messageRole), ['user', 'system', 'system']);
+  assert.equal(messageRows(rig)[2].textContent, REFUSAL_REASON);
+  assert.equal(rig.root.querySelector('[id="message-delivery-request-1"]').textContent, 'Failed');
+  rig.engine.setView('everything');
+  settle(rig.timers);
+  assert.equal(rig.root.querySelector('[id="message-delivery-request-1"]').textContent, 'Failed');
+});
+
+test('a refusal without a reason body shows the failure line under the bubble and no reason line', async () => {
+  const rig = forYouRig([], {profile: 'worker', workerSummary: FINISHED_WORKER_SUMMARY});
+  loadSendPath(rig);
+  await sendThrough(rig, 'refused without a reason', 409, {});
+
+  assert.deepEqual(messageRows(rig).map((el) => el.dataset.messageRole), ['user', 'system']);
+  assert.equal(messageRows(rig)[1].textContent, 'Failed to send message');
+});
+
+test('an accepted send leaves a worker For you at its summary card', async () => {
+  const rig = forYouRig([], {profile: 'worker', workerSummary: FINISHED_WORKER_SUMMARY});
+  loadSendPath(rig);
+  await sendThrough(rig, 'accepted message', 202, {});
+
+  assert.deepEqual(messageRows(rig), []);
+  assert.ok(rig.root.children.some((el) => /worker-summary/.test(el.className)), 'the summary card stays');
+});

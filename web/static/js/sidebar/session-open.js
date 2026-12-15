@@ -283,7 +283,7 @@ async function openSession(sessionId, fromSessionId) {
   // Render content
   viewState.switchTiming = {fromSessionId, sessionId, generation: gen, startedAt: switchStartedAt, firstRowReported: false};
   try {
-    globalThis.renderSessionView(screen.data);
+    globalThis.renderSessionView(screen.data, {stored: screen.stored});
   } catch (err) {
     reportSwitchEvent('render_error', fromSessionId, sessionId, gen, {
       error: String(err?.message || err),
@@ -388,7 +388,7 @@ function openMountOptions(session, data, messages) {
 // A worker leaf's closing line in its own chat projection: the close event
 // projects to the system message "Task <outcome>: <summary>", and the leaf's
 // delivery banner shows that summary.
-function renderSessionView(data) {
+function renderSessionView(data, {stored = false} = {}) {
   const session = data.session;
   const messages = data.messages || [];
   setActiveSessionBackend(session.backend);
@@ -443,6 +443,9 @@ function renderSessionView(data) {
         view,
         forYouHead: data.older_for_you,
         onForYouFirstRow: () => reportForYouFirstRow(session.id),
+        // A stored copy (switchSession) builds its first window before the paint, so the catch-up that follows
+        // replaces no node of the paint (turn-engine.js materialize).
+        useSyncFirstWindow: stored,
       }, mountOptions))
     : null;
   if (!turnEngine) renderMessagesIntoContainer(container, messages, session.id);
@@ -490,7 +493,7 @@ function renderSessionView(data) {
   // The pending-triggers tray opens for this session (a worker session's
   // hidden input area does not hide it). The tray owns its endpoint fetch;
   // the status poll drives refetches.
-  globalThis.renderPendingTriggersTray(session.id);
+  globalThis.renderPendingTriggersTray(session.id, data.pending_triggers);
 
   // The status panel opens for this session: a manager session's status, its history's
   // web_status messages, and the descendant rows from one GET.

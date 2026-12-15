@@ -482,7 +482,9 @@
       this.entries.push(...messages.map((msg) => this.makeEntry(msg)));
       this.forYouHead = (options.forYouHead || []).map((msg) => this.makeEntry(msg));
       this.onForYouFirstRow = options.onForYouFirstRow || null;
+      this.buildWindowNow = options.useSyncFirstWindow === true;
       this.attach(options);
+      this.buildWindowNow = false;
     },
     // Projects the store into the container under the current view. Mount and
     // a view switch both land here: the store, the registry and the reader's
@@ -549,6 +551,8 @@
         }
       }
       this.reproject('mount');
+      // A first screen built now was sized from estimated heights: project again so the window matches its nodes.
+      if (this.buildWindowNow) this.reproject('mount');
       if (pinned && this.container.clientHeight !== 0) this.writeScrollTop(this.container.scrollHeight);
       if (!pinned && anchor) this.renderAnchorSegmentSync(anchor);
       this.scheduleIdle();

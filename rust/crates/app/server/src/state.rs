@@ -14,7 +14,8 @@ use charliebot_core::hot_reload::HotReload;
 use charliebot_services::pages::{
   package_static_directory, package_static_prefix, static_mount_prefix, web_static_directory,
 };
-use charliebot_services::{FeatureContext, RuntimeHooks};
+use charliebot_services::{FeatureContext, Late, RuntimeHooks};
+use charliebot_session_api::Handles;
 
 use crate::buildinfo::BuildInfo;
 
@@ -55,6 +56,8 @@ impl StaticMount {
 pub struct AppState {
   /// The handles the registered features share: the live config and credentials, the store, the registry.
   pub features: Arc<FeatureContext>,
+  /// The session handles the wiring builds over the features; the chat page reads the session usage through them.
+  pub handles: Late<Handles>,
   pub build_info: BuildInfo,
   /// The `/static` mounts in route order.
   pub static_mounts: Vec<StaticMount>,

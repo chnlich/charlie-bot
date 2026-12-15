@@ -86,7 +86,7 @@ mod tests {
 
   use axum::extract::ws::Message;
 
-  use charliebot_services::{FeatureContext, RuntimeHooks, WebSocketRequest};
+  use charliebot_services::{FeatureContext, Late, RuntimeHooks, WebSocketRequest};
 
   use futures_util::StreamExt;
   use futures_util::future::BoxFuture;
@@ -147,6 +147,7 @@ mod tests {
     let features = charliebot_services::test_home::features_over(home.as_ref(), Arc::new(registry));
     let state = Arc::new(AppState {
       features,
+      handles: Late::default(),
       build_info: BuildInfo { sha: "synthetic".to_string(), started_at: "synthetic".to_string() },
       static_mounts: Vec::new(),
       mime_types: charliebot_compat::mimetypes::MimeTypes::builtin(),

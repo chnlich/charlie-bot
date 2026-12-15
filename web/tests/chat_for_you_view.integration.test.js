@@ -37,6 +37,15 @@ function loadPageModules(context) {
   runStaticModules(context, chatModules());
 }
 
+// A click on a round button. A button whose markup names an inline handler runs it. The explain button names none: its
+// click reaches the document's delegated click listeners, which find the button by its class (`.class` selectors only).
+function pressButton(rig, button) {
+  if (button.onclick) return button.onclick();
+  const target = {closest: (selector) => (button.className.split(/\s+/).includes(selector.slice(1)) ? button : null)};
+  for (const listener of rig.documentListeners.get('click') || []) listener({target});
+  return undefined;
+}
+
 function appendButtonMarkup(parent, html, context) {
   const buttons = /<button\b([^>]*)>([\s\S]*?)<\/button>/g;
   let match;
@@ -98,6 +107,8 @@ function loadRoundActionModules(context, wsHandlers) {
     context, {filename: 'templates/js/sidebar/modals.js'});
   context.AbortController = AbortController;
   loadScripts(context, ['view-requests.js']);
+  vm.runInContext(readPackageStatic('features', 'explain', 'explain-button.js'), context,
+    {filename: 'explain-button.js'});
   vm.runInContext(readPackageStatic('features', 'explain', 'explain.js'), context, {filename: 'explain.js'});
 }
 
@@ -105,10 +116,11 @@ function forYouRig(
     messages,
     {
       view = 'foryou', clientHeight = 900, profile = null, workerSummary = null, hasMore = false, forYouHead,
-      onForYouFirstRow = null,
+      onForYouFirstRow = null, clampScrollTop = false,
     } = {}) {
   const root = new FakeElement('DIV', {id: 'messages', className: 'space-y-3'});
   root.clientHeight = clientHeight;
+  if (clampScrollTop) installScrollTopClamp(root);
   const sentinel = hasMore ? new FakeElement('DIV', {id: 'load-more-sentinel'}) : null;
   if (sentinel) root.appendChild(sentinel);
   const stream = new FakeElement('DIV', {id: 'streaming-msg'});
@@ -124,6 +136,7 @@ function forYouRig(
   const wsHandlers = new Map();
   const fetchCalls = [];
   const timers = makeEngineTimers();
+  const documentListeners = new Map();
   const context = {
     CSS: {escape: (value) => String(value)},
     SESSION_ID: 'sess-fy',
@@ -141,7 +154,7 @@ function forYouRig(
       return {ok: true, status: 200, json: async () => ({id: 'new-session', round_ratings: {}})};
     },
     document: {
-      addEventListener() {},
+      addEventListener: (type, listener) => documentListeners.set(type, [...(documentListeners.get(type) || []), listener]),
       createElement: (tag) => new FakeElement(tag),
       createTreeWalker: () => ({}),
       querySelector: (selector) => root.querySelector(selector),
@@ -181,7 +194,7 @@ function forYouRig(
   // A worker page hands its sentinel to the engine after the mount, as
   // session-view.js renderSessionView does.
   if (sentinel && profile === 'worker') engine.holdWorkerSentinel(sentinel);
-  return {context, root, stream, sentinel, timers, engine, modalElements, wsHandlers, fetchCalls};
+  return {context, root, stream, sentinel, timers, engine, modalElements, wsHandlers, fetchCalls, documentListeners};
 }
 
 test('worker For you holds one summary card and no transcript or empty-state rows', () => {
@@ -375,7 +388,7 @@ test('For-you and Everything use the same round buttons and action boundaries', 
       : separatorLineFor(rig.root, separatorMessage.event_index).querySelector('.round-buttons');
     const button = buttonsOf(group).find((candidate) => candidate.getAttribute('title') === title);
     assert.ok(button, `${title} exists in ${view}`);
-    button.onclick();
+    pressButton(rig, button);
     assert.equal(rig.modalElements.get('session-action-modal-overlay').classList.contains('flex'), true);
     const firstRequest = rig.fetchCalls.length;
     await rig.context.submitSessionActionModal();
@@ -400,7 +413,8 @@ test('Everything separator HTML carries the round group and no label', () => {
   }), 'sess-fy');
   const hash = crypto.createHash('sha256').update(html).digest('hex');
 
-  assert.equal(hash, 'e61f626d49a1d7857062a61fe687a93fa78b2ebebaa3d9f2800bdeaa0631b09f');
+  // The hash moves with the explain button's markup: it names its round in data attributes, and its click is delegated.
+  assert.equal(hash, '54e62f66acbdcc428ed917afdb02ad453bb9764cbf4500b9f4d9704a19926f06');
   assert.doesNotMatch(html, /response complete/);
   assert.doesNotMatch(html, /separator-label/);
   assert.equal((html.match(/\bseparator-hairline\b/g) || []).length, 2, 'both hairlines stay');
@@ -438,8 +452,9 @@ test('run_end separator HTML is unchanged; ordinary shapes drop only the label',
       '1244e816f399c551fc1dfc1b81668b21fb409b146f66c32bb3c7dfbdb2f712dc'],
     [eMsg('separator', 'noidx-s', '', {thinking_seconds: 4}),
       '1c538b99203e41f01e23b06ea3bf2315842dcbe9c4cf5783e9a89b78fba3b972'],
+    // The explain button's markup, as above, is the only change in this shape.
     [eMsg('separator', 'nosec-s', '', {event_index: 705}),
-      '8e5c1ee17575f02eea339c0bfab6dd5dc0b679d55ede15caa4c8cac1c4c2f757'],
+      '2559971d6c87bc7635cc0714d555e60200734d6ac526930eb9aac485c441db6d'],
   ];
   for (const [msg, expected] of shapes) {
     const html = rig.context.renderMessage(msg, 'sess-fy');
@@ -715,6 +730,77 @@ test('a reprojection with nothing to move keeps every row element', () => {
   after.forEach((el, i) => assert.equal(el, before[i], `row ${i} is the same element`));
 });
 
+// Counts the writes the list and its rows make from now on. A write that moves, removes or re-adds a node of the paint,
+// or that changes the children of a painted row, rewrites a message node. A new node added to the list is an insert.
+function countRowWrites(root) {
+  const painted = new Set();
+  const collect = (node) => {
+    painted.add(node);
+    (node.childNodes || []).forEach(collect);
+  };
+  root.childNodes.forEach(collect);
+  const writes = {rewrites: 0, inserts: 0};
+  [root, ...painted].filter((node) => typeof node.appendChild === 'function').forEach((parent) => {
+    ['appendChild', 'insertBefore', 'removeChild'].forEach((name) => {
+      const original = parent[name];
+      parent[name] = function countedWrite(child, ...rest) {
+        if (painted.has(child) || (parent !== root && painted.has(parent))) writes.rewrites++;
+        else writes.inserts++;
+        return original.call(this, child, ...rest);
+      };
+    });
+  });
+  return writes;
+}
+
+test('a For-you reprojection with nothing new rewrites no row and moves no scroll position', () => {
+  const rig = forYouRig(fixture(), {clampScrollTop: true});
+  const writes = countRowWrites(rig.root);
+  const top = rig.root.scrollTop;
+  rig.engine.reproject('resize');
+  rig.engine.reproject('jump');
+  assert.deepEqual(writes, {rewrites: 0, inserts: 0}, 'no node of the paint is written');
+  assert.equal(rig.root.scrollTop, top, 'the reader stays where the paint put them');
+});
+
+test('a rating repaint of the open session writes no rating button whose state is unchanged', () => {
+  const rig = forYouRig(fixture(), {clampScrollTop: true});
+  const ratingButtons = rig.root.querySelectorAll('.round-buttons')
+    .flatMap((group) => buttonsOf(group))
+    .filter((button) => button.dataset.roundRating);
+  assert.ok(ratingButtons.length > 0, 'the fixture paints rating buttons');
+  const writes = [];
+  ratingButtons.forEach((button) => {
+    const setAttribute = button.setAttribute.bind(button);
+    button.setAttribute = (...args) => {
+      writes.push('setAttribute');
+      return setAttribute(...args);
+    };
+    ['add', 'remove', 'toggle'].forEach((name) => {
+      const original = button.classList[name].bind(button.classList);
+      button.classList[name] = (...args) => {
+        writes.push(name);
+        return original(...args);
+      };
+    });
+  });
+  // The open session's poll repaints every round button the page holds with the ratings the server answered.
+  rig.context.Chat.refreshAllRoundRatingButtons({querySelectorAll: () => ratingButtons});
+  assert.deepEqual(writes, [], 'a repaint with the same ratings writes no rating button');
+});
+
+test('a For-you live round adds only its rows, and a reader at the bottom ends there', () => {
+  const rig = forYouRig(fixture(), {clampScrollTop: true});
+  const writes = countRowWrites(rig.root);
+  rig.engine.appendMessage(eMsg('user', 'n-u', 'a newer question'));
+  rig.engine.appendMessage(eMsg('web_reply', 'n-r', 'a newer reply'));
+  rig.engine.appendMessage(eMsg('separator', 'n-s', '', {thinking_seconds: 4, event_index: 103}));
+  assert.equal(writes.rewrites, 0, 'no node of the paint is written');
+  assert.ok(writes.inserts > 0, 'the new rows arrive');
+  assert.equal(rig.root.scrollHeight - rig.root.scrollTop - rig.root.clientHeight <= 1, true,
+      'the reader is at the bottom');
+});
+
 test('rating and Explain state repaint the round group each view places', async () => {
   const messages = replyRound();
   const rig = forYouRig(messages, {view: 'everything'});
@@ -795,7 +881,7 @@ test('an Explain click in For you opens the panel below the bubble and marks the
   const group = roundGroupFor(rig.root, 701);
   const replyNode = replyOfGroup(group);
   const explain = buttonsOf(group).find((button) => button.classList.contains('explain-toggle'));
-  explain.onclick();
+  pressButton(rig, explain);
   await rig.context.submitSessionActionModal();
   rig.wsHandlers.get('explain_status')({upto: 701, state: 'pending', backend: 'test'});
 
@@ -812,7 +898,7 @@ test('a For-you panel survives the Everything round trip, and closing it drops t
   const rig = forYouRig(replyRound());
   const group = roundGroupFor(rig.root, 701);
   const replyNode = replyOfGroup(group);
-  buttonsOf(group).find((button) => button.classList.contains('explain-toggle')).onclick();
+  pressButton(rig, buttonsOf(group).find((button) => button.classList.contains('explain-toggle')));
   await rig.context.submitSessionActionModal();
   const slot = replyNode.nextElementSibling;
   assert.ok(slot && slot.classList.contains('for-you-panel-slot'));
@@ -838,7 +924,7 @@ test('a For-you panel survives the Everything round trip, and closing it drops t
 
   // A second confirm on the open panel re-fetches in place; the slot holds one
   // panel and no empty slot takes a row gap.
-  buttonsOf(roundGroupFor(rig.root, 701)).find((button) => button.classList.contains('explain-toggle')).onclick();
+  pressButton(rig, buttonsOf(roundGroupFor(rig.root, 701)).find((button) => button.classList.contains('explain-toggle')));
   await rig.context.submitSessionActionModal();
   assert.equal(replyNode.nextElementSibling.querySelectorAll('.explain-panel').length, 1);
 

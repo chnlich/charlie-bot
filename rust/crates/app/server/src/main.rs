@@ -378,6 +378,7 @@ async fn run(
   features.store.enable_tree_index_background_refresh();
   let state = Arc::new(AppState {
     features,
+    handles: wired.late.handles.clone(),
     build_info,
     static_mounts: StaticMount::app_mounts(repo_root.path(), registry.page_packages()),
     mime_types: MimeTypes::load(),

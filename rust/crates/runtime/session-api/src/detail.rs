@@ -33,7 +33,6 @@ use charliebot_store::control_events::{ACTOR_FIELD, SOURCE_SESSION_ID_FIELD};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::projection::{EVENT_COUNT_FIELD, PENDING_DRAFT_FIELD};
 use charliebot_store::run_records::{HostBoot, RunFacts, RunOrder, RunRecord};
-use charliebot_store::trigger_files::{PendingTrigger, TriggerStatus};
 use charliebot_store::{Store, StoreError, StoreResult, TaskFacts, path_error};
 use http::header::HeaderValue;
 use serde_json::{Map, Value, json};
@@ -48,6 +47,9 @@ mod bootstrap_body_memo;
 mod bootstrap_payload;
 mod events_file;
 mod events_read;
+mod live_state;
+#[cfg(test)]
+mod live_state_tests;
 mod negotiation;
 
 use bootstrap_body_memo::cached_bootstrap_body;
@@ -64,6 +66,7 @@ use bootstrap_payload::{
   EventLogIdentity, PageBootstrapKey, active_backend_payload, live_event_log_identity, page_bootstrap_inputs,
 };
 use events_read::store_error;
+pub use live_state::{LiveState, live_state};
 
 /// The response header carrying the wire bytes the payload would take without the trim: the size a
 /// realistic switch target's content has to reach. The header also states what the trim saved on
@@ -125,8 +128,9 @@ pub fn page_bootstrap(
   hooks: &RuntimeHooks,
   cfg: &Arc<CharlieBotConfig>,
   meta: &SessionMetadata,
+  live: &LiveState,
 ) -> StoreResult<PageBootstrap> {
-  let inputs = page_bootstrap_inputs(store, hooks, cfg, meta)?;
+  let inputs = page_bootstrap_inputs(store, hooks, cfg, meta, live)?;
   if let Some(inputs) = &inputs {
     let mut entries = memo.entries.lock().expect("the page bootstrap memo mutex is not poisoned");
     if let Some(at) = entries.iter().position(|(cached_key, _)| cached_key.matches(inputs)) {
@@ -137,7 +141,8 @@ pub fn page_bootstrap(
       return Ok(bootstrap);
     }
   }
-  let payload = build_bootstrap_payload(store, hooks, cfg, meta)?;
+  let mut payload = build_bootstrap_payload(store, hooks, cfg, meta)?;
+  live.insert_into(payload.value.as_object_mut().expect("the bootstrap payload is an object"));
   let bootstrap = PageBootstrap {
     text: Arc::new(charliebot_compat::jinja::tojson_text(&payload.value)),
     session: Arc::new(payload.value["session"].clone()),
@@ -193,19 +198,16 @@ async fn pending_triggers(
     Ok(triggers) => triggers,
     Err(error) => return responses::internal_error("RuntimeError", format!("{error:#}")),
   };
-  let mut pending: Vec<PendingTrigger> =
-    triggers.into_iter().filter(|trigger| trigger.status == TriggerStatus::Pending).collect();
-  // A stable sort keeps `list_triggers`' creation order among equal deadlines.
-  pending.sort_by_key(|trigger| trigger.fire_at);
-  let values = match pending.iter().map(serde_json::to_value).collect::<Result<Vec<Value>, _>>() {
+  let values = match live_state::pending_triggers_value(live_state::pending_sorted(triggers)) {
     Ok(values) => values,
     Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
   };
-  responses::json(StatusCode::OK, &Value::Array(values))
+  responses::json(StatusCode::OK, &values)
 }
 
 async fn session_bootstrap(
   State(features): State<Arc<FeatureContext>>,
+  State(handles): State<SessionRouteState>,
   AxumPath(session_id): AxumPath<String>,
   request: Request<Body>,
 ) -> Response {
@@ -219,8 +221,13 @@ async fn session_bootstrap(
   };
   let store = Arc::clone(&features.store);
   let hooks = Arc::clone(&features.hooks);
+  let usage_owner = Arc::clone(&handles.0.usage);
   let encoding = ResponseEncoding::for_request(request.headers());
-  let result = tokio::task::spawn_blocking(move || cached_bootstrap_body(&store, &hooks, &cfg, &meta, encoding)).await;
+  let result = tokio::task::spawn_blocking(move || {
+    let live = live_state(&usage_owner, &features, &meta)?;
+    cached_bootstrap_body(&store, &hooks, &cfg, &meta, encoding, &live)
+  })
+  .await;
   match result {
     Ok(Ok((body, coding, untrimmed, tag))) => bootstrap_response(body, coding, &tag, untrimmed),
     Ok(Err(error)) => store_error(error),
@@ -242,19 +249,8 @@ async fn session_usage(
     Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
   };
   let usage_owner = Arc::clone(&handles.0.usage);
-  let (usage, active_run_id) = if meta.profile == TaskProfile::Worker {
-    match worker_transcript::load_worker_transcript(&features.store, &session_id) {
-      Ok(transcript) => {
-        let events = transcript.events.iter().map(Arc::as_ref).collect::<Vec<_>>();
-        (usage_owner.resolve_events_usage(&session_id, &meta, &events), transcript.active_run_id.clone())
-      }
-      Err(error) => return store_error(error),
-    }
-  } else {
-    (usage_owner.resolve_session_usage(&session_id, &meta), None)
-  };
-  let usage = match usage {
-    Ok(usage) => usage,
+  let (usage, active_run_id) = match live_state::session_usage(&usage_owner, &features.store, &meta) {
+    Ok(pair) => pair,
     Err(error) => return store_error(error),
   };
   let mut payload = Map::new();

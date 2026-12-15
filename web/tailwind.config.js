@@ -26,6 +26,7 @@ module.exports = {
     './features/drafts/templates/drafts/page_*.html',
     './features/drafts/static/**/*.js',
     './features/explain/templates/explain/page_*.html',
+    './features/explain/templates/explain/*.js',
     './features/explain/static/**/*.js',
     './features/terminal/templates/terminal/page_*.html',
     './features/terminal/static/**/*.js',

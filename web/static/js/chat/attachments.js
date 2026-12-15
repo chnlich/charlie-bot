@@ -103,7 +103,10 @@ function fitUserMessageClamp(clamp, sizes) {
   }
   const fold = clamp.parentElement;
   if (fold.dataset.folded !== 'true') return;
-  fold.dataset.overflows = String(clamp.scrollHeight > clamp.clientHeight);
+  // A verdict that repeats is not written: the first layout of every message decides the verdict its markup already
+  // holds, and each write is a mutation of a message node that the catch-up of an open watches.
+  const overflows = String(clamp.scrollHeight > clamp.clientHeight);
+  if (fold.dataset.overflows !== overflows) fold.dataset.overflows = overflows;
 }
 
 // Rows are built detached and mount into the message list later (turn-engine.js, buildNode), so the list is watched.

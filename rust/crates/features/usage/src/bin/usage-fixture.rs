@@ -8,8 +8,8 @@ use anyhow::{Context, anyhow, bail};
 use charliebot_core::backend_types;
 use charliebot_core::config::{self, CharlieBotConfig, ConfigSchema};
 use charliebot_services::usage::{
-  NativeCacheRead, NativeInput, NativeScope, RecordKind, SNAPSHOT_CACHE_READ_TOKENS, SNAPSHOT_CACHE_WRITE_TOKENS,
-  UsageOps, UsageRecord, UsageSource, UsageSourceImpl,
+  NativeCacheRead, NativeInput, NativeScope, RecordKind, SNAPSHOT_CACHE_READ_TOKENS,
+  SNAPSHOT_CACHE_WRITE_TOKENS, UsageOps, UsageRecord, UsageSource, UsageSourceImpl,
 };
 use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_usage_page::{LedgerRow, UsageLedger, capture_usage};
@@ -21,14 +21,25 @@ struct FixtureSource {
 
 impl UsageSourceImpl for FixtureSource {
   fn ops(&self) -> UsageOps {
-    UsageOps { logs: true, read: true, live_cli_sessions: self.codex_rule, quota_accounts: false, sweep: false }
+    UsageOps {
+      logs: true,
+      read: true,
+      live_cli_sessions: self.codex_rule,
+      quota_accounts: false,
+      sweep: false,
+    }
   }
 
   fn logs(&self, _config: &CharlieBotConfig) -> anyhow::Result<Vec<(PathBuf, String)>> {
     Ok(Vec::new())
   }
 
-  fn read(&self, path: &Path, _account: &str, _previous: Option<&str>) -> anyhow::Result<(String, Vec<UsageRecord>)> {
+  fn read(
+    &self,
+    path: &Path,
+    _account: &str,
+    _previous: Option<&str>,
+  ) -> anyhow::Result<(String, Vec<UsageRecord>)> {
     bail!("fixture source has no log files: {}", path.display())
   }
 
@@ -39,7 +50,8 @@ impl UsageSourceImpl for FixtureSource {
     let path = env::var_os("FIXTURE_LIVE_SESSIONS")
       .map(PathBuf::from)
       .ok_or_else(|| anyhow!("FIXTURE_LIVE_SESSIONS is required"))?;
-    let content = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let content =
+      fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
     Ok(content.lines().map(str::to_string).collect())
   }
 }
@@ -80,14 +92,17 @@ fn register_fixture_sources(registry: &mut RuntimeHooks) -> Result<(), HookError
 
 fn main() -> anyhow::Result<()> {
   let mut args = env::args_os().skip(1);
-  let command = args.next().ok_or_else(|| anyhow!("usage: usage-fixture <open|fill|capture|rows> <path> [ledger]"))?;
+  let command = args
+    .next()
+    .ok_or_else(|| anyhow!("usage: usage-fixture <open|fill|capture|rows> <path> [ledger]"))?;
   let command = command.to_str().ok_or_else(|| anyhow!("command is not UTF-8"))?;
   let path = args.next().map(PathBuf::from).ok_or_else(|| anyhow!("a path is required"))?;
   match command {
     "open" => UsageLedger::open(path)?.close()?,
     "fill" => fill_ledger(&path)?,
     "capture" => {
-      let ledger_path = args.next().map(PathBuf::from).ok_or_else(|| anyhow!("capture requires a ledger path"))?;
+      let ledger_path =
+        args.next().map(PathBuf::from).ok_or_else(|| anyhow!("capture requires a ledger path"))?;
       let value = capture(&path, &ledger_path)?;
       println!("{}", serde_json::to_string(&value)?);
     }
@@ -152,14 +167,19 @@ fn capture(home: &Path, ledger_path: &Path) -> anyhow::Result<Value> {
   let schema = ConfigSchema {
     sections: Vec::new(),
     legacy_keys: Vec::new(),
-    backend_types: vec![backend_types::CHARLIE_CODE, backend_types::CODEX, backend_types::CC_CLAUDE],
+    backend_types: vec![
+      backend_types::CHARLIE_CODE,
+      backend_types::CODEX,
+      backend_types::CC_CLAUDE,
+    ],
   };
   let config = config::load_config(home, &schema)?;
   let mut registry = RuntimeHooks::new();
   register_fixture_sources(&mut registry)?;
   registry.add_page_package("usage-fixture")?;
   let mut ledger = UsageLedger::open(ledger_path)?;
-  let sources = capture_usage(&mut ledger, "fixture-host", &config.sessions_dir(), &config, &registry)?;
+  let sources =
+    capture_usage(&mut ledger, "fixture-host", &config.sessions_dir(), &config, &registry)?;
   let (rows, starts) = ledger.model_rows_with_native_starts()?;
   Ok(json!({"sources": sources, "rows": rows_value(rows, starts)}))
 }

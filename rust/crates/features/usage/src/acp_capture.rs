@@ -51,7 +51,10 @@ pub(crate) fn run_counts(path: &Path, objects: &[Value]) -> anyhow::Result<Optio
   let mut totals = counts(objects);
   for index in 1.. {
     let rotated = path.with_file_name(format!("{RAW_LOG_NAME}.{index}"));
-    if run_log_files::stored_metadata(&rotated).with_context(|| format!("statting {}", rotated.display()))?.is_none() {
+    if run_log_files::stored_metadata(&rotated)
+      .with_context(|| format!("statting {}", rotated.display()))?
+      .is_none()
+    {
       break;
     }
     let segment = ndjson::parse_marker_lines(&rotated, &[b"\"id\""])?;
@@ -82,6 +85,9 @@ mod tests {
       json!({"jsonrpc": "2.0", "id": 5, "result": {"usage": {"inputTokens": 1000}}}),
       json!({"jsonrpc": "2.0", "id": 6, "result": {"usage": {"inputTokens": 7, "outputTokens": 2}}}),
     ];
-    assert_eq!(counts(&responses), Some((Count::Int(17), Count::Int(3), Count::Int(20), Count::Int(7))));
+    assert_eq!(
+      counts(&responses),
+      Some((Count::Int(17), Count::Int(3), Count::Int(20), Count::Int(7)))
+    );
   }
 }

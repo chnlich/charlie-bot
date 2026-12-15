@@ -5,11 +5,14 @@
 use anyhow::{Context, anyhow, bail};
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types::{
-  RESULT, USAGE_CACHE_CREATION_INPUT_TOKENS, USAGE_CACHE_READ_INPUT_TOKENS, USAGE_INPUT_TOKENS, USAGE_OUTPUT_TOKENS,
+  RESULT, USAGE_CACHE_CREATION_INPUT_TOKENS, USAGE_CACHE_READ_INPUT_TOKENS, USAGE_INPUT_TOKENS,
+  USAGE_OUTPUT_TOKENS,
 };
 use charliebot_core::text_repr::is_truthy;
 use charliebot_services::RuntimeHooks;
-use charliebot_services::usage::{CODEX_THREAD_STARTED, CODEX_TURN_COMPLETED, UsageSource, cache_write_1h_split};
+use charliebot_services::usage::{
+  CODEX_THREAD_STARTED, CODEX_TURN_COMPLETED, UsageSource, cache_write_1h_split,
+};
 use charliebot_store::metadata::{MetadataReadError, read_metadata_object};
 use charliebot_store::run_records::{NATIVE_SESSION_ID_FIELD, RUN_METADATA_NAME};
 use rusqlite::types::Value as SqlValue;
@@ -42,8 +45,10 @@ pub(crate) enum Verdict {
 }
 
 pub(crate) fn run_metadata(path: &Path) -> anyhow::Result<Map<String, Value>> {
-  let metadata_path =
-    path.parent().ok_or_else(|| anyhow!("{} has no run metadata path", path.display()))?.join(RUN_METADATA_NAME);
+  let metadata_path = path
+    .parent()
+    .ok_or_else(|| anyhow!("{} has no run metadata path", path.display()))?
+    .join(RUN_METADATA_NAME);
   match read_metadata_object(&metadata_path) {
     Ok(Some(object)) => Ok(object),
     Ok(None) => Err(anyhow!("{}: metadata is not an object", metadata_path.display())),
@@ -55,7 +60,9 @@ pub(crate) fn run_metadata(path: &Path) -> anyhow::Result<Map<String, Value>> {
 /// JSON reads `parsing`.
 pub(crate) fn metadata_read_error(error: MetadataReadError, metadata_path: &Path) -> anyhow::Error {
   match error {
-    MetadataReadError::Io(error) => anyhow::Error::new(error).context(format!("reading {}", metadata_path.display())),
+    MetadataReadError::Io(error) => {
+      anyhow::Error::new(error).context(format!("reading {}", metadata_path.display()))
+    }
     MetadataReadError::Json(message) => {
       anyhow::Error::msg(message).context(format!("parsing {}", metadata_path.display()))
     }
@@ -73,7 +80,10 @@ pub(crate) fn last_result(objects: &[Value]) -> anyhow::Result<Option<&Map<Strin
   Ok(None)
 }
 
-pub(crate) fn run_session_ids(objects: &[Value], metadata: &Map<String, Value>) -> anyhow::Result<HashSet<String>> {
+pub(crate) fn run_session_ids(
+  objects: &[Value],
+  metadata: &Map<String, Value>,
+) -> anyhow::Result<HashSet<String>> {
   let mut ids = HashSet::new();
   ids.extend(session_text(metadata, NATIVE_SESSION_ID_FIELD));
   for value in objects {
@@ -96,7 +106,11 @@ pub(crate) fn backend_source<'a>(
   if let Some(option) = config.get_backend_option(backend) {
     return registry.usage_source_for(&option.backend_type);
   }
-  Ok(registry.usage_sources().find(|source| source.id_prefixes.iter().any(|prefix| backend.starts_with(prefix))))
+  Ok(
+    registry
+      .usage_sources()
+      .find(|source| source.id_prefixes.iter().any(|prefix| backend.starts_with(prefix))),
+  )
 }
 
 pub(crate) fn backend_verdict<'a>(
@@ -109,7 +123,11 @@ pub(crate) fn backend_verdict<'a>(
   };
   let verdict = if source.run_logs_only {
     Verdict::Native
-  } else if source.implementation.as_ref().is_some_and(|implementation| implementation.ops().live_cli_sessions) {
+  } else if source
+    .implementation
+    .as_ref()
+    .is_some_and(|implementation| implementation.ops().live_cli_sessions)
+  {
     Verdict::CodexRule
   } else {
     Verdict::Fallback
@@ -138,10 +156,9 @@ pub(crate) struct LiveSessions {
 impl LiveSessions {
   fn excludes(&mut self, source: &UsageSource, ids: &HashSet<String>) -> anyhow::Result<bool> {
     if !self.by_source.contains_key(source.name) {
-      let implementation = source
-        .implementation
-        .as_ref()
-        .ok_or_else(|| anyhow!("usage source {} declares live_cli_sessions without an implementation", source.name))?;
+      let implementation = source.implementation.as_ref().ok_or_else(|| {
+        anyhow!("usage source {} declares live_cli_sessions without an implementation", source.name)
+      })?;
       if !implementation.ops().live_cli_sessions {
         bail!("usage source {} does not declare live_cli_sessions", source.name);
       }
@@ -152,7 +169,10 @@ impl LiveSessions {
   }
 }
 
-pub(crate) fn run_logs_only(option: &BackendOption, registry: &RuntimeHooks) -> anyhow::Result<bool> {
+pub(crate) fn run_logs_only(
+  option: &BackendOption,
+  registry: &RuntimeHooks,
+) -> anyhow::Result<bool> {
   Ok(registry.usage_source_for(&option.backend_type)?.is_some_and(|source| source.run_logs_only))
 }
 
@@ -205,7 +225,13 @@ pub(crate) fn verdict_counts(
       let input = count(usage, USAGE_INPUT_TOKENS)?;
       let cache_read = count(usage, USAGE_CACHE_READ_INPUT_TOKENS)?;
       let output = count(usage, USAGE_OUTPUT_TOKENS)?;
-      Ok((input.sub(cache_read, "thread cached tokens")?, Count::Int(0), cache_read, output, Count::Int(0)))
+      Ok((
+        input.sub(cache_read, "thread cached tokens")?,
+        Count::Int(0),
+        cache_read,
+        output,
+        Count::Int(0),
+      ))
     }
     Verdict::Native => {
       let input = count(usage, USAGE_INPUT_TOKENS)?;
@@ -219,7 +245,9 @@ pub(crate) fn verdict_counts(
   }
 }
 
-pub(crate) fn usage_counts(usage: &Map<String, Value>) -> anyhow::Result<(Count, Count, Count, Count)> {
+pub(crate) fn usage_counts(
+  usage: &Map<String, Value>,
+) -> anyhow::Result<(Count, Count, Count, Count)> {
   Ok((
     count(usage, USAGE_INPUT_TOKENS)?,
     count(usage, USAGE_CACHE_CREATION_INPUT_TOKENS)?,
@@ -250,7 +278,9 @@ pub(crate) fn count(object: &Map<String, Value>, key: &str) -> anyhow::Result<Co
     None => Ok(Count::Int(0)),
     Some(value) if !is_truthy(value) => Ok(Count::Int(0)),
     Some(Value::Bool(_)) => Ok(Count::Int(1)),
-    Some(Value::Number(number)) => number_count(number).with_context(|| format!("usage count {key}")),
+    Some(Value::Number(number)) => {
+      number_count(number).with_context(|| format!("usage count {key}"))
+    }
     Some(_) => bail!("usage count {key} is not a number"),
   }
 }
@@ -275,14 +305,19 @@ pub(crate) fn text_value(object: &Map<String, Value>, key: &str) -> anyhow::Resu
     Some(value) if !is_truthy(value) => Ok(SqlValue::Text(String::new())),
     Some(Value::String(text)) => Ok(SqlValue::Text(text.clone())),
     Some(Value::Bool(_)) => Ok(SqlValue::Integer(1)),
-    Some(Value::Number(number)) => Ok(number_count(number).with_context(|| format!("field {key}"))?.into()),
+    Some(Value::Number(number)) => {
+      Ok(number_count(number).with_context(|| format!("field {key}"))?.into())
+    }
     Some(_) => bail!("field {key} is neither a string nor a number"),
   }
 }
 
 /// The string under `key` read through the truth test: an absent or falsy value is None, and a truthy value
 /// that is not a string fails the capture.
-pub(crate) fn truthy_string(object: &Map<String, Value>, key: &str) -> anyhow::Result<Option<String>> {
+pub(crate) fn truthy_string(
+  object: &Map<String, Value>,
+  key: &str,
+) -> anyhow::Result<Option<String>> {
   match object.get(key) {
     None => Ok(None),
     Some(value) if !is_truthy(value) => Ok(None),
@@ -301,7 +336,10 @@ pub(crate) fn is_type(object: &Map<String, Value>, kind: &str) -> bool {
   object.get("type").and_then(Value::as_str) == Some(kind)
 }
 
-pub(crate) fn as_object<'a>(value: &'a Value, label: &str) -> anyhow::Result<&'a Map<String, Value>> {
+pub(crate) fn as_object<'a>(
+  value: &'a Value,
+  label: &str,
+) -> anyhow::Result<&'a Map<String, Value>> {
   value.as_object().ok_or_else(|| anyhow!("{label} is not an object"))
 }
 

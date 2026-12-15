@@ -85,8 +85,13 @@ pub fn registry() -> RuntimeHooks {
 }
 
 /// The feature context over `home`, with the checkout at `repo_root`: the same home as `feature_context`.
-pub fn feature_context_at(home: &Path, repo_root: &Path, registry: RuntimeHooks) -> Arc<FeatureContext> {
+pub fn feature_context_at(
+  home: &Path,
+  repo_root: &Path,
+  registry: RuntimeHooks,
+) -> Arc<FeatureContext> {
   fs::create_dir_all(home).expect("the home directory is created");
-  fs::write(home.join(CONFIG_FILENAME), "backends:\n  options: []\n").expect("the config is written");
+  fs::write(home.join(CONFIG_FILENAME), "backends:\n  options: []\n")
+    .expect("the config is written");
   features_at(home, repo_root, Env::new(), Arc::new(registry))
 }

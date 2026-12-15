@@ -16,9 +16,11 @@ const USAGE_COLUMNS: &str = "record_id, kind, source, model, account, host, ts, 
 /// Whether the usage table's `cache_write_1h` column is NOT NULL, or `None` when the table lacks the column.
 fn not_null(conn: &Connection) -> anyhow::Result<Option<bool>> {
   let flag = conn
-    .query_row("SELECT \"notnull\" FROM pragma_table_info('usage') WHERE name = 'cache_write_1h'", [], |row| {
-      row.get::<_, i64>(0)
-    })
+    .query_row(
+      "SELECT \"notnull\" FROM pragma_table_info('usage') WHERE name = 'cache_write_1h'",
+      [],
+      |row| row.get::<_, i64>(0),
+    )
     .optional()?;
   Ok(flag.map(|flag| flag != 0))
 }

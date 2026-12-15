@@ -35,9 +35,17 @@ fn recorded_cold_storage_outputs_match_all_tree_and_ledger_fields() {
   assert_eq!(fixture["source"]["now"], "$NOW");
   assert_eq!(fixture["deleted_count"], 39);
   assert_eq!(fixture["python_rust_differences"].as_array().unwrap().len(), 1);
-  assert!(fixture["python_rust_differences"][0].as_str().unwrap().contains("ledger table usage differs at row 3"));
+  assert!(
+    fixture["python_rust_differences"][0]
+      .as_str()
+      .unwrap()
+      .contains("ledger table usage differs at row 3")
+  );
   assert_eq!(fixture["control_differences"].as_array().unwrap().len(), 2);
-  assert_eq!(fixture["refusal_python_error"], "AttributeError: 'list' object has no attribute 'get'");
+  assert_eq!(
+    fixture["refusal_python_error"],
+    "AttributeError: 'list' object has no attribute 'get'"
+  );
 
   let hostname = hostname();
   let temp = tempdir().unwrap();
@@ -58,8 +66,12 @@ fn recorded_cold_storage_outputs_match_all_tree_and_ledger_fields() {
   materialize(&fixture, &control);
   let control_summary = sweep(&control).unwrap();
   let control_baseline = state(&control, &control_summary, &hostname);
-  let control_baseline_differences = state_difference_count(&fixture["python_state"], &control_baseline);
-  assert!(control_baseline_differences <= 1, "only the recorded duplicate transcript path may differ");
+  let control_baseline_differences =
+    state_difference_count(&fixture["python_state"], &control_baseline);
+  assert!(
+    control_baseline_differences <= 1,
+    "only the recorded duplicate transcript path may differ"
+  );
   let planted = control.join(fixture["control_path"].as_str().unwrap());
   let mut file = fs::OpenOptions::new().append(true).open(planted).unwrap();
   use std::io::Write;
@@ -72,7 +84,10 @@ fn recorded_cold_storage_outputs_match_all_tree_and_ledger_fields() {
     "recorded control state",
   );
   assert_eq!(state_difference_count(&control_baseline, &control_state), 1);
-  assert_eq!(fixture["control_differences"][0], format!("bytes differ: {}", fixture["control_path"].as_str().unwrap()));
+  assert_eq!(
+    fixture["control_differences"][0],
+    format!("bytes differ: {}", fixture["control_path"].as_str().unwrap())
+  );
 
   let refusal = temp.path().join("refusal");
   materialize_refusal(&fixture, &refusal);
@@ -97,7 +112,11 @@ fn materialize(fixture: &Value, root: &Path) {
   for (relative, encoded) in fixture["input_files"].as_object().unwrap() {
     let path = root.join(fill_path(relative, root));
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let bytes = replace_bytes(&decode_hex(encoded.as_str().unwrap()), b"$TMPROOT", root.to_string_lossy().as_bytes());
+    let bytes = replace_bytes(
+      &decode_hex(encoded.as_str().unwrap()),
+      b"$TMPROOT",
+      root.to_string_lossy().as_bytes(),
+    );
     fs::write(&path, bytes).unwrap();
   }
   for (relative, target) in fixture["symlinks"].as_object().unwrap() {
@@ -122,7 +141,11 @@ fn materialize_refusal(fixture: &Value, root: &Path) {
   for (relative, encoded) in fixture["refusal_files"].as_object().unwrap() {
     let path = root.join(relative);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let bytes = replace_bytes(&decode_hex(encoded.as_str().unwrap()), b"$TMPROOT", root.to_string_lossy().as_bytes());
+    let bytes = replace_bytes(
+      &decode_hex(encoded.as_str().unwrap()),
+      b"$TMPROOT",
+      root.to_string_lossy().as_bytes(),
+    );
     fs::write(path, bytes).unwrap();
   }
 }
@@ -149,7 +172,9 @@ fn sweep(root: &Path) -> Result<String, String> {
     env::set_var("CLAUDE_CONFIG_DIR", &claude_config);
   }
   let mut registry = RuntimeHooks::new();
-  registry.install_package("backends.claude_code", |hooks| claude_code::register(hooks).map(|_| ())).unwrap();
+  registry
+    .install_package("backends.claude_code", |hooks| claude_code::register(hooks).map(|_| ()))
+    .unwrap();
   registry.install_package("backends.codex", codex::register).unwrap();
   registry.install_package("backends.opencode", opencode::register_usage_source).unwrap();
   let cfg = Arc::new(registry.load_config(&charlie).unwrap());
@@ -164,7 +189,11 @@ fn sweep(root: &Path) -> Result<String, String> {
     home::opencode_db().unwrap(),
   ];
   for path in stores {
-    assert!(realpath(&path).starts_with(realpath(root)), "{} resolves outside the synthetic tree", path.display());
+    assert!(
+      realpath(&path).starts_with(realpath(root)),
+      "{} resolves outside the synthetic tree",
+      path.display()
+    );
   }
   let registry = Arc::new(registry);
   let summary = run_cool_sweep(cfg, &registry, UtcDateTime::parse(NOW).unwrap())
@@ -251,9 +280,14 @@ fn ledger_tables(root: &Path, hostname: &str) -> Value {
     ("usage_agg", "*", "source, model, account, kind, day"),
     ("ledger_meta", "*", "key"),
   ] {
-    let mut statement = connection.prepare(&format!("SELECT {columns} FROM {table} ORDER BY {order}")).unwrap();
+    let mut statement =
+      connection.prepare(&format!("SELECT {columns} FROM {table} ORDER BY {order}")).unwrap();
     let count = statement.column_count();
-    let mut rows = statement.query_map([], |row| row_json(row, count)).unwrap().map(Result::unwrap).collect::<Vec<_>>();
+    let mut rows = statement
+      .query_map([], |row| row_json(row, count))
+      .unwrap()
+      .map(Result::unwrap)
+      .collect::<Vec<_>>();
     for row in &mut rows {
       normalize_table_row(table, row, root, hostname);
     }
@@ -295,7 +329,10 @@ fn normalize_table_row(table: &str, row: &mut Value, root: &Path, hostname: &str
 }
 
 fn row_json(row: &Row<'_>, columns: usize) -> rusqlite::Result<Value> {
-  (0..columns).map(|index| row.get_ref(index).map(sql_value)).collect::<rusqlite::Result<Vec<_>>>().map(Value::Array)
+  (0..columns)
+    .map(|index| row.get_ref(index).map(sql_value))
+    .collect::<rusqlite::Result<Vec<_>>>()
+    .map(Value::Array)
 }
 
 fn sql_value(value: ValueRef<'_>) -> Value {
@@ -322,20 +359,37 @@ fn state_difference_count(left: &Value, right: &Value) -> usize {
   let left_files = left["files"].as_object().unwrap();
   let right_files = right["files"].as_object().unwrap();
   let file_keys = left_files.keys().chain(right_files.keys()).cloned().collect::<BTreeSet<_>>();
-  count += file_keys.iter().filter(|key| left_files.get(key.as_str()) != right_files.get(key.as_str())).count();
-  let left_dirs =
-    left["dirs"].as_array().unwrap().iter().map(|value| value.as_str().unwrap().to_string()).collect::<BTreeSet<_>>();
-  let right_dirs =
-    right["dirs"].as_array().unwrap().iter().map(|value| value.as_str().unwrap().to_string()).collect::<BTreeSet<_>>();
+  count += file_keys
+    .iter()
+    .filter(|key| left_files.get(key.as_str()) != right_files.get(key.as_str()))
+    .count();
+  let left_dirs = left["dirs"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .map(|value| value.as_str().unwrap().to_string())
+    .collect::<BTreeSet<_>>();
+  let right_dirs = right["dirs"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .map(|value| value.as_str().unwrap().to_string())
+    .collect::<BTreeSet<_>>();
   count += left_dirs.symmetric_difference(&right_dirs).count();
-  for table in ["usage", "native_sessions", "fallback_sessions", "captured_files", "usage_agg", "ledger_meta"] {
+  for table in
+    ["usage", "native_sessions", "fallback_sessions", "captured_files", "usage_agg", "ledger_meta"]
+  {
     count += usize::from(left["ledger"][table] != right["ledger"][table]);
   }
   count
 }
 
 fn assert_state_eq(expected: &Value, actual: &Value, label: &str) {
-  assert_eq!(first_difference(&ordered_state(expected), &ordered_state(actual), "state"), None, "{label}");
+  assert_eq!(
+    first_difference(&ordered_state(expected), &ordered_state(actual), "state"),
+    None,
+    "{label}"
+  );
 }
 
 /// The ledger query orders `captured_files` by absolute path, which differs by machine. The tree
@@ -348,7 +402,12 @@ fn ordered_state(state: &Value) -> Value {
   state
 }
 
-fn assert_state_matches_recorded_origin(expected_rust: &Value, expected_python: &Value, actual: &Value, label: &str) {
+fn assert_state_matches_recorded_origin(
+  expected_rust: &Value,
+  expected_python: &Value,
+  actual: &Value,
+  label: &str,
+) {
   let python_origin = expected_python["ledger"]["usage"][3][12].as_str().unwrap();
   let rust_origin = expected_rust["ledger"]["usage"][3][12].as_str().unwrap();
   let actual_origin = actual["ledger"]["usage"][3][12].as_str().unwrap();
@@ -383,11 +442,9 @@ fn first_difference(expected: &Value, actual: &Value, path: &str) -> Option<Stri
       if expected.len() != actual.len() {
         return Some(format!("{path} length {} != {}", expected.len(), actual.len()));
       }
-      expected
-        .iter()
-        .zip(actual)
-        .enumerate()
-        .find_map(|(index, (expected, actual))| first_difference(expected, actual, &format!("{path}[{index}]")))
+      expected.iter().zip(actual).enumerate().find_map(|(index, (expected, actual))| {
+        first_difference(expected, actual, &format!("{path}[{index}]"))
+      })
     }
     _ if expected == actual => None,
     _ => Some(format!("{path}: expected {expected}, actual {actual}")),

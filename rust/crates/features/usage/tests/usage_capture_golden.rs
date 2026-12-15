@@ -25,8 +25,8 @@ fn recorded_capture_matches_rows_and_all_ledger_tables() {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, decode_hex(encoded.as_str().unwrap())).unwrap();
   }
-  let modified =
-    SystemTime::UNIX_EPOCH + Duration::new(FIXED_MTIME_NS / 1_000_000_000, (FIXED_MTIME_NS % 1_000_000_000) as u32);
+  let modified = SystemTime::UNIX_EPOCH
+    + Duration::new(FIXED_MTIME_NS / 1_000_000_000, (FIXED_MTIME_NS % 1_000_000_000) as u32);
   for entry in fs::read_dir(&home).unwrap() {
     set_mtime_recursive(&entry.unwrap().path(), modified);
   }
@@ -43,7 +43,10 @@ fn recorded_capture_matches_rows_and_all_ledger_tables() {
   let rust_capture: Value = serde_json::from_slice(&output.stdout).unwrap();
   // The stamps and native starts name Pacific days here and UTC days in the recorded output. This parity therefore
   // checks the counts and the attribution. The ledger and page tests pin the stamps.
-  assert_eq!(without_stamps(&rust_capture["rows"]), without_stamps(&fixture["python_capture"]["rows"]));
+  assert_eq!(
+    without_stamps(&rust_capture["rows"]),
+    without_stamps(&fixture["python_capture"]["rows"])
+  );
 
   let rust_snapshot = snapshot(&home, &ledger);
   assert_eq!(rust_snapshot, fixture["python_snapshot"]);
@@ -92,9 +95,14 @@ fn snapshot(home: &Path, ledger: &Path) -> Value {
     ("usage_agg", "source, model, account, kind, day"),
     ("ledger_meta", "key"),
   ] {
-    let mut statement = connection.prepare(&format!("SELECT * FROM {table} ORDER BY {order}")).unwrap();
+    let mut statement =
+      connection.prepare(&format!("SELECT * FROM {table} ORDER BY {order}")).unwrap();
     let columns = statement.column_count();
-    let rows = statement.query_map([], |row| row_json(row, columns)).unwrap().map(Result::unwrap).collect::<Vec<_>>();
+    let rows = statement
+      .query_map([], |row| row_json(row, columns))
+      .unwrap()
+      .map(Result::unwrap)
+      .collect::<Vec<_>>();
     tables.insert(table.to_string(), Value::Array(rows));
   }
   normalize_snapshot_paths(home, &mut tables);
@@ -102,7 +110,10 @@ fn snapshot(home: &Path, ledger: &Path) -> Value {
 }
 
 fn row_json(row: &Row<'_>, columns: usize) -> rusqlite::Result<Value> {
-  (0..columns).map(|index| row.get_ref(index).map(sql_value)).collect::<rusqlite::Result<Vec<_>>>().map(Value::Array)
+  (0..columns)
+    .map(|index| row.get_ref(index).map(sql_value))
+    .collect::<rusqlite::Result<Vec<_>>>()
+    .map(Value::Array)
 }
 
 fn sql_value(value: ValueRef<'_>) -> Value {

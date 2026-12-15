@@ -61,17 +61,24 @@ mod tests {
   use super::*;
   use crate::test_support::registry;
 
-  const BACKEND_TYPES: &[&str] = &["charlie-code", "codex", "cc-claude", "opencode", "antigravity", "gemini"];
+  const BACKEND_TYPES: &[&str] =
+    &["charlie-code", "codex", "cc-claude", "opencode", "antigravity", "gemini"];
 
   /// The config of one home, with `options` as its `backends.options` entries, each `(id, type, model)`.
   fn config(home: &Path, options: &[(&str, &str, &str)]) -> CharlieBotConfig {
     let mut yaml = String::from("backends:\n  options:\n");
     for (id, backend_type, model) in options {
-      yaml.push_str(&format!("    - id: {id}\n      label: {id}\n      type: {backend_type}\n      model: {model}\n"));
+      yaml.push_str(&format!(
+        "    - id: {id}\n      label: {id}\n      type: {backend_type}\n      model: {model}\n"
+      ));
     }
     fs::create_dir_all(home).expect("the home directory is created");
     fs::write(home.join(config::CONFIG_FILENAME), yaml).expect("the config is written");
-    let schema = ConfigSchema { sections: Vec::new(), legacy_keys: Vec::new(), backend_types: BACKEND_TYPES.to_vec() };
+    let schema = ConfigSchema {
+      sections: Vec::new(),
+      legacy_keys: Vec::new(),
+      backend_types: BACKEND_TYPES.to_vec(),
+    };
     config::load_config(home, &schema).expect("the config loads")
   }
 
@@ -103,24 +110,33 @@ mod tests {
         ("gpt-plain", "codex", "gpt-6"),
       ],
     );
-    let message = check_backend_ids(&registry(), &cfg).expect_err("three options attribute to no prefix");
+    let message =
+      check_backend_ids(&registry(), &cfg).expect_err("three options attribute to no prefix");
     let config_file = paths::display(&cfg.config_file());
-    assert!(message.contains(&format!("{config_file}: backends.options[1] id 'glm-air' type 'charlie-code'")));
+    assert!(
+      message
+        .contains(&format!("{config_file}: backends.options[1] id 'glm-air' type 'charlie-code'"))
+    );
     assert!(message.contains("('charlie-code-', 'clc-')"));
     assert!(message.contains("backends.options[2] id 'kimi-oc' type 'opencode'"));
     assert!(message.contains("('opencode-', 'oc-')"));
     assert!(message.contains("backends.options[3] id 'gpt-plain' type 'codex'"));
     assert!(message.contains("('codex-',)"));
-    assert!(!message.contains("backends.options[0]"), "the passing codex entry is not listed: {message}");
+    assert!(
+      !message.contains("backends.options[0]"),
+      "the passing codex entry is not listed: {message}"
+    );
   }
 
   #[test]
   fn a_type_with_no_usage_source_is_rejected() {
     let home = tempfile::tempdir().expect("a temporary home");
     let cfg = config(home.path(), &[("gem-pro", "gemini", "gemini-2")]);
-    let message = check_backend_ids(&registry(), &cfg).expect_err("gemini registers no usage source");
+    let message =
+      check_backend_ids(&registry(), &cfg).expect_err("gemini registers no usage source");
     assert!(
-      message.contains("backends.options[0] id 'gem-pro' type 'gemini' attributes to no usage source"),
+      message
+        .contains("backends.options[0] id 'gem-pro' type 'gemini' attributes to no usage source"),
       "{message}"
     );
   }

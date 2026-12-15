@@ -15,7 +15,10 @@ const MISMATCHED_RUN: &str = r#"{"type": "assistant", "message": {"id": "m1", "m
 #[tokio::test]
 async fn a_capture_that_stops_on_a_mismatched_run_fails_the_handler_and_names_the_run() {
   let home = tempfile::tempdir().unwrap();
-  let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("the crate lies under the repo");
+  let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+    .ancestors()
+    .nth(4)
+    .expect("the crate lies under the repo");
   let features = feature_context_at(home.path(), repo_root, registry());
   let directory = home.path().join("sessions/s1/data/runs/run-claude");
   fs::create_dir_all(&directory).unwrap();

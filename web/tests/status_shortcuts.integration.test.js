@@ -202,14 +202,14 @@ async function openPage(cdp, url) {
   await page.send('Runtime.enable');
   await page.send('Page.navigate', {url});
   const wired = 'typeof window.__status === "object" && typeof window.__status.openSessionStatusPanel === "function"';
-  await until(() => page.evaluate(wired), 'the status panel module to wire openSessionStatusPanel', 15000);
+  await until(() => page.evaluate(wired), 'the status panel module to wire openSessionStatusPanel');
   return page;
 }
 
 // Waits until the status read has answered and the own item's checkbox is on the page.
 async function waitForCheckbox(page) {
   const ready = 'document.querySelectorAll("[data-waiting-item] [data-done-check]").length === 1';
-  await until(() => page.evaluate(ready), 'the own done checkbox', 15000);
+  await until(() => page.evaluate(ready), 'the own done checkbox');
 }
 
 // The window a check runs at unless it names one: a desktop window or a phone, each with its input mode. A window is a
@@ -289,7 +289,7 @@ async function reloadPage(page) {
   await page.send('Page.reload');
   const reloaded = 'typeof window.__beforeReload === "undefined" && typeof window.__status === "object"'
     + ' && typeof window.__status.openSessionStatusPanel === "function"';
-  await until(() => page.evaluate(reloaded), 'the reloaded status panel module', 15000);
+  await until(() => page.evaluate(reloaded), 'the reloaded status panel module');
 }
 
 const OWN_ITEM = '[data-waiting-item]';
@@ -987,9 +987,9 @@ test('a window narrower than any listed size wraps the touch actions group insid
   });
 
 // Waits until the page holds the selector, or throws after the timeout.
-async function waitForSelector(page, selector, timeoutMs = 5000) {
+async function waitForSelector(page, selector) {
   const present = `document.querySelector(${JSON.stringify(selector)}) !== null`;
-  await until(() => page.evaluate(present), selector, timeoutMs);
+  await until(() => page.evaluate(present), selector);
 }
 
 // A press and its release that straddle a status read. The clicks go in through the browser's input path, so the page

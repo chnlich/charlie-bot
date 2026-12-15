@@ -278,12 +278,28 @@ async function openPage(cdp, url, {width, height, touch = false}) {
   return page;
 }
 
-// Polls `check` until it is true; throws `timed out waiting for <what>` once timeoutMs has passed.
-async function until(check, what, timeoutMs = 20000) {
-  const deadline = Date.now() + timeoutMs;
-  while (!(await check())) {
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+// The bound of a wait for the page: `until` throws once it has passed.
+const WAIT_BOUND_MS = 20000;
+
+// Polls `check` until it is true. The deadline holds while a check is pending: at timeoutMs the wait throws
+// `timed out waiting for <what>`, and the polling stops.
+async function until(check, what, timeoutMs = WAIT_BOUND_MS) {
+  let stopped = false;
+  let timer = null;
+  const expired = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`timed out waiting for ${what}`)), timeoutMs);
+  });
+  const poll = (async () => {
+    while (!stopped) {
+      if (await check()) return;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  })();
+  try {
+    await Promise.race([poll, expired]);
+  } finally {
+    stopped = true;
+    clearTimeout(timer);
   }
 }
 

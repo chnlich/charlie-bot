@@ -168,7 +168,7 @@ async function openPage(cdp, url, viewport, ready) {
     if (viewport.touch) await page.send('Emulation.setTouchEmulationEnabled', {enabled: true, maxTouchPoints: 1});
   }
   await page.send('Page.navigate', {url});
-  await until(() => page.evaluate(ready), 'the tray', 15000);
+  await until(() => page.evaluate(ready), 'the tray');
   return page;
 }
 
@@ -977,7 +977,7 @@ const HIT_LIST_SHOWN = '(() => { const list = document.querySelector(".__cbc-tra
 
 async function waitForSelector(page, selector) {
   const present = `!!document.querySelector(${JSON.stringify(selector)})`;
-  await until(() => page.evaluate(present), selector, 3000);
+  await until(() => page.evaluate(present), selector);
 }
 
 // Types one comment on the anchor `mark` with real pointer input: a press on the anchor opens the composer, the text

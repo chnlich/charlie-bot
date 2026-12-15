@@ -627,7 +627,23 @@
 
   // The panel redraws on every status update, and the badge and the sidebar mark follow the same state. The panel
   // may be hidden while Status is not selected. Its content stays current, so selecting it shows the newest state.
+  // A redraw replaces every control of the panel, so a control replaced between a pointer's press and its release gets
+  // no click. A redraw that arrives while a pointer is held on the panel waits for the hold to end (see endHold).
+  const TOUCH_CLICK_WAIT_MS = 300;
+  const heldPointers = new Set();
+  let redrawWaiting = false;
+  let touchClickTimer = null;
+
+  function isPanelHeld() {
+    return heldPointers.size > 0 || touchClickTimer !== null;
+  }
+
   function renderPanel() {
+    if (isPanelHeld()) {
+      redrawWaiting = true;
+      return;
+    }
+    redrawWaiting = false;
     const view = document.getElementById(VIEW_ID);
     if (view) {
       clearChildren(view);
@@ -730,6 +746,65 @@
   function refreshSessionStatusPanel() {
     return panelSessionId ? fetchStatus(panelSessionId) : null;
   }
+
+  // A primary-button pointer pressed on the panel holds the redraw until that pointer's release or cancel. A press
+  // that starts elsewhere holds nothing, and so does a press of another button, which sends no click and whose
+  // release a context menu may take. A mouse click is dispatched synchronously with its release, before a timer runs.
+  // A touch tap's click is dispatched in a later task after touchend, so a touch release also holds until that click
+  // arrives or its fallback timer expires (so a disabled control or non-tap gesture never leaves the panel stale). A
+  // window that loses focus or a page that becomes hidden can end a press with no release that reaches the page, so it
+  // ends every hold.
+  function clearTouchClickWait() {
+    if (touchClickTimer === null) return;
+    clearTimeout(touchClickTimer);
+    touchClickTimer = null;
+  }
+
+  function startTouchClickWait() {
+    clearTouchClickWait();
+    touchClickTimer = setTimeout(() => {
+      touchClickTimer = null;
+      if (redrawWaiting && !isPanelHeld()) renderPanel();
+    }, TOUCH_CLICK_WAIT_MS);
+  }
+
+  function endHold(pointerId, waitTouchClick) {
+    const wasHeld = heldPointers.delete(pointerId);
+    if (wasHeld && waitTouchClick && heldPointers.size === 0) startTouchClickWait();
+    scheduleHeldRedraw();
+  }
+
+  function endAllHolds() {
+    heldPointers.clear();
+    clearTouchClickWait();
+    scheduleHeldRedraw();
+  }
+
+  function scheduleHeldRedraw() {
+    if (!redrawWaiting || isPanelHeld()) return;
+    setTimeout(() => {
+      if (redrawWaiting && !isPanelHeld()) renderPanel();
+    }, 0);
+  }
+
+  document.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0) return;
+    clearTouchClickWait();
+    const view = document.getElementById(VIEW_ID);
+    if (view && view.contains(event.target)) heldPointers.add(event.pointerId);
+    else endHold(event.pointerId, false);
+  }, true);
+  document.addEventListener('pointerup', (event) => endHold(event.pointerId, event.pointerType === 'touch'), true);
+  document.addEventListener('pointercancel', (event) => endHold(event.pointerId, false), true);
+  document.addEventListener('click', () => {
+    if (touchClickTimer === null) return;
+    clearTouchClickWait();
+    scheduleHeldRedraw();
+  }, true);
+  window.addEventListener('blur', endAllHolds);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) endAllHolds();
+  });
 
   // A fold-out or rotation changes the platform layout, so redraw the panel.
   platform.onChange(renderPanel);

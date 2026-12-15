@@ -26,7 +26,12 @@
 // - the item text keeps 280 px of line width at every window size, in the plain, undo and sent states, with the longest
 //   sent label and the widest exact age; the buttons keep one placement across those states, and each button is no
 //   wider than its label plus its padding;
-// - no take off button is drawn.
+// - no take off button is drawn;
+// - a status read that lands between a pointer's press and its release on Explain, Undo or the done box leaves the
+//   click whole: the box checks or the strip shows, and Undo sends nothing. A touch tap across a layout-shifting read
+//   reaches Explain and draws the read after; a touch that is cancelled or hits a disabled control after such a read
+//   leaves the panel on the read state, with no click. A read during a right-button press shows at once. A window
+//   blur or a hidden page during a press shows the read at once, and a press outside the panel holds nothing.
 //
 // CHARLIEBOT_TEST_CHROME_BIN names the headless Chrome binary. The test fails when it is unset or names no file.
 // ---------------------------------------------------------------------------
@@ -671,3 +676,198 @@ async function waitForSelector(page, selector, timeoutMs = 5000) {
     await sleep(50);
   }
 }
+
+// A press and its release that straddle a status read. The clicks go in through the browser's input path, so the page
+// sees the pointer events and the click a person's press and release make.
+const EXPLAIN_BUTTON = `${ITEM_BUTTONS} [data-shortcut-label="Explain"]`;
+const UNDO_CLICK = '[data-undo-click]';
+const DONE_BOX = '[data-done-check]';
+const PRIMARY_BUTTON = {button: 'left', clickCount: 1};
+
+// The centre of a control's box in the page's CSS pixels: the point a pointer presses or releases on.
+function centreOf(page, selector) {
+  return page.evaluate(`(() => {
+    const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
+    return {x: r.left + r.width / 2, y: r.top + r.height / 2};
+  })()`);
+}
+
+function mouseAt(page, type, point, extra = {}) {
+  return page.send('Input.dispatchMouseEvent', {type, x: point.x, y: point.y, ...extra});
+}
+
+// A press and its release on one control, with no read between them.
+async function realClick(page, selector) {
+  const point = await centreOf(page, selector);
+  await mouseAt(page, 'mouseMoved', point);
+  await mouseAt(page, 'mousePressed', point, PRIMARY_BUTTON);
+  await mouseAt(page, 'mouseReleased', point, PRIMARY_BUTTON);
+}
+
+// A status read that changes the Now line. It resolves once the panel has applied the read.
+function rereadWithNewNow(page) {
+  const read = 'window.__status.refreshSessionStatusPanel().then(() => true)';
+  return page.evaluate(`status.web_status.now = "New progress"; ${read}`);
+}
+
+function stripCount(page) {
+  return page.evaluate('document.querySelectorAll("[data-undo-strip]").length');
+}
+
+function nowShows(page, text) {
+  return page.evaluate(`document.querySelector(${JSON.stringify(NOW)}).textContent.includes(${JSON.stringify(text)})`);
+}
+
+test('a status read between the press and the release of Explain: the click shows one undo strip, and the read follows',
+  async () => {
+    await withStatusPanel(async (page) => {
+      const point = await centreOf(page, EXPLAIN_BUTTON);
+      await mouseAt(page, 'mouseMoved', point);
+      await mouseAt(page, 'mousePressed', point, PRIMARY_BUTTON);
+      await rereadWithNewNow(page);
+      await mouseAt(page, 'mouseReleased', point, PRIMARY_BUTTON);
+      await sleep(300);
+      assert.equal(await stripCount(page), 1, 'the click that straddles a read shows one undo strip');
+      assert.equal(await page.evaluate(
+        'document.querySelector("[data-undo-strip]").textContent.includes("Sending Explain: Own decision")'),
+      true, 'the strip names the Explain click');
+      assert.equal(await nowShows(page, 'New progress'), true, 'the read is drawn once the pointer is released');
+    });
+  });
+
+test('a status read between the press and the release of Undo: the release cancels the send', async () => {
+  await withStatusPanel(async (page) => {
+    await realClick(page, EXPLAIN_BUTTON);
+    await sleep(500);
+    const point = await centreOf(page, UNDO_CLICK);
+    await mouseAt(page, 'mouseMoved', point);
+    await mouseAt(page, 'mousePressed', point, PRIMARY_BUTTON);
+    await rereadWithNewNow(page);
+    await mouseAt(page, 'mouseReleased', point, PRIMARY_BUTTON);
+    await sleep(300);
+    assert.equal(await stripCount(page), 0, 'Undo removes its strip');
+    await sleep(SEND_WAIT_MS - 300);
+    assert.equal(await page.evaluate('window.__posts.length'), 0, 'Undo sends nothing');
+  });
+});
+
+test('a status read between the press and the release of the done box: the box checks and one undo strip follows',
+  async () => {
+    await withStatusPanel(async (page) => {
+      const point = await centreOf(page, DONE_BOX);
+      await mouseAt(page, 'mouseMoved', point);
+      await mouseAt(page, 'mousePressed', point, PRIMARY_BUTTON);
+      await rereadWithNewNow(page);
+      await mouseAt(page, 'mouseReleased', point, PRIMARY_BUTTON);
+      await sleep(300);
+      assert.equal(await page.evaluate(`document.querySelector(${JSON.stringify(DONE_BOX)}).checked`), true,
+        'the done box checks');
+      assert.equal(await stripCount(page), 1, 'one undo strip follows the release');
+      assert.equal(await page.evaluate(
+        'document.querySelector("[data-undo-strip]").textContent.includes("Sending: Own decision")'),
+      true, 'the strip names the done click');
+    });
+  });
+
+test('a status read between a touch press on Explain and its cancel: the panel shows the read, and no click goes out',
+  async () => {
+    await withStatusPanel(async (page) => {
+      const point = await centreOf(page, EXPLAIN_BUTTON);
+      await page.send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [{x: point.x, y: point.y}]});
+      await rereadWithNewNow(page);
+      await page.send('Input.dispatchTouchEvent', {type: 'touchCancel', touchPoints: []});
+      await sleep(300);
+      assert.equal(await nowShows(page, 'New progress'), true, 'the panel shows the read once the touch is cancelled');
+      assert.equal(await stripCount(page), 0, 'a cancelled touch starts no click');
+    });
+  });
+
+test('a status read during a right-button press on Explain shows at once, and its release starts no click', async () => {
+  await withStatusPanel(async (page) => {
+    const point = await centreOf(page, EXPLAIN_BUTTON);
+    const RIGHT_BUTTON = {button: 'right', clickCount: 1};
+    await mouseAt(page, 'mouseMoved', point);
+    await mouseAt(page, 'mousePressed', point, RIGHT_BUTTON);
+    await rereadWithNewNow(page);
+    await sleep(300);
+    assert.equal(await nowShows(page, 'New progress'), true, 'a right-button press holds no redraw');
+    await mouseAt(page, 'mouseReleased', point, RIGHT_BUTTON);
+    await sleep(300);
+    assert.equal(await stripCount(page), 0, 'a right-button press starts no click');
+  });
+});
+
+// A press whose release may never reach the page: the window loses focus, or the page becomes hidden. The hold ends
+// with the event, so the read is drawn without a release. The events are dispatched by the page, since the test cannot
+// take focus from the browser window.
+test('a window blur during a press on Explain ends the hold: the read is drawn, and no click goes out', async () => {
+  await withStatusPanel(async (page) => {
+    const point = await centreOf(page, EXPLAIN_BUTTON);
+    await mouseAt(page, 'mouseMoved', point);
+    await mouseAt(page, 'mousePressed', point, PRIMARY_BUTTON);
+    await rereadWithNewNow(page);
+    await page.evaluate('window.dispatchEvent(new Event("blur"))');
+    await sleep(300);
+    assert.equal(await nowShows(page, 'New progress'), true, 'the blur ends the hold, so the read is drawn');
+    assert.equal(await stripCount(page), 0, 'no click goes out');
+  });
+});
+
+test('a hidden page during a press on Explain ends the hold: the read is drawn, and no click goes out', async () => {
+  await withStatusPanel(async (page) => {
+    const point = await centreOf(page, EXPLAIN_BUTTON);
+    await mouseAt(page, 'mouseMoved', point);
+    await mouseAt(page, 'mousePressed', point, PRIMARY_BUTTON);
+    await rereadWithNewNow(page);
+    await page.evaluate('Object.defineProperty(document, "hidden", {configurable: true, get: () => true});'
+      + ' document.dispatchEvent(new Event("visibilitychange"))');
+    await sleep(300);
+    assert.equal(await nowShows(page, 'New progress'), true, 'the hidden page ends the hold, so the read is drawn');
+    assert.equal(await stripCount(page), 0, 'no click goes out');
+  });
+});
+
+// A press that starts outside the panel, on the empty sidebar, holds no redraw.
+test('a status read during a press outside the panel shows at once', async () => {
+  await withStatusPanel(async (page) => {
+    const point = await centreOf(page, '#sidebar');
+    await mouseAt(page, 'mouseMoved', point);
+    await mouseAt(page, 'mousePressed', point, PRIMARY_BUTTON);
+    await rereadWithNewNow(page);
+    await sleep(300);
+    assert.equal(await nowShows(page, 'New progress'), true, 'a press outside the panel holds no redraw');
+    await mouseAt(page, 'mouseReleased', point, PRIMARY_BUTTON);
+  });
+});
+
+test('a layout-shifting status read during a touch tap on Explain keeps the click and draws the read after',
+  async () => {
+    await withStatusPanel(async (page) => {
+      const point = await centreOf(page, EXPLAIN_BUTTON);
+      await page.send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [{x: point.x, y: point.y}]});
+      await page.evaluate(`status.web_status.now = ${JSON.stringify('New progress ' + 'word '.repeat(30))};`
+        + ' window.__status.refreshSessionStatusPanel().then(() => true)');
+      await page.send('Input.dispatchTouchEvent', {type: 'touchEnd', touchPoints: []});
+      await sleep(300);
+      assert.equal(await stripCount(page), 1, 'the touch tap that straddles a shifting read shows one undo strip');
+      assert.equal(await page.evaluate(
+        'document.querySelector("[data-undo-strip]").textContent.includes("Sending Explain: Own decision")'),
+      true, 'the strip names the Explain click');
+      assert.equal(await nowShows(page, 'New progress'), true, 'the shifting read is drawn after the tap');
+    }, {mobile: true, viewport: PHONE_VIEWPORT});
+  });
+
+test('a touch tap on a disabled control across a status read still draws the read once the click wait ends',
+  async () => {
+    await withStatusPanel(async (page) => {
+      await realClick(page, EXPLAIN_BUTTON);
+      await sleep(200);
+      const point = await centreOf(page, EXPLAIN_BUTTON);
+      await page.send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [{x: point.x, y: point.y}]});
+      await rereadWithNewNow(page);
+      await page.send('Input.dispatchTouchEvent', {type: 'touchEnd', touchPoints: []});
+      await sleep(450);
+      assert.equal(await nowShows(page, 'New progress'), true,
+        'the read is drawn even when the disabled control does not click');
+    }, {mobile: true, viewport: PHONE_VIEWPORT});
+  });

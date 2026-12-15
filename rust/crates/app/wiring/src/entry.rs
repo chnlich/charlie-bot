@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_cron::seed::SeedReport;
+use charliebot_memory::MemoryEntries;
 use charliebot_services::{HookError, RuntimeHooks};
 
 use crate::objects::LateObjects;
@@ -71,7 +72,7 @@ pub fn register_all() -> Result<Wired, HookError> {
   package(hooks_ref, "features.improve", |hooks| charliebot_improve::register(hooks, &late.tasks))?;
   package(hooks_ref, "features.memory", |hooks| {
     charliebot_memory::register(hooks)?;
-    hooks.register_memory_entries(Arc::new(charliebot_memory::MemoryEntries))
+    hooks.register_memory_entries(Arc::new(MemoryEntries))
   })?;
   package(hooks_ref, "features.taste", charliebot_taste::register)?;
   package(hooks_ref, "features.terminal", charliebot_terminal::register)?;

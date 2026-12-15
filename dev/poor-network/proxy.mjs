@@ -235,6 +235,16 @@ export class ShapingProxy {
     return end;
   }
 
+  // Restarts the delay spike clock at zero: the next spike comes half a period after this call, as it does after
+  // start(). Both directions are pumped again, so bytes that waited for a spike the clock no longer has start at once.
+  // Holds, the delay and the bandwidth are unchanged.
+  restartSpikeClock() {
+    this.#startedAt = performance.now();
+    for (const dir of Object.values(this.#dirs)) {
+      this.#pump(dir);
+    }
+  }
+
   // Whether a scheduled blackout covers `at`. A delay spike is not a blackout: it holds bytes and leaves connection
   // attempts alone.
   #inBlackout(at) {

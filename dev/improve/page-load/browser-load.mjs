@@ -1,7 +1,8 @@
 // The browser side of the page-load driver. A link is the bench's slow path to the trial server: a TLS front that
 // forwards to the serve (dev/poor-network/front.mjs), and per session a shaping proxy at the bench's LINK profile in
 // front of it (dev/poor-network/proxy.mjs). A session is one Chrome that the bench's launchBrowser
-// (dev/poor-network/chrome.mjs) starts with a network log. Nothing here changes dev/poor-network.
+// (dev/poor-network/chrome.mjs) starts with a network log. Before each navigation, recordSession calls the session
+// proxy's restartSpikeClock(), so the navigation's first 30 s hold no delay spike.
 
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -54,7 +55,7 @@ function makeCertificate(dir) {
 }
 
 // The link every session shares: the TLS front in front of the serve. `origin` is the page's origin in the browser.
-// `startProxy()` starts one session's shaping proxy and returns its port and its stop function.
+// `startProxy()` starts one session's shaping proxy and returns its port, `stop` and `restartSpikeClock`.
 export async function startLink({ serve, dir }) {
   const tls = makeCertificate(dir);
   let front;
@@ -74,7 +75,7 @@ export async function startLink({ serve, dir }) {
       } catch (error) {
         throw new Error(`the shaping relay did not start in front of the TLS front: ${error.message}`);
       }
-      return { port, stop: () => proxy.stop() };
+      return { port, stop: () => proxy.stop(), restartSpikeClock: () => proxy.restartSpikeClock() };
     },
     close: () => front.close(),
   };
@@ -325,7 +326,13 @@ export async function recordSession(
       netLogPath,
     });
     try {
-      result = await drive(await openTab(browser, { accessKey, origin: link.origin, enableCodeBlockTransient }));
+      const navigate = await openTab(browser, { accessKey, origin: link.origin, enableCodeBlockTransient });
+      // Each navigation restarts the spike clock first, so the navigation's first 30 s hold no spike, whenever in the
+      // session it starts.
+      result = await drive(async (url, expectedPaths) => {
+        proxy.restartSpikeClock();
+        return navigate(url, expectedPaths);
+      });
     } finally {
       await browser.shutdown();
     }

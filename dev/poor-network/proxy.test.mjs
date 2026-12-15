@@ -202,6 +202,31 @@ test('a tunnel record names the CONNECT authority, not the server the route reac
   }
 });
 
+// The spike schedule reads performance.now, so the test sets that clock: two navigations of one session, at 26 s and
+// at 29 s after one proxy start.
+test('a navigation that restarts the spike clock sees no spike in its first 30 s, at 26 s and at 29 s', async (t) => {
+  const NAVIGATION_MS = 30_000;
+  let now = 100_000;
+  t.mock.method(performance, 'now', () => now);
+  const proxy = new ShapingProxy({ target: { host: '127.0.0.1', port: 1 } });
+  await proxy.start();
+  try {
+    // The first spike comes 30 s after the start, so the navigation at 26 s meets it without a restart.
+    now += 26_000;
+    assert.ok(
+      proxy.holdEndWithin(now, NAVIGATION_MS) > now,
+      'without a restart, the navigation at 26 s meets the spike',
+    );
+    proxy.restartSpikeClock();
+    assert.equal(proxy.holdEndWithin(now, NAVIGATION_MS), 0, 'the navigation at 26 s sees a spike after the restart');
+    now += 3_000;
+    proxy.restartSpikeClock();
+    assert.equal(proxy.holdEndWithin(now, NAVIGATION_MS), 0, 'the navigation at 29 s sees a spike after the restart');
+  } finally {
+    await proxy.stop();
+  }
+});
+
 // The loopback SYN dropper with an injected iptables runner: no test runs sudo or changes the host's rules.
 describe('the loopback SYN dropper, with an injected iptables runner', () => {
   const TAG_PREFIX = 'charliebot-syn-drop';

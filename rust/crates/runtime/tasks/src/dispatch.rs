@@ -346,7 +346,8 @@ impl Dispatcher {
     Ok(batch)
   }
 
-  /// Append the still-pending USER events that this launched manager Run echoed (`claim_echoed_user_inputs`).
+  /// Append the still-pending USER events that this launched Run echoed (`claim_echoed_user_inputs`). The caller decides
+  /// which Runs take live input (`midturn_delivery::claim_finish_inputs`).
   pub async fn claim_echoed_user_inputs(
     &self,
     session_id: &str,
@@ -358,9 +359,6 @@ impl Dispatcher {
       .store
       .read_run_sync(session_id, run_id)?
       .ok_or_else(|| StoreError::not_found(run_not_found_in_task_text(run_id, session_id)))?;
-    if run.kind != RunKind::ManagerTurn {
-      return Err(StoreError::invalid(format!("run {run_id} is not a manager turn")));
-    }
     let facts = self.store.node_state(session_id)?;
     if facts.runs.has_terminal_fact(run_id) {
       return Err(StoreError::conflict(vec![format!("run {run_id} already finished; it claims no new inputs")]));

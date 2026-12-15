@@ -67,18 +67,18 @@ impl ClaudeCliLifecycle {
   }
 }
 
-/// The launch arguments one Claude process receives: its run kind, the manager turn's flags, and the run id. A manager
-/// turn's run id names its read-budget hook entries. A task run passes its run id through when it has one. A relayed
-/// process continues the same run.
+/// The launch arguments one Claude process receives: its run kind, the live-input flags of a gated Run, the manager
+/// turn's flags, and the run id. A manager turn's run id names its read-budget hook entries. A task run passes its run
+/// id through when it has one. A relayed process continues the same run.
 fn launch_kwargs(ctx: &LaunchContext, first_process: bool) -> anyhow::Result<Map<String, Value>> {
   let mut kwargs = Map::new();
   kwargs.insert("run_kind".to_string(), json!(ctx.run_kind));
+  midturn_delivery::insert_launch_kwargs(&mut kwargs, ctx)?;
   if ctx.kind == LaunchKind::Turn {
     kwargs.insert(
       EXTRA_FLAGS_BACKEND_KWARG.to_string(),
       Value::Array(vec![Value::String(EXCLUDE_DYNAMIC_SECTIONS_FLAG.to_string())]),
     );
-    midturn_delivery::insert_launch_kwargs(&mut kwargs, ctx)?;
     if ctx.run_kind == RunKind::ManagerTurn {
       let Some(run_id) = ctx.run_id.as_deref().filter(|value| !value.is_empty()) else {
         anyhow::bail!("manager turn Claude launch requires a CharlieBot run id for the read-budget hook");
@@ -113,11 +113,10 @@ impl BackendLifecycle for ClaudeCliLifecycle {
   fn midturn_launch_kwargs(
     &self,
     meta: &SessionMetadata,
-    turn: bool,
     run_kind: RunKind,
     run_id: Option<&str>,
   ) -> anyhow::Result<Map<String, Value>> {
-    midturn_delivery::launch_kwargs(meta, turn, run_kind, run_id)
+    midturn_delivery::launch_kwargs(meta, run_kind, run_id)
   }
 
   fn round_notices(&self, option: &BackendOption, events: &[Value]) -> Vec<Value> {
@@ -410,11 +409,10 @@ impl BackendLifecycle for ClaudeCodeLifecycle {
   fn midturn_launch_kwargs(
     &self,
     meta: &SessionMetadata,
-    turn: bool,
     run_kind: RunKind,
     run_id: Option<&str>,
   ) -> anyhow::Result<Map<String, Value>> {
-    midturn_delivery::launch_kwargs(meta, turn, run_kind, run_id)
+    midturn_delivery::launch_kwargs(meta, run_kind, run_id)
   }
 
   fn supports_idle_compaction(&self) -> bool {

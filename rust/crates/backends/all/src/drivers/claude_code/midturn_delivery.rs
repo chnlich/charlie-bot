@@ -1,4 +1,4 @@
-//! The Claude Code side of live user-message delivery for manager turns.
+//! The Claude Code side of live user-message delivery for gated Runs (manager and worker runs).
 //!
 //! The runtime owns the delivery state (`charliebot_services::midturn_delivery`): the serialized stdin writes, the
 //! input log and the turn end. This module holds Claude's wire format as that state's codec, `ClaudeMidturnCodec`.
@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 use charliebot_core::event_types;
-use charliebot_services::backend::{LaunchContext, LaunchKind};
+use charliebot_services::backend::LaunchContext;
 use charliebot_services::midturn_delivery::{EncodedInput, MidturnCodec, MidturnSignal, Observed, bound_processes};
 use charliebot_store::metadata::SessionMetadata;
 use charliebot_store::run_records::{RAW_LOG_NAME, RunKind};
@@ -122,6 +122,12 @@ impl MidturnCodec for ClaudeMidturnCodec {
     }
     Ok(())
   }
+
+  /// Claude takes delivery from the user uuids the output echoes, which the replay reads, so it keeps no undelivered set
+  /// to restore.
+  fn restore_undelivered(&mut self, _undelivered: &[String]) -> anyhow::Result<()> {
+    Ok(())
+  }
 }
 
 /// The three fields of a raw transport line that the replay scan reads. The map visitor keeps the last duplicate key
@@ -225,14 +231,13 @@ pub fn replayed_user_uuids(transport_dir: &Path) -> anyhow::Result<HashSet<Strin
   Ok(replayed)
 }
 
-/// The launch arguments that enable the stream-json input path when `meta` is a gated web manager turn, else empty.
+/// The launch arguments that enable the stream-json input path when `meta` is a gated Run, else empty.
 pub fn launch_kwargs(
   meta: &SessionMetadata,
-  turn: bool,
   run_kind: RunKind,
   run_id: Option<&str>,
 ) -> anyhow::Result<Map<String, Value>> {
-  let Some(run_id) = charliebot_services::midturn_delivery::launch_kwargs(meta, turn, run_kind, run_id)? else {
+  let Some(run_id) = charliebot_services::midturn_delivery::launch_kwargs(meta, run_kind, run_id)? else {
     return Ok(Map::new());
   };
   Ok(Map::from_iter([
@@ -241,10 +246,10 @@ pub fn launch_kwargs(
   ]))
 }
 
-/// Insert the stream-json launch arguments into `backend_kwargs` when `ctx` is a gated web manager turn.
+/// Insert the stream-json launch arguments into `backend_kwargs` when `ctx` is a gated Run, whatever its launch kind.
 pub fn insert_launch_kwargs(backend_kwargs: &mut Map<String, Value>, ctx: &LaunchContext) -> anyhow::Result<()> {
   let meta = ctx.session_meta.lock().expect("launch metadata mutex is not poisoned");
-  let arguments = launch_kwargs(&meta, ctx.kind == LaunchKind::Turn, ctx.run_kind, ctx.run_id.as_deref())?;
+  let arguments = launch_kwargs(&meta, ctx.run_kind, ctx.run_id.as_deref())?;
   backend_kwargs.extend(arguments);
   Ok(())
 }

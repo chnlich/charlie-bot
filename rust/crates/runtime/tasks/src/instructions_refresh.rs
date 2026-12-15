@@ -83,13 +83,9 @@ fn launch_args(
   run: &RunRecord,
   option: &BackendOption,
 ) -> anyhow::Result<LaunchArgs> {
-  match features.hooks.lifecycle_for(&option.backend_type) {
-    Ok(lifecycle) => {
-      let backend_kwargs = lifecycle.midturn_launch_kwargs(meta, true, RunKind::ManagerTurn, Some(run.id.as_str()))?;
-      Ok(LaunchArgs { backend_kwargs, ..LaunchArgs::default() })
-    }
-    Err(_) => Ok(LaunchArgs::default()),
-  }
+  let backend_kwargs =
+    crate::midturn_delivery::live_input_kwargs(features, &option.backend_type, meta, run.kind, &run.id)?;
+  Ok(LaunchArgs { backend_kwargs, ..LaunchArgs::default() })
 }
 
 #[cfg(test)]

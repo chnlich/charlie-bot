@@ -56,6 +56,7 @@ use crate::run_support::{
   StreamEvent, extra_flags_of, read_stderr_tail, stream_event_channel, subprocess_buffer_bytes,
 };
 
+mod live_input;
 mod turns;
 mod watchdog;
 
@@ -302,8 +303,9 @@ impl Worker {
     let cursor_path = self.data_dir.join(CURSOR_NAME);
     let sink = self.open_sink()?;
     // Replay the delivered prefix through a dedicated translator to restore stateful backend accumulators.
-    let built = self.build_backend(None, false)?;
+    let built = self.build_resumed_backend()?;
     let midturn_state = built.backend.midturn_state();
+    let midturn_run_id = built.backend.midturn_run_id();
     let input_fifo = built.backend.input_is_fifo();
     let mut translator =
       crate::midturn_delivery::translator_from_backend(built.backend.as_ref(), Some(&self.data_dir))?;
@@ -319,6 +321,7 @@ impl Worker {
     }
     if let Some(state) = &midturn_state {
       state.settle_turn().await?;
+      self.reattach_live_input(state, input_fifo, midturn_run_id.as_deref(), &is_alive).await?;
     }
     let buffer_limit = charliebot_agents::transport::final_stdout::event_buffer_limit(
       &self.data_dir,
@@ -550,6 +553,7 @@ impl Worker {
     let sink = RunSink::open(
       &self.events_log,
       Arc::clone(&self.features.store),
+      self.session_id.clone(),
       self.thread_id.clone(),
       self.on_session_event.clone(),
     )?;
@@ -727,6 +731,7 @@ impl Worker {
   ) -> anyhow::Result<ProcessResult> {
     self.relays.store(relays, Ordering::Release);
     let built = self.build_backend(Some(launch), true)?;
+    crate::midturn_delivery::bind_launched(built.backend.as_ref());
     let runner = Arc::new(AgentRunner::new(&built.backend_type, built.backend, built.launch));
     tracing::info!(
       target: "charliebot_tasks",
@@ -1052,6 +1057,8 @@ struct RunSink {
   path: PathBuf,
   file: Mutex<File>,
   store: Arc<Store>,
+  /// The session whose chat holds each live-input delivery, the fact the run's finish claim reads.
+  session_id: String,
   channel: String,
   on_session_event: Option<SessionEventFn>,
   context_tokens: Mutex<Option<i64>>,
@@ -1064,6 +1071,7 @@ impl RunSink {
   fn open(
     path: &Path,
     store: Arc<Store>,
+    session_id: String,
     channel: String,
     on_session_event: Option<SessionEventFn>,
   ) -> anyhow::Result<Self> {
@@ -1076,6 +1084,7 @@ impl RunSink {
       path: path.to_path_buf(),
       file: Mutex::new(file),
       store,
+      session_id,
       channel,
       on_session_event,
       context_tokens: Mutex::new(None),
@@ -1276,6 +1285,7 @@ async fn handle_event<W: LaunchWatch + ?Sized>(
     }
   }
 
+  sink.persist_input_delivery(&event_type, &event).await?;
   sink.append(&event)?;
   sink.broadcast(event.clone()).await?;
   handle_compaction_events(sink, &event).await?;

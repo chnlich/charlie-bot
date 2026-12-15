@@ -493,8 +493,15 @@ impl TaskExecutionAdapter {
           // queued message the live Run never took stays pending for the next turn.
           let delivered =
             crate::midturn_delivery::delivered_input_ids(&features.store.load_all_facts(&session_id)?, &run_id);
-          crate::midturn_delivery::claim_finish_inputs(dispatch.as_ref(), &meta, &run_id, delivered, exit_code == 0)
-            .await?;
+          crate::midturn_delivery::claim_finish_inputs(
+            dispatch.as_ref(),
+            &meta,
+            &run_id,
+            RunKind::ManagerTurn,
+            delivered,
+            exit_code == 0,
+          )
+          .await?;
           features
             .store
             .record_observation(

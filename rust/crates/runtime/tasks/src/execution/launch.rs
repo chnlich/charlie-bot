@@ -269,6 +269,9 @@ impl TaskExecutionAdapter {
         Ok(()) => {}
         Err(error) if error.is_cancelled() => {
           tracing::info!(target: "charliebot_tasks", session_id = %key.0, run_id = %key.1, "run_launch_let_go");
+          // The let-go Run's process outlives this server; the next boot reattaches it with a state of its own, so
+          // this server's state stops taking writes, as the manager's cancelled path does.
+          charliebot_services::midturn_delivery::release_run(&key.1);
           self.launches.lock().expect("task execution launch state is not poisoned").inflight.remove(&key);
         }
         Err(error) => {

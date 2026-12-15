@@ -277,6 +277,20 @@ impl MidturnCodec for AcpCodec {
     Ok(self.process(raw, true))
   }
 
+  fn restore_undelivered(&mut self, undelivered: &[String]) -> anyhow::Result<()> {
+    let mut ids = undelivered
+      .iter()
+      .map(|key| {
+        key
+          .parse::<u64>()
+          .with_context(|| format!("the undelivered write {key} is not a JSON-RPC id"))
+      })
+      .collect::<anyhow::Result<Vec<_>>>()?;
+    ids.sort_unstable();
+    self.undelivered = ids;
+    Ok(())
+  }
+
   fn turn_may_end(&self) -> bool {
     self.outstanding.is_empty()
   }
@@ -303,7 +317,8 @@ impl MidturnCodec for AcpCodec {
     }
     self.next_id = ids.iter().max().map_or(FIRST_PROMPT_ID, |max| (max + 1).max(FIRST_PROMPT_ID));
     self.outstanding = ids.iter().copied().collect();
-    self.undelivered = ids.iter().skip(1).copied().collect();
+    // The replayed answers take no delivery: `restore_undelivered` names the writes that still await one, because a
+    // write logged after an answer before the cursor must not be claimed by that answer.
     if cursor > 0 {
       self.replay_open = false;
     }
@@ -471,8 +486,8 @@ mod tests {
     codec.resume(&["4".to_string(), "5".to_string()], dir.path(), before.len() as u64).unwrap();
     assert_eq!(codec.next_id, 6, "ids continue after the largest logged id");
     // The answer to the initial prompt came before the checkpoint, after message 5 was written: it delivered message 5,
-    // and the process that wrote it projected that event.
-    assert!(codec.undelivered.is_empty(), "the earlier answer delivered the message");
+    // and the process that wrote it projected that event, so the chat records message 5 as delivered.
+    codec.restore_undelivered(&[]).unwrap();
     let last = codec.observe(&response(5, usage(20, 2, 0))).unwrap();
     assert_eq!(last.signals, vec![MidturnSignal::TurnEnded { succeeded: true }]);
     assert_eq!(
@@ -480,6 +495,24 @@ mod tests {
       30,
       "the answer before the checkpoint counts"
     );
+  }
+
+  #[test]
+  fn a_restart_delivers_a_write_the_chat_does_not_record_on_the_next_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    // The answer to request 4 came before the checkpoint and delivered request 5, which the chat records. Request 6 was
+    // logged after that answer, so the replay must not claim it.
+    let before = format!("{}\n", response(4, usage(10, 1, 0)));
+    std::fs::write(dir.path().join(RAW_LOG_NAME), &before).unwrap();
+
+    let session: SharedSession = Arc::new(Mutex::new(Some("session-1".to_string())));
+    let mut codec = AcpCodec::new(session);
+    codec
+      .resume(&["4".to_string(), "5".to_string(), "6".to_string()], dir.path(), before.len() as u64)
+      .unwrap();
+    codec.restore_undelivered(&["6".to_string()]).unwrap();
+    let answered = codec.observe(&response(5, usage(20, 2, 0))).unwrap();
+    assert_eq!(answered.signals, vec![MidturnSignal::Delivered(vec!["6".to_string()])]);
   }
 
   #[test]

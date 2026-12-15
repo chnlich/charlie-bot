@@ -542,12 +542,11 @@ pub trait BackendLifecycle: Send + Sync {
     Box::pin(async { Ok(()) })
   }
 
-  /// The launch arguments that turn on this backend's mid-turn input path for the turn, or an empty map when the
-  /// backend keeps stdin closed (`midturn_delivery.launch_kwargs`).
+  /// The launch arguments that turn on this backend's mid-turn input path for a Run of `run_kind`, or an empty map when
+  /// the backend keeps stdin closed or the Run takes no live input (`midturn_delivery.launch_kwargs`).
   fn midturn_launch_kwargs(
     &self,
     _meta: &SessionMetadata,
-    _turn: bool,
     _run_kind: RunKind,
     _run_id: Option<&str>,
   ) -> anyhow::Result<Map<String, Value>> {

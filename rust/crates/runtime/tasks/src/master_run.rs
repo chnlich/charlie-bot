@@ -24,7 +24,7 @@ use charliebot_services::backend::{
 use charliebot_services::hooks::FeatureContext;
 use charliebot_store::StoreError;
 use charliebot_store::metadata::{NATIVE_BACKEND, SessionMetadata, UtcDateTime};
-use charliebot_store::run_records::{CURSOR_NAME, MIDTURN_INPUT_FIFO_NAME, RAW_LOG_NAME, RunKind, STDERR_LOG_NAME};
+use charliebot_store::run_records::{CURSOR_NAME, RAW_LOG_NAME, RunKind, STDERR_LOG_NAME};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
@@ -651,12 +651,7 @@ impl RunProcess for TurnProcess<'_> {
           .collect();
         let built =
           backend_types::build_backend(Arc::clone(&self.features.hooks), &self.option, &self.item.cfg, launch_args)?;
-        // Only a run with a Run id takes mid-turn offers, so only its process is bound under that id.
-        if built.backend.midturn_run_id().is_some()
-          && let Some(state) = built.backend.midturn_state()
-        {
-          charliebot_services::midturn_delivery::bind_process(state);
-        }
+        crate::midturn_delivery::bind_launched(built.backend.as_ref());
         let runner = Arc::new(AgentRunner::new(&built.backend_type, built.backend, built.launch.clone()));
         self.was_built = true;
         let session_id = metadata.id.clone();
@@ -877,8 +872,15 @@ fn project_fresh_raw(
   raw_path: &Path,
   notices_only: bool,
 ) -> anyhow::Result<Vec<Value>> {
-  let translator =
-    crate::midturn_delivery::fresh_translate(features, cfg, Some(option), meta, run_id, raw_path.parent())?;
+  let translator = crate::midturn_delivery::fresh_translate(
+    features,
+    cfg,
+    Some(option),
+    meta,
+    RunKind::ManagerTurn,
+    run_id,
+    raw_path.parent(),
+  )?;
   let filter = notices_only.then(|| TypeLineFilter::new([event_types::ASSISTANT]));
   recovery::project_raw_file(raw_path, translator, filter.as_ref())
 }
@@ -1102,10 +1104,11 @@ pub(crate) fn build_fresh_translate(
   cfg: &CharlieBotConfig,
   option: Option<&BackendOption>,
   meta: &SessionMetadata,
+  run_kind: RunKind,
   run_id: &str,
   log_dir: &Path,
 ) -> anyhow::Result<FreshTranslate> {
-  crate::midturn_delivery::fresh_translate(features, cfg, option, meta, run_id, Some(log_dir))
+  crate::midturn_delivery::fresh_translate(features, cfg, option, meta, run_kind, run_id, Some(log_dir))
 }
 
 /// The conversation a re-attached turn runs on: the id the follow learned, the session's recorded id, or the id the
@@ -1168,8 +1171,15 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
   )
   .await?;
   let cursor_read = cursor::read_raw_cursor(&cursor_path);
-  let resumed =
-    crate::midturn_delivery::build_resumed_backend(&features, &cfg, &option, &resume_meta, &resume_run_id, &log_dir)?;
+  let resumed = crate::midturn_delivery::build_resumed_backend(
+    &features,
+    &cfg,
+    &option,
+    &resume_meta,
+    RunKind::ManagerTurn,
+    &resume_run_id,
+    &log_dir,
+  )?;
   let (mut translate_stream, midturn_state, input_fifo, midturn_run_id) = match resumed {
     Some(built) => {
       let state = built.backend.midturn_state();
@@ -1192,22 +1202,17 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
   }
   if let Some(state) = &midturn_state {
     state.settle_turn().await?;
-    if is_alive() && midturn_run_id.is_some() && state.turn_status().is_none() && input_fifo {
-      let fifo_path = log_dir.join(MIDTURN_INPUT_FIFO_NAME);
-      match charliebot_agents::transport::spawn::open_fifo_writer(&fifo_path) {
-        Ok(writer) => {
-          let alive_probe = Arc::clone(&is_alive);
-          state.reattach_stdin(Box::new(writer), Arc::new(move || !alive_probe())).await?;
-          charliebot_services::midturn_delivery::bind_process(Arc::clone(state));
-        }
-        Err(error) if !is_alive() => {
-          tracing::debug!(target: "charliebot_tasks", run_id = %resume_run_id, error = %error, "master_cc_resume_fifo_exited");
-        }
-        Err(error) => {
-          return Err(error).with_context(|| format!("reopening mid-turn input pipe {}", fifo_path.display()));
-        }
-      }
-    }
+    let delivered =
+      crate::midturn_delivery::delivered_input_ids(&features.store.load_all_facts(&session_id)?, &resume_run_id);
+    crate::midturn_delivery::reattach_resumed(
+      state,
+      input_fifo,
+      midturn_run_id.as_deref(),
+      &delivered,
+      &log_dir,
+      &is_alive,
+    )
+    .await?;
   }
   let stopped_after_turn =
     Arc::new(AtomicBool::new(input_fifo && midturn_state.as_ref().is_some_and(|state| state.turn_status().is_some())));
@@ -1350,7 +1355,15 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
   } else {
     let mut events = stream_events.lock().expect("resume event mutex is not poisoned").clone();
     // Replay from the start of the stored stream to preserve completion and manual-compaction evidence.
-    let translate_scan = build_fresh_translate(&features, &cfg, Some(&option), &resume_meta, &resume_run_id, &log_dir)?;
+    let translate_scan = build_fresh_translate(
+      &features,
+      &cfg,
+      Some(&option),
+      &resume_meta,
+      RunKind::ManagerTurn,
+      &resume_run_id,
+      &log_dir,
+    )?;
     let scanned = recovery::scan_result_exit(&raw_path, translate_scan);
     match scanned {
       Ok((projected, _, code)) => {

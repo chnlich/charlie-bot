@@ -1597,7 +1597,8 @@ pub async fn repair_end_metadata(
       .await?
       .with_context(|| format!("run {} repairs end metadata but session {session_id} has no metadata", run.id))?;
     let log_dir = raw_path.parent().context("run raw log has no parent directory")?;
-    let translate = master_run::build_fresh_translate(&adapter.features, &cfg, Some(&option), &meta, &run.id, log_dir)?;
+    let translate =
+      master_run::build_fresh_translate(&adapter.features, &cfg, Some(&option), &meta, run.kind, &run.id, log_dir)?;
     let (_, _, scanned) = transport_recovery::scan_result_exit(&raw_path, translate)?;
     exit_code = scanned;
   }

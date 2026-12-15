@@ -394,7 +394,25 @@ impl TaskExecutionAdapter {
         (-1, error.to_string())
       }
     };
-    let durable = self.finalize_worker_run(meta, run, option, exit_code, &error_text, ended_at).await?;
+    // The finish claims the inputs the live process delivered before the terminal fact is written, because a claim after
+    // it is refused. The Run's live-input state is released once its end is recorded, on every path.
+    let finished: anyhow::Result<_> = async {
+      let facts = self.features.store.load_all_facts(&meta.id)?;
+      let delivered = crate::midturn_delivery::delivered_input_ids(&facts, &run.id);
+      crate::midturn_delivery::claim_finish_inputs(
+        self.dispatch.as_ref(),
+        meta,
+        &run.id,
+        run.kind,
+        delivered,
+        exit_code == 0,
+      )
+      .await?;
+      self.finalize_worker_run(meta, run, option, exit_code, &error_text, ended_at).await
+    }
+    .await;
+    charliebot_services::midturn_delivery::release_run(&run.id);
+    let durable = finished?;
     let fresh = self
       .features
       .store

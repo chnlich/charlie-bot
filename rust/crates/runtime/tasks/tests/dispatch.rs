@@ -1114,6 +1114,7 @@ async fn manager_finish_claims_only_echoed_pending_user_ids() {
     harness.dispatcher.as_ref(),
     &manager,
     run_id,
+    RunKind::ManagerTurn,
     delivered,
     true,
   )
@@ -1151,6 +1152,78 @@ async fn manager_finish_claims_only_echoed_pending_user_ids() {
     .map(|event| event["id"].as_str().unwrap().to_string())
     .collect::<std::collections::HashSet<_>>();
   assert_eq!(pending_ids, [queued_id, agent_id].into_iter().collect());
+}
+
+/// A worker's work run takes a message the user sends while it runs. The finish claims that message once, and the
+/// worker starts no run for it afterwards.
+#[tokio::test]
+async fn worker_finish_claims_its_delivered_message_once_and_starts_no_run() {
+  let harness = Harness::new();
+  let worker = harness.create_task("worker", None, TaskProfile::Worker, "Worker").await;
+  let initial = harness
+    .dispatcher
+    .admit_input(&worker.id, event_types::USER, "Initial", "user", json!({"input_id":"initial"}))
+    .await
+    .unwrap();
+  let run_id = "42400222-2222-3333-4444-555555555555";
+  let guard = harness.store.control_lock().await;
+  harness
+    .store
+    .register_run_locked(
+      &guard,
+      &worker.id,
+      RunRecord { kind: RunKind::Work, ..dispatch_support::new_run(&worker.id, run_id) },
+      None,
+    )
+    .await
+    .unwrap();
+  let batch = harness.dispatcher.claim_input_batch_locked(&guard, &worker.id, run_id, None).unwrap();
+  drop(guard);
+  let initial_id = initial["id"].as_str().unwrap().to_string();
+  assert_eq!(batch, [initial_id.as_str()]);
+  harness.store.record_launch(&worker.id, run_id, 424_002, "1-424001").await.unwrap();
+
+  let mid_run = harness
+    .dispatcher
+    .admit_input(&worker.id, event_types::USER, "Mid-run", "user", json!({"input_id":"mid-run"}))
+    .await
+    .unwrap();
+  let mid_run_id = mid_run["id"].as_str().unwrap().to_string();
+  // The live Run took the message into its work, and the runtime recorded that delivery.
+  harness
+    .store
+    .append_chat_event(
+      &worker.id,
+      json!({"type": event_types::INPUT_DELIVERED, event_types::INPUT_EVENT_ID: mid_run_id, "run_id": run_id}),
+    )
+    .await
+    .unwrap();
+  let facts = harness.store.load_all_facts(&worker.id).unwrap();
+  let delivered = charliebot_tasks::midturn_delivery::delivered_input_ids(&facts, run_id);
+  let claimed = charliebot_tasks::midturn_delivery::claim_finish_inputs(
+    harness.dispatcher.as_ref(),
+    &worker,
+    run_id,
+    RunKind::Work,
+    delivered,
+    true,
+  )
+  .await
+  .unwrap();
+  assert_eq!(claimed, [mid_run_id.as_str()]);
+
+  let mut outcome = RunOutcome::new(RunOutcomeKind::Success);
+  outcome.exit_code = Some(0);
+  harness.dispatcher.finish_run(&worker.id, run_id, outcome).await.unwrap();
+  let updated = harness.store.read_run_sync(&worker.id, run_id).unwrap().expect("the run is registered");
+  assert_eq!(updated.input_event_ids, [initial_id, mid_run_id]);
+  assert!(harness.dispatcher.pending_inputs(&worker.id).unwrap().is_empty());
+  harness.dispatcher.dispatch_pending(&worker.id).await.unwrap();
+  assert_eq!(
+    harness.store.list_run_records_sync(&worker.id).unwrap().len(),
+    1,
+    "no run starts for the handled message"
+  );
 }
 
 // The case covers the session kind and the later input's type; a thread session keeps queueing,

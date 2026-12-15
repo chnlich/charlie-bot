@@ -1,25 +1,27 @@
-//! The dispatcher half of live user-message delivery for web manager turns.
+//! The dispatcher half of live user-message delivery for manager turns and worker work runs.
 //!
 //! The delivery state lives in the runtime (`charliebot_services::midturn_delivery`), and each backend writes into it
 //! through its codec. This module offers the pending inputs to the live Run, records the acknowledgements on the
 //! manager item, and claims the inputs the Run delivered, as its persisted `input_delivered` events name them, at the
-//! finish.
+//! finish. It also binds a launched or reattached process to its Run, so the dispatcher can reach it.
 
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
+use anyhow::Context;
 use charliebot_agents::backend_types::{self, BuiltBackend};
+use charliebot_agents::transport::spawn::open_fifo_writer;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types;
 use charliebot_core::text_repr::field_text;
 use charliebot_services::backend::{AgentBackend, LaunchArgs};
 use charliebot_services::hooks::FeatureContext;
-use charliebot_services::midturn_delivery::{is_gated_turn, offer as offer_write};
+use charliebot_services::midturn_delivery::{DeliveryState, bind_process, is_gated_run, offer as offer_write};
 use charliebot_store::ChatEvent;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::SessionMetadata;
-use charliebot_store::run_records::{RunKind, RunRecord};
+use charliebot_store::run_records::{MIDTURN_INPUT_FIFO_NAME, RunKind, RunRecord};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value};
 
@@ -32,14 +34,74 @@ pub use charliebot_services::midturn_delivery::is_manager_session;
 /// One fresh whole-file translator: the mutable event projection of one raw-log scan.
 pub type FreshTranslate = Box<dyn FnMut(Value) -> anyhow::Result<Vec<Value>> + Send>;
 
-/// Write each eligible pending web-user event once to the live Run (`midturn_delivery.offer`).
+/// The launch arguments that give a Run's backend its live-input state, from its backend type's lifecycle
+/// (`midturn_launch_kwargs`). An empty map for a type no package registered: it has no live-input path, and the build
+/// reports the type.
+pub fn live_input_kwargs(
+  features: &FeatureContext,
+  backend_type: &str,
+  meta: &SessionMetadata,
+  run_kind: RunKind,
+  run_id: &str,
+) -> anyhow::Result<Map<String, Value>> {
+  match features.hooks.lifecycle_for(backend_type) {
+    Ok(lifecycle) => lifecycle.midturn_launch_kwargs(meta, run_kind, Some(run_id)),
+    Err(_) => Ok(Map::new()),
+  }
+}
+
+/// Binds a launched process's live-input state under its Run id, so the dispatcher can offer it inputs. A backend
+/// launched without a Run id takes no offers, so its process stays unbound.
+pub fn bind_launched(backend: &dyn AgentBackend) {
+  if backend.midturn_run_id().is_none() {
+    return;
+  }
+  if let Some(state) = backend.midturn_state() {
+    bind_process(state);
+  }
+}
+
+/// Reattaches the live input pipe that a server restart left open, while the Run's process still runs, and binds the
+/// process. A Run with no Run id, a turn that already ended, a backend without an input pipe, or a process that has
+/// exited keeps its input for the next run. `midturn_run_id` is the id the backend names for the Run. `delivered` holds
+/// the input ids the session chat records as delivered to this Run (`delivered_input_ids`); the writes it does not
+/// hold still await their delivery.
+pub async fn reattach_resumed(
+  state: &Arc<DeliveryState>,
+  input_fifo: bool,
+  midturn_run_id: Option<&str>,
+  delivered: &HashSet<String>,
+  log_dir: &Path,
+  is_alive: &Arc<dyn Fn() -> bool + Send + Sync>,
+) -> anyhow::Result<()> {
+  if !(is_alive() && midturn_run_id.is_some() && state.turn_status().is_none() && input_fifo) {
+    return Ok(());
+  }
+  state.restore_delivered(delivered)?;
+  let fifo_path = log_dir.join(MIDTURN_INPUT_FIFO_NAME);
+  match open_fifo_writer(&fifo_path) {
+    Ok(writer) => {
+      let alive_probe = Arc::clone(is_alive);
+      state.reattach_stdin(Box::new(writer), Arc::new(move || !alive_probe())).await?;
+      bind_process(Arc::clone(state));
+      Ok(())
+    }
+    Err(error) if !is_alive() => {
+      tracing::debug!(target: "charliebot_tasks", ?midturn_run_id, error = %error, "resume_fifo_exited");
+      Ok(())
+    }
+    Err(error) => Err(error).with_context(|| format!("reopening mid-turn input pipe {}", fifo_path.display())),
+  }
+}
+
+/// Write each eligible pending user event once to the live Run (`midturn_delivery.offer`).
 pub async fn offer(
   features: &FeatureContext,
   meta: &SessionMetadata,
   run: &RunRecord,
   pending: &[ChatEvent],
 ) -> anyhow::Result<Vec<String>> {
-  if !is_gated_turn(meta, run.kind == RunKind::ManagerTurn, run.kind) {
+  if !is_gated_run(meta, run.kind) {
     return Ok(Vec::new());
   }
   let mut inputs = Vec::new();
@@ -89,7 +151,8 @@ pub fn record_ack(user_event_ids: &mut Vec<String>, item_run_id: &str, event: &V
 
 /// The dispatcher operation that binds delivered inputs to a Run.
 pub trait ClaimEchoedInputs: Send + Sync {
-  /// Append the still-pending USER events that the launched manager Run echoed.
+  /// Append the still-pending USER events that the launched Run echoed. The caller decides which Runs take input
+  /// (`claim_finish_inputs`).
   fn claim_echoed_user_inputs<'a>(
     &'a self,
     session_id: &'a str,
@@ -109,15 +172,17 @@ pub fn delivered_input_ids(facts: &[ChatEvent], run_id: &str) -> HashSet<String>
     .collect()
 }
 
-/// Claim only pending user events whose ids the successful Run delivered (`claim_finish_inputs`).
+/// Claim only pending user events whose ids the successful Run delivered (`claim_finish_inputs`). A Run that takes no
+/// live input claims nothing.
 pub async fn claim_finish_inputs(
   dispatcher: &dyn ClaimEchoedInputs,
   meta: &SessionMetadata,
   run_id: &str,
+  run_kind: RunKind,
   delivered: HashSet<String>,
   successful: bool,
 ) -> anyhow::Result<Vec<String>> {
-  if !is_gated_turn(meta, true, RunKind::ManagerTurn) || !successful || delivered.is_empty() {
+  if !is_gated_run(meta, run_kind) || !successful || delivered.is_empty() {
     return Ok(Vec::new());
   }
   dispatcher.claim_echoed_user_inputs(&meta.id, run_id, &delivered).await
@@ -133,24 +198,18 @@ pub fn translator_from_backend(backend: &dyn AgentBackend, log_dir: Option<&Path
   Ok(Box::new(move |event| translator.translate(event)))
 }
 
-/// Builds and resumes a manager Run's backend for post-restart follow, returning `None` when the backend cannot be
-/// constructed.
+/// Builds and resumes a Run's backend for post-restart follow, returning `None` when the backend cannot be constructed.
 pub fn build_resumed_backend(
   features: &FeatureContext,
   cfg: &CharlieBotConfig,
   option: &BackendOption,
   meta: &SessionMetadata,
+  run_kind: RunKind,
   run_id: &str,
   log_dir: &Path,
 ) -> anyhow::Result<Option<BuiltBackend>> {
-  let launch = match features.hooks.lifecycle_for(&option.backend_type) {
-    Ok(lifecycle) => {
-      let backend_kwargs = lifecycle.midturn_launch_kwargs(meta, true, RunKind::ManagerTurn, Some(run_id))?;
-      LaunchArgs { backend_kwargs, log_dir: Some(log_dir.to_path_buf()), ..LaunchArgs::default() }
-    }
-    // A type no package registered has no lifecycle and no mid-turn input path; the build below reports it.
-    Err(_) => LaunchArgs { log_dir: Some(log_dir.to_path_buf()), ..LaunchArgs::default() },
-  };
+  let backend_kwargs = live_input_kwargs(features, &option.backend_type, meta, run_kind, run_id)?;
+  let launch = LaunchArgs { backend_kwargs, log_dir: Some(log_dir.to_path_buf()), ..LaunchArgs::default() };
   match backend_types::build_backend(Arc::clone(&features.hooks), option, cfg, launch) {
     Ok(built) => {
       if let Some(state) = built.backend.midturn_state() {
@@ -168,28 +227,23 @@ pub fn build_resumed_backend(
 
 /// Build the fresh raw-log translator used to follow or reconcile one Run (`midturn_delivery.fresh_translate`).
 ///
-/// Stateful translates require one instance per scan. A gated web manager turn's replay lines need the gated backend's
-/// translator, so the launch carries the mid-turn kwargs its lifecycle returns. A build failure passes each raw event
-/// through unchanged, the same way the worker side's reconcile translate does — never a crash of the follow.
+/// Stateful translates require one instance per scan. A gated Run's replay lines need the gated backend's translator, so
+/// the launch carries the mid-turn kwargs its lifecycle returns. A build failure passes each raw event through
+/// unchanged, the same way the worker side's reconcile translate does — never a crash of the follow.
 pub fn fresh_translate(
   features: &FeatureContext,
   cfg: &CharlieBotConfig,
   option: Option<&BackendOption>,
   meta: &SessionMetadata,
+  run_kind: RunKind,
   run_id: &str,
   log_dir: Option<&Path>,
 ) -> anyhow::Result<FreshTranslate> {
   let Some(option) = option else {
     return Ok(Box::new(|event| Ok(vec![event])));
   };
-  let launch = match features.hooks.lifecycle_for(&option.backend_type) {
-    Ok(lifecycle) => {
-      let backend_kwargs = lifecycle.midturn_launch_kwargs(meta, true, RunKind::ManagerTurn, Some(run_id))?;
-      LaunchArgs { backend_kwargs, log_dir: log_dir.map(Path::to_path_buf), ..LaunchArgs::default() }
-    }
-    // A type no package registered has no lifecycle and no mid-turn input path; the build below reports it.
-    Err(_) => LaunchArgs::default(),
-  };
+  let backend_kwargs = live_input_kwargs(features, &option.backend_type, meta, run_kind, run_id)?;
+  let launch = LaunchArgs { backend_kwargs, log_dir: log_dir.map(Path::to_path_buf), ..LaunchArgs::default() };
   match backend_types::build_backend(Arc::clone(&features.hooks), option, cfg, launch) {
     Ok(built) => translator_from_backend(built.backend.as_ref(), log_dir),
     Err(error) => {
@@ -402,6 +456,150 @@ mod tests {
       written_lines,
       "the late message stays queued"
     );
+    claude_midturn::release_run(run_id);
+  }
+
+  /// A stdin whose every write fails, as a pipe does once its reader has gone.
+  struct BrokenStdin;
+
+  impl AsyncWrite for BrokenStdin {
+    fn poll_write(
+      self: std::pin::Pin<&mut Self>,
+      _cx: &mut std::task::Context<'_>,
+      _buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+      std::task::Poll::Ready(Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "synthetic broken pipe")))
+    }
+
+    fn poll_flush(
+      self: std::pin::Pin<&mut Self>,
+      _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+      std::task::Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(
+      self: std::pin::Pin<&mut Self>,
+      _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+      std::task::Poll::Ready(Ok(()))
+    }
+  }
+
+  /// A worker that a synthetic manager dispatched, whose Claude run the tests bind.
+  async fn worker_session(features: &FeatureContext, request_id: &str) -> SessionMetadata {
+    let parent_request = format!("{request_id}-parent");
+    let parent =
+      test_fixtures::manager_session(features, &parent_request, "fable", None, &format!("claude-{parent_request}"))
+        .await;
+    test_fixtures::dispatched_worker_session(features, &parent.id, request_id, request_id, "/synthetic/worker-checkout")
+      .await
+  }
+
+  fn worker_features(checkout: &Path) -> Arc<FeatureContext> {
+    test_fixtures::features_with(checkout, checkout, &test_fixtures::claude_config(None), |hooks| {
+      charliebot_backends::drivers::claude_code::register(hooks).map(|_| ())
+    })
+  }
+
+  /// A worker's work run takes a user message while it runs, and an agent message or a review run takes none. A run
+  /// that ended takes nothing, so its message waits for the next run.
+  #[tokio::test]
+  async fn a_worker_work_run_takes_a_user_message_while_it_runs() {
+    let home = tempfile::tempdir().unwrap();
+    let checkout = home.path().join("home");
+    let features = worker_features(&checkout);
+    let worker = worker_session(&features, "worker-midturn").await;
+    let run_id = "11111111-2222-3333-4444-555555555561";
+    let (recorded, state) = bind_gated_run(&features, home.path(), run_id).await;
+    let work = test_fixtures::run_record(&worker.id, run_id, RunKind::Work);
+    let review = test_fixtures::run_record(&worker.id, run_id, RunKind::Review);
+    let agent_event =
+      ChatEvent::from(json!({"id": "w-agent", "type": event_types::AGENT_MESSAGE, "content": "Agent note."}));
+
+    let written =
+      offer(&features, &worker, &work, &[user_message("w-user", "Use the new label."), agent_event]).await.unwrap();
+    assert_eq!(written, ["w-user"]);
+    // The web-reply preamble labels manager messages only; a worker's message is its bare text, as its queued input is.
+    assert_eq!(received_texts(&recorded), ["Use the new label."]);
+    assert_eq!(
+      offer(&features, &worker, &review, &[user_message("w-review", "Not for review.")]).await.unwrap(),
+      Vec::<String>::new()
+    );
+
+    state.observe(&json!({"type": "result"})).unwrap();
+    state.settle_turn().await.unwrap();
+    assert_eq!(
+      offer(&features, &worker, &work, &[user_message("w-late", "After the turn.")]).await.unwrap(),
+      Vec::<String>::new(),
+      "a message after the turn ended waits for the next run"
+    );
+    claude_midturn::release_run(run_id);
+    assert_eq!(
+      offer(&features, &worker, &work, &[user_message("w-ended", "After the run.")]).await.unwrap(),
+      Vec::<String>::new(),
+      "a released run takes nothing"
+    );
+  }
+
+  /// A restarted worker run restores its input ledger from its input log, so a message it already took is not written
+  /// again, and a message that arrives after the restart is written once.
+  #[tokio::test]
+  async fn a_restarted_worker_run_does_not_write_a_message_twice() {
+    let home = tempfile::tempdir().unwrap();
+    let checkout = home.path().join("home");
+    let features = worker_features(&checkout);
+    let cfg = features.config.get().unwrap();
+    let option = cfg.get_backend_option("fable").unwrap().clone();
+    let worker = worker_session(&features, "worker-restart").await;
+    let run_id = "11111111-2222-3333-4444-555555555562";
+    let (_recorded, _state) = bind_gated_run(&features, home.path(), run_id).await;
+    let work = test_fixtures::run_record(&worker.id, run_id, RunKind::Work);
+    assert_eq!(offer(&features, &worker, &work, &[user_message("w-1", "First.")]).await.unwrap(), ["w-1"]);
+    claude_midturn::release_run(run_id);
+
+    // The restarted server builds the run's backend from the same live-input launch and reattaches its input pipe.
+    let log_dir = home.path().join("run");
+    let resumed = build_resumed_backend(&features, &cfg, &option, &worker, RunKind::Work, run_id, &log_dir)
+      .unwrap()
+      .expect("the Claude backend builds");
+    let state = resumed.backend.midturn_state().expect("a gated Claude run has delivery state");
+    let recorded = Arc::new(Mutex::new(Vec::<u8>::new()));
+    state.reattach_stdin(Box::new(RecordingStdin(Arc::clone(&recorded))), Arc::new(|| false)).await.unwrap();
+    claude_midturn::bind_process(Arc::clone(&state));
+
+    let written =
+      offer(&features, &worker, &work, &[user_message("w-1", "First."), user_message("w-2", "Second.")]).await.unwrap();
+    assert_eq!(written, ["w-2"]);
+    let bytes = recorded.lock().expect("recording stdin mutex is not poisoned").clone();
+    let lines = String::from_utf8(bytes).unwrap();
+    assert_eq!(lines.lines().count(), 1, "{lines}");
+    assert!(lines.contains(r#""content":"Second.""#), "{lines}");
+    claude_midturn::release_run(run_id);
+  }
+
+  /// A write that fails is an error, and the message is not reported as delivered: the echo of a delivery is the only
+  /// record of one.
+  #[tokio::test]
+  async fn a_failed_write_is_an_error_and_no_delivery_is_recorded() {
+    let home = tempfile::tempdir().unwrap();
+    let checkout = home.path().join("home");
+    let features = worker_features(&checkout);
+    let cfg = features.config.get().unwrap();
+    let option = cfg.get_backend_option("fable").unwrap().clone();
+    let worker = worker_session(&features, "worker-failed-write").await;
+    let run_id = "11111111-2222-3333-4444-555555555563";
+    let log_dir = home.path().join("run");
+    std::fs::create_dir_all(&log_dir).unwrap();
+    let built = build_resumed_backend(&features, &cfg, &option, &worker, RunKind::Work, run_id, &log_dir)
+      .unwrap()
+      .expect("the Claude backend builds");
+    let state = built.backend.midturn_state().expect("a gated Claude run has delivery state");
+    state.reattach_stdin(Box::new(BrokenStdin), Arc::new(|| false)).await.unwrap();
+    claude_midturn::bind_process(Arc::clone(&state));
+    let work = test_fixtures::run_record(&worker.id, run_id, RunKind::Work);
+
+    assert!(offer(&features, &worker, &work, &[user_message("w-1", "Lost pipe.")]).await.is_err());
     claude_midturn::release_run(run_id);
   }
 

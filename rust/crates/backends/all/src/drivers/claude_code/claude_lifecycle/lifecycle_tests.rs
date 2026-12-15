@@ -782,6 +782,27 @@ fn pooled_relay_turn_uses_the_same_midturn_launch_arguments() {
   assert_eq!(relay.backend_kwargs["midturn_run_id"], json!(run_id));
 }
 
+/// A worker's work run takes the stream-json input path a manager turn takes, and its review run keeps the plain-text
+/// stdin path.
+#[test]
+fn a_worker_work_run_takes_the_live_input_path_and_a_review_run_does_not() {
+  let root = tempfile::tempdir().unwrap();
+  let fixture = owners(&root.path().join("home"), &[]);
+  let mut ctx = context(Arc::clone(&fixture.cfg), LaunchKind::Task, None, None, None);
+  *ctx.session_meta.lock().expect("launch metadata mutex is not poisoned") =
+    SessionMetadata::new("worker", "Worker", TaskProfile::Worker);
+  let run_id = ctx.run_id.clone().unwrap();
+
+  let work = launch_kwargs(&ctx, true).unwrap();
+  assert_eq!(work["midturn_delivery"], json!(true));
+  assert_eq!(work["midturn_run_id"], json!(run_id));
+
+  ctx.run_kind = RunKind::Review;
+  let review = launch_kwargs(&ctx, true).unwrap();
+  assert!(!review.contains_key("midturn_delivery"), "{review:?}");
+  assert!(!review.contains_key("midturn_run_id"), "{review:?}");
+}
+
 /// A thread turn takes the stream-json input path a web turn takes, so a message sent during the turn reaches it.
 #[tokio::test]
 async fn thread_turn_takes_the_stream_json_input_path_like_a_web_turn() {

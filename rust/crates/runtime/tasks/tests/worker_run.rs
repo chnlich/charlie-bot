@@ -349,8 +349,8 @@ async fn bare_branch_base_behind_starts_from_origin_tip() -> anyhow::Result<()> 
   Ok(())
 }
 
-/// A work run dispatched from another task's branch starts at that branch's tip, and the run records main as its landing
-/// base: the task branch is only the start point.
+/// A work run dispatched from another task's branch starts at that branch's tip, and the run records the landing
+/// base of the task that owns the branch: the task branch is only the start point.
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_work_run_from_a_task_branch_starts_there_and_lands_on_main() -> anyhow::Result<()> {
@@ -359,6 +359,7 @@ async fn a_work_run_from_a_task_branch_starts_there_and_lands_on_main() -> anyho
   let stack = scripted_stack(&scripts).await?;
   let (repo, origin) = init_repo_with_origin(dir.path())?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  seed_task_owner(&stack, &manager.id, &repo, TASK_BRANCH, "origin/main").await?;
   let mut task = implement_task(&repo, "## Goal\n\ncontinue the task branch\n");
   task.base_branch = Some(TASK_BRANCH.to_string());
   let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(task)).await?;
@@ -375,6 +376,125 @@ async fn a_work_run_from_a_task_branch_starts_there_and_lands_on_main() -> anyho
   assert_eq!(work.base_branch.as_deref(), Some("origin/main"), "the landing base is the default branch");
   settle_until(|| Ok(!stack.run_ids_of_kind(&manager.id, RunKind::ManagerTurn)?.is_empty())).await?;
   settle_node(&stack, &manager.id).await?;
+  Ok(())
+}
+
+/// A task branch that is itself a continuation of `TASK_BRANCH`: a continuation of it starts here, and its owner's spec
+/// names `TASK_BRANCH` as its base.
+const MIDDLE_BRANCH: &str = "charliebot/task-1797031000-6b1f0c2d";
+
+/// A task session whose work run owns `branch`: the run carries the branch name and an id that starts with the branch's
+/// tag, and the session's task spec names `task_base`, the base that the owner lands on. The landing lookup reads only
+/// those facts. Returns the owner session's id.
+async fn seed_task_owner(
+  stack: &Stack,
+  manager: &str,
+  repo: &Path,
+  branch: &str,
+  task_base: &str,
+) -> anyhow::Result<String> {
+  let goal = "## Goal\n\nthe owner of the task branch\n";
+  let tag = branch.rsplit('-').next().expect("a task branch name ends in its run id tag");
+  let task = TaskSpec { base_branch: Some(task_base.to_string()), ..implement_task(repo, goal) };
+  let owner = stack.node(&format!("owner-{tag}"), Some(manager), TaskProfile::Worker, Some(task)).await?;
+  let run_id = format!("{tag}-owner-run");
+  let run =
+    RunRecord { base_branch: None, branch_name: Some(branch.to_string()), ..work_run(&owner.id, &run_id, Some(repo)) };
+  register_run(stack, run, goal).await?;
+  Ok(owner.id)
+}
+
+/// A continuation under `manager` whose task starts from `base`, with one work run that launches and ends. Returns the
+/// run's terminal outcome and its record.
+async fn run_continuation(
+  stack: &Stack,
+  manager: &str,
+  repo: &Path,
+  base: &str,
+) -> anyhow::Result<(RunOutcomeKind, RunRecord)> {
+  let goal = "## Goal\n\ncontinue the task branch\n";
+  let mut task = implement_task(repo, goal);
+  task.base_branch = Some(base.to_string());
+  let worker = stack.node("w", Some(manager), TaskProfile::Worker, Some(task)).await?;
+  let run = RunRecord { base_branch: None, ..work_run(&worker.id, "run-work", Some(repo)) };
+  register_run(stack, run, goal).await?;
+  stack.adapter.launch(&worker.id, "run-work")?;
+  let outcome = stack.wait_terminal(&worker.id, "run-work").await?;
+  let record = stack.store().read_run_sync(&worker.id, "run-work")?.expect("the run is recorded");
+  settle_until(|| Ok(!stack.run_ids_of_kind(manager, RunKind::ManagerTurn)?.is_empty())).await?;
+  settle_node(stack, manager).await?;
+  Ok((outcome, record))
+}
+
+/// A continuation starts at its task branch's tip and lands on the base of the task that owns the branch, which is not
+/// the repository's default branch.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_continuation_lands_on_the_base_of_the_task_that_owns_its_branch() -> anyhow::Result<()> {
+  let dir = tempfile::tempdir()?;
+  let scripts = Scripts::new(vec![result_script("implemented")]);
+  let stack = scripted_stack(&scripts).await?;
+  let (repo, origin) = init_repo_with_origin(dir.path())?;
+  synthetic_git(&repo, &["push", "-q", "origin", "main:refs/heads/release"])?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  seed_task_owner(&stack, &manager.id, &repo, TASK_BRANCH, "origin/release").await?;
+  let task_tip = push_task_branch(dir.path(), &origin, TASK_BRANCH, "task-extra.txt")?;
+
+  let (outcome, work) = run_continuation(&stack, &manager.id, &repo, TASK_BRANCH).await?;
+  assert_eq!(outcome, RunOutcomeKind::Success);
+  let worktree = work.worktree_path.clone().expect("a repository work Run has a worktree");
+  assert_eq!(synthetic_git(Path::new(&worktree), &["rev-parse", "HEAD"])?, task_tip, "the work starts at the task tip");
+  assert_eq!(work.base_branch.as_deref(), Some("origin/release"), "the landing base is the owner's base, not main");
+  Ok(())
+}
+
+/// A continuation of a continuation lands on the base of the root task: each owner's spec names the branch it
+/// continues, and the lookup follows that chain under the same dispatcher.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_continuation_of_a_continuation_lands_on_the_base_of_the_root_task() -> anyhow::Result<()> {
+  let dir = tempfile::tempdir()?;
+  let scripts = Scripts::new(vec![result_script("implemented")]);
+  let stack = scripted_stack(&scripts).await?;
+  let (repo, origin) = init_repo_with_origin(dir.path())?;
+  synthetic_git(&repo, &["push", "-q", "origin", "main:refs/heads/release"])?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  seed_task_owner(&stack, &manager.id, &repo, TASK_BRANCH, "origin/release").await?;
+  seed_task_owner(&stack, &manager.id, &repo, MIDDLE_BRANCH, TASK_BRANCH).await?;
+  let middle = dir.path().join("middle");
+  std::fs::create_dir_all(&middle)?;
+  let middle_tip = push_task_branch(&middle, &origin, MIDDLE_BRANCH, "middle-extra.txt")?;
+
+  let (outcome, work) = run_continuation(&stack, &manager.id, &repo, MIDDLE_BRANCH).await?;
+  assert_eq!(outcome, RunOutcomeKind::Success);
+  let worktree = work.worktree_path.clone().expect("a repository work Run has a worktree");
+  assert_eq!(
+    synthetic_git(Path::new(&worktree), &["rev-parse", "HEAD"])?,
+    middle_tip,
+    "the work starts at its start tip"
+  );
+  assert_eq!(work.base_branch.as_deref(), Some("origin/release"), "the landing base is the root task's base, not main");
+  Ok(())
+}
+
+/// A continuation whose task branch has no owner record is refused at its preparation: the run fails before any
+/// worktree exists, and its error names the missing base and how to give it.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_continuation_of_a_branch_with_no_owner_record_is_refused() -> anyhow::Result<()> {
+  let dir = tempfile::tempdir()?;
+  let scripts = Scripts::new(vec![result_script("implemented")]);
+  let stack = scripted_stack(&scripts).await?;
+  let (repo, origin) = init_repo_with_origin(dir.path())?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  push_task_branch(dir.path(), &origin, TASK_BRANCH, "task-extra.txt")?;
+
+  let (outcome, work) = run_continuation(&stack, &manager.id, &repo, TASK_BRANCH).await?;
+  assert_eq!(outcome, RunOutcomeKind::Failed);
+  assert!(work.worktree_path.is_none(), "no worktree is prepared: {work:?}");
+  let error = error_text(&stack, &work.session_id, "run-work")?;
+  assert!(error.contains(&format!("the landing base of task branch {TASK_BRANCH} is unknown")), "{error}");
+  assert!(error.contains("--base-branch"), "the error names how to give the base: {error}");
   Ok(())
 }
 

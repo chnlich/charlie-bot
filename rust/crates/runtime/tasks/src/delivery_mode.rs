@@ -17,8 +17,8 @@
 //! through `of_task`, which treats every spec that does not declare `branch` on a repo implement task as a landing.
 //! The work run's start checks that an implement task's landing base is a branch origin holds
 //! (`require_published_base`), because every landing fetches `origin/<landing base>` before it can publish or land
-//! anything. A task branch start is a start point only: its work lands on the default branch, so only another base is
-//! judged.
+//! anything. A task branch start is a start point only: its work lands on its owner's base
+//! (`work_branch::landing_base`), which the owner's own start judged, so only another base is judged.
 
 use charliebot_core::git::strip_remote_ref;
 use charliebot_store::metadata::{TaskSpec, TaskType};

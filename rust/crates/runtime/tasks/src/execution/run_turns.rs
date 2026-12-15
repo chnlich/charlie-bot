@@ -634,9 +634,10 @@ impl TaskExecutionAdapter {
     let worktree_path = worktree_root.join(git::git_worktree_dir_name(&branch_name));
     let resolution = git::resolve_base_branch(repo_path, &base_branch, remote_tip.as_deref()).await?;
     // The record names the landing base. The start point is the requested base, which the worktree is cut from and
-    // which the returned value keeps for the worker's prompt. A task branch start lands on the default branch, which
-    // origin holds, so only another landing base is judged for publication.
-    let landing_base = work_branch::land_base(repo_path, &base_branch).await?;
+    // which the returned value keeps for the worker's prompt. A task branch start lands on its owner's base, which the
+    // owner's own preparation judged for publication, so only another landing base is judged here.
+    let landing_base =
+      work_branch::landing_base(&self.features.store, repo_path, meta.task_parent_id.as_deref(), &base_branch).await?;
     let landing_published = landing_base != base_branch || resolution.published;
     // Judged before the worktree exists: a landing base that origin lacks would fail the review's landing after the
     // whole work.

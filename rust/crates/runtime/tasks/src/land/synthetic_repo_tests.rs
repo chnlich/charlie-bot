@@ -2324,6 +2324,22 @@ async fn a_task_dispatched_from_another_task_branch_lands_inherited_and_own_comm
   assert!(files.contains(&"task-extra.txt"), "main holds the inherited task-branch file: {files:?}");
 }
 
+const SESSION_TASK_BRANCH_RECORD: &str = "00000000-0000-4000-8000-000000000044";
+
+/// A record that names a task branch as its landing base holds the start point, not a landing base, so the landing
+/// refuses it rather than write the task branch.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_landing_whose_record_names_a_task_branch_as_its_base_is_refused() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, work, _sha) = continuation_of_a_task_branch(root.path()).await;
+  let repo = root.path().join("repo");
+  write_session_records(&home, SESSION_TASK_BRANCH_RECORD, &repo, &work, CONTINUATION_BRANCH, TASK_BRANCH, TASK_BRANCH);
+  let error = TaskLanding::load(&home, SESSION_TASK_BRANCH_RECORD).await.err().expect("the landing is refused");
+  let message = format!("{error:#}");
+  assert!(message.contains(&format!("records task branch {TASK_BRANCH} as its landing base")), "{message}");
+}
+
 const SESSION_CONTINUATION_STILL_MAIN: &str = "00000000-0000-4000-8000-000000000042";
 const SESSION_CONTINUATION_WEB: &str = "00000000-0000-4000-8000-000000000043";
 

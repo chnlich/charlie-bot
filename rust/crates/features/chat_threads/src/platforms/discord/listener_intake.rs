@@ -149,19 +149,22 @@ pub async fn backfill_on_connect(
   Ok(places)
 }
 
-/// The catch-up of one reopened session's listened Discord place, thread or channel. A session that listens to no
-/// Discord place does nothing. `adapter` reads through `client`.
+/// The Discord place a session listens to, as its listener file's key and file; None when it listens to no Discord
+/// place. A reopen reads it before it builds a client, so a session with no place needs no bot token.
+pub fn session_place(features: &FeatureContext, session_id: &str) -> anyhow::Result<Option<(String, ListenerFile)>> {
+  let home = arrival::home_of(features)?;
+  Ok(listener_files::listener_of_session(&home, DISCORD.name, session_id)?)
+}
+
+/// The catch-up of one reopened session's listened Discord place, thread or channel, as `session_place` found it.
+/// `adapter` reads through `client`.
 pub async fn catch_up_session(
   adapter: &Arc<dyn ThreadAdapter>,
   client: &DiscordClient,
   handles: &Arc<Handles>,
   session_id: &str,
+  (key, file): (String, ListenerFile),
 ) -> anyhow::Result<()> {
-  let features = &handles.features;
-  let home = arrival::home_of(features)?;
-  let Some((key, file)) = listener_files::listener_of_session(&home, DISCORD.name, session_id)? else {
-    return Ok(());
-  };
   if (DISCORD.listener.origin_of_key)(&key).is_some() {
     backfill::catch_up_reopened_thread(adapter, handles, session_id).await?;
     return Ok(());

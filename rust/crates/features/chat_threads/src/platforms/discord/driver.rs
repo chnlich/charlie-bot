@@ -74,9 +74,13 @@ impl ChannelDriver for DiscordDriver {
   fn session_reopened<'a>(handles: Arc<Handles>, session_id: &'a str) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
       let features = &handles.features;
+      // The place is read before the client: a session that listens to no Discord place needs no bot token.
+      let Some(place) = listener_intake::session_place(features, session_id)? else {
+        return Ok(());
+      };
       let client = client_of(features, &api_base_of(features))?;
       let adapter = listener_adapter(&handles, client.clone());
-      listener_intake::catch_up_session(&adapter, &client, &handles, session_id).await
+      listener_intake::catch_up_session(&adapter, &client, &handles, session_id, place).await
     })
   }
 

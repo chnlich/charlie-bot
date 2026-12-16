@@ -452,6 +452,31 @@ fn a_required_check_must_be_the_job_of_a_pull_request_workflow() {
   assert!(Expectation::of(&["codecov".to_string()], &workflows).is_err());
 }
 
+/// A pull request run that a newer head or a merge cancelled holds no verdict: it is no red, and the pair it covers is
+/// missing until a run of that event holds the commit. A cancelled push run is not superseded and stays red.
+#[test]
+fn a_cancelled_pull_request_run_is_superseded_and_not_red() {
+  let workflows = workflow_jobs(&[workflow(".github/workflows/ci.yml", CI_WORKFLOW)]).expect("the workflow parses");
+  let expectation =
+    Expectation::of(&["rust-test".to_string()], &workflows).expect("rust-test runs on push and pull_request");
+  let run = |event: &str, conclusion: &str| ObservedRun {
+    name: "rust-test".to_string(),
+    conclusion: Some(conclusion.to_string()),
+    url: None,
+    completed_at: None,
+    event: Some(event.to_string()),
+    run_id: None,
+  };
+  let cancelled = [run("pull_request", "cancelled"), run("push", "success")];
+  assert_eq!(expectation.missing(&cancelled), ["rust-test (pull_request)"]);
+  assert!(expectation.red(&cancelled).is_empty());
+  // The closed event's run of the same job is skipped, and skipped is green: it holds the pair again.
+  let closed = [run("pull_request", "cancelled"), run("pull_request", "skipped"), run("push", "success")];
+  assert!(expectation.missing(&closed).is_empty());
+  assert!(expectation.red(&closed).is_empty());
+  assert_eq!(expectation.red(&[run("push", "cancelled")]).len(), 1);
+}
+
 /// The job of a pull_request workflow that no required check names: the screenshots status job. Its pull request run
 /// writes or defers the `charliebot/screenshots` status, and its push run on main requires that status for a change that
 /// needs it. Neither the landing's CI wait nor the release gate waits for it.

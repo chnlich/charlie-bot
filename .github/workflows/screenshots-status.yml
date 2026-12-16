@@ -11,8 +11,20 @@
 # build. A fork pull request gets a read-only token and no status.
 name: screenshots-status
 
+# Concurrency: the runs of one pull request share a group, so a newer head cancels the runs of the older head, and the
+# `closed` event of a merged or closed pull request cancels the runs of its head. The closed run starts no job: the
+# job's `if` skips it, and a skipped job is green. A push gets a group of its own and is never cancelled.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && github.event.action != 'edited' && format('{0}-pr-{1}', github.workflow, github.event.pull_request.number) || format('{0}-run-{1}', github.workflow, github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'edited' }}
+
 on:
   pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - closed
   push:
     branches: [main]
 
@@ -23,6 +35,7 @@ permissions:
 
 jobs:
   screenshots-status:
+    if: github.event.action != 'closed'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:

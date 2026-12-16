@@ -599,6 +599,8 @@ The freshness step has three parts:
 - Wait for the checks of the head.
   Checks that a push has not registered yet read as empty, so the round reads them again until they appear.
   A red check takes the fix steps of Step 7, and the fixed head runs the freshness step again.
+  A check that a newer head or a merge cancelled is superseded, not red: the round reads the checks of the head it
+  has now, and takes no fix step for a cancelled check of an older head.
 - With the checks green, confirm that the pull request still carries a diff against `origin/main`.
   An empty diff means that the topic already landed: close the pull request as a duplicate through the posting script,
   with the comment `improve-abandoned: <topic> — duplicate of #<N>`, naming the landed pull request.

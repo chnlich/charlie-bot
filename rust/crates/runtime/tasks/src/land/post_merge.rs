@@ -324,12 +324,14 @@ async fn expectation_at(ctx: &TaskLanding, sha: &str) -> anyhow::Result<Expectat
 }
 
 /// The landing record `template` becomes once `runs` settled: the state, the check rows, the last completed time and
-/// no queue entry, since the entry is released by the write.
+/// no queue entry, since the entry is released by the write. A superseded run keeps no row: it holds no verdict, so
+/// the record would otherwise read a cancelled check as a failure.
 pub(crate) fn with_checks(template: LandingRecord, state: &str, runs: &[ObservedRun]) -> LandingRecord {
+  let held: Vec<&ObservedRun> = runs.iter().filter(|run| !ci_gate::superseded(run)).collect();
   LandingRecord {
     state: state.to_string(),
-    checks: runs.iter().map(ObservedRun::row).collect(),
-    ci_passed_at: runs.iter().filter_map(|run| run.completed_at.clone()).max(),
+    checks: held.iter().map(|run| run.row()).collect(),
+    ci_passed_at: held.iter().filter_map(|run| run.completed_at.clone()).max(),
     queue_ref: None,
     new_failures: None,
     error: None,

@@ -50,6 +50,8 @@ pub struct GhBehavior {
   pub jobs: BTreeMap<String, String>,
   pub check_runs: Vec<String>,
   pub check_runs_error: Option<String>,
+  /// The JSON answer of the commit's workflow-runs list, each run with its check suite id and event.
+  pub workflow_runs: String,
   pub download_ok: bool,
   pub artifact_dir: PathBuf,
 }
@@ -193,6 +195,7 @@ impl World {
           .collect(),
       )],
       check_runs_error: None,
+      workflow_runs: workflow_runs_json(&[]),
       download_ok: true,
       artifact_dir: self.artifact.clone(),
     }
@@ -225,6 +228,8 @@ impl World {
     if let Some(last) = behavior.check_runs.last() {
       fs::write(dir.join("check_runs"), format!("{last}\n")).expect("the check-run answer");
     }
+    fs::write(dir.join("actions_runs"), format!("{}\n", behavior.workflow_runs))
+      .expect("the workflow-runs answer");
     fs::write(dir.join("api_calls"), "0\n").expect("the API call count");
     fs::write(dir.join("download_ok"), if behavior.download_ok { "1\n" } else { "0\n" })
       .expect("the download answer");
@@ -339,6 +344,25 @@ pub fn synthetic_check(name: &str, status: &str, conclusion: Option<&str>) -> se
 /// The JSON answer of one page of the check-runs list.
 pub fn check_runs_json(checks: Vec<serde_json::Value>) -> String {
   json!({"total_count": checks.len(), "check_runs": checks}).to_string()
+}
+
+/// One check run that a workflow run of check suite `suite` holds, concluded as `conclusion`.
+pub fn synthetic_check_in_suite(name: &str, conclusion: &str, suite: i64) -> serde_json::Value {
+  let mut check = synthetic_check(name, "completed", Some(conclusion));
+  check["check_suite"] = json!({"id": suite});
+  check
+}
+
+/// The JSON answer of the workflow-runs list of a commit: each run as its check suite id and its event.
+pub fn workflow_runs_json(runs: &[(i64, &str)]) -> String {
+  let runs: Vec<serde_json::Value> = runs
+    .iter()
+    .enumerate()
+    .map(
+      |(index, (suite, event))| json!({"id": index + 1, "check_suite_id": suite, "event": event}),
+    )
+    .collect();
+  json!({"total_count": runs.len(), "workflow_runs": runs}).to_string()
 }
 
 fn install_artifacts(artifact: &Path) {

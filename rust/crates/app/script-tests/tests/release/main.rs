@@ -30,7 +30,10 @@ use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
 use charliebot_shell_harness::{self as harness, Env, Run, Sandbox, TempRoot};
 use release_lock::LockHolder;
 use serde_json::json;
-use world::{SLUG, World, check_runs_json, required_check_names, synthetic_check};
+use world::{
+  SLUG, World, check_runs_json, required_check_names, synthetic_check, synthetic_check_in_suite,
+  workflow_runs_json,
+};
 
 // ---- preflight refusals: exit 2 and nothing written ----------------------------------------------------------------
 
@@ -324,6 +327,59 @@ fn preflight_refuses_a_required_check_that_did_not_succeed(conclusion: &str) {
   world.assert_refused_and_wrote_nothing(&run);
   let expected = format!(
     "required check rust-lint concluded {conclusion} on {}: {}",
+    world.on_main,
+    check_url("rust-lint")
+  );
+  assert!(run.stderr.contains(&expected), "{}", run.describe());
+}
+
+/// A pull request run that a merge cancelled is superseded: the release passes on the push run that concluded green, and
+/// the closed event's skipped run beside it does not refuse the release either.
+#[test]
+#[ignore = "integration"]
+fn test_a_superseded_pull_request_run_does_not_refuse_the_release() {
+  let world = World::new();
+  let mut behavior = world.gh_defaults();
+  // Suite 1 is the pull request run that the merge cancelled, suite 2 the push run, suite 3 the closed event's run.
+  let mut checks: Vec<serde_json::Value> = required_check_names()
+    .iter()
+    .map(|name| synthetic_check_in_suite(name, "success", 2))
+    .collect();
+  checks.push(synthetic_check_in_suite("rust-lint", "cancelled", 1));
+  checks.push(synthetic_check_in_suite("rust-lint", "skipped", 3));
+  behavior.check_runs = vec![check_runs_json(checks)];
+  behavior.workflow_runs =
+    workflow_runs_json(&[(1, "pull_request"), (2, "push"), (3, "pull_request")]);
+  world.write_gh(&behavior);
+
+  let run = world.release(&world.on_main);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(world.releases.join(&world.on_main).is_dir(), "{}", run.describe());
+}
+
+/// A cancelled run of a push is not superseded: the release refuses it, and a skipped run of the closed event beside it
+/// does not change that.
+#[test]
+#[ignore = "integration"]
+fn test_a_cancelled_push_run_refuses_the_release_beside_a_skipped_closed_run() {
+  let world = World::new();
+  let mut behavior = world.gh_defaults();
+  let mut checks: Vec<serde_json::Value> = required_check_names()
+    .iter()
+    .map(|name| synthetic_check_in_suite(name, "success", 2))
+    .collect();
+  checks.push(synthetic_check_in_suite("rust-lint", "cancelled", 2));
+  checks.push(synthetic_check_in_suite("rust-lint", "skipped", 3));
+  behavior.check_runs = vec![check_runs_json(checks)];
+  behavior.workflow_runs = workflow_runs_json(&[(2, "push"), (3, "pull_request")]);
+  world.write_gh(&behavior);
+
+  let run = world.release(&world.on_main);
+
+  world.assert_refused_and_wrote_nothing(&run);
+  let expected = format!(
+    "required check rust-lint concluded cancelled on {}: {}",
     world.on_main,
     check_url("rust-lint")
   );

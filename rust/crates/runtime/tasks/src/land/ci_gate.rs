@@ -66,6 +66,13 @@ pub(crate) fn is_green(conclusion: &str) -> bool {
   GREEN.contains(&conclusion)
 }
 
+/// Whether a run was superseded: a pull request run that concluded `cancelled`, because a newer head of its pull request
+/// or the pull request's merge cancelled it. It holds no verdict on its commit, so the gate neither reads it as red nor
+/// counts it as the run of its check. A cancelled push run is not superseded: it stays red.
+pub(crate) fn superseded(run: &ObservedRun) -> bool {
+  run.event.as_deref() == Some("pull_request") && run.conclusion.as_deref() == Some("cancelled")
+}
+
 /// What reading a paged GitHub list came back as.
 pub(crate) enum PagedRead {
   /// Every item of the list, in the order GitHub lists them.
@@ -199,17 +206,21 @@ impl Expectation {
     Ok(Self { events })
   }
 
-  /// Whether a run is one that the required checks expect: a required check's name on an expected event.
+  /// Whether a run is one that the required checks expect: a required check's name on an expected event, and not a
+  /// superseded run.
   fn expects(&self, run: &ObservedRun) -> bool {
-    run.event.as_ref().is_some_and(|event| self.events.get(&run.name).is_some_and(|set| set.contains(event)))
+    !superseded(run)
+      && run.event.as_ref().is_some_and(|event| self.events.get(&run.name).is_some_and(|set| set.contains(event)))
   }
 
-  /// The `name (event)` pairs that no run of `runs` holds yet.
+  /// The `name (event)` pairs that no run of `runs` holds yet. A superseded run holds none.
   pub(crate) fn missing(&self, runs: &[ObservedRun]) -> Vec<String> {
     let mut missing = Vec::new();
     for (name, set) in &self.events {
       for event in set {
-        if !runs.iter().any(|run| &run.name == name && run.event.as_deref() == Some(event.as_str())) {
+        let held =
+          runs.iter().any(|run| &run.name == name && run.event.as_deref() == Some(event.as_str()) && !superseded(run));
+        if !held {
           missing.push(format!("{name} ({event})"));
         }
       }

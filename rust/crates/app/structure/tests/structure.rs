@@ -2063,9 +2063,10 @@ fn production_sites(workspace: &Workspace, keep: fn(&str) -> bool) -> Vec<Site> 
 /// name's segments in sequence. A name holding an uppercase letter is a protocol identifier, so only a literal equal to
 /// it matches, and so is a lowercase hyphenated name. A plain word matches only in a path form: an argument of
 /// `.join(..)`, `Path::new(..)` or `PathBuf::from(..)` equal to it, or a segment of a relative path literal. A literal
-/// that holds `/api/` is a route path, which its router owns, so it spells no name in any form.
+/// that holds `/api/` is a route path, which its router owns, and a literal that starts with `repos/` is a GitHub REST
+/// path, which GitHub owns; each spells no name in any form.
 fn spells(site: &Site, name: &str) -> bool {
-  if site.value.contains("/api/") {
+  if site.value.contains("/api/") || site.value.starts_with("repos/") {
     return false;
   }
   if name.contains(['.', '_', '/']) {

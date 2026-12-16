@@ -161,6 +161,10 @@ case "$group $action" in
   api\ repos/*/actions/runs/*/jobs\?*)
     respond '{"total_count":1,"jobs":[{"id":3001,"run_id":1001,"name":"rust-test","status":"completed","conclusion":"success","created_at":"2026-11-10T23:58:00Z","started_at":"2026-11-10T23:59:00Z","completed_at":"2026-11-11T00:00:00Z"}]}'
     ;;
+  api\ repos/*/actions/runs/*/artifacts\?*)
+    # The run uploads no artifact in these fixtures, so its report list is empty.
+    respond '{"total_count":0,"artifacts":[]}'
+    ;;
   api\ repos/*/pulls/*)
     number=${action##*/}
     for field in "${positional[@]}"; do

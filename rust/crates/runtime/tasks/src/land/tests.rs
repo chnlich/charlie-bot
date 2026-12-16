@@ -354,6 +354,32 @@ async fn a_time_limit_lookup_the_rate_limit_refuses_is_the_rate_limited_error() 
   assert!(error.downcast_ref::<RateLimited>().is_some(), "{error:#}");
 }
 
+/// The report read of a run asks that run's own artifact list once, and finds no report when the run uploaded none.
+#[tokio::test]
+async fn a_run_that_uploaded_no_report_is_read_through_its_own_artifact_list_once() {
+  let (root, _sha) = node_workflow_repo();
+  let endpoints = RefCell::new(Vec::new());
+  let gh = |args: Vec<String>| {
+    let output = if args.iter().any(|arg| arg.contains("/artifacts?")) {
+      endpoints.borrow_mut().push(args.last().cloned().unwrap_or_default());
+      http_ok(&json!({ "total_count": 0, "artifacts": [] }))
+    } else {
+      panic!("the read made an unexpected gh call: {args:?}")
+    };
+    std::future::ready(Ok::<GhOutput, anyhow::Error>(output))
+  };
+  let found = github_failing_tests_with(&gh, root.path(), "chnlich/charlie-bot", &node_job_run())
+    .await
+    .expect("the listing is read");
+  assert_eq!(found, None);
+  assert_eq!(
+    endpoints.into_inner(),
+    vec![
+      "repos/chnlich/charlie-bot/actions/runs/49529210456/artifacts?name=node-integration-junit&per_page=100&page=1"
+    ],
+  );
+}
+
 /// Reads a sha's check runs through a scripted `gh` that answers one page per call. Returns the read and the endpoint
 /// of each call.
 async fn read_pages(pages: Vec<Vec<Value>>) -> (PagedRead, Vec<String>) {

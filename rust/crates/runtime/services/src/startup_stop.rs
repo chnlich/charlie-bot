@@ -39,6 +39,11 @@ impl StartupStop {
     *self.receiver.borrow() == StartupPhase::Stopped
   }
 
+  /// Whether startup was marked ready, so the listener is bound or about to be.
+  pub fn is_ready(&self) -> bool {
+    *self.receiver.borrow() == StartupPhase::Ready
+  }
+
   /// Whether startup was marked ready, false when a stop request arrived first.
   pub fn mark_ready(&self) -> bool {
     let mut ready = false;

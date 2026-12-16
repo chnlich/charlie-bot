@@ -24,8 +24,8 @@ use disk::{free_disk_gib_from_statvfs, nearest_existing_ancestor};
 pub use launch_types::LaunchSettlement;
 pub use wake::{apply_sequence_wake_duties, native_continuation_matches};
 
-pub(crate) use model::ReviewSpawnOutcome;
 use model::*;
+pub(crate) use model::{DeferredLanding, ReviewSpawnOutcome};
 pub use model::{RUN_END_LANDING_RETRY_INTERVAL, TaskExecutionAdapter, closed_task_stop_request_id};
 pub(crate) use support::canonical_task_spec_text;
 use support::*;

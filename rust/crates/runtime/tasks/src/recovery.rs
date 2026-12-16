@@ -223,7 +223,9 @@ pub fn recovery_step(adapter: Arc<TaskExecutionAdapter>) -> BoxFuture<'static, a
     #[cfg(debug_assertions)]
     wait_test_recovery_gate(&features).await?;
     let started = Instant::now();
-    match reconcile_task_tree(&features, &adapter).await {
+    let outcome = reconcile_task_tree(&features, &adapter).await;
+    crate::deferred_landing::spawn_drain(Arc::clone(&adapter));
+    match outcome {
       Ok(counters) if !features.services.startup_stop.is_cancelled() => {
         tracing::info!(
           target: "charliebot_tasks",

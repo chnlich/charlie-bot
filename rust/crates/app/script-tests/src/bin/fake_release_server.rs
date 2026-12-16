@@ -68,6 +68,9 @@ const FAILOVER_RUN: &str = "failover-run";
 const TERMINAL: [&str; 4] = ["success", "failed", "interrupted", "stopped"];
 const ACCEPTED: u16 = 202;
 
+/// The runs listing of the caller session answers the run that a run token names, of the kind `caller_run_kind` gives.
+const CALLER_RUNS_PREFIX: &str = "/api/sessions/caller-session/runs?";
+const CALLER_RUN_ID: &str = "caller-run";
 static MESSAGE_PATH: LazyLock<Regex> =
   LazyLock::new(|| Regex::new(r"^/api/chat/[^/]+/message$").expect("regex"));
 static RUNS_LISTING: LazyLock<Regex> =
@@ -144,6 +147,9 @@ struct Behavior {
   unanswered_route: String,
   /// How many requests to `unanswered_route` go unanswered. Requests after that count are answered as the behavior says.
   unanswered_count: u64,
+  /// The kind of the run that the caller session's runs listing answers, which a run token names. The switch's caller
+  /// check reads it. Empty leaves the caller session unknown, so the listing answers no run.
+  caller_run_kind: String,
 }
 
 /// One run of the probe session, in the order the server created it.
@@ -394,6 +400,7 @@ impl Server {
     // server gives a token whose run is not active: the tests send a token of a finished run.
     let (status, reply) = match headers.get(&AUTHORIZATION.to_ascii_lowercase()) {
       Some(value) if *value == bearer_value(&self.key) => self.route(&method, &path, &request)?,
+      Some(_) if self.answers_caller_runs(&path) => self.run_listing(&path),
       Some(_) => (401, json!({"detail": RUN_IDENTITY_UNKNOWN_DETAIL})),
       None => (401, json!({"detail": "unauthorized"})),
     };
@@ -524,9 +531,21 @@ impl Server {
     writeln!(calls, "{method} {path}")
   }
 
+  /// Whether the caller session's runs listing answers the run that `caller_run_kind` gives. The switch's caller check
+  /// sends its run token as the bearer, so this route answers a run-token bearer; the stand-in does not check which run
+  /// the token names.
+  fn answers_caller_runs(&self, path: &str) -> bool {
+    path.starts_with(CALLER_RUNS_PREFIX) && !self.behavior.caller_run_kind.is_empty()
+  }
+
   /// The probe session's runs. The archive step's listing stalls once `archive_runs_delay_after` listings have been
   /// answered fast. The stall happens outside the lock, so the other requests still answer.
   fn run_listing(&self, path: &str) -> (u16, Value) {
+    if self.answers_caller_runs(path) {
+      let run =
+        json!({"id": CALLER_RUN_ID, "kind": self.behavior.caller_run_kind, "state": "running"});
+      return (200, json!({"items": [run], (paging::NEXT_CURSOR): null}));
+    }
     let newest_first = path.contains("order=desc");
     if !newest_first {
       let listings = {

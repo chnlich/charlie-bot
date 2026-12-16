@@ -14,6 +14,10 @@
 # handing off again, so two releases that each fail their checks cannot pass the switch between them. Its disk gate
 # is skipped, because the previous release starts from a page cache the new release's start has just filled.
 #
+# The back run drops CHARLIEBOT_RUN_TOKEN. The forward switch already passed the caller check under that token before it
+# stopped the old server. The check would now ask the new server, which may be down, and refuse a switch whose right the
+# forward run has already proved. A direct call of the switch keeps its token, so its own caller check still runs.
+#
 # The forward switch restores its --config backup before this hand-off (switch_back), so the back run checks the home
 # the previous release ran on. When the back run fails while the new server keeps serving, the forward switch restores
 # the new config before it exits.
@@ -23,7 +27,7 @@
 # may have no server. The back run's log lines are its own: they name the commit whose tree ran them.
 switch_back_run() {
   local prev_sha=$1 rc
-  CHARLIEBOT_RELEASE_LOCK="$WORK/switch-back.release.lock" CHARLIEBOT_SWITCH_BACK_RUN=1 \
+  env -u CHARLIEBOT_RUN_TOKEN CHARLIEBOT_RELEASE_LOCK="$WORK/switch-back.release.lock" CHARLIEBOT_SWITCH_BACK_RUN=1 \
     bash "$SCRIPT_DIR/switch/target-tree.sh" "$REPO_ROOT" "$prev_sha" "$LOG" rust "$prev_sha" --pane "$PANE"
   rc=$?
   if [ "$rc" -eq 0 ]; then

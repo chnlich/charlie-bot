@@ -27,6 +27,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
 use charliebot_core::logline;
 use charliebot_shell_harness::{self as harness, Env, Run, Sandbox};
 use nix::errno::Errno;
@@ -1405,6 +1406,64 @@ fn test_switch_back_restarts_the_old_release_when_the_new_server_exits_before_re
     "{report}"
   );
   world.assert_untouched();
+}
+
+/// A run token for the caller session's run, which the fake server's runs listing answers. The switch's caller check
+/// reads the two ids from the payload and does not check the signature.
+fn caller_run_token() -> String {
+  let payload = json!({"session_id": "caller-session", "run_id": "caller-run"}).to_string();
+  format!("{}.unsigned", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload))
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_switch_back_under_a_run_token_restarts_the_old_release_when_the_new_server_never_starts() {
+  // A session's trigger runs the switch with its run token. The forward run's caller check asks the old server, which
+  // answers the caller's manager turn. The switch back starts from an empty port, and it must not ask that server again.
+  let world = World::new();
+  let pane = world.start_pane();
+  write_behavior(
+    &world.releases.join(&world.old_sha),
+    &[("caller_run_kind", json!("manager_turn"))],
+  );
+  world.start_server(&pane);
+  let new_sha = world.new_sha.clone();
+  write_behavior(&world.releases.join(&new_sha), &[("reaches_ready", json!(false))]);
+
+  let run = world.switch_with_token(&["rust", &new_sha], &caller_run_token());
+
+  let report = world.report(&run);
+  assert_eq!(run.code, 2, "{report}");
+  assert!(report.contains("switch back: the new server did not reach server_ready"), "{report}");
+  assert!(
+    report.contains(&format!("switched back: rust {} serves port {}", world.old_sha, world.port)),
+    "{report}"
+  );
+  world.assert_untouched();
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_a_switch_under_a_worker_run_token_stops_before_it_touches_the_old_server() {
+  // The caller check refuses a run that is not a manager turn before the switch stops the old server, so the old
+  // server keeps its port and serves.
+  let world = World::new();
+  let pane = world.start_pane();
+  write_behavior(&world.releases.join(&world.old_sha), &[("caller_run_kind", json!("worker"))]);
+  world.start_server(&pane);
+  let listeners = world.listener_pids();
+  let new_sha = world.new_sha.clone();
+
+  let run = world.switch_with_token(&["rust", &new_sha], &caller_run_token());
+
+  assert_eq!(run.code, 1, "{}", world.report(&run));
+  // The refusal must come from the kind check, which names the kind it expected, not from a failed config read.
+  assert!(run.stderr.contains("manager_turn"), "{}", run.describe());
+  assert_eq!(
+    world.listener_pids(),
+    listeners,
+    "the refused switch changed the old server's listener"
+  );
 }
 
 #[test]

@@ -21,6 +21,7 @@ fn main() {
   match args.first().and_then(|argument| argument.to_str()) {
     Some("screenshots") => screenshots(&args[1..]),
     Some("backend") => backend(&args[1..]),
+    Some("config") => config(&args[1..]),
     Some(sub) if sub == charliebot_cli::commands::switch_helper::SUBCOMMAND => {}
     _ => {
       eprintln!("charliebot: unknown subcommand");
@@ -29,13 +30,24 @@ fn main() {
   }
   match charliebot_cli::commands::switch_helper::main(&args[1..]) {
     Ok(()) => exit(0),
-    Err(failure) => {
-      match serde_json::to_string(&failure.body) {
-        Ok(body) => eprintln!("{body}"),
-        Err(error) => eprintln!("cannot render the failure: {error}"),
-      }
-      exit(failure.code);
-    }
+    Err(failure) => exit_with_failure(&failure.body, failure.code),
+  }
+}
+
+fn exit_with_failure<T: serde::Serialize>(body: &T, code: i32) -> ! {
+  match serde_json::to_string(body) {
+    Ok(text) => eprintln!("{text}"),
+    Err(error) => eprintln!("cannot render the failure: {error}"),
+  }
+  exit(code)
+}
+
+/// `config get KEY` runs the release CLI's own `config` command. The switch's caller check reads the server address
+/// through it, so the command is the same one an operator runs.
+fn config(args: &[OsString]) -> ! {
+  match charliebot_cli::commands::config::main(args) {
+    Ok(()) => exit(0),
+    Err(failure) => exit_with_failure(&failure.body, failure.code),
   }
 }
 

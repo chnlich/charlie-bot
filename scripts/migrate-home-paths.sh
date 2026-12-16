@@ -5,8 +5,11 @@
 #
 # Each call moves exactly one component. It takes the shared host release lock, refuses active release, switch or land
 # work and pending watches that name the path, and records counts and file snapshots under
-# $CHARLIEBOT_HOME/run/migrate-home-paths/<component>. A failed step stops in place; it never retries or deletes its
-# evidence. Production moves require --confirm on every call.
+# $CHARLIEBOT_HOME/run/migrate-home-paths/<component>. Every rewrite is computed before the first move, so a refused
+# rewrite moves nothing. After each move the old path is a link to the new one, so a live process that still uses the
+# old path keeps working. When the new home is already a directory, its old entries move one by one into it and the old
+# directory becomes a link to it. A failed step stops in place; it never retries or deletes its evidence. Production
+# moves require --confirm on every call.
 set -uo pipefail
 umask 077
 
@@ -45,42 +48,68 @@ case "$DIRECTION" in
   *) usage ;;
 esac
 
+# EDIT_FILES[i] has its paths rewritten in the section EDIT_SECTIONS[i] of the file; an empty section rewrites the whole
+# file. The releases and logs paths sit in config.yaml's disk_sweep section. The publish unit is a whole file.
 case "$GROUP" in
   releases)
     OLD=$OLD_RELEASES NEW=$CHARLIEBOT_RELEASES_HOME EXCLUDE=
-    EDIT_FILES=("$USER_UNITS/charliebot-boot.service") ;;
+    EDIT_FILES=("$PROFILE_CONFIG") EDIT_SECTIONS=(disk_sweep) ;;
   logs)
     OLD=$OLD_LOGS NEW=$CHARLIEBOT_RELEASE_LOG_HOME EXCLUDE=logs/release/
-    EDIT_FILES=() ;;
+    EDIT_FILES=("$PROFILE_CONFIG") EDIT_SECTIONS=(disk_sweep) ;;
   lock)
     OLD=$OLD_LOCK NEW=$CHARLIEBOT_RELEASE_LOCK_HOME EXCLUDE=run/
-    EDIT_FILES=() ;;
+    EDIT_FILES=() EDIT_SECTIONS=() ;;
   publish)
     OLD=$OLD_PUBLISH NEW=$CHARLIEBOT_PUBLISH_HOME EXCLUDE=publish/
-    EDIT_FILES=("$PROFILE_CONFIG" "$USER_UNITS/charliebot-publish.service") ;;
+    EDIT_FILES=("$PROFILE_CONFIG" "$USER_UNITS/charliebot-publish.service") EDIT_SECTIONS=(publish "") ;;
   remote-runs)
     OLD=$OLD_REMOTE_RUNS NEW=$CHARLIEBOT_REMOTE_RUNS_HOME EXCLUDE=remote-runs/
-    EDIT_FILES=() ;;
+    EDIT_FILES=() EDIT_SECTIONS=() ;;
   *) usage ;;
 esac
 
+# A profile home without a .git entry has no exclude file to write, so its moves run without the exclusion.
+exclude_applies() {
+  [ -n "$EXCLUDE" ] && [ -e "$CHARLIEBOT_PROFILE_HOME/.git" ]
+}
+
 STATE="$STATE_ROOT/$GROUP"
 if [ "$GROUP" = lock ]; then
-  MOVED=("$OLD" "$OLD.holder")
-  MOVED_NEW=("$NEW" "$NEW.holder")
+  BASE_MOVED=("$OLD" "$OLD.holder")
+  BASE_MOVED_NEW=("$NEW" "$NEW.holder")
 else
-  MOVED=("$OLD")
-  MOVED_NEW=("$NEW")
+  BASE_MOVED=("$OLD")
+  BASE_MOVED_NEW=("$NEW")
 fi
 
-# The lock path is the old inode until its move, then the profile path. Both present means two locks already exist.
-if [ -e "$OLD_LOCK" ] && [ -e "$CHARLIEBOT_RELEASE_LOCK_HOME" ]; then
+# Sets MOVED and MOVED_NEW: one pair per entry of a merged directory, else the group's base pairs.
+set_pairs() {
+  local name
+  MOVED=()
+  MOVED_NEW=()
+  if [ "$MERGED" -eq 1 ]; then
+    for name in "${MERGED_NAMES[@]}"; do
+      MOVED+=("$OLD/$name")
+      MOVED_NEW+=("$NEW/$name")
+    done
+  else
+    MOVED=("${BASE_MOVED[@]}")
+    MOVED_NEW=("${BASE_MOVED_NEW[@]}")
+  fi
+}
+
+# The real lock file is the one this run takes: the old path until its move, then the profile path. A link at the old
+# path names that same lock. Taking through the link would write the holder record through it, and the exit trap
+# would then remove the link itself, so the real file is named instead. Two real locks, one at each path, refuse.
+if [ -e "$OLD_LOCK" ] && [ ! -L "$OLD_LOCK" ] \
+  && [ -e "$CHARLIEBOT_RELEASE_LOCK_HOME" ] && [ ! -L "$CHARLIEBOT_RELEASE_LOCK_HOME" ]; then
   die "refused: both $OLD_LOCK and $CHARLIEBOT_RELEASE_LOCK_HOME exist"
 fi
-if [ -e "$OLD_LOCK" ]; then
-  export CHARLIEBOT_RELEASE_LOCK="$OLD_LOCK"
-elif [ -e "$CHARLIEBOT_RELEASE_LOCK_HOME" ]; then
+if [ -e "$CHARLIEBOT_RELEASE_LOCK_HOME" ] && [ ! -L "$CHARLIEBOT_RELEASE_LOCK_HOME" ]; then
   export CHARLIEBOT_RELEASE_LOCK="$CHARLIEBOT_RELEASE_LOCK_HOME"
+elif [ -e "$OLD_LOCK" ] && [ ! -L "$OLD_LOCK" ]; then
+  export CHARLIEBOT_RELEASE_LOCK="$OLD_LOCK"
 else
   die "refused: neither host release lock exists"
 fi
@@ -115,11 +144,20 @@ in_flight_checks() {
     esac
   done <<< "$listing"
   listing=$(ps -eo pid=,comm=,args=) || die "refused: cannot inspect release, switch and land processes"
+  # The script or subcommand may sit behind a wrapper (timeout, systemd-run, bash -c), so each word is matched by
+  # basename: wait_release.sh is not release.sh.
   while read -r pid command args; do
-    case " $command $args " in
-      *release.sh* | *switch-server.sh* | *"charliebot land"*)
-        die "refused: an in-flight release, switch or land process exists (pid $pid: $command $args)" ;;
-    esac
+    read -r -a words <<< "$args"
+    for ((i = 0; i < ${#words[@]}; i++)); do
+      case "${words[i]##*/}" in
+        release.sh | switch-server.sh)
+          die "refused: an in-flight release, switch or land process exists (pid $pid: $command $args)" ;;
+        charliebot)
+          if [ "${words[i + 1]:-}" = land ]; then
+            die "refused: an in-flight release, switch or land process exists (pid $pid: $command $args)"
+          fi ;;
+      esac
+    done
   done <<< "$listing"
   trigger=$(node - "$SESSIONS_DIR" "$HOME" "$CHARLIEBOT_PROFILE_HOME" "$@" <<'JS'
 const fs = require('node:fs');
@@ -219,7 +257,8 @@ function containsTarget(value) {
 // not compared with this machine's paths. Only the entries of watch_targets are skipped; nested fields are not.
 function isRemoteWatchTarget(target) {
   if (target === null || typeof target !== 'object' || Array.isArray(target)) return false;
-  return target.kind === 'remote_pid' || (typeof target.host === 'string' && target.host.trim().length > 0);
+  return target.kind === 'remote_pid'
+    || (typeof target.host === 'string' && target.host.trim().length > 0);
 }
 
 function localWatchTargets(targets) {
@@ -228,7 +267,7 @@ function localWatchTargets(targets) {
 }
 
 // ignoreBOM keeps a leading byte-order mark in the text, as Python's utf-8 codec does.
-const utf8 =new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 // Text-mode read: UTF-8 with universal newlines, so \r\n and \r become \n.
 function readUtf8(file) {
@@ -311,11 +350,11 @@ validate_profile_repository() {
 }
 
 rewrite_paths_to_temp() {
-  local file=$1 old_name=$2 new_path=$3 mode
-  node - "$file" "$old_name" "$new_path" "$HOME" "$GROUP" <<'JS'
+  local file=$1 name=$2 new_path=$3 section=$4
+  node - "$file" "$name" "$new_path" "$HOME" "$section" <<'JS'
 const fs = require('node:fs');
 
-const [file, name, newPath, home, group] = process.argv.slice(2);
+const [file, name, newPath, home, section] = process.argv.slice(2);
 
 // str.isspace() and the re \s escape share one set: the Unicode whitespace characters.
 const SPACE_SRC = String.raw`\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000`;
@@ -354,20 +393,20 @@ const replace = (text) =>
   });
 
 let updated;
-if (group === 'publish' && file.endsWith('config.yaml')) {
-  let inPublish = false;
+if (section === '') {
+  updated = replace(original);
+} else {
+  let inSection = false;
   const rewritten = [];
   for (const line of splitLines(original)) {
     let out = line;
     if (line.length > 0 && !SPACE_START.test(line) && !line.startsWith('#')) {
-      inPublish = line.split(':', 1)[0] === 'publish';
+      inSection = line.split(':', 1)[0] === section;
     }
-    if (inPublish) out = replace(out);
+    if (inSection) out = replace(out);
     rewritten.push(out);
   }
   updated = rewritten.join('');
-} else {
-  updated = replace(original);
 }
 
 if (count === 0) {
@@ -403,7 +442,7 @@ require_git_exclude() {
 }
 
 add_exclude() {
-  [ -n "$EXCLUDE" ] || return 0
+  exclude_applies || return 0
   require_git_exclude
   if ! grep -qxF -- "$EXCLUDE" "$PROFILE_EXCLUDE"; then
     : > "$STATE/exclude-added" || die "cannot record the $EXCLUDE exclusion"
@@ -422,74 +461,128 @@ remove_exclude() {
     || die "cannot replace $PROFILE_EXCLUDE"
 }
 
-reload_units() {
-  systemctl --user daemon-reload || die "systemctl --user daemon-reload failed"
-  if [ "$GROUP" = publish ]; then
-    systemctl --user restart charliebot-publish.service \
-      || die "restart of charliebot-publish.service failed"
-    systemctl --user is-active --quiet charliebot-publish.service \
-      || die "charliebot-publish.service is not active after restart"
-  fi
+# Only the publish unit is reloaded: its unit file and its config are installed and restarted together. Each systemctl
+# call goes through systemd-user.sh, which sets the user bus from XDG_RUNTIME_DIR.
+reload_publish() {
+  "$SCRIPT_DIR/systemd-user.sh" systemctl daemon-reload || die "systemctl --user daemon-reload failed"
+  "$SCRIPT_DIR/systemd-user.sh" systemctl restart charliebot-publish.service \
+    || die "restart of charliebot-publish.service failed"
+  "$SCRIPT_DIR/systemd-user.sh" systemctl is-active --quiet charliebot-publish.service \
+    || die "charliebot-publish.service is not active after restart"
 }
 
 forward_run() {
   [ ! -e "$STATE" ] || die "refused: $STATE contains prior migration evidence; resolve it before forwarding"
   [ -e "$OLD" ] || [ -L "$OLD" ] || die "refused: $OLD does not exist"
-  local target file before after temporary index
+  local target file before after temporary index name snapshot
+  MERGED=0
+  MERGED_NAMES=()
+  if [ "$GROUP" != lock ] && [ -d "$NEW" ] && [ ! -L "$NEW" ]; then
+    [ -d "$OLD" ] && [ ! -L "$OLD" ] || die "refused: $NEW exists and $OLD is not a real directory"
+    MERGED=1
+    while IFS= read -r -d '' name; do
+      MERGED_NAMES+=("$name")
+    done < <(find "$OLD" -mindepth 1 -maxdepth 1 -printf '%f\0')
+  fi
+  set_pairs
   for target in "${MOVED_NEW[@]}"; do
     [ ! -e "$target" ] && [ ! -L "$target" ] || die "refused: $target already exists"
   done
   for file in "${EDIT_FILES[@]}"; do
     [ -f "$file" ] || die "refused: required configuration or unit file is missing: $file"
   done
-  validate_profile_repository
-  in_flight_checks "${MOVED[@]}"
+  if exclude_applies; then
+    validate_profile_repository
+  fi
+  in_flight_checks "${BASE_MOVED[@]}"
   mkdir -p "$STATE" || die "cannot create $STATE"
+  if [ "$MERGED" -eq 1 ]; then
+    : > "$STATE/merged-names" || die "cannot record the merged entries in $STATE"
+    for name in "${MERGED_NAMES[@]}"; do
+      printf '%s\n' "$name" >> "$STATE/merged-names" || die "cannot record the merged entries in $STATE"
+    done
+  fi
   tree_manifest "${MOVED[@]}" > "$STATE/manifest-before" || die "cannot measure $OLD"
   : > "$STATE/started" || die "cannot record the migration start"
   mkdir -p "$(dirname "$NEW")" || die "cannot create the parent of $NEW"
-  if [ "$GROUP" = releases ]; then
-    mkdir -p "$HOME/tools" || die "cannot create $HOME/tools"
-  fi
-  for index in "${!MOVED[@]}"; do
-    [ -e "${MOVED[$index]}" ] || [ -L "${MOVED[$index]}" ] || continue
-    mv -- "${MOVED[$index]}" "${MOVED_NEW[$index]}" \
-      || die "cannot move ${MOVED[$index]} to ${MOVED_NEW[$index]}; evidence in $STATE"
+  # Every rewrite is computed before the first move, so a refused rewrite leaves every old path as it was.
+  TEMPORARIES=()
+  for index in "${!EDIT_FILES[@]}"; do
+    file=${EDIT_FILES[$index]}
+    before=$(file_sha "$file") || die "cannot hash $file"
+    snapshot="$STATE/snapshot-$index"
+    cp -p -- "$file" "$snapshot" || die "cannot snapshot $file"
+    temporary=$(rewrite_paths_to_temp "$file" "${OLD##*/}" "$NEW" "${EDIT_SECTIONS[$index]}") \
+      || die "cannot rewrite ${OLD##*/} in $file; no path moved, evidence in $STATE"
+    after=$(file_sha "$temporary") || die "cannot hash rewritten file $temporary"
+    printf '%s\t%s\t%s\t%s\n' "$file" "$snapshot" "$before" "$after" >> "$STATE/edits.tsv" \
+      || die "cannot record the rewrite of $file"
+    TEMPORARIES+=("$temporary")
   done
+  # Each old path becomes a link as soon as its entry has moved, so a stop here leaves every old path usable.
+  for index in "${!MOVED[@]}"; do
+    if [ -e "${MOVED[$index]}" ] || [ -L "${MOVED[$index]}" ]; then
+      mv -- "${MOVED[$index]}" "${MOVED_NEW[$index]}" \
+        || die "cannot move ${MOVED[$index]} to ${MOVED_NEW[$index]}; evidence in $STATE"
+    fi
+    ln -sT -- "${MOVED_NEW[$index]}" "${MOVED[$index]}" \
+      || die "cannot link ${MOVED[$index]} to ${MOVED_NEW[$index]}; evidence in $STATE"
+  done
+  if [ "$MERGED" -eq 1 ]; then
+    for name in "${MERGED_NAMES[@]}"; do
+      rm -- "$OLD/$name" || die "cannot remove the link $OLD/$name; evidence in $STATE"
+    done
+    rmdir -- "$OLD" || die "cannot remove $OLD after its entries moved; evidence in $STATE"
+    ln -sT -- "$NEW" "$OLD" || die "cannot link $OLD to $NEW; evidence in $STATE"
+  fi
   if [ "$GROUP" = lock ]; then
     RELEASE_LOCK_FILE=$NEW
     RELEASE_LOCK_RECORD="$NEW.holder"
   fi
-  [ ! -e "$OLD" ] && [ ! -L "$OLD" ] || die "$OLD remains after the move; evidence in $STATE"
   tree_manifest "${MOVED_NEW[@]}" > "$STATE/manifest-after" || die "cannot measure $NEW"
   cmp -s "$STATE/manifest-before" "$STATE/manifest-after" \
     || die "moved content count or bytes differ: $(cat "$STATE/manifest-before") vs $(cat "$STATE/manifest-after")"
   for index in "${!EDIT_FILES[@]}"; do
-    file=${EDIT_FILES[$index]}
-    local name=${OLD##*/}
-    [ "$GROUP" = publish ] && [ "$file" = "$PROFILE_CONFIG" ] && name=charliebot-publish
-    before=$(file_sha "$file") || die "cannot hash $file"
-    local snapshot="$STATE/snapshot-$index"
-    cp -p -- "$file" "$snapshot" || die "cannot snapshot $file"
-    temporary=$(rewrite_paths_to_temp "$file" "$name" "$NEW") \
-      || die "cannot rewrite $name in $file; evidence in $STATE"
-    after=$(file_sha "$temporary") || die "cannot hash rewritten file $temporary"
-    printf '%s\t%s\t%s\t%s\n' "$file" "$snapshot" "$before" "$after" >> "$STATE/edits.tsv" \
-      || die "cannot record the rewrite of $file"
-    mv -f -- "$temporary" "$file" || die "cannot install the rewritten file $file"
+    mv -f -- "${TEMPORARIES[$index]}" "${EDIT_FILES[$index]}" \
+      || die "cannot install the rewritten file ${EDIT_FILES[$index]}; evidence in $STATE"
   done
-  [ "${#EDIT_FILES[@]}" -eq 0 ] || reload_units
+  if [ "$GROUP" = publish ]; then
+    reload_publish
+  fi
   add_exclude
   : > "$STATE/done" || die "cannot record completion in $STATE"
   echo "migrate-home-paths: $GROUP forward done: $OLD -> $NEW"
   echo "migrate-home-paths: $(cat "$STATE/manifest-after")"
 }
 
+# The paths that hold each pair's content before a rollback: the new path when it exists, else the old path when it is
+# real. A link at the old path is the forward's link, not content, so it is not counted.
+rollback_held_paths() {
+  local index
+  HELD=()
+  for index in "${!MOVED[@]}"; do
+    if [ -e "${MOVED_NEW[$index]}" ] || [ -L "${MOVED_NEW[$index]}" ]; then
+      HELD+=("${MOVED_NEW[$index]}")
+    elif [ -e "${MOVED[$index]}" ] && [ ! -L "${MOVED[$index]}" ]; then
+      HELD+=("${MOVED[$index]}")
+    fi
+  done
+}
+
 rollback_run() {
   [ -d "$STATE" ] || die "refused: no migration state exists at $STATE"
   [ ! -e "$STATE/rolled-back" ] || die "refused: $GROUP was already rolled back"
-  local index file snapshot before after current
-  in_flight_checks "${MOVED_NEW[@]}"
+  local index file snapshot before after current src dst name
+  MERGED=0
+  MERGED_NAMES=()
+  if [ -e "$STATE/merged-names" ]; then
+    MERGED=1
+    while IFS= read -r name; do
+      MERGED_NAMES+=("$name")
+    done < "$STATE/merged-names"
+  fi
+  set_pairs
+  in_flight_checks "${BASE_MOVED_NEW[@]}"
   if [ -e "$STATE/edits.tsv" ]; then
     while IFS=$'\t' read -r file snapshot before after; do
       [ -n "$file" ] || continue
@@ -500,21 +593,30 @@ rollback_run() {
     done < "$STATE/edits.tsv"
   fi
   if [ -e "$STATE/manifest-before" ]; then
-    tree_manifest "${MOVED[@]}" "${MOVED_NEW[@]}" > "$STATE/manifest-rollback-before" \
-      || die "cannot measure $NEW"
-    for index in "${!MOVED_NEW[@]}"; do
-      [ -e "${MOVED_NEW[$index]}" ] || [ -L "${MOVED_NEW[$index]}" ] || continue
-      [ ! -e "${MOVED[$index]}" ] && [ ! -L "${MOVED[$index]}" ] \
-        || die "refused: ${MOVED[$index]} already exists"
-      mv -- "${MOVED_NEW[$index]}" "${MOVED[$index]}" \
-        || die "cannot move ${MOVED_NEW[$index]} back to ${MOVED[$index]}; evidence in $STATE"
+    rollback_held_paths
+    tree_manifest "${HELD[@]}" > "$STATE/manifest-rollback-before" || die "cannot measure $NEW"
+    # A merged old path is a link to the new directory; it becomes a real directory before its entries return.
+    if [ "$MERGED" -eq 1 ] && [ -L "$OLD" ]; then
+      [ "$(readlink -- "$OLD")" = "$NEW" ] || die "refused: $OLD is a link, not to $NEW"
+      rm -- "$OLD" && mkdir -- "$OLD" || die "cannot recreate $OLD as a directory; evidence in $STATE"
+    fi
+    for index in "${!MOVED[@]}"; do
+      src=${MOVED_NEW[$index]} dst=${MOVED[$index]}
+      if [ -L "$dst" ]; then
+        [ "$(readlink -- "$dst")" = "$src" ] || die "refused: $dst is a link, not to $src"
+        rm -- "$dst" || die "cannot remove the link $dst; evidence in $STATE"
+      fi
+      if [ -e "$src" ] || [ -L "$src" ]; then
+        [ ! -e "$dst" ] && [ ! -L "$dst" ] || die "refused: $dst already exists"
+        mv -- "$src" "$dst" || die "cannot move $src back to $dst; evidence in $STATE"
+        ln -sT -- "$dst" "$src" || die "cannot link $src to $dst; evidence in $STATE"
+      fi
     done
     if [ "$GROUP" = lock ]; then
       RELEASE_LOCK_FILE=$OLD_LOCK
       RELEASE_LOCK_RECORD="$OLD_LOCK.holder"
     fi
-    tree_manifest "${MOVED[@]}" "${MOVED_NEW[@]}" > "$STATE/manifest-rollback-after" \
-      || die "cannot measure $OLD"
+    tree_manifest "${MOVED[@]}" > "$STATE/manifest-rollback-after" || die "cannot measure $OLD"
     cmp -s "$STATE/manifest-rollback-before" "$STATE/manifest-rollback-after" \
       || die "rollback content count or bytes differ; evidence in $STATE"
   fi
@@ -523,7 +625,9 @@ rollback_run() {
       [ -n "$file" ] || continue
       cp -p -- "$snapshot" "$file" || die "cannot restore $file from $snapshot"
     done < "$STATE/edits.tsv"
-    reload_units
+    if [ "$GROUP" = publish ]; then
+      reload_publish
+    fi
   fi
   remove_exclude
   : > "$STATE/rolled-back" || die "cannot record rollback in $STATE"

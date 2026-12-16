@@ -91,7 +91,7 @@ const BACKENDS_OF_BUILDS: [(&str, &str, bool); 3] = [
 
 /// The backends that the test config names, with the types the scan maps them to, and the probe call the check
 /// sessions read.
-const BACKEND_OPTIONS: &str = "backends:\n  calls:\n    probe: claude-opus\n  options:\n  - id: oc-deepseek-flash\n    type: opencode\n  - id: agy-gemini-flash\n    type: antigravity\n  - id: claude-opus\n    type: cc-claude\n";
+const BACKEND_OPTIONS: &str = "backends:\n  calls:\n    probe: claude-opus\n  options:\n  - id: oc-deepseek-flash\n    type: opencode\n    label: OpenCode DeepSeek Flash\n    model: deepseek-flash\n  - id: agy-gemini-flash\n    type: antigravity\n    label: Antigravity Gemini Flash\n    model: gemini-flash\n  - id: claude-opus\n    type: cc-claude\n    label: Claude Opus\n    model: claude-opus\n";
 
 /// The fake agents slice cgroup the weight-controller check reads, at the path the switch derives on the host.
 fn world_agents_slice(cgroups: &Path) -> PathBuf {
@@ -471,6 +471,15 @@ impl World {
   /// The clone's own switch command's run, as the operator does it from the runtime clone.
   pub fn switch(&self, args: &[&str]) -> Run {
     let mut command = harness::command("bash", &self.env);
+    command.arg(self.switch_script()).args(args);
+    harness::run(&mut command)
+  }
+
+  /// The switch run with `token` as its `CHARLIEBOT_RUN_TOKEN`, as a session's trigger runs it.
+  pub fn switch_with_token(&self, args: &[&str], token: &str) -> Run {
+    let mut env = self.env.clone();
+    env.insert("CHARLIEBOT_RUN_TOKEN".to_string(), token.to_string());
+    let mut command = harness::command("bash", &env);
     command.arg(self.switch_script()).args(args);
     harness::run(&mut command)
   }
@@ -1913,6 +1922,7 @@ fn behavior_defaults() -> Map<String, Value> {
     "task_assistant_messages": 1,
     "unanswered_route": "none",
     "unanswered_count": 0,
+    "caller_run_kind": "",
   }) else {
     unreachable!("an object literal");
   };

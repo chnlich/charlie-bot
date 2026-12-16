@@ -6,7 +6,9 @@
 // user row long enough to fold, and its "Show full text" control appears when the fold is measured.
 //
 // Check: after the first frame that shows a row, no row whose box meets the viewport moves. The sampler records every
-// animation frame's row boxes, and a failure names each step's frame, row and top.
+// animation frame's row boxes, and a failure names each step's frame, row and top. The first-row frame of each open
+// also ends at the list's bottom. The For you case is a manager session, which opens in For you, with three user rows
+// long enough to fold (rows 1, 5 and 8): each unset fold control adds its box to the list before the pin is written.
 //
 // Each open loads the page into one browser, so the second open runs with the first open's caches.
 // CHARLIEBOT_TEST_CHROME_BIN names the headless Chrome binary. The test fails when it is unset or names no file.
@@ -25,6 +27,10 @@ const {until} = require('./session_page_fixture');
 const WEB_DIR = path.join(__dirname, '..');
 const FIXTURE = JSON.parse(fs.readFileSync(path.join(__dirname, 'data', 'row_shift_11row.json'), 'utf8'));
 const SESSION_ID = 'row-shift-11row';
+// The For you session: the fixture's rows in a manager session, with three of its user rows long enough to fold.
+const FOR_YOU_SESSION_ID = 'row-shift-foryou-3user';
+const FOR_YOU_USER_ROWS = [1, 5, 8];
+const FOR_YOU_USER_WORDS = 400;
 const SIZE = FIXTURE.sizeOpen;
 const OPENS = 2;
 const SAMPLE_MS = 4000;
@@ -32,20 +38,30 @@ const SAMPLE_MS = 4000;
 const RESIZE_PX = 40;
 const HALF_PX = 0.5;
 const SLACK_PX = 1;
+// The first-row bound of the For you case: the list's bottom within 2 px.
+const FOR_YOU_SLACK_PX = 2;
 const FILLER = 'lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor'.split(' ');
 const INDEX_OF_ID = new Map(FIXTURE.rows.map((row) => [row.id, row.index]));
 
-// The session's history: each row's filler text, sized by its word count. No row carries an artifact link.
-function storeFor() {
-  const store = createChatStore(SESSION_ID);
-  store.messages = FIXTURE.rows.map((row, j) => {
+// The rows of the For you session: the fixture's rows, with the FOR_YOU_USER_ROWS as long user texts.
+function forYouRows() {
+  return FIXTURE.rows.map((row) => (FOR_YOU_USER_ROWS.includes(row.index)
+    ? {...row, role: 'user', words: FOR_YOU_USER_WORDS} : row));
+}
+
+// A session's history: each row's filler text, sized by its word count. No row carries an artifact link.
+function storeFor(sessionId, rows, profile) {
+  const store = createChatStore(sessionId);
+  store.profile = profile;
+  store.messages = rows.map((row, j) => {
     const words = Array.from({length: row.words}, (_, k) => FILLER[k % FILLER.length]);
     return {id: row.id, role: row.role, content: words.join(' '), event_index: j, timestamp: null,
       input_mode: null, uploaded_files: null};
   });
   return store;
 }
-const STORE = storeFor();
+const STORE = storeFor(SESSION_ID, FIXTURE.rows, null);
+const FOR_YOU_STORE = storeFor(FOR_YOU_SESSION_ID, forYouRows(), 'manager');
 
 // The artifacts feature's page scripts, as the server renders them: Jinja comments are dropped, and each include
 // resolves from web/templates, then from the feature's templates. The chat page fixture carries none of them.
@@ -82,8 +98,9 @@ function ownStaticFile(pathname) {
   return file.startsWith(root + path.sep) && fs.existsSync(file) ? file : null;
 }
 
-// The server answers the chat page, its page files and the feature assets. A page answer carries the artifact scripts.
-function answer(req, res) {
+// The server answers the chat page of the store's session, its page files and the feature assets. A page answer carries
+// the artifact scripts.
+function answer(store, req, res) {
   const file = ownStaticFile(new URL(req.url, 'http://127.0.0.1').pathname);
   if (file !== null) {
     const type = file.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8';
@@ -104,7 +121,7 @@ function answer(req, res) {
       res.end(isPage ? withArtifactScripts(String(body)) : body);
     },
   };
-  if (!answerChatRequest(req, wrapped, STORE)) {
+  if (!answerChatRequest(req, wrapped, store)) {
     res.writeHead(404);
     res.end();
   }
@@ -151,7 +168,7 @@ function recordRowsPerFrame(sampleMs) {
   requestAnimationFrame(frame);
 }
 
-async function openPage(chrome, base) {
+async function openPage(chrome, base, chatSessionId) {
   const {Page} = await import('../../dev/poor-network/chrome.mjs');
   const {targetId} = await chrome.cdp.send('Target.createTarget', {url: 'about:blank'});
   try {
@@ -164,7 +181,7 @@ async function openPage(chrome, base) {
     await page.send('Emulation.setTouchEmulationEnabled', {enabled: true, maxTouchPoints: 5});
     await page.send('Page.addScriptToEvaluateOnNewDocument',
       {source: `(${recordRowsPerFrame.toString()})(${SAMPLE_MS});`});
-    await page.send('Page.navigate', {url: `${base}/?session=${encodeURIComponent(SESSION_ID)}`});
+    await page.send('Page.navigate', {url: `${base}/?session=${encodeURIComponent(chatSessionId)}`});
     await until(() => page.evaluate('window.rowSamples.some((s) => s.rows.length > 0)'), 'the first row to paint',
       SAMPLE_MS + 30000);
     await page.send('Emulation.setDeviceMetricsOverride',
@@ -265,19 +282,38 @@ function describeFrames(samples, steps) {
   }).join('\n');
 }
 
-let server = null;
-let base = null;
+// One server per store: each answers its session's page and the files both pages share.
+async function listen(store) {
+  const server = http.createServer((req, res) => answer(store, req, res));
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return {server, base: `http://127.0.0.1:${server.address().port}`};
+}
+
+let everything = null;
+let forYou = null;
 
 before(async () => {
-  server = http.createServer(answer);
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  base = `http://127.0.0.1:${server.address().port}`;
+  everything = await listen(STORE);
+  forYou = await listen(FOR_YOU_STORE);
 });
 
 after(() => {
-  server.closeAllConnections();
-  server.close();
+  for (const {server} of [everything, forYou]) {
+    server.closeAllConnections();
+    server.close();
+  }
 });
+
+// Records the first-row frame's gap to the list's bottom in the diagnostics, and a failure when it exceeds the slack.
+function checkFirstRowGap(t, open, samples, slack, failures) {
+  const gap = firstRowGap(samples);
+  t.diagnostic(`open ${open}: first-row frame ${gap.first} gap ${gap.gap.toFixed(1)} px`
+    + ` (scrollTop ${gap.scrollTop}, scrollHeight ${gap.scrollHeight}, clientHeight ${gap.clientHeight})`);
+  if (gap.gap > slack) {
+    failures.push(`open ${open}: the first-row frame ${gap.first} leaves ${gap.gap.toFixed(1)} px of scroll range `
+      + `unused (scrollTop ${gap.scrollTop}, scrollHeight ${gap.scrollHeight}, clientHeight ${gap.clientHeight})`);
+  }
+}
 
 test('no row moves after the first row paints, nor on a resize without growth (954x730 touch)', async (t) => {
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'row-shift-'));
@@ -285,16 +321,10 @@ test('no row moves after the first row paints, nor on a resize without growth (9
   const failures = [];
   try {
     for (let open = 1; open <= OPENS; open += 1) {
-      const samples = await openPage(chrome, base);
+      const samples = await openPage(chrome, everything.base, SESSION_ID);
       const {first, steps} = viewportSteps(samples);
       assert.ok(first >= 0, `open ${open}: no row was rendered in ${samples.length} frames`);
-      const gap = firstRowGap(samples);
-      t.diagnostic(`open ${open}: first-row frame ${gap.first} gap ${gap.gap.toFixed(1)} px`
-        + ` (scrollTop ${gap.scrollTop}, scrollHeight ${gap.scrollHeight}, clientHeight ${gap.clientHeight})`);
-      if (gap.gap > SLACK_PX) {
-        failures.push(`open ${open}: the first-row frame ${gap.first} leaves ${gap.gap.toFixed(1)} px of scroll range `
-          + `unused (scrollTop ${gap.scrollTop}, scrollHeight ${gap.scrollHeight}, clientHeight ${gap.clientHeight})`);
-      }
+      checkFirstRowGap(t, open, samples, SLACK_PX, failures);
       if (steps.length > 0) {
         const moves = steps.map((s) =>
           `  frame ${s.frame}, row ${s.row}: top ${s.before.toFixed(1)} -> ${s.after.toFixed(1)}`);
@@ -319,6 +349,24 @@ test('no row moves after the first row paints, nor on a resize without growth (9
         failures.push(`open ${open}: ${resize.steps.length} row moves in the list's content after the resize at `
           + `frame ${resize.frame}\n${moves.join('\n')}`);
       }
+    }
+  } finally {
+    await stopChrome(chrome);
+    fs.rmSync(profileDir, {recursive: true, force: true});
+  }
+  assert.equal(failures.length, 0, failures.join('\n\n'));
+});
+
+test('a session that opens in For you ends its first-row frame at the list bottom (954x730 touch)', async (t) => {
+  const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'row-shift-'));
+  const chrome = await launchChrome(profileDir, '1280,900');
+  const failures = [];
+  try {
+    for (let open = 1; open <= OPENS; open += 1) {
+      const samples = await openPage(chrome, forYou.base, FOR_YOU_SESSION_ID);
+      const rendered = samples.some((s) => s.rows.length > 0);
+      assert.ok(rendered, `open ${open}: no row was rendered in ${samples.length} frames`);
+      checkFirstRowGap(t, open, samples, FOR_YOU_SLACK_PX, failures);
     }
   } finally {
     await stopChrome(chrome);

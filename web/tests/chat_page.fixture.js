@@ -27,9 +27,10 @@ const BACKEND_ID = 'claude-opus-4.6';
 const COUNT_SESSION_RENDERED = 'window.sessionRendered = 0;'
   + " document.addEventListener('charliebot:session-rendered', () => { window.sessionRendered += 1; });";
 
-// A session's history as the server holds it: the user messages it took, in arrival order.
+// A session's history as the server holds it: the user messages it took, in arrival order. The profile is the
+// session's profile in its bootstrap: 'manager' and 'worker' open in For you, and null opens in Everything.
 function createChatStore(sessionId) {
-  return {sessionId, messages: []};
+  return {sessionId, profile: null, messages: []};
 }
 
 // Adds a message the server took: a user message with the request id the POST carried.
@@ -47,6 +48,7 @@ const literal = (value) => JSON.stringify(value).replace(/</g, '\\u003c');
 function constantsScript(store) {
   const bootstrap = bootstrapPayload(store.sessionId, 0, false);
   bootstrap.session.name = SESSION_NAME;
+  bootstrap.session.profile = store.profile;
   bootstrap.messages = store.messages;
   bootstrap.event_count = store.messages.length;
   return `

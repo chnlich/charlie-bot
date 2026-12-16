@@ -73,6 +73,9 @@
       }
       this.pendingAnchor = null;
       this.syncForYouChildren();
+      // A fold verdict adds its control's box to the row's height, so the verdicts come before the pin reads the
+      // list's scroll range. The list's observer decides them only after this script returns.
+      Chat.decideUserTextFolds(this.container);
       if (pinned) this.writeScrollTop(this.container.scrollHeight);
       else if (anchor) {
         this.restoreReadingAnchor(anchor);

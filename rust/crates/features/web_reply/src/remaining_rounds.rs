@@ -18,7 +18,9 @@ use charliebot_agents::cli_host::CliHost;
 use charliebot_core::event_types::WEB_STATUS;
 use charliebot_core::text_repr::sha256_bytes_hex;
 use charliebot_store::metadata::UtcDateTime;
-use charliebot_tasks::cold_read_probe::{LightProbe, block_on, read_until_answer, run_probe_within};
+use charliebot_tasks::cold_read_probe::{
+  LightProbe, REMAINING_PROBE_TIMEOUT, block_on, read_until_answer, run_probe_within_limit,
+};
 use charliebot_tasks::cold_read_reread::ReadBudget;
 use charliebot_tasks::{cold_read, session_turn};
 use serde_json::{Value, json};
@@ -57,6 +59,7 @@ pub(crate) fn refuse_long_items(items: &[String]) -> Result<(), WebReplyError> {
 
 /// The findings of a Remaining cold read's ownership answer: the text after each `OWNERSHIP:` line that names a failing
 /// item, in answer order. An answer with no such line, a line with no text, or a `none` line beside a finding is refused.
+/// A repeated label on one line reads as one label, so `**OWNERSHIP:** OWNERSHIP: none` is a `none` line.
 pub(crate) fn ownership_findings(answer: &str) -> anyhow::Result<Vec<String>> {
   let values: Vec<String> = answer.lines().filter_map(ownership_value).collect();
   anyhow::ensure!(
@@ -75,11 +78,20 @@ pub(crate) fn ownership_findings(answer: &str) -> anyhow::Result<Vec<String>> {
   Ok(findings)
 }
 
-/// The text after the `OWNERSHIP:` label of a line, with the markup around the label skipped.
+/// The text after the `OWNERSHIP:` label of a line, with the markup around the label skipped. Each label repeated after
+/// the first is skipped as well, so the line reads as one label.
 fn ownership_value(line: &str) -> Option<String> {
   let body = line.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '`' | '>' | '-'));
-  let rest = body.strip_prefix(OWNERSHIP_LABEL)?;
-  Some(rest.trim_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '`')).to_string())
+  let mut value = trim_markup(body.strip_prefix(OWNERSHIP_LABEL)?);
+  while let Some(rest) = value.strip_prefix(OWNERSHIP_LABEL) {
+    value = trim_markup(rest);
+  }
+  Some(value.to_string())
+}
+
+/// The text with the whitespace and the markup characters around it removed.
+fn trim_markup(text: &str) -> &str {
+  text.trim_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '`'))
 }
 
 /// Whether an ownership value says none: the word `none`, with any final full stop.
@@ -92,10 +104,11 @@ pub(crate) fn read_answer(read: impl FnMut(&ReadBudget) -> anyhow::Result<LightP
   read_until_answer(read, ownership_findings)
 }
 
-/// The Remaining probe of a status set: one light-backend read of `prompt`, read again through `read_answer` when its
-/// ownership lines do not read.
+/// The Remaining probe of a status set: one light-backend read of `prompt`, each attempt bounded by
+/// `REMAINING_PROBE_TIMEOUT` and the read's total limit, read again through `read_answer` when its ownership lines do
+/// not read.
 pub(crate) fn read_remaining_probe(host: &CliHost, prompt: &str, system_prompt: &str) -> anyhow::Result<LightProbe> {
-  read_answer(|budget| block_on(run_probe_within(host, prompt, system_prompt, budget)))
+  read_answer(|budget| block_on(run_probe_within_limit(host, prompt, system_prompt, budget, REMAINING_PROBE_TIMEOUT)))
 }
 
 /// The refusal lines of a read that holds the list: each finding, then the instruction to follow the ownership rule in
@@ -226,6 +239,22 @@ mod tests {
     assert!(ownership_findings("Yes.").is_err());
     assert!(ownership_findings("Yes.\nOWNERSHIP: none\nOWNERSHIP: item 1: the parent takes it.").is_err());
     assert!(ownership_findings("Yes.\nOWNERSHIP:").is_err());
+  }
+
+  #[test]
+  fn a_repeated_ownership_label_on_one_line_reads_as_one_label() {
+    assert_eq!(ownership_findings("Yes.\n**OWNERSHIP:** OWNERSHIP: none").unwrap(), Vec::<String>::new());
+    assert_eq!(ownership_findings("Yes.\n**OWNERSHIP:** OWNERSHIP: none。").unwrap(), Vec::<String>::new());
+    assert_eq!(
+      ownership_findings("No.\n**OWNERSHIP:** OWNERSHIP: item 2: the next step belongs to the parent session.")
+        .unwrap(),
+      ["item 2: the next step belongs to the parent session."]
+    );
+  }
+
+  #[test]
+  fn a_repeated_ownership_label_with_no_text_is_refused() {
+    assert!(ownership_findings("Yes.\nOWNERSHIP: OWNERSHIP:").is_err());
   }
 
   #[test]

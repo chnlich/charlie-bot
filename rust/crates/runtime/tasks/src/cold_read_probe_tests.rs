@@ -367,14 +367,12 @@ async fn quota_discussion_in_a_normal_answer_does_not_cool_its_member() {
   }
 }
 
-// The clock is paused: the budget and each hung attempt's wait pass in virtual time, so the test takes no wall time.
-#[tokio::test(start_paused = true)]
-async fn a_cold_read_whose_models_never_answer_ends_at_the_total_limit() {
+/// A host whose two probe members hang: each one-shot waits out the attempt's timeout, then fails.
+fn hanging_host(home: &Path) -> CliHost {
   let mut registry = RuntimeHooks::new();
   registry.install_package("tests.cold_read_probe", register_failing).unwrap();
   let registry = Arc::new(registry);
-  let home = tempfile::tempdir().unwrap();
-  let host = CliHost {
+  CliHost {
     cfg: probe_cfg(["hang-a", "hang-b"]),
     registry: Arc::clone(&registry),
     repo_root: PathBuf::from("/synthetic/repo"),
@@ -383,11 +381,18 @@ async fn a_cold_read_whose_models_never_answer_ends_at_the_total_limit() {
     },
     pool: Arc::new(charliebot_agents::backend_pool::BackendPool::new(
       Arc::clone(&registry),
-      Arc::new(charliebot_agents::quota_ledger::QuotaLedger::open(home.path())),
+      Arc::new(charliebot_agents::quota_ledger::QuotaLedger::open(home)),
       Arc::new(charliebot_agents::slot_reservation::ReservationTable::new(true)),
       Arc::new(charliebot_agents::slot_selector::RotationPositions::default()),
     )),
-  };
+  }
+}
+
+// The clock is paused: the budget and each hung attempt's wait pass in virtual time, so the test takes no wall time.
+#[tokio::test(start_paused = true)]
+async fn a_cold_read_whose_models_never_answer_ends_at_the_total_limit() {
+  let home = tempfile::tempdir().unwrap();
+  let host = hanging_host(home.path());
   let budget = ReadBudget::new(Duration::from_millis(200));
   let started = tokio::time::Instant::now();
 
@@ -400,6 +405,65 @@ async fn a_cold_read_whose_models_never_answer_ends_at_the_total_limit() {
   let waited = started.elapsed();
   assert!(waited >= budget.total(), "the probe gave up before its limit: {waited:?}");
   assert!(waited < PROBE_TIMEOUT, "the probe waited {waited:?}, past one member's own timeout");
+}
+
+// The Remaining read's attempt runs to its own 150 s limit; the member after a stopped attempt gets the rest of
+// the total.
+#[tokio::test(start_paused = true)]
+async fn a_remaining_attempt_runs_to_its_limit_and_the_next_member_gets_the_rest_of_the_total() {
+  let home = tempfile::tempdir().unwrap();
+  let host = hanging_host(home.path());
+  let budget = ReadBudget::new(COLD_READ_TOTAL_TIMEOUT);
+  let started = tokio::time::Instant::now();
+
+  let error = run_probe_within_limit(&host, "prompt", "system", &budget, REMAINING_PROBE_TIMEOUT)
+    .await
+    .err()
+    .expect("both members hang past the total limit");
+
+  let message = format!("{error:#}");
+  assert!(error.is::<ReadBudgetSpent>(), "{message}");
+  assert!(message.contains("total limit of 300 s"), "{message}");
+  assert!(message.contains("hang-a: RuntimeError: no answer before the timeout"), "{message}");
+  assert!(message.contains("hang-b: RuntimeError: no answer before the timeout"), "{message}");
+  assert_eq!(message.matches("hang-a: ").count(), 1, "hang-a ran again before the total: {message}");
+  assert_eq!(message.matches("hang-b: ").count(), 1, "hang-b ran again before the total: {message}");
+  assert_eq!(started.elapsed(), COLD_READ_TOTAL_TIMEOUT);
+}
+
+// An attempt gets less than its limit when less of the total is left: the first member spends the 100 s that remain.
+#[tokio::test(start_paused = true)]
+async fn a_remaining_attempt_gets_only_the_time_left_in_the_total() {
+  let home = tempfile::tempdir().unwrap();
+  let host = hanging_host(home.path());
+  let budget = ReadBudget::new(Duration::from_secs(100));
+  let started = tokio::time::Instant::now();
+
+  let error = run_probe_within_limit(&host, "prompt", "system", &budget, REMAINING_PROBE_TIMEOUT)
+    .await
+    .err()
+    .expect("the first member spends the total");
+
+  let message = format!("{error:#}");
+  assert!(error.is::<ReadBudgetSpent>(), "{message}");
+  assert!(message.contains("hang-a: RuntimeError: no answer before the timeout"), "{message}");
+  assert!(!message.contains("hang-b"), "the second member ran after the total was spent: {message}");
+  assert_eq!(started.elapsed(), Duration::from_secs(100));
+}
+
+// The other cold reads keep their own 60 s attempt limit: each hung member is stopped at 60 s.
+#[tokio::test(start_paused = true)]
+async fn a_cold_read_attempt_still_runs_to_its_60_second_limit() {
+  let home = tempfile::tempdir().unwrap();
+  let host = hanging_host(home.path());
+  let budget = ReadBudget::new(COLD_READ_TOTAL_TIMEOUT);
+  let started = tokio::time::Instant::now();
+
+  let probe = run_probe_within(&host, "prompt", "system", &budget).await.unwrap();
+
+  assert_eq!(probe.attempts.len(), 2, "both members were tried");
+  assert!(probe.answer.is_none());
+  assert_eq!(started.elapsed(), 2 * PROBE_TIMEOUT);
 }
 
 #[test]

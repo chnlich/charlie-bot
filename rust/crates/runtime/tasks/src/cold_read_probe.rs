@@ -27,6 +27,9 @@ mod cold_read_probe_failure;
 
 /// The bounded timeout for one cold read probe attempt.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
+/// The bounded timeout for one attempt of the Remaining read. A long list needs one generation of 60 s and more, which
+/// `PROBE_TIMEOUT` would stop, so this read's attempt runs to this limit, still within the read's total limit.
+pub const REMAINING_PROBE_TIMEOUT: Duration = Duration::from_secs(150);
 /// The total time limit of one cold read: every read and reread of its check, with each member attempt inside it.
 pub const COLD_READ_TOTAL_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -42,18 +45,31 @@ pub struct LightProbe {
 /// `PROBE_TIMEOUT`. A backend that fails is recorded and the next member tried; a quota failure cools that member. Fails
 /// when the key is unset.
 pub async fn run_probe(host: &CliHost, prompt: &str, system_prompt: &str) -> anyhow::Result<LightProbe> {
-  probe_members(host, prompt, system_prompt, None).await
+  probe_members(host, prompt, system_prompt, None, PROBE_TIMEOUT).await
 }
 
-/// `run_probe` inside a cold read's budget: each attempt is bounded by the time left in `budget`. When the budget runs
-/// out before a member answers, the probe fails with the budget's limit, naming it and each failed attempt.
+/// `run_probe` inside a cold read's budget: each attempt is bounded by `PROBE_TIMEOUT` and by the time left in
+/// `budget`. When the budget runs out before a member answers, the probe fails with the budget's limit, naming it and
+/// each failed attempt.
 pub async fn run_probe_within(
   host: &CliHost,
   prompt: &str,
   system_prompt: &str,
   budget: &ReadBudget,
 ) -> anyhow::Result<LightProbe> {
-  probe_members(host, prompt, system_prompt, Some(budget)).await
+  run_probe_within_limit(host, prompt, system_prompt, budget, PROBE_TIMEOUT).await
+}
+
+/// `run_probe_within` with each attempt bounded by `attempt_limit` instead of `PROBE_TIMEOUT`. An attempt is still
+/// bounded by the time left in `budget`, so a later member gets what the earlier attempts left.
+pub async fn run_probe_within_limit(
+  host: &CliHost,
+  prompt: &str,
+  system_prompt: &str,
+  budget: &ReadBudget,
+  attempt_limit: Duration,
+) -> anyhow::Result<LightProbe> {
+  probe_members(host, prompt, system_prompt, Some(budget), attempt_limit).await
 }
 
 async fn probe_members(
@@ -61,6 +77,7 @@ async fn probe_members(
   prompt: &str,
   system_prompt: &str,
   budget: Option<&ReadBudget>,
+  attempt_limit: Duration,
 ) -> anyhow::Result<LightProbe> {
   let target = host.cfg.backends.calls.get(CallClass::Probe);
   if target.is_none() {
@@ -71,8 +88,8 @@ async fn probe_members(
     let choice = choice?;
     let option = choice.option;
     let timeout = match budget {
-      Some(budget) => budget_left(budget, &attempts)?.min(PROBE_TIMEOUT),
-      None => PROBE_TIMEOUT,
+      Some(budget) => budget_left(budget, &attempts)?.min(attempt_limit),
+      None => attempt_limit,
     };
     let selector = host.pool.selector(&host.cfg);
     let env = slot_environment::with_slot_env(&host.base_env.values, &host.registry, &host.cfg, &choice.slot)?;

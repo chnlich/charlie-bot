@@ -208,6 +208,31 @@ test('a navigation is the requests from its main-frame request up to the next ma
   assert.throws(() => pageLoadFromNetlog(netlog, { ...counting, load: 2 }), /has 2 navigations for \//);
 });
 
+// The two navigations of the route, each with its sub-requests, as the DevTools trace of the measured run records them.
+const TWO_NAVIGATIONS = [
+  { path: '/', begin: 0, end: 100, filtered: 359 },
+  { path: '/static/app.js', begin: 100, end: 200, filtered: 300 },
+  { path: '/api/status', begin: 150, end: 250, coded: 55 },
+  { path: '/', begin: 1000, end: 1100, filtered: 359 },
+  { path: '/static/app.js', begin: 1100, end: 1150, filtered: 300 },
+  { path: '/api/status', begin: 1120, end: 1200, coded: 55 },
+];
+
+test('a navigation that the netlog types other, or drops, refuses the load by name before any sample is read', () => {
+  const counting = { origin: ORIGIN, documentPath: '/', counted: COUNTED, background: [], clockToleranceMs: 0 };
+  // DevTools saw both navigations, so the navigation count of each case is taken from the correct netlog.
+  const devtoolsNavigations = devtoolsNavigationsOf(netlogOf(TWO_NAVIGATIONS));
+  const typedOther = TWO_NAVIGATIONS.map((request, index) => (index === 3 ? { ...request, type: 'other' } : request));
+  const dropped = TWO_NAVIGATIONS.slice(0, 3);
+  for (const [name, requests] of [['typed other', typedOther], ['missing', dropped]]) {
+    assert.throws(
+      () => readLoadFromNetlog(netlogOf(requests), { ...counting, devtoolsNavigations, load: 0 }),
+      /the netlog has 1 navigations for \/, but DevTools has 2/,
+      name,
+    );
+  }
+});
+
 test('a load with no request for a counted path, or with an error answer, is refused by name', () => {
   const counting = { origin: ORIGIN, documentPath: '/', counted: COUNTED, background: [] };
   const missing = netlogOf([

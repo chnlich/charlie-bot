@@ -221,6 +221,32 @@ side_parse_serve() {
   SIDE_BINARY=$binary
 }
 side_parse_serve "$@"
+
+# side_preload_pair_row <args...>: print the row that a preload-pair side measures, and succeed, when the command is
+# perf-side.sh with --preload-pair. Such a side runs its setup dry run (page-load/setup-check.mjs) before the bench
+# lock; any other command runs none.
+side_preload_pair_row() {
+  local arg prev= is_perf=0 is_pair=0 row=
+  for arg in "$@"; do
+    [[ ${arg##*/} == perf-side.sh ]] && is_perf=1
+    [[ $arg == --preload-pair ]] && is_pair=1
+    [[ $prev == --only-row ]] && row=$arg
+    prev=$arg
+  done
+  (( is_perf && is_pair )) || return 1
+  printf '%s\n' "$row"
+}
+if preload_row=$(side_preload_pair_row "$@"); then
+  # The dry run's HOME is a new empty directory, as the trial's replaced HOME is when the trial starts: the Chrome rule
+  # then finds the bench build under it, or the POOR_NETWORK_CHROME that the environment names.
+  setup_home=$(mktemp -d "${TMPDIR:-/tmp}/preload-setup.$$.XXXXXX") || exit 1
+  if ! HOME=$setup_home node "$SCRIPT_DIR/page-load/setup-check.mjs" --only-row "$preload_row"; then
+    rm -rf -- "$setup_home"
+    printf 'improve trial side stopped: the setup dry run failed; the bench lock was not taken\n' >&2
+    exit 1
+  fi
+  rm -rf -- "$setup_home"
+fi
 if [[ -n $SIDE_COMMIT ]]; then
   # The serve command is the kit's trial.sh with the served checkout and the kit's charliebot named first; the caller's
   # arguments follow unchanged. An unset CHARLIEBOT_REPO_ROOT or IMPROVE_KIT_DIR stops the side here, by name.

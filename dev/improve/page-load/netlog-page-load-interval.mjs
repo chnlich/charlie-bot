@@ -188,9 +188,10 @@ export function pageLoadFromNetlog(netlog, options) {
   return readLoadFromNetlog(netlog, options).sample;
 }
 
-// The page-load sample of the load, and the matching of each counted path: how its request matched DevTools, with the
-// raw start difference, the corrected start difference, the navigation offset in ms and the candidate count. The driver
-// writes these matches as the matching-delta file.
+// The page-load sample of the load, the matching of each counted path, the load's document record and its count of
+// navigation-preload legs (both read before the sample's 304 rule). The matching of a path says how its request
+// matched DevTools, with the raw start difference, the corrected start difference, the navigation offset in ms and the
+// candidate count. The driver writes these matches as the matching-delta file.
 export function readLoadFromNetlog(netlog, {
   origin, documentPath, counted, background, load, devtoolsNavigations, clockToleranceMs,
 }) {
@@ -292,7 +293,10 @@ export function readLoadFromNetlog(netlog, {
   const matches = countedFor.map(({ path, request }) => ({
     url: hrefOf(path), ...matchOf(request, navigations[load], correlation),
   }));
-  return { sample, matches };
+  // The document as the NetLog recorded it, before the 304 rule above zeroes its bytes: the status and the body bytes
+  // of the load's document, and the count of navigation-preload legs the load sent (preload-pair.mjs checks both).
+  const preloadLegs = routed.filter((request) => inLoad(request) && isPreloadLeg(request)).length;
+  return { sample, matches, document: { status: document.status, bytes: bytesOf(document) }, preloadLegs };
 }
 
 // How a counted request matched DevTools. A request served from DevTools' cache has no NetLog begin, and a request the

@@ -226,7 +226,9 @@ jobs:
             --test-reporter=spec --test-reporter-destination=stdout \
             dev/improve/rust-production-scan.test.mjs dev/improve/side-record.test.mjs \
             dev/improve/side-outside-round.test.mjs dev/improve/ux-click-target.test.mjs \
-            dev/improve/page-load/page-load.test.mjs dev/improve/page-load/perf-side.test.mjs
+            dev/improve/page-load/page-load.test.mjs dev/improve/page-load/perf-side.test.mjs \
+            dev/improve/page-load/cache-listing.test.mjs dev/improve/page-load/preload-pair.test.mjs \
+            dev/improve/page-load/setup-check.test.mjs
 
       # The kit's bash suites of the merge-safety checks. The replay reads the commits of PR 6129 and PR 6147, which the
       # fetch depth of 0 above provides.

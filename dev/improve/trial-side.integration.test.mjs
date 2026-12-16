@@ -815,3 +815,45 @@ test('a serve side refuses a call without --seed-home while IMPROVE_MOCK_HOME is
     cleanupTest({ roots: [home, dir] });
   }
 });
+
+// A preload-pair side runs its setup dry run before it takes the bench lock. Under a scratch HOME with no bench build
+// and no POOR_NETWORK_CHROME, the dry run fails, so the side stops before it takes the lock or writes a record. A plain
+// locked side that names the same perf-side script without the switch runs no dry run.
+test('a preload-pair side whose dry run fails stops before the bench lock; a side without the switch runs none', () => {
+  const dir = scratch('side-preload-');
+  const home = scratch('side-preload-home-');
+  try {
+    const evidence = path.join(dir, 'evidence');
+    const kit = path.join(dir, 'kit');
+    fs.mkdirSync(evidence);
+    fs.mkdirSync(kit);
+    const env = {
+      ...scratchEnv(home),
+      IMPROVE_DIRECTION: 'ux',
+      IMPROVE_KIT_REVISION: '0'.repeat(40),
+      IMPROVE_KIT_DIR: kit,
+      IMPROVE_MOCK_HOME: home,
+      IMPROVE_SCRATCH_ROOT: path.join(dir, 'scratch'),
+      CHARLIEBOT_RELEASE_RUN_DIR: evidence,
+      TMPDIR: perTestTmp(dir),
+    };
+    delete env.POOR_NETWORK_CHROME;
+    const binary = path.join(dir, 'charliebot-server');
+    const pair = spawnSync('bash', [
+      TRIAL_SIDE, '--serve', '--seed-home', home, STOP_COMMIT, binary, '--', 'perf-side.sh', '--preload-pair',
+      '--only-row', 'chat-repeat', 'label',
+    ], { env, encoding: 'utf8', timeout: 60000 });
+    assert.equal(pair.status, 1, pair.stderr);
+    assert.match(pair.stderr, /the setup dry run failed; the bench lock was not taken/, pair.stderr);
+    assert.match(pair.stderr, /POOR_NETWORK_CHROME is unset/, pair.stderr);
+    assert.deepEqual(fs.readdirSync(evidence), [], 'the refused side wrote a record');
+    assert.equal(fs.existsSync(path.join(home, LOCK_FILE)), false, 'the refused side took the bench lock');
+
+    const plain = spawnSync('bash', [
+      TRIAL_SIDE, path.resolve(IMPROVE_DIR, 'page-load', 'perf-side.sh'), '--only-row', 'chat-repeat', 'label',
+    ], { env, encoding: 'utf8', timeout: 60000 });
+    assert.doesNotMatch(plain.stdout + plain.stderr, /setup dry run|setup check/, plain.stdout + plain.stderr);
+  } finally {
+    cleanupTest({ roots: [home, dir] });
+  }
+});

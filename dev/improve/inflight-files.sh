@@ -38,6 +38,11 @@
 # the branch claimed through its files, and the worktree's uncommitted paths
 # keep the worktree's own rule. A gh failure stops the script.
 #
+# A ready pull request claims its files at any age. A draft claims its files while its last update is within
+# NO_RECORD_CLAIM_DAYS. An older draft is skipped: it claims no file, it is not an open pull request for the rules
+# above, and its files cost no request. Stderr names it with its number, branch and last update. A worktree of an
+# open task keeps its committed paths even when its head has such a skipped draft.
+#
 # A branch whose name starts with the own prefix is skipped, because its work
 # belongs to the caller.
 #
@@ -63,7 +68,8 @@ set -euo pipefail
 # the launch payload).
 source "$(dirname "${BASH_SOURCE[0]}")/github-repo.sh"
 
-# The window, in days, in which a worktree that no task record names keeps its claim through a changed path.
+# The window, in days, of two rules: a worktree that no task record names keeps its claim through a changed path within
+# it, and a draft pull request whose last update is older than it claims no file.
 readonly NO_RECORD_CLAIM_DAYS=7
 
 # The patch ids of main's commits, shared by every branch this run classifies. Reading them once
@@ -531,6 +537,7 @@ task_store_state() {
 
 declare -A task_state_by_worktree=()
 declare -A open_pr_branches=()
+declare -A skipped_draft_branches=()
 
 # Register a checkout whose owner the task store cannot name, together with the state its claims follow in the
 # store's two states. The improve runner's clone scan resolves the state outside the store, from the scanned
@@ -690,16 +697,30 @@ worktree_has_live_claimant() {
 }
 
 list_open_pull_requests() {
-  local pull_requests number head files
-  pull_requests=$(gh pr list --repo "$gh_repository" --state open --limit 200 --json number,headRefName \
-    --jq '.[] | [.number, .headRefName] | @tsv') || {
+  local pull_requests number head is_draft updated_at cutoff epoch files
+  pull_requests=$(gh pr list --repo "$gh_repository" --state open --limit 200 \
+    --json number,headRefName,isDraft,updatedAt \
+    --jq '.[] | [.number, .headRefName, .isDraft, .updatedAt] | @tsv') || {
     printf 'cannot read the open pull request condition\n' >&2
     exit 1
   }
-  while IFS=$'\t' read -r number head; do
+  cutoff=$(( $(date +%s) - NO_RECORD_CLAIM_DAYS * 86400 ))
+  while IFS=$'\t' read -r number head is_draft updated_at; do
     [[ -n $number && -n $head ]] || continue
     if [[ $head == "$own_prefix"* ]]; then
       continue
+    fi
+    if [[ $is_draft == true ]]; then
+      if ! epoch=$(date -u -d "$updated_at" +%s); then
+        printf 'cannot read the update time %s of pull request %s\n' "$updated_at" "$number" >&2
+        exit 1
+      fi
+      if (( epoch < cutoff )); then
+        skipped_draft_branches["$head"]=1
+        printf 'inflight-files: skipped draft pull request #%s on branch %s (last updated %s): %s\n' \
+          "$number" "$head" "$updated_at" "its files make no claim" >&2
+        continue
+      fi
     fi
     open_pr_branches["$head"]=1
     files=$(gh api --hostname "$gh_hostname" --paginate "repos/$gh_repository_path/pulls/$number/files" \
@@ -747,16 +768,21 @@ read_merged_pull_request() {
   done <<<"$listing"
 }
 
-# branch_landed_by_merge <root> <branch>: return success when the branch's head has a merged pull request and no commit
-# of the branch, among those origin/main lacks, has a committer time later than that merge. Such a branch claims no
-# committed path, and the notice on stderr names it with its pull request and merge time. Return failure otherwise: an
-# open pull request on the head keeps its claim through the pull request's files, and a branch with no commit ahead of
-# origin/main has no committed path to drop.
+# branch_landed_by_merge <root> <worktree> <branch>: return success when the branch's head has a merged pull request
+# and no commit of the branch, among those origin/main lacks, has a committer time later than that merge. Such a branch
+# claims no committed path, and the notice on stderr names it with its pull request and merge time. Return failure
+# otherwise: an open pull request on the head keeps its claim through the pull request's files, an open task keeps the
+# committed paths of its worktree when the head has a skipped draft, and a branch with no commit ahead of origin/main
+# has no committed path to drop.
 branch_landed_by_merge() {
   local root=$1
-  local branch=$2
+  local worktree=$2
+  local branch=$3
   local ahead newest
   if [[ -n ${open_pr_branches[$branch]:-} ]]; then
+    return 1
+  fi
+  if [[ -n ${skipped_draft_branches[$branch]:-} && ${task_state_by_worktree["$worktree"]:-} == open ]]; then
     return 1
   fi
   if ! ahead=$(git -C "$root" rev-list --count "$main_ref..$branch"); then
@@ -840,7 +866,7 @@ list_worktree_branches() {
   for index in "${!live_branches[@]}"; do
     worktree=${live_worktrees[index]}
     branch=${live_branches[index]}
-    if ! branch_landed_by_merge "$main_root" "$branch"; then
+    if ! branch_landed_by_merge "$main_root" "$worktree" "$branch"; then
       list_committed_paths "$main_root" "${live_bases[index]}" "$branch"
     fi
     if [[ -d $worktree ]]; then

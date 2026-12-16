@@ -17,9 +17,14 @@ export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
 : >"$GIT_CONFIG_GLOBAL"
 GITHUB_URL=https://github.com/chnlich/charlie-bot.git
 MERGED_AT=2026-12-10T10:57:35Z
+# The last update of a draft that the window skips, and of one that it keeps.
+OLD_UPDATE=$(date -u -d '30 days ago' +%Y-%m-%dT%H:%M:%SZ)
+RECENT_UPDATE=$(date -u -d '1 day ago' +%Y-%m-%dT%H:%M:%SZ)
 
 # The gh stub answers the reads that inflight-files.sh makes: the open pull requests, the merged pull requests of one
-# head, and the files of a pull request. $GH_STATE names the case's state; fail-merged makes the merged read fail.
+# head, and the files of a pull request. $GH_STATE names the case's state. The open pull requests are the case's
+# open.ndjson, and jq applies the --jq filter that the script passes, as gh does. A pull request's files are its
+# pr-files/<number>.txt. fail-open and fail-merged make those reads fail.
 mkdir -p -- "$TMP_ROOT/bin"
 cat >"$TMP_ROOT/bin/gh" <<'EOF'
 #!/usr/bin/env bash
@@ -27,20 +32,30 @@ set -euo pipefail
 state=$GH_STATE
 printf '%s\n' "$*" >>"$state/calls.log"
 if [[ $1 == api ]]; then
+  if [[ "$*" =~ /pulls/([0-9]+)/files ]]; then
+    if [[ -e $state/pr-files/${BASH_REMATCH[1]}.txt ]]; then
+      cat -- "$state/pr-files/${BASH_REMATCH[1]}.txt"
+    fi
+  fi
   exit 0
 fi
-head= listed= prev=
+head= listed= jqfilter= prev=
 for arg in "$@"; do
   case $prev in
     --head) head=$arg ;;
     --state) listed=$arg ;;
+    --jq) jqfilter=$arg ;;
   esac
   prev=$arg
 done
 case $listed in
   open)
-    if [[ -e $state/open.tsv ]]; then
-      cat -- "$state/open.tsv"
+    if [[ -e $state/fail-open ]]; then
+      printf 'gh: simulated failure\n' >&2
+      exit 1
+    fi
+    if [[ -e $state/open.ndjson ]]; then
+      jq -s -r "$jqfilter" "$state/open.ndjson"
     fi
     ;;
   merged)
@@ -98,6 +113,7 @@ new_case() {
   seed=$CASE_DIR/seed
   origin=$CASE_DIR/origin.git
   mkdir -p -- "$CASE_HOME/sessions" "$CASE_GH/merged" "$CASE_DIR/local-only" "$CASE_DIR/worktrees"
+  : >"$CASE_GH/calls.log"
   git init -q --initial-branch=main "$seed"
   mkdir -p -- "$seed/dev/improve"
   cp -- "$KIT_DIR/inflight-files.sh" "$KIT_DIR/github-repo.sh" "$seed/dev/improve/"
@@ -120,9 +136,19 @@ merged_pr() {
   printf '%s\t%s\n' "$2" "$3" >>"$CASE_GH/merged/${1//\//_}.tsv"
 }
 
-# open_pr <number> <branch>: the gh stub lists an open pull request on the branch.
+# open_pr <number> <branch> <isDraft: true or false> <UTC last update>: the gh stub lists an open pull request on the
+# branch.
 open_pr() {
-  printf '%s\t%s\n' "$1" "$2" >>"$CASE_GH/open.tsv"
+  jq -cn --argjson number "$1" --arg head "$2" --argjson draft "$3" --arg updated "$4" \
+    '{number: $number, headRefName: $head, isDraft: $draft, updatedAt: $updated}' >>"$CASE_GH/open.ndjson"
+}
+
+# pr_files <number> <path>...: the gh stub lists these files for the open pull request with that number.
+pr_files() {
+  local number=$1
+  shift
+  mkdir -p -- "$CASE_GH/pr-files"
+  printf '%s\n' "$@" >"$CASE_GH/pr-files/$number.txt"
 }
 
 # task_record <session id> <worktree> <event type>...: a session whose run names the worktree, with the task's lifecycle
@@ -181,6 +207,26 @@ expect_claim() {
 expect_no_claim() {
   if printf '%s\n' "$RUN_OUT" | awk -F'\t' -v b="$1" '$2 == b { found = 1 } END { exit !found }'; then
     fail "the list claims a path for $1"
+  fi
+}
+
+# expect_no_path_claim <path> <branch>: the list does not name the path with the branch.
+expect_no_path_claim() {
+  if printf '%s\n' "$RUN_OUT" |
+    awk -F'\t' -v p="$1" -v b="$2" '$1 == p && $2 == b { found = 1 } END { exit !found }'; then
+    fail "the list claims $1 for $2"
+  fi
+}
+
+# expect_files_request <number>: gh read the files of the pull request with that number.
+expect_files_request() {
+  grep -qF -- "pulls/$1/files" "$CASE_GH/calls.log" || fail "gh did not read the files of PR $1"
+}
+
+# expect_no_files_request <number>: gh did not read the files of the pull request with that number.
+expect_no_files_request() {
+  if grep -qF -- "pulls/$1/files" "$CASE_GH/calls.log"; then
+    fail "gh read the files of PR $1"
   fi
 }
 
@@ -279,7 +325,7 @@ add_worktree merged charliebot/task-merged
 write_files "$WT" merged/old.txt
 commit_at "$WT" 2026-12-10T10:00:00Z "merged: old work" merged/old.txt
 merged_pr charliebot/task-merged 6498 "$MERGED_AT"
-open_pr 6501 charliebot/task-merged
+open_pr 6501 charliebot/task-merged false "$RECENT_UPDATE"
 run_list
 [[ $RUN_STATUS == 0 ]] || fail "the list exited $RUN_STATUS"
 expect_claim merged/old.txt charliebot/task-merged
@@ -300,5 +346,72 @@ printf '%s\n' "$RUN_OUT" \
       found = 1 } END { exit !found }' \
   || fail "the claim carries no local-only field and commit"
 [[ -z $LEFTOVER ]] || fail "the standalone run left $LEFTOVER in its temporary directory"
+
+# A draft last updated before the window claims no file, makes no files request, and its notice names it.
+new_case old-draft-skipped
+open_pr 5566 charliebot/task-old-draft true "$OLD_UPDATE"
+pr_files 5566 old/draft.txt
+run_list
+[[ $RUN_STATUS == 0 ]] || fail "the list exited $RUN_STATUS"
+expect_no_claim charliebot/task-old-draft
+expect_no_files_request 5566
+skipped_notice="inflight-files: skipped draft pull request #5566 on branch charliebot/task-old-draft"
+expect_notice "$skipped_notice (last updated $OLD_UPDATE)"
+
+# A ready pull request claims its files at any age, and no notice names it as skipped.
+new_case old-ready-claims
+open_pr 5570 charliebot/task-old-ready false "$OLD_UPDATE"
+pr_files 5570 old/ready.txt
+run_list
+[[ $RUN_STATUS == 0 ]] || fail "the list exited $RUN_STATUS"
+expect_claim old/ready.txt charliebot/task-old-ready
+expect_files_request 5570
+expect_no_notice "skipped draft"
+
+# A draft last updated within the window claims its files.
+new_case recent-draft-claims
+open_pr 6027 charliebot/task-recent-draft true "$RECENT_UPDATE"
+pr_files 6027 recent/draft.txt
+run_list
+[[ $RUN_STATUS == 0 ]] || fail "the list exited $RUN_STATUS"
+expect_claim recent/draft.txt charliebot/task-recent-draft
+expect_files_request 6027
+expect_no_notice "skipped draft"
+
+# An old draft whose branch an open task's worktree holds: the worktree's committed path is claimed, and the draft's
+# file is not.
+new_case old-draft-open-task
+add_worktree open charliebot/task-open-draft
+write_files "$WT" open/committed.txt
+commit_at "$WT" 2026-12-10T10:00:00Z "open: committed work" open/committed.txt
+task_record task-open-draft "$WT"
+open_pr 6441 charliebot/task-open-draft true "$OLD_UPDATE"
+pr_files 6441 open/draft.txt
+run_list
+[[ $RUN_STATUS == 0 ]] || fail "the list exited $RUN_STATUS"
+expect_claim open/committed.txt charliebot/task-open-draft
+expect_no_path_claim open/draft.txt charliebot/task-open-draft
+expect_no_files_request 6441
+
+# The same open task, whose head also has a merged pull request after its commit: the skipped draft does not let that
+# merge drop the committed path that the open task keeps.
+new_case old-draft-open-task-merged-head
+add_worktree open charliebot/task-open-draft
+write_files "$WT" open/committed.txt
+commit_at "$WT" 2026-12-10T10:00:00Z "open: committed work" open/committed.txt
+merged_pr charliebot/task-open-draft 6400 "$MERGED_AT"
+task_record task-open-draft "$WT"
+open_pr 6441 charliebot/task-open-draft true "$OLD_UPDATE"
+run_list
+[[ $RUN_STATUS == 0 ]] || fail "the list exited $RUN_STATUS"
+expect_claim open/committed.txt charliebot/task-open-draft
+expect_no_notice "dropped the claim of branch"
+
+# A failed read of the open pull requests stops the list with its message.
+new_case open-list-failure
+touch "$CASE_GH/fail-open"
+run_list
+[[ $RUN_STATUS != 0 ]] || fail "the list exited 0 after a gh failure"
+expect_notice "cannot read the open pull request condition"
 
 printf 'inflight-files tests passed\n'

@@ -442,7 +442,7 @@ The launcher runs `dev/improve/inflight-files.sh improve/<direction>/` on this h
 The runner also adds the files that the other directions' clones change on the remote host, because those clones are standalone repositories that the launcher cannot see.
 The list names live work only, and every source of it — this host's worktrees and the remote clones included — follows one contract: a source claims paths only while live work holds them.
 A branch commit is landed when main carries its patch; otherwise it is unmerged.
-An open pull request claims its files, whichever checkout holds its branch.
+An open pull request claims its files, whichever checkout holds its branch, except a draft whose last update is older than the window that `inflight-files.sh` names: that draft claims no file.
 A worktree claims the paths of its unmerged commits since its merge base, and its uncommitted and untracked paths, while a task's record names it and that task is open, or while a process runs in the worktree.
 A worktree that no record names keeps its claim while its branch has a commit ahead of origin/main, or while one of its changed, uncommitted or untracked paths changed within the window that `inflight-files.sh` names, because operator work carries no record; otherwise it names no path.
 A worktree whose owning task is closed and whose branch has no open pull request names no path, whether its branch landed or not; the worktree stays on disk.

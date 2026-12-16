@@ -1,8 +1,7 @@
 //! The `charliebot artifact` verbs.
 //!
 //! `check` runs a genre's mechanical assertions, prints one line per outcome, and — once every assertion passed and
-//! `--assertions-only` was not given — prints the rule-text hint of each marked block (`rule_text_judge`), then runs the
-//! cold read. The cold read follows the session's profile. A manager
+//! `--assertions-only` was not given — runs the cold read. The cold read follows the session's profile. A manager
 //! session starts the taste-match check of the page's open decisions and delegates a cold-read child over
 //! `/api/internal/delegate`, then prints the started lines. A worker session or one with no session identity runs the
 //! probe in the foreground, records the read in the page's session, and prints the report body; a record the server
@@ -33,7 +32,7 @@ use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use serde_json::{Value, json};
 
 use super::kept_read::{self, ProbeResult};
-use crate::{artifact_check, rule_text_judge, taste_gate};
+use crate::{artifact_check, taste_gate};
 
 #[derive(Parser)]
 #[command(name = "artifact", about = "Artifact checks")]
@@ -159,8 +158,7 @@ fn check(args: &CheckArgs, lazy_host: &LazyHost) -> Result<CheckOutcome, CliExit
   }
   let host = lazy_host.get().map_err(|error| CliExit::error(format!("{error:#}")))?;
   let inputs = CheckInputs::from_process(host)?;
-  let mut ask_judge = |block: &str| rule_text_judge::ask_judge(host, block);
-  close_renderer_after(check_with_host(args, &artifact, host, &inputs, &mut ask_judge))
+  close_renderer_after(check_with_host(args, &artifact, host, &inputs))
 }
 
 /// Closes the process's headless renderer when a check returns, on every path. A check that passed fails when the close
@@ -180,14 +178,11 @@ fn close_renderer_after(outcome: Result<CheckOutcome, CliExit>) -> Result<CheckO
   }
 }
 
-/// The check of `artifact`: its assertions, then, unless `--assertions-only`, the rule-text hint and the cold read. The
-/// judge `ask_judge` answers each marked rule-text block of the page.
 fn check_with_host(
   args: &CheckArgs,
   artifact: &Path,
   host: &CliHost,
   inputs: &CheckInputs,
-  ask_judge: &mut dyn FnMut(&str) -> anyhow::Result<String>,
 ) -> Result<CheckOutcome, CliExit> {
   let runtime = tokio::runtime::Builder::new_current_thread()
     .enable_all()
@@ -224,10 +219,6 @@ fn check_with_host(
   }
   if args.assertions_only {
     return Ok(CheckOutcome::Done(CheckOutput { stdout, exit: 0 }));
-  }
-  match rule_text_judge::hint_for_file(artifact, ask_judge) {
-    Ok(hint) => stdout.push_str(&hint),
-    Err(error) => return Ok(CheckOutcome::Failed { stdout, exit: CliExit::error(format!("{error:#}")) }),
   }
 
   if let Some(session_id) = session_identity(&host.cfg, inputs) {
@@ -450,7 +441,6 @@ mod artifact_check_tests;
 
 #[cfg(test)]
 mod tests {
-  use std::cell::Cell;
   use std::fs;
   use std::os::unix::fs::PermissionsExt;
   use std::sync::{Arc, Mutex};
@@ -554,11 +544,6 @@ mod tests {
     TASTE_STARTS.lock().unwrap().iter().any(|started| started == page)
   }
 
-  /// The judge of a check that must make no judge call.
-  pub(super) fn no_judge(_block: &str) -> anyhow::Result<String> {
-    panic!("the check made a judge call it must not make")
-  }
-
   pub(super) fn test_host(home: &Path, repo_root: &Path) -> CliHost {
     let mut registry = RuntimeHooks::new();
     registry.install_package("features.user_text_checks", charliebot_user_text_checks::register).unwrap();
@@ -606,7 +591,7 @@ mod tests {
       repo_root: repo_root(),
     };
 
-    let CheckOutcome::Done(output) = check_with_host(&args, &artifact, &host, &inputs, &mut no_judge).unwrap() else {
+    let CheckOutcome::Done(output) = check_with_host(&args, &artifact, &host, &inputs).unwrap() else {
       panic!("the check finished");
     };
 
@@ -646,7 +631,7 @@ mod tests {
       repo_root: repo_root(),
     };
 
-    let CheckOutcome::Done(output) = check_with_host(&args, &artifact, &host, &inputs, &mut no_judge).unwrap() else {
+    let CheckOutcome::Done(output) = check_with_host(&args, &artifact, &host, &inputs).unwrap() else {
       panic!("the assertions finish without a cold read");
     };
 
@@ -811,90 +796,13 @@ mod tests {
     (args, artifact, host, inputs)
   }
 
-  /// Appends one marked rule-text block to the end of the page's `main`.
-  fn with_marked_block(artifact: &Path) {
-    let page = fs::read_to_string(artifact).unwrap();
-    let block = "<p data-rule-text>Each rule uses the fewest words that keep its behavior.</p>";
-    fs::write(artifact, page.replacen("</main>", &format!("{block}</main>"), 1)).unwrap();
-  }
-
-  /// The hint label of the block that `with_marked_block` appends: its first eight words.
-  const MARKED_BLOCK_LABEL: &str = "\"Each rule uses the fewest words that keep\"";
-
-  #[test]
-  #[ignore = "integration"]
-  fn a_rule_text_hint_prints_the_named_words_and_changes_no_other_output() {
-    let home = tempfile::tempdir().unwrap();
-    let (args, artifact, host, inputs) = waiting_check_setup(home.path(), false);
-    with_marked_block(&artifact);
-    let mut name_words = |_: &str| -> anyhow::Result<String> { Ok("WORDS: keep | its".to_owned()) };
-    let CheckOutcome::Done(named) = check_with_host(&args, &artifact, &host, &inputs, &mut name_words).unwrap() else {
-      panic!("the check finished");
-    };
-    let mut name_none = |_: &str| -> anyhow::Result<String> { Ok("WORDS: none".to_owned()) };
-    let CheckOutcome::Done(silent) = check_with_host(&args, &artifact, &host, &inputs, &mut name_none).unwrap() else {
-      panic!("the check finished");
-    };
-
-    let hint = format!(
-      "rule text hint: {MARKED_BLOCK_LABEL} can lose: keep | its; the author decides which of them carry behavior\n"
-    );
-    assert!(named.stdout.contains(&hint), "{}", named.stdout);
-    assert!(!silent.stdout.contains("rule text hint"), "{}", silent.stdout);
-    assert_eq!(named.exit, silent.exit);
-    assert_eq!(named.stdout.replace(&hint, ""), silent.stdout);
-  }
-
-  #[test]
-  #[ignore = "integration"]
-  fn the_judge_is_asked_only_by_a_full_check_of_a_page_with_a_marked_block() {
-    let plain_home = tempfile::tempdir().unwrap();
-    let (args, artifact, host, inputs) = waiting_check_setup(plain_home.path(), false);
-    let calls = Cell::new(0);
-    let mut count = |_: &str| -> anyhow::Result<String> {
-      calls.set(calls.get() + 1);
-      Ok("WORDS: none".to_owned())
-    };
-    check_with_host(&args, &artifact, &host, &inputs, &mut count).unwrap();
-    assert_eq!(calls.get(), 0, "a page without a marked block makes no judge call");
-
-    let quick_home = tempfile::tempdir().unwrap();
-    let (args, artifact, host, inputs) = waiting_check_setup(quick_home.path(), true);
-    with_marked_block(&artifact);
-    let CheckOutcome::Done(output) = check_with_host(&args, &artifact, &host, &inputs, &mut no_judge).unwrap() else {
-      panic!("the check finished");
-    };
-    assert_eq!(output.exit, 0, "{}", output.stdout);
-  }
-
-  #[test]
-  #[ignore = "integration"]
-  fn an_unset_rule_text_judge_prints_the_block_as_not_judged_and_the_check_continues() {
-    let home = tempfile::tempdir().unwrap();
-    let (args, artifact, host, inputs) = waiting_check_setup(home.path(), false);
-    with_marked_block(&artifact);
-    let mut ask_judge = |block: &str| rule_text_judge::ask_judge(&host, block);
-
-    let CheckOutcome::Done(output) = check_with_host(&args, &artifact, &host, &inputs, &mut ask_judge).unwrap() else {
-      panic!("the check finished");
-    };
-
-    assert_eq!(output.exit, 0, "{}", output.stdout);
-    let not_judged = format!(
-      "rule text hint: not judged: {MARKED_BLOCK_LABEL} (no rule_text_judge backend resolvable: \
-       backends.calls.rule_text_judge is unset)\n"
-    );
-    assert!(output.stdout.contains(&not_judged), "{}", output.stdout);
-    assert!(output.stdout.contains("taste check started"), "{}", output.stdout);
-  }
-
   #[test]
   #[ignore = "integration"]
   fn a_manager_waiting_check_starts_the_taste_check_and_skips_the_cold_read() {
     let home = tempfile::tempdir().unwrap();
     let (args, artifact, host, inputs) = waiting_check_setup(home.path(), false);
 
-    let CheckOutcome::Done(output) = check_with_host(&args, &artifact, &host, &inputs, &mut no_judge).unwrap() else {
+    let CheckOutcome::Done(output) = check_with_host(&args, &artifact, &host, &inputs).unwrap() else {
       panic!("the check finished");
     };
 
@@ -911,7 +819,7 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let (args, artifact, host, inputs) = waiting_check_setup(home.path(), true);
 
-    let CheckOutcome::Done(output) = check_with_host(&args, &artifact, &host, &inputs, &mut no_judge).unwrap() else {
+    let CheckOutcome::Done(output) = check_with_host(&args, &artifact, &host, &inputs).unwrap() else {
       panic!("the assertions finish without a cold read");
     };
 

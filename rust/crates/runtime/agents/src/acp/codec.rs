@@ -273,6 +273,13 @@ impl MidturnCodec for AcpCodec {
     Ok(Some(EncodedInput { key: id.to_string(), line }))
   }
 
+  fn write_failed(&mut self, key: &str) {
+    let id = key.parse::<u64>().expect("ACP prompt keys are JSON-RPC ids");
+    self.outstanding.remove(&id);
+    self.undelivered.retain(|undelivered| *undelivered != id);
+    self.texts.remove(&id);
+  }
+
   fn observe(&mut self, raw: &Value) -> anyhow::Result<Observed> {
     Ok(self.process(raw, true))
   }
@@ -446,6 +453,19 @@ mod tests {
       vec![MidturnSignal::TurnEnded { succeeded: true }],
       "no delivery after the error"
     );
+  }
+
+  #[test]
+  fn a_failed_write_is_not_acknowledged_by_an_earlier_prompt_response() {
+    let mut codec = codec();
+    codec.encode_prompt("Run the steps").unwrap();
+    let failed = codec.encode_input("m2", "Not written").unwrap().unwrap();
+    codec.write_failed(&failed.key);
+
+    let answered = codec.observe(&response(4, usage(1, 1, 0))).unwrap();
+
+    assert_eq!(answered.signals, vec![MidturnSignal::TurnEnded { succeeded: true }]);
+    assert!(!answered.events.iter().any(|event| event["type"] == event_types::INPUT_DELIVERED));
   }
 
   #[test]

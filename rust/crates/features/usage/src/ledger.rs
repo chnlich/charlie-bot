@@ -6,7 +6,7 @@ use std::time::Duration;
 use anyhow::{Context, anyhow, bail};
 use charliebot_services::usage::{RecordKind, SNAPSHOT_CACHE_READ_TOKENS, SNAPSHOT_CACHE_WRITE_TOKENS, UsageRecord};
 use rusqlite::types::{Type, Value};
-use rusqlite::{Connection, OptionalExtension, Params, Row, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Params, Row, params};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
@@ -239,6 +239,15 @@ impl UsageLedger {
     fs::create_dir_all(parent).with_context(|| format!("creating ledger directory {}", parent.display()))?;
     let conn = Connection::open(&path).with_context(|| format!("opening usage ledger {}", path.display()))?;
     Self::from_connection(path, conn)
+  }
+
+  /// Opens an existing ledger without running migrations, creating tables, or rebuilding aggregates.
+  pub fn open_read_only(path: impl AsRef<Path>) -> anyhow::Result<Self> {
+    let path = path.as_ref().to_path_buf();
+    let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+      .with_context(|| format!("opening usage ledger read-only {}", path.display()))?;
+    conn.busy_timeout(Duration::from_secs(LOCK_WAIT_SECONDS))?;
+    Ok(Self { path, conn })
   }
 
   #[cfg(test)]

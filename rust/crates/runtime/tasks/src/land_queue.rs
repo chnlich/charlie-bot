@@ -34,8 +34,9 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use crate::git;
-use crate::github_api::run_gh;
+use crate::github_api::{EtagCache, RestOutcome, rest_get, run_gh};
 use crate::land::ci_gate::{PagedRead, ci_passed_at, read_check_runs};
+use crate::land::watch_clock::ReadWait;
 use crate::land_push::{PushRejection, push_rejection_kind};
 
 pub mod merge;
@@ -96,7 +97,7 @@ impl Cadence {
 
 /// The session that owns a waiting entry and its wake lives in `owner`, with its token, its pending triggers and the
 /// wake registration.
-pub use owner::{Owner, PendingWake, WAKE_MAX_WAIT_SECS, owner_token};
+pub use owner::{LANDING_WAKE_MAX_WAIT_SECS, Owner, PendingWake, WAKE_MAX_WAIT_SECS, owner_token};
 use site::GIT_TIMEOUT;
 pub use site::Site;
 
@@ -785,8 +786,8 @@ pub async fn arm_landing(site: &Site, owner: &Owner, pr: u64, sha: &str) -> anyh
       anyhow::bail!("could not remove the entry of the replaced head of PR {pr}: {}: {err}", name.refname());
     }
   }
-  let cmd = format!("timeout {WAKE_MAX_WAIT_SECS} charliebot land queue run --sha {sha}");
-  owner.register(&landing_wake_message(sha), &cmd).await?;
+  let cmd = format!("timeout {LANDING_WAKE_MAX_WAIT_SECS} charliebot land queue run --sha {sha}");
+  owner.register(&landing_wake_message(sha), &cmd, LANDING_WAKE_MAX_WAIT_SECS).await?;
   Ok(Armed::Registered)
 }
 
@@ -799,7 +800,7 @@ pub fn queued_command_pending(wakes: &[PendingWake], sha: &str) -> bool {
 }
 
 /// The label of the queued command of the landing head `sha`.
-fn landing_wake_message(sha: &str) -> String {
+pub(crate) fn landing_wake_message(sha: &str) -> String {
   format!("{WAKE_PREFIX}{}", short_sha(sha))
 }
 
@@ -821,8 +822,19 @@ pub fn pr_merge_wake_cmd(pr: u64, repo: &str, merge_cmd: &str) -> String {
   )
 }
 
-/// One field of PR `pr` on `repo`, as `gh pr view` reports it.
+/// One field of PR `pr` on `repo`, as `gh pr view` reports it. A GraphQL rate limit is waited out to the reset that
+/// GitHub's `rate_limit` names for the GraphQL quota, and the read is made again.
 async fn pr_view_field(worktree: &Path, repo: &str, pr: u64, field: &str) -> anyhow::Result<String> {
+  let run = |args: Vec<String>| async move { run_gh(worktree, &args).await };
+  pr_view_field_with(&run, repo, pr, field).await
+}
+
+/// `pr_view_field` over any `gh` runner.
+async fn pr_view_field_with<Run, Fut>(run: &Run, repo: &str, pr: u64, field: &str) -> anyhow::Result<String>
+where
+  Run: Fn(Vec<String>) -> Fut,
+  Fut: std::future::Future<Output = anyhow::Result<crate::github_api::GhOutput>>,
+{
   let args = vec![
     "pr".to_string(),
     "view".to_string(),
@@ -834,11 +846,34 @@ async fn pr_view_field(worktree: &Path, repo: &str, pr: u64, field: &str) -> any
     "--jq".to_string(),
     format!(".{field}"),
   ];
-  let output = run_gh(worktree, &args).await?;
-  if !output.success {
-    anyhow::bail!("gh pr view {pr} of {repo} failed: {}", output.stderr.trim());
+  let mut waits = ReadWait::default();
+  loop {
+    let output = run(args.clone()).await?;
+    if output.success {
+      return Ok(String::from_utf8_lossy(&output.stdout).trim().to_string());
+    }
+    if !output.stderr.to_ascii_lowercase().contains("rate limit") {
+      anyhow::bail!("gh pr view {pr} of {repo} failed: {}", output.stderr.trim());
+    }
+    let reset = graphql_reset(run).await?;
+    waits.wait_out(&format!("the GraphQL read of PR {pr} of {repo}"), reset).await?;
   }
-  Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+/// The epoch second at which GitHub's GraphQL quota lifts, as `rate_limit` names it. That endpoint is not counted
+/// against the REST quota.
+async fn graphql_reset<Run, Fut>(run: &Run) -> anyhow::Result<i64>
+where
+  Run: Fn(Vec<String>) -> Fut,
+  Fut: std::future::Future<Output = anyhow::Result<crate::github_api::GhOutput>>,
+{
+  match rest_get(run, "rate_limit", None).await? {
+    RestOutcome::Body { value, .. } => value
+      .pointer("/resources/graphql/reset")
+      .and_then(serde_json::Value::as_i64)
+      .context("gh api rate_limit names no GraphQL reset"),
+    other => anyhow::bail!("gh api rate_limit answered {other:?}"),
+  }
 }
 
 /// The head sha of PR `pr` on `repo`, as GitHub reports it.
@@ -876,10 +911,7 @@ pub async fn turn_step(claim: &mut Claim, cadence: Cadence) -> anyhow::Result<St
 /// The CI pass time of a head sha in milliseconds: the latest completed check run on it, or `now` when none completed.
 pub async fn check_passed_ms(worktree: &Path, repo: &str, sha: &str) -> anyhow::Result<u64> {
   let run = |args: Vec<String>| async move { run_gh(worktree, &args).await };
-  let listed = match read_check_runs(&run, repo, sha).await? {
-    PagedRead::Items(runs) => runs,
-    PagedRead::RateLimited { reset } => anyhow::bail!("gh api check runs of {sha} is rate limited until {reset}"),
-  };
+  let listed = check_runs_waiting_out(&run, repo, sha).await?;
   match ci_passed_at(&listed) {
     Some(completed_at) => {
       let at = OffsetDateTime::parse(&completed_at, &Rfc3339)
@@ -887,6 +919,22 @@ pub async fn check_passed_ms(worktree: &Path, repo: &str, sha: &str) -> anyhow::
       u64::try_from(at.unix_timestamp_nanos() / 1_000_000).context("a check run completed before 1970")
     }
     None => u64::try_from(now_secs() * 1000).context("the clock reads before 1970"),
+  }
+}
+
+/// The check runs of `sha`, read again after a rate limit holding them lifts. The wait is bounded as a watch's is.
+async fn check_runs_waiting_out<Run, Fut>(run: &Run, repo: &str, sha: &str) -> anyhow::Result<Vec<serde_json::Value>>
+where
+  Run: Fn(Vec<String>) -> Fut,
+  Fut: std::future::Future<Output = anyhow::Result<crate::github_api::GhOutput>>,
+{
+  let cache = EtagCache::default();
+  let mut waits = ReadWait::default();
+  loop {
+    match read_check_runs(run, &cache, repo, sha).await? {
+      PagedRead::Items(runs) => return Ok(runs),
+      PagedRead::RateLimited { reset } => waits.wait_out(&format!("the check runs of {sha}"), reset).await?,
+    }
   }
 }
 
@@ -942,6 +990,11 @@ fn shell_word(text: &str) -> String {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::github_api::GhOutput;
+  use crate::land::watch_clock::pause_clock_at;
+
+  /// The epoch second at which the paused clock of a rate-limit test starts.
+  const PAUSED_EPOCH: i64 = 1_800_000_000;
 
   #[test]
   fn entry_names_round_trip_and_sort_by_ci_pass_then_pr() {
@@ -1047,5 +1100,73 @@ mod tests {
       ROUND_WAIT_BOUND_SECS < ROUND_TOOL_CALL_SECS,
       "a round waits {ROUND_WAIT_BOUND_SECS}s for the turn inside a {ROUND_TOOL_CALL_SECS}s tool call"
     );
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn a_rate_limit_on_the_check_runs_is_waited_out_to_its_reset() {
+    let _clock = pause_clock_at(PAUSED_EPOCH);
+    let reset = PAUSED_EPOCH + 30;
+    let calls = std::cell::Cell::new(0);
+    let run = |_args: Vec<String>| {
+      calls.set(calls.get() + 1);
+      let answer = if calls.get() == 1 {
+        let stdout = format!(
+          "HTTP/2.0 403 Forbidden\r\nx-ratelimit-remaining: 0\r\nx-ratelimit-reset: {reset}\r\n\r\n{{\"message\":\"limit\"}}"
+        );
+        GhOutput { success: false, stdout: stdout.into_bytes(), stderr: String::new() }
+      } else {
+        let body = r#"{"check_runs":[{"name":"rust-test","conclusion":"success","completed_at":"2026-11-10T03:00:00Z","check_suite":{"id":11}}]}"#;
+        GhOutput { success: true, stdout: format!("HTTP/2.0 200 OK\r\n\r\n{body}").into_bytes(), stderr: String::new() }
+      };
+      std::future::ready(Ok(answer))
+    };
+    let started = tokio::time::Instant::now();
+    let listed = check_runs_waiting_out(&run, "acme/widgets", "abc123").await.expect("the read waits out the limit");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(calls.get(), 2, "the read is made again after the reset");
+    let waited = started.elapsed();
+    assert!(waited >= Duration::from_secs(30), "the second read came {waited:?} after the first, before the reset");
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn a_graphql_rate_limit_on_a_pr_read_is_waited_out_to_the_graphql_reset() {
+    let _clock = pause_clock_at(PAUSED_EPOCH);
+    let reset = PAUSED_EPOCH + 30;
+    let pr_reads = std::cell::Cell::new(0);
+    let rate_limit_reads = std::cell::Cell::new(0);
+    let run = |args: Vec<String>| {
+      let answer = if args[0] == "api" {
+        rate_limit_reads.set(rate_limit_reads.get() + 1);
+        let body = format!(r#"{{"resources":{{"core":{{"reset":1}},"graphql":{{"reset":{reset}}}}}}}"#);
+        GhOutput { success: true, stdout: format!("HTTP/2.0 200 OK\r\n\r\n{body}").into_bytes(), stderr: String::new() }
+      } else {
+        let read = pr_reads.get();
+        pr_reads.set(read + 1);
+        if read == 0 {
+          let stderr = "GraphQL: API rate limit already exceeded for user ID 1.".to_string();
+          GhOutput { success: false, stdout: Vec::new(), stderr }
+        } else {
+          GhOutput { success: true, stdout: b"abc123\n".to_vec(), stderr: String::new() }
+        }
+      };
+      std::future::ready(Ok(answer))
+    };
+    let started = tokio::time::Instant::now();
+    let head = pr_view_field_with(&run, "acme/widgets", 7, "headRefOid").await.expect("the read waits out the limit");
+    assert_eq!(head, "abc123");
+    assert_eq!(rate_limit_reads.get(), 1, "the reset comes from rate_limit, once");
+    assert_eq!(pr_reads.get(), 2, "the PR read is made again after the reset");
+    let waited = started.elapsed();
+    assert!(waited >= Duration::from_secs(30), "the PR read came {waited:?} after the refusal, before the reset");
+  }
+
+  #[tokio::test]
+  async fn a_pr_read_failure_that_is_not_a_rate_limit_fails_at_once() {
+    let run = |_args: Vec<String>| {
+      let stderr = "Could not resolve to a PullRequest".to_string();
+      std::future::ready(Ok(GhOutput { success: false, stdout: Vec::new(), stderr }))
+    };
+    let error = pr_view_field_with(&run, "acme/widgets", 7, "headRefOid").await.unwrap_err().to_string();
+    assert!(error.contains("Could not resolve"), "{error}");
   }
 }

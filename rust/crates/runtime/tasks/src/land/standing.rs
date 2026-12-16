@@ -15,11 +15,13 @@ use charliebot_core::git::{ancestry_args, object_exists_args};
 
 use super::main_verdict;
 use super::post_merge::{self, Read};
+use super::rate_reread;
 use super::record::{
   LandingRecord, STATE_CI_FAILED, STATE_CI_TIMEOUT, STATE_LANDED, STATE_LANDING_ERROR, STATE_WAITING, STATES_ON_MAIN,
   write_queued_record,
 };
 use super::shared::{LandRemote, TaskLanding, fetch_base};
+use super::watch_clock::RateLimited;
 use crate::git::{self, GitProcError};
 use crate::land_queue;
 use crate::review_text;
@@ -126,7 +128,8 @@ async fn probe(repo: &Path, args: &[&str]) -> anyhow::Result<bool> {
 
 /// Judges the CI of a record whose commit main holds and no command observes, and writes the state that the
 /// judgment gives: `landed`, or `ci-failed` with its failures; `ci-timeout` naming the runs still pending;
-/// `landing-error` naming the cause when the judgment cannot be read.
+/// `landing-error` naming the cause when the judgment cannot be read. A rate limit on the read holds the record for a
+/// re-read at the reset instead (`rate_reread::hold`).
 async fn judge<R: LandRemote>(remote: &R, ctx: &TaskLanding, record: LandingRecord) -> anyhow::Result<Standing> {
   let settled = match post_merge::read_verdict(remote, ctx, &record).await {
     Ok(Read::Judged { verdict, head }) if verdict.new.is_empty() => {
@@ -138,7 +141,10 @@ async fn judge<R: LandRemote>(remote: &R, ctx: &TaskLanding, record: LandingReco
     Ok(Read::Pending { detail, head }) => {
       LandingRecord { error: Some(detail), ..post_merge::with_checks(record, STATE_CI_TIMEOUT, &head) }
     }
-    Err(error) => post_merge::errored(record, &error),
+    Err(error) => match error.downcast_ref::<RateLimited>() {
+      Some(limited) => rate_reread::hold(ctx, record, limited).await?.record,
+      None => post_merge::errored(record, &error),
+    },
   };
   store(ctx, &settled)?;
   tracing::info!(target: "charliebot_tasks", sha = %settled.sha, state = %settled.state, "land_standing_judged");
@@ -164,7 +170,7 @@ pub(crate) async fn read_back<R: LandRemote>(
 
 /// Writes `settled` over the session's record while that record still names its sha. A newer `land` call that replaced
 /// the record makes the write refused, and the caller fails, since the record it read is no longer the session's.
-fn store(ctx: &TaskLanding, settled: &LandingRecord) -> anyhow::Result<()> {
+pub(super) fn store(ctx: &TaskLanding, settled: &LandingRecord) -> anyhow::Result<()> {
   // The new failures of a record are read back from GitHub, never stored (`LandingRecord::new_failures`).
   let stored = LandingRecord { new_failures: None, ..settled.clone() };
   if !write_queued_record(&ctx.session_dir, &stored.sha, &stored)? {

@@ -36,7 +36,7 @@
 #   - the kit revision: HEAD of this checkout, whose dev/ tree the runner fetches as the round's kit;
 #   - the skills revision: HEAD of this checkout, whose skills/ tree the runner archives as the round's skills;
 #   - the worker session's metadata.json, for task_parent_id;
-#   - the cron task file of that parent session, for prompt_file;
+#   - the cron task file of that parent session whose prompt_file names a direction, for prompt_file;
 #   - the kit's round-merge direction list, dev/improve/round-merge-off.txt, which names each direction whose rounds
 #     merge outside the round;
 #   - the disk sweep section of host config, `charliebot config get disk_sweep`: the age line of the improve_evidence
@@ -201,9 +201,20 @@ yaml_value() {
   sed -n "s/^$key:[[:space:]]*//p" "$file" | head -n 1 | sed 's/[[:space:]]*#.*//; s/^["'\'']//; s/["'\'']$//'
 }
 
-# resolve_task_file: print the cron task file whose session_id names this worker session's parent. The file holds the
-# direction's prompt_file. Every link is checked here because the direction names the scope,
-# the boundary and TMPDIR: a guessed direction would write another direction's directories.
+# task_direction <task file>: print the task's direction, the basename of its prompt_file without `.md`, when that name
+# is a lower-case direction name: `dev/improve/perf.md` gives `perf`, and `rewrite-scan-perf.md` names none.
+task_direction() {
+  local prompt name
+  prompt=$(yaml_value "$1" prompt_file)
+  [[ -n $prompt ]] || return 1
+  name=$(basename -- "$prompt" .md)
+  [[ $name =~ ^[a-z][a-z0-9_]*$ ]] || return 1
+  printf '%s' "$name"
+}
+
+# resolve_task_file: print the one cron task file whose session_id names this worker session's parent and whose prompt
+# names a direction. The direction names the scope, boundary and TMPDIR, so the launcher never picks one by file order:
+# it stops, naming the files, when the session has no such file or more than one.
 resolve_task_file() {
   local metadata="$PROFILE_HOME/sessions/$SESSION_ID/metadata.json"
   [[ -f $metadata ]] || fail 6 "the worker session's metadata.json is missing: $metadata"
@@ -211,25 +222,35 @@ resolve_task_file() {
   parent=$(sed -n 's/^[[:space:]]*"task_parent_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$metadata" | head -n 1)
   [[ -n $parent ]] || fail 6 "the worker session's metadata.json names no task_parent_id: $metadata"
   local candidate session
+  local -a session_tasks=() direction_tasks=()
   for candidate in "$CRON_DIR"/*.yaml; do
     [[ -f $candidate ]] || continue
     session=$(yaml_value "$candidate" session_id)
     [[ $session == "$parent" ]] || continue
-    printf '%s' "$candidate"
-    return
+    session_tasks+=("$candidate")
+    if task_direction "$candidate" >/dev/null; then
+      direction_tasks+=("$candidate")
+    fi
   done
-  fail 6 "no cron task file under $CRON_DIR names session_id $parent"
+  (( ${#session_tasks[@]} > 0 )) || fail 6 "no cron task file under $CRON_DIR names session_id $parent"
+  if (( ${#direction_tasks[@]} == 0 )); then
+    fail 6 "cron task files for session_id $parent name no improve direction: ${session_tasks[*]}"
+  fi
+  if (( ${#direction_tasks[@]} > 1 )); then
+    fail 6 "multiple cron task files for session_id $parent name an improve direction: ${direction_tasks[*]}"
+  fi
+  printf '%s' "${direction_tasks[0]}"
 }
 
-# resolve_direction <task file>: print the direction, which is the name of the task's prompt file: `dev/improve/perf.md`
-# gives `perf`.
+# resolve_direction <task file>: print the task's direction or report why the prompt file has none.
 resolve_direction() {
-  local prompt name
+  local prompt direction
   prompt=$(yaml_value "$1" prompt_file)
   [[ -n $prompt ]] || fail 6 "the task file names no prompt_file: $1"
-  name=$(basename -- "$prompt" .md)
-  [[ $name =~ ^[a-z][a-z0-9_]*$ ]] || fail 6 "the prompt file names no improve direction: $prompt"
-  printf '%s' "$name"
+  if ! direction=$(task_direction "$1"); then
+    fail 6 "the prompt file names no improve direction: $prompt"
+  fi
+  printf '%s' "$direction"
 }
 
 # resolve_round_merge <direction>: print the direction's round-merge switch, 1 unless the kit's direction list

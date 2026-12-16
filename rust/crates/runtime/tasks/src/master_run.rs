@@ -1548,7 +1548,7 @@ mod unresolved_turn_tests;
 #[cfg(test)]
 mod tests {
   use charliebot_backends::drivers::claude_code::claude_accounts;
-  use charliebot_backends::drivers::claude_code::claude_idle_compaction::{self, IdleProcessIdentity};
+  use charliebot_backends::drivers::claude_code::claude_idle_run::{self, IdleProcessIdentity};
   use charliebot_backends::drivers::claude_code::claude_lifecycle::ClaudeCodeLifecycle;
   use charliebot_services::backend::BackendLifecycle;
   use charliebot_store::metadata::TaskProfile;
@@ -1650,15 +1650,9 @@ mod tests {
       cc_session_id: CC_SESSION_ID.to_string(),
       run_kind: RunKind::ManagerTurn,
     };
-    let (argv, _env) = claude_idle_compaction::build_idle_process(
-      Arc::clone(&features.hooks),
-      &cfg,
-      &option,
-      &account,
-      identity,
-      &Env::new(),
-    )
-    .unwrap();
+    let (argv, _env) =
+      claude_idle_run::build_idle_process(Arc::clone(&features.hooks), &cfg, &option, &account, identity, &Env::new())
+        .unwrap();
 
     let settings_index = expected.iter().position(|value| value == "--settings").unwrap();
     let turn_settings: Value = serde_json::from_str(&expected[settings_index + 1]).unwrap();

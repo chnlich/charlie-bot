@@ -25,7 +25,7 @@ Work estimated above about 8 hours, or whose result reaches other people, goes t
 
 - Open sessions only under this task.
 - Send no message to another session, and change no session outside this task's subtree.
-- A message in the user's name is a draft that waits for the user's send action.
+- A message in the user's name follows External System Writes in `prompts/master.md`.
 - The approval rules of `prompts/master.md` (Action Boundaries) apply unchanged.
 
 ## Expected Outputs

@@ -23,6 +23,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::draft_rounds;
+use crate::now_rounds;
 use crate::remaining_reminder;
 use crate::reply::{self, WebReplyError};
 use crate::status;
@@ -285,7 +286,7 @@ impl ColdReadCheckBody {
     let ValidatedJson(body) = ValidatedJson::<Self>::from_json(json)?;
     let (forbidden, required): (&[&str], &[&str]) = match body.name.as_str() {
       cold_read::REPLY => (&["item", "page"], &["text", "findings"]),
-      cold_read::REMAINING => (&["item", "findings", "page"], &["text", "answer"]),
+      cold_read::REMAINING | cold_read::NOW => (&["item", "findings", "page"], &["text", "answer"]),
       cold_read::DRAFT => (&["item", "page"], &["text", "findings", "answer"]),
       cold_read::PAGE => (&["text", "item", "findings"], &["page", "answer"]),
       _ => (&["text", "findings", "page"], &["item", "answer"]),
@@ -351,6 +352,16 @@ async fn dispatch(
         model.text.as_deref().expect("a validated remaining check carries its text"),
         &model.backend,
         model.answer.as_deref().expect("a validated remaining check carries its answer"),
+      )
+      .await
+    }
+    cold_read::NOW => {
+      now_rounds::record_check(
+        features,
+        &model.session_id,
+        model.text.as_deref().expect("a validated Now check carries its text"),
+        &model.backend,
+        model.answer.as_deref().expect("a validated Now check carries its answer"),
       )
       .await
     }

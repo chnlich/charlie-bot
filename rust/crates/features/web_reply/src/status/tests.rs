@@ -1140,7 +1140,7 @@ async fn the_unread_query_tracks_ask_check_and_linked_file_changes_without_stori
   let without_waiting = unread_waiting(&home.features, &sid, r#"{"now": "Checking"}"#)
     .await
     .expect("a status file without waiting items lists nothing");
-  assert_eq!(without_waiting, json!({"unread": []}));
+  assert_eq!(without_waiting, json!({"unread": [], "now_round": {"held_reads": 0, "replay": null}}));
   let before = unread_waiting(&home.features, &sid, &text).await.expect("the unread query answers");
   assert_eq!(before, json!({"unread": [item]}));
   let digest = record_item_check(
@@ -1943,7 +1943,7 @@ async fn parent_approved_session_allows_updating_now_alone() {
   let child = child_with_approver(&home, &root, "parent-approved", TaskApprover::Parent).await;
 
   let unread = unread_waiting(&home.features, &child, VALID_SET).await.expect("updating now passes unread check");
-  assert_eq!(unread, json!({"unread": []}));
+  assert_eq!(unread, json!({"unread": [], "now_round": {"held_reads": 0, "replay": null}}));
 
   let saved = set_status(&home.features, &child, VALID_SET).await.expect("updating now stores");
   assert_eq!(saved["now"], json!("Running"));

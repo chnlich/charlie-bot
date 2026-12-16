@@ -14,15 +14,19 @@ charliebot-core.workspace = true
 charliebot-html.workspace = true
 charliebot-services.workspace = true
 charliebot-store.workspace = true
+charliebot-tasks.workspace = true
 futures-util.workspace = true
 http.workspace = true
 jiff.workspace = true
 memchr.workspace = true
 rusqlite.workspace = true
+regex.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 time.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+zstd.workspace = true
 
 [dev-dependencies]
 charliebot-backends.workspace = true
@@ -32,4 +36,3 @@ libc.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true
-zstd.workspace = true

@@ -200,7 +200,7 @@ const EXCEPTIONS = [
     ['↳ {PICK_ANSWER}', CHAT_TEXT_REASON],
   ]),
   ...byFile('rust/crates/features/usage/src/page_rows.rs', [
-    ['is_empty() { String::new() } else { format!("{first} → {last}") },', PROSE_REASON],
+    ['format!("{first} → {last}")', PROSE_REASON],
   ]),
   ...byFile('rust/crates/features/usage/src/page_tests.rs', [
     ['xt["ctx"]["rows"][0]["window"], json!("2026-02-01 → 2026-02-09"));', PROSE_REASON],

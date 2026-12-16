@@ -9,7 +9,8 @@ Your branch prefix is `improve/ux/`.
 
 The round's first step runs `dev/improve/driver-manifest-check.sh` from the kit (`$IMPROVE_KIT_DIR`), on host3, against
 the installed driver directory `~/improve/ux/drivers`. The check passes when each driver file matches its line in that
-directory's MANIFEST.sha256, and when no driver file is missing from the MANIFEST or unlisted in it. A failing check
+directory's MANIFEST.sha256, when no driver file is missing from the MANIFEST or unlisted in it, and when each relative
+import (`./` or `../`) of a driver file names a file that exists. A failing check
 stops the round before any other step, including landing.md Step 1, and the round's report names each file that the
 check lists on stderr.
 

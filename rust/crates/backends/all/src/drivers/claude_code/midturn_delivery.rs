@@ -85,6 +85,10 @@ impl MidturnCodec for ClaudeMidturnCodec {
     Ok(Some(EncodedInput { key: input_id.to_string(), line: user_line(input_id, content) }))
   }
 
+  fn write_failed(&mut self, key: &str) {
+    self.written.remove(key);
+  }
+
   fn observe(&mut self, raw: &Value) -> anyhow::Result<Observed> {
     if raw.get("type").and_then(Value::as_str) == Some(event_types::RESULT) {
       let succeeded = raw.get(event_types::IS_ERROR) != Some(&Value::Bool(true));
@@ -262,7 +266,7 @@ mod tests {
 
   use charliebot_services::RuntimeHooks;
   use charliebot_services::backend::{AgentBackend, Env, LaunchArgs};
-  use charliebot_services::midturn_delivery::{DeliveryState, bind_process, offer, release_run};
+  use charliebot_services::midturn_delivery::{DeliveryState, MidturnCodec, bind_process, offer, release_run};
   use serde_json::{Value, json};
 
   use super::{ClaudeMidturnCodec, initial_line_uuid};
@@ -324,6 +328,15 @@ mod tests {
       .unwrap(),
       Vec::<Value>::new()
     );
+  }
+
+  #[test]
+  fn failed_stdin_write_does_not_accept_a_replay_as_delivery() {
+    let mut codec = ClaudeMidturnCodec::new("run-failed-write");
+    let input = codec.encode_input("message-1", "Not written").unwrap().unwrap();
+    codec.write_failed(&input.key);
+
+    assert!(codec.observe(&json!({"type": "user", "uuid": "message-1", "isReplay": true})).is_err());
   }
 
   #[ignore = "integration"]

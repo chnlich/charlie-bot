@@ -72,6 +72,7 @@ use crate::run_error;
 use crate::spawner_backends;
 use crate::turn_merge;
 use crate::worker::{Worker, WorkerSpec};
+use crate::worker_idle_compaction::DrivesFn;
 
 /// Whether the let-go has begun, with every launch aborted (`let_go_launches`). Integration tests release a held launch
 /// only after this, so the release never precedes the abort.
@@ -100,13 +101,26 @@ impl TaskExecutionAdapter {
   }
 }
 
+/// Whether the launch state's in-flight launches or the recovery's resume follows drive a run of `session_id`.
+fn drives_session_in(launches: &Mutex<LaunchState>, recovery: &RecoveryState, session_id: &str) -> bool {
+  let of_node = |(session, _): &LaunchKey| session == session_id;
+  launches.lock().expect("task execution launch state is not poisoned").inflight.iter().any(of_node)
+    || recovery.resume_follows.lock().expect("resume follow set is not poisoned").iter().any(of_node)
+}
+
 impl TaskExecutionAdapter {
   /// Whether this process still drives a run of `session_id` (`drives_run` over the node's runs). A run's terminal fact
   /// lands before its after-run chain, which reports to the parent, so a reader of the chain's results waits for false.
   pub(crate) fn drives_session(&self, session_id: &str) -> bool {
-    let of_node = |(session, _): &LaunchKey| session == session_id;
-    self.launches.lock().expect("task execution launch state is not poisoned").inflight.iter().any(of_node)
-      || self.recovery.resume_follows.lock().expect("resume follow set is not poisoned").iter().any(of_node)
+    drives_session_in(&self.launches, &self.recovery, session_id)
+  }
+
+  /// `drives_session` as a closure that owns its launch state, for a start gate that outlives the adapter's borrow.
+  pub(crate) fn drives_session_fn(&self) -> DrivesFn {
+    let launches = Arc::clone(&self.launches);
+    let recovery = Arc::clone(&self.recovery);
+    let drives: DrivesFn = Arc::new(move |session_id: &str| drives_session_in(&launches, &recovery, session_id));
+    drives
   }
 
   /// Build the adapter that dispatches manager turns on `queue`.
@@ -348,6 +362,11 @@ impl TaskExecutionAdapter {
     }
     if self.features.store.task_state(session_id)? != "completed" {
       return Ok(());
+    }
+    // A worker's idle compaction runs in this worktree, so it ends before the worktree goes. A failure is logged here
+    // and does not keep the worktree.
+    if let Err(error) = self.features.hooks.settle_idle_compaction(session_id).await {
+      tracing::warn!(target: "charliebot_tasks", session = %session_id, error = ?error, "worktree_cleanup_idle_compaction_failed");
     }
     let fields =
       Map::from_iter([(event_types::RUN_ID.to_string(), json!(run.id)), ("session".to_string(), json!(session_id))]);

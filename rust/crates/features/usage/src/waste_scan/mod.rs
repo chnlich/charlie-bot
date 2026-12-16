@@ -1,0 +1,72 @@
+//! A read-only scan of usage rows and run logs. The window is the last `days` complete Pacific dates. Tool-output cost
+//! estimates use the measured 0.541 tokens per character and carry those tokens through later calls in one context.
+
+mod extract;
+mod patterns;
+mod report;
+mod run_logs;
+mod types;
+
+use std::path::Path;
+
+use anyhow::Context;
+use charliebot_core::run_token::SESSION_ID_ENV;
+use jiff::Timestamp;
+use serde_json::Value;
+
+use types::Window;
+pub use types::{ScanOptions, ScanOutput};
+
+pub fn scan_window(home: &Path, options: &ScanOptions) -> anyhow::Result<ScanOutput> {
+  let window = Window::ending_today(options.days, Timestamp::now())?;
+  let data = extract::extract(home, &window)?;
+  let logs = run_logs::scan_runs(&data.runs)?;
+  let caller_session = std::env::var(SESSION_ID_ENV).ok();
+  let analysis = patterns::analyze(&data, &logs, &window, caller_session.as_deref())?;
+  let baseline = options
+    .baseline
+    .as_ref()
+    .map(|path| {
+      let bytes = std::fs::read(path).with_context(|| format!("reading baseline {}", path.display()))?;
+      serde_json::from_slice::<Value>(&bytes).with_context(|| format!("parsing baseline {}", path.display()))
+    })
+    .transpose()?;
+  let snapshot = report::to_json(&window, analysis, baseline.as_ref())?;
+  let markdown = report::markdown(&snapshot)?;
+  match &options.out {
+    Some(directory) => {
+      std::fs::create_dir_all(directory)
+        .with_context(|| format!("creating scan output directory {}", directory.display()))?;
+      let date = window.end_date.to_string();
+      let json_path = directory.join(format!("scan_{date}.json"));
+      let markdown_path = directory.join(format!("scan_{date}.md"));
+      let json_bytes = serde_json::to_vec_pretty(&snapshot)?;
+      std::fs::write(&json_path, json_bytes).with_context(|| format!("writing {}", json_path.display()))?;
+      std::fs::write(&markdown_path, &markdown).with_context(|| format!("writing {}", markdown_path.display()))?;
+      Ok(ScanOutput::Pointer(serde_json::json!({
+        "window": { "start": window.start_date.to_string(), "end_exclusive": date },
+        "json": json_path,
+        "markdown": markdown_path,
+        "list_usd": snapshot["totals"]["list_usd"],
+        "calls": snapshot["totals"]["calls"],
+      })))
+    }
+    None => Ok(ScanOutput::Markdown(markdown)),
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn window_contains_full_pacific_days_and_uses_dst_boundaries() {
+    let now: Timestamp = "2026-03-10T12:00:00Z".parse().expect("the instant parses");
+    let window = Window::ending_today(7, now).expect("the window is built");
+    assert_eq!(window.start_date.to_string(), "2026-03-03");
+    assert_eq!(window.end_date.to_string(), "2026-03-10");
+    assert_eq!(window.dates.len(), 7);
+    assert_eq!(window.end.as_second() - window.start.as_second(), 601_200);
+    assert!(Window::ending_today(0, now).is_err());
+  }
+}

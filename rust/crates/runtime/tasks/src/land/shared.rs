@@ -15,7 +15,7 @@ use serde_json::Value;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-use super::ci_gate::{ObservedRun, RunsRead};
+use super::ci_gate::{ObservedRun, PagedRead, RunsRead};
 use super::junit::JobFailures;
 use crate::git;
 use crate::github_api::run_gh;
@@ -190,6 +190,9 @@ impl TaskLanding {
 pub(crate) trait LandRemote {
   /// The check runs of `sha`, each joined to its workflow run; `RateLimited` while GitHub's rate limit holds the read.
   fn observed_runs(&self, ctx: &TaskLanding, sha: &str) -> impl Future<Output = anyhow::Result<RunsRead>>;
+  /// The jobs of the workflow run at `jobs_url`, each with its `created_at`; `RateLimited` while GitHub's rate limit
+  /// holds the list.
+  fn run_jobs(&self, ctx: &TaskLanding, jobs_url: &str) -> impl Future<Output = anyhow::Result<PagedRead>>;
   /// The failures of one job's JUnit reports; `None` when the job uploaded no report.
   fn failing_tests(
     &self,

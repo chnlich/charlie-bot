@@ -28,6 +28,7 @@ mod sql;
 #[cfg(test)]
 mod test_support;
 mod usd;
+pub mod waste_scan;
 
 pub use capture::{capture_charliebot, capture_local, capture_runs, capture_usage, host_name};
 pub use count::Count;

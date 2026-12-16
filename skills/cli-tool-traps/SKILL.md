@@ -1,6 +1,6 @@
 ---
 name: cli-tool-traps
-description: Use when working with gh, kubectl logs, or Tailscale SSH.
+description: Use when working with gh, kubectl logs, Tailscale SSH, or headless `claude -p` runs.
 ---
 
 # CLI tool traps
@@ -18,6 +18,13 @@ description: Use when working with gh, kubectl logs, or Tailscale SSH.
 
 ## Tailscale SSH
 
-- A connection to a node waiting for check mode prints a `https://login.tailscale.com/a/...` approval link and waits for approval.
-- While the connection waits for approval, tailscaled ignores ssh keepalive requests. Run the ssh in the background with `-o ServerAliveInterval=0` to hold the wait open.
+- A connection to a node waiting for check mode prints a `https://login.tailscale.com/a/...` approval link and waits for approval. After 30 minutes tailscaled stops waiting, and the ssh exits with `tailscale: failed to fetch next SSH action`.
+- While the connection waits for approval, tailscaled ignores ssh keepalive requests, so a client with `ServerAliveInterval` set closes it after that interval times `ServerAliveCountMax`. Outside an agent run, run the ssh in the background with `-o ServerAliveInterval=0` to hold the wait open.
+- In an agent run, `ssh` resolves to the charlie-bot guard (`rust/crates/runtime/agents/ssh_guard/ssh`), which prepends `BatchMode=yes`, `ServerAliveInterval=15` and `ServerAliveCountMax=3`. ssh keeps the first value of each option, so a caller's `-o` for these options has no effect there: a login exits 255 at once, and an approval wait ends after about 45 s. `scp`, `sftp` and an absolute `/usr/bin/ssh` bypass the guard.
 - Tailscale SSH runs each remote command under a `tailscaled be-child ssh ...` wrapper whose argv contains the command text. Over ssh, `pgrep -f` matches that wrapper's argv and counts the ssh session itself. Anchor the pattern at the start of the target's argv, for example `pgrep -fc "^python3 -c while True"`.
+
+## Claude Code headless login
+
+- Before a headless `claude -p` run, test the login with one real call: `claude -p --max-turns 1 'Reply with the single word OK.' </dev/null`. This catches a dead login before the run.
+- `claude auth status` reads the stored login fields, so it reports `loggedIn: true` for a dead login too.
+- When the token refresh fails, the call exits nonzero and empties the stored tokens.

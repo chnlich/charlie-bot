@@ -1,7 +1,7 @@
 //! The assertions-only check of a page whose ids sit only in link targets and a closed fold: the body text shows no id,
 //! so the check passes. Kept out of `artifact.rs`, whose key-file growth is capped.
 
-use super::tests::{no_judge, test_host};
+use super::tests::test_host;
 use super::*;
 use crate::test_support::{plan_page, repo_root};
 
@@ -39,7 +39,7 @@ fn an_id_in_a_link_target_or_a_closed_fold_passes_the_assertions_only_check() {
     repo_root: repo_root(),
   };
 
-  let CheckOutcome::Done(output) = check_with_host(&args, &artifact, &host, &inputs, &mut no_judge).unwrap() else {
+  let CheckOutcome::Done(output) = check_with_host(&args, &artifact, &host, &inputs).unwrap() else {
     panic!("the assertions finish without a cold read");
   };
 

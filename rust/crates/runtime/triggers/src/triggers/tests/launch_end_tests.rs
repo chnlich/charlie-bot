@@ -59,11 +59,9 @@ impl Drop for CmdGroup {
 
 /// Sends SIGKILL to the process group `pgid`. A group that has already ended is left as it is.
 fn kill_group(pgid: u32) {
-  let _ = Command::new("kill")
-    .args(["-KILL", "--", &format!("-{pgid}")])
-    .stdout(Stdio::null())
-    .stderr(Stdio::null())
-    .status();
+  // SAFETY: `kill` takes two integers and touches no memory. A negative pid names the process group `pgid`; an ended
+  // group fails with ESRCH, which is the case the doc above leaves as it is.
+  let _ = unsafe { libc::kill(-(pgid as libc::pid_t), libc::SIGKILL) };
 }
 
 /// Whether the process has ended: no stat, or a zombie that its parent has not reaped.

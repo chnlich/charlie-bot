@@ -133,7 +133,7 @@ pub fn relay_compaction_wanted(
   }))
 }
 
-fn read_transcript_rows(path: &Path, marker: &str) -> anyhow::Result<Vec<Value>> {
+pub(crate) fn read_transcript_rows(path: &Path, marker: &str) -> anyhow::Result<Vec<Value>> {
   let file = File::open(path).with_context(|| format!("opening transcript {}", path.display()))?;
   let mut file = BufReader::new(file);
   let mut rows = Vec::new();

@@ -99,7 +99,7 @@ The approval rules are owned by `prompts/master.md` (Action Boundaries and E2E H
 - **High-consequence steps wait for the user.** They are deleting unbacked-up data, an irreversible external transmission, a message in the user's name that reaches other people, any other step that affects other people (even with a local credential), spending beyond the budget or displacing others' queued cluster work, widening agent authority, merging into a shared main branch, and any step that an active rule names for the user's approval (`prompts/master.md`, Action Boundaries).
 - **E2E handover.** A real user message that hands one goal to the agent tree approves that goal's high-consequence steps in advance, until delivery or a withdrawal (`prompts/master.md`, E2E Handover).
 - **Reversible steps proceed.** For each choice the team makes for the user, the reply or report states the change and its undo. A step the user directed needs no undo statement (`prompts/master.md`, Action Boundaries).
-- **Waiting on you.** The Status view of each session lists the items that wait for the user. Each item is one of `takeoff`, `user_action`, `review` or `open_cause` (`prompts/master.md`, Status Block). A `user_action` item is an action or fact only the user has, such as a browser login.
+- **Waiting on you.** The Status view of each session lists the items that wait for the user. Each item is one of `takeoff`, `user_action` or `review` (`prompts/master.md`, Status Block). A `user_action` item is an action or fact only the user has, such as a browser login.
 - **Draft cards.** A drafted message or a GitHub pull request or comment waits on its card. The server sends it only through the card's approval endpoint, `POST /api/sessions/{session_id}/drafts/{draft_id}/send` (`rust/crates/features/drafts/src/api.rs`).
 
 ## 6. Delegation, Review and Reports
@@ -150,8 +150,8 @@ The current option list is in `configs/config.example.yaml` and in each deployme
 ### 9.2 Pools and Call Classes
 
 - `backends.pools` groups options into pools. A pool's `rule` is `rotate` or `priority`. The rules live in `rust/crates/runtime/agents/src/slot_selector.rs`. With `priority`, each member's option names `billing: subscription` or `billing: payg`.
-- `backends.calls` names the option or pool that each call class runs on. The call classes are `worker`, `improve`, `verify`, `review`, `cold_read`, `probe`, `autoname`, `triage`, `thread`, `new_session`, `improve_review`, `compaction`, `web_search`, `judge` and `rule_text_judge` (`rust/crates/infra/core/src/config.rs`).
-- A call class with no setting refuses to run and names its key. The exception is `rule_text_judge`, which prints its marked blocks as not judged and continues.
+- `backends.calls` names the option or pool that each call class runs on. The call classes are `worker`, `improve`, `verify`, `review`, `cold_read`, `probe`, `autoname`, `triage`, `thread`, `new_session`, `improve_review`, `compaction`, `web_search` and `judge` (`rust/crates/infra/core/src/config.rs`).
+- A call class with no setting refuses to run and names its key.
 - A member that runs out of quota cools until its stated reset, or for 30 minutes when the error states none. The state is kept in `state/quota_ledger.json`. A turn that hits the limit continues on the next member under a switch note (`rust/crates/runtime/tasks/src/handoff.rs`).
 - `charliebot backend resolve --call <class>` prints the option the server picks. `charliebot backend run` runs one option once in the current directory (`rust/crates/runtime/agents/src/call_resolve.rs`, `rust/crates/runtime/agents/src/backend_run.rs`).
 

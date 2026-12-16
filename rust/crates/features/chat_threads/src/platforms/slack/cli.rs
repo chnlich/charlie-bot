@@ -6,8 +6,9 @@
 //! reads the token inside this process, sends one request and prints the response body. `download` reads one Slack
 //! file's bytes into a named path. The user token is read-only in this CLI. It admits only the read methods in
 //! `token::USER_READ_METHODS` and a GET of a file on Slack's file host. The bot token keeps every method.
-//! `draft` registers a channel post, thread reply, DM, or group DM whose card the operator approves. The body's cold
-//! read runs before the card registers. The server sends the card's body from the operator's own account.
+//! `draft` registers a channel post, thread reply, DM, or group DM. Its cold read runs before the card registers. A
+//! body starting with `[AI auto reply]` is sent after registration; other bodies wait for the operator's click. The
+//! server sends the body from the operator's own account.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -58,7 +59,7 @@ enum SlackCommand {
   Request(RequestCommand),
   /// Download a Slack-hosted file, such as a message's `url_private`, to a local path
   Download(DownloadCommand),
-  /// Register a message in the operator's name for approval on a session card
+  /// Register a message in the operator's name; `[AI auto reply]` sends without a click
   Draft(DraftArgs),
 }
 

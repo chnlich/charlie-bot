@@ -28,11 +28,57 @@ async fn a_status_set_refuses_an_item_of_a_kind_that_is_not_user_only_and_names_
 
   assert!(refusal.contains("waiting.1") && refusal.contains("\"wording_choice\""), "{refusal}");
   assert!(!refusal.contains("waiting.0"), "{refusal}");
-  for kind in ["takeoff", "user_action", "review", "open_cause"] {
+  for kind in ["takeoff", "user_action", "review"] {
     assert!(refusal.contains(kind), "{refusal}");
   }
   assert_eq!(stored(&home, &sid).await, Value::Null);
   assert!(status_events(&home, &sid).is_empty());
+}
+
+#[tokio::test]
+async fn a_status_set_refuses_an_open_cause_item_and_names_the_three_user_only_kinds() {
+  let home = Home::new();
+  let sid = home.manager("session", None).await;
+  let open_cause = json!({
+    "text": "Pick the cause to pursue",
+    "context": "The investigation stopped at two causes. Options: the cache or the parser; the cache is recommended.",
+    "link": home.decision_link(),
+    "kind": "open_cause",
+  });
+  let text = json!({"waiting": [open_cause]}).to_string();
+
+  let refusal = detail(set_status(&home.features, &sid, &text).await.expect_err("the set is refused"));
+
+  assert!(refusal.contains("waiting.0") && refusal.contains("\"open_cause\""), "{refusal}");
+  for kind in ["takeoff", "user_action", "review"] {
+    assert!(refusal.contains(kind), "{refusal}");
+  }
+  assert_eq!(stored(&home, &sid).await, Value::Null);
+  assert!(status_events(&home, &sid).is_empty());
+}
+
+#[tokio::test]
+async fn a_stored_open_cause_item_still_loads_shows_and_takes_its_click() {
+  let home = Home::new();
+  let sid = home.manager("session", None).await;
+  let item = waiting_item(&home, "Pick a layout");
+  record_ask(&home, &sid, &item, "The options are continue or stop.\nKIND: takeoff\nCODES: none").await;
+  set_status(&home.features, &sid, &json!({"waiting": [item]}).to_string()).await.expect("the takeoff item stores");
+  let mut web_status = stored(&home, &sid).await;
+  web_status["waiting"][0]["kind"] = json!("open_cause");
+  write_stored_status(&home, &sid, web_status).await;
+
+  let shown = read_status(&home.features, &sid).await.expect("the status with a stored open_cause item reads");
+  let shown_item = &shown["web_status"]["waiting"][0];
+  assert_eq!(shown_item["kind"], json!("open_cause"));
+  assert_eq!(shown_item["text"], json!("Pick a layout"));
+  assert_eq!(shown_item["answered"], json!(false));
+  let item_id = shown_item["item_id"].as_str().expect("the item has an id").to_string();
+  let since = shown_item["since"].as_str().expect("the item has its since time").to_string();
+
+  home.append(&sid, waiting_click(&sid, &item_id, &since)).await;
+
+  assert_eq!(read_status(&home.features, &sid).await.unwrap()["web_status"]["waiting"][0]["answered"], json!(true));
 }
 
 #[tokio::test]
@@ -74,7 +120,7 @@ async fn a_takeoff_item_whose_cold_read_judges_a_reversible_wording_choice_is_re
     refusal.contains("waiting.0") && refusal.contains("\"takeoff\"") && refusal.contains("\"other\""),
     "{refusal}"
   );
-  for kind in ["takeoff", "user_action", "review", "open_cause"] {
+  for kind in ["takeoff", "user_action", "review"] {
     assert!(refusal.contains(kind), "{refusal}");
   }
   assert_eq!(stored(&home, &sid).await, Value::Null);
@@ -110,9 +156,12 @@ async fn a_cold_read_that_names_no_single_kind_is_refused_and_records_nothing() 
   let before = home.events(&sid);
   let item = waiting_item(&home, "Deploy the release");
 
-  for answer in
-    ["Deploy is recommended.", "KIND: takeoff\nKIND: review\nCODES: none", "KIND: wording_choice\nCODES: none"]
-  {
+  for answer in [
+    "Deploy is recommended.",
+    "KIND: takeoff\nKIND: review\nCODES: none",
+    "KIND: wording_choice\nCODES: none",
+    "KIND: open_cause\nCODES: none",
+  ] {
     let error = record_item_check(&home.features, &sid, cold_read::ASK, &item, "synthetic-haiku", answer)
       .await
       .expect_err("the answer names no single kind");

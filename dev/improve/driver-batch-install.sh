@@ -5,7 +5,8 @@
 #
 # The staged dir is a batch: a MANIFEST.sha256 and the batch's .mjs drivers. The batch is the whole installed set, so
 # the installed drivers hold exactly the staged files. Run it on host3. Preflight, in order:
-#   1. driver-manifest-check.sh passes on the staged dir;
+#   1. driver-manifest-check.sh passes on the staged dir; the check also refuses a batch whose driver imports a
+#      relative file that does not exist, so every installed driver can load its imports;
 #   2. no remote-runner.sh or trial-side.sh process runs under $HOME/improve/launch/: a round would read the drivers.
 # Then the batch is copied to ~/improve/ux/drivers.new-<batch>, the modes are set, and the copy is checked: the copy
 # passes driver-manifest-check.sh, and its MANIFEST.sha256 is the staged one. Two renames follow: the old drivers

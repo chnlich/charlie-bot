@@ -29,10 +29,10 @@ Each judged iteration delivers one child report to the manager and wakes it. Use
 report; audit that report against the live goal, checking its verdict, declared KPI readings, and consistency with goal
 priority.
 
-Drift signals are `report_valid=false` in the header, or a failing semantic audit.
+Drift signals are `report_valid=false` in the header, a failing semantic audit, or a reported runtime above the task's budget.
 
-When `report_valid=false` or the semantic audit fails, the master may edit `goal.md` without waiting for the user
-only by adding constraints to an end `## Steering appendix` (created on first use) or by reordering existing goals.
+On a drift signal, the master may edit `goal.md` without waiting for the user only by adding constraints or its
+runtime decision to an end `## Steering appendix` (created on first use) or by reordering existing goals.
 Keep every other byte unchanged, including KPI numbers, acceptance lines, iteration count, and merge-back setting.
 Quote the full diff in the master's chat report. If the user reverts `goal.md`, undo the edit; it takes effect starting
 the next iteration.

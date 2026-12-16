@@ -8,18 +8,29 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::path::Path;
+use std::time::Duration;
 
 use anyhow::Context as _;
 use charliebot_core::text_repr::string_field;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::github_api::{GhOutput, RestOutcome, rest_get, run_gh};
+use crate::github_api::{CachedRead, EtagCache, GhOutput, cached_get, run_gh};
 
-/// A required check still unregistered this many seconds after its commit was written is `ci-not-started`.
+/// A required check still unregistered this many counted seconds after its commit was written is `ci-not-started`.
+/// Counted seconds are the watch clock's (`watch_clock`): the time that a rate limit holds the reads and the time that
+/// a required check waits for a runner are left out.
 pub const NOT_STARTED_SECS: i64 = 600;
-/// Required checks still unfinished this many seconds after their commit was written are `ci-timeout`.
+/// Required checks still unfinished this many counted seconds after their commit was written are `ci-timeout`. The
+/// time that a required check waits for a runner is not counted: that wait has its own bound, `QUEUE_WAIT`.
 pub const TIMEOUT_SECS: i64 = 5400;
+/// The longest total time that rate limits may hold one watch: one primary quota window.
+pub(crate) const RATE_LIMIT_WAIT: Duration = Duration::from_secs(3600);
+/// The longest total time during which some required check of one watch waits for a runner. Past it, while a check
+/// still waits, the watch ends as `ci-timeout`, and the reason names the checks that never got a runner.
+pub(crate) const QUEUE_WAIT: Duration = Duration::from_secs(6 * 60 * 60);
+/// The API base that GitHub's `jobs_url` values start with; the jobs read takes the path after it.
+const GITHUB_API_URL: &str = "https://api.github.com/";
 
 /// One check run of the landed commit as a landing record stores it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,8 +51,19 @@ pub(crate) struct ObservedRun {
   /// The event of the workflow run that holds the job, such as `push` or `pull_request`; `None` when no workflow run
   /// joins the check run.
   pub(crate) event: Option<String>,
+  /// The conclusion of the workflow run that holds the job: `cancelled` when a newer head or a merge cancelled the run,
+  /// `skipped` when a closed pull request started it, since its jobs all skip.
+  pub(crate) run_conclusion: Option<String>,
   /// The workflow run's id, which names its artifacts.
   pub(crate) run_id: Option<i64>,
+  /// The workflow run's `jobs_url` as GitHub gives it, which the queue clock reads for the jobs' `created_at`.
+  pub(crate) jobs_url: Option<String>,
+  /// Whether the check run waits for a runner: its `status` is `queued`. A `queued` run has no conclusion, and so does a
+  /// running one, so `status` is the field that tells the two apart.
+  pub(crate) queued: bool,
+  /// The check run's `started_at`. While the check is queued GitHub sets it to the queue time; once a runner takes the
+  /// job it holds the runner start.
+  pub(crate) started_at: Option<String>,
 }
 
 impl ObservedRun {
@@ -61,16 +83,27 @@ const PER_PAGE: usize = 100;
 /// The conclusions that pass a check.
 const GREEN: [&str; 3] = ["success", "skipped", "neutral"];
 
+/// The conclusion of a required check that runs only on pull requests and has no live run on a commit that a merge
+/// wrote: the check did not run there. It passes nothing and fails nothing, and the record names it.
+pub(crate) const NOT_RUN: &str = "not-run";
+
 /// Whether a conclusion passes a check.
 pub(crate) fn is_green(conclusion: &str) -> bool {
   GREEN.contains(&conclusion)
 }
 
-/// Whether a run was superseded: a pull request run that concluded `cancelled`, because a newer head of its pull request
-/// or the pull request's merge cancelled it. It holds no verdict on its commit, so the gate neither reads it as red nor
-/// counts it as the run of its check. A cancelled push run is not superseded: it stays red.
+/// Whether a conclusion fails a check: it neither passes nor says the check did not run.
+pub(crate) fn is_failure(conclusion: &str) -> bool {
+  conclusion != NOT_RUN && !is_green(conclusion)
+}
+
+/// Whether a run was superseded: a pull request run that a newer head of its pull request or the pull request's merge
+/// cancelled, either as a whole (`run_conclusion`) or in the job itself. It holds no verdict on its commit, so the gate
+/// neither reads it as red nor reads its artifacts, and it is no run of its check. A cancelled push run is not
+/// superseded: it stays red.
 pub(crate) fn superseded(run: &ObservedRun) -> bool {
-  run.event.as_deref() == Some("pull_request") && run.conclusion.as_deref() == Some("cancelled")
+  run.event.as_deref() == Some("pull_request")
+    && (run.conclusion.as_deref() == Some("cancelled") || run.run_conclusion.as_deref() == Some("cancelled"))
 }
 
 /// What reading a paged GitHub list came back as.
@@ -91,18 +124,28 @@ pub(crate) enum RunsRead {
 }
 
 /// The check runs of `sha`, page by page through `run`, as the `check-runs` list answers them.
-pub(crate) async fn read_check_runs<Run, Fut>(run: &Run, repo: &str, sha: &str) -> anyhow::Result<PagedRead>
+pub(crate) async fn read_check_runs<Run, Fut>(
+  run: &Run,
+  cache: &EtagCache,
+  repo: &str,
+  sha: &str,
+) -> anyhow::Result<PagedRead>
 where
   Run: Fn(Vec<String>) -> Fut,
   Fut: Future<Output = anyhow::Result<GhOutput>>,
 {
-  read_paged(run, &format!("repos/{repo}/commits/{sha}/check-runs"), Some("check_runs")).await
+  read_paged(run, cache, &format!("repos/{repo}/commits/{sha}/check-runs"), Some("check_runs")).await
 }
 
-/// Every item of a GitHub list, page by page through `run`. `base` is the endpoint without its paging query, and `key`
-/// names the list in the body; `None` when the body is the list itself. A page holding fewer than `PER_PAGE` items is
-/// the last one.
-pub(crate) async fn read_paged<Run, Fut>(run: &Run, base: &str, key: Option<&str>) -> anyhow::Result<PagedRead>
+/// Every item of a GitHub list, page by page through `run`, each page read through `cache`. `base` is the endpoint
+/// without its paging query, and `key` names the list in the body; `None` when the body is the list itself. A page
+/// holding fewer than `PER_PAGE` items is the last one.
+pub(crate) async fn read_paged<Run, Fut>(
+  run: &Run,
+  cache: &EtagCache,
+  base: &str,
+  key: Option<&str>,
+) -> anyhow::Result<PagedRead>
 where
   Run: Fn(Vec<String>) -> Fut,
   Fut: Future<Output = anyhow::Result<GhOutput>>,
@@ -112,8 +155,8 @@ where
   let mut page = 1;
   loop {
     let endpoint = format!("{base}{separator}per_page={PER_PAGE}&page={page}");
-    match rest_get(run, &endpoint, None).await? {
-      RestOutcome::Body { value, .. } => {
+    match cached_get(run, cache, &endpoint).await? {
+      CachedRead::Body(value) => {
         let listed = match key {
           Some(key) => value.get(key).and_then(Value::as_array),
           None => value.as_array(),
@@ -124,41 +167,49 @@ where
           return Ok(PagedRead::Items(items));
         }
       }
-      RestOutcome::RateLimited { reset } => return Ok(PagedRead::RateLimited { reset }),
-      RestOutcome::NotModified => anyhow::bail!("gh api {endpoint} answered 304 to a GET without an ETag"),
+      CachedRead::RateLimited { reset } => return Ok(PagedRead::RateLimited { reset }),
     }
     page += 1;
   }
 }
 
-/// Every check run of `sha`, joined to its workflow run; `RateLimited` when GitHub's rate limit holds the read.
-pub(crate) async fn observed_runs(workdir: &Path, repo: &str, sha: &str) -> anyhow::Result<RunsRead> {
+/// Every check run of `sha`, joined to its workflow run; `RateLimited` when GitHub's rate limit holds the read. `cache`
+/// is the poller's own, so a repeated poll of an unchanged list costs no counted call.
+pub(crate) async fn observed_runs(
+  workdir: &Path,
+  cache: &EtagCache,
+  repo: &str,
+  sha: &str,
+) -> anyhow::Result<RunsRead> {
   let run = |args: Vec<String>| async move { run_gh(workdir, &args).await };
-  join_runs(&run, repo, sha).await
+  join_runs(&run, cache, repo, sha).await
 }
 
 /// `observed_runs` over any `gh api` runner: the check runs of `sha`, each joined to the workflow run of its suite.
-pub(crate) async fn join_runs<Run, Fut>(run: &Run, repo: &str, sha: &str) -> anyhow::Result<RunsRead>
+pub(crate) async fn join_runs<Run, Fut>(run: &Run, cache: &EtagCache, repo: &str, sha: &str) -> anyhow::Result<RunsRead>
 where
   Run: Fn(Vec<String>) -> Fut,
   Fut: Future<Output = anyhow::Result<GhOutput>>,
 {
-  let checks = match read_check_runs(run, repo, sha).await? {
+  let checks = match read_check_runs(run, cache, repo, sha).await? {
     PagedRead::Items(items) => items,
     PagedRead::RateLimited { reset } => return Ok(RunsRead::RateLimited { reset }),
   };
   let workflow_runs =
-    match read_paged(run, &format!("repos/{repo}/actions/runs?head_sha={sha}"), Some("workflow_runs")).await? {
+    match read_paged(run, cache, &format!("repos/{repo}/actions/runs?head_sha={sha}"), Some("workflow_runs")).await? {
       PagedRead::Items(items) => items,
       PagedRead::RateLimited { reset } => return Ok(RunsRead::RateLimited { reset }),
     };
-  let mut by_suite: HashMap<i64, (i64, String)> = HashMap::new();
+  // Per check suite: the workflow run's id, event, jobs URL and conclusion.
+  let mut by_suite: HashMap<i64, (i64, String, String, Option<String>)> = HashMap::new();
   for workflow_run in &workflow_runs {
     let suite =
       workflow_run.get("check_suite_id").and_then(Value::as_i64).context("a workflow run has no check suite")?;
     let id = workflow_run.get("id").and_then(Value::as_i64).context("a workflow run has no id")?;
     let event = string_field(workflow_run, "event").context("a workflow run has no event")?;
-    if by_suite.insert(suite, (id, event)).is_some() {
+    let jobs_url = string_field(workflow_run, "jobs_url").context("a workflow run has no jobs_url")?;
+    let run_conclusion = string_field(workflow_run, "conclusion");
+    if by_suite.insert(suite, (id, event, jobs_url, run_conclusion)).is_some() {
       anyhow::bail!("check suite {suite} of {sha} holds two workflow runs");
     }
   }
@@ -166,16 +217,48 @@ where
   for check in &checks {
     let suite = check.pointer("/check_suite/id").and_then(Value::as_i64);
     let joined = suite.and_then(|suite| by_suite.get(&suite));
+    let event = joined.map(|(_, event, _, _)| event.clone());
+    let run_conclusion = joined.and_then(|(_, _, _, conclusion)| conclusion.clone());
+    // A closed pull request starts a run whose jobs all skip. Its skipped jobs hold no verdict and leave no row, so
+    // the commit's checks are judged by the runs that really ran.
+    if event.as_deref() == Some("pull_request") && run_conclusion.as_deref() == Some("skipped") {
+      continue;
+    }
+    let conclusion = string_field(check, "conclusion");
+    // A skipped job of a pull request run that has not concluded may be the closed event's skip, which the run's
+    // conclusion decides, so it has no conclusion until then.
+    let conclusion = if event.as_deref() == Some("pull_request")
+      && run_conclusion.is_none()
+      && conclusion.as_deref() == Some("skipped")
+    {
+      None
+    } else {
+      conclusion
+    };
     observed.push(ObservedRun {
       name: string_field(check, "name").context("a check run has no name")?,
-      conclusion: string_field(check, "conclusion"),
+      conclusion,
       url: string_field(check, "html_url"),
       completed_at: string_field(check, "completed_at").filter(|completed_at| !completed_at.is_empty()),
-      event: joined.map(|(_, event)| event.clone()),
-      run_id: joined.map(|(id, _)| *id),
+      event,
+      run_conclusion,
+      run_id: joined.map(|(id, _, _, _)| *id),
+      jobs_url: joined.map(|(_, _, jobs_url, _)| jobs_url.clone()),
+      queued: string_field(check, "status").as_deref() == Some("queued"),
+      started_at: string_field(check, "started_at").filter(|started_at| !started_at.is_empty()),
     });
   }
   Ok(RunsRead::Runs(observed))
+}
+
+/// The jobs of the workflow run at `jobs_url`, page by page; `RateLimited` when GitHub's rate limit holds the list. A
+/// job's `created_at` is the time it was queued, which the watch's queue clock reads.
+pub(crate) async fn run_jobs(workdir: &Path, cache: &EtagCache, jobs_url: &str) -> anyhow::Result<PagedRead> {
+  let path = jobs_url
+    .strip_prefix(GITHUB_API_URL)
+    .with_context(|| format!("the jobs URL {jobs_url} is not under {GITHUB_API_URL}"))?;
+  let run = |args: Vec<String>| async move { run_gh(workdir, &args).await };
+  read_paged(&run, cache, path, Some("jobs")).await
 }
 
 /// The events a required check must have run on the commit: the two that land a commit's CI.
@@ -183,7 +266,7 @@ const LANDING_EVENTS: [&str; 2] = ["push", "pull_request"];
 
 /// The events each required check must have run on: the push and pull_request events of the workflows that declare its
 /// job.
-pub(super) struct Expectation {
+pub(crate) struct Expectation {
   events: BTreeMap<String, BTreeSet<String>>,
 }
 
@@ -208,24 +291,50 @@ impl Expectation {
 
   /// Whether a run is one that the required checks expect: a required check's name on an expected event, and not a
   /// superseded run.
-  fn expects(&self, run: &ObservedRun) -> bool {
+  pub(crate) fn expects(&self, run: &ObservedRun) -> bool {
     !superseded(run)
       && run.event.as_ref().is_some_and(|event| self.events.get(&run.name).is_some_and(|set| set.contains(event)))
   }
 
-  /// The `name (event)` pairs that no run of `runs` holds yet. A superseded run holds none.
+  /// The `name (push)` pairs that no run of `runs` holds yet. After a merge no pull request run of the commit can still
+  /// arrive, so a pull_request pair is never waited for: `with_not_run` names the checks that run only on pull requests.
   pub(crate) fn missing(&self, runs: &[ObservedRun]) -> Vec<String> {
     let mut missing = Vec::new();
     for (name, set) in &self.events {
-      for event in set {
-        let held =
-          runs.iter().any(|run| &run.name == name && run.event.as_deref() == Some(event.as_str()) && !superseded(run));
-        if !held {
-          missing.push(format!("{name} ({event})"));
-        }
+      if set.contains("push") && !runs.iter().any(|run| &run.name == name && run.event.as_deref() == Some("push")) {
+        missing.push(format!("{name} (push)"));
       }
     }
     missing
+  }
+
+  /// `runs` with a `not-run` row added for each required check that runs only on pull requests and has no live run of
+  /// its own: a merge cancelled it, or its closed event skipped it. After a merge that check can produce no run, so the
+  /// record names it as not run.
+  pub(crate) fn with_not_run(&self, runs: &[ObservedRun]) -> Vec<ObservedRun> {
+    let mut filled = runs.to_vec();
+    for (name, set) in &self.events {
+      if set.contains("push") {
+        continue;
+      }
+      let live =
+        runs.iter().any(|run| &run.name == name && run.event.as_deref() == Some("pull_request") && !superseded(run));
+      if !live {
+        filled.push(ObservedRun {
+          name: name.clone(),
+          conclusion: Some(NOT_RUN.to_string()),
+          url: None,
+          completed_at: None,
+          event: Some("pull_request".to_string()),
+          run_conclusion: None,
+          run_id: None,
+          jobs_url: None,
+          queued: false,
+          started_at: None,
+        });
+      }
+    }
+    filled
   }
 
   /// Whether the required check runs only on pull requests: no workflow that declares its job triggers on push, so a
@@ -251,12 +360,9 @@ impl Expectation {
     pending
   }
 
-  /// The expected runs that concluded without a passing conclusion.
+  /// The expected runs that concluded with a failure.
   pub(super) fn red<'a>(&self, runs: &'a [ObservedRun]) -> Vec<&'a ObservedRun> {
-    runs
-      .iter()
-      .filter(|run| self.expects(run) && run.conclusion.as_deref().is_some_and(|conclusion| !is_green(conclusion)))
-      .collect()
+    runs.iter().filter(|run| self.expects(run) && run.conclusion.as_deref().is_some_and(is_failure)).collect()
   }
 }
 

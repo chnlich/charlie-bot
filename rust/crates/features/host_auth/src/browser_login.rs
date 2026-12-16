@@ -238,6 +238,7 @@ impl AttemptCore {
     };
     Some(AttemptRecord {
       outcome: self.outcome?,
+      already_signed_in: false,
       started_at: isoformat(self.started_at),
       finished_at: self.finished_at.map(isoformat),
       last_line,
@@ -1579,6 +1580,7 @@ mod tests {
     );
     let failed_start = AttemptRecord {
       outcome: Outcome::StartFailed,
+      already_signed_in: false,
       started_at: "2026-11-19T09:27:03+00:00".to_string(),
       finished_at: Some("2026-11-19T09:27:06+00:00".to_string()),
       last_line: "exit 255".to_string(),

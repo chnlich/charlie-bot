@@ -6,6 +6,7 @@ use std::time::Duration;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use charliebot_agents::backend_pool::build_pool;
+use charliebot_compat::host_auth_page::login_row_link;
 use charliebot_core::config::{BackendOption, CONFIG_FILENAME, CharlieBotConfig};
 use charliebot_services::backend::{
   AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, LaunchArgs, ResumeStyle,
@@ -915,6 +916,22 @@ async fn the_page_renders_from_the_persisted_state_and_runs_no_check() {
     "the login has a row"
   );
   assert!(body.contains("data-row=\"host:host0\""), "the host without a login has a row");
+  // The home configures twelve logins. Each login row has one id, and the router login's id is
+  // the fragment that its row link names, so `/host-auth#login:<name>` opens that row.
+  let login_rows = body.matches("data-kind=\"login\"").count();
+  assert_eq!(login_rows, 12, "every configured login has a row");
+  assert_eq!(
+    body.matches(" id=\"login:").count(),
+    login_rows,
+    "each login row carries one login id"
+  );
+  let fragment = login_row_link(&home.router_name);
+  let id = fragment.split_once('#').expect("the row link has a fragment").1;
+  assert_eq!(
+    body.matches(&format!(" id=\"{id}\"")).count(),
+    1,
+    "the router login's row has its id once"
+  );
   assert!(
     !home.dir.path().join(format!("{}-marked-readback.ran", home.prefix)).exists(),
     "no check ran"

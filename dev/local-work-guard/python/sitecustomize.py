@@ -15,7 +15,32 @@ REFUSE = os.path.join(os.path.dirname(GUARD_PYTHON_DIR), "refuse.sh")
 
 
 def runs_unittest(argv):
-  return any(flag == "-m" and module == "unittest" for flag, module in zip(argv, argv[1:]))
+  args = iter(argv[1:])
+  for arg in args:
+    if arg == "--":
+      return False
+    if arg == "--check-hash-based-pycs":
+      next(args, None)
+      continue
+    if arg.startswith("--check-hash-based-pycs="):
+      continue
+    if arg.startswith("--") or arg == "-" or not arg.startswith("-"):
+      return False
+
+    options = arg[1:]
+    while options:
+      option, options = options[0], options[1:]
+      if option == "m":
+        return (options or next(args, None)) == "unittest"
+      if option == "c":
+        return False
+      if option in ("W", "X"):
+        if not options:
+          next(args, None)
+        break
+      if option not in "?bBdEhiIOPqRstvSuxV":
+        return False
+  return False
 
 
 if runs_unittest(sys.orig_argv):

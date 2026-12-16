@@ -59,7 +59,7 @@ missing, follow the usual stranded-commit recovery: cherry-pick it from the loca
 - Specs must not forbid test edits: tests that assert removed behavior get updated or deleted with it.
 - Each delegation carries one task. Never put improve-loop revert or keep-only-report rules in a delegate prompt: the worker's change is the artifact regardless of outcome, so failed attempts still commit.
 - Do not push worker-side rules for failures that master can recover after the fact (for example, a stranded local commit that master can cherry-pick). Fix the master-side recovery path, and keep delegation prompts focused on the deliverable.
-- Surface file-op failures. When a worker meets a failure on a command that touches real data (`cp -r`, `mv`, `rm`, `rsync`, a directory rename), it stops and asks the user before it retries, switches strategy, or works around the failure. The T0 deletion rule in the memory store's `rulings` topic is the floor; this extends it to every non-trivial file op on persisted data (model reports, checkpoints, eval npz files, datasets).
+- Surface file-op failures. When a worker meets a failure on a command that touches real data (`cp -r`, `mv`, `rm`, `rsync`, a directory rename), it stops and reports the failure to its manager, which decides whether to retry, switch strategy, or work around the failure. This covers every non-trivial file op on persisted data (model reports, checkpoints, eval npz files, datasets). Deleting or overwriting data that has no backup waits for the user's take off (Action Boundaries in `prompts/master.md`).
 - A worker's blocked report ends its task and archives it, so a brief does not ask the worker to pause for a later wake.
 - Work that continues after a blocked report is a new task, dispatched from the task branch that carries the commits already made.
 
@@ -86,7 +86,7 @@ A spec for a kind of work listed under Requester Words in `charliebot delegate -
 ## Repo-Specific Merge Policy
 
 - Use git worktrees for branch operations by default.
-- For `charlie-bot`, land a verified worktree change by a push to origin. Keep the runtime checkout as the merge-back section above states.
+- For `charlie-bot`, land a verified worktree change through `charliebot land`. Keep the runtime checkout as the merge-back section above states.
 - For other repos, keep the main checkout untouched unless the user explicitly approves otherwise.
 - Before a delegated write, read the repo manifest for test commands and run `git var GIT_AUTHOR_IDENT` for the active identity.
 

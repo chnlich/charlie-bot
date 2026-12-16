@@ -73,8 +73,9 @@ fn test_the_cli_status_set_holds_a_remaining_item_that_fails_the_ownership_rule_
 fn test_the_cli_status_set_fails_when_the_session_tree_read_fails_without_posting_status() {
   let sandbox = Sandbox::new();
   let stub = start_stub(&[
-    json!({"status": 200, "body": {"unread": []}}),
+    json!({"status": 200, "body": {"unread": [], "now_round": {"held_reads": 0, "replay": null}}}),
     json!({"status": 200, "body": {"web_status": {"now": "Old step"}, "descendants": [], "children": [], "derived_waiting": []}}),
+    json!({"status": 200, "body": {"now_sha256": "digest"}}),
     json!({"status": 500, "body": {"detail": "the session tree read failed"}}),
     json!({"status": 500, "body": {"detail": "no version"}}),
   ]);
@@ -82,7 +83,7 @@ fn test_the_cli_status_set_fails_when_the_session_tree_read_fails_without_postin
   configure_pool(&sandbox, stub.port, "probe-pool", &["probe-option"]);
   sandbox.write_executable(
     "bin/claude",
-    "#!/bin/sh\n/bin/cat > /dev/null\nprintf '%s\\n' '(1) none.' '(2) \"The worker reports back here.\"' '(3) none.'\n",
+    "#!/bin/sh\n/bin/cat > /dev/null\nprintf '%s\\n' '(1) none.' '(2) none.' '(3) \"The worker reports back here.\"' '(4) none.'\n",
   );
   sandbox.write("status.json", r#"{"now": "New step"}"#);
   let status = sandbox.root().join("status.json");
@@ -102,6 +103,7 @@ fn test_the_cli_status_set_fails_when_the_session_tree_read_fails_without_postin
     [
       "POST /api/internal/web/status/unread",
       "GET /api/internal/web/status",
+      "POST /api/internal/web/cold-read-check",
       "GET /api/sessions/tree",
       "GET /api/internal/version",
     ]

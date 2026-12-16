@@ -1,8 +1,8 @@
-//! The two draft routes: the internal one the CLI registers a draft through, and the operator-only one that sends it.
+//! The two draft routes: the internal one the CLI registers through and the route that sends a registered draft.
 //!
-//! Registration validates the platform target and appends `draft_registered`. A send is admitted only to the operator
-//! and derives sendability from the log under the draft's lock. It appends `draft_sent` or `draft_failed` and wakes
-//! the session with the sent fact. Nothing is retried.
+//! Registration validates the platform target and appends `draft_registered`. A send derives sendability from the log
+//! under the draft's lock. Operators may send any registered draft; agent runs may send only bodies starting with the
+//! shared auto-reply prefix. It appends `draft_sent` or `draft_failed`; only an operator send wakes the session.
 
 use std::sync::Arc;
 
@@ -11,7 +11,7 @@ use axum::body::Body;
 use axum::extract::{FromRef, Path, State};
 use axum::http::{Request, StatusCode};
 use axum::response::Response;
-use charliebot_cli_common::draft::REGISTER_PATH;
+use charliebot_cli_common::draft::{AI_AUTO_REPLY_PREFIX, REGISTER_PATH, SEND_PATH};
 use charliebot_compat::extract::{self, ValidatedJson};
 use charliebot_compat::responses;
 use charliebot_compat::routing::post_only;
@@ -32,9 +32,6 @@ use serde_json::{Map, Value, json};
 
 use crate::lock;
 use crate::log::{self, Sendability};
-
-/// The send route's path pattern.
-pub const SEND_PATH: &str = "/api/sessions/{session_id}/drafts/{draft_id}/send";
 
 /// The paths the draft router mounts. The registry answers the trailing-slash redirect's claim from them.
 pub const ROUTE_PATTERNS: &[&str] = &[REGISTER_PATH, SEND_PATH];
@@ -158,17 +155,10 @@ async fn send(
     Ok(None) => return responses::http_exception_with_detail(StatusCode::NOT_FOUND, SESSION_NOT_FOUND_DETAIL),
     Err(error) => return internal(error.to_string()),
   }
-  // Only the operator's own click reaches this route. An agent run credential gets 403 before anything is read.
   let caller = match caller::resolve_caller(&parts.headers, &features) {
     Ok(caller) => caller,
     Err(response) => return response,
   };
-  if !caller.is_operator() {
-    return responses::http_exception_with_detail(
-      StatusCode::FORBIDDEN,
-      "sending a draft requires operator credentials",
-    );
-  }
   let _guard = lock::acquire(&session_id, &draft_id).await;
   let events = match features.store.load_all_facts_view_sync(&session_id) {
     Ok(events) => events,
@@ -195,12 +185,18 @@ async fn send(
       );
     }
   };
+  if !caller.is_operator() && !draft.body.starts_with(AI_AUTO_REPLY_PREFIX) {
+    return responses::http_exception_with_detail(
+      StatusCode::FORBIDDEN,
+      &format!("an agent may send only a draft whose body starts with {AI_AUTO_REPLY_PREFIX}"),
+    );
+  }
   let platform = match platform(&features, &draft.platform) {
     Ok(platform) => platform,
     Err(response) => return *response,
   };
   match platform.send(&draft.target, &draft.body).await {
-    Ok(sent) => match record_sent(&features, &dispatch, &session_id, &draft, &sent).await {
+    Ok(sent) => match record_sent(&features, &dispatch, &session_id, &draft, &sent, &caller).await {
       Ok(()) => responses::json(StatusCode::OK, &json!({(log::SENDER): sent.sender, (log::URL): sent.url})),
       Err(response) => *response,
     },
@@ -216,14 +212,15 @@ async fn send(
   }
 }
 
-/// The `draft_sent` event appended to the log, then the session woken with it. The wake is best effort: the
-/// send is already a fact.
+/// Appends the `draft_sent` event and wakes the session after an operator send. An agent command prints its own
+/// readback, so its send does not start another turn.
 async fn record_sent(
   features: &FeatureContext,
   dispatch: &Dispatcher,
   session_id: &str,
   draft: &log::RegisteredDraft,
   sent: &DraftSent,
+  caller: &CallerIdentity,
 ) -> Result<(), Box<Response>> {
   let event = json!({
     "type": event_types::DRAFT_SENT,
@@ -240,7 +237,9 @@ async fn record_sent(
     .persist_and_broadcast(session_id, event)
     .await
     .map_err(|error| Box::new(internal(error.to_string())))?;
-  if let Err(error) = dispatch.dispatch_pending(session_id).await {
+  if caller.is_operator()
+    && let Err(error) = dispatch.dispatch_pending(session_id).await
+  {
     tracing::error!(session_id, draft_id = %draft.draft_id, %error, "draft_sent_wake_failed");
   }
   Ok(())
@@ -544,25 +543,76 @@ mod tests {
     features.store.record_launch(session, run, 424242, "12345").await.unwrap();
   }
 
+  async fn agent_authorization(features: &Arc<FeatureContext>, session: &str, run: &str) -> String {
+    launch_run(features, session, run).await;
+    let claims = RunTokenClaims { session_id: session.to_string(), run_id: run.to_string(), agent: "worker".into() };
+    format!("Bearer {}", run_token::sign_run_token(&claims, ACCESS_KEY).unwrap())
+  }
+
   #[tokio::test]
-  async fn an_agent_run_credential_gets_403_and_the_platform_receives_nothing() {
+  async fn an_agent_sends_a_prefixed_draft_once_without_waking_an_extra_turn() {
     let platform = SyntheticPlatform::scripted(vec![Reply::sent()]);
     let (_home, features, tasks) = test_support::home(Arc::clone(&platform));
     let session = test_support::create_session(&features, "draft-agent-caller").await;
-    let draft_id = registered_draft(&tasks, &session, "the body").await;
-    launch_run(&features, &session, "run-agent").await;
-    let claims = RunTokenClaims { session_id: session.clone(), run_id: "run-agent".into(), agent: "worker".into() };
-    let token = run_token::sign_run_token(&claims, ACCESS_KEY).unwrap();
+    let recorder = test_support::install_wake_recorder(&tasks);
+    let authorization = agent_authorization(&features, &session, "run-agent").await;
+    let body = format!("{AI_AUTO_REPLY_PREFIX} Hello");
+    let draft_id = registered_draft(&tasks, &session, &body).await;
 
-    let (status, value) = answer(
-      service(&tasks).oneshot(send_request(&session, &draft_id, Some(&format!("Bearer {token}")))).await.unwrap(),
-    )
-    .await;
+    let (status, value) =
+      answer(service(&tasks).oneshot(send_request(&session, &draft_id, Some(&authorization))).await.unwrap()).await;
 
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(value["detail"], "sending a draft requires operator credentials");
-    assert!(platform.calls().is_empty(), "an agent caller sends nothing");
-    assert!(events(&features, &session).iter().all(|event| event["type"] != event_types::DRAFT_SENT));
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(value["url"], "https://chat.example/archives/C1/p1");
+    let calls = platform.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].body, body, "the platform receives the registered body byte for byte");
+    let sent = events(&features, &session)
+      .into_iter()
+      .find(|event| event["type"] == event_types::DRAFT_SENT)
+      .expect("the agent send records draft_sent");
+    assert_eq!(sent["draft_id"], draft_id);
+    assert!(recorder.launches().is_empty(), "the agent command reads its own send outcome");
+
+    let (status, _) =
+      answer(service(&tasks).oneshot(send_request(&session, &draft_id, Some(&authorization))).await.unwrap()).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(platform.calls().len(), 1);
+  }
+
+  #[tokio::test]
+  async fn an_agent_cannot_send_other_prefixes_and_the_operator_can_still_send_them() {
+    let platform = SyntheticPlatform::scripted(vec![Reply::sent(), Reply::sent(), Reply::sent()]);
+    let (_home, features, tasks) = test_support::home(Arc::clone(&platform));
+    let session = test_support::create_session(&features, "draft-agent-prefix-required").await;
+    let authorization = agent_authorization(&features, &session, "run-agent").await;
+    let bodies = ["the body", "[AI reply, reviewed by Name] Hello", "Before [AI auto reply] Hello"];
+    let mut draft_ids = Vec::new();
+
+    for body in bodies {
+      let draft_id = registered_draft(&tasks, &session, body).await;
+      let (status, value) =
+        answer(service(&tasks).oneshot(send_request(&session, &draft_id, Some(&authorization))).await.unwrap()).await;
+
+      assert_eq!(status, StatusCode::FORBIDDEN);
+      assert_eq!(
+        value["detail"],
+        format!("an agent may send only a draft whose body starts with {AI_AUTO_REPLY_PREFIX}")
+      );
+      assert!(platform.calls().is_empty(), "an agent refusal does not reach the platform");
+      assert!(
+        !events(&features, &session)
+          .iter()
+          .any(|event| { event["type"] == event_types::DRAFT_SENT && event["draft_id"] == draft_id })
+      );
+      draft_ids.push(draft_id);
+    }
+
+    for draft_id in draft_ids {
+      let (status, _) = answer(service(&tasks).oneshot(send_request(&session, &draft_id, None)).await.unwrap()).await;
+      assert_eq!(status, StatusCode::OK);
+    }
+    assert_eq!(platform.calls().len(), 3);
   }
 
   #[tokio::test]
@@ -642,6 +692,37 @@ mod tests {
     assert_eq!(failed["error"], "missing_scope");
     assert_eq!(failed["outcome"], "rejected");
     assert!(events(&features, &session).iter().all(|event| event["type"] != event_types::DRAFT_SENT));
+  }
+
+  #[tokio::test]
+  async fn an_auto_send_failure_leaves_the_draft_sendable_by_the_operator() {
+    let platform = SyntheticPlatform::scripted(vec![Reply::rejected("missing_scope"), Reply::sent()]);
+    let (_home, features, tasks) = test_support::home(Arc::clone(&platform));
+    let session = test_support::create_session(&features, "draft-auto-send-failed").await;
+    let authorization = agent_authorization(&features, &session, "run-agent").await;
+    let body = format!("{AI_AUTO_REPLY_PREFIX} Hello");
+    let draft_id = registered_draft(&tasks, &session, &body).await;
+
+    let (status, value) =
+      answer(service(&tasks).oneshot(send_request(&session, &draft_id, Some(&authorization))).await.unwrap()).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_eq!(value["detail"], "missing_scope");
+    assert_eq!(platform.calls().len(), 1);
+    assert!(
+      events(&features, &session)
+        .iter()
+        .any(|event| { event["type"] == event_types::DRAFT_FAILED && event["draft_id"] == draft_id })
+    );
+
+    let (status, _) = answer(service(&tasks).oneshot(send_request(&session, &draft_id, None)).await.unwrap()).await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(platform.calls().len(), 2);
+    assert!(
+      events(&features, &session)
+        .iter()
+        .any(|event| { event["type"] == event_types::DRAFT_SENT && event["draft_id"] == draft_id })
+    );
   }
 
   #[tokio::test]

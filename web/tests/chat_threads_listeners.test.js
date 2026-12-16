@@ -110,9 +110,8 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
-const SLACK_CHANNEL_LISTENER = {platform: 'slack', label: 'Slack #synthetic-training-alerts 2026-08-17 11:56',
-  scope: 'channel'};
-const SLACK_THREAD_LISTENER = {platform: 'slack', label: 'Slack #synthetic-training-alerts 2026-08-17 11:56',
+const SLACK_CHANNEL_LISTENER = {platform: 'slack', label: 'Slack #synthetic-training-alerts', scope: 'channel'};
+const SLACK_THREAD_LISTENER = {platform: 'slack', label: 'Slack #synthetic-training-alerts thread 1796031704.834899',
   scope: 'thread'};
 
 test('Save sends the link with move set, so a place another session holds moves here', async () => {
@@ -186,9 +185,10 @@ test('the header slot draws a listening displayed session as a clickable pill, a
   assert.match(pill, /<button type="button" class="listener-pill"/);
   assert.match(pill, /onclick="openDisplayedListenerDialog\(\)"/);
   assert.match(pill, /data-icon="listener"/);
-  assert.match(pill, /class="lp-label">#synthetic-training-alerts 2026-08-17 11:56</);
-  assert.match(pill, /title="Slack #synthetic-training-alerts 2026-08-17 11:56 · whole channel/,
-    'the full label stays in the title');
+  assert.match(pill, /<span class="lp-scope">all of<\/span><span class="lp-label">#synthetic-training-alerts<\/span><\/button>$/,
+    'the scope words come before the name, and nothing trails the name');
+  assert.match(pill, /title="The whole channel reaches the session\. Slack #synthetic-training-alerts · Listening \(click to edit\)"/,
+    'the title says the scope as one sentence, then the full label');
   assert.doesNotMatch(pill, /lp-label">Slack/, 'the badge names the platform, so the label does not repeat it');
   assert.doesNotMatch(pill, /lp-pause/);
 
@@ -202,7 +202,18 @@ test('the header slot draws nothing for a listener of a session that is not the 
   assert.equal(headerHtml(registrations), '');
 });
 
-test('an archived listening session shows the pause icon with no text and a paused title', () => {
+test('a thread listener\'s pill names one thread before the channel name, without the thread id or a trailing tag', () => {
+  const {registrations, documentListeners} = buildContext();
+  renderSession(documentListeners, {id: 'sd', name: 'Displayed session', listener: SLACK_THREAD_LISTENER,
+    status: 'active'});
+  const pill = headerHtml(registrations);
+  assert.equal(visibleText(pill), 'Slack 1 thread in #synthetic-training-alerts');
+  assert.match(pill, /<span class="lp-scope">1 thread in<\/span><span class="lp-label">#synthetic-training-alerts<\/span><\/button>$/);
+  assert.match(pill, /title="Only new messages of this one thread reach the session\. Slack #synthetic-training-alerts thread 1796031704\.834899 · Listening \(click to edit\)"/,
+    'the full label, thread id included, stays in the title');
+});
+
+test('an archived listening session shows the pause icon with no text, the scope words, and a paused title', () => {
   const {registrations, documentListeners} = buildContext();
   // A session read names its archive in `archived`; its `status` stays the work state.
   renderSession(documentListeners, {id: 'sd', name: 'Displayed session', listener: SLACK_THREAD_LISTENER,
@@ -212,6 +223,24 @@ test('an archived listening session shows the pause icon with no text and a paus
   assert.match(pill, /<span class="lp-pause" title="Archived: listener paused until reopened">/);
   assert.match(pill, /data-icon="listener-paused"/);
   assert.doesNotMatch(visibleText(pill), /paused/i, 'the archived pill shows the icon, not a text');
+  assert.equal(visibleText(pill), 'Slack 1 thread in #synthetic-training-alerts');
+});
+
+test('Discord and Feishu places read the same way: the platform, the scope words, then the name', () => {
+  const cases = [
+    {platform: 'discord', label: 'Discord #synthetic-ops', scope: 'channel', text: 'Discord all of #synthetic-ops'},
+    {platform: 'discord', label: 'Discord thread synthetic-standup', scope: 'thread',
+      text: 'Discord 1 thread in synthetic-standup'},
+    {platform: 'feishu', label: 'Feishu Synthetic Team', scope: 'channel', text: 'Feishu all of Synthetic Team'},
+    {platform: 'feishu', label: 'Feishu Synthetic Team topic om_synth1', scope: 'thread',
+      text: 'Feishu 1 thread in Synthetic Team'},
+  ];
+  for (const {platform, label, scope, text} of cases) {
+    const {registrations, documentListeners} = buildContext();
+    renderSession(documentListeners, {id: 'sd', name: 'Displayed session', listener: {platform, label, scope},
+      status: 'active'});
+    assert.equal(visibleText(headerHtml(registrations)), text, label);
+  }
 });
 
 test('unarchiving in this tab turns the displayed pill back to the live icon at once', () => {
@@ -247,7 +276,7 @@ test('the Task & context section names a listened place, its scope and the pause
   })});
   const html = await context.loadChannelBindingSection('sd');
   assert.match(html, /Platform: Slack/);
-  assert.match(html, /Place: Slack #synthetic-training-alerts 2026-08-17 11:56/);
+  assert.match(html, /Place: Slack #synthetic-training-alerts/);
   assert.match(html, /Scope: whole channel/);
   assert.match(html, /Archived: listener paused until reopened\. /);
 });
@@ -319,21 +348,26 @@ test('the dialog takes its session from the open call and closes on Escape and o
   assert.equal(elements.get('listener-modal').classList.contains('hidden'), false, 'a click inside the box stays open');
 });
 
-test('the sidebar row draws its listener on one line, and an archived row draws the pause icon with no text', () => {
+test('the sidebar row draws its scope words before the name on one line, and an archived row draws the pause icon with no text', () => {
   const {registrations} = buildContext();
   const [note] = registrations.notes;
   const listening = note({listener: SLACK_CHANNEL_LISTENER, status: 'active'}, 'all');
   assert.match(listening, /class="listener-note"/);
   assert.match(listening, /data-icon="listener"/);
   assert.match(listening, /<svg class="cb-icon ln-dot slack" data-icon="dot"/);
-  assert.match(listening, /class="ln-text">#synthetic-training-alerts 2026-08-17 11:56</);
-  assert.match(listening, /class="ln-scope">ch</);
+  assert.match(listening, /<span class="ln-scope">all of<\/span><span class="ln-text">#synthetic-training-alerts<\/span><\/span>$/);
+  assert.equal(visibleText(listening), 'all of #synthetic-training-alerts');
+  assert.match(listening, /title="The whole channel reaches the session\. Slack #synthetic-training-alerts · Listening"/);
+
+  const thread = note({listener: SLACK_THREAD_LISTENER, status: 'active'}, 'all');
+  assert.equal(visibleText(thread), '1 thread in #synthetic-training-alerts');
 
   const archived = note({listener: SLACK_THREAD_LISTENER, status: 'archived'}, 'archived');
   assert.match(archived, /class="listener-note paused"/);
   assert.match(archived, /<span class="ln-pause"><svg[^>]*data-icon="listener-paused"/);
-  assert.match(archived, /title="Archived: listener paused until reopened"/);
-  assert.doesNotMatch(visibleText(archived), /paused/i, 'the archived row shows the icon, not a text');
+  assert.match(archived, /title="Only new messages of this one thread reach the session\. Slack #synthetic-training-alerts thread 1796031704\.834899 · Archived: listener paused until reopened"/);
+  assert.equal(visibleText(archived), '1 thread in #synthetic-training-alerts',
+    'the archived row shows the scope words and the name, with the icon and no paused text');
 });
 
 test('the Threads view draws no listener line on any row, and a row that listens to no place draws none', () => {

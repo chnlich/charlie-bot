@@ -2498,12 +2498,13 @@ pub(crate) fn session_dir_names(sessions_dir: &Path) -> StoreResult<Vec<String>>
 
 /// The two values one session contributes to the tree index, read without the id the input list records beside them.
 struct TreeInputValues {
-  metadata: Option<(i64, i64)>,
+  metadata: Option<(u64, i64, i64)>,
   history: Option<FileIdentity>,
 }
 
-/// The input one session contributes to the tree index: its metadata file's `(mtime_ns, size)` and its live history's
-/// identity.
+/// The input one session contributes to the tree index: its metadata file's `(inode, mtime_ns, size)` and its live
+/// history's identity. The metadata is replaced by a rename on each write, so the inode changes with it; the timestamp
+/// alone can repeat within one clock tick, and then the other two values would match the file it replaced.
 ///
 /// A missing metadata file is `None`, as is a session without a live history. The index also reads the session's
 /// archive segments. Those move only in the write that replaces the live log and raises the metadata's archive offset.
@@ -2520,7 +2521,7 @@ fn tree_input_values(sessions_dir: &File, session_id: &str, relative: &mut Vec<u
   let metadata = FileIdentity::read_at_cstr(sessions_dir, terminated(relative))
     .ok()
     .flatten()
-    .map(|identity| (identity.mtime_ns as i64, identity.size as i64));
+    .map(|identity| (identity.inode, identity.mtime_ns as i64, identity.size as i64));
   relative.clear();
   relative.extend_from_slice(session_id.as_bytes());
   relative.push(b'/');

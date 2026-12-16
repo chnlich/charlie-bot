@@ -21,6 +21,8 @@ pub(crate) const REMAINING_FIELD: &str = "remaining";
 /// The digest field of a `remaining` cold-read record: the SHA-256 of the lists the probe read. The store gate does
 /// not key on it; a record's presence after the turn's last input is what counts.
 pub(crate) const REMAINING_SHA256: &str = "remaining_sha256";
+/// The digest field of a `now` cold-read record: the SHA-256 of the Now text that the read judged.
+pub(crate) const NOW_SHA256: &str = "now_sha256";
 /// The key of the Waiting on you items.
 pub(crate) const WAITING_FIELD: &str = "waiting";
 /// The key of the time the last set stored the record.

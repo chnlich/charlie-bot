@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::ci_gate::{Expectation, ObservedRun, TIMEOUT_SECS, is_green};
+use super::ci_gate::{Expectation, ObservedRun, TIMEOUT_SECS, is_failure};
 use super::junit::{JobFailures, TestId};
 use super::record::{LandingRecord, NewFailure, STATE_CI_FAILED, STATE_LANDED};
 use super::shared::{LandRemote, TaskLanding, remote_main_tip};
@@ -84,13 +84,12 @@ pub(crate) struct Verdict {
 }
 
 /// Whether a record's CI verdict is read again against the newest main: a `ci-failed` record, or a `landed` one whose
-/// checks hold a red row (an inherited red, or one main has since fixed, is then named in the report).
+/// checks hold a failed row (an inherited red, or one main has since fixed, is then named in the report). A check that
+/// did not run is no failure.
 pub(crate) fn needs_reread(record: &LandingRecord) -> bool {
   match record.state.as_str() {
     STATE_CI_FAILED => true,
-    STATE_LANDED => {
-      record.checks.iter().any(|row| row.conclusion.as_deref().is_some_and(|conclusion| !is_green(conclusion)))
-    }
+    STATE_LANDED => record.checks.iter().any(|row| row.conclusion.as_deref().is_some_and(is_failure)),
     _ => false,
   }
 }
@@ -192,8 +191,9 @@ pub(crate) enum NewestMain {
   Pending { tip: String, pending: Vec<String> },
 }
 
-/// Reads the newest main commit. With `watch`, a commit whose checks are pending waits until the watch time limit;
-/// without it, the newest main is read once. A rate limit on a read is the `RateLimited` error.
+/// Reads the newest main commit. With `watch`, a commit whose checks are pending waits until the watch time limit, and
+/// each read of its runs is noted on the watch clock; without it, the newest main is read once. A rate limit on a read
+/// is the `RateLimited` error, and queued time past its bound is the `QueueExpired` error.
 pub(crate) async fn newest_main<R: LandRemote>(
   remote: &R,
   ctx: &TaskLanding,
@@ -208,6 +208,9 @@ pub(crate) async fn newest_main<R: LandRemote>(
       return Ok(NewestMain::Head);
     }
     let runs = watch_clock::runs_of(remote.observed_runs(ctx, &tip).await?, &tip)?;
+    if let Some((clock, _)) = watch.as_mut() {
+      clock.note(|url| async move { remote.run_jobs(ctx, &url).await }, expectation, &tip, &runs).await?;
+    }
     let pending = expectation.pending(&runs);
     if pending.is_empty() {
       return Ok(NewestMain::Settled { reds: reds(remote, ctx, expectation, &runs).await?, tip });

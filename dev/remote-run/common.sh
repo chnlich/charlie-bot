@@ -6,6 +6,9 @@
 
 REMOTE_RUN_SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 REMOTE_RUN_TAILSCALE_STATUS=86
+# The reason that a host's stop text gives when its ssh asked for a Tailscale login; the host choice and the steps after it
+# both print it.
+REMOTE_RUN_TAILSCALE_REASON='its Tailscale SSH approval is required (the link is above)'
 REMOTE_RUN_OUTPUT=''
 REMOTE_RUN_LOCAL_PYTHON_VERSION=''
 REMOTE_RUN_WORKTREE_ROOT=''
@@ -21,7 +24,8 @@ REMOTE_RUN_OWNER_FORMAT=''
 REMOTE_RUN_HOSTS=()
 REMOTE_RUN_HOST=''
 REMOTE_RUN_REMOTE_BASE=''
-# remote_run.min_free_gib (the floor a new tree needs, 0 for off), set by remote_run_read_config.
+# remote_run.min_free_gib (the water level in GiB: a build's host must have this much free before the build, and the
+# first listed host removes build directories to reach it; 0 for off), set by remote_run_read_config.
 REMOTE_RUN_MIN_FREE_GIB=''
 # The file name of this checkout's remote-exec.pl on the build host, set by remote_run_refresh_remote_exec.
 REMOTE_RUN_EXEC_NAME=''
@@ -242,6 +246,17 @@ remote_run_host_auth_text() {
   fi
 }
 
+# Ends the run with the status of a step that ran after the build host was chosen. A Tailscale login link (86) prints the
+# stop text and the /host-auth page, as the host choice does (build-hosts.sh); any other status exits unchanged.
+remote_run_exit_step() {
+  local status=$1
+  if (( status == REMOTE_RUN_TAILSCALE_STATUS )); then
+    remote_run_stop_text "build host $REMOTE_RUN_HOST: $REMOTE_RUN_TAILSCALE_REASON."
+    remote_run_host_auth_text
+  fi
+  exit "$status"
+}
+
 remote_run_capture() {
   local remote_command=$1 output status
   status=0
@@ -338,40 +353,44 @@ remote_run_collect_ignored_filters() {
   mapfile -d '' -t REMOTE_RUN_IGNORED_FILTERS < <(printf '%s' "$filter_args_b64" | base64 -d)
 }
 
+# Runs rsync with its stderr captured too: the login link that ssh-guard prints goes to rsync's stderr, and rsync itself
+# exits 12 when its remote shell stops, so the link is the only sign of a login. A link or status 86 returns 86.
 remote_run_rsync_capture() {
   local output status
   status=0
-  output=$(rsync "$@") || status=$?
+  output=$(rsync "$@" 2>&1) || status=$?
   if (( status == REMOTE_RUN_TAILSCALE_STATUS )) || [[ "$output" == *'Tailscale SSH approval is required at '* ]]; then
     printf '%s\n' "$output" >&2
     return "$REMOTE_RUN_TAILSCALE_STATUS"
   fi
-  if (( status != 0 )) && [[ -n "$output" ]]; then
+  if [[ -n "$output" ]]; then
     printf '%s\n' "$output" >&2
   fi
   return "$status"
 }
 
-# The remote-exec.pl that runs the command is this checkout's copy. Every run syncs it to the remote base
-# under a name that carries its content hash, and the command runs that file. A run from another checkout
-# writes its copy under its own name. Concurrent runs therefore never swap each other's copy, and a branch's
-# runner change takes effect for that branch without a setup pass.
+# The remote-exec.pl that runs the command is this checkout's copy, with its make-room module remote-exec.room.pl. Every
+# run syncs both to the remote base under names that carry one content hash of the pair, and the command runs that
+# program. A run from another checkout writes its copy under its own name. Concurrent runs therefore never swap each
+# other's copy, and a branch's runner change takes effect for that branch without a setup pass.
 remote_run_refresh_remote_exec() {
-  local status digest
-  digest=$(sha256sum "$REMOTE_RUN_SCRIPT_DIR/remote-exec.pl")
+  local status digest file
+  digest=$(cat "$REMOTE_RUN_SCRIPT_DIR/remote-exec.pl" "$REMOTE_RUN_SCRIPT_DIR/remote-exec.room.pl" | sha256sum)
   REMOTE_RUN_EXEC_NAME="remote-exec-${digest:0:16}.pl"
-  if remote_run_rsync_capture --archive --checksum --rsh "$REMOTE_RUN_RSYNC_RSH" \
-    "$REMOTE_RUN_SCRIPT_DIR/remote-exec.pl" \
-    "$REMOTE_RUN_HOST:~/$REMOTE_RUN_REMOTE_BASE/$REMOTE_RUN_EXEC_NAME"; then
-    :
-  else
-    status=$?
-    if (( status == REMOTE_RUN_TAILSCALE_STATUS )); then
+  for file in remote-exec.pl remote-exec.room.pl; do
+    if remote_run_rsync_capture --archive --checksum --rsh "$REMOTE_RUN_RSYNC_RSH" \
+      "$REMOTE_RUN_SCRIPT_DIR/$file" \
+      "$REMOTE_RUN_HOST:~/$REMOTE_RUN_REMOTE_BASE/remote-exec-${digest:0:16}${file#remote-exec}"; then
+      :
+    else
+      status=$?
+      if (( status == REMOTE_RUN_TAILSCALE_STATUS )); then
+        return "$status"
+      fi
+      printf 'setup: the %s sync failed (status %s)\n' "$file" "$status" >&2
       return "$status"
     fi
-    printf 'setup: the remote-exec.pl sync failed (status %s)\n' "$status" >&2
-    return "$status"
-  fi
+  done
 }
 
 remote_run_remote_payload() {
@@ -398,8 +417,9 @@ remote_run_remote_command() {
     "$REMOTE_RUN_EXEC_NAME" "$tree_path" "$payload"
 }
 
-# The origin of this upload: the caller's HEAD commit and its tree, read from the caller's clone. Only a git worktree has
-# one, and an unborn HEAD has none, so both stay empty there. Sets REMOTE_RUN_ORIGIN_COMMIT and REMOTE_RUN_ORIGIN_TREE.
+# The origin of this upload: the caller's HEAD commit and its tree, read from the caller's clone. Only a git worktree
+# has one, and an unborn HEAD has none, so both stay empty there. Sets REMOTE_RUN_ORIGIN_COMMIT and
+# REMOTE_RUN_ORIGIN_TREE.
 remote_run_read_origin() {
   REMOTE_RUN_ORIGIN_COMMIT=
   REMOTE_RUN_ORIGIN_TREE=
@@ -433,11 +453,13 @@ else printf "__NO_LOCAL_ROOT_RECORD__"; fi' \
     "$owner_path" "$owner_path" "$owner_path" "$owner_path" "$owner_path"
 }
 
-# The root state is live or gone: whether the caller host still has the recorded local directory. remote-exec.pl applies
-# the gone rule only to a current record, so a tree without a record passes live and gets the age rule alone.
+# The root state is live, closed or gone. live is the age rule. closed is a closed task's tree and gone is a tree whose
+# local root is gone: both take the immediate-removal rule, and the caller's listing digest of the tree's entries goes
+# with them. The listing hashes the files of a closed tree and lists the entries of a gone tree without a hash, and
+# remote-exec.pl rebuilds the digest the same way. A tree without a current record gets the age rule alone.
 remote_run_sweep_tree_command() {
   local caller_host=$1 tree_path=$2 root_state=$3 retention_days=$4 dry_run=$5 listing_digest=$6
-  if [[ "$root_state" == gone && "$listing_digest" != '-' && ! "$listing_digest" =~ ^[0-9a-f]{64}$ ]]; then
+  if [[ "$root_state" != live && "$listing_digest" != '-' && ! "$listing_digest" =~ ^[0-9a-f]{64}$ ]]; then
     printf 'sweep: an immediate removal needs a SHA-256 tree listing digest\n' >&2
     return 2
   fi

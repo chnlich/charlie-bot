@@ -25,6 +25,7 @@ use serde_json::json;
 use super::*;
 use crate::drivers::claude_code::account_provider::account_bucket;
 use crate::drivers::claude_code::claude_idle_compaction;
+use crate::drivers::claude_code::claude_idle_run;
 use crate::drivers::claude_code::claude_pool::{self, Placement};
 use crate::drivers::claude_code::test_support::default_backend;
 use crate::drivers::claude_code::test_support::{PoolFixture, pool_fixture};
@@ -722,7 +723,7 @@ async fn place_waits_for_a_running_idle_compaction_before_it_starts_the_turn() {
   let idle = claude_idle_compaction::IdleCompaction::shared();
   let started = Arc::new(tokio::sync::Notify::new());
   let release = Arc::new(tokio::sync::Notify::new());
-  let run: claude_idle_compaction::RunFn = {
+  let run: claude_idle_run::RunFn = {
     let started = Arc::clone(&started);
     let release = Arc::clone(&release);
     Arc::new(move || {

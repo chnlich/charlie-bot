@@ -13,7 +13,7 @@ pub use crate::hooks::{
   LaunchArgs, LaunchContext, LaunchKind, LaunchRefused, LaunchWatch, LoginRecord, OptionModel, ReadingLimitsFn,
   ReattachHold, RecordAccountFn, RemoteLaunch, ResumeStyle, RetryAfter, ReviewImageReads, RunningTurnsFn, RuntimeHooks,
   ServeProcessSpec, ServeTransport, ServeTurn, ServeTurnArgs, ServeTurnResult, SessionContextStateFn, Translate,
-  TransportKind, UsageResolver, UsageResolverConstructor, UsageResolverHost,
+  TransportKind, UsageResolver, UsageResolverConstructor, UsageResolverHost, WorkerIdleArmContext,
 };
 pub use crate::member_failure::MemberFailure;
 use crate::midturn_delivery::DeliveryState;

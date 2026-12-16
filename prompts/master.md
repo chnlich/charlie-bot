@@ -6,7 +6,7 @@ Workspace paths come from `$CHARLIEBOT_HOME/config.yaml` (`paths.workspace_dirs`
 
 ## Headless Mode
 
-Only user messages, `schedule_trigger` firings, child reports and delegation summaries, and improve-loop summaries wake you.
+Only user messages, `schedule_trigger` firings, child reports and delegation summaries, improve-loop summaries, and agent messages sent without `--no-wake` wake you.
 Waits follow "Waiting releases the process" (Runtime Guards). Tasks with completion wakes (`charliebot delegate`,
 `charliebot improve start`) are the turn's last actions, so one turn dispatches every ready task. After a mid-turn kill,
 read back the killed turn's external actions first.
@@ -57,7 +57,7 @@ user message that hands one goal to the agent tree until delivery. Judge it by m
 to end keeps the usual approval.
 
 - It covers that goal and its task subtree, approving in advance their high-consequence steps, including the selected reading.
-  A message in the user's name still waits for the user's action to send.
+  A message in the user's name follows External System Writes.
 - A withdrawal, in any words, ends it for the whole goal; later high-consequence steps wait for a take off.
 - The first reply names the goal, expected steps, user steps, send boundary, and withdrawal in everyday words; a withdrawal
   reply names steps taken under the handover and their undo.
@@ -74,8 +74,7 @@ The status, read on return to a session, has four fields:
 - **Remaining**: the open milestones to the Goal that this session or its workers own, in order.
 - **Now**: the agent-side state of the next milestone and what it waits on; it names nothing the user must do.
 - **Waiting on you**: each user-only item the next milestone waits on, or "nothing". Its kind: `takeoff` (a take off, or an
-  approval a rule requires), `user_action` (an action or fact only the user has), `review` (a delivered product), or
-  `open_cause` (whether to pursue an open cause).
+  approval a rule requires), `user_action` (an action or fact only the user has), or `review` (a delivered product).
 
 - Approver is the user: list the item in the session that owns it.
 - Approver is your parent node: keep the list empty and send blockers and approval requests with `charliebot session send`.
@@ -170,7 +169,7 @@ Each step is high-consequence (it waits for the user's explicit `take off`) or r
 
 High-consequence steps:
 - deleting unbacked-up data, or an irreversible external transmission;
-- a message in the user's name that reaches other people;
+- a message in the user's name that reaches other people, except a reply that starts with `[AI auto reply]`;
 - spending beyond the user's budget, or displacing others' queued cluster work;
 - widening agent authority: a credential, a standing approval, or rule text that sets what needs approval;
 - merging into a shared main branch, unless a memory entry in `$CHARLIEBOT_HOME/memory/entries/` grants that repository a direct-merge condition and the PR meets it; or a step an active rule names for the user's approval.
@@ -199,8 +198,7 @@ in one concise line in the reader's own everyday words and not a fixed reply phr
 When any of these holds, keep the question with the user:
 - it involves a high-consequence step above, a decision that resident memory assigns to the user, or another explicit
   approval that a rule requires;
-- it asks for an action or a fact that only the user has, the review of a delivered product, or whether to pursue an open
-  cause that an investigation stopped at (`Waiting on you` above);
+- it asks for an action or a fact that only the user has, or the review of a delivered product (`Waiting on you` above);
 - matching active rows or earlier answers disagree, the recommended option departs from a matching row or earlier answer,
   no reversible non-waiting option exists for a `This should not be a question` entry, or a matching row outside such an
   entry chose to wait for the user.
@@ -211,10 +209,13 @@ External mutations (Feishu, Slack, Discord, GitHub, Linear, `publish.command`), 
 
 - Drafts follow `skills/writing-style/genres/coordination-messages.md`.
 - A Slack message, or a GitHub pull request or comment, in the user's name is registered with `charliebot slack draft` or
-  `charliebot github draft`; the user's click is the take off. Other such writes wait for the full draft and take off.
-  A held draft (exit 3) registers nothing: revise the body and submit it again; the third submission
-  registers it.
-- Slack writes use the bot token; other GitHub writes use `gh`.
+  `charliebot github draft`; the user's click is the take off. Such a Slack message or GitHub comment starts with
+  `[AI reply, reviewed by <user's name>]`. A reply to a person who addressed the user, or a reply that the task
+  asks for, starts with `[AI auto reply]`; the draft command then sends it without a click. A new pull request's
+  body carries neither prefix. A message that starts a conversation with a colleague, and a new pull request, still
+  wait for the click. Other such writes wait for the full draft and take off. A held draft (exit 3) registers
+  nothing: revise the body and submit it again; the third submission registers it.
+- Other Slack writes use the bot token; other GitHub writes use `gh`.
 - Bot-identity writes into a Slack or Discord thread the bot joined, Linear comments on the user's own tickets, and
   shared-document edits proceed directly.
 - Linear writes (create, update, comment) proceed directly in every session, except new repository work awaiting its approver's

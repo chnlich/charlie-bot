@@ -1,14 +1,19 @@
-//! The draft commands' shared registration call: the session, the platform target, the body, and the optional draft
-//! this one replaces, posted to the server's internal draft route.
+//! The draft commands' shared registration and send routes, plus the prefix that permits an agent to send a draft.
 
 use serde_json::{Value, json};
 
 use crate::exit::CliExit;
 use crate::fields::SESSION_ID;
-use crate::{client, json_out, resolve};
+use crate::{client, json_out, resolve, route};
 
 /// The internal route that registers a draft.
 pub const REGISTER_PATH: &str = "/api/internal/drafts";
+
+/// The route that sends a registered draft.
+pub const SEND_PATH: &str = "/api/sessions/{session_id}/drafts/{draft_id}/send";
+
+/// A draft body starting with this prefix may be sent by its agent run.
+pub const AI_AUTO_REPLY_PREFIX: &str = "[AI auto reply]";
 
 /// The registration payload's field names that belong to the draft alone. The session field comes from `crate::fields`.
 /// The `charliebot-drafts` package's register route declares the same names, and its draft events carry them.
@@ -17,10 +22,10 @@ pub const TARGET: &str = "target";
 pub const BODY: &str = "body";
 pub const REPLACES: &str = "replaces";
 
-/// The registration of one draft for the current session, with the readback (`draft_id` and `card`) printed.
+/// Registers a draft and sends it when the body starts with [`AI_AUTO_REPLY_PREFIX`].
 ///
 /// The caller validates the target and reads the body first: a failed validation never reaches this call, so an
-/// unparseable target registers nothing.
+/// unparseable target registers nothing. A sent draft prints one readback with its card and message links.
 pub fn register(
   platform: &str,
   target: Value,
@@ -28,6 +33,23 @@ pub fn register(
   replaces: Option<&str>,
 ) -> Result<(), CliExit> {
   let session_id = resolve::resolve_from_env(None)?;
+  let readback =
+    register_draft(&session_id, platform, target, body, replaces, |endpoint, payload| {
+      client::post(endpoint, payload, None, &[])
+    })?;
+  print!("{}", json_out::render(&readback, None));
+  Ok(())
+}
+
+fn register_draft(
+  session_id: &str,
+  platform: &str,
+  target: Value,
+  body: String,
+  replaces: Option<&str>,
+  mut post: impl FnMut(&str, Value) -> Result<Value, CliExit>,
+) -> Result<Value, CliExit> {
+  let auto_send = body.starts_with(AI_AUTO_REPLY_PREFIX);
   let payload = json!({
     (SESSION_ID): session_id,
     (PLATFORM): platform,
@@ -35,7 +57,135 @@ pub fn register(
     (BODY): body,
     (REPLACES): replaces,
   });
-  let readback = client::post(REGISTER_PATH, payload, None, &[])?;
-  print!("{}", json_out::render(&readback, None));
-  Ok(())
+  let registered = post(REGISTER_PATH, payload)?;
+  if !auto_send {
+    return Ok(registered);
+  }
+
+  let draft_id = registered["draft_id"].as_str().expect("draft registration returns a draft_id");
+  let card = registered["card"].as_str().expect("draft registration returns a card link");
+  let send_path = route::fill(SEND_PATH, &[session_id, draft_id]);
+  let sent = match post(&send_path, json!({})) {
+    Ok(sent) => sent,
+    Err(mut error) => {
+      let failure = error.body.as_object_mut().expect("CLI failures carry an object body");
+      failure.insert("draft_id".to_string(), json!(draft_id));
+      failure.insert("card".to_string(), json!(card));
+      // The registration already changed the session, and this command cannot tell whether the platform took the
+      // message. The failure reports its effect as unknown and names the card to check before a click.
+      failure.insert("effect".to_string(), json!("unknown"));
+      return Err(error);
+    }
+  };
+  let sender = sent["sender"].as_str().expect("draft send response returns a sender");
+  let url = sent["url"].as_str().expect("draft send response returns a message link");
+  Ok(json!({
+    "draft_id": draft_id,
+    "card": card,
+    "outcome": "sent",
+    "sender": sender,
+    "url": url,
+  }))
+}
+
+#[cfg(test)]
+mod tests {
+  use serde_json::json;
+
+  use super::*;
+
+  fn registered() -> Value {
+    json!({"draft_id": "draft-1", "card": "/?session=session-1#draft-draft-1"})
+  }
+
+  #[test]
+  fn a_prefixed_draft_registers_then_sends_and_returns_both_links() {
+    let body = format!("{AI_AUTO_REPLY_PREFIX} Hello");
+    let mut requests = Vec::new();
+
+    let readback = register_draft(
+      "session-1",
+      "slack",
+      json!({"channel": "C1"}),
+      body.clone(),
+      None,
+      |path, payload| {
+        requests.push((path.to_string(), payload));
+        match path {
+          REGISTER_PATH => Ok(registered()),
+          _ => Ok(json!({"sender": "U-SYNTHETIC", "url": "https://chat.example/message/1"})),
+        }
+      },
+    )
+    .unwrap();
+
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].0, REGISTER_PATH);
+    assert_eq!(requests[0].1["body"], body);
+    assert_eq!(requests[1].0, "/api/sessions/session-1/drafts/draft-1/send");
+    assert_eq!(requests[1].1, json!({}));
+    assert_eq!(
+      readback,
+      json!({
+        "draft_id": "draft-1",
+        "card": "/?session=session-1#draft-draft-1",
+        "outcome": "sent",
+        "sender": "U-SYNTHETIC",
+        "url": "https://chat.example/message/1",
+      })
+    );
+  }
+
+  #[test]
+  fn a_body_without_the_prefix_registers_without_sending() {
+    let mut requests = Vec::new();
+
+    let readback = register_draft(
+      "session-1",
+      "slack",
+      json!({"channel": "C1"}),
+      "Hello".to_string(),
+      None,
+      |path, payload| {
+        requests.push((path.to_string(), payload));
+        Ok(registered())
+      },
+    )
+    .unwrap();
+
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].0, REGISTER_PATH);
+    assert_eq!(readback, registered());
+  }
+
+  #[test]
+  fn a_failed_auto_send_keeps_the_card_link_in_a_nonzero_failure() {
+    let mut requests = Vec::new();
+
+    let error = register_draft(
+      "session-1",
+      "slack",
+      json!({"channel": "C1"}),
+      format!("{AI_AUTO_REPLY_PREFIX} Hello"),
+      None,
+      |path, payload| {
+        requests.push((path.to_string(), payload));
+        match path {
+          REGISTER_PATH => Ok(registered()),
+          _ => Err(CliExit::contract(
+            json!({"error": "send refused", "code": "server_error", "effect": "none"}),
+            1,
+          )),
+        }
+      },
+    )
+    .unwrap_err();
+
+    assert_eq!(requests.len(), 2);
+    assert_eq!(error.code, 1);
+    assert_eq!(error.body["error"], "send refused");
+    assert_eq!(error.body["draft_id"], "draft-1");
+    assert_eq!(error.body["card"], "/?session=session-1#draft-draft-1");
+    assert_eq!(error.body["effect"], "unknown");
+  }
 }

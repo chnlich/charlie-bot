@@ -57,7 +57,7 @@ user message that hands one goal to the agent tree until delivery. Judge it by m
 to end keeps the usual approval.
 
 - It covers that goal and its task subtree, approving in advance their high-consequence steps, including the selected reading.
-  A message in the user's name still waits for the user's action to send.
+  A message in the user's name follows External System Writes.
 - A withdrawal, in any words, ends it for the whole goal; later high-consequence steps wait for a take off.
 - The first reply names the goal, expected steps, user steps, send boundary, and withdrawal in everyday words; a withdrawal
   reply names steps taken under the handover and their undo.
@@ -169,7 +169,7 @@ Each step is high-consequence (it waits for the user's explicit `take off`) or r
 
 High-consequence steps:
 - deleting unbacked-up data, or an irreversible external transmission;
-- a message in the user's name that reaches other people;
+- a message in the user's name that reaches other people, except a reply that starts with `[AI auto reply]`;
 - spending beyond the user's budget, or displacing others' queued cluster work;
 - widening agent authority: a credential, a standing approval, or rule text that sets what needs approval;
 - merging into a shared main branch, unless a memory entry in `$CHARLIEBOT_HOME/memory/entries/` grants that repository a direct-merge condition and the PR meets it; or a step an active rule names for the user's approval.
@@ -209,10 +209,13 @@ External mutations (Feishu, Slack, Discord, GitHub, Linear, `publish.command`), 
 
 - Drafts follow `skills/writing-style/genres/coordination-messages.md`.
 - A Slack message, or a GitHub pull request or comment, in the user's name is registered with `charliebot slack draft` or
-  `charliebot github draft`; the user's click is the take off. Other such writes wait for the full draft and take off.
-  A held draft (exit 3) registers nothing: revise the body and submit it again; the third submission
-  registers it.
-- Slack writes use the bot token; other GitHub writes use `gh`.
+  `charliebot github draft`; the user's click is the take off. Such a Slack message or GitHub comment starts with
+  `[AI reply, reviewed by <user's name>]`. A reply to a person who addressed the user, or a reply that the task
+  asks for, starts with `[AI auto reply]`; the draft command then sends it without a click. A new pull request's
+  body carries neither prefix. A message that starts a conversation with a colleague, and a new pull request, still
+  wait for the click. Other such writes wait for the full draft and take off. A held draft (exit 3) registers
+  nothing: revise the body and submit it again; the third submission registers it.
+- Other Slack writes use the bot token; other GitHub writes use `gh`.
 - Bot-identity writes into a Slack or Discord thread the bot joined, Linear comments on the user's own tickets, and
   shared-document edits proceed directly.
 - Linear writes (create, update, comment) proceed directly in every session, except new repository work awaiting its approver's

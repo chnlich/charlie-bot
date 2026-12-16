@@ -1,8 +1,9 @@
 //! The `github` verbs: `draft` registers a pull request or comment in the operator's name.
 //!
 //! The command validates the target and reads the body before anything is sent, so an unparseable target registers
-//! nothing. The body's cold read runs before the card registers. The server sends the approved card's body from the
-//! operator's own GitHub account.
+//! nothing. The body's cold read runs before the card registers. A body starting with `[AI auto reply]` is sent after
+//! registration; other bodies wait for the operator's click. The server sends the body from the operator's own GitHub
+//! account.
 
 use std::ffi::OsString;
 
@@ -25,7 +26,7 @@ struct GithubCli {
 
 #[derive(Subcommand)]
 enum GithubCommand {
-  /// A pull request or comment, registered in the operator's name for approval on a session card
+  /// A pull request or comment in the operator's name; `[AI auto reply]` sends without a click
   Draft(DraftArgs),
 }
 

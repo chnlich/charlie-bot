@@ -170,9 +170,11 @@ pub const CONTEXT_TOKENS: &str = "context_tokens";
 pub const CONTEXT_FULL: &str = "context_full";
 pub const CONTEXT_COMPACT_AT: &str = "context_compact_at";
 pub const CLONE_START: &str = "clone_start";
-/// The agent registered a message or publication for the operator to approve. Its card carries the full body.
+/// The agent registered a message or publication. Its card carries the full body, and the operator approves it unless
+/// its body starts with `[AI auto reply]`.
 pub const DRAFT_REGISTERED: &str = "draft_registered";
-/// The operator's send went out; the event wakes the session that registered the draft.
+/// A send went out, by the operator's click or by an agent's `[AI auto reply]` send. Only the operator's send wakes the
+/// session that registered the draft.
 pub const DRAFT_SENT: &str = "draft_sent";
 /// A send failed. `outcome` reads `rejected` or `unknown`, and the server never retries it.
 pub const DRAFT_FAILED: &str = "draft_failed";

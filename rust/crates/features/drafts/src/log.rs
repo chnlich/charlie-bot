@@ -37,7 +37,7 @@ pub struct RegisteredDraft {
 /// What the log says about one draft id.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Sendability {
-  /// No `draft_sent` and no replacing draft: the operator may send it.
+  /// No `draft_sent` and no replacing draft: the send route may send it.
   Sendable(RegisteredDraft),
   /// A `draft_sent` for this draft is already logged.
   AlreadySent,

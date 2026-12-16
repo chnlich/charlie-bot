@@ -15,30 +15,38 @@ pub(crate) async fn end_worker_processes(session_id: &str) -> StoreResult<usize>
     .map_err(|error| StoreError::new(error.to_string()))
 }
 
-/// The outcome of a worker cancel once its runs, processes and triggers have settled. A process failure is returned
-/// first so the caller sees the cgroup and pids that remain, then an identity conflict, then a trigger failure; every
-/// error that is not returned is logged.
+/// What a worker cancel reports once its runs, processes and triggers have settled. `failures` holds one line for each
+/// step that could not finish, and `stopped_processes` is None when the cgroup could not be emptied, since the count of
+/// the processes signalled is then unknown.
+pub(crate) struct CancelSettlement {
+  pub(crate) stopped_processes: Option<usize>,
+  pub(crate) cancelled_triggers: Vec<String>,
+  pub(crate) failures: Vec<String>,
+}
+
+/// Settles a worker cancel after its close is recorded. The process stop's error and the trigger failures join the
+/// failures the earlier steps collected, and each failure is logged once. Nothing is returned as an error: the close is
+/// already durable, so the answer reports it with the failures. The trigger owner's outcome comes in as its two lists,
+/// so this module does not depend on the completion module that calls it.
 pub(crate) fn settle_worker_cancel(
   session_id: &str,
-  identity: Option<StoreError>,
+  mut failures: Vec<String>,
   processes: StoreResult<usize>,
-  triggers: StoreResult<Vec<String>>,
-) -> StoreResult<(usize, Vec<String>)> {
-  let mut errors = Vec::new();
-  let processes = processes.map_err(|error| errors.push(error)).ok();
-  errors.extend(identity);
-  let triggers = triggers.map_err(|error| errors.push(error)).ok();
-  let mut errors = errors.into_iter();
-  if let Some(first) = errors.next() {
-    for other in errors {
-      tracing::warn!(target: "charliebot_tasks", session_id, error = %other, "worker_cancel_error_behind_first");
+  cancelled_triggers: Vec<String>,
+  trigger_failures: Vec<String>,
+) -> CancelSettlement {
+  let stopped_processes = match processes {
+    Ok(count) => Some(count),
+    Err(error) => {
+      failures.push(error.to_string());
+      None
     }
-    return Err(first);
+  };
+  failures.extend(trigger_failures);
+  for failure in &failures {
+    tracing::warn!(target: "charliebot_tasks", session_id, failure = %failure, "worker_cancel_failed");
   }
-  match (processes, triggers) {
-    (Some(processes), Some(triggers)) => Ok((processes, triggers)),
-    _ => unreachable!("a worker cancel without an error has both of its outcomes"),
-  }
+  CancelSettlement { stopped_processes, cancelled_triggers, failures }
 }
 
 #[cfg(test)]
@@ -47,17 +55,20 @@ mod tests {
   use charliebot_store::StoreError;
 
   #[test]
-  fn process_failure_is_reported_when_run_identity_also_conflicts() {
-    let error = settle_worker_cancel(
+  fn process_failure_is_reported_with_the_run_conflict_it_follows() {
+    let settled = settle_worker_cancel(
       "worker-session",
-      Some(StoreError::new("run identity conflict")),
+      vec!["run run-1 could not be stopped: run identity conflict".to_string()],
       Err(StoreError::new("/sys/fs/cgroup/worker-session lists pids [1234]")),
-      Ok(Vec::new()),
-    )
-    .unwrap_err();
+      Vec::new(),
+      Vec::new(),
+    );
 
-    let message = error.to_string();
-    assert!(message.contains("/sys/fs/cgroup/worker-session"), "the error names the cgroup: {message}");
-    assert!(message.contains("1234"), "the error names the pid left: {message}");
+    assert_eq!(settled.stopped_processes, None, "an emptied-cgroup count is unknown after a failed stop");
+    assert_eq!(settled.failures.len(), 2, "both the run conflict and the process failure are reported");
+    let message = settled.failures.join("\n");
+    assert!(message.contains("run identity conflict"), "the answer names the run conflict: {message}");
+    assert!(message.contains("/sys/fs/cgroup/worker-session"), "the answer names the cgroup: {message}");
+    assert!(message.contains("1234"), "the answer names the pid left: {message}");
   }
 }

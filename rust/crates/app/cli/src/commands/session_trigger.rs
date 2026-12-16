@@ -284,7 +284,10 @@ A cancel stops the wake. A `--cmd` trigger's command ends with it: its whole pro
 the remote host. A `--watch` target is never ended; the process or job it watches keeps running.
 
 A refusal exits 1 and prints the server's reason: a trigger of another session, an unknown trigger, or a trigger that
-has already fired or been cancelled.";
+has already fired or been cancelled.
+
+A cancel whose `--cmd` command could not be ended also exits 1. The trigger stays cancelled, and the answer names the
+host and process that may still run; cancel the trigger again to retry the end once the host answers.";
 
 /// Run one parsed `session trigger` invocation: the registration, or the `cancel` subcommand.
 pub fn run(matches: &ArgMatches) -> Result<(), CliExit> {

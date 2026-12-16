@@ -1129,16 +1129,21 @@ async fn worker_cancel_stops_queued_runs_and_keeps_manager_and_sequence_blockers
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn worker_cancel_fails_with_the_pending_trigger_error() {
+async fn worker_cancel_reports_a_failed_trigger_cancel_beside_the_close() {
+  // A cancel ends the session cgroup of the worker on the real base, which the cgroup tests redirect: the lock keeps
+  // their redirect from reaching this cancel, so its answer lists only the trigger failure.
+  let _base_lock = CGROUP_BASE_TEST_LOCK.lock().await;
   let h = CompletionHarness::with_pending_triggers(Arc::new(FailingPendingTriggers));
   let caller = CallerIdentity::Operator { session_id: None };
   let manager = h.base.create_task("manager", None, TaskProfile::Manager, "Manager").await;
   let worker = h.base.create_task("worker", Some(&manager.id), TaskProfile::Worker, "Worker").await;
-  let result = h.completion.cancel_task(&worker.id, "cancel-worker", "stop", &caller).await;
-  assert!(
-    matches!(result, Err(StoreError::Failure(message)) if message == "synthetic trigger store refused the cancel"),
-    "a failed trigger cancel should fail the worker cancel with its error"
-  );
+  let result = h
+    .completion
+    .cancel_task(&worker.id, "cancel-worker", "stop", &caller)
+    .await
+    .expect("the close is recorded, so the cancel answers with its failure");
+  assert_eq!(result["failures"], json!(["synthetic trigger store refused the cancel"]));
+  assert_eq!(result["cancelled_triggers"], json!([]));
   assert_eq!(h.base.store.task_state(&worker.id).unwrap(), "cancelled");
 }
 
@@ -2575,11 +2580,15 @@ async fn worker_cancel_reports_a_cgroup_it_cannot_empty_and_a_retry_finishes_the
   fs::write(&procs, format!("{}\n", stuck.id())).unwrap();
   let _base_guard = charliebot_core::cgroup::use_test_cgroup_base_dir(base);
 
-  let first = h.completion.cancel_task(&worker.id, "cancel-worker", "stop", &caller).await;
-
-  let message = first.expect_err("a cgroup the stop cannot empty fails the cancel").to_string();
-  assert!(message.contains(&cgroup.display().to_string()), "the error names the cgroup: {message}");
-  assert!(message.contains(&format!("[{}]", stuck.id())), "the error names the pid left: {message}");
+  let first = h
+    .completion
+    .cancel_task(&worker.id, "cancel-worker", "stop", &caller)
+    .await
+    .expect("the close is recorded, so a cgroup the stop cannot empty is answered with its failure");
+  assert_eq!(first["stopped_processes"], json!(null), "the count of processes signalled is unknown");
+  let failures = first["failures"].to_string();
+  assert!(failures.contains(&cgroup.display().to_string()), "the answer names the cgroup: {failures}");
+  assert!(failures.contains(&format!("[{}]", stuck.id())), "the answer names the pid left: {failures}");
   assert_eq!(h.base.store.task_state(&worker.id).unwrap(), "cancelled", "the close stays recorded");
 
   // The process has left the cgroup by the retry, which repeats the request id: the replay finishes the stop.
@@ -2588,6 +2597,7 @@ async fn worker_cancel_reports_a_cgroup_it_cannot_empty_and_a_retry_finishes_the
   stuck.wait().unwrap();
   let retry = retry.expect("the retry with the same request id finishes the stop");
   assert_eq!(retry["stopped_processes"], json!(0), "the retry finds the cgroup already empty");
+  assert_eq!(retry["failures"], json!([]), "the retry has no failure left to report");
 }
 
 /// Starts each launched run as the production launch does: it registers the run record and leaves the run live. A

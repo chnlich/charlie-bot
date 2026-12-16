@@ -1309,6 +1309,8 @@ async fn cancel_task(State(runtime): State<Arc<TaskRuntime>>, request: Request<B
   let cancelled_triggers =
     result.get(completion::CANCELLED_TRIGGERS_FIELD).expect("cancel result has cancelled_triggers").clone();
   detail.insert(completion::CANCELLED_TRIGGERS_FIELD.to_string(), cancelled_triggers);
+  let failures = result.get(completion::FAILURES_FIELD).expect("cancel result has failures").clone();
+  detail.insert(completion::FAILURES_FIELD.to_string(), failures);
   responses::json(StatusCode::OK, &Value::Object(detail.clone()))
 }
 

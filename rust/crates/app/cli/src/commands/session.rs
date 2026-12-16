@@ -40,7 +40,7 @@ use charliebot_core::text_repr::{self, JsonStyle};
 use charliebot_session_api::api as session_routes;
 use charliebot_store::metadata::{ARCHIVE_OFFSET, TaskProfile, UtcDateTime};
 use charliebot_store::{control_events, layout, run_records::RunRecord};
-use charliebot_tasks::completion::STOPPED_RUNS_FIELD;
+use charliebot_tasks::completion::{FAILURES_FIELD, STOPPED_RUNS_FIELD};
 use charliebot_tasks::routes as task_routes;
 use clap::builder::PossibleValuesParser;
 use clap::{ArgGroup, Args, Command, CommandFactory, FromArgMatches, Parser, Subcommand};
@@ -84,7 +84,8 @@ enum SessionCommand {
   ///
   /// A worker's cancel also stops every process left in its session cgroup on this host, and reports the count as
   /// `stopped_processes`. Remote processes are not stopped: cancel reaches only what this host's cgroup holds and what
-  /// registered triggers name.
+  /// registered triggers name. A step that could not finish is listed in `failures`, and the command then exits 1; the
+  /// close is recorded either way.
   Cancel(CancelArgs),
   /// Move a task under a new parent; an agent moves tasks inside its own subtree only
   ///
@@ -466,6 +467,15 @@ fn cancel(args: &CancelArgs) -> Result<(), CliExit> {
     &[],
   )?;
   json_out::print_result(&result);
+
+  // A readback of a lost response reads the close fact, which carries no failure list, as it carries no stopped runs.
+  let failures = result.get(FAILURES_FIELD).and_then(Value::as_array).cloned().unwrap_or_default();
+  if !failures.is_empty() {
+    for failure in &failures {
+      eprintln!("{}", text_repr::value_str(failure));
+    }
+    std::process::exit(1);
+  }
 
   let stopped_runs = result.get(STOPPED_RUNS_FIELD).and_then(Value::as_array).cloned().unwrap_or_default();
   let unresolved: Vec<&Value> =

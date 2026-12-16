@@ -87,6 +87,70 @@ impl std::fmt::Display for CommandUnverified {
 
 impl std::error::Error for CommandUnverified {}
 
+/// A cancel whose trigger is cancelled but whose `--cmd` command could not be ended, so the command may still run. The
+/// statement names each process that may still run and what the caller can do.
+#[derive(Debug)]
+pub(super) struct CommandEndFailed(String);
+
+impl CommandEndFailed {
+  fn new(trigger_id: &str, failures: &[String]) -> Self {
+    Self(format!(
+      "trigger {trigger_id} is cancelled, but its --cmd command may still run: {}. Cancel the trigger again to retry the \
+       end once the host answers, or stop the process yourself.",
+      failures.join("; ")
+    ))
+  }
+
+  pub(super) fn statement(&self) -> &str {
+    &self.0
+  }
+}
+
+impl std::fmt::Display for CommandEndFailed {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str(&self.0)
+  }
+}
+
+impl std::error::Error for CommandEndFailed {}
+
+/// The `--cmd` wrapper that a watch target names: its host (None = this host), PID, exit file and start tick.
+struct CmdWrapper<'a> {
+  host: Option<&'a str>,
+  pid: i64,
+  exit_file: &'a str,
+  pid_start: Option<&'a str>,
+}
+
+impl CmdWrapper<'_> {
+  fn end(&self, pid_start: &str) -> anyhow::Result<CommandEnd> {
+    Ok(CommandEnd {
+      host: self.host.map(str::to_string),
+      pid: self.pid,
+      pid_start: pid_start.to_string(),
+      marker: launch_marker(self.exit_file)?,
+    })
+  }
+}
+
+/// The `--cmd` wrappers of a trigger's watch targets, in target order.
+fn cmd_wrappers(trigger: &PendingTrigger) -> impl Iterator<Item = CmdWrapper<'_>> {
+  trigger.watch_targets.iter().filter_map(|target| match target {
+    WatchTarget::LocalPid { pid, exit_file: Some(exit_file), pid_start, .. } => {
+      Some(CmdWrapper { host: None, pid: *pid, exit_file, pid_start: pid_start.as_deref() })
+    }
+    WatchTarget::RemotePid { host, pid, exit_file: Some(exit_file), pid_start, .. } => {
+      Some(CmdWrapper { host: Some(host), pid: *pid, exit_file, pid_start: pid_start.as_deref() })
+    }
+    WatchTarget::LocalPid { .. } | WatchTarget::RemotePid { .. } | WatchTarget::SlurmJob { .. } => None,
+  })
+}
+
+/// The ends of a trigger's wrappers that carry their start tick. A wrapper without a tick is not in this list.
+pub(super) fn timed_command_ends(trigger: &PendingTrigger) -> anyhow::Result<Vec<CommandEnd>> {
+  cmd_wrappers(trigger).filter_map(|wrapper| wrapper.pid_start.map(|tick| wrapper.end(tick))).collect()
+}
+
 /// The marker of one launch: its launch directory and its exit file name, which the wrapper's command line carries.
 fn launch_marker(exit_file: &str) -> anyhow::Result<String> {
   let path = Path::new(exit_file);
@@ -100,23 +164,10 @@ impl TriggerManager {
   /// The wrappers that a cancel of `trigger` ends. A wrapper without its recorded start tick is not signalled: it needs
   /// no end when the untimed check finds it gone, and otherwise the cancel is refused before any state change.
   pub(super) async fn command_ends(&self, trigger: &PendingTrigger) -> anyhow::Result<Vec<CommandEnd>> {
-    let mut ends = Vec::new();
-    for target in &trigger.watch_targets {
-      let (host, pid, exit_file, pid_start) = match target {
-        WatchTarget::LocalPid { pid, exit_file: Some(exit_file), pid_start, .. } => (None, *pid, exit_file, pid_start),
-        WatchTarget::RemotePid { host, pid, exit_file: Some(exit_file), pid_start, .. } => {
-          (Some(host.clone()), *pid, exit_file, pid_start)
-        }
-        WatchTarget::LocalPid { .. } | WatchTarget::RemotePid { .. } | WatchTarget::SlurmJob { .. } => continue,
-      };
-      match pid_start {
-        Some(pid_start) => {
-          ends.push(CommandEnd { host, pid, pid_start: pid_start.clone(), marker: launch_marker(exit_file)? });
-        }
-        None => self.check_untimed_wrapper(&trigger.id, host.as_deref(), pid).await?,
-      }
+    for wrapper in cmd_wrappers(trigger).filter(|wrapper| wrapper.pid_start.is_none()) {
+      self.check_untimed_wrapper(&trigger.id, wrapper.host, wrapper.pid).await?;
     }
-    Ok(ends)
+    timed_command_ends(trigger)
   }
 
   /// Checks a wrapper that has no recorded start tick, with no signal. Ok when it has ended. Any other answer, or a
@@ -147,23 +198,44 @@ impl TriggerManager {
     Err(CommandUnverified::new(trigger_id, pid, host, &reason))
   }
 
-  /// Ends each wrapper's process group, one after another. The first failure stops the list and is returned.
-  pub(super) async fn end_command_groups(&self, trigger_id: &str, ends: &[CommandEnd]) -> anyhow::Result<()> {
+  /// Ends each wrapper's process group, one after another. Every wrapper is attempted, so a failure does not leave a later
+  /// command running unannounced: the failures are returned together as a `CommandEndFailed` that names each one. Ok
+  /// holds whether an end killed a group.
+  pub(super) async fn end_command_groups(&self, trigger_id: &str, ends: &[CommandEnd]) -> anyhow::Result<bool> {
+    let mut killed = false;
+    let mut failures = Vec::new();
     for end in ends {
       let outcome = match &end.host {
-        None => run_local_end(end).await?,
-        Some(host) => self.run_remote_end(host, trigger_id, end).await?,
+        None => run_local_end(end).await,
+        Some(host) => self.run_remote_end(host, trigger_id, end).await,
       };
-      tracing::info!(
-        target: TRIGGERS_LOG_TARGET,
-        trigger_id,
-        pid = end.pid,
-        host = ?end.host,
-        outcome,
-        "trigger_command_ended"
-      );
+      match outcome {
+        Ok(outcome) => {
+          killed |= outcome == "killed";
+          tracing::info!(
+            target: TRIGGERS_LOG_TARGET,
+            trigger_id,
+            pid = end.pid,
+            host = ?end.host,
+            outcome,
+            "trigger_command_ended"
+          );
+        }
+        Err(error) => {
+          let reason = format!("{error:#}");
+          tracing::warn!(
+            target: TRIGGERS_LOG_TARGET,
+            trigger_id,
+            pid = end.pid,
+            host = ?end.host,
+            reason = %reason,
+            "trigger_command_end_failed"
+          );
+          failures.push(reason);
+        }
+      }
     }
-    Ok(())
+    if failures.is_empty() { Ok(killed) } else { Err(CommandEndFailed::new(trigger_id, &failures).into()) }
   }
 
   async fn run_remote_end(&self, host: &str, trigger_id: &str, end: &CommandEnd) -> anyhow::Result<&'static str> {

@@ -42,9 +42,9 @@ use charliebot_services::route_claims::RouteClaims;
 use charliebot_services::{FeatureContext, RuntimeHooks};
 use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskProfile, TaskSpec};
-use charliebot_store::{CreateTask, RunKind, RunRecord, StoreResult, TaskCaller};
-use charliebot_tasks::completion::ArchiveAuthority;
+use charliebot_store::{CreateTask, RunKind, RunRecord, TaskCaller};
 use charliebot_tasks::completion::CANCELLED_TRIGGERS_FIELD;
+use charliebot_tasks::completion::{ArchiveAuthority, PendingTriggerCancelOutcome};
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 use time::OffsetDateTime;
@@ -139,7 +139,7 @@ fn manager_over(features: &Arc<FeatureContext>) -> Arc<TriggerManager> {
 struct LateCancel(std::sync::OnceLock<Arc<TriggerManager>>);
 
 impl PendingTriggerCancel for LateCancel {
-  fn cancel_pending<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, StoreResult<Vec<String>>> {
+  fn cancel_pending<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, PendingTriggerCancelOutcome> {
     Box::pin(async move {
       self.0.get().expect("the trigger manager is set before a completion runs").cancel_pending(session_id).await
     })

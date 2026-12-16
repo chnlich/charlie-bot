@@ -39,6 +39,9 @@ pub const CLOSED_EVENT_ID_FIELD: &str = "closed_event_id";
 pub const STOPPED_RUNS_FIELD: &str = "stopped_runs";
 pub const STOPPED_PROCESSES_FIELD: &str = "stopped_processes";
 pub const CANCELLED_TRIGGERS_FIELD: &str = "cancelled_triggers";
+/// What a cancel could not end or record, one line each. The close is durable before these steps run, so the answer
+/// reports each failure beside the close it made rather than as an error.
+pub const FAILURES_FIELD: &str = "failures";
 const SPEC_REF_PREFIX: &str = "spec:";
 const REVIEW_REF_PREFIX: &str = "review:";
 const LANDING_REF_PREFIX: &str = "landed:";
@@ -90,8 +93,17 @@ struct CloseAppend<'a> {
 /// The trigger owner that a worker's cancel stops. The trigger crate depends on this crate, so the cancel reaches the
 /// owner through this trait. The wiring sets the owner once, after the trigger owner is built.
 pub trait PendingTriggerCancel: Send + Sync {
-  /// Cancel every pending trigger of the session, and return the ids of the triggers this call cancelled.
-  fn cancel_pending<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, StoreResult<Vec<String>>>;
+  /// Cancel every pending trigger of the session. A failure is a line of the outcome, not an error, so the other
+  /// triggers are still attempted and the caller reports each failure beside the cancel it made.
+  fn cancel_pending<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, PendingTriggerCancelOutcome>;
+}
+
+/// What a session's pending triggers did on a cancel: the ids this call cancelled, and one line for each failure. A
+/// trigger whose command could not be ended is cancelled and also listed in `failures`.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct PendingTriggerCancelOutcome {
+  pub cancelled: Vec<String>,
+  pub failures: Vec<String>,
 }
 
 /// The owner of close, cancel, reopen, acknowledgement, and close evidence for one server.
@@ -1177,7 +1189,7 @@ impl TaskCompletion {
       return self.cancel_worker_task(session_id, request_id, reason, actor, &meta).await;
     }
     if let Some((_, replay)) = self.replay_close_request(session_id, request_id)? {
-      return with_cancel_outcome(replay, Vec::new(), Vec::new());
+      return with_cancel_outcome(replay, Vec::new(), PendingTriggerCancelOutcome::default());
     }
     let child_epoch = self.store().prime_aggregator(session_id).await?;
     let parent_epoch = match meta.task_parent_id.as_deref() {
@@ -1193,7 +1205,7 @@ impl TaskCompletion {
         )]));
       }
       if let Some((_, replay)) = self.replay_close_request(session_id, request_id)? {
-        return with_cancel_outcome(replay, Vec::new(), Vec::new());
+        return with_cancel_outcome(replay, Vec::new(), PendingTriggerCancelOutcome::default());
       }
       let fresh_meta = self.store().load_task_meta(session_id).await?;
       let blockers = sorted_unique(self.cancellation_blockers(session_id)?);
@@ -1236,6 +1248,7 @@ impl TaskCompletion {
       STOPPED_RUNS_FIELD: [],
       STOPPED_PROCESSES_FIELD: 0,
       CANCELLED_TRIGGERS_FIELD: [],
+      FAILURES_FIELD: [],
     }))
   }
 
@@ -1259,8 +1272,8 @@ impl TaskCompletion {
       let fresh_meta = self.store().load_task_meta(session_id).await?;
       if let Some((status, replay)) = self.replay_close_request(session_id, request_id)? {
         if status == 202 {
-          let cancelled_triggers = self.cancel_worker_triggers(session_id).await?;
-          return with_cancel_outcome(replay, Vec::new(), cancelled_triggers);
+          let triggers = self.cancel_worker_triggers(session_id).await;
+          return with_cancel_outcome(replay, Vec::new(), triggers);
         }
         let closed_event_id = replay
           .get(CLOSED_EVENT_ID_FIELD)
@@ -1336,68 +1349,77 @@ impl TaskCompletion {
     };
 
     // The close is durable here, so the worker's pending triggers go before the stop: no fire can resume the closed
-    // worker. A failure waits until the stop and the close announcement have run, so the parent still hears the close.
-    let cancelled_triggers = self.cancel_worker_triggers(session_id).await;
+    // worker. From here on the close is recorded, so each step that fails adds a line to `failures` and the answer
+    // reports the close with those lines; no step returns an error after the close is durable.
+    let triggers = self.cancel_worker_triggers(session_id).await;
 
-    let mut identity_error = None;
+    let mut failures = Vec::new();
     for run in &stop_runs {
       if run.pid.is_none() {
         continue;
       }
-      match self.store().reconcile_stop_request(session_id, &run.id).await {
-        Ok(_) => {}
-        Err(error @ StoreError::Conflict(_)) => {
-          if identity_error.is_none() {
-            identity_error = Some(error);
-          } else {
-            tracing::warn!(
-              target: "charliebot_tasks",
-              session_id,
-              run_id = %run.id,
-              error = %error,
-              "worker_cancel_stop_identity_conflict"
-            );
-          }
-        }
-        Err(error) => return Err(error),
+      // A run whose process identity cannot be verified is not signalled, and its refusal is reported.
+      if let Err(error) = self.store().reconcile_stop_request(session_id, &run.id).await {
+        failures.push(format!("run {} could not be stopped: {error}", run.id));
       }
     }
     // The runs are stopped; the session cgroup's remaining processes are the ones a run stop cannot reach.
     let stopped_processes = worker_processes::end_worker_processes(session_id).await;
+    // The stopped runs are read before the close is announced, so a read failure is answered with the close.
+    let stopped_runs = match self.cancellation_stop_results(session_id, &stop_request_id) {
+      Ok(runs) => json!(runs),
+      Err(error) => {
+        failures.push(format!("the stopped runs of {session_id} could not be read: {error}"));
+        Value::Null
+      }
+    };
 
     if let Some(close_event) = close_event {
-      self.store().announce_appended_event(session_id, &close_event, child_epoch).await?;
-      if report_created && let (Some(parent_id), Some(epoch)) = (target_meta.task_parent_id.as_deref(), parent_epoch) {
-        self.store().announce_appended_event(parent_id, &report, epoch).await?;
+      let announced: StoreResult<()> = async {
+        self.store().announce_appended_event(session_id, &close_event, child_epoch).await?;
+        if report_created && let (Some(parent_id), Some(epoch)) = (target_meta.task_parent_id.as_deref(), parent_epoch)
+        {
+          self.store().announce_appended_event(parent_id, &report, epoch).await?;
+        }
+        if report_created
+          && let Some(parent_id) = target_meta.task_parent_id.as_deref()
+          && let Err(error) = self.dispatcher()?.wake_parent(parent_id, &report).await
+        {
+          tracing::warn!(
+            target: "charliebot_tasks",
+            session_id,
+            parent = parent_id,
+            report = ?report.get("id"),
+            error = %error,
+            "cancel_parent_wake_failed"
+          );
+        }
+        Ok(())
       }
-      if report_created
-        && let Some(parent_id) = target_meta.task_parent_id.as_deref()
-        && let Err(error) = self.dispatcher()?.wake_parent(parent_id, &report).await
-      {
-        tracing::warn!(
-          target: "charliebot_tasks",
-          session_id,
-          parent = parent_id,
-          report = ?report.get("id"),
-          error = %error,
-          "cancel_parent_wake_failed"
-        );
+      .await;
+      if let Err(error) = announced {
+        failures.push(format!("the close of {session_id} is recorded, but its announcement failed: {error}"));
       }
     }
-    let (stopped_processes, cancelled_triggers) =
-      worker_processes::settle_worker_cancel(session_id, identity_error, stopped_processes, cancelled_triggers)?;
-    let stopped_runs = self.cancellation_stop_results(session_id, &stop_request_id)?;
+    let settlement = worker_processes::settle_worker_cancel(
+      session_id,
+      failures,
+      stopped_processes,
+      triggers.cancelled,
+      triggers.failures,
+    );
     Ok(json!({
       "session_id": session_id,
       CLOSED_EVENT_ID_FIELD: closed_event_id,
       STOPPED_RUNS_FIELD: stopped_runs,
-      STOPPED_PROCESSES_FIELD: stopped_processes,
-      CANCELLED_TRIGGERS_FIELD: cancelled_triggers,
+      STOPPED_PROCESSES_FIELD: settlement.stopped_processes,
+      CANCELLED_TRIGGERS_FIELD: settlement.cancelled_triggers,
+      FAILURES_FIELD: settlement.failures,
     }))
   }
 
-  /// Cancel the worker's pending triggers through the trigger owner, and return the ids this call cancelled.
-  async fn cancel_worker_triggers(&self, session_id: &str) -> StoreResult<Vec<String>> {
+  /// Cancel the worker's pending triggers through the trigger owner, and return what each one did.
+  async fn cancel_worker_triggers(&self, session_id: &str) -> PendingTriggerCancelOutcome {
     let triggers = self.triggers.get().expect("the completion owner is built with its trigger owner");
     triggers.cancel_pending(session_id).await
   }
@@ -2111,17 +2133,19 @@ impl TaskCompletion {
   }
 }
 
-/// Add the two lists every cancel answer carries: the runs it stopped and the pending triggers it cancelled.
+/// Add the lists every cancel answer carries: the runs it stopped, the pending triggers it cancelled, and the failures of
+/// the triggers' cancel.
 fn with_cancel_outcome(
   mut response: Value,
   stopped_runs: Vec<Value>,
-  cancelled_triggers: Vec<String>,
+  triggers: PendingTriggerCancelOutcome,
 ) -> StoreResult<Value> {
   let object = response.as_object_mut().ok_or_else(|| StoreError::new("cancel response is not a JSON object"))?;
   object.insert(STOPPED_RUNS_FIELD.to_string(), json!(stopped_runs));
   // Only a worker cancel that reaches its process stop signals processes; the other outcomes signal none.
   object.insert(STOPPED_PROCESSES_FIELD.to_string(), json!(0));
-  object.insert(CANCELLED_TRIGGERS_FIELD.to_string(), json!(cancelled_triggers));
+  object.insert(CANCELLED_TRIGGERS_FIELD.to_string(), json!(triggers.cancelled));
+  object.insert(FAILURES_FIELD.to_string(), json!(triggers.failures));
   Ok(response)
 }
 

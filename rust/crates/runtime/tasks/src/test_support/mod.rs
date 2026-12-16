@@ -10,10 +10,9 @@ use std::sync::Arc;
 use charliebot_agents::backend_pool::build_pool;
 use charliebot_agents::usage::SessionUsage;
 use charliebot_services::FeatureContext;
-use charliebot_store::{StoreError, StoreResult};
 use futures_util::future::BoxFuture;
 
-use crate::completion::PendingTriggerCancel;
+use crate::completion::{PendingTriggerCancel, PendingTriggerCancelOutcome};
 use crate::task_runtime::TaskRuntime;
 
 pub mod empty_memory;
@@ -27,8 +26,8 @@ mod synthetic_outputs;
 pub struct NoPendingTriggers;
 
 impl PendingTriggerCancel for NoPendingTriggers {
-  fn cancel_pending<'a>(&'a self, _session_id: &'a str) -> BoxFuture<'a, StoreResult<Vec<String>>> {
-    Box::pin(async { Ok(Vec::new()) })
+  fn cancel_pending<'a>(&'a self, _session_id: &'a str) -> BoxFuture<'a, PendingTriggerCancelOutcome> {
+    Box::pin(async { PendingTriggerCancelOutcome::default() })
   }
 }
 
@@ -52,12 +51,18 @@ pub fn task_runtime_with_triggers(
   tasks
 }
 
-/// A pending-trigger owner whose cancel fails, as a trigger store that cannot save a record does.
+/// A pending-trigger owner whose cancel fails, as a trigger store that cannot save a record does: no trigger is
+/// cancelled, and the failure is the one line of the outcome.
 pub struct FailingPendingTriggers;
 
 impl PendingTriggerCancel for FailingPendingTriggers {
-  fn cancel_pending<'a>(&'a self, _session_id: &'a str) -> BoxFuture<'a, StoreResult<Vec<String>>> {
-    Box::pin(async { Err(StoreError::new("synthetic trigger store refused the cancel")) })
+  fn cancel_pending<'a>(&'a self, _session_id: &'a str) -> BoxFuture<'a, PendingTriggerCancelOutcome> {
+    Box::pin(async {
+      PendingTriggerCancelOutcome {
+        cancelled: Vec::new(),
+        failures: vec!["synthetic trigger store refused the cancel".to_string()],
+      }
+    })
   }
 }
 

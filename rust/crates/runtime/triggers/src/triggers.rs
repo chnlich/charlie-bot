@@ -14,8 +14,8 @@ use charliebot_services::hooks::FeatureContext;
 use charliebot_store::control_events::ACTOR_SYSTEM;
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::trigger_files::{self, PendingTrigger, TriggerStatus, WatchTarget, fresh_uuid};
-use charliebot_store::{StoreError, StoreResult, layout};
-use charliebot_tasks::completion::PendingTriggerCancel;
+use charliebot_store::{StoreError, layout};
+use charliebot_tasks::completion::{PendingTriggerCancel, PendingTriggerCancelOutcome};
 use charliebot_tasks::dispatch::Dispatcher;
 use futures_util::future::{BoxFuture, join_all};
 use serde_json::{Map, Value, json};
@@ -41,11 +41,11 @@ mod wait_limits;
 mod watch_renewal;
 mod watch_targets;
 use fire_log::*;
+use launch_end::{CommandEndFailed, CommandUnverified, timed_command_ends};
 use local_verify::verify_local_pids;
 pub use model::*;
 use probe::*;
 use renewal_record::{RenewalState, is_not_found};
-use routes::trigger_store_error;
 pub use routes::{TriggerRouteState, routes};
 use session_scan::*;
 use target_labels::slurm_label;
@@ -286,12 +286,22 @@ impl TriggerManager {
     list_session_triggers(&self.features, session_id).await
   }
 
-  /// One pending trigger cancelled, with its waiter stopped. Returns whether this call cancelled it: a trigger that is
-  /// no longer pending, such as one that fired first, stays as it is and returns false.
+  /// One pending trigger cancelled, with its waiter stopped, and its `--cmd` command ended. Returns true when this call
+  /// ended a command or cancelled the trigger. A fired trigger stays as it is and returns false.
+  ///
+  /// The trigger is saved cancelled before its command is ended, so a command that cannot be ended leaves the trigger
+  /// cancelled and returns a `CommandEndFailed` that names the process. A repeat cancel of a cancelled trigger ends the
+  /// timed commands again: it returns true when one is killed, and false when none is, so a command that has ended is
+  /// reported as already cancelled.
   pub async fn cancel_trigger(&self, session_id: &str, trigger_id: &str) -> anyhow::Result<bool> {
     let mut trigger = self.load_trigger(session_id, trigger_id).await?;
-    if trigger.status != TriggerStatus::Pending {
-      return Ok(false);
+    match trigger.status {
+      TriggerStatus::Fired => return Ok(false),
+      TriggerStatus::Cancelled => {
+        let ends = timed_command_ends(&trigger)?;
+        return self.end_command_groups(trigger_id, &ends).await;
+      }
+      TriggerStatus::Pending => {}
     }
     // Checked before any state change, so a refused cancel leaves the trigger pending.
     let ends = self.command_ends(&trigger).await?;
@@ -437,7 +447,8 @@ impl TriggerManager {
     // The trigger is saved cancelled before its command is ended, so a command that cannot be verified still leaves
     // the trigger cancelled, and the error is returned to the caller that logs it.
     let ends = self.command_ends(trigger).await?;
-    self.end_command_groups(&trigger.id, &ends).await
+    self.end_command_groups(&trigger.id, &ends).await?;
+    Ok(())
   }
 
   async fn fire_task_tree(&self, trigger: &mut PendingTrigger, message: &str) -> anyhow::Result<()> {
@@ -497,36 +508,47 @@ impl TriggerManager {
 }
 
 impl PendingTriggerCancel for TriggerManager {
-  fn cancel_pending<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, StoreResult<Vec<String>>> {
+  fn cancel_pending<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, PendingTriggerCancelOutcome> {
     Box::pin(async move {
-      // Every pending trigger is attempted: one whose command cannot be ended does not keep the others pending. The
-      // first failure is returned after the loop.
-      let mut cancelled = Vec::new();
-      let mut first_error = None;
-      for trigger in self.list_triggers(session_id).await.map_err(trigger_store_error)? {
+      let mut outcome = PendingTriggerCancelOutcome::default();
+      let triggers = match self.list_triggers(session_id).await {
+        Ok(triggers) => triggers,
+        Err(error) => {
+          outcome.failures.push(format!("the pending triggers of session {session_id} could not be listed: {error:#}"));
+          return outcome;
+        }
+      };
+      // Every pending trigger is attempted: one whose command cannot be ended does not keep the others pending.
+      for trigger in triggers {
         if trigger.status != TriggerStatus::Pending {
           continue;
         }
         match self.cancel_trigger(session_id, &trigger.id).await {
-          Ok(true) => cancelled.push(trigger.id),
+          Ok(true) => outcome.cancelled.push(trigger.id),
           Ok(false) => {}
           Err(error) => {
-            tracing::error!(
-              target: TRIGGERS_LOG_TARGET,
-              trigger_id = %trigger.id,
-              session = session_id,
-              error = %error,
-              "trigger_cancel_failed"
-            );
-            first_error.get_or_insert(error);
+            // A trigger whose command could not be ended is cancelled, so it is listed as cancelled and as a failure.
+            if error.is::<CommandEndFailed>() {
+              outcome.cancelled.push(trigger.id.clone());
+            }
+            outcome.failures.push(pending_cancel_failure(&trigger.id, error));
           }
         }
       }
-      match first_error {
-        Some(error) => Err(trigger_store_error(error)),
-        None => Ok(cancelled),
-      }
+      outcome
     })
+  }
+}
+
+/// The line that a worker's close reports for a trigger whose cancel failed: the refusal of a command that cannot be
+/// verified, the statement of a command that could not be ended, or the error.
+fn pending_cancel_failure(trigger_id: &str, error: anyhow::Error) -> String {
+  match error.downcast::<CommandUnverified>() {
+    Ok(unverified) => unverified.refusal(),
+    Err(error) => match error.downcast::<CommandEndFailed>() {
+      Ok(failed) => failed.statement().to_string(),
+      Err(error) => format!("trigger {trigger_id} could not be cancelled: {error:#}"),
+    },
   }
 }
 

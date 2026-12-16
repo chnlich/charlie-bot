@@ -22,8 +22,9 @@ use proc_macro2::{Delimiter, Spacing, TokenStream, TokenTree};
 use syn::spanned::Spanned;
 use syn::visit::Visit;
 use syn::{
-  Arm, Attribute, Expr, ExprCall, ExprLit, ExprMethodCall, Field, FieldValue, ImplItem, ImplItemFn, Item, ItemFn,
-  ItemMacro, ItemMod, ItemUse, Lit, LitStr, Local, Meta, StmtMacro, TraitItemFn, UseTree,
+  Arm, Attribute, Expr, ExprCall, ExprLit, ExprMethodCall, Field, FieldValue, ImplItem, ImplItemFn,
+  Item, ItemFn, ItemMacro, ItemMod, ItemUse, Lit, LitStr, Local, Meta, StmtMacro, TraitItemFn,
+  UseTree,
 };
 
 const CHAT_CHANNELS: [&str; 3] = ["slack", "discord", "feishu"];
@@ -140,22 +141,27 @@ fn load_workspace(manifest_dir: &Path) -> Workspace {
     .args(["metadata", "--no-deps", "--offline", "--format-version", "1", "--manifest-path"])
     .arg(&manifest)
     .output()
-    .unwrap_or_else(|error| panic!("cannot run {cargo} metadata for {}: {error}", manifest.display()));
+    .unwrap_or_else(|error| {
+      panic!("cannot run {cargo} metadata for {}: {error}", manifest.display())
+    });
   assert!(
     output.status.success(),
     "cargo metadata for {} failed: {}",
     manifest.display(),
     String::from_utf8_lossy(&output.stderr)
   );
-  let json: serde_json::Value = serde_json::from_slice(&output.stdout)
-    .unwrap_or_else(|error| panic!("cargo metadata for {} is not JSON: {error}", manifest.display()));
-  let root = PathBuf::from(json["workspace_root"].as_str().expect("cargo metadata holds workspace_root"));
+  let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+    panic!("cargo metadata for {} is not JSON: {error}", manifest.display())
+  });
+  let root =
+    PathBuf::from(json["workspace_root"].as_str().expect("cargo metadata holds workspace_root"));
 
   let mut crates = Vec::new();
   let mut path_failures = Vec::new();
   for package in json["packages"].as_array().expect("cargo metadata holds packages") {
     let name = package["name"].as_str().expect("a package has a name").to_string();
-    let manifest_path = PathBuf::from(package["manifest_path"].as_str().expect("a package has a manifest path"));
+    let manifest_path =
+      PathBuf::from(package["manifest_path"].as_str().expect("a package has a manifest path"));
     let dir = manifest_path.parent().expect("a manifest has a parent directory").to_path_buf();
     let dir_rel = rel(&root, &dir);
     let group = group_of_dir(&dir_rel);
@@ -168,7 +174,14 @@ fn load_workspace(manifest_dir: &Path) -> Workspace {
       let is_root = root_target == Some(index);
       targets.push(build_target(&root, &dir, meta, is_root, &mut path_failures));
     }
-    crates.push(Crate { name, manifest_rel: rel(&root, &manifest_path), dir_rel, group, deps, targets });
+    crates.push(Crate {
+      name,
+      manifest_rel: rel(&root, &manifest_path),
+      dir_rel,
+      group,
+      deps,
+      targets,
+    });
   }
   crates.sort_by(|left, right| left.manifest_rel.cmp(&right.manifest_rel));
   Workspace { root, crates, path_failures }
@@ -196,7 +209,10 @@ fn target_metas(package: &serde_json::Value) -> Vec<TargetMeta> {
       .iter()
       .map(|kind| kind.as_str().expect("a target kind is a string"))
       .collect();
-    let kind = if kinds.iter().any(|kind| matches!(*kind, "lib" | "proc-macro" | "cdylib" | "staticlib" | "dylib")) {
+    let kind = if kinds
+      .iter()
+      .any(|kind| matches!(*kind, "lib" | "proc-macro" | "cdylib" | "staticlib" | "dylib"))
+    {
       "lib"
     } else if kinds.contains(&"bin") {
       "bin"
@@ -224,9 +240,9 @@ fn root_target_index(metas: &[TargetMeta]) -> Option<usize> {
   if let Some(index) = metas.iter().position(|meta| meta.kind == "lib") {
     return Some(index);
   }
-  if let Some(index) =
-    metas.iter().position(|meta| meta.kind == "bin" && meta.src.file_name().is_some_and(|name| name == "main.rs"))
-  {
+  if let Some(index) = metas.iter().position(|meta| {
+    meta.kind == "bin" && meta.src.file_name().is_some_and(|name| name == "main.rs")
+  }) {
     return Some(index);
   }
   metas.iter().position(|meta| meta.kind == "bin").or(if metas.is_empty() { None } else { Some(0) })
@@ -243,7 +259,8 @@ fn build_target(
   let test_like = matches!(meta.kind.as_str(), "test" | "example" | "bench");
   let source = fs::read_to_string(&meta.src)
     .unwrap_or_else(|error| panic!("cannot read target root {}: {error}", meta.src.display()));
-  let parsed = syn::parse_file(&source).unwrap_or_else(|error| panic!("cannot parse {}: {error}", meta.src.display()));
+  let parsed = syn::parse_file(&source)
+    .unwrap_or_else(|error| panic!("cannot parse {}: {error}", meta.src.display()));
   let logical_dir = meta.src.parent().expect("a target root has a parent directory").to_path_buf();
   let mut builder = Builder { workspace_root, crate_dir, modules: BTreeMap::new(), path_failures };
   builder.process_scope(Vec::new(), &meta.src, &logical_dir, &parsed.items, test_like, false);
@@ -272,9 +289,11 @@ impl Builder<'_> {
     for item in items {
       collector.visit_item(item);
     }
-    let (literals, embeds) = if test { (Vec::new(), Vec::new()) } else { production_literals(items) };
+    let (literals, embeds) =
+      if test { (Vec::new(), Vec::new()) } else { production_literals(items) };
     let functions = if test { Vec::new() } else { production_functions(items) };
-    let (statics, environment_uses) = if test { (Vec::new(), Vec::new()) } else { production_global_state(items) };
+    let (statics, environment_uses) =
+      if test { (Vec::new(), Vec::new()) } else { production_global_state(items) };
     let child_mods = collector.child_mods;
     let children = child_mods.iter().map(|node| node.ident.to_string()).collect();
     self.modules.insert(
@@ -308,13 +327,18 @@ impl Builder<'_> {
           self.process_scope(child_path, file, &child_logical, child_items, child_test, true);
         }
         None => {
-          let found = self.resolve_module_file(file, logical_dir, inline, &name, &node.attrs, child_test);
+          let found =
+            self.resolve_module_file(file, logical_dir, inline, &name, &node.attrs, child_test);
           let child_logical = module_logical_dir(&found);
           let source = fs::read_to_string(&found).unwrap_or_else(|error| {
-            panic!("cannot read {} for module {name} declared in {}: {error}", found.display(), file.display())
+            panic!(
+              "cannot read {} for module {name} declared in {}: {error}",
+              found.display(),
+              file.display()
+            )
           });
-          let parsed =
-            syn::parse_file(&source).unwrap_or_else(|error| panic!("cannot parse {}: {error}", found.display()));
+          let parsed = syn::parse_file(&source)
+            .unwrap_or_else(|error| panic!("cannot parse {}: {error}", found.display()));
           self.process_scope(child_path, &found, &child_logical, &parsed.items, child_test, false);
         }
       }
@@ -331,7 +355,11 @@ impl Builder<'_> {
     test: bool,
   ) -> PathBuf {
     if let Some((path_text, line)) = path_attr(attrs) {
-      let base = if inline { logical_dir } else { file.parent().expect("a source file has a parent directory") };
+      let base = if inline {
+        logical_dir
+      } else {
+        file.parent().expect("a source file has a parent directory")
+      };
       let target = normalize(&base.join(path_text));
       if !test && !is_inside(self.crate_dir, &target) {
         self.path_failures.push(format!(
@@ -429,7 +457,8 @@ fn group_failures(workspace: &Workspace) -> Vec<String> {
 }
 
 fn direction_failures(workspace: &Workspace) -> Vec<String> {
-  let by_name: BTreeMap<&str, &Crate> = workspace.crates.iter().map(|item| (item.name.as_str(), item)).collect();
+  let by_name: BTreeMap<&str, &Crate> =
+    workspace.crates.iter().map(|item| (item.name.as_str(), item)).collect();
   let mut failures = Vec::new();
   for item in &workspace.crates {
     let Some(group) = &item.group else { continue };
@@ -470,7 +499,8 @@ fn layer_of(item: &Crate) -> Option<(&'static str, usize)> {
 }
 
 fn layer_break_failures(workspace: &Workspace) -> Vec<String> {
-  let by_name: BTreeMap<&str, &Crate> = workspace.crates.iter().map(|item| (item.name.as_str(), item)).collect();
+  let by_name: BTreeMap<&str, &Crate> =
+    workspace.crates.iter().map(|item| (item.name.as_str(), item)).collect();
   let mut failures = Vec::new();
   for item in &workspace.crates {
     let Some((source_name, source_layer)) = layer_of(item) else { continue };
@@ -515,10 +545,9 @@ fn stale_layer_failures(workspace: &Workspace) -> Vec<String> {
   RUNTIME_LAYERS
     .iter()
     .filter(|(name, _)| {
-      !workspace
-        .crates
-        .iter()
-        .any(|item| item.group.as_deref() == Some("runtime") && item.dir_rel.rsplit('/').next() == Some(*name))
+      !workspace.crates.iter().any(|item| {
+        item.group.as_deref() == Some("runtime") && item.dir_rel.rsplit('/').next() == Some(*name)
+      })
     })
     .map(|(name, _)| format!("{name}: names no runtime module; remove it from the layer table."))
     .collect()
@@ -544,7 +573,13 @@ impl Crate {
     self.resolve_at(target, cur, segs, 0)
   }
 
-  fn resolve_at(&self, target: usize, cur: &[String], segs: &[String], depth: usize) -> Option<Vec<String>> {
+  fn resolve_at(
+    &self,
+    target: usize,
+    cur: &[String],
+    segs: &[String],
+    depth: usize,
+  ) -> Option<Vec<String>> {
     if depth > MAX_RESOLVE_DEPTH || segs.is_empty() {
       return if segs.is_empty() { Some(cur.to_vec()) } else { None };
     }
@@ -566,7 +601,13 @@ impl Crate {
   }
 
   /// The resolution of `segs` from `base` through child modules, re-exports and globs to the module that defines it.
-  fn lookup(&self, target: usize, base: &[String], segs: &[String], depth: usize) -> Option<Vec<String>> {
+  fn lookup(
+    &self,
+    target: usize,
+    base: &[String],
+    segs: &[String],
+    depth: usize,
+  ) -> Option<Vec<String>> {
     if depth > MAX_RESOLVE_DEPTH {
       return None;
     }
@@ -620,7 +661,12 @@ fn module_name(target: &Target, path: &[String]) -> String {
 /// that resolves to an item defined in B. The path reaches through `use` trees, expressions, types, patterns and the
 /// tokens of macro calls. A `mod` declaration is no edge, and a `pub use` that only re-exports a name is no edge
 /// until the module's own code uses that name.
-fn module_outgoing(item: &Crate, target: usize, path: &[String], module: &Module) -> Vec<(Vec<String>, usize)> {
+fn module_outgoing(
+  item: &Crate,
+  target: usize,
+  path: &[String],
+  module: &Module,
+) -> Vec<(Vec<String>, usize)> {
   let mut outgoing = Vec::new();
   for record in &module.uses {
     if record.is_pub
@@ -666,7 +712,10 @@ impl Cycle {
     for (from, to, file, line) in &self.edges {
       lines.push(format!("  {file}:{line} {from} -> {to}"));
     }
-    lines.push("Move the shared definitions to a leaf module that both use, or merge the modules.".to_string());
+    lines.push(
+      "Move the shared definitions to a leaf module that both use, or merge the modules."
+        .to_string(),
+    );
     lines.join("\n")
   }
 }
@@ -702,7 +751,8 @@ fn detect_cycles(workspace: &Workspace) -> Vec<Cycle> {
         }
       }
     }
-    let mut graph: BTreeMap<String, Vec<String>> = nodes.into_iter().map(|node| (node, Vec::new())).collect();
+    let mut graph: BTreeMap<String, Vec<String>> =
+      nodes.into_iter().map(|node| (node, Vec::new())).collect();
     for (from, to) in edges.keys() {
       graph.get_mut(from).expect("an edge starts at a known module").push(to.clone());
     }
@@ -721,7 +771,8 @@ fn detect_cycles(workspace: &Workspace) -> Vec<Cycle> {
       cycles.push(Cycle { package: item.name.clone(), members: component, edges: cycle_edges });
     }
   }
-  cycles.sort_by(|left, right| (&left.package, &left.members).cmp(&(&right.package, &right.members)));
+  cycles
+    .sort_by(|left, right| (&left.package, &left.members).cmp(&(&right.package, &right.members)));
   cycles
 }
 
@@ -808,7 +859,8 @@ struct OwnerRow {
 }
 
 /// The hint for a content type that the MIME table names.
-const MIME_HINT: &str = "Keep the content type in `infra/compat`'s MIME table; the transport skip list reads it there.";
+const MIME_HINT: &str =
+  "Keep the content type in `infra/compat`'s MIME table; the transport skip list reads it there.";
 
 /// The names with an owner. A task that fixes the sites of a name adds the name's row in the same commit, so the rule
 /// stays green at every commit.
@@ -828,8 +880,16 @@ const OWNER_TABLE: &[OwnerRow] = &[
     owner: "runtime/agents",
     hint: "Use `charliebot_agents::backend_run::RAW_EVENTS_FILE_NAME`.",
   },
-  OwnerRow { name: "report.md", owner: "runtime/tasks", hint: "Use `charliebot_tasks::review::REPORT_FILE_NAME`." },
-  OwnerRow { name: "findings.md", owner: "runtime/tasks", hint: "Use `charliebot_tasks::review::FINDINGS_FILE_NAME`." },
+  OwnerRow {
+    name: "report.md",
+    owner: "runtime/tasks",
+    hint: "Use `charliebot_tasks::review::REPORT_FILE_NAME`.",
+  },
+  OwnerRow {
+    name: "findings.md",
+    owner: "runtime/tasks",
+    hint: "Use `charliebot_tasks::review::FINDINGS_FILE_NAME`.",
+  },
   OwnerRow {
     name: "retry_of_run_id",
     owner: "runtime/store",
@@ -842,7 +902,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_store::run_records::REVIEW_OF_RUN_ID_FIELD`; the run metadata file names a review's work \
            run under it.",
   },
-  OwnerRow { name: "threads", owner: "runtime/store", hint: "Use `charliebot_store::layout::threads_dir`." },
+  OwnerRow {
+    name: "threads",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::layout::threads_dir`.",
+  },
   OwnerRow {
     name: "schema_version",
     owner: "runtime/store",
@@ -854,8 +918,16 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_store::control_events::SOURCE_SESSION_ID_FIELD`; every request event's header and every \
            prompt source names the session it came from there.",
   },
-  OwnerRow { name: "master_runs", owner: "runtime/store", hint: "Use `charliebot_store::layout::master_runs_dir`." },
-  OwnerRow { name: "archives", owner: "runtime/store", hint: "Use `charliebot_store::layout::archives_dir`." },
+  OwnerRow {
+    name: "master_runs",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::layout::master_runs_dir`.",
+  },
+  OwnerRow {
+    name: "archives",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::layout::archives_dir`.",
+  },
   OwnerRow {
     name: "received_at",
     owner: "runtime/tasks",
@@ -971,7 +1043,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
     owner: "runtime/services",
     hint: "Use `charliebot_services::backend::CLAUDE_ACCOUNT_FIELD`.",
   },
-  OwnerRow { name: "config_dir", owner: "infra/core", hint: "Use `charliebot_core::accounts::CONFIG_DIR_FIELD`." },
+  OwnerRow {
+    name: "config_dir",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::accounts::CONFIG_DIR_FIELD`.",
+  },
   OwnerRow {
     name: "stdout.log",
     owner: "runtime/store",
@@ -1007,12 +1083,28 @@ const OWNER_TABLE: &[OwnerRow] = &[
     owner: "backends/all",
     hint: "Use the `TASK_FILE_NAME` of `backends/all/src/drivers/charlie_code/charlie_code_cli.rs`.",
   },
-  OwnerRow { name: ".claude", owner: "infra/core", hint: "Use `charliebot_core::home::CLAUDE_CONFIG_DIR_NAME`." },
-  OwnerRow { name: ".codex", owner: "infra/core", hint: "Use `charliebot_core::home::CODEX_HOME_DIR_NAME`." },
+  OwnerRow {
+    name: ".claude",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::home::CLAUDE_CONFIG_DIR_NAME`.",
+  },
+  OwnerRow {
+    name: ".codex",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::home::CODEX_HOME_DIR_NAME`.",
+  },
   OwnerRow { name: ".git", owner: "infra/core", hint: "Use `charliebot_core::git::GIT_DIR_NAME`." },
-  OwnerRow { name: ".venv", owner: "infra/core", hint: "Use `charliebot_core::paths::VENV_DIR_NAME`." },
+  OwnerRow {
+    name: ".venv",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::paths::VENV_DIR_NAME`.",
+  },
   OwnerRow { name: ".ssh", owner: "infra/core", hint: "Use `charliebot_core::ssh::ssh_dir`." },
-  OwnerRow { name: "PreToolUse", owner: "infra/core", hint: "Use `charliebot_core::hooks::PRE_TOOL_USE_HOOK_EVENT`." },
+  OwnerRow {
+    name: "PreToolUse",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::hooks::PRE_TOOL_USE_HOOK_EVENT`.",
+  },
   OwnerRow {
     name: "SessionStart",
     owner: "backends/all",
@@ -1023,15 +1115,31 @@ const OWNER_TABLE: &[OwnerRow] = &[
     owner: "features/artifacts",
     hint: "Read the plan registry through `RuntimeHooks::plan_registry_reader`, which `features/artifacts` registers.",
   },
-  OwnerRow { name: "config.yaml", owner: "infra/core", hint: "Use `charliebot_core::config::CONFIG_FILENAME`." },
+  OwnerRow {
+    name: "config.yaml",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::config::CONFIG_FILENAME`.",
+  },
   OwnerRow {
     name: "credentials.yaml",
     owner: "infra/core",
     hint: "Use `charliebot_core::config::CREDENTIALS_FILENAME`.",
   },
-  OwnerRow { name: "config.d", owner: "infra/core", hint: "Use `charliebot_core::config::CONFIG_D_DIR_NAME`." },
-  OwnerRow { name: "cron.d", owner: "infra/core", hint: "Use `charliebot_core::config::CRON_D_DIR_NAME`." },
-  OwnerRow { name: "configs", owner: "infra/core", hint: "Use `charliebot_core::repo_root::CONFIGS_DIR_NAME`." },
+  OwnerRow {
+    name: "config.d",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::config::CONFIG_D_DIR_NAME`.",
+  },
+  OwnerRow {
+    name: "cron.d",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::config::CRON_D_DIR_NAME`.",
+  },
+  OwnerRow {
+    name: "configs",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::repo_root::CONFIGS_DIR_NAME`.",
+  },
   OwnerRow {
     name: "config.example.yaml",
     owner: "infra/core",
@@ -1043,20 +1151,48 @@ const OWNER_TABLE: &[OwnerRow] = &[
     owner: "infra/core",
     hint: "Use `charliebot_core::repo_root::CREDENTIALS_EXAMPLE_FILE_NAME`; home provisioning seeds it.",
   },
-  OwnerRow { name: "sessions", owner: "infra/core", hint: "Use `charliebot_core::config::sessions_dir_in`." },
-  OwnerRow { name: "charliebot_runs", owner: "infra/core", hint: "Use `charliebot_core::ssh::REMOTE_RUNS_DIR`." },
-  OwnerRow { name: ".charliebot", owner: "infra/core", hint: "Use `charliebot_core::home::DEFAULT_HOME_DIR_NAME`." },
-  OwnerRow { name: "prompt_bodies", owner: "infra/core", hint: "Use `charliebot_core::home::PROMPT_BODIES_DIR_NAME`." },
+  OwnerRow {
+    name: "sessions",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::config::sessions_dir_in`.",
+  },
+  OwnerRow {
+    name: "charliebot_runs",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::ssh::REMOTE_RUNS_DIR`.",
+  },
+  OwnerRow {
+    name: ".charliebot",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::home::DEFAULT_HOME_DIR_NAME`.",
+  },
+  OwnerRow {
+    name: "prompt_bodies",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::home::PROMPT_BODIES_DIR_NAME`.",
+  },
   OwnerRow {
     name: "state",
     owner: "infra/core",
     hint: "Use `charliebot_core::home::state_dir` for a path in the home's state directory, and \
            `charliebot_core::home::OPENCODE_XDG_STATE_DIR_NAME` for the OpenCode store's state directory.",
   },
-  OwnerRow { name: "pid_start", owner: "infra/core", hint: "Use `charliebot_core::proc_identity::PID_START_FIELD`." },
+  OwnerRow {
+    name: "pid_start",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::proc_identity::PID_START_FIELD`.",
+  },
   OwnerRow { name: "NaN", owner: "infra/core", hint: "Use `charliebot_core::text_repr::NAN`." },
-  OwnerRow { name: "Infinity", owner: "infra/core", hint: "Use `charliebot_core::text_repr::INFINITY`." },
-  OwnerRow { name: "-Infinity", owner: "infra/core", hint: "Use `charliebot_core::text_repr::NEGATIVE_INFINITY`." },
+  OwnerRow {
+    name: "Infinity",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::text_repr::INFINITY`.",
+  },
+  OwnerRow {
+    name: "-Infinity",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::text_repr::NEGATIVE_INFINITY`.",
+  },
   OwnerRow {
     name: "boot_recovery.json",
     owner: "infra/core",
@@ -1081,27 +1217,51 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_core::metadata_slot::METADATA_FILE_NAME`, or `charliebot_store::layout::metadata_path` for a \
            session.",
   },
-  OwnerRow { name: "cgroup.procs", owner: "infra/core", hint: "Use `charliebot_core::cgroup::PROCS_FILE_NAME`." },
+  OwnerRow {
+    name: "cgroup.procs",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::cgroup::PROCS_FILE_NAME`.",
+  },
   OwnerRow {
     name: "oom_score_adj",
     owner: "infra/core",
     hint: "Use `charliebot_core::cgroup::OOM_SCORE_ADJ_FILE_NAME` or `SELF_OOM_SCORE_ADJ_PATH`.",
   },
-  OwnerRow { name: "cgroup.kill", owner: "infra/core", hint: "Use `charliebot_core::cgroup::KILL_FILE_NAME`." },
+  OwnerRow {
+    name: "cgroup.kill",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::cgroup::KILL_FILE_NAME`.",
+  },
   OwnerRow {
     name: "memory.events",
     owner: "infra/core",
     hint: "Use `charliebot_core::cgroup::MEMORY_EVENTS_FILE_NAME`.",
   },
-  OwnerRow { name: "memory.max", owner: "infra/core", hint: "Use `charliebot_core::cgroup::MEMORY_MAX_FILE_NAME`." },
+  OwnerRow {
+    name: "memory.max",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::cgroup::MEMORY_MAX_FILE_NAME`.",
+  },
   OwnerRow {
     name: "memory.swap.max",
     owner: "infra/core",
     hint: "Use `charliebot_core::cgroup::MEMORY_SWAP_MAX_FILE_NAME`.",
   },
-  OwnerRow { name: "pids.max", owner: "infra/core", hint: "Use `charliebot_core::cgroup::PIDS_MAX_FILE_NAME`." },
-  OwnerRow { name: "cpu.weight", owner: "infra/core", hint: "Use `charliebot_core::cgroup::CPU_WEIGHT_FILE_NAME`." },
-  OwnerRow { name: "io.weight", owner: "infra/core", hint: "Use `charliebot_core::cgroup::IO_WEIGHT_FILE_NAME`." },
+  OwnerRow {
+    name: "pids.max",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::cgroup::PIDS_MAX_FILE_NAME`.",
+  },
+  OwnerRow {
+    name: "cpu.weight",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::cgroup::CPU_WEIGHT_FILE_NAME`.",
+  },
+  OwnerRow {
+    name: "io.weight",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::cgroup::IO_WEIGHT_FILE_NAME`.",
+  },
   OwnerRow {
     name: "session_cgroup_created",
     owner: "infra/core",
@@ -1122,7 +1282,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
     owner: "infra/core",
     hint: "Use `charliebot_core::cgroup::CRASHPAD_HANDLER_EXE`.",
   },
-  OwnerRow { name: "extra_body", owner: "infra/core", hint: "Use `charliebot_core::config::EXTRA_BODY_KEY`." },
+  OwnerRow {
+    name: "extra_body",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::config::EXTRA_BODY_KEY`.",
+  },
   OwnerRow {
     name: "charliebot_agents",
     owner: "infra/core",
@@ -1133,16 +1297,36 @@ const OWNER_TABLE: &[OwnerRow] = &[
     owner: "infra/core",
     hint: "Use `charliebot_core::logging::TRIGGERS_LOG_TARGET`.",
   },
-  OwnerRow { name: "charliebot_voice", owner: "infra/core", hint: "Use `charliebot_core::logging::VOICE_LOG_TARGET`." },
-  OwnerRow { name: "charliebot_store", owner: "infra/core", hint: "Use `charliebot_core::logging::STORE_LOG_TARGET`." },
+  OwnerRow {
+    name: "charliebot_voice",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::logging::VOICE_LOG_TARGET`.",
+  },
+  OwnerRow {
+    name: "charliebot_store",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::logging::STORE_LOG_TARGET`.",
+  },
   OwnerRow {
     name: "user_text_checks",
     owner: "runtime/user_text_checks",
     hint: "Use `charliebot_user_text_checks::CONFIG_SECTION`.",
   },
-  OwnerRow { name: "HTTP_PROXY", owner: "infra/core", hint: "Use `charliebot_core::proxy_env::HTTP_PROXY`." },
-  OwnerRow { name: "HTTPS_PROXY", owner: "infra/core", hint: "Use `charliebot_core::proxy_env::HTTPS_PROXY`." },
-  OwnerRow { name: "NO_PROXY", owner: "infra/core", hint: "Use `charliebot_core::proxy_env::NO_PROXY`." },
+  OwnerRow {
+    name: "HTTP_PROXY",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::proxy_env::HTTP_PROXY`.",
+  },
+  OwnerRow {
+    name: "HTTPS_PROXY",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::proxy_env::HTTPS_PROXY`.",
+  },
+  OwnerRow {
+    name: "NO_PROXY",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::proxy_env::NO_PROXY`.",
+  },
   OwnerRow {
     name: "USE_INHERITED_LISTENER",
     owner: "infra/core",
@@ -1153,7 +1337,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
     owner: "infra/core",
     hint: "Use `charliebot_core::event_types::MESSAGE_CONTENT_POINTER`.",
   },
-  OwnerRow { name: "WebSearch", owner: "infra/core", hint: "Use `charliebot_core::web_search::TOOL_NAME`." },
+  OwnerRow {
+    name: "WebSearch",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::web_search::TOOL_NAME`.",
+  },
   OwnerRow {
     name: "over_budget",
     owner: "infra/core",
@@ -1164,9 +1352,21 @@ const OWNER_TABLE: &[OwnerRow] = &[
     owner: "infra/core",
     hint: "Use `charliebot_core::git::merge_base_args` or `charliebot_core::git::ancestry_args`.",
   },
-  OwnerRow { name: "data", owner: "runtime/store", hint: "Use `charliebot_store::layout::data_dir`." },
-  OwnerRow { name: "runs", owner: "runtime/store", hint: "Use `charliebot_store::layout::runs_dir`." },
-  OwnerRow { name: "triggers", owner: "runtime/store", hint: "Use `charliebot_store::layout::triggers_dir`." },
+  OwnerRow {
+    name: "data",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::layout::data_dir`.",
+  },
+  OwnerRow {
+    name: "runs",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::layout::runs_dir`.",
+  },
+  OwnerRow {
+    name: "triggers",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::layout::triggers_dir`.",
+  },
   OwnerRow {
     name: "chat_events.jsonl",
     owner: "runtime/store",
@@ -1177,8 +1377,16 @@ const OWNER_TABLE: &[OwnerRow] = &[
     owner: "runtime/store",
     hint: "Use `charliebot_store::v1_session_conversion::CONVERSION_SCRIPT`.",
   },
-  OwnerRow { name: "schedule_task", owner: "runtime/store", hint: "Use `charliebot_store::metadata::SCHEDULE_TASK`." },
-  OwnerRow { name: "schedule_cron", owner: "runtime/store", hint: "Use `charliebot_store::metadata::SCHEDULE_CRON`." },
+  OwnerRow {
+    name: "schedule_task",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::metadata::SCHEDULE_TASK`.",
+  },
+  OwnerRow {
+    name: "schedule_cron",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::metadata::SCHEDULE_CRON`.",
+  },
   OwnerRow {
     name: "schedule_enabled",
     owner: "runtime/store",
@@ -1234,13 +1442,41 @@ const OWNER_TABLE: &[OwnerRow] = &[
     owner: "runtime/store",
     hint: "Use `charliebot_store::metadata::CC_SESSION_STARTED_AT`.",
   },
-  OwnerRow { name: "native_model", owner: "runtime/store", hint: "Use `charliebot_store::metadata::NATIVE_MODEL`." },
-  OwnerRow { name: "round_ratings", owner: "runtime/store", hint: "Use `charliebot_store::metadata::ROUND_RATINGS`." },
-  OwnerRow { name: "thumbs_up", owner: "runtime/store", hint: "Use `charliebot_store::metadata::THUMBS_UP`." },
-  OwnerRow { name: "thumbs_down", owner: "runtime/store", hint: "Use `charliebot_store::metadata::THUMBS_DOWN`." },
-  OwnerRow { name: "work_state", owner: "runtime/store", hint: "Use `charliebot_store::metadata::WORK_STATE`." },
-  OwnerRow { name: "task_state", owner: "runtime/store", hint: "Use `charliebot_store::metadata::TASK_STATE`." },
-  OwnerRow { name: "has_unread", owner: "runtime/store", hint: "Use `charliebot_store::metadata::HAS_UNREAD`." },
+  OwnerRow {
+    name: "native_model",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::metadata::NATIVE_MODEL`.",
+  },
+  OwnerRow {
+    name: "round_ratings",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::metadata::ROUND_RATINGS`.",
+  },
+  OwnerRow {
+    name: "thumbs_up",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::metadata::THUMBS_UP`.",
+  },
+  OwnerRow {
+    name: "thumbs_down",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::metadata::THUMBS_DOWN`.",
+  },
+  OwnerRow {
+    name: "work_state",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::metadata::WORK_STATE`.",
+  },
+  OwnerRow {
+    name: "task_state",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::metadata::TASK_STATE`.",
+  },
+  OwnerRow {
+    name: "has_unread",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::metadata::HAS_UNREAD`.",
+  },
   OwnerRow {
     name: "has_running_tasks",
     owner: "runtime/store",
@@ -1332,7 +1568,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
     owner: "runtime/store",
     hint: "Use `charliebot_store::metadata::BASE_BRANCH_FIELD`.",
   },
-  OwnerRow { name: "task_type", owner: "runtime/store", hint: "Use `charliebot_store::metadata::TASK_TYPE_FIELD`." },
+  OwnerRow {
+    name: "task_type",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::metadata::TASK_TYPE_FIELD`.",
+  },
   OwnerRow {
     name: "report_to",
     owner: "runtime/store",
@@ -1363,7 +1603,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
     owner: "runtime/store",
     hint: "Use `charliebot_store::trigger_files::SLURM_JOB_KIND`.",
   },
-  OwnerRow { name: "fire_at", owner: "runtime/store", hint: "Use `charliebot_store::trigger_files::FIRE_AT_FIELD`." },
+  OwnerRow {
+    name: "fire_at",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::trigger_files::FIRE_AT_FIELD`.",
+  },
   OwnerRow {
     name: "exit_file",
     owner: "runtime/store",
@@ -1379,8 +1623,16 @@ const OWNER_TABLE: &[OwnerRow] = &[
     owner: "runtime/triggers",
     hint: "Use `charliebot_triggers::triggers::WATCH_TARGETS_FIELD`.",
   },
-  OwnerRow { name: "job_id", owner: "runtime/triggers", hint: "Use `charliebot_triggers::triggers::JOB_ID_FIELD`." },
-  OwnerRow { name: "modelUsage", owner: "infra/core", hint: "Use `charliebot_core::event_types::MODEL_USAGE`." },
+  OwnerRow {
+    name: "job_id",
+    owner: "runtime/triggers",
+    hint: "Use `charliebot_triggers::triggers::JOB_ID_FIELD`.",
+  },
+  OwnerRow {
+    name: "modelUsage",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::event_types::MODEL_USAGE`.",
+  },
   OwnerRow {
     name: "active_backend",
     owner: "runtime/session-api",
@@ -1508,18 +1760,46 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_agents::model_pool::POOL_MEMBER_FIELD`; the chat page reads the member a pool session runs \
            on under it.",
   },
-  OwnerRow { name: "Read", owner: "infra/core", hint: "Use `charliebot_core::event_types::READ_TOOL`." },
-  OwnerRow { name: "Write", owner: "infra/core", hint: "Use `charliebot_core::event_types::WRITE_TOOL`." },
-  OwnerRow { name: "Edit", owner: "infra/core", hint: "Use `charliebot_core::event_types::EDIT_TOOL`." },
-  OwnerRow { name: "MultiEdit", owner: "infra/core", hint: "Use `charliebot_core::event_types::MULTI_EDIT_TOOL`." },
+  OwnerRow {
+    name: "Read",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::event_types::READ_TOOL`.",
+  },
+  OwnerRow {
+    name: "Write",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::event_types::WRITE_TOOL`.",
+  },
+  OwnerRow {
+    name: "Edit",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::event_types::EDIT_TOOL`.",
+  },
+  OwnerRow {
+    name: "MultiEdit",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::event_types::MULTI_EDIT_TOOL`.",
+  },
   OwnerRow {
     name: "NotebookEdit",
     owner: "infra/core",
     hint: "Use `charliebot_core::event_types::NOTEBOOK_EDIT_TOOL`.",
   },
-  OwnerRow { name: "Glob", owner: "infra/core", hint: "Use `charliebot_core::event_types::GLOB_TOOL`." },
-  OwnerRow { name: "Grep", owner: "infra/core", hint: "Use `charliebot_core::event_types::GREP_TOOL`." },
-  OwnerRow { name: "cost-state", owner: "infra/core", hint: "Use `charliebot_core::event_types::COST_STATE`." },
+  OwnerRow {
+    name: "Glob",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::event_types::GLOB_TOOL`.",
+  },
+  OwnerRow {
+    name: "Grep",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::event_types::GREP_TOOL`.",
+  },
+  OwnerRow {
+    name: "cost-state",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::event_types::COST_STATE`.",
+  },
   OwnerRow {
     name: "Content-Type",
     owner: "infra/core",
@@ -1637,14 +1917,26 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     owner: "infra/core",
     hint: "Use `charliebot_core::proc_identity::read_fd_targets`.",
   },
-  OwnerRow { name: "/proc/{pid}/maps", owner: "infra/core", hint: "Use `charliebot_core::proc_identity::read_maps`." },
-  OwnerRow { name: "/proc/{pid}/mem", owner: "infra/core", hint: "Use `charliebot_core::proc_identity::open_memory`." },
+  OwnerRow {
+    name: "/proc/{pid}/maps",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::proc_identity::read_maps`.",
+  },
+  OwnerRow {
+    name: "/proc/{pid}/mem",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::proc_identity::open_memory`.",
+  },
   OwnerRow {
     name: "/proc/self/io",
     owner: "infra/core",
     hint: "Use `charliebot_core::proc_identity::read_self_storage_reads`.",
   },
-  OwnerRow { name: "chrome", owner: "infra/core", hint: "Use `charliebot_core::cgroup::CHROME_EXE`." },
+  OwnerRow {
+    name: "chrome",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::cgroup::CHROME_EXE`.",
+  },
   OwnerRow {
     name: "offline-shell-worker.js",
     owner: "app/server",
@@ -1655,7 +1947,11 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     owner: "runtime/store",
     hint: "Use `charliebot_store::metadata::ACCEPTANCE_FIELD`; the retired task-spec list keeps its name there.",
   },
-  OwnerRow { name: "actor", owner: "runtime/store", hint: "Use `charliebot_store::control_events::ACTOR_FIELD`." },
+  OwnerRow {
+    name: "actor",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::control_events::ACTOR_FIELD`.",
+  },
   OwnerRow {
     name: "pending_draft",
     owner: "runtime/store",
@@ -1668,8 +1964,16 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_store::projection::EVENT_COUNT_FIELD`; the session bootstrap, the chat page's context, the \
            session reader and the release fake use the key there.",
   },
-  OwnerRow { name: "credential", owner: "infra/core", hint: "Use `charliebot_core::config::CREDENTIAL_KEY`." },
-  OwnerRow { name: "api_key", owner: "infra/core", hint: "Use `charliebot_core::credentials::API_KEY_FIELD`." },
+  OwnerRow {
+    name: "credential",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::config::CREDENTIAL_KEY`.",
+  },
+  OwnerRow {
+    name: "api_key",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::credentials::API_KEY_FIELD`.",
+  },
   OwnerRow {
     name: "access_key",
     owner: "infra/core",
@@ -1821,7 +2125,11 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     owner: "features/cron",
     hint: "Use `charliebot_cron::SEQUENCE_KIND`, the `sequence_ref.kind` of a cron task's step run.",
   },
-  OwnerRow { name: "systemd-run", owner: "infra/core", hint: "Use `charliebot_core::systemd::RUN_BINARY`." },
+  OwnerRow {
+    name: "systemd-run",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::systemd::RUN_BINARY`.",
+  },
   OwnerRow {
     name: "projects",
     owner: "backends/all",
@@ -1832,14 +2140,22 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     owner: "infra/core",
     hint: "Use `charliebot_core::proc_identity::read_cmdline` to read it and `CMDLINE_FIELD` to name it.",
   },
-  OwnerRow { name: "/host-auth", owner: "infra/compat", hint: "Use `charliebot_compat::host_auth_page::PAGE_PATH`." },
+  OwnerRow {
+    name: "/host-auth",
+    owner: "infra/compat",
+    hint: "Use `charliebot_compat::host_auth_page::PAGE_PATH`.",
+  },
   OwnerRow {
     name: "foreground-guard",
     owner: "runtime/agents",
     hint: "Use `charliebot_agents::foreground::call::GUARD_SUBCOMMAND`; the guard unit's spawn and the CLI's dispatch \
            read it.",
   },
-  OwnerRow { name: "separator", owner: "infra/core", hint: "Use `charliebot_core::event_types::SEPARATOR_ROLE`." },
+  OwnerRow {
+    name: "separator",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::event_types::SEPARATOR_ROLE`.",
+  },
   OwnerRow {
     name: "scheduler",
     owner: "runtime/services",
@@ -1958,29 +2274,36 @@ const EXTERNAL_EVENT_NAMES: [&str; 16] = [
 /// Each name is owned by `infra/core`, so a new const there is protected with no table edit.
 /// A value without `_` stays unprotected: it is a single word with other meanings in the same code.
 fn event_name_rows(workspace: &'static Workspace) -> Vec<OwnerRow> {
-  const EVENT_NAME_HINT: &str = "Reference the const in `charliebot_core::event_types` that holds this name.";
-  let krate = workspace
-    .crates
-    .iter()
-    .find(|item| item.key() == "infra/core")
-    .unwrap_or_else(|| panic!("infra/core holds the event names; the owner rule has no owner without it"));
+  const EVENT_NAME_HINT: &str =
+    "Reference the const in `charliebot_core::event_types` that holds this name.";
+  let krate =
+    workspace.crates.iter().find(|item| item.key() == "infra/core").unwrap_or_else(|| {
+      panic!("infra/core holds the event names; the owner rule has no owner without it")
+    });
   let module = krate
     .targets
     .iter()
     .flat_map(|target| target.modules.values())
     .find(|module| module.file.ends_with("event_types.rs"))
-    .unwrap_or_else(|| panic!("infra/core holds event_types.rs; the owner rule has no owner without it"));
+    .unwrap_or_else(|| {
+      panic!("infra/core holds event_types.rs; the owner rule has no owner without it")
+    });
   let mut names: Vec<&str> = module
     .literals
     .iter()
     .map(|literal| literal.value.as_str())
     .filter(|value| {
-      !value.contains(char::is_whitespace) && value.contains('_') && !EXTERNAL_EVENT_NAMES.contains(value)
+      !value.contains(char::is_whitespace)
+        && value.contains('_')
+        && !EXTERNAL_EVENT_NAMES.contains(value)
     })
     .collect();
   names.sort_unstable();
   names.dedup();
-  names.into_iter().map(|name| OwnerRow { name, owner: "infra/core", hint: EVENT_NAME_HINT }).collect()
+  names
+    .into_iter()
+    .map(|name| OwnerRow { name, owner: "infra/core", hint: EVENT_NAME_HINT })
+    .collect()
 }
 
 /// A class of names that one crate must hold. A production literal that `name_of` maps to a name counts toward the
@@ -2050,7 +2373,9 @@ fn production_sites(workspace: &Workspace, keep: fn(&str) -> bool) -> Vec<Site> 
     }
   }
   sites.sort_by(|left, right| (&left.file, left.line).cmp(&(&right.file, right.line)));
-  sites.dedup_by(|left, right| left.file == right.file && left.line == right.line && left.value == right.value);
+  sites.dedup_by(|left, right| {
+    left.file == right.file && left.line == right.line && left.value == right.value
+  });
   sites
 }
 
@@ -2072,24 +2397,31 @@ fn spells(site: &Site, name: &str) -> bool {
   if name.bytes().any(|byte| byte.is_ascii_uppercase()) || name.contains('-') {
     return site.value == name;
   }
-  let relative = site.value.contains('/') && !site.value.starts_with('/') && !site.value.contains("://");
-  (site.path_arg && site.value == name) || (relative && site.value.split('/').any(|segment| segment == name))
+  let relative =
+    site.value.contains('/') && !site.value.starts_with('/') && !site.value.contains("://");
+  (site.path_arg && site.value == name)
+    || (relative && site.value.split('/').any(|segment| segment == name))
 }
 
 /// The `CHARLIEBOT_[A-Z0-9_]+` name a literal spells, whole or before its first `=`.
 fn environment_name(site: &Site) -> Option<String> {
   let name = site.value.split_once('=').map_or(site.value.as_str(), |(name, _)| name);
   let suffix = name.strip_prefix("CHARLIEBOT_")?;
-  let spelled =
-    !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_');
+  let spelled = !suffix.is_empty()
+    && suffix
+      .bytes()
+      .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_');
   spelled.then(|| name.to_string())
 }
 
 /// The package label a literal spells: `backends.` or `features.` followed by a lowercase name.
 fn package_label_name(site: &Site) -> Option<String> {
-  let suffix = site.value.strip_prefix("backends.").or_else(|| site.value.strip_prefix("features."))?;
-  let spelled =
-    !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_');
+  let suffix =
+    site.value.strip_prefix("backends.").or_else(|| site.value.strip_prefix("features."))?;
+  let spelled = !suffix.is_empty()
+    && suffix
+      .bytes()
+      .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_');
   spelled.then(|| site.value.clone())
 }
 
@@ -2127,7 +2459,11 @@ fn parameters_as_empty(path: &str) -> String {
 /// in two or more crates. Path and segment names use `spells`. Plain config keys and detail sentences use exact
 /// literal matching. The name rules read each production literal that holds no whitespace, and the phrase table
 /// reads the sentences, which the name rules treat as prose.
-fn owner_failures(workspace: &Workspace, rows: &[OwnerRow], classes: &[SpellingClass]) -> Vec<String> {
+fn owner_failures(
+  workspace: &Workspace,
+  rows: &[OwnerRow],
+  classes: &[SpellingClass],
+) -> Vec<String> {
   let sites = production_sites(workspace, |value| !value.contains(char::is_whitespace));
   let phrases = production_sites(workspace, |value| value.contains(char::is_whitespace));
   let mut failures = owner_row_failures(&sites, rows, spells);
@@ -2151,7 +2487,11 @@ fn owner_failures(workspace: &Workspace, rows: &[OwnerRow], classes: &[SpellingC
   failures
 }
 
-fn owner_row_failures(sites: &[Site], rows: &[OwnerRow], name_matches: fn(&Site, &str) -> bool) -> Vec<String> {
+fn owner_row_failures(
+  sites: &[Site],
+  rows: &[OwnerRow],
+  name_matches: fn(&Site, &str) -> bool,
+) -> Vec<String> {
   let mut failures = Vec::new();
   for row in rows {
     let outside: Vec<&Site> =
@@ -2310,7 +2650,9 @@ impl FunctionRecord {
 
   /// The callee path of a call, recorded when the path ends in a process-environment writer.
   fn note_environment_write(&mut self, path: &[String], line: usize) {
-    if let Some(writer) = path.last().filter(|writer| ENVIRONMENT_WRITERS.contains(&writer.as_str())) {
+    if let Some(writer) =
+      path.last().filter(|writer| ENVIRONMENT_WRITERS.contains(&writer.as_str()))
+    {
       self.environment_writes.push(EnvironmentWrite { writer: writer.clone(), line });
     }
   }
@@ -2545,7 +2887,8 @@ fn pool_member_failures(workspace: &Workspace) -> Vec<String> {
           if shows_pool_member(function) {
             continue;
           }
-          if item.key() != "runtime/store" && POOL_MEMBER_RAW_RECORDS.iter().any(|name| function.calls.contains(*name))
+          if item.key() != "runtime/store"
+            && POOL_MEMBER_RAW_RECORDS.iter().any(|name| function.calls.contains(*name))
           {
             failures.insert(format!(
               "{file}:{}: `{}` serializes a session record without a pool member filter. Show the record through \
@@ -2597,12 +2940,17 @@ fn format_failure(file: &str, function: &FunctionRecord, row: &FormatRow) -> Str
     (false, true) => "decodes",
     (true, false) => "encodes",
     (false, false) => "decodes and encodes",
-    (true, true) => unreachable!("a function fails the format rule only when it makes a codec call"),
+    (true, true) => {
+      unreachable!("a function fails the format rule only when it makes a codec call")
+    }
   };
   let calls: BTreeSet<&String> = function.decodes.union(&function.encodes).collect();
   let calls: Vec<String> = calls.into_iter().map(|call| format!("`{call}`")).collect();
   let calls = calls.join(", ");
-  format!("{file}:{}: `{}` {verb} the {} itself ({calls}). {}", function.line, function.name, row.kind, row.hint)
+  format!(
+    "{file}:{}: `{}` {verb} the {} itself ({calls}). {}",
+    function.line, function.name, row.kind, row.hint
+  )
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -2610,7 +2958,8 @@ fn format_failure(file: &str, function: &FunctionRecord, row: &FormatRow) -> Str
 
 /// The process-environment writers. A production call whose callee path ends in one of these names changes the
 /// environment, and so does a production `use` that imports one.
-const ENVIRONMENT_WRITERS: [&str; 6] = ["set_var", "remove_var", "setenv", "unsetenv", "putenv", "clearenv"];
+const ENVIRONMENT_WRITERS: [&str; 6] =
+  ["set_var", "remove_var", "setenv", "unsetenv", "putenv", "clearenv"];
 
 /// The one file whose production code may change the process environment.
 const ENVIRONMENT_OWNER: &str = "runtime/agents/src/agent_environment.rs";
@@ -2724,7 +3073,9 @@ impl<'ast> Visit<'ast> for GlobalStateCollector {
     flatten_use(&node.tree, &mut Vec::new(), &mut flattened);
     for item in flattened {
       let FlatUse::Name { path, .. } = item else { continue };
-      if let Some(writer) = path.last().filter(|writer| ENVIRONMENT_WRITERS.contains(&writer.as_str())) {
+      if let Some(writer) =
+        path.last().filter(|writer| ENVIRONMENT_WRITERS.contains(&writer.as_str()))
+      {
         self.environment_uses.push(EnvironmentUse { writer: writer.clone(), line });
       }
     }
@@ -2746,7 +3097,11 @@ fn collect_macro_statics(tokens: TokenStream, statics: &mut Vec<StaticRecord>) {
       TokenTree::Group(group) => collect_macro_statics(group.stream(), statics),
       TokenTree::Ident(ident) if ident == "static" && has_visibility_before(&trees, index) => {
         if let Some(TokenTree::Ident(name)) = trees.get(index + 1) {
-          statics.push(StaticRecord { name: name.to_string(), line: ident.span().start().line, has_visibility: true });
+          statics.push(StaticRecord {
+            name: name.to_string(),
+            line: ident.span().start().line,
+            has_visibility: true,
+          });
         }
       }
       TokenTree::Ident(_) | TokenTree::Punct(_) | TokenTree::Literal(_) => {}
@@ -2883,7 +3238,11 @@ struct EmbeddedFile {
 
 /// The lines of `text` that hold a letter from `UI_TEXT_RANGES`, each with its 1-based number.
 fn ui_text_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
-  text.lines().enumerate().filter(|(_, line)| line.chars().any(is_ui_text)).map(|(index, line)| (index + 1, line))
+  text
+    .lines()
+    .enumerate()
+    .filter(|(_, line)| line.chars().any(is_ui_text))
+    .map(|(index, line)| (index + 1, line))
 }
 
 /// The hits of one tracked file read as UTF-8, or `None` when its bytes are not UTF-8. The web surface reads every
@@ -2940,7 +3299,11 @@ fn rust_surface(repo: &Path, workspace: &Workspace) -> (UiSurface, Vec<EmbeddedF
         }
         for literal in &module.literals {
           for (_, line) in ui_text_lines(&literal.value) {
-            surface.hits.push(UiHit { file: file.clone(), line: literal.line, text: line.trim().to_string() });
+            surface.hits.push(UiHit {
+              file: file.clone(),
+              line: literal.line,
+              text: line.trim().to_string(),
+            });
           }
         }
         let directory = module.file.parent().expect("a source file has a parent directory");
@@ -2954,7 +3317,8 @@ fn rust_surface(repo: &Path, workspace: &Workspace) -> (UiSurface, Vec<EmbeddedF
   surface.files_read = read.len();
   surface.hits.sort();
   surface.hits.dedup();
-  let embedded = embedded.into_iter().map(|(file, declared_at)| EmbeddedFile { file, declared_at }).collect();
+  let embedded =
+    embedded.into_iter().map(|(file, declared_at)| EmbeddedFile { file, declared_at }).collect();
   (surface, embedded)
 }
 
@@ -2964,7 +3328,10 @@ fn embedded_surface(repo: &Path, embedded: &[EmbeddedFile]) -> UiSurface {
   let mut surface = UiSurface { name: "embedded", files_read: embedded.len(), hits: Vec::new() };
   for file in embedded {
     let hits = text_file_hits(repo, &file.file).unwrap_or_else(|| {
-      panic!("read {} as UTF-8 text: a file include_str! embeds is UTF-8", repo.join(&file.file).display())
+      panic!(
+        "read {} as UTF-8 text: a file include_str! embeds is UTF-8",
+        repo.join(&file.file).display()
+      )
     });
     surface.hits.extend(hits);
   }
@@ -2974,8 +3341,10 @@ fn embedded_surface(repo: &Path, embedded: &[EmbeddedFile]) -> UiSurface {
 /// The path globs of the Integration entries whose `rust` filter selects the structure test binary.
 fn structure_selection(repo: &Path) -> Vec<String> {
   let path = repo.join(INTEGRATION_PATHS);
-  let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-  let document: toml::Table = toml::from_str(&text).unwrap_or_else(|error| panic!("parse {}: {error}", path.display()));
+  let text =
+    fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+  let document: toml::Table =
+    toml::from_str(&text).unwrap_or_else(|error| panic!("parse {}: {error}", path.display()));
   let entries = document
     .get("entry")
     .and_then(toml::Value::as_array)
@@ -2988,7 +3357,8 @@ fn structure_selection(repo: &Path) -> Vec<String> {
       continue;
     }
     let paths = entry.get("paths").and_then(toml::Value::as_array).expect("an entry holds paths");
-    globs.extend(paths.iter().map(|glob| glob.as_str().expect("a path glob is a string").to_string()));
+    globs
+      .extend(paths.iter().map(|glob| glob.as_str().expect("a path glob is a string").to_string()));
   }
   globs
 }
@@ -2996,7 +3366,9 @@ fn structure_selection(repo: &Path) -> Vec<String> {
 /// Whether one of `globs` selects `file`. A `*` stays within one path component, and a `**` crosses them.
 fn selects(globs: &[String], file: &str) -> bool {
   let options = glob::MatchOptions { require_literal_separator: true, ..glob::MatchOptions::new() };
-  globs.iter().any(|glob| glob::Pattern::new(glob).expect("a path glob parses").matches_with(file, options))
+  globs
+    .iter()
+    .any(|glob| glob::Pattern::new(glob).expect("a path glob parses").matches_with(file, options))
 }
 
 /// The product-UI failures: a surface that read no file, an embedded file outside `selection`, an exemption whose
@@ -3009,11 +3381,13 @@ fn judge_product_ui(
 ) -> Vec<String> {
   let mut failures = Vec::new();
   if selection.is_empty() {
-    failures.push(format!("no Integration entry in {INTEGRATION_PATHS} selects {STRUCTURE_BINARY}"));
+    failures
+      .push(format!("no Integration entry in {INTEGRATION_PATHS} selects {STRUCTURE_BINARY}"));
   }
   for surface in surfaces {
     if surface.files_read == 0 {
-      failures.push(format!("the {} surface read no files, so its scan proves nothing", surface.name));
+      failures
+        .push(format!("the {} surface read no files, so its scan proves nothing", surface.name));
     }
   }
   for file in embedded {
@@ -3045,7 +3419,9 @@ fn judge_product_ui(
   if !flagged.is_empty() {
     let rows: Vec<String> = flagged
       .iter()
-      .map(|((file, line), texts)| format!("{file}:{line}: {}", texts.iter().copied().collect::<Vec<_>>().join(" | ")))
+      .map(|((file, line), texts)| {
+        format!("{file}:{line}: {}", texts.iter().copied().collect::<Vec<_>>().join(" | "))
+      })
       .collect();
     failures.push(format!(
       "{} lines outside the exemption table carry Han, kana or Hangul letters\n{}",
@@ -3174,8 +3550,16 @@ pub fn filtered_row(backends: &BackendsConfig, member: &str) -> Value {
   );
   let failures = pool_member_failures(&load_workspace(root));
   assert_eq!(failures.len(), 2, "{}", failures.join("\n"));
-  assert!(failures[0].starts_with("crates/features/responder/src/lib.rs:1: `unfiltered_record`"), "{}", failures[0]);
-  assert!(failures[1].starts_with("crates/features/responder/src/lib.rs:9: `unfiltered_row`"), "{}", failures[1]);
+  assert!(
+    failures[0].starts_with("crates/features/responder/src/lib.rs:1: `unfiltered_record`"),
+    "{}",
+    failures[0]
+  );
+  assert!(
+    failures[1].starts_with("crates/features/responder/src/lib.rs:9: `unfiltered_row`"),
+    "{}",
+    failures[1]
+  );
 }
 
 #[test]
@@ -3199,7 +3583,8 @@ fn product_ui_strings_hold_no_han_kana_or_hangul() {
 fn write_tree<S: AsRef<str>>(root: &Path, files: &[(S, String)]) {
   for (relative, content) in files {
     let path = root.join(relative.as_ref());
-    fs::create_dir_all(path.parent().expect("a source file has a parent directory")).expect("create a directory");
+    fs::create_dir_all(path.parent().expect("a source file has a parent directory"))
+      .expect("create a directory");
     fs::write(&path, content).expect("write a file");
   }
 }
@@ -3253,7 +3638,8 @@ fn the_checks_find_each_break() {
     "crates/runtime/mystery",
     "crates/misc/loose",
   ];
-  let mut groups_files: Vec<(String, String)> = vec![("Cargo.toml".to_string(), workspace_manifest(&groups_members))];
+  let mut groups_files: Vec<(String, String)> =
+    vec![("Cargo.toml".to_string(), workspace_manifest(&groups_members))];
   for member in groups_members {
     groups_files.push((format!("{member}/src/lib.rs"), String::new()));
   }
@@ -3261,7 +3647,10 @@ fn the_checks_find_each_break() {
     [
       ("crates/features/alpha/Cargo.toml", crate_manifest("alpha", &[("beta", "../beta")], &[])),
       ("crates/features/beta/Cargo.toml", crate_manifest("beta", &[], &[])),
-      ("crates/runtime/store/Cargo.toml", crate_manifest("store-crate", &[("triggers-crate", "../triggers")], &[])),
+      (
+        "crates/runtime/store/Cargo.toml",
+        crate_manifest("store-crate", &[("triggers-crate", "../triggers")], &[]),
+      ),
       ("crates/runtime/services/Cargo.toml", crate_manifest("registry-crate", &[], &[])),
       ("crates/runtime/backend_check/Cargo.toml", crate_manifest("backend-check-crate", &[], &[])),
       ("crates/runtime/agents/Cargo.toml", crate_manifest("agents-crate", &[], &[])),
@@ -3372,7 +3761,8 @@ fn the_checks_find_each_break() {
   ));
   files.push((
     "crates/infra/reexport_only/src/b.rs",
-    "use crate::a::SOMETHING;\n\npub struct Thing;\n\npub fn touch() {\n  let _ = SOMETHING;\n}\n".to_string(),
+    "use crate::a::SOMETHING;\n\npub struct Thing;\n\npub fn touch() {\n  let _ = SOMETHING;\n}\n"
+      .to_string(),
   ));
   files.push(("crates/features/path_outer/Cargo.toml", crate_manifest("path-outer", &[], &[])));
   files.push((
@@ -3382,13 +3772,17 @@ fn the_checks_find_each_break() {
   ));
   files.push(("crates/features/path_inner/Cargo.toml", crate_manifest("path-inner", &[], &[])));
   files.push(("crates/features/path_inner/src/lib.rs", String::new()));
-  files.push(("crates/features/path_inner/src/shared.rs", "pub const VALUE: u32 = 7;\n".to_string()));
+  files
+    .push(("crates/features/path_inner/src/shared.rs", "pub const VALUE: u32 = 7;\n".to_string()));
   files.push((
     "crates/features/dev_dep/Cargo.toml",
     crate_manifest("dev-dep", &[], &[("another-feature", "../another_feature")]),
   ));
   files.push(("crates/features/dev_dep/src/lib.rs", String::new()));
-  files.push(("crates/features/another_feature/Cargo.toml", crate_manifest("another-feature", &[], &[])));
+  files.push((
+    "crates/features/another_feature/Cargo.toml",
+    crate_manifest("another-feature", &[], &[]),
+  ));
   files.push(("crates/features/another_feature/src/lib.rs", String::new()));
   write_tree(modules_root, &files);
   let modules = load_workspace(modules_root);
@@ -3427,7 +3821,10 @@ fn the_checks_find_each_break() {
     ),
     "case 8: a cycle through a path inside a macro call"
   );
-  assert!(cycle_of(&cycles, "reexport-only").is_none(), "case 9: a module that only re-exports adds no cycle");
+  assert!(
+    cycle_of(&cycles, "reexport-only").is_none(),
+    "case 9: a module that only re-exports adds no cycle"
+  );
   assert_eq!(
     modules.path_failures,
     vec![
@@ -3438,7 +3835,9 @@ fn the_checks_find_each_break() {
     "case 10: a production #[path] that names a file in another crate"
   );
   assert!(
-    !direction_failures(&modules).iter().any(|failure| failure.contains("crates/features/dev_dep/Cargo.toml")),
+    !direction_failures(&modules)
+      .iter()
+      .any(|failure| failure.contains("crates/features/dev_dep/Cargo.toml")),
     "case 11: a dev-dependency across groups passes"
   );
 }
@@ -3544,10 +3943,20 @@ mod tests {
   write_tree(
     owner_root,
     &[
-      ("Cargo.toml", workspace_manifest(&["crates/infra/owner", "crates/features/writer", "crates/features/reader"])),
+      (
+        "Cargo.toml",
+        workspace_manifest(&[
+          "crates/infra/owner",
+          "crates/features/writer",
+          "crates/features/reader",
+        ]),
+      ),
       ("crates/infra/owner/Cargo.toml", crate_manifest("owner-crate", &[], &[])),
       ("crates/infra/owner/src/lib.rs", owner_lib.to_string()),
-      ("crates/features/writer/Cargo.toml", crate_manifest("writer", &[("owner-crate", "../../infra/owner")], &[])),
+      (
+        "crates/features/writer/Cargo.toml",
+        crate_manifest("writer", &[("owner-crate", "../../infra/owner")], &[]),
+      ),
       ("crates/features/writer/src/lib.rs", writer_lib.to_string()),
       ("crates/features/writer/tests/fixture.rs", writer_fixture.to_string()),
       ("crates/features/reader/Cargo.toml", crate_manifest("reader", &[], &[])),
@@ -3556,7 +3965,11 @@ mod tests {
   );
   let workspace = load_workspace(owner_root);
   let rows = [
-    OwnerRow { name: "chat_events.jsonl", owner: "infra/owner", hint: "Use `owner_crate::EVENTS_FILE`." },
+    OwnerRow {
+      name: "chat_events.jsonl",
+      owner: "infra/owner",
+      hint: "Use `owner_crate::EVENTS_FILE`.",
+    },
     OwnerRow { name: "sessions", owner: "infra/owner", hint: "Use `owner_crate::SESSIONS`." },
     OwnerRow { name: "events.jsonl", owner: "infra/owner", hint: "Use `owner_crate::RUN_EVENTS`." },
   ];
@@ -3613,7 +4026,14 @@ fn the_route_rule_finds_each_break() {
   write_tree(
     root,
     &[
-      ("Cargo.toml", workspace_manifest(&["crates/infra/owner", "crates/features/writer", "crates/features/reader"])),
+      (
+        "Cargo.toml",
+        workspace_manifest(&[
+          "crates/infra/owner",
+          "crates/features/writer",
+          "crates/features/reader",
+        ]),
+      ),
       ("crates/infra/owner/Cargo.toml", crate_manifest("owner-crate", &[], &[])),
       ("crates/infra/owner/src/lib.rs", owner_lib.to_string()),
       ("crates/features/writer/Cargo.toml", crate_manifest("writer", &[], &[])),
@@ -3658,7 +4078,14 @@ pub const SPELLED_FEATURE: &str = "features.widget";
   write_tree(
     root,
     &[
-      ("Cargo.toml", workspace_manifest(&["crates/backends/thing", "crates/features/widget", "crates/app/composer"])),
+      (
+        "Cargo.toml",
+        workspace_manifest(&[
+          "crates/backends/thing",
+          "crates/features/widget",
+          "crates/app/composer",
+        ]),
+      ),
       ("crates/backends/thing/Cargo.toml", crate_manifest("thing-crate", &[], &[])),
       ("crates/backends/thing/src/lib.rs", backend_lib.to_string()),
       ("crates/features/widget/Cargo.toml", crate_manifest("widget-crate", &[], &[])),
@@ -3760,7 +4187,10 @@ fn a_plain_config_key_owner_name_matches_an_exact_literal_only() {
     &[
       ("Cargo.toml", workspace_manifest(&["crates/infra/core", "crates/features/writer"])),
       ("crates/infra/core/Cargo.toml", crate_manifest("core-crate", &[], &[])),
-      ("crates/infra/core/src/lib.rs", "pub const CREDENTIAL_KEY: &str = \"credential\";\n".to_string()),
+      (
+        "crates/infra/core/src/lib.rs",
+        "pub const CREDENTIAL_KEY: &str = \"credential\";\n".to_string(),
+      ),
       ("crates/features/writer/Cargo.toml", crate_manifest("writer", &[], &[])),
       (
         "crates/features/writer/src/lib.rs",
@@ -3795,7 +4225,10 @@ fn a_camel_case_owner_name_matches_an_exact_literal_only() {
     &[
       ("Cargo.toml", workspace_manifest(&["crates/infra/owner", "crates/features/writer"])),
       ("crates/infra/owner/Cargo.toml", crate_manifest("owner-crate", &[], &[])),
-      ("crates/infra/owner/src/lib.rs", "pub const HOOK_EVENT: &str = \"PreToolUse\";\n".to_string()),
+      (
+        "crates/infra/owner/src/lib.rs",
+        "pub const HOOK_EVENT: &str = \"PreToolUse\";\n".to_string(),
+      ),
       ("crates/features/writer/Cargo.toml", crate_manifest("writer", &[], &[])),
       (
         "crates/features/writer/src/lib.rs",
@@ -3806,7 +4239,8 @@ fn a_camel_case_owner_name_matches_an_exact_literal_only() {
     ],
   );
   let workspace = load_workspace(root);
-  let rows = [OwnerRow { name: "PreToolUse", owner: "infra/owner", hint: "Use `owner_crate::HOOK_EVENT`." }];
+  let rows =
+    [OwnerRow { name: "PreToolUse", owner: "infra/owner", hint: "Use `owner_crate::HOOK_EVENT`." }];
 
   assert_eq!(
     owner_failures(&workspace, &rows, &[]),
@@ -3831,7 +4265,10 @@ fn a_hyphenated_owner_name_matches_an_exact_literal_only() {
     &[
       ("Cargo.toml", workspace_manifest(&["crates/infra/owner", "crates/features/writer"])),
       ("crates/infra/owner/Cargo.toml", crate_manifest("owner-crate", &[], &[])),
-      ("crates/infra/owner/src/lib.rs", "pub const CATEGORY: &str = \"claude-transcripts\";\n".to_string()),
+      (
+        "crates/infra/owner/src/lib.rs",
+        "pub const CATEGORY: &str = \"claude-transcripts\";\n".to_string(),
+      ),
       ("crates/features/writer/Cargo.toml", crate_manifest("writer", &[], &[])),
       (
         "crates/features/writer/src/lib.rs",
@@ -3842,7 +4279,11 @@ fn a_hyphenated_owner_name_matches_an_exact_literal_only() {
     ],
   );
   let workspace = load_workspace(root);
-  let rows = [OwnerRow { name: "claude-transcripts", owner: "infra/owner", hint: "Use `owner_crate::CATEGORY`." }];
+  let rows = [OwnerRow {
+    name: "claude-transcripts",
+    owner: "infra/owner",
+    hint: "Use `owner_crate::CATEGORY`.",
+  }];
 
   assert_eq!(
     owner_failures(&workspace, &rows, &[]),
@@ -3991,14 +4432,30 @@ fn test_write() {
   assert_eq!(
     global_state_failures(&workspace),
     vec![
-      format!("{file}:5: `SHARED` is a production `static` with a visibility modifier. {PRIVATE_STATIC_HINT}"),
-      format!("{file}:7: `PLAIN` is a production `static` with a visibility modifier. {PRIVATE_STATIC_HINT}"),
-      format!("{file}:9: `SUPER` is a production `static` with a visibility modifier. {PRIVATE_STATIC_HINT}"),
-      format!("{file}:11: `IN_CRATE` is a production `static` with a visibility modifier. {PRIVATE_STATIC_HINT}"),
-      format!("{file}:16: `STEPS` is a production `static` with a visibility modifier. {PRIVATE_STATIC_HINT}"),
-      format!("{file}:20: `write_std` calls the process-environment writer `set_var`. {OWNED_ENVIRONMENT_HINT}"),
-      format!("{file}:24: `write_libc` calls the process-environment writer `setenv`. {OWNED_ENVIRONMENT_HINT}"),
-      format!("{file}:27: a `use` imports the process-environment writer `set_var`. {OWNED_ENVIRONMENT_HINT}"),
+      format!(
+        "{file}:5: `SHARED` is a production `static` with a visibility modifier. {PRIVATE_STATIC_HINT}"
+      ),
+      format!(
+        "{file}:7: `PLAIN` is a production `static` with a visibility modifier. {PRIVATE_STATIC_HINT}"
+      ),
+      format!(
+        "{file}:9: `SUPER` is a production `static` with a visibility modifier. {PRIVATE_STATIC_HINT}"
+      ),
+      format!(
+        "{file}:11: `IN_CRATE` is a production `static` with a visibility modifier. {PRIVATE_STATIC_HINT}"
+      ),
+      format!(
+        "{file}:16: `STEPS` is a production `static` with a visibility modifier. {PRIVATE_STATIC_HINT}"
+      ),
+      format!(
+        "{file}:20: `write_std` calls the process-environment writer `set_var`. {OWNED_ENVIRONMENT_HINT}"
+      ),
+      format!(
+        "{file}:24: `write_libc` calls the process-environment writer `setenv`. {OWNED_ENVIRONMENT_HINT}"
+      ),
+      format!(
+        "{file}:27: a `use` imports the process-environment writer `set_var`. {OWNED_ENVIRONMENT_HINT}"
+      ),
     ],
     "the global-state rule fails each public static and each environment write, and passes a private static and a \
      cfg(test) function"
@@ -4022,7 +4479,8 @@ fn the_product_ui_rule_finds_each_break() {
       declared_at: "rust/crates/a/src/lib.rs:4".to_string(),
     },
   ];
-  let hit = |file: &str, line| UiHit { file: file.to_string(), line, text: "\"每日\"".to_string() };
+  let hit =
+    |file: &str, line| UiHit { file: file.to_string(), line, text: "\"每日\"".to_string() };
   let exemption = UiTextExemption { file: "rust/crates/b/src/text.rs", reason: "synthetic" };
   let surfaces = [
     UiSurface { name: "web", files_read: 1, hits: Vec::new() },
@@ -4039,7 +4497,9 @@ fn the_product_ui_rule_finds_each_break() {
   // The embedded page is outside the selection, the part is inside it, the Han line in lib.rs is flagged, the
   // exempt hit passes, and the exemption holds a live hit.
   assert_eq!(failures.len(), 2, "{}", failures.join("\n"));
-  assert!(failures[0].starts_with("rust/crates/a/src/page.html (embedded at rust/crates/a/src/lib.rs:3)"));
+  assert!(
+    failures[0].starts_with("rust/crates/a/src/page.html (embedded at rust/crates/a/src/lib.rs:3)")
+  );
   assert_eq!(
     failures[1],
     "1 lines outside the exemption table carry Han, kana or Hangul letters\nrust/crates/a/src/lib.rs:2: \"每日\""
@@ -4240,7 +4700,12 @@ fn path_segments(path: &syn::Path) -> Vec<String> {
 }
 
 /// The scan for every `crate::`, `super::` and `self::` sequence in a macro call's tokens. Syn expands no macro.
-fn scan_tokens(tokens: &TokenStream, line: usize, paths: &mut Vec<PathRecord>, idents: &mut BTreeSet<String>) {
+fn scan_tokens(
+  tokens: &TokenStream,
+  line: usize,
+  paths: &mut Vec<PathRecord>,
+  idents: &mut BTreeSet<String>,
+) {
   let trees: Vec<TokenTree> = tokens.clone().into_iter().collect();
   let mut index = 0;
   while index < trees.len() {
@@ -4248,8 +4713,8 @@ fn scan_tokens(tokens: &TokenStream, line: usize, paths: &mut Vec<PathRecord>, i
       TokenTree::Ident(ident) => {
         let text = ident.to_string();
         idents.insert(text.clone());
-        let dollar_prefixed =
-          index > 0 && matches!(&trees[index - 1], TokenTree::Punct(punct) if punct.as_char() == '$');
+        let dollar_prefixed = index > 0
+          && matches!(&trees[index - 1], TokenTree::Punct(punct) if punct.as_char() == '$');
         if !dollar_prefixed && matches!(text.as_str(), "crate" | "super" | "self") {
           let mut segs = vec![text];
           let mut cursor = index + 1;
@@ -4321,7 +4786,9 @@ fn production_literals(items: &[Item]) -> (Vec<Literal>, Vec<Embed>) {
 }
 
 /// The start positions of the string literals among `args`.
-fn literal_positions<'a>(args: impl Iterator<Item = &'a Expr> + 'a) -> impl Iterator<Item = (usize, usize)> + 'a {
+fn literal_positions<'a>(
+  args: impl Iterator<Item = &'a Expr> + 'a,
+) -> impl Iterator<Item = (usize, usize)> + 'a {
   args.filter_map(|arg| match arg {
     Expr::Lit(ExprLit { lit: Lit::Str(value), .. }) => {
       let start = value.span().start();
@@ -4400,7 +4867,8 @@ impl<'ast> Visit<'ast> for LiteralCollector {
     // Syn does not parse a macro call's tokens, so their literals are read from the tokens.
     collect_token_literals(node.tokens.clone(), &mut self.literals);
     if node.path.segments.last().is_some_and(|segment| segment.ident == "include_str") {
-      let path: LitStr = syn::parse2(node.tokens.clone()).expect("include_str! takes one string literal");
+      let path: LitStr =
+        syn::parse2(node.tokens.clone()).expect("include_str! takes one string literal");
       self.embeds.push(Embed { path: path.value(), line: path.span().start().line });
     }
   }
@@ -4438,7 +4906,8 @@ fn collect_token_literals(tokens: TokenStream, literals: &mut Vec<Literal>) {
     match tree {
       TokenTree::Group(group) => collect_token_literals(group.stream(), literals),
       TokenTree::Literal(literal) => {
-        let parsed: Lit = syn::parse_str(&literal.to_string()).expect("a literal token parses as a syn literal");
+        let parsed: Lit =
+          syn::parse_str(&literal.to_string()).expect("a literal token parses as a syn literal");
         if let Lit::Str(value) = parsed {
           literals.push(Literal {
             value: value.value(),
@@ -4456,7 +4925,9 @@ fn collect_token_literals(tokens: TokenStream, literals: &mut Vec<Literal>) {
 /// Whether a callee is `Path::new` or `PathBuf::from`, by its last two segments.
 fn is_path_constructor(path: &syn::Path) -> bool {
   match path_segments(path).as_slice() {
-    [.., owner, function] => matches!((owner.as_str(), function.as_str()), ("Path", "new") | ("PathBuf", "from")),
+    [.., owner, function] => {
+      matches!((owner.as_str(), function.as_str()), ("Path", "new") | ("PathBuf", "from"))
+    }
     [] | [_] => false,
   }
 }

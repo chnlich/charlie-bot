@@ -64,7 +64,8 @@ impl GuardStartStreak {
     };
     streak.last = now;
     streak.failures += 1;
-    let alert = (!streak.alerted && streak.failures >= ALERT_AFTER_FAILURES).then_some(streak.failures);
+    let alert =
+      (!streak.alerted && streak.failures >= ALERT_AFTER_FAILURES).then_some(streak.failures);
     streak.alerted |= alert.is_some();
     *open = Some(streak);
     alert
@@ -103,7 +104,10 @@ fn alert_text(failures: u32, error: &str) -> String {
 
 /// The guard start failure route under the internal API path.
 pub fn routes(features: &Arc<FeatureContext>) -> Router {
-  let state = Arc::new(GuardStartRoute { features: Arc::clone(features), streak: GuardStartStreak::default() });
+  let state = Arc::new(GuardStartRoute {
+    features: Arc::clone(features),
+    streak: GuardStartStreak::default(),
+  });
   Router::new().route(GUARD_START_FAILURE_PATH, post_only(post_failure)).with_state(state)
 }
 
@@ -115,7 +119,10 @@ pub fn matches(path: &str) -> bool {
 /// `POST /api/internal/foreground-guard-start-failure`: count one reported failure. When the failure opens a streak's
 /// alert and `enable_foreground_guard_alert` is on, write the log line and DM the host owner. Answers `{"ok": true}`
 /// either way.
-async fn post_failure(State(route): State<Arc<GuardStartRoute>>, request: Request<Body>) -> Response {
+async fn post_failure(
+  State(route): State<Arc<GuardStartRoute>>,
+  request: Request<Body>,
+) -> Response {
   let (parts, stream) = request.into_parts();
   let json = match extract::read_json(&parts.headers, stream).await {
     Ok(json) => json,
@@ -149,7 +156,8 @@ mod tests {
   fn the_third_failure_of_a_streak_opens_its_one_alert() {
     let streak = GuardStartStreak::default();
     let start = Instant::now();
-    let alerts: Vec<Option<u32>> = (0..5).map(|step| streak.record(start + Duration::from_secs(step))).collect();
+    let alerts: Vec<Option<u32>> =
+      (0..5).map(|step| streak.record(start + Duration::from_secs(step))).collect();
     assert_eq!(alerts, [None, None, Some(ALERT_AFTER_FAILURES), None, None]);
   }
 
@@ -162,7 +170,8 @@ mod tests {
     }
     let last = start + Duration::from_secs((ALERT_AFTER_FAILURES - 1).into());
     let next = last + STREAK_GAP + Duration::from_secs(1);
-    let alerts: Vec<Option<u32>> = (0..3).map(|step| streak.record(next + Duration::from_secs(step))).collect();
+    let alerts: Vec<Option<u32>> =
+      (0..3).map(|step| streak.record(next + Duration::from_secs(step))).collect();
     assert_eq!(alerts, [None, None, Some(ALERT_AFTER_FAILURES)]);
   }
 }

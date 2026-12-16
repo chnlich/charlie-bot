@@ -1561,28 +1561,6 @@ impl Store {
     Ok(metadata)
   }
 
-  /// Change a node’s backend under the tree control lock without changing `updated_at`.
-  pub async fn set_node_backend_locked(
-    &self,
-    guard: &ControlGuard,
-    session_id: &str,
-    backend: &str,
-  ) -> StoreResult<()> {
-    self.require_control_guard(guard)?;
-    let backend = backend.to_string();
-    let updated = self
-      .mutate_fresh(session_id, false, true, move |meta| {
-        meta.backend = backend;
-        Ok(true)
-      })
-      .await?;
-    if updated.is_none() {
-      return Err(StoreError::not_found(format!("session {session_id} not found")));
-    }
-    self.refresh_tree_index_input(session_id)?;
-    Ok(())
-  }
-
   /// Persist the native anchor provenance under the tree control lock.
   pub async fn record_native_anchor(
     &self,

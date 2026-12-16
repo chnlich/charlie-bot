@@ -79,7 +79,7 @@ pub enum LinkMatch {
 }
 
 /// How an attempt's login came to its check: by the approval the attempt gave, or already signed in, so the check ran with
-/// no approval. It is held in memory and never stored.
+/// no approval. The completed record keeps the latter fact when the attempt passes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttemptKind {
   Approval,
@@ -90,11 +90,28 @@ pub enum AttemptKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttemptRecord {
   pub outcome: Outcome,
+  #[serde(default, skip_serializing_if = "is_false")]
+  pub already_signed_in: bool,
   pub started_at: String,
   pub finished_at: Option<String>,
   pub last_line: String,
   pub readback_exit: Option<i32>,
   pub readback_output: String,
+}
+
+impl AttemptRecord {
+  /// The text label for this attempt.
+  pub(crate) fn display_label(&self) -> &'static str {
+    if self.outcome == Outcome::Approved && self.already_signed_in {
+      "already signed in"
+    } else {
+      self.outcome.label()
+    }
+  }
+}
+
+fn is_false(value: &bool) -> bool {
+  !*value
 }
 
 /// The record of one login. Absent fields are `None`, and a host-bound login stores none of the check fields.
@@ -267,8 +284,11 @@ pub async fn record_attempt(
     return Ok(());
   }
   let check = attempt_check(attempt, bound, kind)?;
+  let mut stored_attempt = attempt.clone();
+  stored_attempt.already_signed_in =
+    attempt.outcome == Outcome::Approved && kind == AttemptKind::SignedIn;
   update_login(state_path, name, |record| {
-    record.last_attempt = Some(attempt.clone());
+    record.last_attempt = Some(stored_attempt);
     if let Some((status, detail)) = check {
       record.status = status;
       record.detail = Some(detail);
@@ -314,6 +334,43 @@ fn attempt_check(
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[tokio::test]
+  async fn an_approved_attempt_stores_whether_it_was_already_signed_in() {
+    let _slot_lock = crate::test_support::round_slot_lock().lock().await;
+    let dir = tempfile::tempdir().expect("a temporary home");
+    let path = dir.path().join("host_auth.json");
+    state_file::save_state(&state_file::empty_state(), &path).expect("the state writes");
+    let attempt = AttemptRecord {
+      outcome: Outcome::Approved,
+      already_signed_in: false,
+      started_at: "2026-12-10T20:00:00+00:00".to_string(),
+      finished_at: Some("2026-12-10T20:01:00+00:00".to_string()),
+      last_line: String::new(),
+      readback_exit: Some(0),
+      readback_output: String::new(),
+    };
+
+    record_attempt(&path, "login", false, &attempt, AttemptKind::SignedIn)
+      .await
+      .expect("the signed-in attempt records");
+    let state = state_file::read_state(&path).expect("the state reads");
+    let signed_in = login_state(&state, "login")
+      .expect("the signed-in record reads")
+      .last_attempt
+      .expect("the attempt is recorded");
+    assert!(signed_in.already_signed_in);
+
+    record_attempt(&path, "login", false, &attempt, AttemptKind::Approval)
+      .await
+      .expect("the approved attempt records");
+    let state = state_file::read_state(&path).expect("the state reads");
+    let approved = login_state(&state, "login")
+      .expect("the approved record reads")
+      .last_attempt
+      .expect("the attempt is recorded");
+    assert!(!approved.already_signed_in);
+  }
 
   #[test]
   fn an_absent_login_is_the_empty_record_and_a_stored_one_reads_back() {

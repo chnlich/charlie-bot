@@ -85,7 +85,7 @@ fn login_facts(lines: &mut Vec<String>, row: &Row, login: &BrowserLoginConfig) {
   lines.push(format!("Next step, as the page shows it: {}", next_step(row)));
   match &row.record.last_attempt {
     Some(attempt) => {
-      lines.push(format!("Last attempt: {}", attempt.outcome.label()));
+      lines.push(format!("Last attempt: {}", attempt.display_label()));
       lines.push(format!("  started at: {} (UTC)", attempt.started_at));
       lines.push(format!(
         "  finished at: {} (UTC)",

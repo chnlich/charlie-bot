@@ -409,12 +409,13 @@ fn row_json(row: &Row, position: usize, now: OffsetDateTime) -> anyhow::Result<V
   };
   let attempt = row.record.last_attempt.as_ref();
   let last_text = match attempt {
-    Some(record) => match &record.finished_at {
-      Some(finished) => {
-        format!("Last attempt: {}, finished {}.", record.outcome.label(), local_text(finished)?)
+    Some(record) => {
+      let label = record.display_label();
+      match &record.finished_at {
+        Some(finished) => format!("Last attempt: {label}, finished {}.", local_text(finished)?),
+        None => format!("Last attempt: {label}."),
       }
-      None => format!("Last attempt: {}.", record.outcome.label()),
-    },
+    }
     None => String::new(),
   };
   let last_output = match attempt {
@@ -799,6 +800,70 @@ mod tests {
       row["expires_text"].as_str().expect("the text").ends_with("\nended 23 h 43 m ago"),
       "{}",
       row["expires_text"]
+    );
+  }
+
+  fn last_attempt_row(already_signed_in: bool) -> Value {
+    let now = timestamps::parse("2026-12-10T21:00:00+00:00").expect("the stamp parses");
+    let logins = vec![login_config("login", None)];
+    let mut last_attempt = json!({
+      "outcome": "approved",
+      "started_at": "2026-12-10T20:00:00+00:00",
+      "finished_at": "2026-12-10T20:01:00+00:00",
+      "last_line": "",
+      "readback_exit": 0,
+      "readback_output": ""
+    });
+    if already_signed_in {
+      last_attempt["already_signed_in"] = json!(true);
+    }
+    let mut state = crate::state_file::empty_state();
+    state.insert(
+      "logins".to_string(),
+      json!({"login": {
+        "status": "ok",
+        "last_approved_at": "2026-12-10T19:00:00+00:00",
+        "last_attempt": last_attempt
+      }}),
+    );
+    rows(&state, &logins, now).expect("the rows build").remove(0)
+  }
+
+  #[test]
+  fn a_signed_in_attempt_keeps_its_label_in_the_row_and_debug_message() {
+    let row = last_attempt_row(true);
+    assert!(
+      row["last_text"]
+        .as_str()
+        .expect("the row text")
+        .starts_with("Last attempt: already signed in, finished ")
+    );
+    assert!(
+      row["debug_message"]
+        .as_str()
+        .expect("the debug message")
+        .contains("Last attempt: already signed in\n"),
+      "{}",
+      row["debug_message"]
+    );
+  }
+
+  #[test]
+  fn a_real_approval_keeps_its_label_in_the_row_and_debug_message() {
+    let row = last_attempt_row(false);
+    assert!(
+      row["last_text"]
+        .as_str()
+        .expect("the row text")
+        .starts_with("Last attempt: approved, finished ")
+    );
+    assert!(
+      row["debug_message"]
+        .as_str()
+        .expect("the debug message")
+        .contains("Last attempt: approved\n"),
+      "{}",
+      row["debug_message"]
     );
   }
 

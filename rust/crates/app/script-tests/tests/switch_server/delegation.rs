@@ -132,13 +132,14 @@ fn test_success_read_keeps_the_wait_while_the_wait_has_time_left() {
   // The run ended in success with the wait far from its end, and the bootstrap answers only six
   // seconds after the success. The wait's end still stops nothing here, so the read keeps the
   // wait and its answer counts. The short limit only extends a read the wait's end would stop.
+  // The clock is the test's, so the retry's real poll sleep is skipped; `api` moves the clock.
   let sandbox = Sandbox::new();
   let env = sandbox.env();
   let snippet = r#"source "$1" rust "$2" &&
 CHECK_LABEL=probe && CHECK_SESSION=probe-session && CHECK_START=0 && CHECK_END=150000000 &&
 CHECK_STATE=success && CHECK_OUTPUTS=0 && now=10000000 &&
 API_CURL_EXIT=28 && API_CURL_ERROR=timeout &&
-check_clock() { echo "$now"; } &&
+check_clock() { echo "$now"; } && check_sleep() { :; } &&
 api() { now=$((now + 1000000)); if [ "$now" -ge 16000000 ]; then
   API_STATUS=200; else API_STATUS=000; fi; } &&
 assistant_messages() { echo 1; } &&

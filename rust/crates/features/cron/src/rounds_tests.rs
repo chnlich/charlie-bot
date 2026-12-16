@@ -818,26 +818,45 @@ async fn a_stale_session_backend_fails_prompt_master_steps_fires_and_bound_round
   let handler_slot = &session.extra[TASK_SCHEDULE_SLOTS]["synthetic-stale-handler"];
   assert!(handler_slot[LAST_SCHEDULED_RUN].is_string(), "the handler fires: {handler_slot}");
   assert_ne!(handler_slot[LAST_RUN_STATUS], "failed", "a handler fire runs whatever the backend names");
+}
+
+#[tokio::test]
+async fn a_bound_delegation_rejects_a_stale_session_backend() {
+  let (_home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  install_execution(&tasks).await;
+  let node = manager(&features, "synthetic-stale-delegate-node").await.unwrap();
+  features.store.switch_backend(&node.id, "gone-id").await.unwrap();
+  let prompt = prompt_task(&features, "synthetic-stale-delegate", &node.id, Some("/synthetic/repo"));
 
   let (status, body) = bound_delegate(&tasks, &node.id, &prompt.name, "").await;
+
   assert_eq!(status, StatusCode::CONFLICT, "{body}");
   assert!(body.to_string().contains("'gone-id'"), "{body}");
   assert_eq!(features.store.child_ids(&node.id).unwrap().len(), 0, "the refused delegation builds no worker");
+}
+
+#[tokio::test]
+async fn a_pool_and_current_backend_take_prompt_fires_after_switches() {
+  let (_home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  install_execution(&tasks).await;
+  let node = manager(&features, "synthetic-switch-backend-node").await.unwrap();
+  let task = prompt_task(&features, "synthetic-switch-backend-prompt", &node.id, Some("/synthetic/repo"));
 
   features.store.switch_backend(&node.id, "pool").await.unwrap();
   tick_minutes_after_start(&tasks, 4).await;
   let inputs = pending_inputs(&tasks, &node.id);
   assert!(
-    inputs.iter().any(|input| text_of(input, "id").starts_with(&format!("cron:{}:", prompt.name))),
+    inputs.iter().any(|input| text_of(input, "id").starts_with(&format!("cron:{}:", task.name))),
     "a pool id takes the prompt fire: {inputs:?}"
   );
 
   features.store.switch_backend(&node.id, "synthetic").await.unwrap();
-  let current = prompt_task(&features, "synthetic-stale-current", &node.id, Some("/synthetic/repo"));
   tick_minutes_after_start(&tasks, 6).await;
   let inputs = pending_inputs(&tasks, &node.id);
   assert!(
-    inputs.iter().any(|input| text_of(input, "id").starts_with(&format!("cron:{}:", current.name))),
+    inputs.iter().any(|input| text_of(input, "id").starts_with(&format!("cron:{}:", task.name))),
     "a current option takes the prompt fire: {inputs:?}"
   );
 }

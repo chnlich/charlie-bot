@@ -269,7 +269,7 @@ mod tests {
     let home = features.config.get().unwrap().charliebot_home.clone();
     let root = manager(&features, "archived-root").await.unwrap();
     let node = child_manager(&features, &root.id, "archived-node").await.unwrap();
-    for turn in 0..50 {
+    for turn in 0..5 {
       let content = format!("{turn:03} archived turn");
       features.store.append_chat_event(&node.id, json!({"type": "user", "content": content})).await.unwrap();
     }

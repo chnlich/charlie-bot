@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{FromRef, Path, Request, State};
+use axum::extract::{FromRef, Path, Query, Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::{get, put};
@@ -14,13 +14,26 @@ use charliebot_compat::routing::{post_only, refuse_other_methods};
 use charliebot_core::event_types;
 use charliebot_services::caller_identity::CallerIdentity;
 use charliebot_services::hooks::FeatureContext;
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::scheduler::CronScheduler;
 use crate::{agent_binding, config, loader, scheduler};
 
-/// The task collection: `GET` lists the tasks, `POST` creates one.
+/// The task collection: `GET` lists tasks or, with `view=broken_names`, only broken task names; `POST` creates one.
 pub const TASKS_PATH: &str = "/api/cron/tasks";
+
+#[derive(Deserialize)]
+struct TaskListQuery {
+  view: Option<TaskListView>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum TaskListView {
+  Full,
+  BrokenNames,
+}
 
 /// The state of the cron routes: the scheduler, which holds the feature context and the task objects the handlers use.
 #[derive(Clone)]
@@ -44,7 +57,7 @@ pub fn routes(scheduler: &Arc<CronScheduler>) -> Router {
 /// The route patterns `routes` mounts. The registry's trailing-slash redirect matches a path against them.
 pub const ROUTE_PATTERNS: &[&str] = &[TASKS_PATH, "/api/cron/tasks/{name}", "/api/cron/tasks/{name}/run"];
 
-async fn list_tasks(State(features): State<Arc<FeatureContext>>) -> Response {
+async fn list_tasks(State(features): State<Arc<FeatureContext>>, Query(query): Query<TaskListQuery>) -> Response {
   let cfg = match features.config.get() {
     Ok(cfg) => cfg,
     Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
@@ -53,6 +66,12 @@ async fn list_tasks(State(features): State<Arc<FeatureContext>>) -> Response {
     Ok(snapshot) => snapshot,
     Err(error) => return responses::internal_error("OSError", error.to_string()),
   };
+  match query.view {
+    Some(TaskListView::BrokenNames) => {
+      return responses::fast_json(StatusCode::OK, &task_error_rows(&snapshot.errors));
+    }
+    None | Some(TaskListView::Full) => {}
+  }
   let mut rows = Vec::with_capacity(snapshot.tasks.len() + snapshot.errors.len());
   for task in snapshot.tasks {
     match serde_json::to_value(task) {
@@ -70,6 +89,10 @@ async fn list_tasks(State(features): State<Arc<FeatureContext>>) -> Response {
     }));
   }
   responses::fast_json(StatusCode::OK, &Value::Array(rows))
+}
+
+fn task_error_rows(errors: &[config::ScheduledTaskError]) -> Value {
+  Value::Array(errors.iter().map(|error| json!({"name": error.name})).collect())
 }
 
 async fn create_task(

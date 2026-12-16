@@ -115,13 +115,11 @@ function tasksFetch(tasks, requests = []) {
 }
 
 test('the Workspace view shows the global failure badge the cron loader resolves to', async () => {
-  const {registered} = loadCron(tasksFetch([
-    {name: 'z-broken', error: 'boom z', broken: true, path: '/h/config.d/cron.d/z-broken.yaml', enabled: null},
-    {name: 'fine', cron: '0 9 * * *', broken: false},
-    {name: 'a-broken', error: 'boom a', broken: true, path: '/h/config.d/cron.d/a-broken.yaml', enabled: false},
-  ]));
+  const requests = [];
+  const {registered} = loadCron(tasksFetch([{name: 'z-broken'}, {name: 'a-broken'}], requests));
   assert.equal(registered.workspaceBadges.length, 1);
   const workspaceBadges = await registered.workspaceBadges[0]();
+  assert.deepEqual(requests.map((request) => request.url), ['/api/cron/tasks?view=broken_names']);
   const {context, elements} = loadGroups();
   context.Sidebar.renderGroupedSessionList([], 'all', {workspaceBadges});
 
@@ -152,7 +150,7 @@ test('an aborted cron badge load rejects with the abort, and its fetch carries t
 });
 
 test('the cron loader resolves to no badge when nothing is broken', async () => {
-  const {registered} = loadCron(tasksFetch([{name: 'fine', cron: '0 9 * * *', broken: false}]));
+  const {registered} = loadCron(tasksFetch([]));
 
   assert.equal(await registered.workspaceBadges[0](), '');
 });

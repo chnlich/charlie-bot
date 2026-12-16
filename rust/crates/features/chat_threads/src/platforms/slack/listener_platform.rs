@@ -42,8 +42,9 @@ fn parse_link(link: &str) -> Option<(String, Option<String>)> {
   // The permalink's `archives` path segment, named by the store's constant (the name's one owner).
   let prefix = format!("{ARCHIVES_DIR_NAME}/");
   let mut segments = path.strip_prefix(prefix.as_str())?.split('/');
-  let channel =
-    segments.next().filter(|channel| !channel.is_empty() && channel.chars().all(|c| c.is_ascii_alphanumeric()))?;
+  let channel = segments
+    .next()
+    .filter(|channel| !channel.is_empty() && channel.chars().all(|c| c.is_ascii_alphanumeric()))?;
   let message = match segments.next() {
     None => None,
     Some(segment) => {
@@ -54,23 +55,35 @@ fn parse_link(link: &str) -> Option<(String, Option<String>)> {
       Some(format!("{}.{}", &digits[..10], &digits[10..]))
     }
   };
-  let thread_ts = query.split('&').find_map(|pair| pair.strip_prefix("thread_ts=")).map(str::to_string).or(message);
+  let thread_ts = query
+    .split('&')
+    .find_map(|pair| pair.strip_prefix("thread_ts="))
+    .map(str::to_string)
+    .or(message);
   Some((channel.to_string(), thread_ts))
 }
 
 /// Read the place from Slack: the workspace id from `auth.test`, the channel's name, and the newest message in the
 /// thread
 /// or the channel. A place the bot cannot read is an error.
-async fn read_place(features: &FeatureContext, channel: &str, thread_ts: Option<&str>) -> Result<ResolvedPlace> {
+async fn read_place(
+  features: &FeatureContext,
+  channel: &str,
+  thread_ts: Option<&str>,
+) -> Result<ResolvedPlace> {
   let client = SlackClient::from_features(features)?;
   let auth = client.auth_test().await?;
-  let team = auth.get("team_id").and_then(|team| team.as_str()).context("auth.test names no team_id")?;
+  let team =
+    auth.get("team_id").and_then(|team| team.as_str()).context("auth.test names no team_id")?;
   let name = client.get_channel_name(channel).await.unwrap_or_else(|| channel.to_string());
   match thread_ts {
     Some(thread_ts) => {
       let replies = client.get_thread_replies(channel, thread_ts).await?;
-      let newest =
-        replies.iter().filter_map(|message| message.get("ts").and_then(|ts| ts.as_str())).max().map(str::to_string);
+      let newest = replies
+        .iter()
+        .filter_map(|message| message.get("ts").and_then(|ts| ts.as_str()))
+        .max()
+        .map(str::to_string);
       if newest.is_none() {
         anyhow::bail!("the thread {thread_ts} in {channel} has no messages");
       }
@@ -96,7 +109,10 @@ mod tests {
 
   #[test]
   fn a_channel_link_names_the_channel_and_a_message_link_names_its_thread() {
-    assert_eq!(parse_link("https://ws.slack.com/archives/C0BAGK46DKK"), Some(("C0BAGK46DKK".to_string(), None)));
+    assert_eq!(
+      parse_link("https://ws.slack.com/archives/C0BAGK46DKK"),
+      Some(("C0BAGK46DKK".to_string(), None))
+    );
     assert_eq!(
       parse_link("https://ws.slack.com/archives/C0BAGK46DKK/p1796031704834899"),
       Some(("C0BAGK46DKK".to_string(), Some("1796031704.834899".to_string())))

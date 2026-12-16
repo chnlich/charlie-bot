@@ -95,15 +95,18 @@ impl FeishuClient {
   /// The app's tenant token, minted once and reused until it nears expiry.
   pub async fn tenant_token(&self) -> anyhow::Result<String> {
     let mut cache = TOKEN.lock().await;
-    if let Some(cached) =
-      cache.as_ref().filter(|cached| cached.app_id == self.app_id && Instant::now() < cached.refresh_at)
+    if let Some(cached) = cache
+      .as_ref()
+      .filter(|cached| cached.app_id == self.app_id && Instant::now() < cached.refresh_at)
     {
       return Ok(cached.value.clone());
     }
     let body = json!({"app_id": self.app_id, "app_secret": self.app_secret});
     let answer = self.send(Method::POST, TENANT_TOKEN_PATH, &[], None, Some(body)).await?;
     let minted = checked(&Method::POST, TENANT_TOKEN_PATH, answer)?;
-    let value = minted["tenant_access_token"].as_str().context("the token answer has no tenant_access_token")?;
+    let value = minted["tenant_access_token"]
+      .as_str()
+      .context("the token answer has no tenant_access_token")?;
     let expire = minted["expire"].as_u64().context("the token answer has no expire")?;
     let lifetime = Duration::from_secs(expire).saturating_sub(TOKEN_REFRESH_MARGIN);
     *cache = Some(CachedToken {
@@ -132,15 +135,17 @@ impl FeishuClient {
       request = request.header(header::AUTHORIZATION, bearer_value(token));
     }
     if let Some(body) = body {
-      request =
-        request.header(header::CONTENT_TYPE, "application/json; charset=utf-8").body(serde_json::to_vec(&body)?);
+      request = request
+        .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
+        .body(serde_json::to_vec(&body)?);
     }
     let response = request.send().await?;
     let status = response.status();
-    let body_kind = match response.headers().get(header::CONTENT_TYPE).and_then(|value| value.to_str().ok()) {
-      Some(value) if value.contains("json") => BodyKind::Json,
-      Some(_) | None => BodyKind::Raw,
-    };
+    let body_kind =
+      match response.headers().get(header::CONTENT_TYPE).and_then(|value| value.to_str().ok()) {
+        Some(value) if value.contains("json") => BodyKind::Json,
+        Some(_) | None => BodyKind::Raw,
+      };
     let body = response.bytes().await?.to_vec();
     Ok(Answer { status, body_kind, body })
   }
@@ -180,18 +185,34 @@ impl FeishuClient {
 
   /// The reply to `root_id` inside its thread (`POST .../messages/:id/reply` with `reply_in_thread`). Feishu keeps
   /// `uuid` for an hour, so a retried post with the same uuid does not repeat the message.
-  pub async fn reply_in_thread(&self, root_id: &str, text: &str, uuid: &str) -> anyhow::Result<Value> {
+  pub async fn reply_in_thread(
+    &self,
+    root_id: &str,
+    text: &str,
+    uuid: &str,
+  ) -> anyhow::Result<Value> {
     let body = json!({
       "msg_type": "text",
       "content": json!({"text": text}).to_string(),
       "reply_in_thread": true,
       "uuid": uuid,
     });
-    self.call(Method::POST, &format!("{MESSAGES_PATH}/{}/reply", path_segment(root_id)?), &[], Some(body)).await
+    self
+      .call(
+        Method::POST,
+        &format!("{MESSAGES_PATH}/{}/reply", path_segment(root_id)?),
+        &[],
+        Some(body),
+      )
+      .await
   }
 
   /// One page of a thread's messages, oldest first (`container_id_type=thread`).
-  pub async fn thread_messages(&self, thread_id: &str, page_token: Option<&str>) -> anyhow::Result<Page> {
+  pub async fn thread_messages(
+    &self,
+    thread_id: &str,
+    page_token: Option<&str>,
+  ) -> anyhow::Result<Page> {
     self.message_page("thread", thread_id, "ByCreateTimeAsc", PAGE_SIZE, page_token).await
   }
 
@@ -206,7 +227,12 @@ impl FeishuClient {
   }
 
   /// One page of a group's main chat, newest first (`container_id_type=chat`).
-  pub async fn chat_messages(&self, chat_id: &str, page_size: usize, page_token: Option<&str>) -> anyhow::Result<Page> {
+  pub async fn chat_messages(
+    &self,
+    chat_id: &str,
+    page_size: usize,
+    page_token: Option<&str>,
+  ) -> anyhow::Result<Page> {
     self.message_page("chat", chat_id, "ByCreateTimeDesc", page_size, page_token).await
   }
 
@@ -233,8 +259,13 @@ impl FeishuClient {
   }
 
   /// One page of a group's members, keyed by open_id (`GET /open-apis/im/v1/chats/:chat_id/members`).
-  pub async fn chat_members(&self, chat_id: &str, page_token: Option<&str>) -> anyhow::Result<Page> {
-    let mut query = vec![("member_id_type", "open_id".to_string()), ("page_size", PAGE_SIZE.to_string())];
+  pub async fn chat_members(
+    &self,
+    chat_id: &str,
+    page_token: Option<&str>,
+  ) -> anyhow::Result<Page> {
+    let mut query =
+      vec![("member_id_type", "open_id".to_string()), ("page_size", PAGE_SIZE.to_string())];
     if let Some(token) = page_token {
       query.push(("page_token", token.to_string()));
     }
@@ -250,7 +281,9 @@ impl FeishuClient {
 
   /// One message by id (`GET /open-apis/im/v1/messages/:id`), the first of its items.
   pub async fn message(&self, message_id: &str) -> anyhow::Result<Value> {
-    let data = self.call(Method::GET, &format!("{MESSAGES_PATH}/{}", path_segment(message_id)?), &[], None).await?;
+    let data = self
+      .call(Method::GET, &format!("{MESSAGES_PATH}/{}", path_segment(message_id)?), &[], None)
+      .await?;
     let items = data["items"].as_array().context("the message answer has no items")?;
     items.first().cloned().context("the message answer holds no message")
   }
@@ -259,12 +292,25 @@ impl FeishuClient {
   /// `reaction_id`.
   pub async fn add_reaction(&self, message_id: &str, emoji_type: &str) -> anyhow::Result<Value> {
     let body = json!({"reaction_type": {"emoji_type": emoji_type}});
-    self.call(Method::POST, &format!("{MESSAGES_PATH}/{}/reactions", path_segment(message_id)?), &[], Some(body)).await
+    self
+      .call(
+        Method::POST,
+        &format!("{MESSAGES_PATH}/{}/reactions", path_segment(message_id)?),
+        &[],
+        Some(body),
+      )
+      .await
   }
 
   /// One page of a message's reactions of one emoji type (`GET .../messages/:id/reactions`).
-  pub async fn reactions(&self, message_id: &str, emoji_type: &str, page_token: Option<&str>) -> anyhow::Result<Page> {
-    let mut query = vec![("reaction_type", emoji_type.to_string()), ("page_size", PAGE_SIZE.to_string())];
+  pub async fn reactions(
+    &self,
+    message_id: &str,
+    emoji_type: &str,
+    page_token: Option<&str>,
+  ) -> anyhow::Result<Page> {
+    let mut query =
+      vec![("reaction_type", emoji_type.to_string()), ("page_size", PAGE_SIZE.to_string())];
     if let Some(token) = page_token {
       query.push(("page_token", token.to_string()));
     }
@@ -275,17 +321,31 @@ impl FeishuClient {
 
   /// The deletion of one reaction of a message (`DELETE .../messages/:id/reactions/:reaction_id`).
   pub async fn delete_reaction(&self, message_id: &str, reaction_id: &str) -> anyhow::Result<()> {
-    let path = format!("{MESSAGES_PATH}/{}/reactions/{}", path_segment(message_id)?, path_segment(reaction_id)?);
+    let path = format!(
+      "{MESSAGES_PATH}/{}/reactions/{}",
+      path_segment(message_id)?,
+      path_segment(reaction_id)?
+    );
     self.call(Method::DELETE, &path, &[], None).await?;
     Ok(())
   }
 
   /// The bytes of one image or file of a message (`GET .../messages/:id/resources/:key?type=`). A JSON answer is an
   /// error: Feishu answers errors as JSON and the file as its bytes.
-  pub async fn download_resource(&self, message_id: &str, file_key: &str, kind: &str) -> anyhow::Result<Vec<u8>> {
-    let path = format!("{MESSAGES_PATH}/{}/resources/{}", path_segment(message_id)?, path_segment(file_key)?);
+  pub async fn download_resource(
+    &self,
+    message_id: &str,
+    file_key: &str,
+    kind: &str,
+  ) -> anyhow::Result<Vec<u8>> {
+    let path = format!(
+      "{MESSAGES_PATH}/{}/resources/{}",
+      path_segment(message_id)?,
+      path_segment(file_key)?
+    );
     let token = self.tenant_token().await?;
-    let answer = self.send(Method::GET, &path, &[("type", kind.to_string())], Some(&token), None).await?;
+    let answer =
+      self.send(Method::GET, &path, &[("type", kind.to_string())], Some(&token), None).await?;
     if answer.body_kind == BodyKind::Json || !answer.status.is_success() {
       checked(&Method::GET, &path, answer)?;
       bail!("GET {path} answered without the file");
@@ -299,7 +359,12 @@ fn page_of(data: &Value) -> anyhow::Result<Page> {
   let items = data["items"].as_array().context("the list answer has no items")?.clone();
   let has_more = data["has_more"].as_bool().context("the list answer has no has_more")?;
   let next_page_token = if has_more {
-    Some(data["page_token"].as_str().context("the list answer has more pages but no page_token")?.to_string())
+    Some(
+      data["page_token"]
+        .as_str()
+        .context("the list answer has more pages but no page_token")?
+        .to_string(),
+    )
   } else {
     None
   };
@@ -308,13 +373,20 @@ fn page_of(data: &Value) -> anyhow::Result<Page> {
 
 /// The `data` of an answer that succeeded (HTTP 2xx and code 0). Any other answer fails with a `FeishuAPIError`.
 fn checked(method: &Method, path: &str, answer: Answer) -> anyhow::Result<Value> {
-  let parsed: Option<Value> =
-    if answer.body_kind == BodyKind::Json { serde_json::from_slice(&answer.body).ok() } else { None };
+  let parsed: Option<Value> = if answer.body_kind == BodyKind::Json {
+    serde_json::from_slice(&answer.body).ok()
+  } else {
+    None
+  };
   let code = parsed.as_ref().and_then(|value| value.get("code")).and_then(Value::as_i64);
   let succeeded = answer.status.is_success() && code.is_none_or(|code| code == 0);
   if !succeeded {
-    let message =
-      parsed.as_ref().and_then(|value| value.get("msg")).and_then(Value::as_str).unwrap_or_default().to_string();
+    let message = parsed
+      .as_ref()
+      .and_then(|value| value.get("msg"))
+      .and_then(Value::as_str)
+      .unwrap_or_default()
+      .to_string();
     return Err(
       FeishuAPIError {
         method: method.to_string(),
@@ -334,7 +406,9 @@ fn checked(method: &Method, path: &str, answer: Answer) -> anyhow::Result<Value>
 
 /// An id or key used as one URL path segment: letters, digits, `_` and `-` only, so no id can add a path or query.
 pub fn path_segment(id: &str) -> anyhow::Result<&str> {
-  if !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-') {
+  if !id.is_empty()
+    && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+  {
     return Ok(id);
   }
   bail!("a Feishu id is letters, digits, '_' or '-': {id:?}")
@@ -357,14 +431,19 @@ mod tests {
   // Each test takes its own app id: the tenant token cache is keyed by it, so no test reads another test's token.
 
   fn client(base_url: &str, app_id: &str) -> FeishuClient {
-    let http = http_client::client(&http_client::Settings::from_env()).expect("the HTTP client builds");
+    let http =
+      http_client::client(&http_client::Settings::from_env()).expect("the HTTP client builds");
     FeishuClient::new(http, base_url, app_id, "synthetic-secret")
   }
 
   #[tokio::test]
   async fn a_reply_posts_its_text_into_the_thread_with_the_uuid() {
-    let stub = serve(|_| Answer::json(json!({"code": 0, "data": {"message_id": "om_reply"}}))).await;
-    let answer = client(&stub.base_url, "cli_reply").reply_in_thread("om_root", "hello", "uuid-1").await.unwrap();
+    let stub =
+      serve(|_| Answer::json(json!({"code": 0, "data": {"message_id": "om_reply"}}))).await;
+    let answer = client(&stub.base_url, "cli_reply")
+      .reply_in_thread("om_root", "hello", "uuid-1")
+      .await
+      .unwrap();
     assert_eq!(answer["message_id"], "om_reply");
     let requests = stub.requests.lock().unwrap();
     assert_eq!(requests.len(), 1);
@@ -388,7 +467,9 @@ mod tests {
   #[tokio::test]
   async fn reactions_report_the_next_page_and_delete_by_reaction_id() {
     let stub = serve(|request| match request.method.as_str() {
-      "GET" => Answer::json(json!({"code": 0, "data": {"items": [], "has_more": true, "page_token": "p2"}})),
+      "GET" => Answer::json(
+        json!({"code": 0, "data": {"items": [], "has_more": true, "page_token": "p2"}}),
+      ),
       _ => Answer::json(json!({"code": 0, "data": {}})),
     })
     .await;
@@ -397,7 +478,11 @@ mod tests {
     assert_eq!(page.next_page_token.as_deref(), Some("p2"));
     client.delete_reaction("om_summon", "r1").await.unwrap();
     let requests = stub.requests.lock().unwrap();
-    assert!(requests[0].target.starts_with("/open-apis/im/v1/messages/om_summon/reactions?reaction_type=OnIt"));
+    assert!(
+      requests[0]
+        .target
+        .starts_with("/open-apis/im/v1/messages/om_summon/reactions?reaction_type=OnIt")
+    );
     assert_eq!(requests[1].method, "DELETE");
     assert_eq!(requests[1].target, "/open-apis/im/v1/messages/om_summon/reactions/r1");
   }
@@ -416,7 +501,11 @@ mod tests {
     assert_eq!(first.next_page_token.as_deref(), Some("p2"));
     client.thread_messages("omt_1", Some("p2")).await.unwrap();
     let requests = stub.requests.lock().unwrap();
-    assert!(requests[0].target.contains("container_id_type=thread&container_id=omt_1&sort_type=ByCreateTimeAsc"));
+    assert!(
+      requests[0]
+        .target
+        .contains("container_id_type=thread&container_id=omt_1&sort_type=ByCreateTimeAsc")
+    );
     assert!(!requests[0].target.contains("page_token="));
     assert!(requests[1].target.contains("page_token=p2"));
   }
@@ -425,9 +514,16 @@ mod tests {
   async fn a_resource_download_returns_the_file_bytes() {
     let bytes = b"\x89PNG-synthetic".to_vec();
     let body = bytes.clone();
-    let stub =
-      serve(move |_| Answer { status: 200, content_type: "application/octet-stream", body: body.clone() }).await;
-    let fetched = client(&stub.base_url, "cli_download").download_resource("om_1", "img_k", "image").await.unwrap();
+    let stub = serve(move |_| Answer {
+      status: 200,
+      content_type: "application/octet-stream",
+      body: body.clone(),
+    })
+    .await;
+    let fetched = client(&stub.base_url, "cli_download")
+      .download_resource("om_1", "img_k", "image")
+      .await
+      .unwrap();
     assert_eq!(fetched, bytes);
     let requests = stub.requests.lock().unwrap();
     assert_eq!(requests[0].target, "/open-apis/im/v1/messages/om_1/resources/img_k?type=image");
@@ -436,7 +532,8 @@ mod tests {
   #[tokio::test]
   async fn a_json_answer_to_a_download_is_an_error() {
     let stub = serve(|_| Answer::json(json!({"code": 99991663, "msg": "invalid token"}))).await;
-    let result = client(&stub.base_url, "cli_download_error").download_resource("om_1", "img_k", "file").await;
+    let result =
+      client(&stub.base_url, "cli_download_error").download_resource("om_1", "img_k", "file").await;
     assert!(result.is_err());
   }
 }

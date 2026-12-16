@@ -64,7 +64,9 @@ async fn preflight(client: &FeishuClient) -> anyhow::Result<Option<String>> {
 
 /// Whether the error is Feishu's answer for an app without the bot capability (`BOT_CAPABILITY_CODE`).
 fn bot_capability_off(error: &anyhow::Error) -> bool {
-  error.downcast_ref::<FeishuAPIError>().is_some_and(|error| error.code == Some(BOT_CAPABILITY_CODE))
+  error
+    .downcast_ref::<FeishuAPIError>()
+    .is_some_and(|error| error.code == Some(BOT_CAPABILITY_CODE))
 }
 
 /// The reconnect loop the service start reaches once the bot identity is known. A connection that opens or drops
@@ -183,9 +185,16 @@ async fn handle_event(payload: &[u8], connection: &Connection) -> anyhow::Result
     return Ok(());
   }
   let bot = Bot::new(Arc::clone(&connection.handles), api_base_of(&connection.handles.features));
-  let adapter: Arc<dyn ThreadAdapter> = Arc::new(FeishuThreadAdapter::with_client(bot, connection.client.clone()));
-  let session =
-    listener_intake::route_inbound(&adapter, &connection.handles, &connection.client, allowed, inbound).await?;
+  let adapter: Arc<dyn ThreadAdapter> =
+    Arc::new(FeishuThreadAdapter::with_client(bot, connection.client.clone()));
+  let session = listener_intake::route_inbound(
+    &adapter,
+    &connection.handles,
+    &connection.client,
+    allowed,
+    inbound,
+  )
+  .await?;
   tracing::info!(event = "feishu_listener_message_handled", session = ?session);
   Ok(())
 }
@@ -198,7 +207,9 @@ fn service_id_of(url: &str) -> anyhow::Result<i32> {
     .find(|(name, _)| name == "service_id")
     .map(|(_, value)| value.into_owned())
     .context("the endpoint URL names no service_id")?;
-  value.parse::<i32>().with_context(|| format!("the endpoint service_id is not an integer: {value:?}"))
+  value
+    .parse::<i32>()
+    .with_context(|| format!("the endpoint service_id is not an integer: {value:?}"))
 }
 
 #[cfg(test)]
@@ -219,36 +230,50 @@ mod tests {
   }
 
   fn client(base_url: &str, app_id: &str) -> FeishuClient {
-    let http = http_client::client(&http_client::Settings::from_env()).expect("the HTTP client builds");
+    let http =
+      http_client::client(&http_client::Settings::from_env()).expect("the HTTP client builds");
     FeishuClient::new(http, base_url, app_id, "synthetic-secret")
   }
 
   fn members(open_ids: &[&str]) -> Value {
-    let items: Vec<Value> = open_ids.iter().map(|id| json!({"member_id": id, "member_id_type": "open_id"})).collect();
+    let items: Vec<Value> =
+      open_ids.iter().map(|id| json!({"member_id": id, "member_id_type": "open_id"})).collect();
     json!({"code": 0, "data": {"items": items, "has_more": false}})
   }
 
   #[tokio::test]
   async fn a_listed_person_in_the_chat_admits_an_unlisted_members_summon() {
     let stub = serve(move |_| Answer::json(members(&[UNLISTED, OWNER]))).await;
-    let admitted =
-      owners::chat_has_owner(&client(&stub.base_url, "cli_admit_present"), &allowed(), "oc_synthetic_admit").await;
+    let admitted = owners::chat_has_owner(
+      &client(&stub.base_url, "cli_admit_present"),
+      &allowed(),
+      "oc_synthetic_admit",
+    )
+    .await;
     assert!(admitted.unwrap());
   }
 
   #[tokio::test]
   async fn a_chat_with_no_listed_person_refuses_the_summon() {
     let stub = serve(move |_| Answer::json(members(&[UNLISTED]))).await;
-    let admitted =
-      owners::chat_has_owner(&client(&stub.base_url, "cli_admit_absent"), &allowed(), "oc_synthetic_admit").await;
+    let admitted = owners::chat_has_owner(
+      &client(&stub.base_url, "cli_admit_absent"),
+      &allowed(),
+      "oc_synthetic_admit",
+    )
+    .await;
     assert!(!admitted.unwrap());
   }
 
   #[tokio::test]
   async fn a_member_list_error_is_an_error_not_a_verdict() {
     let stub = serve(|_| Answer::json(json!({"code": 99991672, "msg": "no permission"}))).await;
-    let result =
-      owners::chat_has_owner(&client(&stub.base_url, "cli_admit_error"), &allowed(), "oc_synthetic_admit").await;
+    let result = owners::chat_has_owner(
+      &client(&stub.base_url, "cli_admit_error"),
+      &allowed(),
+      "oc_synthetic_admit",
+    )
+    .await;
     assert!(result.is_err());
   }
 
@@ -263,10 +288,14 @@ mod tests {
 
   #[tokio::test]
   async fn a_no_bot_capability_answer_stops_the_listener_before_the_endpoint_call() {
-    let stub = serve(|_| Answer::json(json!({"code": BOT_CAPABILITY_CODE, "msg": "app do not have bot"}))).await;
+    let stub =
+      serve(|_| Answer::json(json!({"code": BOT_CAPABILITY_CODE, "msg": "app do not have bot"})))
+        .await;
     let home = Home::new();
-    let http = http_client::client(&http_client::Settings::from_env()).expect("the HTTP client builds");
-    let client = FeishuClient::new(http, stub.base_url.clone(), "cli_listener_bot", "synthetic-secret");
+    let http =
+      http_client::client(&http_client::Settings::from_env()).expect("the HTTP client builds");
+    let client =
+      FeishuClient::new(http, stub.base_url.clone(), "cli_listener_bot", "synthetic-secret");
     let capture = LogCapture::default();
     let _guard = capture.install();
     tokio::time::timeout(
@@ -277,7 +306,11 @@ mod tests {
     .expect("the listener stops instead of retrying")
     .expect("the stop is a plain return, not an error");
     let text = capture.text();
-    assert_eq!(text.matches("feishu_listener_bot_capability_off").count(), 1, "one error event: {text}");
+    assert_eq!(
+      text.matches("feishu_listener_bot_capability_off").count(),
+      1,
+      "one error event: {text}"
+    );
     assert!(text.contains("developer console"), "the event names the console fix: {text}");
     let requests = stub.requests.lock().expect("the request log is never poisoned");
     assert!(requests.iter().any(|request| request.target == "/open-apis/bot/v3/info"));

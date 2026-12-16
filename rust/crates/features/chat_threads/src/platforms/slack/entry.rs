@@ -4,7 +4,9 @@
 use std::sync::Arc;
 
 use anyhow::Context;
-use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField, ThreadSlot, validate_thread_slot};
+use charliebot_core::metadata_slot::{
+  MetadataFile, MetadataSlot, SlotField, ThreadSlot, validate_thread_slot,
+};
 use charliebot_services::Late;
 use charliebot_services::hooks::OwnerDmFn;
 use charliebot_services::{FeatureContext, HookError, RuntimeHooks};
@@ -48,13 +50,20 @@ pub(crate) fn register_with_owner_dm(
       owner: "slack",
       on: MetadataFile::Session,
       after: Some(SUCCESSOR_SESSION_ID),
-      fields: [THREAD_SLOT.origin_field].into_iter().map(|name| SlotField { name, default: Value::Null }).collect(),
+      fields: [THREAD_SLOT.origin_field]
+        .into_iter()
+        .map(|name| SlotField { name, default: Value::Null })
+        .collect(),
     },
     |values| validate_thread_slot(values, &THREAD_SLOT),
   )?;
   registry.thread_origin_field("slack", THREAD_SLOT.origin_field)?;
-  registry.listener_platform("slack", Arc::new(ChannelListenerHook::<SlackDriver>::new(handles.clone())))?;
-  registry.turn_contribution("slack", Arc::new(ChannelTurn::<SlackDriver>::new(handles.clone())))?;
+  registry.listener_platform(
+    "slack",
+    Arc::new(ChannelListenerHook::<SlackDriver>::new(handles.clone())),
+  )?;
+  registry
+    .turn_contribution("slack", Arc::new(ChannelTurn::<SlackDriver>::new(handles.clone())))?;
   registry.user_dm(post_user_dm)?;
   registry.owner_dm(owner_dm)
 }
@@ -72,7 +81,10 @@ fn post_user_dm<'a>(
 
 /// The host owner is the first id in `slack.allowed_user_ids`. A host that serves several people lists only the owner
 /// there.
-fn post_owner_dm<'a>(features: &'a FeatureContext, text: &'a str) -> BoxFuture<'a, anyhow::Result<String>> {
+fn post_owner_dm<'a>(
+  features: &'a FeatureContext,
+  text: &'a str,
+) -> BoxFuture<'a, anyhow::Result<String>> {
   Box::pin(async move {
     let cfg = features.config.get()?;
     let owner = cfg

@@ -63,12 +63,17 @@ impl SlackClient {
   /// The process client, built from the current feature credentials.
   pub fn from_features(features: &FeatureContext) -> Result<Self> {
     let credentials = features.credentials.get().context("load Slack credentials")?;
-    let app_token =
-      crate::platforms::slack::config::credential_value(&credentials, crate::platforms::slack::config::APP_TOKEN_FIELD)
-        .map(CredentialValue::value_str)
-        .unwrap_or_default();
-    let api_base =
-      features.hooks.api_base_override(crate::platforms::slack::config::NAME).unwrap_or(API_BASE).to_string();
+    let app_token = crate::platforms::slack::config::credential_value(
+      &credentials,
+      crate::platforms::slack::config::APP_TOKEN_FIELD,
+    )
+    .map(CredentialValue::value_str)
+    .unwrap_or_default();
+    let api_base = features
+      .hooks
+      .api_base_override(crate::platforms::slack::config::NAME)
+      .unwrap_or(API_BASE)
+      .to_string();
     Ok(Self::with_client(
       http_client::client(&Settings::from_env())?,
       crate::platforms::slack::config::require_credential(&credentials, BOT_TOKEN_FIELD)?,
@@ -77,7 +82,12 @@ impl SlackClient {
     ))
   }
 
-  pub(crate) fn with_client(http: Client, bot_token: String, app_token: String, api_base: String) -> Self {
+  pub(crate) fn with_client(
+    http: Client,
+    bot_token: String,
+    app_token: String,
+    api_base: String,
+  ) -> Self {
     Self {
       http,
       api_base,
@@ -151,7 +161,13 @@ impl SlackClient {
       .get("messages")
       .and_then(Value::as_array)
       .context(format!("{CONVERSATIONS_HISTORY} response has no messages list"))?;
-    Ok(messages.first().and_then(|message| message.get("ts")).and_then(Value::as_str).map(str::to_string))
+    Ok(
+      messages
+        .first()
+        .and_then(|message| message.get("ts"))
+        .and_then(Value::as_str)
+        .map(str::to_string),
+    )
   }
 
   /// The authenticated bot identity, which recognizes its metadata-keyed posts.
@@ -187,14 +203,21 @@ impl SlackClient {
 
   /// The channel's top-level messages posted after `oldest`, in Slack's newest-first order, read page by page
   /// (`conversations.history`). Each top-level message names its thread's `reply_count`.
-  pub(crate) async fn get_channel_history(&self, channel: &str, oldest: &str) -> Result<Vec<Value>> {
+  pub(crate) async fn get_channel_history(
+    &self,
+    channel: &str,
+    oldest: &str,
+  ) -> Result<Vec<Value>> {
     let mut messages = Vec::new();
     let mut cursor = None;
     loop {
       let mut url = Url::parse(&format!("{}{CONVERSATIONS_HISTORY}", self.api_base))?;
       {
         let mut query = url.query_pairs_mut();
-        query.append_pair(CHANNEL, channel).append_pair("oldest", oldest).append_pair("limit", "200");
+        query
+          .append_pair(CHANNEL, channel)
+          .append_pair("oldest", oldest)
+          .append_pair("limit", "200");
         if let Some(cursor) = cursor.as_deref() {
           query.append_pair("cursor", cursor);
         }
@@ -221,7 +244,11 @@ impl SlackClient {
   }
 
   /// One thread's messages, in Slack order.
-  pub(crate) async fn get_thread_replies(&self, channel: &str, thread_ts: &str) -> Result<Vec<Value>> {
+  pub(crate) async fn get_thread_replies(
+    &self,
+    channel: &str,
+    thread_ts: &str,
+  ) -> Result<Vec<Value>> {
     let mut messages = Vec::new();
     let mut cursor = None;
     loop {
@@ -264,14 +291,20 @@ impl SlackClient {
     match self.channel_has_member_status(channel, ids).await? {
       MemberCheck::Member => Ok(true),
       MemberCheck::NotMember => Ok(false),
-      MemberCheck::MissingMpimScope => bail!("{CONVERSATIONS_MEMBERS} failed: missing_scope, needed mpim:read"),
+      MemberCheck::MissingMpimScope => {
+        bail!("{CONVERSATIONS_MEMBERS} failed: missing_scope, needed mpim:read")
+      }
     }
   }
 
   /// The membership verdict of `channel` for `ids`. The member pages are read in cursor order until one is found or the
   /// pages end (`conversations.members`). A failed page reports `MissingMpimScope` only when Slack names the missing
   /// `mpim:read` scope; any other failure is an error.
-  pub(crate) async fn channel_has_member_status(&self, channel: &str, ids: &[String]) -> Result<MemberCheck> {
+  pub(crate) async fn channel_has_member_status(
+    &self,
+    channel: &str,
+    ids: &[String],
+  ) -> Result<MemberCheck> {
     let mut cursor = None;
     loop {
       let mut url = Url::parse(&format!("{}{CONVERSATIONS_MEMBERS}", self.api_base))?;
@@ -310,8 +343,11 @@ impl SlackClient {
 
   /// The cached channel name or a fresh lookup. A failed lookup is logged in the two classes the listener watches.
   pub(crate) async fn get_channel_name(&self, channel_id: &str) -> Option<String> {
-    if let Some(name) =
-      self.channel_name_cache.lock().expect("the Slack channel-name cache is never poisoned").get(channel_id)
+    if let Some(name) = self
+      .channel_name_cache
+      .lock()
+      .expect("the Slack channel-name cache is never poisoned")
+      .get(channel_id)
     {
       return name.clone();
     }
@@ -336,7 +372,9 @@ impl SlackClient {
   /// The name a Slack user goes by: the display name the user's profile carries, else the real name, else the id. A
   /// failed lookup is logged and answers the id, as a channel's name does; only a resolved name is cached.
   pub(crate) async fn get_user_name(&self, user_id: &str) -> String {
-    if let Some(name) = self.user_name_cache.lock().expect("the Slack user-name cache is never poisoned").get(user_id) {
+    if let Some(name) =
+      self.user_name_cache.lock().expect("the Slack user-name cache is never poisoned").get(user_id)
+    {
       return name.clone();
     }
     match self.resolve_user_name(user_id).await {
@@ -367,7 +405,10 @@ impl SlackClient {
     }
     let profile = payload.pointer("/user/profile");
     let name = ["display_name", "real_name"].into_iter().find_map(|field| {
-      profile.and_then(|profile| profile.get(field)).and_then(Value::as_str).filter(|name| !name.is_empty())
+      profile
+        .and_then(|profile| profile.get(field))
+        .and_then(Value::as_str)
+        .filter(|name| !name.is_empty())
     });
     Ok(name.map(str::to_string))
   }
@@ -454,8 +495,10 @@ mod tests {
     let ts = api.client.post_dm("U_TEST_USER", "Approval needed").await.expect("DM sends");
     assert!(!ts.is_empty());
     let calls = api.calls();
-    let post_call =
-      calls.iter().find(|(m, p, _)| m == "POST" && p == "/api/chat.postMessage").expect("postMessage called");
+    let post_call = calls
+      .iter()
+      .find(|(m, p, _)| m == "POST" && p == "/api/chat.postMessage")
+      .expect("postMessage called");
     assert_eq!(post_call.2["channel"], "U_TEST_USER");
     assert_eq!(post_call.2["text"], "Approval needed");
   }
@@ -469,9 +512,15 @@ mod mpim_scope_tests {
 
   #[test]
   fn only_a_missing_mpim_read_scope_in_the_needed_list_falls_back() {
-    assert!(lacks_mpim_read(&json!({"ok": false, "error": "missing_scope", "needed": "channels:read,mpim:read"})));
-    assert!(lacks_mpim_read(&json!({"ok": false, "error": "missing_scope", "needed": "channels:read, mpim:read"})));
-    assert!(!lacks_mpim_read(&json!({"ok": false, "error": "missing_scope", "needed": "channels:read"})));
+    assert!(lacks_mpim_read(
+      &json!({"ok": false, "error": "missing_scope", "needed": "channels:read,mpim:read"})
+    ));
+    assert!(lacks_mpim_read(
+      &json!({"ok": false, "error": "missing_scope", "needed": "channels:read, mpim:read"})
+    ));
+    assert!(!lacks_mpim_read(
+      &json!({"ok": false, "error": "missing_scope", "needed": "channels:read"})
+    ));
     assert!(!lacks_mpim_read(&json!({"ok": false, "error": "channel_not_found"})));
   }
 }

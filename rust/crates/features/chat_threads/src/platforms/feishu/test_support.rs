@@ -85,7 +85,9 @@ impl Home {
 
   fn build(api_base: Option<String>) -> Self {
     Self(ChannelHome::new(HomeSpec {
-      config: "feishu:\n  allowed_users:\n    ou_0000000000000000000000000000000000000001: tester\n".to_string(),
+      config:
+        "feishu:\n  allowed_users:\n    ou_0000000000000000000000000000000000000001: tester\n"
+          .to_string(),
       credentials: Some("feishu:\n  app_id: cli_synthetic\n  app_secret: s\n".to_string()),
       package: "features.feishu",
       register: register_for_test,
@@ -97,8 +99,16 @@ impl Home {
   }
 
   /// The creation of a Feishu-origin manager session. With a read point, its listener file holds the read point.
-  pub async fn thread_session(&self, session_id: &str, origin: Value, read_point: Option<&str>) -> String {
-    let slots = Map::from_iter([(crate::platforms::feishu::metadata::FEISHU_ORIGIN.to_string(), origin.clone())]);
+  pub async fn thread_session(
+    &self,
+    session_id: &str,
+    origin: Value,
+    read_point: Option<&str>,
+  ) -> String {
+    let slots = Map::from_iter([(
+      crate::platforms::feishu::metadata::FEISHU_ORIGIN.to_string(),
+      origin.clone(),
+    )]);
     let meta = self.create_session(session_id, "Feishu test session", slots).await;
     if let Some(read_point) = read_point {
       let key = (FEISHU.listener.key_of)(&origin).expect("the origin names a place");
@@ -117,7 +127,8 @@ impl Home {
       "content": FEISHU.summon_line,
       (FEISHU.name): {"chat_id": chat_id, "root_id": root, "mention_id": mention_id},
     });
-    crate::test_support::store_claimed_summon(&self.features, session_id, summon, "summon-run").await;
+    crate::test_support::store_claimed_summon(&self.features, session_id, summon, "summon-run")
+      .await;
   }
 
   /// The read point of the session's topic as its listener file holds it; None when the file or the point is absent.
@@ -149,7 +160,8 @@ pub async fn serve(handler: impl Fn(&Recorded) -> Answer + Send + Sync + 'static
   });
   let listener = TcpListener::bind("127.0.0.1:0").await.expect("the loopback port binds");
   let address = listener.local_addr().expect("the listener has an address");
-  let task = tokio::spawn(async move { axum::serve(listener, app).await.expect("the Feishu stub serves") });
+  let task =
+    tokio::spawn(async move { axum::serve(listener, app).await.expect("the Feishu stub serves") });
   Stub { base_url: format!("http://{address}"), requests, task }
 }
 
@@ -157,8 +169,13 @@ impl Recorded {
   async fn read(request: Request<Body>) -> Self {
     let (parts, body) = request.into_parts();
     let bytes = to_bytes(body, usize::MAX).await.expect("the request body reads");
-    let body = if bytes.is_empty() { Value::Null } else { serde_json::from_slice(&bytes).expect("the body is JSON") };
-    let target = parts.uri.path_and_query().map_or_else(|| parts.uri.path().to_string(), ToString::to_string);
+    let body = if bytes.is_empty() {
+      Value::Null
+    } else {
+      serde_json::from_slice(&bytes).expect("the body is JSON")
+    };
+    let target =
+      parts.uri.path_and_query().map_or_else(|| parts.uri.path().to_string(), ToString::to_string);
     Self { method: parts.method.to_string(), target, body }
   }
 }
@@ -174,7 +191,10 @@ impl IntoResponse for Answer {
 
 /// The Feishu package's registration for the channel harness: the production registration, with the harness's owner DM
 /// recorder.
-fn register_for_test(registry: &mut RuntimeHooks, handles: &Late<Handles>) -> Result<(), HookError> {
+fn register_for_test(
+  registry: &mut RuntimeHooks,
+  handles: &Late<Handles>,
+) -> Result<(), HookError> {
   crate::platforms::feishu::register(registry, handles)?;
   registry.owner_dm(record_owner_dm)
 }

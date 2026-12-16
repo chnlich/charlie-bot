@@ -31,13 +31,18 @@ use crate::platforms::slack::thread_contract::SLACK;
 /// A Slack ts at the current time plus `offset` in its six fraction digits. The backfill window reads a thread's newest
 /// message as its time, so a backfill test whose thread must be taken names its replies with this.
 pub(crate) fn recent_ts(offset: u32) -> String {
-  let secs =
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("the clock is after 1970").as_secs();
+  let secs = std::time::SystemTime::now()
+    .duration_since(std::time::UNIX_EPOCH)
+    .expect("the clock is after 1970")
+    .as_secs();
   format!("{secs}.{offset:06}")
 }
 
 /// The Slack package's registration with the owner DM recorder, so a test reads the DMs the gate sends.
-fn register_for_test(registry: &mut RuntimeHooks, handles: &Late<Handles>) -> Result<(), HookError> {
+fn register_for_test(
+  registry: &mut RuntimeHooks,
+  handles: &Late<Handles>,
+) -> Result<(), HookError> {
   crate::platforms::slack::entry::register_with_owner_dm(registry, handles, record_owner_dm)
 }
 
@@ -88,8 +93,9 @@ impl Home {
 
   /// The listener file of the Slack thread `thread_ts` (channel `C_TEST` of `T_TEST`) for the session, read up to `point`.
   pub(crate) async fn listen_thread(&self, session_id: &str, thread_ts: &str, point: Option<&str>) {
-    let read_points =
-      point.map(|point| BTreeMap::from([(thread_ts.to_string(), point.to_string())])).unwrap_or_default();
+    let read_points = point
+      .map(|point| BTreeMap::from([(thread_ts.to_string(), point.to_string())]))
+      .unwrap_or_default();
     self
       .listen(
         &SLACK,
@@ -110,13 +116,20 @@ impl Home {
 
   /// Stores `sender`'s summon `mention_ts` in the thread `thread_ts` as the session's log holds it, so the reply gate
   /// reads its answered message from the session.
-  pub(crate) async fn store_summon(&self, session_id: &str, thread_ts: &str, mention_ts: &str, sender: &str) {
+  pub(crate) async fn store_summon(
+    &self,
+    session_id: &str,
+    thread_ts: &str,
+    mention_ts: &str,
+    sender: &str,
+  ) {
     let summon = json!({
       "type": event_types::AGENT_MESSAGE,
       "content": SLACK.summon_line,
       "slack": {"channel_id": "C_TEST", "thread_ts": thread_ts, "mention_ts": mention_ts, "sender_user_id": sender},
     });
-    crate::test_support::store_claimed_summon(&self.features, session_id, summon, "summon-run").await;
+    crate::test_support::store_claimed_summon(&self.features, session_id, summon, "summon-run")
+      .await;
   }
 }
 
@@ -166,9 +179,14 @@ pub(crate) struct FakeApi {
 impl FakeApi {
   pub(crate) async fn start(plans: &[SocketPlan]) -> Self {
     let state = Arc::new(FakeState::default());
-    state.plans.lock().expect("the test socket plan is never poisoned").extend(plans.iter().copied());
+    state
+      .plans
+      .lock()
+      .expect("the test socket plan is never poisoned")
+      .extend(plans.iter().copied());
     // The configured operator is a member of every channel the fake serves, unless a test sets the members.
-    *state.member_pages.lock().expect("the fake member pages are never poisoned") = vec![vec!["U_ALLOWED".to_string()]];
+    *state.member_pages.lock().expect("the fake member pages are never poisoned") =
+      vec![vec!["U_ALLOWED".to_string()]];
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("the local Slack fake binds");
     let address = listener.local_addr().expect("the local Slack fake has an address");
     let api_base = format!("http://{address}/api/");
@@ -233,7 +251,8 @@ impl FakeApi {
 
   /// The channel's top-level history (`conversations.history`), as the Web API lists it, newest first.
   pub(crate) fn set_channel_history(&self, messages: Vec<Value>) {
-    *self.state.channel_history.lock().expect("the fake channel history is never poisoned") = messages;
+    *self.state.channel_history.lock().expect("the fake channel history is never poisoned") =
+      messages;
   }
 
   /// The channel's member pages, read in cursor order. Page `n` answers the cursor `page-n`.
@@ -243,7 +262,8 @@ impl FakeApi {
   }
 
   pub(crate) fn set_members_error(&self, error: Value) {
-    *self.state.members_error.lock().expect("the member error slot is never poisoned") = Some(error);
+    *self.state.members_error.lock().expect("the member error slot is never poisoned") =
+      Some(error);
   }
 
   pub(crate) fn set_replies_unreadable(&self) {
@@ -251,7 +271,8 @@ impl FakeApi {
   }
 
   pub(crate) fn set_replies_error(&self, error: Value) {
-    *self.state.replies_error.lock().expect("the replies error slot is never poisoned") = Some(error);
+    *self.state.replies_error.lock().expect("the replies error slot is never poisoned") =
+      Some(error);
     self.state.replies_error_on_call.store(0, Ordering::SeqCst);
   }
 
@@ -290,7 +311,11 @@ impl Drop for FakeApi {
 
 impl FakeState {
   fn record(&self, method: &str, path: &str, body: Value) {
-    self.calls.lock().expect("the fake call log is never poisoned").push((method.to_string(), path.to_string(), body));
+    self.calls.lock().expect("the fake call log is never poisoned").push((
+      method.to_string(),
+      path.to_string(),
+      body,
+    ));
   }
 }
 
@@ -299,7 +324,11 @@ async fn open_connection(State(state): State<Arc<FakeState>>) -> Response {
   let failures = state.open_failures.load(Ordering::SeqCst);
   if failures > 0 && state.open_calls.load(Ordering::SeqCst) <= failures {
     state.record("POST", "/api/apps.connections.open", Value::Null);
-    return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"ok": false, "error": "seeded_failure"}))).into_response();
+    return (
+      StatusCode::SERVICE_UNAVAILABLE,
+      Json(json!({"ok": false, "error": "seeded_failure"})),
+    )
+      .into_response();
   }
   state.record("POST", "/api/apps.connections.open", Value::Null);
   let url = state
@@ -320,7 +349,10 @@ async fn post_message(State(state): State<Arc<FakeState>>, Json(body): Json<Valu
   state.record("POST", "/api/chat.postMessage", body.clone());
   state.posts.lock().expect("the fake post log is never poisoned").push(body.clone());
   let key = body.pointer("/metadata/event_payload/key").and_then(Value::as_str).unwrap_or_default();
-  let ts = format!("1700000000.{:06}", state.posts.lock().expect("the fake post log is never poisoned").len());
+  let ts = format!(
+    "1700000000.{:06}",
+    state.posts.lock().expect("the fake post log is never poisoned").len()
+  );
   let mut message = json!({
     "ts": ts,
     "user": "U_BOT",
@@ -329,10 +361,14 @@ async fn post_message(State(state): State<Arc<FakeState>>, Json(body): Json<Valu
     "metadata": body["metadata"],
   });
   state.thread_messages.lock().expect("the fake thread is never poisoned").push(message.clone());
-  let should_fail = state.fail_post_keys.lock().expect("the keyed post failures are never poisoned").contains(key)
-    || state.accepted_post_failure_once.swap(false, Ordering::SeqCst);
+  let should_fail =
+    state.fail_post_keys.lock().expect("the keyed post failures are never poisoned").contains(key)
+      || state.accepted_post_failure_once.swap(false, Ordering::SeqCst);
   if should_fail {
-    return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok": false, "error": "synthetic response timeout"})))
+    return (
+      StatusCode::INTERNAL_SERVER_ERROR,
+      Json(json!({"ok": false, "error": "synthetic response timeout"})),
+    )
       .into_response();
   }
   message["ok"] = json!(true);
@@ -341,7 +377,8 @@ async fn post_message(State(state): State<Arc<FakeState>>, Json(body): Json<Valu
 
 async fn reaction(State(state): State<Arc<FakeState>>, request: Request<Body>) -> Response {
   let path = request.uri().path().to_string();
-  let bytes = to_bytes(request.into_body(), usize::MAX).await.expect("the reaction request body reads");
+  let bytes =
+    to_bytes(request.into_body(), usize::MAX).await.expect("the reaction request body reads");
   let body: Value = serde_json::from_slice(&bytes).expect("the reaction request is JSON");
   state.record("POST", &path, body);
   if path == "/api/reactions.remove" && state.no_reaction.load(Ordering::SeqCst) {
@@ -364,11 +401,17 @@ async fn channel_history(
     .expect("the fake channel history is never poisoned")
     .iter()
     .filter(|message| {
-      message.get("ts").and_then(Value::as_str).and_then(|ts| ts.parse::<f64>().ok()).is_some_and(|ts| ts >= oldest)
+      message
+        .get("ts")
+        .and_then(Value::as_str)
+        .and_then(|ts| ts.parse::<f64>().ok())
+        .is_some_and(|ts| ts >= oldest)
     })
     .cloned()
     .collect();
-  Json(json!({"ok": true, "messages": messages, "has_more": false, "response_metadata": {"next_cursor": ""}}))
+  Json(
+    json!({"ok": true, "messages": messages, "has_more": false, "response_metadata": {"next_cursor": ""}}),
+  )
 }
 
 async fn thread_replies(
@@ -399,14 +442,21 @@ async fn channel_members(
   Query(query): Query<std::collections::HashMap<String, String>>,
 ) -> Response {
   state.record("GET", "/api/conversations.members", json!(query));
-  if let Some(error) = state.members_error.lock().expect("the member error slot is never poisoned").clone() {
+  if let Some(error) =
+    state.members_error.lock().expect("the member error slot is never poisoned").clone()
+  {
     return Json(error).into_response();
   }
   let pages = state.member_pages.lock().expect("the fake member pages are never poisoned").clone();
-  let index = query.get("cursor").and_then(|cursor| cursor.strip_prefix("page-")?.parse::<usize>().ok()).unwrap_or(0);
+  let index = query
+    .get("cursor")
+    .and_then(|cursor| cursor.strip_prefix("page-")?.parse::<usize>().ok())
+    .unwrap_or(0);
   let members = pages.get(index).cloned().unwrap_or_default();
-  let next_cursor = if index + 1 < pages.len() { format!("page-{}", index + 1) } else { String::new() };
-  Json(json!({"ok": true, "members": members, "response_metadata": {"next_cursor": next_cursor}})).into_response()
+  let next_cursor =
+    if index + 1 < pages.len() { format!("page-{}", index + 1) } else { String::new() };
+  Json(json!({"ok": true, "members": members, "response_metadata": {"next_cursor": next_cursor}}))
+    .into_response()
 }
 
 async fn channel_info(
@@ -423,9 +473,12 @@ async fn user_info(
 ) -> Json<Value> {
   state.record("GET", "/api/users.info", json!(query));
   let user = query.get("user").cloned().unwrap_or_default();
-  let name = state.user_names.lock().expect("the fake user names are never poisoned").get(&user).cloned();
+  let name =
+    state.user_names.lock().expect("the fake user names are never poisoned").get(&user).cloned();
   match name {
-    Some(name) => Json(json!({"ok": true, "user": {"id": user, "profile": {"display_name": name}}})),
+    Some(name) => {
+      Json(json!({"ok": true, "user": {"id": user, "profile": {"display_name": name}}}))
+    }
     None => Json(json!({"ok": false, "error": "user_not_found"})),
   }
 }
@@ -434,14 +487,22 @@ async fn socket(State(state): State<Arc<FakeState>>, upgrade: WebSocketUpgrade) 
   upgrade
     .on_upgrade(move |mut websocket| async move {
       state.socket_connections.fetch_add(1, Ordering::SeqCst);
-      state.socket_times.lock().expect("the socket clock log is never poisoned").push(Instant::now());
+      state
+        .socket_times
+        .lock()
+        .expect("the socket clock log is never poisoned")
+        .push(Instant::now());
       state.connected.notify_one();
       websocket
         .send(AxumMessage::Text(r#"{"type":"hello","num_connections":1}"#.into()))
         .await
         .expect("the hello frame sends");
-      let plan =
-        state.plans.lock().expect("the test socket plan is never poisoned").pop_front().unwrap_or(SocketPlan::Hold);
+      let plan = state
+        .plans
+        .lock()
+        .expect("the test socket plan is never poisoned")
+        .pop_front()
+        .unwrap_or(SocketPlan::Hold);
       match plan {
         SocketPlan::Disconnect => {
           websocket

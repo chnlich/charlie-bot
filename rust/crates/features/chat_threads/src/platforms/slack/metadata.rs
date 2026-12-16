@@ -32,7 +32,8 @@ mod tests {
   #[test]
   fn a_stored_origin_reads_under_the_stored_key() {
     let stored = serde_json::json!({"team_id": "T1", "channel_id": "C1", (STORED_THREAD_TS): "1700000000.000100"});
-    let origin: SlackOrigin = serde_json::from_value(stored).expect("a record under the stored key deserializes");
+    let origin: SlackOrigin =
+      serde_json::from_value(stored).expect("a record under the stored key deserializes");
     assert_eq!(origin.thread_ts, "1700000000.000100");
     assert_eq!(STORED_THREAD_TS, "thread_ts", "the stored records keep their bytes");
   }

@@ -50,7 +50,9 @@ fn thread_of<S: OriginShape>(origin: &Value) -> Option<String> {
 /// The origin a thread's listener file key names.
 fn origin_of_key<S: OriginShape>(key: &str) -> Option<Value> {
   let parts = split_key(key, 3)?;
-  Some(Value::Object(S::FIELDS.iter().zip(parts).map(|(field, part)| (field.to_string(), json!(part))).collect()))
+  Some(Value::Object(
+    S::FIELDS.iter().zip(parts).map(|(field, part)| (field.to_string(), json!(part))).collect(),
+  ))
 }
 
 /// The origin of one thread of the channel a channel's listener file key names.
@@ -86,7 +88,8 @@ mod compat_tests {
   use crate::thread_base::ThreadPlatform;
 
   const SLACK_THREAD_TS: &str = "1700000000.000100";
-  const SLACK_ORIGIN_BYTES: &str = r#"{"team_id":"T1","channel_id":"C1","thread_ts":"1700000000.000100"}"#;
+  const SLACK_ORIGIN_BYTES: &str =
+    r#"{"team_id":"T1","channel_id":"C1","thread_ts":"1700000000.000100"}"#;
   const SLACK_THREAD_KEY: &str = "T1-C1-1700000000.000100";
   const SLACK_CHANNEL_KEY: &str = "T1-C1";
 
@@ -95,7 +98,8 @@ mod compat_tests {
   const FEISHU_THREAD_KEY: &str = "tk_synthetic-oc_synthetic-om_synthetic_root";
   const FEISHU_CHANNEL_KEY: &str = "tk_synthetic-oc_synthetic";
 
-  const DISCORD_ORIGIN_BYTES: &str = r#"{"guild_id":"G1","parent_channel_id":"P1","thread_id":"T1"}"#;
+  const DISCORD_ORIGIN_BYTES: &str =
+    r#"{"guild_id":"G1","parent_channel_id":"P1","thread_id":"T1"}"#;
   const DISCORD_THREAD_KEY: &str = "G1-P1-T1";
   const DISCORD_CHANNEL_KEY: &str = "G1-P1";
   /// A channel listener's thread origin carries the parent channel again as `channel_id`.
@@ -119,15 +123,36 @@ mod compat_tests {
   ) {
     let place: &ListenerPlace = &platform.listener;
     let origin: Value = serde_json::from_str(origin).expect("the fixture origin parses");
-    assert_eq!((place.key_of)(&origin).as_deref(), Some(thread_key), "{} thread key", platform.name);
-    assert_eq!((place.channel_key_of)(&origin).as_deref(), Some(channel_key), "{} channel key", platform.name);
+    assert_eq!(
+      (place.key_of)(&origin).as_deref(),
+      Some(thread_key),
+      "{} thread key",
+      platform.name
+    );
+    assert_eq!(
+      (place.channel_key_of)(&origin).as_deref(),
+      Some(channel_key),
+      "{} channel key",
+      platform.name
+    );
     let from_key = (place.origin_of_key)(thread_key).expect("the thread key names its origin");
     assert_eq!(bytes(&from_key), key_origin, "{} origin of the thread key", platform.name);
-    assert_eq!((place.key_of)(&from_key).as_deref(), Some(thread_key), "{} key round trip", platform.name);
+    assert_eq!(
+      (place.key_of)(&from_key).as_deref(),
+      Some(thread_key),
+      "{} key round trip",
+      platform.name
+    );
     if let Some(channel_origin) = channel_origin {
-      let from_channel = (place.thread_origin_in_channel)(channel_key, &thread_id_of(platform, &origin))
-        .expect("the channel key names a thread origin");
-      assert_eq!(bytes(&from_channel), channel_origin, "{} thread origin in the channel", platform.name);
+      let from_channel =
+        (place.thread_origin_in_channel)(channel_key, &thread_id_of(platform, &origin))
+          .expect("the channel key names a thread origin");
+      assert_eq!(
+        bytes(&from_channel),
+        channel_origin,
+        "{} thread origin in the channel",
+        platform.name
+      );
     }
   }
 
@@ -143,7 +168,8 @@ mod compat_tests {
     assert_eq!(SLACK.notice_key(), "slack_notice");
     assert_eq!(SLACK.backfill_key(), "slack_backfill");
 
-    let stored: SlackOrigin = serde_json::from_str(SLACK_ORIGIN_BYTES).expect("a stored Slack origin deserializes");
+    let stored: SlackOrigin =
+      serde_json::from_str(SLACK_ORIGIN_BYTES).expect("a stored Slack origin deserializes");
     assert_eq!(stored.team_id, "T1");
     assert_eq!(stored.channel_id, "C1");
     assert_eq!(stored.thread_ts, SLACK_THREAD_TS);
@@ -155,7 +181,10 @@ mod compat_tests {
       SLACK_ORIGIN_BYTES,
       Some(SLACK_ORIGIN_BYTES),
     );
-    assert_eq!(thread_id_of(&SLACK, &serde_json::from_str(SLACK_ORIGIN_BYTES).unwrap()), SLACK_THREAD_TS);
+    assert_eq!(
+      thread_id_of(&SLACK, &serde_json::from_str(SLACK_ORIGIN_BYTES).unwrap()),
+      SLACK_THREAD_TS
+    );
   }
 
   #[test]
@@ -165,7 +194,8 @@ mod compat_tests {
     assert_eq!(FEISHU.notice_key(), "feishu_notice");
     assert_eq!(FEISHU.backfill_key(), "feishu_backfill");
 
-    let stored: FeishuOrigin = serde_json::from_str(FEISHU_ORIGIN_BYTES).expect("a stored Feishu origin deserializes");
+    let stored: FeishuOrigin =
+      serde_json::from_str(FEISHU_ORIGIN_BYTES).expect("a stored Feishu origin deserializes");
     assert_eq!(stored.tenant_key, "tk_synthetic");
     assert_eq!(stored.chat_id, "oc_synthetic");
     assert_eq!(stored.root_id, "om_synthetic_root");

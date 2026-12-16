@@ -11,11 +11,15 @@ pub fn validate_target(target: &Value) -> Result<Value, String> {
   let Some(object) = target.as_object() else {
     return Err("the Slack target must be an object".to_string());
   };
-  if let Some(unknown) = object.keys().find(|key| !matches!(key.as_str(), "channel" | "thread" | "users")) {
+  if let Some(unknown) =
+    object.keys().find(|key| !matches!(key.as_str(), "channel" | "thread" | "users"))
+  {
     return Err(format!("the Slack target has no field {unknown}"));
   }
   match (object.get("channel"), object.get("users")) {
-    (Some(_), Some(_)) => Err("a Slack draft names either a channel or users, not both".to_string()),
+    (Some(_), Some(_)) => {
+      Err("a Slack draft names either a channel or users, not both".to_string())
+    }
     (None, None) => Err("a Slack draft names either a channel or users".to_string()),
     (Some(channel), None) => channel_target(object, channel),
     (None, Some(users)) => users_target(object, users),
@@ -101,7 +105,10 @@ mod tests {
 
   #[test]
   fn a_channel_post_canonicalizes_to_its_channel_with_no_thread() {
-    assert_eq!(validate_target(&json!({"channel": "C123ABC"})).unwrap(), json!({"channel": "C123ABC", "thread": null}));
+    assert_eq!(
+      validate_target(&json!({"channel": "C123ABC"})).unwrap(),
+      json!({"channel": "C123ABC", "thread": null})
+    );
   }
 
   #[test]
@@ -115,7 +122,10 @@ mod tests {
   #[test]
   fn one_user_is_a_dm_and_several_are_a_group_dm() {
     assert_eq!(validate_target(&json!({"users": ["U1ABC"]})).unwrap(), json!({"users": ["U1ABC"]}));
-    assert_eq!(validate_target(&json!({"users": ["U1ABC", "U2XYZ"]})).unwrap(), json!({"users": ["U1ABC", "U2XYZ"]}));
+    assert_eq!(
+      validate_target(&json!({"users": ["U1ABC", "U2XYZ"]})).unwrap(),
+      json!({"users": ["U1ABC", "U2XYZ"]})
+    );
   }
 
   #[test]

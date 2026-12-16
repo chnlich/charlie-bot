@@ -98,12 +98,15 @@ pub async fn reply_target(
   }
   if let Some((key, _)) = held {
     if let Some(listened) = (platform.listener.origin_of_key)(&key) {
-      let thread_id = (platform.listener.thread_of)(&listened)
-        .ok_or_else(|| ThreadReplyError::failure(format!("the {} listener names no thread", platform.name)))?;
+      let thread_id = (platform.listener.thread_of)(&listened).ok_or_else(|| {
+        ThreadReplyError::failure(format!("the {} listener names no thread", platform.name))
+      })?;
       reject_other_thread(thread, &thread_id, platform)?;
-      let origin = stored.filter(|origin| (platform.listener.key_of)(origin).as_deref() == Some(key.as_str()));
+      let origin =
+        stored.filter(|origin| (platform.listener.key_of)(origin).as_deref() == Some(key.as_str()));
       let origin = origin.unwrap_or(listened);
-      let listener = Target { session_id: session_id.to_string(), key, read_key: thread_id, thread: true };
+      let listener =
+        Target { session_id: session_id.to_string(), key, read_key: thread_id, thread: true };
       return Ok(ReplyTarget { origin, listener: Some(listener) });
     }
     let thread = thread.ok_or_else(|| {
@@ -115,19 +118,30 @@ pub async fn reply_target(
         ),
       )
     })?;
-    let origin = (platform.listener.thread_origin_in_channel)(&key, thread)
-      .ok_or_else(|| ThreadReplyError::failure(format!("the {} listener key names no channel", platform.name)))?;
-    let listener = Target { session_id: session_id.to_string(), key, read_key: thread.to_string(), thread: false };
+    let origin = (platform.listener.thread_origin_in_channel)(&key, thread).ok_or_else(|| {
+      ThreadReplyError::failure(format!("the {} listener key names no channel", platform.name))
+    })?;
+    let listener = Target {
+      session_id: session_id.to_string(),
+      key,
+      read_key: thread.to_string(),
+      thread: false,
+    };
     return Ok(ReplyTarget { origin, listener: Some(listener) });
   }
   let origin = stored.ok_or_else(|| {
-    ThreadReplyError::refused(StatusCode::CONFLICT, format!("Session has no {} thread", platform.display_name))
+    ThreadReplyError::refused(
+      StatusCode::CONFLICT,
+      format!("Session has no {} thread", platform.display_name),
+    )
   })?;
-  let thread_id = (platform.listener.thread_of)(&origin)
-    .ok_or_else(|| ThreadReplyError::failure(format!("the {} origin carries no thread id", platform.name)))?;
+  let thread_id = (platform.listener.thread_of)(&origin).ok_or_else(|| {
+    ThreadReplyError::failure(format!("the {} origin carries no thread id", platform.name))
+  })?;
   reject_other_thread(thread, &thread_id, platform)?;
-  let key = (platform.listener.key_of)(&origin)
-    .ok_or_else(|| ThreadReplyError::failure(format!("the {} origin carries no thread key", platform.name)))?;
+  let key = (platform.listener.key_of)(&origin).ok_or_else(|| {
+    ThreadReplyError::failure(format!("the {} origin carries no thread key", platform.name))
+  })?;
   if listener_files::read_listener(&home, platform.name, &key)?.is_some() {
     return Err(ThreadReplyError::refused(
       StatusCode::CONFLICT,
@@ -138,11 +152,18 @@ pub async fn reply_target(
 }
 
 /// Refuse a named thread that is not the thread the session answers (422).
-fn reject_other_thread(named: Option<&str>, answered: &str, platform: &ThreadPlatform) -> Result<(), ThreadReplyError> {
+fn reject_other_thread(
+  named: Option<&str>,
+  answered: &str,
+  platform: &ThreadPlatform,
+) -> Result<(), ThreadReplyError> {
   match named {
     Some(named) if named != answered => Err(ThreadReplyError::refused(
       StatusCode::UNPROCESSABLE_ENTITY,
-      format!("this session answers the {} thread {answered}; --thread names {named}", platform.display_name),
+      format!(
+        "this session answers the {} thread {answered}; --thread names {named}",
+        platform.display_name
+      ),
     )),
     _ => Ok(()),
   }
@@ -161,13 +182,17 @@ fn answered_message_id(
   if reply.listener.as_ref().is_some_and(|listener| !listener.thread) {
     return Ok(thread_id.to_string());
   }
-  Ok(newest_stored_in_thread(features, platform, meta, thread_id)?.unwrap_or_else(|| thread_id.to_string()))
+  Ok(
+    newest_stored_in_thread(features, platform, meta, thread_id)?
+      .unwrap_or_else(|| thread_id.to_string()),
+  )
 }
 
 /// The thread id of a reply target's origin.
 fn thread_id_of(platform: &ThreadPlatform, origin: &Value) -> Result<String, ThreadReplyError> {
-  (platform.listener.thread_of)(origin)
-    .ok_or_else(|| ThreadReplyError::failure(format!("the {} origin carries no thread id", platform.name)))
+  (platform.listener.thread_of)(origin).ok_or_else(|| {
+    ThreadReplyError::failure(format!("the {} origin carries no thread id", platform.name))
+  })
 }
 
 /// Reads the thread the reply goes to, as the platform's gate read holds it (`read_for_reply`), and judges the reply on
@@ -187,8 +212,16 @@ pub async fn judge_reply(
     Ok(messages) => messages,
     Err(error) => {
       let thread_id = thread_id_of(platform, &reply.origin)?;
-      let message = format!("the {} thread read of {thread_id} failed: {error:#}", platform.display_name);
-      record_refusal(features, platform, session_id, summon, &format!("{THREAD_READ_FAILED}: {message}")).await?;
+      let message =
+        format!("the {} thread read of {thread_id} failed: {error:#}", platform.display_name);
+      record_refusal(
+        features,
+        platform,
+        session_id,
+        summon,
+        &format!("{THREAD_READ_FAILED}: {message}"),
+      )
+      .await?;
       return Err(named_refusal(THREAD_READ_FAILED, StatusCode::BAD_GATEWAY, &message));
     }
   };
@@ -212,11 +245,14 @@ pub async fn assert_fresh(
   let platform = adapter.platform();
   let thread_id = thread_id_of(platform, &reply.origin)?;
   let (meta, _) = session_and_origin(features, platform, session_id).await?;
-  let judgment = reply_list::judge(adapter, handles, &meta, &reply.origin, reply.listener.as_ref(), messages).await?;
+  let judgment =
+    reply_list::judge(adapter, handles, &meta, &reply.origin, reply.listener.as_ref(), messages)
+      .await?;
   if !judgment.listed.is_empty() {
     let count = judgment.listed.len();
     let new_messages: Vec<Value> = judgment.listed.into_iter().map(|(_, view)| view).collect();
-    let text = format!("stale_thread: the thread holds {count} message(s) this session has not read");
+    let text =
+      format!("stale_thread: the thread holds {count} message(s) this session has not read");
     record_refusal(features, platform, session_id, summon, &text).await?;
     let mut detail = Map::new();
     detail.insert("error".to_string(), json!("stale_thread"));
@@ -232,22 +268,44 @@ pub async fn assert_fresh(
       "the {} operator is not present in this place; write the answer on the session page",
       platform.display_name
     );
-    record_refusal(features, platform, session_id, summon, &format!("{OPERATOR_ABSENT}: {message}")).await?;
+    record_refusal(
+      features,
+      platform,
+      session_id,
+      summon,
+      &format!("{OPERATOR_ABSENT}: {message}"),
+    )
+    .await?;
     return Err(named_refusal(OPERATOR_ABSENT, StatusCode::FORBIDDEN, &message));
   }
   let answered = answered_message_id(features, platform, &meta, reply, &thread_id)?;
-  if messages.iter().any(|message| platform.id_key.bare(&message.id) == platform.id_key.bare(&answered)) {
+  if messages
+    .iter()
+    .any(|message| platform.id_key.bare(&message.id) == platform.id_key.bare(&answered))
+  {
     return Ok(());
   }
-  let message =
-    format!("the {} message {answered} that this thread answers is not in the thread read", platform.display_name);
-  record_refusal(features, platform, session_id, summon, &format!("{ANSWERED_MESSAGE_MISSING}: {message}")).await?;
+  let message = format!(
+    "the {} message {answered} that this thread answers is not in the thread read",
+    platform.display_name
+  );
+  record_refusal(
+    features,
+    platform,
+    session_id,
+    summon,
+    &format!("{ANSWERED_MESSAGE_MISSING}: {message}"),
+  )
+  .await?;
   Err(named_refusal(ANSWERED_MESSAGE_MISSING, StatusCode::CONFLICT, &message))
 }
 
 /// The named refusal `code`: its status, and the `{error, message}` detail the CLI prints.
 fn named_refusal(code: &str, status: StatusCode, message: &str) -> ThreadReplyError {
-  ThreadReplyError { status, detail: ThreadDetail::Structured(json!({"error": code, "message": message})) }
+  ThreadReplyError {
+    status,
+    detail: ThreadDetail::Structured(json!({"error": code, "message": message})),
+  }
 }
 
 /// Records a refusal of the gate on the session, as one `assistant_error` event whose content is `text`, and logs it.
@@ -272,9 +330,14 @@ async fn record_refusal(
 
 /// Whether the session's log holds a refusal of the gate for a reply to the summon `summon_id`. The turn-end check reads
 /// it: a turn whose reply the gate refused gets no no-reply notice in the thread.
-pub fn refused_reply<E: ThreadEventData>(platform: &ThreadPlatform, events: &[E], summon_id: &str) -> bool {
+pub fn refused_reply<E: ThreadEventData>(
+  platform: &ThreadPlatform,
+  events: &[E],
+  summon_id: &str,
+) -> bool {
   let request_id = platform.refusal_request_id(summon_id);
-  events
-    .iter()
-    .any(|event| event.event_value().get(event_types::REQUEST_ID).and_then(Value::as_str) == Some(request_id.as_str()))
+  events.iter().any(|event| {
+    event.event_value().get(event_types::REQUEST_ID).and_then(Value::as_str)
+      == Some(request_id.as_str())
+  })
 }

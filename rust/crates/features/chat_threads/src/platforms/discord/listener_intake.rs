@@ -80,7 +80,8 @@ async fn origin_of_message(
 /// The message of a gateway `MESSAGE_CREATE` payload as the listener reads it. The payload's nonce, when the post carried
 /// one, is kept under `metadata.nonce`: it is the key a reply's own-post record is found by (`own_post_session`).
 fn gateway_message(value: &Value) -> anyhow::Result<ThreadMessage> {
-  let message: Message = serde_json::from_value(value.clone()).context("the gateway message does not parse")?;
+  let message: Message =
+    serde_json::from_value(value.clone()).context("the gateway message does not parse")?;
   let mut thread = thread_message(&message);
   if let Some(nonce) = value.get("nonce").and_then(Value::as_str) {
     thread.metadata = Some(json!({"nonce": nonce}));
@@ -104,8 +105,12 @@ pub async fn accept_gateway_message(
   if listener_files::list_listeners(&home, DISCORD.name)?.is_empty() {
     return Ok(None);
   }
-  let message: Message = serde_json::from_value(value.clone()).context("the gateway message does not parse")?;
-  let channel_id = value.get(CHANNEL_ID).and_then(Value::as_str).context("the gateway message names no channel")?;
+  let message: Message =
+    serde_json::from_value(value.clone()).context("the gateway message does not parse")?;
+  let channel_id = value
+    .get(CHANNEL_ID)
+    .and_then(Value::as_str)
+    .context("the gateway message names no channel")?;
   if !is_new_message(&message) {
     log_not_new_message(features, channel_id, &message.id)?;
     return Ok(None);
@@ -124,7 +129,11 @@ pub async fn accept_gateway_message(
 
 /// Log the refusal of a gateway message that is not a new message, at the listened place its channel names: the
 /// channel, or the thread the channel is. A place nobody listens to logs nothing.
-fn log_not_new_message(features: &FeatureContext, channel_id: &str, message_id: &str) -> anyhow::Result<()> {
+fn log_not_new_message(
+  features: &FeatureContext,
+  channel_id: &str,
+  message_id: &str,
+) -> anyhow::Result<()> {
   let home = arrival::home_of(features)?;
   if let Some((place, file)) = skip_log::listened_place_naming(&home, &DISCORD, channel_id)? {
     skip_log::log(&DISCORD, &file.session_id, &place, message_id, Refusal::NotNewMessage);
@@ -151,7 +160,10 @@ pub async fn backfill_on_connect(
 
 /// The Discord place a session listens to, as its listener file's key and file; None when it listens to no Discord
 /// place. A reopen reads it before it builds a client, so a session with no place needs no bot token.
-pub fn session_place(features: &FeatureContext, session_id: &str) -> anyhow::Result<Option<(String, ListenerFile)>> {
+pub fn session_place(
+  features: &FeatureContext,
+  session_id: &str,
+) -> anyhow::Result<Option<(String, ListenerFile)>> {
   let home = arrival::home_of(features)?;
   Ok(listener_files::listener_of_session(&home, DISCORD.name, session_id)?)
 }
@@ -186,8 +198,9 @@ async fn catch_up_channel(
   if !catch_up::takes_catch_up(features, &DISCORD, key, file).await? {
     return Ok(0);
   }
-  let parts = split_key(key, 2)
-    .ok_or_else(|| ThreadReplyError::failure(format!("the Discord channel listener key {key} names no channel")))?;
+  let parts = split_key(key, 2).ok_or_else(|| {
+    ThreadReplyError::failure(format!("the Discord channel listener key {key} names no channel"))
+  })?;
   let (guild_id, channel_id) = (parts[0], parts[1]);
   let window_start = catch_up::window_start(clock::now_millis());
   let top_point = file.read_points.get("").cloned();
@@ -199,33 +212,38 @@ async fn catch_up_channel(
   let mut landed = 0;
   let mut threads = BTreeSet::new();
   for post in &history {
-    if top_point.as_deref().is_none_or(|point| arrival::id_after(&DISCORD, &post.id, point)) && is_new_message(post) {
+    if top_point.as_deref().is_none_or(|point| arrival::id_after(&DISCORD, &post.id, point))
+      && is_new_message(post)
+    {
       let origin = json!({
         (GUILD_ID): guild_id,
         (PARENT_CHANNEL_ID): channel_id,
         (THREAD_ID): post.id,
         (CHANNEL_ID): channel_id,
       });
-      if backfill::accept_arrival(adapter, handles, &origin, &thread_message(post)).await?.is_some() {
+      if backfill::accept_arrival(adapter, handles, &origin, &thread_message(post)).await?.is_some()
+      {
         landed += 1;
       }
     }
     if let Some(started) = &post.thread {
-      let newest = started.last_message_id.as_deref().and_then(|id| DISCORD.id_key.epoch_millis(id));
+      let newest =
+        started.last_message_id.as_deref().and_then(|id| DISCORD.id_key.epoch_millis(id));
       if newest.is_some_and(|newest| newest >= window_start) {
         threads.insert(started.id.clone());
       }
     }
   }
-  let threads_landed = catch_up::catch_up_threads(adapter, handles, &DISCORD, key, file, threads, |thread| {
-    json!({
-      (GUILD_ID): guild_id,
-      (PARENT_CHANNEL_ID): channel_id,
-      (THREAD_ID): thread,
-      (CHANNEL_ID): thread,
+  let threads_landed =
+    catch_up::catch_up_threads(adapter, handles, &DISCORD, key, file, threads, |thread| {
+      json!({
+        (GUILD_ID): guild_id,
+        (PARENT_CHANNEL_ID): channel_id,
+        (THREAD_ID): thread,
+        (CHANNEL_ID): thread,
+      })
     })
-  })
-  .await?;
+    .await?;
   Ok(landed + threads_landed)
 }
 

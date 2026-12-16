@@ -14,7 +14,9 @@ use crate::archive_policy;
 use crate::listener::arrival::{self, Target, id_after};
 use crate::listener::clock;
 use crate::listener::skip_log::{self, Refusal};
-use crate::thread_base::{ThreadAdapter, ThreadPlatform, ThreadReplyError, archived_for_follow, arm_follow_trigger};
+use crate::thread_base::{
+  ThreadAdapter, ThreadPlatform, ThreadReplyError, archived_for_follow, arm_follow_trigger,
+};
 use crate::thread_message::ThreadMessage;
 
 /// A thread is caught up when its newest message is no older than this many milliseconds (7 days).
@@ -54,7 +56,13 @@ pub async fn land_taken(
     return Ok(None);
   }
   if !archive_policy::record_inbound(features, &target.session_id).await? {
-    skip_log::log(adapter.platform(), &target.session_id, &target.key, &message.id, Refusal::SessionArchived);
+    skip_log::log(
+      adapter.platform(),
+      &target.session_id,
+      &target.key,
+      &message.id,
+      Refusal::SessionArchived,
+    );
     return Ok(None);
   }
   arrival::land(adapter, features, target, origin, message, false).await
@@ -92,7 +100,8 @@ pub async fn catch_up_thread(
   origin: &Value,
 ) -> Result<usize, ThreadReplyError> {
   let features = &handles.features;
-  let Some(target) = arrival::thread_target(features, adapter.platform(), origin, session_id)? else {
+  let Some(target) = arrival::thread_target(features, adapter.platform(), origin, session_id)?
+  else {
     return Ok(0);
   };
   catch_up_target(adapter, handles, &target, origin).await

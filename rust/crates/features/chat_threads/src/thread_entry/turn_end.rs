@@ -22,7 +22,8 @@ pub fn clear_turn_acks(
 ) -> anyhow::Result<()> {
   let platform = adapter.platform();
   let turn = session_turn::current_turn(features, session_id)?;
-  let received: HashSet<String> = received_receipts(&turn)?.into_iter().map(|receipt| receipt.input_event_id).collect();
+  let received: HashSet<String> =
+    received_receipts(&turn)?.into_iter().map(|receipt| receipt.input_event_id).collect();
   let mut cleared: HashSet<String> = HashSet::new();
   for event in &turn {
     let Some(id) = event["id"].as_str() else { continue };
@@ -30,7 +31,9 @@ pub fn clear_turn_acks(
       continue;
     }
     let Some(block) = event.get(platform.name).filter(|block| block.is_object()) else { continue };
-    let Some(mention) = block.get(platform.mention_key).and_then(|mention| mention.as_str()) else { continue };
+    let Some(mention) = block.get(platform.mention_key).and_then(|mention| mention.as_str()) else {
+      continue;
+    };
     if cleared.insert(mention.to_string()) {
       ack_clear(adapter, block, session_id);
     }

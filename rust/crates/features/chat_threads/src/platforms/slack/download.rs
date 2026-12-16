@@ -49,11 +49,20 @@ fn file_body(response: &Response, kind: TokenKind, token: &str) -> Result<Vec<u8
 
 /// A `text/html` answer or a body that opens an HTML document: Slack's sign-in page standing in for the file.
 fn is_html(response: &Response) -> bool {
-  if response.content_type.as_deref().is_some_and(|value| value.to_ascii_lowercase().starts_with(TEXT_HTML)) {
+  if response
+    .content_type
+    .as_deref()
+    .is_some_and(|value| value.to_ascii_lowercase().starts_with(TEXT_HTML))
+  {
     return true;
   }
-  let head: Vec<u8> =
-    response.body.iter().skip_while(|byte| byte.is_ascii_whitespace()).take(HTML_SNIFF_BYTES).copied().collect();
+  let head: Vec<u8> = response
+    .body
+    .iter()
+    .skip_while(|byte| byte.is_ascii_whitespace())
+    .take(HTML_SNIFF_BYTES)
+    .copied()
+    .collect();
   let head = String::from_utf8_lossy(&head).to_ascii_lowercase();
   head.starts_with("<!doctype html") || head.starts_with("<html")
 }

@@ -37,13 +37,19 @@ async fn place_of_link(
     }
     if let Some(resolved) = platform.resolve_link(link).await {
       let place = resolved.map_err(|error| {
-        ThreadReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, format!("{name} cannot read this place: {error:#}"))
+        ThreadReplyError::refused(
+          StatusCode::UNPROCESSABLE_ENTITY,
+          format!("{name} cannot read this place: {error:#}"),
+        )
       })?;
       return Ok((name, platform, place));
     }
   }
   let named = wanted.unwrap_or("Slack, Discord or Feishu");
-  Err(ThreadReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, format!("The link names no {named} place")))
+  Err(ThreadReplyError::refused(
+    StatusCode::UNPROCESSABLE_ENTITY,
+    format!("The link names no {named} place"),
+  ))
 }
 
 /// The one listener a session holds, on any platform: the platform name, the place key and its file.
@@ -56,7 +62,9 @@ fn listener_of(
   for (name, _) in features.hooks.listener_platforms() {
     if let Some((key, file)) = listener_files::listener_of_session(&home, name, session_id)? {
       if found.is_some() {
-        return Err(ThreadReplyError::failure(format!("session {session_id} listens to two places")));
+        return Err(ThreadReplyError::failure(format!(
+          "session {session_id} listens to two places"
+        )));
       }
       found = Some((name, key, file));
     }
@@ -77,13 +85,19 @@ fn waiting_inputs_of_place(
     waiting
       .iter()
       .map(ChatEvent::to_value)
-      .filter(|event| event.pointer(&format!("/{platform}/place")).and_then(Value::as_str) == Some(key))
+      .filter(|event| {
+        event.pointer(&format!("/{platform}/place")).and_then(Value::as_str) == Some(key)
+      })
       .collect(),
   )
 }
 
 /// Cancel every wake of `session_id` whose label starts with `prefix`.
-async fn cancel_wakes(handles: &Handles, session_id: &str, prefix: &str) -> Result<(), ThreadReplyError> {
+async fn cancel_wakes(
+  handles: &Handles,
+  session_id: &str,
+  prefix: &str,
+) -> Result<(), ThreadReplyError> {
   let triggers = &handles.triggers;
   for trigger in triggers.list_triggers(session_id).await.map_err(ThreadReplyError::failure)? {
     if trigger.message.starts_with(prefix) {
@@ -94,7 +108,11 @@ async fn cancel_wakes(handles: &Handles, session_id: &str, prefix: &str) -> Resu
 }
 
 /// Arm the wake a batch of moved messages starts in `session_id`, at the quiet delay from now.
-async fn arm_wake(handles: &Handles, session_id: &str, label: &str) -> Result<(), ThreadReplyError> {
+async fn arm_wake(
+  handles: &Handles,
+  session_id: &str,
+  label: &str,
+) -> Result<(), ThreadReplyError> {
   handles
     .triggers
     .create_trigger(session_id, FOLLOW_QUIET_SECONDS, label, None, None, None, false)
@@ -104,7 +122,10 @@ async fn arm_wake(handles: &Handles, session_id: &str, label: &str) -> Result<()
 }
 
 /// The listener platform registered under `name`.
-fn platform_named(features: &FeatureContext, name: &str) -> Result<Arc<dyn ListenerPlatform>, ThreadReplyError> {
+fn platform_named(
+  features: &FeatureContext,
+  name: &str,
+) -> Result<Arc<dyn ListenerPlatform>, ThreadReplyError> {
   features
     .hooks
     .listener_platforms()
@@ -119,7 +140,11 @@ fn wake_prefix_of(features: &FeatureContext, name: &str) -> Result<String, Threa
 }
 
 /// The scope of the place `key` names on `name`: a thread of a channel, or the whole channel.
-fn scope_of(features: &FeatureContext, name: &str, key: &str) -> Result<&'static str, ThreadReplyError> {
+fn scope_of(
+  features: &FeatureContext,
+  name: &str,
+  key: &str,
+) -> Result<&'static str, ThreadReplyError> {
   Ok(scope_of_key(platform_named(features, name)?.as_ref(), key))
 }
 
@@ -156,7 +181,9 @@ async fn release_listener(
     kind,
     to: None,
   };
-  let appended = listener_moved::release_waiting_inputs(&features.store, guard, session_id, &place, &waiting).await?;
+  let appended =
+    listener_moved::release_waiting_inputs(&features.store, guard, session_id, &place, &waiting)
+      .await?;
   for event in &appended {
     features.store.announce_appended_event(session_id, event, epoch).await?;
   }
@@ -200,7 +227,10 @@ pub async fn attach(
     .get_session(session_id)
     .await?
     .ok_or_else(|| {
-      ThreadReplyError::refused(StatusCode::NOT_FOUND, charliebot_store::message_utils::SESSION_NOT_FOUND_DETAIL)
+      ThreadReplyError::refused(
+        StatusCode::NOT_FOUND,
+        charliebot_store::message_utils::SESSION_NOT_FOUND_DETAIL,
+      )
     })?
     .name;
   let (name, platform, place) = place_of_link(features, link, wanted).await?;
@@ -219,7 +249,9 @@ pub async fn attach(
     let holder_name = name_of(store, &file.session_id).await?;
     return Err(ThreadReplyError {
       status: StatusCode::CONFLICT,
-      detail: ThreadDetail::Structured(json!({"held_by": {"session_id": file.session_id, "name": holder_name}})),
+      detail: ThreadDetail::Structured(
+        json!({"held_by": {"session_id": file.session_id, "name": holder_name}}),
+      ),
     });
   }
 
@@ -228,7 +260,8 @@ pub async fn attach(
   let mut left_previous = None;
   if let Some((previous_name, previous_key, previous_file)) = &previous {
     let held = Held { platform: previous_name, key: previous_key, label: &previous_file.label };
-    release_listener(handles, &guard, session_id, epoch, &held, event_types::LISTENER_SWITCHED).await?;
+    release_listener(handles, &guard, session_id, epoch, &held, event_types::LISTENER_SWITCHED)
+      .await?;
     left_previous = Some(*previous_name);
   }
 
@@ -244,7 +277,9 @@ pub async fn attach(
         kind: event_types::LISTENER_MOVED_AWAY,
         to: Some((session_id, session_name.as_str())),
       };
-      let stored = listener_moved::release_waiting_inputs(store, &guard, &file.session_id, &released, &moved).await?;
+      let stored =
+        listener_moved::release_waiting_inputs(store, &guard, &file.session_id, &released, &moved)
+          .await?;
       let holder_epoch = store.prime_aggregator(&file.session_id).await?;
       let old = stored.first();
       if let Some(old) = old {
@@ -267,7 +302,8 @@ pub async fn attach(
     Some(from) => from.read_points.clone(),
     None => place.newest.iter().map(|newest| (place.read_key.clone(), newest.clone())).collect(),
   };
-  let file = ListenerFile { session_id: session_id.to_string(), label: place.label.clone(), read_points };
+  let file =
+    ListenerFile { session_id: session_id.to_string(), label: place.label.clone(), read_points };
   listener_files::write_listener(&home, name, &place.key, &file, &guard)?;
   let arrival = match &moved_from {
     Some(from) => json!({
@@ -318,12 +354,15 @@ pub async fn attach(
 /// listens to no place is 404.
 pub async fn remove(handles: &Arc<Handles>, session_id: &str) -> Result<Value, ThreadReplyError> {
   let features = &handles.features;
-  let (name, key, file) = listener_of(features, session_id)?
-    .ok_or_else(|| ThreadReplyError::refused(StatusCode::NOT_FOUND, "Session listens to no place"))?;
+  let (name, key, file) = listener_of(features, session_id)?.ok_or_else(|| {
+    ThreadReplyError::refused(StatusCode::NOT_FOUND, "Session listens to no place")
+  })?;
   let epoch = features.store.prime_aggregator(session_id).await?;
   let guard = features.store.control_lock().await;
   let held = Held { platform: name, key: &key, label: &file.label };
-  let withdrawn = release_listener(handles, &guard, session_id, epoch, &held, event_types::LISTENER_REMOVED).await?;
+  let withdrawn =
+    release_listener(handles, &guard, session_id, epoch, &held, event_types::LISTENER_REMOVED)
+      .await?;
   drop(guard);
   cancel_wakes(handles, session_id, &wake_prefix_of(&handles.features, name)?).await?;
   mark_sidebar_dirty(session_id);

@@ -9,7 +9,8 @@ use reqwest::Url;
 
 use crate::platforms::slack::config;
 use crate::platforms::slack::slack_client::{
-  AUTH_TEST, CONVERSATIONS_HISTORY, CONVERSATIONS_LIST, CONVERSATIONS_REPLIES, SEARCH_MESSAGES, USERS_LIST,
+  AUTH_TEST, CONVERSATIONS_HISTORY, CONVERSATIONS_LIST, CONVERSATIONS_REPLIES, SEARCH_MESSAGES,
+  USERS_LIST,
 };
 
 /// Which Slack token a request authenticates with.
@@ -40,8 +41,14 @@ pub fn token(home: &Path, kind: TokenKind) -> Result<String, ConfigError> {
 /// The Slack Web API methods the user token may call through the CLI: the six read methods agents
 /// use today. The user token is read-only in this CLI. A message in the user's own name goes through
 /// `charliebot slack draft` and a bot post through `--token bot`.
-pub const USER_READ_METHODS: [&str; 6] =
-  [AUTH_TEST, USERS_LIST, CONVERSATIONS_LIST, CONVERSATIONS_HISTORY, CONVERSATIONS_REPLIES, SEARCH_MESSAGES];
+pub const USER_READ_METHODS: [&str; 6] = [
+  AUTH_TEST,
+  USERS_LIST,
+  CONVERSATIONS_LIST,
+  CONVERSATIONS_HISTORY,
+  CONVERSATIONS_REPLIES,
+  SEARCH_MESSAGES,
+];
 
 /// The host that serves a Slack message file's `url_private` and `url_private_download`.
 pub const FILE_HOST: &str = "files.slack.com";
@@ -59,7 +66,9 @@ pub fn admit_download(kind: TokenKind, url: &str) -> Result<(), CliExit> {
     TokenKind::User => CliExit::error(format!(
       "{url} is not a Slack file URL: the user token may only download from https://{FILE_HOST}. For a message in the user's own name use `charliebot slack draft`; for a bot post use `--token bot`."
     )),
-    TokenKind::Bot => CliExit::error(format!("{url} is not a Slack file URL: download only from https://{FILE_HOST}.")),
+    TokenKind::Bot => CliExit::error(format!(
+      "{url} is not a Slack file URL: download only from https://{FILE_HOST}."
+    )),
   })
 }
 
@@ -74,7 +83,8 @@ pub fn admit(kind: TokenKind, url: &str) -> Result<(), CliExit> {
       "{subject}: the user token is read-only in this CLI. For a message in the user's own name use `charliebot slack draft`; for a bot post use `--token bot`."
     ))
   };
-  let method = slack_api_method(url).ok_or_else(|| refused(format!("{url} is not a Slack Web API method URL")))?;
+  let method = slack_api_method(url)
+    .ok_or_else(|| refused(format!("{url} is not a Slack Web API method URL")))?;
   if !USER_READ_METHODS.contains(&method.as_str()) {
     return Err(refused(format!("{method} is not a Slack read method")));
   }
@@ -84,7 +94,8 @@ pub fn admit(kind: TokenKind, url: &str) -> Result<(), CliExit> {
 /// The Slack Web API method a request URL addresses: the path segment after `/api/`.
 fn slack_api_method(url: &str) -> Option<String> {
   let parsed = Url::parse(url).ok()?;
-  let segments: Vec<&str> = parsed.path().split('/').filter(|segment| !segment.is_empty()).collect();
+  let segments: Vec<&str> =
+    parsed.path().split('/').filter(|segment| !segment.is_empty()).collect();
   match segments.as_slice() {
     ["api", method] => Some((*method).to_string()),
     _ => None,

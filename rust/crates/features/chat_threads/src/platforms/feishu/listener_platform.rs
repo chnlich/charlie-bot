@@ -49,7 +49,9 @@ fn parse_link(link: &str) -> Option<Result<FeishuLink>> {
   let chat_id = tokens.iter().find(|token| is_id(token, "oc_")).map(|token| token.to_string());
   let message_id = tokens.iter().find(|token| is_id(token, "om_")).map(|token| token.to_string());
   let Some(chat_id) = chat_id else {
-    return Some(Err(anyhow!("the Feishu link names no chat: it has no oc_ chat id in its path or query")));
+    return Some(Err(anyhow!(
+      "the Feishu link names no chat: it has no oc_ chat id in its path or query"
+    )));
   };
   Some(Ok(FeishuLink { chat_id, message_id }))
 }
@@ -57,14 +59,16 @@ fn parse_link(link: &str) -> Option<Result<FeishuLink>> {
 /// Whether a host is a Feishu or Lark host, with or without a subdomain, and an optional port.
 fn is_feishu_host(host: &str) -> bool {
   let host = host.split(':').next().unwrap_or(host);
-  ["feishu.cn", "larksuite.com"].iter().any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
+  ["feishu.cn", "larksuite.com"]
+    .iter()
+    .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
 }
 
 /// Whether a link token is an id of the given prefix: the prefix and at least one id character.
 fn is_id(token: &str, prefix: &str) -> bool {
-  token
-    .strip_prefix(prefix)
-    .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+  token.strip_prefix(prefix).is_some_and(|rest| {
+    !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+  })
 }
 
 /// Read the place from Feishu: the group's name and tenant, and the newest message in the group or in the topic the
@@ -72,7 +76,10 @@ fn is_id(token: &str, prefix: &str) -> bool {
 /// names. A topic's key and read point are its root message's id. A message with no topic has no newest message yet.
 async fn read_place(features: &FeatureContext, link: FeishuLink) -> Result<ResolvedPlace> {
   let client = client_from(features, &api_base_of(features))?;
-  let chat = client.chat(&link.chat_id).await.with_context(|| format!("read Feishu chat {}", link.chat_id))?;
+  let chat = client
+    .chat(&link.chat_id)
+    .await
+    .with_context(|| format!("read Feishu chat {}", link.chat_id))?;
   let tenant = chat[TENANT_KEY].as_str().context("the Feishu chat names no tenant_key")?;
   let name = chat["name"].as_str().context("the Feishu chat names no name")?;
   match link.message_id {
@@ -83,10 +90,20 @@ async fn read_place(features: &FeatureContext, link: FeishuLink) -> Result<Resol
       newest: newest_in_group(&client, &link.chat_id).await?,
     }),
     Some(message_id) => {
-      let item = client.message(&message_id).await.with_context(|| format!("read Feishu message {message_id}"))?;
-      let root =
-        item.get(ROOT_ID).and_then(|root| root.as_str()).filter(|root| !root.is_empty()).unwrap_or(&message_id);
-      let newest = match item.get(THREAD_ID).and_then(|thread| thread.as_str()).filter(|thread| !thread.is_empty()) {
+      let item = client
+        .message(&message_id)
+        .await
+        .with_context(|| format!("read Feishu message {message_id}"))?;
+      let root = item
+        .get(ROOT_ID)
+        .and_then(|root| root.as_str())
+        .filter(|root| !root.is_empty())
+        .unwrap_or(&message_id);
+      let newest = match item
+        .get(THREAD_ID)
+        .and_then(|thread| thread.as_str())
+        .filter(|thread| !thread.is_empty())
+      {
         Some(thread) => newest_in_topic(&client, thread).await?,
         None => None,
       };
@@ -111,9 +128,12 @@ async fn newest_in_topic(client: &FeishuClient, thread_id: &str) -> Result<Optio
   let mut newest: Option<String> = None;
   let mut page_token: Option<String> = None;
   loop {
-    let Page { items, next_page_token } = client.thread_messages(thread_id, page_token.as_deref()).await?;
+    let Page { items, next_page_token } =
+      client.thread_messages(thread_id, page_token.as_deref()).await?;
     if let Some(page_newest) = newest_of(&items)?
-      && newest.as_deref().is_none_or(|known| FEISHU.id_key.key(&page_newest) > FEISHU.id_key.key(known))
+      && newest
+        .as_deref()
+        .is_none_or(|known| FEISHU.id_key.key(&page_newest) > FEISHU.id_key.key(known))
     {
       newest = Some(page_newest);
     }
@@ -128,12 +148,19 @@ async fn newest_in_topic(client: &FeishuClient, thread_id: &str) -> Result<Optio
 fn newest_of(items: &[Value]) -> Result<Option<String>> {
   let mut newest: Option<String> = None;
   for item in items {
-    let create_time =
-      item.get(CREATE_TIME).and_then(|value| value.as_str()).context("a Feishu message names no create_time")?;
-    let message_id =
-      item.get(MESSAGE_ID).and_then(|value| value.as_str()).context("a Feishu message names no message_id")?;
+    let create_time = item
+      .get(CREATE_TIME)
+      .and_then(|value| value.as_str())
+      .context("a Feishu message names no create_time")?;
+    let message_id = item
+      .get(MESSAGE_ID)
+      .and_then(|value| value.as_str())
+      .context("a Feishu message names no message_id")?;
     let composite = composite_id(create_time, message_id);
-    if newest.as_deref().is_none_or(|known| FEISHU.id_key.key(&composite) > FEISHU.id_key.key(known)) {
+    if newest
+      .as_deref()
+      .is_none_or(|known| FEISHU.id_key.key(&composite) > FEISHU.id_key.key(known))
+    {
       newest = Some(composite);
     }
   }
@@ -151,7 +178,9 @@ mod tests {
       FeishuLink { chat_id: "oc_abc123".to_string(), message_id: None }
     );
     assert_eq!(
-      parse_link("https://ws.feishu.cn/messenger/?openChatId=oc_abc123&messageId=om_def456").unwrap().unwrap(),
+      parse_link("https://ws.feishu.cn/messenger/?openChatId=oc_abc123&messageId=om_def456")
+        .unwrap()
+        .unwrap(),
       FeishuLink { chat_id: "oc_abc123".to_string(), message_id: Some("om_def456".to_string()) }
     );
   }
@@ -164,7 +193,8 @@ mod tests {
 
   #[test]
   fn a_feishu_link_without_a_chat_id_is_refused_by_name() {
-    let error = parse_link("https://ws.feishu.cn/messenger/?openChatId=xx_abc123").unwrap().unwrap_err();
+    let error =
+      parse_link("https://ws.feishu.cn/messenger/?openChatId=xx_abc123").unwrap().unwrap_err();
     assert!(error.to_string().contains("no oc_ chat id"), "{error}");
     assert!(parse_link("https://ws.feishu.cn/messenger/?openChatId=oc_").unwrap().is_err());
   }

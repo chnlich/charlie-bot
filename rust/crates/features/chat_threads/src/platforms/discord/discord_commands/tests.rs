@@ -16,7 +16,9 @@ use super::{Bot, DISCORD};
 use crate::listener::arrival::home_of;
 use crate::platforms::discord::discord_client::REQUIRED_PERMISSIONS;
 use crate::platforms::discord::discord_listener::summon_session_id;
-use crate::platforms::discord::test_support::{ALLOWED_PERSON, ALLOWED_USER, Home, Msg, TEST_TOKEN, snowflake};
+use crate::platforms::discord::test_support::{
+  ALLOWED_PERSON, ALLOWED_USER, Home, Msg, TEST_TOKEN, snowflake,
+};
 
 const GUILD: &str = "800000000000000001";
 const PARENT: &str = "800000000000000002";
@@ -45,7 +47,9 @@ fn thread_messages(home: &Home, messages: &[Msg]) {
 }
 
 async fn listen_channel(home: &Home, session_id: &str, read_points: BTreeMap<String, String>) {
-  home.listen(&DISCORD, &format!("{GUILD}-{PARENT}"), session_id, "Discord #general", read_points).await;
+  home
+    .listen(&DISCORD, &format!("{GUILD}-{PARENT}"), session_id, "Discord #general", read_points)
+    .await;
 }
 
 fn messages(read: &Value) -> &[Value] {
@@ -76,7 +80,12 @@ fn summon_event(mention_id: &str) -> Value {
 }
 
 /// Writes the terminal manager run record of a turn that ended before its launch: no start time, only its end.
-fn finish_manager_run_without_start(home: &Home, session_id: &str, run_id: &str, input_event_ids: &[&str]) {
+fn finish_manager_run_without_start(
+  home: &Home,
+  session_id: &str,
+  run_id: &str,
+  input_event_ids: &[&str],
+) {
   let run_path = home.features.store.run_metadata_path(session_id, run_id);
   std::fs::create_dir_all(run_path.parent().expect("run directory")).expect("run directory");
   let run = json!({
@@ -100,8 +109,9 @@ async fn send(router: Router, path: &str, body: Value) -> (StatusCode, Value) {
   let response = router.oneshot(request).await.expect("the router answers");
   let status = response.status();
   let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.expect("the body reads");
-  let answer = serde_json::from_slice(&bytes)
-    .unwrap_or_else(|error| panic!("the answer is JSON ({error}): {status} {}", String::from_utf8_lossy(&bytes)));
+  let answer = serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+    panic!("the answer is JSON ({error}): {status} {}", String::from_utf8_lossy(&bytes))
+  });
   (status, answer)
 }
 
@@ -121,13 +131,20 @@ async fn read_marks_only_returned_unread_and_reports_more_unread() {
   );
   let session_id = make_session(&home, Some(snowflake(1))).await;
 
-  let (status, result) =
-    send(home.router(), "/api/internal/discord/read", json!({"session_id": session_id, "limit": 3})).await;
+  let (status, result) = send(
+    home.router(),
+    "/api/internal/discord/read",
+    json!({"session_id": session_id, "limit": 3}),
+  )
+  .await;
 
   assert_eq!(status, StatusCode::OK);
   assert_eq!(ids(&result), [2, 3, 4].map(snowflake));
   assert_eq!(fields(&result, "unread"), [true, false, true].map(Value::Bool));
-  assert_eq!(messages(&result)[0]["attachments"], json!(["https://cdn.discordapp.com/attachments/shot.png"]));
+  assert_eq!(
+    messages(&result)[0]["attachments"],
+    json!(["https://cdn.discordapp.com/attachments/shot.png"])
+  );
   assert_eq!(result["read_point_id"], snowflake(4));
   assert_eq!(result["more_unread"], 1);
   assert_eq!(home.read_point(&session_id).await, Some(snowflake(4)));
@@ -145,7 +162,11 @@ async fn read_continues_after_the_previous_window() {
   let home = Home::new(true).await;
   thread_messages(
     &home,
-    &[Msg::new(8, "fourth follow up"), Msg::new(9, "fifth follow up"), Msg::new(10, "sixth follow up")],
+    &[
+      Msg::new(8, "fourth follow up"),
+      Msg::new(9, "fifth follow up"),
+      Msg::new(10, "sixth follow up"),
+    ],
   );
   let session_id = make_session(&home, Some(snowflake(7))).await;
 
@@ -368,7 +389,10 @@ async fn read_does_not_flag_a_summon_a_backfill_marker_names() {
 #[tokio::test]
 async fn read_flags_a_starter_message_mention() {
   let home = Home::new(true).await;
-  home.fake().channels.insert(PARENT.to_string(), vec![Msg::new(0, "the question").id(THREAD).value()]);
+  home
+    .fake()
+    .channels
+    .insert(PARENT.to_string(), vec![Msg::new(0, "the question").id(THREAD).value()]);
   thread_messages(&home, &[Msg::new(1, "a follow up")]);
   // The summon step consumed the starter mention.
   let session_id = make_session(&home, Some(THREAD.to_string())).await;
@@ -494,7 +518,10 @@ async fn read_with_url_reads_the_linked_channel_and_marks_nothing() {
   assert_eq!(home.read_point(&session_id).await, None);
   assert!(acks(&home, &session_id).is_empty());
   // Only the linked channel was read, newest-three shape (no `after`).
-  assert_eq!(home.fake().calls, [format!("GET /api/v10/channels/{OTHER_CHANNEL}/messages?limit=3")]);
+  assert_eq!(
+    home.fake().calls,
+    [format!("GET /api/v10/channels/{OTHER_CHANNEL}/messages?limit=3")]
+  );
 }
 
 /// `before` pages the thread's earlier history: the page is the messages before the cursor, oldest first. It marks
@@ -502,7 +529,10 @@ async fn read_with_url_reads_the_linked_channel_and_marks_nothing() {
 #[tokio::test]
 async fn read_before_pages_earlier_history_and_marks_nothing() {
   let home = Home::new(true).await;
-  thread_messages(&home, &[Msg::new(1, "a"), Msg::new(2, "b"), Msg::new(3, "c"), Msg::new(4, "d"), Msg::new(5, "e")]);
+  thread_messages(
+    &home,
+    &[Msg::new(1, "a"), Msg::new(2, "b"), Msg::new(3, "c"), Msg::new(4, "d"), Msg::new(5, "e")],
+  );
   let session_id = make_session(&home, Some(snowflake(5))).await;
 
   let (status, result) = send(
@@ -555,15 +585,26 @@ async fn read_with_url_refuses_hidden_channel_and_bad_link() {
   let router = home.router();
   let url = format!("https://discord.com/channels/{GUILD}/{OTHER_CHANNEL}");
 
-  let (hidden_status, hidden) =
-    send(router.clone(), "/api/internal/discord/read", json!({"session_id": session_id, "url": url})).await;
-  let (bad_status, bad) =
-    send(router, "/api/internal/discord/read", json!({"session_id": session_id, "url": "https://x.com/no"})).await;
+  let (hidden_status, hidden) = send(
+    router.clone(),
+    "/api/internal/discord/read",
+    json!({"session_id": session_id, "url": url}),
+  )
+  .await;
+  let (bad_status, bad) = send(
+    router,
+    "/api/internal/discord/read",
+    json!({"session_id": session_id, "url": "https://x.com/no"}),
+  )
+  .await;
 
   assert_eq!(hidden_status, StatusCode::NOT_FOUND);
   assert_eq!(hidden["detail"], "the bot cannot see this channel");
   assert_eq!(bad_status, StatusCode::UNPROCESSABLE_ENTITY);
-  assert!(bad["detail"].as_str().unwrap().contains("not a discord.com channel/message link"), "{bad}");
+  assert!(
+    bad["detail"].as_str().unwrap().contains("not a discord.com channel/message link"),
+    "{bad}"
+  );
 }
 
 /// A session without a Discord thread refuses with 409 before any Discord call.
@@ -572,7 +613,8 @@ async fn read_on_a_non_discord_session_answers_409() {
   let home = Home::new(true).await;
   let session_id = home.plain_session("plain").await.id;
 
-  let (status, body) = send(home.router(), "/api/internal/discord/read", json!({"session_id": session_id})).await;
+  let (status, body) =
+    send(home.router(), "/api/internal/discord/read", json!({"session_id": session_id})).await;
 
   assert_eq!(status, StatusCode::CONFLICT);
   assert_eq!(body["detail"], "Session has no Discord thread");
@@ -585,7 +627,10 @@ async fn unlistened_thread_session(home: &Home) -> String {
   let home_dir = home_of(&home.features).expect("the home resolves");
   let key = (DISCORD.listener.key_of)(&origin()).expect("the origin names a place");
   let guard = home.features.store.control_lock().await;
-  assert!(listener_files::remove_listener(&home_dir, DISCORD.name, &key, &guard).expect("the listener removes"));
+  assert!(
+    listener_files::remove_listener(&home_dir, DISCORD.name, &key, &guard)
+      .expect("the listener removes")
+  );
   session_id
 }
 
@@ -603,8 +648,12 @@ async fn read_of_an_unlistened_thread_answers_its_messages_and_creates_no_listen
   thread_messages(&home, &[Msg::new(1, "hello"), Msg::new(2, "follow up")]);
   let session_id = unlistened_thread_session(&home).await;
 
-  let (status, result) =
-    send(home.router(), "/api/internal/discord/read", json!({"session_id": session_id, "limit": 10})).await;
+  let (status, result) = send(
+    home.router(),
+    "/api/internal/discord/read",
+    json!({"session_id": session_id, "limit": 10}),
+  )
+  .await;
 
   assert_eq!(status, StatusCode::OK);
   assert_eq!(ids(&result), [1, 2].map(snowflake));
@@ -627,31 +676,53 @@ async fn read_under_a_held_channel_refuses_its_own_thread_and_creates_no_second_
   let session_id = unlistened_thread_session(&home).await;
   listen_channel(&home, &session_id, BTreeMap::new()).await;
 
-  let (status, body) =
-    send(home.router(), "/api/internal/discord/read", json!({"session_id": session_id, "limit": 10})).await;
+  let (status, body) = send(
+    home.router(),
+    "/api/internal/discord/read",
+    json!({"session_id": session_id, "limit": 10}),
+  )
+  .await;
 
   assert_eq!(status, StatusCode::CONFLICT);
   assert_eq!(body["detail"], "Session has no Discord thread");
   assert!(home.fake().calls.is_empty());
   let listeners = discord_listeners(&home);
   assert_eq!(listeners.len(), 1, "the refused read creates no second listener file");
-  assert_eq!(listeners[0].0, (DISCORD.listener.channel_key_of)(&origin()).expect("the origin names a channel"));
+  assert_eq!(
+    listeners[0].0,
+    (DISCORD.listener.channel_key_of)(&origin()).expect("the origin names a channel")
+  );
   assert!(listeners[0].1.read_points.is_empty());
 }
 
 #[tokio::test]
 async fn reply_refuses_412_while_unread_then_posts_after_a_read() {
   let home = Home::new(true).await;
-  home.fake().channel_objects.insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
-  thread_messages(&home, &[Msg::new(0, "summon"), Msg::new(1, "first follow up"), Msg::new(2, "second follow up")]);
+  home
+    .fake()
+    .channel_objects
+    .insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
+  thread_messages(
+    &home,
+    &[Msg::new(0, "summon"), Msg::new(1, "first follow up"), Msg::new(2, "second follow up")],
+  );
   home.fake().channels.insert(PARENT.to_string(), Vec::new());
   let session_id = make_session(&home, None).await;
-  crate::test_support::store_claimed_summon(&home.features, &session_id, summon_event(&snowflake(0)), "summon-run")
-    .await;
+  crate::test_support::store_claimed_summon(
+    &home.features,
+    &session_id,
+    summon_event(&snowflake(0)),
+    "summon-run",
+  )
+  .await;
   let router = home.router();
 
-  let (refused_status, refused) =
-    send(router.clone(), "/api/internal/discord/reply", json!({"session_id": session_id, "text": "the answer"})).await;
+  let (refused_status, refused) = send(
+    router.clone(),
+    "/api/internal/discord/reply",
+    json!({"session_id": session_id, "text": "the answer"}),
+  )
+  .await;
   assert_eq!(refused_status, StatusCode::PRECONDITION_FAILED);
   assert_eq!(refused["detail"]["error"], "stale_thread");
   let new_messages = refused["detail"]["new_messages"].as_array().unwrap();
@@ -661,12 +732,17 @@ async fn reply_refuses_412_while_unread_then_posts_after_a_read() {
   );
   assert!(home.fake().posts.is_empty());
 
-  let (read_status, read) = send(router.clone(), "/api/internal/discord/read", json!({"session_id": session_id})).await;
+  let (read_status, read) =
+    send(router.clone(), "/api/internal/discord/read", json!({"session_id": session_id})).await;
   assert_eq!(read_status, StatusCode::OK);
   assert_eq!(read["more_unread"], 0);
 
-  let (posted_status, posted) =
-    send(router, "/api/internal/discord/reply", json!({"session_id": session_id, "text": "the answer"})).await;
+  let (posted_status, posted) = send(
+    router,
+    "/api/internal/discord/reply",
+    json!({"session_id": session_id, "text": "the answer"}),
+  )
+  .await;
   assert_eq!(posted_status, StatusCode::OK);
   assert_eq!(posted["posted"], true);
   assert_eq!(home.fake().posts, [(THREAD.to_string(), "the answer".to_string())]);
@@ -680,8 +756,12 @@ async fn reply_refuses_412_while_unread() {
   let session_id = make_session(&home, None).await;
   let router = home.router();
 
-  let (refused_status, refused) =
-    send(router, "/api/internal/discord/reply", json!({"session_id": session_id, "text": "the answer"})).await;
+  let (refused_status, refused) = send(
+    router,
+    "/api/internal/discord/reply",
+    json!({"session_id": session_id, "text": "the answer"}),
+  )
+  .await;
   assert_eq!(refused_status, StatusCode::PRECONDITION_FAILED);
   assert_eq!(refused["detail"]["error"], "stale_thread");
   let new_messages = refused["detail"]["new_messages"].as_array().unwrap();
@@ -695,15 +775,27 @@ async fn reply_refuses_412_while_unread() {
 #[tokio::test]
 async fn an_answered_message_missing_from_the_thread_read_is_refused_by_name() {
   let home = Home::new(true).await;
-  home.fake().channel_objects.insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
+  home
+    .fake()
+    .channel_objects
+    .insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
   thread_messages(&home, &[Msg::new(1, "earlier")]);
   let session_id = make_session(&home, None).await;
-  crate::test_support::store_claimed_summon(&home.features, &session_id, summon_event(&snowflake(5)), "summon-run")
-    .await;
+  crate::test_support::store_claimed_summon(
+    &home.features,
+    &session_id,
+    summon_event(&snowflake(5)),
+    "summon-run",
+  )
+  .await;
   let router = home.router();
 
-  let (status, refused) =
-    send(router, "/api/internal/discord/reply", json!({"session_id": session_id, "text": "the answer"})).await;
+  let (status, refused) = send(
+    router,
+    "/api/internal/discord/reply",
+    json!({"session_id": session_id, "text": "the answer"}),
+  )
+  .await;
 
   assert_eq!(status, StatusCode::CONFLICT);
   assert_eq!(refused["detail"]["error"], "answered_message_missing");
@@ -712,8 +804,14 @@ async fn an_answered_message_missing_from_the_thread_read_is_refused_by_name() {
 
 /// A thread started from a parent-channel message: the listing is empty and the starter answers from the parent.
 fn parent_starter(home: &Home) {
-  home.fake().channel_objects.insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
-  home.fake().channels.insert(PARENT.to_string(), vec![Msg::new(0, "please plan the release").id(THREAD).value()]);
+  home
+    .fake()
+    .channel_objects
+    .insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
+  home
+    .fake()
+    .channels
+    .insert(PARENT.to_string(), vec![Msg::new(0, "please plan the release").id(THREAD).value()]);
 }
 
 /// A summon whose answered message is the starter, read at the thread's starter (`THREAD`).
@@ -723,10 +821,20 @@ async fn reply_to_a_starter_summon_posts_into_the_thread() {
   parent_starter(&home);
   thread_messages(&home, &[]);
   let session_id = make_session(&home, Some(THREAD.to_string())).await;
-  crate::test_support::store_claimed_summon(&home.features, &session_id, summon_event(THREAD), "summon-run").await;
+  crate::test_support::store_claimed_summon(
+    &home.features,
+    &session_id,
+    summon_event(THREAD),
+    "summon-run",
+  )
+  .await;
 
-  let (status, posted) =
-    send(home.router(), "/api/internal/discord/reply", json!({"session_id": session_id, "text": "the answer"})).await;
+  let (status, posted) = send(
+    home.router(),
+    "/api/internal/discord/reply",
+    json!({"session_id": session_id, "text": "the answer"}),
+  )
+  .await;
 
   assert_eq!(status, StatusCode::OK);
   assert_eq!(posted["posted"], true);
@@ -740,10 +848,20 @@ async fn reply_to_a_starter_summon_refuses_an_unread_follow_up_and_not_the_read_
   parent_starter(&home);
   thread_messages(&home, &[Msg::new(1, "unread follow up")]);
   let session_id = make_session(&home, Some(THREAD.to_string())).await;
-  crate::test_support::store_claimed_summon(&home.features, &session_id, summon_event(THREAD), "summon-run").await;
+  crate::test_support::store_claimed_summon(
+    &home.features,
+    &session_id,
+    summon_event(THREAD),
+    "summon-run",
+  )
+  .await;
 
-  let (status, refused) =
-    send(home.router(), "/api/internal/discord/reply", json!({"session_id": session_id, "text": "the answer"})).await;
+  let (status, refused) = send(
+    home.router(),
+    "/api/internal/discord/reply",
+    json!({"session_id": session_id, "text": "the answer"}),
+  )
+  .await;
 
   assert_eq!(status, StatusCode::PRECONDITION_FAILED);
   assert_eq!(refused["detail"]["error"], "stale_thread");
@@ -759,13 +877,26 @@ async fn reply_to_a_starter_summon_refuses_an_unread_follow_up_and_not_the_read_
 #[tokio::test]
 async fn reply_to_a_deleted_starter_summon_is_refused_by_name() {
   let home = Home::new(true).await;
-  home.fake().channel_objects.insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
+  home
+    .fake()
+    .channel_objects
+    .insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
   thread_messages(&home, &[]);
   let session_id = make_session(&home, None).await;
-  crate::test_support::store_claimed_summon(&home.features, &session_id, summon_event(THREAD), "summon-run").await;
+  crate::test_support::store_claimed_summon(
+    &home.features,
+    &session_id,
+    summon_event(THREAD),
+    "summon-run",
+  )
+  .await;
 
-  let (status, refused) =
-    send(home.router(), "/api/internal/discord/reply", json!({"session_id": session_id, "text": "the answer"})).await;
+  let (status, refused) = send(
+    home.router(),
+    "/api/internal/discord/reply",
+    json!({"session_id": session_id, "text": "the answer"}),
+  )
+  .await;
 
   assert_eq!(status, StatusCode::CONFLICT);
   assert_eq!(refused["detail"]["error"], "answered_message_missing");
@@ -779,10 +910,20 @@ async fn reply_refuses_502_when_the_starter_read_fails_outside_404() {
   home.fake().hidden.push(PARENT.to_string());
   thread_messages(&home, &[]);
   let session_id = make_session(&home, None).await;
-  crate::test_support::store_claimed_summon(&home.features, &session_id, summon_event(THREAD), "summon-run").await;
+  crate::test_support::store_claimed_summon(
+    &home.features,
+    &session_id,
+    summon_event(THREAD),
+    "summon-run",
+  )
+  .await;
 
-  let (status, refused) =
-    send(home.router(), "/api/internal/discord/reply", json!({"session_id": session_id, "text": "the answer"})).await;
+  let (status, refused) = send(
+    home.router(),
+    "/api/internal/discord/reply",
+    json!({"session_id": session_id, "text": "the answer"}),
+  )
+  .await;
 
   assert_eq!(status, StatusCode::BAD_GATEWAY);
   assert_eq!(refused["detail"]["error"], "thread_read_failed");
@@ -792,20 +933,33 @@ async fn reply_refuses_502_when_the_starter_read_fails_outside_404() {
 #[tokio::test]
 async fn reply_posts_after_reading_the_unread_thread() {
   let home = Home::new(true).await;
-  home.fake().channel_objects.insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
+  home
+    .fake()
+    .channel_objects
+    .insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
   thread_messages(&home, &[Msg::new(0, "summon"), Msg::new(1, "unread follow up")]);
   home.fake().channels.insert(PARENT.to_string(), Vec::new());
   let session_id = make_session(&home, None).await;
-  crate::test_support::store_claimed_summon(&home.features, &session_id, summon_event(&snowflake(0)), "summon-run")
-    .await;
+  crate::test_support::store_claimed_summon(
+    &home.features,
+    &session_id,
+    summon_event(&snowflake(0)),
+    "summon-run",
+  )
+  .await;
   let router = home.router();
 
-  let (read_status, read) = send(router.clone(), "/api/internal/discord/read", json!({"session_id": session_id})).await;
+  let (read_status, read) =
+    send(router.clone(), "/api/internal/discord/read", json!({"session_id": session_id})).await;
   assert_eq!(read_status, StatusCode::OK);
   assert_eq!(read["more_unread"], 0);
 
-  let (status, posted) =
-    send(router, "/api/internal/discord/reply", json!({"session_id": session_id, "text": "the answer"})).await;
+  let (status, posted) = send(
+    router,
+    "/api/internal/discord/reply",
+    json!({"session_id": session_id, "text": "the answer"}),
+  )
+  .await;
   assert_eq!(status, StatusCode::OK);
   assert_eq!(posted["posted"], true);
   assert_eq!(home.fake().posts, [(THREAD.to_string(), "the answer".to_string())]);
@@ -828,7 +982,10 @@ async fn a_reply_rejects_a_null_thread_target() {
 #[tokio::test]
 async fn a_channel_listener_replies_in_a_missing_message_thread() {
   let home = Home::new(true).await;
-  home.fake().channel_objects.insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
+  home
+    .fake()
+    .channel_objects
+    .insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
   let session_id = home.plain_session("channel-listener").await.id;
   let root = snowflake(10);
   let root_message = json!({
@@ -850,7 +1007,10 @@ async fn a_channel_listener_replies_in_a_missing_message_thread() {
   .await;
 
   assert_eq!(status, StatusCode::OK, "{body}");
-  assert_eq!(home.fake().started_threads, [(PARENT.to_string(), root.clone(), "CharlieBot".to_string())]);
+  assert_eq!(
+    home.fake().started_threads,
+    [(PARENT.to_string(), root.clone(), "CharlieBot".to_string())]
+  );
   assert_eq!(home.fake().posts, [(root, "the answer".to_string())]);
 }
 
@@ -886,7 +1046,12 @@ async fn a_channel_listener_freshness_check_skips_the_root_but_refuses_an_unread
 
   assert_eq!(status, StatusCode::PRECONDITION_FAILED);
   assert_eq!(
-    body["detail"]["new_messages"].as_array().unwrap().iter().map(|message| message["id"].clone()).collect::<Vec<_>>(),
+    body["detail"]["new_messages"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .map(|message| message["id"].clone())
+      .collect::<Vec<_>>(),
     [reply].map(Value::String)
   );
   assert!(home.fake().posts.is_empty());
@@ -898,8 +1063,11 @@ async fn a_channel_listener_freshness_check_skips_the_root_but_refuses_an_unread
 /// read or in the answer's build order breaks this test.
 #[tokio::test]
 async fn check_reports_missing_permissions_and_intent_off() {
-  let every_permission_but_reactions: u64 =
-    REQUIRED_PERMISSIONS.iter().filter(|(name, _)| *name != "ADD_REACTIONS").map(|(_, bit)| bit).sum();
+  let every_permission_but_reactions: u64 = REQUIRED_PERMISSIONS
+    .iter()
+    .filter(|(name, _)| *name != "ADD_REACTIONS")
+    .map(|(_, bit)| bit)
+    .sum();
   let home = Home::new(true).await;
   {
     let mut fake = home.fake();

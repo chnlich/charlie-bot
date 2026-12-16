@@ -35,7 +35,10 @@ impl<D: ChannelDriver> ListenerPlatform for ChannelListenerHook<D> {
     D::platform().origin_field
   }
 
-  fn resolve_link<'a>(&'a self, link: &'a str) -> BoxFuture<'a, Option<anyhow::Result<ResolvedPlace>>> {
+  fn resolve_link<'a>(
+    &'a self,
+    link: &'a str,
+  ) -> BoxFuture<'a, Option<anyhow::Result<ResolvedPlace>>> {
     let handles = self.handles.get();
     Box::pin(async move { D::resolve_link(&handles.features, link).await })
   }

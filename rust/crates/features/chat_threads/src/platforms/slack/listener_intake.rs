@@ -60,8 +60,12 @@ fn message_origin(event: &Value, team_id: &str) -> Result<Value, ThreadReplyErro
 /// The workspace id of an event: the envelope's top-level `team_id`, which Slack documents as the workspace each event
 /// occurred in. A message or mention inner event may carry no team field, so the inner event is never read for it.
 pub(crate) fn required_team_id(team_id: Option<&str>) -> Result<&str, ThreadReplyError> {
-  team_id
-    .ok_or_else(|| ThreadReplyError::refused(StatusCode::INTERNAL_SERVER_ERROR, "Slack event envelope has no team_id"))
+  team_id.ok_or_else(|| {
+    ThreadReplyError::refused(
+      StatusCode::INTERNAL_SERVER_ERROR,
+      "Slack event envelope has no team_id",
+    )
+  })
 }
 
 /// The acceptance of one message event that reached a listened place, and the owner's DM when it fails. `team_id` is
@@ -125,7 +129,10 @@ fn thread_of_event(event: &Value) -> Result<&str, ThreadReplyError> {
 }
 
 /// Whether a Slack message's channel or exact thread has a listener, without needing the workspace id.
-fn place_is_listened_without_team(features: &FeatureContext, event: &Value) -> Result<bool, ThreadReplyError> {
+fn place_is_listened_without_team(
+  features: &FeatureContext,
+  event: &Value,
+) -> Result<bool, ThreadReplyError> {
   let channel_id = required_text(event, CHANNEL)?;
   let home = arrival::home_of(features)?;
   Ok(skip_log::listened_place(&home, &SLACK, channel_id, Some(thread_of_event(event)?))?.is_some())
@@ -143,7 +150,8 @@ fn log_not_new_message(features: &FeatureContext, event: &Value) -> Result<(), T
     .or_else(|| event.get("ts"))
     .and_then(Value::as_str)
     .ok_or_else(|| ThreadReplyError::failure("Slack event has no string ts"))?;
-  let thread = truthy_text(nested.and_then(|message| message.get(THREAD_TS))).or(truthy_text(event.get(THREAD_TS)));
+  let thread = truthy_text(nested.and_then(|message| message.get(THREAD_TS)))
+    .or(truthy_text(event.get(THREAD_TS)));
   let home = arrival::home_of(features)?;
   if let Some((place, file)) = skip_log::listened_place(&home, &SLACK, channel_id, thread)? {
     let place = if thread.is_some() { place } else { channel_id.to_string() };
@@ -154,11 +162,16 @@ fn log_not_new_message(features: &FeatureContext, event: &Value) -> Result<(), T
 
 /// Log the refusal of a message whose channel and thread a listener names but whose workspace the listener does not:
 /// the place is the listened one (`listened_place`), and the event carries the other workspace's id.
-fn log_workspace_mismatch(features: &FeatureContext, event: &Value) -> Result<(), ThreadReplyError> {
+fn log_workspace_mismatch(
+  features: &FeatureContext,
+  event: &Value,
+) -> Result<(), ThreadReplyError> {
   let channel_id = required_text(event, CHANNEL)?;
   let message_id = required_text(event, "ts")?;
   let home = arrival::home_of(features)?;
-  if let Some((place, file)) = skip_log::listened_place(&home, &SLACK, channel_id, Some(thread_of_event(event)?))? {
+  if let Some((place, file)) =
+    skip_log::listened_place(&home, &SLACK, channel_id, Some(thread_of_event(event)?))?
+  {
     skip_log::log(&SLACK, &file.session_id, &place, message_id, Refusal::WorkspaceMismatch);
   }
   Ok(())
@@ -187,7 +200,10 @@ pub(crate) async fn handle_mention(
 
 /// Connect-time catch-up of every listened place of Slack: the thread listeners through `backfill`, then each channel
 /// listener through its history. An archived session is skipped. Returns the count of places that landed messages.
-pub async fn backfill_on_connect(handles: &Arc<Handles>, client: Arc<SlackClient>) -> Result<usize, ThreadReplyError> {
+pub async fn backfill_on_connect(
+  handles: &Arc<Handles>,
+  client: Arc<SlackClient>,
+) -> Result<usize, ThreadReplyError> {
   let features = &handles.features;
   let adapter: Arc<dyn ThreadAdapter> =
     Arc::new(SlackThreadAdapter::with_client(Arc::clone(&handles.features), Arc::clone(&client)));
@@ -208,7 +224,8 @@ pub async fn catch_up_session(handles: &Arc<Handles>, session_id: &str) -> anyho
   let Some((key, file)) = listener_files::listener_of_session(&home, PLATFORM, session_id)? else {
     return Ok(());
   };
-  let adapter: Arc<dyn ThreadAdapter> = Arc::new(SlackThreadAdapter::lazy(Arc::clone(&handles.features)));
+  let adapter: Arc<dyn ThreadAdapter> =
+    Arc::new(SlackThreadAdapter::lazy(Arc::clone(&handles.features)));
   if (SLACK.listener.origin_of_key)(&key).is_some() {
     backfill::catch_up_reopened_thread(&adapter, handles, session_id).await?;
     return Ok(());
@@ -231,13 +248,15 @@ async fn catch_up_channel(
   if !catch_up::takes_catch_up(features, &SLACK, key, file).await? {
     return Ok(0);
   }
-  let parts = split_key(key, 2)
-    .ok_or_else(|| ThreadReplyError::failure(format!("the Slack channel listener key {key} names no channel")))?;
+  let parts = split_key(key, 2).ok_or_else(|| {
+    ThreadReplyError::failure(format!("the Slack channel listener key {key} names no channel"))
+  })?;
   let (team_id, channel_id) = (parts[0], parts[1]);
   let window_start = catch_up::window_start(clock::now_millis());
   let top_point = file.read_points.get("").cloned();
   let oldest = format!("{}.000000", catch_up::floor_millis(&SLACK, file, window_start) / 1000);
-  let mut history = client.get_channel_history(channel_id, &oldest).await.map_err(ThreadReplyError::failure)?;
+  let mut history =
+    client.get_channel_history(channel_id, &oldest).await.map_err(ThreadReplyError::failure)?;
   history.sort_by(|a, b| {
     let a = a.get("ts").and_then(Value::as_str).unwrap_or_default();
     let b = b.get("ts").and_then(Value::as_str).unwrap_or_default();
@@ -247,14 +266,21 @@ async fn catch_up_channel(
   let mut threads = BTreeSet::new();
   for post in &history {
     let ts = required_text(post, "ts")?;
-    if top_point.as_deref().is_none_or(|point| arrival::id_after(&SLACK, ts, point)) && is_new_message(post) {
+    if top_point.as_deref().is_none_or(|point| arrival::id_after(&SLACK, ts, point))
+      && is_new_message(post)
+    {
       let origin = json!({"team_id": team_id, "channel_id": channel_id, (STORED_THREAD_TS): ts});
-      if backfill::accept_arrival(adapter, handles, &origin, &thread_message(post)?).await?.is_some() {
+      if backfill::accept_arrival(adapter, handles, &origin, &thread_message(post)?)
+        .await?
+        .is_some()
+      {
         landed += 1;
       }
     }
-    let newest_reply =
-      post.get("latest_reply").and_then(Value::as_str).and_then(|reply| SLACK.id_key.epoch_millis(reply));
+    let newest_reply = post
+      .get("latest_reply")
+      .and_then(Value::as_str)
+      .and_then(|reply| SLACK.id_key.epoch_millis(reply));
     let replied = post.get("reply_count").and_then(Value::as_u64).unwrap_or(0) > 0;
     if replied && newest_reply.is_some_and(|reply| reply >= window_start) {
       threads.insert(ts.to_string());

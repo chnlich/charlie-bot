@@ -68,7 +68,9 @@ async fn reply(State(route): State<SessionRouteState>, request: Request<Body>) -
   };
   let _config = match features.config.get() {
     Ok(config) => config,
-    Err(error) => return responses::internal_error(responses::CONFIG_ERROR_CLASS, error.to_string()),
+    Err(error) => {
+      return responses::internal_error(responses::CONFIG_ERROR_CLASS, error.to_string());
+    }
   };
   let ValidatedJson(ReplyBody { session_id, text, thread }) = match ValidatedJson::from_json(json) {
     Ok(body) => body,
@@ -78,12 +80,15 @@ async fn reply(State(route): State<SessionRouteState>, request: Request<Body>) -
     Ok(identity) => identity,
     Err(response) => return response,
   };
-  let (request_id, run_started_at) = match identity.reply_context(&features.store, "slack reply", &session_id, &text) {
-    Ok(context) => context,
-    Err(response) => return response,
-  };
+  let (request_id, run_started_at) =
+    match identity.reply_context(&features.store, "slack reply", &session_id, &text) {
+      Ok(context) => context,
+      Err(response) => return response,
+    };
   let adapter: Arc<dyn ThreadAdapter> =
-    Arc::new(crate::platforms::slack::thread_adapter::SlackThreadAdapter::lazy(Arc::clone(&handles.features)));
+    Arc::new(crate::platforms::slack::thread_adapter::SlackThreadAdapter::lazy(Arc::clone(
+      &handles.features,
+    )));
   let result = thread_entry::post_reply_to_thread(
     &adapter,
     handles,
@@ -104,13 +109,19 @@ async fn ack(State(route): State<SessionRouteState>, request: Request<Body>) -> 
     Ok(json) => json,
     Err(response) => return *response,
   };
-  let ValidatedJson(AckBody { session_id, message_ids, thread }) = match ValidatedJson::from_json(json) {
-    Ok(body) => body,
-    Err(response) => return *response,
-  };
+  let ValidatedJson(AckBody { session_id, message_ids, thread }) =
+    match ValidatedJson::from_json(json) {
+      Ok(body) => body,
+      Err(response) => return *response,
+    };
   let adapter: Arc<dyn ThreadAdapter> =
-    Arc::new(crate::platforms::slack::thread_adapter::SlackThreadAdapter::lazy(Arc::clone(&handles.features)));
-  answer(thread_entry::ack_messages(&adapter, handles, &session_id, thread.as_deref(), &message_ids).await)
+    Arc::new(crate::platforms::slack::thread_adapter::SlackThreadAdapter::lazy(Arc::clone(
+      &handles.features,
+    )));
+  answer(
+    thread_entry::ack_messages(&adapter, handles, &session_id, thread.as_deref(), &message_ids)
+      .await,
+  )
 }
 
 #[cfg(test)]
@@ -162,7 +173,11 @@ mod tests {
       ("/api/internal/slack/reply", json!({"session_id": "s", "text": "x", "extra": 1}), "extra"),
       ("/api/internal/slack/reply", json!({"session_id": 5, "text": "x"}), "session_id"),
       ("/api/internal/slack/reply", json!({"session_id": "s", "text": "x", "thread": 7}), "thread"),
-      ("/api/internal/slack/ack", json!({"session_id": "s", "message_ids": ["1.0"], "extra": 1}), "extra"),
+      (
+        "/api/internal/slack/ack",
+        json!({"session_id": "s", "message_ids": ["1.0"], "extra": 1}),
+        "extra",
+      ),
       ("/api/internal/slack/ack", json!({"session_id": "s", "message_ids": "1.0"}), "message_ids"),
     ] {
       let request = HttpRequest::builder()
@@ -180,7 +195,8 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn a_stale_thread_refuses_until_the_session_takes_its_messages_and_then_until_a_round_claims_them() {
+  async fn a_stale_thread_refuses_until_the_session_takes_its_messages_and_then_until_a_round_claims_them()
+   {
     let home = Home::new();
     let session = home.thread_session("synthetic-slack-session", "1700000000.000100").await;
     home.listen_thread(&session.id, "1700000000.000100", Some("1700000000.000050")).await;
@@ -205,7 +221,9 @@ mod tests {
 
     let stale = execute_reply(handles, &adapter, &session.id, "the answer").await.unwrap_err();
     assert_eq!(stale.status, StatusCode::PRECONDITION_FAILED);
-    let ThreadDetail::Structured(detail) = stale.detail else { panic!("stale thread has a structured refusal") };
+    let ThreadDetail::Structured(detail) = stale.detail else {
+      panic!("stale thread has a structured refusal")
+    };
     assert_eq!(detail["error"], "stale_thread");
     assert_eq!(
       detail["new_messages"],
@@ -234,7 +252,9 @@ mod tests {
     }
     let waiting = execute_reply(handles, &adapter, &session.id, "the answer").await.unwrap_err();
     assert_eq!(waiting.status, StatusCode::PRECONDITION_FAILED);
-    let ThreadDetail::Structured(detail) = waiting.detail else { panic!("waiting input has a structured refusal") };
+    let ThreadDetail::Structured(detail) = waiting.detail else {
+      panic!("waiting input has a structured refusal")
+    };
     assert_eq!(
       detail["new_messages"],
       json!([
@@ -267,8 +287,10 @@ mod tests {
       json!({"user": "U_OTHER", "ts": LURKER, "text": "lurker"}),
       json!({"user": "U_ALLOWED", "ts": SECOND, "text": "second follow up"}),
     ]);
-    let adapter: Arc<dyn ThreadAdapter> =
-      Arc::new(SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client)));
+    let adapter: Arc<dyn ThreadAdapter> = Arc::new(SlackThreadAdapter::with_client(
+      Arc::clone(&home.features),
+      Arc::clone(&api.client),
+    ));
     (session.id, api, adapter)
   }
 
@@ -285,13 +307,19 @@ mod tests {
     assert_eq!(refused.status, StatusCode::PRECONDITION_FAILED);
     assert!(api.posts().is_empty());
 
-    let readback =
-      thread_entry::ack_messages(&adapter, handles, &session_id, None, &ids(&[FIRST, BOT_NOISE, LURKER, SECOND]))
-        .await
-        .expect("the listed ids ack");
+    let readback = thread_entry::ack_messages(
+      &adapter,
+      handles,
+      &session_id,
+      None,
+      &ids(&[FIRST, BOT_NOISE, LURKER, SECOND]),
+    )
+    .await
+    .expect("the listed ids ack");
     assert_eq!(readback, json!({"acked": 4, "read_point_ts": SECOND}));
 
-    let resent = execute_reply(handles, &adapter, &session_id, "the answer").await.expect("the resend posts");
+    let resent =
+      execute_reply(handles, &adapter, &session_id, "the answer").await.expect("the resend posts");
     assert_eq!(resent["posted"], json!(true));
     assert_eq!(api.posts().len(), 1);
   }
@@ -301,13 +329,20 @@ mod tests {
     let home = Home::new();
     let (session_id, _api, adapter) = stale_thread(&home).await;
     let handles = &home.handles;
-    let missing = thread_entry::ack_messages(&adapter, handles, &session_id, None, &ids(&[SECOND])).await.unwrap_err();
+    let missing = thread_entry::ack_messages(&adapter, handles, &session_id, None, &ids(&[SECOND]))
+      .await
+      .unwrap_err();
     assert_eq!(missing.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(missing.to_string().contains(FIRST), "{missing}");
-    let readback =
-      thread_entry::ack_messages(&adapter, handles, &session_id, None, &ids(&[FIRST, BOT_NOISE, LURKER, SECOND]))
-        .await
-        .expect("a batch of listed ids acks in one call");
+    let readback = thread_entry::ack_messages(
+      &adapter,
+      handles,
+      &session_id,
+      None,
+      &ids(&[FIRST, BOT_NOISE, LURKER, SECOND]),
+    )
+    .await
+    .expect("a batch of listed ids acks in one call");
     assert_eq!(readback["acked"], json!(4));
   }
 
@@ -315,9 +350,15 @@ mod tests {
   async fn an_id_the_judgment_does_not_know_refuses_naming_it() {
     let home = Home::new();
     let (session_id, _api, adapter) = stale_thread(&home).await;
-    let unknown = thread_entry::ack_messages(&adapter, &home.handles, &session_id, None, &ids(&["1700000000.000999"]))
-      .await
-      .unwrap_err();
+    let unknown = thread_entry::ack_messages(
+      &adapter,
+      &home.handles,
+      &session_id,
+      None,
+      &ids(&["1700000000.000999"]),
+    )
+    .await
+    .unwrap_err();
     assert_eq!(unknown.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(unknown.to_string().contains("1700000000.000999"), "{unknown}");
   }
@@ -327,15 +368,28 @@ mod tests {
     let home = Home::new();
     let (session_id, _api, adapter) = stale_thread(&home).await;
     let handles = &home.handles;
-    thread_entry::ack_messages(&adapter, handles, &session_id, None, &ids(&[FIRST, BOT_NOISE, LURKER, SECOND]))
-      .await
-      .unwrap();
-    let acks = |home: &Home| home.events(&session_id).into_iter().filter(|event| event["type"] == "slack_ack").count();
+    thread_entry::ack_messages(
+      &adapter,
+      handles,
+      &session_id,
+      None,
+      &ids(&[FIRST, BOT_NOISE, LURKER, SECOND]),
+    )
+    .await
+    .unwrap();
+    let acks = |home: &Home| {
+      home.events(&session_id).into_iter().filter(|event| event["type"] == "slack_ack").count()
+    };
     let before = acks(&home);
-    let again =
-      thread_entry::ack_messages(&adapter, handles, &session_id, None, &ids(&[FIRST, BOT_NOISE, LURKER, SECOND]))
-        .await
-        .expect("a repeated ack succeeds");
+    let again = thread_entry::ack_messages(
+      &adapter,
+      handles,
+      &session_id,
+      None,
+      &ids(&[FIRST, BOT_NOISE, LURKER, SECOND]),
+    )
+    .await
+    .expect("a repeated ack succeeds");
     assert_eq!(again, json!({"acked": 4, "read_point_ts": SECOND}));
     assert_eq!(acks(&home), before);
     assert_eq!(home.read_point(THREAD), Some(SECOND.to_string()));
@@ -361,16 +415,26 @@ mod tests {
     home.store_summon(&session.id, THREAD, "1700000000.000060", "U_ALLOWED").await;
     let api = FakeApi::start(&[]).await;
     // The read holds only an older message: the summon the session answers is not in it.
-    api.set_thread_messages(vec![json!({"user": "U_ALLOWED", "ts": "1700000000.000010", "text": "earlier"})]);
-    let adapter: Arc<dyn ThreadAdapter> =
-      Arc::new(SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client)));
+    api.set_thread_messages(vec![
+      json!({"user": "U_ALLOWED", "ts": "1700000000.000010", "text": "earlier"}),
+    ]);
+    let adapter: Arc<dyn ThreadAdapter> = Arc::new(SlackThreadAdapter::with_client(
+      Arc::clone(&home.features),
+      Arc::clone(&api.client),
+    ));
 
-    let refused = execute_reply(&home.handles, &adapter, &session.id, "the answer").await.unwrap_err();
+    let refused =
+      execute_reply(&home.handles, &adapter, &session.id, "the answer").await.unwrap_err();
 
     assert_eq!(refused.status, StatusCode::CONFLICT);
-    let ThreadDetail::Structured(detail) = &refused.detail else { panic!("the refusal names its code: {refused}") };
+    let ThreadDetail::Structured(detail) = &refused.detail else {
+      panic!("the refusal names its code: {refused}")
+    };
     assert_eq!(detail["error"], "answered_message_missing");
-    assert!(detail["message"].as_str().is_some_and(|message| message.contains("1700000000.000060")), "{refused}");
+    assert!(
+      detail["message"].as_str().is_some_and(|message| message.contains("1700000000.000060")),
+      "{refused}"
+    );
     assert!(api.posts().is_empty(), "no reply reaches Slack");
   }
 
@@ -390,7 +454,8 @@ mod tests {
       Arc::new(SlackThreadAdapter::with_client(Arc::clone(features), Arc::clone(&api.client)));
     // The follow-up arrives in the listened thread and is stored; no round has claimed it.
     let event = json!({"type": "message", "channel": "C_TEST", "user": "U_ALLOWED", "thread_ts": THREAD, "ts": FIRST});
-    let stored = handle_message(&event, Some("T_TEST"), handles, Arc::clone(&api.client)).await.unwrap();
+    let stored =
+      handle_message(&event, Some("T_TEST"), handles, Arc::clone(&api.client)).await.unwrap();
     assert_eq!(stored.as_deref(), Some(session.id.as_str()));
 
     let refused = execute_reply(handles, &adapter, &session.id, "the answer").await.unwrap_err();
@@ -406,6 +471,10 @@ mod tests {
     execute_reply(handles, &adapter, &session.id, "the answer").await.expect("the resend posts");
     assert_eq!(api.posts().len(), 1);
     let triggers = handles.triggers.clone();
-    assert_eq!(triggers.list_triggers(&session.id).await.unwrap().len(), 1, "the follow wake stays armed");
+    assert_eq!(
+      triggers.list_triggers(&session.id).await.unwrap().len(),
+      1,
+      "the follow wake stays armed"
+    );
   }
 }

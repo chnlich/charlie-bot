@@ -31,23 +31,35 @@ fn is_person_message(platform: &dyn ListenerPlatform, block: &Value) -> Result<b
 }
 
 /// The stored event with id `event_id`, found by a walk that parses only the stored lines that name that id.
-fn stored_event(features: &FeatureContext, session_id: &str, event_id: &str) -> Result<Option<Value>> {
+fn stored_event(
+  features: &FeatureContext,
+  session_id: &str,
+  event_id: &str,
+) -> Result<Option<Value>> {
   let needle = serde_json::to_string(event_id)?;
-  let event = features.store.visit_stored_events_from_end(session_id, needle.as_bytes(), |event| {
-    let value = event.event_value();
-    (value.get("id").and_then(Value::as_str) == Some(event_id)).then_some(value)
-  })?;
+  let event =
+    features.store.visit_stored_events_from_end(session_id, needle.as_bytes(), |event| {
+      let value = event.event_value();
+      (value.get("id").and_then(Value::as_str) == Some(event_id)).then_some(value)
+    })?;
   Ok(event)
 }
 
 /// Whether run `run_id` of `session_id` is read-only: one of its input events is a person's chat message on a listened
 /// platform.
-pub async fn is_read_only(features: &FeatureContext, session_id: &str, run_id: &str) -> Result<bool> {
-  let run = features.store.read_run_sync(session_id, run_id)?.context("the run record is missing")?;
-  let platforms: Vec<(&'static str, Arc<dyn ListenerPlatform>)> = features.hooks.listener_platforms().collect();
+pub async fn is_read_only(
+  features: &FeatureContext,
+  session_id: &str,
+  run_id: &str,
+) -> Result<bool> {
+  let run =
+    features.store.read_run_sync(session_id, run_id)?.context("the run record is missing")?;
+  let platforms: Vec<(&'static str, Arc<dyn ListenerPlatform>)> =
+    features.hooks.listener_platforms().collect();
   for input in &run.input_event_ids {
-    let event = stored_event(features, session_id, input)?
-      .with_context(|| format!("run {run_id} claims input {input}, which session {session_id} does not hold"))?;
+    let event = stored_event(features, session_id, input)?.with_context(|| {
+      format!("run {run_id} claims input {input}, which session {session_id} does not hold")
+    })?;
     for (name, platform) in &platforms {
       let Some(block) = event.get(*name).filter(|block| block.is_object()) else {
         continue;
@@ -155,7 +167,10 @@ mod tests {
       "turnchat_origin"
     }
 
-    fn resolve_link<'a>(&'a self, _link: &'a str) -> BoxFuture<'a, Option<anyhow::Result<ResolvedPlace>>> {
+    fn resolve_link<'a>(
+      &'a self,
+      _link: &'a str,
+    ) -> BoxFuture<'a, Option<anyhow::Result<ResolvedPlace>>> {
       Box::pin(async { None })
     }
 
@@ -185,15 +200,22 @@ mod tests {
   impl Home {
     async fn new() -> Self {
       let dir = tempfile::tempdir().expect("temporary home");
-      std::fs::write(dir.path().join("credentials.yaml"), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))
-        .expect("credentials file");
+      std::fs::write(
+        dir.path().join("credentials.yaml"),
+        format!("charliebot:\n  access_key: {ACCESS_KEY}\n"),
+      )
+      .expect("credentials file");
       let late_tasks = Late::default();
       let mut registry = RuntimeHooks::new();
       registry
         .install_package("runtime.tasks", |hooks| charliebot_tasks::register(hooks, &late_tasks))
         .expect("the task slots register");
-      registry.listener_platform("turnchat", Arc::new(TurnChat)).expect("the turnchat listener registers once");
-      registry.set_colleague_gate(Arc::new(ListenerTurnGate)).expect("the colleague gate installs once");
+      registry
+        .listener_platform("turnchat", Arc::new(TurnChat))
+        .expect("the turnchat listener registers once");
+      registry
+        .set_colleague_gate(Arc::new(ListenerTurnGate))
+        .expect("the colleague gate installs once");
       let features = test_home::features_over(dir.path(), Arc::new(registry));
       let pool = build_pool(dir.path(), Arc::clone(&features.hooks), false);
       let handles = build_handles(Arc::clone(&features), pool);
@@ -208,7 +230,8 @@ mod tests {
         self.features.store.append_chat_event(SESSION, event).await.expect("the event appends");
       }
       let run_path = self.features.store.run_metadata_path(SESSION, run_id);
-      std::fs::create_dir_all(run_path.parent().expect("a run directory has a parent")).expect("the run directory");
+      std::fs::create_dir_all(run_path.parent().expect("a run directory has a parent"))
+        .expect("the run directory");
       let record = json!({
         "id": run_id,
         "session_id": SESSION,
@@ -295,7 +318,13 @@ mod tests {
   #[tokio::test]
   async fn a_colleagues_message_in_the_current_inputs_makes_the_run_read_only() {
     let home = Home::new().await;
-    home.launch_run("run-colleague", vec![sent_by("evt-colleague", THREAD_A, COLLEAGUE)], &["evt-colleague"]).await;
+    home
+      .launch_run(
+        "run-colleague",
+        vec![sent_by("evt-colleague", THREAD_A, COLLEAGUE)],
+        &["evt-colleague"],
+      )
+      .await;
 
     assert!(is_read_only(&home.features, SESSION, "run-colleague").await.expect("the turn reads"));
   }
@@ -312,7 +341,9 @@ mod tests {
   #[tokio::test]
   async fn a_chat_message_with_neither_a_sender_nor_a_bot_marker_makes_the_run_read_only() {
     let home = Home::new().await;
-    home.launch_run("run-unmarked", vec![unmarked_post("evt-unmarked", THREAD_A)], &["evt-unmarked"]).await;
+    home
+      .launch_run("run-unmarked", vec![unmarked_post("evt-unmarked", THREAD_A)], &["evt-unmarked"])
+      .await;
 
     assert!(is_read_only(&home.features, SESSION, "run-unmarked").await.expect("the turn reads"));
   }
@@ -329,7 +360,8 @@ mod tests {
   #[tokio::test]
   async fn a_bot_post_is_a_full_turn_even_in_a_thread_a_colleague_wrote_in() {
     let home = Home::new().await;
-    let events = vec![sent_by("evt-colleague", THREAD_A, COLLEAGUE), bot_post("evt-alert", THREAD_A)];
+    let events =
+      vec![sent_by("evt-colleague", THREAD_A, COLLEAGUE), bot_post("evt-alert", THREAD_A)];
     home.launch_run("run-alert", events, &["evt-alert"]).await;
 
     assert!(!is_read_only(&home.features, SESSION, "run-alert").await.expect("the turn reads"));

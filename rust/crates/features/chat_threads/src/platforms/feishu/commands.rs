@@ -19,7 +19,9 @@ use charliebot_core::str_methods;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::platforms::feishu::adapter::{Bot, FeishuThreadAdapter, api_failure, message_id_of, thread_message};
+use crate::platforms::feishu::adapter::{
+  Bot, FeishuThreadAdapter, api_failure, message_id_of, thread_message,
+};
 use crate::platforms::feishu::client::{FeishuClient, PAGE_SIZE};
 use crate::platforms::feishu::config::FeishuConfig;
 use crate::platforms::feishu::fields::{CHAT_ID, MESSAGE_ID, MESSAGE_TYPE, ROOT_ID, THREAD_ID};
@@ -38,7 +40,12 @@ struct TopicPageCursor {
 }
 
 /// The readback's view of one message: ids and topic, listed person's name when available, text, type, and read flags.
-fn message_view(message: &ThreadMessage, unread: bool, summon: bool, allowed: &BTreeMap<String, String>) -> Value {
+fn message_view(
+  message: &ThreadMessage,
+  unread: bool,
+  summon: bool,
+  allowed: &BTreeMap<String, String>,
+) -> Value {
   let meta = message.metadata.as_ref();
   let field = |name: &str| meta.and_then(|meta| meta.get(name)).cloned().unwrap_or(Value::Null);
   let author_id = message.user.clone().or_else(|| message.bot_id.clone());
@@ -58,11 +65,20 @@ fn message_view(message: &ThreadMessage, unread: bool, summon: bool, allowed: &B
 
 impl Bot {
   /// The session's pending summons' composite mention ids. A mention is a string id. Any other value fails the read.
-  async fn pending_summon_ids(&self, session_id: &str) -> Result<HashSet<String>, ThreadReplyError> {
+  async fn pending_summon_ids(
+    &self,
+    session_id: &str,
+  ) -> Result<HashSet<String>, ThreadReplyError> {
     let events = thread_entry::load_chat_events(&self.handles.features, session_id).await?;
-    thread_entry::pending_summon_mention_ids(&FEISHU, &self.handles.features.store, session_id, &events, |mention| {
-      mention.as_str().context("a summon's mention id is not a string").map(str::to_string)
-    })
+    thread_entry::pending_summon_mention_ids(
+      &FEISHU,
+      &self.handles.features.store,
+      session_id,
+      &events,
+      |mention| {
+        mention.as_str().context("a summon's mention id is not a string").map(str::to_string)
+      },
+    )
     .map_err(ThreadReplyError::failure)
   }
 
@@ -70,15 +86,23 @@ impl Bot {
   /// shared thread-read rule: a pending summon's message opens it only when that message and the oldest unread message
   /// fit inside one `limit`-sized window. The summon's root message rides first, outside the count, when the thread's
   /// listing does not carry it.
-  pub async fn read_thread(&self, session_id: &str, limit: usize) -> Result<Value, ThreadReplyError> {
-    let session = thread_entry::thread_read_session(&FEISHU, &self.handles.features, session_id).await?;
-    let origin: FeishuOrigin = serde_json::from_value(session.origin.clone()).map_err(ThreadReplyError::failure)?;
+  pub async fn read_thread(
+    &self,
+    session_id: &str,
+    limit: usize,
+  ) -> Result<Value, ThreadReplyError> {
+    let session =
+      thread_entry::thread_read_session(&FEISHU, &self.handles.features, session_id).await?;
+    let origin: FeishuOrigin =
+      serde_json::from_value(session.origin.clone()).map_err(ThreadReplyError::failure)?;
     let read_point = arrival::read_point(&self.handles.features, &FEISHU, &session.origin)?;
     let config = self.config().map_err(ThreadReplyError::failure)?;
     let allowed = &config.section::<FeishuConfig>(NAME).allowed_users;
     let adapter = Arc::new(FeishuThreadAdapter::new(self.clone()));
-    let thread_messages =
-      adapter.thread_messages(&origin.root_id, origin.thread_id.as_deref()).await.map_err(api_failure)?;
+    let thread_messages = adapter
+      .thread_messages(&origin.root_id, origin.thread_id.as_deref())
+      .await
+      .map_err(api_failure)?;
     for message in &thread_messages {
       require_thread_message_group(message, &origin.chat_id)?;
     }
@@ -88,9 +112,14 @@ impl Bot {
     }
     let pending = self.pending_summon_ids(session_id).await?;
     let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
-    let unread_ids =
-      reply_list::read_unread_ids(&dyn_adapter, &self.handles, &session.meta, &session.origin, &thread_messages)
-        .await?;
+    let unread_ids = reply_list::read_unread_ids(
+      &dyn_adapter,
+      &self.handles,
+      &session.meta,
+      &session.origin,
+      &thread_messages,
+    )
+    .await?;
     let thread = (FEISHU.listener.thread_of)(&session.origin)
       .ok_or_else(|| ThreadReplyError::failure("the Feishu origin carries no thread id"))?;
     let window = thread_read::read_window(
@@ -112,11 +141,14 @@ impl Bot {
     if let Some(root) = root {
       messages.push(message_view(&root, false, pending.contains(&root.id), allowed));
     }
-    messages.extend(
-      thread_messages[window.first..window.last]
-        .iter()
-        .map(|message| message_view(message, unread_ids.contains(&message.id), pending.contains(&message.id), allowed)),
-    );
+    messages.extend(thread_messages[window.first..window.last].iter().map(|message| {
+      message_view(
+        message,
+        unread_ids.contains(&message.id),
+        pending.contains(&message.id),
+        allowed,
+      )
+    }));
     Ok(json!({
       (thread_read::MESSAGES): messages,
       (FEISHU.read_point_key()): window.read_point,
@@ -126,9 +158,16 @@ impl Bot {
 
   /// The read of up to `limit` messages from the session group's main chat, newest first, without changing the topic
   /// read point.
-  pub async fn read_chat(&self, session_id: &str, limit: usize, page: Option<&str>) -> Result<Value, ThreadReplyError> {
-    let session = thread_entry::thread_read_session(&FEISHU, &self.handles.features, session_id).await?;
-    let origin: FeishuOrigin = serde_json::from_value(session.origin.clone()).map_err(ThreadReplyError::failure)?;
+  pub async fn read_chat(
+    &self,
+    session_id: &str,
+    limit: usize,
+    page: Option<&str>,
+  ) -> Result<Value, ThreadReplyError> {
+    let session =
+      thread_entry::thread_read_session(&FEISHU, &self.handles.features, session_id).await?;
+    let origin: FeishuOrigin =
+      serde_json::from_value(session.origin.clone()).map_err(ThreadReplyError::failure)?;
     let config = self.config().map_err(ThreadReplyError::failure)?;
     let allowed = &config.section::<FeishuConfig>(NAME).allowed_users;
     let client = self.client().map_err(ThreadReplyError::failure)?;
@@ -136,7 +175,10 @@ impl Bot {
     let mut page_token = page.map(str::to_string);
     let next_page = loop {
       let page_size = (limit - messages.len()).min(PAGE_SIZE);
-      let page = client.chat_messages(&origin.chat_id, page_size, page_token.as_deref()).await.map_err(api_failure)?;
+      let page = client
+        .chat_messages(&origin.chat_id, page_size, page_token.as_deref())
+        .await
+        .map_err(api_failure)?;
       for item in &page.items {
         require_item_group(item, &origin.chat_id)?;
       }
@@ -174,16 +216,21 @@ impl Bot {
     limit: usize,
     page: Option<&str>,
   ) -> Result<Value, ThreadReplyError> {
-    let session = thread_entry::thread_read_session(&FEISHU, &self.handles.features, session_id).await?;
-    let origin: FeishuOrigin = serde_json::from_value(session.origin.clone()).map_err(ThreadReplyError::failure)?;
+    let session =
+      thread_entry::thread_read_session(&FEISHU, &self.handles.features, session_id).await?;
+    let origin: FeishuOrigin =
+      serde_json::from_value(session.origin.clone()).map_err(ThreadReplyError::failure)?;
     let config = self.config().map_err(ThreadReplyError::failure)?;
     let allowed = &config.section::<FeishuConfig>(NAME).allowed_users;
     let client = self.client().map_err(ThreadReplyError::failure)?;
-    let cursor = page.map(|token| decode_topic_page_cursor(token, thread_id)).transpose()?.unwrap_or(TopicPageCursor {
-      thread_id: thread_id.to_string(),
-      page_token: None,
-      buffered_message_id: None,
-    });
+    let cursor = page
+      .map(|token| decode_topic_page_cursor(token, thread_id))
+      .transpose()?
+      .unwrap_or(TopicPageCursor {
+        thread_id: thread_id.to_string(),
+        page_token: None,
+        buffered_message_id: None,
+      });
     let mut page_token = cursor.page_token;
     let mut buffered_message_id = None;
     let mut messages = Vec::with_capacity(limit);
@@ -195,8 +242,10 @@ impl Bot {
     let mut first_page = page.is_none();
     while messages.len() < limit && (first_page || page_token.is_some()) {
       let page_size = (limit - messages.len()).min(PAGE_SIZE);
-      let response =
-        client.thread_messages_sized(thread_id, page_size, page_token.as_deref()).await.map_err(api_failure)?;
+      let response = client
+        .thread_messages_sized(thread_id, page_size, page_token.as_deref())
+        .await
+        .map_err(api_failure)?;
       for item in &response.items {
         require_item_group(item, &origin.chat_id)?;
       }
@@ -206,11 +255,17 @@ impl Bot {
           .iter()
           .find_map(|item| item.get(ROOT_ID).filter(|value| !value.is_null()))
           .map(|value| {
-            value.as_str().context("a Feishu topic message has a non-string root_id").map_err(ThreadReplyError::failure)
+            value
+              .as_str()
+              .context("a Feishu topic message has a non-string root_id")
+              .map_err(ThreadReplyError::failure)
           })
           .transpose()?;
         if let Some(root_id) = root_id
-          && !response.items.iter().any(|item| item.get(MESSAGE_ID).and_then(Value::as_str) == Some(root_id))
+          && !response
+            .items
+            .iter()
+            .any(|item| item.get(MESSAGE_ID).and_then(Value::as_str) == Some(root_id))
         {
           let root = client.message(root_id).await.map_err(api_failure)?;
           require_item_group(&root, &origin.chat_id)?;
@@ -228,11 +283,15 @@ impl Bot {
       page_token = response.next_page_token;
       if messages.len() > limit {
         let overflow = messages.pop().expect("a topic page over the limit has a last message");
-        buffered_message_id = Some(message_id_of(&overflow.id).map_err(ThreadReplyError::failure)?.to_string());
+        buffered_message_id =
+          Some(message_id_of(&overflow.id).map_err(ThreadReplyError::failure)?.to_string());
       }
     }
     if messages.is_empty() {
-      return Err(ThreadReplyError::refused(StatusCode::NOT_FOUND, "the topic has no message in this session's group"));
+      return Err(ThreadReplyError::refused(
+        StatusCode::NOT_FOUND,
+        "the topic has no message in this session's group",
+      ));
     }
     let pending = self.pending_summon_ids(session_id).await?;
     let mut output = json!({
@@ -248,7 +307,10 @@ impl Bot {
   }
 }
 
-fn decode_topic_page_cursor(token: &str, thread_id: &str) -> Result<TopicPageCursor, ThreadReplyError> {
+fn decode_topic_page_cursor(
+  token: &str,
+  thread_id: &str,
+) -> Result<TopicPageCursor, ThreadReplyError> {
   let Some(encoded) = token.strip_prefix(TOPIC_PAGE_TOKEN_PREFIX) else {
     return Ok(TopicPageCursor {
       thread_id: thread_id.to_string(),
@@ -265,8 +327,11 @@ fn decode_topic_page_cursor(token: &str, thread_id: &str) -> Result<TopicPageCur
     let low = str_methods::hex_value(char::from(pair[1])).ok_or_else(invalid_topic_page_token)?;
     bytes.push((high << 4) | low);
   }
-  let cursor: TopicPageCursor = serde_json::from_slice(&bytes).map_err(|_| invalid_topic_page_token())?;
-  if cursor.thread_id != thread_id || (cursor.page_token.is_none() && cursor.buffered_message_id.is_none()) {
+  let cursor: TopicPageCursor =
+    serde_json::from_slice(&bytes).map_err(|_| invalid_topic_page_token())?;
+  if cursor.thread_id != thread_id
+    || (cursor.page_token.is_none() && cursor.buffered_message_id.is_none())
+  {
     return Err(invalid_topic_page_token());
   }
   Ok(cursor)
@@ -282,7 +347,8 @@ fn topic_next_page_token(
   {
     return Ok(page_token);
   }
-  let cursor = TopicPageCursor { thread_id: thread_id.to_string(), page_token, buffered_message_id };
+  let cursor =
+    TopicPageCursor { thread_id: thread_id.to_string(), page_token, buffered_message_id };
   let bytes = serde_json::to_vec(&cursor).map_err(ThreadReplyError::failure)?;
   let digits = b"0123456789abcdef";
   let mut token = String::with_capacity(TOPIC_PAGE_TOKEN_PREFIX.len() + bytes.len() * 2);
@@ -302,16 +368,26 @@ fn require_item_group(item: &Value, chat_id: &str) -> Result<(), ThreadReplyErro
   require_chat_id(item.get(CHAT_ID).and_then(Value::as_str), chat_id)
 }
 
-fn require_thread_message_group(message: &ThreadMessage, chat_id: &str) -> Result<(), ThreadReplyError> {
-  require_chat_id(message.metadata.as_ref().and_then(|metadata| metadata.get(CHAT_ID)).and_then(Value::as_str), chat_id)
+fn require_thread_message_group(
+  message: &ThreadMessage,
+  chat_id: &str,
+) -> Result<(), ThreadReplyError> {
+  require_chat_id(
+    message.metadata.as_ref().and_then(|metadata| metadata.get(CHAT_ID)).and_then(Value::as_str),
+    chat_id,
+  )
 }
 
 fn require_chat_id(item_chat_id: Option<&str>, chat_id: &str) -> Result<(), ThreadReplyError> {
-  let item_chat_id = item_chat_id.context("a Feishu message has no chat_id").map_err(ThreadReplyError::failure)?;
+  let item_chat_id =
+    item_chat_id.context("a Feishu message has no chat_id").map_err(ThreadReplyError::failure)?;
   if item_chat_id == chat_id {
     Ok(())
   } else {
-    Err(ThreadReplyError::refused(StatusCode::NOT_FOUND, "the message is not in this session's group"))
+    Err(ThreadReplyError::refused(
+      StatusCode::NOT_FOUND,
+      "the message is not in this session's group",
+    ))
   }
 }
 
@@ -323,7 +399,10 @@ impl Bot {
     let credentials = self.handles.features.credentials.get().map_err(ThreadReplyError::failure)?;
     for key in ["app_id", "app_secret"] {
       if credentials.get(NAME, key).is_none() {
-        return Err(ThreadReplyError::refused(StatusCode::CONFLICT, format!("credentials.feishu.{key} is not set")));
+        return Err(ThreadReplyError::refused(
+          StatusCode::CONFLICT,
+          format!("credentials.feishu.{key} is not set"),
+        ));
       }
     }
     let client = self.client().map_err(ThreadReplyError::failure)?;
@@ -333,7 +412,8 @@ impl Bot {
     let bot_open_id = check_bot(&client).await;
     let endpoint = check_endpoint(&client).await;
     let allow_list = json!({"ok": !allowed.is_empty(), "count": allowed.len()});
-    let ok = [&token, &bot_open_id, &endpoint, &allow_list].iter().all(|check| check["ok"] == json!(true));
+    let ok =
+      [&token, &bot_open_id, &endpoint, &allow_list].iter().all(|check| check["ok"] == json!(true));
     Ok(json!({
       "ok": ok,
       "tenant_token": token,
@@ -354,19 +434,24 @@ impl Bot {
     kind: &str,
     output: &str,
   ) -> Result<Value, ThreadReplyError> {
-    let session = thread_entry::require_thread_session(&FEISHU, &self.handles.features, session_id).await?;
-    let origin: FeishuOrigin = serde_json::from_value(session.origin.clone()).map_err(ThreadReplyError::failure)?;
-    let om_id = message_id_of(message_id)
-      .map_err(|error| ThreadReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, error.to_string()))?;
+    let session =
+      thread_entry::require_thread_session(&FEISHU, &self.handles.features, session_id).await?;
+    let origin: FeishuOrigin =
+      serde_json::from_value(session.origin.clone()).map_err(ThreadReplyError::failure)?;
+    let om_id = message_id_of(message_id).map_err(|error| {
+      ThreadReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, error.to_string())
+    })?;
     let session_dir = self.handles.features.store.session_dir(session_id);
-    let target = output_inside(&session_dir, output)
-      .map_err(|error| ThreadReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, error.to_string()))?;
+    let target = output_inside(&session_dir, output).map_err(|error| {
+      ThreadReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, error.to_string())
+    })?;
     let client = self.client().map_err(ThreadReplyError::failure)?;
     let message = client.message(om_id).await.map_err(api_failure)?;
     require_item_group(&message, &origin.chat_id)?;
     let bytes = client.download_resource(om_id, file_key, kind).await.map_err(api_failure)?;
-    std::fs::write(&target, &bytes)
-      .map_err(|error| ThreadReplyError::failure(format!("could not write {}: {error}", target.display())))?;
+    std::fs::write(&target, &bytes).map_err(|error| {
+      ThreadReplyError::failure(format!("could not write {}: {error}", target.display()))
+    })?;
     Ok(json!({"path": paths::display(&target), "bytes": bytes.len()}))
   }
 }
@@ -403,8 +488,9 @@ fn output_inside(session_dir: &Path, output: &str) -> anyhow::Result<PathBuf> {
     bail!("the output path must not contain '..': {output}");
   }
   let parent = path.parent().context("the output path has no directory")?;
-  let parent =
-    parent.canonicalize().with_context(|| format!("the output directory {} does not exist", parent.display()))?;
+  let parent = parent
+    .canonicalize()
+    .with_context(|| format!("the output directory {} does not exist", parent.display()))?;
   let session = session_dir
     .canonicalize()
     .with_context(|| format!("the session directory {} does not exist", session_dir.display()))?;
@@ -481,7 +567,9 @@ mod tests {
     let outside = dir.path().join("elsewhere.png");
     assert!(output_inside(&session, &outside.display().to_string()).is_err());
     assert!(output_inside(&session, "relative.png").is_err());
-    assert!(output_inside(&session, &session.join("..").join("x.png").display().to_string()).is_err());
+    assert!(
+      output_inside(&session, &session.join("..").join("x.png").display().to_string()).is_err()
+    );
   }
 
   #[test]
@@ -543,10 +631,14 @@ mod tests {
     let home = Home::new();
     let session_id = home.thread_session(SESSION_ID, origin(), Some("1700000000000-om_seen")).await;
     let first_page = (0..50)
-      .map(|index| message(&format!("om_first_{index}"), "1700000002000", CHAT_ID, None, None, "first page"))
+      .map(|index| {
+        message(&format!("om_first_{index}"), "1700000002000", CHAT_ID, None, None, "first page")
+      })
       .collect::<Vec<_>>();
     let second_page = (0..10)
-      .map(|index| message(&format!("om_second_{index}"), "1700000001000", CHAT_ID, None, None, "second page"))
+      .map(|index| {
+        message(&format!("om_second_{index}"), "1700000001000", CHAT_ID, None, None, "second page")
+      })
       .collect::<Vec<_>>();
     let first = first_page.clone();
     let second = second_page.clone();
@@ -575,18 +667,43 @@ mod tests {
     let home = Home::new();
     let read_point = "1700000000000-om_seen";
     let session_id = home.thread_session(SESSION_ID, origin(), Some(read_point)).await;
-    let reply_one =
-      message("om_reply_one", "1700000000000", CHAT_ID, Some(TOPIC_ID), Some("om_topic_root"), "reply one");
-    let reply_two =
-      message("om_reply_two", "1700000001000", CHAT_ID, Some(TOPIC_ID), Some("om_topic_root"), "reply two");
-    let reply_three =
-      message("om_reply_three", "1700000002000", CHAT_ID, Some(TOPIC_ID), Some("om_topic_root"), "reply three");
+    let reply_one = message(
+      "om_reply_one",
+      "1700000000000",
+      CHAT_ID,
+      Some(TOPIC_ID),
+      Some("om_topic_root"),
+      "reply one",
+    );
+    let reply_two = message(
+      "om_reply_two",
+      "1700000001000",
+      CHAT_ID,
+      Some(TOPIC_ID),
+      Some("om_topic_root"),
+      "reply two",
+    );
+    let reply_three = message(
+      "om_reply_three",
+      "1700000002000",
+      CHAT_ID,
+      Some(TOPIC_ID),
+      Some("om_topic_root"),
+      "reply three",
+    );
     let first = vec![reply_one.clone(), reply_two.clone()];
     let second = reply_two.clone();
     let third = reply_three.clone();
     let stub = serve(move |request: &Recorded| {
       if request.target.starts_with("/open-apis/im/v1/messages/om_topic_root") {
-        response_items(vec![message("om_topic_root", "1699999999000", CHAT_ID, Some(TOPIC_ID), None, "topic root")])
+        response_items(vec![message(
+          "om_topic_root",
+          "1699999999000",
+          CHAT_ID,
+          Some(TOPIC_ID),
+          None,
+          "topic root",
+        )])
       } else if request.target.starts_with("/open-apis/im/v1/messages/om_reply_two") {
         response_items(vec![second.clone()])
       } else if request.target.contains("page_token=topic_two") {
@@ -612,7 +729,8 @@ mod tests {
     assert_eq!(readback["messages"][0]["thread_id"], TOPIC_ID);
     let next_page = readback["next_page"].as_str().unwrap();
     assert!(next_page.starts_with(TOPIC_PAGE_TOKEN_PREFIX));
-    let wrong_topic = bot.read_topic(&session_id, "omt_wrong_topic", 2, Some(next_page)).await.unwrap_err();
+    let wrong_topic =
+      bot.read_topic(&session_id, "omt_wrong_topic", 2, Some(next_page)).await.unwrap_err();
     assert_eq!(wrong_topic.status, StatusCode::UNPROCESSABLE_ENTITY);
 
     let second_read = bot.read_topic(&session_id, TOPIC_ID, 2, Some(next_page)).await.unwrap();
@@ -629,7 +747,8 @@ mod tests {
     {
       let requests = stub.requests.lock().unwrap();
       assert!(requests.iter().any(|request| {
-        request.target.contains("container_id_type=thread") && request.target.contains("sort_type=ByCreateTimeAsc")
+        request.target.contains("container_id_type=thread")
+          && request.target.contains("sort_type=ByCreateTimeAsc")
       }));
       assert!(requests.iter().any(|request| request.target.contains("page_size=2")));
       assert!(requests.iter().any(|request| request.target.contains("page_token=topic_two")));
@@ -643,8 +762,14 @@ mod tests {
     let home = Home::new();
     let read_point = "1700000000000-om_seen";
     let session_id = home.thread_session(SESSION_ID, origin(), Some(read_point)).await;
-    let other =
-      message("om_cross", "1700000000000", OTHER_CHAT_ID, Some("omt_cross"), Some("om_cross_root"), "private");
+    let other = message(
+      "om_cross",
+      "1700000000000",
+      OTHER_CHAT_ID,
+      Some("omt_cross"),
+      Some("om_cross_root"),
+      "private",
+    );
     let stub = serve(move |request: &Recorded| {
       if request.target.contains("container_id=omt_cross") {
         list(vec![other.clone()], false, None)
@@ -668,7 +793,8 @@ mod tests {
   async fn chat_and_default_topic_reads_refuse_messages_from_another_group() {
     let home = Home::new();
     let session_id = home.thread_session(SESSION_ID, origin(), Some("1700000000000-om_seen")).await;
-    let foreign = message("om_foreign", "1700000001000", OTHER_CHAT_ID, Some("omt_foreign"), None, "private");
+    let foreign =
+      message("om_foreign", "1700000001000", OTHER_CHAT_ID, Some("omt_foreign"), None, "private");
     let foreign_list = foreign.clone();
     let stub = serve(move |request| {
       if request.target.contains("container_id_type=chat") {
@@ -680,7 +806,10 @@ mod tests {
     .await;
     let bot = Bot::new(Arc::clone(&home.handles), stub.base_url.clone());
 
-    assert_eq!(bot.read_chat(&session_id, 10, None).await.unwrap_err().status, StatusCode::NOT_FOUND);
+    assert_eq!(
+      bot.read_chat(&session_id, 10, None).await.unwrap_err().status,
+      StatusCode::NOT_FOUND
+    );
     assert_eq!(bot.read_thread(&session_id, 10).await.unwrap_err().status, StatusCode::NOT_FOUND);
   }
 
@@ -701,9 +830,24 @@ mod tests {
     let home = Home::new();
     let mut foreign_origin = origin();
     foreign_origin["root_id"] = json!("om_foreign_root");
-    let session_id = home.thread_session(SESSION_ID, foreign_origin, Some("1699999999000-om_seen")).await;
-    let reply = message("om_reply", "1700000000000", CHAT_ID, Some("omt_summon"), Some("om_foreign_root"), "reply");
-    let foreign_root = message("om_foreign_root", "1699999998000", OTHER_CHAT_ID, Some("omt_summon"), None, "foreign");
+    let session_id =
+      home.thread_session(SESSION_ID, foreign_origin, Some("1699999999000-om_seen")).await;
+    let reply = message(
+      "om_reply",
+      "1700000000000",
+      CHAT_ID,
+      Some("omt_summon"),
+      Some("om_foreign_root"),
+      "reply",
+    );
+    let foreign_root = message(
+      "om_foreign_root",
+      "1699999998000",
+      OTHER_CHAT_ID,
+      Some("omt_summon"),
+      None,
+      "foreign",
+    );
     let root = foreign_root.clone();
     let stub = serve(move |request: &Recorded| {
       if request.target.starts_with("/open-apis/im/v1/messages/om_foreign_root") {
@@ -733,9 +877,20 @@ mod tests {
       if request.target == "/open-apis/im/v1/messages/om_main" {
         response_items(vec![message("om_main", "1700000000000", CHAT_ID, None, None, "image")])
       } else if request.target == "/open-apis/im/v1/messages/om_other" {
-        response_items(vec![message("om_other", "1700000000000", OTHER_CHAT_ID, None, None, "image")])
+        response_items(vec![message(
+          "om_other",
+          "1700000000000",
+          OTHER_CHAT_ID,
+          None,
+          None,
+          "image",
+        )])
       } else {
-        Answer { status: 200, content_type: "application/octet-stream", body: response_image.clone() }
+        Answer {
+          status: 200,
+          content_type: "application/octet-stream",
+          body: response_image.clone(),
+        }
       }
     })
     .await;
@@ -743,14 +898,26 @@ mod tests {
     let output = session_dir.join("image.png");
 
     bot
-      .download(&session_id, "1700000000000-om_main", "img_key", "image", &output.display().to_string())
+      .download(
+        &session_id,
+        "1700000000000-om_main",
+        "img_key",
+        "image",
+        &output.display().to_string(),
+      )
       .await
       .unwrap();
     assert_eq!(std::fs::read(&output).unwrap(), image);
     let foreign = session_dir.join("foreign.png");
     assert_eq!(
       bot
-        .download(&session_id, "1700000000000-om_other", "img_key", "image", &foreign.display().to_string())
+        .download(
+          &session_id,
+          "1700000000000-om_other",
+          "img_key",
+          "image",
+          &foreign.display().to_string()
+        )
         .await
         .unwrap_err()
         .status,
@@ -758,7 +925,13 @@ mod tests {
     );
     assert!(!foreign.exists());
     assert_eq!(
-      stub.requests.lock().unwrap().iter().filter(|request| request.target.contains("/resources/")).count(),
+      stub
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|request| request.target.contains("/resources/"))
+        .count(),
       1
     );
   }
@@ -770,7 +943,8 @@ mod tests {
     let mut plain_origin = origin();
     plain_origin["root_id"] = json!("om_plain");
     let session_id = home.thread_session(SESSION_ID, plain_origin, Some(read_point)).await;
-    let item = message("om_plain", "1700000000000", CHAT_ID, Some("omt_summon"), None, "existing output");
+    let item =
+      message("om_plain", "1700000000000", CHAT_ID, Some("omt_summon"), None, "existing output");
     let response = item.clone();
     let stub = serve(move |_| list(vec![response.clone()], false, None)).await;
     let bot = Bot::new(Arc::clone(&home.handles), stub.base_url.clone());
@@ -802,15 +976,30 @@ mod tests {
     let home = Home::new();
     let session_id = home.thread_session(SESSION_ID, origin(), Some("1699999999000-om_seen")).await;
     home.store_summon(&session_id, CHAT_ID, "om_summon", "1699999998000-om_summon").await;
-    let unread =
-      message("om_reply", "1700000000000", CHAT_ID, Some("omt_summon"), Some("om_summon"), "unread follow up");
+    let unread = message(
+      "om_reply",
+      "1700000000000",
+      CHAT_ID,
+      Some("omt_summon"),
+      Some("om_summon"),
+      "unread follow up",
+    );
     let stub = serve(move |request: &Recorded| {
       if request.method == "POST" && request.target.ends_with("/reply") {
         Answer::json(json!({"code": 0, "data": {"message_id": "om_posted"}}))
       } else if request.target.starts_with("/open-apis/im/v1/messages/om_summon") {
-        response_items(vec![message("om_summon", "1699999998000", CHAT_ID, Some("omt_summon"), None, "summon")])
+        response_items(vec![message(
+          "om_summon",
+          "1699999998000",
+          CHAT_ID,
+          Some("omt_summon"),
+          None,
+          "summon",
+        )])
       } else if request.target.contains("/members") {
-        Answer::json(json!({"code": 0, "data": {"items": [{"member_id": USER_ID}], "has_more": false}}))
+        Answer::json(
+          json!({"code": 0, "data": {"items": [{"member_id": USER_ID}], "has_more": false}}),
+        )
       } else {
         list(vec![unread.clone()], false, None)
       }
@@ -826,7 +1015,10 @@ mod tests {
         .any(|request| request.target.ends_with("/reply"))
     };
 
-    let refused = bot.post_reply_with_caller_context(&session_id, "the answer", None, None, None).await.unwrap_err();
+    let refused = bot
+      .post_reply_with_caller_context(&session_id, "the answer", None, None, None)
+      .await
+      .unwrap_err();
     assert_eq!(refused.status, StatusCode::PRECONDITION_FAILED);
     assert!(!posted(&stub), "a refused reply posts nothing");
 
@@ -859,7 +1051,9 @@ mod tests {
         }
         response_items(vec![root])
       } else if request.target.contains("/members") {
-        Answer::json(json!({"code": 0, "data": {"items": [{"member_id": USER_ID}], "has_more": false}}))
+        Answer::json(
+          json!({"code": 0, "data": {"items": [{"member_id": USER_ID}], "has_more": false}}),
+        )
       } else {
         list(Vec::new(), false, None)
       }
@@ -885,9 +1079,18 @@ mod tests {
       if request.method == "POST" && request.target.ends_with("/reply") {
         Answer::json(json!({"code": 0, "data": {"message_id": "om_posted"}}))
       } else if request.target.starts_with("/open-apis/im/v1/messages/om_summon") {
-        response_items(vec![message("om_summon", "1699999998000", CHAT_ID, Some("omt_summon"), None, "summon")])
+        response_items(vec![message(
+          "om_summon",
+          "1699999998000",
+          CHAT_ID,
+          Some("omt_summon"),
+          None,
+          "summon",
+        )])
       } else if request.target.contains("/members") {
-        Answer::json(json!({"code": 0, "data": {"items": [{"member_id": USER_ID}], "has_more": false}}))
+        Answer::json(
+          json!({"code": 0, "data": {"items": [{"member_id": USER_ID}], "has_more": false}}),
+        )
       } else {
         list(Vec::new(), false, None)
       }
@@ -895,15 +1098,22 @@ mod tests {
     .await;
     let bot = Bot::new(Arc::clone(&home.handles), stub.base_url.clone());
 
-    let refused = bot.post_reply_with_caller_context(&session_id, "the answer", None, None, None).await.unwrap_err();
+    let refused = bot
+      .post_reply_with_caller_context(&session_id, "the answer", None, None, None)
+      .await
+      .unwrap_err();
 
     assert_eq!(refused.status, StatusCode::CONFLICT);
     let thread_entry::ThreadDetail::Structured(detail) = &refused.detail else {
       panic!("the refusal names its code: {refused}")
     };
     assert_eq!(detail["error"], "answered_message_missing");
-    let posted =
-      stub.requests.lock().expect("the request log is not poisoned").iter().any(|r| r.target.ends_with("/reply"));
+    let posted = stub
+      .requests
+      .lock()
+      .expect("the request log is not poisoned")
+      .iter()
+      .any(|r| r.target.ends_with("/reply"));
     assert!(!posted, "no reply reaches Feishu");
   }
 

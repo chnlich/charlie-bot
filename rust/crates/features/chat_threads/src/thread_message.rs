@@ -64,14 +64,16 @@ impl IdOrdering {
   pub fn key(self, id: &str) -> IdKey<'_> {
     match self {
       IdOrdering::Text => IdKey::Text(id),
-      IdOrdering::Snowflake => IdKey::Snowflake(
-        id.parse().unwrap_or_else(|error| panic!("a Discord message id is an unsigned integer, got {id:?}: {error}")),
-      ),
+      IdOrdering::Snowflake => IdKey::Snowflake(id.parse().unwrap_or_else(|error| {
+        panic!("a Discord message id is an unsigned integer, got {id:?}: {error}")
+      })),
       IdOrdering::TimeThenId => {
         let (millis, message_id) = id
           .split_once('-')
           .and_then(|(millis, message_id)| Some((millis.parse::<u64>().ok()?, message_id)))
-          .unwrap_or_else(|| panic!("a Feishu message id is <milliseconds>-<message id>, got {id:?}"));
+          .unwrap_or_else(|| {
+            panic!("a Feishu message id is <milliseconds>-<message id>, got {id:?}")
+          });
         IdKey::TimeThenId(millis, message_id)
       }
     }
@@ -99,5 +101,8 @@ pub fn unread_after<'a, T>(
   id_key: IdOrdering,
 ) -> Vec<&'a T> {
   let floor = read_point.map(|read_point| id_key.key(read_point));
-  messages.iter().filter(|message| floor.is_none_or(|floor| id_key.key(message_id(message)) > floor)).collect()
+  messages
+    .iter()
+    .filter(|message| floor.is_none_or(|floor| id_key.key(message_id(message)) > floor))
+    .collect()
 }

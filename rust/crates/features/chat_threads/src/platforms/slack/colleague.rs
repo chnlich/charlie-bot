@@ -40,14 +40,27 @@ pub(crate) async fn colleague_admitted(
         sender,
         error = %format!("{error:#}"),
       );
-      notify_read_failure(features, MESSAGE_ADMISSION_CHECK, channel, thread_ts, Some(sender), session_id, &error)
-        .await;
+      notify_read_failure(
+        features,
+        MESSAGE_ADMISSION_CHECK,
+        channel,
+        thread_ts,
+        Some(sender),
+        session_id,
+        &error,
+      )
+      .await;
       false
     }
   }
 }
 
-async fn admission_reads(client: &SlackClient, config: &SlackConfig, channel: &str, thread_ts: &str) -> Result<bool> {
+async fn admission_reads(
+  client: &SlackClient,
+  config: &SlackConfig,
+  channel: &str,
+  thread_ts: &str,
+) -> Result<bool> {
   if !client.channel_has_member(channel, &config.allowed_user_ids).await? {
     return Ok(false);
   }
@@ -57,8 +70,10 @@ async fn admission_reads(client: &SlackClient, config: &SlackConfig, channel: &s
 
 /// Whether `message` is from an operator or mentions one by `<@id>`.
 pub(crate) fn speaks_to_operator(message: &Value, operators: &[String]) -> bool {
-  let from_operator =
-    message.get(USER).and_then(Value::as_str).is_some_and(|user| operators.iter().any(|id| id == user));
+  let from_operator = message
+    .get(USER)
+    .and_then(Value::as_str)
+    .is_some_and(|user| operators.iter().any(|id| id == user));
   let text = message.get(TEXT).and_then(Value::as_str).unwrap_or_default();
   from_operator || operators.iter().any(|id| text.contains(&format!("<@{id}>")))
 }
@@ -87,11 +102,9 @@ async fn session_link(features: &FeatureContext, session_id: &str) -> Option<Str
       return None;
     }
   };
-  config
-    .server
-    .public_url
-    .as_deref()
-    .map(|public_url| format!("{}{}", public_url.trim_end_matches('/'), session_page_path(session_id)))
+  config.server.public_url.as_deref().map(|public_url| {
+    format!("{}{}", public_url.trim_end_matches('/'), session_page_path(session_id))
+  })
 }
 
 async fn notify_read_failure(
@@ -162,8 +175,23 @@ mod tests {
     json!({"ts": ts, "user": user, "text": text})
   }
 
-  async fn admitted(home: &Home, api: &FakeApi, sender: &str, thread_ts: &str, session_id: Option<&str>) -> bool {
-    colleague_admitted(&home.features, &api.client, &config(), CHANNEL, thread_ts, sender, session_id).await
+  async fn admitted(
+    home: &Home,
+    api: &FakeApi,
+    sender: &str,
+    thread_ts: &str,
+    session_id: Option<&str>,
+  ) -> bool {
+    colleague_admitted(
+      &home.features,
+      &api.client,
+      &config(),
+      CHANNEL,
+      thread_ts,
+      sender,
+      session_id,
+    )
+    .await
   }
 
   fn assert_one_owner_dm(home: &Home, expected: &[&str]) -> String {
@@ -234,7 +262,14 @@ mod tests {
     assert!(!admitted(&home, &api, "U_COLLEAGUE", THREAD, None).await);
     let dm = assert_one_owner_dm(
       &home,
-      &["colleague message admission", CHANNEL, THREAD, "U_COLLEAGUE", "missing_scope", "mpim:read"],
+      &[
+        "colleague message admission",
+        CHANNEL,
+        THREAD,
+        "U_COLLEAGUE",
+        "missing_scope",
+        "mpim:read",
+      ],
     );
     assert!(!dm.contains("synthetic-bot") && !dm.contains("synthetic-app"));
   }
@@ -246,8 +281,22 @@ mod tests {
     api.set_member_pages(&[&["U_ALLOWED"]]);
     api.set_replies_unreadable();
 
-    assert!(!colleague_admitted(&home.features, &api.client, &config(), "G_TEST", THREAD, "U_COLLEAGUE", None).await);
-    assert_one_owner_dm(&home, &["colleague message admission", "G_TEST", THREAD, "U_COLLEAGUE", "channel_not_found"]);
+    assert!(
+      !colleague_admitted(
+        &home.features,
+        &api.client,
+        &config(),
+        "G_TEST",
+        THREAD,
+        "U_COLLEAGUE",
+        None
+      )
+      .await
+    );
+    assert_one_owner_dm(
+      &home,
+      &["colleague message admission", "G_TEST", THREAD, "U_COLLEAGUE", "channel_not_found"],
+    );
   }
 
   #[tokio::test]
@@ -272,9 +321,13 @@ mod tests {
     );
     let home = Home::new();
 
-    assert!(!colleague_admitted(&home.features, &client, &config(), CHANNEL, THREAD, "U_COLLEAGUE", None).await);
+    assert!(
+      !colleague_admitted(&home.features, &client, &config(), CHANNEL, THREAD, "U_COLLEAGUE", None)
+        .await
+    );
     server.await.expect("the synthetic request was accepted");
-    let dm = assert_one_owner_dm(&home, &["colleague message admission", CHANNEL, THREAD, "U_COLLEAGUE"]);
+    let dm =
+      assert_one_owner_dm(&home, &["colleague message admission", CHANNEL, THREAD, "U_COLLEAGUE"]);
     let error = dm.split_once("Slack error: ").expect("the DM includes the Slack error").1;
     assert!(!error.trim().is_empty());
     assert!(!dm.contains("synthetic-bot") && !dm.contains("synthetic-app"));

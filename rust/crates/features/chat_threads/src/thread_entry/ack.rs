@@ -36,12 +36,14 @@ fn ack_origin(
           ),
         )
       })?;
-      (platform.listener.thread_origin_in_channel)(&key, named)
-        .ok_or_else(|| ThreadReplyError::failure(format!("the {} listener key names no channel", platform.name)))
+      (platform.listener.thread_origin_in_channel)(&key, named).ok_or_else(|| {
+        ThreadReplyError::failure(format!("the {} listener key names no channel", platform.name))
+      })
     }
     _ => {
-      let answered = (platform.listener.thread_of)(&session.origin)
-        .ok_or_else(|| ThreadReplyError::failure(format!("the {} origin carries no thread id", platform.name)))?;
+      let answered = (platform.listener.thread_of)(&session.origin).ok_or_else(|| {
+        ThreadReplyError::failure(format!("the {} origin carries no thread id", platform.name))
+      })?;
       match thread {
         Some(named) if named != answered => Err(ThreadReplyError::refused(
           StatusCode::CONFLICT,
@@ -70,24 +72,33 @@ pub async fn ack_messages(
   let platform = adapter.platform();
   let session = thread_read_session(platform, features, session_id).await?;
   let origin = ack_origin(platform, features, &session, session_id, thread)?;
-  let thread_id = (platform.listener.thread_of)(&origin)
-    .ok_or_else(|| ThreadReplyError::failure(format!("the {} origin carries no thread id", platform.name)))?;
+  let thread_id = (platform.listener.thread_of)(&origin).ok_or_else(|| {
+    ThreadReplyError::failure(format!("the {} origin carries no thread id", platform.name))
+  })?;
   let holder = arrival::holding_file(features, platform, &origin)?;
   let listener: Option<Target> = match holder {
     Some((_, file)) if file.session_id != session_id => {
-      return Ok(json!({"acked": 0, (platform.read_point_key()): file.read_points.get(&thread_id)}));
+      return Ok(
+        json!({"acked": 0, (platform.read_point_key()): file.read_points.get(&thread_id)}),
+      );
     }
     Some((target, _)) => Some(target),
     None => None,
   };
-  let mut ids: Vec<String> = message_ids.iter().cloned().collect::<HashSet<_>>().into_iter().collect();
+  let mut ids: Vec<String> =
+    message_ids.iter().cloned().collect::<HashSet<_>>().into_iter().collect();
   ids.sort_by(|a, b| platform.id_key.key(a).cmp(&platform.id_key.key(b)));
   let Some(ceiling) = ids.last().cloned() else {
-    return Err(ThreadReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, "message_ids is empty"));
+    return Err(ThreadReplyError::refused(
+      StatusCode::UNPROCESSABLE_ENTITY,
+      "message_ids is empty",
+    ));
   };
   let config = features.config.get().map_err(ThreadReplyError::failure)?;
   let messages = adapter.read_thread(&origin, &config).await.map_err(ThreadReplyError::failure)?;
-  let judgment = reply_list::judge(adapter, handles, &session.meta, &origin, listener.as_ref(), &messages).await?;
+  let judgment =
+    reply_list::judge(adapter, handles, &session.meta, &origin, listener.as_ref(), &messages)
+      .await?;
   if let Some(unknown) = ids.iter().find(|id| !judgment.known.contains(*id)) {
     return Err(ThreadReplyError::refused(
       StatusCode::UNPROCESSABLE_ENTITY,
@@ -109,7 +120,8 @@ pub async fn ack_messages(
   }
   let acked = reply_list::acked_ids(features, platform, session_id)?;
   let new_ids = ids.iter().any(|id| !acked.contains(id));
-  let moves = judgment.bound.as_deref().is_none_or(|bound| platform.id_key.key(bound) < ceiling_key);
+  let moves =
+    judgment.bound.as_deref().is_none_or(|bound| platform.id_key.key(bound) < ceiling_key);
   // The listener file moved away between the judgment and the lock: the ack acks nothing, as for another session's thread.
   if moves
     && listener.is_some()

@@ -59,13 +59,16 @@ const QUOTE_SET: &AsciiSet = &NON_ALPHANUMERIC.remove(b'_').remove(b'.').remove(
 
 /// The guild, channel and optional message id of a discord.com link, with an optional trailing newline before the end.
 static MESSAGE_LINK: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(r"^https://discord\.com/channels/([0-9]+)/([0-9]+)(?:/([0-9]+))?\n?$").expect("the link pattern is valid")
+  Regex::new(r"^https://discord\.com/channels/([0-9]+)/([0-9]+)(?:/([0-9]+))?\n?$")
+    .expect("the link pattern is valid")
 });
 
 /// A Discord id as an integer. Ids are compared and sorted as numbers, never as strings, whose order flips whenever the
 /// digit counts differ. A non-numeric id panics.
 pub fn snowflake_key(snowflake: &str) -> u64 {
-  snowflake.parse().unwrap_or_else(|error| panic!("a Discord id is an unsigned integer, got {snowflake:?}: {error}"))
+  snowflake.parse().unwrap_or_else(|error| {
+    panic!("a Discord id is an unsigned integer, got {snowflake:?}: {error}")
+  })
 }
 
 /// The ids of one discord.com channel or message link. `message_id` is None for a channel link.
@@ -99,7 +102,11 @@ pub fn missing_permissions(permissions: u64) -> Vec<&'static str> {
   if permissions & ADMINISTRATOR != 0 {
     return Vec::new();
   }
-  REQUIRED_PERMISSIONS.iter().filter(|(_, bit)| permissions & bit == 0).map(|(name, _)| *name).collect()
+  REQUIRED_PERMISSIONS
+    .iter()
+    .filter(|(_, bit)| permissions & bit == 0)
+    .map(|(name, _)| *name)
+    .collect()
 }
 
 /// One failed Discord REST call: its method, path, HTTP status, Discord's error code (None when the body has none) and
@@ -116,7 +123,9 @@ pub fn retry_after_seconds(body: &[u8], retry_after_header: Option<&str>) -> any
   }
   match retry_after_header {
     None => Ok(0.0),
-    Some(text) => text.trim().parse::<f64>().with_context(|| format!("Retry-After is not a number: {text:?}")),
+    Some(text) => {
+      text.trim().parse::<f64>().with_context(|| format!("Retry-After is not a number: {text:?}"))
+    }
   }
 }
 
@@ -251,7 +260,9 @@ impl DiscordClient {
   ) -> anyhow::Result<Option<Value>> {
     let mut url = Url::parse(&format!("{}{path}", self.base_url))?;
     if !params.is_empty() {
-      url.query_pairs_mut().extend_pairs(params.iter().map(|(name, value)| (*name, value.as_str())));
+      url
+        .query_pairs_mut()
+        .extend_pairs(params.iter().map(|(name, value)| (*name, value.as_str())));
     }
     for retries in 0..=MAX_429_RETRIES {
       let mut request = self
@@ -261,16 +272,21 @@ impl DiscordClient {
         .header(header::AUTHORIZATION, format!("Bot {}", self.token))
         .header(header::USER_AGENT, USER_AGENT_VALUE);
       if let Some(body) = &json_body {
-        request = request.header(header::CONTENT_TYPE, APPLICATION_JSON).body(serde_json::to_vec(body)?);
+        request =
+          request.header(header::CONTENT_TYPE, APPLICATION_JSON).body(serde_json::to_vec(body)?);
       }
       let response = request.send().await?;
       let status = response.status();
       if status == StatusCode::TOO_MANY_REQUESTS && retries < MAX_429_RETRIES {
-        let header_text =
-          response.headers().get(header::RETRY_AFTER).and_then(|value| value.to_str().ok()).map(str::to_string);
+        let header_text = response
+          .headers()
+          .get(header::RETRY_AFTER)
+          .and_then(|value| value.to_str().ok())
+          .map(str::to_string);
         let body = response.bytes().await?;
         let wait = retry_after_seconds(&body, header_text.as_deref())?;
-        let wait = Duration::try_from_secs_f64(wait.max(0.0)).context("retry_after is out of range")?;
+        let wait =
+          Duration::try_from_secs_f64(wait.max(0.0)).context("retry_after is out of range")?;
         tokio::time::sleep(wait).await;
         continue;
       }
@@ -286,8 +302,14 @@ impl DiscordClient {
         None => String::from_utf8_lossy(&body).into_owned(),
       };
       return Err(
-        DiscordAPIError { method: method.to_string(), path: path.to_string(), status: status.as_u16(), code, message }
-          .into(),
+        DiscordAPIError {
+          method: method.to_string(),
+          path: path.to_string(),
+          status: status.as_u16(),
+          code,
+          message,
+        }
+        .into(),
       );
     }
     unreachable!("the last attempt returns")
@@ -301,7 +323,10 @@ impl DiscordClient {
     json_body: Option<Value>,
     params: &[(&str, String)],
   ) -> anyhow::Result<Value> {
-    self.request(method, path, json_body, params).await?.with_context(|| format!("{path} answered with no body"))
+    self
+      .request(method, path, json_body, params)
+      .await?
+      .with_context(|| format!("{path} answered with no body"))
   }
 
   /// GET /gateway/bot: the `wss:` gateway URL to connect to.
@@ -330,7 +355,8 @@ impl DiscordClient {
 
   /// GET /channels/{channel_id}: the channel object.
   pub async fn get_channel(&self, channel_id: &str) -> anyhow::Result<Channel> {
-    let body = self.request_body(Method::GET, &format!("/channels/{channel_id}"), None, &[]).await?;
+    let body =
+      self.request_body(Method::GET, &format!("/channels/{channel_id}"), None, &[]).await?;
     Ok(serde_json::from_value(body)?)
   }
 
@@ -342,13 +368,20 @@ impl DiscordClient {
 
   /// GET /guilds/{guild_id}/roles: every role of the guild, its `@everyone` role included.
   pub async fn get_guild_roles(&self, guild_id: &str) -> anyhow::Result<Vec<Role>> {
-    let body = self.request_body(Method::GET, &format!("/guilds/{guild_id}/roles"), None, &[]).await?;
+    let body =
+      self.request_body(Method::GET, &format!("/guilds/{guild_id}/roles"), None, &[]).await?;
     Ok(serde_json::from_value(body)?)
   }
 
   /// GET /guilds/{guild_id}/members/{user_id}: the member. A user who is not in the guild answers 404 with code 10007.
-  pub async fn get_guild_member(&self, guild_id: &str, user_id: &str) -> anyhow::Result<GuildMember> {
-    let body = self.request_body(Method::GET, &format!("/guilds/{guild_id}/members/{user_id}"), None, &[]).await?;
+  pub async fn get_guild_member(
+    &self,
+    guild_id: &str,
+    user_id: &str,
+  ) -> anyhow::Result<GuildMember> {
+    let body = self
+      .request_body(Method::GET, &format!("/guilds/{guild_id}/members/{user_id}"), None, &[])
+      .await?;
     Ok(serde_json::from_value(body)?)
   }
 
@@ -381,18 +414,30 @@ impl DiscordClient {
       "nonce": nonce_of(post_key),
       "enforce_nonce": true,
     });
-    self.request_body(Method::POST, &format!("/channels/{channel_id}/messages"), Some(body), &[]).await
+    self
+      .request_body(Method::POST, &format!("/channels/{channel_id}/messages"), Some(body), &[])
+      .await
   }
 
   /// PUT the bot's own reaction, the emoji URL-encoded, onto one message.
-  pub async fn add_reaction(&self, channel_id: &str, message_id: &str, emoji: &str) -> anyhow::Result<()> {
+  pub async fn add_reaction(
+    &self,
+    channel_id: &str,
+    message_id: &str,
+    emoji: &str,
+  ) -> anyhow::Result<()> {
     let path = reaction_path(channel_id, message_id, emoji);
     self.request(Method::PUT, &path, None, &[]).await?;
     Ok(())
   }
 
   /// DELETE the bot's own reaction, the emoji URL-encoded, from one message.
-  pub async fn remove_own_reaction(&self, channel_id: &str, message_id: &str, emoji: &str) -> anyhow::Result<()> {
+  pub async fn remove_own_reaction(
+    &self,
+    channel_id: &str,
+    message_id: &str,
+    emoji: &str,
+  ) -> anyhow::Result<()> {
     let path = reaction_path(channel_id, message_id, emoji);
     self.request(Method::DELETE, &path, None, &[]).await?;
     Ok(())
@@ -400,8 +445,14 @@ impl DiscordClient {
 
   /// GET /channels/{channel_id}/messages/{message_id}: one message.
   pub async fn get_message(&self, channel_id: &str, message_id: &str) -> anyhow::Result<Message> {
-    let body =
-      self.request_body(Method::GET, &format!("/channels/{channel_id}/messages/{message_id}"), None, &[]).await?;
+    let body = self
+      .request_body(
+        Method::GET,
+        &format!("/channels/{channel_id}/messages/{message_id}"),
+        None,
+        &[],
+      )
+      .await?;
     Ok(serde_json::from_value(body)?)
   }
 
@@ -417,7 +468,9 @@ impl DiscordClient {
     if let Some(after) = after {
       params.push(("after", after.to_string()));
     }
-    let body = self.request_body(Method::GET, &format!("/channels/{channel_id}/messages"), None, &params).await?;
+    let body = self
+      .request_body(Method::GET, &format!("/channels/{channel_id}/messages"), None, &params)
+      .await?;
     let mut messages: Vec<Message> = serde_json::from_value(body)?;
     messages.sort_by_key(|message| snowflake_key(&message.id));
     Ok(messages)
@@ -425,7 +478,11 @@ impl DiscordClient {
 
   /// Every message of one channel sent after `after`, oldest first, read 100 at a time: a page shorter than the limit
   /// ends the read.
-  pub async fn messages_after(&self, channel_id: &str, after: &str) -> anyhow::Result<Vec<Message>> {
+  pub async fn messages_after(
+    &self,
+    channel_id: &str,
+    after: &str,
+  ) -> anyhow::Result<Vec<Message>> {
     let mut messages = Vec::new();
     let mut after = after.to_string();
     loop {
@@ -460,7 +517,9 @@ pub fn is_thread_kind(kind: i64) -> bool {
 
 /// Whether a failed call answered 404, so the object it names does not exist.
 pub fn is_not_found(error: &anyhow::Error) -> bool {
-  error.downcast_ref::<DiscordAPIError>().is_some_and(|error| error.status == StatusCode::NOT_FOUND.as_u16())
+  error
+    .downcast_ref::<DiscordAPIError>()
+    .is_some_and(|error| error.status == StatusCode::NOT_FOUND.as_u16())
 }
 
 /// The reaction path of one message, the emoji percent-encoded with the safe set above.

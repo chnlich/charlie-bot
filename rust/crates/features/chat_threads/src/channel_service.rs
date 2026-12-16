@@ -82,19 +82,28 @@ impl<D: ChannelDriver> ChannelService<D> {
       tracing::info!(event = %format!("{}_entrypoint_off", self.channel));
       return;
     }
-    let listener_task = spawn_logged(format!("{}-listener", self.channel), D::run_listener(self.handles.get()));
+    let listener_task =
+      spawn_logged(format!("{}-listener", self.channel), D::run_listener(self.handles.get()));
     let backfill_handles = self.handles.get();
-    let backfill = run_backfill(ctx.recovery_done, move || D::backfill_lost_summons(backfill_handles), self.channel);
+    let backfill = run_backfill(
+      ctx.recovery_done,
+      move || D::backfill_lost_summons(backfill_handles),
+      self.channel,
+    );
     let backfill_task = spawn_logged(format!("{}-backfill", self.channel), backfill);
-    *self.listener_task.lock().expect("the listener task slot is never poisoned") = Some(listener_task);
-    *self.backfill_task.lock().expect("the backfill task slot is never poisoned") = Some(backfill_task);
+    *self.listener_task.lock().expect("the listener task slot is never poisoned") =
+      Some(listener_task);
+    *self.backfill_task.lock().expect("the backfill task slot is never poisoned") =
+      Some(backfill_task);
     tracing::info!(event = %format!("{}_entrypoint_started", self.channel));
   }
 
   /// Cancel the listener and the backfill, and wait until both have stopped.
   async fn stop_tasks(&self) -> anyhow::Result<()> {
-    let listener = self.listener_task.lock().expect("the listener task slot is never poisoned").take();
-    let backfill = self.backfill_task.lock().expect("the backfill task slot is never poisoned").take();
+    let listener =
+      self.listener_task.lock().expect("the listener task slot is never poisoned").take();
+    let backfill =
+      self.backfill_task.lock().expect("the backfill task slot is never poisoned").take();
     if let Some(task) = listener {
       cancel_and_wait(task).await?;
     }
@@ -152,10 +161,11 @@ where
     Ok(identity) => identity,
     Err(response) => return response,
   };
-  let (request_id, run_started_at) = match identity.reply_context(&features.store, verb, &session_id, &text) {
-    Ok(context) => context,
-    Err(response) => return response,
-  };
+  let (request_id, run_started_at) =
+    match identity.reply_context(&features.store, verb, &session_id, &text) {
+      Ok(context) => context,
+      Err(response) => return response,
+    };
   reply_response(post(session_id, text, thread, request_id, run_started_at).await)
 }
 

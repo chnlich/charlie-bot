@@ -36,7 +36,8 @@ pub(crate) fn require_bot_token(credentials: &Credentials) -> Result<String, Con
 
 /// The section's value as its model dumps it, which `charliebot config get discord` prints.
 fn dump_section(value: &SectionValue) -> Result<serde_json::Value, String> {
-  let settings = value.downcast_ref::<DiscordConfig>().ok_or("the discord section holds an unexpected value")?;
+  let settings =
+    value.downcast_ref::<DiscordConfig>().ok_or("the discord section holds an unexpected value")?;
   serde_json::to_value(settings).map_err(|error| error.to_string())
 }
 
@@ -49,6 +50,7 @@ fn parse_section(raw: &serde_yaml::Value) -> Result<SectionValue, String> {
         .to_string(),
     );
   }
-  let settings: DiscordConfig = serde_yaml::from_value(raw.clone()).map_err(|error| format!("discord: {error}"))?;
+  let settings: DiscordConfig =
+    serde_yaml::from_value(raw.clone()).map_err(|error| format!("discord: {error}"))?;
   Ok(Arc::new(settings))
 }

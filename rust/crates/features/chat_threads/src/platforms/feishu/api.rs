@@ -21,7 +21,9 @@ use serde::Deserialize;
 
 use crate::platforms::feishu::adapter::Bot;
 use crate::platforms::feishu::client::BASE_URL;
-use crate::platforms::feishu::fields::{DOWNLOAD_KINDS, READ_MODE_CHAT, READ_MODE_TOPIC, READ_MODES};
+use crate::platforms::feishu::fields::{
+  DOWNLOAD_KINDS, READ_MODE_CHAT, READ_MODE_TOPIC, READ_MODES,
+};
 
 choices!(ReadMode = READ_MODES);
 choices!(DownloadKind = DOWNLOAD_KINDS);
@@ -104,13 +106,18 @@ async fn post_reply(State(bot): State<Bot>, request: Request<Body>) -> Response 
 }
 
 /// The read route (`POST /api/internal/feishu/read`): the session's topic or one of its read-only group views.
-async fn post_read(State(bot): State<Bot>, ValidatedJson(body): ValidatedJson<ReadBody>) -> Response {
+async fn post_read(
+  State(bot): State<Bot>,
+  ValidatedJson(body): ValidatedJson<ReadBody>,
+) -> Response {
   let limit = body.limit.unwrap_or(READ_LIMIT_DEFAULT) as usize;
   let page = body.page.as_deref();
   let result = match (body.mode.as_deref(), body.topic_id.as_deref(), page) {
     (None, None, None) => bot.read_thread(&body.session_id, limit).await,
     (Some(READ_MODE_CHAT), None, page) => bot.read_chat(&body.session_id, limit, page).await,
-    (Some(READ_MODE_TOPIC), Some(thread_id), page) => bot.read_topic(&body.session_id, thread_id, limit, page).await,
+    (Some(READ_MODE_TOPIC), Some(thread_id), page) => {
+      bot.read_topic(&body.session_id, thread_id, limit, page).await
+    }
     _ => Err(ThreadReplyError::refused(
       StatusCode::UNPROCESSABLE_ENTITY,
       "read mode parameters do not match the selected mode",
@@ -121,8 +128,15 @@ async fn post_read(State(bot): State<Bot>, ValidatedJson(body): ValidatedJson<Re
 
 /// The download route (`POST /api/internal/feishu/download`): writes one image or file from the session's group into
 /// the session directory.
-async fn post_download(State(bot): State<Bot>, ValidatedJson(body): ValidatedJson<DownloadBody>) -> Response {
-  reply_response(bot.download(&body.session_id, &body.message_id, &body.file_key, &body.kind, &body.output).await)
+async fn post_download(
+  State(bot): State<Bot>,
+  ValidatedJson(body): ValidatedJson<DownloadBody>,
+) -> Response {
+  reply_response(
+    bot
+      .download(&body.session_id, &body.message_id, &body.file_key, &body.kind, &body.output)
+      .await,
+  )
 }
 
 /// The check route (`POST /api/internal/feishu/check`): the app's setup.

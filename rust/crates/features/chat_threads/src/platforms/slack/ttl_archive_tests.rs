@@ -16,11 +16,13 @@ const TEAM: &str = "T_TEST";
 
 /// A fixed timestamp far enough back that a `ttl` session with it as its only activity is due at once.
 fn long_ago() -> charliebot_store::metadata::UtcDateTime {
-  charliebot_store::metadata::UtcDateTime::parse("2020-01-01T00:00:00Z").expect("the fixed timestamp parses")
+  charliebot_store::metadata::UtcDateTime::parse("2020-01-01T00:00:00Z")
+    .expect("the fixed timestamp parses")
 }
 
 #[tokio::test]
-async fn a_ttl_archived_thread_skips_an_unmentioned_follow_up_and_an_at_reopens_it_with_the_follow_up() {
+async fn a_ttl_archived_thread_skips_an_unmentioned_follow_up_and_an_at_reopens_it_with_the_follow_up()
+ {
   // The backfill window reads the newest message of the thread, so the follow-up and the mention are recent.
   let follow_ts = recent_ts(200);
   let mention_ts = recent_ts(300);
@@ -30,7 +32,9 @@ async fn a_ttl_archived_thread_skips_an_unmentioned_follow_up_and_an_at_reopens_
   let session_id = summon_session_id("T_TEST", "C_TEST", TS);
   home.thread_session(&session_id, TS).await;
   home.listen_thread(&session_id, TS, Some(TS)).await;
-  session_archive::write_fields(&home.features.store, &session_id, "ttl", Some(long_ago())).await.unwrap();
+  session_archive::write_fields(&home.features.store, &session_id, "ttl", Some(long_ago()))
+    .await
+    .unwrap();
   assert_eq!(archive_scanner::scan_once(&home.handles.tasks).await.unwrap(), 1);
   assert_eq!(home.features.store.task_state(&session_id).unwrap(), "archived");
 
@@ -38,7 +42,8 @@ async fn a_ttl_archived_thread_skips_an_unmentioned_follow_up_and_an_at_reopens_
     "type": "message", "channel": "C_TEST", "user": "U_ALLOWED", "thread_ts": TS, "ts": follow_ts,
     "text": "follow-up without a mention",
   });
-  let armed = handle_message(&follow, Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap();
+  let armed =
+    handle_message(&follow, Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap();
   assert_eq!(armed, None);
   let triggers = home.handles.triggers.clone();
   assert!(triggers.list_triggers(&session_id).await.unwrap().is_empty());
@@ -52,7 +57,8 @@ async fn a_ttl_archived_thread_skips_an_unmentioned_follow_up_and_an_at_reopens_
     "type": "app_mention", "user": "U_ALLOWED", "channel": "C_TEST", "thread_ts": TS, "ts": mention_ts,
     "text": "please answer",
   });
-  let accepted = handle_app_mention(&mention, Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap();
+  let accepted =
+    handle_app_mention(&mention, Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap();
 
   assert_eq!(accepted.as_deref(), Some(session_id.as_str()));
   assert_eq!(home.features.store.task_state(&session_id).unwrap(), "open");

@@ -8,7 +8,9 @@ use std::time::Duration;
 use crate::thread_entry::{NO_REPLY_NOTICE, THREAD_REPLY_ENTRY, check_thread_reply};
 use axum::Router;
 use axum::extract::State;
-use axum::extract::ws::{CloseFrame as AxumCloseFrame, Message as AxumMessage, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{
+  CloseFrame as AxumCloseFrame, Message as AxumMessage, WebSocket, WebSocketUpgrade,
+};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::serve::ListenerExt;
@@ -24,13 +26,16 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
 use super::{
-  Bot, ConnectionExit, DISCORD, DM_NOTICE, DiscordThreadAdapter, FOLLOW_TRIGGER_PREFIX, HeartbeatSchedule, Instant,
-  READ_COMMAND, ThreadAdapter, handle_message_create, is_closed, reconnect_backoff_after_drop, run_connection,
-  run_listener_loop, run_listener_loop_with_initial_backoff, stop_reason, summon_session_id, thread_name,
+  Bot, ConnectionExit, DISCORD, DM_NOTICE, DiscordThreadAdapter, FOLLOW_TRIGGER_PREFIX,
+  HeartbeatSchedule, Instant, READ_COMMAND, ThreadAdapter, handle_message_create, is_closed,
+  reconnect_backoff_after_drop, run_connection, run_listener_loop,
+  run_listener_loop_with_initial_backoff, stop_reason, summon_session_id, thread_name,
 };
 use crate::listener_connection::{Backoff, socket_options};
 use crate::platforms::discord::discord_client::{DiscordClient, message_content_intent_enabled};
-use crate::platforms::discord::test_support::{ALLOWED_USER, Home, OTHER_USER, TEST_TOKEN, recent_snowflake};
+use crate::platforms::discord::test_support::{
+  ALLOWED_USER, Home, OTHER_USER, TEST_TOKEN, recent_snowflake,
+};
 use charliebot_tasks::archive_scanner;
 use charliebot_tasks::session_archive;
 
@@ -97,7 +102,10 @@ impl Drop for Gateway {
   }
 }
 
-async fn upgrade_gateway(State(state): State<Arc<GatewayState>>, upgrade: WebSocketUpgrade) -> Response {
+async fn upgrade_gateway(
+  State(state): State<Arc<GatewayState>>,
+  upgrade: WebSocketUpgrade,
+) -> Response {
   let script = state.scripts.lock().unwrap().pop_front().expect("a gateway script is queued");
   upgrade.on_upgrade(move |socket| serve_gateway(socket, state, script)).into_response()
 }
@@ -106,7 +114,9 @@ async fn serve_gateway(mut socket: WebSocket, state: Arc<GatewayState>, script: 
   let connection = state.connections.fetch_add(1, Ordering::SeqCst);
   state.received.lock().unwrap().push(Vec::new());
   socket
-    .send(AxumMessage::Text(json!({"op": 10, "d": {"heartbeat_interval": script.interval_ms}}).to_string().into()))
+    .send(AxumMessage::Text(
+      json!({"op": 10, "d": {"heartbeat_interval": script.interval_ms}}).to_string().into(),
+    ))
     .await
     .unwrap();
   while let Some(Ok(message)) = socket.recv().await {
@@ -130,7 +140,10 @@ async fn serve_gateway(mut socket: WebSocket, state: Arc<GatewayState>, script: 
               .filter(|payload| payload.get("op").and_then(Value::as_u64) == Some(1))
               .count();
             if script.acknowledge_heartbeats {
-              socket.send(AxumMessage::Text(json!({"op": 11, "d": null}).to_string().into())).await.unwrap();
+              socket
+                .send(AxumMessage::Text(json!({"op": 11, "d": null}).to_string().into()))
+                .await
+                .unwrap();
             }
             if let Some((target, code)) = script.close_after_heartbeats
               && heartbeats >= target
@@ -163,7 +176,10 @@ async fn serve_gateway(mut socket: WebSocket, state: Arc<GatewayState>, script: 
 
 async fn close_gateway(socket: &mut WebSocket, code: u16) {
   socket
-    .send(AxumMessage::Close(Some(AxumCloseFrame { code, reason: "synthetic gateway close".into() })))
+    .send(AxumMessage::Close(Some(AxumCloseFrame {
+      code,
+      reason: "synthetic gateway close".into(),
+    })))
     .await
     .unwrap();
   tokio::time::timeout(Duration::from_secs(1), async {
@@ -241,7 +257,8 @@ fn configure_gateway(home: &Home, gateway: &Gateway, flags: u64) {
 
 async fn run_one_connection(home: &Home, gateway: &Gateway) -> anyhow::Result<ConnectionExit> {
   let (sender, receiver) = ws_client::connect(&gateway.url, &socket_options(), &settings()).await?;
-  let result = run_connection(&sender, receiver, TEST_TOKEN, &home.handles, discord_client(home)).await;
+  let result =
+    run_connection(&sender, receiver, TEST_TOKEN, &home.handles, discord_client(home)).await;
   let close_result = sender.close().await;
   if let Err(error) = close_result
     && !is_closed(&error)
@@ -264,7 +281,10 @@ async fn test_identify_carries_token_and_intents() {
   }])
   .await;
   configure_gateway(&home, &gateway, 1 << 18);
-  assert!(matches!(run_one_connection(&home, &gateway).await.unwrap(), ConnectionExit::Stopped { code: 4004 }));
+  assert!(matches!(
+    run_one_connection(&home, &gateway).await.unwrap(),
+    ConnectionExit::Stopped { code: 4004 }
+  ));
   let identify = &gateway.received()[0][0];
   assert_eq!(identify["op"], 2);
   assert_eq!(identify["d"]["token"], TEST_TOKEN);
@@ -290,10 +310,14 @@ async fn test_heartbeat_carries_the_last_seq() {
   script.close_after_sequenced_heartbeat = Some(4004);
   let gateway = Gateway::start(vec![script]).await;
   configure_gateway(&home, &gateway, 1 << 18);
-  let exit = tokio::time::timeout(Duration::from_secs(4), run_one_connection(&home, &gateway)).await.unwrap().unwrap();
+  let exit = tokio::time::timeout(Duration::from_secs(4), run_one_connection(&home, &gateway))
+    .await
+    .unwrap()
+    .unwrap();
   assert!(matches!(exit, ConnectionExit::Stopped { code: 4004 }));
   let received = gateway.received();
-  let heartbeat = received[0].iter().find(|payload| payload["op"] == 1 && !payload["d"].is_null()).unwrap();
+  let heartbeat =
+    received[0].iter().find(|payload| payload["op"] == 1 && !payload["d"].is_null()).unwrap();
   assert_eq!(heartbeat, &json!({"op": 1, "d": 7}));
 }
 
@@ -332,7 +356,10 @@ async fn test_server_op1_is_answered_at_once() {
   script.close_after_heartbeats = Some((1, 4004));
   let gateway = Gateway::start(vec![script]).await;
   configure_gateway(&home, &gateway, 1 << 18);
-  assert!(matches!(run_one_connection(&home, &gateway).await.unwrap(), ConnectionExit::Stopped { code: 4004 }));
+  assert!(matches!(
+    run_one_connection(&home, &gateway).await.unwrap(),
+    ConnectionExit::Stopped { code: 4004 }
+  ));
   let received = gateway.received();
   assert!(received[0].iter().any(|payload| payload == &json!({"op": 1, "d": 7})));
 }
@@ -451,7 +478,12 @@ async fn test_stop_close_code_stops_without_reconnecting() {
   configure_gateway(&home, &gateway, 1 << 18);
   tokio::time::timeout(
     Duration::from_secs(2),
-    run_listener_loop(Arc::clone(&home.handles), discord_client(&home), TEST_TOKEN.to_string(), settings()),
+    run_listener_loop(
+      Arc::clone(&home.handles),
+      discord_client(&home),
+      TEST_TOKEN.to_string(),
+      settings(),
+    ),
   )
   .await
   .unwrap()
@@ -489,26 +521,26 @@ async fn test_ready_runs_the_backfill_per_connection() {
   let sid = summon_session_id(GUILD, THREAD);
   home.thread_session(&sid, origin(THREAD), Some("500000000000000000")).await;
   let recent = recent_snowflake(1);
-  home
-    .fake()
-    .channels
-    .insert(THREAD.to_string(), vec![thread_message(&recent, ALLOWED_USER, false, "synthetic follow")]);
+  home.fake().channels.insert(
+    THREAD.to_string(),
+    vec![thread_message(&recent, ALLOWED_USER, false, "synthetic follow")],
+  );
   tokio::time::timeout(
     Duration::from_secs(2),
-    run_listener_loop(Arc::clone(&home.handles), discord_client(&home), TEST_TOKEN.to_string(), settings()),
+    run_listener_loop(
+      Arc::clone(&home.handles),
+      discord_client(&home),
+      TEST_TOKEN.to_string(),
+      settings(),
+    ),
   )
   .await
   .unwrap()
   .unwrap();
   let manager = home.handles.triggers.clone();
-  assert!(
-    manager
-      .list_triggers(&sid)
-      .await
-      .unwrap()
-      .iter()
-      .any(|trigger| { trigger.status == TriggerStatus::Pending && trigger.message == "discord-thread-follow" })
-  );
+  assert!(manager.list_triggers(&sid).await.unwrap().iter().any(|trigger| {
+    trigger.status == TriggerStatus::Pending && trigger.message == "discord-thread-follow"
+  }));
 }
 
 #[tokio::test]
@@ -540,12 +572,23 @@ async fn test_message_create_reaches_the_handler_and_survives_its_errors() {
   configure_gateway(&home, &gateway, 1 << 18);
   tokio::time::timeout(
     Duration::from_secs(2),
-    run_listener_loop(Arc::clone(&home.handles), discord_client(&home), TEST_TOKEN.to_string(), settings()),
+    run_listener_loop(
+      Arc::clone(&home.handles),
+      discord_client(&home),
+      TEST_TOKEN.to_string(),
+      settings(),
+    ),
   )
   .await
   .unwrap()
   .unwrap();
-  assert!(home.fake().posts.iter().any(|(channel, content)| channel == DM_CHANNEL && content == DM_NOTICE));
+  assert!(
+    home
+      .fake()
+      .posts
+      .iter()
+      .any(|(channel, content)| channel == DM_CHANNEL && content == DM_NOTICE)
+  );
 }
 
 #[tokio::test]
@@ -563,7 +606,12 @@ async fn test_preflight_intent_off_returns_before_connecting() {
   configure_gateway(&home, &gateway, 0);
   tokio::time::timeout(
     Duration::from_secs(1),
-    run_listener_loop(Arc::clone(&home.handles), discord_client(&home), TEST_TOKEN.to_string(), settings()),
+    run_listener_loop(
+      Arc::clone(&home.handles),
+      discord_client(&home),
+      TEST_TOKEN.to_string(),
+      settings(),
+    ),
   )
   .await
   .unwrap()
@@ -589,26 +637,43 @@ async fn test_preflight_logs_missing_permission_names_and_keeps_running() {
     .iter()
     .filter(|(name, _)| *name != "ADD_REACTIONS")
     .fold(0_u64, |bits, (_, bit)| bits | bit);
-  home.fake().guilds = json!([{"id": GUILD, "name": "synthetic-guild", "permissions": permissions.to_string()}]);
+  home.fake().guilds =
+    json!([{"id": GUILD, "name": "synthetic-guild", "permissions": permissions.to_string()}]);
   tokio::time::timeout(
     Duration::from_secs(2),
-    run_listener_loop(Arc::clone(&home.handles), discord_client(&home), TEST_TOKEN.to_string(), settings()),
+    run_listener_loop(
+      Arc::clone(&home.handles),
+      discord_client(&home),
+      TEST_TOKEN.to_string(),
+      settings(),
+    ),
   )
   .await
   .unwrap()
   .unwrap();
   assert_eq!(gateway.state.connections.load(Ordering::SeqCst), 1);
-  assert_eq!(crate::platforms::discord::discord_client::missing_permissions(permissions), ["ADD_REACTIONS"]);
+  assert_eq!(
+    crate::platforms::discord::discord_client::missing_permissions(permissions),
+    ["ADD_REACTIONS"]
+  );
 }
 
 #[tokio::test]
 async fn test_text_channel_summon_starts_thread_and_session() {
   let home = Home::new(true).await;
-  home.fake().channel_objects.insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
-  let sid = handle_message_create(&message(MENTION, PARENT), &home.handles, discord_client(&home), BOT_USER)
-    .await
-    .unwrap()
-    .unwrap();
+  home
+    .fake()
+    .channel_objects
+    .insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
+  let sid = handle_message_create(
+    &message(MENTION, PARENT),
+    &home.handles,
+    discord_client(&home),
+    BOT_USER,
+  )
+  .await
+  .unwrap()
+  .unwrap();
   wait_for(|| home.fake().calls.iter().any(|call| call.contains("/reactions/"))).await;
   let meta = home.features.store.get_session(&sid).await.unwrap().unwrap();
   assert_eq!(sid, summon_session_id(GUILD, "900000000000000003"));
@@ -638,8 +703,15 @@ async fn test_text_channel_summon_starts_thread_and_session() {
   let fake = home.fake();
   let calls = &fake.calls;
   assert!(calls.iter().any(|call| call.contains(&format!("/messages/{MENTION}/threads"))));
-  assert!(calls.iter().any(|call| call.contains("PUT /api/v10/channels/") && call.contains("/reactions/")));
-  assert_eq!(fake.started_threads, [(PARENT.to_string(), MENTION.to_string(), "plan the release".to_string())]);
+  assert!(
+    calls
+      .iter()
+      .any(|call| call.contains("PUT /api/v10/channels/") && call.contains("/reactions/"))
+  );
+  assert_eq!(
+    fake.started_threads,
+    [(PARENT.to_string(), MENTION.to_string(), "plan the release".to_string())]
+  );
 }
 
 #[test]
@@ -665,15 +737,23 @@ fn test_thread_name_keeps_the_thread_name_format() {
 #[tokio::test]
 async fn test_thread_summon_binds_the_thread_and_labels_from_the_parent() {
   let home = Home::new(true).await;
+  home.fake().channel_objects.insert(
+    THREAD.to_string(),
+    json!({"id": THREAD, "type": 11, "name": "release-thread", "parent_id": PARENT}),
+  );
   home
     .fake()
     .channel_objects
-    .insert(THREAD.to_string(), json!({"id": THREAD, "type": 11, "name": "release-thread", "parent_id": PARENT}));
-  home.fake().channel_objects.insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
-  let sid = handle_message_create(&message(MENTION, THREAD), &home.handles, discord_client(&home), BOT_USER)
-    .await
-    .unwrap()
-    .unwrap();
+    .insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
+  let sid = handle_message_create(
+    &message(MENTION, THREAD),
+    &home.handles,
+    discord_client(&home),
+    BOT_USER,
+  )
+  .await
+  .unwrap()
+  .unwrap();
   assert_eq!(sid, summon_session_id(GUILD, THREAD));
   let meta = home.features.store.get_session(&sid).await.unwrap().unwrap();
   assert_eq!(meta.extra["discord_origin"], origin(THREAD));
@@ -694,16 +774,29 @@ async fn test_thread_summon_binds_the_thread_and_labels_from_the_parent() {
 #[tokio::test]
 async fn test_duplicate_summon_reuses_and_keeps_an_archived_session_archived() {
   let home = Home::new(true).await;
-  home.fake().channel_objects.insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
+  home
+    .fake()
+    .channel_objects
+    .insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
   let client = discord_client(&home);
   let summon = message(MENTION, PARENT);
-  let first = handle_message_create(&summon, &home.handles, Arc::clone(&client), BOT_USER).await.unwrap().unwrap();
-  let second = handle_message_create(&summon, &home.handles, Arc::clone(&client), BOT_USER).await.unwrap().unwrap();
+  let first = handle_message_create(&summon, &home.handles, Arc::clone(&client), BOT_USER)
+    .await
+    .unwrap()
+    .unwrap();
+  let second = handle_message_create(&summon, &home.handles, Arc::clone(&client), BOT_USER)
+    .await
+    .unwrap()
+    .unwrap();
   home.features.store.archive_session(&first).await.unwrap();
-  let third = handle_message_create(&summon, &home.handles, client, BOT_USER).await.unwrap().unwrap();
+  let third =
+    handle_message_create(&summon, &home.handles, client, BOT_USER).await.unwrap().unwrap();
   assert_eq!(first, second);
   assert_eq!(second, third);
-  assert_eq!(home.features.store.get_session(&first).await.unwrap().unwrap().status, SessionStatus::Archived);
+  assert_eq!(
+    home.features.store.get_session(&first).await.unwrap().unwrap().status,
+    SessionStatus::Archived
+  );
   assert_eq!(home.features.store.load_session_metas(None).unwrap().len(), 1);
   assert_eq!(
     home
@@ -721,11 +814,14 @@ async fn test_duplicate_summon_reuses_and_keeps_an_archived_session_archived() {
 #[tokio::test]
 async fn test_concurrent_duplicate_discord_message_create_accepts_one_thread_summon() {
   let home = Home::new(true).await;
+  home.fake().channel_objects.insert(
+    THREAD.to_string(),
+    json!({"id": THREAD, "type": 11, "name": "release-thread", "parent_id": PARENT}),
+  );
   home
     .fake()
     .channel_objects
-    .insert(THREAD.to_string(), json!({"id": THREAD, "type": 11, "name": "release-thread", "parent_id": PARENT}));
-  home.fake().channel_objects.insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
+    .insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
   let client = discord_client(&home);
   let summon = message(MENTION, THREAD);
   let (first, second) = tokio::join!(
@@ -755,7 +851,10 @@ async fn test_discord_accepted_post_timeout_retries_with_one_nonce_keyed_post() 
   // The retry delay is the code's own. The small value stands in for the production [1 s, 4 s].
   let _retry_delays = crate::test_support::keyed_post_retry_delays_for_test([Duration::ZERO; 2]);
   let home = Home::new(true).await;
-  home.fake().channel_objects.insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
+  home
+    .fake()
+    .channel_objects
+    .insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
   let sid = summoned_discord_session(&home).await;
   home.fake().accepted_post_failures_remaining = 1;
   let bot = Bot::new(Arc::clone(&home.handles), home.api.clone());
@@ -774,7 +873,10 @@ async fn test_discord_accepted_post_timeout_retries_with_one_nonce_keyed_post() 
 #[tokio::test]
 async fn test_existing_bot_content_blocks_a_post_without_nonce_deduplication() {
   let home = Home::new(true).await;
-  home.fake().channel_objects.insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
+  home
+    .fake()
+    .channel_objects
+    .insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
   let sid = summoned_discord_session(&home).await;
   let text = "the reply already present in the thread";
   home.fake().channels.insert(
@@ -811,7 +913,12 @@ async fn test_disallowed_user_and_bot_author_create_nothing() {
     "id": MENTION, "guild_id": GUILD, "channel_id": PARENT, "author": {"id": ALLOWED_USER, "bot": true},
     "type": 0, "content": "<@600000000000000001> hi", "mentions": [{"id": BOT_USER}],
   });
-  assert!(handle_message_create(&disallowed, &home.handles, Arc::clone(&client), BOT_USER).await.unwrap().is_none());
+  assert!(
+    handle_message_create(&disallowed, &home.handles, Arc::clone(&client), BOT_USER)
+      .await
+      .unwrap()
+      .is_none()
+  );
   assert!(handle_message_create(&bot, &home.handles, client, BOT_USER).await.unwrap().is_none());
   assert!(home.fake().calls.is_empty());
   assert!(home.features.store.load_session_metas(None).unwrap().is_empty());
@@ -822,7 +929,12 @@ async fn test_allowed_dm_mention_gets_the_notice_only() {
   let home = Home::new(true).await;
   let mut payload = message(MENTION, DM_CHANNEL);
   payload.as_object_mut().unwrap().remove("guild_id");
-  assert!(handle_message_create(&payload, &home.handles, discord_client(&home), BOT_USER).await.unwrap().is_none());
+  assert!(
+    handle_message_create(&payload, &home.handles, discord_client(&home), BOT_USER)
+      .await
+      .unwrap()
+      .is_none()
+  );
   assert_eq!(home.fake().posts, [(DM_CHANNEL.to_string(), DM_NOTICE.to_string())]);
   assert!(home.features.store.load_session_metas(None).unwrap().is_empty());
 }
@@ -830,14 +942,17 @@ async fn test_allowed_dm_mention_gets_the_notice_only() {
 #[tokio::test]
 async fn test_unmentioned_message_arms_follow_and_compares_ids_as_integers() {
   let home = Home::new(true).await;
-  home
-    .fake()
-    .channel_objects
-    .insert(THREAD.to_string(), json!({"id": THREAD, "type": 11, "name": "release-thread", "parent_id": PARENT}));
+  home.fake().channel_objects.insert(
+    THREAD.to_string(),
+    json!({"id": THREAD, "type": 11, "name": "release-thread", "parent_id": PARENT}),
+  );
   let sid = summon_session_id(GUILD, THREAD);
   home.thread_session(&sid, origin(THREAD), Some("999")).await;
   let recent = recent_snowflake(100);
-  home.fake().channels.insert(THREAD.to_string(), vec![thread_message(&recent, ALLOWED_USER, false, "the follow-up")]);
+  home.fake().channels.insert(
+    THREAD.to_string(),
+    vec![thread_message(&recent, ALLOWED_USER, false, "the follow-up")],
+  );
   let mut payload = message(&recent, THREAD);
   payload["mentions"] = json!([]);
   payload["content"] = json!("the follow-up");
@@ -854,39 +969,53 @@ async fn test_unmentioned_message_arms_follow_and_compares_ids_as_integers() {
 #[tokio::test]
 async fn test_archived_session_skips_an_unmentioned_message() {
   let home = Home::new(true).await;
+  home.fake().channel_objects.insert(
+    THREAD.to_string(),
+    json!({"id": THREAD, "type": 11, "name": "release-thread", "parent_id": PARENT}),
+  );
   home
     .fake()
     .channel_objects
-    .insert(THREAD.to_string(), json!({"id": THREAD, "type": 11, "name": "release-thread", "parent_id": PARENT}));
-  home.fake().channel_objects.insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
+    .insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
   let sid = summon_session_id(GUILD, THREAD);
   home.thread_session(&sid, origin(THREAD), None).await;
   home.features.store.archive_session(&sid).await.unwrap();
   let mut payload = message("1000000000000000100", THREAD);
   payload["mentions"] = json!([]);
   payload["content"] = json!("the follow-up");
-  assert_eq!(handle_message_create(&payload, &home.handles, discord_client(&home), BOT_USER).await.unwrap(), None);
-  assert_eq!(home.features.store.get_session(&sid).await.unwrap().unwrap().status, SessionStatus::Archived);
+  assert_eq!(
+    handle_message_create(&payload, &home.handles, discord_client(&home), BOT_USER).await.unwrap(),
+    None
+  );
+  assert_eq!(
+    home.features.store.get_session(&sid).await.unwrap().unwrap().status,
+    SessionStatus::Archived
+  );
   let manager = home.handles.triggers.clone();
   assert!(manager.list_triggers(&sid).await.unwrap().is_empty());
 }
 
 /// A fixed timestamp far enough back that a `ttl` session with it as its only activity is due at once.
 fn long_ago() -> charliebot_store::metadata::UtcDateTime {
-  charliebot_store::metadata::UtcDateTime::parse("2020-01-01T00:00:00Z").expect("the fixed timestamp parses")
+  charliebot_store::metadata::UtcDateTime::parse("2020-01-01T00:00:00Z")
+    .expect("the fixed timestamp parses")
 }
 
 #[tokio::test]
-async fn test_ttl_archived_thread_skips_an_unmentioned_follow_up_and_a_mention_reopens_it_with_the_follow_up() {
+async fn test_ttl_archived_thread_skips_an_unmentioned_follow_up_and_a_mention_reopens_it_with_the_follow_up()
+ {
   // Recent ids: the backfill window reads a thread by its newest message, and a reopen catches up only inside it.
   let follow_id = recent_snowflake(35);
   let mention_id = recent_snowflake(40);
   let home = Home::new(true).await;
+  home.fake().channel_objects.insert(
+    THREAD.to_string(),
+    json!({"id": THREAD, "type": 11, "name": "release-thread", "parent_id": PARENT}),
+  );
   home
     .fake()
     .channel_objects
-    .insert(THREAD.to_string(), json!({"id": THREAD, "type": 11, "name": "release-thread", "parent_id": PARENT}));
-  home.fake().channel_objects.insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
+    .insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
   let sid = summon_session_id(GUILD, THREAD);
   home.thread_session(&sid, origin(THREAD), Some("999")).await;
   session_archive::write_fields(&home.features.store, &sid, "ttl", Some(long_ago())).await.unwrap();
@@ -896,7 +1025,10 @@ async fn test_ttl_archived_thread_skips_an_unmentioned_follow_up_and_a_mention_r
   let mut follow = message(&follow_id, THREAD);
   follow["mentions"] = json!([]);
   follow["content"] = json!("the follow-up");
-  assert_eq!(handle_message_create(&follow, &home.handles, discord_client(&home), BOT_USER).await.unwrap(), None);
+  assert_eq!(
+    handle_message_create(&follow, &home.handles, discord_client(&home), BOT_USER).await.unwrap(),
+    None
+  );
   let manager = home.handles.triggers.clone();
   assert!(manager.list_triggers(&sid).await.unwrap().is_empty());
 
@@ -907,27 +1039,43 @@ async fn test_ttl_archived_thread_skips_an_unmentioned_follow_up_and_a_mention_r
       thread_message(&mention_id, ALLOWED_USER, false, "plan the release"),
     ],
   );
-  let accepted =
-    handle_message_create(&message(&mention_id, THREAD), &home.handles, discord_client(&home), BOT_USER).await.unwrap();
+  let accepted = handle_message_create(
+    &message(&mention_id, THREAD),
+    &home.handles,
+    discord_client(&home),
+    BOT_USER,
+  )
+  .await
+  .unwrap();
 
   assert_eq!(accepted, Some(sid.clone()));
   assert_eq!(home.features.store.task_state(&sid).unwrap(), "open");
   let meta = home.features.store.get_session(&sid).await.unwrap().unwrap();
   assert_eq!(session_archive::mode_of(&meta).unwrap(), session_archive::ArchiveMode::Ttl);
-  let stored: String =
-    home.features.store.load_chat_events_sync(&sid).unwrap().iter().map(|event| event.to_value().to_string()).collect();
+  let stored: String = home
+    .features
+    .store
+    .load_chat_events_sync(&sid)
+    .unwrap()
+    .iter()
+    .map(|event| event.to_value().to_string())
+    .collect();
   assert!(stored.contains("the follow-up"), "{stored}");
 }
 
 #[tokio::test]
 async fn test_read_thread_pages_two_calls_and_keeps_bot_messages() {
   let home = Home::new(true).await;
-  let humans: Vec<Value> =
-    (0..101).map(|index| thread_message(&format!("500000000000000{index:03}"), ALLOWED_USER, false, "human")).collect();
+  let humans: Vec<Value> = (0..101)
+    .map(|index| {
+      thread_message(&format!("500000000000000{index:03}"), ALLOWED_USER, false, "human")
+    })
+    .collect();
   let mut messages = humans.clone();
   messages.push(thread_message("500000000000000500", OTHER_USER, true, "noise"));
-  messages
-    .sort_by_key(|message| crate::platforms::discord::discord_client::snowflake_key(message["id"].as_str().unwrap()));
+  messages.sort_by_key(|message| {
+    crate::platforms::discord::discord_client::snowflake_key(message["id"].as_str().unwrap())
+  });
   home.fake().channels.insert(THREAD.to_string(), messages);
   let adapter = DiscordThreadAdapter::with_client(
     Bot::new(Arc::clone(&home.handles), home.api.clone()),
@@ -944,16 +1092,29 @@ async fn test_read_thread_pages_two_calls_and_keeps_bot_messages() {
   }
 
   let all = adapter.read_thread(&origin(THREAD), &config).await.unwrap();
-  let bot_post = all.iter().find(|message| message.id == "500000000000000500").expect("the bot's post is read");
-  assert_eq!(bot_post.bot_id.as_deref(), Some(OTHER_USER), "a bot author's post carries the bot marker");
-  assert!(all.iter().filter(|message| message.id != "500000000000000500").all(|message| message.bot_id.is_none()));
+  let bot_post =
+    all.iter().find(|message| message.id == "500000000000000500").expect("the bot's post is read");
+  assert_eq!(
+    bot_post.bot_id.as_deref(),
+    Some(OTHER_USER),
+    "a bot author's post carries the bot marker"
+  );
+  assert!(
+    all
+      .iter()
+      .filter(|message| message.id != "500000000000000500")
+      .all(|message| message.bot_id.is_none())
+  );
 }
 
 /// A thread listing that already holds its starter answers it once, with no read of the starter in the parent channel.
 #[tokio::test]
 async fn test_read_for_reply_keeps_a_listed_starter_once_without_a_parent_read() {
   let home = Home::new(true).await;
-  home.fake().channels.insert(THREAD.to_string(), vec![thread_message(THREAD, ALLOWED_USER, false, "starter")]);
+  home
+    .fake()
+    .channels
+    .insert(THREAD.to_string(), vec![thread_message(THREAD, ALLOWED_USER, false, "starter")]);
   let adapter = DiscordThreadAdapter::with_client(
     Bot::new(Arc::clone(&home.handles), home.api.clone()),
     (*discord_client(&home)).clone(),
@@ -1002,7 +1163,10 @@ async fn summoned_discord_session(home: &Home) -> String {
 #[tokio::test]
 async fn test_post_reply_posts_a_published_url_byte_identical() {
   let home = Home::new(true).await;
-  home.fake().channel_objects.insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
+  home
+    .fake()
+    .channel_objects
+    .insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
   let sid = summoned_discord_session(&home).await;
   let text = "see https://example.test/Ab3dEf6hIj8kLm1nOp2q/page.html for details";
   let bot = Bot::new(Arc::clone(&home.handles), home.api.clone());
@@ -1014,7 +1178,10 @@ async fn test_post_reply_posts_a_published_url_byte_identical() {
 #[tokio::test]
 async fn test_post_reply_names_an_application_route_link_for_the_operator() {
   let home = Home::new(true).await;
-  home.fake().channel_objects.insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
+  home
+    .fake()
+    .channel_objects
+    .insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
   let sid = summoned_discord_session(&home).await;
   let port = home.features.config.get().unwrap().server.port;
   let url = format!("http://127.0.0.1:{port}/diff");
@@ -1053,7 +1220,8 @@ async fn test_post_reply_refuses_422_and_posts_nothing_on_a_file_server_link() {
 
 #[test]
 fn test_thread_check_blocks_a_summon_round_without_a_reply_then_notices_the_second_miss() {
-  let block = json!({"guild_id": GUILD, "channel_id": PARENT, "thread_id": THREAD, "mention_id": MENTION});
+  let block =
+    json!({"guild_id": GUILD, "channel_id": PARENT, "thread_id": THREAD, "mention_id": MENTION});
   let summon = json!({"type": event_types::AGENT_MESSAGE, "id": "summon-1", "timestamp": "2026-01-01T00:00:01Z",
     "content": DISCORD.summon_line, "discord": block, "received_at": "2026-01-01T00:00:01Z"});
   let mut input = TurnInput {
@@ -1074,7 +1242,10 @@ fn test_thread_check_blocks_a_summon_round_without_a_reply_then_notices_the_seco
 
   input.turn.push(json!({"type": event_types::TURN_HOOKS, "id": "record-1",
     "results": [{"name": THREAD_REPLY_ENTRY, "result": "block", "reason": "r"}]}));
-  assert_eq!(check_thread_reply(&DISCORD, &input).unwrap(), CheckResult::Notice(NO_REPLY_NOTICE.to_string()));
+  assert_eq!(
+    check_thread_reply(&DISCORD, &input).unwrap(),
+    CheckResult::Notice(NO_REPLY_NOTICE.to_string())
+  );
 }
 
 #[tokio::test]
@@ -1085,9 +1256,11 @@ async fn test_applies_to_turn_claims_only_a_discord_thread_session() {
   let sid = discord_session(&home).await;
   let meta = home.features.store.get_session(&sid).await.unwrap().unwrap();
   assert!(
-    crate::turn_contribution::ChannelTurn::<crate::platforms::discord::driver::DiscordDriver>::new(handles.clone())
-      .applies_to_turn(&home.features, &meta)
-      .unwrap()
+    crate::turn_contribution::ChannelTurn::<crate::platforms::discord::driver::DiscordDriver>::new(
+      handles.clone()
+    )
+    .applies_to_turn(&home.features, &meta)
+    .unwrap()
   );
 
   let plain = home.plain_session("plain-session").await.id;

@@ -31,8 +31,10 @@ mod tests {
 
   #[test]
   fn a_host_config_with_allowed_users_still_parses() {
-    let raw: serde_yaml::Value =
-      serde_yaml::from_str("allowed_users:\n  ou_0000000000000000000000000000000000000001: tester\n").unwrap();
+    let raw: serde_yaml::Value = serde_yaml::from_str(
+      "allowed_users:\n  ou_0000000000000000000000000000000000000001: tester\n",
+    )
+    .unwrap();
     let section = (section().parse)(&raw).unwrap();
     let settings = section.downcast_ref::<FeishuConfig>().unwrap();
     let owner = settings.allowed_users.get("ou_0000000000000000000000000000000000000001");

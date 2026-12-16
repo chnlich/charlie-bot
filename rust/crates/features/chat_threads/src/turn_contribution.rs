@@ -10,7 +10,9 @@ use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::run_kind::RunKind;
 use charliebot_services::FeatureContext;
 use charliebot_services::Late;
-use charliebot_services::turn::{CheckResult, EventRenderer, RuleSegment, TurnContribution, TurnInput};
+use charliebot_services::turn::{
+  CheckResult, EventRenderer, RuleSegment, TurnContribution, TurnInput,
+};
 use charliebot_session_api::Handles;
 use charliebot_store::metadata::SessionMetadata;
 use futures_util::future::BoxFuture;
@@ -61,7 +63,11 @@ impl<D: ChannelDriver> TurnContribution for ChannelTurn<D> {
     sender_role::role_line(input_event, D::platform().name)
   }
 
-  fn applies_to_turn(&self, features: &FeatureContext, meta: &SessionMetadata) -> anyhow::Result<bool> {
+  fn applies_to_turn(
+    &self,
+    features: &FeatureContext,
+    meta: &SessionMetadata,
+  ) -> anyhow::Result<bool> {
     thread_entry::thread_applies_to_turn(features, meta, D::platform())
   }
 
@@ -119,7 +125,10 @@ impl<D: ChannelDriver> TurnContribution for ChannelTurn<D> {
       match name {
         THREAD_REPLY_ENTRY => thread_entry::check_thread_reply(D::platform(), input),
         other => {
-          anyhow::bail!("the {} contribution answers no turn-end check named {other}", D::platform().display_name)
+          anyhow::bail!(
+            "the {} contribution answers no turn-end check named {other}",
+            D::platform().display_name
+          )
         }
       }
     })
@@ -193,20 +202,34 @@ mod tests {
     assert_eq!(segments.len(), 1);
     assert_eq!(segments[0].text, format!("{part}\n\nSCOPE\nRED\nFORMAT"));
     assert_eq!(segments[0].delivery, "full");
-    let refs: Vec<&str> = segments[0].sources.iter().map(|source| source.source_ref.as_str()).collect();
+    let refs: Vec<&str> =
+      segments[0].sources.iter().map(|source| source.source_ref.as_str()).collect();
     let scope = format!("prompts/{}", D::platform().scope_doc);
-    assert_eq!(refs, [scope.as_str(), "prompts/thread_reply_redline.md", "prompts/thread_reply_format.md"]);
-    assert!(segments[0].sources.iter().all(|source| source.scope == "base" && source.source_session_id.is_none()));
+    assert_eq!(
+      refs,
+      [scope.as_str(), "prompts/thread_reply_redline.md", "prompts/thread_reply_format.md"]
+    );
+    assert!(
+      segments[0]
+        .sources
+        .iter()
+        .all(|source| source.scope == "base" && source.source_session_id.is_none())
+    );
   }
 
   fn only_a_manager_run_of_a_thread_gets_the_contract<D: OriginFixture>() {
     let (_dir, repo) = full_checkout::<D>();
     for kind in ["work", "review"] {
-      assert!(instruction::<D>(&manager_with::<D>(D::complete_origin()), kind, &repo).unwrap().is_empty(), "{kind}");
+      assert!(
+        instruction::<D>(&manager_with::<D>(D::complete_origin()), kind, &repo).unwrap().is_empty(),
+        "{kind}"
+      );
     }
     let no_origin = SessionMetadata::new("synthetic-session", "Session 1", TaskProfile::Manager);
     assert!(instruction::<D>(&no_origin, "manager_turn", &repo).unwrap().is_empty());
-    assert!(instruction::<D>(&manager_with::<D>(Value::Null), "manager_turn", &repo).unwrap().is_empty());
+    assert!(
+      instruction::<D>(&manager_with::<D>(Value::Null), "manager_turn", &repo).unwrap().is_empty()
+    );
   }
 
   fn a_stored_origin_missing_a_field_fails_the_build<D: OriginFixture>() {
@@ -223,18 +246,29 @@ mod tests {
     let (_dir, repo) = checkout(&[(scope, "SCOPE"), ("thread_reply_format.md", "FORMAT")]);
     let meta = manager_with::<D>(D::complete_origin());
     let error = instruction::<D>(&meta, "manager_turn", &repo).unwrap_err();
-    assert!(error.to_string().starts_with("thread_reply_redline.md prompt not found at "), "{error}");
+    assert!(
+      error.to_string().starts_with("thread_reply_redline.md prompt not found at "),
+      "{error}"
+    );
   }
 
   fn a_thread_instruction_carries_the_scope_file_the_checkout_holds<D: OriginFixture>() {
-    let root =
-      Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("the chat-threads crate sits under the checkout");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+      .ancestors()
+      .nth(4)
+      .expect("the chat-threads crate sits under the checkout");
     let scope = fs::read_to_string(root.join("prompts").join(D::platform().scope_doc))
       .expect("the platform's scope file is in the checkout");
-    let repo = RepoRoot::new(Some(root.to_path_buf().into_os_string())).expect("the checkout root is valid");
-    let segments = instruction::<D>(&manager_with::<D>(D::complete_origin()), "manager_turn", &repo).unwrap();
+    let repo =
+      RepoRoot::new(Some(root.to_path_buf().into_os_string())).expect("the checkout root is valid");
+    let segments =
+      instruction::<D>(&manager_with::<D>(D::complete_origin()), "manager_turn", &repo).unwrap();
     assert_eq!(segments.len(), 1);
-    assert!(segments[0].text.contains(scope.trim_end()), "the {} instruction omits its scope file", D::platform().name);
+    assert!(
+      segments[0].text.contains(scope.trim_end()),
+      "the {} instruction omits its scope file",
+      D::platform().name
+    );
   }
 
   fn the_reply_renders_its_content<D: OriginFixture>() {
@@ -244,7 +278,10 @@ mod tests {
       render(json!({"content": "Done"})),
       format!(r#"{{"role":"thread_reply","platform":"{}","content":"Done"}}"#, platform.name)
     );
-    assert_eq!(render(json!({})), format!(r#"{{"role":"thread_reply","platform":"{}","content":""}}"#, platform.name));
+    assert_eq!(
+      render(json!({})),
+      format!(r#"{{"role":"thread_reply","platform":"{}","content":""}}"#, platform.name)
+    );
     assert_eq!(
       render(json!({"content": {"message": "Done", "sent": true}})),
       format!(

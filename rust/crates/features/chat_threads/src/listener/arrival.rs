@@ -27,12 +27,17 @@ pub fn home_of(features: &FeatureContext) -> Result<PathBuf, ThreadReplyError> {
 }
 
 /// The listener file key and the read-point key of the thread `origin` names on `platform`.
-fn thread_place(platform: &ThreadPlatform, origin: &Value) -> Result<(String, String), ThreadReplyError> {
+fn thread_place(
+  platform: &ThreadPlatform,
+  origin: &Value,
+) -> Result<(String, String), ThreadReplyError> {
   let place: &ListenerPlace = &platform.listener;
-  let key = (place.key_of)(origin)
-    .ok_or_else(|| ThreadReplyError::failure(format!("the {} origin carries no thread key", platform.name)))?;
-  let thread = (place.thread_of)(origin)
-    .ok_or_else(|| ThreadReplyError::failure(format!("the {} origin carries no thread id", platform.name)))?;
+  let key = (place.key_of)(origin).ok_or_else(|| {
+    ThreadReplyError::failure(format!("the {} origin carries no thread key", platform.name))
+  })?;
+  let thread = (place.thread_of)(origin).ok_or_else(|| {
+    ThreadReplyError::failure(format!("the {} origin carries no thread id", platform.name))
+  })?;
   Ok((key, thread))
 }
 
@@ -60,15 +65,26 @@ pub fn holding_file(
   let home = home_of(features)?;
   let (thread_key, thread) = thread_place(platform, origin)?;
   if let Some(file) = listener_files::read_listener(&home, platform.name, &thread_key)? {
-    let target = Target { session_id: file.session_id.clone(), key: thread_key, read_key: thread, thread: true };
+    let target = Target {
+      session_id: file.session_id.clone(),
+      key: thread_key,
+      read_key: thread,
+      thread: true,
+    };
     return Ok(Some((target, file)));
   }
-  let channel_key = (platform.listener.channel_key_of)(origin)
-    .ok_or_else(|| ThreadReplyError::failure(format!("the {} origin carries no channel key", platform.name)))?;
+  let channel_key = (platform.listener.channel_key_of)(origin).ok_or_else(|| {
+    ThreadReplyError::failure(format!("the {} origin carries no channel key", platform.name))
+  })?;
   let Some(file) = listener_files::read_listener(&home, platform.name, &channel_key)? else {
     return Ok(None);
   };
-  let target = Target { session_id: file.session_id.clone(), key: channel_key, read_key: thread, thread: false };
+  let target = Target {
+    session_id: file.session_id.clone(),
+    key: channel_key,
+    read_key: thread,
+    thread: false,
+  };
   Ok(Some((target, file)))
 }
 
@@ -137,7 +153,11 @@ pub fn read_point_of(
 
 /// The origin of the thread `session_id` listens to on the platform, read from its listener file: the thread a session
 /// attached without an origin answers in. None when the session listens to no thread of the platform.
-pub fn listened_origin(platform: &ThreadPlatform, home: &Path, session_id: &str) -> anyhow::Result<Option<Value>> {
+pub fn listened_origin(
+  platform: &ThreadPlatform,
+  home: &Path,
+  session_id: &str,
+) -> anyhow::Result<Option<Value>> {
   let Some((key, _)) = listener_files::listener_of_session(home, platform.name, session_id)? else {
     return Ok(None);
   };
@@ -162,7 +182,11 @@ pub async fn advance_read_point(
   else {
     return Ok(false);
   };
-  if file.read_points.get(&target.read_key).is_none_or(|point| platform.id_key.key(point) < platform.id_key.key(to)) {
+  if file
+    .read_points
+    .get(&target.read_key)
+    .is_none_or(|point| platform.id_key.key(point) < platform.id_key.key(to))
+  {
     file.read_points.insert(target.read_key, to.to_string());
     listener_files::write_listener(&home, platform.name, &target.key, &file, &guard)?;
   }
@@ -177,7 +201,11 @@ pub fn stored_arrival(
   id: &str,
 ) -> Result<Option<ChatEvent>, ThreadReplyError> {
   let events = features.store.load_chat_events_sync(session_id)?;
-  Ok(events.into_iter().find(|event| event.to_value()[platform.name]["message_id"].as_str() == Some(id)))
+  Ok(
+    events
+      .into_iter()
+      .find(|event| event.to_value()[platform.name]["message_id"].as_str() == Some(id)),
+  )
 }
 
 /// Whether message id `id` sorts strictly after `point` under the platform's id ordering.
@@ -206,16 +234,19 @@ pub async fn claim_thread_for_mention(
   {
     return Ok(());
   }
-  let mut file = listener_files::read_listener(&home, platform.name, &key)?.unwrap_or_else(|| ListenerFile {
-    session_id: session_id.to_string(),
-    label: label.to_string(),
-    read_points: Default::default(),
-  });
+  let mut file =
+    listener_files::read_listener(&home, platform.name, &key)?.unwrap_or_else(|| ListenerFile {
+      session_id: session_id.to_string(),
+      label: label.to_string(),
+      read_points: Default::default(),
+    });
   if file.session_id != session_id {
     return Ok(());
   }
-  let advanced =
-    file.read_points.get(&thread).is_none_or(|point| platform.id_key.key(point) < platform.id_key.key(mention_id));
+  let advanced = file
+    .read_points
+    .get(&thread)
+    .is_none_or(|point| platform.id_key.key(point) < platform.id_key.key(mention_id));
   if advanced {
     file.read_points.insert(thread, mention_id.to_string());
     listener_files::write_listener(&home, platform.name, &key, &file, &guard)?;
@@ -245,7 +276,9 @@ async fn sender_name(
   message: &ThreadMessage,
 ) -> Result<String, ThreadReplyError> {
   match adapter.own_post_session(message)? {
-    Some(session_id) => Ok(features.store.get_session(&session_id).await?.map_or(session_id, |meta| meta.name)),
+    Some(session_id) => {
+      Ok(features.store.get_session(&session_id).await?.map_or(session_id, |meta| meta.name))
+    }
     None => adapter.sender_label(message).await,
   }
 }
@@ -261,7 +294,10 @@ fn sorts_above_read_point(
   let file = listener_files::read_listener(home, platform.name, &target.key)?;
   Ok(file.is_some_and(|file| {
     file.session_id == target.session_id
-      && file.read_points.get(&target.read_key).is_none_or(|point| id_after(platform, &message.id, point))
+      && file
+        .read_points
+        .get(&target.read_key)
+        .is_none_or(|point| id_after(platform, &message.id, point))
   }))
 }
 
@@ -300,7 +336,10 @@ pub async fn land(
       skip_log::log(platform, &target.session_id, &target.key, &message.id, Refusal::ListenerMoved);
       return Ok(None);
     }
-    let newer = file.read_points.get(&target.read_key).is_none_or(|point| id_after(platform, &message.id, point));
+    let newer = file
+      .read_points
+      .get(&target.read_key)
+      .is_none_or(|point| id_after(platform, &message.id, point));
     if !newer {
       return Ok(None);
     }
@@ -309,7 +348,13 @@ pub async fn land(
     } else {
       let Some(sender) = sender.as_deref() else {
         // The pre-check found this message not newer, and the file changed before the lock: the store does not take it.
-        skip_log::log(platform, &target.session_id, &target.key, &message.id, Refusal::ListenerMoved);
+        skip_log::log(
+          platform,
+          &target.session_id,
+          &target.key,
+          &message.id,
+          Refusal::ListenerMoved,
+        );
         return Ok(None);
       };
       let role = sender_role(features, platform, message)?;
@@ -320,11 +365,17 @@ pub async fn land(
         .load_all_facts_view_sync(&target.session_id)?
         .iter()
         .any(|held| held.get("id").and_then(CompactValue::as_str) == Some(event_id.as_str()));
-      if held { None } else { Some(features.store.append_chat_event(&target.session_id, event).await?) }
+      if held {
+        None
+      } else {
+        Some(features.store.append_chat_event(&target.session_id, event).await?)
+      }
     };
     file.read_points.insert(target.read_key.clone(), message.id.clone());
     let starts_thread = !target.thread && target.read_key == message.id;
-    if starts_thread && file.read_points.get("").is_none_or(|floor| id_after(platform, &message.id, floor)) {
+    if starts_thread
+      && file.read_points.get("").is_none_or(|floor| id_after(platform, &message.id, floor))
+    {
       file.read_points.insert(String::new(), message.id.clone());
     }
     listener_files::write_listener(&home, platform.name, &target.key, &file, &guard)?;
@@ -375,7 +426,9 @@ fn sender_role(
     .listener_platforms()
     .find(|(name, _)| *name == platform.name)
     .map(|(_, hook)| hook)
-    .ok_or_else(|| ThreadReplyError::failure(format!("no {} listener hook is registered", platform.name)))?;
+    .ok_or_else(|| {
+      ThreadReplyError::failure(format!("no {} listener hook is registered", platform.name))
+    })?;
   Ok(SenderRole::of(false, hook.is_operator(user)?))
 }
 
@@ -439,7 +492,8 @@ fn arrival_event(
   let platform = adapter.platform();
   let session_id = target.session_id.as_str();
   let request_id = format!("{}-arrival:{}", platform.name, message.id);
-  let mut block: Map<String, Value> = adapter.address_of(origin).as_object().cloned().unwrap_or_default();
+  let mut block: Map<String, Value> =
+    adapter.address_of(origin).as_object().cloned().unwrap_or_default();
   block.insert(format!("message_{}", platform.id_label), json!(message.id));
   // The platform id under a fixed key: a wake of moved messages takes its floor from it.
   block.insert("message_id".to_string(), json!(message.id));

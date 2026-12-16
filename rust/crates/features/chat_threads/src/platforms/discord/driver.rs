@@ -21,7 +21,9 @@ use crate::platforms::discord::discord_listener::{
 use crate::platforms::discord::listener_intake;
 use crate::platforms::discord::listener_platform;
 use crate::platforms::discord::metadata::discord_origin;
-use crate::platforms::discord::thread_contract::{DISCORD, channel_contract_part, thread_contract_part};
+use crate::platforms::discord::thread_contract::{
+  DISCORD, channel_contract_part, thread_contract_part,
+};
 use crate::thread_base::{ThreadAdapter, ThreadPlatform};
 
 /// The Discord driver, the one value the shared engine is parameterized over for Discord.
@@ -49,7 +51,10 @@ impl ChannelDriver for DiscordDriver {
     Box::pin(async move { backfill_lost_summons(&handles).await })
   }
 
-  fn contract_part(meta: &SessionMetadata, cfg: &CharlieBotConfig) -> anyhow::Result<Option<String>> {
+  fn contract_part(
+    meta: &SessionMetadata,
+    cfg: &CharlieBotConfig,
+  ) -> anyhow::Result<Option<String>> {
     if discord_origin(meta)?.is_some() {
       return Ok(Some(thread_contract_part()));
     }
@@ -71,7 +76,10 @@ impl ChannelDriver for DiscordDriver {
     listener_platform::resolve_link(features, link)
   }
 
-  fn session_reopened<'a>(handles: Arc<Handles>, session_id: &'a str) -> BoxFuture<'a, anyhow::Result<()>> {
+  fn session_reopened<'a>(
+    handles: Arc<Handles>,
+    session_id: &'a str,
+  ) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
       let features = &handles.features;
       // The place is read before the client: a session that listens to no Discord place needs no bot token.
@@ -124,8 +132,9 @@ mod gate_tests {
   fn the_entrypoint_requires_a_truthy_token_and_an_allowed_user() {
     let (_dir, token) = credentials("discord:\n  bot_token: synthetic-token\n");
     let (_dir, no_token) = credentials("discord:\n  bot_token: \"\"\n");
-    let allowed =
-      DiscordConfig { allowed_users: BTreeMap::from([("700000000000000001".to_string(), "tester".to_string())]) };
+    let allowed = DiscordConfig {
+      allowed_users: BTreeMap::from([("700000000000000001".to_string(), "tester".to_string())]),
+    };
     assert!(!configured_settings(&DiscordConfig::default(), &token));
     assert!(!configured_settings(&allowed, &no_token));
     assert!(configured_settings(&allowed, &token));

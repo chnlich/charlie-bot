@@ -83,7 +83,11 @@ impl Frame {
 
   /// The value of the first header named `name`, or None.
   pub fn header(&self, name: &str) -> Option<&str> {
-    self.headers.iter().find(|candidate| candidate.key == name).map(|candidate| candidate.value.as_str())
+    self
+      .headers
+      .iter()
+      .find(|candidate| candidate.key == name)
+      .map(|candidate| candidate.value.as_str())
   }
 
   /// The `type` header: `ping`, `pong` or `event`.
@@ -95,7 +99,11 @@ impl Frame {
   fn header_u64(&self, name: &str) -> anyhow::Result<Option<u64>> {
     self
       .header(name)
-      .map(|value| value.parse::<u64>().with_context(|| format!("frame header {name} is not an unsigned integer")))
+      .map(|value| {
+        value
+          .parse::<u64>()
+          .with_context(|| format!("frame header {name} is not an unsigned integer"))
+      })
       .transpose()
   }
 
@@ -145,18 +153,25 @@ impl Reassembler {
     ensure!(sum <= MAX_FRAGMENTS, "a frame declares {sum} fragments, more than {MAX_FRAGMENTS}");
     let seq = frame.header_u64(HEADER_SEQ)?.context("a fragment frame has no seq header")?;
     ensure!(seq < sum, "fragment {seq} is outside the {sum} fragments of its message");
-    let message_id = frame.header(HEADER_MESSAGE_ID).context("a fragment frame has no message_id header")?.to_string();
+    let message_id = frame
+      .header(HEADER_MESSAGE_ID)
+      .context("a fragment frame has no message_id header")?
+      .to_string();
     self.pending.retain(|_, group| now.duration_since(group.started) < REASSEMBLY_TIMEOUT);
     let group = self
       .pending
       .entry(message_id.clone())
       .or_insert_with(|| Fragments { parts: vec![None; sum as usize], started: now });
-    ensure!(group.parts.len() as u64 == sum, "the fragments of one message disagree on their count");
+    ensure!(
+      group.parts.len() as u64 == sum,
+      "the fragments of one message disagree on their count"
+    );
     group.parts[seq as usize] = Some(payload);
     if group.parts.iter().any(Option::is_none) {
       return Ok(None);
     }
-    let group = self.pending.remove(&message_id).expect("the group was filled by the fragment just stored");
+    let group =
+      self.pending.remove(&message_id).expect("the group was filled by the fragment just stored");
     Ok(Some(group.parts.into_iter().flatten().flatten().collect()))
   }
 }
@@ -194,8 +209,8 @@ mod tests {
     // Field by field: seq_id 0, log_id 0, service 7, method 0, one header type=ping. Required fields are written even
     // when they are zero.
     let golden: &[u8] = &[
-      0x08, 0x00, 0x10, 0x00, 0x18, 0x07, 0x20, 0x00, 0x2a, 0x0c, 0x0a, 0x04, b't', b'y', b'p', b'e', 0x12, 0x04, b'p',
-      b'i', b'n', b'g',
+      0x08, 0x00, 0x10, 0x00, 0x18, 0x07, 0x20, 0x00, 0x2a, 0x0c, 0x0a, 0x04, b't', b'y', b'p',
+      b'e', 0x12, 0x04, b'p', b'i', b'n', b'g',
     ];
     let ping = Frame::ping(7);
     assert_eq!(ping.to_bytes(), golden);
@@ -247,7 +262,9 @@ mod tests {
   #[test]
   fn an_unfragmented_event_yields_its_own_payload() {
     let mut reassembler = Reassembler::default();
-    let payload = reassembler.accept(&data("om_1", 1, 0, b"whole"), Instant::now()).expect("the frame is valid");
+    let payload = reassembler
+      .accept(&data("om_1", 1, 0, b"whole"), Instant::now())
+      .expect("the frame is valid");
     assert_eq!(payload.as_deref(), Some(b"whole".as_slice()));
   }
 

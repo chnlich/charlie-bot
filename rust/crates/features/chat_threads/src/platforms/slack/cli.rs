@@ -135,7 +135,9 @@ pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
   match cli.command {
     SlackCommand::Reply(args) => reply(&args),
     SlackCommand::Ack(args) => ack(&args),
-    SlackCommand::Listen(args) => listen::listen("slack", &args.link, args.move_place, args.session.as_deref()),
+    SlackCommand::Listen(args) => {
+      listen::listen("slack", &args.link, args.move_place, args.session.as_deref())
+    }
     SlackCommand::Request(args) => run_request(&args),
     SlackCommand::Download(args) => run_download(&args),
     SlackCommand::Draft(args) => draft(&args, host),
@@ -176,7 +178,8 @@ fn run_request(args: &RequestCommand) -> Result<(), CliExit> {
 fn run_request_at(home_dir: &Path, args: &RequestCommand) -> Result<(), CliExit> {
   let kind = token_kind(&args.token);
   let path = home_dir.join(config::CREDENTIALS_FILENAME);
-  let token = token::token(home_dir, kind).map_err(|_| unavailable("slack", kind.key(), Some(&path)))?;
+  let token =
+    token::token(home_dir, kind).map_err(|_| unavailable("slack", kind.key(), Some(&path)))?;
   if token.trim().is_empty() {
     return Err(unavailable("slack", kind.key(), Some(&path)));
   }
@@ -195,12 +198,15 @@ fn label_thread_replies(home_dir: &Path, url: &str, body: Vec<u8>) -> Result<Vec
     .map_err(|error| CliExit::error(error.to_string()))?;
   let slack = match raw.get(SLACK_SECTION) {
     Some(section) => {
-      let section = serde_json::to_value(section).map_err(|error| CliExit::error(error.to_string()))?;
-      serde_json::from_value::<SlackConfig>(section).map_err(|error| CliExit::error(error.to_string()))?
+      let section =
+        serde_json::to_value(section).map_err(|error| CliExit::error(error.to_string()))?;
+      serde_json::from_value::<SlackConfig>(section)
+        .map_err(|error| CliExit::error(error.to_string()))?
     }
     None => SlackConfig::default(),
   };
-  let mut payload: Value = serde_json::from_slice(&body).map_err(|error| CliExit::error(error.to_string()))?;
+  let mut payload: Value =
+    serde_json::from_slice(&body).map_err(|error| CliExit::error(error.to_string()))?;
   if let Some(messages) = payload.get_mut("messages").and_then(Value::as_array_mut) {
     for message in messages.iter_mut() {
       let bot = message.get("bot_id").is_some_and(|bot| !bot.is_null());
@@ -236,13 +242,17 @@ fn run_download(args: &DownloadCommand) -> Result<(), CliExit> {
 fn run_download_at(home_dir: &Path, args: &DownloadCommand) -> Result<(), CliExit> {
   let kind = token_kind(&args.token);
   let path = home_dir.join(config::CREDENTIALS_FILENAME);
-  let token = token::token(home_dir, kind).map_err(|_| unavailable("slack", kind.key(), Some(&path)))?;
+  let token =
+    token::token(home_dir, kind).map_err(|_| unavailable("slack", kind.key(), Some(&path)))?;
   if token.trim().is_empty() {
     return Err(unavailable("slack", kind.key(), Some(&path)));
   }
   token::admit_download(kind, &args.url)?;
   let bytes = download::download(&args.url, &args.output, kind, &token)?;
-  print!("{}", json_out::render(&json!({"path": paths::display(&args.output), "bytes": bytes}), None));
+  print!(
+    "{}",
+    json_out::render(&json!({"path": paths::display(&args.output), "bytes": bytes}), None)
+  );
   Ok(())
 }
 
@@ -252,12 +262,15 @@ fn token_kind(name: &str) -> TokenKind {
 
 /// Slack answers HTTP 200 with `"ok": false` for an API-level failure.
 fn slack_error(body: &[u8]) -> bool {
-  serde_json::from_slice::<Value>(body).ok().and_then(|payload| payload.get("ok").and_then(Value::as_bool))
+  serde_json::from_slice::<Value>(body)
+    .ok()
+    .and_then(|payload| payload.get("ok").and_then(Value::as_bool))
     == Some(false)
 }
 
 fn reply(args: &SlackReplyArgs) -> Result<(), CliExit> {
-  let extra = args.thread.as_ref().map(|thread| Map::from_iter([(THREAD.to_string(), json!(thread))]));
+  let extra =
+    args.thread.as_ref().map(|thread| Map::from_iter([(THREAD.to_string(), json!(thread))]));
   post_reply(REPLY_PATH, args.reply.session.as_deref(), &args.reply.file, extra)
 }
 
@@ -287,8 +300,11 @@ mod tests {
   const BOT_TOKEN: &str = "synthetic-bot-token";
   const TIMEOUT: Duration = Duration::from_secs(2);
 
-  const TABLE: &str =
-    concat!("slack:\n", "  user_token: synthetic-user-token\n", "  bot_token: synthetic-bot-token\n",);
+  const TABLE: &str = concat!(
+    "slack:\n",
+    "  user_token: synthetic-user-token\n",
+    "  bot_token: synthetic-bot-token\n",
+  );
 
   fn credentials_home(text: &str) -> tempfile::TempDir {
     let home = tempfile::tempdir().unwrap();
@@ -324,7 +340,11 @@ mod tests {
   }
 
   /// One accepted connection answering a scripted status, content type and body.
-  fn stub_with_type(status: u16, content_type: &str, body: &[u8]) -> (String, std::sync::mpsc::Receiver<Vec<u8>>) {
+  fn stub_with_type(
+    status: u16,
+    content_type: &str,
+    body: &[u8],
+  ) -> (String, std::sync::mpsc::Receiver<Vec<u8>>) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let url = format!("http://{}/api", listener.local_addr().unwrap());
     let body = body.to_vec();
@@ -344,7 +364,8 @@ mod tests {
   }
 
   /// A local endpoint that records an accidental request and can be woken without waiting when no request is made.
-  fn no_call_stub() -> (String, SocketAddr, std::sync::mpsc::Receiver<bool>, thread::JoinHandle<()>) {
+  fn no_call_stub() -> (String, SocketAddr, std::sync::mpsc::Receiver<bool>, thread::JoinHandle<()>)
+  {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let address = listener.local_addr().unwrap();
     let url = format!("http://{address}/api");
@@ -367,7 +388,11 @@ mod tests {
     (url, address, receiver, server)
   }
 
-  fn assert_no_request(address: SocketAddr, receiver: std::sync::mpsc::Receiver<bool>, server: thread::JoinHandle<()>) {
+  fn assert_no_request(
+    address: SocketAddr,
+    receiver: std::sync::mpsc::Receiver<bool>,
+    server: thread::JoinHandle<()>,
+  ) {
     let no_request = matches!(receiver.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
     if no_request {
       drop(TcpStream::connect(address).expect("the local stub wakes for cleanup"));
@@ -397,10 +422,16 @@ mod tests {
     use clap::CommandFactory;
     let command = SlackCli::command();
     let ack = command.find_subcommand("ack").expect("the ack verb is listed");
-    let message_id = ack.get_arguments().find(|arg| arg.get_id() == "message_id").expect("the ack takes --message-id");
+    let message_id = ack
+      .get_arguments()
+      .find(|arg| arg.get_id() == "message_id")
+      .expect("the ack takes --message-id");
     assert_eq!(message_id.get_long(), Some("message-id"));
     assert!(message_id.is_required_set());
-    assert!(ack.get_arguments().any(|arg| arg.get_long() == Some("thread")), "the ack takes --thread");
+    assert!(
+      ack.get_arguments().any(|arg| arg.get_long() == Some("thread")),
+      "the ack takes --thread"
+    );
   }
 
   #[test]
@@ -409,8 +440,12 @@ mod tests {
     let (url, receiver) = stub(200, br#"{"ok":true,"user_id":"U1"}"#);
 
     let token = token::token(home.path(), token_kind("user")).unwrap();
-    let body =
-      execute_request(&arguments(&format!("{url}/auth.test"), "user").request, TokenKind::User, &token).unwrap();
+    let body = execute_request(
+      &arguments(&format!("{url}/auth.test"), "user").request,
+      TokenKind::User,
+      &token,
+    )
+    .unwrap();
     let request = String::from_utf8(receiver.recv_timeout(TIMEOUT).unwrap()).unwrap();
 
     assert_eq!(token, USER_TOKEN);
@@ -522,11 +557,15 @@ mod tests {
 
   #[test]
   fn an_ok_false_body_exits_one_and_redacts_the_token() {
-    let (url, receiver) = stub(200, format!(r#"{{"ok":false,"error":"invalid_auth {USER_TOKEN}"}}"#).as_bytes());
+    let (url, receiver) =
+      stub(200, format!(r#"{{"ok":false,"error":"invalid_auth {USER_TOKEN}"}}"#).as_bytes());
 
-    let error =
-      execute_request(&arguments(&format!("{url}/search.messages"), "user").request, TokenKind::User, USER_TOKEN)
-        .unwrap_err();
+    let error = execute_request(
+      &arguments(&format!("{url}/search.messages"), "user").request,
+      TokenKind::User,
+      USER_TOKEN,
+    )
+    .unwrap_err();
     let _ = receiver.recv_timeout(TIMEOUT);
     let text = error_text(&error);
 
@@ -540,9 +579,12 @@ mod tests {
   fn a_non_2xx_status_exits_one() {
     let (url, receiver) = stub(429, br#"{"error":"rate_limited"}"#);
 
-    let error =
-      execute_request(&arguments(&format!("{url}/conversations.history"), "user").request, TokenKind::User, USER_TOKEN)
-        .unwrap_err();
+    let error = execute_request(
+      &arguments(&format!("{url}/conversations.history"), "user").request,
+      TokenKind::User,
+      USER_TOKEN,
+    )
+    .unwrap_err();
     let _ = receiver.recv_timeout(TIMEOUT);
 
     assert_eq!(error.code, 1);
@@ -554,7 +596,8 @@ mod tests {
   fn a_missing_token_is_a_credential_failure() {
     let home = credentials_home("slack:\n  bot_token: synthetic-bot-token\n");
 
-    let error = run_request_at(home.path(), &arguments("http://127.0.0.1:1/api", "user")).unwrap_err();
+    let error =
+      run_request_at(home.path(), &arguments("http://127.0.0.1:1/api", "user")).unwrap_err();
 
     assert_eq!(error.code, 3);
     assert!(error_text(&error).contains("credentials.slack.user_token"));
@@ -565,8 +608,12 @@ mod tests {
   fn a_success_body_redacts_the_token() {
     let (url, receiver) = stub(200, format!(r#"{{"ok":true,"echo":"{USER_TOKEN}"}}"#).as_bytes());
 
-    let body =
-      execute_request(&arguments(&format!("{url}/users.list"), "user").request, TokenKind::User, USER_TOKEN).unwrap();
+    let body = execute_request(
+      &arguments(&format!("{url}/users.list"), "user").request,
+      TokenKind::User,
+      USER_TOKEN,
+    )
+    .unwrap();
     let _ = receiver.recv_timeout(TIMEOUT);
 
     assert_eq!(body, br#"{"ok":true,"echo":"[redacted]"}"#.to_vec());
@@ -575,7 +622,9 @@ mod tests {
 
   #[test]
   fn usage_errors_exit_two_without_a_token() {
-    let error = execute_request(&arguments("relative/path", "user").request, TokenKind::User, USER_TOKEN).unwrap_err();
+    let error =
+      execute_request(&arguments("relative/path", "user").request, TokenKind::User, USER_TOKEN)
+        .unwrap_err();
     assert_eq!(error.code, 2);
     assert_no_token(&error_text(&error));
   }
@@ -598,11 +647,13 @@ mod tests {
       token::admit_download(kind, &url).unwrap();
     }
     // A Web API method URL stays admitted only by `slack request`, not by the download verb.
-    let api = token::admit_download(TokenKind::User, "https://slack.com/api/conversations.history").unwrap_err();
+    let api = token::admit_download(TokenKind::User, "https://slack.com/api/conversations.history")
+      .unwrap_err();
     assert_eq!(api.code, 1);
     assert!(error_text(&api).contains("not a Slack file URL"), "{}", error_text(&api));
     assert_no_token(&error_text(&api));
-    let plain = token::admit_download(TokenKind::User, "http://files.slack.com/files-pri/T-F/image.png");
+    let plain =
+      token::admit_download(TokenKind::User, "http://files.slack.com/files-pri/T-F/image.png");
     assert_eq!(plain.unwrap_err().code, 1, "a file URL over http is not admitted");
   }
 
@@ -620,7 +671,10 @@ mod tests {
 
     assert_eq!(bytes, png.len());
     assert_eq!(std::fs::read(&path).unwrap(), png);
-    assert!(request.starts_with("GET /api/files-pri/T0B9ZNJRCLA-F0CBAJF074H/image.png HTTP/1.1"), "{request}");
+    assert!(
+      request.starts_with("GET /api/files-pri/T0B9ZNJRCLA-F0CBAJF074H/image.png HTTP/1.1"),
+      "{request}"
+    );
     assert!(request.to_ascii_lowercase().contains(&format!("authorization: bearer {USER_TOKEN}")));
     assert_no_token(&String::from_utf8_lossy(&std::fs::read(&path).unwrap()));
   }
@@ -628,10 +682,16 @@ mod tests {
   #[test]
   fn a_sign_in_page_exits_one_and_leaves_no_file() {
     let (_dir, path) = output_path();
-    let (url, receiver) = stub_with_type(200, "text/html; charset=utf-8", b"<!DOCTYPE html><html>Sign in</html>");
+    let (url, receiver) =
+      stub_with_type(200, "text/html; charset=utf-8", b"<!DOCTYPE html><html>Sign in</html>");
 
-    let error =
-      download::download(&format!("{url}/files-pri/T-F/image.png"), &path, TokenKind::User, USER_TOKEN).unwrap_err();
+    let error = download::download(
+      &format!("{url}/files-pri/T-F/image.png"),
+      &path,
+      TokenKind::User,
+      USER_TOKEN,
+    )
+    .unwrap_err();
     let _ = receiver.recv_timeout(TIMEOUT);
 
     assert_eq!(error.code, 1);
@@ -644,10 +704,16 @@ mod tests {
   #[test]
   fn a_sign_in_redirect_exits_one_and_leaves_no_file() {
     let (_dir, path) = output_path();
-    let (url, receiver) = stub_with_type(302, "text/html; charset=utf-8", b"<a href=\"signin\">Found</a>.");
+    let (url, receiver) =
+      stub_with_type(302, "text/html; charset=utf-8", b"<a href=\"signin\">Found</a>.");
 
-    let error =
-      download::download(&format!("{url}/files-pri/T-F/image.png"), &path, TokenKind::User, USER_TOKEN).unwrap_err();
+    let error = download::download(
+      &format!("{url}/files-pri/T-F/image.png"),
+      &path,
+      TokenKind::User,
+      USER_TOKEN,
+    )
+    .unwrap_err();
     let _ = receiver.recv_timeout(TIMEOUT);
 
     assert_eq!(error.code, 1);
@@ -659,10 +725,16 @@ mod tests {
   #[test]
   fn a_slack_api_error_exits_one_and_leaves_no_file() {
     let (_dir, path) = output_path();
-    let (url, receiver) = stub_with_type(200, "application/json", br#"{"ok":false,"error":"file_not_found"}"#);
+    let (url, receiver) =
+      stub_with_type(200, "application/json", br#"{"ok":false,"error":"file_not_found"}"#);
 
-    let error =
-      download::download(&format!("{url}/files-pri/T-F/image.png"), &path, TokenKind::Bot, BOT_TOKEN).unwrap_err();
+    let error = download::download(
+      &format!("{url}/files-pri/T-F/image.png"),
+      &path,
+      TokenKind::Bot,
+      BOT_TOKEN,
+    )
+    .unwrap_err();
     let _ = receiver.recv_timeout(TIMEOUT);
 
     assert_eq!(error.code, 1);
@@ -678,8 +750,11 @@ mod tests {
     let (_dir, path) = output_path();
     let (url, address, receiver, server) = no_call_stub();
 
-    let error = run_download_at(home.path(), &download_args(&format!("{url}/files-pri/T-F/image.png"), &path, "user"))
-      .unwrap_err();
+    let error = run_download_at(
+      home.path(),
+      &download_args(&format!("{url}/files-pri/T-F/image.png"), &path, "user"),
+    )
+    .unwrap_err();
     let text = error_text(&error);
 
     assert_eq!(error.code, 1);
@@ -698,7 +773,11 @@ mod tests {
     let error = run_request_at(home.path(), &command).unwrap_err();
 
     assert_eq!(error.code, 1);
-    assert!(error_text(&error).contains("not a Slack Web API method URL"), "{}", error_text(&error));
+    assert!(
+      error_text(&error).contains("not a Slack Web API method URL"),
+      "{}",
+      error_text(&error)
+    );
     assert_no_token(&error_text(&error));
     assert_no_request(address, receiver, server);
   }
@@ -708,16 +787,23 @@ mod tests {
     let home = credentials_home("slack:\n  user_token: synthetic-user-token\n");
     let (_dir, path) = output_path();
 
-    let error =
-      run_download_at(home.path(), &download_args("https://files.slack.com/files-pri/T-F/image.png", &path, "bot"))
-        .unwrap_err();
+    let error = run_download_at(
+      home.path(),
+      &download_args("https://files.slack.com/files-pri/T-F/image.png", &path, "bot"),
+    )
+    .unwrap_err();
 
     assert_eq!(error.code, 3);
     assert!(error_text(&error).contains("credentials.slack.bot_token"));
     assert_no_token(&error_text(&error));
   }
 
-  fn draft_args(channel: Option<&str>, thread: Option<&str>, users: Option<&[&str]>, file: &str) -> DraftArgs {
+  fn draft_args(
+    channel: Option<&str>,
+    thread: Option<&str>,
+    users: Option<&[&str]>,
+    file: &str,
+  ) -> DraftArgs {
     DraftArgs {
       channel: channel.map(str::to_string),
       thread: thread.map(str::to_string),
@@ -743,7 +829,9 @@ mod tests {
     assert_eq!(target, json!({"channel": "C0SYNTHETIC", "thread": null}));
     assert_eq!(body, "the body");
 
-    let (target, _) = prepare_draft(&draft_args(Some("C0SYNTHETIC"), Some("1700000000.000100"), None, file)).unwrap();
+    let (target, _) =
+      prepare_draft(&draft_args(Some("C0SYNTHETIC"), Some("1700000000.000100"), None, file))
+        .unwrap();
     assert_eq!(target, json!({"channel": "C0SYNTHETIC", "thread": "1700000000.000100"}));
   }
 
@@ -755,7 +843,8 @@ mod tests {
 
     let (dm, _) = prepare_draft(&draft_args(None, None, Some(&["U0SYNTHETIC"]), file)).unwrap();
     assert_eq!(dm, json!({"users": ["U0SYNTHETIC"]}));
-    let (group, _) = prepare_draft(&draft_args(None, None, Some(&["U0SYNTHETIC", "U1SYNTHETIC"]), file)).unwrap();
+    let (group, _) =
+      prepare_draft(&draft_args(None, None, Some(&["U0SYNTHETIC", "U1SYNTHETIC"]), file)).unwrap();
     assert_eq!(group, json!({"users": ["U0SYNTHETIC", "U1SYNTHETIC"]}));
   }
 
@@ -765,16 +854,22 @@ mod tests {
     let file = dir.path().join("body.txt");
     let file = file.to_str().unwrap();
 
-    let both = prepare_draft(&draft_args(Some("C0SYNTHETIC"), None, Some(&["U0SYNTHETIC"]), file)).unwrap_err();
+    let both = prepare_draft(&draft_args(Some("C0SYNTHETIC"), None, Some(&["U0SYNTHETIC"]), file))
+      .unwrap_err();
     assert_eq!(both.code, 2);
-    assert!(error_text(&both).contains("--channel and --users are exclusive"), "{}", error_text(&both));
+    assert!(
+      error_text(&both).contains("--channel and --users are exclusive"),
+      "{}",
+      error_text(&both)
+    );
 
     let neither = prepare_draft(&draft_args(None, None, None, file)).unwrap_err();
     assert_eq!(neither.code, 2);
     assert!(error_text(&neither).contains("one of --channel or --users is required"));
 
     let thread_on_users =
-      prepare_draft(&draft_args(None, Some("1700000000.000100"), Some(&["U0SYNTHETIC"]), file)).unwrap_err();
+      prepare_draft(&draft_args(None, Some("1700000000.000100"), Some(&["U0SYNTHETIC"]), file))
+        .unwrap_err();
     assert_eq!(thread_on_users.code, 2);
     assert!(error_text(&thread_on_users).contains("--thread applies only to --channel"));
   }
@@ -796,7 +891,8 @@ mod tests {
 
   #[test]
   fn a_missing_body_exits_two_before_registering() {
-    let error = prepare_draft(&draft_args(Some("C0SYNTHETIC"), None, None, "/no/such/body")).unwrap_err();
+    let error =
+      prepare_draft(&draft_args(Some("C0SYNTHETIC"), None, None, "/no/such/body")).unwrap_err();
     assert_eq!(error.code, 2);
     assert!(error_text(&error).contains("--file not found"));
   }
@@ -804,8 +900,11 @@ mod tests {
   #[test]
   fn thread_replies_carry_each_senders_role_from_the_slack_section() {
     let home = tempfile::tempdir().expect("temporary home");
-    std::fs::write(home.path().join(config::CONFIG_FILENAME), "slack:\n  allowed_user_ids: [U_ALLOWED]\n")
-      .expect("config file");
+    std::fs::write(
+      home.path().join(config::CONFIG_FILENAME),
+      "slack:\n  allowed_user_ids: [U_ALLOWED]\n",
+    )
+    .expect("config file");
     let body = br#"{"ok":true,"messages":[{"ts":"1","user":"U_ALLOWED"},{"ts":"2","user":"U_COLLEAGUE"},{"ts":"3","user":"U_OTHER"}]}"#;
     let url = "https://slack.com/api/conversations.replies?channel=C_TEST&ts=1";
 

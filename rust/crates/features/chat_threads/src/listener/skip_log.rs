@@ -40,7 +40,13 @@ impl Refusal {
 
 /// Write the refusal line of one message: the platform's `<platform>_intake_decision` event, with the session that
 /// listens, the place (its listener file key), the message id and the result.
-pub fn log(platform: &ThreadPlatform, session_id: &str, place: &str, message_id: &str, refusal: Refusal) {
+pub fn log(
+  platform: &ThreadPlatform,
+  session_id: &str,
+  place: &str,
+  message_id: &str,
+  refusal: Refusal,
+) {
   let event = format!("{}_intake_decision", platform.name);
   tracing::info!(event = %event, session = %session_id, place = %place, message_id = %message_id, result = %refusal.result());
 }
@@ -64,7 +70,9 @@ pub fn listened_place(
     Some(thread) => keys
       .iter()
       .find(|key| split_key(key, 3).is_some_and(|parts| parts[1] == channel && parts[2] == thread))
-      .or_else(|| keys.iter().find(|key| split_key(key, 2).is_some_and(|parts| parts[1] == channel))),
+      .or_else(|| {
+        keys.iter().find(|key| split_key(key, 2).is_some_and(|parts| parts[1] == channel))
+      }),
     None => keys.iter().find(|key| channel_of_key(key) == Some(channel)),
   };
   listened(home, platform, found)
@@ -78,8 +86,9 @@ pub fn listened_place_naming(
   id: &str,
 ) -> Result<Option<(String, ListenerFile)>, ThreadReplyError> {
   let keys = listener_files::listener_keys(home, platform.name)?;
-  let found =
-    keys.iter().find(|key| channel_of_key(key) == Some(id) || split_key(key, 3).is_some_and(|parts| parts[2] == id));
+  let found = keys.iter().find(|key| {
+    channel_of_key(key) == Some(id) || split_key(key, 3).is_some_and(|parts| parts[2] == id)
+  });
   listened(home, platform, found)
 }
 
@@ -173,12 +182,15 @@ mod tests {
     let home = tempfile::tempdir().expect("a scratch home");
     listen(home.path(), "T1-C1-1.0", "s-thread");
     listen(home.path(), "T1-C2", "s-channel");
-    let (key, file) = listened_place(home.path(), &SLACK, "C1", Some("1.0")).expect("reads").expect("listened");
+    let (key, file) =
+      listened_place(home.path(), &SLACK, "C1", Some("1.0")).expect("reads").expect("listened");
     assert_eq!((key.as_str(), file.session_id.as_str()), ("T1-C1-1.0", "s-thread"));
-    let (key, file) = listened_place(home.path(), &SLACK, "C2", Some("9.0")).expect("reads").expect("listened");
+    let (key, file) =
+      listened_place(home.path(), &SLACK, "C2", Some("9.0")).expect("reads").expect("listened");
     assert_eq!((key.as_str(), file.session_id.as_str()), ("T1-C2", "s-channel"));
     // A channel with a thread listener and no channel listener answers any top-level message of its channel.
-    let (key, _) = listened_place(home.path(), &SLACK, "C1", None).expect("reads").expect("listened");
+    let (key, _) =
+      listened_place(home.path(), &SLACK, "C1", None).expect("reads").expect("listened");
     assert_eq!(key, "T1-C1-1.0");
     assert!(listened_place(home.path(), &SLACK, "C1", Some("2.0")).expect("reads").is_none());
   }

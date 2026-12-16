@@ -23,11 +23,14 @@ async fn a_thread_message_without_an_envelope_team_is_rejected_and_sends_one_own
     "ts": "1700000000.000200",
   });
 
-  let result = listener_intake::handle_message(&event, None, &home.handles, Arc::clone(&api.client)).await;
+  let result =
+    listener_intake::handle_message(&event, None, &home.handles, Arc::clone(&api.client)).await;
   assert_eq!(result.unwrap_err().to_string(), "Slack event envelope has no team_id");
   let dms = home.owner_dms();
   assert_eq!(dms.len(), 1, "{dms:?}");
-  for expected in ["thread message handler", "C_TEST", TS, "U_ALLOWED", "Slack event envelope has no team_id"] {
+  for expected in
+    ["thread message handler", "C_TEST", TS, "U_ALLOWED", "Slack event envelope has no team_id"]
+  {
     assert!(dms[0].contains(expected), "{}", dms[0]);
   }
   assert!(home.launches().is_empty());
@@ -74,7 +77,9 @@ async fn a_file_post_in_a_place_no_session_listens_to_ends_silently() {
 
   for team_id in [Some(TEAM), None] {
     let landed =
-      listener_intake::handle_message(&event, team_id, &home.handles, Arc::clone(&api.client)).await.unwrap();
+      listener_intake::handle_message(&event, team_id, &home.handles, Arc::clone(&api.client))
+        .await
+        .unwrap();
     assert_eq!(landed, None, "envelope team {team_id:?}");
   }
   assert!(home.owner_dms().is_empty());

@@ -20,7 +20,8 @@ pub async fn chat_has_owner(
   let mut has_owner = false;
   let mut page_token = None;
   loop {
-    let Page { items, next_page_token } = client.chat_members(chat_id, page_token.as_deref()).await?;
+    let Page { items, next_page_token } =
+      client.chat_members(chat_id, page_token.as_deref()).await?;
     for item in &items {
       let member_id = item["member_id"].as_str().context("a chat member has no member_id")?;
       has_owner |= owners.contains_key(member_id);
@@ -55,7 +56,8 @@ mod tests {
   }
 
   fn client(base_url: &str, app_id: &str) -> FeishuClient {
-    let http = http_client::client(&http_client::Settings::from_env()).expect("the HTTP client builds");
+    let http =
+      http_client::client(&http_client::Settings::from_env()).expect("the HTTP client builds");
     FeishuClient::new(http, base_url, app_id, "synthetic-secret")
   }
 
@@ -65,16 +67,21 @@ mod tests {
 
   #[tokio::test]
   async fn a_listed_person_among_the_members_admits_the_chat() {
-    let page = json!({"code": 0, "data": {"items": [member(MEMBER), member(OWNER)], "has_more": false}});
+    let page =
+      json!({"code": 0, "data": {"items": [member(MEMBER), member(OWNER)], "has_more": false}});
     let stub = serve(move |_| Answer::json(page.clone())).await;
-    assert!(chat_has_owner(&client(&stub.base_url, "cli_owner_present"), &owners(), CHAT).await.unwrap());
+    assert!(
+      chat_has_owner(&client(&stub.base_url, "cli_owner_present"), &owners(), CHAT).await.unwrap()
+    );
   }
 
   #[tokio::test]
   async fn a_chat_with_no_listed_person_is_not_admitted() {
     let page = json!({"code": 0, "data": {"items": [member(MEMBER)], "has_more": false}});
     let stub = serve(move |_| Answer::json(page.clone())).await;
-    assert!(!chat_has_owner(&client(&stub.base_url, "cli_owner_absent"), &owners(), CHAT).await.unwrap());
+    assert!(
+      !chat_has_owner(&client(&stub.base_url, "cli_owner_absent"), &owners(), CHAT).await.unwrap()
+    );
   }
 
   #[tokio::test]
@@ -87,7 +94,9 @@ mod tests {
       }
     })
     .await;
-    assert!(chat_has_owner(&client(&stub.base_url, "cli_owner_paging"), &owners(), CHAT).await.unwrap());
+    assert!(
+      chat_has_owner(&client(&stub.base_url, "cli_owner_paging"), &owners(), CHAT).await.unwrap()
+    );
     let requests = stub.requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
     assert_eq!(
@@ -100,6 +109,8 @@ mod tests {
   #[tokio::test]
   async fn a_member_list_error_fails_the_check() {
     let stub = serve(|_| Answer::json(json!({"code": 99991672, "msg": "no permission"}))).await;
-    assert!(chat_has_owner(&client(&stub.base_url, "cli_owner_error"), &owners(), CHAT).await.is_err());
+    assert!(
+      chat_has_owner(&client(&stub.base_url, "cli_owner_error"), &owners(), CHAT).await.is_err()
+    );
   }
 }

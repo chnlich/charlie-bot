@@ -49,7 +49,13 @@ fn is_unknown_member(error: &anyhow::Error) -> bool {
 
 /// Whether `user`, a member of the guild, sees the channel: the guild owner does; so does a member holding
 /// `ADMINISTRATOR`; any other member sees it when its channel permissions grant `VIEW_CHANNEL`.
-fn can_view(guild: &GuildDetail, roles: &[Role], channel: &Channel, user: &str, member: &GuildMember) -> Result<bool> {
+fn can_view(
+  guild: &GuildDetail,
+  roles: &[Role],
+  channel: &Channel,
+  user: &str,
+  member: &GuildMember,
+) -> Result<bool> {
   if guild.owner_id == user {
     return Ok(true);
   }
@@ -64,16 +70,22 @@ fn can_view(guild: &GuildDetail, roles: &[Role], channel: &Channel, user: &str, 
   }
   let overwrites = &channel.permission_overwrites;
   let mut perms = base;
-  for overwrite in overwrites.iter().filter(|overwrite| is_role(overwrite) && overwrite.id == guild.id) {
+  for overwrite in
+    overwrites.iter().filter(|overwrite| is_role(overwrite) && overwrite.id == guild.id)
+  {
     perms = apply(perms, overwrite)?;
   }
   let (mut allow, mut deny) = (0, 0);
-  for overwrite in overwrites.iter().filter(|overwrite| is_role(overwrite) && member.roles.contains(&overwrite.id)) {
+  for overwrite in
+    overwrites.iter().filter(|overwrite| is_role(overwrite) && member.roles.contains(&overwrite.id))
+  {
     allow |= bits(&overwrite.allow)?;
     deny |= bits(&overwrite.deny)?;
   }
   perms = (perms & !deny) | allow;
-  for overwrite in overwrites.iter().filter(|overwrite| overwrite.kind == OVERWRITE_MEMBER && overwrite.id == user) {
+  for overwrite in
+    overwrites.iter().filter(|overwrite| overwrite.kind == OVERWRITE_MEMBER && overwrite.id == user)
+  {
     perms = apply(perms, overwrite)?;
   }
   Ok(perms & VIEW_CHANNEL != 0)
@@ -90,7 +102,9 @@ fn apply(perms: u64, overwrite: &Overwrite) -> Result<u64> {
 
 /// A permission bitfield as Discord writes it, a decimal string.
 fn bits(value: &str) -> Result<u64> {
-  value.parse::<u64>().with_context(|| format!("the Discord permission bitfield {value} is not a number"))
+  value
+    .parse::<u64>()
+    .with_context(|| format!("the Discord permission bitfield {value} is not a number"))
 }
 
 #[cfg(test)]
@@ -120,7 +134,13 @@ mod tests {
   }
 
   fn channel(overwrites: Vec<Overwrite>) -> Channel {
-    Channel { id: "C1".to_string(), kind: 0, name: None, parent_id: None, permission_overwrites: overwrites }
+    Channel {
+      id: "C1".to_string(),
+      kind: 0,
+      name: None,
+      parent_id: None,
+      permission_overwrites: overwrites,
+    }
   }
 
   fn overwrite(id: &str, kind: i64, allow: u64, deny: u64) -> Overwrite {
@@ -139,19 +159,24 @@ mod tests {
 
   #[test]
   fn a_role_overwrite_that_allows_view_channel_grants_it_past_a_denying_everyone() {
-    let overwrites = vec![overwrite(GUILD, OVERWRITE_ROLE, 0, VIEW), overwrite("R_OPS", OVERWRITE_ROLE, VIEW, 0)];
+    let overwrites =
+      vec![overwrite(GUILD, OVERWRITE_ROLE, 0, VIEW), overwrite("R_OPS", OVERWRITE_ROLE, VIEW, 0)];
     assert!(can_view(&guild(), &roles(0, 0), &channel(overwrites), OPERATOR, &member()).unwrap());
   }
 
   #[test]
   fn a_member_overwrite_that_denies_view_channel_hides_it_despite_the_role() {
     let overwrites = vec![overwrite(OPERATOR, OVERWRITE_MEMBER, 0, VIEW)];
-    assert!(!can_view(&guild(), &roles(0, VIEW), &channel(overwrites), OPERATOR, &member()).unwrap());
+    assert!(
+      !can_view(&guild(), &roles(0, VIEW), &channel(overwrites), OPERATOR, &member()).unwrap()
+    );
   }
 
   #[test]
   fn administrator_and_the_guild_owner_see_every_channel() {
-    assert!(can_view(&guild(), &roles(0, ADMINISTRATOR), &channel(vec![]), OPERATOR, &member()).unwrap());
+    assert!(
+      can_view(&guild(), &roles(0, ADMINISTRATOR), &channel(vec![]), OPERATOR, &member()).unwrap()
+    );
     let owner = GuildMember { roles: vec![] };
     assert!(can_view(&guild(), &roles(0, 0), &channel(vec![]), OWNER, &owner).unwrap());
   }

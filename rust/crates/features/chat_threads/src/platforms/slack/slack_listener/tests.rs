@@ -48,13 +48,15 @@ async fn keyed_slack_post_sends_metadata_for_lookup() {
 async fn slack_thread_reads_request_all_metadata_and_one_hundred_messages() {
   let home = Home::new();
   let api = FakeApi::start(&[]).await;
-  let adapter = SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client));
+  let adapter =
+    SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client));
   let origin = json!({"channel_id": "C_TEST", "thread_ts": TS});
   let config = home.features.config.get().unwrap();
 
   adapter.read_thread(&origin, &config).await.unwrap();
 
-  let replies = api.calls().into_iter().find(|call| call.1 == "/api/conversations.replies").unwrap().2;
+  let replies =
+    api.calls().into_iter().find(|call| call.1 == "/api/conversations.replies").unwrap().2;
   assert_eq!(replies["include_all_metadata"], "true");
   assert_eq!(replies["limit"], "100");
 }
@@ -67,9 +69,13 @@ async fn allowed_user_creates_session_and_persists_agent_message() {
   let expected_id = summon_session_id("T_TEST", "C_TEST", TS);
   assert_eq!(expected_id, "43570b06-d31a-5613-a2ae-7ba251bdef29");
 
-  let accepted = handle_app_mention(&event, Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap();
+  let accepted =
+    handle_app_mention(&event, Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap();
   assert_eq!(accepted.as_deref(), Some(expected_id.as_str()));
-  wait_until(|| home.launches().len() == 1 && api.calls().iter().any(|call| call.1 == "/api/reactions.add")).await;
+  wait_until(|| {
+    home.launches().len() == 1 && api.calls().iter().any(|call| call.1 == "/api/reactions.add")
+  })
+  .await;
 
   let metadata = home.features.store.get_session(&expected_id).await.unwrap().unwrap();
   assert!(metadata.name.starts_with("Slack #synthetic-room "), "{}", metadata.name);
@@ -88,7 +94,10 @@ async fn allowed_user_creates_session_and_persists_agent_message() {
     .iter()
     .map(charliebot_store::ChatEvent::to_value)
     .collect::<Vec<_>>();
-  let summon = events.iter().find(|event| event.get("slack").is_some()).expect("the Slack mention is persisted");
+  let summon = events
+    .iter()
+    .find(|event| event.get("slack").is_some())
+    .expect("the Slack mention is persisted");
   assert_eq!(summon["content"], SLACK.summon_line);
   assert_eq!(
     summon["slack"],
@@ -99,8 +108,12 @@ async fn allowed_user_creates_session_and_persists_agent_message() {
   assert_eq!(home.launches()[0].0, expected_id);
   assert_eq!(home.launches()[0].1[0]["id"], summon["id"]);
   assert!(api.posts().is_empty());
-  let reactions: Vec<Value> =
-    api.calls().into_iter().filter(|call| call.1 == "/api/reactions.add").map(|call| call.2).collect();
+  let reactions: Vec<Value> = api
+    .calls()
+    .into_iter()
+    .filter(|call| call.1 == "/api/reactions.add")
+    .map(|call| call.2)
+    .collect();
   assert_eq!(reactions, [json!({"channel": "C_TEST", "name": "eyes", "timestamp": TS})]);
   assert_eq!(
     api.calls().iter().filter(|call| call.1 == "/api/conversations.info").count(),
@@ -120,9 +133,18 @@ async fn duplicate_mention_reuses_one_summon_and_ack() {
   let home = Home::new();
   let api = FakeApi::start(&[]).await;
   let event = mention();
-  let first = handle_app_mention(&event, Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap().unwrap();
-  wait_until(|| home.launches().len() == 1 && api.calls().iter().any(|call| call.1 == "/api/reactions.add")).await;
-  let second = handle_app_mention(&event, Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap().unwrap();
+  let first = handle_app_mention(&event, Some(TEAM), &home.handles, Arc::clone(&api.client))
+    .await
+    .unwrap()
+    .unwrap();
+  wait_until(|| {
+    home.launches().len() == 1 && api.calls().iter().any(|call| call.1 == "/api/reactions.add")
+  })
+  .await;
+  let second = handle_app_mention(&event, Some(TEAM), &home.handles, Arc::clone(&api.client))
+    .await
+    .unwrap()
+    .unwrap();
 
   assert_eq!(first, second);
   assert_eq!(home.features.store.list_sessions_readonly(SessionStatus::Active).unwrap().len(), 1,);
@@ -133,9 +155,8 @@ async fn duplicate_mention_reuses_one_summon_and_ack() {
       .load_chat_events_sync(&first)
       .unwrap()
       .iter()
-      .filter(
-        |event| event.get("type").and_then(charliebot_store::compact::CompactValue::as_str) == Some("agent_message")
-      )
+      .filter(|event| event.get("type").and_then(charliebot_store::compact::CompactValue::as_str)
+        == Some("agent_message"))
       .count(),
     1,
   );
@@ -275,7 +296,9 @@ async fn other_mention_in_a_thread_with_the_operator_starts_a_summon_that_record
   let expected_id = summon_session_id("T_TEST", "C_TEST", TS);
 
   let accepted =
-    handle_app_mention(&colleague_mention(), Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap();
+    handle_app_mention(&colleague_mention(), Some(TEAM), &home.handles, Arc::clone(&api.client))
+      .await
+      .unwrap();
 
   assert_eq!(accepted.as_deref(), Some(expected_id.as_str()));
   wait_until(|| home.launches().len() == 1).await;
@@ -287,7 +310,10 @@ async fn other_mention_in_a_thread_with_the_operator_starts_a_summon_that_record
     .iter()
     .map(charliebot_store::ChatEvent::to_value)
     .collect::<Vec<_>>();
-  let summon = events.iter().find(|event| event.get("slack").is_some()).expect("the colleague mention is persisted");
+  let summon = events
+    .iter()
+    .find(|event| event.get("slack").is_some())
+    .expect("the colleague mention is persisted");
   assert_eq!(summon["slack"]["sender_user_id"], COLLEAGUE);
   assert_eq!(summon["slack"]["sender_role"], "other", "intake's verdict is the turn's sender role");
 }
@@ -300,10 +326,20 @@ async fn colleague_mention_in_a_channel_without_the_operator_starts_no_summon() 
   api.set_thread_messages(vec![json!({"ts": TS, "user": COLLEAGUE, "text": "<@U_ALLOWED> help"})]);
 
   let accepted =
-    handle_app_mention(&colleague_mention(), Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap();
+    handle_app_mention(&colleague_mention(), Some(TEAM), &home.handles, Arc::clone(&api.client))
+      .await
+      .unwrap();
 
   assert_eq!(accepted, None);
-  assert!(home.features.store.get_session(&summon_session_id("T_TEST", "C_TEST", TS)).await.unwrap().is_none());
+  assert!(
+    home
+      .features
+      .store
+      .get_session(&summon_session_id("T_TEST", "C_TEST", TS))
+      .await
+      .unwrap()
+      .is_none()
+  );
   assert!(home.launches().is_empty());
 }
 
@@ -314,14 +350,26 @@ async fn a_failed_colleague_summon_admission_sends_one_owner_dm_and_starts_no_su
   api.set_members_error(json!({"ok": false, "error": "missing_scope", "needed": "mpim:read"}));
 
   let accepted =
-    handle_app_mention(&colleague_mention(), Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap();
+    handle_app_mention(&colleague_mention(), Some(TEAM), &home.handles, Arc::clone(&api.client))
+      .await
+      .unwrap();
 
   assert_eq!(accepted, None);
-  assert!(home.features.store.get_session(&summon_session_id("T_TEST", "C_TEST", TS)).await.unwrap().is_none());
+  assert!(
+    home
+      .features
+      .store
+      .get_session(&summon_session_id("T_TEST", "C_TEST", TS))
+      .await
+      .unwrap()
+      .is_none()
+  );
   assert!(home.launches().is_empty());
   let dms = home.owner_dms();
   assert_eq!(dms.len(), 1, "one owner DM reports the failed admission: {dms:?}");
-  for expected in ["colleague message admission", "C_TEST", TS, COLLEAGUE, "missing_scope", "mpim:read"] {
+  for expected in
+    ["colleague message admission", "C_TEST", TS, COLLEAGUE, "missing_scope", "mpim:read"]
+  {
     assert!(dms[0].contains(expected), "owner DM lacks {expected}: {}", dms[0]);
   }
 }
@@ -359,12 +407,23 @@ async fn unhandled_event_drops_with_no_side_effects() {
   ] {
     let home = Home::new();
     let api = FakeApi::start(&[]).await;
-    assert_eq!(handle_app_mention(&event, Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap(), None);
+    assert_eq!(
+      handle_app_mention(&event, Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap(),
+      None
+    );
     // An other person's mention reads the channel's members before it is dropped; a plain message reads nothing.
     if event["type"] == "message" {
       assert!(api.calls().is_empty());
     }
-    assert!(home.features.store.get_session(&summon_session_id("T_TEST", "C_TEST", TS)).await.unwrap().is_none());
+    assert!(
+      home
+        .features
+        .store
+        .get_session(&summon_session_id("T_TEST", "C_TEST", TS))
+        .await
+        .unwrap()
+        .is_none()
+    );
   }
 }
 
@@ -382,9 +441,12 @@ async fn remove_reaction_treats_no_reaction_as_success() {
 async fn a_thread_message_arms_the_follow_trigger() {
   let home = Home::new();
   let api = FakeApi::start(&[]).await;
-  let cases = [(TS, None, "1700000000.000200"), ("1700000000.000150", Some(TS), "1700000000.000250")];
+  let cases =
+    [(TS, None, "1700000000.000200"), ("1700000000.000150", Some(TS), "1700000000.000250")];
   for (thread_ts, read_point, message_ts) in cases {
-    api.set_thread_messages(vec![json!({"user": "U_ALLOWED", "ts": message_ts, "text": "follow up"})]);
+    api.set_thread_messages(vec![
+      json!({"user": "U_ALLOWED", "ts": message_ts, "text": "follow up"}),
+    ]);
     let session_id = summon_session_id("T_TEST", "C_TEST", thread_ts);
     home.thread_session(&session_id, thread_ts).await;
     if let Some(read_point) = read_point {
@@ -399,7 +461,9 @@ async fn a_thread_message_arms_the_follow_trigger() {
     });
 
     let armed =
-      listener_intake::handle_message(&event, Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap();
+      listener_intake::handle_message(&event, Some(TEAM), &home.handles, Arc::clone(&api.client))
+        .await
+        .unwrap();
 
     assert_eq!(armed.as_deref(), Some(session_id.as_str()));
     let triggers = home.handles.triggers.clone();
@@ -418,7 +482,8 @@ async fn read_thread_over_the_real_client_returns_every_message_with_its_author(
     json!({"type": "message", "subtype": "bot_message", "bot_id": "B_TEST", "ts": "1700000000.000300", "text": "bot"}),
     json!({"type": "message", "user": "U_OTHER", "ts": "1700000000.000400", "text": "lurker"}),
   ]);
-  let adapter = SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client));
+  let adapter =
+    SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client));
   let config = home.features.config.get().unwrap();
   let origin = json!({"team_id": "T_TEST", "channel_id": "C_TEST", "thread_ts": TS});
   let messages = adapter.read_thread(&origin, &config).await.unwrap();
@@ -454,7 +519,10 @@ async fn read_thread_over_the_real_client_returns_every_message_with_its_author(
   );
   let call = api.calls().into_iter().find(|call| call.1 == "/api/conversations.replies").unwrap();
   assert_eq!(call.0, "GET");
-  assert_eq!(call.2, json!({"channel": "C_TEST", "ts": TS, "include_all_metadata": "true", "limit": "100"}));
+  assert_eq!(
+    call.2,
+    json!({"channel": "C_TEST", "ts": TS, "include_all_metadata": "true", "limit": "100"})
+  );
 }
 
 #[tokio::test]
@@ -487,7 +555,9 @@ async fn thread_message_guard_chain_drops() {
       "ts": "1700000000.000040"}),
   ] {
     let landed =
-      listener_intake::handle_message(&event, Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap();
+      listener_intake::handle_message(&event, Some(TEAM), &home.handles, Arc::clone(&api.client))
+        .await
+        .unwrap();
     assert_eq!(landed, None);
   }
   let triggers = home.handles.triggers.clone();
@@ -511,18 +581,32 @@ async fn reply_gate_refuses_the_stale_thread_and_records_only_the_refusal() {
 
   let adapter: Arc<dyn ThreadAdapter> =
     Arc::new(SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client)));
-  let error = thread_entry::post_reply_to_thread(&adapter, &home.handles, &session.id, "reply", None, None, None)
-    .await
-    .unwrap_err();
+  let error = thread_entry::post_reply_to_thread(
+    &adapter,
+    &home.handles,
+    &session.id,
+    "reply",
+    None,
+    None,
+    None,
+  )
+  .await
+  .unwrap_err();
 
   assert_eq!(error.status, StatusCode::PRECONDITION_FAILED);
-  let ThreadDetail::Structured(detail) = error.detail else { panic!("stale thread has a structured refusal") };
+  let ThreadDetail::Structured(detail) = error.detail else {
+    panic!("stale thread has a structured refusal")
+  };
   assert_eq!(detail["error"], "stale_thread");
   assert_eq!(detail["read_point_ts"], "1700000000.000050");
   assert_eq!(detail["new_messages"][0]["ts"], "1700000000.000110");
   assert!(api.posts().is_empty());
   let events_after = home.features.store.load_chat_events_sync(&session.id).unwrap();
-  assert_eq!(events_after.len(), events_before.len() + 1, "the refusal is the session's one new record");
+  assert_eq!(
+    events_after.len(),
+    events_before.len() + 1,
+    "the refusal is the session's one new record"
+  );
   assert_eq!(events_after.last().unwrap()["type"], charliebot_core::event_types::ASSISTANT_ERROR);
 }
 
@@ -538,14 +622,16 @@ async fn operator_summons_in_an_outsiders_thread_and_the_reply_posts() {
     json!({"user": "U_OUTSIDER", "ts": root, "text": "question from another person"}),
     json!({"user": "U_ALLOWED", "ts": summon, "text": "<@U_BOT> answer this"}),
   ]);
-  let mention =
-    json!({"type": "app_mention", "user": "U_ALLOWED", "channel": "C_TEST", "ts": summon, "thread_ts": root});
+  let mention = json!({"type": "app_mention", "user": "U_ALLOWED", "channel": "C_TEST", "ts": summon, "thread_ts": root});
 
   let session_id = handle_app_mention(&mention, Some(TEAM), &home.handles, Arc::clone(&api.client))
     .await
     .unwrap()
     .expect("the operator's mention summons the session");
-  wait_until(|| home.launches().len() == 1 && api.calls().iter().any(|call| call.1 == "/api/reactions.add")).await;
+  wait_until(|| {
+    home.launches().len() == 1 && api.calls().iter().any(|call| call.1 == "/api/reactions.add")
+  })
+  .await;
   let events = home
     .features
     .store
@@ -554,16 +640,25 @@ async fn operator_summons_in_an_outsiders_thread_and_the_reply_posts() {
     .iter()
     .map(charliebot_store::ChatEvent::to_value)
     .collect::<Vec<_>>();
-  let summon_event = events.iter().find(|event| event.get("slack").is_some()).expect("the mention is persisted");
+  let summon_event =
+    events.iter().find(|event| event.get("slack").is_some()).expect("the mention is persisted");
   let summon_id = summon_event["id"].as_str().expect("a stored event carries its id");
   let started = summon_event["timestamp"].as_str().expect("a stored event carries its timestamp");
   home.launch_run(&session_id, "summon-run", &[summon_id], started);
 
   let adapter: Arc<dyn ThreadAdapter> =
     Arc::new(SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client)));
-  crate::thread_entry::post_reply_to_thread(&adapter, &home.handles, &session_id, "the answer", None, None, None)
-    .await
-    .expect("the reply to the operator's summon posts");
+  crate::thread_entry::post_reply_to_thread(
+    &adapter,
+    &home.handles,
+    &session_id,
+    "the answer",
+    None,
+    None,
+    None,
+  )
+  .await
+  .expect("the reply to the operator's summon posts");
 
   assert_eq!(api.posts().len(), 1);
   assert_eq!(api.posts()[0]["thread_ts"], root);
@@ -604,11 +699,14 @@ async fn a_listed_mention_without_an_envelope_team_sends_one_owner_dm_and_starts
   let home = Home::new();
   let api = FakeApi::start(&[]).await;
 
-  let error = handle_app_mention(&mention(), None, &home.handles, Arc::clone(&api.client)).await.unwrap_err();
+  let error =
+    handle_app_mention(&mention(), None, &home.handles, Arc::clone(&api.client)).await.unwrap_err();
   assert_eq!(error.to_string(), "Slack event envelope has no team_id");
   let dms = home.owner_dms();
   assert_eq!(dms.len(), 1, "{dms:?}");
-  for expected in ["app_mention handler", "C_TEST", TS, "U_ALLOWED", "Slack event envelope has no team_id"] {
+  for expected in
+    ["app_mention handler", "C_TEST", TS, "U_ALLOWED", "Slack event envelope has no team_id"]
+  {
     assert!(dms[0].contains(expected), "{}", dms[0]);
   }
   assert!(home.launches().is_empty());
@@ -619,7 +717,8 @@ async fn a_colleague_mention_without_an_envelope_team_sends_one_owner_dm() {
   let home = Home::new();
   let api = FakeApi::start(&[]).await;
 
-  let result = handle_app_mention(&colleague_mention(), None, &home.handles, Arc::clone(&api.client)).await;
+  let result =
+    handle_app_mention(&colleague_mention(), None, &home.handles, Arc::clone(&api.client)).await;
   assert!(result.is_err());
   let dms = home.owner_dms();
   assert_eq!(dms.len(), 1, "{dms:?}");
@@ -634,7 +733,8 @@ async fn an_unlisted_mention_without_an_envelope_team_is_refused_with_one_owner_
   let api = FakeApi::start(&[]).await;
   let event = json!({"type": "app_mention", "user": "U_STRANGER", "channel": "C_TEST", "ts": TS});
 
-  let error = handle_app_mention(&event, None, &home.handles, Arc::clone(&api.client)).await.unwrap_err();
+  let error =
+    handle_app_mention(&event, None, &home.handles, Arc::clone(&api.client)).await.unwrap_err();
   assert_eq!(error.to_string(), "Slack event envelope has no team_id");
   let dms = home.owner_dms();
   assert_eq!(dms.len(), 1, "{dms:?}");
@@ -645,8 +745,11 @@ async fn an_unlisted_mention_without_an_envelope_team_is_refused_with_one_owner_
 async fn listener_cancel_skips_the_close_wait() {
   let home = Home::new();
   let api = FakeApi::start(&[SocketPlan::Hold]).await;
-  let task =
-    tokio::spawn(run_listener_loop(Arc::clone(&home.handles), Arc::clone(&api.client), ws_client::Settings::default()));
+  let task = tokio::spawn(run_listener_loop(
+    Arc::clone(&home.handles),
+    Arc::clone(&api.client),
+    ws_client::Settings::default(),
+  ));
   api.wait_for_sockets(1).await;
 
   let started = Instant::now();

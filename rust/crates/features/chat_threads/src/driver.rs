@@ -37,7 +37,10 @@ pub trait ChannelDriver: Send + Sync + 'static {
 
   /// The contract part a manager turn of `meta`'s session reads, or None when the session does not answer in this
   /// platform's thread. A stored origin that does not parse fails.
-  fn contract_part(meta: &SessionMetadata, cfg: &CharlieBotConfig) -> anyhow::Result<Option<String>>;
+  fn contract_part(
+    meta: &SessionMetadata,
+    cfg: &CharlieBotConfig,
+  ) -> anyhow::Result<Option<String>>;
 
   /// The platform's thread adapter over the features, built where a hook needs one.
   fn adapter(handles: &Arc<Handles>) -> Arc<dyn ThreadAdapter>;
@@ -49,7 +52,10 @@ pub trait ChannelDriver: Send + Sync + 'static {
   ) -> BoxFuture<'a, Option<anyhow::Result<ResolvedPlace>>>;
 
   /// Catches the session's listened places of this platform up after the session was reopened from archive.
-  fn session_reopened<'a>(handles: Arc<Handles>, session_id: &'a str) -> BoxFuture<'a, anyhow::Result<()>>;
+  fn session_reopened<'a>(
+    handles: Arc<Handles>,
+    session_id: &'a str,
+  ) -> BoxFuture<'a, anyhow::Result<()>>;
 
   /// Whether `sender`, a platform user id, is the operator's account on this platform.
   fn is_operator(features: &FeatureContext, sender: &str) -> anyhow::Result<bool>;

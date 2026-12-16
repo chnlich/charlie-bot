@@ -19,7 +19,8 @@ const LATER_TS: &str = "1700000000.000200";
 
 /// A message event in the followed thread `TS` from `user`, with the subtype Slack puts on it when there is one.
 fn thread_event(subtype: Option<&str>, user: &str, ts: &str) -> Value {
-  let mut event = json!({"type": "message", "channel": "C_TEST", "user": user, "thread_ts": TS, "ts": ts});
+  let mut event =
+    json!({"type": "message", "channel": "C_TEST", "user": user, "thread_ts": TS, "ts": ts});
   if let Some(subtype) = subtype {
     event["subtype"] = json!(subtype);
   }
@@ -36,12 +37,14 @@ async fn operator_reply_shapes_arm_the_follow_like_a_plain_reply() {
     let home = Home::new();
     let api = FakeApi::start(&[]).await;
     // The follow reads the thread above its read point, so the reply is in the thread.
-    api.set_thread_messages(vec![json!({"user": "U_ALLOWED", "ts": LATER_TS, "text": "follow up"})]);
+    api
+      .set_thread_messages(vec![json!({"user": "U_ALLOWED", "ts": LATER_TS, "text": "follow up"})]);
     let session_id = summon_session_id("T_TEST", "C_TEST", TS);
     home.thread_session(&session_id, TS).await;
 
     let event = thread_event(subtype, "U_ALLOWED", LATER_TS);
-    let armed = handle_message(&event, Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap();
+    let armed =
+      handle_message(&event, Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap();
 
     assert_eq!(armed.as_deref(), Some(session_id.as_str()), "reply shape {subtype:?}");
     let triggers = home.handles.triggers.clone();
@@ -62,7 +65,8 @@ async fn read_thread_returns_file_broadcast_and_bot_replies_in_order() {
     json!({"type": "message", "subtype": "message_changed", "user": "U_ALLOWED", "ts": "1700000000.000500", "text": "edit"}),
     json!({"type": "message", "subtype": "message_deleted", "user": "U_ALLOWED", "ts": "1700000000.000600", "text": "deleted"}),
   ]);
-  let adapter = SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client));
+  let adapter =
+    SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client));
   let config = home.features.config.get().unwrap();
   let origin = json!({"team_id": "T_TEST", "channel_id": "C_TEST", "thread_ts": TS});
 

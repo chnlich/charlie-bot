@@ -67,10 +67,19 @@ fn recent_millis(offset: u64) -> String {
 
 /// A group message's fields as Feishu's event carries them. It is a topic's reply when `topic` names its root and thread,
 /// and it `@`s the bot when `at_bot` is set.
-fn message(message_id: &str, create_time: &str, topic: Option<(&str, &str)>, text: &str, at_bot: bool) -> Value {
+fn message(
+  message_id: &str,
+  create_time: &str,
+  topic: Option<(&str, &str)>,
+  text: &str,
+  at_bot: bool,
+) -> Value {
   let content = if at_bot { format!("@_user_1 {text}") } else { text.to_string() };
-  let mentions =
-    if at_bot { json!([{"key": "@_user_1", "id": {"open_id": BOT_OPEN}, "name": "CharlieBot"}]) } else { json!([]) };
+  let mentions = if at_bot {
+    json!([{"key": "@_user_1", "id": {"open_id": BOT_OPEN}, "name": "CharlieBot"}])
+  } else {
+    json!([])
+  };
   let mut message = json!({
     "message_id": message_id,
     "chat_id": CHAT,
@@ -111,7 +120,8 @@ fn app(message: Value) -> Value {
 
 /// The Open API client the listener reads through, on the stub's base.
 fn client(stub: &Stub) -> FeishuClient {
-  let http = http_client::client(&http_client::Settings::from_env()).expect("the HTTP client builds");
+  let http =
+    http_client::client(&http_client::Settings::from_env()).expect("the HTTP client builds");
   FeishuClient::new(http, stub.base_url.clone(), "cli_acceptance", "synthetic-secret")
 }
 
@@ -122,7 +132,9 @@ async fn route(home: &Home, stub: &Stub, payload: &Value) -> Option<String> {
     Bot::new(Arc::clone(&home.handles), stub.base_url.clone()),
     client(stub),
   ));
-  route_inbound(&adapter, &home.handles, &client(stub), &BTreeMap::new(), inbound).await.expect("the event routes")
+  route_inbound(&adapter, &home.handles, &client(stub), &BTreeMap::new(), inbound)
+    .await
+    .expect("the event routes")
 }
 
 /// A stub that answers every Open API call with an empty success.
@@ -133,7 +145,9 @@ async fn empty_stub() -> Stub {
 /// Writes the listener file of the whole group for `session_id`, with its top-level read point when given.
 async fn listen_group(home: &Home, session_id: &str, read_point: Option<&str>) {
   home.plain_session(session_id).await;
-  home.listen(&FEISHU, GROUP_KEY, session_id, "Feishu release room", read_points("", read_point)).await;
+  home
+    .listen(&FEISHU, GROUP_KEY, session_id, "Feishu release room", read_points("", read_point))
+    .await;
 }
 
 /// Writes the listener file of the topic `root` for `session_id`, with its read point when given, as an attach writes it.
@@ -150,8 +164,12 @@ async fn group_and_manual_topic_listeners_get_the_full_reply_contract() {
   listen_group(&home, "s-group", None).await;
   listen_topic(&home, "s-topic", OLD_ROOT, None).await;
   let config = home.features.config.get().expect("the config loads");
-  let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("the crate is under the checkout");
-  let repo = RepoRoot::new(Some(repo_root.to_path_buf().into_os_string())).expect("the checkout root is valid");
+  let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+    .ancestors()
+    .nth(4)
+    .expect("the crate is under the checkout");
+  let repo = RepoRoot::new(Some(repo_root.to_path_buf().into_os_string()))
+    .expect("the checkout root is valid");
   let turn = ChannelTurn::<FeishuDriver>::new(Late::default());
 
   let group = SessionMetadata::new("s-group", "Feishu release room", TaskProfile::Manager);
@@ -161,16 +179,36 @@ async fn group_and_manual_topic_listeners_get_the_full_reply_contract() {
   assert_eq!(group_segments.len(), 1);
   assert!(group_segments[0].text.contains(&format!("chat `{CHAT}`")));
   assert!(group_segments[0].text.contains("--thread <MESSAGE_ID>"));
-  assert!(group_segments[0].sources.iter().any(|source| source.source_ref == "prompts/feishu_reply_scope.md"));
-  assert!(group_segments[0].sources.iter().any(|source| source.source_ref == "prompts/thread_reply_format.md"));
+  assert!(
+    group_segments[0]
+      .sources
+      .iter()
+      .any(|source| source.source_ref == "prompts/feishu_reply_scope.md")
+  );
+  assert!(
+    group_segments[0]
+      .sources
+      .iter()
+      .any(|source| source.source_ref == "prompts/thread_reply_format.md")
+  );
 
   let topic = SessionMetadata::new("s-topic", "Feishu topic", TaskProfile::Manager);
   let topic_segments = turn
     .instruction_segments(&topic, "manager_turn", &config, &repo)
     .expect("the manual topic listener contract builds");
   assert_eq!(topic_segments.len(), 1);
-  assert!(topic_segments[0].sources.iter().any(|source| source.source_ref == "prompts/feishu_reply_scope.md"));
-  assert!(topic_segments[0].sources.iter().any(|source| source.source_ref == "prompts/thread_reply_format.md"));
+  assert!(
+    topic_segments[0]
+      .sources
+      .iter()
+      .any(|source| source.source_ref == "prompts/feishu_reply_scope.md")
+  );
+  assert!(
+    topic_segments[0]
+      .sources
+      .iter()
+      .any(|source| source.source_ref == "prompts/thread_reply_format.md")
+  );
 }
 
 /// One topic message in the Open API's `thread_messages` shape: its id, its create time, its topic thread and its text.
@@ -182,7 +220,8 @@ async fn store_taken_root(home: &Home, session_id: &str) {
     "content": "summon",
     "feishu": {"chat_id": CHAT, "root_id": ROOT, "message_id": "1700000000000-om_synthetic_root", "sender_user_id": MEMBER},
   });
-  crate::test_support::store_claimed_summon(home.features.as_ref(), session_id, root, "root-run").await;
+  crate::test_support::store_claimed_summon(home.features.as_ref(), session_id, root, "root-run")
+    .await;
 }
 
 /// A top-level root message from a member, as the root read returns it before any reply creates its thread.
@@ -263,7 +302,8 @@ async fn a_group_listener_replies_in_the_named_message_thread_without_a_session_
     .uri("/api/internal/feishu/reply")
     .header(header::CONTENT_TYPE, "application/json")
     .body(Body::from(
-      json!({"session_id": "s-group-reply", "text": "the answer", "thread": "om_synthetic_root"}).to_string(),
+      json!({"session_id": "s-group-reply", "text": "the answer", "thread": "om_synthetic_root"})
+        .to_string(),
     ))
     .expect("the request builds");
 
@@ -275,7 +315,8 @@ async fn a_group_listener_replies_in_the_named_message_thread_without_a_session_
   assert_eq!(status, StatusCode::OK, "{body}");
   let requests = stub.requests.lock().expect("the request log is not poisoned");
   assert!(requests.iter().any(|request| {
-    request.method == "POST" && request.target == "/open-apis/im/v1/messages/om_synthetic_root/reply"
+    request.method == "POST"
+      && request.target == "/open-apis/im/v1/messages/om_synthetic_root/reply"
   }));
 }
 
@@ -285,14 +326,18 @@ async fn a_group_listener_reply_leaves_another_session_origin_unchanged() {
   let session_id = "s-group-reply-with-origin";
   listen_group(&home, session_id, None).await;
   store_taken_root(&home, session_id).await;
-  let origin = json!({"tenant_key": TENANT, "chat_id": "oc_original_room", "root_id": "om_original_root"});
+  let origin =
+    json!({"tenant_key": TENANT, "chat_id": "oc_original_room", "root_id": "om_original_root"});
   home
     .features
     .store
     .update_slot_fields_at(
       session_id,
       FEISHU.name,
-      Map::from_iter([(crate::platforms::feishu::metadata::FEISHU_ORIGIN.to_string(), origin.clone())]),
+      Map::from_iter([(
+        crate::platforms::feishu::metadata::FEISHU_ORIGIN.to_string(),
+        origin.clone(),
+      )]),
       UtcDateTime::now(),
     )
     .await
@@ -322,14 +367,20 @@ async fn a_group_listener_reply_leaves_another_session_origin_unchanged() {
     .uri("/api/internal/feishu/reply")
     .header(header::CONTENT_TYPE, "application/json")
     .body(Body::from(
-      json!({"session_id": session_id, "text": "the answer", "thread": "om_synthetic_root"}).to_string(),
+      json!({"session_id": session_id, "text": "the answer", "thread": "om_synthetic_root"})
+        .to_string(),
     ))
     .expect("the request builds");
 
   let response = router.oneshot(request).await.expect("the router answers");
   assert_eq!(response.status(), StatusCode::OK);
-  let session =
-    home.features.store.get_session(session_id).await.expect("the session reads").expect("the session exists");
+  let session = home
+    .features
+    .store
+    .get_session(session_id)
+    .await
+    .expect("the session reads")
+    .expect("the session exists");
 
   assert_eq!(session.extra(crate::platforms::feishu::metadata::FEISHU_ORIGIN), Some(&origin));
   assert!(
@@ -348,10 +399,15 @@ async fn a_listened_place_skips_its_sessions_own_posts_and_takes_another_session
   let stub = empty_stub().await;
   listen_group(&home, "s-group", None).await;
   // A post's id is recorded once it is sent, and the echo names it.
-  own_post::record_post(&home.features, &FEISHU, "om_synthetic_own", "s-group").await.expect("the own post records");
-  own_post::record_post(&home.features, &FEISHU, "om_synthetic_other", "s-other").await.expect("the post records");
+  own_post::record_post(&home.features, &FEISHU, "om_synthetic_own", "s-group")
+    .await
+    .expect("the own post records");
+  own_post::record_post(&home.features, &FEISHU, "om_synthetic_other", "s-other")
+    .await
+    .expect("the post records");
   let own = app(message("om_synthetic_own", &recent_millis(1), None, "my own reply", false));
-  let other = app(message("om_synthetic_other", &recent_millis(2), None, "another session's post", false));
+  let other =
+    app(message("om_synthetic_other", &recent_millis(2), None, "another session's post", false));
 
   assert_eq!(route(&home, &stub, &own).await, None, "the session's own post never wakes it");
   assert_eq!(route(&home, &stub, &other).await.as_deref(), Some("s-group"));
@@ -366,10 +422,19 @@ async fn an_at_in_a_listened_group_lands_in_the_listener_and_opens_no_session() 
   let stub = empty_stub().await;
   listen_group(&home, "s-group", None).await;
   let sessions_before = home.features.store.load_session_metas(None).unwrap().len();
-  let mention = person(MEMBER, message("om_synthetic_at", &recent_millis(10), None, "please answer", true));
+  let mention =
+    person(MEMBER, message("om_synthetic_at", &recent_millis(10), None, "please answer", true));
 
-  assert_eq!(route(&home, &stub, &mention).await.as_deref(), Some("s-group"), "the listening session answers the @");
-  assert_eq!(home.features.store.load_session_metas(None).unwrap().len(), sessions_before, "no session opens");
+  assert_eq!(
+    route(&home, &stub, &mention).await.as_deref(),
+    Some("s-group"),
+    "the listening session answers the @"
+  );
+  assert_eq!(
+    home.features.store.load_session_metas(None).unwrap().len(),
+    sessions_before,
+    "no session opens"
+  );
   assert!(home.stored("s-group").contains("please answer"), "the @ lands in the listener");
   // The stored @ is a summons: its mention key and the sender's role travel with it. MEMBER is not an allowed user, so
   // the group member's @ is another person's summons.
@@ -384,7 +449,9 @@ async fn a_topic_listener_backfills_at_connect_only_when_its_newest_message_is_i
   let stub = serve(move |request| {
     // A topic's root names its thread (`GET .../messages/{root}`); the thread's messages are listed by thread id.
     let root_answer = |root: &str, thread: &str| {
-      Answer::json(json!({"code": 0, "data": {"items": [{"message_id": root, "thread_id": thread}]}}))
+      Answer::json(
+        json!({"code": 0, "data": {"items": [{"message_id": root, "thread_id": thread}]}}),
+      )
     };
     if request.target.contains(&format!("/messages/{RECENT_ROOT}")) {
       root_answer(RECENT_ROOT, RECENT_THREAD)
@@ -409,7 +476,10 @@ async fn a_topic_listener_backfills_at_connect_only_when_its_newest_message_is_i
 
   assert_eq!(landed, 1, "only the topic whose newest message is in the window lands");
   assert!(home.stored("s-recent").contains("recent reply"), "the recent topic is backfilled");
-  assert!(!home.stored("s-old").contains("old reply"), "a topic older than the window is not backfilled");
+  assert!(
+    !home.stored("s-old").contains("old reply"),
+    "a topic older than the window is not backfilled"
+  );
 }
 
 #[tokio::test]
@@ -418,12 +488,22 @@ async fn a_batch_of_topic_messages_arms_one_wake_and_an_own_post_arms_none() {
   let stub = empty_stub().await;
   listen_topic(&home, "s-batch", ROOT, Some(OLD_COMPOSITE)).await;
   listen_topic(&home, "s-quiet", OLD_ROOT, Some(OLD_COMPOSITE)).await;
-  own_post::record_post(&home.features, &FEISHU, "om_synthetic_quiet_own", "s-quiet").await.expect("the post records");
+  own_post::record_post(&home.features, &FEISHU, "om_synthetic_quiet_own", "s-quiet")
+    .await
+    .expect("the post records");
 
   for offset in [20, 21, 22] {
     let id = format!("om_synthetic_batch_{offset}");
-    let payload =
-      person(MEMBER, message(&id, &recent_millis(offset), Some((ROOT, TOPIC_THREAD)), "a colleague's message", false));
+    let payload = person(
+      MEMBER,
+      message(
+        &id,
+        &recent_millis(offset),
+        Some((ROOT, TOPIC_THREAD)),
+        "a colleague's message",
+        false,
+      ),
+    );
     assert_eq!(route(&home, &stub, &payload).await.as_deref(), Some("s-batch"));
   }
   let own = app(message(
@@ -444,12 +524,21 @@ async fn a_bot_post_in_a_topic_no_person_wrote_in_stores_its_marker_and_is_a_ful
   let home = Home::new();
   let stub = empty_stub().await;
   listen_topic(&home, "s-alert", ROOT, Some(OLD_COMPOSITE)).await;
-  let post = app(message("om_synthetic_alert", &recent_millis(1), Some((ROOT, TOPIC_THREAD)), "alert fired", false));
+  let post = app(message(
+    "om_synthetic_alert",
+    &recent_millis(1),
+    Some((ROOT, TOPIC_THREAD)),
+    "alert fired",
+    false,
+  ));
 
   assert_eq!(route(&home, &stub, &post).await.as_deref(), Some("s-alert"));
 
   let stored_post = home.stored_event("s-alert", "alert fired");
-  assert_eq!(stored_post[FEISHU.name]["bot_id"], ALERT_APP, "the arrival stores the bot marker: {stored_post}");
+  assert_eq!(
+    stored_post[FEISHU.name]["bot_id"], ALERT_APP,
+    "the arrival stores the bot marker: {stored_post}"
+  );
   let input_id = stored_post["id"].as_str().expect("the stored post has an id");
   home.receive_input("s-alert", "run-alert", input_id);
   assert!(
@@ -465,10 +554,22 @@ async fn a_bot_post_in_a_topic_a_colleague_wrote_in_stays_a_full_turn() {
   listen_topic(&home, "s-colleague", ROOT, Some(OLD_COMPOSITE)).await;
   let note = person(
     COLLEAGUE,
-    message("om_synthetic_note", &recent_millis(1), Some((ROOT, TOPIC_THREAD)), "a colleague's note", false),
+    message(
+      "om_synthetic_note",
+      &recent_millis(1),
+      Some((ROOT, TOPIC_THREAD)),
+      "a colleague's note",
+      false,
+    ),
   );
   assert_eq!(route(&home, &stub, &note).await.as_deref(), Some("s-colleague"));
-  let post = app(message("om_synthetic_alert", &recent_millis(2), Some((ROOT, TOPIC_THREAD)), "alert fired", false));
+  let post = app(message(
+    "om_synthetic_alert",
+    &recent_millis(2),
+    Some((ROOT, TOPIC_THREAD)),
+    "alert fired",
+    false,
+  ));
   assert_eq!(route(&home, &stub, &post).await.as_deref(), Some("s-colleague"));
 
   let stored_post = home.stored_event("s-colleague", "alert fired");
@@ -493,17 +594,29 @@ async fn a_feishu_link_attaches_its_group_and_a_malformed_link_is_refused_by_nam
   let home = Home::with_api(&stub);
   home.plain_session("s-attach").await;
 
-  attach(&home.handles, "s-attach", &format!("https://ws.feishu.cn/messenger/?openChatId={CHAT}"), None, false)
-    .await
-    .expect("the group link attaches");
+  attach(
+    &home.handles,
+    "s-attach",
+    &format!("https://ws.feishu.cn/messenger/?openChatId={CHAT}"),
+    None,
+    false,
+  )
+  .await
+  .expect("the group link attaches");
   let file_root = home_of(&home.features).expect("the home resolves");
-  let file = listener_files::read_listener(&file_root, FEISHU.name, GROUP_KEY).expect("the listener file reads");
+  let file = listener_files::read_listener(&file_root, FEISHU.name, GROUP_KEY)
+    .expect("the listener file reads");
   assert_eq!(file.expect("the group's listener file exists").session_id, "s-attach");
 
-  let refused =
-    attach(&home.handles, "s-attach", "https://ws.feishu.cn/messenger/?openChatId=xx_synthetic", None, false)
-      .await
-      .expect_err("a malformed link is refused");
+  let refused = attach(
+    &home.handles,
+    "s-attach",
+    "https://ws.feishu.cn/messenger/?openChatId=xx_synthetic",
+    None,
+    false,
+  )
+  .await
+  .expect_err("a malformed link is refused");
   assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
   assert!(refused.to_string().contains("the Feishu link names no chat"), "{refused}");
 }
@@ -515,7 +628,10 @@ async fn a_stored_topic_message_is_found_under_the_feishu_thread_key() {
   listen_topic(&home, "s-key", ROOT, Some(OLD_COMPOSITE)).await;
   let id = "om_synthetic_key";
   let create_time = recent_millis(40);
-  let payload = person(MEMBER, message(id, &create_time, Some((ROOT, TOPIC_THREAD)), "a stored topic reply", false));
+  let payload = person(
+    MEMBER,
+    message(id, &create_time, Some((ROOT, TOPIC_THREAD)), "a stored topic reply", false),
+  );
   assert_eq!(route(&home, &stub, &payload).await.as_deref(), Some("s-key"));
 
   // The stored block names the topic by `root_id`, the key the Feishu listener reads the thread by. Its message id is
@@ -537,10 +653,15 @@ async fn a_message_from_a_sender_of_unknown_type_in_a_listened_group_logs_its_re
     message("om_synthetic_anonymous", &recent_millis(1), None, "from an unknown sender", false),
   );
 
-  crate::platforms::feishu::listener_intake::log_unknown_sender(&home.features, &payload).expect("the refusal logs");
+  crate::platforms::feishu::listener_intake::log_unknown_sender(&home.features, &payload)
+    .expect("the refusal logs");
 
-  let lines: Vec<String> =
-    capture.text().lines().filter(|line| line.contains("feishu_intake_decision")).map(str::to_string).collect();
+  let lines: Vec<String> = capture
+    .text()
+    .lines()
+    .filter(|line| line.contains("feishu_intake_decision"))
+    .map(str::to_string)
+    .collect();
   assert_eq!(lines.len(), 1, "one line per refused message: {lines:?}");
   let line = &lines[0];
   assert!(line.contains("INFO"), "{line}");

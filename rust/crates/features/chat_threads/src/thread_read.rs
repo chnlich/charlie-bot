@@ -75,7 +75,8 @@ impl<M> ThreadRead<'_, M> {
       (None, None) => self.messages.len().saturating_sub(self.limit),
     };
     let last = first + self.limit.min(self.messages.len() - first);
-    let unread_in_window = self.messages[first..last].iter().filter(|message| unread(message)).count();
+    let unread_in_window =
+      self.messages[first..last].iter().filter(|message| unread(message)).count();
     (first, last, self.unread_ids.len() - unread_in_window)
   }
 }
@@ -116,7 +117,8 @@ where
   let mut read_point = json!(read.read_point);
   if !unread_in_window.is_empty() {
     let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
-    let ack = ack_messages(&dyn_adapter, handles, session_id, Some(thread), &unread_in_window).await?;
+    let ack =
+      ack_messages(&dyn_adapter, handles, session_id, Some(thread), &unread_in_window).await?;
     read_point = ack[adapter.platform().read_point_key().as_str()].clone();
   }
   Ok(ReadWindow { first, last, more_unread, read_point })
@@ -136,12 +138,22 @@ mod tests {
     names.iter().map(|name| name.to_string()).collect()
   }
 
-  fn bounds(message_names: &[&'static str], unread: &[&str], pending: &[&str], limit: usize) -> (usize, usize, usize) {
+  fn bounds(
+    message_names: &[&'static str],
+    unread: &[&str],
+    pending: &[&str],
+    limit: usize,
+  ) -> (usize, usize, usize) {
     let messages: Vec<Message> = message_names.iter().map(|id| Message { id }).collect();
     let unread_ids = ids(unread);
     let pending_ids = ids(pending);
-    let read =
-      ThreadRead { messages: &messages, unread_ids: &unread_ids, pending: &pending_ids, read_point: None, limit };
+    let read = ThreadRead {
+      messages: &messages,
+      unread_ids: &unread_ids,
+      pending: &pending_ids,
+      read_point: None,
+      limit,
+    };
     read.bounds(|message| message.id)
   }
 
@@ -174,8 +186,13 @@ mod tests {
     let mut windows = Vec::new();
     let mut more_unread = Vec::new();
     for _ in 0..message_names.len() {
-      let read =
-        ThreadRead { messages: &messages, unread_ids: &unread_ids, pending: &pending_ids, read_point: None, limit: 2 };
+      let read = ThreadRead {
+        messages: &messages,
+        unread_ids: &unread_ids,
+        pending: &pending_ids,
+        read_point: None,
+        limit: 2,
+      };
       let (first, last, left_out) = read.bounds(|message| message.id);
       windows.push((first, last));
       more_unread.push(left_out);

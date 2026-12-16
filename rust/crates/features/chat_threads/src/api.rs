@@ -24,17 +24,21 @@ static CHAT_THREADS_MEMOS: LazyLock<SessionsListMemos> = LazyLock::new(SessionsL
 
 /// The overlay an empty Threads view answers with. No row reads it, and one shared allocation keeps the listing
 /// memo's source comparison a hit across the view's polls.
-static EMPTY_DERIVED: LazyLock<Arc<DerivedSidebarMap>> = LazyLock::new(|| Arc::new(DerivedSidebarMap::new()));
+static EMPTY_DERIVED: LazyLock<Arc<DerivedSidebarMap>> =
+  LazyLock::new(|| Arc::new(DerivedSidebarMap::new()));
 
 /// The controller fields an empty Threads view answers with, shared as [`EMPTY_DERIVED`] is.
-static EMPTY_SEQUENCE_FIELDS: LazyLock<HashMap<String, Map<String, Value>>> = LazyLock::new(HashMap::new);
+static EMPTY_SEQUENCE_FIELDS: LazyLock<HashMap<String, Map<String, Value>>> =
+  LazyLock::new(HashMap::new);
 
 /// The switch that turns the blocking-thread list scan on or off.
 pub const USE_BLOCKING_CHAT_THREADS: &str = "USE_BLOCKING_CHAT_THREADS";
 
 /// The route table, built with the shared feature context.
 pub(crate) fn routes(features: &Arc<FeatureContext>) -> Router {
-  Router::new().route("/api/sessions/chat-threads", get_only(list_chat_threads)).with_state(Arc::clone(features))
+  Router::new()
+    .route("/api/sessions/chat-threads", get_only(list_chat_threads))
+    .with_state(Arc::clone(features))
 }
 
 /// Match the route family for the server's trailing-slash redirect.
@@ -47,7 +51,10 @@ pub(crate) fn matches(path: &str) -> bool {
 ///
 /// With `ids`, the route answers those named rows alone, as the sidebar's row refresh: the ids the view no longer holds
 /// come back in `gone`, and the rest in the compact column form the full list's rows take.
-async fn list_chat_threads(State(features): State<Arc<FeatureContext>>, request: Request<Body>) -> Response {
+async fn list_chat_threads(
+  State(features): State<Arc<FeatureContext>>,
+  request: Request<Body>,
+) -> Response {
   list_chat_threads_with_mode(features, request, blocking_chat_threads_enabled_from_env()).await
 }
 
@@ -177,12 +184,15 @@ mod tests {
   fn test_features() -> (tempfile::TempDir, Arc<FeatureContext>) {
     let home = tempfile::tempdir().expect("a temporary home is available");
     fs::write(home.path().join("config.yaml"), "").expect("the config file writes");
-    fs::write(home.path().join(CREDENTIALS_FILENAME), "charliebot: {}\n").expect("the credentials file writes");
+    fs::write(home.path().join(CREDENTIALS_FILENAME), "charliebot: {}\n")
+      .expect("the credentials file writes");
     let mut registry = RuntimeHooks::new();
     registry
       .install_package("features.chat_threads", |hooks| crate::register(hooks, &Late::default()))
       .expect("the chat threads package registers");
-    registry.install_package("features.taste", charliebot_taste::register).expect("the taste package registers");
+    registry
+      .install_package("features.taste", charliebot_taste::register)
+      .expect("the taste package registers");
     registry
       .install_package("test.discord", |registry| {
         registry.metadata_slot(MetadataSlot {
@@ -204,7 +214,8 @@ mod tests {
     let path = features.store.metadata_path(&meta.id);
     fs::create_dir_all(path.parent().expect("a session file has a directory"))
       .expect("the session directory is created");
-    fs::write(path, meta.to_json_string(&features.hooks.metadata_slots(), true)).expect("the metadata is written");
+    fs::write(path, meta.to_json_string(&features.hooks.metadata_slots(), true))
+      .expect("the metadata is written");
   }
 
   fn list_request() -> Request<Body> {
@@ -217,8 +228,10 @@ mod tests {
 
   async fn response_json(response: Response) -> Value {
     assert_eq!(response.status(), StatusCode::OK);
-    serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.expect("the body reads"))
-      .expect("the list response is JSON")
+    serde_json::from_slice(
+      &to_bytes(response.into_body(), usize::MAX).await.expect("the body reads"),
+    )
+    .expect("the list response is JSON")
   }
 
   #[tokio::test]
@@ -226,8 +239,12 @@ mod tests {
     let (_home, features) = test_features();
     seed_thread(&features);
 
-    let direct = response_json(list_chat_threads_with_mode(Arc::clone(&features), list_request(), false).await).await;
-    let blocking = response_json(list_chat_threads_with_mode(features, list_request(), true).await).await;
+    let direct = response_json(
+      list_chat_threads_with_mode(Arc::clone(&features), list_request(), false).await,
+    )
+    .await;
+    let blocking =
+      response_json(list_chat_threads_with_mode(features, list_request(), true).await).await;
     assert_eq!(direct, blocking);
     assert_eq!(direct["sessions"]["name"], json!(["thread"]));
     assert_eq!(direct["gone"], json!([]));

@@ -59,13 +59,19 @@ fn snowflake(part: &str) -> Option<String> {
 
 /// Read the place from Discord: the channel object, and the newest message in the channel or the thread. A thread's key
 /// names its parent channel, which the channel object carries.
-async fn read_place(features: &FeatureContext, guild: &str, channel: &str) -> Result<ResolvedPlace> {
+async fn read_place(
+  features: &FeatureContext,
+  guild: &str,
+  channel: &str,
+) -> Result<ResolvedPlace> {
   let client = client_of(features, &api_base_of(features))?;
-  let found = client.get_channel(channel).await.with_context(|| format!("read Discord channel {channel}"))?;
+  let found =
+    client.get_channel(channel).await.with_context(|| format!("read Discord channel {channel}"))?;
   let name = found.name.as_deref().unwrap_or(channel);
   let newest = newest_message(&client, channel).await?;
   if is_thread_kind(found.kind) {
-    let parent = found.parent_id.as_deref().context("the Discord thread names no parent channel")?;
+    let parent =
+      found.parent_id.as_deref().context("the Discord thread names no parent channel")?;
     return Ok(ResolvedPlace {
       key: format!("{guild}-{parent}-{channel}"),
       read_key: channel.to_string(),
@@ -92,7 +98,10 @@ mod tests {
 
   #[test]
   fn a_channel_or_message_link_names_its_channel() {
-    assert_eq!(parse_link("https://discord.com/channels/111/222"), Some(("111".to_string(), "222".to_string())));
+    assert_eq!(
+      parse_link("https://discord.com/channels/111/222"),
+      Some(("111".to_string(), "222".to_string()))
+    );
     assert_eq!(
       parse_link("https://discord.com/channels/111/333/444?foo=1"),
       Some(("111".to_string(), "333".to_string()))

@@ -10,7 +10,9 @@ use std::sync::Arc;
 use crate::listener::own_post;
 use crate::listener::sender_role::SenderRole;
 use crate::summon::{self, FEISHU_NAMESPACE, namespaced_uuid};
-use crate::thread_entry::{self, Summon, ThreadAdapter, ThreadMessage, ThreadPlatform, ThreadReplyError};
+use crate::thread_entry::{
+  self, Summon, ThreadAdapter, ThreadMessage, ThreadPlatform, ThreadReplyError,
+};
 use anyhow::{Context, bail};
 use axum::http::StatusCode;
 use charliebot_compat::http_client::{self, Settings};
@@ -68,7 +70,8 @@ pub fn is_millis(text: &str) -> bool {
 
 /// The RFC 3339 time of a millisecond string, as the core's timestamp compare reads it.
 pub(crate) fn rfc3339_of_millis(millis: &str) -> anyhow::Result<String> {
-  let millis: i128 = millis.parse().with_context(|| format!("create_time is not milliseconds: {millis:?}"))?;
+  let millis: i128 =
+    millis.parse().with_context(|| format!("create_time is not milliseconds: {millis:?}"))?;
   let time = OffsetDateTime::from_unix_timestamp_nanos(millis * 1_000_000)
     .with_context(|| format!("create_time is out of range: {millis}"))?;
   Ok(time.format(&Rfc3339)?)
@@ -154,7 +157,8 @@ impl FeishuThreadAdapter {
     let mut messages = Vec::new();
     let mut page_token = None;
     loop {
-      let Page { items, next_page_token } = client.thread_messages(&thread_id, page_token.as_deref()).await?;
+      let Page { items, next_page_token } =
+        client.thread_messages(&thread_id, page_token.as_deref()).await?;
       for item in &items {
         if let Some(message) = live_thread_message(item)? {
           messages.push(message);
@@ -174,7 +178,10 @@ impl FeishuThreadAdapter {
     origin: &FeishuOrigin,
     thread_messages: &[ThreadMessage],
   ) -> anyhow::Result<Option<ThreadMessage>> {
-    if thread_messages.iter().any(|message| message_id_of(&message.id).ok() == Some(origin.root_id.as_str())) {
+    if thread_messages
+      .iter()
+      .any(|message| message_id_of(&message.id).ok() == Some(origin.root_id.as_str()))
+    {
       return Ok(None);
     }
     let item = self.client().await?.message(&origin.root_id).await?;
@@ -185,8 +192,10 @@ impl FeishuThreadAdapter {
 /// Whether a reaction in a message's reaction list is one this app added: its operator is the app itself.
 fn is_own_app_reaction(item: &Value, app_id: &str) -> bool {
   let operator = item.get("operator");
-  let operator_type = operator.and_then(|operator| operator.get("operator_type")).and_then(Value::as_str);
-  let operator_id = operator.and_then(|operator| operator.get("operator_id")).and_then(Value::as_str);
+  let operator_type =
+    operator.and_then(|operator| operator.get("operator_type")).and_then(Value::as_str);
+  let operator_id =
+    operator.and_then(|operator| operator.get("operator_id")).and_then(Value::as_str);
   operator_type == Some("app") && operator_id == Some(app_id)
 }
 
@@ -194,7 +203,13 @@ fn is_own_app_reaction(item: &Value, app_id: &str) -> bool {
 /// app id as `bot_id`.
 pub fn thread_message(item: &Value) -> anyhow::Result<ThreadMessage> {
   let text_of = |object: &Value, name: &str| -> anyhow::Result<String> {
-    Ok(object.get(name).and_then(Value::as_str).with_context(|| format!("a message has no {name}"))?.to_string())
+    Ok(
+      object
+        .get(name)
+        .and_then(Value::as_str)
+        .with_context(|| format!("a message has no {name}"))?
+        .to_string(),
+    )
   };
   let message_id = text_of(item, MESSAGE_ID)?;
   let create_time = text_of(item, CREATE_TIME)?;
@@ -268,7 +283,8 @@ impl ThreadAdapter for FeishuThreadAdapter {
       }
       let uuid = namespaced_uuid(FEISHU_NAMESPACE, post_key);
       let created = client.reply_in_thread(str_field(address, ROOT_ID)?, text, &uuid).await?;
-      let posted = created[MESSAGE_ID].as_str().context("the created Feishu message names no message_id")?;
+      let posted =
+        created[MESSAGE_ID].as_str().context("the created Feishu message names no message_id")?;
       own_post::record_post(&self.bot.handles.features, &FEISHU, posted, session_id).await?;
       Ok(())
     })
@@ -294,7 +310,8 @@ impl ThreadAdapter for FeishuThreadAdapter {
       let created_after = UtcDateTime::parse(created_after)?;
       for message in thread {
         if message.bot_id.as_deref() == Some(app_id.as_str()) && message.text == text {
-          let timestamp = message.created_at.as_deref().context("a Feishu thread message has no timestamp")?;
+          let timestamp =
+            message.created_at.as_deref().context("a Feishu thread message has no timestamp")?;
           if UtcDateTime::parse(timestamp)? >= created_after {
             return Ok(true);
           }
@@ -322,7 +339,8 @@ impl ThreadAdapter for FeishuThreadAdapter {
       let client = self.client().await?;
       let mut page_token = None;
       loop {
-        let Page { items, next_page_token } = client.reactions(message_id, ACK_EMOJI, page_token.as_deref()).await?;
+        let Page { items, next_page_token } =
+          client.reactions(message_id, ACK_EMOJI, page_token.as_deref()).await?;
         let own_reactions = items.iter().filter(|item| is_own_app_reaction(item, &app_id));
         for item in own_reactions {
           client.delete_reaction(message_id, str_field(item, "reaction_id")?).await?;
@@ -346,7 +364,10 @@ impl ThreadAdapter for FeishuThreadAdapter {
     })
   }
 
-  fn operator_present<'a>(&'a self, address: &'a Value) -> BoxFuture<'a, Result<bool, ThreadReplyError>> {
+  fn operator_present<'a>(
+    &'a self,
+    address: &'a Value,
+  ) -> BoxFuture<'a, Result<bool, ThreadReplyError>> {
     Box::pin(async move {
       let chat_id = str_field(address, CHAT_ID).map_err(ThreadReplyError::failure)?;
       let config = self.bot.config().map_err(ThreadReplyError::failure)?;
@@ -385,7 +406,8 @@ impl ThreadAdapter for FeishuThreadAdapter {
   }
 
   fn log_fields(&self, address: &Value) -> Value {
-    let thread = address.get(THREAD_ID).filter(|value| !value.is_null()).unwrap_or(&address[ROOT_ID]);
+    let thread =
+      address.get(THREAD_ID).filter(|value| !value.is_null()).unwrap_or(&address[ROOT_ID]);
     json!({"chat": address[CHAT_ID], "thread": thread})
   }
 }
@@ -397,7 +419,10 @@ fn origin_of(origin: &Value) -> anyhow::Result<FeishuOrigin> {
 
 /// A string field of a stored block or address.
 fn str_field<'a>(object: &'a Value, name: &str) -> anyhow::Result<&'a str> {
-  object.get(name).and_then(Value::as_str).with_context(|| format!("the Feishu block names no {name}"))
+  object
+    .get(name)
+    .and_then(Value::as_str)
+    .with_context(|| format!("the Feishu block names no {name}"))
 }
 
 /// The message type a list item carries (`msg_type`).
@@ -438,14 +463,14 @@ impl Bot {
   /// The recording of the thread id on the session's origin once the thread exists. The first reply creates the thread,
   /// and the origin carries no thread id until then. A reply to a different listener thread leaves the stored origin
   /// as it is.
-  async fn record_thread_id(&self, session_id: &str, reply_thread: Option<&str>) -> Result<(), ThreadReplyError> {
-    let session = self
-      .handles
-      .features
-      .store
-      .get_session(session_id)
-      .await?
-      .ok_or_else(|| ThreadReplyError::failure(format!("session {session_id} vanished during the reply")))?;
+  async fn record_thread_id(
+    &self,
+    session_id: &str,
+    reply_thread: Option<&str>,
+  ) -> Result<(), ThreadReplyError> {
+    let session = self.handles.features.store.get_session(session_id).await?.ok_or_else(|| {
+      ThreadReplyError::failure(format!("session {session_id} vanished during the reply"))
+    })?;
     let Some(value) = session.extra(FEISHU_ORIGIN).filter(|value| !value.is_null()) else {
       return Ok(());
     };
@@ -454,10 +479,9 @@ impl Bot {
       return Ok(());
     }
     let root = self.client()?.message(&origin.root_id).await.map_err(api_failure)?;
-    let thread_id = root
-      .get(THREAD_ID)
-      .and_then(Value::as_str)
-      .with_context(|| format!("the root message {} has no thread after the reply", origin.root_id))?;
+    let thread_id = root.get(THREAD_ID).and_then(Value::as_str).with_context(|| {
+      format!("the root message {} has no thread after the reply", origin.root_id)
+    })?;
     let origin = FeishuOrigin { thread_id: Some(thread_id.to_string()), ..origin };
     let value = serde_json::to_value(&origin).map_err(ThreadReplyError::failure)?;
     self
@@ -471,7 +495,9 @@ impl Bot {
         UtcDateTime::now(),
       )
       .await?
-      .ok_or_else(|| ThreadReplyError::failure(format!("session {session_id} vanished during the reply")))?;
+      .ok_or_else(|| {
+        ThreadReplyError::failure(format!("session {session_id} vanished during the reply"))
+      })?;
     Ok(())
   }
 }
@@ -564,7 +590,8 @@ mod tests {
 
   #[test]
   fn only_a_reaction_the_app_added_counts_as_its_ack() {
-    let own = json!({"reaction_id": "r1", "operator": {"operator_type": "app", "operator_id": "cli_me"}});
+    let own =
+      json!({"reaction_id": "r1", "operator": {"operator_type": "app", "operator_id": "cli_me"}});
     let user = json!({"reaction_id": "r2", "operator": {"operator_type": "user", "operator_id": {"open_id": "ou_1"}}});
     let other_app = json!({"reaction_id": "r3", "operator": {"operator_type": "app", "operator_id": "cli_other"}});
     assert!(is_own_app_reaction(&own, "cli_me"));
@@ -590,16 +617,23 @@ mod tests {
     });
     let stub = serve(move |_| Answer::json(members.clone())).await;
     let home = Home::new();
-    let http = http_client::client(&http_client::Settings::from_env()).expect("the HTTP client builds");
-    let client = FeishuClient::new(http, stub.base_url.clone(), "cli_adapter_post", "synthetic-secret");
+    let http =
+      http_client::client(&http_client::Settings::from_env()).expect("the HTTP client builds");
+    let client =
+      FeishuClient::new(http, stub.base_url.clone(), "cli_adapter_post", "synthetic-secret");
     let bot = Bot::new(Arc::clone(&home.handles), stub.base_url.clone());
     let adapter = FeishuThreadAdapter::with_client(bot, client);
     let address = json!({"chat_id": "oc_synthetic_post", "root_id": "om_root"});
-    let error =
-      adapter.post(&address, "hello", "post-key-1", "synthetic-session").await.expect_err("the reply is refused");
+    let error = adapter
+      .post(&address, "hello", "post-key-1", "synthetic-session")
+      .await
+      .expect_err("the reply is refused");
     assert!(error.to_string().contains("oc_synthetic_post"), "the error names the chat: {error}");
     let requests = stub.requests.lock().unwrap();
-    assert!(requests.iter().all(|request| !request.target.contains("/reply")), "no reply was posted");
+    assert!(
+      requests.iter().all(|request| !request.target.contains("/reply")),
+      "no reply was posted"
+    );
   }
 
   fn thread_item(message_id: &str, create_time: &str, text: &str) -> Value {
@@ -630,13 +664,15 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn a_ttl_archived_thread_skips_an_unmentioned_follow_up_and_an_at_reopens_it_with_the_follow_up() {
+  async fn a_ttl_archived_thread_skips_an_unmentioned_follow_up_and_an_at_reopens_it_with_the_follow_up()
+   {
     // The window clock reads a fixed time, so the create times are recent by that clock and not by the wall clock. The
     // backfill window reads a thread by its newest message, and a reopen catches up only inside it. The fixed time
     // sits well after the thread's root, so both replies are newer than the read point the reopen starts from.
     const NOW_MILLIS: i64 = 1_800_000_000_000;
     let _clock = crate::listener::clock::inject_now_millis(NOW_MILLIS);
-    let (follow_time, mention_time) = ((NOW_MILLIS - 2_000).to_string(), (NOW_MILLIS - 1_000).to_string());
+    let (follow_time, mention_time) =
+      ((NOW_MILLIS - 2_000).to_string(), (NOW_MILLIS - 1_000).to_string());
     let history = json!({
       "code": 0,
       "data": {
@@ -663,10 +699,13 @@ mod tests {
     });
     home.thread_session(&session_id, origin, Some("1700000000000-om_root")).await;
     let ttl_since = UtcDateTime::parse("2020-01-01T00:00:00Z").expect("the fixed timestamp parses");
-    session_archive::write_fields(&home.features.store, &session_id, "ttl", Some(ttl_since)).await.unwrap();
+    session_archive::write_fields(&home.features.store, &session_id, "ttl", Some(ttl_since))
+      .await
+      .unwrap();
     assert_eq!(archive_scanner::scan_once(&home.handles.tasks).await.unwrap(), 1);
     assert_eq!(home.features.store.task_state(&session_id).unwrap(), "archived");
-    let http = http_client::client(&http_client::Settings::from_env()).expect("the HTTP client builds");
+    let http =
+      http_client::client(&http_client::Settings::from_env()).expect("the HTTP client builds");
     let client = FeishuClient::new(http, stub.base_url.clone(), "cli_thread", "synthetic-secret");
     let adapter: Arc<dyn ThreadAdapter> = Arc::new(FeishuThreadAdapter::with_client(
       Bot::new(Arc::clone(&home.handles), stub.base_url.clone()),
@@ -674,8 +713,12 @@ mod tests {
     ));
     let allowed = BTreeMap::new();
 
-    let follow = Inbound::Listened(thread_event("om_follow", &follow_time, "follow-up without a mention"));
-    assert_eq!(route_inbound(&adapter, &home.handles, &client, &allowed, follow).await.unwrap(), None);
+    let follow =
+      Inbound::Listened(thread_event("om_follow", &follow_time, "follow-up without a mention"));
+    assert_eq!(
+      route_inbound(&adapter, &home.handles, &client, &allowed, follow).await.unwrap(),
+      None
+    );
     assert_eq!(home.features.store.task_state(&session_id).unwrap(), "archived");
 
     let mention = Inbound::Summon(thread_event("om_mention", &mention_time, "please answer"));
@@ -717,7 +760,8 @@ mod tests {
     item["deleted"] = json!(true);
     assert!(live_thread_message(&item).unwrap().is_none());
 
-    let live = live_thread_message(&thread_item("om_live", "1700000000001", "kept")).unwrap().unwrap();
+    let live =
+      live_thread_message(&thread_item("om_live", "1700000000001", "kept")).unwrap().unwrap();
     assert_eq!(live.text, "kept");
   }
 }

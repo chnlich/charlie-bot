@@ -14,8 +14,8 @@ use charliebot_core::credentials::{self, Credentials};
 use charliebot_core::headers::CONTENT_TYPE;
 use charliebot_core::home;
 use charliebot_core::oauth::{
-  ACCESS_TOKEN_FIELD, AUTHORIZATION_CODE_GRANT, GRANT_TYPE_FIELD, REDIRECT_URI_FIELD, REFRESH_TOKEN_FIELD,
-  REFRESH_TOKEN_GRANT,
+  ACCESS_TOKEN_FIELD, AUTHORIZATION_CODE_GRANT, GRANT_TYPE_FIELD, REDIRECT_URI_FIELD,
+  REFRESH_TOKEN_FIELD, REFRESH_TOKEN_GRANT,
 };
 use charliebot_core::paths;
 use reqwest::Method;
@@ -67,7 +67,8 @@ fn credentials_path(home: &Path) -> PathBuf {
 }
 
 fn load(home: &Path) -> Result<Credentials, CliExit> {
-  credentials::load_credentials(home).map_err(|_| unavailable(NAME, "user_access_token", Some(&credentials_path(home))))
+  credentials::load_credentials(home)
+    .map_err(|_| unavailable(NAME, "user_access_token", Some(&credentials_path(home))))
 }
 
 /// One required credential value. An empty value cannot authenticate, so it counts as unset.
@@ -80,7 +81,11 @@ fn required(credentials: &Credentials, key: &str, home: &Path) -> Result<String,
 }
 
 /// The send of one request with the stored token, refreshing and retrying once when it expired.
-pub(crate) fn execute_request(home: &Path, args: &RequestArgs, endpoints: &Endpoints) -> Result<Vec<u8>, CliExit> {
+pub(crate) fn execute_request(
+  home: &Path,
+  args: &RequestArgs,
+  endpoints: &Endpoints,
+) -> Result<Vec<u8>, CliExit> {
   let request = args.prepare()?;
   let credentials = load(home)?;
   let access = required(&credentials, "user_access_token", home)?;
@@ -107,7 +112,8 @@ fn finish(response: Response, redactions: &[&str]) -> Result<Vec<u8>, CliExit> {
 }
 
 fn token_expired(status: u16, body: &[u8]) -> bool {
-  status == 401 || matches!(response_code(body), Some(TOKEN_EXPIRED_CODE) | Some(INVALID_ACCESS_TOKEN_CODE))
+  status == 401
+    || matches!(response_code(body), Some(TOKEN_EXPIRED_CODE) | Some(INVALID_ACCESS_TOKEN_CODE))
 }
 
 fn response_code(body: &[u8]) -> Option<i64> {
@@ -130,9 +136,12 @@ fn refresh(
   let app_id = required(credentials, "app_id", home)?;
   let app_secret = required(credentials, "app_secret", home)?;
   let current_refresh = required(credentials, REFRESH_TOKEN_FIELD, home)?;
-  let app_token = app_access_token(&app_id, &app_secret, endpoints, &[app_secret.as_str()], client)?;
+  let app_token =
+    app_access_token(&app_id, &app_secret, endpoints, &[app_secret.as_str()], client)?;
   let redactions = [app_secret.as_str(), current_refresh.as_str(), app_token.as_str()];
-  let body = json!({(GRANT_TYPE_FIELD): REFRESH_TOKEN_GRANT, (REFRESH_TOKEN_FIELD): current_refresh}).to_string();
+  let body =
+    json!({(GRANT_TYPE_FIELD): REFRESH_TOKEN_GRANT, (REFRESH_TOKEN_FIELD): current_refresh})
+      .to_string();
   let request = Request::new(Method::POST, &endpoints.refresh_url)
     .header(CONTENT_TYPE, APPLICATION_JSON)
     .bearer(&app_token)
@@ -152,20 +161,26 @@ fn app_access_token(
   client: &HttpClient,
 ) -> Result<String, CliExit> {
   let body = json!({"app_id": app_id, "app_secret": app_secret}).to_string();
-  let request =
-    Request::new(Method::POST, &endpoints.app_token_url).header(CONTENT_TYPE, APPLICATION_JSON).body(body.into_bytes());
+  let request = Request::new(Method::POST, &endpoints.app_token_url)
+    .header(CONTENT_TYPE, APPLICATION_JSON)
+    .body(body.into_bytes());
   let payload = open_json(&request, "Feishu app token", redactions, client)?;
   string_field(&payload, "app_access_token", "Feishu app token")
 }
 
 /// One token endpoint's JSON answer. A non-2xx status or a nonzero `code` is an exit-1 failure.
-fn open_json(request: &Request, operation: &str, redactions: &[&str], client: &HttpClient) -> Result<Value, CliExit> {
+fn open_json(
+  request: &Request,
+  operation: &str,
+  redactions: &[&str],
+  client: &HttpClient,
+) -> Result<Value, CliExit> {
   let response = client.send(request, redactions)?;
   if !(200..300).contains(&response.status) {
     return Err(request::http_failure(response.status, &response.body, redactions));
   }
-  let payload: Value =
-    serde_json::from_slice(&response.body).map_err(|_| CliExit::error(format!("{operation} returned invalid JSON")))?;
+  let payload: Value = serde_json::from_slice(&response.body)
+    .map_err(|_| CliExit::error(format!("{operation} returned invalid JSON")))?;
   if payload.get("code").and_then(Value::as_i64).is_some_and(|code| code != 0) {
     return Err(request::http_failure(response.status, &response.body, redactions));
   }
@@ -182,24 +197,34 @@ fn string_field(payload: &Value, field: &str, operation: &str) -> Result<String,
 }
 
 fn data_string(payload: &Value, field: &str, operation: &str) -> Result<String, CliExit> {
-  let data = payload.get("data").ok_or_else(|| CliExit::error(format!("{operation} did not return data")))?;
+  let data = payload
+    .get("data")
+    .ok_or_else(|| CliExit::error(format!("{operation} did not return data")))?;
   string_field(data, field, operation)
 }
 
 /// The write of the new `user_access_token` and `refresh_token`, keeping every other byte of the file.
 fn store_tokens(home: &Path, access: &str, refresh: &str) -> Result<(), CliExit> {
   let path = credentials_path(home);
-  let original =
-    std::fs::read(&path).map_err(|_| CliExit::error(format!("could not read {}", paths::display(&path))))?;
-  let text =
-    String::from_utf8(original).map_err(|_| CliExit::error(format!("{} must use UTF-8", paths::display(&path))))?;
-  let updated =
-    credentials::with_credential_values(&text, NAME, &[("user_access_token", access), (REFRESH_TOKEN_FIELD, refresh)])
-      .map_err(|error| CliExit::error(error.to_string()))?;
-  credentials::write_credentials(home, updated.as_bytes()).map_err(|error| CliExit::error(error.to_string()))
+  let original = std::fs::read(&path)
+    .map_err(|_| CliExit::error(format!("could not read {}", paths::display(&path))))?;
+  let text = String::from_utf8(original)
+    .map_err(|_| CliExit::error(format!("{} must use UTF-8", paths::display(&path))))?;
+  let updated = credentials::with_credential_values(
+    &text,
+    NAME,
+    &[("user_access_token", access), (REFRESH_TOKEN_FIELD, refresh)],
+  )
+  .map_err(|error| CliExit::error(error.to_string()))?;
+  credentials::write_credentials(home, updated.as_bytes())
+    .map_err(|error| CliExit::error(error.to_string()))
 }
 
-pub(crate) fn consent_url(home: &Path, scopes: &[String], endpoints: &Endpoints) -> Result<String, CliExit> {
+pub(crate) fn consent_url(
+  home: &Path,
+  scopes: &[String],
+  endpoints: &Endpoints,
+) -> Result<String, CliExit> {
   let credentials = load(home)?;
   let app_id = required(&credentials, "app_id", home)?;
   let query = urlencode(&[
@@ -215,7 +240,8 @@ pub(crate) fn exchange_code(home: &Path, code: &str, endpoints: &Endpoints) -> R
   let app_id = required(&credentials, "app_id", home)?;
   let app_secret = required(&credentials, "app_secret", home)?;
   let client = HttpClient::new()?;
-  let app_token = app_access_token(&app_id, &app_secret, endpoints, &[app_secret.as_str()], &client)?;
+  let app_token =
+    app_access_token(&app_id, &app_secret, endpoints, &[app_secret.as_str()], &client)?;
   let redactions = [app_secret.as_str(), app_token.as_str(), code];
   let body = json!({(GRANT_TYPE_FIELD): AUTHORIZATION_CODE_GRANT, "code": code}).to_string();
   let request = Request::new(Method::POST, &endpoints.exchange_url)
@@ -259,7 +285,13 @@ mod tests {
   }
 
   fn request_args(url: &str) -> RequestArgs {
-    RequestArgs { method: "GET".to_string(), url: url.to_string(), data_file: None, json: None, header: Vec::new() }
+    RequestArgs {
+      method: "GET".to_string(),
+      url: url.to_string(),
+      data_file: None,
+      json: None,
+      header: Vec::new(),
+    }
   }
 
   fn error_text(error: &CliExit) -> String {
@@ -307,7 +339,12 @@ mod tests {
     let home = credentials_home(TABLE);
     let stub = Stub::start(vec![json_response(json!({"code": 0, "data": {"ok": true}}))]);
 
-    let body = execute_request(home.path(), &request_args(&format!("{}/api", stub.base())), &stub.endpoints()).unwrap();
+    let body = execute_request(
+      home.path(),
+      &request_args(&format!("{}/api", stub.base())),
+      &stub.endpoints(),
+    )
+    .unwrap();
     let request = stub.next();
     let lowered = request.to_ascii_lowercase();
 
@@ -320,10 +357,15 @@ mod tests {
   #[test]
   fn a_feishu_error_code_exits_one_and_redacts_the_token() {
     let home = credentials_home(TABLE);
-    let stub = Stub::start(vec![json_response(json!({"code": 10003, "msg": format!("denied {ACCESS}")}))]);
+    let stub =
+      Stub::start(vec![json_response(json!({"code": 10003, "msg": format!("denied {ACCESS}")}))]);
 
-    let error =
-      execute_request(home.path(), &request_args(&format!("{}/api", stub.base())), &stub.endpoints()).unwrap_err();
+    let error = execute_request(
+      home.path(),
+      &request_args(&format!("{}/api", stub.base())),
+      &stub.endpoints(),
+    )
+    .unwrap_err();
     let _ = stub.next();
     let text = error_text(&error);
 
@@ -338,8 +380,12 @@ mod tests {
     let home = credentials_home(TABLE);
     let stub = Stub::start(vec![(403, br#"{"msg":"denied"}"#.to_vec())]);
 
-    let error =
-      execute_request(home.path(), &request_args(&format!("{}/api", stub.base())), &stub.endpoints()).unwrap_err();
+    let error = execute_request(
+      home.path(),
+      &request_args(&format!("{}/api", stub.base())),
+      &stub.endpoints(),
+    )
+    .unwrap_err();
     let _ = stub.next();
 
     assert_eq!(error.code, 1);
@@ -351,8 +397,12 @@ mod tests {
   fn a_missing_token_is_a_credential_failure() {
     let home = credentials_home("feishu:\n  app_id: a\n  app_secret: synthetic-app-secret\n");
 
-    let error =
-      execute_request(home.path(), &request_args("http://127.0.0.1:1/api"), &Endpoints::production()).unwrap_err();
+    let error = execute_request(
+      home.path(),
+      &request_args("http://127.0.0.1:1/api"),
+      &Endpoints::production(),
+    )
+    .unwrap_err();
 
     assert_eq!(error.code, 3);
     assert_no_token(&error_text(&error));
@@ -363,11 +413,18 @@ mod tests {
     let stub = Stub::start(vec![
       json_response(json!({"code": code})),
       json_response(json!({"code": 0, "app_access_token": APP_TOKEN})),
-      json_response(json!({"code": 0, "data": {"access_token": NEW_ACCESS, "refresh_token": NEW_REFRESH}})),
+      json_response(
+        json!({"code": 0, "data": {"access_token": NEW_ACCESS, "refresh_token": NEW_REFRESH}}),
+      ),
       json_response(json!({"code": 0, "data": {"ok": true}})),
     ]);
 
-    let body = execute_request(home.path(), &request_args(&format!("{}/api", stub.base())), &stub.endpoints()).unwrap();
+    let body = execute_request(
+      home.path(),
+      &request_args(&format!("{}/api", stub.base())),
+      &stub.endpoints(),
+    )
+    .unwrap();
     let first = stub.next();
     let app_request = stub.next();
     let refresh_request = stub.next();
@@ -375,16 +432,27 @@ mod tests {
 
     assert!(first.to_ascii_lowercase().contains(&format!("authorization: bearer {ACCESS}")));
     assert!(app_request.starts_with("POST /app-token HTTP/1.1"));
-    assert!(app_request.ends_with(r#"{"app_id":"synthetic-app-id","app_secret":"synthetic-app-secret"}"#));
-    assert!(refresh_request.to_ascii_lowercase().contains(&format!("authorization: bearer {APP_TOKEN}")));
-    assert!(refresh_request.ends_with(&format!(r#"{{"grant_type":"refresh_token","refresh_token":"{REFRESH}"}}"#)));
+    assert!(
+      app_request.ends_with(r#"{"app_id":"synthetic-app-id","app_secret":"synthetic-app-secret"}"#)
+    );
+    assert!(
+      refresh_request.to_ascii_lowercase().contains(&format!("authorization: bearer {APP_TOKEN}"))
+    );
+    assert!(
+      refresh_request
+        .ends_with(&format!(r#"{{"grant_type":"refresh_token","refresh_token":"{REFRESH}"}}"#))
+    );
     assert!(retried.to_ascii_lowercase().contains(&format!("authorization: bearer {NEW_ACCESS}")));
     assert_eq!(body, br#"{"code":0,"data":{"ok":true}}"#.to_vec());
 
     let saved = std::fs::read_to_string(home.path().join(config::CREDENTIALS_FILENAME)).unwrap();
     assert_eq!(saved, TABLE.replace(ACCESS, NEW_ACCESS).replace(REFRESH, NEW_REFRESH));
     assert_eq!(
-      std::fs::metadata(home.path().join(config::CREDENTIALS_FILENAME)).unwrap().permissions().mode() & 0o7777,
+      std::fs::metadata(home.path().join(config::CREDENTIALS_FILENAME))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o7777,
       0o600
     );
     assert_no_token(&String::from_utf8_lossy(&body));
@@ -406,11 +474,14 @@ mod tests {
     let stub = Stub::start(vec![
       (401, br#"{"msg":"expired"}"#.to_vec()),
       json_response(json!({"code": 0, "app_access_token": APP_TOKEN})),
-      json_response(json!({"code": 0, "data": {"access_token": NEW_ACCESS, "refresh_token": NEW_REFRESH}})),
+      json_response(
+        json!({"code": 0, "data": {"access_token": NEW_ACCESS, "refresh_token": NEW_REFRESH}}),
+      ),
       json_response(json!({"code": 0})),
     ]);
 
-    execute_request(home.path(), &request_args(&format!("{}/api", stub.base())), &stub.endpoints()).unwrap();
+    execute_request(home.path(), &request_args(&format!("{}/api", stub.base())), &stub.endpoints())
+      .unwrap();
     for _ in 0..4 {
       let _ = stub.next();
     }
@@ -428,15 +499,22 @@ mod tests {
       (400, json!({"msg": format!("bad {REFRESH}")}).to_string().into_bytes()),
     ]);
 
-    let error =
-      execute_request(home.path(), &request_args(&format!("{}/api", stub.base())), &stub.endpoints()).unwrap_err();
+    let error = execute_request(
+      home.path(),
+      &request_args(&format!("{}/api", stub.base())),
+      &stub.endpoints(),
+    )
+    .unwrap_err();
     for _ in 0..3 {
       let _ = stub.next();
     }
 
     assert_eq!(error.code, 1);
     assert_no_token(&error_text(&error));
-    assert_eq!(std::fs::read_to_string(home.path().join(config::CREDENTIALS_FILENAME)).unwrap(), TABLE);
+    assert_eq!(
+      std::fs::read_to_string(home.path().join(config::CREDENTIALS_FILENAME)).unwrap(),
+      TABLE
+    );
   }
 
   #[test]
@@ -460,7 +538,9 @@ mod tests {
     let home = credentials_home(TABLE);
     let stub = Stub::start(vec![
       json_response(json!({"code": 0, "app_access_token": APP_TOKEN})),
-      json_response(json!({"code": 0, "data": {"access_token": NEW_ACCESS, "refresh_token": NEW_REFRESH}})),
+      json_response(
+        json!({"code": 0, "data": {"access_token": NEW_ACCESS, "refresh_token": NEW_REFRESH}}),
+      ),
     ]);
 
     exchange_code(home.path(), "synthetic-code", &stub.endpoints()).unwrap();
@@ -468,7 +548,9 @@ mod tests {
     let exchange_request = stub.next();
 
     assert!(app_request.starts_with("POST /app-token HTTP/1.1"));
-    assert!(exchange_request.ends_with(r#"{"grant_type":"authorization_code","code":"synthetic-code"}"#));
+    assert!(
+      exchange_request.ends_with(r#"{"grant_type":"authorization_code","code":"synthetic-code"}"#)
+    );
     let saved = std::fs::read_to_string(home.path().join(config::CREDENTIALS_FILENAME)).unwrap();
     assert_eq!(saved, TABLE.replace(ACCESS, NEW_ACCESS).replace(REFRESH, NEW_REFRESH));
   }
@@ -476,7 +558,9 @@ mod tests {
   #[test]
   fn usage_errors_exit_two_without_a_token() {
     let home = credentials_home(TABLE);
-    let error = execute_request(home.path(), &request_args("relative/path"), &Endpoints::production()).unwrap_err();
+    let error =
+      execute_request(home.path(), &request_args("relative/path"), &Endpoints::production())
+        .unwrap_err();
     assert_eq!(error.code, 2);
     assert_no_token(&error_text(&error));
   }

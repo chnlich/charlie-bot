@@ -64,7 +64,10 @@ pub struct Reply {
 
 impl Reply {
   pub fn json(status: u16, body: Value) -> Self {
-    Self { status: StatusCode::from_u16(status).expect("a test status is valid"), body: body.to_string().into_bytes() }
+    Self {
+      status: StatusCode::from_u16(status).expect("a test status is valid"),
+      body: body.to_string().into_bytes(),
+    }
   }
 
   pub fn empty(status: u16) -> Self {
@@ -133,7 +136,8 @@ pub struct FakeDiscord {
 impl FakeDiscord {
   /// The fake's answer to one request.
   pub fn answer(&mut self, request: &Recorded) -> Reply {
-    let mut pairs: Vec<String> = request.query.iter().map(|(name, value)| format!("{name}={value}")).collect();
+    let mut pairs: Vec<String> =
+      request.query.iter().map(|(name, value)| format!("{name}={value}")).collect();
     pairs.sort();
     let query = pairs.join("&");
     self.calls.push(format!(
@@ -144,12 +148,17 @@ impl FakeDiscord {
     ));
     let parts: Vec<&str> = request.path.split('/').collect();
     match (request.method.as_str(), parts.as_slice()) {
-      ("GET", ["", "api", "v10", "gateway", "bot"]) => {
-        Reply::json(200, json!({"url": self.gateway_url.as_deref().unwrap_or("wss://gateway.discord.gg")}))
-      }
+      ("GET", ["", "api", "v10", "gateway", "bot"]) => Reply::json(
+        200,
+        json!({"url": self.gateway_url.as_deref().unwrap_or("wss://gateway.discord.gg")}),
+      ),
       ("GET", ["", "api", "v10", "users", "@me"]) => Reply::json(200, self.user.clone()),
-      ("GET", ["", "api", "v10", "applications", "@me"]) => Reply::json(200, self.application.clone()),
-      ("GET", ["", "api", "v10", "users", "@me", "guilds"]) => Reply::json(200, self.guilds.clone()),
+      ("GET", ["", "api", "v10", "applications", "@me"]) => {
+        Reply::json(200, self.application.clone())
+      }
+      ("GET", ["", "api", "v10", "users", "@me", "guilds"]) => {
+        Reply::json(200, self.guilds.clone())
+      }
       // The guild's owner is a synthetic user, and every user is a member whose `@everyone` role grants VIEW_CHANNEL
       // (1 << 10), so the operator is present in each channel the fake serves.
       ("GET", ["", "api", "v10", "guilds", guild]) => {
@@ -161,10 +170,12 @@ impl FakeDiscord {
       ("GET", ["", "api", "v10", "guilds", _, "members", user]) => {
         Reply::json(200, json!({"user": {"id": *user}, "roles": []}))
       }
-      ("GET", ["", "api", "v10", "channels", channel]) => self.channel_objects.get(*channel).map_or_else(
-        || Reply::json(404, json!({"code": 10003, "message": "Unknown Channel"})),
-        |value| Reply::json(200, value.clone()),
-      ),
+      ("GET", ["", "api", "v10", "channels", channel]) => {
+        self.channel_objects.get(*channel).map_or_else(
+          || Reply::json(404, json!({"code": 10003, "message": "Unknown Channel"})),
+          |value| Reply::json(200, value.clone()),
+        )
+      }
       ("GET", ["", "api", "v10", "channels", channel, "messages", message]) => {
         if self.hidden.iter().any(|hidden| hidden == channel) {
           return Reply::json(403, json!({"code": 50001, "message": "Missing Access"}));
@@ -174,7 +185,9 @@ impl FakeDiscord {
           None => Reply::json(404, json!({"code": 10008, "message": "Unknown Message"})),
         }
       }
-      ("GET", ["", "api", "v10", "channels", channel, "messages"]) => self.read_messages(channel, &request.query),
+      ("GET", ["", "api", "v10", "channels", channel, "messages"]) => {
+        self.read_messages(channel, &request.query)
+      }
       ("POST", ["", "api", "v10", "channels", channel, "messages"]) => {
         let body = request.json();
         self.post_bodies.push(body.clone());
@@ -215,7 +228,10 @@ impl FakeDiscord {
         ));
         Reply::json(201, json!({"id": "900000000000000003", "type": 11, "name": body["name"]}))
       }
-      ("PUT" | "DELETE", ["", "api", "v10", "channels", _, "messages", _, "reactions", _, "@me"]) => Reply::empty(204),
+      (
+        "PUT" | "DELETE",
+        ["", "api", "v10", "channels", _, "messages", _, "reactions", _, "@me"],
+      ) => Reply::empty(204),
       _ => Reply::json(404, json!({"code": 0, "message": "404: Not Found"})),
     }
   }
@@ -301,7 +317,9 @@ impl Home {
     };
     let discord = Arc::new(Mutex::new(fake_discord));
     let fake = Arc::clone(&discord);
-    let api = serve(move |request| fake.lock().expect("the fake lock is never poisoned").answer(request)).await;
+    let api =
+      serve(move |request| fake.lock().expect("the fake lock is never poisoned").answer(request))
+        .await;
     let home = ChannelHome::new(HomeSpec {
       config: format!("discord:\n  allowed_users:\n    \"{ALLOWED_USER}\": {ALLOWED_PERSON}\n"),
       credentials: token.then(|| format!("discord:\n  bot_token: {TEST_TOKEN}\n")),
@@ -322,13 +340,18 @@ impl Home {
 
   /// A Discord-origin manager session `session_id` (or a generated id) listening to `thread`, with an optional read
   /// point. A summon claims its thread's listener, so the session always holds the thread's file.
-  pub async fn thread_session(&self, session_id: &str, origin: Value, read_point: Option<&str>) -> String {
+  pub async fn thread_session(
+    &self,
+    session_id: &str,
+    origin: Value,
+    read_point: Option<&str>,
+  ) -> String {
     let slots = Map::from_iter([("discord_origin".to_string(), origin.clone())]);
     let meta = self.create_session(session_id, "discord session", slots).await;
     let key = (DISCORD.listener.key_of)(&origin).expect("the origin names a place");
     let thread = (DISCORD.listener.thread_of)(&origin).expect("the origin names a thread");
-    let read_points =
-      read_point.map_or_else(BTreeMap::new, |read_point| BTreeMap::from([(thread, read_point.to_string())]));
+    let read_points = read_point
+      .map_or_else(BTreeMap::new, |read_point| BTreeMap::from([(thread, read_point.to_string())]));
     self.listen(&DISCORD, &key, &meta.id, "discord session", read_points).await;
     meta.id
   }
@@ -398,7 +421,8 @@ impl Msg {
   }
 
   pub fn value(&self) -> Value {
-    let mut author = json!({"id": self.author, "username": "plain-name", "global_name": self.global_name});
+    let mut author =
+      json!({"id": self.author, "username": "plain-name", "global_name": self.global_name});
     if self.bot {
       author["bot"] = json!(true);
     }
@@ -420,13 +444,18 @@ pub fn snowflake(i: u64) -> String {
 
 /// A Snowflake id `offset` after the current time, which the backfill window reads as recent.
 pub(crate) fn recent_snowflake(offset: u64) -> String {
-  let now_millis = SystemTime::now().duration_since(UNIX_EPOCH).expect("the clock is after 1970").as_millis() as u64;
+  let now_millis =
+    SystemTime::now().duration_since(UNIX_EPOCH).expect("the clock is after 1970").as_millis()
+      as u64;
   (((now_millis - 1_420_070_400_000) << 22) + offset).to_string()
 }
 
 /// The Discord package's registration for the channel harness: the production registration, with the harness's owner DM
 /// recorder.
-fn register_for_test(registry: &mut RuntimeHooks, handles: &Late<Handles>) -> Result<(), HookError> {
+fn register_for_test(
+  registry: &mut RuntimeHooks,
+  handles: &Late<Handles>,
+) -> Result<(), HookError> {
   crate::platforms::discord::register(registry, handles)?;
   registry.owner_dm(record_owner_dm)
 }

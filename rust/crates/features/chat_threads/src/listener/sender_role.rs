@@ -55,7 +55,11 @@ mod tests {
   #[test]
   fn the_sender_classifies_as_a_bot_the_operator_or_another_person() {
     assert_eq!(SenderRole::of(true, false), SenderRole::Bot);
-    assert_eq!(SenderRole::of(true, true), SenderRole::Bot, "a bot's marker decides before the operator's sender");
+    assert_eq!(
+      SenderRole::of(true, true),
+      SenderRole::Bot,
+      "a bot's marker decides before the operator's sender"
+    );
     assert_eq!(SenderRole::of(false, true), SenderRole::Operator);
     assert_eq!(SenderRole::of(false, false), SenderRole::Other);
   }

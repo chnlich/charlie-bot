@@ -82,8 +82,9 @@ use crate::listener::sender_role::SenderRole;
 use crate::listener::session_place::listens_to_place;
 use crate::thread_base::blocking;
 pub use crate::thread_base::{
-  LINKED_PAGES_LINE, MESSAGE_IDS, ThreadAdapter, ThreadDetail, ThreadPlatform, ThreadReplyError, archived_for_follow,
-  arm_follow_trigger, armed_follow_triggers, cancel_armed_follow_triggers, follow_wake_label, load_chat_events,
+  LINKED_PAGES_LINE, MESSAGE_IDS, ThreadAdapter, ThreadDetail, ThreadPlatform, ThreadReplyError,
+  archived_for_follow, arm_follow_trigger, armed_follow_triggers, cancel_armed_follow_triggers,
+  follow_wake_label, load_chat_events,
 };
 pub use crate::thread_message::{IdKey, IdOrdering, ThreadMessage, unread_after};
 
@@ -105,7 +106,9 @@ static TEST_RETRY_DELAYS: StdMutex<Option<[Duration; 2]>> = StdMutex::new(None);
 /// The house timezone of session display names.
 /// The instance zone as a chrono zone: the zone the thread dates print in.
 fn house_timezone() -> Tz {
-  charliebot_core::instance_zone::current().parse().expect("the instance zone is an IANA zone that chrono-tz loads")
+  charliebot_core::instance_zone::current()
+    .parse()
+    .expect("the instance zone is an IANA zone that chrono-tz loads")
 }
 /// The notice a lost summon's thread receives.
 const LOST_SUMMON_NOTICE: &str = "The last summon was lost when the server restarted and was not handled. Mention me \
@@ -115,7 +118,8 @@ const LOST_SUMMON_NOTICE: &str = "The last summon was lost when the server resta
 /// It does not point to the session log, which a thread reader may be unable to open.
 pub const NO_REPLY_NOTICE: &str = "No reply was posted for this mention. If an answer is still being prepared, it \
   will be posted in this thread; otherwise mention me again for a thread answer.";
-static PARAGRAPH_SEPARATOR_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\n{2,}").expect("valid pattern"));
+static PARAGRAPH_SEPARATOR_RE: LazyLock<Regex> =
+  LazyLock::new(|| Regex::new(r"\n{2,}").expect("valid pattern"));
 static SESSION_LOCKS: LazyLock<StdMutex<HashMap<String, Weak<Mutex<()>>>>> =
   LazyLock::new(|| StdMutex::new(HashMap::new()));
 
@@ -154,11 +158,16 @@ fn load_scope_doc(
   match read_text(&host_path) {
     Ok(text) => Ok((str_methods::strip(&text).to_string(), host_path.display().to_string())),
     // Only an absent host file falls back to the repo default. The same absence `host_supplement` treats as no file.
-    Err(TextReadError::Io(error)) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+    Err(TextReadError::Io(error))
+      if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) =>
+    {
       let doc = load_prompt_doc(
         repo,
         platform.scope_doc,
-        &format!("the repo checkout most likely predates the {} addition commit", platform.scope_doc),
+        &format!(
+          "the repo checkout most likely predates the {} addition commit",
+          platform.scope_doc
+        ),
       )?;
       Ok((doc, prompt_doc_path(platform.scope_doc)))
     }
@@ -197,16 +206,24 @@ pub fn thread_reply_contract(
     REPLY_FORMAT_DOC,
     "the repo checkout most likely predates the thread-reply-format rename commit",
   )?;
-  Ok(ThreadReplyContract { text: format!("{platform_part}\n\n{scope_doc}\n{red_line}\n{reply_format}"), scope_source })
+  Ok(ThreadReplyContract {
+    text: format!("{platform_part}\n\n{scope_doc}\n{red_line}\n{reply_format}"),
+    scope_source,
+  })
 }
 
 /// The contract as one full rule segment. Its sources name the scope doc file actually read and the two repo docs the
 /// text joins, so the prompt-source audit reaches each file (`thread_reply_segment`).
 pub fn thread_reply_segment(contract: ThreadReplyContract) -> RuleSegment {
-  let sources = [contract.scope_source, prompt_doc_path(REDLINE_DOC), prompt_doc_path(REPLY_FORMAT_DOC)]
-    .into_iter()
-    .map(|source_ref| PromptSource { scope: SCOPE_BASE.to_string(), source_ref, source_session_id: None })
-    .collect();
+  let sources =
+    [contract.scope_source, prompt_doc_path(REDLINE_DOC), prompt_doc_path(REPLY_FORMAT_DOC)]
+      .into_iter()
+      .map(|source_ref| PromptSource {
+        scope: SCOPE_BASE.to_string(),
+        source_ref,
+        source_session_id: None,
+      })
+      .collect();
   RuleSegment { text: contract.text, sources, delivery: DELIVERY_FULL.to_string() }
 }
 
@@ -249,7 +266,8 @@ pub fn chunk_text(text: &str, limit: usize) -> Vec<String> {
   if !current.is_empty() {
     chunks.push(current);
   }
-  let nonblank: Vec<String> = chunks.iter().filter(|chunk| !str_methods::strip(chunk).is_empty()).cloned().collect();
+  let nonblank: Vec<String> =
+    chunks.iter().filter(|chunk| !str_methods::strip(chunk).is_empty()).cloned().collect();
   if nonblank.is_empty() { chunks } else { nonblank }
 }
 
@@ -312,16 +330,24 @@ pub fn replied<E: ThreadEventData>(
   receipt: &Receipt,
   events: &[E],
 ) -> Result<bool, StoreError> {
-  let events: Vec<ChatEvent> = events.iter().map(|event| ChatEvent::from_value(&event.event_value())).collect();
+  let events: Vec<ChatEvent> =
+    events.iter().map(|event| ChatEvent::from_value(&event.event_value())).collect();
   reply_order::answered(receipt, &events, platform.reply_event_type)
 }
 
 /// Whether the log holds the thread's no-reply notice marker for `summon_id` (`noticed`).
-pub fn noticed<E: ThreadEventData>(platform: &ThreadPlatform, events: &[E], summon_id: &str) -> bool {
+pub fn noticed<E: ThreadEventData>(
+  platform: &ThreadPlatform,
+  events: &[E],
+  summon_id: &str,
+) -> bool {
   let notice_key = platform.notice_key();
   events.iter().any(|event| {
     let event = event.event_value();
-    event.get(&notice_key).and_then(|notice| notice.get(event_types::INPUT_EVENT_ID)).and_then(Value::as_str)
+    event
+      .get(&notice_key)
+      .and_then(|notice| notice.get(event_types::INPUT_EVENT_ID))
+      .and_then(Value::as_str)
       == Some(summon_id)
   })
 }
@@ -339,7 +365,12 @@ pub fn lost_summons<E: ThreadEventData>(
   let marked: HashSet<String> = events
     .iter()
     .filter_map(|event| {
-      event.event_value().get(&backfill_key)?.get(event_types::INPUT_EVENT_ID)?.as_str().map(str::to_string)
+      event
+        .event_value()
+        .get(&backfill_key)?
+        .get(event_types::INPUT_EVENT_ID)?
+        .as_str()
+        .map(str::to_string)
     })
     .collect();
   events
@@ -373,7 +404,9 @@ pub fn pending_summon_mention_ids<E: Borrow<ChatEvent>>(
   for event in events {
     let event: &ChatEvent = event.borrow();
     if let Some(marker) = event.get(&backfill_key) {
-      marked.extend(marker.get(event_types::INPUT_EVENT_ID).and_then(CompactValue::as_str).map(str::to_string));
+      marked.extend(
+        marker.get(event_types::INPUT_EVENT_ID).and_then(CompactValue::as_str).map(str::to_string),
+      );
     }
   }
   let mut pending = HashSet::new();
@@ -442,7 +475,10 @@ pub async fn post_with_retry(
 /// The delays between a platform's keyed-post retries: the installed test value, else RETRY_DELAYS.
 #[cfg(feature = "test-support")]
 fn keyed_post_retry_delays() -> [Duration; 2] {
-  TEST_RETRY_DELAYS.lock().expect("the keyed-post retry delays are never poisoned").unwrap_or(RETRY_DELAYS)
+  TEST_RETRY_DELAYS
+    .lock()
+    .expect("the keyed-post retry delays are never poisoned")
+    .unwrap_or(RETRY_DELAYS)
 }
 
 #[cfg(not(feature = "test-support"))]
@@ -469,7 +505,9 @@ pub fn ack_clear(adapter: &Arc<dyn ThreadAdapter>, block: &Value, session_id: &s
   }
   let adapter = Arc::clone(adapter);
   let block = block.clone();
-  spawn_logged(format!("{}-ack-clear-{session_id}", platform.name), async move { adapter.remove_ack(&block).await });
+  spawn_logged(format!("{}-ack-clear-{session_id}", platform.name), async move {
+    adapter.remove_ack(&block).await
+  });
 }
 
 /// The thread's messages above `read_point`. None passes all (`unread_messages`).
@@ -484,7 +522,12 @@ pub async fn unread_messages(
     return Ok(messages);
   };
   let floor = adapter.platform().id_key.key(read_point);
-  Ok(messages.into_iter().filter(|message| adapter.platform().id_key.key(&message.id) > floor).collect())
+  Ok(
+    messages
+      .into_iter()
+      .filter(|message| adapter.platform().id_key.key(&message.id) > floor)
+      .collect(),
+  )
 }
 
 /// A session with its thread origin, as the reply path reads it (`require_thread_session`).
@@ -514,17 +557,24 @@ pub async fn thread_read_session(
   let home = arrival::home_of(features)?;
   // A session that listens to a place answers that place. A stored origin that names the place keeps its fields.
   if let Some((key, _)) = listener_files::listener_of_session(&home, platform.name, session_id)? {
-    let origin =
-      match origin_of(&meta, platform).filter(|stored| (platform.listener.key_of)(stored).as_deref() == Some(&key)) {
-        Some(stored) => stored.clone(),
-        None => (platform.listener.origin_of_key)(&key).ok_or_else(|| {
-          ThreadReplyError::refused(StatusCode::CONFLICT, format!("Session has no {} thread", platform.display_name))
-        })?,
-      };
+    let origin = match origin_of(&meta, platform)
+      .filter(|stored| (platform.listener.key_of)(stored).as_deref() == Some(&key))
+    {
+      Some(stored) => stored.clone(),
+      None => (platform.listener.origin_of_key)(&key).ok_or_else(|| {
+        ThreadReplyError::refused(
+          StatusCode::CONFLICT,
+          format!("Session has no {} thread", platform.display_name),
+        )
+      })?,
+    };
     return Ok(ThreadSession { meta, origin });
   }
   let origin = origin_of(&meta, platform).cloned().ok_or_else(|| {
-    ThreadReplyError::refused(StatusCode::CONFLICT, format!("Session has no {} thread", platform.display_name))
+    ThreadReplyError::refused(
+      StatusCode::CONFLICT,
+      format!("Session has no {} thread", platform.display_name),
+    )
   })?;
   Ok(ThreadSession { meta, origin })
 }
@@ -540,8 +590,9 @@ pub async fn require_thread_session(
   let session = thread_read_session(platform, features, session_id).await?;
   let home = arrival::home_of(features)?;
   if listener_files::listener_of_session(&home, platform.name, session_id)?.is_none() {
-    let key = (platform.listener.key_of)(&session.origin)
-      .ok_or_else(|| ThreadReplyError::failure(format!("the {} origin carries no thread key", platform.name)))?;
+    let key = (platform.listener.key_of)(&session.origin).ok_or_else(|| {
+      ThreadReplyError::failure(format!("the {} origin carries no thread key", platform.name))
+    })?;
     if listener_files::read_listener(&home, platform.name, &key)?.is_some() {
       return Err(ThreadReplyError::refused(
         StatusCode::CONFLICT,
@@ -616,17 +667,19 @@ pub async fn post_reply_to_thread(
   let chat_events = load_chat_events(features, session_id).await?;
   // The running turn's receipts name the inputs it received. The newest one carrying this platform's block binds the
   // reply's ack, and a receipt of a nudge resolves to the summon the nudge was posted for.
-  let receipt_ids: Vec<String> = reply_order::running_receipts(&features.store, session_id, &chat_events)?
-    .into_iter()
-    .map(|receipt| receipt.input_event_id)
-    .collect();
+  let receipt_ids: Vec<String> =
+    reply_order::running_receipts(&features.store, session_id, &chat_events)?
+      .into_iter()
+      .map(|receipt| receipt.input_event_id)
+      .collect();
   let bound = newest_thread_input(platform, &chat_events, &receipt_ids);
   let summon = bound.as_ref().map(|(id, block)| summon_of(block, id));
   let ack_block = bound.as_ref().map(|(_, block)| (*block).clone());
   let address = adapter.address_of(&reply_target.origin);
   let bodies = chunk_text(text, platform.max_post_chars);
-  let event_id =
-    request_id.map(|request_id| charliebot_store::control_events::stable_request_event_id(session_id, request_id));
+  let event_id = request_id.map(|request_id| {
+    charliebot_store::control_events::stable_request_event_id(session_id, request_id)
+  });
   if let Some(request_id) = request_id {
     let events = features.store.load_all_facts_view_sync(session_id)?;
     if let Some(existing) = charliebot_store::control_events::replay_request_event(
@@ -642,11 +695,13 @@ pub async fn post_reply_to_thread(
   }
 
   let thread_messages =
-    reply::judge_reply(adapter, handles, session_id, &reply_target, summon.as_deref(), &config).await?;
-  let post_request_id = request_id
-    .map(str::to_string)
-    .unwrap_or_else(|| format!("operator-reply:{}", charliebot_store::control_events::new_request_id()));
-  let created_after = run_started_at.map(str::to_string).unwrap_or_else(|| UtcDateTime::now().to_isoformat_text());
+    reply::judge_reply(adapter, handles, session_id, &reply_target, summon.as_deref(), &config)
+      .await?;
+  let post_request_id = request_id.map(str::to_string).unwrap_or_else(|| {
+    format!("operator-reply:{}", charliebot_store::control_events::new_request_id())
+  });
+  let created_after =
+    run_started_at.map(str::to_string).unwrap_or_else(|| UtcDateTime::now().to_isoformat_text());
   let numbered_bodies = bodies.iter().enumerate();
   for (index, body) in numbered_bodies {
     if !post_with_retry(
@@ -755,9 +810,18 @@ pub async fn post_reply_with_request_id(
   post_reply_with_caller_context(adapter, handles, session_id, text, request_id, None).await
 }
 
-fn reply_receipt(event: &Value, operator_only_links: &[String], platform: &ThreadPlatform) -> Value {
-  let payload = event.get(platform.reply_event_type).expect("a stored thread reply contains its platform payload");
-  let chars = payload.get("chars").and_then(Value::as_u64).expect("a stored reply contains its character count");
+fn reply_receipt(
+  event: &Value,
+  operator_only_links: &[String],
+  platform: &ThreadPlatform,
+) -> Value {
+  let payload = event
+    .get(platform.reply_event_type)
+    .expect("a stored thread reply contains its platform payload");
+  let chars = payload
+    .get("chars")
+    .and_then(Value::as_u64)
+    .expect("a stored reply contains its character count");
   json!({
     "posted": true,
     "text": event["content"],
@@ -792,8 +856,7 @@ async fn persist_request_event(
     )? {
       return Ok(existing.into());
     }
-    let mut event =
-      json!({"id": event_id, (event_types::REQUEST_ID): request_id, "type": event_type, "content": content});
+    let mut event = json!({"id": event_id, (event_types::REQUEST_ID): request_id, "type": event_type, "content": content});
     for (key, value) in fields {
       event[key] = value;
     }
@@ -826,15 +889,30 @@ async fn post_notice(
   created_after: &str,
   notice: ThreadNotice<'_>,
 ) -> Result<bool, ThreadReplyError> {
-  if !post_with_retry(adapter.as_ref(), block, notice.text, session_id, &format!("{request_id}#1"), created_after, None)
-    .await?
+  if !post_with_retry(
+    adapter.as_ref(),
+    block,
+    notice.text,
+    session_id,
+    &format!("{request_id}#1"),
+    created_after,
+    None,
+  )
+  .await?
   {
     return Ok(false);
   }
   let mut fields = Map::new();
   fields.insert(notice.field_key, json!({event_types::INPUT_EVENT_ID: summon_id}));
-  persist_request_event(features, session_id, request_id, event_types::ASSISTANT_ERROR, &notice.content, fields)
-    .await?;
+  persist_request_event(
+    features,
+    session_id,
+    request_id,
+    event_types::ASSISTANT_ERROR,
+    &notice.content,
+    fields,
+  )
+  .await?;
   ack_clear(adapter, block, session_id);
   Ok(true)
 }
@@ -849,11 +927,18 @@ fn no_reply_record(platform: &ThreadPlatform) -> String {
 }
 
 /// Whether the log holds the nudge sent after a failed turn for summon_id.
-pub fn nudged<E: ThreadEventData>(platform: &ThreadPlatform, events: &[E], summon_id: &str) -> bool {
+pub fn nudged<E: ThreadEventData>(
+  platform: &ThreadPlatform,
+  events: &[E],
+  summon_id: &str,
+) -> bool {
   events.iter().any(|event| {
     let event = event.event_value();
     event_type(&event) == Some(event_types::AGENT_MESSAGE)
-      && event.get(platform.name).and_then(|block| block.get(event_types::NUDGE_OF)).and_then(Value::as_str)
+      && event
+        .get(platform.name)
+        .and_then(|block| block.get(event_types::NUDGE_OF))
+        .and_then(Value::as_str)
         == Some(summon_id)
   })
 }
@@ -886,13 +971,15 @@ pub async fn audit_failed_turn(
     return Ok(false);
   }
   let chat_events = load_chat_events(features, session_id).await?;
-  let receipts =
-    reply_order::turn_receipts(&features.store, session_id, done, &chat_events).map_err(ThreadReplyError::failure)?;
+  let receipts = reply_order::turn_receipts(&features.store, session_id, done, &chat_events)
+    .map_err(ThreadReplyError::failure)?;
   if receipts.is_empty() {
     return Ok(false);
   }
-  let receipt_ids: Vec<String> = receipts.iter().map(|receipt| receipt.input_event_id.clone()).collect();
-  let Some((input_event_id, target)) = newest_thread_input(platform, &chat_events, &receipt_ids) else {
+  let receipt_ids: Vec<String> =
+    receipts.iter().map(|receipt| receipt.input_event_id.clone()).collect();
+  let Some((input_event_id, target)) = newest_thread_input(platform, &chat_events, &receipt_ids)
+  else {
     return Ok(false);
   };
   let receipt = receipts
@@ -900,7 +987,9 @@ pub async fn audit_failed_turn(
     .find(|receipt| receipt.input_event_id == input_event_id)
     .expect("the newest thread input is one of the turn's receipts");
   let summon_id = summon_of(&target, &input_event_id);
-  if !event_by_id(&chat_events, &summon_id).is_some_and(|summon| summon_carries_mention(platform, &summon)) {
+  if !event_by_id(&chat_events, &summon_id)
+    .is_some_and(|summon| summon_carries_mention(platform, &summon))
+  {
     return Ok(false);
   }
   if replied(platform, &receipt, &chat_events)? {
@@ -934,7 +1023,8 @@ pub async fn audit_failed_turn(
         }),
       )
       .await?;
-    let nudge_id = stored.get("id").and_then(ChatEvent::as_str).expect("a persisted event carries its id");
+    let nudge_id =
+      stored.get("id").and_then(ChatEvent::as_str).expect("a persisted event carries its id");
     spawn_master_wake(
       handles,
       format!("{}-nudge-{session_id}", platform.name),
@@ -946,16 +1036,35 @@ pub async fn audit_failed_turn(
     return Ok(true);
   }
 
-  if noticed(platform, &chat_events, &summon_id) || reply::refused_reply(platform, &chat_events, &summon_id) {
+  if noticed(platform, &chat_events, &summon_id)
+    || reply::refused_reply(platform, &chat_events, &summon_id)
+  {
     return Ok(false);
   }
-  let summon_event = event_by_id(&chat_events, &summon_id).context("a nudge references its original summon event")?;
-  let created_after =
-    summon_event.get("timestamp").and_then(Value::as_str).context("a summon event has a timestamp")?;
+  let summon_event = event_by_id(&chat_events, &summon_id)
+    .context("a nudge references its original summon event")?;
+  let created_after = summon_event
+    .get("timestamp")
+    .and_then(Value::as_str)
+    .context("a summon event has a timestamp")?;
   let request_id = format!("{}-notice:{summon_id}", platform.name);
-  let notice =
-    ThreadNotice { text: NO_REPLY_NOTICE, content: no_reply_record(platform), field_key: platform.notice_key() };
-  if !post_notice(adapter, features, session_id, &target, &summon_id, &request_id, created_after, notice).await? {
+  let notice = ThreadNotice {
+    text: NO_REPLY_NOTICE,
+    content: no_reply_record(platform),
+    field_key: platform.notice_key(),
+  };
+  if !post_notice(
+    adapter,
+    features,
+    session_id,
+    &target,
+    &summon_id,
+    &request_id,
+    created_after,
+    notice,
+  )
+  .await?
+  {
     return Ok(false);
   }
   Ok(true)
@@ -986,7 +1095,10 @@ pub fn summon_content(platform: &ThreadPlatform, text: Option<&str>) -> String {
 /// Whether a summon event carries the platform's mention block, which every thread summon writes with its message id.
 /// The thread checks read a summon's identity through this one test, so a summon's text never decides it.
 pub fn summon_carries_mention(platform: &ThreadPlatform, summon: &Value) -> bool {
-  summon.get(platform.name).and_then(|block| block.get(platform.mention_key)).is_some_and(|mention| !mention.is_null())
+  summon
+    .get(platform.name)
+    .and_then(|block| block.get(platform.mention_key))
+    .is_some_and(|mention| !mention.is_null())
 }
 
 /// The entry that checks each summon of the turn got a thread reply, on every thread platform.
@@ -994,13 +1106,18 @@ pub const THREAD_REPLY_ENTRY: &str = "thread-reply";
 
 /// The turn's newest summon of `platform` and its receipt, when the turn received one. A summon names the turn only
 /// through the platform's block on the input event.
-fn newest_summon(platform: &ThreadPlatform, turn: &[Value]) -> anyhow::Result<Option<(Receipt, Value)>> {
+fn newest_summon(
+  platform: &ThreadPlatform,
+  turn: &[Value],
+) -> anyhow::Result<Option<(Receipt, Value)>> {
   let receipts = received_receipts(turn)?;
   // A thread's other messages carry the block too, so only an input with the mention key is a summons.
   let receipt_ids: Vec<String> = receipts
     .iter()
     .map(|receipt| receipt.input_event_id.clone())
-    .filter(|id| event_by_id(turn, id).is_some_and(|event| summon_carries_mention(platform, &event)))
+    .filter(|id| {
+      event_by_id(turn, id).is_some_and(|event| summon_carries_mention(platform, &event))
+    })
     .collect();
   let Some((input_event_id, block)) = newest_thread_input(platform, turn, &receipt_ids) else {
     return Ok(None);
@@ -1014,14 +1131,18 @@ fn newest_summon(platform: &ThreadPlatform, turn: &[Value]) -> anyhow::Result<Op
 
 /// The `thread-reply` entry for one platform: the turn's newest summon has a reply later than its receipt. The first
 /// miss blocks with the reason. A miss after that passes with the no-reply notice. A round that errored is checked too.
-pub fn check_thread_reply(platform: &ThreadPlatform, input: &TurnInput) -> anyhow::Result<CheckResult> {
+pub fn check_thread_reply(
+  platform: &ThreadPlatform,
+  input: &TurnInput,
+) -> anyhow::Result<CheckResult> {
   let Some((receipt, block)) = newest_summon(platform, &input.turn)? else {
     return Ok(CheckResult::Pass);
   };
   // A nudge copies the summon's platform block and names the summon in `nudge_of`. The audit posted it only after
   // checking that summon's format, and the summon itself may sit before this turn, so a nudge input skips the check.
   if block.get(event_types::NUDGE_OF).and_then(Value::as_str).is_none() {
-    let summon = event_by_id(&input.turn, &receipt.input_event_id).context("the summon is in the turn")?;
+    let summon =
+      event_by_id(&input.turn, &receipt.input_event_id).context("the summon is in the turn")?;
     if !summon_carries_mention(platform, &summon) {
       return Ok(CheckResult::Pass);
     }
@@ -1043,7 +1164,9 @@ pub fn check_thread_reply(platform: &ThreadPlatform, input: &TurnInput) -> anyho
 fn blocked_thread_check(event: &Value) -> bool {
   event["type"] == event_types::TURN_HOOKS
     && event["results"].as_array().is_some_and(|results| {
-      results.iter().any(|result| result["name"] == THREAD_REPLY_ENTRY && result["result"] == "block")
+      results
+        .iter()
+        .any(|result| result["name"] == THREAD_REPLY_ENTRY && result["result"] == "block")
     })
 }
 
@@ -1059,7 +1182,8 @@ pub async fn show_turn_notice(
 ) -> Result<bool, ThreadReplyError> {
   let platform = adapter.platform();
   let _session_guard = session_lock_for(session_id).lock_owned().await;
-  let Some((receipt, block)) = newest_summon(platform, turn).map_err(ThreadReplyError::failure)? else {
+  let Some((receipt, block)) = newest_summon(platform, turn).map_err(ThreadReplyError::failure)?
+  else {
     return Ok(false);
   };
   let summon_id = receipt.input_event_id.clone();
@@ -1068,11 +1192,30 @@ pub async fn show_turn_notice(
     return Ok(true);
   }
   let summon = event_by_id(turn, &summon_id).expect("the newest summon is in the turn");
-  let created_after = summon.get("timestamp").and_then(Value::as_str).expect("a summon event has a timestamp");
+  let created_after =
+    summon.get("timestamp").and_then(Value::as_str).expect("a summon event has a timestamp");
   let request_id = format!("{}-notice:{summon_id}", platform.name);
-  let notice = ThreadNotice { text: message, content: no_reply_record(platform), field_key: platform.notice_key() };
-  if !post_notice(adapter, features, session_id, &block, &summon_id, &request_id, created_after, notice).await? {
-    return Err(ThreadReplyError::failure(format!("{} refused the no-reply notice", platform.display_name)));
+  let notice = ThreadNotice {
+    text: message,
+    content: no_reply_record(platform),
+    field_key: platform.notice_key(),
+  };
+  if !post_notice(
+    adapter,
+    features,
+    session_id,
+    &block,
+    &summon_id,
+    &request_id,
+    created_after,
+    notice,
+  )
+  .await?
+  {
+    return Err(ThreadReplyError::failure(format!(
+      "{} refused the no-reply notice",
+      platform.display_name
+    )));
   }
   let event = format!("{}_reply_notice", platform.name);
   let thread = adapter.log_fields(&block);
@@ -1103,21 +1246,36 @@ pub async fn backfill_lost_summons(
     {
       let _session_guard = session_lock_for(&meta.id).lock_owned().await;
       let chat_events = load_chat_events(features, &meta.id).await?;
-      let received = reply_order::received_by_finished_turns(&features.store, &meta.id, &chat_events)?;
+      let received =
+        reply_order::received_by_finished_turns(&features.store, &meta.id, &chat_events)?;
       let lost = lost_summons(platform, &chat_events, &received);
       for event in &lost {
         let summon_id = event_id(event).to_string();
         let block = event.get(platform.name).expect("lost summons carry their block");
         let request_id = format!("{}-lost:{summon_id}", platform.name);
-        let created_after =
-          event.get("timestamp").and_then(Value::as_str).expect("a lost summon event has a timestamp");
+        let created_after = event
+          .get("timestamp")
+          .and_then(Value::as_str)
+          .expect("a lost summon event has a timestamp");
         let content = format!(
           "This {} summon was still queued when the server restarted, and no round answered it; the thread has the \
            details.",
           platform.display_name
         );
-        let notice = ThreadNotice { text: LOST_SUMMON_NOTICE, content, field_key: platform.backfill_key() };
-        if !post_notice(adapter, features, &meta.id, block, &summon_id, &request_id, created_after, notice).await? {
+        let notice =
+          ThreadNotice { text: LOST_SUMMON_NOTICE, content, field_key: platform.backfill_key() };
+        if !post_notice(
+          adapter,
+          features,
+          &meta.id,
+          block,
+          &summon_id,
+          &request_id,
+          created_after,
+          notice,
+        )
+        .await?
+        {
           continue;
         }
         reported += 1;
@@ -1140,7 +1298,8 @@ pub async fn consume_mention(
   mention_id: &str,
 ) -> Result<(), ThreadReplyError> {
   let features = &handles.features;
-  arrival::claim_thread_for_mention(platform, features, session_id, origin, label, mention_id).await?;
+  arrival::claim_thread_for_mention(platform, features, session_id, origin, label, mention_id)
+    .await?;
   let cancelled = cancel_armed_follow_triggers(platform, handles, session_id).await?;
   if cancelled > 0 {
     let event = format!("{}_follow_trigger_cancelled_for_mention", platform.name);
@@ -1151,7 +1310,12 @@ pub async fn consume_mention(
 
 /// Group a summon session under `label` unless it already has a group (`ensure_group`). It is best effort: a failure
 /// logs `<name>_group_assignment_failed` and nothing else changes.
-pub async fn ensure_group(platform: &ThreadPlatform, features: &FeatureContext, session_id: &str, label: &str) {
+pub async fn ensure_group(
+  platform: &ThreadPlatform,
+  features: &FeatureContext,
+  session_id: &str,
+  label: &str,
+) {
   if let Err(error) = assign_group(platform, features, session_id, label).await {
     let event = format!("{}_group_assignment_failed", platform.name);
     tracing::warn!(%event, session = session_id, label, error = %error);
@@ -1167,7 +1331,9 @@ async fn assign_group(
   let Some(meta) = features.store.get_session(session_id).await? else {
     return Ok(());
   };
-  if origin_of(&meta, platform).is_none() || meta.group.as_deref().is_some_and(|group| !group.is_empty()) {
+  if origin_of(&meta, platform).is_none()
+    || meta.group.as_deref().is_some_and(|group| !group.is_empty())
+  {
     return Ok(());
   }
   features.store.set_group(session_id, Some(label)).await?;
@@ -1220,7 +1386,9 @@ async fn route_thread_session(
     .collect::<Vec<_>>();
   let pool = &handles.tasks.pool;
   let decided = match pool.route(&cfg, CallClass::Thread.key(), &text, &candidates, None).await {
-    Ok(answer) => pool.decide(&cfg, CallClass::Thread.key(), answer).map_err(ThreadReplyError::failure)?,
+    Ok(answer) => {
+      pool.decide(&cfg, CallClass::Thread.key(), answer).map_err(ThreadReplyError::failure)?
+    }
     Err(error) => {
       tracing::warn!(event = "thread_route_failed", session = session_id, error = %error);
       RoutedRequest::failed(&error)
@@ -1236,7 +1404,12 @@ async fn route_thread_session(
 /// The backend a thread session takes when the router does not route it: the `backends.calls.thread` target, else the
 /// `backends.calls.new_session` target, else `None`, which the session's create refuses.
 fn unrouted_backend(cfg: &CharlieBotConfig) -> Option<String> {
-  match cfg.backends.calls.get(CallClass::Thread).or_else(|| cfg.backends.calls.get(CallClass::NewSession)) {
+  match cfg
+    .backends
+    .calls
+    .get(CallClass::Thread)
+    .or_else(|| cfg.backends.calls.get(CallClass::NewSession))
+  {
     None => None,
     Some(CallTarget::Backend(backend_id)) => Some(backend_id.clone()),
     Some(CallTarget::Session) => {
@@ -1254,11 +1427,9 @@ async fn summon_backlog(
   mention_id: &str,
 ) -> Result<Vec<ThreadMessage>, ThreadReplyError> {
   let platform = adapter.platform();
-  features
-    .store
-    .get_session(session_id)
-    .await?
-    .ok_or_else(|| ThreadReplyError::failure(format!("the summon path resolves session {session_id} first")))?;
+  features.store.get_session(session_id).await?.ok_or_else(|| {
+    ThreadReplyError::failure(format!("the summon path resolves session {session_id} first"))
+  })?;
   let config = features.config.get().map_err(ThreadReplyError::failure)?;
   let messages = adapter.read_thread(origin, &config).await.map_err(ThreadReplyError::failure)?;
   let read_point = arrival::read_point(features, platform, origin)?;
@@ -1279,18 +1450,19 @@ pub async fn accept_summon(
   let platform = adapter.platform();
   let mut fields = match adapter.log_fields(summon.block) {
     Value::Object(fields) => fields,
-    other => return Err(ThreadReplyError::failure(format!("log fields are not an object: {other}"))),
+    other => {
+      return Err(ThreadReplyError::failure(format!("log fields are not an object: {other}")));
+    }
   };
   fields.insert(format!("{}_user", platform.name), json!(summon.user));
   let thread = Value::Object(fields);
   let session_id = summon.session_id;
   // The block the input stores, the replay's comparison included: a replay must match what the first admission stored.
   let admitted_block = arrival::summon_block(summon.block, summon.user, summon.role);
-  let mention_id = summon
-    .block
-    .get(platform.mention_key)
-    .and_then(Value::as_str)
-    .ok_or_else(|| ThreadReplyError::failure(format!("the summon block carries no {}", platform.mention_key)))?;
+  let mention_id =
+    summon.block.get(platform.mention_key).and_then(Value::as_str).ok_or_else(|| {
+      ThreadReplyError::failure(format!("the summon block carries no {}", platform.mention_key))
+    })?;
   let request_id = format!("{}-mention:{mention_id}", platform.name);
   let _session_guard = session_lock_for(session_id).lock_owned().await;
   let existing_session = features.store.get_session(session_id).await?;
@@ -1316,7 +1488,8 @@ pub async fn accept_summon(
   match existing_session {
     None => {
       let name = format!("{} {}", summon.label, local_time());
-      let (backend, route) = route_thread_session(adapter, handles, session_id, summon.origin).await?;
+      let (backend, route) =
+        route_thread_session(adapter, handles, session_id, summon.origin).await?;
       features
         .store
         .create_task(
@@ -1331,7 +1504,11 @@ pub async fn accept_summon(
             session_id: Some(session_id.to_string()),
           },
           TaskCaller::System,
-          archive_policy::creation_slot_values(features, platform.origin_field, summon.origin.clone())?,
+          archive_policy::creation_slot_values(
+            features,
+            platform.origin_field,
+            summon.origin.clone(),
+          )?,
         )
         .await?;
       if let Some(route) = route {
@@ -1367,9 +1544,12 @@ pub async fn accept_summon(
   // message never reaches this path, so an archived session takes no input from one (`backfill::land_taken`).
   // The backlog is read before the read point moves. The round input carries it, and the mention consumes the read point
   // only once that input is admitted.
-  let backlog = summon_backlog(adapter.as_ref(), features, session_id, summon.origin, mention_id).await?;
+  let backlog =
+    summon_backlog(adapter.as_ref(), features, session_id, summon.origin, mention_id).await?;
   let content = with_backlog(summon.content, &backlog);
-  dispatcher.reopen_chain_for_input(session_id, &request_id, &format!("{} mention", platform.name)).await?;
+  dispatcher
+    .reopen_chain_for_input(session_id, &request_id, &format!("{} mention", platform.name))
+    .await?;
   ensure_group(platform, features, session_id, summon.label).await;
   let stored = dispatcher
     .admit_input(
@@ -1386,8 +1566,11 @@ pub async fn accept_summon(
     )
     .await?;
   consume_mention(platform, handles, session_id, summon.origin, summon.label, mention_id).await?;
-  let round_event_id =
-    stored.get("id").and_then(ChatEvent::as_str).expect("a persisted event carries its id").to_string();
+  let round_event_id = stored
+    .get("id")
+    .and_then(ChatEvent::as_str)
+    .expect("a persisted event carries its id")
+    .to_string();
   let event = format!("{}_mention_round_started", platform.name);
   tracing::info!(%event, thread = %thread, session = session_id, user_event_id = %round_event_id);
 
@@ -1401,19 +1584,27 @@ pub async fn accept_summon(
   );
   let adapter_for_ack = Arc::clone(adapter);
   let block = summon.block.clone();
-  spawn_logged(format!("{}-ack-{session_id}", platform.name), async move { adapter_for_ack.add_ack(&block).await });
+  spawn_logged(format!("{}-ack-{session_id}", platform.name), async move {
+    adapter_for_ack.add_ack(&block).await
+  });
   Ok(session_id.to_string())
 }
 
 /// Refuse the reply when `text` links a CharlieBot file-server URL, or a retired or local path that thread readers
 /// cannot open (`assert_no_file_server_links`). The first such finding is refused with 422, and the detail names the
 /// `charliebot publish` command whose printed URL replaces it.
-pub fn assert_no_file_server_links(text: &str, scan_context: Option<&ScanContext>) -> Result<(), ThreadReplyError> {
-  for finding in file_urls::scan_file_links(text, scan_context).map_err(ThreadReplyError::failure)? {
+pub fn assert_no_file_server_links(
+  text: &str,
+  scan_context: Option<&ScanContext>,
+) -> Result<(), ThreadReplyError> {
+  for finding in
+    file_urls::scan_file_links(text, scan_context).map_err(ThreadReplyError::failure)?
+  {
     if finding.form != FileLinkForm::Canonical && !finding.dead() {
       continue;
     }
-    let publish_path = finding.path.as_ref().map_or_else(|| finding.link.clone(), |path| path.display().to_string());
+    let publish_path =
+      finding.path.as_ref().map_or_else(|| finding.link.clone(), |path| path.display().to_string());
     let reason = if finding.form == FileLinkForm::Canonical {
       "reply links a CharlieBot file-server URL, which opens only behind the access key"
     } else {
@@ -1453,7 +1644,10 @@ pub fn operator_only_note(links: &[String]) -> Option<String> {
   if links.is_empty() {
     return None;
   }
-  Some(format!("Application-route links stay as written; the operator alone can open them: {}", links.join(", ")))
+  Some(format!(
+    "Application-route links stay as written; the operator alone can open them: {}",
+    links.join(", ")
+  ))
 }
 
 /// Run `future` as its own task. A failure logs `background_task_failed`.

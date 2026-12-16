@@ -57,7 +57,10 @@ async fn put_listener(
   if let Some(refusal) = refuse_other_session(&route.0.features, &headers, &session_id).await {
     return refusal;
   }
-  answer(attach::attach(&route.0, &session_id, &body.link, body.platform.as_deref(), body.move_place).await)
+  answer(
+    attach::attach(&route.0, &session_id, &body.link, body.platform.as_deref(), body.move_place)
+      .await,
+  )
 }
 
 async fn delete_listener(
@@ -72,7 +75,11 @@ async fn delete_listener(
 }
 
 /// The 403 for an agent caller that names another session. None when the request may proceed.
-async fn refuse_other_session(features: &FeatureContext, headers: &HeaderMap, session_id: &str) -> Option<Response> {
+async fn refuse_other_session(
+  features: &FeatureContext,
+  headers: &HeaderMap,
+  session_id: &str,
+) -> Option<Response> {
   let caller = match caller::resolve_caller(headers, features) {
     Ok(caller) => caller,
     Err(response) => return Some(response),
@@ -117,7 +124,11 @@ mod tests {
 
   fn agent(session_id: &str) -> CallerIdentity {
     CallerIdentity::Agent {
-      claims: RunTokenClaims { session_id: session_id.to_string(), run_id: "run-1".into(), agent: "synthetic".into() },
+      claims: RunTokenClaims {
+        session_id: session_id.to_string(),
+        run_id: "run-1".into(),
+        agent: "synthetic".into(),
+      },
     }
   }
 
@@ -131,26 +142,40 @@ mod tests {
   #[tokio::test]
   async fn a_run_token_for_one_session_is_refused_a_listener_write_for_another() {
     let home = tempfile::tempdir().expect("temporary home");
-    std::fs::write(home.path().join("credentials.yaml"), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))
-      .expect("credentials file");
+    std::fs::write(
+      home.path().join("credentials.yaml"),
+      format!("charliebot:\n  access_key: {ACCESS_KEY}\n"),
+    )
+    .expect("credentials file");
     let features = test_home::features_over(home.path(), Arc::new(RuntimeHooks::new()));
     let run_path = features.store.run_metadata_path("s1", "run-1");
-    std::fs::create_dir_all(run_path.parent().expect("a run directory has a parent")).expect("the run directory");
+    std::fs::create_dir_all(run_path.parent().expect("a run directory has a parent"))
+      .expect("the run directory");
     std::fs::write(
       &run_path,
       serde_json::json!({"id": "run-1", "session_id": "s1", "kind": "manager_turn", "pid": 424242, "pid_start": "1"})
         .to_string(),
     )
     .expect("the run record");
-    let claims =
-      RunTokenClaims { session_id: "s1".to_string(), run_id: "run-1".to_string(), agent: "synthetic".to_string() };
+    let claims = RunTokenClaims {
+      session_id: "s1".to_string(),
+      run_id: "run-1".to_string(),
+      agent: "synthetic".to_string(),
+    };
     let token = sign_run_token(&claims, ACCESS_KEY).expect("run token");
     let mut headers = HeaderMap::new();
-    headers.insert(header::AUTHORIZATION, HeaderValue::from_str(&format!("Bearer {token}")).expect("header value"));
+    headers.insert(
+      header::AUTHORIZATION,
+      HeaderValue::from_str(&format!("Bearer {token}")).expect("header value"),
+    );
 
-    let refusal =
-      refuse_other_session(&features, &headers, "s2").await.expect("a write for another session is refused");
+    let refusal = refuse_other_session(&features, &headers, "s2")
+      .await
+      .expect("a write for another session is refused");
     assert_eq!(refusal.status(), StatusCode::FORBIDDEN);
-    assert!(refuse_other_session(&features, &headers, "s1").await.is_none(), "the run's own session is admitted");
+    assert!(
+      refuse_other_session(&features, &headers, "s1").await.is_none(),
+      "the run's own session is admitted"
+    );
   }
 }

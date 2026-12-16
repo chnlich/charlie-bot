@@ -5,7 +5,9 @@
 use std::ffi::OsString;
 
 use charliebot_cli_common::args as cli_args;
-use charliebot_cli_common::channel_verb::{READ_LIMIT_DEFAULT, ReplyArgs, THREAD, post_check, post_read, post_reply};
+use charliebot_cli_common::channel_verb::{
+  READ_LIMIT_DEFAULT, ReplyArgs, THREAD, post_check, post_read, post_reply,
+};
 use charliebot_cli_common::client;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_cli_common::fields::SESSION_ID;
@@ -19,7 +21,8 @@ use serde_json::{Map, Value, json};
 
 use crate::platforms::feishu::api::{CHECK_PATH, DOWNLOAD_PATH, READ_PATH, REPLY_PATH};
 use crate::platforms::feishu::fields::{
-  DOWNLOAD_KINDS, FILE_KEY, KIND, MESSAGE_ID, OUTPUT, PAGE, READ_MODE, READ_MODE_CHAT, READ_MODE_TOPIC, TOPIC_ID,
+  DOWNLOAD_KINDS, FILE_KEY, KIND, MESSAGE_ID, OUTPUT, PAGE, READ_MODE, READ_MODE_CHAT,
+  READ_MODE_TOPIC, TOPIC_ID,
 };
 use crate::platforms::feishu::user_token::{self, Endpoints};
 
@@ -123,12 +126,18 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   match cli.command {
     FeishuCommand::Reply(args) => reply(&args),
     FeishuCommand::Read(args) => read(&args),
-    FeishuCommand::Listen(args) => listen::listen("feishu", &args.link, args.move_place, args.session.as_deref()),
+    FeishuCommand::Listen(args) => {
+      listen::listen("feishu", &args.link, args.move_place, args.session.as_deref())
+    }
     FeishuCommand::Download(args) => download(&args),
     FeishuCommand::Check => check(),
     FeishuCommand::Request(args) => {
       let home_dir = user_token::home_dir()?;
-      request::write_stdout(&user_token::execute_request(&home_dir, &args.request, &Endpoints::production())?)
+      request::write_stdout(&user_token::execute_request(
+        &home_dir,
+        &args.request,
+        &Endpoints::production(),
+      )?)
     }
     FeishuCommand::ConsentUrl(args) => {
       let home_dir = user_token::home_dir()?;
@@ -143,7 +152,8 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
 }
 
 fn reply(args: &FeishuReplyArgs) -> Result<(), CliExit> {
-  let extra = args.thread.as_ref().map(|thread| Map::from_iter([(THREAD.to_string(), json!(thread))]));
+  let extra =
+    args.thread.as_ref().map(|thread| Map::from_iter([(THREAD.to_string(), json!(thread))]));
   post_reply(REPLY_PATH, args.reply.session.as_deref(), &args.reply.file, extra)
 }
 
@@ -164,8 +174,10 @@ fn read_mode_fields(args: &ReadArgs) -> Result<Option<Map<String, Value>>, CliEx
     }
     fields
   } else if let Some(topic) = &args.topic {
-    let mut fields =
-      Map::from_iter([(READ_MODE.to_string(), json!(READ_MODE_TOPIC)), (TOPIC_ID.to_string(), json!(topic))]);
+    let mut fields = Map::from_iter([
+      (READ_MODE.to_string(), json!(READ_MODE_TOPIC)),
+      (TOPIC_ID.to_string(), json!(topic)),
+    ]);
     if let Some(page) = &args.page {
       fields.insert(PAGE.to_string(), json!(page));
     }
@@ -180,9 +192,12 @@ fn read_mode_fields(args: &ReadArgs) -> Result<Option<Map<String, Value>>, CliEx
 /// working directory.
 fn download(args: &DownloadArgs) -> Result<(), CliExit> {
   let session_id = resolve::resolve_from_env(args.session.as_deref())?;
-  let output = std::path::absolute(&args.output)
-    .map_err(|error| CliExit::usage(format!("--output {} is not a usable path: {error}", args.output)))?;
-  let output = output.to_str().ok_or_else(|| CliExit::usage(format!("--output {} is not UTF-8", args.output)))?;
+  let output = std::path::absolute(&args.output).map_err(|error| {
+    CliExit::usage(format!("--output {} is not a usable path: {error}", args.output))
+  })?;
+  let output = output
+    .to_str()
+    .ok_or_else(|| CliExit::usage(format!("--output {} is not UTF-8", args.output)))?;
   let result = client::post(
     DOWNLOAD_PATH,
     json!({
@@ -212,7 +227,9 @@ mod tests {
     assert!(FeishuCli::try_parse_from(["feishu", "read"]).is_ok());
     assert!(FeishuCli::try_parse_from(["feishu", "read", "--chat", "--page", "older"]).is_ok());
     assert!(FeishuCli::try_parse_from(["feishu", "read", "--topic", "omt_topic"]).is_ok());
-    let topic = FeishuCli::try_parse_from(["feishu", "read", "--topic", "omt_topic", "--page", "older"]).unwrap();
+    let topic =
+      FeishuCli::try_parse_from(["feishu", "read", "--topic", "omt_topic", "--page", "older"])
+        .unwrap();
     let FeishuCommand::Read(topic_args) = topic.command else {
       panic!("topic arguments produce the read command");
     };
@@ -220,8 +237,11 @@ mod tests {
     assert_eq!(fields["mode"], "topic");
     assert_eq!(fields["topic_id"], "omt_topic");
     assert_eq!(fields["page"], "older");
-    assert!(FeishuCli::try_parse_from(["feishu", "read", "--chat", "--topic", "omt_topic"]).is_err());
-    let FeishuCommand::Read(args) = FeishuCli::try_parse_from(["feishu", "read", "--page", "older"]).unwrap().command
+    assert!(
+      FeishuCli::try_parse_from(["feishu", "read", "--chat", "--topic", "omt_topic"]).is_err()
+    );
+    let FeishuCommand::Read(args) =
+      FeishuCli::try_parse_from(["feishu", "read", "--page", "older"]).unwrap().command
     else {
       panic!("read arguments produce the read command");
     };
@@ -231,8 +251,15 @@ mod tests {
 
   #[test]
   fn reply_accepts_a_named_thread_for_a_group_listener() {
-    let cli =
-      FeishuCli::try_parse_from(["feishu", "reply", "--file", "answer.txt", "--thread", "om_synthetic_root"]).unwrap();
+    let cli = FeishuCli::try_parse_from([
+      "feishu",
+      "reply",
+      "--file",
+      "answer.txt",
+      "--thread",
+      "om_synthetic_root",
+    ])
+    .unwrap();
     let FeishuCommand::Reply(args) = cli.command else {
       panic!("reply arguments produce the reply command");
     };

@@ -15,7 +15,10 @@ use serde_json::{Map, Value, json};
 use crate::config::{configured_mode, section};
 
 /// The creation values of the session archive slot for one newly bound thread.
-pub fn create_values(config: &CharlieBotConfig, observed_at: UtcDateTime) -> StoreResult<Map<String, Value>> {
+pub fn create_values(
+  config: &CharlieBotConfig,
+  observed_at: UtcDateTime,
+) -> StoreResult<Map<String, Value>> {
   session_archive::create_slot_values(configured_mode(config).as_str(), Some(observed_at))
 }
 
@@ -37,7 +40,10 @@ fn config_error(error: ConfigError) -> StoreError {
 
 /// Write the configured archive policy onto one existing thread session under the archive commit lock. This binding
 /// observation becomes its latest inbound time.
-pub async fn write_binding_policy(features: &FeatureContext, session_id: &str) -> StoreResult<Option<SessionMetadata>> {
+pub async fn write_binding_policy(
+  features: &FeatureContext,
+  session_id: &str,
+) -> StoreResult<Option<SessionMetadata>> {
   let config = features.config.get().map_err(config_error)?;
   let guard = features.store.control_lock().await;
   session_archive::write_fields_locked(
@@ -65,7 +71,8 @@ pub async fn record_inbound(features: &FeatureContext, session_id: &str) -> Stor
   if meta.status == SessionStatus::Archived || features.store.archived_of_fresh(session_id)? {
     return Ok(false);
   }
-  session_archive::write_inbound_locked(&features.store, &guard, session_id, UtcDateTime::now()).await?;
+  session_archive::write_inbound_locked(&features.store, &guard, session_id, UtcDateTime::now())
+    .await?;
   features.store.refresh_tree_index_input(session_id)?;
   Ok(true)
 }
@@ -92,7 +99,12 @@ pub async fn reconcile(features: &FeatureContext) -> anyhow::Result<()> {
     session_archive::write_fields(&features.store, &meta.id, mode.as_str(), None).await?;
     rewritten += 1;
   }
-  tracing::info!(archive_mode = mode.as_str(), sessions = aligned, rewritten, "thread_archive_policy_reconciled");
+  tracing::info!(
+    archive_mode = mode.as_str(),
+    sessions = aligned,
+    rewritten,
+    "thread_archive_policy_reconciled"
+  );
   Ok(())
 }
 

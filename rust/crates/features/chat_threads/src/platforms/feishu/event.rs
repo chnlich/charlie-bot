@@ -7,7 +7,8 @@ use anyhow::{Context, bail};
 use serde_json::Value;
 
 use crate::platforms::feishu::fields::{
-  CHAT_ID, CREATE_TIME, MESSAGE_ID, MESSAGE_TYPE, ROOT_ID, SENDER, SENDER_TYPE, TENANT_KEY, THREAD_ID,
+  CHAT_ID, CREATE_TIME, MESSAGE_ID, MESSAGE_TYPE, ROOT_ID, SENDER, SENDER_TYPE, TENANT_KEY,
+  THREAD_ID,
 };
 
 /// The event type this module parses.
@@ -85,8 +86,9 @@ pub fn classify(event: &Value, bot_open_id: &str) -> anyhow::Result<Inbound> {
   let mentions = mentions_of(raw)?;
   let mentioned = mentions.iter().any(|mention| mention.open_id == bot_open_id);
   let message_type = text_at(raw, &[MESSAGE_TYPE])?;
-  let text =
-    (message_type == "text").then(|| render_text(message_type, text_at(raw, &["content"])?, &mentions)).transpose()?;
+  let text = (message_type == "text")
+    .then(|| render_text(message_type, text_at(raw, &["content"])?, &mentions))
+    .transpose()?;
   let message = Message {
     tenant_key: text_at(event, &["header", TENANT_KEY])?.to_string(),
     chat_id: text_at(raw, &[CHAT_ID])?.to_string(),
@@ -127,7 +129,9 @@ impl Message {
     }
     match self.root_id.as_deref() {
       Some(root) => Ok(root),
-      None => bail!("message {} is in thread {:?} but names no root", self.message_id, self.thread_id),
+      None => {
+        bail!("message {} is in thread {:?} but names no root", self.message_id, self.thread_id)
+      }
     }
   }
 }
@@ -159,13 +163,21 @@ pub fn mentions_of(message: &Value) -> anyhow::Result<Vec<Mention>> {
 
 /// The text a message shows: a text message's `text` with each mention placeholder replaced by `@<name>`. Any other
 /// message type shows its content as written, so the keys of its images and files stay readable.
-pub fn render_text(message_type: &str, content: &str, mentions: &[Mention]) -> anyhow::Result<String> {
+pub fn render_text(
+  message_type: &str,
+  content: &str,
+  mentions: &[Mention],
+) -> anyhow::Result<String> {
   if message_type != "text" {
     return Ok(content.to_string());
   }
-  let parsed: Value = serde_json::from_str(content).context("a text message's content is not JSON")?;
-  let mut text =
-    parsed.get("text").and_then(Value::as_str).context("a text message's content has no text")?.to_string();
+  let parsed: Value =
+    serde_json::from_str(content).context("a text message's content is not JSON")?;
+  let mut text = parsed
+    .get("text")
+    .and_then(Value::as_str)
+    .context("a text message's content has no text")?
+    .to_string();
   for mention in mentions {
     text = text.replace(&mention.key, &format!("@{}", mention.name));
   }
@@ -238,7 +250,9 @@ mod tests {
   fn a_thread_message_without_a_mention_is_a_listened_message_of_its_thread() {
     let extra = json!({"thread_id": "omt_1", "root_id": "om_50", "mentions": []});
     let inbound = classify(&event("user", HUMAN, "group", extra), BOT).unwrap();
-    let Inbound::Listened(message) = inbound else { panic!("expected a listened message, got {inbound:?}") };
+    let Inbound::Listened(message) = inbound else {
+      panic!("expected a listened message, got {inbound:?}")
+    };
     assert_eq!(message.thread_root().unwrap(), "om_50");
     assert!(!message.bot);
     assert_eq!(message.sender_id, HUMAN);
@@ -248,7 +262,9 @@ mod tests {
   fn a_top_level_group_message_without_a_mention_is_listened_too() {
     let extra = json!({"mentions": []});
     let inbound = classify(&event("user", HUMAN, "group", extra), BOT).unwrap();
-    let Inbound::Listened(message) = inbound else { panic!("expected a listened message, got {inbound:?}") };
+    let Inbound::Listened(message) = inbound else {
+      panic!("expected a listened message, got {inbound:?}")
+    };
     assert_eq!(message.thread_root().unwrap(), "om_100");
   }
 
@@ -256,7 +272,9 @@ mod tests {
   fn an_app_message_is_a_listened_bot_post_named_by_its_app_id() {
     let mut app = event("app", BOT, "group", json!({"mentions": []}));
     app["event"]["sender"]["sender_id"] = json!({"app_id": "cli_synthetic_alert"});
-    let Inbound::Listened(message) = classify(&app, BOT).unwrap() else { panic!("expected a listened bot post") };
+    let Inbound::Listened(message) = classify(&app, BOT).unwrap() else {
+      panic!("expected a listened bot post")
+    };
     assert!(message.bot);
     assert_eq!(message.sender_id, "cli_synthetic_alert");
   }
@@ -283,7 +301,8 @@ mod tests {
 
   #[test]
   fn a_mention_from_any_human_is_classified_without_a_list_of_senders() {
-    let inbound = classify(&event("user", "ou_synthetic_stranger", "group", json!({})), BOT).unwrap();
+    let inbound =
+      classify(&event("user", "ou_synthetic_stranger", "group", json!({})), BOT).unwrap();
     assert!(matches!(inbound, Inbound::Summon(_)), "got {inbound:?}");
   }
 
@@ -309,7 +328,8 @@ mod tests {
 
   #[test]
   fn a_text_message_renders_its_mention_as_the_name() {
-    let mentions = vec![Mention { key: "@_user_1".into(), open_id: BOT.into(), name: "CharlieBot".into() }];
+    let mentions =
+      vec![Mention { key: "@_user_1".into(), open_id: BOT.into(), name: "CharlieBot".into() }];
     let text = render_text("text", "{\"text\":\"@_user_1 hello\"}", &mentions).unwrap();
     assert_eq!(text, "@CharlieBot hello");
   }

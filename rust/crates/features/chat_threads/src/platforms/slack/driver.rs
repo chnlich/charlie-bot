@@ -19,7 +19,9 @@ use crate::platforms::slack::listener_platform;
 use crate::platforms::slack::metadata::{SlackOrigin, slack_origin};
 use crate::platforms::slack::slack_listener;
 use crate::platforms::slack::thread_adapter::SlackThreadAdapter;
-use crate::platforms::slack::thread_contract::{SLACK, channel_contract_part, thread_contract_part};
+use crate::platforms::slack::thread_contract::{
+  SLACK, channel_contract_part, thread_contract_part,
+};
 use crate::thread_base::{ThreadAdapter, ThreadPlatform};
 
 /// The Slack driver, the one value the shared engine is parameterized over for Slack.
@@ -44,14 +46,22 @@ impl ChannelDriver for SlackDriver {
   }
 
   fn backfill_lost_summons(handles: Arc<Handles>) -> BoxFuture<'static, anyhow::Result<usize>> {
-    Box::pin(async move { slack_listener::backfill_lost_summons(&handles).await.map_err(anyhow::Error::from) })
+    Box::pin(async move {
+      slack_listener::backfill_lost_summons(&handles).await.map_err(anyhow::Error::from)
+    })
   }
 
-  fn contract_part(meta: &SessionMetadata, cfg: &CharlieBotConfig) -> anyhow::Result<Option<String>> {
+  fn contract_part(
+    meta: &SessionMetadata,
+    cfg: &CharlieBotConfig,
+  ) -> anyhow::Result<Option<String>> {
     if let Some(origin) = answered_thread(meta, cfg)? {
       return Ok(Some(thread_contract_part(&origin)));
     }
-    Ok(whole_channel_id(&cfg.charliebot_home, &SLACK, &meta.id)?.map(|channel_id| channel_contract_part(&channel_id)))
+    Ok(
+      whole_channel_id(&cfg.charliebot_home, &SLACK, &meta.id)?
+        .map(|channel_id| channel_contract_part(&channel_id)),
+    )
   }
 
   fn adapter(handles: &Arc<Handles>) -> Arc<dyn ThreadAdapter> {
@@ -66,8 +76,13 @@ impl ChannelDriver for SlackDriver {
     listener_platform::resolve_link(features, link)
   }
 
-  fn session_reopened<'a>(handles: Arc<Handles>, session_id: &'a str) -> BoxFuture<'a, anyhow::Result<()>> {
-    Box::pin(async move { crate::platforms::slack::listener_intake::catch_up_session(&handles, session_id).await })
+  fn session_reopened<'a>(
+    handles: Arc<Handles>,
+    session_id: &'a str,
+  ) -> BoxFuture<'a, anyhow::Result<()>> {
+    Box::pin(async move {
+      crate::platforms::slack::listener_intake::catch_up_session(&handles, session_id).await
+    })
   }
 
   fn is_operator(features: &FeatureContext, sender: &str) -> anyhow::Result<bool> {
@@ -76,7 +91,10 @@ impl ChannelDriver for SlackDriver {
 }
 
 /// The Slack thread the session answers in: its origin, or the thread its listener file names when it was attached.
-fn answered_thread(meta: &SessionMetadata, cfg: &CharlieBotConfig) -> anyhow::Result<Option<SlackOrigin>> {
+fn answered_thread(
+  meta: &SessionMetadata,
+  cfg: &CharlieBotConfig,
+) -> anyhow::Result<Option<SlackOrigin>> {
   if let Some(origin) = slack_origin(meta)? {
     return Ok(Some(origin));
   }
@@ -89,8 +107,11 @@ fn answered_thread(meta: &SessionMetadata, cfg: &CharlieBotConfig) -> anyhow::Re
 fn configured_settings(config: &SlackConfig, credentials: &Credentials) -> bool {
   crate::platforms::slack::config::credential_value(credentials, BOT_TOKEN_FIELD)
     .is_some_and(CredentialValue::is_truthy)
-    && crate::platforms::slack::config::credential_value(credentials, crate::platforms::slack::config::APP_TOKEN_FIELD)
-      .is_some_and(CredentialValue::is_truthy)
+    && crate::platforms::slack::config::credential_value(
+      credentials,
+      crate::platforms::slack::config::APP_TOKEN_FIELD,
+    )
+    .is_some_and(CredentialValue::is_truthy)
     && !config.allowed_user_ids.is_empty()
 }
 
@@ -111,14 +132,23 @@ mod tests {
 
   #[test]
   fn the_service_takes_its_name_from_the_driver_and_starts_ready() {
-    let service = crate::channel_service::ChannelService::<SlackDriver>::new(charliebot_services::Late::default());
+    let service = crate::channel_service::ChannelService::<SlackDriver>::new(
+      charliebot_services::Late::default(),
+    );
     assert_eq!(charliebot_services::hooks::Service::name(&service), service_names::SLACK);
-    assert_eq!(charliebot_services::hooks::Service::phase(&service), charliebot_services::hooks::Phase::Ready);
+    assert_eq!(
+      charliebot_services::hooks::Service::phase(&service),
+      charliebot_services::hooks::Phase::Ready
+    );
   }
 
   #[test]
   fn the_contract_part_names_the_channel_and_the_thread() {
-    let origin = SlackOrigin { team_id: "T1".into(), channel_id: "C1".into(), thread_ts: "1700000000.000100".into() };
+    let origin = SlackOrigin {
+      team_id: "T1".into(),
+      channel_id: "C1".into(),
+      thread_ts: "1700000000.000100".into(),
+    };
     let part = thread_contract_part(&origin);
     assert!(part.contains("C1") && part.contains("1700000000.000100"), "{part}");
   }

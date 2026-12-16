@@ -9,7 +9,9 @@
 use std::ffi::OsString;
 
 use charliebot_cli_common::args as cli_args;
-use charliebot_cli_common::channel_verb::{READ_LIMIT_DEFAULT, ReplyArgs, THREAD, post_check, post_read, post_reply};
+use charliebot_cli_common::channel_verb::{
+  READ_LIMIT_DEFAULT, ReplyArgs, THREAD, post_check, post_read, post_reply,
+};
 use charliebot_cli_common::exit::CliExit;
 use charliebot_cli_common::listen::{self, ListenArgs};
 use clap::{Args, Parser, Subcommand};
@@ -71,13 +73,16 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   match cli.command {
     DiscordCommand::Reply(args) => reply(&args),
     DiscordCommand::Read(args) => read(&args),
-    DiscordCommand::Listen(args) => listen::listen("discord", &args.link, args.move_place, args.session.as_deref()),
+    DiscordCommand::Listen(args) => {
+      listen::listen("discord", &args.link, args.move_place, args.session.as_deref())
+    }
     DiscordCommand::Check => check(),
   }
 }
 
 fn reply(args: &DiscordReplyArgs) -> Result<(), CliExit> {
-  let extra = args.thread.as_ref().map(|thread| Map::from_iter([(THREAD.to_string(), json!(thread))]));
+  let extra =
+    args.thread.as_ref().map(|thread| Map::from_iter([(THREAD.to_string(), json!(thread))]));
   post_reply(REPLY_PATH, args.reply.session.as_deref(), &args.reply.file, extra)
 }
 
@@ -99,9 +104,15 @@ mod tests {
 
   #[test]
   fn reply_accepts_a_named_thread_for_a_channel_listener() {
-    let cli =
-      DiscordCli::try_parse_from(["discord", "reply", "--file", "answer.txt", "--thread", "123456789012345678"])
-        .unwrap();
+    let cli = DiscordCli::try_parse_from([
+      "discord",
+      "reply",
+      "--file",
+      "answer.txt",
+      "--thread",
+      "123456789012345678",
+    ])
+    .unwrap();
     let DiscordCommand::Reply(args) = cli.command else {
       panic!("reply arguments produce the reply command");
     };

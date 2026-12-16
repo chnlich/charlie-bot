@@ -9,7 +9,9 @@ use std::time::Duration;
 
 use charliebot_compat::http_client::{self, Settings};
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
-use charliebot_services::draft::{DraftContext, DraftPlatform, DraftPlatformFactory, DraftSendFailure, DraftSent};
+use charliebot_services::draft::{
+  DraftContext, DraftPlatform, DraftPlatformFactory, DraftSendFailure, DraftSent,
+};
 use futures_util::future::BoxFuture;
 use http::header;
 use reqwest::Client;
@@ -35,7 +37,8 @@ impl SlackDraftSender {
   /// The sender built from the live Slack user token, over a fresh HTTP client.
   pub fn from_context(context: &DraftContext) -> anyhow::Result<Self> {
     let credentials = context.credentials.get()?;
-    let token = crate::platforms::slack::config::require_credential(&credentials, TokenKind::User.key())?;
+    let token =
+      crate::platforms::slack::config::require_credential(&credentials, TokenKind::User.key())?;
     let http = http_client::client(&Settings::from_env())?;
     Ok(Self::with_client(http, API_BASE.to_string(), token, REQUEST_TIMEOUT))
   }
@@ -108,12 +111,17 @@ impl SlackDraftSender {
       .await
       .map_err(|error| DraftSendFailure::unknown(format!("{method}: {error}")))?;
     let status = response.status();
-    let body = response.bytes().await.map_err(|error| DraftSendFailure::unknown(format!("{method}: {error}")))?;
+    let body = response
+      .bytes()
+      .await
+      .map_err(|error| DraftSendFailure::unknown(format!("{method}: {error}")))?;
     if !status.is_success() {
       return Err(DraftSendFailure::rejected(format!("{method}: HTTP {status}")));
     }
     let payload: Value = serde_json::from_slice(&body).map_err(|_| {
-      DraftSendFailure::unknown(format!("{method}: the response is not JSON, so the message may have gone out"))
+      DraftSendFailure::unknown(format!(
+        "{method}: the response is not JSON, so the message may have gone out"
+      ))
     })?;
     if payload.get("ok").and_then(Value::as_bool) != Some(true) {
       let error = payload.get("error").and_then(Value::as_str).unwrap_or("unknown_error");
@@ -141,7 +149,11 @@ impl DraftPlatform for SlackDraftPlatform {
     draft_target::target_label(target)
   }
 
-  fn send<'a>(&'a self, target: &'a Value, body: &'a str) -> BoxFuture<'a, Result<DraftSent, DraftSendFailure>> {
+  fn send<'a>(
+    &'a self,
+    target: &'a Value,
+    body: &'a str,
+  ) -> BoxFuture<'a, Result<DraftSent, DraftSendFailure>> {
     Box::pin(async move { self.sender.send(target, body).await })
   }
 }
@@ -178,8 +190,10 @@ mod tests {
       let base = format!("http://{}/api/", listener.local_addr().unwrap());
       let requests = Arc::new(Mutex::new(Vec::new()));
       let recorded = Arc::clone(&requests);
-      let answers: Vec<(String, u16, Value)> =
-        answers.into_iter().map(|(method, status, value)| (method.to_string(), status, value)).collect();
+      let answers: Vec<(String, u16, Value)> = answers
+        .into_iter()
+        .map(|(method, status, value)| (method.to_string(), status, value))
+        .collect();
       // The thread lives as long as the test binary. Every response closes its connection, and a test's later stubs
       // bind their own ports.
       thread::spawn(move || {
@@ -241,7 +255,12 @@ mod tests {
     let method = path.rsplit('/').next()?.to_string();
     let length: usize = text
       .lines()
-      .find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:").map(|value| value.trim().to_string()))
+      .find_map(|line| {
+        line
+          .to_ascii_lowercase()
+          .strip_prefix("content-length:")
+          .map(|value| value.trim().to_string())
+      })
       .and_then(|value| value.parse().ok())
       .unwrap_or(0);
     let body_start = text.find("\r\n\r\n")? + 4;
@@ -270,7 +289,11 @@ mod tests {
     vec![
       ("auth.test", 200, json!({"ok": true, "user_id": "U0SYNTHETIC"})),
       ("conversations.open", 200, json!({"ok": true, "channel": {"id": "D0SYNTHETIC"}})),
-      ("chat.postMessage", 200, json!({"ok": true, "channel": "C0SYNTHETIC", "ts": "1700000000.000200"})),
+      (
+        "chat.postMessage",
+        200,
+        json!({"ok": true, "channel": "C0SYNTHETIC", "ts": "1700000000.000200"}),
+      ),
     ]
   }
 
@@ -283,7 +306,8 @@ mod tests {
     let stub = Stub::start(ok_answers());
     let body = body_text();
 
-    let sent = stub.sender().send(&json!({"channel": "C0SYNTHETIC", "thread": null}), &body).await.unwrap();
+    let sent =
+      stub.sender().send(&json!({"channel": "C0SYNTHETIC", "thread": null}), &body).await.unwrap();
 
     assert_eq!(sent.sender, "U0SYNTHETIC");
     assert_eq!(sent.url, "https://slack.com/archives/C0SYNTHETIC/p1700000000000200");
@@ -313,7 +337,8 @@ mod tests {
   async fn a_dm_opens_the_conversation_first_and_posts_into_it() {
     let stub = Stub::start(ok_answers());
 
-    let sent = stub.sender().send(&json!({"users": ["U0SYNTHETIC"]}), "private answer").await.unwrap();
+    let sent =
+      stub.sender().send(&json!({"users": ["U0SYNTHETIC"]}), "private answer").await.unwrap();
 
     assert_eq!(stub.bodies("conversations.open"), [json!({"users": "U0SYNTHETIC"})]);
     assert_eq!(stub.posts(), [json!({"channel": "D0SYNTHETIC", "text": "private answer"})]);
@@ -324,7 +349,11 @@ mod tests {
   async fn a_group_dm_opens_the_conversation_with_every_user() {
     let stub = Stub::start(ok_answers());
 
-    stub.sender().send(&json!({"users": ["U0SYNTHETIC", "U1SYNTHETIC"]}), "group answer").await.unwrap();
+    stub
+      .sender()
+      .send(&json!({"users": ["U0SYNTHETIC", "U1SYNTHETIC"]}), "group answer")
+      .await
+      .unwrap();
 
     assert_eq!(stub.bodies("conversations.open"), [json!({"users": "U0SYNTHETIC,U1SYNTHETIC"})]);
     assert_eq!(stub.posts(), [json!({"channel": "D0SYNTHETIC", "text": "group answer"})]);
@@ -337,7 +366,11 @@ mod tests {
       ("chat.postMessage", 200, json!({"ok": false, "error": "missing_scope"})),
     ]);
 
-    let failure = stub.sender().send(&json!({"channel": "C0SYNTHETIC", "thread": null}), "body").await.unwrap_err();
+    let failure = stub
+      .sender()
+      .send(&json!({"channel": "C0SYNTHETIC", "thread": null}), "body")
+      .await
+      .unwrap_err();
 
     assert_eq!(failure.outcome, DraftFailureOutcome::Rejected);
     assert!(failure.detail.contains("missing_scope"), "{}", failure.detail);
@@ -363,8 +396,9 @@ mod tests {
       "synthetic-user-token".to_string(),
       Duration::from_secs(2),
     );
-    let request =
-      tokio::spawn(async move { sender.send(&json!({"channel": "C0SYNTHETIC", "thread": null}), "body").await });
+    let request = tokio::spawn(async move {
+      sender.send(&json!({"channel": "C0SYNTHETIC", "thread": null}), "body").await
+    });
     wait_for_request.await.unwrap();
     tokio::time::pause();
 
@@ -385,7 +419,10 @@ mod tests {
     );
     let platform = SlackDraftPlatform { sender };
     assert_eq!(platform.name(), "slack");
-    assert_eq!(platform.validate_target(&json!({"channel": "C1"})).unwrap(), json!({"channel": "C1", "thread": null}));
+    assert_eq!(
+      platform.validate_target(&json!({"channel": "C1"})).unwrap(),
+      json!({"channel": "C1", "thread": null})
+    );
     assert_eq!(platform.target_label(&json!({"users": ["U1"]})), "Slack DM with U1");
   }
 }

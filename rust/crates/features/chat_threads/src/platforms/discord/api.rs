@@ -79,9 +79,14 @@ async fn post_reply(State(bot): State<Bot>, request: Request<Body>) -> Response 
 }
 
 /// `POST /api/internal/discord/read`: the session's own thread, or the channel the link names.
-async fn post_read(State(bot): State<Bot>, ValidatedJson(body): ValidatedJson<ReadBody>) -> Response {
+async fn post_read(
+  State(bot): State<Bot>,
+  ValidatedJson(body): ValidatedJson<ReadBody>,
+) -> Response {
   let limit = body.limit.unwrap_or(READ_LIMIT_DEFAULT) as usize;
-  reply_response(bot.read_thread(&body.session_id, body.url.as_deref(), body.before.as_deref(), limit).await)
+  reply_response(
+    bot.read_thread(&body.session_id, body.url.as_deref(), body.before.as_deref(), limit).await,
+  )
 }
 
 /// `POST /api/internal/discord/check`: the bot token's setup.

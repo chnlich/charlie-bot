@@ -126,19 +126,23 @@ pub trait ThreadAdapter: Send + Sync {
 
   /// Whether `message` is a post of the bot itself, by the bot's user or bot id. This identifies a post that predates the
   /// session record `own_post_session` reads. A platform that cannot tell its bot's posts by identity answers false.
-  fn is_bot_post<'a>(&'a self, _message: &'a ThreadMessage) -> BoxFuture<'a, Result<bool, ThreadReplyError>> {
+  fn is_bot_post<'a>(
+    &'a self,
+    _message: &'a ThreadMessage,
+  ) -> BoxFuture<'a, Result<bool, ThreadReplyError>> {
     Box::pin(async { Ok(false) })
   }
 
   /// The label that names the person or bot that wrote `message`, as a listener arrival carries it: the display name
   /// the platform gives it, else its id. The default labels the sender by id.
-  fn sender_label<'a>(&'a self, message: &'a ThreadMessage) -> BoxFuture<'a, Result<String, ThreadReplyError>> {
+  fn sender_label<'a>(
+    &'a self,
+    message: &'a ThreadMessage,
+  ) -> BoxFuture<'a, Result<String, ThreadReplyError>> {
     Box::pin(async move {
-      message
-        .user
-        .clone()
-        .or_else(|| message.bot_id.clone())
-        .ok_or_else(|| ThreadReplyError::failure(format!("the {} message names no sender", self.platform().name)))
+      message.user.clone().or_else(|| message.bot_id.clone()).ok_or_else(|| {
+        ThreadReplyError::failure(format!("the {} message names no sender", self.platform().name))
+      })
     })
   }
 
@@ -178,7 +182,10 @@ pub trait ThreadAdapter: Send + Sync {
   /// Whether the operator is present in the place `address` names (the platform's full address of the thread or channel,
   /// from `address_of`): the operator can see the place under the platform's scope contract. A failed platform read is
   /// an error, so the caller refuses by name instead of taking absence for presence.
-  fn operator_present<'a>(&'a self, address: &'a Value) -> BoxFuture<'a, Result<bool, ThreadReplyError>>;
+  fn operator_present<'a>(
+    &'a self,
+    address: &'a Value,
+  ) -> BoxFuture<'a, Result<bool, ThreadReplyError>>;
 
   /// The address object `post` accepts for the thread `origin` names.
   fn address_of(&self, origin: &Value) -> Value;
@@ -245,7 +252,10 @@ pub fn follow_wake_label(platform: &ThreadPlatform) -> String {
 }
 
 /// Run one blocking store read on a worker thread.
-pub(crate) async fn blocking<T, F>(features: &FeatureContext, read: F) -> Result<T, ThreadReplyError>
+pub(crate) async fn blocking<T, F>(
+  features: &FeatureContext,
+  read: F,
+) -> Result<T, ThreadReplyError>
 where
   T: Send + 'static,
   F: FnOnce(&Store) -> StoreResult<T> + Send + 'static,
@@ -266,7 +276,10 @@ pub async fn load_chat_events(
 
 /// Whether a session is archived, by its own status or by an archived task ancestor. A non-mention message to an
 /// archived session is skipped: only a mention reopens it (`accept_summon`).
-pub async fn archived_for_follow(features: &FeatureContext, meta: &SessionMetadata) -> Result<bool, ThreadReplyError> {
+pub async fn archived_for_follow(
+  features: &FeatureContext,
+  meta: &SessionMetadata,
+) -> Result<bool, ThreadReplyError> {
   if meta.status == SessionStatus::Archived {
     return Ok(true);
   }
@@ -285,7 +298,8 @@ pub async fn armed_follow_triggers(
       .await?
       .into_iter()
       .filter(|trigger| {
-        trigger.status == TriggerStatus::Pending && trigger.message.starts_with(platform.follow_trigger_prefix)
+        trigger.status == TriggerStatus::Pending
+          && trigger.message.starts_with(platform.follow_trigger_prefix)
       })
       .collect(),
   )
@@ -356,7 +370,7 @@ pub async fn arm_follow_trigger(
 /// The seconds from `now` until a batch whose first message arrived at `chain_start` fires: the quiet delay after
 /// `now`, capped at `FOLLOW_CHAIN_CAP_SECONDS` from `chain_start` (`batch_fire_at`).
 pub fn batch_delay_seconds(now: OffsetDateTime, chain_start: OffsetDateTime) -> i64 {
-  let fire_at =
-    (now + Duration::seconds(FOLLOW_QUIET_SECONDS)).min(chain_start + Duration::seconds(FOLLOW_CHAIN_CAP_SECONDS));
+  let fire_at = (now + Duration::seconds(FOLLOW_QUIET_SECONDS))
+    .min(chain_start + Duration::seconds(FOLLOW_CHAIN_CAP_SECONDS));
   (fire_at - now).whole_seconds().max(0)
 }

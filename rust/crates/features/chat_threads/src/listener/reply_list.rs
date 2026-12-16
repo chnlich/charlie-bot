@@ -18,7 +18,9 @@ use serde_json::{Value, json};
 
 use crate::listener::arrival::{self, SENDER_USER_ID, Target, id_after};
 use crate::listener::backfill::takes;
-use crate::thread_base::{MESSAGE_IDS, ThreadAdapter, ThreadPlatform, ThreadReplyError, load_chat_events};
+use crate::thread_base::{
+  MESSAGE_IDS, ThreadAdapter, ThreadPlatform, ThreadReplyError, load_chat_events,
+};
 use crate::thread_event::ThreadEventData;
 use crate::thread_message::ThreadMessage;
 
@@ -53,18 +55,22 @@ pub async fn judge(
   let features = &handles.features;
   let platform = adapter.platform();
   let session_id = meta.id.as_str();
-  let thread_id = (platform.listener.thread_of)(origin)
-    .ok_or_else(|| ThreadReplyError::failure(format!("the {} origin carries no thread id", platform.name)))?;
+  let thread_id = (platform.listener.thread_of)(origin).ok_or_else(|| {
+    ThreadReplyError::failure(format!("the {} origin carries no thread id", platform.name))
+  })?;
   let acked = acked_ids(features, platform, session_id)?;
   let acked_point = acked_read_point(features, platform, session_id, &thread_id)?;
   let (recorded, channel_floor) = match listener {
     Some(listener) => {
       let home = arrival::home_of(features)?;
-      let read_points =
-        listener_files::read_listener(&home, platform.name, &listener.key)?.map(|file| file.read_points);
+      let read_points = listener_files::read_listener(&home, platform.name, &listener.key)?
+        .map(|file| file.read_points);
       let recorded = read_points.as_ref().and_then(|points| points.get(&thread_id)).cloned();
-      let channel_floor =
-        if listener.thread { None } else { read_points.as_ref().and_then(|points| points.get("")).cloned() };
+      let channel_floor = if listener.thread {
+        None
+      } else {
+        read_points.as_ref().and_then(|points| points.get("")).cloned()
+      };
       (recorded, channel_floor)
     }
     None => (None, None),
@@ -73,7 +79,9 @@ pub async fn judge(
   // ack set for a thread the session holds no listener of, whichever is newer.
   let bound = match recorded {
     Some(point) => Some(point),
-    None => later(platform, newest_stored_in_thread(features, platform, meta, &thread_id)?, acked_point),
+    None => {
+      later(platform, newest_stored_in_thread(features, platform, meta, &thread_id)?, acked_point)
+    }
   };
   let channel_listener = listener.is_some_and(|listener| !listener.thread);
   let mut known = HashSet::new();
@@ -87,7 +95,10 @@ pub async fn judge(
     // floor: the listener passed it when it stored a later top-level post.
     if channel_listener
       && platform.id_key.bare(&message.id) == thread_id
-      && bound.as_deref().or(channel_floor.as_deref()).is_some_and(|point| !id_after(platform, &message.id, point))
+      && bound
+        .as_deref()
+        .or(channel_floor.as_deref())
+        .is_some_and(|point| !id_after(platform, &message.id, point))
     {
       continue;
     }
@@ -97,7 +108,10 @@ pub async fn judge(
     if acked.contains(&message.id) {
       continue;
     }
-    listed.push((message.id.clone(), message_view(platform, &message.id, message.user.as_deref(), &message.text)));
+    listed.push((
+      message.id.clone(),
+      message_view(platform, &message.id, message.user.as_deref(), &message.text),
+    ));
   }
   let listing: HashSet<&str> = messages.iter().map(|message| message.id.as_str()).collect();
   for (id, view) in waiting_inputs(handles, platform, session_id, &thread_id).await? {
@@ -165,13 +179,18 @@ fn message_view(platform: &ThreadPlatform, id: &str, user: Option<&str>, text: &
 /// The later of two read points under the platform's id order.
 fn later(platform: &ThreadPlatform, a: Option<String>, b: Option<String>) -> Option<String> {
   match (a, b) {
-    (Some(a), Some(b)) => Some(if platform.id_key.key(&a) >= platform.id_key.key(&b) { a } else { b }),
+    (Some(a), Some(b)) => {
+      Some(if platform.id_key.key(&a) >= platform.id_key.key(&b) { a } else { b })
+    }
     (a, b) => a.or(b),
   }
 }
 
 /// Every event of the session, as its `Value` form.
-fn session_events(features: &FeatureContext, session_id: &str) -> Result<Vec<Value>, ThreadReplyError> {
+fn session_events(
+  features: &FeatureContext,
+  session_id: &str,
+) -> Result<Vec<Value>, ThreadReplyError> {
   let events = features.store.load_all_facts_view_sync(session_id)?;
   Ok(events.iter().map(|event| event.event_value()).collect())
 }
@@ -216,7 +235,8 @@ fn acked_read_point(
     if block.get(ACK_THREAD).and_then(Value::as_str) != Some(thread_id) {
       continue;
     }
-    let read = block.get(platform.read_point_key().as_str()).and_then(Value::as_str).map(str::to_string);
+    let read =
+      block.get(platform.read_point_key().as_str()).and_then(Value::as_str).map(str::to_string);
     point = later(platform, point, read);
   }
   Ok(point)
@@ -225,13 +245,21 @@ fn acked_read_point(
 /// The message id a stored event carries for the thread `thread_id`, from its platform block: an arrival names it by
 /// `message_id`, a summon by its mention key. The block names its thread under the key the platform's listener reads
 /// the thread by (`ListenerPlace::thread_of`), so the lookup holds for every platform.
-pub fn stored_message_id<E: ThreadEventData>(platform: &ThreadPlatform, event: &E, thread_id: &str) -> Option<String> {
+pub fn stored_message_id<E: ThreadEventData>(
+  platform: &ThreadPlatform,
+  event: &E,
+  thread_id: &str,
+) -> Option<String> {
   let event = event.event_value();
   let block = event.get(platform.name)?;
   if (platform.listener.thread_of)(block).as_deref() != Some(thread_id) {
     return None;
   }
-  block.get("message_id").or_else(|| block.get(platform.mention_key)).and_then(Value::as_str).map(str::to_string)
+  block
+    .get("message_id")
+    .or_else(|| block.get(platform.mention_key))
+    .and_then(Value::as_str)
+    .map(str::to_string)
 }
 
 /// The newest message id the session has stored from the thread, a bot's post included.

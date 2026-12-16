@@ -32,12 +32,18 @@ pub(crate) const NAME: &str = "slack";
 pub(crate) const APP_TOKEN_FIELD: &str = "app_token";
 
 /// The `slack` credential field `field`, or `None` when `credentials.yaml` leaves it unset.
-pub(crate) fn credential_value<'a>(credentials: &'a Credentials, field: &str) -> Option<&'a CredentialValue> {
+pub(crate) fn credential_value<'a>(
+  credentials: &'a Credentials,
+  field: &str,
+) -> Option<&'a CredentialValue> {
   credentials.get(NAME, field)
 }
 
 /// The `slack` credential field `field`, which must be set.
-pub(crate) fn require_credential(credentials: &Credentials, field: &str) -> Result<String, ConfigError> {
+pub(crate) fn require_credential(
+  credentials: &Credentials,
+  field: &str,
+) -> Result<String, ConfigError> {
   credentials.require(NAME, field)
 }
 

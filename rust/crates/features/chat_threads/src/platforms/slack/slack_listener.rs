@@ -44,7 +44,9 @@ pub async fn handle_app_mention(
   let config = features.config.get().map_err(ThreadReplyError::failure)?;
   let slack_config = config.section::<SlackConfig>("slack");
   let user = event.get(USER).and_then(Value::as_str);
-  let Some(user) = user.filter(|_| event.get("type").and_then(Value::as_str) == Some("app_mention")) else {
+  let Some(user) =
+    user.filter(|_| event.get("type").and_then(Value::as_str) == Some("app_mention"))
+  else {
     tracing::debug!(
       event = "slack_mention_dropped",
       channel = ?event.get(CHANNEL),
@@ -59,7 +61,9 @@ pub async fn handle_app_mention(
     let team = listener_intake::required_team_id(team_id)?;
     match listener_intake::handle_mention(event, team, handles, Arc::clone(&client)).await? {
       Some(session) => Ok(Some(session)),
-      None => accept_app_mention(event, team_id, handles, &client, slack_config, user, is_operator).await,
+      None => {
+        accept_app_mention(event, team_id, handles, &client, slack_config, user, is_operator).await
+      }
     }
   }
   .await;
@@ -87,11 +91,23 @@ async fn accept_app_mention(
   let team_id = listener_intake::required_team_id(team_id)?;
   let session_id = summon_session_id(team_id, channel_id, thread_ts);
   if !is_operator
-    && !colleague_admitted(features, client, slack_config, channel_id, thread_ts, user, Some(&session_id)).await
+    && !colleague_admitted(
+      features,
+      client,
+      slack_config,
+      channel_id,
+      thread_ts,
+      user,
+      Some(&session_id),
+    )
+    .await
   {
     return Ok(None);
   }
-  let label = format!("Slack #{}", client.get_channel_name(channel_id).await.as_deref().unwrap_or(channel_id));
+  let label = format!(
+    "Slack #{}",
+    client.get_channel_name(channel_id).await.as_deref().unwrap_or(channel_id)
+  );
   let origin = json!({"team_id": team_id, "channel_id": channel_id, (STORED_THREAD_TS): thread_ts});
   let block = json!({
     "channel_id": channel_id,
@@ -132,7 +148,8 @@ pub async fn backfill_followed_threads(
 /// The report of queued Slack summons lost across a restart.
 pub async fn backfill_lost_summons(handles: &Arc<Handles>) -> Result<usize, ThreadReplyError> {
   let _features = &handles.features;
-  let adapter: Arc<dyn ThreadAdapter> = Arc::new(SlackThreadAdapter::lazy(Arc::clone(&handles.features)));
+  let adapter: Arc<dyn ThreadAdapter> =
+    Arc::new(SlackThreadAdapter::lazy(Arc::clone(&handles.features)));
   thread_entry::backfill_lost_summons(&adapter, handles).await
 }
 
@@ -143,7 +160,11 @@ pub async fn run_listener(handles: Arc<Handles>) -> Result<()> {
   run_listener_loop(handles, client, Settings::from_env()).await
 }
 
-async fn run_listener_loop(handles: Arc<Handles>, client: Arc<SlackClient>, ws_settings: Settings) -> Result<()> {
+async fn run_listener_loop(
+  handles: Arc<Handles>,
+  client: Arc<SlackClient>,
+  ws_settings: Settings,
+) -> Result<()> {
   let _features = Arc::clone(&handles.features);
   run_listener_loop_with_initial_backoff(handles, client, ws_settings, INITIAL_BACKOFF).await
 }
@@ -209,7 +230,12 @@ async fn serve_socket_mode(
     }
 
     let inner = (envelope.get("type").and_then(Value::as_str) == Some("events_api"))
-      .then(|| envelope.get("payload").filter(|payload| is_truthy(payload)).and_then(|payload| payload.get("event")))
+      .then(|| {
+        envelope
+          .get("payload")
+          .filter(|payload| is_truthy(payload))
+          .and_then(|payload| payload.get("event"))
+      })
       .flatten();
     let Some(inner) = inner.filter(|event| is_truthy(event)) else {
       continue;
@@ -240,7 +266,9 @@ async fn serve_socket_mode(
         }
       }
       Some("message") => {
-        if let Err(error) = listener_intake::handle_message(inner, team_id, handles, Arc::clone(&client)).await {
+        if let Err(error) =
+          listener_intake::handle_message(inner, team_id, handles, Arc::clone(&client)).await
+        {
           tracing::error!(
             event = "slack_listener_message_handle_failed",
             channel = ?inner.get(CHANNEL),
@@ -269,7 +297,9 @@ async fn expect_hello(receiver: &mut Receiver) -> Result<()> {
 fn decode_envelope(message: Message) -> Result<Value> {
   match message {
     Message::Text(text) => serde_json::from_str(&text).context("Socket Mode frame is not JSON"),
-    Message::Binary(bytes) => serde_json::from_slice(&bytes).context("Socket Mode frame is not JSON"),
+    Message::Binary(bytes) => {
+      serde_json::from_slice(&bytes).context("Socket Mode frame is not JSON")
+    }
     Message::Close(frame) => bail!("Socket Mode closed before the next event: {frame:?}"),
   }
 }

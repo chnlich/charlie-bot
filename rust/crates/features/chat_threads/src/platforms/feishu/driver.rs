@@ -22,7 +22,9 @@ use crate::platforms::feishu::listener_platform;
 use crate::platforms::feishu::metadata::feishu_origin;
 use crate::platforms::feishu::owners;
 use crate::platforms::feishu::package::NAME;
-use crate::platforms::feishu::thread_contract::{FEISHU, channel_contract_part, thread_contract_part};
+use crate::platforms::feishu::thread_contract::{
+  FEISHU, channel_contract_part, thread_contract_part,
+};
 use crate::thread_base::{ThreadAdapter, ThreadPlatform};
 
 /// The Feishu driver, the one value the shared engine is parameterized over for Feishu.
@@ -50,7 +52,10 @@ impl ChannelDriver for FeishuDriver {
     Box::pin(async move { backfill_lost_summons(&handles).await })
   }
 
-  fn contract_part(meta: &SessionMetadata, cfg: &CharlieBotConfig) -> anyhow::Result<Option<String>> {
+  fn contract_part(
+    meta: &SessionMetadata,
+    cfg: &CharlieBotConfig,
+  ) -> anyhow::Result<Option<String>> {
     if feishu_origin(meta)?.is_some() {
       return Ok(Some(thread_contract_part()));
     }
@@ -72,7 +77,10 @@ impl ChannelDriver for FeishuDriver {
     listener_platform::resolve_link(features, link)
   }
 
-  fn session_reopened<'a>(handles: Arc<Handles>, session_id: &'a str) -> BoxFuture<'a, anyhow::Result<()>> {
+  fn session_reopened<'a>(
+    handles: Arc<Handles>,
+    session_id: &'a str,
+  ) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move { listener_intake::catch_up_session(&handles, session_id).await })
   }
 
@@ -82,7 +90,9 @@ impl ChannelDriver for FeishuDriver {
 }
 
 fn configured_settings(config: &FeishuConfig, credentials: &Credentials) -> bool {
-  ["app_id", "app_secret"].iter().all(|key| credentials.get(NAME, key).is_some_and(CredentialValue::is_truthy))
+  ["app_id", "app_secret"]
+    .iter()
+    .all(|key| credentials.get(NAME, key).is_some_and(CredentialValue::is_truthy))
     && !config.allowed_users.is_empty()
 }
 
@@ -114,7 +124,8 @@ mod gate_tests {
 
   #[test]
   fn the_entrypoint_requires_the_app_credentials_and_an_owner() {
-    let (_dir, app) = credentials("feishu:\n  app_id: cli_synthetic\n  app_secret: synthetic-secret\n");
+    let (_dir, app) =
+      credentials("feishu:\n  app_id: cli_synthetic\n  app_secret: synthetic-secret\n");
     let (_dir, no_secret) = credentials("feishu:\n  app_id: cli_synthetic\n  app_secret: \"\"\n");
     let allowed = FeishuConfig {
       allowed_users: BTreeMap::from([(

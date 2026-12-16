@@ -58,7 +58,8 @@ pub async fn take_mention(
     tracing::info!(%event, session = session_id, cancelled);
   }
   let event_id = stored.get("id").and_then(|id| id.as_str()).unwrap_or_default().to_string();
-  let content = stored.get("content").and_then(|content| content.as_str()).unwrap_or_default().to_string();
+  let content =
+    stored.get("content").and_then(|content| content.as_str()).unwrap_or_default().to_string();
   thread_entry::spawn_master_wake(
     handles,
     format!("{}-mention-round-{session_id}", platform.name),
@@ -70,7 +71,9 @@ pub async fn take_mention(
   let mut block = adapter.address_of(origin);
   block[platform.mention_key] = json!(mention.id);
   let adapter_for_ack = Arc::clone(adapter);
-  spawn_logged(format!("{}-ack-{session_id}", platform.name), async move { adapter_for_ack.add_ack(&block).await });
+  spawn_logged(format!("{}-ack-{session_id}", platform.name), async move {
+    adapter_for_ack.add_ack(&block).await
+  });
   Ok(Some(stored))
 }
 
@@ -87,7 +90,9 @@ async fn catch_up_reopened(
     .listener_platforms()
     .find(|(name, _)| *name == platform.name)
     .map(|(_, hook)| hook)
-    .ok_or_else(|| ThreadReplyError::failure(format!("no {} listener hook is registered", platform.name)))?;
+    .ok_or_else(|| {
+      ThreadReplyError::failure(format!("no {} listener hook is registered", platform.name))
+    })?;
   hook.session_reopened(session_id).await.map_err(ThreadReplyError::failure)
 }
 

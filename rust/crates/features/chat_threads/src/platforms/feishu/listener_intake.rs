@@ -23,12 +23,16 @@ use charliebot_session_api::Handles;
 use charliebot_store::listener_files::{self, ListenerFile};
 use serde_json::{Value, json};
 
-use crate::platforms::feishu::adapter::{self, Bot, FeishuThreadAdapter, composite_id, rfc3339_of_millis};
+use crate::platforms::feishu::adapter::{
+  self, Bot, FeishuThreadAdapter, composite_id, rfc3339_of_millis,
+};
 use crate::platforms::feishu::api_base::api_base_of;
 use crate::platforms::feishu::client::{FeishuClient, PAGE_SIZE, Page};
 use crate::platforms::feishu::event::Inbound;
 use crate::platforms::feishu::event::Message;
-use crate::platforms::feishu::fields::{CHAT_ID, CREATE_TIME, MESSAGE_ID, ROOT_ID, TENANT_KEY, THREAD_ID};
+use crate::platforms::feishu::fields::{
+  CHAT_ID, CREATE_TIME, MESSAGE_ID, ROOT_ID, TENANT_KEY, THREAD_ID,
+};
 use crate::platforms::feishu::owners;
 use crate::platforms::feishu::thread_contract::FEISHU;
 
@@ -66,9 +70,12 @@ pub fn log_unknown_sender(features: &FeatureContext, event: &Value) -> anyhow::R
   if listener_files::listener_keys(&home, FEISHU.name)?.is_empty() {
     return Ok(());
   }
-  let raw = event.get("event").and_then(|body| body.get("message")).context("the event has no message")?;
-  let chat_id = raw.get(CHAT_ID).and_then(Value::as_str).context("the event message names no chat")?;
-  let message_id = raw.get(MESSAGE_ID).and_then(Value::as_str).context("the event message has no id")?;
+  let raw =
+    event.get("event").and_then(|body| body.get("message")).context("the event has no message")?;
+  let chat_id =
+    raw.get(CHAT_ID).and_then(Value::as_str).context("the event message names no chat")?;
+  let message_id =
+    raw.get(MESSAGE_ID).and_then(Value::as_str).context("the event message has no id")?;
   if let Some((place, file)) = skip_log::listened_place(&home, &FEISHU, chat_id, None)? {
     skip_log::log(&FEISHU, &file.session_id, &place, message_id, Refusal::UnknownSender);
   }
@@ -121,7 +128,10 @@ pub async fn accept_mention(
 
 /// Connect-time catch-up of every listened place of Feishu: the topic listeners through `backfill`, then each group
 /// listener through its message list. Returns the count of places that landed messages.
-pub async fn backfill_on_connect(handles: &Arc<Handles>, client: FeishuClient) -> anyhow::Result<usize> {
+pub async fn backfill_on_connect(
+  handles: &Arc<Handles>,
+  client: FeishuClient,
+) -> anyhow::Result<usize> {
   let features = &handles.features;
   let adapter: Arc<dyn ThreadAdapter> = Arc::new(FeishuThreadAdapter::with_client(
     Bot::new(Arc::clone(handles), api_base_of(&handles.features)),
@@ -141,7 +151,8 @@ pub async fn backfill_on_connect(handles: &Arc<Handles>, client: FeishuClient) -
 pub async fn catch_up_session(handles: &Arc<Handles>, session_id: &str) -> anyhow::Result<()> {
   let features = &handles.features;
   let home = arrival::home_of(features)?;
-  let Some((key, file)) = listener_files::listener_of_session(&home, FEISHU.name, session_id)? else {
+  let Some((key, file)) = listener_files::listener_of_session(&home, FEISHU.name, session_id)?
+  else {
     return Ok(());
   };
   let bot = Bot::new(Arc::clone(handles), api_base_of(&handles.features));
@@ -170,8 +181,9 @@ async fn catch_up_chat(
   if !catch_up::takes_catch_up(features, &FEISHU, key, file).await? {
     return Ok(0);
   }
-  let parts = split_key(key, 2)
-    .ok_or_else(|| ThreadReplyError::failure(format!("the Feishu chat listener key {key} names no chat")))?;
+  let parts = split_key(key, 2).ok_or_else(|| {
+    ThreadReplyError::failure(format!("the Feishu chat listener key {key} names no chat"))
+  })?;
   let (tenant_key, chat_id) = (parts[0], parts[1]);
   let window_start = catch_up::window_start(clock::now_millis());
   let floor_millis = catch_up::floor_millis(&FEISHU, file, window_start);
@@ -179,8 +191,10 @@ async fn catch_up_chat(
   let mut window: Vec<Value> = Vec::new();
   let mut page_token: Option<String> = None;
   'walk: loop {
-    let Page { items, next_page_token } =
-      client.chat_messages(chat_id, PAGE_SIZE, page_token.as_deref()).await.map_err(ThreadReplyError::failure)?;
+    let Page { items, next_page_token } = client
+      .chat_messages(chat_id, PAGE_SIZE, page_token.as_deref())
+      .await
+      .map_err(ThreadReplyError::failure)?;
     for item in items {
       let created = item
         .get(CREATE_TIME)
@@ -203,7 +217,11 @@ async fn catch_up_chat(
   let oldest_first = window.iter().rev();
   for item in oldest_first {
     let message_id = text_of(item, MESSAGE_ID)?;
-    let root = item.get(ROOT_ID).and_then(Value::as_str).filter(|root| !root.is_empty()).unwrap_or(message_id);
+    let root = item
+      .get(ROOT_ID)
+      .and_then(Value::as_str)
+      .filter(|root| !root.is_empty())
+      .unwrap_or(message_id);
     let thread_id = item.get(THREAD_ID).and_then(Value::as_str).filter(|id| !id.is_empty());
     if root != message_id {
       topics.insert(root.to_string());

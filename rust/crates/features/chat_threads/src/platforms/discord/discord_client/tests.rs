@@ -8,8 +8,9 @@ use charliebot_compat::http_client::{self, Settings};
 use serde_json::json;
 
 use super::{
-  DiscordAPIError, DiscordClient, MessageLink, REQUIRED_PERMISSIONS, message_content_intent_enabled,
-  missing_permissions, parse_message_link, retry_after_seconds, snowflake_key,
+  DiscordAPIError, DiscordClient, MessageLink, REQUIRED_PERMISSIONS,
+  message_content_intent_enabled, missing_permissions, parse_message_link, retry_after_seconds,
+  snowflake_key,
 };
 use crate::platforms::discord::test_support::{Recorded, Reply, serve};
 
@@ -105,7 +106,8 @@ async fn rate_limit_three_times_raises() {
 
 #[tokio::test]
 async fn http_error_carries_code_and_message_without_token() {
-  let client = client(|_| Reply::json(403, json!({"code": 50013, "message": "Missing Permissions"}))).await;
+  let client =
+    client(|_| Reply::json(403, json!({"code": 50013, "message": "Missing Permissions"}))).await;
 
   let error = client.get_channel("555555555555555555").await.unwrap_err();
   let api = error.downcast_ref::<DiscordAPIError>().expect("the failure is a Discord API error");
@@ -138,8 +140,14 @@ async fn get_message_fetches_one_message_by_id() {
   .await;
 
   let message = client.get_message("111111111111111111", "222222222222222222").await.unwrap();
-  assert_eq!((message.id.as_str(), message.content.as_deref()), ("222222222222222222", Some("hello")));
-  assert_eq!(seen.lock().unwrap()[0].path, "/api/v10/channels/111111111111111111/messages/222222222222222222");
+  assert_eq!(
+    (message.id.as_str(), message.content.as_deref()),
+    ("222222222222222222", Some("hello"))
+  );
+  assert_eq!(
+    seen.lock().unwrap()[0].path,
+    "/api/v10/channels/111111111111111111/messages/222222222222222222"
+  );
 }
 
 #[tokio::test]
@@ -155,8 +163,10 @@ async fn get_messages_sorts_oldest_first_by_integer_id() {
   })
   .await;
 
-  let messages = client.get_messages("666666666666666666", Some("888888888888888888"), 100).await.unwrap();
-  let contents: Vec<&str> = messages.iter().filter_map(|message| message.content.as_deref()).collect();
+  let messages =
+    client.get_messages("666666666666666666", Some("888888888888888888"), 100).await.unwrap();
+  let contents: Vec<&str> =
+    messages.iter().filter_map(|message| message.content.as_deref()).collect();
   assert_eq!(contents, ["oldest", "newest"]);
   let query = &seen.lock().unwrap()[0].query;
   assert_eq!(query.get("limit").map(String::as_str), Some("100"));
@@ -175,9 +185,15 @@ async fn thread_name_truncated_to_100_chars() {
   })
   .await;
 
-  client.start_thread_from_message("333333333333333333", "222222222222222222", &"x".repeat(140)).await.unwrap();
+  client
+    .start_thread_from_message("333333333333333333", "222222222222222222", &"x".repeat(140))
+    .await
+    .unwrap();
   let seen = seen.lock().unwrap();
-  assert_eq!(seen[0].path, "/api/v10/channels/333333333333333333/messages/222222222222222222/threads");
+  assert_eq!(
+    seen[0].path,
+    "/api/v10/channels/333333333333333333/messages/222222222222222222/threads"
+  );
   assert_eq!(seen[0].json(), json!({"name": "x".repeat(100), "auto_archive_duration": 10080}));
 }
 
@@ -192,8 +208,12 @@ async fn reaction_emoji_is_url_encoded() {
   .await;
 
   client.add_reaction("333333333333333333", "222222222222222222", "\u{1F440}").await.unwrap();
-  client.remove_own_reaction("333333333333333333", "222222222222222222", "\u{1F440}").await.unwrap();
-  let reaction = "/api/v10/channels/333333333333333333/messages/222222222222222222/reactions/%F0%9F%91%80/@me";
+  client
+    .remove_own_reaction("333333333333333333", "222222222222222222", "\u{1F440}")
+    .await
+    .unwrap();
+  let reaction =
+    "/api/v10/channels/333333333333333333/messages/222222222222222222/reactions/%F0%9F%91%80/@me";
   let seen = seen.lock().unwrap();
   assert_eq!((seen[0].method.as_str(), seen[0].path.as_str()), ("PUT", reaction));
   assert_eq!((seen[1].method.as_str(), seen[1].path.as_str()), ("DELETE", reaction));
@@ -202,7 +222,8 @@ async fn reaction_emoji_is_url_encoded() {
 #[test]
 fn parse_message_link_reads_channel_and_message_links() {
   assert_eq!(
-    parse_message_link("https://discord.com/channels/111111111111111111/222222222222222222").unwrap(),
+    parse_message_link("https://discord.com/channels/111111111111111111/222222222222222222")
+      .unwrap(),
     MessageLink {
       guild_id: "111111111111111111".to_string(),
       channel_id: "222222222222222222".to_string(),
@@ -210,10 +231,12 @@ fn parse_message_link_reads_channel_and_message_links() {
     }
   );
   assert_eq!(
-    parse_message_link("https://discord.com/channels/111111111111111111/222222222222222222/333333333333333333")
-      .unwrap()
-      .message_id
-      .as_deref(),
+    parse_message_link(
+      "https://discord.com/channels/111111111111111111/222222222222222222/333333333333333333"
+    )
+    .unwrap()
+    .message_id
+    .as_deref(),
     Some("333333333333333333")
   );
 }

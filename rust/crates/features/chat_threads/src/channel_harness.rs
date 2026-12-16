@@ -109,7 +109,8 @@ fn fixture_backend(config: &mut CharlieBotConfig, backend: &'static str, route: 
     visible: true,
   });
   if route {
-    config.backends.calls = [(CallClass::NewSession, CallTarget::Backend(backend.to_string()))].into_iter().collect();
+    config.backends.calls =
+      [(CallClass::NewSession, CallTarget::Backend(backend.to_string()))].into_iter().collect();
   }
 }
 
@@ -118,7 +119,8 @@ impl ChannelHome {
     let dir = tempfile::tempdir().expect("the synthetic home exists");
     fs::write(dir.path().join("config.yaml"), &spec.config).expect("the synthetic config writes");
     if let Some(credentials) = &spec.credentials {
-      fs::write(dir.path().join("credentials.yaml"), credentials).expect("the synthetic credentials write");
+      fs::write(dir.path().join("credentials.yaml"), credentials)
+        .expect("the synthetic credentials write");
     }
 
     let late_tasks = Late::default();
@@ -130,7 +132,9 @@ impl ChannelHome {
     hooks
       .install_package("features.chat_threads", |hooks| crate::register(hooks, &late_handles))
       .expect("the thread archive config registers");
-    hooks.install_package("features.taste", charliebot_taste::register).expect("the taste package registers");
+    hooks
+      .install_package("features.taste", charliebot_taste::register)
+      .expect("the taste package registers");
     hooks
       .install_package(spec.package, |hooks| (spec.register)(hooks, &late_handles))
       .expect("the platform package registers");
@@ -172,7 +176,10 @@ impl ChannelHome {
   pub(crate) fn owner_dms(&self) -> Vec<String> {
     let path = self._dir.path().join(OWNER_DM_LOG);
     let Ok(text) = fs::read_to_string(&path) else { return Vec::new() };
-    text.lines().map(|line| serde_json::from_str(line).expect("a recorded owner DM is a JSON string")).collect()
+    text
+      .lines()
+      .map(|line| serde_json::from_str(line).expect("a recorded owner DM is a JSON string"))
+      .collect()
   }
 
   /// A manager session created in the home, carrying `slots`.
@@ -192,7 +199,12 @@ impl ChannelHome {
       group: None,
       session_id: Some(session_id.to_string()),
     };
-    self.features.store.create_task(request, self.caller.clone(), slots).await.expect("the session is created")
+    self
+      .features
+      .store
+      .create_task(request, self.caller.clone(), slots)
+      .await
+      .expect("the session is created")
   }
 
   /// A manager session with no chat origin.
@@ -208,7 +220,9 @@ impl ChannelHome {
     origin: Value,
   ) -> SessionMetadata {
     let slots = Map::from_iter([(platform.origin_field.to_string(), origin)]);
-    self.create_session(session_id, &format!("{} session {session_id}", platform.display_name), slots).await
+    self
+      .create_session(session_id, &format!("{} session {session_id}", platform.display_name), slots)
+      .await
   }
 
   /// Writes the listener file `key` of `platform` for `session_id`, with the read points it is given.
@@ -221,9 +235,11 @@ impl ChannelHome {
     read_points: BTreeMap<String, String>,
   ) {
     let home = arrival::home_of(&self.features).expect("the home resolves");
-    let file = ListenerFile { session_id: session_id.to_string(), label: label.to_string(), read_points };
+    let file =
+      ListenerFile { session_id: session_id.to_string(), label: label.to_string(), read_points };
     let guard = self.features.store.control_lock().await;
-    listener_files::write_listener(&home, platform.name, key, &file, &guard).expect("the listener file writes");
+    listener_files::write_listener(&home, platform.name, key, &file, &guard)
+      .expect("the listener file writes");
   }
 
   /// The listener file `key` of `platform` as it is stored, or None when it is absent.
@@ -236,11 +252,16 @@ impl ChannelHome {
   pub(crate) async fn unlisten(&self, platform: &ThreadPlatform, key: &str) {
     let home = arrival::home_of(&self.features).expect("the home resolves");
     let guard = self.features.store.control_lock().await;
-    listener_files::remove_listener(&home, platform.name, key, &guard).expect("the listener file removes");
+    listener_files::remove_listener(&home, platform.name, key, &guard)
+      .expect("the listener file removes");
   }
 
   /// The read point that `session_id`'s origin keys, as its listener file holds it; None when either is absent.
-  pub(crate) async fn origin_read_point(&self, platform: &ThreadPlatform, session_id: &str) -> Option<String> {
+  pub(crate) async fn origin_read_point(
+    &self,
+    platform: &ThreadPlatform,
+    session_id: &str,
+  ) -> Option<String> {
     let meta = self.meta(session_id).await;
     let origin = meta.extra(platform.origin_field).filter(|origin| !origin.is_null())?.clone();
     arrival::read_point(&self.features, platform, &origin).expect("the read point reads")
@@ -259,7 +280,13 @@ impl ChannelHome {
 
   /// One chat event appended to the session, returned with its stamped id.
   pub(crate) async fn append(&self, session_id: &str, event: Value) -> Value {
-    self.features.store.persist_and_broadcast(session_id, event).await.expect("the chat event appends").to_value()
+    self
+      .features
+      .store
+      .persist_and_broadcast(session_id, event)
+      .await
+      .expect("the chat event appends")
+      .to_value()
   }
 
   /// The session's chat events in log order.
@@ -284,14 +311,23 @@ impl ChannelHome {
     self
       .events(session_id)
       .into_iter()
-      .find(|value| value.get("content").and_then(Value::as_str).is_some_and(|content| content.ends_with(text)))
+      .find(|value| {
+        value.get("content").and_then(Value::as_str).is_some_and(|content| content.ends_with(text))
+      })
       .unwrap_or_else(|| panic!("{text:?} is stored for {session_id}: {}", self.stored(session_id)))
   }
 
   /// The manager run record of a turn that started at `started_at` and received `input_event_ids`.
-  pub(crate) fn launch_run(&self, session_id: &str, run_id: &str, input_event_ids: &[&str], started_at: &str) {
+  pub(crate) fn launch_run(
+    &self,
+    session_id: &str,
+    run_id: &str,
+    input_event_ids: &[&str],
+    started_at: &str,
+  ) {
     let path = self.features.store.run_metadata_path(session_id, run_id);
-    fs::create_dir_all(path.parent().expect("the run record has a parent")).expect("the run directory");
+    fs::create_dir_all(path.parent().expect("the run record has a parent"))
+      .expect("the run directory");
     let run = json!({
       "id": run_id,
       "session_id": session_id,
@@ -308,14 +344,21 @@ impl ChannelHome {
   }
 
   /// The pending thread-follow wakes of `session_id` for `platform`.
-  pub(crate) async fn pending_follow_wakes(&self, platform: &ThreadPlatform, session_id: &str) -> usize {
+  pub(crate) async fn pending_follow_wakes(
+    &self,
+    platform: &ThreadPlatform,
+    session_id: &str,
+  ) -> usize {
     let manager = &self.handles.triggers;
     manager
       .list_triggers(session_id)
       .await
       .expect("the triggers list")
       .iter()
-      .filter(|trigger| trigger.status == TriggerStatus::Pending && trigger.message == platform.follow_trigger_prefix)
+      .filter(|trigger| {
+        trigger.status == TriggerStatus::Pending
+          && trigger.message == platform.follow_trigger_prefix
+      })
       .count()
   }
 }

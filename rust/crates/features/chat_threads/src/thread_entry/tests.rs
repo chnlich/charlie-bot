@@ -159,8 +159,10 @@ async fn thread_event_reads_share_the_store_snapshot() {
   home.thread_session("shared-thread-events", origin()).await;
   home.append("shared-thread-events", json!({"type": "user", "content": "question"})).await;
 
-  let first = load_chat_events(&home.features, "shared-thread-events").await.expect("the events read");
-  let second = load_chat_events(&home.features, "shared-thread-events").await.expect("the events read again");
+  let first =
+    load_chat_events(&home.features, "shared-thread-events").await.expect("the events read");
+  let second =
+    load_chat_events(&home.features, "shared-thread-events").await.expect("the events read again");
 
   assert!(Arc::ptr_eq(&first, &second), "both calls hold the same event allocation");
 }
@@ -173,8 +175,20 @@ async fn concurrent_thread_reply_reuses_one_keyed_delivery_and_receipt() {
   let adapter = FakeAdapter::with_thread(&[("201", "summon")]);
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
   let (first, second) = tokio::join!(
-    post_reply_with_request_id(&dyn_adapter, &home.handles, "retry-thread-reply", "the answer", Some("reply-run")),
-    post_reply_with_request_id(&dyn_adapter, &home.handles, "retry-thread-reply", "the answer", Some("reply-run")),
+    post_reply_with_request_id(
+      &dyn_adapter,
+      &home.handles,
+      "retry-thread-reply",
+      "the answer",
+      Some("reply-run")
+    ),
+    post_reply_with_request_id(
+      &dyn_adapter,
+      &home.handles,
+      "retry-thread-reply",
+      "the answer",
+      Some("reply-run")
+    ),
   );
 
   assert_eq!(first, second);
@@ -197,14 +211,26 @@ async fn thread_replies_and_assistant_errors_do_not_notify_task_tree_changes() {
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
   let mut reply_sidebar = home.features.store.subscribe(SIDEBAR_CHANNEL);
 
-  post_reply_with_request_id(&dyn_adapter, &home.handles, "reply-session", "the answer", Some("reply-run"))
-    .await
-    .expect("the thread reply posts");
+  post_reply_with_request_id(
+    &dyn_adapter,
+    &home.handles,
+    "reply-session",
+    "the answer",
+    Some("reply-run"),
+  )
+  .await
+  .expect("the thread reply posts");
 
   let reply_frames = home.sidebar_frames(&mut reply_sidebar).await;
-  assert!(reply_frames.iter().all(|frame| frame["type"] != "task_tree_changed"), "{reply_frames:?}");
-  let replies: Vec<_> =
-    home.events("reply-session").into_iter().filter(|event| event["type"] == FAKECHAT.reply_event_type).collect();
+  assert!(
+    reply_frames.iter().all(|frame| frame["type"] != "task_tree_changed"),
+    "{reply_frames:?}"
+  );
+  let replies: Vec<_> = home
+    .events("reply-session")
+    .into_iter()
+    .filter(|event| event["type"] == FAKECHAT.reply_event_type)
+    .collect();
   assert_eq!(replies.len(), 1);
 
   home.thread_session("error-session", origin()).await;
@@ -227,9 +253,15 @@ async fn thread_replies_and_assistant_errors_do_not_notify_task_tree_changes() {
     .expect("the no-reply notice posts its assistant error");
 
   let error_frames = home.sidebar_frames(&mut error_sidebar).await;
-  assert!(error_frames.iter().all(|frame| frame["type"] != "task_tree_changed"), "{error_frames:?}");
-  let errors: Vec<_> =
-    home.events("error-session").into_iter().filter(|event| event["type"] == event_types::ASSISTANT_ERROR).collect();
+  assert!(
+    error_frames.iter().all(|frame| frame["type"] != "task_tree_changed"),
+    "{error_frames:?}"
+  );
+  let errors: Vec<_> = home
+    .events("error-session")
+    .into_iter()
+    .filter(|event| event["type"] == event_types::ASSISTANT_ERROR)
+    .collect();
   assert_eq!(errors.len(), 1);
 }
 
@@ -255,7 +287,10 @@ impl ListenerPlatform for FakeChatListener {
     FAKECHAT.origin_field
   }
 
-  fn resolve_link<'a>(&'a self, link: &'a str) -> BoxFuture<'a, Option<anyhow::Result<ResolvedPlace>>> {
+  fn resolve_link<'a>(
+    &'a self,
+    link: &'a str,
+  ) -> BoxFuture<'a, Option<anyhow::Result<ResolvedPlace>>> {
     Box::pin(async move {
       let key = link.strip_prefix("fakechat:")?;
       let origin = fake_listener_origin(key)?;
@@ -333,17 +368,33 @@ impl Home {
   }
 
   fn build_home(command: Option<Vec<String>>, auto: bool, new_session: bool) -> Self {
-    Self::open(tempfile::tempdir().expect("temporary directory exists"), "", command, auto, new_session)
+    Self::open(
+      tempfile::tempdir().expect("temporary directory exists"),
+      "",
+      command,
+      auto,
+      new_session,
+    )
   }
 
   /// The home at `dir` opened as a server start opens it, with `config_body` as its config.yaml.
-  fn open(dir: TempDir, config_body: &str, command: Option<Vec<String>>, auto: bool, new_session: bool) -> Self {
+  fn open(
+    dir: TempDir,
+    config_body: &str,
+    command: Option<Vec<String>>,
+    auto: bool,
+    new_session: bool,
+  ) -> Self {
     fs::write(dir.path().join("config.yaml"), config_body).expect("the config file writes");
     let late_tasks = Late::default();
     let late_handles = Late::default();
     let mut registry = RuntimeHooks::new();
-    registry.install_package("tests.fakechat", register_fakechat).expect("the fakechat slot registers");
-    registry.install_package("features.taste", charliebot_taste::register).expect("the taste package registers");
+    registry
+      .install_package("tests.fakechat", register_fakechat)
+      .expect("the fakechat slot registers");
+    registry
+      .install_package("features.taste", charliebot_taste::register)
+      .expect("the taste package registers");
     registry
       .install_package("src.runtime.backend_pool", backend_pool::register)
       .expect("the backend pool metadata slot registers");
@@ -354,7 +405,8 @@ impl Home {
       .install_package("features.chat_threads", |hooks| crate::register(hooks, &late_handles))
       .expect("the thread archive config registers");
     let registry = Arc::new(registry);
-    let mut loaded = registry.load_config(dir.path()).expect("an empty home loads with the defaults");
+    let mut loaded =
+      registry.load_config(dir.path()).expect("an empty home loads with the defaults");
     // Task creation takes the `backends.calls.new_session` target when a create names none.
     loaded.backends.options.push(BackendOption {
       id: "synthetic-fakechat".to_string(),
@@ -370,7 +422,9 @@ impl Home {
       id: "pool".to_string(),
       label: "Pool".to_string(),
       rule: charliebot_core::config::PoolRule::Rotate,
-      members: vec![charliebot_core::config::PoolMember { backend: "synthetic-fakechat".to_string() }],
+      members: vec![charliebot_core::config::PoolMember {
+        backend: "synthetic-fakechat".to_string(),
+      }],
       visible: true,
     });
     loaded.backends.options.push(BackendOption {
@@ -383,7 +437,8 @@ impl Home {
       type_fields: Default::default(),
       visible: true,
     });
-    loaded.backends.routing = command.map(|command| charliebot_core::config::RoutingConfig { command });
+    loaded.backends.routing =
+      command.map(|command| charliebot_core::config::RoutingConfig { command });
     if new_session {
       loaded.backends.calls = [(
         charliebot_core::config::CallClass::NewSession,
@@ -404,7 +459,10 @@ impl Home {
         visible: true,
       });
       loaded.backends.calls = [
-        (charliebot_core::config::CallClass::Thread, charliebot_core::config::CallTarget::Backend("auto".to_string())),
+        (
+          charliebot_core::config::CallClass::Thread,
+          charliebot_core::config::CallTarget::Backend("auto".to_string()),
+        ),
         (
           charliebot_core::config::CallClass::NewSession,
           charliebot_core::config::CallTarget::Backend("synthetic-fakechat".to_string()),
@@ -413,8 +471,12 @@ impl Home {
       .into_iter()
       .collect();
     }
-    let features = test_home::features_with_config(dir.path(), dir.path(), Env::new(), loaded, registry);
-    let handles = build_handles(Arc::clone(&features), build_pool(dir.path(), Arc::clone(&features.hooks), true));
+    let features =
+      test_home::features_with_config(dir.path(), dir.path(), Env::new(), loaded, registry);
+    let handles = build_handles(
+      Arc::clone(&features),
+      build_pool(dir.path(), Arc::clone(&features.hooks), true),
+    );
     late_tasks.set(Arc::clone(&handles.tasks));
     late_handles.set(Arc::clone(&handles));
     let executor = Arc::new(RecordingExecutor::default());
@@ -443,7 +505,12 @@ impl Home {
       group: None,
       session_id: Some("p1".to_string()),
     };
-    self.features.store.create_task(parent, TaskCaller::System, Map::new()).await.expect("the parent is created");
+    self
+      .features
+      .store
+      .create_task(parent, TaskCaller::System, Map::new())
+      .await
+      .expect("the parent is created");
     let child = CreateTask {
       request_id: "root-s1".to_string(),
       task_parent_id: Some("p1".to_string()),
@@ -455,10 +522,22 @@ impl Home {
       session_id: Some("s1".to_string()),
     };
     let slots = Map::from_iter([("fakechat_origin".to_string(), origin())]);
-    self.features.store.create_task(child, TaskCaller::System, slots).await.expect("the child is created");
+    self
+      .features
+      .store
+      .create_task(child, TaskCaller::System, slots)
+      .await
+      .expect("the child is created");
     let completion = self.handles.tasks.completion.clone();
     completion
-      .archive_subtree("p1", Some("archive-p1"), "archived by the user", &[], &[], &ArchiveAuthority::Operator)
+      .archive_subtree(
+        "p1",
+        Some("archive-p1"),
+        "archived by the user",
+        &[],
+        &[],
+        &ArchiveAuthority::Operator,
+      )
       .await
       .expect("the subtree archives");
     assert!(self.features.store.archived_of("s1").expect("the archive state reads"));
@@ -477,24 +556,43 @@ impl Home {
       session_id: Some(session_id.to_string()),
     };
     let slots = Map::from_iter([("fakechat_origin".to_string(), origin.clone())]);
-    self.features.store.create_task(request, TaskCaller::System, slots).await.expect("the session is created");
+    self
+      .features
+      .store
+      .create_task(request, TaskCaller::System, slots)
+      .await
+      .expect("the session is created");
     self.listen_on(&FAKECHAT, session_id, &origin, None).await;
   }
 
   /// Write the listener file of the thread `origin` names on `platform`, as a session that listens to it holds it.
-  async fn listen_on(&self, platform: &ThreadPlatform, session_id: &str, origin: &Value, read_point: Option<&str>) {
+  async fn listen_on(
+    &self,
+    platform: &ThreadPlatform,
+    session_id: &str,
+    origin: &Value,
+    read_point: Option<&str>,
+  ) {
     let home = arrival::home_of(&self.features).expect("the home resolves");
     let key = fake_listener_key(origin).expect("the fake origin has a key");
     let thread = fake_listener_thread(origin).expect("the fake origin has a thread");
-    let read_points = read_point.map(|point| BTreeMap::from([(thread, point.to_string())])).unwrap_or_default();
-    let file = ListenerFile { session_id: session_id.to_string(), label: "fake".to_string(), read_points };
+    let read_points =
+      read_point.map(|point| BTreeMap::from([(thread, point.to_string())])).unwrap_or_default();
+    let file =
+      ListenerFile { session_id: session_id.to_string(), label: "fake".to_string(), read_points };
     let guard = self.features.store.control_lock().await;
-    listener_files::write_listener(&home, platform.name, &key, &file, &guard).expect("the listener file writes");
+    listener_files::write_listener(&home, platform.name, &key, &file, &guard)
+      .expect("the listener file writes");
   }
 
   /// The read point of the thread a session listens to, as the listener file holds it.
   async fn read_point(&self, session_id: &str) -> Option<String> {
-    let origin = self.meta(session_id).await.extra("fakechat_origin").cloned().expect("the session has an origin");
+    let origin = self
+      .meta(session_id)
+      .await
+      .extra("fakechat_origin")
+      .cloned()
+      .expect("the session has an origin");
     arrival::read_point(&self.features, &FAKECHAT, &origin).expect("the read point reads")
   }
 
@@ -504,7 +602,8 @@ impl Home {
     let home = arrival::home_of(&self.features).expect("the home resolves");
     let guard = self.features.store.control_lock().await;
     let thread_key = fake_listener_key(origin).expect("the origin has a thread key");
-    listener_files::remove_listener(&home, FAKECHAT.name, &thread_key, &guard).expect("the thread listener removes");
+    listener_files::remove_listener(&home, FAKECHAT.name, &thread_key, &guard)
+      .expect("the thread listener removes");
     let file = ListenerFile {
       session_id: session_id.to_string(),
       label: "fake channel".to_string(),
@@ -520,17 +619,29 @@ impl Home {
     let home = arrival::home_of(&self.features).expect("the home resolves");
     let guard = self.features.store.control_lock().await;
     let thread_key = fake_listener_key(origin).expect("the origin has a thread key");
-    listener_files::remove_listener(&home, FAKECHAT.name, &thread_key, &guard).expect("the thread listener removes");
+    listener_files::remove_listener(&home, FAKECHAT.name, &thread_key, &guard)
+      .expect("the thread listener removes");
   }
 
   /// Move the read point of the thread a session listens to, the test's stand-in for an arrival.
   async fn set_read_point(&self, session_id: &str, point: &str) {
-    let origin = self.meta(session_id).await.extra("fakechat_origin").cloned().expect("the session has an origin");
+    let origin = self
+      .meta(session_id)
+      .await
+      .extra("fakechat_origin")
+      .cloned()
+      .expect("the session has an origin");
     self.listen_on(&FAKECHAT, session_id, &origin, Some(point)).await;
   }
 
   async fn meta(&self, session_id: &str) -> SessionMetadata {
-    self.features.store.get_session(session_id).await.expect("the metadata reads").expect("the session exists")
+    self
+      .features
+      .store
+      .get_session(session_id)
+      .await
+      .expect("the metadata reads")
+      .expect("the session exists")
   }
 
   fn events(&self, session_id: &str) -> Vec<Value> {
@@ -545,7 +656,13 @@ impl Home {
   }
 
   async fn append(&self, session_id: &str, event: Value) -> Value {
-    self.features.store.append_chat_event(session_id, event).await.expect("the chat event appends").to_value()
+    self
+      .features
+      .store
+      .append_chat_event(session_id, event)
+      .await
+      .expect("the chat event appends")
+      .to_value()
   }
 
   /// Writes the session's chat log from `events`, keeping each event's own id and timestamp. The lines the session's
@@ -575,7 +692,13 @@ impl Home {
   }
 
   /// Writes the terminal manager run record of a turn that ended before its launch: no start time, only its end.
-  fn finish_manager_run_without_start(&self, session_id: &str, run_id: &str, input_event_ids: &[&str], ended_at: &str) {
+  fn finish_manager_run_without_start(
+    &self,
+    session_id: &str,
+    run_id: &str,
+    input_event_ids: &[&str],
+    ended_at: &str,
+  ) {
     let run_path = self.features.store.run_metadata_path(session_id, run_id);
     fs::create_dir_all(run_path.parent().expect("run directory")).expect("run directory");
     let run = json!({
@@ -601,10 +724,16 @@ impl Home {
   /// up to it: an empty result then means no frame was sent, and a dead subscription fails the read.
   async fn sidebar_frames(&self, subscription: &mut Subscription) -> Vec<Value> {
     const SENTINEL: &str = "test_sentinel";
-    self.features.store.broadcast(SIDEBAR_CHANNEL, json!({"type": SENTINEL})).await.expect("the sentinel broadcasts");
+    self
+      .features
+      .store
+      .broadcast(SIDEBAR_CHANNEL, json!({"type": SENTINEL}))
+      .await
+      .expect("the sentinel broadcasts");
     let mut frames = Vec::new();
     loop {
-      let frame = subscription.recv().await.expect("the sidebar subscription stays open until its sentinel");
+      let frame =
+        subscription.recv().await.expect("the sidebar subscription stays open until its sentinel");
       let frame: Value = serde_json::from_str(&frame).expect("a sidebar frame is JSON");
       if frame["type"] == SENTINEL {
         return frames;
@@ -663,12 +792,19 @@ impl FakeAdapter {
     })
   }
 
-  fn with_thread_yield_before_post(messages: &[(&str, &str)], yield_before_post: bool) -> Arc<Self> {
+  fn with_thread_yield_before_post(
+    messages: &[(&str, &str)],
+    yield_before_post: bool,
+  ) -> Arc<Self> {
     Self::on_platform(&FAKECHAT, messages, yield_before_post)
   }
 
   /// An adapter for `platform` over `messages`, which posts and acks like the fakechat one.
-  fn on_platform(platform: &'static ThreadPlatform, messages: &[(&str, &str)], yield_before_post: bool) -> Arc<Self> {
+  fn on_platform(
+    platform: &'static ThreadPlatform,
+    messages: &[(&str, &str)],
+    yield_before_post: bool,
+  ) -> Arc<Self> {
     let adapter = Self {
       platform,
       posts: Mutex::new(Vec::new()),
@@ -701,7 +837,10 @@ impl ThreadAdapter for FakeAdapter {
     self.platform
   }
 
-  fn operator_present<'a>(&'a self, _address: &'a Value) -> BoxFuture<'a, Result<bool, ThreadReplyError>> {
+  fn operator_present<'a>(
+    &'a self,
+    _address: &'a Value,
+  ) -> BoxFuture<'a, Result<bool, ThreadReplyError>> {
     let absent = *self.operator_absent.lock().expect("the flag lock is never poisoned");
     Box::pin(async move { Ok(!absent) })
   }
@@ -727,7 +866,11 @@ impl ThreadAdapter for FakeAdapter {
         text.to_string(),
         post_key.to_string(),
       ));
-      self.post_keys.lock().expect("the post-key log is never poisoned").insert(post_key.to_string());
+      self
+        .post_keys
+        .lock()
+        .expect("the post-key log is never poisoned")
+        .insert(post_key.to_string());
       Ok(())
     })
   }
@@ -750,7 +893,9 @@ impl ThreadAdapter for FakeAdapter {
     _created_after: &'a str,
     _messages: Option<&'a [ThreadMessage]>,
   ) -> BoxFuture<'a, anyhow::Result<bool>> {
-    Box::pin(async move { Ok(self.post_keys.lock().expect("the post-key log is never poisoned").contains(post_key)) })
+    Box::pin(async move {
+      Ok(self.post_keys.lock().expect("the post-key log is never poisoned").contains(post_key))
+    })
   }
 
   fn add_ack<'a>(&'a self, block: &'a Value) -> BoxFuture<'a, anyhow::Result<()>> {
@@ -812,7 +957,11 @@ fn checkout(docs: &[(&str, &str)]) -> (TempDir, RepoRoot) {
 }
 
 fn all_docs(scope_text: &str) -> Vec<(&str, &str)> {
-  vec![(SCOPE, scope_text), ("thread_reply_redline.md", "red line\n"), ("thread_reply_format.md", "\treply format\r\n")]
+  vec![
+    (SCOPE, scope_text),
+    ("thread_reply_redline.md", "red line\n"),
+    ("thread_reply_format.md", "\treply format\r\n"),
+  ]
 }
 
 #[test]
@@ -847,7 +996,8 @@ fn home(docs: &[(&str, &str)]) -> TempDir {
 #[test]
 fn the_contract_joins_the_platform_part_and_the_three_docs() {
   let (_dir, repo) = checkout(&all_docs("scope text"));
-  let contract = thread_reply_contract(&repo, home(&[]).path(), &FAKECHAT, "platform part").unwrap();
+  let contract =
+    thread_reply_contract(&repo, home(&[]).path(), &FAKECHAT, "platform part").unwrap();
   assert_eq!(contract.text, "platform part\n\nscope text\nred line\nreply format");
   assert_eq!(contract.scope_source, format!("prompts/{SCOPE}"));
 }
@@ -903,9 +1053,14 @@ fn an_edited_host_scope_doc_reaches_the_next_contract() {
 #[test]
 fn a_missing_contract_doc_fails_with_its_own_likely_cause() {
   let (_dir, repo) = checkout(&[(SCOPE, "scope"), ("thread_reply_redline.md", "red")]);
-  let error = thread_reply_contract(&repo, home(&[]).path(), &FAKECHAT, "part").unwrap_err().to_string();
+  let error =
+    thread_reply_contract(&repo, home(&[]).path(), &FAKECHAT, "part").unwrap_err().to_string();
   assert!(error.starts_with("thread_reply_format.md prompt not found at "), "{error}");
-  assert!(error.ends_with("— the repo checkout most likely predates the thread-reply-format rename commit"), "{error}");
+  assert!(
+    error
+      .ends_with("— the repo checkout most likely predates the thread-reply-format rename commit"),
+    "{error}"
+  );
 }
 
 #[test]
@@ -926,7 +1081,12 @@ fn the_segment_names_the_scope_source_and_the_two_repo_docs_as_base_full_sources
       "prompts/thread_reply_format.md"
     ]
   );
-  assert!(segment.sources.iter().all(|source| source.scope == "base" && source.source_session_id.is_none()));
+  assert!(
+    segment
+      .sources
+      .iter()
+      .all(|source| source.scope == "base" && source.source_session_id.is_none())
+  );
 }
 
 #[test]
@@ -954,7 +1114,8 @@ fn newest_thread_input_picks_the_newest_fakechat_block() {
 #[test]
 fn replied_nudged_noticed_read_the_fakechat_shapes() {
   let receipt = UtcDateTime::parse("2026-11-02T08:22:00Z").unwrap();
-  let receipt = Receipt { input_event_id: "s1".to_string(), run_id: "run-1".to_string(), at: receipt };
+  let receipt =
+    Receipt { input_event_id: "s1".to_string(), run_id: "run-1".to_string(), at: receipt };
   let events = vec![
     json!({"id": "r1", "type": reply_type(), "timestamp": "2026-11-02T08:21:00Z"}),
     json!({"id": "r2", "type": reply_type(), "timestamp": "2026-11-02T08:23:00Z"}),
@@ -963,7 +1124,8 @@ fn replied_nudged_noticed_read_the_fakechat_shapes() {
   ];
   assert!(replied(&FAKECHAT, &receipt, &events).unwrap());
   // A reply at the receipt's own instant or before it does not answer the message.
-  let later = Receipt { at: UtcDateTime::parse("2026-11-02T08:23:00Z").unwrap(), ..receipt.clone() };
+  let later =
+    Receipt { at: UtcDateTime::parse("2026-11-02T08:23:00Z").unwrap(), ..receipt.clone() };
   assert!(!replied(&FAKECHAT, &later, &events).unwrap());
   assert!(noticed(&FAKECHAT, &events, "s1"));
   assert!(!noticed(&FAKECHAT, &events, "s2"));
@@ -980,7 +1142,9 @@ fn lost_summons_reports_only_the_unreceived_unmarked() {
     json!({"id": "m2", "type": event_types::ASSISTANT_ERROR, "fakechat_backfill": {event_types::INPUT_EVENT_ID: "s2"}}),
   ];
   let ids = |list: &[&str]| list.iter().map(|id| id.to_string()).collect::<HashSet<String>>();
-  let ids_of = |lost: Vec<Value>| lost.iter().map(|ev| ev["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+  let ids_of = |lost: Vec<Value>| {
+    lost.iter().map(|ev| ev["id"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+  };
   // s1 was received, s2 was marked by a backfill. s3 and s4 were neither.
   assert_eq!(ids_of(lost_summons(&FAKECHAT, &events, &ids(&["s1"]))), ["s3", "s4"]);
   // A summon a finished turn received is not lost.
@@ -999,7 +1163,10 @@ fn unread_after_orders_ids_by_the_platform_key() {
   }
   let messages = [Message { id: "98" }, Message { id: "99" }, Message { id: "100" }];
   let ids = |read_point: Option<&str>| {
-    unread_after(&messages, |m| m.id, read_point, IdOrdering::Snowflake).into_iter().map(|m| m.id).collect::<Vec<_>>()
+    unread_after(&messages, |m| m.id, read_point, IdOrdering::Snowflake)
+      .into_iter()
+      .map(|m| m.id)
+      .collect::<Vec<_>>()
   };
   // Integer order: "100" sorts above the "99" read point (the string sort would not).
   assert_eq!(ids(Some("99")), ["100"]);
@@ -1060,8 +1227,10 @@ fn no_file_server_links_refuses_retired_and_local_paths_with_publish_instruction
     user_home: root.path().join("user-home"),
   };
   let retired = "https://charliebot.example:18498/files/sessions/synthetic/page.html";
-  for (text, named) in [(retired, retired), ("[plan](artifacts/plan.html)", "artifacts/plan.html")] {
-    let error = assert_no_file_server_links(text, Some(&context)).expect_err("a dead file link is refused");
+  for (text, named) in [(retired, retired), ("[plan](artifacts/plan.html)", "artifacts/plan.html")]
+  {
+    let error =
+      assert_no_file_server_links(text, Some(&context)).expect_err("a dead file link is refused");
 
     assert_eq!(error.status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
     let detail = error.to_string();
@@ -1100,10 +1269,20 @@ async fn ack_messages_orders_ids_by_the_platform_id_key() {
   assert_eq!(readback, json!({"acked": 2, "read_point_id": "100"}));
   assert_eq!(home.read_point("s1").await, Some("100".to_string()));
   // The ack moved the read point inside the thread's own file; no channel file came with it.
-  assert_eq!(home.listener(&fake_channel_key(&origin()).expect("the origin names a channel")), None);
-  let ack_event = home.events("s1").into_iter().find(|ev| ev["type"] == "fakechat_ack").expect("the ack is logged");
+  assert_eq!(
+    home.listener(&fake_channel_key(&origin()).expect("the origin names a channel")),
+    None
+  );
+  let ack_event = home
+    .events("s1")
+    .into_iter()
+    .find(|ev| ev["type"] == "fakechat_ack")
+    .expect("the ack is logged");
   assert_eq!(ack_event["content"], "Fakechat thread ack: 2 message(s) read through 100");
-  assert_eq!(ack_event["fakechat_ack"], json!({"message_ids": ["99", "100"], "read_point_id": "100", "thread": "t1"}));
+  assert_eq!(
+    ack_event["fakechat_ack"],
+    json!({"message_ids": ["99", "100"], "read_point_id": "100", "thread": "t1"})
+  );
 }
 
 #[tokio::test]
@@ -1119,7 +1298,11 @@ async fn an_advance_in_a_listened_channel_moves_the_channel_file_and_creates_no_
   let channel = home.listener(&fake_channel_key(&origin()).expect("the origin names a channel"));
   assert_eq!(
     channel,
-    Some(("s1".to_string(), "fake channel".to_string(), BTreeMap::from([("t1".to_string(), "100".to_string())])))
+    Some((
+      "s1".to_string(),
+      "fake channel".to_string(),
+      BTreeMap::from([("t1".to_string(), "100".to_string())])
+    ))
   );
   assert_eq!(home.listener(&fake_listener_key(&origin()).expect("the origin has a key")), None);
 }
@@ -1139,8 +1322,15 @@ async fn an_ack_of_a_thread_the_session_does_not_listen_to_records_it_without_a_
   assert_eq!(readback, json!({"acked": 1, "read_point_id": "99"}));
   assert_eq!(home.listener(&fake_listener_key(&origin()).expect("the origin has a key")), None);
   assert_eq!(home.read_point("s1").await, None);
-  let ack_event = home.events("s1").into_iter().find(|ev| ev["type"] == "fakechat_ack").expect("the ack is logged");
-  assert_eq!(ack_event["fakechat_ack"], json!({"message_ids": ["99"], "read_point_id": "99", "thread": "t1"}));
+  let ack_event = home
+    .events("s1")
+    .into_iter()
+    .find(|ev| ev["type"] == "fakechat_ack")
+    .expect("the ack is logged");
+  assert_eq!(
+    ack_event["fakechat_ack"],
+    json!({"message_ids": ["99"], "read_point_id": "99", "thread": "t1"})
+  );
 }
 
 #[tokio::test]
@@ -1158,7 +1348,11 @@ async fn a_read_of_a_thread_another_session_listens_to_moves_neither_its_read_po
   assert_eq!(readback, json!({"acked": 0, "read_point_id": "50"}));
   assert_eq!(
     home.listener(&fake_listener_key(&origin()).expect("the origin has a key")),
-    Some(("s1".to_string(), "fake".to_string(), BTreeMap::from([("t1".to_string(), "50".to_string())])))
+    Some((
+      "s1".to_string(),
+      "fake".to_string(),
+      BTreeMap::from([("t1".to_string(), "50".to_string())])
+    ))
   );
   assert!(
     home.events("s2").iter().all(|event| event["type"] != "fakechat_ack"),
@@ -1206,14 +1400,21 @@ fn a_summon_round_without_a_reply_blocks_once_then_passes_with_the_notice() {
     "{first:?}"
   );
   input.turn.push(blocked_record(THREAD_REPLY_ENTRY));
-  assert_eq!(check_thread_reply(&FAKECHAT, &input).unwrap(), CheckResult::Notice(NO_REPLY_NOTICE.to_string()));
+  assert_eq!(
+    check_thread_reply(&FAKECHAT, &input).unwrap(),
+    CheckResult::Notice(NO_REPLY_NOTICE.to_string())
+  );
 }
 
 #[test]
 fn a_reply_after_the_summon_passes_and_an_errored_round_is_still_checked() {
   let summon = summon_received("s1", FAKECHAT.summon_line, "2026-01-01T00:00:01Z");
-  let reply = json!({"type": FAKECHAT.reply_event_type, "id": "r1", "timestamp": "2026-01-01T00:00:05Z"});
-  assert_eq!(check_thread_reply(&FAKECHAT, &fakechat_turn(vec![summon.clone(), reply], 0)).unwrap(), CheckResult::Pass);
+  let reply =
+    json!({"type": FAKECHAT.reply_event_type, "id": "r1", "timestamp": "2026-01-01T00:00:05Z"});
+  assert_eq!(
+    check_thread_reply(&FAKECHAT, &fakechat_turn(vec![summon.clone(), reply], 0)).unwrap(),
+    CheckResult::Pass
+  );
   let errored = check_thread_reply(&FAKECHAT, &fakechat_turn(vec![summon], 1)).unwrap();
   assert!(matches!(errored, CheckResult::Block(_)), "{errored:?}");
 }
@@ -1225,7 +1426,10 @@ fn a_follow_up_mention_owes_a_reply_and_a_plain_thread_message_does_not() {
     "id": "p1", "type": event_types::AGENT_MESSAGE, "content": "chatter", "timestamp": "2026-01-01T00:00:01Z",
     "received_at": "2026-01-01T00:00:01Z", "fakechat": {"channel_id": "c1", "thread_ts": "t1"},
   });
-  assert_eq!(check_thread_reply(&FAKECHAT, &fakechat_turn(vec![plain.clone()], 0)).unwrap(), CheckResult::Pass);
+  assert_eq!(
+    check_thread_reply(&FAKECHAT, &fakechat_turn(vec![plain.clone()], 0)).unwrap(),
+    CheckResult::Pass
+  );
   // A follow-up `@` in the listened thread carries its mention key, so the turn owes it a reply, as a first `@` does.
   let follow_up = json!({
     "id": "f1", "type": event_types::AGENT_MESSAGE, "content": "follow-up", "timestamp": "2026-01-01T00:00:02Z",
@@ -1236,7 +1440,8 @@ fn a_follow_up_mention_owes_a_reply_and_a_plain_thread_message_does_not() {
   let blocked = check_thread_reply(&FAKECHAT, &input).unwrap();
   assert!(matches!(&blocked, CheckResult::Block(_)), "{blocked:?}");
   // A reply after the follow-up passes it, even with a plain message received after the follow-up.
-  let reply = json!({"type": FAKECHAT.reply_event_type, "id": "r2", "timestamp": "2026-01-01T00:00:05Z"});
+  let reply =
+    json!({"type": FAKECHAT.reply_event_type, "id": "r2", "timestamp": "2026-01-01T00:00:05Z"});
   let later_plain = json!({
     "id": "p2", "type": event_types::AGENT_MESSAGE, "content": "more", "timestamp": "2026-01-01T00:00:06Z",
     "received_at": "2026-01-01T00:00:06Z", "fakechat": {"channel_id": "c1", "thread_ts": "t1"},
@@ -1249,7 +1454,10 @@ fn a_follow_up_mention_owes_a_reply_and_a_plain_thread_message_does_not() {
 fn a_summon_without_the_mention_block_is_left_alone() {
   let mut summon = summon_received("s1", "fakechat marker summon", "2026-01-01T00:00:01Z");
   summon["fakechat"].as_object_mut().expect("the block is an object").remove("mention_id");
-  assert_eq!(check_thread_reply(&FAKECHAT, &fakechat_turn(vec![summon], 0)).unwrap(), CheckResult::Pass);
+  assert_eq!(
+    check_thread_reply(&FAKECHAT, &fakechat_turn(vec![summon], 0)).unwrap(),
+    CheckResult::Pass
+  );
 }
 
 #[test]
@@ -1286,9 +1494,13 @@ fn a_nudge_round_is_judged_by_its_reply_and_notices_the_second_miss() {
   let first = check_thread_reply(&FAKECHAT, &input).unwrap();
   assert!(matches!(first, CheckResult::Block(_)), "{first:?}");
   input.turn.push(blocked_record(THREAD_REPLY_ENTRY));
-  assert_eq!(check_thread_reply(&FAKECHAT, &input).unwrap(), CheckResult::Notice(NO_REPLY_NOTICE.to_string()));
+  assert_eq!(
+    check_thread_reply(&FAKECHAT, &input).unwrap(),
+    CheckResult::Notice(NO_REPLY_NOTICE.to_string())
+  );
 
-  let reply = json!({"type": FAKECHAT.reply_event_type, "id": "r1", "timestamp": "2026-01-01T00:00:05Z"});
+  let reply =
+    json!({"type": FAKECHAT.reply_event_type, "id": "r1", "timestamp": "2026-01-01T00:00:05Z"});
   let answered = fakechat_turn(vec![nudge_received("n1", "s1"), reply], 0);
   assert_eq!(check_thread_reply(&FAKECHAT, &answered).unwrap(), CheckResult::Pass);
 }
@@ -1314,7 +1526,8 @@ async fn a_notice_posts_once_and_is_recorded_after_its_post() {
   show_turn_notice(&dyn_adapter, &home.features, "s1", &turn, NO_REPLY_NOTICE).await.unwrap();
 
   assert_eq!(adapter.posts.lock().unwrap().len(), 1);
-  let notices = home.events("s1").into_iter().filter(|event| event.get("fakechat_notice").is_some()).count();
+  let notices =
+    home.events("s1").into_iter().filter(|event| event.get("fakechat_notice").is_some()).count();
   assert_eq!(notices, 1);
   // The recorded no-reply decision closes the summon's 👀 once, with its notice.
   settle(|| !adapter.removed.lock().expect("the removal log is never poisoned").is_empty()).await;
@@ -1329,7 +1542,8 @@ async fn a_notice_on_a_turn_without_a_summon_attaches_to_nothing() {
   let adapter = FakeAdapter::with_thread(&[]);
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
 
-  let attached = show_turn_notice(&dyn_adapter, &home.features, "s1", &[], NO_REPLY_NOTICE).await.unwrap();
+  let attached =
+    show_turn_notice(&dyn_adapter, &home.features, "s1", &[], NO_REPLY_NOTICE).await.unwrap();
 
   assert!(!attached);
   assert!(adapter.posts.lock().unwrap().is_empty());
@@ -1353,7 +1567,8 @@ async fn a_refused_notice_post_records_nothing_and_fails_the_delivery() {
   let mut stored = summon.clone();
   stored["received_at"] = summon["timestamp"].clone();
 
-  let result = show_turn_notice(&dyn_adapter, &home.features, "s1", &[stored], NO_REPLY_NOTICE).await;
+  let result =
+    show_turn_notice(&dyn_adapter, &home.features, "s1", &[stored], NO_REPLY_NOTICE).await;
   clear_keyed_post_retry_delays();
 
   assert!(result.is_err());
@@ -1457,23 +1672,28 @@ async fn a_reply_on_a_resumed_turn_clears_the_received_summons_ack() {
     )
     .await;
   let summon_id = summon["id"].as_str().expect("an appended event carries its id").to_string();
-  let started = summon["timestamp"].as_str().expect("an appended event carries its timestamp").to_string();
+  let started =
+    summon["timestamp"].as_str().expect("an appended event carries its timestamp").to_string();
   home.launch_run("s1", "resumed-run", &[summon_id.as_str()], &started);
   // The thread read holds the summon the reply answers, as the platform's read does.
   let adapter = FakeAdapter::with_thread(&[("201", "summon")]);
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
 
-  let readback = post_reply_with_request_id(&dyn_adapter, &home.handles, "s1", "the answer", Some("reply-run"))
-    .await
-    .expect("the thread reply posts");
+  let readback =
+    post_reply_with_request_id(&dyn_adapter, &home.handles, "s1", "the answer", Some("reply-run"))
+      .await
+      .expect("the thread reply posts");
 
   assert_eq!(readback["posted"], json!(true));
   assert!(readback.get("answers").is_none(), "{readback}");
   settle(|| !adapter.removed.lock().expect("the removal log is never poisoned").is_empty()).await;
   let removed = adapter.removed.lock().expect("the removal log is never poisoned").clone();
   assert_eq!(removed, [json!({"channel_id": "c1", "thread_ts": "t1", "mention_id": "201"})]);
-  let reply =
-    home.events("s1").into_iter().find(|event| event["type"] == reply_type()).expect("the reply is persisted");
+  let reply = home
+    .events("s1")
+    .into_iter()
+    .find(|event| event["type"] == reply_type())
+    .expect("the reply is persisted");
   assert_eq!(reply["fakechat_reply"], json!({"chars": 10, "chunks": 1}));
 }
 
@@ -1490,8 +1710,10 @@ async fn a_reply_to_a_follow_up_mention_clears_its_ack() {
              "fakechat": {"channel_id": "c1", "thread_ts": "t1", "mention_id": "202"}}),
     )
     .await;
-  let follow_up_id = follow_up["id"].as_str().expect("an appended event carries its id").to_string();
-  let started = follow_up["timestamp"].as_str().expect("an appended event carries its timestamp").to_string();
+  let follow_up_id =
+    follow_up["id"].as_str().expect("an appended event carries its id").to_string();
+  let started =
+    follow_up["timestamp"].as_str().expect("an appended event carries its timestamp").to_string();
   home.launch_run("s1", "follow-up-run", &[follow_up_id.as_str()], &started);
   // The thread's read holds the follow-up the reply answers, as a real read of the thread does.
   let adapter = FakeAdapter::with_thread(&[("202", "a follow-up question")]);
@@ -1534,7 +1756,8 @@ async fn a_turn_end_clears_the_ack_of_each_summon_it_received_on_every_platform(
       )
       .await;
     let summon_id = summon["id"].as_str().expect("an appended event carries its id").to_string();
-    let started = summon["timestamp"].as_str().expect("an appended event carries its timestamp").to_string();
+    let started =
+      summon["timestamp"].as_str().expect("an appended event carries its timestamp").to_string();
     home.launch_run("s1", "turn-run", &[summon_id.as_str()], &started);
     let adapter = FakeAdapter::on_platform(platform, &[], false);
     let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
@@ -1573,14 +1796,20 @@ async fn a_thread_reply_with_a_bare_taste_id_is_refused_before_it_posts() {
     "supersedes": null,
   });
   fs::create_dir_all(home._dir.path().join("taste")).expect("the taste directory is created");
-  fs::write(home._dir.path().join("taste/rows.jsonl"), format!("{row}\n")).expect("the taste store writes");
+  fs::write(home._dir.path().join("taste/rows.jsonl"), format!("{row}\n"))
+    .expect("the taste store writes");
   let adapter = FakeAdapter::with_thread(&[]);
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
 
-  let error =
-    post_reply_with_request_id(&dyn_adapter, &home.handles, "gloss-session", "推翻 T636 的做法", Some("gloss-run"))
-      .await
-      .expect_err("a bare taste id is refused");
+  let error = post_reply_with_request_id(
+    &dyn_adapter,
+    &home.handles,
+    "gloss-session",
+    "推翻 T636 的做法",
+    Some("gloss-run"),
+  )
+  .await
+  .expect_err("a bare taste id is refused");
 
   assert_eq!(error.status, StatusCode::UNPROCESSABLE_ENTITY);
   assert!(error.to_string().contains("shorthand-glossed: T636"), "{error}");
@@ -1606,7 +1835,11 @@ fn thread_message(id: &str, user: &str) -> ThreadMessage {
 
 /// Session `s1` listens to thread `100` and has taken summon `200` from `summoner` in it, a round having claimed the
 /// summon. The thread reads as `messages`.
-async fn summoned_thread(home: &Home, summoner: &str, messages: Vec<ThreadMessage>) -> Arc<FakeAdapter> {
+async fn summoned_thread(
+  home: &Home,
+  summoner: &str,
+  messages: Vec<ThreadMessage>,
+) -> Arc<FakeAdapter> {
   home.thread_session("s1", thread_100()).await;
   let summon = home
     .append(
@@ -1616,7 +1849,8 @@ async fn summoned_thread(home: &Home, summoner: &str, messages: Vec<ThreadMessag
     )
     .await;
   let summon_id = summon["id"].as_str().expect("an appended event carries its id").to_string();
-  let started = summon["timestamp"].as_str().expect("an appended event carries its timestamp").to_string();
+  let started =
+    summon["timestamp"].as_str().expect("an appended event carries its timestamp").to_string();
   home.launch_run("s1", "summon-run", &[summon_id.as_str()], &started);
   let adapter = FakeAdapter::with_thread(&[]);
   *adapter.thread.lock().expect("the thread lock is never poisoned") = messages;
@@ -1627,8 +1861,12 @@ async fn summoned_thread(home: &Home, summoner: &str, messages: Vec<ThreadMessag
 #[tokio::test]
 async fn a_reply_to_a_summon_in_a_thread_an_outsider_started_posts() {
   let home = Home::new();
-  let adapter =
-    summoned_thread(&home, "member", vec![thread_message("100", "outsider"), thread_message("200", "member")]).await;
+  let adapter = summoned_thread(
+    &home,
+    "member",
+    vec![thread_message("100", "outsider"), thread_message("200", "member")],
+  )
+  .await;
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
 
   post_reply_with_request_id(&dyn_adapter, &home.handles, "s1", "the answer", Some("reply-run"))
@@ -1643,14 +1881,19 @@ async fn a_reply_to_a_summon_in_a_thread_an_outsider_started_posts() {
 #[tokio::test]
 async fn a_reply_is_refused_as_operator_absent_and_posts_nothing() {
   let home = Home::new();
-  let adapter =
-    summoned_thread(&home, "outsider", vec![thread_message("100", "member"), thread_message("200", "outsider")]).await;
+  let adapter = summoned_thread(
+    &home,
+    "outsider",
+    vec![thread_message("100", "member"), thread_message("200", "outsider")],
+  )
+  .await;
   adapter.set_operator_absent();
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
 
-  let error = post_reply_with_request_id(&dyn_adapter, &home.handles, "s1", "the answer", Some("reply-run"))
-    .await
-    .expect_err("a reply with the operator absent is refused");
+  let error =
+    post_reply_with_request_id(&dyn_adapter, &home.handles, "s1", "the answer", Some("reply-run"))
+      .await
+      .expect_err("a reply with the operator absent is refused");
 
   assert_eq!(error.status, StatusCode::FORBIDDEN);
   assert!(error.to_string().contains("operator_absent"), "{error}");
@@ -1689,9 +1932,10 @@ async fn a_bot_post_the_session_took_after_a_summon_is_judged_like_any_message()
     .await;
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
 
-  let error = post_reply_with_request_id(&dyn_adapter, &home.handles, "s1", "the answer", Some("reply-run"))
-    .await
-    .expect_err("the unread bot post holds the reply");
+  let error =
+    post_reply_with_request_id(&dyn_adapter, &home.handles, "s1", "the answer", Some("reply-run"))
+      .await
+      .expect_err("the unread bot post holds the reply");
 
   assert_eq!(error.status, StatusCode::PRECONDITION_FAILED);
 }
@@ -1701,18 +1945,36 @@ async fn a_bot_post_the_session_took_after_a_summon_is_judged_like_any_message()
 #[tokio::test]
 async fn a_whole_channel_reply_naming_a_message_in_a_thread_an_outsider_started_posts() {
   let home = Home::new();
-  let adapter =
-    summoned_thread(&home, "member", vec![thread_message("100", "outsider"), thread_message("200", "member")]).await;
+  let adapter = summoned_thread(
+    &home,
+    "member",
+    vec![thread_message("100", "outsider"), thread_message("200", "member")],
+  )
+  .await;
   home.listen_channel("s1", &thread_100()).await;
   // The session has read thread `200` up to the message it names, so the outsider's root is not new to it.
-  arrival::advance_read_point(&home.features, &FAKECHAT, &json!({"channel_id": "c1", "thread_ts": "200"}), "s1", "200")
-    .await
-    .expect("the read point of the named thread advances");
+  arrival::advance_read_point(
+    &home.features,
+    &FAKECHAT,
+    &json!({"channel_id": "c1", "thread_ts": "200"}),
+    "s1",
+    "200",
+  )
+  .await
+  .expect("the read point of the named thread advances");
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
 
-  post_reply_to_thread(&dyn_adapter, &home.handles, "s1", "the answer", Some("200"), Some("reply-run"), None)
-    .await
-    .expect("the reply naming the message posts");
+  post_reply_to_thread(
+    &dyn_adapter,
+    &home.handles,
+    "s1",
+    "the answer",
+    Some("200"),
+    Some("reply-run"),
+    None,
+  )
+  .await
+  .expect("the reply naming the message posts");
 
   assert_eq!(adapter.posts.lock().unwrap().len(), 1);
 }
@@ -1721,19 +1983,36 @@ async fn a_whole_channel_reply_naming_a_message_in_a_thread_an_outsider_started_
 #[tokio::test]
 async fn a_whole_channel_reply_is_refused_when_the_operator_is_absent() {
   let home = Home::new();
-  let adapter =
-    summoned_thread(&home, "member", vec![thread_message("100", "outsider"), thread_message("200", "member")]).await;
+  let adapter = summoned_thread(
+    &home,
+    "member",
+    vec![thread_message("100", "outsider"), thread_message("200", "member")],
+  )
+  .await;
   home.listen_channel("s1", &thread_100()).await;
-  arrival::advance_read_point(&home.features, &FAKECHAT, &json!({"channel_id": "c1", "thread_ts": "200"}), "s1", "200")
-    .await
-    .expect("the read point of the named thread advances");
+  arrival::advance_read_point(
+    &home.features,
+    &FAKECHAT,
+    &json!({"channel_id": "c1", "thread_ts": "200"}),
+    "s1",
+    "200",
+  )
+  .await
+  .expect("the read point of the named thread advances");
   adapter.set_operator_absent();
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
 
-  let error =
-    post_reply_to_thread(&dyn_adapter, &home.handles, "s1", "the answer", Some("200"), Some("reply-run"), None)
-      .await
-      .expect_err("a whole-channel reply without the operator is refused");
+  let error = post_reply_to_thread(
+    &dyn_adapter,
+    &home.handles,
+    "s1",
+    "the answer",
+    Some("200"),
+    Some("reply-run"),
+    None,
+  )
+  .await
+  .expect_err("a whole-channel reply without the operator is refused");
 
   assert_eq!(error.status, StatusCode::FORBIDDEN);
   assert!(error.to_string().contains("operator_absent"), "{error}");
@@ -1752,7 +2031,8 @@ fn named_refusals(home: &Home, code: &str) -> Vec<Value> {
     .events("s1")
     .into_iter()
     .filter(|event| {
-      event["type"] == event_types::ASSISTANT_ERROR && event["content"].as_str().is_some_and(|c| c.starts_with(&prefix))
+      event["type"] == event_types::ASSISTANT_ERROR
+        && event["content"].as_str().is_some_and(|c| c.starts_with(&prefix))
     })
     .collect()
 }
@@ -1762,7 +2042,9 @@ fn summon_id(home: &Home) -> String {
   let summon = home
     .events("s1")
     .into_iter()
-    .find(|event| event["type"] == event_types::AGENT_MESSAGE && event["fakechat"]["mention_id"] == "200")
+    .find(|event| {
+      event["type"] == event_types::AGENT_MESSAGE && event["fakechat"]["mention_id"] == "200"
+    })
     .expect("the summon is stored");
   summon["id"].as_str().expect("an event carries its id").to_string()
 }
@@ -1775,14 +2057,20 @@ async fn a_reply_whose_answered_message_is_missing_from_the_read_is_refused_by_n
   let adapter = summoned_thread(&home, "member", vec![thread_message("100", "member")]).await;
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
 
-  let error = post_reply_with_request_id(&dyn_adapter, &home.handles, "s1", "the answer", Some("reply-run"))
-    .await
-    .expect_err("a reply whose answered message the read lacks is refused");
+  let error =
+    post_reply_with_request_id(&dyn_adapter, &home.handles, "s1", "the answer", Some("reply-run"))
+      .await
+      .expect_err("a reply whose answered message the read lacks is refused");
 
   assert_eq!(error.status, StatusCode::CONFLICT);
-  let ThreadDetail::Structured(detail) = &error.detail else { panic!("the refusal names its code: {error}") };
+  let ThreadDetail::Structured(detail) = &error.detail else {
+    panic!("the refusal names its code: {error}")
+  };
   assert_eq!(detail["error"], "answered_message_missing");
-  assert!(detail["message"].as_str().is_some_and(|message| message.contains("message 200 ")), "{error}");
+  assert!(
+    detail["message"].as_str().is_some_and(|message| message.contains("message 200 ")),
+    "{error}"
+  );
   assert!(adapter.posts.lock().unwrap().is_empty(), "no reply reaches the platform");
   let records = named_refusals(&home, "answered_message_missing");
   assert_eq!(records.len(), 1);
@@ -1793,19 +2081,29 @@ async fn a_reply_whose_answered_message_is_missing_from_the_read_is_refused_by_n
 #[tokio::test]
 async fn a_reply_whose_thread_read_fails_is_refused_by_name_and_posts_nothing() {
   let home = Home::new();
-  let adapter =
-    summoned_thread(&home, "member", vec![thread_message("100", "member"), thread_message("200", "member")]).await;
+  let adapter = summoned_thread(
+    &home,
+    "member",
+    vec![thread_message("100", "member"), thread_message("200", "member")],
+  )
+  .await;
   *adapter.fail_reads.lock().expect("the read switch is never poisoned") = true;
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
 
-  let error = post_reply_with_request_id(&dyn_adapter, &home.handles, "s1", "the answer", Some("reply-run"))
-    .await
-    .expect_err("a reply whose thread read fails is refused");
+  let error =
+    post_reply_with_request_id(&dyn_adapter, &home.handles, "s1", "the answer", Some("reply-run"))
+      .await
+      .expect_err("a reply whose thread read fails is refused");
 
   assert_eq!(error.status, StatusCode::BAD_GATEWAY);
-  let ThreadDetail::Structured(detail) = &error.detail else { panic!("the refusal names its code: {error}") };
+  let ThreadDetail::Structured(detail) = &error.detail else {
+    panic!("the refusal names its code: {error}")
+  };
   assert_eq!(detail["error"], "thread_read_failed");
-  assert!(detail["message"].as_str().is_some_and(|message| message.contains("thread read of 100 failed")), "{error}");
+  assert!(
+    detail["message"].as_str().is_some_and(|message| message.contains("thread read of 100 failed")),
+    "{error}"
+  );
   assert!(adapter.posts.lock().unwrap().is_empty(), "no reply reaches the platform");
   assert_eq!(named_refusals(&home, "thread_read_failed").len(), 1);
 }
@@ -1823,7 +2121,9 @@ async fn a_turn_whose_reply_was_refused_by_name_posts_no_notice() {
   let mut turn = home.events("s1");
   let summon = turn
     .iter_mut()
-    .find(|event| event["type"] == event_types::AGENT_MESSAGE && event["fakechat"]["mention_id"] == "200")
+    .find(|event| {
+      event["type"] == event_types::AGENT_MESSAGE && event["fakechat"]["mention_id"] == "200"
+    })
     .expect("the summon is stored");
   let timestamp = summon["timestamp"].clone();
   summon["received_at"] = timestamp;
@@ -1831,7 +2131,10 @@ async fn a_turn_whose_reply_was_refused_by_name_posts_no_notice() {
   assert_eq!(refusal.len(), 1, "the refusal is in the turn");
   turn.push(blocked_record(THREAD_REPLY_ENTRY));
 
-  assert_eq!(check_thread_reply(&FAKECHAT, &fakechat_turn(turn.clone(), 0)).unwrap(), CheckResult::Pass);
+  assert_eq!(
+    check_thread_reply(&FAKECHAT, &fakechat_turn(turn.clone(), 0)).unwrap(),
+    CheckResult::Pass
+  );
   let unrefused: Vec<Value> = turn.into_iter().filter(|event| !is_refusal(event)).collect();
   assert_eq!(
     check_thread_reply(&FAKECHAT, &fakechat_turn(unrefused, 0)).unwrap(),
@@ -1866,7 +2169,12 @@ async fn a_failed_turn_whose_reply_was_refused_by_name_posts_no_notice() {
     .find(|event| event["fakechat"]["nudge_of"] == summon.as_str())
     .expect("the failed summon run leaves a nudge");
   let nudge_id = nudge["id"].as_str().expect("the nudge has an id").to_string();
-  home.launch_run("s1", "failed-nudge-run", &[nudge_id.as_str()], nudge["timestamp"].as_str().expect("timestamp"));
+  home.launch_run(
+    "s1",
+    "failed-nudge-run",
+    &[nudge_id.as_str()],
+    nudge["timestamp"].as_str().expect("timestamp"),
+  );
   let failed_nudge_run = json!({
     "type": event_types::MASTER_DONE,
     "run_id": "failed-nudge-run",
@@ -1889,19 +2197,26 @@ async fn a_session_that_stored_no_message_answers_the_thread_root_and_refuses_it
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
 
   *adapter.fail_reads.lock().expect("the read switch is never poisoned") = true;
-  let read_failed = post_reply_with_request_id(&dyn_adapter, &home.handles, "s1", "the answer", Some("reply-run"))
-    .await
-    .expect_err("a reply whose read fails is refused");
+  let read_failed =
+    post_reply_with_request_id(&dyn_adapter, &home.handles, "s1", "the answer", Some("reply-run"))
+      .await
+      .expect_err("a reply whose read fails is refused");
   assert_eq!(read_failed.status, StatusCode::BAD_GATEWAY);
 
   *adapter.fail_reads.lock().expect("the read switch is never poisoned") = false;
-  let refused = post_reply_with_request_id(&dyn_adapter, &home.handles, "s1", "the answer", Some("reply-run"))
-    .await
-    .expect_err("a reply with no answered message is refused");
+  let refused =
+    post_reply_with_request_id(&dyn_adapter, &home.handles, "s1", "the answer", Some("reply-run"))
+      .await
+      .expect_err("a reply with no answered message is refused");
   assert_eq!(refused.status, StatusCode::CONFLICT);
-  let ThreadDetail::Structured(detail) = &refused.detail else { panic!("the refusal names its code: {refused}") };
+  let ThreadDetail::Structured(detail) = &refused.detail else {
+    panic!("the refusal names its code: {refused}")
+  };
   assert_eq!(detail["error"], "answered_message_missing");
-  assert!(detail["message"].as_str().is_some_and(|message| message.contains("is not in the thread read")), "{refused}");
+  assert!(
+    detail["message"].as_str().is_some_and(|message| message.contains("is not in the thread read")),
+    "{refused}"
+  );
   assert!(adapter.posts.lock().unwrap().is_empty(), "no reply reaches the platform");
 }
 
@@ -1913,9 +2228,10 @@ async fn an_unread_message_is_refused_before_a_missing_answered_message() {
   let adapter = summoned_thread(&home, "member", vec![thread_message("300", "member")]).await;
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
 
-  let error = post_reply_with_request_id(&dyn_adapter, &home.handles, "s1", "the answer", Some("reply-run"))
-    .await
-    .expect_err("a reply with an unread message is refused");
+  let error =
+    post_reply_with_request_id(&dyn_adapter, &home.handles, "s1", "the answer", Some("reply-run"))
+      .await
+      .expect_err("a reply with an unread message is refused");
 
   assert_eq!(error.status, StatusCode::PRECONDITION_FAILED);
   assert!(adapter.posts.lock().unwrap().is_empty(), "no reply reaches the platform");
@@ -1926,18 +2242,25 @@ async fn an_unread_message_is_refused_before_a_missing_answered_message() {
 #[tokio::test]
 async fn a_turn_whose_reply_was_refused_as_operator_absent_posts_no_notice() {
   let home = Home::new();
-  let adapter =
-    summoned_thread(&home, "outsider", vec![thread_message("100", "member"), thread_message("200", "outsider")]).await;
+  let adapter = summoned_thread(
+    &home,
+    "outsider",
+    vec![thread_message("100", "member"), thread_message("200", "outsider")],
+  )
+  .await;
   adapter.set_operator_absent();
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
-  let refused = post_reply_with_request_id(&dyn_adapter, &home.handles, "s1", "the answer", Some("reply-run"))
-    .await
-    .expect_err("a reply with the operator absent is refused");
+  let refused =
+    post_reply_with_request_id(&dyn_adapter, &home.handles, "s1", "the answer", Some("reply-run"))
+      .await
+      .expect_err("a reply with the operator absent is refused");
   assert_eq!(refused.status, StatusCode::FORBIDDEN);
   let mut turn = home.events("s1");
   let summon = turn
     .iter_mut()
-    .find(|event| event["type"] == event_types::AGENT_MESSAGE && event["fakechat"]["mention_id"] == "200")
+    .find(|event| {
+      event["type"] == event_types::AGENT_MESSAGE && event["fakechat"]["mention_id"] == "200"
+    })
     .expect("the summon is stored");
   let timestamp = summon["timestamp"].clone();
   summon["received_at"] = timestamp;
@@ -1945,7 +2268,11 @@ async fn a_turn_whose_reply_was_refused_as_operator_absent_posts_no_notice() {
 
   assert_eq!(check_thread_reply(&FAKECHAT, &fakechat_turn(turn, 0)).unwrap(), CheckResult::Pass);
   assert!(adapter.posts.lock().unwrap().is_empty(), "the turn posts no notice into the thread");
-  assert_eq!(named_refusals(&home, crate::listener::reply::OPERATOR_ABSENT).len(), 1, "the refusal is on the session");
+  assert_eq!(
+    named_refusals(&home, crate::listener::reply::OPERATOR_ABSENT).len(),
+    1,
+    "the refusal is on the session"
+  );
 }
 
 /// Boot backfill reports an unreceived summon while leaving finished turns to the turn-end hook checkpoint.
@@ -1963,7 +2290,8 @@ async fn the_boot_backfill_reports_only_summons_no_finished_turn_received() {
     )
     .await;
   let received_id = received["id"].as_str().expect("an appended event carries its id").to_string();
-  let received_at = received["timestamp"].as_str().expect("an appended event carries its timestamp").to_string();
+  let received_at =
+    received["timestamp"].as_str().expect("an appended event carries its timestamp").to_string();
   home.launch_run("s1", "resumed-run", &[received_id.as_str()], &received_at);
   home
     .append(
@@ -1987,7 +2315,11 @@ async fn the_boot_backfill_reports_only_summons_no_finished_turn_received() {
   let reported = backfill_lost_summons(&dyn_adapter, &home.handles).await.unwrap();
 
   assert_eq!(reported, 1);
-  assert_eq!(adapter.posts.lock().unwrap().len(), 1, "only the unreceived summon gets the lost notice");
+  assert_eq!(
+    adapter.posts.lock().unwrap().len(),
+    1,
+    "only the unreceived summon gets the lost notice"
+  );
   let events = home.events("s1");
   let markers: Vec<String> = events
     .iter()
@@ -2017,7 +2349,12 @@ async fn a_run_finished_manager_turn_without_a_start_retires_its_summon() {
     )
     .await;
   let summon_id = summon["id"].as_str().expect("an appended event carries its id").to_string();
-  home.finish_manager_run_without_start("s1", "quota-run", &[summon_id.as_str()], "2026-11-02T08:20:54Z");
+  home.finish_manager_run_without_start(
+    "s1",
+    "quota-run",
+    &[summon_id.as_str()],
+    "2026-11-02T08:20:54Z",
+  );
   home
     .append(
       "s1",
@@ -2031,10 +2368,11 @@ async fn a_run_finished_manager_turn_without_a_start_retires_its_summon() {
     .await;
 
   let events = load_chat_events(&home.features, "s1").await.expect("the events read");
-  let pending = pending_summon_mention_ids(&FAKECHAT, &home.features.store, "s1", events.as_ref(), |mention| {
-    Ok(mention.as_str().expect("the fakechat mention id is a string").to_string())
-  })
-  .expect("the pending summons read");
+  let pending =
+    pending_summon_mention_ids(&FAKECHAT, &home.features.store, "s1", events.as_ref(), |mention| {
+      Ok(mention.as_str().expect("the fakechat mention id is a string").to_string())
+    })
+    .expect("the pending summons read");
   assert!(pending.is_empty(), "{pending:?}");
 
   let reported = backfill_lost_summons(&dyn_adapter, &home.handles).await.unwrap();
@@ -2087,8 +2425,9 @@ fn stamped_turn(events: &[Value], receipts: &[Receipt]) -> Vec<Value> {
     .iter()
     .map(|event| {
       let mut event = event.clone();
-      if let Some(receipt) =
-        receipts.iter().find(|receipt| event["id"].as_str() == Some(receipt.input_event_id.as_str()))
+      if let Some(receipt) = receipts
+        .iter()
+        .find(|receipt| event["id"].as_str() == Some(receipt.input_event_id.as_str()))
       {
         event["received_at"] = json!(receipt.at.to_str());
       }
@@ -2108,10 +2447,14 @@ async fn replay_r3_blocks_a_summon_whose_reply_preceded_the_run() {
   let events = r3["events"].as_array().expect("the fixture lists its events");
   let shared = home.features.store.load_chat_events_shared_sync(&sid).expect("the chat log reads");
 
-  let receipts = reply_order::turn_receipts(&home.features.store, &sid, &fixture_done(events), shared.as_ref())
-    .expect("the turn's receipts read");
+  let receipts =
+    reply_order::turn_receipts(&home.features.store, &sid, &fixture_done(events), shared.as_ref())
+      .expect("the turn's receipts read");
   assert_eq!(receipts.len(), 1);
-  assert_eq!(receipts[0].at, UtcDateTime::parse("2026-11-03T09:53:21.751733Z").expect("the fixture time parses"));
+  assert_eq!(
+    receipts[0].at,
+    UtcDateTime::parse("2026-11-03T09:53:21.751733Z").expect("the fixture time parses")
+  );
   assert!(!replied(&FAKECHAT, &receipts[0], shared.as_ref()).expect("the reply reads"));
 
   let input = fakechat_turn(stamped_turn(events, &receipts), 0);
@@ -2128,23 +2471,37 @@ async fn replay_r4_answers_a_summon_replied_during_the_run_and_clears_its_ack() 
   let home = Home::new();
   let (sid, summon) = fixture_session(&home, r4).await;
   // The thread read holds the summon the reply answers, as the platform's read does.
-  let adapter = FakeAdapter::on_platform(&FAKECHAT_TEXT_IDS, &[("1793698825.664201", "summon")], false);
+  let adapter =
+    FakeAdapter::on_platform(&FAKECHAT_TEXT_IDS, &[("1793698825.664201", "summon")], false);
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
   let events = r4["events"].as_array().expect("the fixture lists its events");
   let shared = home.features.store.load_chat_events_shared_sync(&sid).expect("the chat log reads");
 
-  let receipts = reply_order::turn_receipts(&home.features.store, &sid, &fixture_done(events), shared.as_ref())
-    .expect("the turn's receipts read");
+  let receipts =
+    reply_order::turn_receipts(&home.features.store, &sid, &fixture_done(events), shared.as_ref())
+      .expect("the turn's receipts read");
   assert_eq!(receipts.len(), 1);
-  assert_eq!(receipts[0].at, UtcDateTime::parse("2026-11-03T09:40:26.064432Z").expect("the fixture time parses"));
+  assert_eq!(
+    receipts[0].at,
+    UtcDateTime::parse("2026-11-03T09:40:26.064432Z").expect("the fixture time parses")
+  );
   assert!(replied(&FAKECHAT, &receipts[0], shared.as_ref()).expect("the reply reads"));
 
   let input = fakechat_turn(stamped_turn(events, &receipts), 0);
-  assert_eq!(check_thread_reply(&FAKECHAT, &input).expect("the check reads the turn"), CheckResult::Pass);
+  assert_eq!(
+    check_thread_reply(&FAKECHAT, &input).expect("the check reads the turn"),
+    CheckResult::Pass
+  );
   assert!(home.events(&sid).iter().all(|event| event["fakechat"].get("nudge_of").is_none()));
-  post_reply_with_request_id(&dyn_adapter, &home.handles, &sid, "The upstream returned 503.", Some("replay-reply"))
-    .await
-    .expect("the thread reply posts");
+  post_reply_with_request_id(
+    &dyn_adapter,
+    &home.handles,
+    &sid,
+    "The upstream returned 503.",
+    Some("replay-reply"),
+  )
+  .await
+  .expect("the thread reply posts");
   settle(|| !adapter.removed.lock().expect("the removal log is never poisoned").is_empty()).await;
   let block = summon["fakechat"].clone();
   assert_eq!(adapter.removed.lock().expect("the removal log is never poisoned").clone(), [block]);
@@ -2170,7 +2527,9 @@ fn chat_threads_archive_mode_config_defaults_and_refuses_bad_values() {
     fs::write(home.path().join("config.yaml"), body).unwrap();
     let mut registry = RuntimeHooks::new();
     registry
-      .install_package("features.chat_threads", |hooks| crate::register(hooks, &charliebot_services::Late::default()))
+      .install_package("features.chat_threads", |hooks| {
+        crate::register(hooks, &charliebot_services::Late::default())
+      })
       .unwrap();
     let config = registry.load_config(home.path()).unwrap();
     assert_eq!(crate::config::configured_mode(&config).as_str(), expected);
@@ -2181,7 +2540,9 @@ fn chat_threads_archive_mode_config_defaults_and_refuses_bad_values() {
     fs::write(home.path().join("config.yaml"), body).unwrap();
     let mut registry = RuntimeHooks::new();
     registry
-      .install_package("features.chat_threads", |hooks| crate::register(hooks, &charliebot_services::Late::default()))
+      .install_package("features.chat_threads", |hooks| {
+        crate::register(hooks, &charliebot_services::Late::default())
+      })
       .unwrap();
     assert!(registry.load_config(home.path()).is_err(), "{body}");
   }
@@ -2192,7 +2553,8 @@ fn chat_threads_archive_mode_config_defaults_and_refuses_bad_values() {
 /// The backlog holds the messages strictly between the read point and the mention, under each platform's id
 /// ordering. Messages at or below the read point and above the mention stay out.
 #[tokio::test]
-async fn summon_backlog_takes_the_messages_between_the_read_point_and_the_mention_on_each_id_order() {
+async fn summon_backlog_takes_the_messages_between_the_read_point_and_the_mention_on_each_id_order()
+{
   let cases: [(&'static ThreadPlatform, [&str; 5]); 3] = [
     (&FAKECHAT, ["40", "50", "60", "70", "80"]),
     (&TEXT_ORDERED, ["1.000040", "1.000050", "1.000060", "1.000070", "1.000080"]),
@@ -2206,9 +2568,15 @@ async fn summon_backlog_takes_the_messages_between_the_read_point_and_the_mentio
     let messages: Vec<(&str, &str)> = ids.iter().copied().zip(texts).collect();
     let adapter = FakeAdapter::on_platform(platform, &messages, false);
 
-    let backlog = summon_backlog(adapter.as_ref(), &home.features, "s1", &origin(), ids[3]).await.unwrap();
+    let backlog =
+      summon_backlog(adapter.as_ref(), &home.features, "s1", &origin(), ids[3]).await.unwrap();
 
-    assert_eq!(backlog.iter().map(|message| message.id.as_str()).collect::<Vec<_>>(), [ids[2]], "{}", platform.name);
+    assert_eq!(
+      backlog.iter().map(|message| message.id.as_str()).collect::<Vec<_>>(),
+      [ids[2]],
+      "{}",
+      platform.name
+    );
   }
 }
 
@@ -2229,7 +2597,8 @@ async fn accept_summon_unarchive_broadcasts_the_task_tree_change() {
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
 
   let (origin_value, block) = (origin(), summon_block());
-  let sid = accept_summon(&dyn_adapter, &home.handles, summon(&origin_value, &block)).await.unwrap();
+  let sid =
+    accept_summon(&dyn_adapter, &home.handles, summon(&origin_value, &block)).await.unwrap();
 
   assert_eq!(sid, "s1");
   assert_eq!(home.meta("s1").await.status, SessionStatus::Active);
@@ -2247,7 +2616,8 @@ async fn accept_summon_reopens_an_archived_ancestor_chain_and_admits_the_mention
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
   let (origin_value, block) = (origin(), summon_block());
 
-  let sid = accept_summon(&dyn_adapter, &home.handles, summon(&origin_value, &block)).await.unwrap();
+  let sid =
+    accept_summon(&dyn_adapter, &home.handles, summon(&origin_value, &block)).await.unwrap();
 
   assert_eq!(sid, "s1");
   assert!(!home.features.store.archived_of("s1").unwrap());
@@ -2266,13 +2636,19 @@ async fn summon_creation_and_replay_keep_one_archive_inbound_time() {
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
   let (origin_value, block) = (origin(), summon_block());
 
-  let sid = accept_summon(&dyn_adapter, &home.handles, summon(&origin_value, &block)).await.unwrap();
+  let sid =
+    accept_summon(&dyn_adapter, &home.handles, summon(&origin_value, &block)).await.unwrap();
   assert_eq!(sid, "s1");
-  let first =
-    home.meta("s1").await.extra(session_archive::INBOUND_FIELD).cloned().expect("the binding writes the inbound time");
+  let first = home
+    .meta("s1")
+    .await
+    .extra(session_archive::INBOUND_FIELD)
+    .cloned()
+    .expect("the binding writes the inbound time");
   assert!(first.is_string(), "{first}");
 
-  let replayed = accept_summon(&dyn_adapter, &home.handles, summon(&origin_value, &block)).await.unwrap();
+  let replayed =
+    accept_summon(&dyn_adapter, &home.handles, summon(&origin_value, &block)).await.unwrap();
 
   assert_eq!(replayed, "s1");
   assert_eq!(home.meta("s1").await.extra(session_archive::INBOUND_FIELD), Some(&first));
@@ -2294,7 +2670,10 @@ async fn summon_existing_open_and_archived_sessions_write_the_configured_archive
 
     let meta = home.meta("s1").await;
     assert_eq!(meta.extra(session_archive::MODE_FIELD), Some(&json!("ttl")), "archived={archived}");
-    assert!(meta.extra(session_archive::INBOUND_FIELD).is_some_and(Value::is_string), "archived={archived} {meta:?}");
+    assert!(
+      meta.extra(session_archive::INBOUND_FIELD).is_some_and(Value::is_string),
+      "archived={archived} {meta:?}"
+    );
   }
 }
 
@@ -2354,7 +2733,8 @@ async fn reconcile_aligns_thread_sessions_and_leaves_web_sessions_unwritten() {
   // A second start under the same config writes no session: every stored field already holds its value, so each
   // metadata file keeps its bytes and its mtime, and the inbound time keeps its first backfill.
   let session_ids = ["thread-open", "thread-archived", web_id.as_str()];
-  let before: Vec<_> = session_ids.iter().map(|session_id| metadata_file(&home, session_id)).collect();
+  let before: Vec<_> =
+    session_ids.iter().map(|session_id| metadata_file(&home, session_id)).collect();
   std::thread::sleep(Duration::from_millis(20));
   archive_policy::reconcile(&home.features).await.unwrap();
   let meta = home.meta("thread-open").await;
@@ -2414,7 +2794,8 @@ async fn accept_summon_creates_the_session_and_spawns_the_round_and_ack() {
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
 
   let (origin_value, block) = (origin(), summon_block());
-  let sid = accept_summon(&dyn_adapter, &home.handles, summon(&origin_value, &block)).await.unwrap();
+  let sid =
+    accept_summon(&dyn_adapter, &home.handles, summon(&origin_value, &block)).await.unwrap();
 
   assert_eq!(sid, "s1");
   let meta = home.meta("s1").await;
@@ -2422,7 +2803,10 @@ async fn accept_summon_creates_the_session_and_spawns_the_round_and_ack() {
   assert_eq!(meta.profile, TaskProfile::Manager);
   assert_eq!(meta.extra("fakechat_origin"), Some(&origin()));
   assert_eq!(meta.extra(session_archive::MODE_FIELD), Some(&json!("ttl")));
-  assert!(meta.extra(session_archive::INBOUND_FIELD).is_some_and(|value| value.is_string()), "{meta:?}");
+  assert!(
+    meta.extra(session_archive::INBOUND_FIELD).is_some_and(|value| value.is_string()),
+    "{meta:?}"
+  );
   assert_eq!(meta.group.as_deref(), Some("Fakechat #c1"));
   let summon_event = home
     .events("s1")
@@ -2457,16 +2841,24 @@ async fn accept_summon_routes_the_full_thread_before_creating_the_session() {
   let mut block = summon_block();
   block["mention_id"] = json!("102");
 
-  let sid = accept_summon(&dyn_adapter, &home.handles, summon(&origin_value, &block)).await.unwrap();
+  let sid =
+    accept_summon(&dyn_adapter, &home.handles, summon(&origin_value, &block)).await.unwrap();
 
   let meta = home.meta(&sid).await;
   assert_eq!(meta.backend, "synthetic-strong");
-  assert_eq!(meta.extra("route"), Some(&json!({"backends": ["synthetic-strong"], "reason": "thread route"})));
+  assert_eq!(
+    meta.extra("route"),
+    Some(&json!({"backends": ["synthetic-strong"], "reason": "thread route"}))
+  );
   let input: Value = serde_json::from_slice(&fs::read(capture).unwrap()).unwrap();
   assert_eq!(input["role"], "thread");
   assert_eq!(input["text"], "u:  first \nu: second\nline");
   assert!(input["session_backend"].is_null(), "a thread has no session backend");
-  assert_eq!(input["candidates"].as_array().unwrap().len(), 3, "the two options and the rotation pool");
+  assert_eq!(
+    input["candidates"].as_array().unwrap().len(),
+    3,
+    "the two options and the rotation pool"
+  );
   settle(|| home.launches().len() == 1 && adapter.acks.lock().unwrap().len() == 1).await;
 }
 
@@ -2474,13 +2866,15 @@ async fn accept_summon_routes_the_full_thread_before_creating_the_session() {
 #[ignore = "integration"]
 async fn accept_summon_takes_the_default_backend_when_the_router_fails_without_posting() {
   let router_dir = tempfile::tempdir().unwrap();
-  let command = router_command(&router_dir, "cat >/dev/null\nprintf '%s' 'router boom' >&2\nexit 3", &[]);
+  let command =
+    router_command(&router_dir, "cat >/dev/null\nprintf '%s' 'router boom' >&2\nexit 3", &[]);
   let home = Home::with_router(command);
   let adapter = FakeAdapter::with_thread(&[]);
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
   let (origin_value, block) = (origin(), summon_block());
 
-  let sid = accept_summon(&dyn_adapter, &home.handles, summon(&origin_value, &block)).await.unwrap();
+  let sid =
+    accept_summon(&dyn_adapter, &home.handles, summon(&origin_value, &block)).await.unwrap();
 
   let meta = home.meta(&sid).await;
   assert_eq!(meta.backend, "synthetic-fakechat", "the default backend");
@@ -2488,7 +2882,10 @@ async fn accept_summon_takes_the_default_backend_when_the_router_fails_without_p
   assert_eq!(route["backends"], json!([]));
   assert!(route["reason"].as_str().unwrap().starts_with("router failed: "), "{route}");
   assert!(route["reason"].as_str().unwrap().contains("router boom"), "{route}");
-  assert!(adapter.posts.lock().unwrap().is_empty(), "a router failure posts nothing into the thread");
+  assert!(
+    adapter.posts.lock().unwrap().is_empty(),
+    "a router failure posts nothing into the thread"
+  );
   settle(|| home.launches().len() == 1 && adapter.acks.lock().unwrap().len() == 1).await;
 }
 
@@ -2506,7 +2903,8 @@ async fn accept_summon_takes_the_default_backend_when_the_router_does_not_route_
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
   let (origin_value, block) = (origin(), summon_block());
 
-  let sid = accept_summon(&dyn_adapter, &home.handles, summon(&origin_value, &block)).await.unwrap();
+  let sid =
+    accept_summon(&dyn_adapter, &home.handles, summon(&origin_value, &block)).await.unwrap();
 
   let meta = home.meta(&sid).await;
   assert_eq!(meta.backend, "synthetic-fakechat", "the default backend");
@@ -2520,7 +2918,8 @@ async fn a_thread_session_without_routing_configured_defaults_to_auto() {
   let home = Home::with_auto();
   let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[]);
 
-  let (backend, route) = route_thread_session(&adapter, &home.handles, "s1", &origin()).await.unwrap();
+  let (backend, route) =
+    route_thread_session(&adapter, &home.handles, "s1", &origin()).await.unwrap();
 
   assert_eq!(backend.as_deref(), Some("auto"));
   assert_eq!(route, None);
@@ -2531,7 +2930,8 @@ async fn a_thread_session_without_backends_auto_keeps_the_empty_default_backend(
   let home = Home::without_calls();
   let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[]);
 
-  let (backend, route) = route_thread_session(&adapter, &home.handles, "s1", &origin()).await.unwrap();
+  let (backend, route) =
+    route_thread_session(&adapter, &home.handles, "s1", &origin()).await.unwrap();
 
   assert_eq!(backend, None);
   assert_eq!(route, None);
@@ -2551,7 +2951,8 @@ async fn accept_summon_defaults_an_unrouted_thread_to_auto() {
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
   let (origin_value, block) = (origin(), summon_block());
 
-  let sid = accept_summon(&dyn_adapter, &home.handles, summon(&origin_value, &block)).await.unwrap();
+  let sid =
+    accept_summon(&dyn_adapter, &home.handles, summon(&origin_value, &block)).await.unwrap();
 
   let meta = home.meta(&sid).await;
   assert_eq!(meta.backend, "auto");
@@ -2573,7 +2974,8 @@ async fn accept_summon_runs_the_thread_on_the_pool_the_router_names() {
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
   let (origin_value, block) = (origin(), summon_block());
 
-  let sid = accept_summon(&dyn_adapter, &home.handles, summon(&origin_value, &block)).await.unwrap();
+  let sid =
+    accept_summon(&dyn_adapter, &home.handles, summon(&origin_value, &block)).await.unwrap();
 
   let meta = home.meta(&sid).await;
   assert_eq!(meta.backend, "pool");
@@ -2596,8 +2998,11 @@ fn live_run(session_id: &str, run_id: &str) -> RunRecord {
   }))
   .expect("the run record deserializes");
   run.pid = Some(std::process::id());
-  run.pid_start =
-    Some(charliebot_core::proc_identity::read_pid_stat(std::process::id()).expect("the test process exists").pid_start);
+  run.pid_start = Some(
+    charliebot_core::proc_identity::read_pid_stat(std::process::id())
+      .expect("the test process exists")
+      .pid_start,
+  );
   run
 }
 
@@ -2624,12 +3029,19 @@ fn completion_evidence() -> CompletionEvidence {
 /// Register a live run of `session_id`, the run an agent self-archive names as its caller.
 async fn register_live_run(home: &Home, session_id: &str, run_id: &str) {
   let guard = home.features.store.control_lock().await;
-  home.features.store.register_run_locked(&guard, session_id, live_run(session_id, run_id), None).await.unwrap();
+  home
+    .features
+    .store
+    .register_run_locked(&guard, session_id, live_run(session_id, run_id), None)
+    .await
+    .unwrap();
 }
 
 /// Make `session_id` a due `ttl` session: its only activity is long past its TTL.
 async fn make_due_ttl(home: &Home, session_id: &str) {
-  session_archive::write_fields(&home.features.store, session_id, "ttl", Some(long_ago())).await.unwrap();
+  session_archive::write_fields(&home.features.store, session_id, "ttl", Some(long_ago()))
+    .await
+    .unwrap();
 }
 
 /// End the run `run_id` of `session_id` at `ended_at`, as its last activity.
@@ -2637,7 +3049,12 @@ async fn end_run_at(home: &Home, session_id: &str, run_id: &str, ended_at: UtcDa
   let guard = home.features.store.control_lock().await;
   let mut outcome = RunOutcome::new(RunOutcomeKind::Success);
   outcome.ended_at = Some(ended_at);
-  home.features.store.record_finish_locked(&guard, session_id, run_id, outcome).await.expect("the run finishes");
+  home
+    .features
+    .store
+    .record_finish_locked(&guard, session_id, run_id, outcome)
+    .await
+    .expect("the run finishes");
 }
 
 #[tokio::test]
@@ -2649,22 +3066,39 @@ async fn reconcile_after_a_restart_with_self_mode_moves_every_thread_session_bac
   home.features.store.archive_session("thread-archived").await.unwrap();
   archive_policy::reconcile(&home.features).await.unwrap();
   for session_id in ["thread-open", "thread-archived"] {
-    assert_eq!(session_archive::mode_of(&home.meta(session_id).await).unwrap().as_str(), "ttl", "{session_id}");
+    assert_eq!(
+      session_archive::mode_of(&home.meta(session_id).await).unwrap().as_str(),
+      "ttl",
+      "{session_id}"
+    );
   }
 
   let home = home.restarted("chat_threads:\n  archive_mode: self\n");
   archive_policy::reconcile(&home.features).await.unwrap();
 
   for session_id in ["thread-open", "thread-archived"] {
-    assert_eq!(session_archive::mode_of(&home.meta(session_id).await).unwrap().as_str(), "self", "{session_id}");
+    assert_eq!(
+      session_archive::mode_of(&home.meta(session_id).await).unwrap().as_str(),
+      "self",
+      "{session_id}"
+    );
   }
 }
 
 #[tokio::test]
 async fn a_thread_session_in_self_mode_archives_itself_when_its_completion_holds() {
-  let home = Home::open(tempfile::tempdir().unwrap(), "chat_threads:\n  archive_mode: self\n", None, false, true);
+  let home = Home::open(
+    tempfile::tempdir().unwrap(),
+    "chat_threads:\n  archive_mode: self\n",
+    None,
+    false,
+    true,
+  );
   home.thread_session("s1", origin()).await;
-  assert_eq!(session_archive::mode_of(&home.meta("s1").await).unwrap(), session_archive::ArchiveMode::SelfMode);
+  assert_eq!(
+    session_archive::mode_of(&home.meta("s1").await).unwrap(),
+    session_archive::ArchiveMode::SelfMode
+  );
   register_live_run(&home, "s1", "run-1").await;
 
   let completion = home.handles.tasks.completion.clone();
@@ -2680,7 +3114,8 @@ async fn a_thread_session_in_self_mode_archives_itself_when_its_completion_holds
 }
 
 #[tokio::test]
-async fn a_ttl_thread_session_and_a_web_manager_refuse_self_archive_and_the_scanner_archives_both() {
+async fn a_ttl_thread_session_and_a_web_manager_refuse_self_archive_and_the_scanner_archives_both()
+{
   let home = Home::new();
   home.thread_session("s1", origin()).await;
   let web = home
@@ -2709,7 +3144,13 @@ async fn a_ttl_thread_session_and_a_web_manager_refuse_self_archive_and_the_scan
   let completion = home.handles.tasks.completion.clone();
   for session_id in ["s1", web.id.as_str()] {
     let result = completion
-      .archive_task(session_id, "self-archive", &completion_evidence(), &agent_caller(session_id, "run-1"), false)
+      .archive_task(
+        session_id,
+        "self-archive",
+        &completion_evidence(),
+        &agent_caller(session_id, "run-1"),
+        false,
+      )
       .await;
     assert!(matches!(result, Err(StoreError::Conflict(_))), "{session_id} {result:?}");
   }
@@ -2779,7 +3220,9 @@ impl Home {
     self
       .events(session_id)
       .iter()
-      .filter(|event| event["type"] == event_types::AGENT_MESSAGE && event["fakechat"]["place"] == key)
+      .filter(|event| {
+        event["type"] == event_types::AGENT_MESSAGE && event["fakechat"]["place"] == key
+      })
       .count()
   }
 }
@@ -2789,7 +3232,11 @@ async fn an_arrival_stores_the_bot_marker_of_a_bot_post_and_no_marker_for_a_pers
   let home = Home::new();
   home.thread_session("s1", fake_origin("c1", "t1")).await;
   let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[]);
-  let bot = ThreadMessage { user: None, bot_id: Some("B_ALERT".to_string()), ..fake_message("201", "alert") };
+  let bot = ThreadMessage {
+    user: None,
+    bot_id: Some("B_ALERT".to_string()),
+    ..fake_message("201", "alert")
+  };
   let messages = [bot, fake_message("202", "person")];
   arrival::store_messages(&adapter, &home.features, "s1", &fake_origin("c1", "t1"), &messages)
     .await
@@ -2823,15 +3270,19 @@ async fn attach_refuses_a_held_place_then_moves_its_waiting_messages() {
     .await
     .expect_err("the holder keeps the place");
   assert_eq!(refused.status, StatusCode::CONFLICT);
-  assert!(matches!(&refused.detail, ThreadDetail::Structured(body) if body["held_by"]["session_id"] == "s1"));
+  assert!(
+    matches!(&refused.detail, ThreadDetail::Structured(body) if body["held_by"]["session_id"] == "s1")
+  );
 
-  let moved =
-    attach::attach(&home.handles, "s2", "fakechat:c1-t1", Some("fakechat"), true).await.expect("the move attaches");
+  let moved = attach::attach(&home.handles, "s2", "fakechat:c1-t1", Some("fakechat"), true)
+    .await
+    .expect("the move attaches");
   assert_eq!(moved["moved_from"], "s1");
   assert_eq!(moved["moved_messages"], 2);
   assert_eq!(home.listener("c1-t1").map(|(session, _, _)| session), Some("s2".to_string()));
   assert_eq!(home.arrivals("s2", "c1-t1"), 2);
-  let waiting_in_s1 = home.handles.tasks.dispatch.pending_inputs("s1").expect("the pending inputs read");
+  let waiting_in_s1 =
+    home.handles.tasks.dispatch.pending_inputs("s1").expect("the pending inputs read");
   assert!(waiting_in_s1.iter().all(|event| event.to_value()["fakechat"]["place"] != "c1-t1"));
 }
 
@@ -2864,7 +3315,9 @@ async fn the_listener_events_name_their_kind_place_scope_and_count_and_dirty_bot
   home.thread_session("s1", fake_origin("c1", "t1")).await;
   home.plain_session("s2").await;
   home.plain_session("s3").await;
-  attach::attach(&home.handles, "s3", "fakechat:c1-t9", Some("fakechat"), false).await.expect("s3 attaches");
+  attach::attach(&home.handles, "s3", "fakechat:c1-t9", Some("fakechat"), false)
+    .await
+    .expect("s3 attaches");
   assert_eq!(listener_events(&home, "s3").last().expect("an attach event")["kind"], "attached");
 
   let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[]);
@@ -2872,9 +3325,15 @@ async fn the_listener_events_name_their_kind_place_scope_and_count_and_dirty_bot
   arrival::store_messages(&adapter, &home.features, "s1", &fake_origin("c1", "t1"), &messages)
     .await
     .expect("the arrivals store");
-  charliebot_store::sidebar_state::discard_dirty(&["s1".to_string(), "s2".to_string(), "s3".to_string()]);
+  charliebot_store::sidebar_state::discard_dirty(&[
+    "s1".to_string(),
+    "s2".to_string(),
+    "s3".to_string(),
+  ]);
 
-  attach::attach(&home.handles, "s2", "fakechat:c1-t1", Some("fakechat"), true).await.expect("the move attaches");
+  attach::attach(&home.handles, "s2", "fakechat:c1-t1", Some("fakechat"), true)
+    .await
+    .expect("the move attaches");
   let departed = listener_events(&home, "s1").last().expect("the holder's departure").clone();
   assert_eq!(departed["type"], "listener_moved");
   assert_eq!(departed["kind"], "moved_away");
@@ -2886,14 +3345,20 @@ async fn the_listener_events_name_their_kind_place_scope_and_count_and_dirty_bot
   assert_eq!(arrived["kind"], "moved_here");
   assert_eq!(arrived["count"], 2);
   assert_eq!(arrived["from_session_id"], "s1");
-  assert!(charliebot_store::sidebar_state::is_dirty("s1") && charliebot_store::sidebar_state::is_dirty("s2"));
+  assert!(
+    charliebot_store::sidebar_state::is_dirty("s1")
+      && charliebot_store::sidebar_state::is_dirty("s2")
+  );
 
   attach::attach(&home.handles, "s2", "fakechat:c1-t2", Some("fakechat"), false)
     .await
     .expect("s2 switches to a second place");
   let switched: Vec<Value> = listener_events(&home, "s2").into_iter().rev().take(2).collect();
   assert_eq!(switched[0]["kind"], "attached", "the new place's event is the last one");
-  assert_eq!(switched[1]["kind"], "switched", "the place s2 held leaves with the waiting messages it had");
+  assert_eq!(
+    switched[1]["kind"], "switched",
+    "the place s2 held leaves with the waiting messages it had"
+  );
   assert_eq!(switched[1]["input_ids"].as_array().map(Vec::len), Some(2));
   assert_eq!(switched[1]["to_session_id"], Value::Null);
 
@@ -2908,8 +3373,9 @@ async fn the_listener_events_name_their_kind_place_scope_and_count_and_dirty_bot
 async fn attach_answers_422_for_a_link_no_platform_claims_or_a_wrong_platform() {
   let home = Home::new();
   home.plain_session("s2").await;
-  let unclaimed =
-    attach::attach(&home.handles, "s2", "https://example.com/x", None, false).await.expect_err("no platform claims it");
+  let unclaimed = attach::attach(&home.handles, "s2", "https://example.com/x", None, false)
+    .await
+    .expect_err("no platform claims it");
   assert_eq!(unclaimed.status, StatusCode::UNPROCESSABLE_ENTITY);
   let wrong = attach::attach(&home.handles, "s2", "fakechat:c1-t1", Some("slack"), false)
     .await
@@ -2942,7 +3408,9 @@ async fn a_thread_session_and_its_move_target_keep_their_archive_mode_when_a_pla
   let s2_before = session_archive::mode_of(&home.meta("s2").await).unwrap().as_str().to_string();
   assert_eq!(s1_before, "ttl");
 
-  attach::attach(&home.handles, "s2", "fakechat:c1-t1", Some("fakechat"), true).await.expect("the move attaches");
+  attach::attach(&home.handles, "s2", "fakechat:c1-t1", Some("fakechat"), true)
+    .await
+    .expect("the move attaches");
 
   assert_eq!(home.listener("c1-t1").map(|(session, _, _)| session), Some("s2".to_string()));
   assert_eq!(session_archive::mode_of(&home.meta("s1").await).unwrap().as_str(), s1_before);
@@ -2969,11 +3437,16 @@ async fn a_session_with_no_origin_or_listener_ends_its_run_without_error() {
 fn the_messages_at_1849_32_and_1850_05_make_two_turns() {
   use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
   let at = |clock: &str| OffsetDateTime::parse(clock, &Rfc3339).expect("the instant parses");
-  let fire_at =
-    |now: OffsetDateTime, chain_start: OffsetDateTime| now + Duration::seconds(batch_delay_seconds(now, chain_start));
+  let fire_at = |now: OffsetDateTime, chain_start: OffsetDateTime| {
+    now + Duration::seconds(batch_delay_seconds(now, chain_start))
+  };
   let first = at("2026-12-03T18:49:32Z");
   for _ in 0..4 {
-    assert_eq!(fire_at(first, first), at("2026-12-03T18:49:42Z"), "the four arrivals share one fire time");
+    assert_eq!(
+      fire_at(first, first),
+      at("2026-12-03T18:49:42Z"),
+      "the four arrivals share one fire time"
+    );
   }
   let late = at("2026-12-03T18:50:05Z");
   assert!(late > at("2026-12-03T18:49:42Z"), "18:50:05 comes after the first batch fired");

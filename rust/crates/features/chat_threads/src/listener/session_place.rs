@@ -16,14 +16,19 @@ pub fn listens_to_place(home: &Path, name: &str, session_id: &str) -> anyhow::Re
 
 /// The id of the channel `session_id` listens to as a whole on `platform`, or None when it holds no whole-channel
 /// place of the platform.
-pub fn whole_channel_id(home: &Path, platform: &ThreadPlatform, session_id: &str) -> anyhow::Result<Option<String>> {
+pub fn whole_channel_id(
+  home: &Path,
+  platform: &ThreadPlatform,
+  session_id: &str,
+) -> anyhow::Result<Option<String>> {
   let Some((key, _)) = listener_files::listener_of_session(home, platform.name, session_id)? else {
     return Ok(None);
   };
   if (platform.listener.origin_of_key)(&key).is_some() {
     return Ok(None);
   }
-  let parts = split_key(&key, 2)
-    .with_context(|| format!("the {} whole-channel listener key {key} names no channel", platform.name))?;
+  let parts = split_key(&key, 2).with_context(|| {
+    format!("the {} whole-channel listener key {key} names no channel", platform.name)
+  })?;
   Ok(Some(parts[1].to_string()))
 }

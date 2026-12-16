@@ -14,7 +14,8 @@ use crate::{api, archive_policy, link_platforms, listener};
 pub fn register(registry: &mut RuntimeHooks, handles: &Late<Handles>) -> Result<(), HookError> {
   registry.router(api::routes, api::matches)?;
   let listener_handles = handles.clone();
-  registry.router(move |_| listener::api::routes(&listener_handles.get()), listener::api::matches)?;
+  registry
+    .router(move |_| listener::api::routes(&listener_handles.get()), listener::api::matches)?;
   archive_policy::register(registry)?;
   registry.set_colleague_gate(Arc::new(ListenerTurnGate))?;
   registry.template_global_stable("chat_link_platforms", link_platforms::chat_link_platforms)?;

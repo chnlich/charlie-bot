@@ -73,8 +73,12 @@ commit. A branch of several commits lands with an explicit `--title` and `--body
 `~/.claude/skills/writing-style/genres/commits-and-prs.md`. Act on its JSON state: `landed` and `landed-no-ci` complete \
 the delivery; `waiting` ends the run, and the wake the command registered carries the landing result. On `ci-failed`, \
 the base branch already holds this diff: fix only the failures that `new_failures` lists, then land the fix. On \
-`ci-not-started` or `ci-timeout`, the base branch already holds this diff: end the run blocked and name the state. For \
-every other state, end the run blocked and name the state.";
+`ci-not-started` or `ci-timeout`, the base branch already holds this diff: end the run blocked and name the state. On \
+`rebase-conflict`, the base branch changed a path this branch also changed, and the landing wrote nothing; `error` \
+names the conflicting paths and the base commit. That is a fix round of this task: fetch, rebase the task branch \
+onto the base branch's `origin` ref, resolve each named path, check the resolved change against the review \
+checklist, commit, and land again. A `landing-error` past the last fix round of a rebase conflict names its paths in \
+`error`: end the run blocked and name them. For every other state, end the run blocked and name the state.";
 
 const BRANCH_STEP: &str = "11. This step is the review's delivery, not a skill. The task spec's `## Delivery` section \
 declares `branch`: `charliebot land` publishes the reviewed task branch, records `approved-not-landed`, and writes \

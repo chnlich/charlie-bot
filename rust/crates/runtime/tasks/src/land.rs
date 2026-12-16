@@ -31,14 +31,14 @@
 //! is not held for CI. The command then observes the required checks of the written commit (`post_merge`) and records
 //! `landed` when no failure counts against the commit, or `ci-failed` with the failures that count (`main_verdict`: new
 //! against the parent and still red on the newest main). The writing task reads those back from `land` as
-//! `new_failures` and fixes them, at most `MAX_FIX_ROUNDS` times. The command works in a scratch
-//! worktree of its own, detached at the queued commit and removed when it ends, so the session's worktree takes no
-//! part: its
-//! checkout, edits and commits cannot stop a queued landing. The session's landing record names the head that is
-//! current, and a newer `land` call of the task replaces the record before it arms its own command. The not-started
-//! clock and the 90-minute timeout run from the time the write pushed the commit to main, and a busy main costs
-//! `rebase_retries`, never a timeout. Main is pushed only by the queued write, after the leak scan and the backend
-//! literal check pass for the commit; no state falls back to a direct push.
+//! `new_failures` and fixes them, at most `MAX_FIX_ROUNDS` times. A rebase that conflicts records `rebase-conflict`
+//! with the conflicting paths in `error` (`rebase_conflict`), and the task's review run resolves them as a fix
+//! round. The command works in a scratch worktree of its own, detached at the queued commit and removed when it
+//! ends, so the session's worktree takes no part: its checkout, edits and commits cannot stop a queued landing. The
+//! session's landing record names the head that is current, and a newer `land` call of the task replaces the record
+//! before it arms its own command. The not-started clock and the 90-minute timeout run from the time the write pushed
+//! the commit to main, and a busy main costs `rebase_retries`, never a timeout. Main is pushed only by the queued
+//! write, after the leak scan and the backend literal check pass for the commit; no state falls back to a direct push.
 //!
 //! A landing that moves the base branch, gated or not, leaves no open PR of the task branch behind:
 //! the command reads the branch's PRs back after the push and closes each one GitHub has not marked
@@ -86,6 +86,7 @@ mod main_verdict;
 mod post_merge;
 mod pre_land;
 mod rate_reread;
+mod rebase_conflict;
 mod record;
 mod review_gate;
 #[cfg(test)]
@@ -104,7 +105,7 @@ pub use record::{
   STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT, STATE_LANDED, STATE_LANDED_NO_CI, STATE_LANDING_ERROR,
   STATE_PR_MERGE_REQUIRED, STATE_REBASE_CONFLICT, STATE_WAITING, STATES_ON_MAIN, read_landing_record,
 };
-use record::{superseded, write_queued_record};
+use record::{MAX_FIX_ROUNDS, superseded, write_queued_record};
 pub use shared::LandOptions;
 pub(crate) use shared::now_rfc3339;
 use shared::{
@@ -116,9 +117,6 @@ use write_credential::StatusRoute;
 
 /// Rebase rounds one landing call allows before it refuses to keep racing main.
 const MAX_LANDING_ROUNDS: usize = 5;
-/// Fix rounds one landing chain may make: each landing that follows a write of the chain is one. The landing past the
-/// last allowed round is refused: main keeps the head that the chain last wrote, and the task ends blocked.
-pub const MAX_FIX_ROUNDS: i64 = 2;
 /// GitHub marks a PR merged about a second after its head sha reaches the base branch; a landing
 /// waits this long for that mark on a PR whose head is the landed sha before it closes the PR.
 const PR_MERGE_WAIT: Duration = Duration::from_secs(30);
@@ -753,9 +751,11 @@ async fn land_in<R: LandRemote>(
   let mut retries = prev.as_ref().map_or(0, |record| record.rebase_retries);
   match rebase_onto_base(&ctx.worktree, &base_ref).await? {
     RebaseStep::Conflict => {
+      let conflict = rebase_conflict::capture(&ctx.worktree, &base_ref).await;
       abort_rebase(&ctx.worktree).await;
+      let (state, cause) = conflict?.outcome(fix_rounds);
       let record = LandingRecord {
-        state: STATE_REBASE_CONFLICT.to_string(),
+        state: state.to_string(),
         repo: ctx.repo.clone(),
         base: published.to_string(),
         sha: head_sha(&ctx.worktree).await?,
@@ -771,7 +771,7 @@ async fn land_in<R: LandRemote>(
         prior_write,
         new_failures: None,
         screenshot_check: Some(screenshot_check.clone()),
-        error: None,
+        error: Some(cause),
       };
       write_landing_record(&ctx.session_dir, &record)?;
       return Ok(record);
@@ -793,7 +793,9 @@ async fn land_in<R: LandRemote>(
   post_merge::check_before_write(ctx, &sha, gated).await?;
   let head_pushed_at = carried_pushed_at(prev.as_ref(), &sha, &now_rfc3339());
   let queue_ref = prev.as_ref().filter(|record| record.sha == sha).and_then(|record| record.queue_ref.clone());
-  let (pr_url, pr_number) = if gated {
+  // A gated head that the rebase left with no commit of its own already holds its change on the base. No draft PR can
+  // be opened for it, so it is armed without one, and the queued landing records the base commit that holds the change.
+  let (pr_url, pr_number) = if gated && !commits_ahead(&ctx.worktree, &base_ref).await?.is_empty() {
     let pr_text = resolve_draft_pr_text(&ctx.worktree, published, options).await?;
     outbound_checks(home, &ctx.worktree, &ctx.repo_path, &ctx.branch_name, &base_ref, Some(&pr_text)).await?;
     push_task_branch(ctx, &ctx.branch_name).await?;
@@ -835,14 +837,16 @@ pub(crate) fn is_landed(state: &str) -> bool {
 }
 
 /// The fix round and the chain's previous write that a landing after `prev` carries. A landing that follows a write of the
-/// chain is one more fix round, whatever state that write ended in, and a record carries its chain's count, so no state
-/// resets the cap. A record that never wrote carries the write it was carrying.
+/// chain is one more fix round, whatever state that write ended in, and so is a landing that follows a conflict, which
+/// opened the round (`rebase_conflict`). A record carries its chain's count, so no state resets the cap. A record that
+/// never wrote carries the write it was carrying.
 pub(crate) fn chain_after(prev: Option<&LandingRecord>) -> anyhow::Result<(i64, Option<String>)> {
   let Some(record) = prev else {
     return Ok((0, None));
   };
   let wrote = record.pushed_at.is_some();
-  let rounds = record.fix_rounds + i64::from(wrote);
+  let opened = wrote || record.state == STATE_REBASE_CONFLICT;
+  let rounds = record.fix_rounds + i64::from(opened);
   if rounds > MAX_FIX_ROUNDS {
     anyhow::bail!(
       "the base branch holds {} after {} fix rounds; the next fix is refused and the task ends blocked",
@@ -1116,9 +1120,11 @@ async fn hold_and_publish<R: LandRemote>(
     }
     match rebase_onto_base(&ctx.worktree, &tested_base).await? {
       RebaseStep::Conflict => {
+        let conflict = rebase_conflict::capture(&ctx.worktree, &tested_base).await;
         abort_rebase(&ctx.worktree).await;
         claim.release().await?;
-        let record = stopped_record(lane, round, STATE_REBASE_CONFLICT);
+        let (state, cause) = conflict?.outcome(lane.prev.fix_rounds);
+        let record = LandingRecord { error: Some(cause), ..stopped_record(lane, round, state) };
         if !write_queued_record(&ctx.session_dir, lane.queued, &record)? {
           return Ok(QueueEnd::Superseded);
         }

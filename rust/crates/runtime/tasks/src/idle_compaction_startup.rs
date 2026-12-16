@@ -13,6 +13,7 @@ use charliebot_services::hooks::{Phase, Service, ServiceContext};
 use charliebot_services::service_task::cancel_and_wait;
 use charliebot_store::metadata::{SessionMetadata, SessionStatus, TaskProfile};
 use futures_util::future::BoxFuture;
+use serde_json::Value;
 use tokio::task::JoinHandle;
 
 use crate::task_runtime::TaskRuntime;
@@ -114,7 +115,7 @@ async fn arm_session(
   if meta.cc_session_id.as_deref().is_none_or(str::is_empty) {
     return Ok(());
   }
-  let member = model_pool::current_member_id(cfg, meta)?;
+  let (member, rewrite_record) = startup_member(cfg, meta)?;
   let option = cfg.get_backend_option(&member).with_context(|| format!("backend option {member} is not configured"))?;
   let lifecycle = runtime.features.hooks.lifecycle_for(&option.backend_type)?;
   // A session whose last round ran on another member was switched before the restart: its cache is on that member.
@@ -127,10 +128,44 @@ async fn arm_session(
   if !chat_log_within_window(runtime, &meta.id, now)? {
     return Ok(());
   }
+  if rewrite_record {
+    // The fire check resolves the session's member from its record, so the record names the member the timer arms on.
+    model_pool::set_current_member(&runtime.features, &meta.id, &member).await?;
+  }
   runtime
     .queue
     .arm_idle_for_session(Arc::clone(&runtime.features), Arc::clone(cfg), &meta.id, &meta.backend, &member)
     .await
+}
+
+/// The member a restart arms a session's idle timer on, and whether the session's record must be rewritten to it first.
+/// A pool session whose recorded member its pool lists arms on that member, as `model_pool::current_member_id` resolves
+/// it. A recorded member that is missing or unlisted is replaced by the option the session's last round ran on, when
+/// its pool lists that option: that round's cache is on that option. Any other pool session is refused, and the refusal
+/// names the recorded member that `backends.pools` no longer lists.
+fn startup_member(cfg: &CharlieBotConfig, meta: &SessionMetadata) -> anyhow::Result<(String, bool)> {
+  let backend = model_pool::session_backend_id_or_default(cfg, meta)?;
+  let Some(pool) = cfg.backends.pool(&backend) else {
+    return Ok((backend, false));
+  };
+  let lists = |option_id: &str| pool.members.iter().any(|member| member.backend == option_id);
+  let recorded = meta.extra(model_pool::POOL_MEMBER_FIELD).and_then(Value::as_str).filter(|id| !id.is_empty());
+  if let Some(member) = recorded.filter(|id| lists(id)) {
+    return Ok((member.to_string(), false));
+  }
+  if let Some(last_round) = meta.native_backend.as_deref().filter(|id| lists(id)) {
+    return Ok((last_round.to_string(), true));
+  }
+  match recorded {
+    Some(recorded) => Err(anyhow::anyhow!(
+      "session backend '{backend}' records {} '{recorded}', which config.yaml backends.pools no longer lists",
+      model_pool::POOL_MEMBER_FIELD
+    )),
+    None => Err(anyhow::anyhow!(
+      "session backend '{backend}' has no recorded {}, and its last round ran on no member that backends.pools lists",
+      model_pool::POOL_MEMBER_FIELD
+    )),
+  }
 }
 
 /// Whether the session's chat log was written recently enough to hold a request inside the cache window. A session

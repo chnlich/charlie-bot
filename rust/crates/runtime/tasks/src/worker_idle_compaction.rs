@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Context;
+use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_services::backend::{EmitFn, IdleStartGate, WorkerIdleArmContext};
 use charliebot_services::hooks::FeatureContext;
 use charliebot_store::layout;
@@ -108,6 +109,24 @@ fn worker_emit(features: &Arc<FeatureContext>, session_id: &str) -> EmitFn {
   emit
 }
 
+/// The option a run's idle compaction arms on. A pool id is no option, and the pool's pick for a new turn can differ from
+/// the member the session's conversation ran on. The timer arms on the option the session last ran on (`native_backend`),
+/// as `idle_compaction_startup` arms a manager session.
+fn run_option(cfg: &CharlieBotConfig, session: &SessionMetadata, backend: &str) -> anyhow::Result<BackendOption> {
+  let Some(pool) = cfg.backends.pool(backend) else {
+    return cfg
+      .get_backend_option(backend)
+      .cloned()
+      .with_context(|| format!("backend option {backend} is not configured"));
+  };
+  let last_round = session
+    .native_backend
+    .as_deref()
+    .filter(|id| pool.members.iter().any(|member| member.backend == *id))
+    .with_context(|| format!("session {} last ran on no member that pool {backend} lists", session.id))?;
+  cfg.get_backend_option(last_round).cloned().with_context(|| format!("backend option {last_round} is not configured"))
+}
+
 /// Arms the idle compaction of a worker session that is eligible now: its turn ended with a pending trigger, or a restart
 /// found it in that state. A worker that is not eligible, or whose backend keeps no idle compaction, arms nothing.
 pub(crate) async fn arm_paused_worker(adapter: &TaskExecutionAdapter, session_id: &str) -> anyhow::Result<()> {
@@ -119,10 +138,8 @@ pub(crate) async fn arm_paused_worker(adapter: &TaskExecutionAdapter, session_id
     return Ok(());
   }
   let cfg = features.config.get()?;
-  let option = cfg
-    .get_backend_option(&run.backend)
-    .cloned()
-    .with_context(|| format!("backend option {} is not configured", run.backend))?;
+  let session = features.store.load_task_meta(session_id).await?;
+  let option = run_option(&cfg, &session, &run.backend)?;
   let lifecycle = features.hooks.lifecycle_for(&option.backend_type)?;
   if !lifecycle.supports_idle_compaction() {
     return Ok(());

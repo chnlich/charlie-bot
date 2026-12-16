@@ -17,7 +17,7 @@ use super::*;
 use crate::completion::ArchiveAuthority;
 use crate::master_queue::MasterQueue;
 use crate::master_queue::tests::{
-  OPUS_POOL, OTHER_POOL_MEMBER, POOL_MEMBER, RecordedRun, idle_fire_instant, pool_config, pool_features,
+  MIXED_POOL, OPUS_POOL, OTHER_POOL_MEMBER, POOL_MEMBER, RecordedRun, idle_fire_instant, pool_config, pool_features,
   recording_runner, test_pool, usage_of,
 };
 use crate::{test_fixtures, test_support};
@@ -96,11 +96,28 @@ async fn login_pool_session(
   tokens: i64,
   request: UtcDateTime,
 ) -> (Arc<FeatureContext>, SessionMetadata) {
+  pool_session_on(root, request_id, OPUS_POOL, Some(POOL_MEMBER), native, tokens, request).await
+}
+
+/// A login-pool manager session on `backend`, recorded on `recorded` when it is given. The record may name a value the
+/// config does not list. Its last round ran on `native`, and it holds `tokens` of context with its last request at
+/// `request`.
+async fn pool_session_on(
+  root: &Path,
+  request_id: &str,
+  backend: &str,
+  recorded: Option<&str>,
+  native: &str,
+  tokens: i64,
+  request: UtcDateTime,
+) -> (Arc<FeatureContext>, SessionMetadata) {
   let account_dir = root.join("account-a");
   test_fixtures::write_transcript(&account_dir, CC);
   let features = pool_features(&root.join("home"), &pool_config(&account_dir, &format!("[{POOL_MEMBER}]")));
-  let created = test_fixtures::manager_session(&features, request_id, OPUS_POOL, Some("acct-a"), CC).await;
-  model_pool::set_current_member(&features, &created.id, POOL_MEMBER).await.unwrap();
+  let created = test_fixtures::manager_session(&features, request_id, backend, Some("acct-a"), CC).await;
+  if let Some(member) = recorded {
+    model_pool::set_current_member(&features, &created.id, member).await.unwrap();
+  }
   features.store.persist_cc_session_id(&created.id, CC, Some(native)).await.unwrap();
   test_fixtures::append_reading_and_request(&features, &created.id, tokens, &request.to_str()).await;
   let meta = features.store.get_session(&created.id).await.unwrap().unwrap();
@@ -262,6 +279,90 @@ async fn a_login_pool_restart_inside_the_idle_window_compacts_once_on_its_record
   started.await.unwrap();
   let [run]: [RecordedRun; 1] = runs.lock().unwrap().clone().try_into().unwrap();
   assert_eq!((run.session_id.as_str(), run.account_label.as_str(), run.trigger.as_str()), (CC, "acct-a", "idle"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_arms_a_pool_session_whose_recorded_member_is_a_pool_id_on_the_member_it_last_ran() {
+  let root = tempfile::tempdir().unwrap();
+  let request = minutes_ago(30);
+  let (features, meta) = pool_session_on(
+    root.path(),
+    "a_restart_arms_a_pool_session_whose_recorded_member_is_a_pool_id_on_the_member_it_last_ran",
+    MIXED_POOL,
+    Some(OPUS_POOL),
+    POOL_MEMBER,
+    120_000,
+    request,
+  )
+  .await;
+  let runs = runs();
+  arm_startup_timers(&startup_runtime(&features, &runs)).await.unwrap();
+
+  assert!(IdleCompaction::shared().has_timer(&meta.id));
+  let started = IdleCompaction::shared()
+    .fire_at(&meta.id, idle_fire_instant(request))
+    .unwrap()
+    .expect("the session on the member it last ran on passes every idle condition");
+  started.await.unwrap();
+  let [run]: [RecordedRun; 1] = runs.lock().unwrap().clone().try_into().unwrap();
+  assert_eq!((run.session_id.as_str(), run.account_label.as_str(), run.trigger.as_str()), (CC, "acct-a", "idle"));
+  // The record names the member the session last ran on, which is the member the timer's fire check resolves.
+  let recorded = features.store.get_session(&meta.id).await.unwrap().unwrap();
+  assert_eq!(recorded.extra(model_pool::POOL_MEMBER_FIELD), Some(&json!(POOL_MEMBER)));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_arms_a_pool_session_with_no_recorded_member_on_the_member_it_last_ran() {
+  let root = tempfile::tempdir().unwrap();
+  let request = minutes_ago(30);
+  let (features, meta) = pool_session_on(
+    root.path(),
+    "a_restart_arms_a_pool_session_with_no_recorded_member_on_the_member_it_last_ran",
+    MIXED_POOL,
+    None,
+    POOL_MEMBER,
+    120_000,
+    request,
+  )
+  .await;
+  let runs = runs();
+  arm_startup_timers(&startup_runtime(&features, &runs)).await.unwrap();
+
+  assert!(IdleCompaction::shared().has_timer(&meta.id));
+  let started = IdleCompaction::shared()
+    .fire_at(&meta.id, idle_fire_instant(request))
+    .unwrap()
+    .expect("the session on the member it last ran on passes every idle condition");
+  started.await.unwrap();
+  let [run]: [RecordedRun; 1] = runs.lock().unwrap().clone().try_into().unwrap();
+  assert_eq!((run.session_id.as_str(), run.account_label.as_str(), run.trigger.as_str()), (CC, "acct-a", "idle"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_arms_no_timer_for_a_pool_session_whose_recorded_member_the_config_dropped() {
+  let root = tempfile::tempdir().unwrap();
+  // `OTHER_POOL_MEMBER` is listed by another pool only, so this pool no longer lists the member the session ran on.
+  let (features, meta) = pool_session_on(
+    root.path(),
+    "a_restart_arms_no_timer_for_a_pool_session_whose_recorded_member_the_config_dropped",
+    MIXED_POOL,
+    Some(OTHER_POOL_MEMBER),
+    OTHER_POOL_MEMBER,
+    120_000,
+    minutes_ago(30),
+  )
+  .await;
+  let runs = runs();
+
+  arm_startup_timers(&startup_runtime(&features, &runs))
+    .await
+    .expect("a dropped member skips its session, and the scan goes on");
+
+  assert!(!IdleCompaction::shared().has_timer(&meta.id));
+  settle().await;
+  assert_eq!(run_count(&runs), 0);
+  let recorded = features.store.get_session(&meta.id).await.unwrap().unwrap();
+  assert_eq!(recorded.extra(model_pool::POOL_MEMBER_FIELD), Some(&json!(OTHER_POOL_MEMBER)));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -606,6 +707,63 @@ async fn turn_end_and_fire_worker(
   let runtime = startup_runtime(features, &runs);
   worker_idle_compaction::arm_paused_worker(&runtime.adapter, session_id).await.unwrap();
   fire_armed_worker(&runs, session_id, request).await
+}
+
+/// A worker whose latest run, a repo-less Work run, paused it on a pending trigger. The run names the pool `OPUS_POOL`
+/// and no member, as a run recorded before its pool named a member does. The run resumes the Claude session `CC` in its
+/// run directory, `request` is the session's last request, and the session's last round ran on `native`. The pool lists
+/// `opus_members`.
+async fn paused_pool_worker(
+  root: &Path,
+  request_id: &str,
+  request: UtcDateTime,
+  opus_members: &str,
+  native: &str,
+) -> (Arc<FeatureContext>, SessionMetadata) {
+  let account_dir = root.join("account-a");
+  write_request_transcript(&account_dir, CC, 120_000, request);
+  let features = pool_features(&root.join("home"), &pool_config(&account_dir, opus_members));
+  let parent = test_fixtures::manager_session(&features, request_id, OPUS_POOL, Some("acct-a"), CC).await;
+  let worker = test_fixtures::dispatched_worker_session(
+    &features,
+    &parent.id,
+    &format!("{request_id}-worker"),
+    "worker",
+    root.to_str().unwrap(),
+  )
+  .await;
+  let mut run = test_fixtures::run_record(&worker.id, "work-run", RunKind::Work);
+  run.backend = Some(OPUS_POOL.to_string());
+  run.native_session_id = Some(CC.to_string());
+  run.started_at = Some(minutes_ago(45));
+  std::fs::create_dir_all(features.store.run_dir(&worker.id, "work-run")).unwrap();
+  std::fs::write(features.store.run_metadata_path(&worker.id, "work-run"), run_record_text(&run)).unwrap();
+  features.store.persist_native_backend(&worker.id, native).await.unwrap();
+  write_pending_trigger(&features, &worker.id);
+  let meta = features.store.get_session(&worker.id).await.unwrap().unwrap();
+  (features, meta)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_arms_a_paused_worker_whose_run_names_a_pool_on_the_member_it_last_ran() {
+  let root = tempfile::tempdir().unwrap();
+  let request = minutes_ago(30);
+  // The pool's next pick is `POOL_MEMBER`, but the session's Claude conversation last ran on `OTHER_POOL_MEMBER`.
+  let members = format!("[{POOL_MEMBER}, {OTHER_POOL_MEMBER}]");
+  let (features, worker) = paused_pool_worker(
+    root.path(),
+    "a_restart_arms_a_paused_worker_whose_run_names_a_pool_on_the_member_it_last_ran",
+    request,
+    &members,
+    OTHER_POOL_MEMBER,
+  )
+  .await;
+
+  let recorded = arm_and_fire_worker(&features, &worker.id, request).await;
+
+  let [run]: [RecordedRun; 1] = recorded.try_into().unwrap();
+  assert_eq!((run.session_id.as_str(), run.account_label.as_str()), (CC, "acct-a"));
+  assert_eq!(run.model, "claude-fable-5-1", "the compaction runs on the member the conversation last ran on");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -50,6 +50,67 @@ test('the rendered card carries the abs path and fetch url the expand needs', as
   assert.equal(card.dataset.artifactFetchUrl, ARTIFACT_HREF);
 });
 
+test('a bootstrap registry renders the registered card in the first frame while the panel never loads', () => {
+  const snapshot = {
+    plans: [{
+      id: 3,
+      title: 'A plan',
+      state: 'awaiting approval',
+      takeoff: null,
+      versions: [{v: 1, file: 'artifacts/plan_01.html'}],
+    }],
+  };
+  let panelLoads = 0;
+  const {context, requests} = loadArtifactsScript({
+    planPanel: {ready: () => new Promise(() => {}), committedRegistry: () => null},
+    bootstrapPlanRegistry: () => snapshot,
+  });
+  context.loadPlansPanel = () => {
+    panelLoads += 1;
+    return new Promise(() => {});
+  };
+  const planHref = '/absolute_filepath' + SESSION_DIR + '/artifacts/plan_01.html';
+  const {root, parent} = makeProseRoot({anchors: [makeAnchor(planHref)]});
+
+  // No await: the card exists when the render returns, so no wait for the panel's script or its
+  // registry sits in front of it.
+  context.Chat.embedLinkedHtmlArtifacts(root);
+
+  assert.equal(parent.inserted.length, 1);
+  const html = parent.inserted[0].innerHTML;
+  assert.match(html, /data-plan-card-version="1"/, 'the card is the registered version');
+  assert.match(html, /A plan/);
+  assert.match(html, /awaiting approval/);
+  assert.equal(panelLoads, 0, 'the panel script is not loaded by the first render');
+  assert.deepEqual(requests, []);
+});
+
+test('a bootstrap registry renders the card of a message that joins the page after its post-process', () => {
+  const snapshot = {
+    plans: [{
+      id: 3,
+      title: 'A plan',
+      state: 'awaiting approval',
+      takeoff: null,
+      versions: [{v: 1, file: 'artifacts/plan_01.html'}],
+    }],
+  };
+  const {context} = loadArtifactsScript({
+    planPanel: {ready: () => new Promise(() => {}), committedRegistry: () => null},
+    bootstrapPlanRegistry: () => snapshot,
+  });
+  // A live message or an older page is post-processed while detached, and it joins the page after
+  // the processor returns.
+  const planHref = '/absolute_filepath' + SESSION_DIR + '/artifacts/plan_01.html';
+  const {root, parent, prose} = makeProseRoot({anchors: [makeAnchor(planHref)]});
+  prose.querySelectorAll('a[href]')[0].isConnected = false;
+
+  context.Chat.embedLinkedHtmlArtifacts(root);
+
+  assert.equal(parent.inserted.length, 1, 'the detached message receives its card');
+  assert.match(parent.inserted[0].innerHTML, /data-plan-card-version="1"/);
+});
+
 test('a registered plan version still renders the plan card and no iframe', async () => {
   const snapshot = {
     plans: [{

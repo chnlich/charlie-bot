@@ -158,6 +158,22 @@ impl BackendFactory for TestBackendFactory {
   }
 }
 
+/// The plan answer the fixtures register: the session's `plans.json` as written, or the empty
+/// answer when it has none. The artifacts feature's own reader owns the answer's shape; this reader
+/// serves the bootstrap wiring.
+fn register_test_plan_answer(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
+  registry.plan_answer(charliebot_services::hooks::PlanAnswer { read: read_test_plan_answer, files: &["plans.json"] })
+}
+
+fn read_test_plan_answer(session_dir: &std::path::Path, _session_id: &str) -> anyhow::Result<serde_json::Value> {
+  let path = session_dir.join("plans.json");
+  match std::fs::read_to_string(&path) {
+    Ok(text) => Ok(serde_json::from_str(&text)?),
+    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(serde_json::json!({"plans": [], "errors": []})),
+    Err(error) => Err(anyhow::anyhow!("{}: {error}", path.display())),
+  }
+}
+
 fn register_test_backend(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
   registry.backend_type(BackendTypeRegistration {
     type_name: "synthetic",
@@ -346,6 +362,7 @@ fn feature_context_with(
     hooks.listener_platform(name, platform).expect("the listener platform registers once");
   }
   hooks.install_package("session_api_test", register_test_backend).expect("register synthetic backend");
+  hooks.install_package("session_api_test.plans", register_test_plan_answer).expect("register the plan answer");
   if auto_backend {
     hooks
       .install_package("session_api_test.model_pool", charliebot_agents::model_pool::register)

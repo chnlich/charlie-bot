@@ -26,6 +26,19 @@ globalThis.loadArtifactCards = function() {
   });
 };
 
+// The plan registry the open session's bootstrap answer carries. renderSessionView sets it before the turn engine
+// mounts, so a card in the first row reads the registry synchronously and waits for no script. A page whose answer
+// carries no registry sets null, and its cards wait for the panel as before.
+let bootstrapPlanSeed = null;
+
+globalThis.seedPlanRegistry = function(sessionId, registry) {
+  bootstrapPlanSeed = registry ? {sessionId: sessionId, registry: registry} : null;
+};
+
+globalThis.bootstrapPlanRegistry = function(sessionId) {
+  return bootstrapPlanSeed && bootstrapPlanSeed.sessionId === sessionId ? bootstrapPlanSeed.registry : null;
+};
+
 // An artifact page is an artifacts/<name>.html path, in an anchor's href or in the message's text. A message that
 // only says "the artifacts/ directory" names none, and it fetches nothing.
 const ARTIFACT_PAGE_SOURCE = /artifacts\/[^/\s"'<>]+\.html/;

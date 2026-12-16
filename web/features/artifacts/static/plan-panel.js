@@ -25,9 +25,9 @@ const planPanel = (() => {
   let _fetchGeneration = 0;
   let _loadPromise = null;
   let _loadPromiseSessionId = null;
-  // The session whose panel markup render() last painted. The chat's artifact cards load the
-  // registry at page load, before the Plans tab is ever shown. The first show can then find a
-  // committed load and a panel that still carries the template's default markup.
+  // The session whose panel markup render() last painted. A committed load can come before the
+  // Plans tab is ever shown (a plan event or a card's first use loads the panel). The first show
+  // then finds a committed registry and a panel that still carries the template's default markup.
   let _renderedSessionId = null;
 
   // -- Pure helpers (exported for testing) --------------------------------
@@ -481,6 +481,12 @@ const planPanel = (() => {
     return _registry;
   }
 
+  // The registry the panel committed for the current session, or null until that commit. A card reads the bootstrap
+  // answer's registry until this one exists, so a switch never shows the previous session's registry.
+  function committedRegistry() {
+    return _loaded && _loadedSessionId === _currentSessionId() ? _registry : null;
+  }
+
   function _ensureSelection() {
     var plans = _registry.plans || [];
     var found = _findPlan(_selectedPlanId);
@@ -707,6 +713,7 @@ const planPanel = (() => {
     ensureLoaded,
     ready,
     getRegistrySnapshot,
+    committedRegistry,
     init,
     selectDefaultLineage,
     isStaleVersion,

@@ -278,6 +278,8 @@ function loadArtifactsScript(opts) {
     },
   };
   if (o.planPanel) context.planPanel = o.planPanel;
+  // The page's inline seed: the registry the open session's bootstrap answer carried, or null for none.
+  context.bootstrapPlanRegistry = o.bootstrapPlanRegistry || (() => null);
   // chat/rendering.js is not loaded; the cards' post-processor runs through render() below.
   // chat/shared.js is not loaded either, so the engine lookup sees no engine.
   context.Chat = {registerMessagePostProcessor: () => {}, activeTurnEngineFor: () => null};

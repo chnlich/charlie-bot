@@ -291,6 +291,21 @@ impl RuntimeHooks {
       .ok_or_else(|| anyhow::anyhow!("the static wiring registers no plan registry"))
   }
 
+  /// Registers the reader of a session's `/plans` answer, which the bootstrap answer carries.
+  pub fn plan_answer(&mut self, answer: PlanAnswer) -> Result<(), HookError> {
+    self.plan_answer.insert_single("plan_answer", answer)
+  }
+
+  /// The registered `/plans` answer reader. A server with none fails the bootstrap.
+  pub fn plan_answer_reader(&self) -> anyhow::Result<PlanAnswer> {
+    self
+      .plan_answer
+      .values()
+      .next()
+      .copied()
+      .ok_or_else(|| anyhow::anyhow!("the static wiring registers no plan answer"))
+  }
+
   /// The registration of the reader of the derived Waiting on you items. `web_reply` lists them beside the
   /// stored items.
   pub fn derived_waiting_items(&mut self, read: OpenWaitingItemsFn) -> Result<(), HookError> {

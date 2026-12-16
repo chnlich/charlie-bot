@@ -28,9 +28,10 @@ const COUNT_SESSION_RENDERED = 'window.sessionRendered = 0;'
   + " document.addEventListener('charliebot:session-rendered', () => { window.sessionRendered += 1; });";
 
 // A session's history as the server holds it: the user messages it took, in arrival order. The profile is the
-// session's profile in its bootstrap: 'manager' and 'worker' open in For you, and null opens in Everything.
+// session's profile in its bootstrap: 'manager' and 'worker' open in For you, and null opens in Everything. The plan
+// registry is in the shape of GET /api/sessions/{id}/plans.
 function createChatStore(sessionId) {
-  return {sessionId, profile: null, messages: []};
+  return {sessionId, profile: null, messages: [], planRegistry: {plans: [], errors: []}};
 }
 
 // Adds a message the server took: a user message with the request id the POST carried.
@@ -51,13 +52,18 @@ function constantsScript(store) {
   bootstrap.session.profile = store.profile;
   bootstrap.messages = store.messages;
   bootstrap.event_count = store.messages.length;
+  bootstrap.plan_registry = store.planRegistry;
+  // The artifacts page part carries the seed that renderSessionView sets. This page carries no
+  // artifacts scripts unless a suite adds them (row_shift_first_paint does), so the seed is a no-op
+  // here, and the part's own definition replaces it.
   return `
+window.seedPlanRegistry = () => {};
 let SESSION_ID = ${literal(store.sessionId)};
 let DRAFT_KEY = 'charliebot-draft-' + SESSION_ID;
 let THINKING_SINCE = null;
 let eventCursor = ${store.messages.length};
 const WEB_PROTOCOL = 1;
-const STATIC_ASSET_VERSION = 'chat-page-fixture';
+const STATIC_ASSET_VERSION = ${literal(STATIC_ASSET_VERSION)};
 const SESSION_NAME = ${literal(SESSION_NAME)};
 const SESSION_PROFILE = 'manager';
 const PAGE_HOSTNAME = 'chat-page-fixture';
@@ -144,6 +150,11 @@ function answerChatRequest(req, res, store) {
     res.end(chatPageHtml(store));
     return true;
   }
+  if (url.pathname === `/api/sessions/${encodeURIComponent(store.sessionId)}/plans`) {
+    res.writeHead(200, {'Content-Type': 'application/json'});
+    res.end(JSON.stringify(store.planRegistry));
+    return true;
+  }
   const file = staticFile(url.pathname);
   if (!file) return false;
   const type = file.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8';
@@ -185,4 +196,15 @@ async function waitForHistory(page, text) {
     'the chat history to show the message');
 }
 
-module.exports = {createChatStore, acceptChatPost, answerChatRequest, chatPageState, openChatPage, waitForHistory};
+// The release the page runs. Its scripts answer with this X-Asset-Version, as the server does.
+const STATIC_ASSET_VERSION = 'chat-page-fixture';
+
+module.exports = {
+  createChatStore,
+  acceptChatPost,
+  answerChatRequest,
+  chatPageState,
+  openChatPage,
+  STATIC_ASSET_VERSION,
+  waitForHistory,
+};

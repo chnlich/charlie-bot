@@ -124,6 +124,9 @@ pub struct RuntimeHooks {
   pub(crate) draft_platforms: HookTable<DraftPlatformFactory>,
   /// The one reader of a session's plan registry, which `features/artifacts` registers.
   pub(crate) plan_registry: HookTable<PlanRegistryFn>,
+  /// The one reader of a session's `/plans` answer, which the bootstrap answer carries.
+  /// `features/artifacts` registers it.
+  pub(crate) plan_answer: HookTable<PlanAnswer>,
   /// The one reader of the derived Waiting on you items, which `features/cron` registers. Its rows have the open
   /// items' shape, and `features/web_reply` reads them through the registry.
   pub(crate) derived_waiting_items: HookTable<OpenWaitingItemsFn>,

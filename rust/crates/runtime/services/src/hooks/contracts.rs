@@ -136,6 +136,15 @@ pub type ChildEnvFn = fn(&mut Env);
 /// has none.
 pub type PlanRegistryFn = fn(&Path) -> anyhow::Result<Option<Vec<Value>>>;
 
+/// The reader of one session's `/plans` answer: a `{"plans": [...], "errors": [...]}` body.
+/// `read` takes the session directory and the session id. `files` names the session-directory
+/// files the answer reads, so a bootstrap memo moves when one of them changes.
+#[derive(Clone, Copy)]
+pub struct PlanAnswer {
+  pub read: fn(&Path, &str) -> anyhow::Result<Value>,
+  pub files: &'static [&'static str],
+}
+
 /// The genre name of a page, from its file name's `<genre>_` prefix, or `None` when the name carries no genre.
 pub type PageGenreFn = fn(page: &Path) -> Option<&'static str>;
 

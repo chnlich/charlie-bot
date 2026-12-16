@@ -23,7 +23,7 @@ const WAIT_CAP_MS = 400;
 // The client that posts a message unless the test names another; clients.get answers for each live client.
 const PAGE_CLIENT = 'client-page';
 // The copies sit in the data cache named for the copy format; the shell sits in the shell cache named for the release.
-const DATA_CACHE = 'last-state-data-2';
+const DATA_CACHE = 'last-state-data-3';
 const SHELL_CACHE = 'last-state-shell-v1';
 // The file cache's name for the key shape the worker stores files under (FILE_FORMAT).
 const FILE_CACHE = 'last-state-files-1';

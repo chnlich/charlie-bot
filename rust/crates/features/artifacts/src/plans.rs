@@ -96,6 +96,9 @@ pub struct ReadError {
 pub struct PlansRead {
   pub plans: Vec<Map<String, Value>>,
   pub errors: Vec<ReadError>,
+  /// The error text of a plans file that did not load, which is also its entry in `errors`.
+  /// `None` for a file that loaded or is absent.
+  pub file_error: Option<String>,
 }
 
 impl PlansRead {
@@ -220,6 +223,19 @@ pub fn read_session_plans(session_dir: &Path) -> anyhow::Result<Option<Vec<Value
   Ok(Some(plans))
 }
 
+/// The session's `/plans` answer, read tolerantly as the listing route reads it: the same
+/// `{"plans": [...], "errors": [...]}` body. The bootstrap answer carries it, so its shape
+/// stays the listing's shape. A plans file that does not load is an `Err` that names the file
+/// and the error text.
+pub fn read_plan_answer(session_dir: &Path, session_id: &str) -> anyhow::Result<Value> {
+  let path = session_dir.join(PLANS_FILE);
+  let read = read_plans_tolerant(&path, session_id).map_err(|error| anyhow!("{}: {error}", path.display()))?;
+  match read.file_error {
+    Some(error) => Err(anyhow!("{}: {error}", path.display())),
+    None => Ok(read.into_json()),
+  }
+}
+
 /// The session's plans as the listing and the sidebar read them.
 ///
 /// A missing file reads as no plans. An unreadable file, invalid UTF-8, invalid JSON, or a top level that is not an
@@ -230,18 +246,11 @@ pub fn read_plans_tolerant(plans_path: &Path, session_id: &str) -> Result<PlansR
   if !plan_paths::exists(plans_path).map_err(|error| os_escape(&error, plans_path))? {
     return Ok(read);
   }
-  let data = match load_registry(plans_path) {
+  let data = match load_registry(plans_path).and_then(registry_object) {
     Ok(data) => data,
     Err(error) => {
-      read.errors.push(file_error(session_id, error));
-      return Ok(read);
-    }
-  };
-  let data = match data {
-    Value::Object(data) => data,
-    other => {
-      let error = format!("registry top level is {}, expected dict", type_name(&other));
-      read.errors.push(file_error(session_id, error));
+      read.errors.push(file_error(session_id, error.clone()));
+      read.file_error = Some(error);
       return Ok(read);
     }
   };
@@ -264,6 +273,14 @@ pub fn read_plans_tolerant(plans_path: &Path, session_id: &str) -> Result<PlansR
 pub(crate) fn load_registry(plans_path: &Path) -> Result<Value, String> {
   let bytes = fs::read(plans_path).map_err(|error| os_error_text(&error, plans_path))?;
   decode_registry(&bytes)
+}
+
+/// The registry document's object, or the text of a document whose top level is not one.
+fn registry_object(document: Value) -> Result<Map<String, Value>, String> {
+  match document {
+    Value::Object(data) => Ok(data),
+    other => Err(format!("registry top level is {}, expected dict", type_name(&other))),
+  }
 }
 
 /// The registry document decoded from the file's bytes, or the decode failure's text.
@@ -390,10 +407,31 @@ mod tests {
   }
 
   #[test]
+  fn an_unreadable_registry_is_a_file_error_that_fails_the_answer() {
+    let dir = tempfile::tempdir().expect("a temporary session directory is available");
+    let path = dir.path().join(PLANS_FILE);
+    fs::write(&path, "{not valid json").expect("the registry is written");
+    let error = "key must be a string at line 1 column 2";
+    let read = read_plans_tolerant(&path, "sess").expect("a corrupt registry does not escape the read");
+    let expected =
+      PlansRead { plans: Vec::new(), errors: vec![file_entry(error)], file_error: Some(error.to_string()) };
+    assert_eq!(read, expected);
+    let refused = read_plan_answer(dir.path(), "sess").expect_err("a registry that does not load fails the answer");
+    assert!(format!("{refused:#}").contains(&path.display().to_string()), "{refused:#}");
+  }
+
+  #[test]
+  fn a_plans_file_that_cannot_be_read_fails_the_answer_by_its_path() {
+    let dir = tempfile::tempdir().expect("a temporary session directory is available");
+    let path = dir.path().join(PLANS_FILE);
+    fs::create_dir(&path).expect("a directory stands where the registry is");
+    let refused = read_plan_answer(dir.path(), "sess").expect_err("an unreadable registry fails the answer");
+    assert!(format!("{refused:#}").contains(&path.display().to_string()), "{refused:#}");
+  }
+
+  #[test]
   fn corrupt_registries_yield_the_error_entries() {
-    let cases: [(&str, Vec<ReadError>); 9] = [
-      ("{not valid json", vec![file_entry("key must be a string at line 1 column 2")]),
-      ("[1, 2]", vec![file_entry("registry top level is list, expected dict")]),
+    let cases: [(&str, Vec<ReadError>); 7] = [
       (
         r#"{"plans": {"a": 1, "b": 2}}"#,
         vec![file_entry("plan must be a dict, got str"), file_entry("plan must be a dict, got str")],
@@ -427,7 +465,8 @@ mod tests {
     ];
     for (text, errors) in cases {
       let read = read_bytes(text.as_bytes()).expect("a corrupt registry does not escape the read");
-      assert_eq!(read, PlansRead { plans: Vec::new(), errors }, "registry {text}");
+      let expected = PlansRead { plans: Vec::new(), errors, file_error: None };
+      assert_eq!(read, expected, "registry {text}");
     }
   }
 

@@ -34,6 +34,8 @@ function loadArtifactsScript(opts) {
   };
   if (o.document) context.document = o.document;
   if (o.planPanel) context.planPanel = o.planPanel;
+  // The page's inline seed: the registry the open session's bootstrap answer carried, or null for none.
+  context.bootstrapPlanRegistry = o.bootstrapPlanRegistry || (() => null);
   context.Chat = { registerMessagePostProcessor: () => {} };
   vm.createContext(context);
   // namespace.js runs inside the vm so expose() assigns onto the vm's own

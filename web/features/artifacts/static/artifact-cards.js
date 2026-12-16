@@ -48,7 +48,8 @@ function escapeForSrcdoc(html) {
 function injectResizeScript(html, frameId) {
   var script = '<script>(function(){'
     + 'var frameId=' + JSON.stringify(frameId) + ';'
-    + 'function send(){parent.postMessage({type:"html-artifact-height",id:frameId,height:document.documentElement.scrollHeight},"*");}'
+    + 'function send(){parent.postMessage({type:"html-artifact-height",id:frameId,'
+    + 'height:document.documentElement.scrollHeight},"*");}'
     + 'new ResizeObserver(send).observe(document.documentElement);'
     + 'window.addEventListener("load",send);'
     + 'send();'
@@ -439,7 +440,7 @@ function updatePlanCardBadges(snapshot) {
     var info = lookupPlanVersionState(snapshot, planId, v);
     if (!info) return;
     var badge = card.querySelector('.plan-compact-state');
-    if (badge) badge.textContent = info.state;
+    if (badge && badge.textContent !== info.state) badge.textContent = info.state;
   });
 }
 
@@ -479,7 +480,35 @@ function renderPlanCompactCard(link, ordinal, prose, reg) {
   else if (atBottom && mc) mc.scrollTop = mc.scrollHeight;
 }
 
+// The registry a card reads: the panel's once it has committed this session's registry, else the one the bootstrap
+// answer carried. A page without a bootstrap registry never reaches this function; it waits for the panel.
+function _openPlanRegistry() {
+  var committed = typeof planPanel !== 'undefined' && planPanel ? planPanel.committedRegistry() : null;
+  return committed || bootstrapPlanRegistry(SESSION_ID);
+}
+
+// Embeds one link's card from `registry`. The caller decides whether the link's message is still wanted.
+function embedPlanLink(link, ordinal, prose, registry) {
+  if (link.el.dataset.embedded === '1') return;
+  var currentProse = link.el.closest('.prose-msg');
+  if (!currentProse || currentProse.closest('#streaming-msg')) return;
+  if (findEmbeddedHtmlArtifactCard(currentProse, link.absPath)) {
+    link.el.dataset.embedded = '1';
+    return;
+  }
+  var reg = registry ? lookupRegisteredPlanVersion(registry, link.absPath, SESSION_ID, window.SESSIONS_ROOT) : null;
+  renderPlanCompactCard(link, ordinal, currentProse, reg);
+}
+
 function renderArtifactLink(link, ordinal, prose) {
+  // The bootstrap answer carries the session's plan registry, so the card renders now, in the frame of its row. The
+  // panel's script loads on its first use and stays out of this render.
+  // The message may still be detached here (a live message or an older page joins the page after its post-process),
+  // so this render does not check that the message is connected.
+  if (bootstrapPlanRegistry(SESSION_ID)) {
+    embedPlanLink(link, ordinal, prose, _openPlanRegistry());
+    return;
+  }
   var ready = _planRegistryReady();
   if (!ready) {
     // The page loads the plan panel's script on first use, and that script owns the registry this card reads. A card
@@ -499,17 +528,10 @@ function renderArtifactLink(link, ordinal, prose) {
   }
   var isReadyFragment = isTurnEngineReadyFragment(prose);
   ready.then(function() {
+    // A message that has left the page is skipped, except a turn engine's ready fragment, which the engine moves into
+    // the page after this call.
     if (!link.el.isConnected && !isReadyFragment) return;
-    if (link.el.dataset.embedded === '1') return;
-    var currentProse = link.el.closest('.prose-msg');
-    if (!currentProse || currentProse.closest('#streaming-msg')) return;
-    if (findEmbeddedHtmlArtifactCard(currentProse, link.absPath)) {
-      link.el.dataset.embedded = '1';
-      return;
-    }
-    var snapshot = _planRegistrySnapshot();
-    var reg = snapshot ? lookupRegisteredPlanVersion(snapshot, link.absPath, SESSION_ID, window.SESSIONS_ROOT) : null;
-    renderPlanCompactCard(link, ordinal, currentProse, reg);
+    embedPlanLink(link, ordinal, prose, _planRegistrySnapshot());
   }).catch(function(e) {
     console.warn('plan registry readiness failed; rendering the artifact card', e);
     renderPlanCompactCard(link, ordinal, prose, null);

@@ -59,8 +59,8 @@ pub use bootstrap_payload::{
 };
 #[cfg(test)]
 use bootstrap_payload::{
-  BOOTSTRAP_MESSAGE_LIMIT, FIRST_SCREEN_WIRE_BUDGET_BYTES, NewestTurn, OLDER_FOR_YOU_FIELD, displayed_backend_id,
-  fit_first_screen_payload, next_bootstrap_read, worker_turn_start_after,
+  BOOTSTRAP_MESSAGE_LIMIT, FIRST_SCREEN_WIRE_BUDGET_BYTES, NewestTurn, OLDER_FOR_YOU_FIELD, PLAN_REGISTRY_FIELD,
+  displayed_backend_id, fit_first_screen_payload, next_bootstrap_read, worker_turn_start_after,
 };
 use bootstrap_payload::{
   EventLogIdentity, PageBootstrapKey, active_backend_payload, live_event_log_identity, page_bootstrap_inputs,

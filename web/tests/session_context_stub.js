@@ -201,6 +201,7 @@ function createChatSidebarContext(context, options = {}) {
   runStaticModules(context, chatModules());
   standInForUsageJs(context);
   standInForOfflineShell(context);
+  standInForArtifactCardsShim(context);
   runStaticModules(context, sidebarModules());
 }
 
@@ -220,6 +221,13 @@ function standInForOfflineShell(context) {
 function standInForUsageJs(context) {
   context.Chat.setStreamDraftModeSupplier = () => {};
   context.registerSubscribeRefusedHandler = () => {};
+}
+
+// The artifacts page script (its inline shim) seeds the plan registry that renderSessionView hands
+// the link cards. These harnesses load no artifact card module and no card reads the seed, so the
+// seed is a no-op here.
+function standInForArtifactCardsShim(context) {
+  context.seedPlanRegistry = () => {};
 }
 
 // The cron script: a harness whose rows, menus or Workspace badge show the

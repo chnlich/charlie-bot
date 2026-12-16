@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 
+use charliebot_core::test_support::{RecordedEvents, install_events};
 use charliebot_services::RuntimeHooks;
 
 use charliebot_store::for_you::{self, FOR_YOU_MAX_JSON_BYTES, FOR_YOU_MAX_ROWS};
@@ -1034,6 +1035,52 @@ async fn a_web_session_bootstrap_carries_the_newest_for_you_rows_before_its_firs
   let older = payload.value[OLDER_FOR_YOU_FIELD].as_array().expect("the bootstrap carries the older rows");
   assert_eq!(row_contents(older), expected);
   assert!(older.iter().all(for_you::is_for_you_row));
+}
+
+/// The bootstrap carries the session's plan answer. A repeat serves the answer of the plan file it
+/// reads now, because the memo's key holds the plan file's signature.
+#[tokio::test]
+async fn a_repeat_bootstrap_carries_the_plan_answer_of_the_plan_file_it_reads() {
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
+  let meta = crate::test_support::create_node(&features.store, "plan-answer", None, TaskProfile::Manager).await;
+  let plans_path = features.store.session_dir(&meta.id).join("plans.json");
+  let plan_registry =
+    |body: Vec<u8>| -> Value { serde_json::from_slice::<Value>(&body).unwrap()["plan_registry"].clone() };
+
+  let without_plans = plan_registry(bootstrap_body(&handles, &meta.id, false).await);
+  assert_eq!(without_plans, json!({"plans": [], "errors": []}), "a session without plans carries the empty answer");
+
+  let answer = json!({"plans": [{"id": 1, "title": "Plan one"}], "errors": []});
+  std::fs::write(&plans_path, answer.to_string()).unwrap();
+  let with_plans = plan_registry(bootstrap_body(&handles, &meta.id, false).await);
+  assert_eq!(with_plans, answer, "a changed plan file moves the memo's key, so the answer follows the file");
+}
+
+/// A plans file that does not load leaves the plan registry out of the bootstrap, which still
+/// answers, and logs the read error at warning level with the file's path.
+#[tokio::test]
+async fn an_unreadable_plans_file_omits_the_plan_registry_and_logs_its_path() {
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
+  let meta = crate::test_support::create_node(&features.store, "plan-unreadable", None, TaskProfile::Manager).await;
+  let plans_path = features.store.session_dir(&meta.id).join("plans.json");
+  std::fs::create_dir(&plans_path).unwrap();
+
+  let body: Value = serde_json::from_slice(&bootstrap_body(&handles, &meta.id, false).await).unwrap();
+  assert!(body.get(PLAN_REGISTRY_FIELD).is_none(), "a plans file that does not load leaves the field out");
+  assert!(body[OLDER_FOR_YOU_FIELD].is_array(), "the bootstrap still answers the rest of its payload");
+
+  let events = RecordedEvents::default();
+  let _capture = install_events(Arc::new(events.clone()));
+  build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
+  let warnings: Vec<_> = events
+    .events()
+    .into_iter()
+    .filter(|event| event.get("message").is_some_and(|message| message == "plan_registry_omitted"))
+    .collect();
+  assert_eq!(warnings.len(), 1, "one warning per omitted field");
+  assert!(warnings[0]["error"].contains(&plans_path.display().to_string()), "{:?}", warnings[0]);
 }
 
 /// The scan keeps the newest ten rows, and within 16 KiB of JSON the newest row is kept whatever its size.

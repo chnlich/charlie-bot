@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use charliebot_core::config::ConfigSection;
+use charliebot_services::hooks::PlanAnswer;
 use charliebot_services::{HookError, RuntimeHooks};
 
 use crate::{api, artifact_check, artifact_view, cli, headless_render, plans, sidebar, taste_gate};
@@ -21,6 +22,7 @@ pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   })?;
   registry.sidebar_contribution("artifacts", Arc::new(sidebar::ArtifactsSidebar))?;
   registry.plan_registry(plans::read_session_plans)?;
+  registry.plan_answer(PlanAnswer { read: plans::read_plan_answer, files: &[plans::PLANS_FILE] })?;
   registry.recovery_step(
     "headless_renderer_orphans",
     Arc::new(headless_render::sweep_headless_renderer_orphans_at_startup),

@@ -154,7 +154,19 @@ pub fn read_plans_fixture(session_dir: &Path) -> anyhow::Result<Option<Vec<Value
 }
 
 fn register_plans(registry: &mut RuntimeHooks) -> Result<(), HookError> {
-  registry.plan_registry(read_plans_fixture)
+  registry.plan_registry(read_plans_fixture)?;
+  registry
+    .plan_answer(charliebot_services::hooks::PlanAnswer { read: read_plan_answer_fixture, files: &["plans.json"] })
+}
+
+/// The `/plans` answer the bootstrap carries, read as the fixture's plan file holds it: the empty
+/// answer without one.
+fn read_plan_answer_fixture(session_dir: &Path, _session_id: &str) -> anyhow::Result<serde_json::Value> {
+  match fs::read_to_string(session_dir.join("plans.json")) {
+    Ok(text) => Ok(serde_json::from_str(&text)?),
+    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(serde_json::json!({"plans": [], "errors": []})),
+    Err(error) => Err(error.into()),
+  }
 }
 
 /// The derived Waiting on you rows the stub reader serves, each with the profile home it belongs to.

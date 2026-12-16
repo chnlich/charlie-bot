@@ -1,9 +1,12 @@
 // ---------------------------------------------------------------------------
 // The rows of a session at its first paint, in a headless Chrome at a phone size (954x730, touch). The page is the chat
 // page of chat_page.fixture.js with the artifacts feature's page scripts, and the session is data/row_shift_11row.json:
-// eleven rows of filler text with the row count, data ids, roles and settled heights of a live session. The fixture's
-// artifact links (rows 3, 4, 7, 10 and 11) are left out of the text, so the page renders no artifact card. Row 5 is a
-// user row long enough to fold, and its "Show full text" control appears when the fold is measured.
+// eleven rows of filler text with the row count, data ids, roles and settled heights of a live
+// session. Rows 3, 4, 7, 10 and 11 each carry one artifact link into the session's directory, as
+// the live session's rows do, and the session's
+// plan registry registers the plan versions those links name. A registered link renders as a plan card, and the
+// unregistered one renders as an artifact card. Row 5 is a user row long enough to fold, and its "Show full text"
+// control appears when the fold is measured.
 //
 // Check: after the first frame that shows a row, no row whose box meets the viewport moves. The sampler records every
 // animation frame's row boxes, and a failure names each step's frame, row and top. The first-row frame of each open
@@ -20,8 +23,9 @@ const os = require('node:os');
 const path = require('node:path');
 const {after, before, test} = require('node:test');
 
-const {answerChatRequest, createChatStore} = require('./chat_page.fixture');
+const {answerChatRequest, createChatStore, STATIC_ASSET_VERSION} = require('./chat_page.fixture');
 const {launchChrome, stopChrome} = require('./lib/browser_driver');
+const {makePlan, makeVersion} = require('./plan_factories_stub');
 const {until} = require('./session_page_fixture');
 
 const WEB_DIR = path.join(__dirname, '..');
@@ -32,12 +36,17 @@ const FOR_YOU_SESSION_ID = 'row-shift-foryou-3user';
 const FOR_YOU_USER_ROWS = [1, 5, 8];
 const FOR_YOU_USER_WORDS = 400;
 const SIZE = FIXTURE.sizeOpen;
-const OPENS = 2;
+const OPENS = 72;
 const SAMPLE_MS = 4000;
 // The viewport height the harness removes once the first row has painted: a resize that adds no scroll range.
 const RESIZE_PX = 40;
+// The registry answer arrives this long after the request. The turn engine swaps a row in after
+// 200 ms without a scroll, so an answer later than that puts the first rows on screen before their
+// cards, the race a live server shows.
+const PLANS_ANSWER_DELAY_MS = 400;
 const HALF_PX = 0.5;
-const SLACK_PX = 1;
+// The most the first-row frame may leave unused below the list's bottom: the open's bound at every window size.
+const SLACK_PX = 2;
 // The first-row bound of the For you case: the list's bottom within 2 px.
 const FOR_YOU_SLACK_PX = 2;
 const FILLER = 'lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor'.split(' ');
@@ -49,19 +58,37 @@ function forYouRows() {
     ? {...row, role: 'user', words: FOR_YOU_USER_WORDS} : row));
 }
 
-// A session's history: each row's filler text, sized by its word count. No row carries an artifact link.
-function storeFor(sessionId, rows, profile) {
+// The session's artifact links by row index, and the file of each. The page's file-server prefix and the session
+// directory (window.SESSIONS_ROOT is /tmp in the chat page fixture) make each link an absolute artifact path.
+const SESSION_DIR = `/tmp/${SESSION_ID}`;
+const LINK_FILES = new Map([[3, 'artifacts/plan_01.html'], [4, 'artifacts/plan_02.html'], [7, 'artifacts/plan_03.html'],
+  [10, 'artifacts/notes.html'], [11, 'artifacts/plan_03.html']]);
+const PLAN_REGISTRY = {
+  plans: [
+    makePlan(1, [makeVersion(1, 'artifacts/plan_01.html'), makeVersion(2, 'artifacts/plan_02.html')],
+      {title: 'Row-shift plan one', state: 'awaiting approval'}),
+    makePlan(2, [makeVersion(1, 'artifacts/plan_03.html')], {title: 'Row-shift plan two', state: 'in flight'}),
+  ],
+  errors: [],
+};
+
+// A session's history: each row's filler text, sized by its word count. A linked session's rows carry their artifact
+// links, and its plan registry registers the plan versions those links name. The For you session has neither.
+function storeFor(sessionId, rows, profile, linked) {
   const store = createChatStore(sessionId);
   store.profile = profile;
+  if (linked) store.planRegistry = PLAN_REGISTRY;
   store.messages = rows.map((row, j) => {
     const words = Array.from({length: row.words}, (_, k) => FILLER[k % FILLER.length]);
+    const file = linked ? LINK_FILES.get(row.index) : undefined;
+    if (file !== undefined) words.push(`[artifact](/absolute_filepath${SESSION_DIR}/${file})`);
     return {id: row.id, role: row.role, content: words.join(' '), event_index: j, timestamp: null,
       input_mode: null, uploaded_files: null};
   });
   return store;
 }
-const STORE = storeFor(SESSION_ID, FIXTURE.rows, null);
-const FOR_YOU_STORE = storeFor(FOR_YOU_SESSION_ID, forYouRows(), 'manager');
+const STORE = storeFor(SESSION_ID, FIXTURE.rows, null, true);
+const FOR_YOU_STORE = storeFor(FOR_YOU_SESSION_ID, forYouRows(), 'manager', false);
 
 // The artifacts feature's page scripts, as the server renders them: Jinja comments are dropped, and each include
 // resolves from web/templates, then from the feature's templates. The chat page fixture carries none of them.
@@ -104,7 +131,8 @@ function answer(store, req, res) {
   const file = ownStaticFile(new URL(req.url, 'http://127.0.0.1').pathname);
   if (file !== null) {
     const type = file.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8';
-    res.writeHead(200, {'Content-Type': type});
+    // The page checks each script's release header before it runs the script, so the server names the page's release.
+    res.writeHead(200, {'Content-Type': type, 'X-Asset-Version': STATIC_ASSET_VERSION});
     res.end(fs.readFileSync(file));
     return;
   }
@@ -121,6 +149,10 @@ function answer(store, req, res) {
       res.end(isPage ? withArtifactScripts(String(body)) : body);
     },
   };
+  if (new URL(req.url, 'http://127.0.0.1').pathname.endsWith('/plans')) {
+    setTimeout(() => answerChatRequest(req, wrapped, store), PLANS_ANSWER_DELAY_MS);
+    return;
+  }
   if (!answerChatRequest(req, wrapped, store)) {
     res.writeHead(404);
     res.end();
@@ -150,6 +182,7 @@ function recordRowsPerFrame(sampleMs) {
           const r = el.getBoundingClientRect();
           const more = el.querySelector('.user-msg-more');
           return {id: el.getAttribute('data-message-id'), top: r.top, height: r.height,
+            card: el.querySelector('.html-artifact') !== null,
             more: more === null ? null : {height: more.getBoundingClientRect().height,
               marginTop: parseFloat(getComputedStyle(more).marginTop)}};
         });
@@ -200,6 +233,15 @@ const onScreen = (rec, innerHeight) => rec.top + rec.height > 0 && rec.top < inn
 // The first frame whose viewport height differs from the frame before it, or -1 when the harness did not resize.
 function resizeFrame(samples) {
   return samples.findIndex((s, i) => i > 0 && s.innerHeight !== samples[i - 1].innerHeight);
+}
+
+// The linked rows the first-row frame draws without their card. A card that arrives after its row
+// is the shift this test is about, so a linked row without its card in that frame fails the open.
+function linkedRowsWithoutCard(samples) {
+  const first = samples.find((s) => s.rows.length > 0);
+  return first.rows
+    .filter((r) => LINK_FILES.has(INDEX_OF_ID.get(r.id)) && !r.card)
+    .map((r) => INDEX_OF_ID.get(r.id));
 }
 
 // Every row that moves in the viewport after the first frame with a row and before the resize, and whose box meets
@@ -325,6 +367,10 @@ test('no row moves after the first row paints, nor on a resize without growth (9
       const {first, steps} = viewportSteps(samples);
       assert.ok(first >= 0, `open ${open}: no row was rendered in ${samples.length} frames`);
       checkFirstRowGap(t, open, samples, SLACK_PX, failures);
+      const bare = linkedRowsWithoutCard(samples);
+      if (bare.length > 0) {
+        failures.push(`open ${open}: linked rows ${bare.join(', ')} have no card in the first-row frame ${first}`);
+      }
       if (steps.length > 0) {
         const moves = steps.map((s) =>
           `  frame ${s.frame}, row ${s.row}: top ${s.before.toFixed(1)} -> ${s.after.toFixed(1)}`);

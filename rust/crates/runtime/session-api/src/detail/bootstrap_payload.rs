@@ -4,6 +4,7 @@
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 use std::sync::Arc;
 
 use charliebot_agents::model_pool::MISSING_BACKEND_OPTION;
@@ -25,6 +26,11 @@ pub(super) const BOOTSTRAP_MESSAGE_LIMIT: usize = 40;
 /// The bootstrap field of the For-you rows before the first screen, oldest first. Every session carries it; a worker
 /// or thread session carries an empty array.
 pub(super) const OLDER_FOR_YOU_FIELD: &str = "older_for_you";
+
+/// The bootstrap field of the session's plan registry: the `/plans` answer, so the page draws its
+/// plan cards in the first row's frame. Every session whose plans file loads carries it; a
+/// session without plans carries empty lists, and one whose plans file does not load omits it.
+pub(super) const PLAN_REGISTRY_FIELD: &str = "plan_registry";
 
 /// The wire budget of the bootstrap's first screen. The payload trims its message tail until its
 /// gzip fits the budget, so a switch's own transfer sets its time on a slow link. The messages the
@@ -192,11 +198,43 @@ pub fn build_bootstrap_payload(
   } else {
     Vec::new()
   };
-  value
-    .as_object_mut()
-    .expect("the bootstrap payload is an object")
-    .insert(OLDER_FOR_YOU_FIELD.to_string(), Value::Array(older_for_you));
+  let plan_registry = plan_answer(hooks, store, meta)?;
+  let object = value.as_object_mut().expect("the bootstrap payload is an object");
+  object.insert(OLDER_FOR_YOU_FIELD.to_string(), Value::Array(older_for_you));
+  if let Some(plan_registry) = plan_registry {
+    object.insert(PLAN_REGISTRY_FIELD.to_string(), plan_registry);
+  }
   Ok(BootstrapPayload { value, untrimmed_wire_bytes })
+}
+
+/// The session's `/plans` answer, read by the reader the artifacts feature registers. A plans file
+/// that does not load leaves the answer out of the bootstrap: the read error, which names the file,
+/// is logged at warning level, and the cards fall back to the `/plans` path. A missing reader is a
+/// registration defect and fails the bootstrap.
+fn plan_answer(hooks: &RuntimeHooks, store: &Store, meta: &SessionMetadata) -> StoreResult<Option<Value>> {
+  let answer = hooks.plan_answer_reader().map_err(plan_failure)?;
+  match (answer.read)(&store.session_dir(&meta.id), &meta.id) {
+    Ok(plan_registry) => Ok(Some(plan_registry)),
+    Err(error) => {
+      tracing::warn!(session_id = %meta.id, error = %format!("{error:#}"), "plan_registry_omitted");
+      Ok(None)
+    }
+  }
+}
+
+/// The identity of each file the plan answer reads, in the session directory; `None` if absent.
+fn plan_file_identities(
+  store: &Store,
+  hooks: &RuntimeHooks,
+  session_id: &str,
+) -> StoreResult<Vec<Option<EventLogIdentity>>> {
+  let answer = hooks.plan_answer_reader().map_err(plan_failure)?;
+  let session_dir = store.session_dir(session_id);
+  answer.files.iter().map(|file| file_identity(&session_dir.join(file))).collect()
+}
+
+fn plan_failure(error: impl std::fmt::Display) -> StoreError {
+  StoreError::Failure(format!("{error:#}"))
 }
 
 /// The next tail read after one that folded `read` events to `messages` messages. It holds the events the message
@@ -321,7 +359,8 @@ pub(super) type EventLogIdentity = (i128, u64);
 /// The tail the payload renders is the log's last events, so the log's identity names that tail: an appended event
 /// moves it. The metadata compares by content, because the store hands a caller its own copy of the row. Everything
 /// else compares by value, except the config, which compares by pointer because a reload builds a new one. The live
-/// state the payload carries compares by value too.
+/// state the payload carries compares by value too. The identities of the plan answer's files
+/// compare by value, so a plan change moves the key.
 pub(super) struct PageBootstrapKey {
   session_id: String,
   meta: SessionMetadata,
@@ -331,6 +370,7 @@ pub(super) struct PageBootstrapKey {
   listener: Option<Value>,
   config: Arc<CharlieBotConfig>,
   events: EventLogIdentity,
+  plan_files: Vec<Option<EventLogIdentity>>,
   live: LiveState,
 }
 
@@ -345,6 +385,7 @@ pub(super) struct PageBootstrapInputs<'a> {
   listener: Option<Value>,
   config: &'a Arc<CharlieBotConfig>,
   events: EventLogIdentity,
+  plan_files: Vec<Option<EventLogIdentity>>,
   live: &'a LiveState,
 }
 
@@ -360,6 +401,7 @@ impl PageBootstrapKey {
       listener: inputs.listener.clone(),
       config: Arc::clone(inputs.config),
       events: inputs.events,
+      plan_files: inputs.plan_files.clone(),
       live: inputs.live.clone(),
     }
   }
@@ -374,6 +416,7 @@ impl PageBootstrapKey {
       && self.listener == inputs.listener
       && Arc::ptr_eq(&self.config, inputs.config)
       && self.events == inputs.events
+      && self.plan_files == inputs.plan_files
       && self.live == *inputs.live
   }
 }
@@ -406,6 +449,7 @@ pub(super) fn page_bootstrap_inputs<'a>(
     listener,
     config: cfg,
     events,
+    plan_files: plan_file_identities(store, hooks, &meta.id)?,
     live,
   }))
 }
@@ -415,11 +459,16 @@ pub(super) fn page_bootstrap_inputs<'a>(
 /// A payload that reads the log's tail holds this pair. An appended event moves the pair, so the memo no
 /// longer serves the body it built before the append.
 pub(super) fn live_event_log_identity(store: &Store, session_id: &str) -> StoreResult<Option<EventLogIdentity>> {
-  let path = store.chat_events_path(session_id);
-  match fs::metadata(&path) {
+  file_identity(&store.chat_events_path(session_id))
+}
+
+/// The identity of one file: its modification time in nanoseconds and its size, or `None` when it
+/// is absent.
+fn file_identity(path: &Path) -> StoreResult<Option<EventLogIdentity>> {
+  match fs::metadata(path) {
     Ok(metadata) => Ok(Some((timefmt::file_time_ns(metadata.mtime(), metadata.mtime_nsec()), metadata.len()))),
     Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-    Err(error) => Err(path_error(&path, error)),
+    Err(error) => Err(path_error(path, error)),
   }
 }
 

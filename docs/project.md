@@ -75,6 +75,7 @@ The root of this repository holds these main entries. [README.md](../README.md) 
 | **Improve loop** | Runs change, run and verify iterations on a task until it stops, through `charliebot improve start`. | `rust/crates/features/improve/`; `charliebot improve` in `rust/crates/app/cli/src/main.rs` |
 | **Scheduled task** | Starts work on a schedule. Its prompt source is one of a prompt file, a handler, or an ordered list of worker steps (`steps`). | `configs/cron.default.yaml`; `rust/crates/features/cron/src/config.rs` |
 | **Proactive agent** | Not a default task. `prompts/cron/proactive_agent/prompt.md` is sent as a fire's input when a host cron file sets `mode: master` and names it as its `prompt_file`. | `prompts/cron/proactive_agent/prompt.md`; `rust/crates/features/cron/src/loader.rs` (resolves `prompt_file`) |
+| **Tenx project** | Not a default task. `prompts/cron/tenx_project/prompt.md` is sent as a fire's input when a host cron file sets `mode: master` and names it as its `prompt_file`. | `prompts/cron/tenx_project/prompt.md`; `rust/crates/features/cron/src/loader.rs` (resolves `prompt_file`) |
 
 ### 4.2 Sessions and Task Tree
 

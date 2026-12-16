@@ -74,7 +74,7 @@ The root of this repository holds these main entries. [README.md](../README.md) 
 | **Reviewer** | Runs on the same task after a successful work run. It checks the diff, fixes what it finds, and lands the branch with `charliebot land`. It prefers a selectable backend that the work's session has not used. | A review run (`RunKind::Review` in `rust/crates/infra/core/src/run_kind.rs`); `rust/crates/runtime/tasks/src/review.rs`; `rust/crates/runtime/tasks/src/review_text.rs` |
 | **Improve loop** | Runs change, run and verify iterations on a task until it stops, through `charliebot improve start`. | `rust/crates/features/improve/`; `charliebot improve` in `rust/crates/app/cli/src/main.rs` |
 | **Scheduled task** | Starts work on a schedule. Its prompt source is one of a prompt file, a handler, or an ordered list of worker steps (`steps`). | `configs/cron.default.yaml`; `rust/crates/features/cron/src/config.rs` |
-| **Proactive agent** | The default `proactive-agent` scheduled task. It is a master-mode task that looks for work each day. | `configs/cron.default.yaml`; `prompts/cron/proactive_agent/prompt.md` |
+| **Proactive agent** | Not a default task. `prompts/cron/proactive_agent/prompt.md` is sent as a fire's input when a host cron file sets `mode: master` and names it as its `prompt_file`. | `prompts/cron/proactive_agent/prompt.md`; `rust/crates/features/cron/src/loader.rs` (resolves `prompt_file`) |
 
 ### 4.2 Sessions and Task Tree
 

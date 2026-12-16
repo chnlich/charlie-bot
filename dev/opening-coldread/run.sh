@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # The acceptance runs of the opening check (plan 1 v5 §4.2 and its two additions). Each model run executes on the
-# build host (first of `remote_run.hosts`) through dev/remote-run/run.sh, in a scratch home there: a copy of this
-# host's config with `ui.user_name` set for the acceptance only, the gateway credential that the probe backends read,
-# the pages, and the chat logs of the sessions that the pages link to. The config and credentials of this host are not
-# changed.
+# build host (the first of `remote_run.hosts` whose Claude login holds a token) through dev/remote-run/run.sh, in a
+# scratch home there: a copy of this host's config with `ui.user_name` set for the acceptance only, the gateway
+# credential that the probe backends read, the pages, and the chat logs of the sessions that the pages link to. The
+# config and credentials of this host are not changed.
 #
 #   run.sh pin                fetch each page's pinned copy from the build host, checked against inputs.json (once)
 #   run.sh preflight          the pinned pages' sha256, the build host's claude binary and accounts, the staged files
@@ -43,11 +43,16 @@ OUT=${OPENING_COLDREAD_OUT:-$LOCAL/out}
 # The pinned copy of each page: the bytes whose sha256 inputs.json names. A session may rewrite its artifact after the
 # pin; the runs measure this copy, not the live artifact.
 PINNED="$LOCAL/pinned"
-# The staging calls (ssh, scp, rsync) and dev/remote-run/run.sh must reach the same build host, so the runs pin to the
-# first listed host: ENABLE_BUILD_HOST_FAILOVER=0 keeps run.sh from moving a run to the next listed host.
+# The model runs need a build host whose Claude login holds a token: dev/remote-run/model-host.sh takes the first listed
+# host that has one, and stops with each host it tried when none has. The staging calls (ssh, scp, rsync) and
+# dev/remote-run/run.sh must reach that same host, so REMOTE_RUN_BUILD_HOST pins run.sh to it, and
+# ENABLE_BUILD_HOST_FAILOVER=0 keeps run.sh from moving a run to another listed host. Only the subcommands that reach a
+# build host pick it, so unstage cleans up even when no host has a login.
 export ENABLE_BUILD_HOST_FAILOVER=0
-HOST=$(charliebot config get remote_run.hosts | head -n 1) \
-  || { echo "run.sh: remote_run.hosts lists no build host" >&2; exit 1; }
+pick_model_host() {
+  HOST=$("$REPO/dev/remote-run/model-host.sh") || exit 1
+  export REMOTE_RUN_BUILD_HOST=$HOST
+}
 REMOTE_SCRATCH=scripts/20261209_opening_coldread
 # The probe's error texts for a run that no backend answered: an infra error, counted apart from verdict misses.
 INFRA_RE='no light backend answered|no answer from the build host'
@@ -194,14 +199,22 @@ stage() {
   echo "staged $(echo "$ids" | wc -w) sessions on $HOST"
 }
 
-# Removes the gateway credential copy from the build host's scratch home, and checks that it is gone.
+# Removes the gateway credential copy from every listed build host's scratch home, and checks that it is gone. A run
+# stages the copy on the host it picked, and a later run may pick another host once a login lapses, so the copy can sit
+# on any listed host. A host that cannot be checked stops the unstage.
 unstage() {
-  ssh "$HOST" "rm -f '$REMOTE_SCRATCH/home/credentials.yaml'"
-  if ssh "$HOST" "test -e '$REMOTE_SCRATCH/home/credentials.yaml'"; then
-    echo "unstage: the credential copy is still on $HOST" >&2
-    exit 1
-  fi
-  echo "unstage: no credential copy on $HOST"
+  local hosts host status
+  hosts=$(charliebot config get remote_run.hosts)
+  while IFS= read -r host; do
+    ssh -n "$host" "rm -f '$REMOTE_SCRATCH/home/credentials.yaml'"
+    status=0
+    ssh -n "$host" "test -e '$REMOTE_SCRATCH/home/credentials.yaml'" || status=$?
+    case $status in
+      0) echo "unstage: the credential copy is still on $host" >&2; exit 1 ;;
+      1) echo "unstage: no credential copy on $host" ;;
+      *) echo "unstage: cannot check $host (status $status)" >&2; exit 1 ;;
+    esac
+  done <<< "$hosts"
 }
 
 # The probe composes its host next to its own executable, and that directory must hold the agent CLI `charliebot`
@@ -544,15 +557,15 @@ summary() {
 }
 
 case "${1:-}" in
-  pin) pin ;;
-  preflight) preflight ;;
-  stage) stage ;;
-  build) build ;;
-  mutants) mutants ;;
-  code) codes ;;
-  hits) hits ;;
-  judge) shift; judge_alone "$@" ;;
-  accept) shift; accept "$@" ;;
+  pin) pick_model_host; pin ;;
+  preflight) pick_model_host; preflight ;;
+  stage) pick_model_host; stage ;;
+  build) pick_model_host; build ;;
+  mutants) pick_model_host; mutants ;;
+  code) pick_model_host; codes ;;
+  hits) pick_model_host; hits ;;
+  judge) pick_model_host; shift; judge_alone "$@" ;;
+  accept) pick_model_host; shift; accept "$@" ;;
   summary) summary ;;
   unstage) unstage ;;
   *) sed -n '2,20p' "$0" >&2; exit 2 ;;

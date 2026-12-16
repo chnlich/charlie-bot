@@ -63,7 +63,7 @@ remote_run_sweep_hosts() {
     remote_run_sweep "$dry_run" "$tree_retention_days" "$sync_root" "$tree_name"
     if (( dry_run == 0 && make_room == 1 && REMOTE_RUN_MIN_FREE_GIB > 0 )); then
       mode=read-only
-      if [[ "$host" == "${REMOTE_RUN_HOSTS[0]}" ]]; then
+      if [[ "$host" == "$REMOTE_RUN_FIRST_HOST" ]]; then
         mode=delete
       fi
       status=0

@@ -39,7 +39,8 @@ back. A host can take the build when its free space reaches remote_run.min_free_
 listed host removes build directories, least recently used first, to reach that floor; the other hosts only report
 their free space. The host where the run's tree was used last is tried first, then the listed hosts in order.
 Before each command the run sweeps every listed build host's trees unless ENABLE_HOURLY_TREE_SWEEP is 1, which
-leaves the sweep to the hourly handler. ENABLE_BUILD_HOST_FAILOVER=0 limits the command to the first listed host.
+leaves the sweep to the hourly handler. ENABLE_BUILD_HOST_FAILOVER=0 limits the command to the first listed host, or to
+REMOTE_RUN_BUILD_HOST when that names a listed host.
 The sweep removes a tree whose local directory is gone, a tree whose task is closed, and a tree unused for longer
 than the retention age. Immediate removal keeps a tree with an untracked or uncommitted file that exists nowhere
 else in its local directory; a gone directory cannot supply a matching copy. The retention age is 3 days unless

@@ -113,13 +113,13 @@ remote_run_report_skipped() {
   fi
 }
 
-# The hosts a run or a sweep may use, in order, into REMOTE_RUN_CANDIDATES: every listed host, or the first one alone
-# with failover off, so a pinned bench run does not sweep or check the other hosts either.
+# The hosts a run or a sweep may use, in order, into REMOTE_RUN_CANDIDATES: every listed host, or the first host alone
+# (REMOTE_RUN_FIRST_HOST) with failover off, so a pinned bench run does not sweep or check the other hosts either.
 remote_run_candidate_hosts() {
   if (( REMOTE_RUN_FAILOVER )); then
     REMOTE_RUN_CANDIDATES=("${REMOTE_RUN_HOSTS[@]}")
   else
-    REMOTE_RUN_CANDIDATES=("${REMOTE_RUN_HOSTS[0]}")
+    REMOTE_RUN_CANDIDATES=("$REMOTE_RUN_FIRST_HOST")
   fi
 }
 
@@ -192,7 +192,7 @@ remote_run_select_host() {
     if (( REMOTE_RUN_FAILOVER )); then
       remote_run_report_skipped 'no listed build host answered'
     else
-      remote_run_report_skipped 'the first listed build host did not answer, and ENABLE_BUILD_HOST_FAILOVER=0 keeps the run on it'
+      remote_run_report_skipped 'the build host did not answer, and ENABLE_BUILD_HOST_FAILOVER=0 keeps the run on it'
     fi
     exit "$REMOTE_RUN_SKIP_STATUS"
   fi
@@ -223,7 +223,7 @@ remote_run_select_host() {
   for index in "${order[@]}"; do
     host=${answered[index]}
     mode=read-only
-    if [[ $host == "${REMOTE_RUN_HOSTS[0]}" ]]; then
+    if [[ $host == "$REMOTE_RUN_FIRST_HOST" ]]; then
       mode=delete
     fi
     status=0

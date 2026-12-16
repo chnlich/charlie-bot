@@ -86,11 +86,11 @@ remote_run_room_reason() {
   fi
 }
 
-# The dry run's listing: the build directories that a real run would remove on the first listed host, the only host that
+# The dry run's listing: the build directories that a real run would remove on REMOTE_RUN_FIRST_HOST, the only host that
 # a run removes from. Prints the host's lines and its summary, and removes nothing.
 remote_run_dry_run_listing() {
   local status=0
-  remote_run_make_room "${REMOTE_RUN_HOSTS[0]}" dry-run "$REMOTE_RUN_MIN_FREE_GIB" - || status=$?
+  remote_run_make_room "$REMOTE_RUN_FIRST_HOST" dry-run "$REMOTE_RUN_MIN_FREE_GIB" - || status=$?
   if (( status == REMOTE_RUN_TAILSCALE_STATUS )); then
     remote_run_exit_step "$status"
   fi

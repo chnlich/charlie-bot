@@ -16,8 +16,9 @@ const VERDICTS: [(&str, Verdict); 4] = [
   ("unverifiable", Verdict::Unverifiable),
 ];
 
-static BARE_TAG: LazyLock<Regex> =
-  LazyLock::new(|| Regex::new(r"^\[?[FS][1-9][0-9]*\]?$").expect("the bare tag pattern is a valid regex"));
+static BARE_TAG: LazyLock<Regex> = LazyLock::new(|| {
+  Regex::new(r"^\[?[FS][1-9][0-9]*\]?$").expect("the bare tag pattern is a valid regex")
+});
 
 /// One verdict's kind, as its line's first field names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,7 +48,10 @@ pub fn shape_of(line: &str) -> Option<Shape<'_>> {
   if let Some(verdict) = verdict_word(fields[0]) {
     return Some(Shape { verdict: Some(verdict), fields: fields[1..].to_vec() });
   }
-  if fields.len() == 4 && BARE_TAG.is_match(fields[0]) && fork_tag::leading_kind(fields[1]).is_some() {
+  if fields.len() == 4
+    && BARE_TAG.is_match(fields[0])
+    && fork_tag::leading_kind(fields[1]).is_some()
+  {
     return Some(Shape { verdict: None, fields: fields[1..].to_vec() });
   }
   let claim_led: Vec<&str> = line.splitn(3, '|').map(str::trim).collect();

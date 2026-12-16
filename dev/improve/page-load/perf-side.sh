@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One perf serve side, run as a serve trial's command under dev/improve/trial-side.sh.
 #
-#   perf-side.sh [--code-block-transient] [--only-row NAME] <label>
+#   perf-side.sh [--code-block-transient] [--preload-pair] [--only-row NAME] <label>
 #
 # The trial's shared mock home is $IMPROVE_MOCK_HOME, the home that the trial seeds from; `mock-home` comes from PATH.
 # The trial's <server binary>, named to trial-side.sh --serve, chooses the server that the side measures.
@@ -14,6 +14,16 @@
 #                  code_block_transient (dev/improve/perf.md, M4). Both sides of a pair pass it or both omit it. Without
 #                  it the page loads run as they did before the switch existed, and the record is absent.
 #                  The flag and --only-row may come in either order.
+# --preload-pair  measures one repeat row (a NAME ending in -repeat, with --only-row) twice in one run: a preload-on
+#                  leg and a preload-off leg, with the same kit, tree, binary, profile procedure and rep count. The side
+#                  runs a setup dry run before it takes the bench lock (trial-side.sh): a failed dry run exits before
+#                  the lock. The off leg turns navigation preload off in the page, on the harness side only; the served
+#                  code is the same in both legs. Each rep records the service worker shell's storage at navigation
+#                  start, the prime-to-repeat time, the document status and bytes, and whether they reconcile. A rep
+#                  that fails a check withholds the row's value: neither leg gives one; the output names the rep, and
+#                  the side exits 1. The per-rep records and the cache listing go to pageloads-<label>.json. Without the
+#                  switch the output and the behavior stay as they were.
+#                  Usage: perf-side.sh --preload-pair --only-row chat-repeat <label>
 #
 # Without --only-row the side runs every row. The side runs these steps and stops at the first failure:
 #   1. the session directories that the side reads, each under $IMPROVE_MOCK_HOME (SESSION and PREWARM_SESSIONS), then
@@ -42,10 +52,12 @@ die() {
 
 only_row=
 enable_code_block_transient=0
+preload_pair=0
 labels=()
 while (($#)); do
   case $1 in
     --code-block-transient) enable_code_block_transient=1; shift ;;
+    --preload-pair) preload_pair=1; shift ;;
     --only-row) only_row=${2:?--only-row needs a value}; shift 2 ;;
     -*) die 2 "unknown argument: $1" ;;
     *) labels+=("$1"); shift ;;
@@ -60,6 +72,11 @@ LABEL=${labels[0]}
 if [[ -n $only_row ]]; then
   [[ " ${ROW_NAMES[*]} " == *" $only_row "* ]] \
     || die 2 "--only-row $only_row is not a row; the rows are: ${ROW_NAMES[*]}"
+fi
+# The preload pair compares the two legs of one repeat row: it refuses any other row, and a run without --only-row.
+if ((preload_pair)); then
+  [[ $only_row == *-repeat ]] \
+    || die 2 "--preload-pair needs --only-row with a repeat row (chat-repeat, events-repeat or home-repeat)"
 fi
 row_page=${only_row%%-*}
 
@@ -138,6 +155,7 @@ echo "SIDE shaping relay up on port $RELAY_PORT"
 # --only-row it measures every row. Without the switch the call has no switch argument.
 pageloads_args=()
 if ((enable_code_block_transient)); then pageloads_args+=(--code-block-transient); fi
+if ((preload_pair)); then pageloads_args+=(--preload-pair); fi
 [[ -z $only_row ]] || pageloads_args+=(--only-row "$only_row")
 LOAD_STATUS=0
 node "$IMPROVE_KIT_DIR/dev/improve/page-load/pageloads.mjs" "${pageloads_args[@]}" "$LABEL" "$OUT" || LOAD_STATUS=$?

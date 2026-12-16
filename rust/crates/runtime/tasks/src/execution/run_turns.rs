@@ -37,7 +37,6 @@ use charliebot_store::run_records::{
 };
 use charliebot_store::{NodeFacts, RunFacts, StoreError, StoreResult};
 use serde_json::{Map, Value, json};
-use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -57,14 +56,7 @@ impl TaskExecutionAdapter {
     let session_id = meta.id.as_str();
     let run_id = run.id.as_str();
     let run_dir = self.features.store.run_dir(session_id, run_id);
-    let batch_ids = run.input_event_ids.iter().cloned().collect::<HashSet<_>>();
-    let history = self.features.store.load_all_facts_view_sync(session_id)?;
-    let events = history
-      .iter()
-      .filter(|event| event.get("id").and_then(CompactValue::as_str).is_some_and(|id| batch_ids.contains(id)))
-      .cloned()
-      .collect::<Vec<_>>();
-    drop(history);
+    let events = self.features.store.chat_events_by_ids_in_history_order_sync(session_id, &run.input_event_ids)?;
     let provenances = self.dispatch.child_report_provenances(&events).await?;
     let (mut content, uploaded_files) = compose_input_prompt(&self.features, meta, &events, &provenances)?;
     if content.is_empty() {
@@ -219,7 +211,6 @@ impl TaskExecutionAdapter {
     let session_id = meta.id.as_str();
     let run_id = run.id.as_str();
     let task_type = prompts::prompt_task_type(meta.task.as_ref());
-    let history = self.features.store.load_all_facts_view_sync(session_id)?;
     let facts = self.features.store.node_state(session_id)?;
     let continuation = self.run_continuation(meta, run, option, snapshot, &facts, &facts.runs)?;
     let reopened = run.kind == RunKind::Work && reopen::reopened_worker(&self.features, meta, &facts)?;
@@ -233,8 +224,11 @@ impl TaskExecutionAdapter {
         .read_run_sync(session_id, run.review_of_run_id.as_deref().unwrap_or_default())?
         .ok_or_else(|| anyhow!("review run {run_id} names no recorded work Run"))?;
       if continued {
-        self.batch_only_context(meta, run, &history).await?
+        self.batch_only_context(meta, run).await?
       } else {
+        // The review's later messages read the node's whole history: they keep the last occurrence of a repeated id,
+        // which the event-id index (first occurrence) does not give. This is the one whole-history read left here.
+        let history = self.features.store.load_all_facts_view_sync(session_id)?;
         self.build_review_context(session_id, &work_run, run, &history).await?
       }
     } else if let Some(sequence_ref) = &run.sequence_ref {
@@ -258,9 +252,9 @@ impl TaskExecutionAdapter {
     } else if let Some(step_prompt) = launch_prompt {
       self.build_step_context(meta, run, step_prompt, task_type)?
     } else if continued {
-      self.batch_only_context(meta, run, &history).await?
+      self.batch_only_context(meta, run).await?
     } else {
-      self.build_work_context(cfg, meta, run, task_type, &history).await?
+      self.build_work_context(cfg, meta, run, task_type).await?
     };
     let mut prompt = context;
     let reset = continuation
@@ -292,7 +286,6 @@ impl TaskExecutionAdapter {
     if let Some(note) = checkout.as_ref().and_then(|checkout| checkout.note.as_deref()) {
       prompt = format!("{note}\n\n{prompt}");
     }
-    drop(history);
     drop(facts);
     self.persist_launch_text(session_id, run_id, &prompt)?;
 
@@ -717,5 +710,72 @@ fn unresumed_reason(previous: &RunRecord, option: &BackendOption) -> String {
   } else {
     "this task's managed instructions or sources changed since the previous run, so this run starts a fresh native conversation"
       .to_string()
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::prompts::PromptSnapshot;
+  use crate::test_fixtures;
+  use crate::test_support::task_runtime_over;
+  use charliebot_core::config::BackendOption;
+  use charliebot_store::HistoryWork;
+  use serde_json::json;
+
+  #[tokio::test]
+  async fn dispatch_manager_turn_reads_its_batch_from_a_large_history() {
+    let home = tempfile::tempdir().unwrap();
+    let features = test_fixtures::claude_features(&home.path().join("home"), &test_fixtures::claude_config(None));
+    let tasks = task_runtime_over(features);
+    let features = &tasks.features;
+    let meta =
+      test_fixtures::manager_session(features, "dispatch-large-history", "fable", None, "claude-dispatch").await;
+    features
+      .store
+      .append_chat_event(
+        &meta.id,
+        json!({"id":"large-unrelated-history", "type":"assistant", "content":"x".repeat(4 * 1024 * 1024)}),
+      )
+      .await
+      .unwrap();
+    features
+      .store
+      .append_chat_event(&meta.id, json!({"id":"dispatch-input", "type":"user", "content":"Run the queued task"}))
+      .await
+      .unwrap();
+    let scan = features.store.scan_live_facts(&meta.id).unwrap().expect("the history scan completes");
+    assert!(features.store.seal_scanned_facts(&meta.id, &scan).unwrap());
+    features.store.evict_recovery_history(&meta.id);
+
+    let mut run = manager_run_record(&meta.id, "dispatch-large-history-run", "fable", None);
+    run.input_event_ids = vec!["dispatch-input".to_string()];
+    let run_dir = features.store.run_dir(&meta.id, &run.id);
+    std::fs::create_dir_all(run_dir.parent().unwrap()).unwrap();
+    std::fs::write(&run_dir, "the test stops before starting a backend").unwrap();
+    let option = BackendOption {
+      id: "fable".to_string(),
+      label: "Fable".to_string(),
+      model: "claude-fable-5-1".to_string(),
+      prompt_overlay: None,
+      billing: None,
+      backend_type: "cc-claude".to_string(),
+      type_fields: Default::default(),
+      visible: true,
+    };
+    let config = features.config.get().unwrap();
+    let before: HistoryWork = features.store.history_work();
+
+    let error = tasks
+      .adapter
+      .execute_manager_turn(&config, &meta, &run, &option, &PromptSnapshot::default())
+      .await
+      .expect_err("the occupied run path stops the test before it starts a backend");
+
+    assert!(error.to_string().contains("dispatch-large-history-run"), "the failure names its run path: {error:#}");
+    let after = features.store.history_work();
+    assert_eq!(after.file_reads - before.file_reads, 0, "dispatch reads no whole chat log");
+    assert_eq!(after.full_folds - before.full_folds, 0, "dispatch selects from sealed task facts");
+    assert_eq!(after.event_history_views - before.event_history_views, 0, "dispatch creates no whole-history view");
   }
 }

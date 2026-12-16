@@ -519,6 +519,41 @@ async fn restart_after_launch_reattaches_live_process() -> anyhow::Result<()> {
   Ok(())
 }
 
+/// A live run whose record names a `backends.pools` id resumes after a restart and settles on its result. The session
+/// and the run keep the pool id, as runs recorded before their option became a pool do, and the resume takes the member
+/// the pool selects now.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_restart_resumes_a_live_run_recorded_on_a_pool_id() -> anyhow::Result<()> {
+  let guard = ProcessGroupGuard::new();
+  let stack = Stack::start("exit 0").await?;
+  let worker = stack.node_on("worker", None, TaskProfile::Worker, Some(script_run_spec()), ROTATION_POOL_ID).await?;
+  let pool_run =
+    RunRecord { backend: Some(ROTATION_POOL_ID.to_string()), ..queued_run(&worker.id, "run-pool", RunKind::Work) };
+  stack.register(pool_run).await?;
+  stage_raw_result(&stack.store().run_dir(&worker.id, "run-pool"), Duration::from_secs(1))?;
+
+  let mut live = Command::new("/bin/sleep").arg("30").process_group(0).spawn()?;
+  guard.track(live.id());
+  let identity = identity::pin_process_identity(live.id());
+  let pid_start = identity.pid_start.expect("the live process has a stat line");
+  stack.launch(&worker.id, "run-pool", live.id(), &pid_start).await?;
+
+  let log = LogCapture::default();
+  {
+    let _capture = log.install();
+    stack.node_pass(&worker.id).await?;
+  }
+  assert!(!log.text().contains("task_recovery_node_failed"), "{}", log.text());
+  let key = (worker.id.clone(), "run-pool".to_string());
+  settle_until(|| Ok(stack.adapter.resume_follows().contains(&key))).await?;
+  live.kill()?;
+  live.wait()?;
+  settle_until(|| Ok(run_records::terminal_outcome(&stack.run_events(&worker.id)?, "run-pool")?.is_some())).await?;
+  assert_eq!(run_records::terminal_outcome(&stack.run_events(&worker.id)?, "run-pool")?, Some(RunOutcomeKind::Success));
+  Ok(())
+}
+
 /// Acceptance A1(d): a single-model worker whose live run is re-attached and ends on quota reports the model and its
 /// recovery time to its parent. The quota failure is the hook's, recorded before the process ends.
 #[tokio::test]
@@ -2308,6 +2343,111 @@ async fn recovery_does_not_report_a_superseded_failed_review_after_its_retry_suc
   Ok(())
 }
 
+/// The backends of the review replay tests: the worker's implement run and its reviews run on `fake2`.
+fn review_replay_backends() -> (Vec<BackendOption>, Vec<String>) {
+  (vec![script_option("fake", "exit 0"), script_option("fake2", "exit 0")], vec!["fake2".to_string()])
+}
+
+/// A worker whose work run `run-work` finished and whose reviews, one per entry of `outcomes`, a crash left unfollowed:
+/// each review's terminal fact is recorded with no follow-up behind it. Review `index` (from 1) started at `10:{index}`,
+/// so the last review in `reviews` is the newest.
+struct CrashedReviews {
+  stack: Stack,
+  manager: String,
+  worker: String,
+  reviews: Vec<String>,
+}
+
+async fn crashed_reviews(outcomes: &[RunOutcomeKind]) -> anyhow::Result<(SyntheticRepo, CrashedReviews)> {
+  let repo = synthetic_repo_without_push()?;
+  let (options, pool) = review_replay_backends();
+  let stack = Stack::start_with(options, pool).await?;
+  test_access_key(&stack)?;
+  stack.dispatch.set_executor(None);
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_spec(&repo.repo))).await?;
+  let (branch, worktree) = worktree(&repo, &stack, &worker.id, "run-work")?;
+  commit_work(&worktree)?;
+  finished_work_run(&stack, &worker.id, "run-work", &repo, &branch, &worktree, None).await?;
+  let mut reviews = Vec::new();
+  for (index, &outcome) in (1..).zip(outcomes) {
+    let review_id = control_events::stable_run_id(&worker.id, &format!("review:run-work:{index}"));
+    let record = RunRecord {
+      backend: Some("fake2".to_string()),
+      model: Some("fake2-model".to_string()),
+      review_of_run_id: Some("run-work".to_string()),
+      started_at: Some(UtcDateTime::parse(&format!("2026-10-18T10:{index:02}:00Z"))?),
+      repo_path: Some(repo.repo.to_string_lossy().into_owned()),
+      base_branch: Some("main".to_string()),
+      branch_name: Some(branch.clone()),
+      worktree_path: Some(worktree.to_string_lossy().into_owned()),
+      work_commits: Some(0),
+      ..queued_run(&worker.id, &review_id, RunKind::Review)
+    };
+    stack.register(record).await?;
+    stack.record_terminal(&worker.id, &review_id, outcome).await?;
+    reviews.push(review_id);
+  }
+  Ok((repo, CrashedReviews { stack, manager: manager.id, worker: worker.id, reviews }))
+}
+
+/// A restart replays one of several successful reviews of one work run: the newest, which owes the work run's
+/// follow-up. The older reviews are superseded, so the pass neither runs nor counts them. The pass counts two
+/// follow-ups: the work run's and the newest review's.
+#[tokio::test]
+#[ignore = "integration"]
+async fn restart_replays_only_the_newest_of_several_successful_reviews() -> anyhow::Result<()> {
+  let (_repo, crashed) = crashed_reviews(&[RunOutcomeKind::Success; 5]).await?;
+  let (options, pool) = review_replay_backends();
+  let rebooted = Stack::start_on_home(Arc::clone(&crashed.stack.home), options, pool).await?;
+
+  let counters = rebooted.node_pass(&crashed.worker).await?;
+  assert_eq!(counters.followups, 2, "the work run and the newest review replay, and no other review: {counters:?}");
+  Ok(())
+}
+
+/// A restart delivers the newest review's follow-up once. The work run's report reaches the manager on the first pass
+/// and names the review that delivered it, and a second pass delivers nothing more.
+#[tokio::test]
+#[ignore = "integration"]
+async fn restart_delivers_the_newest_review_follow_up_once() -> anyhow::Result<()> {
+  let (_repo, crashed) = crashed_reviews(&[RunOutcomeKind::Success; 5]).await?;
+  let (options, pool) = review_replay_backends();
+  let rebooted = Stack::start_on_home(Arc::clone(&crashed.stack.home), options, pool).await?;
+
+  rebooted.node_pass(&crashed.worker).await?;
+  let reports = child_reports(&rebooted, &crashed.manager)?;
+  assert_eq!(reports.len(), 1, "{reports:?}");
+  let newest = crashed.reviews.last().context("five reviews were recorded")?;
+  let summary = reports[0]["summary"].as_str().context("the report carries its summary")?;
+  assert!(summary.contains(newest.as_str()), "the report names the newest review: {summary}");
+
+  rebooted.node_pass(&crashed.worker).await?;
+  assert_eq!(child_reports(&rebooted, &crashed.manager)?.len(), 1, "a second pass delivers no second report");
+  Ok(())
+}
+
+/// A restart delivers an earlier success whose follow-up a crash interrupted, though a later review failed. The later
+/// review's replay sends no report while that success stands, so the earlier review's replay delivers it, once.
+#[tokio::test]
+#[ignore = "integration"]
+async fn restart_delivers_an_earlier_success_that_a_later_failed_review_does_not_supersede() -> anyhow::Result<()> {
+  let (_repo, crashed) = crashed_reviews(&[RunOutcomeKind::Success, RunOutcomeKind::Failed]).await?;
+  let (options, pool) = review_replay_backends();
+  let rebooted = Stack::start_on_home(Arc::clone(&crashed.stack.home), options, pool).await?;
+
+  rebooted.node_pass(&crashed.worker).await?;
+  let reports = child_reports(&rebooted, &crashed.manager)?;
+  assert_eq!(reports.len(), 1, "{reports:?}");
+  let earlier = crashed.reviews.first().context("two reviews were recorded")?;
+  let summary = reports[0]["summary"].as_str().context("the report carries its summary")?;
+  assert!(summary.contains(earlier.as_str()), "the report names the earlier success: {summary}");
+
+  rebooted.node_pass(&crashed.worker).await?;
+  assert_eq!(child_reports(&rebooted, &crashed.manager)?.len(), 1, "a second pass delivers no second report");
+  Ok(())
+}
+
 #[tokio::test]
 #[ignore = "integration"]
 async fn recovery_reviews_only_the_newest_unreviewed_work_run_on_an_open_task() -> anyhow::Result<()> {
@@ -2481,6 +2621,130 @@ async fn recovery_open_task_landing_unchanged() -> anyhow::Result<()> {
   let landed_ref = format!("landed:origin/main@{}", repo_commit(&repo, &branch)?);
   assert!(reports[0]["result_refs"].as_array().unwrap().iter().any(|value| value == &landed_ref));
   Ok(())
+}
+
+/// A manager and a worker whose work run is finished and whose review passed, with the landing still waiting, on a
+/// server that is not ready: its boot pass defers the landing read. Returns the stack, the manager's and the worker's
+/// ids, the repo and the landed branch.
+async fn worker_landing_before_ready(
+  home: Arc<tempfile::TempDir>,
+) -> anyhow::Result<(Stack, String, String, SyntheticRepo, String)> {
+  let repo = SyntheticRepo::create()?;
+  let options = vec![script_option(BACKEND_ID, "exit 0")];
+  let stack = Stack::start_on_home_before_ready(home, options, vec![BACKEND_ID.to_string()]).await?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_spec(&repo.repo))).await?;
+  stack.dispatch.set_executor(None);
+  let (branch, worktree) = worktree(&repo, &stack, &worker.id, "run-work")?;
+  commit_work(&worktree)?;
+  repo.publish_worktree(&worktree)?;
+  record_landing(&stack, &worker.id, &repo, &branch)?;
+  finished_work_run(&stack, &worker.id, "run-work", &repo, &branch, &worktree, None).await?;
+  review_of(&stack, &worker.id, "review-done", "run-work", RunOutcomeKind::Success, "fake2").await?;
+  Ok((stack, manager.id, worker.id, repo, branch))
+}
+
+/// Polls the manager's child reports until `count` of them arrive, and fails after 30 s.
+async fn wait_for_child_reports(stack: &Stack, manager_id: &str, count: usize) -> anyhow::Result<()> {
+  let deadline = Instant::now() + Duration::from_secs(30);
+  while child_reports(stack, manager_id)?.len() < count {
+    anyhow::ensure!(Instant::now() < deadline, "no {count} child report within 30 s");
+    tokio::time::sleep(Duration::from_millis(20)).await;
+  }
+  Ok(())
+}
+
+/// Asserts that the worker is completed and that the manager holds exactly one report, the landed completion.
+fn assert_one_landed_report(
+  stack: &Stack,
+  manager_id: &str,
+  worker_id: &str,
+  repo: &SyntheticRepo,
+  branch: &str,
+) -> anyhow::Result<()> {
+  assert_eq!(stack.store().task_state(worker_id)?, "completed");
+  let reports = child_reports(stack, manager_id)?;
+  assert_eq!(reports.len(), 1, "one report: {reports:?}");
+  assert_eq!(reports[0]["outcome"], "completed");
+  let landed_ref = format!("landed:origin/main@{}", repo_commit(repo, branch)?);
+  assert!(reports[0]["result_refs"].as_array().unwrap().iter().any(|value| value == &landed_ref));
+  Ok(())
+}
+
+/// A boot pass before the listener is bound reads no GitHub verdict: the landing keeps the worker open, and the
+/// task settles with one report once the server is ready.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_landing_waiting_at_boot_settles_once_after_ready() -> anyhow::Result<()> {
+  let (stack, manager_id, worker_id, repo, branch) =
+    worker_landing_before_ready(Arc::new(tempfile::tempdir()?)).await?;
+
+  recovery::recovery_step(Arc::clone(&stack.adapter)).await?;
+  assert_eq!(stack.store().task_state(&worker_id)?, "open");
+  assert!(child_reports(&stack, &manager_id)?.is_empty(), "the boot pass reports nothing before ready");
+
+  stack.features.services.startup_stop.mark_ready();
+  wait_for_child_reports(&stack, &manager_id, 1).await?;
+  tokio::time::sleep(Duration::from_millis(200)).await;
+  assert_one_landed_report(&stack, &manager_id, &worker_id, &repo, &branch)
+}
+
+/// A server that restarts before its landing verdict settles loses nothing: the next boot defers the same read, and
+/// the task still settles with exactly one report.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_restart_before_ready_still_settles_the_landing_once() -> anyhow::Result<()> {
+  let home = Arc::new(tempfile::tempdir()?);
+  let (first, manager_id, worker_id, repo, branch) = worker_landing_before_ready(Arc::clone(&home)).await?;
+  recovery::recovery_step(Arc::clone(&first.adapter)).await?;
+  // The first server dies before it is ready, so its deferred read never runs.
+  drop(first);
+
+  let options = vec![script_option(BACKEND_ID, "exit 0")];
+  let second = Stack::start_on_home_before_ready(home, options, vec![BACKEND_ID.to_string()]).await?;
+  recovery::recovery_step(Arc::clone(&second.adapter)).await?;
+  assert_eq!(second.store().task_state(&worker_id)?, "open");
+  assert!(child_reports(&second, &manager_id)?.is_empty());
+
+  second.features.services.startup_stop.mark_ready();
+  wait_for_child_reports(&second, &manager_id, 1).await?;
+  tokio::time::sleep(Duration::from_millis(200)).await;
+  assert_one_landed_report(&second, &manager_id, &worker_id, &repo, &branch)
+}
+
+/// A review that ended while the server was down drains at boot from its raw log. Its landing read waits for readiness
+/// like a replayed one, so the boot pass settles nothing and the ready server settles the landing once.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_drained_review_landing_waits_for_ready() -> anyhow::Result<()> {
+  let repo = SyntheticRepo::create()?;
+  let options = vec![script_option(BACKEND_ID, "exit 0")];
+  let stack =
+    Stack::start_on_home_before_ready(Arc::new(tempfile::tempdir()?), options, vec![BACKEND_ID.to_string()]).await?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_spec(&repo.repo))).await?;
+  stack.dispatch.set_executor(None);
+  let (branch, worktree) = worktree(&repo, &stack, &worker.id, "run-work")?;
+  commit_work(&worktree)?;
+  repo.publish_worktree(&worktree)?;
+  record_landing(&stack, &worker.id, &repo, &branch)?;
+  finished_work_run(&stack, &worker.id, "run-work", &repo, &branch, &worktree, None).await?;
+  let review = RunRecord {
+    review_of_run_id: Some("run-work".to_string()),
+    ..queued_run(&worker.id, "review-drained", RunKind::Review)
+  };
+  stack.register(review).await?;
+  stack.launch(&worker.id, "review-drained", 424_901, "1-424000").await?;
+  stage_raw_result(&stack.store().run_dir(&worker.id, "review-drained"), Duration::from_secs(3600))?;
+
+  recovery::recovery_step(Arc::clone(&stack.adapter)).await?;
+  assert_eq!(stack.store().task_state(&worker.id)?, "open");
+  assert!(child_reports(&stack, &manager.id)?.is_empty(), "the boot pass reports nothing before ready");
+
+  stack.features.services.startup_stop.mark_ready();
+  wait_for_child_reports(&stack, &manager.id, 1).await?;
+  tokio::time::sleep(Duration::from_millis(200)).await;
+  assert_one_landed_report(&stack, &manager.id, &worker.id, &repo, &branch)
 }
 
 #[tokio::test]

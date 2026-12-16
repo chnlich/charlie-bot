@@ -49,7 +49,8 @@ mod tests {
     let mut registry = RuntimeHooks::new();
     registry.install_package("features.usage", register).expect("the package registers");
     assert_eq!(registry.routers().len(), 2);
-    let globals = registry.template_globals().map(|(name, global)| (name, global.scope)).collect::<Vec<_>>();
+    let globals =
+      registry.template_globals().map(|(name, global)| (name, global.scope)).collect::<Vec<_>>();
     assert_eq!(globals, [("ext_usage_initial", TemplateGlobalScope::Live)]);
     let services = registry.services_in(Phase::Ready);
     assert_eq!(services.iter().map(|service| service.name()).collect::<Vec<_>>(), ["ext_usage"]);
@@ -57,6 +58,9 @@ mod tests {
     let cards = registry.home_cards();
     assert_eq!(cards.len(), 1);
     assert_eq!(cards[0].url, "/token-usage");
-    assert_eq!(registry.startup_checks().map(|(name, _)| name).collect::<Vec<_>>(), ["backend_ids"]);
+    assert_eq!(
+      registry.startup_checks().map(|(name, _)| name).collect::<Vec<_>>(),
+      ["backend_ids"]
+    );
   }
 }

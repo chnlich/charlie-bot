@@ -73,4 +73,43 @@ mod tests {
     let directory = tempfile::tempdir().expect("a temporary directory");
     assert!(run_events(&directory.path().join(RUN_EVENTS_NAME)).unwrap().is_empty());
   }
+
+  /// A launch that exits 1 with no error of its own: its stderr opens with progress lines longer than the hint's
+  /// window, and the failure is the last line before the launch's exit line. The record names that failure.
+  #[tokio::test]
+  async fn a_run_that_exits_nonzero_records_the_failure_printed_last_in_stderr() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let progress: String = (1..=12)
+      .map(|index| format!("inflight-files: dropped worktree /work/line-{index} (branch code-health/void-tags)\n"))
+      .collect();
+    let failure = "improve runner: the round stops before any build: free space on /work/target-cache \
+                   is 61214MiB, below the floor of 64790MiB, after every cache that may be trimmed is removed";
+    let exit_line = "improve launch: exited 1 during the round end";
+    std::fs::write(directory.path().join(STDERR_LOG_NAME), format!("{progress}{failure}\n{exit_line}\n"))
+      .expect("the stderr log is writable");
+    let error = worker_error_text(directory.path(), "", 1)
+      .await
+      .expect("the run record reads its stderr")
+      .expect("a non-zero exit records its failure");
+    assert!(error.contains(failure), "the record lost the failure: {error}");
+    assert!(error.ends_with(exit_line), "the record does not end at the exit line: {error}");
+  }
+
+  /// A failure line longer than the hint's window, followed by the launch's exit line: the window ends inside the
+  /// failure line, and the record keeps that line's end rather than dropping the line for being cut.
+  #[tokio::test]
+  async fn a_run_that_exits_nonzero_keeps_the_end_of_a_failure_line_longer_than_the_window() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let failure =
+      format!("improve runner: the round stops before any build: {}, below the floor of 64790MiB", "x".repeat(600));
+    let exit_line = "improve launch: exited 1 during the round end";
+    std::fs::write(directory.path().join(STDERR_LOG_NAME), format!("{failure}\n{exit_line}\n"))
+      .expect("the stderr log is writable");
+    let error = worker_error_text(directory.path(), "", 1)
+      .await
+      .expect("the run record reads its stderr")
+      .expect("a non-zero exit records its failure");
+    assert!(error.contains("below the floor of 64790MiB"), "the record lost the failure: {error}");
+    assert!(error.ends_with(exit_line), "the record does not end at the exit line: {error}");
+  }
 }

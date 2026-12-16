@@ -93,7 +93,10 @@ A spec for a kind of work listed under Requester Words in `charliebot delegate -
 ### Worktree retention and recovery
 
 - Cancelled and failed delegation worktrees keep their environments. At server start, failed worktrees move to `worktrees/.trash` after seven days.
-- `charliebot gc-trash --yes` purges `worktrees/.trash`. `charliebot disk-sweep list` shows each disk-sweep candidate with its action and removes nothing.
+- A completed task removes its worktree unless the task sets `keep_worktree` (`cleanup_worktree_if_delivered` in `rust/crates/runtime/tasks/src/execution.rs`).
+- The `task_worktrees` class of `disk_sweep` removes a closed task's worktree after a grace period, when the `disk_sweep` section of the host config enables the class.
+- `charliebot gc-trash --yes` empties only `worktrees/.trash`. `charliebot disk-sweep list` shows each disk-sweep candidate with its action and removes nothing.
+- Any disk cleanup keeps every path that a live process uses, every listening socket with its parent directories, and every path that the host config, a cron file, a pending trigger, a systemd unit or a crontab names.
 - `refs/stash` is shared by the worktrees of one repository. Restore pre-fix code with `git show <base>:<path>` or a scratch worktree. Recover displaced work by its stash hash, not with a bare `git stash pop`.
 
 ---
@@ -111,6 +114,7 @@ A spec for a kind of work listed under Requester Words in `charliebot delegate -
   - On the next boot, reattach live runs and drain dead runs. Set a drained run's `ended_at` to its raw log's last write.
   - A reattached or drained run ends the way its first launch would end.
   - Exclude backends registered with `restart_reattach=False` and improve-loop controllers from restart reattachment.
+  - Before a host reboot, record the live runs. After the boot, report the interrupted runs and check which of them to resume.
 - For CLC run end conditions, resuming an errored session, context reset, landing a CLC change, or running its reviewer, read the charlie-code `README.md`.
 
 ### Long-running remote commands and triggers
@@ -228,9 +232,9 @@ The web terminal keeps tmux mouse mode on. tmux-side selection preserves logical
 
 ## Repo-to-Host Content Split
 
-- The ownership cut comes first. A repository whose only user is the user (charlie-bot) keeps its agent machinery in that repository. A repository with other users keeps none there: the machinery lives in the profile home (`$CHARLIEBOT_HOME`), and host files point into the repository.
+- The ownership cut comes first. A repository whose only user is the instance's user keeps its agent machinery in that repository. A repository with other users keeps none there: the machinery lives in the profile home (`$CHARLIEBOT_HOME`), and host files point into the repository.
 - The agent machinery of a repository is everything that equips an agent to work on it: procedures and scripts (improve kits, round scripts, landing rules); the hosts where agents build and test, and the notices about those hosts' resources; CharlieBot configuration keys and profile paths.
-- The host rules name the repositories whose only user is the user, in the Action approval boundaries entry of `$CHARLIEBOT_HOME/memory/entries/workflow/`. A repository the host rules do not name has other users. Read the host rules before placing agent machinery in a repository.
+- The instance's own rules name the repositories whose only user is the instance's user. A repository the instance's own rules do not name has other users. Read the instance's own rules before placing agent machinery in a repository.
 - Before publishing host content to a repository with other users, scan it for personal absolute paths and usernames, internal infrastructure names, and session-derived material that identifies a real person.
 - In a repository whose only user is the user, the repo-to-host invariant cuts by evolution. Evolving bodies stay in the repo behind pointers, while non-evolving entry skeletons (name, cron, timezone, prompt_file) may be seeded once into host files.
 - Seeding runs on each server start. It writes each default cron entry whose host file is missing and leaves every existing host file unchanged. A default entry whose step backend ids the host config does not hold is skipped with one `cron_default_task_skipped_missing_backend` warning; a later start seeds it once the host config holds those ids. The server would refuse such a cron file at every start, so the seed never writes one.

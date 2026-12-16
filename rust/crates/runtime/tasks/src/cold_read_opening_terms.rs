@@ -425,10 +425,17 @@ pub fn select(
     .into_iter()
     .map(|(start, end)| Term { text: masked[start..end].to_string(), start })
     .collect();
+  // A marked term decides the words it spans, glossed or not: a Latin phrase that overlaps one is no candidate, and the
+  // marked loop below judges the term. The phrases are not split at the term, so no run gains a candidate it did not have.
+  let marked_spans: Vec<(usize, usize)> = marked
+    .iter()
+    .flat_map(|term| whole_word_hits(&masked, term).into_iter().map(move |start| (start, start + term.len())))
+    .collect();
   let mut candidates = first_per_text(latin);
   candidates.retain(|term| {
     let agent_work = vocabulary.agent_work_terms.iter().any(|listed| listed.eq_ignore_ascii_case(&term.text));
-    !agent_work && !exempt.contains(&term.text) && !glossed_at(visible, term.start + term.text.len())
+    let marked_word = marked_spans.iter().any(|&(start, end)| term.start < end && start < term.start + term.text.len());
+    !agent_work && !marked_word && !exempt.contains(&term.text) && !glossed_at(visible, term.start + term.text.len())
   });
   // A candidate text is decided by its first candidate occurrence, so every occurrence of one text gets one decision.
   let mut first_starts: HashMap<String, usize> = HashMap::new();

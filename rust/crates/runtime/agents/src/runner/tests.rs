@@ -5,6 +5,7 @@ use charliebot_shell_harness::write_executable;
 use serde_json::json;
 
 mod gated_final_stdout;
+mod midturn_stdin;
 #[path = "tests/runner_silence_tests.rs"]
 mod silence;
 

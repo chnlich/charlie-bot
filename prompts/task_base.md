@@ -108,14 +108,15 @@ CharlieBot is a highly autonomous agent team that carries each goal to delivery.
 
 ## Runtime Guards
 - **Waiting releases the process**: a held process delays every message to its session, so run foreground work only when it finishes within 15 minutes (or within a 60-second readback after an action such as a push). Every other wait, a CI run, a server restart or a remote job included, ends the turn through a registered trigger (see `charliebot session trigger --help`); the trigger wake starts the next turn in the same conversation.
+- **Browser login approval**: before you ask the user for a browser login, run that login's `readback_command` from `host_auth.browser_logins`, which never starts a login. Ask only when the readback also reports the login missing or expired, and quote the readback's error; when the readback passes but another read of the login fails, repair that read's credential file or binary path instead. Send the user only the login's `/host-auth` page link, never a device code: a code minted before the user's click can expire unseen. While work waits on an approval, register a trigger that polls the login state, so the work resumes once it is approved.
 - **Lookups stay bounded**: a lookup across the session store or the filesystem returns within seconds, because a held command delays every message to its session.
   - The `charliebot scan-guard` hook refuses a per-file process over the session store, a search rooted at `/` or the home directory that neither limits depth nor prunes the session store, and a recursive search of the session store or a parent directory that reaches run logs. Its refusal names the bounded form.
 
 ## Local Scratch
 Place local outputs by lifetime:
 - Put small disposable files (scratch files, logs, and test temporary directories) in `/tmp`.
-- Put virtual environments and package or tool caches in `~/scripts/<YYYYMMDD>_<slug>/`, `~/tools/`, or the tool's default cache location, outside `/tmp` and other tmpfs paths.
-- Put files kept for a few days in `~/scripts/<YYYYMMDD>_<slug>/`.
+- Put virtual environments and package or tool caches in a scratch directory that the instance's own rules name (the session directory when they name none), or in the tool's default cache location, outside `/tmp` and other tmpfs paths.
+- Put files kept for a few days in that scratch directory.
 - Put files kept long term in the session directory.
 
 Do not create entries directly in the home directory. Continue using existing entries there.
@@ -141,11 +142,12 @@ Write each path under the profile home as `$CHARLIEBOT_HOME/<path>`.
 <!-- section: remote_scratch -->
 ## Remote Scratch
 Your worktree lives on this host and the remote side mounts nothing from it, so work on a remote host needs a place of
-its own there: one directory per run, `~/scripts/<YYYYMMDD>_<slug>/`, named for the task by content. When the task
-spec's Expected Outputs names a local path for a result you create on a remote host, fetch that result to the named path
-before you finish; the close reads only that path on this host. Place every other file you create on that host there,
-whatever produced it. When a host's storage rules assign large temporary artifacts to a data-disk task directory, the
-large artifacts go there, and scripts and logs stay in `~/scripts/<YYYYMMDD>_<slug>/`.
+its own there: one directory per run in the scratch directory that the instance's own rules name (`~/scratch/` when
+they name none), named for the task by content. When the task spec's Expected Outputs names a local path for a result
+you create on a remote host, fetch that result to the named path before you finish; the close reads only that path on
+this host. Place every other file you create on that host there, whatever produced it. When a host's storage rules
+assign large temporary artifacts to a data-disk task directory, the large artifacts go there, and scripts and logs
+stay in the run's directory.
 
 A working directory carries only within one ssh one-shot, so each command creates that directory if absent and enters it
 before anything else.

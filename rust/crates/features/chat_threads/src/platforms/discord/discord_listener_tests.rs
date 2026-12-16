@@ -1104,3 +1104,32 @@ fn the_discord_platform_name_is_a_thread_platform_key() {
   // The platform name is a thread-platform key.
   assert!(event_types::THREAD_PLATFORM_KEYS.contains(&DISCORD.name));
 }
+
+#[tokio::test]
+async fn a_reopened_session_with_no_discord_place_reads_no_credential() {
+  // No bot token is configured, and the session listens to no Discord place: the reopen has nothing to catch up.
+  let home = Home::new(false).await;
+  let plain = home.plain_session("plain-reopened").await.id;
+
+  <crate::platforms::discord::driver::DiscordDriver as crate::driver::ChannelDriver>::session_reopened(
+    Arc::clone(&home.handles),
+    &plain,
+  )
+  .await
+  .expect("a session with no Discord place does not need the bot token");
+  assert!(home.fake().calls.is_empty(), "the reopen makes no Discord request for it");
+}
+
+#[tokio::test]
+async fn a_reopened_session_with_a_discord_place_fails_loudly_without_a_token() {
+  let home = Home::new(false).await;
+  let sid = discord_session(&home).await;
+
+  let error = <crate::platforms::discord::driver::DiscordDriver as crate::driver::ChannelDriver>::session_reopened(
+    Arc::clone(&home.handles),
+    &sid,
+  )
+  .await
+  .expect_err("a session that listens to a Discord place cannot catch up without the bot token");
+  assert!(error.to_string().contains("bot_token"), "the error names the missing token: {error}");
+}

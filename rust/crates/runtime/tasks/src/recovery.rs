@@ -45,6 +45,7 @@ use crate::execution::{ReviewSpawnOutcome, TaskExecutionAdapter, is_out_of_space
 use crate::master_queue::SessionCallbacks;
 use crate::master_run::{self, TurnCancelled, TurnLetGo};
 use crate::master_state::{MasterResumeRecord, MasterResumeRequest, ResumeLiveness, TaskRunBinding, TaskSpawnCallback};
+use crate::review_supersession::review_superseded;
 use crate::spawner_prompt;
 
 pub use crate::execution::{RUN_END_LANDING_RETRY_INTERVAL, closed_task_stop_request_id};
@@ -223,7 +224,9 @@ pub fn recovery_step(adapter: Arc<TaskExecutionAdapter>) -> BoxFuture<'static, a
     #[cfg(debug_assertions)]
     wait_test_recovery_gate(&features).await?;
     let started = Instant::now();
-    match reconcile_task_tree(&features, &adapter).await {
+    let outcome = reconcile_task_tree(&features, &adapter).await;
+    crate::deferred_landing::spawn_drain(Arc::clone(&adapter));
+    match outcome {
       Ok(counters) if !features.services.startup_stop.is_cancelled() => {
         tracing::info!(
           target: "charliebot_tasks",
@@ -1183,7 +1186,9 @@ async fn replay_followups_with_records(
         // generic failure entry, never the next-backend retry.
         match outcome {
           RunOutcomeKind::Success => {
+            let follow_up_started = Instant::now();
             completion.after_run_finished(session_id, &run.id).await?;
+            log_slow_recovery_step(session_id, "after_run_finished", follow_up_started);
             adapter.after_cold_read_run(&meta, run, outcome.as_str()).await?;
           }
           RunOutcomeKind::Failed => {
@@ -1196,7 +1201,10 @@ async fn replay_followups_with_records(
         continue;
       }
       if outcome == RunOutcomeKind::Success {
+        // The delivery can wait for the parent turn that it launches, so that wait is logged by this step's name.
+        let follow_up_started = Instant::now();
         completion.after_run_finished(session_id, &run.id).await?;
+        log_slow_recovery_step(session_id, "after_run_finished", follow_up_started);
         if meta.task.is_some()
           && spawner_prompt::reviewer_run_follows(meta.task.as_ref())
           && run.repo_path.is_some()
@@ -1220,6 +1228,10 @@ async fn replay_followups_with_records(
       }
       adapter.after_worker_run(&meta, run, outcome.as_str()).await?;
     } else if run.kind == RunKind::Review {
+      // A superseded review owes no follow-up, so the pass neither runs nor counts it.
+      if review_superseded(run, run_records, |id| task_facts.terminal_run_outcome(id))? {
+        continue;
+      }
       counters.followups += 1;
       let failover_retry_id = TaskExecutionAdapter::failover_retry_id(session_id, &run.id);
       if run_records.iter().any(|candidate| {

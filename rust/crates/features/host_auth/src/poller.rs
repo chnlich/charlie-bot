@@ -812,6 +812,8 @@ mod tests {
         "BatchMode=yes",
         "-o",
         "ConnectTimeout=10",
+        "-o",
+        "UpdateHostKeys=no",
         "-n",
         "synthetic-box",
         "true"

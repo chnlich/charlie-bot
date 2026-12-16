@@ -19,7 +19,8 @@ use crate::check_history;
 /// The reason the page at `page` may not go out yet, or `None` when it may. The reads of a page live in the session
 /// whose directory holds the page, so a page outside every session has none.
 pub fn hold(store: Option<&Store>, home: &Path, page: &Path) -> anyhow::Result<Option<String>> {
-  let page = fs::canonicalize(page).with_context(|| format!("could not resolve {}", page.display()))?;
+  let page =
+    fs::canonicalize(page).with_context(|| format!("could not resolve {}", page.display()))?;
   let Some(session_id) = page_read::owning_session(home, &page)? else {
     return Ok(None);
   };
@@ -62,7 +63,11 @@ fn held_codes(events: &[Value], page: &Path) -> anyhow::Result<Option<Vec<String
 /// and its backend and answer stand for its read.
 fn distinct_reads<'a>(events: &'a [Value], page: &Path) -> Vec<&'a Value> {
   let mut seen = HashSet::new();
-  events.iter().filter(|event| is_read_of(event, page)).filter(|event| seen.insert(read_identity(event))).collect()
+  events
+    .iter()
+    .filter(|event| is_read_of(event, page))
+    .filter(|event| seen.insert(read_identity(event)))
+    .collect()
 }
 
 /// The fields that name one read: its read id, its backend and its answer.
@@ -135,15 +140,20 @@ mod tests {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let page = page_file(dir.path(), "plan_a.html");
     let replayed = [read_of(&page, "run-1", &["F12"]), read_of(&page, "run-1", &["F12"])];
-    assert_eq!(held_codes(&replayed, &page).expect("the held codes"), Some(vec!["F12".to_string()]));
+    assert_eq!(
+      held_codes(&replayed, &page).expect("the held codes"),
+      Some(vec!["F12".to_string()])
+    );
   }
 
   #[test]
   fn a_second_run_with_the_same_answer_is_a_second_read() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let page = page_file(dir.path(), "plan_a.html");
-    let same =
-      [read_by(&page, "run-1", "the same answer", &["F12"]), read_by(&page, "run-2", "the same answer", &["F12"])];
+    let same = [
+      read_by(&page, "run-1", "the same answer", &["F12"]),
+      read_by(&page, "run-2", "the same answer", &["F12"]),
+    ];
     assert_eq!(held_codes(&same, &page).expect("the held codes"), None);
   }
 
@@ -175,7 +185,10 @@ mod tests {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let page = page_file(dir.path(), "plan_a.html");
     let other = page_file(dir.path(), "plan_b.html");
-    assert_eq!(held_codes(&[read_of(&other, "run-1", &["F12"])], &page).expect("the held codes"), None);
+    assert_eq!(
+      held_codes(&[read_of(&other, "run-1", &["F12"])], &page).expect("the held codes"),
+      None
+    );
   }
 
   #[test]

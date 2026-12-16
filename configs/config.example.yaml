@@ -244,7 +244,8 @@ voice:
   languages: []
   # One entry per protocol, keyed by its name (gemini, muse). An entry gives the label the page shows, the model and
   # WebSocket endpoint the session opens, and the credentials.yaml value it reads, written section.field. A protocol
-  # with no entry is listed unavailable and fails with its key named. Every field is required.
+  # with no entry is not listed in the page's voice menu, and a choice that names it fails with its key named. Every
+  # field is required.
   backends:
     gemini:
       label: Gemini 3.5 Transcribe Live

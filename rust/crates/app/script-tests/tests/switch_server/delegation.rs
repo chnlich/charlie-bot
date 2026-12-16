@@ -11,8 +11,9 @@ use charliebot_shell_harness::{self as harness, Run, Sandbox};
 use serde_json::{Value, json};
 
 use super::world::{
-  DELEGATION_WAIT, EXPIRING_WAIT_S, World, fake_charliebot, replace_charliebot, repo_switch,
-  step_target_sha, write_behavior,
+  DELEGATION_WAIT, EXPIRING_WAIT_S, PROBE_CANCEL_WAIT, PROBE_WAIT, UNANSWERED_ALWAYS, World,
+  fake_charliebot, leftover_warning, replace_charliebot, repo_switch, step_target_sha,
+  write_behavior,
 };
 
 const DELEGATE: &str = "POST /api/internal/delegate";
@@ -163,9 +164,11 @@ fn test_delegation_keeps_the_worktree_and_branch_when_a_failover_run_starts_befo
 #[test]
 #[ignore = "integration"]
 fn test_delegation_removes_nothing_when_the_live_run_state_cannot_be_read() {
-  // The removal's read of the session's runs fails after the clear pass. The check stops with that error, and the
-  // worktree and its branch stay in place, because no removal may follow a read that did not answer.
-  let world = World::new();
+  // The removal's read of the session's runs fails after the clear pass. The removal is retried within the cleanup's
+  // wait, then left over and named: the check keeps its verdict. The worktree and its branch stay in place, because no
+  // removal may follow a read that did not answer.
+  let mut world = World::new();
+  world.expire_wait(PROBE_CANCEL_WAIT);
 
   let (run, calls) = world.delegation_check(&[
     ("task_state", json!("success")),
@@ -179,11 +182,16 @@ fn test_delegation_removes_nothing_when_the_live_run_state_cannot_be_read() {
     .join("worktrees/task-switch-check")
     .canonicalize()
     .expect("the worktree left in place");
-  assert_eq!(run.code, 1, "{}", run.describe());
+  assert_eq!(run.code, 0, "{}", run.describe());
   assert!(
     run.stdout.contains(
       "delegation: listing the runs answered 500 before the removal; removed nothing session=delegation-child"
     ),
+    "{}",
+    run.describe()
+  );
+  assert!(
+    run.stdout.contains(&leftover_warning("stop and worktree removal", "delegation-child")),
     "{}",
     run.describe()
   );
@@ -205,8 +213,10 @@ fn test_delegation_removes_nothing_when_the_live_run_state_cannot_be_read() {
 #[ignore = "integration"]
 fn test_delegation_removes_nothing_when_the_live_run_state_is_not_a_runs_page() {
   // The removal's read answers 200 with a body that is not a runs page. The check cannot tell whether a run is live,
-  // so it stops with that error and leaves the worktree and its branch in place.
-  let world = World::new();
+  // so the removal is retried within the cleanup's wait, then left over and named, and the worktree and its branch stay
+  // in place.
+  let mut world = World::new();
+  world.expire_wait(PROBE_CANCEL_WAIT);
 
   let (run, calls) = world.delegation_check(&[
     ("task_state", json!("success")),
@@ -220,11 +230,16 @@ fn test_delegation_removes_nothing_when_the_live_run_state_is_not_a_runs_page() 
     .join("worktrees/task-switch-check")
     .canonicalize()
     .expect("the worktree left in place");
-  assert_eq!(run.code, 1, "{}", run.describe());
+  assert_eq!(run.code, 0, "{}", run.describe());
   assert!(
     run
       .stdout
       .contains("delegation: could not read the runs' states before the removal; removed nothing"),
+    "{}",
+    run.describe()
+  );
+  assert!(
+    run.stdout.contains(&leftover_warning("stop and worktree removal", "delegation-child")),
     "{}",
     run.describe()
   );
@@ -989,6 +1004,180 @@ fn test_switch_switches_back_when_the_probe_run_fails_on_the_server_side() {
     "{}",
     world.report(&run)
   );
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_delegation_retries_an_archive_that_gets_no_answer_once_and_passes() {
+  // A server busy after boot leaves the archive's first request unanswered. The retry answers, so the check passes
+  // and leaves no worktree or branch.
+  let world = World::new();
+  let (run, calls) = world.delegation_check(&[
+    ("task_state", json!("success")),
+    ("worktree", json!("created")),
+    ("first_command", json!("ok")),
+    ("unanswered_route", json!("archive")),
+    ("unanswered_count", json!(1)),
+  ]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert_eq!(calls.iter().filter(|call| **call == DELEGATION_ARCHIVE).count(), 2, "{calls:?}");
+  assert!(
+    run.stdout.contains("delegation: archived session=delegation-session"),
+    "{}",
+    run.describe()
+  );
+  assert!(!run.stdout.contains("WARNING"), "{}", run.describe());
+  assert!(task_left_behind(&world).is_empty(), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_delegation_passes_with_a_warning_when_the_archive_never_gets_an_answer() {
+  // The archive gets no answer for the whole cleanup wait. The run passed, so the check passes. The worktree and branch
+  // are removed before the archive, and the warning names the archive command for the session left over.
+  let mut world = World::new();
+  world.expire_wait(PROBE_CANCEL_WAIT);
+  let (run, calls) = world.delegation_check(&[
+    ("task_state", json!("success")),
+    ("worktree", json!("created")),
+    ("first_command", json!("ok")),
+    ("unanswered_route", json!("archive")),
+    ("unanswered_count", json!(UNANSWERED_ALWAYS)),
+  ]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(calls.iter().filter(|call| **call == DELEGATION_ARCHIVE).count() >= 2, "{calls:?}");
+  assert!(
+    run.stdout.contains(&leftover_warning("archive", "delegation-session")),
+    "{}",
+    run.describe()
+  );
+  assert!(task_left_behind(&world).is_empty(), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_delegation_retries_the_delegate_request_that_gets_no_answer_once_and_passes() {
+  // A server busy after boot leaves the delegate's first request unanswered. The retry starts the run, so the check
+  // passes.
+  let world = World::new();
+  let (run, calls) = world.delegation_check(&[
+    ("task_state", json!("success")),
+    ("worktree", json!("created")),
+    ("first_command", json!("ok")),
+    ("unanswered_route", json!("delegate")),
+    ("unanswered_count", json!(1)),
+  ]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert_eq!(calls.iter().filter(|call| **call == DELEGATE).count(), 2, "{calls:?}");
+  assert!(run.stdout.contains("POST /api/internal/delegate got no answer"), "{}", run.describe());
+  assert_eq!(calls.last(), Some(&DELEGATION_ARCHIVE.to_string()), "{calls:?}");
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_delegation_fails_when_the_delegate_never_gets_an_answer() {
+  // The delegate gets no answer for the whole check wait, so the run never starts. The check fails, and its session is
+  // still archived.
+  let mut world = World::new();
+  world.expire_wait(DELEGATION_WAIT);
+  let (run, calls) = world.delegation_check(&[
+    ("unanswered_route", json!("delegate")),
+    ("unanswered_count", json!(UNANSWERED_ALWAYS)),
+  ]);
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(
+    run.stdout.contains("step delegate failed: the run did not start within 5s"),
+    "{}",
+    run.describe()
+  );
+  assert!(calls.iter().filter(|call| **call == DELEGATE).count() >= 2, "{calls:?}");
+  assert_eq!(calls.last(), Some(&DELEGATION_ARCHIVE.to_string()), "{calls:?}");
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_switch_completes_and_names_the_archives_left_over_when_they_never_answer() {
+  // Both checks pass, and both archives get no answer for the whole cleanup wait. The switch keeps the new release, and
+  // its final line names both sessions left over.
+  let mut world = World::new();
+  world.expire_wait(PROBE_CANCEL_WAIT);
+  let run = switch_to_new_release(
+    &mut world,
+    &[("unanswered_route", json!("archive")), ("unanswered_count", json!(UNANSWERED_ALWAYS))],
+  );
+  assert_eq!(run.code, 0, "{}", world.report(&run));
+  assert!(run.stdout.contains("SWITCH COMPLETE"), "{}", world.report(&run));
+  assert!(
+    run
+      .stdout
+      .contains("check cleanup left over: probe-session (archive); delegation-session (archive)"),
+    "{}",
+    world.report(&run)
+  );
+  assert!(
+    run.stdout.contains(&leftover_warning("archive", "probe-session")),
+    "{}",
+    world.report(&run)
+  );
+  assert!(
+    run.stdout.contains(&leftover_warning("archive", "delegation-session")),
+    "{}",
+    world.report(&run)
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_switch_completes_with_no_leftover_when_an_archive_is_retried_once() {
+  // One unanswered archive is retried, so the switch keeps the new release and names no leftover.
+  let mut world = World::new();
+  let run = switch_to_new_release(
+    &mut world,
+    &[("unanswered_route", json!("archive")), ("unanswered_count", json!(1))],
+  );
+  assert_eq!(run.code, 0, "{}", world.report(&run));
+  assert!(run.stdout.contains("SWITCH COMPLETE"), "{}", world.report(&run));
+  assert!(run.stdout.contains("check cleanup left over: none"), "{}", world.report(&run));
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_switch_switches_back_when_the_probe_session_is_never_created() {
+  // The probe's create gets no answer for the whole probe wait, so the probe fails before any run. That is a real
+  // failure, and the switch switches back.
+  let mut world = World::new();
+  world.expire_wait(PROBE_WAIT);
+  let run = switch_to_new_release(
+    &mut world,
+    &[("unanswered_route", json!("create")), ("unanswered_count", json!(UNANSWERED_ALWAYS))],
+  );
+  assert_eq!(run.code, 2, "{}", world.report(&run));
+  assert!(
+    world.report(&run).contains("switch back: the probe turn failed"),
+    "{}",
+    world.report(&run)
+  );
+  world.assert_untouched();
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_switch_switches_back_when_the_delegate_never_gets_an_answer() {
+  // The delegate gets no answer for the whole delegation wait, so the run never starts. That is a real failure, and
+  // the switch switches back.
+  let mut world = World::new();
+  world.expire_wait(DELEGATION_WAIT);
+  let run = switch_to_new_release(
+    &mut world,
+    &[("unanswered_route", json!("delegate")), ("unanswered_count", json!(UNANSWERED_ALWAYS))],
+  );
+  assert_eq!(run.code, 2, "{}", world.report(&run));
+  assert!(
+    world.report(&run).contains("switch back: the delegation check failed"),
+    "{}",
+    world.report(&run)
+  );
+  world.assert_untouched();
 }
 
 #[test]

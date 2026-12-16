@@ -380,17 +380,14 @@ where
   };
   let artifact = format!("{}{JUNIT_SUFFIX}", run.name);
   let report = format!("the report {artifact} of run {run_id}");
-  // The repository's artifacts of this name, each with the id of the workflow run that uploaded it: one run's artifact
-  // of that name is the report, and none means the job uploaded no report.
-  let endpoint = format!("repos/{repo}/actions/artifacts?name={artifact}");
+  // The artifacts this run uploaded under that name: the report is the one row, and none means the job uploaded no
+  // report.
+  let endpoint = format!("repos/{repo}/actions/runs/{run_id}/artifacts?name={artifact}");
   let listed = match read_paged(gh, &EtagCache::default(), &endpoint, Some("artifacts")).await? {
     PagedRead::Items(items) => items,
     PagedRead::RateLimited { reset } => return Err(RateLimited::new(report, reset)?.into()),
   };
-  let uploaded = listed.iter().any(|item| {
-    string_field(item, "name").as_deref() == Some(artifact.as_str())
-      && item.pointer("/workflow_run/id").and_then(Value::as_i64) == Some(run_id)
-  });
+  let uploaded = listed.iter().any(|item| string_field(item, "name").as_deref() == Some(artifact.as_str()));
   if !uploaded {
     return Ok(None);
   }

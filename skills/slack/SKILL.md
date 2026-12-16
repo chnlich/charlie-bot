@@ -39,6 +39,8 @@ Read messages, search conversations, and look up users in the configured Slack w
 ## Important Workarounds
 
 - DM listing: use `conversations.list?types=im`, and find the channel by user id (`conversations.open` needs `im:write`).
+- A DM to another person opens a group DM with that person and the operator: bot-token `conversations.open` with both user ids. The Slack app needs the scope `mpim:write`.
 - Resolve a private channel by its ID, because channel listings can omit it while its history stays readable.
 - The bot-token listing shows which private channels allow posting; a channel member runs `/invite @<bot>` to let the bot post in one. Public channels accept posts without bot membership.
 - A mention notifies only the conversation's members.
+- When a post asks a colleague to act, mention them as `<@USERID>` so Slack notifies them. Correct a sent post in place with `chat.update`.

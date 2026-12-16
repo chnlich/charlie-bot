@@ -200,6 +200,38 @@ fn a_quote_mark_holds_a_rule_word_without_counting_it_as_a_hit() {
   assert_eq!(findings, ["这条线"]);
 }
 
+// A sentence in the wording of the host3 page's build-directory line, with its two marked terms. A gloss right after a
+// marked term, in either opener, explains the term and its words; without one, the term is the candidate and its words
+// are no candidates of their own. The glosses are this test's own, not the page's. The sentence holds no agent-work
+// word, so the test runs without the segmenter.
+#[test]
+fn a_marked_term_with_its_gloss_at_first_use_is_no_candidate_and_its_words_are_none() {
+  let (findings, candidates) = decided(
+    "构建目录，即 rust/target（编译输出目录）和 web/target：前端编译输出目录。",
+    &["rust/target", "web/target"],
+    &[],
+  );
+  assert!(findings.is_empty(), "{findings:?}");
+  assert!(candidates.is_empty(), "{candidates:?}");
+}
+
+#[test]
+fn a_marked_term_without_its_gloss_is_a_candidate_and_its_words_are_none() {
+  let (findings, candidates) =
+    decided("构建目录，即 rust/target 和 web/target。", &["rust/target", "web/target"], &[]);
+  assert!(findings.is_empty(), "{findings:?}");
+  assert_eq!(candidates, ["rust/target", "web/target"]);
+}
+
+// A glossed marked term at the end of a long Latin run makes the run prose, which is no candidate. Its words must not
+// split the run into a shorter phrase that is a candidate.
+#[test]
+fn a_glossed_marked_term_does_not_split_a_long_latin_run_into_a_candidate() {
+  let (findings, candidates) = decided("保留 keep the big rust/target（编译输出目录）。", &["rust/target"], &[]);
+  assert!(findings.is_empty(), "{findings:?}");
+  assert!(candidates.is_empty(), "{candidates:?}");
+}
+
 #[test]
 #[ignore = "integration"]
 fn a_marked_term_counts_only_when_the_opening_contains_it_outside_quotes() {

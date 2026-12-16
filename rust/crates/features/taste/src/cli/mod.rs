@@ -16,7 +16,10 @@ use crate::candidates::{self, CandidateSource};
 use crate::store::{self, MarkStatus, Row};
 
 #[derive(Parser)]
-#[command(name = "taste", about = "The user's choice precedents: add, mark, query, index and candidates")]
+#[command(
+  name = "taste",
+  about = "The user's choice precedents: add, mark, query, index and candidates"
+)]
 struct TasteCli {
   #[command(subcommand)]
   command: TasteCommand,
@@ -103,11 +106,12 @@ fn store_dir() -> Result<PathBuf, CliExit> {
 }
 
 fn add(args: &AddArgs) -> Result<(), CliExit> {
-  let text =
-    std::fs::read_to_string(&args.file).map_err(|error| CliExit::error(format!("{}: {error}", args.file.display())))?;
+  let text = std::fs::read_to_string(&args.file)
+    .map_err(|error| CliExit::error(format!("{}: {error}", args.file.display())))?;
   let value: Value = serde_json::from_str(&text)
     .map_err(|error| CliExit::error(format!("{}: invalid JSON: {error}", args.file.display())))?;
-  let id = store::add_row(&store_dir()?, &value).map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let id =
+    store::add_row(&store_dir()?, &value).map_err(|error| CliExit::error(format!("{error:#}")))?;
   println!("{id}");
   Ok(())
 }
@@ -115,18 +119,28 @@ fn add(args: &AddArgs) -> Result<(), CliExit> {
 fn mark(args: &MarkArgs) -> Result<(), CliExit> {
   let status = match (&args.covered_by, args.retracted, &args.reason) {
     (Some(entry), false, None) if !entry.trim().is_empty() => MarkStatus::Covered(entry.clone()),
-    (Some(_), false, Some(_)) => return Err(CliExit::error("--reason belongs to --retracted, not --covered-by")),
-    (Some(_), true, _) => return Err(CliExit::error("give exactly one of --covered-by or --retracted")),
-    (None, true, Some(reason)) if !reason.trim().is_empty() => MarkStatus::Retracted(reason.clone()),
+    (Some(_), false, Some(_)) => {
+      return Err(CliExit::error("--reason belongs to --retracted, not --covered-by"));
+    }
+    (Some(_), true, _) => {
+      return Err(CliExit::error("give exactly one of --covered-by or --retracted"));
+    }
+    (None, true, Some(reason)) if !reason.trim().is_empty() => {
+      MarkStatus::Retracted(reason.clone())
+    }
     (None, true, _) => return Err(CliExit::error("--retracted needs --reason")),
-    (None, false, _) => return Err(CliExit::error("give exactly one of --covered-by or --retracted")),
+    (None, false, _) => {
+      return Err(CliExit::error("give exactly one of --covered-by or --retracted"));
+    }
     (Some(_), false, None) => return Err(CliExit::error("--covered-by needs a non-empty entry")),
   };
-  store::add_mark(&store_dir()?, &args.id, status).map_err(|error| CliExit::error(format!("{error:#}")))
+  store::add_mark(&store_dir()?, &args.id, status)
+    .map_err(|error| CliExit::error(format!("{error:#}")))
 }
 
 fn query(args: &QueryArgs) -> Result<(), CliExit> {
-  let store = store::load_store(&store_dir()?).map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let store =
+    store::load_store(&store_dir()?).map_err(|error| CliExit::error(format!("{error:#}")))?;
   let rows = match &args.as_of {
     Some(moment) => {
       let moment = parse_moment(moment, "--as-of")?;
@@ -136,7 +150,11 @@ fn query(args: &QueryArgs) -> Result<(), CliExit> {
   };
   for row in rows {
     if args.json {
-      println!("{}", serde_json::to_string(&store::row_value(row)).map_err(|error| CliExit::error(error.to_string()))?);
+      println!(
+        "{}",
+        serde_json::to_string(&store::row_value(row))
+          .map_err(|error| CliExit::error(error.to_string()))?
+      );
     } else {
       println!("{}", compact_row(row));
     }
@@ -145,7 +163,9 @@ fn query(args: &QueryArgs) -> Result<(), CliExit> {
 }
 
 fn index() -> Result<(), CliExit> {
-  let text = store::load_store(&store_dir()?).map_err(|error| CliExit::error(format!("{error:#}")))?.index_text();
+  let text = store::load_store(&store_dir()?)
+    .map_err(|error| CliExit::error(format!("{error:#}")))?
+    .index_text();
   // Exactly the injected segment: no trailing newline the contribution does not carry.
   print!("{text}");
   Ok(())
@@ -161,7 +181,8 @@ where
     Some(list) => {
       let mut sources = BTreeSet::new();
       for value in list.split(',') {
-        let source = CandidateSource::parse(value).map_err(|detail| CliExit::error(format!("--sources: {detail}")))?;
+        let source = CandidateSource::parse(value)
+          .map_err(|detail| CliExit::error(format!("--sources: {detail}")))?;
         sources.insert(source);
       }
       sources
@@ -172,7 +193,11 @@ where
   let candidates = candidates::collect(&sessions_root, since, &sources, read_plans)
     .map_err(|error| CliExit::error(format!("{error:#}")))?;
   for candidate in candidates {
-    println!("{}", serde_json::to_string(&candidate.to_value()).map_err(|error| CliExit::error(error.to_string()))?);
+    println!(
+      "{}",
+      serde_json::to_string(&candidate.to_value())
+        .map_err(|error| CliExit::error(error.to_string()))?
+    );
   }
   Ok(())
 }

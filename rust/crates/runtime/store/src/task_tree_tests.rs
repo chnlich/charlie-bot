@@ -2717,3 +2717,41 @@ fn staging_dir_name_carries_task_id_process_id_and_uuid() {
   assert_eq!(uuid_part.len(), 32);
   assert!(uuid_part.chars().all(|c| c.is_ascii_hexdigit()));
 }
+
+/// A sealed session holds each chat-content line as a stand-in that keeps only its id and type, and `admits_input`
+/// rejects every one of them. A turn's inputs are selected by id from the same facts, so no stand-in reaches a turn.
+#[test]
+fn admits_input_rejects_every_stand_in_of_a_sealed_session() {
+  let (_home, store) = crate::store::test_support::make_test_store();
+  let lines = [
+    json!({"id": "assistant-line", "type": event_types::ASSISTANT, "content": "x"}),
+    json!({"id": "system-line", "type": event_types::SYSTEM, "content": "x"}),
+    json!({"id": "result-line", "type": event_types::RESULT, "content": "x"}),
+    json!({"id": "tool-use-line", "type": event_types::TOOL_USE, "content": "x"}),
+    json!({"id": "tool-result-line", "type": event_types::TOOL_RESULT, "content": "x"}),
+    json!({"id": "thinking-line", "type": event_types::THINKING, "content": "x"}),
+    json!({"id": "web-status-line", "type": event_types::WEB_STATUS, "content": "x"}),
+    json!({"id": "rate-limit-line", "type": event_types::RATE_LIMIT_EVENT, "content": "x"}),
+    json!({"id": "master-done-line", "type": event_types::MASTER_DONE, "content": "x"}),
+    json!({"id": "structured-user-line", "type": event_types::USER, "content": [{"type": "tool_result"}]}),
+  ];
+  let path = store.chat_events_path("synthetic");
+  std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+  let mut log = Vec::new();
+  for line in &lines {
+    serde_json::to_writer(&mut log, line).unwrap();
+    log.push(b'\n');
+  }
+  std::fs::write(&path, log).unwrap();
+  let scanned = store.scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
+  assert!(store.seal_scanned_facts("synthetic", &scanned).unwrap());
+
+  let facts = store.node_facts("synthetic").unwrap();
+  let task = facts.task().unwrap();
+  for line in &lines {
+    let id = line["id"].as_str().unwrap();
+    let sealed = task.events_by_id.find_event(id).expect("the seal indexes every line");
+    assert!(sealed.get("content").is_none(), "the seal holds {id} as a stand-in");
+    assert!(!admits_input(&sealed), "admits_input rejects the stand-in {id}");
+  }
+}

@@ -41,7 +41,11 @@ pub fn earlier_answers(
           .approver_answers(&page)
           .with_context(|| format!("could not read the answer marks of {}", page.display()))?;
         for mark in marks {
-          answers.push(EarlierAnswer { question: mark.question, answer: mark.answer, page: page.clone() });
+          answers.push(EarlierAnswer {
+            question: mark.question,
+            answer: mark.answer,
+            page: page.clone(),
+          });
         }
       }
     }
@@ -56,7 +60,9 @@ fn html_pages(artifacts: &Path) -> anyhow::Result<Vec<PathBuf>> {
     return Ok(Vec::new());
   }
   let mut pages = Vec::new();
-  for entry in std::fs::read_dir(artifacts).with_context(|| format!("could not read {}", artifacts.display()))? {
+  for entry in std::fs::read_dir(artifacts)
+    .with_context(|| format!("could not read {}", artifacts.display()))?
+  {
     let path = entry.with_context(|| format!("could not list {}", artifacts.display()))?.path();
     if path.is_file() && path.extension().and_then(OsStr::to_str) == Some("html") {
       pages.push(path);
@@ -94,13 +100,22 @@ mod tests {
     artifact(&home, "p0", "plan_parent_v1.html", "Which store?\tregional");
     let grandparent = artifact(&home, "p00", "plan_grand_v1.html", "Which cache?\tnone");
 
-    let answers = earlier_answers(&registry(), home.path(), SESSION).expect("the earlier answers read");
+    let answers =
+      earlier_answers(&registry(), home.path(), SESSION).expect("the earlier answers read");
 
     assert_eq!(
       answers,
       vec![
-        EarlierAnswer { question: "Where do logs go?".to_owned(), answer: "stdout".to_owned(), page: own },
-        EarlierAnswer { question: "Which cache?".to_owned(), answer: "none".to_owned(), page: grandparent },
+        EarlierAnswer {
+          question: "Where do logs go?".to_owned(),
+          answer: "stdout".to_owned(),
+          page: own
+        },
+        EarlierAnswer {
+          question: "Which cache?".to_owned(),
+          answer: "none".to_owned(),
+          page: grandparent
+        },
       ]
     );
   }
@@ -110,7 +125,8 @@ mod tests {
     let home = Home::new();
     home.metadata(SESSION, Some("gone"), false);
 
-    let error = earlier_answers(&registry(), home.path(), SESSION).expect_err("the missing parent is an error");
+    let error = earlier_answers(&registry(), home.path(), SESSION)
+      .expect_err("the missing parent is an error");
 
     assert!(format!("{error:#}").contains("session gone has no metadata"), "{error:#}");
   }
@@ -122,7 +138,8 @@ mod tests {
     let page = artifact(&home, SESSION, "plan_broken_v1.html", "");
     fs::write(page.with_extension("answers"), [0xff_u8, 0xfe]).expect("the unreadable marks write");
 
-    let error = earlier_answers(&registry(), home.path(), SESSION).expect_err("the unreadable page is an error");
+    let error = earlier_answers(&registry(), home.path(), SESSION)
+      .expect_err("the unreadable page is an error");
 
     assert!(format!("{error:#}").contains("could not read the answer marks of"), "{error:#}");
     assert!(format!("{error:#}").contains("plan_broken_v1.html"), "{error:#}");

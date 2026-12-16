@@ -30,6 +30,7 @@ pub mod slot_reservation;
 pub mod slot_scoring;
 pub mod slot_selector;
 pub mod ssh_guard;
+mod stdin_write_error;
 pub mod temporary_unavailable;
 #[cfg(feature = "test-support")]
 pub mod test_final_stdout;

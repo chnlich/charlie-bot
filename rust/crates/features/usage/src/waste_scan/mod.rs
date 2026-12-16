@@ -1,6 +1,7 @@
 //! A read-only scan of usage rows and run logs. The window is the last `days` complete Pacific dates. Tool-output cost
 //! estimates use the measured 0.541 tokens per character and carry those tokens through later calls in one context.
 
+mod attribution;
 mod extract;
 mod patterns;
 mod report;
@@ -20,15 +21,19 @@ pub use types::{ScanOptions, ScanOutput};
 pub fn scan_window(home: &Path, options: &ScanOptions) -> anyhow::Result<ScanOutput> {
   let window = Window::ending_today(options.days, Timestamp::now())?;
   let data = extract::extract(home, &window)?;
-  let logs = run_logs::scan_runs(&data.runs)?;
+  let overlapping =
+    data.runs.values().filter(|run| types::run_overlaps_window(run, &window)).collect::<Vec<_>>();
+  let logs = run_logs::scan_runs(&overlapping)?;
   let caller_session = std::env::var(SESSION_ID_ENV).ok();
   let analysis = patterns::analyze(&data, &logs, &window, caller_session.as_deref())?;
   let baseline = options
     .baseline
     .as_ref()
     .map(|path| {
-      let bytes = std::fs::read(path).with_context(|| format!("reading baseline {}", path.display()))?;
-      serde_json::from_slice::<Value>(&bytes).with_context(|| format!("parsing baseline {}", path.display()))
+      let bytes =
+        std::fs::read(path).with_context(|| format!("reading baseline {}", path.display()))?;
+      serde_json::from_slice::<Value>(&bytes)
+        .with_context(|| format!("parsing baseline {}", path.display()))
     })
     .transpose()?;
   let snapshot = report::to_json(&window, analysis, baseline.as_ref())?;
@@ -41,8 +46,10 @@ pub fn scan_window(home: &Path, options: &ScanOptions) -> anyhow::Result<ScanOut
       let json_path = directory.join(format!("scan_{date}.json"));
       let markdown_path = directory.join(format!("scan_{date}.md"));
       let json_bytes = serde_json::to_vec_pretty(&snapshot)?;
-      std::fs::write(&json_path, json_bytes).with_context(|| format!("writing {}", json_path.display()))?;
-      std::fs::write(&markdown_path, &markdown).with_context(|| format!("writing {}", markdown_path.display()))?;
+      std::fs::write(&json_path, json_bytes)
+        .with_context(|| format!("writing {}", json_path.display()))?;
+      std::fs::write(&markdown_path, &markdown)
+        .with_context(|| format!("writing {}", markdown_path.display()))?;
       Ok(ScanOutput::Pointer(serde_json::json!({
         "window": { "start": window.start_date.to_string(), "end_exclusive": date },
         "json": json_path,

@@ -8,8 +8,14 @@ use serde_json::{Map, Value, json};
 
 use super::types::{Analysis, ExtractedData, UsageCall, Window, median, percentage, run_in_window};
 
-pub(crate) fn to_json(window: &Window, analysis: Analysis, baseline: Option<&Value>) -> anyhow::Result<Value> {
-  let baseline_diff = baseline.map(|snapshot| compare(snapshot, &analysis.rates, &analysis.guardrails)).transpose()?;
+pub(crate) fn to_json(
+  window: &Window,
+  analysis: Analysis,
+  baseline: Option<&Value>,
+) -> anyhow::Result<Value> {
+  let baseline_diff = baseline
+    .map(|snapshot| compare(snapshot, &analysis.rates, &analysis.guardrails))
+    .transpose()?;
   let mut snapshot = json!({
     "window": {
       "days": window.days,
@@ -33,14 +39,20 @@ pub(crate) fn to_json(window: &Window, analysis: Analysis, baseline: Option<&Val
   Ok(snapshot)
 }
 
-fn compare(baseline: &Value, current_rates: &Value, current_guardrails: &Value) -> anyhow::Result<Value> {
+fn compare(
+  baseline: &Value,
+  current_rates: &Value,
+  current_guardrails: &Value,
+) -> anyhow::Result<Value> {
   if baseline[SCHEMA_VERSION_FIELD].as_u64() != Some(1) {
     bail!("baseline {SCHEMA_VERSION_FIELD} must be 1");
   }
   let baseline_rates = baseline["rates"].as_object().context("baseline has no rates object")?;
-  let baseline_guardrails = baseline["guardrails"].as_object().context("baseline has no guardrails object")?;
+  let baseline_guardrails =
+    baseline["guardrails"].as_object().context("baseline has no guardrails object")?;
   let current_rate_map = current_rates.as_object().context("current rates are not an object")?;
-  let current_guardrail_map = current_guardrails.as_object().context("current guardrails are not an object")?;
+  let current_guardrail_map =
+    current_guardrails.as_object().context("current guardrails are not an object")?;
   let mut rates = Map::new();
   for (name, current) in current_rate_map {
     let old = baseline_rates.get(name).with_context(|| format!("baseline has no rate {name}"))?;
@@ -63,7 +75,9 @@ fn compare(baseline: &Value, current_rates: &Value, current_guardrails: &Value) 
     // The threshold is the wider of the two daily half-ranges, so one noisy side cannot hide a shift.
     let spread_threshold = old_half_range.zip(new_half_range).map(|(old, new)| old.max(new));
     let delta = current_value.zip(baseline_value).map(|(new, old)| new - old);
-    let delta_pct = delta.zip(baseline_value).and_then(|(change, old)| (old != 0.0).then_some(change / old * 100.0));
+    let delta_pct = delta
+      .zip(baseline_value)
+      .and_then(|(change, old)| (old != 0.0).then_some(change / old * 100.0));
     let beyond_spread = match (delta, spread_threshold) {
       (Some(change), Some(threshold)) => Some(change.abs() > threshold),
       _ => None,
@@ -86,7 +100,8 @@ fn compare(baseline: &Value, current_rates: &Value, current_guardrails: &Value) 
   }
   let mut guardrails = Map::new();
   for (name, current) in current_guardrail_map {
-    let old = baseline_guardrails.get(name).with_context(|| format!("baseline has no guardrail {name}"))?;
+    let old =
+      baseline_guardrails.get(name).with_context(|| format!("baseline has no guardrail {name}"))?;
     let baseline_value = optional_number(old, &format!("baseline guardrail {name}"))?;
     let current_value = optional_number(current, &format!("current guardrail {name}"))?;
     let delta = current_value.zip(baseline_value).map(|(new, old)| new - old);
@@ -111,12 +126,15 @@ fn optional_number(value: &Value, context: &str) -> anyhow::Result<Option<f64>> 
 }
 
 fn daily_values(rate: &Value, name: &str) -> anyhow::Result<Vec<f64>> {
-  let daily =
-    rate.get("daily").and_then(Value::as_array).with_context(|| format!("rate {name} has no daily series"))?;
+  let daily = rate
+    .get("daily")
+    .and_then(Value::as_array)
+    .with_context(|| format!("rate {name} has no daily series"))?;
   daily
     .iter()
     .map(|day| {
-      let value = day.get("value").with_context(|| format!("rate {name} daily entry has no value"))?;
+      let value =
+        day.get("value").with_context(|| format!("rate {name} daily entry has no value"))?;
       if value.is_null() {
         return Ok(None);
       }
@@ -132,9 +150,11 @@ pub(crate) fn markdown(snapshot: &Value) -> anyhow::Result<String> {
   }
   let window = &snapshot["window"];
   let totals = &snapshot["totals"];
-  let patterns = snapshot["patterns"].as_object().context("scan snapshot has no patterns object")?;
+  let patterns =
+    snapshot["patterns"].as_object().context("scan snapshot has no patterns object")?;
   let rates = snapshot["rates"].as_object().context("scan snapshot has no rates object")?;
-  let guardrails = snapshot["guardrails"].as_object().context("scan snapshot has no guardrails object")?;
+  let guardrails =
+    snapshot["guardrails"].as_object().context("scan snapshot has no guardrails object")?;
   let mut lines = vec![
     format!(
       "# Usage scan: {} through {}",
@@ -144,31 +164,34 @@ pub(crate) fn markdown(snapshot: &Value) -> anyhow::Result<String> {
     String::new(),
     "## Totals".to_string(),
     format!(
-      "- Spend: USD {:.4} list across {} calls and {} runs.",
-      number(&totals["list_usd"]),
+      "- Spend: USD {} list across {} calls and {} runs.",
+      usd_text(number(&totals["list_usd"])),
       integer(&totals["calls"]),
       integer(&totals["runs"])
     ),
     format!(
-      "- Unattributed: USD {:.4} ({:.2}% of spend).",
-      number(&totals["unattributed_usd"]),
+      "- Unattributed: USD {} ({:.2}% of spend).",
+      usd_text(number(&totals["unattributed_usd"])),
       number(&totals["unattributed_share_pct"])
     ),
     format!(
-      "- Daily list USD: min {:.4}, median {:.4}, max {:.4}, max/min {}.",
-      number(&totals["daily_min_usd"]),
-      number(&totals["daily_median_usd"]),
-      number(&totals["daily_max_usd"]),
+      "- Daily list USD: min {}, median {}, max {}, max/min {}.",
+      usd_text(number(&totals["daily_min_usd"])),
+      usd_text(number(&totals["daily_median_usd"])),
+      usd_text(number(&totals["daily_max_usd"])),
       optional_display(&totals["daily_max_min_ratio"])
     ),
   ];
-  for (kind, value) in totals["token_kind_usd"].as_object().context("totals have no token_kind_usd object")? {
-    lines.push(format!("- {kind}: USD {:.4}.", number(value)));
+  for (kind, value) in
+    totals["token_kind_usd"].as_object().context("totals have no token_kind_usd object")?
+  {
+    lines.push(format!("- {kind}: USD {}.", usd_text(number(value))));
   }
   lines.push(format!("- Top models: {}.", top_names(&totals["top_models"], "name", 5)));
   lines.push(format!("- Top roles: {}.", top_names(&totals["top_roles"], "name", 5)));
   if let Some(caller_cost) = totals.get("calling_session_7d_usd") {
-    lines.push(format!("- Calling session and descendants: USD {:.4}.", number(caller_cost)));
+    lines
+      .push(format!("- Calling session and descendants: USD {}.", usd_text(number(caller_cost))));
   }
   lines.extend([String::new(), "## Waste Patterns".to_string()]);
   for (id, pattern) in patterns {
@@ -176,8 +199,9 @@ pub(crate) fn markdown(snapshot: &Value) -> anyhow::Result<String> {
     if cost == 0.0 && integer(&pattern["count"]) == 0 {
       continue;
     }
+    let usd = usd_text(cost);
     lines.push(format!(
-      "- {id}: {} events, USD {cost:.4} ({:.2}% spend); top sessions: {}.",
+      "- {id}: {} events, USD {usd} ({:.2}% spend); top sessions: {}.",
       integer(&pattern["count"]),
       number(&pattern["share_pct"]),
       session_names(&pattern["sessions"], 3)
@@ -188,7 +212,8 @@ pub(crate) fn markdown(snapshot: &Value) -> anyhow::Result<String> {
   for (id, rate) in rates {
     let current = optional_display(&rate["value"]);
     if let Some(diff) = baseline_diff.and_then(|value| value.get(id)) {
-      let spread = diff["beyond_spread"].as_bool().map_or("", |flag| if flag { " beyond spread" } else { "" });
+      let spread =
+        diff["beyond_spread"].as_bool().map_or("", |flag| if flag { " beyond spread" } else { "" });
       lines.push(format!(
         "- {id}: {current}; baseline {}, delta {} ({}%), daily baseline {}..{}{}.",
         optional_display(&diff["baseline_value"]),
@@ -206,11 +231,17 @@ pub(crate) fn markdown(snapshot: &Value) -> anyhow::Result<String> {
   for (name, value) in guardrails {
     lines.push(format!("- {name}: {}.", optional_display(value)));
   }
-  if let Some(diff) = snapshot.get("baseline_diff").and_then(|value| value.get("guardrails")).and_then(Value::as_object)
+  if let Some(diff) = snapshot
+    .get("baseline_diff")
+    .and_then(|value| value.get("guardrails"))
+    .and_then(Value::as_object)
   {
     for (name, value) in diff {
       if value["regression"].as_bool() == Some(true) {
-        lines.push(format!("- Regression: {name} increased by {}.", optional_display(&value["delta"])));
+        lines.push(format!(
+          "- Regression: {name} increased by {}.",
+          optional_display(&value["delta"])
+        ));
       }
     }
   }
@@ -226,7 +257,7 @@ pub(crate) fn markdown(snapshot: &Value) -> anyhow::Result<String> {
     if material.is_empty() { "none".to_string() } else { material.join(", ") }
   ));
   if let Some(calling_session_cost) = totals.get("calling_session_7d_usd") {
-    lines.push(format!("- Calling-session cost: USD {:.4}.", number(calling_session_cost)));
+    lines.push(format!("- Calling-session cost: USD {}.", usd_text(number(calling_session_cost))));
   }
   lines.push(format!(
     "- Guardrail regressions: {}.",
@@ -253,6 +284,13 @@ pub(crate) fn markdown(snapshot: &Value) -> anyhow::Result<String> {
 
 fn number(value: &Value) -> f64 {
   value.as_f64().unwrap_or(0.0)
+}
+
+/// Formats a USD amount to four decimals. Values that round to zero print as `0.0000`, never
+/// `-0.0000`.
+fn usd_text(value: f64) -> String {
+  let rounded = (value * 10_000.0).round() / 10_000.0;
+  format!("{:.4}", if rounded == 0.0 { 0.0 } else { rounded })
 }
 
 fn integer(value: &Value) -> usize {
@@ -283,7 +321,7 @@ fn session_names(values: &Value, count: usize) -> String {
     .filter_map(|value| {
       let session = value["session"].as_str()?;
       let prefix = session.chars().take(8).collect::<String>();
-      Some(format!("{} (USD {:.4})", prefix, number(&value["usd"])))
+      Some(format!("{} (USD {})", prefix, usd_text(number(&value["usd"]))))
     })
     .collect::<Vec<_>>()
     .join(", ")
@@ -319,8 +357,10 @@ pub(crate) fn totals_json(
     *roles.entry(call.role.clone()).or_default() += cost;
     *daily.entry(call.day.clone()).or_default() += cost;
     *token_kind.get_mut("fresh").expect("fresh total exists") += call.parts.fresh;
-    *token_kind.get_mut(SNAPSHOT_CACHE_READ_TOKENS).expect("cache-read total exists") += call.parts.cache_read;
-    *token_kind.get_mut(SNAPSHOT_CACHE_WRITE_TOKENS).expect("cache-write total exists") += call.parts.cache_write;
+    *token_kind.get_mut(SNAPSHOT_CACHE_READ_TOKENS).expect("cache-read total exists") +=
+      call.parts.cache_read;
+    *token_kind.get_mut(SNAPSHOT_CACHE_WRITE_TOKENS).expect("cache-write total exists") +=
+      call.parts.cache_write;
     *token_kind.get_mut("output").expect("output total exists") += call.parts.output;
     if call.run_id.is_none() {
       unattributed_usd += cost;
@@ -364,8 +404,11 @@ pub(crate) fn totals_json(
         break;
       }
     }
-    let cost =
-      session_costs.iter().filter(|(session, _)| descendants.contains(*session)).map(|(_, cost)| cost).sum::<f64>();
+    // An empty fold starts at +0.0; `Sum` over an empty f64 iterator yields -0.0.
+    let cost = session_costs
+      .iter()
+      .filter(|(session, _)| descendants.contains(*session))
+      .fold(0.0, |total, (_, cost)| total + cost);
     totals["calling_session_7d_usd"] = json!(cost);
   }
   Ok(totals)
@@ -389,7 +432,8 @@ mod tests {
       "guardrails": {"error_runs": 0}
     });
     let current_rates = json!({"E": {"value": 5.0, "daily": [{"value": 5.0}]}});
-    let diff = compare(&baseline, &current_rates, &json!({"error_runs": 1})).expect("baseline comparison succeeds");
+    let diff = compare(&baseline, &current_rates, &json!({"error_runs": 1}))
+      .expect("baseline comparison succeeds");
     assert_eq!(diff["rates"]["E"]["delta"], 3.0);
     assert_eq!(diff["rates"]["E"]["baseline_daily_min"], 1.0);
     assert_eq!(diff["rates"]["E"]["baseline_daily_max"], 3.0);
@@ -398,18 +442,35 @@ mod tests {
   }
 
   #[test]
+  fn usd_text_never_prints_negative_zero() {
+    assert_eq!(usd_text(-0.0), "0.0000");
+    assert_eq!(usd_text(-0.00001), "0.0000");
+    assert_eq!(usd_text(0.0), "0.0000");
+    assert_eq!(usd_text(12.345_67), "12.3457");
+  }
+
+  #[test]
   fn markdown_summary_stays_under_the_line_limit() {
     let mut patterns = Map::new();
     let mut rates = Map::new();
     let mut guardrails = Map::new();
     for name in ["E", "D", "D1", "H", "G", "F", "P", "Q", "C", "K", "L", "M"] {
-      patterns.insert(name.to_string(), json!({"count": 1, "list_usd": 0.01, "share_pct": 1.0, "sessions": []}));
+      patterns.insert(
+        name.to_string(),
+        json!({"count": 1, "list_usd": 0.01, "share_pct": 1.0, "sessions": []}),
+      );
     }
     for name in ["E", "C", "D1", "D", "F", "G", "H"] {
       rates.insert(name.to_string(), json!({"value": 1.0, "daily": []}));
     }
-    for name in ["error_runs", "error_run_pct", "retry_runs", "retry_run_pct", "review_rounds_per_impl", "compactions"]
-    {
+    for name in [
+      "error_runs",
+      "error_run_pct",
+      "retry_runs",
+      "retry_run_pct",
+      "review_rounds_per_impl",
+      "compactions",
+    ] {
       guardrails.insert(name.to_string(), json!(0));
     }
     let snapshot = json!({

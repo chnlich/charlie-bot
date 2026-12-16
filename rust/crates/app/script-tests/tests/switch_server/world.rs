@@ -66,6 +66,17 @@ pub const DELEGATION_WAIT: &str = "CHARLIEBOT_SWITCH_DELEGATION_WAIT_S";
 /// whose stand-in runs `git worktree add`, took over 1 s. A test whose check ends on an event keeps the production
 /// wait, so its check ends when the event comes.
 pub const EXPIRING_WAIT_S: u64 = 5;
+/// The `unanswered_count` of a behavior whose requests on the route all go unanswered.
+pub const UNANSWERED_ALWAYS: u64 = u64::MAX;
+
+/// The warning a cleanup step logs when it is left over after its retries. The wait it names is the one a test
+/// shortens to [`EXPIRING_WAIT_S`].
+pub fn leftover_warning(step: &str, session: &str) -> String {
+  format!(
+    "WARNING: check cleanup left over: the {step} of session {session} did not finish after retrying for \
+     {EXPIRING_WAIT_S}s; to archive the session, run: charliebot session archive {session}"
+  )
+}
 /// A prior switch that its caller's kill ended after the stop: its last line, and the server its pane launched after
 /// that line, as switch 7's log ended four seconds before its server launched.
 const KILLED_SWITCH_READBACK: &str = "2025-01-01 00:00:02.000";
@@ -216,6 +227,8 @@ impl World {
     copy_repo_file("scripts/switch/back-run.sh", &scripts.join("switch/back-run.sh"));
     copy_repo_file("scripts/switch/live-runs.sh", &scripts.join("switch/live-runs.sh"));
     copy_repo_file("scripts/switch/config.sh", &scripts.join("switch/config.sh"));
+    copy_repo_file("scripts/switch/check-request.sh", &scripts.join("switch/check-request.sh"));
+    copy_repo_file("scripts/switch/cleanup.sh", &scripts.join("switch/cleanup.sh"));
     copy_repo_file(
       "scripts/switch/delegation-removal.sh",
       &scripts.join("switch/delegation-removal.sh"),
@@ -1874,6 +1887,7 @@ fn behavior_defaults() -> Map<String, Value> {
     "message_status": 202,
     "archive_runs_delay": 0,
     "archive_runs_delay_after": 0,
+    "archive_delay": 0,
     "ignore_sigterm": false,
     "delegate": "accepts",
     "task_state": "success",
@@ -1892,6 +1906,8 @@ fn behavior_defaults() -> Map<String, Value> {
     "task_settles": true,
     "task_settles_after_reads": 1,
     "task_assistant_messages": 1,
+    "unanswered_route": "none",
+    "unanswered_count": 0,
   }) else {
     unreachable!("an object literal");
   };

@@ -164,14 +164,16 @@ pub struct BodyContract {
 /// file, a View line, and a screenshot at each window size, each named by its file name (`body_requirement`). The View
 /// line's value is the path and query, starting with `/`, of the page on the CharlieBot server. The line is
 /// `View: <path and query>`, or `View (not-found): <path and query>` when only a session the live server does not know
-/// opens the changed state.
+/// opens the changed state. A change with no visible effect names the page as it stands: its demo is a PNG of `/`.
 pub fn body_requirement() -> String {
   format!(
-    "name the approved demo's file on a `Demo: <file name>` line, a `View: <path-and-query>` line naming the path and \
+    "name the approved demo's file on a `Demo: <file name>` line (the check reads only that line, so a sentence that \
+     says the change keeps the look does not stand in for it), a `View: <path-and-query>` line naming the path and \
      query, starting with `/`, of the page on the CharlieBot server that opens the changed state (or `View \
      (not-found): <path-and-query>` when the changed state opens only for a session the live server does not know), \
      and a screenshot at each CSS window size ({}) at device pixel ratio 1, each named by its file name in the \
-     `--evidence-dir` directory",
+     `--evidence-dir` directory. A change with no visible effect (no page markup, styles or served assets change) \
+     names as its demo a PNG of `/` as it stands in that directory, with `View: /` and the screenshots of `/`",
     window_sizes_text()
   )
 }

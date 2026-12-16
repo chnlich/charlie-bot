@@ -21,8 +21,11 @@ REMOTE_RUN_OWNER_FORMAT=''
 
 # The build hosts and their remote state base are set by remote_run_read_config on each run; the environment does not
 # set them. REMOTE_RUN_HOST is the host the current step talks to: build-hosts.sh sets it for each listed host.
+# REMOTE_RUN_FIRST_HOST is the host that a run without failover uses and that removes build directories: the listed
+# host that the environment's REMOTE_RUN_BUILD_HOST names, else the first listed host.
 REMOTE_RUN_HOSTS=()
 REMOTE_RUN_HOST=''
+REMOTE_RUN_FIRST_HOST=''
 REMOTE_RUN_REMOTE_BASE=''
 # remote_run.min_free_gib (the water level in GiB: a build's host must have this much free before the build, and the
 # first listed host removes build directories to reach it; 0 for off), set by remote_run_read_config.
@@ -61,6 +64,12 @@ remote_run_read_config() {
     remote_run_fail 'set remote_run.hosts in config.yaml to the ssh aliases of the build hosts, in the order to try them'
   fi
   mapfile -t REMOTE_RUN_HOSTS <<< "$REMOTE_RUN_CONFIG_VALUE"
+  REMOTE_RUN_FIRST_HOST=${REMOTE_RUN_HOSTS[0]}
+  if [[ -n ${REMOTE_RUN_BUILD_HOST:-} ]]; then
+    remote_run_is_listed_host "$REMOTE_RUN_BUILD_HOST" \
+      || remote_run_fail "REMOTE_RUN_BUILD_HOST names $REMOTE_RUN_BUILD_HOST, which remote_run.hosts does not list"
+    REMOTE_RUN_FIRST_HOST=$REMOTE_RUN_BUILD_HOST
+  fi
   if ! remote_run_config_get remote_run.min_free_gib; then
     remote_run_fail 'cannot read remote_run.min_free_gib from config.yaml'
   fi

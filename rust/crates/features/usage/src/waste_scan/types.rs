@@ -48,7 +48,9 @@ impl Window {
     let end = end_date.at(0, 0, 0, 0).to_zoned(zone)?.timestamp();
     let lookback_start = start.checked_sub(Span::new().hours(25))?;
     let dates = (0..days)
-      .map(|offset| start_date.checked_add(Span::new().days(i64::from(offset))).map(|date| date.to_string()))
+      .map(|offset| {
+        start_date.checked_add(Span::new().days(i64::from(offset))).map(|date| date.to_string())
+      })
       .collect::<Result<Vec<_>, _>>()?;
     Ok(Self { days, start, end, lookback_start, start_date, end_date, last_date, dates })
   }
@@ -162,18 +164,23 @@ pub(crate) fn price_parts(
   let tier = if whole {
     None
   } else {
-    price.long_prompt.as_ref().filter(|tier| tokens.input + tokens.cache_read + tokens.cache_write > tier.above_tokens)
+    price
+      .long_prompt
+      .as_ref()
+      .filter(|tier| tokens.input + tokens.cache_read + tokens.cache_write > tier.above_tokens)
   };
   let input_rate = tier.map_or(price.input, |tier| tier.input);
   let cache_read_rate = tier.map_or(price.cache_read, |tier| tier.cache_read);
   let write_5m_rate = tier.and_then(|tier| tier.cache_write).or(price.cache_write).unwrap_or(0.0);
-  let write_1h_rate = tier.and_then(|tier| tier.cache_write_1h).or(price.cache_write_1h).unwrap_or(0.0);
+  let write_1h_rate =
+    tier.and_then(|tier| tier.cache_write_1h).or(price.cache_write_1h).unwrap_or(0.0);
   let output_rate = tier.map_or(price.output, |tier| tier.output);
   let write_1h = tokens.cache_write_1h;
   let parts = CostParts {
     fresh: tokens.input * input_rate / 1_000_000.0,
     cache_read: tokens.cache_read * cache_read_rate / 1_000_000.0,
-    cache_write: ((tokens.cache_write - write_1h) * write_5m_rate + write_1h * write_1h_rate) / 1_000_000.0,
+    cache_write: ((tokens.cache_write - write_1h) * write_5m_rate + write_1h * write_1h_rate)
+      / 1_000_000.0,
     output: tokens.output * output_rate / 1_000_000.0,
   };
   let delta = (parts.total() - total).abs();
@@ -187,6 +194,13 @@ pub(crate) fn run_in_window(run: &RunMeta, window: &Window) -> bool {
   run.started_at.or(run.ended_at).is_some_and(|time| time >= window.start && time < window.end)
 }
 
+/// Whether a run's span reaches the window, so its run log can hold a call in it.
+pub(crate) fn run_overlaps_window(run: &RunMeta, window: &Window) -> bool {
+  let Some(started_at) = run.started_at.or(run.ended_at) else { return false };
+  let ended_at = run.ended_at.unwrap_or(window.end);
+  started_at < window.end && ended_at >= window.lookback_start
+}
+
 pub(crate) fn median(values: &[f64]) -> f64 {
   if values.is_empty() {
     return 0.0;
@@ -194,7 +208,11 @@ pub(crate) fn median(values: &[f64]) -> f64 {
   let mut sorted = values.to_vec();
   sorted.sort_by(f64::total_cmp);
   let middle = sorted.len() / 2;
-  if sorted.len().is_multiple_of(2) { (sorted[middle - 1] + sorted[middle]) / 2.0 } else { sorted[middle] }
+  if sorted.len().is_multiple_of(2) {
+    (sorted[middle - 1] + sorted[middle]) / 2.0
+  } else {
+    sorted[middle]
+  }
 }
 
 pub(crate) fn ratio(numerator: f64, denominator: f64) -> Option<f64> {

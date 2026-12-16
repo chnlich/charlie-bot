@@ -264,6 +264,29 @@ async fn e3_a_child_manager_refused_at_launch_on_a_spent_quota_notifies_its_pare
   Ok(())
 }
 
+/// E9: a child manager's launch is refused on a spent quota while its turn holds a child report. A report carries its
+/// text in `summary` and has no `content`, so the parent's notice quotes the report and the refusal reaches the parent.
+#[tokio::test]
+#[ignore = "integration"]
+async fn e9_a_refused_turn_that_holds_a_child_report_notifies_its_parent_once() -> anyhow::Result<()> {
+  let (stack, parent, child) = spent_quota_stack_with_child().await?;
+  let grandchild = stack.node("grandchild", Some(&child), TaskProfile::Worker, None).await?;
+  let source = stack.dispatch.report_source_event(&grandchild.id, "task")?;
+  stack
+    .dispatch
+    .deliver_child_report(&grandchild.id, source, "blocked", "the review ended blocked", None, Some(child.as_str()))
+    .await?;
+  let decision = stack.dispatch.dispatch_pending(&child).await?;
+  let run_id = decision["run_id"].as_str().context("the child's turn launched a run")?.to_string();
+
+  let notices = wait_for_notice(&stack, &parent, &child, &run_id).await?;
+  let content = the_notice_text(&notices)?;
+  assert!(content.contains(&format!("- {} ", event_types::CHILD_REPORT)), "{content}");
+  assert!(content.contains("the review ended blocked"), "{content}");
+  assert!(content.ends_with(RUN_NOT_RERUN_CLOSING), "{content}");
+  Ok(())
+}
+
 /// F5: a resumed turn that relays to another login whose every place is refused on a spent quota ends on that refusal,
 /// and its parent gets one notice for the quota end. The relay runs only when the run holds a native session id, which
 /// the raw log carries on its result event.

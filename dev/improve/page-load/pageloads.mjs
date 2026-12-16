@@ -2,14 +2,19 @@
 //
 //   IMPROVE_KIT_REVISION=<40-hex commit id> CHARLIEBOT_SERVE_URL=<serve url> \
 //     CHARLIEBOT_SERVE_AUTH_HEADER='Authorization: Bearer <key>' POOR_NETWORK_CHROME=<chrome> \
-//     node pageloads.mjs [--code-block-transient] [--only-row NAME] <label> <out dir>
+//     node pageloads.mjs [--code-block-transient] [--preload-pair] [--only-row NAME] <label> <out dir>
 //
 // --only-row NAME measures one row: one page's sample kind, named page-kind (chat-repeat, events-cold, home-warm, ...).
 // Only that page's captured requests load, only that kind's samples are taken, and the PAGELOAD line and the JSON hold
 // that kind alone. An unknown NAME exits 1 and lists the rows. Without the flag every page and kind is measured.
 // --code-block-transient adds each load's code-block record to its sample as `code_block_transient` in the JSON, read
-// by code-block-transient.mjs. Without the flag no observer is added and the output is unchanged. The two switches come
-// in either order, before the label and the out dir; an unknown flag, or an argument after the out dir, exits 2.
+// by code-block-transient.mjs. Without the flag no observer is added and the output is unchanged.
+// --preload-pair measures a repeat row (--only-row NAME with a repeat kind) as two legs in this one run: a
+// preload-on leg and a preload-off leg, each of the row's repeat reps, with the navigation preload off on the harness
+// side for the off leg (preload-pair.mjs). Each rep's record and each cache listing go to the JSON and to PRELOAD_REP
+// and PRELOAD_CACHE lines; a row that gives no value exits 1 after the records are written. Without the flag the output
+// is unchanged. The switches come in either order, before the label and the out dir; an unknown flag, or an argument
+// after the out dir, exits 2.
 //
 // Each load runs in a Chrome behind the bench's link (browser-load.mjs): the shaping proxy at the bench's LINK profile,
 // the TLS front, and the serve. Chrome writes a network log for each session, and netlog-page-load-interval.mjs reads
@@ -49,6 +54,7 @@ import { clockRowOf, writeGateDump, writeMatchingDeltas } from './gate-evidence.
 import { excludedLoaderRowsOf } from './pair-record.mjs';
 import { readHostState } from './host-state.mjs';
 import { readLoadFromNetlog, requestsOf } from './netlog-page-load-interval.mjs';
+import { measurePreloadLegs, preloadLinesOf } from './preload-pair.mjs';
 import { median, sortedCopy } from './statistics.mjs';
 
 const PAGES = ['chat', 'events', 'home'];
@@ -212,10 +218,10 @@ function netlogPath(outDir, label, page, kind, index) {
 // session, and the reader names the navigation.
 function sampleOf({ netlog, file, load, kind, traces, counting, evidence }) {
   try {
-    const { sample, matches } = readLoadFromNetlog(netlog, {
+    const { sample, matches, document, preloadLegs } = readLoadFromNetlog(netlog, {
       ...counting, load, devtoolsNavigations: traces, clockToleranceMs: DEVTOOLS_CLOCK_TOLERANCE_MS,
     });
-    return { sample: { ...sample, netlog: path.basename(file) }, matches };
+    return { sample: { ...sample, netlog: path.basename(file) }, matches, document, preloadLegs };
   } catch (error) {
     if (error.gate !== undefined) {
       writeGateDump({
@@ -342,17 +348,19 @@ function verifyClockOffsets(runs, { label, page, outDir, counting, deltaRows }) 
 // Reads one page's samples from its recorded runs, each { kind, file, traces, loads }: a cold run and a repeat run read
 // their one load, and a warm run reads its measured loads. The clock check of every run comes first, and it adds each
 // navigation's clock row and excluded-loader rows to `deltaRows`. Each read counted request adds its matching delta and
-// its load's host state to `deltaRows`. The samples return by class.
-export function readPageSamples({ page, label, outDir, counting, runs, deltaRows }) {
+// its load's host state to `deltaRows`. The samples return by class. `onSample`, when given, receives each read load's
+// { file, sample, document, preloadLegs } in run order, for the preload legs' per-rep records.
+export function readPageSamples({ page, label, outDir, counting, runs, deltaRows, onSample = null }) {
   verifyClockOffsets(runs, { label, page, outDir, counting, deltaRows });
   const evidence = { outDir, label, page };
   const byKind = { cold: [], warm: [], repeat: [] };
   for (const run of runs) {
     const netlog = readNetlog(run.file);
     for (const load of run.loads) {
-      const { sample, matches } = sampleOf({
+      const { sample, matches, document, preloadLegs } = sampleOf({
         netlog, file: run.file, load, kind: run.kind, traces: run.traces, counting, evidence,
       });
+      if (onSample !== null) onSample({ file: run.file, sample, document, preloadLegs });
       byKind[run.kind].push(withCodeBlockTransient(sample, run.traces[load]));
       const { host } = run.traces[load];
       for (const match of matches) {
@@ -373,8 +381,10 @@ export function readPageSamples({ page, label, outDir, counting, runs, deltaRows
 }
 
 // Measures one page's samples of the kinds that `kinds` names. Each session's profile is fresh and removed after it.
+// With `preloadPair` the one kind is the repeat kind, measured as the two navigation-preload legs (preload-pair.mjs).
 async function measurePage({
   page, label, outDir, link, binary, accessKey, items, samples, kinds, scratch, deltaRows, enableCodeBlockTransient,
+  preloadPair,
 }) {
   if (items[0].type !== 'Document') throw new Error(`the capture of ${page} does not start with its document`);
   const { counted, background } = countedAndBackground(items);
@@ -382,15 +392,16 @@ async function measurePage({
   const url = new URL(items[0].path, link.origin).href;
   const expected = items.map((item) => item.path);
   // Each navigation's trace carries the host state read when the navigation settled, for its matching-delta rows.
-  const session = async (file, drive) => {
+  // `drive` receives the tab's page as its second argument; `afterShutdown` reads the profile before it is removed.
+  const session = async (file, drive, afterShutdown = null) => {
     const profileDir = fs.mkdtempSync(path.join(scratch, 'profile-'));
     return recordSession({
       link, binary, accessKey, profileDir, logPath: path.join(outDir, `chrome-${label}.log`), netLogPath: file,
-      enableCodeBlockTransient,
-    }, async (navigate) => drive(async (url, expected) => {
+      enableCodeBlockTransient, afterShutdown,
+    }, async (navigate, tab) => drive(async (url, expected) => {
       const trace = await navigate(url, expected);
       return { ...trace, host: readHostState() };
-    }));
+    }, tab));
   };
 
   const runs = [];
@@ -415,6 +426,27 @@ async function measurePage({
       warm.push(load);
     }
     runs.push({ kind: 'warm', file: warmFile, traces: warmTraces, loads: warm });
+  }
+
+  if (preloadPair) {
+    const pair = await measurePreloadLegs({
+      label,
+      page,
+      samples,
+      url,
+      expected,
+      fileOf: (legLabel, rep) => netlogPath(outDir, legLabel, page, 'repeat', rep),
+      session,
+      readLeg: (legLabel, legRuns) => {
+        const details = [];
+        readPageSamples({
+          page, label: legLabel, outDir, counting, runs: legRuns, deltaRows,
+          onSample: (detail) => details.push({ ...detail, netlog: path.basename(detail.file) }),
+        });
+        return details;
+      },
+    });
+    return { fetch_list: expected, preload_pair: pair };
   }
 
   if (kinds.includes('repeat')) {
@@ -443,19 +475,24 @@ async function measurePage({
   return result;
 }
 
-const USAGE = 'usage: node pageloads.mjs [--code-block-transient] [--only-row NAME] <label> <out dir>';
+const USAGE =
+  'usage: node pageloads.mjs [--code-block-transient] [--preload-pair] [--only-row NAME] <label> <out dir>';
 
-// Reads main's argv: the switches --code-block-transient and --only-row NAME, each at most once and in either order,
-// then the label and the out dir. Returns { enableCodeBlockTransient, onlyRow, label, outDir }, or { usage } with the
-// message to print. A flag that is not one of the switches is refused, and so is any argument after the out dir: a
-// flag that was not read would otherwise leave the run to measure every row.
+// Reads main's argv: the switches --code-block-transient, --preload-pair and --only-row NAME, each at most once and in
+// either order, then the label and the out dir. Returns { enableCodeBlockTransient, preloadPair, onlyRow, label,
+// outDir }, or { usage } with the message to print. A flag that is not one of the switches is refused, and so is any
+// argument after the out dir: a flag that was not read would otherwise leave the run to measure every row.
 export function parseArgs(argv) {
   let enableCodeBlockTransient = false;
+  let preloadPair = false;
   let onlyRow = null;
   let i = 0;
   while (i < argv.length && argv[i].startsWith('-')) {
     if (argv[i] === '--code-block-transient' && !enableCodeBlockTransient) {
       enableCodeBlockTransient = true;
+      i += 1;
+    } else if (argv[i] === '--preload-pair' && !preloadPair) {
+      preloadPair = true;
       i += 1;
     } else if (argv[i] === '--only-row' && onlyRow === null) {
       if (argv[i + 1] === undefined) return { usage: `--only-row needs a row name; ${USAGE}` };
@@ -468,7 +505,7 @@ export function parseArgs(argv) {
   const [label, outDir, ...extra] = argv.slice(i);
   if (extra.length > 0) return { usage: `flags go before the label, and no argument follows the out dir; ${USAGE}` };
   if (!label || !outDir) return { usage: USAGE };
-  return { enableCodeBlockTransient, onlyRow, label, outDir };
+  return { enableCodeBlockTransient, preloadPair, onlyRow, label, outDir };
 }
 
 export async function main(argv, { pages = PAGES, samples = SAMPLES, kinds = KINDS } = {}) {
@@ -485,7 +522,7 @@ export async function main(argv, { pages = PAGES, samples = SAMPLES, kinds = KIN
     console.error(parsed.usage);
     return 2;
   }
-  const { enableCodeBlockTransient, onlyRow, label, outDir } = parsed;
+  const { enableCodeBlockTransient, preloadPair, onlyRow, label, outDir } = parsed;
   let runPages = pages;
   let runKinds = kinds;
   if (onlyRow !== null) {
@@ -493,6 +530,12 @@ export async function main(argv, { pages = PAGES, samples = SAMPLES, kinds = KIN
     runPages = [row.page];
     runKinds = [row.kind];
   }
+  if (preloadPair && (runKinds.length !== 1 || runKinds[0] !== 'repeat')) {
+    console.error(`--preload-pair needs --only-row NAME with a repeat row; ${USAGE}`);
+    return 2;
+  }
+  // A pair whose row gives no value still writes its records, and the run then exits 1.
+  let withheld = false;
   const results = { ...resultsHeader(label, process.env), pages: {} };
   // The matching deltas of every read request, written to the side's output directory whether the run passes or stops.
   const deltaRows = [];
@@ -507,10 +550,15 @@ export async function main(argv, { pages = PAGES, samples = SAMPLES, kinds = KIN
         const items = fetchListFromCapture(capture);
         const measured = await measurePage({
           page, label, outDir, link, binary, accessKey, items, samples, kinds: runKinds, scratch, deltaRows,
-          enableCodeBlockTransient,
+          enableCodeBlockTransient, preloadPair,
         });
         results.pages[page] = measured;
-        console.log(pageLoadLine(label, page, items.length, measured));
+        if (preloadPair) {
+          for (const line of preloadLinesOf(label, measured.preload_pair)) console.log(line);
+          if (measured.preload_pair.on.value === null || measured.preload_pair.off.value === null) withheld = true;
+        } else {
+          console.log(pageLoadLine(label, page, items.length, measured));
+        }
       }
     } finally {
       await link.close();
@@ -521,7 +569,7 @@ export async function main(argv, { pages = PAGES, samples = SAMPLES, kinds = KIN
   }
   fs.writeFileSync(path.join(outDir, `pageloads-${label}.json`), `${JSON.stringify(results, null, 2)}\n`);
   console.log(`PAGELOADS_DONE ${label}`);
-  return 0;
+  return withheld ? 1 : 0;
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {

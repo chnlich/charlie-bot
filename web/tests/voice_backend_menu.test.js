@@ -169,7 +169,7 @@ test('first paint names the effective backend on the mic tooltip', () => {
   assert.equal(voiceBtn.title, 'Voice input · Batch backend');
 });
 
-test('the menu lists every backend, checks the selection, and disables the unconfigured one', () => {
+test('the menu lists every backend, checks the selection, and disables the one whose credential is unset', () => {
   const {menu, rows} = buildHarness();
 
   assert.equal(menu.children[0].textContent, 'Voice backend');
@@ -192,11 +192,25 @@ test('picking a backend persists it, moves the check, and retitles the mic', () 
   assert.ok(menu.classList.contains('hidden')); // the menu closed with the pick
 });
 
-test('a stored id the page does not know falls back to the server default', () => {
-  const {voiceBtn, rows} = buildHarness({stored: 'geminii'});
+test('a stored id the page does not list has no check mark and no stand-in backend', () => {
+  const {rows} = buildHarness({stored: 'geminii'});
 
-  assert.equal(voiceBtn.title, 'Voice input · Batch backend');
-  assert.deepEqual(rows.map(checkMark), ['✓', '', '']);
+  assert.deepEqual(rows.map(checkMark), ['', '', '']);
+});
+
+test('a list that leaves a protocol out gives no row for it and no unavailable reason about it', () => {
+  const {rows} = buildHarness({backends: BACKENDS.slice(0, 2)});
+
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows.map((row) => row.children[1].textContent), ['Batch backend', 'Gemini 3.5 Transcribe Live']);
+  assert.deepEqual(rows.map((row) => row.disabled), [false, false]);
+});
+
+test('an empty list renders the title alone and no row', () => {
+  const {menu, rows} = buildHarness({backends: [], defaultBackend: 'gemini'});
+
+  assert.equal(menu.children[0].textContent, 'Voice backend');
+  assert.deepEqual(rows, []);
 });
 
 test('a stored backend that lost its credential falls back until the key arrives', () => {

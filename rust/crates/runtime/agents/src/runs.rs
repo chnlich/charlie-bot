@@ -65,17 +65,22 @@ pub fn select_run_error<'a>(
   select_error_hint(&failure_messages(events), stderr_text)
 }
 
+/// The failure hint of a run: its last structured failure message, else the end of its stderr.
 pub fn select_error_hint(error_messages: &[String], stderr_text: &str) -> Option<String> {
   if let Some(message) = last_failure_message(error_messages) {
     return Some(message);
   }
   let cleaned = clean_control_characters(stderr_text);
   let cleaned = cleaned.trim();
-  if cleaned.is_empty() {
-    None
-  } else {
-    Some(cleaned.chars().take(STDERR_HINT_MAX_CHARS).collect())
-  }
+  if cleaned.is_empty() { None } else { Some(stderr_end(cleaned)) }
+}
+
+/// The last `STDERR_HINT_MAX_CHARS` characters of cleaned stderr. A process prints its failure after its progress
+/// lines, so the end of stderr names the failure that the head does not.
+fn stderr_end(cleaned: &str) -> String {
+  let window_start =
+    cleaned.char_indices().rev().nth(STDERR_HINT_MAX_CHARS - 1).map_or(0, |(index, _)| index);
+  cleaned[window_start..].to_string()
 }
 
 pub fn run_alive_probe(

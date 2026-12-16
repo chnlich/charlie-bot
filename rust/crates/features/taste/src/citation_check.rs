@@ -12,8 +12,17 @@ use serde_json::Value;
 use crate::store::{self, RowStatus, Store};
 
 /// Words and phrases that name a precedent's historical status where it is cited.
-const HISTORICAL_NOTES: [&str; 9] =
-  ["covered", "superseded", "retracted", "historical", "已覆盖", "已替代", "已撤回", "旧先例", "修订"];
+const HISTORICAL_NOTES: [&str; 9] = [
+  "covered",
+  "superseded",
+  "retracted",
+  "historical",
+  "已覆盖",
+  "已替代",
+  "已撤回",
+  "旧先例",
+  "修订",
+];
 
 /// Words that make a `T4` a GPU model rather than a precedent.
 const GPU_CONTEXT: [&str; 8] = ["GPU", "NVIDIA", "TESLA", "L4", "A100", "H100", "V100", "显卡"];
@@ -25,7 +34,8 @@ const MAX_RANGE_SPAN: u64 = 20;
 const SENTENCE_ENDS: [char; 9] = ['。', '.', '!', '?', '！', '？', ';', '；', '\n'];
 
 /// Characters that end a link word for the URL exclusion.
-const LINK_EDGES: [char; 14] = ['(', ')', '（', '）', '<', '>', '"', '\'', '，', '。', '、', '；', ';', ','];
+const LINK_EDGES: [char; 14] =
+  ['(', ')', '（', '）', '<', '>', '"', '\'', '，', '。', '、', '；', ';', ','];
 
 /// Elements whose text a reader does not see as page prose.
 const HIDDEN_TAGS: [&str; 4] = ["style", "script", "pre", "svg"];
@@ -95,9 +105,15 @@ fn check_visible(text: &str, taste: &Store) -> CitationReport {
       continue;
     }
     report.failures.push(match status {
-      RowStatus::Covered(entry) => format!("{row} is covered by {entry} and is cited without a historical note"),
-      RowStatus::Superseded(newer) => format!("{row} is superseded by {newer} and is cited without a historical note"),
-      RowStatus::Retracted(reason) => format!("{row} is retracted ({reason}) and is cited without a historical note"),
+      RowStatus::Covered(entry) => {
+        format!("{row} is covered by {entry} and is cited without a historical note")
+      }
+      RowStatus::Superseded(newer) => {
+        format!("{row} is superseded by {newer} and is cited without a historical note")
+      }
+      RowStatus::Retracted(reason) => {
+        format!("{row} is retracted ({reason}) and is cited without a historical note")
+      }
       RowStatus::Active => unreachable!("an active row passes before the annotation check"),
     });
   }
@@ -235,7 +251,10 @@ fn range_end(text: &str, end: usize, first: &str) -> Option<(u64, usize)> {
 
 /// Whether the byte before `start` leaves `T` a token of its own: not a word, path, time or version part.
 fn citation_start(text: &str, start: usize) -> bool {
-  text[..start].chars().next_back().is_none_or(|prev| !(prev.is_ascii_alphanumeric() || "_/:.-".contains(prev)))
+  text[..start]
+    .chars()
+    .next_back()
+    .is_none_or(|prev| !(prev.is_ascii_alphanumeric() || "_/:.-".contains(prev)))
 }
 
 /// Whether the character at `end` leaves the id a token of its own.
@@ -246,14 +265,20 @@ fn citation_end(text: &str, end: usize) -> bool {
 /// Whether the whitespace-delimited link word around the token holds a URL scheme.
 fn in_link_word(text: &str, start: usize, end: usize) -> bool {
   let is_edge = |c: char| c.is_whitespace() || LINK_EDGES.contains(&c);
-  let word_start = text[..start].char_indices().rev().find(|&(_, c)| is_edge(c)).map_or(0, |(at, c)| at + c.len_utf8());
-  let word_end = text[end..].char_indices().find(|&(_, c)| is_edge(c)).map_or(text.len(), |(at, _)| end + at);
+  let word_start = text[..start]
+    .char_indices()
+    .rev()
+    .find(|&(_, c)| is_edge(c))
+    .map_or(0, |(at, c)| at + c.len_utf8());
+  let word_end =
+    text[end..].char_indices().find(|&(_, c)| is_edge(c)).map_or(text.len(), |(at, _)| end + at);
   text[word_start..word_end].contains("://")
 }
 
 /// Whether a GPU term stands within 24 characters before or 12 characters after a `T4` token.
 pub(crate) fn gpu_context(text: &str, start: usize, end: usize) -> bool {
-  let before: String = text[..start].chars().rev().take(24).collect::<Vec<_>>().into_iter().rev().collect();
+  let before: String =
+    text[..start].chars().rev().take(24).collect::<Vec<_>>().into_iter().rev().collect();
   let after: String = text[end..].chars().take(12).collect();
   let window = format!("{before}{after}").to_ascii_uppercase();
   GPU_CONTEXT.iter().any(|term| window.contains(&term.to_ascii_uppercase()))
@@ -272,9 +297,10 @@ fn annotated(text: &str, start: usize, end: usize) -> bool {
 /// Whether `lower` names the note. An English note must start a word of its own, so `covered` does not match
 /// `discovered` or `uncovered`; a CJK note has no word boundary and matches anywhere.
 fn names_note(lower: &str, note: &str) -> bool {
-  lower
-    .match_indices(note)
-    .any(|(at, _)| !note.is_ascii() || lower[..at].chars().next_back().is_none_or(|prev| !prev.is_ascii_alphanumeric()))
+  lower.match_indices(note).any(|(at, _)| {
+    !note.is_ascii()
+      || lower[..at].chars().next_back().is_none_or(|prev| !prev.is_ascii_alphanumeric())
+  })
 }
 
 fn sentence_around(text: &str, start: usize, end: usize) -> &str {
@@ -283,7 +309,10 @@ fn sentence_around(text: &str, start: usize, end: usize) -> &str {
     .rev()
     .find(|&(_, c)| SENTENCE_ENDS.contains(&c))
     .map_or(0, |(at, c)| at + c.len_utf8());
-  let to = text[end..].char_indices().find(|&(_, c)| SENTENCE_ENDS.contains(&c)).map_or(text.len(), |(at, _)| end + at);
+  let to = text[end..]
+    .char_indices()
+    .find(|&(_, c)| SENTENCE_ENDS.contains(&c))
+    .map_or(text.len(), |(at, _)| end + at);
   &text[from..to]
 }
 
@@ -343,8 +372,14 @@ mod tests {
         row("T5", None),
         row("T6", Some("T5")),
         row("T7", None),
-        Record::Mark(Mark { row: "T3".to_owned(), status: MarkStatus::Covered("memory entry".to_owned()) }),
-        Record::Mark(Mark { row: "T7".to_owned(), status: MarkStatus::Retracted("wrong source".to_owned()) }),
+        Record::Mark(Mark {
+          row: "T3".to_owned(),
+          status: MarkStatus::Covered("memory entry".to_owned()),
+        }),
+        Record::Mark(Mark {
+          row: "T7".to_owned(),
+          status: MarkStatus::Retracted("wrong source".to_owned()),
+        }),
       ],
     }
   }
@@ -443,15 +478,24 @@ mod tests {
 
   #[test]
   fn text_inside_a_code_span_or_details_body_is_checked() {
-    assert_eq!(cited("<details><summary>s</summary><p>T12</p></details>"), BTreeSet::from(["12".to_owned()]));
+    assert_eq!(
+      cited("<details><summary>s</summary><p>T12</p></details>"),
+      BTreeSet::from(["12".to_owned()])
+    );
     assert_eq!(cited("<p>use <code>T12</code> here</p>"), BTreeSet::from(["12".to_owned()]));
   }
 
   #[test]
   fn character_references_are_checked_and_script_text_does_not_hide_later_content() {
     assert!(failures("<p>The choice is T&#49;.</p>").is_empty());
-    assert_eq!(failures("<p>See T&#57;&#57;&#57;.</p>"), vec!["T999 is not in the taste table".to_owned()]);
-    assert_eq!(cited("<script>const fake = '<script>'; T999</script><p>T1</p>"), BTreeSet::from(["1".to_owned()]));
+    assert_eq!(
+      failures("<p>See T&#57;&#57;&#57;.</p>"),
+      vec!["T999 is not in the taste table".to_owned()]
+    );
+    assert_eq!(
+      cited("<script>const fake = '<script>'; T999</script><p>T1</p>"),
+      BTreeSet::from(["1".to_owned()])
+    );
   }
 
   #[test]

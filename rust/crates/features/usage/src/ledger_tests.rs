@@ -7,8 +7,8 @@ use rusqlite::{Connection, params, params_from_iter};
 use time::OffsetDateTime;
 
 use super::{
-  GroupKey, GroupRow, LedgerRow, UsageLedger, default_ledger_path, fold_rows, kind_value, rows_from_accs,
-  stored_trigger_sql,
+  GroupKey, GroupRow, LedgerRow, UsageLedger, default_ledger_path, fold_rows, kind_value,
+  rows_from_accs, stored_trigger_sql,
 };
 use crate::count::Count;
 use crate::pacific::Week;
@@ -46,12 +46,21 @@ fn record_ids_are_deduplicated_across_hosts_and_capture_signatures_replace() {
   let dir = tempfile::tempdir().unwrap();
   let mut ledger = UsageLedger::open(dir.path().join("ledger.sqlite3")).unwrap();
   let rec = record("rec-1", RecordKind::Native, &["sess-a"]);
-  assert_eq!(ledger.record_file("host-a", "/logs/a.jsonl", "sig-a", std::slice::from_ref(&rec)).unwrap(), 1);
-  assert_eq!(ledger.record_file("host-b", "/logs/b.jsonl", "sig-b", std::slice::from_ref(&rec)).unwrap(), 1);
+  assert_eq!(
+    ledger.record_file("host-a", "/logs/a.jsonl", "sig-a", std::slice::from_ref(&rec)).unwrap(),
+    1
+  );
+  assert_eq!(
+    ledger.record_file("host-b", "/logs/b.jsonl", "sig-b", std::slice::from_ref(&rec)).unwrap(),
+    1
+  );
   let rows = ledger.model_rows().unwrap();
   assert_eq!((rows[0].calls, rows[0].output.int(), rows[0].total.int()), (1, 5, 20));
   ledger.record_file("host-a", "/logs/a.jsonl", "sig-new", &[]).unwrap();
-  assert_eq!(ledger.captured_sigs("host-a").unwrap(), BTreeMap::from([("/logs/a.jsonl".into(), "sig-new".into())]));
+  assert_eq!(
+    ledger.captured_sigs("host-a").unwrap(),
+    BTreeMap::from([("/logs/a.jsonl".into(), "sig-new".into())])
+  );
 }
 
 #[test]
@@ -64,9 +73,11 @@ fn cache_write_1h_is_stored_on_insert_and_replaced_by_a_recapture() {
   let split = |ledger: &UsageLedger| -> (i64, i64) {
     ledger
       .connection()
-      .query_row("SELECT cache_write, cache_write_1h FROM usage WHERE record_id = 'rec-1'", [], |row| {
-        Ok((row.get(0)?, row.get(1)?))
-      })
+      .query_row(
+        "SELECT cache_write, cache_write_1h FROM usage WHERE record_id = 'rec-1'",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+      )
       .unwrap()
   };
   assert_eq!(split(&ledger), (2, 1));
@@ -81,7 +92,8 @@ fn a_column_main_made_not_null_is_rebuilt_nullable_and_keeps_its_rows() {
   let path = dir.path().join("ledger.sqlite3");
   // The table as main's migration left it: the column NOT NULL with a default of 0.
   let raw = Connection::open(&path).unwrap();
-  let main_schema = sql::SCHEMA.replace("cache_write_1h INTEGER,", "cache_write_1h INTEGER NOT NULL DEFAULT 0,");
+  let main_schema =
+    sql::SCHEMA.replace("cache_write_1h INTEGER,", "cache_write_1h INTEGER NOT NULL DEFAULT 0,");
   assert_ne!(main_schema, sql::SCHEMA);
   raw.execute_batch(&main_schema).unwrap();
   write_raw_usage(&raw, &record("rec-old", RecordKind::Native, &["sess-a"]));
@@ -92,19 +104,29 @@ fn a_column_main_made_not_null_is_rebuilt_nullable_and_keeps_its_rows() {
   assert_eq!(sql_rows(ledger.connection(), "SELECT * FROM usage ORDER BY record_id"), before);
   let not_null: i64 = ledger
     .connection()
-    .query_row("SELECT \"notnull\" FROM pragma_table_info('usage') WHERE name = 'cache_write_1h'", [], |row| row.get(0))
+    .query_row(
+      "SELECT \"notnull\" FROM pragma_table_info('usage') WHERE name = 'cache_write_1h'",
+      [],
+      |row| row.get(0),
+    )
     .unwrap();
   assert_eq!(not_null, 0);
   // A row whose 1-hour split is unknown stores NULL, which the NOT NULL column refused.
   ledger
-    .record_file(HOST, "/logs/new.jsonl", "sig-new", &[record("rec-new", RecordKind::Native, &["sess-b"])])
+    .record_file(
+      HOST,
+      "/logs/new.jsonl",
+      "sig-new",
+      &[record("rec-new", RecordKind::Native, &["sess-b"])],
+    )
     .unwrap();
   let split: Option<i64> = ledger
     .connection()
     .query_row("SELECT cache_write_1h FROM usage WHERE record_id = 'rec-new'", [], |row| row.get(0))
     .unwrap();
   assert_eq!(split, None);
-  let names = column_text(ledger.connection(), "SELECT name FROM sqlite_master WHERE type = 'index'");
+  let names =
+    column_text(ledger.connection(), "SELECT name FROM sqlite_master WHERE type = 'index'");
   assert!(names.iter().any(|name| name == "usage_group_cover"));
   let triggers = trigger_sqls(ledger.connection());
   assert!(sql::AGG_SUM_TRIGGER_NAMES.iter().all(|name| triggers.contains_key(*name)));
@@ -128,11 +150,15 @@ fn cache_write_1h_migration_adds_the_column_and_keeps_captured_signatures() {
   ledger.add_cache_write_1h_column().unwrap();
   let split: (i64, Option<i64>) = ledger
     .connection()
-    .query_row("SELECT cache_write, cache_write_1h FROM usage", [], |row| Ok((row.get(0)?, row.get(1)?)))
+    .query_row("SELECT cache_write, cache_write_1h FROM usage", [], |row| {
+      Ok((row.get(0)?, row.get(1)?))
+    })
     .unwrap();
   assert_eq!(split, (7, None));
-  let captured: i64 =
-    ledger.connection().query_row("SELECT COUNT(*) FROM captured_files", [], |row| row.get(0)).unwrap();
+  let captured: i64 = ledger
+    .connection()
+    .query_row("SELECT COUNT(*) FROM captured_files", [], |row| row.get(0))
+    .unwrap();
   assert_eq!(captured, 1);
   ledger.add_cache_write_1h_column().unwrap();
 }
@@ -147,12 +173,22 @@ fn fallback_rows_retire_on_any_native_session_and_reupserts_keep_old_native_sess
   ledger.record_file(HOST, "/logs/fb.jsonl", "fb", &[fallback]).unwrap();
   assert_eq!(ledger.model_rows().unwrap()[0].fallback_calls, 1);
   ledger
-    .record_file(HOST, "/logs/native-a.jsonl", "na", &[record("rec-native", RecordKind::Native, &["sess-a"])])
+    .record_file(
+      HOST,
+      "/logs/native-a.jsonl",
+      "na",
+      &[record("rec-native", RecordKind::Native, &["sess-a"])],
+    )
     .unwrap();
   assert!(ledger.model_rows().unwrap().iter().all(|row| row.model != "model-fb"));
 
   ledger
-    .record_file(HOST, "/logs/native-b.jsonl", "nb", &[record("rec-native", RecordKind::Native, &["sess-b"])])
+    .record_file(
+      HOST,
+      "/logs/native-b.jsonl",
+      "nb",
+      &[record("rec-native", RecordKind::Native, &["sess-b"])],
+    )
     .unwrap();
   let sessions = ledger
     .conn
@@ -180,10 +216,16 @@ fn model_rows_sort_accounts_and_spans_while_native_starts_ignore_fallbacks_and_e
   ledger.record_file(HOST, "/logs/a.jsonl", "sig", &[fallback, native, undated]).unwrap();
   let (rows, starts) = ledger.model_rows_with_native_starts().unwrap();
   assert_eq!(starts, BTreeMap::from([(SOURCE.into(), "2026-01-11".into())]));
-  assert_eq!((rows[0].first.as_str(), rows[0].last.as_str(), rows[0].calls), ("2026-01-10", "2026-01-11", 3));
+  assert_eq!(
+    (rows[0].first.as_str(), rows[0].last.as_str(), rows[0].calls),
+    ("2026-01-10", "2026-01-11", 3)
+  );
   assert_eq!(rows[0].fallback_calls, 1);
   assert_eq!(rows[0].fallback_output.int(), 7);
-  assert_eq!(rows[0].accounts.iter().map(|account| account.name.as_str()).collect::<Vec<_>>(), ["acct-a", "acct-b"]);
+  assert_eq!(
+    rows[0].accounts.iter().map(|account| account.name.as_str()).collect::<Vec<_>>(),
+    ["acct-a", "acct-b"]
+  );
 }
 
 #[test]
@@ -194,8 +236,10 @@ fn ts_conflicts_keep_the_earlier_nonempty_value_and_unsplit_counts_on_all_reads(
   ledger.record_file(HOST, "/logs/a.jsonl", "s1", &[first.clone()]).unwrap();
   first.ts = TS_B.into();
   ledger.record_file(HOST, "/logs/a.jsonl", "s2", &[first.clone()]).unwrap();
-  let stored: String =
-    ledger.conn.query_row("SELECT ts FROM usage WHERE record_id = 'rec-1'", [], |row| row.get(0)).unwrap();
+  let stored: String = ledger
+    .conn
+    .query_row("SELECT ts FROM usage WHERE record_id = 'rec-1'", [], |row| row.get(0))
+    .unwrap();
   assert_eq!(stored, TS_A);
   ledger.model_rows().unwrap();
   let served = ledger.model_rows().unwrap();
@@ -228,7 +272,10 @@ fn aggregate_tracks_same_day_rewrites_cross_day_moves_and_session_retirement() {
   native.model = "model-native".into();
   ledger.record_file(HOST, "/logs/native.jsonl", "native", &[native]).unwrap();
   assert_eq!(ledger.model_rows().unwrap(), table_rows(&ledger));
-  assert_eq!(ledger.model_rows().unwrap().iter().find(|row| row.model == "model-a").unwrap().calls, 2);
+  assert_eq!(
+    ledger.model_rows().unwrap().iter().find(|row| row.model == "model-a").unwrap().calls,
+    2
+  );
   assert!(ledger.model_rows().unwrap().iter().all(|row| row.model != "model-fb"));
 }
 
@@ -245,20 +292,37 @@ fn batch_release_commits_finished_files_after_a_later_file_fails_atomically() {
     )
     .unwrap();
   let result = writer.batch(|ledger| {
-    ledger.record_file(HOST, "/logs/good.jsonl", "good", &[record("rec-good", RecordKind::Native, &["sess-good"])])?;
+    ledger.record_file(
+      HOST,
+      "/logs/good.jsonl",
+      "good",
+      &[record("rec-good", RecordKind::Native, &["sess-good"])],
+    )?;
     assert!(reader.captured_sigs(HOST)?.is_empty());
-    ledger.record_file(HOST, "/logs/bad.jsonl", "bad", &[record("rec-bad", RecordKind::Native, &["sess-bad"])])?;
+    ledger.record_file(
+      HOST,
+      "/logs/bad.jsonl",
+      "bad",
+      &[record("rec-bad", RecordKind::Native, &["sess-bad"])],
+    )?;
     Ok(())
   });
   assert!(result.is_err());
-  assert_eq!(reader.captured_sigs(HOST).unwrap(), BTreeMap::from([("/logs/good.jsonl".into(), "good".into())]));
+  assert_eq!(
+    reader.captured_sigs(HOST).unwrap(),
+    BTreeMap::from([("/logs/good.jsonl".into(), "good".into())])
+  );
   let session_rows: i64 = reader
     .conn
-    .query_row("SELECT COUNT(*) FROM native_sessions WHERE session = 'sess-bad'", [], |row| row.get(0))
+    .query_row("SELECT COUNT(*) FROM native_sessions WHERE session = 'sess-bad'", [], |row| {
+      row.get(0)
+    })
     .unwrap();
   assert_eq!(session_rows, 0);
-  let usage_rows: i64 =
-    reader.conn.query_row("SELECT COUNT(*) FROM usage WHERE record_id = 'rec-bad'", [], |row| row.get(0)).unwrap();
+  let usage_rows: i64 = reader
+    .conn
+    .query_row("SELECT COUNT(*) FROM usage WHERE record_id = 'rec-bad'", [], |row| row.get(0))
+    .unwrap();
   assert_eq!(usage_rows, 0);
 }
 
@@ -293,7 +357,9 @@ fn open_swaps_five_changed_sum_triggers_and_reprices_aggregate() {
   for name in sql::AGG_SUM_TRIGGER_NAMES {
     ledger
       .conn
-      .execute_batch(&format!("DROP TRIGGER {name}; CREATE TRIGGER {name} AFTER INSERT ON usage BEGIN SELECT 1; END;"))
+      .execute_batch(&format!(
+        "DROP TRIGGER {name}; CREATE TRIGGER {name} AFTER INSERT ON usage BEGIN SELECT 1; END;"
+      ))
       .unwrap();
   }
   ledger.conn.execute_batch("DELETE FROM usage_agg; INSERT INTO usage_agg VALUES ('wrong', 'wrong', 'wrong', 'native', '2020-01-01', 99, 99, 0, 0, 0, 99);").unwrap();
@@ -308,7 +374,9 @@ fn open_swaps_five_changed_sum_triggers_and_reprices_aggregate() {
   expected.sort();
   let mut actual = ledger
     .conn
-    .prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name <> 'usage_agg_purge_empty'")
+    .prepare(
+      "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name <> 'usage_agg_purge_empty'",
+    )
     .unwrap()
     .query_map([], |row| row.get::<_, String>(0))
     .unwrap()
@@ -316,8 +384,10 @@ fn open_swaps_five_changed_sum_triggers_and_reprices_aggregate() {
     .unwrap();
   actual.sort();
   assert_eq!(actual, expected);
-  let aggregate_totals: (i64, i64) =
-    ledger.conn.query_row("SELECT calls, output FROM usage_agg", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+  let aggregate_totals: (i64, i64) = ledger
+    .conn
+    .query_row("SELECT calls, output FROM usage_agg", [], |row| Ok((row.get(0)?, row.get(1)?)))
+    .unwrap();
   assert_eq!(aggregate_totals, (1, 5));
 }
 
@@ -330,7 +400,10 @@ fn last_capture_time_is_host_scoped_and_default_path_is_under_home_usage() {
   let stamped = ledger.last_capture_at(HOST).unwrap().unwrap();
   assert_eq!(stamped.offset(), time::UtcOffset::UTC);
   assert!(ledger.last_capture_at("host-b").unwrap().is_none());
-  assert_eq!(default_ledger_path(Path::new("/home/fixture")), Path::new("/home/fixture/usage/ledger.sqlite3"));
+  assert_eq!(
+    default_ledger_path(Path::new("/home/fixture")),
+    Path::new("/home/fixture/usage/ledger.sqlite3")
+  );
 }
 
 // The ledger cases, in the recorded order.
@@ -360,7 +433,9 @@ fn sql_rows(conn: &Connection, query: &str) -> Vec<Vec<rusqlite::types::Value>> 
   let mut statement = conn.prepare(query).unwrap();
   let width = statement.column_count();
   let rows = statement.query_map([], |row| {
-    (0..width).map(|index| row.get::<_, rusqlite::types::Value>(index)).collect::<rusqlite::Result<Vec<_>>>()
+    (0..width)
+      .map(|index| row.get::<_, rusqlite::types::Value>(index))
+      .collect::<rusqlite::Result<Vec<_>>>()
   });
   rows.unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap()
 }
@@ -375,15 +450,23 @@ fn snapshot(conn: &Connection) -> [Vec<Vec<rusqlite::types::Value>>; 3] {
 }
 
 fn trigger_sqls(conn: &Connection) -> BTreeMap<String, String> {
-  let mut statement = conn.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger'").unwrap();
-  let rows = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))).unwrap();
+  let mut statement =
+    conn.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger'").unwrap();
+  let rows = statement
+    .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+    .unwrap();
   rows.collect::<rusqlite::Result<BTreeMap<_, _>>>().unwrap()
 }
 
 /// One record written through raw SQL the way a release's record_file lands it: sessions first, then the usage row.
 fn write_raw_usage(conn: &Connection, rec: &UsageRecord) {
   for session in &rec.sessions {
-    conn.execute("INSERT INTO native_sessions (session, source) VALUES (?, ?)", params![session, rec.source]).unwrap();
+    conn
+      .execute(
+        "INSERT INTO native_sessions (session, source) VALUES (?, ?)",
+        params![session, rec.source],
+      )
+      .unwrap();
   }
   conn
     .execute(
@@ -485,7 +568,11 @@ fn pre_fix_ledger(raw: &Connection, served: &[UsageRecord], late: &[UsageRecord]
       params_from_iter(served.iter().map(|rec| rec.record_id.as_str())),
     )
     .unwrap();
-  raw.execute_batch("INSERT INTO ledger_meta (key, value) VALUES ('agg_backfilled', '1'), ('schema', '2')").unwrap();
+  raw
+    .execute_batch(
+      "INSERT INTO ledger_meta (key, value) VALUES ('agg_backfilled', '1'), ('schema', '2')",
+    )
+    .unwrap();
 }
 
 /// The trigger that makes the usage insert fail for `rec-bad`, after its sessions have registered.
@@ -496,8 +583,14 @@ fn one_record_id_from_two_hosts_counts_once() {
   let dir = tempfile::tempdir().unwrap();
   let mut ledger = UsageLedger::open(dir.path().join("ledger.sqlite3")).unwrap();
   let rec = record("rec-1", RecordKind::Native, &["sess-a"]);
-  assert_eq!(ledger.record_file("host-a", "/logs/a.jsonl", "sig-a", std::slice::from_ref(&rec)).unwrap(), 1);
-  assert_eq!(ledger.record_file("host-b", "/logs/b.jsonl", "sig-b", std::slice::from_ref(&rec)).unwrap(), 1);
+  assert_eq!(
+    ledger.record_file("host-a", "/logs/a.jsonl", "sig-a", std::slice::from_ref(&rec)).unwrap(),
+    1
+  );
+  assert_eq!(
+    ledger.record_file("host-b", "/logs/b.jsonl", "sig-b", std::slice::from_ref(&rec)).unwrap(),
+    1
+  );
   let rows = ledger.model_rows().unwrap();
   assert_eq!(rows.len(), 1);
   assert_eq!((rows[0].calls, rows[0].output.int(), rows[0].total.int()), (1, 5, 20));
@@ -545,7 +638,11 @@ fn rows_equal_for_either_write_order() {
   assert_eq!((row.calls, row.total.int()), (2, 42));
   assert_eq!((row.first.as_str(), row.last.as_str()), ("2026-01-10", "2026-01-11"));
   assert_eq!((row.fallback_calls, row.fallback_output.int()), (1, 7));
-  let accounts = row.accounts.iter().map(|account| (account.name.as_str(), account.total.int())).collect::<Vec<_>>();
+  let accounts = row
+    .accounts
+    .iter()
+    .map(|account| (account.name.as_str(), account.total.int()))
+    .collect::<Vec<_>>();
   assert_eq!(accounts, [("acct-b", 22), ("acct-a", 20)]);
 }
 
@@ -566,8 +663,14 @@ fn empty_ts_never_becomes_first_or_last() {
   let rows = ledger.model_rows().unwrap();
   let by_model = |model: &str| rows.iter().find(|row| row.model == model).unwrap();
   assert_eq!(by_model("model-a").calls, 3);
-  assert_eq!((by_model("model-a").first.as_str(), by_model("model-a").last.as_str()), ("2026-01-10", "2026-01-11"));
-  assert_eq!((by_model("model-blank").first.as_str(), by_model("model-blank").last.as_str()), ("", ""));
+  assert_eq!(
+    (by_model("model-a").first.as_str(), by_model("model-a").last.as_str()),
+    ("2026-01-10", "2026-01-11")
+  );
+  assert_eq!(
+    (by_model("model-blank").first.as_str(), by_model("model-blank").last.as_str()),
+    ("", "")
+  );
 }
 
 #[test]
@@ -595,7 +698,10 @@ fn rewrite_identical_records_leaves_rows_unchanged() {
   let before = ledger.model_rows().unwrap();
   ledger.record_file(HOST, "/logs/a.jsonl", "sig-a", &recs).unwrap();
   assert_eq!(ledger.model_rows().unwrap(), before);
-  assert_eq!(ledger.captured_sigs(HOST).unwrap(), BTreeMap::from([("/logs/a.jsonl".into(), "sig-a".into())]));
+  assert_eq!(
+    ledger.captured_sigs(HOST).unwrap(),
+    BTreeMap::from([("/logs/a.jsonl".into(), "sig-a".into())])
+  );
 }
 
 #[test]
@@ -608,7 +714,10 @@ fn captured_sigs_returns_latest_sig_per_path() {
   ledger.record_file("host-a", "/logs/b.jsonl", "sig-b", &[rec]).unwrap();
   assert_eq!(
     ledger.captured_sigs("host-a").unwrap(),
-    BTreeMap::from([("/logs/a.jsonl".into(), "sig-new".into()), ("/logs/b.jsonl".into(), "sig-b".into())])
+    BTreeMap::from([
+      ("/logs/a.jsonl".into(), "sig-new".into()),
+      ("/logs/b.jsonl".into(), "sig-b".into())
+    ])
   );
 }
 
@@ -727,7 +836,9 @@ fn previous_release_write_order_never_counts_a_born_excluded_fallback() {
       params![SOURCE, HOST, TS_B, TS_B],
     )
     .unwrap();
-  raw.execute("INSERT INTO fallback_sessions (record_id, session) VALUES ('rec-fb', 'sess-a')", []).unwrap();
+  raw
+    .execute("INSERT INTO fallback_sessions (record_id, session) VALUES ('rec-fb', 'sess-a')", [])
+    .unwrap();
   drop(raw);
   let rows = ledger.model_rows().unwrap();
   assert_eq!(models(&expected), ["model-native"]);
@@ -774,7 +885,14 @@ fn dropped_aggregate_table_reprices_on_the_next_read() {
   let path = dir.path().join("ledger.sqlite3");
   let expected = {
     let mut ledger = UsageLedger::open(&path).unwrap();
-    ledger.record_file(HOST, "/logs/a.jsonl", "sig-a", &[record("rec-1", RecordKind::Native, &["sess-a"])]).unwrap();
+    ledger
+      .record_file(
+        HOST,
+        "/logs/a.jsonl",
+        "sig-a",
+        &[record("rec-1", RecordKind::Native, &["sess-a"])],
+      )
+      .unwrap();
     let rows = ledger.model_rows().unwrap();
     ledger.conn.execute_batch("DROP TABLE usage_agg").unwrap();
     rows
@@ -830,7 +948,14 @@ fn an_existing_ledger_restores_its_cover_index() {
   let (before, conn) = {
     let connection = Connection::open_in_memory().unwrap();
     let mut ledger = UsageLedger::from_connection(PathBuf::from(":memory:"), connection).unwrap();
-    ledger.record_file(HOST, "/logs/a.jsonl", "sig-a", &[record("rec-1", RecordKind::Native, &["sess-a"])]).unwrap();
+    ledger
+      .record_file(
+        HOST,
+        "/logs/a.jsonl",
+        "sig-a",
+        &[record("rec-1", RecordKind::Native, &["sess-a"])],
+      )
+      .unwrap();
     let rows = ledger.model_rows().unwrap();
     ledger.conn.execute_batch("DROP INDEX usage_group_cover").unwrap();
     (rows, ledger.conn)
@@ -857,10 +982,16 @@ fn model_rows_plan_scans_the_cover_index_without_analyze() {
     column_text(&ledger.conn, "SELECT name FROM sqlite_master WHERE name = 'sqlite_stat1'"),
     Vec::<String>::new()
   );
-  let mut statement = ledger.conn.prepare(&format!("EXPLAIN QUERY PLAN {}", sql::model_rows_sql())).unwrap();
-  let plan =
-    statement.query_map([], |row| row.get::<_, String>(3)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
-  assert!(plan.iter().any(|detail| detail.contains("SCAN") && detail.contains("usage_group_cover")));
+  let mut statement =
+    ledger.conn.prepare(&format!("EXPLAIN QUERY PLAN {}", sql::model_rows_sql())).unwrap();
+  let plan = statement
+    .query_map([], |row| row.get::<_, String>(3))
+    .unwrap()
+    .collect::<rusqlite::Result<Vec<_>>>()
+    .unwrap();
+  assert!(
+    plan.iter().any(|detail| detail.contains("SCAN") && detail.contains("usage_group_cover"))
+  );
   assert!(!plan.iter().any(|detail| detail.contains("MULTI-INDEX OR")));
 }
 
@@ -931,7 +1062,10 @@ fn ts_conflict_keeps_the_earlier_non_empty_value() {
   let mut blank = first.clone();
   blank.ts.clear();
   let stored = |ledger: &UsageLedger| -> String {
-    ledger.conn.query_row("SELECT ts FROM usage WHERE record_id = 'rec-1'", [], |row| row.get(0)).unwrap()
+    ledger
+      .conn
+      .query_row("SELECT ts FROM usage WHERE record_id = 'rec-1'", [], |row| row.get(0))
+      .unwrap()
   };
   ledger.record_file(HOST, "/logs/a.jsonl", "sig-a", &[first]).unwrap();
   ledger.record_file(HOST, "/logs/a.jsonl", "sig-a2", &[later]).unwrap();
@@ -959,7 +1093,10 @@ fn in_unsplit_shows_on_every_read_path() {
   let mut ledger = UsageLedger::open(&path).unwrap();
   ledger.record_file(HOST, "/logs/a.jsonl", "sig-a", &[first]).unwrap();
   let table = table_rows(&ledger);
-  assert_eq!(table.iter().map(|row| (row.in_unsplit.int(), row.total.int())).collect::<Vec<_>>(), [(7, 27)]);
+  assert_eq!(
+    table.iter().map(|row| (row.in_unsplit.int(), row.total.int())).collect::<Vec<_>>(),
+    [(7, 27)]
+  );
   ledger.model_rows().unwrap(); // the first read runs the backfill
   ledger.record_file(HOST, "/logs/b.jsonl", "sig-b", &[second]).unwrap();
   let (served, _) = ledger.model_rows_with_native_starts().unwrap();
@@ -971,7 +1108,10 @@ fn in_unsplit_shows_on_every_read_path() {
   }
   let served = ledger.model_rows().unwrap();
   assert_eq!(served, table_rows(&ledger));
-  let shape = served.iter().map(|row| (row.model.as_str(), row.in_unsplit.int(), row.total.int())).collect::<Vec<_>>();
+  let shape = served
+    .iter()
+    .map(|row| (row.model.as_str(), row.in_unsplit.int(), row.total.int()))
+    .collect::<Vec<_>>();
   assert_eq!(shape, [("model-a", 7, 27), ("model-b", 7, 27), ("model-c", 7, 27)]);
 }
 
@@ -987,7 +1127,10 @@ fn in_unsplit_only_rewrite_keeps_the_aggregate_on_the_table() {
   ledger.record_file(HOST, "/logs/a.jsonl", "sig-a2", &[rewritten]).unwrap();
   let rows = ledger.model_rows().unwrap();
   assert_eq!(rows, table_rows(&ledger));
-  assert_eq!(rows.iter().map(|row| (row.in_unsplit.int(), row.total.int())).collect::<Vec<_>>(), [(7, 27)]);
+  assert_eq!(
+    rows.iter().map(|row| (row.in_unsplit.int(), row.total.int())).collect::<Vec<_>>(),
+    [(7, 27)]
+  );
 }
 
 #[test]
@@ -996,11 +1139,22 @@ fn open_of_a_current_ledger_does_not_queue_behind_a_live_writer() {
   let path = dir.path().join("ledger.sqlite3");
   {
     let mut ledger = UsageLedger::open(&path).unwrap();
-    ledger.record_file(HOST, "/logs/a.jsonl", "sig-a", &[record("rec-1", RecordKind::Native, &["sess-a"])]).unwrap();
+    ledger
+      .record_file(
+        HOST,
+        "/logs/a.jsonl",
+        "sig-a",
+        &[record("rec-1", RecordKind::Native, &["sess-a"])],
+      )
+      .unwrap();
   }
   // An open write transaction holds the write lock: the open must finish on its own read, not on the writer's wait.
   let raw = Connection::open(&path).unwrap();
-  raw.execute_batch("BEGIN IMMEDIATE; CREATE TABLE open_probe (x); INSERT INTO open_probe VALUES (1);").unwrap();
+  raw
+    .execute_batch(
+      "BEGIN IMMEDIATE; CREATE TABLE open_probe (x); INSERT INTO open_probe VALUES (1);",
+    )
+    .unwrap();
   let started = Instant::now();
   drop(UsageLedger::open(&path).unwrap());
   assert!(started.elapsed() < Duration::from_secs(15));
@@ -1051,20 +1205,27 @@ fn failed_file_keeps_earlier_files_and_drops_its_own() {
   ledger.record_file(HOST, "/logs/good.jsonl", "sig-good", &[good]).unwrap();
   let bad = record("rec-bad", RecordKind::Native, &["sess-bad"]);
   assert!(ledger.record_file(HOST, "/logs/bad.jsonl", "sig-bad", &[bad]).is_err());
-  assert_eq!(ledger.captured_sigs(HOST).unwrap(), BTreeMap::from([("/logs/good.jsonl".into(), "sig-good".into())]));
+  assert_eq!(
+    ledger.captured_sigs(HOST).unwrap(),
+    BTreeMap::from([("/logs/good.jsonl".into(), "sig-good".into())])
+  );
   let next = record("rec-next", RecordKind::Native, &["s"]);
   ledger.record_file(HOST, "/logs/next.jsonl", "sig-next", &[next]).unwrap();
   drop(ledger);
   let reopened = UsageLedger::open(&path).unwrap();
   assert_eq!(
     reopened.captured_sigs(HOST).unwrap(),
-    BTreeMap::from([("/logs/good.jsonl".into(), "sig-good".into()), ("/logs/next.jsonl".into(), "sig-next".into())])
+    BTreeMap::from([
+      ("/logs/good.jsonl".into(), "sig-good".into()),
+      ("/logs/next.jsonl".into(), "sig-next".into())
+    ])
   );
   assert_eq!(
     column_text(reopened.connection(), "SELECT record_id FROM usage ORDER BY record_id"),
     ["rec-good", "rec-next"]
   );
-  let sessions = column_text(reopened.connection(), "SELECT session FROM native_sessions ORDER BY session");
+  let sessions =
+    column_text(reopened.connection(), "SELECT session FROM native_sessions ORDER BY session");
   assert!(!sessions.iter().any(|session| session == "sess-bad"));
 }
 
@@ -1075,14 +1236,29 @@ fn batch_lands_every_recorded_file_in_one_commit() {
   let mut ledger = UsageLedger::open(&path).unwrap();
   let reader = Connection::open(&path).unwrap();
   let recorded_paths = |reader: &Connection| {
-    let mut statement = reader.prepare("SELECT path FROM captured_files WHERE host = ? ORDER BY path").unwrap();
-    statement.query_map([HOST], |row| row.get::<_, String>(0)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap()
+    let mut statement =
+      reader.prepare("SELECT path FROM captured_files WHERE host = ? ORDER BY path").unwrap();
+    statement
+      .query_map([HOST], |row| row.get::<_, String>(0))
+      .unwrap()
+      .collect::<rusqlite::Result<Vec<_>>>()
+      .unwrap()
   };
   assert!(recorded_paths(&reader).is_empty());
   ledger
     .batch(|ledger| {
-      ledger.record_file(HOST, "/logs/a.jsonl", "sig-a", &[record("rec-a", RecordKind::Native, &["sess-a"])])?;
-      ledger.record_file(HOST, "/logs/b.jsonl", "sig-b", &[record("rec-b", RecordKind::Fallback, &["sess-b"])])?;
+      ledger.record_file(
+        HOST,
+        "/logs/a.jsonl",
+        "sig-a",
+        &[record("rec-a", RecordKind::Native, &["sess-a"])],
+      )?;
+      ledger.record_file(
+        HOST,
+        "/logs/b.jsonl",
+        "sig-b",
+        &[record("rec-b", RecordKind::Fallback, &["sess-b"])],
+      )?;
       ledger.mark_capture_finished(HOST)?;
       assert!(recorded_paths(&reader).is_empty());
       let has_capture_stamp: bool = reader.query_row(
@@ -1096,9 +1272,11 @@ fn batch_lands_every_recorded_file_in_one_commit() {
     .unwrap();
   assert_eq!(recorded_paths(&reader), ["/logs/a.jsonl", "/logs/b.jsonl"]);
   let has_capture_stamp: bool = reader
-    .query_row("SELECT EXISTS(SELECT 1 FROM ledger_meta WHERE key = ?)", [format!("last_capture_at:{HOST}")], |row| {
-      row.get(0)
-    })
+    .query_row(
+      "SELECT EXISTS(SELECT 1 FROM ledger_meta WHERE key = ?)",
+      [format!("last_capture_at:{HOST}")],
+      |row| row.get(0),
+    )
     .unwrap();
   assert!(has_capture_stamp);
 }
@@ -1114,11 +1292,19 @@ fn failed_file_inside_a_batch_keeps_earlier_files_and_drops_its_own() {
       "sig-good",
       &[record("rec-good", RecordKind::Native, &["sess-good"])],
     )?;
-    ledger.record_file(HOST, "/logs/bad.jsonl", "sig-bad", &[record("rec-bad", RecordKind::Native, &["sess-bad"])])?;
+    ledger.record_file(
+      HOST,
+      "/logs/bad.jsonl",
+      "sig-bad",
+      &[record("rec-bad", RecordKind::Native, &["sess-bad"])],
+    )?;
     Ok(())
   });
   assert!(result.is_err());
-  assert_eq!(ledger.captured_sigs(HOST).unwrap(), BTreeMap::from([("/logs/good.jsonl".into(), "sig-good".into())]));
+  assert_eq!(
+    ledger.captured_sigs(HOST).unwrap(),
+    BTreeMap::from([("/logs/good.jsonl".into(), "sig-good".into())])
+  );
   assert_eq!(column_text(ledger.connection(), "SELECT record_id FROM usage"), ["rec-good"]);
   let sessions = column_text(ledger.connection(), "SELECT session FROM native_sessions");
   assert!(!sessions.iter().any(|session| session == "sess-bad"));
@@ -1139,7 +1325,8 @@ fn group_counts(rows: Vec<GroupRow>) -> Vec<(GroupKey, i64, [i64; 5])> {
   let mut counts: Vec<_> = rows
     .into_iter()
     .map(|row| {
-      let counts = [row.in_fresh, row.cache_write, row.cache_read, row.in_unsplit, row.output].map(Count::int);
+      let counts =
+        [row.in_fresh, row.cache_write, row.cache_read, row.in_unsplit, row.output].map(Count::int);
       (GroupKey::of(&row), row.calls, counts)
     })
     .collect();

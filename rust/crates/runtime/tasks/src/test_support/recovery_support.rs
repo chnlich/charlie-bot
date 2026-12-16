@@ -688,6 +688,24 @@ impl Stack {
     Stack::assemble(home, cfg, registry(None)?).await
   }
 
+  /// A stack on `home` whose server is not ready yet: the listener is not bound, so its boot pass defers each landing
+  /// read until `mark_ready` (see `deferred_landing`).
+  pub async fn start_on_home_before_ready(
+    home: Arc<TempDir>,
+    options: Vec<BackendOption>,
+    pool: Vec<String>,
+  ) -> anyhow::Result<Stack> {
+    let cfg = config(home.path(), options, pool, 0);
+    Stack::assemble_with_hooks(
+      home,
+      cfg,
+      Arc::new(registry(None)?),
+      Arc::new(EmptyRuntimeEventHooks),
+      charliebot_services::StartupStop::default(),
+    )
+    .await
+  }
+
   /// A stack whose backends carry the priority pool `auto`.
   pub async fn start_with_auto(
     options: Vec<BackendOption>,
@@ -742,8 +760,11 @@ impl Stack {
     Ok(base.values)
   }
 
+  /// A stack of a server that is ready, so a boot pass's replays run as they do once the listener is bound.
   async fn assemble(home: Arc<TempDir>, cfg: CharlieBotConfig, registry: RuntimeHooks) -> anyhow::Result<Stack> {
-    Stack::assemble_with_hooks(home, cfg, Arc::new(registry), Arc::new(EmptyRuntimeEventHooks)).await
+    let startup = charliebot_services::StartupStop::default();
+    startup.mark_ready();
+    Stack::assemble_with_hooks(home, cfg, Arc::new(registry), Arc::new(EmptyRuntimeEventHooks), startup).await
   }
 
   async fn assemble_with_hooks(
@@ -751,6 +772,7 @@ impl Stack {
     cfg: CharlieBotConfig,
     registry: Arc<RuntimeHooks>,
     runtime_events: Arc<dyn charliebot_store::RuntimeEventHooks>,
+    startup: charliebot_services::StartupStop,
   ) -> anyhow::Result<Stack> {
     let cfg = Arc::new(cfg);
     let hooks = Arc::new(TestHooks);
@@ -789,12 +811,7 @@ impl Stack {
     );
     let repo_root = RepoRoot::new(Some(served_repo.clone().into_os_string()))?;
     let templating = Arc::new(Templating::new(&served_repo, registry.page_packages(), None));
-    let services = RuntimeServices::new(
-      Arc::new(repo_root),
-      templating,
-      Arc::new(agent_base),
-      charliebot_services::StartupStop::default(),
-    );
+    let services = RuntimeServices::new(Arc::new(repo_root), templating, Arc::new(agent_base), startup);
     let features = Arc::new(FeatureContext::new(
       Arc::new(config_reload),
       Arc::new(credentials_reload),

@@ -210,6 +210,33 @@ test('--code-block-transient reaches pageloads.mjs ahead of --only-row in either
   }
 });
 
+test('--preload-pair without a repeat row exits 2 before any stub runs, with or without --only-row', () => {
+  for (const args of [['--preload-pair'], ['--preload-pair', '--only-row', 'chat-warm']]) {
+    withSandbox((sandbox) => {
+      const { status, output } = runSide(sandbox, sandbox.home, { args });
+      assert.equal(status, 2, output);
+      assert.ok(output.includes('--preload-pair needs --only-row with a repeat row'), output);
+      assert.equal(fs.existsSync(sandbox.log), false, `${args.join(' ')}: a stub ran before the refusal`);
+    });
+  }
+});
+
+test('--preload-pair with a repeat row passes pageloads.mjs the switch and the row, without server measures', () => {
+  withSandbox((sandbox) => {
+    for (const session of [SESSION, ...PREWARM_SESSIONS]) {
+      fs.mkdirSync(path.join(sandbox.home, session));
+    }
+    const args = ['--preload-pair', '--only-row', 'chat-repeat'];
+    const { status, output } = runSide(sandbox, sandbox.home, { args });
+    const calls = callsOf(sandbox);
+    assert.equal(status, 0, output);
+    const pageloads = `node ${KIT_DIR}/dev/improve/page-load/pageloads.mjs `
+      + `--preload-pair --only-row chat-repeat test ${sandbox.out}`;
+    assert.ok(calls.includes(pageloads), output);
+    assert.ok(!calls.some((call) => call.includes('measure-server.mjs')), output);
+  }, ROW_NODE);
+});
+
 test('without --code-block-transient the full run passes pageloads.mjs no switch, as before the switch existed', () => {
   withSandbox((sandbox) => {
     for (const session of [SESSION, ...PREWARM_SESSIONS]) {

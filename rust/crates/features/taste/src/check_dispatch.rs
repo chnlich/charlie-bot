@@ -83,7 +83,8 @@ pub fn spawn(
       Some(&readback_request_id),
     ))
   };
-  let result = client::post(task_routes::DELEGATE_PATH, payload, Some(Box::new(readback)), &[]).map_err(cli_error)?;
+  let result = client::post(task_routes::DELEGATE_PATH, payload, Some(Box::new(readback)), &[])
+    .map_err(cli_error)?;
   let child = result
     .get("session_id")
     .and_then(Value::as_str)
@@ -109,8 +110,10 @@ pub(crate) fn listed_items(
   let newest = item_verdicts::newest_verdicts(home, checks)?;
   let mut listed_open = Vec::new();
   let mut listed_settled = Vec::new();
-  let items =
-    open.iter().map(|question| (Kind::Open, question)).chain(settled.iter().map(|line| (Kind::Settled, line)));
+  let items = open
+    .iter()
+    .map(|question| (Kind::Open, question))
+    .chain(settled.iter().map(|line| (Kind::Settled, line)));
   for (kind, item) in items {
     let needs_check = match newest.find(kind, item) {
       None => true,
@@ -130,15 +133,20 @@ pub(crate) fn listed_items(
 }
 
 /// The newest running check of the lineage that lists every one of the items, which a new check would only repeat.
-fn running_check<'a>(checks: &'a [TasteCheck], open: &[String], settled: &[String]) -> Option<&'a TasteCheck> {
+fn running_check<'a>(
+  checks: &'a [TasteCheck],
+  open: &[String],
+  settled: &[String],
+) -> Option<&'a TasteCheck> {
   checks.iter().rev().find(|check| check.report.is_none() && check.covers(open, settled))
 }
 
 /// Whether the page's modification time is later than the report timestamp `stamp` of a completed check.
 fn edited_after(page: &Path, stamp: Option<&str>) -> anyhow::Result<bool> {
   let stamp = stamp.context("the completed taste-match report carries no timestamp")?;
-  let recorded = OffsetDateTime::parse(stamp, &Rfc3339)
-    .with_context(|| format!("the completed taste-match report's timestamp is not RFC 3339: {stamp}"))?;
+  let recorded = OffsetDateTime::parse(stamp, &Rfc3339).with_context(|| {
+    format!("the completed taste-match report's timestamp is not RFC 3339: {stamp}")
+  })?;
   let modified = std::fs::metadata(page)
     .with_context(|| format!("could not read {}", page.display()))?
     .modified()
@@ -157,7 +165,8 @@ fn render_spec(
   earlier: &[EarlierAnswer],
 ) -> anyhow::Result<String> {
   let path = repo_root.join(SPEC_PATH);
-  let template = std::fs::read_to_string(&path).with_context(|| format!("could not read {}", path.display()))?;
+  let template =
+    std::fs::read_to_string(&path).with_context(|| format!("could not read {}", path.display()))?;
   let open_items = open.iter().enumerate().map(|(index, question)| (Kind::Open, index, question));
   let settled_items = settled.iter().enumerate().map(|(index, line)| (Kind::Settled, index, line));
   let items = open_items
@@ -172,7 +181,13 @@ fn render_spec(
       .iter()
       .enumerate()
       .map(|(index, answer)| {
-        format!("- A{} {} -> {} ({})", index + 1, answer.question, answer.answer, paths::display(&answer.page))
+        format!(
+          "- A{} {} -> {} ({})",
+          index + 1,
+          answer.question,
+          answer.answer,
+          paths::display(&answer.page)
+        )
       })
       .collect::<Vec<_>>()
       .join("\n")
@@ -220,7 +235,11 @@ mod tests {
       "### Items Checked\n- [F1] Which store?\n- [F2] Which label?\n- [S1] Which cache? yes\n### Earlier Answers\n- A1 \
        Where do logs go? -> stdout (/synthetic/home/sessions/s0/plan_export_v0.html)\n## Expected"
     ));
-    assert!(!spec.contains("{page}") && !spec.contains("{items_list}") && !spec.contains("{earlier_answers}"));
+    assert!(
+      !spec.contains("{page}")
+        && !spec.contains("{items_list}")
+        && !spec.contains("{earlier_answers}")
+    );
     let none = render_spec(repo.path(), page, &open, &settled, &[]).unwrap();
     assert!(none.contains("### Earlier Answers\nnone\n## Expected"));
   }
@@ -240,7 +259,12 @@ mod listing_tests {
 
   /// The open decisions and settled lines a new check of `page` lists, when the page holds `open` and `settled`, read
   /// from the home's chat events.
-  fn listed(home: &Home, page: &Path, open: &[&str], settled: &[&str]) -> (Vec<String>, Vec<String>) {
+  fn listed(
+    home: &Home,
+    page: &Path,
+    open: &[&str],
+    settled: &[&str],
+  ) -> (Vec<String>, Vec<String>) {
     let events = session_events(None, home.path(), SESSION).expect("the history reads");
     let checks = check_history::lineage_checks(&events, page);
     let open: Vec<String> = open.iter().map(|question| (*question).to_owned()).collect();
@@ -255,7 +279,8 @@ mod listing_tests {
     home.settle(&page, &["Which cache? yes"]);
 
     let settled = ["Which cache? yes"];
-    let both_listed = (vec!["Which store?".to_owned(), "Which label?".to_owned()], vec![settled[0].to_owned()]);
+    let both_listed =
+      (vec!["Which store?".to_owned(), "Which label?".to_owned()], vec![settled[0].to_owned()]);
     assert_eq!(listed(&home, &page, &BOTH, &settled), both_listed);
 
     let clean = format!(
@@ -277,12 +302,20 @@ mod listing_tests {
       "mismatch | [F1] Which store? | omitted-taste; T1 | a precedent applies\n\
        confirmed | [F2] Which label? | {UNCOVERED}\nRESULT: 1 mismatch (0 approval)"
     );
-    home.events(SESSION, &[delegation("c1", &v1, &BOTH), report_at("c1", "completed", &omitted, BEFORE_THE_PAGE)]);
+    home.events(
+      SESSION,
+      &[delegation("c1", &v1, &BOTH), report_at("c1", "completed", &omitted, BEFORE_THE_PAGE)],
+    );
 
     let v2 = home.page(SESSION, "plan_export_v2.html", "<p>Pick, still open.</p>", &BOTH);
     assert_eq!(listed(&home, &v2, &BOTH, &[]), (vec!["Which store?".to_owned()], vec![]));
 
-    let v3 = home.page(SESSION, "plan_export_v3.html", "<p>Pick, as T1（1-1：test row）decided.</p>", &BOTH);
+    let v3 = home.page(
+      SESSION,
+      "plan_export_v3.html",
+      "<p>Pick, as T1（1-1：test row）decided.</p>",
+      &BOTH,
+    );
     assert_eq!(listed(&home, &v3, &BOTH, &[]), (vec![], vec![]));
   }
 
@@ -299,7 +332,13 @@ mod listing_tests {
     home.events(SESSION, &[delegation("c2", &page, &["Which store?"])]);
     let events = session_events(None, home.path(), SESSION).expect("the history reads");
     let checks = check_history::lineage_checks(&events, &page);
-    assert_eq!(running_check(&checks, &["Which store?".to_owned()], &[]).map(|check| check.child.as_str()), Some("c2"));
-    assert!(running_check(&checks, &["Which store?".to_owned(), "Which label?".to_owned()], &[]).is_none());
+    assert_eq!(
+      running_check(&checks, &["Which store?".to_owned()], &[]).map(|check| check.child.as_str()),
+      Some("c2")
+    );
+    assert!(
+      running_check(&checks, &["Which store?".to_owned(), "Which label?".to_owned()], &[])
+        .is_none()
+    );
   }
 }

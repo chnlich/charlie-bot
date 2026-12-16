@@ -74,7 +74,8 @@ pub(crate) fn check_page_with(
   if page.extension().and_then(OsStr::to_str) != Some("html") || !page.is_file() {
     return Ok(None);
   }
-  let html = fs::read_to_string(page).with_context(|| format!("could not read {}", page.display()))?;
+  let html =
+    fs::read_to_string(page).with_context(|| format!("could not read {}", page.display()))?;
   let taste = store::load_store(&store::taste_dir(home))?;
   let text = citation_check::visible_text(&html, true)?;
   let findings = text_findings(&text, &taste)?;
@@ -194,8 +195,11 @@ fn date_span(bracket: &str, month: u8, day: u8) -> Option<(usize, usize)> {
     if !matches {
       return None;
     }
-    let end =
-      if separator == "月" && bracket[second.1..].starts_with('日') { second.1 + '日'.len_utf8() } else { second.1 };
+    let end = if separator == "月" && bracket[second.1..].starts_with('日') {
+      second.1 + '日'.len_utf8()
+    } else {
+      second.1
+    };
     Some((first.0, end))
   })
 }
@@ -259,7 +263,8 @@ mod tests {
   }
 
   fn taste() -> Store {
-    let mut records: Vec<Record> = DATES.iter().map(|(id, at)| Record::Row(Box::new(row(id, at)))).collect();
+    let mut records: Vec<Record> =
+      DATES.iter().map(|(id, at)| Record::Row(Box::new(row(id, at)))).collect();
     records.push(Record::Mark(Mark {
       row: "T636".to_owned(),
       status: crate::store::MarkStatus::Covered("memory entry".to_owned()),
@@ -291,9 +296,18 @@ mod tests {
 
   #[test]
   fn a_date_without_a_key_point_is_refused_and_the_refusal_says_what_is_missing() {
-    assert_eq!(findings("T978（10-19）"), vec!["shorthand-glossed: T978 gloss lacks its key point"]);
-    assert_eq!(findings("T978（10-19：）"), vec!["shorthand-glossed: T978 gloss lacks its key point"]);
-    assert_eq!(findings("T978（10-19：2026）"), vec!["shorthand-glossed: T978 gloss lacks its key point"]);
+    assert_eq!(
+      findings("T978（10-19）"),
+      vec!["shorthand-glossed: T978 gloss lacks its key point"]
+    );
+    assert_eq!(
+      findings("T978（10-19：）"),
+      vec!["shorthand-glossed: T978 gloss lacks its key point"]
+    );
+    assert_eq!(
+      findings("T978（10-19：2026）"),
+      vec!["shorthand-glossed: T978 gloss lacks its key point"]
+    );
   }
 
   #[test]
@@ -306,7 +320,10 @@ mod tests {
 
   #[test]
   fn a_key_point_without_a_date_names_the_date_it_lacks() {
-    assert_eq!(findings("T978（中英混写要打回）"), vec!["shorthand-glossed: T978 gloss lacks its UTC date 10-19"]);
+    assert_eq!(
+      findings("T978（中英混写要打回）"),
+      vec!["shorthand-glossed: T978 gloss lacks its UTC date 10-19"]
+    );
     assert_eq!(
       findings("T978（10-18）"),
       vec!["shorthand-glossed: T978 gloss lacks its UTC date 10-19 and its key point"]
@@ -319,7 +336,10 @@ mod tests {
 
     let refused = refusal_of(&findings("T978（10-18：中英混写要打回）")).unwrap();
 
-    assert_eq!(refused, format!("shorthand-glossed: T978 gloss lacks its UTC date 10-19. {GLOSS_HINT}"));
+    assert_eq!(
+      refused,
+      format!("shorthand-glossed: T978 gloss lacks its UTC date 10-19. {GLOSS_HINT}")
+    );
     assert_eq!(refusal_of(&[]), None);
   }
 
@@ -334,7 +354,10 @@ mod tests {
   #[test]
   fn a_bracket_that_opens_with_another_id_glosses_nothing() {
     let found = findings("T1400（T978 的依据）");
-    assert!(found.iter().any(|line| line.starts_with("shorthand-glossed: T1400 has no gloss")), "{found:?}");
+    assert!(
+      found.iter().any(|line| line.starts_with("shorthand-glossed: T1400 has no gloss")),
+      "{found:?}"
+    );
   }
 
   #[test]
@@ -377,7 +400,8 @@ mod tests {
   fn home_with_rows(home: &Path) {
     let dir = store::taste_dir(home);
     fs::create_dir_all(&dir).unwrap();
-    let lines: Vec<String> = DATES.iter().map(|(id, at)| store::row_value(&row(id, at)).to_string()).collect();
+    let lines: Vec<String> =
+      DATES.iter().map(|(id, at)| store::row_value(&row(id, at)).to_string()).collect();
     fs::write(dir.join(store::ROWS_FILENAME), lines.join("\n") + "\n").unwrap();
   }
 
@@ -387,7 +411,9 @@ mod tests {
     home_with_rows(home.path());
 
     assert!(!findings_of_texts(&["推翻 T636"], home.path()).unwrap().is_empty());
-    assert!(findings_of_texts(&["推翻 T636（10-05：一个代码常量）"], home.path()).unwrap().is_empty());
+    assert!(
+      findings_of_texts(&["推翻 T636（10-05：一个代码常量）"], home.path()).unwrap().is_empty()
+    );
   }
 
   /// Writes a page whose visible text holds `text`, last modified at `modified`.
@@ -417,7 +443,8 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     home_with_rows(home.path());
     let dir = tempfile::tempdir().unwrap();
-    let page = write_page(dir.path(), "glossed.html", "推翻 T636（10-05：一个代码常量）", SystemTime::now());
+    let page =
+      write_page(dir.path(), "glossed.html", "推翻 T636（10-05：一个代码常量）", SystemTime::now());
     let release = || anyhow::bail!("the release start was read");
 
     assert_eq!(check_page_with(&page, home.path(), release).unwrap(), None);
@@ -451,7 +478,10 @@ mod tests {
     let taste = Store { records };
     for sample in samples["refused"].as_array().unwrap() {
       let text = sample["text"].as_str().unwrap();
-      assert!(!text_findings(text, &taste).unwrap().is_empty(), "passed but should be refused: {text}");
+      assert!(
+        !text_findings(text, &taste).unwrap().is_empty(),
+        "passed but should be refused: {text}"
+      );
     }
     for sample in samples["passed"].as_array().unwrap() {
       let text = sample["text"].as_str().unwrap();

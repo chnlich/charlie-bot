@@ -24,7 +24,8 @@ impl Week {
   /// The Pacific calendar week `now` falls in, whole: [Monday 00:00, next Monday 00:00).
   pub fn containing(now: Timestamp) -> anyhow::Result<Week> {
     let today = now.to_zoned(zone()?).date();
-    let this_monday = today.checked_sub(Span::new().days(i64::from(today.weekday().to_monday_zero_offset())))?;
+    let this_monday =
+      today.checked_sub(Span::new().days(i64::from(today.weekday().to_monday_zero_offset())))?;
     Week::starting(this_monday)
   }
 

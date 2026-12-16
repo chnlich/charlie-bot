@@ -25,7 +25,9 @@ impl WeekUsd {
         RowUsd::Priced(usd) => {
           week.usd += usd;
         }
-        RowUsd::UnsplitInput => week.left_out_tokens = week.left_out_tokens.add(row.total, "page left-out tokens")?,
+        RowUsd::UnsplitInput => {
+          week.left_out_tokens = week.left_out_tokens.add(row.total, "page left-out tokens")?
+        }
         // A model with no list price adds no USD; the page lists its model and tokens as not-counted.
         RowUsd::Unpriced(PriceError::NoRow { .. }) => {
           week.left_out_tokens = week.left_out_tokens.add(row.total, "page left-out tokens")?

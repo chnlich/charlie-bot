@@ -373,7 +373,7 @@ impl AgentRunner {
       stdin_task =
         Some(match backend.write_stdin_prompt(Box::new(stdin), exited, &prompt, &request.cwd) {
           Some(write) => tokio::spawn(async move {
-            let result = write.await.map_err(|error| std::io::Error::other(format!("{error:#}")));
+            let result = write.await.map_err(crate::stdin_write_error::io_error);
             if result.is_err() {
               stdin_failed_task.store(true, Ordering::Release);
               if input_fifo {

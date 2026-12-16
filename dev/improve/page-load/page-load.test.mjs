@@ -349,15 +349,24 @@ test('main refuses a run with a missing, empty or malformed kit revision, and wr
 });
 
 test('the two switches are read in either order, before the label and the out dir', () => {
-  const expected = { enableCodeBlockTransient: true, onlyRow: 'chat-warm', label: 'after', outDir: '/srv/out' };
+  const expected = {
+    enableCodeBlockTransient: true, preloadPair: false, onlyRow: 'chat-warm', label: 'after', outDir: '/srv/out',
+  };
   assert.deepEqual(parseArgs(['--code-block-transient', '--only-row', 'chat-warm', 'after', '/srv/out']), expected);
   assert.deepEqual(parseArgs(['--only-row', 'chat-warm', '--code-block-transient', 'after', '/srv/out']), expected);
 });
 
 test('without the switches the label and the out dir are read as before, with the switch off and every row', () => {
   assert.deepEqual(parseArgs(['after', '/srv/out']), {
-    enableCodeBlockTransient: false, onlyRow: null, label: 'after', outDir: '/srv/out',
+    enableCodeBlockTransient: false, preloadPair: false, onlyRow: null, label: 'after', outDir: '/srv/out',
   });
+});
+
+test('the preload-pair switch is read beside the other switches, and it is off without the switch', () => {
+  assert.deepEqual(parseArgs(['--preload-pair', '--only-row', 'chat-repeat', 'after', '/srv/out']), {
+    enableCodeBlockTransient: false, preloadPair: true, onlyRow: 'chat-repeat', label: 'after', outDir: '/srv/out',
+  });
+  assert.ok(parseArgs(['--preload-pair', '--preload-pair', 'after', '/srv/out']).usage);
 });
 
 test('an unknown leading flag, a repeated switch or a trailing argument is refused, and no row runs', async (t) => {

@@ -19,23 +19,13 @@ use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::{COLD_READ_PAGE_PATH_FIELD, SessionMetadata, TaskType};
 use charliebot_store::run_records::{self, RunKind, RunRecord};
 use serde_json::{Map, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
 impl TaskExecutionAdapter {
-  pub(super) async fn batch_only_context(
-    &self,
-    meta: &SessionMetadata,
-    run: &RunRecord,
-    history: &ChatEventHistory,
-  ) -> anyhow::Result<String> {
-    let ids = run.input_event_ids.iter().cloned().collect::<HashSet<_>>();
-    let batch = history
-      .iter()
-      .filter(|event| event.get("id").and_then(CompactValue::as_str).is_some_and(|id| ids.contains(id)))
-      .cloned()
-      .collect::<Vec<_>>();
+  pub(super) async fn batch_only_context(&self, meta: &SessionMetadata, run: &RunRecord) -> anyhow::Result<String> {
+    let batch = self.features.store.chat_events_by_ids_in_history_order_sync(&meta.id, &run.input_event_ids)?;
     let provenance = if batch.is_empty() { Map::new() } else { self.dispatch.child_report_provenances(&batch).await? };
     let (content, _) = compose_input_prompt(&self.features, meta, &batch, &provenance)?;
     if content.trim().is_empty() {
@@ -166,20 +156,10 @@ impl TaskExecutionAdapter {
     ))
   }
 
-  pub(super) async fn work_description(
-    &self,
-    meta: &SessionMetadata,
-    run: &RunRecord,
-    history: &ChatEventHistory,
-  ) -> anyhow::Result<String> {
+  pub(super) async fn work_description(&self, meta: &SessionMetadata, run: &RunRecord) -> anyhow::Result<String> {
     let spec_text =
       meta.task.as_ref().map(|task| task.goal.as_str()).filter(|goal| !goal.trim().is_empty()).unwrap_or_default();
-    let ids = run.input_event_ids.iter().cloned().collect::<HashSet<_>>();
-    let batch = history
-      .iter()
-      .filter(|event| event.get("id").and_then(CompactValue::as_str).is_some_and(|id| ids.contains(id)))
-      .cloned()
-      .collect::<Vec<_>>();
+    let batch = self.features.store.chat_events_by_ids_in_history_order_sync(&meta.id, &run.input_event_ids)?;
     let provenance = if batch.is_empty() { Map::new() } else { self.dispatch.child_report_provenances(&batch).await? };
     let (content, _) = compose_input_prompt(&self.features, meta, &batch, &provenance)?;
     let description =
@@ -196,12 +176,11 @@ impl TaskExecutionAdapter {
     meta: &SessionMetadata,
     run: &RunRecord,
     task_type: TaskType,
-    history: &ChatEventHistory,
   ) -> anyhow::Result<String> {
     if task_type == TaskType::ColdRead {
       return self.build_cold_read_context(meta, run);
     }
-    let description = self.work_description(meta, run, history).await?;
+    let description = self.work_description(meta, run).await?;
     if task_type == TaskType::Verify {
       let checkout = self.features.services.repo_root.clone();
       return prompts::render_task_body(&checkout, &description);

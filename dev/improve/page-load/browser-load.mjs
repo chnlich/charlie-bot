@@ -281,9 +281,9 @@ export class NavigationWatch {
 }
 
 // The tab of one session. It sends the serve's access key as the capture does, with the Authorization header and the
-// local storage item. Returns `navigate(url, expectedPaths)`, which loads the URL and resolves once it has settled.
-// With `enableCodeBlockTransient` the code-block observer is added before the page's scripts, and each navigation's
-// trace carries its record as `code_block_transient`.
+// local storage item. Returns `{ navigate, page }`: `navigate(url, expectedPaths)` loads the URL and resolves once it
+// has settled, and `page` is the tab's CDP page. With `enableCodeBlockTransient` the code-block observer is added
+// before the page's scripts, and each navigation's trace carries its record as `code_block_transient`.
 async function openTab(browser, { accessKey, origin, enableCodeBlockTransient }) {
   const page = await browser.newPage();
   await page.send('Network.setExtraHTTPHeaders', { headers: { Authorization: `Bearer ${accessKey}` } });
@@ -296,7 +296,7 @@ async function openTab(browser, { accessKey, origin, enableCodeBlockTransient })
   }
   const watch = new NavigationWatch(page.sessionId);
   browser.onMessage((message) => watch.onMessage(message));
-  return async (url, expectedPaths) => {
+  const navigate = async (url, expectedPaths) => {
     watch.begin(new URL(url).href, expectedPaths.map((expected) => new URL(expected, origin).href));
     const navigation = await page.send('Page.navigate', { url });
     if (navigation.errorText) {
@@ -306,12 +306,15 @@ async function openTab(browser, { accessKey, origin, enableCodeBlockTransient })
     if (!enableCodeBlockTransient) return settled;
     return { ...settled, code_block_transient: await readCodeBlockTransient(page) };
   };
+  return { navigate, page };
 }
 
-// One Chrome session: a fresh profile behind a fresh shaping proxy, and one tab. `drive(navigate)` loads the pages it
-// needs. The browser then shuts down, which completes the network log at `netLogPath`; the profile is removed.
+// One Chrome session: a fresh profile behind a fresh shaping proxy, and one tab. `drive(navigate, page)` loads the
+// pages it needs, and `page` is the tab's CDP page. The browser then shuts down, which completes the network log at
+// `netLogPath`. `afterShutdown(profileDir)`, when given, reads the profile once the browser has shut down, and the
+// profile is removed after it returns or throws.
 export async function recordSession(
-  { link, binary, accessKey, profileDir, logPath, netLogPath, enableCodeBlockTransient },
+  { link, binary, accessKey, profileDir, logPath, netLogPath, enableCodeBlockTransient, afterShutdown = null },
   drive,
 ) {
   const proxy = await link.startProxy();
@@ -326,16 +329,17 @@ export async function recordSession(
       netLogPath,
     });
     try {
-      const navigate = await openTab(browser, { accessKey, origin: link.origin, enableCodeBlockTransient });
+      const { navigate, page } = await openTab(browser, { accessKey, origin: link.origin, enableCodeBlockTransient });
       // Each navigation restarts the spike clock first, so the navigation's first 30 s hold no spike, whenever in the
       // session it starts.
       result = await drive(async (url, expectedPaths) => {
         proxy.restartSpikeClock();
         return navigate(url, expectedPaths);
-      });
+      }, page);
     } finally {
       await browser.shutdown();
     }
+    if (afterShutdown !== null) afterShutdown(profileDir);
   } finally {
     await proxy.stop();
     fs.rmSync(profileDir, { recursive: true, force: true });

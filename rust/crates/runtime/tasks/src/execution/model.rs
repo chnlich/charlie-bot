@@ -48,14 +48,22 @@ pub(crate) struct LaunchState {
 /// The end-landing retry's cadence: the first round runs at once and later rounds every interval, with no round limit.
 pub const RUN_END_LANDING_RETRY_INTERVAL: Duration = Duration::from_secs(30);
 
+/// A recovered review run whose replay waits for readiness before its landing read.
+pub(crate) struct DeferredLanding {
+  pub(crate) session_id: String,
+  pub(crate) run: RunRecord,
+}
+
 /// The process-local state of the recovery: the resume follows this process drives, the nodes that run an end-landing
-/// retry, and the nodes whose recorded failure is an upstream refusal. The refused set is the boot marker's
-/// `refused_sessions`; every change writes it through to the marker (`recovery.rs`).
+/// retry, the nodes whose recorded failure is an upstream refusal, and the recovered review runs whose landing read
+/// waits for readiness. The refused set is the boot marker's `refused_sessions`; every change writes it through to the
+/// marker (`recovery.rs`).
 #[derive(Default)]
 pub(crate) struct RecoveryState {
   pub(crate) resume_follows: Mutex<HashSet<(String, String)>>,
   pub(crate) landing_retries: Mutex<HashSet<String>>,
   pub(crate) refused_nodes: Mutex<BTreeSet<String>>,
+  pub(crate) deferred_landings: Mutex<Vec<DeferredLanding>>,
   #[cfg(feature = "test-hooks")]
   pub(crate) reconcile_node_calls: AtomicUsize,
   #[cfg(feature = "test-hooks")]

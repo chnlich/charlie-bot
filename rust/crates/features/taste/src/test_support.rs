@@ -44,7 +44,8 @@ impl Home {
     let dir = self.session_dir(session);
     fs::create_dir_all(&dir).expect("the session directory is created");
     let path = dir.join(name);
-    fs::write(&path, format!("<!DOCTYPE html><html><body>{body}</body></html>")).expect("the page writes");
+    fs::write(&path, format!("<!DOCTYPE html><html><body>{body}</body></html>"))
+      .expect("the page writes");
     fs::write(path.with_extension("forks"), open.join("\n")).expect("the open decisions write");
     path
   }
@@ -73,7 +74,8 @@ impl Home {
   /// Replaces the chat events of `session` with `events`, one JSON object per line.
   pub fn events(&self, session: &str, events: &[Value]) {
     let path = layout::chat_events_path(&self.session_dir(session));
-    fs::create_dir_all(path.parent().expect("the events file has a directory")).expect("the data directory is created");
+    fs::create_dir_all(path.parent().expect("the events file has a directory"))
+      .expect("the data directory is created");
     let text: String = events.iter().map(|event| format!("{event}\n")).collect();
     fs::write(path, text).expect("the events write");
   }
@@ -112,8 +114,11 @@ pub fn active_row(id: &str) -> Row {
 /// A `task_delegated` event of a verify child that checks `checked` on the page `source`, each open decision listed
 /// under its fork tag as the spec renders it.
 pub fn delegation(child: &str, source: &Path, checked: &[&str]) -> Value {
-  let tagged: Vec<String> =
-    checked.iter().enumerate().map(|(index, question)| format!("[F{}] {question}", index + 1)).collect();
+  let tagged: Vec<String> = checked
+    .iter()
+    .enumerate()
+    .map(|(index, question)| format!("[F{}] {question}", index + 1))
+    .collect();
   let lines: Vec<&str> = tagged.iter().map(String::as_str).collect();
   delegation_listing(child, source, &lines)
 }
@@ -182,8 +187,9 @@ impl PageForksReader for SidecarForks {
       .lines()
       .filter(|line| !line.trim().is_empty())
       .map(|line| -> anyhow::Result<ApproverAnswer> {
-        let (question, answer) =
-          line.split_once('\t').ok_or_else(|| anyhow::anyhow!("an answer mark has no tab: {line}"))?;
+        let (question, answer) = line
+          .split_once('\t')
+          .ok_or_else(|| anyhow::anyhow!("an answer mark has no tab: {line}"))?;
         Ok(ApproverAnswer { question: question.to_owned(), answer: answer.to_owned() })
       })
       .collect()
@@ -197,7 +203,9 @@ fn register_forks(registry: &mut RuntimeHooks) -> Result<(), HookError> {
 /// A registry that reads the open decisions of the test pages.
 pub fn registry() -> RuntimeHooks {
   let mut registry = RuntimeHooks::new();
-  registry.install_package("tests.page_forks", register_forks).expect("the page forks reader registers");
+  registry
+    .install_package("tests.page_forks", register_forks)
+    .expect("the page forks reader registers");
   registry
 }
 
@@ -206,7 +214,8 @@ pub fn registry() -> RuntimeHooks {
 /// cutover, and a page written before it passes. The guard keeps the root alive.
 pub fn running_release_started_now() -> TempDir {
   let root = tempfile::tempdir().expect("the releases root is created");
-  std::os::unix::fs::symlink("sha-running", root.path().join("current")).expect("the current link is made");
+  std::os::unix::fs::symlink("sha-running", root.path().join("current"))
+    .expect("the current link is made");
   // SAFETY: `set_var` is unsafe because C code may read the environment on another thread. This binary's tests read the
   // releases root only through a page with a finding, and only the page test that calls this judges one.
   unsafe { std::env::set_var(charliebot_core::release_start::RELEASES_DIR_ENV, root.path()) };

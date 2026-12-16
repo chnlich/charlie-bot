@@ -123,6 +123,11 @@ impl PrefixIndex {
 
   /// The event whose id is `id`, found through the table without parsing the other lines.
   fn find(&self, id: &str) -> Option<SharedChatEvent> {
+    self.find_with_offset(id).map(|(_, event)| event)
+  }
+
+  /// The event whose id is `id`, with its position in the checkpoint's ordered lines.
+  fn find_with_offset(&self, id: &str) -> Option<(usize, SharedChatEvent)> {
     let hash = event_id_hash(id);
     let mut at = self.lower_bound(hash);
     while let Some((value, entry)) = self.entry(at) {
@@ -131,11 +136,18 @@ impl PrefixIndex {
       }
       let event = (self.decode)(self.line_at(entry), &ParseKeys::default())?;
       if event.get("id").and_then(CompactValue::as_str) == Some(id) {
-        return Some(Arc::new(event));
+        let offset = self.line_offset(entry);
+        return Some((offset, Arc::new(event)));
       }
       at += 1;
     }
     None
+  }
+
+  /// The byte offset of one table entry's line in the checkpoint's ordered lines.
+  fn line_offset(&self, entry: usize) -> usize {
+    let at = self.table_start + entry * ENTRY_BYTES;
+    u32::from_le_bytes(self.bytes[at + 8..at + 12].try_into().expect("a table entry holds four offset bytes")) as usize
   }
 }
 
@@ -160,6 +172,20 @@ impl EventIdIndex {
     self.get_hashed(id, event_id_hash)
   }
 
+  /// Return the first event for each selected id, ordered by its first occurrence in the history.
+  pub fn events_in_history_order(&self, ids: &HashSet<String>) -> Vec<SharedChatEvent> {
+    let mut found = Vec::with_capacity(ids.len());
+    for id in ids {
+      if let Some((offset, event)) = self.prefix.as_ref().and_then(|prefix| prefix.find_with_offset(id)) {
+        found.push((0usize, offset, event));
+      } else if let Some((offset, event)) = self.tail_event(id) {
+        found.push((1usize, offset, Arc::clone(event)));
+      }
+    }
+    found.sort_by_key(|(segment, offset, _)| (*segment, *offset));
+    found.into_iter().map(|(_, _, event)| event).collect()
+  }
+
   pub(crate) fn get_hashed(&self, id: &str, hash_id: impl FnOnce(&str) -> u64) -> Option<&SharedChatEvent> {
     if let Some(bucket) = self.by_hash.get(&hash_id(id)) {
       let first = &self.ordered[bucket.first];
@@ -175,14 +201,26 @@ impl EventIdIndex {
     self.prefix_events().iter().find(|event| event_id(event) == id)
   }
 
-  /// Whether an event with this id is in the index. A checkpoint's prefix answers from its table, without parsing.
+  /// The selected event in the appended in-memory suffix, with its position in that suffix.
+  fn tail_event(&self, id: &str) -> Option<(usize, &SharedChatEvent)> {
+    let bucket = self.by_hash.get(&event_id_hash(id))?;
+    let matches = std::iter::once(bucket.first).chain(bucket.collisions.as_deref().unwrap_or_default().iter().copied());
+    matches.map(|offset| (offset, &self.ordered[offset])).find(|(_, event)| event_id(event) == id)
+  }
+
+  /// Whether an event with this id is in the index. The checkpoint's prefix and the suffix answer from their tables,
+  /// so an absent id parses no prefix line.
   pub fn contains_key(&self, id: &str) -> bool {
-    if let Some(prefix) = self.prefix.as_ref()
-      && prefix.find(id).is_some()
-    {
-      return true;
+    self.find_event(id).is_some()
+  }
+
+  /// The first event with this id in history order, found through the same tables as [`Self::contains_key`]. It
+  /// parses only the one prefix line that matches, and never the whole prefix.
+  pub fn find_event(&self, id: &str) -> Option<SharedChatEvent> {
+    if let Some(found) = self.prefix.as_ref().and_then(|prefix| prefix.find(id)) {
+      return Some(found);
     }
-    self.get(id).is_some()
+    self.tail_event(id).map(|(_, event)| Arc::clone(event))
   }
 
   pub fn iter(&self) -> impl Iterator<Item = (&str, &SharedChatEvent)> {

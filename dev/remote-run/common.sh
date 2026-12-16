@@ -335,8 +335,10 @@ remote_run_python_preflight() {
 
 # Ask the build host for the synced tree's paths, and turn the ones the local tree ignores into
 # rsync filter rules, so the sync's delete cannot remove a remote path the upload does not carry.
+# The rules go to rules_file, which the caller passes to rsync as a merge file. The rules whose path holds a line break
+# come back in REMOTE_RUN_IGNORED_FILTERS, as --filter arguments.
 remote_run_collect_ignored_filters() {
-  local root=$1 tree_name=$2 remote_paths_command remote_paths_b64 filter_args_b64 status base
+  local root=$1 tree_name=$2 rules_file=$3 remote_paths_command remote_paths_b64 filter_args_b64 status base
   base=$(remote_run_base_path)
   remote_paths_command="set -euo pipefail; tree=\"\$HOME/$REMOTE_RUN_REMOTE_BASE/trees/$tree_name\"; if [[ -d \"\$tree\" ]]; then find \"\$tree\" -mindepth 1 \\( -path \"\$tree/.git\" -o -path \"\$tree/.venv\" -o -path \"\$tree/rust/target\" -o -name __pycache__ \\) -prune -o -printf '%P\\0'; fi | base64 -w0"
   if remote_run_capture "$remote_paths_command"; then
@@ -352,7 +354,7 @@ remote_run_collect_ignored_filters() {
   fi
 
   if filter_args_b64=$(printf '%s' "$remote_paths_b64" | base64 -d | \
-    perl "$REMOTE_RUN_SCRIPT_DIR/git-ignore-filters.pl" "$root" | base64 -w0); then
+    perl "$REMOTE_RUN_SCRIPT_DIR/git-ignore-filters.pl" "$root" "$rules_file" | base64 -w0); then
     :
   else
     status=$?

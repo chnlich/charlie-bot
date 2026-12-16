@@ -256,7 +256,9 @@ host is swept first and then the first listed host runs its cleaning pass (see "
    together and a record outlives an interrupted claim only until the next sweep drops it.
 5. The upload: rsync with the tree's `.gitignore` as filters, excluding `.git`, `.venv`,
    `__pycache__`, and `rust/target`. A remote path the local tree ignores is protected from the
-   sync's delete. After a cargo upload, the local `rust/target` is deleted: the build host owns
+   sync's delete. The protection rules go to a rules file that the upload and the copy-back both read, so a build
+   directory with many files does not pass the argument limit; a path with a line break is passed as a `--filter`
+   argument instead. After a cargo upload, the local `rust/target` is deleted: the build host owns
    the build outputs. A login link that stops the upload exits 86.
 6. The remote preparation, before the command:
    - a synthetic git commit with an `origin/main` ref in the synced tree, refreshed after every

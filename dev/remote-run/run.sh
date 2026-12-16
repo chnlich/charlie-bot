@@ -272,8 +272,12 @@ else
   remote_run_exit_step "$status"
 fi
 
-remote_run_collect_ignored_filters "$sync_root" "$tree_name" || remote_run_exit_step "$?"
-ignored_filter_args=("${REMOTE_RUN_IGNORED_FILTERS[@]}")
+# The ignore rules reach rsync through one file, which the upload and the copy-back both read. As arguments, one per
+# ignored path, they would pass the argument limit once the tree's build directory holds many files.
+ignored_rules=$(mktemp)
+trap 'rm -f -- "$ignored_rules"' EXIT
+remote_run_collect_ignored_filters "$sync_root" "$tree_name" "$ignored_rules" || remote_run_exit_step "$?"
+ignored_filter_args=(--filter=". $ignored_rules" "${REMOTE_RUN_IGNORED_FILTERS[@]}")
 
 # Do not queue an upload behind a sweep lock: it could otherwise recreate the tree after that sweep removes it.
 remote_rsync_path=$(printf 'flock -n -x -- "$HOME/%s/tree-locks/%s.lock" rsync' \
@@ -358,9 +362,9 @@ fi
 # A login link (86) from the copy-back wins over either, and then the command's changes stay on the build host, which the
 # message says. A command that succeeded takes the copy-back's status.
 copy_back_status=0
-remote_run_collect_ignored_filters "$sync_root" "$tree_name" || copy_back_status=$?
+remote_run_collect_ignored_filters "$sync_root" "$tree_name" "$ignored_rules" || copy_back_status=$?
 if (( copy_back_status == 0 )); then
-  ignored_filter_args=("${REMOTE_RUN_IGNORED_FILTERS[@]}")
+  ignored_filter_args=(--filter=". $ignored_rules" "${REMOTE_RUN_IGNORED_FILTERS[@]}")
   remote_run_rsync_capture --archive --update "${exclude_args[@]}" "${ignored_filter_args[@]}" \
     --rsync-path="$remote_rsync_path" \
     --rsh "$REMOTE_RUN_RSYNC_RSH" "$remote_tree" "$sync_root/" || copy_back_status=$?

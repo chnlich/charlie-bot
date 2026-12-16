@@ -120,6 +120,10 @@ case "$last" in
       echo "# To authenticate, visit: https://login.tailscale.com/a/l0000000000000" >&2
       exec sleep "${FAKE_LINK_HOLD:-5}"
     fi
+    # FAKE_COMMAND_HOOK names a script that runs as the command, so a test can change the build tree during the run.
+    if [[ -n "${FAKE_COMMAND_HOOK:-}" ]]; then
+      bash "$FAKE_COMMAND_HOOK" || exit $?
+    fi
     exit "${FAKE_REMOTE_STATUS:-0}"
     ;;
   true|*remote-run-probe*)
@@ -176,6 +180,18 @@ exit 0
 
 const FAKE_RSYNC: &str = r##"
 printf '%s\n' "rsync $*" >>"${FAKE_SSH_LOG:?}"
+# With FAKE_REAL_RSYNC set, a transfer to or from a build tree runs the real rsync against the stand-in build home, so the
+# sync's copies, deletes and ignore rules act on real files. The build host prefix of each operand names that home.
+if [[ -n "${FAKE_REAL_RSYNC:-}" && ( "${*: -1}" == *"/trees/"* || "${@: -2:1}" == *:~/*/trees/* ) ]]; then
+  real_args=()
+  for arg in "$@"; do
+    case "$arg" in
+      build-host:~/*) real_args+=("$FAKE_BUILD_HOME/${arg#"build-host:~/"}") ;;
+      *) real_args+=("$arg") ;;
+    esac
+  done
+  exec "$FAKE_REAL_RSYNC" "${real_args[@]}"
+fi
 # A login link stops the remote shell that rsync runs, as ssh-guard stops it: the guard runs against the ssh stand-in
 # with the link, rsync then exits 12 and prints only its own error. The host is the first argument.
 rsync_login() {
@@ -4684,4 +4700,207 @@ fn a_build_host_pin_that_the_list_does_not_name_exits_2_before_any_ssh_call() {
     run.describe()
   );
   assert!(ssh_log(&sandbox).is_empty(), "the refused run reached ssh: {}", run.describe());
+}
+
+/// Files in a build directory at the root of a synced tree. Each file takes two `--filter` arguments, about 3.4 MB
+/// together, past the 2 MiB ARG_MAX of Linux.
+const ARG_LIMIT_FILES: usize = 50_000;
+
+/// A project that names `target/` in its ignore file, with the files named in `files` and a git history.
+fn project_with_target_ignored(sandbox: &Sandbox, files: &[&str]) -> PathBuf {
+  let project = sandbox.dir("project");
+  fs::write(project.join(".gitignore"), "target/\n").expect("write the ignore file");
+  for file in files {
+    fs::write(project.join(file), "content\n").expect("write a project file");
+  }
+  make_git_repo(&project);
+  project
+}
+
+/// The build host tree of `project` in the stand-in build home that `install_fake_build_home` creates.
+fn build_tree(sandbox: &Sandbox, project: &Path) -> PathBuf {
+  sandbox.root().join("build-home/scripts/remote-run/trees").join(tree_name(project))
+}
+
+/// The real rsync on the test's PATH. The sandbox's stub directory is not on the test process's PATH.
+fn real_rsync() -> PathBuf {
+  let path = std::env::var_os("PATH").expect("PATH is set");
+  std::env::split_paths(&path)
+    .map(|dir| dir.join("rsync"))
+    .find(|candidate| candidate.is_file())
+    .expect("rsync is on PATH")
+}
+
+/// The environment of a sync test: the fake ssh and the stand-in build home, with the sync's tree transfers run by the
+/// real rsync.
+fn sync_env(sandbox: &Sandbox) -> Env {
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli(sandbox);
+  install_fake_build_home(sandbox);
+  let mut env = fake_build_home_env(sandbox);
+  env.insert("FAKE_REAL_RSYNC".to_string(), real_rsync().display().to_string());
+  env
+}
+
+/// Writes one empty file per index into `dir`, named by `name`, creating `dir` first.
+fn write_empty_files(dir: &Path, count: usize, name: impl Fn(usize) -> String) {
+  fs::create_dir_all(dir).expect("create the directory");
+  for index in 0..count {
+    fs::write(dir.join(name(index)), b"").expect("write a build file");
+  }
+}
+
+fn entry_count(dir: &Path) -> usize {
+  fs::read_dir(dir).expect("read the directory").count()
+}
+
+/// perf-autotune builds into `<tree>/target`, and its second sync failed with "Argument list too long" once that directory
+/// held this many files: the ignore rules for its files passed the argument limit. The rules now reach rsync through a
+/// file, so the second sync succeeds and keeps every build file on the build host.
+#[test]
+#[ignore = "integration"]
+fn a_second_sync_with_a_large_root_target_directory_keeps_every_file_and_succeeds() {
+  let sandbox = Sandbox::new();
+  let env = sync_env(&sandbox);
+  let project = project_with_target_ignored(&sandbox, &["file.txt"]);
+  let tree = build_tree(&sandbox, &project);
+  let first = run_runner(&env, &project, &["echo", "remote"]);
+  assert_eq!(first.code, 0, "{}", first.describe());
+  write_empty_files(&tree.join("target"), ARG_LIMIT_FILES, |index| format!("out-{index:05}"));
+
+  let second = run_runner(&env, &project, &["echo", "remote"]);
+
+  assert_eq!(second.code, 0, "{}", second.describe());
+  assert!(!second.stderr.contains("Argument list too long"), "{}", second.describe());
+  assert_eq!(
+    entry_count(&tree.join("target")),
+    ARG_LIMIT_FILES,
+    "the sync's delete removed build files: {}",
+    second.describe()
+  );
+  assert!(
+    !project.join("target").exists(),
+    "a build file came back to the local tree: {}",
+    second.describe()
+  );
+}
+
+/// A command that leaves `ARG_LIMIT_FILES` files in `<tree>/target` makes the copy-back's ignore rules pass the argument
+/// limit too. The copy-back reads them from the same rules file, so it copies nothing back and succeeds.
+#[test]
+#[ignore = "integration"]
+fn a_command_that_leaves_a_large_root_target_directory_copies_back_without_the_build_files() {
+  let sandbox = Sandbox::new();
+  let mut env = sync_env(&sandbox);
+  let project = project_with_target_ignored(&sandbox, &["file.txt"]);
+  let target = build_tree(&sandbox, &project).join("target");
+  let hook = sandbox.root().join("command-hook.sh");
+  fs::write(
+    &hook,
+    format!(
+      "mkdir -p -- '{dir}'\nfor ((i = 0; i < {ARG_LIMIT_FILES}; i++)); do\n  printf -v name 'out-%05d' \"$i\"\n  : >\"{dir}/$name\"\ndone\n",
+      dir = target.display()
+    ),
+  )
+  .expect("write the command hook");
+  env.insert("FAKE_COMMAND_HOOK".to_string(), hook.display().to_string());
+
+  let run = run_runner(&env, &project, &["echo", "remote"]);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(!run.stderr.contains("could not be copied back"), "{}", run.describe());
+  assert!(!run.stderr.contains("Argument list too long"), "{}", run.describe());
+  assert_eq!(entry_count(&target), ARG_LIMIT_FILES, "{}", run.describe());
+  assert!(
+    !project.join("target").exists(),
+    "a build file was copied back to the local tree: {}",
+    run.describe()
+  );
+}
+
+/// Names that an ignored remote file may carry: spaces, a leading and a trailing space, a tab, rsync's pattern characters,
+/// and a newline and a carriage return, which a one-line rules file cannot hold.
+const AWKWARD_NAMES: &[&str] = &[
+  "a b.txt",
+  " lead and trail ",
+  "tab\tname",
+  "star*.txt",
+  "q?.txt",
+  "br[x].txt",
+  "br]y.txt",
+  "hash#semi;.txt",
+  "new\nline",
+  "carriage\rreturn",
+];
+
+/// Each ignored remote file keeps its name through the sync's delete, and no such file is copied back: the rules of an
+/// awkward name protect and hide it as they did before the rules moved into a file.
+#[test]
+#[ignore = "integration"]
+fn ignored_remote_files_with_awkward_names_survive_the_sync_and_stay_on_the_build_host() {
+  let sandbox = Sandbox::new();
+  let env = sync_env(&sandbox);
+  let project = sandbox.dir("project");
+  fs::write(project.join(".gitignore"), "ignored/\n").expect("write the ignore file");
+  fs::write(project.join("file.txt"), "content\n").expect("write the project file");
+  make_git_repo(&project);
+  let ignored = build_tree(&sandbox, &project).join("ignored");
+  let first = run_runner(&env, &project, &["echo", "remote"]);
+  assert_eq!(first.code, 0, "{}", first.describe());
+  fs::create_dir_all(&ignored).expect("create the ignored directory");
+  for name in AWKWARD_NAMES {
+    fs::write(ignored.join(name), b"").expect("write an ignored build file");
+  }
+
+  let second = run_runner(&env, &project, &["echo", "remote"]);
+
+  assert_eq!(second.code, 0, "{}", second.describe());
+  for name in AWKWARD_NAMES {
+    assert!(
+      ignored.join(name).exists(),
+      "the sync's delete removed the ignored file {name:?}: {}",
+      second.describe()
+    );
+  }
+  assert!(
+    !project.join("ignored").exists(),
+    "an ignored build file was copied back to the local tree: {}",
+    second.describe()
+  );
+}
+
+/// A tracked file that was deleted locally is deleted on the build host by the next sync, and an ignored remote file
+/// survives that same sync.
+#[test]
+#[ignore = "integration"]
+fn a_file_deleted_locally_is_deleted_remotely_and_an_ignored_remote_file_survives() {
+  let sandbox = Sandbox::new();
+  let env = sync_env(&sandbox);
+  let project = project_with_target_ignored(&sandbox, &["file.txt", "gone.txt"]);
+  let tree = build_tree(&sandbox, &project);
+  let first = run_runner(&env, &project, &["echo", "remote"]);
+  assert_eq!(first.code, 0, "{}", first.describe());
+  assert!(tree.join("gone.txt").exists(), "the first sync did not upload gone.txt");
+  fs::remove_file(project.join("gone.txt")).expect("delete gone.txt locally");
+  write_empty_files(&tree.join("target"), 1, |_| "build.out".to_string());
+
+  let second = run_runner(&env, &project, &["echo", "remote"]);
+
+  assert_eq!(second.code, 0, "{}", second.describe());
+  assert!(
+    !tree.join("gone.txt").exists(),
+    "the sync kept a file deleted locally: {}",
+    second.describe()
+  );
+  assert!(
+    tree.join("file.txt").exists(),
+    "the sync deleted a file that is still local: {}",
+    second.describe()
+  );
+  assert!(
+    tree.join("target/build.out").exists(),
+    "the sync deleted an ignored remote file: {}",
+    second.describe()
+  );
 }

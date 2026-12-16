@@ -105,6 +105,7 @@ mod work_commits;
 mod work_landing;
 pub mod worker;
 mod worker_blocker;
+pub mod worker_idle_compaction;
 mod worker_processes;
 pub mod worktree_target;
 

@@ -10,7 +10,9 @@ use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::usage::SessionUsage;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types;
-use charliebot_services::backend::{BackendLifecycle, EmitFn, IdleArmContext, IdleStartGate, SessionContextStateFn};
+use charliebot_services::backend::{
+  BackendLifecycle, EmitFn, Env, IdleArmContext, IdleStartGate, SessionContextStateFn,
+};
 use charliebot_services::hooks::FeatureContext;
 use charliebot_store::metadata::{HAS_RUNNING_TASKS, NATIVE_BACKEND, SessionMetadata, THINKING_SINCE, UtcDateTime};
 use charliebot_store::run_logs;
@@ -56,7 +58,7 @@ pub struct MasterQueue {
   /// The server-wide session usage owner the context state reads.
   usage: Arc<SessionUsage>,
   /// The idle compaction runner tests install; the round's backend supplies its own when this is `None`.
-  compaction: Option<CompactionRunFn>,
+  pub(crate) compaction: Option<CompactionRunFn>,
 }
 
 struct PersistedAccountLabel {
@@ -658,7 +660,7 @@ pub fn session_callbacks(
 }
 
 /// The writer of one event to a session's stored log and its subscribers.
-fn persist_and_broadcast_of(features: &Arc<FeatureContext>) -> PersistAndBroadcastFn {
+pub(crate) fn persist_and_broadcast_of(features: &Arc<FeatureContext>) -> PersistAndBroadcastFn {
   let features = Arc::clone(features);
   Arc::new(move |session_id: String, event: Value| {
     let features = Arc::clone(&features);
@@ -672,6 +674,13 @@ fn persist_and_broadcast_of(features: &Arc<FeatureContext>) -> PersistAndBroadca
       Ok(())
     }) as BoxFuture<'static, anyhow::Result<()>>
   })
+}
+
+/// The base environment of an idle compaction process: the agent base environment, with git confined to the profile home.
+pub(crate) fn idle_base_env(features: &Arc<FeatureContext>, cfg: &CharlieBotConfig) -> anyhow::Result<Env> {
+  let mut base_env = agent_environment::spawn_base_environment(features)?.values;
+  base_env.insert("GIT_CEILING_DIRECTORIES".to_string(), cfg.charliebot_home.to_string_lossy().into_owned());
+  Ok(base_env)
 }
 
 /// Arm the session's idle compaction when a round ends on any exit.
@@ -719,9 +728,7 @@ async fn arm_idle_compaction(
   let context_session_id = session_id.clone();
   let context_state: SessionContextStateFn =
     Arc::new(move |metadata| Ok(usage.context_state(&context_session_id, metadata)?));
-  let base_environment = agent_environment::spawn_base_environment(&features)?;
-  let mut base_env = base_environment.values;
-  base_env.insert("GIT_CEILING_DIRECTORIES".to_string(), cfg.charliebot_home.to_string_lossy().into_owned());
+  let base_env = idle_base_env(&features, &cfg)?;
   let cwd = cfg.sessions_dir().join(&session_id);
   let emit_session_id = session_id.clone();
   let emit: EmitFn = Arc::new(move |event| {

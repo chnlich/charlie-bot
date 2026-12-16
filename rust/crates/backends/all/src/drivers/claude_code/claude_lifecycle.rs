@@ -15,6 +15,7 @@ use charliebot_core::event_types;
 use charliebot_services::backend::{
   BackendLifecycle, CLAUDE_ACCOUNT_FIELD, CLAUDE_ACCOUNT_KWARG, CLAUDE_SESSION_ID_FIELD, EXTRA_FLAGS_BACKEND_KWARG,
   IdleArmContext, Launch, LaunchContext, LaunchKind, LaunchRefused, LaunchWatch, MemberFailure, ReattachHold,
+  WorkerIdleArmContext,
 };
 use charliebot_store::metadata::{SessionMetadata, ThreadMetadata, UtcDateTime};
 use charliebot_store::run_records::RunKind;
@@ -24,6 +25,7 @@ use serde_json::{Map, Value, json};
 use super::claude_accounts::ClaudeAccountState;
 use super::claude_idle_compaction::IdleCompaction;
 use super::claude_idle_startup;
+use super::claude_idle_worker;
 use super::claude_pool::{self, BoundPool, Exhaustion, PlaceRequest, Placement};
 use super::claude_relay::RelayWatch;
 use super::{
@@ -362,13 +364,11 @@ impl BackendLifecycle for ClaudeCodeLifecycle {
 
   fn place<'a>(&'a self, ctx: &'a LaunchContext) -> BoxFuture<'a, Result<Launch, LaunchRefused>> {
     Box::pin(async move {
-      if ctx.kind == LaunchKind::Turn {
-        let session_id = ctx.session_meta.lock().expect("launch metadata mutex is not poisoned").id.clone();
-        IdleCompaction::shared()
-          .settle_for_turn(&session_id)
-          .await
-          .map_err(|error| refused(error, MemberFailure::Other, None))?;
-      }
+      let session_id = ctx.session_meta.lock().expect("launch metadata mutex is not poisoned").id.clone();
+      IdleCompaction::shared()
+        .settle_for_turn(&session_id)
+        .await
+        .map_err(|error| refused(error, MemberFailure::Other, None))?;
       if !claude_accounts::is_pooled(&ctx.option, &ctx.cfg) {
         return self.no_pool.place(ctx).await;
       }
@@ -421,6 +421,10 @@ impl BackendLifecycle for ClaudeCodeLifecycle {
 
   fn arm_idle_compaction<'a>(&'a self, ctx: IdleArmContext<'a>) -> BoxFuture<'a, anyhow::Result<()>> {
     claude_idle_startup::arm_within_cache_window(ctx)
+  }
+
+  fn arm_worker_idle_compaction<'a>(&'a self, ctx: WorkerIdleArmContext<'a>) -> BoxFuture<'a, anyhow::Result<()>> {
+    claude_idle_worker::arm(ctx)
   }
 
   fn disarm_idle_compaction(&self, session_id: &str) {

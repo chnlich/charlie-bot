@@ -637,6 +637,9 @@ impl TaskCompletion {
     for sid in &subtree {
       epochs.insert(sid.clone(), store.prime_aggregator(sid).await?);
     }
+    for sid in &subtree {
+      self.features.hooks.disarm_idle_compaction(sid);
+    }
     session_archive::checkpoint(session_archive::point::ARCHIVE_BEFORE_COMMIT, session_id).await;
     let mut parent_epoch = match parent_id.as_deref() {
       Some(parent_id) => Some(store.prime_aggregator(parent_id).await?),
@@ -1247,6 +1250,7 @@ impl TaskCompletion {
     actor: &str,
     target_meta: &SessionMetadata,
   ) -> StoreResult<Value> {
+    self.features.hooks.disarm_idle_compaction(session_id);
     let stop_request_id = format!("cancel:{request_id}");
     let child_epoch = self.store().prime_aggregator(session_id).await?;
     let parent_epoch = match target_meta.task_parent_id.as_deref() {

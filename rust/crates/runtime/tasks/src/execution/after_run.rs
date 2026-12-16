@@ -12,6 +12,7 @@ use crate::review::{self, ReviewScope, ReviewerBackendDecision};
 use crate::spawner_backends;
 use crate::spawner_prompt;
 use crate::work_landing::WorkLanding;
+use crate::worker_idle_compaction;
 use anyhow::{Context, anyhow};
 use charliebot_agents::backend_pool::BackendRoute;
 use charliebot_agents::slot_failure;
@@ -50,6 +51,10 @@ impl TaskExecutionAdapter {
     let result = self.after_worker_run_inner(meta, run, durable_outcome).await;
     // Every end of a worker run reaches here, after its follow-up has registered any review in the worktree.
     self.remove_idle_worktree_target(&meta.id, run).await;
+    // The arm is an optimization: its failure is logged and does not fail the run's chain.
+    if let Err(error) = worker_idle_compaction::arm_paused_worker(self, &meta.id).await {
+      tracing::error!(target: "charliebot_tasks", session = %meta.id, error = ?error, "worker_idle_compaction_arm_failed");
+    }
     self.dispatch.dispatch_pending(&meta.id).await?;
     result
   }

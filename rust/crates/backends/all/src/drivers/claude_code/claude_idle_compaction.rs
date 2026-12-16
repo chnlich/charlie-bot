@@ -2,40 +2,32 @@
 
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::Context;
-use charliebot_agents::launch_loop::ChildEnvPolicy;
-use charliebot_core::accounts::{CONFIG_DIR_FIELD, ClaudeAccount};
+use charliebot_core::accounts::ClaudeAccount;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types;
-use charliebot_core::model_id;
-use charliebot_services::RuntimeHooks;
-use charliebot_services::backend::{
-  CLAUDE_ACCOUNT_KWARG, CompactionOutcome, CompactionRun, CompactionRunFn, Env, IdleArmContext, LaunchArgs,
-};
+use charliebot_services::backend::IdleArmContext;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::{SessionStatus, UtcDateTime};
 use charliebot_store::run_records::RunKind;
 use futures_util::future::BoxFuture;
-use serde_json::{Map, json};
 use tokio::sync::watch;
 use tokio::sync::watch::Receiver;
 use tokio::task::JoinHandle;
 use tokio::time::sleep;
 
-use super::{
-  EXCLUDE_DYNAMIC_SECTIONS_FLAG, claude_accounts, claude_compaction, claude_idle_backend, claude_metadata, login_dirs,
+use super::claude_idle_run::{
+  BusyFn, IdleRunSpec, ReservationSlot, RunFn, busy_check, candidate_reservation, compaction_run, compaction_runner,
 };
+use super::{claude_accounts, claude_idle_backend, claude_metadata, login_dirs};
 
 pub const IDLE_DELAY: Duration = Duration::from_secs(54 * 60);
 
 pub type InspectFn = Arc<dyn Fn(UtcDateTime) -> anyhow::Result<Option<IdleCandidate>> + Send + Sync>;
-pub type BusyFn = Arc<dyn Fn(&str) -> anyhow::Result<bool> + Send + Sync>;
-pub type RunFn = Arc<dyn Fn() -> BoxFuture<'static, anyhow::Result<()>> + Send + Sync>;
 
 /// Facts used by the idle-compaction decision.
 #[derive(Clone, Debug)]
@@ -56,13 +48,6 @@ pub struct IdleCandidate {
   pub facts: IdleFacts,
   pub idle_tokens: u64,
   pub run: RunFn,
-}
-
-/// Session identity and turn kind used to construct the resumed Claude process.
-pub struct IdleProcessIdentity {
-  pub session_id: String,
-  pub cc_session_id: String,
-  pub run_kind: RunKind,
 }
 
 /// Session-specific timer callbacks supplied by the task layer.
@@ -193,11 +178,10 @@ impl IdleCompaction {
     if !should_compact(&candidate.facts, candidate.idle_tokens, now) {
       return Ok(None);
     }
-    if (timer.input.is_busy)(session_id)? {
-      return Ok(None);
-    }
     let run = Arc::clone(&candidate.run);
     let (done_sender, done_receiver) = watch::channel(None);
+    // The running entry is published before the busy check, so a turn or a launch that settles in the gap waits for
+    // this candidate instead of starting beside it.
     let run_id = {
       let mut state = self.state.lock().expect("idle compaction state mutex is not poisoned");
       if state.running.contains_key(session_id) {
@@ -208,6 +192,11 @@ impl IdleCompaction {
       state.running.insert(session_id.to_string(), Running { id, done: done_receiver });
       id
     };
+    let busy = (timer.input.is_busy)(session_id);
+    if !matches!(busy, Ok(false)) {
+      self.end_unstarted(session_id, run_id, &done_sender);
+      return busy.map(|_| None);
+    }
     let manager = self.clone();
     let session_id = session_id.to_string();
     let task = tokio::spawn(async move {
@@ -229,6 +218,17 @@ impl IdleCompaction {
       done_sender.send_replace(Some(outcome));
     });
     Ok(Some(task))
+  }
+
+  /// Drops the running entry of a candidate that did not start, and tells any settle that waited for it that it ended.
+  fn end_unstarted(&self, session_id: &str, run_id: u64, done: &watch::Sender<Option<Result<(), String>>>) {
+    {
+      let mut state = self.state.lock().expect("idle compaction state mutex is not poisoned");
+      if state.running.get(session_id).is_some_and(|running| running.id == run_id) {
+        state.running.remove(session_id);
+      }
+    }
+    done.send_replace(Some(Ok(())));
   }
 
   /// Cancel a pending timer and wait for a running compaction without cancelling that compaction. A compaction that
@@ -311,89 +311,6 @@ pub fn account_for_session(
   Ok(Some(ClaudeAccount { label: "default".to_string(), config_dir: default_dir.to_string_lossy().into_owned() }))
 }
 
-/// Build the session's resumed Claude command and its selected-account environment.
-pub fn build_idle_process(
-  registry: Arc<RuntimeHooks>,
-  cfg: &CharlieBotConfig,
-  option: &BackendOption,
-  account: &ClaudeAccount,
-  identity: IdleProcessIdentity,
-  base_env: &Env,
-) -> anyhow::Result<(Vec<String>, Env)> {
-  let mut backend_kwargs = Map::new();
-  backend_kwargs
-    .insert(CLAUDE_ACCOUNT_KWARG.to_string(), json!({"label": account.label, (CONFIG_DIR_FIELD): account.config_dir}));
-  backend_kwargs.insert("run_kind".to_string(), json!(identity.run_kind));
-  backend_kwargs.insert("use_pre_tool_use_guards".to_string(), json!(false));
-  let launch = LaunchArgs {
-    extra_flags: vec!["--resume".to_string(), identity.cc_session_id, EXCLUDE_DYNAMIC_SECTIONS_FLAG.to_string()],
-    buffer_limit: None,
-    instructions_content: None,
-    instructions_file: None,
-    resume_session_id: None,
-    log_dir: None,
-    cgroup_session_id: Some(identity.session_id.clone()),
-    remote_launch: None,
-    backend_kwargs,
-    manager_turn: false,
-  };
-  let built = charliebot_agents::backend_types::build_backend(Arc::clone(&registry), option, cfg, launch)?;
-  let argv = built.backend.build_command("/compact\n")?;
-  let child_env = charliebot_agents::launch_loop::build_child_env(
-    base_env,
-    &registry,
-    ChildEnvPolicy::RegisteredEdits,
-    Some(&identity.session_id),
-    &Env::new(),
-  );
-  let env = built.backend.prepare_env(child_env)?;
-  Ok((argv, env))
-}
-
-/// Arguments and account metadata for one idle compaction.
-pub struct IdleRunOptions {
-  pub config_dir: String,
-  pub cwd: PathBuf,
-  pub pre_tokens: Option<i64>,
-  pub argv: Vec<String>,
-  pub env: Env,
-  pub trigger: String,
-  pub failure_trigger: Option<String>,
-  pub model: String,
-  pub family: String,
-}
-
-/// Describe the idle event and model identity alongside the built command.
-pub fn idle_run_options(
-  option: &BackendOption,
-  account: &ClaudeAccount,
-  cwd: &Path,
-  pre_tokens: Option<i64>,
-  argv: Vec<String>,
-  env: Env,
-) -> IdleRunOptions {
-  IdleRunOptions {
-    config_dir: account.config_dir.clone(),
-    cwd: cwd.to_path_buf(),
-    pre_tokens,
-    argv,
-    env,
-    trigger: "idle".to_string(),
-    failure_trigger: Some("idle".to_string()),
-    model: option.model.clone(),
-    family: model_id::family(Some(&option.model)),
-  }
-}
-
-/// The runner the idle hook uses when the queue holds none.
-pub fn compaction_runner() -> CompactionRunFn {
-  Arc::new(run_real_compaction)
-}
-
-fn run_real_compaction<'a>(run: CompactionRun<'a>) -> BoxFuture<'a, anyhow::Result<CompactionOutcome>> {
-  Box::pin(claude_compaction::run_compaction(run))
-}
-
 /// Arm the session's idle compaction after a master round (`claude_idle_compaction.arm`).
 ///
 /// The trigger path reads the session's facts again when the timer fires, so each closure captures what it reads
@@ -437,7 +354,7 @@ pub fn arm_for_round(ctx: IdleArmContext<'_>) -> BoxFuture<'_, anyhow::Result<()
     let inspect_armed_at = armed_at;
     let inspect_compaction = Arc::clone(&compaction);
     let inspect_gate = Arc::clone(&gate);
-    let reservation_slot = Arc::new(Mutex::new(None::<Arc<AtomicBool>>));
+    let reservation_slot: ReservationSlot = Arc::new(Mutex::new(None));
     let inspect_reservation_slot = Arc::clone(&reservation_slot);
     let inspect = Arc::new(move |_now| {
       let Some(metadata) = inspect_features.store.read_metadata_fresh(&inspect_session_id)? else {
@@ -493,103 +410,25 @@ pub fn arm_for_round(ctx: IdleArmContext<'_>) -> BoxFuture<'_, anyhow::Result<()
         resume_id: resume_id.clone(),
         transcript_present,
       };
-      let reservation = Arc::new(AtomicBool::new(false));
-      *inspect_reservation_slot.lock().expect("idle reservation slot is not poisoned") = Some(Arc::clone(&reservation));
-      let run_reservation = Arc::clone(&reservation);
-      let run_registry = Arc::clone(&inspect_registry);
-      let run_option = inspect_option.clone();
-      let run_cfg = Arc::clone(&current_cfg);
-      let run_account = account.clone();
-      let run_session_id = inspect_session_id.clone();
-      let run_cc_session_id = resume_id.clone();
-      let run_cwd = inspect_cwd.clone();
-      let run_env = inspect_env.clone();
-      let run_emit = Arc::clone(&inspect_emit);
-      let run_tokens = context_tokens;
-      let compaction = Arc::clone(&inspect_compaction);
-      let run_gate = Arc::clone(&inspect_gate);
-      let run: RunFn = Arc::new(move || {
-        let reserved = Arc::clone(&run_reservation);
-        let registry = Arc::clone(&run_registry);
-        let option = run_option.clone();
-        let cfg = Arc::clone(&run_cfg);
-        let account = run_account.clone();
-        let session_id = run_session_id.clone();
-        let cc_session_id = run_cc_session_id.clone();
-        let cwd = run_cwd.clone();
-        let base_env = run_env.clone();
-        let emit = Arc::clone(&run_emit);
-        let pre_tokens = run_tokens;
-        let compaction = Arc::clone(&compaction);
-        let gate = Arc::clone(&run_gate);
-        Box::pin(async move {
-          if reserved.swap(false, Ordering::AcqRel) {
-            gate.release(&session_id)?;
-          }
-          let account = account.expect("a compaction candidate has an account");
-          let cc_session_id = cc_session_id.expect("a compaction candidate has a resume id");
-          let (argv, env) = build_idle_process(
-            registry,
-            &cfg,
-            &option,
-            &account,
-            IdleProcessIdentity {
-              session_id: session_id.clone(),
-              cc_session_id: cc_session_id.clone(),
-              run_kind: RunKind::ManagerTurn,
-            },
-            &base_env,
-          )?;
-          let run = idle_run_options(&option, &account, &cwd, pre_tokens, argv, env);
-          let outcome = compaction(CompactionRun {
-            argv: run.argv,
-            env: run.env,
-            cwd: &run.cwd,
-            config_dir: Path::new(&run.config_dir),
-            // The compaction looks the transcript up by the Claude session id. The CharlieBot one stays in
-            // `session_cgroup_id` and the `session` log fields.
-            session_id: &cc_session_id,
-            family: &run.family,
-            model: &run.model,
-            trigger: &run.trigger,
-            failure_trigger: run.failure_trigger.as_deref(),
-            pre_tokens: run.pre_tokens,
-            emit: &emit,
-            cfg: &cfg,
-            session_cgroup_id: Some(&session_id),
-            account_label: &account.label,
-            timeout_duration: claude_compaction::CLAUDE_COMPACTION_TIMEOUT,
-          })
-          .await?;
-          if outcome.ok {
-            tracing::info!(
-              target: AGENTS_LOG_TARGET,
-              session = %session_id,
-              pre_tokens,
-              post_tokens = ?outcome.post_tokens,
-              cache_read_tokens = ?outcome.cache_read_tokens,
-              account = account.label,
-              "claude_idle_compaction_done"
-            );
-          }
-          Ok(())
-        }) as BoxFuture<'static, anyhow::Result<()>>
+      let run = compaction_run(IdleRunSpec {
+        registry: Arc::clone(&inspect_registry),
+        cfg: Arc::clone(&current_cfg),
+        option: inspect_option.clone(),
+        account,
+        session_id: inspect_session_id.clone(),
+        cc_session_id: resume_id,
+        run_kind: RunKind::ManagerTurn,
+        cwd: inspect_cwd.clone(),
+        base_env: inspect_env.clone(),
+        emit: Arc::clone(&inspect_emit),
+        pre_tokens: context_tokens,
+        compaction: Arc::clone(&inspect_compaction),
+        gate: Arc::clone(&inspect_gate),
+        reserved: candidate_reservation(&inspect_reservation_slot),
       });
       Ok(Some(IdleCandidate { facts, idle_tokens: current_cfg.accounts.claude_compaction.idle_tokens, run }))
     });
-    let busy_gate = Arc::clone(&gate);
-    let is_busy: BusyFn = Arc::new(move |session_id| {
-      let reservation = reservation_slot
-        .lock()
-        .expect("idle reservation slot is not poisoned")
-        .clone()
-        .context("idle compaction candidate has no reservation state")?;
-      let reserved = busy_gate.reserve(session_id)?;
-      if reserved {
-        reservation.store(true, Ordering::Release);
-      }
-      Ok(!reserved)
-    });
+    let is_busy = busy_check(gate, reservation_slot);
     idle.arm(IdleTimerInput { session_id, armed_at, inspect, is_busy });
     Ok(())
   })
@@ -660,6 +499,7 @@ mod tests {
   use charliebot_store::run_records::RunKind;
   use serde_json::Value;
 
+  use super::super::claude_idle_run::{IdleProcessIdentity, build_idle_process, idle_run_options};
   use super::*;
 
   const IDLE_TOKENS: u64 = 100_000;

@@ -501,7 +501,7 @@ const CC_SESSION_ID: &str = "11111111-2222-3333-4444-555555555555";
 pub(crate) struct RecordedRun {
   argv: Vec<String>,
   env: Env,
-  cwd: PathBuf,
+  pub(crate) cwd: PathBuf,
   config_dir: PathBuf,
   pub(crate) session_id: String,
   pub(crate) account_label: String,

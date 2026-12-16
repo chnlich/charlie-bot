@@ -477,6 +477,29 @@ pub struct IdleArmContext<'a> {
   pub gate: Arc<dyn IdleStartGate>,
 }
 
+/// What the runtime gives a backend's idle-compaction hook for a worker session whose turn ended with a pending trigger
+/// (`BackendLifecycle::arm_worker_idle_compaction`).
+pub struct WorkerIdleArmContext<'a> {
+  pub features: &'a Arc<FeatureContext>,
+  /// The backend option the worker's latest run names.
+  pub option: &'a BackendOption,
+  pub session_id: &'a str,
+  /// The backend session id the latest run resumes (`RunRecord.native_session_id`).
+  pub resume_id: &'a str,
+  /// The kind of the latest run, which the compaction process is built for.
+  pub run_kind: RunKind,
+  /// The worktree or repo-less run directory the compaction process runs in.
+  pub cwd: PathBuf,
+  /// The base agent environment of the compaction process.
+  pub base_env: Env,
+  /// The writer of one event for the user.
+  pub emit: EmitFn,
+  /// The queue's compaction runner; `None` runs the hook's own.
+  pub compaction: Option<CompactionRunFn>,
+  /// The worker's start reservation.
+  pub gate: Arc<dyn IdleStartGate>,
+}
+
 /// The hold a backend's login reservation took for a recovered run (`BackendLifecycle::reattach_hold`). The
 /// recovered run's follow keeps it alive, so the hold ends when the follow ends or the pool's own hold passes.
 pub struct ReattachHold {
@@ -561,6 +584,12 @@ pub trait BackendLifecycle: Send + Sync {
 
   /// Arms the session's idle compaction after a round (`claude_idle_compaction.arm`). The default arms none.
   fn arm_idle_compaction<'a>(&'a self, _ctx: IdleArmContext<'a>) -> BoxFuture<'a, anyhow::Result<()>> {
+    Box::pin(async { Ok(()) })
+  }
+
+  /// Arms a worker session's idle compaction for its latest run's transcript, once its turn ended with a pending
+  /// trigger (`claude_idle_worker.arm`). The default arms none.
+  fn arm_worker_idle_compaction<'a>(&'a self, _ctx: WorkerIdleArmContext<'a>) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async { Ok(()) })
   }
 

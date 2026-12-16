@@ -8,12 +8,15 @@
 //! commit lacks waits for the head's base commit, and only while that commit's runs are pending. A check that does not
 //! start or does not end within its bound ends the wait with a result that names it. A result that cannot be read is
 //! never a pass.
+//!
+//! A pull request's merge in a repository that holds no `dev/required-checks.txt` is judged by `reported_head` instead:
+//! the checks that GitHub reports for the head decide it, and main is not read.
 
 use anyhow::Context as _;
 use time::OffsetDateTime;
 
 use super::ci_gate::{self, Expectation, NOT_STARTED_SECS, ObservedRun, RunsRead};
-use super::expectation::expectation_at;
+use super::expectation::{expectation_at, has_required_checks};
 use super::history;
 use super::main_verdict::{self, ConcludedMain, Failed, Finding, Reds, Watch};
 use super::post_merge;
@@ -22,6 +25,7 @@ use super::record::{
   LandingRecord, NewFailure, QueueEnd, STATE_CI_FAILED, STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT, STATE_LANDING_ERROR,
   STATE_WAITING, write_queued_record,
 };
+use super::reported_head::{self, ReportedGate};
 use super::shared::{LandRemote, TaskLanding, fetch_base, remote_main_tip};
 use super::watch_clock::{self, RateLimited, WatchClock};
 use crate::land_queue::{QueueOrder, order_at_front};
@@ -328,17 +332,28 @@ pub enum PrHeadGate {
   Clear { repairs: bool },
   /// Failures that the newest concluded main commit lacks, and that the head's base does not hold.
   Refused { new: Vec<NewFailure> },
+  /// In a repository without the required-checks list, a check whose newest run did not pass: `named` names each check
+  /// and its run link.
+  Failed { named: String },
   /// A check that did not settle within its bound, named.
   Unsettled { named: String },
 }
 
-/// The judgment of `pr_head_gate` over any remote: the head's gate, as a pull request's merge reports it.
+/// The judgment of `pr_head_gate` over any remote: the head's gate, as a pull request's merge reports it. A head
+/// with no required-checks list is judged by the checks that GitHub reports for it. A read that fails is an error.
 pub(crate) async fn judge_pr_head<R: LandRemote>(
   remote: &R,
   ctx: &TaskLanding,
   sha: &str,
   watch: Watch<'_>,
 ) -> anyhow::Result<PrHeadGate> {
+  if !has_required_checks(&ctx.worktree, sha).await? {
+    return Ok(match reported_head::await_reported(remote, ctx, sha, watch).await? {
+      ReportedGate::Clear => PrHeadGate::Clear { repairs: false },
+      ReportedGate::Failed { named } => PrHeadGate::Failed { named },
+      ReportedGate::Unsettled { named } => PrHeadGate::Unsettled { named },
+    });
+  }
   Ok(match await_head(remote, ctx, sha, watch).await? {
     HeadGate::Clear { repairs } => PrHeadGate::Clear { repairs },
     HeadGate::Refused { new, .. } => PrHeadGate::Refused { new },

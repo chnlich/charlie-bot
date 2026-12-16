@@ -42,7 +42,7 @@ pub(super) fn queue_order(
         failures.join("; ")
       )));
     }
-    PrHeadGate::Unsettled { named } => {
+    PrHeadGate::Failed { named } | PrHeadGate::Unsettled { named } => {
       return Err(CliExit::error(format!("PR {pr} is not merged: {named}; nothing was merged")));
     }
   };

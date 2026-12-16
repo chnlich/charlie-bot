@@ -5,7 +5,9 @@
 //! queued merge runs; both finish the landing or the merge before they exit. `pr-merge` is the gate that queues a
 //! merge behind the landing queue: it exits 0 when the caller holds the turn or its merge ran, and 75 (`queued`) when
 //! the merge waits and a wake runs it. No kit script calls it. `pr-merge` and `acquire` wait for the head's checks
-//! first, with no queue entry, and refuse a head with a failure that main lacks before they queue. `acquire` and
+//! first, with no queue entry, and refuse a head with a failure that main lacks before they queue. In a repository
+//! without `dev/required-checks.txt` they gate on the checks GitHub reports for the head instead: each check's newest
+//! run must have passed, and a head that GitHub reports no check for is refused. `acquire` and
 //! `release` are the server-free verbs that a merge calls inside a round and outside one: `acquire` waits for the turn
 //! with a heartbeat and a bound, and `release` removes the turn and the entry after the merge. `run`, `run --pr-merge`
 //! and `pr-merge` refuse a call from an implement task's work run before they act (`landing_caller::refuse_caller`),

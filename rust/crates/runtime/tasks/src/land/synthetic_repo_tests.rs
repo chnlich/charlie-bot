@@ -14,6 +14,7 @@ use super::watch_clock::RateLimited;
 use super::*;
 
 mod newest_main;
+mod unlisted_head;
 
 /// One synthetic repository with a bare `origin.git` beside it, on branch *branch*.
 fn synthetic_repo(root: &Path, branch: &str) -> std::path::PathBuf {
@@ -1072,10 +1073,17 @@ static MANUAL_MOVES: AtomicU64 = AtomicU64::new(0);
 /// A repository whose base branch declares a pull_request workflow, so the CI gate applies, checked out on
 /// *branch*.
 fn gated_repo(root: &Path, branch: &str) -> PathBuf {
+  gated_repo_listing(root, branch, Some("rust-test\nLint\n"))
+}
+
+/// A `gated_repo` whose base holds `required` as its dev/required-checks.txt, or no list when `required` is `None`.
+fn gated_repo_listing(root: &Path, branch: &str, required: Option<&str>) -> PathBuf {
   let repo = synthetic_queue_repo(root, "main");
   fs::create_dir_all(repo.join(".github/workflows")).expect("the workflows directory is created");
-  fs::create_dir_all(repo.join("dev")).expect("the dev directory is created");
-  fs::write(repo.join("dev/required-checks.txt"), "rust-test\nLint\n").expect("the required list is written");
+  if let Some(required) = required {
+    fs::create_dir_all(repo.join("dev")).expect("the dev directory is created");
+    fs::write(repo.join("dev/required-checks.txt"), required).expect("the required list is written");
+  }
   fs::write(
     repo.join(".github/workflows/ci.yml"),
     "on:\n  pull_request:\n  push:\n    branches:\n      - main\njobs:\n  rust-test: {}\n  lint:\n    name: Lint\n",

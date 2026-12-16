@@ -106,6 +106,7 @@ mod queue_round;
 mod rate_reread;
 mod rebase_conflict;
 mod record;
+mod reported_head;
 mod review_gate;
 #[cfg(test)]
 mod review_gate_tests;

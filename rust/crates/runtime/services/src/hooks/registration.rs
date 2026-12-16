@@ -347,7 +347,7 @@ impl RuntimeHooks {
     self.lost_triggers.values().next().copied()
   }
 
-  /// The registration of the reader of the sessions that hold a next fire through a bound scheduled task.
+  /// The registration of the reader of the sessions that an enabled scheduled task binds with a next fire.
   pub fn bound_next_fire(&mut self, read: BoundNextFireFn) -> Result<(), HookError> {
     self.bound_next_fire.insert_single("bound_next_fire", read)
   }

@@ -881,9 +881,9 @@ async fn wait_for_steps_boundary(mut boundary: Receiver<BoundaryNotice>) {
   }
 }
 
-/// The open sessions that an enabled task binds and that hold a next fire at `now`. The task files load once per call,
-/// and a file that fails to load is logged as the tick logs it. A task whose bound session is archived holds no fire,
-/// since the tick skips every such fire; a task whose binding or cron fails is logged and holds none.
+/// The sessions that an enabled task binds with a valid cron, as of `now`. The task files load once per call, and a file
+/// that fails to load is logged as the tick logs it. A task whose binding or cron fails is logged and names no session.
+/// The read takes no session history, so a named session may be closed: the caller checks that the session is open.
 pub(crate) fn sessions_with_next_fire(
   features: &Arc<FeatureContext>,
   now: UtcDateTime,
@@ -893,33 +893,18 @@ pub(crate) fn sessions_with_next_fire(
   for error in &snapshot.errors {
     tracing::warn!(task = %error.name, error = %error.error, "scheduler_invalid_task_skipped");
   }
-  let mut held = HashSet::new();
+  let mut bound = HashSet::new();
   let enabled_tasks = snapshot.tasks.iter().filter(|task| task.enabled);
   for task in enabled_tasks {
     let Some(session_id) = task.session_id.as_deref() else { continue };
-    match bound_fire_holds(features, task, session_id, now) {
-      Ok(true) => {
-        held.insert(session_id.to_string());
+    match next_fire_iso(&task.cron, &task.timezone, now) {
+      Ok(_) => {
+        bound.insert(session_id.to_string());
       }
-      Ok(false) => {}
       Err(error) => tracing::error!(task = %task.name, error = %error, "scheduler_task_error"),
     }
   }
-  Ok(held)
-}
-
-/// Whether `task`, bound to the open session `session_id`, has a next fire after `now`.
-fn bound_fire_holds(
-  features: &FeatureContext,
-  task: &ScheduledTaskConfig,
-  session_id: &str,
-  now: UtcDateTime,
-) -> anyhow::Result<bool> {
-  if features.store.task_state(session_id)? != "open" {
-    return Ok(false);
-  }
-  next_fire_iso(&task.cron, &task.timezone, now)?;
-  Ok(true)
+  Ok(bound)
 }
 
 #[cfg(test)]

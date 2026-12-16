@@ -139,7 +139,7 @@ pub struct RuntimeHooks {
   pub(crate) bound_rounds: HookTable<BoundRoundReaders>,
   /// The one owner of a turn's lost scheduled-trigger inputs, which `features/cron` registers.
   pub(crate) lost_triggers: HookTable<LostTriggerFn>,
-  /// The one reader of the sessions that hold a next fire through a bound scheduled task, which `features/cron`
+  /// The one reader of the sessions that an enabled scheduled task binds with a next fire, which `features/cron`
   /// registers and `features/web_reply` reads for the pending-wake check.
   pub(crate) bound_next_fire: HookTable<BoundNextFireFn>,
   /// The one fork-assertion runner of a page, which `features/artifacts` registers.
@@ -347,8 +347,8 @@ pub struct BackendTypeRegistration {
 /// The reader of the derived Waiting on you items, the whole home's list (`derived_waiting_items`).
 pub type OpenWaitingItemsFn = for<'a> fn(&'a FeatureContext) -> BoxFuture<'a, anyhow::Result<Vec<OpenWaitingRow>>>;
 
-/// The reader of the open sessions that hold a next fire through a bound scheduled task, at the given time
-/// (`bound_next_fire`). A session holds one when an enabled task binds it and the scheduler gives that task a next fire.
+/// The reader of the sessions that an enabled scheduled task binds with a valid cron, at the given time
+/// (`bound_next_fire`). It reads no session history, so the caller checks that a named session is open.
 pub type BoundNextFireFn = fn(&Arc<FeatureContext>, UtcDateTime) -> anyhow::Result<HashSet<String>>;
 
 /// The reader of the login record of every probed host (`host_auth.host_logins`). An unreadable state file is an error.

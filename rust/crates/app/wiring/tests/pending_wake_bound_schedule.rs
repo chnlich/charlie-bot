@@ -73,6 +73,14 @@ impl Home {
       .expect("the task file");
   }
 
+  /// Writes the history file of `session_id` with `text`, the lines the store folds for that session.
+  fn write_history(&self, session_id: &str, text: &str) {
+    let history = self.features.store.chat_events_path(session_id);
+    fs::create_dir_all(history.parent().expect("the history has a directory"))
+      .expect("the data directory");
+    fs::write(&history, text).expect("the history writes");
+  }
+
   /// Archives the task of `session_id` with its lifecycle fact, as a user's archive does. The scheduler reads that task
   /// state to skip each fire of a bound session, so the bound task holds no fire after this.
   async fn archive_task(&self, session_id: &str) {
@@ -122,6 +130,16 @@ fn web_turn(session_id: &str) -> TurnInput {
     ],
   }
 }
+
+/// A history line with one user message, the smallest history a fold reads.
+const USER_LINE: &str = "{\"id\":\"u1\",\"type\":\"user\",\"content\":\"go on\",\"received_at\":\"2026-11-19T10:00:00Z\"}\n";
+
+/// A history line that closes its task as completed.
+const CLOSE_LINE: &str = "{\"id\":\"close-1\",\"type\":\"task_closed\",\"request_id\":\"close-1\",\"outcome\":\"completed\"}\n";
+
+/// A history line whose import lists a pending input with no stable id, which the full fold rejects.
+const MALFORMED_IMPORT_LINE: &str =
+  "{\"id\":\"bad-import\",\"type\":\"task_imported\",\"pending_inputs\":[{}]}\n";
 
 fn is_pass(result: &CheckResult) -> bool {
   matches!(result, CheckResult::Pass)
@@ -178,24 +196,73 @@ async fn a_malformed_task_file_holds_no_wake_and_blocks() {
   assert!(is_block(&result), "{result:?}");
 }
 
+/// A malformed import in a bound session's history leaves the session open, as the subtree walk reads it: the open read
+/// takes no import, so the check passes. The full fold still fails on that history.
 #[tokio::test]
-async fn a_malformed_bound_session_history_holds_no_wake_and_its_state_read_fails() {
+async fn a_malformed_bound_session_history_holds_the_wake_as_the_subtree_walk_reads_it() {
   let home = Home::new();
   home.seed_manager("root", None);
   home.write_task("bound-task", "root", true);
-  let history = home.features.store.chat_events_path("root");
-  fs::create_dir_all(history.parent().expect("the history has a directory"))
-    .expect("the data directory");
-  fs::write(
-    &history,
-    "{\"id\":\"bad-import\",\"type\":\"task_imported\",\"pending_inputs\":[{}]}\n",
-  )
-  .expect("the malformed history writes");
+  home.write_history("root", MALFORMED_IMPORT_LINE);
   let error =
     home.features.store.task_state("root").expect_err("the malformed task fold still fails");
   assert!(error.to_string().contains("without a stable input_id"), "{error}");
   let result = home.answer("root").await;
+  assert!(is_pass(&result), "{result:?}");
+}
+
+/// The same rule for a bound child: its malformed import leaves it open, so the parent's turn passes on its task.
+#[tokio::test]
+async fn a_malformed_bound_child_history_holds_the_parent_wake() {
+  let home = Home::new();
+  home.seed_manager("root", None);
+  home.seed_manager("child", Some("root"));
+  home.write_task("child-task", "child", true);
+  home.write_history("child", MALFORMED_IMPORT_LINE);
+  let result = home.answer("root").await;
+  assert!(is_pass(&result), "{result:?}");
+}
+
+/// A check folds no bound session's history. The bound-fire read names each bound session from its task file, so the
+/// four sessions here, each holding a history a full fold would read, cost the check no fold.
+#[tokio::test]
+async fn a_check_folds_no_bound_session_history() {
+  let home = Home::new();
+  home.seed_manager("root", None);
+  for index in 0..4 {
+    let session = format!("bound-{index}");
+    home.seed_manager(&session, None);
+    home.write_history(&session, USER_LINE);
+    home.write_task(&format!("bound-task-{index}"), &session, true);
+  }
+  let folds = home.features.store.history_work().node_state_full_folds;
+  let result = home.answer("root").await;
   assert!(is_block(&result), "{result:?}");
+  assert_eq!(
+    home.features.store.history_work().node_state_full_folds,
+    folds,
+    "the check folded a bound session's history"
+  );
+}
+
+/// A closed session holds no wake, whether the check reads it as the checked session or as a child. The bound-fire read
+/// names a bound session whatever its state, so the check tests the state of each session it holds.
+#[tokio::test]
+async fn a_closed_bound_session_holds_no_wake() {
+  let closed_checked = Home::new();
+  closed_checked.seed_manager("root", None);
+  closed_checked.write_task("bound-task", "root", true);
+  closed_checked.write_history("root", CLOSE_LINE);
+  let result = closed_checked.answer("root").await;
+  assert!(is_block(&result), "the closed checked session: {result:?}");
+
+  let closed_child = Home::new();
+  closed_child.seed_manager("root", None);
+  closed_child.seed_manager("child", Some("root"));
+  closed_child.write_task("child-task", "child", true);
+  closed_child.write_history("child", CLOSE_LINE);
+  let result = closed_child.answer("root").await;
+  assert!(is_block(&result), "the closed child: {result:?}");
 }
 
 /// The check's time for a turn that leaves no wake under 45 open children: the whole subtree is read, and the entry must

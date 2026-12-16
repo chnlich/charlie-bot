@@ -58,9 +58,17 @@ pub struct NowReading {
   pub claims: Vec<String>,
 }
 
+/// One answered Now read: the answer text the model gave, the backend that gave it, and the parts that the answer judges.
+#[derive(Debug, PartialEq, Eq)]
+pub struct NowAnswer {
+  pub answer: String,
+  pub backend: String,
+  pub reading: NowReading,
+}
+
 /// The outcome of a Now read: the answer, or no light backend that answered, with each failed attempt.
 pub enum NowRead {
-  Answered(NowReading),
+  Answered(NowAnswer),
   Unanswered { attempts: Vec<(String, String)> },
 }
 
@@ -84,7 +92,7 @@ pub fn read(
 
 /// Sends one Now probe through `run`, and reads the probe again while its answer does not parse. The last unreadable
 /// read ends the check with a reader-fault error, so no unreadable answer reaches the findings.
-fn read_probe(
+pub(crate) fn read_probe(
   probe_prompt: &str,
   system_prompt: &str,
   mut run: impl FnMut(&ReadBudget, &str, &str) -> Result<LightProbe, CliExit>,
@@ -96,7 +104,11 @@ fn read_probe(
     |tries, reason| CliExit::error(format!("cold-read reader fault after {tries} reads: {reason}")),
   )?;
   match probe.answer {
-    Some(answer) => Ok(NowRead::Answered(judge(&answer).map_err(anyhow_exit)?)),
+    Some(answer) => {
+      let backend = probe.backend_id.expect("an answered probe names its backend");
+      let reading = judge(&answer).map_err(anyhow_exit)?;
+      Ok(NowRead::Answered(NowAnswer { answer, backend, reading }))
+    }
     None => Ok(NowRead::Unanswered { attempts: probe.attempts }),
   }
 }
@@ -245,8 +257,8 @@ mod tests {
     let mut answers = vec!["No findings.", "(1) none\n(2) none\n(3) none\n(4) none"].into_iter();
     let read = read_probe("prompt", "system", |_, _, _| Ok(probe(answers.next())));
 
-    let Ok(NowRead::Answered(reading)) = read else { panic!("the second read answers") };
-    assert!(reading.findings.is_empty());
+    let Ok(NowRead::Answered(answered)) = read else { panic!("the second read answers") };
+    assert!(answered.reading.findings.is_empty());
     assert!(answers.next().is_none(), "the read stopped at the readable answer");
   }
 

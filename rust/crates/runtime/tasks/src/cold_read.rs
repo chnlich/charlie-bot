@@ -161,7 +161,7 @@ impl ColdReadRow {
 }
 
 /// The names a `cold_read_check` event may carry: the registry's recorded rows, then the draft card's.
-pub const RECORDED_NAMES: &[&str] = &[PAGE, REPLY, ASK, SETTLE, REMAINING, DRAFT];
+pub const RECORDED_NAMES: &[&str] = &[PAGE, REPLY, ASK, SETTLE, REMAINING, DRAFT, NOW];
 /// The placeholder in the questions that the trigger message replaces.
 pub const TRIGGER_PLACEHOLDER: &str = "<trigger message verbatim>";
 
@@ -733,7 +733,7 @@ mod tests {
       assert_eq!((registered.name, registered.refusal), (name, refusal));
     }
     assert!(row("unknown-check").is_none());
-    assert_eq!(RECORDED_NAMES, [PAGE, REPLY, ASK, SETTLE, REMAINING, DRAFT]);
+    assert_eq!(RECORDED_NAMES, [PAGE, REPLY, ASK, SETTLE, REMAINING, DRAFT, NOW]);
   }
 
   /// Every registry row's prompt pair resolves from the sections it names, and no row shares a section with another.

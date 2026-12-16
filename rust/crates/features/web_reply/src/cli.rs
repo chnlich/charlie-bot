@@ -36,7 +36,7 @@ use crate::ask_rounds;
 use crate::cli_requests::{ColdReadCheck, ReplyRequest, SessionOnly, SessionText};
 use crate::cold_read_record;
 use crate::now_claim;
-use crate::now_read::{self, NowRead, NowReading};
+use crate::now_rounds::{self, NowCheck, NowOutcome};
 use crate::opening_gate;
 use crate::remaining_rounds;
 use crate::reply_probe;
@@ -80,6 +80,8 @@ enum StatusCommand {
   ///
   /// A held set exits 3 and stores nothing: revise each finding it prints, then submit the file again.
   /// An ownership-held Remaining list stores on its third submission.
+  /// A Now line whose only finding is a shorthand without a gloss stores on its third submission, and the set lists
+  /// each such shorthand. A Now finding that asks the user to act, or reads as rule wording, holds at every count.
   Set(StatusSetArgs),
   /// Confirm that the stored status needs no change
   Confirm,
@@ -244,12 +246,10 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
     gate_optional_items(host, unread)?;
     opening_gate::gate(host, &session_id, unread)?;
   }
-  let now_reading = match now_to_check {
-    Some(now) => match now_read::read(host, &now, |budget, prompt, system_prompt| {
-      block_on(cold_read::run_probe_within(host, prompt, system_prompt, budget)).map_err(anyhow_exit)
-    })? {
-      NowRead::Answered(reading) => reading,
-      NowRead::Unanswered { attempts } => {
+  let now_check = match now_to_check {
+    Some(now) => match now_rounds::check_now(host, &session_id, &now, &unread_result)? {
+      NowOutcome::Checked(check) => check,
+      NowOutcome::Unanswered(attempts) => {
         for (backend, error) in &attempts {
           eprintln!("attempt {backend} failed: {error}");
         }
@@ -259,7 +259,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
         std::process::exit(1);
       }
     },
-    None => NowReading::default(),
+    None => NowCheck::default(),
   };
   let mut ask_holds = Vec::new();
   let mut remaining_holds = Vec::new();
@@ -403,18 +403,21 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
   }
 
   // A check holds the set only through a line it prints, so a read that finds nothing cannot hold it.
-  let holds = status_holds::hold_lines(&now_reading.findings, &ask_holds, &remaining_holds);
+  let holds = status_holds::hold_lines(&now_check.reading.findings, &ask_holds, &remaining_holds);
   for hold in &holds {
     println!("{hold}");
   }
-  let claims_have_source = now_claim::check_claims(&session_id, &now_reading.claims)?;
+  for finding in &now_check.listed {
+    println!("{}", now_rounds::listed_line(finding));
+  }
+  let claims_have_source = now_claim::check_claims(&session_id, &now_check.reading.claims)?;
   if status_holds::stores(&holds, claims_have_source) {
     let result: Value = client::post_typed(STATUS_PATH, &request, None, &[])?;
     print!("{}", json_out::render(&result, None));
     return Ok(());
   }
   println!("Nothing was stored.");
-  if let Some(hint) = status_holds::gloss_hint(&now_reading.findings, &ask_holds) {
+  if let Some(hint) = status_holds::gloss_hint(&now_check.reading.findings, &ask_holds) {
     println!("{hint}");
   }
   std::process::exit(3);

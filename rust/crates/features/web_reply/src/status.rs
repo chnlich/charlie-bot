@@ -32,6 +32,7 @@ use crate::cold_read_record;
 use crate::decision_link;
 use crate::login_wait;
 use crate::metadata::WaitingItem;
+use crate::now_rounds;
 use crate::plan_links::{self, PlanLinks};
 use crate::remaining_reminder;
 use crate::remaining_rounds;
@@ -546,6 +547,12 @@ pub async fn unread_waiting(features: &FeatureContext, session_id: &str, text: &
   let stored_remaining = stored.as_ref().map(|status| status.remaining.clone()).unwrap_or_default();
   let remaining = remaining_read(&patch, &stored_remaining, &turn);
   let mut answer = json!({"unread": unread});
+  let stored_now = stored.as_ref().and_then(|status| status.now.as_deref());
+  if let Some(Some(now)) = &patch.now
+    && Some(now.as_str()) != stored_now
+  {
+    answer["now_round"] = json!(ask_rounds::now_round(&ask_log, &now_rounds::digest_of(now)));
+  }
   if let Some(read) = &remaining {
     answer[REMAINING_FIELD] = json!(read.prospective);
     if let Some(previous) = &read.previous {

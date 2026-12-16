@@ -21,22 +21,39 @@ function listenerScopeText(scope) {
   return scope === 'channel' ? 'whole channel' : 'single thread';
 }
 
-function listenerScopeTag(scope) {
-  return scope === 'channel' ? 'ch' : 'thread';
+// The scope words that come before a place's name on the pill and the sidebar line.
+function listenerScopeWords(scope) {
+  return scope === 'channel' ? 'all of' : '1 thread in';
 }
 
-// The place's name without its platform word: `Slack #alerts` reads as `#alerts` beside the platform's badge or dot.
+// The hover sentence: what reaches the session.
+function listenerScopeSentence(scope) {
+  return scope === 'channel'
+    ? 'The whole channel reaches the session.'
+    : 'Only new messages of this one thread reach the session.';
+}
+
+// The place's name for the pill and the sidebar line: the label without its platform word, and for a thread listener
+// without the thread or topic word and id its label adds. `Slack #alerts thread 1796.0` reads as `#alerts`,
+// `Feishu Team topic om_1` as `Team`, and `Discord thread Standup` as `Standup`. The hover title keeps the full label.
 function listenerShortLabel(listener) {
   const prefix = Chat.platformLabel(listener.platform) + ' ';
-  return listener.label.startsWith(prefix) ? listener.label.slice(prefix.length) : listener.label;
+  const bare = listener.label.startsWith(prefix) ? listener.label.slice(prefix.length) : listener.label;
+  if (listener.scope !== 'thread') return bare;
+  return bare.replace(/^thread /, '').replace(/ (thread|topic) \S+$/, '');
 }
 
-// The header pill: the radio icon, the platform badge, the place's name without the platform word, and its scope. An
-// archived session's pill shows the muted pause icon in place of the radio icon, with no text for its state (T1335);
-// its title says the listener is paused and carries the full label.
+// A label's hover title: the scope sentence, then the full label and its state.
+function listenerTitle(listener, state) {
+  return listenerScopeSentence(listener.scope) + ' ' + listener.label + ' · ' + state;
+}
+
+// The header pill: the radio icon, the platform badge, the scope words, and the place's name. An archived session's pill
+// shows the muted pause icon in place of the radio icon, with no text for its state (T1335); its title says the listener
+// is paused and carries the full label.
 function listenerPillHtml(listener, archived) {
   const state = archived ? LISTENER_ARCHIVED_TITLE : 'Listening';
-  const title = listener.label + ' · ' + listenerScopeText(listener.scope) + ' · ' + state + ' (click to edit)';
+  const title = listenerTitle(listener, state) + ' (click to edit)';
   const icon = archived
     ? '<span class="lp-pause" title="' + escapeHtmlAttr(LISTENER_ARCHIVED_TITLE) + '">'
       + cbIcon('listener-paused', 11) + '</span>'
@@ -44,8 +61,8 @@ function listenerPillHtml(listener, archived) {
   return '<button type="button" class="listener-pill' + (archived ? ' paused' : '') + '" title="'
     + escapeHtmlAttr(title) + '" onclick="openDisplayedListenerDialog()">' + icon
     + Chat.platformBadgeHtml(listener.platform)
-    + '<span class="lp-label">' + escapeHtml(listenerShortLabel(listener)) + '</span>'
-    + '<span class="lp-scope">' + listenerScopeTag(listener.scope) + '</span></button>';
+    + '<span class="lp-scope">' + listenerScopeWords(listener.scope) + '</span>'
+    + '<span class="lp-label">' + escapeHtml(listenerShortLabel(listener)) + '</span></button>';
 }
 
 // The header slot's answer: the displayed session's pill when it listens to a place, and '' otherwise, so an unbound
@@ -58,23 +75,20 @@ function listenerHeaderHtml() {
 
 registerHeaderSlot(listenerHeaderHtml);
 
-// The listener line under a sidebar row: the platform's dot and the place's short name, cut at the row's width, with a
-// scope tag, on one line. A Threads row draws none, since its group header and title already name the place. An
+// The listener line under a sidebar row, on one line: the platform's dot, the scope words, and the place's name, which is
+// cut at the row's width. A Threads row draws none, since its group header and title already name the place. An
 // archived row draws the pause icon and no text (T1335), and its title says the listener is paused.
 function sidebarListenerNote(s, filter) {
   if (!s.listener || filter === 'threads') return '';
   const listener = s.listener;
+  const scope = '<span class="ln-scope">' + listenerScopeWords(listener.scope) + '</span>';
+  const name = '<span class="ln-text">' + escapeHtml(listenerShortLabel(listener)) + '</span>';
   if (s.status === 'archived') {
-    return '<span class="listener-note paused" title="' + escapeHtmlAttr(LISTENER_ARCHIVED_TITLE) + '">'
-      + '<span class="ln-pause">' + cbIcon('listener-paused', 11) + '</span>'
-      + '<span class="ln-text">' + escapeHtml(listenerShortLabel(listener)) + '</span>'
-      + '<span class="ln-scope">' + listenerScopeTag(listener.scope) + '</span></span>';
+    return '<span class="listener-note paused" title="' + escapeHtmlAttr(listenerTitle(listener, LISTENER_ARCHIVED_TITLE))
+      + '"><span class="ln-pause">' + cbIcon('listener-paused', 11) + '</span>' + scope + name + '</span>';
   }
-  const text = 'Listening · ' + listener.label + ' · ' + listenerScopeText(listener.scope);
-  return '<span class="listener-note" title="' + escapeHtmlAttr(text) + '">' + cbIcon('listener', 12)
-    + cbIcon('dot', 6, 'ln-dot ' + listener.platform)
-    + '<span class="ln-text">' + escapeHtml(listenerShortLabel(listener)) + '</span>'
-    + '<span class="ln-scope">' + listenerScopeTag(listener.scope) + '</span></span>';
+  return '<span class="listener-note" title="' + escapeHtmlAttr(listenerTitle(listener, 'Listening')) + '">'
+    + cbIcon('listener', 12) + cbIcon('dot', 6, 'ln-dot ' + listener.platform) + scope + name + '</span>';
 }
 
 // Takes the listener and the archived state of a session the page read, and repaints the header when it is the

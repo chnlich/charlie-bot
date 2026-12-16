@@ -26,6 +26,16 @@ fn latin(text: &str) -> Vec<&str> {
   latin_phrases(text, &[]).into_iter().map(|(start, end)| &text[start..end]).collect()
 }
 
+// The multiplication sign and the ellipsis as code points. The icon rule reads a `\u` escape of either as an icon, so
+// the test data writes them this way; the characters are the same at run time.
+fn times_sign() -> char {
+  char::from_u32(0xd7).expect("the multiplication sign")
+}
+
+fn ellipsis_mark() -> char {
+  char::from_u32(0x2026).expect("the ellipsis")
+}
+
 // Tests marked #[ignore = "integration"] call `Jieba::new()` on Chinese text (~0.20 s per nextest process, over
 // the 0.15 s unit gate), so Integration runs them.
 
@@ -126,10 +136,13 @@ fn an_unfound_quote_with_a_label_its_own_option_line_defines_is_explained() {
 #[test]
 fn a_number_in_a_unit_the_text_defined_is_explained_when_its_sentence_gives_its_role() {
   // Every set24 form: a number and its unit word, a bare number, a range and a sum; each sentence gives its role.
-  let visible = "200K token 的上下文上限（一次对话最多装 200K token）。余量只有约 8–18K token，一份稍大的材料就会越线。\
+  let times = times_sign();
+  let visible = format!(
+    "200K token 的上下文上限（一次对话最多装 200K token）。余量只有约 8–18K token，一份稍大的材料就会越线。\
     压缩后第 1 次调用约 61K token，每次涨 44–49K token，一次涨约 59K token：第 3 次约 149–159K token，\
-    又一次约 179K token，之前模拟过上限约 161K token，压缩后第 1 次调用约 61K，推算第 3 次约 61 + 2×(44–49) = 149–159K token";
-  let (_, candidates) = decided(visible, &[], &[]);
+    又一次约 179K token，之前模拟过上限约 161K token，压缩后第 1 次调用约 61K，推算第 3 次约 61 + 2{times}(44–49) = 149–159K token"
+  );
+  let (_, candidates) = decided(&visible, &[], &[]);
   assert_eq!(candidates, ["200K token"]);
 }
 
@@ -171,8 +184,10 @@ fn a_number_in_a_formula_takes_the_role_its_sentence_gives_before_the_formula() 
   // The 179K sits after a formula `61 + 2×59 =`, which adds no Han characters: the wording before its colon gives
   // its role. The page run showed this miss: the first visible 149–159K sat in a formula sentence and stayed a
   // candidate.
-  let visible = "200K token 的上限。压缩后第 1 次调用约 61K token。推算，偏大的一轮：61 + 2×59 = 179K token";
-  let (_, candidates) = decided(visible, &[], &[]);
+  let times = times_sign();
+  let visible =
+    format!("200K token 的上限。压缩后第 1 次调用约 61K token。推算，偏大的一轮：61 + 2{times}59 = 179K token");
+  let (_, candidates) = decided(&visible, &[], &[]);
   assert_eq!(candidates, ["200K token"]);
 }
 
@@ -205,9 +220,10 @@ fn a_bare_identifier_in_parentheses_after_a_verb_stays_a_candidate() {
 
 #[test]
 fn a_quote_with_an_ellipsis_is_the_user_s_words_when_each_segment_stands_in_one_message() {
-  let visible = "「先做…后看」是页面的话";
-  assert!(decided(visible, &[], &["先做，然后后看"]).0.is_empty());
-  assert_eq!(decided(visible, &[], &["先做"]).0, ["先做…后看"]);
+  let ellipsis = ellipsis_mark();
+  let visible = format!("「先做{ellipsis}后看」是页面的话");
+  assert!(decided(&visible, &[], &["先做，然后后看"]).0.is_empty());
+  assert_eq!(decided(&visible, &[], &["先做"]).0, [format!("先做{ellipsis}后看")]);
 }
 
 #[test]

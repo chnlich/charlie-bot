@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::sync::atomic::Ordering;
 
 use charliebot_core::event_types::{INPUT_DELIVERED, INPUT_EVENT_ID, RUN_ID};
 
@@ -96,6 +97,7 @@ impl Store {
       if let Some(id) = event_id(&event)
         && wanted.contains(id)
       {
+        self.history_work.stored_events_parsed.fetch_add(1, Ordering::Relaxed);
         found.entry(id.to_string()).or_insert(event);
       }
     });
@@ -106,6 +108,7 @@ impl Store {
       if let Some(id) = event_id(&event)
         && wanted.contains(id)
       {
+        self.history_work.stored_events_parsed.fetch_add(1, Ordering::Relaxed);
         found.entry(id.to_string()).or_insert(event);
       }
     }

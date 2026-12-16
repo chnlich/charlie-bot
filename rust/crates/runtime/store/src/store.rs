@@ -191,7 +191,8 @@ pub struct HistoryWork {
   pub node_state_folded_events: u64,
   /// Run event-log bytes parsed for the worker transcript rebuilds.
   pub run_event_bytes_read: u64,
-  /// Stored events parsed by a bounded walk of a session's history (`stored_walk`), each a line that named its needle.
+  /// Stored events parsed by a bounded walk of a session's history: `stored_walk` parses each line that names its
+  /// needle, and the id lookup (`chat_events_by_ids_sync`) counts each event it returns for a requested id.
   pub stored_events_parsed: u64,
 }
 

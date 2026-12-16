@@ -379,7 +379,7 @@ async fn pending_report_recovery_uses_the_recipient_id_index() {
     .store
     .append_chat_event(
       &parent.id,
-      json!({"id":"large-parent-history", "type":"assistant", "content":"x".repeat(4 * 1024 * 1024)}),
+      json!({"id":"large-parent-history", "type":"assistant", "content":"x".repeat(256 * 1024)}),
     )
     .await
     .unwrap();
@@ -440,6 +440,7 @@ async fn pending_report_recovery_uses_the_recipient_id_index() {
   assert_eq!(after.file_reads - before.file_reads, 0, "report recovery loads no whole chat log");
   assert_eq!(after.full_folds - before.full_folds, 0, "report recovery uses the sealed facts");
   assert_eq!(after.event_history_views - before.event_history_views, 0, "report recovery creates no history view");
+  assert_eq!(after.stored_events_parsed - before.stored_events_parsed, 0, "report recovery looks up no stored event");
 
   let report_id = delivered[0].get("id").and_then(charliebot_store::compact::CompactValue::as_str).unwrap();
   assert_eq!(

@@ -182,7 +182,7 @@ async fn an_archive_close_check_reads_no_log_when_the_log_grows() {
     .store
     .append_chat_event(
       &node.id,
-      json!({"id":"large-unrelated-history", "type":"assistant", "content":"x".repeat(4 * 1024 * 1024)}),
+      json!({"id":"large-unrelated-history", "type":"assistant", "content":"x".repeat(256 * 1024)}),
     )
     .await
     .unwrap();

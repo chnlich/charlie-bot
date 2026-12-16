@@ -38,6 +38,11 @@ pub fn whole_segment_hits(text: &str, term: &str) -> Vec<usize> {
   if term.is_empty() || !text.contains(term) {
     return Vec::new();
   }
+  // A term that is the whole text is a hit whatever the cut: the segments cover the text, so one starts at 0 and one
+  // ends at the term's end. The check then needs no segmenter, whose dictionary is built on first use.
+  if text == term {
+    return vec![0];
+  }
   let ranges = segment_ranges(text);
   text
     .match_indices(term)

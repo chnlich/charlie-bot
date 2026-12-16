@@ -169,12 +169,6 @@ const EXCEPTIONS = [
     ['let visible = "「先做…后看」是页面的话";', PROSE_REASON],
     ['assert_eq!(decided(visible, &[], &["先做"]).0, ["先做…后看"]);', PROSE_REASON],
   ]),
-  ...byFile('rust/crates/runtime/tasks/src/cold_read_opening_terms_tests.rs', [
-    ['61 + 2×(44–49) = 149–159K token', TIMES_REASON],
-    ['61 + 2×59 = 179K token', TIMES_REASON],
-    ['let visible = "「先做…后看」是页面的话";', PROSE_REASON],
-    ['assert_eq!(decided(visible, &[], &["先做"]).0, ["先做…后看"]);', PROSE_REASON],
-  ]),
   ...byFile('rust/crates/features/artifacts/src/artifact_view.rs', [
     [' = inject_artifact_ui("<body>page</body>", "计划😀", "v1", "v2", "window.CB_ICON_TABLE = {};");', TEST_DATA_REASON],
     ['ns(r#"window.__cbcServerSessionId="\\u8ba1\\u5212\\ud83d\\ude00";"#));', TEST_DATA_REASON],

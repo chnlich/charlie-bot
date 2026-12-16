@@ -3,12 +3,12 @@ use std::collections::{HashSet, VecDeque};
 use std::fs;
 
 use super::ci_gate::{
-  Expectation, ObservedRun, PagedRead, RunsRead, ci_passed_at, join_runs, read_check_runs, workflow_jobs,
+  Expectation, NOT_RUN, ObservedRun, PagedRead, RunsRead, ci_passed_at, join_runs, read_check_runs, workflow_jobs,
 };
 use super::delivery::ignored_note;
 use super::failure_key::failure_details;
 use super::junit::{JobFailures, TestId, failing_tests};
-use super::main_verdict::{Finding, Reds, Verdict, classify};
+use super::main_verdict::{Finding, Reds, Verdict, classify, needs_reread};
 use super::post_merge::{github_failing_tests_with, parse_required_checks};
 use super::review_gate_tests::git_in;
 use super::shared::{parse_commit_messages, pr_text_genre_path};
@@ -220,6 +220,7 @@ fn node_job_run() -> ObservedRun {
     url: Some("https://github.com/chnlich/charlie-bot/actions/runs/49529210456/job/152488760325".to_string()),
     completed_at: Some("2026-12-15T11:41:32Z".to_string()),
     event: Some("push".to_string()),
+    run_conclusion: None,
     run_id: Some(49529210456),
     jobs_url: Some("https://api.github.com/repos/chnlich/charlie-bot/actions/runs/49529210456/jobs".to_string()),
     queued: false,
@@ -447,19 +448,21 @@ fn a_required_check_must_be_the_job_of_a_pull_request_workflow() {
     url: None,
     completed_at: None,
     event: Some(event.to_string()),
+    run_conclusion: None,
     run_id: None,
     jobs_url: None,
     queued: false,
     started_at: None,
   };
-  // Each required check expects a run on each of the workflow's landing events, and each run that is missing is named.
+  // After a merge each required check waits for its push run, and the push run that is missing is named. A pull_request
+  // run of the commit can no longer arrive, so none is waited for.
   let runs = [run("rust-test", "pull_request"), run("Lint", "push")];
-  assert_eq!(expectation.missing(&runs), ["Lint (pull_request)", "rust-test (push)"]);
+  assert_eq!(expectation.missing(&runs), ["rust-test (push)"]);
   assert!(Expectation::of(&["codecov".to_string()], &workflows).is_err());
 }
 
-/// A pull request run that a newer head or a merge cancelled holds no verdict: it is no red, and the pair it covers is
-/// missing until a run of that event holds the commit. A cancelled push run is not superseded and stays red.
+/// A pull request run that a newer head or a merge cancelled holds no verdict: it is no red, whether its job or its whole
+/// workflow run says so, and it is no run of its check. A cancelled push run is not superseded and stays red.
 #[test]
 fn a_cancelled_pull_request_run_is_superseded_and_not_red() {
   let workflows = workflow_jobs(&[workflow(".github/workflows/ci.yml", CI_WORKFLOW)]).expect("the workflow parses");
@@ -471,19 +474,152 @@ fn a_cancelled_pull_request_run_is_superseded_and_not_red() {
     url: None,
     completed_at: None,
     event: Some(event.to_string()),
+    run_conclusion: None,
     run_id: None,
     jobs_url: None,
     queued: false,
     started_at: None,
   };
+  // A job that had failed before its workflow run was cancelled is superseded with the run: its artifact is not read.
+  let finished = ObservedRun { run_conclusion: Some("cancelled".to_string()), ..run("pull_request", "failure") };
+  assert!(expectation.red(std::slice::from_ref(&finished)).is_empty());
   let cancelled = [run("pull_request", "cancelled"), run("push", "success")];
-  assert_eq!(expectation.missing(&cancelled), ["rust-test (pull_request)"]);
+  assert!(expectation.missing(&cancelled).is_empty());
   assert!(expectation.red(&cancelled).is_empty());
-  // The closed event's run of the same job is skipped, and skipped is green: it holds the pair again.
-  let closed = [run("pull_request", "cancelled"), run("pull_request", "skipped"), run("push", "success")];
-  assert!(expectation.missing(&closed).is_empty());
-  assert!(expectation.red(&closed).is_empty());
   assert_eq!(expectation.red(&[run("push", "cancelled")]).len(), 1);
+}
+
+/// A pull request run from a closed event leaves no row: its job skipped, and the join drops that run. The skipped job of
+/// the #6998 head next to its cancelled job and the push row of the merged commit: the record holds the push row alone.
+#[tokio::test]
+async fn a_merged_head_records_only_the_runs_that_really_ran() {
+  let checks = json!({ "check_runs": [
+    { "name": "rust-test", "status": "completed", "conclusion": "cancelled", "completed_at": "2026-12-16T01:03:14Z",
+      "html_url": "https://runs/cancelled", "check_suite": { "id": 11 } },
+    { "name": "rust-test", "status": "completed", "conclusion": "skipped", "completed_at": "2026-12-16T01:03:15Z",
+      "html_url": "https://runs/closed", "check_suite": { "id": 12 } },
+    { "name": "rust-test", "status": "completed", "conclusion": "success", "completed_at": "2026-12-16T01:20:00Z",
+      "html_url": "https://runs/push", "check_suite": { "id": 13 } },
+  ] });
+  let workflow_runs = json!({ "workflow_runs": [
+    { "id": 100, "check_suite_id": 11, "event": "pull_request", "conclusion": "cancelled",
+      "jobs_url": "https://api.github.com/repos/acme/widgets/actions/runs/100/jobs" },
+    { "id": 101, "check_suite_id": 12, "event": "pull_request", "conclusion": "skipped",
+      "jobs_url": "https://api.github.com/repos/acme/widgets/actions/runs/101/jobs" },
+    { "id": 102, "check_suite_id": 13, "event": "push", "conclusion": "success",
+      "jobs_url": "https://api.github.com/repos/acme/widgets/actions/runs/102/jobs" },
+  ] });
+  let run = scripted_gh(vec![("check-runs", checks), ("actions/runs", workflow_runs)]);
+  let RunsRead::Runs(observed) =
+    join_runs(&run, &EtagCache::default(), "acme/widgets", "abc123").await.expect("the runs read")
+  else {
+    panic!("the limit is not spent");
+  };
+  let workflows = workflow_jobs(&[workflow(".github/workflows/ci.yml", CI_WORKFLOW)]).expect("the workflow parses");
+  let expectation =
+    Expectation::of(&["rust-test".to_string()], &workflows).expect("rust-test runs on push and pull_request");
+  assert!(expectation.missing(&observed).is_empty(), "the push run holds the commit");
+  let filled = expectation.with_not_run(&observed);
+  let landed =
+    post_merge::with_checks(record(STATE_LANDED, "abc123", "2026-12-16T01:00:00Z", 0), STATE_LANDED, &filled);
+  let rows: Vec<(&str, Option<&str>)> =
+    landed.checks.iter().map(|row| (row.name.as_str(), row.conclusion.as_deref())).collect();
+  assert_eq!(rows, [("rust-test", Some("success"))]);
+  assert!(!needs_reread(&landed));
+}
+
+/// A pull request closed and reopened on one head: the earlier close's skipped job leaves no row, so the reopened run's
+/// row is the only pull_request row of the check. Its closed run is named by no row.
+#[tokio::test]
+async fn a_pull_request_closed_and_reopened_on_one_head_is_judged_by_the_reopened_run() {
+  let checks = json!({ "check_runs": [
+    { "name": "rust-test", "status": "completed", "conclusion": "skipped", "completed_at": "2026-12-16T01:03:15Z",
+      "check_suite": { "id": 12 } },
+    { "name": "rust-test", "status": "completed", "conclusion": "success", "completed_at": "2026-12-16T01:30:00Z",
+      "html_url": "https://runs/reopened", "check_suite": { "id": 14 } },
+  ] });
+  let workflow_runs = json!({ "workflow_runs": [
+    { "id": 101, "check_suite_id": 12, "event": "pull_request", "conclusion": "skipped",
+      "jobs_url": "https://api.github.com/repos/acme/widgets/actions/runs/101/jobs" },
+    { "id": 103, "check_suite_id": 14, "event": "pull_request", "conclusion": "success",
+      "jobs_url": "https://api.github.com/repos/acme/widgets/actions/runs/103/jobs" },
+  ] });
+  let run = scripted_gh(vec![("check-runs", checks), ("actions/runs", workflow_runs)]);
+  let RunsRead::Runs(observed) =
+    join_runs(&run, &EtagCache::default(), "acme/widgets", "abc123").await.expect("the runs read")
+  else {
+    panic!("the limit is not spent");
+  };
+  let joined: Vec<(&str, Option<&str>, Option<i64>)> =
+    observed.iter().map(|run| (run.name.as_str(), run.conclusion.as_deref(), run.run_id)).collect();
+  assert_eq!(joined, [("rust-test", Some("success"), Some(103))]);
+}
+
+/// A job that a normal pull request run skips through its own condition stays a green row. Its workflow run concluded
+/// success, since another job ran, so the run is no closed event's run and the join keeps the row.
+#[tokio::test]
+async fn a_job_a_normal_pull_request_run_skips_stays_a_green_row() {
+  let checks = json!({ "check_runs": [
+    { "name": "rust-test", "status": "completed", "conclusion": "skipped", "completed_at": "2026-12-16T01:30:00Z",
+      "html_url": "https://runs/skipped", "check_suite": { "id": 15 } },
+  ] });
+  let workflow_runs = json!({ "workflow_runs": [
+    { "id": 104, "check_suite_id": 15, "event": "pull_request", "conclusion": "success",
+      "jobs_url": "https://api.github.com/repos/acme/widgets/actions/runs/104/jobs" },
+  ] });
+  let run = scripted_gh(vec![("check-runs", checks), ("actions/runs", workflow_runs)]);
+  let RunsRead::Runs(observed) =
+    join_runs(&run, &EtagCache::default(), "acme/widgets", "abc123").await.expect("the runs read")
+  else {
+    panic!("the limit is not spent");
+  };
+  let workflows = workflow_jobs(&[workflow(".github/workflows/ci.yml", CI_WORKFLOW)]).expect("the workflow parses");
+  let expectation =
+    Expectation::of(&["rust-test".to_string()], &workflows).expect("rust-test runs on push and pull_request");
+  assert!(expectation.red(&observed).is_empty());
+  let landed =
+    post_merge::with_checks(record(STATE_LANDED, "abc123", "2026-12-16T01:00:00Z", 0), STATE_LANDED, &observed);
+  let rows: Vec<(&str, Option<&str>)> =
+    landed.checks.iter().map(|row| (row.name.as_str(), row.conclusion.as_deref())).collect();
+  assert_eq!(rows, [("rust-test", Some("skipped"))]);
+  assert!(!needs_reread(&landed));
+}
+
+/// A required check that runs only on pull requests, and that a merge cancelled, is recorded as not run: the row passes
+/// nothing and fails nothing, so the landing needs no re-read for it. The watch waits for a run still going, and does
+/// not wait for a run that never came.
+#[test]
+fn a_pull_request_only_check_the_merge_cancelled_is_recorded_as_not_run() {
+  let size =
+    workflow(".github/workflows/size.yml", "on: pull_request\njobs:\n  key-file-growth:\n    runs-on: ubuntu\n");
+  let workflows =
+    workflow_jobs(&[workflow(".github/workflows/ci.yml", CI_WORKFLOW), size]).expect("the workflows parse");
+  let expectation = Expectation::of(&["key-file-growth".to_string()], &workflows).expect("runs on pull_request");
+  let pull_request_run = |conclusion: Option<&str>| ObservedRun {
+    name: "key-file-growth".to_string(),
+    conclusion: conclusion.map(str::to_string),
+    url: None,
+    completed_at: None,
+    event: Some("pull_request".to_string()),
+    run_conclusion: Some("cancelled".to_string()),
+    run_id: None,
+    jobs_url: None,
+    queued: false,
+    started_at: None,
+  };
+  let cancelled = [pull_request_run(Some("cancelled"))];
+  let filled = expectation.with_not_run(&cancelled);
+  assert!(expectation.missing(&filled).is_empty(), "no push run is waited for");
+  assert!(expectation.red(&filled).is_empty());
+  let rows: Vec<Option<&str>> = filled.iter().map(|run| run.conclusion.as_deref()).collect();
+  assert_eq!(rows, [Some("cancelled"), Some(NOT_RUN)]);
+  let landed =
+    post_merge::with_checks(record(STATE_LANDED, "abc123", "2026-12-16T01:00:00Z", 0), STATE_LANDED, &filled);
+  assert!(!needs_reread(&landed), "a check that did not run is no failure");
+  // A run that its workflow has not cancelled is still going: the watch waits for it, and no row stands in for it.
+  let still_going = [ObservedRun { run_conclusion: None, ..pull_request_run(None) }];
+  assert_eq!(expectation.with_not_run(&still_going).len(), 1, "a run still going is not replaced by a not-run row");
+  assert!(expectation.running(&expectation.with_not_run(&still_going)));
 }
 
 /// The job of a pull_request workflow that no required check names: the screenshots status job. Its pull request run

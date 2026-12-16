@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::ci_gate::{Expectation, ObservedRun, TIMEOUT_SECS, is_green};
+use super::ci_gate::{Expectation, ObservedRun, TIMEOUT_SECS, is_failure};
 use super::junit::{JobFailures, TestId};
 use super::record::{LandingRecord, NewFailure, STATE_CI_FAILED, STATE_LANDED};
 use super::shared::{LandRemote, TaskLanding, remote_main_tip};
@@ -84,13 +84,12 @@ pub(crate) struct Verdict {
 }
 
 /// Whether a record's CI verdict is read again against the newest main: a `ci-failed` record, or a `landed` one whose
-/// checks hold a red row (an inherited red, or one main has since fixed, is then named in the report).
+/// checks hold a failed row (an inherited red, or one main has since fixed, is then named in the report). A check that
+/// did not run is no failure.
 pub(crate) fn needs_reread(record: &LandingRecord) -> bool {
   match record.state.as_str() {
     STATE_CI_FAILED => true,
-    STATE_LANDED => {
-      record.checks.iter().any(|row| row.conclusion.as_deref().is_some_and(|conclusion| !is_green(conclusion)))
-    }
+    STATE_LANDED => record.checks.iter().any(|row| row.conclusion.as_deref().is_some_and(is_failure)),
     _ => false,
   }
 }

@@ -1,8 +1,10 @@
 //! The CI verdict of a landing that writes main first.
 //!
 //! A queued landing pushes the reviewed commit to main, releases the turn, and then observes the commit's CI here. The
-//! observation waits until each required check has a run for every event its workflow declares and every such run has
-//! concluded. It judges the red runs with `main_verdict`: a failure counts against the commit only when the parent
+//! observation waits until each required check has a push run on the commit and every run still going has concluded.
+//! After a merge no pull request run can still arrive, so the watch does not wait for one; a check that runs only on
+//! pull requests and has no live run is recorded as `not-run` (`Expectation::with_not_run`). It judges the red runs
+//! with `main_verdict`: a failure counts against the commit only when the parent
 //! commit (the main tip the write replaced, `base_before`) does not fail the same test with the same detail, and the
 //! newest main commit still does. The newest main is read once its checks settle, within the land watch time limit. A
 //! rate limit on a read is waited out to its reset, and the time it holds the reads is not counted against that limit
@@ -110,9 +112,10 @@ async fn observe_pass<R: LandRemote>(
   let expectation = expectation_at(ctx, &sha).await?;
   let inherits = inherits_parent(&written);
   let head = loop {
-    let runs = watch_clock::runs_of(remote.observed_runs(ctx, &sha).await?, &sha)?;
+    let observed = watch_clock::runs_of(remote.observed_runs(ctx, &sha).await?, &sha)?;
+    let runs = expectation.with_not_run(&observed);
     *last = runs.clone();
-    clock.note(|url| async move { remote.run_jobs(ctx, &url).await }, &expectation, &sha, &runs).await?;
+    clock.note(|url| async move { remote.run_jobs(ctx, &url).await }, &expectation, &sha, &observed).await?;
     let missing = expectation.missing(&runs);
     if missing.is_empty() && !expectation.running(&runs) {
       break runs;
@@ -282,7 +285,7 @@ pub(crate) async fn read_verdict<R: LandRemote>(
 ) -> anyhow::Result<Read> {
   let base = record.base_before.as_deref().context("the record names no base before its write")?;
   let expectation = expectation_at(ctx, &record.sha).await?;
-  let head = runs_once(remote, ctx, &record.sha).await?;
+  let head = expectation.with_not_run(&runs_once(remote, ctx, &record.sha).await?);
   let parent = runs_once(remote, ctx, base).await?;
   if !expectation.missing(&head).is_empty() || expectation.running(&head) {
     return Ok(Read::Pending { detail: format!("the CI of {} is not complete", record.sha), head });

@@ -51,6 +51,9 @@ pub(crate) struct ObservedRun {
   /// The event of the workflow run that holds the job, such as `push` or `pull_request`; `None` when no workflow run
   /// joins the check run.
   pub(crate) event: Option<String>,
+  /// The conclusion of the workflow run that holds the job: `cancelled` when a newer head or a merge cancelled the run,
+  /// `skipped` when a closed pull request started it, since its jobs all skip.
+  pub(crate) run_conclusion: Option<String>,
   /// The workflow run's id, which names its artifacts.
   pub(crate) run_id: Option<i64>,
   /// The workflow run's `jobs_url` as GitHub gives it, which the queue clock reads for the jobs' `created_at`.
@@ -80,16 +83,27 @@ const PER_PAGE: usize = 100;
 /// The conclusions that pass a check.
 const GREEN: [&str; 3] = ["success", "skipped", "neutral"];
 
+/// The conclusion of a required check that runs only on pull requests and has no live run on a commit that a merge
+/// wrote: the check did not run there. It passes nothing and fails nothing, and the record names it.
+pub(crate) const NOT_RUN: &str = "not-run";
+
 /// Whether a conclusion passes a check.
 pub(crate) fn is_green(conclusion: &str) -> bool {
   GREEN.contains(&conclusion)
 }
 
-/// Whether a run was superseded: a pull request run that concluded `cancelled`, because a newer head of its pull request
-/// or the pull request's merge cancelled it. It holds no verdict on its commit, so the gate neither reads it as red nor
-/// counts it as the run of its check. A cancelled push run is not superseded: it stays red.
+/// Whether a conclusion fails a check: it neither passes nor says the check did not run.
+pub(crate) fn is_failure(conclusion: &str) -> bool {
+  conclusion != NOT_RUN && !is_green(conclusion)
+}
+
+/// Whether a run was superseded: a pull request run that a newer head of its pull request or the pull request's merge
+/// cancelled, either as a whole (`run_conclusion`) or in the job itself. It holds no verdict on its commit, so the gate
+/// neither reads it as red nor reads its artifacts, and it is no run of its check. A cancelled push run is not
+/// superseded: it stays red.
 pub(crate) fn superseded(run: &ObservedRun) -> bool {
-  run.event.as_deref() == Some("pull_request") && run.conclusion.as_deref() == Some("cancelled")
+  run.event.as_deref() == Some("pull_request")
+    && (run.conclusion.as_deref() == Some("cancelled") || run.run_conclusion.as_deref() == Some("cancelled"))
 }
 
 /// What reading a paged GitHub list came back as.
@@ -186,14 +200,16 @@ where
       PagedRead::Items(items) => items,
       PagedRead::RateLimited { reset } => return Ok(RunsRead::RateLimited { reset }),
     };
-  let mut by_suite: HashMap<i64, (i64, String, String)> = HashMap::new();
+  // Per check suite: the workflow run's id, event, jobs URL and conclusion.
+  let mut by_suite: HashMap<i64, (i64, String, String, Option<String>)> = HashMap::new();
   for workflow_run in &workflow_runs {
     let suite =
       workflow_run.get("check_suite_id").and_then(Value::as_i64).context("a workflow run has no check suite")?;
     let id = workflow_run.get("id").and_then(Value::as_i64).context("a workflow run has no id")?;
     let event = string_field(workflow_run, "event").context("a workflow run has no event")?;
     let jobs_url = string_field(workflow_run, "jobs_url").context("a workflow run has no jobs_url")?;
-    if by_suite.insert(suite, (id, event, jobs_url)).is_some() {
+    let run_conclusion = string_field(workflow_run, "conclusion");
+    if by_suite.insert(suite, (id, event, jobs_url, run_conclusion)).is_some() {
       anyhow::bail!("check suite {suite} of {sha} holds two workflow runs");
     }
   }
@@ -201,14 +217,33 @@ where
   for check in &checks {
     let suite = check.pointer("/check_suite/id").and_then(Value::as_i64);
     let joined = suite.and_then(|suite| by_suite.get(&suite));
+    let event = joined.map(|(_, event, _, _)| event.clone());
+    let run_conclusion = joined.and_then(|(_, _, _, conclusion)| conclusion.clone());
+    // A closed pull request starts a run whose jobs all skip. Its skipped jobs hold no verdict and leave no row, so
+    // the commit's checks are judged by the runs that really ran.
+    if event.as_deref() == Some("pull_request") && run_conclusion.as_deref() == Some("skipped") {
+      continue;
+    }
+    let conclusion = string_field(check, "conclusion");
+    // A skipped job of a pull request run that has not concluded may be the closed event's skip, which the run's
+    // conclusion decides, so it has no conclusion until then.
+    let conclusion = if event.as_deref() == Some("pull_request")
+      && run_conclusion.is_none()
+      && conclusion.as_deref() == Some("skipped")
+    {
+      None
+    } else {
+      conclusion
+    };
     observed.push(ObservedRun {
       name: string_field(check, "name").context("a check run has no name")?,
-      conclusion: string_field(check, "conclusion"),
+      conclusion,
       url: string_field(check, "html_url"),
       completed_at: string_field(check, "completed_at").filter(|completed_at| !completed_at.is_empty()),
-      event: joined.map(|(_, event, _)| event.clone()),
-      run_id: joined.map(|(id, _, _)| *id),
-      jobs_url: joined.map(|(_, _, jobs_url)| jobs_url.clone()),
+      event,
+      run_conclusion,
+      run_id: joined.map(|(id, _, _, _)| *id),
+      jobs_url: joined.map(|(_, _, jobs_url, _)| jobs_url.clone()),
       queued: string_field(check, "status").as_deref() == Some("queued"),
       started_at: string_field(check, "started_at").filter(|started_at| !started_at.is_empty()),
     });
@@ -261,19 +296,45 @@ impl Expectation {
       && run.event.as_ref().is_some_and(|event| self.events.get(&run.name).is_some_and(|set| set.contains(event)))
   }
 
-  /// The `name (event)` pairs that no run of `runs` holds yet. A superseded run holds none.
+  /// The `name (push)` pairs that no run of `runs` holds yet. After a merge no pull request run of the commit can still
+  /// arrive, so a pull_request pair is never waited for: `with_not_run` names the checks that run only on pull requests.
   pub(crate) fn missing(&self, runs: &[ObservedRun]) -> Vec<String> {
     let mut missing = Vec::new();
     for (name, set) in &self.events {
-      for event in set {
-        let held =
-          runs.iter().any(|run| &run.name == name && run.event.as_deref() == Some(event.as_str()) && !superseded(run));
-        if !held {
-          missing.push(format!("{name} ({event})"));
-        }
+      if set.contains("push") && !runs.iter().any(|run| &run.name == name && run.event.as_deref() == Some("push")) {
+        missing.push(format!("{name} (push)"));
       }
     }
     missing
+  }
+
+  /// `runs` with a `not-run` row added for each required check that runs only on pull requests and has no live run of
+  /// its own: a merge cancelled it, or its closed event skipped it. After a merge that check can produce no run, so the
+  /// record names it as not run.
+  pub(crate) fn with_not_run(&self, runs: &[ObservedRun]) -> Vec<ObservedRun> {
+    let mut filled = runs.to_vec();
+    for (name, set) in &self.events {
+      if set.contains("push") {
+        continue;
+      }
+      let live =
+        runs.iter().any(|run| &run.name == name && run.event.as_deref() == Some("pull_request") && !superseded(run));
+      if !live {
+        filled.push(ObservedRun {
+          name: name.clone(),
+          conclusion: Some(NOT_RUN.to_string()),
+          url: None,
+          completed_at: None,
+          event: Some("pull_request".to_string()),
+          run_conclusion: None,
+          run_id: None,
+          jobs_url: None,
+          queued: false,
+          started_at: None,
+        });
+      }
+    }
+    filled
   }
 
   /// Whether the required check runs only on pull requests: no workflow that declares its job triggers on push, so a
@@ -299,12 +360,9 @@ impl Expectation {
     pending
   }
 
-  /// The expected runs that concluded without a passing conclusion.
+  /// The expected runs that concluded with a failure.
   pub(super) fn red<'a>(&self, runs: &'a [ObservedRun]) -> Vec<&'a ObservedRun> {
-    runs
-      .iter()
-      .filter(|run| self.expects(run) && run.conclusion.as_deref().is_some_and(|conclusion| !is_green(conclusion)))
-      .collect()
+    runs.iter().filter(|run| self.expects(run) && run.conclusion.as_deref().is_some_and(is_failure)).collect()
   }
 }
 

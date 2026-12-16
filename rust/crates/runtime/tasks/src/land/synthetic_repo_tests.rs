@@ -1200,6 +1200,7 @@ fn synthetic_run(name: &str, event: &str, conclusion: Option<&str>) -> ObservedR
     url: Some(format!("https://runs.example.test/{name}/{event}")),
     completed_at: conclusion.map(|_| now_rfc3339()),
     event: Some(event.to_string()),
+    run_conclusion: None,
     run_id: Some(1),
     jobs_url: Some(SYNTHETIC_JOBS_URL.to_string()),
     queued: false,
@@ -4655,11 +4656,12 @@ async fn a_head_with_a_missing_or_unfinished_check_is_not_started_or_timed_out_p
     pushed_at: Some("2020-01-01T00:00:00Z".to_string()),
     ..queue_record(701, &sha)
   };
-  let without_pr_push: Vec<ObservedRun> = synthetic_runs(&[])
+  // After a merge a pull_request run is not waited for, so the check that never registers is the push run.
+  let without_push: Vec<ObservedRun> = synthetic_runs(&[])
     .into_iter()
-    .filter(|run| !(run.name == "rust-test" && run.event.as_deref() == Some("pull_request")))
+    .filter(|run| !(run.name == "rust-test" && run.event.as_deref() == Some("push")))
     .collect();
-  remote.script(&sha, vec![without_pr_push]);
+  remote.script(&sha, vec![without_push]);
   let not_started = post_merge::observe(&remote, &ctx, written(), CADENCE).await.expect("the head observes");
   assert_eq!(not_started.state, STATE_CI_NOT_STARTED);
   assert!(not_started.pushed_at.is_some(), "the record keeps its write time");

@@ -69,6 +69,7 @@ use time::OffsetDateTime;
 use tokio::signal::unix::{SignalKind, signal};
 
 use crate::git;
+use crate::github_api::EtagCache;
 use crate::land_push::{PushRejection, push_rejection_kind};
 use crate::land_queue::{self, Cadence};
 use crate::landing_worktree::{self, LandingWorktree};
@@ -93,7 +94,7 @@ mod squash;
 pub(crate) mod standing;
 mod status_post;
 mod time_limit;
-mod watch_clock;
+pub(crate) mod watch_clock;
 mod write_credential;
 pub use ci_gate::CheckRow;
 pub(crate) use record::write_landing_record;
@@ -700,7 +701,7 @@ pub async fn land(
   options.validate()?;
   crate::landing_caller::refuse_caller(home, options.caller_run_token.as_deref(), Some(task_session_id))?;
   let ctx = TaskLanding::load(home, task_session_id).await?;
-  land_in(&ctx, registry, home, options, &GitHub).await
+  land_in(&ctx, registry, home, options, &GitHub::default()).await
 }
 
 /// The body of `land` on a task venue that the caller has loaded. `land` reads the venue from `home` and calls this.
@@ -864,12 +865,16 @@ async fn main_holds_head(worktree: &Path, base_ref: &str, record: &LandingRecord
   squash::merges_to_tree_of(worktree, base, &record.sha).await
 }
 
-/// The GitHub remote of production.
-pub(crate) struct GitHub;
+/// The GitHub remote of production. It keeps the ETags of its CI-watch reads, so a poll of an unchanged check list is a
+/// conditional read.
+#[derive(Default)]
+pub(crate) struct GitHub {
+  reads: EtagCache,
+}
 
 impl LandRemote for GitHub {
   async fn observed_runs(&self, ctx: &TaskLanding, sha: &str) -> anyhow::Result<ci_gate::RunsRead> {
-    ci_gate::observed_runs(&ctx.worktree, &ctx.repo, sha).await
+    ci_gate::observed_runs(&ctx.worktree, &self.reads, &ctx.repo, sha).await
   }
 
   async fn failing_tests(
@@ -906,7 +911,7 @@ pub async fn run_queued(
 ) -> anyhow::Result<QueueEnd> {
   crate::landing_caller::refuse_caller(home, caller_run_token, Some(task_session_id))?;
   let ctx = TaskLanding::load(home, task_session_id).await?;
-  queued_landing(&ctx, registry, home, sha, &GitHub, cadence).await
+  queued_landing(&ctx, registry, home, sha, &GitHub::default(), cadence).await
 }
 
 /// The context one queued landing shares across its phases.

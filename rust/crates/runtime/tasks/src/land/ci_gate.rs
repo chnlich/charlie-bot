@@ -14,7 +14,7 @@ use charliebot_core::text_repr::string_field;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::github_api::{GhOutput, RestOutcome, rest_get, run_gh};
+use crate::github_api::{CachedRead, EtagCache, GhOutput, cached_get, run_gh};
 
 /// A required check still unregistered this many seconds after its commit was written is `ci-not-started`.
 pub const NOT_STARTED_SECS: i64 = 600;
@@ -91,18 +91,28 @@ pub(crate) enum RunsRead {
 }
 
 /// The check runs of `sha`, page by page through `run`, as the `check-runs` list answers them.
-pub(crate) async fn read_check_runs<Run, Fut>(run: &Run, repo: &str, sha: &str) -> anyhow::Result<PagedRead>
+pub(crate) async fn read_check_runs<Run, Fut>(
+  run: &Run,
+  cache: &EtagCache,
+  repo: &str,
+  sha: &str,
+) -> anyhow::Result<PagedRead>
 where
   Run: Fn(Vec<String>) -> Fut,
   Fut: Future<Output = anyhow::Result<GhOutput>>,
 {
-  read_paged(run, &format!("repos/{repo}/commits/{sha}/check-runs"), Some("check_runs")).await
+  read_paged(run, cache, &format!("repos/{repo}/commits/{sha}/check-runs"), Some("check_runs")).await
 }
 
-/// Every item of a GitHub list, page by page through `run`. `base` is the endpoint without its paging query, and `key`
-/// names the list in the body; `None` when the body is the list itself. A page holding fewer than `PER_PAGE` items is
-/// the last one.
-pub(crate) async fn read_paged<Run, Fut>(run: &Run, base: &str, key: Option<&str>) -> anyhow::Result<PagedRead>
+/// Every item of a GitHub list, page by page through `run`, each page read through `cache`. `base` is the endpoint
+/// without its paging query, and `key` names the list in the body; `None` when the body is the list itself. A page
+/// holding fewer than `PER_PAGE` items is the last one.
+pub(crate) async fn read_paged<Run, Fut>(
+  run: &Run,
+  cache: &EtagCache,
+  base: &str,
+  key: Option<&str>,
+) -> anyhow::Result<PagedRead>
 where
   Run: Fn(Vec<String>) -> Fut,
   Fut: Future<Output = anyhow::Result<GhOutput>>,
@@ -112,8 +122,8 @@ where
   let mut page = 1;
   loop {
     let endpoint = format!("{base}{separator}per_page={PER_PAGE}&page={page}");
-    match rest_get(run, &endpoint, None).await? {
-      RestOutcome::Body { value, .. } => {
+    match cached_get(run, cache, &endpoint).await? {
+      CachedRead::Body(value) => {
         let listed = match key {
           Some(key) => value.get(key).and_then(Value::as_array),
           None => value.as_array(),
@@ -124,31 +134,36 @@ where
           return Ok(PagedRead::Items(items));
         }
       }
-      RestOutcome::RateLimited { reset } => return Ok(PagedRead::RateLimited { reset }),
-      RestOutcome::NotModified => anyhow::bail!("gh api {endpoint} answered 304 to a GET without an ETag"),
+      CachedRead::RateLimited { reset } => return Ok(PagedRead::RateLimited { reset }),
     }
     page += 1;
   }
 }
 
-/// Every check run of `sha`, joined to its workflow run; `RateLimited` when GitHub's rate limit holds the read.
-pub(crate) async fn observed_runs(workdir: &Path, repo: &str, sha: &str) -> anyhow::Result<RunsRead> {
+/// Every check run of `sha`, joined to its workflow run; `RateLimited` when GitHub's rate limit holds the read. `cache`
+/// is the poller's own, so a repeated poll of an unchanged list costs no counted call.
+pub(crate) async fn observed_runs(
+  workdir: &Path,
+  cache: &EtagCache,
+  repo: &str,
+  sha: &str,
+) -> anyhow::Result<RunsRead> {
   let run = |args: Vec<String>| async move { run_gh(workdir, &args).await };
-  join_runs(&run, repo, sha).await
+  join_runs(&run, cache, repo, sha).await
 }
 
 /// `observed_runs` over any `gh api` runner: the check runs of `sha`, each joined to the workflow run of its suite.
-pub(crate) async fn join_runs<Run, Fut>(run: &Run, repo: &str, sha: &str) -> anyhow::Result<RunsRead>
+pub(crate) async fn join_runs<Run, Fut>(run: &Run, cache: &EtagCache, repo: &str, sha: &str) -> anyhow::Result<RunsRead>
 where
   Run: Fn(Vec<String>) -> Fut,
   Fut: Future<Output = anyhow::Result<GhOutput>>,
 {
-  let checks = match read_check_runs(run, repo, sha).await? {
+  let checks = match read_check_runs(run, cache, repo, sha).await? {
     PagedRead::Items(items) => items,
     PagedRead::RateLimited { reset } => return Ok(RunsRead::RateLimited { reset }),
   };
   let workflow_runs =
-    match read_paged(run, &format!("repos/{repo}/actions/runs?head_sha={sha}"), Some("workflow_runs")).await? {
+    match read_paged(run, cache, &format!("repos/{repo}/actions/runs?head_sha={sha}"), Some("workflow_runs")).await? {
       PagedRead::Items(items) => items,
       PagedRead::RateLimited { reset } => return Ok(RunsRead::RateLimited { reset }),
     };

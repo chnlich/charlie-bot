@@ -99,6 +99,27 @@ impl WatchClock {
   }
 }
 
+/// The rate-limited time that one landing step's own reads may wait in total. A step that makes a read outside a watch,
+/// such as a PR read before the turn, waits out a limit on it the way a watch does, within `RATE_LIMIT_WAIT`.
+#[derive(Default)]
+pub(crate) struct ReadWait {
+  waited: Duration,
+}
+
+impl ReadWait {
+  /// Waits until the rate limit that holds `read` lifts at `reset`, an epoch second, and at least one second on. The
+  /// `RateLimited` error when the waits so far with this one would pass `RATE_LIMIT_WAIT`.
+  pub(crate) async fn wait_out(&mut self, read: &str, reset: i64) -> anyhow::Result<()> {
+    let wait = Duration::from_secs(u64::try_from((reset - OffsetDateTime::now_utc().unix_timestamp()).max(1))?);
+    if self.waited + wait > RATE_LIMIT_WAIT {
+      return Err(RateLimited::new(read.to_string(), reset)?.into());
+    }
+    self.waited += wait;
+    tokio::time::sleep(wait).await;
+    Ok(())
+  }
+}
+
 /// The RFC 3339 time at which the rate limit that GitHub named by `reset`, an epoch second, lifts.
 pub(crate) fn until(reset: i64) -> anyhow::Result<String> {
   Ok(OffsetDateTime::from_unix_timestamp(reset)?.format(&Rfc3339)?)
@@ -136,5 +157,14 @@ mod tests {
     let far = OffsetDateTime::now_utc().unix_timestamp() + 7200;
     assert_eq!(clock.plan(far), None);
     assert!(clock.plan(OffsetDateTime::now_utc().unix_timestamp() + 60).is_some(), "nothing was counted");
+  }
+
+  #[tokio::test]
+  async fn a_read_wait_past_the_allowance_is_the_rate_limit_error_with_its_reset() {
+    let mut waits = ReadWait::default();
+    let reset = OffsetDateTime::now_utc().unix_timestamp() + 2 * RATE_LIMIT_WAIT.as_secs() as i64;
+    let error = waits.wait_out("the checks of abc", reset).await.expect_err("the wait is past the allowance");
+    let limited = error.downcast::<RateLimited>().expect("the error is the rate limit");
+    assert_eq!(limited.reset, reset);
   }
 }

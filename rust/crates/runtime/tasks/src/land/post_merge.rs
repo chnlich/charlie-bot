@@ -30,7 +30,7 @@ use super::shared::{GIT_READ_TIMEOUT, LandRemote, TaskLanding, workflow_files_at
 use super::time_limit;
 use super::watch_clock::{self, RateLimited, WatchClock};
 use crate::git;
-use crate::github_api::{GhOutput, RestOutcome, rest_get, run_gh};
+use crate::github_api::{EtagCache, GhOutput, RestOutcome, rest_get, run_gh};
 use crate::land_queue::Cadence;
 
 /// The file at the repository root that names the required checks, one job name per line.
@@ -369,7 +369,7 @@ where
   // The repository's artifacts of this name, each with the id of the workflow run that uploaded it: one run's artifact
   // of that name is the report, and none means the job uploaded no report.
   let endpoint = format!("repos/{repo}/actions/artifacts?name={artifact}");
-  let listed = match read_paged(gh, &endpoint, Some("artifacts")).await? {
+  let listed = match read_paged(gh, &EtagCache::default(), &endpoint, Some("artifacts")).await? {
     PagedRead::Items(items) => items,
     PagedRead::RateLimited { reset } => return Err(RateLimited::new(report, reset)?.into()),
   };

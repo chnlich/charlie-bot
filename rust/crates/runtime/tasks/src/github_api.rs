@@ -8,9 +8,11 @@
 //! the reply. Every other failure is an error. The caller decides what a rate limit means: a poller waits until the
 //! reset, a one-shot read ends its turn as waiting.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use anyhow::{Context as _, bail};
@@ -70,6 +72,48 @@ where
   args.push(endpoint.to_string());
   let output = run(args).await?;
   outcome(endpoint, output)
+}
+
+/// The bodies one poller read, each with the ETag GitHub sent with it, keyed by endpoint. A repeated read of an endpoint
+/// sends its ETag, so an unchanged body answers 304 and the poller reads the body it kept; GitHub does not count that
+/// answer against the primary rate limit. The cache lives as long as its poller, so it holds no state across processes.
+#[derive(Default)]
+pub struct EtagCache {
+  held: Mutex<BTreeMap<String, (String, Value)>>,
+}
+
+/// What a cached GET came back as.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CachedRead {
+  /// The body: GitHub's new one, or the kept one when the answer was 304.
+  Body(Value),
+  /// GitHub's rate limit holds the read until `reset`, an epoch second.
+  RateLimited { reset: i64 },
+}
+
+/// One GET of `endpoint` through `cache`. An endpoint that `cache` holds is sent with its ETag; an answer with no ETag
+/// drops the kept body, so no later read can send a stale ETag.
+pub async fn cached_get<Run, Fut>(run: &Run, cache: &EtagCache, endpoint: &str) -> anyhow::Result<CachedRead>
+where
+  Run: Fn(Vec<String>) -> Fut,
+  Fut: Future<Output = anyhow::Result<GhOutput>>,
+{
+  let held = cache.held.lock().expect("the ETag cache lock").get(endpoint).cloned();
+  match rest_get(run, endpoint, held.as_ref().map(|(etag, _)| etag.as_str())).await? {
+    RestOutcome::Body { value, etag } => {
+      let mut held = cache.held.lock().expect("the ETag cache lock");
+      match etag {
+        Some(etag) => held.insert(endpoint.to_string(), (etag, value.clone())),
+        None => held.remove(endpoint),
+      };
+      Ok(CachedRead::Body(value))
+    }
+    RestOutcome::NotModified => {
+      let (_, value) = held.with_context(|| format!("gh api {endpoint} answered 304 to a GET that sent no ETag"))?;
+      Ok(CachedRead::Body(value))
+    }
+    RestOutcome::RateLimited { reset } => Ok(CachedRead::RateLimited { reset }),
+  }
 }
 
 /// The outcome of one finished `gh api -i` call. A response with no HTTP status line is an error that carries

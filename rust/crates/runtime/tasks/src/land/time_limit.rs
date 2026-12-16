@@ -17,7 +17,7 @@ use serde_json::Value;
 use super::ci_gate::{PagedRead, parse_workflow, read_paged};
 use super::shared::workflow_files_at;
 use super::watch_clock::RateLimited;
-use crate::github_api::{GhOutput, RestOutcome, rest_get};
+use crate::github_api::{EtagCache, GhOutput, RestOutcome, rest_get};
 
 /// The failure annotation that GitHub writes on a job whose step exited 124, the status that `timeout` returns when its
 /// limit stops the command.
@@ -118,7 +118,7 @@ where
   let path =
     check_run.strip_prefix(API_PREFIX).with_context(|| format!("{check_run} of job {job} is not an API URL"))?;
   let endpoint = format!("{path}/annotations");
-  let annotations = listed(read_paged(gh, &endpoint, None).await?, &endpoint)?;
+  let annotations = listed(read_paged(gh, &EtagCache::default(), &endpoint, None).await?, &endpoint)?;
   Ok(annotations.iter().any(|annotation| {
     annotation.get("annotation_level").and_then(Value::as_str) == Some("failure")
       && annotation.get("message").and_then(Value::as_str) == Some(EXIT_124_MESSAGE)

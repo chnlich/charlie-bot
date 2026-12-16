@@ -14,7 +14,7 @@ use super::review_gate_tests::git_in;
 use super::shared::{parse_commit_messages, pr_text_genre_path};
 use super::watch_clock::RateLimited;
 use super::*;
-use crate::github_api::GhOutput;
+use crate::github_api::{EtagCache, GhOutput};
 use serde_json::json;
 
 fn workflow(path: &str, body: &str) -> (String, String) {
@@ -363,7 +363,7 @@ async fn read_pages(pages: Vec<Vec<Value>>) -> (PagedRead, Vec<String>) {
     let stdout = format!("HTTP/2.0 200 OK\r\n\r\n{body}").into_bytes();
     std::future::ready(Ok::<GhOutput, anyhow::Error>(GhOutput { success: true, stdout, stderr: String::new() }))
   };
-  let read = read_check_runs(&run, "acme/widgets", "abc123").await.expect("the pages read");
+  let read = read_check_runs(&run, &EtagCache::default(), "acme/widgets", "abc123").await.expect("the pages read");
   (read, endpoints.into_inner())
 }
 
@@ -790,7 +790,9 @@ async fn a_check_run_joins_the_workflow_run_of_its_check_suite() {
     { "id": 101, "check_suite_id": 12, "event": "pull_request" },
   ] });
   let run = scripted_gh(vec![("check-runs", checks), ("actions/runs", workflow_runs)]);
-  let RunsRead::Runs(observed) = join_runs(&run, "acme/widgets", "abc123").await.expect("the runs read") else {
+  let RunsRead::Runs(observed) =
+    join_runs(&run, &EtagCache::default(), "acme/widgets", "abc123").await.expect("the runs read")
+  else {
     panic!("the limit is not spent");
   };
   let joined: Vec<(&str, Option<&str>, Option<i64>)> =
@@ -812,7 +814,7 @@ async fn two_workflow_runs_of_one_check_suite_are_an_error() {
     { "id": 101, "check_suite_id": 11, "event": "pull_request" },
   ] });
   let run = scripted_gh(vec![("check-runs", checks), ("actions/runs", workflow_runs)]);
-  assert!(join_runs(&run, "acme/widgets", "abc123").await.is_err());
+  assert!(join_runs(&run, &EtagCache::default(), "acme/widgets", "abc123").await.is_err());
 }
 
 /// A failure of the test `name` in the binary `suite`, with its `detail`.
@@ -984,4 +986,55 @@ fn the_head_judged_as_the_newest_main_keeps_every_failure_the_parent_lacks() {
   let verdict = classify(&findings, &Reds::default(), true, None);
   assert_eq!(counted(&verdict).len(), 1);
   assert_eq!(verdict.main, None);
+}
+
+/// Each watch of a commit polls the commit's check list, and the list does not change between the polls. A poller that
+/// keeps the ETags of its reads sends them on each poll, so GitHub answers 304; GitHub does not count that answer against
+/// the primary limit. The counted reads of a poll therefore stay at the first poll's, whatever the number of watches.
+#[tokio::test]
+async fn repeat_polls_of_an_unchanged_check_list_are_not_counted_reads() {
+  const WATCHES: usize = 40;
+  const POLLS: usize = 3;
+  let checks = json!({ "check_runs": [
+    { "name": "rust-test", "conclusion": "success", "completed_at": "2026-11-10T03:00:00Z",
+      "html_url": "https://runs/rust-test", "check_suite": { "id": 11 } },
+  ] });
+  let workflow_runs = json!({ "workflow_runs": [ { "id": 100, "check_suite_id": 11, "event": "push" } ] });
+  let answers = [("check-runs", checks.to_string()), ("actions/runs", workflow_runs.to_string())];
+  let counted = std::cell::Cell::new(0);
+  let conditional = std::cell::Cell::new(0);
+  let run = |args: Vec<String>| {
+    let (needle, body) = answers
+      .iter()
+      .find(|(needle, _)| args.iter().any(|arg| arg.contains(needle)))
+      .expect("the script answers one of the arguments");
+    let etag = format!("\"{needle}\"");
+    let sent = args.windows(2).find(|pair| pair[0] == "-H").map(|pair| pair[1].clone());
+    let expected = format!("If-None-Match: {etag}");
+    let answer = if sent.as_deref() == Some(expected.as_str()) {
+      conditional.set(conditional.get() + 1);
+      GhOutput {
+        success: false,
+        stdout: format!("HTTP/2.0 304 Not Modified\r\netag: {etag}\r\n\r\n").into_bytes(),
+        stderr: String::new(),
+      }
+    } else {
+      counted.set(counted.get() + 1);
+      let stdout = format!("HTTP/2.0 200 OK\r\netag: {etag}\r\n\r\n{body}").into_bytes();
+      GhOutput { success: true, stdout, stderr: String::new() }
+    };
+    std::future::ready(Ok(answer))
+  };
+  let caches: Vec<EtagCache> = (0..WATCHES).map(|_| EtagCache::default()).collect();
+  for poll in 0..POLLS {
+    let before = counted.get();
+    for (watch, cache) in caches.iter().enumerate() {
+      let sha = format!("commit-{watch}");
+      join_runs(&run, cache, "acme/widgets", &sha).await.expect("the runs read");
+    }
+    // The first poll reads the check list and the workflow runs once per watch; later polls read them conditionally.
+    let expected = if poll == 0 { 2 * WATCHES } else { 0 };
+    assert_eq!(counted.get() - before, expected, "the counted reads of poll {poll}");
+  }
+  assert_eq!(conditional.get(), 2 * WATCHES * (POLLS - 1), "the later polls are conditional reads");
 }

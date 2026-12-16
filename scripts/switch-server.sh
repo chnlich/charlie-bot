@@ -76,9 +76,9 @@
 # leaves the decision to the release's operator. A check that fails any other way is a server-side failure, and the
 # switch switches back. A check that hangs fails the same way, on its wait's bound. An unanswered request (HTTP 000) is
 # retried until the check's own limit (PROBE_WAIT_S from the probe turn's start, DELEGATION_WAIT_S from the delegation
-# check's start) before it counts as a failure. A cleanup step after a check's verdict (scripts/switch/cleanup.sh) never
-# changes the verdict: a step that fails or gets no answer is retried within PROBE_CANCEL_WAIT_S, and a leftover is
-# named in a warning and in the final line.
+# check's start) before it counts as a failure; the bootstrap read after a success has OUTPUTS_READ_S of its own. A
+# cleanup step after a check's verdict (scripts/switch/cleanup.sh) never changes the verdict: a step that fails or gets
+# no answer is retried within PROBE_CANCEL_WAIT_S, and a leftover is named in a warning and in the final line.
 #
 # After the checks pass and before it reports SWITCH COMPLETE, the forward switch runs the live capture stage,
 # `scripts/live-capture.sh`, over OLD_SHA..TARGET_SHA. The stage captures the live page of each `View:` trailer a commit
@@ -226,6 +226,9 @@ SESSION_ERROR_WAIT_S=1
 # longest run 38 s of room. With the probe's bound, a release whose checks both hang is switched back about 4 minutes
 # after server_ready: 90 s + 150 s of waits and the switch back's stop, start and readback.
 DELEGATION_WAIT_S="${CHARLIEBOT_SWITCH_DELEGATION_WAIT_S:-150}"
+# The bootstrap read after a run's success runs to the wait's end or this many seconds from its own start, whichever
+# is later. A success just before a wait's end still needs its read, and a read with time left keeps the wait's end.
+OUTPUTS_READ_S=5
 # The disk preflight. The threshold and bound are the values the switch runbook has used live; the sample window
 # follows one boot's cold-read burst, about 36 s, so a sample responds within it.
 DISK_QUIET_MB="${CHARLIEBOT_SWITCH_DISK_QUIET_MB:-40}"
@@ -687,9 +690,17 @@ assistant_messages() {
 }
 
 # check_read_outputs: sets CHECK_OUTPUTS to the assistant messages the check's session holds, from its bootstrap. A
-# bootstrap that does not answer 200 fails the check.
+# bootstrap that does not answer 200 fails the check. After a run's success the read runs until the later of the wait's
+# end and OUTPUTS_READ_S from its start, so a success that lands at the wait's end still gets its read.
 check_read_outputs() {
-  check_api "$CHECK_END" GET "/api/sessions/$CHECK_SESSION/bootstrap" ""
+  local end=$CHECK_END floor
+  if [ "$CHECK_STATE" = success ]; then
+    floor=$(($(check_clock) + OUTPUTS_READ_S * 1000000))
+    if [ "$floor" -gt "$end" ]; then
+      end=$floor
+    fi
+  fi
+  check_api "$end" GET "/api/sessions/$CHECK_SESSION/bootstrap" ""
   [ "$API_STATUS" = 200 ] || {
     log "$CHECK_LABEL: the bootstrap answered $API_STATUS"
     return 1

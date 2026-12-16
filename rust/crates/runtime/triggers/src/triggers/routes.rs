@@ -19,6 +19,7 @@ use charliebot_store::trigger_files::{FIRE_AT_FIELD, TriggerStatus, WatchTarget}
 use charliebot_store::{SESSION_NOT_FOUND_DETAIL, StoreError};
 use serde_json::{Map, Value, json};
 
+use super::launch_end::CommandUnverified;
 use super::model::*;
 use super::wait_limits;
 
@@ -40,9 +41,13 @@ pub fn routes(manager: &Arc<TriggerManager>) -> Router {
     .with_state(TriggerRouteState(Arc::clone(manager)))
 }
 
-/// A trigger failure as the store error a task close answers with, carrying the whole cause chain.
+/// A trigger failure as the store error a task close answers with, carrying the whole cause chain. A `--cmd` command
+/// that cannot be verified is a conflict whose message names the trigger.
 pub(super) fn trigger_store_error(error: anyhow::Error) -> StoreError {
-  StoreError::new(format!("{error:#}"))
+  match error.downcast::<CommandUnverified>() {
+    Ok(unverified) => StoreError::conflict(vec![unverified.refusal()]),
+    Err(error) => StoreError::new(format!("{error:#}")),
+  }
 }
 
 pub(super) async fn schedule_trigger(
@@ -142,7 +147,8 @@ pub(super) async fn schedule_trigger(
 
 /// `POST /api/internal/triggers/{session_id}/{trigger_id}/cancel`. An operator cancels a pending trigger of any
 /// session. An agent cancels only the triggers of the session its run token names, and another session's trigger
-/// answers 403. A trigger that is no longer pending answers 409 with its status, and an unknown trigger answers 404.
+/// answers 403. A trigger that is no longer pending answers 409 with its status, a `--cmd` trigger whose command cannot
+/// be verified answers 409 with the reason, and an unknown trigger answers 404.
 pub(super) async fn cancel_trigger_route(
   State(state): State<TriggerRouteState>,
   AxumPath((session_id, trigger_id)): AxumPath<(String, String)>,
@@ -180,8 +186,12 @@ pub(super) async fn cancel_trigger_route(
   }
 }
 
-/// The answer for a cancel that the store failed: an unknown trigger is a 404, and any other failure a 500.
+/// The answer for a cancel that the store failed: an unknown trigger is a 404, a `--cmd` command that cannot be
+/// verified is a 409 whose detail names it, and any other failure a 500.
 pub(super) fn cancel_failure(error: anyhow::Error) -> Response {
+  if let Some(unverified) = error.downcast_ref::<CommandUnverified>() {
+    return responses::json(StatusCode::CONFLICT, &json!({ "detail": unverified.refusal() }));
+  }
   if error.downcast_ref::<io::Error>().is_some_and(|io_error| io_error.kind() == io::ErrorKind::NotFound) {
     return responses::json(StatusCode::NOT_FOUND, &json!({ "detail": "Trigger not found" }));
   }

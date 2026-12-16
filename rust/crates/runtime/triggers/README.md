@@ -16,7 +16,9 @@ The cancel route answers an agent run token only for the triggers of the session
   by `trigger_step`; a worker's session cancel cancels the worker's pending triggers through it
 
 A cancel of a `--cmd` trigger also ends its wrapper's process group, after the wrapper's PID, start tick and exit-file
-marker check (`triggers/launch_end.rs`). A `--watch` target is never ended by a cancel.
+marker check (`triggers/launch_end.rs`). A `--watch` target is never ended by a cancel. A `--cmd` trigger with no
+recorded start tick is not signalled: a check that sends no signal lets the cancel complete when the wrapper has
+ended, and otherwise the cancel answers 409 with the reason and the trigger stays pending.
 
 `TriggerManager::list_triggers` has the public signature
 `pub async fn list_triggers(&self, session_id: &str) -> anyhow::Result<Vec<charliebot_store::trigger_files::PendingTrigger>>`.

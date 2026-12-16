@@ -294,7 +294,7 @@ impl TriggerManager {
       return Ok(false);
     }
     // Checked before any state change, so a refused cancel leaves the trigger pending.
-    let ends = launch_end::command_ends(&trigger)?;
+    let ends = self.command_ends(&trigger).await?;
     trigger.status = TriggerStatus::Cancelled;
     self.save_trigger(&trigger).await?;
     if let Some(task) = self.tasks.lock().expect("trigger task map is not poisoned").remove(trigger_id) {
@@ -436,7 +436,7 @@ impl TriggerManager {
     );
     // The trigger is saved cancelled before its command is ended, so a command that cannot be verified still leaves
     // the trigger cancelled, and the error is returned to the caller that logs it.
-    let ends = launch_end::command_ends(trigger)?;
+    let ends = self.command_ends(trigger).await?;
     self.end_command_groups(&trigger.id, &ends).await
   }
 

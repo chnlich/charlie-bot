@@ -9,7 +9,7 @@ use charliebot_core::proc_identity::read_pid_stat;
 use charliebot_tasks::completion::PendingTriggerCancel;
 
 use super::*;
-use crate::triggers::launch_end::{command_ends, end_command_line};
+use crate::triggers::launch_end::end_command_line;
 
 /// A `--cmd`-shaped process group: a leader that leads its own group, whose command line names the launch's exit file,
 /// and one background child in that group. The leader writes the child's PID to `child-pid` in the launch directory.
@@ -79,6 +79,20 @@ async fn save_cmd_trigger(manager: &TriggerManager, id: &str, group: &CmdGroup, 
   };
   let trigger = pending_trigger(id, SESSION_ID, near_future(3600), vec![target]);
   manager.save_trigger(&trigger).await.expect("save the --cmd trigger");
+  trigger
+}
+
+/// Saves a pending `--cmd` trigger whose wrapper is `pid` with no start tick, the shape of a trigger registered before
+/// the tick was recorded.
+async fn save_untimed_cmd_trigger(manager: &TriggerManager, id: &str, pid: u32, launch_dir: &Path) -> PendingTrigger {
+  let target = WatchTarget::LocalPid {
+    pid: i64::from(pid),
+    exit_file: Some(launch_dir.join("exit").display().to_string()),
+    log: None,
+    pid_start: None,
+  };
+  let trigger = pending_trigger(id, SESSION_ID, near_future(3600), vec![target]);
+  manager.save_trigger(&trigger).await.expect("save the --cmd trigger without its start tick");
   trigger
 }
 
@@ -178,7 +192,8 @@ async fn cancel_of_a_command_that_has_finished_leaves_the_trigger_cancelled() {
   group.leader.wait().expect("the leader is reaped");
   wait_until(|| has_ended(group.child_pid), "the background child ends").await;
 
-  let command = end_command_line(&command_ends(&trigger).expect("the --cmd trigger names its wrapper")[0]);
+  let command =
+    end_command_line(&manager.command_ends(&trigger).await.expect("the --cmd trigger names its wrapper")[0]);
   assert_eq!(run_probe_shell(&command).trim(), "FINISHED");
   assert!(manager.cancel_trigger(SESSION_ID, &trigger.id).await.expect("cancel the finished --cmd trigger"));
 }
@@ -224,8 +239,52 @@ async fn remote_end_command_line_ends_the_group_like_the_local_check() {
   let trigger = pending_trigger("synthetic-remote-cmd", SESSION_ID, near_future(3600), vec![target]);
   manager.save_trigger(&trigger).await.expect("save the remote --cmd trigger");
 
-  let command = end_command_line(&command_ends(&trigger).expect("the remote --cmd trigger names its wrapper")[0]);
+  let command =
+    end_command_line(&manager.command_ends(&trigger).await.expect("the remote --cmd trigger names its wrapper")[0]);
   assert_eq!(run_probe_shell(&command).trim(), "KILLED");
   group.leader.wait().expect("the leader is reaped");
   wait_until(|| has_ended(group.child_pid), "the remote command's background child ends").await;
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn cancel_route_refuses_a_cmd_trigger_without_a_start_tick_while_its_wrapper_lives() {
+  let (home, features) = feature_context();
+  add_session(&features, SESSION_ID);
+  let manager = manager_over(&features);
+  let launch_dir = home.path().join("launch-untimed-live");
+  let group = CmdGroup::start(&launch_dir).await;
+  let trigger = save_untimed_cmd_trigger(&manager, "synthetic-cmd-untimed", group.pid(), &launch_dir).await;
+
+  let path = format!("/api/internal/triggers/{SESSION_ID}/{}/cancel", trigger.id);
+  let refused = post_cancel(&routes(&manager), &path, None).await;
+
+  assert_eq!(refused.status(), StatusCode::CONFLICT);
+  let detail = response_json(refused).await["detail"].as_str().expect("a refusal carries its reason").to_string();
+  assert!(detail.contains(&trigger.id) && detail.contains(&group.pid().to_string()), "{detail}");
+  assert!(detail.contains("stays pending"), "{detail}");
+  assert_eq!(manager.load_trigger(SESSION_ID, &trigger.id).await.expect("read trigger").status, TriggerStatus::Pending);
+  assert!(read_pid_stat(group.pid()).is_some_and(|stat| stat.state != "Z"), "the unverified wrapper was not signalled");
+  assert!(read_pid_stat(group.child_pid).is_some_and(|stat| stat.state != "Z"), "its group was not signalled");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn cancel_route_cancels_a_cmd_trigger_without_a_start_tick_once_its_wrapper_has_ended() {
+  let (home, features) = feature_context();
+  add_session(&features, SESSION_ID);
+  let manager = manager_over(&features);
+  let launch_dir = home.path().join("launch-untimed-ended");
+  let mut group = CmdGroup::start(&launch_dir).await;
+  let trigger = save_untimed_cmd_trigger(&manager, "synthetic-cmd-untimed-ended", group.pid(), &launch_dir).await;
+  kill_group(group.pid());
+  group.leader.wait().expect("the leader is reaped");
+  wait_until(|| has_ended(group.child_pid), "the background child ends").await;
+
+  let path = format!("/api/internal/triggers/{SESSION_ID}/{}/cancel", trigger.id);
+  assert_eq!(post_cancel(&routes(&manager), &path, None).await.status(), StatusCode::OK);
+  assert_eq!(
+    manager.load_trigger(SESSION_ID, &trigger.id).await.expect("read trigger").status,
+    TriggerStatus::Cancelled
+  );
 }

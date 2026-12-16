@@ -7,6 +7,10 @@
 //! job that the trigger did not start, so no cancel touches it.
 //!
 //! The check and the signal are one shell script. `sh` runs it on this host, and the remote shell runs it over ssh.
+//!
+//! A `--cmd` target whose trigger has no recorded start tick cannot be told apart from another process that took its
+//! PID, so nothing is signalled for it. A check that sends no signal decides instead: a wrapper that has ended needs no
+//! end, and any other answer refuses the cancel, which then leaves the trigger pending.
 
 use std::path::Path;
 use std::time::Duration;
@@ -33,6 +37,13 @@ if ! tr '\0' ' ' < "/proc/$pid/cmdline" | grep -q -F -- "$marker"; then echo REU
 kill -s KILL -- "-$pid" && echo KILLED
 "#;
 
+/// The check of a wrapper that has no recorded start tick. It sends no signal. It prints GONE when the PID has no
+/// process or only a zombie, and ALIVE otherwise: a live PID cannot be confirmed as the wrapper without its start tick.
+const UNTIMED_WRAPPER_SCRIPT: &str = r#"pid=$1
+stat=$(sed 's/^.*) //' "/proc/$pid/stat" 2>/dev/null) || { echo GONE; exit 0; }
+if [ "$(echo "$stat" | cut -d' ' -f1)" = Z ]; then echo GONE; else echo ALIVE; fi
+"#;
+
 /// One `--cmd` wrapper that a cancel ends: its host (None = this host), its PID, the start tick taken at launch, and the
 /// launch marker that its command line carries.
 #[derive(Debug, PartialEq, Eq)]
@@ -43,28 +54,38 @@ pub(super) struct CommandEnd {
   marker: String,
 }
 
-/// The wrappers that a cancel of `trigger` ends. A `--cmd` target without its recorded start tick cannot be verified
-/// before a signal, so this fails and the caller decides whether the trigger stays pending.
-pub(super) fn command_ends(trigger: &PendingTrigger) -> anyhow::Result<Vec<CommandEnd>> {
-  let mut ends = Vec::new();
-  for target in &trigger.watch_targets {
-    let (host, pid, exit_file, pid_start) = match target {
-      WatchTarget::LocalPid { pid, exit_file: Some(exit_file), pid_start, .. } => (None, *pid, exit_file, pid_start),
-      WatchTarget::RemotePid { host, pid, exit_file: Some(exit_file), pid_start, .. } => {
-        (Some(host.clone()), *pid, exit_file, pid_start)
-      }
-      WatchTarget::LocalPid { .. } | WatchTarget::RemotePid { .. } | WatchTarget::SlurmJob { .. } => continue,
-    };
-    let Some(pid_start) = pid_start else {
-      bail!(
-        "trigger {} watches the --cmd wrapper {pid} with no recorded start tick, so its command cannot be verified",
-        trigger.id
-      );
-    };
-    ends.push(CommandEnd { host, pid, pid_start: pid_start.clone(), marker: launch_marker(exit_file)? });
+/// A `--cmd` wrapper without a recorded start tick is alive, or cannot be checked, so its command cannot be verified.
+/// Nothing is signalled for it. The message names the trigger and the wrapper, and why it cannot be verified.
+#[derive(Debug)]
+pub(super) struct CommandUnverified(String);
+
+impl CommandUnverified {
+  fn new(trigger_id: &str, pid: i64, host: Option<&str>, reason: &str) -> Self {
+    Self(format!(
+      "trigger {trigger_id} watches the --cmd wrapper {pid} on {}, which has no recorded start tick, so its command \
+       cannot be verified: {reason}. Nothing was signalled for it.",
+      host.unwrap_or("this host")
+    ))
   }
-  Ok(ends)
+
+  /// The answer to a caller whose cancel was refused before any state change: the trigger stays pending, and the caller
+  /// can let the command finish or stop its process.
+  pub(super) fn refusal(&self) -> String {
+    format!(
+      "{} The trigger stays pending and fires when the wrapper ends; let the command finish, or stop that process \
+       yourself to fire the trigger now.",
+      self.0
+    )
+  }
 }
+
+impl std::fmt::Display for CommandUnverified {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str(&self.0)
+  }
+}
+
+impl std::error::Error for CommandUnverified {}
 
 /// The marker of one launch: its launch directory and its exit file name, which the wrapper's command line carries.
 fn launch_marker(exit_file: &str) -> anyhow::Result<String> {
@@ -76,6 +97,56 @@ fn launch_marker(exit_file: &str) -> anyhow::Result<String> {
 }
 
 impl TriggerManager {
+  /// The wrappers that a cancel of `trigger` ends. A wrapper without its recorded start tick is not signalled: it needs
+  /// no end when the untimed check finds it gone, and otherwise the cancel is refused before any state change.
+  pub(super) async fn command_ends(&self, trigger: &PendingTrigger) -> anyhow::Result<Vec<CommandEnd>> {
+    let mut ends = Vec::new();
+    for target in &trigger.watch_targets {
+      let (host, pid, exit_file, pid_start) = match target {
+        WatchTarget::LocalPid { pid, exit_file: Some(exit_file), pid_start, .. } => (None, *pid, exit_file, pid_start),
+        WatchTarget::RemotePid { host, pid, exit_file: Some(exit_file), pid_start, .. } => {
+          (Some(host.clone()), *pid, exit_file, pid_start)
+        }
+        WatchTarget::LocalPid { .. } | WatchTarget::RemotePid { .. } | WatchTarget::SlurmJob { .. } => continue,
+      };
+      match pid_start {
+        Some(pid_start) => {
+          ends.push(CommandEnd { host, pid, pid_start: pid_start.clone(), marker: launch_marker(exit_file)? });
+        }
+        None => self.check_untimed_wrapper(&trigger.id, host.as_deref(), pid).await?,
+      }
+    }
+    Ok(ends)
+  }
+
+  /// Checks a wrapper that has no recorded start tick, with no signal. Ok when it has ended. Any other answer, or a
+  /// check that fails, is the refusal that the cancel returns.
+  async fn check_untimed_wrapper(
+    &self,
+    trigger_id: &str,
+    host: Option<&str>,
+    pid: i64,
+  ) -> Result<(), CommandUnverified> {
+    let answer = match host {
+      None => run_local_untimed_check(pid).await,
+      Some(host) => self.run_remote_ssh(host, &untimed_check_line(pid), trigger_id, SshPurpose::Check).await.result,
+    };
+    let reason = match answer {
+      Ok(output) => {
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        match (output.status.success(), stdout.as_str()) {
+          (true, "GONE") => return Ok(()),
+          (true, "ALIVE") => {
+            "the process is alive, and without its start tick it is not confirmed as the wrapper".to_string()
+          }
+          _ => format!("the check answered {stdout:?} and exited with {}", output.status),
+        }
+      }
+      Err(error) => format!("the check failed: {error}"),
+    };
+    Err(CommandUnverified::new(trigger_id, pid, host, &reason))
+  }
+
   /// Ends each wrapper's process group, one after another. The first failure stops the list and is returned.
   pub(super) async fn end_command_groups(&self, trigger_id: &str, ends: &[CommandEnd]) -> anyhow::Result<()> {
     for end in ends {
@@ -116,6 +187,18 @@ async fn run_local_end(end: &CommandEnd) -> anyhow::Result<&'static str> {
     .await
     .map_err(|error| anyhow!("running the end check for pid {} failed: {error}", end.pid))?;
   parse_outcome(end, &output)
+}
+
+/// The check of a wrapper without a start tick, run on this host.
+async fn run_local_untimed_check(pid: i64) -> Result<ProbeOutput, String> {
+  let argv =
+    vec!["sh".to_string(), "-c".to_string(), UNTIMED_WRAPPER_SCRIPT.to_string(), "sh".to_string(), pid.to_string()];
+  run_probe_command(argv, Some(Duration::from_secs(SSH_OVERALL_TIMEOUT_SECONDS)), "sh").await
+}
+
+/// The remote command line of the check of a wrapper without a start tick.
+fn untimed_check_line(pid: i64) -> String {
+  format!("sh -c {} sh {}", sh_word(UNTIMED_WRAPPER_SCRIPT), sh_word(&pid.to_string()))
 }
 
 /// The remote command line of the end check: the script, then its three arguments, each quoted for the remote shell.

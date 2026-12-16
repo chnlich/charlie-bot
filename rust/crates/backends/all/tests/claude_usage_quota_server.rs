@@ -1,6 +1,6 @@
-//! The Claude quota account against a loopback fake of the usage and token endpoints. The fake serves each route's
-//! scripted responses in order and records every request. A fake `claude` on `PATH` answers the version probe, so no
-//! real CLI runs and no real login directory is read.
+//! The Claude quota account against a loopback fake of the usage endpoint. The fake serves its scripted responses in
+//! order and records every request. A fake `claude` on `PATH` answers the version probe, and a stub `claude` renews the
+//! login's token, so no real CLI runs and no real login directory is read.
 
 use std::collections::{HashMap, VecDeque};
 use std::env;
@@ -18,11 +18,13 @@ use charliebot_agents::quota_ledger::{CooldownReason, QuotaLedger};
 use charliebot_backends::drivers::claude_code::ClaudeHost;
 use charliebot_backends::drivers::claude_code::claude_accounts::ClaudeAccountState;
 use charliebot_backends::drivers::claude_code::test_support::fake_program_bin;
+use charliebot_backends::drivers::claude_code::token_renewal::CliRenewal;
 use charliebot_backends::drivers::claude_code::usage_logs::ClaudeLogs;
 use charliebot_backends::drivers::claude_code::usage_quota::{ClaudeQuotaAccount, QuotaAccounts, QuotaHttp};
 use charliebot_backends::shared::quota::PanelAccount;
 use charliebot_compat::http_client::{self, Settings};
 use charliebot_core::slot::QuotaBucketKey;
+use charliebot_core::test_support::{RecordedEvents, install_events};
 use charliebot_services::RuntimeHooks;
 use charliebot_services::account_usage::ALL_MODELS;
 use charliebot_services::usage::{QuotaAccount, UsageSourceImpl};
@@ -34,8 +36,13 @@ const FRESH: &str =
   r#"{"claudeAiOauth":{"accessToken":"tok-fresh","refreshToken":"ref-fresh","expiresAt":4102444800000}}"#;
 const STALE: &str = r#"{"claudeAiOauth":{"accessToken":"tok-stored","refreshToken":"ref-stored","expiresAt":1000,"scopes":["user:inference"]}}"#;
 const PANEL: &str = r#"{"fiveHour":{"utilization":12,"resetsAt":"2026-10-18T15:00:00Z"},"sevenDay":{"utilization":34,"resetsAt":"2026-10-20T00:00:00Z"}}"#;
-const RENEWAL: &str = r#"{"access_token":"tok-new","refresh_token":"ref-new","expires_in":28800}"#;
-const REFUSAL: &str = r#"{"error":"invalid_grant"}"#;
+
+/// How the stub `claude` answers a renewal: it publishes a renewed token, or exits 1 as a refused refresh does.
+#[derive(Clone, Copy)]
+enum StubCli {
+  Publishes,
+  Refuses,
+}
 
 /// Serializes the tests that run a process: `PATH` is process-wide, so one test at a time names the fake `claude`.
 static PATH_LOCK: Mutex<()> = Mutex::new(());
@@ -43,7 +50,6 @@ static PATH_LOCK: Mutex<()> = Mutex::new(());
 #[derive(Clone, Debug)]
 struct Recorded {
   headers: HashMap<String, String>,
-  body: String,
 }
 
 type Routes = HashMap<&'static str, VecDeque<(u16, String)>>;
@@ -59,14 +65,16 @@ struct Fixture {
   credentials: PathBuf,
   bin: PathBuf,
   claude_runs: PathBuf,
+  stub: PathBuf,
+  stub_runs: PathBuf,
 }
 
 impl Fixture {
-  fn new(credentials: &str, usage: Vec<(u16, &str)>, token: Vec<(u16, &str)>) -> Self {
+  fn new(credentials: &str, usage: Vec<(u16, &str)>, stub_cli: StubCli) -> Self {
     let root = TempDir::new().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let routes: Routes = HashMap::from([("/usage", scripted(usage)), ("/token", scripted(token))]);
+    let routes: Routes = HashMap::from([("/usage", scripted(usage))]);
     let routes = Arc::new(Mutex::new(routes));
     let recorded = Arc::new(Mutex::new(Vec::new()));
     {
@@ -95,6 +103,21 @@ impl Fixture {
     ]});
     fs::write(bin.join(charliebot_core::paths::PROBE_FILE_NAME), probe.to_string()).unwrap();
 
+    let stub = root.path().join("stub-claude");
+    let stub_runs = root.path().join("renewal-runs");
+    let answer = match stub_cli {
+      // Shell builtins only: `with_claude` narrows PATH to the fake claude, which holds no coreutils. The renewal
+      // wrote the file at 0600 already, and an in-place write keeps that mode.
+      StubCli::Publishes => {
+        format!("printf '%s' '{}' > \"$CLAUDE_CONFIG_DIR/.credentials.json\"\nexit 0\n", renewed_credentials())
+      }
+      StubCli::Refuses => {
+        "echo 'Error: refresh token rejected for chao@example.com (invalid_grant)' >&2\nexit 1\n".to_string()
+      }
+    };
+    fs::write(&stub, format!("#!/bin/sh\necho run >> '{}'\n{answer}", stub_runs.display())).unwrap();
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+
     let ledger = Arc::new(QuotaLedger::open(&root.path().join("home")));
     Self {
       root,
@@ -106,12 +129,15 @@ impl Fixture {
       credentials: credentials_path,
       bin,
       claude_runs,
+      stub,
+      stub_runs,
     }
   }
 
   fn http(&self) -> Arc<QuotaHttp> {
     let client = http_client::client(&Settings::default()).unwrap();
-    Arc::new(QuotaHttp::with_endpoints(client, &format!("{}/usage", self.base), &format!("{}/token", self.base)))
+    let renewal = CliRenewal::with_program(self.stub.clone().into_os_string());
+    Arc::new(QuotaHttp::new(client, &format!("{}/usage", self.base), renewal))
   }
 
   fn account(&self, label: &str) -> PanelAccount<ClaudeQuotaAccount> {
@@ -148,6 +174,11 @@ impl Fixture {
 
   fn requests(&self, route: &str) -> Vec<Recorded> {
     self.recorded.lock().unwrap().iter().filter(|(path, _)| path == route).map(|(_, request)| request.clone()).collect()
+  }
+
+  /// The renewals the stub `claude` has run.
+  fn renewal_runs(&self) -> usize {
+    fs::read_to_string(&self.stub_runs).map_or(0, |text| text.lines().count())
   }
 
   fn claude_runs(&self) -> usize {
@@ -222,10 +253,10 @@ fn serve(mut stream: TcpStream, routes: &Mutex<Routes>, recorded: &Mutex<Vec<(St
     }
   }
   let length: usize = headers.get("content-length").map_or(0, |length| length.parse().unwrap());
+  // The body is read so the connection is left at the next request; no test reads it.
   let mut body = vec![0; length];
   reader.read_exact(&mut body).unwrap();
-  let body = String::from_utf8(body).unwrap();
-  recorded.lock().unwrap().push((path.clone(), Recorded { headers, body }));
+  recorded.lock().unwrap().push((path.clone(), Recorded { headers }));
 
   let (status, payload) = routes
     .lock()
@@ -251,7 +282,7 @@ fn now_ms() -> i64 {
 #[ignore = "integration"]
 #[test]
 fn a_fresh_token_fetches_the_panel_without_renewal_and_probes_the_cli_once() {
-  let fixture = Fixture::new(FRESH, vec![(200, PANEL), (200, PANEL)], vec![]);
+  let fixture = Fixture::new(FRESH, vec![(200, PANEL), (200, PANEL)], StubCli::Refuses);
   let account = fixture.account("work (default)");
 
   let (first, second) = fixture.with_claude(|| block_on(async { (account.fetch().await, account.fetch().await) }));
@@ -264,7 +295,7 @@ fn a_fresh_token_fetches_the_panel_without_renewal_and_probes_the_cli_once() {
   assert_eq!(usage[0].headers["authorization"], "Bearer tok-fresh");
   assert_eq!(usage[0].headers["anthropic-beta"], "oauth-2025-04-20");
   assert_eq!(usage[0].headers["user-agent"], "claude-code/2.1.300");
-  assert!(fixture.requests("/token").is_empty(), "a fresh token is not renewed");
+  assert_eq!(fixture.renewal_runs(), 0, "a fresh token is not renewed");
   assert_eq!(fixture.claude_runs(), 1, "the version probe runs once per state");
   assert_eq!(fixture.credentials_text(), FRESH);
 }
@@ -272,7 +303,7 @@ fn a_fresh_token_fetches_the_panel_without_renewal_and_probes_the_cli_once() {
 #[ignore = "integration"]
 #[test]
 fn an_expired_token_renews_once_and_rewrites_the_credentials_file() {
-  let fixture = Fixture::new(STALE, vec![(401, "{}"), (200, PANEL)], vec![(200, RENEWAL)]);
+  let fixture = Fixture::new(STALE, vec![(401, "{}"), (200, PANEL)], StubCli::Publishes);
   let account = fixture.account("work (default)");
   let before = now_ms();
 
@@ -283,11 +314,7 @@ fn an_expired_token_renews_once_and_rewrites_the_credentials_file() {
   assert_eq!(usage.len(), 2);
   assert_eq!(usage[0].headers["authorization"], "Bearer tok-stored");
   assert_eq!(usage[1].headers["authorization"], "Bearer tok-new");
-  let renewals = fixture.requests("/token");
-  assert_eq!(renewals.len(), 1);
-  let renewal: Value = serde_json::from_str(&renewals[0].body).unwrap();
-  assert_eq!(renewal["grant_type"], "refresh_token");
-  assert_eq!(renewal["refresh_token"], "ref-stored");
+  assert_eq!(fixture.renewal_runs(), 1, "the Claude CLI renews the expired token once");
 
   let file: Value = serde_json::from_str(&fixture.credentials_text()).unwrap();
   let oauth = &file["claudeAiOauth"];
@@ -303,7 +330,7 @@ fn an_expired_token_renews_once_and_rewrites_the_credentials_file() {
 #[ignore = "integration"]
 #[test]
 fn a_refused_renewal_leaves_the_credentials_and_reports_a_failed_refresh() {
-  let fixture = Fixture::new(STALE, vec![(401, "{}")], vec![(400, REFUSAL)]);
+  let fixture = Fixture::new(STALE, vec![(401, "{}")], StubCli::Refuses);
   let account = fixture.account("work (default)");
 
   let result = fixture.with_claude(|| block_on(account.fetch()));
@@ -311,14 +338,45 @@ fn a_refused_renewal_leaves_the_credentials_and_reports_a_failed_refresh() {
   assert!(result.expect("a refused renewal returns no reading").is_none());
   assert_eq!(account.last_error(), "token refresh failed");
   assert_eq!(fixture.requests("/usage").len(), 1);
-  assert_eq!(fixture.requests("/token").len(), 1);
+  assert_eq!(fixture.renewal_runs(), 1);
   assert_eq!(fixture.credentials_text(), STALE);
 }
 
 #[ignore = "integration"]
 #[test]
+fn a_refused_renewal_keeps_the_reading_under_a_fixed_reason_and_logs_the_cli_reason() {
+  let fixture = Fixture::new(FRESH, vec![(200, PANEL), (401, "{}")], StubCli::Refuses);
+  let account = fixture.account("work (default)");
+  let events = RecordedEvents::default();
+  let _capture = install_events(Arc::new(events.clone()));
+
+  let reading = fixture.with_claude(|| block_on(account.fetch())).expect("the first reading succeeds");
+  let mut entry = reading.expect("the first reading holds the windows");
+  let refused = fixture.with_claude(|| block_on(account.fetch())).expect("a refused renewal returns no error");
+  assert!(refused.is_none());
+  assert_eq!(fixture.renewal_runs(), 1);
+
+  // The panel keeps the reading's windows and says only that the renewal failed.
+  account.annotate(&mut entry, UtcDateTime::now()).unwrap();
+  assert_eq!(entry["stale_reason"], json!("login renewal failed"));
+
+  // The CLI's reason, with the e-mail address redacted, goes to the server log under the login's label.
+  let warnings: Vec<_> = events
+    .events()
+    .into_iter()
+    .filter(|event| event.get("message").is_some_and(|message| message == "ext_usage_token_renewal_failed"))
+    .collect();
+  assert_eq!(warnings.len(), 1, "one refused renewal logs one warning");
+  assert_eq!(warnings[0]["account"], "work (default)");
+  let cause = &warnings[0]["cause"];
+  assert!(cause.starts_with("Error: refresh token rejected for <email> (invalid_grant)"), "{cause}");
+  assert!(!cause.contains("chao@example.com"), "{cause}");
+}
+
+#[ignore = "integration"]
+#[test]
 fn a_pool_login_whose_renewal_was_refused_is_marked_only_after_an_auth_failure_is_recorded() {
-  let fixture = Fixture::new(STALE, vec![(401, "{}")], vec![(400, REFUSAL)]);
+  let fixture = Fixture::new(STALE, vec![(401, "{}")], StubCli::Refuses);
   let config = fixture.pool_config();
   let accounts = QuotaAccounts::new(Arc::clone(&fixture.state), fixture.http());
   let logins = accounts.derive(&fixture.host(), &config).unwrap();
@@ -354,7 +412,7 @@ fn a_pool_login_whose_renewal_was_refused_is_marked_only_after_an_auth_failure_i
 #[ignore = "integration"]
 #[test]
 fn a_rate_limited_account_backs_off_without_a_second_request() {
-  let fixture = Fixture::new(STALE, vec![(429, "{}")], vec![]);
+  let fixture = Fixture::new(STALE, vec![(429, "{}")], StubCli::Refuses);
   let account = fixture.account("work (default)");
 
   let (first, second) = fixture.with_claude(|| block_on(async { (account.fetch().await, account.fetch().await) }));
@@ -368,7 +426,7 @@ fn a_rate_limited_account_backs_off_without_a_second_request() {
 #[ignore = "integration"]
 #[test]
 fn a_server_error_backs_off_and_one_outage_returns_one_error() {
-  let fixture = Fixture::new(STALE, vec![(503, "{}"), (503, "{}"), (429, "{}"), (503, "{}")], vec![]);
+  let fixture = Fixture::new(STALE, vec![(503, "{}"), (503, "{}"), (429, "{}"), (503, "{}")], StubCli::Refuses);
   let http = fixture.http();
   let work = fixture.account_with("work (default)", Arc::clone(&http));
   let invite = fixture.account_with("invite-1", Arc::clone(&http));
@@ -408,7 +466,7 @@ fn a_server_error_backs_off_and_one_outage_returns_one_error() {
 #[ignore = "integration"]
 #[test]
 fn an_http_error_returns_the_status_error_text() {
-  let fixture = Fixture::new(FRESH, vec![(500, "{}")], vec![]);
+  let fixture = Fixture::new(FRESH, vec![(500, "{}")], StubCli::Refuses);
   let account = fixture.account("work (default)");
 
   let error = fixture.with_claude(|| block_on(account.fetch())).unwrap_err();
@@ -426,7 +484,7 @@ fn an_http_error_returns_the_status_error_text() {
 #[test]
 fn quota_accounts_returns_the_config_derivation_error() {
   let _path_guard: MutexGuard<'_, ()> = PATH_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-  let fixture = Fixture::new(FRESH, vec![], vec![]);
+  let fixture = Fixture::new(FRESH, vec![], StubCli::Refuses);
   let config = fixture.config_with_pool_dir("relative-login");
   let source = ClaudeLogs::new(fixture.host(), Arc::clone(&fixture.state), fixture.http());
   let original_dir = env::current_dir().unwrap();
@@ -440,4 +498,12 @@ fn quota_accounts_returns_the_config_derivation_error() {
 
   drop(restore);
   assert!(error.to_string().contains("reading the working directory"));
+}
+
+/// The credentials a publishing stub writes: a renewed token that lives eight hours from the fixture's start.
+fn renewed_credentials() -> String {
+  format!(
+    r#"{{"claudeAiOauth":{{"accessToken":"tok-new","refreshToken":"ref-new","expiresAt":{},"scopes":["user:inference"]}}}}"#,
+    now_ms() + 28_800_000
+  )
 }

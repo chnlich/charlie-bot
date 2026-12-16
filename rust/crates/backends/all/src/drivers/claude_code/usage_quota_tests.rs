@@ -1,4 +1,5 @@
 use charliebot_services::usage::PANEL_EXPIRED;
+use time::format_description::well_known::Rfc3339;
 
 use super::*;
 use crate::drivers::claude_code::test_support;
@@ -320,4 +321,15 @@ async fn a_token_that_a_peer_already_renewed_is_reused_without_a_refresh_call() 
   let access = account.reauthenticate("stale-token").await.unwrap();
 
   assert_eq!(access, Some("renewed-by-peer".to_string()));
+}
+
+#[test]
+fn retry_after_reads_delta_seconds_and_an_rfc_2822_date() {
+  let now = OffsetDateTime::parse("2026-12-04T10:00:00Z", &Rfc3339).unwrap();
+  assert_eq!(retry_after(Some("120"), now), Some(Duration::from_secs(120)));
+  assert_eq!(retry_after(Some(" 60 "), now), Some(Duration::from_secs(60)));
+  assert_eq!(retry_after(Some("Fri, 04 Dec 2026 10:30:00 GMT"), now), Some(Duration::from_secs(1800)));
+  assert_eq!(retry_after(Some("Fri, 04 Dec 2026 09:00:00 GMT"), now), Some(Duration::ZERO));
+  assert_eq!(retry_after(Some("soon"), now), None);
+  assert_eq!(retry_after(None, now), None);
 }

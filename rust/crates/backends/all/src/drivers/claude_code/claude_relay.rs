@@ -244,13 +244,12 @@ fn timestamp(value: f64) -> UtcDateTime {
   UtcDateTime::parse(&text).expect("RFC3339 timestamp parses")
 }
 
-/// What a short login needs before a keyed round can start on it again. Only a renewal of its token restores its life,
-/// and the server knows no renewal time.
+/// What a short login means for this round. Each short login's token is renewed before a keyed placement, so a login
+/// listed here either has no usable expiry or failed its renewal; the server log names the cause.
 fn token_renewal_clause() -> String {
-  format!(
-    "each short login regains {IMPROVE_TOKEN_MIN_SECONDS} seconds of access-token life only when its token renews, \
-     and no renewal time is known"
-  )
+  "each short login was renewed before this round, and a login listed here has no usable expiry or failed its \
+   renewal (the server log names the cause)"
+    .to_string()
 }
 
 /// The refusal of a keyed round that no login can start on, because access-token life excludes every login of the pool.

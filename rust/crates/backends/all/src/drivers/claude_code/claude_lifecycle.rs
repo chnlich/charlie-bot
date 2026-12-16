@@ -28,6 +28,7 @@ use super::claude_idle_startup;
 use super::claude_idle_worker;
 use super::claude_pool::{self, BoundPool, Exhaustion, PlaceRequest, Placement};
 use super::claude_relay::RelayWatch;
+use super::token_renewal;
 use super::{
   EXCLUDE_DYNAMIC_SECTIONS_FLAG, claude_account_session, claude_accounts, claude_metadata, claude_pinned, claude_relay,
   login_dirs, master_cc_relay, midturn_delivery, out_of_family_served_models,
@@ -293,6 +294,11 @@ impl ClaudeCodeLifecycle {
     let run_key = claude_accounts::run_key(ctx);
     // The launch promotes the pending hold that the session's dispatch wrote under its own key.
     let session_key = session_hold_key(&ctx.session_meta.lock().expect("launch metadata mutex is not poisoned").id);
+    if keyed {
+      token_renewal::renew_for_keyed_placement(ctx.cfg.clone(), now)
+        .await
+        .map_err(|error| refused(error, MemberFailure::Other, None))?;
+    }
     let request = PlaceRequest { pending_hold_key: Some(session_key), ..PlaceRequest::new(&run_key, keyed, now) };
     let placement = match claude_pool::place(&pool, &ctx.cfg, &ctx.option, &request)
       .map_err(|error| refused(error, MemberFailure::Other, None))?

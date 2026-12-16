@@ -36,13 +36,14 @@ use reqwest::header::{AUTHORIZATION, RETRY_AFTER, USER_AGENT};
 use reqwest::{Client, Response, StatusCode};
 use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
+use time::format_description::well_known::Rfc2822;
 use tokio::process::Command;
 use tokio::sync::Notify;
 
 pub use super::claude_accounts::QuotaState;
 use super::claude_accounts::{self, ClaudeAccountState};
 use super::login_dirs::{CREDENTIALS_FILE, ClaudeHost};
-use super::oauth_refresh::{self, Renewal};
+use super::token_renewal::{CliRenewal, Renewal};
 use crate::drivers::claude_code::account_provider::{PROVIDER_ID, account_bucket};
 use crate::drivers::claude_code::usage_outage::UsageOutage;
 use crate::shared::quota::{PanelAccount, QuotaRound};
@@ -51,8 +52,6 @@ use charliebot_core::accounts::ClaudeAccount;
 
 /// The OAuth usage endpoint.
 pub const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
-/// The OAuth token endpoint that renews an access token.
-pub const TOKEN_REFRESH_URL: &str = "https://platform.claude.com/v1/oauth/token";
 
 const ANTHROPIC_BETA: &str = "oauth-2025-04-20";
 /// The User-Agent when the installed CLI's version cannot be probed.
@@ -80,12 +79,12 @@ const LIMIT_GROUP_WINDOW_MINUTES: [(&str, i64); 2] =
 static CLI_VERSION: LazyLock<Regex> =
   LazyLock::new(|| Regex::new(r"\d+\.\d+\.\d+").expect("the version pattern is valid"));
 
-/// The HTTP client and the two endpoints the quota accounts call. Production builds it from the environment and the URL
-/// constants. Tests point the endpoints at a local server.
+/// The HTTP client and the usage endpoint the quota accounts call, and the CLI that renews a login's token. Production
+/// builds it from the environment and the URL constant. Tests point the endpoint at a local server and name a stub CLI.
 pub struct QuotaHttp {
   client: Client,
   usage_url: String,
-  token_url: String,
+  renewal: CliRenewal,
   outage: UsageOutage,
 }
 
@@ -93,11 +92,11 @@ impl QuotaHttp {
   /// The production client: the shared outbound client, configured from the process environment.
   pub fn from_process() -> anyhow::Result<Self> {
     let client = http_client::client(&Settings::from_env())?;
-    Ok(Self::with_endpoints(client, USAGE_URL, TOKEN_REFRESH_URL))
+    Ok(Self::new(client, USAGE_URL, CliRenewal::default()))
   }
 
-  pub fn with_endpoints(client: Client, usage_url: &str, token_url: &str) -> Self {
-    Self { client, usage_url: usage_url.to_string(), token_url: token_url.to_string(), outage: UsageOutage::default() }
+  pub fn new(client: Client, usage_url: &str, renewal: CliRenewal) -> Self {
+    Self { client, usage_url: usage_url.to_string(), renewal, outage: UsageOutage::default() }
   }
 }
 
@@ -280,7 +279,7 @@ impl ClaudeQuotaAccount {
     if response.status() == StatusCode::TOO_MANY_REQUESTS {
       self.set_error("rate limited");
       let header = response.headers().get(RETRY_AFTER).and_then(|value| value.to_str().ok());
-      self.arm_backoff(oauth_refresh::retry_after(header, OffsetDateTime::now_utc()));
+      self.arm_backoff(retry_after(header, OffsetDateTime::now_utc()));
       tracing::warn!(
         target: AGENTS_LOG_TARGET,
         account = %self.label,
@@ -330,11 +329,10 @@ impl ClaudeQuotaAccount {
     if opens { Err(error) } else { Ok(None) }
   }
 
-  /// A usable access token after a 401. The credentials file is shared with the Claude CLI, which rotates the refresh
-  /// token whenever it renews. The login's refresh lock is taken first and the file is read under it, so a token that
-  /// another process already renewed is used before any refresh call.
+  /// A usable access token after a 401. The Claude CLI renews the login's token, because its refresh rotates the refresh
+  /// token in the credentials file that the CLI owns. A token that another process already renewed is used before any
+  /// renewal.
   async fn reauthenticate(&self, failed_token: &str) -> anyhow::Result<Option<String>> {
-    let _refresh = oauth_refresh::lock(&self.credentials_path).await?;
     let Some(credentials) = read_credentials(&self.state.quota, &self.credentials_path)? else {
       self.set_error("credentials not found");
       return Ok(None);
@@ -343,30 +341,24 @@ impl ClaudeQuotaAccount {
       self.set_refresh_failure(None);
       return Ok(Some(credentials.access_token));
     }
-    let Some(refresh_token) = credentials.refresh_token else {
-      tracing::warn!(target: AGENTS_LOG_TARGET, account = %self.label, "ext_usage_no_refresh_token");
-      self.set_error("token refresh failed");
-      return Ok(None);
-    };
-    let user_agent = user_agent(&self.state.quota).await;
-    let renewal = oauth_refresh::renew(
-      &self.http.client,
-      &self.http.token_url,
-      &self.ledger,
-      &self.state.quota.refresh_streak,
-      &self.credentials_path,
-      &refresh_token,
-      &user_agent,
-      UtcDateTime::now(),
-    )
-    .await?;
+    let http = Arc::clone(&self.http);
+    let path = self.credentials_path.clone();
+    let renewal = tokio::task::spawn_blocking(move || http.renewal.renew(&path, UtcDateTime::now()))
+      .await
+      .context("the token renewal task failed")?;
     match renewal {
       Renewal::Renewed(access_token) => {
         self.set_refresh_failure(None);
         Ok(Some(access_token))
       }
       Renewal::Refused(reason) => {
-        self.set_refresh_failure(Some(reason));
+        tracing::warn!(
+          target: AGENTS_LOG_TARGET,
+          account = %self.label,
+          cause = %reason,
+          "ext_usage_token_renewal_failed"
+        );
+        self.set_refresh_failure(Some("login renewal failed".to_string()));
         self.set_error("token refresh failed");
         Ok(None)
       }
@@ -557,10 +549,20 @@ fn abspath(path: &Path) -> anyhow::Result<PathBuf> {
   Ok(normal)
 }
 
-/// The OAuth tokens of a credentials file.
+/// The access token of a credentials file.
 struct Credentials {
   access_token: String,
-  refresh_token: Option<String>,
+}
+
+/// The wait a `Retry-After` header names: delta-seconds, or an HTTP date in its RFC 2822 form, which a date already past
+/// makes zero. `None` when the header is absent or names neither form.
+fn retry_after(value: Option<&str>, now: OffsetDateTime) -> Option<Duration> {
+  let value = value?.trim();
+  if let Ok(seconds) = value.parse::<u64>() {
+    return Some(Duration::from_secs(seconds));
+  }
+  let moment = OffsetDateTime::parse(value, &Rfc2822).ok()?;
+  Some(Duration::try_from(moment - now).unwrap_or_default())
 }
 
 /// The tokens in a credentials file, or `None` after a logged warning when the file is missing or holds no access
@@ -587,16 +589,9 @@ fn read_credentials(quota: &QuotaState, path: &Path) -> anyhow::Result<Option<Cr
       return Ok(None);
     }
   };
-  let refresh_token = match oauth.get("refreshToken") {
-    Some(value) if is_truthy(value) => {
-      Some(value.as_str().with_context(|| format!("{}: refreshToken is not a string", path.display()))?.to_string())
-    }
-    Some(_) | None => None,
-  };
-  // expiresAt is not read here: renewal keys off the server's 401, never a local expiry check. A keyed round's start
-  // reads it in claude_accounts, which decides only whether the login may start.
+  // expiresAt is not read here. A keyed placement reads it in claude_accounts and renews a short login before it starts.
   quota.warned.lock().expect("the warnings are not poisoned").credentials.retain(|(_, known)| known != path);
-  Ok(Some(Credentials { access_token, refresh_token }))
+  Ok(Some(Credentials { access_token }))
 }
 
 /// The error for a non-success status: its class, the code and reason, the URL, and the MDN page for the code.

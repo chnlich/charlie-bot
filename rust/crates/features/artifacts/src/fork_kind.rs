@@ -1,6 +1,6 @@
 //! The `fork-kind` check: each open question of a plan page states the kind of user-only item that keeps it with the
-//! user. Its `div.fork` carries `data-kind`, one of five values. `takeoff`, `user_action`, `review` and `open_cause`
-//! are the four Waiting on you kinds. `precedent` marks a question that the user's earlier choices cannot settle; such
+//! user. Its `div.fork` carries `data-kind`, one of four values. `takeoff`, `user_action` and `review` are the three
+//! Waiting on you kinds. `precedent` marks a question that the user's earlier choices cannot settle; such
 //! a question names the taste rows it cites, as `T<id>` inside the question. The check reads the markup only. Whether
 //! a stated kind is true is for the Taste Check and the delivery gate to judge.
 
@@ -15,8 +15,8 @@ use crate::page_dom::{Element, element_text, find};
 pub(crate) const FORK_KIND: &str = "fork-kind";
 /// The attribute on each open `div.fork` that holds the question's kind.
 const KIND_ATTRIBUTE: &str = "data-kind";
-/// The five kinds, in the order a refusal names them.
-const KINDS: [&str; 5] = ["takeoff", "user_action", "review", "open_cause", "precedent"];
+/// The four kinds, in the order a refusal names them.
+const KINDS: [&str; 4] = ["takeoff", "user_action", "review", "precedent"];
 /// The kind of a question that the user's earlier choices cannot settle, which names its taste rows.
 const PRECEDENT: &str = "precedent";
 
@@ -37,7 +37,7 @@ pub(crate) fn check(nodes: &[Element]) -> Vec<AssertionOutcome> {
 }
 
 /// The problem with the open question at `fork`, which is number `number` on the page, or `None` when its kind is
-/// stated and holds up. Each problem names the question, the attribute and the five kinds.
+/// stated and holds up. Each problem names the question, the attribute and the four kinds.
 fn problem(nodes: &[Element], number: usize, fork: usize) -> Option<String> {
   let question = question_text(nodes, fork);
   let kinds = KINDS.join(", ");
@@ -98,8 +98,8 @@ mod tests {
   }
 
   #[test]
-  fn each_of_the_five_kinds_passes_an_open_question() {
-    for kind in ["takeoff", "user_action", "review", "open_cause"] {
+  fn each_of_the_four_kinds_passes_an_open_question() {
+    for kind in ["takeoff", "user_action", "review"] {
       let source = fork(&format!(" data-kind=\"{kind}\""), "Which one?");
       assert_eq!(outcomes_of(&source), [(true, String::new())], "{kind}");
     }
@@ -108,14 +108,14 @@ mod tests {
   }
 
   #[test]
-  fn a_missing_kind_fails_and_names_the_question_its_number_and_the_five_kinds() {
+  fn a_missing_kind_fails_and_names_the_question_its_number_and_the_four_kinds() {
     let source = format!("{}{}", fork("", "Which one?"), fork(" data-kind=\"review\"", "Which two?"));
     let outcomes = outcomes_of(&source);
     assert_eq!(outcomes.len(), 1);
     assert!(!outcomes[0].0);
     assert_eq!(
       outcomes[0].1,
-      "fork #1 'Which one?' has no data-kind; data-kind takes one of takeoff, user_action, review, open_cause, \
+      "fork #1 'Which one?' has no data-kind; data-kind takes one of takeoff, user_action, review, \
        precedent"
     );
   }
@@ -128,15 +128,21 @@ mod tests {
   }
 
   #[test]
-  fn a_kind_outside_the_five_fails_and_quotes_the_value() {
-    let outcomes = outcomes_of(&fork(" data-kind=\"other\"", "Which one?"));
-    assert_eq!(outcomes.len(), 1);
-    assert!(!outcomes[0].0);
-    assert_eq!(
-      outcomes[0].1,
-      "fork #1 'Which one?' has data-kind 'other'; data-kind takes one of takeoff, user_action, review, open_cause, \
-       precedent"
-    );
+  fn a_kind_outside_the_four_fails_and_quotes_the_value() {
+    // `open_cause` is refused too: a Waiting on you kind that the plan page can no longer state.
+    for kind in ["other", "open_cause"] {
+      let outcomes = outcomes_of(&fork(&format!(" data-kind=\"{kind}\""), "Which one?"));
+      assert_eq!(outcomes.len(), 1, "{kind}");
+      assert!(!outcomes[0].0, "{kind}");
+      assert_eq!(
+        outcomes[0].1,
+        format!(
+          "fork #1 'Which one?' has data-kind '{kind}'; data-kind takes one of takeoff, user_action, review, \
+           precedent"
+        ),
+        "{kind}"
+      );
+    }
   }
 
   #[test]
@@ -244,7 +250,7 @@ mod tests {
     );
     assert!(outcomes[1].detail.starts_with("fork #2 '合并页上的回答，发给谁？' has no data-kind;"), "{outcomes:#?}");
     for outcome in &outcomes {
-      assert!(outcome.detail.ends_with("takes one of takeoff, user_action, review, open_cause, precedent"));
+      assert!(outcome.detail.ends_with("takes one of takeoff, user_action, review, precedent"));
     }
   }
 
@@ -268,7 +274,7 @@ mod tests {
   }
 
   #[test]
-  fn a_kind_outside_the_five_on_the_real_page_fails_only_its_question() {
+  fn a_kind_outside_the_four_on_the_real_page_fails_only_its_question() {
     let page = REAL_PAGE.replacen("<div class=\"fork\">", "<div class=\"fork\" data-kind=\"other\">", 1);
     let outcomes = check(&parse_dom(&page).unwrap());
     assert_eq!(outcomes.len(), 2, "{outcomes:#?}");

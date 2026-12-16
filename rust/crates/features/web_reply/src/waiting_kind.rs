@@ -22,15 +22,13 @@ pub(crate) const TAKEOFF: &str = "takeoff";
 pub(crate) const USER_ACTION: &str = "user_action";
 /// The review of a delivered product.
 pub(crate) const REVIEW: &str = "review";
-/// Whether to pursue an open cause that an investigation stopped at.
-pub(crate) const OPEN_CAUSE: &str = "open_cause";
 /// The judgement of a decision that no user-only kind fits, such as a reversible wording or design choice.
 pub(crate) const OTHER: &str = "other";
 
 /// The user-only kinds, in the order the Status Block lists them.
-const USER_ONLY_KINDS: [&str; 4] = [TAKEOFF, USER_ACTION, REVIEW, OPEN_CAUSE];
+const USER_ONLY_KINDS: [&str; 3] = [TAKEOFF, USER_ACTION, REVIEW];
 /// The kinds a cold read may judge: the user-only kinds and `other`.
-const JUDGED_KINDS: [&str; 5] = [TAKEOFF, USER_ACTION, REVIEW, OPEN_CAUSE, OTHER];
+const JUDGED_KINDS: [&str; 4] = [TAKEOFF, USER_ACTION, REVIEW, OTHER];
 /// The label of the answer line that names the kind a cold read judged.
 const KIND_LABEL: &str = "KIND:";
 /// The record field that holds a cold read's answer.
@@ -56,9 +54,8 @@ pub(crate) fn refuse_non_user_only(items: &[WaitingItem]) -> Result<(), WebReply
     format!(
       "Status set refused; nothing was stored:\n{}\nEach Waiting on you item must have one of these kinds: \
        {TAKEOFF} (the take off of a high-consequence step, or an explicit user approval that a rule requires), \
-       {USER_ACTION} (an action or a fact only the user has), {REVIEW} (the review of a delivered product), \
-       {OPEN_CAUSE} (whether to pursue an open cause). Decide each other item by your Goal, or send it to your parent \
-       node with `charliebot session send`.",
+       {USER_ACTION} (an action or a fact only the user has), {REVIEW} (the review of a delivered product). Decide \
+       each other item by your Goal, or send it to your parent node with `charliebot session send`.",
       refusals.join("\n")
     ),
   ))
@@ -84,8 +81,8 @@ pub(crate) fn judged_kind(answer: &str) -> Option<&'static str> {
 /// the colon, in ASCII and full width.
 const KIND_SEPARATORS: [char; 5] = ['—', '–', '-', ':', '：'];
 
-/// The judged kind that a kind line's text names: `takeoff`, `user_action`, `review`, `open_cause` or `other`, with the
-/// code ticks around it. The kind word must end the text, or be followed by whitespace, a separator of `KIND_SEPARATORS`
+/// The judged kind that a kind line's text names: `takeoff`, `user_action`, `review` or `other`, with the code ticks
+/// around it. The kind word must end the text, or be followed by whitespace, a separator of `KIND_SEPARATORS`
 /// or a code tick; the free text after it gives the reason and does not change the kind. `None` for any other text.
 pub(crate) fn judged_kind_of_text(text: &str) -> Option<&'static str> {
   let text = text.trim().trim_start_matches('`');
@@ -201,6 +198,8 @@ mod tests {
     assert_eq!(judged_kind("KIND: banana — reason"), None, "a word outside the judged kinds, with a reason");
     assert_eq!(judged_kind("KIND: others"), None, "a word that only starts with a kind is not that kind");
     assert_eq!(judged_kind("KIND: takeoffs — reason"), None, "a longer word that starts with a kind");
+    assert_eq!(judged_kind("KIND: open_cause"), None, "open_cause is no longer a judged kind");
+    assert_eq!(judged_kind("KIND: open_cause — reason"), None, "a removed kind with a reason");
   }
 
   #[test]

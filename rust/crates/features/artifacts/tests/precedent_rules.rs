@@ -152,7 +152,7 @@ fn the_keep_with_the_user_list_holds_its_three_kinds() {
   assert_eq!(items.len(), 3, "the list keeps three kinds, found: {items:#?}");
   let kinds: [&[&str]; 3] = [
     &["high-consequence step above", "resident memory assigns to the user", "explicit approval that a rule requires"],
-    &["only the user has", "the review of a delivered product", "whether to pursue an open cause", "Waiting on you"],
+    &["only the user has", "the review of a delivered product", "Waiting on you"],
     &[
       "matching active rows or earlier answers disagree",
       "the recommended option departs from a matching row or earlier answer",

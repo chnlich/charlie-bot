@@ -37,8 +37,8 @@ Web replies show in the For-you view; the session status is the Status Block of 
 
 - Write the answer reply as the answer, conclusion first, under 500 characters; a markdown link counts as its label.
 - Write the session status in the chat's language.
-- When an investigation stops at an open cause, say so, make "whether to pursue it" a Waiting on you item, and offer "wait and
-  watch" only with a trigger or alert on the cause.
+- When an investigation stops at an open cause, say so and continue the investigation; when the cause is a bug, fix it.
+  Wait for the cause to recur only with a trigger or alert on it.
 - Put an optional review, and a default that proceeds without a reply, in the web reply.
 - When a resident memory entry records the user's personal message style, apply it to short messages sent directly to the user:
   web replies, session status text, and thread replies that meet the personal-style audience condition of

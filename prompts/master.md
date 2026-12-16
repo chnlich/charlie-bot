@@ -74,8 +74,7 @@ The status, read on return to a session, has four fields:
 - **Remaining**: the open milestones to the Goal that this session or its workers own, in order.
 - **Now**: the agent-side state of the next milestone and what it waits on; it names nothing the user must do.
 - **Waiting on you**: each user-only item the next milestone waits on, or "nothing". Its kind: `takeoff` (a take off, or an
-  approval a rule requires), `user_action` (an action or fact only the user has), `review` (a delivered product), or
-  `open_cause` (whether to pursue an open cause).
+  approval a rule requires), `user_action` (an action or fact only the user has), or `review` (a delivered product).
 
 - Approver is the user: list the item in the session that owns it.
 - Approver is your parent node: keep the list empty and send blockers and approval requests with `charliebot session send`.
@@ -199,8 +198,7 @@ in one concise line in the reader's own everyday words and not a fixed reply phr
 When any of these holds, keep the question with the user:
 - it involves a high-consequence step above, a decision that resident memory assigns to the user, or another explicit
   approval that a rule requires;
-- it asks for an action or a fact that only the user has, the review of a delivered product, or whether to pursue an open
-  cause that an investigation stopped at (`Waiting on you` above);
+- it asks for an action or a fact that only the user has, or the review of a delivered product (`Waiting on you` above);
 - matching active rows or earlier answers disagree, the recommended option departs from a matching row or earlier answer,
   no reversible non-waiting option exists for a `This should not be a question` entry, or a matching row outside such an
   entry chose to wait for the user.

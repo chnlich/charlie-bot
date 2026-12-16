@@ -95,10 +95,11 @@ Applies to all writing, in Chinese or English, in the spirit of ASD-STE100 (Simp
 
 ## Naming
 
-Name each plan, phase, task, and report by its content. In text for the user, each identifier (session id, commit, run, job,
-event, version or build string) stands beside a readable name and keeps its link. A session keeps the form
-`[<readable alias> · <first 8 characters>](<CharlieBot URL>/?session=<full session id>)`, with the CharlieBot URL from host
-memory.
+Name each plan, phase, task, and report by its content. In text for the user, each item (a session, run, job, event, commit,
+version or build) is written by its content or readable name. Its identifier (session id, commit, run, job, event, version
+or build string) goes into the link target that opens the item, or into a folded block at the page end, so the body text
+shows no identifier and every identifier stays one click away. A session's link has the form
+`[<readable name>](<CharlieBot URL>/?session=<full session id>)`, with the CharlieBot URL from host memory.
 
 A shorthand is a short name that stands for a longer record or thing. It takes one of three forms:
 - a taste row id, `T<id>`;

@@ -380,14 +380,14 @@ mod tests {
 
   #[test]
   fn a_now_answer_with_a_none_reason_in_each_language_and_mark_counts_no_finding() {
-    let english = "(1) none — the Now text names no user action.\n(2) none, the child is not named.\n(3) None. Each \
-                   sentence reads as agent-side work.";
+    let english = "(1) none — the Now text names no user action.\n(2) none.\n(3) none, the child is not named.\n(4) None. \
+                   Each sentence reads as agent-side work.";
     assert!(findings(english, NOW_QUESTION_COUNT).unwrap().is_empty());
 
-    let chinese = "（1）无，Now 没有让用户去做的事。\n（2）没有（每句都是本线的工作）\n（3）无。";
+    let chinese = "（1）无，Now 没有让用户去做的事。\n（2）无。\n（3）没有（每句都是本线的工作）\n（4）无。";
     assert!(findings(chinese, NOW_QUESTION_COUNT).unwrap().is_empty());
 
-    let mixed = "(1) none\u{3000}— the status names no user action.\n(2) 无；none.\n(3) none, 无。";
+    let mixed = "(1) none\u{3000}— the status names no user action.\n(2) 无；none.\n(3) none.\n(4) none, 无。";
     assert!(findings(mixed, NOW_QUESTION_COUNT).unwrap().is_empty());
   }
 
@@ -447,9 +447,17 @@ mod tests {
       assert!(parse_questions(answer, 1).unwrap()[0].is_empty(), "{answer}");
     }
     assert_eq!(
-      parse_questions("**(1)** \"Please approve the change.\"\n**(2)** none.\n**(3)** none.", NOW_QUESTION_COUNT)
-        .unwrap(),
-      vec![vec!["\"Please approve the change.\"".to_string()], Vec::<String>::new(), Vec::<String>::new()]
+      parse_questions(
+        "**(1)** \"Please approve the change.\"\n**(2)** none.\n**(3)** none.\n**(4)** none.",
+        NOW_QUESTION_COUNT
+      )
+      .unwrap(),
+      vec![
+        vec!["\"Please approve the change.\"".to_string()],
+        Vec::<String>::new(),
+        Vec::<String>::new(),
+        Vec::<String>::new(),
+      ]
     );
   }
 
@@ -533,33 +541,35 @@ mod tests {
 
   #[test]
   fn now_answer_keeps_the_findings_question_and_the_claim_question_apart() {
-    let answer = "(1) \"Please approve the change.\"\n(2) \"The worker reports back here.\"\n(3) none.";
+    let answer = "(1) \"Please approve the change.\"\n(2) none.\n(3) \"The worker reports back here.\"\n(4) none.";
     assert_eq!(
       parse_questions(answer, NOW_QUESTION_COUNT).unwrap(),
       vec![
         vec!["\"Please approve the change.\"".to_string()],
+        Vec::new(),
         vec!["\"The worker reports back here.\"".to_string()],
         Vec::new(),
       ]
     );
     assert_eq!(
-      parse_questions("(1) none.\n(2) none.\n(3) none.", NOW_QUESTION_COUNT).unwrap(),
-      vec![Vec::<String>::new(), Vec::new(), Vec::new()]
+      parse_questions("(1) none.\n(2) none.\n(3) none.\n(4) none.", NOW_QUESTION_COUNT).unwrap(),
+      vec![Vec::<String>::new(), Vec::new(), Vec::new(), Vec::new()]
     );
   }
 
   #[test]
-  fn now_answer_takes_a_rule_wording_sentence_as_the_third_question() {
-    let answer = "(1) none.\n(2) none.\n(3) \"You approved in advance; to withdraw, reply 'not e2e'.\"";
+  fn now_answer_takes_a_rule_wording_sentence_as_the_fourth_question() {
+    let answer = "(1) none.\n(2) none.\n(3) none.\n(4) \"You approved in advance; to withdraw, reply 'not e2e'.\"";
     assert_eq!(
       parse_questions(answer, NOW_QUESTION_COUNT).unwrap(),
       vec![
         Vec::<String>::new(),
         Vec::new(),
+        Vec::new(),
         vec!["\"You approved in advance; to withdraw, reply 'not e2e'.\"".to_string()],
       ]
     );
-    assert!(parse_questions("(1) none.\n(2) none.", NOW_QUESTION_COUNT).is_err());
+    assert!(parse_questions("(1) none.\n(2) none.\n(3) none.", NOW_QUESTION_COUNT).is_err());
   }
 
   #[test]
@@ -575,7 +585,7 @@ mod tests {
       "\n",
       r#"(1) "fpt-k8s 的新版安装和 PodMonitor 同步等上手试跑结束后我发 resume" waits on the user's hands-on "#,
       r#"trial run to finish before the agent sends resume."#,
-      "\n(2) none.\n(3) none.",
+      "\n(2) none.\n(3) none.\n(4) none.",
     );
     assert_eq!(
       parse_questions(n346, NOW_QUESTION_COUNT).unwrap()[0],
@@ -595,7 +605,7 @@ mod tests {
       "\n",
       r#"(1) "接口计划 v3 已备（新增 sudo 取舍）" (the sudo trade-off in the interface plan "#,
       r#"may need the user's choice)."#,
-      "\n(2) none.\n(3) none.",
+      "\n(2) none.\n(3) none.\n(4) none.",
     );
     assert_eq!(
       parse_questions(l0276, NOW_QUESTION_COUNT).unwrap()[0],
@@ -613,16 +623,18 @@ mod tests {
   #[test]
   fn now_answer_refuses_a_repeated_question_whose_lines_conflict() {
     for answer in ["(1) none\n(1) \"Please approve the change.\"", "(1) \"Please approve the change.\"\n(1) none"] {
-      let response = format!("{answer}\n(2) none.\n(3) none.");
+      let response = format!("{answer}\n(2) none.\n(3) none.\n(4) none.");
       let error = parse_questions(&response, NOW_QUESTION_COUNT).unwrap_err().to_string();
       assert!(error.contains("conflicts on question 1"), "{error}");
       assert!(error.contains(&response), "{error}");
     }
     let claim = "(2) none\n(2) \"The worker reports back here.\"";
-    let response = format!("(1) none.\n{claim}\n(3) none.");
+    let response = format!("(1) none.\n{claim}\n(3) none.\n(4) none.");
     let error = parse_questions(&response, NOW_QUESTION_COUNT).unwrap_err().to_string();
     assert!(error.contains("conflicts on question 2"), "{error}");
-    assert!(parse_questions("(1) none\n(1) none\n(2) none\n(3) none", NOW_QUESTION_COUNT).unwrap()[0].is_empty());
+    assert!(
+      parse_questions("(1) none\n(1) none\n(2) none\n(3) none\n(4) none", NOW_QUESTION_COUNT).unwrap()[0].is_empty()
+    );
   }
 
   #[test]

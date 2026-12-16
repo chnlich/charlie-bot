@@ -41,7 +41,9 @@ use charliebot_store::write_faults::{self, Hit};
 use charliebot_store::{ChatEvent, CreateTask, PatchTask, TaskCaller};
 use charliebot_tasks::prompts::{HANDOFF_NOTE_FILENAME, LAUNCH_TEXT_FILENAME, SNAPSHOT_FILENAME};
 
-use charliebot_tasks::{cold_read, cold_read_shorthand, completion, handoff, routes, spawner_backends, task_sessions};
+use charliebot_tasks::{
+  cold_read, cold_read_shorthand, completion, handoff, reader_vocabulary, routes, spawner_backends, task_sessions,
+};
 use process_guard::ProcessGroupGuard;
 use recovery_support::{
   BACKEND_ID, BACKEND_TYPE, ROTATION_POOL_ID, Scripts, Stack, TOKEN_FIELD, cold_read_body, init_repo_with_origin,
@@ -3900,7 +3902,8 @@ async fn cold_read_run_instructions_hold_only_the_system_prompt_and_the_input_is
   let page_text = std::fs::read_to_string(&page)?;
   // The stack's taste hooks judge no library id, so the page's SHORTHAND RULE block names none in its CHECKED line.
   let rule = cold_read_shorthand::rule_block(repo_checkout()?, &std::collections::BTreeSet::new())?;
-  assert_eq!(launch_text, cold_read::probe_input(&page_text, &rule, &questions, "where are we?").unwrap());
+  let vocabulary = reader_vocabulary::load(repo_checkout()?, None, &[])?.opening_block;
+  assert_eq!(launch_text, cold_read::probe_input(&page_text, &vocabulary, &rule, &questions, "where are we?").unwrap());
   // The completed read is recorded as one page read in the manager's session, with the codes its CODES line lists.
   let page_reads: Vec<Value> = stack
     .store()

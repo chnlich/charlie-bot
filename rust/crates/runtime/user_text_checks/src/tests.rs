@@ -121,6 +121,43 @@ fn session_ids_skip_links_urls_paths_and_long_code_but_check_bare_code() {
 }
 
 #[test]
+fn a_session_id_in_a_link_target_or_a_closed_fold_passes_and_an_open_body_id_fails() {
+  let (home, _) = loaded_checks("");
+  let id = Uuid::new_v4().to_string();
+  add_session(&home, &id);
+  let checks = UserTextChecks::new(&UserTextChecksConfig::default(), home.path()).unwrap();
+  let short = &id[..8];
+  let target_only =
+    format!(r#"<p>Done, see <a href="https://example.invalid/?session={id}">the review</a>.</p>"#);
+  let folded_end =
+    format!("<p>Done.</p><details><summary>Sources</summary><p>Session {short}</p></details>");
+  let open_end =
+    format!("<p>Done.</p><details open><summary>Sources</summary><p>Session {short}</p></details>");
+
+  assert_eq!(count_named(&checks.check_page(&target_only).unwrap(), SESSION_LINKED), 0);
+  assert_eq!(count_named(&checks.check_page(&folded_end).unwrap(), SESSION_LINKED), 0);
+  assert_eq!(count_named(&checks.check_page(&open_end).unwrap(), SESSION_LINKED), 1);
+}
+
+#[test]
+fn an_internal_id_in_a_link_target_or_a_closed_fold_needs_no_linear_id() {
+  let (home, checks) = loaded_checks("user_text_checks:\n  internal_id_patterns: ['zz\\d{3}']\n");
+  let folded_end = "<p>Done.</p><details><summary>Sources</summary><p>zz123</p></details>";
+  let open_end = "<p>Done.</p><details open><summary>Sources</summary><p>zz123</p></details>";
+
+  assert_eq!(count_named(&checks.check_page(folded_end).unwrap(), TRACKER_ID_NEARBY), 0);
+  assert_eq!(count_named(&checks.check_page(open_end).unwrap(), TRACKER_ID_NEARBY), 1);
+  assert_eq!(
+    count_named(
+      &violations(&checks, &home, "the run is [the run](https://example.invalid/run/zz123)"),
+      TRACKER_ID_NEARBY
+    ),
+    0
+  );
+  assert_eq!(count_named(&violations(&checks, &home, "the run is zz123"), TRACKER_ID_NEARBY), 1);
+}
+
+#[test]
 fn session_ids_in_pre_and_exact_page_code_follow_the_exemptions() {
   let (home, _) = loaded_checks("");
   let id = Uuid::new_v4().to_string();
@@ -337,4 +374,15 @@ fn rule_defined_agent_terms_in_reply_are_flagged() {
 
   let fenced = "```\n读回\n```";
   assert_eq!(count_named(&violations(&checks, &home, fenced), VOCABULARY_RULE_TERM), 0);
+}
+
+#[test]
+fn known_terms_and_ordinary_english_agent_terms_pass_but_the_fixed_rule_term_is_refused() {
+  let (home, checks) = loaded_checks("");
+  let known = "我们用 take off 起飞，2-node 和 KL divergence，线上 online 没有问题。";
+  assert_eq!(count_named(&violations(&checks, &home, known), VOCABULARY_RULE_TERM), 0);
+  let rule_term = "Waiting on you, not an online line.";
+  let findings = violations(&checks, &home, rule_term);
+  assert_eq!(count_named(&findings, VOCABULARY_RULE_TERM), 1);
+  assert_eq!(findings[0].snippet, "Waiting on you");
 }

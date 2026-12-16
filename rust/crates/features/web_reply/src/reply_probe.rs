@@ -44,7 +44,8 @@ pub(crate) fn model_findings(
   let (answer_question, undo_question) = cold_read::load_reply_tail_questions(&host.repo_root).map_err(exit_error)?;
   let questions = cold_read::reply_probe_questions(&questions, &answer_question, &undo_question, asks_answer);
   let numbers = cold_read::reply_probe_numbers(asks_answer);
-  let vocabulary = reader_vocabulary::load(&host.repo_root, host.cfg.ui.user_name.as_deref()).map_err(exit_error)?;
+  let vocabulary = reader_vocabulary::load(&host.repo_root, host.cfg.ui.user_name.as_deref(), &host.cfg.ui.known_terms)
+    .map_err(exit_error)?;
   let boundaries = cold_read_boundaries::action_boundaries_block(&host.repo_root).map_err(exit_error)?;
   let turn = cold_read::ReplyTurn {
     turn_text,

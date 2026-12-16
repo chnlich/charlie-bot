@@ -16,10 +16,6 @@ use serde_json::Value;
 
 use crate::cold_read;
 
-/// The hint that each hold prints, so the writing agent glosses shorthand at first use from then on.
-pub const HINT: &str = "From now on, gloss each shorthand at its first occurrence in every reply, every page and every \
-  Waiting on you item you write, as Naming in `prompts/master.md` states.";
-
 /// The header that the probe input puts above the rule.
 pub const BLOCK_HEADER: &str = "SHORTHAND RULE";
 /// The label of the line that names the library ids the code judged.
@@ -151,11 +147,6 @@ fn is_punctuation(c: char) -> bool {
 
 /// The quote marks that may wrap a listed term, ASCII and CJK.
 const QUOTE_MARKS: [char; 11] = ['"', '\'', '`', '“', '”', '‘', '’', '「', '」', '『', '』'];
-
-/// The finding that a listed code makes: the code stands without a gloss or a readable name.
-pub fn finding_of(code: &str) -> String {
-  format!("{code} stands without a gloss or a readable name")
-}
 
 /// The library ids that `texts` cite, the `CHECKED` line's ids, judged through the registry's taste hooks.
 pub fn checked_ids(registry: &RuntimeHooks, home: &Path, texts: &[&str]) -> anyhow::Result<BTreeSet<String>> {

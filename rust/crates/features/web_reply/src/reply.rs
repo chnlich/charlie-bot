@@ -19,7 +19,7 @@ use charliebot_store::for_you;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
 use charliebot_store::reply_order;
 use charliebot_store::{SESSION_NOT_FOUND_DETAIL, SharedChatEvent, Store};
-use charliebot_tasks::{cold_read, cold_read_shorthand};
+use charliebot_tasks::{cold_read, cold_read_advice, cold_read_shorthand};
 use charliebot_user_text_checks::{self as user_text_checks, UserTextChecks, UserTextChecksConfig};
 use regex::{Captures, Regex};
 use serde_json::{Value, json};
@@ -197,6 +197,11 @@ pub fn reply_sha256(text: &str) -> String {
   charliebot_core::text_repr::sha256_bytes_hex(text.as_bytes())
 }
 
+/// The finding that a reply's listed agent-work term makes: the term stays out of text for the user, whatever its gloss.
+fn agent_work_finding(term: &str) -> String {
+  cold_read_advice::with_advice(&format!("rule-defined agent-work term '{term}'"), cold_read_advice::AGENT_WORK_ADVICE)
+}
+
 /// Return whether `text` has no matching cold-read check in the session yet, running code assertions if unread.
 pub async fn unread_reply(
   features: &FeatureContext,
@@ -233,7 +238,7 @@ pub async fn unread_reply(
     .into_iter()
     .map(|v| match v.check {
       user_text_checks::COMMIT_NAMED => format!("bare commit hash {} stands without a readable name", v.snippet),
-      user_text_checks::VOCABULARY_RULE_TERM => format!("rule-defined agent-work term '{}'", v.snippet),
+      user_text_checks::VOCABULARY_RULE_TERM => agent_work_finding(&v.snippet),
       _ => format!("{}: {}", v.check, v.snippet),
     })
     .collect();
@@ -322,7 +327,7 @@ pub async fn post_web_reply_with_identity(
     for v in &violations {
       let code_finding = match v.check {
         user_text_checks::COMMIT_NAMED => format!("bare commit hash {} stands without a readable name", v.snippet),
-        user_text_checks::VOCABULARY_RULE_TERM => format!("rule-defined agent-work term '{}'", v.snippet),
+        user_text_checks::VOCABULARY_RULE_TERM => agent_work_finding(&v.snippet),
         _ => format!("{}: {}", v.check, v.snippet),
       };
       if !findings.contains(&code_finding) {
@@ -729,7 +734,7 @@ mod tests {
       "The run is zz123.",
       "tracker-id-nearby",
       "zz123",
-      "write the Linear id right next to the internal id",
+      "or write the Linear id right next to it",
     )
     .await;
   }
@@ -740,7 +745,7 @@ mod tests {
     let sid = home.manager("session", None).await;
     let text = format!("The session is {sid}.");
 
-    assert_user_text_refusal(&home, &sid, &text, "session-linked", &sid, "write the id as").await;
+    assert_user_text_refusal(&home, &sid, &text, "session-linked", &sid, "name the session by its readable name").await;
   }
 
   #[tokio::test]

@@ -4,11 +4,11 @@ use super::failover::*;
 use super::model::*;
 use super::support::*;
 use crate::cold_read::{self};
-use crate::cold_read_shorthand;
 use crate::prompts::{self};
 use crate::review;
 use crate::review_text;
 use crate::task_input_prompt::compose_input_prompt;
+use crate::{cold_read_shorthand, reader_vocabulary};
 use anyhow::{Context, anyhow};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::fsutil;
@@ -261,7 +261,8 @@ impl TaskExecutionAdapter {
     let config = self.features.config.get()?;
     let rule =
       cold_read_shorthand::page_rule(&self.features.hooks, &config.charliebot_home, checkout.path(), &page_text)?;
-    cold_read::probe_input(&page_text, &rule, &questions, &cold.trigger)
+    let vocabulary = reader_vocabulary::probe_block(checkout.path(), &config.ui)?;
+    cold_read::probe_input(&page_text, &vocabulary, &rule, &questions, &cold.trigger)
   }
 
   pub(super) fn build_step_context(

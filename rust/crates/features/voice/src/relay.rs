@@ -659,7 +659,7 @@ mod tests {
         pools: Vec::new(),
         calls: charliebot_core::config::CallsConfig::default(),
       },
-      ui: UiConfig { home_services: Vec::new(), user_name: None },
+      ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },
       telegram: TelegramConfig { chat_id: None },
       remote_run: RemoteRunConfig::default(),
       github: GithubConfig::default(),

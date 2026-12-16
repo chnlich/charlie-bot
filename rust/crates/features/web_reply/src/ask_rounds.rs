@@ -12,7 +12,7 @@ use anyhow::Context;
 use charliebot_core::event_types::{self, COLD_READ_CHECK, USER};
 use charliebot_services::FeatureContext;
 use charliebot_store::CompactValue;
-use charliebot_tasks::{cold_read, cold_read_shorthand};
+use charliebot_tasks::{cold_read, cold_read_advice, cold_read_shorthand};
 use serde_json::Value;
 
 use crate::cold_read_record;
@@ -79,7 +79,7 @@ pub(crate) fn holds(item: &Value, answer: &str, known: &[String]) -> anyhow::Res
   Ok(
     cold_read_shorthand::unknown_codes_of(answer, known)?
       .iter()
-      .map(|code| format!("FAIL Waiting on you ({text}): {}", cold_read_shorthand::finding_of(code)))
+      .map(|code| format!("FAIL Waiting on you ({text}): {}", cold_read_advice::finding_of(code)))
       .collect(),
   )
 }
@@ -91,7 +91,7 @@ pub(crate) fn recorded_findings(name: &str, answer: &str, known: &[String]) -> a
     return Ok(None);
   }
   let codes = cold_read_shorthand::unknown_codes_of(answer, known)?;
-  Ok(Some(codes.iter().map(|code| cold_read_shorthand::finding_of(code)).collect()))
+  Ok(Some(codes.iter().map(|code| cold_read_advice::finding_of(code)).collect()))
 }
 
 /// Whether the item with the digest `digest` and the link `link` needs a cold read now.

@@ -21,7 +21,7 @@ use std::time::SystemTime;
 
 use anyhow::Context;
 use charliebot_core::release_start::release_started_at;
-use charliebot_tasks::cold_read_shorthand::HINT;
+use charliebot_tasks::cold_read_advice::GLOSS_HINT;
 use time::OffsetDateTime;
 use time::UtcOffset;
 use time::format_description::well_known::Rfc3339;
@@ -224,7 +224,7 @@ fn number(text: &str, span: (usize, usize)) -> Option<u32> {
 
 /// The refusal that names every finding and ends with the closing sentence, or `None` when there is no finding.
 fn refusal(findings: Vec<String>) -> Option<String> {
-  (!findings.is_empty()).then(|| format!("{}. {HINT}", findings.join("; ")))
+  (!findings.is_empty()).then(|| format!("{}. {GLOSS_HINT}", findings.join("; ")))
 }
 
 #[cfg(test)]
@@ -322,7 +322,7 @@ mod tests {
   fn a_refusal_names_each_finding_and_ends_with_the_closing_sentence() {
     let refused = refusal(findings("T978（10-18：中英混写要打回）")).unwrap();
 
-    assert_eq!(refused, format!("shorthand-glossed: T978 gloss lacks its UTC date 10-19. {HINT}"));
+    assert_eq!(refused, format!("shorthand-glossed: T978 gloss lacks its UTC date 10-19. {GLOSS_HINT}"));
     assert_eq!(refusal(Vec::new()), None);
   }
 

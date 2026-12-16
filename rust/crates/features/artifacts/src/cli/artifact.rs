@@ -27,8 +27,8 @@ use charliebot_store::metadata::{
 };
 use charliebot_tasks::cold_read;
 use charliebot_tasks::cold_read_reread;
-use charliebot_tasks::cold_read_shorthand;
 use charliebot_tasks::routes as task_routes;
+use charliebot_tasks::{cold_read_shorthand, reader_vocabulary};
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use serde_json::{Value, json};
 
@@ -434,13 +434,19 @@ fn run_probe(
     String::from_utf8(page_bytes).map_err(|error| CliExit::error(format!("the artifact is not UTF-8: {error}")))?;
   let rule = cold_read_shorthand::page_rule(&host.registry, &host.cfg.charliebot_home, &host.repo_root, &page_text)
     .map_err(|error| CliExit::error(format!("{error:#}")))?;
-  let prompt = cold_read::probe_input(&page_text, &rule, &questions, trigger)
+  let vocabulary = reader_vocabulary::probe_block(&host.repo_root, &host.cfg.ui)
+    .map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let prompt = cold_read::probe_input(&page_text, &vocabulary, &rule, &questions, trigger)
     .map_err(|error| CliExit::error(format!("{error:#}")))?;
   let probe = runtime
     .block_on(cold_read::run_probe_within(host, &prompt, &system_prompt, budget))
     .map_err(|error| CliExit::error(format!("{error:#}")))?;
   Ok(ProbeResult { attempts: probe.attempts, backend_id: probe.backend_id, answer: probe.answer, page_sha256 })
 }
+
+#[cfg(test)]
+#[path = "artifact_check_tests.rs"]
+mod artifact_check_tests;
 
 #[cfg(test)]
 mod tests {
@@ -549,11 +555,11 @@ mod tests {
   }
 
   /// The judge of a check that must make no judge call.
-  fn no_judge(_block: &str) -> anyhow::Result<String> {
+  pub(super) fn no_judge(_block: &str) -> anyhow::Result<String> {
     panic!("the check made a judge call it must not make")
   }
 
-  fn test_host(home: &Path, repo_root: &Path) -> CliHost {
+  pub(super) fn test_host(home: &Path, repo_root: &Path) -> CliHost {
     let mut registry = RuntimeHooks::new();
     registry.install_package("features.user_text_checks", charliebot_user_text_checks::register).unwrap();
     registry.install_package("tests.taste", register_recording_taste).unwrap();
@@ -652,7 +658,7 @@ mod tests {
       .expect("the CLI prints the tracker-id failure");
     assert!(line.contains(r#"snippet "zz123""#), "{line}");
     assert!(line.contains(r#"block "The internal id is zz123.""#), "{line}");
-    assert!(line.contains("write the Linear id right next to the internal id"), "{line}");
+    assert!(line.contains("or write the Linear id right next to it"), "{line}");
   }
 
   #[test]

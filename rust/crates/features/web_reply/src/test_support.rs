@@ -336,6 +336,11 @@ impl Home {
     let dir = tempfile::tempdir().expect("temporary directory exists");
     fs::write(dir.path().join("config.yaml"), test_home::config_with_workspace(dir.path(), config_yaml))
       .expect("the synthetic config writes");
+    // The reply's reader vocabulary reads the Vocabulary section of this repo guide, so the home holds the real one.
+    let guide = dir.path().join("skills/writing-style/genres/explaining.md");
+    fs::create_dir_all(guide.parent().expect("the guide has a directory")).expect("the genres directory exists");
+    fs::write(guide, include_str!("../../../../../skills/writing-style/genres/explaining.md"))
+      .expect("the synthetic repo guide writes");
     if matches!(packages, PackageSet::Full) {
       fs::write(dir.path().join(CREDENTIALS_FILENAME), "charliebot:\n  access_key: synthetic-access-key\n")
         .expect("the synthetic access key writes");

@@ -52,6 +52,12 @@ impl Server {
       format!("charliebot:\n  access_key: {ACCESS_KEY}\n"),
     )
     .expect("the synthetic access key writes");
+    // The reply's reader vocabulary reads the Vocabulary section of the repo guide, which is this home here.
+    let guide = home.path().join("skills/writing-style/genres/explaining.md");
+    fs::create_dir_all(guide.parent().expect("the guide has a directory"))
+      .expect("the genres directory exists");
+    fs::write(guide, include_str!("../../../../../skills/writing-style/genres/explaining.md"))
+      .expect("the synthetic repo guide writes");
     let taste = home.path().join("taste");
     fs::create_dir_all(&taste).expect("the taste directory is created");
     let rows: String =

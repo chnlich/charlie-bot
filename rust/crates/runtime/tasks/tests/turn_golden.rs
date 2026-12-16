@@ -471,7 +471,7 @@ fn config(home: &Path, option: Option<BackendOption>) -> CharlieBotConfig {
       pools: charliebot_tasks::test_support::recovery_support::rotation_pools(pool.clone()).0,
       calls: charliebot_tasks::test_support::recovery_support::rotation_pools(pool).1,
     },
-    ui: UiConfig { home_services: Vec::new(), user_name: None },
+    ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },
     telegram: TelegramConfig { chat_id: None },
     remote_run: charliebot_core::config::RemoteRunConfig::default(),
     github: Default::default(),

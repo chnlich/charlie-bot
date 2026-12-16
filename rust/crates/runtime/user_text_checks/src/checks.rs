@@ -16,7 +16,9 @@ use crate::markup::{
   fenced_code_ranges, inline_code_spans, markdown_links, session_target_matches,
 };
 use crate::page::PageScan;
-use crate::text::{display_block, is_inside, is_url_or_path, line_for_span, within_linear_window};
+use crate::text::{
+  display_block, is_inside, is_url_or_path, line_blocks, line_for_span, within_linear_window,
+};
 
 const LINEAR_ID_PATTERN: &str = r"[A-Z]{2,}-\d+";
 const SESSION_ID_PATTERN: &str = concat!(
@@ -42,18 +44,33 @@ struct SessionMatch {
 }
 
 impl UserTextChecks {
+  /// The reply's internal ids that have no Linear id within the window. A link target is not body text, so an internal id
+  /// in a target needs no Linear id beside it.
+  pub(crate) fn reply_tracker_violations(&self, text: &str) -> anyhow::Result<Vec<TextViolation>> {
+    let targets: Vec<Range<usize>> =
+      markdown_links(text)?.into_iter().map(|link| link.target).collect();
+    self.tracker_violations(line_blocks(text), &targets)
+  }
+
+  /// The internal ids of `blocks` that have no Linear id within the window. A block is `(offset, text)`, its byte offset
+  /// in the reply or its index in a page; an internal id inside one of `excluded` (a reply's link targets) is not body text.
   pub(crate) fn tracker_violations<'a>(
     &self,
     blocks: impl IntoIterator<Item = (usize, &'a str)>,
+    excluded: &[Range<usize>],
   ) -> anyhow::Result<Vec<TextViolation>> {
     let mut violations = Vec::new();
-    for (_, block) in blocks {
+    for (offset, block) in blocks {
       let mut linear = Vec::new();
       for found in LINEAR_ID_RE.find_iter(block) {
         linear.push(found?.range());
       }
       let internal = self.internal_matches(block)?;
       for (range, snippet) in internal {
+        let in_text = offset + range.start..offset + range.end;
+        if is_inside(excluded, &in_text) {
+          continue;
+        }
         if !linear.iter().any(|linear| within_linear_window(block, &range, linear)) {
           violations.push(TextViolation::new(
             TRACKER_ID_NEARBY,
@@ -279,6 +296,7 @@ impl UserTextChecks {
     Ok(violations)
   }
 
+  /// The fixed rule terms that stand in the reply outside fenced code.
   pub(crate) fn reply_vocabulary_violations(
     &self,
     text: &str,

@@ -156,7 +156,7 @@ fn test_config(home: &Path, options: Vec<BackendOption>, calls: CallsConfig) -> 
       scratch_dir: home.join("scripts").display().to_string(),
     },
     backends: BackendsConfig { routing: None, options, pools: Vec::new(), calls },
-    ui: UiConfig { home_services: Vec::new(), user_name: None },
+    ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },
     telegram: TelegramConfig { chat_id: None },
     remote_run: charliebot_core::config::RemoteRunConfig::default(),
     github: Default::default(),

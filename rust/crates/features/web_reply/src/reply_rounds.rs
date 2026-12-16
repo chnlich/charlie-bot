@@ -11,7 +11,7 @@ use charliebot_core::event_types::{COLD_READ_CHECK, RUN_ID, WEB_ASK_CHECK, WEB_R
 use charliebot_services::FeatureContext;
 use charliebot_services::hooks::PageGenreFn;
 use charliebot_store::{CompactValue, StoreError};
-use charliebot_tasks::{cold_read, cold_read_answer, cold_read_shorthand};
+use charliebot_tasks::{cold_read, cold_read_advice, cold_read_answer, cold_read_shorthand};
 
 use crate::cold_read_record;
 use crate::reply_decisions;
@@ -63,6 +63,9 @@ pub(crate) fn check_record_of(event: &CompactValue) -> CheckRecord {
   }
 }
 
+/// The index of question (2), which lists the words the reader does not know; its findings carry the plain-words advice.
+const WORDS_INDEX: usize = 1;
+
 /// The findings of a model read of a reply that answers the questions `numbers` names: the codes its CODES line lists,
 /// other than the reader's known terms, the findings of its other questions, then each decision sentence that is judged
 /// `other` or whose link is not a decision page. Each read holds the reply on any of them, and the read records them.
@@ -75,12 +78,17 @@ pub(crate) fn read_findings(
   let readings = cold_read_answer::parse_numbered_readings(answer, numbers)?;
   let mut findings: Vec<String> = cold_read_shorthand::unknown_codes_of(&readings[0].join("\n"), known)?
     .iter()
-    .map(|code| cold_read_shorthand::finding_of(code))
+    .map(|code| cold_read_advice::finding_of(code))
     .collect();
   // The decision question is judged by its links, so it is cleared here rather than read as a finding of its own.
   let mut other_questions = readings.clone();
   other_questions[reply_decisions::DECISION_INDEX].clear();
-  findings.extend(cold_read_answer::findings_of(&other_questions, answer)?.iter().skip(1).flatten().cloned());
+  for (index, question) in cold_read_answer::findings_of(&other_questions, answer)?.iter().enumerate().skip(1) {
+    let words = index == WORDS_INDEX;
+    findings.extend(question.iter().map(|finding| {
+      if words { cold_read_advice::with_advice(finding, cold_read_advice::PLAIN_WORDS_ADVICE) } else { finding.clone() }
+    }));
+  }
   findings.extend(reply_decisions::findings(&readings[reply_decisions::DECISION_INDEX], page_genre)?);
   Ok(findings)
 }
@@ -261,6 +269,46 @@ mod tests {
       .expect("the fixed reply is read in round one");
     assert_eq!(unread["code_findings"], json!([]));
     assert_eq!(unread["round"], json!(1));
+  }
+
+  #[test]
+  fn code_refusal_keeps_known_terms_out_but_refuses_child_session_from_the_real_vocabulary() {
+    use crate::test_support::Home;
+    use charliebot_tasks::reader_vocabulary;
+    use charliebot_user_text_checks::{UserTextChecks, UserTextChecksConfig, VOCABULARY_RULE_TERM};
+
+    let home = Home::new();
+    let config = home.features.config.get().expect("the config loads");
+    let vocabulary = reader_vocabulary::load(
+      home.features.services.repo_root.path(),
+      config.ui.user_name.as_deref(),
+      &config.ui.known_terms,
+    )
+    .expect("the repository Vocabulary section loads");
+    assert!(vocabulary.agent_work_terms.iter().any(|term| term == "node"));
+    assert!(vocabulary.agent_work_terms.iter().any(|term| term == "divergence"));
+    assert!(vocabulary.agent_work_terms.iter().any(|term| term == "子会话"));
+    assert!(vocabulary.known_terms.iter().any(|term| term == "起飞"));
+
+    let checks = UserTextChecks::new(
+      config.section::<UserTextChecksConfig>(charliebot_user_text_checks::CONFIG_SECTION),
+      &config.charliebot_home,
+    )
+    .expect("the reply checks load");
+    for reply in ["The 2-node path is ready.", "KL divergence is measured.", "起飞 is familiar."] {
+      let findings = checks.check_reply(reply).expect("the code-side reply check runs");
+      assert!(findings.iter().all(|finding| finding.check != VOCABULARY_RULE_TERM), "{reply}: {findings:?}");
+    }
+
+    let findings = checks.check_reply("子会话 is the internal term.").expect("the code-side reply check runs");
+    assert_eq!(
+      findings
+        .iter()
+        .filter(|finding| finding.check == VOCABULARY_RULE_TERM)
+        .map(|finding| finding.snippet.as_str())
+        .collect::<Vec<_>>(),
+      ["子会话"]
+    );
   }
 
   #[tokio::test]

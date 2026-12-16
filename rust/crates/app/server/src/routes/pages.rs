@@ -1204,7 +1204,7 @@ mod tests {
         }],
         calls: CallsConfig::default(),
       },
-      ui: UiConfig { home_services: Vec::new(), user_name: None },
+      ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },
       telegram: TelegramConfig { chat_id: None },
       remote_run: charliebot_core::config::RemoteRunConfig::default(),
       github: Default::default(),

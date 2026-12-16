@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, anyhow, bail};
 use charliebot_core::list_price::TokenCounts;
@@ -18,11 +17,12 @@ use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 
+use super::attribution::{Attributor, call_id_of};
 use super::types::{ExtractedData, RunMeta, SessionMeta, UsageCall, Window, price_parts};
 
 pub(crate) fn extract(home: &Path, window: &Window) -> anyhow::Result<ExtractedData> {
   let sessions = read_sessions(home)?;
-  let runs = read_runs(home, window, &sessions)?;
+  let runs = read_runs(home, &sessions)?;
   let calls = read_usage(home, window, &runs, &sessions)?;
   Ok(ExtractedData { calls, runs, sessions })
 }
@@ -60,40 +60,35 @@ fn read_sessions(home: &Path) -> anyhow::Result<BTreeMap<String, SessionMeta>> {
   Ok(sessions)
 }
 
+/// Reads the run metadata of every session. No file is skipped by its modification time: a run
+/// that started before the window can still own a call in it, and an active session does not
+/// rewrite its metadata on each turn.
 fn read_runs(
   home: &Path,
-  window: &Window,
   sessions: &BTreeMap<String, SessionMeta>,
 ) -> anyhow::Result<BTreeMap<String, RunMeta>> {
   let root = charliebot_core::config::sessions_dir_in(home);
-  let cutoff = system_time(window.lookback_start)?;
-  let dir_cutoff = cutoff.checked_sub(Duration::from_secs(24 * 3_600)).unwrap_or(cutoff);
   let mut runs = BTreeMap::new();
   for session in sessions.values() {
     let run_root = root.join(&session.id).join(DATA_DIR_NAME).join(RUNS_DIR_NAME);
-    let Some(run_root_modified) = modified_at(&run_root)? else { continue };
-    if run_root_modified < dir_cutoff {
-      continue;
-    }
-    for entry in
-      fs::read_dir(&run_root).with_context(|| format!("listing {}", run_root.display()))?
-    {
+    let entries = match fs::read_dir(&run_root) {
+      Ok(entries) => entries,
+      Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+      Err(error) => return Err(error).with_context(|| format!("listing {}", run_root.display())),
+    };
+    for entry in entries {
       let entry = entry.with_context(|| format!("reading an entry in {}", run_root.display()))?;
       if !entry.file_type()?.is_dir() {
         continue;
       }
       let directory = entry.path();
       let metadata_path = directory.join(RUN_METADATA_NAME);
-      let Some(modified) = modified_at(&metadata_path)? else { continue };
-      if modified < cutoff {
+      if !metadata_present(&metadata_path)? {
         continue;
       }
       let value = read_run_metadata(&metadata_path)
         .with_context(|| format!("reading {}", metadata_path.display()))?;
       let run = parse_run(&value, &metadata_path, directory)?;
-      if !overlaps_window(&run, window) {
-        continue;
-      }
       if runs.insert(run.id.clone(), run).is_some() {
         bail!("run metadata contains a duplicate run id in {}", run_root.display());
       }
@@ -120,12 +115,6 @@ fn parse_run(value: &Value, path: &Path, directory: PathBuf) -> anyhow::Result<R
     native_session_id: string_field(value, NATIVE_SESSION_ID_FIELD).map(str::to_string),
     directory,
   })
-}
-
-fn overlaps_window(run: &RunMeta, window: &Window) -> bool {
-  let Some(started_at) = run.started_at.or(run.ended_at) else { return false };
-  let ended_at = run.ended_at.unwrap_or(window.end);
-  started_at < window.end && ended_at >= window.lookback_start
 }
 
 fn read_usage(
@@ -167,6 +156,7 @@ fn read_usage(
      AND u.ts >= ?5 AND u.ts < ?6 AND {} ORDER BY u.ts, u.record_id",
     crate::sql::COUNTED_ROW
   );
+  let attributor = Attributor::new(runs, sessions);
   let mut calls = Vec::new();
   for (source, model, account, kind) in groups {
     let mut statement = conn.prepare(&query)?;
@@ -213,19 +203,8 @@ fn read_usage(
         record_id.starts_with("run:") || record_id.starts_with("thread:"),
       )
       .with_context(|| format!("pricing usage record {record_id}"))?;
-      let (origin_session, origin_run) = ids_from_origin(&origin);
-      let run_id = record_id
-        .strip_prefix("run:")
-        .map(|suffix| suffix.split('/').next().unwrap_or(suffix).to_string())
-        .or(origin_run)
-        .filter(|id| runs.contains_key(id));
-      let session_id = run_id
-        .as_ref()
-        .and_then(|id| runs.get(id).map(|run| run.session_id.clone()))
-        .or(origin_session)
-        .filter(|id| sessions.contains_key(id));
-      let call_id =
-        record_id.strip_prefix("call:").map(|id| id.split('/').next().unwrap_or(id).to_string());
+      let attribution = attributor.attribute(&record_id, &origin, timestamp);
+      let call_id = call_id_of(&record_id);
       calls.push(UsageCall {
         record_id,
         call_id,
@@ -242,9 +221,9 @@ fn read_usage(
         in_unsplit,
         parts,
         priced,
-        run_id,
-        session_id,
-        role: String::new(),
+        run_id: attribution.run_id,
+        session_id: attribution.session_id,
+        role: attribution.role,
       });
     }
   }
@@ -255,20 +234,12 @@ fn read_usage(
   Ok(calls)
 }
 
-fn ids_from_origin(origin: &str) -> (Option<String>, Option<String>) {
-  let components = Path::new(origin)
-    .components()
-    .filter_map(|component| component.as_os_str().to_str())
-    .collect::<Vec<_>>();
-  let Some(index) = components.iter().position(|part| *part == "sessions") else {
-    return (None, None);
-  };
-  let Some(session) = components.get(index + 1) else { return (None, None) };
-  let run = (index + 4 < components.len()
-    && components[index + 2] == DATA_DIR_NAME
-    && components[index + 3] == RUNS_DIR_NAME)
-    .then(|| components[index + 4].to_string());
-  (Some((*session).to_string()), run)
+fn metadata_present(path: &Path) -> anyhow::Result<bool> {
+  match fs::metadata(path) {
+    Ok(_) => Ok(true),
+    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+    Err(error) => Err(error).with_context(|| format!("stating {}", path.display())),
+  }
 }
 
 fn string_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
@@ -287,22 +258,4 @@ fn timestamp_field(value: &Value, key: &str, path: &Path) -> anyhow::Result<Opti
     .and_then(Value::as_str)
     .map(|text| text.parse().with_context(|| format!("parsing {key} in {}", path.display())))
     .transpose()
-}
-
-fn modified_at(path: &Path) -> anyhow::Result<Option<SystemTime>> {
-  match fs::metadata(path) {
-    Ok(metadata) => {
-      Ok(Some(metadata.modified().with_context(|| format!("reading mtime of {}", path.display()))?))
-    }
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-    Err(error) => Err(error).with_context(|| format!("stating {}", path.display())),
-  }
-}
-
-fn system_time(timestamp: Timestamp) -> anyhow::Result<SystemTime> {
-  let seconds =
-    u64::try_from(timestamp.as_second()).context("scan window predates the Unix epoch")?;
-  UNIX_EPOCH
-    .checked_add(Duration::from_secs(seconds))
-    .ok_or_else(|| anyhow!("scan window timestamp is out of range"))
 }

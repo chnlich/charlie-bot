@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 use super::report::totals_json;
 use super::run_logs::{RunLogSummary, ToolClass, ToolResult, ToolUse};
 use super::types::{
-  Analysis, ExtractedData, RunMeta, SessionMeta, UsageCall, Window, median, percentage,
-  price_parts, ratio, ratio_value, run_in_window,
+  Analysis, ExtractedData, RunMeta, UsageCall, Window, median, percentage, price_parts, ratio,
+  ratio_value, run_in_window,
 };
 
 const TOKENS_PER_TOOL_CHARACTER: f64 = 0.541;
@@ -61,8 +61,9 @@ impl PatternEvents {
     });
   }
 
+  /// Folds from +0.0: `Sum` over an empty f64 iterator yields -0.0, which the JSON snapshot keeps.
   fn cost(&self) -> f64 {
-    self.values.iter().map(|event| event.usd).sum()
+    self.values.iter().fold(0.0, |total, event| total + event.usd)
   }
 
   fn count(&self) -> usize {
@@ -195,11 +196,11 @@ pub(crate) fn analyze(
   window: &Window,
   caller_session_id: Option<&str>,
 ) -> anyhow::Result<Analysis> {
-  let ledger_calls = attributed_calls(data, logs, window)?;
-  let observed = observed_calls(data, logs, &ledger_calls, window)?;
+  let ledger_calls = data.calls.as_slice();
+  let observed = observed_calls(data, logs, ledger_calls, window)?;
   let log_by_id = logs.iter().map(|log| (log.run_id.as_str(), log)).collect::<HashMap<_, _>>();
   let window_runs = data.runs.values().filter(|run| run_in_window(run, window)).collect::<Vec<_>>();
-  let run_costs = costs_by_run(&ledger_calls, window);
+  let run_costs = costs_by_run(ledger_calls, window);
   let mut patterns = BTreeMap::<String, PatternEvents>::new();
   for id in ["E", "D", "D1", "H", "G", "F", "P", "Q", "C", "K", "L", "M"] {
     patterns.insert(id.to_string(), PatternEvents::default());
@@ -342,7 +343,7 @@ pub(crate) fn analyze(
       );
     }
   }
-  set_call_denominators(&mut rates, &ledger_calls, &window.dates);
+  set_call_denominators(&mut rates, ledger_calls, &window.dates);
   let error_runs = patterns.get("K").expect("K pattern exists").count();
   let retry_runs = patterns.get("L").expect("L pattern exists").count();
   let implementation_runs = window_runs
@@ -363,7 +364,7 @@ pub(crate) fn analyze(
     "review_rounds_per_impl": ratio(review_runs as f64, implementation_runs as f64),
     "compactions": compaction_count,
   });
-  let totals = totals_json(&ledger_calls, data, window, caller_session_id)?;
+  let totals = totals_json(ledger_calls, data, window, caller_session_id)?;
   let total_usd = totals["list_usd"].as_f64().unwrap_or(0.0);
   let pattern_json = patterns
     .iter()
@@ -411,40 +412,6 @@ fn set_call_denominators(
       events.denominator += denominator;
     }
   }
-}
-
-fn attributed_calls(
-  data: &ExtractedData,
-  logs: &[RunLogSummary],
-  window: &Window,
-) -> anyhow::Result<Vec<UsageCall>> {
-  let mut calls_by_id = HashMap::<String, String>::new();
-  for log in logs {
-    let run = data.runs.get(&log.run_id).context("run-log summary has no run metadata")?;
-    for call in &log.calls {
-      calls_by_id.insert(call.id.clone(), run.id.clone());
-    }
-  }
-  data
-    .calls
-    .iter()
-    .filter(|call| call.timestamp >= window.lookback_start && call.timestamp < window.end)
-    .map(|call| {
-      let mut attributed = call.clone();
-      if let Some(call_id) = &attributed.call_id
-        && let Some(run_id) = calls_by_id.get(call_id)
-      {
-        attributed.run_id = Some(run_id.clone());
-      }
-      if let Some(run) = attributed.run_id.as_ref().and_then(|id| data.runs.get(id)) {
-        attributed.session_id = Some(run.session_id.clone());
-        attributed.role = role_for_run(run, &data.sessions);
-      } else if attributed.session_id.is_none() {
-        attributed.role = "unattributed".to_string();
-      }
-      Ok(attributed)
-    })
-    .collect()
 }
 
 fn observed_calls(
@@ -502,26 +469,6 @@ fn observed_calls(
 
 fn native_key_of(run: &RunMeta) -> String {
   run.native_session_id.clone().unwrap_or_else(|| run.session_id.clone())
-}
-
-fn role_for_run(run: &RunMeta, sessions: &BTreeMap<String, SessionMeta>) -> String {
-  let scheduled = std::iter::successors(sessions.get(&run.session_id), |session| {
-    session.parent_id.as_deref().and_then(|parent| sessions.get(parent))
-  })
-  .any(|session| session.scheduled);
-  if scheduled {
-    return format!("scheduled:{}", run.kind.as_str());
-  }
-  match run.kind {
-    RunKind::ManagerTurn => "manager_turn".to_string(),
-    RunKind::Work => sessions
-      .get(&run.session_id)
-      .and_then(|session| session.task_type.as_deref())
-      .map_or_else(|| "work:untyped".to_string(), |task| format!("work:{task}")),
-    RunKind::Review => "review".to_string(),
-    RunKind::Iteration => "iteration".to_string(),
-    RunKind::ScheduledStep => "scheduled_step".to_string(),
-  }
 }
 
 fn assign_segments(sequence: &mut [ObservedCall], compactions: &[Timestamp]) {

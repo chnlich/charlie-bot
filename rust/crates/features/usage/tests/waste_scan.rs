@@ -3,6 +3,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
 use charliebot_core::config::sessions_dir_in;
@@ -19,6 +20,13 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 static CALLER_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+const ROOT_SESSION: &str = "a0000000-0000-4000-8000-000000000001";
+const CHILD_SESSION: &str = "a0000000-0000-4000-8000-000000000002";
+const UNKNOWN_SESSION: &str = "a0000000-0000-4000-8000-0000000000ff";
+const ROOT_RUN: &str = "b0000000-0000-4000-8000-000000000001";
+const CHILD_RUN: &str = "b0000000-0000-4000-8000-000000000002";
+const REVIEW_RUN: &str = "b0000000-0000-4000-8000-000000000003";
 
 struct CallerEnvGuard {
   _lock: MutexGuard<'static, ()>,
@@ -52,6 +60,10 @@ struct Fixture {
   home: PathBuf,
   root_session: String,
   expected_total: f64,
+  /// The cost of one 1,000-input, 100-output call: the worker's call and the detached capture's.
+  small_call_usd: f64,
+  /// The root manager run's list cost less the cache rewrite that E charges its second call.
+  no_action_usd: f64,
 }
 
 #[test]
@@ -144,7 +156,88 @@ fn caller_cost_is_optional_and_includes_descendant_sessions() -> Result<()> {
   assert!(included.contains("Calling session and descendants:"));
   assert!(included.contains(&format!("USD {:.4}", fixture.expected_total)));
 
+  caller.set(UNKNOWN_SESSION);
+  let unknown = scan_window(&fixture.home, &ScanOptions { days: 7, out: None, baseline: None })?;
+  let ScanOutput::Markdown(unknown) = unknown else {
+    anyhow::bail!("scan without --out should return Markdown");
+  };
+  assert!(unknown.contains("- Calling session and descendants: USD 0.0000."));
+  assert!(!unknown.contains("-0.0000"));
+
   Ok(())
+}
+
+#[test]
+fn old_metadata_mtimes_keep_every_in_window_call_attributed() -> Result<()> {
+  let _caller = CallerEnvGuard::clear();
+  let fixture = fixture()?;
+  age_metadata(&fixture.home)?;
+  let snapshot = scan_snapshot(&fixture.home, "aged-output")?;
+  let totals = &snapshot["totals"];
+  let list_usd = usd_field(&totals["list_usd"]);
+  assert_eq!(totals["calls"], 6);
+  assert_eq!(totals["runs"], 3);
+  // Only the detached capture has no run or session. The sessions with old metadata keep their
+  // calls.
+  let unattributed = usd_field(&totals["unattributed_usd"]);
+  assert!(approx(unattributed, fixture.small_call_usd), "unattributed was {unattributed}");
+  assert!(unattributed < 0.05 * list_usd);
+
+  let role_names = totals["top_roles"]
+    .as_array()
+    .context("totals have no top_roles")?
+    .iter()
+    .filter_map(|role| role["name"].as_str())
+    .collect::<Vec<_>>();
+  assert!(role_names.contains(&"manager_turn"));
+  assert!(role_names.contains(&"work:implement"));
+
+  for pattern in ["K", "L"] {
+    let usd = usd_field(&snapshot["patterns"][pattern]["list_usd"]);
+    assert!(approx(usd, fixture.small_call_usd), "{pattern} was {usd}");
+  }
+  // F counts the root manager run alone: its list cost less the E rewrite on its second call.
+  let f_usd = usd_field(&snapshot["patterns"]["F"]["list_usd"]);
+  assert!(approx(f_usd, fixture.no_action_usd), "F was {f_usd}");
+  for pattern in ["D", "D1"] {
+    let usd = usd_field(&snapshot["patterns"][pattern]["list_usd"]);
+    assert!(usd > 0.0, "{pattern} was {usd}");
+  }
+  Ok(())
+}
+
+fn scan_snapshot(home: &Path, out: &str) -> Result<Value> {
+  let output =
+    scan_window(home, &ScanOptions { days: 7, out: Some(home.join(out)), baseline: None })?;
+  let ScanOutput::Pointer(pointer) = output else {
+    anyhow::bail!("--out should return a JSON pointer");
+  };
+  let json_path = PathBuf::from(pointer["json"].as_str().context("pointer has no JSON path")?);
+  Ok(serde_json::from_slice(&fs::read(json_path)?)?)
+}
+
+/// Sets every session and run metadata file to 30 days old, as a long-running session leaves them.
+fn age_metadata(home: &Path) -> Result<()> {
+  let old = SystemTime::now() - Duration::from_secs(30 * 24 * 60 * 60);
+  for entry in fs::read_dir(sessions_dir_in(home))? {
+    let session = entry?.path();
+    let mut files = vec![session.join(charliebot_core::metadata_slot::METADATA_FILE_NAME)];
+    for run in fs::read_dir(session.join("data").join("runs"))? {
+      files.push(run?.path().join(RUN_METADATA_NAME));
+    }
+    for file in files {
+      fs::File::options().write(true).open(&file)?.set_modified(old)?;
+    }
+  }
+  Ok(())
+}
+
+fn usd_field(value: &Value) -> f64 {
+  value.as_f64().expect("USD field is a number")
+}
+
+fn approx(actual: f64, expected: f64) -> bool {
+  (actual - expected).abs() < 1e-9
 }
 
 fn fixture() -> Result<Fixture> {
@@ -156,11 +249,11 @@ fn fixture() -> Result<Fixture> {
   let base_date: Date = today.checked_sub(Span::new().days(2))?;
   let base = base_date.at(12, 0, 0, 0).to_zoned(zone)?.timestamp();
   let model = list_price::price_models().next().context("price table is empty")?.to_string();
-  let root_session = "session-root".to_string();
-  let child_session = "session-child".to_string();
-  let root_run = "run-manager".to_string();
-  let child_run = "run-worker".to_string();
-  let review_run = "run-review".to_string();
+  let root_session = ROOT_SESSION.to_string();
+  let child_session = CHILD_SESSION.to_string();
+  let root_run = ROOT_RUN.to_string();
+  let child_run = CHILD_RUN.to_string();
+  let review_run = REVIEW_RUN.to_string();
   let root_dir = session_dir(&home, &root_session);
   let child_dir = session_dir(&home, &child_session);
   write_session(&root_dir, &root_session, None, None)?;
@@ -284,11 +377,13 @@ fn fixture() -> Result<Fixture> {
   let ledger_path = usage_dir.join("ledger.sqlite3");
   let mut ledger = UsageLedger::open(&ledger_path)?;
   let origin_root = root_run_dir.join("agent.raw.ndjson").to_string_lossy().into_owned();
+  let root_call = |message: &str| format!("{root_run}/{message}");
+  let child_call = |message: &str| format!("{child_run}/{message}");
   let root_records = [
-    usage_record("call-manager-1", &model, first_at, 1_000, 50_000, 0, vec![]),
-    usage_record("call-manager-2", &model, rewrite_at, 0, 60_000, 0, vec![]),
-    usage_record("call-manager-3", &model, retry_at, 0, 0, 50_000, vec![]),
-    usage_record("call-manager-4", &model, final_at, 0, 0, 50_000, vec![]),
+    usage_record(&root_call("call-manager-1"), &model, first_at, 1_000, 50_000, 0, vec![]),
+    usage_record(&root_call("call-manager-2"), &model, rewrite_at, 0, 60_000, 0, vec![]),
+    usage_record(&root_call("call-manager-3"), &model, retry_at, 0, 0, 50_000, vec![]),
+    usage_record(&root_call("call-manager-4"), &model, final_at, 0, 0, 50_000, vec![]),
   ];
   ledger.record_file_at(
     std::env::consts::OS,
@@ -299,7 +394,7 @@ fn fixture() -> Result<Fixture> {
   )?;
   let origin_child = child_run_dir.join("agent.raw.ndjson").to_string_lossy().into_owned();
   let child_record = [usage_record(
-    "call-worker",
+    &child_call("call-worker"),
     &model,
     base.checked_add(Span::new().hours(1))?,
     1_000,
@@ -343,7 +438,33 @@ fn fixture() -> Result<Fixture> {
       ..Default::default()
     },
   )?;
-  Ok(Fixture { _directory: directory, home, root_session, expected_total })
+  let small_call_usd = list_price::usd_of(
+    &model,
+    list_price::TokenCounts { input: 1_000.0, output: 100.0, ..Default::default() },
+  )?;
+  let root_usd = list_price::usd_of(
+    &model,
+    list_price::TokenCounts {
+      input: 1_000.0,
+      cache_write: 110_000.0,
+      cache_read: 100_000.0,
+      output: 400.0,
+      ..Default::default()
+    },
+  )?;
+  // E charges the second root call for rewriting the 51,000-token prompt the first call cached.
+  let rewritten = list_price::TokenCounts { cache_write: 51_000.0, ..Default::default() };
+  let reread = list_price::TokenCounts { cache_read: 51_000.0, ..Default::default() };
+  let rewrite_usd = list_price::usd_of(&model, rewritten)? - list_price::usd_of(&model, reread)?;
+  let no_action_usd = root_usd - rewrite_usd;
+  Ok(Fixture {
+    _directory: directory,
+    home,
+    root_session,
+    expected_total,
+    small_call_usd,
+    no_action_usd,
+  })
 }
 
 fn session_dir(home: &Path, id: &str) -> PathBuf {
@@ -467,8 +588,9 @@ fn write_log(path: &Path, events: &[Value], compressed: bool) -> Result<()> {
   Ok(())
 }
 
+/// A usage row whose record id names its run and message, as `call:<run>/<message>` rows do.
 fn usage_record(
-  call_id: &str,
+  record_path: &str,
   model: &str,
   timestamp: Timestamp,
   input: i64,
@@ -477,7 +599,7 @@ fn usage_record(
   sessions: Vec<String>,
 ) -> UsageRecord {
   UsageRecord {
-    record_id: format!("call:{call_id}"),
+    record_id: format!("call:{record_path}"),
     kind: RecordKind::Native,
     source: "fixture-source".to_string(),
     model: model.to_string(),

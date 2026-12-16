@@ -164,33 +164,34 @@ pub(crate) fn markdown(snapshot: &Value) -> anyhow::Result<String> {
     String::new(),
     "## Totals".to_string(),
     format!(
-      "- Spend: USD {:.4} list across {} calls and {} runs.",
-      number(&totals["list_usd"]),
+      "- Spend: USD {} list across {} calls and {} runs.",
+      usd_text(number(&totals["list_usd"])),
       integer(&totals["calls"]),
       integer(&totals["runs"])
     ),
     format!(
-      "- Unattributed: USD {:.4} ({:.2}% of spend).",
-      number(&totals["unattributed_usd"]),
+      "- Unattributed: USD {} ({:.2}% of spend).",
+      usd_text(number(&totals["unattributed_usd"])),
       number(&totals["unattributed_share_pct"])
     ),
     format!(
-      "- Daily list USD: min {:.4}, median {:.4}, max {:.4}, max/min {}.",
-      number(&totals["daily_min_usd"]),
-      number(&totals["daily_median_usd"]),
-      number(&totals["daily_max_usd"]),
+      "- Daily list USD: min {}, median {}, max {}, max/min {}.",
+      usd_text(number(&totals["daily_min_usd"])),
+      usd_text(number(&totals["daily_median_usd"])),
+      usd_text(number(&totals["daily_max_usd"])),
       optional_display(&totals["daily_max_min_ratio"])
     ),
   ];
   for (kind, value) in
     totals["token_kind_usd"].as_object().context("totals have no token_kind_usd object")?
   {
-    lines.push(format!("- {kind}: USD {:.4}.", number(value)));
+    lines.push(format!("- {kind}: USD {}.", usd_text(number(value))));
   }
   lines.push(format!("- Top models: {}.", top_names(&totals["top_models"], "name", 5)));
   lines.push(format!("- Top roles: {}.", top_names(&totals["top_roles"], "name", 5)));
   if let Some(caller_cost) = totals.get("calling_session_7d_usd") {
-    lines.push(format!("- Calling session and descendants: USD {:.4}.", number(caller_cost)));
+    lines
+      .push(format!("- Calling session and descendants: USD {}.", usd_text(number(caller_cost))));
   }
   lines.extend([String::new(), "## Waste Patterns".to_string()]);
   for (id, pattern) in patterns {
@@ -198,8 +199,9 @@ pub(crate) fn markdown(snapshot: &Value) -> anyhow::Result<String> {
     if cost == 0.0 && integer(&pattern["count"]) == 0 {
       continue;
     }
+    let usd = usd_text(cost);
     lines.push(format!(
-      "- {id}: {} events, USD {cost:.4} ({:.2}% spend); top sessions: {}.",
+      "- {id}: {} events, USD {usd} ({:.2}% spend); top sessions: {}.",
       integer(&pattern["count"]),
       number(&pattern["share_pct"]),
       session_names(&pattern["sessions"], 3)
@@ -255,7 +257,7 @@ pub(crate) fn markdown(snapshot: &Value) -> anyhow::Result<String> {
     if material.is_empty() { "none".to_string() } else { material.join(", ") }
   ));
   if let Some(calling_session_cost) = totals.get("calling_session_7d_usd") {
-    lines.push(format!("- Calling-session cost: USD {:.4}.", number(calling_session_cost)));
+    lines.push(format!("- Calling-session cost: USD {}.", usd_text(number(calling_session_cost))));
   }
   lines.push(format!(
     "- Guardrail regressions: {}.",
@@ -282,6 +284,13 @@ pub(crate) fn markdown(snapshot: &Value) -> anyhow::Result<String> {
 
 fn number(value: &Value) -> f64 {
   value.as_f64().unwrap_or(0.0)
+}
+
+/// Formats a USD amount to four decimals. Values that round to zero print as `0.0000`, never
+/// `-0.0000`.
+fn usd_text(value: f64) -> String {
+  let rounded = (value * 10_000.0).round() / 10_000.0;
+  format!("{:.4}", if rounded == 0.0 { 0.0 } else { rounded })
 }
 
 fn integer(value: &Value) -> usize {
@@ -312,7 +321,7 @@ fn session_names(values: &Value, count: usize) -> String {
     .filter_map(|value| {
       let session = value["session"].as_str()?;
       let prefix = session.chars().take(8).collect::<String>();
-      Some(format!("{} (USD {:.4})", prefix, number(&value["usd"])))
+      Some(format!("{} (USD {})", prefix, usd_text(number(&value["usd"]))))
     })
     .collect::<Vec<_>>()
     .join(", ")
@@ -395,11 +404,11 @@ pub(crate) fn totals_json(
         break;
       }
     }
+    // An empty fold starts at +0.0; `Sum` over an empty f64 iterator yields -0.0.
     let cost = session_costs
       .iter()
       .filter(|(session, _)| descendants.contains(*session))
-      .map(|(_, cost)| cost)
-      .sum::<f64>();
+      .fold(0.0, |total, (_, cost)| total + cost);
     totals["calling_session_7d_usd"] = json!(cost);
   }
   Ok(totals)
@@ -430,6 +439,14 @@ mod tests {
     assert_eq!(diff["rates"]["E"]["baseline_daily_max"], 3.0);
     assert_eq!(diff["rates"]["E"]["beyond_spread"], true);
     assert_eq!(diff["guardrails"]["error_runs"]["regression"], true);
+  }
+
+  #[test]
+  fn usd_text_never_prints_negative_zero() {
+    assert_eq!(usd_text(-0.0), "0.0000");
+    assert_eq!(usd_text(-0.00001), "0.0000");
+    assert_eq!(usd_text(0.0), "0.0000");
+    assert_eq!(usd_text(12.345_67), "12.3457");
   }
 
   #[test]

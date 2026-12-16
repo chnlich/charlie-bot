@@ -68,16 +68,13 @@ pub(crate) struct RunLogSummary {
   pub user_wake: bool,
 }
 
-pub(crate) fn scan_runs(
-  runs: &std::collections::BTreeMap<String, RunMeta>,
-) -> anyhow::Result<Vec<RunLogSummary>> {
+pub(crate) fn scan_runs(runs: &[&RunMeta]) -> anyhow::Result<Vec<RunLogSummary>> {
   if runs.is_empty() {
     return Ok(Vec::new());
   }
   let parallelism =
     std::thread::available_parallelism().context("reading available CPU parallelism")?.get();
   let worker_count = parallelism.min(4).min(runs.len());
-  let jobs = runs.values().collect::<Vec<_>>();
   let next_job = AtomicUsize::new(0);
   let mut summaries = std::thread::scope(|scope| {
     let mut handles = Vec::with_capacity(worker_count);
@@ -86,7 +83,7 @@ pub(crate) fn scan_runs(
         let mut summaries = Vec::new();
         loop {
           let index = next_job.fetch_add(1, Ordering::Relaxed);
-          let Some(run) = jobs.get(index) else { break };
+          let Some(run) = runs.get(index) else { break };
           summaries.push(scan_run(run)?);
         }
         Ok(summaries)

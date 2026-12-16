@@ -194,6 +194,13 @@ pub(crate) fn run_in_window(run: &RunMeta, window: &Window) -> bool {
   run.started_at.or(run.ended_at).is_some_and(|time| time >= window.start && time < window.end)
 }
 
+/// Whether a run's span reaches the window, so its run log can hold a call in it.
+pub(crate) fn run_overlaps_window(run: &RunMeta, window: &Window) -> bool {
+  let Some(started_at) = run.started_at.or(run.ended_at) else { return false };
+  let ended_at = run.ended_at.unwrap_or(window.end);
+  started_at < window.end && ended_at >= window.lookback_start
+}
+
 pub(crate) fn median(values: &[f64]) -> f64 {
   if values.is_empty() {
     return 0.0;

@@ -118,7 +118,7 @@ mod tests {
       timeout_sec: 300,
       status: Status::Pending,
       created_at: now.clone(),
-      expires_at: now,
+      expires_at: None,
       decided_at: None,
       finished_at: None,
       exit_code: None,

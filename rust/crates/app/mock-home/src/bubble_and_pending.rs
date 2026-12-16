@@ -13,8 +13,8 @@
 //! name is the server's `charliebot_host_auth::DIR_NAME` with a leading dot, because the seed root copies every non-dot
 //! directory as a session. The trial script's rule for the dotted directory is to map it to the trial home's
 //! `$TRIAL_CB_HOME/<DIR_NAME>` (`copy_seed_sessions` in `scripts/release/trial.sh`). The request is one `pending`
-//! record in the server's form (`SudoRecord`). Its expiry is set past the live window: a request expires
-//! `SUDO_REQUEST_TTL_SEC` after its creation, and the poller then wakes its session (`sudo_api::expire_due`).
+//! record in the server's form (`SudoRecord`). It carries no expiry: a pending request waits for the operator's
+//! decision however long that takes, so the fixture stays `pending` for as long as the home is kept.
 //!
 //! The session is written after the planned sessions and listed last in the manifest. The manifest's `session_count`
 //! counts it, as it counts every session directory; `Manifest::planned_count` takes it back out, so `reset` and
@@ -49,8 +49,6 @@ const FIXTURE_ROLE: &str = "bubble-and-pending-session";
 const FIXTURE_SINCE: DataVersion = DataVersion::V18;
 /// The id of the open request: `sr_` and twelve lowercase hex digits, the form `sudo_request::is_valid_id` accepts.
 const REQUEST_ID: &str = "sr_6c1e2a9f0b37";
-/// The expiry of the open request: past the live window, so the request stays open for every trial.
-const REQUEST_EXPIRES_AT: &str = "2099-01-01T00:00:00Z";
 /// The synthetic artifact file name of the bubble: a debug page's name, 55 characters.
 const BUBBLE_ARTIFACT: &str = "debug_queue-render-timing-rollout-batch-sidebar_v1.html";
 /// The name, backend and profile of the fixture session. The backend is the one the trial config names for a manager.
@@ -204,7 +202,6 @@ pub(crate) fn request_record(session_id: &str, stamp: &str) -> Value {
     "timeout_sec": 300,
     "status": "pending",
     "created_at": stamp,
-    "expires_at": REQUEST_EXPIRES_AT,
     "decided_at": null,
     "finished_at": null,
     "exit_code": null,
@@ -248,7 +245,7 @@ mod tests {
     let request: Value = serde_json::from_slice(&fs::read(&request_path).unwrap()).unwrap();
     assert_eq!(request["status"], "pending");
     assert_eq!(request["session_id"], fixture.id.as_str());
-    assert_eq!(request["expires_at"], REQUEST_EXPIRES_AT);
+    assert!(request.get("expires_at").is_none(), "the fixture's request carries no expiry");
   }
 
   /// The fixture's log and metadata carry the fixture's moment as their modified time, as the other serve sessions'

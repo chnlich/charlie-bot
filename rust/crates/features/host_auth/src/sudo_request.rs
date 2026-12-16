@@ -6,14 +6,11 @@
 use charliebot_core::config::HostAuthConfig;
 use charliebot_core::text_repr::sha256_hex;
 use serde::{Deserialize, Serialize};
-use time::Duration;
 use time::OffsetDateTime;
 use time::UtcOffset;
 use time::format_description::well_known::Rfc3339;
 use uuid::Uuid;
 
-/// How long a pending request waits for the operator's decision, in seconds.
-pub const SUDO_REQUEST_TTL_SEC: u64 = 1800;
 /// The command timeout a request takes when it names none, in seconds.
 pub const SUDO_DEFAULT_TIMEOUT_SEC: u64 = 300;
 /// The longest command timeout a request may name, in seconds.
@@ -61,7 +58,9 @@ pub struct SudoRecord {
   pub timeout_sec: u64,
   pub status: Status,
   pub created_at: String,
-  pub expires_at: String,
+  /// Written by no request now. A record that carries it, from before pending requests stopped expiring, still reads.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub expires_at: Option<String>,
   pub decided_at: Option<String>,
   pub finished_at: Option<String>,
   pub exit_code: Option<i32>,
@@ -153,7 +152,6 @@ pub fn new_record(
       "timeout_sec must be between 1 and {SUDO_MAX_TIMEOUT_SEC}, not {timeout_sec}"
     ));
   }
-  let expires = now + Duration::seconds(SUDO_REQUEST_TTL_SEC as i64);
   Ok(SudoRecord {
     id,
     session_id: request.session_id,
@@ -166,7 +164,7 @@ pub fn new_record(
     timeout_sec,
     status: Status::Pending,
     created_at: rfc3339(now),
-    expires_at: rfc3339(expires),
+    expires_at: None,
     decided_at: None,
     finished_at: None,
     exit_code: None,
@@ -221,16 +219,27 @@ mod tests {
   }
 
   #[test]
-  fn a_whitelisted_host_records_the_fingerprint_the_ttl_and_the_default_timeout() {
+  fn a_whitelisted_host_records_the_fingerprint_and_the_default_timeout_with_no_expiry() {
     let record =
       new_record(request("blanc", "swapon --show"), &settings(&["blanc"], &[]), now(), new_id())
         .unwrap();
     assert_eq!(record.sha256, sha256_hex("blanc\nswapon --show"));
     assert_eq!(record.timeout_sec, SUDO_DEFAULT_TIMEOUT_SEC);
     assert_eq!(record.status, Status::Pending);
-    let created = OffsetDateTime::parse(&record.created_at, &Rfc3339).unwrap();
-    let expires = OffsetDateTime::parse(&record.expires_at, &Rfc3339).unwrap();
-    assert_eq!((expires - created).whole_seconds(), 1800);
+    assert!(record.expires_at.is_none());
+    let stored = serde_json::to_value(&record).unwrap();
+    assert!(stored.get("expires_at").is_none(), "a new record is stored without expires_at");
+  }
+
+  #[test]
+  fn a_record_from_before_the_expiry_removal_still_reads_and_keeps_its_old_expired_status() {
+    let legacy = r#"{"id":"sr_a1b2c3d4e5f6","session_id":"s","host":"blanc","command":"true",
+      "sha256":"x","reason":"r","rollback":"r","change_ticket":null,"timeout_sec":300,
+      "status":"expired","created_at":"2026-12-01T00:00:00Z","expires_at":"2026-12-01T00:30:00Z",
+      "decided_at":null,"finished_at":"2026-12-01T00:30:00Z","exit_code":null,"output_summary":null}"#;
+    let record: SudoRecord = serde_json::from_str(legacy).expect("the legacy record reads");
+    assert_eq!(record.expires_at.as_deref(), Some("2026-12-01T00:30:00Z"));
+    assert_eq!(record.status, Status::Expired);
   }
 
   #[test]

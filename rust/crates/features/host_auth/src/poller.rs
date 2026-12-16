@@ -86,8 +86,7 @@ async fn poll_loop(stop: StartupStop, features: Arc<FeatureContext>, dispatch: A
   }
   poll_loop_with(stop, move || {
     let features = Arc::clone(&features);
-    let dispatch = Arc::clone(&dispatch);
-    async move { poller_round(&features, &dispatch).await }
+    async move { poller_round(&features).await }
   })
   .await;
 }
@@ -141,8 +140,7 @@ async fn first_round_gate(stop: &StartupStop) -> bool {
 }
 
 /// One scheduled round: claims RoundSlot, probes due hosts, runs the DM step, then saves.
-pub async fn poller_round(features: &FeatureContext, dispatch: &Dispatcher) -> anyhow::Result<()> {
-  crate::sudo_api::expire_due(features, dispatch).await?;
+pub async fn poller_round(features: &FeatureContext) -> anyhow::Result<()> {
   let (state_path, config_path) = host_auth::default_paths()?;
   poller_round_paths(features, &state_path, &config_path).await
 }

@@ -46,7 +46,6 @@ async fn the_home_card_renders_the_pending_sudo_count() {
     "timeout_sec": 300,
     "status": "pending",
     "created_at": "2026-12-06T00:00:00Z",
-    "expires_at": "2099-01-01T00:00:00Z",
     "decided_at": null,
     "finished_at": null,
     "exit_code": null,

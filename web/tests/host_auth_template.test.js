@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
 const test = require('node:test');
 
 const template = readFileSync(path.join(__dirname, '../features/host_auth/templates/host_auth.html'), 'utf8');
@@ -71,4 +72,52 @@ test('row updates keep the status order and show counts with names in the header
   assert.match(template, /function compareRows\(left, right\)/);
   assert.match(template, /\$\{label\} \(\$\{names\.length\}\):/);
   assert.match(template, /list\("Needs you", needs\).*list\("Broken", broken\)/);
+});
+
+// The sudo section's functions, evaluated against a stub document that records each element's children and text.
+function renderSudoCard(record) {
+  const start = template.indexOf('  const SUDO_LABEL');
+  const end = template.indexOf('  function historyCard(');
+  assert.ok(start > 0 && end > start, 'the sudo section is in the template');
+  const makeElement = (tag) => ({
+    tagName: tag, className: '', textContent: '', children: [], dataset: {}, id: '', value: '',
+    append(...nodes) { this.children.push(...nodes); },
+    setAttribute() {}, addEventListener() {},
+  });
+  const context = {
+    document: { createElement: makeElement },
+    request: () => Promise.resolve({}),
+    loadSudo: () => Promise.resolve({}),
+    fail: () => {},
+    POLL_MS: 1500,
+  };
+  const sudo = vm.runInNewContext(`${template.slice(start, end)}\n({ sudoCard })`, context);
+  return sudo.sudoCard(record);
+}
+
+function allText(node) {
+  return [node.textContent, ...node.children.map(allText)].join('\n');
+}
+
+test('the pending sudo card shows its facts and no Expires row, with the decision controls', () => {
+  const card = renderSudoCard({
+    id: 'sr_0123456789ab',
+    session_id: 'session-1',
+    host: 'blanc',
+    command: 'journalctl --since "1 hour ago" --no-pager -u review-queue',
+    sha256: 'a'.repeat(64),
+    reason: 'read the queue log',
+    rollback: 'read only',
+    change_ticket: null,
+    timeout_sec: 300,
+    status: 'pending',
+    created_at: '2026-12-01T00:00:00Z',
+  });
+  const dl = card.children.find((node) => node.className === 'facts-list');
+  const labels = dl.children.filter((node) => node.tagName === 'dt').map((node) => node.textContent);
+  assert.deepEqual(labels, ['Timeout', 'Reason', 'Rollback', 'Requested', 'Session']);
+  assert.ok(!allText(card).includes('Expires'), 'the card names no expiry');
+  const controls = allText(card);
+  assert.match(controls, /Approve & Run/);
+  assert.match(controls, /Reject/);
 });

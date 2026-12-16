@@ -166,7 +166,7 @@ pub struct HostLogin {
   pub awaits_approval: bool,
 }
 
-/// The open-decision test of one sudo request, by its id: whether it is pending and its TTL has not run out.
+/// The open-decision test of one sudo request, by its id: whether it is still pending, whatever its age.
 pub type SudoIsPendingFn = fn(&str) -> anyhow::Result<bool>;
 
 /// The kind of a scheduled task, as a bound delegate reads it: a prompt task (its round runs a worker), a `mode: master`

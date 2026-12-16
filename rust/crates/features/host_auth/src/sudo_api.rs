@@ -1,10 +1,11 @@
 //! The per-request `sudo` routes and the lifecycle of each request.
 //!
 //! A request moves `pending` to `running` to `done` or `failed` when the operator approves it. It moves to `rejected`
-//! when the operator rejects it, to `expired` when no decision comes within the TTL, and to `interrupted` when the server
-//! restarts while it runs. Each transition is written under the request's lock, and each one that ends a request wakes
-//! the originating session with one system message. The record is written before the message, so a transition that
-//! another path has already made is never announced twice.
+//! when the operator rejects it, and to `interrupted` when the server restarts while it runs. A pending request has no
+//! deadline: it waits for the operator's decision however long that takes. Each transition is written under the
+//! request's lock, and each one that ends a request wakes the originating session with one system message. The record is
+//! written before the message, so a transition that another path has already made is never announced twice. A record
+//! `expired` from before pending requests stopped expiring stays readable in the history and is never moved again.
 
 use std::cmp::Reverse;
 use std::path::{Path, PathBuf};
@@ -37,7 +38,7 @@ use crate::rows;
 use crate::sudo_exec::{self, Outcome, ZeroizingBytes};
 use crate::sudo_lock as lock;
 use crate::sudo_request::{
-  CreateRequest, SUDO_REQUEST_TTL_SEC, Status, SudoRecord, is_valid_id, new_id, new_record, rfc3339,
+  CreateRequest, Status, SudoRecord, is_valid_id, new_id, new_record, rfc3339,
 };
 use crate::sudo_store as store;
 use crate::timestamps;
@@ -120,14 +121,9 @@ fn status_word(status: Status) -> &'static str {
   }
 }
 
-/// Whether the record's TTL has run out at `now`.
-fn is_due(record: &SudoRecord, now: OffsetDateTime) -> anyhow::Result<bool> {
-  Ok(timestamps::parse(&record.expires_at)? <= now)
-}
-
-/// Whether the record holds the operator's decision at `now`: it is pending and its TTL has not run out.
-fn is_open(record: &SudoRecord, now: OffsetDateTime) -> anyhow::Result<bool> {
-  Ok(record.status == Status::Pending && !is_due(record, now)?)
+/// Whether the record holds the operator's decision: it is pending, whatever its age.
+fn is_open(record: &SudoRecord) -> bool {
+  record.status == Status::Pending
 }
 
 /// `POST /api/host-auth/sudo-requests`: records one pending request for the caller's own session. The operator may name
@@ -170,7 +166,6 @@ async fn create(State(state): State<SudoApiState>, headers: HeaderMap, body: Byt
       "sha256": record.sha256,
       "status": record.status,
       "timeout_sec": record.timeout_sec,
-      "expires_at": record.expires_at,
       "url": sudo_request_link(&record.id),
     }),
   )
@@ -214,9 +209,6 @@ async fn list(
     Ok(home) => home,
     Err(error) => return failure(error),
   };
-  if let Err(error) = expire_due_in(features, &state.dispatch, &home).await {
-    return failure(error);
-  }
   match visible(&home, session.as_deref(), timestamps::utc_now()) {
     Ok(records) => responses::json(StatusCode::OK, &json!({ "requests": records })),
     Err(error) => failure(error),
@@ -340,17 +332,13 @@ async fn start_execution(
       &format!("request {id} is {}", status_word(record.status)),
     )));
   }
-  let now = timestamps::utc_now();
-  if is_due(&record, now)? {
-    expire_locked(features, dispatch, home, &mut record, now).await;
-    return Ok(Err(refused(StatusCode::CONFLICT, &format!("request {id} is expired"))));
-  }
   if record.sha256 != expected_sha256 {
     return Ok(Err(refused(
       StatusCode::CONFLICT,
       "the command no longer matches the fingerprint that was shown",
     )));
   }
+  let now = timestamps::utc_now();
   record.status = Status::Running;
   record.decided_at = Some(rfc3339(now));
   store::write(home, &record)?;
@@ -491,62 +479,12 @@ async fn reject_locked(
     )));
   }
   let now = timestamps::utc_now();
-  if is_due(&record, now)? {
-    expire_locked(features, dispatch, home, &mut record, now).await;
-    return Ok(Err(refused(StatusCode::CONFLICT, &format!("request {id} is expired"))));
-  }
   record.status = Status::Rejected;
   record.decided_at = Some(rfc3339(now));
   record.finished_at = Some(rfc3339(now));
   store::write(home, &record)?;
   notify_logged(features, dispatch, &record, reason).await;
   Ok(Ok(record))
-}
-
-/// Ends a pending request whose TTL has run out. The caller holds the request's lock and has checked the record.
-async fn expire_locked(
-  features: &FeatureContext,
-  dispatch: &Dispatcher,
-  home: &Path,
-  record: &mut SudoRecord,
-  now: OffsetDateTime,
-) {
-  record.status = Status::Expired;
-  record.finished_at = Some(rfc3339(now));
-  match store::write(home, record) {
-    Ok(()) => notify_logged(features, dispatch, record, None).await,
-    Err(error) => {
-      tracing::error!(request = %record.id, error = format!("{error:#}"), "sudo_request_expire_failed")
-    }
-  }
-}
-
-/// Expires every pending request whose TTL has run out. Each one is re-read under its lock, so a request that another
-/// path already ended is skipped and its session is never woken twice.
-pub async fn expire_due(features: &FeatureContext, dispatch: &Dispatcher) -> anyhow::Result<()> {
-  expire_due_in(features, dispatch, &home()?).await
-}
-
-/// `expire_due` over the request directory of `home`.
-async fn expire_due_in(
-  features: &FeatureContext,
-  dispatch: &Dispatcher,
-  home: &Path,
-) -> anyhow::Result<()> {
-  let now = timestamps::utc_now();
-  for candidate in store::list(home)? {
-    if candidate.status != Status::Pending || !is_due(&candidate, now)? {
-      continue;
-    }
-    let _guard = lock::acquire(&candidate.id).await;
-    let Some(mut record) = store::read(home, &candidate.id)? else {
-      continue;
-    };
-    if record.status == Status::Pending && is_due(&record, now)? {
-      expire_locked(features, dispatch, home, &mut record, now).await;
-    }
-  }
-  Ok(())
 }
 
 /// At service start: a request that was `running` when the server stopped did not finish, so it is marked `interrupted`
@@ -619,9 +557,7 @@ fn default_detail(record: &SudoRecord) -> String {
       format!("exit code {code}.\n{}", record.output_summary.as_deref().unwrap_or_default())
     }
     Status::Rejected => "rejected by the operator; the command did not run".to_string(),
-    Status::Expired => {
-      format!("no decision within {SUDO_REQUEST_TTL_SEC} seconds; the command did not run")
-    }
+    Status::Expired => "it expired before any decision; the command did not run".to_string(),
     Status::Interrupted => {
       "the server restarted while the command ran; it is not retried".to_string()
     }
@@ -650,7 +586,7 @@ pub fn is_pending(id: &str) -> anyhow::Result<bool> {
   let Some(record) = store::read(&home()?, id)? else {
     return Ok(false);
   };
-  is_open(&record, timestamps::utc_now())
+  Ok(is_open(&record))
 }
 
 /// The count the `/home` card badge shows: the browser-login rows that need the user, read from the cached state, plus
@@ -659,7 +595,7 @@ pub fn home_pending_count(features: &FeatureContext) -> anyhow::Result<usize> {
   let now = timestamps::utc_now();
   let mut open = 0;
   for record in store::list(&home()?)? {
-    if is_open(&record, now)? {
+    if is_open(&record) {
       open += 1;
     }
   }

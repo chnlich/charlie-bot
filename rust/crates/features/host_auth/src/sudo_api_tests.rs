@@ -301,8 +301,13 @@ fn held_verbatim_success(
   .boxed()
 }
 
-/// A pending request written to the fixture's home, expiring `expires_in_sec` from now (negative: already expired).
-fn pending(fixture: &Fixture, expires_in_sec: i64) -> SudoRecord {
+/// A pending request written to the fixture's home, created `created_hours_ago` hours before now and carrying the
+/// `legacy_expires_at` a record from before the expiry removal may hold (none for a new record).
+fn pending_at(
+  fixture: &Fixture,
+  created_hours_ago: i64,
+  legacy_expires_at: Option<String>,
+) -> SudoRecord {
   let settings = HostAuthConfig { sudo_hosts: vec![HOST.to_string()], ..HostAuthConfig::default() };
   let request = CreateRequest {
     session_id: fixture.session.clone(),
@@ -313,11 +318,16 @@ fn pending(fixture: &Fixture, expires_in_sec: i64) -> SudoRecord {
     change_ticket: None,
     timeout_sec: None,
   };
-  let now = timestamps::utc_now();
+  let now = timestamps::utc_now() - time::Duration::hours(created_hours_ago);
   let mut record = new_record(request, &settings, now, new_id()).expect("the request is valid");
-  record.expires_at = rfc3339(now + time::Duration::seconds(expires_in_sec));
+  record.expires_at = legacy_expires_at;
   store::write(fixture.home.path(), &record).expect("the request writes");
   record
+}
+
+/// A new pending request, created now.
+fn pending(fixture: &Fixture) -> SudoRecord {
+  pending_at(fixture, 0, None)
 }
 
 /// How many session messages the lifecycle wrote for the fixture's session.
@@ -395,7 +405,7 @@ async fn approve_with(
 #[tokio::test]
 async fn an_approval_runs_detached_writes_done_and_wakes_the_session_once() {
   let fixture = fixture().await;
-  let record = pending(&fixture, 1800);
+  let record = pending(&fixture);
   let started = approve_with(&fixture, &record.id, "pw-secret", finished_ok)
     .await
     .expect("the approval is accepted");
@@ -439,11 +449,14 @@ async fn the_http_routes_enforce_run_token_scope_and_create_contract() {
   assert_eq!(value["status"], "pending");
   let id = value["id"].as_str().expect("the response has an id");
   assert_eq!(value["url"], sudo_request_link(id));
+  assert!(value.get("expires_at").is_none(), "the create answer names no expiry");
+  let stored_text =
+    std::fs::read_to_string(fixture.home.path().join(store::DIR_NAME).join(format!("{id}.json")))
+      .expect("the record file reads");
+  assert!(!stored_text.contains("expires_at"), "a new record is stored without expires_at");
   let stored =
     store::read(fixture.home.path(), id).expect("the record reads").expect("the request exists");
-  let created_at = timestamps::parse(&stored.created_at).expect("created_at parses");
-  let expires_at = timestamps::parse(&stored.expires_at).expect("expires_at parses");
-  assert_eq!((expires_at - created_at).whole_seconds(), SUDO_REQUEST_TTL_SEC as i64);
+  assert!(stored.expires_at.is_none());
 
   let foreign_create = router
     .clone()
@@ -559,12 +572,14 @@ async fn the_http_create_validates_timeout_and_change_ticket() {
 }
 
 #[tokio::test]
-async fn a_list_expires_an_old_request_and_wakes_its_session_once() {
+async fn a_pending_request_older_than_a_day_stays_pending_in_the_listing_and_the_badge_count() {
   let _slot_lock = crate::test_support::round_slot_lock().lock().await;
   let fixture = fixture().await;
   let _home_env = use_home(fixture.home.path());
   let wakes = install_wake_recorder(&fixture.tasks);
-  let due = pending(&fixture, -1);
+  let old = pending_at(&fixture, 25, None);
+  let legacy =
+    pending_at(&fixture, 2, Some(rfc3339(timestamps::utc_now() - time::Duration::hours(1))));
 
   let response = routes(&fixture.features, &fixture.tasks.dispatch)
     .oneshot(api_request(Method::GET, REQUESTS_PATH, json!({}), None))
@@ -572,13 +587,44 @@ async fn a_list_expires_an_old_request_and_wakes_its_session_once() {
     .expect("list route answers");
   let (status, value) = response_value(response).await;
   assert_eq!(status, StatusCode::OK);
-  assert_eq!(value["requests"][0]["status"], "expired");
-  assert_eq!(status_of(&fixture, &due.id), Status::Expired);
+  let listed: Vec<&str> = value["requests"]
+    .as_array()
+    .expect("the requests are a list")
+    .iter()
+    .map(|request| request["status"].as_str().expect("a status"))
+    .collect();
+  assert_eq!(listed, ["pending", "pending"]);
+  assert_eq!(status_of(&fixture, &old.id), Status::Pending);
+  assert_eq!(status_of(&fixture, &legacy.id), Status::Pending);
+  assert!(is_pending(&old.id).expect("the pending check reads"));
+  assert!(is_pending(&legacy.id).expect("the pending check reads"));
+  assert_eq!(home_pending_count(&fixture.features).expect("the badge count reads"), 2);
+  assert!(wakes.launches().is_empty(), "a listing wakes no session");
+}
 
-  expire_due_in(&fixture.features, &fixture.tasks.dispatch, fixture.home.path())
+#[tokio::test]
+async fn an_old_pending_request_still_approves_and_wakes_its_session_once() {
+  let _slot_lock = crate::test_support::round_slot_lock().lock().await;
+  let fixture = fixture().await;
+  let _home_env = use_home(fixture.home.path());
+  let wakes = install_wake_recorder(&fixture.tasks);
+  let old =
+    pending_at(&fixture, 25, Some(rfc3339(timestamps::utc_now() - time::Duration::hours(1))));
+
+  let response = routes_with_runner(&fixture.features, &fixture.tasks.dispatch, finished_ok)
+    .oneshot(api_request(
+      Method::POST,
+      &format!("{REQUESTS_PATH}/{}/approve", old.id),
+      json!({"password": "pw", "expected_sha256": old.sha256}),
+      None,
+    ))
     .await
-    .expect("a later poll does not fail");
-  assert_eq!(messages(&fixture), 1);
+    .expect("approve route answers");
+  let (status, value) = response_value(response).await;
+  assert_eq!(status, StatusCode::ACCEPTED);
+  assert_eq!(value["status"], "running");
+  let done = settled(&fixture, &old.id).await;
+  assert_eq!(done.status, Status::Done);
   assert_eq!(
     wakes.launches(),
     [Launch {
@@ -589,11 +635,65 @@ async fn a_list_expires_an_old_request_and_wakes_its_session_once() {
 }
 
 #[tokio::test]
+async fn an_old_pending_request_still_rejects_and_wakes_its_session_once() {
+  let _slot_lock = crate::test_support::round_slot_lock().lock().await;
+  let fixture = fixture().await;
+  let _home_env = use_home(fixture.home.path());
+  let wakes = install_wake_recorder(&fixture.tasks);
+  let old =
+    pending_at(&fixture, 25, Some(rfc3339(timestamps::utc_now() - time::Duration::hours(1))));
+
+  let response = routes(&fixture.features, &fixture.tasks.dispatch)
+    .oneshot(api_request(
+      Method::POST,
+      &format!("{REQUESTS_PATH}/{}/reject", old.id),
+      json!({"reason": "not today"}),
+      None,
+    ))
+    .await
+    .expect("reject route answers");
+  let (status, value) = response_value(response).await;
+  assert_eq!(status, StatusCode::OK);
+  assert_eq!(value["status"], "rejected");
+  assert_eq!(status_of(&fixture, &old.id), Status::Rejected);
+  assert_eq!(messages(&fixture), 1);
+  assert_eq!(wakes.launches().len(), 1, "the session is woken once");
+}
+
+#[tokio::test]
+async fn a_legacy_expired_record_stays_in_history_and_is_not_pending() {
+  let _slot_lock = crate::test_support::round_slot_lock().lock().await;
+  let fixture = fixture().await;
+  let _home_env = use_home(fixture.home.path());
+  let now = timestamps::utc_now();
+  let mut legacy = pending_at(&fixture, 2, Some(rfc3339(now - time::Duration::hours(1))));
+  legacy.status = Status::Expired;
+  legacy.finished_at = Some(rfc3339(now - time::Duration::hours(1)));
+  store::write(fixture.home.path(), &legacy).expect("the legacy record writes");
+
+  let response = routes(&fixture.features, &fixture.tasks.dispatch)
+    .oneshot(api_request(Method::GET, REQUESTS_PATH, json!({}), None))
+    .await
+    .expect("list route answers");
+  let (status, value) = response_value(response).await;
+  assert_eq!(status, StatusCode::OK);
+  assert_eq!(value["requests"][0]["id"], legacy.id.as_str());
+  assert_eq!(value["requests"][0]["status"], "expired");
+  assert!(!is_pending(&legacy.id).expect("the pending check reads"));
+  assert_eq!(home_pending_count(&fixture.features).expect("the badge count reads"), 0);
+  let refusal = approve_with(&fixture, &legacy.id, "pw", finished_ok)
+    .await
+    .expect_err("an expired record takes no decision");
+  assert_eq!(refusal, StatusCode::CONFLICT);
+  assert_eq!(messages(&fixture), 0, "a legacy expired record wakes no session");
+}
+
+#[tokio::test]
 async fn a_dropped_http_response_does_not_cancel_the_running_executor() {
   let _slot_lock = crate::test_support::round_slot_lock().lock().await;
   let fixture = fixture().await;
   let _home_env = use_home(fixture.home.path());
-  let record = pending(&fixture, 1800);
+  let record = pending(&fixture);
   let response =
     routes_with_runner(&fixture.features, &fixture.tasks.dispatch, held_verbatim_success)
       .oneshot(api_request(
@@ -637,7 +737,7 @@ async fn concurrent_http_approvals_return_one_202_and_one_409() {
   let _slot_lock = crate::test_support::round_slot_lock().lock().await;
   let fixture = fixture().await;
   let _home_env = use_home(fixture.home.path());
-  let record = pending(&fixture, 1800);
+  let record = pending(&fixture);
   let router =
     routes_with_runner(&fixture.features, &fixture.tasks.dispatch, held_verbatim_success);
   let approve = || {
@@ -670,7 +770,7 @@ async fn concurrent_http_approvals_return_one_202_and_one_409() {
 #[tokio::test]
 async fn a_wrong_password_ends_failed_after_one_attempt() {
   let fixture = fixture().await;
-  let record = pending(&fixture, 1800);
+  let record = pending(&fixture);
   approve_with(&fixture, &record.id, "wrong", wrong_password)
     .await
     .expect("the approval is accepted");
@@ -683,7 +783,7 @@ async fn a_wrong_password_ends_failed_after_one_attempt() {
 #[tokio::test]
 async fn a_second_approval_is_refused_with_conflict_and_the_command_runs_once() {
   let fixture = fixture().await;
-  let record = pending(&fixture, 1800);
+  let record = pending(&fixture);
   approve_with(&fixture, &record.id, "pw", finished_ok).await.expect("the first approval runs");
   let second =
     approve_with(&fixture, &record.id, "pw", finished_ok).await.expect_err("the second is refused");
@@ -694,7 +794,7 @@ async fn a_second_approval_is_refused_with_conflict_and_the_command_runs_once() 
 #[tokio::test]
 async fn concurrent_approvals_let_exactly_one_execute() {
   let fixture = fixture().await;
-  let record = pending(&fixture, 1800);
+  let record = pending(&fixture);
   let (first, second) = tokio::join!(
     approve_with(&fixture, &record.id, "pw", finished_ok),
     approve_with(&fixture, &record.id, "pw", finished_ok),
@@ -707,7 +807,7 @@ async fn concurrent_approvals_let_exactly_one_execute() {
 #[tokio::test]
 async fn a_mismatched_fingerprint_is_refused_and_the_request_stays_pending() {
   let fixture = fixture().await;
-  let record = pending(&fixture, 1800);
+  let record = pending(&fixture);
   let refusal = start_execution(
     &fixture.features,
     &fixture.tasks.dispatch,
@@ -725,53 +825,10 @@ async fn a_mismatched_fingerprint_is_refused_and_the_request_stays_pending() {
 }
 
 #[tokio::test]
-async fn an_expired_request_is_refused_and_notified_once_even_when_swept_again() {
-  let fixture = fixture().await;
-  let record = pending(&fixture, -5);
-  let refusal = approve_with(&fixture, &record.id, "pw", finished_ok)
-    .await
-    .expect_err("an expired request is refused");
-  assert_eq!(refusal, StatusCode::CONFLICT);
-  assert_eq!(status_of(&fixture, &record.id), Status::Expired);
-  expire_due_in(&fixture.features, &fixture.tasks.dispatch, fixture.home.path())
-    .await
-    .expect("the sweep runs");
-  assert_eq!(messages(&fixture), 1, "one expiry message in total");
-}
-
-#[tokio::test]
-async fn the_poller_sweep_expires_a_due_request_and_wakes_the_session_once() {
-  let fixture = fixture().await;
-  let wakes = install_wake_recorder(&fixture.tasks);
-  let due = pending(&fixture, -1);
-  let open = pending(&fixture, 1800);
-  expire_due_in(&fixture.features, &fixture.tasks.dispatch, fixture.home.path())
-    .await
-    .expect("the sweep runs");
-  expire_due_in(&fixture.features, &fixture.tasks.dispatch, fixture.home.path())
-    .await
-    .expect("a second sweep runs");
-  assert_eq!(status_of(&fixture, &due.id), Status::Expired);
-  assert_eq!(
-    status_of(&fixture, &open.id),
-    Status::Pending,
-    "a request inside its TTL is left alone"
-  );
-  assert_eq!(messages(&fixture), 1);
-  assert_eq!(
-    wakes.launches(),
-    [Launch {
-      session_id: fixture.session.clone(),
-      input_types: vec![event_types::AGENT_MESSAGE.to_string()]
-    }]
-  );
-}
-
-#[tokio::test]
 async fn a_running_record_left_by_a_restart_is_interrupted_and_announced_once() {
   let fixture = fixture().await;
   let wakes = install_wake_recorder(&fixture.tasks);
-  let mut record = pending(&fixture, 1800);
+  let mut record = pending(&fixture);
   record.status = Status::Running;
   store::write(fixture.home.path(), &record).expect("the running record writes");
   recover_interrupted_in(&fixture.features, &fixture.tasks.dispatch, fixture.home.path())
@@ -794,7 +851,7 @@ async fn a_running_record_left_by_a_restart_is_interrupted_and_announced_once() 
 #[tokio::test]
 async fn a_rejection_ends_the_request_and_a_second_decision_is_refused() {
   let fixture = fixture().await;
-  let record = pending(&fixture, 1800);
+  let record = pending(&fixture);
   let rejected = match reject_locked(
     &fixture.features,
     &fixture.tasks.dispatch,

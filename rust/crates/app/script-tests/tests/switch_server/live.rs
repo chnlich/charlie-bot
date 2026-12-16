@@ -922,7 +922,8 @@ const VIEW_FORMS: [ViewForm; 6] = [
     requests: &[
       "/static/css/tailwind.css?v=1",
       "/static/vendor/fira-code-v27.css",
-      "/static/vendor/marked-15.0.12-highlight-11.9.0.min.js",
+      "/static/vendor/highlight-github-dark-11.9.0.min.css",
+      "/static/vendor/marked-15.0.12.min.js",
       "/api/sessions/groups",
     ],
     extra: "",
@@ -933,7 +934,8 @@ const VIEW_FORMS: [ViewForm; 6] = [
     requests: &[
       "/static/css/tailwind.css?v=1",
       "/static/vendor/fira-code-v27.css",
-      "/static/vendor/marked-15.0.12-highlight-11.9.0.min.js",
+      "/static/vendor/highlight-github-dark-11.9.0.min.css",
+      "/static/vendor/marked-15.0.12.min.js",
       "/api/sessions/abc/usage",
     ],
     // The page marks the session read on open; the switch path refuses that write, and the capture still loads.

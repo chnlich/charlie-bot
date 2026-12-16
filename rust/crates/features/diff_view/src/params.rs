@@ -21,7 +21,8 @@ impl RangeMode {
   const ALL: [Self; 2] = [Self::ThreeDot, Self::TwoDot];
 
   /// The literals the `mode` parameter accepts, in the order an error names them.
-  pub(crate) const LITERALS: &'static [&'static str] = &[Self::ThreeDot.as_str(), Self::TwoDot.as_str()];
+  pub(crate) const LITERALS: &'static [&'static str] =
+    &[Self::ThreeDot.as_str(), Self::TwoDot.as_str()];
 
   /// The mode a validated `mode` literal names. A value outside [`Self::LITERALS`] broke validation's contract.
   pub(crate) fn of_literal(literal: &str) -> Self {

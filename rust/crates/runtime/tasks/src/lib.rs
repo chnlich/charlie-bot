@@ -77,6 +77,7 @@ mod reopen_catch_up;
 mod resume_refusal;
 pub mod review;
 mod review_overlap;
+mod review_supersession;
 pub mod review_text;
 pub mod routes;
 mod run_error;

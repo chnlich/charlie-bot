@@ -2308,6 +2308,111 @@ async fn recovery_does_not_report_a_superseded_failed_review_after_its_retry_suc
   Ok(())
 }
 
+/// The backends of the review replay tests: the worker's implement run and its reviews run on `fake2`.
+fn review_replay_backends() -> (Vec<BackendOption>, Vec<String>) {
+  (vec![script_option("fake", "exit 0"), script_option("fake2", "exit 0")], vec!["fake2".to_string()])
+}
+
+/// A worker whose work run `run-work` finished and whose reviews, one per entry of `outcomes`, a crash left unfollowed:
+/// each review's terminal fact is recorded with no follow-up behind it. Review `index` (from 1) started at `10:{index}`,
+/// so the last review in `reviews` is the newest.
+struct CrashedReviews {
+  stack: Stack,
+  manager: String,
+  worker: String,
+  reviews: Vec<String>,
+}
+
+async fn crashed_reviews(outcomes: &[RunOutcomeKind]) -> anyhow::Result<(SyntheticRepo, CrashedReviews)> {
+  let repo = synthetic_repo_without_push()?;
+  let (options, pool) = review_replay_backends();
+  let stack = Stack::start_with(options, pool).await?;
+  test_access_key(&stack)?;
+  stack.dispatch.set_executor(None);
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_spec(&repo.repo))).await?;
+  let (branch, worktree) = worktree(&repo, &stack, &worker.id, "run-work")?;
+  commit_work(&worktree)?;
+  finished_work_run(&stack, &worker.id, "run-work", &repo, &branch, &worktree, None).await?;
+  let mut reviews = Vec::new();
+  for (index, &outcome) in (1..).zip(outcomes) {
+    let review_id = control_events::stable_run_id(&worker.id, &format!("review:run-work:{index}"));
+    let record = RunRecord {
+      backend: Some("fake2".to_string()),
+      model: Some("fake2-model".to_string()),
+      review_of_run_id: Some("run-work".to_string()),
+      started_at: Some(UtcDateTime::parse(&format!("2026-10-18T10:{index:02}:00Z"))?),
+      repo_path: Some(repo.repo.to_string_lossy().into_owned()),
+      base_branch: Some("main".to_string()),
+      branch_name: Some(branch.clone()),
+      worktree_path: Some(worktree.to_string_lossy().into_owned()),
+      work_commits: Some(0),
+      ..queued_run(&worker.id, &review_id, RunKind::Review)
+    };
+    stack.register(record).await?;
+    stack.record_terminal(&worker.id, &review_id, outcome).await?;
+    reviews.push(review_id);
+  }
+  Ok((repo, CrashedReviews { stack, manager: manager.id, worker: worker.id, reviews }))
+}
+
+/// A restart replays one of several successful reviews of one work run: the newest, which owes the work run's
+/// follow-up. The older reviews are superseded, so the pass neither runs nor counts them. The pass counts two
+/// follow-ups: the work run's and the newest review's.
+#[tokio::test]
+#[ignore = "integration"]
+async fn restart_replays_only_the_newest_of_several_successful_reviews() -> anyhow::Result<()> {
+  let (_repo, crashed) = crashed_reviews(&[RunOutcomeKind::Success; 5]).await?;
+  let (options, pool) = review_replay_backends();
+  let rebooted = Stack::start_on_home(Arc::clone(&crashed.stack.home), options, pool).await?;
+
+  let counters = rebooted.node_pass(&crashed.worker).await?;
+  assert_eq!(counters.followups, 2, "the work run and the newest review replay, and no other review: {counters:?}");
+  Ok(())
+}
+
+/// A restart delivers the newest review's follow-up once. The work run's report reaches the manager on the first pass
+/// and names the review that delivered it, and a second pass delivers nothing more.
+#[tokio::test]
+#[ignore = "integration"]
+async fn restart_delivers_the_newest_review_follow_up_once() -> anyhow::Result<()> {
+  let (_repo, crashed) = crashed_reviews(&[RunOutcomeKind::Success; 5]).await?;
+  let (options, pool) = review_replay_backends();
+  let rebooted = Stack::start_on_home(Arc::clone(&crashed.stack.home), options, pool).await?;
+
+  rebooted.node_pass(&crashed.worker).await?;
+  let reports = child_reports(&rebooted, &crashed.manager)?;
+  assert_eq!(reports.len(), 1, "{reports:?}");
+  let newest = crashed.reviews.last().context("five reviews were recorded")?;
+  let summary = reports[0]["summary"].as_str().context("the report carries its summary")?;
+  assert!(summary.contains(newest.as_str()), "the report names the newest review: {summary}");
+
+  rebooted.node_pass(&crashed.worker).await?;
+  assert_eq!(child_reports(&rebooted, &crashed.manager)?.len(), 1, "a second pass delivers no second report");
+  Ok(())
+}
+
+/// A restart delivers an earlier success whose follow-up a crash interrupted, though a later review failed. The later
+/// review's replay sends no report while that success stands, so the earlier review's replay delivers it, once.
+#[tokio::test]
+#[ignore = "integration"]
+async fn restart_delivers_an_earlier_success_that_a_later_failed_review_does_not_supersede() -> anyhow::Result<()> {
+  let (_repo, crashed) = crashed_reviews(&[RunOutcomeKind::Success, RunOutcomeKind::Failed]).await?;
+  let (options, pool) = review_replay_backends();
+  let rebooted = Stack::start_on_home(Arc::clone(&crashed.stack.home), options, pool).await?;
+
+  rebooted.node_pass(&crashed.worker).await?;
+  let reports = child_reports(&rebooted, &crashed.manager)?;
+  assert_eq!(reports.len(), 1, "{reports:?}");
+  let earlier = crashed.reviews.first().context("two reviews were recorded")?;
+  let summary = reports[0]["summary"].as_str().context("the report carries its summary")?;
+  assert!(summary.contains(earlier.as_str()), "the report names the earlier success: {summary}");
+
+  rebooted.node_pass(&crashed.worker).await?;
+  assert_eq!(child_reports(&rebooted, &crashed.manager)?.len(), 1, "a second pass delivers no second report");
+  Ok(())
+}
+
 #[tokio::test]
 #[ignore = "integration"]
 async fn recovery_reviews_only_the_newest_unreviewed_work_run_on_an_open_task() -> anyhow::Result<()> {

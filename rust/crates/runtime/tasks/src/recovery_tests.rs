@@ -63,6 +63,46 @@ fn a_work_run_with_a_reservation_and_no_start_time_counts_as_a_follower() {
 }
 
 #[test]
+fn a_review_is_superseded_only_by_a_later_successful_review_of_its_own_work_run() {
+  let review = |id: &str, work: &str, started_at: Option<&str>| RunRecord {
+    review_of_run_id: Some(work.to_string()),
+    ..run(id, RunKind::Review, started_at)
+  };
+  let all_succeeded = |_: &str| Ok(Some(RunOutcomeKind::Success));
+  let newest_failed =
+    |id: &str| Ok(Some(if id == "newest" { RunOutcomeKind::Failed } else { RunOutcomeKind::Success }));
+  let older = review("older", "work", Some("2026-10-18T10:00:00Z"));
+  let newest = review("newest", "work", Some("2026-10-18T11:00:00Z"));
+  let other_work = review("other", "elsewhere", Some("2026-10-18T12:00:00Z"));
+  let runs = [older.clone(), newest.clone(), other_work.clone()];
+  assert!(review_superseded(&older, &runs, all_succeeded).unwrap());
+  assert!(!review_superseded(&newest, &runs, all_succeeded).unwrap());
+  assert!(
+    !review_superseded(&other_work, &runs, all_succeeded).unwrap(),
+    "a review of another work run supersedes nothing"
+  );
+  assert!(
+    !review_superseded(&older, &runs, newest_failed).unwrap(),
+    "a later review that failed supersedes nothing, so the earlier success keeps its follow-up"
+  );
+
+  let reserved = review("reserved", "work", None);
+  assert!(
+    review_superseded(&older, &[older.clone(), reserved.clone()], all_succeeded).unwrap(),
+    "an unstarted successful review is a later one"
+  );
+  assert!(
+    !review_superseded(&reserved, &[older.clone(), reserved.clone()], all_succeeded).unwrap(),
+    "an unstarted review follows no start"
+  );
+  let other_reserved = review("reserved-2", "work", None);
+  assert!(
+    !review_superseded(&reserved, &[reserved.clone(), other_reserved.clone()], all_succeeded).unwrap(),
+    "two unstarted reviews supersede neither, so each keeps its replay"
+  );
+}
+
+#[test]
 fn replay_review_scan_checks_each_run_and_stops_at_the_requested_count() {
   let runs = [
     run("older", RunKind::Work, Some("2026-10-18T10:00:00Z")),

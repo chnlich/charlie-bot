@@ -45,6 +45,7 @@ use crate::execution::{ReviewSpawnOutcome, TaskExecutionAdapter, is_out_of_space
 use crate::master_queue::SessionCallbacks;
 use crate::master_run::{self, TurnCancelled, TurnLetGo};
 use crate::master_state::{MasterResumeRecord, MasterResumeRequest, ResumeLiveness, TaskRunBinding, TaskSpawnCallback};
+use crate::review_supersession::review_superseded;
 use crate::spawner_prompt;
 
 pub use crate::execution::{RUN_END_LANDING_RETRY_INTERVAL, closed_task_stop_request_id};
@@ -1222,6 +1223,10 @@ async fn replay_followups_with_records(
       }
       adapter.after_worker_run(&meta, run, outcome.as_str()).await?;
     } else if run.kind == RunKind::Review {
+      // A superseded review owes no follow-up, so the pass neither runs nor counts it.
+      if review_superseded(run, run_records, |id| task_facts.terminal_run_outcome(id))? {
+        continue;
+      }
       counters.followups += 1;
       let failover_retry_id = TaskExecutionAdapter::failover_retry_id(session_id, &run.id);
       if run_records.iter().any(|candidate| {

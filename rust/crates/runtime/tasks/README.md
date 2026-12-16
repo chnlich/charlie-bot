@@ -357,10 +357,15 @@ Rust queue after normalizing event ids, timestamps, and elapsed timing fields. I
 backends.
 
 `recovery.rs` unit tests cover the review-owed rule
-(`a_review_is_owed_only_to_the_newest_unfollowed_work_run_of_an_open_task`), the closed-task stop id, and the
-end-landing retry rounds. `tests/recovery.rs` covers the manager-turn MASTER_DONE out-of-space case over the store's
-write-fault seam (`write-faults` feature) and a live `/bin/sh` turn, with the retry interval replaced through the
-`test-hooks` feature. Other startup-recovery cases are not covered yet. The cases that replay a named follow-up above
+(`a_review_is_owed_only_to_the_newest_unfollowed_work_run_of_an_open_task`), the superseded-review rule
+(`a_review_is_superseded_only_by_a_later_successful_review_of_its_own_work_run`, in `review_supersession.rs`), the
+closed-task stop id, and the end-landing retry rounds. `tests/recovery.rs` covers the manager-turn MASTER_DONE
+out-of-space case over the store's write-fault seam (`write-faults` feature) and a live `/bin/sh` turn, with the retry
+interval replaced through the `test-hooks` feature. Its review replay cases (`restart_replays_only_the_newest_of_several_successful_reviews`,
+`restart_delivers_the_newest_review_follow_up_once`) restart a work run with five unfollowed successful reviews, and
+`restart_delivers_an_earlier_success_that_a_later_failed_review_does_not_supersede` restarts one unfollowed success
+followed by a failed review.
+Other startup-recovery cases are not covered yet. The cases that replay a named follow-up above
 (failed-run report, review spawn) need that replay before they can pass, and the rest need a store fixture with live
 run processes.
 

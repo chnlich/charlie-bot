@@ -26,7 +26,8 @@
 #                  Usage: perf-side.sh --preload-pair --only-row chat-repeat <label>
 #
 # Without --only-row the side runs every row. The side runs these steps and stops at the first failure:
-#   1. the session directories that the side reads, each under $IMPROVE_MOCK_HOME (SESSION and PREWARM_SESSIONS), then
+#   1. the session directories that the side reads, each under $IMPROVE_MOCK_HOME (SESSION and PREWARM_SESSIONS, and
+#      CODE_BLOCK_SESSION for the chat rows under --code-block-transient), then
 #      the mock-home check on that home;
 #   2. the prewarm: the chat documents of two other sessions, and the events tail of the measured session, so both sides
 #      see the same compressed bodies;
@@ -88,6 +89,9 @@ export IMPROVE_KIT_REVISION
 HOME_DIR=$IMPROVE_MOCK_HOME
 SESSION=e91a5f74-1023-40cf-97a1-f40f876b9402
 PREWARM_SESSIONS=(4ace9ae5-65e1-4d5b-bdc9-ddc939f2f3ed 36da2e84-870d-4de0-89e9-ae43e40eb67a)
+# The code-block session: the chat rows of a --code-block-transient run open it, because the chat page's For you view
+# has no code block. The seed copy ~/improve/perf/seed-copies/20261215-codeblock holds it, with 3 highlighted blocks.
+CODE_BLOCK_SESSION=c0deb10c-5e1d-4f2a-9a3b-7d0c0de11215
 ENCODING='gzip, deflate, br, zstd'
 AUTH_NAME=${CHARLIEBOT_SERVE_AUTH_HEADER%%:*}
 AUTH_VALUE=${CHARLIEBOT_SERVE_AUTH_HEADER#*:}
@@ -99,6 +103,13 @@ for session in "$SESSION" "${PREWARM_SESSIONS[@]}"; do
   [ -d "$HOME_DIR/$session" ] \
     || { echo "SIDE FAIL: the mock home lacks session directory $HOME_DIR/$session"; exit 1; }
 done
+CHAT_SESSION=$SESSION
+if ((enable_code_block_transient)); then
+  CHAT_SESSION=$CODE_BLOCK_SESSION
+  [ -d "$HOME_DIR/$CHAT_SESSION" ] \
+    || { echo "SIDE FAIL: the mock home lacks the code-block session directory $HOME_DIR/$CHAT_SESSION," \
+      "which the chat rows open; copy it from the seed copy ~/improve/perf/seed-copies/20261215-codeblock"; exit 1; }
+fi
 
 # Host contention: every five seconds, the time, the load average and each serve trial on the host, so a side that
 # shared the host with another direction's trial shows it in its own output. The sampler ends with this side.
@@ -134,7 +145,7 @@ capture() {
 }
 # Without --only-row every page is captured; with it, only the row's page.
 want_page() { [[ -z $only_row || $row_page == "$1" ]]; }
-want_page chat && capture chat "/?session=$SESSION"
+want_page chat && capture chat "/?session=$CHAT_SESSION"
 want_page events && capture events "/sessions/$SESSION/events"
 want_page home && capture home "/home"
 

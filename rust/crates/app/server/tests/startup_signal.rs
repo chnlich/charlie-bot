@@ -306,7 +306,7 @@ fn sigint_stops_task_recovery_during_boot() {
   assert_boot_signal(Signal::SIGINT);
 }
 
-/// A start into an empty home seeds each default task's host file, the proactive agent's included.
+/// A start into an empty home seeds each default task's host file, storage-cool's included.
 #[test]
 #[ignore = "integration"]
 fn startup_seeds_the_missing_default_cron_files() {
@@ -316,11 +316,11 @@ fn startup_seeds_the_missing_default_cron_files() {
   let mut lines = wait_for_event(&mut server, &receiver, "server_ready", Duration::from_secs(30));
   assert!(
     lines.iter().any(|line| {
-      is_event(line, "cron_default_task_seeded") && field_of(line, "task").as_deref() == Some("proactive-agent")
+      is_event(line, "cron_default_task_seeded") && field_of(line, "task").as_deref() == Some("storage-cool")
     }),
-    "the start seeds the proactive-agent host file: {lines:?}"
+    "the start seeds the storage-cool host file: {lines:?}"
   );
-  assert!(home.join("config.d/cron.d/proactive-agent.yaml").is_file());
+  assert!(home.join("config.d/cron.d/storage-cool.yaml").is_file());
 
   send_signal(&server, Signal::SIGTERM);
   let (status, elapsed) = wait_for_exit(&mut server, &receiver, &mut lines, BOOT_STOP_TIMEOUT);
@@ -360,7 +360,7 @@ fn a_default_cron_entry_naming_a_missing_backend_does_not_stop_the_start() {
     "the start skips memory-curator and names its missing backend: {lines:?}"
   );
   assert!(!home.join("config.d/cron.d/memory-curator.yaml").exists(), "memory-curator is not seeded");
-  assert!(home.join("config.d/cron.d/proactive-agent.yaml").is_file());
+  assert!(home.join("config.d/cron.d/storage-cool.yaml").is_file());
 
   send_signal(&server, Signal::SIGTERM);
   let (status, elapsed) = wait_for_exit(&mut server, &receiver, &mut lines, BOOT_STOP_TIMEOUT);

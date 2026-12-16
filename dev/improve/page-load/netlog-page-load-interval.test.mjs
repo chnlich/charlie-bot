@@ -104,6 +104,7 @@ function devtoolsNavigationsOf(netlog, {
       status: request.status,
       fromServiceWorker: request === navigation && documentFromServiceWorker,
       serviceWorkerResponseSource: null,
+      fromDiskCache: false,
       finished: request.end !== null,
       failed: false,
     }));
@@ -712,18 +713,22 @@ test('the status path counts the load\'s first status request whatever its query
   assert.equal(value.last_path, '/api/sessions/status?filter=all&ids=painted');
 });
 
-// The host state of the side, read from fixture text. The side is pid 4321, a child of its own serve trial 4000. Serve
-// trial 5000 runs beside it, so only 5000 counts as another trial.
+// The host state of the side, read from fixture text. The side is pid 4321, a child of its own serve trial 4000, and
+// both share session 4000. Serve trial 5000 runs in session 5000 beside it, so only 5000 counts as another trial.
 const SIDE_PID = 4321;
 const TRIAL_PS = [
-  '      1     0 /sbin/init',
-  '   4000     1 /bin/bash scripts/release/trial.sh --serve --tree-root /srv/tree -- dev/improve/trial-side.sh',
-  '   4321  4000 node dev/improve/page-load/pageloads.mjs synthetic /srv/out',
+  '      1     0     1 /sbin/init',
+  '   4000     1  4000 /bin/bash scripts/release/trial.sh --serve --tree-root /srv/tree '
+    + '-- dev/improve/trial-side.sh',
+  '   4321  4000  4000 node dev/improve/page-load/pageloads.mjs synthetic /srv/out',
 ];
 const FIXTURE_LOADAVG = '1.25 0.90 0.60 2/345 6789\n';
 const FIXTURE_HOST = hostStateOf({
   loadavg: FIXTURE_LOADAVG,
-  psText: [...TRIAL_PS, '   5000     1 /bin/bash scripts/release/trial.sh --serve --tree-root /srv/other'].join('\n'),
+  psText: [
+    ...TRIAL_PS,
+    '   5000     1  5000 /bin/bash scripts/release/trial.sh --serve --tree-root /srv/other',
+  ].join('\n'),
   pid: SIDE_PID,
 });
 
@@ -846,6 +851,157 @@ test('a match refusal writes a dump whose tolerance is the one its refusal names
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// A navigation count refusal: the NetLog holds one navigation of the chat route and DevTools holds two. The refusal
+// keeps its count message, and its dump holds both navigation lists: each NetLog navigation with its URL's keys and no
+// query value, its begin and source id, and each DevTools navigation with its URL, loader, start and response flags.
+// The second DevTools navigation is the one NetLog lacks, and the service worker served it.
+test('a navigation count refusal writes a dump that holds both navigation lists, with no query value', () => {
+  const documentPath = '/?session=e91a5f74-1023';
+  const twoNavigations = [
+    { path: documentPath, type: 'main frame', begin: 0, end: 100, filtered: 359 },
+    { path: '/static/app.js', begin: 100, end: 200, filtered: 300 },
+    { path: documentPath, type: 'main frame', begin: 1000, end: 1100, filtered: 359 },
+    { path: '/static/app.js', begin: 1100, end: 1200, filtered: 300 },
+  ];
+  const netlog = netlogOf(twoNavigations.slice(0, 2));
+  const traces = devtoolsNavigationsOf(netlogOf(twoNavigations), { documentPath });
+  traces[1].requests[0].fromServiceWorker = true;
+  const counting = { origin: ORIGIN, documentPath, counted: [documentPath, '/static/app.js'], background: [] };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-dump-test-'));
+  try {
+    assert.throws(
+      () => readColdSession(dir, netlog, traces, counting, FIXTURE_HOST),
+      /the netlog has 1 navigations for \/\?session=e91a5f74-1023, but DevTools has 2/,
+    );
+    const dumps = fs.readdirSync(dir).filter((name) => name.startsWith('gate-dump-'));
+    assert.deepEqual(dumps, ['gate-dump-synthetic-chat-cold-0-count.json']);
+    const dump = JSON.parse(fs.readFileSync(path.join(dir, dumps[0]), 'utf8'));
+    assert.equal(dump.gate, 'count');
+    assert.deepEqual(dump.netlog_navigations, [{ url: `${ORIGIN}/?session=`, begin_ms: 0, source_id: 1 }]);
+    const url = `${ORIGIN}/?session=`;
+    assert.deepEqual(dump.devtools_navigations, [
+      { loader_id: 'loader-0', url, start_ms: 0, from_service_worker: false, from_disk_cache: false },
+      { loader_id: 'loader-1', url, start_ms: 1000, from_service_worker: true, from_disk_cache: false },
+    ]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The preload-off leg's lists: NetLog holds navigation 0 only, and DevTools holds navigation 1 too, served by the
+// service worker with no NetLog request for its document. The count refusal's recorded lists have these counts.
+const LOST_DOCUMENT = '/?session=e91a5f74-1023';
+const LOST_URL = `${ORIGIN}/?session=e91a5f74-1023`;
+const LOST_COUNT_MESSAGE = /the netlog has 1 navigations for \/\?session=e91a5f74-1023, but DevTools has 2/;
+const LOST_COUNTING = { origin: ORIGIN, documentPath: LOST_DOCUMENT, counted: [LOST_DOCUMENT], background: [] };
+const LOST_NAVIGATION_0 = [
+  { path: LOST_DOCUMENT, type: 'main frame', begin: 0, end: 100, filtered: 359 },
+  { path: '/static/app.js', begin: 100, end: 200, filtered: 300 },
+];
+const LOST_NAVIGATION_1 = { path: LOST_DOCUMENT, type: 'main frame', begin: 1000, end: 1100, filtered: 359 };
+// The DevTools traces of the two navigations: navigation 1's document is the service worker's answer, which has no
+// NetLog entry of its own, and its sub-requests begin after its start.
+function lostTracesOf(netlogEntries, { documentStartShiftMs = 0 } = {}) {
+  const traces = devtoolsNavigationsOf(netlogOf(netlogEntries), { documentPath: LOST_DOCUMENT });
+  traces[1].requests[0].fromServiceWorker = true;
+  for (const request of traces[1].requests) request.startMs -= documentStartShiftMs;
+  return traces;
+}
+
+test('a service-worker navigation with no NetLog document counts in the off leg, with zero document bytes', () => {
+  const netlog = netlogOf(LOST_NAVIGATION_0);
+  const traces = lostTracesOf([...LOST_NAVIGATION_0, LOST_NAVIGATION_1]);
+  const clocks = clockOffsetsOf(requestsOf(netlog), {
+    origin: ORIGIN, documentPath: LOST_DOCUMENT, devtoolsNavigations: traces, countServiceWorkerNavigations: true,
+  });
+  assert.equal(clocks[1].lost, true);
+  assert.equal(clocks[1].netlogRequest, null);
+  assert.equal(clocks[1].ownOffsetMs, null);
+  assert.equal(clocks[1].offsetSource, 'pooled');
+  assert.equal(clocks[1].offsetMs, 0);
+  const read = readLoadFromNetlog(netlog, {
+    ...LOST_COUNTING, load: 1, devtoolsNavigations: traces, clockToleranceMs: 2, countServiceWorkerNavigations: true,
+  });
+  assert.equal(read.sample.interval_ms, 100);
+  assert.equal(read.sample.document_ms, 100);
+  assert.equal(read.sample.bytes, 0);
+  assert.deepEqual(read.document, { status: 200, bytes: 0, servedWithoutRequest: true });
+  assert.equal(read.matches[0].match, 'service-worker-no-request');
+  assert.equal(read.matches[0].netlog_begin_ms, null);
+  assert.equal(read.matches[0].devtools_start_ms, 1000);
+});
+
+test('the same lists refuse with the count message when the flag is off, as the preload-on leg does', () => {
+  const netlog = netlogOf(LOST_NAVIGATION_0);
+  const traces = lostTracesOf([...LOST_NAVIGATION_0, LOST_NAVIGATION_1]);
+  assert.throws(() => readLoadFromNetlog(netlog, {
+    ...LOST_COUNTING, load: 1, devtoolsNavigations: traces, clockToleranceMs: 2,
+  }), LOST_COUNT_MESSAGE);
+});
+
+test('a navigation that the service worker did not answer refuses the count, even with the flag on', () => {
+  const netlog = netlogOf(LOST_NAVIGATION_0);
+  const traces = lostTracesOf([...LOST_NAVIGATION_0, LOST_NAVIGATION_1]);
+  traces[1].requests[0].fromServiceWorker = false;
+  assert.throws(() => readLoadFromNetlog(netlog, {
+    ...LOST_COUNTING, load: 1, devtoolsNavigations: traces, clockToleranceMs: 2, countServiceWorkerNavigations: true,
+  }), LOST_COUNT_MESSAGE);
+});
+
+test('a service-worker navigation with a NetLog request for its document in the window refuses the count', () => {
+  const entries = [...LOST_NAVIGATION_0, LOST_NAVIGATION_1];
+  const netlog = netlogOf([...LOST_NAVIGATION_0, { path: LOST_DOCUMENT, type: 'other', begin: 1050, end: 1060 }]);
+  const traces = lostTracesOf(entries);
+  assert.throws(() => readLoadFromNetlog(netlog, {
+    ...LOST_COUNTING, load: 1, devtoolsNavigations: traces, clockToleranceMs: 2, countServiceWorkerNavigations: true,
+  }), LOST_COUNT_MESSAGE);
+});
+
+test('a service-worker navigation whose document does not answer 200 or 304 refuses the count', () => {
+  const netlog = netlogOf(LOST_NAVIGATION_0);
+  const traces = lostTracesOf([...LOST_NAVIGATION_0, LOST_NAVIGATION_1]);
+  traces[1].requests[0].status = 404;
+  assert.throws(() => readLoadFromNetlog(netlog, {
+    ...LOST_COUNTING, load: 1, devtoolsNavigations: traces, clockToleranceMs: 2, countServiceWorkerNavigations: true,
+  }), LOST_COUNT_MESSAGE);
+});
+
+test('a service-worker navigation with three own pairs takes its own offset, and its requests count with it', () => {
+  const netlogEntries = [
+    ...LOST_NAVIGATION_0,
+    { path: '/static/a.js', begin: 1100, end: 1150, filtered: 10 },
+    { path: '/static/b.js', begin: 1100, end: 1160, filtered: 10 },
+    { path: '/static/c.js', begin: 1100, end: 1170, filtered: 10 },
+  ];
+  const netlog = netlogOf(netlogEntries);
+  // The measured navigation's DevTools times run 0.5 ms before NetLog's: its document starts at 999.5 ms.
+  const traces = lostTracesOf([...LOST_NAVIGATION_0, LOST_NAVIGATION_1,
+    ...netlogEntries.slice(2)], { documentStartShiftMs: 0.5 });
+  const clocks = clockOffsetsOf(requestsOf(netlog), {
+    origin: ORIGIN, documentPath: LOST_DOCUMENT, devtoolsNavigations: traces, countServiceWorkerNavigations: true,
+  });
+  assert.equal(clocks[1].lost, true);
+  assert.equal(clocks[1].offsetSource, 'own');
+  assert.equal(roundedMs(clocks[1].ownOffsetMs), 0.5);
+  assert.equal(clocks[1].pairCount, 3);
+  assert.equal(clocks[1].documentExcessMs, null);
+  const read = readLoadFromNetlog(netlog, {
+    origin: ORIGIN,
+    documentPath: LOST_DOCUMENT,
+    counted: [LOST_DOCUMENT, '/static/a.js'],
+    background: [],
+    load: 1,
+    devtoolsNavigations: traces,
+    clockToleranceMs: 2,
+    countServiceWorkerNavigations: true,
+  });
+  assert.equal(read.sample.interval_ms, 150);
+  assert.equal(read.document.bytes, 0);
+  const matched = read.matches.find((match) => match.url === `${ORIGIN}/static/a.js`);
+  assert.equal(matched.match, 'matched');
+  assert.equal(roundedMs(matched.navigation_offset_ms), 0.5);
 });
 
 test('a clean load writes the matching-delta file with every counted request and no dump', () => {

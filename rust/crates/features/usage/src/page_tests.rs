@@ -732,6 +732,7 @@ fn stamps_read_in_the_instance_zone_whatever_the_server_zone() {
 #[test]
 #[ignore = "integration"]
 fn ledger_stamps_name_their_zone_day_and_the_week_holds_them() {
+  charliebot_core::instance_zone::install("America/Los_Angeles");
   let home = tempfile::tempdir().expect("a temporary home");
   let features = page_features(home.path(), registry());
   // 06:30Z on 10-26 is still Sunday 10-25 in Los Angeles, the last day of last week.
@@ -754,6 +755,7 @@ fn ledger_stamps_name_their_zone_day_and_the_week_holds_them() {
 #[test]
 #[ignore = "integration"]
 fn last_week_reads_the_same_rows_on_the_table_and_the_aggregate() {
+  charliebot_core::instance_zone::install("America/Los_Angeles");
   let home = tempfile::tempdir().expect("a temporary home");
   let features = page_features(home.path(), registry());
   add_records(
@@ -809,6 +811,7 @@ fn output_of(rows: &[LedgerRow], model: &str) -> Option<Count> {
 #[test]
 #[ignore = "integration"]
 fn this_week_to_date_runs_from_monday_midnight_to_the_capture() {
+  charliebot_core::instance_zone::install("America/Los_Angeles");
   let home = tempfile::tempdir().expect("a temporary home");
   let features = page_features(home.path(), registry());
   add_records(
@@ -849,6 +852,7 @@ fn this_week_to_date_runs_from_monday_midnight_to_the_capture() {
 #[test]
 #[ignore = "integration"]
 fn the_to_date_window_names_no_end_before_its_start() {
+  charliebot_core::instance_zone::install("America/Los_Angeles");
   let home = tempfile::tempdir().expect("a temporary home");
   let features = page_features(home.path(), registry());
   add_records(

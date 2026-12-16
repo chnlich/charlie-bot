@@ -38,6 +38,7 @@ pub mod listener_moved;
 pub mod listener_posts;
 mod listener_render;
 mod listing;
+pub mod live_append;
 mod lock;
 pub mod message_events;
 pub mod message_utils;

@@ -80,6 +80,153 @@ delegation_body"#;
 }
 
 #[test]
+fn test_listing_read_past_the_wait_end_reports_the_wait_not_an_answer() {
+  // A poll's top check passes just before the wait's end, and the listing's own clock read falls past it. The request
+  // is then never sent, so the read reports the wait's end (2), not a bad answer.
+  let sandbox = Sandbox::new();
+  let env = sandbox.env();
+  let snippet = r#"source "$1" rust "$2" &&
+CHECK_LABEL=delegation &&
+CHECK_SESSION=delegation-child &&
+CHECK_START=0 &&
+CHECK_END=1000000 &&
+check_clock() { echo 1000001; } &&
+check_read_run
+echo "read returned $?""#;
+  let mut command = harness::command("bash", &env);
+  command.args(["-c", snippet, "bash"]).arg(repo_switch()).arg(step_target_sha());
+  let run = harness::run(&mut command);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stdout.contains("the wait ended, no request sent"), "{}", run.describe());
+  assert_eq!(run.stdout.lines().last(), Some("read returned 2"), "{}", run.describe());
+}
+
+#[test]
+fn test_probe_reads_the_bootstrap_after_a_success_that_ends_at_the_wait_end() {
+  // The run's listing answers success before the wait's end, and the clock passes the end at
+  // that answer, so the bootstrap read starts after the end. The read has its own short limit:
+  // its answer counts and the probe passes. The parsing of the run's fields and of the message
+  // count is stubbed. The clock and the answers are the test's.
+  let sandbox = Sandbox::new();
+  let env = sandbox.env();
+  let snippet = r#"source "$1" rust "$2" &&
+CHECK_LABEL=probe && CHECK_SESSION=probe-session && CHECK_START=0 && CHECK_END=1000000 &&
+CHECK_OUTPUTS=0 && late=0 &&
+check_clock() { if [ "$late" = 1 ]; then echo 1000001; else echo 999999; fi; } &&
+api() { case "$2" in */runs*) late=1 ;; esac; API_STATUS=200; } &&
+newest_run_fields() { printf 'run-1\x1fsuccess'; } &&
+assistant_messages() { echo 1; } &&
+probe_wait_output
+echo "probe returned $?""#;
+  let mut command = harness::command("bash", &env);
+  command.args(["-c", snippet, "bash"]).arg(repo_switch()).arg(step_target_sha());
+  let run = harness::run(&mut command);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert_eq!(run.stdout.lines().last(), Some("probe returned 0"), "{}", run.describe());
+}
+
+#[test]
+fn test_success_read_keeps_the_wait_while_the_wait_has_time_left() {
+  // The run ended in success with the wait far from its end, and the bootstrap answers only six
+  // seconds after the success. The wait's end still stops nothing here, so the read keeps the
+  // wait and its answer counts. The short limit only extends a read the wait's end would stop.
+  // The clock is the test's, so the retry's real poll sleep is skipped; `api` moves the clock.
+  let sandbox = Sandbox::new();
+  let env = sandbox.env();
+  let snippet = r#"source "$1" rust "$2" &&
+CHECK_LABEL=probe && CHECK_SESSION=probe-session && CHECK_START=0 && CHECK_END=150000000 &&
+CHECK_STATE=success && CHECK_OUTPUTS=0 && now=10000000 &&
+API_CURL_EXIT=28 && API_CURL_ERROR=timeout &&
+check_clock() { echo "$now"; } && check_sleep() { :; } &&
+api() { now=$((now + 1000000)); if [ "$now" -ge 16000000 ]; then
+  API_STATUS=200; else API_STATUS=000; fi; } &&
+assistant_messages() { echo 1; } &&
+check_read_outputs
+echo "read returned $?""#;
+  let mut command = harness::command("bash", &env);
+  command.args(["-c", snippet, "bash"]).arg(repo_switch()).arg(step_target_sha());
+  let run = harness::run(&mut command);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert_eq!(run.stdout.lines().last(), Some("read returned 0"), "{}", run.describe());
+}
+
+#[test]
+fn test_check_api_logs_the_wait_end_for_a_request_that_is_not_sent() {
+  // The wait ended before the request. No request is sent, the status is 000, and the log names
+  // the wait's end, not a request that got no answer.
+  let sandbox = Sandbox::new();
+  let env = sandbox.env();
+  let snippet = r#"source "$1" rust "$2" &&
+CHECK_LABEL=probe && CHECK_SESSION=probe-session && CHECK_RUN=run-1 && CHECK_START=0 &&
+check_clock() { echo 1000001; } &&
+api() { echo "a request was sent to $2"; API_STATUS=200; } &&
+check_api 1000000 GET /api/sessions/probe-session/bootstrap ""
+echo "status $API_STATUS""#;
+  let mut command = harness::command("bash", &env);
+  command.args(["-c", snippet, "bash"]).arg(repo_switch()).arg(step_target_sha());
+  let run = harness::run(&mut command);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(
+    run.stdout.contains(concat!(
+      "probe: GET /api/sessions/probe-session/bootstrap: the wait ended, no request sent ",
+      "session=probe-session run=run-1 elapsed=1s\n",
+    )),
+    "{}",
+    run.describe()
+  );
+  assert!(!run.stdout.contains("got no answer"), "{}", run.describe());
+  assert!(!run.stdout.contains("a request was sent"), "{}", run.describe());
+  assert_eq!(run.stdout.lines().last(), Some("status 000"), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_delegation_names_curls_exit_and_error_for_a_listing_with_no_answer() {
+  // The delegated session's first listing gets no answer: the stand-in closes the connection, so curl exits 52. The log
+  // names that exit and its error text, and the retry answers, so the check passes.
+  let world = World::new();
+  let (run, _calls) = world.delegation_check(&[
+    ("task_state", json!("success")),
+    ("worktree", json!("created")),
+    ("first_command", json!("ok")),
+    ("unanswered_route", json!("delegated_runs")),
+    ("unanswered_count", json!(1)),
+  ]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(
+    run.stdout.contains("got no answer (curl exit 52: Empty reply from server)"),
+    "{}",
+    run.describe()
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_delegation_listing_that_never_answers_reports_the_wait_end() {
+  // The delegated session's listing gets no answer for the whole wait. The check reports that its run did not end
+  // within the wait, not a bad answer to the listing, and the check fails.
+  let mut world = World::new();
+  world.expire_wait(DELEGATION_WAIT);
+  let (run, calls) = world.delegation_check(&[
+    ("task_state", json!("running")),
+    ("unanswered_route", json!("delegated_runs")),
+    ("unanswered_count", json!(UNANSWERED_ALWAYS)),
+  ]);
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(
+    run.stdout.contains(&format!("run task-run did not end within {EXPIRING_WAIT_S}s")),
+    "{}",
+    run.describe()
+  );
+  assert!(!run.stdout.contains("answered 000"), "{}", run.describe());
+  assert_eq!(calls.last(), Some(&DELEGATION_ARCHIVE.to_string()), "{calls:?}");
+}
+
+#[test]
 #[ignore = "integration"]
 fn test_delegation_passes_when_the_run_succeeds_and_its_worktree_exists() {
   let world = World::new();

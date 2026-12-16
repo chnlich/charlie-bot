@@ -6,15 +6,18 @@
 //! pull requests and has no live run is recorded as `not-run` (`Expectation::with_not_run`). It judges the red runs
 //! with `main_verdict`: a failure counts against the commit only when the parent
 //! commit (the main tip the write replaced, `base_before`) does not fail the same test with the same detail, and the
-//! newest main commit still does. The newest main is read once its checks settle, within the land watch time limit. A
+//! newest main commit still does (`main_verdict::newest_main`). The first main commit after the head whose runs have
+//! concluded settles the verdict when it clears the failures; otherwise the tip of main is pinned and waited for within
+//! the land watch time limit. A
 //! rate limit on a read is waited out to its reset, and the time it holds the reads is not counted against that limit
 //! (`watch_clock`). A limit past the watch's allowance ends the watch as `ci-timeout`, with the commit named as merged.
 //! The time that a required check waits for a runner is not counted either, and it has its own bound: past
 //! `ci_gate::QUEUE_WAIT`, while a check still waits, the watch ends as `ci-timeout`, with the checks named that never
 //! got a runner.
 //! A parent that is the chain's previous write inherits nothing (`inherits_parent`). The landing is `ci-failed` when a
-//! failure counts and `landed` otherwise. `new_failures` and the delivery read the same judgment back from GitHub
-//! (`record_verdict`), so a landing record never stores a second copy of it.
+//! failure counts and `landed` otherwise. A `landed` record lists in `new_failures` the failures that its newest main
+//! commit repaired, and names that commit in `error` (`main_verdict::with_verdict`). `new_failures` and the delivery
+//! read the same judgment back from GitHub (`record_verdict`), so a landing record never stores a second copy of it.
 
 use std::fs;
 use std::future::Future;
@@ -25,42 +28,21 @@ use charliebot_core::text_repr::string_field;
 use serde_json::Value;
 
 use super::ci_gate::{self, Expectation, NOT_STARTED_SECS, ObservedRun, PagedRead, TIMEOUT_SECS, read_paged};
+use super::expectation::expectation_at;
 use super::junit::{self, JobFailures};
 use super::main_verdict::{self, NewestMain, Reds, Verdict};
 use super::record::{
-  LandingRecord, QueueEnd, STATE_CI_FAILED, STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT, STATE_LANDED, STATE_LANDING_ERROR,
-  STATE_WAITING, read_landing_record, write_queued_record,
+  LandingRecord, QueueEnd, STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT, STATE_LANDED, STATE_LANDING_ERROR, STATE_WAITING,
+  read_landing_record, write_queued_record,
 };
-use super::shared::{GIT_READ_TIMEOUT, LandRemote, TaskLanding, workflow_files_at};
+use super::shared::{LandRemote, TaskLanding};
 use super::time_limit;
 use super::watch_clock::{self, QueueExpired, RateLimited, WatchClock};
-use crate::git;
 use crate::github_api::{EtagCache, GhOutput, RestOutcome, rest_get, run_gh};
 use crate::land_queue::Cadence;
 
-/// The file at the repository root that names the required checks, one job name per line.
-const REQUIRED_CHECKS_FILE: &str = "dev/required-checks.txt";
 /// The artifact that a job uploads its JUnit report as: the job's name and this suffix.
 const JUNIT_SUFFIX: &str = "-junit";
-
-/// The required check names at `sha`: the lines of dev/required-checks.txt there, without blanks and `#` comments.
-pub(crate) async fn required_checks(worktree: &Path, sha: &str) -> anyhow::Result<Vec<String>> {
-  let spec = format!("{sha}:{REQUIRED_CHECKS_FILE}");
-  let (ok, text, err) = git::git_stdout(worktree, &["show", &spec], GIT_READ_TIMEOUT, "git show").await;
-  if !ok {
-    anyhow::bail!("{sha} holds no {REQUIRED_CHECKS_FILE}: {}", err.trim());
-  }
-  let names = parse_required_checks(&text);
-  if names.is_empty() {
-    anyhow::bail!("{REQUIRED_CHECKS_FILE} at {sha} names no check");
-  }
-  Ok(names)
-}
-
-/// The check names in the text of dev/required-checks.txt: its lines without blanks and `#` comments.
-pub(crate) fn parse_required_checks(text: &str) -> Vec<String> {
-  text.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')).map(str::to_string).collect()
-}
 
 /// Observes the CI of the commit that a queued landing has just written to main, and returns the landing record it
 /// ends with: `landed`, `ci-failed`, `ci-not-started` or `ci-timeout`. `written` is the record the write left:
@@ -79,8 +61,9 @@ pub(crate) async fn observe<R: LandRemote>(
   let pushed_at = written.pushed_at.clone().context("a record written to main names no push time")?;
   let mut clock = WatchClock::start(&pushed_at, cadence.poll)?;
   let mut last = Vec::new();
+  let mut pinned = None;
   loop {
-    match observe_pass(remote, ctx, written.clone(), cadence, &mut clock, &mut last).await {
+    match observe_pass(remote, ctx, written.clone(), cadence, &mut clock, &mut last, &mut pinned).await {
       Ok(record) => return Ok(record),
       Err(error) => {
         let error = match error.downcast::<QueueExpired>() {
@@ -98,7 +81,7 @@ pub(crate) async fn observe<R: LandRemote>(
 
 /// One pass of the observation, read from its start: the head's checks until they settle, then the parent's, then the
 /// verdict. Each read of a pass is pure, so a pass that a rate limit refuses is made again. `last` keeps the head's
-/// check rows as the latest pass read them.
+/// check rows as the latest pass read them. `pinned` is the main tip that the watch waits for, once it has read one.
 async fn observe_pass<R: LandRemote>(
   remote: &R,
   ctx: &TaskLanding,
@@ -106,6 +89,7 @@ async fn observe_pass<R: LandRemote>(
   cadence: Cadence,
   clock: &mut WatchClock,
   last: &mut Vec<ObservedRun>,
+  pinned: &mut Option<String>,
 ) -> anyhow::Result<LandingRecord> {
   let sha = written.sha.clone();
   let base = written.base_before.clone().context("a record written to main names no base before the write")?;
@@ -146,17 +130,19 @@ async fn observe_pass<R: LandRemote>(
     log_ignored(&sha, &against_parent);
     return Ok(with_checks(written, STATE_LANDED, &head));
   }
-  let verdict = match main_verdict::newest_main(remote, ctx, &expectation, &sha, Some((&mut *clock, cadence))).await? {
-    NewestMain::Head => against_parent,
-    NewestMain::Settled { tip, reds } => main_verdict::classify(&findings, &parent_reds, inherits, Some((&tip, &reds))),
-    NewestMain::Pending { tip, pending } => {
-      let error = format!("the CI of main's tip {tip} is still running: {}", pending.join(", "));
-      return Ok(LandingRecord { error: Some(error), ..with_checks(written, STATE_CI_TIMEOUT, &head) });
-    }
-  };
+  let judge = |current: Option<(&str, &Reds)>| main_verdict::classify(&findings, &parent_reds, inherits, current);
+  let verdict =
+    match main_verdict::newest_main(remote, ctx, &expectation, &sha, &judge, pinned, Some((&mut *clock, cadence)))
+      .await?
+    {
+      NewestMain::Judged(verdict) => verdict,
+      NewestMain::Pending { tip, pending } => {
+        let error = format!("the CI of main's tip {tip} is still running: {}", pending.join(", "));
+        return Ok(LandingRecord { error: Some(error), ..with_checks(written, STATE_CI_TIMEOUT, &head) });
+      }
+    };
   log_ignored(&sha, &verdict);
-  let state = if verdict.new.is_empty() { STATE_LANDED } else { STATE_CI_FAILED };
-  Ok(with_checks(written, state, &head))
+  Ok(main_verdict::with_verdict(with_checks(written, STATE_LANDED, &head), &verdict))
 }
 
 /// The `ci-timeout` record of a watch that ended on its bound: the commit `sha` is merged to main, and `reason` names the
@@ -167,7 +153,7 @@ fn ci_timeout_end(template: LandingRecord, sha: &str, reason: &str, runs: &[Obse
 }
 
 /// Logs each failure that the verdict of `sha` ignores, with its reason.
-fn log_ignored(sha: &str, verdict: &Verdict) {
+pub(crate) fn log_ignored(sha: &str, verdict: &Verdict) {
   for ignored in &verdict.ignored {
     tracing::info!(
       target: "charliebot_tasks",
@@ -300,11 +286,9 @@ pub(crate) async fn read_verdict<R: LandRemote>(
   if against_parent.new.is_empty() {
     return Ok(Read::Judged { verdict: against_parent, head });
   }
-  match main_verdict::newest_main(remote, ctx, &expectation, &record.sha, None).await? {
-    NewestMain::Head => Ok(Read::Judged { verdict: against_parent, head }),
-    NewestMain::Settled { tip, reds } => {
-      Ok(Read::Judged { verdict: main_verdict::classify(&findings, &parent_reds, inherits, Some((&tip, &reds))), head })
-    }
+  let judge = |current: Option<(&str, &Reds)>| main_verdict::classify(&findings, &parent_reds, inherits, current);
+  match main_verdict::newest_main(remote, ctx, &expectation, &record.sha, &judge, &mut None, None).await? {
+    NewestMain::Judged(verdict) => Ok(Read::Judged { verdict, head }),
     NewestMain::Pending { tip, pending } => Ok(Read::Pending {
       detail: format!("the CI of main's tip {tip} is still running ({})", pending.join(", ")),
       head,
@@ -327,21 +311,18 @@ pub(crate) async fn record_verdict<R: LandRemote>(
 ) -> anyhow::Result<Verdict> {
   match read_verdict(remote, ctx, record).await? {
     Read::Judged { verdict, .. } => Ok(verdict),
-    Read::Pending { detail, .. } => anyhow::bail!("{detail}; read the record again when it settles"),
+    Read::Pending { detail, .. } => {
+      anyhow::bail!("{detail}; read the record again when it settles")
+    }
   }
-}
-
-/// The expectation of the required checks at `sha`, from the workflow files and the required list at that commit.
-async fn expectation_at(ctx: &TaskLanding, sha: &str) -> anyhow::Result<Expectation> {
-  let workflows = workflow_files_at(&ctx.worktree, sha).await?;
-  Expectation::of(&required_checks(&ctx.worktree, sha).await?, &ci_gate::workflow_jobs(&workflows)?)
 }
 
 /// The landing record `template` becomes once `runs` settled: the state, the check rows, the last completed time and
 /// no queue entry, since the entry is released by the write. A superseded run keeps no row: it holds no verdict, so
 /// the record would otherwise read a cancelled check as a failure.
 pub(crate) fn with_checks(template: LandingRecord, state: &str, runs: &[ObservedRun]) -> LandingRecord {
-  let held: Vec<&ObservedRun> = runs.iter().filter(|run| !ci_gate::superseded(run)).collect();
+  let held: Vec<&ObservedRun> =
+    runs.iter().filter(|run| !ci_gate::superseded(run) && run.run_conclusion.as_deref() != Some("skipped")).collect();
   LandingRecord {
     state: state.to_string(),
     checks: held.iter().map(|run| run.row()).collect(),
@@ -362,6 +343,13 @@ pub(crate) async fn github_failing_tests(
 ) -> anyhow::Result<Option<JobFailures>> {
   let gh = |args: Vec<String>| async move { run_gh(workdir, &args).await };
   github_failing_tests_with(&gh, workdir, repo, run).await
+}
+
+/// The failed steps of one run's job, read from its job page; empty when no step failed.
+pub(crate) async fn github_failed_steps(workdir: &Path, repo: &str, run: &ObservedRun) -> anyhow::Result<Vec<String>> {
+  let job_url = run.url.as_deref().with_context(|| format!("{} has no job page URL", run.name))?;
+  let gh = |args: Vec<String>| async move { run_gh(workdir, &args).await };
+  time_limit::failed_steps(&gh, repo, job_url).await
 }
 
 /// `github_failing_tests` over any `gh` runner, so a test answers each call that the read makes.

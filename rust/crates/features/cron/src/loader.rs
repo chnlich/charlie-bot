@@ -36,10 +36,12 @@ struct SnapshotKey {
   login_hosts: Vec<String>,
 }
 
+/// Each file's mtime and length. Two writes can share one mtime tick, so the length also has to move for an edit to
+/// be seen.
 #[derive(Clone, Debug, PartialEq)]
 struct SnapshotFingerprint {
-  cron_files: Vec<(String, f64)>,
-  prompt_files: Option<Vec<(PathBuf, f64)>>,
+  cron_files: Vec<(String, f64, u64)>,
+  prompt_files: Option<Vec<(PathBuf, f64, u64)>>,
 }
 
 #[derive(Clone)]
@@ -363,14 +365,14 @@ fn snapshot_fingerprint(directory: &Path, prompt_paths: &[PathBuf]) -> anyhow::R
         if !path.is_file() || !name.ends_with(".yaml") || name.starts_with('.') {
           continue;
         }
-        let modified = match path.metadata() {
-          Ok(metadata) => modified_seconds(metadata.mtime(), metadata.mtime_nsec()),
+        let (modified, len) = match path.metadata() {
+          Ok(metadata) => (modified_seconds(metadata.mtime(), metadata.mtime_nsec()), metadata.len()),
           Err(error) => {
             tracing::warn!(path = %path.display(), error = %error, "cron_file_metadata_unreadable");
-            0.0
+            (0.0, 0)
           }
         };
-        cron_files.push((name.to_string(), modified));
+        cron_files.push((name.to_string(), modified, len));
       }
     }
     Err(error) if error.kind() == ErrorKind::NotFound => {}
@@ -386,7 +388,7 @@ fn snapshot_fingerprint(directory: &Path, prompt_paths: &[PathBuf]) -> anyhow::R
         return Ok(SnapshotFingerprint { cron_files, prompt_files: None });
       }
     };
-    prompt_files.push((path.clone(), modified_seconds(metadata.mtime(), metadata.mtime_nsec())));
+    prompt_files.push((path.clone(), modified_seconds(metadata.mtime(), metadata.mtime_nsec()), metadata.len()));
   }
   prompt_files.sort_by(|left, right| left.0.cmp(&right.0));
   Ok(SnapshotFingerprint { cron_files, prompt_files: Some(prompt_files) })

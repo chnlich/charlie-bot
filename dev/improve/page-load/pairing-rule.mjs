@@ -31,12 +31,17 @@ export function isPreloadLeg(netlogRequest) {
   return USE_PRELOAD_LEG_EXCLUSION && netlogRequest.sendHeaderNames.has(NAVIGATION_PRELOAD_HEADER);
 }
 
-// Part 2: whether a DevTools request with no candidate is a document that the service worker answered, so that it is
-// accepted as a cached answer. The end must be a finished, unfailed response with a time, as the memory-cache rule
-// requires.
-export function isServiceWorkerDocumentAnswer(devtoolsRequest, trace) {
-  if (!USE_SERVICE_WORKER_DOCUMENT_ANSWER) return false;
+// Whether a DevTools request is a document that the service worker answered: a Document whose response came from the
+// worker, with a finished, unfailed end that has a time, and no other DevTools request of the navigation with its URL.
+// The end must be a finished, unfailed response with a time, as the memory-cache rule requires.
+export function isServiceWorkerAnsweredDocument(devtoolsRequest, trace) {
   if (devtoolsRequest.type !== 'Document' || devtoolsRequest.fromServiceWorker !== true) return false;
   if (!devtoolsRequest.finished || devtoolsRequest.failed || devtoolsRequest.endMs === null) return false;
   return !trace.requests.some((other) => other !== devtoolsRequest && other.href === devtoolsRequest.href);
+}
+
+// Part 2: whether a DevTools request with no candidate is a service-worker-answered document, so that it is accepted as
+// a cached answer.
+export function isServiceWorkerDocumentAnswer(devtoolsRequest, trace) {
+  return USE_SERVICE_WORKER_DOCUMENT_ANSWER && isServiceWorkerAnsweredDocument(devtoolsRequest, trace);
 }

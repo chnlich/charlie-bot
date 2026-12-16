@@ -6,3 +6,61 @@
 
 pub mod codec;
 pub mod handshake;
+
+use serde_json::Value;
+
+/// Whether an ACP session response contains a usable advertised model catalog.
+pub fn session_loaded_models(result: &Value) -> bool {
+  result
+    .pointer("/models/availableModels")
+    .and_then(Value::as_array)
+    .is_some_and(|models| !models.is_empty())
+}
+
+/// Whether an ACP response refused a model because its identifier was unknown.
+pub fn is_unknown_model_error(error: &Value) -> bool {
+  error.get("code").and_then(Value::as_i64) == Some(-32602)
+    && error
+      .get("message")
+      .and_then(Value::as_str)
+      .is_some_and(|message| message.contains("Unknown model ID"))
+}
+
+/// The temporary error for a model refusal while the startup model catalog is unavailable.
+pub fn model_catalog_unavailable_message(error: &Value) -> String {
+  let message = error
+    .get("message")
+    .and_then(Value::as_str)
+    .map(str::to_string)
+    .unwrap_or_else(|| error.to_string());
+  format!("ACP service unavailable: the startup model catalog did not load; agent error: {message}")
+}
+
+#[cfg(test)]
+mod tests {
+  use super::{is_unknown_model_error, model_catalog_unavailable_message, session_loaded_models};
+  use crate::temporary_unavailable::is_temporary_unavailable_error;
+  use serde_json::json;
+
+  #[test]
+  fn catalog_helpers_identify_only_an_unknown_model_refusal() {
+    assert!(session_loaded_models(
+      &json!({"models": {"availableModels": [{"modelId": "gemini"}]}})
+    ));
+    assert!(!session_loaded_models(&json!({"models": {"availableModels": []}})));
+    assert!(!session_loaded_models(&json!({"models": {"availableModels": "gemini"}})));
+
+    let error = json!({"code": -32602, "message": "Unknown model ID: gemini"});
+    assert!(is_unknown_model_error(&error));
+    assert!(!is_unknown_model_error(&json!({"code": -32000, "message": "Unknown model ID"})));
+    assert!(!is_unknown_model_error(&json!({"code": -32602, "message": "Invalid model"})));
+
+    let message = model_catalog_unavailable_message(&error);
+    assert!(message.contains("service unavailable"));
+    assert!(message.contains("startup model catalog did not load"));
+    assert!(message.contains("Unknown model ID: gemini"));
+    assert!(is_temporary_unavailable_error(&message));
+    assert!(!message.to_lowercase().contains("quota"));
+    assert!(!message.to_lowercase().contains("authentication required"));
+  }
+}

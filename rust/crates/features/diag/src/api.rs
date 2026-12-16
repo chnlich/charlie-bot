@@ -44,7 +44,8 @@ const MAX_TRAFFIC_ENDPOINTS: usize = 40;
 
 /// The switch phases the client reports. `first_for_you_row` is reported once per switch that mounts a For-you view,
 /// when that view paints its first row (plan 5 of the For-you line; the client's `reportForYouFirstRow`).
-const PHASES: &[&str] = &["started", "completed", "superseded", "failed", "render_error", "first_for_you_row"];
+const PHASES: &[&str] =
+  &["started", "completed", "superseded", "failed", "render_error", "first_for_you_row"];
 const VISIBILITY_STATES: &[&str] = &["visible", "hidden", "prerender"];
 
 choices!(SwitchPhase = PHASES);
@@ -167,7 +168,9 @@ pub struct TrafficBody {
 
 /// The routes, with the feature context as their state. The path has one method.
 pub fn routes(features: &Arc<FeatureContext>) -> Router {
-  Router::new().route("/api/diag/client-events", post_only(post_client_event)).with_state(Arc::clone(features))
+  Router::new()
+    .route("/api/diag/client-events", post_only(post_client_event))
+    .with_state(Arc::clone(features))
 }
 
 /// Whether a path is one of the diag routes, whatever the method. The server's trailing-slash redirect asks this of
@@ -177,7 +180,11 @@ pub fn matches(path: &str) -> bool {
 }
 
 /// `POST /api/diag/client-events`: read and validate the event, log one `diag_client` line, answer `{"ok": true}`.
-async fn post_client_event(State(_features): State<Arc<FeatureContext>>, headers: HeaderMap, body: Body) -> Response {
+async fn post_client_event(
+  State(_features): State<Arc<FeatureContext>>,
+  headers: HeaderMap,
+  body: Body,
+) -> Response {
   let event = match read_event(&headers, body).await {
     Ok(event) => event,
     Err(response) => return *response,
@@ -208,7 +215,9 @@ async fn read_event(headers: &HeaderMap, body: Body) -> Result<ClientEventBody, 
     EventKind::Socket => ClientEventBody::Socket(ValidatedJson::from_json(json)?.0),
     EventKind::PageLoad => ClientEventBody::PageLoad(ValidatedJson::from_json(json)?.0),
     EventKind::Traffic => ClientEventBody::Traffic(ValidatedJson::from_json(json)?.0),
-    EventKind::VersionMismatch => ClientEventBody::VersionMismatch(ValidatedJson::from_json(json)?.0),
+    EventKind::VersionMismatch => {
+      ClientEventBody::VersionMismatch(ValidatedJson::from_json(json)?.0)
+    }
   })
 }
 
@@ -459,7 +468,10 @@ mod tests {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{entry}");
     assert_eq!(entry["type"], kind, "{entry}");
     assert_eq!(entry["loc"], loc, "{entry}");
-    assert!(entry["msg"].as_str().is_some_and(|msg| !msg.is_empty()), "the entry names its failure: {entry}");
+    assert!(
+      entry["msg"].as_str().is_some_and(|msg| !msg.is_empty()),
+      "the entry names its failure: {entry}"
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -807,7 +819,11 @@ mod tests {
     }))
     .await;
     assert_eq!(field(&event, "kind"), EventKind::Socket.as_str());
-    assert_eq!(field(&event, "disconnect_at"), "null", "a subscription record reports no disconnect");
+    assert_eq!(
+      field(&event, "disconnect_at"),
+      "null",
+      "a subscription record reports no disconnect"
+    );
     assert_eq!(field(&event, "return_at"), "null");
     assert_eq!(field(&event, "reconnect_at"), "null");
     assert_eq!(field(&event, "subscription"), "3");

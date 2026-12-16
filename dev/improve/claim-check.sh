@@ -16,9 +16,10 @@
 # work, so no merge can test it. A generated lock file, such as rust/Cargo.lock, takes the merge test like any other
 # path, and a clean text merge keeps both sides' edits. For rust/Cargo.lock, this check does not judge whether the
 # merged lock is consistent with the Rust manifests. The CI rust-test job runs `cargo nextest run --locked --profile ci`
-# (.github/workflows/ci.yml:217). The landing gate rebases the head onto the base and writes it without waiting for that
-# run; the run is read on the written commit, where a failure that the parent commit lacks is recorded as `ci-failed`
-# (rust/crates/runtime/tasks/src/land/post_merge.rs).
+# (.github/workflows/ci.yml:217). The landing gate waits for that run on the head before it queues the write, and a
+# failure that the newest concluded main commit lacks refuses the head as `ci-failed`. The run is read again on the
+# written commit, where a failure that the parent commit lacks is recorded as `ci-failed`
+# (rust/crates/runtime/tasks/src/land/head_gate.rs, rust/crates/runtime/tasks/src/land/post_merge.rs).
 # A committed `local-only` claim, which the list gives a fourth field, the commit id, is merge-tested on that commit
 # like an origin claim. The launch sent the objects origin lacks as `local-only/<commit>.pack` beside the list, and
 # claim_local_tip imports them, after it fetches origin's heads, which the pack builds on.

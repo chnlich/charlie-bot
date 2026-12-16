@@ -274,20 +274,46 @@ where
   Req: Serialize + ?Sized,
   Resp: DeserializeOwned,
 {
+  call_typed_within(
+    method,
+    endpoint,
+    payload,
+    readback,
+    rejection_exit_codes,
+    crate::timeouts::HTTP_INTERNAL_API_TIMEOUT,
+  )
+}
+
+/// [`call_typed`] whose transport waits at most `limit` for the response.
+pub fn call_typed_within<Req, Resp>(
+  method: Method,
+  endpoint: &str,
+  payload: Option<&Req>,
+  readback: Option<Readback<'_>>,
+  rejection_exit_codes: &[(u16, i32)],
+  limit: Duration,
+) -> Result<Resp, CliExit>
+where
+  Req: Serialize + ?Sized,
+  Resp: DeserializeOwned,
+{
   let payload = payload
     .map(|payload| {
       serde_json::to_value(payload)
         .map_err(|error| CliExit::error(format!("could not encode the request: {error}")))
     })
     .transpose()?;
-  let value = run_call(ApiCall {
-    method,
-    endpoint: endpoint.to_string(),
-    payload,
-    params: None,
-    readback,
-    rejection_exit_codes,
-  })?;
+  let value = run_call_within(
+    ApiCall {
+      method,
+      endpoint: endpoint.to_string(),
+      payload,
+      params: None,
+      readback,
+      rejection_exit_codes,
+    },
+    limit,
+  )?;
   serde_json::from_value(value).map_err(|error| {
     CliExit::error(format!("the response does not have the expected shape: {error}"))
   })
@@ -305,6 +331,21 @@ where
   Resp: DeserializeOwned,
 {
   call_typed(Method::Post, endpoint, Some(payload), readback, rejection_exit_codes)
+}
+
+/// [`post_typed`] whose transport waits at most `limit` for the response.
+pub fn post_typed_within<Req, Resp>(
+  endpoint: &str,
+  payload: &Req,
+  readback: Option<Readback<'_>>,
+  rejection_exit_codes: &[(u16, i32)],
+  limit: Duration,
+) -> Result<Resp, CliExit>
+where
+  Req: Serialize + ?Sized,
+  Resp: DeserializeOwned,
+{
+  call_typed_within(Method::Post, endpoint, Some(payload), readback, rejection_exit_codes, limit)
 }
 
 /// One typed PATCH: `payload` is the request body, and a sent-but-lost call runs its readback.
@@ -338,10 +379,14 @@ pub fn get_status(endpoint: &str) -> Result<u16, CliExit> {
 }
 
 fn run_call(call: ApiCall<'_>) -> Result<Value, CliExit> {
+  run_call_within(call, crate::timeouts::HTTP_INTERNAL_API_TIMEOUT)
+}
+
+fn run_call_within(call: ApiCall<'_>, request_timeout: Duration) -> Result<Value, CliExit> {
   let call_context = CallContext {
     base_url: crate::base_url::internal_base_url()?,
     headers: crate::headers::internal_api_auth_headers()?,
-    request_timeout: crate::timeouts::HTTP_INTERNAL_API_TIMEOUT.as_secs_f64(),
+    request_timeout: request_timeout.as_secs_f64(),
     connect_total_timeout: crate::timeouts::CLI_CONNECT_TOTAL_TIMEOUT.as_secs_f64(),
   };
   call_api(call, &call_context, &mut crate::http::send_http, &mut WallClock::new())

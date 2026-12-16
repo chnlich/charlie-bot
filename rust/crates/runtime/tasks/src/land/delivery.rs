@@ -9,11 +9,11 @@
 
 use std::path::Path;
 
-use super::GateApplicability;
+use super::applicability::{GateApplicability, gate_applicability};
 use super::main_verdict::{self, Ignored};
 use super::post_merge;
 use super::rate_reread;
-use super::record::{LandingRecord, NewFailure, STATE_LANDED};
+use super::record::{LandingRecord, STATE_LANDED};
 use super::shared::{LandRemote, TaskLanding};
 use super::standing;
 use super::watch_clock::RateLimited;
@@ -38,7 +38,7 @@ pub(crate) async fn check<R: LandRemote>(
   commit: &str,
 ) -> anyhow::Result<Delivery> {
   let published = review_text::review_published_branch(base_branch);
-  if !matches!(super::gate_applicability(repo, published).await?, GateApplicability::Applies) {
+  if !matches!(gate_applicability(repo, published).await?, GateApplicability::Applies) {
     return Ok(Delivery::Clear { note: String::new() });
   }
   let Some(record) = record.filter(|record| record.sha == commit) else {
@@ -77,26 +77,13 @@ pub(crate) async fn check<R: LandRemote>(
   let reason = format!(
     "its CI reports new failures still red on {}: {}",
     verdict.main.as_deref().unwrap_or("main"),
-    failure_names(&verdict.new)
+    main_verdict::failure_names(&verdict.new)
   );
   Ok(refused(if note.is_empty() { reason } else { format!("{reason}; {note}") }))
 }
 
 fn refused(reason: String) -> Delivery {
   Delivery::Refused { reason }
-}
-
-/// The failures that count, each named by its check and test.
-fn failure_names(failures: &[NewFailure]) -> String {
-  failures
-    .iter()
-    .map(|failure| match (&failure.test, &failure.cut_off) {
-      (Some(test), _) => format!("{} {test}", failure.check),
-      (None, Some(note)) => format!("{} ({note})", failure.check),
-      (None, None) => format!("{} (no test named)", failure.check),
-    })
-    .collect::<Vec<_>>()
-    .join(", ")
 }
 
 /// The note that names each CI red that `sha` does not count, with its reason; empty when there is none.
@@ -106,10 +93,10 @@ pub(super) fn ignored_note(sha: &str, ignored: &[Ignored]) -> String {
   }
   let items: Vec<String> = ignored
     .iter()
-    .map(|item| match (&item.test, &item.cut_off) {
-      (Some(test), _) => format!("{} {test}: {}", item.check, item.reason),
-      (None, Some(note)) => format!("{} ({note}): {}", item.check, item.reason),
-      (None, None) => format!("{} (no test named): {}", item.check, item.reason),
+    .map(|item| {
+      let label =
+        main_verdict::failure_label(&item.check, item.test.as_deref(), item.step.as_deref(), item.cut_off.as_deref());
+      format!("{label}: {}", item.reason)
     })
     .collect();
   format!("CI reds not counted against {sha}: {}", items.join("; "))

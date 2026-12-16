@@ -17,8 +17,15 @@ const MAX_VERSION_CHARS: usize = 256;
 const MAX_SCRIPT_PATH_CHARS: usize = 1024;
 const MAX_PAGE_LOAD_RESOURCES: usize = 16;
 
-const PAGE_LOAD_CAUSES: &[&str] =
-  &["open", "bootstrap_failure", "stale_asset", "feature_version", "protocol_reload", "user_update", "bfcache_version"];
+const PAGE_LOAD_CAUSES: &[&str] = &[
+  "open",
+  "bootstrap_failure",
+  "stale_asset",
+  "feature_version",
+  "protocol_reload",
+  "user_update",
+  "bfcache_version",
+];
 const VERSION_MISMATCH_CAUSES: &[&str] = &["stale_asset", "feature_version"];
 const NAVIGATION_TYPES: &[&str] = &["navigate", "reload", "back_forward"];
 const OPEN_CASES: &[&str] = &["A", "B", "C"];
@@ -129,7 +136,8 @@ pub struct VersionMismatchBody {
 
 /// The one `diag_client` line of a page load, its reload context beside the timings the line already carried.
 pub(crate) fn log_page_load(body: &PageLoadBody, forwarded_for: &str) {
-  let render_blocking = serde_json::to_value(&body.render_blocking).expect("a resource list serializes");
+  let render_blocking =
+    serde_json::to_value(&body.render_blocking).expect("a resource list serializes");
   let same_origin = serde_json::to_value(&body.same_origin).expect("a resource list serializes");
   tracing::info!(
     kind = EventKind::PageLoad.as_str(),

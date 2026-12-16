@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
 use charliebot_backends::drivers::claude_code::claude_accounts::ClaudeAccountState;
+use charliebot_backends::drivers::claude_code::token_renewal::CliRenewal;
 use charliebot_backends::drivers::claude_code::usage_logs::ClaudeLogs;
 use charliebot_backends::drivers::claude_code::usage_quota::{self, QuotaHttp, QuotaState};
 use charliebot_backends::drivers::claude_code::{ClaudeHost, usage_sweep};
@@ -74,7 +75,7 @@ fn golden_reference(mode: &str, data: &Value) -> Value {
 
 fn quota_http() -> QuotaHttp {
   let client = http_client::client(&Settings::default()).unwrap();
-  QuotaHttp::with_endpoints(client, usage_quota::USAGE_URL, usage_quota::TOKEN_REFRESH_URL)
+  QuotaHttp::new(client, usage_quota::USAGE_URL, CliRenewal::default())
 }
 
 fn transcript_text(lines: &[&str]) -> String {

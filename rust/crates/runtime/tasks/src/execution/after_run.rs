@@ -142,10 +142,11 @@ impl TaskExecutionAdapter {
       let cfg = self.features.config.get()?;
       let pool = Arc::clone(&self.pool);
       let selector = pool.selector(&cfg);
+      let failed = spawner_backends::failed_run_backend_id(&cfg, &pool, meta, run, backend)?;
       slot_failure::record_session_failure(
         &selector,
         meta,
-        backend,
+        &failed,
         failure.account_label.as_deref(),
         reason,
         &failure.message,

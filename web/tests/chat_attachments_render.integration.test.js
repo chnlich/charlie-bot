@@ -132,18 +132,19 @@ test('the clamp verdict is kept while the message is open, so its control stays'
   });
 
   const folded = {dataset: {folded: 'true', overflows: 'false'}};
-  context.Chat.fitUserMessageClamp(clampOf(folded, 880, 200), sizes);
+  context.Chat.fitUserMessageClamps([clampOf(folded, 880, 200)], sizes);
   assert.equal(folded.dataset.overflows, 'true');
 
   // Opening the message unclamps it: the observer re-enters with equal heights, and that must not take the
   // verdict away, because the control that folds the message again depends on it.
   const open = {dataset: {folded: 'false', overflows: 'true'}};
-  context.Chat.fitUserMessageClamp(clampOf(open, 880, 880), sizes);
+  context.Chat.fitUserMessageClamps([clampOf(open, 880, 880)], sizes);
   assert.equal(open.dataset.overflows, 'true');
 
   const detached = {dataset: {folded: 'true', overflows: 'true'}};
   let unobserved = false;
-  context.Chat.fitUserMessageClamp({isConnected: false, parentElement: detached}, {unobserve() { unobserved = true; }});
+  const gone = {isConnected: false, parentElement: detached};
+  context.Chat.fitUserMessageClamps([gone], {unobserve() { unobserved = true; }});
   assert.equal(detached.dataset.overflows, 'true');
   assert.equal(unobserved, true);
 });
@@ -160,7 +161,7 @@ test('a clamp verdict that repeats writes no attribute of its message', () => {
   });
   const fold = {dataset};
   // The first layout of a short message decides the verdict its markup already holds.
-  context.Chat.fitUserMessageClamp({isConnected: true, parentElement: fold, scrollHeight: 200, clientHeight: 200},
+  context.Chat.fitUserMessageClamps([{isConnected: true, parentElement: fold, scrollHeight: 200, clientHeight: 200}],
     {unobserve() {}});
   assert.deepEqual(writes, []);
   assert.equal(fold.dataset.overflows, 'false');

@@ -30,9 +30,15 @@ pub const STATE_LANDING_ERROR: &str = "landing-error";
 /// one. The landing past the last allowed round is refused: main keeps the head that the chain last wrote, and the
 /// task ends blocked.
 pub const MAX_FIX_ROUNDS: i64 = 2;
-/// The record states whose write reached main: CI then reported on that commit, or has not reported yet.
-pub const STATES_ON_MAIN: [&str; 5] =
-  [STATE_LANDED, STATE_LANDED_NO_CI, STATE_CI_FAILED, STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT];
+/// Whether a record names a commit that its write put on main. A CI or `landing-error` state names one only when
+/// `pushed_at` is set: a head refused before its write has no `pushed_at`, so it names no landed commit.
+pub fn names_landed_commit(record: &LandingRecord) -> bool {
+  match record.state.as_str() {
+    STATE_LANDED | STATE_LANDED_NO_CI => true,
+    STATE_CI_FAILED | STATE_CI_NOT_STARTED | STATE_CI_TIMEOUT | STATE_LANDING_ERROR => record.pushed_at.is_some(),
+    _ => false,
+  }
+}
 
 /// A check failure that the landed commit adds over its parent, as `land` reads it back from GitHub.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,6 +47,9 @@ pub struct NewFailure {
   pub check: String,
   /// The failing test's name, or `None` when the check names no test.
   pub test: Option<String>,
+  /// The failed job step when the report names no failing test.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub step: Option<String>,
   /// The URL of the failing job.
   pub url: Option<String>,
   /// The note of the time limit that cut the job's JUnit report off: the step and its limit. Such a failure names no
@@ -76,7 +85,9 @@ pub struct LandingRecord {
   /// that commit judges its failures as new: the commit it answers failed them, so none is inherited.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub prior_write: Option<String>,
-  /// The new failures of a `ci-failed` record, read back from GitHub by `land`. Never written to `landing.json`.
+  /// The new failures of a `ci-failed` record, or the failures a `landed` record's newest main repaired. A landed write's
+  /// failures are read back from GitHub and not stored. A head that the gate refused before its write keeps them in its
+  /// record, since no later read judges it.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub new_failures: Option<Vec<NewFailure>>,
   /// The inputs of the landing's screenshot check (`review_gate`). The queued push judges them again before it writes
@@ -85,7 +96,8 @@ pub struct LandingRecord {
   pub screenshot_check: Option<ScreenshotCheck>,
   /// The cause of a `landing-error` record, as the landing names it; a `ci-timeout` record names the newest main's
   /// pending runs here when the head's failures wait on them; a `rebase-conflict` record names its conflicting paths
-  /// and the base commit.
+  /// and the base commit; a `landed` record names here the newest main commit that repaired the failures listed in
+  /// `new_failures`.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub error: Option<String>,
 }

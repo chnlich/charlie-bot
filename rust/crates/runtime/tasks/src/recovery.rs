@@ -976,7 +976,8 @@ async fn reconcile_node_inner(
       tracing::info!(target: "charliebot_tasks", session_id, run_id = %run.id, "task_recovery_resume");
       // The follow holds the login reservation the run's process took, taken before the follow starts so the next
       // placement's selection sees the reattached run.
-      let hold = reattach_hold(features, adapter, run);
+      let meta = store.load_meta(session_id).await?.context("reading the session for a re-attach hold")?;
+      let hold = reattach_hold(features, adapter, &meta, run);
       adapter.follow_run_in_background(session_id, &run.id, hold);
       steps.end("follow_run_in_background");
     } else {
@@ -1364,15 +1365,21 @@ fn replay_review_facts_until<'a>(
 }
 
 /// The reattach hold of a live run's process: its backend lifecycle reserves the login the process already uses,
-/// read from the process's environment. A run whose backend names no lifecycle that takes one — or whose backend the
-/// config no longer resolves — follows without a hold.
-fn reattach_hold(features: &Arc<FeatureContext>, adapter: &TaskExecutionAdapter, run: &RunRecord) -> ReattachHold {
+/// read from the process's environment. The lifecycle is the one of the member the run's process runs on, as the
+/// resume resolves it. A run whose backend names no lifecycle that takes one — or whose backend the config no longer
+/// resolves — follows without a hold.
+fn reattach_hold(
+  features: &Arc<FeatureContext>,
+  adapter: &TaskExecutionAdapter,
+  meta: &SessionMetadata,
+  run: &RunRecord,
+) -> ReattachHold {
   let Some(pid) = run.pid else {
     return ReattachHold::none();
   };
   let hold = || -> anyhow::Result<ReattachHold> {
     let cfg = features.config.get().context("reading the configuration for a re-attach hold")?;
-    let option = adapter.resolve_run_backend(&cfg, run)?;
+    let option = adapter.resolve_reattached_run_backend(&cfg, meta, run)?;
     let lifecycle = features.hooks.lifecycle_for(&option.backend_type)?;
     Ok(lifecycle.reattach_hold(&cfg, pid, &run.id))
   }();
@@ -1425,13 +1432,9 @@ async fn resume_run_checked(
     transport_recovery::raw_completion_time(&raw_path).map(to_utc).transpose()?
   };
   let cfg = adapter.features.config.get().context("reading the configuration for a re-attach")?;
-  // A live process runs on the member its session recorded for the turn, so the re-attach keeps that member's login.
-  let resolved = if live {
-    adapter.resolve_reattached_run_backend(&cfg, &meta, &run)
-  } else {
-    adapter.resolve_run_backend(&cfg, &run)
-  };
-  let option = match resolved {
+  // The process, live or drained, ran on the member its session recorded for the turn, so the resume keeps that
+  // member's login. A run the restart launches anew takes the pool's present pick instead, in the launch path.
+  let option = match adapter.resolve_reattached_run_backend(&cfg, &meta, &run) {
     Ok(option) => option,
     Err(error) => {
       adapter.land_resume_refusal(&meta, &run, &error, &is_alive).await?;

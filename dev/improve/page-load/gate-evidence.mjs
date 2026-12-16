@@ -1,8 +1,10 @@
-// The evidence that the page-load driver keeps for its two gates, the navigation clock check and the request start
-// matching. A gate refusal writes one dump into the side's output directory before the driver stops, and every run
-// writes one matching-delta file there. The DevTools traces exist only in memory during a run, so a dump is written at
-// the refusal, and it names the failing navigation's DevTools Network events, the NetLog entries of every request with
-// the failing URL, the clock of each navigation, and the host state of the failing navigation's load.
+// The evidence that the page-load driver keeps for its three gates: the navigation count, the navigation clock check
+// and the request start matching. A gate refusal writes one dump into the side's output directory before the driver
+// stops, and every run writes one matching-delta file there. The DevTools traces exist only in memory during a run, so
+// a dump is written at the refusal. A clock or matching dump names the failing navigation's DevTools Network events,
+// the NetLog entries of every request with the failing URL, the clock of each navigation, and the host state of the
+// failing navigation's load. A count dump names both navigation lists instead, since the counts differ and no clock
+// exists.
 //
 // The dump and the matching-delta file are JSON. A write error propagates, so the run stops with that error.
 
@@ -13,11 +15,26 @@ import { clockOffsetsOf, clockPairsBeyond } from './devtools-netlog-correlation.
 import { requestsOf } from './netlog-page-load-interval.mjs';
 import { navigationRecordOf } from './pair-record.mjs';
 
+// A NetLog request whose type is a navigation's own main-frame request.
+const MAIN_FRAME = 'main frame';
+
 // The dump's file name. The netlog's name carries the label, the page, the class and the session, so the dump's name
-// repeats them, then names the failing navigation and the gate.
+// repeats them, then names the failing navigation and the gate. A count refusal names no navigation: its dump reads
+// every navigation of both lists, so `navigation` is null and the name has no navigation segment.
 export function dumpNameOf(netlogName, navigation, gateKind) {
   const stem = netlogName.replace(/^netlog-/, '').replace(/\.json$/, '');
-  return `gate-dump-${stem}-nav${navigation}-${gateKind}.json`;
+  const segment = navigation === null ? '' : `-nav${navigation}`;
+  return `gate-dump-${stem}${segment}-${gateKind}.json`;
+}
+
+// The URL with each query value removed and each key kept, and no fragment, so a dump names a query's parameters
+// but holds none of their values.
+function urlWithoutQueryValues(href) {
+  const url = new URL(href);
+  const keys = [...url.searchParams.keys()];
+  url.search = keys.map((key) => `${encodeURIComponent(key)}=`).join('&');
+  url.hash = '';
+  return url.href;
 }
 
 // The matching-delta file's name: one file for each side.
@@ -79,7 +96,10 @@ export function clockRowOf({ page, kind, file, clock, host, netlog, requests, tr
 
 // The dump of one refusal. `gate` is the gate's kind, the failing URL and the tolerance the gate applies; `navigation`
 // is the navigation whose DevTools trace the dump reads.
-function dumpOf({ label, page, kind, file, netlog, traces, origin, documentPath, navigation, gate, message }) {
+function dumpOf({
+  label, page, kind, file, netlog, traces, origin, documentPath, countServiceWorkerNavigations, navigation, gate,
+  message,
+}) {
   const trace = traces[navigation];
   const requests = requestsOf(netlog);
   const candidates = requests.filter((request) => request.href === gate.href);
@@ -101,8 +121,9 @@ function dumpOf({ label, page, kind, file, netlog, traces, origin, documentPath,
       source_id: request.sourceId,
       events: netlogEntriesOf(netlog, request.sourceId),
     })),
-    clock_loads: clockOffsetsOf(requests, { origin, documentPath, devtoolsNavigations: traces })
-      .map((clock) => clockFieldsOf(clock)),
+    clock_loads: clockOffsetsOf(requests, {
+      origin, documentPath, devtoolsNavigations: traces, countServiceWorkerNavigations,
+    }).map((clock) => clockFieldsOf(clock)),
     request_pairs: candidates.flatMap((request) => devtoolsRequests.map((devtoolsRequest) => ({
       netlog_source_id: request.sourceId,
       netlog_begin_ms: request.begin,
@@ -114,13 +135,59 @@ function dumpOf({ label, page, kind, file, netlog, traces, origin, documentPath,
   };
 }
 
-// Writes the dump of one gate refusal into outDir, and logs its name.
+// One DevTools navigation of a count dump: its document request's URL without query values, its loader, its start, and
+// the service worker and disk-cache flags of its response. A flag is null when the protocol sent no response for the
+// document, so no flag was given. The document is null in the count dump when the navigation has no Document request
+// of its loader, so the dump still writes and the count refusal stays the stop message.
+function devtoolsNavigationOf(trace, documentHref) {
+  const documentRequest = trace.requests.find((request) => request.href === documentHref
+    && request.type === 'Document' && request.loaderId === trace.loaderId) ?? null;
+  const answered = documentRequest !== null && documentRequest.status !== null;
+  return {
+    loader_id: trace.loaderId,
+    url: documentRequest === null ? null : urlWithoutQueryValues(documentRequest.href),
+    start_ms: documentRequest === null ? null : documentRequest.startMs,
+    from_service_worker: answered ? documentRequest.fromServiceWorker : null,
+    from_disk_cache: answered ? documentRequest.fromDiskCache : null,
+  };
+}
+
+// The dump of a count refusal: the NetLog's main-frame navigations of the document, and DevTools' navigations, each in
+// navigation order. The counts differ, so the dump holds no clock and no matching. The lists name each navigation's
+// URL and start, the NetLog source id, the DevTools loader, and the DevTools flags.
+function countDumpOf({ label, page, kind, file, netlog, traces, gate, message }) {
+  const netlogNavigations = requestsOf(netlog)
+    .filter((request) => request.href === gate.href && request.requestType === MAIN_FRAME)
+    .sort((a, b) => a.begin - b.begin);
+  return {
+    gate: gate.kind,
+    message,
+    label,
+    page,
+    class: kind,
+    netlog: file,
+    document_url: urlWithoutQueryValues(gate.href),
+    netlog_navigations: netlogNavigations.map((request) => ({
+      url: urlWithoutQueryValues(request.href),
+      begin_ms: request.begin,
+      source_id: request.sourceId,
+    })),
+    devtools_navigations: traces.map((trace) => devtoolsNavigationOf(trace, gate.href)),
+  };
+}
+
+// Writes the dump of one gate refusal into outDir, and logs its name. A count refusal passes navigation null. The run's
+// countServiceWorkerNavigations is passed as the run was read, so the clock section recomputes the same clocks.
 export function writeGateDump({
-  outDir, label, page, kind, file, netlog, traces, origin, documentPath, navigation, gate, message,
+  outDir, label, page, kind, file, netlog, traces, origin, documentPath, countServiceWorkerNavigations, navigation,
+  gate, message,
 }) {
-  const dump = dumpOf({
-    label, page, kind, file, netlog, traces, origin, documentPath, navigation, gate, message,
-  });
+  const dump = gate.kind === 'count'
+    ? countDumpOf({ label, page, kind, file, netlog, traces, gate, message })
+    : dumpOf({
+      label, page, kind, file, netlog, traces, origin, documentPath, countServiceWorkerNavigations, navigation,
+      gate, message,
+    });
   const name = dumpNameOf(file, navigation, gate.kind);
   fs.writeFileSync(path.join(outDir, name), `${JSON.stringify(dump, null, 2)}\n`);
   console.log(`GATE_DUMP ${name} gate=${gate.kind}`);

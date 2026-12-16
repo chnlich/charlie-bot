@@ -37,7 +37,6 @@ use serde_json::Value;
 use time::OffsetDateTime;
 
 use super::login_dirs;
-use super::oauth_refresh::RefreshStreak;
 use super::time_stamps::{to_utc_datetime, unix_seconds};
 use crate::shared::usage_io;
 
@@ -78,8 +77,6 @@ struct Readings {
 pub struct QuotaState {
   pub(super) user_agent: OnceCell<String>,
   pub(super) warned: std::sync::Mutex<Warned>,
-  /// The refresh endpoint's run of consecutive 429s, which every login's refresh shares.
-  pub(super) refresh_streak: RefreshStreak,
 }
 
 #[derive(Default)]

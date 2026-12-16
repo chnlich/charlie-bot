@@ -25,10 +25,19 @@ use super::land_ended_run::refuse_ended_run;
 const ABOUT: &str = "Land an implement task, then move the base branch. The review run of the task lands it after its \
      clean verdict; the work run that wrote the commit is refused. Where the CI gate applies (the default \
      branch, when it declares a pull_request workflow), push the task branch, keep one draft PR, and queue the \
-     write of the commit to the base; the queued command then reads the CI of the written commit, and a repeat call \
-     returns its record: landed when no check failure counts against the commit, ci-failed with new_failures \
-     otherwise. A failure counts when the parent commit does not fail it under the same test and the newest main \
-     commit still does. Elsewhere, \
+     write of the commit to the base. The queued command first waits, \
+     with no queue entry or turn, for the pull_request checks of the \
+     head. A green head enters the queue at once. \
+     A failure that the newest concluded main commit also has does not count; a failure that it \
+     lacks is inherited when the head's base commit, a newer main commit, has it \
+     once that commit's pending runs conclude. Any other failure records ci-failed with new_failures for each failure, \
+     and a check that does not settle in its bound records ci-not-started or ci-timeout, as does a check whose newest \
+     run is cancelled or skipped with no newer run. A head that passes a check that the newest concluded main commit \
+     fails enters the queue at its front. After the write, the queued command \
+     reads the CI of the written commit, and a repeat call returns its record: landed when no check failure counts \
+     against the commit, ci-failed with new_failures otherwise, ci-not-started or ci-timeout when the checks do not \
+     settle, and landing-error when the result cannot be read. A failure counts when the parent commit does not fail \
+     it under the same test and the newest main commit still does. Elsewhere, \
      open no PR and push no task branch: the base moves and the \
      landing records landed-no-ci. Either way, leave no PR of the task branch open. A branch of several work commits \
      needs --title and --body or --body-file when the landing writes PR text or a squash commit. A linear branch of \

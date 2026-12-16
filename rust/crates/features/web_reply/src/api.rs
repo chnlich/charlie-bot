@@ -26,6 +26,8 @@ use crate::draft_rounds;
 use crate::now_rounds;
 use crate::remaining_reminder;
 use crate::reply::{self, WebReplyError};
+use crate::reply_bound;
+use crate::reply_post;
 use crate::status;
 
 /// `POST /api/internal/web/reply`: records the body's text as the session's web reply.
@@ -54,7 +56,7 @@ pub async fn post_reply(State(features): State<Arc<FeatureContext>>, request: Re
   });
   let run_id = claims.map(|claims| claims.run_id.as_str());
   answer(
-    reply::post_web_reply_with_identity(
+    reply_post::post_web_reply_with_identity(
       &features,
       &model.session_id,
       &model.text,
@@ -159,14 +161,13 @@ pub async fn post_reply_unread(State(features): State<Arc<FeatureContext>>, requ
       &model.text,
     )
   });
+  let run_id = claims.map(|claims| claims.run_id.clone());
+  let session_id = model.session_id.clone();
+  let text = model.text.clone();
   answer(
-    reply::unread_reply(
-      &features,
-      &model.session_id,
-      &model.text,
-      claims.map(|claims| claims.run_id.as_str()),
-      request_id.as_deref(),
-    )
+    reply_bound::run_bounded_unread(async move {
+      reply::unread_reply(&features, &session_id, &text, run_id.as_deref(), request_id.as_deref()).await
+    })
     .await,
   )
 }

@@ -115,12 +115,20 @@ case "$group $action" in
       cat "$state_dir/prs/${positional[0]}/draft"
       exit 0
     fi
+    if [[ ${option[json]} == baseRefName ]]; then
+      echo main
+      exit 0
+    fi
     found=
-    for dir in "$state_dir"/prs/*; do
-      if [[ $(cat "$dir/branch") == "${positional[0]}" ]]; then
-        found=${dir##*/}
-      fi
-    done
+    if [[ -d "$state_dir/prs/${positional[0]}" ]]; then
+      found=${positional[0]}
+    else
+      for dir in "$state_dir"/prs/*; do
+        if [[ $(cat "$dir/branch") == "${positional[0]}" ]]; then
+          found=${dir##*/}
+        fi
+      done
+    fi
     if [[ -z $found ]]; then
       printf 'no pull requests found for branch "%s"\n' "${positional[0]}" >&2
       exit 1
@@ -176,7 +184,7 @@ case "$group $action" in
     printf '{"number":%s}\n' "$number"
     ;;
   api\ repos/*/commits/*/check-runs\?*)
-    respond '{"check_runs":[{"name":"rust-test","status":"completed","conclusion":"success","started_at":"2026-11-10T23:59:00Z","completed_at":"2026-11-11T00:00:00Z","html_url":"https://github.test/checks/1","check_suite":{"id":2001}}]}'
+    respond '{"check_runs":[{"id":3001,"name":"rust-test","status":"completed","conclusion":"success","started_at":"2026-11-10T23:59:00Z","completed_at":"2026-11-11T00:00:00Z","html_url":"https://github.test/checks/1","check_suite":{"id":2001}}]}'
     ;;
   api\ repos/*/commits/*/status)
     respond '{"statuses":[]}'

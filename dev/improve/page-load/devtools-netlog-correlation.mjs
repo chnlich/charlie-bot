@@ -14,10 +14,13 @@
 // Two or more candidates pair when exactly one of them has a corrected difference below the pairing tolerance. When
 // none or several are below it, the navigation's DevTools requests with the same URL and method pair with their NetLog
 // candidates in start order, if the counts are equal and every ordered pair is below the pairing tolerance; any other
-// case refuses the load.
+// case refuses the load. A DevTools navigation with no NetLog navigation is counted only when the caller sets
+// countServiceWorkerNavigations and the navigation is one the service worker served without a request
+// (served-without-request.mjs); any other count difference refuses the load.
 
 import { median } from './statistics.mjs';
 import { isPreloadLeg, isServiceWorkerDocumentAnswer } from './pairing-rule.mjs';
+import { alignedNavigationsOf } from './served-without-request.mjs';
 
 export const STATUS_PATH = '/api/sessions/status';
 // The clock tolerance: the largest navigation clock offset that the clock check accepts, in ms. Host3 calibration
@@ -40,10 +43,10 @@ const REPORT_DECIMALS = 3;
 
 export const isStatusHref = (href) => new URL(href).pathname === STATUS_PATH;
 
-// A refusal by a gate, the clock check or the request start matching. The error keeps the message the caller reports
-// and names the gate, so the driver writes its dump for that refusal only: `gate` is { kind: 'clock' | 'match', href,
-// toleranceMs }, where toleranceMs is the tolerance the gate applies, and a clock refusal adds the navigation whose
-// offset failed.
+// A refusal by a gate: the navigation count, the clock check or the request start matching. The error keeps the
+// message the caller reports and names the gate, so the driver writes its dump for that refusal only. `gate` is
+// { kind: 'count', href }, or { kind: 'clock' | 'match', href, toleranceMs }, where toleranceMs is the tolerance the
+// gate applies. A clock refusal adds the navigation whose offset failed. The count gate applies no tolerance.
 export function gateError(message, gate) {
   return Object.assign(new Error(message), { gate });
 }
@@ -53,20 +56,26 @@ export function matchGateError(message, href) {
   return gateError(message, { kind: 'match', href, toleranceMs: PAIRING_TOLERANCE_MS });
 }
 
+// The Document requests of the navigation's loader with the document's URL. A navigation has exactly one.
+function documentsOf(navigation, documentHref) {
+  return navigation.requests.filter((request) => request.href === documentHref
+    && request.loaderId === navigation.loaderId && request.type === 'Document');
+}
+
 export function documentRequestOf(navigation, documentHref, index) {
   if (typeof navigation.loaderId !== 'string' || navigation.loaderId === '') {
     throw new Error(`DevTools navigation ${index} of ${documentHref} has no loader id`);
   }
-  const documents = navigation.requests.filter((request) => request.href === documentHref
-    && request.loaderId === navigation.loaderId && request.type === 'Document');
+  const documents = documentsOf(navigation, documentHref);
   if (documents.length !== 1) {
     throw new Error(`DevTools navigation ${index} of ${documentHref} has ${documents.length} main-frame requests`);
   }
   return documents[0];
 }
 
-// The clock of each navigation, in navigation order: { navigation, offsetMs, offsetSource, ownOffsetMs, pairCount,
-// pooledOffsetMs, pooledPairCount, documentExcessMs, pairs, excludedRequestCount, nextNetlogStartMs }. `offsetMs` is
+// The clock of each navigation, in DevTools order: { navigation, netlogRequest, lost, offsetMs, offsetSource,
+// ownOffsetMs, pairCount, pooledOffsetMs, pooledPairCount, documentExcessMs, pairs, excludedRequestCount,
+// nextNetlogStartMs }. `offsetMs` is
 // the offset the navigation's matching uses: its own median, or the pooled offset when `offsetSource` is 'pooled' (the
 // navigation has fewer than MIN_CLOCK_PAIRS pairs; see usingPooledOffsets). The window of a navigation runs from its
 // NetLog begin to the next navigation's begin, or to the end of the netlog for the last navigation. The document's
@@ -76,39 +85,83 @@ export function documentRequestOf(navigation, documentHref, index) {
 // its DevTools and NetLog counts in the window are equal, and then the k-th DevTools request of the URL pairs with the
 // k-th NetLog request of the URL, in request order. A URL whose counts differ gives no pair, and the count of its
 // DevTools requests is `excludedRequestCount`. Each pair's raw delta is its NetLog begin minus its DevTools start, and
-// `ownOffsetMs` is the median of the navigation's own raw deltas. `documentExcessMs` is the document's raw delta minus
-// that median. The returned clocks determine the tolerance; this function deliberately does not choose it, and it does
-// not gate the pair count: the driver's clock check does.
-export function clockOffsetsOf(requests, { origin, documentPath, devtoolsNavigations }) {
+// `ownOffsetMs` is the median of the navigation's own raw deltas, or null when it has none. `documentExcessMs` is the
+// document's raw delta minus that median, or null for a lost navigation. The returned clocks determine the tolerance;
+// this function deliberately does not choose it, and it does not gate the pair count: the driver's clock check does.
+//
+// The NetLog and DevTools navigation counts must be equal. They may differ only when `countServiceWorkerNavigations` is
+// set, and then each DevTools navigation with no NetLog navigation must be lost under served-without-request.mjs. Any
+// other difference refuses with the count gate. A lost navigation's `netlogRequest` is null and its `lost` is true.
+export function clockOffsetsOf(requests, {
+  origin, documentPath, devtoolsNavigations, countServiceWorkerNavigations = false,
+}) {
   const documentHref = new URL(documentPath, origin).href;
   const netlogNavigations = requests.filter((request) => request.href === documentHref
     && request.requestType === 'main frame').sort((a, b) => a.begin - b.begin);
-  if (netlogNavigations.length !== devtoolsNavigations.length) {
-    throw new Error(`the netlog has ${netlogNavigations.length} navigations for ${documentPath}, but DevTools has `
-      + `${devtoolsNavigations.length}`);
+  let entries = null;
+  if (netlogNavigations.length === devtoolsNavigations.length) {
+    entries = equalCountEntriesOf(netlogNavigations, devtoolsNavigations, documentHref);
+  } else if (countServiceWorkerNavigations) {
+    entries = alignedEntriesOf(requests, { netlogNavigations, devtoolsNavigations, documentHref });
   }
-  const ownClocks = netlogNavigations.map((navigation, index) => {
-    const nextNetlogStartMs = netlogNavigations[index + 1]?.begin ?? null;
-    const devtoolsNavigation = devtoolsNavigations[index];
-    const document = documentRequestOf(devtoolsNavigation, documentHref, index);
-    const documentPair = {
-      href: documentHref, method: navigation.method, rawMs: navigation.begin - document.startMs,
-    };
-    const { pairs, excludedRequestCount } = pairsOf(requests, devtoolsNavigation, {
-      navigation, document, documentPair, nextNetlogStartMs,
-    });
-    const ownOffsetMs = median(pairs.map((pair) => pair.rawMs));
-    return {
-      navigation: index,
-      ownOffsetMs,
-      pairCount: pairs.length,
-      documentExcessMs: documentPair.rawMs - ownOffsetMs,
-      pairs,
-      excludedRequestCount,
-      nextNetlogStartMs,
-    };
-  });
+  if (entries === null) {
+    throw gateError(`the netlog has ${netlogNavigations.length} navigations for ${documentPath}, but DevTools has `
+      + `${devtoolsNavigations.length}`, { kind: 'count', href: documentHref });
+  }
+  const ownClocks = entries.map((entry, index) => ownClockOf(requests, devtoolsNavigations[index], entry, index));
   return usingPooledOffsets(ownClocks);
+}
+
+// The entries of an equal count: each NetLog navigation is the DevTools navigation of its index.
+function equalCountEntriesOf(netlogNavigations, devtoolsNavigations, documentHref) {
+  return netlogNavigations.map((netlogRequest, index) => ({
+    netlogRequest,
+    document: documentRequestOf(devtoolsNavigations[index], documentHref, index),
+    startMs: netlogRequest.begin,
+    nextNetlogStartMs: netlogNavigations[index + 1]?.begin ?? null,
+    lost: false,
+  }));
+}
+
+// The entries of a count that differs, or null when the rule of served-without-request.mjs does not hold. Each DevTools
+// navigation needs a loader and exactly one document of that loader, so that the rule can read its document.
+function alignedEntriesOf(requests, { netlogNavigations, devtoolsNavigations, documentHref }) {
+  const loaded = devtoolsNavigations.every((navigation) => typeof navigation.loaderId === 'string'
+    && navigation.loaderId !== '');
+  const documents = devtoolsNavigations.map((navigation) => documentsOf(navigation, documentHref));
+  if (!loaded || documents.some((list) => list.length !== 1)) return null;
+  return alignedNavigationsOf({
+    requests,
+    netlogNavigations,
+    devtoolsNavigations,
+    documents: documents.map((list) => list[0]),
+    documentHref,
+    toleranceMs: PAIRING_TOLERANCE_MS,
+  });
+}
+
+// The own clock of one DevTools navigation, before pooling: its pairs with the navigation's start and window, and its
+// own median and document excess. A lost navigation has no document pair.
+function ownClockOf(requests, devtoolsNavigation, entry, index) {
+  const { netlogRequest, document, startMs, nextNetlogStartMs, lost } = entry;
+  const documentPair = lost ? null : {
+    href: netlogRequest.href, method: netlogRequest.method, rawMs: netlogRequest.begin - document.startMs,
+  };
+  const { pairs, excludedRequestCount } = pairsOf(requests, devtoolsNavigation, {
+    navigation: netlogRequest, startMs, document, documentPair, nextNetlogStartMs,
+  });
+  const ownOffsetMs = pairs.length === 0 ? null : median(pairs.map((pair) => pair.rawMs));
+  return {
+    navigation: index,
+    netlogRequest,
+    lost,
+    ownOffsetMs,
+    pairCount: pairs.length,
+    documentExcessMs: documentPair === null ? null : documentPair.rawMs - ownOffsetMs,
+    pairs,
+    excludedRequestCount,
+    nextNetlogStartMs,
+  };
 }
 
 // The pooled offset of a netlog file: the median raw start delta over every pair of every navigation in the file.
@@ -131,18 +184,19 @@ function usingPooledOffsets(clocks) {
   });
 }
 
-// The pairs of one navigation under the rule of clockOffsetsOf, with the document's pair first, and the number of the
-// navigation's DevTools requests whose URL has unequal counts in the window. The document's own requests, the
-// navigation's NetLog request and the document's DevTools request, are left out of the equal-count rule.
-function pairsOf(requests, devtoolsNavigation, { navigation, document, documentPair, nextNetlogStartMs }) {
-  const windowRequests = requests.filter((request) => request !== navigation && request.begin >= navigation.begin
+// The pairs of one navigation under the rule of clockOffsetsOf, with the document's pair first when there is one, and
+// the number of the navigation's DevTools requests whose URL has unequal counts in the window. The window begins at
+// `startMs` on the NetLog clock. The document's own requests, the navigation's NetLog request and the document's
+// DevTools request, are left out of the equal-count rule.
+function pairsOf(requests, devtoolsNavigation, { navigation, startMs, document, documentPair, nextNetlogStartMs }) {
+  const windowRequests = requests.filter((request) => request !== navigation && request.begin >= startMs
     && beginsBeforeNextNavigation(request, { nextNetlogStartMs }))
     .sort((a, b) => a.begin - b.begin);
   const sentRequests = devtoolsNavigation.requests
     .filter((request) => request !== document && request.loaderId === devtoolsNavigation.loaderId);
   const hrefs = new Set([...sentRequests, ...windowRequests].map((request) => request.href));
   let excludedRequestCount = 0;
-  const pairs = [documentPair];
+  const pairs = documentPair === null ? [] : [documentPair];
   for (const href of hrefs) {
     const sent = sentRequests.filter((request) => request.href === href);
     const netlog = windowRequests.filter((request) => request.href === href);

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use charliebot_agents::backend_pool::{MemberFailure, classify_member_failure};
-use charliebot_agents::runner::AgentRunner;
+use charliebot_agents::runner::{AgentRunner, RunOutcome};
 use charliebot_agents::temporary_unavailable::is_temporary_unavailable_error;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types as ET;
@@ -217,6 +217,38 @@ impl TurnAttemptRetry {
       retry_notice(backend_type, candidate.delay, *automatic_retries)
     };
     Some((candidate.delay, progress_event(notice)))
+  }
+
+  /// Classifies a process-launch error when no stream event supplied its failure, then plans the attempt retry.
+  pub(crate) fn take_launch_error_retry_step(
+    &mut self,
+    message: &str,
+    backend_type: &str,
+    automatic_retries: &mut usize,
+    temporary_retries: &mut usize,
+  ) -> Option<(Duration, Value)> {
+    if self.candidate.is_none() {
+      self.classify_failure(&Value::Null, message.to_string(), None, *temporary_retries);
+    }
+    self.take_retry_step(-1, backend_type, automatic_retries, temporary_retries)
+  }
+
+  /// Chooses the attempt retry step from a completed process or its launch error.
+  pub(crate) fn take_process_retry_step(
+    &mut self,
+    outcome: &anyhow::Result<RunOutcome>,
+    backend_type: &str,
+    automatic_retries: &mut usize,
+    temporary_retries: &mut usize,
+  ) -> Option<(Duration, Value)> {
+    match outcome {
+      Ok(outcome) => {
+        self.take_retry_step(outcome.exit_code.unwrap_or(-1), backend_type, automatic_retries, temporary_retries)
+      }
+      Err(error) => {
+        self.take_launch_error_retry_step(&error.to_string(), backend_type, automatic_retries, temporary_retries)
+      }
+    }
   }
 
   /// Observes a stream event for `watch`, terminating `runner` if the watch requests a relay point.

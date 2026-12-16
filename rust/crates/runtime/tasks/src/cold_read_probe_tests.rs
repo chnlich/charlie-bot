@@ -394,6 +394,7 @@ async fn a_cold_read_whose_models_never_answer_ends_at_the_total_limit() {
   let error = run_probe_within(&host, "prompt", "system", &budget).await.err().expect("the probe ends at the limit");
 
   let message = format!("{error:#}");
+  assert!(error.is::<ReadBudgetSpent>(), "{message}");
   assert!(message.contains("total limit of 0.2 s"), "{message}");
   assert!(message.contains("hang-a: RuntimeError: no answer before the timeout"), "{message}");
   let waited = started.elapsed();

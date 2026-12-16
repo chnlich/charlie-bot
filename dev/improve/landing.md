@@ -35,6 +35,8 @@ The script sends nothing on a hit, so the posted text is always text that passed
 A credential hit stops the round. The kind that the check names is the round's stop reason, and the round writes no rewrite of the text.
 Inside a round, a merge goes through the posting script's `pr-merge` unless the round's direction turns round merges off (Step 7).
 `pr-merge` refuses a merge whose head lacks a clean verdict,
+refuses a head with a failed check that the newest concluded main commit lacks,
+and names each failure with its run link,
 refuses a diff whose claim on a listed path the round's change newly conflicts with, as Step 3's merge test states,
 refuses a web page change whose evidence directory fails the screenshot check, whose pull request body names no
 `View:` line, or whose review record shows no read of a screenshot that the body names, and carries the `View:` lines
@@ -465,7 +467,7 @@ A claim that both merges conflict on refuses when the round's conflict regions c
 A clean merge passes, and the check names it on stderr as `claim passed`.
 A claim that passes while origin/main's merge also conflicts on its path is named stale against origin/main in its `claim passed` line, with its claimant and path: its owner needs to rebase the claimant branch onto main.
 A generated lock file, such as `rust/Cargo.lock`, takes the merge test above like any other path, so a claim on it refuses only as that rule states, and a clean merge passes.
-For `rust/Cargo.lock`, this test does not decide whether the merged lock matches the Rust manifests. The CI `rust-test` job runs `cargo nextest run --locked --profile ci` (`.github/workflows/ci.yml:217`). The landing gate writes the rebased head without waiting for that run and reads it on the written commit, where a failure that the parent commit lacks is recorded as `ci-failed` (`rust/crates/runtime/tasks/src/land/post_merge.rs`).
+For `rust/Cargo.lock`, this test does not decide whether the merged lock matches the Rust manifests. The CI `rust-test` job runs `cargo nextest run --locked --profile ci` (`.github/workflows/ci.yml:217`). The landing gate waits for that run on the head before it queues the write, and a failure that the newest concluded main commit lacks refuses the head as `ci-failed` (`rust/crates/runtime/tasks/src/land/head_gate.rs`). The run is read again on the written commit, where a failure that the parent commit lacks is recorded as `ci-failed` (`rust/crates/runtime/tasks/src/land/post_merge.rs`).
 Other cases refuse, each named in the refusal, and none passes on an unknown result.
 Uncommitted work that origin does not carry refuses (`local-only`, three fields), because no merge can test work that no commit holds.
 A branch's commits that origin's copy of the branch does not hold (`local-only`, with the commit's id as a fourth field) are merge-tested on that commit, as an origin claim is.
@@ -598,10 +600,15 @@ The freshness step has three parts:
   A conflict that the round cannot resolve abandons the pull request, as the abandon rule of Step 7 describes.
 - Wait for the checks of the head.
   Checks that a push has not registered yet read as empty, so the round reads them again until they appear.
-  A red check takes the fix steps of Step 7, and the fixed head runs the freshness step again.
+  A red check whose failure the newest concluded main commit also has is inherited and does not hold the merge. If
+  that commit lacks a failure and the head's newer base has pending runs, the round waits for the base; the failure is
+  inherited if the base's completed run has it too. Any other red check takes the fix steps of Step 7, and the fixed
+  head runs the freshness step again.
   A check that a newer head or a merge cancelled is superseded, not red: the round reads the checks of the head it
   has now, and takes no fix step for a cancelled check of an older head.
-- With the checks green, confirm that the pull request still carries a diff against `origin/main`.
+  A check whose newest run is cancelled or skipped, with no newer run of it, holds no verdict: the round reruns that
+  check and waits again.
+- With the checks green or inherited, confirm that the pull request still carries a diff against `origin/main`.
   An empty diff means that the topic already landed: close the pull request as a duplicate through the posting script,
   with the comment `improve-abandoned: <topic> — duplicate of #<N>`, naming the landed pull request.
 
@@ -730,11 +737,16 @@ After the merge attempt or the queue bound, pr-merge reports the state and head 
 A `MERGED` result names the reviewed head and merge commit; an `OPEN` result names the current head and reason.
 A round report names a merged head only when GitHub reads `MERGED` at that head.
 An unreadable readback names its failure and leaves the merge state unconfirmed.
-Exit 0 means merged at the reviewed head. Exit 1 means nothing merged: GitHub refused the merge, or the head moved while the merge waited.
+Exit 0 means merged at the reviewed head. Exit 1 means nothing merged: GitHub refused the merge, the head moved while the merge waited, or a check of the head
+fails in a way main lacks or does not settle within the bound. The output names each such failure with its run link, or
+the check that did not finish.
 Exit 4 means GitHub does not confirm a merge at the reviewed head; the report includes the readback state.
 
 Every merge holds the landing queue's turn, so merges reach the base branch in the order their checks passed.
-A merge's queue entry is ordered by the CI-pass time of its head. While the merge waits, the entry stays queued and keeps that place until the merge, a head move or the end of the wait.
+The merge waits for the head's checks before it enters the queue or takes the turn. A merge whose head passes a check
+that the newest concluded main commit fails takes the front of the queue, behind the holder of the turn; any other
+merge's entry is ordered
+by the CI-pass time of its head. While the merge waits, the entry stays queued and keeps that place until the merge, a head move or the end of the wait.
 Inside a round, the wait runs in a holder job that the round's cgroup keeps alive past the call. The call waits in the foreground for the job's result for at most 780 seconds, below the round's 900-second tool-call limit.
 Exit 76 means the holder still waits at that bound: nothing merged, the entry stays queued, and the round reruns the same pr-merge, which resumes the wait with no second review of an unchanged head.
 Exit 75 means the queue's four-hour bound was reached: the entry was removed, and no merge was sent.
@@ -744,7 +756,7 @@ A merge outside a round leaves the pull request open, and Step 2 of the next rou
 When the main-movement check cannot run, pr-merge exits 2: nothing merged, and stderr names the cause.
 When GitHub reads `OPEN` at the reviewed head, an adoption round retries the merge.
 The report includes GitHub's readback state, because the pull request may have changed while it waited.
-Outside a round the call itself waits in the foreground for at most 780 seconds. Exit 75 at that bound removes the entry, and the caller reruns the merge.
+Outside a round the call itself waits in the foreground for at most 780 seconds. Exit 75 at that bound removes the entry, and the caller reruns the merge. The head's checks wait under the same bound, before any entry exists: a check still unsettled at the bound, or one whose result cannot be read, makes pr-merge exit 1 and name the check, and nothing queues.
 Every merge also pins GitHub's merge to the head that the verdict reviewed (`--match-head-commit`), inside a round and outside one alike, so a push during the turn wait cannot merge unreviewed code. A head move during the wait ends the wait: the entry is released, nothing merges, and pr-merge exits 1 with the pull request open at the new head, which needs its own review before a merge. GitHub's refusal of a merge at a moved head gives the same exit. A head read that fails or reads empty during the wait does not end it: pr-merge prints a line, the entry keeps its place, and the next poll reads the head again.
 
 When the newest verdict comment has no `Round start:` line, or that directory is missing, or the body names a screenshot file and the record is missing, the merge needs a new review.

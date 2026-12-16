@@ -3,8 +3,8 @@
 // script itself, with mock-home, curl and node stubbed on PATH by shell scripts that log their calls, so no browser
 // starts and no server runs. The --only-row and --code-block-transient cases run the same way. The session ids and row
 // names come from the script's own assignments, so this file names none. The code-block observer's cases
-// (code-block-transient.mjs) run its injected source in a vm with a fake document, MutationObserver and clock, so no
-// browser starts there either.
+// (code-block-transient.mjs) run its injected source in a vm with a fake document, MutationObserver and clock, and the
+// page timings run in a vm with fake performance entries, so no browser starts there either.
 //   node --test dev/improve/page-load/perf-side.test.mjs
 
 import assert from 'node:assert/strict';
@@ -17,7 +17,8 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 
 import {
-  CODE_BLOCK_TIMEOUT_MS, CODE_BLOCK_TRANSIENT_SOURCE, readCodeBlockTransient, withCodeBlockTransient,
+  CODE_BLOCK_TIMEOUT_MS, CODE_BLOCK_TRANSIENT_SOURCE, PAGE_TIMINGS_SOURCE, readCodeBlockTransient,
+  withCodeBlockTransient,
 } from './code-block-transient.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -28,6 +29,7 @@ const SERVE_URL = 'http://127.0.0.1:9';
 const script = fs.readFileSync(SCRIPT, 'utf8');
 const SESSION = /^SESSION=(\S+)$/m.exec(script)[1];
 const PREWARM_SESSIONS = /^PREWARM_SESSIONS=\(([^)]*)\)$/m.exec(script)[1].trim().split(/\s+/);
+const CODE_BLOCK_SESSION = /^CODE_BLOCK_SESSION=(\S+)$/m.exec(script)[1];
 const ROW_NAMES = /^ROW_NAMES=\(([^)]*)\)$/m.exec(script)[1].trim().split(/\s+/);
 
 // Each stub appends its name and arguments to the call log, then exits with its status. mock-home and curl succeed, and
@@ -193,7 +195,7 @@ test('--code-block-transient reaches pageloads.mjs ahead of --only-row in either
     ['--only-row', 'chat-warm', '--code-block-transient'],
   ]) {
     withSandbox((sandbox) => {
-      for (const session of [SESSION, ...PREWARM_SESSIONS]) {
+      for (const session of [SESSION, CODE_BLOCK_SESSION, ...PREWARM_SESSIONS]) {
         fs.mkdirSync(path.join(sandbox.home, session));
       }
       const { status, output } = runSide(sandbox, sandbox.home, { args });
@@ -201,13 +203,27 @@ test('--code-block-transient reaches pageloads.mjs ahead of --only-row in either
       assert.equal(status, 0, output);
       const captures = calls.filter((call) => call.includes('capture-requests.mjs'));
       assert.equal(captures.length, 1, output);
-      assert.ok(captures[0].includes(`/?session=${SESSION}`), output);
+      assert.ok(captures[0].includes(`/?session=${CODE_BLOCK_SESSION}`), output);
       const pageloads = `node ${KIT_DIR}/dev/improve/page-load/pageloads.mjs `
         + `--code-block-transient --only-row chat-warm test ${sandbox.out}`;
       assert.ok(calls.includes(pageloads), `${args.join(' ')}: ${output}`);
       assert.ok(!calls.some((call) => call.includes('measure-server.mjs')), output);
     }, ROW_NODE);
   }
+});
+
+test('--code-block-transient stops before the first load when the home lacks the code-block session', () => {
+  withSandbox((sandbox) => {
+    for (const session of [SESSION, ...PREWARM_SESSIONS]) {
+      fs.mkdirSync(path.join(sandbox.home, session));
+    }
+    const { status, output } = runSide(sandbox, sandbox.home, { args: ['--code-block-transient'] });
+    assert.equal(status, 1, output);
+    assert.ok(output.includes(path.join(sandbox.home, CODE_BLOCK_SESSION)), output);
+    assert.ok(output.includes('seed-copies/20261215-codeblock'), output);
+    const calls = callsOf(sandbox);
+    assert.ok(!calls.some((call) => call.includes('pageloads.mjs') || call.includes('capture-requests.mjs')), output);
+  }, ROW_NODE);
 });
 
 test('--preload-pair without a repeat row exits 2 before any stub runs, with or without --only-row', () => {
@@ -326,9 +342,42 @@ function inserted(...nodes) {
   return [{ type: 'childList', addedNodes: nodes }];
 }
 
-// Reads the record as a driver would, from the observer's promise, and returns it with plain objects.
-async function recordOf(page) {
-  return JSON.parse(JSON.stringify(await readCodeBlockTransient({ evaluate: async () => page.done })));
+// The page's performance entries as the timings expression reads them: its paint entries and its navigation entry.
+function performanceOf({ paints, dclMs }) {
+  return {
+    getEntriesByType: (type) => {
+      if (type === 'paint') return paints;
+      if (type === 'navigation') return [{ domContentLoadedEventEnd: dclMs }];
+      throw new Error(`unexpected entry type ${type}`);
+    },
+  };
+}
+
+// The paint entries of a page whose first paint is at `firstPaintMs`. first-contentful-paint comes first, so a read
+// that takes the first entry instead of the first-paint entry fails.
+const paintedAt = (firstPaintMs) => [
+  { name: 'first-contentful-paint', startTime: firstPaintMs + 10 },
+  { name: 'first-paint', startTime: firstPaintMs },
+];
+const TIMINGS = { paints: paintedAt(40), dclMs: 300 };
+
+// The tab as the driver reads it: the observer's promise for its own expression, and the page's timings for the
+// timings expression, run in a vm whose `performance` holds `timings`. `calls` keeps the expressions in read order.
+function readerOf(page, timings = TIMINGS) {
+  const calls = [];
+  return {
+    calls,
+    evaluate: async (expression) => {
+      calls.push(expression);
+      if (expression === 'globalThis.__codeBlockTransient') return page.done;
+      return vm.runInNewContext(expression, { performance: performanceOf(timings) });
+    },
+  };
+}
+
+// Reads the record as a driver would, and returns it with plain objects.
+async function recordOf(page, timings = TIMINGS) {
+  return JSON.parse(JSON.stringify(await readCodeBlockTransient(readerOf(page, timings))));
 }
 
 test('the observer watches childList mutations under the document, where the highlighter writes', () => {
@@ -338,7 +387,7 @@ test('the observer watches childList mutations under the document, where the hig
   assert.equal(CODE_BLOCK_TIMEOUT_MS, 15000);
 });
 
-test('three blocks at known times each get the delta to the first callback that sees their tokens', async () => {
+test('three blocks at known times get their deltas, and the page timings are read after the observer', async () => {
   const page = observedPage();
   const first = codeBlock();
   const second = codeBlock();
@@ -352,7 +401,9 @@ test('three blocks at known times each get the delta to the first callback that 
   page.deliver(160, highlight(second));
   page.deliver(175, highlight(third));
 
-  const record = await recordOf(page);
+  const reader = readerOf(page);
+  const record = JSON.parse(JSON.stringify(await readCodeBlockTransient(reader)));
+  assert.deepEqual(reader.calls, ['globalThis.__codeBlockTransient', PAGE_TIMINGS_SOURCE]);
   assert.deepEqual(record, {
     timed_out: false,
     block_count: 3,
@@ -361,9 +412,73 @@ test('three blocks at known times each get the delta to the first callback that 
       { inserted_ms: 110, token_ms: 160, delta_ms: 50 },
       { inserted_ms: 120, token_ms: 175, delta_ms: 55 },
     ],
+    first_paint_ms: 40,
+    dcl_ms: 300,
+    first_paint_to_highlight_ms: 135,
   });
   assert.equal(page.disconnects, 1);
   assert.equal(page.timer.cleared, true);
+});
+
+test('no code block: the observer runs to its 15 seconds, and first paint to highlight is null', async () => {
+  const page = observedPage();
+  page.now = CODE_BLOCK_TIMEOUT_MS;
+  page.timer.callback();
+  // Not read through JSON: JSON would turn a -Infinity from an empty block list into null and hide it.
+  const record = await readCodeBlockTransient(readerOf(page));
+  assert.equal(record.timed_out, true);
+  assert.equal(record.block_count, 0);
+  assert.equal(record.first_paint_ms, 40);
+  assert.equal(record.dcl_ms, 300);
+  assert.equal(record.first_paint_to_highlight_ms, null);
+});
+
+test('a block without a token child node leaves first paint to highlight null, not the other timings', async () => {
+  const page = observedPage();
+  const highlighted = codeBlock();
+  const plain = codeBlock();
+  page.deliver(100, inserted(highlighted, plain));
+  page.deliver(130, highlight(highlighted));
+  page.now = CODE_BLOCK_TIMEOUT_MS;
+  page.timer.callback();
+  const record = await recordOf(page);
+  assert.equal(record.first_paint_to_highlight_ms, null);
+  assert.equal(record.first_paint_ms, 40);
+  assert.equal(record.dcl_ms, 300);
+});
+
+test('a page with no first-paint entry gives null first paint and null highlight time, and keeps its DCL', async () => {
+  const page = observedPage();
+  const block = codeBlock();
+  page.deliver(100, inserted(block));
+  page.deliver(150, highlight(block));
+  const record = await recordOf(page, { paints: [], dclMs: 300 });
+  assert.equal(record.block_count, 1);
+  assert.equal(record.first_paint_ms, null);
+  assert.equal(record.first_paint_to_highlight_ms, null);
+  assert.equal(record.dcl_ms, 300);
+});
+
+test('a DOMContentLoaded end of 0 is null, and the highlight time still counts from first paint', async () => {
+  const page = observedPage();
+  const block = codeBlock();
+  page.deliver(100, inserted(block));
+  page.deliver(150, highlight(block));
+  const record = await recordOf(page, { paints: paintedAt(40), dclMs: 0 });
+  assert.equal(record.dcl_ms, null);
+  assert.equal(record.first_paint_ms, 40);
+  assert.equal(record.first_paint_to_highlight_ms, 110);
+});
+
+test('a token before first paint gives a negative first paint to highlight, and the value is kept', async () => {
+  const page = observedPage();
+  const block = codeBlock();
+  page.deliver(20, inserted(block));
+  page.deliver(30, highlight(block));
+  const record = await recordOf(page);
+  assert.equal(record.blocks[0].token_ms, 30);
+  assert.equal(record.first_paint_ms, 40);
+  assert.equal(record.first_paint_to_highlight_ms, -10);
 });
 
 test('a block with no token child node is null, and the 15 second bound sets timed_out', async () => {

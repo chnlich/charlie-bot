@@ -54,11 +54,8 @@ where
   Run: Fn(Vec<String>) -> Fut,
   Fut: Future<Output = anyhow::Result<GhOutput>>,
 {
-  let job_id =
-    job_url.rsplit_once("/job/").map(|(_, id)| id).with_context(|| format!("{job_url} is not a job page URL"))?;
-  let endpoint = format!("repos/{repo}/actions/jobs/{job_id}");
-  let job_json = single(rest_get(gh, &endpoint, None).await?, &endpoint)?;
-  let job = field(&job_json, "name", job_id)?;
+  let (job_id, job_json) = read_job(gh, repo, job_url).await?;
+  let job = field(&job_json, "name", &job_id)?;
   let Some(step) = failed_step(&job_json, &job)? else {
     return Ok(None);
   };
@@ -93,14 +90,44 @@ fn single(read: RestOutcome, endpoint: &str) -> anyhow::Result<Value> {
   }
 }
 
-/// The name of the job's one failed step; `None` when no step failed.
-fn failed_step(job_json: &Value, job: &str) -> anyhow::Result<Option<String>> {
+/// The steps of the job whose page is `job_url` that failed. A job that names no failed test is judged by each of these,
+/// so the same step failing on main is the same failure even when another step also fails.
+pub(crate) async fn failed_steps<Run, Fut>(gh: &Run, repo: &str, job_url: &str) -> anyhow::Result<Vec<String>>
+where
+  Run: Fn(Vec<String>) -> Fut,
+  Fut: Future<Output = anyhow::Result<GhOutput>>,
+{
+  let (job_id, job_json) = read_job(gh, repo, job_url).await?;
+  let failed = failed_names(&job_json, &job_id)?;
+  Ok(failed)
+}
+
+/// The job whose page is `job_url`: its id and its JSON object.
+async fn read_job<Run, Fut>(gh: &Run, repo: &str, job_url: &str) -> anyhow::Result<(String, Value)>
+where
+  Run: Fn(Vec<String>) -> Fut,
+  Fut: Future<Output = anyhow::Result<GhOutput>>,
+{
+  let job_id =
+    job_url.rsplit_once("/job/").map(|(_, id)| id).with_context(|| format!("{job_url} is not a job page URL"))?;
+  let endpoint = format!("repos/{repo}/actions/jobs/{job_id}");
+  let job_json = single(rest_get(gh, &endpoint, None).await?, &endpoint)?;
+  Ok((job_id.to_string(), job_json))
+}
+
+/// The names of the job's steps whose conclusion is `failure`, in job order.
+fn failed_names(job_json: &Value, job: &str) -> anyhow::Result<Vec<String>> {
   let steps = job_json.get("steps").and_then(Value::as_array).with_context(|| format!("job {job} lists no steps"))?;
-  let failed = steps
+  steps
     .iter()
     .filter(|step| step.get("conclusion").and_then(Value::as_str) == Some("failure"))
     .map(|step| field(step, "name", job))
-    .collect::<anyhow::Result<Vec<String>>>()?;
+    .collect()
+}
+
+/// The name of the job's one failed step; `None` when no step failed.
+fn failed_step(job_json: &Value, job: &str) -> anyhow::Result<Option<String>> {
+  let failed = failed_names(job_json, job)?;
   match failed.as_slice() {
     [] => Ok(None),
     [step] => Ok(Some(step.clone())),
@@ -167,4 +194,27 @@ fn timeout_limit(script: &str, step: &str) -> anyhow::Result<Option<u64>> {
 /// The string under `key` of a job or step, which GitHub always sets; `owner` names the job or step in the error.
 fn field(value: &Value, key: &str, owner: &str) -> anyhow::Result<String> {
   value.get(key).and_then(Value::as_str).map(str::to_string).with_context(|| format!("{owner} has no {key}"))
+}
+
+#[cfg(test)]
+mod tests {
+  use serde_json::json;
+
+  use super::failed_names;
+
+  #[test]
+  fn a_job_lists_each_failed_step_separately() {
+    let job = json!({
+      "steps": [
+        { "name": "shared failure", "conclusion": "failure" },
+        { "name": "passed", "conclusion": "success" },
+        { "name": "head-only failure", "conclusion": "failure" }
+      ]
+    });
+
+    assert_eq!(
+      failed_names(&job, "check job").expect("the job lists its steps"),
+      ["shared failure", "head-only failure"]
+    );
+  }
 }

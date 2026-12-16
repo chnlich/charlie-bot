@@ -4,7 +4,7 @@
 use super::failover::backend_runs_beyond_this_host;
 use super::model::*;
 use crate::git;
-use crate::land::{STATES_ON_MAIN, read_landing_record};
+use crate::land::{names_landed_commit, read_landing_record};
 use anyhow::{Context, anyhow, bail};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types;
@@ -105,7 +105,7 @@ impl TaskExecutionAdapter {
     let Some(record) = read_landing_record(&self.features.store.session_dir(&meta.id))? else {
       return Ok(true);
     };
-    if !STATES_ON_MAIN.contains(&record.state.as_str()) {
+    if !names_landed_commit(&record) {
       return Ok(true);
     }
     let creation = git::git_branch_creation_point(repo_path, branch).await?;

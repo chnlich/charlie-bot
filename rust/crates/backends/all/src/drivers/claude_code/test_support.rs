@@ -22,6 +22,7 @@ use crate::drivers::claude_code::ClaudeCodeBackend;
 use crate::drivers::claude_code::claude_accounts::ClaudeAccountState;
 use crate::drivers::claude_code::claude_lifecycle::ClaudeCodeLifecycle;
 use crate::drivers::claude_code::entry::register_with_state;
+use crate::drivers::claude_code::token_renewal::CliRenewal;
 use crate::drivers::claude_code::usage_quota::QuotaHttp;
 use crate::drivers::claude_code::{ClaudeHost, PACKAGE, register_with_host, usage_quota};
 
@@ -40,7 +41,7 @@ pub fn quota_http() -> QuotaHttp {
   static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
   let client =
     CLIENT.get_or_init(|| http_client::client(&Settings::default()).expect("the test HTTP client builds")).clone();
-  QuotaHttp::with_endpoints(client, usage_quota::USAGE_URL, usage_quota::TOKEN_REFRESH_URL)
+  QuotaHttp::new(client, usage_quota::USAGE_URL, CliRenewal::default())
 }
 
 /// The owners of one Claude test home: the config it loads, the hooks with the Claude backend type over `state`, the

@@ -17,8 +17,8 @@ use super::main_verdict;
 use super::post_merge::{self, Read};
 use super::rate_reread;
 use super::record::{
-  LandingRecord, STATE_CI_FAILED, STATE_CI_TIMEOUT, STATE_LANDED, STATE_LANDING_ERROR, STATE_WAITING, STATES_ON_MAIN,
-  write_queued_record,
+  LandingRecord, STATE_CI_FAILED, STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT, STATE_LANDED, STATE_LANDED_NO_CI,
+  STATE_LANDING_ERROR, STATE_WAITING, write_queued_record,
 };
 use super::shared::{LandRemote, TaskLanding, fetch_base};
 use super::watch_clock::RateLimited;
@@ -85,12 +85,16 @@ async fn observed(ctx: &TaskLanding, sha: &str, armed: Option<&str>) -> anyhow::
   )
 }
 
-/// Whether a record names a landing on main: a landed state, a CI state, or a write that reached main and that no
-/// command observes. A `waiting` record before its write, and a `landing-error`, name none.
+/// Whether a record names a landing on main: a landed state, a CI state of a write that reached main, or a write that
+/// reached main and that no command observes. A head that the gate refused before its write has a CI state and no
+/// write, so it names none; so does a `waiting` record before its write or a `landing-error` with no `pushed_at`.
 fn names_main_landing(record: &LandingRecord, unobserved_wait: bool) -> bool {
   match record.state.as_str() {
-    STATE_WAITING => unobserved_wait && record.pushed_at.is_some(),
-    state => STATES_ON_MAIN.contains(&state),
+    STATE_LANDED | STATE_LANDED_NO_CI => true,
+    STATE_CI_FAILED | STATE_CI_TIMEOUT | STATE_CI_NOT_STARTED | STATE_LANDING_ERROR | STATE_WAITING => {
+      record.pushed_at.is_some() && (record.state != STATE_WAITING || unobserved_wait)
+    }
+    _ => false,
   }
 }
 
@@ -132,11 +136,8 @@ async fn probe(repo: &Path, args: &[&str]) -> anyhow::Result<bool> {
 /// re-read at the reset instead (`rate_reread::hold`).
 async fn judge<R: LandRemote>(remote: &R, ctx: &TaskLanding, record: LandingRecord) -> anyhow::Result<Standing> {
   let settled = match post_merge::read_verdict(remote, ctx, &record).await {
-    Ok(Read::Judged { verdict, head }) if verdict.new.is_empty() => {
-      post_merge::with_checks(record, STATE_LANDED, &head)
-    }
     Ok(Read::Judged { verdict, head }) => {
-      LandingRecord { new_failures: Some(verdict.new), ..post_merge::with_checks(record, STATE_CI_FAILED, &head) }
+      main_verdict::with_verdict(post_merge::with_checks(record, STATE_LANDED, &head), &verdict)
     }
     Ok(Read::Pending { detail, head }) => {
       LandingRecord { error: Some(detail), ..post_merge::with_checks(record, STATE_CI_TIMEOUT, &head) }
@@ -164,8 +165,7 @@ pub(crate) async fn read_back<R: LandRemote>(
     return Ok(standing.record);
   }
   let verdict = post_merge::record_verdict(remote, ctx, &standing.record).await?;
-  let state = if verdict.new.is_empty() { STATE_LANDED } else { STATE_CI_FAILED };
-  Ok(LandingRecord { state: state.to_string(), new_failures: Some(verdict.new), ..standing.record })
+  Ok(main_verdict::with_verdict(standing.record, &verdict))
 }
 
 /// Writes `settled` over the session's record while that record still names its sha. A newer `land` call that replaced

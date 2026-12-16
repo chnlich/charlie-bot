@@ -26,19 +26,30 @@
 //! Under the gate the call rebases onto `origin/<base>` (a branch that holds a merge and whose base has moved is
 //! squashed onto it instead, see `squash.rs`), pushes the task branch with `--force-with-lease`, keeps one draft PR for
 //! the branch, and registers the landing queue's command (`charliebot land queue run --sha`, `land_queue`), so the
-//! record reads `waiting`. That command enters the queue, and once it holds the turn, rebases onto the base, pushes
-//! the task branch, and writes `<sha>:<base>` in one atomic push that also releases the turn and the entry. The write
-//! is not held for CI. The command then observes the required checks of the written commit (`post_merge`) and records
-//! `landed` when no failure counts against the commit, or `ci-failed` with the failures that count (`main_verdict`: new
-//! against the parent and still red on the newest main). The writing task reads those back from `land` as
-//! `new_failures` and fixes them, at most `MAX_FIX_ROUNDS` times. A rebase that conflicts records `rebase-conflict`
-//! with the conflicting paths in `error` (`rebase_conflict`), and the task's review run resolves them as a fix
-//! round. The command works in a scratch worktree of its own, detached at the queued commit and removed when it
-//! ends, so the session's worktree takes no part: its checkout, edits and commits cannot stop a queued landing. The
+//! record reads `waiting`. Before that command enters the queue, it waits, with no queue entry and no turn, for the
+//! pull_request checks of the head (`head_gate`). A green head enters at once. A failure that the newest concluded main
+//! commit also has does not count. A failure that it lacks is inherited when the base commit the head was cut from, a
+//! newer main commit, has it once that commit's pending runs conclude (`main_verdict::concluded_main`). Any other
+//! failure records `ci-failed` with `new_failures` and the head does not enter the queue; a check that does not start
+//! or end within its bound records `ci-not-started` or `ci-timeout` and names the check. The newest run of a check
+//! that is cancelled or skipped, with no newer run of that check, holds no verdict and records `ci-timeout` the same
+//! way. A head that passes a check that the newest concluded main commit fails goes to the front of the queue.
+//! The entry then takes the turn, rebases
+//! onto the base, pushes the task branch, and writes `<sha>:<base>` in one atomic push that also releases the turn and
+//! the entry. The rebase does not wait for the head's checks again. The command then observes the required checks of
+//! the written commit (`post_merge`) and records `landed` when no failure counts against the commit, `ci-failed` with
+//! failures that count (`main_verdict`: new against the parent and still red on the newest main), `ci-not-started` or
+//! `ci-timeout` when checks do not settle, or `landing-error` when the observation fails. The writing task reads those
+//! back from `land` as `new_failures` and fixes them, at most `MAX_FIX_ROUNDS` times; a `landed` record's `new_failures`
+//! names only the failures that main repaired, and opens no round. A rebase that conflicts records
+//! `rebase-conflict` with the conflicting paths in `error` (`rebase_conflict`), and the task's review run resolves them
+//! as a fix round. The command works in a scratch worktree of its own, detached at the queued commit and removed when
+//! it ends, so the session's worktree takes no part: its checkout, edits and commits cannot stop a queued landing. The
 //! session's landing record names the head that is current, and a newer `land` call of the task replaces the record
-//! before it arms its own command. The not-started clock and the 90-minute timeout run from the time the write pushed
-//! the commit to main, and a busy main costs `rebase_retries`, never a timeout. Main is pushed only by the queued
-//! write, after the leak scan and the backend literal check pass for the commit; no state falls back to a direct push.
+//! before it arms its own command. The not-started clock and the 90-minute timeout of the head's gate run from the
+//! head's push; those of the written commit run from the time the write pushed it to main. A busy main costs
+//! `rebase_retries`, never a timeout. Main is pushed only by the queued write, after the leak scan and the backend
+//! literal check pass for the commit; no state falls back to a direct push.
 //!
 //! A landing that moves the base branch, gated or not, leaves no open PR of the task branch behind:
 //! the command reads the branch's PRs back after the push and closes each one GitHub has not marked
@@ -75,16 +86,23 @@ use crate::land_queue::{self, Cadence};
 use crate::landing_worktree::{self, LandingWorktree};
 use crate::review_text;
 use crate::web_screenshots;
+use applicability::{GateApplicability, gate_applicability};
 
 mod already_landed;
+mod applicability;
 pub(crate) mod ci_gate;
 pub(crate) mod delivery;
+mod expectation;
 mod failure_key;
+mod head_gate;
 mod history;
 mod junit;
 mod main_verdict;
+#[cfg(test)]
+mod main_verdict_tests;
 mod post_merge;
 mod pre_land;
+mod queue_round;
 mod rate_reread;
 mod rebase_conflict;
 mod record;
@@ -99,18 +117,20 @@ mod time_limit;
 pub(crate) mod watch_clock;
 mod write_credential;
 pub use ci_gate::CheckRow;
+pub use head_gate::PrHeadGate;
+use queue_round::{Lane, Round, stopped_record};
 pub(crate) use record::write_landing_record;
 pub use record::{
   LANDING_FILE_NAME, LandingRecord, NewFailure, QueueEnd, STATE_APPROVED_NOT_LANDED, STATE_CI_FAILED,
   STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT, STATE_LANDED, STATE_LANDED_NO_CI, STATE_LANDING_ERROR,
-  STATE_PR_MERGE_REQUIRED, STATE_REBASE_CONFLICT, STATE_WAITING, STATES_ON_MAIN, read_landing_record,
+  STATE_PR_MERGE_REQUIRED, STATE_REBASE_CONFLICT, STATE_WAITING, names_landed_commit, read_landing_record,
 };
 use record::{MAX_FIX_ROUNDS, superseded, write_queued_record};
 pub use shared::LandOptions;
 pub(crate) use shared::now_rfc3339;
 use shared::{
   GIT_PUSH_TIMEOUT, GIT_READ_TIMEOUT, GIT_WRITE_TIMEOUT, LandRemote, ResolvedPrText, commits_ahead, gh_json, gh_stdout,
-  remote_main_tip, resolve_pr_text, workflow_files_at,
+  remote_main_tip, resolve_pr_text,
 };
 pub(crate) use shared::{TaskLanding, fetch_base};
 use write_credential::StatusRoute;
@@ -894,6 +914,10 @@ impl LandRemote for GitHub {
     post_merge::github_failing_tests(&ctx.worktree, &ctx.repo, run).await
   }
 
+  async fn failed_steps(&self, ctx: &TaskLanding, run: &ci_gate::ObservedRun) -> anyhow::Result<Vec<String>> {
+    post_merge::github_failed_steps(&ctx.worktree, &ctx.repo, run).await
+  }
+
   async fn close_task_prs(&self, ctx: &TaskLanding, published: &str, sha: &str) -> anyhow::Result<()> {
     close_task_prs(ctx, published, sha).await
   }
@@ -905,6 +929,24 @@ impl LandRemote for GitHub {
   async fn pr_text(&self, ctx: &TaskLanding, pr_url: &str) -> anyhow::Result<ResolvedPrText> {
     squash::read_pr_text(&ctx.worktree, pr_url).await
   }
+}
+
+/// The gate of a pull request's head for a queued merge.
+pub async fn pr_head_gate(
+  worktree: &Path,
+  repo: &str,
+  base_branch: &str,
+  sha: &str,
+  cadence: Cadence,
+  limit_secs: i64,
+) -> anyhow::Result<PrHeadGate> {
+  let ctx = TaskLanding::for_pull_request(worktree, repo, base_branch);
+  if gate_applicability(&ctx.repo_path, base_branch).await? == GateApplicability::NotApplicable {
+    return Ok(PrHeadGate::Clear { repairs: false });
+  }
+  let since = now_rfc3339();
+  head_gate::judge_pr_head(&GitHub::default(), &ctx, sha, main_verdict::Watch { since: &since, cadence, limit_secs })
+    .await
 }
 
 /// The command `charliebot land queue run --sha` runs: enters the queue, takes the turn when it is the earliest entry,
@@ -921,26 +963,6 @@ pub async fn run_queued(
   crate::landing_caller::refuse_caller(home, caller_run_token, Some(task_session_id))?;
   let ctx = TaskLanding::load(home, task_session_id).await?;
   queued_landing(&ctx, registry, home, sha, &GitHub::default(), cadence).await
-}
-
-/// The context one queued landing shares across its phases.
-struct Lane<'a> {
-  ctx: &'a TaskLanding,
-  registry: &'a RuntimeHooks,
-  home: &'a Path,
-  /// The landing record `land` wrote for the head: the repository, base and PR of the task.
-  prev: &'a LandingRecord,
-  gated: bool,
-  cadence: Cadence,
-  /// The head sha the command was queued for. The session's landing record names it until the command writes main.
-  queued: &'a str,
-}
-
-/// One head sha the turn holder works on: the sha, when its branch was pushed, and its rebase retries.
-struct Round {
-  sha: String,
-  head_pushed_at: Option<String>,
-  retries: i64,
 }
 
 /// The queued landing of one task, over the remote `R`, in a scratch worktree of its own at `start_sha`. A SIGTERM or
@@ -1019,8 +1041,11 @@ async fn queued_landing_in<R: LandRemote>(
     retries: prev.rebase_retries,
   };
 
-  let order_ms = u64::try_from(OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000)?;
-  let name = land_queue::EntryName::new(order_ms, pr, &owner.token()?);
+  let order_ms = match head_gate::queue_order(&lane, &round, start_sha, remote).await? {
+    Ok(order_ms) => order_ms,
+    Err(end) => return Ok(end),
+  };
+  let name = land_queue::EntryName::from_order(order_ms, pr, &owner.token()?);
   // The enter and the turn share one bound. A failed queue read that the wait can retry keeps the entry.
   let started = Instant::now();
   let entered = land_queue::merge::poll_within(started, ctx.queue_wait.bound, cadence, async || {
@@ -1055,29 +1080,6 @@ async fn queued_landing_in<R: LandRemote>(
   }
 
   hold_and_publish(&lane, remote, claim, &mut round, &mut held.sha).await
-}
-
-/// The record of a landing that stops at `state` on the round's head before it writes main.
-fn stopped_record(lane: &Lane<'_>, round: &Round, state: &str) -> LandingRecord {
-  LandingRecord {
-    state: state.to_string(),
-    repo: lane.ctx.repo.clone(),
-    base: lane.prev.base.clone(),
-    sha: round.sha.clone(),
-    pr_url: lane.prev.pr_url.clone(),
-    checks: Vec::new(),
-    head_pushed_at: round.head_pushed_at.clone(),
-    ci_passed_at: None,
-    pushed_at: None,
-    rebase_retries: round.retries,
-    queue_ref: None,
-    base_before: None,
-    fix_rounds: lane.prev.fix_rounds,
-    prior_write: lane.prev.prior_write.clone(),
-    new_failures: None,
-    screenshot_check: lane.prev.screenshot_check.clone(),
-    error: None,
-  }
 }
 
 /// The rounds of a turn holder: rebase onto main, push the task branch, and write `main` in one push that also releases
@@ -1224,7 +1226,8 @@ async fn hold_and_publish<R: LandRemote>(
 }
 
 /// The verdict of a landing whose commit is on main, after the turn is released. A landing of a repository without
-/// the CI gate records `landed-no-ci`. A gated landing waits for the CI of the written commit
+/// the CI gate records `landed-no-ci`. A gated landing clears its head's checks before the queue (`head_gate`), then waits
+/// for the CI of the written commit
 /// (`post_merge::observe_or_error`), which records `landed`, `ci-failed` with its new failures, a not-started or timeout
 /// state, or `landing-error` with its cause when the observation itself fails. A newer call that replaced the record
 /// keeps the session's record, and this call still returns the verdict of the commit that main holds.
@@ -1414,29 +1417,6 @@ async fn origin_has_branch(ctx: &TaskLanding, branch: &str) -> anyhow::Result<bo
     anyhow::bail!("git ls-remote origin {branch} failed: {err}");
   }
   Ok(!out.trim().is_empty())
-}
-
-/// Whether the CI gate applies: the base must be the repository's default branch and that branch
-/// must declare a workflow with a `pull_request` trigger. A probe failure is an error, not a
-/// silently skipped gate.
-async fn gate_applicability(repo_path: &Path, published_base: &str) -> anyhow::Result<GateApplicability> {
-  let (default_branch, _) = git::git_remote_default_branch_and_tip(repo_path)
-    .await
-    .map_err(|error| anyhow::anyhow!("cannot read the default branch of {}: {error}", repo_path.display()))?;
-  if default_branch != published_base {
-    return Ok(GateApplicability::NotApplicable);
-  }
-  let workflows = workflow_files_at(repo_path, &remote_ref(published_base)).await?;
-  if !ci_gate::declares_pull_request(&workflows)? {
-    return Ok(GateApplicability::NotApplicable);
-  }
-  Ok(GateApplicability::Applies)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum GateApplicability {
-  Applies,
-  NotApplicable,
 }
 
 /// Whether a rebase that rewrote the head counts as a retry: the landing's first rebase of a task

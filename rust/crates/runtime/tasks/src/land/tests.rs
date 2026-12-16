@@ -6,10 +6,11 @@ use super::ci_gate::{
   Expectation, NOT_RUN, ObservedRun, PagedRead, RunsRead, ci_passed_at, join_runs, read_check_runs, workflow_jobs,
 };
 use super::delivery::ignored_note;
+use super::expectation::parse_required_checks;
 use super::failure_key::failure_details;
 use super::junit::{JobFailures, TestId, failing_tests};
-use super::main_verdict::{Finding, Reds, Verdict, classify, needs_reread};
-use super::post_merge::{github_failing_tests_with, parse_required_checks};
+use super::main_verdict::{Failed, Finding, Reds, Verdict, classify, failure_names, needs_reread};
+use super::post_merge::github_failing_tests_with;
 use super::review_gate_tests::git_in;
 use super::shared::{parse_commit_messages, pr_text_genre_path};
 use super::watch_clock::RateLimited;
@@ -225,6 +226,7 @@ fn node_job_run() -> ObservedRun {
     jobs_url: Some("https://api.github.com/repos/chnlich/charlie-bot/actions/runs/49529210456/jobs".to_string()),
     queued: false,
     started_at: None,
+    id: 152488760325,
   }
 }
 
@@ -479,12 +481,39 @@ fn a_required_check_must_be_the_job_of_a_pull_request_workflow() {
     jobs_url: None,
     queued: false,
     started_at: None,
+    id: 0,
   };
   // After a merge each required check waits for its push run, and the push run that is missing is named. A pull_request
   // run of the commit can no longer arrive, so none is waited for.
   let runs = [run("rust-test", "pull_request"), run("Lint", "push")];
   assert_eq!(expectation.missing(&runs), ["rust-test (push)"]);
   assert!(Expectation::of(&["codecov".to_string()], &workflows).is_err());
+}
+
+#[test]
+fn main_red_checks_ignore_jobs_that_only_run_on_pull_requests() {
+  let workflows = workflow_jobs(&[
+    workflow(".github/workflows/ci.yml", CI_WORKFLOW),
+    workflow(".github/workflows/key.yml", "on:\n  pull_request:\njobs:\n  key-file-growth: {}\n"),
+  ])
+  .expect("the workflows parse");
+  let expectation =
+    Expectation::of(&["key-file-growth".to_string()], &workflows).expect("the check runs on pull requests");
+  let run = ObservedRun {
+    id: 1,
+    name: "key-file-growth".to_string(),
+    conclusion: Some("failure".to_string()),
+    url: None,
+    completed_at: None,
+    event: Some("pull_request".to_string()),
+    run_conclusion: None,
+    run_id: None,
+    jobs_url: None,
+    queued: false,
+    started_at: None,
+  };
+  assert_eq!(expectation.red(std::slice::from_ref(&run)).len(), 1, "the pull request head has a red run");
+  assert!(expectation.red_on_main(&[run]).is_empty(), "main does not expect this pull-request-only check");
 }
 
 /// A pull request run that a newer head or a merge cancelled holds no verdict: it is no red, whether its job or its whole
@@ -495,6 +524,7 @@ fn a_cancelled_pull_request_run_is_superseded_and_not_red() {
   let expectation =
     Expectation::of(&["rust-test".to_string()], &workflows).expect("rust-test runs on push and pull_request");
   let run = |event: &str, conclusion: &str| ObservedRun {
+    id: 1,
     name: "rust-test".to_string(),
     conclusion: Some(conclusion.to_string()),
     url: None,
@@ -515,16 +545,16 @@ fn a_cancelled_pull_request_run_is_superseded_and_not_red() {
   assert_eq!(expectation.red(&[run("push", "cancelled")]).len(), 1);
 }
 
-/// A pull request run from a closed event leaves no row: its job skipped, and the join drops that run. The skipped job of
-/// the #6998 head next to its cancelled job and the push row of the merged commit: the record holds the push row alone.
+/// A pull request run from a closed event remains visible to the head gate, but its skipped job leaves no landed row.
+/// The cancelled and closed runs beside the push row of the merged commit leave only the push row in its record.
 #[tokio::test]
 async fn a_merged_head_records_only_the_runs_that_really_ran() {
   let checks = json!({ "check_runs": [
-    { "name": "rust-test", "status": "completed", "conclusion": "cancelled", "completed_at": "2026-12-16T01:03:14Z",
+    { "id": 31, "name": "rust-test", "status": "completed", "conclusion": "cancelled", "completed_at": "2026-12-16T01:03:14Z",
       "html_url": "https://runs/cancelled", "check_suite": { "id": 11 } },
-    { "name": "rust-test", "status": "completed", "conclusion": "skipped", "completed_at": "2026-12-16T01:03:15Z",
+    { "id": 32, "name": "rust-test", "status": "completed", "conclusion": "skipped", "completed_at": "2026-12-16T01:03:15Z",
       "html_url": "https://runs/closed", "check_suite": { "id": 12 } },
-    { "name": "rust-test", "status": "completed", "conclusion": "success", "completed_at": "2026-12-16T01:20:00Z",
+    { "id": 33, "name": "rust-test", "status": "completed", "conclusion": "success", "completed_at": "2026-12-16T01:20:00Z",
       "html_url": "https://runs/push", "check_suite": { "id": 13 } },
   ] });
   let workflow_runs = json!({ "workflow_runs": [
@@ -559,9 +589,9 @@ async fn a_merged_head_records_only_the_runs_that_really_ran() {
 #[tokio::test]
 async fn a_pull_request_closed_and_reopened_on_one_head_is_judged_by_the_reopened_run() {
   let checks = json!({ "check_runs": [
-    { "name": "rust-test", "status": "completed", "conclusion": "skipped", "completed_at": "2026-12-16T01:03:15Z",
+    { "id": 31, "name": "rust-test", "status": "completed", "conclusion": "skipped", "completed_at": "2026-12-16T01:03:15Z",
       "check_suite": { "id": 12 } },
-    { "name": "rust-test", "status": "completed", "conclusion": "success", "completed_at": "2026-12-16T01:30:00Z",
+    { "id": 32, "name": "rust-test", "status": "completed", "conclusion": "success", "completed_at": "2026-12-16T01:30:00Z",
       "html_url": "https://runs/reopened", "check_suite": { "id": 14 } },
   ] });
   let workflow_runs = json!({ "workflow_runs": [
@@ -586,7 +616,7 @@ async fn a_pull_request_closed_and_reopened_on_one_head_is_judged_by_the_reopene
 #[tokio::test]
 async fn a_job_a_normal_pull_request_run_skips_stays_a_green_row() {
   let checks = json!({ "check_runs": [
-    { "name": "rust-test", "status": "completed", "conclusion": "skipped", "completed_at": "2026-12-16T01:30:00Z",
+    { "id": 41, "name": "rust-test", "status": "completed", "conclusion": "skipped", "completed_at": "2026-12-16T01:30:00Z",
       "html_url": "https://runs/skipped", "check_suite": { "id": 15 } },
   ] });
   let workflow_runs = json!({ "workflow_runs": [
@@ -622,6 +652,7 @@ fn a_pull_request_only_check_the_merge_cancelled_is_recorded_as_not_run() {
     workflow_jobs(&[workflow(".github/workflows/ci.yml", CI_WORKFLOW), size]).expect("the workflows parse");
   let expectation = Expectation::of(&["key-file-growth".to_string()], &workflows).expect("runs on pull_request");
   let pull_request_run = |conclusion: Option<&str>| ObservedRun {
+    id: 1,
     name: "key-file-growth".to_string(),
     conclusion: conclusion.map(str::to_string),
     url: None,
@@ -715,6 +746,15 @@ fn record(state: &str, sha: &str, head_pushed_at: &str, rebase_retries: i64) -> 
     screenshot_check: None,
     error: None,
   }
+}
+
+#[test]
+fn a_landing_error_names_main_only_when_the_write_reached_it() {
+  let head = record(STATE_LANDING_ERROR, &"a".repeat(40), "2026-11-10T01:00:00Z", 0);
+  assert!(!names_landed_commit(&head), "a pre-write error names no landed commit");
+
+  let written = LandingRecord { pushed_at: Some("2026-11-10T02:00:00Z".to_string()), ..head };
+  assert!(names_landed_commit(&written), "a post-write error names the commit on main");
 }
 
 #[test]
@@ -860,6 +900,7 @@ fn the_landing_record_round_trips_through_landing_json() {
     new_failures: Some(vec![NewFailure {
       check: "rust-test".to_string(),
       test: Some("land::tests::breaks".to_string()),
+      step: None,
       url: Some("https://runs/1".to_string()),
       cut_off: None,
     }]),
@@ -950,11 +991,11 @@ fn scripted_gh(
 #[tokio::test]
 async fn a_check_run_joins_the_workflow_run_of_its_check_suite() {
   let checks = json!({ "check_runs": [
-    { "name": "rust-test", "status": "completed", "conclusion": "success", "completed_at": "2026-11-10T03:00:00Z",
-      "html_url": "https://runs/rust-test", "check_suite": { "id": 11 } },
-    { "name": "rust-lint", "status": "in_progress", "conclusion": null, "html_url": "https://runs/rust-lint",
+    { "id": 21, "name": "rust-test", "status": "completed", "conclusion": "success",
+      "completed_at": "2026-11-10T03:00:00Z", "html_url": "https://runs/rust-test", "check_suite": { "id": 11 } },
+    { "id": 22, "name": "rust-lint", "status": "in_progress", "conclusion": null, "html_url": "https://runs/rust-lint",
       "check_suite": { "id": 12 } },
-    { "name": "orphan", "status": "queued", "conclusion": null, "check_suite": { "id": 13 } },
+    { "id": 23, "name": "orphan", "status": "queued", "conclusion": null, "check_suite": { "id": 13 } },
   ] });
   let workflow_runs = json!({ "workflow_runs": [
     { "id": 100, "check_suite_id": 11, "event": "push",
@@ -983,6 +1024,34 @@ async fn a_check_run_joins_the_workflow_run_of_its_check_suite() {
   );
 }
 
+/// A pull_request check keeps its newest run by check run id: a rerun or a newer head leaves an older run of the check
+/// beside the newer one, and only the newer holds a verdict. The push run of the same check is kept as it is.
+#[tokio::test]
+async fn a_pull_request_check_keeps_its_newest_run() {
+  let checks = json!({ "check_runs": [
+    { "id": 31, "name": "rust-test", "status": "completed", "conclusion": "cancelled", "check_suite": { "id": 11 } },
+    { "id": 32, "name": "rust-test", "status": "completed", "conclusion": "success", "check_suite": { "id": 12 } },
+    { "id": 33, "name": "rust-test", "status": "completed", "conclusion": "success", "check_suite": { "id": 13 } },
+  ] });
+  let workflow_runs = json!({ "workflow_runs": [
+    { "id": 100, "check_suite_id": 11, "event": "pull_request",
+      "jobs_url": "https://api.github.com/repos/acme/widgets/actions/runs/100/jobs" },
+    { "id": 101, "check_suite_id": 12, "event": "pull_request",
+      "jobs_url": "https://api.github.com/repos/acme/widgets/actions/runs/101/jobs" },
+    { "id": 102, "check_suite_id": 13, "event": "push",
+      "jobs_url": "https://api.github.com/repos/acme/widgets/actions/runs/102/jobs" },
+  ] });
+  let run = scripted_gh(vec![("check-runs", checks), ("actions/runs", workflow_runs)]);
+  let RunsRead::Runs(observed) =
+    join_runs(&run, &EtagCache::default(), "acme/widgets", "abc123").await.expect("the runs read")
+  else {
+    panic!("the limit is not spent");
+  };
+  let kept: Vec<(i64, Option<&str>, Option<&str>)> =
+    observed.iter().map(|run| (run.id, run.event.as_deref(), run.conclusion.as_deref())).collect();
+  assert_eq!(kept, [(32, Some("pull_request"), Some("success")), (33, Some("push"), Some("success"))]);
+}
+
 /// Two workflow runs of one check suite cannot name one event for its checks, so the read is an error.
 #[tokio::test]
 async fn two_workflow_runs_of_one_check_suite_are_an_error() {
@@ -1006,7 +1075,7 @@ fn failure_of(name: &str, detail: &str) -> TestId {
 fn reds_of(entries: &[(&str, Option<Vec<TestId>>)]) -> Reds {
   let mut reds = Reds::default();
   for (check, tests) in entries {
-    reds.add(check, tests.clone());
+    reds.add(check, tests.clone().unwrap_or_default().into_iter().map(Failed::Test).collect());
   }
   reds
 }
@@ -1015,7 +1084,18 @@ fn reds_of(entries: &[(&str, Option<Vec<TestId>>)]) -> Reds {
 fn finding(check: &str, test: Option<TestId>) -> Finding {
   Finding {
     check: check.to_string(),
-    test,
+    failed: test.map(Failed::Test),
+    url: Some(format!("https://runs.example.test/{check}")),
+    pull_request_only: false,
+    cut_off: None,
+  }
+}
+
+/// A failed step of the red check `check`.
+fn finding_step(check: &str, step: &str) -> Finding {
+  Finding {
+    check: check.to_string(),
+    failed: Some(Failed::Step(step.to_string())),
     url: Some(format!("https://runs.example.test/{check}")),
     pull_request_only: false,
     cut_off: None,
@@ -1154,6 +1234,20 @@ fn a_red_check_without_test_names_counts_while_the_newest_main_has_a_red_run_of_
 }
 
 #[test]
+fn a_failed_job_without_named_tests_is_compared_and_reported_by_step() {
+  let mut main = Reds::default();
+  main.add("lint", vec![Failed::Step("format".to_string())]);
+  let same_step = [finding_step("lint", "format")];
+  assert!(classify(&same_step, &main, true, None).new.is_empty());
+
+  let different_steps = [finding_step("lint", "format"), finding_step("lint", "clippy")];
+  let verdict = classify(&different_steps, &main, true, None);
+  assert_eq!(verdict.new.len(), 1);
+  assert_eq!(verdict.new[0].step.as_deref(), Some("clippy"));
+  assert_eq!(verdict.new[0].url.as_deref(), Some("https://runs.example.test/lint"));
+}
+
+#[test]
 fn a_newest_main_red_run_that_names_no_test_holds_every_failure_of_its_check() {
   let findings = [finding("rust-test", Some(failure_of("breaks", "boom")))];
   let current = reds_of(&[("rust-test", None)]);
@@ -1168,6 +1262,82 @@ fn the_head_judged_as_the_newest_main_keeps_every_failure_the_parent_lacks() {
   assert_eq!(verdict.main, None);
 }
 
+/// The two `rust-integration` failures that PR #7068's parent a10a49a88f already had.
+pub(super) const PARENT_INTEGRATION: [&str; 2] = [
+  "delegate::repo_less_request_passes_the_schema_gate",
+  "worker_run::a_router_failure_takes_the_pool_and_records_the_failure",
+];
+
+/// The eleven `rust-integration` failures that PR #7068's commit eef9b1c531 adds over its parent, and that ca72de309c
+/// repaired.
+pub(super) const ADDED_INTEGRATION: [&str; 11] = [
+  "charliebot-script-tests::release test_trial_serve_disables_every_cron_task_of_its_home_before_its_server_starts",
+  "charliebot-script-tests::release test_trial_serve_view_seed_binds_the_seeded_defaults_to_its_first_session",
+  "charliebot-server::startup_signal a_default_cron_entry_naming_a_missing_backend_does_not_stop_the_start",
+  "charliebot-server::startup_signal startup_seeds_the_missing_default_cron_files",
+  "charliebot-usage-page page::tests::last_week_reads_the_same_rows_on_the_table_and_the_aggregate",
+  "charliebot-usage-page page::tests::ledger_stamps_name_their_zone_day_and_the_week_holds_them",
+  "charliebot-usage-page page::tests::the_to_date_window_names_no_end_before_its_start",
+  "charliebot-usage-page page::tests::this_week_to_date_runs_from_monday_midnight_to_the_capture",
+  "charliebot-cli::setup the_runner_calls_each_step_in_registration_order_with_the_dry_run_flag",
+  "charliebot-cli::setup the_runner_calls_each_step_in_registration_order_and_writes_the_scratch_home_in_a_real_run",
+  "charliebot-cli::setup the_seeded_host_files_match_the_recorded_bytes",
+];
+
+/// The `rust-integration` findings of a head that names `names` as its failing tests.
+fn integration_findings(names: &[&str]) -> Vec<Finding> {
+  names.iter().map(|name| finding("rust-integration", Some(failure_of(name, "boom")))).collect()
+}
+
+/// A failure the head adds that the newest main commit no longer fails is repaired: it does not count, and the verdict
+/// lists it, so a landed record can still name it. The failures the parent has are neither counted nor listed.
+#[test]
+fn a_failure_the_head_adds_that_the_newest_main_repaired_is_listed_as_repaired() {
+  let parent = reds_of(&[("rust-integration", Some(test_ids_of(&PARENT_INTEGRATION)))]);
+  let head: Vec<&str> = PARENT_INTEGRATION.iter().chain(&ADDED_INTEGRATION).copied().collect();
+  let verdict = classify(&integration_findings(&head), &parent, true, Some(("newer", &Reds::default())));
+  assert!(verdict.new.is_empty(), "{:?}", counted(&verdict));
+  let repaired: Vec<String> = verdict.repaired.iter().filter_map(|failure| failure.test.clone()).collect();
+  assert_eq!(repaired, ADDED_INTEGRATION.map(str::to_string));
+  assert_eq!(verdict.ignored.len(), 13, "the two inherited failures and the eleven repaired ones are ignored");
+  assert_eq!(verdict.main.as_deref(), Some("newer"));
+}
+
+/// A failure that the parent also has is inherited: it is ignored, and it is not listed as repaired even when the newest
+/// main commit no longer fails it.
+#[test]
+fn a_failure_the_parent_also_has_is_neither_counted_nor_listed_as_repaired() {
+  let parent = reds_of(&[("rust-integration", Some(test_ids_of(&PARENT_INTEGRATION[..1])))]);
+  let verdict =
+    classify(&integration_findings(&PARENT_INTEGRATION[..1]), &parent, true, Some(("newer", &Reds::default())));
+  assert!(verdict.new.is_empty());
+  assert!(verdict.repaired.is_empty());
+  assert_eq!(verdict.ignored.len(), 1);
+}
+
+/// A red job whose report names no failing test has no test to match against the parent or the newest main. Its job is
+/// repaired by the newest main commit, and the report names it as unreadable by test rather than as a silent pass.
+#[test]
+fn a_red_job_whose_report_names_no_test_is_repaired_and_named_as_unreadable_by_test() {
+  let verdict =
+    classify(&[finding("rust-integration", None)], &Reds::default(), true, Some(("newer", &Reds::default())));
+  assert!(verdict.new.is_empty());
+  assert_eq!(counted_repaired(&verdict), [("rust-integration".to_string(), None)]);
+  assert_eq!(failure_names(&verdict.repaired), "rust-integration (cannot be read by test: no failing test named)");
+  let note = ignored_note("abc", &verdict.ignored);
+  assert!(note.contains("rust-integration (cannot be read by test: no failing test named): "), "{note}");
+}
+
+/// The test names of the failures `names` name, under one detail.
+fn test_ids_of(names: &[&str]) -> Vec<TestId> {
+  names.iter().map(|name| failure_of(name, "boom")).collect()
+}
+
+/// The repaired failures, named as `(check, test)` pairs.
+fn counted_repaired(verdict: &Verdict) -> Vec<(String, Option<String>)> {
+  verdict.repaired.iter().map(|failure| (failure.check.clone(), failure.test.clone())).collect()
+}
+
 /// Each watch of a commit polls the commit's check list, and the list does not change between the polls. A poller that
 /// keeps the ETags of its reads sends them on each poll, so GitHub answers 304; GitHub does not count that answer against
 /// the primary limit. The counted reads of a poll therefore stay at the first poll's, whatever the number of watches.
@@ -1176,7 +1346,7 @@ async fn repeat_polls_of_an_unchanged_check_list_are_not_counted_reads() {
   const WATCHES: usize = 40;
   const POLLS: usize = 3;
   let checks = json!({ "check_runs": [
-    { "name": "rust-test", "conclusion": "success", "completed_at": "2026-11-10T03:00:00Z",
+    { "id": 21, "name": "rust-test", "conclusion": "success", "completed_at": "2026-11-10T03:00:00Z",
       "html_url": "https://runs/rust-test", "check_suite": { "id": 11 } },
   ] });
   let workflow_runs = json!({ "workflow_runs": [ { "id": 100, "check_suite_id": 11, "event": "push",

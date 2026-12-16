@@ -117,7 +117,10 @@ test('an unreconciled rep in one leg withholds the other leg\'s value too, so th
 
 test('measurePreloadLegs withholds the on leg\'s value when the off leg has an unreconciled rep', async () => {
   let leg = 'on';
-  const page = { evaluate: async (script) => (script.includes('getState') ? leg === 'on' : true) };
+  // The page carries no shell, so its shell wait is null.
+  const page = {
+    evaluate: async (script) => (script.includes('getState') ? leg === 'on' : !script.includes('outerHTML')),
+  };
   const row = await measurePreloadLegs({
     label: 'row',
     page: 'chat',
@@ -137,6 +140,46 @@ test('measurePreloadLegs withholds the on leg\'s value when the off leg has an u
   assert.equal(row.off.value, null);
   assert.deepEqual(row.on.withheld, ['the other leg withholds the row']);
   assert.match(row.off.withheld[0], /rep 0 is unreconciled/);
+});
+
+test('the off leg\'s runs carry the service-worker count flag, and the on leg\'s runs do not', async () => {
+  let leg = 'on';
+  // The page carries no shell, so its shell wait is null.
+  const page = {
+    evaluate: async (script) => (script.includes('getState') ? leg === 'on' : !script.includes('outerHTML')),
+  };
+  const runsByLeg = {};
+  await measurePreloadLegs({
+    label: 'row',
+    page: 'chat',
+    samples: { repeat: 1 },
+    url: 'http://127.0.0.1/',
+    expected: ['/'],
+    fileOf: (legLabel) => {
+      leg = legLabel.endsWith('-off') ? 'off' : 'on';
+      return `${legLabel}.netlog`;
+    },
+    session: async (file, drive) => drive(async () => ({}), page),
+    readLeg: (legLabel, runs) => {
+      runsByLeg[legLabel.endsWith('-off') ? 'off' : 'on'] = runs;
+      return [legLabel.endsWith('-off')
+        ? detailOf({ preloadLegs: 0, status: 304, bytes: 418028 })
+        : detailOf()];
+    },
+  });
+  assert.deepEqual(runsByLeg.off.map((run) => run.countServiceWorkerNavigations), [true]);
+  assert.deepEqual(runsByLeg.on.map((run) => run.countServiceWorkerNavigations), [false]);
+});
+
+test('a rep record marks a navigation that the service worker served without a document request', () => {
+  const detail = {
+    ...detailOf({ preloadLegs: 0 }),
+    document: { status: 200, bytes: 0, servedWithoutRequest: true },
+  };
+  const record = repRecordOf({ leg: 'off', rep: 0, detail, visit: VISIT, listing: EMPTY_LISTING });
+  assert.equal(record.served_without_request, true);
+  assert.equal(record.document_bytes, 0);
+  assert.equal(record.reconciled, true);
 });
 
 test('a leg whose rep had no shell in Cache Storage at navigation start gives no value', () => {
@@ -161,4 +204,39 @@ test('a leg whose every rep reconciles and holds its shell gives the medians of 
     listing: EMPTY_LISTING,
   }));
   assert.deepEqual(legOf('off', records).value, { interval_ms: 310, bytes: 1001 });
+});
+
+test('prime_to_repeat_ms starts at the prime navigation\'s settle, so it covers the shell wait', async () => {
+  // The shell reports its warm 100 ms after the test starts, so the rep's wait is real and the prime settles before it.
+  const reportAt = Date.now() + 100;
+  let leg = 'on';
+  const page = {
+    evaluate: async (script) => {
+      if (script.includes('outerHTML')) return true;
+      if (script.includes('__warmReport')) return Date.now() >= reportAt ? { stored: true } : null;
+      if (script.includes('__filesStored')) return { stored: true };
+      return script.includes('getState') ? leg === 'on' : true;
+    },
+  };
+  const row = await measurePreloadLegs({
+    label: 'row',
+    page: 'chat',
+    samples: { repeat: 1 },
+    url: 'http://127.0.0.1/',
+    expected: ['/'],
+    fileOf: (legLabel) => {
+      leg = legLabel.endsWith('-off') ? 'off' : 'on';
+      return `${legLabel}.netlog`;
+    },
+    session: async (file, drive) => drive(async () => ({}), page),
+    readLeg: (legLabel) => [legLabel.endsWith('-off')
+      ? detailOf({ preloadLegs: 0 })
+      : detailOf()],
+  });
+  const [rep] = row.on.reps;
+  assert.ok(rep.shell_wait_ms > 0, `the shell wait is ${rep.shell_wait_ms} ms`);
+  assert.ok(
+    rep.prime_to_repeat_ms >= rep.shell_wait_ms,
+    `prime_to_repeat_ms ${rep.prime_to_repeat_ms} omits the shell wait ${rep.shell_wait_ms}`,
+  );
 });

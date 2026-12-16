@@ -700,11 +700,10 @@ impl RunProcess for TurnProcess<'_> {
           tokio::select! {
             result = &mut run_future => {
               match result {
-                Ok(outcome) => break outcome,
+                Ok(outcome) => break Ok(outcome),
                 Err(error) => {
                   let _ = runner.terminate().await;
-                  let _ = self.flush_attempt_events(&mut attempt).await;
-                  return Err(error);
+                  break Err(error);
                 }
               }
             }
@@ -746,13 +745,13 @@ impl RunProcess for TurnProcess<'_> {
           let _ = covered;
           return Err(TurnCancelled.into());
         }
-        let exit_code = outcome.exit_code.unwrap_or(-1);
-        if let Some((delay, notice)) = attempt.take_retry_step(
-          exit_code,
+        let retry_step = attempt.take_process_retry_step(
+          &outcome,
           &self.option.backend_type,
           &mut self.automatic_retries,
           &mut self.temporary_retries,
-        ) {
+        );
+        if let Some((delay, notice)) = retry_step {
           (self.item.callbacks.persist_and_broadcast)(metadata.id.clone(), notice).await?;
           self.tracker.lock().expect("run timing mutex is not poisoned").reset_attempt();
           if launch.resume_id.is_none() {
@@ -771,6 +770,14 @@ impl RunProcess for TurnProcess<'_> {
           }
           continue;
         }
+        let outcome = match outcome {
+          Ok(outcome) => outcome,
+          Err(error) => {
+            let _ = self.flush_attempt_events(&mut attempt).await;
+            return Err(error);
+          }
+        };
+        let exit_code = outcome.exit_code.unwrap_or(-1);
         self.flush_attempt_events(&mut attempt).await?;
         self.last_exit_code = Some(exit_code);
         let relayed = watch.as_deref().is_some_and(LaunchWatch::decided_relay);

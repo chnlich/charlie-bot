@@ -5,8 +5,8 @@
 //! host or in the server, and a host restart leaves nothing behind that a later client cannot read:
 //!
 //! - `refs/land-turn/main` names the holder of the turn;
-//! - `refs/land-queue/<order_ms, 13 digits>-<pr>-<owner>` is one waiting landing. A landing orders by its enqueue time,
-//!   a merge by its head's CI pass time.
+//! - `refs/land-queue/<order_ms, 13 digits>-<pr>-<owner>` is one waiting landing. A landing orders by its enqueue
+//!   time, a merge by its head's CI pass time, and order time zero marks a repair that goes first after the turn holder.
 //!
 //! The owner is a session's `owner_token`, or a merge's owner id as it is: a round's launch id, or a fresh id for each
 //! merge outside a round. No ref name and no heartbeat message carries a session id. The pre-push hook refuses a
@@ -39,15 +39,15 @@ use crate::land::ci_gate::{PagedRead, ci_passed_at, read_check_runs};
 use crate::land::watch_clock::ReadWait;
 use crate::land_push::{PushRejection, push_rejection_kind};
 
+mod beat;
 pub mod merge;
+mod order;
 mod owner;
 mod read;
 mod site;
 
 /// The turn ref. Git's receive-pack refuses a one-level name under `refs/`, so the turn sits one level deeper.
 pub const TURN_REF: &str = "refs/land-turn/main";
-/// The prefix of every waiting entry's ref.
-pub const ENTRY_PREFIX: &str = "refs/land-queue/";
 /// A heartbeat older than this many seconds marks its ref dead.
 pub const DEAD_AFTER_SECS: i64 = 180;
 /// The environment variable a command run under the turn carries: the turn holder's name, which the child's gate checks.
@@ -95,63 +95,13 @@ impl Cadence {
   }
 }
 
+pub use beat::Beat;
+pub use order::{ENTRY_PREFIX, EntryName, QueueOrder, order_at_front};
 /// The session that owns a waiting entry and its wake lives in `owner`, with its token, its pending triggers and the
 /// wake registration.
 pub use owner::{LANDING_WAKE_MAX_WAIT_SECS, Owner, PendingWake, WAKE_MAX_WAIT_SECS, owner_token};
 use site::GIT_TIMEOUT;
 pub use site::Site;
-
-/// One waiting entry's name: its order time in milliseconds, the PR, and its owner key, which is a session's token
-/// or a merge's owner id as it is. The derived order is the queue order: earliest order time first, then the lower PR
-/// number, then the owner key.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct EntryName {
-  pub order_ms: u64,
-  pub pr: u64,
-  pub owner: String,
-}
-
-impl EntryName {
-  pub fn new(order_ms: u64, pr: u64, owner: &str) -> Self {
-    Self { order_ms, pr, owner: owner.to_string() }
-  }
-
-  pub fn refname(&self) -> String {
-    format!("{ENTRY_PREFIX}{:013}-{}-{}", self.order_ms, self.pr, self.owner)
-  }
-
-  /// The entry a ref name spells; a name that is not this form is an error, never skipped.
-  pub fn parse(refname: &str) -> anyhow::Result<Self> {
-    let rest =
-      refname.strip_prefix(ENTRY_PREFIX).ok_or_else(|| anyhow::anyhow!("{refname} is not a landing queue entry"))?;
-    let (ms, rest) = rest.split_once('-').ok_or_else(|| anyhow::anyhow!("{refname} has no order time"))?;
-    let (pr, owner) = rest.split_once('-').ok_or_else(|| anyhow::anyhow!("{refname} has no PR number"))?;
-    if ms.len() != 13 || owner.is_empty() {
-      anyhow::bail!("{refname} is not <13-digit ms>-<pr>-<owner>");
-    }
-    Ok(Self {
-      order_ms: ms.parse().with_context(|| format!("{refname} has a bad order time"))?,
-      pr: pr.parse().with_context(|| format!("{refname} has a bad PR number"))?,
-      owner: owner.to_string(),
-    })
-  }
-}
-
-/// One live ref of the queue with the heartbeat it points at.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Beat {
-  pub refname: String,
-  pub sha: String,
-  pub parent: String,
-  pub beat_at: i64,
-  pub holder: String,
-}
-
-impl Beat {
-  fn age(&self, now: i64) -> i64 {
-    now - self.beat_at
-  }
-}
 
 /// The queue as one read saw it: the turn, when held, and the live entries in queue order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -260,7 +210,7 @@ impl Site {
         entries.push((EntryName::parse(&beat.refname)?, beat));
       }
     }
-    entries.sort_by(|left, right| left.0.cmp(&right.0));
+    order::sort_entries(turn.as_ref(), &mut entries);
     Ok(QueueView { turn, entries })
   }
 
@@ -883,6 +833,15 @@ pub async fn pr_head(worktree: &Path, repo: &str, pr: u64) -> anyhow::Result<Str
     anyhow::bail!("gh pr view {pr} of {repo} reported no head sha");
   }
   Ok(head)
+}
+
+/// The base branch that PR `pr` on `repo` merges into, as GitHub reports it.
+pub async fn pr_base(worktree: &Path, repo: &str, pr: u64) -> anyhow::Result<String> {
+  let base = pr_view_field(worktree, repo, pr, "baseRefName").await?;
+  if base.is_empty() {
+    anyhow::bail!("gh pr view {pr} of {repo} reported no base branch");
+  }
+  Ok(base)
 }
 
 /// Whether PR `pr` on `repo` is a draft, as GitHub reports it. A reply that is neither `true` nor `false` is an error.

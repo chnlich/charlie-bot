@@ -363,6 +363,22 @@ async fn landing_record_of_an_earlier_branch_does_not_end_a_live_branch() {
   assert_eq!(git(&repo, &["rev-parse", &format!("refs/heads/{BRANCH}")]), head);
 }
 
+/// A head that the gate refused before its write leaves a `ci-failed` record with no `pushed_at`: the record names no
+/// landed commit, so the worker's branch stays live.
+#[tokio::test]
+async fn a_refused_head_record_does_not_end_a_live_branch() {
+  let home = tempfile::tempdir().unwrap();
+  let (repo, head) = repo_with_branch(&home.path().join("git"), BRANCH);
+  let reopened = reopen_with_branch(home.path(), &repo, BRANCH).await;
+  reopened.write_landing("ci-failed", &head);
+
+  let checkout = reopened.checkout().await;
+
+  assert_eq!(checkout.note, None);
+  assert_eq!(checkout.run.branch_name.as_deref(), Some(BRANCH));
+  assert_eq!(git(&repo, &["rev-parse", &format!("refs/heads/{BRANCH}")]), head);
+}
+
 /// A git failure is an error, not a missing branch: git cannot start in a directory that does not exist.
 #[tokio::test]
 async fn a_git_failure_is_an_error_not_a_missing_branch() {

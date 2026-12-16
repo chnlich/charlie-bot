@@ -76,6 +76,24 @@ pub(crate) struct TaskLanding {
 }
 
 impl TaskLanding {
+  /// The venue of a check on a pull request's head, when no task session holds it: the repository, its base branch and
+  /// the worktree that reads them. The checks and their base read need no other field, so the session fields stay
+  /// empty and no landing writes through this venue.
+  pub(crate) fn for_pull_request(worktree: &Path, repo: &str, base_branch: &str) -> Self {
+    Self {
+      session_id: String::new(),
+      repo: repo.to_string(),
+      origin_on_github: true,
+      worktree: worktree.to_path_buf(),
+      repo_path: worktree.to_path_buf(),
+      base_branch: base_branch.to_string(),
+      branch_name: String::new(),
+      session_dir: PathBuf::new(),
+      queue_program: PathBuf::new(),
+      queue_wait: land_queue::merge::QueueWait::WAKE,
+    }
+  }
+
   /// The queue's git side: the task's worktree, whose `origin` holds the queue refs.
   pub(super) fn queue_site(&self) -> land_queue::Site {
     land_queue::Site::with_read_limit(self.worktree.clone(), self.queue_wait.read_limit)
@@ -199,6 +217,8 @@ pub(crate) trait LandRemote {
     ctx: &TaskLanding,
     run: &ObservedRun,
   ) -> impl Future<Output = anyhow::Result<Option<JobFailures>>>;
+  /// The failed steps of one job; empty when no step of the job failed.
+  fn failed_steps(&self, ctx: &TaskLanding, run: &ObservedRun) -> impl Future<Output = anyhow::Result<Vec<String>>>;
   fn close_task_prs(&self, ctx: &TaskLanding, published: &str, sha: &str) -> impl Future<Output = anyhow::Result<()>>;
   /// Mark the landing PR ready before the main write when GitHub has it in draft.
   fn ready_pr(&self, ctx: &TaskLanding, pr_url: &str) -> impl Future<Output = anyhow::Result<()>>;

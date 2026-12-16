@@ -99,7 +99,10 @@
 # 3 credential hit (nothing sent; the round stops), 4 a merge was sent without a matching MERGED readback, or a
 # different merged head was read back.
 # pr-merge exits 1 when GitHub refuses the merge, the head moves during the wait, or the landing queue's wait fails, and
-# no matching merge is read back. It reports GitHub's state. Its exit 75 means the landing queue's turn did not come
+# no matching merge is read back. A head whose checks fail in a way main lacks, or do not settle within the bound, is
+# refused before any queue entry or turn, and the reason names each failure with its run link. pr-merge
+# reports GitHub's state.
+# Its exit 75 means the landing queue's turn did not come
 # within the bound; no merge was sent, the result includes GitHub's state readback, and the queue's stderr says whether
 # it removed the entry. Its exit 76 means a round's holder job still waits and keeps the entry:
 # nothing merged yet, and the caller reruns the same pr-merge (merge-turn.sh; landing.md, Step 7).
@@ -773,7 +776,7 @@ case "$subcommand" in
     [[ -z "$review_record" ]] || check_args+=(--review-record "$review_record" --review-backend "$review_backend")
     (( confirm_logging_only == 0 )) || check_args+=(--confirm-logging-only-web-change)
     set +e
-    check_output=$(web_evidence_run_check "$evidence_dir" "$changed" "${check_args[@]}")
+    check_output=$(web_evidence_run_check "$evidence_dir" "$tmp_dir/changed" "${check_args[@]}")
     check_status=$?
     web_change=$(web_evidence_merge_read "$check_output" "$check_status")
     check_status=$?
@@ -908,7 +911,7 @@ case "$subcommand" in
             "its head moved to $merge_turn_moved_head while it waited for the landing queue turn"
         fi
         merge_turn_refuse "$pr_selector" "$merge_head" "$pr_repo" \
-          "the landing queue wait failed: $merge_turn_queue_error"
+          "the head was refused before the merge queued, or the landing queue wait failed: $merge_turn_queue_error"
       fi
       [[ $acquire_status -eq 0 ]] || {
         printf 'Cannot take the landing queue turn for PR %s (status %s); nothing was merged.\n' \

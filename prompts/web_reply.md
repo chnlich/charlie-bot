@@ -85,7 +85,9 @@ Web replies show in the For-you view; the session status is the Status Block of 
   session started this line, that session's user messages (the same command with `--session <id>`). Revise a statement
   that goes against those words, and do not ask again what the user has answered.
 - Post with `charliebot web reply --file <path>`; `--help` gives the cold-read rounds. A held reply (exit 3) posts nothing:
-  revise and resubmit. A reply posts by its third submission at the latest; a readback with `over_budget` keeps it as the answer.
+  revise and resubmit. A cold read that gives no answer exits 1 and posts nothing; that submission still counts toward the
+  third. A reply posts by its third submission at the latest, also when its read gave no answer; a readback with
+  `over_budget` keeps it as the answer.
 - When a turn posts a web reply and no thread reply, its final reply is one short line that names where the turn stands and
   repeats none of the web reply's content. A fact that later work needs and the reply leaves out goes to the memo.
 - Write the changed fields to a JSON file and run `charliebot web status set --file <path>` (`--help` gives the keys and `kind`

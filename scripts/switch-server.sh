@@ -76,9 +76,9 @@
 # leaves the decision to the release's operator. A check that fails any other way is a server-side failure, and the
 # switch switches back. A check that hangs fails the same way, on its wait's bound. An unanswered request (HTTP 000) is
 # retried until the check's own limit (PROBE_WAIT_S from the probe turn's start, DELEGATION_WAIT_S from the delegation
-# check's start) before it counts as a failure. A cleanup step after a check's verdict (scripts/switch/cleanup.sh) never
-# changes the verdict: a step that fails or gets no answer is retried within PROBE_CANCEL_WAIT_S, and a leftover is
-# named in a warning and in the final line.
+# check's start) before it counts as a failure; the bootstrap read after a success has OUTPUTS_READ_S of its own. A
+# cleanup step after a check's verdict (scripts/switch/cleanup.sh) never changes the verdict: a step that fails or gets
+# no answer is retried within PROBE_CANCEL_WAIT_S, and a leftover is named in a warning and in the final line.
 #
 # After the checks pass and before it reports SWITCH COMPLETE, the forward switch runs the live capture stage,
 # `scripts/live-capture.sh`, over OLD_SHA..TARGET_SHA. The stage captures the live page of each `View:` trailer a commit
@@ -226,6 +226,9 @@ SESSION_ERROR_WAIT_S=1
 # longest run 38 s of room. With the probe's bound, a release whose checks both hang is switched back about 4 minutes
 # after server_ready: 90 s + 150 s of waits and the switch back's stop, start and readback.
 DELEGATION_WAIT_S="${CHARLIEBOT_SWITCH_DELEGATION_WAIT_S:-150}"
+# The bootstrap read after a run's success runs to the wait's end or this many seconds from its own start, whichever
+# is later. A success just before a wait's end still needs its read, and a read with time left keeps the wait's end.
+OUTPUTS_READ_S=5
 # The disk preflight. The threshold and bound are the values the switch runbook has used live; the sample window
 # follows one boot's cold-read burst, about 36 s, so a sample responds within it.
 DISK_QUIET_MB="${CHARLIEBOT_SWITCH_DISK_QUIET_MB:-40}"
@@ -446,7 +449,8 @@ listener_impl() {
 
 listener_is() { [ "$(listener_impl)" = "$1" ]; }
 
-# api METHOD PATH [JSON] [TIMEOUT_S]: the body lands in $WORK/body, the HTTP status in API_STATUS. The key reaches
+# api METHOD PATH [JSON] [TIMEOUT_S]: the body lands in $WORK/body, the HTTP status in API_STATUS. curl's exit status
+# lands in API_CURL_EXIT and its error text (stderr without the "curl: (N) " prefix) in API_CURL_ERROR. The key reaches
 # curl through a file descriptor, so it stays out of argv.
 api() {
   local timeout_s=15 with_body=0
@@ -454,13 +458,16 @@ api() {
   if [ "$#" -ge 4 ]; then timeout_s=$4; fi
   if [ "$#" -ge 4 ] && [ -z "$3" ]; then with_body=0; fi
   if [ "$with_body" = 1 ]; then
-    API_STATUS="$(curl -s -m "$timeout_s" -X "$1" -H @<(printf 'Authorization: Bearer %s\n' "$KEY") \
+    API_STATUS="$(curl -sS -m "$timeout_s" -X "$1" -H @<(printf 'Authorization: Bearer %s\n' "$KEY") \
       -H 'Content-Type: application/json' --data-binary "$3" -o "$WORK/body" -w '%{http_code}' \
-      "http://127.0.0.1:$PORT$2")"
+      "http://127.0.0.1:$PORT$2" 2>"$WORK/curl-error")"
   else
-    API_STATUS="$(curl -s -m "$timeout_s" -X "$1" -H @<(printf 'Authorization: Bearer %s\n' "$KEY") \
-      -o "$WORK/body" -w '%{http_code}' "http://127.0.0.1:$PORT$2")"
+    API_STATUS="$(curl -sS -m "$timeout_s" -X "$1" -H @<(printf 'Authorization: Bearer %s\n' "$KEY") \
+      -o "$WORK/body" -w '%{http_code}' "http://127.0.0.1:$PORT$2" 2>"$WORK/curl-error")"
   fi
+  API_CURL_EXIT=$?
+  API_CURL_ERROR="$(<"$WORK/curl-error")"
+  API_CURL_ERROR=${API_CURL_ERROR#*) }
 }
 
 version_ok() {
@@ -597,7 +604,7 @@ serving() {
     return 1
   }
   poll 15 version_ok || {
-    log "readback: /api/internal/version did not answer 200 (got $API_STATUS)"
+    log "readback: /api/internal/version did not answer 200 (got $API_STATUS$(api_failure_note))"
     return 1
   }
 }
@@ -654,8 +661,11 @@ check_settle_failed() {
 }
 
 # check_read_run: the session's newest Run into CHECK_RUN and CHECK_STATE; both are empty while the session has no run.
+# It returns 2 when END passed before the listing got an answer, so the caller reports the wait's end, and 1 when the
+# listing is not a readable answer.
 check_read_run() {
   check_api "$CHECK_END" GET "/api/sessions/$CHECK_SESSION/runs?order=desc&limit=1" ""
+  [ "$API_STATUS" = 000 ] && return 2
   [ "$API_STATUS" = 200 ] || {
     log "$CHECK_LABEL: listing the runs answered $API_STATUS"
     return 1
@@ -680,9 +690,17 @@ assistant_messages() {
 }
 
 # check_read_outputs: sets CHECK_OUTPUTS to the assistant messages the check's session holds, from its bootstrap. A
-# bootstrap that does not answer 200 fails the check.
+# bootstrap that does not answer 200 fails the check. After a run's success the read runs until the later of the wait's
+# end and OUTPUTS_READ_S from its start, so a success that lands at the wait's end still gets its read.
 check_read_outputs() {
-  check_api "$CHECK_END" GET "/api/sessions/$CHECK_SESSION/bootstrap" ""
+  local end=$CHECK_END floor
+  if [ "$CHECK_STATE" = success ]; then
+    floor=$(($(check_clock) + OUTPUTS_READ_S * 1000000))
+    if [ "$floor" -gt "$end" ]; then
+      end=$floor
+    fi
+  fi
+  check_api "$end" GET "/api/sessions/$CHECK_SESSION/bootstrap" ""
   [ "$API_STATUS" = 200 ] || {
     log "$CHECK_LABEL: the bootstrap answered $API_STATUS"
     return 1
@@ -702,7 +720,12 @@ probe_wait_output() {
       check_log "run did not end success within ${PROBE_WAIT_S}s, with $CHECK_OUTPUTS assistant message(s)"
       return 1
     fi
-    check_read_run || return 1
+    check_read_run
+    case $? in
+      0) ;;
+      2) continue ;;   # the wait ended during the listing; the loop's top check reports it
+      *) return 1 ;;
+    esac
     check_read_outputs || return 1
     if [ "$CHECK_STATE" = success ]; then
       [ "$CHECK_OUTPUTS" -gt 0 ] || {
@@ -1047,7 +1070,12 @@ delegation_run() {
       delegation_no_pass "did not end within ${DELEGATION_WAIT_S}s"
       return 1
     fi
-    check_read_run || return 1
+    check_read_run
+    case $? in
+      0) ;;
+      2) continue ;;   # the wait ended during the listing; the loop's top check reports it
+      *) return 1 ;;
+    esac
     delegation_read_first_command || return 1
     run_ended "$CHECK_STATE" && break
     check_sleep "$CHECK_END"

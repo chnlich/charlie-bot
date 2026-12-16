@@ -67,16 +67,16 @@ fn explain_backend(
   cfg: &charliebot_core::config::CharlieBotConfig,
   backend_id: &str,
 ) -> Result<Choice, Box<Response>> {
-  cfg
-    .backends
-    .check_backend_id(backend_id)
-    .map_err(|error| Box::new(responses::json(StatusCode::BAD_REQUEST, &json!({"detail": error}))))?;
+  cfg.backends.check_backend_id(backend_id).map_err(|error| {
+    Box::new(responses::json(StatusCode::BAD_REQUEST, &json!({"detail": error})))
+  })?;
   let selector = pool.selector(cfg);
   let ctx = SelectionContext::new(UtcDateTime::now());
   match selector.select(backend_id, &ctx).map_err(|error| Box::new(failure(error)))?.choice {
     Some(choice) => Ok(choice),
     None => {
-      let detail = selector.exhausted_message(backend_id, &ctx).map_err(|error| Box::new(failure(error)))?;
+      let detail =
+        selector.exhausted_message(backend_id, &ctx).map_err(|error| Box::new(failure(error)))?;
       Err(Box::new(responses::json(StatusCode::BAD_REQUEST, &json!({"detail": detail}))))
     }
   }
@@ -97,9 +97,10 @@ pub async fn get_explain(
   };
   match explain::get_explain_entry(&features, &session_id, upto).await {
     Ok(Some(entry)) => responses::fast_json(StatusCode::OK, &Value::Object(entry)),
-    Ok(None) => {
-      responses::json(StatusCode::NOT_FOUND, &json!({"detail": format!("no explain entry for event_index {upto}")}))
-    }
+    Ok(None) => responses::json(
+      StatusCode::NOT_FOUND,
+      &json!({"detail": format!("no explain entry for event_index {upto}")}),
+    ),
     Err(error) => failure(error),
   }
 }
@@ -171,8 +172,8 @@ mod tests {
     let response = crate::entry::routes(&home.features, &home.pool).oneshot(request).await.unwrap();
     let status = response.status();
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let value =
-      serde_json::from_slice(&bytes).unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into()));
+    let value = serde_json::from_slice(&bytes)
+      .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into()));
     (status, value)
   }
 
@@ -192,15 +193,20 @@ mod tests {
     let (get, _) = send(&home, "GET", "/api/sessions/nope/explain", None).await;
     let (status, body) = send(&home, "GET", "/api/sessions/nope/explain/status", None).await;
 
-    assert_eq!((post, get, status), (StatusCode::NOT_FOUND, StatusCode::NOT_FOUND, StatusCode::NOT_FOUND));
+    assert_eq!(
+      (post, get, status),
+      (StatusCode::NOT_FOUND, StatusCode::NOT_FOUND, StatusCode::NOT_FOUND)
+    );
     assert_eq!(body, json!({"detail": SESSION_NOT_FOUND_DETAIL}));
   }
 
   #[tokio::test]
-  async fn malformed_json_for_a_missing_session_answers_422_json_invalid_before_the_session_check() {
+  async fn malformed_json_for_a_missing_session_answers_422_json_invalid_before_the_session_check()
+  {
     let home = Home::new(vec![]);
 
-    let (status, detail) = send(&home, "POST", "/api/sessions/nope/explain", Some("{not json")).await;
+    let (status, detail) =
+      send(&home, "POST", "/api/sessions/nope/explain", Some("{not json")).await;
 
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(detail["detail"][0]["type"], "json_invalid");
@@ -214,7 +220,8 @@ mod tests {
     home.create_session("s1");
     home.append_round("s1", Some("The answer.")).await;
 
-    let (created, entry) = send(&home, "POST", "/api/sessions/s1/explain", Some(&post_body(2))).await;
+    let (created, entry) =
+      send(&home, "POST", "/api/sessions/s1/explain", Some(&post_body(2))).await;
     let (live, again) = send(&home, "POST", "/api/sessions/s1/explain", Some(&post_body(2))).await;
 
     assert_eq!(created, StatusCode::ACCEPTED);
@@ -276,7 +283,8 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn a_post_with_a_cooling_model_or_its_singleton_pool_returns_exhaustion_and_starts_nothing() {
+  async fn a_post_with_a_cooling_model_or_its_singleton_pool_returns_exhaustion_and_starts_nothing()
+  {
     let home = Home::with_pool(vec![]);
     home.create_session("s1");
     home.append_round("s1", Some("The answer.")).await;
@@ -295,9 +303,9 @@ mod tests {
       let (status, detail) = send(&home, "POST", "/api/sessions/s1/explain", Some(&body)).await;
       assert_eq!(status, StatusCode::BAD_REQUEST, "{backend_id}");
       assert!(
-        detail["detail"]
-          .as_str()
-          .is_some_and(|message| { message.contains("scripted-explain") && message.contains("quota_error") }),
+        detail["detail"].as_str().is_some_and(|message| {
+          message.contains("scripted-explain") && message.contains("quota_error")
+        }),
         "{backend_id}: {detail}"
       );
     }
@@ -309,8 +317,13 @@ mod tests {
     let home = Home::new(vec![]);
     home.create_session("s1");
 
-    let (status, detail) =
-      send(&home, "POST", "/api/sessions/s1/explain", Some(&json!({"backend": OPTION_ID}).to_string())).await;
+    let (status, detail) = send(
+      &home,
+      "POST",
+      "/api/sessions/s1/explain",
+      Some(&json!({"backend": OPTION_ID}).to_string()),
+    )
+    .await;
 
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(detail["detail"][0]["type"], "missing");
@@ -339,7 +352,10 @@ mod tests {
     let (absent, body) = send(&home, "GET", "/api/sessions/s1/explain?upto=7", None).await;
 
     assert_eq!(missing, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(detail, json!({"detail": [{"type": "missing", "loc": ["query", "upto"], "msg": "Field required"}]}));
+    assert_eq!(
+      detail,
+      json!({"detail": [{"type": "missing", "loc": ["query", "upto"], "msg": "Field required"}]})
+    );
     assert_eq!(absent, StatusCode::NOT_FOUND);
     assert_eq!(body, json!({"detail": "no explain entry for event_index 7"}));
   }
@@ -409,7 +425,11 @@ mod tests {
 
     assert_eq!(
       (post, get, status),
-      (StatusCode::INTERNAL_SERVER_ERROR, StatusCode::INTERNAL_SERVER_ERROR, StatusCode::INTERNAL_SERVER_ERROR)
+      (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        StatusCode::INTERNAL_SERVER_ERROR
+      )
     );
   }
 }

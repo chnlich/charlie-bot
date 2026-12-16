@@ -4,9 +4,11 @@
 // page, before the measured navigation of each rep. The served product code is the same in both legs.
 //
 // Each rep of each leg records: whether the service worker's shell was stored in Cache Storage at the start of the
-// measured navigation; the time from the prime navigation's settle to the measured navigation's start; the navigation
-// preload state the page read; the count of navigation-preload requests in the measured navigation's NetLog; the
-// document's status and body bytes as the NetLog recorded them; whether the status and the bytes reconcile; and the
+// measured navigation; the time the wait for the stored shell took, outside the measured navigation (shell-wait.mjs);
+// the time from the prime navigation's settle to the measured navigation's start, which includes the wait; the
+// navigation preload state the page read; the count of navigation-preload requests in the measured navigation's
+// NetLog; the document's status and body bytes as the NetLog recorded them; whether the status and the bytes reconcile;
+// and the
 // cache listing of the rep's profile (cache-listing.mjs).
 //
 // The checks refuse the run, and no reading is written for it, when a leg's preload state or its navigation-preload
@@ -15,6 +17,7 @@
 // gives no value. A leg whose rep has no shell in Cache Storage at navigation start also withholds the row, because a
 // repeat visit's reading means a visit that answers from that shell.
 import { listProfileCache, shellEntriesOf } from './cache-listing.mjs';
+import { waitForStoredShell } from './shell-wait.mjs';
 import { median } from './statistics.mjs';
 
 export const PRELOAD_LEGS = Object.freeze(['on', 'off']);
@@ -86,11 +89,13 @@ export function repRecordOf({ leg, rep, detail, visit, listing }) {
     rep,
     netlog,
     shell_stored: visit.shellStored,
+    shell_wait_ms: visit.shellWaitMs,
     prime_to_repeat_ms: visit.primeToRepeatMs,
     preload_enabled: visit.preloadEnabled,
     preload_legs: preloadLegs,
     document_status: document.status,
     document_bytes: document.bytes,
+    served_without_request: document.servedWithoutRequest,
     reconciled: reconciliation.reconciled,
     reconcile_reason: reconciliation.reason,
     interval_ms: sample.interval_ms,
@@ -144,6 +149,7 @@ export async function measurePreloadLegs({ label, page: pageName, samples, url, 
       const drive = async (navigate, tab) => {
         const unmeasured = await navigate(url, expected);
         const primedAt = Date.now();
+        const shellWaitMs = await waitForStoredShell(tab, `${legLabel} rep ${rep}`);
         const shellStored = await shellStoredIn(tab);
         const preloadEnabled = await armPreloadLeg(tab, leg);
         const repeatStartedAt = Date.now();
@@ -151,6 +157,7 @@ export async function measurePreloadLegs({ label, page: pageName, samples, url, 
         return {
           traces: [unmeasured, measured],
           shellStored,
+          shellWaitMs,
           preloadEnabled,
           primeToRepeatMs: repeatStartedAt - primedAt,
         };
@@ -161,7 +168,7 @@ export async function measurePreloadLegs({ label, page: pageName, samples, url, 
       visits.push({ file, visit, listing });
     }
     const details = readLeg(legLabel, visits.map(({ file, visit }) => ({
-      kind: 'repeat', file, traces: visit.traces, loads: [1],
+      kind: 'repeat', file, traces: visit.traces, loads: [1], countServiceWorkerNavigations: leg === 'off',
     })));
     const records = visits.map(({ visit, listing }, rep) => repRecordOf({
       leg, rep, detail: details[rep], visit, listing,
@@ -181,9 +188,11 @@ export function preloadLinesOf(label, pair) {
     const result = pair[leg];
     for (const record of result.reps) {
       lines.push(`PRELOAD_REP ${label} ${pair.page} leg=${leg} rep=${record.rep} `
-        + `shell_stored=${flag(record.shell_stored)} prime_to_repeat_ms=${record.prime_to_repeat_ms} `
+        + `shell_stored=${flag(record.shell_stored)} shell_wait_ms=${record.shell_wait_ms} `
+        + `prime_to_repeat_ms=${record.prime_to_repeat_ms} `
         + `preload_enabled=${flag(record.preload_enabled)} preload_legs=${record.preload_legs} `
         + `status=${record.document_status} document_bytes=${record.document_bytes} `
+        + `served_without_request=${flag(record.served_without_request)} `
         + `reconciled=${flag(record.reconciled)} interval_ms=${record.interval_ms} bytes=${record.bytes} `
         + `netlog=${record.netlog}`);
       const byRoot = {};

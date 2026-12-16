@@ -78,11 +78,14 @@ impl TaskExecutionAdapter {
     mut left: Vec<String>,
   ) -> anyhow::Result<Failover> {
     let cfg = self.features.config.get()?;
-    let from = run
+    let backend = run
       .backend
       .as_deref()
       .filter(|backend| !backend.is_empty())
       .ok_or_else(|| anyhow!("run {} records no backend; refusing to substitute one", run.id))?;
+    // The member the failed run ran on, which is the member to leave, not a pool id the run record may name.
+    let from = spawner_backends::failed_run_backend_id(&cfg, &self.pool, meta, run, backend)?;
+    let from = from.as_str();
     let pool_id = spawner_backends::failover_pool_id(&cfg, meta, run.kind == RunKind::Review, from)?;
     let Some(pool_id) = pool_id else { return Ok(Failover::NoMember) };
     left.push(from.to_string());
@@ -267,10 +270,11 @@ impl TaskExecutionAdapter {
       let cfg = self.features.config.get()?;
       let pool = Arc::clone(&self.pool);
       let selector = pool.selector(&cfg);
+      let failed = spawner_backends::failed_run_backend_id(&cfg, &pool, meta, &run, backend)?;
       slot_failure::record_session_failure(
         &selector,
         meta,
-        backend,
+        &failed,
         failure.account_label.as_deref(),
         reason,
         &failure.message,

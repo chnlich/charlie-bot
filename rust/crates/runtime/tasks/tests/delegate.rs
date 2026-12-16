@@ -646,7 +646,7 @@ async fn repo_less_request_passes_the_schema_gate() -> anyhow::Result<()> {
   for task_type in ["implement", "quick-edit", "script-run"] {
     let body = json!({
       "session_id": manager.id,
-      "description": task_spec_markdown("do it"),
+      "description": task_spec_markdown("do it and write the result to /synthetic/host/result.md"),
       "task_type": task_type,
       "repo_path": null,
       "base_branch": null,

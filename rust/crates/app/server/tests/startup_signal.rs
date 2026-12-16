@@ -1,5 +1,5 @@
 use std::fmt::Write;
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, Write as _};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -456,6 +456,59 @@ fn a_handed_listener_serves_the_configured_port_without_binding_it_again() {
 
   let (mut server, receiver) = start_server_on_handed_listener(temporary.path(), &home, handed);
   wait_for_event(&mut server, &receiver, "server_ready", Duration::from_secs(30));
+}
+
+/// The idle-compaction startup segment's limit. The log counts whole milliseconds, so a start that takes under one
+/// millisecond reads 0; the limit leaves room for a loaded host, and is far below the 25-40 second boot the scan held.
+const IDLE_COMPACTION_START_LIMIT_MS: u64 = 100;
+
+/// The status line of the server's answer to a GET of `/` on `port`.
+fn first_status_line(port: u16) -> String {
+  let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("the server port accepts a connection");
+  stream.set_read_timeout(Some(Duration::from_secs(30))).expect("the read timeout is set");
+  stream.write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").expect("the request is sent");
+  let mut line = String::new();
+  BufReader::new(stream).read_line(&mut line).expect("the server answers the request");
+  line.trim_end().to_string()
+}
+
+/// The idle-compaction startup service starts its scan in the background, so its start segment stays short and the
+/// first request is answered at once after `server_ready`.
+#[test]
+#[ignore = "integration"]
+fn the_idle_compaction_startup_does_not_delay_the_first_answered_request() {
+  let temporary = tempfile::tempdir().expect("the synthetic home tempdir is created");
+  let handed = std::net::TcpListener::bind("127.0.0.1:0").expect("a port to hand over");
+  let port = handed.local_addr().expect("the handed address").port();
+  let home = prepare_home(temporary.path(), port);
+
+  let started = Instant::now();
+  let (mut server, receiver) = start_server_on_handed_listener(temporary.path(), &home, handed);
+  let mut lines = wait_for_event(&mut server, &receiver, "server_ready", Duration::from_secs(30));
+  let status_line = first_status_line(port);
+  println!("the first request was answered {:?} after the server process started", started.elapsed());
+
+  assert!(status_line.starts_with("HTTP/1.1 "), "the first request is answered: {status_line:?}");
+  let segment = lines
+    .iter()
+    .find(|line| {
+      is_event(line, "startup_segment")
+        && field_of(line, "segment").as_deref() == Some("service:idle_compaction_startup")
+    })
+    .expect("the start logs the idle-compaction service's segment");
+  let service_ms: u64 = field_of(segment, "elapsed_ms")
+    .expect("the segment has elapsed_ms")
+    .parse()
+    .expect("elapsed_ms is a whole number of milliseconds");
+  println!("the idle-compaction service start took {service_ms} ms");
+  assert!(service_ms < IDLE_COMPACTION_START_LIMIT_MS, "the service start waits for its scan: {segment}");
+  assert!(!lines.iter().any(|line| is_event(line, "idle_compaction_startup_failed")), "{lines:?}");
+
+  send_signal(&server, Signal::SIGTERM);
+  let (status, elapsed) = wait_for_exit(&mut server, &receiver, &mut lines, BOOT_STOP_TIMEOUT);
+  drain_logs(&receiver, &mut lines);
+  assert_eq!(status.signal(), Some(Signal::SIGTERM as i32), "{status:?}");
+  assert!(elapsed < BOOT_STOP_TIMEOUT, "the server took {elapsed:?} to stop");
 }
 
 /// Task-tree nodes the boot pass walks, and the chat events each node carries. On one CPU the walk takes at least

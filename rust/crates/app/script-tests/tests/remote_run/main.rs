@@ -1,11 +1,12 @@
 //! The remote runner: `dev/remote-run/run.sh` reads the build hosts and their state base from `config.yaml` on each
 //! run. The hosts are tried in their listed order, and a host that shows a Tailscale login link is skipped at once. A
-//! command with cargo in it, or one that puts a new tree on a build host, needs room there: the run goes to the host where
+//! command with cargo in it needs room there: the run goes to the host where
 //! its tree was used last, else to the first listed host, and that host removes its least recently used `rust/target` and
 //! `web/target` directories until `remote_run.min_free_gib` is free. Only the first listed host removes build directories;
 //! the others report their free space, and the run goes to the next host with room. When no listed host answers or has
 //! room, a login link exits 86 and other failures and the time limit exit 87; the exit 86 stop text names the `/host-auth`
-//! page. A command without cargo whose tree a host already holds goes to that host, with no room check and no cleaning. The hourly sweep
+//! page. A command without cargo goes to the host where its tree was used last, else to the first listed host that
+//! answers, with no room check and no cleaning, also below the floor. The hourly sweep
 //! removes a tree once its last use is 3 days old by default; `REMOTE_RUN_TREE_RETENTION_DAYS` sets the age, and
 //! `run.sh --dry-run` lists selections and the build directories a removal would delete, without deleting either. It stops
 //! with exit 2 while the list is unset. After the check, the
@@ -658,7 +659,7 @@ fn a_build_host_below_the_free_floor_is_skipped_for_the_next_listed_host() {
   let project = project(&sandbox);
   let env = run_env(&sandbox, TWO_HOSTS);
   set_free_kib(&sandbox, "build-a", LOW_KIB);
-  let run = run_runner(&env, &project, &["echo", "remote"]);
+  let run = run_runner(&env, &project, &["cargo", "build"]);
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(
     run.stderr.contains("skipped build host build-a: free 45 GiB < floor 100 GiB"),
@@ -710,7 +711,7 @@ fn every_build_host_below_the_free_floor_gives_87_and_names_each_host() {
   let env = build_env(&sandbox, TWO_HOSTS);
   set_free_kib(&sandbox, "build-a", LOW_KIB);
   set_free_kib(&sandbox, "build-b", LOW_KIB);
-  let run = run_runner(&env, &project, &["echo", "remote"]);
+  let run = run_runner(&env, &project, &["cargo", "build"]);
   assert_eq!(run.code, 87, "{}", run.describe());
   assert!(
     run.stderr.contains(
@@ -1659,6 +1660,37 @@ fn a_command_without_cargo_in_its_existing_tree_removes_no_build_directory() {
   assert!(build_log(&sandbox, "build-a").is_empty(), "the build directory log has a row");
 }
 
+#[test]
+#[ignore = "integration"]
+fn a_command_without_cargo_and_no_host_with_its_tree_removes_no_build_directory() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let env = build_env(&sandbox, TWO_HOSTS);
+  let now = now_epoch();
+  // The first listed host is below the floor and holds two build directories that the cleaner could remove, and no
+  // host has this run's tree. A run that removed them would reach the floor on that host.
+  let first = install_caller_tree(&sandbox, "build-a", "tree-a", now - 30 * 3600);
+  let second = install_caller_tree(&sandbox, "build-a", "tree-b", now - 31 * 3600);
+  set_shown_free(&sandbox, "build-a", 45 * GIB_KIB, 2);
+
+  let run = run_runner(&env, &project, &["echo", "remote"]);
+
+  assert!(
+    first.exists() && second.exists(),
+    "a command without cargo removed a build directory: {}",
+    run.describe()
+  );
+  let log = ssh_log(&sandbox);
+  assert!(!log.contains("--make-room"), "a command without cargo asked for room: {log}");
+  assert!(build_log(&sandbox, "build-a").is_empty(), "the build directory log has a row");
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(
+    run.stderr.contains("using build host build-a") && run.stderr.contains("no room check ran"),
+    "the first listed host was not named with its no-room-check reason: {}",
+    run.describe()
+  );
+}
+
 /// The cleaner removes only the trees that a current owner record names for the caller host. A tree of another caller
 /// host, a tree without an owner record and a tree with a legacy path-only record each keep their build directory,
 /// though each was last used 30 hours ago. The one tree that the rule admits is removed and the host stays short, so the
@@ -1790,7 +1822,7 @@ fn every_build_host_runs_its_command_at_nice_19() {
     let project = project(&sandbox);
     let env = run_env(&sandbox, TWO_HOSTS);
     set_free_kib(&sandbox, below, LOW_KIB);
-    let run = run_runner(&env, &project, &["echo", "remote"]);
+    let run = run_runner(&env, &project, &["cargo", "build"]);
     assert_eq!(run.code, 0, "{}", run.describe());
     let log = ssh_log(&sandbox);
     assert!(

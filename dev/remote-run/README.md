@@ -38,10 +38,12 @@ host remains. A host whose check fails any other way is skipped too. Every liste
 to the first that answers, because a later host may already hold the run's tree. A down host can add up to
 `REMOTE_RUN_CONNECT_TIMEOUT` (60 seconds) to a run.
 
-A command needs room on its build host when it runs `cargo`, or when it puts a new tree on a build host. A host has room
-when the filesystem that holds its remote base has `remote_run.min_free_gib` GiB free. A command without cargo whose tree
-a host already holds goes to that host with no room check and starts no cleaning, also when the sweep runs before each
-command (`ENABLE_HOURLY_TREE_SWEEP=0`).
+A command needs room on its build host when one of its words contains `cargo`, because its build writes the target
+directories. A host has room when the filesystem that holds its remote base has `remote_run.min_free_gib` GiB free. A
+command without cargo needs no room: it goes to the host where its tree was used last, else to the first listed host
+that answers, with no room check and no cleaning, also when that host is below the floor. The printed line names the
+host and says that no room check ran. A sweep that runs before each command (`ENABLE_HOURLY_TREE_SWEEP=0`) still
+removes trees as step 3 of "What one run does" describes.
 
 For a command that needs room, the run tries the answering hosts in this order: the host where the run's tree was used last
 (`tree-last-use`), or the cleaning host when no host has the tree; then the other answering hosts in their listed order. A
@@ -99,7 +101,7 @@ is `-`. A read-only host writes its `enough` or `short` row too, and no `delete`
 A removal holds the tree's activity lock until it ends, so a command for that tree waits for the lock and runs after the
 removal. A build that claims its tree after the cleaner selected it keeps the build directory: the cleaner reads the
 tree's last use again under the owner lock, and a tree used within 10 minutes is kept. A cleaning pass starts only for a
-command that needs room (see "Build hosts"); a command without cargo whose tree a host already holds starts none.
+command that needs room (see "Build hosts"); a command without cargo starts none.
 
 `run.sh --dry-run` lists the directories the cleaning host would remove, each as `would-delete <tree>/rust/target <MiB>
 MiB`, and then the summary `make-room: <enough|short> free_kib=<KiB> removed=<n> in_use=<n> recent=<n>`, whose free space
@@ -220,7 +222,8 @@ Before step 1, the module checks run; a run they refuse makes no remote call.
 2. Preflights: the build host has node, npm, cargo, uv, rsync, git, flock, nice, perl, base64, sha256sum,
    mktemp, and rustc; a project with `pyproject.toml` has a matching CPython patch release on the build host.
 3. The sweep, which covers every listed host (only the first, with `ENABLE_BUILD_HOST_FAILOVER=0`). It runs before a command, and before step 1, only when
-   `ENABLE_HOURLY_TREE_SWEEP` is 0; `--dry-run` and `--sweep` run it alone (see "The hourly sweep"). Current-format records are considered only when their caller hostname matches this machine.
+   `ENABLE_HOURLY_TREE_SWEEP` is 0; `--dry-run` and `--sweep` run it alone (see "The hourly sweep"). The cleaning pass after it runs only for `--sweep`,
+   `--dry-run`, and a command that needs room (see "Build hosts"). Current-format records are considered only when their caller hostname matches this machine.
    A tree whose current record names a local root that is gone takes the gone-root removal at once. Every other tree
    is removed once its last use is `REMOTE_RUN_TREE_RETENTION_DAYS` days old: a tree whose local root is live, a
    path-only legacy record (which proves no owner, so it never takes the gone-root removal), or no record at all.

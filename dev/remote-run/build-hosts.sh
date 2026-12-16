@@ -158,13 +158,14 @@ remote_run_command_needs_room() {
 
 # Chooses the build host for a run into REMOTE_RUN_HOST, for the command in the arguments. With remote_run.min_free_gib
 # at 0 the first host that answers the connectivity check is used, and nothing is measured. Otherwise every listed host
-# answers the probe. A run that needs no room (a command without cargo, whose tree an answering host has) goes to the
-# host where its tree was used last, with no room check. Any other run needs room: the answering hosts are tried in
-# order, the host where its tree was used last first, else the first listed host. The first listed host removes build
-# directories to make room; the other hosts only report their free space. The first host with the floor free takes the
-# run. When no host answers, or none has the room, the run stops with 86 when a host asked for a login and 87 otherwise.
+# answers the probe. A command without cargo needs no room, so no host gets a room check for it: it goes to the host
+# where its tree was used last, else to the first listed host that answered. Any other run needs room: the answering
+# hosts are tried in order, the host where its tree was used last first, else the first listed host. The first listed
+# host removes build directories to make room; the other hosts only report their free space. The first host with the
+# floor free takes the run. When no host answers, or none has the room, the run stops with 86 when a host asked for a
+# login and 87 otherwise.
 remote_run_select_host() {
-  local host status output command index primary best=-1 best_use=0 mode floor=$REMOTE_RUN_MIN_FREE_GIB
+  local host status output command index primary reason best=-1 best_use=0 mode floor=$REMOTE_RUN_MIN_FREE_GIB
   local -a answered=() last_uses=() order=()
   REMOTE_RUN_SKIPPED=()
   REMOTE_RUN_SKIP_STATUS=0
@@ -207,10 +208,16 @@ remote_run_select_host() {
       best=$index
     fi
   done
-  if (( best >= 0 )) && ! remote_run_command_needs_room "$@"; then
-    REMOTE_RUN_HOST=${answered[best]}
-    printf 'remote-run: using build host %s (its tree was used last; no room check for this command)\n' \
-      "$REMOTE_RUN_HOST" >&2
+  if ! remote_run_command_needs_room "$@"; then
+    if (( best >= 0 )); then
+      REMOTE_RUN_HOST=${answered[best]}
+      reason='its tree was used last'
+    else
+      REMOTE_RUN_HOST=${answered[0]}
+      reason='no host has used its tree'
+    fi
+    printf 'remote-run: using build host %s (%s; no room check ran for this command)\n' \
+      "$REMOTE_RUN_HOST" "$reason" >&2
     return 0
   fi
   primary=$(( best < 0 ? 0 : best ))

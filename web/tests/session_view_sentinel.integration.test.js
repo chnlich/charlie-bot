@@ -5,6 +5,10 @@ const {TextDecoder, TextEncoder} = require('node:util');
 const {baseSessionContext, buildUsageElements, createChatSidebarContext, installSessionDocumentLookups,
   stubPageTimers} = require('./session_context_stub');
 const {createElement} = require('./lib/dom_vm');
+const {
+  FakeElement, enableRowGapEmulation, eMsg, fakeEngineNode, installEngineTimers, installScrollTopClamp,
+  makeEngineTimers, settle,
+} = require('./turn_engine_harness');
 
 const encoder = new TextEncoder();
 
@@ -875,4 +879,104 @@ test('a landed page drops the failed sentinel\'s retry name and tooltip', async 
   assert.equal(idle.getAttribute('data-state'), 'idle');
   assert.ok(!idle.getAttribute('aria-label'), 'the text state carries no retry name');
   assert.ok(!idle.getAttribute('title'), 'the text state carries no retry tooltip');
+});
+
+// ---------------------------------------------------------------------------
+// The older-page load that ends a short session at the 954x730 touch size. The
+// list is 469px tall, and the reader is pinned at the bottom of a 530px list
+// that still holds the pagination sentinel. The last older page adds no rows, so
+// removing the sentinel takes 52px off the list and leaves 478px: 9px more than
+// the viewport. The session dump measured this geometry on the live list.
+// ---------------------------------------------------------------------------
+
+// The sentinel's block in the live list (530px before its removal, 478px after).
+const SENTINEL_HINT_PX = 52;
+// The stream holder below the rows: sets the list to 530px with the sentinel.
+const STREAM_TAIL_PX = 384;
+
+// Polls until the predicate holds, letting the page's queued work run between checks.
+async function waitUntil(predicate, what) {
+  for (let turn = 0; turn < 200 && !predicate(); turn++) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.ok(predicate(), what);
+}
+
+function layoutShortListRig() {
+  enableRowGapEmulation();
+  const root = new FakeElement('DIV', {id: 'messages', className: 'space-y-3'});
+  root.clientHeight = 469;
+  installScrollTopClamp(root);
+  const stream = new FakeElement('DIV', {id: 'streaming-msg'});
+  stream.style.height = `${STREAM_TAIL_PX}px`;
+  root.appendChild(stream);
+  const timers = makeEngineTimers();
+  const {context} = baseSessionContext();
+  context.document.createElement = (tag) => new FakeElement(tag);
+  context.document.createTreeWalker = () => ({});
+  context.document.getElementById = (id) => {
+    if (id === 'messages') return root;
+    if (id === 'streaming-msg') return stream;
+    return root.children.find((child) => child.id === id) || null;
+  };
+  context.document.querySelector = () => null;
+  context.document.querySelectorAll = () => [];
+  installEngineTimers(context, timers);
+  context.setInterval = () => 0;
+  context.clearInterval = () => {};
+  context.TextDecoder = TextDecoder;
+  // The last page is held until the test releases it, so the reader's pinned
+  // state can be checked before the sentinel goes.
+  let releaseLast = () => {};
+  const lastPageReleased = new Promise((resolve) => {
+    releaseLast = resolve;
+  });
+  const requests = [];
+  context.fetch = async () => {
+    requests.push(requests.length);
+    await lastPageReleased;
+    return jsonResponse({has_more: false, next_before: 1, messages: []});
+  };
+  createChatSidebarContext(context);
+  context.Chat.buildTurnEngineMessageNode = fakeEngineNode;
+  context.renderSessionView({
+    session: {id: 'session-a', name: 'short list', backend: 'claude-opus-4.6', round_ratings: {}},
+    messages: [eMsg('user', 'head_t0_c0', 'a question')],
+    pending_draft: null,
+    event_count: 40,
+    oldest_message_ordinal: 40,
+    active_backend: 'claude-opus-4.6',
+    active_backend_type: '',
+    has_more: true,
+  });
+  const sentinel = findSentinel({get: () => root});
+  assert.ok(sentinel, 'the sentinel is in the list');
+  sentinel.__baseHeight = SENTINEL_HINT_PX;
+  const engine = context.Chat.activeTurnEngineFor(root);
+  assert.ok(engine && engine.alive, 'the engine mounted for the list');
+  // The mount pinned the list before the sentinel had its height; pin again at the real height.
+  engine.jumpToBottom();
+  const gap = () => root.scrollHeight - root.clientHeight - root.scrollTop;
+  // The first rendered turn (a row or its placeholder): its top in the viewport.
+  const firstRowTop = () => root.children.find((child) => child.id !== 'load-more-sentinel'
+      && !child.classList.contains('turn-spacer') && child.id !== 'streaming-msg')
+      .getBoundingClientRect().top - root.getBoundingClientRect().top;
+  return {context, timers, gap, firstRowTop, requests, releaseLast};
+}
+
+test('the last older page of a short list leaves a bottom-pinned reader at the bottom at 954x730 touch', async () => {
+  const rig = layoutShortListRig();
+  const viewState = rig.context.Sidebar.sessionViewParts.viewState;
+  await waitUntil(() => rig.requests.length === 1, 'the last older page is requested');
+  // The engine's queued pinned catch-up runs before the last page is released.
+  settle(rig.timers);
+  assert.equal(rig.gap(), 0, 'the reader is pinned at the bottom before the last page');
+  const rowBefore = rig.firstRowTop();
+
+  rig.releaseLast();
+  await waitUntil(() => !viewState.sessionLoadingMore, 'the last older page landed');
+  settle(rig.timers);
+
+  assert.ok(rig.gap() <= 2, `the list ends ${rig.gap()}px above its bottom`);
+  assert.equal(rig.firstRowTop(), rowBefore, 'the rows visible before the older page held their place');
 });

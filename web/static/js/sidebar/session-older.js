@@ -215,12 +215,16 @@ async function loadOlderIfNeeded(container, isContinuation) {
       // of the engine's scroll-anchor delta.
       const shift = engine.prependMessages(data.messages);
       if (!viewState.sessionHasMore && sentinel) {
+        // Read the position before the removal: the browser clamps scrollTop to
+        // the shorter list, so a reader at the bottom would otherwise lose the
+        // removed height twice. The write keeps the rows above the reader in place.
+        const scrollTopBeforeRemoval = container.scrollTop;
         const heightBeforeSentinelRemoval = container.scrollHeight;
         sentinel.remove();
         if (Chat.ForYou.isWorker()) engine.holdWorkerSentinel(null);
         const removedHeight = heightBeforeSentinelRemoval - container.scrollHeight;
         if (removedHeight) {
-          engine.writeScrollTop(Math.max(0, container.scrollTop - removedHeight));
+          engine.writeScrollTop(Math.max(0, scrollTopBeforeRemoval - removedHeight));
         }
       }
       // A page that merges entirely into the leading pending segment shifts

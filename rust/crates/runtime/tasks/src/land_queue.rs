@@ -991,6 +991,10 @@ fn shell_word(text: &str) -> String {
 mod tests {
   use super::*;
   use crate::github_api::GhOutput;
+  use crate::land::watch_clock::pause_clock_at;
+
+  /// The epoch second at which the paused clock of a rate-limit test starts.
+  const PAUSED_EPOCH: i64 = 1_800_000_000;
 
   #[test]
   fn entry_names_round_trip_and_sort_by_ci_pass_then_pr() {
@@ -1098,9 +1102,10 @@ mod tests {
     );
   }
 
-  #[tokio::test]
+  #[tokio::test(start_paused = true)]
   async fn a_rate_limit_on_the_check_runs_is_waited_out_to_its_reset() {
-    let reset = OffsetDateTime::now_utc().unix_timestamp() + 1;
+    let _clock = pause_clock_at(PAUSED_EPOCH);
+    let reset = PAUSED_EPOCH + 30;
     let calls = std::cell::Cell::new(0);
     let run = |_args: Vec<String>| {
       calls.set(calls.get() + 1);
@@ -1115,15 +1120,18 @@ mod tests {
       };
       std::future::ready(Ok(answer))
     };
+    let started = tokio::time::Instant::now();
     let listed = check_runs_waiting_out(&run, "acme/widgets", "abc123").await.expect("the read waits out the limit");
     assert_eq!(listed.len(), 1);
     assert_eq!(calls.get(), 2, "the read is made again after the reset");
-    assert!(OffsetDateTime::now_utc().unix_timestamp() >= reset, "the second read is after the reset");
+    let waited = started.elapsed();
+    assert!(waited >= Duration::from_secs(30), "the second read came {waited:?} after the first, before the reset");
   }
 
-  #[tokio::test]
+  #[tokio::test(start_paused = true)]
   async fn a_graphql_rate_limit_on_a_pr_read_is_waited_out_to_the_graphql_reset() {
-    let reset = OffsetDateTime::now_utc().unix_timestamp() + 1;
+    let _clock = pause_clock_at(PAUSED_EPOCH);
+    let reset = PAUSED_EPOCH + 30;
     let pr_reads = std::cell::Cell::new(0);
     let rate_limit_reads = std::cell::Cell::new(0);
     let run = |args: Vec<String>| {
@@ -1143,10 +1151,13 @@ mod tests {
       };
       std::future::ready(Ok(answer))
     };
+    let started = tokio::time::Instant::now();
     let head = pr_view_field_with(&run, "acme/widgets", 7, "headRefOid").await.expect("the read waits out the limit");
     assert_eq!(head, "abc123");
     assert_eq!(rate_limit_reads.get(), 1, "the reset comes from rate_limit, once");
     assert_eq!(pr_reads.get(), 2, "the PR read is made again after the reset");
+    let waited = started.elapsed();
+    assert!(waited >= Duration::from_secs(30), "the PR read came {waited:?} after the refusal, before the reset");
   }
 
   #[tokio::test]

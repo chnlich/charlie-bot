@@ -296,13 +296,53 @@ impl ReadWait {
   /// Waits until the rate limit that holds `read` lifts at `reset`, an epoch second, and at least one second on. The
   /// `RateLimited` error when the waits so far with this one would pass `RATE_LIMIT_WAIT`.
   pub(crate) async fn wait_out(&mut self, read: &str, reset: i64) -> anyhow::Result<()> {
-    let wait = Duration::from_secs(u64::try_from((reset - OffsetDateTime::now_utc().unix_timestamp()).max(1))?);
+    let wait = Duration::from_secs(u64::try_from((reset - now_secs()).max(1))?);
     if self.waited + wait > RATE_LIMIT_WAIT {
       return Err(RateLimited::new(read.to_string(), reset)?.into());
     }
     self.waited += wait;
     tokio::time::sleep(wait).await;
     Ok(())
+  }
+}
+
+/// The epoch second that a rate-limit wait reads as now. A test that pauses tokio time with `pause_clock_at` reads that
+/// clock, so a wait and the reset it waits for are measured on one clock.
+fn now_secs() -> i64 {
+  #[cfg(test)]
+  {
+    if let Some((epoch, started)) = PAUSED_CLOCK.with(std::cell::Cell::get) {
+      return epoch
+        + i64::try_from(started.elapsed().as_secs()).expect("a paused test clock runs fewer than i64 seconds");
+    }
+  }
+  OffsetDateTime::now_utc().unix_timestamp()
+}
+
+// The epoch second at which the paused clock started, and the tokio instant at which it started. The `PausedClock`
+// that `pause_clock_at` returns clears it when the test ends.
+#[cfg(test)]
+thread_local! {
+  static PAUSED_CLOCK: std::cell::Cell<Option<(i64, tokio::time::Instant)>> = const { std::cell::Cell::new(None) };
+}
+
+/// Starts the test clock at `epoch`, an epoch second, on the tokio clock. A test holds the returned guard until it
+/// ends, and runs under `#[tokio::test(start_paused = true)]`, so each wait takes no real time.
+#[cfg(test)]
+pub(crate) fn pause_clock_at(epoch: i64) -> PausedClock {
+  PAUSED_CLOCK.with(|clock| clock.set(Some((epoch, tokio::time::Instant::now()))));
+  PausedClock
+}
+
+/// Holds the test clock from `pause_clock_at`. Dropping it stops the clock, so a later test on the same thread reads
+/// the real time.
+#[cfg(test)]
+pub(crate) struct PausedClock;
+
+#[cfg(test)]
+impl Drop for PausedClock {
+  fn drop(&mut self) {
+    PAUSED_CLOCK.with(|clock| clock.set(None));
   }
 }
 

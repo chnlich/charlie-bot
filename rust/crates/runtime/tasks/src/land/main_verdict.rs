@@ -6,6 +6,8 @@
 //! reproduce is not there either. The newest main is the head itself while no later commit has landed, and then every
 //! failure the parent lacks counts. A check that runs only on pull requests is never cleared by the newest main: a main
 //! commit's run of it tests another diff. Each ignored failure names its reason, so the landing report can name it.
+//! A failure the head adds that the newest main commit no longer holds is also kept as `repaired`, so a landed record
+//! still lists it.
 //!
 //! Before a head enters the queue, the same keys compare it with the newest main commit whose runs have concluded
 //! (`concluded_main`): a failure that commit also has does not stop the change.
@@ -89,6 +91,9 @@ pub(crate) struct Ignored {
 pub(crate) struct Verdict {
   pub(crate) new: Vec<NewFailure>,
   pub(crate) ignored: Vec<Ignored>,
+  /// The failures the head adds that the newest main commit no longer holds: they do not count, and a landed record
+  /// still lists them.
+  pub(crate) repaired: Vec<NewFailure>,
   /// The newest main commit the failures were judged against; `None` when the head is that commit.
   pub(crate) main: Option<String>,
 }
@@ -119,29 +124,87 @@ pub(super) fn classify(findings: &[Finding], parent: &Reds, inherits: bool, curr
         _ => None,
       }
     };
+    let failure = NewFailure {
+      check: finding.check.clone(),
+      test: test_name(finding.failed.as_ref()),
+      step: step_name(finding.failed.as_ref()),
+      url: finding.url.clone(),
+      cut_off: finding.cut_off.clone(),
+    };
     match reason {
-      Some(reason) => verdict.ignored.push(Ignored {
-        check: finding.check.clone(),
-        test: test_name(finding.failed.as_ref()),
-        step: step_name(finding.failed.as_ref()),
-        reason,
-        cut_off: finding.cut_off.clone(),
-      }),
-      None => {
-        let failure = NewFailure {
+      Some(reason) => {
+        verdict.ignored.push(Ignored {
           check: finding.check.clone(),
-          test: test_name(finding.failed.as_ref()),
-          step: step_name(finding.failed.as_ref()),
-          url: finding.url.clone(),
+          test: failure.test.clone(),
+          step: failure.step.clone(),
+          reason,
           cut_off: finding.cut_off.clone(),
-        };
-        if !verdict.new.contains(&failure) {
-          verdict.new.push(failure);
+        });
+        // Not inherited, so the newest main cleared it: the head adds the failure, and main repaired it.
+        if !inherited {
+          push_unique(&mut verdict.repaired, failure);
         }
       }
+      None => push_unique(&mut verdict.new, failure),
     }
   }
   verdict
+}
+
+fn push_unique(failures: &mut Vec<NewFailure>, failure: NewFailure) {
+  if !failures.contains(&failure) {
+    failures.push(failure);
+  }
+}
+
+/// Names a failure by its check and by its test, its failed step, or the note of the time limit that cut its report
+/// off. A job whose report names no test and no step is named as unreadable by test.
+pub(crate) fn failure_label(check: &str, test: Option<&str>, step: Option<&str>, cut_off: Option<&str>) -> String {
+  match (test, step, cut_off) {
+    (Some(test), _, _) => format!("{check} {test}"),
+    (None, Some(step), Some(note)) => format!("{check} (step: {step}; {note})"),
+    (None, Some(step), None) => format!("{check} (step: {step})"),
+    (None, None, Some(note)) => format!("{check} ({note})"),
+    (None, None, None) => format!("{check} (cannot be read by test: no failing test named)"),
+  }
+}
+
+/// The failures, each named by `failure_label`.
+pub(crate) fn failure_names(failures: &[NewFailure]) -> String {
+  failures
+    .iter()
+    .map(|failure| {
+      failure_label(&failure.check, failure.test.as_deref(), failure.step.as_deref(), failure.cut_off.as_deref())
+    })
+    .collect::<Vec<_>>()
+    .join(", ")
+}
+
+/// Sets the record's state and verdict fields from `verdict`, whose record's checks have settled. A `ci-failed` record
+/// names the failures that count in `new_failures`. A `landed` record names the failures that the newest main repaired
+/// in `new_failures`, and names that main commit in `error`, so the report still says which commit has them.
+pub(crate) fn with_verdict(record: LandingRecord, verdict: &Verdict) -> LandingRecord {
+  if !verdict.new.is_empty() {
+    return LandingRecord {
+      state: STATE_CI_FAILED.to_string(),
+      new_failures: Some(verdict.new.clone()),
+      error: None,
+      ..record
+    };
+  }
+  let error = match &verdict.main {
+    Some(tip) if !verdict.repaired.is_empty() => Some(format!(
+      "the newest main {tip} no longer fails them, so they do not count: {}",
+      failure_names(&verdict.repaired)
+    )),
+    _ => None,
+  };
+  LandingRecord {
+    state: STATE_LANDED.to_string(),
+    new_failures: (!verdict.repaired.is_empty()).then(|| verdict.repaired.clone()),
+    error,
+    ..record
+  }
 }
 
 /// The test a failure names; `None` for a failed step, or for a failure that is unknown.

@@ -13,8 +13,9 @@
 //! `ci_gate::QUEUE_WAIT`, while a check still waits, the watch ends as `ci-timeout`, with the checks named that never
 //! got a runner.
 //! A parent that is the chain's previous write inherits nothing (`inherits_parent`). The landing is `ci-failed` when a
-//! failure counts and `landed` otherwise. `new_failures` and the delivery read the same judgment back from GitHub
-//! (`record_verdict`), so a landing record never stores a second copy of it.
+//! failure counts and `landed` otherwise. A `landed` record lists in `new_failures` the failures that its newest main
+//! commit repaired, and names that commit in `error` (`main_verdict::with_verdict`). `new_failures` and the delivery
+//! read the same judgment back from GitHub (`record_verdict`), so a landing record never stores a second copy of it.
 
 use std::fs;
 use std::future::Future;
@@ -29,8 +30,8 @@ use super::expectation::expectation_at;
 use super::junit::{self, JobFailures};
 use super::main_verdict::{self, NewestMain, Reds, Verdict};
 use super::record::{
-  LandingRecord, QueueEnd, STATE_CI_FAILED, STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT, STATE_LANDED, STATE_LANDING_ERROR,
-  STATE_WAITING, read_landing_record, write_queued_record,
+  LandingRecord, QueueEnd, STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT, STATE_LANDED, STATE_LANDING_ERROR, STATE_WAITING,
+  read_landing_record, write_queued_record,
 };
 use super::shared::{LandRemote, TaskLanding};
 use super::time_limit;
@@ -134,8 +135,7 @@ async fn observe_pass<R: LandRemote>(
     }
   };
   log_ignored(&sha, &verdict);
-  let state = if verdict.new.is_empty() { STATE_LANDED } else { STATE_CI_FAILED };
-  Ok(with_checks(written, state, &head))
+  Ok(main_verdict::with_verdict(with_checks(written, STATE_LANDED, &head), &verdict))
 }
 
 /// The `ci-timeout` record of a watch that ended on its bound: the commit `sha` is merged to main, and `reason` names the

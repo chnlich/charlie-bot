@@ -13,7 +13,7 @@ use super::applicability::{GateApplicability, gate_applicability};
 use super::main_verdict::{self, Ignored};
 use super::post_merge;
 use super::rate_reread;
-use super::record::{LandingRecord, NewFailure, STATE_LANDED};
+use super::record::{LandingRecord, STATE_LANDED};
 use super::shared::{LandRemote, TaskLanding};
 use super::standing;
 use super::watch_clock::RateLimited;
@@ -77,28 +77,13 @@ pub(crate) async fn check<R: LandRemote>(
   let reason = format!(
     "its CI reports new failures still red on {}: {}",
     verdict.main.as_deref().unwrap_or("main"),
-    failure_names(&verdict.new)
+    main_verdict::failure_names(&verdict.new)
   );
   Ok(refused(if note.is_empty() { reason } else { format!("{reason}; {note}") }))
 }
 
 fn refused(reason: String) -> Delivery {
   Delivery::Refused { reason }
-}
-
-/// The failures that count, each named by its check and test or step.
-fn failure_names(failures: &[NewFailure]) -> String {
-  failures
-    .iter()
-    .map(|failure| match (&failure.test, &failure.step, &failure.cut_off) {
-      (Some(test), _, _) => format!("{} {test}", failure.check),
-      (None, Some(step), Some(note)) => format!("{} (step: {step}; {note})", failure.check),
-      (None, Some(step), None) => format!("{} (step: {step})", failure.check),
-      (None, None, Some(note)) => format!("{} ({note})", failure.check),
-      (None, None, None) => format!("{} (no test named)", failure.check),
-    })
-    .collect::<Vec<_>>()
-    .join(", ")
 }
 
 /// The note that names each CI red that `sha` does not count, with its reason; empty when there is none.
@@ -108,12 +93,10 @@ pub(super) fn ignored_note(sha: &str, ignored: &[Ignored]) -> String {
   }
   let items: Vec<String> = ignored
     .iter()
-    .map(|item| match (&item.test, &item.step, &item.cut_off) {
-      (Some(test), _, _) => format!("{} {test}: {}", item.check, item.reason),
-      (None, Some(step), Some(note)) => format!("{} (step: {step}; {note}): {}", item.check, item.reason),
-      (None, Some(step), None) => format!("{} (step: {step}): {}", item.check, item.reason),
-      (None, None, Some(note)) => format!("{} ({note}): {}", item.check, item.reason),
-      (None, None, None) => format!("{} (no test named): {}", item.check, item.reason),
+    .map(|item| {
+      let label =
+        main_verdict::failure_label(&item.check, item.test.as_deref(), item.step.as_deref(), item.cut_off.as_deref());
+      format!("{label}: {}", item.reason)
     })
     .collect();
   format!("CI reds not counted against {sha}: {}", items.join("; "))

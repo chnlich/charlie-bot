@@ -136,11 +136,8 @@ async fn probe(repo: &Path, args: &[&str]) -> anyhow::Result<bool> {
 /// re-read at the reset instead (`rate_reread::hold`).
 async fn judge<R: LandRemote>(remote: &R, ctx: &TaskLanding, record: LandingRecord) -> anyhow::Result<Standing> {
   let settled = match post_merge::read_verdict(remote, ctx, &record).await {
-    Ok(Read::Judged { verdict, head }) if verdict.new.is_empty() => {
-      post_merge::with_checks(record, STATE_LANDED, &head)
-    }
     Ok(Read::Judged { verdict, head }) => {
-      LandingRecord { new_failures: Some(verdict.new), ..post_merge::with_checks(record, STATE_CI_FAILED, &head) }
+      main_verdict::with_verdict(post_merge::with_checks(record, STATE_LANDED, &head), &verdict)
     }
     Ok(Read::Pending { detail, head }) => {
       LandingRecord { error: Some(detail), ..post_merge::with_checks(record, STATE_CI_TIMEOUT, &head) }
@@ -168,8 +165,7 @@ pub(crate) async fn read_back<R: LandRemote>(
     return Ok(standing.record);
   }
   let verdict = post_merge::record_verdict(remote, ctx, &standing.record).await?;
-  let state = if verdict.new.is_empty() { STATE_LANDED } else { STATE_CI_FAILED };
-  Ok(LandingRecord { state: state.to_string(), new_failures: Some(verdict.new), ..standing.record })
+  Ok(main_verdict::with_verdict(standing.record, &verdict))
 }
 
 /// Writes `settled` over the session's record while that record still names its sha. A newer `land` call that replaced

@@ -85,8 +85,9 @@ pub struct LandingRecord {
   /// that commit judges its failures as new: the commit it answers failed them, so none is inherited.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub prior_write: Option<String>,
-  /// The new failures of a `ci-failed` record. A landed write's failures are read back from GitHub and not stored. A head
-  /// that the gate refused before its write keeps them in its record, since no later read judges it.
+  /// The new failures of a `ci-failed` record, or the failures a `landed` record's newest main repaired. A landed write's
+  /// failures are read back from GitHub and not stored. A head that the gate refused before its write keeps them in its
+  /// record, since no later read judges it.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub new_failures: Option<Vec<NewFailure>>,
   /// The inputs of the landing's screenshot check (`review_gate`). The queued push judges them again before it writes
@@ -95,7 +96,8 @@ pub struct LandingRecord {
   pub screenshot_check: Option<ScreenshotCheck>,
   /// The cause of a `landing-error` record, as the landing names it; a `ci-timeout` record names the newest main's
   /// pending runs here when the head's failures wait on them; a `rebase-conflict` record names its conflicting paths
-  /// and the base commit.
+  /// and the base commit; a `landed` record names here the newest main commit that repaired the failures listed in
+  /// `new_failures`.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub error: Option<String>,
 }

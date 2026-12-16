@@ -9,7 +9,7 @@ use super::delivery::ignored_note;
 use super::expectation::parse_required_checks;
 use super::failure_key::failure_details;
 use super::junit::{JobFailures, TestId, failing_tests};
-use super::main_verdict::{Failed, Finding, Reds, Verdict, classify, needs_reread};
+use super::main_verdict::{Failed, Finding, Reds, Verdict, classify, failure_names, needs_reread};
 use super::post_merge::github_failing_tests_with;
 use super::review_gate_tests::git_in;
 use super::shared::{parse_commit_messages, pr_text_genre_path};
@@ -1260,6 +1260,82 @@ fn the_head_judged_as_the_newest_main_keeps_every_failure_the_parent_lacks() {
   let verdict = classify(&findings, &Reds::default(), true, None);
   assert_eq!(counted(&verdict).len(), 1);
   assert_eq!(verdict.main, None);
+}
+
+/// The two `rust-integration` failures that PR #7068's parent a10a49a88f already had.
+pub(super) const PARENT_INTEGRATION: [&str; 2] = [
+  "delegate::repo_less_request_passes_the_schema_gate",
+  "worker_run::a_router_failure_takes_the_pool_and_records_the_failure",
+];
+
+/// The eleven `rust-integration` failures that PR #7068's commit eef9b1c531 adds over its parent, and that ca72de309c
+/// repaired.
+pub(super) const ADDED_INTEGRATION: [&str; 11] = [
+  "charliebot-script-tests::release test_trial_serve_disables_every_cron_task_of_its_home_before_its_server_starts",
+  "charliebot-script-tests::release test_trial_serve_view_seed_binds_the_seeded_defaults_to_its_first_session",
+  "charliebot-server::startup_signal a_default_cron_entry_naming_a_missing_backend_does_not_stop_the_start",
+  "charliebot-server::startup_signal startup_seeds_the_missing_default_cron_files",
+  "charliebot-usage-page page::tests::last_week_reads_the_same_rows_on_the_table_and_the_aggregate",
+  "charliebot-usage-page page::tests::ledger_stamps_name_their_zone_day_and_the_week_holds_them",
+  "charliebot-usage-page page::tests::the_to_date_window_names_no_end_before_its_start",
+  "charliebot-usage-page page::tests::this_week_to_date_runs_from_monday_midnight_to_the_capture",
+  "charliebot-cli::setup the_runner_calls_each_step_in_registration_order_with_the_dry_run_flag",
+  "charliebot-cli::setup the_runner_calls_each_step_in_registration_order_and_writes_the_scratch_home_in_a_real_run",
+  "charliebot-cli::setup the_seeded_host_files_match_the_recorded_bytes",
+];
+
+/// The `rust-integration` findings of a head that names `names` as its failing tests.
+fn integration_findings(names: &[&str]) -> Vec<Finding> {
+  names.iter().map(|name| finding("rust-integration", Some(failure_of(name, "boom")))).collect()
+}
+
+/// A failure the head adds that the newest main commit no longer fails is repaired: it does not count, and the verdict
+/// lists it, so a landed record can still name it. The failures the parent has are neither counted nor listed.
+#[test]
+fn a_failure_the_head_adds_that_the_newest_main_repaired_is_listed_as_repaired() {
+  let parent = reds_of(&[("rust-integration", Some(test_ids_of(&PARENT_INTEGRATION)))]);
+  let head: Vec<&str> = PARENT_INTEGRATION.iter().chain(&ADDED_INTEGRATION).copied().collect();
+  let verdict = classify(&integration_findings(&head), &parent, true, Some(("newer", &Reds::default())));
+  assert!(verdict.new.is_empty(), "{:?}", counted(&verdict));
+  let repaired: Vec<String> = verdict.repaired.iter().filter_map(|failure| failure.test.clone()).collect();
+  assert_eq!(repaired, ADDED_INTEGRATION.map(str::to_string));
+  assert_eq!(verdict.ignored.len(), 13, "the two inherited failures and the eleven repaired ones are ignored");
+  assert_eq!(verdict.main.as_deref(), Some("newer"));
+}
+
+/// A failure that the parent also has is inherited: it is ignored, and it is not listed as repaired even when the newest
+/// main commit no longer fails it.
+#[test]
+fn a_failure_the_parent_also_has_is_neither_counted_nor_listed_as_repaired() {
+  let parent = reds_of(&[("rust-integration", Some(test_ids_of(&PARENT_INTEGRATION[..1])))]);
+  let verdict =
+    classify(&integration_findings(&PARENT_INTEGRATION[..1]), &parent, true, Some(("newer", &Reds::default())));
+  assert!(verdict.new.is_empty());
+  assert!(verdict.repaired.is_empty());
+  assert_eq!(verdict.ignored.len(), 1);
+}
+
+/// A red job whose report names no failing test has no test to match against the parent or the newest main. Its job is
+/// repaired by the newest main commit, and the report names it as unreadable by test rather than as a silent pass.
+#[test]
+fn a_red_job_whose_report_names_no_test_is_repaired_and_named_as_unreadable_by_test() {
+  let verdict =
+    classify(&[finding("rust-integration", None)], &Reds::default(), true, Some(("newer", &Reds::default())));
+  assert!(verdict.new.is_empty());
+  assert_eq!(counted_repaired(&verdict), [("rust-integration".to_string(), None)]);
+  assert_eq!(failure_names(&verdict.repaired), "rust-integration (cannot be read by test: no failing test named)");
+  let note = ignored_note("abc", &verdict.ignored);
+  assert!(note.contains("rust-integration (cannot be read by test: no failing test named): "), "{note}");
+}
+
+/// The test names of the failures `names` name, under one detail.
+fn test_ids_of(names: &[&str]) -> Vec<TestId> {
+  names.iter().map(|name| failure_of(name, "boom")).collect()
+}
+
+/// The repaired failures, named as `(check, test)` pairs.
+fn counted_repaired(verdict: &Verdict) -> Vec<(String, Option<String>)> {
+  verdict.repaired.iter().map(|failure| (failure.check.clone(), failure.test.clone())).collect()
 }
 
 /// Each watch of a commit polls the commit's check list, and the list does not change between the polls. A poller that

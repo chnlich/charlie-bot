@@ -40,7 +40,8 @@
 //! the written commit (`post_merge`) and records `landed` when no failure counts against the commit, `ci-failed` with
 //! failures that count (`main_verdict`: new against the parent and still red on the newest main), `ci-not-started` or
 //! `ci-timeout` when checks do not settle, or `landing-error` when the observation fails. The writing task reads those
-//! back from `land` as `new_failures` and fixes them, at most `MAX_FIX_ROUNDS` times. A rebase that conflicts records
+//! back from `land` as `new_failures` and fixes them, at most `MAX_FIX_ROUNDS` times; a `landed` record's `new_failures`
+//! names only the failures that main repaired, and opens no round. A rebase that conflicts records
 //! `rebase-conflict` with the conflicting paths in `error` (`rebase_conflict`), and the task's review run resolves them
 //! as a fix round. The command works in a scratch worktree of its own, detached at the queued commit and removed when
 //! it ends, so the session's worktree takes no part: its checkout, edits and commits cannot stop a queued landing. The

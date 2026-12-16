@@ -8,6 +8,7 @@ use charliebot_store::{layout, run_records};
 
 use super::ci_gate::{ObservedRun, PagedRead, QUEUE_WAIT, RunsRead, TIMEOUT_SECS, newest_pull_request_runs};
 use super::junit::{JobFailures, TestId};
+use super::tests::{ADDED_INTEGRATION, PARENT_INTEGRATION};
 use super::watch_clock::RateLimited;
 
 use super::*;
@@ -5749,6 +5750,56 @@ async fn a_red_the_newest_main_lacks_at_the_observation_lands_the_head() {
     LandingRecord { pushed_at: Some(now_rfc3339()), base_before: Some(base.clone()), ..queue_record(701, &sha) };
   let record = post_merge::observe(&remote, &ctx, written, CADENCE).await.expect("the head observes");
   assert_eq!(record.state, STATE_LANDED);
+}
+
+/// A head that adds eleven failures to its parent's two lands when a later main commit repairs them. The landed record
+/// lists exactly the eleven, which are the failures the head adds, and it names the later commit. The parent's two stay
+/// out of the list. The synthetic fixture has no `rust-integration` check, so the failures sit under `rust-test`.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_landed_head_lists_the_failures_a_later_main_commit_repaired() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (_, ctx, sha, base, _) = head_task_verdict(root.path()).await;
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  let job = red("rust-test", "push");
+  remote.fails(&base, &job, &PARENT_INTEGRATION);
+  remote.script(&base, vec![synthetic_runs(std::slice::from_ref(&job))]);
+  let head: Vec<&str> = PARENT_INTEGRATION.iter().chain(&ADDED_INTEGRATION).copied().collect();
+  remote.fails(&sha, &job, &head);
+  remote.script(&sha, vec![synthetic_runs(std::slice::from_ref(&job))]);
+  let later = advance_main(&outside).await;
+  remote.script(&later, vec![synthetic_runs(&[])]);
+  let written =
+    LandingRecord { pushed_at: Some(now_rfc3339()), base_before: Some(base.clone()), ..queue_record(701, &sha) };
+  let record = post_merge::observe(&remote, &ctx, written, CADENCE).await.expect("the head observes");
+  assert_eq!(record.state, STATE_LANDED, "{record:?}");
+  let listed: Vec<String> = record.new_failures.iter().flatten().filter_map(|failure| failure.test.clone()).collect();
+  assert_eq!(listed, ADDED_INTEGRATION.map(str::to_string), "{record:?}");
+  assert!(record.error.as_deref().is_some_and(|error| error.contains(&later)), "{record:?}");
+}
+
+/// A red job whose JUnit report names no failing test is repaired by a later main commit, and the landed record names the
+/// job as unreadable by test, rather than passing it silently.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_landed_head_names_a_red_job_whose_report_names_no_test() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (_, ctx, sha, base, _) = head_task_verdict(root.path()).await;
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  let job = red("rust-test", "push");
+  remote.script(&sha, vec![synthetic_runs(std::slice::from_ref(&job))]);
+  let later = advance_main(&outside).await;
+  remote.script(&later, vec![synthetic_runs(&[])]);
+  let written =
+    LandingRecord { pushed_at: Some(now_rfc3339()), base_before: Some(base.clone()), ..queue_record(701, &sha) };
+  let record = post_merge::observe(&remote, &ctx, written, CADENCE).await.expect("the head observes");
+  assert_eq!(record.state, STATE_LANDED, "{record:?}");
+  let listed: Vec<(String, Option<String>)> =
+    record.new_failures.iter().flatten().map(|failure| (failure.check.clone(), failure.test.clone())).collect();
+  assert_eq!(listed, [named("rust-test", None)], "{record:?}");
+  assert!(record.error.as_deref().is_some_and(|error| error.contains("cannot be read by test")), "{record:?}");
 }
 
 /// A red of the head that the newest main commit still holds, under the same test and detail, counts when the record is

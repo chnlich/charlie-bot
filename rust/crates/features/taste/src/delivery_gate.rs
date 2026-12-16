@@ -534,11 +534,11 @@ mod tests {
       (format!("confirmed | [F1] Which store? | {UNCOVERED}"), "\"Which label?\" has 0 verdict lines"),
       (
         format!("confirmed | [F1] Which store? | {UNCOVERED}\nconfirmed | [F99] Which label? | {UNCOVERED}"),
-        "fork tag [F99]",
+        "\"Which label?\" has 0 verdict lines",
       ),
       (
         format!("confirmed | [F0] Which store? | {UNCOVERED}\nconfirmed | [F2] Which label? | {UNCOVERED}"),
-        "fork tag [F0]",
+        "\"Which store?\" has 0 verdict lines",
       ),
       (
         format!("confirmed | [F1] [F2] Which store? | {UNCOVERED}\nconfirmed | [F2] Which label? | {UNCOVERED}"),
@@ -553,6 +553,35 @@ mod tests {
 
       assert!(reason.contains("report is incomplete") && reason.contains(needle), "{needle}: {reason}");
     }
+  }
+
+  #[test]
+  fn a_verdict_for_a_settled_line_the_spec_did_not_list_is_not_judged() {
+    // As in session f656ce15: the check listed the two open decisions and no settled line, yet the report also judges a
+    // decided line as S1. The gate ignores S1, and the two listed decisions decide the page.
+    let both = ["Which store?", LABEL];
+    let settled_line = "confirmed | [S1] Which store? A | settled-by-taste; T1 | T1 answers it";
+    let home = Home::new();
+    home.rows(&[active_row("T1")]);
+    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &both);
+    let complete = format!(
+      "confirmed | [F1] Which store? | {UNCOVERED}\n\
+       confirmed | [F2] Which label? | {UNCOVERED}\n\
+       {settled_line}\n\
+       RESULT: clean"
+    );
+    home.events(SESSION, &[delegation("c1", &page, &both), report("c1", "completed", &complete)]);
+
+    assert_eq!(gate(&home, &page), None);
+
+    let missing_open = format!("confirmed | [F1] Which store? | {UNCOVERED}\n{settled_line}\nRESULT: clean");
+    home.events(SESSION, &[delegation("c1", &page, &both), report("c1", "completed", &missing_open)]);
+
+    let reason = gate(&home, &page).expect("an open decision with no verdict still refuses the page");
+    assert!(
+      reason.contains("report is incomplete") && reason.contains("\"Which label?\" has 0 verdict lines"),
+      "{reason}"
+    );
   }
 
   #[test]

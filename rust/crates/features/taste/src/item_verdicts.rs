@@ -85,6 +85,7 @@ fn usable_verdicts(
 }
 
 /// Names each verdict line's item, and requires each checked open decision and settled line to have exactly one line.
+/// A line whose fork tag names an item the spec did not list is not judged.
 fn index_verdicts(
   verdicts: Vec<Line>,
   check: &TasteCheck,
@@ -94,7 +95,9 @@ fn index_verdicts(
   let mut settled_counts = vec![0_usize; check.settled.len()];
   let mut named = Vec::with_capacity(verdicts.len());
   for line in verdicts {
-    let (kind, index) = verdict_index(&line, &check.checked, &check.settled)?;
+    let Some((kind, index)) = verdict_index(&line, &check.checked, &check.settled)? else {
+      continue;
+    };
     match kind {
       Kind::Open => open_counts[index] += 1,
       Kind::Settled => settled_counts[index] += 1,
@@ -118,27 +121,27 @@ fn index_verdicts(
   Ok(named)
 }
 
-/// The checked item that `line` names, by its kind and position. A claim with a fork tag names the item at that
-/// position, however the rest of the claim paraphrases it. A claim without one names the open decision whose normalized
-/// question it contains, and it must contain exactly one.
-fn verdict_index(line: &Line, checked: &[String], settled: &[String]) -> Result<(Kind, usize), String> {
+/// The checked item that `line` names, by its kind and position, or `None` when the line's fork tag names a position
+/// that the spec did not list. A claim with a fork tag names the item at that position, however the rest of the claim
+/// paraphrases it. A claim without one names the open decision whose normalized question it contains, and it must
+/// contain exactly one.
+fn verdict_index(line: &Line, checked: &[String], settled: &[String]) -> Result<Option<(Kind, usize)>, String> {
   let tags = fork_tag::tags_in(&line.claim);
   if tags.len() > 1 {
     return Err(format!("a verdict line names more than one fork tag: {}", line.text));
   }
   if let Some((kind, number)) = tags.iter().next() {
-    let (items, noun) = match kind {
-      Kind::Open => (checked, "open decision"),
-      Kind::Settled => (settled, "settled line"),
+    let items = match kind {
+      Kind::Open => checked,
+      Kind::Settled => settled,
     };
-    return number
-      .parse::<usize>()
-      .ok()
-      .filter(|position| (1..=items.len()).contains(position))
-      .map(|position| (*kind, position - 1))
-      .ok_or_else(|| {
-        format!("a verdict line names fork tag [{}{number}], which no checked {noun} has: {}", kind.letter(), line.text)
-      });
+    return Ok(
+      number
+        .parse::<usize>()
+        .ok()
+        .filter(|position| (1..=items.len()).contains(position))
+        .map(|position| (*kind, position - 1)),
+    );
   }
   let claim = check_history::normalize(&line.claim);
   let matches: Vec<usize> = checked
@@ -148,7 +151,7 @@ fn verdict_index(line: &Line, checked: &[String], settled: &[String]) -> Result<
     .map(|(index, _)| index)
     .collect();
   match matches.as_slice() {
-    [index] => Ok((Kind::Open, *index)),
+    [index] => Ok(Some((Kind::Open, *index))),
     _ => Err(format!("a verdict line names {} checked open decisions: {}", matches.len(), line.text)),
   }
 }

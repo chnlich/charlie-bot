@@ -521,7 +521,7 @@ fn gate_optional_items(host: &CliHost, unread: &[Value]) -> Result<(), CliExit> 
       std::process::exit(1);
     };
     for phrase in cold_read_optional::findings(&answer).map_err(anyhow_exit)? {
-      findings.push(format!("FAIL Waiting on you ({text}): {phrase}"));
+      findings.push(cold_read_optional::finding_line(&text, &phrase));
     }
   }
   if findings.is_empty() {

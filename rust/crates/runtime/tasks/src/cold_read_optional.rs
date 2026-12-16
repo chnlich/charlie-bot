@@ -42,6 +42,14 @@ pub fn findings(answer: &str) -> anyhow::Result<Vec<String>> {
   Ok(cold_read_answer::parse_questions(answer, QUESTION_COUNT)?.concat())
 }
 
+/// The test that a quoted phrase fails, in the words the refusal line quotes it.
+const OPTIONAL_TEST: &str = "reads as optional or as proceeding by default";
+
+/// The refusal line of one phrase that an unread item quotes: the item's text, the phrase, then the test it fails.
+pub fn finding_line(text: &str, phrase: &str) -> String {
+  format!("FAIL Waiting on you ({text}): {phrase} — fails the test \"{OPTIONAL_TEST}\"")
+}
+
 #[cfg(test)]
 mod tests {
   use serde_json::json;
@@ -140,6 +148,17 @@ mod tests {
         }
       }
     }
+  }
+
+  #[test]
+  fn a_finding_line_names_the_test_that_its_phrase_fails() {
+    let line = finding_line("Decide the release window.", "proceeds by default without a reply");
+
+    assert!(
+      line.starts_with("FAIL Waiting on you (Decide the release window.): proceeds by default without a reply"),
+      "{line}"
+    );
+    assert!(line.ends_with(&format!("\"{OPTIONAL_TEST}\"")), "{line}");
   }
 
   #[test]

@@ -4,9 +4,12 @@
 //! `charliebot land` refuses a web page change whose PR body has no `Demo:` line (`web_screenshots::check_pr_body`), and
 //! a reviewed fix that reaches that refusal ends blocked after its review run. Dispatch states the same requirement for
 //! the spec: an implement task with a repository whose path sections (Source Files, Required Behavior, Acceptance Tests
-//! or Reviewer Checklist) name a `web/` path or a path that `protected::counts_as_web` marks names its demo. The
-//! `Demo:` line is read by the land check's own reading (`web_screenshots::demo_names`), so a line that dispatch
-//! accepts has the form that the land check reads.
+//! or Reviewer Checklist) name a `web/` path or a path that `protected::counts_as_web` marks names its demo. A build
+//! output under `web/` that git ignores, such as `web/target/`, is no part of a change and names no demo. The `Demo:`
+//! line is read by the land check's own reading (`web_screenshots::demo_names`), so a line that dispatch accepts has
+//! the form that the land check reads.
+
+use std::path::Path;
 
 use charliebot_services::pages::WEB_DIR_NAME;
 use charliebot_store::metadata::TaskType;
@@ -25,13 +28,16 @@ pub const DEMO_FORMS: &str = "a `Demo: <file name>` line, or a line that says th
   approved `.png` picture";
 
 /// Refuse an implement spec with a repository that names a web change path in its path sections and names no demo.
-/// Every other spec passes: a quick-edit, script-run or verify task, a repo-less implement, and a spec whose path
-/// sections name no web change path.
-pub fn refuse_unnamed_web_demo(spec: &str, task_type: Option<TaskType>, has_repo: bool) -> Result<(), String> {
-  if task_type != Some(TaskType::Implement) || !has_repo {
+/// Every other spec passes: a quick-edit, script-run or verify task, a repo-less implement, a spec whose path
+/// sections name no web change path, and a spec whose only such web paths are build outputs.
+pub fn refuse_unnamed_web_demo(spec: &str, task_type: Option<TaskType>, repo: Option<&Path>) -> Result<(), String> {
+  if task_type != Some(TaskType::Implement) {
     return Ok(());
   }
-  let Some(path) = web_path_in_path_sections(spec) else {
+  let Some(repo) = repo else {
+    return Ok(());
+  };
+  let Some(path) = web_path_in_path_sections(spec, repo)? else {
     return Ok(());
   };
   if names_demo(spec) {
@@ -43,19 +49,21 @@ pub fn refuse_unnamed_web_demo(spec: &str, task_type: Option<TaskType>, has_repo
   ))
 }
 
-/// The first `web/` path that a path section of the spec names, in the spec's order.
-fn web_path_in_path_sections(spec: &str) -> Option<&str> {
+/// The first web change path that a path section of the spec names and that is not a build output, in the spec's order.
+fn web_path_in_path_sections<'a>(spec: &'a str, repo: &Path) -> Result<Option<&'a str>, String> {
   let mut in_path_section = false;
-  spec.lines().find_map(|line| {
+  for line in spec.lines() {
     if is_next_heading(&line) {
       in_path_section = PATH_SECTIONS.iter().any(|name| is_heading(line, name));
-      None
     } else if in_path_section {
-      line.split_whitespace().find_map(web_repo_path)
-    } else {
-      None
+      for path in line.split_whitespace().filter_map(web_repo_path) {
+        if !is_build_output(repo, path)? {
+          return Ok(Some(path));
+        }
+      }
     }
-  })
+  }
+  Ok(None)
 }
 
 /// The word as a web change path: a repository path under `web/`, relative to the repository
@@ -68,6 +76,29 @@ fn web_repo_path(word: &str) -> Option<&str> {
   }
   let rest = path.strip_prefix(WEB_DIR_NAME)?.strip_prefix('/')?;
   (!rest.is_empty()).then_some(path)
+}
+
+/// Whether `path` is a build output: a path under the web directory that git ignores. A protected path outside the web
+/// directory is never one, so it still names its demo.
+fn is_build_output(repo: &Path, path: &str) -> Result<bool, String> {
+  let under_web_dir = path.strip_prefix(WEB_DIR_NAME).is_some_and(|rest| rest.starts_with('/'));
+  Ok(under_web_dir && is_ignored(repo, path)?)
+}
+
+/// Whether git ignores the path in `repo`. `git check-ignore` exits 0 for an ignored path and 1 for a path it does not
+/// ignore, and a tracked path reads as not ignored, so a file in the diff is never skipped. Any other exit is an error.
+fn is_ignored(repo: &Path, path: &str) -> Result<bool, String> {
+  let output = charliebot_core::git::output(repo, &["check-ignore", "-q", "--", path], &[])
+    .map_err(|error| format!("run git check-ignore in {}: {error}", repo.display()))?;
+  match output.status.code() {
+    Some(0) => Ok(true),
+    Some(1) => Ok(false),
+    _ => Err(format!(
+      "git check-ignore {path} in {} failed: {}",
+      repo.display(),
+      String::from_utf8_lossy(&output.stderr).trim_end()
+    )),
+  }
 }
 
 /// Whether the spec names its demo: a `Demo:` line that names a file, read as the land check reads it, or a line that
@@ -97,9 +128,24 @@ mod tests {
     ## Required Behavior\n- Change `web/static/js/chat/status-panel.js` so a click survives a redraw.\n\n\
     ## Acceptance Tests\n- The Status suite passes.\n";
 
+  /// A git repository whose `.gitignore` holds the given patterns.
+  fn repo_ignoring(patterns: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("temporary directory exists");
+    std::fs::write(dir.path().join(".gitignore"), patterns).expect("the ignore file is written");
+    let init = charliebot_core::git::output(dir.path(), &["init", "-q"], &[]).expect("git runs");
+    assert!(init.status.success(), "{}", String::from_utf8_lossy(&init.stderr));
+    dir
+  }
+
+  /// A git repository whose `.gitignore` ignores the web build directory, as the CharlieBot repository's does.
+  fn repo_ignoring_web_build() -> tempfile::TempDir {
+    repo_ignoring("web/target/\n")
+  }
+
   #[test]
   fn a_web_path_without_a_demo_is_refused_and_the_message_names_the_demo_line() {
-    let refusal = refuse_unnamed_web_demo(WEB_NO_DEMO, Some(TaskType::Implement), true)
+    let repo = repo_ignoring_web_build();
+    let refusal = refuse_unnamed_web_demo(WEB_NO_DEMO, Some(TaskType::Implement), Some(repo.path()))
       .expect_err("a spec with no demo is refused");
     assert!(refusal.contains("has no Demo line"), "{refusal}");
     assert!(refusal.contains("web/static/js/chat/status-panel.js"), "{refusal}");
@@ -107,42 +153,81 @@ mod tests {
 
   #[test]
   fn a_protected_web_change_path_without_a_demo_is_refused() {
+    let repo = repo_ignoring_web_build();
     let gate_edit = WEB_NO_DEMO.replace(
       "`web/static/js/chat/status-panel.js`",
       "`rust/crates/runtime/tasks/src/web_screenshots/change_gate.rs`",
     );
-    let refusal = refuse_unnamed_web_demo(&gate_edit, Some(TaskType::Implement), true)
+    let refusal = refuse_unnamed_web_demo(&gate_edit, Some(TaskType::Implement), Some(repo.path()))
       .expect_err("a spec that names a protected web change path with no demo is refused");
     assert!(refusal.contains("rust/crates/runtime/tasks/src/web_screenshots/change_gate.rs"), "{refusal}");
   }
 
   #[test]
   fn a_demo_line_or_a_keep_the_look_line_that_names_a_picture_passes() {
+    let repo = repo_ignoring_web_build();
     let with_demo = format!("{WEB_NO_DEMO}\nDemo: status-panel.png\n");
-    assert_eq!(refuse_unnamed_web_demo(&with_demo, Some(TaskType::Implement), true), Ok(()));
+    assert_eq!(refuse_unnamed_web_demo(&with_demo, Some(TaskType::Implement), Some(repo.path())), Ok(()));
     let keeps_look = WEB_NO_DEMO.replace(
       "- The Status suite passes.",
       "- The change keeps the look; the approved picture is `status-panel.png`.",
     );
-    assert_eq!(refuse_unnamed_web_demo(&keeps_look, Some(TaskType::Implement), true), Ok(()));
+    assert_eq!(refuse_unnamed_web_demo(&keeps_look, Some(TaskType::Implement), Some(repo.path())), Ok(()));
     let no_picture = WEB_NO_DEMO.replace("- The Status suite passes.", "- The change keeps the look.");
-    assert!(refuse_unnamed_web_demo(&no_picture, Some(TaskType::Implement), true).is_err());
+    assert!(refuse_unnamed_web_demo(&no_picture, Some(TaskType::Implement), Some(repo.path())).is_err());
   }
 
   #[test]
   fn a_spec_whose_path_sections_name_no_web_path_passes() {
+    let repo = repo_ignoring_web_build();
     // The web path sits in Goal and Out of Scope, and the path section mentions `web` only in prose.
     let rust_only = "## Goal\nFix the status panel in `web/static/js/chat/status-panel.js`.\n\n## Source Files\n- (none)\n\n\
       ## Required Behavior\n- Change `rust/crates/x/src/lib.rs`; the web status panel shows the same state.\n\n\
       ## Out of Scope\n- `web/static/js/chat/status-panel.js` stays as it is.\n";
-    assert_eq!(refuse_unnamed_web_demo(rust_only, Some(TaskType::Implement), true), Ok(()));
+    assert_eq!(refuse_unnamed_web_demo(rust_only, Some(TaskType::Implement), Some(repo.path())), Ok(()));
+  }
+
+  #[test]
+  fn a_build_output_under_the_web_directory_names_no_demo() {
+    let repo = repo_ignoring_web_build();
+    let build_output = "## Goal\nKeep the Status suite green.\n\n## Acceptance Tests\n\
+      - The suite's report is `web/target/node-test/junit.xml`.\n";
+    assert_eq!(refuse_unnamed_web_demo(build_output, Some(TaskType::Implement), Some(repo.path())), Ok(()));
+  }
+
+  #[test]
+  fn a_git_ignored_protected_path_outside_the_web_directory_still_needs_its_demo() {
+    let repo = repo_ignoring("dev/window-sizes.json\n");
+    let spec = WEB_NO_DEMO.replace("`web/static/js/chat/status-panel.js`", "`dev/window-sizes.json`");
+    let refusal = refuse_unnamed_web_demo(&spec, Some(TaskType::Implement), Some(repo.path()))
+      .expect_err("only a build output under the web directory names no demo");
+    assert!(refusal.contains("dev/window-sizes.json"), "{refusal}");
+  }
+
+  #[test]
+  fn a_real_web_file_after_a_build_output_still_needs_its_demo() {
+    let repo = repo_ignoring_web_build();
+    let spec = WEB_NO_DEMO.replace(
+      "- Change `web/static/js/chat/status-panel.js`",
+      "- Read `web/target/node-test/junit.xml`, then change `web/static/js/chat/status-panel.js`",
+    );
+    let refusal = refuse_unnamed_web_demo(&spec, Some(TaskType::Implement), Some(repo.path()))
+      .expect_err("the real web file still needs its demo");
+    assert!(refusal.contains("web/static/js/chat/status-panel.js"), "{refusal}");
+    assert!(!refusal.contains("junit.xml"), "{refusal}");
   }
 
   #[test]
   fn quick_edit_script_run_verify_and_repo_less_implement_pass_unchanged() {
+    let repo = repo_ignoring_web_build();
     for task_type in [TaskType::QuickEdit, TaskType::ScriptRun, TaskType::Verify] {
-      assert_eq!(refuse_unnamed_web_demo(WEB_NO_DEMO, Some(task_type), true), Ok(()), "{}", task_type.as_str());
+      assert_eq!(
+        refuse_unnamed_web_demo(WEB_NO_DEMO, Some(task_type), Some(repo.path())),
+        Ok(()),
+        "{}",
+        task_type.as_str()
+      );
     }
-    assert_eq!(refuse_unnamed_web_demo(WEB_NO_DEMO, Some(TaskType::Implement), false), Ok(()));
+    assert_eq!(refuse_unnamed_web_demo(WEB_NO_DEMO, Some(TaskType::Implement), None), Ok(()));
   }
 }

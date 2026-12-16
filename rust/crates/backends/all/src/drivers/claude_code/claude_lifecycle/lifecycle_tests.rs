@@ -24,6 +24,7 @@ use serde_json::json;
 
 use super::*;
 use crate::drivers::claude_code::account_provider::account_bucket;
+use crate::drivers::claude_code::claude_idle_compaction;
 use crate::drivers::claude_code::claude_pool::{self, Placement};
 use crate::drivers::claude_code::test_support::default_backend;
 use crate::drivers::claude_code::test_support::{PoolFixture, pool_fixture};
@@ -779,6 +780,27 @@ fn pooled_relay_turn_uses_the_same_midturn_launch_arguments() {
   let run_id = ctx.run_id.clone().unwrap();
   assert_eq!(first.backend_kwargs["midturn_run_id"], json!(run_id));
   assert_eq!(relay.backend_kwargs["midturn_run_id"], json!(run_id));
+}
+
+/// A worker's work run takes the stream-json input path a manager turn takes, and its review run keeps the plain-text
+/// stdin path.
+#[test]
+fn a_worker_work_run_takes_the_live_input_path_and_a_review_run_does_not() {
+  let root = tempfile::tempdir().unwrap();
+  let fixture = owners(&root.path().join("home"), &[]);
+  let mut ctx = context(Arc::clone(&fixture.cfg), LaunchKind::Task, None, None, None);
+  *ctx.session_meta.lock().expect("launch metadata mutex is not poisoned") =
+    SessionMetadata::new("worker", "Worker", TaskProfile::Worker);
+  let run_id = ctx.run_id.clone().unwrap();
+
+  let work = launch_kwargs(&ctx, true).unwrap();
+  assert_eq!(work["midturn_delivery"], json!(true));
+  assert_eq!(work["midturn_run_id"], json!(run_id));
+
+  ctx.run_kind = RunKind::Review;
+  let review = launch_kwargs(&ctx, true).unwrap();
+  assert!(!review.contains_key("midturn_delivery"), "{review:?}");
+  assert!(!review.contains_key("midturn_run_id"), "{review:?}");
 }
 
 /// A thread turn takes the stream-json input path a web turn takes, so a message sent during the turn reaches it.

@@ -38,6 +38,7 @@ pub const PAGE_SOURCES: &[&str] = &[
   "rust/crates/features/files/src/error_page.rs", // the 403 page under /absolute_filepath/
   "rust/crates/features/files/src/internals.rs", // the directory listing under /absolute_filepath/
   "rust/crates/features/files/src/listing.rs", // the listing rows under /absolute_filepath/
+  "rust/crates/features/host_auth/src/already_signed_in.rs", // the 200 page of a Start on a login that is signed in
   "rust/crates/features/host_auth/src/api.rs", // the routes of /host-auth and its rows, and of their Start
   "rust/crates/features/host_auth/src/concurrent_wait.rs", // the 409 wait page of a login's start
   "rust/crates/features/host_auth/src/page.rs", // /host-auth

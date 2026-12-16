@@ -142,16 +142,20 @@ pub fn check_source_files(spec: &str, repo: &Path) -> Result<(), SourceCheckErro
 /// Refuse a repo-less implement spec that names a path in a git checkout under `workspace_dirs`. That work lands in a
 /// repository, and without a repository its review run has none to land on. A checkout is a direct child of a workspace
 /// dir that holds `.git`. The spec names a path as an absolute or `~/` form anywhere in its text, or as a repo-relative
-/// `dir/file` token that exists in a checkout. Host files and session artifacts lie in no checkout.
+/// token that names a path of a checkout: from the checkout's root (`dir/file`, `./dir/file`, `<ref>:dir/file`), or as
+/// whole path components of a tracked path (`dir/file` for `rust/dir/file`). Host files and session artifacts lie in no
+/// checkout. The tracked paths are listed only when the spec names a partial path, so a spec without one runs no `git`.
 pub fn check_repo_less_implement(spec: &str, workspace_dirs: &[String]) -> Result<(), SourceCheckError> {
   let workspaces: Vec<PathBuf> = workspace_dirs.iter().map(|dir| paths::realpath(Path::new(dir))).collect();
   let checkouts = checkouts(&workspaces)?;
-  for token in named_path_tokens(spec) {
-    if let Some((root, path)) = holding_checkout(token, &checkouts)? {
+  let tokens: Vec<&str> = named_path_tokens(spec).collect();
+  let tracked = if tokens.iter().any(|token| is_partial_path(token)) { tracked_files(&checkouts)? } else { Vec::new() };
+  for token in tokens {
+    if let Some(root) = holding_checkout(token, &checkouts, &tracked)? {
       return Err(SourceCheckError::Refused(format!(
-        "task spec names {}, a path in repository {} under paths.workspace_dirs; work in a repository takes --repo {} \
-         and --base-branch <branch>, and a repo-less implement names only host and session paths",
-        path.display(),
+        "task spec names {token}, a path in repository {} under paths.workspace_dirs: a repo-less implement names only \
+         host and session paths. For work in that repository pass --repo {} and --base-branch <branch>; to cite the \
+         file as reference only, drop the path from the spec",
         root.display(),
         root.display()
       )));
@@ -176,8 +180,43 @@ fn checkouts(workspaces: &[PathBuf]) -> Result<Vec<PathBuf>, SourceCheckError> {
   Ok(roots)
 }
 
-/// The checkout that holds the path a token names, with that path, or `None` when no checkout holds it.
-fn holding_checkout(token: &str, checkouts: &[PathBuf]) -> Result<Option<(PathBuf, PathBuf)>, SourceCheckError> {
+/// The tracked paths of each checkout, each framed in slashes (`/dir/file/`) so that a token matches whole components.
+/// The listings run in parallel, one `git ls-files` per checkout.
+fn tracked_files(checkouts: &[PathBuf]) -> Result<Vec<Vec<String>>, SourceCheckError> {
+  std::thread::scope(|scope| {
+    let listings: Vec<_> = checkouts.iter().map(|root| scope.spawn(move || list_tracked(root))).collect();
+    listings.into_iter().map(|listing| listing.join().expect("a tracked-file listing does not panic")).collect()
+  })
+}
+
+fn list_tracked(root: &Path) -> Result<Vec<String>, SourceCheckError> {
+  let listed = git(root, &["ls-files", "-z"])?;
+  if !listed.status.success() {
+    let error = output_text(&listed.stderr)?;
+    return Err(SourceCheckError::Failed(format!("list tracked files of {}: {error}", root.display())));
+  }
+  listed
+    .stdout
+    .split(|byte| *byte == 0)
+    .filter(|path| !path.is_empty())
+    .map(|path| {
+      let path = std::str::from_utf8(path)
+        .map_err(|error| SourceCheckError::Failed(format!("decode a tracked path of {}: {error}", root.display())))?;
+      Ok(format!("/{path}/"))
+    })
+    .collect()
+}
+
+/// The root of the checkout that holds the path a token names, or `None` when no checkout holds it. An absolute or `~/`
+/// token is held by the checkout that holds its nearest existing directory. A relative token is held by a checkout that
+/// has it at its root, or, when it is a partial path, by a checkout that tracks a path in which the token's components
+/// appear whole. A token of one component (`src/`) is held only at a root. `tracked` holds one listing per checkout
+/// whenever the spec names a partial path.
+fn holding_checkout(
+  token: &str,
+  checkouts: &[PathBuf],
+  tracked: &[Vec<String>],
+) -> Result<Option<PathBuf>, SourceCheckError> {
   if token.starts_with('/') || token.starts_with("~/") {
     let path = PathBuf::from(paths::expanduser(token));
     if !path.is_absolute() {
@@ -186,12 +225,25 @@ fn holding_checkout(token: &str, checkouts: &[PathBuf]) -> Result<Option<(PathBu
     let location = location_dir(&path)
       .canonicalize()
       .map_err(|error| SourceCheckError::Failed(format!("resolve {}: {error}", path.display())))?;
-    return Ok(checkouts.iter().find(|root| location.starts_with(root)).map(|root| (root.clone(), path)));
+    return Ok(checkouts.iter().find(|root| location.starts_with(root)).cloned());
   }
-  Ok(checkouts.iter().find_map(|root| {
-    let path = root.join(token);
-    path.exists().then(|| (root.clone(), path))
+  let components = format!("/{}/", relative_body(token));
+  let partial = is_partial_path(token);
+  Ok(checkouts.iter().enumerate().find_map(|(index, root)| {
+    let at_root = root.join(token).exists();
+    let within = partial && tracked[index].iter().any(|file| file.contains(&components));
+    (at_root || within).then(|| root.clone())
   }))
+}
+
+/// A relative token's path without a leading `./` or a trailing `/`.
+fn relative_body(token: &str) -> &str {
+  token.trim_start_matches("./").trim_end_matches('/')
+}
+
+/// A relative token whose path has a `/` in it: a partial path, which names a tracked file by the tail of its path.
+fn is_partial_path(token: &str) -> bool {
+  !token.starts_with('/') && !token.starts_with("~/") && relative_body(token).contains('/')
 }
 
 /// The path-like tokens of the spec text: a `/`-bearing run that starts with `/`, `~/`, `.` or a name character.
@@ -209,4 +261,53 @@ fn named_path_tokens(spec: &str) -> impl Iterator<Item = &str> {
         || token.starts_with("~/")
         || token.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.')
     })
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn run_git(dir: &Path, args: &[&str]) {
+    let status = std::process::Command::new("git").args(args).current_dir(dir).status().expect("run git");
+    assert!(status.success(), "git {args:?} in {} failed", dir.display());
+  }
+
+  /// A temporary home whose workspace dir `workspace` holds the checkout `project`. The checkout tracks
+  /// `rust/tasks/src/land_queue/owner.rs` and nothing else.
+  fn home_with_checkout() -> (tempfile::TempDir, String) {
+    let home = tempfile::tempdir().expect("a temporary home");
+    let checkout = home.path().join("workspace/project");
+    let tracked = checkout.join("rust/tasks/src/land_queue/owner.rs");
+    std::fs::create_dir_all(tracked.parent().expect("a file has a parent")).expect("create the checkout");
+    std::fs::write(&tracked, "owner\n").expect("write the tracked file");
+    run_git(&checkout, &["init", "-q"]);
+    run_git(&checkout, &["add", "rust"]);
+    let workspace = home.path().join("workspace").display().to_string();
+    (home, workspace)
+  }
+
+  /// The spec form of task 6606a4ad, which names `land_queue/owner.rs`: a partial path of the tracked file.
+  #[test]
+  fn a_partial_path_of_a_tracked_file_is_refused_and_names_its_repository() {
+    let (home, workspace) = home_with_checkout();
+    let checkout = home.path().join("workspace/project").canonicalize().expect("the checkout exists");
+    let spec = "## Goal\n\nLand through `charliebot land`.\n\n## Files\n- `land_queue.rs:788-789`\n\
+      - `land_queue/owner.rs:64-67`\n";
+
+    let error = check_repo_less_implement(spec, &[workspace]).expect_err("a partial repository path is refused");
+
+    let SourceCheckError::Refused(message) = &error else { panic!("expected a refusal, got {error}") };
+    assert!(message.contains(&format!("--repo {}", checkout.display())), "{message}");
+  }
+
+  /// A host-file spec stays accepted: its absolute path lies outside every checkout, and its relative token names no
+  /// tracked path.
+  #[test]
+  fn a_host_file_spec_with_no_repository_path_is_accepted() {
+    let (home, workspace) = home_with_checkout();
+    let host_file = home.path().join("LESSONS.md");
+    let spec = format!("## Goal\n\nRead {} and write notes/today.md.\n", host_file.display());
+
+    check_repo_less_implement(&spec, &[workspace]).expect("a host-file spec passes");
+  }
 }

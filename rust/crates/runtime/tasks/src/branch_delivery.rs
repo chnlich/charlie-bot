@@ -9,19 +9,22 @@
 //! `approved_branch` is the completion side. A branch delivery completes its task only while all of these hold: the
 //! record's state is `approved-not-landed`, the task branch still points at the recorded commit, the branch delivers a
 //! commit (one past its creation point, or an inherited commit of the task branch it started from that the base does
-//! not hold), and origin's task branch holds the recorded commit after a fetch. So a completed
-//! repo implement task has either a landing verified on its base, or an approved commit verified on its published
-//! task branch. The completion evidence says which (an `approved:` ref in place of a `landed:` one), and so does the
-//! report the delegator receives (`expected_outputs::assess`). Every read is of git and of the record, so a server
-//! restart that replays the review run's end reaches the same answer.
+//! not hold), and the recorded commit is published (`approved_published`): on origin's task branch after a fetch, or on
+//! the base once a pull request merged it and GitHub deleted the task branch. The base holds it when the commit is an
+//! ancestor of the base, or a patch-equivalent of the commit or of the branch's whole change: a squash merge writes
+//! that whole change as one commit. So a completed repo implement task has either a landing verified on its base, or
+//! an approved commit published on its task branch or on its base. The completion evidence says which (an `approved:`
+//! ref in place of a `landed:` one), and so does the report the delegator receives (`expected_outputs::assess`). Every
+//! read is of git and of the record, so a server restart that replays the review run's end reaches the same answer.
 
 use std::path::Path;
 use std::time::Duration;
 
-use charliebot_core::git::remote_ref;
+use charliebot_core::git::{remote_ref, strip_remote_ref};
 use charliebot_services::RuntimeHooks;
+use charliebot_store::Store;
 use charliebot_store::layout;
-use charliebot_store::metadata::read_session_metadata;
+use charliebot_store::metadata::{SessionMetadata, read_session_metadata};
 use charliebot_store::run_records::RunRecord;
 
 use crate::delivery_mode::{self, Delivery};
@@ -30,7 +33,8 @@ use crate::land::{self, LandOptions, LandingRecord, TaskLanding};
 use crate::review_text;
 use crate::work_branch;
 
-/// The prefix of the completion evidence ref that names an approved commit on a published task branch.
+/// The prefix of the completion evidence ref that names an approved commit of a published task branch. The commit may
+/// sit on the base instead once the pull request deleted the branch.
 pub const APPROVED_REF_PREFIX: &str = "approved:";
 
 const STATUS_TIMEOUT: Duration = Duration::from_secs(30);
@@ -142,11 +146,83 @@ pub(crate) async fn approved_branch(
     return refuse(format!("branch {branch_name} moved to {tip} after the review approved {}", record.sha));
   }
   let target = remote_ref(branch_name);
-  let (published, reason) = git::git_verify_commit_landed(repo, &target, &record.sha).await;
-  if !published {
-    return refuse(format!("the approved commit {} does not verify on {target}: {reason}", record.sha));
+  let base = review_text::review_landing_target(&record.base);
+  match approved_published(repo, &target, &record.sha, &base).await {
+    Ok(None) => Ok((Some((target, record.sha, repo_path.to_string())), String::new())),
+    Ok(Some(base_commit)) => Ok((
+      Some((target, record.sha.clone(), repo_path.to_string())),
+      format!(
+        "the task branch is no longer on origin, and approved commit {} is on {base} as {base_commit}",
+        record.sha
+      ),
+    )),
+    Err(reason) => refuse(format!("the approved commit {} does not verify on {target}: {reason}", record.sha)),
   }
-  Ok((Some((target, record.sha, repo_path.to_string())), String::new()))
+}
+
+/// Whether the approved commit is published: on `branch`, origin's task branch, or else on `target`, the base as
+/// `origin/<base>`. The base holds it when a commit of the task branch past its creation point reached the base by
+/// ancestry or as a patch-equivalent commit, or when one base commit holds the whole change as a squash merge does.
+/// That is how a squash or rebase merge of a pull request lands it after GitHub deletes the task branch. Returns
+/// `None` when origin's task branch holds it, else the base commit that does.
+pub(crate) async fn approved_published(
+  repo: &Path,
+  branch: &str,
+  commit: &str,
+  target: &str,
+) -> Result<Option<String>, String> {
+  let (on_branch, branch_reason) = git::git_verify_commit_landed(repo, branch, commit).await;
+  if on_branch {
+    return Ok(None);
+  }
+  let task_branch = strip_remote_ref(branch).unwrap_or(branch);
+  let creation = git::git_branch_creation_point(repo, task_branch)
+    .await
+    .map_err(|error| format!("{branch_reason}; and the creation point of {task_branch} cannot be read: {error:#}"))?;
+  git::git_verify_branch_landed(repo, target, task_branch, commit, &creation)
+    .await
+    .map(Some)
+    .map_err(|base_reason| format!("{branch_reason}; and it is not on {target}: {base_reason}"))
+}
+
+/// The approval of the work run that a reviewed branch delivery's review run reviewed, read now from git and the record
+/// as `approved_branch` gives it. The report states it, so a restart that replays the review's end states the same one.
+pub(crate) async fn review_approval(
+  store: &Store,
+  meta: &SessionMetadata,
+  review: &RunRecord,
+) -> anyhow::Result<(Option<(String, String, String)>, String)> {
+  let Some(work_run_id) = review.review_of_run_id.as_deref() else {
+    anyhow::bail!("review run {} is not chained to a work run", review.id);
+  };
+  let runs = store.list_run_records_sync(&meta.id)?;
+  let Some(work_run) = runs.iter().find(|run| run.id == work_run_id) else {
+    anyhow::bail!("review run {} names work run {work_run_id}, which task {} does not hold", review.id, meta.id);
+  };
+  approved_branch(work_run, &store.session_dir(&meta.id)).await
+}
+
+/// Whether the commit of a completion claim is published in `repo`, judged by the task's delivery: a landing is on its
+/// base (`git_verify_commit_landed`), and an approved commit of a branch delivery is on its task branch or its base.
+pub(crate) async fn claim_published(
+  meta: &SessionMetadata,
+  record: Option<&LandingRecord>,
+  repo: &Path,
+  branch: &str,
+  commit: &str,
+) -> (bool, String) {
+  match delivery_mode::of_task(meta.task.as_ref()) {
+    Delivery::Land => git::git_verify_commit_landed(repo, branch, commit).await,
+    Delivery::Branch => {
+      let Some(record) = record else {
+        return (false, "the task has no landing record".to_string());
+      };
+      match approved_published(repo, branch, commit, &review_text::review_landing_target(&record.base)).await {
+        Ok(_) => (true, String::new()),
+        Err(reason) => (false, reason),
+      }
+    }
+  }
 }
 
 #[cfg(test)]

@@ -234,7 +234,8 @@ mod tests {
 
   /// How long a paused recycle waits for its racer. A racing append or read on a free session finishes in milliseconds,
   /// so a fixed recycle that holds the session leaves the racer blocked for the whole wait, and the result does not
-  /// depend on the wait's length. Kept under the 0.1 s unit-test gate, which judges each test alone.
+  /// depend on the wait's length. Kept under the 0.15 s unit-test gate, which judges each test
+  /// alone.
   const RACER_WINDOW: Duration = Duration::from_millis(50);
 
   /// An append that runs while a recycle has read the live log lands after the recycle, and the recycle keeps it. The

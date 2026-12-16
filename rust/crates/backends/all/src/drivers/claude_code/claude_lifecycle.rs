@@ -4,7 +4,7 @@ use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::any::Any;
 use std::collections::HashSet;
 use std::fmt::Display;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use charliebot_agents::backend_pool::BackendPool;
@@ -23,11 +23,12 @@ use serde_json::{Map, Value, json};
 
 use super::claude_accounts::ClaudeAccountState;
 use super::claude_idle_compaction::IdleCompaction;
+use super::claude_idle_startup;
 use super::claude_pool::{self, BoundPool, Exhaustion, PlaceRequest, Placement};
 use super::claude_relay::RelayWatch;
 use super::{
-  EXCLUDE_DYNAMIC_SECTIONS_FLAG, claude_account_session, claude_accounts, claude_idle_compaction, claude_metadata,
-  claude_pinned, claude_relay, login_dirs, master_cc_relay, midturn_delivery, out_of_family_served_models,
+  EXCLUDE_DYNAMIC_SECTIONS_FLAG, claude_account_session, claude_accounts, claude_metadata, claude_pinned, claude_relay,
+  login_dirs, master_cc_relay, midturn_delivery, out_of_family_served_models,
 };
 
 pub struct ClaudeCliLifecycle;
@@ -66,18 +67,18 @@ impl ClaudeCliLifecycle {
   }
 }
 
-/// The launch arguments one Claude process receives: its run kind, the manager turn's flags, and the run id. A manager
-/// turn's run id names its read-budget hook entries. A task run passes its run id through when it has one. A relayed
-/// process continues the same run.
+/// The launch arguments one Claude process receives: its run kind, the live-input flags of a gated Run, the manager
+/// turn's flags, and the run id. A manager turn's run id names its read-budget hook entries. A task run passes its run
+/// id through when it has one. A relayed process continues the same run.
 fn launch_kwargs(ctx: &LaunchContext, first_process: bool) -> anyhow::Result<Map<String, Value>> {
   let mut kwargs = Map::new();
   kwargs.insert("run_kind".to_string(), json!(ctx.run_kind));
+  midturn_delivery::insert_launch_kwargs(&mut kwargs, ctx)?;
   if ctx.kind == LaunchKind::Turn {
     kwargs.insert(
       EXTRA_FLAGS_BACKEND_KWARG.to_string(),
       Value::Array(vec![Value::String(EXCLUDE_DYNAMIC_SECTIONS_FLAG.to_string())]),
     );
-    midturn_delivery::insert_launch_kwargs(&mut kwargs, ctx)?;
     if ctx.run_kind == RunKind::ManagerTurn {
       let Some(run_id) = ctx.run_id.as_deref().filter(|value| !value.is_empty()) else {
         anyhow::bail!("manager turn Claude launch requires a CharlieBot run id for the read-budget hook");
@@ -112,11 +113,10 @@ impl BackendLifecycle for ClaudeCliLifecycle {
   fn midturn_launch_kwargs(
     &self,
     meta: &SessionMetadata,
-    turn: bool,
     run_kind: RunKind,
     run_id: Option<&str>,
   ) -> anyhow::Result<Map<String, Value>> {
-    midturn_delivery::launch_kwargs(meta, turn, run_kind, run_id)
+    midturn_delivery::launch_kwargs(meta, run_kind, run_id)
   }
 
   fn round_notices(&self, option: &BackendOption, events: &[Value]) -> Vec<Value> {
@@ -343,6 +343,23 @@ impl Default for ClaudeCodeLifecycle {
 }
 
 impl BackendLifecycle for ClaudeCodeLifecycle {
+  fn holds_native_conversation(&self, cfg: &CharlieBotConfig, native_id: &str) -> anyhow::Result<bool> {
+    // A pooled login holds the transcript a resumed session moves onto its option's login, so any login's copy keeps
+    // the conversation. Without a pool, the default login's directory holds it.
+    let accounts = claude_accounts::pool(cfg)?;
+    let dirs: Vec<PathBuf> = if accounts.is_empty() {
+      vec![login_dirs::claude_config_dir()?]
+    } else {
+      accounts.iter().map(|account| PathBuf::from(&account.config_dir)).collect()
+    };
+    for dir in dirs {
+      if !claude_accounts::transcript_matches(&dir, native_id)?.is_empty() {
+        return Ok(true);
+      }
+    }
+    Ok(false)
+  }
+
   fn place<'a>(&'a self, ctx: &'a LaunchContext) -> BoxFuture<'a, Result<Launch, LaunchRefused>> {
     Box::pin(async move {
       if ctx.kind == LaunchKind::Turn {
@@ -392,15 +409,18 @@ impl BackendLifecycle for ClaudeCodeLifecycle {
   fn midturn_launch_kwargs(
     &self,
     meta: &SessionMetadata,
-    turn: bool,
     run_kind: RunKind,
     run_id: Option<&str>,
   ) -> anyhow::Result<Map<String, Value>> {
-    midturn_delivery::launch_kwargs(meta, turn, run_kind, run_id)
+    midturn_delivery::launch_kwargs(meta, run_kind, run_id)
+  }
+
+  fn supports_idle_compaction(&self) -> bool {
+    true
   }
 
   fn arm_idle_compaction<'a>(&'a self, ctx: IdleArmContext<'a>) -> BoxFuture<'a, anyhow::Result<()>> {
-    claude_idle_compaction::arm_for_round(ctx)
+    claude_idle_startup::arm_within_cache_window(ctx)
   }
 
   fn disarm_idle_compaction(&self, session_id: &str) {

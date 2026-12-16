@@ -12,6 +12,7 @@ const http = require('node:http');
 const path = require('node:path');
 
 const {readPackageStatic, readStatic, iconTableScript} = require('./lib/static_sources');
+const {acceptChatPost, answerChatRequest, createChatStore} = require('./chat_page.fixture');
 
 const WEB_DIR = path.join(__dirname, '..');
 const SESSION_ID = 'diff-fixture-session';
@@ -28,6 +29,7 @@ const INCLUDES = {
   'js/icons.js': readStatic('icons.js'),
   'diff_page.js': readPackageStatic('features', 'diff_view', 'diff_page.js'),
   'diff_page_files.js': readPackageStatic('features', 'diff_view', 'diff_page_files.js'),
+  'js/chat/pending-send.js': readStatic('chat', 'pending-send.js'),
   'js/comment_post.js': readStatic('comment_post.js'),
   'js/release-notice.js': readStatic('release-notice.js'),
   'js/utils.js': readStatic('utils.js'),
@@ -77,21 +79,34 @@ function reply(res, status, contentType, body) {
   res.end(body);
 }
 
-function startFixture(posted) {
+// The message POST answers by postControl.mode: 'answer' replies at once, 'hold' keeps each reply in postControl.held
+// for the test to send, and 'down' drops the socket before the server reads the request. Every POST counts in
+// postControl.attempts.
+function startFixture(posted, postControl = {mode: 'answer', attempts: 0, held: []}) {
   const page = diffPageHtml();
   const diff = fileDiff();
+  const chatStore = createChatStore(SESSION_ID);
   const json = (res, value) => reply(res, 200, 'application/json; charset=utf-8', JSON.stringify(value));
   const server = http.createServer((req, res) => {
     const {pathname} = new URL(req.url, 'http://127.0.0.1');
     if (req.method === 'POST' && pathname === `/api/chat/${SESSION_ID}/message`) {
+      postControl.attempts += 1;
+      if (postControl.mode === 'down') {
+        req.socket.destroy();
+        return;
+      }
       let body = '';
       req.on('data', (chunk) => { body += chunk; });
       req.on('end', () => {
         posted.push(body);
-        json(res, {});
+        // The server holds a message it takes at once; a held answer does not hold the message back.
+        acceptChatPost(chatStore, JSON.parse(body));
+        if (postControl.mode === 'hold') postControl.held.push(() => json(res, {}));
+        else json(res, {});
       });
       return;
     }
+    if (req.method === 'GET' && answerChatRequest(req, res, chatStore)) return;
     if (req.method !== 'GET') return reply(res, 405, 'text/plain; charset=utf-8', 'method not allowed');
     if (pathname === '/diff') return reply(res, 200, 'text/html; charset=utf-8', page);
     if (pathname === '/api/git/repos') return json(res, [{path: '~/workspace/charlie-bot', label: 'charlie-bot'}]);
@@ -128,7 +143,9 @@ function startFixture(posted) {
     return reply(res, 404, 'text/plain; charset=utf-8', 'not found');
   });
   return new Promise((resolve) => {
-    server.listen(0, '127.0.0.1', () => resolve({server, base: `http://127.0.0.1:${server.address().port}`}));
+    server.listen(0, '127.0.0.1', () => resolve({
+      server, chatStore, base: `http://127.0.0.1:${server.address().port}`,
+    }));
   });
 }
 

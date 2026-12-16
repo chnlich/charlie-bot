@@ -4,7 +4,7 @@
     viewState, paintUsageOffline, cancelOlderPageRetry, stopThinking, teardownActiveSessionView,
     resumeThinkingIfMidThought, ensureActiveSessionViewPolling, scheduleLazySessionDataLoad, setActiveBackendId,
     setSwitchableBackends, updateActiveBackendBadges, renderUsageFromData, ensureSentinel,
-    setWorkerTranscriptMode, setInputAreaVisible, fillIfShort
+    setWorkerTranscriptMode, setInputAreaVisible, workerAcceptsInput, fillIfShort
   } = Sidebar.sessionViewParts;
 // ---------------------------------------------------------------------------
 // Switch phases + bootstrap cache. Five one-line phase records per switch
@@ -459,11 +459,12 @@ function renderSessionView(data, {stored = false} = {}) {
   }
 
   // A worker node renders its Run transcript through the main chat column
-  // (this file's transcript poll keeps it live) and takes no message input.
+  // (this file's transcript poll keeps it live). Its composer shows while the
+  // task is open or archived, and the poll moves it when the state changes.
   // Set the transcript mode before the streaming paint: the draft's paint
   // renders worker tool rows when the mode is on.
   setWorkerTranscriptMode(isWorker ? {sessionId: session.id} : null);
-  setInputAreaVisible(!isWorker);
+  setInputAreaVisible(!isWorker || workerAcceptsInput(data.worker_summary));
 
   // The loaded history now exists beside the composer: the moment the page's per-session state
   // reconciles (chat/input.js puts a session's pending sends back into the composer here).

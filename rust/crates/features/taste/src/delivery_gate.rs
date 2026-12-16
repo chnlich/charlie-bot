@@ -1,6 +1,7 @@
-//! The pre-delivery gate of a manager's page. A page of this session that still holds an open decision goes out only
-//! when a completed taste-match check of its lineage judged it and the page now answers that check. The gate reads one
-//! session's history and that session's files, and no other session's.
+//! The pre-delivery gate of a manager's page. A page of this session that still holds an open decision or a settled line
+//! goes out only when each of them has a usable verdict in a completed taste-match check of its lineage, the newest one
+//! per item, and the page now answers those verdicts. The gate reads one session's history and that session's files, and
+//! no other session's.
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -12,16 +13,16 @@ use charliebot_compat::file_urls;
 use charliebot_core::config::sessions_dir_in;
 use charliebot_services::taste_hooks::PageForksSource;
 use charliebot_store::Store;
-use charliebot_tasks::review::read_run_conclusion;
 
 use crate::anchor;
-use crate::check_history::{self, ChildReport, TasteCheck};
+use crate::check_history;
 use crate::citation_check;
-use crate::fork_tag::{self, Kind};
+use crate::fork_tag::Kind;
 use crate::gloss_check;
+use crate::item_verdicts::{self, ItemVerdict};
 use crate::page_rounds;
 use crate::store::{self, RowStatus, Store as TasteRows};
-use crate::verdict_report::{self, Category, Line};
+use crate::verdict_report::Category;
 
 /// The file-name prefixes of the page genres this gate judges.
 const GENRE_PREFIXES: [&str; 6] = ["plan_", "understanding_", "debug_", "waiting_", "sitrep_", "explain_"];
@@ -79,151 +80,53 @@ pub fn check_page(
   }
   let events = check_history::session_events(store, home, session_id)?;
   let checks = check_history::lineage_checks(&events, &page);
-  if let Some(check) = checks.iter().rev().find(|check| check.report.is_none() && check.covers(&open, &settled)) {
+  if let Some(check) = checks.iter().rev().find(|check| check.report.is_none() && check.lists_any(&open, &settled)) {
     return Ok(Some(refusal(&page, &format!("the taste check is still running: session {}", check.child))));
   }
-  let completed = checks.iter().rev().find_map(|check| check.completed_report().map(|report| (check, report)));
-  let Some((check, report)) = completed else {
+  if checks.iter().all(|check| check.completed_report().is_none()) {
     return Ok(Some(refusal(&page, "no completed taste-match check of this page; the taste check has not run")));
-  };
-  let indexed = match usable_verdicts(home, check, report)? {
-    Ok(indexed) => indexed,
-    Err(reason) => return Ok(Some(refusal(&page, &reason))),
-  };
-  if let Some(reason) = stays_with_user_in_settled(&indexed, check, &settled) {
+  }
+  let newest = item_verdicts::newest_verdicts(home, &checks)?;
+  if let Some(reason) = stays_with_user_in_settled(&newest.verdicts, &settled) {
     return Ok(Some(refusal(&page, &reason)));
   }
   let unchecked: Vec<&String> = open
     .iter()
-    .filter(|question| !check.checked.contains(question))
-    .chain(settled.iter().filter(|line| !check.settled.contains(line)))
+    .filter(|question| newest.find(Kind::Open, question).is_none())
+    .chain(settled.iter().filter(|line| newest.find(Kind::Settled, line).is_none()))
     .collect();
   if !unchecked.is_empty() {
     let names = unchecked.iter().map(|item| format!("\"{item}\"")).collect::<Vec<_>>().join(", ");
-    return Ok(Some(refusal(
-      &page,
-      &format!(
-        "open decision(s) or settled line(s) not in the completed taste-match check: {names}; run the taste check again"
-      ),
-    )));
-  }
-  Ok(judge(&page, &indexed, &open, &settled, check, &cited.cited, &taste))
-}
-
-/// One verdict line of a completed check's report, with the item it names: `index` is the position of the checked open
-/// decision in `checked` for an open decision, and of the checked settled line in `settled` for a settled line.
-pub(crate) struct IndexedVerdict {
-  pub kind: Kind,
-  pub index: usize,
-  pub line: Line,
-}
-
-/// The verdict lines of a completed check's report, each with the checked item it names. The inner error is the reason
-/// the report is unusable: it holds no verdict text, it fails `verdict_report::parse`, or its lines do not name every
-/// checked open decision and settled line exactly once. An I/O failure reading the report is the outer error.
-pub(crate) fn usable_verdicts(
-  home: &Path,
-  check: &TasteCheck,
-  report: &ChildReport,
-) -> anyhow::Result<Result<Vec<IndexedVerdict>, String>> {
-  let Some(text) = report_text(home, check, report)? else {
-    return Ok(Err("the completed taste-match check holds no verdict report".to_owned()));
-  };
-  let verdicts = match verdict_report::parse(&text) {
-    Ok(verdicts) => verdicts,
-    Err(reason) => return Ok(Err(format!("the taste-match report is unusable: {reason}"))),
-  };
-  match index_verdicts(verdicts, &check.checked, &check.settled) {
-    Ok(indexed) => Ok(Ok(indexed)),
-    Err(reason) => Ok(Err(format!("the taste-match report is incomplete: {reason}"))),
-  }
-}
-
-/// Maps each verdict line to its checked item, and requires each checked open decision and settled line to have one
-/// line.
-fn index_verdicts(verdicts: Vec<Line>, checked: &[String], settled: &[String]) -> Result<Vec<IndexedVerdict>, String> {
-  let mut open_counts = vec![0_usize; checked.len()];
-  let mut settled_counts = vec![0_usize; settled.len()];
-  let mut indexed = Vec::with_capacity(verdicts.len());
-  for line in verdicts {
-    let (kind, index) = verdict_index(&line, checked, settled)?;
-    match kind {
-      Kind::Open => open_counts[index] += 1,
-      Kind::Settled => settled_counts[index] += 1,
+    let mut reason = format!("open decision(s) or settled line(s) with no usable verdict: {names}");
+    if let Some(unusable) = &newest.unusable {
+      reason = format!("{reason}; {unusable}");
     }
-    indexed.push(IndexedVerdict { kind, index, line });
+    return Ok(Some(refusal(&page, &format!("{reason}; run the taste check again"))));
   }
-  for (question, count) in checked.iter().zip(open_counts) {
-    if count != 1 {
-      return Err(format!("open decision \"{question}\" has {count} verdict lines; expected one"));
-    }
-  }
-  for (text, count) in settled.iter().zip(settled_counts) {
-    if count != 1 {
-      return Err(format!("settled line \"{text}\" has {count} verdict lines; expected one"));
-    }
-  }
-  Ok(indexed)
-}
-
-/// The checked item that `line` names, by its kind and position. A claim with a fork tag names the item at that
-/// position, however the rest of the claim paraphrases it. A claim without one names the open decision whose normalized
-/// question it contains, and it must contain exactly one.
-fn verdict_index(line: &Line, checked: &[String], settled: &[String]) -> Result<(Kind, usize), String> {
-  let tags = fork_tag::tags_in(&line.claim);
-  if tags.len() > 1 {
-    return Err(format!("a verdict line names more than one fork tag: {}", line.text));
-  }
-  if let Some((kind, number)) = tags.iter().next() {
-    let (items, noun) = match kind {
-      Kind::Open => (checked, "open decision"),
-      Kind::Settled => (settled, "settled line"),
-    };
-    return number
-      .parse::<usize>()
-      .ok()
-      .filter(|position| (1..=items.len()).contains(position))
-      .map(|position| (*kind, position - 1))
-      .ok_or_else(|| {
-        format!("a verdict line names fork tag [{}{number}], which no checked {noun} has: {}", kind.letter(), line.text)
-      });
-  }
-  let claim = check_history::normalize(&line.claim);
-  let matches: Vec<usize> = checked
-    .iter()
-    .enumerate()
-    .filter(|(_, question)| claim.contains(question.as_str()))
-    .map(|(index, _)| index)
-    .collect();
-  match matches.as_slice() {
-    [index] => Ok((Kind::Open, *index)),
-    _ => Err(format!("a verdict line names {} checked open decisions: {}", matches.len(), line.text)),
-  }
+  Ok(judge(&page, &newest.verdicts, &open, &settled, &cited.cited, &taste))
 }
 
 /// The reason the verdicts hold the page back: an omission it still has, a settled decision still open, a settled line
 /// that no precedent settles, or an uncovered decision whose step the rules let the session take still open.
 fn judge(
   page: &Path,
-  verdicts: &[IndexedVerdict],
+  verdicts: &[ItemVerdict],
   open: &[String],
   settled: &[String],
-  check: &TasteCheck,
   cited: &BTreeSet<String>,
   taste: &TasteRows,
 ) -> Option<String> {
-  for IndexedVerdict { kind, index, line } in verdicts {
+  for ItemVerdict { kind, item, line, .. } in verdicts {
     if *kind == Kind::Settled {
-      let text = &check.settled[*index];
-      if line.is_mismatch() && settled.contains(text) {
+      if line.is_mismatch() && settled.contains(item) {
         return Some(refusal(
           page,
-          &format!("settled line is not settleable: \"{text}\"; move it back to the open decisions"),
+          &format!("settled line is not settleable: \"{item}\"; move it back to the open decisions"),
         ));
       }
       continue;
     }
-    let question = &check.checked[*index];
+    let question = item;
     if !open.contains(question) {
       continue;
     }
@@ -274,11 +177,11 @@ fn judge(
 
 /// The reason a decision that the check judged stays-with-user now stands in the settled block. Such a decision goes
 /// back to the open decisions, and the gate refuses the settled block without a new check.
-fn stays_with_user_in_settled(verdicts: &[IndexedVerdict], check: &TasteCheck, settled: &[String]) -> Option<String> {
+fn stays_with_user_in_settled(verdicts: &[ItemVerdict], settled: &[String]) -> Option<String> {
   verdicts
     .iter()
     .filter(|verdict| verdict.kind == Kind::Open && verdict.line.category == Category::StaysWithUser)
-    .map(|verdict| &check.checked[verdict.index])
+    .map(|verdict| &verdict.item)
     .find(|question| settled.iter().any(|line| line.contains(question.as_str())))
     .map(|question| {
       format!(
@@ -287,35 +190,23 @@ fn stays_with_user_in_settled(verdicts: &[IndexedVerdict], check: &TasteCheck, s
     })
 }
 
-/// Whether the verdicts of a completed check still hold back the page at `page` as it stands now: the gate's own
-/// judgement of them against the page's current citations, open decisions and settled lines.
-pub(crate) fn verdicts_hold_page(
+/// Whether one verdict still holds back the page at `page` as it stands now: the gate's own judgement of it against the
+/// page's current citations, open decisions and settled lines.
+pub(crate) fn holds_page(
   home: &Path,
   page: &Path,
-  check: &TasteCheck,
-  verdicts: &[IndexedVerdict],
+  verdict: &ItemVerdict,
   open: &[String],
   settled: &[String],
 ) -> anyhow::Result<bool> {
   let html = fs::read_to_string(page).with_context(|| format!("could not read {}", page.display()))?;
   let taste = store::load_store(&store::taste_dir(home))?;
   let cited = citation_check::check_html(&html, &taste)?;
+  let verdicts = std::slice::from_ref(verdict);
   Ok(
-    stays_with_user_in_settled(verdicts, check, settled).is_some()
-      || judge(page, verdicts, open, settled, check, &cited.cited, &taste).is_some(),
+    stays_with_user_in_settled(verdicts, settled).is_some()
+      || judge(page, verdicts, open, settled, &cited.cited, &taste).is_some(),
   )
-}
-
-/// The verdict text of a completed check: its summary when the summary holds a whole report, else the conclusion of
-/// the child's run. A summary the report parser rejects is judged as it stands.
-fn report_text(home: &Path, check: &TasteCheck, report: &ChildReport) -> anyhow::Result<Option<String>> {
-  if verdict_report::is_complete(&report.summary) {
-    return Ok(Some(report.summary.clone()));
-  }
-  let Some(run) = &check.run else {
-    return Ok(None);
-  };
-  read_run_conclusion(&check_history::child_run_dir(home, &check.child, run))
 }
 
 /// The page's canonical path when it is an existing HTML file of this session with a gated genre prefix; `None` for any
@@ -347,8 +238,10 @@ fn refusal(page: &Path, reason: &str) -> String {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use serde_json::Value;
+
   use crate::test_support::{
-    Home, SESSION, active_row, delegation, delegation_listing, registry, report, running_release_started_now,
+    Home, SESSION, active_row, delegation, delegation_listing, registry, report, report_at, running_release_started_now,
   };
 
   const CLEAN_OMISSION: &str =
@@ -641,11 +534,11 @@ mod tests {
       (format!("confirmed | [F1] Which store? | {UNCOVERED}"), "\"Which label?\" has 0 verdict lines"),
       (
         format!("confirmed | [F1] Which store? | {UNCOVERED}\nconfirmed | [F99] Which label? | {UNCOVERED}"),
-        "fork tag [F99]",
+        "\"Which label?\" has 0 verdict lines",
       ),
       (
         format!("confirmed | [F0] Which store? | {UNCOVERED}\nconfirmed | [F2] Which label? | {UNCOVERED}"),
-        "fork tag [F0]",
+        "\"Which store?\" has 0 verdict lines",
       ),
       (
         format!("confirmed | [F1] [F2] Which store? | {UNCOVERED}\nconfirmed | [F2] Which label? | {UNCOVERED}"),
@@ -660,6 +553,35 @@ mod tests {
 
       assert!(reason.contains("report is incomplete") && reason.contains(needle), "{needle}: {reason}");
     }
+  }
+
+  #[test]
+  fn a_verdict_for_a_settled_line_the_spec_did_not_list_is_not_judged() {
+    // As in session f656ce15: the check listed the two open decisions and no settled line, yet the report also judges a
+    // decided line as S1. The gate ignores S1, and the two listed decisions decide the page.
+    let both = ["Which store?", LABEL];
+    let settled_line = "confirmed | [S1] Which store? A | settled-by-taste; T1 | T1 answers it";
+    let home = Home::new();
+    home.rows(&[active_row("T1")]);
+    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &both);
+    let complete = format!(
+      "confirmed | [F1] Which store? | {UNCOVERED}\n\
+       confirmed | [F2] Which label? | {UNCOVERED}\n\
+       {settled_line}\n\
+       RESULT: clean"
+    );
+    home.events(SESSION, &[delegation("c1", &page, &both), report("c1", "completed", &complete)]);
+
+    assert_eq!(gate(&home, &page), None);
+
+    let missing_open = format!("confirmed | [F1] Which store? | {UNCOVERED}\n{settled_line}\nRESULT: clean");
+    home.events(SESSION, &[delegation("c1", &page, &both), report("c1", "completed", &missing_open)]);
+
+    let reason = gate(&home, &page).expect("an open decision with no verdict still refuses the page");
+    assert!(
+      reason.contains("report is incomplete") && reason.contains("\"Which label?\" has 0 verdict lines"),
+      "{reason}"
+    );
   }
 
   #[test]
@@ -923,5 +845,106 @@ mod tests {
 
     assert_eq!(gate(&home, &demo), None);
     assert_eq!(gate(&home, &glossed), None);
+  }
+
+  /// The open decisions that a new taste-match check of `page` lists when the page holds the open decisions `open`.
+  fn listed_open(home: &Home, page: &Path, open: &[&str]) -> Vec<String> {
+    let events = check_history::session_events(None, home.path(), SESSION).expect("the history reads");
+    let checks = check_history::lineage_checks(&events, page);
+    let open: Vec<String> = open.iter().map(|question| (*question).to_owned()).collect();
+    crate::check_dispatch::listed_items(home.path(), page, &checks, &open, &[]).expect("the listing reads").0
+  }
+
+  #[test]
+  fn an_edited_question_alone_is_listed_and_the_gate_passes_once_a_check_confirms_it() {
+    let home = Home::new();
+    let both = ["Which store?", "Which label?"];
+    let v1 = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &both);
+    let confirmed = format!(
+      "confirmed | [F1] Which store? | {UNCOVERED}\nconfirmed | [F2] Which label? | {UNCOVERED}\nRESULT: clean"
+    );
+    home.events(SESSION, &[delegation("c1", &v1, &both), report("c1", "completed", &confirmed)]);
+    assert_eq!(gate(&home, &v1), None);
+
+    let edited = ["Which store?", "Which label now?"];
+    let v2 = home.page(SESSION, "plan_export_v2.html", "<p>Pick, reworded.</p>", &edited);
+    assert_eq!(listed_open(&home, &v2, &edited), ["Which label now?"]);
+    let reason = gate(&home, &v2).expect("the edited question is refused until a check confirms it");
+    assert!(reason.contains("\"Which label now?\"") && !reason.contains("\"Which store?\""), "{reason}");
+
+    let confirms = format!("confirmed | [F1] Which label now? | {UNCOVERED}\nRESULT: clean");
+    home.events(
+      SESSION,
+      &[
+        delegation("c1", &v1, &both),
+        report("c1", "completed", &confirmed),
+        delegation("c2", &v2, &["Which label now?"]),
+        report("c2", "completed", &confirms),
+      ],
+    );
+    assert_eq!(gate(&home, &v2), None);
+  }
+
+  #[test]
+  fn a_mismatch_the_page_has_not_met_keeps_holding_until_a_newer_verdict_of_its_question_replaces_it() {
+    let home = Home::new();
+    home.rows(&[active_row("T1")]);
+    let both = ["Which store?", "Which label?"];
+    let v1 = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &both);
+    let mismatch = format!(
+      "mismatch | [F1] Which store? | omitted-taste; T1 | a precedent applies\n\
+       confirmed | [F2] Which label? | {UNCOVERED}\nRESULT: 1 mismatch (0 approval)"
+    );
+    let epoch = time::OffsetDateTime::UNIX_EPOCH;
+    home.events(SESSION, &[delegation("c1", &v1, &both), report_at("c1", "completed", &mismatch, epoch)]);
+    assert!(gate(&home, &v1).expect("v1 is refused").contains("omits precedent(s) T1"));
+
+    let edited = ["Which store?", "Which label now?"];
+    let v2 = home.page(SESSION, "plan_export_v2.html", "<p>Pick, reworded.</p>", &edited);
+    let later = format!("confirmed | [F1] Which label now? | {UNCOVERED}\nRESULT: clean");
+    let history = |replacement: &[Value]| {
+      let mut events = vec![
+        delegation("c1", &v1, &both),
+        report_at("c1", "completed", &mismatch, epoch),
+        delegation("c2", &v2, &["Which label now?"]),
+        report("c2", "completed", &later),
+      ];
+      events.extend_from_slice(replacement);
+      events
+    };
+    home.events(SESSION, &history(&[]));
+    assert_eq!(listed_open(&home, &v2, &edited), ["Which store?"]);
+    let reason = gate(&home, &v2).expect("the unmet mismatch still refuses");
+    assert!(reason.contains("omits precedent(s) T1") && reason.contains("\"Which store?\""), "{reason}");
+
+    let replaces = format!("confirmed | [F1] Which store? | {UNCOVERED}\nRESULT: clean");
+    let rechecked = [delegation("c3", &v2, &["Which store?"]), report("c3", "completed", &replaces)];
+    home.events(SESSION, &history(&rechecked));
+    assert_eq!(gate(&home, &v2), None);
+  }
+
+  #[test]
+  fn an_unreadable_newer_report_does_not_leave_an_older_confirmation_standing() {
+    let home = Home::new();
+    let both = ["Which store?", "Which label?"];
+    let v1 = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &both);
+    let clean = format!(
+      "confirmed | [F1] Which store? | {UNCOVERED}\nconfirmed | [F2] Which label? | {UNCOVERED}\nRESULT: clean"
+    );
+    let v2 = home.page(SESSION, "plan_export_v2.html", "<p>Pick, reworded.</p>", &both);
+    let unreadable = "Which store is the export one.\nRESULT: clean";
+    home.events(
+      SESSION,
+      &[
+        delegation("c1", &v1, &both),
+        report("c1", "completed", &clean),
+        delegation("c2", &v2, &["Which store?"]),
+        report("c2", "completed", unreadable),
+      ],
+    );
+
+    let reason = gate(&home, &v2).expect("the question the unreadable report judged is refused");
+
+    assert!(reason.contains("\"Which store?\"") && !reason.contains("\"Which label?\""), "{reason}");
   }
 }

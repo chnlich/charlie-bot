@@ -42,7 +42,7 @@
         readingAnchor: this.pinnedIntent ? null : this.captureReadingAnchor(),
       };
     },
-    // A worker's For you holds its summary card and its refused sends' rows, so a
+    // A worker's For you holds its summary card, the messages Chao sent to it and its refused sends' rows, so a
     // worker page's pagination sentinel shows at the head of Everything alone. The engine
     // keeps it across view switches: session-view.js, which knows whether
     // older messages remain, hands it over (a sentinel) and takes it back

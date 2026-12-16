@@ -12,6 +12,10 @@
 // its own CSS puts it, and its right edge clear of the rail, at each size, through resizes and the bottom strip's list.
 // The presses go through pointerClick (web/tests/lib/hit_test.js): a cover of the element refuses the press and names
 // the covering element. Below 900 px the tray is the bottom strip and its list folds, so the test opens the list first.
+// Two more checks run the same plan page under HOSTILE_PAGE_CSS, bare-element rules the layer must not follow:
+// - the trigger, the popover, a card, the tray and the shortcut buttons keep the boxes they have on the same page
+//   without those rules, and every shape of an icon is drawn with and without them;
+// - the page's own svg chart keeps the box the page gives it, with the layer and without it.
 // CHARLIEBOT_TEST_CHROME_BIN names the headless Chrome binary. CHARLIEBOT_TRAY_EDIT_SHOTS names a directory: each
 // window size saves the editing state there as editing-<width>x<height>.png.
 // ---------------------------------------------------------------------------
@@ -65,6 +69,7 @@ const EXTRA_QUESTION = `    <section class="plan-section">
         </ul>
         <p class="rec"><b>Recommendation:</b> 「first」, because the check guards the change.</p>
       </div>
+      <figure class="page-figure"><svg class="page-chart" width="300" height="120" viewBox="0 0 300 120"><rect width="300" height="120" fill="#8b949e"/></svg></figure>
     </section>
 `;
 
@@ -80,26 +85,31 @@ const BODY_PAGES = [
 ];
 
 // The server: the template with the script tags the server injects into an artifact page, the page's API and the
-// static scripts. A message post is recorded, so a test can show that it sent nothing.
-function serve(sent) {
+// static scripts. A message post is recorded, so a test can show that it sent nothing. `pageCss` goes into the page's
+// head as the page's own rules. `withLayer` false leaves out the comment layer's scripts, so a test reads the page alone.
+function serve(sent, {pageCss, withLayer}) {
   const html = fs.readFileSync(TEMPLATE_PATH, 'utf8');
   const at = html.indexOf('  </main>');
   if (at === -1) throw new Error('the template has no main element to add a question to');
-  const template = html.slice(0, at) + EXTRA_QUESTION + html.slice(at);
+  if (!html.includes('</head>')) throw new Error('the template has no head to hold the page rules');
+  const withQuestion = html.slice(0, at) + EXTRA_QUESTION + html.slice(at);
+  const template = withQuestion.replace('</head>', `<style>${pageCss}</style>\n</head>`);
   const tags = [
     `<script>window.__cbcServerSessionId=${JSON.stringify(OWNER)};</script>`,
     `<script>${iconTableScript()}</script>`,
     '<script src="/static/js/icons.js"></script>',
+    '<script src="/static/js/chat/pending-send.js"></script>',
     '<script src="/static/js/comment_post.js"></script>',
     '<script src="/static/js/reply_shortcuts.js"></script>',
     '<script src="/static/features/artifacts/fork-counts.js"></script>',
-    ...ARTIFACT_COMMENTS_PARTS.map((name) => `<script src="/static/features/artifacts/${name}"></script>`),
+    ...(withLayer ? ARTIFACT_COMMENTS_PARTS.map((name) => `<script src="/static/features/artifacts/${name}"></script>`) : []),
   ].join('\n');
   const page = template.replace('</body>', `${tags}\n</body>`);
   const pages = new Map(BODY_PAGES.map((spec) => [spec.path,
     spec.css ? page.replace('</head>', `<style>${spec.css}</style>\n</head>`) : page]));
   const statics = {
     '/static/js/icons.js': path.join(WEB_DIR, 'static', 'js', 'icons.js'),
+    '/static/js/chat/pending-send.js': path.join(WEB_DIR, 'static', 'js', 'chat', 'pending-send.js'),
     '/static/js/comment_post.js': path.join(WEB_DIR, 'static', 'js', 'comment_post.js'),
     '/static/js/reply_shortcuts.js': path.join(WEB_DIR, 'static', 'js', 'reply_shortcuts.js'),
     '/static/features/artifacts/fork-counts.js':
@@ -144,8 +154,26 @@ function serve(sent) {
   });
 }
 
-// Opens the page at a window size, in the input mode that size names: a touch window takes taps.
-async function openPage(cdp, url, size) {
+// Answers the hover query as a mouse pointer does. Headless Chrome reports no hover and cannot emulate it, and the
+// comment trigger shows only on a device that hovers.
+const HOVERING_DEVICE = `(() => {
+  const matchMedia = window.matchMedia.bind(window);
+  window.matchMedia = (query) => {
+    const list = matchMedia(query);
+    if (query !== '(hover: hover)') return list;
+    return new Proxy(list, {
+      get: (target, key) => {
+        if (key === 'matches') return true;
+        const value = target[key];
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+  };
+})()`;
+
+// Opens the page at a window size, in the input mode that size names: a touch window takes taps. The page is open
+// when `ready` holds. `hovers` gives the page a hovering pointer, as a desktop window has.
+async function openPage(cdp, url, size, ready, {hovers}) {
   const {Page} = await import('../../dev/poor-network/chrome.mjs');
   const {targetId} = await cdp.send('Target.createTarget', {url: 'about:blank'});
   const {sessionId} = await cdp.send('Target.attachToTarget', {targetId, flatten: true});
@@ -155,22 +183,27 @@ async function openPage(cdp, url, size) {
   await page.send('Emulation.setDeviceMetricsOverride',
     {width: size.width, height: size.height, deviceScaleFactor: 1, mobile: false});
   if (size.touch) await page.send('Emulation.setTouchEmulationEnabled', {enabled: true, maxTouchPoints: 1});
+  if (hovers) await page.send('Page.addScriptToEvaluateOnNewDocument', {source: HOVERING_DEVICE});
   await page.send('Page.navigate', {url});
-  await waitFor(page, PAGE_READY, 'the tray');
+  await waitFor(page, ready, 'the page to open');
   return page;
 }
 
-// Runs one check against the served plan page at a window size, then tears everything down. The check gets the list of
-// posted messages; unless `sends` names how many the check's Send posts, no message may be posted.
-async function withPlanPage(size, check, {sends = 0, pagePath = PAGE_PATH} = {}) {
+// Runs one check against the served plan page at a window size, then tears everything down, and returns the check's
+// result. The check gets the list of posted messages; unless `sends` names how many the check's Send posts, no message
+// may be posted. `pagePath` names the page; `pageCss` and `withLayer` go to serve; `hovers` goes to openPage.
+async function withPlanPage(size, check,
+  {sends = 0, pagePath = PAGE_PATH, pageCss = '', withLayer = true, hovers = false} = {}) {
   const sent = [];
-  const {server, base} = await serve(sent);
+  const {server, base} = await serve(sent, {pageCss, withLayer});
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'artifact-tray-chrome-'));
   let chrome = null;
+  let result;
   try {
     chrome = await launchChrome(profileDir, null);
-    const page = await openPage(chrome.cdp, `${base}${pagePath}`, size);
-    await check(page, sent);
+    const ready = withLayer ? PAGE_READY : CHART_READY;
+    const page = await openPage(chrome.cdp, `${base}${pagePath}`, size, ready, {hovers});
+    result = await check(page, sent);
     assert.equal(sent.length, sends, sends === 0 ? 'no step sends a comment' : 'the steps send the expected messages');
   } finally {
     if (chrome) stopChrome(chrome);
@@ -178,6 +211,7 @@ async function withPlanPage(size, check, {sends = 0, pagePath = PAGE_PATH} = {})
     server.close();
     fs.rmSync(profileDir, {recursive: true, force: true});
   }
+  return result;
 }
 
 async function waitFor(page, expression, what) {
@@ -549,4 +583,159 @@ for (const spec of BODY_PAGES) {
       }, {pagePath: spec.path});
     });
   }
+}
+
+// Bare-element rules a page may carry, one per element the spec names, none !important. Each sizes, spaces and boxes
+// its elements. The svg rule is the one that grew the trigger's icon to 640 px.
+const HOSTILE_PAGE_CSS = [
+  'svg{width:100%;min-width:640px;height:auto;display:block;margin:20px;padding:12px;border:6px solid red}',
+  'button{width:300px;height:90px;min-width:200px;padding:20px 30px;margin:14px;border:9px solid red;' +
+    'box-sizing:content-box;display:block}',
+  // The page's own divs nest, so a width or a height on them would push the page's content under the rail or over
+  // its neighbours; the minimum width and the padding and border still change every layer div's box.
+  'div{min-width:300px;padding:14px;border:5px dashed blue;box-sizing:content-box}',
+  'span{display:block;width:120px;padding:8px;margin:6px;border:3px solid green;box-sizing:content-box}',
+  'p{width:500px;max-width:200px;padding:12px;margin:20px;border:4px solid teal;box-sizing:content-box}',
+  'textarea{width:600px;height:400px;min-height:300px;padding:30px;margin:20px;border:9px double black;' +
+    'box-sizing:content-box;position:absolute}',
+  // html and body keep their boxes: the body's margins are the layer's own, and a change to them moves the rail.
+  '*:not(html):not(body){margin:7px;padding:5px;border:2px solid orange;box-sizing:content-box;position:relative}',
+].join('\n');
+
+const CHART_READY = 'document.querySelector(".page-chart") !== null';
+// The page's own chart, as its rules size it: the content width the computed style gives the chart, and the content
+// width of its figure. The page's rule makes the chart the figure's width, at least 640px.
+const CHART_SIZE = `(() => {
+  const chart = document.querySelector(".page-chart");
+  const figure = chart.parentElement;
+  return {
+    width: parseFloat(getComputedStyle(chart).width),
+    figure: parseFloat(getComputedStyle(figure).width),
+  };
+})()`;
+const chartSize = (page) => page.evaluate(CHART_SIZE);
+
+// Marks the third long body paragraph, C, which the popover check presses. False when the page has fewer than four.
+const MARK_THIRD = `(() => {
+  const paragraphs = Array.from(document.querySelectorAll('p')).filter((p) =>
+    !p.closest('.fork, .__cbc-ui') && p.textContent.trim().length > 40 && p.getClientRects().length > 0);
+  if (paragraphs.length < 4) return false;
+  paragraphs[3].setAttribute('data-test-third', '');
+  return true;
+})()`;
+
+// The boxes the comment layer draws, as the page shows them: width and height, and where each box sits. The trigger
+// sits against the block it is shown for and a card against its anchor. The popover, the tray and the shortcut buttons
+// sit in the fixed dock, so their viewport positions do not depend on the page's content.
+const readLayerBoxes = (blockSelector, anchorSelector) => {
+  const box = (el) => el.getBoundingClientRect();
+  const size = (el) => ({w: Math.round(box(el).width), h: Math.round(box(el).height)});
+  const place = (el) => ({...size(el), x: Math.round(box(el).left), y: Math.round(box(el).top)});
+  // The x of a box that follows an element is fixed in the viewport; its y is measured from that element, since the
+  // page's own content moves with its rules.
+  const followingY = (el, ref) => ({
+    ...size(el),
+    x: Math.round(box(el).left),
+    dy: Math.round(box(el).top - box(ref).top),
+  });
+  const block = document.querySelector(blockSelector);
+  const anchor = document.querySelector(anchorSelector);
+  const popover = document.querySelector('.__cbc-popover');
+  const trigger = document.querySelector('.__cbc-trigger');
+  const card = document.querySelector('.__cbc-tray-item');
+  // A card in the column follows its anchor; a card in the tray's list sits in the fixed dock.
+  const inColumn = card.closest('.__cbc-gutter') !== null;
+  return {
+    trigger: trigger ? followingY(trigger, block) : null,
+    card: inColumn ? followingY(card, anchor) : place(card),
+    tray: place(document.querySelector('.__cbc-tray')),
+    popover: popover ? place(popover) : null,
+    shortcuts: Array.from(document.querySelectorAll('.__cbc-shortcut')).map(size),
+    icons: Array.from(document.querySelectorAll('.__cbc-ui svg')).map(size),
+    // Each shape of a rendered icon. An icon inside a hidden control (display: none) has no box on any page, so it is
+    // skipped. A horizontal line has no height, so a shape counts as drawn when its box has some size.
+    shapes: Array.from(document.querySelectorAll('.__cbc-ui svg'))
+      .filter((svg) => box(svg).width > 0)
+      .flatMap((svg) => Array.from(svg.querySelectorAll('*')).map(size)),
+  };
+};
+const layerBoxesCall = (blockSelector, anchorSelector) =>
+  `(${readLayerBoxes})(${JSON.stringify(blockSelector)}, ${JSON.stringify(anchorSelector)})`;
+const TRIGGER_SHOWN = 'getComputedStyle(document.querySelector(".__cbc-trigger")).display !== "none"';
+
+// Moves the pointer over the element `selector` names, at the middle of the part the viewport shows, so the page
+// shows its trigger. A block that lies below the fold is hovered where it is visible.
+async function hoverCentre(page, selector) {
+  const {x, y} = await page.evaluate(`(() => {
+    const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
+    const top = Math.max(r.top, 0);
+    const bottom = Math.min(r.bottom, innerHeight);
+    return {x: r.left + r.width / 2, y: (top + bottom) / 2};
+  })()`);
+  await page.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x, y});
+}
+
+// Scrolls the body until the paragraph of anchor `mark` sits near the top of the viewport.
+async function scrollAnchorToTop(page, mark) {
+  await page.evaluate(`(${SCROLL_ANCHOR_TO_TOP})('${mark}', 80)`);
+  await sleep(FRAME_WAIT_MS);
+}
+
+// Adds two comments on anchors A and B, reads the boxes with the trigger shown for C (a block without a comment, so
+// the pointer's move onto it opens the trigger) and the card of A in view, then reads the popover opened on C. The
+// page's own rules may move the paragraphs, so every box is read against its anchor or against the fixed dock.
+async function layerBoxes(page, size) {
+  const touch = Boolean(size.touch);
+  const side = size.width >= RAIL_SIDE_MIN_WIDTH;
+  const anchorA = '[data-test-anchor="A"]';
+  const blockC = '[data-test-third]';
+  assert.equal(await page.evaluate(MARK_ANCHORS), true, 'the template has long body paragraphs');
+  assert.equal(await page.evaluate(MARK_THIRD), true, 'the template has a third long body paragraph');
+  // A touch window's bottom sheet covers the lower part of the viewport, so each anchor is pressed from the top band.
+  if (touch) await scrollAnchorToTop(page, 'A');
+  await addComment(page, 'A', FIRST, touch);
+  if (touch) await scrollAnchorToTop(page, 'B');
+  await addComment(page, 'B', SECOND, touch);
+  await waitForPendingCount(page, 2);
+  if (!side) await openTrayList(page, touch);
+  await page.evaluate(`(${SCROLL_ANCHOR_TO_TOP})('A', 80)`);
+  await sleep(FRAME_WAIT_MS);
+  await hoverCentre(page, blockC);
+  // A device that does not hover shows no trigger, so a touch window reads the trigger's box as it is.
+  if (!touch) await waitFor(page, TRIGGER_SHOWN, 'the trigger to show for block C');
+  const shown = await page.evaluate(layerBoxesCall(blockC, anchorA));
+  // A touch window's bottom sheet covers the lower part of the viewport, so block C is pressed from the top band.
+  if (touch) {
+    await page.evaluate('document.querySelector("[data-test-third]").scrollIntoView({block: "start"})');
+    await sleep(FRAME_WAIT_MS);
+  }
+  await pointerClick(page, blockC, {touch});
+  await waitFor(page, 'document.querySelector(".__cbc-popover") !== null', 'the popover to open');
+  const opened = await page.evaluate(layerBoxesCall(blockC, anchorA));
+  return {...shown, popover: opened.popover};
+}
+
+for (const size of WINDOW_SIZES) {
+  const label = `${size.width}x${size.height}${size.touch ? ' (touch)' : ''}`;
+  test(`bare-element page rules leave the comment layer's boxes where they are at ${label}`, async () => {
+    const hovers = !size.touch;
+    const plain = await withPlanPage(size, (page) => layerBoxes(page, size), {hovers});
+    const hostile = await withPlanPage(size, (page) => layerBoxes(page, size), {pageCss: HOSTILE_PAGE_CSS, hovers});
+    assert.deepEqual(hostile, plain, 'the boxes under the page rules match the boxes without them');
+    // Equal boxes would also hold for two blank icons, so each icon shape must be drawn on both pages.
+    for (const [name, boxes] of [['without', plain], ['under', hostile]]) {
+      assert.ok(boxes.shapes.length > 0, `the layer draws its icons ${name} the page rules`);
+      assert.ok(boxes.shapes.every((shape) => shape.w + shape.h > 0),
+        `every icon shape has a box ${name} the page rules: ${JSON.stringify(boxes.shapes)}`);
+    }
+  });
+  test(`the page's own svg chart keeps the box the page gives it, with or without the layer, at ${label}`, async () => {
+    // The layer scrolls the body in its own box, so the body's width differs with the layer; the chart's own rule is
+    // what the check reads: the chart is as wide as its figure, and never narrower than the page's 640px minimum.
+    for (const withLayer of [true, false]) {
+      const chart = await withPlanPage(size, chartSize, {pageCss: HOSTILE_PAGE_CSS, withLayer});
+      assert.equal(chart.width, Math.max(640, chart.figure),
+        `the page's rule sizes the chart with ${withLayer ? 'the layer' : 'no layer'}`);
+    }
+  });
 }

@@ -31,6 +31,10 @@ pub fn model_switch_reset_reason(native_model: &str, model: &str) -> String {
 pub const INSTRUCTIONS_RESET_REASON: &str = "this task's managed instructions or sources changed since the previous \
                                              turn, so this turn starts a fresh native conversation";
 
+/// The reset reason when the previous run's native conversation is no longer on this host (its transcript is gone).
+pub const CONVERSATION_MISSING_RESET_REASON: &str = "the previous run's native conversation is not on this host, so \
+                                                     this run starts a fresh native conversation";
+
 /// The manager note of a turn that continues its native conversation under changed managed instructions. `changed`
 /// and `removed` name the blocks (`prompts::snapshot_change`); the note names none when both are empty.
 pub fn manager_instructions_changed_note(changed: &[String], removed: &[String]) -> String {

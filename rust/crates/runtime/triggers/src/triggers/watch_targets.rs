@@ -13,21 +13,26 @@ pub(super) fn has_remote_target(targets: &[WatchTarget]) -> bool {
 
 pub(super) fn local_pid(target: &WatchTarget) -> Option<LocalPid> {
   match target {
-    WatchTarget::LocalPid { pid, exit_file, log } => {
-      Some(LocalPid { kind: LOCAL_PID_KIND.to_string(), pid: *pid, exit_file: exit_file.clone(), log: log.clone() })
-    }
+    WatchTarget::LocalPid { pid, exit_file, log, pid_start } => Some(LocalPid {
+      kind: LOCAL_PID_KIND.to_string(),
+      pid: *pid,
+      exit_file: exit_file.clone(),
+      log: log.clone(),
+      pid_start: pid_start.clone(),
+    }),
     WatchTarget::RemotePid { .. } | WatchTarget::SlurmJob { .. } => None,
   }
 }
 
 pub(super) fn remote_pid(target: &WatchTarget) -> Option<RemotePid> {
   match target {
-    WatchTarget::RemotePid { host, pid, exit_file, log } => Some(RemotePid {
+    WatchTarget::RemotePid { host, pid, exit_file, log, pid_start } => Some(RemotePid {
       kind: REMOTE_PID_KIND.to_string(),
       host: host.clone(),
       pid: *pid,
       exit_file: exit_file.clone(),
       log: log.clone(),
+      pid_start: pid_start.clone(),
     }),
     WatchTarget::LocalPid { .. } | WatchTarget::SlurmJob { .. } => None,
   }

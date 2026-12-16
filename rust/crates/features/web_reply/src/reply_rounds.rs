@@ -2,8 +2,9 @@
 //!
 //! The first read holds a reply on any finding. A first read with a finding leads to a second read,
 //! which also holds on any finding. If both reads find something, the next submission posts with
-//! their findings recorded. A read with no findings posts immediately. Count only model reads
-//! recorded for the reply. A code refusal records no model read, so it leaves the count unchanged.
+//! their findings recorded. A read with no findings posts immediately. Every submission that a wording
+//! hold refuses is recorded too, with its findings and no read, so each submission counts once. A
+//! boundary refusal (a dead link, a taste page that fails its delivery gate) records nothing.
 
 use std::sync::Arc;
 
@@ -11,13 +12,13 @@ use charliebot_core::event_types::{COLD_READ_CHECK, RUN_ID, WEB_ASK_CHECK, WEB_R
 use charliebot_services::FeatureContext;
 use charliebot_services::hooks::PageGenreFn;
 use charliebot_store::{CompactValue, StoreError};
-use charliebot_tasks::{cold_read, cold_read_answer, cold_read_shorthand};
+use charliebot_tasks::{cold_read, cold_read_advice, cold_read_answer, cold_read_shorthand};
 
 use crate::cold_read_record;
 use crate::reply_decisions;
 use crate::reply_shared::{REPLY_SHA256, WebReplyError};
 
-/// One recorded model read of a reply: the findings the read records. A code refusal records no read.
+/// One recorded submission of a reply: the findings it records. A held submission has findings and no read.
 pub(crate) struct CheckRecord {
   pub(crate) findings: Vec<String>,
 }
@@ -29,8 +30,8 @@ pub(crate) enum Round {
   Post { findings: Vec<String> },
 }
 
-/// The round of the next submission, from the reply's recorded model reads (oldest first). One read with a finding is
-/// followed by the second read; any other history posts with the findings of its reads recorded.
+/// The round of the next submission, from the reply's recorded submissions (oldest first). One submission with a finding
+/// is followed by the second read; any other history posts with the findings of its submissions recorded.
 pub(crate) fn round_of(records: &[CheckRecord]) -> Round {
   match records {
     [] => Round::Read { round: 1 },
@@ -39,7 +40,7 @@ pub(crate) fn round_of(records: &[CheckRecord]) -> Round {
   }
 }
 
-/// The findings a reply records: the union of its model reads' findings. Empty when the reply has no read.
+/// The findings a reply records: the union of its submissions' findings. Empty when the reply has no submission.
 pub(crate) fn recorded_findings(records: &[CheckRecord]) -> Vec<String> {
   let mut findings: Vec<String> = Vec::new();
   for record in records {
@@ -63,25 +64,38 @@ pub(crate) fn check_record_of(event: &CompactValue) -> CheckRecord {
   }
 }
 
-/// The findings of a model read of a reply that answers the questions `numbers` names: the codes its CODES line lists, the
-/// findings of its other questions, then each decision sentence that is judged `other` or whose link is not a decision
-/// page. Each read holds the reply on any of them, and the read records them.
-pub(crate) fn read_findings(answer: &str, numbers: &[usize], page_genre: PageGenreFn) -> anyhow::Result<Vec<String>> {
+/// The index of question (2), which lists the words the reader does not know; its findings carry the plain-words advice.
+const WORDS_INDEX: usize = 1;
+
+/// The findings of a model read of a reply that answers the questions `numbers` names: the codes its CODES line lists,
+/// other than the reader's known terms, the findings of its other questions, then each decision sentence that is judged
+/// `other` or whose link is not a decision page. Each read holds the reply on any of them, and the read records them.
+pub(crate) fn read_findings(
+  answer: &str,
+  numbers: &[usize],
+  page_genre: PageGenreFn,
+  known: &[String],
+) -> anyhow::Result<Vec<String>> {
   let readings = cold_read_answer::parse_numbered_readings(answer, numbers)?;
-  let mut findings: Vec<String> = cold_read_shorthand::codes_of(&readings[0].join("\n"))?
+  let mut findings: Vec<String> = cold_read_shorthand::unknown_codes_of(&readings[0].join("\n"), known)?
     .iter()
-    .map(|code| cold_read_shorthand::finding_of(code))
+    .map(|code| cold_read_advice::finding_of(code))
     .collect();
   // The decision question is judged by its links, so it is cleared here rather than read as a finding of its own.
   let mut other_questions = readings.clone();
   other_questions[reply_decisions::DECISION_INDEX].clear();
-  findings.extend(cold_read_answer::findings_of(&other_questions, answer)?.iter().skip(1).flatten().cloned());
+  for (index, question) in cold_read_answer::findings_of(&other_questions, answer)?.iter().enumerate().skip(1) {
+    let words = index == WORDS_INDEX;
+    findings.extend(question.iter().map(|finding| {
+      if words { cold_read_advice::with_advice(finding, cold_read_advice::PLAIN_WORDS_ADVICE) } else { finding.clone() }
+    }));
+  }
   findings.extend(reply_decisions::findings(&readings[reply_decisions::DECISION_INDEX], page_genre)?);
   Ok(findings)
 }
 
-/// The model reads recorded for this reply, oldest first: the cold-read records of this run's next reply, or of this
-/// reply text when no run id names it. A record without an answer is no model read, so it is not returned.
+/// The submissions recorded for this reply, oldest first: the cold-read records of this run's next reply, or of this
+/// reply text when no run id names it. A held submission has no answer and is returned all the same.
 pub(crate) async fn check_records(
   features: &FeatureContext,
   session_id: &str,
@@ -114,10 +128,7 @@ pub(crate) async fn check_records(
         (None, None) => event.get(REPLY_SHA256).and_then(CompactValue::as_str) == Some(&digest),
         _ => unreachable!("a reply index is present exactly when a run id is present"),
       };
-      if cold_read_record::cold_read_record_name(event) == Some(cold_read::REPLY)
-        && matches
-        && event.get("answer").and_then(CompactValue::as_str).is_some()
-      {
+      if cold_read_record::cold_read_record_name(event) == Some(cold_read::REPLY) && matches {
         records.push(check_record_of(event));
       }
     }
@@ -145,7 +156,7 @@ mod tests {
   }
 
   fn read(answer: &str) -> anyhow::Result<Vec<String>> {
-    read_findings(answer, &all_numbers(), read_page_genre_fixture)
+    read_findings(answer, &all_numbers(), read_page_genre_fixture, &[])
   }
 
   const SENTENCE_ANSWER: &str = "(1) CODES: none\n(2) none\n(3) none\n(4) none\n(5) none\n\
@@ -236,7 +247,7 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn a_code_refusal_before_the_first_read_writes_no_read() {
+  async fn a_code_refusal_before_the_first_read_is_a_recorded_submission() {
     use crate::reply::unread_reply;
     use crate::test_support::Home;
 
@@ -250,26 +261,66 @@ mod tests {
     assert_eq!(unread["code_findings"].as_array().map(Vec::len), Some(1));
     assert_eq!(unread["round"], json!(1));
 
-    // Nothing was recorded, so the fixed reply is still the first read.
+    // The refusal is the first submission, so the fixed reply is the second and is read in round two.
     let unread = unread_reply(&home.features, &sid, "已合并此改动。", Some(run_id), None)
       .await
-      .expect("the fixed reply is read in round one");
+      .expect("the fixed reply is read in round two");
     assert_eq!(unread["code_findings"], json!([]));
-    assert_eq!(unread["round"], json!(1));
+    assert_eq!(unread["round"], json!(2));
+  }
+
+  #[test]
+  fn code_refusal_keeps_known_terms_out_but_refuses_child_session_from_the_real_vocabulary() {
+    use crate::test_support::Home;
+    use charliebot_tasks::reader_vocabulary;
+    use charliebot_user_text_checks::{UserTextChecks, UserTextChecksConfig, VOCABULARY_RULE_TERM};
+
+    let home = Home::new();
+    let config = home.features.config.get().expect("the config loads");
+    let vocabulary = reader_vocabulary::load(
+      home.features.services.repo_root.path(),
+      config.ui.user_name.as_deref(),
+      &config.ui.known_terms,
+    )
+    .expect("the repository Vocabulary section loads");
+    assert!(vocabulary.agent_work_terms.iter().any(|term| term == "node"));
+    assert!(vocabulary.agent_work_terms.iter().any(|term| term == "divergence"));
+    assert!(vocabulary.agent_work_terms.iter().any(|term| term == "子会话"));
+    assert!(vocabulary.known_terms.iter().any(|term| term == "起飞"));
+
+    let checks = UserTextChecks::new(
+      config.section::<UserTextChecksConfig>(charliebot_user_text_checks::CONFIG_SECTION),
+      &config.charliebot_home,
+    )
+    .expect("the reply checks load");
+    for reply in ["The 2-node path is ready.", "KL divergence is measured.", "起飞 is familiar."] {
+      let findings = checks.check_reply(reply).expect("the code-side reply check runs");
+      assert!(findings.iter().all(|finding| finding.check != VOCABULARY_RULE_TERM), "{reply}: {findings:?}");
+    }
+
+    let findings = checks.check_reply("子会话 is the internal term.").expect("the code-side reply check runs");
+    assert_eq!(
+      findings
+        .iter()
+        .filter(|finding| finding.check == VOCABULARY_RULE_TERM)
+        .map(|finding| finding.snippet.as_str())
+        .collect::<Vec<_>>(),
+      ["子会话"]
+    );
   }
 
   #[tokio::test]
-  async fn a_reply_listing_codes_is_read_twice_and_posts_with_both_rounds_recorded() {
+  async fn a_code_refusal_counts_and_the_third_submission_posts_with_its_findings() {
     use crate::reply::{post_web_reply_with_identity, record_reply_check, unread_reply};
     use crate::test_support::Home;
 
     let home = Home::new();
     let sid = home.manager("session", None).await;
-    let run_id = "two-round-run";
+    let run_id = "code-counts-run";
     let text = "F12 已修，结果已确认。";
     let refused = "F12 已修，已合并 a6799847a。";
     let first = "F12 stands without a gloss or a readable name";
-    let second = "D4 stands without a gloss or a readable name";
+    let code = "bare commit hash a6799847a stands without a readable name";
 
     let unread = unread_reply(&home.features, &sid, text, Some(run_id), None).await.expect("round one reads");
     assert_eq!(unread["round"], json!(1));
@@ -277,32 +328,81 @@ mod tests {
       .await
       .expect("the first read is recorded");
 
-    // A code refusal writes no read, so the count stays at one and the second read still follows the first.
+    // The refused submission is the second one, so its code finding is recorded and the next submission posts.
     let unread = unread_reply(&home.features, &sid, refused, Some(run_id), None).await.expect("the code check refuses");
     assert_eq!(unread["round"], json!(2));
-    assert_eq!(unread["code_findings"].as_array().map(Vec::len), Some(1));
-    let unread = unread_reply(&home.features, &sid, text, Some(run_id), None).await.expect("round two reads");
-    assert_eq!(unread["round"], json!(2));
+    assert_eq!(unread["code_findings"], json!([code]));
 
-    record_reply_check(
-      &home.features,
-      &sid,
-      text,
-      "probe",
-      &[first.to_string(), second.to_string()],
-      Some("(1) CODES: F12, D4"),
-      Some(run_id),
-    )
-    .await
-    .expect("the second read is recorded");
     let unread = unread_reply(&home.features, &sid, text, Some(run_id), None).await.expect("the third submission");
-    assert_eq!(unread, json!({"unread": false, "remaining_findings": [first, second]}));
+    assert_eq!(unread, json!({"unread": false, "remaining_findings": [first, code]}));
 
-    post_web_reply_with_identity(&home.features, &sid, text, None, None, Some(run_id))
+    let receipt = post_web_reply_with_identity(&home.features, &sid, text, None, None, Some(run_id))
       .await
       .expect("the third submission posts");
+    assert_eq!(receipt["remaining_findings"], json!([first, code]));
     let posted = home.events(&sid).into_iter().find(|event| event["type"] == "web_reply").expect("the posted reply");
-    assert_eq!(posted["web_reply"]["findings"], json!([first, second]));
+    assert_eq!(posted["web_reply"]["findings"], json!([first, code]));
+  }
+
+  #[tokio::test]
+  async fn three_submissions_each_with_a_wording_finding_post_the_third_with_its_findings_printed() {
+    use crate::reply::{post_web_reply_with_identity, unread_reply};
+    use crate::test_support::Home;
+
+    let home = Home::new();
+    let sid = home.manager("session", None).await;
+    let run_id = "three-held-run";
+    let [first, second, third] = ["已合并 a6799847a。", "已合并 b1234567c。", "已合并 c7654321d。"];
+
+    let unread = unread_reply(&home.features, &sid, first, Some(run_id), None).await.expect("the first submission");
+    assert_eq!((unread["unread"].clone(), unread["round"].clone()), (json!(true), json!(1)));
+    assert_eq!(unread["code_findings"].as_array().map(Vec::len), Some(1));
+
+    let unread = unread_reply(&home.features, &sid, second, Some(run_id), None).await.expect("the second submission");
+    assert_eq!((unread["unread"].clone(), unread["round"].clone()), (json!(true), json!(2)));
+    assert_eq!(unread["code_findings"].as_array().map(Vec::len), Some(1));
+
+    // The third submission posts. Its own finding is recorded with the two earlier ones and printed with them.
+    let unread = unread_reply(&home.features, &sid, third, Some(run_id), None).await.expect("the third submission");
+    assert_eq!(unread["unread"], json!(false));
+    let receipt = post_web_reply_with_identity(&home.features, &sid, third, None, None, Some(run_id))
+      .await
+      .expect("the third submission posts");
+    assert_eq!(receipt["remaining_findings"].as_array().map(Vec::len), Some(3));
+    let posted = home.events(&sid).into_iter().find(|event| event["type"] == "web_reply").expect("the posted reply");
+    assert_eq!(posted["content"], json!(third));
+    assert_eq!(posted["web_reply"]["findings"].as_array().map(Vec::len), Some(3));
+  }
+
+  #[tokio::test]
+  async fn a_dead_link_is_a_boundary_refusal_at_the_third_submission_and_records_nothing() {
+    use axum::http::StatusCode;
+
+    use crate::reply::{post_web_reply_with_identity, unread_reply};
+    use crate::reply_holds::BOUNDARY_REFUSAL;
+    use crate::test_support::Home;
+
+    let home = Home::new();
+    let sid = home.manager("session", None).await;
+    let run_id = "boundary-at-count-run";
+    let port = home.features.config.get().expect("the config loads").server.port;
+    let missing = home.root().join("missing.html");
+    let dead = format!("看这里 http://localhost:{port}/absolute_filepath{}", missing.display());
+
+    unread_reply(&home.features, &sid, "已合并 a6799847a。", Some(run_id), None).await.expect("the first submission");
+    unread_reply(&home.features, &sid, "已合并 b1234567c。", Some(run_id), None).await.expect("the second submission");
+    let events_before = home.events(&sid).len();
+
+    // The two holds make the next submission the third, which posts; a dead link still refuses it, with no record.
+    let refusal = post_web_reply_with_identity(&home.features, &sid, &dead, None, None, Some(run_id))
+      .await
+      .expect_err("a dead link refuses at any count");
+    let WebReplyError::Refused { status, detail } = refusal else {
+      panic!("a dead link is a refusal, not a failure: {refusal:?}");
+    };
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(detail.starts_with(BOUNDARY_REFUSAL), "{detail}");
+    assert_eq!(home.events(&sid).len(), events_before, "the boundary refusal records nothing");
   }
 
   #[tokio::test]
@@ -389,8 +489,11 @@ mod tests {
     let ten = "(1) CODES: none\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) none\n(10) none\n(12) none";
 
     let numbers = cold_read::reply_probe_numbers(false);
-    assert!(read_findings(ten, &numbers, read_page_genre_fixture).expect("the ten questions parse").is_empty());
-    assert!(read_findings(ten, &all_numbers(), read_page_genre_fixture).is_err(), "the eleventh reading is missing");
+    assert!(read_findings(ten, &numbers, read_page_genre_fixture, &[]).expect("the ten questions parse").is_empty());
+    assert!(
+      read_findings(ten, &all_numbers(), read_page_genre_fixture, &[]).is_err(),
+      "the eleventh reading is missing"
+    );
   }
 
   #[test]

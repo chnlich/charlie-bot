@@ -5,8 +5,12 @@ rule and the pointers. The page length and folding rules live in `skills/file-se
 
 ## Vocabulary
 
-This section is the one home of the two lists that the opening and reply checks read: the agent-work terms and the terms
-the reader knows. `reader_vocabulary` loads each list from its nested names and fails when a list is missing.
+Model reads that check agent-work terms receive the full agent-work list, and unexplained-word checks use the terms
+the reader knows. `reader_vocabulary` loads both lists from this section's nested names and fails when a list is
+missing. The host config's `ui.known_terms` joins the host's project, colleague and usual names to the known terms at
+load time; an agent-work term stays an agent-work term even when the host lists it. The code-side reply refusal reads
+neither list. It refuses the fixed rule terms in `RULE_DEFINED_TERMS` (`user_text_checks`), which leave out ordinary
+English words of the agent-work list, such as node, line and divergence, and the known concept `起飞`.
 
 - Prefer commas, colons, parentheses, or restructuring over dashes in prose (code excepted), and the full form over
   contractions.
@@ -31,7 +35,8 @@ the reader knows. `reader_vocabulary` loads each list from its nested names and 
   - 变化的量, 固定的量
   - Waiting on you
 - The reader knows general engineering and ML (PyTorch, SLURM, git, GPU architecture), the public AI models and tools
-  that CharlieBot runs on, the reader's own name, and the established CharlieBot concepts:
+  that CharlieBot runs on, the reader's own name, the host's known terms from `ui.known_terms`, and the established
+  CharlieBot concepts:
   - Claude, Claude Code, Haiku
   - CharlieBot
   - manager
@@ -42,9 +47,11 @@ the reader knows. `reader_vocabulary` loads each list from its nested names and 
   - understanding page
   - plan page
 - A page marks each term it coins at its first use, in bold or code markup. Explain a concept the page coins, an opaque
-  internal codename, or a word a reader from another team would not know, in the sentence where it first appears, and
-  gloss each shorthand as the Naming section of `prompts/master.md` states. A term from the user's earlier messages takes
-  a gloss like any other term, unless the page quotes it as the user's own words.
+  internal codename, and each shorthand in the sentence where it first appears, as the Naming section of
+  `prompts/master.md` states: a bracket with its key point in plain words. An ordinary word that the reader does not know
+  is replaced with plain words, or left out; it takes no bracket. A term that the reader knows, from the list above,
+  stands without a bracket. A term from the user's earlier messages takes a gloss like any other term, unless the page
+  quotes it as the user's own words or the reader knows it from the list above.
 - A gloss lives in the sentence of the term's first occurrence, as a parenthetical or a colon clause; the gloss of a
   shorthand is the bracket that Naming states. It re-hints in half a sentence when the term recurs far away. In a page's
   opening, 「」 and “” quote marks hold the user's words, verbatim, from this session or a session the opening

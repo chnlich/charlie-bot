@@ -27,7 +27,7 @@ fn latin(text: &str) -> Vec<&str> {
 }
 
 // Tests marked #[ignore = "integration"] call `Jieba::new()` on Chinese text (~0.20 s per nextest process, over
-// the 0.1 s unit gate), so Integration runs them.
+// the 0.15 s unit gate), so Integration runs them.
 
 #[test]
 #[ignore = "integration"]

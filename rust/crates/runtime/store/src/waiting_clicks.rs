@@ -10,8 +10,11 @@ use crate::metadata::UtcDateTime;
 use crate::waiting_item_id::valid_item_id;
 use crate::{StoreError, StoreResult};
 
-/// The label of the done click. Only this click marks its item done; any other label marks the item as sent.
+/// The label of the done click. A done record is final: no later click on its item replaces it.
 const DONE_LABEL: &str = "Done";
+/// The label of the reply click. It closes its item as a done click does, and a later Explain, Rewrite, Consolidate or
+/// Update click on the item leaves it closed.
+const REPLY_LABEL: &str = "Reply";
 /// The header line of a status click message.
 const HEADER: &str = "[Status · Waiting on you]";
 /// The mark that opens an answer line below a click line.
@@ -30,9 +33,14 @@ pub struct ClickRecord {
 }
 
 impl ClickRecord {
-  /// Whether the click is a done click, the one that marks its item done.
+  /// Whether the click is a done click, whose record no later click replaces.
   pub fn is_done(&self) -> bool {
     self.label == DONE_LABEL
+  }
+
+  /// Whether the click closes its item: a done click or a reply click.
+  pub fn closes_item(&self) -> bool {
+    self.label == DONE_LABEL || self.label == REPLY_LABEL
   }
 }
 
@@ -48,11 +56,13 @@ pub(crate) fn fold_click_message(
   Ok(())
 }
 
-/// Record one click. A done record stays as it is, so a later click on its item changes nothing. Any other record
-/// gives way to the newest click on its item, and a done click replaces it.
+/// Record one click. A done record stays as it is, so a later click on its item changes nothing. A reply record stays
+/// too under a click that closes nothing, so the item stays closed. Any other record gives way to the newest click on
+/// its item.
 fn record_click(records: &mut Vec<ClickRecord>, click: ClickRecord) {
   if let Some(index) = records.iter().position(|record| record.item_id == click.item_id) {
-    if records[index].is_done() {
+    let held = &records[index];
+    if held.is_done() || (held.closes_item() && !click.closes_item()) {
       return;
     }
     records.remove(index);

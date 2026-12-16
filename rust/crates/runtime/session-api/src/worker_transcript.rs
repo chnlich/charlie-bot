@@ -29,6 +29,11 @@ use charliebot_tasks::prompts::LAUNCH_TEXT_FILENAME;
 use lru::LruCache;
 use serde_json::{Value, json};
 
+mod user_messages;
+use user_messages::UserMessages;
+#[cfg(test)]
+mod user_messages_tests;
+
 const WORKER_PROJECTION_MEMO_LIMIT: usize = 32;
 
 /// The display states whose run carries a failure cause worth showing.
@@ -79,6 +84,7 @@ pub fn load_worker_transcript(store: &Store, session_id: &str) -> StoreResult<Ar
 fn build_worker_transcript(store: &Store, session_id: &str, signature: Signature) -> StoreResult<TranscriptEntry> {
   let run_records = store.list_run_records_sync(session_id)?;
   let facts_events = store.load_all_facts_shared_sync(session_id)?;
+  let mut sent_by_user = UserMessages::from_facts(facts_events.as_slice())?;
   let node = store.node_state(session_id)?;
   let mut boot = HostBoot::default();
   let mut states = BTreeMap::new();
@@ -119,6 +125,7 @@ fn build_worker_transcript(store: &Store, session_id: &str, signature: Signature
       if launch_prompt_path.is_file() { launch_prompt_path.to_string_lossy().into_owned() } else { String::new() };
     let backend = run.backend.as_deref().unwrap_or("");
     let backend_label = run_backend_label(&cfg.backends, &session_backend, backend);
+    transcript.extend(sent_by_user.take_before(run.started_at.or(run.ended_at)));
     transcript.push(Arc::new(ChatEvent::from_value(&run_header_event(
       run,
       *state,
@@ -145,6 +152,7 @@ fn build_worker_transcript(store: &Store, session_id: &str, signature: Signature
   }
 
   let task_state = store.task_state(session_id)?;
+  transcript.extend(sent_by_user.take_before(None));
   if let Some(delivery) = delivery_event(&task_state, facts_events.as_slice(), &run_records)? {
     transcript.push(Arc::new(ChatEvent::from_value(&delivery)));
   }
@@ -649,7 +657,7 @@ mod tests {
     assert_eq!(run_backend_label(&backends, "pool-a", "single-a"), "CC · Single A");
   }
 
-  async fn worker_context(
+  pub(super) async fn worker_context(
     label: &str,
   ) -> (crate::test_support::GatedHome, Arc<charliebot_services::FeatureContext>, String) {
     let (home, handles) = feature_context();
@@ -660,7 +668,7 @@ mod tests {
     (home, features, worker.id)
   }
 
-  fn run_record(id: &str, session_id: &str, kind: RunKind, started_at: Option<UtcDateTime>) -> RunRecord {
+  pub(super) fn run_record(id: &str, session_id: &str, kind: RunKind, started_at: Option<UtcDateTime>) -> RunRecord {
     RunRecord {
       id: id.to_string(),
       session_id: session_id.to_string(),
@@ -693,13 +701,19 @@ mod tests {
     }
   }
 
-  async fn register_run(store: &Store, run: RunRecord) -> RunRecord {
+  pub(super) async fn register_run(store: &Store, run: RunRecord) -> RunRecord {
     let session_id = run.session_id.clone();
     let guard = store.control_lock().await;
     store.register_run_locked(&guard, &session_id, run, None).await.unwrap()
   }
 
-  async fn finish_run(store: &Store, session_id: &str, run_id: &str, outcome: RunOutcomeKind, ended_at: UtcDateTime) {
+  pub(super) async fn finish_run(
+    store: &Store,
+    session_id: &str,
+    run_id: &str,
+    outcome: RunOutcomeKind,
+    ended_at: UtcDateTime,
+  ) {
     let guard = store.control_lock().await;
     store
       .record_finish_locked(

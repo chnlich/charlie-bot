@@ -134,7 +134,7 @@ mod tests {
   }
 
   /// Waits out the two-second cap while a real runner runs, so it is an integration test: a unit test must finish
-  /// within 0.1 s.
+  /// within 0.15 s.
   #[tokio::test]
   #[ignore = "integration"]
   async fn a_sweep_past_its_cap_is_stopped_with_its_whole_process_group() {

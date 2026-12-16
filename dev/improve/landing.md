@@ -20,9 +20,10 @@ When a round opens a pull request whose body names pending measurements, the pul
 
 Category rule: a background job that must outlive the shell call that starts it — a side, a measurement driver, a build — starts through `$IMPROVE_KIT_DIR/dev/improve/round-job.sh <command> [args...]`.
 The entry moves itself into the round cgroup that `CHARLIEBOT_SESSION_CGROUP` names before it runs the command, so the job and every process it starts sit outside the call cgroup whose guard ends the call's processes at the call deadline.
+The command runs in a session of its own (setsid), so the process-group kill that Codex sends a shell call about 0.1 s after the call returns does not reach it.
 The round's end ends every process the round cgroup still holds, so a job started this way never outlives its round.
 An unset, empty, missing or unwritable round cgroup refuses the job by name and starts nothing: the entry never runs a job in the call cgroup.
-The entry keeps the job's pid across its exec, so the caller keeps the pid of the process it started.
+A caller that is not a process-group leader keeps the job's pid, because setsid execs in place. A caller that leads its process group gets setsid's pid, which waits for the job and returns its exit status; a signal to that pid ends only the wait and leaves the job running.
 
 Every text the round writes to GitHub — a pull-request title, body, comment, commit message or branch name — goes through `$IMPROVE_KIT_DIR/dev/improve/github-post.sh`, which checks it against the leak rules and the round's credential values before it sends anything.
 Run ids, and the other identifiers that the leak check refuses, stay out of every pull-request title, body and comment.
@@ -598,6 +599,8 @@ The freshness step has three parts:
 - Wait for the checks of the head.
   Checks that a push has not registered yet read as empty, so the round reads them again until they appear.
   A red check takes the fix steps of Step 7, and the fixed head runs the freshness step again.
+  A check that a newer head or a merge cancelled is superseded, not red: the round reads the checks of the head it
+  has now, and takes no fix step for a cancelled check of an older head.
 - With the checks green, confirm that the pull request still carries a diff against `origin/main`.
   An empty diff means that the topic already landed: close the pull request as a duplicate through the posting script,
   with the comment `improve-abandoned: <topic> — duplicate of #<N>`, naming the landed pull request.

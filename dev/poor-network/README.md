@@ -195,7 +195,7 @@ longer than a socket's setup takes, and the send floor assumes an open socket.
 
 That wait fixes the send's phase in the repetition, so a link hold would land on it in every repetition. A 1 s delay
 spike is the link's time and not the page's, so the send's click waits out a hold that covers the next second
-(`holdEndWithin` in `proxy.mjs`). 计量导航的前 30 秒不含尖峰，与场景 3 的发送「等过尖峰」是同一原则。这是测量定义改动，新旧 kit 的 chat.repeat 不能直接比。
+(`holdEndWithin` in `proxy.mjs`). 计量导航的前 30 秒不含尖峰。这是测量定义改动，新旧 kit 的 chat.repeat 不能直接比。
 
 Each scenario's median and 90th percentile go in the table, with the raw median next to them for the time metrics.
 
@@ -841,7 +841,7 @@ Each file runs in the CI job named here. A new file goes into one of these lists
 
 | Files | Runs in |
 |---|---|
-| `aa`, `before-store`, `byte-records`, `chrome`, `document-record`, `foryou-shots`, `proxy`, `reply-text`, `report`, `scenario-map`, `search`, `segments`, `turn-end-notice` (`.test.mjs`) | `ci.yml`, Test step: no browser, within the 0.1 s unit gate |
+| `aa`, `before-store`, `byte-records`, `chrome`, `document-record`, `foryou-shots`, `proxy`, `reply-text`, `report`, `scenario-map`, `search`, `segments`, `turn-end-notice` (`.test.mjs`) | `ci.yml`, Test step: no browser, within the 0.15 s unit gate |
 | `foryou`, `tabs` (`.test.mjs`) | `integration.yml`, step "Run poor-network suites without a browser": no browser, over the gate |
 | `open`, `scenarios` (`.test.mjs`) | `integration.yml`, step "Run poor-network browser suites", with `POOR_NETWORK_CHROME` set |
 | `chrome.integration`, `front.integration`, `harness-identity.integration`, `lock.integration`, `proxy.integration` (`.integration.test.mjs`) | `integration.yml`, selected by `dev/integration-paths.toml` |

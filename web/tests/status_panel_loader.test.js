@@ -80,6 +80,15 @@ test('a web session whose status has a waiting item starts the module download',
   assert.ok(!indexScriptPaths().includes('comment_post.js'), 'the chat page loads the helper only through the panel');
 });
 
+test('the chat page carries the pending-send store, so the panel download does not load it a second time', () => {
+  const rig = loadPage();
+  rig.context.openSessionStatusPanel({...manager, web_status: waitingStatus}, []);
+  assert.ok(indexScriptPaths().includes('chat/pending-send.js'), 'the page loads the store with its scripts');
+  // A second evaluation redeclares the store's const and throws, so the download must not name the store again.
+  assert.ok(!rig.downloadCalls[0].paths.includes('/static/js/chat/pending-send.js'),
+    'the panel download names only what the page does not carry');
+});
+
 test('the helper the group runs first defines the names a Status click calls', () => {
   const rig = loadPage();
   rig.context.openSessionStatusPanel({...manager, web_status: waitingStatus}, []);

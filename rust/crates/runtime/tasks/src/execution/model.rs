@@ -113,7 +113,10 @@ pub struct TaskExecutionAdapter {
 
 pub(super) struct RunContinuation {
   pub(super) previous: RunRecord,
+  /// The native conversation the run resumes, or `None` when it starts fresh.
   pub(super) native_id: Option<String>,
+  /// Why the run starts fresh, which its handoff note states. `None` exactly when `native_id` is set.
+  pub(super) reset_reason: Option<String>,
 }
 
 /// What one failed run's quota failover did.

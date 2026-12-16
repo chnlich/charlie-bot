@@ -4,6 +4,7 @@ use super::failover::*;
 use super::manager_continuation;
 use super::model::*;
 use super::process_identity;
+use super::reopen;
 use super::support::*;
 use super::wake::*;
 use crate::delivery_mode;
@@ -221,6 +222,9 @@ impl TaskExecutionAdapter {
     let history = self.features.store.load_all_facts_view_sync(session_id)?;
     let facts = self.features.store.node_state(session_id)?;
     let continuation = self.run_continuation(meta, run, option, snapshot, &facts, &facts.runs)?;
+    let reopened = run.kind == RunKind::Work && reopen::reopened_worker(&self.features, meta, &facts)?;
+    let checkout = if reopened { Some(self.reopened_checkout(cfg, meta, run).await?) } else { None };
+    let run = checkout.as_ref().map_or(run, |checkout| &checkout.run);
     let continued = continuation.as_ref().is_some_and(|continuation| continuation.native_id.is_some());
     let context = if run.kind == RunKind::Review {
       let work_run = self
@@ -259,20 +263,11 @@ impl TaskExecutionAdapter {
       self.build_work_context(cfg, meta, run, task_type, &history).await?
     };
     let mut prompt = context;
-    if let Some(continuation) = continuation.as_ref().filter(|continuation| continuation.native_id.is_none()) {
-      let previous = &continuation.previous;
-      let reason = if previous.backend.as_deref().is_some_and(|backend| backend != option.id) {
-        session_anchors::backend_switch_reset_reason(
-          previous.backend.as_deref().expect("the is_some_and check above proves a backend is recorded"),
-          &option.id,
-        )
-      } else if previous.native_session_id.is_none() {
-        "the previous run recorded no native conversation id, so this run starts a fresh native conversation"
-          .to_string()
-      } else {
-        "this task's managed instructions or sources changed since the previous run, so this run starts a fresh native conversation".to_string()
-      };
-      let handoff = crate::handoff::handoff(&self.features, meta, HandoffSource::WorkerRun { run: previous }, &reason)?;
+    let reset = continuation
+      .as_ref()
+      .and_then(|continuation| continuation.reset_reason.as_deref().map(|reason| (&continuation.previous, reason)));
+    if let Some((previous, reason)) = reset {
+      let handoff = crate::handoff::handoff(&self.features, meta, HandoffSource::WorkerRun { run: previous }, reason)?;
       prompt = format!("{}\n\n{prompt}", handoff.note);
     } else if let Some((previous, from)) = worker_failover_source(&self.features, meta, run, option)? {
       let reason = {
@@ -293,6 +288,9 @@ impl TaskExecutionAdapter {
         ),
       )?;
       prompt = format!("{}\n\n{prompt}", handoff.note);
+    }
+    if let Some(note) = checkout.as_ref().and_then(|checkout| checkout.note.as_deref()) {
+      prompt = format!("{note}\n\n{prompt}");
     }
     drop(history);
     drop(facts);
@@ -396,7 +394,25 @@ impl TaskExecutionAdapter {
         (-1, error.to_string())
       }
     };
-    let durable = self.finalize_worker_run(meta, run, option, exit_code, &error_text, ended_at).await?;
+    // The finish claims the inputs the live process delivered before the terminal fact is written, because a claim after
+    // it is refused. The Run's live-input state is released once its end is recorded, on every path.
+    let finished: anyhow::Result<_> = async {
+      let facts = self.features.store.load_all_facts(&meta.id)?;
+      let delivered = crate::midturn_delivery::delivered_input_ids(&facts, &run.id);
+      crate::midturn_delivery::claim_finish_inputs(
+        self.dispatch.as_ref(),
+        meta,
+        &run.id,
+        run.kind,
+        delivered,
+        exit_code == 0,
+      )
+      .await?;
+      self.finalize_worker_run(meta, run, option, exit_code, &error_text, ended_at).await
+    }
+    .await;
+    charliebot_services::midturn_delivery::release_run(&run.id);
+    let durable = finished?;
     let fresh = self
       .features
       .store
@@ -477,7 +493,7 @@ impl TaskExecutionAdapter {
       return Ok(());
     };
     let facts = self.features.store.node_state(&meta.id)?;
-    if !facts.task()?.close_events.is_empty() {
+    if !facts.task()?.close_events.is_empty() && !reopen::reopened_worker(&self.features, meta, &facts)? {
       return Ok(());
     }
     run.repo_path = latest.repo_path.clone();
@@ -526,9 +542,12 @@ impl TaskExecutionAdapter {
     if meta.task.as_ref().is_some_and(|task| task.task_type == Some(TaskType::ColdRead)) {
       return Ok(None);
     }
+    // A reopened worker's conversation is its last work run's, so the review run that
+    // followed that run is skipped.
+    let reopened = run.kind == RunKind::Work && !facts.task()?.close_events.is_empty();
     let mut previous = None;
     for record in self.features.store.list_run_records_sync(&meta.id)? {
-      if record.id != run.id {
+      if record.id != run.id && !(reopened && record.kind == RunKind::Review) {
         previous = Some(record);
       }
     }
@@ -543,7 +562,7 @@ impl TaskExecutionAdapter {
         return Ok(None);
       }
     } else if run.kind == RunKind::Work {
-      if !facts.task()?.close_events.is_empty() {
+      if !facts.task()?.close_events.is_empty() && !reopen::reopened_worker(&self.features, meta, facts)? {
         return Ok(None);
       }
     } else {
@@ -562,7 +581,7 @@ impl TaskExecutionAdapter {
           .ok_or_else(|| anyhow!("prompt snapshot {path} has no prompt_hash"))
       })
       .transpose()?;
-    let native_id = if native_continuation_matches(
+    let matched = native_continuation_matches(
       previous.native_session_id.as_deref(),
       prior_hash.as_deref(),
       previous.backend.as_deref(),
@@ -572,12 +591,23 @@ impl TaskExecutionAdapter {
       // A worker's instructions reach some backends through a channel that a resumed conversation does not reload
       // (Codex takes them as a `--profile`), so a changed prompt hash starts a worker's follow-up run fresh.
       false,
-    ) {
-      previous.native_session_id.clone()
-    } else {
-      None
+    );
+    let reset_reason = match previous.native_session_id.as_deref().filter(|_| matched) {
+      None => Some(unresumed_reason(&previous, option)),
+      // A reopened worker's conversation is a transcript that may have left this host, which the resume cannot read.
+      Some(id) if reopened && !self.native_conversation_held(option, id)? => {
+        Some(session_anchors::CONVERSATION_MISSING_RESET_REASON.to_string())
+      }
+      Some(_) => None,
     };
-    Ok(Some(RunContinuation { previous, native_id }))
+    let native_id = if reset_reason.is_none() { previous.native_session_id.clone() } else { None };
+    Ok(Some(RunContinuation { previous, native_id, reset_reason }))
+  }
+
+  /// Whether the backend of *option* still holds the native conversation *native_id* on this host.
+  fn native_conversation_held(&self, option: &BackendOption, native_id: &str) -> anyhow::Result<bool> {
+    let cfg = self.features.config.get()?;
+    self.features.hooks.lifecycle_for(&option.backend_type)?.holds_native_conversation(&cfg, native_id)
   }
 
   pub(super) async fn prepare_worktree(
@@ -604,9 +634,10 @@ impl TaskExecutionAdapter {
     let worktree_path = worktree_root.join(git::git_worktree_dir_name(&branch_name));
     let resolution = git::resolve_base_branch(repo_path, &base_branch, remote_tip.as_deref()).await?;
     // The record names the landing base. The start point is the requested base, which the worktree is cut from and
-    // which the returned value keeps for the worker's prompt. A task branch start lands on the default branch, which
-    // origin holds, so only another landing base is judged for publication.
-    let landing_base = work_branch::land_base(repo_path, &base_branch).await?;
+    // which the returned value keeps for the worker's prompt. A task branch start lands on its owner's base, which the
+    // owner's own preparation judged for publication, so only another landing base is judged here.
+    let landing_base =
+      work_branch::landing_base(&self.features.store, repo_path, meta.task_parent_id.as_deref(), &base_branch).await?;
     let landing_published = landing_base != base_branch || resolution.published;
     // Judged before the worktree exists: a landing base that origin lacks would fail the review's landing after the
     // whole work.
@@ -670,5 +701,21 @@ impl TaskExecutionAdapter {
       }
     }
     Ok(false)
+  }
+}
+
+/// Why a previous run's conversation does not resume, in the words the run's handoff states.
+fn unresumed_reason(previous: &RunRecord, option: &BackendOption) -> String {
+  if let Some(backend) = previous.backend.as_deref().filter(|backend| *backend != option.id) {
+    return session_anchors::backend_switch_reset_reason(backend, &option.id);
+  }
+  if let Some(model) = previous.model.as_deref().filter(|model| *model != option.model) {
+    return session_anchors::model_switch_reset_reason(model, &option.model);
+  }
+  if previous.native_session_id.is_none() {
+    "the previous run recorded no native conversation id, so this run starts a fresh native conversation".to_string()
+  } else {
+    "this task's managed instructions or sources changed since the previous run, so this run starts a fresh native conversation"
+      .to_string()
   }
 }

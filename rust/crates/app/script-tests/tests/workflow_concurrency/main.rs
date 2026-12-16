@@ -1,0 +1,376 @@
+//! The concurrency groups and job conditions of the workflows that run on pull requests, evaluated as GitHub evaluates
+//! their expressions. The runs of one pull request share a group, so a newer head cancels the runs of the older head,
+//! and the closed event of the pull request cancels the runs of its head. A push, a manual run and a scheduled run each
+//! get a group of their own and are never cancelled, and the closed event starts no job.
+
+use std::collections::BTreeMap;
+use std::fs;
+
+use charliebot_shell_harness as harness;
+use serde_yaml::Value;
+
+/// A value of a GitHub expression: null, a boolean, or text. A number is its text.
+#[derive(Clone, Debug, PartialEq)]
+enum Val {
+  Null,
+  Bool(bool),
+  Text(String),
+}
+
+impl Val {
+  fn truthy(&self) -> bool {
+    match self {
+      Val::Null => false,
+      Val::Bool(flag) => *flag,
+      Val::Text(text) => !text.is_empty(),
+    }
+  }
+
+  /// The text GitHub prints for a value: null prints nothing.
+  fn text(&self) -> String {
+    match self {
+      Val::Null => String::new(),
+      Val::Bool(flag) => flag.to_string(),
+      Val::Text(text) => text.clone(),
+    }
+  }
+
+  /// GitHub's equality: text compares without case, and values of different kinds are unequal.
+  fn equals(&self, other: &Val) -> bool {
+    match (self, other) {
+      (Val::Null, Val::Null) => true,
+      (Val::Bool(a), Val::Bool(b)) => a == b,
+      (Val::Text(a), Val::Text(b)) => a.eq_ignore_ascii_case(b),
+      _ => false,
+    }
+  }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Token {
+  Open,
+  Close,
+  Comma,
+  Not,
+  Eq,
+  Ne,
+  And,
+  Or,
+  Literal(Val),
+  Name(String),
+}
+
+fn tokenize(source: &str) -> Vec<Token> {
+  let chars: Vec<char> = source.chars().collect();
+  let mut tokens = Vec::new();
+  let mut at = 0;
+  while at < chars.len() {
+    let next = chars.get(at + 1).copied();
+    let (token, width) = match (chars[at], next) {
+      (' ' | '\t' | '\n', _) => (None, 1),
+      ('(', _) => (Some(Token::Open), 1),
+      (')', _) => (Some(Token::Close), 1),
+      (',', _) => (Some(Token::Comma), 1),
+      ('!', Some('=')) => (Some(Token::Ne), 2),
+      ('!', _) => (Some(Token::Not), 1),
+      ('=', Some('=')) => (Some(Token::Eq), 2),
+      ('&', Some('&')) => (Some(Token::And), 2),
+      ('|', Some('|')) => (Some(Token::Or), 2),
+      ('\'', _) => {
+        let close = chars[at + 1..]
+          .iter()
+          .position(|&c| c == '\'')
+          .unwrap_or_else(|| panic!("an open string literal in {source}"));
+        let text: String = chars[at + 1..at + 1 + close].iter().collect();
+        (Some(Token::Literal(Val::Text(text))), close + 2)
+      }
+      (c, _) if c.is_ascii_alphanumeric() || c == '_' => {
+        let end = chars[at..]
+          .iter()
+          .position(|c| !(c.is_ascii_alphanumeric() || matches!(*c, '_' | '-' | '.')))
+          .map_or(chars.len(), |offset| at + offset);
+        let word: String = chars[at..end].iter().collect();
+        let token = match word.as_str() {
+          "true" => Token::Literal(Val::Bool(true)),
+          "false" => Token::Literal(Val::Bool(false)),
+          "null" => Token::Literal(Val::Null),
+          _ => Token::Name(word),
+        };
+        (Some(token), end - at)
+      }
+      (c, _) => panic!("the character {c:?} is not in the expression {source}"),
+    };
+    tokens.extend(token);
+    at += width;
+  }
+  tokens
+}
+
+/// The values a context names. Every context a case uses is in this map, so an unmodelled name fails the test.
+type Context = BTreeMap<&'static str, Val>;
+
+/// The expression parser and evaluator: `!` binds tightest, then `==` and `!=`, then `&&`, then `||`. Each operator
+/// yields one of its operands, as GitHub's do.
+struct Eval<'a> {
+  tokens: Vec<Token>,
+  at: usize,
+  context: &'a Context,
+}
+
+impl Eval<'_> {
+  fn eat(&mut self, token: &Token) -> bool {
+    if self.tokens.get(self.at) == Some(token) {
+      self.at += 1;
+      true
+    } else {
+      false
+    }
+  }
+
+  fn take(&mut self) -> Token {
+    let token = self.tokens.get(self.at).cloned().expect("the expression ends early");
+    self.at += 1;
+    token
+  }
+
+  fn or(&mut self) -> Val {
+    let mut left = self.and();
+    while self.eat(&Token::Or) {
+      let right = self.and();
+      left = if left.truthy() { left } else { right };
+    }
+    left
+  }
+
+  fn and(&mut self) -> Val {
+    let mut left = self.compare();
+    while self.eat(&Token::And) {
+      let right = self.compare();
+      left = if left.truthy() { right } else { left };
+    }
+    left
+  }
+
+  fn compare(&mut self) -> Val {
+    let left = self.unary();
+    if self.eat(&Token::Eq) {
+      return Val::Bool(left.equals(&self.unary()));
+    }
+    if self.eat(&Token::Ne) {
+      return Val::Bool(!left.equals(&self.unary()));
+    }
+    left
+  }
+
+  fn unary(&mut self) -> Val {
+    if self.eat(&Token::Not) {
+      return Val::Bool(!self.unary().truthy());
+    }
+    self.primary()
+  }
+
+  fn primary(&mut self) -> Val {
+    match self.take() {
+      Token::Open => {
+        let value = self.or();
+        assert!(self.eat(&Token::Close), "a parenthesis is not closed");
+        value
+      }
+      Token::Literal(value) => value,
+      Token::Name(name) => {
+        if self.eat(&Token::Open) {
+          assert_eq!(name, "format", "only format() is evaluated");
+          let mut args = vec![self.or()];
+          while self.eat(&Token::Comma) {
+            args.push(self.or());
+          }
+          assert!(self.eat(&Token::Close), "format( is not closed");
+          Val::Text(format_text(&args))
+        } else {
+          self
+            .context
+            .get(name.as_str())
+            .cloned()
+            .unwrap_or_else(|| panic!("the context {name} is not modelled"))
+        }
+      }
+      other => panic!("unexpected {other:?} in an expression"),
+    }
+  }
+}
+
+/// `format(template, values...)`: each `{n}` of the template prints the n-th value.
+fn format_text(args: &[Val]) -> String {
+  let (template, values) = args.split_first().expect("format takes a template");
+  let mut out = template.text();
+  for (index, value) in values.iter().enumerate() {
+    out = out.replace(&format!("{{{index}}}"), &value.text());
+  }
+  out
+}
+
+/// The value of a workflow expression: the text inside `${{ }}`, or the bare expression that an `if` holds.
+fn evaluate(source: &str, context: &Context) -> Val {
+  let body = match source.trim().strip_prefix("${{") {
+    Some(rest) => {
+      rest.strip_suffix("}}").unwrap_or_else(|| panic!("{source} does not close its wrapper"))
+    }
+    None => source.trim(),
+  };
+  let mut eval = Eval { tokens: tokenize(body), at: 0, context };
+  let value = eval.or();
+  assert_eq!(eval.at, eval.tokens.len(), "the expression {body} has tokens after its end");
+  value
+}
+
+/// One run as its context names it: the event, the action, the pull request number, and the run id.
+#[derive(Clone, Copy)]
+struct Event {
+  name: &'static str,
+  action: Option<&'static str>,
+  pull_request: Option<i64>,
+  run_id: i64,
+}
+
+impl Event {
+  fn context(self, workflow: &str) -> Context {
+    let action = self.action.map_or(Val::Null, |action| Val::Text(action.to_string()));
+    let number = self.pull_request.map_or(Val::Null, |number| Val::Text(number.to_string()));
+    BTreeMap::from([
+      ("github.event_name", Val::Text(self.name.to_string())),
+      ("github.event.action", action),
+      ("github.event.pull_request.number", number),
+      ("github.run_id", Val::Text(self.run_id.to_string())),
+      ("github.workflow", Val::Text(workflow.to_string())),
+    ])
+  }
+
+  fn pull_request(action: &'static str, number: i64, run_id: i64) -> Self {
+    Event { name: "pull_request", action: Some(action), pull_request: Some(number), run_id }
+  }
+
+  fn plain(name: &'static str, run_id: i64) -> Self {
+    Event { name, action: None, pull_request: None, run_id }
+  }
+}
+
+fn runs_on_pull_request(doc: &Value) -> bool {
+  match &doc["on"] {
+    Value::Mapping(events) => events.keys().any(|key| key.as_str() == Some("pull_request")),
+    Value::String(event) => event == "pull_request",
+    Value::Sequence(events) => events.iter().any(|event| event.as_str() == Some("pull_request")),
+    _ => false,
+  }
+}
+
+/// The workflow files under `.github/workflows` that declare a pull_request trigger, with their parsed text. The
+/// directory must hold one, so a parse that finds no trigger fails here rather than passing with nothing checked.
+fn pull_request_workflows() -> Vec<(String, Value)> {
+  let dir = harness::repo_root().join(".github/workflows");
+  let mut found = Vec::new();
+  for entry in fs::read_dir(&dir).unwrap_or_else(|error| panic!("read {}: {error}", dir.display()))
+  {
+    let path = entry.expect("a workflow entry reads").path();
+    let text =
+      fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    let doc: Value = serde_yaml::from_str(&text)
+      .unwrap_or_else(|error| panic!("{} parses: {error}", path.display()));
+    if runs_on_pull_request(&doc) {
+      found.push((path.display().to_string(), doc));
+    }
+  }
+  found.sort_by(|a, b| a.0.cmp(&b.0));
+  assert!(!found.is_empty(), "no workflow under {} declares a pull_request trigger", dir.display());
+  found
+}
+
+fn name_of(path: &str, doc: &Value) -> String {
+  doc["name"].as_str().unwrap_or_else(|| panic!("{path} has no workflow name")).to_string()
+}
+
+/// The runs of one pull request share a group, and the closed event joins it. A push, a manual run, a scheduled run and
+/// an `edited` run each get a group of their own, and only the pull request's own events cancel.
+#[test]
+fn the_runs_of_a_pull_request_share_a_group_and_every_other_run_stands_alone() {
+  for (path, doc) in pull_request_workflows() {
+    let workflow = name_of(&path, &doc);
+    let group = doc["concurrency"]["group"]
+      .as_str()
+      .unwrap_or_else(|| panic!("{path} declares no concurrency group"));
+    let cancel = doc["concurrency"]["cancel-in-progress"]
+      .as_str()
+      .unwrap_or_else(|| panic!("{path} declares no cancel-in-progress"));
+    let group_of = |event: Event| evaluate(group, &event.context(&workflow)).text();
+    let cancels = |event: Event| evaluate(cancel, &event.context(&workflow)).truthy();
+
+    let head = Event::pull_request("synchronize", 42, 1);
+    let merged = Event::pull_request("closed", 42, 2);
+    let edited = Event::pull_request("edited", 42, 3);
+    let other_pull_request = Event::pull_request("synchronize", 43, 4);
+    let push = Event::plain("push", 100);
+    let next_push = Event::plain("push", 101);
+    let manual = Event::plain("workflow_dispatch", 102);
+    let scheduled = Event::plain("schedule", 103);
+
+    assert_eq!(group_of(head), group_of(merged), "{path}: the closed event joins the head's group");
+    assert_ne!(
+      group_of(head),
+      group_of(other_pull_request),
+      "{path}: another pull request has its own group"
+    );
+    assert_ne!(
+      group_of(head),
+      group_of(edited),
+      "{path}: an edit of the body joins no head's group"
+    );
+    assert_ne!(group_of(head), group_of(push), "{path}: a push never joins a pull request's group");
+    assert_ne!(group_of(push), group_of(next_push), "{path}: each push run has its own group");
+    assert_ne!(group_of(manual), group_of(push), "{path}: a manual run has its own group");
+    assert_ne!(group_of(scheduled), group_of(push), "{path}: a scheduled run has its own group");
+
+    assert!(cancels(head), "{path}: a newer head cancels the older head's runs");
+    assert!(cancels(merged), "{path}: the closed event cancels the head's runs");
+    assert!(!cancels(edited), "{path}: an edit of the body cancels nothing");
+    assert!(!cancels(push), "{path}: a push to main is never cancelled");
+    assert!(!cancels(next_push), "{path}: a later push does not cancel an earlier one");
+    assert!(!cancels(manual), "{path}: a manual run is never cancelled");
+    assert!(!cancels(scheduled), "{path}: a scheduled run is never cancelled");
+  }
+}
+
+/// The closed event starts no job of a pull request workflow: each job's `if` skips it, and a skipped job is green. Every
+/// other event starts each job.
+#[test]
+fn a_closed_pull_request_starts_no_job_and_every_other_event_starts_each_job() {
+  for (path, doc) in pull_request_workflows() {
+    let workflow = name_of(&path, &doc);
+    let jobs = doc["jobs"].as_mapping().unwrap_or_else(|| panic!("{path} declares no jobs"));
+    for (key, job) in jobs {
+      let key = key.as_str().expect("a job key is text");
+      let condition =
+        job["if"].as_str().unwrap_or_else(|| panic!("{path} job {key} has no if condition"));
+      let runs = |event: Event| evaluate(condition, &event.context(&workflow)).truthy();
+      assert!(
+        !runs(Event::pull_request("closed", 42, 1)),
+        "{path} job {key} runs on the closed event"
+      );
+      assert!(runs(Event::pull_request("synchronize", 42, 2)), "{path} job {key} skips a head");
+      assert!(runs(Event::plain("push", 100)), "{path} job {key} skips a push to main");
+      assert!(runs(Event::plain("workflow_dispatch", 101)), "{path} job {key} skips a manual run");
+    }
+  }
+}
+
+/// The closed event triggers each pull request workflow, so a merge or a close cancels the head's runs at all.
+#[test]
+fn every_pull_request_workflow_declares_the_closed_event() {
+  for (path, doc) in pull_request_workflows() {
+    let types = doc["on"]["pull_request"]["types"].as_sequence().unwrap_or_else(|| {
+      panic!("{path} lists no pull_request types, so its defaults omit the closed event")
+    });
+    assert!(
+      types.iter().any(|event| event.as_str() == Some("closed")),
+      "{path} lacks the closed type"
+    );
+  }
+}

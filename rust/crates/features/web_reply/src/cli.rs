@@ -26,7 +26,9 @@ use charliebot_core::event_types;
 use charliebot_core::str_methods::splitlines;
 use charliebot_core::text_repr;
 use charliebot_tasks::cold_read_probe::{block_on, read_probe, read_until_answer};
-use charliebot_tasks::{cold_read, cold_read_boundaries, cold_read_optional, cold_read_shorthand};
+use charliebot_tasks::{
+  cold_read, cold_read_advice, cold_read_boundaries, cold_read_optional, cold_read_shorthand, reader_vocabulary,
+};
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
 
@@ -165,14 +167,23 @@ fn reply(args: &ReplyArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
       for finding in &findings {
         println!("FAIL: {finding}");
       }
-      println!("Nothing was posted.");
-      println!("{}", cold_read_shorthand::HINT);
+      println!("Wording hold: nothing was posted.");
+      if let Some(hint) = cold_read_advice::gloss_hint(&findings) {
+        println!("{hint}");
+      }
       std::process::exit(3);
     }
   }
 
   let request = ReplyRequest { session_id: &session_id, text: &text, keep_language: args.keep_language.as_deref() };
   let readback: Value = client::post_typed(REPLY_PATH, &request, None, &[])?;
+  let remaining = readback.get("remaining_findings").and_then(Value::as_array).cloned().unwrap_or_default();
+  for finding in &remaining {
+    println!("FINDING: {}", text_repr::value_str(finding));
+  }
+  if !remaining.is_empty() {
+    println!("Posted with the findings above recorded.");
+  }
   print!("{}", json_out::render(&readback, None));
   Ok(())
 }
@@ -258,6 +269,9 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
       .prompt_pair(&host.repo_root)
       .map_err(anyhow_exit)?;
     let boundaries = cold_read_boundaries::action_boundaries_block(&host.repo_root).map_err(anyhow_exit)?;
+    let vocabulary =
+      reader_vocabulary::load(&host.repo_root, host.cfg.ui.user_name.as_deref(), &host.cfg.ui.known_terms)
+        .map_err(anyhow_exit)?;
     for item in unread {
       let link = item.get("link").and_then(Value::as_str);
       let linked_page = match file_urls::host_file(link).map_err(CliExit::error)? {
@@ -265,10 +279,19 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
         Some(path) => Some(files::read_text_mode(&path)?),
       };
       let rule = cold_read_shorthand::item_rule(host, item).map_err(anyhow_exit)?;
-      let probe_prompt = cold_read::ask_probe_input(item, linked_page.as_deref(), &rule, &boundaries, &questions)
-        .map_err(anyhow_exit)?;
-      let probe = read_probe(host, &probe_prompt, &system_prompt, |answer| ask_rounds::holds(item, answer))
-        .map_err(anyhow_exit)?;
+      let probe_prompt = cold_read::ask_probe_input(
+        item,
+        linked_page.as_deref(),
+        &vocabulary.opening_block,
+        &rule,
+        &boundaries,
+        &questions,
+      )
+      .map_err(anyhow_exit)?;
+      let probe = read_probe(host, &probe_prompt, &system_prompt, |answer| {
+        ask_rounds::holds(item, answer, &vocabulary.known_terms)
+      })
+      .map_err(anyhow_exit)?;
       let Some(backend) = probe.backend_id else {
         for (backend, error) in &probe.attempts {
           eprintln!("attempt {backend} failed: {error}");
@@ -279,7 +302,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
         std::process::exit(1);
       };
       let answer = probe.answer.expect("a successful ask probe has the answering backend's response");
-      ask_holds.extend(ask_rounds::holds(item, &answer).map_err(anyhow_exit)?);
+      ask_holds.extend(ask_rounds::holds(item, &answer, &vocabulary.known_terms).map_err(anyhow_exit)?);
       let check = ColdReadCheck {
         session_id: &session_id,
         name: cold_read::ASK,
@@ -391,7 +414,9 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
     return Ok(());
   }
   println!("Nothing was stored.");
-  println!("{}", cold_read_shorthand::HINT);
+  if let Some(hint) = status_holds::gloss_hint(&now_reading.findings, &ask_holds) {
+    println!("{hint}");
+  }
   std::process::exit(3);
 }
 
@@ -443,7 +468,6 @@ fn gate_taste_delivery(
   )? {
     println!("{reason}");
     println!("Nothing was stored.");
-    println!("{}", cold_read_shorthand::HINT);
     std::process::exit(3);
   }
   Ok(())
@@ -473,7 +497,6 @@ fn gate_fork_assertions(host: &CliHost, unread: &[Value]) -> Result<(), CliExit>
       println!("FAIL {name}: {detail}");
     }
     println!("Nothing was stored.");
-    println!("{}", cold_read_shorthand::HINT);
     std::process::exit(3);
   }
   Ok(())
@@ -498,7 +521,7 @@ fn gate_optional_items(host: &CliHost, unread: &[Value]) -> Result<(), CliExit> 
       std::process::exit(1);
     };
     for phrase in cold_read_optional::findings(&answer).map_err(anyhow_exit)? {
-      findings.push(format!("FAIL Waiting on you ({text}): {phrase}"));
+      findings.push(cold_read_optional::finding_line(&text, &phrase));
     }
   }
   if findings.is_empty() {
@@ -508,7 +531,6 @@ fn gate_optional_items(host: &CliHost, unread: &[Value]) -> Result<(), CliExit> 
     println!("{finding}");
   }
   println!("Nothing was stored.");
-  println!("{}", cold_read_shorthand::HINT);
   std::process::exit(3);
 }
 
@@ -747,8 +769,8 @@ mod tests {
       unreachable!("the web reply test stub judges no artifact page's precedent ids")
     }
 
-    fn check_shorthand_texts(&self, _texts: &[&str], _home: &Path) -> anyhow::Result<Option<String>> {
-      Ok(None)
+    fn check_shorthand_texts(&self, _texts: &[&str], _home: &Path) -> anyhow::Result<Vec<String>> {
+      Ok(Vec::new())
     }
 
     fn check_shorthand_page(&self, _page: &Path, _home: &Path) -> anyhow::Result<Option<String>> {

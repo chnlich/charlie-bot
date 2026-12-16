@@ -15,6 +15,9 @@ The cancel route answers an agent run token only for the triggers of the session
 - `charliebot_tasks::completion::PendingTriggerCancel`, implemented by `TriggerManager` and registered in startup state
   by `trigger_step`; a worker's session cancel cancels the worker's pending triggers through it
 
+A cancel of a `--cmd` trigger also ends its wrapper's process group, after the wrapper's PID, start tick and exit-file
+marker check (`triggers/launch_end.rs`). A `--watch` target is never ended by a cancel.
+
 `TriggerManager::list_triggers` has the public signature
 `pub async fn list_triggers(&self, session_id: &str) -> anyhow::Result<Vec<charliebot_store::trigger_files::PendingTrigger>>`.
 

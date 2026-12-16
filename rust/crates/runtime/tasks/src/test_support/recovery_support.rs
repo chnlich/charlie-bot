@@ -383,6 +383,8 @@ fn registry(extra: Option<PackageRegistration>) -> anyhow::Result<RuntimeHooks> 
   registry.add_page_package("features.model_pool")?;
   // The worker's turn-end outputs check, which the tasks package registers at startup.
   crate::expected_outputs_turn::register(&mut registry)?;
+  // The manager's memo-size check, which the tasks package registers at startup.
+  crate::memo_size::register(&mut registry)?;
   // The taste hooks that a status set reads through its gloss gate, which the server registers at startup.
   super::passing_taste::register(&mut registry)?;
   registry.add_page_package("tests.taste")?;
@@ -503,7 +505,7 @@ fn config(home: &Path, options: Vec<BackendOption>, pool: Vec<String>, min_free_
       scratch_dir: home.join("scripts").display().to_string(),
     },
     backends: BackendsConfig { routing: None, options, pools, calls },
-    ui: UiConfig { home_services: Vec::new(), user_name: None },
+    ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },
     telegram: TelegramConfig { chat_id: None },
     remote_run: charliebot_core::config::RemoteRunConfig::default(),
     github: Default::default(),

@@ -163,7 +163,8 @@ pub fn read_probe<T>(
 /// The probe input of a draft card: the text, the READER VOCABULARY block, the SHORTHAND RULE block, then `questions`.
 pub fn text_probe_prompt(host: &CliHost, text: &str, questions: &str) -> anyhow::Result<String> {
   let rule = cold_read_shorthand::text_rule(host, text)?;
-  let vocabulary = reader_vocabulary::load(&host.repo_root, host.cfg.ui.user_name.as_deref())?;
+  let vocabulary =
+    reader_vocabulary::load(&host.repo_root, host.cfg.ui.user_name.as_deref(), &host.cfg.ui.known_terms)?;
   Ok(cold_read::draft_probe_input(text, &vocabulary.block, &rule, questions))
 }
 

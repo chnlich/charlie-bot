@@ -450,6 +450,7 @@ mod tests {
       json!({
         "home_services": [{ "name": "Svc", "description": "Desc", "url": "https://synthetic.example" }],
         "user_name": null,
+        "known_terms": [],
       })
     );
   }

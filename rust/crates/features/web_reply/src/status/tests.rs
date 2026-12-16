@@ -857,8 +857,9 @@ async fn dead_links_in_every_status_field_refuse_before_any_cold_read_or_write()
       let local_link = format!("[the page]({local_target})");
       let local_correct = format!("{}{}", file_urls::FILE_SERVER_MOUNT, session_dir.join(local_target).display());
       let local_detail = format!(
-        "Dead file links; nothing was recorded.\n- {local_target}: a local path opens nothing on the web page. \
-         Correct link: {local_correct}"
+        "{}Dead file links; nothing was recorded.\n- {local_target}: a local path opens nothing on the web page. \
+         Correct link: {local_correct}",
+        crate::reply_holds::BOUNDARY_REFUSAL
       );
       let mut item = json!({
         "text": "Decide",

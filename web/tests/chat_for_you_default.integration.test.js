@@ -306,6 +306,49 @@ test('a worker page shows no sentinel in For you, and none in Everything once a 
   assert.equal(found(), null, 'the reset loaded the full history, so Everything has no sentinel');
 });
 
+function workerPayload(taskState) {
+  const data = sessionPayload({profile: 'worker'});
+  data.worker_summary = {task_state: taskState, runs: [], closing: {}};
+  return data;
+}
+
+test('a worker page shows the composer while its task is open or archived, and none once it is finished', () => {
+  for (const taskState of ['open', 'archived', 'completed', 'cancelled']) {
+    const rig = pageRig();
+    rig.context.renderSessionView(workerPayload(taskState));
+    const hidden = !['open', 'archived'].includes(taskState);
+    assert.equal(el(rig, 'input-area').classList.contains('hidden'), hidden, `the composer for a ${taskState} worker`);
+  }
+});
+
+test('a worker page moves its composer when the transcript poll reports a new task state', async () => {
+  const rig = pageRig();
+  let poll = null;
+  rig.context.setInterval = (fn) => {
+    poll = fn;
+    return 0;
+  };
+  rig.context.renderSessionView(workerPayload('open'));
+  const composer = () => el(rig, 'input-area').classList.contains('hidden');
+  assert.equal(composer(), false, 'an open worker shows the composer');
+
+  for (const [taskState, hidden] of [['completed', true], ['archived', false]]) {
+    const messages = fixtureMessages();
+    rig.context.fetch = async () => ({
+      ok: true,
+      json: async () => ({
+        reset: true,
+        messages,
+        total: messages.length,
+        revision: `r-${taskState}`,
+        summary: {task_state: taskState, runs: [], closing: {}},
+      }),
+    });
+    await poll({force: true});
+    assert.equal(composer(), hidden, `the composer after the poll reports ${taskState}`);
+  }
+});
+
 test('a second open of a For you session keeps the stream element on the page', () => {
   const rig = pageRig();
   openedView(rig, {});

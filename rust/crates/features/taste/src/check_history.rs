@@ -50,9 +50,10 @@ impl TasteCheck {
       && settled.iter().all(|line| self.settled.contains(line))
   }
 
-  /// Whether the check is still running or has completed. A failed check is not reusable.
-  pub fn reusable(&self) -> bool {
-    self.report.as_ref().is_none_or(|report| report.outcome == COMPLETED)
+  /// Whether the check's spec lists any of the open forks `open` or any settled line `settled`.
+  pub fn lists_any(&self, open: &[String], settled: &[String]) -> bool {
+    open.iter().any(|question| self.checked.contains(question))
+      || settled.iter().any(|line| self.settled.contains(line))
   }
 
   /// The check's report when the child completed it.
@@ -295,12 +296,17 @@ mod tests {
   }
 
   #[test]
-  fn a_failed_check_is_not_reusable_and_a_running_one_is() {
+  fn a_failed_check_has_no_completed_report() {
     let failed = vec![delegation("c1", PAGE, &["Q"]), report("c1", "failed", "")];
-    let check = &lineage_checks(&failed, Path::new(PAGE))[0];
-    assert!(!check.reusable());
-    let running = vec![delegation("c2", PAGE, &["Q"])];
-    assert!(lineage_checks(&running, Path::new(PAGE))[0].reusable());
+    assert!(lineage_checks(&failed, Path::new(PAGE))[0].completed_report().is_none());
+  }
+
+  #[test]
+  fn a_check_lists_only_the_items_its_spec_names() {
+    let running = vec![delegation("c2", PAGE, &["Q", "R"])];
+    let check = &lineage_checks(&running, Path::new(PAGE))[0];
+    assert!(check.lists_any(&["Q".to_owned()], &[]));
+    assert!(!check.lists_any(&["S".to_owned()], &["T".to_owned()]));
   }
 
   #[test]

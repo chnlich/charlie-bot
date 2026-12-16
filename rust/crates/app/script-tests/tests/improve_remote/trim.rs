@@ -1,6 +1,6 @@
 //! The round-start cache trim of dev/improve/target-cache.sh, which remote-runner.sh runs in a round's scope before the
-//! round's agent: the pinned target cache's cap, the free-space floor, and the idle caches of the other directions that
-//! the floor step may remove.
+//! round's agent: the build directories of the round's own clone, which the trim removes first, the pinned target
+//! cache's cap, the free-space floor, and the idle caches of the other directions that the floor step may remove.
 
 use super::*;
 
@@ -598,4 +598,109 @@ fn the_agent_reachable_round_cargo_never_trims_the_target() {
     "a round-cargo call removed the cache"
   );
   assert!(cargo_log.is_file(), "the build did not run cargo");
+}
+
+/// The round's own clone at `improve/<direction>/charlie-bot` under the remote home, which the scope's trim reads.
+fn round_clone(world: &World, direction: &str) -> PathBuf {
+  world.remote_home.join("improve").join(direction).join("charlie-bot")
+}
+
+/// Writes the build directories of a round's clone, `rust/target` and `web/target` with one file each, and an untracked
+/// file beside the clone's source. Returns the two build directories.
+fn write_round_build_dirs(clone: &Path) -> (PathBuf, PathBuf) {
+  let rust_target = clone.join("rust/target");
+  let web_target = clone.join("web/target");
+  fs::create_dir_all(rust_target.join("debug/deps")).expect("the clone's rust target");
+  fs::create_dir_all(web_target.join("node-test")).expect("the clone's web target");
+  fs::write(rust_target.join("debug/deps/libround.rlib"), "round").expect("the rust product");
+  fs::write(web_target.join("node-test/junit.xml"), "round").expect("the web report");
+  fs::write(clone.join("rust/untracked-note.txt"), "untracked").expect("the untracked file");
+  (rust_target, web_target)
+}
+
+/// The trim removes the round's clone build directories before it reads the free space, and keeps the clone's source,
+/// its untracked file and its git data, and another direction's clone.
+#[test]
+#[ignore = "integration"]
+fn a_round_removes_its_clones_build_directories_before_the_cache_trim_reads_the_free_space() {
+  let world = World::new_with_direction(TRIM_DIRECTION);
+  let clone = round_clone(&world, TRIM_DIRECTION);
+  let (rust_target, web_target) = write_round_build_dirs(&clone);
+  let neighbor_clone = world.other_direction_clone(NEIGHBOR_DIRECTION);
+  let neighbor_target = neighbor_clone.join("rust/target");
+  fs::create_dir_all(&neighbor_target).expect("the neighbour's rust target");
+  fs::write(neighbor_target.join("kept.rlib"), "neighbour").expect("the neighbour's product");
+  write_target_cache(&world, TRIM_DIRECTION);
+  let floor = trim_floor_mib();
+  let above = floor + floor / 4;
+  let run = run_trim_with(
+    &world,
+    "20261215T120000Z-1-501",
+    &[("FAKE_DU_BY_NAME", "target=1500".to_string()), ("FAKE_DF_MIB", above.to_string())],
+  );
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(!rust_target.exists(), "{}", run.describe());
+  assert!(!web_target.exists(), "{}", run.describe());
+  let log = stderr(&run);
+  let rust_line = format!("round build directory: removed {} size=1500MiB", rust_target.display());
+  let web_line = format!("round build directory: removed {} size=1500MiB", web_target.display());
+  let read = log.find("free space before the trim").expect("the trim logs the free space");
+  assert!(
+    log.find(&rust_line).is_some_and(|at| at < read)
+      && log.find(&web_line).is_some_and(|at| at < read),
+    "the build directories were not removed before the free space was read:\n{log}"
+  );
+  assert!(clone.join("rust/untracked-note.txt").is_file(), "{}", run.describe());
+  assert!(clone.join("dev/improve/target-cache.sh").is_file(), "{}", run.describe());
+  assert!(clone.join(".git").exists(), "{}", run.describe());
+  assert!(neighbor_target.join("kept.rlib").is_file(), "{}", run.describe());
+  assert!(
+    world.sandbox.root().join("scope-env.txt").is_file(),
+    "the round did not start its agent: {}",
+    run.describe()
+  );
+}
+
+/// Below the floor, with a projection that stays below it, the trim still removes the round's clone build directories,
+/// and then the round stops before any build without removing a cache.
+#[test]
+#[ignore = "integration"]
+fn a_round_below_the_floor_removes_its_build_directories_and_stops_without_a_cache_removal() {
+  let world = World::new_with_direction(TRIM_DIRECTION);
+  let clone = round_clone(&world, TRIM_DIRECTION);
+  let (rust_target, web_target) = write_round_build_dirs(&clone);
+  let target = write_target_cache(&world, TRIM_DIRECTION);
+  let run = run_trim_with(
+    &world,
+    "20261215T120000Z-1-502",
+    &[("FAKE_DU_BY_NAME", "target=1500".to_string()), ("FAKE_DF_MIB", "1000".to_string())],
+  );
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(
+    stderr(&run).contains("the round stops before any build and removes no cache"),
+    "{}",
+    run.describe()
+  );
+  assert!(!rust_target.exists(), "{}", run.describe());
+  assert!(!web_target.exists(), "{}", run.describe());
+  assert!(target.join("debug/incremental/session.o").is_file(), "{}", run.describe());
+  assert!(target.join("debug/deps/libcached.rlib").is_file(), "{}", run.describe());
+}
+
+/// A launch beside a live round of its own direction exits 5 before its scope starts, so the trim never runs and the
+/// live round's clone keeps its build directories.
+#[test]
+#[ignore = "integration"]
+fn a_launch_beside_a_live_round_of_its_direction_keeps_the_clones_build_directories() {
+  let world = World::new_with_direction(TRIM_DIRECTION);
+  let clone = round_clone(&world, TRIM_DIRECTION);
+  let (rust_target, web_target) = write_round_build_dirs(&clone);
+  let mut leader = spawn_live_round(&world, TRIM_DIRECTION);
+  let live_run = world.run(&world.env());
+  stop_live_round(&mut leader);
+  assert_eq!(live_run.code, 5, "{}", live_run.describe());
+  assert!(stderr(&live_run).contains("the previous round still runs"), "{}", live_run.describe());
+  assert!(!stderr(&live_run).contains("round build directory"), "{}", live_run.describe());
+  assert!(rust_target.join("debug/deps/libround.rlib").is_file(), "{}", live_run.describe());
+  assert!(web_target.join("node-test/junit.xml").is_file(), "{}", live_run.describe());
 }

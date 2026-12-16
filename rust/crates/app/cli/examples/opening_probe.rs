@@ -72,7 +72,8 @@ fn judge(page: &str, candidates_file: &str) -> anyhow::Result<()> {
   let file_name = Path::new(page).file_name().and_then(|name| name.to_str()).unwrap_or_default();
   let opening = cold_read_opening::page_opening(&page_text, file_name)?;
   let visible = cold_read::visible_text(opening)?;
-  let vocabulary = reader_vocabulary::load(&host.repo_root, host.cfg.ui.user_name.as_deref())?;
+  let vocabulary =
+    reader_vocabulary::load(&host.repo_root, host.cfg.ui.user_name.as_deref(), &host.cfg.ui.known_terms)?;
   let candidates: Vec<String> =
     std::fs::read_to_string(candidates_file)?.lines().filter(|line| !line.is_empty()).map(str::to_string).collect();
   let (system, questions) =
@@ -146,7 +147,8 @@ fn code(page: &str, session_dir: &str) -> anyhow::Result<()> {
   let file_name = Path::new(page).file_name().and_then(|name| name.to_str()).unwrap_or_default();
   let opening = cold_read_opening::page_opening(&page_text, file_name)?;
   let visible = cold_read::visible_text(opening)?;
-  let vocabulary = reader_vocabulary::load(&host.repo_root, host.cfg.ui.user_name.as_deref())?;
+  let vocabulary =
+    reader_vocabulary::load(&host.repo_root, host.cfg.ui.user_name.as_deref(), &host.cfg.ui.known_terms)?;
   let mut session_dirs = vec![PathBuf::from(session_dir)];
   session_dirs.extend(cold_read_opening_terms::linked_session_dirs(opening, &host.cfg.sessions_dir())?);
   let segments = cold_read_opening_terms::quoted_segments(&visible)?;
@@ -164,7 +166,8 @@ fn hits(page: &str) -> anyhow::Result<()> {
   let page_text = std::fs::read_to_string(page)?;
   let file_name = Path::new(page).file_name().and_then(|name| name.to_str()).unwrap_or_default();
   let visible = cold_read::visible_text(cold_read_opening::page_opening(&page_text, file_name)?)?;
-  let vocabulary = reader_vocabulary::load(&host.repo_root, host.cfg.ui.user_name.as_deref())?;
+  let vocabulary =
+    reader_vocabulary::load(&host.repo_root, host.cfg.ui.user_name.as_deref(), &host.cfg.ui.known_terms)?;
   for hit in cold_read_opening_terms::agent_work_hits(&visible, &vocabulary)? {
     println!("{}", json!({"term": hit.term, "text": hit.text, "start": hit.start}));
   }
@@ -234,7 +237,8 @@ fn reply(text_file: &str, turn_file: &str, message_file: &str, goal_file: &str) 
   let (answer_question, undo_question) = cold_read::load_reply_tail_questions(&host.repo_root)?;
   let questions = cold_read::reply_probe_questions(&questions, &answer_question, &undo_question, asks_answer);
   let numbers = cold_read::reply_probe_numbers(asks_answer);
-  let vocabulary = reader_vocabulary::load(&host.repo_root, host.cfg.ui.user_name.as_deref())?;
+  let vocabulary =
+    reader_vocabulary::load(&host.repo_root, host.cfg.ui.user_name.as_deref(), &host.cfg.ui.known_terms)?;
   let rule = cold_read_shorthand::text_rule(&host, &text)?;
   let boundaries = cold_read_boundaries::action_boundaries_block(&host.repo_root)?;
   let turn = cold_read::ReplyTurn {
@@ -256,14 +260,15 @@ fn optional_file(path: &str) -> anyhow::Result<Option<String>> {
   if path == "-" { Ok(None) } else { Ok(Some(std::fs::read_to_string(path)?)) }
 }
 
-/// The Now check's input and verdict: the Now text alone, and the findings of its two questions.
+/// The Now check's input and verdict: the Now text alone, and the readings of its questions.
 fn now(text_file: &str) -> anyhow::Result<()> {
   let host = charliebot_cli::host::compose()?;
   let row = cold_read::row(cold_read::NOW).expect("the Now row is registered");
   let (system, questions) = row.prompt_pair(&host.repo_root)?;
   let text = std::fs::read_to_string(text_file)?;
   let rule = cold_read_shorthand::text_rule(&host, &text)?;
-  let prompt = cold_read::text_probe_input(&text, &rule, &questions);
+  let vocabulary = reader_vocabulary::probe_block(&host.repo_root, &host.cfg.ui)?;
+  let prompt = cold_read::text_probe_input(&text, &vocabulary, &rule, &questions);
   row_probe(&host, cold_read::NOW, &prompt, &system, |answer| {
     parse_verdict(cold_read_answer::parse_questions(answer, cold_read::NOW_QUESTION_COUNT))
   })
@@ -279,7 +284,8 @@ fn ask(item_file: &str, linked_page: &str) -> anyhow::Result<()> {
   let linked = if linked_page == "-" { None } else { Some(std::fs::read_to_string(linked_page)?) };
   let boundaries = cold_read_boundaries::action_boundaries_block(&host.repo_root)?;
   let rule = cold_read_shorthand::item_rule(&host, &item)?;
-  let prompt = cold_read::ask_probe_input(&item, linked.as_deref(), &rule, &boundaries, &questions)?;
+  let vocabulary = reader_vocabulary::probe_block(&host.repo_root, &host.cfg.ui)?;
+  let prompt = cold_read::ask_probe_input(&item, linked.as_deref(), &vocabulary, &rule, &boundaries, &questions)?;
   row_probe(&host, cold_read::ASK, &prompt, &system, |answer| {
     json!(answer.lines().map(str::trim).filter(|line| line.starts_with("KIND:")).collect::<Vec<_>>())
   })

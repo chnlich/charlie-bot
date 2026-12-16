@@ -10,7 +10,7 @@ use anyhow::Context;
 use charliebot_core::event_types::COLD_READ_CHECK;
 use charliebot_store::Store;
 use charliebot_tasks::cold_read;
-use charliebot_tasks::cold_read_shorthand::HINT;
+use charliebot_tasks::cold_read_advice::{finding_of, gloss_hint};
 use charliebot_tasks::page_read::{self, FINDINGS_FIELD, PAGE_FIELD, READ_ID_FIELD};
 use serde_json::Value;
 
@@ -27,10 +27,14 @@ pub fn hold(store: Option<&Store>, home: &Path, page: &Path) -> anyhow::Result<O
   Ok(held_codes(&events, &page)?.map(|codes| message(&codes)))
 }
 
-/// The text of a hold: the codes the single read listed, a request to read the page again, and the gloss hint.
+/// The text of a hold: the codes the single read listed, a request to read the page again, the plain-words advice for a
+/// word the reader does not know, and the gloss line when a listed code is a shorthand.
 fn message(codes: &[String]) -> String {
+  let findings: Vec<String> = codes.iter().map(|code| finding_of(code)).collect();
+  let hint = gloss_hint(&findings).map_or(String::new(), |hint| format!(" {hint}"));
   format!(
-    "the page's cold read lists {} without a gloss or a readable name; run the page's cold read again before it goes out. {HINT}",
+    "the page's cold read lists {} that the reader does not know or that stand without a readable name; run the page's \
+     cold read again before it goes out. A word the reader does not know is replaced with plain words, or left out.{hint}",
     codes.join(", ")
   )
 }
@@ -82,6 +86,7 @@ mod tests {
   use serde_json::json;
 
   use super::*;
+  use charliebot_tasks::cold_read_advice::GLOSS_HINT;
 
   fn page_file(dir: &Path, name: &str) -> PathBuf {
     let path = dir.join(name);
@@ -174,9 +179,11 @@ mod tests {
   }
 
   #[test]
-  fn the_hold_names_the_codes_and_ends_with_the_gloss_hint() {
+  fn the_hold_names_the_codes_and_gives_the_gloss_line_only_for_a_shorthand() {
     let text = message(&["F12".to_string(), "D4".to_string()]);
     assert!(text.contains("F12, D4"), "{text}");
-    assert!(text.ends_with(HINT), "{text}");
+    assert!(text.ends_with(GLOSS_HINT), "{text}");
+    let identifier = message(&["0a1c1ef".to_string()]);
+    assert!(!identifier.contains("From now on"), "{identifier}");
   }
 }

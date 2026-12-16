@@ -161,7 +161,7 @@ function buildContext({
   // Chat namespace's wire.
   if (loadChatInput) {
     context.Chat = {wire() {}};
-    loadScripts(context, ['chat/input.js']);
+    loadScripts(context, ['chat/pending-send.js', 'chat/input.js']);
   }
   return context;
 }

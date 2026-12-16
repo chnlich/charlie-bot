@@ -10,6 +10,7 @@ pub mod claude_config;
 mod claude_debug_log;
 pub mod claude_idle_backend;
 pub mod claude_idle_compaction;
+pub mod claude_idle_startup;
 pub mod claude_launch;
 pub mod claude_lifecycle;
 pub mod claude_metadata;

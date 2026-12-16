@@ -74,6 +74,7 @@ impl Venue {
       branch_name: BRANCH.to_string(),
       session_dir: self.session_dir.clone(),
       queue_program: PathBuf::from("charliebot"),
+      queue_wait: crate::land_queue::merge::QueueWait::WAKE,
     }
   }
 
@@ -238,4 +239,80 @@ async fn a_delivery_whose_work_made_no_commit_names_the_missing_commit() {
   assert_eq!(approved, None);
   assert!(reason.contains("made no commit on empty"), "the reason names the missing commit: {reason}");
   assert!(!reason.contains("holds no approval record"), "a no-commit run is not an approval gap: {reason}");
+}
+
+/// INC-352: the pull request squash-merged the reviewed branch into a new commit of the base, and GitHub deleted the
+/// task branch from origin. The approved commit is then on the base only as a patch-equivalent commit, and the
+/// delivery still completes, naming that commit.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_branch_delivery_squash_merged_by_its_pull_request_completes_on_the_base() {
+  let venue = Venue::new("fake-branch-delivery-value-0008");
+  let head = publish(&venue.ctx(), &venue.home).await.expect("the branch is published").sha;
+  git(&venue.repo, &["switch", "-q", "main"]);
+  git(&venue.repo, &["merge", "-q", "--squash", BRANCH]);
+  git(&venue.repo, &["commit", "-q", "-m", "feature (#344)"]);
+  let merged = git(&venue.repo, &["rev-parse", "HEAD"]);
+  git(&venue.repo, &["push", "-q", "origin", "main"]);
+  git(&venue.repo, &["push", "-q", "origin", "--delete", BRANCH]);
+  assert_eq!(venue.origin_ref(BRANCH), None, "GitHub deleted the task branch");
+
+  let (approved, reason) = approved_branch(&venue.work_run(), &venue.session_dir).await.expect("the check runs");
+
+  assert_eq!(approved, Some((format!("origin/{BRANCH}"), head, venue.repo.display().to_string())), "{reason}");
+  assert!(reason.contains(&format!("is on origin/main as {merged}")), "the reason names the merge commit: {reason}");
+}
+
+/// INC-352 with a branch of two commits: the pull request squash-merged them into one commit of the base. No single
+/// commit of the branch has that patch, so the whole change from the branch's creation to its tip is matched instead.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_multi_commit_branch_squash_merged_by_its_pull_request_completes_on_the_base() {
+  let venue = Venue::new("fake-branch-delivery-value-0010");
+  commit(&venue.repo, "second.txt", "two\n");
+  let head = publish(&venue.ctx(), &venue.home).await.expect("the branch is published").sha;
+  git(&venue.repo, &["switch", "-q", "main"]);
+  git(&venue.repo, &["merge", "-q", "--squash", BRANCH]);
+  git(&venue.repo, &["commit", "-q", "-m", "feature (#345)"]);
+  let merged = git(&venue.repo, &["rev-parse", "HEAD"]);
+  git(&venue.repo, &["push", "-q", "origin", "main"]);
+  git(&venue.repo, &["push", "-q", "origin", "--delete", BRANCH]);
+
+  let (approved, reason) = approved_branch(&venue.work_run(), &venue.session_dir).await.expect("the check runs");
+
+  assert_eq!(approved, Some((format!("origin/{BRANCH}"), head, venue.repo.display().to_string())), "{reason}");
+  assert!(reason.contains(&format!("is on origin/main as {merged}")), "the reason names the merge commit: {reason}");
+}
+
+/// A base that holds only the first commit's change of a two-commit branch does not deliver the branch: no base commit
+/// holds the whole change, and the second commit's change is missing from the base.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_multi_commit_branch_partly_on_the_base_stays_blocked() {
+  let venue = Venue::new("fake-branch-delivery-value-0011");
+  commit(&venue.repo, "second.txt", "two\n");
+  publish(&venue.ctx(), &venue.home).await.expect("the branch is published");
+  git(&venue.repo, &["switch", "-q", "main"]);
+  git(&venue.repo, &["merge", "-q", "--squash", &format!("{BRANCH}~1")]);
+  git(&venue.repo, &["commit", "-q", "-m", "first commit only (#346)"]);
+  git(&venue.repo, &["push", "-q", "origin", "main"]);
+  git(&venue.repo, &["push", "-q", "origin", "--delete", BRANCH]);
+
+  let reason = venue.refusal().await;
+
+  assert!(reason.contains("and it is not on origin/main"), "{reason}");
+}
+
+/// The delivery stays blocked when the task branch is gone from origin and the approved commit is not on the base.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_branch_delivery_whose_branch_is_gone_and_whose_commit_is_not_on_the_base_stays_blocked() {
+  let venue = Venue::new("fake-branch-delivery-value-0009");
+  let head = publish(&venue.ctx(), &venue.home).await.expect("the branch is published").sha;
+  git(&venue.repo, &["push", "-q", "origin", "--delete", BRANCH]);
+
+  let reason = venue.refusal().await;
+
+  assert!(reason.contains(&format!("the approved commit {head} does not verify on origin/{BRANCH}")), "{reason}");
+  assert!(reason.contains("and it is not on origin/main"), "the base is checked too: {reason}");
 }

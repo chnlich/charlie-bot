@@ -2814,8 +2814,8 @@ mod tests {
     fs::create_dir(home.path().join("sessions").join(&id)).unwrap();
     let chrome = stub_chrome(home.path(), 800);
     let cases = [
-      ("tracker-id-nearby", "Internal id zz123.", "zz123", "write the Linear id right next to the internal id"),
-      ("session-linked", id.as_str(), id.as_str(), "write the id as"),
+      ("tracker-id-nearby", "Internal id zz123.", "zz123", "or write the Linear id right next to it"),
+      ("session-linked", id.as_str(), id.as_str(), "name the session by its readable name in a link"),
       (
         "link-renderable",
         r#"<a href="https://example.invalid/files/export.tsv">the raw table</a>"#,

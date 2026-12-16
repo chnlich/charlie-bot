@@ -89,65 +89,16 @@ async function refusedSendReason(response) {
 }
 
 // ---------------------------------------------------------------------------
-// The pending-send store: the texts this browser has not proved the server holds
+// The composer's use of the pending-send store (the store itself is chat/pending-send.js)
 // ---------------------------------------------------------------------------
-// A send records its text and request id under charliebot-pending-send-<session> before the composer
-// clears, and its entry leaves the list on the first proof the server holds the message. That proof is
-// the POST response, the socket echo of its request id, or a loaded history that carries the id. Until
-// then the record is the only copy the browser keeps. The composer and the bubble live in the tab, so a
-// reload, a closed tab or a crash in between loses the text. When a session renders
-// (charliebot:session-rendered), the entries the loaded history holds are dropped, the entries this
-// page instance recorded stay. Their POST is still carrying them, so a switch away and back must
-// not put one back. The rest go into the composer in click order, ahead of the draft, and become
+// When a session renders (charliebot:session-rendered), the entries the loaded history holds are dropped,
+// the entries this page instance recorded stay. Their POST is still carrying them, so a switch away and
+// back must not put one back. The rest go into the composer in click order, ahead of the draft, and become
 // the draft. Attachments of an unsent message are not stored: the record is text only.
-const PENDING_SEND_KEY_PREFIX = 'charliebot-pending-send-';
 
 // The request ids this page instance recorded. A page instance never puts its own sends back into the
 // composer: while the POST is unresolved the text is still leaving, and one refused 4xx shows its bubble.
 const pendingSendsRecordedHere = new Set();
-
-function pendingSendKey(sessionId) {
-  return PENDING_SEND_KEY_PREFIX + sessionId;
-}
-
-function readPendingSends(sessionId) {
-  const key = pendingSendKey(sessionId);
-  const raw = localStorage.getItem(key);
-  if (raw === null) return [];
-  let list;
-  try {
-    list = JSON.parse(raw);
-  } catch (error) {
-    console.error('Pending-send store ' + key + ' is malformed, treated as empty: ' + error);
-    return [];
-  }
-  const wellFormed = Array.isArray(list) &&
-    list.every((entry) => entry && typeof entry.request_id === 'string' && typeof entry.content === 'string');
-  if (!wellFormed) {
-    console.error('Pending-send store ' + key + ' is malformed, treated as empty: expected a list of {request_id, content}');
-    return [];
-  }
-  return list;
-}
-
-function writePendingSends(sessionId, entries) {
-  const key = pendingSendKey(sessionId);
-  if (entries.length) localStorage.setItem(key, JSON.stringify(entries));
-  else localStorage.removeItem(key);
-}
-
-function recordPendingSend(sessionId, requestId, content) {
-  const entries = readPendingSends(sessionId);
-  entries.push({request_id: requestId, content});
-  writePendingSends(sessionId, entries);
-  pendingSendsRecordedHere.add(requestId);
-}
-
-function removePendingSend(sessionId, requestId) {
-  const entries = readPendingSends(sessionId);
-  const remaining = entries.filter((entry) => entry.request_id !== requestId);
-  if (remaining.length !== entries.length) writePendingSends(sessionId, remaining);
-}
 
 // A session render's reconciliation treats the store's entries three ways. An entry the loaded history
 // carries is proof the server took it. An entry this page instance recorded is still in flight in this
@@ -223,8 +174,11 @@ async function sendMessage() {
   const inputMode = composerInputMode;
   const requestId = crypto.randomUUID();
   // The record lands before the composer clears: until a proof of receipt, it is the only copy the
-  // browser keeps of this text (the store comment above).
-  if (content) recordPendingSend(target.id, requestId, content);
+  // browser keeps of this text (chat/pending-send.js).
+  if (content) {
+    recordPendingSend(target.id, requestId, content);
+    pendingSendsRecordedHere.add(requestId);
+  }
   reportSendStep('click', requestId);
 
   // The send belongs to the session the page displays at press: the composer

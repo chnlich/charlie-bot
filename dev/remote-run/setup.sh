@@ -17,7 +17,7 @@ source "$SCRIPT_DIR/build-hosts.sh"
 
 uv_release=0.13.1
 sccache_release=0.18.0
-# The node runner of the 0.1 s unit-test gate (dev/check-unit-test-time.mjs) reruns each test from the JUnit
+# The node runner of the unit-test time gate (dev/check-unit-test-time.mjs) reruns each test from the JUnit
 # testcase's file attribute, which this release's reporter writes and Node 20's omits.
 node_release=24.22.2
 

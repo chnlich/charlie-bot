@@ -62,17 +62,22 @@ case "$1 $2" in
     fi
     ;;
   "api "*)
-    # The check runs of a commit answer one page per call: call n answers check_runs_<n> when the test wrote it, and
-    # every later call answers check_runs. A non-empty check_runs_error file is the failure of the query itself.
-    if [ -s "$behavior/check_runs_error" ]; then
-      cat "$behavior/check_runs_error" >&2
-      exit 1
+    if [[ "$*" == *"/actions/runs?"* ]]; then
+      # The workflow runs of a commit answer the test's actions_runs file.
+      emit "$(cat "$behavior/actions_runs")"
+    else
+      # The check runs of a commit answer one page per call: call n answers check_runs_<n> when the test wrote it, and
+      # every later call answers check_runs. A non-empty check_runs_error file is the failure of the query itself.
+      if [ -s "$behavior/check_runs_error" ]; then
+        cat "$behavior/check_runs_error" >&2
+        exit 1
+      fi
+      calls=$(($(cat "$behavior/api_calls" 2> /dev/null || echo 0) + 1))
+      printf '%s\n' "$calls" > "$behavior/api_calls"
+      answer="$behavior/check_runs_$calls"
+      [ -f "$answer" ] || answer="$behavior/check_runs"
+      emit "$(cat "$answer")"
     fi
-    calls=$(($(cat "$behavior/api_calls" 2> /dev/null || echo 0) + 1))
-    printf '%s\n' "$calls" > "$behavior/api_calls"
-    answer="$behavior/check_runs_$calls"
-    [ -f "$answer" ] || answer="$behavior/check_runs"
-    emit "$(cat "$answer")"
     ;;
   "run download")
     test "$(cat "$behavior/download_ok")" = 1 || exit 1

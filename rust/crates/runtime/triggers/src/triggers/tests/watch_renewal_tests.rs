@@ -38,7 +38,7 @@ impl Sleeper {
   }
 
   fn target(&self) -> WatchTarget {
-    WatchTarget::LocalPid { pid: i64::from(self.pid()), exit_file: None, log: None }
+    WatchTarget::LocalPid { pid: i64::from(self.pid()), exit_file: None, log: None, pid_start: None }
   }
 
   fn end(self) {}
@@ -52,7 +52,7 @@ impl Drop for Sleeper {
 }
 
 fn dark_remote_pid() -> WatchTarget {
-  WatchTarget::RemotePid { host: "synthetic-host".to_string(), pid: 41, exit_file: None, log: None }
+  WatchTarget::RemotePid { host: "synthetic-host".to_string(), pid: 41, exit_file: None, log: None, pid_start: None }
 }
 
 /// The content of every scheduled input the session holds.
@@ -204,7 +204,8 @@ async fn the_liveness_check_asks_remote_targets_and_trusts_a_local_pidfd() {
   let (home, features) = feature_context();
   let dark = probe_behavior("", "synthetic ssh refusal\n", 255);
   let manager = renewing_manager(Arc::clone(&features), home.path(), dark, Duration::from_secs(1));
-  let local = WatchTarget::LocalPid { pid: 7, exit_file: None, log: Some("/synthetic/log".to_string()) };
+  let local =
+    WatchTarget::LocalPid { pid: 7, exit_file: None, log: Some("/synthetic/log".to_string()), pid_start: None };
   let slurm = WatchTarget::SlurmJob { host: Some("synthetic-host".to_string()), job_id: 123 };
 
   let local_only = manager.check_liveness(std::slice::from_ref(&local), "synthetic-check").await;

@@ -413,7 +413,7 @@ fn run_bench_with(case: &Case, tree: &Path, before_commit: &str, extra: &[&str])
 
 /// A before side whose CLI lacks the serve verb is refused by the serve check before its trial starts: run.sh exits 2,
 /// and its message names the before commit's full sha. Runs run.sh with real git, so it runs only as an integration
-/// test: a unit run would sit far over the 0.1 s gate.
+/// test: a unit run would sit far over the 0.15 s gate.
 #[test]
 #[ignore = "integration"]
 fn a_before_side_the_serve_check_refuses_exits_two_and_names_its_commit() {
@@ -431,7 +431,8 @@ fn a_before_side_the_serve_check_refuses_exits_two_and_names_its_commit() {
 
 /// A before side whose CLI has the serve verb passes the serve check and starts its trial. The stand-in systemd-run
 /// starts no trial and writes no side JSON, so the run ends the way it ends for any side that writes none. Runs run.sh
-/// with real git, so it runs only as an integration test: a unit run would sit far over the 0.1 s gate.
+/// with real git, so it runs only as an integration test: a unit run would sit far over the 0.15 s
+/// gate.
 #[test]
 #[ignore = "integration"]
 fn a_before_side_the_serve_check_accepts_starts_its_trial() {

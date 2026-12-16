@@ -16,7 +16,7 @@ commands live only in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
   release build. A push to `main` uploads both binaries and their `sha256sums.txt` as the artifact
   `charliebot-server-<full commit sha>`, kept for 30 days; a manual run keeps its binaries for 1 day.
 - `rust-test` runs the Rust suite through `cargo nextest` with Rust 1.99.0, then fails a unit test whose alone time went
-  over the 0.1 s gate, and fails when any doc-test runs (doc-tests carry no per-test time, so one that runs dodges the
+  over the 0.15 s gate, and fails when any doc-test runs (doc-tests carry no per-test time, so one that runs dodges the
   gate).
 - `rust-lint` runs clippy over all targets with warnings as errors, and the formatter check.
 

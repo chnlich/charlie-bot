@@ -199,7 +199,12 @@ impl TriggerManager {
       .flatten()
       .map(|pid| {
         let target = &targets_by_pid[&pid];
-        WatchTarget::LocalPid { pid, exit_file: target.exit_file.clone(), log: target.log.clone() }
+        WatchTarget::LocalPid {
+          pid,
+          exit_file: target.exit_file.clone(),
+          log: target.log.clone(),
+          pid_start: target.pid_start.clone(),
+        }
       })
       .collect::<Vec<_>>();
     let still_alive = renewable.iter().map(alive_label).collect();
@@ -313,7 +318,13 @@ impl TriggerManager {
     }
     let renewable = remaining
       .into_iter()
-      .map(|(host, pid, target)| WatchTarget::RemotePid { host, pid, exit_file: target.exit_file, log: target.log })
+      .map(|(host, pid, target)| WatchTarget::RemotePid {
+        host,
+        pid,
+        exit_file: target.exit_file,
+        log: target.log,
+        pid_start: target.pid_start,
+      })
       .collect::<Vec<_>>();
     let still_alive = renewable.iter().map(alive_label).collect();
     Ok(WaitGroupOutcome { finished, still_alive, held: Vec::new(), remote_ends, renewable, watch_failed })

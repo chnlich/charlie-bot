@@ -193,7 +193,7 @@ pub fn synthetic_config(home: impl Into<PathBuf>) -> CharlieBotConfig {
       pools: Vec::new(),
       calls: crate::config::CallsConfig::default(),
     },
-    ui: UiConfig { home_services: Vec::new(), user_name: None },
+    ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },
     telegram: TelegramConfig { chat_id: None },
     remote_run: crate::config::RemoteRunConfig::default(),
     github: Default::default(),

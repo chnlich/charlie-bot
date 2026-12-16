@@ -18,6 +18,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::session_cgroup;
+use charliebot_core::proc_identity::read_pid_stat;
 use charliebot_core::ssh::{self, REMOTE_RUNS_DIR};
 use charliebot_core::{proc_status, text_repr, timefmt};
 use nix::errno::Errno;
@@ -36,10 +37,12 @@ const SSH_LAUNCH_TIMEOUT: Duration = Duration::from_secs(SSH_LAUNCH_TIMEOUT_SECO
 /// The gate script of a local wrapper: one line on stdin releases it, then `exec` runs the payload in `$1`.
 const LOCAL_GATE: &str = "read -r release || exit 1\nexec bash -lc \"$1\"";
 
-/// One started wrapper: the watched PID, its host (None = local), and the two paths its wake reads.
+/// One started wrapper: the watched PID, its start tick, its host (None = local), and the two paths its wake reads.
+/// The start tick names the wrapper's process instance, so a cancel signals the group only while the PID still names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Launch {
   pub pid: i32,
+  pub pid_start: String,
   pub host: Option<String>,
   pub log: String,
   pub exit_file: String,
@@ -153,9 +156,18 @@ pub fn launch_local(
     LaunchError::Io(format!("cannot start the --cmd wrapper in the session cgroup {}: {error}", procs.display()))
   })?;
   let pid = i32::try_from(child.id()).expect("a pid fits pid_t");
+  let pid_start = read_pid_stat(child.id())
+    .ok_or_else(|| LaunchError::Io(format!("cannot read the start tick of the --cmd wrapper {pid}")))?
+    .pid_start;
   let gate = child.stdin.take().expect("the wrapper's stdin is piped");
   let held = Held {
-    launch: Launch { pid, host: None, log: log_path.display().to_string(), exit_file: exit_file.display().to_string() },
+    launch: Launch {
+      pid,
+      pid_start,
+      host: None,
+      log: log_path.display().to_string(),
+      exit_file: exit_file.display().to_string(),
+    },
     gate: Gate::Pipe(gate),
   };
   // The pre-exec write succeeded, so the wrapper was placed. A wrapper that is still running must be listed; one that
@@ -228,25 +240,32 @@ pub fn launch_remote(host: &str, cmd: &str, cwd: Option<&str>, launch_id: &str) 
   let cd = cwd.map_or(String::new(), |dir| format!("cd {} && ", remote_dir_word(dir)));
   // The remote shell echoes its home before the PID, so the launch can record absolute paths.
   let wrapper = format!(
-    "mkdir -p {} && mkfifo {} && echo \"{REMOTE_HOME}\" && {cd}{{ {background} echo $! > {pid_file} && cat {pid_file}; }}",
+    "mkdir -p {} && mkfifo {} && echo \"{REMOTE_HOME}\" && {cd}{{ {background} echo $! > {pid_file} && cat {pid_file} && sed 's/^.*) //' /proc/$(cat {pid_file})/stat | cut -d' ' -f20; }}",
     remote_shell_word(&remote_dir),
     gate_word,
   );
   let quoted = shell_quote(&wrapper);
   let captured = ssh_checked(host, &["bash", "-c", quoted.as_str()])?;
-  // The last two non-blank lines are the remote home and the PID from `cat` of the PID file after the `$!` write.
+  // The last three non-blank lines are the remote home, the PID from `cat` of the PID file after the `$!` write, and
+  // the wrapper's start tick (field 22 of its stat file, counted after the command name).
   let lines: Vec<&str> = captured.stdout.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
   let parsed = match lines.as_slice() {
-    [.., remote_home, pid] => pid.parse::<i32>().ok().map(|pid| (*remote_home, pid)),
+    [.., remote_home, pid, pid_start] => match (pid.parse::<i32>(), pid_start.parse::<u64>()) {
+      (Ok(pid), Ok(tick)) => Some((*remote_home, pid, tick.to_string())),
+      _ => None,
+    },
     _ => None,
   };
-  let Some((remote_home, pid)) = parsed else {
+  let Some((remote_home, pid, pid_start)) = parsed else {
     let stdout = text_repr::str_repr(&captured.stdout);
-    return Err(LaunchError::Ssh(format!("failed to parse the remote home and PID from ssh stdout: {stdout}")));
+    return Err(LaunchError::Ssh(format!(
+      "failed to parse the remote home, PID and start tick from ssh stdout: {stdout}"
+    )));
   };
   Ok(Held {
     launch: Launch {
       pid,
+      pid_start,
       host: Some(host.to_string()),
       log: absolute_remote_path(&remote_log, remote_home),
       exit_file: absolute_remote_path(&remote_exit, remote_home),

@@ -10,7 +10,6 @@ use charliebot_core::config::sessions_dir_in;
 use crate::config::UserTextChecksConfig;
 use crate::page::parse_page;
 use crate::sessions::SessionIndex;
-use crate::text::line_blocks;
 
 /// The internal-id check name shared by artifact assertions and web-reply refusals.
 pub const TRACKER_ID_NEARBY: &str = "tracker-id-nearby";
@@ -25,10 +24,9 @@ pub const VOCABULARY_RULE_TERM: &str = "vocabulary-rule-term";
 /// The three checks, in the order each entry point reports them.
 pub const CHECK_NAMES: [&str; 3] = [TRACKER_ID_NEARBY, SESSION_LINKED, LINK_RENDERABLE];
 
-const TRACKER_FIX: &str = "write the Linear id right next to the internal id";
+const TRACKER_FIX: &str = "move the internal id into a link target or a folded block, or write the Linear id right next to it";
 const TRACKER_PURPOSE: &str = "This lets the reader identify the work item.";
-const SESSION_FIX: &str =
-  "write the id as [<readable alias> · <first 8 characters>](<CharlieBot URL>/?session=<full id>)";
+const SESSION_FIX: &str = "name the session by its readable name in a link: [<readable name>](<CharlieBot URL>/?session=<full id>)";
 const SESSION_PURPOSE: &str = "This lets the reader open the correct session.";
 const LINK_FIX: &str = "link an HTML page, or the directory that holds the file";
 const LINK_PURPOSE: &str = "This gives the reader a rendered result.";
@@ -52,7 +50,6 @@ pub const RULE_DEFINED_TERMS: &[&str] = &[
   "分歧",
   "取舍",
   "接手",
-  "起飞",
   "Waiting on you",
   "审批人",
   "放行",
@@ -112,7 +109,7 @@ impl UserTextChecks {
 
   /// The violations in one web reply, found in its one-line blocks and at its link targets.
   pub fn check_reply(&self, text: &str) -> anyhow::Result<Vec<TextViolation>> {
-    let mut violations = self.tracker_violations(line_blocks(text))?;
+    let mut violations = self.reply_tracker_violations(text)?;
     violations.extend(self.reply_session_violations(text)?);
     violations.extend(self.reply_link_violations(text)?);
     violations.extend(self.reply_commit_violations(text)?);
@@ -129,7 +126,7 @@ impl UserTextChecks {
       .enumerate()
       .map(|(index, text)| (index, text.as_str()))
       .collect::<Vec<_>>();
-    let mut violations = self.tracker_violations(blocks)?;
+    let mut violations = self.tracker_violations(blocks, &[])?;
     violations.extend(self.page_session_violations(&page)?);
     violations.extend(self.page_link_violations(&page)?);
     Ok(violations)
@@ -148,6 +145,11 @@ impl TextViolation {
     };
     TextViolation { check, snippet, block, fix, purpose }
   }
+
+  /// The finding that names this hit, its snippet and the fix the writer applies to it.
+  pub fn correction(&self) -> String {
+    format!("{}: snippet {:?}; fix: {}", self.check, self.snippet, self.fix)
+  }
 }
 
 /// One page failure as a line of text, with its snippet, containing block, fix and reason.
@@ -159,18 +161,4 @@ pub fn page_failure_detail(violation: &TextViolation) -> String {
     violation.fix,
     violation.purpose
   )
-}
-
-/// Web-reply refusals as one line per hit, with each correction's purpose.
-pub fn reply_refusal_detail(violations: &[TextViolation]) -> String {
-  violations
-    .iter()
-    .map(|violation| {
-      format!(
-        "{}: snippet {:?}; fix: {}. {}",
-        violation.check, violation.snippet, violation.fix, violation.purpose
-      )
-    })
-    .collect::<Vec<_>>()
-    .join("\n")
 }

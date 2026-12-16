@@ -241,6 +241,12 @@ function setInputAreaVisible(visible) {
   if (area) area.classList.toggle('hidden', !visible);
 }
 
+// A worker's composer follows its task state. An open worker takes a message whether it is running or idle, and an
+// archived one takes it too, which reopens the chain. A completed or cancelled worker takes none.
+function workerAcceptsInput(summary) {
+  return summary.task_state === 'open' || summary.task_state === 'archived';
+}
+
 function startTranscriptPolling() {
   if (!pageTimerRegistered('transcript-poll')) {
     startPageTimer('transcript-poll', pollTranscript, TRANSCRIPT_POLL_MS);
@@ -285,6 +291,7 @@ async function pollTranscript(opts) {
 
 function applyTranscriptUpdate(data) {
   Chat.applyWorkerSummary(data.summary);
+  setInputAreaVisible(workerAcceptsInput(data.summary));
   const container = document.getElementById('messages');
   if (container) {
     if (data.reset) {
@@ -537,7 +544,8 @@ function buildEmptySessionBootstrap(session) {
   Sidebar.sessionViewParts = {
     viewState, stopThinking, teardownActiveSessionView, resumeThinkingIfMidThought,
     ensureActiveSessionViewPolling, scheduleLazySessionDataLoad, setActiveBackendId, setSwitchableBackends,
-    updateActiveBackendBadges, setWorkerTranscriptMode, setInputAreaVisible, buildEmptySessionBootstrap,
+    updateActiveBackendBadges, setWorkerTranscriptMode, setInputAreaVisible, workerAcceptsInput,
+    buildEmptySessionBootstrap,
     pollActiveSessionView, getDefaultBackendId, getActiveBackendId, transcriptTarget, cancelTranscriptTarget,
     stopActiveSessionViewPolling, startThinking, updateThinkingTime, cancelMaster, switchBackend
   };

@@ -44,7 +44,7 @@ const OPENING_QUESTIONS_SECTION: &str = "opening_judge_questions";
 pub const OPENING_PROPOSE_SYSTEM_SECTION: &str = "opening_propose_system_prompt";
 pub const OPENING_PROPOSE_QUESTIONS_SECTION: &str = "opening_propose_questions";
 /// The question counts of the Now-status and web-reply prompt pairs.
-pub const NOW_QUESTION_COUNT: usize = 3;
+pub const NOW_QUESTION_COUNT: usize = 4;
 /// The most questions the web-reply prompt numbers. Its eleventh question is asked only when the turn has a user message
 /// or a Goal to answer, so a probe of a turn with neither reads ten and the twelfth.
 pub const REPLY_QUESTION_COUNT: usize = 12;
@@ -300,25 +300,33 @@ pub fn visible_text(page_text: &str) -> anyhow::Result<String> {
 }
 
 /// The cold-read run's whole input: the page source as `sanitize_page_source` prepares it, the VISIBLE TEXT block of
-/// the page as it opens, the SHORTHAND RULE block (`cold_read_shorthand`), then the questions with the trigger filled
-/// in. The visible text is read from the prepared
+/// the page as it opens, the READER VOCABULARY block (`reader_vocabulary`), the SHORTHAND RULE block
+/// (`cold_read_shorthand`), then the questions with the trigger filled in. The visible text is read from the prepared
 /// source, so a page-wide attribute value never reaches the HTML parser, and the preparation leaves the visible text
 /// unchanged.
-pub fn probe_input(page_text: &str, rule: &str, questions: &str, trigger: &str) -> anyhow::Result<String> {
+pub fn probe_input(
+  page_text: &str,
+  vocabulary: &str,
+  rule: &str,
+  questions: &str,
+  trigger: &str,
+) -> anyhow::Result<String> {
   let source = sanitize_page_source(page_text);
   Ok(format!(
-    "{source}\n\n{VISIBLE_TEXT_HEADER}\n{}\n\n{rule}\n\n{}",
+    "{source}\n\n{VISIBLE_TEXT_HEADER}\n{}\n\n{vocabulary}\n\n{rule}\n\n{}",
     visible_text(&source)?,
     questions.replace(TRIGGER_PLACEHOLDER, trigger)
   ))
 }
 
 /// The ask probe's whole input: the item JSON, the host-served page text as `sanitize_page_source` prepares it and its
-/// VISIBLE TEXT block when there is a page, the SHORTHAND RULE block (`cold_read_shorthand`), the ACTION BOUNDARIES
-/// block (`cold_read_boundaries`), then the questions (`ask_probe_input`), joined by blank lines.
+/// VISIBLE TEXT block when there is a page, the READER VOCABULARY block (`reader_vocabulary`), the SHORTHAND RULE block
+/// (`cold_read_shorthand`), the ACTION BOUNDARIES block (`cold_read_boundaries`), then the questions (`ask_probe_input`),
+/// joined by blank lines.
 pub fn ask_probe_input(
   item: &Value,
   linked_page: Option<&str>,
+  vocabulary: &str,
   rule: &str,
   boundaries: &str,
   questions: &str,
@@ -329,16 +337,17 @@ pub fn ask_probe_input(
     pieces.push(source.to_string());
     pieces.push(format!("{VISIBLE_TEXT_HEADER}\n{}", visible_text(&source)?));
   }
+  pieces.push(vocabulary.to_string());
   pieces.push(rule.to_string());
   pieces.push(boundaries.to_string());
   pieces.push(questions.to_string());
   Ok(pieces.join("\n\n"))
 }
 
-/// The whole input for a cold read of plain text: the text, the SHORTHAND RULE block (`cold_read_shorthand`), then the
-/// questions. A web reply and the Now line both read through it.
-pub fn text_probe_input(text: &str, rule: &str, questions: &str) -> String {
-  format!("{text}\n\n{rule}\n\n{questions}")
+/// The whole input for a cold read of plain text: the text, the READER VOCABULARY block (`reader_vocabulary`), the SHORTHAND
+/// RULE block (`cold_read_shorthand`), then the questions. The Now line reads through it.
+pub fn text_probe_input(text: &str, vocabulary: &str, rule: &str, questions: &str) -> String {
+  format!("{text}\n\n{vocabulary}\n\n{rule}\n\n{questions}")
 }
 
 /// The header of the TURN RECORD block of a web reply's probe input: the turn's events, one line each.
@@ -564,7 +573,7 @@ mod tests {
 
   #[test]
   fn probe_input_keeps_a_page_source_without_style_script_or_svg_before_the_visible_text_block() {
-    let input = probe_input(FOLDED_PAGE, "rule", "questions", "the trigger").unwrap();
+    let input = probe_input(FOLDED_PAGE, "VOCAB", "rule", "questions", "the trigger").unwrap();
     let (source, rest) = input.split_once(VISIBLE_TEXT_HEADER).expect("the probe carries the visible text block");
     assert_eq!(source, format!("{FOLDED_PAGE}\n\n"));
     assert!(source.contains("Folded body."), "the folded body stays in the source for the other questions");
@@ -579,7 +588,7 @@ mod tests {
 
   #[test]
   fn probe_input_strips_style_script_and_svg_geometry_and_keeps_the_labels_and_tags() {
-    let input = probe_input(STYLED_PAGE, "rule", "questions", "the trigger").unwrap();
+    let input = probe_input(STYLED_PAGE, "VOCAB", "rule", "questions", "the trigger").unwrap();
     let (source, rest) = input.split_once(VISIBLE_TEXT_HEADER).expect("the probe carries the visible text block");
     assert!(source.contains("<style>[12 B omitted]</style>"), "{source}");
     assert!(source.contains("<script>[8 B omitted]</script>"), "{source}");
@@ -600,7 +609,7 @@ mod tests {
   #[test]
   fn ask_probe_input_strips_the_linked_pages_style_and_svg_geometry() {
     let item = serde_json::json!({"text": "Choose."});
-    let input = ask_probe_input(&item, Some(STYLED_PAGE), "rule", "boundaries", "questions").unwrap();
+    let input = ask_probe_input(&item, Some(STYLED_PAGE), "VOCAB", "rule", "boundaries", "questions").unwrap();
     let (source, rest) = input.split_once(VISIBLE_TEXT_HEADER).expect("the ask probe carries the visible text block");
     assert!(source.contains("<style>[12 B omitted]</style>"), "{source}");
     assert!(!source.contains("color:red") && !source.contains("<rect"), "{source}");
@@ -611,11 +620,11 @@ mod tests {
   #[test]
   fn ask_probe_input_carries_the_linked_pages_visible_text_block_and_the_questions() {
     let item = serde_json::json!({"text": "Choose."});
-    let input = ask_probe_input(&item, Some(FOLDED_PAGE), "rule", "boundaries", "questions").unwrap();
+    let input = ask_probe_input(&item, Some(FOLDED_PAGE), "VOCAB", "rule", "boundaries", "questions").unwrap();
     let (source, rest) = input.split_once(VISIBLE_TEXT_HEADER).expect("the ask probe carries the visible text block");
     assert!(source.contains("Folded body."), "{source}");
     assert!(!rest.contains("Folded body."), "{rest}");
-    let without_page = ask_probe_input(&item, None, "rule", "boundaries", "questions").unwrap();
+    let without_page = ask_probe_input(&item, None, "VOCAB", "rule", "boundaries", "questions").unwrap();
     assert!(!without_page.contains(VISIBLE_TEXT_HEADER), "{without_page}");
     assert!(without_page.ends_with("\n\nquestions"), "{without_page}");
   }
@@ -637,7 +646,7 @@ mod tests {
   #[test]
   fn probe_input_omits_an_inline_image_and_keeps_the_alt_text() {
     let page = page_with_inline_png(64 * 1024);
-    let input = probe_input(&page, "rule", "questions", "the trigger").unwrap();
+    let input = probe_input(&page, "VOCAB", "rule", "questions", "the trigger").unwrap();
     assert!(input.len() < 50 * 1024, "the probe input is {} bytes", input.len());
     assert!(input.contains("The monitor line chart"), "the alt text stays in the source");
     assert!(input.contains(INLINE_PNG_PLACEHOLDER), "the placeholder states the media type and the omitted size");
@@ -649,7 +658,7 @@ mod tests {
   fn ask_probe_input_omits_an_inline_image_in_the_linked_page() {
     let page = page_with_inline_png(64 * 1024);
     let item = serde_json::json!({"text": "Choose."});
-    let input = ask_probe_input(&item, Some(&page), "rule", "boundaries", "questions").unwrap();
+    let input = ask_probe_input(&item, Some(&page), "VOCAB", "rule", "boundaries", "questions").unwrap();
     assert!(input.len() < 50 * 1024, "the ask probe input is {} bytes", input.len());
     assert!(input.contains("The monitor line chart"), "{input}");
     assert!(input.contains(INLINE_PNG_PLACEHOLDER), "{input}");
@@ -669,17 +678,20 @@ mod tests {
       r#"<div style="background: url(data:image/svg+xml;charset=utf-8,[9 B omitted])">x</div>"#,
       r#"<img src="data:image/jpeg;base64,[4 B omitted]" alt="kept alt">"#,
     );
-    let input = probe_input(page, "rule", "questions", "the trigger").unwrap();
+    let input = probe_input(page, "VOCAB", "rule", "questions", "the trigger").unwrap();
     let (source, _) = input.split_once(VISIBLE_TEXT_HEADER).expect("the probe carries the visible text block");
     assert_eq!(source, format!("{expected}\n\n"));
   }
 
   #[test]
   fn a_page_without_a_data_uri_yields_the_same_probe_input() {
-    let input = probe_input(FOLDED_PAGE, "rule", "questions", "the trigger").unwrap();
+    let input = probe_input(FOLDED_PAGE, "VOCAB", "rule", "questions", "the trigger").unwrap();
     assert_eq!(
       input,
-      format!("{FOLDED_PAGE}\n\n{VISIBLE_TEXT_HEADER}\n{}\n\nrule\n\nquestions", visible_text(FOLDED_PAGE).unwrap())
+      format!(
+        "{FOLDED_PAGE}\n\n{VISIBLE_TEXT_HEADER}\n{}\n\nVOCAB\n\nrule\n\nquestions",
+        visible_text(FOLDED_PAGE).unwrap()
+      )
     );
   }
 

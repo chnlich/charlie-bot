@@ -156,7 +156,7 @@ fn test_config(home: &Path, options: Vec<BackendOption>, calls: CallsConfig) -> 
       scratch_dir: home.join("scripts").display().to_string(),
     },
     backends: BackendsConfig { routing: None, options, pools: Vec::new(), calls },
-    ui: UiConfig { home_services: Vec::new(), user_name: None },
+    ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },
     telegram: TelegramConfig { chat_id: None },
     remote_run: charliebot_core::config::RemoteRunConfig::default(),
     github: Default::default(),
@@ -339,7 +339,10 @@ fn dump_state(store: &Store, session_id: &str, run_id: &str, state_dir: &Path) -
   let reqs = fs::read_to_string(state_dir.join("requests.log")).unwrap_or_default();
   let raw = fs::read_to_string(run_dir.join(charliebot_store::run_records::RAW_LOG_NAME)).unwrap_or_default();
   let err = fs::read_to_string(run_dir.join(charliebot_store::run_records::STDERR_LOG_NAME)).unwrap_or_default();
-  format!("run={run:?}\nreqs={reqs:?}\ninput_log={input_log:?}\nraw={raw:?}\nstderr={err:?}\nevents={events:?}")
+  let run_events = fs::read_to_string(run_dir.join(charliebot_store::run_records::RUN_EVENTS_NAME)).unwrap_or_default();
+  format!(
+    "run={run:?}\nreqs={reqs:?}\ninput_log={input_log:?}\nraw={raw:?}\nstderr={err:?}\nrun_events={run_events:?}\nevents={events:?}"
+  )
 }
 
 /// Scripted `agy` ACP server supporting `initialize`, `session/new`, `session/set_model`, and `session/prompt`.
@@ -520,7 +523,7 @@ async fn acp_manager_restart_midturn_delivers_before_and_after_restart_once() ->
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn acp_worker_turn_defers_new_message_until_next_turn() -> anyhow::Result<()> {
+async fn acp_worker_message_during_run_reaches_the_work_before_the_run_ends() -> anyhow::Result<()> {
   let guard = ProcessGroupGuard::new();
   let home = Arc::new(tempfile::tempdir()?);
   let state_dir = home.path().join("acp-worker-state");
@@ -560,26 +563,142 @@ async fn acp_worker_turn_defers_new_message_until_next_turn() -> anyhow::Result<
   let pid_start = run.pid_start.clone().context("worker run pid_start")?;
   guard.track(pid);
 
-  let second = stack.send_user(session_id, "Deferred message").await?;
+  let second = stack.send_user(session_id, "Mid-run message").await?;
   assert_eq!(second["decision"]["launch"], json!(false));
+  let second_id = second["event_id"].as_str().unwrap().to_string();
+  wait_until("mid-run message reached agy", || Ok(state_dir.join("prompt.5").exists())).await.with_context(|| {
+    format!("second={second}\n{}", dump_state(&stack.features.store, session_id, &run_1, &state_dir))
+  })?;
+  wait_until("mid-run message input_delivered persisted", || {
+    Ok(
+      chat_events(&stack.features.store, session_id)?
+        .iter()
+        .any(|event| event["type"] == event_types::INPUT_DELIVERED && event[event_types::INPUT_EVENT_ID] == second_id),
+    )
+  })
+  .await
+  .with_context(|| dump_state(&stack.features.store, session_id, &run_1, &state_dir))?;
   let run_dir = stack.features.store.run_dir(session_id, &run_1);
   let logged = fs::read_to_string(run_dir.join(MIDTURN_INPUT_LOG_NAME))?;
-  assert_eq!(logged.lines().count(), 1, "worker run only logged its initial prompt");
-  assert!(!state_dir.join("prompt.5").exists(), "worker did not receive mid-turn message");
+  assert_eq!(logged.lines().count(), 2, "the run logged its initial prompt and the mid-run message");
+  assert!(
+    !stack.features.store.run_has_terminal_outcome(session_id, &run_1)?,
+    "the message was taken while the run was still open"
+  );
 
   release_gate(&stack.features.store, session_id, &run_1, &state_dir).await?;
-  wait_until("first worker run finished", || Ok(stack.features.store.run_has_terminal_outcome(session_id, &run_1)?))
-    .await?;
-  wait_until("second worker run finished for deferred message", || {
-    let runs = stack.features.store.list_run_records_sync(session_id)?;
-    Ok(runs.len() == 2 && runs.iter().all(|r| r.exit_code == Some(0)))
-  })
-  .await?;
-  wait_until("first worker agy exited", || {
+  wait_until("worker run finished", || Ok(stack.features.store.run_has_terminal_outcome(session_id, &run_1)?)).await?;
+  wait_until("worker agy exited", || {
     Ok(identity::read_pid_stat(pid).is_none_or(|s| s.pid_start != pid_start || s.state == "Z"))
   })
   .await?;
+  let runs = stack.features.store.list_run_records_sync(session_id)?;
+  assert_eq!(runs.len(), 1, "the mid-run message starts no run: {runs:?}");
+  assert_eq!(runs[0].exit_code, Some(0));
+  assert_eq!(fs::read_to_string(state_dir.join("requests.log"))?.lines().collect::<Vec<_>>(), ["4", "5"]);
   stack.queue.shutdown().await?;
+  Ok(())
+}
+
+/// A worker's message during its run reaches the work before a server restart, and one after the restart reaches the
+/// reattached work. Each is delivered once and starts no run.
+#[tokio::test]
+#[ignore = "integration"]
+async fn acp_worker_restart_midrun_delivers_before_and_after_restart_once() -> anyhow::Result<()> {
+  let guard = ProcessGroupGuard::new();
+  let home = Arc::new(tempfile::tempdir()?);
+  let state_dir = home.path().join("acp-worker-midrun-restart-state");
+  fs::create_dir_all(&state_dir)?;
+  let bin_dir = home.path().join("bin");
+  let stack = AcpStack::start(Arc::clone(&home), bin_dir.clone(), &scripted_acp_script(&state_dir)).await?;
+  let session_id = "acp-worker-midrun-restart";
+  let spec =
+    TaskSpec { goal: "Run worker over ACP".to_string(), task_type: Some(TaskType::ScriptRun), ..TaskSpec::default() };
+  stack.create_session(session_id, TaskProfile::Worker, Some(spec)).await?;
+
+  let first = stack.send_user(session_id, "Worker task").await?;
+  let run_id = first["decision"]["run_id"].as_str().unwrap().to_string();
+  wait_until("worker prompt 4 reached agy", || Ok(state_dir.join("prompt.4").exists()))
+    .await
+    .with_context(|| dump_state(&stack.features.store, session_id, &run_id, &state_dir))?;
+  let run = stack.features.store.read_run_sync(session_id, &run_id)?.context("worker run recorded")?;
+  let pid = run.pid.context("worker pid")?;
+  let pid_start = run.pid_start.clone().context("worker pid_start")?;
+  guard.track(pid);
+
+  // A message during the run, before the restart (`id=5`).
+  let m2 = stack.send_user(session_id, "Mid-run before restart").await?;
+  assert_eq!(m2["decision"]["launch"], json!(false));
+  let m2_id = m2["event_id"].as_str().unwrap().to_string();
+  wait_until("prompt 5 reached agy", || Ok(state_dir.join("prompt.5").exists()))
+    .await
+    .with_context(|| format!("m2={m2}\n{}", dump_state(&stack.features.store, session_id, &run_id, &state_dir)))?;
+  wait_until("m2 input_delivered persisted", || {
+    Ok(
+      chat_events(&stack.features.store, session_id)?
+        .iter()
+        .any(|event| event["type"] == event_types::INPUT_DELIVERED && event[event_types::INPUT_EVENT_ID] == m2_id),
+    )
+  })
+  .await?;
+
+  // Simulate server shutdown keeping the agy process alive on its O_RDWR FIFO.
+  recovery::let_go_step(Arc::clone(&stack._adapter)).await?;
+  stack.queue.shutdown().await?;
+  drop(stack);
+  let stat = identity::read_pid_stat(pid).context("agy survived shutdown")?;
+  assert_eq!(stat.pid_start, pid_start);
+  assert_ne!(stat.state, "Z");
+
+  // Boot server 2 on the same home and reattach the worker's live work.
+  let stack2 = AcpStack::assemble(Arc::clone(&home), bin_dir).await?;
+  let mut counters = PassCounters::default();
+  recovery::reconcile_node(&stack2.features, &stack2._adapter, session_id, &mut counters, None).await?;
+  assert_eq!(counters.resumed, 1, "reattach resumed the live ACP worker: {counters:?}");
+
+  // A message after the restart (`id=6`) reaches the reattached work.
+  let m3 = stack2.send_user(session_id, "Mid-run after restart").await?;
+  assert_eq!(m3["decision"]["launch"], json!(false));
+  let m3_id = m3["event_id"].as_str().unwrap().to_string();
+  let deadline = Instant::now() + TEST_DEADLINE;
+  while !state_dir.join("prompt.6").exists() && Instant::now() < deadline {
+    let _ = stack2.dispatch.dispatch_pending(session_id).await?;
+    tokio::time::sleep(Duration::from_millis(25)).await;
+  }
+  assert!(state_dir.join("prompt.6").exists(), "post-restart prompt 6 reached agy over reopened FIFO");
+  wait_until("m3 input_delivered persisted", || {
+    Ok(
+      chat_events(&stack2.features.store, session_id)?
+        .iter()
+        .any(|event| event["type"] == event_types::INPUT_DELIVERED && event[event_types::INPUT_EVENT_ID] == m3_id),
+    )
+  })
+  .await
+  .with_context(|| format!("m3={m3}\n{}", dump_state(&stack2.features.store, session_id, &run_id, &state_dir)))?;
+
+  release_gate(&stack2.features.store, session_id, &run_id, &state_dir).await?;
+  wait_until("resumed worker run finished", || {
+    Ok(stack2.features.store.run_has_terminal_outcome(session_id, &run_id)?)
+  })
+  .await?;
+  wait_until("resumed worker agy exited", || {
+    Ok(identity::read_pid_stat(pid).is_none_or(|s| s.pid_start != pid_start || s.state == "Z"))
+  })
+  .await?;
+
+  let runs = stack2.features.store.list_run_records_sync(session_id)?;
+  assert_eq!(runs.len(), 1, "no second run launched: {runs:?}");
+  assert_eq!(runs[0].exit_code, Some(0));
+  let events = chat_events(&stack2.features.store, session_id)?;
+  for message_id in [m2_id.as_str(), m3_id.as_str()] {
+    let delivered = events
+      .iter()
+      .filter(|e| e["type"] == event_types::INPUT_DELIVERED && e[event_types::INPUT_EVENT_ID] == message_id)
+      .count();
+    assert_eq!(delivered, 1, "{message_id} delivered once");
+  }
+  assert_eq!(fs::read_to_string(state_dir.join("requests.log"))?.lines().collect::<Vec<_>>(), ["4", "5", "6"]);
+  stack2.queue.shutdown().await?;
   Ok(())
 }
 

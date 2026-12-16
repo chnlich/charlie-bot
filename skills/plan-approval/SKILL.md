@@ -207,6 +207,10 @@ The master prompt (E2E Handover) holds the approval boundary. This section holds
 - A plan reaches the user only after it passes its mechanical assertions, is registered in the plan registry, completes
   one Improve round, passes verify and cold read (plus the Taste Check of the file-server skill when it holds an open
   decision) started in the same turn, folds the findings under the rules below, and receives plan approval.
+- The Improve round runs once per plan lineage, on its first registered version: the line's manager answers the
+  page's Improve request (`web/static/js/reply_shortcuts.js`, kind `improve`) itself. Section 1 and the resolved choices
+  stay fixed, and doubts about them become questions for the approver. The round ends with an amended version that
+  adopts a candidate design that beats the current one, or with the manager's statement that none does.
 - Verify is a read-only repo-less delegation on a registered plan. It checks fidelity, scope (the ruler in
   `prompts/verify.md`), and adequacy (whether an accurate, implemented design entails the outcome section 1 claims).
 - A verify task's Source Files section names the lineage's first version, the understanding page when one exists,

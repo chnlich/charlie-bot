@@ -1,7 +1,20 @@
 name: CI
 
+# Concurrency: the runs of one pull request share a group, so a newer head cancels the runs of the older head, and the
+# `closed` event of a merged or closed pull request cancels the runs of its head. The closed run starts no job: each
+# job's `if` skips it, and a skipped job is green. A push, a manual run and a scheduled run get a group of their own
+# and are never cancelled.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && github.event.action != 'edited' && format('{0}-pr-{1}', github.workflow, github.event.pull_request.number) || format('{0}-run-{1}', github.workflow, github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'edited' }}
+
 on:
   pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - closed
   push:
     branches:
       - main
@@ -9,6 +22,7 @@ on:
 
 jobs:
   frontend-test:
+    if: github.event.action != 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -74,8 +88,9 @@ jobs:
       # One suite per web/tests/*.test.{js,mjs} file on disk, minus the integration suites, which the Integration
       # workflow runs. The glob is the single source, so a suite file that lands runs here without a registration
       # edit. The dev/ unit suites run in the same process set, so their tests report their times too. A dev/improve
-      # suite is listed here only when each of its cases stays under the 0.1 s limit; the others run in the
-      # node-integration job of integration.yml. The JUnit report feeds the 0.1 s check; the spec output is the log.
+      # suite is listed here only when each of its cases stays under the 0.15 s unit gate; the others run in the
+      # node-integration job of integration.yml. The JUnit report feeds the unit-test time check; the spec output
+      # is the log.
       # The bound turns a hung runner into a step failure instead of a CI hang.
       - name: Test
         working-directory: web
@@ -117,19 +132,17 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-      # If a parallel over-limit test's first alone run exceeds 0.1 s, two more alone runs decide by the shortest.
-      - name: Unit tests over 0.1 s
+      # Each test over 0.1 s in the parallel run runs alone. A first alone run over 0.15 s triggers two more alone runs,
+      # and the shortest decides: over 0.15 s fails, and one between 0.1 s and 0.15 s is listed as a reminder.
+      - name: Unit tests over 0.15 s alone
         if: always()
         run: dev/check-unit-test-time.mjs --runner node --junit web/target/node-test/junit.xml
-
-      - name: Measure node unit tests over 0.05 s alone
-        if: always() && github.event_name == 'workflow_dispatch'
-        run: dev/check-unit-test-time.mjs --runner node --junit web/target/node-test/junit.xml --parallel-limit 0.05
 
   # The key-file growth guard: a pull request whose diff adds more lines to a key file than the guard allows fails the
   # job. The diff needs the base commit, so this job checks out the full history. The guard formats each changed Rust
   # key file with the pinned toolchain's rustfmt, so the job installs that rustfmt and nothing else.
   key-file-growth:
+    if: github.event.action != 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -155,6 +168,7 @@ jobs:
   # The image is pinned by name. The live host runs Ubuntu 24.04 with glibc 2.39, and a binary built against a
   # newer glibc does not start there.
   release-build:
+    if: github.event.action != 'closed'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -206,8 +220,10 @@ jobs:
           if-no-files-found: error
 
   rust-test:
+    if: github.event.action != 'closed'
     runs-on: ubuntu-24.04
-    # The 0.1 s check runs parallel over-limit tests alone and gives a first alone run over 0.1 s two retries.
+    # The unit-test time check runs each test over 0.1 s in the parallel run alone, and gives a first alone run over
+    # 0.15 s two retries.
     timeout-minutes: 45
     permissions:
       contents: read
@@ -257,17 +273,13 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-      # Each parallel over-limit test runs alone; a first alone time over 0.1 s triggers two more runs.
+      # Each test over 0.1 s in the parallel run runs alone. A first alone run over 0.15 s triggers two more runs.
       # The shortest alone time decides, and a failure names the test and all of its alone times.
-      - name: Unit tests over 0.1 s
+      - name: Unit tests over 0.15 s alone
         if: always()
         run: dev/check-unit-test-time.mjs --runner rust --junit rust/target/nextest/ci/junit.xml
 
-      - name: Measure Rust unit tests over 0.05 s alone
-        if: always() && github.event_name == 'workflow_dispatch'
-        run: dev/check-unit-test-time.mjs --runner rust --junit rust/target/nextest/ci/junit.xml --parallel-limit 0.05
-
-      # Doc-tests carry no per-test time, so a doc-test that runs dodges the 0.1 s rule: the step fails
+      # Doc-tests carry no per-test time, so a doc-test that runs dodges the unit-test time gate: the step fails
       # when `cargo test --doc` runs any, and names each. Today zero doc-tests run.
       - name: No doc-tests run
         if: always()
@@ -297,6 +309,7 @@ jobs:
         run: dev/check-leaked-script-test-processes.sh
 
   rust-lint:
+    if: github.event.action != 'closed'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:

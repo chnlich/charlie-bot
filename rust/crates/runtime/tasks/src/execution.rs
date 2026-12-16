@@ -12,6 +12,7 @@ mod launch_types;
 mod manager_continuation;
 mod model;
 mod process_identity;
+mod reopen;
 mod run_turns;
 mod support;
 mod wake;
@@ -80,16 +81,34 @@ impl TaskExecutionAdapter {
     self.launches.lock().expect("task execution launch state is not poisoned").let_go
   }
 
-  /// Whether this process still drives a run of `session_id` (`drives_run` over the node's runs). A run's terminal fact
-  /// lands before its after-run chain, which reports to the parent, so a reader of the chain's results waits for false.
+  /// Whether this process still drives a run of `session_id`. The integration tests read it through this name.
   pub fn drives_a_run_of_for_test(&self, session_id: &str) -> bool {
-    let of_node = |(session, _): &LaunchKey| session == session_id;
-    self.launches.lock().expect("task execution launch state is not poisoned").inflight.iter().any(of_node)
-      || self.recovery.resume_follows.lock().expect("resume follow set is not poisoned").iter().any(of_node)
+    self.drives_session(session_id)
+  }
+}
+
+#[cfg(test)]
+impl TaskExecutionAdapter {
+  /// Marks a run of `session_id` as in flight, as a launch does, so `drives_session` reports the session driven.
+  pub(crate) fn mark_driven_for_test(&self, session_id: &str) {
+    self
+      .launches
+      .lock()
+      .expect("task execution launch state is not poisoned")
+      .inflight
+      .insert((session_id.to_string(), "driven-run".to_string()));
   }
 }
 
 impl TaskExecutionAdapter {
+  /// Whether this process still drives a run of `session_id` (`drives_run` over the node's runs). A run's terminal fact
+  /// lands before its after-run chain, which reports to the parent, so a reader of the chain's results waits for false.
+  pub(crate) fn drives_session(&self, session_id: &str) -> bool {
+    let of_node = |(session, _): &LaunchKey| session == session_id;
+    self.launches.lock().expect("task execution launch state is not poisoned").inflight.iter().any(of_node)
+      || self.recovery.resume_follows.lock().expect("resume follow set is not poisoned").iter().any(of_node)
+  }
+
   /// Build the adapter that dispatches manager turns on `queue`.
   pub fn new(
     features: Arc<FeatureContext>,
@@ -474,8 +493,15 @@ impl TaskExecutionAdapter {
           // queued message the live Run never took stays pending for the next turn.
           let delivered =
             crate::midturn_delivery::delivered_input_ids(&features.store.load_all_facts(&session_id)?, &run_id);
-          crate::midturn_delivery::claim_finish_inputs(dispatch.as_ref(), &meta, &run_id, delivered, exit_code == 0)
-            .await?;
+          crate::midturn_delivery::claim_finish_inputs(
+            dispatch.as_ref(),
+            &meta,
+            &run_id,
+            RunKind::ManagerTurn,
+            delivered,
+            exit_code == 0,
+          )
+          .await?;
           features
             .store
             .record_observation(
@@ -684,3 +710,6 @@ mod review_commits_tests;
 #[cfg(test)]
 #[path = "execution_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod reopen_tests;

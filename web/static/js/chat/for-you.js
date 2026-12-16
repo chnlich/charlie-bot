@@ -23,11 +23,11 @@
 //
 // A manager session opens in For you, root or child, whether or not it is
 // bound to a Slack, Discord or Feishu thread. So does a worker session. A
-// worker's For you holds its one summary card (chat/worker-summary.js) and the
-// rows of its refused sends, nothing else. A refused send (input.js) shows in
-// every session: its bubble, its failure line and its reason line carry
-// refused_send, and For you shows those rows. A manual switch holds for that
-// session until the page reloads.
+// worker's For you holds its one summary card (chat/worker-summary.js), the
+// messages Chao sent to it, and the rows of its refused sends, nothing else. A
+// refused send (input.js) shows in every session: its bubble, its failure line
+// and its reason line carry refused_send, and For you shows those rows. A manual
+// switch holds for that session until the page reloads.
 //
 // turn-engine.js builds the list from the store. This file holds the rules
 // (what shows, the manager-session test and the default view), the empty-state
@@ -43,9 +43,10 @@ const SHOWN_ROLES = FOR_YOU_RULE.roles;
 // empties the map, as the sidebar's expanded nodes reset.
 const manualViews = new Map();
 // The session this page shows, set by every open path (session-view.js
-// renderSessionView). The worker's For you holds its summary card and the rows of
-// its refused sends. The row filter and the empty row need to know that, and the toggle's Status option
-// shows for a manager session only.
+// renderSessionView). The worker's For you holds its summary card, the messages
+// Chao sent to it and the rows of its refused sends. The row filter and the
+// empty row need to know that, and the toggle's Status option shows for a
+// manager session only.
 let currentSession = null;
 let summaryCardRenderer = null;
 
@@ -53,8 +54,8 @@ function setSession(session) {
   currentSession = session;
 }
 
-// A worker session's For you holds its one summary card and the rows of its
-// refused sends, and no empty-state row.
+// A worker session's For you holds its one summary card, the messages Chao sent to it and the rows of its refused
+// sends, and no empty-state row.
 function isWorker() {
   return currentSession != null && currentSession.profile === 'worker';
 }
@@ -102,11 +103,12 @@ let emptyRow = null;
 let emptyRowLine = null;
 let emptyRowNamesComposer = null;
 
-// The store's entries that For you shows, in order. A worker session shows only its refused sends' rows.
+// The store's entries that For you shows, in order. A worker session shows the user's messages and its refused
+// sends' rows.
 function items(entries) {
   lastEntryCount = entries.length;
   if (emptyRow && emptyRowNamesComposer !== (lastEntryCount === 0)) renderEmptyRow();
-  if (isWorker()) return entries.filter((entry) => isRefusedSendRow(entry.msg));
+  if (isWorker()) return entries.filter((entry) => entry.msg.role === 'user' || isRefusedSendRow(entry.msg));
   return entries.filter((entry) => showsInForYou(entry.msg));
 }
 

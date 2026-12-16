@@ -75,7 +75,7 @@ paths = ["rust/crates/app/script-tests/tests/switch_server/**"]
 rust = "binary_id(charliebot-script-tests::switch_server)"
 
 # The mock home's `#[ignore = "integration"]` tests live in the crate's library binary: the generate and check tests,
-# and the three privacy tests that generate a whole home, each over the 0.1 s unit gate. The entry names that binary,
+# and the three privacy tests that generate a whole home, each over the 0.15 s unit gate. The entry names that binary,
 # so the integration run executes those tests.
 [[entry]]
 paths = ["rust/crates/app/mock-home/**"]
@@ -196,8 +196,14 @@ paths = ["prompts/plan_template.html", "rust/crates/features/artifacts/tests/dat
 node = ["web/tests/artifact_picks.integration.test.js"]
 
 [[entry]]
-paths = [".gitignore", "dev/check-unit-test-time.mjs"]
+paths = [".gitignore"]
 none = true
+
+# The unit-test time gate's own tests run the gate on its rust and node reruns, against stubs. A change to the gate
+# or to those tests selects them.
+[[entry]]
+paths = ["dev/check-unit-test-time.mjs", "rust/crates/app/script-tests/tests/unit_test_time/**"]
+rust = "binary_id(charliebot-script-tests::unit_test_time)"
 
 [[entry]]
 paths = ["prompts/**"]

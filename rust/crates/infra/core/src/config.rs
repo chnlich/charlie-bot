@@ -952,6 +952,12 @@ pub struct UiConfig {
   /// (`skills/writing-style/genres/explaining.md`, Vocabulary); unset, no name is exempt.
   #[serde(default)]
   pub user_name: Option<String>,
+  /// Terms the reader of this host knows, beside the user's name: project names, colleague names and the usual
+  /// expressions of the user. The opening, reply, status and page checks count each as a term the reader knows, next to
+  /// the list in `skills/writing-style/genres/explaining.md`, Vocabulary. A term that names an agent-work rule term is
+  /// still refused as that term.
+  #[serde(default)]
+  pub known_terms: Vec<String>,
 }
 
 /// `telegram:` section. No code reads it since the cron Telegram alert was removed; it still parses so existing configs
@@ -1280,8 +1286,9 @@ pub fn load_config_file(
   let ui = typed_section(&config_path_text, UI_KEY, section(UI_KEY), || UiConfig {
     home_services: Vec::new(),
     user_name: None,
+    known_terms: Vec::new(),
   })?;
-  check_ui(UI_KEY, ui.user_name.as_deref()).map_err(ConfigError)?;
+  check_ui(UI_KEY, ui.user_name.as_deref(), &ui.known_terms).map_err(ConfigError)?;
 
   Ok(CharlieBotConfig {
     charliebot_home: home.to_path_buf(),

@@ -624,8 +624,9 @@ mod tests {
         let home_path = Arc::clone(&home_path);
         thread::spawn(move || {
           let ledger = QuotaLedger::open(&home_path);
-          // Five records per writer keep the test under the 0.1 s unit-test time budget: the fsync per record
-          // dominates, and the strength of the test is the eight concurrent handles, not the per-handle count.
+          // Five records per writer keep the test under the 0.15 s unit-test time budget: the fsync
+          // per record dominates, and the strength of the test is the eight concurrent handles, not
+          // the per-handle count.
           for index in 0..5 {
             let key = bucket(thread_index * 100 + index);
             ledger.record(key, CooldownReason::QuotaError, "burst", None, now).unwrap();

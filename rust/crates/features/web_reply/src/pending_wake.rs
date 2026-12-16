@@ -63,7 +63,6 @@ const NOTICE: &str = "pending-wake check: this turn left no wake, so the line ha
 
 /// The state of a tree row whose run is in progress.
 const RUNNING: &str = "running";
-/// The task state of a tree row whose task is still open.
 /// The rows of one session-tree page that the wake search reads.
 const TREE_PAGE_LIMIT: usize = 100;
 
@@ -154,14 +153,21 @@ async fn wake_found(features: &Arc<FeatureContext>, input: &TurnInput, steps: &S
   if listened.contains(&input.session_id) {
     return Ok(true);
   }
-  let reader = features.hooks.bound_next_fire_reader()?;
-  let scheduled = steps.timed("bound_next_fire", || reader(features, UtcDateTime::now()))?;
-  if scheduled.contains(&input.session_id)
-    || steps.timed_async("pending_triggers", pending_trigger_count(features, &input.session_id)).await? > 0
-  {
+  let (scheduled, held) = steps.timed("bound_next_fire", || bound_fire_of(features, &input.session_id))?;
+  if held || steps.timed_async("pending_triggers", pending_trigger_count(features, &input.session_id)).await? > 0 {
     return Ok(true);
   }
   subtree_holds_wake(features, &input.session_id, &scheduled, &listened, steps).await
+}
+
+/// The sessions that a bound scheduled task names at `now`, and whether the checked session holds a next fire: it is one
+/// of them and its task is open. The read takes no session history, so the open state is read for the checked session
+/// alone, and only when the read names it.
+fn bound_fire_of(features: &Arc<FeatureContext>, session_id: &str) -> anyhow::Result<(HashSet<String>, bool)> {
+  let reader = features.hooks.bound_next_fire_reader()?;
+  let scheduled = reader(features, UtcDateTime::now())?;
+  let held = scheduled.contains(session_id) && features.store.task_state_fast(session_id)? == OPEN;
+  Ok((scheduled, held))
 }
 
 /// The direct wake answer, with every synchronous metadata, schedule, trigger and tree read on a blocking thread. The
@@ -200,11 +206,8 @@ fn wake_found_direct(
   if listened.contains(session_id) {
     return Ok(true);
   }
-  let reader = features.hooks.bound_next_fire_reader()?;
-  let scheduled = steps.timed("bound_next_fire", || reader(features, UtcDateTime::now()))?;
-  if scheduled.contains(session_id)
-    || steps.timed("pending_triggers", || pending_trigger_count_sync(features, session_id))? > 0
-  {
+  let (scheduled, held) = steps.timed("bound_next_fire", || bound_fire_of(features, session_id))?;
+  if held || steps.timed("pending_triggers", || pending_trigger_count_sync(features, session_id))? > 0 {
     return Ok(true);
   }
   let snapshot = steps.timed("tree_snapshot", || features.store.task_tree_snapshot())?;

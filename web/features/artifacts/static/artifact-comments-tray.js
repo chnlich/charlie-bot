@@ -36,9 +36,29 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       return slot;
     }
 
+    // The layer's reset (`all: revert`) drops every author declaration, and an SVG's presentation attributes are author
+    // declarations too: the size, the outline and the paint of an icon are such attributes, so the reset would blank
+    // the icon. pinIcons copies them to each element's inline style, which the reset does not drop and no page rule
+    // that is not !important outranks. Lengths get px, the user unit inside an icon's viewBox; d takes path().
+    const ICON_ATTRIBUTES = {
+      'width': 'px', 'height': 'px', 'x': 'px', 'y': 'px', 'cx': 'px', 'cy': 'px', 'r': 'px', 'rx': 'px', 'ry': 'px',
+      'stroke-width': 'px', 'd': 'path', 'fill': '', 'stroke': '', 'stroke-linecap': '', 'stroke-linejoin': '',
+    };
+    function pinIcons(slot) {
+      slot.querySelectorAll('svg, svg *').forEach(function(el) {
+        Object.keys(ICON_ATTRIBUTES).forEach(function(name) {
+          const value = el.getAttribute(name);
+          if (value === null) return;
+          const unit = ICON_ATTRIBUTES[name];
+          el.style.setProperty(name, unit === 'path' ? 'path("' + value + '")' : value + unit);
+        });
+      });
+    }
+
     // cbIcon is the icon module's function. It throws on a meaning the table lacks, so no control draws without one.
     function setIcon(slot, meaning, size) {
       slot.innerHTML = meaning ? window.cbIcon(meaning, size) : '';
+      pinIcons(slot);
     }
     // The tray's shape and its two text lines, which depend on the window's width and the tray's own state. A resize
     // re-runs this without rebuilding the pick buttons or the list.
@@ -135,7 +155,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       commentState.trigger = document.createElement('button');
       commentState.trigger.type = 'button';
       commentState.trigger.className = GLOBAL_PREFIX + '-trigger';
-      commentState.trigger.innerHTML = cbIcon('comment', 16);
+      setIcon(commentState.trigger, 'comment', 16);
       commentState.trigger.title = 'Comment on this block';
       commentState.trigger.setAttribute('aria-label', 'Comment on this block');
       commentState.trigger.addEventListener('mousedown', function(event) {
@@ -303,7 +323,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       var remove = document.createElement('button');
       remove.type = 'button';
       remove.className = GLOBAL_PREFIX + '-tray-remove';
-      remove.innerHTML = cbIcon('close', 12);
+      setIcon(remove, 'close', 12);
       remove.title = 'Remove this entry';
       remove.setAttribute('aria-label', 'Remove this entry');
       remove.addEventListener('click', function() {

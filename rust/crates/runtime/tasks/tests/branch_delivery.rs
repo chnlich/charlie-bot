@@ -1,5 +1,6 @@
 //! A repo implement task whose spec declares `## Delivery` `- branch`: the review prompt, the completion on an
-//! approved published branch, the replay after a restart, and the blocked report without an approval.
+//! approved published branch or on the base after a squash merge, the replay after a restart, and the blocked report
+//! without an approval or with neither the branch nor the commit on the base.
 
 #[allow(dead_code)]
 mod process_guard;
@@ -189,6 +190,86 @@ async fn a_branch_delivery_without_the_reviews_approval_reports_blocked() -> any
     "{summary}"
   );
   assert_ne!(stack.store().task_state(&worker.id)?, "completed");
+  Ok(())
+}
+
+/// Approves a branch delivery whose work commit adds a file, so that a squash merge of the branch has a change to carry.
+/// Returns the manager's id, the worker's id and the approved commit.
+async fn approved_marker_delivery(
+  stack: &Stack,
+  repo: &SyntheticRepo,
+  branch: &str,
+) -> anyhow::Result<(String, String, String)> {
+  // The landing venue reads an owner/repo path from origin's URL, which a bare directory path does not carry.
+  git(&repo.repo, &["remote", "set-url", "origin", &format!("file://{}", repo.origin.display())])?;
+  fs::write(stack.cfg.credentials_file(), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))?;
+  stack.dispatch.set_executor(None);
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(branch_task(&repo.repo))).await?;
+  let worktree = Path::new(&stack.cfg.paths.worktree_dir).join(charliebot_tasks::git::git_worktree_dir_name(branch));
+  repo.add_worktree(&worktree, branch)?;
+  fs::write(worktree.join("MARKER.md"), "marker\n")?;
+  git(&worktree, &["add", "MARKER.md"])?;
+  git(&worktree, &["commit", "-m", "synthetic marker"])?;
+  let commit = git(&worktree, &["rev-parse", "HEAD"])?;
+  register_ended_work_and_review(stack, &worker.id, repo, branch, &worktree).await?;
+  let record =
+    branch_delivery::deliver(&stack.features.hooks, stack.home.path(), &worker.id, &LandOptions::default()).await?;
+  assert_eq!((record.state.as_str(), record.sha.as_str()), (STATE_APPROVED_NOT_LANDED, commit.as_str()));
+  Ok((manager.id, worker.id, commit))
+}
+
+/// INC-352: the pull request squash-merged the approved branch into a new commit of the base, and GitHub deleted the task
+/// branch from origin. The replay completes the task, and the report names the merge commit that holds the change.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_branch_delivery_squash_merged_by_its_pull_request_completes_the_task() -> anyhow::Result<()> {
+  let repo = SyntheticRepo::create()?;
+  let stack = Stack::start("exit 0").await?;
+  let branch = "task/branch-squash";
+  let (manager_id, worker_id, commit) = approved_marker_delivery(&stack, &repo, branch).await?;
+  git(&repo.repo, &["merge", "--squash", branch])?;
+  git(&repo.repo, &["commit", "-m", "synthetic marker (#344)"])?;
+  let merged = git(&repo.repo, &["rev-parse", "HEAD"])?;
+  git(&repo.repo, &["push", "origin", "main"])?;
+  git(&repo.repo, &["push", "origin", "--delete", branch])?;
+
+  stack.node_pass(&worker_id).await?;
+  settle("the completed task", || Ok(stack.store().task_state(&worker_id)? == "completed")).await?;
+  let close = stack
+    .run_event_values(&worker_id)?
+    .into_iter()
+    .find(|event| event["type"].as_str() == Some(event_types::TASK_CLOSED))
+    .context("the delivery closes the task")?;
+  let refs: Vec<&str> = close["result_refs"].as_array().context("refs")?.iter().filter_map(Value::as_str).collect();
+  assert!(refs.contains(&format!("approved:origin/{branch}@{commit}").as_str()), "{refs:?}");
+  settle("the child report", || Ok(child_reports(&stack, &manager_id)?.len() == 1)).await?;
+  let report = &child_reports(&stack, &manager_id)?[0];
+  assert_eq!(report["outcome"], "completed");
+  let summary = report["summary"].as_str().context("the report has a summary")?;
+  assert!(summary.contains(&format!("approved commit {commit} is on origin/main as {merged}")), "{summary}");
+  Ok(())
+}
+
+/// The task branch is gone and the approved commit is on neither origin's task branch nor the base: the replay stays
+/// blocked and does not complete the task.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_deleted_branch_delivery_whose_commit_is_not_on_the_base_stays_blocked() -> anyhow::Result<()> {
+  let repo = SyntheticRepo::create()?;
+  let stack = Stack::start("exit 0").await?;
+  let branch = "task/branch-gone";
+  let (manager_id, worker_id, commit) = approved_marker_delivery(&stack, &repo, branch).await?;
+  git(&repo.repo, &["push", "origin", "--delete", branch])?;
+
+  stack.node_pass(&worker_id).await?;
+  settle("the child report", || Ok(child_reports(&stack, &manager_id)?.len() == 1)).await?;
+  let report = &child_reports(&stack, &manager_id)?[0];
+  assert_eq!(report["outcome"], "blocked");
+  let summary = report["summary"].as_str().context("the report has a summary")?;
+  assert!(summary.contains(&format!("the approved commit {commit} does not verify on origin/{branch}")), "{summary}");
+  assert!(summary.contains("and it is not on origin/main"), "{summary}");
+  assert_ne!(stack.store().task_state(&worker_id)?, "completed");
   Ok(())
 }
 

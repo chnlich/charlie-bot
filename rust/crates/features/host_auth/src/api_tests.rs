@@ -52,6 +52,7 @@ struct Home {
   input_name: String,
   link_name: String,
   live_name: String,
+  signed_in_name: String,
 }
 
 fn home(prefix: &str) -> Home {
@@ -64,6 +65,7 @@ fn home(prefix: &str) -> Home {
   let link_name = names("needing-link");
   let live_name = names("live");
   let held_name = names("held-sso");
+  let signed_in_name = names("signed-in-sso");
   let holder_name = names("holder-router");
   let missing_readback =
     dir.path().join(format!("{prefix}-no-such-readback")).display().to_string();
@@ -74,6 +76,8 @@ fn home(prefix: &str) -> Home {
     &format!("touch \"$0.started\"\nprintf '%s\\n' '{LINK}'\n"),
   );
   let failing = write_script(dir.path(), &format!("{prefix}-failing"), "echo starting; exit 3\n");
+  // A login that exits 0 without printing a link: it is signed in when its readback passes.
+  let signed_in_login = write_script(dir.path(), &format!("{prefix}-signed-in"), "exit 0\n");
   let readback = write_script(dir.path(), &format!("{prefix}-readback"), "echo valid\n");
   let failing_readback =
     write_script(dir.path(), &format!("{prefix}-failing-readback"), "echo failed\nexit 1\n");
@@ -169,6 +173,11 @@ host_auth:
       login_command: [{held}]
       approval_url_pattern: 'https://device\\.sso\\S*'
       readback_command: [{readback}]
+    - name: {signed_in_name}
+      label: Signed-in SSO
+      login_command: [{signed_in_login}]
+      approval_url_pattern: 'https://device\\.sso\\S*'
+      readback_command: [{readback}]
     - name: {tree_name}
       label: Tree SSO
       login_command: [{login}]
@@ -238,6 +247,7 @@ host_auth:
     input_name,
     link_name,
     live_name,
+    signed_in_name,
   }
 }
 
@@ -393,6 +403,30 @@ async fn the_start_route_answers_502_with_the_exit_code_and_the_output_tail() {
     "text/plain; charset=utf-8"
   );
   assert_eq!(body, "exit 3\nstarting");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn the_start_route_answers_200_html_when_the_login_is_already_signed_in() {
+  let _slot_lock = crate::test_support::round_slot_lock().lock().await;
+  let home = home("start-signed-in");
+  let _home_env = use_home(&home);
+  let (status, headers, body) = call(
+    home.router,
+    Method::POST,
+    &format!("/api/host-auth/logins/{}/start", home.signed_in_name),
+    "",
+  )
+  .await;
+  assert_eq!(status, StatusCode::OK);
+  assert_eq!(
+    headers.get(header::CONTENT_TYPE).expect("the answer page names its type"),
+    "text/html; charset=utf-8"
+  );
+  assert!(
+    body.contains(&format!("/host-auth#login:{}", home.signed_in_name)),
+    "the answer links back to the login's row"
+  );
 }
 
 #[tokio::test]
@@ -825,8 +859,8 @@ async fn the_status_route_lists_every_row_once_and_its_summary_lists_are_disjoin
   let (status, body) = get_json(home.router.clone(), "/api/host-auth/status").await;
   assert_eq!(status, StatusCode::OK);
   let rows = body["rows"].as_array().expect("the rows are a list");
-  // Eleven logins, and the one ssh host without a login: host0. host1 is renewed by a login, so it has no row.
-  assert_eq!(rows.len(), 12);
+  // Twelve logins, and the one ssh host without a login: host0. host1 is renewed by a login, so it has no row.
+  assert_eq!(rows.len(), 13);
   assert!(rows.iter().any(|row| row["id"] == json!("host:host0")));
   let needs = body["summary"]["needs_user"].as_array().expect("the needs-user list");
   let broken = body["summary"]["broken"].as_array().expect("the broken list");

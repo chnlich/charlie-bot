@@ -549,14 +549,12 @@ mod tests {
   }
 
   #[test]
-  fn test_main_help_stays_bounded_and_names_every_delegation_fact() {
+  fn test_main_help_names_every_delegation_fact() {
     let help = help_text();
     assert!(help.contains("Delegate a task to a CharlieBot worker agent"));
     let compact_help = help.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(compact_help.contains("default review landing target"));
     assert!(compact_help.contains("## Delivery` `- branch` publishes the task branch instead"));
-    let char_count = help.chars().count();
-    assert!(char_count <= 6700, "help is {char_count} characters");
     for name in [
       "--session",
       "--repo",

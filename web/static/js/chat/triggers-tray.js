@@ -6,9 +6,9 @@
 // lists the schedule_trigger records that
 // GET /api/sessions/{id}/pending-triggers returns (pending only, fire_at
 // ascending). Each row's inline two-step cancel posts to
-// POST /api/internal/triggers/{sid}/{tid}/cancel. A worker session (no input
-// area) shows it too. A session with zero pending triggers shows nothing at
-// all.
+// POST /api/internal/triggers/{sid}/{tid}/cancel. A worker session shows it too,
+// whether or not its input area is shown. A session with zero pending triggers
+// shows nothing at all.
 //
 // The sidebar bell and this tray are the same signal — the same amber, the
 // same bell glyph. So the status poll is the only refetch signal here. The

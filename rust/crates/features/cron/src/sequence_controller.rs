@@ -396,6 +396,11 @@ impl SequenceController for CronSequenceController {
     meta.extra.get(SCHEDULED_TASK).is_some_and(|value| !value.is_null())
   }
 
+  fn resumes_reopened_worker(&self, request_id: Option<&str>) -> bool {
+    // A scheduled round's worker runs one round and ends it, so a message that reopens it starts no conversation.
+    request_id.and_then(crate::firing::round_request_task).is_none()
+  }
+
   fn listing_fields(&self, session_ids: &[String], now: UtcDateTime) -> HashMap<String, Map<String, Value>> {
     let tasks = self.listing_snapshot();
     let mut memo = self.row_schedule_memo.lock().expect("cron row schedule memo is not poisoned");
@@ -1617,5 +1622,13 @@ mod tests {
     let warnings = missing_task_warnings(&events);
     assert_eq!(warnings.len(), 1, "an open leaf logs one missing-task warning: {events:?}");
     assert!(warnings[0]["task"].contains(MISSING_TASK), "the warning names the missing task: {events:?}");
+  }
+
+  #[test]
+  fn a_round_worker_does_not_resume_on_reopen_and_other_workers_do() {
+    let controller = CronSequenceController::new(Late::default());
+    assert!(!controller.resumes_reopened_worker(Some("cron:nightly:2026-11-06T03:00:00-08:00:leaf")));
+    assert!(controller.resumes_reopened_worker(Some("cron:nightly:2026-11-06T03:00:00-08:00")));
+    assert!(controller.resumes_reopened_worker(None));
   }
 }

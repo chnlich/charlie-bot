@@ -52,6 +52,12 @@ impl Server {
       format!("charliebot:\n  access_key: {ACCESS_KEY}\n"),
     )
     .expect("the synthetic access key writes");
+    // The reply's reader vocabulary reads the Vocabulary section of the repo guide, which is this home here.
+    let guide = home.path().join("skills/writing-style/genres/explaining.md");
+    fs::create_dir_all(guide.parent().expect("the guide has a directory"))
+      .expect("the genres directory exists");
+    fs::write(guide, include_str!("../../../../../skills/writing-style/genres/explaining.md"))
+      .expect("the synthetic repo guide writes");
     let taste = home.path().join("taste");
     fs::create_dir_all(&taste).expect("the taste directory is created");
     let rows: String =
@@ -180,21 +186,16 @@ async fn a_status_text_glossed_with_the_wrong_date_names_the_expected_date() {
 }
 
 #[tokio::test]
-async fn a_reply_with_a_bare_id_is_refused_before_any_cold_read_record_and_a_glossed_one_passes() {
+async fn a_reply_with_a_bare_id_is_held_as_a_recorded_submission_and_a_glossed_one_passes() {
   let server = Server::new(None);
   let app = server.app();
 
   let (status, body) =
     post(&app, REPLY_UNREAD, json!({"session_id": SESSION_ID, "text": "推翻 T636 的做法"})).await;
-  assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-  assert!(
-    body["detail"].as_str().is_some_and(|detail| detail.contains("shorthand-glossed: T636")),
-    "{body}"
-  );
-  assert!(
-    !server.events().contains("cold_read_check"),
-    "a refused reply recorded a cold-read check"
-  );
+  assert_eq!(status, StatusCode::OK, "{body}");
+  assert_eq!(body["round"], json!(1));
+  assert!(body["code_findings"].to_string().contains("shorthand-glossed: T636"), "{body}");
+  assert!(server.events().contains("cold_read_check"), "the held submission is not recorded");
 
   let (status, body) = post(
     &app,

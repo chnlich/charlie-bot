@@ -145,7 +145,7 @@ async fn own_item(home: &Home, session_id: &str) -> Value {
 }
 
 #[tokio::test]
-async fn a_click_with_another_button_marks_its_item_sent_and_only_a_done_click_answers_it() {
+async fn a_click_with_another_button_marks_its_item_sent_and_leaves_it_open() {
   let home = Home::new();
   let sid = home.manager("session", None).await;
   check_waiting_item(&home, &sid, "Pick a layout").await;
@@ -241,10 +241,118 @@ async fn a_reply_click_marks_its_item_as_replied_and_its_typed_text_names_no_oth
   let after = read_status(&home.features, &sid).await.expect("the status reads")["web_status"]["waiting"].clone();
   assert_eq!(after[0]["sent"]["label"], json!("Reply"), "the Reply click marks its item with the label Reply");
   assert!(after[0]["sent"]["at"].is_string(), "the sent mark carries the click's time");
-  assert_eq!(after[0]["answered"], json!(false), "a typed Done inside a Reply answer does not answer the item");
+  assert_eq!(after[0]["answered"], json!(true), "the reply closes its item");
   assert_eq!(after[0]["item_id"], json!(item_id), "the reply keeps the item id");
   assert!(after[1]["sent"].is_null(), "the item the typed text names gets no record from the reply");
   assert_eq!(after[1]["answered"], json!(false), "the item the typed text names is not answered");
+}
+
+#[tokio::test]
+async fn a_reply_click_closes_its_item_and_lifts_the_sidebar_mark() {
+  let home = Home::new();
+  let sid = home.manager("session", None).await;
+  check_waiting_item(&home, &sid, "Pick a layout").await;
+  set_status(&home.features, &sid, &json!({"waiting": [waiting_item(&home, "Pick a layout")]}).to_string())
+    .await
+    .expect("the set stores");
+  let initial = own_item(&home, &sid).await;
+  let item_id = initial["item_id"].as_str().unwrap().to_string();
+  let since = initial["since"].as_str().unwrap().to_string();
+  let flag =
+    || WebReplySidebar.row_flags(&home.features.store, &sid).into_iter().find(|(name, _)| *name == HAS_WAITING_ITEMS);
+  assert_eq!(flag(), Some((HAS_WAITING_ITEMS, true)), "the stored item shows the sidebar mark");
+
+  home.append(&sid, reply_click(&sid, &item_id, &since, "Yes, take it")).await;
+  let replied = own_item(&home, &sid).await;
+  assert_eq!(replied["answered"], json!(true), "a reply click closes its item as a done click does");
+  assert_eq!(replied["sent"]["label"], json!("Reply"), "the closed item keeps the Reply mark");
+  assert!(replied["sent"]["at"].is_string(), "the Reply mark carries the click's time");
+  assert_eq!(flag(), Some((HAS_WAITING_ITEMS, false)), "the reply click lifts the sidebar mark");
+}
+
+#[tokio::test]
+async fn a_reply_click_keeps_its_item_closed_under_a_later_explain_or_rewrite_until_an_edit_reopens_it() {
+  let home = Home::new();
+  let sid = home.manager("session", None).await;
+  check_waiting_item(&home, &sid, "Pick a layout").await;
+  set_status(&home.features, &sid, &json!({"waiting": [waiting_item(&home, "Pick a layout")]}).to_string())
+    .await
+    .expect("the set stores");
+  let initial = own_item(&home, &sid).await;
+  let item_id = initial["item_id"].as_str().unwrap().to_string();
+  let since = initial["since"].as_str().unwrap().to_string();
+  let flag =
+    || WebReplySidebar.row_flags(&home.features.store, &sid).into_iter().find(|(name, _)| *name == HAS_WAITING_ITEMS);
+
+  home.append(&sid, waiting_click_as(&sid, &item_id, &since, "Explain")).await;
+  let explained = own_item(&home, &sid).await;
+  assert_eq!(explained["answered"], json!(false), "an Explain click closes nothing");
+  assert_eq!(explained["sent"]["label"], json!("Explain"));
+
+  let mut first_reply = reply_click(&sid, &item_id, &since, "Yes, take it");
+  first_reply["timestamp"] = json!("2026-11-06T17:10:00Z");
+  home.append(&sid, first_reply).await;
+  let replied = own_item(&home, &sid).await;
+  assert_eq!(replied["answered"], json!(true));
+  assert_eq!(replied["sent"]["label"], json!("Reply"));
+  assert_eq!(flag(), Some((HAS_WAITING_ITEMS, false)));
+
+  home.append(&sid, waiting_click_as(&sid, &item_id, &since, "Explain")).await;
+  home.append(&sid, waiting_click_as(&sid, &item_id, &since, "Rewrite")).await;
+  let later = own_item(&home, &sid).await;
+  assert_eq!(later["answered"], json!(true), "a later Explain or Rewrite leaves the replied item closed");
+  assert_eq!(later["sent"]["label"], json!("Reply"), "the Reply record keeps its mark under those clicks");
+  assert_eq!(flag(), Some((HAS_WAITING_ITEMS, false)));
+
+  let mut second_reply = reply_click(&sid, &item_id, &since, "Still yes");
+  second_reply["timestamp"] = json!("2026-11-06T17:20:00Z");
+  home.append(&sid, second_reply).await;
+  let again = own_item(&home, &sid).await;
+  assert_eq!(again["answered"], json!(true));
+  assert_ne!(again["sent"]["at"], replied["sent"]["at"], "a later Reply updates the mark's time");
+
+  // A changed context gives the item a new id, which no click names: the session's store stores the item open again.
+  let changed = json!({
+    "text": "Pick a layout",
+    "context": "The user has not reviewed the revised layout yet.",
+    "link": home.decision_link(),
+    "kind": "takeoff",
+  });
+  record_item_check(
+    &home.features,
+    &sid,
+    cold_read::ASK,
+    &changed,
+    "synthetic-haiku",
+    "The revised layout is ready.\nKIND: takeoff\nCODES: none",
+  )
+  .await
+  .expect("the changed item cold read records");
+  set_status(&home.features, &sid, &json!({"waiting": [changed]}).to_string()).await.expect("the context edit stores");
+  let reopened = own_item(&home, &sid).await;
+  assert_ne!(reopened["item_id"], json!(item_id), "the edit gives the item a new id");
+  assert_eq!(reopened["answered"], json!(false), "the edited item is open");
+  assert!(reopened.get("sent").is_none(), "the edited item shows no sent mark");
+  assert_eq!(flag(), Some((HAS_WAITING_ITEMS, true)), "the reopened item raises the sidebar mark");
+}
+
+#[tokio::test]
+async fn a_done_record_stays_final_under_a_later_reply_click() {
+  let home = Home::new();
+  let sid = home.manager("session", None).await;
+  check_waiting_item(&home, &sid, "Pick a layout").await;
+  set_status(&home.features, &sid, &json!({"waiting": [waiting_item(&home, "Pick a layout")]}).to_string())
+    .await
+    .expect("the set stores");
+  let initial = own_item(&home, &sid).await;
+  let item_id = initial["item_id"].as_str().unwrap().to_string();
+  let since = initial["since"].as_str().unwrap().to_string();
+
+  home.append(&sid, waiting_click(&sid, &item_id, &since)).await;
+  home.append(&sid, reply_click(&sid, &item_id, &since, "Too late")).await;
+  let after = own_item(&home, &sid).await;
+  assert_eq!(after["answered"], json!(true), "the done record still answers the item");
+  assert!(after.get("sent").is_none(), "a done record shows no sent mark, and a later Reply adds none");
 }
 
 /// A parent status read uses exact archived lifecycle and click facts for an open descendant without reopening its

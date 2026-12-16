@@ -44,7 +44,8 @@ pub(crate) fn model_findings(
   let (answer_question, undo_question) = cold_read::load_reply_tail_questions(&host.repo_root).map_err(exit_error)?;
   let questions = cold_read::reply_probe_questions(&questions, &answer_question, &undo_question, asks_answer);
   let numbers = cold_read::reply_probe_numbers(asks_answer);
-  let vocabulary = reader_vocabulary::load(&host.repo_root, host.cfg.ui.user_name.as_deref()).map_err(exit_error)?;
+  let vocabulary = reader_vocabulary::load(&host.repo_root, host.cfg.ui.user_name.as_deref(), &host.cfg.ui.known_terms)
+    .map_err(exit_error)?;
   let boundaries = cold_read_boundaries::action_boundaries_block(&host.repo_root).map_err(exit_error)?;
   let turn = cold_read::ReplyTurn {
     turn_text,
@@ -55,9 +56,10 @@ pub(crate) fn model_findings(
     unread_sources: &unread_sources,
   };
   let probe_prompt = cold_read::reply_probe_input(text, &vocabulary.block, &rule, &boundaries, turn, &questions);
-  let probe =
-    read_probe(host, &probe_prompt, &system_prompt, |answer| reply_rounds::read_findings(answer, &numbers, page_genre))
-      .map_err(exit_error)?;
+  let probe = read_probe(host, &probe_prompt, &system_prompt, |answer| {
+    reply_rounds::read_findings(answer, &numbers, page_genre, &vocabulary.known_terms)
+  })
+  .map_err(exit_error)?;
   let Some(backend) = probe.backend_id else {
     for (backend, error) in &probe.attempts {
       eprintln!("attempt {backend} failed: {error}");
@@ -65,7 +67,8 @@ pub(crate) fn model_findings(
     return Err(CliExit::error("No light backend was available for this reply."));
   };
   let answer = probe.answer.expect("a successful reply probe has the answering backend's response");
-  let findings = reply_rounds::read_findings(&answer, &numbers, page_genre).map_err(exit_error)?;
+  let findings =
+    reply_rounds::read_findings(&answer, &numbers, page_genre, &vocabulary.known_terms).map_err(exit_error)?;
   if !findings.is_empty() {
     let check = ColdReadCheck {
       session_id,

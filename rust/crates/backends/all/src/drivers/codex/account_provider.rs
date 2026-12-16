@@ -7,12 +7,10 @@ use std::path::PathBuf;
 
 use charliebot_core::config::{BackendOption, PoolBilling};
 use charliebot_core::utc_datetime::UtcDateTime;
+use charliebot_services::account_usage::ALL_MODELS;
 
 use crate::drivers::codex::usage_quota;
 use crate::shared::accounts::{PlanReading, SingleLoginHooks};
-
-/// The scope of the plan pool, which every plan-drawing Codex option shares.
-const PLAN_SCOPE: &str = "*";
 
 /// The Codex login's hooks, reading the rollouts the local Codex sessions keep.
 pub struct CodexLogin {
@@ -41,7 +39,7 @@ impl SingleLoginHooks for CodexLogin {
     if !self.draws_on_login(option, now)? {
       return Ok(None);
     }
-    Ok(Some(PLAN_SCOPE.to_string()))
+    Ok(Some(ALL_MODELS.to_string()))
   }
 
   fn last_reading(&self, option: &BackendOption, now: UtcDateTime) -> anyhow::Result<Option<PlanReading>> {
@@ -49,7 +47,7 @@ impl SingleLoginHooks for CodexLogin {
       return Ok(None);
     }
     let Some((windows, sampled)) = usage_quota::plan_windows(&self.sessions_dir, now)? else { return Ok(None) };
-    Ok(Some(PlanReading { windows, sampled, scope: PLAN_SCOPE.to_string() }))
+    Ok(Some(PlanReading { windows, sampled, scope: ALL_MODELS.to_string() }))
   }
 }
 

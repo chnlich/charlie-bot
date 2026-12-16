@@ -12,13 +12,13 @@
 //!
 //! With `branch`, `charliebot land` pushes the reviewed task branch to origin, records `approved-not-landed` with the
 //! commit, and writes nothing to the base. The task then completes with that commit verified on the published task
-//! branch. The section is part of the spec, so the worker, the reviewer and the server read one statement, and a later
-//! message cannot change it. `charliebot delegate` checks the section at dispatch (`validate`); the server reads it
+//! branch, or on the base once a pull request merged it and deleted the branch. The section is part of the spec,
+//! so the worker, the reviewer and the server read one statement, and a later message cannot change it. `charliebot delegate` checks the section at dispatch (`validate`); the server reads it
 //! through `of_task`, which treats every spec that does not declare `branch` on a repo implement task as a landing.
 //! The work run's start checks that an implement task's landing base is a branch origin holds
 //! (`require_published_base`), because every landing fetches `origin/<landing base>` before it can publish or land
-//! anything. A task branch start is a start point only: its work lands on the default branch, so only another base is
-//! judged.
+//! anything. A task branch start is a start point only: its work lands on its owner's base
+//! (`work_branch::landing_base`), which the owner's own start judged, so only another base is judged.
 
 use charliebot_core::git::strip_remote_ref;
 use charliebot_store::metadata::{TaskSpec, TaskType};
@@ -29,6 +29,10 @@ pub const DELIVERY_HEADING: &str = "Delivery";
 pub const LAND: &str = "land";
 /// The declared value of a task whose review run publishes the task branch and leaves the base branch where it is.
 pub const BRANCH: &str = "branch";
+/// The command a `branch` delivery runs to publish the reviewed branch.
+const LAND_COMMAND: &str = "charliebot land";
+/// The words that forbid the action named in the sentence they open.
+const FORBIDDING_WORDS: [&str; 7] = ["do not", "does not", "don't", "doesn't", "never", "must not", "should not"];
 
 /// How an approved repo implement task is delivered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,9 +71,10 @@ pub fn declared(spec: &str) -> Result<Option<Delivery>, String> {
 }
 
 /// The dispatch check of a delivery: the section's form, that `branch` sits only on an implement task with a
-/// repository, and that an implement task's base names a branch. Every other task type has no review run that lands,
-/// so `branch` there would promise a delivery that never runs. The review run diffs against and lands on
-/// `origin/<base>`, which a commit id never names: a task whose base is a commit id cannot land.
+/// repository, that an implement task's base names a branch, and that a `branch` spec does not forbid the
+/// `charliebot land` its review runs. Every other task type has no review run that lands, so `branch` there would
+/// promise a delivery that never runs. The review run diffs against and lands on `origin/<base>`, which a commit id
+/// never names: a task whose base is a commit id cannot land.
 pub fn validate(spec: &str, task_type: TaskType, repo: Option<&str>, base_branch: Option<&str>) -> Result<(), String> {
   if task_type == TaskType::Implement
     && let Some(base) = base_branch
@@ -88,7 +93,50 @@ pub fn validate(spec: &str, task_type: TaskType, repo: Option<&str>, base_branch
       if repo.is_none() { " without --repo" } else { "" }
     ));
   }
+  if declared(spec)? == Some(Delivery::Branch)
+    && let Some(line) = forbidding_land_line(spec)
+  {
+    return Err(format!(
+      "## {DELIVERY_HEADING} declares `- {BRANCH}`, which publishes the reviewed branch through `{LAND_COMMAND}`, and \
+       this line forbids `{LAND_COMMAND}`: `{line}`. Remove that line; the section stays"
+    ));
+  }
   Ok(())
+}
+
+/// The first line of the spec that forbids `charliebot land`: a bullet of `## Out of Scope` that names it, or a
+/// sentence that names it after one of `FORBIDDING_WORDS`. A sentence that says it `replaces` an earlier sentence
+/// quotes that sentence's rule rather than giving one, so it does not forbid the command.
+fn forbidding_land_line(spec: &str) -> Option<&str> {
+  let mut in_out_of_scope = false;
+  for line in spec.lines() {
+    if line.starts_with("## ") {
+      in_out_of_scope = line.trim_end() == "## Out of Scope";
+      continue;
+    }
+    if !names_land_command(line) {
+      continue;
+    }
+    let forbidden = in_out_of_scope
+      || line.split(". ").any(|sentence| {
+        let lowered = sentence.to_lowercase();
+        names_land_command(sentence)
+          && !lowered.contains("replaces")
+          && FORBIDDING_WORDS.iter().any(|word| lowered.contains(word))
+      });
+    if forbidden {
+      return Some(line.trim());
+    }
+  }
+  None
+}
+
+/// Whether `text` names the `charliebot land` command: not `charliebot landing`, and not its `--help` usage.
+fn names_land_command(text: &str) -> bool {
+  text.match_indices(LAND_COMMAND).any(|(at, _)| {
+    let rest = &text[at + LAND_COMMAND.len()..];
+    !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_') && !rest.starts_with(" --help")
+  })
 }
 
 /// The start check of a work run: an implement task's landing base must be a branch that origin holds. Its review run's
@@ -218,5 +266,53 @@ mod tests {
     // A task that never lands starts on any base it can check out.
     assert_eq!(require_published_base(Some(TaskType::QuickEdit), base, false), Ok(()));
     assert_eq!(require_published_base(None, base, false), Ok(()));
+  }
+
+  #[test]
+  fn a_branch_spec_that_forbids_charliebot_land_is_refused_at_dispatch() {
+    // INC-379: a required step forbids the command that publishes the branch.
+    let required = spec(
+      "## Delivery\n- branch\n\n## Required Behavior\n7. Commit the fix on a task branch. Do not push to \
+                         `main`. Do not open a PR. Do not run `charliebot land`.\n",
+    );
+    // INC-380: an out-of-scope bullet names the command.
+    let out_of_scope = "## Goal\nShip.\n\n## Delivery\n- branch\n\n## Out of Scope\n- Pushing to `main`, opening or merging \
+                        a PR, and `charliebot land`.\n";
+    // A checklist that says the review does not run the command is the same conflict. A line that replaces a quoted
+    // sentence of the spec is not a rule and stays accepted (the replay's b952fb59).
+    let replaced = spec(
+      "## Delivery\n- branch\n\n## Reviewer Checklist\n- This line replaces the first spec's sentence that the review \
+       does not run `charliebot land`.\n",
+    );
+    assert_eq!(validate(&replaced, TaskType::Implement, Some("/repo"), Some("main")), Ok(()));
+    let checklist = "## Delivery\n- branch\n\n## Reviewer Checklist\n- The review does not run `charliebot land`.\n";
+    let named = [
+      (
+        required.as_str(),
+        "7. Commit the fix on a task branch. Do not push to `main`. Do not open a PR. Do not run `charliebot land`.",
+      ),
+      (out_of_scope, "- Pushing to `main`, opening or merging a PR, and `charliebot land`."),
+      (checklist, "- The review does not run `charliebot land`."),
+    ];
+    for (text, line) in named {
+      let refusal = validate(text, TaskType::Implement, Some("/repo"), Some("main")).expect_err(text);
+      assert!(refusal.contains("## Delivery declares `- branch`"), "{refusal}");
+      assert!(refusal.contains(&format!("`{line}`")), "the refusal names the forbidding line: {refusal}");
+      assert!(refusal.contains("Remove that line"), "{refusal}");
+    }
+  }
+
+  #[test]
+  fn a_branch_spec_that_names_charliebot_land_as_its_route_is_accepted() {
+    // INC-352: the spec has the review run publish the branch with `charliebot land`, then merge it. The usage and a
+    // `charliebot landing` name are not the command.
+    for line in [
+      "Verify `charliebot land` publishes the reviewed task branch without writing to `blueberry/main`.",
+      "Run `charliebot land` to publish the reviewed branch, then merge with gh.",
+      "Do not change the output of `charliebot land --help`, and do not edit `charliebot landing_body.md`.",
+    ] {
+      let text = spec(&format!("## Delivery\n- branch\n\n## Required Behavior\n1. {line}\n"));
+      assert_eq!(validate(&text, TaskType::Implement, Some("/repo"), Some("main")), Ok(()), "{line}");
+    }
   }
 }

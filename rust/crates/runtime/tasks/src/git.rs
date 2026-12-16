@@ -12,7 +12,8 @@ use std::time::Duration;
 
 use charliebot_core::git::{GIT_DIR_NAME, REMOTE_NAME, remote_ref, strip_remote_ref};
 use charliebot_core::git::{
-  ancestry_args, object_exists_args, worktree_add_new_branch_args, worktree_prune_args, worktree_remove_forced_args,
+  ancestry_args, object_exists_args, worktree_add_existing_branch_args, worktree_add_new_branch_args,
+  worktree_prune_args, worktree_remove_forced_args,
 };
 use charliebot_core::paths;
 use charliebot_core::text_repr;
@@ -25,7 +26,7 @@ pub(crate) use landed::{git_verify_branch_landed, origin_repo_info};
 mod process;
 pub(crate) use process::{GitProcError, SUBPROCESS_GIT_READ_TIMEOUT_ASYNC, git_proc_bytes, git_proc_bytes_with_env};
 mod worktree_add;
-pub use worktree_add::{git_add_worktree, git_create_worktree};
+pub use worktree_add::{git_add_worktree, git_attach_worktree, git_create_worktree};
 mod worktree_archive;
 
 /// Timeout for worktree creation and other write-class git subprocesses.

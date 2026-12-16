@@ -31,21 +31,19 @@ pub(crate) fn record_mismatch(
       if record.state != land::STATE_APPROVED_NOT_LANDED {
         return Some(format!("the branch delivery record holds state {}, not approved-not-landed", record.state));
       }
-      if !runs
+      let Some(work) = runs
         .iter()
         .filter(|run| run.kind == RunKind::Work)
-        .filter_map(|run| run.branch_name.as_deref())
-        .any(|work_branch| same_published_branch(branch, work_branch))
-      {
+        .find(|run| run.branch_name.as_deref().is_some_and(|work_branch| same_published_branch(branch, work_branch)))
+      else {
         return Some(format!("the record does not approve task branch {branch}"));
-      }
-      let base_branch = meta
-        .task
-        .as_ref()
-        .and_then(|task| task.base_branch.as_deref())
-        .or_else(|| runs.iter().find_map(|run| run.base_branch.as_deref()));
-      if base_branch.is_some_and(|base| !same_published_branch(base, &record.base)) {
-        return Some(format!("the branch delivery record names base {}, not the task base", record.base));
+      };
+      // The work run records the landing base its start resolved to; a continuation's task spec names another task's
+      // branch, which is a start point and never the base a delivery lands on.
+      if let Some(landing) = work.base_branch.as_deref()
+        && !same_published_branch(landing, &record.base)
+      {
+        return Some(format!("the branch delivery record names base {}, not the landing base {landing}", record.base));
       }
     }
   }

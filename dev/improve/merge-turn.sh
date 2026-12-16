@@ -110,8 +110,9 @@ merge_turn_foreground() {
     "$launcher" "$script" pr-merge --merge-hold-dir "$dir" "$@" </dev/null >"$dir/out" 2>"$dir/err" &
     printf '%s\n' "$!" >"$dir/pid"
   fi
-  # A cut tool call signals the process group, the holder included: the holder's own INT and TERM traps (github-post.sh)
-  # release the entry, and this call exits through its own traps, so its exit trap removes its temp directory.
+  # The holder runs in a session of its own (round-job.sh), so a cut tool call's signal does not reach it. This call
+  # exits through its own traps, so its exit trap removes its temp directory, and the holder keeps its entry until one
+  # of the conditions in the header ends it.
   trap 'exit 130' INT
   trap 'exit 143' TERM
   merge_turn_wait "$pr" "$dir"

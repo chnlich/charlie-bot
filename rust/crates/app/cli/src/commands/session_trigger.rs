@@ -23,6 +23,7 @@ use charliebot_cli_common::resolve;
 use charliebot_cli_common::route;
 use charliebot_core::config;
 use charliebot_core::int_text;
+use charliebot_core::proc_identity::PID_START_FIELD;
 use charliebot_core::text_repr;
 use charliebot_core::timefmt;
 use charliebot_store::trigger_files::{
@@ -275,11 +276,12 @@ fn cancel_command() -> Command {
   )
 }
 
-/// The `cancel` help. The cancel is the server's: it stops the wake and signals no process.
+/// The `cancel` help. The cancel is the server's: it stops the wake, and it ends the `--cmd` command of the trigger.
 const CANCEL_LONG_ABOUT: &str = "\
 Cancel the pending trigger TRIGGER_ID of the caller's own session, as registration resolves the session.
 
-A cancel stops the wake only. A `--cmd` process that the trigger started keeps running.
+A cancel stops the wake. A `--cmd` trigger's command ends with it: its whole process group stops, on this host or on
+the remote host. A `--watch` target is never ended; the process or job it watches keeps running.
 
 A refusal exits 1 and prints the server's reason: a trigger of another session, an unknown trigger, or a trigger that
 has already fired or been cancelled.";
@@ -479,7 +481,8 @@ fn launch_target(launch: &Launch) -> Value {
       "kind": LOCAL_PID_KIND,
       "pid": launch.pid,
       (EXIT_FILE_FIELD): launch.exit_file,
-      "log": launch.log
+      "log": launch.log,
+      (PID_START_FIELD): launch.pid_start
     }),
     Some(host) => {
       json!({
@@ -487,7 +490,8 @@ fn launch_target(launch: &Launch) -> Value {
         "host": host,
         "pid": launch.pid,
         (EXIT_FILE_FIELD): launch.exit_file,
-        "log": launch.log
+        "log": launch.log,
+        (PID_START_FIELD): launch.pid_start
       })
     }
   }

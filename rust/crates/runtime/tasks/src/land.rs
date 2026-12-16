@@ -54,7 +54,7 @@ use std::io::Read as _;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use charliebot_backend_check::added_lines::{AddedLines, DIFF_ARGS, keep_added_sites, parse_added_lines};
@@ -93,13 +93,14 @@ mod squash;
 pub(crate) mod standing;
 mod status_post;
 mod time_limit;
+mod watch_clock;
 mod write_credential;
 pub use ci_gate::CheckRow;
 pub(crate) use record::write_landing_record;
 pub use record::{
   LANDING_FILE_NAME, LandingRecord, NewFailure, QueueEnd, STATE_APPROVED_NOT_LANDED, STATE_CI_FAILED,
   STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT, STATE_LANDED, STATE_LANDED_NO_CI, STATE_LANDING_ERROR,
-  STATE_PR_MERGE_REQUIRED, STATE_REBASE_CONFLICT, STATE_WAITING, read_landing_record,
+  STATE_PR_MERGE_REQUIRED, STATE_REBASE_CONFLICT, STATE_WAITING, STATES_ON_MAIN, read_landing_record,
 };
 use record::{superseded, write_queued_record};
 pub use shared::LandOptions;
@@ -867,7 +868,7 @@ async fn main_holds_head(worktree: &Path, base_ref: &str, record: &LandingRecord
 pub(crate) struct GitHub;
 
 impl LandRemote for GitHub {
-  async fn observed_runs(&self, ctx: &TaskLanding, sha: &str) -> anyhow::Result<Option<Vec<ci_gate::ObservedRun>>> {
+  async fn observed_runs(&self, ctx: &TaskLanding, sha: &str) -> anyhow::Result<ci_gate::RunsRead> {
     ci_gate::observed_runs(&ctx.worktree, &ctx.repo, sha).await
   }
 
@@ -1006,27 +1007,37 @@ async fn queued_landing_in<R: LandRemote>(
 
   let order_ms = u64::try_from(OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000)?;
   let name = land_queue::EntryName::new(order_ms, pr, &owner.token()?);
-  let claim = held.claim.insert(land_queue::Claim::enter_or_resume(&site, &name, &round.sha).await?);
+  // The enter and the turn share one bound. A failed queue read that the wait can retry keeps the entry.
+  let started = Instant::now();
+  let entered = land_queue::merge::poll_within(started, ctx.queue_wait.bound, cadence, async || {
+    land_queue::Claim::enter_or_resume(&site, &name, &round.sha).await.map(Some)
+  })
+  .await?;
+  let claim = held.claim.insert(entered);
   let mut waiting = stopped_record(&lane, &round, STATE_WAITING);
   waiting.queue_ref = Some(claim.holder.clone());
   if !write_queued_record(&ctx.session_dir, start_sha, &waiting)? {
     return Ok(QueueEnd::Superseded);
   }
-  loop {
+  let turned = land_queue::merge::poll_within(started, ctx.queue_wait.bound, cadence, async || {
     if superseded(&ctx.session_dir, start_sha)? {
-      return Ok(QueueEnd::Superseded);
+      return Ok(Some(false));
     }
     match land_queue::turn_step(claim, cadence).await {
-      Ok(land_queue::Step::Held) => break,
-      Ok(land_queue::Step::Waiting) => tokio::time::sleep(cadence.poll).await,
+      Ok(land_queue::Step::Held) => Ok(Some(true)),
+      Ok(land_queue::Step::Waiting) => Ok(None),
       Err(error) => {
         // A newer landing call may have replaced the entry between the record check and the heartbeat.
         if superseded(&ctx.session_dir, start_sha)? {
-          return Ok(QueueEnd::Superseded);
+          return Ok(Some(false));
         }
-        return Err(error);
+        Err(error)
       }
     }
+  })
+  .await?;
+  if !turned {
+    return Ok(QueueEnd::Superseded);
   }
 
   hold_and_publish(&lane, remote, claim, &mut round, &mut held.sha).await

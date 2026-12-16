@@ -1,0 +1,147 @@
+//! The end of a cancelled trigger's `--cmd` command.
+//!
+//! A `--cmd` trigger watches its wrapper, which leads a process group that holds the command. A cancel ends that group,
+//! so the command stops with its wake and does not outlive it. The group is signalled only after the PID is checked to
+//! still name the wrapper that the trigger recorded: its start tick matches the one taken at launch, it is not a zombie,
+//! and its command line still carries the launch's exit file. A watch target without an exit file names a process or
+//! job that the trigger did not start, so no cancel touches it.
+//!
+//! The check and the signal are one shell script. `sh` runs it on this host, and the remote shell runs it over ssh.
+
+use std::path::Path;
+use std::time::Duration;
+
+use anyhow::{anyhow, bail};
+use charliebot_core::logging::TRIGGERS_LOG_TARGET;
+use charliebot_store::trigger_files::{PendingTrigger, WatchTarget};
+
+use super::model::{ProbeOutput, SSH_OVERALL_TIMEOUT_SECONDS, SshPurpose, TriggerManager};
+use super::probe::{run_probe_command, sh_word};
+
+/// The end check. Its arguments are the wrapper PID, the start tick recorded at launch, and the launch marker. It prints
+/// FINISHED when the wrapper has ended or is a zombie, REUSED when the PID now names another process, and KILLED after it
+/// signals the wrapper's process group. A failed signal exits non-zero.
+const END_COMMAND_SCRIPT: &str = r#"pid=$1
+start=$2
+marker=$3
+stat=$(sed 's/^.*) //' "/proc/$pid/stat" 2>/dev/null) || { echo FINISHED; exit 0; }
+state=$(echo "$stat" | cut -d' ' -f1)
+tick=$(echo "$stat" | cut -d' ' -f20)
+if [ "$state" = Z ]; then echo FINISHED; exit 0; fi
+if [ "$tick" != "$start" ]; then echo REUSED; exit 0; fi
+if ! tr '\0' ' ' < "/proc/$pid/cmdline" | grep -q -F -- "$marker"; then echo REUSED; exit 0; fi
+kill -s KILL -- "-$pid" && echo KILLED
+"#;
+
+/// One `--cmd` wrapper that a cancel ends: its host (None = this host), its PID, the start tick taken at launch, and the
+/// launch marker that its command line carries.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct CommandEnd {
+  host: Option<String>,
+  pid: i64,
+  pid_start: String,
+  marker: String,
+}
+
+/// The wrappers that a cancel of `trigger` ends. A `--cmd` target without its recorded start tick cannot be verified
+/// before a signal, so this fails and the caller decides whether the trigger stays pending.
+pub(super) fn command_ends(trigger: &PendingTrigger) -> anyhow::Result<Vec<CommandEnd>> {
+  let mut ends = Vec::new();
+  for target in &trigger.watch_targets {
+    let (host, pid, exit_file, pid_start) = match target {
+      WatchTarget::LocalPid { pid, exit_file: Some(exit_file), pid_start, .. } => (None, *pid, exit_file, pid_start),
+      WatchTarget::RemotePid { host, pid, exit_file: Some(exit_file), pid_start, .. } => {
+        (Some(host.clone()), *pid, exit_file, pid_start)
+      }
+      WatchTarget::LocalPid { .. } | WatchTarget::RemotePid { .. } | WatchTarget::SlurmJob { .. } => continue,
+    };
+    let Some(pid_start) = pid_start else {
+      bail!(
+        "trigger {} watches the --cmd wrapper {pid} with no recorded start tick, so its command cannot be verified",
+        trigger.id
+      );
+    };
+    ends.push(CommandEnd { host, pid, pid_start: pid_start.clone(), marker: launch_marker(exit_file)? });
+  }
+  Ok(ends)
+}
+
+/// The marker of one launch: its launch directory and its exit file name, which the wrapper's command line carries.
+fn launch_marker(exit_file: &str) -> anyhow::Result<String> {
+  let path = Path::new(exit_file);
+  match (path.parent().and_then(Path::file_name), path.file_name()) {
+    (Some(dir), Some(file)) => Ok(format!("{}/{}", dir.to_string_lossy(), file.to_string_lossy())),
+    _ => bail!("the --cmd exit file {exit_file} names no launch directory"),
+  }
+}
+
+impl TriggerManager {
+  /// Ends each wrapper's process group, one after another. The first failure stops the list and is returned.
+  pub(super) async fn end_command_groups(&self, trigger_id: &str, ends: &[CommandEnd]) -> anyhow::Result<()> {
+    for end in ends {
+      let outcome = match &end.host {
+        None => run_local_end(end).await?,
+        Some(host) => self.run_remote_end(host, trigger_id, end).await?,
+      };
+      tracing::info!(
+        target: TRIGGERS_LOG_TARGET,
+        trigger_id,
+        pid = end.pid,
+        host = ?end.host,
+        outcome,
+        "trigger_command_ended"
+      );
+    }
+    Ok(())
+  }
+
+  async fn run_remote_end(&self, host: &str, trigger_id: &str, end: &CommandEnd) -> anyhow::Result<&'static str> {
+    let run = self.run_remote_ssh(host, &end_command_line(end), trigger_id, SshPurpose::End).await;
+    let output = run.result.map_err(|error| anyhow!("ssh to {host} failed while ending pid {}: {error}", end.pid))?;
+    parse_outcome(end, &output)
+  }
+}
+
+async fn run_local_end(end: &CommandEnd) -> anyhow::Result<&'static str> {
+  let argv = vec![
+    "sh".to_string(),
+    "-c".to_string(),
+    END_COMMAND_SCRIPT.to_string(),
+    "sh".to_string(),
+    end.pid.to_string(),
+    end.pid_start.clone(),
+    end.marker.clone(),
+  ];
+  let output = run_probe_command(argv, Some(Duration::from_secs(SSH_OVERALL_TIMEOUT_SECONDS)), "sh")
+    .await
+    .map_err(|error| anyhow!("running the end check for pid {} failed: {error}", end.pid))?;
+  parse_outcome(end, &output)
+}
+
+/// The remote command line of the end check: the script, then its three arguments, each quoted for the remote shell.
+pub(super) fn end_command_line(end: &CommandEnd) -> String {
+  format!(
+    "sh -c {} sh {} {} {}",
+    sh_word(END_COMMAND_SCRIPT),
+    sh_word(&end.pid.to_string()),
+    sh_word(&end.pid_start),
+    sh_word(&end.marker)
+  )
+}
+
+/// The outcome word of one end check. Any other answer, or a non-zero exit, is an error that names the wrapper.
+fn parse_outcome(end: &CommandEnd, output: &ProbeOutput) -> anyhow::Result<&'static str> {
+  let stdout = String::from_utf8_lossy(&output.stdout);
+  match (output.status.success(), stdout.trim()) {
+    (true, "KILLED") => Ok("killed"),
+    (true, "FINISHED") => Ok("finished"),
+    (true, "REUSED") => Ok("reused"),
+    _ => bail!(
+      "ending the --cmd process group of pid {} on {} failed ({}): {}",
+      end.pid,
+      end.host.as_deref().unwrap_or("this host"),
+      output.status,
+      String::from_utf8_lossy(&output.stderr).trim()
+    ),
+  }
+}

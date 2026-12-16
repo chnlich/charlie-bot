@@ -22,9 +22,9 @@ pub trait TasteHooks: Send + Sync {
   /// The choice-precedent ids that `text` names, each as its digits (`T1886` names `1886`), under the citation scan.
   fn precedent_ids_in(&self, text: &str) -> BTreeSet<String>;
 
-  /// The `shorthand-glossed` refusal for the texts a command would deliver, or `None` when each passes. A caller passes
-  /// only the texts that the stored state does not hold unchanged: an unchanged text is not judged.
-  fn check_shorthand_texts(&self, texts: &[&str], home: &Path) -> anyhow::Result<Option<String>>;
+  /// The `shorthand-glossed` findings of the texts a command would deliver, one per unglossed id, empty when each passes.
+  /// A caller passes only the texts that the stored state does not hold unchanged: an unchanged text is not judged.
+  fn check_shorthand_texts(&self, texts: &[&str], home: &Path) -> anyhow::Result<Vec<String>>;
 
   /// The `shorthand-glossed` refusal for the HTML page at `page`, or `None` when it passes.
   fn check_shorthand_page(&self, page: &Path, home: &Path) -> anyhow::Result<Option<String>>;

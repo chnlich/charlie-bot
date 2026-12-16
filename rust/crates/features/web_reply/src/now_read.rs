@@ -1,10 +1,11 @@
-//! The cold read of a changed Now line: one light probe of the Now text, its three answers, and the refusal
-//! lines they make.
+//! The cold read of a changed Now line: one light probe of the Now text, its four answers, and the refusal lines they
+//! make.
 //!
-//! Question (1) quotes each part of the Now that names something the user is to do, and question (3) each sentence that
-//! reads as rule wording. A quoted part of either refuses the status, and its line names the test it fails in the
-//! reader's words. Question (2) quotes each child report that the Now claims; `now_claim` checks those against this
-//! session's report sources. An answer that does not parse is read again through the shared reread path
+//! Question (1) quotes each part of the Now that names something the user is to do, question (2) each shorthand that
+//! lacks its gloss, and question (4) each sentence that reads as rule wording. A quoted part of any of them refuses the
+//! status, and its line names the test it fails in the reader's words. Question (3) quotes each child report that the
+//! Now claims; `now_claim` checks those against this session's report sources. An answer that does not parse is read
+//! again through the shared reread path
 //! (`cold_read_reread::read_until_readable`), and the last unreadable read ends the check with a reader-fault error, so
 //! an off-form answer is never a finding.
 
@@ -12,14 +13,16 @@ use charliebot_agents::cli_host::CliHost;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_tasks::cold_read::LightProbe;
 use charliebot_tasks::cold_read_reread::{self, ReadBudget};
-use charliebot_tasks::{cold_read, cold_read_answer, cold_read_shorthand};
+use charliebot_tasks::{cold_read, cold_read_answer, cold_read_shorthand, reader_vocabulary};
 
 /// The test that a quoted part of the Now fails, named in the words of its question.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NowTest {
-  /// Question (1): the part names something the user is to do, or a shorthand that lacks its gloss.
+  /// Question (1): the part names something the user is to do.
   UserAction,
-  /// Question (3): the sentence reads as rule or system wording rather than a colleague's speech.
+  /// Question (2): the part is a shorthand that lacks its gloss.
+  Shorthand,
+  /// Question (4): the sentence reads as rule or system wording rather than a colleague's speech.
   RuleWording,
 }
 
@@ -27,7 +30,8 @@ impl NowTest {
   /// The test in the reader's words, as the refusal line quotes it.
   fn words(self) -> &'static str {
     match self {
-      NowTest::UserAction => "names something the user is to do, or a shorthand that lacks its gloss",
+      NowTest::UserAction => "names something the user is to do",
+      NowTest::Shorthand => "a shorthand that lacks its gloss",
       NowTest::RuleWording => "reads as rule or system wording rather than a colleague's speech",
     }
   }
@@ -47,7 +51,7 @@ impl NowFinding {
   }
 }
 
-/// The parts of one Now answer: its findings from questions (1) and (3), and the report claims of question (2).
+/// The parts of one Now answer: its findings from questions (1), (2) and (4), and the report claims of question (3).
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct NowReading {
   pub findings: Vec<NowFinding>,
@@ -73,7 +77,8 @@ pub fn read(
     .prompt_pair(&host.repo_root)
     .map_err(anyhow_exit)?;
   let rule = cold_read_shorthand::text_rule(host, now).map_err(anyhow_exit)?;
-  let probe_prompt = cold_read::text_probe_input(now, &rule, &questions);
+  let vocabulary = reader_vocabulary::probe_block(&host.repo_root, &host.cfg.ui).map_err(anyhow_exit)?;
+  let probe_prompt = cold_read::text_probe_input(now, &vocabulary, &rule, &questions);
   read_probe(&probe_prompt, &system_prompt, run)
 }
 
@@ -96,14 +101,18 @@ fn read_probe(
   }
 }
 
-/// Judges one Now answer. Question (1) and question (3) give the findings, question (2) the claims. An answer that the
+/// Judges one Now answer. Questions (1), (2) and (4) give the findings, question (3) the claims. An answer that the
 /// parser refuses is an error here, and the read treats it as a reader fault.
 pub fn judge(answer: &str) -> anyhow::Result<NowReading> {
   let mut questions = cold_read_answer::parse_questions(answer, cold_read::NOW_QUESTION_COUNT)?;
   let rule_wording = questions.pop().expect("a Now answer has its rule-wording question");
   let claims = questions.pop().expect("a Now answer has its claim question");
+  let shorthand = questions.pop().expect("a Now answer has its shorthand question");
   let user_action = questions.pop().expect("a Now answer has its user-action question");
-  let findings = tagged(user_action, NowTest::UserAction).chain(tagged(rule_wording, NowTest::RuleWording)).collect();
+  let findings = tagged(user_action, NowTest::UserAction)
+    .chain(tagged(shorthand, NowTest::Shorthand))
+    .chain(tagged(rule_wording, NowTest::RuleWording))
+    .collect();
   Ok(NowReading { findings, claims })
 }
 
@@ -142,20 +151,30 @@ mod tests {
 
   #[test]
   fn each_question_reads_its_own_findings_and_claims() {
-    let answer =
-      "(1) \"Please approve the release.\"\n(2) \"The worker reports back here.\"\n(3) \"Reply to withdraw.\"";
+    let answer = "(1) \"Please approve the release.\"\n(2) none\n(3) \"The worker reports back here.\"\n(4) \"Reply to withdraw.\"";
     let reading = reading(answer);
 
     assert_eq!(quotes(&reading, NowTest::UserAction), ["\"Please approve the release.\""]);
+    assert!(quotes(&reading, NowTest::Shorthand).is_empty());
     assert_eq!(reading.claims, ["\"The worker reports back here.\""]);
     assert_eq!(quotes(&reading, NowTest::RuleWording), ["\"Reply to withdraw.\""]);
   }
 
   #[test]
+  fn a_shorthand_quote_is_a_shorthand_finding_and_not_a_user_action() {
+    let reading = reading("(1) none\n(2) \"QX-7 stays open.\"\n(3) none\n(4) none");
+
+    assert!(quotes(&reading, NowTest::UserAction).is_empty());
+    assert_eq!(quotes(&reading, NowTest::Shorthand), ["\"QX-7 stays open.\""]);
+    let line = reading.findings[0].refusal_line();
+    assert!(line.contains(NowTest::Shorthand.words()), "{line}");
+  }
+
+  #[test]
   fn an_agent_side_sentence_with_none_on_both_findings_questions_is_no_finding() {
-    let chinese = "（1）无。\n（2）本线的一个 worker 正在按这 12 处修改计划页。\n（3）无，每句都是本线的工作。";
-    let english =
-      "(1) none — the Now names no user action.\n(2) \"The child is still running.\"\n(3) none, agent-side only.";
+    let chinese =
+      "（1）无。\n（2）无。\n（3）本线的一个 worker 正在按这 12 处修改计划页。\n（4）无，每句都是本线的工作。";
+    let english = "(1) none — the Now names no user action.\n(2) none.\n(3) \"The child is still running.\"\n(4) none, agent-side only.";
 
     for answer in [chinese, english] {
       let reading = reading(answer);
@@ -166,16 +185,21 @@ mod tests {
 
   #[test]
   fn a_user_action_quote_fails_question_one_in_either_language() {
-    let chinese = reading("(1) 请你在计划页上选 A 或 B。\n(2) none\n(3) none");
+    let chinese = reading("(1) 请你在计划页上选 A 或 B。\n(2) none\n(3) none\n(4) none");
     assert_eq!(quotes(&chinese, NowTest::UserAction), ["请你在计划页上选 A 或 B。"]);
 
-    let english = reading("(1) \"Pick A or B on the plan page.\"\n(2) none\n(3) none.");
+    let english = reading("(1) \"Pick A or B on the plan page.\"\n(2) none\n(3) none\n(4) none.");
     assert_eq!(quotes(&english, NowTest::UserAction), ["\"Pick A or B on the plan page.\""]);
   }
 
   #[test]
   fn an_off_form_answer_is_a_reader_fault_and_never_a_finding() {
-    let off_form = ["(1) none.", "(1) none.\n(2) none.", "No findings in this status, all clear."];
+    let off_form = [
+      "(1) none.",
+      "(1) none.\n(2) none.",
+      "(1) none.\n(2) none.\n(3) none.",
+      "No findings in this status, all clear.",
+    ];
     for answer in off_form {
       assert!(judge(answer).is_err(), "{answer}");
       assert!(cold_read_reread::answer_fault(Some(answer), judge).is_some(), "{answer}");
@@ -184,7 +208,7 @@ mod tests {
 
   #[test]
   fn a_conflicting_answer_to_one_question_is_a_reader_fault_and_never_a_finding() {
-    let conflict = "(1) none\n(1) \"Please approve the release.\"\n(2) none\n(3) none";
+    let conflict = "(1) none\n(1) \"Please approve the release.\"\n(2) none\n(3) none\n(4) none";
     assert!(judge(conflict).is_err());
   }
 
@@ -218,7 +242,7 @@ mod tests {
 
   #[test]
   fn an_off_form_answer_is_read_again_and_a_readable_one_ends_the_read() {
-    let mut answers = vec!["No findings.", "(1) none\n(2) none\n(3) none"].into_iter();
+    let mut answers = vec!["No findings.", "(1) none\n(2) none\n(3) none\n(4) none"].into_iter();
     let read = read_probe("prompt", "system", |_, _, _| Ok(probe(answers.next())));
 
     let Ok(NowRead::Answered(reading)) = read else { panic!("the second read answers") };

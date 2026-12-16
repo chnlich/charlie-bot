@@ -24,6 +24,7 @@ use tokio::runtime::Builder;
 use crate::cold_read::{
   self, OPENING, OPENING_PROPOSE_QUESTIONS_SECTION, OPENING_PROPOSE_SYSTEM_SECTION, VISIBLE_TEXT_HEADER,
 };
+use crate::cold_read_advice::{AGENT_WORK_ADVICE, PLAIN_WORDS_ADVICE};
 use crate::cold_read_answer;
 use crate::cold_read_coined;
 use crate::cold_read_judge_vote::{self, CandidateVote};
@@ -195,17 +196,20 @@ pub struct OpeningTrace {
 }
 
 /// The verdict of one opening block: the terms that refuse the page, the findings among them that are listed agent-work
-/// terms, and the proposal's terms that no mark holds.
+/// terms, the failed terms that the page marks as coined labels, and the proposal's terms that no mark holds.
 pub struct OpeningVerdict {
   pub failed: Vec<String>,
   pub agent_work: Vec<String>,
+  pub coined: Vec<String>,
   pub reported: Vec<String>,
 }
 
 /// The verdict of one opening block; see `trace_opening`.
 pub fn check_opening(host: &CliHost, opening: &str, session_dir: &Path) -> anyhow::Result<OpeningVerdict> {
   let trace = trace_opening(host, opening, session_dir)?;
-  Ok(OpeningVerdict { failed: trace.failed, agent_work: trace.agent_work, reported: trace.reported })
+  let marked = cold_read_coined::marked_terms(opening)?;
+  let coined = trace.failed.iter().filter(|term| marked.contains(term)).cloned().collect();
+  Ok(OpeningVerdict { failed: trace.failed, agent_work: trace.agent_work, coined, reported: trace.reported })
 }
 
 /// One opening check with each step's output. The page's `?session=` links and `session_dir` supply the user's words
@@ -216,7 +220,8 @@ pub fn check_opening(host: &CliHost, opening: &str, session_dir: &Path) -> anyho
 pub fn trace_opening(host: &CliHost, opening: &str, session_dir: &Path) -> anyhow::Result<OpeningTrace> {
   let budget = ReadBudget::new(cold_read::COLD_READ_TOTAL_TIMEOUT);
   let visible = cold_read::visible_text(opening)?;
-  let vocabulary = reader_vocabulary::load(&host.repo_root, host.cfg.ui.user_name.as_deref())?;
+  let vocabulary =
+    reader_vocabulary::load(&host.repo_root, host.cfg.ui.user_name.as_deref(), &host.cfg.ui.known_terms)?;
   let (propose_system, propose_questions) =
     cold_read::load_prompt_pair(&host.repo_root, OPENING_PROPOSE_SYSTEM_SECTION, OPENING_PROPOSE_QUESTIONS_SECTION)?;
   let (judge_system, judge_questions) =
@@ -377,20 +382,25 @@ async fn ask(
 }
 
 /// The refusal lines for one page: one `FAIL opening` line per failed term, naming the page. A listed agent-work term
-/// asks for plain words in its place, and a gloss does not pass it. Any other term asks for its gloss at its first use.
-/// Empty when no term fails, which lets the page through.
+/// asks for plain words in its place, and a gloss does not pass it. A coined label asks for its bracket at its first
+/// use. Any other term is an ordinary word the reader does not know, and asks for plain words or for its omission, never
+/// for a bracket. Empty when no term fails, which lets the page through.
 pub fn refusal_lines(page_label: &str, verdict: &OpeningVerdict) -> Vec<String> {
   verdict
     .failed
     .iter()
     .map(|term| {
       if verdict.agent_work.contains(term) {
+        format!("FAIL opening ({page_label}): {term} is a rule term for agent work; {AGENT_WORK_ADVICE}")
+      } else if verdict.coined.contains(term) {
         format!(
-          "FAIL opening ({page_label}): {term} is a rule term for agent work; replace it with plain words, \
-           the user's own or everyday words"
+          "FAIL opening ({page_label}): {term} is a coined label not explained where the page first uses it; gloss it \
+           in a bracket with its key point in plain words at its first occurrence"
         )
       } else {
-        format!("FAIL opening ({page_label}): {term} is not explained where the page first uses it")
+        format!(
+          "FAIL opening ({page_label}): {term} is not explained where the page first uses it; {PLAIN_WORDS_ADVICE}"
+        )
       }
     })
     .collect()
@@ -469,23 +479,29 @@ mod tests {
   #[test]
   fn an_unexplained_opening_names_each_term_in_the_refusal() {
     let terms = ["长期变更单".to_string(), "同批快照".to_string()];
-    let verdict = OpeningVerdict { failed: terms.to_vec(), agent_work: Vec::new(), reported: Vec::new() };
+    let verdict =
+      OpeningVerdict { failed: terms.to_vec(), agent_work: Vec::new(), coined: Vec::new(), reported: Vec::new() };
     let lines = refusal_lines("plan_01.html", &verdict);
     assert_eq!(lines.len(), terms.len());
     for term in terms {
       assert!(lines.iter().any(|line| line.contains(&term)), "{term} missing from {lines:?}");
     }
-    let passing = OpeningVerdict { failed: Vec::new(), agent_work: Vec::new(), reported: Vec::new() };
+    let passing =
+      OpeningVerdict { failed: Vec::new(), agent_work: Vec::new(), coined: Vec::new(), reported: Vec::new() };
     assert!(refusal_lines("plan_01.html", &passing).is_empty());
   }
 
   /// The refusal lines that the code decides for `visible`, with the repo's real reader vocabulary and no judge call.
   fn code_refusal(visible: &str) -> Vec<String> {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
-    let vocabulary = reader_vocabulary::load(&repo, None).unwrap();
+    let vocabulary = reader_vocabulary::load(&repo, None, &[]).unwrap();
     let selection = cold_read_opening_terms::select(visible, &vocabulary, &[], &[], &[], &[]).unwrap();
-    let verdict =
-      OpeningVerdict { failed: selection.failed(&[]), agent_work: selection.agent_work.clone(), reported: Vec::new() };
+    let verdict = OpeningVerdict {
+      failed: selection.failed(&[]),
+      agent_work: selection.agent_work.clone(),
+      coined: Vec::new(),
+      reported: Vec::new(),
+    };
     refusal_lines("sitrep_01.html", &verdict)
   }
 
@@ -508,6 +524,18 @@ mod tests {
   }
 
   #[test]
+  fn an_unlisted_ordinary_word_is_refused_and_the_refusal_asks_for_plain_words_not_a_gloss() {
+    // A word that the reader does not know, and that the host list does not hold, is refused as before. The refusal asks
+    // for plain words in its place and offers no bracket.
+    let verdict =
+      OpeningVerdict { failed: vec!["Harbor review".into()], agent_work: vec![], coined: vec![], reported: vec![] };
+    let lines = refusal_lines("plan", &verdict);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("Harbor review") && lines[0].contains("replace it with plain words"), "{lines:?}");
+    assert!(!lines[0].contains("gloss"), "{lines:?}");
+  }
+
+  #[test]
   fn an_agent_message_has_no_opening_so_its_rule_terms_are_never_checked() {
     // The check reads a page's opening: a plan's section 1 or a page genre's opening conclusion. A message between
     // agents is not a page, so it has no opening to check, whatever rule term it holds.
@@ -527,7 +555,7 @@ mod tests {
     // repo's explaining.md and the configured `ui.user_name`. The concept listed there and the name pass; no proposal
     // is involved.
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
-    let vocabulary = reader_vocabulary::load(&repo, Some("Morgan")).unwrap();
+    let vocabulary = reader_vocabulary::load(&repo, Some("Morgan"), &[]).unwrap();
     let page = plan_page("CharlieBot 的 manager 与 Morgan 的 worker 在这份计划里推进。");
     let visible = cold_read::visible_text(first_section(&page).unwrap()).unwrap();
     let selection = cold_read_opening_terms::select(&visible, &vocabulary, &[], &[], &[], &[]).unwrap();
@@ -535,6 +563,27 @@ mod tests {
     // The heading's own words are the judge's to decide; the concept and the name are known, so no candidate holds them.
     for known in ["CharlieBot", "manager", "worker", "Morgan"] {
       assert!(!selection.candidate_texts().iter().any(|candidate| candidate == known), "{known}");
+    }
+  }
+
+  #[test]
+  fn a_host_known_term_is_no_candidate_and_the_same_phrase_is_one_when_the_list_is_unset() {
+    // `ui.known_terms` joins the known terms, so the judge never sees a listed name. With the list unset, the same
+    // phrases are candidates, and the judge decides them as before.
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+    let page = plan_page("Harbor review 的结果与 Mira Vale 的回复在这份计划里。");
+    let visible = cold_read::visible_text(first_section(&page).unwrap()).unwrap();
+    let listed = reader_vocabulary::load(&repo, None, &["Harbor review".into(), "Mira Vale".into()]).unwrap();
+    let selection = cold_read_opening_terms::select(&visible, &listed, &[], &[], &[], &[]).unwrap();
+    assert!(selection.findings.is_empty(), "{:?}", selection.failed(&[]));
+    // The heading's own words ("Problem", "Goal") are the judge's to decide, as the test above says.
+    for listed_name in ["Harbor review", "Mira Vale"] {
+      assert!(!selection.candidate_texts().iter().any(|candidate| candidate == listed_name), "{listed_name}");
+    }
+    let unset = reader_vocabulary::load(&repo, None, &[]).unwrap();
+    let selection = cold_read_opening_terms::select(&visible, &unset, &[], &[], &[], &[]).unwrap();
+    for name in ["Harbor review", "Mira Vale"] {
+      assert!(selection.candidate_texts().iter().any(|candidate| candidate == name), "{name}");
     }
   }
 }

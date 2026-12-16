@@ -27,6 +27,7 @@ use charliebot_session_api::{Handles, build_handles};
 use charliebot_store::ChatEvent;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskSpec, UtcDateTime};
 use charliebot_store::{CreateTask, Subscription, TaskCaller, session_channel};
+use charliebot_tasks::reader_vocabulary;
 use futures_util::future::BoxFuture;
 use http::{Method, Request};
 use serde_json::{Map, Value, json};
@@ -49,8 +50,8 @@ impl TasteHooks for StubTasteHooks {
     unreachable!("the web reply test stub judges no artifact page's precedent ids")
   }
 
-  fn check_shorthand_texts(&self, _texts: &[&str], _home: &Path) -> anyhow::Result<Option<String>> {
-    Ok(None)
+  fn check_shorthand_texts(&self, _texts: &[&str], _home: &Path) -> anyhow::Result<Vec<String>> {
+    Ok(Vec::new())
   }
 
   fn check_shorthand_page(&self, _page: &Path, _home: &Path) -> anyhow::Result<Option<String>> {
@@ -93,6 +94,15 @@ impl TasteHooks for StubTasteHooks {
   ) -> anyhow::Result<Option<String>> {
     Ok(text.contains(TASTE_REFUSAL).then(|| "the text carries the taste refusal marker".to_owned()))
   }
+}
+
+/// The repo this crate builds from: the checkout whose vocabulary the test homes copy.
+fn repo_root() -> PathBuf {
+  Path::new(env!("CARGO_MANIFEST_DIR"))
+    .ancestors()
+    .nth(4)
+    .expect("the web reply crate sits four levels under the repo")
+    .to_path_buf()
 }
 
 fn register_taste_hooks(registry: &mut RuntimeHooks) -> Result<(), HookError> {
@@ -326,10 +336,20 @@ impl Home {
     let dir = tempfile::tempdir().expect("temporary directory exists");
     fs::write(dir.path().join("config.yaml"), test_home::config_with_workspace(dir.path(), config_yaml))
       .expect("the synthetic config writes");
+    // The reply's reader vocabulary reads the Vocabulary section of this repo guide, so the home holds the real one.
+    let guide = dir.path().join("skills/writing-style/genres/explaining.md");
+    fs::create_dir_all(guide.parent().expect("the guide has a directory")).expect("the genres directory exists");
+    fs::write(guide, include_str!("../../../../../skills/writing-style/genres/explaining.md"))
+      .expect("the synthetic repo guide writes");
     if matches!(packages, PackageSet::Full) {
       fs::write(dir.path().join(CREDENTIALS_FILENAME), "charliebot:\n  access_key: synthetic-access-key\n")
         .expect("the synthetic access key writes");
     }
+    // The server's checks read the reader's known terms from the repo's vocabulary, so the home carries the real one.
+    let vocabulary = dir.path().join(reader_vocabulary::VOCABULARY_FILE);
+    fs::create_dir_all(vocabulary.parent().expect("the vocabulary file has a directory"))
+      .expect("the vocabulary directory exists");
+    fs::copy(repo_root().join(reader_vocabulary::VOCABULARY_FILE), &vocabulary).expect("the vocabulary copies");
     let mut registry = RuntimeHooks::new();
     if matches!(packages, PackageSet::Full | PackageSet::ReplyOnly) {
       registry

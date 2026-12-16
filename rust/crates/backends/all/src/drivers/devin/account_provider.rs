@@ -8,12 +8,10 @@ use std::sync::Arc;
 
 use charliebot_core::config::{BackendOption, PoolBilling};
 use charliebot_core::utc_datetime::UtcDateTime;
+use charliebot_services::account_usage::ALL_MODELS;
 
 use crate::drivers::devin::usage_quota::{DevinQuotaState, model_windows};
 use crate::shared::accounts::{PlanReading, SingleLoginHooks};
-
-/// The scope of the plan pool, which every paid subscription Devin model shares.
-const PLAN_SCOPE: &str = "*";
 
 /// The Devin login's hooks, reading the state the usage source and the member reading share.
 pub struct DevinLogin {
@@ -38,13 +36,13 @@ impl SingleLoginHooks for DevinLogin {
     if !self.draws_on_login(option, now)? || self.state.is_free_model(&option.model) {
       return Ok(None);
     }
-    Ok(Some(PLAN_SCOPE.to_string()))
+    Ok(Some(ALL_MODELS.to_string()))
   }
 
   /// The plan windows of the last successful status read. `None` for a free or pay-as-you-go option and before any read.
   fn last_reading(&self, option: &BackendOption, _now: UtcDateTime) -> anyhow::Result<Option<PlanReading>> {
     let Some((windows, sampled)) = model_windows(&self.state, option)? else { return Ok(None) };
-    Ok(Some(PlanReading { windows, sampled, scope: PLAN_SCOPE.to_string() }))
+    Ok(Some(PlanReading { windows, sampled, scope: ALL_MODELS.to_string() }))
   }
 }
 

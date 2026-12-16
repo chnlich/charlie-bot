@@ -2,7 +2,9 @@ use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
 use std::fs;
 
-use super::ci_gate::{Expectation, ObservedRun, PagedRead, ci_passed_at, join_runs, read_check_runs, workflow_jobs};
+use super::ci_gate::{
+  Expectation, ObservedRun, PagedRead, RunsRead, ci_passed_at, join_runs, read_check_runs, workflow_jobs,
+};
 use super::delivery::ignored_note;
 use super::failure_key::failure_details;
 use super::junit::{JobFailures, TestId, failing_tests};
@@ -10,6 +12,7 @@ use super::main_verdict::{Finding, Reds, Verdict, classify};
 use super::post_merge::{github_failing_tests_with, parse_required_checks};
 use super::review_gate_tests::git_in;
 use super::shared::{parse_commit_messages, pr_text_genre_path};
+use super::watch_clock::RateLimited;
 use super::*;
 use crate::github_api::GhOutput;
 use serde_json::json;
@@ -191,7 +194,7 @@ fn node_job_gh(
       fs::write(Path::new(dir).join("selected.xml"), report).expect("the report is written");
       GhOutput { success: true, stdout: Vec::new(), stderr: String::new() }
     } else if args.iter().any(|arg| arg.contains("/artifacts?")) {
-      GhOutput { success: true, stdout: b"node-integration-junit\n".to_vec(), stderr: String::new() }
+      http_ok(&json!({ "total_count": 1, "artifacts": [node_junit_artifact()] }))
     } else if args.iter().any(|arg| arg == "repos/chnlich/charlie-bot/actions/jobs/152488760325") {
       http_ok(&job)
     } else if args.iter().any(|arg| arg.contains("/annotations?")) {
@@ -219,6 +222,11 @@ fn node_job_run() -> ObservedRun {
     event: Some("push".to_string()),
     run_id: Some(49529210456),
   }
+}
+
+/// The repository's artifact that the node job's run uploaded as its JUnit report.
+fn node_junit_artifact() -> Value {
+  json!({ "name": "node-integration-junit", "workflow_run": { "id": 49529210456u64 } })
 }
 
 /// A repository whose commit holds `NODE_WORKFLOW`, and the commit's sha.
@@ -269,6 +277,77 @@ async fn a_report_that_is_not_xml_without_a_time_limit_exit_stays_an_error() {
     .await
     .expect_err("a report that is not XML is an error");
   assert!(format!("{error:#}").contains("a JUnit report is not XML"), "{error:#}");
+}
+
+/// The refusal of `gh api -i` by the primary rate limit: a 403 whose quota is spent until the epoch second `reset`.
+fn limited_reply(reset: i64) -> GhOutput {
+  let stdout = format!(
+    "HTTP/2.0 403 Forbidden\r\nX-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: {reset}\r\n\r\n\
+     {{\"message\":\"API rate limit exceeded\"}}"
+  )
+  .into_bytes();
+  GhOutput { success: false, stdout, stderr: "gh: API rate limit exceeded (HTTP 403)".to_string() }
+}
+
+/// A JUnit listing that GitHub's rate limit refuses names the report and the reset that lifts the limit, so the watch
+/// waits for the reset instead of ending the landing.
+#[tokio::test]
+async fn a_junit_listing_the_rate_limit_refuses_names_the_report_and_its_reset() {
+  let (root, _sha) = node_workflow_repo();
+  let gh = |args: Vec<String>| {
+    let output = if args.iter().any(|arg| arg.contains("/artifacts?")) {
+      limited_reply(1_795_719_077)
+    } else {
+      panic!("the read made an unexpected gh call: {args:?}")
+    };
+    std::future::ready(Ok::<GhOutput, anyhow::Error>(output))
+  };
+  let error = github_failing_tests_with(&gh, root.path(), "chnlich/charlie-bot", &node_job_run())
+    .await
+    .expect_err("a refused listing is no read of the report");
+  assert!(format!("{error:#}").contains("2026-11-26T18:51:17Z"), "{error:#}");
+}
+
+/// A JUnit download that GitHub's rate limit refuses names the report and the reset of the core limit, which
+/// `/rate_limit` names while the limit holds.
+#[tokio::test]
+async fn a_junit_download_the_rate_limit_refuses_names_the_report_and_the_core_reset() {
+  let (root, _sha) = node_workflow_repo();
+  let gh = |args: Vec<String>| {
+    let output = if args.first().map(String::as_str) == Some("run") {
+      GhOutput { success: false, stdout: Vec::new(), stderr: "HTTP 403: API rate limit exceeded".to_string() }
+    } else if args.iter().any(|arg| arg.contains("/artifacts?")) {
+      http_ok(&json!({ "total_count": 1, "artifacts": [node_junit_artifact()] }))
+    } else if args.iter().any(|arg| arg == "rate_limit") {
+      http_ok(&json!({ "resources": { "core": { "reset": 1_795_719_077 } } }))
+    } else {
+      panic!("the read made an unexpected gh call: {args:?}")
+    };
+    std::future::ready(Ok::<GhOutput, anyhow::Error>(output))
+  };
+  let error = github_failing_tests_with(&gh, root.path(), "chnlich/charlie-bot", &node_job_run())
+    .await
+    .expect_err("a refused download is no read of the report");
+  assert!(format!("{error:#}").contains("2026-11-26T18:51:17Z"), "{error:#}");
+}
+
+/// A time-limit lookup that GitHub's rate limit refuses is the `RateLimited` error, not a parse error that ends the
+/// landing: the watch waits for the reset and reads the report again.
+#[tokio::test]
+async fn a_time_limit_lookup_the_rate_limit_refuses_is_the_rate_limited_error() {
+  let (root, sha) = node_workflow_repo();
+  let answered = node_job_gh(&sha, CUT_OFF_REPORT, exit_124_annotations());
+  let gh = |args: Vec<String>| {
+    if args.iter().any(|arg| arg.contains("/annotations?")) {
+      std::future::ready(Ok::<GhOutput, anyhow::Error>(limited_reply(1_795_719_077)))
+    } else {
+      answered(args)
+    }
+  };
+  let error = github_failing_tests_with(&gh, root.path(), "chnlich/charlie-bot", &node_job_run())
+    .await
+    .expect_err("a refused lookup is no read of the report");
+  assert!(error.downcast_ref::<RateLimited>().is_some(), "{error:#}");
 }
 
 /// Reads a sha's check runs through a scripted `gh` that answers one page per call. Returns the read and the endpoint
@@ -371,6 +450,31 @@ fn a_required_check_must_be_the_job_of_a_pull_request_workflow() {
   let runs = [run("rust-test", "pull_request"), run("Lint", "push")];
   assert_eq!(expectation.missing(&runs), ["Lint (pull_request)", "rust-test (push)"]);
   assert!(Expectation::of(&["codecov".to_string()], &workflows).is_err());
+}
+
+/// A pull request run that a newer head or a merge cancelled holds no verdict: it is no red, and the pair it covers is
+/// missing until a run of that event holds the commit. A cancelled push run is not superseded and stays red.
+#[test]
+fn a_cancelled_pull_request_run_is_superseded_and_not_red() {
+  let workflows = workflow_jobs(&[workflow(".github/workflows/ci.yml", CI_WORKFLOW)]).expect("the workflow parses");
+  let expectation =
+    Expectation::of(&["rust-test".to_string()], &workflows).expect("rust-test runs on push and pull_request");
+  let run = |event: &str, conclusion: &str| ObservedRun {
+    name: "rust-test".to_string(),
+    conclusion: Some(conclusion.to_string()),
+    url: None,
+    completed_at: None,
+    event: Some(event.to_string()),
+    run_id: None,
+  };
+  let cancelled = [run("pull_request", "cancelled"), run("push", "success")];
+  assert_eq!(expectation.missing(&cancelled), ["rust-test (pull_request)"]);
+  assert!(expectation.red(&cancelled).is_empty());
+  // The closed event's run of the same job is skipped, and skipped is green: it holds the pair again.
+  let closed = [run("pull_request", "cancelled"), run("pull_request", "skipped"), run("push", "success")];
+  assert!(expectation.missing(&closed).is_empty());
+  assert!(expectation.red(&closed).is_empty());
+  assert_eq!(expectation.red(&[run("push", "cancelled")]).len(), 1);
 }
 
 /// The job of a pull_request workflow that no required check names: the screenshots status job. Its pull request run
@@ -686,8 +790,9 @@ async fn a_check_run_joins_the_workflow_run_of_its_check_suite() {
     { "id": 101, "check_suite_id": 12, "event": "pull_request" },
   ] });
   let run = scripted_gh(vec![("check-runs", checks), ("actions/runs", workflow_runs)]);
-  let observed =
-    join_runs(&run, "acme/widgets", "abc123").await.expect("the runs read").expect("the limit is not spent");
+  let RunsRead::Runs(observed) = join_runs(&run, "acme/widgets", "abc123").await.expect("the runs read") else {
+    panic!("the limit is not spent");
+  };
   let joined: Vec<(&str, Option<&str>, Option<i64>)> =
     observed.iter().map(|run| (run.name.as_str(), run.event.as_deref(), run.run_id)).collect();
   assert_eq!(

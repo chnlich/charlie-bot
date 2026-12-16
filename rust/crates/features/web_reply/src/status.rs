@@ -21,7 +21,7 @@ use charliebot_core::text_repr::{JsonStyle, json_dumps};
 use charliebot_services::FeatureContext;
 use charliebot_store::metadata::{SessionMetadata, SessionStatus, UtcDateTime};
 use charliebot_store::{ClickRecord, Store};
-use charliebot_tasks::{cold_read, session_turn};
+use charliebot_tasks::{cold_read, reader_vocabulary, session_turn};
 use charliebot_user_text_checks as user_text_checks;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -92,10 +92,10 @@ struct Problem {
   msg: &'static str,
 }
 
-/// Whether the session stores a Waiting on you item that no done click answered. The sidebar's waiting flag and the
-/// Status view's done checkboxes read this one rule: an item is answered when its done click names its id, and an edit
-/// to the item itself gives it a new id, so the click no longer names it. A click with another button marks the item
-/// sent, not answered. An unreadable status is the failure this package raises for it.
+/// Whether the session stores a Waiting on you item that no done or reply click answered. The sidebar's waiting flag
+/// and the Status view's checkboxes read this one rule: an item is answered when its done or reply click names its id,
+/// and an edit to the item itself gives it a new id, so the click no longer names it. A click with another button marks
+/// the item sent, not answered. An unreadable status is the failure this package raises for it.
 pub(crate) fn has_unanswered_waiting(store: &Store, meta: &SessionMetadata) -> anyhow::Result<bool> {
   let status = stored_status(meta).map_err(status_failure)?;
   let Some(status) = status.filter(|status| !status.waiting.is_empty()) else {
@@ -280,7 +280,8 @@ pub fn parse_item(raw: &Value) -> Result<WaitingItem, WebReplyError> {
 const ITEM_DIGEST_JSON: JsonStyle =
   JsonStyle { ensure_ascii: false, sort_keys: true, item_separator: ", ", key_separator: ": ", indent: None };
 
-/// Add each item's click marks to the status payload: `answered` for its done click, `sent` for its other click.
+/// Add each item's click marks to the status payload: `answered` for its done or reply click, `sent` for its click
+/// record unless that record is a done click.
 fn status_payload_with_clicked(status: &WebStatus, clicked: &[ClickRecord]) -> Value {
   let mut payload = status_payload(status);
   let waiting = payload[WAITING_FIELD].as_array_mut().expect("a status payload has a waiting list");
@@ -461,7 +462,8 @@ pub async fn record_item_check(
   if name == cold_read::ASK {
     waiting_kind::require_judged_kind(answer)?;
   }
-  let findings = ask_rounds::recorded_findings(name, answer).map_err(WebReplyError::Failed)?;
+  let known = reader_vocabulary::known_terms_of_server(features).map_err(WebReplyError::Failed)?;
+  let findings = ask_rounds::recorded_findings(name, answer, &known).map_err(WebReplyError::Failed)?;
   cold_read_record::record(
     features,
     session_id,

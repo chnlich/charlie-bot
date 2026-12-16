@@ -25,6 +25,7 @@ use charliebot_services::draft::{DraftContext, DraftPlatform, DraftSendFailure, 
 use charliebot_store::SESSION_NOT_FOUND_DETAIL;
 use charliebot_store::control_events::{ACTOR_AGENT, ACTOR_FIELD, ACTOR_SYSTEM, ACTOR_USER};
 use charliebot_store::metadata::UtcDateTime;
+use charliebot_tasks::cold_read_advice;
 use charliebot_tasks::dispatch::Dispatcher;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -94,10 +95,12 @@ async fn register(State(features): State<Arc<FeatureContext>>, request: Request<
   let session_id = model.session_id;
   let platform_name = model.platform;
   let text = model.body;
-  match features.refuse_unglossed(&[text.as_str()]) {
-    Ok(None) => {}
-    Ok(Some(reason)) => return responses::http_exception_with_detail(StatusCode::UNPROCESSABLE_ENTITY, &reason),
+  let findings = match features.unglossed_findings(&[text.as_str()]) {
+    Ok(findings) => findings,
     Err(error) => return internal(error.to_string()),
+  };
+  if let Some(reason) = cold_read_advice::refusal_of(&findings) {
+    return responses::http_exception_with_detail(StatusCode::UNPROCESSABLE_ENTITY, &reason);
   }
   let replaces = model.replaces.filter(|value| !value.is_empty());
   let requested_target = Value::Object(model.target);

@@ -93,9 +93,9 @@ place. Version numbers are reserved for legs compared side by side.
 - For debug, explain, plan, understanding, sitrep, and waiting pages, aim for an open-part height of 2000 px or less at
   the 1280 px probe width. The 2000 px height is a soft target: a page over it passes the check with `ok`, and no height
   blocks page sharing, plan registration, or `web status set`. Keep the requester's opening words and their restatement
-  (on a debug, explain, or understanding page), the conclusion, one figure, one worked example the reader can check by
-  hand, and every choice with its options, demos, recommendation, and tradeoff open. On an explain page, the GRAMMAR
-  comment of `prompts/explain_template.html` sets the figures and examples instead.
+  (on a debug, explain, or understanding page), the conclusion, one drawn figure that shows the change, one worked
+  example the reader can check by hand, and every choice with its options, demos, recommendation, and tradeoff open.
+  On an explain page, the GRAMMAR comment of `prompts/explain_template.html` sets the figures and examples instead.
 - A delegated page spec states the 2000 px height as a soft target, never as a hard gate.
 - Use folding alone for an overage, and keep all page text and the template style verbatim. When a draft is over 2000 px,
   fold its secondary material; the three tallest open blocks that `charliebot artifact check` names are the first
@@ -183,8 +183,9 @@ Every page with an open decision (a `div.fork` without `p.resolved` or class `re
   non-assertions-only check, the page checker dispatches that check with the cold read.
   A waiting page's check dispatches the taste-match worker alone, because its cold read runs at `web status set`. A page
   whose cold read runs separately dispatches the same contract through read-only verify delegation before delivery.
-- A pure merge revision that adds or modifies no open decision reuses its lineage's taste-match check, when that check is
-  running or has completed with a usable report.
+- A taste-match check lists only the open decisions and settled lines that have no usable verdict in the page's lineage,
+  or whose verdict the page has changed since and still holds back. A pure merge revision that adds no open decision
+  lists none of its items unless a verdict it holds still holds back the edited page.
 - The harness enforces two deterministic contracts. Page assertions verify every cited choice-precedent identifier against
   the taste store (`taste-cited`). The pre-delivery gate checks pages only. It refuses a page, a status update, or a publish
   of a page, whose open decisions or settled lines lack a completed taste-match verdict, whose reported omission or settled

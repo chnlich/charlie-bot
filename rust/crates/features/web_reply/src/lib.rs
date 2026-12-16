@@ -27,6 +27,7 @@ mod remaining_rounds;
 mod reply;
 mod reply_decisions;
 mod reply_history;
+mod reply_holds;
 mod reply_probe;
 mod reply_probe_inputs;
 mod reply_rounds;
@@ -262,7 +263,7 @@ mod tests {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["posted"], json!(true));
 
-    // 2. Reply with bare commit hash is refused by the code check, which records no read: the reply is still unread
+    // 2. Reply with bare commit hash is refused by the code check, which records the refused submission
     let bare_hash_text = "已合并 a6799847a 修复状态折叠。";
     let (status, body) = home
       .send(Method::POST, "/api/internal/web/reply/unread", Some(json!({"session_id": sid, "text": bare_hash_text})))
@@ -297,13 +298,13 @@ mod tests {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["reply_sha256"].as_str().unwrap().len(), 64);
 
-    // Second call to unread returns unread: false, and the code check adds its finding at the post
+    // The recorded code finding is listed: the reply has its submissions, so unread returns unread: false
     let (status, body) = home
       .send(Method::POST, "/api/internal/web/reply/unread", Some(json!({"session_id": sid, "text": bare_hash_text})))
       .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["unread"], json!(false));
-    assert_eq!(body["remaining_findings"], json!([]));
+    assert_eq!(body["remaining_findings"].as_array().map(Vec::len), Some(1));
 
     // Second submission posts and records the code finding on the web_reply event
     let (status, body) = home

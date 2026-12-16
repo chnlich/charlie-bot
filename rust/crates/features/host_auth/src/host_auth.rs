@@ -92,20 +92,22 @@ pub fn apply_probe_result(
 }
 
 /// `fold_probe`: apply one probe to the host at `index`. A probe that approves the host records the approval on the
-/// login bound to that host. An ok probe clears that login's stored `broken` status and its stored link result, since
-/// the host answering ok is the login's availability. The records are part of the same state write.
+/// login bound to that host, when `stamp_approval` is set. An ok probe clears that login's stored `broken` status and its
+/// stored link result, since the host answering ok is the login's availability. The records are part of the same state
+/// write.
 fn fold_probe(
   state: &mut State,
   logins: &[BrowserLoginConfig],
   index: usize,
   verdict: (ProbeStatus, &str),
   probed: &str,
+  stamp_approval: bool,
 ) -> anyhow::Result<()> {
   let entry = host_entry_mut(state, index)?;
   let alias = alias_of(entry)?.to_string();
   let approved = apply_probe_result(entry, verdict.0, verdict.1, probed);
   if let Some(name) = login_bound_to(logins, &alias) {
-    if approved {
+    if approved && stamp_approval {
       login_state::change_login(state, name, |record| {
         record.last_approved_at = Some(probed.to_string())
       })?;
@@ -345,6 +347,7 @@ where
       index,
       (classify(*returncode, output), &build_detail(*returncode, output)),
       &probed,
+      true,
     )?;
   }
   // The header's last probe is the round's time only when a probe ran; a round that only skipped listed hosts keeps it.
@@ -383,6 +386,24 @@ where
   P: Fn(String) -> F,
   F: Future<Output = io::Result<(i32, String)>>,
 {
+  probe_alias_stamping(state_path, config_path, alias, logins, probe, true).await
+}
+
+/// `probe_alias_stamping`: `probe_alias_with`, where `stamp_approval` says whether an approving verdict records the
+/// approval on the bound login. A check of a login that is already signed in passes false: a use of its key is no new
+/// approval, so the login's approval time stays.
+pub(crate) async fn probe_alias_stamping<P, F>(
+  state_path: &Path,
+  config_path: &Path,
+  alias: &str,
+  logins: &[BrowserLoginConfig],
+  probe: P,
+  stamp_approval: bool,
+) -> anyhow::Result<ProbeAnswer>
+where
+  P: Fn(String) -> F,
+  F: Future<Output = io::Result<(i32, String)>>,
+{
   let host_list = read_config_hosts(config_path)?;
   let index = host_list
     .iter()
@@ -395,7 +416,7 @@ where
   let _slot = RoundSlot::wait().await;
   let mut state = read_state(state_path)?;
   merge_hosts(&mut state, &host_list)?;
-  fold_probe(&mut state, logins, index, (verdict, &detail), &probed)?;
+  fold_probe(&mut state, logins, index, (verdict, &detail), &probed, stamp_approval)?;
   let login =
     host_login(host_entries(&state)?[index])?.context("the probed host holds no verdict")?;
   save_state(&state, state_path)?;
@@ -488,7 +509,7 @@ mod tests {
       )]),
     );
     let probed = "2026-09-15T08:05:00+00:00";
-    fold_probe(&mut state, &logins, 0, (ProbeStatus::Ok, "exit 0"), probed)
+    fold_probe(&mut state, &logins, 0, (ProbeStatus::Ok, "exit 0"), probed, true)
       .expect("the probe folds");
     let record = login_state::login_state(&state, "router-login-a").expect("the record reads");
     assert_eq!(record.last_approved_at.as_deref(), Some(probed));
@@ -498,6 +519,7 @@ mod tests {
       0,
       (ProbeStatus::Unreachable, "exit 255"),
       "2026-09-15T08:35:00+00:00",
+      true,
     )
     .expect("the probe folds");
     let record = login_state::login_state(&state, "router-login-a").expect("the record reads");
@@ -542,7 +564,7 @@ mod tests {
     let probed = "2026-11-19T09:54:09+00:00";
 
     broken(&mut state);
-    fold_probe(&mut state, &[], 0, (ProbeStatus::Ok, "exit 0"), probed)
+    fold_probe(&mut state, &[], 0, (ProbeStatus::Ok, "exit 0"), probed, true)
       .expect("the row check's probe folds");
     let record = login_state::login_state(&state, "router-login-a").expect("the record reads");
     assert_eq!(
@@ -552,7 +574,7 @@ mod tests {
     );
     assert_eq!(record.link_match, Some(LinkMatch::Fail));
 
-    fold_probe(&mut state, &logins, 0, (ProbeStatus::Unreachable, "exit 255"), probed)
+    fold_probe(&mut state, &logins, 0, (ProbeStatus::Unreachable, "exit 255"), probed, true)
       .expect("the probe folds");
     let record = login_state::login_state(&state, "router-login-a").expect("the record reads");
     assert_eq!(
@@ -561,7 +583,7 @@ mod tests {
       "a probe that does not answer ok keeps the broken status"
     );
 
-    fold_probe(&mut state, &logins, 0, (ProbeStatus::Ok, "exit 0"), probed)
+    fold_probe(&mut state, &logins, 0, (ProbeStatus::Ok, "exit 0"), probed, true)
       .expect("the bound probe folds");
     let record = login_state::login_state(&state, "router-login-a").expect("the record reads");
     assert_eq!(record.status, None, "the bound host's ok clears the stored broken status");

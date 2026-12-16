@@ -16,10 +16,6 @@ use serde_json::Value;
 
 use crate::cold_read;
 
-/// The hint that each hold prints, so the writing agent glosses shorthand at first use from then on.
-pub const HINT: &str = "From now on, gloss each shorthand at its first occurrence in every reply, every page and every \
-  Waiting on you item you write, as Naming in `prompts/master.md` states.";
-
 /// The header that the probe input puts above the rule.
 pub const BLOCK_HEADER: &str = "SHORTHAND RULE";
 /// The label of the line that names the library ids the code judged.
@@ -90,6 +86,15 @@ pub fn codes_of(answer: &str) -> anyhow::Result<Vec<String>> {
   Ok(terms)
 }
 
+/// The terms of `codes_of` that the reader does not know. A term that a known term matches ignoring ASCII case is
+/// no code, so a `CODES:` line that lists only the reader's known words lists none. `known` is the reader
+/// vocabulary's known terms.
+pub fn unknown_codes_of(answer: &str, known: &[String]) -> anyhow::Result<Vec<String>> {
+  let mut codes = codes_of(answer)?;
+  codes.retain(|code| !known.iter().any(|term| term.eq_ignore_ascii_case(code)));
+  Ok(codes)
+}
+
 /// The fragments of a `CODES:` value: its text cut at each list separator that stands outside every bracket. `None`
 /// when a bracket never closes, since the terms after it cannot be told apart from its reason.
 fn split_fragments(value: &str) -> Option<Vec<&str>> {
@@ -142,11 +147,6 @@ fn is_punctuation(c: char) -> bool {
 
 /// The quote marks that may wrap a listed term, ASCII and CJK.
 const QUOTE_MARKS: [char; 11] = ['"', '\'', '`', '“', '”', '‘', '’', '「', '」', '『', '』'];
-
-/// The finding that a listed code makes: the code stands without a gloss or a readable name.
-pub fn finding_of(code: &str) -> String {
-  format!("{code} stands without a gloss or a readable name")
-}
 
 /// The library ids that `texts` cite, the `CHECKED` line's ids, judged through the registry's taste hooks.
 pub fn checked_ids(registry: &RuntimeHooks, home: &Path, texts: &[&str]) -> anyhow::Result<BTreeSet<String>> {
@@ -315,6 +315,15 @@ mod tests {
     assert_eq!(long.first().map(String::as_str), Some("T780"));
     assert_eq!(long.last().map(String::as_str), Some("lead 层"));
     assert!(long.iter().all(|term| !term.contains(['（', '）', '(', ')'])), "{long:?}");
+  }
+
+  #[test]
+  fn a_known_word_on_the_codes_line_is_no_code() {
+    let known = ["take off".to_string(), "起飞".to_string()];
+
+    assert_eq!(unknown_codes_of("(3) CODES: take off, F12", &known).expect("codes"), ["F12"]);
+    assert_eq!(unknown_codes_of("(3) CODES: Take Off", &known).expect("codes"), Vec::<String>::new());
+    assert_eq!(unknown_codes_of("(3) CODES: F12", &known).expect("codes"), ["F12"]);
   }
 
   /// The CODES line of the 3de7c902 answer, verbatim.

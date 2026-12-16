@@ -73,13 +73,17 @@ Web replies show in the For-you view; the session status is the Status Block of 
   - how the user undoes the choice, in the reader's own everyday words, as `plan-approval SKILL.md` (Don't guess) says.
 - A `[Status · Waiting on you]` message carries the user's clicks. Match each `▸` item id to `charliebot web status show`; an
   unmatched id means asking which item the click meant. `↳ Done` settles only an action, fact or review item and gives no take
-  off or approval; any other item stays, its reason in `context` through a status set. A second `↳` line gives the clicked
-  button's full request. Other answers fall under Action Boundaries in `prompts/master.md`.
+  off or approval; any other item stays, its reason in `context` through a status set. `↳ Reply` closes its item: act on
+  the text below it, then remove the item. When the item still needs the user, store it again with the reason in
+  `context`, which reopens it. A second `↳` line gives the clicked button's full request. Other answers fall under Action
+  Boundaries in `prompts/master.md`.
 
 ## Delivery
 
 - Post with `charliebot web reply --file <path>`; `--help` gives the cold-read rounds. A held reply (exit 3) posts nothing:
   revise and resubmit. A reply posts by its third submission at the latest; a readback with `over_budget` keeps it as the answer.
+- When a turn posts a web reply and no thread reply, its final reply is one short line that names where the turn stands and
+  repeats none of the web reply's content. A fact that later work needs and the reply leaves out goes to the memo.
 - Write the changed fields to a JSON file and run `charliebot web status set --file <path>` (`--help` gives the keys and `kind`
   values). For `waiting` or `remaining`, first run `charliebot web status show` and write the whole list.
 - A held set (exit 3) stores nothing. Act on each finding it prints, revising any part that reads `NOT STATED`, `FOLDED` or

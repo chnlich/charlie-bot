@@ -275,7 +275,7 @@ mod tests {
   async fn a_pending_watch_trigger_of_the_session_is_a_source() {
     let home = Home::new();
     let root = home.manager("root", None).await;
-    let target = WatchTarget::LocalPid { pid: 1, exit_file: None, log: None };
+    let target = WatchTarget::LocalPid { pid: 1, exit_file: None, log: None, pid_start: None };
 
     add_pending_trigger(&home, &root, "trigger-watch", vec![target]);
     let triggers = pending_triggers(&home, &root).await;

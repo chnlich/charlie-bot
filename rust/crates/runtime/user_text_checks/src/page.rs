@@ -58,6 +58,7 @@ struct ElementState {
   code: Option<usize>,
   in_pre: bool,
   hidden: bool,
+  folded: bool,
 }
 
 /// The value of the attribute `name`, or `None` when the element lacks it or it is a bare attribute.
@@ -65,6 +66,13 @@ fn attribute_value(attributes: &[Value], name: &str) -> Option<String> {
   attributes.iter().find_map(|attribute| {
     let pair = attribute.as_array().expect("an attribute has a pair");
     (pair[0].as_str() == Some(name)).then(|| pair[1].as_str().map(str::to_string)).flatten()
+  })
+}
+
+/// Whether the element carries the attribute `name`, bare or with a value.
+fn has_attribute(attributes: &[Value], name: &str) -> bool {
+  attributes.iter().any(|attribute| {
+    attribute.as_array().expect("an attribute has a pair")[0].as_str() == Some(name)
   })
 }
 
@@ -83,6 +91,7 @@ pub(crate) fn parse_page(html: &str) -> anyhow::Result<PageScan> {
     code: None,
     in_pre: false,
     hidden: false,
+    folded: false,
   }];
   parse_with(html, true, |event| match event.kind {
     EventKind::StartTag | EventKind::StartEndTag => {
@@ -126,8 +135,14 @@ pub(crate) fn parse_page(html: &str) -> anyhow::Result<PageScan> {
       };
       let in_pre = parent.in_pre || tag == "pre";
       let hidden = parent.hidden || matches!(tag.as_str(), "script" | "style");
+      // A closed `details` holds its folded block; its `summary` stays open. The reader opens a fold for its ids.
+      let folded = match tag.as_str() {
+        "summary" => false,
+        "details" => parent.folded || !has_attribute(attributes, "open"),
+        _ => parent.folded,
+      };
       if event.kind == EventKind::StartTag && !VOID_TAGS.contains(&tag.as_str()) {
-        stack.push(ElementState { tag, block, anchor, code, in_pre, hidden });
+        stack.push(ElementState { tag, block, anchor, code, in_pre, hidden, folded });
       }
     }
     EventKind::EndTag => {
@@ -140,6 +155,13 @@ pub(crate) fn parse_page(html: &str) -> anyhow::Result<PageScan> {
       let text = event.args[0].as_str().expect("a data event has text");
       let current = stack.last().expect("the root remains on the parser stack");
       if current.hidden {
+        return;
+      }
+      if current.folded {
+        // The text of a folded block is not body text, so the id checks skip it; a link keeps its label for reports.
+        if let Some(anchor) = current.anchor {
+          page.links[anchor].label.push_str(text);
+        }
         return;
       }
       if let Some(block) = current.block {

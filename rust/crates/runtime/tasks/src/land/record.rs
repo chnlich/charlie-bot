@@ -23,6 +23,9 @@ pub const STATE_PR_MERGE_REQUIRED: &str = "pr-merge-required";
 /// in this state names its cause in `error`, and its queue entry is gone. When `pushed_at` is set, main holds the
 /// commit and its CI was not observed.
 pub const STATE_LANDING_ERROR: &str = "landing-error";
+/// The record states whose write reached main: CI then reported on that commit, or has not reported yet.
+pub const STATES_ON_MAIN: [&str; 5] =
+  [STATE_LANDED, STATE_LANDED_NO_CI, STATE_CI_FAILED, STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT];
 
 /// A check failure that the landed commit adds over its parent, as `land` reads it back from GitHub.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -197,18 +197,21 @@ function forYouRig(
   return {context, root, stream, sentinel, timers, engine, modalElements, wsHandlers, fetchCalls, documentListeners};
 }
 
-test('worker For you holds one summary card and no transcript or empty-state rows', () => {
+// An open worker's summary: it takes a message while running or idle.
+const OPEN_WORKER_SUMMARY = {task_state: 'open', runs: [], closing: {work: null, review: null}, links: {}};
+
+test('worker For you holds the summary card and Chao\'s messages, and no agent or empty-state row', () => {
   const rig = forYouRig(fixture(), {
     profile: 'worker',
     hasMore: true,
-    workerSummary: {task_state: 'open', runs: [], closing: {work: null, review: null}, links: {}},
+    workerSummary: OPEN_WORKER_SUMMARY,
   });
   const contentNodes = rig.root.children.filter((child) => child !== rig.engine.forYouHolderNode());
 
-  assert.equal(contentNodes.length, 1);
   assert.match(contentNodes[0].className, /worker-summary/);
   assert.equal(contentNodes[0].classList.contains('for-you-empty'), false);
-  assert.equal(contentNodes.some((child) => child.dataset.messageRole), false);
+  const rows = contentNodes.filter((child) => child.dataset.messageRole).map((child) => child.dataset.messageRole);
+  assert.deepEqual(rows, ['user', 'user'], 'only the two user messages show under the card');
   assert.equal(rig.root.children.includes(rig.sentinel), false);
 
   rig.engine.setView('everything');
@@ -1369,11 +1372,23 @@ test('a refusal without a reason body shows the failure line under the bubble an
   assert.equal(messageRows(rig)[1].textContent, 'Failed to send message');
 });
 
-test('an accepted send leaves a worker For you at its summary card', async () => {
-  const rig = forYouRig([], {profile: 'worker', workerSummary: FINISHED_WORKER_SUMMARY});
+test('an accepted send to a worker shows under its summary card, marked Sent', async () => {
+  const rig = forYouRig([], {profile: 'worker', workerSummary: OPEN_WORKER_SUMMARY});
   loadSendPath(rig);
   await sendThrough(rig, 'accepted message', 202, {});
 
-  assert.deepEqual(messageRows(rig), []);
+  assert.deepEqual(messageRows(rig).map((el) => el.dataset.messageRole), ['user']);
+  assert.equal(rig.root.querySelector('[id="message-delivery-request-1"]').textContent, 'Sent');
   assert.ok(rig.root.children.some((el) => /worker-summary/.test(el.className)), 'the summary card stays');
+});
+
+test('a message Chao sent to a worker is still in its For you after a reload', async () => {
+  const rig = forYouRig([], {profile: 'worker', workerSummary: OPEN_WORKER_SUMMARY});
+  loadSendPath(rig);
+  await sendThrough(rig, 'message kept across reload', 202, {});
+
+  const reloaded = forYouRig([eMsg('user', 'sent-1', 'message kept across reload')],
+      {profile: 'worker', workerSummary: OPEN_WORKER_SUMMARY});
+  assert.deepEqual(messageRows(reloaded).map((el) => el.textContent), ['message kept across reload']);
+  assert.ok(reloaded.root.children.some((el) => /worker-summary/.test(el.className)), 'the summary card stays');
 });

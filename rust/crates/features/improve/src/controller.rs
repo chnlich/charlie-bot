@@ -16,7 +16,9 @@ use futures_util::future::BoxFuture;
 use serde_json::{Map, Value};
 
 use crate::LOG_TARGET;
-use crate::sequence::{SEQUENCE_KIND, close_ended_loop_child, reconcile_interrupted_sequences};
+use crate::sequence::{
+  SEQUENCE_KIND, close_ended_loop_child, is_improve_child_request, reconcile_interrupted_sequences,
+};
 
 /// The improve controller. It is stateless: the iteration context is composed by the runner, which holds the repo root.
 pub struct ImproveSequenceController;
@@ -93,6 +95,11 @@ impl SequenceController for ImproveSequenceController {
     false
   }
 
+  fn resumes_reopened_worker(&self, request_id: Option<&str>) -> bool {
+    // A loop's worker child runs one iteration per loop, so a message that reopens it starts no conversation.
+    !request_id.is_some_and(is_improve_child_request)
+  }
+
   fn listing_fields(
     &self,
     _session_ids: &[String],
@@ -129,4 +136,20 @@ async fn close_loop_for_run(run: &RunRecord, tree: &dyn SequenceTree) -> anyhow:
 /// The improve controller, registered under its sequence kind.
 pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.sequence_controller(SEQUENCE_KIND, Arc::new(ImproveSequenceController))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::sequence::improve_child_request_id;
+
+  #[test]
+  fn a_loop_worker_does_not_resume_on_reopen_and_other_workers_do() {
+    assert!(!ImproveSequenceController.resumes_reopened_worker(Some(&improve_child_request_id(7))));
+    assert!(
+      ImproveSequenceController
+        .resumes_reopened_worker(Some("cron:nightly:2026-11-06T03:00:00-08:00:leaf"))
+    );
+    assert!(ImproveSequenceController.resumes_reopened_worker(None));
+  }
 }

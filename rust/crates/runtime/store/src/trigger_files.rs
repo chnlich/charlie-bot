@@ -251,6 +251,10 @@ pub enum WatchTarget {
     exit_file: Option<String>,
     #[serde(default)]
     log: Option<String>,
+    /// The process's start tick, recorded for a `--cmd` wrapper. Cancelling the trigger checks it before ending the
+    /// wrapper's process group, so a reused PID is never signalled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pid_start: Option<String>,
   },
   #[serde(rename = "remote_pid")]
   RemotePid {
@@ -260,6 +264,9 @@ pub enum WatchTarget {
     exit_file: Option<String>,
     #[serde(default)]
     log: Option<String>,
+    /// The remote process's start tick, recorded for a `--cmd` wrapper. See `LocalPid::pid_start`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pid_start: Option<String>,
   },
   #[serde(rename = "slurm_job")]
   SlurmJob {
@@ -392,7 +399,12 @@ mod tests {
       created_at: UtcDateTime::parse("2026-10-28T21:01:08.838040Z").unwrap(),
       status: TriggerStatus::Pending,
       fired_at: None,
-      watch_targets: vec![WatchTarget::LocalPid { pid: 42, exit_file: Some("exit".to_string()), log: None }],
+      watch_targets: vec![WatchTarget::LocalPid {
+        pid: 42,
+        exit_file: Some("exit".to_string()),
+        log: None,
+        pid_start: None,
+      }],
       fire_reason: None,
       renewed_at: Vec::new(),
     };

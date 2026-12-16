@@ -469,11 +469,16 @@ pub async fn assess(store: &Store, meta: &SessionMetadata, run: &RunRecord) -> a
   };
   if run.kind == RunKind::Review && delivery_mode::of_task(meta.task.as_ref()) == Delivery::Branch {
     // The delegator reads this report, not the completion evidence, so the report states what the delivery left.
-    notes.push(format!(
-      "approved, not landed: the task spec declares branch delivery, so the reviewed task branch is published on \
-       origin and {} did not move",
-      meta.task.as_ref().and_then(|task| task.base_branch.as_deref()).unwrap_or("the base branch")
-    ));
+    let base = meta.task.as_ref().and_then(|task| task.base_branch.as_deref()).unwrap_or("the base branch");
+    let (approved, reason) = crate::branch_delivery::review_approval(store, meta, run).await?;
+    notes.push(match approved {
+      Some(_) if reason.is_empty() => format!(
+        "approved, not landed: the task spec declares branch delivery, so the reviewed task branch is published on \
+         origin and {base} did not move"
+      ),
+      Some(_) => format!("approved for branch delivery: {reason}"),
+      None => format!("not approved: {reason}"),
+    });
   }
   let paragraph = match conclusion.as_deref().map(str::trim).filter(|text| !text.is_empty()) {
     Some(text) => first_paragraph(text).chars().take(600).collect::<String>(),

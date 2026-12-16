@@ -10,9 +10,6 @@ pub fn tmp_directories(direction: &str) -> [PathBuf; 2] {
   ]
 }
 
-/// The fixed test scratch directories, each with the test that writes under it. Every direction shares them.
-const TEST_SCRATCH: [(&str, &str); 1] = [("/tmp/charliebot-golden", "golden_cases")];
-
 /// The fixed scratch directory where the UX live sample reads/deletes its access key and manages its browser profile.
 const UX_LIVE_SAMPLE_SCRATCH: &str = "/tmp/charliebot-live-sample";
 
@@ -37,7 +34,6 @@ pub fn direction_paths(home: &Path, direction: &str) -> DirectionPaths {
     home.join(".cargo/.package-cache"),
     home.join(".claude-improve"),
   ]);
-  owned.extend(TEST_SCRATCH.iter().map(|(path, _test)| PathBuf::from(path)));
   if direction == "ux" {
     owned.push(PathBuf::from(UX_LIVE_SAMPLE_SCRATCH));
   }

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::Context as _;
-use charliebot_core::git::REMOTE_NAME;
+use charliebot_core::git::{REMOTE_NAME, strip_remote_ref};
 use charliebot_store::layout;
 use charliebot_store::metadata::read_session_metadata;
 use charliebot_store::run_records::{self, RunRecord};
@@ -15,12 +15,12 @@ use serde_json::Value;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-use super::ci_gate::ObservedRun;
+use super::ci_gate::{ObservedRun, RunsRead};
 use super::junit::JobFailures;
 use crate::git;
 use crate::github_api::run_gh;
 use crate::land_queue;
-use crate::work_branch;
+use crate::work_branch::TASK_BRANCH_PREFIX;
 
 pub(super) const GIT_READ_TIMEOUT: Duration = Duration::from_secs(30);
 pub(super) const GIT_WRITE_TIMEOUT: Duration = Duration::from_secs(120);
@@ -71,12 +71,14 @@ pub(crate) struct TaskLanding {
   pub(crate) session_dir: PathBuf,
   /// The program that registers and cancels the queued command's wake.
   pub(crate) queue_program: PathBuf,
+  /// The bounds of a queued landing's wait for the turn: `load` gives a wake its own, and a test shortens them.
+  pub(crate) queue_wait: land_queue::merge::QueueWait,
 }
 
 impl TaskLanding {
   /// The queue's git side: the task's worktree, whose `origin` holds the queue refs.
   pub(super) fn queue_site(&self) -> land_queue::Site {
-    land_queue::Site::new(self.worktree.clone())
+    land_queue::Site::with_read_limit(self.worktree.clone(), self.queue_wait.read_limit)
   }
 
   /// The queue's session side: the waiting entries carry this session, and its wakes are its triggers.
@@ -128,12 +130,14 @@ impl TaskLanding {
       .or_else(|| latest.repo_path.clone())
       .filter(|value| !value.is_empty())
       .ok_or_else(|| anyhow::anyhow!("task {task_session_id} records no repository"))?;
-    let base_branch = task
+    // The work run records the landing base its start resolved to (`work_branch::landing_base`). The task
+    // spec's base is the start point, which for a continuation is another task's branch, so the landing
+    // never reads it.
+    let base_branch = latest
       .base_branch
       .clone()
-      .or_else(|| latest.base_branch.clone())
       .filter(|value| !value.is_empty())
-      .ok_or_else(|| anyhow::anyhow!("task {task_session_id} records no base branch"))?;
+      .ok_or_else(|| anyhow::anyhow!("task {task_session_id} records no landing base"))?;
     let worktree = latest.worktree_path.clone().expect("the filter keeps a worktree path");
     let branch_name = latest.branch_name.clone().expect("the filter keeps a branch name");
     Self::at_venue(task_session_id, session_dir, &repo_path, &worktree, &base_branch, &branch_name).await
@@ -158,19 +162,25 @@ impl TaskLanding {
     base_branch: &str,
     branch_name: &str,
   ) -> anyhow::Result<Self> {
+    // A record written before the landing base was resolved from the owner holds the start point. Landing it would
+    // write the task branch, so the landing refuses it and names the fix.
+    anyhow::ensure!(
+      !strip_remote_ref(base_branch).unwrap_or(base_branch).starts_with(TASK_BRANCH_PREFIX),
+      "task {session_id} records task branch {base_branch} as its landing base, which is only a start point; dispatch \
+       the task again with --base-branch set to the base that it lands on"
+    );
     let (repo, origin_on_github) = git::origin_repo_info(Path::new(repo_path)).await?;
-    // A task branch is a start point, never the base a landing writes; see `work_branch::land_base`.
-    let base_branch = work_branch::land_base(Path::new(repo_path), base_branch).await?;
     Ok(Self {
       session_id: session_id.to_string(),
       repo,
       origin_on_github,
       worktree: PathBuf::from(worktree),
       repo_path: PathBuf::from(repo_path),
-      base_branch,
+      base_branch: base_branch.to_string(),
       branch_name: branch_name.to_string(),
       session_dir,
       queue_program: PathBuf::from("charliebot"),
+      queue_wait: land_queue::merge::QueueWait::WAKE,
     })
   }
 }
@@ -178,12 +188,8 @@ impl TaskLanding {
 /// The GitHub calls of a queued landing: CI reads, task PR updates, and the close of a landed branch's PRs. The queued
 /// command takes its GitHub through this seam, so its queue protocol runs against a bare repository in tests.
 pub(crate) trait LandRemote {
-  /// The check runs of `sha`, each joined to its workflow run; `None` while the primary rate limit is spent.
-  fn observed_runs(
-    &self,
-    ctx: &TaskLanding,
-    sha: &str,
-  ) -> impl Future<Output = anyhow::Result<Option<Vec<ObservedRun>>>>;
+  /// The check runs of `sha`, each joined to its workflow run; `RateLimited` while GitHub's rate limit holds the read.
+  fn observed_runs(&self, ctx: &TaskLanding, sha: &str) -> impl Future<Output = anyhow::Result<RunsRead>>;
   /// The failures of one job's JUnit reports; `None` when the job uploaded no report.
   fn failing_tests(
     &self,

@@ -16,6 +16,7 @@ use serde_json::Value;
 
 use super::ci_gate::{PagedRead, parse_workflow, read_paged};
 use super::shared::workflow_files_at;
+use super::watch_clock::RateLimited;
 use crate::github_api::{GhOutput, RestOutcome, rest_get};
 
 /// The failure annotation that GitHub writes on a job whose step exited 124, the status that `timeout` returns when its
@@ -73,25 +74,21 @@ where
   Ok(timeout_limit(script, &step)?.map(|limit_secs| TimedOutStep { step, limit_secs }))
 }
 
-/// The items of a list that `read_paged` read. A spent primary rate limit is an error: the lookup cannot answer without
-/// the list.
+/// The items of a list that `read_paged` read. A rate limit is the `RateLimited` error: the lookup cannot answer without
+/// the list, and the watch waits for the reset before it reads again.
 fn listed(read: PagedRead, endpoint: &str) -> anyhow::Result<Vec<Value>> {
   match read {
     PagedRead::Items(items) => Ok(items),
-    PagedRead::RateLimited { reset } => {
-      anyhow::bail!("{endpoint} cannot be read: the primary rate limit is spent until epoch second {reset}")
-    }
+    PagedRead::RateLimited { reset } => Err(RateLimited::new(format!("the read of {endpoint}"), reset)?.into()),
   }
 }
 
-/// The JSON object of a REST read of one resource. A spent primary rate limit is an error: the lookup cannot answer
+/// The JSON object of a REST read of one resource. A rate limit is the `RateLimited` error: the lookup cannot answer
 /// without the object.
 fn single(read: RestOutcome, endpoint: &str) -> anyhow::Result<Value> {
   match read {
     RestOutcome::Body { value, .. } => Ok(value),
-    RestOutcome::RateLimited { reset } => {
-      anyhow::bail!("{endpoint} cannot be read: the primary rate limit is spent until epoch second {reset}")
-    }
+    RestOutcome::RateLimited { reset } => Err(RateLimited::new(format!("the read of {endpoint}"), reset)?.into()),
     RestOutcome::NotModified => anyhow::bail!("gh api {endpoint} answered 304 to a GET without an ETag"),
   }
 }

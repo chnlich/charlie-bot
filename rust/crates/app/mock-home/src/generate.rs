@@ -456,8 +456,8 @@ mod tests {
   #[test]
   #[ignore = "integration"]
   fn the_default_shape_writes_cron_tasks_that_bind_existing_manager_sessions() {
-    // One session generates only a 1.7 KB log so this unit test stays within the 0.1 s limit; multi-session
-    // generation (144 MB+) runs in the improve integration suite.
+    // One session generates only a 1.7 KB log so this unit test stays within the 0.15 s limit;
+    // multi-session generation (144 MB+) runs in the improve integration suite.
     let dir = tempfile::tempdir().expect("a temporary directory");
     let home = dir.path().join("home");
     generate(&home, 1, 1, Shape::Default, Language::Mixed, DataVersion::V16).expect("the default home");

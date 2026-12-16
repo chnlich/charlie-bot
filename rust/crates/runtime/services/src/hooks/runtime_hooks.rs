@@ -139,7 +139,7 @@ pub struct RuntimeHooks {
   pub(crate) bound_rounds: HookTable<BoundRoundReaders>,
   /// The one owner of a turn's lost scheduled-trigger inputs, which `features/cron` registers.
   pub(crate) lost_triggers: HookTable<LostTriggerFn>,
-  /// The one reader of the sessions that hold a next fire through a bound scheduled task, which `features/cron`
+  /// The one reader of the sessions that an enabled scheduled task binds with a next fire, which `features/cron`
   /// registers and `features/web_reply` reads for the pending-wake check.
   pub(crate) bound_next_fire: HookTable<BoundNextFireFn>,
   /// The one fork-assertion runner of a page, which `features/artifacts` registers.
@@ -347,8 +347,8 @@ pub struct BackendTypeRegistration {
 /// The reader of the derived Waiting on you items, the whole home's list (`derived_waiting_items`).
 pub type OpenWaitingItemsFn = for<'a> fn(&'a FeatureContext) -> BoxFuture<'a, anyhow::Result<Vec<OpenWaitingRow>>>;
 
-/// The reader of the open sessions that hold a next fire through a bound scheduled task, at the given time
-/// (`bound_next_fire`). A session holds one when an enabled task binds it and the scheduler gives that task a next fire.
+/// The reader of the sessions that an enabled scheduled task binds with a valid cron, at the given time
+/// (`bound_next_fire`). It reads no session history, so the caller checks that a named session is open.
 pub type BoundNextFireFn = fn(&Arc<FeatureContext>, UtcDateTime) -> anyhow::Result<HashSet<String>>;
 
 /// The reader of the login record of every probed host (`host_auth.host_logins`). An unreadable state file is an error.
@@ -542,16 +542,21 @@ pub trait BackendLifecycle: Send + Sync {
     Box::pin(async { Ok(()) })
   }
 
-  /// The launch arguments that turn on this backend's mid-turn input path for the turn, or an empty map when the
-  /// backend keeps stdin closed (`midturn_delivery.launch_kwargs`).
+  /// The launch arguments that turn on this backend's mid-turn input path for a Run of `run_kind`, or an empty map when
+  /// the backend keeps stdin closed or the Run takes no live input (`midturn_delivery.launch_kwargs`).
   fn midturn_launch_kwargs(
     &self,
     _meta: &SessionMetadata,
-    _turn: bool,
     _run_kind: RunKind,
     _run_id: Option<&str>,
   ) -> anyhow::Result<Map<String, Value>> {
     Ok(Map::new())
+  }
+
+  /// Whether this type's sessions get an idle compaction: `arm_idle_compaction` arms a timer for them. The server start
+  /// arms only the sessions of a type that answers true. The default answers false.
+  fn supports_idle_compaction(&self) -> bool {
+    false
   }
 
   /// Arms the session's idle compaction after a round (`claude_idle_compaction.arm`). The default arms none.
@@ -600,6 +605,13 @@ pub trait BackendLifecycle: Send + Sync {
 
   /// The record on `thread` of the conversation id the runtime chose for the task.
   fn assign_thread_native_id(&self, _thread: &mut ThreadMetadata, _native_id: Option<&str>) {}
+
+  /// Whether the backend still holds the native conversation `native_id` on this host. A run that resumes a
+  /// conversation asks first, so a conversation that is gone starts fresh with its handoff. The default holds every
+  /// conversation.
+  fn holds_native_conversation(&self, _cfg: &CharlieBotConfig, _native_id: &str) -> anyhow::Result<bool> {
+    Ok(true)
+  }
 
   /// The serve transport of this type's processes, when they answer each turn over a local protocol
   /// (`TransportKind::Serve`). The default is `None`: the processes write a raw log or their final stdout.

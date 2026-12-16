@@ -1,4 +1,4 @@
-//! Live user-message delivery for manager turns, the runtime half that every backend shares.
+//! Live user-message delivery for manager turns and worker work runs, the runtime half that every backend shares.
 //!
 //! A backend that takes live input supplies a `MidturnCodec`, which owns its wire format: it encodes one stdin write
 //! per message and reads the agent's output into three neutral signals (inputs delivered, turn ended, usage). This
@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use anyhow::{Context, bail};
 use charliebot_core::event_types;
 use charliebot_core::fsutil;
-use charliebot_store::metadata::{SessionMetadata, TaskProfile};
+use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskType};
 use charliebot_store::run_records::{MIDTURN_INPUT_LOG_NAME, RunKind};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -75,8 +75,14 @@ pub trait MidturnCodec: Send {
   fn turn_may_end(&self) -> bool;
 
   /// Rebuilds the codec's state after a restart. `logged_keys` names every write the input log holds, and the codec
-  /// reads its own output up to `cursor` (the follower's checkpoint) to learn which of them were answered.
+  /// reads its own output up to `cursor` (the follower's checkpoint) to learn which of them were answered. The replay
+  /// takes no delivery: `restore_undelivered` names the writes that still await one.
   fn resume(&mut self, logged_keys: &[String], transport_dir: &Path, cursor: u64) -> anyhow::Result<()>;
+
+  /// Sets the writes that still await their delivery, after the output before the cursor is replayed. `undelivered`
+  /// names the logged writes whose inputs the session chat does not record as delivered. A codec that reads delivery
+  /// from the output itself keeps no such set and ignores it.
+  fn restore_undelivered(&mut self, undelivered: &[String]) -> anyhow::Result<()>;
 }
 
 /// One input-log record: a write's key, and the input event ids it carries (none for the initial prompt).
@@ -158,6 +164,22 @@ impl DeliveryState {
       }
     }
     self.codec.lock().expect("mid-turn codec mutex is not poisoned").resume(&keys, transport_dir, cursor)
+  }
+
+  /// Restores which logged writes still await their delivery, once the output before the cursor has been replayed. The
+  /// session chat's `input_delivered` facts decide it: a replayed answer cannot tell a write logged before the restart
+  /// from one logged after the answer it would otherwise claim.
+  pub fn restore_delivered(&self, delivered: &HashSet<String>) -> anyhow::Result<()> {
+    let undelivered = {
+      let ledger = self.ledger.lock().expect("mid-turn ledger mutex is not poisoned");
+      ledger
+        .inputs_by_key
+        .iter()
+        .filter(|(_, inputs)| inputs.iter().any(|input| !delivered.contains(input)))
+        .map(|(key, _)| key.clone())
+        .collect::<Vec<_>>()
+    };
+    self.codec.lock().expect("mid-turn codec mutex is not poisoned").restore_undelivered(&undelivered)
   }
 
   fn read_input_log(&self) -> anyhow::Result<Vec<LedgerLine>> {
@@ -385,26 +407,34 @@ pub fn is_manager_session(meta: &SessionMetadata) -> bool {
   meta.profile == TaskProfile::Manager
 }
 
-/// Whether this is a manager turn eligible for live user input.
-pub fn is_gated_turn(meta: &SessionMetadata, turn: bool, run_kind: RunKind) -> bool {
-  turn && run_kind == RunKind::ManagerTurn && is_manager_session(meta)
+/// Whether a Run of `run_kind` in `meta`'s session takes live user input: a manager turn of a manager session, or a
+/// work run of a worker session that is not a cold read. Review, iteration and scheduled runs keep the plain-text stdin
+/// path, and a cold read ignores message text, so its messages wait for the next run.
+pub fn is_gated_run(meta: &SessionMetadata, run_kind: RunKind) -> bool {
+  match run_kind {
+    RunKind::ManagerTurn => is_manager_session(meta),
+    RunKind::Work => {
+      meta.profile == TaskProfile::Worker
+        && !meta.task.as_ref().is_some_and(|task| task.task_type == Some(TaskType::ColdRead))
+    }
+    RunKind::Review | RunKind::Iteration | RunKind::ScheduledStep => false,
+  }
 }
 
 /// The Run id that enables the live input path, or `None` for the plain-text stdin path.
 ///
-/// `Err` when a gated web manager turn carries no Run id: the initial prompt and every offer name it.
+/// `Err` when a gated Run carries no Run id: the initial prompt and every offer name it.
 pub fn launch_kwargs(
   meta: &SessionMetadata,
-  turn: bool,
   run_kind: RunKind,
   run_id: Option<&str>,
 ) -> anyhow::Result<Option<String>> {
-  if !is_gated_turn(meta, turn, run_kind) {
+  if !is_gated_run(meta, run_kind) {
     return Ok(None);
   }
   match run_id.filter(|value| !value.is_empty()) {
     Some(run_id) => Ok(Some(run_id.to_string())),
-    None => bail!("a gated web manager turn needs its Run id"),
+    None => bail!("a gated {} Run needs its Run id", run_kind.as_str()),
   }
 }
 
@@ -448,9 +478,11 @@ mod tests {
   use super::*;
 
   /// A codec that encodes each write as one line, names it by its input id, and signals delivery and turn end from
-  /// the raw events it reads: a `delivered` event delivers the key it names, and a `result` event ends the turn.
+  /// the raw events it reads: a `delivered` event delivers the key it names, an `answer` event delivers every write
+  /// still awaiting one, and a `result` event ends the turn.
   struct TestCodec {
     unanswered: HashSet<String>,
+    undelivered: Vec<String>,
   }
 
   impl MidturnCodec for TestCodec {
@@ -461,6 +493,7 @@ mod tests {
 
     fn encode_input(&mut self, input_id: &str, content: &str) -> anyhow::Result<Option<EncodedInput>> {
       self.unanswered.insert(input_id.to_string());
+      self.undelivered.push(input_id.to_string());
       Ok(Some(EncodedInput { key: input_id.to_string(), line: format!("{content}\n").into_bytes() }))
     }
 
@@ -469,6 +502,9 @@ mod tests {
       if let Some(key) = raw.get("delivered").and_then(Value::as_str) {
         self.unanswered.remove(key);
         signals.push(MidturnSignal::Delivered(vec![key.to_string()]));
+      }
+      if raw.get("answer").is_some() && !self.undelivered.is_empty() {
+        signals.push(MidturnSignal::Delivered(std::mem::take(&mut self.undelivered)));
       }
       if raw.get("type").and_then(Value::as_str) == Some("result") {
         self.unanswered.remove("run");
@@ -483,6 +519,11 @@ mod tests {
 
     fn resume(&mut self, logged_keys: &[String], _transport_dir: &Path, _cursor: u64) -> anyhow::Result<()> {
       self.unanswered.extend(logged_keys.iter().cloned());
+      Ok(())
+    }
+
+    fn restore_undelivered(&mut self, undelivered: &[String]) -> anyhow::Result<()> {
+      self.undelivered = undelivered.to_vec();
       Ok(())
     }
   }
@@ -516,7 +557,7 @@ mod tests {
   }
 
   fn codec() -> Box<dyn MidturnCodec> {
-    Box::new(TestCodec { unanswered: HashSet::new() })
+    Box::new(TestCodec { unanswered: HashSet::new(), undelivered: Vec::new() })
   }
 
   fn lines(recording: &Recording) -> Vec<String> {
@@ -593,11 +634,66 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn a_restart_delivers_only_the_writes_the_chat_does_not_record_as_delivered() {
+    let dir = tempfile::tempdir().unwrap();
+    let run_id = "run-restore";
+    let first = DeliveryState::new(run_id, codec());
+    first.set_run_dir(dir.path()).unwrap();
+    first.write_prompt(Box::new(Recording::default()), Arc::new(|| false), "prompt").await.unwrap();
+    bind_process(Arc::clone(&first));
+    offer(run_id, vec![("m4".into(), "delivered".into()), ("m5".into(), "pending".into())]).await.unwrap();
+    release_run(run_id);
+
+    let restarted = DeliveryState::new(run_id, codec());
+    restarted.set_run_dir(dir.path()).unwrap();
+    restarted.resume(dir.path(), 0).unwrap();
+    restarted.restore_delivered(&HashSet::from(["m4".to_string()])).unwrap();
+    let events = restarted.observe(&json!({ "answer": true })).unwrap();
+    let delivered = events
+      .iter()
+      .filter(|event| event["type"] == event_types::INPUT_DELIVERED)
+      .map(|event| event[event_types::INPUT_EVENT_ID].as_str().unwrap())
+      .collect::<Vec<_>>();
+    assert_eq!(delivered, ["m5"], "the chat's delivered write is not claimed again");
+  }
+
+  #[tokio::test]
   async fn an_input_log_line_that_is_not_a_ledger_record_is_an_error() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join(MIDTURN_INPUT_LOG_NAME), "not json\n").unwrap();
     let state = DeliveryState::new("run-broken-log", codec());
     state.set_run_dir(dir.path()).unwrap();
     assert!(state.resume(dir.path(), 0).is_err());
+  }
+
+  #[test]
+  fn live_input_goes_to_manager_turns_and_worker_work_runs_only() {
+    use charliebot_store::metadata::TaskSpec;
+
+    let manager = SessionMetadata::new("manager", "Manager", TaskProfile::Manager);
+    let worker = SessionMetadata::new("worker", "Worker", TaskProfile::Worker);
+    let mut cold_read = SessionMetadata::new("cold", "Cold read", TaskProfile::Worker);
+    cold_read.task = Some(TaskSpec { task_type: Some(TaskType::ColdRead), ..TaskSpec::default() });
+    let cases = [
+      (&manager, RunKind::ManagerTurn, true),
+      (&manager, RunKind::Work, false),
+      (&worker, RunKind::ManagerTurn, false),
+      (&worker, RunKind::Work, true),
+      (&cold_read, RunKind::Work, false),
+      (&worker, RunKind::Review, false),
+      (&worker, RunKind::Iteration, false),
+      (&worker, RunKind::ScheduledStep, false),
+    ];
+    for (meta, run_kind, gated) in cases {
+      assert_eq!(is_gated_run(meta, run_kind), gated, "{} {}", meta.id, run_kind.as_str());
+    }
+  }
+
+  #[test]
+  fn a_gated_run_without_its_run_id_is_an_error() {
+    let worker = SessionMetadata::new("worker", "Worker", TaskProfile::Worker);
+    assert_eq!(launch_kwargs(&worker, RunKind::Work, Some("run-1")).unwrap().as_deref(), Some("run-1"));
+    assert!(launch_kwargs(&worker, RunKind::Work, None).is_err());
+    assert_eq!(launch_kwargs(&worker, RunKind::Review, None).unwrap(), None);
   }
 }

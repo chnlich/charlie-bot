@@ -81,7 +81,7 @@ function registerInputMode(mode, badgeHtml) {
 // A user text folds by its rendered height. The clamp (styles.css, .user-msg-clamp) shows its first ten lines while
 // data-folded is "true", and the one control shows whenever the clamp hides some of the text. The control opens the
 // clamp and folds it again, the way the child report's control does. Every text starts clamped and undecided, and
-// the observer below decides it once it is laid out.
+// the list's observer decides it when the text enters the list, before the frame that paints it.
 function renderUserTextHtml(text) {
   return '<div class="user-msg-fold" data-folded="true" data-overflows="false">'
     + `<div class="user-msg-clamp whitespace-pre-wrap">${escapeHtml(text)}</div>`
@@ -95,40 +95,52 @@ function renderUserTextHtml(text) {
 
 // A clamp hides text exactly when its content is taller than its box. Only a folded clamp is decided, so opening a
 // message keeps the verdict that showed its control. The resize that unclamping causes re-enters here with the fold
-// open, and the return below leaves data-overflows alone. A clamp that left the page is dropped from the observer.
-function fitUserMessageClamp(clamp, sizes) {
-  if (!clamp.isConnected) {
-    sizes.unobserve(clamp);
-    return;
-  }
-  const fold = clamp.parentElement;
-  if (fold.dataset.folded !== 'true') return;
-  // A verdict that repeats is not written: the first layout of every message decides the verdict its markup already
-  // holds, and each write is a mutation of a message node that the catch-up of an open watches.
-  const overflows = String(clamp.scrollHeight > clamp.clientHeight);
-  if (fold.dataset.overflows !== overflows) fold.dataset.overflows = overflows;
+// open, and the verdict stays null there, so data-overflows is left alone. A clamp that left the page is dropped from
+// the observer. Every verdict is read before the first write, so one layout serves the batch: a write before the next
+// read would lay the page out again for each clamp.
+function fitUserMessageClamps(clamps, sizes) {
+  const verdicts = clamps.map((clamp) => {
+    if (!clamp.isConnected) {
+      sizes.unobserve(clamp);
+      return null;
+    }
+    if (clamp.parentElement.dataset.folded !== 'true') return null;
+    return String(clamp.scrollHeight > clamp.clientHeight);
+  });
+  clamps.forEach((clamp, i) => {
+    const fold = clamp.parentElement;
+    // A verdict that repeats is not written: the first layout of every message decides the verdict its markup already
+    // holds, and each write is a mutation of a message node that the catch-up of an open watches.
+    if (verdicts[i] !== null && fold.dataset.overflows !== verdicts[i]) fold.dataset.overflows = verdicts[i];
+  });
 }
 
 // Rows are built detached and mount into the message list later (turn-engine.js, buildNode), so the list is watched.
-// Each clamp that enters it is observed. The observer decides it at its first layout and again at every size change,
-// and a width change is the one that rewraps the text.
+// Each clamp that enters it is decided at once, in the same task that mounted it: the ResizeObserver's callback runs
+// after the frame's layout, so a verdict left to it would reach the frame after the row's first paint. The observer
+// decides it again at every size change, and a width change is the one that rewraps the text.
+const userClampsIn = (node) => (node.matches('.user-msg-clamp') ? [node] : [])
+  .concat([...node.querySelectorAll('.user-msg-clamp')]);
+
 document.addEventListener('DOMContentLoaded', () => {
   const sizes = new ResizeObserver((entries) => {
-    for (const entry of entries) fitUserMessageClamp(entry.target, sizes);
+    fitUserMessageClamps(entries.map((entry) => entry.target), sizes);
   });
-  const observeClamps = (node) => {
-    if (node.matches('.user-msg-clamp')) sizes.observe(node);
-    for (const clamp of node.querySelectorAll('.user-msg-clamp')) sizes.observe(clamp);
+  const enter = (clamps) => {
+    for (const clamp of clamps) sizes.observe(clamp);
+    fitUserMessageClamps(clamps, sizes);
   };
   const list = document.getElementById('messages');
   if (!list) return; // A page without a session carries no message list.
-  observeClamps(list);
+  enter(userClampsIn(list));
   new MutationObserver((records) => {
+    const entered = [];
     for (const record of records) {
       for (const node of record.addedNodes) {
-        if (node.nodeType === Node.ELEMENT_NODE) observeClamps(node);
+        if (node.nodeType === Node.ELEMENT_NODE) entered.push(...userClampsIn(node));
       }
     }
+    enter(entered);
   }).observe(list, {childList: true, subtree: true});
 });
 
@@ -160,7 +172,7 @@ Chat.wire({
 }, {
   normalizeUserMessage,
   registerInputMode,
-  fitUserMessageClamp,
+  fitUserMessageClamps,
 });
 
 })();

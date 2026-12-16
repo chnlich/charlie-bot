@@ -1,0 +1,131 @@
+{
+  "sessionId": "row-shift-repro-11row",
+  "sizeOpen": {
+    "width": 954,
+    "height": 730,
+    "touch": true
+  },
+  "rows": [
+    {
+      "index": 1,
+      "id": "15772b39-a284-540c-89ad-5c611ee2522d",
+      "role": "web_reply",
+      "link": false,
+      "words": 109,
+      "target_settled_height": 233,
+      "settled_height": 248,
+      "settled_cards": 0,
+      "settled_overflows": null
+    },
+    {
+      "index": 2,
+      "id": "686ac0a8-e422-5546-a901-f8514be2b157",
+      "role": "web_reply",
+      "link": false,
+      "words": 109,
+      "target_settled_height": 233,
+      "settled_height": 248,
+      "settled_cards": 0,
+      "settled_overflows": null
+    },
+    {
+      "index": 3,
+      "id": "a67554e6-e9d8-5bda-8fb4-8db79269a1b6",
+      "role": "web_reply",
+      "link": true,
+      "words": 85,
+      "target_settled_height": 275,
+      "settled_height": 280,
+      "settled_cards": 1,
+      "settled_overflows": null
+    },
+    {
+      "index": 4,
+      "id": "663bae62-9e4c-5457-8282-f8c14187cccc",
+      "role": "web_reply",
+      "link": true,
+      "words": 49,
+      "target_settled_height": 214,
+      "settled_height": 220,
+      "settled_cards": 1,
+      "settled_overflows": null
+    },
+    {
+      "index": 5,
+      "id": "3a368b4b-84f2-5705-8449-d926b14ee35e",
+      "role": "user",
+      "link": false,
+      "words": 400,
+      "target_settled_height": 278.765625,
+      "settled_height": 254.765625,
+      "settled_cards": 0,
+      "settled_overflows": "true"
+    },
+    {
+      "index": 6,
+      "id": "6bc5b2fd-25bf-544a-8736-aa7a684ca3d2",
+      "role": "web_reply",
+      "link": false,
+      "words": 85,
+      "target_settled_height": 208,
+      "settled_height": 208,
+      "settled_cards": 0,
+      "settled_overflows": null
+    },
+    {
+      "index": 7,
+      "id": "97125a11-e7ee-593e-958c-7fd45da2f5ff",
+      "role": "web_reply",
+      "link": true,
+      "words": 109,
+      "target_settled_height": 310,
+      "settled_height": 320,
+      "settled_cards": 1,
+      "settled_overflows": null
+    },
+    {
+      "index": 8,
+      "id": "a0233784-eda3-5c5d-ad0e-25aacbe4d0b5",
+      "role": "user",
+      "link": false,
+      "words": 25,
+      "target_settled_height": 64,
+      "settled_height": 80,
+      "settled_cards": 0,
+      "settled_overflows": "false"
+    },
+    {
+      "index": 9,
+      "id": "42318d6a-ee46-5d96-b562-8ffc27107edd",
+      "role": "web_reply",
+      "link": false,
+      "words": 37,
+      "target_settled_height": 128,
+      "settled_height": 128,
+      "settled_cards": 0,
+      "settled_overflows": null
+    },
+    {
+      "index": 10,
+      "id": "c2de4793-1322-57e7-8e3f-28ed75d26e1e",
+      "role": "web_reply",
+      "link": true,
+      "words": 73,
+      "target_settled_height": 250,
+      "settled_height": 260,
+      "settled_cards": 1,
+      "settled_overflows": null
+    },
+    {
+      "index": 11,
+      "id": "4d35897e-71be-5dab-b9d6-70d1742981c2",
+      "role": "web_reply",
+      "link": true,
+      "words": 73,
+      "target_settled_height": 242,
+      "settled_height": 260,
+      "settled_cards": 1,
+      "settled_overflows": null
+    }
+  ]
+}

@@ -19,6 +19,10 @@ use super::{
 };
 use crate::config::{ClassName, DiskSweepConfig};
 use crate::process::{Unreadable, UnreadableProcesses};
+use crate::release_retention::{
+  RELEASE_LOG_KEEP_NEWEST, RELEASE_LOG_RETENTION_DAYS, RetentionRequest, apply_for_release,
+  select_for_release,
+};
 
 fn fixed_now() -> DateTime<Utc> {
   DateTime::parse_from_rfc3339("2026-12-04T12:00:00Z").unwrap().with_timezone(&Utc)
@@ -649,11 +653,6 @@ fn test_a_release_log_that_links_outside_its_root_is_left_out_and_its_target_sta
 
 #[test]
 fn release_retention_reuses_the_class_selector_and_keeps_recent_current_and_rollback_logs() {
-  use crate::release_retention::{
-    RELEASE_LOG_KEEP_NEWEST, RELEASE_LOG_RETENTION_DAYS, RetentionRequest, apply_for_release,
-    select_for_release,
-  };
-
   let (base, logs) = temp_root();
   let home = base.path().join("home");
   let releases = charliebot_core::release_start::releases_dir_for("", &home);
@@ -705,6 +704,143 @@ fn release_retention_reuses_the_class_selector_and_keeps_recent_current_and_roll
   for kept in ["new-1", "sha-young-stamp", "sha-current-stamp", "sha-rollback-stamp"] {
     assert!(logs.join(kept).is_dir(), "{kept} stays");
   }
+}
+
+struct ReleaseRetentionFixture {
+  _base: TempDir,
+  home: PathBuf,
+  logs: PathBuf,
+  releases: PathBuf,
+  proc_root: PathBuf,
+}
+
+impl ReleaseRetentionFixture {
+  fn request(&self, log_root: PathBuf, protected: Vec<PathBuf>) -> RetentionRequest<'_> {
+    RetentionRequest {
+      log_root,
+      releases_dir: self.releases.clone(),
+      home: self.home.clone(),
+      services: inputs_at(&self.home).services,
+      protected,
+      now: fixed_now(),
+      proc_root: &self.proc_root,
+    }
+  }
+}
+
+fn release_retention_fixture() -> ReleaseRetentionFixture {
+  let base = tempdir().unwrap();
+  let home = base.path().join("home");
+  let logs = charliebot_core::home::release_logs_dir(&home);
+  let releases = charliebot_core::release_start::releases_dir_for("", &home);
+  let proc_root = base.path().join("proc");
+  fs::create_dir_all(home.join("sessions")).unwrap();
+  fs::create_dir_all(&proc_root).unwrap();
+  for (name, days) in [("sha-current", 45), ("sha-rollback", 50)] {
+    let release = releases.join(name);
+    fs::create_dir_all(&release).unwrap();
+    set_mtime(&release, days_before_now(days));
+  }
+  symlink(releases.join("sha-current"), releases.join("current")).unwrap();
+  for (name, days) in [
+    ("new-1", 1),
+    ("new-2", 2),
+    ("new-3", 3),
+    ("new-4", 4),
+    ("new-5", 5),
+    ("expired-1", RELEASE_LOG_RETENTION_DAYS as i64 + 1),
+    ("expired-2", RELEASE_LOG_RETENTION_DAYS as i64 + 2),
+    ("sha-current-stamp", 45),
+    ("sha-rollback-stamp", 50),
+  ] {
+    set_tree_mtime(&make_tree(&logs.join(name)), days_before_now(days));
+  }
+  ReleaseRetentionFixture { _base: base, home, logs, releases, proc_root }
+}
+
+#[test]
+fn release_retention_allows_protected_home_for_canonical_logs_in_select_and_apply() {
+  let fixture = release_retention_fixture();
+  let request = fixture.request(fixture.logs.clone(), vec![fixture.home.clone()]);
+
+  let selections = select_for_release(&request).unwrap();
+  let mut candidates = candidate_paths(&selections, ClassName::ReleaseLogs);
+  candidates.sort();
+  assert_eq!(candidates, vec![fixture.logs.join("expired-1"), fixture.logs.join("expired-2")]);
+
+  let outcome = apply_for_release(&selections, &request).unwrap();
+  assert_eq!(outcome.stopped, None);
+  assert_eq!(outcome.outcomes.len(), 2);
+  for expired in ["expired-1", "expired-2"] {
+    assert!(!fixture.logs.join(expired).exists(), "{expired} is deleted");
+    assert!(outcome.outcomes.iter().any(|result| {
+      result.path == fixture.logs.join(expired) && result.result == PathResult::Deleted
+    }));
+  }
+  for kept in
+    ["new-1", "new-2", "new-3", "new-4", "new-5", "sha-current-stamp", "sha-rollback-stamp"]
+  {
+    assert!(fixture.logs.join(kept).is_dir(), "{kept} stays");
+  }
+}
+
+#[test]
+fn release_retention_keeps_explicit_log_paths_protected_in_select_and_apply() {
+  let fixture = release_retention_fixture();
+  let unprotected = fixture.request(fixture.logs.clone(), Vec::new());
+  let selections = select_for_release(&unprotected).unwrap();
+  let protected_paths =
+    [fixture.home.join("logs"), fixture.logs.clone(), fixture.logs.join("expired-1")];
+
+  for protected in protected_paths {
+    let request = fixture.request(fixture.logs.clone(), vec![protected]);
+    let error = select_for_release(&request).unwrap_err();
+    assert!(format!("{error:#}").contains("overlaps the protected path"), "{error:#}");
+
+    let outcome = apply_for_release(&selections, &request).unwrap();
+    assert!(
+      outcome
+        .stopped
+        .as_deref()
+        .is_some_and(|reason| reason.contains("overlaps the protected path")),
+      "{:?}",
+      outcome.stopped
+    );
+  }
+}
+
+#[test]
+fn release_retention_keeps_home_protected_for_noncanonical_log_roots() {
+  let fixture = release_retention_fixture();
+  let log_root = fixture.home.join("sessions");
+  for (name, days) in [
+    ("new-1", 1),
+    ("new-2", 2),
+    ("new-3", 3),
+    ("new-4", 4),
+    ("new-5", 5),
+    ("expired-1", RELEASE_LOG_RETENTION_DAYS as i64 + 1),
+  ] {
+    set_tree_mtime(&make_tree(&log_root.join(name)), days_before_now(days));
+  }
+
+  let unprotected = fixture.request(log_root.clone(), Vec::new());
+  let selections = select_for_release(&unprotected).unwrap();
+  assert_eq!(
+    candidate_paths(&selections, ClassName::ReleaseLogs),
+    vec![log_root.join("expired-1")]
+  );
+
+  let request = fixture.request(log_root, vec![fixture.home.clone()]);
+  let error = select_for_release(&request).unwrap_err();
+  assert!(format!("{error:#}").contains("overlaps the protected path"), "{error:#}");
+
+  let outcome = apply_for_release(&selections, &request).unwrap();
+  assert!(
+    outcome.stopped.as_deref().is_some_and(|reason| reason.contains("overlaps the protected path")),
+    "{:?}",
+    outcome.stopped
+  );
 }
 
 /// Runs git in `dir` under a fixed identity, and fails the test when git fails.

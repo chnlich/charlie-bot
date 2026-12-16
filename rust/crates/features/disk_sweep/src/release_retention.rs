@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Result, bail};
+use charliebot_core::home::release_logs_dir;
+use charliebot_core::paths;
 use chrono::{DateTime, Utc};
 
 use crate::config::{ClassConfig, ClassName, DiskSweepConfig};
@@ -76,6 +78,19 @@ pub fn apply_for_release(
 }
 
 fn retention_config(request: &RetentionRequest<'_>) -> DiskSweepConfig {
+  let real_home = paths::realpath(&expanded(&request.home));
+  let canonical_log_root = paths::realpath(&release_logs_dir(&real_home));
+  let real_log_root = paths::realpath(&expanded(&request.log_root));
+  let protected = if real_log_root == canonical_log_root {
+    request
+      .protected
+      .iter()
+      .filter(|path| paths::realpath(&expanded(path)) != real_home)
+      .cloned()
+      .collect()
+  } else {
+    request.protected.clone()
+  };
   let settings = ClassConfig {
     enabled: true,
     roots: Some(vec![request.log_root.clone()]),
@@ -87,7 +102,11 @@ fn retention_config(request: &RetentionRequest<'_>) -> DiskSweepConfig {
   DiskSweepConfig {
     reference_command: None,
     classes: BTreeMap::from([(ClassName::ReleaseLogs, settings)]),
-    protected: Some(request.protected.clone()),
+    protected: Some(protected),
     run_deadline_seconds: Some(RELEASE_LOG_RUN_DEADLINE_SECONDS),
   }
+}
+
+fn expanded(path: &Path) -> PathBuf {
+  PathBuf::from(paths::expanduser(&path.to_string_lossy()))
 }

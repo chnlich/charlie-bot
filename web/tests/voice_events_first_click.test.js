@@ -119,6 +119,24 @@ test('first click with no default backend opens no microphone and shows one erro
   assert.equal(toasts[0].isError, true);
 });
 
+test('first click with a default backend this host did not configure opens no microphone and shows one error', () => {
+  const {sandbox, calls, toasts} = buildHarness();
+  sandbox.VOICE_DEFAULT_BACKEND = 'openai_realtime';
+  assert.doesNotThrow(() => sandbox.openVoiceInput());
+  assert.deepEqual(calls, []);
+  assert.equal(toasts.length, 1);
+  assert.equal(toasts[0].isError, true);
+});
+
+test('first click with a stored id this host did not configure fails instead of using the default', () => {
+  const {sandbox, calls, toasts} = buildHarness();
+  sandbox.localStorage = {getItem: () => 'openai_realtime'};
+  assert.doesNotThrow(() => sandbox.openVoiceInput());
+  assert.deepEqual(calls, []);
+  assert.equal(toasts.length, 1);
+  assert.equal(toasts[0].isError, true);
+});
+
 test('idle preload starts only after the page load event', () => {
   const {loads, idleCallbacks, calls} = buildHarness();
   assert.equal(loads.length, 1);

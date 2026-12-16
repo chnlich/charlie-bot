@@ -47,8 +47,8 @@ function ensureVoiceBackendMenu() {
     check.className = VOICE_MENU_CHECK_CLASS;
     const labelSpan = document.createElement('span');
     labelSpan.className = 'voice-menu-label';
-    // An unconfigured backend stays visible but unselectable, naming the key it
-    // needs (never its value). An empty label leaves the reason by itself.
+    // A backend whose credential is unset stays visible but unselectable, naming
+    // the key it needs (never its value). An empty label leaves the reason by itself.
     labelSpan.textContent = unavailable
       ? (entry.label.trim() ? entry.label + ' · ' + entry.unavailableReason : entry.unavailableReason)
       : entry.label;

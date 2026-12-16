@@ -25,8 +25,9 @@ pub(crate) struct VoiceSettings {
   /// sends a language only when exactly one configured code maps: its transcription language takes one code.
   pub(crate) languages: Vec<String>,
   /// One entry per backend id, `gemini`, `muse` or `openai_realtime`; an entry's fields are described on
-  /// [`BackendEntry`]. A backend with no entry stays in the voice menu as unavailable, and its reason names the
-  /// `voice.backends` key to set. An entry that lacks a field fails the section's parse, and the error names that field.
+  /// [`BackendEntry`]. A backend with no entry gets no row in the voice menu, and a choice that names it fails at use
+  /// with its `voice.backends` key named. An entry that lacks a field fails the section's parse, and the error names
+  /// that field.
   pub(crate) backends: BTreeMap<String, BackendEntry>,
 }
 
@@ -109,25 +110,21 @@ impl VoiceSettings {
     self.default_backend.as_deref().ok_or_else(|| "voice.default_backend is not set in config.yaml".to_string())
   }
 
-  /// One row per protocol in catalog order, the rows the chat page's voice menu reads. A protocol with no entry is
-  /// listed unavailable, and its reason names the key the host must set.
+  /// One row per configured backend, in catalog order: the rows the chat page's voice menu reads. A protocol with no
+  /// entry gives no row, so the menu lists only what this host configured. A row whose credential is missing keeps
+  /// its reason.
   fn backend_rows(&self, credentials: &Credentials) -> serde_json::Value {
     serde_json::Value::Array(
       transcription::BACKENDS
         .iter()
-        .map(|spec| match self.backends.get(spec.id) {
-          Some(entry) => json!({
+        .filter_map(|spec| {
+          let entry = self.backends.get(spec.id)?;
+          Some(json!({
             "id": spec.id,
             "label": entry.label,
             "live_partials": spec.live_partials,
             "unavailable_reason": transcription::unavailable_reason(entry, credentials),
-          }),
-          None => json!({
-            "id": spec.id,
-            "label": "",
-            "live_partials": spec.live_partials,
-            "unavailable_reason": format!("voice.backends.{} is not configured in config.yaml", spec.id),
-          }),
+          }))
         })
         .collect(),
     )
@@ -212,28 +209,42 @@ mod tests {
     assert!(error.to_string().contains("voice.backends.whisper is not a transcription backend"), "{error}");
   }
 
-  #[test]
-  fn backend_rows_list_every_protocol_with_its_credential_or_key() {
+  /// The synthetic credentials: `gemini.api_key` is set, `meta.model_api_key` is not.
+  fn synthetic_credentials() -> Credentials {
     let home = tempfile::tempdir().expect("create a synthetic credentials home");
     std::fs::write(home.path().join("credentials.yaml"), "gemini:\n  api_key: synthetic-key\n")
       .expect("write synthetic credentials");
-    let credentials = charliebot_core::credentials::load_credentials(home.path()).expect("load credentials");
+    charliebot_core::credentials::load_credentials(home.path()).expect("load credentials")
+  }
 
+  #[test]
+  fn backend_rows_list_exactly_the_configured_backends() {
     let both = format!("backends:\n  gemini:\n{GEMINI_ENTRY}  muse:\n{MUSE_ENTRY}");
     let settings: VoiceSettings = serde_yaml::from_str(&both).expect("both entries parse");
-    let rows = settings.backend_rows(&credentials);
+    let rows = settings.backend_rows(&synthetic_credentials());
+    assert_eq!(rows.as_array().map(Vec::len), Some(2));
     assert_eq!(rows[0]["id"], "gemini");
     assert_eq!(rows[0]["label"], "Synthetic Gemini");
     assert_eq!(rows[0]["unavailable_reason"], serde_json::Value::Null);
     assert_eq!(rows[1]["id"], "muse");
-    assert_eq!(rows[1]["unavailable_reason"], "needs meta.model_api_key");
+    assert_eq!(rows[1]["label"], "Synthetic Muse");
+  }
 
-    let gemini_only: VoiceSettings =
-      serde_yaml::from_str(&format!("backends:\n  gemini:\n{GEMINI_ENTRY}")).expect("one entry parses");
-    let rows = gemini_only.backend_rows(&credentials);
-    assert_eq!(rows[1]["label"], "");
-    assert_eq!(rows[1]["unavailable_reason"], "voice.backends.muse is not configured in config.yaml");
-    assert_eq!(rows[2]["id"], "openai_realtime");
+  #[test]
+  fn backend_rows_are_empty_without_entries() {
+    let settings: VoiceSettings = serde_yaml::from_str("default_backend: gemini\n").expect("the section parses");
+    assert_eq!(settings.backend_rows(&synthetic_credentials()), json!([]));
+  }
+
+  #[test]
+  fn a_configured_backend_without_its_credential_keeps_its_row_and_reason() {
+    let muse_only: VoiceSettings =
+      serde_yaml::from_str(&format!("backends:\n  muse:\n{MUSE_ENTRY}")).expect("one entry parses");
+    let rows = muse_only.backend_rows(&synthetic_credentials());
+    assert_eq!(rows.as_array().map(Vec::len), Some(1));
+    assert_eq!(rows[0]["id"], "muse");
+    assert_eq!(rows[0]["label"], "Synthetic Muse");
+    assert_eq!(rows[0]["unavailable_reason"], "needs meta.model_api_key");
   }
 
   #[test]

@@ -6,8 +6,8 @@
 // message, the mic's backend tooltip, and the ⋯ menu entry phones use to pick
 // a backend.
 const VOICE_INPUT_MODE = 'voice';
-// Where the caret's choice lives. The server default backs an unknown or
-// unavailable stored id.
+// Where the caret's choice lives. The server default backs a stored id whose
+// credential is unset; a stored id with no entry fails at use instead.
 const VOICE_BACKEND_STORAGE_KEY = 'charliebot-voice-backend';
 // On phones the caret is hidden and the composer's ⋯ menu carries this entry
 // instead. The entry opens the same menu the caret does.
@@ -15,17 +15,35 @@ const VOICE_OVERFLOW_MENU_ID = 'overflow-menu';
 const VOICE_OVERFLOW_ENTRY_ID = 'voice-backend-menu-entry';
 
 // The choices ride the page as VOICE_BACKENDS (id, label, livePartials,
-// unavailableReason) with the server's VOICE_DEFAULT_BACKEND. The user's pick
-// lives in localStorage.
-function selectedVoiceBackend() {
-  // The stored choice wins while it exists and is configured. An unknown or
-  // unavailable stored id falls back to the server default (a typo there fails
-  // config load). The stored id stays put, so a credential that arrives later
-  // re-activates it on the next page load.
+// unavailableReason) with the server's VOICE_DEFAULT_BACKEND. VOICE_BACKENDS
+// lists only the backends this host configured. The user's pick lives in
+// localStorage.
+
+// The backend a run starts with, and why none can start. A stored pick is the
+// user's own choice: an id this host did not configure fails at use, and no
+// other backend stands in for it. A stored row whose credential is missing
+// falls back to the server default, and the stored id stays put, so a credential
+// that arrives later re-activates it on the next page load.
+function voiceBackendChoice() {
   const stored = localStorage.getItem(VOICE_BACKEND_STORAGE_KEY);
-  const storedEntry = stored ? VOICE_BACKENDS.find((entry) => entry.id === stored) : null;
-  if (storedEntry && !storedEntry.unavailableReason) return storedEntry;
-  return VOICE_BACKENDS.find((entry) => entry.id === VOICE_DEFAULT_BACKEND);
+  if (stored) {
+    const storedEntry = VOICE_BACKENDS.find((entry) => entry.id === stored);
+    if (!storedEntry) return {entry: null, error: missingVoiceBackendEntryReason(stored)};
+    if (!storedEntry.unavailableReason) return {entry: storedEntry, error: null};
+  }
+  if (!VOICE_DEFAULT_BACKEND) return {entry: null, error: 'voice.default_backend is not set in config.yaml'};
+  const defaultEntry = VOICE_BACKENDS.find((entry) => entry.id === VOICE_DEFAULT_BACKEND);
+  if (!defaultEntry) return {entry: null, error: missingVoiceBackendEntryReason(VOICE_DEFAULT_BACKEND)};
+  return {entry: defaultEntry, error: null};
+}
+
+// The same reason the server gives for an id with no `voice.backends` entry (VoiceSettings::backend).
+function missingVoiceBackendEntryReason(id) {
+  return 'voice.backends.' + id + ' is not configured in config.yaml';
+}
+
+function selectedVoiceBackend() {
+  return voiceBackendChoice().entry;
 }
 
 function updateVoiceMicTitle() {
@@ -88,10 +106,10 @@ function openVoiceInput() {
     showToast('Open a session before recording voice input', true);
     return;
   }
-  // With no default backend and no configured stored choice, no run can start, so the click names the missing key
-  // before it asks for the microphone.
-  if (!selectedVoiceBackend()) {
-    showToast('Voice input needs a backend: voice.default_backend is not set in config.yaml', true);
+  // With no backend that can start a run, the click names the missing key before it asks for the microphone.
+  const choice = voiceBackendChoice();
+  if (!choice.entry) {
+    showToast('Voice input needs a backend: ' + choice.error, true);
     return;
   }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -107,7 +125,7 @@ function openVoiceInput() {
   const request = {
     clickedAt: performance.now(),
     sessionId: SESSION_ID,
-    backend: selectedVoiceBackend(),
+    backend: choice.entry,
     micOpenMs: null,
     micPermission: null,
     stream: null,

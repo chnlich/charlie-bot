@@ -31,6 +31,7 @@ shutdown and re-attachment into server lifespan.
 - `autonamer::parse_name_and_group` and `fuzzy_match_group`
 - `spawner_backends::resolve_backend_option`
 - `spawner_backends::resolve_run_option`
+- `spawner_backends::resolve_reattached_run_option`
 - `spawner_backends::resolve_session_default_backend_model`
 - `spawner_backends::resolve_requested_subagent_backend_model`, `SubagentRole`, `BackendResolutionValueError`
 - `spawner_backends::select_verify_backend`

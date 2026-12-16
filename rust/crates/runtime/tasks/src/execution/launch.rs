@@ -283,12 +283,20 @@ impl TaskExecutionAdapter {
   }
 
   pub(crate) fn resolve_run_backend(&self, cfg: &CharlieBotConfig, run: &RunRecord) -> anyhow::Result<BackendOption> {
-    let backend = run
-      .backend
-      .as_deref()
-      .filter(|backend| !backend.is_empty())
-      .ok_or_else(|| anyhow!("run {} records no backend; refusing to substitute one", run.id))?;
+    let backend = run_backend_id(run)?;
     spawner_backends::resolve_run_option(cfg, &self.pool, backend, run.model.as_deref())
+  }
+
+  /// The option a live run that a restart reattached runs on: its session's recorded member, see
+  /// [`spawner_backends::resolve_reattached_run_option`].
+  pub(crate) fn resolve_reattached_run_backend(
+    &self,
+    cfg: &CharlieBotConfig,
+    meta: &SessionMetadata,
+    run: &RunRecord,
+  ) -> anyhow::Result<BackendOption> {
+    let backend = run_backend_id(run)?;
+    spawner_backends::resolve_reattached_run_option(cfg, &self.pool, meta, backend, run.model.as_deref(), &run.id)
   }
 
   pub(super) async fn prepare_launch_snapshot(
@@ -660,4 +668,13 @@ impl TaskExecutionAdapter {
       }
     });
   }
+}
+
+/// The backend id a run records. A run with no backend is refused rather than given one.
+fn run_backend_id(run: &RunRecord) -> anyhow::Result<&str> {
+  run
+    .backend
+    .as_deref()
+    .filter(|backend| !backend.is_empty())
+    .ok_or_else(|| anyhow!("run {} records no backend; refusing to substitute one", run.id))
 }

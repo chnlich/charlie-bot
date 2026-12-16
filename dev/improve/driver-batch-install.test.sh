@@ -2,8 +2,9 @@
 # Tests of the ux driver batch install: driver-manifest-check.sh and driver-batch-install.sh, run for real on a
 # temporary HOME, so the drivers directory, the copy, the backup and the install record are the paths under
 # $HOME/improve/ux.
-# The stop check sees a fake round: a shell script under $HOME/improve/launch/ that sleeps. The restore case puts
-# a mv stub on PATH that fails once, on the rename of the copy into drivers.
+# The stop check sees fake rounds: shell scripts under $HOME/improve/launch/ that sleep, started with the arguments
+# the launcher gives remote-runner.sh and trial-side.sh. The restore case puts a mv stub on PATH that fails once, on
+# the rename of the copy into drivers. The ps case puts a ps stub on PATH that fails.
 #
 #   dev/improve/driver-batch-install.test.sh
 set -uo pipefail
@@ -72,6 +73,44 @@ new_home() {
   make_batch "$HOME/improve/ux/drivers" old-a.mjs old-b.mjs
 }
 ux_dir() { printf '%s/improve/ux' "$HOME"; }
+# start_round <launch id> <script> <args...>: starts a fake process from this HOME's launch directory, with the
+# arguments the launcher gives the script, and waits until ps shows it. The stop check reads the process line only.
+start_round() {
+  local id=$1 script=$2 path ps_now
+  shift 2
+  path="$HOME/improve/launch/$id/$script"
+  mkdir -p -- "$(dirname -- "$path")"
+  printf 'sleep 300\n' >"$path"
+  bash "$path" "$@" >/dev/null 2>&1 &
+  FAKE_ROUNDS+=("$!")
+  disown "$!"
+  for _ in $(seq 1 50); do
+    ps_now=$(ps -eww -o args=)
+    if grep -qF -- "$path" <<<"$ps_now"; then return 0; fi
+    sleep 0.1
+  done
+  fail "the fake $script of $id did not start"
+}
+# round_case <name> <expected exit> <launch id> <script> <args...>: runs the install while one fake process runs. Exit 0
+# installs the batch; any other exit leaves the old set in place and names the process on stderr.
+round_case() {
+  local name=$1 want=$2 id=$3 script=$4 rc
+  shift 4
+  new_home "$name"
+  make_batch "$ROOT/$name/batch" r-a.mjs
+  cp -a -- "$HOME/improve/ux/drivers" "$ROOT/$name/old-snapshot"
+  start_round "$id" "$script" "$@"
+  "$INSTALL" "$ROOT/$name/batch" "$name-b1" >/dev/null 2>"$ROOT/err"
+  rc=$?
+  stop_fake_rounds
+  expect "$name: install exits $want" "$want" "$rc"
+  if (( want == 0 )); then
+    expect_exists "$name: the batch is installed" "$(ux_dir)/drivers/r-a.mjs" yes
+  else
+    expect_same "$name: drivers is untouched" "$(ux_dir)/drivers" "$ROOT/$name/old-snapshot"
+    expect_in "$name: the refusal names the process" "$id/$script" "$ROOT/err"
+  fi
+}
 
 # Case 1: the manifest check names each failing file and passes a good directory.
 check_dir="$ROOT/check"
@@ -211,6 +250,57 @@ expect_same "running round: drivers is untouched" "$(ux_dir)/drivers" "$ROOT/run
 expect_exists "running round: no copy is made" "$(ux_dir)/drivers.new-run-b1" no
 expect_exists "running round: no record is written" "$(ux_dir)/install-record.tsv" no
 stop_fake_rounds
+
+# Case 4b: the launcher's two process forms, with the direction as the whole argument. A round of a driver-free
+# direction reads no driver and installs. A ux round, an unknown direction, a form with no direction and a trial side
+# refuse.
+# The wrapper form is remote-runner.sh <launch id> <direction> <commit> <kind> <version> <review kind> <review version>;
+# the scope form is remote-runner.sh --in-scope <launch id> <direction> <kind>.
+round_case perf-wrapper 0 round-perf remote-runner.sh round-perf perf 0123abc codex 1.0.0 codex 1.0.0
+round_case perf-scope 0 round-perf remote-runner.sh --in-scope round-perf perf codex
+round_case code-style-wrapper 0 round-cs remote-runner.sh round-cs code_style 0123abc codex 1.0.0 codex 1.0.0
+round_case dead-code-scope 0 round-dc remote-runner.sh --in-scope round-dc dead_code codex
+round_case decoupling-wrapper 0 round-dp remote-runner.sh round-dp decoupling 0123abc codex 1.0.0 codex 1.0.0
+round_case ux-wrapper 1 round-ux remote-runner.sh round-ux ux 0123abc codex 1.0.0 codex 1.0.0
+round_case ux-scope 1 round-ux remote-runner.sh --in-scope round-ux ux codex
+round_case unknown-direction 1 round-odd remote-runner.sh round-odd nosuch 0123abc codex 1.0.0 codex 1.0.0
+round_case no-direction 1 round-prep remote-runner.sh --prepare round-prep
+round_case trial-side 1 round-trial trial-side.sh round-trial perf
+round_case ux-named-round 0 ux-probe remote-runner.sh ux-probe perf 0123abc codex 1.0.0 codex 1.0.0
+round_case perf-named-round 1 perf-probe remote-runner.sh perf-probe ux 0123abc codex 1.0.0 codex 1.0.0
+
+# Case 4c: a ux round beside a perf round refuses, and the refusal prints only the ux round's process line.
+new_home mixed-rounds
+make_batch "$ROOT/mixed-rounds/batch" m-a.mjs
+cp -a -- "$HOME/improve/ux/drivers" "$ROOT/mixed-rounds/old-snapshot"
+start_round round-perf-mix remote-runner.sh --in-scope round-perf-mix perf codex
+start_round round-ux-mix remote-runner.sh round-ux-mix ux 0123abc codex 1.0.0 codex 1.0.0
+"$INSTALL" "$ROOT/mixed-rounds/batch" mixed-rounds-b1 >/dev/null 2>"$ROOT/err"
+rc=$?
+stop_fake_rounds
+expect "mixed rounds: install exits 1" 1 "$rc"
+expect_in "mixed rounds: the ux round is named" "round-ux-mix/remote-runner.sh" "$ROOT/err"
+expect "mixed rounds: the perf round is not named" 0 "$(grep -cF -- "round-perf-mix/" "$ROOT/err")"
+expect_same "mixed rounds: drivers is untouched" "$(ux_dir)/drivers" "$ROOT/mixed-rounds/old-snapshot"
+
+# Case 4d: a ps that fails refuses the install, though no round runs.
+new_home ps-fails
+make_batch "$ROOT/ps-fails/batch" p-a.mjs
+cp -a -- "$HOME/improve/ux/drivers" "$ROOT/ps-fails/old-snapshot"
+mkdir -p -- "$ROOT/ps-fails/stubs"
+cat >"$ROOT/ps-fails/stubs/ps" <<'STUB'
+#!/usr/bin/env bash
+# Fails every call, so the stop check cannot read the process list.
+echo "ps stub: injected failure" >&2
+exit 1
+STUB
+chmod 755 -- "$ROOT/ps-fails/stubs/ps"
+PATH="$ROOT/ps-fails/stubs:$PATH" "$INSTALL" "$ROOT/ps-fails/batch" ps-fails-b1 2>"$ROOT/err"
+rc=$?
+expect "ps failure: install exits 1" 1 "$rc"
+expect_in "ps failure: the refusal says the stop check cannot run" "ps failed; the stop check cannot run" "$ROOT/err"
+expect_same "ps failure: drivers is untouched" "$(ux_dir)/drivers" "$ROOT/ps-fails/old-snapshot"
+expect_exists "ps failure: no copy is made" "$(ux_dir)/drivers.new-ps-fails-b1" no
 
 # Case 5: a failure after the first rename puts the old set back at drivers and says so.
 new_home restore

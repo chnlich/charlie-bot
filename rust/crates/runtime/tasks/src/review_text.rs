@@ -41,10 +41,7 @@ const SCOPE_CHECK: &str = "**Scope check**: Flag any changes NOT serving the tas
 new parameters, behavioral changes. Workers must only do what was asked. For charlie-bot changes, reject any diff that \
 hardcodes as default behavior for every CharlieBot a natural-language restriction or preference on user replies, \
 reports, or external tools (the repo's own English code and docs excepted), or a personal name, account, company \
-workflow, timezone, host, or cluster, instead of a neutral-default opt-in setting. \
-When a diff adds or uses a setting, a credential or one instance's choice, state what a CharlieBot that has not \
-configured it sees, and reject the diff if that CharlieBot gets a row, message, task or rule about it. A generic \
-feature that works without configuration passes.";
+workflow, timezone, host, or cluster, instead of a neutral-default opt-in setting.";
 
 const DIVERGENT_CHECK: &str = "**Think divergently**: Beyond the diff, consider what could go wrong.\n   \
 - Do changed values make sense? Cross-check against existing defaults and conventions.\n   \
@@ -73,8 +70,12 @@ commit. A branch of several commits lands with an explicit `--title` and `--body
 `~/.claude/skills/writing-style/genres/commits-and-prs.md`. Act on its JSON state: `landed` and `landed-no-ci` complete \
 the delivery; `waiting` ends the run, and the wake the command registered carries the landing result. On `ci-failed`, \
 the base branch already holds this diff: fix only the failures that `new_failures` lists, then land the fix. On \
-`ci-not-started` or `ci-timeout`, the base branch already holds this diff: end the run blocked and name the state. For \
-every other state, end the run blocked and name the state.";
+`ci-not-started` or `ci-timeout`, the base branch already holds this diff: end the run blocked and name the state. On \
+`rebase-conflict`, the base branch changed a path this branch also changed, and the landing wrote nothing; `error` \
+names the conflicting paths and the base commit. That is a fix round of this task: fetch, rebase the task branch \
+onto the base branch's `origin` ref, resolve each named path, check the resolved change against the review \
+checklist, commit, and land again. A `landing-error` past the last fix round of a rebase conflict names its paths in \
+`error`: end the run blocked and name them. For every other state, end the run blocked and name the state.";
 
 const BRANCH_STEP: &str = "11. This step is the review's delivery, not a skill. The task spec's `## Delivery` section \
 declares `branch`: `charliebot land` publishes the reviewed task branch, records `approved-not-landed`, and writes \

@@ -96,6 +96,40 @@ pub fn resolve_run_option(
   Ok(member)
 }
 
+/// Resolve the option a live run that a restart reattached runs on. Its process keeps the member that its session
+/// recorded for the turn, so a pool run resolves to that member and not to the pool's present pick, which may name
+/// another login. A session that recorded no member, or one the pool no longer lists, keeps the present pick, and the
+/// log names the run.
+pub fn resolve_reattached_run_option(
+  cfg: &CharlieBotConfig,
+  pool: &BackendPool,
+  meta: &SessionMetadata,
+  backend_id: &str,
+  model: Option<&str>,
+  run_id: &str,
+) -> anyhow::Result<BackendOption> {
+  let Some(pool_config) = cfg.backends.pool(backend_id) else {
+    return resolve_backend_option(cfg, backend_id, model);
+  };
+  let recorded = charliebot_agents::model_pool::recorded_member_id(meta);
+  let Some(member_id) = recorded.filter(|member| pool_config.members.iter().any(|listed| listed.backend == *member))
+  else {
+    tracing::warn!(
+      target: "charliebot_tasks",
+      run_id,
+      backend = backend_id,
+      recorded_member = ?recorded,
+      "task_recovery_reattach_member_unknown"
+    );
+    return resolve_run_option(cfg, pool, backend_id, model);
+  };
+  let option = cfg
+    .get_backend_option(member_id)
+    .ok_or_else(|| value_error(format!("recorded member '{member_id}' is not in backends.options")))?;
+  option.required_model("backend").map_err(value_error)?;
+  Ok(option.clone())
+}
+
 /// The `backends.pools` id that `backends.calls` names for `class`, or `None` when the key is unset, names a session or
 /// a model.
 pub fn class_pool_id(cfg: &CharlieBotConfig, class: CallClass) -> Option<&str> {

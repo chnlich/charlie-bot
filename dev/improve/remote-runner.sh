@@ -360,7 +360,8 @@ rewrite_command() {
 # checkout, so its claim is the work of the branch that checkout carries — the paths that the checked-out branch's
 # unmerged commits change, and the clone's dirty paths, while that round runs or a process runs in the clone, each
 # printed in the list's form against the main ref this scan writes into the clone. A branch the checkout does not
-# carry claims no path, and its open pull request, when one exists, is already on the launcher's list.
+# carry claims no path, and its open pull request, when one exists and the in-flight rule counts it, is already on
+# the launcher's list.
 #
 # The scan reads origin once per round start, in read_round_origin: origin's heads, origin/main and the branches the
 # clones carry, all into the round's own clone. Every other clone takes origin/main from that clone by a local fetch, and

@@ -21,9 +21,11 @@ use std::time::Duration;
 
 use anyhow::Context;
 use charliebot_agents::cli_base::CliHost;
+use charliebot_agents::model_pool;
 use charliebot_agents::quota_ledger::LedgerEntry;
 use charliebot_agents::slot_selector::SelectionContext;
 use charliebot_agents::test_final_stdout;
+use charliebot_agents::transport::identity;
 use charliebot_backends::drivers::anthropic_compatible;
 use charliebot_backends::drivers::charlie_code;
 use charliebot_backends::drivers::claude_code;
@@ -46,13 +48,16 @@ use charliebot_services::backend::{
 };
 use charliebot_services::hooks::FeatureContext;
 use charliebot_shell_harness::write_executable;
-use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskSpec, ThreadMetadata, UtcDateTime};
-use charliebot_store::run_records::RAW_LOG_NAME;
+use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskProfile, TaskSpec, ThreadMetadata, UtcDateTime};
+use charliebot_store::run_records::{RAW_LOG_NAME, RunKind, RunRecord};
+use charliebot_store::{CreateTask, TaskCaller};
+use charliebot_tasks::recovery::{self, PassCounters};
 use charliebot_tasks::task_runtime::TaskRuntime;
+use charliebot_tasks::test_support::recovery_support::{LogCapture, settle_until, synthetic_run};
 use charliebot_tasks::worker::{self, QuotaExhaustedError, SpawnedFn, Worker, WorkerSpec};
 use futures_util::future::BoxFuture;
 use process_guard::ProcessGroupGuard;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use serde_yaml::Value as YamlValue;
 use time::{Duration as TimeDuration, OffsetDateTime};
 use {charliebot_backends::drivers::antigravity, charliebot_backends::drivers::gemini};
@@ -232,6 +237,7 @@ fn scripted_registry(state: &Arc<ClaudeAccountState>) -> anyhow::Result<RuntimeH
   CLAUDE_STATE.with(|cell| *cell.borrow_mut() = Some(Arc::clone(state)));
   let mut registry = RuntimeHooks::new();
   charliebot_tasks::test_support::empty_memory::register(&mut registry).expect("the memory entries reader registers");
+  charliebot_agents::model_pool::register(&mut registry)?;
   registry.install_package("test.worker_scripts", register_scripted_types)?;
   registry.install_package("test.worker_claude", register_scripted_claude)?;
   Ok(registry)
@@ -921,6 +927,146 @@ async fn test_an_unkeyed_run_reattached_that_loses_its_token_keeps_access_refuse
   let quota = error.downcast_ref::<QuotaExhaustedError>().context("the run ends in a member failure")?;
   assert_eq!(quota.failure(), charliebot_services::backend::MemberFailure::AccessRefused);
   assert_eq!(spawns.load(Ordering::SeqCst), 0, "the run follows its live process and spawns none");
+  Ok(())
+}
+
+/// Re-attaches a live pool run after a restart, through the node pass a boot runs. The run's process runs on
+/// `process_login`, and its session records `recorded` as the member it runs on (none when `None`). The run follows its
+/// process to its result, and the session comes back as the run left it.
+async fn reattach_live_pool_run(
+  setup: &Setup,
+  root: &Root,
+  process_login: &str,
+  recorded: Option<&str>,
+) -> anyhow::Result<SessionMetadata> {
+  let store = &setup.features.store;
+  let created = store
+    .create_task(
+      CreateTask {
+        request_id: "t1".to_string(),
+        task_parent_id: None,
+        profile: TaskProfile::Worker,
+        task: Some(TaskSpec { goal: "t1".to_string(), ..TaskSpec::default() }),
+        name: Some("S".to_string()),
+        backend: Some(POOLED.to_string()),
+        group: None,
+        session_id: None,
+      },
+      TaskCaller::Operator,
+      Map::new(),
+    )
+    .await?;
+  let session_id = created.id.clone();
+  if let Some(member) = recorded {
+    model_pool::set_current_member(&setup.features, &session_id, member).await?;
+  }
+  let run = RunRecord {
+    backend: Some(POOLED.to_string()),
+    native_session_id: Some(CC_ID.to_string()),
+    ..synthetic_run(&session_id, "t1", RunKind::Work)
+  };
+  let guard = store.control_lock().await;
+  store.register_run_locked(&guard, &session_id, run, None).await?;
+  drop(guard);
+
+  let mut live = Command::new("/bin/sleep")
+    .arg(HOLD_SECONDS.to_string())
+    .env("CLAUDE_CONFIG_DIR", root.claude(process_login))
+    .process_group(0)
+    .spawn()?;
+  setup.guard.track(live.id());
+  let pid_start = identity::pin_process_identity(live.id()).pid_start.context("the live process has a stat line")?;
+  store.record_launch(&session_id, "t1", live.id(), &pid_start).await?;
+  make_transcript(&root.claude(process_login), CC_ID)?;
+  let run_dir = store.run_dir(&session_id, "t1");
+  fs::create_dir_all(&run_dir)?;
+  let mut raw = String::new();
+  for event in [assistant_text("working"), result()] {
+    raw.push_str(&format!("{}\n", serde_json::to_string(&event)?));
+  }
+  fs::write(run_dir.join(RAW_LOG_NAME), raw)?;
+
+  let mut counters = PassCounters::default();
+  recovery::reconcile_node(&setup.features, &setup.tasks.adapter, &session_id, &mut counters, None).await?;
+  // The follow holds the run while its process lives, so the process ends only after the follow is registered.
+  let key = (session_id.clone(), "t1".to_string());
+  settle_until(|| Ok(setup.tasks.adapter.resume_follows().contains(&key))).await?;
+  // The resume checks liveness before placement records the account. The process ends only after that record, so the
+  // check sees the process alive and the run takes the live path.
+  let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+  while claude_metadata::account_of(&store.load_meta(&session_id).await?.context("the session is stored")?).is_none() {
+    anyhow::ensure!(std::time::Instant::now() < deadline, "the resumed run never recorded its account");
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+  }
+  live.kill()?;
+  live.wait()?;
+  settle_until(|| Ok(store.run_has_terminal_outcome(&session_id, "t1")?)).await?;
+  store.load_meta(&session_id).await?.context("the session is still stored")
+}
+
+/// A live pool run whose session records a member is attributed to that member's login, the login its process runs on,
+/// not to the member the pool picks now. The transcript stays on the process's login.
+#[tokio::test]
+#[ignore = "integration"]
+async fn test_a_restart_reattaches_a_live_pool_run_to_its_recorded_member() -> anyhow::Result<()> {
+  let root = Root::new()?;
+  let state = Arc::new(ClaudeAccountState::new());
+  let scripts = Scripts::new(Vec::new());
+  let config = pooled_config(&root, &["main", "ext-1"], &scripts.token)?;
+  let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
+  // A peek reads the pool's present pick without moving its rotation, which the re-attach below then reads.
+  let present = setup.tasks.pool.selector(&setup.cfg).peek(POOLED, &SelectionContext::new(UtcDateTime::now()))?;
+  assert_eq!(present.choice.map(|choice| choice.option.id).as_deref(), Some(pooled_member("main").as_str()));
+
+  let meta = reattach_live_pool_run(&setup, &root, "ext-1", Some(&pooled_member("ext-1"))).await?;
+
+  assert_eq!(claude_metadata::account_of(&meta).as_deref(), Some("ext-1"));
+  let moved = root.claude("main").join("projects").join("slug").join(format!("{CC_ID}.jsonl"));
+  assert!(!moved.exists(), "the transcript stays on the login its live process writes to");
+  Ok(())
+}
+
+/// A session with no recorded member keeps the pool's present pick, and the log names the run.
+#[tokio::test]
+#[ignore = "integration"]
+async fn test_a_restart_reattaches_a_live_pool_run_with_no_recorded_member_on_the_present_pick() -> anyhow::Result<()> {
+  let root = Root::new()?;
+  let state = Arc::new(ClaudeAccountState::new());
+  let scripts = Scripts::new(Vec::new());
+  let config = pooled_config(&root, &["main", "ext-1"], &scripts.token)?;
+  let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
+
+  let log = LogCapture::default();
+  let meta = {
+    let _capture = log.install();
+    reattach_live_pool_run(&setup, &root, "ext-1", None).await?
+  };
+
+  assert_eq!(claude_metadata::account_of(&meta).as_deref(), Some("main"));
+  assert!(log.text().contains("task_recovery_reattach_member_unknown"), "{}", log.text());
+  assert!(log.text().contains("run_id=t1"), "{}", log.text());
+  Ok(())
+}
+
+/// A session whose recorded member the pool no longer lists keeps the pool's present pick, and the log names the run.
+#[tokio::test]
+#[ignore = "integration"]
+async fn test_a_restart_reattaches_a_live_pool_run_with_an_unlisted_member_on_the_present_pick() -> anyhow::Result<()> {
+  let root = Root::new()?;
+  let state = Arc::new(ClaudeAccountState::new());
+  let scripts = Scripts::new(Vec::new());
+  let config = pooled_config(&root, &["main", "ext-1"], &scripts.token)?;
+  let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
+
+  let log = LogCapture::default();
+  let meta = {
+    let _capture = log.install();
+    reattach_live_pool_run(&setup, &root, "ext-1", Some("claude-fable-5-removed")).await?
+  };
+
+  assert_eq!(claude_metadata::account_of(&meta).as_deref(), Some("main"));
+  assert!(log.text().contains("task_recovery_reattach_member_unknown"), "{}", log.text());
+  assert!(log.text().contains("run_id=t1"), "{}", log.text());
   Ok(())
 }
 

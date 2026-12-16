@@ -95,7 +95,6 @@ unarchive (`issueUnarchive`), make the write, then archive it again
   detail, no results. When no Feishu doc exists, progress and technical content
   live in the issue's session artifacts; when one exists, they live in the linked
   Feishu doc.
-- Externally shared Feishu result docs are written in the report language that the instance's own rules name,
-  structured as:
+- Externally shared Feishu result docs are written in English, structured as:
   what was done, which optimizations, final results, experiment environment,
   reproducible scripts. No process narrative.

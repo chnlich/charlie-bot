@@ -1415,7 +1415,8 @@ async fn resume_run_checked(
   };
   let meta =
     store.load_meta(session_id).await?.ok_or_else(|| StoreError::not_found(format!("task {session_id} not found")))?;
-  let ended_at = if is_alive() {
+  let live = is_alive();
+  let ended_at = if live {
     dispatch::note_run_liveness(store, session_id, &run).await;
     None
   } else {
@@ -1424,7 +1425,13 @@ async fn resume_run_checked(
     transport_recovery::raw_completion_time(&raw_path).map(to_utc).transpose()?
   };
   let cfg = adapter.features.config.get().context("reading the configuration for a re-attach")?;
-  let option = match adapter.resolve_run_backend(&cfg, &run) {
+  // A live process runs on the member its session recorded for the turn, so the re-attach keeps that member's login.
+  let resolved = if live {
+    adapter.resolve_reattached_run_backend(&cfg, &meta, &run)
+  } else {
+    adapter.resolve_run_backend(&cfg, &run)
+  };
+  let option = match resolved {
     Ok(option) => option,
     Err(error) => {
       adapter.land_resume_refusal(&meta, &run, &error, &is_alive).await?;

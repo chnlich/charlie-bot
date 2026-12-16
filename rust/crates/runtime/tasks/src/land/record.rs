@@ -14,6 +14,8 @@ pub const STATE_LANDED_NO_CI: &str = "landed-no-ci";
 /// The record state of a branch delivery (`branch_delivery`): the reviewed branch is on origin, the base is unmoved.
 pub const STATE_APPROVED_NOT_LANDED: &str = "approved-not-landed";
 pub const STATE_WAITING: &str = "waiting";
+/// A rebase at landing conflicted, and the landing wrote nothing. `error` names the conflicting paths and the base
+/// commit; the task's review run resolves them as a fix round of the chain.
 pub const STATE_REBASE_CONFLICT: &str = "rebase-conflict";
 pub const STATE_CI_FAILED: &str = "ci-failed";
 pub const STATE_CI_NOT_STARTED: &str = "ci-not-started";
@@ -21,8 +23,13 @@ pub const STATE_CI_TIMEOUT: &str = "ci-timeout";
 pub const STATE_PR_MERGE_REQUIRED: &str = "pr-merge-required";
 /// A queued landing that ended in an error with no verdict on its commit: before its write, or after it. A record
 /// in this state names its cause in `error`, and its queue entry is gone. When `pushed_at` is set, main holds the
-/// commit and its CI was not observed.
+/// commit and its CI was not observed. A rebase conflict past the chain's last fix round also ends here, with its
+/// paths in `error`.
 pub const STATE_LANDING_ERROR: &str = "landing-error";
+/// Fix rounds one landing chain may make: each landing that follows a write of the chain, or a rebase conflict, is
+/// one. The landing past the last allowed round is refused: main keeps the head that the chain last wrote, and the
+/// task ends blocked.
+pub const MAX_FIX_ROUNDS: i64 = 2;
 /// The record states whose write reached main: CI then reported on that commit, or has not reported yet.
 pub const STATES_ON_MAIN: [&str; 5] =
   [STATE_LANDED, STATE_LANDED_NO_CI, STATE_CI_FAILED, STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT];
@@ -77,7 +84,8 @@ pub struct LandingRecord {
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub screenshot_check: Option<ScreenshotCheck>,
   /// The cause of a `landing-error` record, as the landing names it; a `ci-timeout` record names the newest main's
-  /// pending runs here when the head's failures wait on them.
+  /// pending runs here when the head's failures wait on them; a `rebase-conflict` record names its conflicting paths
+  /// and the base commit.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub error: Option<String>,
 }

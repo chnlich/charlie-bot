@@ -6,7 +6,8 @@
 // Checks:
 // - a window opened before the library loads shows highlight tokens for its code block once the library is in;
 // - a window closed before the library loads keeps its content when the library loads. The page's own code block
-//   highlights in the same load, which shows the load ran.
+//   highlights in the same load, which shows the load ran;
+// - the script that loads the library asks the browser for high fetch priority.
 //
 // CHARLIEBOT_TEST_CHROME_BIN names the headless Chrome binary. The test fails when it is unset or names no file.
 // RENDER_WINDOW_RECORD names a JSON file the test writes its readings to when the run ends.
@@ -54,6 +55,10 @@ const WINDOW_CONTENT = 'document.getElementById("text-modal-content").innerHTML'
 const LIBRARY_READY = 'typeof hljs !== "undefined" && typeof hljs.highlightAuto === "function"';
 const WINDOW_KEYWORDS = 'document.querySelectorAll("#text-modal-content .hljs-keyword").length';
 const PAGE_KEYWORDS = 'document.querySelectorAll("#messages .hljs-keyword").length';
+const LIBRARY_SCRIPT = `(() => {
+  const node = document.querySelector('script[src="${LIBRARY_PATH}"]');
+  return node ? {src: node.getAttribute('src'), fetchPriority: node.fetchPriority} : null;
+})()`;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const readings = [];
@@ -216,6 +221,22 @@ test('a window closed before the library loads keeps its content when the librar
     assert.ok(pageHighlighted, `the page's own code block did not highlight: ${JSON.stringify(reading)}`);
     assert.equal(reading.window_open, false, 'the window stays closed');
     assert.equal(reading.content_unchanged, true, 'the late load changed the closed window');
+  } finally {
+    await closeTab(opened);
+    fixture.close();
+  }
+});
+
+test('the script that loads the library asks the browser for high fetch priority', async () => {
+  const fixture = await startFixture(chatStore());
+  let opened = null;
+  try {
+    opened = await openChatWithLibraryPending(fixture);
+    const script = await opened.page.evaluate(LIBRARY_SCRIPT);
+    readings.push({case: 'library script fetch priority', script});
+    assert.ok(script, 'the page appended no script for the highlight library');
+    assert.equal(script.src, LIBRARY_PATH, 'the script names the highlight library');
+    assert.equal(script.fetchPriority, 'high', 'the library script does not ask for high fetch priority');
   } finally {
     await closeTab(opened);
     fixture.close();

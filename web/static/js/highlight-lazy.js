@@ -42,5 +42,6 @@ function requestHighlight(onReady) {
     highlightLoadWaiters = null;
     throw new Error('the highlight library did not load: ' + HIGHLIGHT_LIBRARY_SRC);
   };
+  script.fetchPriority = 'high';
   document.head.appendChild(script);
 }

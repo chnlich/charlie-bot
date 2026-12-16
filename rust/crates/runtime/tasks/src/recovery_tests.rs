@@ -1,11 +1,13 @@
 use super::*;
 use crate::task_runtime::TaskRuntime;
+use crate::test_fixtures;
 use charliebot_services::RuntimeHooks;
 use charliebot_store::layout;
 use charliebot_store::metadata::TaskSpec;
-use charliebot_store::run_records::{self, SequenceRef};
+use charliebot_store::run_records::{self, RunOutcome, RunOutcomeKind, SequenceRef};
 use charliebot_store::{CreateTask, HistoryWork, TaskCaller};
 use serde_json::{Map, Value, json};
+use std::io::Write;
 use std::sync::atomic::Ordering;
 use std::time::SystemTime;
 
@@ -260,6 +262,411 @@ async fn queue_sequence_run(features: &Arc<FeatureContext>, sequence_kind: &str,
 /// One node pass over `session_id`, run with the task objects' adapter as the boot pass runs it.
 async fn node_pass(tasks: &TaskRuntime, session_id: &str) -> anyhow::Result<()> {
   reconcile_node(&tasks.features, &tasks.adapter, session_id, &mut PassCounters::default(), None).await
+}
+
+/// Create an open synthetic worker under `parent_id`.
+async fn synthetic_worker_child(features: &Arc<FeatureContext>, parent_id: &str, request_id: &str) -> String {
+  features
+    .store
+    .create_task(
+      CreateTask {
+        request_id: request_id.to_string(),
+        task_parent_id: Some(parent_id.to_string()),
+        profile: TaskProfile::Worker,
+        task: Some(TaskSpec {
+          goal: "synthetic implementation".to_string(),
+          repo_path: Some("/synthetic/repo".to_string()),
+          task_type: Some(TaskType::Implement),
+          ..TaskSpec::default()
+        }),
+        name: Some(request_id.to_string()),
+        backend: Some("synthetic".to_string()),
+        group: None,
+        session_id: None,
+      },
+      TaskCaller::System,
+      Map::new(),
+    )
+    .await
+    .expect("the synthetic worker child is created")
+    .id
+}
+
+/// Seal the log's facts while the event cache is cold, then drop the cache, as a recovery eviction does. The first
+/// eviction clears a cache that the test's own appends and deliveries warmed.
+fn seal_and_evict(features: &Arc<FeatureContext>, session_id: &str) {
+  features.store.evict_recovery_history(session_id);
+  let scan = features.store.scan_live_facts(session_id).unwrap().expect("the history scan completes");
+  assert!(features.store.seal_scanned_facts(session_id, &scan).unwrap());
+  features.store.evict_recovery_history(session_id);
+}
+
+#[tokio::test]
+async fn locked_child_report_replay_uses_the_recipient_id_index() {
+  let (_home, tasks) = startup_features().await;
+  let features = &tasks.features;
+  let parent =
+    test_fixtures::manager_session(features, "locked-report-parent", "fable", None, "claude-locked-parent").await;
+  let child = features
+    .store
+    .create_task(
+      CreateTask {
+        request_id: "locked-report-child".to_string(),
+        task_parent_id: Some(parent.id.clone()),
+        profile: TaskProfile::Manager,
+        task: None,
+        name: Some("Synthetic report child".to_string()),
+        backend: Some("fable".to_string()),
+        group: None,
+        session_id: None,
+      },
+      TaskCaller::System,
+      Map::new(),
+    )
+    .await
+    .unwrap();
+  let source = features
+    .store
+    .append_chat_event(&child.id, json!({"id": "close-locked", "type": "task_closed", "outcome": "completed"}))
+    .await
+    .unwrap();
+  let guard = features.store.control_lock().await;
+  let (first, created) = tasks
+    .dispatch
+    .deliver_child_report_locked(&guard, &child.id, source.clone(), "completed", "done", None, Some(&parent.id))
+    .await
+    .unwrap();
+  assert!(created);
+
+  for session_id in [&child.id, &parent.id] {
+    seal_and_evict(features, session_id);
+  }
+  let before = features.store.history_work();
+
+  let (replayed, created) = tasks
+    .dispatch
+    .deliver_child_report_locked(&guard, &child.id, source, "completed", "done", None, Some(&parent.id))
+    .await
+    .unwrap();
+
+  assert!(!created, "a report that survived the restart is not appended twice");
+  assert_eq!(replayed, first);
+  let after = features.store.history_work();
+  assert_eq!(after.file_reads - before.file_reads, 0, "the id index reads no whole chat log");
+  assert_eq!(after.event_history_views - before.event_history_views, 0, "the id index creates no event view");
+}
+
+#[tokio::test]
+async fn pending_report_recovery_uses_the_recipient_id_index() {
+  let (_home, tasks) = startup_features().await;
+  let features = &tasks.features;
+  let parent =
+    test_fixtures::manager_session(features, "pending-report-parent", "fable", None, "claude-pending-parent").await;
+  features
+    .store
+    .append_chat_event(
+      &parent.id,
+      json!({"id":"large-parent-history", "type":"assistant", "content":"x".repeat(4 * 1024 * 1024)}),
+    )
+    .await
+    .unwrap();
+  let child = features
+    .store
+    .create_task(
+      CreateTask {
+        request_id: "pending-report-child".to_string(),
+        task_parent_id: Some(parent.id.clone()),
+        profile: TaskProfile::Manager,
+        task: None,
+        name: Some("Synthetic report child".to_string()),
+        backend: Some("fable".to_string()),
+        group: None,
+        session_id: None,
+      },
+      TaskCaller::System,
+      Map::new(),
+    )
+    .await
+    .unwrap();
+  let guard = features.store.control_lock().await;
+  features
+    .store
+    .append_control_fact(
+      &guard,
+      &child.id,
+      json!({
+        "id":"pending-close",
+        "type":"task_closed",
+        "outcome":"completed",
+        "report_to":parent.id,
+        "summary":"synthetic completed work",
+      }),
+    )
+    .await
+    .unwrap();
+  features
+    .store
+    .append_control_fact(&guard, &parent.id, json!({"type":"task_closed", "outcome":"completed"}))
+    .await
+    .unwrap();
+  drop(guard);
+  for session_id in [&parent.id, &child.id] {
+    seal_and_evict(features, session_id);
+  }
+  let before = features.store.history_work();
+
+  // The walk runs each pass under the aggregator hold, so the report pass builds no aggregator.
+  let delivered =
+    charliebot_store::hold_aggregator_builds(tasks.dispatch.recover_pending_reports(&child.id)).await.unwrap();
+  let replayed =
+    charliebot_store::hold_aggregator_builds(tasks.dispatch.recover_pending_reports(&child.id)).await.unwrap();
+
+  let after = features.store.history_work();
+  assert_eq!(delivered.len(), 1, "recovery delivers the missing close report");
+  assert!(replayed.is_empty(), "recovery does not deliver the report twice");
+  assert_eq!(after.file_reads - before.file_reads, 0, "report recovery loads no whole chat log");
+  assert_eq!(after.full_folds - before.full_folds, 0, "report recovery uses the sealed facts");
+  assert_eq!(after.event_history_views - before.event_history_views, 0, "report recovery creates no history view");
+
+  let report_id = delivered[0].get("id").and_then(charliebot_store::compact::CompactValue::as_str).unwrap();
+  assert_eq!(
+    features
+      .store
+      .load_all_facts_view_sync(&parent.id)
+      .unwrap()
+      .iter()
+      .filter(|event| event.get("id").and_then(charliebot_store::compact::CompactValue::as_str) == Some(report_id))
+      .count(),
+    1,
+    "the recipient keeps one durable report"
+  );
+}
+
+#[tokio::test]
+async fn a_closed_worker_with_a_delivered_report_replays_without_loading_its_parent_history() {
+  let (_home, tasks) = startup_features().await;
+  let features = &tasks.features;
+  let store = &features.store;
+  let parent = store
+    .create_task(
+      CreateTask {
+        request_id: "recovery-large-parent".to_string(),
+        task_parent_id: None,
+        profile: TaskProfile::Manager,
+        task: None,
+        name: Some("Synthetic report recipient".to_string()),
+        backend: Some("synthetic".to_string()),
+        group: None,
+        session_id: None,
+      },
+      TaskCaller::Operator,
+      Map::new(),
+    )
+    .await
+    .expect("the synthetic parent is created");
+  let child_id = synthetic_worker_child(features, &parent.id, "recovery-large-child").await;
+  let parent_history = "x".repeat(4 * 1024 * 1024);
+  for session_id in [&parent.id, &child_id] {
+    store
+      .append_chat_event(
+        session_id,
+        json!({"id":"large-parent-history", "type":"assistant", "content":parent_history.clone()}),
+      )
+      .await
+      .expect("the copied parent history is appended");
+  }
+  let run_id = "recovery-delivered-run";
+  let guard = store.control_lock().await;
+  let mut record = run(run_id, RunKind::Work, Some("2026-12-15T08:00:00Z"));
+  record.session_id = child_id.clone();
+  record.input_event_ids = vec!["large-parent-history".to_string()];
+  record.repo_path = Some("/synthetic/repo".to_string());
+  store.register_run_locked(&guard, &child_id, record, None).await.expect("the failed run is registered");
+  store
+    .record_finish_locked(
+      &guard,
+      &child_id,
+      run_id,
+      RunOutcome {
+        outcome: RunOutcomeKind::Failed,
+        input_event_ids: vec!["large-parent-history".to_string()],
+        exit_code: Some(1),
+        ended_at: None,
+        error: Some("synthetic run failure".to_string()),
+      },
+    )
+    .await
+    .expect("the synthetic run finishes");
+  drop(guard);
+  let source = store
+    .load_all_facts(&child_id)
+    .unwrap()
+    .into_iter()
+    .find(|event| {
+      event.get("type").and_then(charliebot_store::compact::CompactValue::as_str)
+        == Some(charliebot_core::event_types::RUN_FINISHED)
+        && event.get("run_id").and_then(charliebot_store::compact::CompactValue::as_str) == Some(run_id)
+    })
+    .expect("the run finish event is recorded");
+  let guard = store.control_lock().await;
+  let (delivered, created) = tasks
+    .dispatch
+    .deliver_child_report_locked(&guard, &child_id, source, "failed", "synthetic run failure", None, Some(&parent.id))
+    .await
+    .expect("the failed run report is delivered before recovery");
+  assert!(created);
+  store
+    .append_control_fact(&guard, &child_id, json!({"type":"task_closed", "outcome":"completed"}))
+    .await
+    .expect("the worker closes after its report is delivered");
+  drop(guard);
+
+  seal_and_evict(features, &parent.id);
+  seal_and_evict(features, &child_id);
+  let before = store.history_work();
+
+  charliebot_store::hold_aggregator_builds(node_pass(&tasks, &child_id)).await.expect("the recovery walk completes");
+
+  let after = store.history_work();
+  assert_eq!(after.file_reads - before.file_reads, 0, "replay does not load either whole chat log");
+  assert_eq!(after.full_folds - before.full_folds, 0, "replay uses the sealed task facts");
+  assert_eq!(after.event_history_views - before.event_history_views, 0, "replay creates no whole-history view");
+  let reports = store
+    .load_all_facts_view_sync(&parent.id)
+    .unwrap()
+    .iter()
+    .filter(|event| {
+      event.get("type").and_then(charliebot_store::compact::CompactValue::as_str)
+        == Some(charliebot_core::event_types::CHILD_REPORT)
+        && event.get("child_session_id").and_then(charliebot_store::compact::CompactValue::as_str)
+          == Some(child_id.as_str())
+    })
+    .cloned()
+    .collect::<Vec<_>>();
+  assert_eq!(reports, [delivered], "the report already delivered before recovery remains the only report");
+}
+
+/// Measure the old whole-history report check against the indexed recovery walk on a 700 MB parent log and 20 children.
+#[tokio::test]
+#[ignore = "integration"]
+async fn recovery_walk_uses_indexed_reports_for_twenty_children_of_a_700mb_parent() {
+  let (_home, tasks) = startup_features().await;
+  let features = &tasks.features;
+  let store = &features.store;
+  let parent = store
+    .create_task(
+      CreateTask {
+        request_id: "recovery-benchmark-parent".to_string(),
+        task_parent_id: None,
+        profile: TaskProfile::Manager,
+        task: None,
+        name: Some("Synthetic benchmark parent".to_string()),
+        backend: Some("synthetic".to_string()),
+        group: None,
+        session_id: None,
+      },
+      TaskCaller::Operator,
+      Map::new(),
+    )
+    .await
+    .expect("the benchmark parent is created");
+  store.evict_recovery_history(&parent.id);
+  let path = store.chat_events_path(&parent.id);
+  // About 1 KB per event, as a chat log holds them: a whole read parses every event, so its cost follows the count.
+  let file = std::fs::OpenOptions::new().append(true).open(&path).expect("the parent log opens");
+  let mut log = std::io::BufWriter::new(file);
+  let content = "x".repeat(1000);
+  let target_bytes = 700 * 1024 * 1024;
+  let mut written = 0usize;
+  let mut events = 0usize;
+  while written < target_bytes {
+    let line = format!("{{\"id\":\"history-{events:07}\",\"type\":\"assistant\",\"content\":\"{content}\"}}\n");
+    log.write_all(line.as_bytes()).expect("a parent history event is written");
+    written += line.len();
+    events += 1;
+  }
+  let file = log.into_inner().expect("the parent log flushes");
+  file.sync_all().expect("the parent log is durable");
+  drop(file);
+  seal_and_evict(features, &parent.id);
+
+  let mut children = Vec::with_capacity(20);
+  for index in 0..20 {
+    let child_id = synthetic_worker_child(features, &parent.id, &format!("recovery-benchmark-child-{index:02}")).await;
+    let guard = store.control_lock().await;
+    store
+      .append_control_fact(
+        &guard,
+        &child_id,
+        json!({
+          "type":"task_closed",
+          "outcome":"completed",
+          "report_to":parent.id,
+          "summary":format!("synthetic child result {index}"),
+        }),
+      )
+      .await
+      .expect("the child closes with a report recipient");
+    drop(guard);
+    seal_and_evict(features, &child_id);
+    children.push(child_id);
+  }
+  let guard = store.control_lock().await;
+  store
+    .append_control_fact(&guard, &parent.id, json!({"type":"task_closed", "outcome":"completed"}))
+    .await
+    .expect("the benchmark parent closes");
+  drop(guard);
+  seal_and_evict(features, &parent.id);
+
+  let before = store.history_work();
+  let started = std::time::Instant::now();
+  let mut child_ms = Vec::with_capacity(children.len());
+  for child_id in &children {
+    let child_started = std::time::Instant::now();
+    charliebot_store::hold_aggregator_builds(node_pass(&tasks, child_id))
+      .await
+      .expect("the child recovery pass completes");
+    child_ms.push(child_started.elapsed().as_millis());
+  }
+  let elapsed = started.elapsed();
+  let after = store.history_work();
+  let delivered_text = std::fs::read_to_string(&path).expect("the parent log reads back");
+  assert_eq!(
+    delivered_text.matches("synthetic child result").count(),
+    children.len(),
+    "each child's report reaches the parent once"
+  );
+  let file_reads = after.file_reads - before.file_reads;
+  let file_read_bytes = after.file_read_bytes - before.file_read_bytes;
+  let history_views = after.event_history_views - before.event_history_views;
+  println!(
+    "synthetic_recovery_walk parent_log_bytes={} parent_events={} children={} elapsed_ms={} child_ms={:?} file_reads={} file_read_bytes={} event_history_views={} full_folds={} folded_events={} node_state_full_folds={} node_state_folded_events={}",
+    std::fs::metadata(&path).unwrap().len(),
+    events,
+    children.len(),
+    elapsed.as_millis(),
+    child_ms,
+    file_reads,
+    file_read_bytes,
+    history_views,
+    after.full_folds - before.full_folds,
+    after.folded_events - before.folded_events,
+    after.node_state_full_folds - before.node_state_full_folds,
+    after.node_state_folded_events - before.node_state_folded_events,
+  );
+  assert_eq!(file_reads, 0, "the recovery walk loads no whole chat log");
+  assert_eq!(history_views, 0, "the recovery walk creates no whole-history views");
+  let report_count = store
+    .load_all_facts_view_sync(&parent.id)
+    .unwrap()
+    .iter()
+    .filter(|event| {
+      event.get("type").and_then(charliebot_store::compact::CompactValue::as_str)
+        == Some(charliebot_core::event_types::CHILD_REPORT)
+    })
+    .count();
+  assert_eq!(report_count, 20, "each child report is delivered once");
 }
 
 #[tokio::test]

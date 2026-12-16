@@ -322,6 +322,17 @@ fn delegate_origin_reading_entry_push_ban_replays_incident_and_pass_cases() {
 
   let incident = tmp.path().join("incident.md");
   fs::write(&incident, include_str!("../fixtures/delegate_origin/incident_23568_task_spec.md")).unwrap();
+  // The incident text names no host path, so a repo-less dispatch of it is refused. This copy adds one and is the
+  // repo-less case; the origin-reading ban applies only to a dispatch that names a repository.
+  let host_incident = tmp.path().join("host_incident.md");
+  fs::write(
+    &host_incident,
+    format!(
+      "{}\nRecord the result in `$CHARLIEBOT_HOME/results/incident.md`.\n",
+      include_str!("../fixtures/delegate_origin/incident_23568_task_spec.md")
+    ),
+  )
+  .unwrap();
   let positive = tmp.path().join("positive.md");
   fs::write(
     &positive,
@@ -360,7 +371,7 @@ fn delegate_origin_reading_entry_push_ban_replays_incident_and_pass_cases() {
   assert!(output.status.success(), "empty config: {}", String::from_utf8_lossy(&output.stderr));
 
   fs::write(home.join("config.yaml"), configured).unwrap();
-  let output = run_delegate(&incident, false);
+  let output = run_delegate(&host_incident, false);
   assert!(output.status.success(), "repo-less: {}", String::from_utf8_lossy(&output.stderr));
 
   assert_eq!(stub.requests.lock().unwrap().len(), 3);

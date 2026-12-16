@@ -401,11 +401,6 @@ pub fn select(
   for term in &vocabulary.agent_work_terms {
     removed.extend(whole_word_hits(&masked, term).into_iter().map(|start| (start, start + term.len())));
   }
-  // A marked term decides the words it spans, glossed or not: the `rust` and `target` of `rust/target` are parts of one
-  // term, which the marked loop below judges, so they are no Latin candidates of their own.
-  for term in marked {
-    removed.extend(whole_word_hits(&masked, term).into_iter().map(|start| (start, start + term.len())));
-  }
   // A known term never forms a Latin candidate, since `removed` holds its spans. A proposed Latin term that a gloss
   // follows, or that a listed agent-work term decides, is no candidate.
   // A Latin term is decided by its first occurrence outside quotes, as a marked term and an agent-work term are: a
@@ -414,10 +409,17 @@ pub fn select(
     .into_iter()
     .map(|(start, end)| Term { text: masked[start..end].to_string(), start })
     .collect();
+  // A marked term decides the words it spans, glossed or not: a Latin phrase that overlaps one is no candidate, and the
+  // marked loop below judges the term. The phrases are not split at the term, so no run gains a candidate it did not have.
+  let marked_spans: Vec<(usize, usize)> = marked
+    .iter()
+    .flat_map(|term| whole_word_hits(&masked, term).into_iter().map(move |start| (start, start + term.len())))
+    .collect();
   let mut candidates = first_per_text(latin);
   candidates.retain(|term| {
     let agent_work = vocabulary.agent_work_terms.iter().any(|listed| listed.eq_ignore_ascii_case(&term.text));
-    !agent_work && !exempt.contains(&term.text) && !glossed_at(visible, term.start + term.text.len())
+    let marked_word = marked_spans.iter().any(|&(start, end)| term.start < end && start < term.start + term.text.len());
+    !agent_work && !marked_word && !exempt.contains(&term.text) && !glossed_at(visible, term.start + term.text.len())
   });
   // A marked term is decided by its first occurrence outside quotes, as a listed agent-work term is: a gloss after it
   // explains it, and a marked term without one reaches the judge, whatever its words. A marked known term is decided
@@ -546,6 +548,15 @@ mod tests {
       decided("构建目录，即 rust/target 和 web/target。", &["rust/target", "web/target"], &[]);
     assert!(findings.is_empty(), "{findings:?}");
     assert_eq!(candidates, ["rust/target", "web/target"]);
+  }
+
+  // A glossed marked term at the end of a long Latin run makes the run prose, which is no candidate. Its words must not
+  // split the run into a shorter phrase that is a candidate.
+  #[test]
+  fn a_glossed_marked_term_does_not_split_a_long_latin_run_into_a_candidate() {
+    let (findings, candidates) = decided("保留 keep the big rust/target（编译输出目录）。", &["rust/target"], &[]);
+    assert!(findings.is_empty(), "{findings:?}");
+    assert!(candidates.is_empty(), "{candidates:?}");
   }
 
   // Tests marked #[ignore = "integration"] call `Jieba::new()` on Chinese text (~0.20 s per nextest process, over

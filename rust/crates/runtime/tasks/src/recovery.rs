@@ -1186,7 +1186,9 @@ async fn replay_followups_with_records(
         // generic failure entry, never the next-backend retry.
         match outcome {
           RunOutcomeKind::Success => {
+            let follow_up_started = Instant::now();
             completion.after_run_finished(session_id, &run.id).await?;
+            log_slow_recovery_step(session_id, "after_run_finished", follow_up_started);
             adapter.after_cold_read_run(&meta, run, outcome.as_str()).await?;
           }
           RunOutcomeKind::Failed => {
@@ -1199,7 +1201,10 @@ async fn replay_followups_with_records(
         continue;
       }
       if outcome == RunOutcomeKind::Success {
+        // The delivery can wait for the parent turn that it launches, so that wait is logged by this step's name.
+        let follow_up_started = Instant::now();
         completion.after_run_finished(session_id, &run.id).await?;
+        log_slow_recovery_step(session_id, "after_run_finished", follow_up_started);
         if meta.task.is_some()
           && spawner_prompt::reviewer_run_follows(meta.task.as_ref())
           && run.repo_path.is_some()

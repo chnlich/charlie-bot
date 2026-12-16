@@ -27,6 +27,21 @@ struct FileMatches {
 }
 
 impl Store {
+  /// Return selected events in their first-occurrence history order through the task facts' event-id index.
+  pub fn chat_events_by_ids_in_history_order_sync(
+    &self,
+    session_id: &str,
+    event_ids: &[String],
+  ) -> StoreResult<Vec<ChatEvent>> {
+    let wanted = event_ids.iter().cloned().collect::<HashSet<_>>();
+    if wanted.is_empty() {
+      return Ok(Vec::new());
+    }
+    let facts = self.node_facts(session_id)?;
+    let task = facts.task()?;
+    Ok(task.events_by_id.events_in_history_order(&wanted).into_iter().map(|event| event.as_ref().clone()).collect())
+  }
+
   /// The live-log and archive metadata that name this history snapshot.
   pub fn chat_history_version_sync(&self, session_id: &str) -> StoreResult<ChatHistoryVersion> {
     let archives = self
@@ -405,6 +420,41 @@ mod tests {
       .filter(|event| event.get("type").and_then(ChatEvent::as_str) == Some("task_closed"))
       .collect::<Vec<_>>();
     assert_eq!(store.chat_facts_of_types_sync(&node.id, &["task_closed"]).unwrap(), expected);
+  }
+
+  #[tokio::test]
+  async fn indexed_selection_returns_first_events_in_history_order_from_a_checkpoint() {
+    let home = tempfile::tempdir().unwrap();
+    let store = make_store(home.path());
+    let node = create_node(&store, "history-index-order", None, TaskProfile::Manager).await;
+    let first_z =
+      store.append_chat_event(&node.id, json!({"id": "input-z", "type": "user", "content": "first z"})).await.unwrap();
+    let input_a =
+      store.append_chat_event(&node.id, json!({"id": "input-a", "type": "user", "content": "a"})).await.unwrap();
+    store
+      .append_chat_event(&node.id, json!({"id": "input-z", "type": "user", "content": "duplicate z"}))
+      .await
+      .unwrap();
+    let scan = store.scan_live_facts(&node.id).unwrap().expect("the history scan completes");
+    assert!(store.seal_scanned_facts(&node.id, &scan).unwrap());
+    store.evict_recovery_history(&node.id);
+    let tail =
+      store.append_chat_event(&node.id, json!({"id": "input-tail", "type": "user", "content": "tail"})).await.unwrap();
+    store.evict_recovery_history(&node.id);
+    let before = store.history_work();
+
+    let events = store
+      .chat_events_by_ids_in_history_order_sync(
+        &node.id,
+        &["input-tail".to_string(), "input-a".to_string(), "input-z".to_string()],
+      )
+      .unwrap();
+
+    assert_eq!(events, [first_z, input_a, tail]);
+    let after = store.history_work();
+    assert_eq!(after.file_reads - before.file_reads, 0, "indexed selection reads no whole chat log");
+    assert_eq!(after.full_folds - before.full_folds, 0, "indexed selection uses the sealed facts");
+    assert_eq!(after.event_history_views - before.event_history_views, 0, "indexed selection creates no event view");
   }
 
   #[tokio::test]

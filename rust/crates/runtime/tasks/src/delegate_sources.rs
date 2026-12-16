@@ -145,7 +145,17 @@ pub fn check_source_files(spec: &str, repo: &Path) -> Result<(), SourceCheckErro
 /// token that names a path of a checkout: from the checkout's root (`dir/file`, `./dir/file`, `<ref>:dir/file`), or as
 /// whole path components of a tracked path (`dir/file` for `rust/dir/file`). Host files and session artifacts lie in no
 /// checkout. The tracked paths are listed only when the spec names a partial path, so a spec without one runs no `git`.
+/// A spec that names no path at all is refused too: a repo-less implement lands on the host paths it names, so without
+/// one there is nothing to land and nothing for its review to read.
 pub fn check_repo_less_implement(spec: &str, workspace_dirs: &[String]) -> Result<(), SourceCheckError> {
+  if !names_a_path(spec) {
+    return Err(SourceCheckError::Refused(
+      "the repo-less implement names no path, so it has no host file to land on. A repo-less implement lands on the \
+       host paths its spec names. For work in a repository pass --repo <checkout> --base-branch <branch>; for a command \
+       run that edits no file pass --task-type script-run"
+        .to_string(),
+    ));
+  }
   let workspaces: Vec<PathBuf> = workspace_dirs.iter().map(|dir| paths::realpath(Path::new(dir))).collect();
   let checkouts = checkouts(&workspaces)?;
   let tokens: Vec<&str> = named_path_tokens(spec).collect();
@@ -246,12 +256,23 @@ fn is_partial_path(token: &str) -> bool {
   !token.starts_with('/') && !token.starts_with("~/") && relative_body(token).contains('/')
 }
 
+/// The characters that end a word of the spec text: whitespace and the punctuation that wraps a path.
+fn is_word_break(c: char) -> bool {
+  c.is_whitespace() || "`'\"()[]{}<>,;|=".contains(c)
+}
+
+/// Whether the spec names a path: a word holds a `/` and is not a URL. A variable path (`$CHARLIEBOT_HOME/LESSONS.md`)
+/// counts here, which `named_path_tokens` leaves out.
+fn names_a_path(spec: &str) -> bool {
+  spec.split(is_word_break).any(|word| word.contains('/') && !word.contains("://"))
+}
+
 /// The path-like tokens of the spec text: a `/`-bearing run that starts with `/`, `~/`, `.` or a name character.
 /// Each `:` splits a token, so a `:line` suffix and a `<branch>:<path>` ref both yield their path. Trailing punctuation
 /// is removed. Variables, globs, URLs and `..` are not paths here.
 fn named_path_tokens(spec: &str) -> impl Iterator<Item = &str> {
   spec
-    .split(|c: char| c.is_whitespace() || "`'\"()[]{}<>,;|=".contains(c))
+    .split(is_word_break)
     .flat_map(|token| token.split(':'))
     .map(|token| token.trim_end_matches(['.', '!', '?']))
     .filter(|token| token.contains('/') && !token.contains(['$', '*', '?', '@']) && !token.contains("//"))
@@ -309,5 +330,29 @@ mod tests {
     let spec = format!("## Goal\n\nRead {} and write notes/today.md.\n", host_file.display());
 
     check_repo_less_implement(&spec, &[workspace]).expect("a host-file spec passes");
+  }
+
+  /// A repo-less implement that names no path has no host file to land on, so it is refused. The refusal names both
+  /// forms that give the work a landing: a repository with `--repo`, and a command run with `--task-type script-run`.
+  /// A URL is no path.
+  #[test]
+  fn a_repo_less_implement_that_names_no_path_is_refused_and_names_both_forms() {
+    let spec = "## Goal\n\nSummarize the suite's status, see \
+      https://example.test/status.\n";
+
+    let error = check_repo_less_implement(spec, &[]).expect_err("a spec with no path is refused");
+
+    let SourceCheckError::Refused(message) = &error else { panic!("expected a refusal, got {error}") };
+    assert!(message.contains("--repo"), "{message}");
+    assert!(message.contains("--task-type script-run"), "{message}");
+  }
+
+  /// A host file named through a variable is a host path, which lies in no checkout, so the spec stays accepted.
+  #[test]
+  fn a_host_file_spec_that_names_its_path_through_a_variable_is_accepted() {
+    let (_home, workspace) = home_with_checkout();
+    let spec = "## Goal\n\nAppend the note to $CHARLIEBOT_HOME/LESSONS.md.\n";
+
+    check_repo_less_implement(spec, &[workspace]).expect("a variable host path passes");
   }
 }

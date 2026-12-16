@@ -9,13 +9,16 @@ use super::stub::start_stub;
 use super::support::{Sandbox, run};
 
 /// The task spec the readback fixtures send. A child's recorded goal is this text, so the readback matches the child.
+/// The spec names a host path, because a repo-less implement with no path is refused at dispatch.
 const SPEC: &str = "## Goal\nDo work.\n\n## Source Files\n- (none)\n\n## Required Behavior\nImplement the requested \
-                    behavior.\n\n## Expected Outputs\n- (none)\n\n## Acceptance Tests\nRun focused tests.\n\n## Reviewer \
+                    behavior and write its result to `$CHARLIEBOT_HOME/results/readback.md`.\n\n## Expected Outputs\n- \
+                    (none)\n\n## Acceptance Tests\nRun focused tests.\n\n## Reviewer \
                     Checklist\nCheck the contract.\n\n## Out of Scope\nDo not change unrelated files.\n";
 
-/// The child that `implement` delegation of `SPEC` from session `s1` binds to, and its work run.
-const CHILD: &str = "220b465d-1cbf-57ff-952e-06b7414a0664";
-const WORK_RUN: &str = "077a93b6-3305-5688-a3ca-b686a7f9a50e";
+/// The child that `implement` delegation of `SPEC` from session `s1` binds to, and its work run. Both derive from the
+/// spec text (`delegate-<sha256 of session, task type and spec>`), so a change to `SPEC` changes them.
+const CHILD: &str = "155a1ec9-370c-558c-bf39-989a4a2cf382";
+const WORK_RUN: &str = "94d53faf-6ff2-5b6f-ae9e-b9718968512a";
 
 fn child_metadata(id: &str, name: &str, goal: &str, task_type: &str) -> String {
   json!({

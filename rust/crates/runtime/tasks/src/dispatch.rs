@@ -14,8 +14,8 @@ use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::run_records::{RunKind, RunOutcome, RunOutcomeKind, RunRecord, run_not_found_in_task_text};
 use charliebot_store::session_fork::CloseReportRedelivery;
 use charliebot_store::{
-  ChatEvent, ChatEventHistory, ControlGuard, NodeFacts, SharedChatEvent, Store, StoreError, StoreHookFuture,
-  StoreResult, StructuralBlockers,
+  ChatEvent, ControlGuard, NodeFacts, SharedChatEvent, Store, StoreError, StoreHookFuture, StoreResult,
+  StructuralBlockers,
 };
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
@@ -707,11 +707,8 @@ impl Dispatcher {
       source_event.get("id").and_then(CompactValue::as_str).map_or("None".to_string(), str::to_string);
     let report_id =
       charliebot_store::control_events::stable_child_report_id(child_session_id, &source_event_id, recipient);
-    let recipient_events = self.store.load_all_facts_view_sync(recipient)?;
-    if let Some(existing) =
-      recipient_events.iter().find(|event| event.get("id").and_then(CompactValue::as_str) == Some(report_id.as_str()))
-    {
-      return Ok((existing.clone(), false));
+    if let Some(existing) = self.delivered_report_history(recipient)?.get(&self.store, &report_id)? {
+      return Ok((existing, false));
     }
     let report = charliebot_store::control_events::build_control_event(
       event_types::CHILD_REPORT,
@@ -811,14 +808,21 @@ impl Dispatcher {
   ///
   /// The folded id index covers the same archived and live events as the history view, and the node's fold is shared
   /// with the rest of the boot pass. A checked id therefore costs a hash lookup instead of a walk over the recipient's
-  /// whole history. A history whose task fold failed has no index; its events are scanned unparsed instead, which is
-  /// the only reading available for it.
+  /// whole history. If task facts cannot be folded, the check scans the recipient's log and parses only the matching lines.
   fn delivered_report_history(&self, recipient: &str) -> StoreResult<DeliveredReportHistory> {
     let facts = self.store.node_facts(recipient)?;
-    if facts.task().is_ok() {
-      return Ok(DeliveredReportHistory::Indexed(facts));
+    match facts.task() {
+      Ok(_) => Ok(DeliveredReportHistory::Indexed(facts)),
+      Err(error) => {
+        tracing::warn!(
+          target: "charliebot_tasks",
+          recipient,
+          %error,
+          "child report id lookup uses stored events because task facts could not be folded"
+        );
+        Ok(DeliveredReportHistory::Stored(recipient.to_string()))
+      }
     }
-    Ok(DeliveredReportHistory::Scanned(self.store.load_all_facts_view_sync(recipient)?))
   }
 
   fn undelivered_close_recipients(&self, session_id: &str) -> StoreResult<Vec<(SharedChatEvent, String)>> {
@@ -840,7 +844,7 @@ impl Dispatcher {
         recipient_events.insert(recipient.clone(), history);
       }
       let history = recipient_events.get(&recipient).expect("recipient history is inserted before it is read");
-      if !history.contains(&report_id) {
+      if !history.contains(&self.store, &report_id)? {
         undelivered.push((close, recipient));
       }
     }
@@ -851,16 +855,23 @@ impl Dispatcher {
 /// A recipient's history as the delivered-report check reads it.
 enum DeliveredReportHistory {
   Indexed(Arc<NodeFacts>),
-  Scanned(ChatEventHistory),
+  Stored(String),
 }
 
 impl DeliveredReportHistory {
-  fn contains(&self, event_id: &str) -> bool {
+  fn get(&self, store: &Store, event_id: &str) -> StoreResult<Option<ChatEvent>> {
     match self {
-      DeliveredReportHistory::Indexed(facts) => facts.task().is_ok_and(|task| task.events_by_id.contains_key(event_id)),
-      DeliveredReportHistory::Scanned(history) => {
-        history.iter().any(|event| event.get("id").and_then(CompactValue::as_str) == Some(event_id))
+      DeliveredReportHistory::Indexed(facts) => {
+        Ok(facts.task()?.events_by_id.find_event(event_id).map(|event| event.as_ref().clone()))
       }
+      DeliveredReportHistory::Stored(session_id) => store.find_event_by_id(session_id, event_id),
+    }
+  }
+
+  fn contains(&self, store: &Store, event_id: &str) -> StoreResult<bool> {
+    match self {
+      DeliveredReportHistory::Indexed(facts) => Ok(facts.task()?.events_by_id.contains_key(event_id)),
+      DeliveredReportHistory::Stored(session_id) => Ok(store.find_event_by_id(session_id, event_id)?.is_some()),
     }
   }
 }

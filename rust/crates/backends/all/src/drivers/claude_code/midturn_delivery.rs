@@ -274,6 +274,8 @@ mod tests {
   use charliebot_agents::runner::{AgentRunner, RunRequest};
   use charliebot_agents::transport::cgroup::SessionCgroupConfig;
   use charliebot_services::child_env::AgentBaseEnvironment;
+  use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskSpec};
+  use charliebot_store::run_records::RunKind;
 
   /// The PATH of a run whose `claude` is the stub at `stub`: the stub's directory, then the system directories.
   fn stub_path(stub: &std::path::Path) -> String {
@@ -559,5 +561,71 @@ mod tests {
     );
     assert!(!root.path().join("skipped").exists(), "the CLI ran the follow-up instead of skipping it");
     release_run(run_id);
+  }
+
+  /// The metadata of a worker work run whose task names an improve host.
+  fn improve_round() -> SessionMetadata {
+    let mut round = SessionMetadata::new("round", "Round", TaskProfile::Worker);
+    round.task = Some(TaskSpec { improve_host: Some("improve.example".to_string()), ..TaskSpec::default() });
+    round
+  }
+
+  /// A work run of an improve round takes a plain prompt: the server's gate gives its launch no midturn kwargs, so its
+  /// Claude command names no stream-json input.
+  #[test]
+  fn an_improve_round_builds_a_command_without_stream_json_input() {
+    let backend_kwargs = super::launch_kwargs(&improve_round(), RunKind::Work, Some("run-1")).unwrap();
+    let backend = default_backend(LaunchArgs {
+      cgroup_session_id: Some("round".to_string()),
+      backend_kwargs,
+      ..Default::default()
+    });
+    let command = backend.build_command("the round's prompt").unwrap();
+    assert!(!command.iter().any(|argument| argument == "--input-format"), "{command:?}");
+  }
+
+  /// Records its whole stdin, then answers with a result. The child ends only when its stdin closes.
+  const STDIN_RECORD_STUB: &str = r#"#!/bin/sh
+cat >"$STDIN_RECORD"
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"done"}'
+"#;
+
+  /// The child of an improve round reads its prompt and then EOF: a stdin that the server keeps open never ends it.
+  #[tokio::test]
+  #[ignore = "integration"]
+  async fn an_improve_round_child_reads_its_prompt_to_eof() {
+    let root = tempfile::tempdir().unwrap();
+    let bin = root.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let stub = bin.join("claude");
+    charliebot_shell_harness::write_executable(&stub, STDIN_RECORD_STUB);
+    let record = root.path().join("stdin.txt");
+    let backend = default_backend(LaunchArgs {
+      log_dir: Some(root.path().join("run")),
+      cgroup_session_id: Some("round".to_string()),
+      backend_kwargs: super::launch_kwargs(&improve_round(), RunKind::Work, Some("run-1")).unwrap(),
+      ..Default::default()
+    });
+    std::fs::create_dir_all(root.path().join("cwd")).unwrap();
+    let mut request = RunRequest::new(
+      "the round's prompt".to_string(),
+      root.path().join("cwd"),
+      AgentBaseEnvironment { values: charliebot_agents::gh_wrapper::stub_environment(root.path(), &stub_path(&stub)) },
+      SessionCgroupConfig::disabled(),
+      Arc::new(RuntimeHooks::new()),
+    );
+    request.cleanup_timeout = Duration::from_secs(2);
+    request.environment_overlay = Env::from([("STDIN_RECORD".to_string(), record.display().to_string())]);
+    let runner = AgentRunner::new(
+      "cc-claude",
+      Box::new(backend),
+      LaunchArgs { log_dir: Some(root.path().join("run")), ..Default::default() },
+    );
+    let Ok(outcome) = tokio::time::timeout(Duration::from_secs(10), runner.run(request)).await else {
+      let _ = runner.terminate().await;
+      panic!("the child did not read EOF after its prompt");
+    };
+    outcome.unwrap();
+    assert_eq!(std::fs::read_to_string(&record).unwrap().trim(), "the round's prompt");
   }
 }

@@ -17,15 +17,26 @@ use std::io::Write as _;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use charliebot_agents::runner::{AgentRunner, RunRequest};
+use charliebot_agents::transport::cgroup::SessionCgroupConfig;
+use charliebot_backends::drivers::claude_code::claude_lifecycle::ClaudeCodeLifecycle;
+use charliebot_backends::drivers::claude_code::test_support::default_backend;
+use charliebot_services::RuntimeHooks;
+use charliebot_services::backend::{BackendLifecycle, LaunchArgs, RemoteLaunch};
+use charliebot_services::child_env::AgentBaseEnvironment;
 use charliebot_shell_harness::{self as harness, Sandbox};
+use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskSpec};
+use charliebot_store::run_records::RunKind;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use world::{
-  CODEX_REFRESH_TOKEN, DIRECTION, GATEWAY_TOKEN, LOCAL_CLAUDE_VERSION, LOGIN_REFRESH_TOKEN,
-  LOGIN_TOKEN, NEWER_RULE, PARENT_ID, PINNED_RULE, REVIEW_CREDENTIAL, REVIEW_KEY,
-  REVIEW_LOGIN_TOKEN, SUBSCRIPTION_REVIEW_TYPE, SYNTHETIC_PROBE_ANSWER, TRIM_SYSTEMCTL_STUB, World,
+  CODEX_REFRESH_TOKEN, DIRECTION, GATEWAY_TOKEN, INSTRUCTIONS, LOCAL_CLAUDE_VERSION,
+  LOGIN_REFRESH_TOKEN, LOGIN_TOKEN, NEWER_RULE, PARENT_ID, PINNED_RULE, REMOTE_HOST,
+  REVIEW_CREDENTIAL, REVIEW_KEY, REVIEW_LOGIN_TOKEN, SESSION_ID, SUBSCRIPTION_REVIEW_TYPE,
+  SYNTHETIC_PROBE_ANSWER, TRIM_SYSTEMCTL_STUB, World,
 };
 
 /// The prompt the server writes to the launcher's standard input for a plain-text run.
@@ -139,6 +150,91 @@ fn the_round_reads_the_probe_answer_the_launcher_shipped() {
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(world.claude_ran(), "the fake claude did not run:\n{}", run.describe());
   assert_eq!(world.claude_probe_answer(), SYNTHETIC_PROBE_ANSWER);
+}
+
+/// A round that names stream-json input is refused at once. The launcher copies its whole stdin before it starts the
+/// round, and the server holds that stdin open, so the refusal has to come before the first read.
+#[test]
+#[ignore = "integration"]
+fn a_round_that_names_stream_json_input_is_refused_before_stdin_is_read() {
+  let world = World::new();
+  let mut arguments = world.agent_arguments();
+  arguments.extend(["--input-format".to_string(), "stream-json".to_string()]);
+  let mut child = world
+    .launcher_command_for(&world.env(), &arguments)
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap();
+  // The write end stays open, as the server holds it.
+  let _held_stdin = child.stdin.take();
+  let started = Instant::now();
+  let status = loop {
+    if let Some(status) = child.try_wait().unwrap() {
+      break status;
+    }
+    if started.elapsed() > Duration::from_secs(1) {
+      child.kill().unwrap();
+      panic!("the launcher waited on its stdin for more than one second");
+    }
+    std::thread::sleep(Duration::from_millis(10));
+  };
+  let output = child.wait_with_output().unwrap();
+  let stderr = String::from_utf8_lossy(&output.stderr);
+  assert_eq!(status.code(), Some(1), "{stderr}");
+  assert!(stderr.contains("plain prompt on a closed stdin"), "{stderr}");
+}
+
+/// The server's own worker launch path starts an improve round. The Claude backend of a work run whose task names an
+/// improve host is built with the server's launch kwargs, and the runner spawns the real launcher with that command.
+/// Only the remote side is stubbed, so the round has started when its remote claude has run.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_worker_work_run_on_an_improve_host_starts_its_round_through_the_server_launch() {
+  let world = World::new();
+  let scratch = tempfile::tempdir().unwrap();
+  let mut round = SessionMetadata::new("round", "Round", TaskProfile::Worker);
+  round.task =
+    Some(TaskSpec { improve_host: Some(REMOTE_HOST.to_string()), ..TaskSpec::default() });
+  let backend_kwargs =
+    ClaudeCodeLifecycle::new().midturn_launch_kwargs(&round, RunKind::Work, Some("run-1")).unwrap();
+  let instructions = scratch.path().join("instructions.md");
+  std::fs::write(&instructions, INSTRUCTIONS).unwrap();
+  let launch = || LaunchArgs {
+    log_dir: Some(scratch.path().join("run")),
+    cgroup_session_id: Some("round".to_string()),
+    instructions_file: Some(instructions.clone()),
+    remote_launch: Some(RemoteLaunch { launcher: world.launcher(), host: REMOTE_HOST.to_string() }),
+    backend_kwargs: backend_kwargs.clone(),
+    ..Default::default()
+  };
+  let runner = AgentRunner::new("cc-claude", Box::new(default_backend(launch())), launch());
+  world.write_claude_login(expiry_ms(10));
+  let mut values = world.host_login_env();
+  let wrapper = charliebot_agents::gh_wrapper::stub_environment(scratch.path(), &values["PATH"]);
+  values.extend(wrapper);
+  let mut request = RunRequest::new(
+    PROMPT.to_string(),
+    scratch.path().to_path_buf(),
+    AgentBaseEnvironment { values: values.clone() },
+    SessionCgroupConfig::disabled(),
+    Arc::new(RuntimeHooks::new()),
+  );
+  request.session_id = Some(SESSION_ID.to_string());
+  request.environment_overlay = values;
+  let Ok(outcome) = tokio::time::timeout(Duration::from_secs(10), runner.run(request)).await else {
+    let _ = runner.terminate().await;
+    panic!("the round did not start within 10 seconds");
+  };
+  let outcome = outcome.unwrap();
+  assert_eq!(
+    outcome.exit_code,
+    Some(0),
+    "the launch ended without its round:\n{}",
+    outcome.stderr_text
+  );
+  assert!(world.claude_ran(), "the fake claude did not run:\n{}", outcome.stderr_text);
 }
 
 /// The commit's direction list names the direction, so the launch ships the switch off and the round's environment

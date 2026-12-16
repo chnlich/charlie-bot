@@ -158,7 +158,7 @@ pub fn session_cgroup_step(
     let cfg = features.config.get()?;
     let stop = features.services.startup_stop.clone();
     run_session_cgroup_startup_inner(
-      &charliebot_core::cgroup::system_cgroup_base_dir(),
+      &charliebot_core::cgroup::session_cgroup_base_dir(),
       &cfg.sessions_dir(),
       &cfg.server,
       Some(&stop),

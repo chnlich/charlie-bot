@@ -867,6 +867,11 @@ impl RuntimeHooks {
     self.pre_recovery_steps.insert(name, step)
   }
 
+  /// The names of the registered pre-recovery steps, in registration order.
+  pub fn pre_recovery_step_names(&self) -> Vec<&'static str> {
+    self.pre_recovery_steps.pairs().map(|(name, _)| name).collect()
+  }
+
   /// The registration of a recovery step. Steps run in registration order, each in its own task.
   pub fn recovery_step(&mut self, name: &'static str, step: StepFn) -> Result<(), HookError> {
     self.recovery_steps.insert(name, step)

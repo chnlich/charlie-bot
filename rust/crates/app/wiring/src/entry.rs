@@ -173,4 +173,13 @@ mod tests {
       "{hook}"
     );
   }
+
+  /// The server's start removes the empty session cgroups of ended sessions before recovery, so the wired registrations
+  /// must carry the `session_cgroups` pre-recovery step.
+  #[test]
+  fn the_wired_server_registers_the_session_cgroup_sweep_before_recovery() {
+    let wired = register_all().expect("the listed packages register");
+    let steps = wired.hooks.pre_recovery_step_names();
+    assert!(steps.contains(&"session_cgroups"), "pre-recovery steps: {steps:?}");
+  }
 }

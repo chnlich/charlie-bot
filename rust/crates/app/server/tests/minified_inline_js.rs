@@ -1,10 +1,11 @@
 //! The minified inline script check. The server runs twice on one mock home, once with USE_MINIFIED_INLINE_JS unset and
 //! once with 0, and headless Chrome loads the chat, events, diff and token-usage pages on each. A pair must log
 //! the same error classes and page errors, and show the same DOM and text once the clocks, the spinners' animation
-//! delays and the inline script bodies are left out. The scripts with a `src` load the same sources as a set: the
-//! page's loader appends them in the order their fetches finish, so their order in the DOM is not the switch's. Each
-//! page's inline scripts must also differ between the two servers, which shows that the switch changed what the server
-//! served.
+//! delays and the inline script bodies are left out. A class attribute counts as its set of names, and the empty style
+//! attribute of #messages counts as none (support/dom.rs), since a toast that a load shows and hides leaves that one.
+//! The scripts with a `src` load the same sources as a set: the page's loader appends them in the order their fetches
+//! finish, so their order in the DOM is not the switch's. Each page's inline scripts must also differ between the two
+//! servers, which shows that the switch changed what the server served.
 //!
 //! Chrome is driven through the pipe transport of `support::chrome`. The test is `#[ignore = "integration"]`, so the
 //! rust-integration job runs it with CHARLIEBOT_TEST_CHROME_BIN set to the Chrome CI finds. It panics when that variable
@@ -24,6 +25,7 @@ use serde_json::Value;
 mod support;
 use support::Server;
 use support::chrome::{Browser, chrome_binary};
+use support::dom::comparable_dom;
 
 const ACCESS_KEY: &str = "minified-inline-js-check-key";
 /// The sessions of each server's home. The check reads the first one in directory order.
@@ -178,7 +180,7 @@ impl PageView {
       }
     }
     let dom = ANIMATION_DELAY.replace_all(state["dom"].as_str().expect("the DOM is a string"), "");
-    let dom = without_clocks(&dom);
+    let dom = comparable_dom(&without_clocks(&dom));
     let text = without_clocks(state["text"].as_str().unwrap_or_default());
     Self {
       error_classes,
@@ -270,6 +272,40 @@ fn the_minified_inline_scripts_render_each_page_as_the_source_scripts_do() {
     );
     assert_page_shows_its_content(name, &on_view, &session);
   }
+}
+
+/// A class attribute compares as its set of names, so a notice that moved `hidden` to the end of the attribute still
+/// leaves the page equal to the one that never showed the notice. A changed, added or removed name still differs.
+#[test]
+fn a_class_attribute_compares_as_its_set_of_names() {
+  let shown_then_hidden = r#"<p id="catch-up-line" class="px-4 py-2 flex hidden">Catching up</p>"#;
+  let never_shown = r#"<p id="catch-up-line" class="hidden px-4 py-2 flex">Catching up</p>"#;
+  assert_eq!(comparable_dom(shown_then_hidden), comparable_dom(never_shown));
+  for changed in [
+    r#"<p id="catch-up-line" class="px-4 py-2 flex">Catching up</p>"#,
+    r#"<p id="catch-up-line" class="px-4 py-2 flex hidden shown">Catching up</p>"#,
+    r#"<p id="catch-up-line" class="px-4 py-2 flex shown">Catching up</p>"#,
+  ] {
+    assert_ne!(comparable_dom(shown_then_hidden), comparable_dom(changed), "{changed}");
+  }
+}
+
+/// An empty class attribute names nothing, so it compares as none. showToast leaves an empty style on #messages when it
+/// restores the padding it set, and that one compares as none too. An empty style on any other element, and a style that
+/// still sets a value, differ.
+#[test]
+fn an_empty_class_or_messages_style_compares_as_none() {
+  assert_eq!(comparable_dom(r#"<div class="">x</div>"#), comparable_dom("<div>x</div>"));
+  assert_eq!(comparable_dom(r#"<div id="messages" style="">x</div>"#), comparable_dom(r#"<div id="messages">x</div>"#));
+  assert_ne!(comparable_dom(r#"<div style="">x</div>"#), comparable_dom("<div>x</div>"));
+  assert_ne!(comparable_dom(r#"<div style="padding-bottom: 80px">x</div>"#), comparable_dom("<div>x</div>"));
+}
+
+/// Every other attribute and all text compare exactly, so the comparison still catches a real difference.
+#[test]
+fn other_attributes_and_text_compare_exactly() {
+  assert_ne!(comparable_dom(r#"<div data-n="1">x</div>"#), comparable_dom(r#"<div data-n="2">x</div>"#));
+  assert_ne!(comparable_dom("<p>one</p>"), comparable_dom("<p>two</p>"));
 }
 
 /// Each page shows its own content, so a pair that matches because both pages failed to load does not pass.

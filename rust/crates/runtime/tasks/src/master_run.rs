@@ -32,6 +32,7 @@ use time::OffsetDateTime;
 use crate::backend_retry;
 use crate::backend_retry::TurnAttemptRetry;
 use crate::completion::RUN_NOT_RERUN_CLOSING;
+use crate::launch_stop::is_stopped_stdin_write;
 use crate::master_state::{ContextStateFn, RunTracking, SessionCallbacks, WorkItem};
 use crate::midturn_delivery::FreshTranslate;
 use crate::refused_turn;
@@ -994,7 +995,11 @@ pub(crate) async fn run_cc(
       error_msg = Some(refusal.to_string());
       failure = Some(refusal.failure);
       refusal_resets_at = refusal.resets_at.map(UtcDateTime::into_inner);
-    } else if is_launch_stopped(&error) {
+    } else if is_launch_stopped(&error)
+      || is_stopped_stdin_write(&error, || {
+        process.item.callbacks.features.store.run_stop_requested(&session_id, &process.item.task_run.run_id)
+      })?
+    {
       tracing::info!(target: "charliebot_tasks", session = %session_id, error = %error, "master_cc_launch_stopped");
     } else {
       tracing::error!(target: "charliebot_tasks", session = %session_id, error = %error, "master_cc_crashed");

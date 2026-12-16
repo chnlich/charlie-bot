@@ -1223,6 +1223,11 @@ impl Store {
     Ok(run)
   }
 
+  /// Whether the session's run carries a durable stop request, whatever its process state.
+  pub fn run_stop_requested(&self, session_id: &str, run_id: &str) -> StoreResult<bool> {
+    Ok(self.node_state(session_id)?.runs.stop_requested(run_id, None))
+  }
+
   /// Append one durable stop request before checking or signalling the process.
   pub async fn request_stop(&self, session_id: &str, run_id: &str, reason: &str) -> StoreResult<StopRequest> {
     let run;

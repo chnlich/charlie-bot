@@ -8,7 +8,8 @@ use charliebot_core::event_types;
 use serde_json::{Value, json};
 
 use crate::log::{
-  BODY, CREATED_AT, DRAFT_ID, ERROR, OUTCOME, PLATFORM, REPLACES, SENDER, SENT_AT, SHA256, TARGET, TARGET_LABEL, URL,
+  BODY, CREATED_AT, DRAFT_ID, ERROR, OUTCOME, PLATFORM, REPLACES, SENDER, SENT_AT, SHA256, TARGET,
+  TARGET_LABEL, URL,
 };
 
 /// The card of one `draft_registered` event.

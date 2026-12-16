@@ -9,7 +9,8 @@ use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
-static LOCKS: LazyLock<Mutex<HashMap<String, Weak<AsyncMutex<()>>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static LOCKS: LazyLock<Mutex<HashMap<String, Weak<AsyncMutex<()>>>>> =
+  LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// The lock guard of one draft, awaited while another request holds it.
 pub async fn acquire(session_id: &str, draft_id: &str) -> OwnedMutexGuard<()> {
@@ -38,7 +39,8 @@ mod tests {
   #[tokio::test]
   async fn one_draft_lock_serializes_two_holders_and_another_draft_does_not_wait() {
     let first = acquire("session-lock", "draft-lock").await;
-    let other = tokio::time::timeout(Duration::from_secs(1), acquire("session-lock", "other-draft")).await;
+    let other =
+      tokio::time::timeout(Duration::from_secs(1), acquire("session-lock", "other-draft")).await;
     assert!(other.is_ok(), "a different draft takes its own lock without waiting");
     drop(other.unwrap());
 
@@ -46,7 +48,8 @@ mod tests {
     tokio::time::sleep(Duration::from_millis(20)).await;
     assert!(!waiting.is_finished(), "the second holder of one draft waits");
     drop(first);
-    let second = tokio::time::timeout(Duration::from_secs(1), waiting).await.expect("the lock releases");
+    let second =
+      tokio::time::timeout(Duration::from_secs(1), waiting).await.expect("the lock releases");
     drop(second.unwrap());
   }
 }

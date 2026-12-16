@@ -103,7 +103,12 @@ async fn register(State(features): State<Arc<FeatureContext>>, request: Request<
   let requested_target = Value::Object(model.target);
   match features.store.get_session(&session_id).await {
     Ok(Some(_)) => {}
-    Ok(None) => return responses::http_exception_with_detail(StatusCode::NOT_FOUND, SESSION_NOT_FOUND_DETAIL),
+    Ok(None) => {
+      return responses::http_exception_with_detail(
+        StatusCode::NOT_FOUND,
+        SESSION_NOT_FOUND_DETAIL,
+      );
+    }
     Err(error) => return internal(error.to_string()),
   }
   let platform = match platform(&features, &platform_name) {
@@ -112,10 +117,15 @@ async fn register(State(features): State<Arc<FeatureContext>>, request: Request<
   };
   let target = match platform.validate_target(&requested_target) {
     Ok(target) => target,
-    Err(detail) => return responses::http_exception_with_detail(StatusCode::UNPROCESSABLE_ENTITY, &detail),
+    Err(detail) => {
+      return responses::http_exception_with_detail(StatusCode::UNPROCESSABLE_ENTITY, &detail);
+    }
   };
   if text.trim().is_empty() {
-    return responses::http_exception_with_detail(StatusCode::UNPROCESSABLE_ENTITY, "draft body is empty");
+    return responses::http_exception_with_detail(
+      StatusCode::UNPROCESSABLE_ENTITY,
+      "draft body is empty",
+    );
   }
   let target_label = platform.target_label(&target);
   let sha256 = sha256_hex(&text);
@@ -152,7 +162,12 @@ async fn send(
   let (parts, _stream) = request.into_parts();
   match features.store.get_session(&session_id).await {
     Ok(Some(_)) => {}
-    Ok(None) => return responses::http_exception_with_detail(StatusCode::NOT_FOUND, SESSION_NOT_FOUND_DETAIL),
+    Ok(None) => {
+      return responses::http_exception_with_detail(
+        StatusCode::NOT_FOUND,
+        SESSION_NOT_FOUND_DETAIL,
+      );
+    }
     Err(error) => return internal(error.to_string()),
   }
   let caller = match caller::resolve_caller(&parts.headers, &features) {
@@ -196,10 +211,15 @@ async fn send(
     Err(response) => return *response,
   };
   match platform.send(&draft.target, &draft.body).await {
-    Ok(sent) => match record_sent(&features, &dispatch, &session_id, &draft, &sent, &caller).await {
-      Ok(()) => responses::json(StatusCode::OK, &json!({(log::SENDER): sent.sender, (log::URL): sent.url})),
-      Err(response) => *response,
-    },
+    Ok(sent) => {
+      match record_sent(&features, &dispatch, &session_id, &draft, &sent, &caller).await {
+        Ok(()) => responses::json(
+          StatusCode::OK,
+          &json!({(log::SENDER): sent.sender, (log::URL): sent.url}),
+        ),
+        Err(response) => *response,
+      }
+    }
     Err(failure) => {
       if let Err(error) = record_failed(&features, &session_id, &draft_id, &failure).await {
         return internal(error.to_string());
@@ -262,7 +282,10 @@ async fn record_failed(
   Ok(())
 }
 
-fn platform(features: &FeatureContext, name: &str) -> Result<Arc<dyn DraftPlatform>, Box<Response>> {
+fn platform(
+  features: &FeatureContext,
+  name: &str,
+) -> Result<Arc<dyn DraftPlatform>, Box<Response>> {
   let Some(factory) = features.hooks.draft_platform_factory(name) else {
     return Err(Box::new(responses::http_exception_with_detail(
       StatusCode::UNPROCESSABLE_ENTITY,
@@ -270,7 +293,8 @@ fn platform(features: &FeatureContext, name: &str) -> Result<Arc<dyn DraftPlatfo
     )));
   };
   let context = DraftContext::new(Arc::clone(&features.config), Arc::clone(&features.credentials));
-  factory(&context).map_err(|error| Box::new(internal(format!("building the {name} draft platform: {error:#}"))))
+  factory(&context)
+    .map_err(|error| Box::new(internal(format!("building the {name} draft platform: {error:#}"))))
 }
 
 fn actor(caller: &CallerIdentity) -> &'static str {
@@ -300,7 +324,12 @@ mod tests {
     routes(&tasks.features, &tasks.dispatch)
   }
 
-  fn register_request(session_id: &str, target: Value, body: &str, replaces: Option<&str>) -> HttpRequest<Body> {
+  fn register_request(
+    session_id: &str,
+    target: Value,
+    body: &str,
+    replaces: Option<&str>,
+  ) -> HttpRequest<Body> {
     let payload = json!({
       "session_id": session_id,
       "platform": "synthetic",
@@ -316,9 +345,14 @@ mod tests {
       .unwrap()
   }
 
-  fn send_request(session_id: &str, draft_id: &str, authorization: Option<&str>) -> HttpRequest<Body> {
-    let mut builder =
-      HttpRequest::builder().method("POST").uri(format!("/api/sessions/{session_id}/drafts/{draft_id}/send"));
+  fn send_request(
+    session_id: &str,
+    draft_id: &str,
+    authorization: Option<&str>,
+  ) -> HttpRequest<Body> {
+    let mut builder = HttpRequest::builder()
+      .method("POST")
+      .uri(format!("/api/sessions/{session_id}/drafts/{draft_id}/send"));
     if let Some(authorization) = authorization {
       builder = builder.header(header::AUTHORIZATION, authorization);
     }
@@ -332,7 +366,13 @@ mod tests {
   }
 
   fn events(features: &FeatureContext, session_id: &str) -> Vec<Value> {
-    features.store.load_chat_events_sync(session_id).unwrap().iter().map(|event| event.to_value()).collect()
+    features
+      .store
+      .load_chat_events_sync(session_id)
+      .unwrap()
+      .iter()
+      .map(|event| event.to_value())
+      .collect()
   }
 
   #[test]
@@ -352,15 +392,20 @@ mod tests {
     let session = test_support::create_session(&features, "draft-register").await;
     let body = "first line\nsecond line\n";
 
-    let (status, value) =
-      answer(service(&tasks).oneshot(register_request(&session, json!({"channel": "C1"}), body, None)).await.unwrap())
-        .await;
+    let (status, value) = answer(
+      service(&tasks)
+        .oneshot(register_request(&session, json!({"channel": "C1"}), body, None))
+        .await
+        .unwrap(),
+    )
+    .await;
 
     assert_eq!(status, StatusCode::OK);
     let draft_id = value["draft_id"].as_str().unwrap();
     assert_eq!(value["card"], format!("/?session={session}#draft-{draft_id}"));
     let stored = events(&features, &session);
-    let registered = stored.iter().find(|event| event["type"] == event_types::DRAFT_REGISTERED).unwrap();
+    let registered =
+      stored.iter().find(|event| event["type"] == event_types::DRAFT_REGISTERED).unwrap();
     assert_eq!(registered["draft_id"], draft_id);
     assert_eq!(registered["platform"], "synthetic");
     assert_eq!(registered["target"], json!({"channel": "C1"}));
@@ -376,13 +421,21 @@ mod tests {
     let (_home, features, tasks) = test_support::home(SyntheticPlatform::scripted(Vec::new()));
     let session = test_support::create_session(&features, "draft-bad-target").await;
 
-    let (status, value) =
-      answer(service(&tasks).oneshot(register_request(&session, json!({"channel": ""}), "body", None)).await.unwrap())
-        .await;
+    let (status, value) = answer(
+      service(&tasks)
+        .oneshot(register_request(&session, json!({"channel": ""}), "body", None))
+        .await
+        .unwrap(),
+    )
+    .await;
 
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(value["detail"], "target.channel must be a non-empty string");
-    assert!(events(&features, &session).iter().all(|event| event["type"] != event_types::DRAFT_REGISTERED));
+    assert!(
+      events(&features, &session)
+        .iter()
+        .all(|event| event["type"] != event_types::DRAFT_REGISTERED)
+    );
   }
 
   #[tokio::test]
@@ -391,13 +444,20 @@ mod tests {
     let session = test_support::create_session(&features, "draft-empty-body").await;
 
     let (status, value) = answer(
-      service(&tasks).oneshot(register_request(&session, json!({"channel": "C1"}), "  \n", None)).await.unwrap(),
+      service(&tasks)
+        .oneshot(register_request(&session, json!({"channel": "C1"}), "  \n", None))
+        .await
+        .unwrap(),
     )
     .await;
 
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(value["detail"], "draft body is empty");
-    assert!(events(&features, &session).iter().all(|event| event["type"] != event_types::DRAFT_REGISTERED));
+    assert!(
+      events(&features, &session)
+        .iter()
+        .all(|event| event["type"] != event_types::DRAFT_REGISTERED)
+    );
   }
 
   /// Writes one taste row to the home's store: the row the gloss check reads for its decided date.
@@ -417,7 +477,8 @@ mod tests {
       "supersedes": null,
     });
     std::fs::create_dir_all(home.join("taste")).expect("the taste directory is created");
-    std::fs::write(home.join("taste/rows.jsonl"), format!("{row}\n")).expect("the taste store writes");
+    std::fs::write(home.join("taste/rows.jsonl"), format!("{row}\n"))
+      .expect("the taste store writes");
   }
 
   #[tokio::test]
@@ -436,7 +497,11 @@ mod tests {
 
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(value["detail"].as_str().unwrap().contains("shorthand-glossed: T634"), "{value}");
-    assert!(events(&features, &session).iter().all(|event| event["type"] != event_types::DRAFT_REGISTERED));
+    assert!(
+      events(&features, &session)
+        .iter()
+        .all(|event| event["type"] != event_types::DRAFT_REGISTERED)
+    );
   }
 
   #[tokio::test]
@@ -447,7 +512,12 @@ mod tests {
 
     let (status, _value) = answer(
       service(&tasks)
-        .oneshot(register_request(&session, json!({"channel": "C1"}), "按 T634（10-05：保留你的原文）\n", None))
+        .oneshot(register_request(
+          &session,
+          json!({"channel": "C1"}),
+          "按 T634（10-05：保留你的原文）\n",
+          None,
+        ))
         .await
         .unwrap(),
     )
@@ -457,9 +527,13 @@ mod tests {
   }
 
   async fn registered_draft(tasks: &TaskRuntime, session: &str, body: &str) -> String {
-    let (status, value) =
-      answer(service(tasks).oneshot(register_request(session, json!({"channel": "C1"}), body, None)).await.unwrap())
-        .await;
+    let (status, value) = answer(
+      service(tasks)
+        .oneshot(register_request(session, json!({"channel": "C1"}), body, None))
+        .await
+        .unwrap(),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     value["draft_id"].as_str().unwrap().to_string()
   }
@@ -472,10 +546,14 @@ mod tests {
     let body = "line one\nline two\n";
     let draft_id = registered_draft(&tasks, &session, body).await;
 
-    let (status, value) = answer(service(&tasks).oneshot(send_request(&session, &draft_id, None)).await.unwrap()).await;
+    let (status, value) =
+      answer(service(&tasks).oneshot(send_request(&session, &draft_id, None)).await.unwrap()).await;
 
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(value, json!({"sender": "U0SYNTHETIC", "url": "https://chat.example/archives/C1/p1"}));
+    assert_eq!(
+      value,
+      json!({"sender": "U0SYNTHETIC", "url": "https://chat.example/archives/C1/p1"})
+    );
     let calls = platform.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].body, body, "the platform receives the registered body byte for byte");
@@ -497,7 +575,8 @@ mod tests {
     let recorder = test_support::install_wake_recorder(&tasks);
     let draft_id = registered_draft(&tasks, &session, "the body").await;
 
-    let (status, _) = answer(service(&tasks).oneshot(send_request(&session, &draft_id, None)).await.unwrap()).await;
+    let (status, _) =
+      answer(service(&tasks).oneshot(send_request(&session, &draft_id, None)).await.unwrap()).await;
 
     assert_eq!(status, StatusCode::OK);
     let launches = recorder.launches();
@@ -538,14 +617,22 @@ mod tests {
       claimed_at: None,
     };
     let guard = features.store.control_lock().await;
-    features.store.register_run_locked(&guard, session, record, Some("synthetic task")).await.unwrap();
+    features
+      .store
+      .register_run_locked(&guard, session, record, Some("synthetic task"))
+      .await
+      .unwrap();
     drop(guard);
     features.store.record_launch(session, run, 424242, "12345").await.unwrap();
   }
 
   async fn agent_authorization(features: &Arc<FeatureContext>, session: &str, run: &str) -> String {
     launch_run(features, session, run).await;
-    let claims = RunTokenClaims { session_id: session.to_string(), run_id: run.to_string(), agent: "worker".into() };
+    let claims = RunTokenClaims {
+      session_id: session.to_string(),
+      run_id: run.to_string(),
+      agent: "worker".into(),
+    };
     format!("Bearer {}", run_token::sign_run_token(&claims, ACCESS_KEY).unwrap())
   }
 
@@ -559,8 +646,13 @@ mod tests {
     let body = format!("{AI_AUTO_REPLY_PREFIX} Hello");
     let draft_id = registered_draft(&tasks, &session, &body).await;
 
-    let (status, value) =
-      answer(service(&tasks).oneshot(send_request(&session, &draft_id, Some(&authorization))).await.unwrap()).await;
+    let (status, value) = answer(
+      service(&tasks)
+        .oneshot(send_request(&session, &draft_id, Some(&authorization)))
+        .await
+        .unwrap(),
+    )
+    .await;
 
     assert_eq!(status, StatusCode::OK);
     assert_eq!(value["url"], "https://chat.example/archives/C1/p1");
@@ -574,8 +666,13 @@ mod tests {
     assert_eq!(sent["draft_id"], draft_id);
     assert!(recorder.launches().is_empty(), "the agent command reads its own send outcome");
 
-    let (status, _) =
-      answer(service(&tasks).oneshot(send_request(&session, &draft_id, Some(&authorization))).await.unwrap()).await;
+    let (status, _) = answer(
+      service(&tasks)
+        .oneshot(send_request(&session, &draft_id, Some(&authorization)))
+        .await
+        .unwrap(),
+    )
+    .await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(platform.calls().len(), 1);
   }
@@ -591,8 +688,13 @@ mod tests {
 
     for body in bodies {
       let draft_id = registered_draft(&tasks, &session, body).await;
-      let (status, value) =
-        answer(service(&tasks).oneshot(send_request(&session, &draft_id, Some(&authorization))).await.unwrap()).await;
+      let (status, value) = answer(
+        service(&tasks)
+          .oneshot(send_request(&session, &draft_id, Some(&authorization)))
+          .await
+          .unwrap(),
+      )
+      .await;
 
       assert_eq!(status, StatusCode::FORBIDDEN);
       assert_eq!(
@@ -600,16 +702,16 @@ mod tests {
         format!("an agent may send only a draft whose body starts with {AI_AUTO_REPLY_PREFIX}")
       );
       assert!(platform.calls().is_empty(), "an agent refusal does not reach the platform");
-      assert!(
-        !events(&features, &session)
-          .iter()
-          .any(|event| { event["type"] == event_types::DRAFT_SENT && event["draft_id"] == draft_id })
-      );
+      assert!(!events(&features, &session).iter().any(|event| {
+        event["type"] == event_types::DRAFT_SENT && event["draft_id"] == draft_id
+      }));
       draft_ids.push(draft_id);
     }
 
     for draft_id in draft_ids {
-      let (status, _) = answer(service(&tasks).oneshot(send_request(&session, &draft_id, None)).await.unwrap()).await;
+      let (status, _) =
+        answer(service(&tasks).oneshot(send_request(&session, &draft_id, None)).await.unwrap())
+          .await;
       assert_eq!(status, StatusCode::OK);
     }
     assert_eq!(platform.calls().len(), 3);
@@ -621,22 +723,30 @@ mod tests {
     let (_home, features, tasks) = test_support::home(Arc::clone(&platform));
     let session = test_support::create_session(&features, "draft-conflicts").await;
     let sent_id = registered_draft(&tasks, &session, "the body").await;
-    let (status, _) = answer(service(&tasks).oneshot(send_request(&session, &sent_id, None)).await.unwrap()).await;
+    let (status, _) =
+      answer(service(&tasks).oneshot(send_request(&session, &sent_id, None)).await.unwrap()).await;
     assert_eq!(status, StatusCode::OK);
 
-    let (status, value) = answer(service(&tasks).oneshot(send_request(&session, &sent_id, None)).await.unwrap()).await;
+    let (status, value) =
+      answer(service(&tasks).oneshot(send_request(&session, &sent_id, None)).await.unwrap()).await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(value["detail"], format!("draft {sent_id} was already sent"));
     assert_eq!(platform.calls().len(), 1);
 
     let replaced_id = registered_draft(&tasks, &session, "the replacement").await;
-    let request = register_request(&session, json!({"channel": "C1"}), "a newer replacement", Some(&replaced_id));
+    let request = register_request(
+      &session,
+      json!({"channel": "C1"}),
+      "a newer replacement",
+      Some(&replaced_id),
+    );
     let (status, _) = answer(service(&tasks).oneshot(request).await.unwrap()).await;
     assert_eq!(status, StatusCode::OK);
     assert!(events(&features, &session).iter().any(|event| event["replaces"] == replaced_id));
 
     let (status, value) =
-      answer(service(&tasks).oneshot(send_request(&session, &replaced_id, None)).await.unwrap()).await;
+      answer(service(&tasks).oneshot(send_request(&session, &replaced_id, None)).await.unwrap())
+        .await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(value["detail"], format!("draft {replaced_id} was replaced by a later draft"));
     assert_eq!(platform.calls().len(), 1);
@@ -654,7 +764,8 @@ mod tests {
       let session = session.clone();
       let draft_id = draft_id.clone();
       tokio::spawn(async move {
-        answer(service(&tasks).oneshot(send_request(&session, &draft_id, None)).await.unwrap()).await
+        answer(service(&tasks).oneshot(send_request(&session, &draft_id, None)).await.unwrap())
+          .await
       })
     };
     let second = {
@@ -662,13 +773,22 @@ mod tests {
       let session = session.clone();
       let draft_id = draft_id.clone();
       tokio::spawn(async move {
-        answer(service(&tasks).oneshot(send_request(&session, &draft_id, None)).await.unwrap()).await
+        answer(service(&tasks).oneshot(send_request(&session, &draft_id, None)).await.unwrap())
+          .await
       })
     };
     let statuses: Vec<StatusCode> = vec![first.await.unwrap().0, second.await.unwrap().0];
 
-    assert_eq!(statuses.iter().filter(|status| **status == StatusCode::OK).count(), 1, "{statuses:?}");
-    assert_eq!(statuses.iter().filter(|status| **status == StatusCode::CONFLICT).count(), 1, "{statuses:?}");
+    assert_eq!(
+      statuses.iter().filter(|status| **status == StatusCode::OK).count(),
+      1,
+      "{statuses:?}"
+    );
+    assert_eq!(
+      statuses.iter().filter(|status| **status == StatusCode::CONFLICT).count(),
+      1,
+      "{statuses:?}"
+    );
     assert_eq!(platform.calls().len(), 1);
   }
 
@@ -679,7 +799,8 @@ mod tests {
     let session = test_support::create_session(&features, "draft-rejected").await;
     let draft_id = registered_draft(&tasks, &session, "the body").await;
 
-    let (status, value) = answer(service(&tasks).oneshot(send_request(&session, &draft_id, None)).await.unwrap()).await;
+    let (status, value) =
+      answer(service(&tasks).oneshot(send_request(&session, &draft_id, None)).await.unwrap()).await;
 
     assert_eq!(status, StatusCode::BAD_GATEWAY);
     assert_eq!(value, json!({"detail": "missing_scope", "outcome": "rejected"}));
@@ -691,30 +812,37 @@ mod tests {
     assert_eq!(failed["draft_id"], draft_id);
     assert_eq!(failed["error"], "missing_scope");
     assert_eq!(failed["outcome"], "rejected");
-    assert!(events(&features, &session).iter().all(|event| event["type"] != event_types::DRAFT_SENT));
+    assert!(
+      events(&features, &session).iter().all(|event| event["type"] != event_types::DRAFT_SENT)
+    );
   }
 
   #[tokio::test]
   async fn an_auto_send_failure_leaves_the_draft_sendable_by_the_operator() {
-    let platform = SyntheticPlatform::scripted(vec![Reply::rejected("missing_scope"), Reply::sent()]);
+    let platform =
+      SyntheticPlatform::scripted(vec![Reply::rejected("missing_scope"), Reply::sent()]);
     let (_home, features, tasks) = test_support::home(Arc::clone(&platform));
     let session = test_support::create_session(&features, "draft-auto-send-failed").await;
     let authorization = agent_authorization(&features, &session, "run-agent").await;
     let body = format!("{AI_AUTO_REPLY_PREFIX} Hello");
     let draft_id = registered_draft(&tasks, &session, &body).await;
 
-    let (status, value) =
-      answer(service(&tasks).oneshot(send_request(&session, &draft_id, Some(&authorization))).await.unwrap()).await;
+    let (status, value) = answer(
+      service(&tasks)
+        .oneshot(send_request(&session, &draft_id, Some(&authorization)))
+        .await
+        .unwrap(),
+    )
+    .await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);
     assert_eq!(value["detail"], "missing_scope");
     assert_eq!(platform.calls().len(), 1);
-    assert!(
-      events(&features, &session)
-        .iter()
-        .any(|event| { event["type"] == event_types::DRAFT_FAILED && event["draft_id"] == draft_id })
-    );
+    assert!(events(&features, &session).iter().any(|event| {
+      event["type"] == event_types::DRAFT_FAILED && event["draft_id"] == draft_id
+    }));
 
-    let (status, _) = answer(service(&tasks).oneshot(send_request(&session, &draft_id, None)).await.unwrap()).await;
+    let (status, _) =
+      answer(service(&tasks).oneshot(send_request(&session, &draft_id, None)).await.unwrap()).await;
 
     assert_eq!(status, StatusCode::OK);
     assert_eq!(platform.calls().len(), 2);
@@ -732,7 +860,8 @@ mod tests {
     let session = test_support::create_session(&features, "draft-unknown").await;
     let draft_id = registered_draft(&tasks, &session, "the body").await;
 
-    let (status, value) = answer(service(&tasks).oneshot(send_request(&session, &draft_id, None)).await.unwrap()).await;
+    let (status, value) =
+      answer(service(&tasks).oneshot(send_request(&session, &draft_id, None)).await.unwrap()).await;
 
     assert_eq!(status, StatusCode::BAD_GATEWAY);
     assert_eq!(value["outcome"], "unknown");
@@ -750,10 +879,13 @@ mod tests {
     let (_home, features, tasks) = test_support::home(platform);
     let session = test_support::create_session(&features, "draft-404").await;
 
-    let (status, _) = answer(service(&tasks).oneshot(send_request(&session, "no-such", None)).await.unwrap()).await;
+    let (status, _) =
+      answer(service(&tasks).oneshot(send_request(&session, "no-such", None)).await.unwrap()).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
-    let (status, _) = answer(service(&tasks).oneshot(send_request("no-such", "no-such", None)).await.unwrap()).await;
+    let (status, _) =
+      answer(service(&tasks).oneshot(send_request("no-such", "no-such", None)).await.unwrap())
+        .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
   }
 }

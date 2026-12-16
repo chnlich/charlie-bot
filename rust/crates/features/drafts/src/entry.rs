@@ -11,6 +11,9 @@ use crate::turn_contribution::DraftsTurnContribution;
 /// `register`: the two draft routes and the three chat renderers.
 pub fn register(registry: &mut RuntimeHooks, tasks: &Late<TaskRuntime>) -> Result<(), HookError> {
   let router_tasks = tasks.clone();
-  registry.router_patterns(move |features| api::routes(features, &router_tasks.get().dispatch), api::ROUTE_PATTERNS)?;
+  registry.router_patterns(
+    move |features| api::routes(features, &router_tasks.get().dispatch),
+    api::ROUTE_PATTERNS,
+  )?;
   registry.turn_contribution("drafts", Arc::new(DraftsTurnContribution))
 }

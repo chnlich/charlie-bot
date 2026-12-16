@@ -11,7 +11,8 @@ use charliebot_services::backend::{
   AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, LaunchArgs, ResumeStyle,
 };
 use charliebot_services::draft::{
-  DraftContext, DraftFailureOutcome, DraftPlatform, DraftPlatformFactory, DraftSendFailure, DraftSent,
+  DraftContext, DraftFailureOutcome, DraftPlatform, DraftPlatformFactory, DraftSendFailure,
+  DraftSent,
 };
 use charliebot_services::{FeatureContext, HookError, Late, RuntimeHooks, test_home};
 use charliebot_session_api::build_handles;
@@ -82,7 +83,12 @@ impl SyntheticPlatform {
   }
 
   fn next_reply(&self) -> Reply {
-    self.replies.lock().expect("the reply queue mutex is not poisoned").pop_front().unwrap_or(Reply::Sent)
+    self
+      .replies
+      .lock()
+      .expect("the reply queue mutex is not poisoned")
+      .pop_front()
+      .unwrap_or(Reply::Sent)
   }
 }
 
@@ -102,7 +108,11 @@ impl DraftPlatform for SyntheticPlatform {
     format!("Channel {}", target.get("channel").and_then(Value::as_str).unwrap_or_default())
   }
 
-  fn send<'a>(&'a self, target: &'a Value, body: &'a str) -> BoxFuture<'a, Result<DraftSent, DraftSendFailure>> {
+  fn send<'a>(
+    &'a self,
+    target: &'a Value,
+    body: &'a str,
+  ) -> BoxFuture<'a, Result<DraftSent, DraftSendFailure>> {
     Box::pin(async move {
       self
         .calls
@@ -126,7 +136,10 @@ impl DraftPlatform for SyntheticPlatform {
 }
 
 fn sent() -> DraftSent {
-  DraftSent { sender: "U0SYNTHETIC".to_string(), url: "https://chat.example/archives/C1/p1".to_string() }
+  DraftSent {
+    sender: "U0SYNTHETIC".to_string(),
+    url: "https://chat.example/archives/C1/p1".to_string(),
+  }
 }
 
 thread_local! {
@@ -134,7 +147,8 @@ thread_local! {
 }
 
 fn register_test_platform(registry: &mut RuntimeHooks) -> Result<(), HookError> {
-  let platform = CURRENT_PLATFORM.with(|slot| slot.borrow().clone()).expect("the fixture installed a platform");
+  let platform =
+    CURRENT_PLATFORM.with(|slot| slot.borrow().clone()).expect("the fixture installed a platform");
   let factory: DraftPlatformFactory =
     Arc::new(move |_context: &DraftContext| Ok(platform.clone() as Arc<dyn DraftPlatform>));
   registry.draft_platform("synthetic", factory)
@@ -174,11 +188,16 @@ fn register_test_backend(registry: &mut RuntimeHooks) -> Result<(), HookError> {
 }
 
 /// A temporary home with the drafts package and the synthetic platform registered.
-pub fn home(platform: Arc<SyntheticPlatform>) -> (tempfile::TempDir, Arc<FeatureContext>, Arc<TaskRuntime>) {
+pub fn home(
+  platform: Arc<SyntheticPlatform>,
+) -> (tempfile::TempDir, Arc<FeatureContext>, Arc<TaskRuntime>) {
   CURRENT_PLATFORM.with(|slot| *slot.borrow_mut() = Some(platform));
   let home = tempfile::tempdir().expect("a temporary home");
-  std::fs::write(home.path().join("credentials.yaml"), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))
-    .expect("the credentials file");
+  std::fs::write(
+    home.path().join("credentials.yaml"),
+    format!("charliebot:\n  access_key: {ACCESS_KEY}\n"),
+  )
+  .expect("the credentials file");
   std::fs::write(
     home.path().join("config.yaml"),
     format!("backends:\n  options:\n    - {{id: {BACKEND_ID}, label: Synthetic, type: synthetic, model: model-a}}\n"),
@@ -189,12 +208,21 @@ pub fn home(platform: Arc<SyntheticPlatform>) -> (tempfile::TempDir, Arc<Feature
   registry
     .install_package("features.drafts", |hooks| crate::register(hooks, &tasks))
     .expect("the drafts package registers");
-  registry.install_package("test.backend", register_test_backend).expect("the test backend registers");
-  registry.install_package("test.platform", register_test_platform).expect("the test platform registers");
-  registry.install_package("features.taste", charliebot_taste::register).expect("the taste package registers");
+  registry
+    .install_package("test.backend", register_test_backend)
+    .expect("the test backend registers");
+  registry
+    .install_package("test.platform", register_test_platform)
+    .expect("the test platform registers");
+  registry
+    .install_package("features.taste", charliebot_taste::register)
+    .expect("the taste package registers");
   CURRENT_PLATFORM.with(|slot| *slot.borrow_mut() = None);
   let features = test_home::features_over(home.path(), Arc::new(registry));
-  let handles = build_handles(Arc::clone(&features), build_pool(home.path(), Arc::clone(&features.hooks), false));
+  let handles = build_handles(
+    Arc::clone(&features),
+    build_pool(home.path(), Arc::clone(&features.hooks), false),
+  );
   tasks.set(Arc::clone(&handles.tasks));
   (home, features, Arc::clone(&handles.tasks))
 }
@@ -252,7 +280,11 @@ impl DispatchExecutor for RecordingExecutor {
       let input_types = pending_inputs
         .iter()
         .map(|event| {
-          event.get("type").and_then(charliebot_store::compact::CompactValue::as_str).unwrap_or_default().to_string()
+          event
+            .get("type")
+            .and_then(charliebot_store::compact::CompactValue::as_str)
+            .unwrap_or_default()
+            .to_string()
         })
         .collect();
       self

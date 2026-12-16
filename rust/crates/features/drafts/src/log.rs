@@ -129,7 +129,8 @@ mod tests {
 
   #[test]
   fn a_sent_draft_is_no_longer_sendable() {
-    let events = [registered("d1", None), event(json!({"type": event_types::DRAFT_SENT, "draft_id": "d1"}))];
+    let events =
+      [registered("d1", None), event(json!({"type": event_types::DRAFT_SENT, "draft_id": "d1"}))];
     assert_eq!(sendability(events.iter(), "d1"), Sendability::AlreadySent);
   }
 

@@ -13,9 +13,10 @@
 # connectivity check has passed, 255 included; a failed copy-back is printed and does not replace a non-zero code, but
 # a login link that stops the copy-back does (86).
 # The build host is chosen by remote_run_select_host (build-hosts.sh): the listed host where the run's tree was used
-# last, when that host answers, else the first listed host that answers; a host can take the build when its free space
-# reaches remote_run.min_free_gib GiB after its build directories are removed (build-dirs.sh). The first listed host is
-# the only one that removes build directories. A host that shows a Tailscale login link is skipped at once.
+# last, when that host answers, else the first listed host that answers. A command with cargo needs room: a host can
+# take the build when its free space reaches remote_run.min_free_gib GiB after its build directories are removed
+# (build-dirs.sh). A command without cargo needs none and gets no room check. The first listed host is the only one
+# that removes build directories. A host that shows a Tailscale login link is skipped at once.
 # Exit 2 is this script's own refusal: an argument, configuration or module check, or a sync check. 86 is the exit
 # when no listed host can take the build and one asked for a Tailscale login, and also when a login link stops the sync,
 # the command or the copy-back after the host was chosen; 87 is the exit when none can take it otherwise.
@@ -34,10 +35,13 @@ usage: $0 <command> [args...]
        $0 --sweep
        $0 -h | --help
 
-Syncs the current tree to a listed build host that can take it, runs <command> there, and copies the results
-back. A host can take the build when its free space reaches remote_run.min_free_gib (default 100) GiB. The first
-listed host removes build directories, least recently used first, to reach that floor; the other hosts only report
-their free space. The host where the run's tree was used last is tried first, then the listed hosts in order.
+Syncs the current tree to a listed build host, runs <command> there, and copies the results back. A command with
+cargo in one of its words needs room: a host can take the build when its free space reaches
+remote_run.min_free_gib (default 100) GiB. The first listed host removes build directories, least recently used
+first, to reach that floor; the other hosts only report their free space. The host where the run's tree was used
+last is tried first, then the listed hosts in order. A command without cargo needs no room: it goes to the host where
+its tree was used last, else to the first listed host that answers, with no room check, even when that host is below
+the floor.
 Before each command the run sweeps every listed build host's trees unless ENABLE_HOURLY_TREE_SWEEP is 1, which
 leaves the sweep to the hourly handler. ENABLE_BUILD_HOST_FAILOVER=0 limits the command to the first listed host, or to
 REMOTE_RUN_BUILD_HOST when that names a listed host.
@@ -46,7 +50,7 @@ than the retention age. Immediate removal keeps a tree with an untracked or unco
 else in its local directory; a gone directory cannot supply a matching copy. The retention age is 3 days unless
 REMOTE_RUN_TREE_RETENTION_DAYS sets it. A tree in use or locked is kept, and an aged tree with uncommitted changes
 is kept. After the sweep, the first listed host removes build directories until it reaches the floor, for --sweep,
---dry-run, and a command that needs room; a command without cargo removes none.
+--dry-run, and a command that needs room; a command without cargo removes none in that step.
 --dry-run reports the trees the sweep would remove and the build directories the first listed host would remove, and
 deletes nothing. --sweep runs the sweep alone and prints how many trees it removed and kept.
 
@@ -162,8 +166,8 @@ base=$(remote_run_base_path)
 
 # The sweep covers every listed build host. --dry-run and --sweep always sweep and then exit. A command's call sweeps
 # only when ENABLE_HOURLY_TREE_SWEEP is 0; then a host that does not answer does not stop the command, and a failed
-# sweep does. A command's call makes room on the hosts only when the command needs room there, so a command without
-# cargo removes no build directories.
+# sweep does. A command's call runs the cleaning pass on the hosts only when the command needs room there, so a command
+# without cargo starts no cleaning pass; its call's sweep still removes trees (see the usage).
 sweep_make_room=1
 if (( dry_run == 0 && sweep_only == 0 )) && ! remote_run_command_needs_room "$@"; then
   sweep_make_room=0

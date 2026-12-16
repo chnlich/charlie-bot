@@ -19,7 +19,9 @@ fn refusing_proxy() -> (String, JoinHandle<String>) {
     BufReader::new(stream.try_clone().expect("clone the connection"))
       .read_line(&mut request_line)
       .expect("read the request line");
-    stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n").expect("answer the request");
+    stream
+      .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+      .expect("answer the request");
     request_line
   });
   (url, handle)
@@ -41,16 +43,21 @@ async fn https_requests_go_through_https_proxy() {
   let (proxy_url, proxy) = refusing_proxy();
   let settings = Settings::from_lookup(|name| (name == "HTTPS_PROXY").then(|| proxy_url.clone()));
   let client = http_client::client(&settings).expect("the client builds");
-  let error = client.get("https://example.test/").send().await.expect_err("the proxy refuses the tunnel");
+  let error =
+    client.get("https://example.test/").send().await.expect_err("the proxy refuses the tunnel");
   assert!(error.is_connect(), "{error}");
-  assert_eq!(proxy.join().expect("the proxy thread finishes"), "CONNECT example.test:443 HTTP/1.1\r\n");
+  assert_eq!(
+    proxy.join().expect("the proxy thread finishes"),
+    "CONNECT example.test:443 HTTP/1.1\r\n"
+  );
 }
 
 #[tokio::test]
 async fn a_redirect_comes_back_unfollowed() {
   // The Location names a port that nothing listens on: a followed redirect fails the send instead of answering.
   let closed = TcpListener::bind("127.0.0.1:0").expect("bind a local port");
-  let location = format!("http://{}/followed", closed.local_addr().expect("the listener has an address"));
+  let location =
+    format!("http://{}/followed", closed.local_addr().expect("the listener has an address"));
   drop(closed);
   let listener = TcpListener::bind("127.0.0.1:0").expect("bind a local port");
   let url = format!("http://{}/start", listener.local_addr().expect("the listener has an address"));
@@ -59,7 +66,10 @@ async fn a_redirect_comes_back_unfollowed() {
     let (mut stream, _) = listener.accept().expect("the client connects");
     let line = request_line(&stream);
     stream
-      .write_all(format!("HTTP/1.1 302 Found\r\nLocation: {answer_location}\r\nContent-Length: 0\r\n\r\n").as_bytes())
+      .write_all(
+        format!("HTTP/1.1 302 Found\r\nLocation: {answer_location}\r\nContent-Length: 0\r\n\r\n")
+          .as_bytes(),
+      )
       .expect("answer the request");
     line
   });
@@ -87,29 +97,39 @@ fn serve_once(response: String) -> (String, JoinHandle<String>) {
 async fn the_reqwest_policy_follows_a_redirect_only_when_asked() {
   // The reqwest policy reads the proxy variables, and the loopback servers are reached only without a proxy.
   for name in ["ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy"] {
-    assert!(std::env::var_os(name).is_none(), "{name} is set: this test connects to loopback without a proxy");
+    assert!(
+      std::env::var_os(name).is_none(),
+      "{name} is set: this test connects to loopback without a proxy"
+    );
   }
-  let (target, target_thread) = serve_once("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_string());
-  let redirect = format!("HTTP/1.1 302 Found\r\nLocation: {target}/target\r\nContent-Length: 0\r\n\r\n");
+  let (target, target_thread) =
+    serve_once("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_string());
+  let redirect =
+    format!("HTTP/1.1 302 Found\r\nLocation: {target}/target\r\nContent-Length: 0\r\n\r\n");
 
   let (start, start_thread) = serve_once(redirect.clone());
-  let following = http_client::client_with(Policy::Reqwest { follow_redirects: true }).expect("the client builds");
-  let response = following.get(format!("{start}/start")).send().await.expect("the redirect is followed");
+  let following = http_client::client_with(Policy::Reqwest { follow_redirects: true })
+    .expect("the client builds");
+  let response =
+    following.get(format!("{start}/start")).send().await.expect("the redirect is followed");
   assert_eq!(response.status(), 200);
   assert_eq!(start_thread.join().expect("the server thread finishes"), "GET /start HTTP/1.1");
   assert_eq!(target_thread.join().expect("the target thread finishes"), "GET /target HTTP/1.1");
 
   // The target has answered and closed its port, so a followed redirect would fail the send.
   let (start, start_thread) = serve_once(redirect);
-  let returning = http_client::client_with(Policy::Reqwest { follow_redirects: false }).expect("the client builds");
-  let response = returning.get(format!("{start}/start")).send().await.expect("the redirect comes back");
+  let returning = http_client::client_with(Policy::Reqwest { follow_redirects: false })
+    .expect("the client builds");
+  let response =
+    returning.get(format!("{start}/start")).send().await.expect("the redirect comes back");
   assert_eq!(response.status(), 302);
   assert_eq!(start_thread.join().expect("the server thread finishes"), "GET /start HTTP/1.1");
 }
 
 #[test]
 fn a_bundle_without_certificates_is_refused() {
-  let settings = Settings::from_lookup(|name| (name == "SSL_CERT_FILE").then(|| "/dev/null".to_string()));
+  let settings =
+    Settings::from_lookup(|name| (name == "SSL_CERT_FILE").then(|| "/dev/null".to_string()));
   let error = http_client::client(&settings).expect_err("an empty bundle leaves no trust root");
   assert!(matches!(error, ClientError::Tls(_)), "{error}");
 }

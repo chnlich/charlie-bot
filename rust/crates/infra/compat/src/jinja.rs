@@ -60,10 +60,16 @@ fn load_template(directories: &[PathBuf], name: &str) -> Result<Option<String>, 
     let path = pieces.iter().fold(directory.clone(), |path, piece| path.join(piece));
     if path.is_file() {
       let bytes = std::fs::read(&path).map_err(|error| {
-        Error::new(ErrorKind::InvalidOperation, format!("reading template {}: {error}", path.display()))
+        Error::new(
+          ErrorKind::InvalidOperation,
+          format!("reading template {}: {error}", path.display()),
+        )
       })?;
       let text = String::from_utf8(bytes).map_err(|error| {
-        Error::new(ErrorKind::InvalidOperation, format!("UnicodeDecodeError: template {}: {error}", path.display()))
+        Error::new(
+          ErrorKind::InvalidOperation,
+          format!("UnicodeDecodeError: template {}: {error}", path.display()),
+        )
       })?;
       return Ok(Some(universal_newlines(&text)));
     }
@@ -106,7 +112,8 @@ fn value_str(value: &Value) -> Result<String, Error> {
 }
 
 fn to_json(value: &Value) -> Result<serde_json::Value, Error> {
-  serde_json::to_value(value).map_err(|error| Error::new(ErrorKind::BadSerialization, error.to_string()))
+  serde_json::to_value(value)
+    .map_err(|error| Error::new(ErrorKind::BadSerialization, error.to_string()))
 }
 
 /// `htmlsafe_json_dumps`'s escaping of the JSON text: `< > & '` as unicode escapes.
@@ -142,7 +149,10 @@ fn html_safe_json(json: String) -> String {
 /// The `tojson` filter: JSON text with `< > & '` escaped as JSON unicode escapes, marked safe.
 fn tojson(value: Value) -> Result<Value, Error> {
   if value.is_undefined() {
-    return Err(Error::new(ErrorKind::BadSerialization, "Object of type Undefined is not JSON serializable"));
+    return Err(Error::new(
+      ErrorKind::BadSerialization,
+      "Object of type Undefined is not JSON serializable",
+    ));
   }
   Ok(Value::from_safe_string(tojson_text(&to_json(&value)?)))
 }
@@ -177,7 +187,10 @@ fn urlencode(value: Value) -> Result<String, Error> {
           _ => Vec::new(),
         };
         let [key, item] = items.as_slice() else {
-          return Err(Error::new(ErrorKind::InvalidOperation, "urlencode takes (key, value) pairs"));
+          return Err(Error::new(
+            ErrorKind::InvalidOperation,
+            "urlencode takes (key, value) pairs",
+          ));
         };
         pairs.push(query_pair(key, item)?);
       }
@@ -216,7 +229,9 @@ fn percent_format(template: Value, argument: Value) -> Result<String, Error> {
     let spec_length = rest.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(rest.len());
     let spec = &rest[..spec_length];
     let Some(conversion) = rest[spec_length..].chars().next() else {
-      return Err(format_error(format!("incomplete format {template:?}: the template ends in a %")));
+      return Err(format_error(format!(
+        "incomplete format {template:?}: the template ends in a %"
+      )));
     };
     rest = &rest[spec_length + conversion.len_utf8()..];
     let Some(value) = pending.take() else {
@@ -226,7 +241,9 @@ fn percent_format(template: Value, argument: Value) -> Result<String, Error> {
   }
   out.push_str(rest);
   if pending.is_some() {
-    return Err(format_error(format!("not all arguments converted during the formatting of {template:?}")));
+    return Err(format_error(format!(
+      "not all arguments converted during the formatting of {template:?}"
+    )));
   }
   Ok(out)
 }
@@ -249,16 +266,18 @@ fn precision(spec: &str, conversion: char) -> Result<usize, Error> {
     None if spec.is_empty() => Ok(6),
     None => Err(format_error(format!("unsupported format conversion '%{spec}{conversion}'"))),
     Some("") => Ok(0),
-    Some(digits) => {
-      digits.parse().map_err(|_| format_error(format!("unsupported format conversion '%{spec}{conversion}'")))
-    }
+    Some(digits) => digits
+      .parse()
+      .map_err(|_| format_error(format!("unsupported format conversion '%{spec}{conversion}'"))),
   }
 }
 
 /// The argument of a `%f` conversion as a real number: an int or a float, and a bool as 0 or 1.
 fn real(value: &serde_json::Value, conversion: char) -> Result<f64, Error> {
   match value {
-    serde_json::Value::Number(number) => Ok(number.as_f64().expect("a serde_json number reads as f64")),
+    serde_json::Value::Number(number) => {
+      Ok(number.as_f64().expect("a serde_json number reads as f64"))
+    }
     serde_json::Value::Bool(flag) => Ok(f64::from(u8::from(*flag))),
     _ => Err(format_error(format!("%{conversion} format: a real number is required"))),
   }
@@ -320,7 +339,13 @@ mod tests {
     let context = json!({"value": {"b": "</script>&'", "a": [true, null, "\u{b7}"]}});
     assert_eq!(
       render_str("{{ value|tojson }}", context),
-      concat!(r#"{"a": [true, null, ""#, "\\u00b7", r#""], "b": ""#, "\\u003c/script\\u003e\\u0026\\u0027", r#""}"#)
+      concat!(
+        r#"{"a": [true, null, ""#,
+        "\\u00b7",
+        r#""], "b": ""#,
+        "\\u003c/script\\u003e\\u0026\\u0027",
+        r#""}"#
+      )
     );
   }
 
@@ -338,7 +363,11 @@ mod tests {
       "\u{4e2d}<a href=\"x\">&'\u{1f600}\\",
     ];
     for text in inputs {
-      let old = text.replace('<', "\\u003c").replace('>', "\\u003e").replace('&', "\\u0026").replace('\'', "\\u0027");
+      let old = text
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('&', "\\u0026")
+        .replace('\'', "\\u0027");
       assert_eq!(html_safe_json(text.to_string()), old, "{text:?}");
     }
   }
@@ -346,15 +375,24 @@ mod tests {
   #[test]
   fn urlencode_keeps_slashes_for_a_scalar_and_joins_pairs_for_a_mapping() {
     assert_eq!(render_str("{{ v|urlencode }}", json!({"v": "a b/\u{b7}~"})), "a%20b/%C2%B7~");
-    assert_eq!(urlencode(Value::from_serialize(json!([["a", 1], ["b c", "x/y"]]))).unwrap(), "a=1&b+c=x%2Fy");
-    assert_eq!(urlencode(Value::from_serialize(json!({"k": "v w", "n": null}))).unwrap(), "k=v+w&n=None");
+    assert_eq!(
+      urlencode(Value::from_serialize(json!([["a", 1], ["b c", "x/y"]]))).unwrap(),
+      "a=1&b+c=x%2Fy"
+    );
+    assert_eq!(
+      urlencode(Value::from_serialize(json!({"k": "v w", "n": null}))).unwrap(),
+      "k=v+w&n=None"
+    );
     assert_eq!(urlencode(Value::UNDEFINED).unwrap(), "");
   }
 
   #[test]
   fn quote_and_query_quote_match_urllib_quote_for_their_safe_sets() {
     assert_eq!(quote("a:b@c=d&e/f_g.h-i~j", &URLENCODE_QUOTE), "a%3Ab%40c%3Dd%26e/f_g.h-i~j");
-    assert_eq!(quote("[]!$&'()*+,;:%#?=@", &QUERY_QUOTE), "%5B%5D%21%24%26%27%28%29%2A%2B%2C%3B%3A%25%23%3F%3D%40");
+    assert_eq!(
+      quote("[]!$&'()*+,;:%#?=@", &QUERY_QUOTE),
+      "%5B%5D%21%24%26%27%28%29%2A%2B%2C%3B%3A%25%23%3F%3D%40"
+    );
     assert_eq!(query_quote("a b+c/\u{e9}"), "a+b%2Bc%2F%C3%A9");
     assert_eq!(quote("\u{7f}\n", &QUERY_QUOTE), "%7F%0A");
   }
@@ -362,7 +400,10 @@ mod tests {
   #[test]
   fn datetime_isoformat_returns_the_serialized_timestamp() {
     let timestamp = "2026-10-18T12:30:00+00:00";
-    assert_eq!(render_str("{{ timestamp.isoformat() }}", json!({"timestamp": timestamp})), timestamp);
+    assert_eq!(
+      render_str("{{ timestamp.isoformat() }}", json!({"timestamp": timestamp})),
+      timestamp
+    );
   }
 
   #[test]
@@ -398,7 +439,10 @@ mod tests {
     std::fs::write(second.join("other.html"), "other").unwrap();
     std::fs::write(root.path().join("secret.html"), "secret").unwrap();
     let environment = environment(file_system_loader(vec![first, second]));
-    assert_eq!(environment.get_template("page.html").unwrap().render(json!({"v": 1})).unwrap(), "first 1");
+    assert_eq!(
+      environment.get_template("page.html").unwrap().render(json!({"v": 1})).unwrap(),
+      "first 1"
+    );
     assert_eq!(environment.get_template("other.html").unwrap().render(json!({})).unwrap(), "other");
     assert!(environment.get_template("../secret.html").is_err());
   }
@@ -411,8 +455,12 @@ mod tests {
 
   #[test]
   fn format_filter_fails_the_render_on_a_conversion_it_does_not_support() {
-    for (template, named) in [(r#"{{ "%x"|format(10) }}"#, "'%x'"), (r#"{{ "%5.2f"|format(1.5) }}"#, "'%5.2f'")] {
-      let error = environment(|_| Ok(None)).render_str(template, json!({})).expect_err("the conversion is refused");
+    for (template, named) in
+      [(r#"{{ "%x"|format(10) }}"#, "'%x'"), (r#"{{ "%5.2f"|format(1.5) }}"#, "'%5.2f'")]
+    {
+      let error = environment(|_| Ok(None))
+        .render_str(template, json!({}))
+        .expect_err("the conversion is refused");
       assert!(error.to_string().contains(named), "{template}: {error}");
     }
   }
@@ -420,9 +468,13 @@ mod tests {
   #[test]
   fn format_filter_refuses_a_bad_argument_count() {
     let environment = environment(|_| Ok(None));
-    let missing = environment.render_str(r#"{{ "%s %s"|format(1) }}"#, json!({})).expect_err("one argument is short");
+    let missing = environment
+      .render_str(r#"{{ "%s %s"|format(1) }}"#, json!({}))
+      .expect_err("one argument is short");
     assert!(missing.to_string().contains("not enough arguments"), "{missing}");
-    let unused = environment.render_str(r#"{{ "%%"|format(1) }}"#, json!({})).expect_err("the argument is unused");
+    let unused = environment
+      .render_str(r#"{{ "%%"|format(1) }}"#, json!({}))
+      .expect_err("the argument is unused");
     assert!(unused.to_string().contains("not all arguments converted"), "{unused}");
   }
 }

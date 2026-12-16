@@ -23,12 +23,20 @@ const QUERY_QUOTE_SET: &AsciiSet = &quote_set(&[]);
 /// The quoted form of one form/query text component. A space becomes `+`, and every byte outside ASCII letters,
 /// digits and `_.-~` becomes one uppercase `%XX` pair of its UTF-8 form.
 pub fn quote_plus(text: &str) -> String {
-  text.split(' ').map(|part| utf8_percent_encode(part, QUERY_QUOTE_SET).to_string()).collect::<Vec<_>>().join("+")
+  text
+    .split(' ')
+    .map(|part| utf8_percent_encode(part, QUERY_QUOTE_SET).to_string())
+    .collect::<Vec<_>>()
+    .join("+")
 }
 
 /// The wire form of an ordered mapping: `quote_plus` over each key and value, `&`-joined in the mapping's order.
 pub fn encode_pairs(params: &[(String, String)]) -> String {
-  params.iter().map(|(key, value)| format!("{}={}", quote_plus(key), quote_plus(value))).collect::<Vec<_>>().join("&")
+  params
+    .iter()
+    .map(|(key, value)| format!("{}={}", quote_plus(key), quote_plus(value)))
+    .collect::<Vec<_>>()
+    .join("&")
 }
 
 /// The last value of one query key, decoded, or `None` when the query has no such key. A pair without `=` has an
@@ -63,7 +71,8 @@ mod tests {
 
   #[test]
   fn joins_pairs_in_order() {
-    let params = vec![("before".to_string(), "2".to_string()), ("limit".to_string(), "200".to_string())];
+    let params =
+      vec![("before".to_string(), "2".to_string()), ("limit".to_string(), "200".to_string())];
     assert_eq!(encode_pairs(&params), "before=2&limit=200");
   }
 }

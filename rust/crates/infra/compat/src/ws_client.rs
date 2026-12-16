@@ -93,21 +93,32 @@ pub enum Error {
   Tls(String),
   Io(String),
   Protocol(String),
-  ConnectionClosed { received: Option<CloseFrame>, sent: Option<CloseFrame>, received_then_sent: Option<bool> },
+  ConnectionClosed {
+    received: Option<CloseFrame>,
+    sent: Option<CloseFrame>,
+    received_then_sent: Option<bool>,
+  },
 }
 
 impl Display for Error {
   fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
     match self {
       Error::InvalidUri(uri, message) => write!(formatter, "{uri} isn't a valid URI: {message}"),
-      Error::InvalidProxy(proxy, message) => write!(formatter, "{proxy} isn't a valid proxy: {message}"),
-      Error::InvalidProxyMessage(message) => formatter.write_str(message),
-      Error::InvalidProxyStatus(status) => write!(formatter, "proxy rejected connection: HTTP {status}"),
-      Error::InvalidStatus(status) => write!(formatter, "server rejected WebSocket connection: HTTP {status}"),
-      Error::OpenTimeout => formatter.write_str("timed out during opening handshake"),
-      Error::Settings(message) | Error::Tls(message) | Error::Io(message) | Error::Protocol(message) => {
-        formatter.write_str(message)
+      Error::InvalidProxy(proxy, message) => {
+        write!(formatter, "{proxy} isn't a valid proxy: {message}")
       }
+      Error::InvalidProxyMessage(message) => formatter.write_str(message),
+      Error::InvalidProxyStatus(status) => {
+        write!(formatter, "proxy rejected connection: HTTP {status}")
+      }
+      Error::InvalidStatus(status) => {
+        write!(formatter, "server rejected WebSocket connection: HTTP {status}")
+      }
+      Error::OpenTimeout => formatter.write_str("timed out during opening handshake"),
+      Error::Settings(message)
+      | Error::Tls(message)
+      | Error::Io(message)
+      | Error::Protocol(message) => formatter.write_str(message),
       Error::InvalidRequest(message) => formatter.write_str(message),
       Error::ConnectionClosed { received, sent, received_then_sent } => match (received, sent) {
         (None, None) => formatter.write_str("no close frame received or sent"),
@@ -166,7 +177,10 @@ impl Sender {
       Message::Close(frame) => self.close_with(frame).await,
       message => {
         let (response, result) = oneshot::channel();
-        self.commands.send(Command::Send(message, response)).map_err(|_| connection_closed(None, None, None))?;
+        self
+          .commands
+          .send(Command::Send(message, response))
+          .map_err(|_| connection_closed(None, None, None))?;
         result.await.map_err(|_| connection_closed(None, None, None))?
       }
     }
@@ -179,7 +193,10 @@ impl Sender {
 
   async fn close_with(&self, frame: Option<CloseFrame>) -> Result<(), Error> {
     let (response, result) = oneshot::channel();
-    self.commands.send(Command::Close(frame, response)).map_err(|_| connection_closed(None, None, None))?;
+    self
+      .commands
+      .send(Command::Close(frame, response))
+      .map_err(|_| connection_closed(None, None, None))?;
     result.await.map_err(|_| connection_closed(None, None, None))?
   }
 
@@ -247,7 +264,11 @@ impl Scheme {
 /// URLs connect directly. `wss` URLs use `HTTPS_PROXY` unless `NO_PROXY` matches the target host.
 ///
 /// The handshake omits `User-Agent` and offers no `permessage-deflate`.
-pub async fn connect(url: &str, options: &Options, settings: &Settings) -> Result<(Sender, Receiver), Error> {
+pub async fn connect(
+  url: &str,
+  options: &Options,
+  settings: &Settings,
+) -> Result<(Sender, Receiver), Error> {
   connect_with_headers(url, &[], options, settings).await
 }
 
@@ -258,7 +279,8 @@ pub async fn connect_with_headers(
   options: &Options,
   settings: &Settings,
 ) -> Result<(Sender, Receiver), Error> {
-  let target = Url::parse(url).map_err(|error| Error::InvalidUri(url.to_string(), error.to_string()))?;
+  let target =
+    Url::parse(url).map_err(|error| Error::InvalidUri(url.to_string(), error.to_string()))?;
   let scheme = Scheme::from_url(&target, url)?;
   let host = target
     .host_str()
@@ -275,7 +297,8 @@ pub async fn connect_with_headers(
     None
   };
   let request = opening_request(&target, headers).map_err(Error::InvalidRequest)?;
-  let open = connect_opening_handshake(request, host, port, proxy, options.max_size, settings, scheme);
+  let open =
+    connect_opening_handshake(request, host, port, proxy, options.max_size, settings, scheme);
   let (socket, _) = match options.open_timeout {
     Some(open_timeout) => timeout(open_timeout, open).await.map_err(|_| Error::OpenTimeout)??,
     None => open.await?,
@@ -303,14 +326,15 @@ async fn connect_opening_handshake(
   settings: &Settings,
   scheme: Scheme,
 ) -> Result<(WebSocket, Response<Option<Vec<u8>>>), Error> {
-  let tls = if scheme == Scheme::Wss || proxy.as_ref().is_some_and(|proxy| proxy.url.scheme() == "https") {
-    Some(TlsConnector::from(Arc::new(
-      crate::transport::tls_config(settings.cert_file.as_deref())
-        .map_err(|error| Error::Settings(error.to_string()))?,
-    )))
-  } else {
-    None
-  };
+  let tls =
+    if scheme == Scheme::Wss || proxy.as_ref().is_some_and(|proxy| proxy.url.scheme() == "https") {
+      Some(TlsConnector::from(Arc::new(
+        crate::transport::tls_config(settings.cert_file.as_deref())
+          .map_err(|error| Error::Settings(error.to_string()))?,
+      )))
+    } else {
+      None
+    };
   let stream = match proxy {
     Some(proxy) => connect_via_proxy(proxy, &host, port, tls.as_ref(), scheme).await?,
     None => connect_direct(&host, port, scheme, tls.as_ref()).await?,
@@ -325,7 +349,9 @@ async fn connect_direct(
   scheme: Scheme,
   tls: Option<&TlsConnector>,
 ) -> Result<Box<dyn AsyncIo>, Error> {
-  let stream = TcpStream::connect((unbracket(host), port)).await.map_err(|error| Error::Io(error.to_string()))?;
+  let stream = TcpStream::connect((unbracket(host), port))
+    .await
+    .map_err(|error| Error::Io(error.to_string()))?;
   match scheme {
     Scheme::Ws => Ok(Box::new(stream)),
     Scheme::Wss => {
@@ -343,14 +369,17 @@ async fn connect_via_proxy(
   scheme: Scheme,
 ) -> Result<Box<dyn AsyncIo>, Error> {
   let proxy_url = &proxy.url;
-  let proxy_host = proxy_url
-    .host_str()
-    .ok_or_else(|| Error::InvalidProxy(proxy_url.to_string(), "hostname isn't provided".to_string()))?;
+  let proxy_host = proxy_url.host_str().ok_or_else(|| {
+    Error::InvalidProxy(proxy_url.to_string(), "hostname isn't provided".to_string())
+  })?;
   let proxy_port = proxy_url
     .port_or_known_default()
     .ok_or_else(|| Error::InvalidProxy(proxy_url.to_string(), "port isn't provided".to_string()))?;
   if !matches!(proxy_url.scheme(), "http" | "https") {
-    return Err(Error::InvalidProxy(proxy_url.to_string(), format!("scheme {} isn't supported", proxy_url.scheme())));
+    return Err(Error::InvalidProxy(
+      proxy_url.to_string(),
+      format!("scheme {} isn't supported", proxy_url.scheme()),
+    ));
   }
   if !matches!(proxy_url.path(), "" | "/") {
     return Err(Error::InvalidProxy(proxy_url.to_string(), "path is meaningless".to_string()));
@@ -362,12 +391,17 @@ async fn connect_via_proxy(
     return Err(Error::InvalidProxy(proxy_url.to_string(), "fragment is meaningless".to_string()));
   }
   if !proxy_url.username().is_empty() && proxy_url.password().is_none() {
-    return Err(Error::InvalidProxy(proxy_url.to_string(), "username provided without password".to_string()));
+    return Err(Error::InvalidProxy(
+      proxy_url.to_string(),
+      "username provided without password".to_string(),
+    ));
   }
-  let stream =
-    TcpStream::connect((unbracket(proxy_host), proxy_port)).await.map_err(|error| Error::Io(error.to_string()))?;
+  let stream = TcpStream::connect((unbracket(proxy_host), proxy_port))
+    .await
+    .map_err(|error| Error::Io(error.to_string()))?;
   let mut stream: Box<dyn AsyncIo> = if proxy_url.scheme() == "https" {
-    tls_connect(tls.expect("secure proxy URLs have a TLS connector"), proxy_host, Box::new(stream)).await?
+    tls_connect(tls.expect("secure proxy URLs have a TLS connector"), proxy_host, Box::new(stream))
+      .await?
   } else {
     Box::new(stream)
   };
@@ -396,20 +430,21 @@ async fn connect_tunnel(
   stream.flush().await.map_err(|error| Error::Io(error.to_string()))?;
   let mut reader = BufReader::new(stream);
   let mut status_line = String::new();
-  reader
-    .read_line(&mut status_line)
-    .await
-    .map_err(|_| Error::InvalidProxyMessage("did not receive a valid HTTP response from proxy".to_string()))?;
-  let status = parse_http_status(&status_line)
-    .ok_or_else(|| Error::InvalidProxyMessage("did not receive a valid HTTP response from proxy".to_string()))?;
+  reader.read_line(&mut status_line).await.map_err(|_| {
+    Error::InvalidProxyMessage("did not receive a valid HTTP response from proxy".to_string())
+  })?;
+  let status = parse_http_status(&status_line).ok_or_else(|| {
+    Error::InvalidProxyMessage("did not receive a valid HTTP response from proxy".to_string())
+  })?;
   loop {
     let mut line = String::new();
-    reader
-      .read_line(&mut line)
-      .await
-      .map_err(|_| Error::InvalidProxyMessage("did not receive a valid HTTP response from proxy".to_string()))?;
+    reader.read_line(&mut line).await.map_err(|_| {
+      Error::InvalidProxyMessage("did not receive a valid HTTP response from proxy".to_string())
+    })?;
     if line.is_empty() {
-      return Err(Error::InvalidProxyMessage("did not receive a valid HTTP response from proxy".to_string()));
+      return Err(Error::InvalidProxyMessage(
+        "did not receive a valid HTTP response from proxy".to_string(),
+      ));
     }
     if line == "\r\n" || line == "\n" {
       break;
@@ -426,8 +461,10 @@ async fn tls_connect(
   host: &str,
   stream: Box<dyn AsyncIo>,
 ) -> Result<Box<dyn AsyncIo>, Error> {
-  let server_name = ServerName::try_from(unbracket(host).to_string()).map_err(|error| Error::Tls(error.to_string()))?;
-  let stream = connector.connect(server_name, stream).await.map_err(|error| Error::Tls(error.to_string()))?;
+  let server_name = ServerName::try_from(unbracket(host).to_string())
+    .map_err(|error| Error::Tls(error.to_string()))?;
+  let stream =
+    connector.connect(server_name, stream).await.map_err(|error| Error::Tls(error.to_string()))?;
   Ok(Box::new(stream))
 }
 
@@ -456,7 +493,9 @@ fn map_tungstenite_error(error: TungsteniteError) -> Error {
     TungsteniteError::Http(response) => Error::InvalidStatus(response.status().as_u16()),
     TungsteniteError::Tls(error) => Error::Tls(error.to_string()),
     TungsteniteError::Io(error) => Error::Io(error.to_string()),
-    TungsteniteError::ConnectionClosed | TungsteniteError::AlreadyClosed => connection_closed(None, None, None),
+    TungsteniteError::ConnectionClosed | TungsteniteError::AlreadyClosed => {
+      connection_closed(None, None, None)
+    }
     error => Error::Protocol(error.to_string()),
   }
 }
@@ -663,7 +702,9 @@ async fn begin_close(
     if close.received_then_sent.is_none() {
       close.received_then_sent = Some(false);
     }
-    if let Err(error) = socket.send(TungsteniteMessage::Close(Some(to_tungstenite_close(&frame)))).await {
+    if let Err(error) =
+      socket.send(TungsteniteMessage::Close(Some(to_tungstenite_close(&frame)))).await
+    {
       let error = map_tungstenite_error(error);
       let _ = response.send(Err(error));
       return;
@@ -747,21 +788,24 @@ mod tests {
     ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     let ca = ca_params.self_signed(&ca_key).expect("create throwaway CA certificate");
     let leaf_key = KeyPair::generate().expect("create throwaway server key");
-    let mut leaf_params =
-      CertificateParams::new(vec!["localhost".to_string()]).expect("create server certificate parameters");
+    let mut leaf_params = CertificateParams::new(vec!["localhost".to_string()])
+      .expect("create server certificate parameters");
     leaf_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
     let leaf = leaf_params.signed_by(&leaf_key, &ca, &ca_key).expect("sign the server certificate");
     let ca_file = directory.path().join("ca.pem");
     std::fs::write(&ca_file, ca.pem()).expect("write the throwaway CA bundle");
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der()));
-    let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-      .with_safe_default_protocol_versions()
-      .expect("configure TLS protocol versions")
-      .with_no_client_auth()
-      .with_single_cert(vec![leaf.der().clone()], key)
-      .expect("configure the server certificate");
-    let settings =
-      Settings::from_lookup(|name| (name == "SSL_CERT_FILE").then(|| ca_file.to_string_lossy().into_owned()));
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+      rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("configure TLS protocol versions")
+    .with_no_client_auth()
+    .with_single_cert(vec![leaf.der().clone()], key)
+    .expect("configure the server certificate");
+    let settings = Settings::from_lookup(|name| {
+      (name == "SSL_CERT_FILE").then(|| ca_file.to_string_lossy().into_owned())
+    });
     TestTls { acceptor: TlsAcceptor::from(Arc::new(config)), settings, _directory: directory }
   }
 
@@ -786,12 +830,17 @@ mod tests {
     let mut socket = accept_async(stream).await.expect("accept the WebSocket");
     while let Some(message) = socket.next().await {
       match message.expect("read a WebSocket message") {
-        ServerMessage::Text(text) => socket.send(ServerMessage::Text(text)).await.expect("echo the text"),
+        ServerMessage::Text(text) => {
+          socket.send(ServerMessage::Text(text)).await.expect("echo the text")
+        }
         ServerMessage::Close(_) => {
           socket.flush().await.expect("flush the close response");
           return;
         }
-        ServerMessage::Binary(_) | ServerMessage::Ping(_) | ServerMessage::Pong(_) | ServerMessage::Frame(_) => {}
+        ServerMessage::Binary(_)
+        | ServerMessage::Ping(_)
+        | ServerMessage::Pong(_)
+        | ServerMessage::Frame(_) => {}
       }
     }
   }
@@ -809,7 +858,10 @@ mod tests {
       }
     }
     let mut client = reader.into_inner();
-    client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await.expect("accept the tunnel");
+    client
+      .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+      .await
+      .expect("accept the tunnel");
     let mut upstream = TcpStream::connect(target).await.expect("connect the TLS target");
     tokio::io::copy_bidirectional(&mut client, &mut upstream).await.expect("relay the TLS tunnel");
     request_line
@@ -826,7 +878,9 @@ mod tests {
       if line.is_empty() {
         panic!("client closed during the opening request");
       }
-      if let Some(value) = line.strip_prefix("Sec-WebSocket-Key:").or_else(|| line.strip_prefix("sec-websocket-key:")) {
+      if let Some(value) =
+        line.strip_prefix("Sec-WebSocket-Key:").or_else(|| line.strip_prefix("sec-websocket-key:"))
+      {
         key = value.trim().to_string();
       }
       user_agent_present |= line.to_ascii_lowercase().starts_with("user-agent:");
@@ -912,12 +966,15 @@ mod tests {
     let settings = Settings::from_lookup(|name| match name {
       "HTTPS_PROXY" => Some(proxy_url.clone()),
       "NO_PROXY" => Some("bypass.invalid".to_string()),
-      "SSL_CERT_FILE" => tls.settings.cert_file.as_ref().map(|path| path.to_string_lossy().into_owned()),
+      "SSL_CERT_FILE" => {
+        tls.settings.cert_file.as_ref().map(|path| path.to_string_lossy().into_owned())
+      }
       _ => None,
     });
     let url = format!("wss://localhost:{}/socket", target.port());
     let options = options(Some(1024), Duration::from_secs(1), None, None);
-    let (sender, mut receiver) = connect(&url, &options, &settings).await.expect("connect through the proxy");
+    let (sender, mut receiver) =
+      connect(&url, &options, &settings).await.expect("connect through the proxy");
     timeout(Duration::from_secs(2), sender.send(Message::Text("synthetic message".to_string())))
       .await
       .expect("send completes")
@@ -944,10 +1001,15 @@ mod tests {
       .expect("receive the close error")
       .expect_err("close ends the stream");
     assert!(close_error.to_string().contains("1000 (OK)"));
-    let request =
-      timeout(Duration::from_secs(2), proxy).await.expect("proxy task finishes").expect("proxy task succeeds");
+    let request = timeout(Duration::from_secs(2), proxy)
+      .await
+      .expect("proxy task finishes")
+      .expect("proxy task succeeds");
     assert_eq!(request, format!("CONNECT localhost:{} HTTP/1.1\r\n", target.port()));
-    timeout(Duration::from_secs(2), server).await.expect("TLS server finishes").expect("TLS server succeeds");
+    timeout(Duration::from_secs(2), server)
+      .await
+      .expect("TLS server finishes")
+      .expect("TLS server succeeds");
   }
 
   #[tokio::test]
@@ -971,13 +1033,21 @@ mod tests {
         .expect("reject the WebSocket request");
     });
     let url = format!("ws://{address}/socket");
-    let error =
-      match connect(&url, &options(Some(1024), Duration::from_secs(1), None, None), &Settings::default()).await {
-        Err(error) => error,
-        Ok(_) => panic!("HTTP 403 must reject the WebSocket opening handshake"),
-      };
+    let error = match connect(
+      &url,
+      &options(Some(1024), Duration::from_secs(1), None, None),
+      &Settings::default(),
+    )
+    .await
+    {
+      Err(error) => error,
+      Ok(_) => panic!("HTTP 403 must reject the WebSocket opening handshake"),
+    };
     assert_eq!(error.to_string(), "server rejected WebSocket connection: HTTP 403");
-    timeout(Duration::from_secs(2), server).await.expect("rejecting server finishes").expect("server succeeds");
+    timeout(Duration::from_secs(2), server)
+      .await
+      .expect("rejecting server finishes")
+      .expect("server succeeds");
   }
 
   #[tokio::test]
@@ -1002,15 +1072,21 @@ mod tests {
     });
     let proxy_url = format!("http://{address}");
     let settings = Settings::from_lookup(|name| (name == "HTTPS_PROXY").then(|| proxy_url.clone()));
-    let error =
-      match connect("wss://target.invalid/socket", &options(Some(1024), Duration::from_secs(1), None, None), &settings)
-        .await
-      {
-        Err(error) => error,
-        Ok(_) => panic!("HTTP 407 must reject the proxy tunnel"),
-      };
+    let error = match connect(
+      "wss://target.invalid/socket",
+      &options(Some(1024), Duration::from_secs(1), None, None),
+      &settings,
+    )
+    .await
+    {
+      Err(error) => error,
+      Ok(_) => panic!("HTTP 407 must reject the proxy tunnel"),
+    };
     assert_eq!(error.to_string(), "proxy rejected connection: HTTP 407");
-    timeout(Duration::from_secs(2), server).await.expect("rejecting proxy finishes").expect("server succeeds");
+    timeout(Duration::from_secs(2), server)
+      .await
+      .expect("rejecting proxy finishes")
+      .expect("server succeeds");
   }
 
   #[tokio::test]
@@ -1024,7 +1100,9 @@ mod tests {
     let settings = Settings::from_lookup(|name| match name {
       "HTTPS_PROXY" => Some(format!("http://{proxy_address}")),
       "NO_PROXY" => Some("localhost".to_string()),
-      "SSL_CERT_FILE" => tls.settings.cert_file.as_ref().map(|path| path.to_string_lossy().into_owned()),
+      "SSL_CERT_FILE" => {
+        tls.settings.cert_file.as_ref().map(|path| path.to_string_lossy().into_owned())
+      }
       _ => None,
     });
     assert!(
@@ -1036,7 +1114,8 @@ mod tests {
     );
     let url = format!("wss://localhost:{}/socket", target.port());
     let options = options(Some(1024), Duration::from_secs(1), None, None);
-    let (sender, mut receiver) = connect(&url, &options, &settings).await.expect("bypass the proxy");
+    let (sender, mut receiver) =
+      connect(&url, &options, &settings).await.expect("bypass the proxy");
     timeout(Duration::from_secs(2), sender.send(Message::Text("direct".to_string())))
       .await
       .expect("send completes")
@@ -1054,7 +1133,10 @@ mod tests {
       .expect("close completes")
       .expect("close the direct connection");
     assert!(proxy_listener.accept().now_or_never().is_none(), "NO_PROXY bypasses the proxy");
-    timeout(Duration::from_secs(2), server).await.expect("TLS server finishes").expect("TLS server succeeds");
+    timeout(Duration::from_secs(2), server)
+      .await
+      .expect("TLS server finishes")
+      .expect("TLS server succeeds");
   }
 
   #[tokio::test]
@@ -1069,9 +1151,15 @@ mod tests {
     });
     let options = options(Some(4), Duration::from_secs(1), None, None);
     let url = format!("ws://{address}/socket");
-    let (sender, mut receiver) = connect(&url, &options, &Settings::default()).await.expect("connect to peer");
-    let error = receiver.recv().await.expect("receive the size failure").expect_err("oversize read fails");
-    assert!(error.to_string().contains("1009 (message too big) frame with 5 bytes exceeds limit of 4 bytes"));
+    let (sender, mut receiver) =
+      connect(&url, &options, &Settings::default()).await.expect("connect to peer");
+    let error =
+      receiver.recv().await.expect("receive the size failure").expect_err("oversize read fails");
+    assert!(
+      error
+        .to_string()
+        .contains("1009 (message too big) frame with 5 bytes exceeds limit of 4 bytes")
+    );
     assert_eq!(server.await.expect("raw peer finishes"), 1009);
     sender.abort();
   }
@@ -1085,15 +1173,33 @@ mod tests {
       let mut reader = raw_websocket(stream).await;
       assert_eq!(read_raw_frame(&mut reader).await.opcode, 9, "client sends a ping");
       let close = read_raw_frame(&mut reader).await;
-      (close_code(&close), String::from_utf8(close.payload[2..].to_vec()).expect("close reason is UTF-8"))
+      (
+        close_code(&close),
+        String::from_utf8(close.payload[2..].to_vec()).expect("close reason is UTF-8"),
+      )
     });
-    let options =
-      options(Some(1024), Duration::from_secs(1), Some(Duration::from_millis(3)), Some(Duration::from_millis(5)));
+    let options = options(
+      Some(1024),
+      Duration::from_secs(1),
+      Some(Duration::from_millis(3)),
+      Some(Duration::from_millis(5)),
+    );
     let url = format!("ws://{address}/socket");
-    let (_sender, mut receiver) = connect(&url, &options, &Settings::default()).await.expect("connect to peer");
-    let error = receiver.recv().await.expect("receive keepalive error").expect_err("missing pong fails the connection");
-    assert_eq!(error.to_string(), "sent 1011 (internal error) keepalive ping timeout; no close frame received");
-    assert_eq!(server.await.expect("raw peer finishes"), (1011, "keepalive ping timeout".to_string()));
+    let (_sender, mut receiver) =
+      connect(&url, &options, &Settings::default()).await.expect("connect to peer");
+    let error = receiver
+      .recv()
+      .await
+      .expect("receive keepalive error")
+      .expect_err("missing pong fails the connection");
+    assert_eq!(
+      error.to_string(),
+      "sent 1011 (internal error) keepalive ping timeout; no close frame received"
+    );
+    assert_eq!(
+      server.await.expect("raw peer finishes"),
+      (1011, "keepalive ping timeout".to_string())
+    );
   }
 
   #[tokio::test]
@@ -1111,7 +1217,8 @@ mod tests {
     });
     let options = options(Some(1024), Duration::from_millis(4), None, None);
     let url = format!("ws://{address}/socket");
-    let (sender, _receiver) = connect(&url, &options, &Settings::default()).await.expect("connect to peer");
+    let (sender, _receiver) =
+      connect(&url, &options, &Settings::default()).await.expect("connect to peer");
     let start = Instant::now();
     sender.close().await.expect("close returns when its deadline expires");
     assert!(start.elapsed() >= Duration::from_millis(3));

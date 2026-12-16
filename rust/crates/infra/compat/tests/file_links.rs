@@ -5,7 +5,9 @@
 use std::fs;
 use std::path::Path;
 
-use charliebot_compat::file_urls::{FILE_SERVER_MOUNT, FileLinkForm, ScanContext, dead_links_detail, scan_file_links};
+use charliebot_compat::file_urls::{
+  FILE_SERVER_MOUNT, FileLinkForm, ScanContext, dead_links_detail, scan_file_links,
+};
 
 const HEADER: &str = "Dead file links; nothing was recorded.";
 
@@ -32,7 +34,10 @@ fn context(root: &Path) -> ScanContext {
 fn a_canonical_link_to_a_live_page_is_live_and_needs_no_correction() {
   let root = tempfile::tempdir().unwrap();
   let context = context(root.path());
-  let text = format!("see http://localhost:18498{FILE_SERVER_MOUNT}{}/live/page.html", root.path().display());
+  let text = format!(
+    "see http://localhost:18498{FILE_SERVER_MOUNT}{}/live/page.html",
+    root.path().display()
+  );
   let found = scan_file_links(&text, Some(&context)).unwrap();
   assert_eq!(found.len(), 1);
   assert_eq!(found[0].form, FileLinkForm::Canonical);
@@ -45,7 +50,8 @@ fn a_canonical_link_to_a_live_page_is_live_and_needs_no_correction() {
 fn a_canonical_link_to_a_missing_page_is_dead_and_says_where_it_points() {
   let root = tempfile::tempdir().unwrap();
   let context = context(root.path());
-  let link = format!("http://localhost:18498{FILE_SERVER_MOUNT}{}/missing/page.html", root.path().display());
+  let link =
+    format!("http://localhost:18498{FILE_SERVER_MOUNT}{}/missing/page.html", root.path().display());
   let found = scan_file_links(&format!("see {link}"), Some(&context)).unwrap();
   assert_eq!(found.len(), 1);
   assert_eq!(found[0].form, FileLinkForm::Canonical);
@@ -85,10 +91,14 @@ fn a_local_path_names_the_session_file_it_stands_for_when_the_context_resolves_i
   let found = scan_file_links("[plan](artifacts/plan.html)", Some(&context)).unwrap();
   assert_eq!(found.len(), 1);
   assert_eq!(found[0].form, FileLinkForm::LocalPath);
-  let correct = format!("{FILE_SERVER_MOUNT}{}/sessions/synthetic-session/artifacts/plan.html", root.path().display());
+  let correct = format!(
+    "{FILE_SERVER_MOUNT}{}/sessions/synthetic-session/artifacts/plan.html",
+    root.path().display()
+  );
   assert_eq!(found[0].correct_link.as_deref(), Some(correct.as_str()));
-  let detail =
-    format!("{HEADER}\n- artifacts/plan.html: a local path opens nothing on the web page. Correct link: {correct}");
+  let detail = format!(
+    "{HEADER}\n- artifacts/plan.html: a local path opens nothing on the web page. Correct link: {correct}"
+  );
   assert_eq!(dead_links_detail(&found), detail);
 }
 

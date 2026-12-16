@@ -50,10 +50,15 @@ pub fn stream_writer() -> CompressorWriter<Vec<u8>> {
 /// The brotli form of `data` at `quality`, at the window every form in this module uses. The output is deterministic
 /// for equal input and quality, so a test recompresses a served body at its table quality to check it.
 pub fn with_quality(data: &[u8], quality: u32) -> Vec<u8> {
-  let params =
-    BrotliEncoderParams { quality: quality as i32, lgwin: LGWIN as i32, size_hint: data.len(), ..Default::default() };
+  let params = BrotliEncoderParams {
+    quality: quality as i32,
+    lgwin: LGWIN as i32,
+    size_hint: data.len(),
+    ..Default::default()
+  };
   let mut out = Vec::new();
-  brotli::BrotliCompress(&mut &data[..], &mut out, &params).expect("compressing into a Vec cannot fail");
+  brotli::BrotliCompress(&mut &data[..], &mut out, &params)
+    .expect("compressing into a Vec cannot fail");
   out
 }
 
@@ -92,7 +97,8 @@ mod tests {
       let compressed = std::fs::read(&copy).expect("a brotli copy reads");
       let original = std::fs::read(&file).expect("the file beside a brotli copy reads");
       let mut decoded = Vec::new();
-      brotli::BrotliDecompress(&mut compressed.as_slice(), &mut decoded).expect("a brotli copy decodes");
+      brotli::BrotliDecompress(&mut compressed.as_slice(), &mut decoded)
+        .expect("a brotli copy decodes");
       assert!(
         decoded == original,
         "{} is not the brotli form of {}: run node dev/static-brotli.mjs",
@@ -104,10 +110,12 @@ mod tests {
 
   #[test]
   fn memo_and_stream_forms_decode_to_their_input() {
-    let body: Vec<u8> =
-      (0..400u32).flat_map(|index| format!("row {index} {}\n", "x".repeat(index as usize % 40)).into_bytes()).collect();
+    let body: Vec<u8> = (0..400u32)
+      .flat_map(|index| format!("row {index} {}\n", "x".repeat(index as usize % 40)).into_bytes())
+      .collect();
     let mut decoded = Vec::new();
-    brotli::BrotliDecompress(&mut memo_body(&body).as_slice(), &mut decoded).expect("the memo form decodes");
+    brotli::BrotliDecompress(&mut memo_body(&body).as_slice(), &mut decoded)
+      .expect("the memo form decodes");
     assert_eq!(decoded, body);
 
     let mut stream = stream_writer();
@@ -116,7 +124,8 @@ mod tests {
     stream.write_all(&body[body.len() / 2..]).expect("writing to a Vec cannot fail");
     streamed.extend(stream.into_inner());
     let mut decoded_stream = Vec::new();
-    brotli::BrotliDecompress(&mut streamed.as_slice(), &mut decoded_stream).expect("the streamed form decodes");
+    brotli::BrotliDecompress(&mut streamed.as_slice(), &mut decoded_stream)
+      .expect("the streamed form decodes");
     assert_eq!(decoded_stream, body);
   }
 }

@@ -45,14 +45,18 @@ impl MimeTypes {
   /// The built-in table alone, without the host's `mime.types` files.
   pub fn builtin() -> MimeTypes {
     MimeTypes {
-      types: mimetypes_table::TYPES_MAP.iter().map(|(ext, kind)| (ext.to_string(), kind.to_string())).collect(),
+      types: mimetypes_table::TYPES_MAP
+        .iter()
+        .map(|(ext, kind)| (ext.to_string(), kind.to_string()))
+        .collect(),
     }
   }
 
   /// The types read from `mime.types` text: each line names a type then its extensions. `#` starts a comment.
   fn read_mime_types(&mut self, text: &str) {
     for line in text.lines() {
-      let words: Vec<&str> = line.split_whitespace().take_while(|word| !word.starts_with('#')).collect();
+      let words: Vec<&str> =
+        line.split_whitespace().take_while(|word| !word.starts_with('#')).collect();
       if let Some((kind, suffixes)) = words.split_first() {
         for suffix in suffixes {
           self.types.insert(format!(".{suffix}"), kind.to_string());
@@ -64,7 +68,8 @@ impl MimeTypes {
   /// The type of `path` from its extension, or `None` when the extension is unknown.
   pub fn guess_type(&self, path: &str) -> Option<&str> {
     let (mut base, mut ext) = splitext(path);
-    while let Some((_, expanded)) = mimetypes_table::SUFFIX_MAP.iter().find(|(suffix, _)| *suffix == ext.to_lowercase())
+    while let Some((_, expanded)) =
+      mimetypes_table::SUFFIX_MAP.iter().find(|(suffix, _)| *suffix == ext.to_lowercase())
     {
       let joined = format!("{base}{expanded}");
       let (next_base, next_ext) = splitext(&joined);
@@ -81,7 +86,11 @@ impl MimeTypes {
 /// The content type a response serves a text media type with: the type followed by its UTF-8 charset, so
 /// `with_utf8_charset("text/plain")` is `"text/plain; charset=utf-8"`. Every other type passes through unchanged.
 pub fn with_utf8_charset(media_type: &str) -> String {
-  if media_type.starts_with("text/") { format!("{media_type}; charset=utf-8") } else { media_type.to_string() }
+  if media_type.starts_with("text/") {
+    format!("{media_type}; charset=utf-8")
+  } else {
+    media_type.to_string()
+  }
 }
 
 /// The extension: the last dot's suffix within the final component, ignoring

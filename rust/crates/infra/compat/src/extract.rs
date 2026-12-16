@@ -36,7 +36,8 @@ const MAX_FORM_FIELDS: usize = 1000;
 
 const FIELD_REQUIRED: &str = "Field required";
 const EXTRA_FORBIDDEN: &str = "Extra inputs are not permitted";
-const MODEL_ATTRIBUTES: &str = "Input should be a valid dictionary or object to extract fields from";
+const MODEL_ATTRIBUTES: &str =
+  "Input should be a valid dictionary or object to extract fields from";
 
 /// The 422 answer to one failed value: its `type`, `loc` and `msg`.
 pub fn unprocessable(kind: &str, loc: Vec<Value>, msg: String) -> Box<Response> {
@@ -61,12 +62,18 @@ pub async fn read_json(headers: &HeaderMap, body: Body) -> Result<Option<Value>,
   }
   let content_type = headers.get(header::CONTENT_TYPE).and_then(|value| value.to_str().ok());
   if !content_type.is_some_and(is_json_content_type) {
-    return Err(unprocessable("model_attributes_type", vec![json!("body")], MODEL_ATTRIBUTES.to_string()));
+    return Err(unprocessable(
+      "model_attributes_type",
+      vec![json!("body")],
+      MODEL_ATTRIBUTES.to_string(),
+    ));
   }
-  let json_error =
-    |error: String| unprocessable("json_invalid", vec![json!("body")], format!("JSON decode error: {error}"));
+  let json_error = |error: String| {
+    unprocessable("json_invalid", vec![json!("body")], format!("JSON decode error: {error}"))
+  };
   let text = json_bytes::utf8_body(&raw).map_err(json_error)?;
-  let value: Value = serde_json::from_slice(&text).map_err(|error| json_error(error.to_string()))?;
+  let value: Value =
+    serde_json::from_slice(&text).map_err(|error| json_error(error.to_string()))?;
   Ok(if value.is_null() { None } else { Some(value) })
 }
 
@@ -74,7 +81,9 @@ pub async fn read_json(headers: &HeaderMap, body: Body) -> Result<Option<Value>,
 fn is_json_content_type(value: &str) -> bool {
   let media_type = value.split(';').next().unwrap_or_default().trim();
   let mut components = media_type.split('/');
-  let (Some(main_type), Some(sub_type), None) = (components.next(), components.next(), components.next()) else {
+  let (Some(main_type), Some(sub_type), None) =
+    (components.next(), components.next(), components.next())
+  else {
     return false;
   };
   main_type.eq_ignore_ascii_case("application")
@@ -165,7 +174,10 @@ where
     Self::optional(params, name)?.ok_or_else(|| missing_query(name))
   }
 
-  pub fn optional(params: &HashMap<String, String>, name: &str) -> Result<Option<Self>, Box<Response>> {
+  pub fn optional(
+    params: &HashMap<String, String>,
+    name: &str,
+  ) -> Result<Option<Self>, Box<Response>> {
     params
       .get(name)
       .map(|text| {
@@ -198,8 +210,15 @@ pub fn query_int(
 }
 
 /// One query integer's text, checked against `ge` and `le` when they are set.
-pub fn int_text(name: &str, text: &str, ge: Option<i64>, le: Option<i64>) -> Result<i64, Box<Response>> {
-  let value = text.parse::<i64>().map_err(|error| unprocessable("value_error", query_loc(name), error.to_string()))?;
+pub fn int_text(
+  name: &str,
+  text: &str,
+  ge: Option<i64>,
+  le: Option<i64>,
+) -> Result<i64, Box<Response>> {
+  let value = text
+    .parse::<i64>()
+    .map_err(|error| unprocessable("value_error", query_loc(name), error.to_string()))?;
   if let Some(bound) = ge.filter(|bound| value < *bound) {
     let msg = format!("Input should be greater than or equal to {bound}");
     return Err(unprocessable("value_error", query_loc(name), msg));
@@ -244,12 +263,9 @@ pub fn query_choice(
   let Some(text) = params.get(name) else {
     return Ok(None);
   };
-  choices
-    .iter()
-    .copied()
-    .find(|choice| *choice == text)
-    .map(Some)
-    .ok_or_else(|| unprocessable("literal_error", query_loc(name), format!("Input should be {}", one_of(choices))))
+  choices.iter().copied().find(|choice| *choice == text).map(Some).ok_or_else(|| {
+    unprocessable("literal_error", query_loc(name), format!("Input should be {}", one_of(choices)))
+  })
 }
 
 /// The choices as Pydantic prints them: `'a'`, `'a' or 'b'`, `'a', 'b' or 'c'`.
@@ -302,10 +318,13 @@ fn missing_part(name: &str) -> Box<Response> {
 /// Starlette's form parser did. A file part streams to a temporary file of any size. The route lifts axum's default
 /// body limit (`DefaultBodyLimit::disable`) for a form it accepts in full.
 pub async fn read_form(request: Request) -> Result<Form, Box<Response>> {
-  let mut multipart = Multipart::from_request(request, &()).await.map_err(|error| bad_form(error.body_text()))?;
+  let mut multipart =
+    Multipart::from_request(request, &()).await.map_err(|error| bad_form(error.body_text()))?;
   let mut form = Form { fields: HashMap::new(), files: HashMap::new() };
   let (mut file_count, mut field_count) = (0usize, 0usize);
-  while let Some(mut field) = multipart.next_field().await.map_err(|error| bad_form(error.body_text()))? {
+  while let Some(mut field) =
+    multipart.next_field().await.map_err(|error| bad_form(error.body_text()))?
+  {
     let name = field
       .name()
       .ok_or_else(|| bad_form("The Content-Disposition header field \"name\" must be provided."))?
@@ -351,7 +370,9 @@ macro_rules! choices {
     pub struct $name;
 
     impl $name {
-      pub fn text<'de, D: $crate::extract::__serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+      pub fn text<'de, D: $crate::extract::__serde::Deserializer<'de>>(
+        deserializer: D,
+      ) -> Result<String, D::Error> {
         $crate::extract::choice_text(deserializer, $choices)
       }
 
@@ -374,7 +395,10 @@ macro_rules! choices {
 pub use serde as __serde;
 
 /// The text of a choice field, which must be one of `choices`.
-pub fn choice_text<'de, D: Deserializer<'de>>(deserializer: D, choices: &[&str]) -> Result<String, D::Error> {
+pub fn choice_text<'de, D: Deserializer<'de>>(
+  deserializer: D,
+  choices: &[&str],
+) -> Result<String, D::Error> {
   choice_of(String::deserialize(deserializer)?, choices)
 }
 
@@ -396,21 +420,29 @@ fn choice_of<E: serde::de::Error>(text: String, choices: &[&str]) -> Result<Stri
 
 /// Bounds on a number field. `#[serde(deserialize_with = "at_least::<0, _>")]` checks a required field and
 /// `at_least_or_null` an optional one. A value outside its bound answers `value_error` with the bound's text.
-pub fn at_least<'de, const MIN: i64, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
+pub fn at_least<'de, const MIN: i64, D: Deserializer<'de>>(
+  deserializer: D,
+) -> Result<i64, D::Error> {
   at_least_value::<MIN, D::Error>(i64::deserialize(deserializer)?)
 }
 
-pub fn at_least_or_null<'de, const MIN: i64, D: Deserializer<'de>>(deserializer: D) -> Result<Option<i64>, D::Error> {
+pub fn at_least_or_null<'de, const MIN: i64, D: Deserializer<'de>>(
+  deserializer: D,
+) -> Result<Option<i64>, D::Error> {
   Option::<i64>::deserialize(deserializer)?.map(at_least_value::<MIN, D::Error>).transpose()
 }
 
 /// A number field within `MIN..=MAX`. An optional one is `between_non_null`, and a null in either refuses.
-pub fn between<'de, const MIN: i64, const MAX: i64, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
+pub fn between<'de, const MIN: i64, const MAX: i64, D: Deserializer<'de>>(
+  deserializer: D,
+) -> Result<i64, D::Error> {
   at_most_value::<MAX, D::Error>(at_least_value::<MIN, D::Error>(i64::deserialize(deserializer)?)?)
 }
 
 /// A text field of at most `MAX` characters.
-pub fn max_chars<'de, const MAX: usize, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+pub fn max_chars<'de, const MAX: usize, D: Deserializer<'de>>(
+  deserializer: D,
+) -> Result<String, D::Error> {
   max_chars_value::<MAX, D::Error>(String::deserialize(deserializer)?)
 }
 
@@ -421,7 +453,9 @@ pub fn max_chars_or_null<'de, const MAX: usize, D: Deserializer<'de>>(
 }
 
 /// A text field of at least `MIN` characters.
-pub fn min_chars<'de, const MIN: usize, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+pub fn min_chars<'de, const MIN: usize, D: Deserializer<'de>>(
+  deserializer: D,
+) -> Result<String, D::Error> {
   let text = String::deserialize(deserializer)?;
   if text.chars().count() >= MIN {
     Ok(text)
@@ -439,13 +473,17 @@ pub fn max_items<'de, const MAX: usize, T: Deserialize<'de>, D: Deserializer<'de
 
 /// A field whose absence and null differ: `None` when the key is absent (with `#[serde(default)]`), `Some(None)`
 /// when it is null, and `Some(Some(value))` otherwise. A PATCH body reads its fields this way.
-pub fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Option<T>>, D::Error> {
+pub fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+  deserializer: D,
+) -> Result<Option<Option<T>>, D::Error> {
   Option::<T>::deserialize(deserializer).map(Some)
 }
 
 /// An optional field that refuses null: `None` when the key is absent (with `#[serde(default)]`), and a sent null is a
 /// 422 that names the field's type.
-pub fn non_null<'de, T: Deserialize<'de>, D: Deserializer<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
+pub fn non_null<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+  deserializer: D,
+) -> Result<Option<T>, D::Error> {
   T::deserialize(deserializer).map(Some)
 }
 
@@ -457,11 +495,19 @@ pub fn between_non_null<'de, const MIN: i64, const MAX: i64, D: Deserializer<'de
 }
 
 fn at_least_value<const MIN: i64, E: serde::de::Error>(value: i64) -> Result<i64, E> {
-  if value >= MIN { Ok(value) } else { Err(E::custom(format!("Input should be greater than or equal to {MIN}"))) }
+  if value >= MIN {
+    Ok(value)
+  } else {
+    Err(E::custom(format!("Input should be greater than or equal to {MIN}")))
+  }
 }
 
 fn at_most_value<const MAX: i64, E: serde::de::Error>(value: i64) -> Result<i64, E> {
-  if value <= MAX { Ok(value) } else { Err(E::custom(format!("Input should be less than or equal to {MAX}"))) }
+  if value <= MAX {
+    Ok(value)
+  } else {
+    Err(E::custom(format!("Input should be less than or equal to {MAX}")))
+  }
 }
 
 fn max_chars_value<const MAX: usize, E: serde::de::Error>(text: String) -> Result<String, E> {
@@ -473,5 +519,9 @@ fn max_chars_value<const MAX: usize, E: serde::de::Error>(text: String) -> Resul
 }
 
 fn max_items_value<const MAX: usize, T, E: serde::de::Error>(items: Vec<T>) -> Result<Vec<T>, E> {
-  if items.len() <= MAX { Ok(items) } else { Err(E::custom(format!("List should have at most {MAX} items"))) }
+  if items.len() <= MAX {
+    Ok(items)
+  } else {
+    Err(E::custom(format!("List should have at most {MAX} items")))
+  }
 }

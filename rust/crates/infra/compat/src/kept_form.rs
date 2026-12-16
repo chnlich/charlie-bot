@@ -170,11 +170,16 @@ mod tests {
     assert!(CachedEncoding::held(&slot, CompressedEncoding::Gzip).is_none());
     let gz = CachedEncoding::keep(&mut slot, CompressedEncoding::Gzip, Bytes::from_static(b"gz"));
     assert_eq!(gz.as_ref(), b"gz");
-    let gz_again = CachedEncoding::keep(&mut slot, CompressedEncoding::Gzip, Bytes::from_static(b"other"));
+    let gz_again =
+      CachedEncoding::keep(&mut slot, CompressedEncoding::Gzip, Bytes::from_static(b"other"));
     assert_eq!(gz_again, gz, "the first form stored for a coding wins");
-    let zstd = CachedEncoding::keep(&mut slot, CompressedEncoding::Zstd, Bytes::from_static(b"zst"));
+    let zstd =
+      CachedEncoding::keep(&mut slot, CompressedEncoding::Zstd, Bytes::from_static(b"zst"));
     assert_eq!(zstd.as_ref(), b"zst");
     assert_eq!(slot.as_ref().unwrap().encoding, CompressedEncoding::Zstd);
-    assert!(CachedEncoding::held(&slot, CompressedEncoding::Gzip).is_none(), "a switch replaces the kept form");
+    assert!(
+      CachedEncoding::held(&slot, CompressedEncoding::Gzip).is_none(),
+      "a switch replaces the kept form"
+    );
   }
 }

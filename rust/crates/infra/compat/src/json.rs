@@ -47,7 +47,8 @@ fn orjson_float(value: f64) -> String {
   }
   // `{:e}` prints the shortest round-trip digits: `-1.5e-7`, `1e16`.
   let scientific = format!("{value:e}");
-  let (mantissa, exponent) = scientific.split_once('e').expect("LowerExp output carries an exponent");
+  let (mantissa, exponent) =
+    scientific.split_once('e').expect("LowerExp output carries an exponent");
   let exponent: i32 = exponent.parse().expect("LowerExp exponent is an integer");
   let (sign, mantissa) = match mantissa.strip_prefix('-') {
     Some(magnitude) => ("-", magnitude),

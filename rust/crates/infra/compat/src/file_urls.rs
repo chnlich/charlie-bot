@@ -29,8 +29,10 @@ pub const API_ROUTE_PREFIX: &str = "/api";
 const RETIRED_PREFIXES: [&str; 2] = ["/files", "/file"];
 
 /// The whitespace characters, as the inside of a character class where `\s` matches them.
-const PY_SPACE: &str =
-  concat!(r"\t\n\x0B\x0C\r\x1C-\x1F \x85\x{A0}\x{1680}\x{2000}-\x{200A}", r"\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}",);
+const PY_SPACE: &str = concat!(
+  r"\t\n\x0B\x0C\r\x1C-\x1F \x85\x{A0}\x{1680}\x{2000}-\x{200A}",
+  r"\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}",
+);
 
 /// Any URL reply text can carry: scheme, authority, optional port, path, query string and fragment.
 static URL_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -47,7 +49,8 @@ pub fn url_regex() -> &'static Regex {
 
 /// A Markdown inline link's target, `<...>` or bare.
 static MARKDOWN_INLINE_TARGET_RE: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(&format!(r"\[[^\]\n]*\]\([{PY_SPACE}]*(?P<target><[^>\n]*>|[^){PY_SPACE}]+)")).expect("valid pattern")
+  Regex::new(&format!(r"\[[^\]\n]*\]\([{PY_SPACE}]*(?P<target><[^>\n]*>|[^){PY_SPACE}]+)"))
+    .expect("valid pattern")
 });
 
 /// A Markdown reference definition's target, `<...>` or bare, at the start of a line.
@@ -58,12 +61,13 @@ static MARKDOWN_REFERENCE_TARGET_RE: LazyLock<Regex> = LazyLock::new(|| {
 
 /// The decimal digit zero code points in Unicode 16.0.0.
 const DECIMAL_DIGIT_ZEROES: &[u32] = &[
-  0x30, 0x660, 0x6F0, 0x7C0, 0x966, 0x9E6, 0xA66, 0xAE6, 0xB66, 0xBE6, 0xC66, 0xCE6, 0xD66, 0xDE6, 0xE50, 0xED0, 0xF20,
-  0x1040, 0x1090, 0x17E0, 0x1810, 0x1946, 0x19D0, 0x1A80, 0x1A90, 0x1B50, 0x1BB0, 0x1C40, 0x1C50, 0xA620, 0xA8D0,
-  0xA900, 0xA9D0, 0xA9F0, 0xAA50, 0xABF0, 0xFF10, 0x104A0, 0x10D30, 0x10D40, 0x11066, 0x110F0, 0x11136, 0x111D0,
-  0x112F0, 0x11450, 0x114D0, 0x11650, 0x116C0, 0x116D0, 0x116DA, 0x11730, 0x118E0, 0x11950, 0x11BF0, 0x11C50, 0x11D50,
-  0x11DA0, 0x11F50, 0x16130, 0x16A60, 0x16AC0, 0x16B50, 0x16D70, 0x1CCF0, 0x1D7CE, 0x1D7D8, 0x1D7E2, 0x1D7EC, 0x1D7F6,
-  0x1E140, 0x1E2F0, 0x1E4F0, 0x1E5F1, 0x1E950, 0x1FBF0,
+  0x30, 0x660, 0x6F0, 0x7C0, 0x966, 0x9E6, 0xA66, 0xAE6, 0xB66, 0xBE6, 0xC66, 0xCE6, 0xD66, 0xDE6,
+  0xE50, 0xED0, 0xF20, 0x1040, 0x1090, 0x17E0, 0x1810, 0x1946, 0x19D0, 0x1A80, 0x1A90, 0x1B50,
+  0x1BB0, 0x1C40, 0x1C50, 0xA620, 0xA8D0, 0xA900, 0xA9D0, 0xA9F0, 0xAA50, 0xABF0, 0xFF10, 0x104A0,
+  0x10D30, 0x10D40, 0x11066, 0x110F0, 0x11136, 0x111D0, 0x112F0, 0x11450, 0x114D0, 0x11650,
+  0x116C0, 0x116D0, 0x116DA, 0x11730, 0x118E0, 0x11950, 0x11BF0, 0x11C50, 0x11D50, 0x11DA0,
+  0x11F50, 0x16130, 0x16A60, 0x16AC0, 0x16B50, 0x16D70, 0x1CCF0, 0x1D7CE, 0x1D7D8, 0x1D7E2,
+  0x1D7EC, 0x1D7F6, 0x1E140, 0x1E2F0, 0x1E4F0, 0x1E5F1, 0x1E950, 0x1FBF0,
 ];
 
 /// The schemes that carry a network location, without the empty scheme.
@@ -134,8 +138,11 @@ struct SplitUrl {
 /// The split of a link into scheme, network location, path, query and fragment. A bracketed network location that is
 /// malformed fails with the splitter's error message.
 fn split_url(link: &str) -> Result<SplitUrl, String> {
-  let cleaned: String =
-    link.trim_start_matches(|c: char| c <= ' ').chars().filter(|c| !matches!(c, '\t' | '\r' | '\n')).collect();
+  let cleaned: String = link
+    .trim_start_matches(|c: char| c <= ' ')
+    .chars()
+    .filter(|c| !matches!(c, '\t' | '\r' | '\n'))
+    .collect();
   let (before_fragment, fragment) = cleaned.split_once('#').unwrap_or((cleaned.as_str(), ""));
   let (head, query) = before_fragment.split_once('?').unwrap_or((before_fragment, ""));
   let (scheme, after_scheme) = match split_scheme(head) {
@@ -143,7 +150,9 @@ fn split_url(link: &str) -> Result<SplitUrl, String> {
     None => (String::new(), head),
   };
   let (netloc, path) = match after_scheme.strip_prefix("//") {
-    Some(authority) => authority.find('/').map_or((authority, ""), |index| authority.split_at(index)),
+    Some(authority) => {
+      authority.find('/').map_or((authority, ""), |index| authority.split_at(index))
+    }
     None => ("", after_scheme),
   };
   validate_bracketed_netloc(netloc)?;
@@ -166,7 +175,8 @@ fn split_scheme(link: &str) -> Option<(&str, &str)> {
 fn is_url_scheme(text: &str) -> bool {
   let mut chars = text.chars();
   chars.next().is_some_and(|first| first.is_ascii_alphabetic())
-    && chars.all(|character| character.is_ascii_alphanumeric() || matches!(character, '+' | '.' | '-'))
+    && chars
+      .all(|character| character.is_ascii_alphanumeric() || matches!(character, '+' | '.' | '-'))
 }
 
 /// Whether `link` begins with a scheme and `://`.
@@ -190,7 +200,8 @@ fn validate_bracketed_netloc(netloc: &str) -> Result<(), String> {
     let Some((hostname, after_close)) = after_open.split_once(']') else {
       return Err("Invalid IPv6 URL".to_string());
     };
-    if (!after_close.is_empty() && !after_close.starts_with(':')) || !valid_bracketed_host(hostname) {
+    if (!after_close.is_empty() && !after_close.starts_with(':')) || !valid_bracketed_host(hostname)
+    {
       return Err("Invalid IPv6 URL".to_string());
     }
   } else {
@@ -209,7 +220,9 @@ fn valid_bracketed_host(hostname: &str) -> bool {
       !hex.is_empty() && hex.bytes().all(|byte| byte.is_ascii_hexdigit()) && !address.is_empty()
     });
   }
-  let address = hostname.split_once('%').map_or(hostname, |(address, zone)| if zone.is_empty() { "" } else { address });
+  let address = hostname
+    .split_once('%')
+    .map_or(hostname, |(address, zone)| if zone.is_empty() { "" } else { address });
   !address.is_empty() && address.parse::<Ipv6Addr>().is_ok()
 }
 
@@ -290,7 +303,9 @@ pub struct LinkTarget {
 
 /// Trailing punctuation that a link in prose does not keep (`LINK_TRAILING_PUNCTUATION_RE`).
 fn trim_url_punctuation(link: &str) -> &str {
-  link.trim_end_matches(['.', ',', ';', ':', '!', '?', '*', '。', '！', '？', '；', '，', '、', '：', '．'])
+  link.trim_end_matches([
+    '.', ',', ';', ':', '!', '?', '*', '。', '！', '？', '；', '，', '、', '：', '．',
+  ])
 }
 
 /// The URL and Markdown target spans of `text`, in order. A span that both forms name keeps the
@@ -301,20 +316,27 @@ fn candidates(text: &str) -> Vec<Candidate> {
     let link = trim_url_punctuation(url.as_str());
     if !link.is_empty() {
       let span = (url.start(), url.start() + link.len());
-      found.insert(span, Candidate { link: link.to_string(), markdown_target: false, span: span.0..span.1 });
+      found.insert(
+        span,
+        Candidate { link: link.to_string(), markdown_target: false, span: span.0..span.1 },
+      );
     }
   }
   for pattern in [&*MARKDOWN_INLINE_TARGET_RE, &*MARKDOWN_REFERENCE_TARGET_RE] {
     for captures in pattern.captures_iter(text) {
       let target = captures.name("target").expect("the pattern has a target group");
-      let (raw, start) = match target.as_str().strip_prefix('<').and_then(|inner| inner.strip_suffix('>')) {
-        Some(inner) => (inner, target.start() + 1),
-        None => (target.as_str(), target.start()),
-      };
+      let (raw, start) =
+        match target.as_str().strip_prefix('<').and_then(|inner| inner.strip_suffix('>')) {
+          Some(inner) => (inner, target.start() + 1),
+          None => (target.as_str(), target.start()),
+        };
       let link = if has_url_scheme(raw) { trim_url_punctuation(raw) } else { raw };
       if !link.is_empty() {
         let span = start..start + link.len();
-        found.insert((span.start, span.end), Candidate { link: link.to_string(), markdown_target: true, span });
+        found.insert(
+          (span.start, span.end),
+          Candidate { link: link.to_string(), markdown_target: true, span },
+        );
       }
     }
   }
@@ -323,7 +345,9 @@ fn candidates(text: &str) -> Vec<Candidate> {
 
 /// The retired `/files` or `/file` prefix that `path` opens, without its trailing slash.
 fn retired_prefix(path: &str) -> Option<&'static str> {
-  RETIRED_PREFIXES.into_iter().find(|prefix| path.strip_prefix(prefix).is_some_and(|rest| rest.starts_with('/')))
+  RETIRED_PREFIXES
+    .into_iter()
+    .find(|prefix| path.strip_prefix(prefix).is_some_and(|rest| rest.starts_with('/')))
 }
 
 /// The absolute filesystem path that a file-server URL path names, percent-decoded.
@@ -336,7 +360,8 @@ fn file_server_named_path(url_path: &str) -> Option<String> {
 /// stay two.
 fn posix_path(absolute: &str) -> PathBuf {
   let root = if absolute.starts_with("//") && !absolute.starts_with("///") { "//" } else { "/" };
-  let parts: Vec<&str> = absolute.split('/').filter(|part| !part.is_empty() && *part != ".").collect();
+  let parts: Vec<&str> =
+    absolute.split('/').filter(|part| !part.is_empty() && *part != ".").collect();
   PathBuf::from(format!("{root}{}", parts.join("/")))
 }
 
@@ -426,7 +451,9 @@ pub fn mount_url(path: &Path) -> String {
 /// The URL of a link's scheme, network location, query and fragment around the absolute `path`.
 fn unsplit(parts: &SplitUrl, path: &str) -> String {
   let mut url = path.to_string();
-  if !parts.netloc.is_empty() || (USES_NETLOC.contains(&parts.scheme.as_str()) && !url.starts_with("//")) {
+  if !parts.netloc.is_empty()
+    || (USES_NETLOC.contains(&parts.scheme.as_str()) && !url.starts_with("//"))
+  {
     url = format!("//{}{url}", parts.netloc);
   }
   if !parts.scheme.is_empty() {
@@ -445,14 +472,17 @@ fn unsplit(parts: &SplitUrl, path: &str) -> String {
 /// and every path under either. This crate's link scanner and `charliebot-user-text-checks`'s page-link check read this
 /// one answer.
 pub fn is_application_route(path: &str) -> bool {
-  [DIFF_PAGE_PATH, host_auth_page::PAGE_PATH, API_ROUTE_PREFIX]
-    .iter()
-    .any(|route| path == *route || path.strip_prefix(route).is_some_and(|rest| rest.starts_with('/')))
+  [DIFF_PAGE_PATH, host_auth_page::PAGE_PATH, API_ROUTE_PREFIX].iter().any(|route| {
+    path == *route || path.strip_prefix(route).is_some_and(|rest| rest.starts_with('/'))
+  })
 }
 
 /// The host path a Markdown target names: a `~/` path under the user's home, a path under the session directory, or an
 /// absolute path. An absolute path names a file only when its first segment is a directory on this host.
-fn local_path_target(parts: &SplitUrl, context: Option<&ScanContext>) -> io::Result<Option<PathBuf>> {
+fn local_path_target(
+  parts: &SplitUrl,
+  context: Option<&ScanContext>,
+) -> io::Result<Option<PathBuf>> {
   let path = percent_decode_lossy(&parts.path);
   if !parts.scheme.is_empty() || !parts.netloc.is_empty() || path.is_empty() {
     return Ok(None);
@@ -472,14 +502,19 @@ fn local_path_target(parts: &SplitUrl, context: Option<&ScanContext>) -> io::Res
     return Ok(Some(paths::realpath(&joined)));
   }
   let first_segment = path[1..].split_once('/').map_or(&path[1..], |(first, _)| first);
-  if !first_segment.is_empty() && stat_path(&Path::new("/").join(first_segment))?.is_some_and(|m| m.is_dir()) {
+  if !first_segment.is_empty()
+    && stat_path(&Path::new("/").join(first_segment))?.is_some_and(|m| m.is_dir())
+  {
     return Ok(Some(posix_path(&path)));
   }
   Ok(None)
 }
 
 /// The finding for one candidate link, or `None` when the link names no file.
-fn scan_candidate(candidate: &Candidate, context: Option<&ScanContext>) -> io::Result<Option<FileLink>> {
+fn scan_candidate(
+  candidate: &Candidate,
+  context: Option<&ScanContext>,
+) -> io::Result<Option<FileLink>> {
   let parts = split_url(&candidate.link).map_err(io::Error::other)?;
   let port = link_port(&parts, candidate_port(&candidate.link));
   let link = candidate.link.clone();
@@ -490,20 +525,38 @@ fn scan_candidate(candidate: &Candidate, context: Option<&ScanContext>) -> io::R
     } else {
       None
     };
-    return Ok(Some(FileLink { link, form: FileLinkForm::Canonical, path: Some(path), live, correct_link: None }));
+    return Ok(Some(FileLink {
+      link,
+      form: FileLinkForm::Canonical,
+      path: Some(path),
+      live,
+      correct_link: None,
+    }));
   }
   if let Some(prefix) = retired_prefix(&parts.path)
     && (candidate.markdown_target || names_server_port(port, context))
   {
     let (path, correct_path) = retired_path(&parts.path, prefix, context)?;
     let correct_link = correct_path.map(|correct| unsplit(&parts, &correct));
-    return Ok(Some(FileLink { link, form: FileLinkForm::RetiredPrefix, path, live: Some(false), correct_link }));
+    return Ok(Some(FileLink {
+      link,
+      form: FileLinkForm::RetiredPrefix,
+      path,
+      live: Some(false),
+      correct_link,
+    }));
   }
   if candidate.markdown_target
     && let Some(path) = local_path_target(&parts, context)?
   {
     let correct_link = Some(mount_url(&path));
-    let finding = FileLink { link, form: FileLinkForm::LocalPath, path: Some(path), live: Some(false), correct_link };
+    let finding = FileLink {
+      link,
+      form: FileLinkForm::LocalPath,
+      path: Some(path),
+      live: Some(false),
+      correct_link,
+    };
     return Ok(Some(finding));
   }
   Ok(None)
@@ -517,7 +570,12 @@ fn stat_path(path: &Path) -> io::Result<Option<Metadata>> {
   }
   match fs::metadata(path) {
     Ok(metadata) => Ok(Some(metadata)),
-    Err(error) if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR | libc::EBADF | libc::ELOOP)) => {
+    Err(error)
+      if matches!(
+        error.raw_os_error(),
+        Some(libc::ENOENT | libc::ENOTDIR | libc::EBADF | libc::ELOOP)
+      ) =>
+    {
       Ok(None)
     }
     Err(error) => Err(error),
@@ -549,10 +607,9 @@ pub fn scan_link_targets(text: &str) -> Vec<LinkTarget> {
         || !candidates.iter().any(|other| {
           other.markdown_target
             && candidate.span.start == other.span.start
-            && candidate
-              .link
-              .strip_prefix(&other.link)
-              .is_some_and(|trailing| !trailing.is_empty() && trailing.chars().all(|character| character == ')'))
+            && candidate.link.strip_prefix(&other.link).is_some_and(|trailing| {
+              !trailing.is_empty() && trailing.chars().all(|character| character == ')')
+            })
         })
     })
     .map(|candidate| LinkTarget { target: candidate.link.clone(), span: candidate.span.clone() })
@@ -560,7 +617,10 @@ pub fn scan_link_targets(text: &str) -> Vec<LinkTarget> {
 }
 
 /// Classifies one hyperlink target, treating it as a Markdown target so retired mounts and local paths resolve.
-pub fn scan_file_link_target(link: &str, context: Option<&ScanContext>) -> io::Result<Option<FileLink>> {
+pub fn scan_file_link_target(
+  link: &str,
+  context: Option<&ScanContext>,
+) -> io::Result<Option<FileLink>> {
   let candidate = Candidate { link: link.to_string(), markdown_target: true, span: 0..link.len() };
   scan_candidate(&candidate, context)
 }
@@ -578,7 +638,8 @@ pub fn dead_links_detail(findings: &[FileLink]) -> String {
         format!("no file exists at {}.", path.display())
       }
     };
-    let correction = finding.correct_link.as_ref().map_or(String::new(), |link| format!(" Correct link: {link}"));
+    let correction =
+      finding.correct_link.as_ref().map_or(String::new(), |link| format!(" Correct link: {link}"));
     lines.push(format!("- {}: {reason}{correction}", finding.link));
   }
   lines.join("\n")
@@ -620,14 +681,19 @@ mod tests {
 
   #[test]
   fn mount_url_quotes_the_path_with_urllib_quote_and_the_mount_safe_set() {
-    assert_eq!(mount_url(Path::new("/tmp/a b/\u{e9}.txt")), "/absolute_filepath/tmp/a%20b/%C3%A9.txt");
+    assert_eq!(
+      mount_url(Path::new("/tmp/a b/\u{e9}.txt")),
+      "/absolute_filepath/tmp/a%20b/%C3%A9.txt"
+    );
     assert_eq!(mount_url(Path::new("//x+y:z@w~_.-")), "/absolute_filepath/x%2By:z@w~_.-");
     assert_eq!(mount_url(Path::new("/a?b#c")), "/absolute_filepath/a%3Fb%23c");
   }
 
   #[test]
   fn malformed_bracketed_authorities_fail_and_ipv6_hosts_pass() {
-    for link in ["https://[not-ipv6]/page.html", "https://[::1]suffix/page.html", "https://host]/page.html"] {
+    for link in
+      ["https://[not-ipv6]/page.html", "https://[::1]suffix/page.html", "https://host]/page.html"]
+    {
       assert_eq!(host_file(Some(link)).unwrap_err(), "Invalid IPv6 URL", "link {link}");
     }
     assert_eq!(host_file(Some("https://[::1]/page.html")).unwrap(), None);
@@ -679,14 +745,27 @@ mod tests {
     );
     assert_eq!(
       findings.iter().map(|finding| finding.link.as_str()).collect::<Vec<_>>(),
-      [session_url, home_url, "artifacts/plan.html", "~/scripts/x.sh", "/home/u/x.rs:258", "artifacts/plan.html"]
+      [
+        session_url,
+        home_url,
+        "artifacts/plan.html",
+        "~/scripts/x.sh",
+        "/home/u/x.rs:258",
+        "artifacts/plan.html"
+      ]
     );
     assert!(findings.iter().all(FileLink::dead));
     assert_eq!(
       findings.iter().map(|finding| finding.correct_link.clone()).collect::<Vec<_>>(),
       [
-        Some(format!("https://charliebot.example:18498{FILE_SERVER_MOUNT}{}", retired_session_file.display())),
-        Some(format!("https://charliebot.example:18498{FILE_SERVER_MOUNT}{}", retired_home_file.display())),
+        Some(format!(
+          "https://charliebot.example:18498{FILE_SERVER_MOUNT}{}",
+          retired_session_file.display()
+        )),
+        Some(format!(
+          "https://charliebot.example:18498{FILE_SERVER_MOUNT}{}",
+          retired_home_file.display()
+        )),
         Some(format!("{FILE_SERVER_MOUNT}{}", session_artifact.display())),
         Some(format!("{FILE_SERVER_MOUNT}{}", context.user_home.join("scripts/x.sh").display())),
         Some(format!("{FILE_SERVER_MOUNT}/home/u/x.rs:258")),
@@ -704,8 +783,10 @@ mod tests {
     let live_dir = root.path().join("directory");
     fs::create_dir(&live_dir).unwrap();
     let missing_file = root.path().join("missing.html");
-    let served = |path: &Path| format!("http://localhost:18498{FILE_SERVER_MOUNT}{}", path.display());
-    let (live_url, directory_url, missing_url) = (served(&live_file), served(&live_dir), served(&missing_file));
+    let served =
+      |path: &Path| format!("http://localhost:18498{FILE_SERVER_MOUNT}{}", path.display());
+    let (live_url, directory_url, missing_url) =
+      (served(&live_file), served(&live_dir), served(&missing_file));
     let other_url = "https://other.example/absolute_filepath/tmp/not-on-this-host";
     let text = format!(
       "{live_url} {directory_url} {live_url}. {live_url}, {live_url}。 {missing_url} \

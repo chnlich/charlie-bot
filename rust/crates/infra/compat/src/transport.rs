@@ -23,7 +23,9 @@ pub struct Settings {
 impl Settings {
   /// The settings the process environment names.
   pub fn from_env() -> Settings {
-    Settings::from_lookup(|name| std::env::var_os(name).map(|value| value.to_string_lossy().into_owned()))
+    Settings::from_lookup(|name| {
+      std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
+    })
   }
 
   /// The settings `lookup` names: `from_env` with the source of the values made explicit.
@@ -84,9 +86,14 @@ impl ProxySettings {
   }
 
   pub(crate) fn should_proxy_wss_host(&self, host: &str, port: u16) -> bool {
-    let authority_host =
-      if host.contains(':') && !host.starts_with('[') { format!("[{host}]") } else { host.to_string() };
-    let uri = format!("https://{authority_host}:{port}/").parse::<Uri>().expect("a WebSocket host is a URI authority");
+    let authority_host = if host.contains(':') && !host.starts_with('[') {
+      format!("[{host}]")
+    } else {
+      host.to_string()
+    };
+    let uri = format!("https://{authority_host}:{port}/")
+      .parse::<Uri>()
+      .expect("a WebSocket host is a URI authority");
     self.matcher.intercept(&uri).is_some()
   }
 }
@@ -98,7 +105,8 @@ pub(crate) fn proxy_settings(settings: &Settings) -> Result<Option<ProxySettings
   };
   let _validated = Proxy::https(raw_url)?;
   let url = Url::parse(raw_url).map_err(|error| ClientError::Proxy(error.to_string()))?;
-  let matcher = Matcher::builder().https(raw_url).no(settings.no_proxy.as_deref().unwrap_or_default()).build();
+  let matcher =
+    Matcher::builder().https(raw_url).no(settings.no_proxy.as_deref().unwrap_or_default()).build();
   Ok(Some(ProxySettings { url, matcher: Arc::new(matcher) }))
 }
 
@@ -111,16 +119,24 @@ pub(crate) fn tls_config(cert_file: Option<&Path>) -> Result<ClientConfig, Clien
         .and_then(|certs| certs.collect::<Result<Vec<_>, _>>())
         .map_err(|error| ClientError::Tls(format!("SSL_CERT_FILE {}: {error}", path.display())))?;
       if certs.is_empty() {
-        return Err(ClientError::Tls(format!("SSL_CERT_FILE {} holds no certificate", path.display())));
+        return Err(ClientError::Tls(format!(
+          "SSL_CERT_FILE {} holds no certificate",
+          path.display()
+        )));
       }
       for cert in certs {
-        roots.add(cert).map_err(|error| ClientError::Tls(format!("SSL_CERT_FILE {}: {error}", path.display())))?;
+        roots.add(cert).map_err(|error| {
+          ClientError::Tls(format!("SSL_CERT_FILE {}: {error}", path.display()))
+        })?;
       }
     }
     None => {
       let found = rustls_native_certs::load_native_certs();
       if found.certs.is_empty() {
-        return Err(ClientError::Tls(format!("the platform holds no root certificate: {:?}", found.errors)));
+        return Err(ClientError::Tls(format!(
+          "the platform holds no root certificate: {:?}",
+          found.errors
+        )));
       }
       for error in &found.errors {
         tracing::warn!(%error, "a platform root certificate failed to load");

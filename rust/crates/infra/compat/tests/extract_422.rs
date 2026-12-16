@@ -50,7 +50,10 @@ async fn upload(request: axum::extract::Request) -> Response {
     Err(response) => return *response,
   };
   let bytes = std::fs::read(audio.file.path()).expect("the upload is on disk");
-  responses::json(StatusCode::OK, &json!({"filename": audio.filename, "run_id": run_id, "bytes": bytes.len()}))
+  responses::json(
+    StatusCode::OK,
+    &json!({"filename": audio.filename, "run_id": run_id, "bytes": bytes.len()}),
+  )
 }
 
 fn app() -> Router {
@@ -62,8 +65,11 @@ fn app() -> Router {
 
 /// Sends one JSON request to `path` and answers the status and the body bytes.
 async fn send(path: &str, body: &str) -> (StatusCode, Vec<u8>) {
-  let request = Request::post(path).header(header::CONTENT_TYPE, "application/json").body(Body::from(body.to_string()));
-  let response = app().oneshot(request.expect("the request builds")).await.expect("the router answers");
+  let request = Request::post(path)
+    .header(header::CONTENT_TYPE, "application/json")
+    .body(Body::from(body.to_string()));
+  let response =
+    app().oneshot(request.expect("the request builds")).await.expect("the router answers");
   let status = response.status();
   (status, to_bytes(response.into_body(), usize::MAX).await.expect("the body reads").to_vec())
 }
@@ -77,7 +83,8 @@ async fn a_missing_field_answers_the_detail_bytes() {
   let (status, bytes) = send("/strict", r#"{"name": "a"}"#).await;
 
   assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-  let expected = json!({"detail": [{"type": "missing", "loc": ["body", "count"], "msg": "Field required"}]});
+  let expected =
+    json!({"detail": [{"type": "missing", "loc": ["body", "count"], "msg": "Field required"}]});
   assert_eq!(bytes, starlette_bytes(&expected));
 }
 
@@ -106,7 +113,10 @@ async fn an_unknown_key_is_refused_on_a_forbidding_model_and_ignored_elsewhere()
   let (status, bytes) = send("/strict", r#"{"name": "a", "count": 1, "extra": 1}"#).await;
   assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
   let entry = &detail_of(&bytes)["detail"][0];
-  assert_eq!((&entry["type"], &entry["loc"]), (&json!("extra_forbidden"), &json!(["body", "extra"])));
+  assert_eq!(
+    (&entry["type"], &entry["loc"]),
+    (&json!("extra_forbidden"), &json!(["body", "extra"]))
+  );
 
   let (status, bytes) = send("/lax", r#"{"name": "a", "extra": 1}"#).await;
   assert_eq!((status, bytes.as_slice()), (StatusCode::OK, b"a".as_slice()));
@@ -116,7 +126,9 @@ async fn an_unknown_key_is_refused_on_a_forbidding_model_and_ignored_elsewhere()
 fn a_query_parameter_is_required_and_parsed_at_its_name() {
   let params: HashMap<String, String> = HashMap::from([("upto".to_string(), "x".to_string())]);
 
-  let missing = extract::QueryParam::<i64>::required(&HashMap::new(), "upto").err().expect("an absent name refuses");
+  let missing = extract::QueryParam::<i64>::required(&HashMap::new(), "upto")
+    .err()
+    .expect("an absent name refuses");
   assert_eq!(missing.status(), StatusCode::UNPROCESSABLE_ENTITY);
   let bad = QueryParam::<i64>::required(&params, "upto").err().expect("a non-integer refuses");
   assert_eq!(bad.status(), StatusCode::UNPROCESSABLE_ENTITY);
@@ -139,6 +151,7 @@ async fn a_multipart_upload_reads_its_file_and_its_fields() {
   let response = app().oneshot(request).await.expect("the router answers");
 
   assert_eq!(response.status(), StatusCode::OK);
-  let reply: Value = serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+  let reply: Value =
+    serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
   assert_eq!(reply, json!({"filename": "a.wav", "run_id": "abcd1234", "bytes": 7}));
 }

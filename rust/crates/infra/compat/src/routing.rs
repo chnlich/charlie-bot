@@ -55,7 +55,10 @@ where
 ///
 /// `allow` lists the methods of the first route registered on the path, the first partial match for the request.
 /// Those methods can differ from the methods this router serves.
-pub fn refuse_other_methods<S>(method_router: MethodRouter<S>, allow: &'static str) -> MethodRouter<S>
+pub fn refuse_other_methods<S>(
+  method_router: MethodRouter<S>,
+  allow: &'static str,
+) -> MethodRouter<S>
 where
   S: Clone + Send + Sync + 'static,
 {
@@ -77,7 +80,10 @@ mod tests {
   }
 
   async fn send(router: Router, method: Method) -> Response {
-    router.oneshot(Request::builder().method(method).uri("/r").body(Body::empty()).unwrap()).await.unwrap()
+    router
+      .oneshot(Request::builder().method(method).uri("/r").body(Body::empty()).unwrap())
+      .await
+      .unwrap()
   }
 
   async fn assert_served(router: Router, method: Method) {
@@ -93,7 +99,10 @@ mod tests {
     assert_eq!(response.headers()[header::ALLOW], allow);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     if !head {
-      assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), json!({"detail": "Method Not Allowed"}));
+      assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap(),
+        json!({"detail": "Method Not Allowed"})
+      );
     }
   }
 

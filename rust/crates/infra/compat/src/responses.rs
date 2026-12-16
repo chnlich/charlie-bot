@@ -35,12 +35,20 @@ pub const CONFIG_ERROR_CLASS: &str = "ConfigError";
 
 /// The JSON response: compact separators, raw UTF-8.
 pub fn json(status: StatusCode, content: &Value) -> Response {
-  bytes_response(status, mimetypes_table::APPLICATION_JSON, Bytes::from(json::starlette_bytes(content)))
+  bytes_response(
+    status,
+    mimetypes_table::APPLICATION_JSON,
+    Bytes::from(json::starlette_bytes(content)),
+  )
 }
 
 /// The fast JSON response: `application/json` with the compact serializer's bytes.
 pub fn fast_json(status: StatusCode, content: &Value) -> Response {
-  bytes_response(status, mimetypes_table::APPLICATION_JSON, Bytes::from(json::fast_json_bytes(content)))
+  bytes_response(
+    status,
+    mimetypes_table::APPLICATION_JSON,
+    Bytes::from(json::fast_json_bytes(content)),
+  )
 }
 
 /// The fast JSON response over a body its route already serialized, so a rendered page skips the value tree.
@@ -55,7 +63,10 @@ pub fn fast_json_shared(status: StatusCode, body: Bytes) -> Response {
 
 /// The error-status rendering: `{"detail": <reason phrase>}`.
 pub fn http_exception(status: StatusCode) -> Response {
-  http_exception_with_detail(status, status.canonical_reason().expect("every raised status has a reason phrase"))
+  http_exception_with_detail(
+    status,
+    status.canonical_reason().expect("every raised status has a reason phrase"),
+  )
 }
 
 /// `HTTPException(status, detail=...)`: `{"detail": detail}` at `status`.
@@ -66,7 +77,9 @@ pub fn http_exception_with_detail(status: StatusCode, detail: &str) -> Response 
 /// The 405 for a route whose path matched and whose methods did not.
 pub fn method_not_allowed(allow: &str) -> Response {
   let mut response = http_exception(StatusCode::METHOD_NOT_ALLOWED);
-  response.headers_mut().insert(header::ALLOW, HeaderValue::from_str(allow).expect("method names are header-safe"));
+  response
+    .headers_mut()
+    .insert(header::ALLOW, HeaderValue::from_str(allow).expect("method names are header-safe"));
   response
 }
 
@@ -88,7 +101,10 @@ pub fn redirect(url: &str) -> Response {
   Response::builder()
     .status(StatusCode::TEMPORARY_REDIRECT)
     .header(header::CONTENT_LENGTH, "0")
-    .header(header::LOCATION, HeaderValue::from_str(&location).expect("a quoted URL is header-safe"))
+    .header(
+      header::LOCATION,
+      HeaderValue::from_str(&location).expect("a quoted URL is header-safe"),
+    )
     .body(Body::empty())
     .expect("a redirect response builds")
 }
@@ -124,7 +140,10 @@ mod tests {
 
   #[test]
   fn redirect_quoting_keeps_url_syntax_and_escapes_the_rest() {
-    assert_eq!(quote_redirect_url("http://h:1/a b/é?x=1&y=%41"), "http://h:1/a%20b/%C3%A9?x=1&y=%41");
+    assert_eq!(
+      quote_redirect_url("http://h:1/a b/é?x=1&y=%41"),
+      "http://h:1/a%20b/%C3%A9?x=1&y=%41"
+    );
   }
 
   #[test]
@@ -144,9 +163,12 @@ mod tests {
       "</script><b>markup</b>",
     ];
     for detail in details {
-      let body = axum::body::to_bytes(http_exception_with_detail(StatusCode::CONFLICT, detail).into_body(), usize::MAX)
-        .await
-        .expect("the error body reads");
+      let body = axum::body::to_bytes(
+        http_exception_with_detail(StatusCode::CONFLICT, detail).into_body(),
+        usize::MAX,
+      )
+      .await
+      .expect("the error body reads");
       let fast = json::fast_json_bytes(&json!({ "detail": detail }));
       assert_eq!(
         serde_json::from_slice::<Value>(&body).expect("the error body is JSON"),

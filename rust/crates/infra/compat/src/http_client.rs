@@ -39,8 +39,10 @@ pub fn client_with(policy: Policy<'_>) -> Result<Client, ClientError> {
     Policy::Shared(settings) => {
       let tls = crate::transport::tls_config(settings.cert_file.as_deref())?;
       let proxy_settings = crate::transport::proxy_settings(settings)?;
-      let mut builder =
-        Client::builder().use_preconfigured_tls(tls).no_proxy().redirect(reqwest::redirect::Policy::none());
+      let mut builder = Client::builder()
+        .use_preconfigured_tls(tls)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none());
       if let Some(proxy_settings) = proxy_settings {
         let proxy_settings = Arc::new(proxy_settings);
         builder = builder.proxy(Proxy::custom(move |url: &Url| {
@@ -52,8 +54,11 @@ pub fn client_with(policy: Policy<'_>) -> Result<Client, ClientError> {
     Policy::Reqwest { follow_redirects } => {
       // The workspace's reqwest enables `rustls-no-provider`, so its client panics until a process provider is set.
       ensure_crypto_provider();
-      let redirect =
-        if follow_redirects { reqwest::redirect::Policy::default() } else { reqwest::redirect::Policy::none() };
+      let redirect = if follow_redirects {
+        reqwest::redirect::Policy::default()
+      } else {
+        reqwest::redirect::Policy::none()
+      };
       Ok(Client::builder().redirect(redirect).build()?)
     }
   }

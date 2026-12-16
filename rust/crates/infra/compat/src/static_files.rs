@@ -59,18 +59,21 @@ static FILE_BODY_MEMO: LazyLock<Mutex<BodyMemo<FileBodyKey>>> =
 const ETAG_MEMO_ENTRIES: usize = 4096;
 
 /// The content tag of each file identity read so far, so a request reads its file's bytes only once per identity.
-static ETAG_MEMO: LazyLock<Mutex<HashMap<FileBodyKey, String>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static ETAG_MEMO: LazyLock<Mutex<HashMap<FileBodyKey, String>>> =
+  LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// The canonical path of each served directory, resolved the first time a request serves from it.
 ///
 /// A mount's path is fixed while it serves, so resolving it per request walked every component of the home's path
 /// for no new answer. A symlinked mount can be retargeted (a release switch moves the link), so a containment check
 /// that fails resolves the mount again before refusing.
-static RESOLVED_DIRECTORIES: LazyLock<Mutex<HashMap<PathBuf, PathBuf>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static RESOLVED_DIRECTORIES: LazyLock<Mutex<HashMap<PathBuf, PathBuf>>> =
+  LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// The mount's canonical path, from the memo or resolved and kept.
 fn resolved_directory(path: &Path) -> PathBuf {
-  let mut memo = RESOLVED_DIRECTORIES.lock().expect("the static directory memo mutex is not poisoned");
+  let mut memo =
+    RESOLVED_DIRECTORIES.lock().expect("the static directory memo mutex is not poisoned");
   if let Some(resolved) = memo.get(path) {
     return resolved.clone();
   }
@@ -175,7 +178,9 @@ fn directory_failure(directory: &Path) -> Option<Response> {
       "RuntimeError",
       format!("StaticFiles directory '{}' does not exist.", directory.display()),
     )),
-    Err(error) => Some(responses::internal_error("OSError", format!("{}: {error}", directory.display()))),
+    Err(error) => {
+      Some(responses::internal_error("OSError", format!("{}: {error}", directory.display())))
+    }
   }
 }
 
@@ -246,7 +251,10 @@ fn precompressed(
   headers: &HeaderMap,
 ) -> (PathBuf, Metadata, Option<&'static str>, bool) {
   let accepts = header_text(headers, &header::ACCEPT_ENCODING);
-  if !accepts.split(',').any(|name| name.trim().split(';').next().is_some_and(|name| name.trim() == "br")) {
+  if !accepts
+    .split(',')
+    .any(|name| name.trim().split(';').next().is_some_and(|name| name.trim() == "br"))
+  {
     return (path.to_path_buf(), metadata.clone(), None, false);
   }
   let mut brotli = path.as_os_str().to_os_string();
@@ -270,9 +278,12 @@ fn file_response(
   headers: &HeaderMap,
 ) -> Response {
   let (path, metadata, encoding, vary) = precompressed(path, metadata, headers);
-  let mut file_headers = match FileHeaders::of(&path, &metadata, mime_types, encoding, etag_source) {
+  let mut file_headers = match FileHeaders::of(&path, &metadata, mime_types, encoding, etag_source)
+  {
     Ok(headers) => headers,
-    Err(error) => return responses::internal_error("OSError", format!("{}: {error}", path.display())),
+    Err(error) => {
+      return responses::internal_error("OSError", format!("{}: {error}", path.display()));
+    }
   };
   if vary {
     file_headers.vary_accept_encoding = true;
@@ -292,7 +303,9 @@ fn file_response(
   let use_range = match (&range, &if_range) {
     (None, _) => false,
     (Some(_), None) => true,
-    (Some(_), Some(if_range)) => *if_range == file_headers.last_modified || *if_range == file_headers.etag,
+    (Some(_), Some(if_range)) => {
+      *if_range == file_headers.last_modified || *if_range == file_headers.etag
+    }
   };
   if !use_range {
     let body = if head_only {
@@ -300,18 +313,26 @@ fn file_response(
     } else {
       match whole_file_body(&path, &metadata) {
         Ok(body) => body,
-        Err(error) => return responses::internal_error("OSError", format!("{}: {error}", path.display())),
+        Err(error) => {
+          return responses::internal_error("OSError", format!("{}: {error}", path.display()));
+        }
       }
     };
-    let mut response =
-      file_headers.apply(Response::builder().status(StatusCode::OK)).body(body).expect("a file response builds");
+    let mut response = file_headers
+      .apply(Response::builder().status(StatusCode::OK))
+      .body(body)
+      .expect("a file response builds");
     file_headers.apply_vary(&mut response);
     return response;
   }
-  let ranges = match parse_range_header(range.as_deref().expect("use_range implies a Range header"), file_headers.size)
-  {
+  let ranges = match parse_range_header(
+    range.as_deref().expect("use_range implies a Range header"),
+    file_headers.size,
+  ) {
     Ok(ranges) => ranges,
-    Err(RangeError::Malformed(message)) => return responses::plain_text(StatusCode::BAD_REQUEST, message),
+    Err(RangeError::Malformed(message)) => {
+      return responses::plain_text(StatusCode::BAD_REQUEST, message);
+    }
     Err(RangeError::NotSatisfiable) => {
       let mut response = Response::builder()
         .status(StatusCode::RANGE_NOT_SATISFIABLE)
@@ -333,7 +354,9 @@ fn file_response(
     } else {
       match range_body(&path, start, end) {
         Ok(body) => body,
-        Err(error) => return responses::internal_error("OSError", format!("{}: {error}", path.display())),
+        Err(error) => {
+          return responses::internal_error("OSError", format!("{}: {error}", path.display()));
+        }
       }
     };
     let mut response = builder.body(body).expect("a 206 response builds");
@@ -366,16 +389,20 @@ fn is_not_modified(file_headers: &FileHeaders, request: &HeaderMap) -> bool {
 /// Parse an HTTP date (`Sun, 18 Oct 2026 07:15:40 GMT`, with or without the weekday) into a
 /// `(year, month, day, hour, minute, second)` tuple. The zone is ignored.
 pub fn parse_http_date(text: &str) -> Option<(i64, i64, i64, i64, i64, i64)> {
-  const MONTHS: [&str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+  const MONTHS: [&str; 12] =
+    ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
   let mut words: Vec<&str> = text.split_whitespace().collect();
-  if words.first().is_some_and(|word| word.ends_with(',') || word.len() == 3 && word.chars().all(char::is_alphabetic)) {
+  if words.first().is_some_and(|word| {
+    word.ends_with(',') || word.len() == 3 && word.chars().all(char::is_alphabetic)
+  }) {
     words.remove(0);
   }
   if words.len() < 4 {
     return None;
   }
   let day: i64 = words[0].parse().ok()?;
-  let month = MONTHS.iter().position(|name| words[1].to_ascii_lowercase().starts_with(name))? as i64 + 1;
+  let month =
+    MONTHS.iter().position(|name| words[1].to_ascii_lowercase().starts_with(name))? as i64 + 1;
   let mut year: i64 = words[2].parse().ok()?;
   if year < 100 {
     year += if year > 68 { 1900 } else { 2000 };
@@ -396,7 +423,8 @@ pub enum RangeError {
 
 /// The requested `[start, end)` ranges, merged when several.
 pub fn parse_range_header(range: &str, file_size: u64) -> Result<Vec<(u64, u64)>, RangeError> {
-  let (units, spec) = range.split_once('=').ok_or(RangeError::Malformed("Malformed range header."))?;
+  let (units, spec) =
+    range.split_once('=').ok_or(RangeError::Malformed("Malformed range header."))?;
   if units.trim().to_lowercase() != "bytes" {
     return Err(RangeError::Malformed("Only support bytes range"));
   }
@@ -468,9 +496,9 @@ pub struct MultipartByteranges {
 impl MultipartByteranges {
   /// A body with a new boundary: thirteen random bytes in hex. A failed read gives the 500 answer.
   pub fn new() -> Result<Self, Box<Response>> {
-    random_hex(13)
-      .map(|boundary| Self { boundary })
-      .map_err(|error| Box::new(responses::internal_error("OSError", format!("/dev/urandom: {error}"))))
+    random_hex(13).map(|boundary| Self { boundary }).map_err(|error| {
+      Box::new(responses::internal_error("OSError", format!("/dev/urandom: {error}")))
+    })
   }
 
   /// The `Content-Type` of the response that carries this body.
@@ -494,17 +522,29 @@ impl MultipartByteranges {
   }
 }
 
-fn multipart_response(path: &Path, file_headers: &FileHeaders, ranges: &[(u64, u64)], head_only: bool) -> Response {
+fn multipart_response(
+  path: &Path,
+  file_headers: &FileHeaders,
+  ranges: &[(u64, u64)],
+  head_only: bool,
+) -> Response {
   let framing = match MultipartByteranges::new() {
     Ok(framing) => framing,
     Err(response) => return *response,
   };
   let mut messages: Vec<Bytes> = Vec::new();
   for (start, end) in ranges {
-    messages.push(Bytes::from(framing.part_head(&file_headers.content_type, *start, *end, file_headers.size)));
+    messages.push(Bytes::from(framing.part_head(
+      &file_headers.content_type,
+      *start,
+      *end,
+      file_headers.size,
+    )));
     let content = match read_file_range(path, *start, *end) {
       Ok(content) => content,
-      Err(error) => return responses::internal_error("OSError", format!("{}: {error}", path.display())),
+      Err(error) => {
+        return responses::internal_error("OSError", format!("{}: {error}", path.display()));
+      }
     };
     for chunk in content.chunks(CHUNK_SIZE) {
       messages.push(Bytes::copy_from_slice(chunk));
@@ -557,14 +597,20 @@ fn identity_etag(mtime: f64, size: u64, precompressed: bool) -> String {
 /// The identity ETag of a file version, as the static tree serves it. A handler whose coded form of
 /// the file names the identity answer's tag starts from this one.
 pub fn file_identity_etag(metadata: &Metadata, precompressed: bool) -> String {
-  identity_etag(timefmt::float_seconds(metadata.mtime(), metadata.mtime_nsec()), metadata.size(), precompressed)
+  identity_etag(
+    timefmt::float_seconds(metadata.mtime(), metadata.mtime_nsec()),
+    metadata.size(),
+    precompressed,
+  )
 }
 
 /// The ETag of a file's bytes: the md5 of the bytes the response carries. A release that rewrites a file with the same
 /// bytes keeps its tag, so a revalidation of a stored copy answers 304 with no body. The tag is read once per identity.
 fn content_etag(path: &Path, metadata: &Metadata) -> std::io::Result<String> {
   let key = file_identity(path, metadata);
-  if let Some(etag) = ETAG_MEMO.lock().expect("the static file tag memo mutex is not poisoned").get(&key) {
+  if let Some(etag) =
+    ETAG_MEMO.lock().expect("the static file tag memo mutex is not poisoned").get(&key)
+  {
     return Ok(etag.clone());
   }
   let etag = format!("\"{:x}\"", Md5::digest(std::fs::read(path)?));
@@ -580,11 +626,16 @@ fn content_etag(path: &Path, metadata: &Metadata) -> std::io::Result<String> {
 /// memo keeps for the next request.
 fn whole_file_body(path: &Path, metadata: &Metadata) -> std::io::Result<Body> {
   let key = file_identity(path, metadata);
-  if let Some(bytes) = FILE_BODY_MEMO.lock().expect("the static file body memo mutex is not poisoned").get(&key) {
+  if let Some(bytes) =
+    FILE_BODY_MEMO.lock().expect("the static file body memo mutex is not poisoned").get(&key)
+  {
     return Ok(streamed_body(bytes, true));
   }
   let bytes = Bytes::from(std::fs::read(path)?);
-  FILE_BODY_MEMO.lock().expect("the static file body memo mutex is not poisoned").store(key, bytes.clone());
+  FILE_BODY_MEMO
+    .lock()
+    .expect("the static file body memo mutex is not poisoned")
+    .store(key, bytes.clone());
   Ok(streamed_body(bytes, true))
 }
 
@@ -598,7 +649,8 @@ fn range_body(path: &Path, start: u64, end: u64) -> std::io::Result<Body> {
 /// `whole_file` selects the whole-file rule (a full first chunk always announces more) over the range rule (more
 /// only while bytes remain).
 fn streamed_body(slice: Bytes, whole_file: bool) -> Body {
-  let single_message = if whole_file { slice.len() < CHUNK_SIZE } else { slice.len() <= CHUNK_SIZE };
+  let single_message =
+    if whole_file { slice.len() < CHUNK_SIZE } else { slice.len() <= CHUNK_SIZE };
   if single_message {
     return Body::from(slice);
   }
@@ -650,7 +702,8 @@ mod tests {
 
   #[test]
   fn a_range_reads_only_the_requested_bytes() {
-    let mut reader = CountingReader { inner: std::io::Cursor::new(vec![b'x'; 2 * 1024 * 1024]), bytes_read: 0 };
+    let mut reader =
+      CountingReader { inner: std::io::Cursor::new(vec![b'x'; 2 * 1024 * 1024]), bytes_read: 0 };
     let bytes = read_range(&mut reader, 1024 * 1024, 1024 * 1024 + 64 * 1024).unwrap();
     assert_eq!(bytes.len(), 64 * 1024);
     assert_eq!(reader.bytes_read, 64 * 1024);
@@ -659,16 +712,28 @@ mod tests {
   #[test]
   fn ranges_parse_like_file_response() {
     assert!(matches!(parse_range_header("bytes=0-9", 100), Ok(ranges) if ranges == vec![(0, 10)]));
-    assert!(matches!(parse_range_header("bytes=-10", 100), Ok(ranges) if ranges == vec![(90, 100)]));
-    assert!(matches!(parse_range_header("bytes=90-", 100), Ok(ranges) if ranges == vec![(90, 100)]));
-    assert!(matches!(parse_range_header("bytes=0-5,3-9,20-29", 100), Ok(ranges) if ranges == vec![(0, 10), (20, 30)]));
+    assert!(
+      matches!(parse_range_header("bytes=-10", 100), Ok(ranges) if ranges == vec![(90, 100)])
+    );
+    assert!(
+      matches!(parse_range_header("bytes=90-", 100), Ok(ranges) if ranges == vec![(90, 100)])
+    );
+    assert!(
+      matches!(parse_range_header("bytes=0-5,3-9,20-29", 100), Ok(ranges) if ranges == vec![(0, 10), (20, 30)])
+    );
     assert!(matches!(parse_range_header("bytes=200-300", 100), Err(RangeError::NotSatisfiable)));
-    assert!(matches!(parse_range_header("items=0-1", 100), Err(RangeError::Malformed("Only support bytes range"))));
+    assert!(matches!(
+      parse_range_header("items=0-1", 100),
+      Err(RangeError::Malformed("Only support bytes range"))
+    ));
     assert!(matches!(
       parse_range_header("bytes=x-y", 100),
       Err(RangeError::Malformed("Range header: range must be requested"))
     ));
-    assert!(matches!(parse_range_header("bytes", 100), Err(RangeError::Malformed("Malformed range header."))));
+    assert!(matches!(
+      parse_range_header("bytes", 100),
+      Err(RangeError::Malformed("Malformed range header."))
+    ));
   }
 
   /// A served asset is read again once its file moves, so an edited file never answers with the bytes it replaced.
@@ -681,7 +746,8 @@ mod tests {
     std::fs::write(&file, "old body").unwrap();
     let served = StaticDirectory::new(root);
     let body = |served: &StaticDirectory| {
-      let response = serve(served, &MimeTypes::builtin(), "/app.js", &Method::GET, &HeaderMap::new());
+      let response =
+        serve(served, &MimeTypes::builtin(), "/app.js", &Method::GET, &HeaderMap::new());
       tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap()
@@ -722,7 +788,8 @@ mod tests {
     std::os::unix::fs::symlink(&first, &mount).unwrap();
     let served = StaticDirectory::new(mount.clone());
     let body = |served: &StaticDirectory| {
-      let response = serve(served, &MimeTypes::builtin(), "/app.js", &Method::GET, &HeaderMap::new());
+      let response =
+        serve(served, &MimeTypes::builtin(), "/app.js", &Method::GET, &HeaderMap::new());
       tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap()
@@ -749,7 +816,11 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let root = home.path().join("static");
     std::fs::create_dir(&root).unwrap();
-    std::fs::write(root.join("lib.js"), "a body long enough for compression to shrink it in wire bytes").unwrap();
+    std::fs::write(
+      root.join("lib.js"),
+      "a body long enough for compression to shrink it in wire bytes",
+    )
+    .unwrap();
     std::fs::write(root.join("lib.js.br"), b"precompressed bytes").unwrap();
     let served = StaticDirectory::new(root);
 
@@ -769,10 +840,14 @@ mod tests {
     let br_etag = br_response.headers().get(header::ETAG).unwrap().to_str().unwrap().to_string();
     assert_eq!(&body_of(br_headers.clone())[..], b"precompressed bytes");
 
-    let plain_response = serve(&served, &MimeTypes::builtin(), "/lib.js", &Method::GET, &HeaderMap::new());
+    let plain_response =
+      serve(&served, &MimeTypes::builtin(), "/lib.js", &Method::GET, &HeaderMap::new());
     assert!(plain_response.headers().get(header::CONTENT_ENCODING).is_none());
     assert_ne!(plain_response.headers().get(header::ETAG).unwrap().to_str().unwrap(), br_etag);
-    assert_eq!(&body_of(HeaderMap::new())[..], b"a body long enough for compression to shrink it in wire bytes");
+    assert_eq!(
+      &body_of(HeaderMap::new())[..],
+      b"a body long enough for compression to shrink it in wire bytes"
+    );
 
     // A revalidation of the precompressed form answers 304 only for its own ETag, and a ranged request
     // reads the plain file.
@@ -799,8 +874,11 @@ mod tests {
     let file = root.join("lib.js");
     std::fs::write(&file, "console.log(1);").unwrap();
     let served = StaticDirectory::bundled(root);
-    let etag_of = |response: &Response| response.headers().get(header::ETAG).unwrap().to_str().unwrap().to_string();
-    let tag = etag_of(&serve(&served, &MimeTypes::builtin(), "/lib.js", &Method::GET, &HeaderMap::new()));
+    let etag_of = |response: &Response| {
+      response.headers().get(header::ETAG).unwrap().to_str().unwrap().to_string()
+    };
+    let tag =
+      etag_of(&serve(&served, &MimeTypes::builtin(), "/lib.js", &Method::GET, &HeaderMap::new()));
 
     std::fs::File::options()
       .write(true)

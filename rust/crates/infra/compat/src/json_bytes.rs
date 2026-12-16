@@ -23,8 +23,12 @@ enum Codec {
 pub fn utf8_body(body: &[u8]) -> Result<Cow<'_, [u8]>, String> {
   match detect_codec(body) {
     Codec::Utf8 => Ok(Cow::Borrowed(body)),
-    Codec::Utf16 { endian, skip } => utf16_text(&body[skip..], endian).map(|text| Cow::Owned(text.into_bytes())),
-    Codec::Utf32 { endian, skip } => utf32_text(&body[skip..], endian).map(|text| Cow::Owned(text.into_bytes())),
+    Codec::Utf16 { endian, skip } => {
+      utf16_text(&body[skip..], endian).map(|text| Cow::Owned(text.into_bytes()))
+    }
+    Codec::Utf32 { endian, skip } => {
+      utf32_text(&body[skip..], endian).map(|text| Cow::Owned(text.into_bytes()))
+    }
   }
 }
 
@@ -79,9 +83,9 @@ fn utf16_text(body: &[u8], endian: Endian) -> Result<String, String> {
     Endian::Little => u16::from_le_bytes(*pair),
     Endian::Big => u16::from_be_bytes(*pair),
   });
-  char::decode_utf16(units)
-    .collect::<Result<String, _>>()
-    .map_err(|error| format!("'{codec}' codec can't decode: unpaired surrogate U+{:04X}", error.unpaired_surrogate()))
+  char::decode_utf16(units).collect::<Result<String, _>>().map_err(|error| {
+    format!("'{codec}' codec can't decode: unpaired surrogate U+{:04X}", error.unpaired_surrogate())
+  })
 }
 
 fn utf32_text(body: &[u8], endian: Endian) -> Result<String, String> {
@@ -101,7 +105,9 @@ fn utf32_text(body: &[u8], endian: Endian) -> Result<String, String> {
         Endian::Little => u32::from_le_bytes(*quad),
         Endian::Big => u32::from_be_bytes(*quad),
       };
-      char::from_u32(code).ok_or_else(|| format!("'{codec}' codec can't decode: code point U+{code:04X} out of range"))
+      char::from_u32(code).ok_or_else(|| {
+        format!("'{codec}' codec can't decode: code point U+{code:04X} out of range")
+      })
     })
     .collect()
 }

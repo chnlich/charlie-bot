@@ -27,9 +27,9 @@ use http::{HeaderMap, StatusCode, header};
 use zstd::stream::write::Encoder;
 
 use crate::mimetypes_table::{
-  APPLICATION_GZIP, APPLICATION_JSON, APPLICATION_MSWORD, APPLICATION_PDF, APPLICATION_VND_MS_POWERPOINT,
-  APPLICATION_X_7Z_COMPRESSED, APPLICATION_ZIP, FONT_WOFF, IMAGE_GIF, IMAGE_HEIC, IMAGE_JPEG, IMAGE_PNG,
-  IMAGE_VND_MICROSOFT_ICON, IMAGE_WEBP,
+  APPLICATION_GZIP, APPLICATION_JSON, APPLICATION_MSWORD, APPLICATION_PDF,
+  APPLICATION_VND_MS_POWERPOINT, APPLICATION_X_7Z_COMPRESSED, APPLICATION_ZIP, FONT_WOFF,
+  IMAGE_GIF, IMAGE_HEIC, IMAGE_JPEG, IMAGE_PNG, IMAGE_VND_MICROSOFT_ICON, IMAGE_WEBP,
 };
 
 static LEVEL_ONE_BYTES_DEFLATED: AtomicU64 = AtomicU64::new(0);
@@ -156,7 +156,12 @@ pub fn json_bytes_response(body: Bytes) -> Response {
 /// The response of a body a handler compressed to `coding`: its `Content-Type` and `Content-Length`, the coding's
 /// `Content-Encoding`, `Vary: Accept-Encoding`, and `coded_tag`, the form's entity tag from [`coded_entity_tag`]: the
 /// identity body's tag with the coding's name.
-pub fn coded_response(content_type: &str, body: Bytes, coding: CompressedEncoding, coded_tag: &str) -> Response {
+pub fn coded_response(
+  content_type: &str,
+  body: Bytes,
+  coding: CompressedEncoding,
+  coded_tag: &str,
+) -> Response {
   Response::builder()
     .status(StatusCode::OK)
     .header(header::CONTENT_TYPE, content_type)
@@ -177,7 +182,8 @@ pub struct HandlerNegotiated;
 /// The entity tag a response takes when `coding` changes its representation: the tag with the coding's name before its
 /// closing quote, as in `"<hex>-zstd"`. Each coding of one body has its own tag (RFC 9110 section 8.8.3).
 pub fn coded_entity_tag(tag: &str, coding: CompressedEncoding) -> String {
-  let unquoted = tag.strip_suffix('"').expect("a server-set entity tag ends with its closing quote");
+  let unquoted =
+    tag.strip_suffix('"').expect("a server-set entity tag ends with its closing quote");
   format!("{unquoted}-{}\"", coding.content_encoding())
 }
 
@@ -270,7 +276,9 @@ impl StreamCompressor {
   pub fn new(encoding: CompressedEncoding) -> Self {
     match encoding {
       CompressedEncoding::Gzip => Self::Gzip(GzEncoder::new(Vec::new(), DeflateLevel::new(1))),
-      CompressedEncoding::Zstd => Self::Zstd(Encoder::new(Vec::new(), ZSTD_FAST_LEVEL).expect("a zstd encoder builds")),
+      CompressedEncoding::Zstd => {
+        Self::Zstd(Encoder::new(Vec::new(), ZSTD_FAST_LEVEL).expect("a zstd encoder builds"))
+      }
       CompressedEncoding::Brotli => Self::Brotli(Box::new(crate::brotli_form::stream_writer())),
     }
   }
@@ -499,7 +507,9 @@ fn deflate_head_into(out: &mut Vec<u8>, head: &[u8]) {
     let flush = if consumed < head.len() { FlushCompress::None } else { FlushCompress::Full };
     let before_in = compressor.total_in();
     let before_out = compressor.total_out();
-    let status = compressor.compress(&head[consumed..], &mut chunk, flush).expect("compressing into a Vec cannot fail");
+    let status = compressor
+      .compress(&head[consumed..], &mut chunk, flush)
+      .expect("compressing into a Vec cannot fail");
     consumed += (compressor.total_in() - before_in) as usize;
     let produced = (compressor.total_out() - before_out) as usize;
     out.extend_from_slice(&chunk[..produced]);
@@ -550,13 +560,22 @@ mod tests {
     assert_eq!(ResponseEncoding::for_request(&headers("")), ResponseEncoding::Identity);
     assert_eq!(ResponseEncoding::for_request(&headers("br, deflate")), ResponseEncoding::Brotli);
     assert_eq!(ResponseEncoding::for_request(&headers("gzip, deflate")), ResponseEncoding::Gzip);
-    assert_eq!(ResponseEncoding::for_request(&headers("gzip, deflate, br, zstd")), ResponseEncoding::Brotli);
+    assert_eq!(
+      ResponseEncoding::for_request(&headers("gzip, deflate, br, zstd")),
+      ResponseEncoding::Brotli
+    );
     assert_eq!(ResponseEncoding::for_request(&headers("gzip, zstd, br")), ResponseEncoding::Brotli);
     assert_eq!(ResponseEncoding::for_request(&headers("br;q=0.5, zstd")), ResponseEncoding::Zstd);
-    assert_eq!(ResponseEncoding::for_request(&headers("zstd;q=0.5, gzip;q=1")), ResponseEncoding::Gzip);
+    assert_eq!(
+      ResponseEncoding::for_request(&headers("zstd;q=0.5, gzip;q=1")),
+      ResponseEncoding::Gzip
+    );
     assert_eq!(ResponseEncoding::for_request(&headers("gzip;q=0, zstd")), ResponseEncoding::Zstd);
     assert_eq!(ResponseEncoding::for_request(&headers("gzip;q=0")), ResponseEncoding::Identity);
-    assert_eq!(ResponseEncoding::for_request(&headers("zstd;q=0, gzip;q=0.2")), ResponseEncoding::Gzip);
+    assert_eq!(
+      ResponseEncoding::for_request(&headers("zstd;q=0, gzip;q=0.2")),
+      ResponseEncoding::Gzip
+    );
   }
 
   #[test]
@@ -568,8 +587,14 @@ mod tests {
     };
     assert_eq!(ResponseEncoding::for_request(&headers("gzip;q=x")), ResponseEncoding::Identity);
     assert_eq!(ResponseEncoding::for_request(&headers("gzip;q=x, zstd")), ResponseEncoding::Zstd);
-    for malformed in ["gzip;q=1.5", "gzip;q=inf", "gzip;q=NaN", "gzip;q=1.001", "gzip;q=0.1234", "gzip;q=+1"] {
-      assert_eq!(ResponseEncoding::for_request(&headers(malformed)), ResponseEncoding::Identity, "{malformed}");
+    for malformed in
+      ["gzip;q=1.5", "gzip;q=inf", "gzip;q=NaN", "gzip;q=1.001", "gzip;q=0.1234", "gzip;q=+1"]
+    {
+      assert_eq!(
+        ResponseEncoding::for_request(&headers(malformed)),
+        ResponseEncoding::Identity,
+        "{malformed}"
+      );
     }
     assert_eq!(ResponseEncoding::for_request(&headers("gzip;q=1.000")), ResponseEncoding::Gzip);
     assert_eq!(ResponseEncoding::for_request(&headers("gzip;q=0.001")), ResponseEncoding::Gzip);
@@ -580,7 +605,11 @@ mod tests {
       "OWS after the ; is valid"
     );
     for spaced in ["gzip;q =0.5", "gzip;q = 0.5", "gzip;q =0", "gzip;Q =1"] {
-      assert_eq!(ResponseEncoding::for_request(&headers(spaced)), ResponseEncoding::Identity, "{spaced}");
+      assert_eq!(
+        ResponseEncoding::for_request(&headers(spaced)),
+        ResponseEncoding::Identity,
+        "{spaced}"
+      );
     }
     assert_eq!(
       ResponseEncoding::for_request(&headers("gzip;q=x, gzip")),
@@ -648,7 +677,10 @@ mod tests {
     let zstd = zstd_data_memo_body(&body);
     let decoded = zstd::decode_all(zstd.as_slice()).expect("the zstd form decodes");
     assert_eq!(decoded, body, "the zstd form decodes to the body it compressed");
-    assert!(zstd.len() < gzip_memoized_body(&body).len(), "the memo's zstd form is smaller than its gzip form");
+    assert!(
+      zstd.len() < gzip_memoized_body(&body).len(),
+      "the memo's zstd form is smaller than its gzip form"
+    );
   }
 
   #[test]
@@ -667,8 +699,11 @@ mod tests {
       let goal: String = std::iter::repeat_with(&mut next).take(160).collect();
       body.push_str(&format!("{{\"id\":\"{index:08x}\",\"goal\":\"{goal}\"}}\n"));
     }
-    let smallest =
-      [8u32, 9].map(|level| compress(body.as_bytes(), level)).into_iter().min_by_key(Vec::len).expect("two forms");
+    let smallest = [8u32, 9]
+      .map(|level| compress(body.as_bytes(), level))
+      .into_iter()
+      .min_by_key(Vec::len)
+      .expect("two forms");
     let memoized = gzip_memoized_body(body.as_bytes());
     assert_eq!(memoized, smallest, "the memoized form is the smaller of the two levels'");
     let mut decoded = String::new();
@@ -710,8 +745,10 @@ mod tests {
     // Two heads of different lengths and bytes. The full flush ends the head's stream, so both members carry the
     // tail's own deflate and each decodes to its head plus the same tail.
     let tail = PageTail::new(PAGE_TAIL.as_bytes());
-    let heads: [&[u8]; 2] =
-      [b"<html><body>", b"<html><body><article data-session=\"another session with a longer name\">"];
+    let heads: [&[u8]; 2] = [
+      b"<html><body>",
+      b"<html><body><article data-session=\"another session with a longer name\">",
+    ];
     let deflate = deflate_of(PAGE_TAIL.as_bytes(), GZIP_TAIL_LEVEL);
     for head in heads {
       let member = tail.gzip(head);
@@ -720,7 +757,9 @@ mod tests {
         "the member carries the tail's one deflate"
       );
       let mut decoded = String::new();
-      flate2::read::GzDecoder::new(member.as_slice()).read_to_string(&mut decoded).expect("the member decodes");
+      flate2::read::GzDecoder::new(member.as_slice())
+        .read_to_string(&mut decoded)
+        .expect("the member decodes");
       assert_eq!(decoded.as_bytes(), [head, PAGE_TAIL.as_bytes()].concat());
     }
   }
@@ -730,7 +769,8 @@ mod tests {
     let mut tail = PageTail::new(PAGE_TAIL.as_bytes());
     let head = b"<html><body><article data-session=\"one\">";
     let stream = tail.zstd(head);
-    let decoded = zstd::decode_all(stream.as_slice()).expect("a zstd stream carrying two frames decodes");
+    let decoded =
+      zstd::decode_all(stream.as_slice()).expect("a zstd stream carrying two frames decodes");
     assert_eq!(decoded, [head.as_slice(), PAGE_TAIL.as_bytes()].concat());
   }
 }

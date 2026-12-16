@@ -114,6 +114,30 @@ test('a plan card insertion with a pinned engine lands at the bottom through jum
   assert.equal(container.scrollTop, container.scrollHeight, 'the view ended at the bottom');
 });
 
+test('a card in a row the pinned engine is still building starts no second build of that row', () => {
+  const container = makeContainer();
+  const { context, engine } = loadWithEngine(container, true);
+  // The bootstrap answer carries a registry, so the card renders inside the row's build.
+  context.bootstrapPlanRegistry = () => ({ plans: [] });
+  let builds = 0;
+  let parent = null;
+  function buildRow() {
+    builds++;
+    assert.ok(builds < 5, 'the row build calls itself without end');
+    const row = makeProseRoot({ anchors: [makeAnchor(ARTIFACT_HREF)] });
+    row.prose.isConnected = false;
+    parent = row.parent;
+    context.Chat.embedLinkedHtmlArtifacts(row.root);
+  }
+  // The real engine's jump reprojects the list, which builds each row that is not mounted yet.
+  engine.jumpToBottom = buildRow;
+
+  buildRow();
+
+  assert.equal(builds, 1, 'the row was built once');
+  assert.equal(parent.inserted.length, 1, 'the row received its card');
+});
+
 test('an html-artifact-height message with an unpinned engine leaves the scroll position alone', () => {
   const container = makeContainer();
   const frame = { dataset: { frameId: 'f1' }, style: {} };

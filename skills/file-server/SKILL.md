@@ -36,8 +36,9 @@ skill that installs the program documents its lane options. A host configures on
 `publish.dir` and `publish.public_base_url`.
 
 Share external reader links only through `charliebot publish`. Slack, Discord, and Feishu replies that carry a file-server
-URL are refused with HTTP 422, which names the URL and the publish command. Those URLs remain for operator review and chat
-embeds.
+URL are refused with HTTP 422, which names the URL and the publish command. The one exception, a Slack conversation whose
+only members are the operator and the bot, is set out in the Delivery section of the reply-format instructions. Those URLs
+remain for operator review and chat embeds.
 
 ## When to Use
 

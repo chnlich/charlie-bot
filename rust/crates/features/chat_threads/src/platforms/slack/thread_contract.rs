@@ -73,6 +73,7 @@ fn reply_rules() -> String {
      确认用 `charliebot slack ack --message-id <ts> [...]`，每个 ts 是 412 列出的消息 id。\n\
      线程挂着整个频道时，确认带上回复用的 `--thread <ts>`。\n\
      确认返回 422 时，确认它点名的消息。\n\
+     对话的成员只有操作者和机器人自己时，回复可以链接 CharlieBot 页面或文件。\n\
      跟帖唤醒（`{FOLLOW_TRIGGER_PREFIX}`）：这批新消息已作为本轮的输入送达；线程里的其余消息用 slack 技能读\
      （conversations.replies）。"
   )

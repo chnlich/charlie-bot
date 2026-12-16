@@ -307,38 +307,60 @@ impl SlackClient {
   ) -> Result<MemberCheck> {
     let mut cursor = None;
     loop {
-      let mut url = Url::parse(&format!("{}{CONVERSATIONS_MEMBERS}", self.api_base))?;
-      {
-        let mut query = url.query_pairs_mut();
-        query.append_pair(CHANNEL, channel).append_pair("limit", "100");
-        if let Some(cursor) = cursor.as_deref() {
-          query.append_pair("cursor", cursor);
-        }
-      }
-      let response = self.request_url(Method::GET, url.as_str(), &self.bot_token).send().await?;
-      let payload = response_json(response).await?;
+      let payload = self.members_page(channel, cursor.as_deref()).await?;
       if !payload.get("ok").is_some_and(text_repr::is_truthy) {
         if lacks_mpim_read(&payload) {
           return Ok(MemberCheck::MissingMpimScope);
         }
         bail!("{CONVERSATIONS_MEMBERS} failed: {}", text_repr::value_str(&payload));
       }
-      let members = payload
-        .get("members")
-        .and_then(Value::as_array)
-        .context(format!("{CONVERSATIONS_MEMBERS} response has no members list"))?;
+      let members = page_members(&payload)?;
       if members.iter().filter_map(Value::as_str).any(|member| ids.iter().any(|id| id == member)) {
         return Ok(MemberCheck::Member);
       }
-      cursor = payload
-        .pointer("/response_metadata/next_cursor")
-        .and_then(Value::as_str)
-        .filter(|cursor| !cursor.is_empty())
-        .map(str::to_string);
+      cursor = next_cursor(&payload);
       if cursor.is_none() {
         return Ok(MemberCheck::NotMember);
       }
     }
+  }
+
+  /// Every member id of `channel`, read through all the member pages (`conversations.members`). A failed page fails the
+  /// read: a list with a page missing is never taken for the whole membership.
+  pub(crate) async fn channel_members(&self, channel: &str) -> Result<Vec<String>> {
+    let mut members = Vec::new();
+    let mut cursor = None;
+    loop {
+      let payload = self.members_page(channel, cursor.as_deref()).await?;
+      if !payload.get("ok").is_some_and(text_repr::is_truthy) {
+        bail!("{CONVERSATIONS_MEMBERS} failed: {}", text_repr::value_str(&payload));
+      }
+      for member in page_members(&payload)? {
+        let id = member
+          .as_str()
+          .context(format!("{CONVERSATIONS_MEMBERS} lists a member that is not an id"))?;
+        members.push(id.to_string());
+      }
+      cursor = next_cursor(&payload);
+      if cursor.is_none() {
+        return Ok(members);
+      }
+    }
+  }
+
+  /// One `conversations.members` page of `channel` from `cursor` on, as Slack answered it: the payload's `ok` decides
+  /// the caller's reading.
+  async fn members_page(&self, channel: &str, cursor: Option<&str>) -> Result<Value> {
+    let mut url = Url::parse(&format!("{}{CONVERSATIONS_MEMBERS}", self.api_base))?;
+    {
+      let mut query = url.query_pairs_mut();
+      query.append_pair(CHANNEL, channel).append_pair("limit", "100");
+      if let Some(cursor) = cursor {
+        query.append_pair("cursor", cursor);
+      }
+    }
+    let response = self.request_url(Method::GET, url.as_str(), &self.bot_token).send().await?;
+    response_json(response).await
   }
 
   /// The cached channel name or a fresh lookup. A failed lookup is logged in the two classes the listener watches.
@@ -459,6 +481,24 @@ pub(crate) enum MemberCheck {
   Member,
   NotMember,
   MissingMpimScope,
+}
+
+/// The member list of a `conversations.members` page. A page without one is an error.
+fn page_members(payload: &Value) -> Result<&[Value]> {
+  payload
+    .get("members")
+    .and_then(Value::as_array)
+    .map(Vec::as_slice)
+    .context(format!("{CONVERSATIONS_MEMBERS} response has no members list"))
+}
+
+/// The cursor of the next `conversations.members` page, or `None` after the last one.
+fn next_cursor(payload: &Value) -> Option<String> {
+  payload
+    .pointer("/response_metadata/next_cursor")
+    .and_then(Value::as_str)
+    .filter(|cursor| !cursor.is_empty())
+    .map(str::to_string)
 }
 
 /// Whether a failed Slack payload names the missing `mpim:read` scope: `error` is `missing_scope` and the comma-separated

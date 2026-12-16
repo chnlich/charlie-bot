@@ -46,7 +46,8 @@ message the reply answers and prints a readback with the character count. A wake
 only the operator can take posts a reply that names the action and includes the full URL named in that report, if it has
 one. Every other line addressed to the operator stays in the session. A reply links only a published page or an
 application-route URL. The reply path posts your text as written, so a CharlieBot file-server link refuses the whole
-reply.
+reply. One exception: on Slack, in a conversation whose only members are the operator and the bot, a reply may also link
+a CharlieBot page or file.
 
 A reply the platform refuses with `stale_thread` (412) is not posted. The refusal lists the thread messages the session has
 not read; the session reads them through the platform's contract, and the same reply then goes out.

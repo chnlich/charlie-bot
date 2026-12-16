@@ -21,10 +21,10 @@ use time::{Duration, OffsetDateTime};
 use crate::thread_message::{IdOrdering, ThreadMessage};
 
 /// The page-delivery sentence every platform's contract line carries: the reply path posts the text as written and
-/// refuses a file-server link (`LINKED_PAGES_LINE`).
+/// refuses a file-server link unless the platform's reply rules allow it (`LINKED_PAGES_LINE`).
 pub const LINKED_PAGES_LINE: &str = concat!(
   "Linked pages: publish each page with `charliebot publish <path>` and write the URL it prints into the reply; ",
-  "a CharlieBot file-server link refuses the reply."
+  "a CharlieBot file-server link refuses the reply unless the platform's reply rules allow it."
 );
 /// The ids one thread ack covers: the persisted ack event and every platform's ack request carry them under this name.
 pub const MESSAGE_IDS: &str = "message_ids";
@@ -187,11 +187,31 @@ pub trait ThreadAdapter: Send + Sync {
     address: &'a Value,
   ) -> BoxFuture<'a, Result<bool, ThreadReplyError>>;
 
+  /// Who can read the file-server links a reply posts into the place `address` names (`LinkAudience`). An adapter that
+  /// does not read the place's members answers `Unverified`, so the reply refuses the link.
+  fn link_audience<'a>(
+    &'a self,
+    _address: &'a Value,
+  ) -> BoxFuture<'a, Result<LinkAudience, ThreadReplyError>> {
+    Box::pin(async {
+      Ok(LinkAudience::Unverified("this adapter does not read the members".to_string()))
+    })
+  }
+
   /// The address object `post` accepts for the thread `origin` names.
   fn address_of(&self, origin: &Value) -> Value;
 
   /// The log fields naming the thread `address` points at, as one JSON object.
   fn log_fields(&self, address: &Value) -> Value;
+}
+
+/// Who can read a file-server link a reply posts (`ThreadAdapter::link_audience`). `OperatorAndBot`: the place's members
+/// are the operator and the bot itself. `Unverified`: the audience is not known to be that, and the string is the reason
+/// the refusal names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinkAudience {
+  OperatorAndBot,
+  Unverified(String),
 }
 
 /// The detail of a refusal: a plain text, or the structured 412 payload of `ThreadReplyError`.

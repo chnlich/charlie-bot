@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 
 use crate::listener::policy::is_new_message_subtype;
-use crate::thread_base::{ThreadAdapter, ThreadPlatform, ThreadReplyError};
+use crate::thread_base::{LinkAudience, ThreadAdapter, ThreadPlatform, ThreadReplyError};
 use crate::thread_entry::ThreadMessage;
 use anyhow::{Context, Result};
 use charliebot_core::config::CharlieBotConfig;
@@ -254,6 +254,40 @@ impl ThreadAdapter for SlackThreadAdapter {
             .map_err(ThreadReplyError::failure)?;
           Ok(messages.iter().any(|message| speaks_to_operator(message, operators)))
         }
+      }
+    })
+  }
+
+  /// The conversation's members, read in full at posting time: the link posts only when each one is an operator or the
+  /// bot's own user. A member list that cannot be read in full is `Unverified`, as is a member who is neither.
+  fn link_audience<'a>(
+    &'a self,
+    address: &'a Value,
+  ) -> BoxFuture<'a, Result<LinkAudience, ThreadReplyError>> {
+    Box::pin(async move {
+      let config = self.features.config.get().map_err(ThreadReplyError::failure)?;
+      let operators = &config.section::<SlackConfig>("slack").allowed_user_ids;
+      let client = self.client().map_err(ThreadReplyError::failure)?;
+      let identity = client.bot_identity().await.map_err(ThreadReplyError::failure)?;
+      let bot = identity
+        .get("user_id")
+        .and_then(Value::as_str)
+        .context("the bot identity names no user_id")
+        .map_err(ThreadReplyError::failure)?;
+      let channel = object_text(address, "channel_id");
+      let members = match client.channel_members(channel).await {
+        Ok(members) => members,
+        Err(error) => {
+          return Ok(LinkAudience::Unverified(format!(
+            "the conversation's member list could not be read in full, so its other readers are unknown ({error:#})"
+          )));
+        }
+      };
+      match members.iter().find(|member| !operators.contains(member) && member.as_str() != bot) {
+        Some(other) => {
+          Ok(LinkAudience::Unverified(format!("the conversation has another member, {other}")))
+        }
+        None => Ok(LinkAudience::OperatorAndBot),
       }
     })
   }

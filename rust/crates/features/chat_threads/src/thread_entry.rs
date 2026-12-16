@@ -24,7 +24,8 @@
 //! - Summon and follow side: `Summon` (the arguments of `accept_summon`), `accept_summon`, `consume_mention`,
 //!   `ensure_group`, `armed_follow_triggers`, `cancel_armed_follow_triggers`, `arm_follow_trigger`,
 //!   `archived_for_follow`.
-//! - Link checks: `assert_no_file_server_links`, `application_route_links`, `operator_only_note`.
+//! - Link checks (`thread_entry/file_links.rs`): `assert_no_file_server_links`, `application_route_links`,
+//!   `operator_only_note`.
 //!
 //! Runtime handles come from `FeatureContext`: the store (sessions, chat events, slots, task creation), the
 //! `Arc<TriggerManager>`, and the master queue's busy state. The round wake is
@@ -43,7 +44,7 @@ use std::time::Duration;
 use anyhow::Context;
 use axum::http::StatusCode;
 use charliebot_agents::backend_pool::{self, BackendRoute, RouteTarget, RoutedRequest};
-use charliebot_compat::file_urls::{self, FileLinkForm, ScanContext};
+use charliebot_compat::file_urls::ScanContext;
 use charliebot_core::RepoRoot;
 use charliebot_core::config::{CallClass, CallTarget, CharlieBotConfig};
 use charliebot_core::event_types;
@@ -90,6 +91,8 @@ pub use crate::thread_message::{IdKey, IdOrdering, ThreadMessage, unread_after};
 
 mod ack;
 pub use ack::ack_messages;
+mod file_links;
+pub use file_links::{application_route_links, assert_no_file_server_links, operator_only_note};
 mod turn_end;
 pub use turn_end::clear_turn_acks;
 
@@ -604,10 +607,11 @@ pub async fn require_thread_session(
 }
 
 /// Post `text` to the session's thread and return the readback the CLI prints (`post_reply`). The text posts as
-/// written. Refusals: 404 unknown session, 409 no platform thread, 422 blank text, 422 a file-server link, and the
-/// gate's refusals of `reply::judge_reply`: 412 unread messages in the thread, 403 `operator_absent`, 409
-/// `answered_message_missing`, 502 `thread_read_failed`. Each gate refusal is recorded on the session and
-/// posts nothing. 502 also when a chunk exhausted its retries (nothing is persisted then).
+/// written. Refusals: 404 unknown session, 409 no platform thread, 422 blank text, 422 a file-server link the place's
+/// members can read (`assert_no_file_server_links`), and the gate's refusals of `reply::judge_reply`: 412 unread
+/// messages in the thread, 403 `operator_absent`, 409 `answered_message_missing`, 502 `thread_read_failed`. Each gate
+/// refusal is recorded on the session and posts nothing. 502 also when a chunk exhausted its retries (nothing is
+/// persisted then).
 pub async fn post_reply(
   adapter: &Arc<dyn ThreadAdapter>,
   handles: &Arc<Handles>,
@@ -661,7 +665,8 @@ pub async fn post_reply_to_thread(
     session_dir: features.store.session_dir(session_id),
     user_home: PathBuf::from(paths::expanduser("~")),
   };
-  assert_no_file_server_links(text, Some(&scan_context))?;
+  let address = adapter.address_of(&reply_target.origin);
+  assert_no_file_server_links(adapter.as_ref(), &address, text, Some(&scan_context)).await?;
   let operator_only_links = application_route_links(text, config.server.port);
 
   let chat_events = load_chat_events(features, session_id).await?;
@@ -675,7 +680,6 @@ pub async fn post_reply_to_thread(
   let bound = newest_thread_input(platform, &chat_events, &receipt_ids);
   let summon = bound.as_ref().map(|(id, block)| summon_of(block, id));
   let ack_block = bound.as_ref().map(|(_, block)| (*block).clone());
-  let address = adapter.address_of(&reply_target.origin);
   let bodies = chunk_text(text, platform.max_post_chars);
   let event_id = request_id.map(|request_id| {
     charliebot_store::control_events::stable_request_event_id(session_id, request_id)
@@ -1588,66 +1592,6 @@ pub async fn accept_summon(
     adapter_for_ack.add_ack(&block).await
   });
   Ok(session_id.to_string())
-}
-
-/// Refuse the reply when `text` links a CharlieBot file-server URL, or a retired or local path that thread readers
-/// cannot open (`assert_no_file_server_links`). The first such finding is refused with 422, and the detail names the
-/// `charliebot publish` command whose printed URL replaces it.
-pub fn assert_no_file_server_links(
-  text: &str,
-  scan_context: Option<&ScanContext>,
-) -> Result<(), ThreadReplyError> {
-  for finding in
-    file_urls::scan_file_links(text, scan_context).map_err(ThreadReplyError::failure)?
-  {
-    if finding.form != FileLinkForm::Canonical && !finding.dead() {
-      continue;
-    }
-    let publish_path =
-      finding.path.as_ref().map_or_else(|| finding.link.clone(), |path| path.display().to_string());
-    let reason = if finding.form == FileLinkForm::Canonical {
-      "reply links a CharlieBot file-server URL, which opens only behind the access key"
-    } else {
-      "reply links a retired or local file path that thread readers cannot open"
-    };
-    let link = &finding.link;
-    return Err(ThreadReplyError::refused(
-      StatusCode::UNPROCESSABLE_ENTITY,
-      format!(
-        "{reason}: {link}. Publish the page with `charliebot publish {publish_path}` and write the URL the command \
-         prints into the reply"
-      ),
-    ));
-  }
-  Ok(())
-}
-
-/// The application-route URLs on this server's `port` that the reply names, in first-appearance order, once each
-/// (`application_route_links`).
-pub fn application_route_links(text: &str, port: u16) -> Vec<String> {
-  let mut routes: Vec<String> = Vec::new();
-  for captures in file_urls::url_regex().captures_iter(text) {
-    let Some(named_port) = captures.name("port") else {
-      continue;
-    };
-    if file_urls::decimal_port(named_port.as_str()) == Some(u64::from(port))
-      && !routes.iter().any(|r| r == &captures[0])
-    {
-      routes.push(captures[0].to_string());
-    }
-  }
-  routes
-}
-
-/// The readback's one line naming the application-route links that reach the operator alone (`operator_only_note`).
-pub fn operator_only_note(links: &[String]) -> Option<String> {
-  if links.is_empty() {
-    return None;
-  }
-  Some(format!(
-    "Application-route links stay as written; the operator alone can open them: {}",
-    links.join(", ")
-  ))
 }
 
 /// Run `future` as its own task. A failure logs `background_task_failed`.

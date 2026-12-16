@@ -24,6 +24,8 @@ pub use entry::register;
 #[cfg(test)]
 mod follow_reply_tests;
 #[cfg(test)]
+mod link_audience_tests;
+#[cfg(test)]
 mod listener_acceptance_tests;
 #[cfg(test)]
 mod test_support;

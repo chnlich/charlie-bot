@@ -1190,12 +1190,20 @@ fn paragraph_units_keep_captured_newline_runs_with_their_paragraphs() {
   assert_eq!(paragraph_units("first\n\nsecond\n\n\nthird"), ["first\n\n", "second\n\n\n", "third"]);
 }
 
-#[test]
-fn no_file_server_links_refuses_the_first_link_and_names_the_publish_command() {
+#[tokio::test]
+async fn no_file_server_links_refuses_the_first_link_and_names_the_publish_command() {
   let link = "http://localhost:18498/absolute_filepath/home/u/caf%C3%A9/page.html";
   let later = "https://charliebot.example/absolute_filepath/home/u/other.html";
+  let adapter = FakeAdapter::with_thread(&[]);
 
-  let error = assert_no_file_server_links(&format!("see {link} or {later}"), None).unwrap_err();
+  let error = assert_no_file_server_links(
+    adapter.as_ref(),
+    &json!({}),
+    &format!("see {link} or {later}"),
+    None,
+  )
+  .await
+  .unwrap_err();
 
   assert_eq!(error.status, StatusCode::UNPROCESSABLE_ENTITY);
   // The first link is named with its query and fragment as written, and the command carries the path the link names,
@@ -1205,11 +1213,15 @@ fn no_file_server_links_refuses_the_first_link_and_names_the_publish_command() {
   assert!(detail.contains("charliebot publish /home/u/café/page.html"), "{detail}");
 }
 
-#[test]
-fn no_file_server_links_refuses_a_portless_link_the_same_way() {
+#[tokio::test]
+async fn no_file_server_links_refuses_a_portless_link_the_same_way() {
   let link = "https://charliebot.example/absolute_filepath/home/u/page.html";
+  let adapter = FakeAdapter::with_thread(&[]);
 
-  let error = assert_no_file_server_links(&format!("see {link}"), None).unwrap_err();
+  let error =
+    assert_no_file_server_links(adapter.as_ref(), &json!({}), &format!("see {link}"), None)
+      .await
+      .unwrap_err();
 
   assert_eq!(error.status, StatusCode::UNPROCESSABLE_ENTITY);
   let detail = error.to_string();
@@ -1217,20 +1229,22 @@ fn no_file_server_links_refuses_a_portless_link_the_same_way() {
   assert!(detail.contains("charliebot publish /home/u/page.html"), "{detail}");
 }
 
-#[test]
-fn no_file_server_links_refuses_retired_and_local_paths_with_publish_instruction() {
+#[tokio::test]
+async fn no_file_server_links_refuses_retired_and_local_paths_with_publish_instruction() {
   let root = tempfile::tempdir().unwrap();
-  let context = file_urls::ScanContext {
+  let context = ScanContext {
     server_port: 18498,
     charliebot_home: root.path().join("charliebot-home"),
     session_dir: root.path().join("sessions").join("synthetic"),
     user_home: root.path().join("user-home"),
   };
+  let adapter = FakeAdapter::with_thread(&[]);
   let retired = "https://charliebot.example:18498/files/sessions/synthetic/page.html";
   for (text, named) in [(retired, retired), ("[plan](artifacts/plan.html)", "artifacts/plan.html")]
   {
-    let error =
-      assert_no_file_server_links(text, Some(&context)).expect_err("a dead file link is refused");
+    let error = assert_no_file_server_links(adapter.as_ref(), &json!({}), text, Some(&context))
+      .await
+      .expect_err("a dead file link is refused");
 
     assert_eq!(error.status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
     let detail = error.to_string();
@@ -1240,14 +1254,15 @@ fn no_file_server_links_refuses_retired_and_local_paths_with_publish_instruction
   }
 }
 
-#[test]
-fn no_file_server_links_passes_a_published_url_and_names_route_links() {
+#[tokio::test]
+async fn no_file_server_links_passes_a_published_url_and_names_route_links() {
   let port = 8080;
   let published = "https://publish.example/Ab3dEf6hIj8kLm1nOp2q/page.html";
   let route_url = format!("http://127.0.0.1:{port}/diff");
   let text = format!("open {published} and {route_url}");
+  let adapter = FakeAdapter::with_thread(&[]);
 
-  assert!(assert_no_file_server_links(&text, None).is_ok());
+  assert!(assert_no_file_server_links(adapter.as_ref(), &json!({}), &text, None).await.is_ok());
 
   let routes = application_route_links(&text, port);
   assert_eq!(routes, std::slice::from_ref(&route_url));

@@ -7,7 +7,9 @@
 # the installed drivers hold exactly the staged files. Run it on host3. Preflight, in order:
 #   1. driver-manifest-check.sh passes on the staged dir; the check also refuses a batch whose driver imports a
 #      relative file that does not exist, so every installed driver can load its imports;
-#   2. no remote-runner.sh or trial-side.sh process runs under $HOME/improve/launch/: a round would read the drivers.
+#   2. no trial-side.sh process runs under $HOME/improve/launch/, and no remote-runner.sh process runs there unless its
+#      direction is listed in DRIVER_FREE_DIRECTIONS. Only ux rounds read the drivers, and a round whose direction is
+#      absent or not listed could be one.
 # Then the batch is copied to ~/improve/ux/drivers.new-<batch>, the modes are set, and the copy is checked: the copy
 # passes driver-manifest-check.sh, and its MANIFEST.sha256 is the staged one. Two renames follow: the old drivers
 # directory to ~/improve/ux/drivers.bak-<UTC time>, then the copy to ~/improve/ux/drivers. One mv cannot replace a
@@ -55,12 +57,58 @@ fi
 
 "$CHECK" "$staged" >/dev/null || die "staged batch $staged fails its manifest check; nothing installed"
 
-# The launch directory of this HOME. A process started from it runs a round that reads these drivers.
+# The improve directions that read no ux driver, so their rounds may run beside the install. The launcher names a
+# round's direction by its prompt file (remote-launch.sh task_direction) and keeps no list of them. ux reads the drivers
+# and is not listed; a direction that is not listed here blocks the install, so a new direction joins the list once it
+# is known to read no driver.
+readonly -a DRIVER_FREE_DIRECTIONS=(code_style dead_code decoupling perf)
+
+# is_driver_free_round <process line>: succeeds for a remote-runner.sh process whose direction is in
+# DRIVER_FREE_DIRECTIONS. The script is the first word that names remote-runner.sh or trial-side.sh; a trial side never
+# succeeds. The direction is the whole word the launcher's argument order puts there: after the launch id in the
+# wrapper form (remote-runner.sh <launch id> <direction> ...), and after --in-scope and the launch id in the scope form
+# (remote-runner.sh --in-scope <launch id> <direction> <member kind>). A flag form with no direction, such as --prepare,
+# and a missing word fail.
+is_driver_free_round() {
+  local -a words rest
+  local i=0 direction known
+  read -r -a words <<<"$1"
+  while (( i < ${#words[@]} )); do
+    case "${words[i]}" in
+      */remote-runner.sh | */trial-side.sh) break ;;
+    esac
+    i=$((i + 1))
+  done
+  if (( i == ${#words[@]} )) || [[ ${words[i]} != */remote-runner.sh ]]; then
+    return 1
+  fi
+  rest=("${words[@]:i+1}")
+  case "${rest[0]-}" in
+    --in-scope) direction=${rest[2]-} ;;
+    --*) return 1 ;;
+    *) direction=${rest[1]-} ;;
+  esac
+  for known in "${DRIVER_FREE_DIRECTIONS[@]}"; do
+    if [[ $direction == "$known" ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# The launch directory of this HOME. A process started from it may be a round that reads these drivers, or a trial side.
 ps_out=$(ps -eww -o pid= -o args=) || die "ps failed; the stop check cannot run"
 running=$(grep -F -- "$HOME/improve/launch/" <<<"$ps_out" | grep -E '(remote-runner|trial-side)\.sh')
+blocking=
 if [[ -n $running ]]; then
-  printf '%s\n' "$running" >&2
-  die "a round is running under $HOME/improve/launch/ (its processes are above); refusing the install"
+  while IFS= read -r line; do
+    is_driver_free_round "$line" || blocking+="$line"$'\n'
+  done <<<"$running"
+fi
+if [[ -n $blocking ]]; then
+  printf '%s' "$blocking" >&2
+  die "a round that may read the drivers, a trial side, or a round of an unknown direction is running under" \
+    "$HOME/improve/launch/ (its processes are above); refusing the install"
 fi
 
 created=0

@@ -18,7 +18,7 @@ pub const CLI_CONNECT_TOTAL_TIMEOUT: Duration = Duration::from_secs(60);
 /// The server's limit for one web reply call (`POST /api/internal/web/reply` and its unread variant). Past the limit the
 /// server answers with a timeout error, and the post it started runs to its end, so a retry finds the stored reply.
 /// The value sits above the slowest post measured on the pre-fix code under four busy threads per core: a cold post
-/// took 35.8 s and a warm post 16.2 s (`cold_then_warm_post_loaded` in `web_reply`'s `post_phase_measurement.rs`).
+/// took 35.8 s and a warm post 16.2 s.
 pub const WEB_REPLY_SERVER_LIMIT: Duration = Duration::from_secs(45);
 
 /// The margin a web reply client waits past the server's limit, so that the server's answer arrives first.

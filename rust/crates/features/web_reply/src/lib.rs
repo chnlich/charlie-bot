@@ -23,8 +23,6 @@ mod opening_gate;
 pub mod pending_wake;
 mod pending_wake_timing;
 mod plan_links;
-#[cfg(test)]
-mod post_phase_measurement;
 mod post_timing;
 pub mod remaining_reminder;
 mod remaining_rounds;
@@ -48,6 +46,8 @@ mod status_holds;
 mod status_patch;
 mod status_record;
 mod taste_delivery;
+#[cfg(test)]
+mod third_submission_large_log;
 mod turn_contribution;
 mod waiting_id;
 mod waiting_kind;

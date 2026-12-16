@@ -596,7 +596,8 @@ serving() {
 # one-second waits the tests use.
 check_clock() { echo "${EPOCHREALTIME/[.,]/}"; }
 
-# check_api END METHOD PATH BODY: makes an archive-step request with the time left before END as its curl timeout.
+# check_api END METHOD PATH BODY: makes a check request with the time left before END as its curl timeout, so an answer
+# that arrives before END is the one the check takes.
 check_api() {
   local end=$1 method=$2 path=$3 body=$4 remaining_us timeout_s
   remaining_us=$((end - $(check_clock)))
@@ -604,7 +605,6 @@ check_api() {
     API_STATUS=000
     return 0
   fi
-  [ "$remaining_us" -le 15000000 ] || remaining_us=15000000
   printf -v timeout_s '%d.%06d' "$((remaining_us / 1000000))" "$((remaining_us % 1000000))"
   api "$method" "$path" "$body" "$timeout_s"
 }

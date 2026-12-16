@@ -306,6 +306,29 @@ fn test_probe_archive_names_the_run_when_its_listing_answers_after_the_wait() {
   assert_stage_lines(&run);
 }
 
+#[test]
+#[ignore = "integration"]
+fn test_probe_archive_passes_an_answer_later_than_fifteen_seconds_inside_its_budget() {
+  // The archive answers 20 s after its request: later than 15 s, and inside the archive's production budget, which the
+  // answer ends before it expires. The first archive is the one that passes.
+  let world = World::new();
+  let start = Instant::now();
+  let (run, calls) = world.probe_turn(&[
+    ("run_state", json!("success")),
+    ("output", json!("message")),
+    ("archive_delay", json!(20)),
+  ]);
+  let elapsed = start.elapsed();
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(
+    elapsed >= Duration::from_secs(20),
+    "the probe did not wait for the late answer: {elapsed:?}"
+  );
+  assert_eq!(calls.iter().filter(|call| **call == PROBE_ARCHIVE).count(), 1, "{calls:?}");
+  assert!(run.stdout.contains("probe: archived session=probe-session"), "{}", run.describe());
+  assert_stage_lines(&run);
+}
+
 /// Whether the run's stdout holds a line matching `pattern`.
 fn stage_line(run: &Run, pattern: &str) -> bool {
   Regex::new(pattern).expect("the stage pattern").is_match(&run.stdout)

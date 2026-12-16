@@ -1874,6 +1874,7 @@ fn behavior_defaults() -> Map<String, Value> {
     "message_status": 202,
     "archive_runs_delay": 0,
     "archive_runs_delay_after": 0,
+    "archive_delay": 0,
     "ignore_sigterm": false,
     "delegate": "accepts",
     "task_state": "success",

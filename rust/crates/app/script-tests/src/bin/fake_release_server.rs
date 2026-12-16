@@ -91,6 +91,9 @@ struct Behavior {
   message_status: u16,
   archive_runs_delay: f64,
   archive_runs_delay_after: u64,
+  /// Seconds the probe session's archive waits before it answers, as an archive does on a loaded server. Zero answers at
+  /// once.
+  archive_delay: f64,
   ignore_sigterm: bool,
   delegate: String,
   task_state: String,
@@ -585,11 +588,12 @@ impl Server {
   }
 
   /// The archive is refused while a run is unfinished. The follow-up run starts at the first archive, as the web reply
-  /// nudge does after a turn.
+  /// nudge does after a turn. The answer waits `archive_delay` seconds first, outside the lock.
   fn archive_probe_session(&self, request: &Value) -> (u16, Value) {
     if request_id_missing(request) {
       return (422, json!({"detail": "request_id is required"}));
     }
+    thread::sleep(Duration::from_secs_f64(self.behavior.archive_delay));
     let mut state = self.lock();
     if self.behavior.followup == "nudge" && !state.runs.iter().any(|run| run.id == "nudge-run") {
       state.runs.push(RunRecord { id: "nudge-run".to_string(), state: "running".to_string() });

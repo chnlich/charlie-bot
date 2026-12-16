@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
 
 pub mod chrome;
+pub mod dom;
 
 /// How long a server has to log `server_ready` after it starts.
 const SERVER_TIMEOUT: Duration = Duration::from_secs(60);

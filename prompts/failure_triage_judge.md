@@ -6,7 +6,7 @@ candidate LESSONS entries.
   gives that failure's cause. The cause may come from the entry alone; the error text
   needs to state only the failure.
 - real_bug: CharlieBot code or configuration is wrong, and a change fixes it.
-- needs_decision: the failure follows from a deliberate limit or policy, and Chao
+- needs_decision: the failure follows from a deliberate limit or policy, and the user
   decides whether to change it.
 - An error text that states no failure, such as progress output alone, is real_bug.
 - An entry that describes some other failure, a tool's misreading included, does not

@@ -8,10 +8,10 @@
 # dead holder blocks nobody. The holder writes its record beside the lock: one line naming the script, the commit,
 # the pid and the start time, which a refused caller prints.
 #
-# CHARLIEBOT_RELEASE_LOCK replaces the lock file's path; the tests name a path under their sandbox, and an operator
-# does not set it by hand.
+# CHARLIEBOT_RELEASE_LOCK replaces the lock file's path for one run. The default lives under the profile home.
 
-RELEASE_LOCK_FILE="${CHARLIEBOT_RELEASE_LOCK:-$HOME/charliebot-release.lock}"
+. "$(dirname "${BASH_SOURCE[0]}")/../home-paths.sh"
+RELEASE_LOCK_FILE="${CHARLIEBOT_RELEASE_LOCK:-$CHARLIEBOT_RELEASE_LOCK_HOME}"
 RELEASE_LOCK_RECORD="$RELEASE_LOCK_FILE.holder"
 # RELEASE_LOCK_MINE: this process took the lock and owns the record, so it is the one that removes it.
 RELEASE_LOCK_MINE=0
@@ -25,6 +25,10 @@ release_lock_take() {
     return 1
   }
   local fd
+  mkdir -p "$(dirname "$RELEASE_LOCK_FILE")" || {
+    echo "$script: cannot create the directory of the host release lock $RELEASE_LOCK_FILE" >&2
+    return 1
+  }
   exec {fd}>"$RELEASE_LOCK_FILE" || {
     echo "$script: cannot open the host release lock $RELEASE_LOCK_FILE" >&2
     return 1

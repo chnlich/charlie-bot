@@ -4,11 +4,12 @@ set -euo pipefail
 # Resolve paths relative to this script so setup works from any current directory.
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
+. "$SCRIPT_DIR/home-paths.sh"
 
 # The scripts and the server run one release: the charliebot CLI that
 # $CHARLIEBOT_RELEASES_DIR/current selects. A missing release stops here, before
 # setup changes anything.
-RELEASES_DIR="${CHARLIEBOT_RELEASES_DIR:-$HOME/charliebot-releases}"
+RELEASES_DIR="${CHARLIEBOT_RELEASES_DIR:-$CHARLIEBOT_RELEASES_HOME}"
 CURRENT="$RELEASES_DIR/current"
 if [ ! -e "$CURRENT" ] && [ ! -L "$CURRENT" ]; then
   echo "setup: no release at $CURRENT; install one with scripts/release.sh <sha>" >&2

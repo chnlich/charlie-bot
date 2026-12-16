@@ -2,7 +2,7 @@
 //!
 //! Every parametrized case is its own test. Each
 //! test builds a throwaway git repository, release root and log root in a sandbox, so nothing touches
-//! ~/charliebot-releases or the live home.
+//! ~/tools/charliebot-releases or the live home.
 
 #[path = "../common/release_lock.rs"]
 mod release_lock;
@@ -529,7 +529,9 @@ fn test_a_passing_run_keeps_no_binary_in_the_log_directory_and_removes_the_artif
   assert_eq!(run.code, 0, "{}", run.describe());
   // The log directory keeps the stage logs and the artifact's checksums, and no binary.
   let names = world.log_names();
-  for name in ["download.log", "units.log", "install.log", "sha256sums.txt"] {
+  for name in
+    ["download.log", "units.log", "install.log", "prune.log", "release-logs.log", "sha256sums.txt"]
+  {
     assert!(names.contains(&name.to_string()), "the log directory lacks {name}: {names:?}");
   }
   for name in ["charliebot", "charliebot-server", "artifact"] {
@@ -539,6 +541,12 @@ fn test_a_passing_run_keeps_no_binary_in_the_log_directory_and_removes_the_artif
   assert_eq!(
     copied,
     fs::read_to_string(world.artifact.join("sha256sums.txt")).expect("the artifact checksums")
+  );
+  assert!(
+    fs::read_to_string(world.stage_log("release-logs.log"))
+      .unwrap()
+      .contains("release_logs\t/synthetic/log"),
+    "the release log cleanup candidates are recorded before the stage completes"
   );
   // The artifact temporary directory is gone.
   assert!(
@@ -1213,6 +1221,10 @@ const TRIAL_PORT_SPAN: u16 = 20;
 /// Copies the release scripts a trial runs into a sandbox repository: trial.sh and the modules it sources from its own
 /// directory.
 fn copy_trial_scripts(repo: &Path) {
+  harness::copy_file(
+    &harness::repo_root().join("scripts/home-paths.sh"),
+    &repo.join("scripts/home-paths.sh"),
+  );
   for name in [
     "trial.sh",
     "trial-holders.sh",

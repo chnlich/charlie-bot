@@ -19,7 +19,7 @@ use crate::handler_runs::HandlerRuns;
 use crate::test_support::{
   AUTO_POOL_ID, FakeGit, GIT_PROGRAM_LOCK, auto_manager, bound_round_leaf, feature_context, feature_context_with_auto,
   feature_context_with_login_hosts, host_probe_count, install_execution, keyed_child_manager, keyed_manager, manager,
-  set_host_login, write_prompted_task, write_task,
+  repo_root, set_host_login, write_prompted_task, write_task,
 };
 use charliebot_services::hooks::HostLogin;
 use charliebot_tasks::task_runtime::TaskRuntime;
@@ -29,6 +29,12 @@ use charliebot_tasks::test_support::recovery_support::task_spec_markdown;
 /// One task's value under `key` in the session's schedule slots.
 fn task_slot(meta: &SessionMetadata, task_name: &str, key: &str) -> Option<Value> {
   meta.extra.get(TASK_SCHEDULE_SLOTS)?.get(task_name)?.get(key).cloned()
+}
+
+/// The path form the backend gate reports when a fixture happens to sit below the repository root.
+fn reported_path(path: &Path) -> String {
+  let repo = repo_root();
+  path.strip_prefix(&repo).unwrap_or(path).display().to_string()
 }
 
 /// Seed one task's entry in a session's schedule slots, through the write the scheduler itself makes.
@@ -356,7 +362,7 @@ async fn a_due_fire_whose_prompt_file_holds_a_backend_literal_is_refused_and_que
   let meta = features.store.get_session(&session_id).await.unwrap().unwrap();
   assert_eq!(task_slot(&meta, "literal-task", LAST_RUN_STATUS), Some(json!("failed")));
   let errors = posted_errors(&features, &session_id);
-  let expected = format!("{}:1 model-id claude-opus-5-5", prompt.display());
+  let expected = format!("{}:1 model-id claude-opus-5-5", reported_path(&prompt));
   assert!(errors.iter().any(|error| error.contains(&expected)), "{errors:?}");
   let events = features.store.load_chat_events_sync(&session_id).unwrap();
   assert!(!events.iter().any(|event| event["type"].as_str() == Some(event_types::SCHEDULED_TRIGGER)));
@@ -392,7 +398,7 @@ async fn a_due_fire_is_refused_by_a_backend_literal_in_the_profile_machinery() {
   let meta = features.store.get_session(&session_id).await.unwrap().unwrap();
   assert_eq!(task_slot(&meta, "machinery-task", LAST_RUN_STATUS), Some(json!("failed")));
   let errors = posted_errors(&features, &session_id);
-  let expected = format!("{}:2 model-id claude-opus-5-5", home.path().join("scripts/run.sh").display());
+  let expected = format!("{}:2 model-id claude-opus-5-5", reported_path(&home.path().join("scripts/run.sh")));
   assert!(errors.iter().any(|error| error.contains(&expected)), "{errors:?}");
 }
 
@@ -412,7 +418,7 @@ async fn a_due_fire_is_refused_by_a_backend_literal_in_a_memory_entry() {
   let meta = features.store.get_session(&session_id).await.unwrap().unwrap();
   assert_eq!(task_slot(&meta, "memory-task", LAST_RUN_STATUS), Some(json!("failed")));
   let errors = posted_errors(&features, &session_id);
-  let expected = format!("{}:1 model-id claude-opus-5-5", entry.display());
+  let expected = format!("{}:1 model-id claude-opus-5-5", reported_path(&entry));
   assert!(errors.iter().any(|error| error.contains(&expected)), "{errors:?}");
 }
 
@@ -439,7 +445,7 @@ async fn the_server_start_reports_a_machinery_literal_to_each_enabled_bound_sess
   std::fs::write(home.path().join("skills/guide.md"), "Use claude-opus-5-5 for the review.\n").unwrap();
   scheduler.report_machinery_literals().await;
   let errors = posted_errors(&features, &session_id);
-  let expected = format!("{}:1 model-id claude-opus-5-5", home.path().join("skills/guide.md").display());
+  let expected = format!("{}:1 model-id claude-opus-5-5", reported_path(&home.path().join("skills/guide.md")));
   assert!(errors.iter().any(|error| error.contains(&expected)), "{errors:?}");
 }
 

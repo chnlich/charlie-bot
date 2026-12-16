@@ -1,5 +1,5 @@
 //! The switch's test world: one runtime clone, home, release root, log directory and private tmux socket under a sandbox
-//! of stub commands. Each test builds its own, so nothing touches ~/.charliebot, ~/charliebot-releases, the default
+//! of stub commands. Each test builds its own, so nothing touches ~/.charliebot, ~/tools/charliebot-releases, the default
 //! tmux server or the live port. A release binary is a copy of the fake release server, which answers the switch's
 //! readback and probe routes. The systemd commands are shell stubs.
 
@@ -218,6 +218,7 @@ impl World {
     copy_repo_file("dev/window-sizes.json", &clone.join("dev/window-sizes.json"));
     // The switch sources the host release lock and caller gate from beside itself.
     fs::create_dir(scripts.join("release")).expect("the release scripts directory");
+    copy_repo_file("scripts/home-paths.sh", &scripts.join("home-paths.sh"));
     copy_repo_file("scripts/release/lock.sh", &scripts.join("release/lock.sh"));
     copy_repo_file("scripts/release/executor.sh", &scripts.join("release/executor.sh"));
     // The switch sources its config views, its live-run recorder, its delegation removal, the back run and the target
@@ -357,6 +358,10 @@ impl World {
     // The test process may run inside an agent turn, whose run token must not reach the switch: a test names one itself.
     let mut env = sandbox.env();
     env.remove("CHARLIEBOT_RUN_TOKEN");
+    env.remove("GIT_CONFIG_COUNT");
+    env.remove("GIT_CONFIG_KEY_0");
+    env.remove("GIT_CONFIG_VALUE_0");
+    env.insert("GIT_CONFIG_GLOBAL".to_string(), "/dev/null".to_string());
     env.remove("CHARLIEBOT_REPO_ROOT");
     env.insert("CHARLIEBOT_HOME".to_string(), home.display().to_string());
     env.insert("CHARLIEBOT_RELEASES_DIR".to_string(), releases.display().to_string());
@@ -1980,6 +1985,10 @@ fn registration_path(clone: &Path, module: &str, layout: Layout) -> PathBuf {
 /// A git command in `cwd`. The output is trimmed, and a failing command fails the test.
 fn git_env(sandbox: &Sandbox) -> Env {
   let mut env = sandbox.env();
+  env.remove("GIT_CONFIG_COUNT");
+  env.remove("GIT_CONFIG_KEY_0");
+  env.remove("GIT_CONFIG_VALUE_0");
+  env.insert("GIT_CONFIG_GLOBAL".to_string(), "/dev/null".to_string());
   for (name, value) in git_identity("switch-test") {
     env.insert(name, value);
   }

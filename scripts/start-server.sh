@@ -13,6 +13,7 @@ set -uo pipefail
 # Resolve repo root from the script location — no absolute paths (shared repo).
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+. "$SCRIPT_DIR/home-paths.sh"
 UNIT_DIR="$SCRIPT_DIR/systemd"
 
 # Server and trial scopes use the same slice and swap limit so both starts test the server's resource settings.
@@ -171,7 +172,7 @@ main() {
   # Tests drive the real launcher through these variables; the defaults stay the
   # live log directory and release root.
   LOG_DIR="${CHARLIEBOT_LOG_DIR:-/tmp/charliebot-logs}"
-  RELEASES_DIR="${CHARLIEBOT_RELEASES_DIR:-$HOME/charliebot-releases}"
+  RELEASES_DIR="${CHARLIEBOT_RELEASES_DIR:-$CHARLIEBOT_RELEASES_HOME}"
   CURRENT="$RELEASES_DIR/current"
 
   # -e or -L: a dangling current still counts as a release, so a broken release fails at --check-config.

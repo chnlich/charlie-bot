@@ -1145,6 +1145,7 @@ fn test_switch_with_config_refuses_target_config_without_changes() {
 fn switch_from_export(world: &World, input: &Path) -> Run {
   let scripts = world.root().join("export/scripts");
   for path in [
+    "home-paths.sh",
     "switch-server.sh",
     "systemd-user.sh",
     "install-slice-units.sh",

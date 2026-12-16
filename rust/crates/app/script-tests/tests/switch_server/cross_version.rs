@@ -306,27 +306,15 @@ fn real_e2fe661ea_is_the_switch_back_when_the_forward_switch_fails_after_ready()
       ("task_error", json!(SPAWN_ERROR)),
     ],
   );
-  // The old script's preflight runs `scripts/start-server.sh --preflight` of the runtime clone, which at the back run's
-  // start holds the target's checkout, and that launcher runs `scripts/systemd-user.sh` from the same checkout. Those two
-  // files must match the e2fe661ea tree the old script came from, or its preflight would run other code. The launcher's
-  // slice check reads the checkout's `scripts/systemd` against the units the forward switch installed from this same
-  // commit, so the back run's success below covers that directory.
-  let moved = world.git(
-    &world.clone,
-    &[
-      "diff",
-      "--name-only",
-      &old,
-      &target,
-      "--",
-      "scripts/start-server.sh",
-      "scripts/systemd-user.sh",
-    ],
-  );
-  assert_eq!(
-    moved, "",
-    "the launcher files the old preflight runs differ from e2fe661ea's: {moved}"
-  );
+  // The old script's preflight runs the target checkout's launcher and systemd adapter. The launcher now owns the new
+  // release-root derivation, so it is the only expected difference from e2fe661ea; the adapter and slice units still
+  // come from the checkout being tested.
+  let changed_launcher = world
+    .git(&world.clone, &["diff", "--name-only", &old, &target, "--", "scripts/start-server.sh"]);
+  assert_eq!(changed_launcher, "scripts/start-server.sh");
+  let changed_systemd_adapter = world
+    .git(&world.clone, &["diff", "--name-only", &old, &target, "--", "scripts/systemd-user.sh"]);
+  assert_eq!(changed_systemd_adapter, "");
 
   let run = switch_from_runtime_entry(&mut world, &target);
 

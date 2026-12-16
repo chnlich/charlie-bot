@@ -3,9 +3,12 @@
 //! A failure is keyed by the test that failed, or by the failed step of a job that names no test. A failure of the head
 //! counts only when two things hold. The parent the write replaced did not have it, under the same key (`inherits`). The
 //! newest main commit still holds it: main fixed a failure that is no longer there, and a flake that main did not
-//! reproduce is not there either. The newest main is the head itself while no later commit has landed, and then every
-//! failure the parent lacks counts. A check that runs only on pull requests is never cleared by the newest main: a main
-//! commit's run of it tests another diff. Each ignored failure names its reason, so the landing report can name it.
+//! reproduce is not there either. The newest main commit is the first main commit after the head whose runs have
+//! concluded (`newest_main`). When that commit still holds a failure, or none has concluded, the tip of main is read
+//! first and waited for, and the wait keeps that tip. The newest main is the head itself while no later commit has
+//! landed, and then every failure the parent lacks counts. A check that runs only on pull requests is never cleared by
+//! the newest main: a main commit's run of it tests another diff. Each ignored failure names its reason, so the landing
+//! report can name it.
 //! A failure the head adds that the newest main commit no longer holds is also kept as `repaired`, so a landed record
 //! still lists it.
 //!
@@ -19,7 +22,7 @@ use super::expectation::{expectation_at, has_required_checks};
 use super::history;
 use super::junit::{JobFailures, TestId};
 use super::record::{LandingRecord, NewFailure, STATE_CI_FAILED, STATE_LANDED};
-use super::shared::{LandRemote, TaskLanding, remote_main_tip};
+use super::shared::{LandRemote, TaskLanding, fetch_base, remote_main_tip};
 use super::watch_clock::{self, WatchClock};
 use crate::land_queue::Cadence;
 use crate::review_text;
@@ -308,14 +311,18 @@ async fn run_failures<R: LandRemote>(remote: &R, ctx: &TaskLanding, run: &Observ
   Ok(RunFailures { failed: steps.into_iter().map(Failed::Step).collect(), cut_off })
 }
 
-/// The newest main commit, read after the head's verdict.
+/// The judgment of a head against the newest main commit's reds, or against no main commit when the head is the newest.
+/// `Sync` keeps the wait's future `Send`, so a watch can run on a spawned task.
+pub(crate) type Judge<'a> = dyn Fn(Option<(&str, &Reds)>) -> Verdict + Sync + 'a;
+
+/// The outcome of `newest_main`: the verdict, or the pinned tip of a wait that is still pending at the time limit.
 pub(crate) enum NewestMain {
-  /// The head is the newest main commit: no later commit has landed.
-  Head,
-  /// A later commit whose required checks have all concluded, with its red checks.
-  Settled { tip: String, reds: Reds },
-  /// A later commit whose required checks are still pending at the bound, with the `name (event)` of each pending run.
-  Pending { tip: String, pending: Vec<String> },
+  Judged(Verdict),
+  /// The pinned tip, with the `name (push)` of each of its required runs that has not concluded.
+  Pending {
+    tip: String,
+    pending: Vec<String>,
+  },
 }
 
 /// How many first-parent commits of main, from its tip back, the gate reads for the newest commit whose runs concluded.
@@ -338,20 +345,42 @@ pub(crate) async fn concluded_main<R: LandRemote>(
   tip: &str,
   head: &Expectation,
 ) -> anyhow::Result<ConcludedMain> {
-  let mut tip_pending: Option<Vec<String>> = None;
-  for commit in history::first_parent_commits(&ctx.worktree, tip, MAIN_WALK).await? {
-    if !has_required_checks(&ctx.worktree, &commit).await? {
+  let commits = history::first_parent_commits(&ctx.worktree, tip, MAIN_WALK).await?;
+  concluded_walk(remote, ctx, &commits, head, |own, runs| own.pending_on_main(runs).is_empty()).await
+}
+
+/// Walks `commits`, newest first, for the first commit whose runs `complete` accepts. A commit is judged by the checks
+/// its own required list names, and its reds are read for the checks of `head`, the expectation of the head being
+/// judged. The walk never waits: a commit that is not complete is passed over, a rate limit on a read is the
+/// `RateLimited` error, and the walk ends at a commit that holds no required list. `NoneConcluded` names the pending
+/// runs of the first commit that was passed over.
+async fn concluded_walk<R: LandRemote>(
+  remote: &R,
+  ctx: &TaskLanding,
+  commits: &[String],
+  head: &Expectation,
+  complete: impl Fn(&Expectation, &[ObservedRun]) -> bool,
+) -> anyhow::Result<ConcludedMain> {
+  let mut passed: Option<Vec<String>> = None;
+  for commit in commits {
+    if !has_required_checks(&ctx.worktree, commit).await? {
       break;
     }
-    let own = expectation_at(ctx, &commit).await?;
-    let runs = watch_clock::runs_of(remote.observed_runs(ctx, &commit).await?, &commit)?;
-    let pending = own.pending_on_main(&runs);
-    if pending.is_empty() {
-      return Ok(ConcludedMain::Found { reds: reds(remote, ctx, head, &runs).await?, commit });
+    let own = expectation_at(ctx, commit).await?;
+    let runs = watch_clock::runs_of(remote.observed_runs(ctx, commit).await?, commit)?;
+    if complete(&own, &runs) {
+      return Ok(ConcludedMain::Found { reds: reds(remote, ctx, head, &runs).await?, commit: commit.clone() });
     }
-    tip_pending.get_or_insert(pending);
+    passed.get_or_insert(own.pending_on_main(&runs));
   }
-  Ok(ConcludedMain::NoneConcluded { pending: tip_pending.unwrap_or_default() })
+  Ok(ConcludedMain::NoneConcluded { pending: passed.unwrap_or_default() })
+}
+
+/// Whether a commit's runs settle a verdict: its required push checks have all concluded, and none was cancelled. A
+/// cancelled run tests no diff, so a commit that holds one clears nothing.
+fn verdict_complete(own: &Expectation, runs: &[ObservedRun]) -> bool {
+  own.pending_on_main(runs).is_empty()
+    && !own.red_on_main(runs).iter().any(|run| run.conclusion.as_deref() == Some("cancelled"))
 }
 
 /// The bound of a head's wait: the RFC 3339 time that the CI clock counts from, the poll cadence, and the bound in
@@ -363,29 +392,51 @@ pub(crate) struct Watch<'a> {
   pub(crate) limit_secs: i64,
 }
 
-/// Reads the newest main commit. With `watch`, a commit whose checks are pending waits until the watch time limit, and
-/// each read of its runs is noted on the watch clock; without it, the newest main is read once. A rate limit on a read
-/// is the `RateLimited` error, and queued time past its bound is the `QueueExpired` error.
+/// Judges the head against the newest main commit that the wait reads. The first read is the tip of main. When the tip
+/// is the head, no later commit has landed and the head is judged alone. Otherwise the newest main commit after the
+/// head whose runs are complete is judged first (`clearing_verdict`): when it clears every failure that `judge` counts,
+/// the verdict settles on it at once. When it does not, or no commit after the head is complete, the tip is pinned in
+/// `pinned` and kept for the rest of the wait. The pinned tip's runs are read until they settle: with `watch`, each
+/// read is noted on the watch clock and a pending tip waits until the watch time limit; without it, they are read
+/// once. A rate limit on a read is the `RateLimited` error, and queued time past its bound is the `QueueExpired` error.
+///
+/// Bound of the GitHub reads, per first read: one `ls-remote` of main; when the walk runs, one `git fetch` of main and
+/// one `rev-list` of at most `MAIN_WALK` commits after the head, and at most `MAIN_WALK` `observed_runs` reads of them
+/// (conditional reads). A pinned tip costs one `observed_runs` read per poll; the tip, when it is walked, is read once
+/// more. The walk does not look past the head.
 pub(crate) async fn newest_main<R: LandRemote>(
   remote: &R,
   ctx: &TaskLanding,
   expectation: &Expectation,
   head: &str,
+  judge: &Judge<'_>,
+  pinned: &mut Option<String>,
   mut watch: Option<(&mut WatchClock, Cadence)>,
 ) -> anyhow::Result<NewestMain> {
-  let published = review_text::review_published_branch(&ctx.base_branch);
-  loop {
-    let tip = remote_main_tip(&ctx.worktree, published).await?;
-    if tip == head {
-      return Ok(NewestMain::Head);
+  let tip = match pinned.clone() {
+    Some(tip) => tip,
+    None => {
+      let published = review_text::review_published_branch(&ctx.base_branch);
+      let tip = remote_main_tip(&ctx.worktree, published).await?;
+      if tip == head {
+        return Ok(NewestMain::Judged(judge(None)));
+      }
+      if let Some(verdict) = clearing_verdict(remote, ctx, expectation, head, &tip, judge).await? {
+        return Ok(NewestMain::Judged(verdict));
+      }
+      *pinned = Some(tip.clone());
+      tip
     }
+  };
+  loop {
     let runs = watch_clock::runs_of(remote.observed_runs(ctx, &tip).await?, &tip)?;
     if let Some((clock, _)) = watch.as_mut() {
       clock.note(|url| async move { remote.run_jobs(ctx, &url).await }, expectation, &tip, &runs).await?;
     }
     let pending = expectation.pending_on_main(&runs);
     if pending.is_empty() {
-      return Ok(NewestMain::Settled { reds: reds(remote, ctx, expectation, &runs).await?, tip });
+      let reds = reds(remote, ctx, expectation, &runs).await?;
+      return Ok(NewestMain::Judged(judge(Some((&tip, &reds)))));
     }
     let Some((clock, cadence)) = watch.as_mut() else {
       return Ok(NewestMain::Pending { tip, pending });
@@ -395,4 +446,27 @@ pub(crate) async fn newest_main<R: LandRemote>(
     }
     tokio::time::sleep(cadence.poll).await;
   }
+}
+
+/// The verdict of the newest main commit after `head` whose runs are complete, read from `head..tip`, when that commit
+/// clears every failure that `judge` counts. `None` when no commit after the head is complete, or when the newest
+/// complete one still holds a failure: the tip is then waited for.
+async fn clearing_verdict<R: LandRemote>(
+  remote: &R,
+  ctx: &TaskLanding,
+  expectation: &Expectation,
+  head: &str,
+  tip: &str,
+  judge: &Judge<'_>,
+) -> anyhow::Result<Option<Verdict>> {
+  let published = review_text::review_published_branch(&ctx.base_branch);
+  fetch_base(&ctx.worktree, published).await?;
+  let commits = history::first_parent_commits(&ctx.worktree, &format!("{head}..{tip}"), MAIN_WALK).await?;
+  let ConcludedMain::Found { commit, reds } =
+    concluded_walk(remote, ctx, &commits, expectation, verdict_complete).await?
+  else {
+    return Ok(None);
+  };
+  let verdict = judge(Some((&commit, &reds)));
+  Ok(verdict.new.is_empty().then_some(verdict))
 }

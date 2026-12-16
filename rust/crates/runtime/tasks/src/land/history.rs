@@ -73,13 +73,14 @@ pub(super) async fn merge_base(worktree: &Path, left: &str, right: &str) -> anyh
   Ok(out.trim().to_string())
 }
 
-/// The first `count` commits of `tip`'s first-parent history, newest first.
-pub(super) async fn first_parent_commits(worktree: &Path, tip: &str, count: usize) -> anyhow::Result<Vec<String>> {
+/// The first `count` commits of `range`'s first-parent history, newest first. `range` is a revision, or
+/// `base..tip` for the commits that `tip` holds past `base`.
+pub(super) async fn first_parent_commits(worktree: &Path, range: &str, count: usize) -> anyhow::Result<Vec<String>> {
   let max = format!("--max-count={count}");
   let (ok, out, err) =
-    git::git_stdout(worktree, &["rev-list", "--first-parent", &max, tip], GIT_READ_TIMEOUT, "git rev-list").await;
+    git::git_stdout(worktree, &["rev-list", "--first-parent", &max, range], GIT_READ_TIMEOUT, "git rev-list").await;
   if !ok {
-    anyhow::bail!("git rev-list {tip} failed in {}: {err}", worktree.display());
+    anyhow::bail!("git rev-list {range} failed in {}: {err}", worktree.display());
   }
   Ok(out.lines().map(str::to_string).collect())
 }

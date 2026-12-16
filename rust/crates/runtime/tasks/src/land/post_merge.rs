@@ -6,7 +6,9 @@
 //! pull requests and has no live run is recorded as `not-run` (`Expectation::with_not_run`). It judges the red runs
 //! with `main_verdict`: a failure counts against the commit only when the parent
 //! commit (the main tip the write replaced, `base_before`) does not fail the same test with the same detail, and the
-//! newest main commit still does. The newest main is read once its checks settle, within the land watch time limit. A
+//! newest main commit still does (`main_verdict::newest_main`). The first main commit after the head whose runs have
+//! concluded settles the verdict when it clears the failures; otherwise the tip of main is pinned and waited for within
+//! the land watch time limit. A
 //! rate limit on a read is waited out to its reset, and the time it holds the reads is not counted against that limit
 //! (`watch_clock`). A limit past the watch's allowance ends the watch as `ci-timeout`, with the commit named as merged.
 //! The time that a required check waits for a runner is not counted either, and it has its own bound: past
@@ -59,8 +61,9 @@ pub(crate) async fn observe<R: LandRemote>(
   let pushed_at = written.pushed_at.clone().context("a record written to main names no push time")?;
   let mut clock = WatchClock::start(&pushed_at, cadence.poll)?;
   let mut last = Vec::new();
+  let mut pinned = None;
   loop {
-    match observe_pass(remote, ctx, written.clone(), cadence, &mut clock, &mut last).await {
+    match observe_pass(remote, ctx, written.clone(), cadence, &mut clock, &mut last, &mut pinned).await {
       Ok(record) => return Ok(record),
       Err(error) => {
         let error = match error.downcast::<QueueExpired>() {
@@ -78,7 +81,7 @@ pub(crate) async fn observe<R: LandRemote>(
 
 /// One pass of the observation, read from its start: the head's checks until they settle, then the parent's, then the
 /// verdict. Each read of a pass is pure, so a pass that a rate limit refuses is made again. `last` keeps the head's
-/// check rows as the latest pass read them.
+/// check rows as the latest pass read them. `pinned` is the main tip that the watch waits for, once it has read one.
 async fn observe_pass<R: LandRemote>(
   remote: &R,
   ctx: &TaskLanding,
@@ -86,6 +89,7 @@ async fn observe_pass<R: LandRemote>(
   cadence: Cadence,
   clock: &mut WatchClock,
   last: &mut Vec<ObservedRun>,
+  pinned: &mut Option<String>,
 ) -> anyhow::Result<LandingRecord> {
   let sha = written.sha.clone();
   let base = written.base_before.clone().context("a record written to main names no base before the write")?;
@@ -126,14 +130,17 @@ async fn observe_pass<R: LandRemote>(
     log_ignored(&sha, &against_parent);
     return Ok(with_checks(written, STATE_LANDED, &head));
   }
-  let verdict = match main_verdict::newest_main(remote, ctx, &expectation, &sha, Some((&mut *clock, cadence))).await? {
-    NewestMain::Head => against_parent,
-    NewestMain::Settled { tip, reds } => main_verdict::classify(&findings, &parent_reds, inherits, Some((&tip, &reds))),
-    NewestMain::Pending { tip, pending } => {
-      let error = format!("the CI of main's tip {tip} is still running: {}", pending.join(", "));
-      return Ok(LandingRecord { error: Some(error), ..with_checks(written, STATE_CI_TIMEOUT, &head) });
-    }
-  };
+  let judge = |current: Option<(&str, &Reds)>| main_verdict::classify(&findings, &parent_reds, inherits, current);
+  let verdict =
+    match main_verdict::newest_main(remote, ctx, &expectation, &sha, &judge, pinned, Some((&mut *clock, cadence)))
+      .await?
+    {
+      NewestMain::Judged(verdict) => verdict,
+      NewestMain::Pending { tip, pending } => {
+        let error = format!("the CI of main's tip {tip} is still running: {}", pending.join(", "));
+        return Ok(LandingRecord { error: Some(error), ..with_checks(written, STATE_CI_TIMEOUT, &head) });
+      }
+    };
   log_ignored(&sha, &verdict);
   Ok(main_verdict::with_verdict(with_checks(written, STATE_LANDED, &head), &verdict))
 }
@@ -279,11 +286,9 @@ pub(crate) async fn read_verdict<R: LandRemote>(
   if against_parent.new.is_empty() {
     return Ok(Read::Judged { verdict: against_parent, head });
   }
-  match main_verdict::newest_main(remote, ctx, &expectation, &record.sha, None).await? {
-    NewestMain::Head => Ok(Read::Judged { verdict: against_parent, head }),
-    NewestMain::Settled { tip, reds } => {
-      Ok(Read::Judged { verdict: main_verdict::classify(&findings, &parent_reds, inherits, Some((&tip, &reds))), head })
-    }
+  let judge = |current: Option<(&str, &Reds)>| main_verdict::classify(&findings, &parent_reds, inherits, current);
+  match main_verdict::newest_main(remote, ctx, &expectation, &record.sha, &judge, &mut None, None).await? {
+    NewestMain::Judged(verdict) => Ok(Read::Judged { verdict, head }),
     NewestMain::Pending { tip, pending } => Ok(Read::Pending {
       detail: format!("the CI of main's tip {tip} is still running ({})", pending.join(", ")),
       head,

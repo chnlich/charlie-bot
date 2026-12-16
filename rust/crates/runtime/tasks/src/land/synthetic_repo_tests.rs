@@ -13,6 +13,8 @@ use super::watch_clock::RateLimited;
 
 use super::*;
 
+mod newest_main;
+
 /// One synthetic repository with a bare `origin.git` beside it, on branch *branch*.
 fn synthetic_repo(root: &Path, branch: &str) -> std::path::PathBuf {
   synthetic_repo_inner(root, branch, false)

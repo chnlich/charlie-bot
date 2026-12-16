@@ -42,18 +42,7 @@ pub struct LightProbe {
 /// `PROBE_TIMEOUT`. A backend that fails is recorded and the next member tried; a quota failure cools that member. Fails
 /// when the key is unset.
 pub async fn run_probe(host: &CliHost, prompt: &str, system_prompt: &str) -> anyhow::Result<LightProbe> {
-  probe_members(host, CallClass::Probe, prompt, system_prompt, None).await
-}
-
-/// One prompt tried on each member of the `backends.calls` target of `class`, each attempt bounded by `PROBE_TIMEOUT`.
-/// Fails when the key is unset; a member that fails is recorded and the next member tried.
-pub async fn run_class(
-  host: &CliHost,
-  class: CallClass,
-  prompt: &str,
-  system_prompt: &str,
-) -> anyhow::Result<LightProbe> {
-  probe_members(host, class, prompt, system_prompt, None).await
+  probe_members(host, prompt, system_prompt, None).await
 }
 
 /// `run_probe` inside a cold read's budget: each attempt is bounded by the time left in `budget`. When the budget runs
@@ -64,23 +53,21 @@ pub async fn run_probe_within(
   system_prompt: &str,
   budget: &ReadBudget,
 ) -> anyhow::Result<LightProbe> {
-  probe_members(host, CallClass::Probe, prompt, system_prompt, Some(budget)).await
+  probe_members(host, prompt, system_prompt, Some(budget)).await
 }
 
 async fn probe_members(
   host: &CliHost,
-  class: CallClass,
   prompt: &str,
   system_prompt: &str,
   budget: Option<&ReadBudget>,
 ) -> anyhow::Result<LightProbe> {
-  let key = class.key();
-  let target = host.cfg.backends.calls.get(class);
+  let target = host.cfg.backends.calls.get(CallClass::Probe);
   if target.is_none() {
-    bail!("no {key} backend resolvable: backends.calls.{key} is unset");
+    bail!("no probe backend resolvable: backends.calls.probe is unset");
   }
   let mut attempts = Vec::new();
-  for choice in backend_pool::one_shot_members(&host.cfg, Arc::clone(&host.pool), key, target) {
+  for choice in backend_pool::one_shot_members(&host.cfg, Arc::clone(&host.pool), CallClass::Probe.key(), target) {
     let choice = choice?;
     let option = choice.option;
     let timeout = match budget {

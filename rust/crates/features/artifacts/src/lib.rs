@@ -24,7 +24,6 @@ mod plan_verbs;
 pub mod plans;
 mod renderer_owner;
 mod requester_opening;
-mod rule_text_judge;
 mod sequence_diff;
 mod sidebar;
 mod sitrep_check;

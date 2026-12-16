@@ -41,9 +41,9 @@ const EPSILON: f64 = 0.01;
 /// The most a shrunk text may fall short of its content edge. The fit steps the size in hundredths of a pixel.
 const MAX_GAP: f64 = 1.0;
 
-/// Each hero card's value on the loaded page. `natural` is the value at its CSS size, measured with the fit's custom
-/// properties cleared and restored, so the read leaves the page as it was. The card's `.val` box fills its content box,
-/// so `boxLeft` and `boxRight` are the content edges.
+/// Each hero card's value on the loaded page. `natural` holds the value's CSS font size and box height, measured with the
+/// fit's custom properties cleared and restored, and its text width at 34 px (`width34`), whatever the page's current
+/// size. The card's `.val` box fills its content box, so `boxLeft` and `boxRight` are the content edges.
 const MEASURE: &str = r#"(() => {
   const textOf = (val) => {
     const range = document.createRange();
@@ -56,9 +56,12 @@ const MEASURE: &str = r#"(() => {
     val.style.removeProperty('--val-line');
     const natural = {
       fontSize: parseFloat(getComputedStyle(val).fontSize),
-      width: textOf(val).width,
       height: val.getBoundingClientRect().height,
     };
+    const inlineSize = val.style.fontSize;
+    val.style.fontSize = '34px';
+    natural.width34 = textOf(val).width;
+    val.style.fontSize = inlineSize;
     if (applied[0]) val.style.setProperty('--val-size', applied[0]);
     if (applied[1]) val.style.setProperty('--val-line', applied[1]);
     return natural;
@@ -96,7 +99,7 @@ fn card_failures(card: &Value, window: &str, touch: bool) -> Vec<String> {
   println!(
     "| {window} | {label} | {value} | {:.2} | {:.2} | {:.2} | {right_gap:.2} | {height_change:.2} |",
     measure("fontSize"),
-    natural("width"),
+    natural("width34"),
     measure("boxWidth"),
   );
   let css = if touch { TOUCH_SIZE } else { DESKTOP_SIZE };
@@ -115,7 +118,7 @@ fn card_failures(card: &Value, window: &str, touch: bool) -> Vec<String> {
     if (measure("fontSize") - css).abs() > EPSILON {
       failures.push(format!("{name}: the touch value shows {:.2} px, not {css} px", measure("fontSize")));
     }
-  } else if natural("width") <= measure("boxWidth") + EPSILON {
+  } else if natural("width34") <= measure("boxWidth") + EPSILON {
     if (measure("fontSize") - DESKTOP_SIZE).abs() > EPSILON {
       failures.push(format!("{name}: fits its box at {DESKTOP_SIZE} px but shows {:.2} px", measure("fontSize")));
     }
@@ -155,7 +158,7 @@ fn each_hero_value_keeps_34_px_when_it_fits_and_shrinks_only_when_it_overflows()
     .expect("the credentials are written");
   let server = Server::start(root.path(), &home, &root.path().join("server.log"), &server_bin, &repo_root, &[]);
 
-  println!("| window | card | value | font px | text px | box px | right gap px | height change px |");
+  println!("| window | card | value | font px | text px at 34 px | box px | right gap px | height change px |");
   println!("|---|---|---|---|---|---|---|---|");
   let mut failures = Vec::new();
   for (width, height, touch) in WINDOWS {

@@ -1,8 +1,7 @@
 //! Session cgroups: one delegated directory per session, under the agents' leaf slice.
 
 use charliebot_core::logging::AGENTS_LOG_TARGET;
-use std::collections::HashSet;
-use std::ffi::{CString, OsStr, OsString};
+use std::ffi::{CString, OsStr};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -14,8 +13,9 @@ use charliebot_core::cgroup::{
   AGENTS_SLICE, CPU_WEIGHT_FILE_NAME, IO_WEIGHT_FILE_NAME, MEMORY_EVENTS_FILE_NAME,
   MEMORY_MAX_FILE_NAME, MEMORY_SWAP_MAX_FILE_NAME, OOM_SCORE_ADJ_FILE_NAME, PIDS_MAX_FILE_NAME,
   PROCS_FILE_NAME, SESSION_CGROUP_CREATED_EVENT, SESSION_CGROUP_ENABLED_EVENT,
-  SESSION_CGROUP_OOM_SCORE_ADJ, SESSION_CGROUP_SWEEP_REMOVED_EVENT, agents_slice_dir,
-  session_cgroup_name, session_cgroup_path, session_slice_dirs,
+  SESSION_CGROUP_OOM_SCORE_ADJ, SESSION_CGROUP_PREFIX, SESSION_CGROUP_SWEEP_REMOVED_EVENT,
+  SESSION_CGROUP_SWEEP_RETAINED_EVENT, agents_slice_dir, session_cgroup_name, session_cgroup_path,
+  session_slice_dirs,
 };
 pub use charliebot_core::cgroup::{SESSION_WEIGHT, SessionCgroupConfig};
 use charliebot_core::proc_identity;
@@ -302,22 +302,18 @@ fn attach_pid(cgroup_dir: &Path, pid: u32) -> io::Result<()> {
   open_hierarchy(cgroup_dir)?.root().attach(pid)
 }
 
-/// Remove each empty cgroup named for a session of `sessions_dir` and retain a populated one with a warning. Other
-/// entries under `base_dir`, and the cgroups of other homes, stay.
-pub fn sweep_stale_session_cgroups(base_dir: &Path, sessions_dir: &Path) -> io::Result<usize> {
-  sweep_stale_session_cgroups_until_stopped(base_dir, sessions_dir, &StartupStop::default())
+/// Remove every empty `charliebot-sess-*` cgroup in the session slices, whichever home made it. A populated one stays and
+/// is counted in one retained line. Other entries stay.
+pub fn sweep_stale_session_cgroups(base_dir: &Path) -> io::Result<usize> {
+  sweep_stale_session_cgroups_until_stopped(base_dir, &StartupStop::default())
 }
 
-/// Remove stale cgroups until the startup stop request reaches a safe boundary.
+/// Remove empty session cgroups until the startup stop request reaches a safe boundary.
 pub fn sweep_stale_session_cgroups_until_stopped(
   base_dir: &Path,
-  sessions_dir: &Path,
   stop: &StartupStop,
 ) -> io::Result<usize> {
   let is_stopped = || stop.is_cancelled();
-  let Some(owned) = home_session_cgroup_names(sessions_dir, &is_stopped)? else {
-    return Ok(0);
-  };
   let hierarchy = match open_hierarchy(base_dir) {
     Ok(hierarchy) => hierarchy,
     Err(error) => {
@@ -326,6 +322,7 @@ pub fn sweep_stale_session_cgroups_until_stopped(
     }
   };
   let mut removed = Vec::new();
+  let mut retained = 0usize;
   'slices: for slice in session_slice_dirs(base_dir) {
     let slice_cgroup = match relative(base_dir, &slice).and_then(|path| hierarchy.at_path(path)) {
       Ok(cgroup) => cgroup,
@@ -345,20 +342,21 @@ pub fn sweep_stale_session_cgroups_until_stopped(
       if is_stopped() {
         break 'slices;
       }
-      if entry.kind != EntryKind::Directory || !owned.contains(&entry.name) {
+      if entry.kind != EntryKind::Directory || !is_session_cgroup_name(&entry.name) {
         continue;
       }
       let leaf = match slice_cgroup.child(&entry.name) {
         Ok(leaf) => leaf,
         Err(error) => {
-          tracing::warn!(target: AGENTS_LOG_TARGET, path = %slice.join(&entry.name).display(), error = %error, "session_cgroup_sweep_retained");
+          tracing::warn!(target: AGENTS_LOG_TARGET, path = %slice.join(&entry.name).display(), error = %error, "session_cgroup_sweep_failed");
           continue;
         }
       };
       match leaf.delete_leaf() {
         Ok(()) => removed.push(entry.name.to_string_lossy().into_owned()),
+        Err(error) if is_populated_error(&error) => retained += 1,
         Err(error) => {
-          tracing::warn!(target: AGENTS_LOG_TARGET, path = %slice.join(&entry.name).display(), error = %error, "session_cgroup_sweep_retained")
+          tracing::warn!(target: AGENTS_LOG_TARGET, path = %slice.join(&entry.name).display(), error = %error, "session_cgroup_sweep_failed")
         }
       }
     }
@@ -372,25 +370,21 @@ pub fn sweep_stale_session_cgroups_until_stopped(
       message = %SESSION_CGROUP_SWEEP_REMOVED_EVENT
     );
   }
+  if retained > 0 {
+    tracing::info!(target: AGENTS_LOG_TARGET, count = retained, message = %SESSION_CGROUP_SWEEP_RETAINED_EVENT);
+  }
   Ok(removed.len())
 }
 
-/// The cgroup directory name of each session directory under `sessions_dir`.
-fn home_session_cgroup_names(
-  sessions_dir: &Path,
-  is_stopped: &impl Fn() -> bool,
-) -> io::Result<Option<HashSet<OsString>>> {
-  let mut names = HashSet::new();
-  for entry in fs::read_dir(sessions_dir)? {
-    if is_stopped() {
-      return Ok(None);
-    }
-    let entry = entry?;
-    if entry.path().is_dir() {
-      names.insert(OsString::from(session_cgroup_name(&entry.file_name().to_string_lossy())));
-    }
-  }
-  Ok(Some(names))
+/// Whether a cgroup directory is a session cgroup by name, whichever home named it.
+fn is_session_cgroup_name(name: &OsStr) -> bool {
+  name.as_encoded_bytes().starts_with(SESSION_CGROUP_PREFIX.as_bytes())
+}
+
+/// Whether `rmdir` failed because the cgroup still holds a process or a child cgroup: the kernel answers `EBUSY`, and
+/// a directory with entries answers `ENOTEMPTY`.
+fn is_populated_error(error: &io::Error) -> bool {
+  matches!(error.raw_os_error(), Some(libc::EBUSY) | Some(libc::ENOTEMPTY))
 }
 
 /// The one startup line that states whether session cgroup control is on. A memory limit of zero or below turns it off.

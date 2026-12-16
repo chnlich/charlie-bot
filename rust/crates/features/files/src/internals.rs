@@ -24,7 +24,7 @@ use charliebot_services::FeatureContext;
 use charliebot_services::icons::Icons;
 use charliebot_services::templating::Templating;
 use charliebot_store::run_logs;
-use http::{HeaderMap, Method, StatusCode, header};
+use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use serde_json::json;
 
 use crate::error_page;
@@ -107,7 +107,9 @@ fn answer_from_disk(
     Ok(None) => {}
     // A missing path is 404 unless the compaction stored a run log here as `<name>.zst`.
     Err(ListingError::Missing) => {
-      return answer_compressed_run_log(&fs_path, method).unwrap_or_else(not_found);
+      return answer_compressed_run_log(&fs_path, method)
+        .map(revalidated)
+        .unwrap_or_else(not_found);
     }
     Err(ListingError::PermissionDenied) => return denied(&fs_path, &display, &url_prefix),
     Err(ListingError::Failed { kind, detail }) => {
@@ -123,7 +125,7 @@ fn answer_from_disk(
     }
     // The open tells whether the server process may read the file, before the static answer opens it for its own read.
     Ok(_) => match File::open(&fs_path) {
-      Ok(_) => answer_file(&fs_path, method, headers),
+      Ok(_) => revalidated(answer_file(&fs_path, method, headers)),
       Err(error) if error.kind() == ErrorKind::PermissionDenied => {
         denied(&fs_path, &display, &url_prefix)
       }
@@ -143,9 +145,10 @@ fn denied(fs_path: &FsPath, display: &str, url_prefix: &str) -> Response {
   error_page::refusal(refusal, display, url_prefix)
 }
 
-/// The file answer for a regular file. It honors only the `Range` headers, so the conditional
-/// headers the static views read are removed first. The static answer would otherwise send a 304 for them.
-/// The static root is `/`, so the answer serves the resolved path wherever it lies.
+/// The file answer for a regular file. The static answer honors `If-None-Match`, so a request that names the file's
+/// current tag gets a 304, and an edited file answers its new bytes under a new tag. `If-Modified-Since` is removed
+/// first: a date compare at whole seconds could answer 304 for a rewrite in the same second as the stored copy. The
+/// static root is `/`, so the answer serves the resolved path wherever it lies.
 fn answer_file(fs_path: &FsPath, method: &Method, headers: &HeaderMap) -> Response {
   let Some(route_path) = fs_path.to_str() else {
     return responses::internal_error(
@@ -154,7 +157,6 @@ fn answer_file(fs_path: &FsPath, method: &Method, headers: &HeaderMap) -> Respon
     );
   };
   let mut headers = headers.clone();
-  headers.remove(header::IF_NONE_MATCH);
   headers.remove(header::IF_MODIFIED_SINCE);
   static_files::serve(
     &StaticDirectory::new(PathBuf::from("/")),
@@ -163,6 +165,19 @@ fn answer_file(fs_path: &FsPath, method: &Method, headers: &HeaderMap) -> Respon
     method,
     &headers,
   )
+}
+
+/// A successful file answer, and its 304, carries `Cache-Control: no-cache` unless the route already names a cache
+/// policy. A browser then checks the file with the server before it reuses a stored copy, so an edited file shows its
+/// new bytes, and an unchanged one costs a 304 with no body.
+fn revalidated(mut response: Response) -> Response {
+  if response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED {
+    response
+      .headers_mut()
+      .entry(header::CACHE_CONTROL)
+      .or_insert(HeaderValue::from_static("no-cache"));
+  }
+  response
 }
 
 /// A run log whose plain file the compaction replaced with `<name>.zst`: the decompressed bytes answer the plain
@@ -456,5 +471,100 @@ mod tests {
     )
     .await;
     assert_eq!((status, body.as_str()), (StatusCode::OK, "plain bytes"));
+  }
+
+  fn cache_control(response: &Response) -> Option<&str> {
+    response
+      .headers()
+      .get(header::CACHE_CONTROL)
+      .map(|value| value.to_str().expect("the policy is ASCII"))
+  }
+
+  fn etag_of(response: &Response) -> String {
+    response.headers()[header::ETAG].to_str().expect("the tag is ASCII").to_string()
+  }
+
+  /// Each kind of user file answers `Cache-Control: no-cache`, on GET and on HEAD, so a browser checks the file
+  /// with the server before it reuses a stored copy.
+  #[tokio::test]
+  async fn every_user_file_kind_answers_no_cache_on_get_and_head() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let kinds: [(&str, &[u8]); 7] = [
+      ("notes.txt", b"plain text\n"),
+      ("page.html", b"<p>page</p>\n"),
+      ("report.csv", b"id,value\n1,old\n"),
+      ("picture.png", b"\x89PNG\r\n\x1a\n"),
+      ("paper.pdf", b"%PDF-1.4\n"),
+      ("bundle.zip", b"PK\x03\x04"),
+      ("bundle.tar.gz", b"\x1f\x8b\x08"),
+    ];
+    let (_home, features) = test_features(RuntimeHooks::new());
+    for (name, bytes) in kinds {
+      fs::write(dir.path().join(name), bytes).expect("the file writes");
+      let path = below(&dir, name);
+      let get = answer(&features, &parts(Method::GET, &[]), &path).await;
+      assert_eq!(get.status(), StatusCode::OK, "{name}");
+      assert_eq!(cache_control(&get), Some("no-cache"), "{name} on GET");
+      let head = answer(&features, &parts(Method::HEAD, &[]), &path).await;
+      assert_eq!(cache_control(&head), Some("no-cache"), "{name} on HEAD");
+    }
+  }
+
+  /// A rewritten file answers its new bytes to the tag the browser stored, and a 304 to the tag of the new bytes.
+  #[tokio::test]
+  async fn a_rewritten_file_answers_new_bytes_to_the_old_tag_and_304_to_the_new_one() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let file = dir.path().join("report.csv");
+    fs::write(&file, "id,value\n1,old\n").expect("the file writes");
+    let (_home, features) = test_features(RuntimeHooks::new());
+    let path = below(&dir, "report.csv");
+    let old_tag = etag_of(&answer(&features, &parts(Method::GET, &[]), &path).await);
+    let new_bytes = "id,value\n1,new and longer\n";
+    fs::write(&file, new_bytes).expect("the file rewrites");
+    let new_tag = etag_of(&answer(&features, &parts(Method::GET, &[]), &path).await);
+    assert_ne!(new_tag, old_tag);
+
+    let (status, body) =
+      answer_text(&features, &parts(Method::GET, &[("if-none-match", old_tag.as_str())]), &path)
+        .await;
+    assert_eq!((status, body.as_str()), (StatusCode::OK, new_bytes));
+
+    let revalidate =
+      answer(&features, &parts(Method::GET, &[("if-none-match", new_tag.as_str())]), &path).await;
+    assert_eq!(revalidate.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(cache_control(&revalidate), Some("no-cache"));
+    let body = to_bytes(revalidate.into_body(), usize::MAX).await.expect("the body reads");
+    assert!(body.is_empty(), "a 304 carries no body");
+  }
+
+  /// A `Range` request on a file answers the requested bytes with the same `no-cache` policy.
+  #[tokio::test]
+  async fn a_range_request_answers_its_bytes_with_no_cache() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    fs::write(dir.path().join("notes.txt"), "plain bytes").expect("the file writes");
+    let (_home, features) = test_features(RuntimeHooks::new());
+    let response =
+      answer(&features, &parts(Method::GET, &[("range", "bytes=0-4")]), &below(&dir, "notes.txt"))
+        .await;
+    assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(cache_control(&response), Some("no-cache"));
+    let body = to_bytes(response.into_body(), usize::MAX).await.expect("the body reads");
+    assert_eq!(body.as_ref(), b"plain");
+  }
+
+  /// A route's own cache policy is kept, and a failure answer gets none.
+  #[test]
+  fn revalidated_keeps_a_policy_the_route_sets_and_leaves_a_failure_alone() {
+    let stricter = Response::builder()
+      .status(StatusCode::OK)
+      .header(header::CACHE_CONTROL, "no-store")
+      .body(Body::empty())
+      .expect("the response builds");
+    assert_eq!(cache_control(&revalidated(stricter)), Some("no-store"));
+    let failure = Response::builder()
+      .status(StatusCode::NOT_FOUND)
+      .body(Body::empty())
+      .expect("the response builds");
+    assert_eq!(cache_control(&revalidated(failure)), None);
   }
 }

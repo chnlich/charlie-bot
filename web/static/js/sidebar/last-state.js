@@ -7,8 +7,8 @@
 // Catch-up of an open: the socket replays from the first screen's event position (`event_count`) and
 // ends the replay with `catchup_complete`, which carries `event_total`. The shown list is complete when that
 // replay has ended and any first-screen refetch has answered. Then the session frames the open held render in one
-// run, and the catch-up line (`#catch-up-line`) leaves. The content is current when, for a copy, the sidebar list
-// refresh has succeeded too. Only then does the not-current mark clear and the session's read post.
+// run, and the catch-up hint (`#catch-up-line`, in the tag row) leaves. The content is current when, for a copy,
+// the sidebar list refresh has succeeded too. Only then does the not-current mark clear and the session's read post.
 //
 // While the shown list is incomplete, the open holds the session's frames (websocket.js `beginFrameHold`). A
 // refetch that fails releases them, so the socket's frames render as they arrive from then on.
@@ -29,9 +29,9 @@
 
 const LIST_REFRESH_RETRY_BASE_MS = 1000;
 const LIST_REFRESH_RETRY_MAX_MS = 30000;
-// The catch-up line shows only once a catch-up has run this long. Catch-ups at the six window sizes on both test
-// sessions end within 102 ms of the first paint, so a catch-up that ends like them never shows the line, and the line
-// never enters the layout after the stored paint only to leave it again. 300 ms is about three times that worst case.
+// The catch-up hint shows only once a catch-up has run this long. Catch-ups at the six window sizes on both test
+// sessions end within 102 ms of the first paint, so a catch-up that ends like them never shows the hint, and the
+// not-current mark in its slot does not flicker. 300 ms is about three times that worst case.
 const CATCH_UP_LINE_DELAY_MS = 300;
 
 let catchUp = null;
@@ -51,30 +51,37 @@ function jsonBytes(value) {
   return new TextEncoder().encode(JSON.stringify(value)).length;
 }
 
+// The tag row's right end holds one mark. The catch-up hint takes it while the hint shows; otherwise the not-current
+// mark shows while the messages are a copy (`data-freshness="not-current"`). Both writers below repaint the slot, so
+// the two never show together.
+function paintMarkSlot() {
+  const mark = document.getElementById('freshness-mark');
+  const hintShown = !document.getElementById('catch-up-line').classList.contains('hidden');
+  const notCurrent = mark.getAttribute('data-freshness') === 'not-current';
+  mark.classList.toggle('hidden', hintShown || !notCurrent);
+}
+
 // The mark is one element of the chat column: `data-freshness="not-current"` while the content is a copy.
 function setNotCurrent(on) {
   const mark = document.getElementById('freshness-mark');
-  mark.classList.toggle('hidden', !on);
   if (on) mark.setAttribute('data-freshness', 'not-current');
   else mark.removeAttribute('data-freshness');
+  paintMarkSlot();
 }
 
 // The completion marker: #messages carries data-catch-up="done" once its open's catch-up has ended and none while one
-// runs. The kit's first-screen judge reads it as the completion signal when the line never shows.
+// runs. The kit's first-screen judge reads it as the completion signal when the hint never shows.
 function setCatchUpMarker(done) {
   const container = document.getElementById('messages');
   if (done) container.setAttribute('data-catch-up', 'done');
   else container.removeAttribute('data-catch-up');
 }
 
-// The catch-up line sits under the message list while the shown list is incomplete. The list's height changes with
-// the line, so a reader at the bottom stays there when the line leaves or returns.
+// The catch-up hint sits at the tag row's right end while the shown list is incomplete. It is not in the message list,
+// so showing or leaving it does not move the list's height or scroll place.
 function setCatchUpLine(on) {
-  const container = document.getElementById('messages');
-  const line = document.getElementById('catch-up-line');
-  const wasAtBottom = shouldAutoScroll(container);
-  line.classList.toggle('hidden', !on);
-  if (wasAtBottom) scrollToBottom();
+  document.getElementById('catch-up-line').classList.toggle('hidden', !on);
+  paintMarkSlot();
 }
 
 // A rejected first-screen request while offline: the switch's placeholder names the missing copy.
@@ -93,8 +100,8 @@ function catchUpPending() {
 }
 registerStatusPollHold(catchUpPending);
 
-// The catch-up line enters the layout only when its catch-up is still running after CATCH_UP_LINE_DELAY_MS. The timer
-// belongs to the open that starts it: the open's end, its drop or its refetch failure clears it.
+// The catch-up hint shows only when its catch-up is still running after CATCH_UP_LINE_DELAY_MS. The timer belongs to
+// the open that starts it: the open's end, its drop or its refetch failure clears it.
 function scheduleCatchUpLine(open) {
   clearCatchUpLineTimer();
   catchUpLineTimer = setTimeout(() => {
@@ -109,8 +116,8 @@ function clearCatchUpLineTimer() {
 }
 
 // The mount pins the reader at the bottom before the first screen's sentinel and rows are in the list, so a reader the
-// engine keeps pinned is pinned again here, after the whole first screen. The catch-up line used to do this pin when
-// it entered the layout; the line now waits for its delay, so this pin takes its place.
+// engine keeps pinned is pinned again here, after the whole first screen. Showing the catch-up hint does not scroll
+// the list, so this pin is the open's only scroll at its start.
 function pinOpenToBottom() {
   const engine = Chat.activeTurnEngineFor(document.getElementById('messages'));
   if (engine && engine.pinnedIntent) scrollToBottom();
@@ -202,14 +209,14 @@ function requestFirstScreenRefetch(open) {
 }
 
 // The shown list is complete: the replay has ended and no refetch is pending. The held frames render in one run,
-// and the catch-up line leaves in the same step. The reader's place is read before the line leaves. The line's
-// removal does not move the scroll itself, so a reader at the bottom is moved once, to the bottom after the insert.
-// The marker is set after the held frames render, so it never names a list that still lacks a replayed event.
+// and the catch-up hint leaves the tag row in the same step. The reader's place is read before the frames insert, so
+// a reader at the bottom is moved to the bottom once, after the insert. The marker is set after the held frames
+// render, so it never names a list that still lacks a replayed event.
 function shownListComplete(open) {
   open.socketPending = false;
   const wasAtBottom = shouldAutoScroll(document.getElementById('messages'));
   clearCatchUpLineTimer();
-  document.getElementById('catch-up-line').classList.add('hidden');
+  setCatchUpLine(false);
   endFrameHold();
   setCatchUpMarker(true);
   if (wasAtBottom) scrollToBottom();
@@ -241,7 +248,7 @@ function onSocketReplayBytes(bytes) {
 }
 
 // The first-screen refetch failed with an answer the page does not retry (session-view.js). The copy stays on
-// screen with its mark. No answer is pending that the line could wait for, so the line leaves and the held frames
+// screen with its mark. No answer is pending that the hint could wait for, so the hint leaves and the held frames
 // render. The socket's replay still runs: its frames render as they arrive, and the open ends when that replay has
 // ended, so the marker is never set ahead of a replayed event.
 function refetchFailed(open) {
@@ -254,9 +261,9 @@ function refetchFailed(open) {
 }
 
 // The view is torn down for a switch, a new session or the welcome view (session-view.js). The shown list of the
-// open it leaves cannot complete on the view that replaces it, so its line leaves and its held frames go unrendered.
+// open it leaves cannot complete on the view that replaces it, so its hint leaves and its held frames go unrendered.
 // Its mark and list refresh run on as before, and the next open starts its own catch-up. A view with no open whose
-// shown list is pending has no line and no hold to drop.
+// shown list is pending has no hint and no hold to drop.
 function dropCatchUp() {
   if (catchUp === null || !catchUp.socketPending) return;
   clearCatchUpLineTimer();

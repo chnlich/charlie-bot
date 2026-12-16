@@ -210,6 +210,22 @@ test('the committed mapping selects the foreground-call test when the guard chan
   assert.ok(selection.rustFilter.includes('binary_id(charliebot-cli::foreground_call)'), selection.rustFilter);
 });
 
+test('the committed mapping entries name the web-reply binary for its sources but not for page_read.rs', () => {
+  const parsed = mapping(readFileSync(COMMITTED_MAPPING, 'utf8'));
+  const sourceSelection = selectIntegrationTests(['rust/crates/features/web_reply/src/reply.rs'], parsed);
+
+  assert.equal(sourceSelection.all, false);
+  assert.ok(sourceSelection.rustFilter.includes('binary_id(charliebot-web-reply)'), sourceSelection.rustFilter);
+  assert.ok(
+    sourceSelection.rustFilter.includes('binary_id(charliebot-server::page_cold_read_rounds)'),
+    sourceSelection.rustFilter,
+  );
+
+  const taskSelection = selectIntegrationTests(['rust/crates/runtime/tasks/src/page_read.rs'], parsed);
+  assert.equal(taskSelection.all, false);
+  assert.ok(!taskSelection.rustFilter.includes('charliebot-web-reply'), taskSelection.rustFilter);
+});
+
 test('the Rust run keeps the selected tests and drops only the subprocess entries', () => {
   assert.equal(
     runFilterset('binary_id(charliebot-cli::foreground_call)'),

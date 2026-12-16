@@ -46,12 +46,17 @@ paths = [
   "rust/crates/app/server/tests/page_cold_read_rounds.rs",
   "rust/crates/app/server/tests/support/**",
   "rust/crates/features/taste/src/page_rounds.rs",
-  "rust/crates/features/web_reply/src/**",
   "rust/crates/features/artifacts/src/cli/artifact.rs",
   "rust/crates/runtime/tasks/src/page_read.rs",
   "rust/crates/runtime/tasks/src/cold_read.rs",
 ]
 rust = "binary_id(charliebot-server::page_cold_read_rounds)"
+
+# The third-submission large-log tests live in the web_reply crate's library binary. A change to the crate's sources
+# selects that binary, and the page cold read's round test beside it.
+[[entry]]
+paths = ["rust/crates/features/web_reply/src/**"]
+rust = "binary_id(charliebot-server::page_cold_read_rounds) + binary_id(charliebot-web-reply)"
 
 [[entry]]
 paths = ["rust/crates/app/server/**"]

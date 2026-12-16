@@ -17,20 +17,20 @@ Each fire of the failure-triage cron task starts one failure-triage batch.
 
 - Each open item is one signature whose recommended action is not yet carried out. It carries the signature's latest
   verdict and its recommended action.
-- While any open item waits for Chao, the triage session keeps one Waiting on you item for all the items that wait.
-- That item asks Chao for one reply, 「按推荐」, and links the waiting page that lists each item that waits, with its
-  recommended action.
-- A 「按推荐」 reply answers every open item on the linked page with that item's recommended action.
+- While any open item waits for the user, the triage session keeps one Waiting on you item for all the items that wait.
+- That item asks the user for one accepting reply, a reply that accepts every recommended action, and links the waiting
+  page that lists each item that waits, with its recommended action.
+- An accepting reply answers every open item on the linked page with that item's recommended action.
 - A per-item answer overrides the recommended action of the item it names.
 - A later batch that repeats the signature updates the item's class, count, date, and recommended action, and opens no
   second item.
   A judge known_pattern verdict in that update includes the heading the scan cites.
   A judge verdict never closes an item.
-  Each item stays open until its recommended action, or Chao's answer on it, is carried out.
+  Each item stays open until its recommended action, or the user's answer on it, is carried out.
 - Start the fix of each item whose recommended action is a bug fix directly, and report it in the batch's reply.
-  Every other item, and each high-consequence step of a fix, waits for Chao's answer: the 「按推荐」 reply or a per-item
-  answer.
-- When Chao's answer settles an item without a fix, append a LESSONS.md entry that quotes the signature key
+  Every other item, and each high-consequence step of a fix, waits for the user's answer: an accepting reply or a
+  per-item answer.
+- When the user's answer settles an item without a fix, append a LESSONS.md entry that quotes the signature key
   verbatim.
   Later scans class that signature known_pattern in code and cite that entry.
 - Close a fix item when the live release contains the fix commit.
@@ -44,4 +44,4 @@ Each fire of the failure-triage cron task starts one failure-triage batch.
 
 - End each batch turn with the scan's verdicts for its window, or with one Waiting on you item that names the window
   and the scan error.
-  The next batch starts at its own fire, so a window without verdicts is scanned again only when Chao asks.
+  The next batch starts at its own fire, so a window without verdicts is scanned again only when the user asks.

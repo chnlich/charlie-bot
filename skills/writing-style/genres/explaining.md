@@ -30,7 +30,7 @@ English words of the agent-work list, such as node, line and divergence, and the
   - 接手
   - 放行
   - 主控, 协调会话, 负责人会话
-  - 决定框, 已按推荐定下
+  - 决定框, settled by the recommendation
   - 残留缺口
   - 变化的量, 固定的量
   - Waiting on you

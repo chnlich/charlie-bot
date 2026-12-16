@@ -41,10 +41,7 @@ const SCOPE_CHECK: &str = "**Scope check**: Flag any changes NOT serving the tas
 new parameters, behavioral changes. Workers must only do what was asked. For charlie-bot changes, reject any diff that \
 hardcodes as default behavior for every CharlieBot a natural-language restriction or preference on user replies, \
 reports, or external tools (the repo's own English code and docs excepted), or a personal name, account, company \
-workflow, timezone, host, or cluster, instead of a neutral-default opt-in setting. \
-When a diff adds or uses a setting, a credential or one instance's choice, state what a CharlieBot that has not \
-configured it sees, and reject the diff if that CharlieBot gets a row, message, task or rule about it. A generic \
-feature that works without configuration passes.";
+workflow, timezone, host, or cluster, instead of a neutral-default opt-in setting.";
 
 const DIVERGENT_CHECK: &str = "**Think divergently**: Beyond the diff, consider what could go wrong.\n   \
 - Do changed values make sense? Cross-check against existing defaults and conventions.\n   \

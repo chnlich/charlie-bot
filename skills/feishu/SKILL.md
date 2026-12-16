@@ -117,8 +117,9 @@ charliebot feishu consent-url --scope search:docs:read docx:document wiki:wiki:r
 
 ## Linking with Linear
 
-- **Title format and date zone:** follow the instance's own rules.
+- **Title format:** `{identifier} {title}`, for example `ABC-123 Example Linear issue title`.
 - **Organize by date:** a Feishu doc linked from a Linear issue is a living document. Structure it with **H1 date headers** (for example `# 2026-03-26`), one section per day. New updates append a new date section, and never overwrite a previous date.
+- **Use Pacific Time for dates:** date headers use `America/Los_Angeles`, not UTC. Run `TZ=America/Los_Angeles date +%Y-%m-%d` for the date.
 
 ## Content conventions
 

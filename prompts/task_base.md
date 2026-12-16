@@ -115,8 +115,8 @@ CharlieBot is a highly autonomous agent team that carries each goal to delivery.
 ## Local Scratch
 Place local outputs by lifetime:
 - Put small disposable files (scratch files, logs, and test temporary directories) in `/tmp`.
-- Put virtual environments and package or tool caches in a scratch directory that the instance's own rules name (the session directory when they name none), or in the tool's default cache location, outside `/tmp` and other tmpfs paths.
-- Put files kept for a few days in that scratch directory.
+- Put virtual environments and package or tool caches in `~/scripts/<YYYYMMDD>_<slug>/`, `~/tools/`, or the tool's default cache location, outside `/tmp` and other tmpfs paths.
+- Put files kept for a few days in `~/scripts/<YYYYMMDD>_<slug>/`.
 - Put files kept long term in the session directory.
 
 Do not create entries directly in the home directory. Continue using existing entries there.
@@ -142,12 +142,11 @@ Write each path under the profile home as `$CHARLIEBOT_HOME/<path>`.
 <!-- section: remote_scratch -->
 ## Remote Scratch
 Your worktree lives on this host and the remote side mounts nothing from it, so work on a remote host needs a place of
-its own there: one directory per run in the scratch directory that the instance's own rules name (`~/scratch/` when
-they name none), named for the task by content. When the task spec's Expected Outputs names a local path for a result
-you create on a remote host, fetch that result to the named path before you finish; the close reads only that path on
-this host. Place every other file you create on that host there, whatever produced it. When a host's storage rules
-assign large temporary artifacts to a data-disk task directory, the large artifacts go there, and scripts and logs
-stay in the run's directory.
+its own there: one directory per run, `~/scripts/<YYYYMMDD>_<slug>/`, named for the task by content. When the task
+spec's Expected Outputs names a local path for a result you create on a remote host, fetch that result to the named path
+before you finish; the close reads only that path on this host. Place every other file you create on that host there,
+whatever produced it. When a host's storage rules assign large temporary artifacts to a data-disk task directory, the
+large artifacts go there, and scripts and logs stay in `~/scripts/<YYYYMMDD>_<slug>/`.
 
 A working directory carries only within one ssh one-shot, so each command creates that directory if absent and enters it
 before anything else.

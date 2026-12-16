@@ -74,8 +74,8 @@ Render the page from `~/workspace/charlie-bot/prompts/memory_report_template.htm
 template outside the genres supported by `charliebot artifact wrap`.
 Write the filled HTML directly with the file-write tool or a single-quoted heredoc (`cat > file <<'EOF'`).
 Replace every placeholder and delete the BLOCK comments.
-Write the filled prose in the report language that the instance's own rules name.
-The template fixes the page layout, so every PR page reads alike.
+Write the filled prose in Chinese, as the template prescribes.
+The template fixes the page layout and language, so every PR page reads alike.
 The page names every PR commit (`git log <base>..<head>` subjects with their proof lines), today's
 rewrites, the recorded conflicts, and the candidates rejected since the PR opened.
 Fill the header from the `land` output:

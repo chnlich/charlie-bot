@@ -149,8 +149,7 @@ fn check_path(path: &str, home: &str, dynamic_segment: bool) -> Result<Option<St
     Ok(_) => Ok(None),
     Err(error) if error.kind() == ErrorKind::NotFound => Ok(Some(format!(
       "Refused home path {path}: put disposable files in /tmp, files kept for a few days in \
-       the scratch directory that the instance's own rules name (the session directory when \
-       they name none), and long-term files in the session directory."
+       ~/scripts/<YYYYMMDD>_<slug>/, and long-term files in the session directory."
     ))),
     Err(error) => Err(format!("cannot inspect {}: {error}", target.display())),
   }
@@ -178,9 +177,7 @@ mod tests {
         "command": format!("mkdir -p {path}")}, "cwd": home}))
       .unwrap();
       let reason = decision["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap();
-      for expected in
-        [path.as_str(), "/tmp", "the scratch directory that the instance's own rules name", "session directory"]
-      {
+      for expected in [path.as_str(), "/tmp", "~/scripts/<YYYYMMDD>_<slug>/", "session directory"] {
         assert!(reason.contains(expected));
       }
     }
@@ -221,9 +218,7 @@ mod tests {
       "${HOME}/scratch-r1203/target".to_string(),
     ] {
       let reason = check(&format!("mkdir -p {path}"), home, true).unwrap().unwrap();
-      for expected in
-        [path.as_str(), "/tmp", "the scratch directory that the instance's own rules name", "session directory"]
-      {
+      for expected in [path.as_str(), "/tmp", "~/scripts/<YYYYMMDD>_<slug>/", "session directory"] {
         assert!(reason.contains(expected), "{reason}");
       }
     }
@@ -232,7 +227,7 @@ mod tests {
     assert!(check("~/scratch-r1203/target/file.md", home, false).unwrap().is_some());
     for (input, shell) in [
       ("~/workspace/file.md", false),
-      ("mkdir -p ~/scripts/new-run", true),
+      ("mkdir -p ~/scripts/20261206_x", true),
       ("ls ~/scripts", true),
       ("touch ~/.cache/x", true),
       ("cat /tmp/x > /tmp/y", true),

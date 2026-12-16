@@ -2,10 +2,12 @@
 //! other checkouts.
 //!
 //! The commit and the files stay as they are. A worktree the step cannot detach is skipped and logged once with the
-//! reason: its directory is gone, or its HEAD names a branch with no commit yet. A failed detach is logged with git's
-//! error. Neither changes a task outcome.
+//! reason: its directory is gone, its `.git` record is gone (so the detach is already done), or its HEAD names a branch
+//! with no commit yet. A failed detach is logged with git's error. Neither changes a task outcome.
 
 use std::path::Path;
+
+use charliebot_core::git::GIT_DIR_NAME;
 
 use crate::git::{GitProcError, SUBPROCESS_GIT_READ_TIMEOUT_ASYNC, git_proc_bytes, trimmed};
 
@@ -13,6 +15,11 @@ use crate::git::{GitProcError, SUBPROCESS_GIT_READ_TIMEOUT_ASYNC, git_proc_bytes
 async fn skip_reason(wt_path: &Path) -> Option<&'static str> {
   if !wt_path.exists() {
     return Some("worktree directory is missing");
+  }
+  // The worktree's own `.git` record. Without it git would search the parent directories and detach an enclosing
+  // repository's HEAD instead; with it gone, this directory has no checkout of its own left to detach.
+  if !wt_path.join(GIT_DIR_NAME).exists() {
+    return Some("git record is missing, so the detach is already done");
   }
   match git_proc_bytes(wt_path, &["rev-parse", "--verify", "-q", "HEAD"], SUBPROCESS_GIT_READ_TIMEOUT_ASYNC).await {
     Ok(proc) if proc.returncode == 0 => None,
@@ -56,6 +63,7 @@ mod tests {
   use std::path::Path;
   use std::process::Output;
 
+  use charliebot_core::git::GIT_DIR_NAME;
   use charliebot_core::test_support::LogCapture;
 
   use super::detach_kept_worktree;
@@ -117,5 +125,63 @@ mod tests {
     assert_eq!(logs.text(), "");
     // A detached HEAD makes `symbolic-ref` fail.
     assert!(!git(repo, &["symbolic-ref", "-q", "HEAD"]).status.success());
+  }
+
+  #[tokio::test]
+  async fn detach_of_a_kept_worktree_whose_git_record_is_gone_logs_the_skip_and_detaches_nothing() {
+    let root = tempfile::tempdir().expect("temporary directory is available");
+    let worktree = root.path().join("record-gone");
+    fs::create_dir(&worktree).expect("worktree directory is created");
+    let logs = LogCapture::default();
+    let _capture = logs.install();
+
+    detach_kept_worktree(&worktree, "thread-record-gone").await;
+
+    let text = logs.text();
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(text.contains("kept_worktree_detach_skipped"), "{text}");
+    assert!(text.contains("git record is missing"), "{text}");
+    assert!(!text.contains("kept_worktree_detach_failed"), "{text}");
+  }
+
+  #[tokio::test]
+  async fn detach_of_a_kept_worktree_whose_git_record_points_nowhere_still_logs_the_git_error() {
+    let root = tempfile::tempdir().expect("temporary directory is available");
+    let worktree = root.path().join("dangling");
+    fs::create_dir(&worktree).expect("worktree directory is created");
+    fs::write(worktree.join(GIT_DIR_NAME), "gitdir: /nonexistent/charliebot-detach-test\n")
+      .expect("dangling git record is written");
+    let logs = LogCapture::default();
+    let _capture = logs.install();
+
+    detach_kept_worktree(&worktree, "thread-dangling").await;
+
+    let text = logs.text();
+    assert!(text.contains("kept_worktree_detach_failed"), "{text}");
+    assert!(!text.contains("kept_worktree_detach_skipped"), "{text}");
+  }
+
+  #[tokio::test]
+  async fn detach_of_a_directory_without_its_own_git_record_leaves_the_enclosing_repository_attached() {
+    let root = tempfile::tempdir().expect("temporary directory is available");
+    let repo = root.path();
+    assert!(git(repo, &["init", "-q", "-b", "task-enclosing"]).status.success());
+    assert!(git(repo, &["config", "user.email", "synthetic@example.test"]).status.success());
+    assert!(git(repo, &["config", "user.name", "Synthetic"]).status.success());
+    fs::write(repo.join("tracked.txt"), "base\n").expect("synthetic file is written");
+    assert!(git(repo, &["add", "."]).status.success());
+    assert!(git(repo, &["commit", "-q", "-m", "base"]).status.success());
+    let orphan = repo.join("orphan");
+    fs::create_dir(&orphan).expect("orphan directory is created");
+    let logs = LogCapture::default();
+    let _capture = logs.install();
+
+    detach_kept_worktree(&orphan, "thread-orphan").await;
+
+    // git inside `orphan` would find the enclosing repository, so a detach there would detach its HEAD.
+    assert!(git(repo, &["symbolic-ref", "-q", "HEAD"]).status.success(), "the enclosing repository was detached");
+    let text = logs.text();
+    assert!(text.contains("kept_worktree_detach_skipped"), "{text}");
+    assert!(!text.contains("kept_worktree_detach_failed"), "{text}");
   }
 }

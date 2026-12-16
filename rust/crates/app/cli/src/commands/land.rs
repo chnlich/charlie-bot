@@ -33,7 +33,9 @@ const ABOUT: &str = "Land an implement task, then move the base branch. The revi
      once that commit's pending runs conclude. Any other failure records ci-failed with new_failures for each failure, \
      and a check that does not settle in its bound records ci-not-started or ci-timeout, as does a check whose newest \
      run is cancelled or skipped with no newer run. A head that passes a check that the newest concluded main commit \
-     fails enters the queue at its front. After the write, the queued command \
+     fails enters the queue at its front. The wait covers the pull_request checks of the queued head only: the turn \
+     then rebases that head onto the base and writes it without waiting for checks of the rebased head, and the CI of \
+     the written commit decides the record. After the write, the queued command \
      reads the CI of the written commit, and a repeat call returns its record: landed when no check failure counts \
      against the commit, ci-failed with new_failures otherwise, ci-not-started or ci-timeout when the checks do not \
      settle, and landing-error when the result cannot be read. A failure counts when the parent commit does not fail \

@@ -713,18 +713,22 @@ test('the status path counts the load\'s first status request whatever its query
   assert.equal(value.last_path, '/api/sessions/status?filter=all&ids=painted');
 });
 
-// The host state of the side, read from fixture text. The side is pid 4321, a child of its own serve trial 4000. Serve
-// trial 5000 runs beside it, so only 5000 counts as another trial.
+// The host state of the side, read from fixture text. The side is pid 4321, a child of its own serve trial 4000, and
+// both share session 4000. Serve trial 5000 runs in session 5000 beside it, so only 5000 counts as another trial.
 const SIDE_PID = 4321;
 const TRIAL_PS = [
-  '      1     0 /sbin/init',
-  '   4000     1 /bin/bash scripts/release/trial.sh --serve --tree-root /srv/tree -- dev/improve/trial-side.sh',
-  '   4321  4000 node dev/improve/page-load/pageloads.mjs synthetic /srv/out',
+  '      1     0     1 /sbin/init',
+  '   4000     1  4000 /bin/bash scripts/release/trial.sh --serve --tree-root /srv/tree '
+    + '-- dev/improve/trial-side.sh',
+  '   4321  4000  4000 node dev/improve/page-load/pageloads.mjs synthetic /srv/out',
 ];
 const FIXTURE_LOADAVG = '1.25 0.90 0.60 2/345 6789\n';
 const FIXTURE_HOST = hostStateOf({
   loadavg: FIXTURE_LOADAVG,
-  psText: [...TRIAL_PS, '   5000     1 /bin/bash scripts/release/trial.sh --serve --tree-root /srv/other'].join('\n'),
+  psText: [
+    ...TRIAL_PS,
+    '   5000     1  5000 /bin/bash scripts/release/trial.sh --serve --tree-root /srv/other',
+  ].join('\n'),
   pid: SIDE_PID,
 });
 

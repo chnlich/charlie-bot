@@ -17,8 +17,9 @@ import { fileURLToPath } from 'node:url';
 
 import { NavigationWatch, openTab } from './browser-load.mjs';
 import { windowRequests } from './capture-requests.mjs';
-import { PAGE_TIMINGS_SOURCE } from './code-block-transient.mjs';
+import { assertChatBlocksShown, PAGE_TIMINGS_SOURCE } from './code-block-transient.mjs';
 import { main as measureMain } from './measure-server.mjs';
+import { repeatVisit } from './shell-wait.mjs';
 import { median } from './statistics.mjs';
 import {
   countedAndBackground, fetchListFromCapture, kitRevisionOf, main, parseArgs, quartiles, resultsHeader, summarize,
@@ -348,7 +349,7 @@ test('with the code-block switch off, a navigation gives its settled trace and r
   const trace = await navigate(`${ORIGIN}/home`, []);
   assert.equal(Object.hasOwn(trace, 'code_block_transient'), false);
   assert.deepEqual(tab.evaluated, []);
-  assert.equal(addScriptCount(tab), 1, 'only the access-key script is added');
+  assert.equal(addScriptCount(tab), 2, 'the access-key script and the shell report are added');
 });
 
 test('with the code-block switch on, the record is read after the settle: the observer, then the timings', async () => {
@@ -356,7 +357,7 @@ test('with the code-block switch on, the record is read after the settle: the ob
   const { navigate } = await openTab(browser, { accessKey: 'key', origin: ORIGIN, enableCodeBlockTransient: true });
   const trace = await navigate(`${ORIGIN}/home`, []);
   assert.deepEqual(tab.evaluated, ['globalThis.__codeBlockTransient', PAGE_TIMINGS_SOURCE]);
-  assert.equal(addScriptCount(tab), 2, 'the access-key script and the observer');
+  assert.equal(addScriptCount(tab), 3, 'the access-key script, the shell report and the observer');
   assert.deepEqual(trace.code_block_transient, {
     timed_out: false,
     block_count: 0,
@@ -508,4 +509,60 @@ test('measure-server.mjs reports each fixed field of one procfs sample as the re
     server.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// A tab whose page carries the shell or not. Its warm report appears on the `reportAfterPolls`-th poll of the window
+// report, and each navigation is logged in `events`, so a test reads whether the measured load started after it.
+function shellTab({ carriesShell = true, reportAfterPolls = 2 }) {
+  const events = [];
+  let polls = 0;
+  const tab = {
+    evaluate: async (expression) => {
+      if (expression.includes('outerHTML')) return carriesShell;
+      if (expression === 'window.__warmReport ?? null') {
+        polls += 1;
+        if (polls < reportAfterPolls) return null;
+        if (polls === reportAfterPolls) events.push('report stored');
+        return { stored: true };
+      }
+      if (expression === 'window.__filesStored ?? null') return { stored: true, revalidated: false };
+      throw new Error(`the fake tab has no answer to ${expression}`);
+    },
+  };
+  const navigate = async (url) => {
+    events.push(`navigate ${url}`);
+    return { url };
+  };
+  return { tab, navigate, events };
+}
+
+test('a repeat row measures only after the shell is stored, and records the wait', async () => {
+  const { tab, navigate, events } = shellTab({ reportAfterPolls: 2 });
+  const where = 'row chat repeat 0';
+  const [unmeasured, measured] = await repeatVisit({ navigate, tab, url: 'u', expected: [], where });
+  assert.deepEqual(events, ['navigate u', 'report stored', 'navigate u']);
+  assert.equal(unmeasured.url, 'u');
+  assert.equal(typeof measured.shell_wait_ms, 'number');
+});
+
+test('a shell that is not stored by the bound refuses the repetition before its measured load', async () => {
+  const { tab, navigate, events } = shellTab({ reportAfterPolls: Infinity });
+  await assert.rejects(
+    repeatVisit({ navigate, tab, url: 'u', expected: [], where: 'row chat repeat 0', timeoutMs: 50 }),
+    /the page shell of row chat repeat 0 is not stored/,
+  );
+  assert.deepEqual(events, ['navigate u'], 'the measured load never starts');
+});
+
+test('a page that carries no shell has no wait, and its repeat row records null', async () => {
+  const { tab, navigate, events } = shellTab({ carriesShell: false });
+  const [, measured] = await repeatVisit({ navigate, tab, url: 'u', expected: [], where: 'row events repeat 0' });
+  assert.deepEqual(events, ['navigate u', 'navigate u']);
+  assert.equal(measured.shell_wait_ms, null);
+});
+
+test('a chat load with block_count 0 under the code-block switch is an error', () => {
+  const load = (blockCount) => ({ code_block_transient: { block_count: blockCount } });
+  assert.throws(() => assertChatBlocksShown(load(0), 'row chat'), /block_count 0/);
+  assertChatBlocksShown(load(3), 'row chat');
 });

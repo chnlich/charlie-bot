@@ -145,3 +145,11 @@ export function withCodeBlockTransient(sample, trace) {
   if (trace.code_block_transient === undefined) return sample;
   return { ...sample, code_block_transient: trace.code_block_transient };
 }
+
+// Throws when a chat load under --code-block-transient shows no code block. The chat session is the run's code-block
+// page, so a load with block_count 0 is an error that stops the run, not a sample with a null or zero block count.
+export function assertChatBlocksShown(trace, where) {
+  if (trace.code_block_transient.block_count === 0) {
+    throw new Error(`the code-block chat load of ${where} shows no code block (block_count 0), so the run is refused`);
+  }
+}

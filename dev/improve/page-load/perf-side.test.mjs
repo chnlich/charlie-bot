@@ -29,6 +29,7 @@ const SERVE_URL = 'http://127.0.0.1:9';
 const script = fs.readFileSync(SCRIPT, 'utf8');
 const SESSION = /^SESSION=(\S+)$/m.exec(script)[1];
 const PREWARM_SESSIONS = /^PREWARM_SESSIONS=\(([^)]*)\)$/m.exec(script)[1].trim().split(/\s+/);
+const CODE_BLOCK_SESSION = /^CODE_BLOCK_SESSION=(\S+)$/m.exec(script)[1];
 const ROW_NAMES = /^ROW_NAMES=\(([^)]*)\)$/m.exec(script)[1].trim().split(/\s+/);
 
 // Each stub appends its name and arguments to the call log, then exits with its status. mock-home and curl succeed, and
@@ -194,7 +195,7 @@ test('--code-block-transient reaches pageloads.mjs ahead of --only-row in either
     ['--only-row', 'chat-warm', '--code-block-transient'],
   ]) {
     withSandbox((sandbox) => {
-      for (const session of [SESSION, ...PREWARM_SESSIONS]) {
+      for (const session of [SESSION, CODE_BLOCK_SESSION, ...PREWARM_SESSIONS]) {
         fs.mkdirSync(path.join(sandbox.home, session));
       }
       const { status, output } = runSide(sandbox, sandbox.home, { args });
@@ -202,13 +203,27 @@ test('--code-block-transient reaches pageloads.mjs ahead of --only-row in either
       assert.equal(status, 0, output);
       const captures = calls.filter((call) => call.includes('capture-requests.mjs'));
       assert.equal(captures.length, 1, output);
-      assert.ok(captures[0].includes(`/?session=${SESSION}`), output);
+      assert.ok(captures[0].includes(`/?session=${CODE_BLOCK_SESSION}`), output);
       const pageloads = `node ${KIT_DIR}/dev/improve/page-load/pageloads.mjs `
         + `--code-block-transient --only-row chat-warm test ${sandbox.out}`;
       assert.ok(calls.includes(pageloads), `${args.join(' ')}: ${output}`);
       assert.ok(!calls.some((call) => call.includes('measure-server.mjs')), output);
     }, ROW_NODE);
   }
+});
+
+test('--code-block-transient stops before the first load when the home lacks the code-block session', () => {
+  withSandbox((sandbox) => {
+    for (const session of [SESSION, ...PREWARM_SESSIONS]) {
+      fs.mkdirSync(path.join(sandbox.home, session));
+    }
+    const { status, output } = runSide(sandbox, sandbox.home, { args: ['--code-block-transient'] });
+    assert.equal(status, 1, output);
+    assert.ok(output.includes(path.join(sandbox.home, CODE_BLOCK_SESSION)), output);
+    assert.ok(output.includes('seed-copies/20261215-codeblock'), output);
+    const calls = callsOf(sandbox);
+    assert.ok(!calls.some((call) => call.includes('pageloads.mjs') || call.includes('capture-requests.mjs')), output);
+  }, ROW_NODE);
 });
 
 test('--preload-pair without a repeat row exits 2 before any stub runs, with or without --only-row', () => {

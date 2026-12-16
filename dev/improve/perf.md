@@ -112,8 +112,13 @@ Cold: each cold sample starts in a new browser context, with no cache and no ope
 is one session of 15 loads in one browser context. Loads 0 to 4 are the warm-up loads. Loads 5 to 14 are the measured
 warm loads. The warm median is the median of the measured warm loads, loads 5 to 14. Loads 0 and 1 are warm-up loads
 that stay out of the warm median. Repeat visit: each repeat-visit sample loads the
-page once in a fresh context without measuring it, so the browser stores the responses, and then measures a repeat visit
-that reuses those stored responses.
+page once in a fresh context without measuring it, so the browser stores the responses. Then the sample waits until the
+page shell of the running release is stored: the page reports its warm and its on-demand store, the same condition as
+the poor-network warm. A page that carries no shell has no wait. The wait runs outside the measured load and is recorded
+as `shell_wait_ms` (null for a page with no shell); a shell not stored within 300 seconds refuses the repetition, with a
+message that names the shell. Only after that does the sample measure a repeat visit that reuses those stored responses.
+This start condition is a definition change: a repeat row measured before it started its measured load as soon as the
+first load's files arrived, so no repeat row measured before it is compared with one measured after it.
 
 M1 (idle voice prefetch): The idle voice prefetch is the page's requests for its voice module's static files after the
 load event. It does not count toward the page-load interval that M3 defines. Each round row reports the idle voice
@@ -246,6 +251,11 @@ The product's highlighter (the deferred flush in `web/static/js/markdown-render.
 the highlighted markup and leaves its class alone, so the metric reads children, not the class. The parse first writes
 the block as escaped plain text, so only an element child counts as a token. A highlight result with no element leaves
 its block without a token child node.
+
+The chat rows open the code-block session (`CODE_BLOCK_SESSION` in `dev/improve/page-load/perf-side.sh`), because the
+chat page's For you view has no code block. A run stops before its first load when the mock home lacks that session. A
+chat load under the flag whose `block_count` is 0 is an error that stops the run, not a sample. Other pages keep their
+counts, including 0.
 
 The times are read in the callback, not at the mutation, so each is at or after the event it measures. A delta can
 exceed the true gap by up to the time between two callbacks. A block that already has a token child node at its first

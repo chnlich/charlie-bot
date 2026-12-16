@@ -14,6 +14,7 @@ import { startFront } from '../../poor-network/front.mjs';
 import { ShapingProxy } from '../../poor-network/proxy.mjs';
 import { CODE_BLOCK_TRANSIENT_SOURCE, readCodeBlockTransient } from './code-block-transient.mjs';
 import { isStatusHref, STATUS_PATH } from './devtools-netlog-correlation.mjs';
+import { SHELL_REPORT_INIT } from './shell-wait.mjs';
 
 // The serve's access key is kept in this local storage item, as the bench's tabs and the capture keep it.
 const ACCESS_KEY_NAME = 'charliebot_access_key';
@@ -282,8 +283,9 @@ export class NavigationWatch {
 
 // The tab of one session. It sends the serve's access key as the capture does, with the Authorization header and the
 // local storage item. Returns `{ navigate, page }`: `navigate(url, expectedPaths)` loads the URL and resolves once it
-// has settled, and `page` is the tab's CDP page. With `enableCodeBlockTransient` the code-block observer is added
-// before the page's scripts, and each navigation's trace carries its record as `code_block_transient`.
+// has settled, and `page` is the tab's CDP page. Each tab adds the shell's warm report before the page's scripts, for
+// the repeat row's wait (shell-wait.mjs). With `enableCodeBlockTransient` the code-block observer is added before the
+// page's scripts too, and each navigation's trace carries its record as `code_block_transient`.
 export async function openTab(browser, { accessKey, origin, enableCodeBlockTransient }) {
   const page = await browser.newPage();
   await page.send('Network.setExtraHTTPHeaders', { headers: { Authorization: `Bearer ${accessKey}` } });
@@ -291,6 +293,7 @@ export async function openTab(browser, { accessKey, origin, enableCodeBlockTrans
     source: `if (location.origin === ${JSON.stringify(origin)}) `
       + `localStorage.setItem(${JSON.stringify(ACCESS_KEY_NAME)}, ${JSON.stringify(accessKey)});`,
   });
+  await page.send('Page.addScriptToEvaluateOnNewDocument', { source: SHELL_REPORT_INIT });
   if (enableCodeBlockTransient) {
     await page.send('Page.addScriptToEvaluateOnNewDocument', { source: CODE_BLOCK_TRANSIENT_SOURCE });
   }

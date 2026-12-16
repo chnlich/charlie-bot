@@ -24,8 +24,10 @@
 // The sample kinds, each a median over its samples:
 //   cold    each sample is a new Chrome session: a new profile, so no cache and no open connection; one load;
 //   warm    one session, with warm-up loads and then warm loads in the same browser context;
-//   repeat  each sample is a new session with one unmeasured load, which stores the responses, and then one measured
-//           load that reuses them.
+//   repeat  each sample is a new session with one unmeasured load, which stores the responses, then a wait until the
+//           page shell of the running release is stored (shell-wait.mjs; `shell_wait_ms` records it, outside the
+//           measured load), and then one measured load that reuses them. Repeat rows measured before this wait are
+//           not comparable with rows measured after it.
 // The idle voice prefetch is a page's request for the voice module's static files after its load event. It stays in the
 // page's load but not in the interval; each cold sample reports its bytes and time as background cost.
 //
@@ -46,7 +48,7 @@ import { fileURLToPath } from 'node:url';
 
 import { chromeBinary } from '../../poor-network/chrome.mjs';
 import { recordSession, startLink } from './browser-load.mjs';
-import { withCodeBlockTransient } from './code-block-transient.mjs';
+import { assertChatBlocksShown, withCodeBlockTransient } from './code-block-transient.mjs';
 import {
   clockOffsetsOf, DEVTOOLS_CLOCK_TOLERANCE_MS, MIN_CLOCK_PAIRS, PAIRING_TOLERANCE_MS,
 } from './devtools-netlog-correlation.mjs';
@@ -55,6 +57,7 @@ import { excludedLoaderRowsOf } from './pair-record.mjs';
 import { readHostState } from './host-state.mjs';
 import { readLoadFromNetlog, requestsOf } from './netlog-page-load-interval.mjs';
 import { measurePreloadLegs, preloadLinesOf } from './preload-pair.mjs';
+import { repeatVisit, withShellWait } from './shell-wait.mjs';
 import { median, sortedCopy } from './statistics.mjs';
 
 const PAGES = ['chat', 'events', 'home'];
@@ -391,7 +394,7 @@ export function readPageSamples({ page, label, outDir, counting, runs, deltaRows
         countServiceWorkerNavigations: run.countServiceWorkerNavigations,
       });
       if (onSample !== null) onSample({ file: run.file, sample, document, preloadLegs });
-      byKind[run.kind].push(withCodeBlockTransient(sample, run.traces[load]));
+      byKind[run.kind].push(withShellWait(withCodeBlockTransient(sample, run.traces[load]), run.traces[load]));
       const { host } = run.traces[load];
       for (const match of matches) {
         deltaRows.push({
@@ -430,6 +433,7 @@ async function measurePage({
       enableCodeBlockTransient, afterShutdown,
     }, async (navigate, tab) => drive(async (url, expected) => {
       const trace = await navigate(url, expected);
+      if (enableCodeBlockTransient && page === 'chat') assertChatBlocksShown(trace, `${label} ${url}`);
       return { ...trace, host: readHostState() };
     }, tab));
   };
@@ -482,11 +486,9 @@ async function measurePage({
   if (kinds.includes('repeat')) {
     for (let i = 0; i < samples.repeat; i += 1) {
       const file = netlogPath(outDir, label, page, 'repeat', i);
-      const traces = await session(file, async (navigate) => {
-        const unmeasured = await navigate(url, expected);
-        const measured = await navigate(url, expected);
-        return [unmeasured, measured];
-      });
+      const traces = await session(file, (navigate, tab) => repeatVisit({
+        navigate, tab, url, expected, where: `${label} ${page} repeat ${i}`,
+      }));
       runs.push({ kind: 'repeat', file, traces, loads: [1] });
     }
   }

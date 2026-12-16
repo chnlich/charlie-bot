@@ -9,7 +9,7 @@
 
 use std::path::Path;
 
-use super::GateApplicability;
+use super::applicability::{GateApplicability, gate_applicability};
 use super::main_verdict::{self, Ignored};
 use super::post_merge;
 use super::rate_reread;
@@ -38,7 +38,7 @@ pub(crate) async fn check<R: LandRemote>(
   commit: &str,
 ) -> anyhow::Result<Delivery> {
   let published = review_text::review_published_branch(base_branch);
-  if !matches!(super::gate_applicability(repo, published).await?, GateApplicability::Applies) {
+  if !matches!(gate_applicability(repo, published).await?, GateApplicability::Applies) {
     return Ok(Delivery::Clear { note: String::new() });
   }
   let Some(record) = record.filter(|record| record.sha == commit) else {
@@ -86,14 +86,16 @@ fn refused(reason: String) -> Delivery {
   Delivery::Refused { reason }
 }
 
-/// The failures that count, each named by its check and test.
+/// The failures that count, each named by its check and test or step.
 fn failure_names(failures: &[NewFailure]) -> String {
   failures
     .iter()
-    .map(|failure| match (&failure.test, &failure.cut_off) {
-      (Some(test), _) => format!("{} {test}", failure.check),
-      (None, Some(note)) => format!("{} ({note})", failure.check),
-      (None, None) => format!("{} (no test named)", failure.check),
+    .map(|failure| match (&failure.test, &failure.step, &failure.cut_off) {
+      (Some(test), _, _) => format!("{} {test}", failure.check),
+      (None, Some(step), Some(note)) => format!("{} (step: {step}; {note})", failure.check),
+      (None, Some(step), None) => format!("{} (step: {step})", failure.check),
+      (None, None, Some(note)) => format!("{} ({note})", failure.check),
+      (None, None, None) => format!("{} (no test named)", failure.check),
     })
     .collect::<Vec<_>>()
     .join(", ")
@@ -106,10 +108,12 @@ pub(super) fn ignored_note(sha: &str, ignored: &[Ignored]) -> String {
   }
   let items: Vec<String> = ignored
     .iter()
-    .map(|item| match (&item.test, &item.cut_off) {
-      (Some(test), _) => format!("{} {test}: {}", item.check, item.reason),
-      (None, Some(note)) => format!("{} ({note}): {}", item.check, item.reason),
-      (None, None) => format!("{} (no test named): {}", item.check, item.reason),
+    .map(|item| match (&item.test, &item.step, &item.cut_off) {
+      (Some(test), _, _) => format!("{} {test}: {}", item.check, item.reason),
+      (None, Some(step), Some(note)) => format!("{} (step: {step}; {note}): {}", item.check, item.reason),
+      (None, Some(step), None) => format!("{} (step: {step}): {}", item.check, item.reason),
+      (None, None, Some(note)) => format!("{} ({note}): {}", item.check, item.reason),
+      (None, None, None) => format!("{} (no test named): {}", item.check, item.reason),
     })
     .collect();
   format!("CI reds not counted against {sha}: {}", items.join("; "))

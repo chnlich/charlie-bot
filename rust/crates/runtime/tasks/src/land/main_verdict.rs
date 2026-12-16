@@ -1,15 +1,20 @@
-//! The verdict of a landed commit's red runs: which of their failures count against the commit.
+//! The verdict of a commit's red runs: which of their failures count against the commit.
 //!
-//! A failure of the head counts only when two things hold. The parent the write replaced did not have it, under the
-//! same test and detail (`inherits`). The newest main commit still holds it: main fixed a failure that is no longer
-//! there, and a flake that main did not reproduce is not there either. The newest main is the head itself while no
-//! later commit has landed, and then every failure the parent lacks counts. A check that runs only on pull requests is
-//! never cleared by the newest main: a main commit's run of it tests another diff. Each ignored failure names its
-//! reason, so the landing report can name it.
+//! A failure is keyed by the test that failed, or by the failed step of a job that names no test. A failure of the head
+//! counts only when two things hold. The parent the write replaced did not have it, under the same key (`inherits`). The
+//! newest main commit still holds it: main fixed a failure that is no longer there, and a flake that main did not
+//! reproduce is not there either. The newest main is the head itself while no later commit has landed, and then every
+//! failure the parent lacks counts. A check that runs only on pull requests is never cleared by the newest main: a main
+//! commit's run of it tests another diff. Each ignored failure names its reason, so the landing report can name it.
+//!
+//! Before a head enters the queue, the same keys compare it with the newest main commit whose runs have concluded
+//! (`concluded_main`): a failure that commit also has does not stop the change.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::ci_gate::{Expectation, ObservedRun, TIMEOUT_SECS, is_failure};
+use super::ci_gate::{Expectation, ObservedRun, TIMEOUT_SECS, is_failure, is_green};
+use super::expectation::{expectation_at, has_required_checks};
+use super::history;
 use super::junit::{JobFailures, TestId};
 use super::record::{LandingRecord, NewFailure, STATE_CI_FAILED, STATE_LANDED};
 use super::shared::{LandRemote, TaskLanding, remote_main_tip};
@@ -17,49 +22,53 @@ use super::watch_clock::{self, WatchClock};
 use crate::land_queue::Cadence;
 use crate::review_text;
 
-/// The red checks of one commit's runs, by check name: the failing tests its red runs name. A check whose red run names
-/// no test is unknown, and then it holds every failure of the check.
+/// One failure of a red run: the test that failed, or the failed step of a job that names no test.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Failed {
+  Test(TestId),
+  Step(String),
+}
+
+/// The red checks of one commit's runs, by check name: the failures its red runs have. A check whose red run names no
+/// failure is unknown, and then it holds every failure of the check.
 #[derive(Debug, Default)]
-pub(crate) struct Reds(BTreeMap<String, Option<BTreeSet<TestId>>>);
+pub(crate) struct Reds(BTreeMap<String, Option<BTreeSet<Failed>>>);
 
 impl Reds {
-  /// Records one red run of `check` with the tests it names; a red run that names none makes the check unknown.
-  pub(super) fn add(&mut self, check: &str, tests: Option<Vec<TestId>>) {
-    match tests.filter(|tests| !tests.is_empty()) {
-      None => {
-        self.0.insert(check.to_string(), None);
-      }
-      Some(tests) => {
-        if let Some(known) = self.0.entry(check.to_string()).or_insert_with(|| Some(BTreeSet::new())) {
-          known.extend(tests);
-        }
-      }
+  /// Records one red run of `check` with its failures; a red run that has none makes the check unknown.
+  pub(super) fn add(&mut self, check: &str, failed: Vec<Failed>) {
+    if failed.is_empty() {
+      self.0.insert(check.to_string(), None);
+      return;
+    }
+    if let Some(known) = self.0.entry(check.to_string()).or_insert_with(|| Some(BTreeSet::new())) {
+      known.extend(failed);
     }
   }
 
-  /// Whether the commit still holds a failure: a red run of `check` names `test`, or names no test at all. An unknown
+  /// Whether the commit still holds a failure: a red run of `check` has `failed`, or the check is unknown. An unknown
   /// check holds it, so a failure that cannot be told apart is counted.
-  fn holds(&self, check: &str, test: Option<&TestId>) -> bool {
-    match (self.0.get(check), test) {
+  fn holds(&self, check: &str, failed: Option<&Failed>) -> bool {
+    match (self.0.get(check), failed) {
       (None, _) => false,
       (Some(_), None) => true,
       (Some(None), Some(_)) => true,
-      (Some(Some(known)), Some(test)) => known.contains(test),
+      (Some(Some(known)), Some(failed)) => known.contains(failed),
     }
   }
 
-  /// Whether the parent had a failure under the same test and detail, which the head inherits.
-  fn had(&self, check: &str, test: &TestId) -> bool {
-    matches!(self.0.get(check), Some(Some(known)) if known.contains(test))
+  /// Whether the parent had `failed` of `check`, which the head inherits.
+  fn had(&self, check: &str, failed: &Failed) -> bool {
+    matches!(self.0.get(check), Some(Some(known)) if known.contains(failed))
   }
 }
 
-/// A failure of the head's red runs: the check, the failing test (`None` when the check names none), the job's url, and
+/// A failure of the head's red runs: the check, the failure (`None` when the check names none), the job's url, and
 /// whether the check runs only on pull requests, so that no run on main can clear the failure. `cut_off` is the note of
-/// the time limit that cut the job's report off; such a finding names no test.
+/// the time limit that cut the job's report off; such a finding is keyed by the step that the limit stopped.
 pub(crate) struct Finding {
   pub(super) check: String,
-  pub(super) test: Option<TestId>,
+  pub(super) failed: Option<Failed>,
   pub(super) url: Option<String>,
   pub(super) pull_request_only: bool,
   pub(super) cut_off: Option<String>,
@@ -70,6 +79,7 @@ pub(crate) struct Finding {
 pub(crate) struct Ignored {
   pub(crate) check: String,
   pub(crate) test: Option<String>,
+  pub(crate) step: Option<String>,
   pub(crate) reason: String,
   pub(crate) cut_off: Option<String>,
 }
@@ -95,18 +105,15 @@ pub(crate) fn needs_reread(record: &LandingRecord) -> bool {
 }
 
 /// The verdict of the head's findings against its parent's reds and, when there is one, the newest main's reds.
-pub(crate) fn classify(findings: &[Finding], parent: &Reds, inherits: bool, current: Option<(&str, &Reds)>) -> Verdict {
+pub(super) fn classify(findings: &[Finding], parent: &Reds, inherits: bool, current: Option<(&str, &Reds)>) -> Verdict {
   let mut verdict = Verdict { main: current.map(|(tip, _)| tip.to_string()), ..Verdict::default() };
   for finding in findings {
-    let inherited = match &finding.test {
-      Some(test) => inherits && parent.had(&finding.check, test),
-      None => false,
-    };
+    let inherited = inherits && finding.failed.as_ref().is_some_and(|failed| parent.had(&finding.check, failed));
     let reason = if inherited {
-      Some("the parent commit fails the same test with the same detail, so the parent holds it".to_string())
+      Some("the parent commit fails the same failure, so the parent holds it".to_string())
     } else {
       match current {
-        Some((tip, reds)) if !finding.pull_request_only && !reds.holds(&finding.check, finding.test.as_ref()) => {
+        Some((tip, reds)) if !finding.pull_request_only && !reds.holds(&finding.check, finding.failed.as_ref()) => {
           Some(format!("the newest main {tip} does not fail it: main fixed it, or the run did not reproduce it"))
         }
         _ => None,
@@ -115,14 +122,16 @@ pub(crate) fn classify(findings: &[Finding], parent: &Reds, inherits: bool, curr
     match reason {
       Some(reason) => verdict.ignored.push(Ignored {
         check: finding.check.clone(),
-        test: finding.test.as_ref().map(|test| test.name.clone()),
+        test: test_name(finding.failed.as_ref()),
+        step: step_name(finding.failed.as_ref()),
         reason,
         cut_off: finding.cut_off.clone(),
       }),
       None => {
         let failure = NewFailure {
           check: finding.check.clone(),
-          test: finding.test.as_ref().map(|test| test.name.clone()),
+          test: test_name(finding.failed.as_ref()),
+          step: step_name(finding.failed.as_ref()),
           url: finding.url.clone(),
           cut_off: finding.cut_off.clone(),
         };
@@ -135,7 +144,42 @@ pub(crate) fn classify(findings: &[Finding], parent: &Reds, inherits: bool, curr
   verdict
 }
 
-/// The findings of the runs of a head: one per failing test, or one per red run that names no test.
+/// The test a failure names; `None` for a failed step, or for a failure that is unknown.
+fn test_name(failed: Option<&Failed>) -> Option<String> {
+  match failed {
+    Some(Failed::Test(test)) => Some(test.name.clone()),
+    Some(Failed::Step(_)) | None => None,
+  }
+}
+
+/// The failed job step when the run names no failing test.
+fn step_name(failed: Option<&Failed>) -> Option<String> {
+  match failed {
+    Some(Failed::Step(step)) => Some(step.clone()),
+    Some(Failed::Test(_)) | None => None,
+  }
+}
+
+/// Whether the head passes a failure that main's red runs name. That holds for a check that main fails when the head's
+/// pull_request run of it concluded green, and for one whose head failures are all known and leave out a failure that
+/// main names. A check that main fails without naming its failures is passed only by a green head run.
+pub(crate) fn repairs(main: &Reds, head: &[ObservedRun], findings: &[Finding]) -> bool {
+  main.0.iter().any(|(check, main_failed)| {
+    let head_runs = head.iter().filter(|run| &run.name == check && run.event.as_deref() == Some("pull_request"));
+    if head_runs.clone().any(|run| run.conclusion.as_deref().is_some_and(is_green)) {
+      return true;
+    }
+    let Some(main_failed) = main_failed else {
+      return false;
+    };
+    let head_findings: Vec<&Finding> = findings.iter().filter(|finding| &finding.check == check).collect();
+    let known = !head_findings.is_empty() && head_findings.iter().all(|finding| finding.failed.is_some());
+    known
+      && main_failed.iter().any(|failed| !head_findings.iter().any(|finding| finding.failed.as_ref() == Some(failed)))
+  })
+}
+
+/// The findings of the runs of a head: one per failure of each red run, or one per red run that has none known.
 pub(crate) async fn findings<R: LandRemote>(
   remote: &R,
   ctx: &TaskLanding,
@@ -145,23 +189,25 @@ pub(crate) async fn findings<R: LandRemote>(
   let mut found = Vec::new();
   for run in expectation.red(runs) {
     let pull_request_only = expectation.runs_only_on_pull_requests(&run.name);
-    let failures = remote.failing_tests(ctx, run).await?;
-    let cut_off = failures.as_ref().and_then(JobFailures::cut_off).map(str::to_string);
-    match failures.and_then(JobFailures::named_tests) {
-      Some(tests) if !tests.is_empty() => {
-        for test in tests {
-          found.push(Finding {
-            check: run.name.clone(),
-            test: Some(test),
-            url: run.url.clone(),
-            pull_request_only,
-            cut_off: None,
-          });
-        }
-      }
-      _ => {
-        found.push(Finding { check: run.name.clone(), test: None, url: run.url.clone(), pull_request_only, cut_off })
-      }
+    let failures = run_failures(remote, ctx, run).await?;
+    if failures.failed.is_empty() {
+      found.push(Finding {
+        check: run.name.clone(),
+        failed: None,
+        url: run.url.clone(),
+        pull_request_only,
+        cut_off: failures.cut_off,
+      });
+      continue;
+    }
+    for failed in failures.failed {
+      found.push(Finding {
+        check: run.name.clone(),
+        failed: Some(failed),
+        url: run.url.clone(),
+        pull_request_only,
+        cut_off: failures.cut_off.clone(),
+      });
     }
   }
   Ok(found)
@@ -175,10 +221,28 @@ pub(crate) async fn reds<R: LandRemote>(
   runs: &[ObservedRun],
 ) -> anyhow::Result<Reds> {
   let mut reds = Reds::default();
-  for run in expectation.red(runs) {
-    reds.add(&run.name, remote.failing_tests(ctx, run).await?.and_then(JobFailures::named_tests));
+  for run in expectation.red_on_main(runs) {
+    reds.add(&run.name, run_failures(remote, ctx, run).await?.failed);
   }
   Ok(reds)
+}
+
+/// The failures of one red run: its failing tests, or else the failed steps of its job, so a job that names no test is
+/// compared by job and step. `cut_off` is the note of the time limit that cut its report off.
+struct RunFailures {
+  failed: Vec<Failed>,
+  cut_off: Option<String>,
+}
+
+async fn run_failures<R: LandRemote>(remote: &R, ctx: &TaskLanding, run: &ObservedRun) -> anyhow::Result<RunFailures> {
+  let failures = remote.failing_tests(ctx, run).await?;
+  let cut_off = failures.as_ref().and_then(JobFailures::cut_off).map(str::to_string);
+  let tests = failures.and_then(JobFailures::named_tests).unwrap_or_default();
+  if !tests.is_empty() {
+    return Ok(RunFailures { failed: tests.into_iter().map(Failed::Test).collect(), cut_off: None });
+  }
+  let steps = remote.failed_steps(ctx, run).await?;
+  Ok(RunFailures { failed: steps.into_iter().map(Failed::Step).collect(), cut_off })
 }
 
 /// The newest main commit, read after the head's verdict.
@@ -189,6 +253,51 @@ pub(crate) enum NewestMain {
   Settled { tip: String, reds: Reds },
   /// A later commit whose required checks are still pending at the bound, with the `name (event)` of each pending run.
   Pending { tip: String, pending: Vec<String> },
+}
+
+/// How many first-parent commits of main, from its tip back, the gate reads for the newest commit whose runs concluded.
+pub(crate) const MAIN_WALK: usize = 10;
+
+/// The newest main commit whose runs have all concluded, with its red checks, or the pending runs of the tip when none
+/// of the walk has concluded.
+pub(crate) enum ConcludedMain {
+  Found { commit: String, reds: Reds },
+  NoneConcluded { pending: Vec<String> },
+}
+
+/// Walks the first `MAIN_WALK` first-parent commits from `tip` for the newest one whose runs have all concluded. A commit
+/// is judged by the checks its own required list names, and its reds are read for the checks of `head`, the expectation
+/// of the head being judged. The walk never waits: a commit with pending runs is passed over, a rate limit on a commit's
+/// read is the `RateLimited` error, and the walk ends at a commit that holds no required list.
+pub(crate) async fn concluded_main<R: LandRemote>(
+  remote: &R,
+  ctx: &TaskLanding,
+  tip: &str,
+  head: &Expectation,
+) -> anyhow::Result<ConcludedMain> {
+  let mut tip_pending: Option<Vec<String>> = None;
+  for commit in history::first_parent_commits(&ctx.worktree, tip, MAIN_WALK).await? {
+    if !has_required_checks(&ctx.worktree, &commit).await? {
+      break;
+    }
+    let own = expectation_at(ctx, &commit).await?;
+    let runs = watch_clock::runs_of(remote.observed_runs(ctx, &commit).await?, &commit)?;
+    let pending = own.pending_on_main(&runs);
+    if pending.is_empty() {
+      return Ok(ConcludedMain::Found { reds: reds(remote, ctx, head, &runs).await?, commit });
+    }
+    tip_pending.get_or_insert(pending);
+  }
+  Ok(ConcludedMain::NoneConcluded { pending: tip_pending.unwrap_or_default() })
+}
+
+/// The bound of a head's wait: the RFC 3339 time that the CI clock counts from, the poll cadence, and the bound in
+/// seconds of CI time after which the wait ends.
+#[derive(Clone, Copy)]
+pub(crate) struct Watch<'a> {
+  pub(crate) since: &'a str,
+  pub(crate) cadence: Cadence,
+  pub(crate) limit_secs: i64,
 }
 
 /// Reads the newest main commit. With `watch`, a commit whose checks are pending waits until the watch time limit, and
@@ -211,7 +320,7 @@ pub(crate) async fn newest_main<R: LandRemote>(
     if let Some((clock, _)) = watch.as_mut() {
       clock.note(|url| async move { remote.run_jobs(ctx, &url).await }, expectation, &tip, &runs).await?;
     }
-    let pending = expectation.pending(&runs);
+    let pending = expectation.pending_on_main(&runs);
     if pending.is_empty() {
       return Ok(NewestMain::Settled { reds: reds(remote, ctx, expectation, &runs).await?, tip });
     }

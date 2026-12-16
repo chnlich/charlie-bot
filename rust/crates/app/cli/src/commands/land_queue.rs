@@ -1,13 +1,17 @@
 //! The `land queue` verbs: the landing queue on origin (`charliebot_tasks::land_queue`).
 //!
-//! `list` prints the queue in its order. `run --sha` is the command a landing's wake runs once CI is awaited, and
-//! `run --pr-merge` the one a queued merge runs; both finish the landing or the merge before they exit. `pr-merge` is
-//! the gate that queues a merge behind the landing queue: it exits 0 when the caller holds the turn or its merge ran,
-//! and 75 (`queued`) when the merge waits and a wake runs it. No kit script calls it. `acquire` and `release` are the
-//! server-free verbs that a merge calls inside a round and outside one: `acquire` waits for the turn with a heartbeat
-//! and a bound, and `release` removes the turn and the entry after the merge. `run`, `run --pr-merge` and `pr-merge`
-//! refuse a call from an implement task's work run before they act (`landing_caller::refuse_caller`), and `pr-merge`
-//! refuses a draft PR before it queues or merges.
+//! `list` prints the queue in its order. `run --sha` is the command a landing's wake runs: it waits for the head's
+//! checks with no queue entry, then queues the head, takes the turn and writes main. `run --pr-merge` is the one a
+//! queued merge runs; both finish the landing or the merge before they exit. `pr-merge` is the gate that queues a
+//! merge behind the landing queue: it exits 0 when the caller holds the turn or its merge ran, and 75 (`queued`) when
+//! the merge waits and a wake runs it. No kit script calls it. `pr-merge` and `acquire` wait for the head's checks
+//! first, with no queue entry, and refuse a head with a failure that main lacks before they queue. `acquire` and
+//! `release` are the server-free verbs that a merge calls inside a round and outside one: `acquire` waits for the turn
+//! with a heartbeat and a bound, and `release` removes the turn and the entry after the merge. `run`, `run --pr-merge`
+//! and `pr-merge` refuse a call from an implement task's work run before they act (`landing_caller::refuse_caller`),
+//! and `pr-merge` refuses a draft PR before it queues or merges.
+
+mod head_gate;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -126,13 +130,18 @@ fn list(args: &[OsString]) -> Result<(), CliExit> {
   }
   let queued_entries = view.entries.iter().enumerate();
   for (position, (name, beat)) in queued_entries {
+    let queued_at = if name.is_front() {
+      "at front".to_string()
+    } else {
+      format!("{}s ago", now - i64::try_from(name.order_ms / 1000).unwrap_or(i64::MAX))
+    };
     println!(
-      "{} {} PR {} owner {} queued {}s ago, heartbeat {}s old",
+      "{} {} PR {} owner {} queued {}, heartbeat {}s old",
       position + 1,
       name.refname(),
       name.pr,
       name.owner,
-      now - i64::try_from(name.order_ms / 1000).unwrap_or(i64::MAX),
+      queued_at,
       now - beat.beat_at
     );
   }
@@ -143,7 +152,7 @@ fn run(args: &[OsString]) -> Result<(), CliExit> {
   let command =
     Command::new("run")
       .arg(Arg::new("sha").long("sha").value_name("SHA").conflicts_with("pr-merge").help(
-        "Head sha of a landing: the command queues it, takes the turn, writes main, then reports the CI of that commit",
+        "Head sha of a landing: waits for the head's checks, queues it, takes the turn, writes main, then reports that commit's CI",
       ))
       .arg(Arg::new("pr-merge").long("pr-merge").value_name("PR").conflicts_with("sha").help(
         "PR of a queued merge: the command takes the turn its entry waits for and runs the merge command under it",
@@ -264,12 +273,14 @@ fn pr_merge(args: &[OsString]) -> Result<(), CliExit> {
   let is_draft = runtime
     .block_on(land_queue::pr_is_draft(&worktree, &repo, pr))
     .map_err(|error| CliExit::error(format!("reading the draft state of PR {pr} failed: {error:#}")))?;
-  let order_ms = if turn_env.is_none() {
-    runtime
-      .block_on(land_queue::check_passed_ms(&worktree, &repo, head))
-      .map_err(|error| CliExit::error(format!("reading the CI pass time of {head} failed: {error:#}")))?
+  // A turn holder waits for no check, and a draft is refused by the merge gate before it queues.
+  let order = if turn_env.is_some() || is_draft {
+    land_queue::QueueOrder::Timed(0)
   } else {
-    0
+    let base = runtime
+      .block_on(land_queue::pr_base(&worktree, &repo, pr))
+      .map_err(|error| CliExit::error(format!("reading PR {pr} failed: {error:#}")))?;
+    head_gate::queue_order(&runtime, &worktree, &repo, pr, &base, head, land_queue::ROUND_WAIT_BOUND_SECS)?
   };
   let gate = runtime
     .block_on(land_queue::merge::pr_merge_gate(
@@ -282,7 +293,7 @@ fn pr_merge(args: &[OsString]) -> Result<(), CliExit> {
       merge_cmd,
       turn_env.as_deref(),
       Cadence::PRODUCTION,
-      order_ms,
+      order,
     ))
     .map_err(|error| CliExit::error(format!("{error:#}")))?;
   match gate {
@@ -325,21 +336,23 @@ fn acquire(args: &[OsString]) -> Result<(), CliExit> {
   let worktree = working_dir()?;
   let site = land_queue::Site::new(worktree.clone());
   let runtime = runtime()?;
-  let (head, order_ms) = runtime
+  let (repo, head, base) = runtime
     .block_on(async {
       let repo = land_queue::origin_repo(&worktree).await?;
       let head = land_queue::pr_head(&worktree, &repo, pr).await?;
-      let order_ms = land_queue::check_passed_ms(&worktree, &repo, &head).await?;
-      Ok::<_, anyhow::Error>((head, order_ms))
+      let base = land_queue::pr_base(&worktree, &repo, pr).await?;
+      Ok::<_, anyhow::Error>((repo, head, base))
     })
     .map_err(|error| CliExit::error(format!("reading PR {pr} failed: {error:#}")))?;
+  let limit_secs = i64::try_from(bound).expect("the wait bound is a number of seconds that fits in i64");
+  let order = head_gate::queue_order(&runtime, &worktree, &repo, pr, &base, &head, limit_secs)?;
   let acquired = runtime
     .block_on(land_queue::merge::acquire(
       &site,
       &owner,
       pr,
       &head,
-      order_ms,
+      order,
       Duration::from_secs(bound),
       Cadence::from_env(),
     ))

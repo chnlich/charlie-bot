@@ -167,13 +167,14 @@ merge_turn_finish() {
   : >"$merge_hold_dir/done"
 }
 
-# merge_turn_acquire <pr> <owner> <reviewed head> <repo> <bound>: waits for the landing queue's turn for <owner> on <pr>.
-# While it waits, the pull request's head is read every MERGE_TURN_WATCH_SECS. A read that fails or reads empty prints a
-# line and the next poll reads again: a wait that ended on it would drop the queue entry and its place. Returns the
-# queue's exit status: 0 when the turn is held, 75 when the bound is reached. It returns 1 with merge_turn_moved_head
-# set when a non-empty head differs from the reviewed head. A queue that fails with exit 1 returns 1 with
-# merge_turn_moved_head empty and its last error line in merge_turn_queue_error. The queue's stderr is replayed when the
-# wait ends. The caller releases the entry on every return but 75.
+# merge_turn_acquire <pr> <owner> <reviewed head> <repo> <bound>: waits for the checks of the reviewed head, then for
+# the landing queue's turn, for <owner> on <pr>. While it waits, the pull request's head is read every
+# MERGE_TURN_WATCH_SECS. A read that fails or reads empty prints a line and the next poll reads again: a wait that
+# ended on it would drop the queue entry and its place. Returns the queue's exit status: 0 when the turn is held, 75
+# when the bound is reached. It returns 1 with merge_turn_moved_head set when a non-empty head differs from the
+# reviewed head. A queue that fails with exit 1 returns 1 with merge_turn_moved_head empty and its last error line in
+# merge_turn_queue_error. The queue's stderr is replayed when the wait ends. The caller releases the entry on every
+# return but 75.
 merge_turn_acquire() {
   local pr=$1 owner=$2 head=$3 repo=$4 bound=$5 child now end= status=0 child_err
   child_err=$(mktemp "${tmp_dir:?tmp_dir is set by github-post.sh}/queue-stderr.XXXXXX")

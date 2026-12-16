@@ -14,7 +14,7 @@ use tokio::process::Command;
 
 use super::read::TransientRead;
 use super::{
-  Cadence, Change, Claim, EntryName, GIT_TIMEOUT, Owner, Pushed, Renewal, Site, Step, TURN_ENV, Take,
+  Cadence, Change, Claim, EntryName, GIT_TIMEOUT, Owner, Pushed, QueueOrder, Renewal, Site, Step, TURN_ENV, Take,
   WAKE_MAX_WAIT_SECS, keeps_owner, may_take, pr_merge_wake, pr_merge_wake_cmd, turn_belongs_to, turn_step,
 };
 
@@ -79,7 +79,7 @@ pub async fn pr_merge_gate(
   merge_cmd: Option<&str>,
   turn_env: Option<&str>,
   cadence: Cadence,
-  order_ms: u64,
+  order: QueueOrder,
 ) -> anyhow::Result<MergeGate> {
   refuse_draft(pr, is_draft)?;
   if let Some(holder) = turn_env {
@@ -122,7 +122,7 @@ pub async fn pr_merge_gate(
   }
   let mut claim = match view.entry_of(pr, &key) {
     Some((name, beat)) if !replaced => Claim::from_beat(site, &view, &name.refname(), beat),
-    _ => Claim::enter(site, &EntryName::new(order_ms, pr, &key), head).await?,
+    _ => Claim::enter(site, &EntryName::from_order(order, pr, &key), head).await?,
   };
   if let Err(error) = register_pr_merge_wake(owner, pr, repo, merge_cmd).await {
     return claim.release_on_end(Err(error)).await;
@@ -244,24 +244,24 @@ pub enum Acquired {
 }
 
 /// The foreground wait of a pull request merge, inside a round or outside one: enters or resumes the entry of `owner`
-/// for `pr` at the head's CI pass time, keeps its heartbeat, and returns `Held` once it holds the turn, or the bound's
-/// end when `bound` runs out. A failed read the wait can retry (`TransientRead`) keeps the entry and is polled again;
-/// any other error ends the wait, and a claim that exists releases its refs first. `owner` is the merge's owner id (a
-/// round's launch id, or an outside-round call's own id), which the entry carries as it is. No server is involved, so
-/// this runs on a host without one.
+/// for `pr` at the order its caller gives (the head's CI pass time, or the front of the queue for a repair), keeps its
+/// heartbeat, and returns `Held` once it holds the turn, or the bound's end when `bound` runs out. A failed read the
+/// wait can retry (`TransientRead`) keeps the entry and is polled again; any other error ends the wait, and a claim that
+/// exists releases its refs first. `owner` is the merge's owner id (a round's launch id, or an outside-round call's own
+/// id), which the entry carries as it is. No server is involved, so this runs on a host without one.
 pub async fn acquire(
   site: &Site,
   owner: &str,
   pr: u64,
   head: &str,
-  order_ms: u64,
+  order: QueueOrder,
   bound: Duration,
   cadence: Cadence,
 ) -> anyhow::Result<Acquired> {
   let started = Instant::now();
   let mut claim = None;
   loop {
-    let last_read_error = match poll_entry(site, owner, pr, head, order_ms, cadence, &mut claim).await {
+    let last_read_error = match poll_entry(site, owner, pr, head, order, cadence, &mut claim).await {
       Ok(true) => return Ok(Acquired::Held),
       Ok(false) => None,
       Err(err) if err.is::<TransientRead>() => Some(format!("{err:#}")),
@@ -345,7 +345,7 @@ async fn poll_entry(
   owner: &str,
   pr: u64,
   head: &str,
-  order_ms: u64,
+  order: QueueOrder,
   cadence: Cadence,
   claim: &mut Option<Claim>,
 ) -> anyhow::Result<bool> {
@@ -355,7 +355,7 @@ async fn poll_entry(
   let view = site.read_keeping(keeps_owner(owner)).await?;
   let name = match view.entry_of(pr, owner) {
     Some((existing, _)) => existing.clone(),
-    None => EntryName::new(order_ms, pr, owner),
+    None => EntryName::from_order(order, pr, owner),
   };
   let entered = Claim::enter_or_resume(site, &name, head).await?;
   let held = entered.holds_turn();
@@ -381,11 +381,21 @@ mod tests {
   #[tokio::test]
   async fn a_draft_pr_is_refused_before_the_gate_reads_or_queues() {
     let site = Site::new(std::env::temp_dir().join("charliebot-no-queue-worktree-for-draft-test"));
-    let error =
-      pr_merge_gate(&site, None, 7, "owner/repo", true, "0123456789", Some("true"), None, Cadence::PRODUCTION, 1)
-        .await
-        .unwrap_err()
-        .to_string();
+    let error = pr_merge_gate(
+      &site,
+      None,
+      7,
+      "owner/repo",
+      true,
+      "0123456789",
+      Some("true"),
+      None,
+      Cadence::PRODUCTION,
+      QueueOrder::Timed(1),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
     assert!(error.contains("PR 7 is a draft"), "{error}");
     assert!(error.contains("nothing was merged"), "{error}");
   }

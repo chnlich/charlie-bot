@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use charliebot_core::git::ancestry_args;
+use charliebot_core::git::{ancestry_args, merge_base_args};
 
 use super::shared::{CommitMessage, GIT_READ_TIMEOUT, parse_commit_messages};
 use crate::git;
@@ -44,16 +44,42 @@ pub(super) async fn has_unlanded_commits(worktree: &Path, base_ref: &str) -> any
   Ok(out.lines().any(|line| line.starts_with('+')))
 }
 
-/// Whether HEAD holds `base_ref`'s tip, so the base has not moved past the branch. Exit 1 without stderr means "not an
-/// ancestor"; any other failure of the check is an error.
+/// Whether HEAD holds `base_ref`'s tip, so the base has not moved past the branch.
 pub(super) async fn holds_base_tip(worktree: &Path, base_ref: &str) -> anyhow::Result<bool> {
+  is_ancestor(worktree, base_ref, "HEAD").await
+}
+
+/// Whether `ancestor` is reachable from `descendant`. Exit 1 without stderr means "not an ancestor"; any other failure
+/// of the check is an error.
+pub(super) async fn is_ancestor(worktree: &Path, ancestor: &str, descendant: &str) -> anyhow::Result<bool> {
   let (ok, _, err) =
-    git::git_stdout(worktree, &ancestry_args(base_ref, "HEAD"), GIT_READ_TIMEOUT, "git merge-base").await;
+    git::git_stdout(worktree, &ancestry_args(ancestor, descendant), GIT_READ_TIMEOUT, "git merge-base").await;
   if ok {
     return Ok(true);
   }
   if err.trim().is_empty() {
     return Ok(false);
   }
-  anyhow::bail!("git merge-base --is-ancestor {base_ref} HEAD failed: {err}")
+  anyhow::bail!("git merge-base --is-ancestor {ancestor} {descendant} failed: {err}")
+}
+
+/// The newest commit that `left` and `right` both hold.
+pub(super) async fn merge_base(worktree: &Path, left: &str, right: &str) -> anyhow::Result<String> {
+  let (ok, out, err) =
+    git::git_stdout(worktree, &merge_base_args(left, right), GIT_READ_TIMEOUT, "git merge-base").await;
+  if !ok {
+    anyhow::bail!("git merge-base {left} {right} failed in {}: {err}", worktree.display());
+  }
+  Ok(out.trim().to_string())
+}
+
+/// The first `count` commits of `tip`'s first-parent history, newest first.
+pub(super) async fn first_parent_commits(worktree: &Path, tip: &str, count: usize) -> anyhow::Result<Vec<String>> {
+  let max = format!("--max-count={count}");
+  let (ok, out, err) =
+    git::git_stdout(worktree, &["rev-list", "--first-parent", &max, tip], GIT_READ_TIMEOUT, "git rev-list").await;
+  if !ok {
+    anyhow::bail!("git rev-list {tip} failed in {}: {err}", worktree.display());
+  }
+  Ok(out.lines().map(str::to_string).collect())
 }

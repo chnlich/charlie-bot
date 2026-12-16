@@ -17,8 +17,8 @@ use super::main_verdict;
 use super::post_merge::{self, Read};
 use super::rate_reread;
 use super::record::{
-  LandingRecord, STATE_CI_FAILED, STATE_CI_TIMEOUT, STATE_LANDED, STATE_LANDING_ERROR, STATE_WAITING, STATES_ON_MAIN,
-  write_queued_record,
+  LandingRecord, STATE_CI_FAILED, STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT, STATE_LANDED, STATE_LANDED_NO_CI,
+  STATE_LANDING_ERROR, STATE_WAITING, write_queued_record,
 };
 use super::shared::{LandRemote, TaskLanding, fetch_base};
 use super::watch_clock::RateLimited;
@@ -85,12 +85,16 @@ async fn observed(ctx: &TaskLanding, sha: &str, armed: Option<&str>) -> anyhow::
   )
 }
 
-/// Whether a record names a landing on main: a landed state, a CI state, or a write that reached main and that no
-/// command observes. A `waiting` record before its write, and a `landing-error`, name none.
+/// Whether a record names a landing on main: a landed state, a CI state of a write that reached main, or a write that
+/// reached main and that no command observes. A head that the gate refused before its write has a CI state and no
+/// write, so it names none; so does a `waiting` record before its write or a `landing-error` with no `pushed_at`.
 fn names_main_landing(record: &LandingRecord, unobserved_wait: bool) -> bool {
   match record.state.as_str() {
-    STATE_WAITING => unobserved_wait && record.pushed_at.is_some(),
-    state => STATES_ON_MAIN.contains(&state),
+    STATE_LANDED | STATE_LANDED_NO_CI => true,
+    STATE_CI_FAILED | STATE_CI_TIMEOUT | STATE_CI_NOT_STARTED | STATE_LANDING_ERROR | STATE_WAITING => {
+      record.pushed_at.is_some() && (record.state != STATE_WAITING || unobserved_wait)
+    }
+    _ => false,
   }
 }
 

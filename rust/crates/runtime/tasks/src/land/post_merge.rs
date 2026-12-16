@@ -25,42 +25,21 @@ use charliebot_core::text_repr::string_field;
 use serde_json::Value;
 
 use super::ci_gate::{self, Expectation, NOT_STARTED_SECS, ObservedRun, PagedRead, TIMEOUT_SECS, read_paged};
+use super::expectation::expectation_at;
 use super::junit::{self, JobFailures};
 use super::main_verdict::{self, NewestMain, Reds, Verdict};
 use super::record::{
   LandingRecord, QueueEnd, STATE_CI_FAILED, STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT, STATE_LANDED, STATE_LANDING_ERROR,
   STATE_WAITING, read_landing_record, write_queued_record,
 };
-use super::shared::{GIT_READ_TIMEOUT, LandRemote, TaskLanding, workflow_files_at};
+use super::shared::{LandRemote, TaskLanding};
 use super::time_limit;
 use super::watch_clock::{self, QueueExpired, RateLimited, WatchClock};
-use crate::git;
 use crate::github_api::{EtagCache, GhOutput, RestOutcome, rest_get, run_gh};
 use crate::land_queue::Cadence;
 
-/// The file at the repository root that names the required checks, one job name per line.
-const REQUIRED_CHECKS_FILE: &str = "dev/required-checks.txt";
 /// The artifact that a job uploads its JUnit report as: the job's name and this suffix.
 const JUNIT_SUFFIX: &str = "-junit";
-
-/// The required check names at `sha`: the lines of dev/required-checks.txt there, without blanks and `#` comments.
-pub(crate) async fn required_checks(worktree: &Path, sha: &str) -> anyhow::Result<Vec<String>> {
-  let spec = format!("{sha}:{REQUIRED_CHECKS_FILE}");
-  let (ok, text, err) = git::git_stdout(worktree, &["show", &spec], GIT_READ_TIMEOUT, "git show").await;
-  if !ok {
-    anyhow::bail!("{sha} holds no {REQUIRED_CHECKS_FILE}: {}", err.trim());
-  }
-  let names = parse_required_checks(&text);
-  if names.is_empty() {
-    anyhow::bail!("{REQUIRED_CHECKS_FILE} at {sha} names no check");
-  }
-  Ok(names)
-}
-
-/// The check names in the text of dev/required-checks.txt: its lines without blanks and `#` comments.
-pub(crate) fn parse_required_checks(text: &str) -> Vec<String> {
-  text.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')).map(str::to_string).collect()
-}
 
 /// Observes the CI of the commit that a queued landing has just written to main, and returns the landing record it
 /// ends with: `landed`, `ci-failed`, `ci-not-started` or `ci-timeout`. `written` is the record the write left:
@@ -167,7 +146,7 @@ fn ci_timeout_end(template: LandingRecord, sha: &str, reason: &str, runs: &[Obse
 }
 
 /// Logs each failure that the verdict of `sha` ignores, with its reason.
-fn log_ignored(sha: &str, verdict: &Verdict) {
+pub(crate) fn log_ignored(sha: &str, verdict: &Verdict) {
   for ignored in &verdict.ignored {
     tracing::info!(
       target: "charliebot_tasks",
@@ -327,21 +306,18 @@ pub(crate) async fn record_verdict<R: LandRemote>(
 ) -> anyhow::Result<Verdict> {
   match read_verdict(remote, ctx, record).await? {
     Read::Judged { verdict, .. } => Ok(verdict),
-    Read::Pending { detail, .. } => anyhow::bail!("{detail}; read the record again when it settles"),
+    Read::Pending { detail, .. } => {
+      anyhow::bail!("{detail}; read the record again when it settles")
+    }
   }
-}
-
-/// The expectation of the required checks at `sha`, from the workflow files and the required list at that commit.
-async fn expectation_at(ctx: &TaskLanding, sha: &str) -> anyhow::Result<Expectation> {
-  let workflows = workflow_files_at(&ctx.worktree, sha).await?;
-  Expectation::of(&required_checks(&ctx.worktree, sha).await?, &ci_gate::workflow_jobs(&workflows)?)
 }
 
 /// The landing record `template` becomes once `runs` settled: the state, the check rows, the last completed time and
 /// no queue entry, since the entry is released by the write. A superseded run keeps no row: it holds no verdict, so
 /// the record would otherwise read a cancelled check as a failure.
 pub(crate) fn with_checks(template: LandingRecord, state: &str, runs: &[ObservedRun]) -> LandingRecord {
-  let held: Vec<&ObservedRun> = runs.iter().filter(|run| !ci_gate::superseded(run)).collect();
+  let held: Vec<&ObservedRun> =
+    runs.iter().filter(|run| !ci_gate::superseded(run) && run.run_conclusion.as_deref() != Some("skipped")).collect();
   LandingRecord {
     state: state.to_string(),
     checks: held.iter().map(|run| run.row()).collect(),
@@ -362,6 +338,13 @@ pub(crate) async fn github_failing_tests(
 ) -> anyhow::Result<Option<JobFailures>> {
   let gh = |args: Vec<String>| async move { run_gh(workdir, &args).await };
   github_failing_tests_with(&gh, workdir, repo, run).await
+}
+
+/// The failed steps of one run's job, read from its job page; empty when no step failed.
+pub(crate) async fn github_failed_steps(workdir: &Path, repo: &str, run: &ObservedRun) -> anyhow::Result<Vec<String>> {
+  let job_url = run.url.as_deref().with_context(|| format!("{} has no job page URL", run.name))?;
+  let gh = |args: Vec<String>| async move { run_gh(workdir, &args).await };
+  time_limit::failed_steps(&gh, repo, job_url).await
 }
 
 /// `github_failing_tests` over any `gh` runner, so a test answers each call that the read makes.

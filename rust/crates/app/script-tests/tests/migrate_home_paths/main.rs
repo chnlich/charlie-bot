@@ -367,3 +367,80 @@ fn rollback_refuses_to_overwrite_a_changed_config_file() {
   assert!(rollback.stderr.contains("changed after the forward"), "{}", rollback.describe());
   assert!(fixture.profile.join("publish").is_dir());
 }
+
+#[test]
+#[ignore = "integration"]
+fn a_byte_order_mark_stays_in_the_rewritten_config() {
+  let fixture = Fixture::new();
+  let config = fixture.profile.join("config.yaml");
+  fs::write(&config, format!("\u{feff}# operator note\n{CONFIG_BEFORE}")).unwrap();
+  let run = fixture.migrate("publish", "forward", true);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let rewritten = fs::read(&config).unwrap();
+  assert!(rewritten.starts_with("\u{feff}# operator note\n".as_bytes()), "{}", run.describe());
+  let text = String::from_utf8(rewritten).unwrap();
+  assert!(
+    text.contains(&fixture.profile.join("publish").display().to_string()),
+    "{}",
+    run.describe()
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_byte_order_mark_before_the_publish_key_refuses_the_config() {
+  let fixture = Fixture::new();
+  let config = fixture.profile.join("config.yaml");
+  let before = format!("\u{feff}{CONFIG_BEFORE}");
+  fs::write(&config, &before).unwrap();
+  let run = fixture.migrate("publish", "forward", true);
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(run.stderr.contains("contains no charliebot-publish path"), "{}", run.describe());
+  assert_eq!(fs::read_to_string(&config).unwrap(), before);
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_byte_order_mark_in_a_pending_trigger_refuses_the_migration() {
+  let fixture = Fixture::new();
+  let triggers = fixture.profile.join("sessions/s1/triggers");
+  fs::create_dir_all(&triggers).unwrap();
+  let watch = r#"{"status":"pending","watch_targets":[{"kind":"remote_pid","host":"synthetic-host","exit_file":"/remote/x/exit"}]}"#;
+  fs::write(triggers.join("watch.json"), format!("\u{feff}{watch}")).unwrap();
+  let run = fixture.migrate("remote-runs", "forward", true);
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(run.stderr.contains("cannot inspect pending watches"), "{}", run.describe());
+  assert!(fixture.home.join("charliebot_runs/job-1/log").is_file());
+}
+
+#[test]
+#[ignore = "integration"]
+fn python_json_constants_in_a_pending_trigger_do_not_block_the_migration() {
+  let fixture = Fixture::new();
+  let triggers = fixture.profile.join("sessions/s1/triggers");
+  fs::create_dir_all(&triggers).unwrap();
+  fs::write(
+    triggers.join("watch.json"),
+    r#"{"status":"pending","rate":NaN,"limit":Infinity,"floor":-Infinity,"watch_targets":[{"kind":"remote_pid","host":"synthetic-host","exit_file":"/remote/home/charliebot_runs/job/exit"}]}"#,
+  )
+  .unwrap();
+  let run = fixture.migrate("remote-runs", "forward", true);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(fixture.profile.join("remote-runs/job-1/log").is_file());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_long_string_in_a_pending_trigger_does_not_block_the_migration() {
+  let fixture = Fixture::new();
+  let triggers = fixture.profile.join("sessions/s1/triggers");
+  fs::create_dir_all(&triggers).unwrap();
+  let note = "a".repeat(16 * 1024 * 1024);
+  let watch = format!(
+    r#"{{"status":"pending","note":"{note}","watch_targets":[{{"kind":"remote_pid","host":"synthetic-host","exit_file":"/remote/home/charliebot_runs/job/exit"}}]}}"#
+  );
+  fs::write(triggers.join("watch.json"), watch).unwrap();
+  let run = fixture.migrate("remote-runs", "forward", true);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(fixture.profile.join("remote-runs/job-1/log").is_file());
+}

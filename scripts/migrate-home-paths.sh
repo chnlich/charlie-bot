@@ -215,11 +215,39 @@ function containsTarget(value) {
   return null;
 }
 
-const utf8 = new TextDecoder('utf-8', { fatal: true });
+// ignoreBOM keeps a leading byte-order mark in the text, as Python's utf-8 codec does.
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 // Text-mode read: UTF-8 with universal newlines, so \r\n and \r become \n.
 function readUtf8(file) {
   return utf8.decode(fs.readFileSync(file)).replace(/\r\n?/g, '\n');
+}
+
+// Python's json module reads NaN, Infinity and -Infinity as numbers, and JSON.parse refuses them. Outside a
+// string each becomes null: neither a number nor null is a string, so neither names a path. The text is walked
+// rather than matched with a regular expression, which overflows V8's backtrack stack on a long string.
+const PYTHON_CONSTANTS = ['-Infinity', 'Infinity', 'NaN'];
+function parseTrigger(text) {
+  let json = '';
+  let copied = 0;
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] === '"') {
+      i += 1;
+      while (i < text.length && text[i] !== '"') i += text[i] === '\\' ? 2 : 1;
+      i += 1;
+    } else {
+      const constant = PYTHON_CONSTANTS.find((name) => text.startsWith(name, i));
+      if (constant === undefined) {
+        i += 1;
+      } else {
+        json += text.slice(copied, i) + 'null';
+        i += constant.length;
+        copied = i;
+      }
+    }
+  }
+  return JSON.parse(json + text.slice(copied));
 }
 
 function isDirectory(p) {
@@ -244,7 +272,7 @@ if (isDirectory(sessionsDir)) {
       .sort((a, b) => byCodePoint(a.name, b.name));
     for (const entry of triggerFiles) {
       const filePath = path.posix.join(triggerDir, entry.name);
-      const record = JSON.parse(readUtf8(filePath));
+      const record = parseTrigger(readUtf8(filePath));
       if (record === null || typeof record !== 'object' || Array.isArray(record)) {
         throw new Error(`trigger record is not a JSON object: ${filePath}`);
       }
@@ -282,7 +310,8 @@ const SPACE_SRC = String.raw`\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u20
 const SPACE_START = new RegExp(`^[${SPACE_SRC}]`);
 const BOUNDARY = String.raw`(?=$|[/` + SPACE_SRC + String.raw`"'?#])`;
 
-const original = new TextDecoder('utf-8', { fatal: true })
+// ignoreBOM keeps a leading byte-order mark in the text, as Python's utf-8 codec does.
+const original = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
   .decode(fs.readFileSync(file))
   .replace(/\r\n?/g, '\n');
 

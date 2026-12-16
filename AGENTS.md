@@ -56,6 +56,7 @@ The screen space then goes to content and controls.
 - `child_env` in `rust/crates/runtime/tasks/src/execution.rs` sets `CHARLIEBOT_HOME` in each run to the server's resolved profile home.
   It sets the variable also when the server started without it.
 - Assign a fresh path to a scratch home. Delete only that path.
+- Stop an isolated home's server only after every run of each test session ends and the server's child-process count is zero. A `restart_reattach` backend run outlives its server, so a zero count alone does not show that such a run has ended.
 - Remove agent CLIs from `PATH` and assert that a probe launches zero child processes.
 
 ### Model-Based Checks

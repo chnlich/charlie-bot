@@ -40,4 +40,5 @@ Read messages, search conversations, and look up users in the configured Slack w
 
 - DM listing: use `conversations.list?types=im`, and find the channel by user id (`conversations.open` needs `im:write`).
 - Resolve a private channel by its ID, because channel listings can omit it while its history stays readable.
-- The bot-token listing shows which private channels allow posting. Public channels accept posts without bot membership.
+- The bot-token listing shows which private channels allow posting; a channel member runs `/invite @<bot>` to let the bot post in one. Public channels accept posts without bot membership.
+- A mention notifies only the conversation's members.

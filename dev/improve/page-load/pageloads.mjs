@@ -31,14 +31,14 @@
 //
 // <out dir> holds the requests-<label>-<page>.json files that capture-requests.mjs wrote on this side. The driver
 // writes netlog-<label>-<page>-<kind>-<n>.json for each session, chrome-<label>.log, pageloads-<label>.json and
-// matching-deltas-<label>.json, and prints one PAGELOAD line per page and one CLOCK line per netlog. A clock or
-// request-start refusal first writes a gate-dump file there, named by gate-evidence.mjs. The matching-deltas file holds
-// each navigation's clock (its median offset, its pair count, the offset it used and the pooled pair count), its
-// DevTools requests and DevTools-NetLog pairs (pair-record.mjs), each counted request's match, and one row for each
-// DevTools request of another loader. The offset used is the navigation's own median, or the netlog's pooled median
-// when the navigation has fewer than MIN_CLOCK_PAIRS pairs. Each row
-// carries `kit_revision`, the caller's IMPROVE_KIT_REVISION. A run whose value is missing or is not a 40-character
-// lowercase hex commit id refuses before it reads a capture or starts a browser.
+// matching-deltas-<label>.json, and prints one PAGELOAD line per page and one CLOCK line per netlog. A navigation
+// count, clock or request-start refusal first writes a gate-dump file there, named by gate-evidence.mjs. The
+// matching-deltas file holds each navigation's clock (its median offset, its pair count, the offset it used and the
+// pooled pair count), its DevTools requests and DevTools-NetLog pairs (pair-record.mjs), each counted request's match,
+// and one row for each DevTools request of another loader. The offset used is the navigation's own median, or the
+// netlog's pooled median when the navigation has fewer than MIN_CLOCK_PAIRS pairs. Each row carries `kit_revision`,
+// the caller's IMPROVE_KIT_REVISION. A run whose value is missing or is not a 40-character lowercase hex commit id
+// refuses before it reads a capture or starts a browser.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -283,9 +283,9 @@ function clockRefusalOf(clock, where, base) {
 // The clock check of every navigation of the runs. A navigation's own median is the median of its raw start deltas, and
 // its gate is clockRefusalOf: a navigation with fewer than MIN_CLOCK_PAIRS pairs takes its netlog's pooled offset. A
 // refusal names the navigation and the condition it failed, and it writes that navigation's gate dump as it is found.
-// Each navigation adds its load row and its excluded-loader rows to `deltaRows` before the check decides, so a refused
-// run keeps the clocks it measured. A run that cannot be read or compared is named in the stop message and writes no
-// dump, because it is not a clock refusal.
+// A run whose netlog and DevTools navigation counts differ writes its count dump. Each navigation adds its load row and
+// its excluded-loader rows to `deltaRows` before the check decides, so a refused run keeps the clocks it measured. A
+// run that cannot be read is named in the stop message and writes no dump: it is not a gate refusal.
 function verifyClockOffsets(runs, { label, page, outDir, counting, deltaRows }) {
   const documentHref = new URL(counting.documentPath, counting.origin).href;
   const observed = [];
@@ -304,6 +304,23 @@ function verifyClockOffsets(runs, { label, page, outDir, counting, deltaRows }) 
         devtoolsNavigations: traces,
       });
     } catch (error) {
+      // The navigation count is the one gate that clockOffsetsOf refuses: its dump names both navigation lists.
+      if (error.gate !== undefined) {
+        writeGateDump({
+          outDir,
+          label,
+          page,
+          kind,
+          file: base,
+          netlog,
+          traces,
+          origin: counting.origin,
+          documentPath: counting.documentPath,
+          navigation: null,
+          gate: error.gate,
+          message: error.message,
+        });
+      }
       failures.push(`${kind} ${base}: ${error.message}`);
       continue;
     }

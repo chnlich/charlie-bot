@@ -104,6 +104,7 @@ function devtoolsNavigationsOf(netlog, {
       status: request.status,
       fromServiceWorker: request === navigation && documentFromServiceWorker,
       serviceWorkerResponseSource: null,
+      fromDiskCache: false,
       finished: request.end !== null,
       failed: false,
     }));
@@ -843,6 +844,43 @@ test('a match refusal writes a dump whose tolerance is the one its refusal names
     const [, named] = /pairing tolerance is (\d+) ms/.exec(refusal);
     assert.equal(dump.tolerance_ms, Number(named));
     assert.equal(dump.tolerance_ms, PAIRING_TOLERANCE_MS);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// A navigation count refusal: the NetLog holds one navigation of the chat route and DevTools holds two. The refusal
+// keeps its count message, and its dump holds both navigation lists: each NetLog navigation with its URL's keys and no
+// query value, its begin and source id, and each DevTools navigation with its URL, loader, start and response flags.
+// The second DevTools navigation is the one NetLog lacks, and the service worker served it.
+test('a navigation count refusal writes a dump that holds both navigation lists, with no query value', () => {
+  const documentPath = '/?session=e91a5f74-1023';
+  const twoNavigations = [
+    { path: documentPath, type: 'main frame', begin: 0, end: 100, filtered: 359 },
+    { path: '/static/app.js', begin: 100, end: 200, filtered: 300 },
+    { path: documentPath, type: 'main frame', begin: 1000, end: 1100, filtered: 359 },
+    { path: '/static/app.js', begin: 1100, end: 1200, filtered: 300 },
+  ];
+  const netlog = netlogOf(twoNavigations.slice(0, 2));
+  const traces = devtoolsNavigationsOf(netlogOf(twoNavigations), { documentPath });
+  traces[1].requests[0].fromServiceWorker = true;
+  const counting = { origin: ORIGIN, documentPath, counted: [documentPath, '/static/app.js'], background: [] };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-dump-test-'));
+  try {
+    assert.throws(
+      () => readColdSession(dir, netlog, traces, counting, FIXTURE_HOST),
+      /the netlog has 1 navigations for \/\?session=e91a5f74-1023, but DevTools has 2/,
+    );
+    const dumps = fs.readdirSync(dir).filter((name) => name.startsWith('gate-dump-'));
+    assert.deepEqual(dumps, ['gate-dump-synthetic-chat-cold-0-count.json']);
+    const dump = JSON.parse(fs.readFileSync(path.join(dir, dumps[0]), 'utf8'));
+    assert.equal(dump.gate, 'count');
+    assert.deepEqual(dump.netlog_navigations, [{ url: `${ORIGIN}/?session=`, begin_ms: 0, source_id: 1 }]);
+    const url = `${ORIGIN}/?session=`;
+    assert.deepEqual(dump.devtools_navigations, [
+      { loader_id: 'loader-0', url, start_ms: 0, from_service_worker: false, from_disk_cache: false },
+      { loader_id: 'loader-1', url, start_ms: 1000, from_service_worker: true, from_disk_cache: false },
+    ]);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

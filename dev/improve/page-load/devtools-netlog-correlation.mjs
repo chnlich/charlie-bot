@@ -40,10 +40,10 @@ const REPORT_DECIMALS = 3;
 
 export const isStatusHref = (href) => new URL(href).pathname === STATUS_PATH;
 
-// A refusal by a gate, the clock check or the request start matching. The error keeps the message the caller reports
-// and names the gate, so the driver writes its dump for that refusal only: `gate` is { kind: 'clock' | 'match', href,
-// toleranceMs }, where toleranceMs is the tolerance the gate applies, and a clock refusal adds the navigation whose
-// offset failed.
+// A refusal by a gate: the navigation count, the clock check or the request start matching. The error keeps the
+// message the caller reports and names the gate, so the driver writes its dump for that refusal only. `gate` is
+// { kind: 'count', href }, or { kind: 'clock' | 'match', href, toleranceMs }, where toleranceMs is the tolerance the
+// gate applies. A clock refusal adds the navigation whose offset failed. The count gate applies no tolerance.
 export function gateError(message, gate) {
   return Object.assign(new Error(message), { gate });
 }
@@ -84,8 +84,8 @@ export function clockOffsetsOf(requests, { origin, documentPath, devtoolsNavigat
   const netlogNavigations = requests.filter((request) => request.href === documentHref
     && request.requestType === 'main frame').sort((a, b) => a.begin - b.begin);
   if (netlogNavigations.length !== devtoolsNavigations.length) {
-    throw new Error(`the netlog has ${netlogNavigations.length} navigations for ${documentPath}, but DevTools has `
-      + `${devtoolsNavigations.length}`);
+    throw gateError(`the netlog has ${netlogNavigations.length} navigations for ${documentPath}, but DevTools has `
+      + `${devtoolsNavigations.length}`, { kind: 'count', href: documentHref });
   }
   const ownClocks = netlogNavigations.map((navigation, index) => {
     const nextNetlogStartMs = netlogNavigations[index + 1]?.begin ?? null;

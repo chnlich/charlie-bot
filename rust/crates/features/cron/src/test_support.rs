@@ -29,6 +29,8 @@ use serde_yaml::Mapping;
 
 static SLOW_HANDLER_STARTED: OnceLock<tokio::sync::Notify> = OnceLock::new();
 static SLOW_HANDLER_RELEASE: OnceLock<tokio::sync::Notify> = OnceLock::new();
+static HELD_HANDLER_STARTED: OnceLock<tokio::sync::Notify> = OnceLock::new();
+static HELD_HANDLER_RELEASE: OnceLock<tokio::sync::Notify> = OnceLock::new();
 
 /// The id of the priority pool that the Auto-style tests of this crate name.
 pub const AUTO_POOL_ID: &str = "auto";
@@ -235,7 +237,26 @@ fn register_test_handler(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry
     .scheduled_handler("synthetic_handler", |_features| Box::pin(async { Ok("synthetic result".to_string()) }))?;
   registry.scheduled_handler("slow_synthetic_handler", slow_synthetic_handler)?;
-  registry.scheduled_handler("waiting_synthetic_handler", waiting_synthetic_handler)
+  registry.scheduled_handler("waiting_synthetic_handler", waiting_synthetic_handler)?;
+  registry.scheduled_handler("held_synthetic_handler", held_synthetic_handler)
+}
+
+fn held_synthetic_handler(_features: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<String>> {
+  Box::pin(async {
+    HELD_HANDLER_STARTED.get_or_init(tokio::sync::Notify::new).notify_one();
+    HELD_HANDLER_RELEASE.get_or_init(tokio::sync::Notify::new).notified().await;
+    Ok("held synthetic result".to_string())
+  })
+}
+
+/// Waits until a fire of `held_synthetic_handler` has started.
+pub(crate) async fn held_handler_started() {
+  HELD_HANDLER_STARTED.get_or_init(tokio::sync::Notify::new).notified().await;
+}
+
+/// Releases the held `held_synthetic_handler` fire. A release sent before the fire waits keeps a permit.
+pub(crate) fn release_held_handler() {
+  HELD_HANDLER_RELEASE.get_or_init(tokio::sync::Notify::new).notify_one();
 }
 
 fn slow_synthetic_handler(_features: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<String>> {

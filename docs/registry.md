@@ -90,7 +90,8 @@ receiver is `RuntimeHooks`, and every method returns `Result<(), HookError>` unl
 
 - Rust: `scheduled_handler(name: &'static str, handler: ScheduledHandlerFn)`, where
   `ScheduledHandlerFn = fn(Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<String>>`. A cron task with
-  `handler: <name>` awaits it, and the `Ok` string is the fire's summary.
+  `handler: <name>` awaits it, and the `Ok` string is the fire's summary. A run started through the run-now route
+  finishes its handler even when the caller disconnects.
 - Example: `registry.scheduled_handler("publish_sweep", publish_sweep)?;`
 
 ### Worktree removal

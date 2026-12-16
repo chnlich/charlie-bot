@@ -1,5 +1,6 @@
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
@@ -40,7 +41,8 @@ fn matches_claims_the_task_routes_and_refuses_empty_or_extra_segments() {
 use crate::handler_runs::HandlerRuns;
 use crate::scheduler::CronScheduler;
 use crate::test_support::{
-  child_manager, feature_context, feature_context_with_login_hosts, manager, write_prompted_task,
+  child_manager, feature_context, feature_context_with_login_hosts, held_handler_started, manager,
+  release_held_handler, write_prompted_task,
 };
 use charliebot_tasks::task_runtime::TaskRuntime;
 
@@ -215,6 +217,50 @@ async fn manual_handler_run_auto_binds_once_and_records_the_result() {
   assert!(events.iter().any(|event| event["type"].as_str() == Some(charliebot_core::event_types::HANDLER_RESULT)));
   let projection = features.store.get_message_projection(session_id).unwrap();
   assert!(projection.is_some());
+}
+
+/// A caller that disconnects while a manual handler run is in flight does not stop the run: shutdown waits for it, and it
+/// records its result as a run whose caller waits does.
+#[tokio::test]
+async fn a_manual_handler_run_goes_on_after_its_caller_disconnects() {
+  let (home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  let path = home.path().join("config.d/cron.d/held-handler.yaml");
+  std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+  std::fs::write(&path, crate::yaml::dump(&json!({"cron": "0 8 * * *", "handler": "held_synthetic_handler"})).unwrap())
+    .unwrap();
+  let scheduler = Arc::new(CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default()));
+  let router = routes(&scheduler);
+  let caller = tokio::spawn({
+    let router = router.clone();
+    async move {
+      let request =
+        Request::builder().method("POST").uri("/api/cron/tasks/held-handler/run").body(Body::empty()).unwrap();
+      router.oneshot(request).await
+    }
+  });
+  tokio::time::timeout(Duration::from_secs(5), held_handler_started()).await.expect("the handler starts");
+
+  caller.abort();
+  assert!(matches!(caller.await, Err(error) if error.is_cancelled()));
+  let stopping_runs = scheduler.handler_runs().clone();
+  let stopping = tokio::spawn(async move { stopping_runs.stop().await });
+  tokio::task::yield_now().await;
+  assert!(!stopping.is_finished(), "shutdown waits for a run whose caller disconnected");
+
+  release_held_handler();
+  stopping.await.unwrap().unwrap();
+  let binding = serde_yaml::from_str::<serde_yaml::Value>(&std::fs::read_to_string(&path).unwrap()).unwrap();
+  let session_id = binding.get("session_id").and_then(serde_yaml::Value::as_str).unwrap();
+  let meta = features.store.get_session(session_id).await.unwrap().unwrap();
+  assert_eq!(meta.extra[TASK_SCHEDULE_SLOTS]["held-handler"][LAST_RUN_STATUS].as_str(), Some("success"));
+  let events = features.store.load_chat_events_sync(session_id).unwrap();
+  let result = events
+    .iter()
+    .find(|event| event["type"].as_str() == Some(event_types::HANDLER_RESULT))
+    .expect("the run writes its handler_result row");
+  assert_eq!(result["status"].as_str(), Some(event_types::HANDLER_STATUS_OK));
+  assert_eq!(result["message"].as_str(), Some("held synthetic result"));
 }
 
 #[tokio::test]

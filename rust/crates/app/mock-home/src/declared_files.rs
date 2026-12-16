@@ -24,16 +24,26 @@ pub(crate) struct Declaration {
 /// Declares the files of the staged home at `home`: the usage ledger and the Claude credential at the root, and the
 /// artifact page of the fixture session `fixture`. Each size is read after the file is written. A version before 19
 /// declares none.
-pub(crate) fn declare(home: &Path, data_version: DataVersion, fixture: Option<&str>) -> Result<Declaration> {
+pub(crate) fn declare(
+  home: &Path,
+  data_version: DataVersion,
+  fixture: Option<&str>,
+) -> Result<Declaration> {
   if !data_version.declares_files() {
     return Ok(Declaration { files: Vec::new(), total_bytes: None });
   }
-  let fixture = fixture.context("a version 19 home holds its fixture session, which names the artifact page")?;
-  let paths =
-    [LEDGER_FILE.to_string(), claude_credential::credential_path(), bubble_and_pending::artifact_path(fixture)];
+  let fixture = fixture
+    .context("a version 19 home holds its fixture session, which names the artifact page")?;
+  let paths = [
+    LEDGER_FILE.to_string(),
+    claude_credential::credential_path(),
+    bubble_and_pending::artifact_path(fixture),
+  ];
   let mut files = Vec::with_capacity(paths.len());
   for path in paths {
-    let bytes = fs::metadata(home.join(&path)).with_context(|| format!("cannot stat the declared file {path}"))?.len();
+    let bytes = fs::metadata(home.join(&path))
+      .with_context(|| format!("cannot stat the declared file {path}"))?
+      .len();
     files.push(DeclaredFile { path, bytes });
   }
   let total_bytes = declared_bytes(&files);
@@ -48,7 +58,8 @@ fn declared_bytes(files: &[DeclaredFile]) -> u64 {
 /// Whether `path` names a file under the home root: a relative path whose components are all names, with no root, `.`
 /// or `..`.
 pub(crate) fn is_under_home(path: &str) -> bool {
-  !path.is_empty() && Path::new(path).components().all(|component| matches!(component, Component::Normal(_)))
+  !path.is_empty()
+    && Path::new(path).components().all(|component| matches!(component, Component::Normal(_)))
 }
 
 /// The mismatches between a home's declared files and its manifest, with each declared file read from `home`. Each
@@ -64,7 +75,8 @@ pub(crate) fn mismatches(home: &Path, manifest: &Manifest) -> Vec<String> {
   };
   for file in &manifest.declared_files {
     if !is_under_home(&file.path) {
-      failures.push(format!("declared file {}: the path is not relative to the home root", file.path));
+      failures
+        .push(format!("declared file {}: the path is not relative to the home root", file.path));
       continue;
     }
     match fs::metadata(home.join(&file.path)) {
@@ -99,7 +111,11 @@ mod tests {
       seed: 1,
       session_count: 1,
       event_log_bytes: 100,
-      sessions: vec![ManifestSession { id: "s".to_string(), event_log_bytes: 100, last_message: None }],
+      sessions: vec![ManifestSession {
+        id: "s".to_string(),
+        event_log_bytes: 100,
+        last_message: None,
+      }],
       shape: Shape::ServeTaskTree,
       language: Language::Mixed,
       cron_tasks: Vec::new(),
@@ -121,7 +137,11 @@ mod tests {
       DeclaredFile { path: claude_credential::credential_path(), bytes: 4 },
     ];
     assert!(mismatches(dir.path(), &manifest(Some(14), files.clone())).is_empty());
-    assert_eq!(mismatches(dir.path(), &manifest(Some(13), files.clone())).len(), 1, "one byte off the total");
+    assert_eq!(
+      mismatches(dir.path(), &manifest(Some(13), files.clone())).len(),
+      1,
+      "one byte off the total"
+    );
 
     let mut wrong_size = files.clone();
     wrong_size[1].bytes = 5;
@@ -130,7 +150,10 @@ mod tests {
 
     let escaped = vec![DeclaredFile { path: "/etc/hosts".to_string(), bytes: 0 }];
     let failures = mismatches(dir.path(), &manifest(Some(0), escaped));
-    assert!(failures.iter().any(|failure| failure.contains("not relative to the home root")), "{failures:?}");
+    assert!(
+      failures.iter().any(|failure| failure.contains("not relative to the home root")),
+      "{failures:?}"
+    );
   }
 
   #[test]

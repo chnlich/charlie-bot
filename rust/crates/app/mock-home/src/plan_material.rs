@@ -39,8 +39,20 @@ use crate::text;
 /// version files: of the 5,787 version entries in its manager sessions' registries, the 2,508 that name a file on disk,
 /// counted on 2026-12-01, have median 26,904 B, p90 59,988 B, p95 76,859 B and max 189,984 B. The live store's version
 /// files have a long tail, which the top rungs keep.
-const PROSE_SCALES: [(usize, u64); 12] =
-  [(1, 10), (2, 30), (3, 56), (4, 64), (5, 70), (7, 78), (9, 85), (11, 93), (15, 96), (22, 98), (26, 99), (40, 100)];
+const PROSE_SCALES: [(usize, u64); 12] = [
+  (1, 10),
+  (2, 30),
+  (3, 56),
+  (4, 64),
+  (5, 70),
+  (7, 78),
+  (9, 85),
+  (11, 93),
+  (15, 96),
+  (22, 98),
+  (26, 99),
+  (40, 100),
+];
 /// The share of manager sessions that hold plans, in percent: 770 of the 2,738 manager sessions of the live store hold a
 /// `plans.json`, measured on 2026-12-01 (28.1 %).
 const PLAN_SESSION_PERCENT: u64 = 28;
@@ -132,8 +144,11 @@ impl PlanPass {
     for lineage in lineages {
       for page in lineage.pages {
         let path = dir.join(&page.name);
-        let mut file = File::create_new(&path).with_context(|| format!("cannot create {}", path.display()))?;
-        file.write_all(page.html.as_bytes()).with_context(|| format!("cannot write {}", path.display()))?;
+        let mut file =
+          File::create_new(&path).with_context(|| format!("cannot create {}", path.display()))?;
+        file
+          .write_all(page.html.as_bytes())
+          .with_context(|| format!("cannot write {}", path.display()))?;
       }
       entries.push(lineage.entry);
     }
@@ -161,7 +176,11 @@ fn is_plan_session(rank: u64) -> bool {
 }
 
 /// The lineages of the plan session `session`, which started at `started_at`, in registry order.
-pub(crate) fn lineages(session: &str, started_at: NaiveDateTime, language: Language) -> Result<Vec<Lineage>> {
+pub(crate) fn lineages(
+  session: &str,
+  started_at: NaiveDateTime,
+  language: Language,
+) -> Result<Vec<Lineage>> {
   let count = Rng::new(fnv1a(format!("{session}/plans").as_bytes())).range(1, MAX_LINEAGES);
   (1..=count).map(|number| lineage(session, number, started_at, language)).collect()
 }
@@ -187,13 +206,22 @@ fn share_of(draw: u64) -> Share {
 /// The value of the rung whose cumulative share holds `draw`, out of 100. The last rung's share is 100, so every draw
 /// below 100 finds one.
 fn rung_of<T: Copy>(rungs: &[(T, u64)], draw: u64) -> T {
-  rungs.iter().find(|(_, below)| draw < *below).map(|(value, _)| *value).expect("the rungs cover every draw below 100")
+  rungs
+    .iter()
+    .find(|(_, below)| draw < *below)
+    .map(|(value, _)| *value)
+    .expect("the rungs cover every draw below 100")
 }
 
 /// Lineage `number` of the session: its title, its versions and their pages, and its state. Its versions are written
 /// one after another, each a little later than the one before. Its pages share one prose scale, drawn from a stream of
 /// its own, so the lineage's counts, states and triggers draw as they did before the scales.
-fn lineage(session: &str, number: u64, started_at: NaiveDateTime, language: Language) -> Result<Lineage> {
+fn lineage(
+  session: &str,
+  number: u64,
+  started_at: NaiveDateTime,
+  language: Language,
+) -> Result<Lineage> {
   let mut rng = Rng::new(fnv1a(format!("{session}/plan/{number}").as_bytes()));
   let title = text::title(&mut rng, language);
   let slug = format!("{}-{}", rng.choose(&SLUG_WORDS), rng.choose(&SLUG_WORDS));
@@ -203,8 +231,12 @@ fn lineage(session: &str, number: u64, started_at: NaiveDateTime, language: Lang
   let version_count = rung_of(&VERSION_RUNGS, rng.below(100));
   let base = if rng.below(100) < BASE_PERCENT { base_of(&mut rng) } else { Value::Null };
   let share = share_of(rng.below(100));
-  let scale = rung_of(&PROSE_SCALES, Rng::new(fnv1a(format!("{session}/plan/{number}/length").as_bytes())).below(100));
-  let body = template_body(PLAN_TEMPLATE).map_err(anyhow::Error::msg).context("the plan template")?;
+  let scale = rung_of(
+    &PROSE_SCALES,
+    Rng::new(fnv1a(format!("{session}/plan/{number}/length").as_bytes())).below(100),
+  );
+  let body =
+    template_body(PLAN_TEMPLATE).map_err(anyhow::Error::msg).context("the plan template")?;
 
   let mut moment = started_at + TimeDelta::minutes(rng.range(0, 3 * 24 * 60) as i64);
   let mut versions = Vec::with_capacity(version_count as usize);
@@ -241,7 +273,14 @@ fn lineage(session: &str, number: u64, started_at: NaiveDateTime, language: Lang
       (trigger, Value::String(text::phrase(&mut rng, language).to_string()))
     };
     let file = format!("{ARTIFACTS_DIR}/{name}");
-    versions.push(plans::version_entry(json!(version), &file, &stamp_of(moment), trigger, base.clone(), note));
+    versions.push(plans::version_entry(
+      json!(version),
+      &file,
+      &stamp_of(moment),
+      trigger,
+      base.clone(),
+      note,
+    ));
     pages.push(Page { name, html });
     moment += TimeDelta::minutes(rng.range(30, 2 * 24 * 60) as i64);
   }
@@ -255,13 +294,15 @@ fn lineage(session: &str, number: u64, started_at: NaiveDateTime, language: Lang
 /// takes the last version; a completed plan is approved and then closed a minute later.
 fn settle(entry: &mut Value, share: Share, last_version: u64, moment: NaiveDateTime) {
   let decided = stamp_of(moment);
-  let approve = |entry: &mut Value| entry["takeoff"] = plans::takeoff_entry(json!(last_version), &decided);
+  let approve =
+    |entry: &mut Value| entry["takeoff"] = plans::takeoff_entry(json!(last_version), &decided);
   match share {
     Share::Approved => approve(entry),
     Share::Awaiting => {}
     Share::Closed(PlanCloseMode::Completed) => {
       approve(entry);
-      entry["closed"] = plans::closed_entry(PlanCloseMode::Completed, &stamp_of(moment + TimeDelta::minutes(1)));
+      entry["closed"] =
+        plans::closed_entry(PlanCloseMode::Completed, &stamp_of(moment + TimeDelta::minutes(1)));
     }
     Share::Closed(mode) => entry["closed"] = plans::closed_entry(mode, &decided),
   }
@@ -269,8 +310,9 @@ fn settle(entry: &mut Value, share: Share, last_version: u64, moment: NaiveDateT
 
 /// The base that a lineage records: a synthetic repository, its branch and a commit id drawn from the lineage's stream.
 fn base_of(rng: &mut Rng) -> Value {
-  let sha: String =
-    (0..SHA_HEX_CHARS).map(|_| char::from_digit(rng.below(16) as u32, 16).expect("a hexadecimal digit")).collect();
+  let sha: String = (0..SHA_HEX_CHARS)
+    .map(|_| char::from_digit(rng.below(16) as u32, 16).expect("a hexadecimal digit"))
+    .collect();
   json!({"repo": BASE_REPO, "branch": BASE_BRANCH, "sha": sha})
 }
 
@@ -343,7 +385,9 @@ mod tests {
   fn later_versions_keep_the_goal_section_and_change_other_sections() {
     let started_at = first_session_time();
     let lineage = (1..=20)
-      .map(|number| lineage("session-plan-shape", number, started_at, Language::Mixed).expect("a lineage"))
+      .map(|number| {
+        lineage("session-plan-shape", number, started_at, Language::Mixed).expect("a lineage")
+      })
       .find(|lineage| lineage.pages.len() >= 3)
       .expect("a lineage of three versions");
     let sections: Vec<Vec<String>> = lineage

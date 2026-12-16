@@ -12,7 +12,9 @@ use charliebot_mock_home::generate::generate;
 use charliebot_mock_home::recovery_check::{digest, seed};
 use charliebot_mock_home::task_tree::{append_growth, reset};
 use charliebot_mock_home::usage_ledger::copy_seed_ledger;
-use charliebot_mock_home::{DATA_VERSION, DEFAULT_SEED, DataVersion, Language, PRODUCTION_SESSIONS, Shape};
+use charliebot_mock_home::{
+  DATA_VERSION, DEFAULT_SEED, DataVersion, Language, PRODUCTION_SESSIONS, Shape,
+};
 use clap::{Parser, Subcommand};
 
 /// Generate a synthetic session home, or read one back from a running server.
@@ -124,8 +126,12 @@ fn main() -> ExitCode {
       generate(&output, sessions, seed, shape, language, data_version).map(|()| ExitCode::SUCCESS)
     }
     Action::Check { output, base_url } => check(&output, &base_url).map(check_exit_code),
-    Action::Reset { output, allow_growth } => reset(&output, allow_growth).map(|()| ExitCode::SUCCESS),
-    Action::AppendGrowth { output, bytes } => append_growth(&output, bytes).map(|()| ExitCode::SUCCESS),
+    Action::Reset { output, allow_growth } => {
+      reset(&output, allow_growth).map(|()| ExitCode::SUCCESS)
+    }
+    Action::AppendGrowth { output, bytes } => {
+      append_growth(&output, bytes).map(|()| ExitCode::SUCCESS)
+    }
     Action::Version => {
       println!("{}", DATA_VERSION.as_str());
       Ok(ExitCode::SUCCESS)
@@ -134,15 +140,21 @@ fn main() -> ExitCode {
       println!("{weeks}");
       ExitCode::SUCCESS
     }),
-    Action::RecoverySeed { sessions, live_runs } => seed::seed(&sessions, &live_runs).map(|()| ExitCode::SUCCESS),
+    Action::RecoverySeed { sessions, live_runs } => {
+      seed::seed(&sessions, &live_runs).map(|()| ExitCode::SUCCESS)
+    }
     Action::RecoveryAttach { sessions, session_id, run_id, pid } => {
       seed::attach_live_run(&sessions, &session_id, &run_id, pid).map(|()| ExitCode::SUCCESS)
     }
-    Action::RecoveryUnended { sessions, live_runs } => seed::unended_live_runs(&sessions, &live_runs).map(|count| {
-      println!("{count}");
-      ExitCode::SUCCESS
-    }),
-    Action::RecoveryFiles { seed, home, stamp, lab } => print(digest::files(&seed, &home, &stamp, &lab)),
+    Action::RecoveryUnended { sessions, live_runs } => {
+      seed::unended_live_runs(&sessions, &live_runs).map(|count| {
+        println!("{count}");
+        ExitCode::SUCCESS
+      })
+    }
+    Action::RecoveryFiles { seed, home, stamp, lab } => {
+      print(digest::files(&seed, &home, &stamp, &lab))
+    }
     Action::RecoveryItems { log, seed, lab } => print(digest::items(&log, &seed, &lab)),
   };
   match result {

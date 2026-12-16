@@ -12,12 +12,16 @@ const SERVE_MIN_SESSIONS: usize = 43;
 /// states its minimum.
 pub(crate) fn check_session_count(shape: Shape, sessions: usize) -> Result<()> {
   let (name, minimum, reason) = match shape {
-    Shape::TaskTree => {
-      ("task-tree", TREE_MIN_SESSIONS, "its tree needs a parent, and fewer sessions leave no parent slot to fill")
-    }
-    Shape::ServeTaskTree => {
-      ("serve-task-tree", SERVE_MIN_SESSIONS, "its fixture needs two open tasks, and fewer sessions do not open two")
-    }
+    Shape::TaskTree => (
+      "task-tree",
+      TREE_MIN_SESSIONS,
+      "its tree needs a parent, and fewer sessions leave no parent slot to fill",
+    ),
+    Shape::ServeTaskTree => (
+      "serve-task-tree",
+      SERVE_MIN_SESSIONS,
+      "its fixture needs two open tasks, and fewer sessions do not open two",
+    ),
     Shape::Default | Shape::View | Shape::Search => return Ok(()),
   };
   if sessions < minimum {

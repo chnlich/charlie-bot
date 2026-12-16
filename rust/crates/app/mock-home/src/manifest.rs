@@ -105,16 +105,19 @@ impl Manifest {
   pub fn planned_count(&self) -> Result<usize> {
     let fixture = match self.data_version.as_deref() {
       Some(version) => {
-        let version_number =
-          version.parse::<u32>().with_context(|| format!("manifest data version {version:?} is not numeric"))?;
+        let version_number = version
+          .parse::<u32>()
+          .with_context(|| format!("manifest data version {version:?} is not numeric"))?;
         usize::from(version_number >= 18)
       }
       None => 0,
     };
-    self
-      .session_count
-      .checked_sub(fixture)
-      .with_context(|| format!("the manifest counts {} sessions, fewer than its version's fixture", self.session_count))
+    self.session_count.checked_sub(fixture).with_context(|| {
+      format!(
+        "the manifest counts {} sessions, fewer than its version's fixture",
+        self.session_count
+      )
+    })
   }
 }
 
@@ -148,10 +151,12 @@ mod tests {
       Some("18"),
     ];
     for version in versions {
-      let key = version.map_or(String::new(), |version| format!("\"data_version\": \"{version}\", "));
+      let key =
+        version.map_or(String::new(), |version| format!("\"data_version\": \"{version}\", "));
       let fixture = usize::from(version == Some("18"));
-      let manifest =
-        format!("{{{key}\"seed\": 1, \"session_count\": {fixture}, \"event_log_bytes\": 0, \"sessions\": []}}");
+      let manifest = format!(
+        "{{{key}\"seed\": 1, \"session_count\": {fixture}, \"event_log_bytes\": 0, \"sessions\": []}}"
+      );
       fs::write(dir.path().join(MANIFEST_NAME), manifest).unwrap();
       let read = Manifest::read(dir.path()).unwrap();
       assert_eq!(read.data_version.as_deref(), version);

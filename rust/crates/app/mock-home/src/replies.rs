@@ -156,7 +156,9 @@ fn linked(rng: &mut Rng, language: Language) -> String {
 
 /// The 64-bit FNV-1a hash of `bytes`: the seed of a session's reply stream.
 pub(crate) fn fnv1a(bytes: &[u8]) -> u64 {
-  bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3))
+  bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+    (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+  })
 }
 
 /// The reply pass of one node: the archive's event count and the live log's bytes after the pass, and the bytes the pass
@@ -200,7 +202,12 @@ pub(crate) fn add_to_node(
 
 /// The reply row to insert ahead of `line`, if the stream takes one there. A separator closes a turn. A log whose turns
 /// close no separator takes its reply ahead of its last line, which `last` marks.
-fn reply_ahead_of(line: &[u8], last: bool, stream: &mut ReplyStream, path: &Path) -> Result<Option<Value>> {
+fn reply_ahead_of(
+  line: &[u8],
+  last: bool,
+  stream: &mut ReplyStream,
+  path: &Path,
+) -> Result<Option<Value>> {
   let mut parsed = None;
   if line.windows(MASTER_DONE.len()).any(|window| window == MASTER_DONE.as_bytes()) {
     let event = parse_line(line, path)?;
@@ -221,12 +228,15 @@ fn reply_ahead_of(line: &[u8], last: bool, stream: &mut ReplyStream, path: &Path
 
 /// The JSON value of one log line.
 fn parse_line(line: &[u8], path: &Path) -> Result<Value> {
-  serde_json::from_slice(line).with_context(|| format!("{} holds a line that is not JSON", path.display()))
+  serde_json::from_slice(line)
+    .with_context(|| format!("{} holds a line that is not JSON", path.display()))
 }
 
 /// The `timestamp` of a log line.
 fn stamp_of<'a>(event: &'a Value, path: &Path) -> Result<&'a str> {
-  event["timestamp"].as_str().with_context(|| format!("{} holds a line without a timestamp", path.display()))
+  event["timestamp"]
+    .as_str()
+    .with_context(|| format!("{} holds a line without a timestamp", path.display()))
 }
 
 /// Reads the next line of `input` into `line`, and returns whether it read one.
@@ -238,7 +248,8 @@ fn read_line(input: &mut impl BufRead, line: &mut Vec<u8>, path: &Path) -> Resul
 /// Inserts the stream's reply rows into the log at `path` and returns the bytes and the lines added. The log is rewritten
 /// through a sibling and swapped in, so every other line keeps its bytes. `last` marks the node's last log.
 fn insert_into_log(path: &Path, stream: &mut ReplyStream, last: bool) -> Result<(u64, usize)> {
-  let mut input = BufReader::new(File::open(path).with_context(|| format!("cannot read {}", path.display()))?);
+  let mut input =
+    BufReader::new(File::open(path).with_context(|| format!("cannot read {}", path.display()))?);
   let mut bytes = 0;
   let mut lines = 0;
   let mut current = Vec::new();
@@ -351,7 +362,8 @@ mod tests {
     assert_eq!(row["type"], WEB_REPLY);
     assert_eq!(row["timestamp"], STAMP);
     assert_eq!(row[WEB_REPLY].as_object().unwrap().keys().collect::<Vec<_>>(), ["chars"]);
-    uuid::Uuid::parse_str(row["id"].as_str().unwrap()).expect("the id is a UUID, as the store stamps it");
+    uuid::Uuid::parse_str(row["id"].as_str().unwrap())
+      .expect("the id is a UUID, as the store stamps it");
     let content = row["content"].as_str().unwrap();
     assert_eq!(row[WEB_REPLY]["chars"], visible_reply_chars(content).unwrap());
   }
@@ -379,13 +391,20 @@ mod tests {
     let content = row["content"].as_str().unwrap();
     assert!(content.contains("](https://example.com/synthetic/"), "{content}");
     assert!(content.lines().any(|line| line.starts_with("- [")), "{content}");
-    assert!(content.lines().any(|line| line.starts_with("- ") && !line.contains("](")), "{content}");
+    assert!(
+      content.lines().any(|line| line.starts_with("- ") && !line.contains("](")),
+      "{content}"
+    );
   }
 
   #[test]
   fn every_reply_ends_at_a_sentence_within_the_budget_and_some_turns_get_none() {
     let replies = replies_of("session-b", 300);
-    assert!(replies.len() > 100 && replies.len() < 250, "about half the turns reply: {}", replies.len());
+    assert!(
+      replies.len() > 100 && replies.len() < 250,
+      "about half the turns reply: {}",
+      replies.len()
+    );
     for row in &replies {
       let content = row["content"].as_str().unwrap();
       let chars = row[WEB_REPLY]["chars"].as_u64().unwrap() as usize;
@@ -401,9 +420,15 @@ mod tests {
     let path = dir.path().join("chat_events.jsonl");
     let mut lines: Vec<String> = Vec::new();
     for turn in 0..6 {
-      lines.push(encode_line(&json!({"type": USER, "content": format!("question {turn}"), "timestamp": STAMP})));
-      lines.push(encode_line(&json!({"type": "assistant", "message": {"content": []}, "timestamp": STAMP})));
-      lines.push(encode_line(&json!({"type": MASTER_DONE, "timestamp": format!("2026-11-19T00:00:{turn:02}Z")})));
+      lines.push(encode_line(
+        &json!({"type": USER, "content": format!("question {turn}"), "timestamp": STAMP}),
+      ));
+      lines.push(encode_line(
+        &json!({"type": "assistant", "message": {"content": []}, "timestamp": STAMP}),
+      ));
+      lines.push(encode_line(
+        &json!({"type": MASTER_DONE, "timestamp": format!("2026-11-19T00:00:{turn:02}Z")}),
+      ));
     }
     let original: String = lines.concat();
     fs::write(&path, &original).unwrap();
@@ -424,7 +449,10 @@ mod tests {
       if reply["type"] == WEB_REPLY {
         let separator: Value = serde_json::from_str(rows[index + 1]).unwrap();
         assert_eq!(separator["type"], MASTER_DONE, "a reply sits ahead of a turn's separator");
-        assert_eq!(reply["timestamp"], separator["timestamp"], "a reply takes its separator's stamp");
+        assert_eq!(
+          reply["timestamp"], separator["timestamp"],
+          "a reply takes its separator's stamp"
+        );
       }
     }
   }
@@ -435,19 +463,27 @@ mod tests {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("chat_events.jsonl");
     let filler = encode_line(&json!({"type": USER, "content": "filler", "timestamp": STAMP}));
-    let checkpoint = encode_line(&json!({"type": USER, "content": "checkpoint", "timestamp": "2026-11-19T00:00:09Z"}));
+    let checkpoint = encode_line(
+      &json!({"type": USER, "content": "checkpoint", "timestamp": "2026-11-19T00:00:09Z"}),
+    );
     fs::write(&path, format!("{filler}{checkpoint}")).unwrap();
 
     let mut stream = ReplyStream::new("session-d", Language::English);
     let (_, added_lines) = insert_into_log(&path, &mut stream, true).unwrap();
 
     assert_eq!(added_lines, 1);
-    let rows: Vec<Value> =
-      fs::read_to_string(&path).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    let rows: Vec<Value> = fs::read_to_string(&path)
+      .unwrap()
+      .lines()
+      .map(|line| serde_json::from_str(line).unwrap())
+      .collect();
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[0]["content"], "filler");
     assert_eq!(rows[1]["type"], WEB_REPLY);
-    assert_eq!(rows[1]["timestamp"], "2026-11-19T00:00:09Z", "the reply takes the stamp of the line it precedes");
+    assert_eq!(
+      rows[1]["timestamp"], "2026-11-19T00:00:09Z",
+      "the reply takes the stamp of the line it precedes"
+    );
     assert_eq!(rows[2]["content"], "checkpoint", "the checkpoint stays the newest line");
   }
 
@@ -459,7 +495,8 @@ mod tests {
     let original = encode_line(&json!({"type": MASTER_DONE, "timestamp": STAMP}));
     fs::write(&path, &original).unwrap();
 
-    let node = add_to_node(&path, None, TaskProfile::Worker, "worker", Language::Mixed, 3, 40).unwrap();
+    let node =
+      add_to_node(&path, None, TaskProfile::Worker, "worker", Language::Mixed, 3, 40).unwrap();
     assert_eq!((node.archive_events, node.live_bytes, node.added_bytes), (3, 40, 0));
     assert_eq!(fs::read(&path).unwrap(), original.as_bytes());
   }
@@ -469,14 +506,19 @@ mod tests {
   fn a_generated_one_session_home_holds_its_reply_in_the_live_form() {
     let dir = tempfile::tempdir().unwrap();
     let sessions = dir.path().join("sessions");
-    generate(&sessions, 1, DEFAULT_SEED, Shape::Default, Language::Mixed, crate::DATA_VERSION).unwrap();
+    generate(&sessions, 1, DEFAULT_SEED, Shape::Default, Language::Mixed, crate::DATA_VERSION)
+      .unwrap();
     let manifest = Manifest::read(&sessions).unwrap();
-    let log = fs::read_to_string(layout::chat_events_path(&sessions.join(&manifest.sessions[0].id))).unwrap();
+    let log =
+      fs::read_to_string(layout::chat_events_path(&sessions.join(&manifest.sessions[0].id)))
+        .unwrap();
     let rows: Vec<Value> = log.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
     // A card message is a web reply too, so the reply count leaves out the rows that link an artifact page.
     let replies: Vec<&Value> = rows
       .iter()
-      .filter(|row| row["type"] == WEB_REPLY && !row["content"].as_str().unwrap().contains(FILE_SERVER_MOUNT))
+      .filter(|row| {
+        row["type"] == WEB_REPLY && !row["content"].as_str().unwrap().contains(FILE_SERVER_MOUNT)
+      })
       .collect();
     assert_eq!(replies.len(), 1, "the session's filler message gets its reply");
     let reply = replies[0];
@@ -484,7 +526,10 @@ mod tests {
     let chars = content.chars().count();
     assert!(ends_at_sentence_end(content), "the reply ends mid-sentence: {content}");
     assert_eq!(reply[WEB_REPLY]["chars"], chars);
-    assert!(REPLY_BUDGET_CHARS - chars <= longest_sentence_chars(), "{chars} characters leave room for a sentence");
+    assert!(
+      REPLY_BUDGET_CHARS - chars <= longest_sentence_chars(),
+      "{chars} characters leave room for a sentence"
+    );
     assert_eq!(rows.last().unwrap()["type"], USER, "the checkpoint stays the newest line");
   }
 
@@ -496,7 +541,8 @@ mod tests {
     let sessions = sessions_dir_in(&charliebot_home);
     let (session_dir, id) = turn_session(&sessions, 40_000);
     let log_path = layout::chat_events_path(&session_dir);
-    let node = add_to_node(&log_path, None, TaskProfile::Manager, &id, Language::Mixed, 0, 40_000).unwrap();
+    let node =
+      add_to_node(&log_path, None, TaskProfile::Manager, &id, Language::Mixed, 0, 40_000).unwrap();
     assert!(node.added_bytes > 0, "the turns close with replies");
 
     let log = fs::read_to_string(&log_path).unwrap();
@@ -504,9 +550,15 @@ mod tests {
     let written: Vec<&Value> = rows.iter().filter(|row| row["type"] == WEB_REPLY).collect();
     assert!(written.len() >= 2, "the session holds several replies");
     let first_chars = written[0][WEB_REPLY]["chars"].as_u64().unwrap() as usize;
-    assert!(REPLY_BUDGET_CHARS - first_chars <= longest_sentence_chars(), "the first reply is the longest");
+    assert!(
+      REPLY_BUDGET_CHARS - first_chars <= longest_sentence_chars(),
+      "the first reply is the longest"
+    );
     for row in &written {
-      assert_eq!(row[WEB_REPLY]["chars"], visible_reply_chars(row["content"].as_str().unwrap()).unwrap());
+      assert_eq!(
+        row[WEB_REPLY]["chars"],
+        visible_reply_chars(row["content"].as_str().unwrap()).unwrap()
+      );
     }
 
     let mut registry = RuntimeHooks::new();
@@ -516,9 +568,13 @@ mod tests {
     let store = Store::new(config, registry.metadata_slots(), registry.store_hooks()).unwrap();
     let shown = store.for_you_rows_before(&id, rows.len()).unwrap();
 
-    let shown_replies: Vec<&str> =
-      shown.iter().filter(|row| row["role"] == WEB_REPLY).map(|row| row["content"].as_str().unwrap()).collect();
-    let written_replies: Vec<&str> = written.iter().map(|row| row["content"].as_str().unwrap()).collect();
+    let shown_replies: Vec<&str> = shown
+      .iter()
+      .filter(|row| row["role"] == WEB_REPLY)
+      .map(|row| row["content"].as_str().unwrap())
+      .collect();
+    let written_replies: Vec<&str> =
+      written.iter().map(|row| row["content"].as_str().unwrap()).collect();
     assert!(!shown_replies.is_empty(), "the For-you path shows the replies");
     assert_eq!(
       shown_replies,

@@ -46,7 +46,8 @@ fn seeded_week_monday() -> Date {
 
 /// The sources the ledger holds, each with the origin file its rows come from. A source's name is one of the usage
 /// page's cards.
-const SOURCES: [(&str, &str); 2] = [("Claude Code", "synthetic/claude-code.jsonl"), ("Devin", "synthetic/devin.jsonl")];
+const SOURCES: [(&str, &str); 2] =
+  [("Claude Code", "synthetic/claude-code.jsonl"), ("Devin", "synthetic/devin.jsonl")];
 
 /// One call's token counts. `ts` is the call's UTC stamp. The model with no list price is `synthetic-model-unpriced`,
 /// which the list-price table does not name.
@@ -212,9 +213,11 @@ pub fn copy_seed_ledger(seed: &Path, output: &Path) -> Result<i64> {
 /// The data version that the seed home's manifest names.
 fn seed_data_version(seed: &Path) -> Result<DataVersion> {
   let manifest = Manifest::read(seed)?;
-  let version =
-    manifest.data_version.with_context(|| format!("the seed home {} names no data version", seed.display()))?;
-  DataVersion::from_str(&version, false).map_err(|error| anyhow!("the seed home {}: {error}", seed.display()))
+  let version = manifest
+    .data_version
+    .with_context(|| format!("the seed home {} names no data version", seed.display()))?;
+  DataVersion::from_str(&version, false)
+    .map_err(|error| anyhow!("the seed home {}: {error}", seed.display()))
 }
 
 /// The whole weeks from the seeded Monday to the Monday of the last calendar week, the week before the one the server's
@@ -231,7 +234,8 @@ pub fn weeks_to_last_calendar_week() -> Result<i64> {
 
 /// The call time `ts` moved by `shift`, in the RFC 3339 form the seeded calls use.
 fn shifted(ts: &str, shift: TimeDelta) -> Result<String> {
-  let moment = DateTime::parse_from_rfc3339(ts).with_context(|| format!("the seeded call time {ts}"))?;
+  let moment =
+    DateTime::parse_from_rfc3339(ts).with_context(|| format!("the seeded call time {ts}"))?;
   Ok((moment + shift).to_rfc3339())
 }
 
@@ -257,13 +261,17 @@ mod tests {
     let home = dir.path().join("home");
     let mut written = Vec::new();
     for _ in 0..2 {
-      generate(&home, 1, 1, Shape::Default, Language::Mixed, DataVersion::V16).expect("the version 16 home");
+      generate(&home, 1, 1, Shape::Default, Language::Mixed, DataVersion::V16)
+        .expect("the version 16 home");
       let manifest = fs::read(home.join("manifest.json")).expect("the manifest is read");
       let ledger = fs::read(home.join(LEDGER_FILE)).expect("the ledger is read");
       written.push((manifest, ledger));
       fs::remove_dir_all(&home).expect("the home is removed");
     }
-    assert!(written[0] == written[1], "a second generation of one seed writes other manifest or ledger bytes");
+    assert!(
+      written[0] == written[1],
+      "a second generation of one seed writes other manifest or ledger bytes"
+    );
   }
 
   /// A version 16 home's usage reader returns the seeded rows: each (source, model) sums its calls, and the model with
@@ -273,7 +281,8 @@ mod tests {
   fn the_usage_reader_returns_the_seeded_rows_including_one_model_with_no_list_price() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let home = dir.path().join("home");
-    generate(&home, 1, 1, Shape::Default, Language::Mixed, DataVersion::V16).expect("the version 16 home");
+    generate(&home, 1, 1, Shape::Default, Language::Mixed, DataVersion::V16)
+      .expect("the version 16 home");
 
     let mut ledger = UsageLedger::open(home.join(LEDGER_FILE)).expect("the ledger opens");
     let rows = ledger.model_rows().expect("the reader returns the rows");
@@ -290,16 +299,24 @@ mod tests {
       rows.iter().map(|row| ((row.source.as_str(), row.model.as_str()), row)).collect();
     assert_eq!(read.len(), expected.len(), "the reader returns one row per source and model");
     for ((source, model), (calls, in_fresh, cache_write, output)) in &expected {
-      let row = read.get(&(*source, *model)).unwrap_or_else(|| panic!("the reader lacks {source} {model}"));
+      let row =
+        read.get(&(*source, *model)).unwrap_or_else(|| panic!("the reader lacks {source} {model}"));
       assert_eq!(row.calls, *calls, "{model} calls");
       assert_eq!(row.in_fresh, Count::Int(*in_fresh), "{model} input");
       assert_eq!(row.cache_write, Count::Int(*cache_write), "{model} cache writes");
       assert_eq!(row.output, Count::Int(*output), "{model} output");
     }
 
-    let unpriced: Vec<&str> =
-      rows.iter().map(|row| row.model.as_str()).filter(|model| list_price::lookup(model).is_none()).collect();
-    assert_eq!(unpriced, ["synthetic-model-unpriced"], "exactly the synthetic model has no list price");
+    let unpriced: Vec<&str> = rows
+      .iter()
+      .map(|row| row.model.as_str())
+      .filter(|model| list_price::lookup(model).is_none())
+      .collect();
+    assert_eq!(
+      unpriced,
+      ["synthetic-model-unpriced"],
+      "exactly the synthetic model has no list price"
+    );
   }
 
   /// The version 17 priced calls name at least three models with a list price, fall in the seeded week, and come to one
@@ -313,8 +330,13 @@ mod tests {
     let mut amounts = Vec::new();
     for call in &PRICED_CALLS {
       let day = DateTime::parse_from_rfc3339(call.ts).expect("the call time").date_naive();
-      assert!((monday..=sunday).contains(&day), "{} is dated {day}, outside the seeded week", call.model);
-      let price = list_price::lookup(call.model).unwrap_or_else(|| panic!("{} has no list price", call.model));
+      assert!(
+        (monday..=sunday).contains(&day),
+        "{} is dated {day}, outside the seeded week",
+        call.model
+      );
+      let price = list_price::lookup(call.model)
+        .unwrap_or_else(|| panic!("{} has no list price", call.model));
       let usd = price.usd(TokenCounts {
         input: call.in_fresh as f64,
         cache_read: call.cache_read as f64,
@@ -324,8 +346,14 @@ mod tests {
       });
       amounts.push(usd.expect("the priced categories cover the call"));
     }
-    assert!(amounts.iter().any(|usd| (1_000.0..=9_999.99).contains(usd)), "no 9-character amount in {amounts:?}");
-    assert!(amounts.iter().any(|usd| (10_000.0..=99_999.99).contains(usd)), "no 10-character amount in {amounts:?}");
+    assert!(
+      amounts.iter().any(|usd| (1_000.0..=9_999.99).contains(usd)),
+      "no 9-character amount in {amounts:?}"
+    );
+    assert!(
+      amounts.iter().any(|usd| (10_000.0..=99_999.99).contains(usd)),
+      "no 10-character amount in {amounts:?}"
+    );
   }
 
   /// A version 17 trial copy holds every version 17 row. The copy takes its data version from the seed's manifest, so
@@ -335,13 +363,18 @@ mod tests {
   fn a_version_17_trial_copy_holds_every_version_17_row() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let home = dir.path().join("home");
-    generate(&home, 1, 1, Shape::Default, Language::Mixed, DataVersion::V17).expect("the version 17 home");
+    generate(&home, 1, 1, Shape::Default, Language::Mixed, DataVersion::V17)
+      .expect("the version 17 home");
     let copy = dir.path().join("copy.sqlite3");
     copy_seed_ledger(&home, &copy).expect("the trial copy");
 
     let seed_rows = read_usage_rows(&home.join(LEDGER_FILE));
     assert_eq!(seed_rows.len(), 6, "five Claude Code models and one Devin model");
-    assert_eq!(read_usage_rows(&copy), seed_rows, "the trial copy holds other rows than the version 17 home");
+    assert_eq!(
+      read_usage_rows(&copy),
+      seed_rows,
+      "the trial copy holds other rows than the version 17 home"
+    );
   }
 
   /// A version 19 ledger holds every other call under the record id it has in version 18, and no call of the model with
@@ -353,15 +386,26 @@ mod tests {
     write_shifted_to(&path, 0, DataVersion::V19).expect("the version 19 ledger");
 
     let connection = rusqlite::Connection::open(&path).expect("the ledger opens");
-    let mut statement = connection.prepare("SELECT record_id FROM usage ORDER BY record_id").expect("the ids query");
+    let mut statement =
+      connection.prepare("SELECT record_id FROM usage ORDER BY record_id").expect("the ids query");
     let ids: Vec<String> = statement
       .query_map([], |row| row.get(0))
       .expect("the ids are read")
       .collect::<rusqlite::Result<_>>()
       .expect("ids");
-    let expected =
-      ["synthetic-0", "synthetic-1", "synthetic-2", "synthetic-3", "synthetic-5", "synthetic-6", "synthetic-7"];
-    assert_eq!(ids, expected, "version 19 drops only the unpriced call, and the other calls keep their ids");
+    let expected = [
+      "synthetic-0",
+      "synthetic-1",
+      "synthetic-2",
+      "synthetic-3",
+      "synthetic-5",
+      "synthetic-6",
+      "synthetic-7",
+    ];
+    assert_eq!(
+      ids, expected,
+      "version 19 drops only the unpriced call, and the other calls keep their ids"
+    );
   }
 
   /// The token counts of each (source, model) row of the ledger at `path`. A trial moves the dates, so the rows leave
@@ -372,7 +416,17 @@ mod tests {
       .model_rows()
       .expect("the reader returns the rows")
       .into_iter()
-      .map(|row| (row.source, row.model, row.calls, row.in_fresh, row.cache_write, row.cache_read, row.output))
+      .map(|row| {
+        (
+          row.source,
+          row.model,
+          row.calls,
+          row.in_fresh,
+          row.cache_write,
+          row.cache_read,
+          row.output,
+        )
+      })
       .collect()
   }
 }

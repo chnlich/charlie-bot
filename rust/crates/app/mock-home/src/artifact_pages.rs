@@ -47,11 +47,20 @@ const TRACKING_ISSUE_PARAGRAPH: &str =
 pub(crate) fn page(genre: &str, name: &str, session: &str, language: Language) -> Result<String> {
   let template = template_of(genre);
   let mut rng = Rng::new(replies::fnv1a(format!("{session}/{name}").as_bytes()));
-  let raw = template_body(template).map_err(anyhow::Error::msg).with_context(|| format!("the {genre} template"))?;
+  let raw = template_body(template)
+    .map_err(anyhow::Error::msg)
+    .with_context(|| format!("the {genre} template"))?;
   let body = if genre == "understanding" {
     // The opening and the tracking paragraph are the first blocks of `main`, ahead of the template's own blocks.
-    let main_end = raw.find("<main>").map(|index| index + "<main>".len()).context("the plan template opens main")?;
-    format!("{}{REQUESTER_OPENING_BLOCK}{TRACKING_ISSUE_PARAGRAPH}{}", &raw[..main_end], &raw[main_end..])
+    let main_end = raw
+      .find("<main>")
+      .map(|index| index + "<main>".len())
+      .context("the plan template opens main")?;
+    format!(
+      "{}{REQUESTER_OPENING_BLOCK}{TRACKING_ISSUE_PARAGRAPH}{}",
+      &raw[..main_end],
+      &raw[main_end..]
+    )
   } else {
     raw.to_owned()
   };
@@ -95,7 +104,9 @@ mod tests {
   /// The registry the artifact checks run through: the taste package supplies the `taste-cited` check.
   fn checks_registry() -> RuntimeHooks {
     let mut registry = RuntimeHooks::new();
-    registry.install_package("features.taste", charliebot_taste::register).expect("the taste package registers");
+    registry
+      .install_package("features.taste", charliebot_taste::register)
+      .expect("the taste package registers");
     registry
   }
 
@@ -106,7 +117,10 @@ mod tests {
   }
 
   fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..").canonicalize().expect("the repository root")
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+      .join("../../../..")
+      .canonicalize()
+      .expect("the repository root")
   }
 
   /// The genres whose pages open with the requester's words (`artifact check` reads the opening of each).
@@ -115,8 +129,10 @@ mod tests {
   /// Writes the words that open `html` as a user message of the session its source link names, so the requester check
   /// reads them from `home`.
   fn write_opening_source(home: &Path, html: &str) {
-    let start = html.find(r#"<blockquote class="asked""#).expect("the page opens with the requester's words");
-    let opening = &html[start..start + html[start..].find("</blockquote>").expect("the blockquote closes")];
+    let start =
+      html.find(r#"<blockquote class="asked""#).expect("the page opens with the requester's words");
+    let opening =
+      &html[start..start + html[start..].find("</blockquote>").expect("the blockquote closes")];
     let session = &opening.split("?session=").nth(1).expect("the link names a session")[..36];
     let words = opening
       .split_once('「')
@@ -221,7 +237,8 @@ mod tests {
         modified_at: started_at + chrono::TimeDelta::days(day + 1),
       })
       .collect();
-    let recordings = voice_recordings::plan(Shape::ServeTaskTree, &hosts, 1, Language::Mixed).unwrap();
+    let recordings =
+      voice_recordings::plan(Shape::ServeTaskTree, &hosts, 1, Language::Mixed).unwrap();
     let indexed_recordings = recordings.iter().enumerate();
     for (index, runs) in indexed_recordings {
       let dir = tempfile::tempdir().unwrap();
@@ -237,7 +254,8 @@ mod tests {
     // The usage ledger's text columns, read back from the file the generator writes.
     let dir = tempfile::tempdir().unwrap();
     usage_ledger::write(dir.path(), DATA_VERSION).unwrap();
-    let connection = rusqlite::Connection::open(dir.path().join(usage_ledger::LEDGER_FILE)).unwrap();
+    let connection =
+      rusqlite::Connection::open(dir.path().join(usage_ledger::LEDGER_FILE)).unwrap();
     let text: String = connection
       .query_row(
         "SELECT group_concat(record_id || ' ' || kind || ' ' || source || ' ' || model || ' ' || account \
@@ -254,7 +272,8 @@ mod tests {
     if let Some(kind) = leaked(&bubble, &values) {
       panic!("the artifact-comment bubble carries this host's {kind}");
     }
-    let request = bubble_and_pending::request_record("session-privacy-a", "2026-11-19T00:00:05Z").to_string();
+    let request =
+      bubble_and_pending::request_record("session-privacy-a", "2026-11-19T00:00:05Z").to_string();
     if let Some(kind) = leaked(&request, &values) {
       panic!("the open sudo request carries this host's {kind}");
     }
@@ -265,7 +284,9 @@ mod tests {
     }
     let parsed: Value = serde_json::from_str(&credential).expect("the credential is JSON");
     for token in ["accessToken", "refreshToken"] {
-      let value = parsed["claudeAiOauth"][token].as_str().unwrap_or_else(|| panic!("the credential holds {token}"));
+      let value = parsed["claudeAiOauth"][token]
+        .as_str()
+        .unwrap_or_else(|| panic!("the credential holds {token}"));
       assert!(value.starts_with("synthetic-"), "the credential's {token} is synthetic: {value}");
     }
     // The declared paths are relative to the home root, and none names a value of this host.
@@ -273,7 +294,10 @@ mod tests {
     let credential_file = claude_credential::credential_path();
     let declared = [usage_ledger::LEDGER_FILE, credential_file.as_str(), artifact.as_str()];
     for path in declared {
-      assert!(declared_files::is_under_home(path), "the declared path {path} is relative to the home root");
+      assert!(
+        declared_files::is_under_home(path),
+        "the declared path {path} is relative to the home root"
+      );
       if let Some(kind) = leaked(path, &values) {
         panic!("the declared path {path} carries this host's {kind}");
       }

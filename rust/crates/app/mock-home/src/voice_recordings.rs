@@ -47,7 +47,8 @@ const BACKEND: &str = "mock-voice";
 const INPUT_DEVICE: &str = "Synthetic Laptop Microphone";
 const OUTPUT_DEVICE: &str = "Synthetic Laptop Speakers";
 /// The failure that the upload recorded for its run.
-const UPLOAD_FAILURE: &str = "synthetic failure: the transcription backend closed the upload before a final event";
+const UPLOAD_FAILURE: &str =
+  "synthetic failure: the transcription backend closed the upload before a final event";
 
 /// Where a run's WAV came from: the browser's upload, or the live relay with its startup report.
 #[derive(Clone, Copy)]
@@ -83,13 +84,23 @@ pub(crate) struct Recording {
 
 /// The recordings of each planned session, by plan index. The serve shape gives the first `HOSTS` eligible sessions
 /// their runs, and the other shapes give every session none.
-pub(crate) fn plan(shape: Shape, hosts: &[Host], seed: u64, language: Language) -> Result<Vec<Vec<Recording>>> {
+pub(crate) fn plan(
+  shape: Shape,
+  hosts: &[Host],
+  seed: u64,
+  language: Language,
+) -> Result<Vec<Vec<Recording>>> {
   let mut recordings: Vec<Vec<Recording>> = hosts.iter().map(|_| Vec::new()).collect();
   if shape != Shape::ServeTaskTree {
     return Ok(recordings);
   }
-  let eligible: Vec<usize> =
-    hosts.iter().enumerate().filter(|(_, host)| is_eligible(host)).map(|(index, _)| index).take(HOSTS).collect();
+  let eligible: Vec<usize> = hosts
+    .iter()
+    .enumerate()
+    .filter(|(_, host)| is_eligible(host))
+    .map(|(index, _)| index)
+    .take(HOSTS)
+    .collect();
   if eligible.len() < HOSTS {
     bail!(
       "this home holds {} sessions with a run and {MIN_HOST_SPAN_MINUTES} minutes of span for voice recordings, \
@@ -101,21 +112,31 @@ pub(crate) fn plan(shape: Shape, hosts: &[Host], seed: u64, language: Language) 
   let eligible_runs = eligible.into_iter().zip(HOST_RUNS);
   for (index, runs) in eligible_runs {
     let host = &hosts[index];
-    recordings[index] =
-      runs.iter().map(|&(source, outcome)| recording(&mut rng, host, source, outcome, language)).collect();
+    recordings[index] = runs
+      .iter()
+      .map(|&(source, outcome)| recording(&mut rng, host, source, outcome, language))
+      .collect();
   }
   Ok(recordings)
 }
 
 fn is_eligible(host: &Host) -> bool {
-  host.manager && host.runs > 0 && host.modified_at - host.started_at >= TimeDelta::minutes(MIN_HOST_SPAN_MINUTES)
+  host.manager
+    && host.runs > 0
+    && host.modified_at - host.started_at >= TimeDelta::minutes(MIN_HOST_SPAN_MINUTES)
 }
 
 /// One run of a host: its stamp inside the host's span, its tone, and the parts and transcript of its source.
-fn recording(rng: &mut Rng, host: &Host, source: Source, outcome: Outcome, language: Language) -> Recording {
+fn recording(
+  rng: &mut Rng,
+  host: &Host,
+  source: Source,
+  outcome: Outcome,
+  language: Language,
+) -> Recording {
   let span_minutes = (host.modified_at - host.started_at).num_minutes() as u64;
-  let offset =
-    TimeDelta::minutes(rng.range(15, span_minutes - 15) as i64) + TimeDelta::milliseconds(rng.below(1_000) as i64);
+  let offset = TimeDelta::minutes(rng.range(15, span_minutes - 15) as i64)
+    + TimeDelta::milliseconds(rng.below(1_000) as i64);
   let stamp = host.started_at + offset;
   let run_id = format!("{:08x}", rng.next_u64() as u32);
   let stem = format!("{}_{run_id}", stamp.format("%Y-%m-%dT%H%M%S%.3fZ"));
@@ -139,7 +160,8 @@ fn recording(rng: &mut Rng, host: &Host, source: Source, outcome: Outcome, langu
     }),
     Source::Relay => {
       let chunks = len.div_ceil(CHUNK_SAMPLES as usize) as u64;
-      let arrived: Vec<u64> = (0..chunks).map(|k| FIRST_CHUNK_MS + k * CHUNK_MS + rng.below(8)).collect();
+      let arrived: Vec<u64> =
+        (0..chunks).map(|k| FIRST_CHUNK_MS + k * CHUNK_MS + rng.below(8)).collect();
       let sent: Vec<u64> = arrived.iter().map(|ms| ms - 20).collect();
       let last = arrived.last().copied().unwrap_or(FIRST_CHUNK_MS);
       let startup = json!({
@@ -223,12 +245,15 @@ pub(crate) fn write(session_dir: &Path, recordings: &[Recording]) -> Result<()> 
     return Ok(());
   }
   let voice_dir = session_dir.join("voice");
-  fs::create_dir_all(&voice_dir).with_context(|| format!("cannot create {}", voice_dir.display()))?;
+  fs::create_dir_all(&voice_dir)
+    .with_context(|| format!("cannot create {}", voice_dir.display()))?;
   for recording in recordings {
     let wav = voice_dir.join(format!("{}.wav", recording.stem));
-    fs::write(&wav, wav_bytes(&recording.samples)).with_context(|| format!("cannot write {}", wav.display()))?;
+    fs::write(&wav, wav_bytes(&recording.samples))
+      .with_context(|| format!("cannot write {}", wav.display()))?;
     let json = voice_dir.join(format!("{}.json", recording.stem));
-    fs::write(&json, recording.parts.to_string()).with_context(|| format!("cannot write {}", json.display()))?;
+    fs::write(&json, recording.parts.to_string())
+      .with_context(|| format!("cannot write {}", json.display()))?;
     if let Some(transcript) = &recording.transcript {
       let txt = voice_dir.join(format!("{}.txt", recording.stem));
       fs::write(&txt, transcript).with_context(|| format!("cannot write {}", txt.display()))?;
@@ -277,7 +302,8 @@ mod tests {
 
   /// One worker, which takes no recording, and `HOSTS` managers with a run and a day of span each.
   fn hosts() -> Vec<Host> {
-    let started_at = NaiveDate::from_ymd_opt(2026, 1, 5).and_then(|day| day.and_hms_opt(9, 0, 0)).unwrap();
+    let started_at =
+      NaiveDate::from_ymd_opt(2026, 1, 5).and_then(|day| day.and_hms_opt(9, 0, 0)).unwrap();
     (0..=HOSTS)
       .map(|index| Host {
         manager: index > 0,
@@ -293,7 +319,8 @@ mod tests {
     let mut registry = RuntimeHooks::new();
     registry.install_package("features.voice", charliebot_voice::register).unwrap();
     let features = test_home::features_over(home, Arc::new(registry));
-    let route = features.hooks.routers().iter().find(|route| route.claims("/api/voice/recordings")).unwrap();
+    let route =
+      features.hooks.routers().iter().find(|route| route.claims("/api/voice/recordings")).unwrap();
     let router = (route.build)(&features);
     let request = Request::get("/api/voice/recordings?limit=50").body(Body::empty()).unwrap();
     let response = router.oneshot(request).await.unwrap();
@@ -331,7 +358,9 @@ mod tests {
 
     let mut listed: Vec<(String, String)> = rows
       .iter()
-      .map(|row| (row["session_id"].as_str().unwrap().to_string(), row["stem"].as_str().unwrap().to_string()))
+      .map(|row| {
+        (row["session_id"].as_str().unwrap().to_string(), row["stem"].as_str().unwrap().to_string())
+      })
       .collect();
     listed.sort();
     seeded.sort();

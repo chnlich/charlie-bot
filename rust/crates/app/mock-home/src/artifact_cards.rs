@@ -45,8 +45,9 @@ pub(crate) const LONGEST_TITLE_CHARS: usize = 63;
 /// The directory of a session's artifact pages, beside its `data/` directory.
 pub(crate) const ARTIFACTS_DIR: &str = "artifacts";
 /// The words that the synthetic topic slugs repeat.
-pub(crate) const SLUG_WORDS: [&str; 10] =
-  ["queue", "render", "timing", "review", "rollout", "batch", "sidebar", "retry", "digest", "replay"];
+pub(crate) const SLUG_WORDS: [&str; 10] = [
+  "queue", "render", "timing", "review", "rollout", "batch", "sidebar", "retry", "digest", "replay",
+];
 /// The lengths of the other pages' names, in characters. The live names run from under 10 to 63 characters, with a
 /// mean of 28.
 const OTHER_TITLE_CHARS: (u64, u64) = (24, 56);
@@ -88,7 +89,8 @@ pub(crate) fn add_to_node(node: &CardNode) -> Result<u64> {
     TaskProfile::Worker => WORKER_CARDS,
   };
   let names = write_pages(node, cards, &mut rng)?;
-  let links: Vec<String> = names.iter().map(|name| mount_url(&node.linked.join(ARTIFACTS_DIR).join(name))).collect();
+  let links: Vec<String> =
+    names.iter().map(|name| mount_url(&node.linked.join(ARTIFACTS_DIR).join(name))).collect();
   let rows = match node.profile {
     TaskProfile::Manager => manager_rows(&links, &stamp, &mut rng, node.language)?,
     TaskProfile::Worker => worker_rows(&links, &stamp, &mut rng, node.language),
@@ -174,7 +176,12 @@ fn link(label: &str, url: &str) -> String {
 }
 
 /// The manager's card messages: a card in a sentence, and a list of the other cards after an opening sentence.
-fn manager_rows(links: &[String], stamp: &str, rng: &mut Rng, language: Language) -> Result<Vec<u8>> {
+fn manager_rows(
+  links: &[String],
+  stamp: &str,
+  rng: &mut Rng,
+  language: Language,
+) -> Result<Vec<u8>> {
   let beside_text = format!(
     "{} {} {}",
     text::phrase(rng, language),
@@ -222,7 +229,8 @@ fn splice(log: &Path, text: &[u8], offset: usize, rows: &[u8]) -> Result<u64> {
 
 /// The JSON value of one log line.
 fn parse_line(line: &[u8], log: &Path) -> Result<Value> {
-  serde_json::from_slice(line).with_context(|| format!("{} holds a line that is not JSON", log.display()))
+  serde_json::from_slice(line)
+    .with_context(|| format!("{} holds a line that is not JSON", log.display()))
 }
 
 /// The `timestamp` of a log line.
@@ -255,7 +263,11 @@ mod tests {
 
   /// The artifact file names that a link target names, and the links of a message's content, in order.
   fn link_targets(content: &str) -> Vec<&str> {
-    content.split("](").skip(1).filter_map(|rest| rest.split_once(')').map(|(target, _)| target)).collect()
+    content
+      .split("](")
+      .skip(1)
+      .filter_map(|rest| rest.split_once(')').map(|(target, _)| target))
+      .collect()
   }
 
   /// The file name of a link target.
@@ -267,9 +279,15 @@ mod tests {
   fn turn_log(path: &Path) -> String {
     let mut lines = String::new();
     for turn in 0..3 {
-      lines.push_str(&encode_line(&json!({"type": USER, "content": format!("question {turn}"), "timestamp": STAMP})));
-      lines.push_str(&encode_line(&json!({"type": "assistant", "message": {"content": []}, "timestamp": STAMP})));
-      lines.push_str(&encode_line(&json!({"type": MASTER_DONE, "timestamp": format!("2026-11-19T00:00:{turn:02}Z")})));
+      lines.push_str(&encode_line(
+        &json!({"type": USER, "content": format!("question {turn}"), "timestamp": STAMP}),
+      ));
+      lines.push_str(&encode_line(
+        &json!({"type": "assistant", "message": {"content": []}, "timestamp": STAMP}),
+      ));
+      lines.push_str(&encode_line(
+        &json!({"type": MASTER_DONE, "timestamp": format!("2026-11-19T00:00:{turn:02}Z")}),
+      ));
     }
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, &lines).unwrap();
@@ -300,15 +318,22 @@ mod tests {
       assert_eq!(grown.len() as u64, original.len() as u64 + added, "{profile:?}");
       let original_lines: Vec<&str> = original.lines().collect();
       let rows: Vec<&str> = grown.lines().collect();
-      let kept: Vec<&str> = rows.iter().copied().filter(|line| original_lines.contains(line)).collect();
+      let kept: Vec<&str> =
+        rows.iter().copied().filter(|line| original_lines.contains(line)).collect();
       assert_eq!(kept, original_lines, "{profile:?}: every other line keeps its bytes");
 
       let last_separator = rows.iter().rposition(|line| line.contains(MASTER_DONE)).unwrap();
       let first_card = rows.iter().position(|line| !original_lines.contains(line)).unwrap();
-      assert!(first_card < last_separator, "{profile:?}: the messages sit ahead of the last separator");
+      assert!(
+        first_card < last_separator,
+        "{profile:?}: the messages sit ahead of the last separator"
+      );
       let card_event: Value = serde_json::from_str(rows[first_card]).unwrap();
       let separator: Value = serde_json::from_str(rows[last_separator]).unwrap();
-      assert_eq!(card_event["timestamp"], separator["timestamp"], "{profile:?}: a message takes its separator's stamp");
+      assert_eq!(
+        card_event["timestamp"], separator["timestamp"],
+        "{profile:?}: a message takes its separator's stamp"
+      );
 
       let pages: Vec<String> = fs::read_dir(session_dir.join(ARTIFACTS_DIR))
         .unwrap()
@@ -319,7 +344,10 @@ mod tests {
         TaskProfile::Worker => WORKER_CARDS,
       };
       assert_eq!(pages.len(), cards, "{profile:?}");
-      assert!(pages.iter().any(|page| page.len() == LONGEST_TITLE_CHARS), "{profile:?}: the longest title is written");
+      assert!(
+        pages.iter().any(|page| page.len() == LONGEST_TITLE_CHARS),
+        "{profile:?}: the longest title is written"
+      );
     }
   }
 
@@ -329,7 +357,8 @@ mod tests {
     let dir = tempfile::tempdir().unwrap();
     let charliebot_home = dir.path().join("home");
     let sessions = sessions_dir_in(&charliebot_home);
-    generate(&sessions, 1, DEFAULT_SEED, Shape::Default, Language::Mixed, crate::DATA_VERSION).unwrap();
+    generate(&sessions, 1, DEFAULT_SEED, Shape::Default, Language::Mixed, crate::DATA_VERSION)
+      .unwrap();
     let manifest = Manifest::read(&sessions).unwrap();
     let id = manifest.sessions[0].id.clone();
     let log = layout::chat_events_path(&sessions.join(&id));

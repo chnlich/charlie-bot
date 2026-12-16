@@ -119,8 +119,12 @@ const REFERENCE_KEEPS: [(KeepReason, f64); 5] = [
 /// The odds that a session took a full pass in the reference start, by event-log size band: (lower bound in bytes,
 /// odds). 5 of the 11 logs of 50 MB or more took one, and 40 of 145 between 10 and 50 MB. The bands between 1 and
 /// 10 MB and under 1 MB took 57 of 716 and 491 of 7,210. The whole-log reads of that start give the counts above 1 MB.
-const FULL_PASS_ODDS: [(u64, f64); 4] =
-  [(50_000_000, 5.0 / 11.0), (10_000_000, 40.0 / 145.0), (1_000_000, 57.0 / 716.0), (0, 491.0 / 7210.0)];
+const FULL_PASS_ODDS: [(u64, f64); 4] = [
+  (50_000_000, 5.0 / 11.0),
+  (10_000_000, 40.0 / 145.0),
+  (1_000_000, 57.0 / 716.0),
+  (0, 491.0 / 7210.0),
+];
 /// The store-wide shares of sessions with task metadata and with a run directory.
 const TASK_SHARE: f64 = 0.831;
 const RUNS_SHARE: f64 = 0.729;
@@ -130,8 +134,10 @@ const WORKER_SHARE: f64 = 0.55;
 /// Production showed 1 to 243 runs per session. The reference start replayed 6,907 run follow-ups on its 593 full
 /// passes, 327 of them for workers' work runs (`worker_delivery_awaits_review`). These knots give a full-pass plan
 /// those totals, scaled to the session count.
-const MANAGER_RUN_COUNT_KNOTS: [(f64, f64); 5] = [(0.0, 1.0), (0.5, 7.0), (0.9, 44.0), (0.99, 140.0), (1.0, 243.0)];
-const WORKER_RUN_COUNT_KNOTS: [(f64, f64); 5] = [(0.0, 1.0), (0.4, 1.0), (0.8, 2.0), (0.97, 5.0), (1.0, 10.0)];
+const MANAGER_RUN_COUNT_KNOTS: [(f64, f64); 5] =
+  [(0.0, 1.0), (0.5, 7.0), (0.9, 44.0), (0.99, 140.0), (1.0, 243.0)];
+const WORKER_RUN_COUNT_KNOTS: [(f64, f64); 5] =
+  [(0.0, 1.0), (0.4, 1.0), (0.8, 2.0), (0.97, 5.0), (1.0, 10.0)];
 /// One manager turn's span of the event log takes at most this many bytes, so a log of n such spans holds at least n
 /// turns.
 const TURN_SPAN_BYTES: u64 = 1_000_000;
@@ -196,7 +202,10 @@ impl KeepReason {
   /// Whether a session kept for `reason` needs task metadata. A kept session with neither a task boundary nor a run has
   /// no node, so its full pass reports a node failure (`has_no_task_node`). A worker's task names its repository.
   fn needs_task(reason: Option<KeepReason>) -> bool {
-    matches!(reason, Some(KeepReason::FileAfterMarker | KeepReason::SequenceRef | KeepReason::WorktreeExists))
+    matches!(
+      reason,
+      Some(KeepReason::FileAfterMarker | KeepReason::SequenceRef | KeepReason::WorktreeExists)
+    )
   }
 
   /// Whether a session kept for `reason` needs runs. Three reasons name a run, and an open task's finished turns confirm
@@ -204,7 +213,12 @@ impl KeepReason {
   fn needs_runs(reason: Option<KeepReason>) -> bool {
     matches!(
       reason,
-      Some(KeepReason::StateOpen | KeepReason::RunUnended | KeepReason::SequenceRef | KeepReason::WorktreeExists)
+      Some(
+        KeepReason::StateOpen
+          | KeepReason::RunUnended
+          | KeepReason::SequenceRef
+          | KeepReason::WorktreeExists
+      )
     )
   }
 }
@@ -342,12 +356,15 @@ struct ServeFixture {
 
 /// The boot marker: the start of the last clean walk before the planned server start.
 fn marker_time() -> NaiveDateTime {
-  session::first_session_time() + TimeDelta::seconds(session::SESSION_START_SPREAD_SECONDS as i64 + 86_400)
+  session::first_session_time()
+    + TimeDelta::seconds(session::SESSION_START_SPREAD_SECONDS as i64 + 86_400)
 }
 
 /// The fire time of every pending trigger, after any lab start.
 fn pending_fire_time() -> NaiveDateTime {
-  NaiveDate::from_ymd_opt(2030, 1, 1).and_then(|date| date.and_hms_opt(0, 0, 0)).expect("the fire time is a valid date")
+  NaiveDate::from_ymd_opt(2030, 1, 1)
+    .and_then(|date| date.and_hms_opt(0, 0, 0))
+    .expect("the fire time is a valid date")
 }
 
 fn seconds(count: u64) -> TimeDelta {
@@ -356,7 +373,11 @@ fn seconds(count: u64) -> TimeDelta {
 
 /// The odds of a full pass for an event log of `size` bytes.
 fn full_pass_odds(size: u64) -> f64 {
-  FULL_PASS_ODDS.iter().find(|(floor, _)| size >= *floor).map(|(_, odds)| *odds).expect("the last band starts at 0")
+  FULL_PASS_ODDS
+    .iter()
+    .find(|(floor, _)| size >= *floor)
+    .map(|(_, odds)| *odds)
+    .expect("the last band starts at 0")
 }
 
 /// The run count at quantile `u` of `knots`, for 0 <= u <= 1.
@@ -365,7 +386,8 @@ fn run_count(knots: &[(f64, f64)], u: f64) -> usize {
     let ((u_low, count_low), (u_high, count_high)) = (pair[0], pair[1]);
     if u <= u_high {
       let position = (u - u_low) / (u_high - u_low);
-      return (count_low.ln() + (count_high.ln() - count_low.ln()) * position).exp().round() as usize;
+      return (count_low.ln() + (count_high.ln() - count_low.ln()) * position).exp().round()
+        as usize;
     }
   }
   unreachable!("the quantile {u} lies in [0, 1], which the last knot covers")
@@ -393,7 +415,8 @@ impl HomePlan {
       })
       .collect();
 
-    let open: Vec<usize> = (0..count).filter(|index| reasons[*index] == Some(KeepReason::StateOpen)).collect();
+    let open: Vec<usize> =
+      (0..count).filter(|index| reasons[*index] == Some(KeepReason::StateOpen)).collect();
     let pending = (PENDING_TRIGGERS_PER_SESSION * count as f64).round() as usize;
     for _ in 0..pending {
       sessions[open[rng.below(open.len() as u64) as usize]].pending_triggers += 1;
@@ -401,7 +424,8 @@ impl HomePlan {
     let mut holders: Vec<usize> = (0..count).collect();
     rng.shuffle(&mut holders);
     holders.truncate((TRIGGER_HOLDER_SHARE * count as f64).ceil() as usize);
-    let fired = ((TRIGGER_FILES_PER_SESSION * count as f64).round() as usize).saturating_sub(pending);
+    let fired =
+      ((TRIGGER_FILES_PER_SESSION * count as f64).round() as usize).saturating_sub(pending);
     for _ in 0..fired {
       sessions[holders[rng.below(holders.len() as u64) as usize]].fired_triggers += 1;
     }
@@ -448,8 +472,14 @@ impl HomePlan {
         && children[*index].iter().any(|child| sessions[*child].profile == TaskProfile::Worker)
         && children[*index].iter().any(|child| sessions[*child].profile == TaskProfile::Manager)
     })?;
-    let paused_worker = children[row].iter().copied().find(|child| sessions[*child].profile == TaskProfile::Worker)?;
-    let counted = children[row].iter().copied().find(|child| sessions[*child].profile == TaskProfile::Manager)?;
+    let paused_worker = children[row]
+      .iter()
+      .copied()
+      .find(|child| sessions[*child].profile == TaskProfile::Worker)?;
+    let counted = children[row]
+      .iter()
+      .copied()
+      .find(|child| sessions[*child].profile == TaskProfile::Manager)?;
     let decoy = (0..sessions.len()).find(|index| {
       let session = &sessions[*index];
       session.reason == Some(KeepReason::StateOpen) && session.parent.is_none() && *index != row
@@ -516,7 +546,9 @@ impl HomePlan {
       .iter_mut()
       .enumerate()
       .filter(|(index, session)| {
-        session.reason == Some(KeepReason::StateOpen) && !session.runs.is_empty() && !has_child[*index]
+        session.reason == Some(KeepReason::StateOpen)
+          && !session.runs.is_empty()
+          && !has_child[*index]
       })
       .take(LIVE_RUN_SESSIONS);
     for (_, session) in live {
@@ -568,7 +600,8 @@ impl HomePlan {
   /// Draws each worker's task type: from `WORKTREE_WORKER_TYPES` for a worker kept for its worktree, else from
   /// `WORKER_TYPES`. A worker kept for its sequence ref stays an implement task.
   fn type_workers(sessions: &mut [SessionPlan], rng: &mut Rng) {
-    let worker_sessions = sessions.iter_mut().filter(|session| session.profile == TaskProfile::Worker);
+    let worker_sessions =
+      sessions.iter_mut().filter(|session| session.profile == TaskProfile::Worker);
     for session in worker_sessions {
       let types: &[(Option<TaskType>, f64)] = match session.reason {
         Some(KeepReason::SequenceRef) => continue,
@@ -593,12 +626,14 @@ impl HomePlan {
   /// run's automatic request and reports to its parent with odds `AUTO_CLOSE_SHARE`; the user archived the other
   /// workers, with no report. The user archived a manager, and an archived manager reports to its parent.
   fn plan_closes(sessions: &mut [SessionPlan], rng: &mut Rng, language: Language) {
-    let not_state_open = sessions.iter_mut().filter(|session| session.reason != Some(KeepReason::StateOpen));
+    let not_state_open =
+      sessions.iter_mut().filter(|session| session.reason != Some(KeepReason::StateOpen));
     for session in not_state_open {
       let auto_odds = rng.unit();
       let summary = text::phrase(rng, language);
       let archived_id = plan_id(rng);
-      let last_finished = session.runs.last().filter(|run| run.end == RunEnd::Finished && run.kind == RunKind::Work);
+      let last_finished =
+        session.runs.last().filter(|run| run.end == RunEnd::Finished && run.kind == RunKind::Work);
       session.close = Some(match (session.profile, last_finished) {
         (TaskProfile::Worker, Some(run)) if auto_odds < AUTO_CLOSE_SHARE => ClosePlan {
           request_id: format!("auto:{}", run.id),
@@ -607,9 +642,13 @@ impl HomePlan {
           summary,
           report_to: session.parent,
         },
-        (TaskProfile::Worker, _) => {
-          ClosePlan { request_id: archived_id, actor: ACTOR_USER, outcome: "archived", summary, report_to: None }
-        }
+        (TaskProfile::Worker, _) => ClosePlan {
+          request_id: archived_id,
+          actor: ACTOR_USER,
+          outcome: "archived",
+          summary,
+          report_to: None,
+        },
         (TaskProfile::Manager, _) => ClosePlan {
           request_id: archived_id,
           actor: ACTOR_USER,
@@ -629,7 +668,11 @@ impl HomePlan {
       let Some(parent) = close.report_to else { continue };
       let close_event_id = control_events::stable_close_event_id(&child.id, &close.request_id);
       reports[parent].push(ReportPlan {
-        id: control_events::stable_child_report_id(&child.id, &close_event_id, &sessions[parent].id),
+        id: control_events::stable_child_report_id(
+          &child.id,
+          &close_event_id,
+          &sessions[parent].id,
+        ),
         child_id: child.id.clone(),
         close_event_id,
         outcome: close.outcome,
@@ -642,12 +685,15 @@ impl HomePlan {
   /// Each session's keep reason. The full-pass sessions are a weighted draw without replacement by size band; the
   /// reasons are then dealt to them in a seeded order.
   fn keep_reasons(sizes: &[u64], rng: &mut Rng) -> Vec<Option<KeepReason>> {
-    let targets =
-      REFERENCE_KEEPS.map(|(reason, count)| (reason, (count * sizes.len() as f64 / REFERENCE_NODES).round()));
+    let targets = REFERENCE_KEEPS
+      .map(|(reason, count)| (reason, (count * sizes.len() as f64 / REFERENCE_NODES).round()));
     let full = targets.iter().map(|(_, count)| *count as usize).sum::<usize>().min(sizes.len());
     // An exponential race: the smallest keys win, and each session's key falls faster with higher odds.
-    let mut keyed: Vec<(f64, usize)> =
-      sizes.iter().enumerate().map(|(index, size)| (-(1.0 - rng.unit()).ln() / full_pass_odds(*size), index)).collect();
+    let mut keyed: Vec<(f64, usize)> = sizes
+      .iter()
+      .enumerate()
+      .map(|(index, size)| (-(1.0 - rng.unit()).ln() / full_pass_odds(*size), index))
+      .collect();
     keyed.sort_by(|left, right| left.0.total_cmp(&right.0));
     let mut chosen: Vec<usize> = keyed[..full].iter().map(|(_, index)| *index).collect();
     rng.shuffle(&mut chosen);
@@ -672,7 +718,8 @@ impl HomePlan {
   ) -> Vec<bool> {
     let mut flags: Vec<bool> = reasons.iter().map(|reason| forced(*reason)).collect();
     let mut rest: Vec<usize> = (0..flags.len()).filter(|index| !flags[*index]).collect();
-    let wanted = ((share * flags.len() as f64).round() as usize).saturating_sub(flags.len() - rest.len());
+    let wanted =
+      ((share * flags.len() as f64).round() as usize).saturating_sub(flags.len() - rest.len());
     rng.shuffle(&mut rest);
     let flagged = rest.into_iter().take(wanted);
     for index in flagged {
@@ -692,13 +739,16 @@ impl HomePlan {
     let profile = match reason {
       Some(KeepReason::StateOpen) => TaskProfile::Manager,
       Some(KeepReason::SequenceRef | KeepReason::WorktreeExists) => TaskProfile::Worker,
-      Some(KeepReason::FileAfterMarker | KeepReason::RunUnended) | None if has_task && rng.unit() < WORKER_SHARE => {
+      Some(KeepReason::FileAfterMarker | KeepReason::RunUnended) | None
+        if has_task && rng.unit() < WORKER_SHARE =>
+      {
         TaskProfile::Worker
       }
       Some(KeepReason::FileAfterMarker | KeepReason::RunUnended) | None => TaskProfile::Manager,
     };
     let marker = marker_time();
-    let started_at = session::first_session_time() + seconds(rng.range(0, session::SESSION_START_SPREAD_SECONDS));
+    let started_at =
+      session::first_session_time() + seconds(rng.range(0, session::SESSION_START_SPREAD_SECONDS));
     let activity = seconds(rng.range(3_600, ACTIVITY_SECONDS));
     let modified_at = match reason {
       Some(KeepReason::FileAfterMarker) => marker + seconds(rng.range(1, AFTER_MARKER_SECONDS)),
@@ -706,11 +756,16 @@ impl HomePlan {
         let offset = rng.range(0, OPEN_TASK_LOOKBACK_SECONDS + AFTER_MARKER_SECONDS);
         (marker - seconds(OPEN_TASK_LOOKBACK_SECONDS) + seconds(offset)).max(started_at + activity)
       }
-      Some(KeepReason::RunUnended | KeepReason::SequenceRef | KeepReason::WorktreeExists) | None => {
+      Some(KeepReason::RunUnended | KeepReason::SequenceRef | KeepReason::WorktreeExists)
+      | None => {
         (started_at + activity).min(marker - TimeDelta::seconds(BEFORE_MARKER_MARGIN_SECONDS))
       }
     };
-    let runs = if has_runs { Self::runs(reason, profile, size, started_at, modified_at, rng) } else { Vec::new() };
+    let runs = if has_runs {
+      Self::runs(reason, profile, size, started_at, modified_at, rng)
+    } else {
+      Vec::new()
+    };
     let task_type = (profile == TaskProfile::Worker).then_some(TaskType::Implement);
     SessionPlan {
       id,
@@ -760,7 +815,11 @@ impl HomePlan {
           (_, TaskProfile::Worker) => RunKind::Work,
         };
         let last = index + 1 == count;
-        let end = if reason == Some(KeepReason::RunUnended) && last { RunEnd::Repaired } else { RunEnd::Finished };
+        let end = if reason == Some(KeepReason::RunUnended) && last {
+          RunEnd::Repaired
+        } else {
+          RunEnd::Finished
+        };
         let worktree = match kind {
           RunKind::Work if reason == Some(KeepReason::WorktreeExists) && last => Worktree::Present,
           RunKind::Work => Worktree::Removed,
@@ -792,7 +851,9 @@ fn utc(moment: NaiveDateTime) -> UtcDateTime {
 /// the id.
 fn label_input(rng: &mut Rng, event: &mut Value) -> String {
   let id = plan_id(rng);
-  let Value::Object(fields) = std::mem::take(event) else { unreachable!("a user message is a JSON object") };
+  let Value::Object(fields) = std::mem::take(event) else {
+    unreachable!("a user message is a JSON object")
+  };
   let mut labelled = Map::with_capacity(fields.len() + 1);
   labelled.insert("id".to_string(), Value::String(id.clone()));
   labelled.extend(fields);
@@ -874,7 +935,9 @@ fn write_task_log(
       ))?;
       inputs.push(report.id.clone());
     }
-    log.write_turns(limit, rng, text, &mut |rng: &mut Rng, event: &mut Value| inputs.push(label_input(rng, event)))?;
+    log.write_turns(limit, rng, text, &mut |rng: &mut Rng, event: &mut Value| {
+      inputs.push(label_input(rng, event))
+    })?;
     if span + 1 == spans {
       let mut last = session::final_event(final_text, &log.next_stamp());
       inputs.push(label_input(rng, &mut last));
@@ -913,10 +976,15 @@ fn write_task_log(
         ("outcome".to_string(), json!(close.outcome)),
         ("summary".to_string(), json!(close.summary)),
         (event_types::RESULT_REFS.to_string(), json!([])),
-        (event_types::RUN_IDS.to_string(), json!(session.runs.iter().map(|run| run.id.as_str()).collect::<Vec<_>>())),
+        (
+          event_types::RUN_IDS.to_string(),
+          json!(session.runs.iter().map(|run| run.id.as_str()).collect::<Vec<_>>()),
+        ),
         (
           control_events::REPORT_TO_FIELD.to_string(),
-          close.report_to.map_or(Value::Null, |parent| Value::String(plan.sessions[parent].id.clone())),
+          close
+            .report_to
+            .map_or(Value::Null, |parent| Value::String(plan.sessions[parent].id.clone())),
         ),
       ],
     ))?;
@@ -932,12 +1000,18 @@ fn archive_prefix(session_dir: &Path, bytes: u64) -> Result<(usize, u64)> {
   let log_path = layout::chat_events_path(session_dir);
   let text = fs::read(&log_path).with_context(|| format!("cannot read {}", log_path.display()))?;
   let target = (bytes as f64 * ARCHIVE_FRACTION) as usize;
-  let cut = text[target..].iter().position(|byte| *byte == b'\n').map_or(text.len(), |offset| target + offset + 1);
+  let cut = text[target..]
+    .iter()
+    .position(|byte| *byte == b'\n')
+    .map_or(text.len(), |offset| target + offset + 1);
   let archive_dir = layout::archives_dir(session_dir);
-  fs::create_dir_all(&archive_dir).with_context(|| format!("cannot create {}", archive_dir.display()))?;
+  fs::create_dir_all(&archive_dir)
+    .with_context(|| format!("cannot create {}", archive_dir.display()))?;
   let archive_path = archive_dir.join(ARCHIVE_FILE_NAME);
-  fs::write(&archive_path, &text[..cut]).with_context(|| format!("cannot write {}", archive_path.display()))?;
-  fs::write(&log_path, &text[cut..]).with_context(|| format!("cannot write {}", log_path.display()))?;
+  fs::write(&archive_path, &text[..cut])
+    .with_context(|| format!("cannot write {}", archive_path.display()))?;
+  fs::write(&log_path, &text[cut..])
+    .with_context(|| format!("cannot write {}", log_path.display()))?;
   let archived = text[..cut].iter().filter(|byte| **byte == b'\n').count();
   Ok((archived, (text.len() - cut) as u64))
 }
@@ -953,9 +1027,16 @@ struct NodeMetadata {
   archive_offset: usize,
 }
 
-fn task_spec(profile: TaskProfile, task_type: Option<TaskType>, rng: &mut Rng, language: Language) -> TaskSpec {
+fn task_spec(
+  profile: TaskProfile,
+  task_type: Option<TaskType>,
+  rng: &mut Rng,
+  language: Language,
+) -> TaskSpec {
   match profile {
-    TaskProfile::Manager => TaskSpec { goal: text::phrase(rng, language).to_string(), ..TaskSpec::default() },
+    TaskProfile::Manager => {
+      TaskSpec { goal: text::phrase(rng, language).to_string(), ..TaskSpec::default() }
+    }
     TaskProfile::Worker => TaskSpec {
       goal: text::phrase(rng, language).to_string(),
       repo_path: Some(LAB_REPO.to_string()),
@@ -1057,8 +1138,12 @@ fn trigger(
 /// key reads each state itself. `scripts/release/trial.sh --seed-home` copies the file into a trial home's
 /// `state/boot_recovery.json`, where the walk reads it.
 fn write_marker_seed(home: &Path, plan: &HomePlan) -> Result<()> {
-  let open: Vec<&str> =
-    plan.sessions.iter().filter(|session| session.close.is_none()).map(|session| session.id.as_str()).collect();
+  let open: Vec<&str> = plan
+    .sessions
+    .iter()
+    .filter(|session| session.close.is_none())
+    .map(|session| session.id.as_str())
+    .collect();
   let mut payload = json!({"pass_started_at": utc(marker_time()).to_isoformat_text()});
   if !open.is_empty() {
     payload["open_sessions"] = json!(open);
@@ -1121,9 +1206,17 @@ pub(crate) fn write_home(
     let log = write_task_log(&log_path, &plan, index, target, &mut rng, &text, &final_text)?;
     let (archive_offset, live_bytes) =
       if session.archived { archive_prefix(&session_dir, log.bytes)? } else { (0, log.bytes) };
-    let archive = session.archived.then(|| layout::archives_dir(&session_dir).join(ARCHIVE_FILE_NAME));
-    let replies =
-      replies::add_to_node(&log_path, archive.as_deref(), session.profile, &id, language, archive_offset, live_bytes)?;
+    let archive =
+      session.archived.then(|| layout::archives_dir(&session_dir).join(ARCHIVE_FILE_NAME));
+    let replies = replies::add_to_node(
+      &log_path,
+      archive.as_deref(),
+      session.profile,
+      &id,
+      language,
+      archive_offset,
+      live_bytes,
+    )?;
     let card_bytes = artifact_cards::add_to_node(&CardNode {
       id: &id,
       profile: session.profile,
@@ -1156,14 +1249,17 @@ pub(crate) fn write_home(
         web_status: session.waiting.then(waiting_status),
       },
       task_parent_id: session.parent.map(|parent| plan.sessions[parent].id.clone()),
-      task: session.has_task.then(|| task_spec(session.profile, session.task_type, &mut rng, language)),
+      task: session
+        .has_task
+        .then(|| task_spec(session.profile, session.task_type, &mut rng, language)),
       archive_offset: replies.archive_events,
     };
     session::write_json(&layout::metadata_path(&session_dir), &metadata, b"  ")?;
     let runs_with_inputs = session.runs.iter().zip(log.run_inputs);
     for (run, inputs) in runs_with_inputs {
       let run_dir = layout::runs_dir(&session_dir).join(&run.id);
-      fs::create_dir_all(&run_dir).with_context(|| format!("cannot create {}", run_dir.display()))?;
+      fs::create_dir_all(&run_dir)
+        .with_context(|| format!("cannot create {}", run_dir.display()))?;
       let record = run_records::run_record_text(&run_record(&id, run, inputs, &worktrees));
       let path = run_dir.join(run_records::RUN_METADATA_NAME);
       fs::write(&path, record).with_context(|| format!("cannot write {}", path.display()))?;
@@ -1175,7 +1271,10 @@ pub(crate) fn write_home(
     let statuses = std::iter::repeat_n(TriggerStatus::Pending, session.pending_triggers)
       .chain(std::iter::repeat_n(TriggerStatus::Fired, session.fired_triggers));
     for status in statuses {
-      trigger_files::write_trigger(&session_dir, &trigger(&id, session, status, &mut rng, language))?;
+      trigger_files::write_trigger(
+        &session_dir,
+        &trigger(&id, session, status, &mut rng, language),
+      )?;
     }
     if data_version.seeds_voice_recordings() {
       voice_recordings::write(&session_dir, &voice[index])?;
@@ -1188,7 +1287,11 @@ pub(crate) fn write_home(
   let fixture = bubble_and_pending::write_session(data_version, staging)?;
   let fixture_id = fixture.as_ref().map(|fixture| fixture.id.clone());
   if let Some(fixture) = fixture {
-    let listed = ManifestSession { id: fixture.id, event_log_bytes: fixture.event_log_bytes, last_message: None };
+    let listed = ManifestSession {
+      id: fixture.id,
+      event_log_bytes: fixture.event_log_bytes,
+      last_message: None,
+    };
     manifest_sessions.push(listed);
     total += fixture.event_log_bytes;
   }
@@ -1277,7 +1380,11 @@ fn write_live_runs(staging: &Path, plan: &HomePlan) -> Result<()> {
     .sessions
     .iter()
     .flat_map(|session| {
-      session.runs.iter().filter(|run| run.end == RunEnd::Live).map(move |run| format!("{} {}\n", session.id, run.id))
+      session
+        .runs
+        .iter()
+        .filter(|run| run.end == RunEnd::Live)
+        .map(move |run| format!("{} {}\n", session.id, run.id))
     })
     .collect();
   let path = staging.join(LIVE_RUNS_NAME);
@@ -1294,7 +1401,11 @@ fn write_live_runs(staging: &Path, plan: &HomePlan) -> Result<()> {
 pub fn reset(home: &Path, allow_growth: bool) -> Result<()> {
   let manifest = Manifest::read(home)?;
   if !manifest.shape.is_task_tree() {
-    bail!("{} holds a {:?} home; only a task-tree home has a generated state to reset", home.display(), manifest.shape);
+    bail!(
+      "{} holds a {:?} home; only a task-tree home has a generated state to reset",
+      home.display(),
+      manifest.shape
+    );
   }
   let planned_count = manifest.planned_count()?;
   let (_, _, sizes) = session::planned_home(planned_count, manifest.seed, manifest.language);
@@ -1345,9 +1456,14 @@ pub fn reset(home: &Path, allow_growth: bool) -> Result<()> {
 
 /// Fails when the event log of `listed` holds other than its generated size. A longer log passes only when
 /// `allow_growth` is set, since `append_growth` leaves one.
-fn check_event_log_size(session_dir: &Path, listed: &ManifestSession, allow_growth: bool) -> Result<()> {
+fn check_event_log_size(
+  session_dir: &Path,
+  listed: &ManifestSession,
+  allow_growth: bool,
+) -> Result<()> {
   let log_path = layout::chat_events_path(session_dir);
-  let bytes = fs::metadata(&log_path).with_context(|| format!("cannot stat {}", log_path.display()))?.len();
+  let bytes =
+    fs::metadata(&log_path).with_context(|| format!("cannot stat {}", log_path.display()))?.len();
   if bytes < listed.event_log_bytes || (bytes > listed.event_log_bytes && !allow_growth) {
     bail!(
       "{} holds {bytes} bytes, not the generated {}: generate the home again",
@@ -1368,9 +1484,14 @@ fn check_event_log_size(session_dir: &Path, listed: &ManifestSession, allow_grow
 pub fn append_growth(home: &Path, bytes: u64) -> Result<()> {
   let manifest = Manifest::read(home)?;
   if !manifest.shape.is_task_tree() {
-    bail!("{} holds a {:?} home; only a task-tree home has a generated state", home.display(), manifest.shape);
+    bail!(
+      "{} holds a {:?} home; only a task-tree home has a generated state",
+      home.display(),
+      manifest.shape
+    );
   }
-  let (_, _, sizes) = session::planned_home(manifest.planned_count()?, manifest.seed, manifest.language);
+  let (_, _, sizes) =
+    session::planned_home(manifest.planned_count()?, manifest.seed, manifest.language);
   let plan = HomePlan::new(&sizes, manifest.seed, manifest.language, manifest.shape)?;
   let kept: Vec<(usize, u64)> = plan
     .sessions
@@ -1405,7 +1526,8 @@ pub fn append_growth(home: &Path, bytes: u64) -> Result<()> {
       .append(true)
       .open(&path)
       .with_context(|| format!("cannot open {} to append its growth", path.display()))?;
-    Write::write_all(&mut file, line.as_bytes()).with_context(|| format!("cannot append to {}", path.display()))?;
+    Write::write_all(&mut file, line.as_bytes())
+      .with_context(|| format!("cannot append to {}", path.display()))?;
     written += line.len() as u64;
     sessions += 1;
   }
@@ -1446,7 +1568,11 @@ mod tests {
       let plan = HomePlan::new(&sizes, seed, Language::Mixed, Shape::TaskTree).expect("the plan");
       let kept = plan.sessions.iter().filter(|session| session.reason.is_some());
       for session in kept {
-        assert!(session.has_task || !session.runs.is_empty(), "{} is kept with neither a task nor a run", session.id);
+        assert!(
+          session.has_task || !session.runs.is_empty(),
+          "{} is kept with neither a task nor a run",
+          session.id
+        );
       }
     }
   }
@@ -1491,7 +1617,10 @@ mod tests {
     assert_eq!(row.backend, MOCK_BACKEND);
     let children: Vec<&SessionPlan> =
       plan.sessions.iter().filter(|session| session.parent == Some(fixture.row)).collect();
-    assert!(children.iter().any(|child| child.profile != TaskProfile::Worker), "a manager child draws the child count");
+    assert!(
+      children.iter().any(|child| child.profile != TaskProfile::Worker),
+      "a manager child draws the child count"
+    );
     // The loader stands in for the spinner. The spinner reads a live run or a busy turn, and no home file carries either,
     // so the spinner stays unlit and the paused worker's pending trigger paints the loader in the spinner's slot.
     let paused_worker = &plan.sessions[fixture.paused_worker];
@@ -1504,7 +1633,10 @@ mod tests {
     assert!(paused_worker.waiting, "the child's Waiting on you item paints the row's subtree box");
     // The sidebar's derived tree archives every task that is not open, so each child stays an open task.
     assert!(paused_worker.close.is_none(), "an open task stays in the active listing");
-    assert!(paused_worker.runs.is_empty() && paused_worker.log_boundary_only, "the child never ran");
+    assert!(
+      paused_worker.runs.is_empty() && paused_worker.log_boundary_only,
+      "the child never ran"
+    );
     let counted = &plan.sessions[fixture.counted];
     assert_eq!(counted.parent, Some(fixture.row));
     assert_eq!(counted.profile, TaskProfile::Manager);
@@ -1520,7 +1652,10 @@ mod tests {
     assert_eq!(order[..2], [fixture.decoy, fixture.row]);
 
     assert!(
-      HomePlan::new(&sizes, 1, Language::Mixed, Shape::TaskTree).expect("the plan").serve_fixture.is_none(),
+      HomePlan::new(&sizes, 1, Language::Mixed, Shape::TaskTree)
+        .expect("the plan")
+        .serve_fixture
+        .is_none(),
       "the lab shape writes no fixture"
     );
   }
@@ -1544,23 +1679,35 @@ mod tests {
 
     // A report that no finished parent run confirms is a pending input, and a lab start would dispatch it.
     let parents: Vec<usize> = plan.sessions.iter().filter_map(|session| session.parent).collect();
-    assert!(parents.iter().all(|parent| plan.sessions[*parent].parent.is_none()), "every parent is a root");
-    let parents_with_reports = plan.reports.iter().enumerate().filter(|(_, reports)| !reports.is_empty());
+    assert!(
+      parents.iter().all(|parent| plan.sessions[*parent].parent.is_none()),
+      "every parent is a root"
+    );
+    let parents_with_reports =
+      plan.reports.iter().enumerate().filter(|(_, reports)| !reports.is_empty());
     for (parent, _) in parents_with_reports {
       assert!(parents.contains(&parent), "only a parent holds reports");
-      assert!(plan.sessions[parent].runs.iter().any(|run| run.end == RunEnd::Finished), "a report's run finished");
+      assert!(
+        plan.sessions[parent].runs.iter().any(|run| run.end == RunEnd::Finished),
+        "a report's run finished"
+      );
     }
-    assert!(plan.sessions.iter().all(|session| session.task_type != Some(TaskType::ColdRead)), "no cold read");
+    assert!(
+      plan.sessions.iter().all(|session| session.task_type != Some(TaskType::ColdRead)),
+      "no cold read"
+    );
 
     // An archive takes a large parent's log: each archived session is a parent in the band. A plan whose logs
     // all sit in the band archives every parent a child lands under, so a small plan deals several archives.
-    let archived: Vec<usize> = (0..sessions).filter(|index| plan.sessions[*index].archived).collect();
+    let archived: Vec<usize> =
+      (0..sessions).filter(|index| plan.sessions[*index].archived).collect();
     for index in archived {
       let band = ARCHIVE_MIN_BYTES..=ARCHIVE_MAX_BYTES;
       assert!(parents.contains(&index) && band.contains(&sizes[index]), "session {index}");
     }
     let band_sizes = vec![30_000_000_u64; 500];
-    let band_plan = HomePlan::new(&band_sizes, 1, Language::Mixed, Shape::TaskTree).expect("the plan");
+    let band_plan =
+      HomePlan::new(&band_sizes, 1, Language::Mixed, Shape::TaskTree).expect("the plan");
     let band_archived = band_plan.sessions.iter().filter(|session| session.archived).count();
     assert!(band_archived >= 5, "{band_archived} archived sessions");
   }

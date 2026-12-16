@@ -27,7 +27,8 @@ fn archive_bytes(session_dir: &Path) -> Result<u64> {
     let entry = entry.with_context(|| format!("cannot read an entry of {}", dir.display()))?;
     if is_chat_events_archive(&entry.file_name().to_string_lossy()) {
       let path = entry.path();
-      bytes += fs::metadata(&path).with_context(|| format!("cannot stat {}", path.display()))?.len();
+      bytes +=
+        fs::metadata(&path).with_context(|| format!("cannot stat {}", path.display()))?.len();
     }
   }
   Ok(bytes)
@@ -60,8 +61,11 @@ mod tests {
   /// A manifest of two sessions, `a` with a live log of 1000 bytes and `b` with one of 600, and the top-level total
   /// `event_log_bytes`.
   fn manifest(event_log_bytes: u64) -> Manifest {
-    let session =
-      |id: &str, bytes: u64| ManifestSession { id: id.to_string(), event_log_bytes: bytes, last_message: None };
+    let session = |id: &str, bytes: u64| ManifestSession {
+      id: id.to_string(),
+      event_log_bytes: bytes,
+      last_message: None,
+    };
     Manifest {
       data_version: None,
       seed: 1,
@@ -82,7 +86,8 @@ mod tests {
     let (a, b) = (home.join("a"), home.join("b"));
     let archives = layout::archives_dir(&a);
     fs::create_dir_all(&archives).expect("an archive directory");
-    fs::write(archives.join("chat_events.2026-W44.jsonl"), vec![b'x'; 137]).expect("an archive file");
+    fs::write(archives.join("chat_events.2026-W44.jsonl"), vec![b'x'; 137])
+      .expect("an archive file");
     fs::write(archives.join("notes.txt"), vec![b'x'; 50]).expect("a file that is no archive");
     vec![a, b]
   }

@@ -29,7 +29,9 @@ use anyhow::{Context, Result, bail};
 use charliebot_core::event_types::USER;
 use charliebot_core::text_repr::sha256_hex;
 use charliebot_host_auth::DIR_NAME;
-use charliebot_store::metadata::{ARCHIVE_OFFSET, HAS_UNREAD, SCHEMA_VERSION_FIELD, TASK_PARENT_ID_FIELD};
+use charliebot_store::metadata::{
+  ARCHIVE_OFFSET, HAS_UNREAD, SCHEMA_VERSION_FIELD, TASK_PARENT_ID_FIELD,
+};
 use charliebot_store::{encode_line, layout};
 use chrono::{NaiveDateTime, TimeDelta};
 use serde_json::{Value, json};
@@ -62,7 +64,10 @@ const REQUEST_COMMAND: &str = "journalctl --since '1 hour ago' --no-pager -u moc
 /// request for it is refused before anything is written.
 pub(crate) fn check_home(data_version: DataVersion, shape: Shape) -> Result<()> {
   if data_version.seeds_bubble_and_pending() && shape != Shape::ServeTaskTree {
-    bail!("version {} writes its fixture into the serve-task-tree shape only, not {shape:?}", data_version.as_str());
+    bail!(
+      "version {} writes its fixture into the serve-task-tree shape only, not {shape:?}",
+      data_version.as_str()
+    );
   }
   Ok(())
 }
@@ -105,7 +110,10 @@ pub(crate) fn fixture_moment() -> NaiveDateTime {
 /// Writes the fixture session and its open request into the staged home, and returns the session. Returns `None` when
 /// `data_version` writes no fixture. The id is printed so the build output names it. A version 19 home also writes the
 /// artifact page that the bubble names.
-pub(crate) fn write_session(data_version: DataVersion, staging: &Path) -> Result<Option<FixtureSession>> {
+pub(crate) fn write_session(
+  data_version: DataVersion,
+  staging: &Path,
+) -> Result<Option<FixtureSession>> {
   if !data_version.seeds_bubble_and_pending() {
     return Ok(None);
   }
@@ -117,7 +125,8 @@ pub(crate) fn write_session(data_version: DataVersion, staging: &Path) -> Result
   fs::create_dir_all(layout::data_dir(&session_dir))
     .with_context(|| format!("cannot create {}", session_dir.display()))?;
   let timestamp = session::event_stamp(moment, 0);
-  let row = encode_line(&json!({"type": USER, "content": bubble_text(&id), "timestamp": timestamp}));
+  let row =
+    encode_line(&json!({"type": USER, "content": bubble_text(&id), "timestamp": timestamp}));
   let log = layout::chat_events_path(&session_dir);
   fs::write(&log, row.as_bytes()).with_context(|| format!("cannot write {}", log.display()))?;
   session::write_json(&layout::metadata_path(&session_dir), &metadata(&id, &stamp), b"  ")?;
@@ -223,13 +232,18 @@ mod tests {
     let staging = dir.path().join("home");
     fs::create_dir_all(&staging).unwrap();
 
-    let fixture = write_session(DataVersion::V18, &staging).unwrap().expect("version 18 writes the fixture");
+    let fixture =
+      write_session(DataVersion::V18, &staging).unwrap().expect("version 18 writes the fixture");
 
     let id = uuid::Uuid::parse_str(&fixture.id).unwrap();
     assert_eq!(id.get_version(), Some(uuid::Version::Sha1));
     let again_dir = dir.path().join("again");
-    let again = write_session(DataVersion::V18, &again_dir).unwrap().expect("version 18 writes the fixture");
-    assert_eq!(again.id, fixture.id, "two builds of the same data version give the same fixture id");
+    let again =
+      write_session(DataVersion::V18, &again_dir).unwrap().expect("version 18 writes the fixture");
+    assert_eq!(
+      again.id, fixture.id,
+      "two builds of the same data version give the same fixture id"
+    );
     let session_dir = staging.join(&fixture.id);
     let log = fs::read_to_string(layout::chat_events_path(&session_dir)).unwrap();
     assert_eq!(log.len() as u64, fixture.event_log_bytes);
@@ -237,7 +251,8 @@ mod tests {
     assert_eq!(rows.len(), 1, "the bubble is the session's only chat line");
     assert_eq!(rows[0]["type"], USER);
     assert_eq!(rows[0]["content"], bubble_text(&fixture.id));
-    let metadata: Value = serde_json::from_slice(&fs::read(layout::metadata_path(&session_dir)).unwrap()).unwrap();
+    let metadata: Value =
+      serde_json::from_slice(&fs::read(layout::metadata_path(&session_dir)).unwrap()).unwrap();
     assert_eq!(metadata["id"], fixture.id.as_str());
     assert_eq!(metadata["profile"], "manager");
     assert_eq!(metadata["task"], Value::Null);
@@ -258,7 +273,8 @@ mod tests {
     let staging = dir.path().join("home");
     fs::create_dir_all(&staging).unwrap();
 
-    let fixture = write_session(DataVersion::V18, &staging).unwrap().expect("version 18 writes the fixture");
+    let fixture =
+      write_session(DataVersion::V18, &staging).unwrap().expect("version 18 writes the fixture");
 
     let session_dir = staging.join(&fixture.id);
     for path in [layout::chat_events_path(&session_dir), layout::metadata_path(&session_dir)] {
@@ -293,12 +309,20 @@ mod tests {
     fs::create_dir_all(&v18).unwrap();
     fs::create_dir_all(&v19).unwrap();
 
-    let before = write_session(DataVersion::V18, &v18).unwrap().expect("version 18 writes the fixture");
-    let after = write_session(DataVersion::V19, &v19).unwrap().expect("version 19 writes the fixture");
+    let before =
+      write_session(DataVersion::V18, &v18).unwrap().expect("version 18 writes the fixture");
+    let after =
+      write_session(DataVersion::V19, &v19).unwrap().expect("version 19 writes the fixture");
 
     assert_eq!(after.id, before.id, "version 19 keeps the version 18 session id");
-    assert!(!v18.join(&before.id).join(ARTIFACTS_DIR).exists(), "version 18 writes no artifact page");
-    assert!(bubble_text(&after.id).contains(&artifact_path(&after.id)), "the bubble names the page's path");
+    assert!(
+      !v18.join(&before.id).join(ARTIFACTS_DIR).exists(),
+      "version 18 writes no artifact page"
+    );
+    assert!(
+      bubble_text(&after.id).contains(&artifact_path(&after.id)),
+      "the bubble names the page's path"
+    );
     let html = fs::read_to_string(v19.join(artifact_path(&after.id))).unwrap();
     assert!(html.contains("<title>CharlieBot Debug Template</title>"), "the page is a debug page");
   }

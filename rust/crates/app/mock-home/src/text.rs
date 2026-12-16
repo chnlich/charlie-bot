@@ -1,7 +1,9 @@
 //! The synthetic prose, markdown, code and tool traffic that events draw from. Every sentence is written for this crate.
 //! A run composes the block and output-line pools once, so an event costs one random choice per block.
 
-use charliebot_core::event_types::{EDIT_TOOL, GLOB_TOOL, GREP_TOOL, READ_TOOL, SHELL_TOOL, TOOL_INPUT_FILE_PATH};
+use charliebot_core::event_types::{
+  EDIT_TOOL, GLOB_TOOL, GREP_TOOL, READ_TOOL, SHELL_TOOL, TOOL_INPUT_FILE_PATH,
+};
 use serde_json::{Value, json};
 
 use crate::Language;
@@ -188,13 +190,22 @@ const CODE_SNIPPETS: &[(&str, &str)] = &[
     "python",
     "def merge_rows(rows):\n    seen = set()\n    return [r for r in rows if not (r[\"id\"] in seen or seen.add(r[\"id\"]))]",
   ),
-  ("rust", "fn retry_delay(attempt: u32) -> Duration {\n    Duration::from_millis(250u64 << attempt.min(7))\n}"),
+  (
+    "rust",
+    "fn retry_delay(attempt: u32) -> Duration {\n    Duration::from_millis(250u64 << attempt.min(7))\n}",
+  ),
   (
     "typescript",
     "export function pageOf<T>(items: T[], size: number): T[][] {\n  const pages: T[][] = [];\n  for (let i = 0; i < items.length; i += size) pages.push(items.slice(i, i + size));\n  return pages;\n}",
   ),
-  ("bash", "cargo test --workspace --locked\ncargo clippy --workspace --all-targets -- -D warnings"),
-  ("sql", "SELECT id, name FROM sessions WHERE status = 'active' ORDER BY updated_at DESC LIMIT 40;"),
+  (
+    "bash",
+    "cargo test --workspace --locked\ncargo clippy --workspace --all-targets -- -D warnings",
+  ),
+  (
+    "sql",
+    "SELECT id, name FROM sessions WHERE status = 'active' ORDER BY updated_at DESC LIMIT 40;",
+  ),
 ];
 
 const TOOL_NAMES: &[&str] = &[READ_TOOL, SHELL_TOOL, GREP_TOOL, EDIT_TOOL, GLOB_TOOL];
@@ -209,7 +220,8 @@ pub struct SyntheticText {
 impl SyntheticText {
   pub fn new(rng: &mut Rng, language: Language) -> Self {
     let blocks = (0..BLOCK_POOL_SIZE).map(|_| compose_block(rng, language)).collect();
-    let output_lines = (0..OUTPUT_LINE_POOL_SIZE).map(|_| compose_output_line(rng, language)).collect();
+    let output_lines =
+      (0..OUTPUT_LINE_POOL_SIZE).map(|_| compose_output_line(rng, language)).collect();
     Self { language, blocks, output_lines }
   }
 

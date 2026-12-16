@@ -15,12 +15,14 @@ const KEPT_ELEMENTS: [&str; 7] = ["svg", "code", "pre", "h2", "th", "script", "s
 /// The classes whose text keeps its bytes: the numbers, labels and anchors that the checks read, and the requester's
 /// words that the requester check matches against their session.
 const KEPT_CLASSES: [&str; 19] = [
-  "f", "tag", "n", "nb", "sn", "fn", "slot", "status", "k", "src", "b", "ar", "asked", "inf", "check", "dl",
-  "dl-local", "kicker", "kv",
+  "f", "tag", "n", "nb", "sn", "fn", "slot", "status", "k", "src", "b", "ar", "asked", "inf",
+  "check", "dl", "dl-local", "kicker", "kv",
 ];
 /// The elements that have no closing tag.
-const VOID_ELEMENTS: [&str; 14] =
-  ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"];
+const VOID_ELEMENTS: [&str; 14] = [
+  "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
+  "track", "wbr",
+];
 /// The elements whose text is raw: a script or a style runs to its closing tag.
 const RAW_ELEMENTS: [&str; 2] = ["script", "style"];
 /// The paragraphs whose label, up to its colon, keeps its bytes: the checks name them by their class.
@@ -78,14 +80,21 @@ impl<'a> PhraseDeck<'a> {
 
 /// The body with its prose filled. Comments are dropped, as the page never carries them. Each run of sentence prose
 /// takes `prose_scale` times its template length; headings and labels keep their length.
-pub(crate) fn fill_body(body: &str, rng: &mut Rng, language: Language, prose_scale: usize) -> Result<String> {
+pub(crate) fn fill_body(
+  body: &str,
+  rng: &mut Rng,
+  language: Language,
+  prose_scale: usize,
+) -> Result<String> {
   let mut out = String::with_capacity(body.len());
   let mut open: Vec<Open> = Vec::new();
   let mut deck = PhraseDeck::new(rng, language);
   let mut rest = body;
   while !rest.is_empty() {
     if rest.starts_with("<!--") {
-      let Some(end) = rest.find("-->") else { bail!("a genre template's body holds an unclosed comment") };
+      let Some(end) = rest.find("-->") else {
+        bail!("a genre template's body holds an unclosed comment")
+      };
       rest = &rest[end + 3..];
     } else if is_tag_start(rest) {
       let end = tag_end(rest)?;
@@ -102,7 +111,9 @@ pub(crate) fn fill_body(body: &str, rng: &mut Rng, language: Language, prose_sca
           open.push(open_element(name, tag, rest));
           if raw {
             // A raw element's text runs to its closing tag, which the loop reads as the element's close.
-            let Some(stop) = rest.find(&closing) else { bail!("a genre template's body holds an unclosed {closing}") };
+            let Some(stop) = rest.find(&closing) else {
+              bail!("a genre template's body holds an unclosed {closing}")
+            };
             out.push_str(&rest[..stop]);
             rest = &rest[stop..];
           }
@@ -168,7 +179,8 @@ fn class_names(tag: &str) -> Vec<&str> {
 fn open_element(name: String, tag: &str, rest: &str) -> Open {
   let classes = class_names(tag);
   // A heading whose number span is kept keeps its text too: `4.1 Schema` names the section by its number.
-  let numbered_heading = name == "h3" && rest.find("</h3>").is_some_and(|end| rest[..end].contains("class=\"sn"));
+  let numbered_heading =
+    name == "h3" && rest.find("</h3>").is_some_and(|end| rest[..end].contains("class=\"sn"));
   let kept = KEPT_ELEMENTS.contains(&name.as_str())
     || classes.iter().any(|class| KEPT_CLASSES.contains(class))
     || numbered_heading;
@@ -329,7 +341,11 @@ mod tests {
       let pool_size = text::EN_SENTENCES.len() + text::PAGE_EN_SENTENCES.len();
       let drawn: Vec<&str> = (0..pool_size).map(|_| deck.next()).collect();
       let unique: HashSet<&str> = drawn.iter().copied().collect();
-      assert_eq!(unique.len(), pool_size, "{language:?}: repeated a sentence before exhausting the pool");
+      assert_eq!(
+        unique.len(),
+        pool_size,
+        "{language:?}: repeated a sentence before exhausting the pool"
+      );
     }
   }
 }

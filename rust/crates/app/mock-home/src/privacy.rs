@@ -105,7 +105,8 @@ mod tests {
   fn version_19_files_carry_no_value_of_the_generating_host() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
-    generate(&home, SESSIONS, SEED, Shape::ServeTaskTree, Language::Mixed, DataVersion::V19).unwrap();
+    generate(&home, SESSIONS, SEED, Shape::ServeTaskTree, Language::Mixed, DataVersion::V19)
+      .unwrap();
     let mut values = generating_host_values().unwrap();
     values.push(("output path", fs::canonicalize(&home).unwrap().display().to_string()));
     let leaks = leaks_in_home(&home, &values).unwrap();
@@ -119,7 +120,8 @@ mod tests {
   fn version_19_credential_holds_only_synthetic_values() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
-    generate(&home, SESSIONS, SEED, Shape::ServeTaskTree, Language::Mixed, DataVersion::V19).unwrap();
+    generate(&home, SESSIONS, SEED, Shape::ServeTaskTree, Language::Mixed, DataVersion::V19)
+      .unwrap();
     let credential = claude_credential::credential_path();
     let text = fs::read_to_string(home.join(credential)).unwrap();
     let data: Value = serde_json::from_str(&text).unwrap();
@@ -140,7 +142,8 @@ mod tests {
   fn version_18_keeps_naming_its_output_path() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
-    generate(&home, SESSIONS, SEED, Shape::ServeTaskTree, Language::Mixed, DataVersion::V18).unwrap();
+    generate(&home, SESSIONS, SEED, Shape::ServeTaskTree, Language::Mixed, DataVersion::V18)
+      .unwrap();
     let values = vec![("output path", fs::canonicalize(&home).unwrap().display().to_string())];
     assert!(!leaks_in_home(&home, &values).unwrap().is_empty());
   }

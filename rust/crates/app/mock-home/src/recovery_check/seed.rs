@@ -8,20 +8,24 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use charliebot_core::event_types::{
-  self, INPUT_EVENT_IDS, RESULT_REFS, RUN_FINISHED, RUN_ID, RUN_IDS, TASK_CLOSED, TASK_CREATED, TASK_SPEC_REF,
+  self, INPUT_EVENT_IDS, RESULT_REFS, RUN_FINISHED, RUN_ID, RUN_IDS, TASK_CLOSED, TASK_CREATED,
+  TASK_SPEC_REF,
 };
 use charliebot_core::proc_identity::{PID_START_FIELD, try_read_pid_stat};
-use charliebot_store::control_events::{ACTOR_FIELD, REPORT_TO_FIELD, SOURCE_SESSION_ID_FIELD, TASK_SPEC_HASH_FIELD};
+use charliebot_store::control_events::{
+  ACTOR_FIELD, REPORT_TO_FIELD, SOURCE_SESSION_ID_FIELD, TASK_SPEC_HASH_FIELD,
+};
 use charliebot_store::layout;
 use charliebot_store::metadata::{
-  ACCEPTANCE_FIELD, BASE_BRANCH_FIELD, COLD_READ_FIELD, CONTEXT_REFS_FIELD, CREATED_AT_FIELD, EXIT_CODE_FIELD,
-  HAS_UNREAD, KEEP_WORKTREE_FIELD, REPO_PATH_FIELD, SCHEMA_VERSION_FIELD, TASK_PARENT_ID_FIELD, TASK_TYPE_FIELD,
-  TaskProfile, UPDATED_AT_FIELD,
+  ACCEPTANCE_FIELD, BASE_BRANCH_FIELD, COLD_READ_FIELD, CONTEXT_REFS_FIELD, CREATED_AT_FIELD,
+  EXIT_CODE_FIELD, HAS_UNREAD, KEEP_WORKTREE_FIELD, REPO_PATH_FIELD, SCHEMA_VERSION_FIELD,
+  TASK_PARENT_ID_FIELD, TASK_TYPE_FIELD, TaskProfile, UPDATED_AT_FIELD,
 };
 use charliebot_store::run_records::{
-  ENDED_AT_FIELD, OBSERVATION_BASE_BRANCH, OBSERVATION_BRANCH_NAME, OBSERVATION_EVENTS_REF, OBSERVATION_MODEL,
-  OBSERVATION_NATIVE_SESSION_ID, OBSERVATION_PROMPT_SNAPSHOT_REF, OBSERVATION_RAW_LOG_REF, OBSERVATION_REPO_PATH,
-  OBSERVATION_RESULT_REF, OBSERVATION_WORKTREE_PATH, RAW_LOG_NAME, RETRY_OF_RUN_ID_FIELD, REVIEW_OF_RUN_ID_FIELD,
+  ENDED_AT_FIELD, OBSERVATION_BASE_BRANCH, OBSERVATION_BRANCH_NAME, OBSERVATION_EVENTS_REF,
+  OBSERVATION_MODEL, OBSERVATION_NATIVE_SESSION_ID, OBSERVATION_PROMPT_SNAPSHOT_REF,
+  OBSERVATION_RAW_LOG_REF, OBSERVATION_REPO_PATH, OBSERVATION_RESULT_REF,
+  OBSERVATION_WORKTREE_PATH, RAW_LOG_NAME, RETRY_OF_RUN_ID_FIELD, REVIEW_OF_RUN_ID_FIELD,
   RUN_METADATA_NAME, RunKind, STARTED_AT_FIELD,
 };
 use chrono::Utc;
@@ -170,7 +174,14 @@ fn session_meta(session_id: &str, case: &Case, index: usize) -> Value {
   })
 }
 
-fn control(label: &str, kind: &str, session_id: &str, at: &str, actor: &str, fields: Value) -> Value {
+fn control(
+  label: &str,
+  kind: &str,
+  session_id: &str,
+  at: &str,
+  actor: &str,
+  fields: Value,
+) -> Value {
   let mut event = Map::new();
   event.insert("id".into(), json!(uid(label)));
   event.insert("type".into(), json!(kind));
@@ -245,7 +256,10 @@ pub fn seed(sessions: &Path, live_runs: &Path) -> Result<()> {
     if session_dir.exists() {
       bail!("{} exists; the seed already holds the check sessions", session_dir.display());
     }
-    session::write_json_with_newline(&layout::metadata_path(&session_dir), &session_meta(&session_id, case, index))?;
+    session::write_json_with_newline(
+      &layout::metadata_path(&session_dir),
+      &session_meta(&session_id, case, index),
+    )?;
     let actor = if case.profile == TaskProfile::Manager { "user" } else { "agent" };
     let mut events = vec![control(
       &format!("{label}/created"),
@@ -288,8 +302,14 @@ pub fn seed(sessions: &Path, live_runs: &Path) -> Result<()> {
           started_at: stamp(index, 2),
           ended_at: Some(stamp(index, 3)),
         });
-        session::write_json_with_newline(&runs_dir.join(&first_run).join(RUN_METADATA_NAME), &record)?;
-        write_lines(&runs_dir.join(&first_run).join(RAW_LOG_NAME), &raw_log(&format!("{label}/turn-1"), true))?;
+        session::write_json_with_newline(
+          &runs_dir.join(&first_run).join(RUN_METADATA_NAME),
+          &record,
+        )?;
+        write_lines(
+          &runs_dir.join(&first_run).join(RAW_LOG_NAME),
+          &raw_log(&format!("{label}/turn-1"), true),
+        )?;
         (uid(&format!("{label}/turn-2")), RunKind::ManagerTurn)
       }
       TaskProfile::Worker => (uid(&format!("{label}/work")), RunKind::Work),
@@ -354,8 +374,13 @@ fn live_runs(text: &str) -> Result<Vec<LiveRun<'_>>> {
     .lines()
     .map(|line| {
       let fields: Vec<&str> = line.split(' ').collect();
-      let [session_id, run_id, label] = fields[..] else { bail!("a live run is `<session> <run> <label>`: {line}") };
-      let case = CASES.iter().find(|case| case.label == label).with_context(|| format!("no check case {label}"))?;
+      let [session_id, run_id, label] = fields[..] else {
+        bail!("a live run is `<session> <run> <label>`: {line}")
+      };
+      let case = CASES
+        .iter()
+        .find(|case| case.label == label)
+        .with_context(|| format!("no check case {label}"))?;
       Ok(LiveRun { session_id, run_id, case })
     })
     .collect()
@@ -368,10 +393,13 @@ fn record_path(sessions: &Path, session_id: &str, run_id: &str) -> PathBuf {
 /// Writes the process `pid` into the live run's record in `sessions`: its pid, its start time from `/proc` and a fresh
 /// `started_at`, so the startup walk finds the run alive.
 pub fn attach_live_run(sessions: &Path, session_id: &str, run_id: &str, pid: u32) -> Result<()> {
-  let process = try_read_pid_stat(pid).with_context(|| format!("cannot read the stat of process {pid}"))?;
+  let process =
+    try_read_pid_stat(pid).with_context(|| format!("cannot read the stat of process {pid}"))?;
   let path = record_path(sessions, session_id, run_id);
-  let text = fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
-  let mut record: Value = serde_json::from_str(&text).with_context(|| format!("{} is not JSON", path.display()))?;
+  let text =
+    fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
+  let mut record: Value =
+    serde_json::from_str(&text).with_context(|| format!("{} is not JSON", path.display()))?;
   record["pid"] = json!(pid);
   record[PID_START_FIELD] = json!(process.pid_start);
   record[STARTED_AT_FIELD] = json!(Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string());
@@ -381,15 +409,16 @@ pub fn attach_live_run(sessions: &Path, session_id: &str, run_id: &str, pid: u32
 /// The live runs in `live_runs` whose task is open and whose record in `sessions` has no `ended_at` yet. A closed
 /// task's live run gets a stop request and no follow, so only an open task's run ends after its process does.
 pub fn unended_live_runs(sessions: &Path, live_runs_path: &Path) -> Result<usize> {
-  let text = fs::read_to_string(live_runs_path).with_context(|| format!("cannot read {}", live_runs_path.display()))?;
+  let text = fs::read_to_string(live_runs_path)
+    .with_context(|| format!("cannot read {}", live_runs_path.display()))?;
   let mut unended = 0;
   for run in live_runs(&text)? {
     if run.case.closed {
       continue;
     }
     let path = record_path(sessions, run.session_id, run.run_id);
-    let record: Value =
-      serde_json::from_str(&fs::read_to_string(&path)?).with_context(|| format!("{} is not JSON", path.display()))?;
+    let record: Value = serde_json::from_str(&fs::read_to_string(&path)?)
+      .with_context(|| format!("{} is not JSON", path.display()))?;
     if record[ENDED_AT_FIELD].is_null() {
       unended += 1;
     }

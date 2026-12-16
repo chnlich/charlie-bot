@@ -14,33 +14,41 @@ use anyhow::{Context, Result};
 use charliebot_core::config::SESSIONS_DIR_NAME;
 use charliebot_core::event_types::{SERVER_READY_EVENT, STARTUP_SEGMENT_EVENT};
 use charliebot_core::home::{
-  BOOT_RECOVERY_FILE_NAME, BOOT_SKIP_PROOF_FILE_NAME, BOOT_TRIGGER_INDEX_FILE_NAME, STATE_DIR_NAME, state_rel_path,
+  BOOT_RECOVERY_FILE_NAME, BOOT_SKIP_PROOF_FILE_NAME, BOOT_TRIGGER_INDEX_FILE_NAME, STATE_DIR_NAME,
+  state_rel_path,
 };
 use charliebot_store::layout;
 use regex::{Captures, NoExpand, Regex};
 use serde_json::Value;
 use walkdir::WalkDir;
 
-static UUID: LazyLock<Regex> =
-  LazyLock::new(|| Regex::new(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}").expect("uuid regex"));
+static UUID: LazyLock<Regex> = LazyLock::new(|| {
+  Regex::new(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}").expect("uuid regex")
+});
 static TIMESTAMP: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?|\d{8}T\d{6}Z")
-    .expect("timestamp regex")
+  Regex::new(
+    r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?|\d{8}T\d{6}Z",
+  )
+  .expect("timestamp regex")
 });
 /// A duration inside a debug-printed map, as `master_cc_finished` prints its finish extras.
 static EMBEDDED_MS: LazyLock<Regex> =
   LazyLock::new(|| Regex::new(r#""(\w+_ms)": Number\(\d+\)"#).expect("embedded duration regex"));
 static VOLATILE_KEY: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(r"^(pid|pid_start|.*_ms|.*_ns|.*_bytes|.*_seconds|duration.*|elapsed.*|port|url|rss.*)$")
-    .expect("volatile key regex")
+  Regex::new(
+    r"^(pid|pid_start|.*_ms|.*_ns|.*_bytes|.*_seconds|duration.*|elapsed.*|port|url|rss.*)$",
+  )
+  .expect("volatile key regex")
 });
 /// A server log line: time, level, source location, event name and fields.
 static LINE: LazyLock<Regex> =
   LazyLock::new(|| Regex::new(r"^\S+ \S+ \[(\w+)\s*\] \S+\s+(\S+)(.*)$").expect("log line regex"));
-static FIELD: LazyLock<Regex> =
-  LazyLock::new(|| Regex::new(r#"(\w+)=('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|\S+)"#).expect("log field regex"));
+static FIELD: LazyLock<Regex> = LazyLock::new(|| {
+  Regex::new(r#"(\w+)=('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|\S+)"#).expect("log field regex")
+});
 /// Lines that carry only timing, or that each build words differently by design.
-const DROP_EVENTS: [&str; 3] = [STARTUP_SEGMENT_EVENT, "task_tree_recovery_phases", SERVER_READY_EVENT];
+const DROP_EVENTS: [&str; 3] =
+  [STARTUP_SEGMENT_EVENT, "task_tree_recovery_phases", SERVER_READY_EVENT];
 /// The startup-only files that are line-oriented rather than one JSON document: the boot's skip proof (a header line,
 /// then one row per skipped node; `charliebot_store::boot_proof` owns its form), the boot's trigger index (a header
 /// line, then one row per trigger file a boot proved not pending; `charliebot_triggers::trigger_index` owns its form)
@@ -106,7 +114,9 @@ impl<'a> Names<'a> {
     }
     match value {
       Value::String(text) => Value::String(self.text(text)),
-      Value::Array(items) => Value::Array(items.iter().map(|item| self.value(item, None)).collect()),
+      Value::Array(items) => {
+        Value::Array(items.iter().map(|item| self.value(item, None)).collect())
+      }
       Value::Object(map) => {
         let mut entries: Vec<(String, Value)> =
           map.iter().map(|(name, item)| (self.text(name), self.value(item, Some(name)))).collect();
@@ -148,15 +158,23 @@ fn seed_path(seed: &Path, rel: &str) -> Option<PathBuf> {
   match rel.split_once('/') {
     Some((SESSIONS_DIR_NAME, rest)) => Some(seed.join(rest)),
     _ if rel == state_rel_path(BOOT_RECOVERY_FILE_NAME) => Some(seed.join(BOOT_RECOVERY_FILE_NAME)),
-    _ if rel == state_rel_path(BOOT_SKIP_PROOF_FILE_NAME) => Some(seed.join(BOOT_SKIP_PROOF_FILE_NAME)),
-    _ if rel == state_rel_path(BOOT_TRIGGER_INDEX_FILE_NAME) => Some(seed.join(BOOT_TRIGGER_INDEX_FILE_NAME)),
+    _ if rel == state_rel_path(BOOT_SKIP_PROOF_FILE_NAME) => {
+      Some(seed.join(BOOT_SKIP_PROOF_FILE_NAME))
+    }
+    _ if rel == state_rel_path(BOOT_TRIGGER_INDEX_FILE_NAME) => {
+      Some(seed.join(BOOT_TRIGGER_INDEX_FILE_NAME))
+    }
     _ => None,
   }
 }
 
 /// The ids a trial file may name without being fresh: every seed session's id, and every uuid in the seed's copy of
 /// the file's session.
-fn session_known(seed: &Path, session_id: &str, session_ids: &HashSet<String>) -> Result<HashSet<String>> {
+fn session_known(
+  seed: &Path,
+  session_id: &str,
+  session_ids: &HashSet<String>,
+) -> Result<HashSet<String>> {
   let mut known = session_ids.clone();
   let session_dir = seed.join(session_id);
   if !session_dir.exists() {
@@ -167,7 +185,8 @@ fn session_known(seed: &Path, session_id: &str, session_ids: &HashSet<String>) -
     let path_text = entry.path().display().to_string();
     known.extend(UUID.find_iter(&path_text).map(|found| found.as_str().to_string()));
     if entry.file_type().is_file() {
-      let data = fs::read(entry.path()).with_context(|| format!("cannot read {}", entry.path().display()))?;
+      let data = fs::read(entry.path())
+        .with_context(|| format!("cannot read {}", entry.path().display()))?;
       let text = String::from_utf8_lossy(&data);
       known.extend(UUID.find_iter(&text).map(|found| found.as_str().to_string()));
     }
@@ -184,7 +203,8 @@ fn dir_names(dir: &Path) -> Result<HashSet<String>> {
 
 /// The digest of every file under `home`'s `sessions` and `state` that the trial server wrote after `stamp`.
 pub fn files(seed: &Path, home: &Path, stamp: &Path, lab: &Path) -> Result<String> {
-  let since = fs::metadata(stamp).with_context(|| format!("cannot stat {}", stamp.display()))?.modified()?;
+  let since =
+    fs::metadata(stamp).with_context(|| format!("cannot stat {}", stamp.display()))?.modified()?;
   let session_ids = dir_names(seed)?;
   let paths = lab_paths(lab);
   let mut changed = Vec::new();
@@ -192,7 +212,14 @@ pub fn files(seed: &Path, home: &Path, stamp: &Path, lab: &Path) -> Result<Strin
     for entry in WalkDir::new(home.join(top)) {
       let entry = entry?;
       if !entry.file_type().is_dir() && entry.path().symlink_metadata()?.modified()? > since {
-        changed.push(entry.path().strip_prefix(home).expect("a walked path lies under the home").display().to_string());
+        changed.push(
+          entry
+            .path()
+            .strip_prefix(home)
+            .expect("a walked path lies under the home")
+            .display()
+            .to_string(),
+        );
       }
     }
   }
@@ -203,7 +230,8 @@ pub fn files(seed: &Path, home: &Path, stamp: &Path, lab: &Path) -> Result<Strin
     let known = match rel.split('/').collect::<Vec<_>>()[..] {
       [SESSIONS_DIR_NAME, session_id, ..] => {
         if !known_by_session.contains_key(session_id) {
-          known_by_session.insert(session_id.to_string(), session_known(seed, session_id, &session_ids)?);
+          known_by_session
+            .insert(session_id.to_string(), session_known(seed, session_id, &session_ids)?);
         }
         &known_by_session[session_id]
       }
@@ -212,7 +240,9 @@ pub fn files(seed: &Path, home: &Path, stamp: &Path, lab: &Path) -> Result<Strin
     let mut names = Names::new(known, true, &paths);
     let shown = names.text(&rel);
     let seed_data = match seed_path(seed, &rel) {
-      Some(path) if path.exists() => Some(fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?),
+      Some(path) if path.exists() => {
+        Some(fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?)
+      }
       _ => None,
     };
     // A line-oriented startup file cannot be read by the JSON arms below. One build writes it where the other writes
@@ -228,8 +258,10 @@ pub fn files(seed: &Path, home: &Path, stamp: &Path, lab: &Path) -> Result<Strin
         (format!("== {shown} append"), body_lines(&rel, &data[seed_data.len()..], &mut names)?)
       }
       Some(seed_data) if rel.ends_with(".json") => {
-        let before: Value = serde_json::from_slice(&seed_data).with_context(|| format!("seed {rel} is not JSON"))?;
-        let after: Value = serde_json::from_slice(&data).with_context(|| format!("{rel} is not JSON"))?;
+        let before: Value =
+          serde_json::from_slice(&seed_data).with_context(|| format!("seed {rel} is not JSON"))?;
+        let after: Value =
+          serde_json::from_slice(&data).with_context(|| format!("{rel} is not JSON"))?;
         let lines = match (&before, &after) {
           (Value::Object(before), Value::Object(after)) => {
             let absent = Value::String("<absent>".to_string());
@@ -237,9 +269,14 @@ pub fn files(seed: &Path, home: &Path, stamp: &Path, lab: &Path) -> Result<Strin
             keys
               .into_iter()
               .filter_map(|key| {
-                let (old, new) = (before.get(key).unwrap_or(&absent), after.get(key).unwrap_or(&absent));
+                let (old, new) =
+                  (before.get(key).unwrap_or(&absent), after.get(key).unwrap_or(&absent));
                 (old != new).then(|| {
-                  format!("{key}: {} -> {}", dump(&names.value(old, Some(key))), dump(&names.value(new, Some(key))))
+                  format!(
+                    "{key}: {} -> {}",
+                    dump(&names.value(old, Some(key))),
+                    dump(&names.value(new, Some(key)))
+                  )
                 })
               })
               .collect()
@@ -323,8 +360,13 @@ mod tests {
     let run = "22222222-2222-4222-8222-222222222222";
     fs::create_dir_all(seed.join(session).join("data").join("runs").join(run)).expect("seed dirs");
     let log_line = format!(r#"{{"id":"{run}","type":"user","timestamp":"2026-11-01T10:00:00Z"}}"#);
-    fs::write(seed.join(session).join("data").join("chat_events.jsonl"), format!("{log_line}\n")).expect("seed log");
-    fs::write(seed.join(session).join("metadata.json"), r#"{"status":"active","pid":7,"name":"n"}"#).expect("meta");
+    fs::write(seed.join(session).join("data").join("chat_events.jsonl"), format!("{log_line}\n"))
+      .expect("seed log");
+    fs::write(
+      seed.join(session).join("metadata.json"),
+      r#"{"status":"active","pid":7,"name":"n"}"#,
+    )
+    .expect("meta");
     let stamp = lab.path().join("stamp");
     std::fs::File::create(&stamp)
       .expect("stamp")
@@ -336,17 +378,25 @@ mod tests {
       let data = home.join(SESSIONS_DIR_NAME).join(session).join("data");
       fs::create_dir_all(&data).expect("home dirs");
       fs::create_dir_all(home.join(STATE_DIR_NAME)).expect("state dir");
-      let appended = format!(r#"{{"id":"{fresh}","type":"run_finished","run_id":"{run}","elapsed_ms":{pid}}}"#);
-      fs::write(data.join("chat_events.jsonl"), format!("{log_line}\n{appended}\n")).expect("trial log");
-      let meta =
-        format!(r#"{{"status":"paused","pid":{pid},"name":"n","updated_at":"2026-11-03T0{}:00:00Z"}}"#, pid % 10);
-      fs::write(home.join(SESSIONS_DIR_NAME).join(session).join("metadata.json"), meta).expect("trial meta");
+      let appended =
+        format!(r#"{{"id":"{fresh}","type":"run_finished","run_id":"{run}","elapsed_ms":{pid}}}"#);
+      fs::write(data.join("chat_events.jsonl"), format!("{log_line}\n{appended}\n"))
+        .expect("trial log");
+      let meta = format!(
+        r#"{{"status":"paused","pid":{pid},"name":"n","updated_at":"2026-11-03T0{}:00:00Z"}}"#,
+        pid % 10
+      );
+      fs::write(home.join(SESSIONS_DIR_NAME).join(session).join("metadata.json"), meta)
+        .expect("trial meta");
       files(&seed, &home, &stamp, lab.path()).expect("files digest")
     };
     let first = digest_of("33333333-3333-4333-8333-333333333333", 101);
     let second = digest_of("44444444-4444-4444-8444-444444444444", 202);
     assert_eq!(first, second);
-    assert!(first.contains(&format!("== sessions/{session}/data/chat_events.jsonl append\n")), "{first}");
+    assert!(
+      first.contains(&format!("== sessions/{session}/data/chat_events.jsonl append\n")),
+      "{first}"
+    );
     assert!(first.contains(&format!(r#""id":"<new0>","run_id":"{run}""#)), "{first}");
     assert!(first.contains(r#"status: "active" -> "paused""#), "{first}");
     assert!(first.contains(r#"updated_at: "<absent>" -> "<ts>""#), "{first}");
@@ -376,7 +426,9 @@ mod tests {
     let counted = items(&log, &seed, lab.path()).expect("items digest");
     assert_eq!(
       counted,
-      format!("     1 warn run_followed session_id={session} run_id=<new> path=<tree>/a reason='a b'\n")
+      format!(
+        "     1 warn run_followed session_id={session} run_id=<new> path=<tree>/a reason='a b'\n"
+      )
     );
   }
 }

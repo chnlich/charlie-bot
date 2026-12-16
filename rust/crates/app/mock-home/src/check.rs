@@ -60,7 +60,8 @@ pub fn check(output: &Path, base_url: &str) -> Result<CheckOutcome> {
   let base = base_url.trim_end_matches('/');
   let checked = checked_sessions(&manifest);
   let match_sets = search_match_set_ids(output, &manifest)?;
-  let runtime = Builder::new_current_thread().enable_all().build().context("cannot start the HTTP runtime")?;
+  let runtime =
+    Builder::new_current_thread().enable_all().build().context("cannot start the HTTP runtime")?;
   let session_dirs = session_dir_paths(output)?;
   let counted_dirs = session_dirs.len() - match_sets.len();
   let mut failures = session_count_field_mismatches(&manifest, counted_dirs);
@@ -90,12 +91,16 @@ pub fn check(output: &Path, base_url: &str) -> Result<CheckOutcome> {
 /// the count of the list must match the manifest's session list, which a version 18 home extends past its planned
 /// count. `listed_ids` holds no archived match set: `read_back` takes those out first.
 fn session_count_mismatches(manifest: &Manifest, listed_ids: &[String]) -> Vec<String> {
-  let manifest_ids: HashSet<&str> = manifest.sessions.iter().map(|session| session.id.as_str()).collect();
+  let manifest_ids: HashSet<&str> =
+    manifest.sessions.iter().map(|session| session.id.as_str()).collect();
   let listed: HashSet<&str> = listed_ids.iter().map(String::as_str).collect();
   let mut failures = Vec::new();
   for session in &manifest.sessions {
     if !listed.contains(session.id.as_str()) {
-      failures.push(format!("session {}: in the manifest, but the server lists no such session", session.id));
+      failures.push(format!(
+        "session {}: in the manifest, but the server lists no such session",
+        session.id
+      ));
     }
   }
   for id in listed_ids {
@@ -104,7 +109,11 @@ fn session_count_mismatches(manifest: &Manifest, listed_ids: &[String]) -> Vec<S
     }
   }
   if listed_ids.len() != manifest.sessions.len() {
-    failures.push(format!("session count: manifest {}, server {}", manifest.sessions.len(), listed_ids.len()));
+    failures.push(format!(
+      "session count: manifest {}, server {}",
+      manifest.sessions.len(),
+      listed_ids.len()
+    ));
   }
   failures
 }
@@ -116,7 +125,10 @@ fn session_count_field_mismatches(manifest: &Manifest, home_sessions: usize) -> 
   if manifest.session_count == home_sessions {
     return Vec::new();
   }
-  vec![format!("session count: manifest {}, home {home_sessions} session directories", manifest.session_count)]
+  vec![format!(
+    "session count: manifest {}, home {home_sessions} session directories",
+    manifest.session_count
+  )]
 }
 
 /// The session directories of `home`, the search shape's match sets included. A session directory is one that holds a
@@ -144,14 +156,16 @@ fn search_match_set_ids(home: &Path, manifest: &Manifest) -> Result<HashSet<Stri
   }
   let listed: HashSet<&str> = manifest.sessions.iter().map(|session| session.id.as_str()).collect();
   for path in session_dir_paths(home)? {
-    let id = path.file_name().expect("a session directory has a name").to_string_lossy().into_owned();
+    let id =
+      path.file_name().expect("a session directory has a name").to_string_lossy().into_owned();
     if listed.contains(id.as_str()) {
       continue;
     }
     let metadata_path = layout::metadata_path(&path);
-    let metadata =
-      read_metadata_value(&metadata_path).with_context(|| format!("cannot read {}", metadata_path.display()))?;
-    if metadata["status"] == "archived" && metadata["name"].as_str().is_some_and(is_match_set_name) {
+    let metadata = read_metadata_value(&metadata_path)
+      .with_context(|| format!("cannot read {}", metadata_path.display()))?;
+    if metadata["status"] == "archived" && metadata["name"].as_str().is_some_and(is_match_set_name)
+    {
       ids.insert(id);
     }
   }
@@ -162,7 +176,9 @@ fn search_match_set_ids(home: &Path, manifest: &Manifest) -> Result<HashSet<Stri
 /// three-digit index, as in `sidebar match 000`.
 fn is_match_set_name(name: &str) -> bool {
   match name.split(' ').collect::<Vec<_>>()[..] {
-    [query, "match", index] => !query.is_empty() && index.len() == 3 && index.bytes().all(|byte| byte.is_ascii_digit()),
+    [query, "match", index] => {
+      !query.is_empty() && index.len() == 3 && index.bytes().all(|byte| byte.is_ascii_digit())
+    }
     _ => false,
   }
 }
@@ -187,14 +203,21 @@ fn checked_sessions(manifest: &Manifest) -> Vec<&ManifestSession> {
 /// The content of the newest user or assistant message in a served page. Control events, such as a closed task's close
 /// event, and separators come after such a message or between them, and are skipped.
 fn newest_chat_message(messages: &Value) -> Option<&str> {
-  let chat =
-    messages.as_array()?.iter().rev().find(|message| matches!(message["role"].as_str(), Some("user" | "assistant")))?;
+  let chat = messages
+    .as_array()?
+    .iter()
+    .rev()
+    .find(|message| matches!(message["role"].as_str(), Some("user" | "assistant")))?;
   chat["content"].as_str()
 }
 
 /// The ids of every session the server lists, read through the task-tree route: the root sessions, then each parent's
 /// children. The sidebar list shows only some roots, so it cannot count a task-tree home.
-async fn listed_session_ids(client: &Client, base: &str, headers: &HeaderMap) -> Result<Vec<String>> {
+async fn listed_session_ids(
+  client: &Client,
+  base: &str,
+  headers: &HeaderMap,
+) -> Result<Vec<String>> {
   let mut ids = Vec::new();
   let mut parents: Vec<Option<String>> = vec![None];
   while let Some(parent) = parents.pop() {
@@ -248,18 +271,26 @@ async fn read_back(
 ) -> Result<Vec<String>> {
   ensure_crypto_provider();
   // A client per call: the check reads a handful of routes, so no connection pool is worth keeping.
-  let client = Client::builder().no_proxy().timeout(HTTP_TIMEOUT).build().context("cannot build the HTTP client")?;
+  let client = Client::builder()
+    .no_proxy()
+    .timeout(HTTP_TIMEOUT)
+    .build()
+    .context("cannot build the HTTP client")?;
   let mut failures = Vec::new();
 
   let (listed_match_sets, listed_ids): (Vec<String>, Vec<String>) =
-    listed_session_ids(&client, base, headers).await?.into_iter().partition(|id| match_sets.contains(id));
+    listed_session_ids(&client, base, headers)
+      .await?
+      .into_iter()
+      .partition(|id| match_sets.contains(id));
   let tasks = get_json(&client, &format!("{base}{TASKS_PATH}"), headers).await?;
   let listed_tasks = tasks.as_array().context("the scheduled task list is not a JSON array")?;
   failures.extend(session_count_mismatches(manifest, &listed_ids));
   failures.extend(match_set_count_mismatches(match_sets.len(), listed_match_sets.len()));
 
   for session in checked {
-    let expected = session.last_message.as_deref().expect("a checked session holds its newest message");
+    let expected =
+      session.last_message.as_deref().expect("a checked session holds its newest message");
     let events_path = route::fill(session_routes::SESSION_EVENTS_PATH, &[session.id.as_str()]);
     let url = format!("{base}{events_path}?before={NEWEST_PAGE_BEFORE}");
     let page = match get_json(&client, &url, headers).await {
@@ -283,12 +314,17 @@ async fn read_back(
     match row {
       None => failures.push(format!("scheduled task {}: the server lists no such task", task.name)),
       Some(row) if row["broken"] == true => {
-        failures.push(format!("scheduled task {}: the server reads it as broken: {}", task.name, row["error"]));
+        failures.push(format!(
+          "scheduled task {}: the server reads it as broken: {}",
+          task.name, row["error"]
+        ));
       }
-      Some(row) if row["session_id"].as_str() != Some(task.session_id.as_str()) => failures.push(format!(
-        "scheduled task {}: manifest session {}, server session {}",
-        task.name, task.session_id, row["session_id"]
-      )),
+      Some(row) if row["session_id"].as_str() != Some(task.session_id.as_str()) => {
+        failures.push(format!(
+          "scheduled task {}: manifest session {}, server session {}",
+          task.name, task.session_id, row["session_id"]
+        ))
+      }
       Some(_) => {}
     }
   }
@@ -321,7 +357,8 @@ fn auth_headers() -> Result<HeaderMap> {
   let Some((name, token)) = value.split_once(':') else {
     bail!("{AUTH_HEADER_VAR} must read `Name: value`");
   };
-  headers.insert(HeaderName::from_bytes(name.trim().as_bytes())?, HeaderValue::from_str(token.trim())?);
+  headers
+    .insert(HeaderName::from_bytes(name.trim().as_bytes())?, HeaderValue::from_str(token.trim())?);
   Ok(headers)
 }
 
@@ -341,7 +378,8 @@ mod tests {
 
   /// A manifest of two sessions, `a` and `b`, that binds the fixture task `fixture` to `a`.
   fn manifest() -> Manifest {
-    let session = |id: &str| ManifestSession { id: id.to_string(), event_log_bytes: 1, last_message: None };
+    let session =
+      |id: &str| ManifestSession { id: id.to_string(), event_log_bytes: 1, last_message: None };
     Manifest {
       data_version: None,
       seed: 1,
@@ -350,7 +388,10 @@ mod tests {
       sessions: vec![session("a"), session("b")],
       shape: Default::default(),
       language: Default::default(),
-      cron_tasks: vec![ManifestCronTask { name: "fixture".to_string(), session_id: "a".to_string() }],
+      cron_tasks: vec![ManifestCronTask {
+        name: "fixture".to_string(),
+        session_id: "a".to_string(),
+      }],
       declared_files: Vec::new(),
       total_bytes: None,
     }
@@ -412,7 +453,10 @@ mod tests {
 
   #[test]
   fn a_page_with_no_chat_message_has_no_newest_message() {
-    assert_eq!(newest_chat_message(&json!([{"role": "system", "content": "Task archived: done"}])), None);
+    assert_eq!(
+      newest_chat_message(&json!([{"role": "system", "content": "Task archived: done"}])),
+      None
+    );
     assert_eq!(newest_chat_message(&json!([])), None);
   }
 
@@ -424,10 +468,15 @@ mod tests {
       last_message: message.map(str::to_string),
     };
     let manifest = Manifest {
-      sessions: vec![session("worker", 900, None), session("a", 10, Some("x")), session("b", 5, Some("y"))],
+      sessions: vec![
+        session("worker", 900, None),
+        session("a", 10, Some("x")),
+        session("b", 5, Some("y")),
+      ],
       ..manifest()
     };
-    let checked: Vec<&str> = checked_sessions(&manifest).iter().map(|session| session.id.as_str()).collect();
+    let checked: Vec<&str> =
+      checked_sessions(&manifest).iter().map(|session| session.id.as_str()).collect();
     assert_eq!(checked[0], "a", "{checked:?}");
     assert!(!checked.contains(&"worker"), "{checked:?}");
   }
@@ -466,8 +515,17 @@ mod tests {
     fs::create_dir(&home).expect("the home directory");
     // The 12-session minimum plans one 144 MB log. At 1/1000 its largest log is 144 KB; the shape and the imported
     // chat are the same.
-    task_tree::write_home(&home, &home, 12, 1, Language::Mixed, Shape::TaskTree, crate::DATA_VERSION, 1.0 / 1000.0)
-      .expect("the task-tree home");
+    task_tree::write_home(
+      &home,
+      &home,
+      12,
+      1,
+      Language::Mixed,
+      Shape::TaskTree,
+      crate::DATA_VERSION,
+      1.0 / 1000.0,
+    )
+    .expect("the task-tree home");
     let manifest = Manifest::read(&home).expect("the manifest");
     let unlisted = fs::read_dir(&home)
       .expect("the home")
@@ -475,8 +533,14 @@ mod tests {
       .filter(|path| path.is_dir() && layout::metadata_path(path).is_file())
       .filter(|path| !manifest.sessions.iter().any(|session| path.ends_with(&session.id)))
       .count();
-    assert_eq!(unlisted, 1, "the imported chat is the one session directory that the manifest does not list");
-    let failures = session_count_field_mismatches(&manifest, session_dir_paths(&home).expect("the home count").len());
+    assert_eq!(
+      unlisted, 1,
+      "the imported chat is the one session directory that the manifest does not list"
+    );
+    let failures = session_count_field_mismatches(
+      &manifest,
+      session_dir_paths(&home).expect("the home count").len(),
+    );
     assert!(failures.is_empty(), "{failures:?}");
   }
 
@@ -488,8 +552,17 @@ mod tests {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let home = dir.path().join("home");
     fs::create_dir(&home).expect("the home directory");
-    task_tree::write_home(&home, &home, 2000, 1, Language::Mixed, Shape::TaskTree, crate::DATA_VERSION, 1.0 / 1000.0)
-      .expect("the task-tree home");
+    task_tree::write_home(
+      &home,
+      &home,
+      2000,
+      1,
+      Language::Mixed,
+      Shape::TaskTree,
+      crate::DATA_VERSION,
+      1.0 / 1000.0,
+    )
+    .expect("the task-tree home");
     let manifest = Manifest::read(&home).expect("the manifest");
     let session_dirs = session_dir_paths(&home).expect("the home count");
     let archived = session_dirs.iter().filter(|dir| layout::archives_dir(dir).is_dir()).count();
@@ -556,7 +629,8 @@ mod tests {
       let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
       let routes = Arc::new(routes);
       std::thread::spawn(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+        let runtime =
+          tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
         runtime.block_on(async move {
           let listener = tokio::net::TcpListener::from_std(listener).expect("a tokio listener");
           let app = Router::new().fallback(move |uri: Uri| {
@@ -567,7 +641,10 @@ mod tests {
           let stopping = async move {
             let _ = stopped.await;
           };
-          axum::serve(listener, app).with_graceful_shutdown(stopping).await.expect("the fake server");
+          axum::serve(listener, app)
+            .with_graceful_shutdown(stopping)
+            .await
+            .expect("the fake server");
         });
       });
       FakeServer { url, _stop: stop }
@@ -639,7 +716,10 @@ mod tests {
     let home = dir.path().join("home");
     let manifest = write_check_home(&home, shape, data_version, listed, match_sets);
     if unlisted {
-      write_metadata(&home.join("unlisted-session"), &json!({"name": "unlisted", "status": "active"}));
+      write_metadata(
+        &home.join("unlisted-session"),
+        &json!({"name": "unlisted", "status": "active"}),
+      );
     }
     let server = FakeServer::start(Routes::of(&home, &manifest));
     check(&home, &server.url).expect("the check runs")
@@ -680,7 +760,8 @@ mod tests {
   fn the_generated_search_home_of_30_sessions_passes_the_check() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let home = dir.path().join("home");
-    crate::generate::generate(&home, 30, 1, Shape::Search, Language::Mixed, DATA_VERSION).expect("the search home");
+    crate::generate::generate(&home, 30, 1, Shape::Search, Language::Mixed, DATA_VERSION)
+      .expect("the search home");
     let manifest = Manifest::read(&home).expect("the manifest");
     let server = FakeServer::start(Routes::of(&home, &manifest));
     assert!(matches!(check(&home, &server.url).expect("the check runs"), CheckOutcome::Matches));

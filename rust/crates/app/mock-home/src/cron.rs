@@ -43,7 +43,11 @@ const FIXTURE: [FixtureTask; 5] = [
     body: "steps:\n  - name: selector\n    prompt_file: prompts/cron/memory_curator/memory_selector.md\n  \
            - name: reviewer\n    prompt_file: prompts/cron/memory_curator/memory_reviewer.md\nenabled: true\n",
   },
-  FixtureTask { name: "mock-handler-review", session: 3, body: "handler: cool_storage\nenabled: true\n" },
+  FixtureTask {
+    name: "mock-handler-review",
+    session: 3,
+    body: "handler: cool_storage\nenabled: true\n",
+  },
 ];
 
 struct FixtureTask {
@@ -54,7 +58,10 @@ struct FixtureTask {
 
 /// Writes the fixture's task files into `home`'s `CRON_DIR`, each bound to its session of `sessions`, and returns the
 /// tasks that the manifest lists.
-pub fn write_fixture(home: &Path, sessions: &[String; BOUND_SESSIONS]) -> Result<Vec<ManifestCronTask>> {
+pub fn write_fixture(
+  home: &Path,
+  sessions: &[String; BOUND_SESSIONS],
+) -> Result<Vec<ManifestCronTask>> {
   let dir = home.join(CRON_DIR);
   fs::create_dir(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
   let mut tasks = Vec::with_capacity(FIXTURE.len());

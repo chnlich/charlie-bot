@@ -26,7 +26,8 @@ use crate::text::{self, SyntheticText};
 
 /// The event-log size at each quantile, as (quantile, bytes). Each knot is a production measurement: 1.7 KB at the
 /// median, 1.4 MB at p90, 17 MB at p99 and 144 MB at the maximum. The maximum is the largest of 7,160 sessions.
-const SIZE_KNOTS: [(f64, f64); 5] = [(0.0, 150.0), (0.5, 1.7e3), (0.9, 1.4e6), (0.99, 1.7e7), (1.0, 1.44e8)];
+const SIZE_KNOTS: [(f64, f64); 5] =
+  [(0.0, 150.0), (0.5, 1.7e3), (0.9, 1.4e6), (0.99, 1.7e7), (1.0, 1.44e8)];
 /// The exponent of each segment's position curve. An upper segment's exponent sets how its sizes bunch toward the lower
 /// knot. These exponents give a total of about 5.8 GB at 7,160 sessions.
 const SEGMENT_EXPONENTS: [f64; 4] = [1.0, 1.0, 2.0, 4.0];
@@ -39,7 +40,9 @@ const LONG_EVENT_BUDGET: u64 = 200_000;
 const FILLER_THRESHOLD_BYTES: i64 = 4096;
 
 pub(crate) fn first_session_time() -> NaiveDateTime {
-  NaiveDate::from_ymd_opt(2025, 9, 1).and_then(|date| date.and_hms_opt(0, 0, 0)).expect("the anchor is a valid date")
+  NaiveDate::from_ymd_opt(2025, 9, 1)
+    .and_then(|date| date.and_hms_opt(0, 0, 0))
+    .expect("the anchor is a valid date")
 }
 
 /// The timestamp of a session or metadata record, with microseconds.
@@ -55,7 +58,8 @@ pub(crate) fn event_stamp(started_at: NaiveDateTime, index: u64) -> String {
 /// The system time of `moment`, read as UTC.
 pub(crate) fn system_time(moment: NaiveDateTime) -> SystemTime {
   let micros = moment.and_utc().timestamp_micros();
-  SystemTime::UNIX_EPOCH + Duration::from_micros(u64::try_from(micros).expect("every planned time is after 1970"))
+  SystemTime::UNIX_EPOCH
+    + Duration::from_micros(u64::try_from(micros).expect("every planned time is after 1970"))
 }
 
 /// Sets the file times the walk compares with the marker: the event log's and the metadata's.
@@ -100,7 +104,11 @@ fn planned_sizes(count: usize, rng: &mut Rng) -> Vec<u64> {
 
 /// The seeded stream of a home of `sessions` sessions, after it draws the text pools and the event-log sizes.
 /// The tuple holds the stream, the pools and the sizes in session order.
-pub(crate) fn planned_home(sessions: usize, seed: u64, language: Language) -> (Rng, SyntheticText, Vec<u64>) {
+pub(crate) fn planned_home(
+  sessions: usize,
+  seed: u64,
+  language: Language,
+) -> (Rng, SyntheticText, Vec<u64>) {
   let mut rng = Rng::new(seed);
   let text = SyntheticText::new(&mut rng, language);
   let sizes = planned_sizes(sessions, &mut rng);
@@ -135,7 +143,8 @@ fn next_event(rng: &mut Rng, text: &SyntheticText, timestamp: &str, budget: u64)
   if kind < 0.8 {
     let (tool_name, tool_input) = text::tool_call(rng);
     let id = text::tool_id(rng);
-    let tool_use = json!({"type": event_types::TOOL_USE, "id": id, "name": tool_name, "input": tool_input});
+    let tool_use =
+      json!({"type": event_types::TOOL_USE, "id": id, "name": tool_name, "input": tool_input});
     let content = if rng.unit() < 0.5 {
       vec![json!({"type": "text", "text": text::phrase(rng, text.language())}), tool_use]
     } else {
@@ -157,7 +166,8 @@ fn next_event(rng: &mut Rng, text: &SyntheticText, timestamp: &str, budget: u64)
 
 /// Whether `event` starts a turn: a plain user message, not a tool result.
 fn opens_turn(event: &Value) -> bool {
-  event.get("type").and_then(Value::as_str) == Some(event_types::USER) && event.get("content").is_some()
+  event.get("type").and_then(Value::as_str) == Some(event_types::USER)
+    && event.get("content").is_some()
 }
 
 /// One turn separator in the production `master_done` shape that the renderer turns into a separator message.
@@ -182,7 +192,9 @@ pub(crate) struct EventLog {
 impl EventLog {
   /// Creates the log at `path` for a session that started at `started_at`.
   pub(crate) fn create(path: &Path, started_at: NaiveDateTime) -> Result<Self> {
-    let out = BufWriter::new(File::create(path).with_context(|| format!("cannot create {}", path.display()))?);
+    let out = BufWriter::new(
+      File::create(path).with_context(|| format!("cannot create {}", path.display()))?,
+    );
     Ok(Self { out, started_at, written: 0, count: 0 })
   }
 

@@ -68,4 +68,5 @@ pub struct SearchWords {
 }
 
 /// The search measurement's words, as the counts above state them.
-pub const SEARCH_WORDS: SearchWords = SearchWords { common: "the", hits_200: "sidebar", rare: "0000c694" };
+pub const SEARCH_WORDS: SearchWords =
+  SearchWords { common: "the", hits_200: "sidebar", rare: "0000c694" };

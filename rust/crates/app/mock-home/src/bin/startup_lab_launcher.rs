@@ -36,7 +36,9 @@ enum Cache {
 }
 
 fn required(name: &str, purpose: &str) -> Result<OsString> {
-  env::var_os(name).filter(|value| !value.is_empty()).with_context(|| format!("{name} is unset; {purpose}"))
+  env::var_os(name)
+    .filter(|value| !value.is_empty())
+    .with_context(|| format!("{name} is unset; {purpose}"))
 }
 
 fn warm(path: &Path, buffer: &mut [u8]) -> Result<()> {
@@ -64,8 +66,12 @@ fn own_read_bytes() -> Result<u64> {
 }
 
 fn launch() -> Result<Infallible> {
-  let server = PathBuf::from(required("STARTUP_LAB_SERVER", "startup-lab.sh sets it to the server under test")?);
-  let cache = match required("STARTUP_LAB_CACHE", "startup-lab.sh sets it to hot or cold")?.to_str() {
+  let server = PathBuf::from(required(
+    "STARTUP_LAB_SERVER",
+    "startup-lab.sh sets it to the server under test",
+  )?);
+  let cache = match required("STARTUP_LAB_CACHE", "startup-lab.sh sets it to hot or cold")?.to_str()
+  {
     Some("hot") => Cache::Hot,
     Some("cold") => Cache::Cold,
     other => bail!("STARTUP_LAB_CACHE is hot or cold: {other:?}"),
@@ -76,7 +82,8 @@ fn launch() -> Result<Infallible> {
   let (mut files, mut bytes) = (0u64, 0u64);
   let mut buffer = vec![0u8; 1 << 20];
   for entry in WalkDir::new(&home) {
-    let entry = entry.with_context(|| format!("the page-cache pass under {} failed", home.to_string_lossy()))?;
+    let entry = entry
+      .with_context(|| format!("the page-cache pass under {} failed", home.to_string_lossy()))?;
     if !entry.file_type().is_file() {
       continue;
     }

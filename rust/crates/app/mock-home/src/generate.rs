@@ -24,8 +24,8 @@ use crate::plan_material::{PlanNode, PlanPass};
 use crate::replies;
 use crate::rng::Rng;
 use crate::session::{
-  EventLog, SESSION_START_SPREAD_SECONDS, event_stamp, final_event, first_session_time, planned_home, session_id,
-  stamp, write_json,
+  EventLog, SESSION_START_SPREAD_SECONDS, event_stamp, final_event, first_session_time,
+  planned_home, session_id, stamp, write_json,
 };
 use crate::task_tree;
 use crate::text::{self, SyntheticText};
@@ -61,7 +61,8 @@ pub fn generate(
   fs::create_dir_all(parent).with_context(|| format!("cannot create {}", parent.display()))?;
   let name = output.file_name().context("the output path names no directory")?.to_string_lossy();
   let staging = parent.join(format!(".{name}.staging-{}", std::process::id()));
-  fs::create_dir(&staging).with_context(|| format!("cannot create the staging directory {}", staging.display()))?;
+  fs::create_dir(&staging)
+    .with_context(|| format!("cannot create the staging directory {}", staging.display()))?;
 
   let home = if data_version.names_output_path() {
     fs::canonicalize(parent)
@@ -102,7 +103,10 @@ pub fn generate(
   }
   let session_count = Manifest::read(output)?.session_count;
   let gib = total as f64 / (1u64 << 30) as f64;
-  println!("generated {session_count} sessions, {total} event-log bytes ({gib:.2} GiB) in {}", output.display());
+  println!(
+    "generated {session_count} sessions, {total} event-log bytes ({gib:.2} GiB) in {}",
+    output.display()
+  );
   Ok(())
 }
 
@@ -150,8 +154,10 @@ const VIEW_ITEMS_MAX: u64 = 28;
 
 /// One user message whose line takes exactly `room` bytes, or `None` when `room` cannot hold an empty one.
 fn filler_event(room: u64, timestamp: &str) -> Option<Value> {
-  let empty =
-    run_records::event_line(&json!({"type": event_types::USER, "content": "", "timestamp": timestamp})).len() as u64;
+  let empty = run_records::event_line(
+    &json!({"type": event_types::USER, "content": "", "timestamp": timestamp}),
+  )
+  .len() as u64;
   if room < empty {
     return None;
   }
@@ -175,7 +181,8 @@ fn write_event_log(
   final_text: &str,
 ) -> Result<(u64, u64)> {
   let target = target as i64;
-  let final_bytes = run_records::event_line(&final_event(final_text, &event_stamp(started_at, 0))).len() as i64;
+  let final_bytes =
+    run_records::event_line(&final_event(final_text, &event_stamp(started_at, 0))).len() as i64;
   let mut log = EventLog::create(path, started_at)?;
   log.write_turns(target - final_bytes, rng, text, &mut |_, _| {})?;
   let room = target - log.written() - final_bytes;
@@ -195,7 +202,9 @@ fn view_task(rng: &mut Rng, language: Language) -> Value {
   let acceptance: Vec<&str> =
     (0..rng.range(VIEW_ITEMS_MIN, VIEW_ITEMS_MAX)).map(|_| text::phrase(rng, language)).collect();
   let context_refs: Vec<String> = (0..rng.range(VIEW_ITEMS_MIN, VIEW_ITEMS_MAX))
-    .map(|_| format!("workspace/synthetic/{:04x}/{:08x}.md", rng.below(65_536), rng.next_u64() as u32))
+    .map(|_| {
+      format!("workspace/synthetic/{:04x}/{:08x}.md", rng.below(65_536), rng.next_u64() as u32)
+    })
     .collect();
   json!({(metadata::ACCEPTANCE_FIELD): acceptance, (metadata::CONTEXT_REFS_FIELD): context_refs,
          (metadata::REPO_PATH_FIELD): "workspace/synthetic",
@@ -231,7 +240,10 @@ const SEARCH_MATCH_STAMP_DAYS: i64 = 30;
 /// count sets a row's share of the answer's compressed body.
 fn han_text(rng: &mut Rng, count: usize) -> String {
   (0..count)
-    .map(|_| char::from_u32((HAN_FIRST + rng.below(HAN_COUNT)) as u32).expect("the Han block holds scalar values"))
+    .map(|_| {
+      char::from_u32((HAN_FIRST + rng.below(HAN_COUNT)) as u32)
+        .expect("the Han block holds scalar values")
+    })
     .collect()
 }
 
@@ -336,9 +348,17 @@ fn write_home(
     let started_at = first_session_time() + TimeDelta::seconds(offset as i64);
     let final_text = format!("Checkpoint {id}: {}", text::phrase(&mut rng, language));
     let log_path = layout::chat_events_path(&session_dir);
-    let (planned_bytes, event_count) = write_event_log(&log_path, size, &mut rng, &text, started_at, &final_text)?;
-    let replies =
-      replies::add_to_node(&log_path, None, metadata::TaskProfile::Manager, &id, language, 0, planned_bytes)?;
+    let (planned_bytes, event_count) =
+      write_event_log(&log_path, size, &mut rng, &text, started_at, &final_text)?;
+    let replies = replies::add_to_node(
+      &log_path,
+      None,
+      metadata::TaskProfile::Manager,
+      &id,
+      language,
+      0,
+      planned_bytes,
+    )?;
     let card_bytes = artifact_cards::add_to_node(&CardNode {
       id: &id,
       profile: metadata::TaskProfile::Manager,
@@ -370,7 +390,11 @@ fn write_home(
       web_status: None,
     };
     listed.push(metadata);
-    manifest_sessions.push(ManifestSession { id, event_log_bytes: log_bytes, last_message: Some(final_text) });
+    manifest_sessions.push(ManifestSession {
+      id,
+      event_log_bytes: log_bytes,
+      last_message: Some(final_text),
+    });
     total += log_bytes;
   }
   if shape == Shape::Default {
@@ -379,8 +403,11 @@ fn write_home(
   for metadata in &listed {
     write_json(&layout::metadata_path(&home.join(&metadata.id)), metadata, b"  ")?;
   }
-  let cron_tasks =
-    if shape == Shape::Default { cron::write_fixture(home, &cron_bound_sessions(&listed)?)? } else { Vec::new() };
+  let cron_tasks = if shape == Shape::Default {
+    cron::write_fixture(home, &cron_bound_sessions(&listed)?)?
+  } else {
+    Vec::new()
+  };
   if shape == Shape::Search {
     write_search_matches(home, &mut rng, language)?;
   }
@@ -414,7 +441,9 @@ mod tests {
   /// The registry the artifact checks run through: the taste package supplies the `taste-cited` check.
   fn checks_registry() -> RuntimeHooks {
     let mut registry = RuntimeHooks::new();
-    registry.install_package("features.taste", charliebot_taste::register).expect("the taste package registers");
+    registry
+      .install_package("features.taste", charliebot_taste::register)
+      .expect("the taste package registers");
     registry
   }
 
@@ -445,11 +474,15 @@ mod tests {
   fn the_newest_listing_rows_take_the_web_status_goal() {
     // Listing order is `updated_at` then `id`, both newest first: b, c, a, e, f, d, g. The first five take a goal.
     let listed = [("a", 5), ("c", 5), ("b", 9), ("d", 1), ("e", 3), ("f", 2), ("g", 0)];
-    let mut rows: Vec<SessionMetadata> = listed.into_iter().map(|(id, second)| row(id, second)).collect();
+    let mut rows: Vec<SessionMetadata> =
+      listed.into_iter().map(|(id, second)| row(id, second)).collect();
     give_newest_web_status(&mut rows, &mut Rng::new(1));
-    let carrying: Vec<&str> = rows.iter().filter(|row| row.web_status.is_some()).map(|row| row.id.as_str()).collect();
+    let carrying: Vec<&str> =
+      rows.iter().filter(|row| row.web_status.is_some()).map(|row| row.id.as_str()).collect();
     assert_eq!(carrying, ["b", "c", "a", "e", "f"]);
-    let goal = rows[0].web_status.as_ref().expect("the newest row carries a goal")["goal"].as_str().expect("a goal");
+    let goal = rows[0].web_status.as_ref().expect("the newest row carries a goal")["goal"]
+      .as_str()
+      .expect("a goal");
     assert_eq!(goal.chars().count(), NEWEST_WEB_STATUS_GOAL_CHARS);
   }
 
@@ -460,7 +493,8 @@ mod tests {
     // multi-session generation (144 MB+) runs in the improve integration suite.
     let dir = tempfile::tempdir().expect("a temporary directory");
     let home = dir.path().join("home");
-    generate(&home, 1, 1, Shape::Default, Language::Mixed, DataVersion::V16).expect("the default home");
+    generate(&home, 1, 1, Shape::Default, Language::Mixed, DataVersion::V16)
+      .expect("the default home");
     let manifest = Manifest::read(&home).expect("the manifest");
 
     let task_files = fs::read_dir(home.join(cron::CRON_DIR)).expect("the cron directory").count();
@@ -469,9 +503,13 @@ mod tests {
     for task in &manifest.cron_tasks {
       let file = home.join(cron::CRON_DIR).join(format!("{}.yaml", task.name));
       let body = fs::read_to_string(&file).expect("a task file");
-      assert!(body.contains(&format!("session_id: {}\n", task.session_id)), "{} binds its session", task.name);
-      let metadata =
-        fs::read(layout::metadata_path(&home.join(&task.session_id))).expect("the bound session's metadata");
+      assert!(
+        body.contains(&format!("session_id: {}\n", task.session_id)),
+        "{} binds its session",
+        task.name
+      );
+      let metadata = fs::read(layout::metadata_path(&home.join(&task.session_id)))
+        .expect("the bound session's metadata");
       let metadata: Value = serde_json::from_slice(&metadata).expect("the metadata is JSON");
       assert_eq!(metadata["profile"], "manager", "{} binds a manager", task.name);
     }
@@ -481,7 +519,8 @@ mod tests {
     let two_bound = cron_bound_sessions(&two).expect("two sessions");
     assert_eq!(two_bound, ["s0", "s1", "s0", "s1"]);
 
-    let forty: Vec<SessionMetadata> = (0..40).map(|index| row(&format!("s{index:02}"), index)).collect();
+    let forty: Vec<SessionMetadata> =
+      (0..40).map(|index| row(&format!("s{index:02}"), index)).collect();
     let forty_bound = cron_bound_sessions(&forty).expect("forty sessions");
     assert_eq!(forty_bound, ["s18", "s19", "s20", "s21"]);
   }
@@ -498,12 +537,17 @@ mod tests {
   fn the_default_shape_registers_plans_that_the_server_reader_lists_and_the_cli_diffs() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let home = dir.path().join("home");
-    generate(&home, 1, 15, Shape::Default, Language::Mixed, DataVersion::V16).expect("the default home");
+    generate(&home, 1, 15, Shape::Default, Language::Mixed, DataVersion::V16)
+      .expect("the default home");
     let manifest = Manifest::read(&home).expect("the manifest");
     let id = manifest.sessions[0].id.as_str();
     let session_dir = home.join(id);
     let registry = session_dir.join(PLANS_FILE);
-    assert!(registry.is_file(), "the generator writes the registry of session 0: {}", registry.display());
+    assert!(
+      registry.is_file(),
+      "the generator writes the registry of session 0: {}",
+      registry.display()
+    );
 
     let read = plans::read_plans_tolerant(&registry, id).expect("the registry reads");
     assert!(read.errors.is_empty(), "the server's reader reports no error: {:?}", read.errors);
@@ -517,17 +561,26 @@ mod tests {
       .iter()
       .find_map(|plan| {
         let versions = plan["versions"].as_array()?;
-        (versions.len() >= 2).then(|| (plan["id"].as_i64().expect("a plan id"), versions.len() as i64))
+        (versions.len() >= 2)
+          .then(|| (plan["id"].as_i64().expect("a plan id"), versions.len() as i64))
       })
       .expect("a lineage of two versions");
     let args = plan_cli::DiffArgs { session: None, plan: Some(plan_id), v: None };
     let listing = read.into_json();
-    let diff = plan_cli::diff_listing(&listing, &args, || Ok(session_dir)).expect("the CLI diffs the lineage");
+    let diff = plan_cli::diff_listing(&listing, &args, || Ok(session_dir))
+      .expect("the CLI diffs the lineage");
     assert_eq!(diff["plan"], json!(plan_id));
-    assert_eq!((diff["from"].as_i64(), diff["to"].as_i64()), (Some(count - 1), Some(count)), "the last two versions");
+    assert_eq!(
+      (diff["from"].as_i64(), diff["to"].as_i64()),
+      (Some(count - 1), Some(count)),
+      "the last two versions"
+    );
     let text = diff["text"].as_str().expect("the diff text");
     assert!(text.starts_with('['), "the CLI's diff names each changed section: {text}");
-    assert!(text.lines().any(|line| line.starts_with("+ ")), "the CLI's diff shows the new text: {text}");
+    assert!(
+      text.lines().any(|line| line.starts_with("+ ")),
+      "the CLI's diff shows the new text: {text}"
+    );
   }
 
   /// Each plan's newest version of the first session of a default home passes the plan assertions that `plan present`
@@ -537,20 +590,26 @@ mod tests {
   fn the_default_shape_plans_pass_the_plan_assertions() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let home = dir.path().join("home");
-    generate(&home, 1, 1, Shape::Default, Language::Mixed, DataVersion::V16).expect("the default home");
+    generate(&home, 1, 1, Shape::Default, Language::Mixed, DataVersion::V16)
+      .expect("the default home");
     let manifest = Manifest::read(&home).expect("the manifest");
     let id = manifest.sessions[0].id.as_str();
     let session_dir = home.join(id);
 
-    let read = plans::read_plans_tolerant(&session_dir.join(PLANS_FILE), id).expect("the registry reads");
+    let read =
+      plans::read_plans_tolerant(&session_dir.join(PLANS_FILE), id).expect("the registry reads");
     assert!(read.errors.is_empty(), "the server's reader reports no error: {:?}", read.errors);
     assert!(!read.plans.is_empty(), "the server's reader lists the plans of session 0");
 
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+    let runtime =
+      tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
     let registry = checks_registry();
-    let repo_root =
-      Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..").canonicalize().expect("the repository root");
-    let page_of = |version: &Value| session_dir.join(version["file"].as_str().expect("a version's file"));
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+      .join("../../../..")
+      .canonicalize()
+      .expect("the repository root");
+    let page_of =
+      |version: &Value| session_dir.join(version["file"].as_str().expect("a version's file"));
     for plan in &read.plans {
       let versions = plan["versions"].as_array().expect("a plan's versions");
       let newest = page_of(versions.last().expect("a plan holds a version"));
@@ -580,16 +639,22 @@ mod tests {
   #[test]
   #[ignore = "integration"]
   fn one_session_of_a_task_tree_shape_is_refused_before_any_output() {
-    for (shape, name, minimum) in [(Shape::TaskTree, "task-tree", 12), (Shape::ServeTaskTree, "serve-task-tree", 43)] {
+    for (shape, name, minimum) in
+      [(Shape::TaskTree, "task-tree", 12), (Shape::ServeTaskTree, "serve-task-tree", 43)]
+    {
       let dir = tempfile::tempdir().expect("a temporary directory");
       let home = dir.path().join("home");
-      let error =
-        generate(&home, 1, 1, shape, Language::Mixed, DataVersion::V16).expect_err("one session is below the minimum");
+      let error = generate(&home, 1, 1, shape, Language::Mixed, DataVersion::V16)
+        .expect_err("one session is below the minimum");
       let message = format!("{error:#}");
       assert!(message.contains(name), "the refusal names {name}: {message}");
       assert!(message.contains(&minimum.to_string()), "the refusal states {minimum}: {message}");
       assert!(!home.exists(), "{shape:?} wrote {}", home.display());
-      assert_eq!(fs::read_dir(dir.path()).expect("the directory").count(), 0, "{shape:?} left a staging directory");
+      assert_eq!(
+        fs::read_dir(dir.path()).expect("the directory").count(),
+        0,
+        "{shape:?} left a staging directory"
+      );
     }
   }
 }

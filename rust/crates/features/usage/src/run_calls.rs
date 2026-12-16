@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 
 use anyhow::{Context, anyhow, bail};
+use charliebot_core::gemini_implicit_cache::implicit_cache_split;
 use charliebot_services::usage::{RecordKind, cache_write_1h_split};
 use rusqlite::types::Value as SqlValue;
 use serde_json::{Map, Value};
@@ -85,28 +86,45 @@ pub(crate) fn split_calls(
   let share = remainder / count;
   let last_extra = remainder - share * count;
   let last = calls.len() - 1;
+  // The sums above are the logged counts, so each call is classified only after they match the result's.
+  let SqlValue::Text(started_at) = &run.started_at else {
+    bail!("run {} has a start time that is not text: {:?}", run.run_id, run.started_at);
+  };
   let records = calls
     .into_iter()
     .enumerate()
-    .map(|(index, call)| {
+    .map(|(index, call)| -> anyhow::Result<StoredRecord> {
       let extra = if index == last { last_extra } else { 0 };
-      StoredRecord {
+      let (in_fresh, cache_write) = implicit_cache_split(
+        &call.model,
+        started_at,
+        call.input,
+        call.cache_write,
+        call.cache_read,
+      )
+      .with_context(|| {
+        format!(
+          "run {} call {} ({}): its start time {started_at:?} is not RFC 3339",
+          run.run_id, call.id, call.model
+        )
+      })?;
+      Ok(StoredRecord {
         record_id: format!("{CALL_PREFIX}{}/{}", run.run_id, call.id),
         kind: RecordKind::Fallback,
         source: CHARLIE_BOT_SOURCE.to_string(),
         model: call.model,
         account: run.account.to_string(),
         ts: run.started_at.clone(),
-        in_fresh: Count::Int(call.input),
-        cache_write: Count::Int(call.cache_write),
+        in_fresh: Count::Int(in_fresh),
+        cache_write: Count::Int(cache_write),
         cache_read: Count::Int(call.cache_read),
         output: Count::Int(call.streamed_output + share + extra),
         in_unsplit: Count::Int(0),
         cache_write_1h: call.cache_write_1h,
         sessions: run.sessions.clone(),
-      }
+      })
     })
-    .collect();
+    .collect::<anyhow::Result<Vec<_>>>()?;
   Ok(Some(records))
 }
 

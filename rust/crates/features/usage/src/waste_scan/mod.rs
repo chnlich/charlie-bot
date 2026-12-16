@@ -3,6 +3,7 @@
 
 mod attribution;
 mod extract;
+mod gemini;
 mod patterns;
 mod report;
 mod run_logs;

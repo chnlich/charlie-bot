@@ -6,6 +6,7 @@ use charliebot_services::usage::{SNAPSHOT_CACHE_READ_TOKENS, SNAPSHOT_CACHE_WRIT
 use charliebot_store::metadata::SCHEMA_VERSION_FIELD;
 use serde_json::{Map, Value, json};
 
+use super::gemini;
 use super::types::{Analysis, ExtractedData, UsageCall, Window, median, percentage, run_in_window};
 
 pub(crate) fn to_json(
@@ -193,6 +194,9 @@ pub(crate) fn markdown(snapshot: &Value) -> anyhow::Result<String> {
     lines
       .push(format!("- Calling session and descendants: USD {}.", usd_text(number(caller_cost))));
   }
+  let gemini = serde_json::from_value::<gemini::GeminiTotals>(totals["gemini"].clone())
+    .context("scan snapshot has no totals.gemini block")?;
+  lines.extend(gemini::markdown_lines(&gemini));
   lines.extend([String::new(), "## Waste Patterns".to_string()]);
   for (id, pattern) in patterns {
     let cost = number(&pattern["list_usd"]);
@@ -374,7 +378,9 @@ pub(crate) fn totals_json(
   let daily_max = daily_values.iter().copied().reduce(f64::max).unwrap_or(0.0);
   let daily_median = median(&daily_values);
   let run_count = data.runs.values().filter(|run| run_in_window(run, window)).count();
+  let gemini = serde_json::to_value(gemini::totals(&in_window, &window.dates))?;
   let mut totals = json!({
+    "gemini": gemini,
     "list_usd": list_usd,
     "calls": in_window.len(),
     "runs": run_count,
@@ -473,7 +479,7 @@ mod tests {
     ] {
       guardrails.insert(name.to_string(), json!(0));
     }
-    let snapshot = json!({
+    let mut snapshot = json!({
       "schema_version": 1,
       "window": {"start_date": "2026-01-01", "last_date": "2026-01-07"},
       "totals": {
@@ -486,6 +492,7 @@ mod tests {
       "rates": rates,
       "guardrails": guardrails
     });
+    snapshot["totals"]["gemini"] = json!(gemini::totals(&[], &["2026-01-01".to_string()]));
     let rendered = markdown(&snapshot).expect("summary renders");
     assert!(rendered.lines().count() <= 110);
   }

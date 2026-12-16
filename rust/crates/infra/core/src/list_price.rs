@@ -357,10 +357,10 @@ static LIST_PRICES: &[ListPrice] = &[
     source_url: ANTHROPIC,
     read_on: READ_ON,
   },
-  // Google's standard paid tier has one input rate. Google publishes no cache-write rate for these models; context-cache
-  // storage is excluded. Gemini 3.8 Flash's page lists 0.75 / 0.075 / 3.75 through 2026-12-31 and 1.50 / 0.15 / 7.50
-  // from 2027-01-01, with no promotion wording. The row keeps the 2027-01-01 rate, so its priced days before 2027-01-01
-  // are charged at twice the page's rate.
+  // Google's standard paid tier has one input rate. Google publishes no cache-write rate for Gemini 3.8 Flash;
+  // context-cache storage is excluded. Gemini 3.8 Flash's page lists 0.75 / 0.075 / 3.75 through 2026-12-31 and
+  // 1.50 / 0.15 / 7.50 from 2027-01-01, with no promotion wording. The row keeps the 2027-01-01 rate, so its priced
+  // days before 2027-01-01 are charged at twice the page's rate.
   ListPrice {
     model: "gemini-3.8-flash",
     input: 1.50,
@@ -372,12 +372,15 @@ static LIST_PRICES: &[ListPrice] = &[
     source_url: GOOGLE,
     read_on: READ_ON,
   },
+  // The Gemini 4 rows cache implicitly, so a cache read is priced at 0.05 times the input rate. From 2027-01-12 Google
+  // bills an implicit cache write at 1.25 times the input rate; the ledger assigns those tokens to `cache_write` only
+  // from that day (`gemini_implicit_cache`), so a row written before it has no cache write to price.
   // Gemini 4 Argon is deprecated; from 2026-12-15 its requests route to Gemini 4 Carbon at Carbon's rates.
   ListPrice {
     model: "gemini-4-argon",
     input: 4.00,
     cache_read: 0.20,
-    cache_write: None,
+    cache_write: Some(5.00),
     cache_write_1h: None,
     output: 20.00,
     long_prompt: None,
@@ -388,7 +391,7 @@ static LIST_PRICES: &[ListPrice] = &[
     model: "gemini-4-carbon",
     input: 4.00,
     cache_read: 0.20,
-    cache_write: None,
+    cache_write: Some(5.00),
     cache_write_1h: None,
     output: 20.00,
     long_prompt: None,
@@ -399,19 +402,19 @@ static LIST_PRICES: &[ListPrice] = &[
     model: "gemini-4-hydrogen",
     input: 1.50,
     cache_read: 0.075,
-    cache_write: None,
+    cache_write: Some(1.875),
     cache_write_1h: None,
     output: 7.50,
     long_prompt: None,
     source_url: GOOGLE,
     read_on: READ_ON,
   },
-  // Neon's Standard paid tier. Caching is implicit only, so cache reads are priced at the cached-input rate.
+  // Neon's Standard paid tier.
   ListPrice {
     model: "gemini-4-neon",
     input: 3.00,
     cache_read: 0.15,
-    cache_write: None,
+    cache_write: Some(3.75),
     cache_write_1h: None,
     output: 15.00,
     long_prompt: None,
@@ -921,12 +924,25 @@ mod tests {
 
   #[test]
   fn a_cache_write_with_no_rate_is_an_error_naming_the_model() {
-    let error = usd_of("gemini-4-neon", tokens(0.0, 0.0, 1.0, 0.0, 0.0)).unwrap_err();
+    let error = usd_of("deepseek-flash", tokens(0.0, 0.0, 1.0, 0.0, 0.0)).unwrap_err();
     assert_eq!(
       error,
-      PriceError::NoRate { model: "gemini-4-neon".to_string(), category: "cache write" }
+      PriceError::NoRate { model: "deepseek-flash".to_string(), category: "cache write" }
     );
-    assert!(error.to_string().contains("gemini-4-neon"), "{error}");
+    assert!(error.to_string().contains("deepseek-flash"), "{error}");
+  }
+
+  #[test]
+  fn gemini_4_cache_writes_cost_one_and_a_quarter_times_the_input_rate() {
+    // Per million tokens: fresh input at 1.0 times, cache reads at 0.05 times, cache writes at 1.25 times.
+    for (model, input) in
+      [("gemini-4-neon", 3.00), ("gemini-4-hydrogen", 1.50), ("gemini-4-carbon", 4.00)]
+    {
+      let price = lookup(model).unwrap();
+      close(price.usd(tokens(1_000_000.0, 0.0, 0.0, 0.0, 0.0)).unwrap(), input);
+      close(price.usd(tokens(0.0, 1_000_000.0, 0.0, 0.0, 0.0)).unwrap(), input * 0.05);
+      close(price.usd(tokens(0.0, 0.0, 1_000_000.0, 0.0, 0.0)).unwrap(), input * 1.25);
+    }
   }
 
   #[test]
@@ -955,15 +971,17 @@ mod tests {
       ("gpt-6.1-terra", 1.0, 0.05, Some(1.25), 5.0),
       ("swe-2-max", 3.0, 0.30, None, 15.0),
       ("swe-2-1-max", 2.0, 0.20, None, 10.0),
-      ("gemini-4-argon-high", 4.0, 0.20, None, 20.0),
-      ("gemini-4-neon-high", 3.0, 0.15, None, 15.0),
+      ("gemini-4-argon-high", 4.0, 0.20, Some(5.0), 20.0),
+      ("gemini-4-neon-high", 3.0, 0.15, Some(3.75), 15.0),
       ("gemini-3.8-flash-high", 1.5, 0.15, None, 7.5),
       ("gpt-6.3-astra", 8.0, 0.40, Some(10.0), 40.0),
       ("gpt-6.2-astra", 8.0, 0.40, Some(10.0), 40.0),
       ("gpt-6.2-sol", 2.0, 0.10, Some(2.5), 10.0),
       ("gpt-6-sol", 2.0, 0.20, Some(2.5), 10.0),
       ("claude-opus-5", 5.0, 0.50, Some(6.25), 25.0),
-      ("gemini-4-neon", 3.0, 0.15, None, 15.0),
+      ("gemini-4-neon", 3.0, 0.15, Some(3.75), 15.0),
+      ("gemini-4-hydrogen", 1.5, 0.075, Some(1.875), 7.5),
+      ("gemini-4-carbon", 4.0, 0.20, Some(5.0), 20.0),
       ("gpt-5.6-terra", 2.0, 0.20, Some(2.5), 12.0),
       ("gpt-5.6-luna", 0.2, 0.02, Some(0.25), 1.2),
     ] {

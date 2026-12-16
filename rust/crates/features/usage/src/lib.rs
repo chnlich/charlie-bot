@@ -7,6 +7,7 @@ mod backend_ids;
 mod cache_write_1h_column;
 mod calendar;
 pub mod capture;
+mod capture_cache;
 pub mod cool_storage;
 mod count;
 mod entry;

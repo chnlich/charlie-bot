@@ -16,6 +16,10 @@ fn facts() -> RunFacts<'static> {
   }
 }
 
+fn facts_started(started: &str) -> RunFacts<'static> {
+  RunFacts { started_at: SqlValue::Text(started.to_string()), ..facts() }
+}
+
 fn totals(input: i64, cache_write: i64, cache_read: i64, output: i64) -> RunTotals {
   RunTotals { input, cache_write, cache_read, output }
 }
@@ -163,4 +167,29 @@ fn a_one_hour_split_that_does_not_add_up_fails_and_names_the_run() {
   });
   let error = split_calls(&facts(), &[split], &totals(1, 1000, 0, 1)).unwrap_err();
   assert!(format!("{error:#}").contains("run r1 does not split"), "{error:#}");
+}
+
+#[test]
+fn a_gemini_4_call_before_the_cutover_keeps_its_input_fresh() {
+  let objects = [assistant("m1", "gemini-4-neon", 1000, 0, 3096, 4)];
+  let records = split_calls(&facts(), &objects, &totals(1000, 0, 3096, 4)).unwrap().unwrap();
+  assert_eq!(records[0].in_fresh.int(), 1000);
+  assert_eq!(records[0].cache_write.int(), 0);
+}
+
+#[test]
+fn a_gemini_4_call_from_the_cutover_moves_a_cacheable_prompt_into_cache_write() {
+  let started = "2027-01-12T00:00:00Z";
+  let objects = [
+    assistant("m1", "gemini-4-neon", 1000, 0, 3096, 4),
+    assistant("m2", "gemini-4-neon", 1000, 0, 0, 4),
+  ];
+  let records =
+    split_calls(&facts_started(started), &objects, &totals(2000, 0, 3096, 8)).unwrap().unwrap();
+  // m1's prompt is 4096 tokens, the floor, so its input is cache write; m2's 1000 tokens stay fresh.
+  assert_eq!(records[0].in_fresh.int(), 0);
+  assert_eq!(records[0].cache_write.int(), 1000);
+  assert_eq!(records[0].cache_read.int(), 3096);
+  assert_eq!(records[1].in_fresh.int(), 1000);
+  assert_eq!(records[1].cache_write.int(), 0);
 }

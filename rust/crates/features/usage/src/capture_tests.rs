@@ -1245,6 +1245,32 @@ fn charliebot_master_counts_its_cached_reads_once() {
 }
 
 #[test]
+fn charliebot_gemini_4_master_writes_its_uncached_prompt_as_cache_write_from_the_cutover() {
+  // From 2027-01-12 a Gemini 4 master turn whose prompt is at least 4096 tokens writes its uncached input to the
+  // cache. The turn before the cutover and the shorter prompt after it keep their input fresh.
+  let dir = tempfile::tempdir().unwrap();
+  let home = dir.path().join("home");
+  let (config, registry) =
+    fixture_with(&home, &option("charlie-code-gemini-neon", "charlie-code", "gemini-4-neon"));
+  let context = r#"{"type": "context", "model": "gemini-4-neon"}"#;
+  let turn = |input: u32| {
+    format!(r#"{{"type": "result", "usage": {{"input_tokens": {input}, "output_tokens": 10}}}}"#)
+  };
+  let (long, short) = (turn(5000), turn(1000));
+  write_master(&home, "s1", "20261215T000000Z", &events(&[context, long.as_str()]));
+  write_master(&home, "s1", "20270112T000000Z", &events(&[context, long.as_str()]));
+  write_master(&home, "s1", "20270112T000100Z", &events(&[context, short.as_str()]));
+  let mut ledger = UsageLedger::open(dir.path().join("ledger.sqlite3")).unwrap();
+  assert_eq!(count_of(&capture_round(&mut ledger, &config, &registry), "charlie-bot"), 3);
+  let rows = page_rows(&mut ledger);
+  let row = row(&rows, "charlie-bot", "gemini-4-neon");
+  assert_eq!(
+    (row.calls, row.in_fresh.int(), row.cache_write.int(), row.cache_read.int(), row.output.int()),
+    (3, 5000 + 1000, 5000, 0, 30)
+  );
+}
+
+#[test]
 fn charliebot_codex_thread_is_skipped_while_a_rollout_of_it_exists() {
   // The Codex rule: a codex-type thread any of whose session ids names a rollout still on disk contributes nothing.
   // The rollout's own native rows are the usage, and a partly pruned multi-session thread must not count twice. A

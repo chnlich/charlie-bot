@@ -23,6 +23,7 @@ use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types::{
   USAGE_CACHE_CREATION_INPUT_TOKENS, USAGE_CACHE_READ_INPUT_TOKENS, USAGE_INPUT_TOKENS, USAGE_OUTPUT_TOKENS,
 };
+use charliebot_core::gemini_implicit_cache::implicit_cache_split;
 use charliebot_core::home::CLAUDE_CONFIG_DIR_NAME;
 use charliebot_core::text_repr::{is_truthy, value_str};
 use charliebot_services::usage::{
@@ -167,18 +168,23 @@ pub fn read_transcript(path: &Path, account: &str) -> anyhow::Result<(String, Ve
       continue;
     }
     let record_id = format!("claude:{key}");
-    let cache_write = usage_count(usage, USAGE_CACHE_CREATION_INPUT_TOKENS)?;
+    let ts = timestamp_of(&line);
+    let explicit_write = usage_count(usage, USAGE_CACHE_CREATION_INPUT_TOKENS)?;
+    let cache_read = usage_count(usage, USAGE_CACHE_READ_INPUT_TOKENS)?;
+    let (in_fresh, cache_write) =
+      implicit_cache_split(&model, &ts, usage_count(usage, USAGE_INPUT_TOKENS)?, explicit_write, cache_read)
+        .with_context(|| format!("{record_id} ({model}): its usage time {ts:?} is not RFC 3339"))?;
     records.push(UsageRecord {
-      cache_write_1h: cache_write_1h_split(usage, cache_write, &record_id)?,
+      cache_write_1h: cache_write_1h_split(usage, explicit_write, &record_id)?,
       record_id,
       kind: RecordKind::Native,
       source: USAGE_SOURCE.to_string(),
       model,
       account: account.to_string(),
-      ts: timestamp_of(&line),
-      in_fresh: usage_count(usage, USAGE_INPUT_TOKENS)?,
+      ts,
+      in_fresh,
       cache_write,
-      cache_read: usage_count(usage, USAGE_CACHE_READ_INPUT_TOKENS)?,
+      cache_read,
       output: usage_count(usage, USAGE_OUTPUT_TOKENS)?,
       in_unsplit: 0,
       sessions: vec![session.clone()],
@@ -243,6 +249,52 @@ mod tests {
   fn write_lines(path: &Path, lines: &[String]) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, lines.concat()).unwrap();
+  }
+
+  fn gemini_line(id: &str, timestamp: &str, input: i64, cache_write: i64, cache_read: i64) -> String {
+    format!(
+      "{{\"message\":{{\"id\":\"{id}\",\"model\":\"gemini-4-neon\",\"usage\":{{\"input_tokens\":{input},\
+       \"cache_creation_input_tokens\":{cache_write},\"cache_read_input_tokens\":{cache_read},\
+       \"output_tokens\":1}}}},\"requestId\":\"req-{id}\",\"uuid\":\"u-{id}\",\"timestamp\":\"{timestamp}\"}}\n"
+    )
+  }
+
+  #[test]
+  fn a_gemini_4_response_before_the_cutover_keeps_its_input_fresh() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("projects/rel/sess1/sess1.jsonl");
+    write_lines(&path, &[gemini_line("g1", "2027-01-11T23:59:59Z", 1000, 0, 3096)]);
+    let (_, records) = read_transcript(&path, "work (default)").unwrap();
+    assert_eq!((records[0].in_fresh, records[0].cache_write), (1000, 0));
+    assert_eq!(records[0].cache_read, 3096);
+  }
+
+  #[test]
+  fn a_gemini_4_response_from_the_cutover_moves_a_cacheable_prompt_into_cache_write() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("projects/rel/sess1/sess1.jsonl");
+    write_lines(
+      &path,
+      &[
+        // A 4096-token prompt: 1000 uncached input plus 3096 cached.
+        gemini_line("g1", "2027-01-12T00:00:00Z", 1000, 0, 3096),
+        // A 1000-token prompt is under the floor, so its input stays fresh.
+        gemini_line("g2", "2027-01-12T00:00:01Z", 1000, 0, 0),
+      ],
+    );
+    let (_, records) = read_transcript(&path, "work (default)").unwrap();
+    assert_eq!((records[0].in_fresh, records[0].cache_write), (0, 1000));
+    assert_eq!(records[0].cache_read, 3096);
+    assert_eq!((records[1].in_fresh, records[1].cache_write), (1000, 0));
+  }
+
+  #[test]
+  fn a_gemini_4_explicit_cache_write_is_recorded_as_written() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("projects/rel/sess1/sess1.jsonl");
+    write_lines(&path, &[gemini_line("g1", "2027-01-12T00:00:00Z", 1000, 500, 0)]);
+    let (_, records) = read_transcript(&path, "work (default)").unwrap();
+    assert_eq!((records[0].in_fresh, records[0].cache_write), (1000, 500));
   }
 
   #[test]

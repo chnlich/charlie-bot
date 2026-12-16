@@ -27,6 +27,7 @@ use charliebot_store::run_records::{
 use rusqlite::types::Value as SqlValue;
 use serde_json::{Map, Value};
 
+use crate::capture_cache::split_captured;
 use crate::count::Count;
 use crate::ledger::{StoredRecord, UsageLedger, clock_stamp, default_ledger_path};
 use crate::ndjson;
@@ -382,6 +383,9 @@ fn thread_records(
     let (in_fresh, cache_write, cache_read, output, in_unsplit) = verdict_counts(usage, verdict)?;
     let record_id = format!("thread:{session}/{thread}/{index}");
     let cache_write_1h = cache_write_1h_of_counts(usage, cache_write, &record_id)?;
+    let ts = text_value(result, "timestamp")?;
+    let (in_fresh, cache_write) = split_captured(&model, &ts, in_fresh, cache_write, cache_read)
+      .with_context(|| record_id.clone())?;
     let sessions = if verdict == Verdict::Native { Vec::new() } else { sorted_ids(&ids) };
     records.push(StoredRecord {
       record_id,
@@ -389,7 +393,7 @@ fn thread_records(
       source: CHARLIE_BOT_SOURCE.to_string(),
       model: model.clone(),
       account: backend.clone(),
-      ts: text_value(result, "timestamp")?,
+      ts,
       in_fresh,
       cache_write,
       cache_write_1h,
@@ -453,15 +457,20 @@ fn master_records(
   let parts = path_parts(path)?;
   let session = &parts[parts.len() - 5];
   let started = &parts[parts.len() - 2];
+  let model = bare_model(model);
+  let ts = SqlValue::Text(started.clone());
+  let (in_fresh, cache_write) =
+    split_captured(&model, &ts, input.sub(cached, "master cached tokens")?, Count::Int(0), cached)
+      .with_context(|| format!("master:{session}/{started}"))?;
   Ok(vec![StoredRecord {
     record_id: format!("master:{session}/{started}"),
     kind: RecordKind::Native,
     source: CHARLIE_BOT_SOURCE.to_string(),
-    model: bare_model(model),
+    model,
     account,
-    ts: SqlValue::Text(started.clone()),
-    in_fresh: input.sub(cached, "master cached tokens")?,
-    cache_write: Count::Int(0),
+    ts,
+    in_fresh,
+    cache_write,
     cache_write_1h: Some(0),
     cache_read: cached,
     output,

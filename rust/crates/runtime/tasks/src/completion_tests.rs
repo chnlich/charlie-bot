@@ -167,6 +167,49 @@ async fn delivery_outcomes_reuse_sealed_facts_for_many_runs() {
   assert_eq!(facts_events, 0, "sealed facts avoid refolding either history");
 }
 
+/// The close check that archive reads answers from sealed facts, so it reads no whole chat log however large the log
+/// grows.
+#[tokio::test]
+async fn an_archive_close_check_reads_no_log_when_the_log_grows() {
+  let home = tempfile::tempdir().unwrap();
+  let tasks = crate::test_support::task_runtime_over(test_fixtures::claude_features(
+    &home.path().join("home"),
+    &test_fixtures::claude_config(None),
+  ));
+  let features = &tasks.features;
+  let node = test_fixtures::manager_session(features, "archive-close-node", "fable", None, "claude-archive").await;
+  features
+    .store
+    .append_chat_event(
+      &node.id,
+      json!({"id":"large-unrelated-history", "type":"assistant", "content":"x".repeat(4 * 1024 * 1024)}),
+    )
+    .await
+    .unwrap();
+  features
+    .store
+    .append_chat_event(
+      &node.id,
+      json!({"id":"closed-unsuccessful", "type":"task_closed", "request_id":"unsuccessful:run-a"}),
+    )
+    .await
+    .unwrap();
+  let scan = features.store.scan_live_facts(&node.id).unwrap().expect("the history scan completes");
+  assert!(features.store.seal_scanned_facts(&node.id, &scan).unwrap());
+  features.store.evict_recovery_history(&node.id);
+  let before: HistoryWork = features.store.history_work();
+
+  let answered = super::close_request_answered(&features.store, &node.id, "unsuccessful:run-a").unwrap();
+  let unanswered = super::close_request_answered(&features.store, &node.id, "unsuccessful:run-b").unwrap();
+
+  let after = features.store.history_work();
+  assert!(answered);
+  assert!(!unanswered);
+  assert_eq!(after.file_reads - before.file_reads, 0, "the archive's close check reads no whole chat log");
+  assert_eq!(after.full_folds - before.full_folds, 0, "the archive's close check selects from sealed task facts");
+  assert_eq!(after.event_history_views - before.event_history_views, 0, "the close check builds no history view");
+}
+
 #[tokio::test]
 async fn restore_chain_loads_each_closed_node_history_once_without_owned_copies() {
   let home = tempfile::tempdir().unwrap();

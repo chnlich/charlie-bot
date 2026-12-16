@@ -273,8 +273,8 @@ async fn launch_history_helpers_reuse_one_facts_fold_and_shared_event_list() {
   let mut inherited = current.clone();
   adapter.inherit_worker_continuation(&meta, &mut inherited).await.unwrap();
   assert!(adapter.run_continuation(&meta, &current, &option, &snapshot, &facts, &facts.runs).unwrap().is_some());
-  assert_eq!(adapter.batch_only_context(&meta, &current, &history).await.unwrap(), "second input");
-  assert_eq!(adapter.work_description(&meta, &current, &history).await.unwrap(), "second input");
+  assert_eq!(adapter.batch_only_context(&meta, &current).await.unwrap(), "second input");
+  assert_eq!(adapter.work_description(&meta, &current).await.unwrap(), "second input");
   assert!(adapter.later_messages_section(&meta, &current, &history).await.unwrap().contains("second input"));
 
   let after = features.store.history_work();
@@ -283,6 +283,57 @@ async fn launch_history_helpers_reuse_one_facts_fold_and_shared_event_list() {
   assert_eq!(after.folded_events - before.folded_events, event_count);
   assert_eq!(after.owned_event_clones - before.owned_event_clones, 0, "builders select from the shared event list");
   assert_eq!(current.kind, RunKind::Work);
+}
+
+/// The worker's batch and work description select their inputs through the event-id index of sealed facts, so they read
+/// no whole chat log however large the log grows.
+#[tokio::test]
+async fn worker_input_builders_read_no_log_when_the_log_grows() {
+  use std::sync::Arc;
+
+  use charliebot_store::HistoryWork;
+  use serde_json::json;
+
+  use crate::test_fixtures;
+
+  let home = tempfile::tempdir().unwrap();
+  let tasks = crate::test_support::task_runtime_over(test_fixtures::claude_features(
+    &home.path().join("home"),
+    &test_fixtures::claude_config(None),
+  ));
+  let features = &tasks.features;
+  let meta =
+    test_fixtures::manager_session(features, "worker-input-large-history", "fable", None, "claude-worker").await;
+  features
+    .store
+    .append_chat_event(
+      &meta.id,
+      json!({"id":"large-unrelated-history", "type":"assistant", "content":"x".repeat(4 * 1024 * 1024)}),
+    )
+    .await
+    .unwrap();
+  features
+    .store
+    .append_chat_event(&meta.id, json!({"id":"worker-input","type":"user","content":"Run the worker task"}))
+    .await
+    .unwrap();
+  let scan = features.store.scan_live_facts(&meta.id).unwrap().expect("the history scan completes");
+  assert!(features.store.seal_scanned_facts(&meta.id, &scan).unwrap());
+  features.store.evict_recovery_history(&meta.id);
+  let mut run = super::worker_run_record(&meta.id, "worker-large-history-run", "fable", None);
+  run.input_event_ids = vec!["worker-input".to_string()];
+  let adapter = Arc::clone(&tasks.adapter);
+  let before: HistoryWork = features.store.history_work();
+
+  let batch = adapter.batch_only_context(&meta, &run).await.unwrap();
+  let description = adapter.work_description(&meta, &run).await.unwrap();
+
+  let after = features.store.history_work();
+  assert_eq!(batch, "Run the worker task");
+  assert_eq!(description, "Run the worker task");
+  assert_eq!(after.file_reads - before.file_reads, 0, "the worker's inputs read no whole chat log");
+  assert_eq!(after.full_folds - before.full_folds, 0, "the worker's inputs select from sealed task facts");
+  assert_eq!(after.event_history_views - before.event_history_views, 0, "the worker's inputs build no history view");
 }
 
 /// The replay looks for the retry a failover registers. The store gives that retry the stable run id of the request,

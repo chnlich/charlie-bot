@@ -801,10 +801,7 @@ impl TaskCompletion {
       if self.pause_reason(session_id)?.is_some() {
         return Ok(false);
       }
-      if store.load_all_facts_view_sync(session_id)?.iter().any(|event| {
-        event.get("type").and_then(CompactValue::as_str) == Some(event_types::TASK_CLOSED)
-          && event.get(event_types::REQUEST_ID).and_then(CompactValue::as_str) == Some(request_id.as_str())
-      }) {
+      if close_request_answered(store, session_id, &request_id)? {
         return Ok(false);
       }
       let summary = format!("run {run_id} ended {outcome}; archived by the server");
@@ -2248,6 +2245,13 @@ pub fn pending_archive_answer(meta: Option<&SessionMetadata>, session_id: &str, 
     return json!({"archived": [], "pending": PENDING_UNTIL_USER_VIEW});
   }
   json!({"session_id": session_id, (event_types::REQUEST_ID): request_id, "status": "pending_run_finish"})
+}
+
+/// Whether a `task_closed` line already names `request_id`. The node's fold keeps the first such line of each request
+/// id before any dedupe, so the answer equals a scan of the raw history and reads no log.
+fn close_request_answered(store: &Store, session_id: &str, request_id: &str) -> StoreResult<bool> {
+  let facts = store.node_facts(session_id)?;
+  Ok(facts.task()?.first_close_by_request.contains_key(request_id))
 }
 
 fn sorted_unique(mut values: Vec<String>) -> Vec<String> {

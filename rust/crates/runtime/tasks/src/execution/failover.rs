@@ -152,6 +152,11 @@ impl TaskExecutionAdapter {
   ) -> anyhow::Result<()> {
     let Some(meta) = self.features.store.load_meta(session_id).await? else { return Ok(()) };
     let Some(parent_id) = meta.task_parent_id.as_deref() else { return Ok(()) };
+    // A closed worker owes no failure report, and the source lookup below reads its whole chat log. The check under
+    // the control lock repeats this test, so ending here changes no delivery.
+    if self.features.store.task_state(session_id)? != "open" {
+      return Ok(());
+    }
     let source = self.features.store.load_all_facts(session_id)?.into_iter().rev().find(|event| {
       event.get("type").and_then(CompactValue::as_str) == Some(event_types::RUN_FINISHED)
         && event.get(event_types::RUN_ID).and_then(CompactValue::as_str) == Some(run.id.as_str())

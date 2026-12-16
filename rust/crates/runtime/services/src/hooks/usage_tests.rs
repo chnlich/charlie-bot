@@ -3,7 +3,7 @@ use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::*;
+use super::RuntimeHooks;
 use crate::usage::{NativeCacheRead, UsageOps, UsageSourceImpl};
 
 struct QuotaSource {

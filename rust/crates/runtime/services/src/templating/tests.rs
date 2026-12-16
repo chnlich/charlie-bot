@@ -1,15 +1,22 @@
 use crate::hooks::FeatureContext;
 use std::fs;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
+use axum::http::header;
 use axum::http::header::CONTENT_TYPE;
+use axum::http::request::Parts;
 use axum::http::{Request, StatusCode};
+use minijinja::Value;
+use serde_json::json;
+use sha1::{Digest, Sha1};
 
-use charliebot_compat::compression::coded_body_tag;
+use charliebot_compat::compression::{CompressedEncoding, coded_body_tag};
 
-use super::*;
+use super::{STATIC_TAIL_CLOSE, STATIC_TAIL_PREFIX, Templating, collect_html_names, substitute_placeholders};
 use crate::hooks::{HookError, RuntimeHooks};
 use crate::icons::write_minimal_icon_tree;
+use crate::pages::{package_static_directory, package_templates_directory};
 use crate::test_home::features_over;
 
 /// A temporary template root that carries the icon tree every page render loads.

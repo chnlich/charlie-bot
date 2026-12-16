@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 use charliebot_cli_common::exit::CliExit;
-use chrono::Local;
+use chrono::{Local, NaiveDateTime, TimeZone as _};
 use regex::Regex;
 
 use super::common::{exact, failed};
@@ -19,6 +19,10 @@ const STOP_PATTERN: &str = concat!(
   r"^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3} switch: ",
   r"(stopping the old server, |no server listens on port )"
 );
+
+/// A switch's `stopping the old server` line, written before the switch signals the old server. Captures its timestamp.
+const SERVER_STOP_PATTERN: &str =
+  r"^([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}) switch: stopping the old server, ";
 
 /// A server log's launch line, which the launcher writes at each launch.
 const LAUNCH_PATTERN: &str =
@@ -34,6 +38,25 @@ pub fn stop_line(args: &[OsString]) -> Result<(), CliExit> {
     println!("{line}");
   }
   Ok(())
+}
+
+/// The time of a switch log's last `stopping the old server` line, in microseconds since the Unix epoch. The stamp is
+/// the host's local clock, as `date` writes it. `None` when the log holds no such line, which means the switch
+/// signalled no server. A stamp that the local clock does not hold (one inside a daylight-saving gap) is an error.
+pub(crate) fn old_server_stop_micros(log: &Path) -> Result<Option<i64>> {
+  let text = fs::read_to_string(log).with_context(|| format!("read {}", log.display()))?;
+  let stop = Regex::new(SERVER_STOP_PATTERN)?;
+  let Some(captures) = text.lines().rev().find_map(|line| stop.captures(line)) else {
+    return Ok(None);
+  };
+  let stamp = &captures[1];
+  let naive = NaiveDateTime::parse_from_str(stamp, "%Y-%m-%d %H:%M:%S%.3f")
+    .with_context(|| format!("the stop stamp {stamp} in {}", log.display()))?;
+  let local = Local
+    .from_local_datetime(&naive)
+    .earliest()
+    .with_context(|| format!("the stop stamp {stamp} in {} is not a local time", log.display()))?;
+  Ok(Some(local.timestamp_micros()))
 }
 
 /// `new-server-log DIR START`: the first server log in DIR that holds a launch at or after START (`YYYYMMDDHHMMSSmmm`)

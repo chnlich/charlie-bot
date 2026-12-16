@@ -394,20 +394,22 @@ pub fn session_backend_id_or_default(
   Ok(backend_id)
 }
 
+/// The member a pool session recorded for its current turn, or `None` when the turn recorded none.
+pub fn recorded_member_id(meta: &SessionMetadata) -> Option<&str> {
+  meta.extra(POOL_MEMBER_FIELD).and_then(Value::as_str).filter(|backend_id| !backend_id.is_empty())
+}
+
 /// The member a session runs on now, for the resolver. A model session resolves to its backend id. A pool session
 /// resolves to its recorded member. A pool with no recorded member or a member it no longer lists is a refusal.
 pub fn current_member_id(cfg: &CharlieBotConfig, meta: &SessionMetadata) -> anyhow::Result<String> {
   let backend_id = session_backend_id_or_default(cfg, meta)?;
   let Some(pool) = cfg.backends.pool(&backend_id) else { return Ok(backend_id) };
-  let member =
-    meta.extra(POOL_MEMBER_FIELD).and_then(Value::as_str).filter(|backend_id| !backend_id.is_empty()).ok_or_else(
-      || {
-        anyhow::anyhow!(
-          "session backend '{}' has no recorded {POOL_MEMBER_FIELD}; turn start records one before every run",
-          backend_id
-        )
-      },
-    )?;
+  let member = recorded_member_id(meta).ok_or_else(|| {
+    anyhow::anyhow!(
+      "session backend '{}' has no recorded {POOL_MEMBER_FIELD}; turn start records one before every run",
+      backend_id
+    )
+  })?;
   if pool.members.iter().all(|pool_member| pool_member.backend != member) {
     return Err(anyhow::anyhow!(
       "session backend '{}' records {POOL_MEMBER_FIELD} '{member}', which config.yaml backends.pools no longer lists",

@@ -538,7 +538,6 @@ pub fn logged_keys(run_dir: &Path) -> anyhow::Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
   use super::*;
-  #[path = "failed_write_race.rs"]
   mod failed_write_race;
 
   /// A codec that encodes each write as one line, names it by its input id, and signals delivery and turn end from

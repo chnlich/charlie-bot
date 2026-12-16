@@ -128,7 +128,9 @@ fn a_decimal_number_in_a_defined_unit_is_explained_when_its_sentence_gives_its_r
   assert_eq!(candidates, ["200K token"]);
 }
 
+// The en dash in a marked range makes the term non-ASCII, so the segmenter loads (~0.20 s), over the unit gate.
 #[test]
+#[ignore = "integration"]
 fn a_marked_number_or_identifier_that_the_text_explains_is_no_candidate() {
   // The page marks each number in bold or code at its first use. The marking does not make the number a coined term.
   let visible = "200K 的上下文上限（一次对话最多装 200K token）。压缩后第 1 次调用约 61K token，第 3 次约 149–159K token，\
@@ -217,8 +219,7 @@ fn a_marked_term_with_its_gloss_at_first_use_is_no_candidate_and_its_words_are_n
 
 #[test]
 fn a_marked_term_without_its_gloss_is_a_candidate_and_its_words_are_none() {
-  let (findings, candidates) =
-    decided("构建目录，即 rust/target 和 web/target。", &["rust/target", "web/target"], &[]);
+  let (findings, candidates) = decided("构建目录，即 rust/target 和 web/target。", &["rust/target", "web/target"], &[]);
   assert!(findings.is_empty(), "{findings:?}");
   assert_eq!(candidates, ["rust/target", "web/target"]);
 }

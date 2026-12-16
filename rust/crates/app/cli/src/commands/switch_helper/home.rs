@@ -1,6 +1,6 @@
 //! `home-helper`: the profile-home reads of the switch — the port, the access key's file, one run's process liveness,
-//! the outcome a run recorded, and the quota end that accounts for a run which failed over. The live-run scan lives in
-//! `scan.rs`. The reads share the same session layout.
+//! the outcome a run recorded, the quota end that accounts for a run which failed over, and the cancel that closed a
+//! run before the old server stopped. The live-run scan lives in `scan.rs`. The reads share the same session layout.
 
 use std::ffi::OsString;
 use std::fs;
@@ -16,16 +16,18 @@ use charliebot_core::event_types;
 use charliebot_core::proc_identity::is_same_process;
 use charliebot_core::run_kind::RunKind;
 use charliebot_core::text_repr;
+use charliebot_core::utc_datetime::UtcDateTime;
 use charliebot_store::chat_events::{self, LineRule, LogReadError};
 use charliebot_store::layout;
 use charliebot_store::run_logs::{self, RUN_EVENTS_NAME};
 use charliebot_store::run_records::{
-  RETRY_OF_RUN_ID_FIELD, RUN_METADATA_NAME, RunOutcomeKind, STARTED_AT_FIELD, read_run_metadata,
+  ENDED_AT_FIELD, RETRY_OF_RUN_ID_FIELD, RUN_METADATA_NAME, RunOutcomeKind, STARTED_AT_FIELD, read_run_metadata,
 };
 use serde_json::{Map, Value};
 
 use super::access_key;
 use super::common::{USAGE, exact, failed, metadata_read_failure, read_config};
+use super::prior_record;
 use super::scan::{self, ReattachState};
 
 /// How long the outcome read waits for a manager turn's finish callback to persist its fact.
@@ -43,6 +45,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     Some("alive") => alive(rest),
     Some("outcome") => outcome(rest),
     Some("own-failure") => own_failure(rest),
+    Some("cancelled-before-stop") => cancelled_before_stop(rest),
     _ => Err(CliExit::usage(USAGE)),
   }
 }
@@ -115,9 +118,20 @@ fn outcome(args: &[OsString]) -> Result<(), CliExit> {
   Ok(())
 }
 
-/// The outcome text of the run: the last outcome that a `run_finished` fact names for it, read from the session's
-/// archive files and then its live event log. Empty when no fact names the run.
+/// The outcome text of the run: the last outcome that a `run_finished` fact names for it. Empty when no fact names the
+/// run.
 fn run_outcome(session: &Path, run_id: &str) -> Result<String, CliExit> {
+  Ok(run_facts(session, run_id)?.outcome.text())
+}
+
+/// One run's record and the facts that its session's events name for it.
+struct RunFacts {
+  metadata: Value,
+  outcome: Outcome,
+}
+
+/// The run's record and its facts, read from the session's archive files and then its live event log.
+fn run_facts(session: &Path, run_id: &str) -> Result<RunFacts, CliExit> {
   let metadata_path = layout::runs_dir(session).join(run_id).join(RUN_METADATA_NAME);
   let metadata =
     read_run_metadata(&metadata_path).map_err(|error| failed(metadata_read_failure(&metadata_path, error)))?;
@@ -140,7 +154,7 @@ fn run_outcome(session: &Path, run_id: &str) -> Result<String, CliExit> {
       wait_for_outcome(&live, &mut consumed, &mut line_number, &mut outcome, run_id).map_err(failed)?;
     }
   }
-  Ok(outcome.text())
+  Ok(RunFacts { metadata, outcome })
 }
 
 /// `own-failure HOME SESSION RUN`: `quota SUCCESSOR` when the run ended failed on its own quota end and its session
@@ -163,6 +177,41 @@ fn own_failure(args: &[OsString]) -> Result<(), CliExit> {
     None => println!(),
   }
   Ok(())
+}
+
+/// `cancelled-before-stop HOME SESSION RUN LOG`: `cancelled` when a cancel closed the run before the old server
+/// stopped, and empty otherwise. The run's records must name a cancel request and show the run interrupted, and the run
+/// must have ended earlier than the last `stopping the old server` line of LOG. A run with no record is empty, as in
+/// `own-failure`. The check A and the readback both apply this rule, so a run that a signal ended with no cancel request
+/// is not cancelled.
+fn cancelled_before_stop(args: &[OsString]) -> Result<(), CliExit> {
+  let [home, session_id, run_id, log] = exact::<4>(args)?;
+  let session = config::sessions_dir_in(Path::new(&home)).join(&session_id);
+  let recorded = layout::runs_dir(&session).join(&run_id).join(RUN_METADATA_NAME).is_file();
+  if recorded && closed_before_stop(&session, &run_id, Path::new(&log))? {
+    println!("cancelled");
+  } else {
+    println!();
+  }
+  Ok(())
+}
+
+/// Whether a cancel closed the recorded run before the stop that LOG holds. See `cancelled_before_stop`.
+fn closed_before_stop(session: &Path, run_id: &str, log: &Path) -> Result<bool, CliExit> {
+  let facts = run_facts(session, run_id)?;
+  let interrupted = facts.outcome.text() == RunOutcomeKind::Interrupted.as_str();
+  if !(facts.outcome.stop_requested && interrupted) {
+    return Ok(false);
+  }
+  let Some(ended_at) = facts.metadata.get(ENDED_AT_FIELD).and_then(Value::as_str) else {
+    return Ok(false);
+  };
+  let Some(stop_micros) = prior_record::old_server_stop_micros(log).map_err(failed)? else {
+    return Ok(false);
+  };
+  let ended =
+    UtcDateTime::parse(ended_at).map_err(|error| failed(format!("ended_at {ended_at} of run {run_id}: {error}")))?;
+  Ok(ended.into_inner().unix_timestamp_nanos() / 1000 < i128::from(stop_micros))
 }
 
 /// Whether the run's last rate-limit record rejects it. The backend writes its rate-limit records into the run's event
@@ -257,11 +306,13 @@ fn wait_for_outcome(
   Ok(())
 }
 
-/// The facts one run's `run_finished` lines carry: the last outcome and whether any fact named the run.
+/// The facts one run's `run_finished` and `run_stop_requested` lines carry: the last outcome, whether any fact named
+/// the run, and whether a cancel asked for the run to stop.
 #[derive(Default)]
 struct Outcome {
   value: Option<Value>,
   recorded: bool,
+  stop_requested: bool,
 }
 
 impl Outcome {
@@ -269,11 +320,15 @@ impl Outcome {
   fn read(&mut self, line: &str, number: usize, path: &Path, run_id: &str) {
     match chat_events::decode_line(line.as_bytes()) {
       Ok(event) => {
-        if event.get("type").and_then(Value::as_str) == Some(event_types::RUN_FINISHED)
-          && event.get(event_types::RUN_ID).and_then(Value::as_str) == Some(run_id)
-        {
+        let kind = event.get("type").and_then(Value::as_str);
+        if event.get(event_types::RUN_ID).and_then(Value::as_str) != Some(run_id) {
+          return;
+        }
+        if kind == Some(event_types::RUN_FINISHED) {
           self.recorded = true;
           self.value = event.get("outcome").cloned();
+        } else if kind == Some(event_types::RUN_STOP_REQUESTED) {
+          self.stop_requested = true;
         }
       }
       Err(_) => eprintln!("skipped line {number} of {}: not JSON", path.display()),

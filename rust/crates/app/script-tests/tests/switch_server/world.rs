@@ -364,6 +364,9 @@ impl World {
     env.insert("GIT_CONFIG_GLOBAL".to_string(), "/dev/null".to_string());
     env.remove("CHARLIEBOT_REPO_ROOT");
     env.insert("CHARLIEBOT_HOME".to_string(), home.display().to_string());
+    // A switch log's stop stamp is the host's local clock, and the run records are UTC. The fixtures write both, so the
+    // clock is UTC here and a stamp reads the same in each.
+    env.insert("TZ".to_string(), "UTC".to_string());
     env.insert("CHARLIEBOT_RELEASES_DIR".to_string(), releases.display().to_string());
     env.insert("CHARLIEBOT_LOG_DIR".to_string(), logs.display().to_string());
     // The host release lock lives under the sandbox, never beside the user's home.
@@ -538,6 +541,7 @@ impl World {
     env.insert("NEW_LOG".to_string(), launch_log.display().to_string());
     env.insert("NEW_OFFSET".to_string(), "0".to_string());
     env.insert("WORK".to_string(), work.display().to_string());
+    env.insert("LOG".to_string(), self.logs.join("switch_test.log").display().to_string());
     let snippet = format!("source \"$1\" rust {} && adopted", self.rust_sha);
     let mut command = harness::command("bash", &env);
     command.args(["-c", snippet.as_str(), "bash"]).arg(repo_switch());
@@ -786,7 +790,12 @@ REPO_ROOT="$CLONE"
 OLD_IMPL="$3"
 PREV_IMPL="$3"
 OLD_SHA="$4"
-stop_serving() { OLD_STOPPED=1; kill -KILL "$RUN_PID" 2>/dev/null; log "old server stopped"; }
+stop_serving() {
+  OLD_STOPPED=1
+  kill -KILL "$RUN_PID" 2>/dev/null
+  [ -z "${ENDED_RECORD:-}" ] || cp "$ENDED_RECORD" "$RUN_RECORD"
+  log "old server stopped"
+}
 start_in_pane() { printf 'server-start\n' >> "$SYSTEMCTL_RECORDS"; }
 wait_ready() { :; }
 serving() { :; }
@@ -1584,8 +1593,28 @@ preflight
     record_outcome(&self.home, run_id, outcome);
   }
 
-  /// The record of a run that ended: its end time is set, and its outcome is recorded as failed.
+  /// The record of a run that ended failed.
   pub fn seed_failed_run(&self, run_id: &str) {
+    self.write_ended_run(run_id, "2026-11-26T17:27:25.658205Z", -1);
+    self.record_outcome(run_id, "failed");
+  }
+
+  /// The record of a run that a cancel closed at `ended_at`: the cancel's stop request is in the session's chat events,
+  /// and the run ended interrupted with exit 143, as the stop leaves it.
+  pub fn seed_cancelled_run(&self, run_id: &str, ended_at: &str) {
+    self.write_ended_run(run_id, ended_at, 143);
+    record_stop_request(&self.home, run_id);
+    self.record_outcome(run_id, "interrupted");
+  }
+
+  /// The record of a run that a signal ended at `ended_at` with no cancel: exit 143, interrupted, and no stop request.
+  pub fn seed_signalled_run(&self, run_id: &str, ended_at: &str) {
+    self.write_ended_run(run_id, ended_at, 143);
+    self.record_outcome(run_id, "interrupted");
+  }
+
+  /// The record of a run that ended at `ended_at` with `exit_code`, with no outcome fact yet.
+  fn write_ended_run(&self, run_id: &str, ended_at: &str, exit_code: i64) {
     let run_dir = self.home.join("sessions").join(SESSION).join("data/runs").join(run_id);
     fs::create_dir_all(&run_dir).expect("the run directory");
     let record = json!({
@@ -1594,11 +1623,53 @@ preflight
       "kind": "work",
       "backend": "claude-haiku",
       "started_at": "2026-11-26T16:20:25.188443Z",
-      "ended_at": "2026-11-26T17:27:25.658205Z",
-      "exit_code": -1,
+      "ended_at": ended_at,
+      "exit_code": exit_code,
     });
     fs::write(run_dir.join("metadata.json"), record.to_string()).expect("the run record");
-    self.record_outcome(run_id, "failed");
+  }
+
+  /// The forward path of the live run `run_id`, whose process `run_pid` is the stop's target, that a cancel closed at
+  /// `ended_at`. The server ends the run's record when the stop does, so the record ends only after the scan that
+  /// precedes the stop has found the run live. `launch_output` is the new server's launch log.
+  pub fn switch_forward_ending_run_at_stop(
+    &self,
+    run_id: &str,
+    run_pid: u32,
+    launch_output: &str,
+    ended_at: &str,
+  ) -> Run {
+    let record =
+      self.home.join("sessions").join(SESSION).join("data/runs").join(run_id).join("metadata.json");
+    let mut ended: Value =
+      serde_json::from_str(&fs::read_to_string(&record).expect("the run record"))
+        .expect("the run record is JSON");
+    ended["ended_at"] = json!(ended_at);
+    let staged = self.root().join("ended-record.json");
+    fs::write(&staged, ended.to_string()).expect("the ended run record");
+    let (staged, record) = (staged.display().to_string(), record.display().to_string());
+    self.forward_to(
+      &self.rust_sha,
+      run_pid,
+      launch_output,
+      ":",
+      Capture::Stub(":"),
+      &[("ENDED_RECORD", staged.as_str()), ("RUN_RECORD", record.as_str())],
+    )
+  }
+
+  /// The stop request a cancel leaves in the session's chat events for the live run.
+  pub fn record_stop_request(&self, run_id: &str) {
+    record_stop_request(&self.home, run_id);
+  }
+
+  /// The switch log that the readback reads, with the old server's stop at `stop` (YYYY-MM-DD HH:MM:SS.mmm).
+  pub fn seed_switch_stop(&self, stop: &str) {
+    let line = format!(
+      "{stop} switch: stopping the old server, pid 1 (rust {}): SIGTERM, 60s budget",
+      self.old_sha
+    );
+    fs::write(self.logs.join("switch_test.log"), format!("{line}\n")).expect("the switch log");
   }
 
   /// The event log of a run whose last rate-limit record rejects it: the quota end that stopped the run.
@@ -1842,14 +1913,36 @@ exit 1
 
 /// The run_finished fact that a run's stop leaves in the session's chat events.
 pub fn record_outcome(home: &Path, run_id: &str, outcome: &str) {
-  let event = json!({
-    "id": Uuid::new_v4().to_string(),
-    "type": "run_finished",
-    "actor": "system",
-    "source_session_id": SESSION,
-    "run_id": run_id,
-    "outcome": outcome,
-  });
+  append_chat_event(
+    home,
+    json!({
+      "id": Uuid::new_v4().to_string(),
+      "type": "run_finished",
+      "actor": "system",
+      "source_session_id": SESSION,
+      "run_id": run_id,
+      "outcome": outcome,
+    }),
+  );
+}
+
+/// The run_stop_requested fact that a cancel leaves in the session's chat events.
+pub fn record_stop_request(home: &Path, run_id: &str) {
+  append_chat_event(
+    home,
+    json!({
+      "id": Uuid::new_v4().to_string(),
+      "type": "run_stop_requested",
+      "actor": "system",
+      "source_session_id": SESSION,
+      "run_id": run_id,
+      "request_id": Uuid::new_v4().to_string(),
+    }),
+  );
+}
+
+/// Appends one control fact to the session's chat events, the log the switch's reads scan.
+fn append_chat_event(home: &Path, event: Value) {
   let path = home.join("sessions").join(SESSION).join("data/chat_events.jsonl");
   let mut events =
     OpenOptions::new().create(true).append(true).open(&path).expect("the chat events");

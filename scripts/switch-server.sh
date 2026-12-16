@@ -52,7 +52,9 @@
 # outcome success in the switch's own log
 # (`readback: run <id> ended during the switch: outcome success`). Or it must end failed on its own quota end, with a
 # run of its session that the server started for it as a retry: `own_failure` reads that rule from the run's records,
-# and the readback applies the same rule. The server is the first server log that holds a launch at or after the prior
+# and the readback applies the same rule. Or a cancel closed it before the stop: its records name a cancel request,
+# show it interrupted, and it ended before the prior switch's last `stopping the old server` line. The readback applies
+# that rule too. The server is the first server log that holds a launch at or after the prior
 # switch's last server stop, to the millisecond (its `stopping the old server` line, or its `no server listens` line),
 # and no later than this check. The prior switch's log may end before that server starts: a switch killed after its
 # stop leaves the server's launcher to start it. A prior switch with no stop, or no server log in that span, names the
@@ -314,6 +316,7 @@ supports_switch_helper() {
   local home="$1.probe-home" key="$1.probe-key"
   probe_verb "$1" run-first-command "$home" probe probe || return 1
   probe_verb "$1" home-helper own-failure "$home" probe probe || return 1
+  probe_verb "$1" home-helper cancelled-before-stop "$home" probe probe probe || return 1
   probe_verb "$1" home-helper access-key "$home" "$key" || return 1
   probe_verb "$1" runs-missing "$home" || return 1
   probe_verb "$1" prior-stop-line "$home" || return 1
@@ -348,7 +351,7 @@ helper() {
 # FILE, created mode 0600, and prints nothing, so no output of the helper carries the key. `scan` takes the running
 # implementation (`rust <sha>`) and prints one line per live Run (live) and one per refusal (block); `alive` prints
 # alive or ended for a recorded (pid, pid start); `outcome` reads the terminal fact so readback can distinguish a
-# completed run from one the stop killed; `own-failure` reads the quota-end rule of adopted.
+# completed run from one the stop killed; `own-failure` and `cancelled-before-stop` read the rules of adopted.
 home_helper() {
   local mode=$1
   shift
@@ -359,6 +362,7 @@ home_helper() {
     alive) helper home-helper alive "$1" "$2" ;;
     outcome) helper home-helper outcome "$HOME_DIR" "$1" "$2" ;;
     own-failure) helper home-helper own-failure "$HOME_DIR" "$1" "$2" ;;
+    cancelled-before-stop) helper home-helper cancelled-before-stop "$HOME_DIR" "$1" "$2" "$3" ;;
     *)
       log "unknown home helper mode $mode"
       return 1
@@ -560,12 +564,13 @@ own_failure() {
 
 # adopted: every live run recorded before the stop is accounted for by this launch's recovery. A run whose process still
 # runs must have a task_recovery_resume line. A run whose process has ended needs its recorded outcome: a run's process
-# survives a server stop by design, so an ended run is accounted for when it completed, or when it failed on its own
-# quota end and its session continued in the run the server started for it (own_failure). Any other ended run died
-# during the switch. A death is logged and counted in DIED_RUNS without failing the readback: no switch back can adopt
-# an ended run, so switch_forward keeps the new server and exits 4.
+# survives a server stop by design, so an ended run is accounted for when it completed, when a cancel closed it before
+# the stop (cancelled-before-stop), or when it failed on its own quota end and its session continued in the run the
+# server started for it (own_failure). Any other ended run died during the switch. A death is logged and counted in
+# DIED_RUNS without failing the readback: no switch back can adopt an ended run, so switch_forward keeps the new server
+# and exits 4.
 adopted() {
-  local run_id pid pid_start session_id outcome facts kind successor
+  local run_id pid pid_start session_id outcome facts kind successor cancelled
   while IFS=$'\t' read -r _ session_id run_id _ pid pid_start; do
     if launch_has task_recovery_resume "run_id=$run_id"; then
       continue
@@ -577,6 +582,14 @@ adopted() {
       }
       if [ "$outcome" = success ]; then
         log "readback: run $run_id ended during the switch: outcome success"
+        continue
+      fi
+      cancelled="$(home_helper cancelled-before-stop "$session_id" "$run_id" "$LOG")" || {
+        log "readback: cannot read the records of run $run_id"
+        return 1
+      }
+      if [ "$cancelled" = cancelled ]; then
+        log "readback: run $run_id was cancelled before the old server stopped: outcome $outcome"
         continue
       fi
       facts="$(own_failure "$session_id" "$run_id")" || {
@@ -1576,11 +1589,11 @@ prior_switch_log() {
 }
 
 # check_prior_switch: check A of the standing switch rule. Each run that the prior switch recorded must be reattached on
-# the server that served when it ended, end with outcome success in its own log, or end failed on its own quota end with
-# the run its session continued in (own_failure). A run that is neither refuses the switch and is named.
-# --approve-unaccounted-runs lets the switch proceed over the named runs, and nothing else does.
+# the server that served when it ended, end with outcome success in its own log, end failed on its own quota end with
+# the run its session continued in (own_failure), or be cancelled before the stop. A run that is neither refuses the
+# switch and is named. --approve-unaccounted-runs lets the switch proceed over the named runs, and nothing else does.
 check_prior_switch() {
-  local prior runs stop stop_stamp server run session facts kind successor why gap="" unaccounted=""
+  local prior runs stop stop_stamp server run session facts kind successor cancelled why gap="" unaccounted=""
   if ! prior="$(prior_switch_log)"; then
     why="no switch record under $LOG_DIR passed its preflight"
   elif [ ! -f "${prior%.log}.runs" ]; then
@@ -1601,6 +1614,12 @@ check_prior_switch() {
     while IFS=$'\t' read -r _state session run _rest; do
       if [ -n "$server" ] && helper launch-has "$server" task_recovery_resume "run_id=$run"; then continue; fi
       if grep -Fq "readback: run $run ended during the switch: outcome success" "$prior"; then continue; fi
+      cancelled="$(home_helper cancelled-before-stop "$session" "$run" "$prior")" \
+        || fail "cannot read the records of run $run"
+      if [ "$cancelled" = cancelled ]; then
+        log "check A: run $run was cancelled before the prior switch's last server stop"
+        continue
+      fi
       facts="$(own_failure "$session" "$run")" || fail "cannot read the records of run $run"
       if [ -n "$facts" ]; then
         read -r kind successor <<< "$facts"

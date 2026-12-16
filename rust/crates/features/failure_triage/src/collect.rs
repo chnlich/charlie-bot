@@ -20,9 +20,9 @@ use std::sync::LazyLock;
 use anyhow::{Context, Result, bail};
 use charliebot_core::config::sessions_dir_in;
 use charliebot_core::event_types;
+use charliebot_core::instance_zone;
 use charliebot_core::logline;
 use charliebot_core::logline::Row;
-use charliebot_core::pacific;
 use charliebot_core::run_kind::RunKind;
 use charliebot_core::timefmt;
 use charliebot_store::CompactValue;
@@ -574,7 +574,7 @@ fn log_message(row: &Row) -> String {
   row.fields.iter().map(|(key, value)| format!("{key}={value}")).collect::<Vec<_>>().join(" ")
 }
 
-/// The instant of a text log stamp and the text after it. A stamp without `Z` is local Pacific time, as the launcher
+/// The instant of a text log stamp and the text after it. A stamp without `Z` is local time in the instance zone, as the launcher
 /// wrote it before the server wrote UTC stamps.
 fn parse_text_stamp(line: &str) -> Option<(Timestamp, &str)> {
   let caps = TEXT_STAMP.captures(line)?;
@@ -585,7 +585,7 @@ fn parse_text_stamp(line: &str) -> Option<(Timestamp, &str)> {
   let instant = if caps.get(4).is_some_and(|zone| zone.as_str() == "Z") {
     format!("{date}T{time}.{fraction}Z").parse::<Timestamp>().ok()?
   } else {
-    let zone = pacific::zone().ok()?;
+    let zone = instance_zone::zone().ok()?;
     let local = format!("{date}T{time}.{fraction}").parse::<DateTime>().ok()?;
     zone.to_zoned(local).ok()?.timestamp()
   };

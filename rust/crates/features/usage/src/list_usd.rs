@@ -15,7 +15,7 @@ use anyhow::Context;
 use charliebot_core::list_price::{self, PriceError, TokenCounts};
 use rusqlite::Connection;
 
-use crate::pacific::Week;
+use crate::calendar::Week;
 use crate::sql::{self, KEEP_WHOLE_PREFIX};
 
 /// The event a model with no list price is logged under, once per page build.
@@ -128,7 +128,7 @@ impl UsdMap {
   }
 }
 
-/// The figures of the page's windows: all time, the last Pacific week, the week before it, and this week to date.
+/// The figures of the page's windows: all time, the last calendar week, the week before it, and this week to date.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct WindowUsd {
   pub all: UsdMap,

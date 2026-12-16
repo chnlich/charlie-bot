@@ -1,6 +1,6 @@
 //! The usage ledger that a version 16 home holds: `usage_ledger.sqlite3` at the home's root, beside the sessions. The
 //! usage page reads its ledger at `<CHARLIEBOT_HOME>/usage/ledger.sqlite3`, so a trial writes a copy of this ledger
-//! there, moved into the last Pacific week (`copy_seed_ledger`). A version 17 home adds the priced calls of the seeded
+//! there, moved into the last calendar week (`copy_seed_ledger`). A version 17 home adds the priced calls of the seeded
 //! week to the same file (`PRICED_CALLS`). A version 19 home leaves the calls of the unpriced model out of it
 //! (`holds`).
 //!
@@ -38,7 +38,7 @@ const CAPTURED_AT: &str = "2026-12-03T00:00:00+00:00";
 pub const UNPRICED_MODEL: &str = "synthetic-model-unpriced";
 
 /// The Monday of the seeded week that holds the priced model's 24 November call, the unpriced model's 26 November call
-/// and the version 17 priced calls. A shift of whole weeks moves this Monday to the Monday of the last Pacific week,
+/// and the version 17 priced calls. A shift of whole weeks moves this Monday to the Monday of the last calendar week,
 /// which puts every call in the usage page's last week.
 fn seeded_week_monday() -> Date {
   date(2026, 11, 23)
@@ -196,7 +196,7 @@ pub fn write_shifted_to(path: &Path, weeks: i64, data_version: DataVersion) -> R
   ledger.close()
 }
 
-/// Writes to `output` the usage ledger that the seed home `seed` holds, every call moved into the last Pacific week, and
+/// Writes to `output` the usage ledger that the seed home `seed` holds, every call moved into the last calendar week, and
 /// returns the weeks moved. The ledger holds the calls of the data version that the seed's manifest names. A seed
 /// without the ledger file is an error: a trial copies a ledger only where the seed has one.
 pub fn copy_seed_ledger(seed: &Path, output: &Path) -> Result<i64> {
@@ -204,7 +204,7 @@ pub fn copy_seed_ledger(seed: &Path, output: &Path) -> Result<i64> {
     bail!("the seed home {} holds no usage ledger", seed.display());
   }
   let data_version = seed_data_version(seed)?;
-  let weeks = weeks_to_last_pacific_week()?;
+  let weeks = weeks_to_last_calendar_week()?;
   write_shifted_to(output, weeks, data_version)?;
   Ok(weeks)
 }
@@ -217,14 +217,14 @@ fn seed_data_version(seed: &Path) -> Result<DataVersion> {
   DataVersion::from_str(&version, false).map_err(|error| anyhow!("the seed home {}: {error}", seed.display()))
 }
 
-/// The whole weeks from the seeded Monday to the Monday of the last Pacific week, the week before the one the server's
-/// clock is in. The usage page's weeks are Pacific calendar weeks, so this shift puts the seeded calls where the page
+/// The whole weeks from the seeded Monday to the Monday of the last calendar week, the week before the one the server's
+/// clock is in. The usage page's weeks are calendar weeks, so this shift puts the seeded calls where the page
 /// reads them.
-pub fn weeks_to_last_pacific_week() -> Result<i64> {
+pub fn weeks_to_last_calendar_week() -> Result<i64> {
   let last = Week::last_before(Timestamp::now())?;
   let days = seeded_week_monday()
     .until(last.monday)
-    .context("the days from the seeded week to the last Pacific week")?
+    .context("the days from the seeded week to the last calendar week")?
     .get_days();
   Ok(i64::from(days / 7))
 }

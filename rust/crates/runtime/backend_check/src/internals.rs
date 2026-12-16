@@ -83,6 +83,16 @@ pub(crate) fn is_configuration(roots: &Roots, path: &Path) -> bool {
     .is_some_and(|relative| relative.starts_with(repo_root::CONFIGS_DIR_NAME))
 }
 
+/// Whether a path is a profile file that the server configuration exempts whole: its path relative to the profile home
+/// is one of `server.backend_check_exempt_files`.
+pub(crate) fn is_exempt_home_file(vocab: &Vocabulary, roots: &Roots, path: &Path) -> bool {
+  path
+    .strip_prefix(&roots.home)
+    .ok()
+    .and_then(Path::to_str)
+    .is_some_and(|relative| vocab.exempt_home_files.contains(relative))
+}
+
 /// The text of some bytes, or `None` for a binary file: one with a NUL byte or invalid UTF-8 has no text to scan.
 pub(crate) fn decode_text(bytes: &[u8]) -> Option<String> {
   if bytes.contains(&0) {

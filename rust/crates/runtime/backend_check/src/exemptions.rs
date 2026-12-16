@@ -1,6 +1,7 @@
 //! The exemption table: the reviewed sites that a class matches and that stay as they are. It has one row per owned
-//! value, and one row for the backend drivers, which own their own harness names. The rows are split by root kind: the
-//! repository rows exempt repository files, and the host rows exempt files under the profile home.
+//! value, and one row for the backend drivers, which own their own harness names. The rows exempt repository files
+//! only. A file under the profile home is the host's own: the server configuration names each such file to skip
+//! (`server.backend_check_exempt_files`), and the table holds no row for it.
 //!
 //! A row exempts a hit by its path and its value, never by its line, so another value in the same file still refuses.
 //! A row's path is a file, or a directory that ends in `/` and covers every file under it. Each row names the owner
@@ -52,7 +53,7 @@ pub struct Exemption {
 
 /// The repository's reviewed rows. Each row's values are the sites that the match definition finds and that the owner
 /// keeps. A row exempts a file of the repository, and no file under the profile home.
-static REPO_EXEMPTIONS: [Exemption; 9] = [
+static REPO_EXEMPTIONS: [Exemption; 8] = [
   Exemption {
     path: "scripts/sync-skills.sh",
     values: Values::Invocation { command: "claude", marker: "-p" },
@@ -93,37 +94,13 @@ static REPO_EXEMPTIONS: [Exemption; 9] = [
     values: Values::OwnHarness,
     owner: "backend drivers: each driver's harness binary, argv and usage kind, which its type registers",
   },
-  Exemption {
-    path: "k8s/environ/fpt-k8s/helmfile.yaml",
-    // Split the prefix so `rust_scan` does not flag the exemption table entry itself as a model literal.
-    values: Values::ModelIds(&[
-      concat!("muse", "-bundle-eval"),
-      concat!("muse", "-launcher"),
-      concat!("muse", "-bundle-eval.values.yaml"),
-    ]),
-    owner: "another team's Helm release and file names in the deployments repo, not a CharlieBot backend",
-  },
-];
-
-/// The profile home's reviewed rows: the host's files that the owner keeps. No repository row exempts them.
-static HOME_EXEMPTIONS: [Exemption; 2] = [
-  Exemption {
-    path: "scripts/host-auth/claude_host2_readback.py",
-    values: Values::Invocation { command: "claude", marker: "-p" },
-    owner: "host login readback: one turn on the local login, with no model",
-  },
-  Exemption {
-    path: "scripts/host-auth/claude_account_login.py",
-    values: Values::Words(&["claude"]),
-    owner: "host login sign-in: the claude CLI path that `claude auth login` runs, a sign-in with no model call",
-  },
 ];
 
 /// The rows of a root kind. This is the one place that a root's kind picks its exemption set.
 fn rows(root: RootKind) -> &'static [Exemption] {
   match root {
     RootKind::Repo => &REPO_EXEMPTIONS,
-    RootKind::Home => &HOME_EXEMPTIONS,
+    RootKind::Home => &[],
   }
 }
 
@@ -214,46 +191,16 @@ mod tests {
     );
   }
 
-  #[test]
-  fn host_login_readback_row_exempts_its_invocation_only() {
-    assert_row(
-      RootKind::Home,
-      "scripts/host-auth/claude_host2_readback.py",
-      Class::FixedCommand,
-      "claude -p",
-      &[(Class::FixedCommand, "claude -p --model claude-opus-5"), (Class::FixedCommand, "codex")],
-    );
-  }
-
-  /// The sign-in script names the claude CLI in one constant, and `claude auth login` runs it with no model call. The
-  /// bare name is exempt in that file, and a call with a marker in the same file stays a hit.
-  #[test]
-  fn host_sign_in_row_exempts_the_bare_command_constant_only() {
-    assert_row(
-      RootKind::Home,
-      "scripts/host-auth/claude_account_login.py",
-      Class::FixedCommand,
-      "claude",
-      &[
-        (Class::FixedCommand, "claude -p"),
-        (Class::FixedCommand, "claude -p --model claude-opus-5"),
-        (Class::ModelId, "claude-opus-5"),
-      ],
-    );
-  }
-
-  /// A row exempts only the files of its own root kind. A repository row does not exempt the same path under the
-  /// profile home, and a host row does not exempt the repository's file at its path.
+  /// A repository row exempts only the repository's file. The same path under the profile home stays a hit: the profile
+  /// home has no rows, and its exempt files come from the server configuration.
   #[test]
   fn rows_exempt_only_the_files_of_their_root_kind() {
-    let readback = "scripts/host-auth/claude_host2_readback.py";
     assert!(
       find(RootKind::Repo, "scripts/sync-skills.sh", Class::FixedCommand, "claude -p").is_some()
     );
     assert!(
       find(RootKind::Home, "scripts/sync-skills.sh", Class::FixedCommand, "claude -p").is_none()
     );
-    assert!(find(RootKind::Repo, readback, Class::FixedCommand, "claude -p").is_none());
   }
 
   #[test]
@@ -412,32 +359,10 @@ mod tests {
     }
   }
 
-  #[test]
-  fn fpt_k8s_helmfile_row_exempts_its_three_names_only() {
-    let path = "k8s/environ/fpt-k8s/helmfile.yaml";
-    for value in ["muse-bundle-eval", "muse-launcher", "muse-bundle-eval.values.yaml"] {
-      assert_row(
-        RootKind::Repo,
-        path,
-        Class::ModelId,
-        value,
-        &[
-          (Class::ModelId, "muse-voice-transcribe-1.0"),
-          (Class::OptionId, value),
-          (Class::DefaultValue, value),
-        ],
-      );
-      assert!(
-        find(RootKind::Repo, "k8s/environ/xinjiang/helmfile.yaml", Class::ModelId, value).is_none()
-      );
-    }
-  }
-
-  /// Every row names an owner, and the reviewed rows are eleven: nine repository rows and the host's two rows.
+  /// Every row names an owner, and the reviewed rows are the eight repository rows.
   #[test]
   fn every_row_names_its_owner() {
-    assert_eq!(REPO_EXEMPTIONS.len(), 9);
-    assert_eq!(HOME_EXEMPTIONS.len(), 2);
-    assert!(REPO_EXEMPTIONS.iter().chain(&HOME_EXEMPTIONS).all(|row| !row.owner.is_empty()));
+    assert_eq!(REPO_EXEMPTIONS.len(), 8);
+    assert!(REPO_EXEMPTIONS.iter().all(|row| !row.owner.is_empty()));
   }
 }

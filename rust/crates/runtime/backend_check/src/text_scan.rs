@@ -416,6 +416,7 @@ mod tests {
       models: set(&[]),
       hosts: set(&["aigw.example.team"]),
       id_prefixes: set(&["claude-"]),
+      exempt_home_files: set(&[]),
     }
   }
 

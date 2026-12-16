@@ -50,7 +50,8 @@ const proseStub = (text) => `<md>${escapeHtmlText(text)}</md>`;
 // active session; the sandbox records what it registers and which session is
 // active, so each test drives a part the way the page does.
 function loadCron(fetch, {readyState = 'complete', sessionId = 'other-session', isMobile = false} = {}) {
-  const elements = {};
+  // The server names the instance zone on the timezone input; a new task starts in it.
+  const elements = {'cron-timezone': createElement({dataset: {defaultTimezone: 'America/Los_Angeles'}})};
   const registered = {
     workspaceBadges: [], rowBadges: [], rowLines: [], menuItems: [], groupMenuItems: [], previewLimitExemptions: [],
     taskContextSections: [],

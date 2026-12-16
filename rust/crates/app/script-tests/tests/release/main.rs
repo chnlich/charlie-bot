@@ -2209,7 +2209,7 @@ fn test_trial_serve_answers_the_chat_page_with_200() {
 const FETCH_USAGE_PAGE: &str =
   r#"curl -s -f -H "$CHARLIEBOT_SERVE_AUTH_HEADER" "$CHARLIEBOT_SERVE_URL/token-usage" -o "$1""#;
 
-/// A version 16 seed's usage ledger reaches the trial's usage page, and the page answers it. The page's last Pacific week
+/// A version 16 seed's usage ledger reaches the trial's usage page, and the page answers it. The page's last calendar week
 /// holds the unpriced model, which has no list price, so the page names that model on its not-counted line and leaves
 /// it out of the USD total. The evidence names the week shift the copy moved by.
 #[test]

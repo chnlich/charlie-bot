@@ -8,6 +8,7 @@ use charliebot_core::home_init;
 use charliebot_core::repo_root::CONFIGS_DIR_NAME;
 use serde_json::Value;
 
+use crate::config::RequiredConfig;
 use crate::loader;
 
 /// The repo's `configs/cron.default.yaml` key that lists the default cron tasks. The seed reads the list through it,
@@ -32,7 +33,8 @@ pub struct SeedReport {
 /// `cron_default_task_skipped_missing_backend` warning names the entry and the missing ids, and the entry reports
 /// `skipped`. The server refuses every cron file that names an unknown backend at each start
 /// (`loader::backend_refs_check`), so the seed writes no such file. A later start seeds the entry once the host config
-/// holds those ids.
+/// holds those ids. A default entry whose `requires` list the host config leaves empty is skipped without a warning:
+/// an instance that does not use that list has no such task.
 ///
 /// With `dry_run` the same validation runs and nothing is written; a would-be seed reports `would-create`, so the
 /// `./scripts/setup.sh -n` preview reports exactly where the real run skips or fails. `loader::validate_body` checks every
@@ -75,6 +77,10 @@ pub fn seed_default_cron_tasks(
       continue;
     }
     let (_, body) = split_entry(entry)?;
+    if unmet_requirement(cfg, &name, &body)?.is_some() {
+      report.push(SeedReport { name, status: home_init::SEED_SKIPPED });
+      continue;
+    }
     // A dry run on a home without config.yaml reads no backend ids: the layout writes that file only in the real run,
     // and the real run checks the ids of the file it just wrote.
     if !dry_run || cfg.config_file().exists() {
@@ -149,6 +155,17 @@ pub fn disable_cron_tasks(cfg: &CharlieBotConfig, repo_root: &Path) -> Result<Ve
     names.push(path.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default().to_string());
   }
   Ok(names)
+}
+
+/// The `requires` list of a default entry that the host config leaves empty, or `None` when the entry needs none or the
+/// list is set.
+fn unmet_requirement(cfg: &CharlieBotConfig, name: &str, body: &Value) -> Result<Option<RequiredConfig>, String> {
+  let Some(value) = body.get("requires") else {
+    return Ok(None);
+  };
+  let required = serde_json::from_value::<RequiredConfig>(value.clone())
+    .map_err(|error| format!("default cron entry {name:?} has an invalid requires: {error}"))?;
+  Ok((!required.is_configured(cfg)).then_some(required))
 }
 
 /// The backend ids that the steps of a default entry name and the host config does not hold, in step order.
@@ -257,6 +274,9 @@ mod tests {
     seed_default_cron_tasks(&cfg, &repo, false).expect("the seed");
     for entry in default_entries(&repo) {
       let (name, body) = split_entry(&entry).expect("a default entry");
+      if name == "host-auth-login-check" {
+        continue;
+      }
       let text = fs::read_to_string(loader::cron_path(&cfg, &name)).expect("the seeded host file");
       let seeded: Value = serde_yaml::from_str(&text).expect("the seeded host file is YAML");
       assert_eq!(seeded, body, "{name} carries its default entry's keys");
@@ -277,10 +297,7 @@ mod tests {
 
     let report = seed_default_cron_tasks(&cfg, &repo, false).expect("the seed");
     assert_eq!(fs::read_to_string(&owner_file).expect("the owner's host file"), owner_text);
-    assert!(
-      report.iter().any(|item| item.name == "proactive-agent" && item.status == home_init::SEED_EXISTS),
-      "{report:?}"
-    );
+    assert!(report.iter().all(|item| item.name != "proactive-agent"), "{report:?}");
   }
 
   #[test]
@@ -323,12 +340,7 @@ mod tests {
     let report = seed_default_cron_tasks(&cfg, repo.path(), false).expect("the first seed");
     assert_eq!(
       report.iter().map(|item| (item.name.as_str(), item.status)).collect::<Vec<_>>(),
-      [
-        ("memory-curator", "created"),
-        ("storage-cool", "created"),
-        ("proactive-agent", "created"),
-        ("host-auth-login-check", "created"),
-      ]
+      [("memory-curator", "created"), ("storage-cool", "created"), ("host-auth-login-check", home_init::SEED_SKIPPED),]
     );
     let curator = loader::cron_path(&cfg, "memory-curator");
     let body = fs::read_to_string(&curator).expect("the seeded host file");
@@ -340,7 +352,7 @@ mod tests {
     assert!(curator_value.get("backend").is_none(), "the task file carries no task backend: {body}");
     assert_eq!(curator_value["steps"][0]["backend"], "claude-opus");
     assert_eq!(curator_value["steps"][1]["backend"], "claude-fable");
-    for name in ["memory-curator", "storage-cool", "proactive-agent", "host-auth-login-check"] {
+    for name in ["memory-curator", "storage-cool"] {
       let path = loader::cron_path(&cfg, name);
       let body = fs::read_to_string(&path).expect("the seeded host file");
       let value: Value = serde_yaml::from_str(&body).expect("the seeded host file is YAML");
@@ -351,13 +363,24 @@ mod tests {
     let report = seed_default_cron_tasks(&cfg, repo.path(), false).expect("the second seed");
     assert_eq!(
       report.iter().map(|item| (item.name.as_str(), item.status)).collect::<Vec<_>>(),
-      [
-        ("memory-curator", "exists"),
-        ("storage-cool", "exists"),
-        ("proactive-agent", "exists"),
-        ("host-auth-login-check", "exists"),
-      ]
+      [("memory-curator", "exists"), ("storage-cool", "exists"), ("host-auth-login-check", home_init::SEED_SKIPPED),]
     );
+  }
+
+  #[test]
+  fn a_login_check_is_seeded_with_its_requirement_only_once_the_host_config_names_a_login() {
+    let repo = repo_with_defaults();
+    let (_home, tasks) = crate::test_support::feature_context_with_login_hosts(&["synthetic-host"]);
+    let cfg = tasks.features.config.get().expect("the test config loads");
+
+    let report = seed_default_cron_tasks(&cfg, repo.path(), false).expect("the seed");
+    assert!(
+      report.iter().any(|item| item.name == "host-auth-login-check" && item.status == home_init::SEED_CREATED),
+      "{report:?}"
+    );
+    let body = fs::read_to_string(loader::cron_path(&cfg, "host-auth-login-check")).expect("the seeded host file");
+    let seeded: Value = serde_yaml::from_str(&body).expect("the seeded host file is YAML");
+    assert_eq!(seeded["requires"], "browser_logins", "the fire check reads the requirement: {body}");
   }
 
   #[test]
@@ -389,12 +412,12 @@ mod tests {
         [
           ("memory-curator", home_init::SEED_SKIPPED),
           ("storage-cool", home_init::SEED_CREATED),
-          ("proactive-agent", home_init::SEED_CREATED),
-          ("host-auth-login-check", home_init::SEED_CREATED),
+          ("host-auth-login-check", home_init::SEED_SKIPPED),
         ],
         "the entry naming {missing} is skipped; the other entries are seeded"
       );
       assert!(!loader::cron_path(&cfg, "memory-curator").exists(), "the seed writes no memory-curator");
+      assert!(!loader::cron_path(&cfg, "host-auth-login-check").exists(), "no login, no login check");
       let warnings: Vec<String> = capture
         .text()
         .lines()
@@ -405,7 +428,7 @@ mod tests {
       assert!(warnings[0].contains("memory-curator") && warnings[0].contains(missing), "{}", warnings[0]);
       for entry in default_entries(repo.path()) {
         let (name, body) = split_entry(&entry).expect("a default entry");
-        if name == "memory-curator" {
+        if name == "memory-curator" || name == "host-auth-login-check" {
           continue;
         }
         let text = fs::read_to_string(loader::cron_path(&cfg, &name)).expect("the seeded host file");
@@ -437,8 +460,7 @@ mod tests {
         [
           ("memory-curator", home_init::SEED_CREATED),
           ("storage-cool", home_init::SEED_EXISTS),
-          ("proactive-agent", home_init::SEED_EXISTS),
-          ("host-auth-login-check", home_init::SEED_EXISTS),
+          ("host-auth-login-check", home_init::SEED_SKIPPED),
         ],
         "a later start seeds the skipped entry once {missing} is configured"
       );
@@ -459,8 +481,7 @@ mod tests {
       [
         ("memory-curator", "would-create"),
         ("storage-cool", "would-create"),
-        ("proactive-agent", "would-create"),
-        ("host-auth-login-check", "would-create"),
+        ("host-auth-login-check", home_init::SEED_SKIPPED),
       ]
     );
     assert!(!loader::cron_dir(&cfg).exists(), "the dry run created no cron.d directory");

@@ -1,4 +1,4 @@
-//! A read-only scan of usage rows and run logs. The window is the last `days` complete Pacific dates. Tool-output cost
+//! A read-only scan of usage rows and run logs. The window is the last `days` complete calendar dates. Tool-output cost
 //! estimates use the measured 0.541 tokens per character and carry those tokens through later calls in one context.
 
 mod attribution;
@@ -67,7 +67,8 @@ mod tests {
   use super::*;
 
   #[test]
-  fn window_contains_full_pacific_days_and_uses_dst_boundaries() {
+  fn window_contains_full_zone_days_and_uses_dst_boundaries() {
+    charliebot_core::instance_zone::install("America/Los_Angeles");
     let now: Timestamp = "2026-03-10T12:00:00Z".parse().expect("the instant parses");
     let window = Window::ending_today(7, now).expect("the window is built");
     assert_eq!(window.start_date.to_string(), "2026-03-03");

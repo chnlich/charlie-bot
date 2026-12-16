@@ -204,8 +204,11 @@ async function loadScheduledTaskSection(sessionId) {
 // unbound manager session. 'error' shows a task that failed to load: the load
 // error and the file path, with no form and no Save or Delete. A save or delete
 // the server refuses shows its detail in #cron-form-error and keeps the inputs.
-const CRON_DEFAULT_TIMEZONE = 'America/Los_Angeles';
 const CRON_DIALOG_TITLES = {edit: 'Edit schedule', add: 'Add schedule', error: 'Scheduled task failed to load'};
+// The instance time zone the server names on the timezone input; a new task starts in it.
+function cronDefaultTimezone() {
+  return document.getElementById('cron-timezone').dataset.defaultTimezone;
+}
 let cronView = null;          // the view the open dialog shows, or null while it is closed
 let cronEditTasks = [];       // the tasks the session binds, as the edit view's switcher lists them
 let cronEditName = null;      // the task the edit view's fields hold
@@ -255,7 +258,7 @@ function clearCronFormError() {
 function fillCronFields(task) {
   document.getElementById('cron-name').value = task.name;
   document.getElementById('cron-expr').value = task.cron || '';
-  document.getElementById('cron-timezone').value = task.timezone || CRON_DEFAULT_TIMEZONE;
+  document.getElementById('cron-timezone').value = task.timezone || cronDefaultTimezone();
   document.getElementById('cron-enabled').checked = task.enabled !== false;
 }
 
@@ -296,7 +299,7 @@ function openCronAdder(sessionId) {
   cronAddSessionId = sessionId;
   document.getElementById('cron-name').value = '';
   document.getElementById('cron-expr').value = '';
-  document.getElementById('cron-timezone').value = CRON_DEFAULT_TIMEZONE;
+  document.getElementById('cron-timezone').value = cronDefaultTimezone();
   document.getElementById('cron-prompt-file').value = '';
   document.getElementById('cron-enabled').checked = true;
   showCronDialog('add');

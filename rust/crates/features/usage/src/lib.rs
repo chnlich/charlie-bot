@@ -5,6 +5,7 @@ mod acp_capture;
 mod api;
 mod backend_ids;
 mod cache_write_1h_column;
+mod calendar;
 pub mod capture;
 pub mod cool_storage;
 mod count;
@@ -14,7 +15,6 @@ mod initial_strip;
 pub mod ledger;
 mod list_usd;
 mod ndjson;
-mod pacific;
 mod page;
 mod page_memo;
 mod page_rows;
@@ -30,11 +30,11 @@ mod test_support;
 mod usd;
 pub mod waste_scan;
 
+pub use calendar::Week;
 pub use capture::{capture_charliebot, capture_local, capture_runs, capture_usage, host_name};
 pub use count::Count;
 pub use entry::register;
 pub use ledger::{LedgerAccount, LedgerRow, UsageLedger, default_ledger_path};
-pub use pacific::Week;
 pub use rebuild::{RunRebuild, rebuild_run_records};
 
 #[cfg(test)]

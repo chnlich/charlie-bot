@@ -444,7 +444,9 @@ impl SequenceController for CronSequenceController {
 }
 
 fn last_saturday_1am_utc(now: DateTime<Utc>) -> anyhow::Result<UtcDateTime> {
-  let timezone = chrono_tz::America::Los_Angeles;
+  let timezone = charliebot_core::instance_zone::current()
+    .parse::<chrono_tz::Tz>()
+    .map_err(|error| anyhow::anyhow!("the instance time zone: {error}"))?;
   let now_pt = now.with_timezone(&timezone);
   let days_since_saturday = (i64::from(now_pt.weekday().num_days_from_sunday()) + 1).rem_euclid(7);
   let mut saturday_1am = now_pt
@@ -459,7 +461,7 @@ fn last_saturday_1am_utc(now: DateTime<Utc>) -> anyhow::Result<UtcDateTime> {
   let saturday_1am = timezone
     .from_local_datetime(&saturday_1am)
     .single()
-    .ok_or_else(|| anyhow::anyhow!("Saturday 01:00 is ambiguous or nonexistent in America/Los_Angeles"))?;
+    .ok_or_else(|| anyhow::anyhow!("Saturday 01:00 is ambiguous or nonexistent in the instance zone"))?;
   UtcDateTime::parse(&saturday_1am.with_timezone(&Utc).to_rfc3339()).map_err(Into::into)
 }
 
@@ -1062,6 +1064,7 @@ mod tests {
 
   #[test]
   fn the_last_saturday_boundary_is_always_in_the_past() {
+    charliebot_core::instance_zone::install("America/Los_Angeles");
     // Saturday 00:14 PT: this week's 01:00 boundary is still ahead, so the last one is a week back.
     let before_one = chrono::DateTime::parse_from_rfc3339("2026-10-31T07:14:00Z").expect("the stamp parses").to_utc();
     assert_eq!(
@@ -1278,6 +1281,7 @@ mod tests {
       handler: None,
       steps: Some(vec![step("select", "Select candidates."), step("review", "Review the diff.")]),
       improve_host: None,
+      requires: None,
     };
     let adapter = Arc::clone(&tasks.adapter);
     let tree = charliebot_tasks::recovery::sequence_tree(&features, &adapter).unwrap();
@@ -1413,6 +1417,7 @@ mod tests {
         },
       ]),
       improve_host: None,
+      requires: None,
     };
     let adapter = Arc::clone(&tasks.adapter);
     let tree = charliebot_tasks::recovery::sequence_tree(&features, &adapter).unwrap();
@@ -1559,6 +1564,7 @@ mod tests {
         distinct_backend_from: None,
       }]),
       improve_host: None,
+      requires: None,
     };
     let adapter = Arc::clone(&tasks.adapter);
     let tree = charliebot_tasks::recovery::sequence_tree(&features, &adapter).unwrap();

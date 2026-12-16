@@ -4,8 +4,9 @@
 use crate::hooks::{HookError, RuntimeHooks};
 
 impl RuntimeHooks {
-  /// The declaration that a scheduled handler must have a cron task naming it: the cron config check fails without
-  /// one. The handler must already be registered under `name`, so the declaration cannot name a handler that is absent.
+  /// The declaration that a scheduled handler must have a cron task naming it once this instance has had one: the cron
+  /// config check fails when a recorded task has gone. The handler must already be registered under `name`, so the
+  /// declaration cannot name a handler that is absent.
   pub fn must_be_scheduled(&mut self, name: &'static str) -> Result<(), HookError> {
     if self.scheduled_handlers.get(name).is_none() {
       return Err(HookError(format!("must-be-scheduled handler {name:?} has no scheduled_handler registration")));

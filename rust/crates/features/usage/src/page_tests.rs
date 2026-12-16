@@ -18,11 +18,11 @@ use time::OffsetDateTime;
 use tower::ServiceExt;
 
 use super::{LedgerRead, read_ledger, read_ledger_at, render, routes, token_usage_context};
+use crate::calendar::{self, Week};
 use crate::capture::host_name;
 use crate::count::Count;
 use crate::ledger::{LedgerAccount, LedgerRow, UsageLedger, default_ledger_path};
 use crate::list_usd::{UsdMap, WindowUsd};
-use crate::pacific::{self, Week};
 use crate::page_rows::compact;
 use crate::test_support::{feature_context_at, registry};
 
@@ -700,7 +700,7 @@ async fn page_says_when_the_ledger_was_last_captured() {
   let features = page_features(captured_home.path(), registry());
   seed_ledger(captured_home.path());
   let body = page_body(&features, &read_page_ledger(&features)).await;
-  let today = &pacific::stamp(Timestamp::now()).expect("the stamp formats")[..10];
+  let today = &calendar::stamp(Timestamp::now()).expect("the stamp formats")[..10];
   assert!(body.contains(&format!("as of {today}")), "the page names its capture date");
   assert!(!body.contains("no capture yet"));
 
@@ -717,20 +717,21 @@ fn at(text: &str) -> Timestamp {
 
 #[test]
 #[ignore = "integration"]
-fn stamps_read_in_pacific_time_whatever_the_server_zone() {
+fn stamps_read_in_the_instance_zone_whatever_the_server_zone() {
+  charliebot_core::instance_zone::install("America/Los_Angeles");
   assert_eq!(
-    pacific::stamp(at("2026-10-26T07:00:00Z")).expect("the stamp formats"),
+    calendar::stamp(at("2026-10-26T07:00:00Z")).expect("the stamp formats"),
     "2026-10-26 00:00 PDT"
   );
   assert_eq!(
-    pacific::stamp(at("2027-01-15T08:00:00Z")).expect("the stamp formats"),
+    calendar::stamp(at("2027-01-15T08:00:00Z")).expect("the stamp formats"),
     "2027-01-15 00:00 PST"
   );
 }
 
 #[test]
 #[ignore = "integration"]
-fn ledger_stamps_name_their_pacific_day_and_the_week_holds_them() {
+fn ledger_stamps_name_their_zone_day_and_the_week_holds_them() {
   let home = tempfile::tempdir().expect("a temporary home");
   let features = page_features(home.path(), registry());
   // 06:30Z on 10-26 is still Sunday 10-25 in Los Angeles, the last day of last week.
@@ -803,7 +804,7 @@ fn output_of(rows: &[LedgerRow], model: &str) -> Option<Count> {
   rows.iter().find(|row| row.model == model).map(|row| row.output)
 }
 
-/// This week to date runs from Monday 00:00 Pacific to the last capture. The instants sit on both edges, across the
+/// This week to date runs from Monday 00:00 to the last capture. The instants sit on both edges, across the
 /// spring clock change, and a model that only this week uses gets a row here and none in last week's.
 #[test]
 #[ignore = "integration"]
@@ -1002,7 +1003,7 @@ async fn a_capture_after_a_view_reaches_the_next_one() {
   assert!(captured.contains("claude-opus-4"), "the captured row reaches the page");
 }
 
-/// The page's `now` for the priced weeks: Thursday 2026-12-10, so the last Pacific week is 2026-11-30 to 12-06 and the
+/// The page's `now` for the priced weeks: Thursday 2026-12-10, so the last calendar week is 2026-11-30 to 12-06 and the
 /// week before it is 2026-11-23 to 11-29.
 const PRICED_NOW: &str = "2026-12-10T12:00:00Z";
 const LAST_WEEK_TS: &str = "2026-12-01T12:00:00+00:00";

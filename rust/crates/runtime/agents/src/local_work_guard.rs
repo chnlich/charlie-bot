@@ -4,19 +4,20 @@
 //! the variables to each agent child process. The server's own environment never receives them, so the web terminal
 //! and the one-shot calls run without them. The variables point into `dev/local-work-guard/` of the runtime checkout,
 //! the copy the server reads prompts and skills from. Each refusal script names the toolchains it refuses by the list
-//! in `dev/remote-run/README.md`. The build host is not part of this environment: the refusal and the runner read
-//! `remote_run.hosts` from `config.yaml` on each run.
+//! in `dev/remote-run/README.md`. The guard is on only when `remote_run.hosts` lists a build host: an instance with no
+//! build host compiles and tests locally. The refusal and the runner read `remote_run.hosts` from `config.yaml` on each
+//! run.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use charliebot_core::config::ServerConfig;
+use charliebot_core::config::{RemoteRunConfig, ServerConfig};
 use charliebot_services::backend::Env;
 
 /// The refusal scripts' directory, relative to the runtime checkout.
 const GUARD_DIR: &str = "dev/local-work-guard";
 
-/// The guard the server configured: `None` when `server.enable_local_work_guard` is false.
+/// The guard the server configured: `None` when `server.enable_local_work_guard` is false or no build host is listed.
 static GUARD: OnceLock<Option<LocalWorkGuard>> = OnceLock::new();
 
 /// The guard's settings: the refusal directory that its variables point into.
@@ -25,10 +26,14 @@ struct LocalWorkGuard {
   dir: PathBuf,
 }
 
-/// The guard switch of `server` read for the checkout at `repo_root`. The server calls this once, before any agent
-/// run. An error stops the start.
-pub fn configure(repo_root: &Path, server: &ServerConfig) -> Result<(), String> {
-  let guard = LocalWorkGuard::from_server(repo_root, server)?;
+/// The guard of `server` and `remote_run` read for the checkout at `repo_root`. The server calls this once, before any
+/// agent run. An error stops the start.
+pub fn configure(
+  repo_root: &Path,
+  server: &ServerConfig,
+  remote_run: &RemoteRunConfig,
+) -> Result<(), String> {
+  let guard = LocalWorkGuard::from_server(repo_root, server, remote_run)?;
   GUARD
     .set(guard)
     .map_err(|_| "the local work guard is configured twice in one process".to_string())
@@ -44,9 +49,13 @@ pub fn child_env(env: &mut Env) {
 }
 
 impl LocalWorkGuard {
-  /// The guard for `server`, or `None` when its switch is off.
-  fn from_server(repo_root: &Path, server: &ServerConfig) -> Result<Option<Self>, String> {
-    if !server.enable_local_work_guard {
+  /// The guard for `server` and `remote_run`, or `None` when its switch is off or no build host is listed.
+  fn from_server(
+    repo_root: &Path,
+    server: &ServerConfig,
+    remote_run: &RemoteRunConfig,
+  ) -> Result<Option<Self>, String> {
+    if !server.enable_local_work_guard || remote_run.hosts.is_empty() {
       return Ok(None);
     }
     let dir = repo_root.join(GUARD_DIR);
@@ -93,6 +102,10 @@ mod tests {
     serde_yaml::from_str(yaml).unwrap()
   }
 
+  fn remote_run(yaml: &str) -> RemoteRunConfig {
+    serde_yaml::from_str(yaml).unwrap()
+  }
+
   #[test]
   fn the_guard_sets_each_refusal_variable_and_keeps_the_values_already_set() {
     let guard = LocalWorkGuard { dir: PathBuf::from("/checkout/dev/local-work-guard") };
@@ -124,15 +137,25 @@ mod tests {
   }
 
   #[test]
-  fn the_switch_off_configures_no_guard_and_the_switch_on_needs_no_runner_key() {
+  fn the_guard_needs_the_switch_and_a_listed_build_host() {
     let root = Path::new("/checkout");
+    let with_host = remote_run("hosts: [build-a]");
+    let no_host = remote_run("{}");
+    let guard = Some(LocalWorkGuard { dir: PathBuf::from("/checkout/dev/local-work-guard") });
     assert_eq!(
-      LocalWorkGuard::from_server(root, &server("enable_local_work_guard: false")).unwrap(),
+      LocalWorkGuard::from_server(root, &server("enable_local_work_guard: false"), &with_host)
+        .unwrap(),
       None
     );
     assert_eq!(
-      LocalWorkGuard::from_server(root, &server("enable_local_work_guard: true")).unwrap(),
-      Some(LocalWorkGuard { dir: PathBuf::from("/checkout/dev/local-work-guard") })
+      LocalWorkGuard::from_server(root, &server("enable_local_work_guard: true"), &no_host)
+        .unwrap(),
+      None
+    );
+    assert_eq!(
+      LocalWorkGuard::from_server(root, &server("enable_local_work_guard: true"), &with_host)
+        .unwrap(),
+      guard
     );
   }
 }

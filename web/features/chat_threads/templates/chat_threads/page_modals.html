@@ -1,8 +1,13 @@
 {% from 'partials/close_button.html' import close_button %}
-{#- The session listener dialog: one input takes a Slack, Discord or Feishu link. The card shows the place the session
-    listens to, with Remove beside it. The preview names the platform and scope the link carries, and Save attaches the
-    place, moving it when another session holds it. Escape and a click on the backdrop close it. -#}
-<div id="listener-modal" class="listener-modal hidden" onclick="closeListenerDialogOnBackdrop(event)">
+{#- The session listener dialog: one input takes a link of a chat platform this instance configured, and the field is
+    hidden while none is configured. The card shows the place the session listens to, with Remove beside it. The preview
+    names the platform and scope the link carries, and Save attaches the place, moving it when another session holds it.
+    Escape and a click on the backdrop close it. -#}
+{% set link_class = 'listener-link-field' if chat_link_platforms else 'listener-link-field hidden' %}
+{% set add_label = chat_link_platforms ~ ' channel or message link' if chat_link_platforms else '' %}
+{% set edit_label = 'Switch to another ' ~ chat_link_platforms ~ ' link' if chat_link_platforms else '' %}
+<div id="listener-modal" class="listener-modal hidden" data-platforms="{{ chat_link_platforms }}"
+     onclick="closeListenerDialogOnBackdrop(event)">
   <div class="listener-box" role="dialog" aria-modal="true" aria-labelledby="listener-modal-title">
     <div class="listener-hdr">
       <div class="listener-hdr-text">
@@ -25,18 +30,20 @@
         <button type="button" id="listener-remove-btn" class="listener-btn danger"
                 onclick="removeListenerDialog()">Remove</button>
       </div>
-      <div>
+      <div class="{{ link_class }}">
         <label for="listener-link" class="listener-field-label">
-          <span id="listener-label-add">Slack, Discord or Feishu channel or message link</span>
-          <span id="listener-label-edit" class="hidden">Switch to another Slack, Discord or Feishu link</span>
+          <span id="listener-label-add">{{ add_label }}</span>
+          <span id="listener-label-edit" class="hidden">{{ edit_label }}</span>
         </label>
         <input id="listener-link" class="listener-input" type="text" placeholder="https://…" autocomplete="off"
                oninput="updateListenerPreview()"
                onkeydown="if (event.key === 'Enter') saveListenerDialog()" />
       </div>
       <div id="listener-preview" class="listener-preview"></div>
-      <div class="listener-hint">A channel link listens to the whole channel; a message link listens to its thread.
-        If another session listens there, Save moves it here.</div>
+      <div class="{{ link_class }}">
+        <div class="listener-hint">A channel link listens to the whole channel; a message link listens to its thread.
+          If another session listens there, Save moves it here.</div>
+      </div>
       <div id="listener-error" class="listener-error hidden"></div>
     </div>
     <div class="listener-ftr">

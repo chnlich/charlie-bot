@@ -71,7 +71,7 @@ enum Action {
   RecoverySeed { sessions: PathBuf, live_runs: PathBuf },
   /// Give a live run of the recovery check in SESSIONS the process PID: its pid, start time and a fresh started_at.
   RecoveryAttach { sessions: PathBuf, session_id: String, run_id: String, pid: u32 },
-  /// Write the usage ledger that the seed home SEED holds to OUTPUT, every call moved into the last Pacific week, and
+  /// Write the usage ledger that the seed home SEED holds to OUTPUT, every call moved into the last calendar week, and
   /// print the weeks moved. A seed with no ledger is an error.
   CopyUsageLedger { seed: PathBuf, output: PathBuf },
   /// Print how many live runs in LIVE_RUNS of an open task have no ended_at yet in SESSIONS, a trial's sessions.

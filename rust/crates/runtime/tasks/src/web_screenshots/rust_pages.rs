@@ -46,21 +46,21 @@ pub const PAGE_SOURCES: &[&str] = &[
   "rust/crates/features/usage/src/api.rs", // GET /api/ext-usage, the body of the usage panel
   "rust/crates/features/usage/src/ext_usage.rs", // the usage panel's cache, its annotated entries and its poll loop
   "rust/crates/features/usage/src/initial_strip.rs", // GET /'s first paint of the usage strip and its inline readings
-  "rust/crates/features/usage/src/pacific.rs", // the /token-usage calendar: the Pacific weeks and stamps it prints
-  "rust/crates/features/usage/src/page.rs", // /token-usage
+  "rust/crates/features/usage/src/calendar.rs", // the /token-usage calendar: the instance-zone weeks and stamps it prints
+  "rust/crates/features/usage/src/page.rs",     // /token-usage
   "rust/crates/features/usage/src/page_rows.rs", // the /token-usage rows: the ledger's rows folded into one per model
-  "rust/crates/features/usage/src/poller.rs", // the usage panel's service: the accounts each round reads, its frames
-  "rust/crates/features/usage/src/usd.rs", // the /token-usage list-price equivalent of each week's rows
-  "rust/crates/features/voice/src/api.rs", // /voice-recordings
-  "rust/crates/infra/compat/src/jinja.rs", // the template environment every page renders through
-  "rust/crates/infra/compat/src/responses.rs", // the HTML response helper
+  "rust/crates/features/usage/src/poller.rs",   // the usage panel's service: the accounts each round reads, its frames
+  "rust/crates/features/usage/src/usd.rs",      // the /token-usage list-price equivalent of each week's rows
+  "rust/crates/features/voice/src/api.rs",      // /voice-recordings
+  "rust/crates/infra/compat/src/jinja.rs",      // the template environment every page renders through
+  "rust/crates/infra/compat/src/responses.rs",  // the HTML response helper
   "rust/crates/infra/html/src/page_assembly.rs", // the page assembly of the artifact wrap verb
-  "rust/crates/runtime/services/src/icons.rs", // icon markup of pages and the directory listing
+  "rust/crates/runtime/services/src/icons.rs",  // icon markup of pages and the directory listing
   "rust/crates/runtime/services/src/inlined_markup.rs", // the served form of every page's markup
   "rust/crates/runtime/services/src/render.rs", // every page render: render_page, render_globals
   "rust/crates/runtime/services/src/templating.rs", // the template engine: sources, watch, asset digests
   "rust/crates/runtime/services/src/templating/minified_inline_script.rs", // every page's served inline scripts
-  "rust/crates/runtime/services/src/usage.rs", // the usage panel's keys and the QuotaAccount boundary
+  "rust/crates/runtime/services/src/usage.rs",  // the usage panel's keys and the QuotaAccount boundary
 ];
 
 /// Whether `path`, a repository-relative path with `/` separators, is a page source the classifier counts.

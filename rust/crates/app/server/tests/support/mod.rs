@@ -59,10 +59,24 @@ impl Server {
     env: &[(&str, &str)],
     backends: &str,
   ) -> Self {
+    Self::start_with_config(root, home, log, server_bin, repo_root, env, |port| config_text(port, backends))
+  }
+
+  /// [`Server::start`] with the `config.yaml` text that `config` builds from the port this test binds, for a check that
+  /// runs a config file as the product ships it.
+  pub fn start_with_config(
+    root: &Path,
+    home: &Path,
+    log: &Path,
+    server_bin: &Path,
+    repo_root: &Path,
+    env: &[(&str, &str)],
+    config: impl FnOnce(u16) -> String,
+  ) -> Self {
     // The server serves the listener this test binds, so the port is held from the pick until the server takes it.
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a loopback port is free");
     let port = listener.local_addr().expect("the listener has an address").port();
-    fs::write(home.join("config.yaml"), config_text(port, backends)).expect("the config is written");
+    fs::write(home.join("config.yaml"), config(port)).expect("the config is written");
     let log_file = File::create(log).expect("the server log is created");
     let mut command = Command::new(server_bin);
     command

@@ -3,7 +3,7 @@
 mod api;
 pub mod cli;
 mod colleague;
-mod config;
+pub(crate) mod config;
 mod download;
 mod draft;
 mod draft_target;

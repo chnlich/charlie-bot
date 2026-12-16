@@ -116,8 +116,8 @@ mod tests {
   const ROWS_PATH: &str = "rust/crates/features/usage/src/page_rows.rs";
   /// The /token-usage list-price figures: a listed Rust source whose USD amounts the usage page renders.
   const USD_PATH: &str = "rust/crates/features/usage/src/usd.rs";
-  /// The /token-usage calendar: a listed Rust source whose Pacific weeks and stamps the usage page prints.
-  const PACIFIC_PATH: &str = "rust/crates/features/usage/src/pacific.rs";
+  /// The /token-usage calendar: a listed Rust source whose instance-zone weeks and stamps the usage page prints.
+  const CALENDAR_PATH: &str = "rust/crates/features/usage/src/calendar.rs";
 
   /// Runs `git` in `repo` under a fixed identity and returns its trimmed output. A failed command fails the test.
   fn git(repo: &Path, args: &[&str]) -> String {
@@ -203,7 +203,7 @@ mod tests {
 
   #[tokio::test]
   async fn a_change_to_the_usage_calendar_source_needs_page_evidence() {
-    assert_change_needs_page_evidence(PACIFIC_PATH).await;
+    assert_change_needs_page_evidence(CALENDAR_PATH).await;
   }
 
   #[tokio::test]

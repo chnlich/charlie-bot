@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, bail};
-use charliebot_core::pacific::ZONE;
+use charliebot_core::instance_zone;
 use charliebot_services::usage::{SNAPSHOT_CACHE_READ_TOKENS, SNAPSHOT_CACHE_WRITE_TOKENS};
 use charliebot_store::metadata::SCHEMA_VERSION_FIELD;
 use serde_json::{Map, Value, json};
@@ -19,7 +19,7 @@ pub(crate) fn to_json(
   let mut snapshot = json!({
     "window": {
       "days": window.days,
-      "timezone": ZONE,
+      "timezone": instance_zone::current(),
       "start_date": window.start_date.to_string(),
       "end_date_exclusive": window.end_date.to_string(),
       "last_date": window.last_date.to_string(),

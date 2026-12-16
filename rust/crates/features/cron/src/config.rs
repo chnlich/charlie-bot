@@ -5,9 +5,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::schedule;
 
-/// The default time zone of a scheduled task and of a create request: `charliebot_core::pacific::ZONE`, the house zone.
-pub const DEFAULT_TIMEZONE: &str = charliebot_core::pacific::ZONE;
-
 /// A named step in an ordered scheduled-worker chain.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -62,7 +59,7 @@ pub struct ScheduledTaskConfig {
   #[serde(default)]
   pub repo: Option<String>,
   /// The time zone that `cron` is read in: an IANA name such as `America/New_York`, or `local` for the host's zone,
-  /// read from `/etc/localtime` when the file loads. Absent, it is `DEFAULT_TIMEZONE`.
+  /// read from `/etc/localtime` when the file loads. Absent, it is the instance zone.
   #[serde(default = "default_timezone")]
   pub timezone: String,
   /// Set `false` to stop the task's fires. The task stays in the cron list with its schedule. Absent, the task is
@@ -97,6 +94,34 @@ pub struct ScheduledTaskConfig {
   /// with no worktree on this host. Absent, the round runs here.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub improve_host: Option<String>,
+  /// The config list this task needs. A fire holds, with no session turn, while the instance configures none of it.
+  /// Absent, the task needs nothing.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub requires: Option<RequiredConfig>,
+}
+
+/// The config lists a task can require through its `requires` key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequiredConfig {
+  /// `host_auth.browser_logins`: at least one login the instance checks.
+  BrowserLogins,
+}
+
+impl RequiredConfig {
+  /// The config key the list lives under, as the hold reason names it.
+  pub fn config_key(self) -> &'static str {
+    match self {
+      Self::BrowserLogins => "host_auth.browser_logins",
+    }
+  }
+
+  /// Whether `cfg` holds at least one entry of the list.
+  pub fn is_configured(self, cfg: &CharlieBotConfig) -> bool {
+    match self {
+      Self::BrowserLogins => !browser_login_hosts(cfg).is_empty(),
+    }
+  }
 }
 
 impl ScheduledTaskConfig {
@@ -214,7 +239,7 @@ pub fn validate_improve_host(task: &ScheduledTaskConfig, login_hosts: &[String])
 }
 
 fn default_timezone() -> String {
-  DEFAULT_TIMEZONE.to_string()
+  charliebot_core::instance_zone::current()
 }
 
 fn default_true() -> bool {
@@ -271,6 +296,17 @@ pub fn task_from_value(name: &str, value: serde_json::Value) -> Result<Scheduled
 
 #[cfg(test)]
 mod tests {
+  #[test]
+  fn a_login_requirement_holds_only_while_the_instance_configures_no_login() {
+    let (_home, without) = crate::test_support::feature_context();
+    let (_logins, with) = crate::test_support::feature_context_with_login_hosts(&["synthetic-host"]);
+    let without = without.features.config.get().expect("the config loads");
+    let with = with.features.config.get().expect("the config loads");
+    assert!(!RequiredConfig::BrowserLogins.is_configured(&without));
+    assert!(RequiredConfig::BrowserLogins.is_configured(&with));
+    assert_eq!(RequiredConfig::BrowserLogins.config_key(), "host_auth.browser_logins");
+  }
+
   use super::*;
 
   /// A task in `mode: master` with no `session_id` is valid: the scheduler's
@@ -284,7 +320,7 @@ mod tests {
       cron: "0 7 * * *".to_string(),
       prompt_file: Some("prompts/cron/proactive_agent/prompt.md".to_string()),
       repo: None,
-      timezone: DEFAULT_TIMEZONE.to_string(),
+      timezone: charliebot_core::instance_zone::current(),
       enabled: true,
       allow_failure: false,
       session_id: None,
@@ -293,6 +329,7 @@ mod tests {
       handler: None,
       steps: None,
       improve_host: None,
+      requires: None,
     };
     validate_task(&task).expect("master mode without session_id validates");
 

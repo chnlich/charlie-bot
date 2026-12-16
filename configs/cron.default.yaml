@@ -41,12 +41,13 @@ scheduled_tasks:
   # template, and the session decides the round. The scheduler binds the
   # session on the first tick and writes its `session_id` into the seeded
   # host file.
-  - name: proactive-agent
-    cron: "0 7 * * *"
-    prompt_file: prompts/cron/proactive_agent/prompt.md
-    mode: master
+  #
+  # `requires` names a config list the task needs. The seed writes this entry
+  # only once the host config holds that list, and a fire holds with no agent
+  # turn while the list is empty.
   - name: host-auth-login-check
     cron: "0 9 * * *"
     timezone: local
     prompt_file: prompts/cron/host_auth_login_check.md
     mode: master
+    requires: browser_logins

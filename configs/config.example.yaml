@@ -234,34 +234,32 @@ claude_code:
 # Voice: online transcription backend selection.
 voice:
   # Backend used before a choice is made in the page's dropdown, and by the upload and the file transcription when a
-  # request names none. It is one of the protocol names below (gemini, muse); a name that is not a protocol fails the
-  # config load.
-  default_backend: gemini
+  # request names none. It is one of the protocol names below (gemini, muse, openai_realtime); a name that is not a
+  # protocol fails the config load.
+  # default_backend: gemini
   # Proper-noun vocabulary passed to the backends that support it (Gemini,
   # Muse).
   vocabulary: []
   # Language hints as BCP-47 base codes (zh, en); empty = auto-detect.
   languages: []
-  # One entry per protocol, keyed by its name (gemini, muse). An entry gives the label the page shows, the model and
-  # WebSocket endpoint the session opens, and the credentials.yaml value it reads, written section.field. A protocol
-  # with no entry is not listed in the page's voice menu, and a choice that names it fails with its key named. Every
-  # field is required.
-  backends:
-    gemini:
-      label: Gemini 3.5 Transcribe Live
-      model: models/gemini-3.5-transcribe-live
-      endpoint: wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent
-      credential: gemini.api_key
-    muse:
-      label: Muse Voice Transcribe
-      model: muse-voice-transcribe-1.0
-      endpoint: wss://api.meta.ai/v1/asr/realtime
-      credential: meta.model_api_key
+  # One entry per protocol, keyed by its name. An entry gives the label the page shows, the model and WebSocket
+  # endpoint the session opens, and the credentials.yaml value it reads, written section.field. A protocol with no
+  # entry is not listed in the page's voice menu, and a choice that names it fails with its key named. Every field is
+  # required. No backend is configured by default; uncomment and fill one entry to enable it, for example:
+  backends: {}
+  #  gemini:
+  #    label: Gemini 3.5 Transcribe Live
+  #    model: models/gemini-3.5-transcribe-live
+  #    endpoint: wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent
+  #    credential: gemini.api_key
 
 # Code server: code-server integration.
 code_server:
   bin:
   config: configs/code-server.yaml
+
+# Time zone of the usage page, the schedules and the chat thread dates: an IANA name, or `local` for the host's zone.
+# timezone: local
 
 # Plan page-height gate: absolute path of a headless-chromium-compatible binary.
 headless_chrome_bin: ""

@@ -14,7 +14,8 @@ use charliebot_core::providers::GEMINI_HOST;
 use charliebot_core::repo_root::{CONFIG_EXAMPLE_FILE_NAME, CONFIGS_DIR_NAME};
 use charliebot_services::RuntimeHooks;
 
-/// The words a scan matches: option, pool and model ids, endpoint hosts, and registered id prefixes.
+/// The words a scan matches: option, pool and model ids, endpoint hosts, and registered id prefixes. It also holds the
+/// profile files the configuration exempts whole, which a scan skips.
 #[derive(Debug, Default)]
 pub struct Vocabulary {
   pub options: BTreeSet<String>,
@@ -22,6 +23,8 @@ pub struct Vocabulary {
   pub models: BTreeSet<String>,
   pub hosts: BTreeSet<String>,
   pub id_prefixes: BTreeSet<String>,
+  /// The `server.backend_check_exempt_files` entries: profile-home paths, relative to the home.
+  pub exempt_home_files: BTreeSet<String>,
 }
 
 impl Vocabulary {
@@ -80,6 +83,7 @@ impl Vocabulary {
       }
     }
     self.pools.extend(cfg.backends.pools.iter().map(|pool| pool.id.clone()));
+    self.exempt_home_files.extend(cfg.server.backend_check_exempt_files.iter().cloned());
   }
 }
 

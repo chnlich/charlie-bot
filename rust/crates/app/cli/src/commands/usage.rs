@@ -23,7 +23,7 @@ struct UsageCli {
 enum UsageVerb {
   /// Scan recent usage for token waste patterns and rework guardrails
   Scan {
-    /// Number of full Pacific calendar days to scan
+    /// Number of full calendar days in the instance zone to scan
     #[arg(long, default_value_t = 7)]
     days: u32,
     /// Directory for the JSON snapshot and Markdown summary
@@ -88,6 +88,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   let registry = charliebot_wiring::hooks().map_err(|error| CliExit::error(error.to_string()))?;
   let home = charliebot_home_or_exit()?;
   let cfg = registry.load_config(&home).map_err(|error| CliExit::error(error.to_string()))?;
+  charliebot_core::instance_zone::install(&cfg.timezone);
   let verb = match cli.verb {
     UsageVerb::Scan { days, out, baseline } => {
       return run_scan(&cfg.charliebot_home, ScanOptions { days, out, baseline });

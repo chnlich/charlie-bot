@@ -1,17 +1,17 @@
-//! The usage page's calendar. Every date and stamp the page prints is in America/Los_Angeles, whatever zone the server
-//! runs in. The last week is the Pacific calendar week before the one `now` falls in: [Monday 00:00, next Monday
-//! 00:00) in that zone. That week is 169 hours when the clocks change inside it. Core's `pacific` owns the zone and
-//! the Pacific day of a stamp.
+//! The usage page's calendar. Every date and stamp the page prints is in the instance zone (`timezone:` in config.yaml,
+//! `local` by default), whatever zone the server runs in. The last week is the calendar week before the one `now` falls
+//! in: [Monday 00:00, next Monday 00:00) in that zone. That week is 169 hours when the clocks change inside it. Core's
+//! `instance_zone` owns the zone and the calendar day of a stamp.
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{Span, Timestamp};
 use time::OffsetDateTime;
 
-use charliebot_core::pacific::zone;
+use charliebot_core::instance_zone::zone;
 
-pub use charliebot_core::pacific::day_text_of_stamp as day_of_ts;
+pub use charliebot_core::instance_zone::day_text_of_stamp as day_of_ts;
 
-/// A Pacific calendar week: `[start, end)`, both ends at 00:00 on `monday` in America/Los_Angeles. The one exception is
+/// A calendar week: `[start, end)`, both ends at 00:00 on `monday` in the instance zone. The one exception is
 /// `to_date`, whose end is the ledger's last capture instant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Week {
@@ -21,7 +21,7 @@ pub struct Week {
 }
 
 impl Week {
-  /// The Pacific calendar week `now` falls in, whole: [Monday 00:00, next Monday 00:00).
+  /// The calendar week `now` falls in, whole: [Monday 00:00, next Monday 00:00).
   pub fn containing(now: Timestamp) -> anyhow::Result<Week> {
     let today = now.to_zoned(zone()?).date();
     let this_monday =
@@ -53,7 +53,7 @@ impl Week {
     Ok(Week { monday, start, end })
   }
 
-  /// The week as the page prints it: its first and last Pacific days, both inclusive.
+  /// The week as the page prints it: its first and last calendar days, both inclusive.
   pub fn label(self) -> anyhow::Result<String> {
     let last_day = self.monday.checked_add(Span::new().days(6))?;
     Ok(format!("{} → {}", self.monday, last_day))
@@ -76,14 +76,9 @@ pub fn instant_of(moment: OffsetDateTime) -> anyhow::Result<Timestamp> {
   Ok(Timestamp::from_nanosecond(moment.unix_timestamp_nanos())?)
 }
 
-/// `%Y-%m-%d %H:%M %Z` of an instant in Pacific time: the zone abbreviation is PDT or PST.
+/// `%Y-%m-%d %H:%M %Z` of an instant in instance time, marked with the zone's abbreviation.
 pub fn stamp(moment: Timestamp) -> anyhow::Result<String> {
   Ok(moment.to_zoned(zone()?).strftime("%Y-%m-%d %H:%M %Z").to_string())
-}
-
-/// The Pacific zone abbreviation at `moment`: PDT or PST.
-pub fn zone_label(moment: Timestamp) -> anyhow::Result<String> {
-  Ok(moment.to_zoned(zone()?).strftime("%Z").to_string())
 }
 
 #[cfg(test)]
@@ -96,6 +91,7 @@ mod tests {
 
   #[test]
   fn last_week_spans_the_fall_change_as_169_hours() {
+    charliebot_core::instance_zone::install("America/Los_Angeles");
     // At noon on a Tuesday after the fall clock change, the last week runs Monday to Monday: 169 hours long.
     let week = Week::last_before(at("2026-11-03T20:00:00Z")).expect("the week resolves");
     assert_eq!(week.start, at("2026-10-26T07:00:00Z"));
@@ -105,7 +101,8 @@ mod tests {
 
   #[test]
   fn a_monday_midnight_opens_the_week_it_starts() {
-    // Midnight on a Monday, Pacific time, opens the week it starts, so last week is the one before it.
+    charliebot_core::instance_zone::install("America/Los_Angeles");
+    // Midnight on a Monday, instance time, opens the week it starts, so last week is the one before it.
     assert_eq!(
       Week::last_before(at("2026-10-26T07:00:00Z")).expect("the week resolves").start,
       at("2026-10-19T07:00:00Z")
@@ -119,6 +116,7 @@ mod tests {
 
   #[test]
   fn this_week_opens_on_its_monday_after_the_spring_change() {
+    charliebot_core::instance_zone::install("America/Los_Angeles");
     // The clocks went forward on 2026-03-08, so the Monday after it opens PDT. Last week, [03-02, 03-09), is 167 hours.
     let now = at("2026-03-10T20:00:00Z");
     let week = Week::containing(now).expect("the week resolves");
@@ -131,6 +129,7 @@ mod tests {
 
   #[test]
   fn to_date_ends_at_the_capture_and_never_before_its_monday() {
+    charliebot_core::instance_zone::install("America/Los_Angeles");
     let week = Week::containing(at("2026-03-10T20:00:00Z")).expect("the week resolves");
     assert_eq!(week.to_date(Some(at("2026-03-10T19:30:00Z"))).end, at("2026-03-10T19:30:00Z"));
     // A capture at the Monday's first instant leaves the window empty, and so does one from the Sunday before it.
@@ -149,7 +148,8 @@ mod tests {
   }
 
   #[test]
-  fn stored_stamps_name_their_pacific_day() {
+  fn stored_stamps_name_their_zone_day() {
+    charliebot_core::instance_zone::install("America/Los_Angeles");
     // 06:30Z on 10-26 is still 10-25 in Los Angeles, which a UTC day prefix would call 10-26.
     assert_eq!(day_of_ts("2026-10-26T06:30:00.123Z").expect("the stamp reads"), "2026-10-25");
     assert_eq!(day_of_ts("2026-10-26T07:00:00+00:00").expect("the stamp reads"), "2026-10-26");

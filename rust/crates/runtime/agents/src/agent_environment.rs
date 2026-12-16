@@ -606,6 +606,7 @@ mod tests {
         enable_session_cpu_weight: true,
         enable_session_io_weight: true,
         enable_local_work_guard: false,
+        backend_check_exempt_files: Vec::new(),
         enable_foreground_guard_alert: false,
         enable_offline_shell: false,
       };

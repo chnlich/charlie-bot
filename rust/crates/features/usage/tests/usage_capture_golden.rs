@@ -41,7 +41,7 @@ fn recorded_capture_matches_rows_and_all_ledger_tables() {
     .unwrap();
   assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
   let rust_capture: Value = serde_json::from_slice(&output.stdout).unwrap();
-  // The stamps and native starts name Pacific days here and UTC days in the recorded output. This parity therefore
+  // The stamps and native starts name instance-zone days here and UTC days in the recorded output. This parity therefore
   // checks the counts and the attribution. The ledger and page tests pin the stamps.
   assert_eq!(
     without_stamps(&rust_capture["rows"]),
@@ -71,7 +71,7 @@ fn fixture() -> Value {
   serde_json::from_slice(&bytes).unwrap()
 }
 
-/// The capture's rows without their `first` and `last` stamps, and without the native starts: both name Pacific days now,
+/// The capture's rows without their `first` and `last` stamps, and without the native starts: both name instance-zone days now,
 /// where the recorded reference names UTC days. The page and ledger tests pin those stamps.
 fn without_stamps(capture: &Value) -> Value {
   let rows = capture["rows"].as_array().unwrap().iter().map(|row| {

@@ -2662,10 +2662,9 @@ async fn a_red_pull_request_only_check_with_no_base_run_counts_as_new_and_refuse
 
   assert_eq!(record.state, STATE_CI_FAILED, "the red check counts against the head");
   assert_eq!(new_failure_names(&remote, &ctx, &record).await, vec![named("key-file-growth", None)]);
-  let delivery =
-    delivery::check(&remote, &work_of(&ctx), &ctx.session_dir, &ctx.repo_path, &ctx.base_branch, Some(&record), &sha)
-      .await
-      .expect("the delivery check reads");
+  let delivery = delivery::check(&remote, Some(&ctx), &ctx.repo_path, &ctx.base_branch, Some(&record), &sha)
+    .await
+    .expect("the delivery check reads");
   let delivery::Delivery::Refused { reason } = delivery else {
     panic!("a new red check refuses the delivery");
   };
@@ -4794,19 +4793,6 @@ async fn a_repeat_call_judges_an_unobserved_write_whose_main_run_failed_to_ci_fa
   assert_eq!(stored.new_failures, None, "the new failures are read back, not stored");
 }
 
-/// The work run of a task context, as the delivery check reads it.
-fn work_of(ctx: &TaskLanding) -> charliebot_store::run_records::RunRecord {
-  serde_json::from_value(json!({
-    "id": "run-work",
-    "session_id": ctx.session_id,
-    "repo_path": ctx.repo_path,
-    "base_branch": ctx.base_branch,
-    "branch_name": ctx.branch_name,
-    "worktree_path": ctx.worktree,
-  }))
-  .expect("the work run record reads")
-}
-
 /// The delivery check of a `ci-failed` landing that main holds refuses the delivery with the new failure's name. The
 /// refusal does not say the commit is not landed: the commit is on main, and its CI red is why it is not delivered.
 #[tokio::test]
@@ -4826,10 +4812,9 @@ async fn a_delivery_check_of_a_ci_failed_landing_on_main_names_its_new_failure()
     .expect("the repeat call returns");
   assert_eq!(read.state, STATE_CI_FAILED, "the write is on main and its CI is red: {read:?}");
 
-  let delivery =
-    delivery::check(&remote, &work_of(&ctx), &ctx.session_dir, &ctx.repo_path, &ctx.base_branch, Some(&read), &sha)
-      .await
-      .expect("the delivery check reads");
+  let delivery = delivery::check(&remote, Some(&ctx), &ctx.repo_path, &ctx.base_branch, Some(&read), &sha)
+    .await
+    .expect("the delivery check reads");
   let delivery::Delivery::Refused { reason } = delivery else {
     panic!("a new failure still red on main refuses the delivery");
   };
@@ -5717,4 +5702,175 @@ async fn a_red_check_that_got_its_runner_past_the_queue_bound_ends_ci_failed() {
     LandingRecord { pushed_at: Some(seconds_ago(bound + 200)), base_before: Some(base), ..queue_record(701, &sha) };
   let record = post_merge::observe(&remote, &ctx, written, CADENCE).await.expect("the head observes");
   assert_eq!(record.state, STATE_CI_FAILED, "{:?}", record.error);
+}
+
+/// A head that main holds, landed red when `red`, with its record left as an unobserved write: no command observes its
+/// CI. The stub owner serves the session's wakes, and the head's CI reads are refused by the rate limit until `reset`.
+struct OnMain {
+  home: PathBuf,
+  ctx: TaskLanding,
+  remote: QueueRemote,
+  sha: String,
+  base: String,
+  log: PathBuf,
+  /// The epoch second at which the rate limit lifts.
+  reset: i64,
+}
+
+/// The fixture whose head's CI reads are refused for `hold_secs` seconds. The limit starts once the fixture is built, so
+/// a slow build cannot let the limit lift before the read.
+async fn on_main_unread(root: &Path, red_head: bool, hold_secs: i64) -> OnMain {
+  let (home, mut ctx, sha, base, work) = head_task_verdict(root).await;
+  let outside = task_clone(root, "outside");
+  let remote = QueueRemote::new(&outside);
+  if red_head {
+    let failing = red("rust-test", "push");
+    remote.fails(&sha, &failing, &["land::tests::breaks"]);
+    remote.script(&sha, vec![synthetic_runs(std::slice::from_ref(&failing))]);
+  }
+  land_scripted(&home, &ctx, &sha, &remote).await;
+  write_landing_record(&ctx.session_dir, &unobserved_write(&sha, &base)).expect("the record is written");
+  let (owner, log) = stub_owner(&home, &work, SESSION_VERDICT);
+  ctx.queue_program = owner.program.clone();
+  let reset = epoch_now() + hold_secs;
+  remote.rate_limit_until(&sha, reset);
+  OnMain { home, ctx, remote, sha, base, log, reset }
+}
+
+/// The calls that the stub owner logged as wake registrations.
+fn registrations(log: &Path) -> Vec<String> {
+  if !log.exists() {
+    return Vec::new();
+  }
+  fs::read_to_string(log)
+    .expect("the stub logs the calls")
+    .lines()
+    .filter(|line| line.contains("session trigger"))
+    .map(str::to_string)
+    .collect()
+}
+
+/// Asserts that exactly one re-read of `sha` is registered, and that it sleeps until at or after `reset`, an epoch second.
+fn assert_one_reread_at_reset(log: &Path, sha: &str, reset: i64) {
+  let calls = registrations(log);
+  assert_eq!(calls.len(), 1, "one re-read is registered: {calls:?}");
+  let call = &calls[0];
+  assert!(call.contains(&format!("land queue run --sha {sha}")), "{call}");
+  assert!(call.contains(&format!("--max-wait {}", land_queue::WAKE_MAX_WAIT_SECS)), "{call}");
+  let sleep = call.split("sleep ").nth(1).and_then(|rest| rest.split(';').next()).expect("the command sleeps");
+  let wait: i64 = sleep.trim().parse().expect("the sleep is whole seconds");
+  assert!(epoch_now() + wait >= reset, "the re-read starts before the reset {reset}: {call}");
+}
+
+/// Removes the pending wakes of the session at `session_dir`, as a wake does once its command has run.
+fn clear_wakes(session_dir: &Path) {
+  for entry in fs::read_dir(layout::triggers_dir(session_dir)).expect("the triggers directory reads") {
+    fs::remove_file(entry.expect("the trigger entry reads").path()).expect("the trigger file is removed");
+  }
+}
+
+/// A judge that the rate limit refuses, on a commit that main holds, leaves the record `waiting` with one re-read
+/// registered at the reset, and no landing error. A repeat read registers nothing more. After the reset, the green CI
+/// lands the commit.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_judge_the_rate_limit_refuses_waits_for_one_reread_and_lands_when_green() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let on_main = on_main_unread(root.path(), false, 2).await;
+  let reset = on_main.reset;
+  let held = standing::settle(&on_main.remote, &on_main.ctx, unobserved_write(&on_main.sha, &on_main.base), None)
+    .await
+    .expect("the refused read is held, not failed");
+  assert_eq!(held.record.state, STATE_WAITING, "{:?}", held.record.error);
+  assert!(held.on_main, "main holds the commit");
+  let error = held.record.error.clone().expect("the record names the unread CI");
+  assert!(error.contains(&on_main.sha) && error.contains("rate limit") && error.contains("unread"), "{error}");
+  assert_one_reread_at_reset(&on_main.log, &on_main.sha, reset);
+
+  let repeat =
+    standing::settle(&on_main.remote, &on_main.ctx, held.record.clone(), None).await.expect("the repeat read reads");
+  assert_eq!(repeat.record.state, STATE_WAITING, "{:?}", repeat.record.error);
+  assert_eq!(registrations(&on_main.log).len(), 1, "the repeat registers no second re-read");
+
+  tokio::time::sleep(Duration::from_secs(3)).await;
+  on_main.remote.rate_limit_until(&on_main.sha, epoch_now() + 5);
+  clear_wakes(&on_main.ctx.session_dir);
+  let landed = landed_record(
+    queued_landing(&on_main.ctx, &RuntimeHooks::new(), &on_main.home, &on_main.sha, &on_main.remote, CADENCE).await,
+    "the re-read wake",
+  );
+  assert_eq!(landed.state, STATE_LANDED, "{:?}", landed.error);
+  assert_eq!(registrations(&on_main.log).len(), 1, "the running re-read waits out its next limit");
+}
+
+/// The same judge, with a red required check after the reset: the landing ends `ci-failed` and names its new failure.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_judge_the_rate_limit_refuses_ends_ci_failed_when_the_reread_finds_red() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let on_main = on_main_unread(root.path(), true, 2).await;
+  let reset = on_main.reset;
+  let held = standing::settle(&on_main.remote, &on_main.ctx, unobserved_write(&on_main.sha, &on_main.base), None)
+    .await
+    .expect("the refused read is held, not failed");
+  assert_eq!(held.record.state, STATE_WAITING, "{:?}", held.record.error);
+  assert_one_reread_at_reset(&on_main.log, &on_main.sha, reset);
+
+  tokio::time::sleep(Duration::from_secs(3)).await;
+  clear_wakes(&on_main.ctx.session_dir);
+  let failed = landed_record(
+    queued_landing(&on_main.ctx, &RuntimeHooks::new(), &on_main.home, &on_main.sha, &on_main.remote, CADENCE).await,
+    "the re-read wake",
+  );
+  assert_eq!(failed.state, STATE_CI_FAILED, "{:?}", failed.error);
+}
+
+/// A delivery read that GitHub rate-limits refuses delivery, stores the unread CI as `waiting`, and registers one re-read.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_rate_limited_delivery_read_holds_the_report_for_one_reread() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let on_main = on_main_unread(root.path(), false, 5).await;
+  let mut record = unobserved_write(&on_main.sha, &on_main.base);
+  record.state = STATE_LANDED.to_string();
+  record.checks = vec![ci_gate::CheckRow {
+    name: "rust-test".to_string(),
+    conclusion: Some("failure".to_string()),
+    url: None,
+    completed_at: None,
+  }];
+  let delivery = delivery::check(
+    &on_main.remote,
+    Some(&on_main.ctx),
+    &on_main.ctx.repo_path,
+    &on_main.ctx.base_branch,
+    Some(&record),
+    &on_main.sha,
+  )
+  .await
+  .expect("the rate-limited delivery read is recorded");
+  let delivery::Delivery::Refused { reason } = delivery else { panic!("the refused read delivered the work") };
+  assert!(reason.contains("rate limit") && reason.contains("unread"), "{reason}");
+  let stored = read_landing_record(&on_main.ctx.session_dir)
+    .expect("the landing record reads")
+    .expect("the landing record exists");
+  assert_eq!(stored.state, STATE_WAITING, "the read is neither a passed nor a failed CI");
+  assert!(stored.error.as_deref().is_some_and(|error| error.contains(&on_main.sha)), "{:?}", stored.error);
+  assert_one_reread_at_reset(&on_main.log, &on_main.sha, on_main.reset);
+}
+
+/// A judge read that fails for a reason other than the rate limit ends as `landing-error`, as it does without a limit.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_judge_read_error_that_is_no_rate_limit_stays_a_landing_error() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let on_main = on_main_unread(root.path(), false, 0).await;
+  on_main.remote.fail_observation("GitHub refused the check runs");
+  let settled = standing::settle(&on_main.remote, &on_main.ctx, unobserved_write(&on_main.sha, &on_main.base), None)
+    .await
+    .expect("the error is recorded, not raised");
+  assert_eq!(settled.record.state, STATE_LANDING_ERROR, "{:?}", settled.record.error);
+  let error = settled.record.error.expect("the record names the cause");
+  assert!(error.contains("GitHub refused the check runs"), "{error}");
+  assert!(registrations(&on_main.log).is_empty(), "no re-read is registered for another error");
 }

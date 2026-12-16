@@ -78,12 +78,13 @@ pub(crate) async fn landing_for_work(work_run: &RunRecord, session_dir: &Path) -
     return Ok(WorkLanding::refused(reason));
   }
   let target = review_text::review_landing_target(base_branch);
-  let settled = match land::read_landing_record(session_dir)? {
+  let (settled, landing_ctx) = match land::read_landing_record(session_dir)? {
     Some(record) => {
       let ctx = TaskLanding::for_work(work_run, session_dir).await?;
-      Some(land::standing::settle(&GitHub::default(), &ctx, record, None).await?)
+      let standing = land::standing::settle(&GitHub::default(), &ctx, record, None).await?;
+      (Some(standing), Some(ctx))
     }
-    None => None,
+    None => (None, None),
   };
   let recorded = settled.as_ref().filter(|standing| standing.on_main).map(|standing| standing.record.sha.clone());
   let commit = match recorded {
@@ -106,7 +107,7 @@ pub(crate) async fn landing_for_work(work_run: &RunRecord, session_dir: &Path) -
     },
   };
   let record = settled.as_ref().map(|standing| &standing.record);
-  match land::delivery::check(&GitHub::default(), work_run, session_dir, repo, base_branch, record, &commit).await {
+  match land::delivery::check(&GitHub::default(), landing_ctx.as_ref(), repo, base_branch, record, &commit).await {
     Ok(Delivery::Clear { note }) => Ok(WorkLanding {
       delivered: Some((target, commit.clone(), repo_path.to_string())),
       on_main: Some(commit),

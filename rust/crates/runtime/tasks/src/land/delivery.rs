@@ -9,13 +9,14 @@
 
 use std::path::Path;
 
-use charliebot_store::run_records::RunRecord;
-
 use super::GateApplicability;
 use super::main_verdict::{self, Ignored};
 use super::post_merge;
+use super::rate_reread;
 use super::record::{LandingRecord, NewFailure, STATE_LANDED};
 use super::shared::{LandRemote, TaskLanding};
+use super::standing;
+use super::watch_clock::RateLimited;
 use crate::review_text;
 
 /// The delivery's outcome for a work run's landing.
@@ -30,8 +31,7 @@ pub(crate) enum Delivery {
 /// `repo`. `record` is the session's landing record, whatever commit it names.
 pub(crate) async fn check<R: LandRemote>(
   remote: &R,
-  work: &RunRecord,
-  session_dir: &Path,
+  ctx: Option<&TaskLanding>,
   repo: &Path,
   base_branch: &str,
   record: Option<&LandingRecord>,
@@ -58,10 +58,17 @@ pub(crate) async fn check<R: LandRemote>(
       record.state
     )));
   }
-  let ctx = TaskLanding::for_work(work, session_dir).await?;
-  let verdict = match post_merge::record_verdict(remote, &ctx, record).await {
+  let ctx = ctx.ok_or_else(|| anyhow::anyhow!("the landing context of {} was not loaded", record.sha))?;
+  let verdict = match post_merge::record_verdict(remote, ctx, record).await {
     Ok(verdict) => verdict,
-    Err(error) => return Ok(refused(format!("the CI verdict of {} cannot be read: {error:#}", record.sha))),
+    Err(error) => match error.downcast_ref::<RateLimited>() {
+      Some(limited) => {
+        let held = rate_reread::hold(ctx, record.clone(), limited).await?;
+        standing::store(ctx, &held.record)?;
+        return Ok(refused(held.note));
+      }
+      None => return Ok(refused(format!("the CI verdict of {} cannot be read: {error:#}", record.sha))),
+    },
   };
   let note = ignored_note(&record.sha, &verdict.ignored);
   if verdict.new.is_empty() {

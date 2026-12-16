@@ -800,7 +800,7 @@ pub fn queued_command_pending(wakes: &[PendingWake], sha: &str) -> bool {
 }
 
 /// The label of the queued command of the landing head `sha`.
-fn landing_wake_message(sha: &str) -> String {
+pub(crate) fn landing_wake_message(sha: &str) -> String {
   format!("{WAKE_PREFIX}{}", short_sha(sha))
 }
 

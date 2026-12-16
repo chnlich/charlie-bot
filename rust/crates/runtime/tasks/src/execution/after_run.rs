@@ -615,6 +615,10 @@ impl TaskExecutionAdapter {
       } else {
         crate::work_landing::landing_for_work(&work_run, &session_dir).await?
       };
+      // This read can register the task's re-read trigger; its wake starts the run that reads the landing again.
+      if delivered.is_none() && completion.pause_delivery(session_id, &run.id)?.is_some() {
+        return Ok(());
+      }
       let Some((branch, commit, repo_path)) = delivered else {
         // A commit that main holds is a landing: the head names it as landed, and the refusal says why it is not
         // delivered. Only a work that main does not hold is reported as not landed.

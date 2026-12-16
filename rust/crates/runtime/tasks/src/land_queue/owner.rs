@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::Context as _;
+use charliebot_core::run_token::SESSION_ID_ENV;
 use charliebot_store::layout;
 use charliebot_store::metadata::read_metadata_value;
 use charliebot_store::trigger_files;
@@ -83,7 +84,7 @@ impl Owner {
   }
 
   async fn charliebot(&self, args: &[&str]) -> anyhow::Result<()> {
-    run_program(&self.program, &self.worktree, args).await.map(|_| ())
+    run_program(&self.program, &self.worktree, &self.session_id, args).await.map(|_| ())
   }
 }
 
@@ -103,9 +104,12 @@ pub struct PendingWake {
   pub message: String,
 }
 
-async fn run_program(program: &Path, worktree: &Path, args: &[&str]) -> anyhow::Result<String> {
+/// Runs `program` with `args` in `worktree`. The call names `session_id` as its session, so a caller outside the
+/// session (the server's one-shot delivery read) registers the wake for the session that owns the entry, not for
+/// whatever session its own environment names, or none.
+async fn run_program(program: &Path, worktree: &Path, session_id: &str, args: &[&str]) -> anyhow::Result<String> {
   let mut command = Command::new(program);
-  command.args(args).current_dir(worktree).kill_on_drop(true);
+  command.args(args).current_dir(worktree).env(SESSION_ID_ENV, session_id).kill_on_drop(true);
   let output = tokio::time::timeout(CALL_TIMEOUT, command.output())
     .await
     .map_err(|_| anyhow::anyhow!("charliebot {} timed out", args.join(" ")))?
@@ -119,4 +123,33 @@ async fn run_program(program: &Path, worktree: &Path, args: &[&str]) -> anyhow::
     );
   }
   Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+  use std::fs;
+  use std::os::unix::fs::PermissionsExt;
+
+  use super::*;
+
+  #[tokio::test]
+  async fn a_wake_call_names_the_owner_session_in_its_environment() {
+    let dir = tempfile::tempdir().expect("temporary directory is available");
+    let stub = dir.path().join("charliebot");
+    fs::write(&stub, "#!/bin/sh\nprintf '%s' \"$CHARLIEBOT_SESSION_ID\" > \"$(dirname \"$0\")/session.txt\"\n")
+      .expect("the stub is written");
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).expect("the stub is executable");
+    let owner = Owner {
+      session_id: "task-session".to_string(),
+      session_dir: dir.path().join("session"),
+      worktree: dir.path().to_path_buf(),
+      program: stub,
+    };
+    owner
+      .register("land queue 0123456789ab", "true", WAKE_MAX_WAIT_SECS)
+      .await
+      .expect("the stub accepts the registration");
+    let named = fs::read_to_string(dir.path().join("session.txt")).expect("the stub recorded its session");
+    assert_eq!(named, "task-session");
+  }
 }

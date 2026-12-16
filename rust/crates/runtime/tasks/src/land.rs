@@ -85,6 +85,7 @@ mod junit;
 mod main_verdict;
 mod post_merge;
 mod pre_land;
+mod rate_reread;
 mod record;
 mod review_gate;
 #[cfg(test)]

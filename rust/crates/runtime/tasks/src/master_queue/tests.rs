@@ -508,7 +508,7 @@ pub(crate) struct RecordedRun {
   pre_tokens: Option<i64>,
   pub(crate) trigger: String,
   failure_trigger: Option<String>,
-  model: String,
+  pub(crate) model: String,
   family: String,
 }
 
@@ -736,7 +736,7 @@ async fn a_panicking_idle_run_leaves_no_running_entry_and_no_start_reservation()
 pub(crate) const POOL_MEMBER: &str = "claude-opus-ext-4";
 pub(crate) const OTHER_POOL_MEMBER: &str = "claude-fable-ext-1";
 pub(crate) const OPUS_POOL: &str = "claude-opus";
-const MIXED_POOL: &str = "human-communication";
+pub(crate) const MIXED_POOL: &str = "human-communication";
 const FABLE_POOL: &str = "claude-fable-5-2";
 
 /// The config.yaml of the login-pool sessions: two cc-claude options on the one login `acct-a`, and the pools

@@ -148,8 +148,15 @@ test('the chat header paints the session name and thread platform badge', () => 
     SESSION_ID: 's1',
     SESSION_NAME: 'Short name',
     Chat: {platformBadgeHtml: (platform) => '<span>' + platform + '</span>'},
+    // The paint announces the header nodes it wrote; this harness keeps no listeners for that announcement.
+    CustomEvent: class {
+      constructor(type) {
+        this.type = type;
+      }
+    },
     document: {
       title: '',
+      dispatchEvent: () => true,
       getElementById: (id) => ({
         'header-session-name': headerEl,
         'header-session-platform': platformEl,

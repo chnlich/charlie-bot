@@ -22,15 +22,12 @@ impl Store {
   /// takes the append alone, as [`Store::announce_appended_event`] skips it, and builds no aggregator.
   pub async fn persist_and_broadcast(&self, session_id: &str, event: Value) -> StoreResult<ChatEvent> {
     let _event_guard = self.event_lock(session_id).await;
-    // The init lock keeps a concurrent build from inserting an aggregator between this check and the append. Such a
-    // build would replay a log that lacks the event, and the event would never reach the aggregator.
+    // A build inserts its aggregator under this same event lock, after it feeds the events appended since its
+    // snapshot. So no build can insert between this check and the append.
     let (event, aggregator) = {
-      let _init_guard = async_lock_for(&self.session_events.init_locks, session_id).lock_owned().await;
-      let aggregator =
-        self.session_events.aggregators.lock().expect("aggregator map mutex is not poisoned").get(session_id).cloned();
       let mut event = self.append_chat_event(session_id, event).await?;
       self.stamp_event_index(session_id, &mut event)?;
-      (event, aggregator)
+      (event, self.live_aggregator(session_id))
     };
     if let Some(aggregator) = aggregator {
       self.feed_and_broadcast(session_id, &event, &aggregator).await?;
@@ -225,7 +222,7 @@ impl Store {
     Ok(None)
   }
 
-  async fn feed_and_broadcast(
+  pub(crate) async fn feed_and_broadcast(
     &self,
     session_id: &str,
     event: &ChatEvent,
@@ -236,17 +233,31 @@ impl Store {
       .and_then(|value| value.as_u64())
       .ok_or_else(|| StoreError::new("feed_and_broadcast needs an event stamped with event_index"))?;
     let deltas = aggregator.lock().await.feed_at_absolute(event, index as usize)?;
+    self.broadcast_deltas(session_id, &event.to_value(), index as usize, deltas).await
+  }
+
+  /// Broadcast the frames that one fed event produced on the session channel.
+  pub(crate) async fn broadcast_deltas(
+    &self,
+    session_id: &str,
+    event: &Value,
+    index: usize,
+    deltas: Vec<Value>,
+  ) -> StoreResult<()> {
     let channel = streaming::session_channel(session_id);
-    for frame in streaming::socket_frames(&event.to_value(), index as usize, deltas)? {
+    for frame in streaming::socket_frames(event, index, deltas)? {
       self.broadcast(&channel, frame).await?;
     }
     Ok(())
   }
 
+  /// The session's live aggregator, if one has been built and not dropped.
+  pub(crate) fn live_aggregator(&self, session_id: &str) -> Option<Arc<Mutex<MessageAggregator>>> {
+    self.session_events.aggregators.lock().expect("aggregator map mutex is not poisoned").get(session_id).cloned()
+  }
+
   async fn get_or_init_aggregator(&self, session_id: &str) -> StoreResult<Arc<Mutex<MessageAggregator>>> {
-    if let Some(aggregator) =
-      self.session_events.aggregators.lock().expect("aggregator map mutex is not poisoned").get(session_id).cloned()
-    {
+    if let Some(aggregator) = self.live_aggregator(session_id) {
       return Ok(aggregator);
     }
     loop {
@@ -284,18 +295,17 @@ impl Store {
       }
       aggregator.set_emit_stream_deltas(true);
       aggregator.set_omit_streamed_content(true);
-      let aggregator = Arc::new(Mutex::new(aggregator));
-      self
-        .session_events
-        .aggregators
-        .lock()
-        .expect("aggregator map mutex is not poisoned")
-        .insert(session_id.to_string(), Arc::clone(&aggregator));
-      return Ok(aggregator);
+      match self.catch_up_and_publish(session_id, epoch, events.len(), archive_offset, aggregator).await? {
+        Some(aggregator) => return Ok(aggregator),
+        None => {
+          self.clear_chat_events_cache(session_id);
+          continue;
+        }
+      }
     }
   }
 
-  fn stamp_event_index(&self, session_id: &str, event: &mut ChatEvent) -> StoreResult<()> {
+  pub(crate) fn stamp_event_index(&self, session_id: &str, event: &mut ChatEvent) -> StoreResult<()> {
     let count = self.get_chat_event_count_sync(session_id)?;
     let index = count.checked_sub(1).ok_or_else(|| StoreError::new("cannot index an empty chat event log"))?;
     if !event.is_object() {
@@ -305,7 +315,7 @@ impl Store {
     Ok(())
   }
 
-  fn epoch(&self, session_id: &str) -> u64 {
+  pub(crate) fn epoch(&self, session_id: &str) -> u64 {
     *self.session_events.epochs.lock().expect("aggregator epoch mutex is not poisoned").get(session_id).unwrap_or(&0)
   }
 

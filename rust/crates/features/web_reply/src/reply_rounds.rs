@@ -18,6 +18,18 @@ use crate::cold_read_record;
 use crate::reply_decisions;
 use crate::reply_shared::{REPLY_SHA256, WebReplyError};
 
+/// The finding that a submission records when its read gave no verdict. `reason` is the read's true reason: it did not
+/// answer in time, no reader could start, or its answers were off-form. The submission counts as a round like any held
+/// one, so a reader or configuration fault cannot keep a reply from its third submission; the third submission posts
+/// with this finding printed and recorded. The text names an earlier read, because a later submission may read the reply
+/// cleanly and still post with this finding recorded.
+pub(crate) fn unanswered_finding(reason: &str) -> String {
+  format!("An earlier cold read of this reply {reason}.")
+}
+
+/// The backend that an unanswered read records in place of an answering backend's name.
+pub(crate) const UNANSWERED_READ_BACKEND: &str = "none";
+
 /// One recorded submission of a reply: the findings it records. A held submission has findings and no read.
 pub(crate) struct CheckRecord {
   pub(crate) findings: Vec<String>,
@@ -146,6 +158,30 @@ mod tests {
   use super::*;
   use crate::test_support::read_page_genre_fixture;
 
+  /// Records the round of a submission that the unread answer held on its code findings: the verb records that round
+  /// before it prints the findings.
+  async fn record_held_round(
+    home: &crate::test_support::Home,
+    sid: &str,
+    text: &str,
+    unread: &serde_json::Value,
+    run_id: &str,
+  ) {
+    let findings: Vec<String> = serde_json::from_value(unread["code_findings"].clone()).expect("the held findings");
+    assert!(!findings.is_empty(), "the submission holds on a code finding");
+    crate::reply::record_reply_check(
+      &home.features,
+      sid,
+      text,
+      crate::reply_holds::HELD_BACKEND,
+      &findings,
+      None,
+      Some(run_id),
+    )
+    .await
+    .expect("the held round is recorded");
+  }
+
   fn model(findings: &[&str]) -> CheckRecord {
     CheckRecord { findings: findings.iter().map(|f| f.to_string()).collect() }
   }
@@ -196,6 +232,21 @@ mod tests {
   #[test]
   fn a_first_read_with_no_finding_posts() {
     assert_eq!(round_of(&[model(&[])]), Round::Post { findings: Vec::new() });
+  }
+
+  #[test]
+  fn an_unanswered_first_read_counts_and_the_second_submission_reads_again() {
+    let unanswered = unanswered_finding("did not answer in time");
+    assert_eq!(round_of(&[model(&[&unanswered])]), Round::Read { round: 2 });
+  }
+
+  #[test]
+  fn two_unanswered_submissions_post_the_third_with_each_reason_named() {
+    let timed_out = unanswered_finding("did not answer in time");
+    let no_reader = unanswered_finding("could not start a reader: no probe backend");
+    let records = [model(&[&timed_out]), model(&[&no_reader])];
+
+    assert_eq!(round_of(&records), Round::Post { findings: vec![timed_out.clone(), no_reader.clone()] });
   }
 
   #[test]
@@ -260,6 +311,7 @@ mod tests {
       .expect("the code check refuses the bare hash");
     assert_eq!(unread["code_findings"].as_array().map(Vec::len), Some(1));
     assert_eq!(unread["round"], json!(1));
+    record_held_round(&home, &sid, "已合并 a6799847a。", &unread, run_id).await;
 
     // The refusal is the first submission, so the fixed reply is the second and is read in round two.
     let unread = unread_reply(&home.features, &sid, "已合并此改动。", Some(run_id), None)
@@ -311,7 +363,8 @@ mod tests {
 
   #[tokio::test]
   async fn a_code_refusal_counts_and_the_third_submission_posts_with_its_findings() {
-    use crate::reply::{post_web_reply_with_identity, record_reply_check, unread_reply};
+    use crate::reply::{record_reply_check, unread_reply};
+    use crate::reply_post::post_web_reply_with_identity;
     use crate::test_support::Home;
 
     let home = Home::new();
@@ -332,6 +385,7 @@ mod tests {
     let unread = unread_reply(&home.features, &sid, refused, Some(run_id), None).await.expect("the code check refuses");
     assert_eq!(unread["round"], json!(2));
     assert_eq!(unread["code_findings"], json!([code]));
+    record_held_round(&home, &sid, refused, &unread, run_id).await;
 
     let unread = unread_reply(&home.features, &sid, text, Some(run_id), None).await.expect("the third submission");
     assert_eq!(unread, json!({"unread": false, "remaining_findings": [first, code]}));
@@ -345,8 +399,67 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn a_reader_that_never_answers_counts_each_submission_and_the_third_posts_once() {
+    use crate::reply::{record_reply_check, unread_reply};
+    use crate::reply_post::post_web_reply_with_identity;
+    use crate::test_support::Home;
+
+    let home = Home::new();
+    let sid = home.manager("session", None).await;
+    let run_id = "unanswered-run";
+    let text = "The 2-node path is ready.";
+    let finding = unanswered_finding("did not answer in time");
+    let unanswered = [finding.clone()];
+
+    // Each submission whose read gave no answer is recorded as a round, so the next submission is counted.
+    let unread = unread_reply(&home.features, &sid, text, Some(run_id), None).await.expect("round one reads");
+    assert_eq!(unread["round"], json!(1));
+    record_reply_check(&home.features, &sid, text, UNANSWERED_READ_BACKEND, &unanswered, None, Some(run_id))
+      .await
+      .expect("the first unanswered read is recorded");
+
+    let unread = unread_reply(&home.features, &sid, text, Some(run_id), None).await.expect("round two reads");
+    assert_eq!(unread["round"], json!(2));
+    record_reply_check(&home.features, &sid, text, UNANSWERED_READ_BACKEND, &unanswered, None, Some(run_id))
+      .await
+      .expect("the second unanswered read is recorded");
+
+    // The third submission posts without a read, and its receipt names the read that did not answer.
+    let receipt = post_web_reply_with_identity(&home.features, &sid, text, None, None, Some(run_id))
+      .await
+      .expect("the third submission posts");
+    assert_eq!(receipt["remaining_findings"], json!([finding]));
+    let posted: Vec<serde_json::Value> =
+      home.events(&sid).into_iter().filter(|event| event["type"] == "web_reply").collect();
+    assert_eq!(posted.len(), 1);
+    assert_eq!(posted[0]["web_reply"]["findings"], json!([finding]));
+  }
+
+  #[tokio::test]
+  async fn a_repeated_post_after_a_lost_response_stores_one_reply() {
+    use crate::reply_post::post_web_reply_with_identity;
+    use crate::test_support::Home;
+
+    let home = Home::new();
+    let sid = home.manager("session", None).await;
+    let run_id = "lost-response-run";
+    let text = "The 2-node path is ready.";
+
+    post_web_reply_with_identity(&home.features, &sid, text, None, Some("agent-send-lost"), Some(run_id))
+      .await
+      .expect("the reply posts");
+    // The first answer was lost in transit, so the same request repeats; it must find the stored reply.
+    post_web_reply_with_identity(&home.features, &sid, text, None, Some("agent-send-lost"), Some(run_id))
+      .await
+      .expect("the repeated request answers from the stored reply");
+    let posted = home.events(&sid).into_iter().filter(|event| event["type"] == "web_reply").count();
+    assert_eq!(posted, 1);
+  }
+
+  #[tokio::test]
   async fn three_submissions_each_with_a_wording_finding_post_the_third_with_its_findings_printed() {
-    use crate::reply::{post_web_reply_with_identity, unread_reply};
+    use crate::reply::unread_reply;
+    use crate::reply_post::post_web_reply_with_identity;
     use crate::test_support::Home;
 
     let home = Home::new();
@@ -358,11 +471,15 @@ mod tests {
     assert_eq!((unread["unread"].clone(), unread["round"].clone()), (json!(true), json!(1)));
     assert_eq!(unread["code_findings"].as_array().map(Vec::len), Some(1));
 
+    record_held_round(&home, &sid, first, &unread, run_id).await;
+
     let unread = unread_reply(&home.features, &sid, second, Some(run_id), None).await.expect("the second submission");
     assert_eq!((unread["unread"].clone(), unread["round"].clone()), (json!(true), json!(2)));
     assert_eq!(unread["code_findings"].as_array().map(Vec::len), Some(1));
 
     // The third submission posts. Its own finding is recorded with the two earlier ones and printed with them.
+    record_held_round(&home, &sid, second, &unread, run_id).await;
+
     let unread = unread_reply(&home.features, &sid, third, Some(run_id), None).await.expect("the third submission");
     assert_eq!(unread["unread"], json!(false));
     let receipt = post_web_reply_with_identity(&home.features, &sid, third, None, None, Some(run_id))
@@ -375,11 +492,31 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn an_unread_check_that_holds_on_a_code_finding_records_no_round() {
+    use crate::reply::{reply_sha256, unread_reply};
+    use crate::test_support::Home;
+
+    let home = Home::new();
+    let sid = home.manager("session", None).await;
+    let run_id = "unread-records-nothing-run";
+    let text = "已合并 a6799847a。";
+
+    // The verb records the round when it prints the finding, so an unread check that the server answers past its limit
+    // cannot leave a second round behind for the next submission to count.
+    let unread = unread_reply(&home.features, &sid, text, Some(run_id), None).await.expect("the code check refuses");
+    assert_eq!(unread["code_findings"].as_array().map(Vec::len), Some(1));
+    let records =
+      check_records(&home.features, &sid, &reply_sha256(text), Some(run_id)).await.expect("the rounds read");
+    assert!(records.is_empty(), "the unread check recorded a round");
+  }
+
+  #[tokio::test]
   async fn a_dead_link_is_a_boundary_refusal_at_the_third_submission_and_records_nothing() {
     use axum::http::StatusCode;
 
-    use crate::reply::{post_web_reply_with_identity, unread_reply};
+    use crate::reply::unread_reply;
     use crate::reply_holds::BOUNDARY_REFUSAL;
+    use crate::reply_post::post_web_reply_with_identity;
     use crate::test_support::Home;
 
     let home = Home::new();
@@ -407,7 +544,8 @@ mod tests {
 
   #[tokio::test]
   async fn a_sentence_finding_is_read_again_and_the_third_submission_posts_with_it_recorded() {
-    use crate::reply::{post_web_reply_with_identity, record_reply_check, unread_reply};
+    use crate::reply::{record_reply_check, unread_reply};
+    use crate::reply_post::post_web_reply_with_identity;
     use crate::test_support::Home;
 
     let home = Home::new();
@@ -466,7 +604,7 @@ mod tests {
 
   #[tokio::test]
   async fn a_decision_sentence_with_a_plan_page_link_is_not_held_for_its_link() {
-    use crate::reply::post_web_reply_with_identity;
+    use crate::reply_post::post_web_reply_with_identity;
     use crate::test_support::Home;
 
     let home = Home::new();

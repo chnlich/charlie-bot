@@ -103,15 +103,51 @@ async fn probe_members(
   Ok(LightProbe { attempts, backend_id: None, answer: None })
 }
 
+/// The cold read's total limit ran out before a light backend answered. A reply records such a read as unanswered,
+/// so the caller tells it apart from a configuration or store fault by this type.
+#[derive(Debug)]
+pub struct ReadBudgetSpent {
+  message: String,
+}
+
+impl std::fmt::Display for ReadBudgetSpent {
+  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    formatter.write_str(&self.message)
+  }
+}
+
+impl std::error::Error for ReadBudgetSpent {}
+
+/// The cold read's reads all gave answers that the parser refused, so the read ended with no verdict. The caller records
+/// such a read as unanswered, as it does a read that ran out of time.
+#[derive(Debug)]
+pub struct ReaderFaultSpent {
+  tries: usize,
+  reason: String,
+}
+
+impl std::fmt::Display for ReaderFaultSpent {
+  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    write!(formatter, "cold-read reader fault after {} reads: {}", self.tries, self.reason)
+  }
+}
+
+impl std::error::Error for ReaderFaultSpent {}
+
 /// The time left in a cold read's budget. Once the budget is spent, fails with its limit and the attempts so far.
-pub(crate) fn budget_left(budget: &ReadBudget, attempts: &[(String, String)]) -> anyhow::Result<Duration> {
+pub fn budget_left(budget: &ReadBudget, attempts: &[(String, String)]) -> anyhow::Result<Duration> {
   let left = budget.remaining();
   if left.is_zero() {
     let tried = attempts.iter().map(|(backend, error)| format!("{backend}: {error}")).collect::<Vec<_>>();
-    bail!(
-      "cold read reached its total limit of {} s before a light backend answered; attempts: {}",
-      budget.total().as_secs_f64(),
-      tried.join("; ")
+    return Err(
+      ReadBudgetSpent {
+        message: format!(
+          "cold read reached its total limit of {} s before a light backend answered; attempts: {}",
+          budget.total().as_secs_f64(),
+          tried.join("; ")
+        ),
+      }
+      .into(),
     );
   }
   Ok(left)
@@ -124,7 +160,7 @@ pub fn block_on<T>(future: impl Future<Output = anyhow::Result<T>>) -> anyhow::R
 }
 
 /// Reads with `read` until `parse` accepts the answer, all reads within one total limit. The last refused read ends the
-/// check with a reader-fault error.
+/// check with a `ReaderFaultSpent` error.
 pub fn read_until_answer<T>(
   read: impl FnMut(&ReadBudget) -> anyhow::Result<LightProbe>,
   parse: impl Fn(&str) -> anyhow::Result<T>,
@@ -133,7 +169,7 @@ pub fn read_until_answer<T>(
     COLD_READ_TOTAL_TIMEOUT,
     read,
     |probe| cold_read_reread::answer_fault(probe.answer.as_deref(), &parse),
-    |tries, reason| anyhow::anyhow!("cold-read reader fault after {tries} reads: {reason}"),
+    |tries, reason| ReaderFaultSpent { tries, reason: reason.to_string() }.into(),
   )
 }
 

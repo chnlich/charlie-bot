@@ -1,0 +1,216 @@
+//! The checked append that feeds a session's live aggregator, and the catch-up that publishes a built aggregator.
+//!
+//! A build reads the log, feeds the events it read, and then publishes its aggregator under the session's event lock
+//! after it feeds the events appended since its read. An append holds the same lock from its write to its announce. So
+//! an append lands either before the catch-up, which feeds it, or after the publish, which its announce feeds.
+
+use std::sync::Arc;
+
+use serde_json::Value;
+use tokio::sync::Mutex;
+
+use crate::aggregator::MessageAggregator;
+use crate::event_types::ChatEvent;
+use crate::history_version::ChatHistoryVersion;
+use crate::{Store, StoreError, StoreResult};
+
+/// Append `event` if the history still matches `expected`, then feed it to the session's live aggregator.
+///
+/// A session without a live aggregator takes the append alone and starts a background build. The build's catch-up
+/// feeds the event, so the caller does not wait for a cold build.
+pub async fn append_and_announce_if_history_unchanged<F>(
+  store: &Arc<Store>,
+  session_id: &str,
+  event: Value,
+  expected: &ChatHistoryVersion,
+  is_relevant: F,
+) -> StoreResult<Option<ChatEvent>>
+where
+  F: FnMut(&ChatEvent) -> bool,
+{
+  let _event_guard = store.event_lock(session_id).await;
+  let Some(mut event) = store.append_chat_event_if_history_unchanged(session_id, event, expected, is_relevant).await?
+  else {
+    return Ok(None);
+  };
+  store.stamp_event_index(session_id, &mut event)?;
+  match store.live_aggregator(session_id) {
+    Some(aggregator) => store.feed_and_broadcast(session_id, &event, &aggregator).await?,
+    None => spawn_build(Arc::clone(store), session_id),
+  }
+  Ok(Some(event))
+}
+
+/// Build the session's aggregator in the background. The build is not awaited: the caller's reply is already appended.
+fn spawn_build(store: Arc<Store>, session_id: &str) {
+  let session_id = session_id.to_string();
+  tokio::spawn(async move {
+    if let Err(error) = store.prime_aggregator(&session_id).await {
+      tracing::error!(session = %session_id, error = %error, "background aggregator build failed");
+    }
+  });
+}
+
+impl Store {
+  /// Feed the log's events from position `loaded` on into `aggregator`, then publish it as the session's live aggregator.
+  ///
+  /// Returns `None` when the epoch moved during the build, so the caller starts the build again.
+  pub(crate) async fn catch_up_and_publish(
+    &self,
+    session_id: &str,
+    epoch: u64,
+    loaded: usize,
+    archive_offset: usize,
+    mut aggregator: MessageAggregator,
+  ) -> StoreResult<Option<Arc<Mutex<MessageAggregator>>>> {
+    let _event_guard = self.event_lock(session_id).await;
+    if self.epoch(session_id) != epoch {
+      return Ok(None);
+    }
+    let events = self.load_chat_events_shared_async(session_id).await?;
+    if events.len() < loaded {
+      return Err(StoreError::new(format!("the chat log of {session_id} shrank during its aggregator build")));
+    }
+    for (position, event) in events.iter().enumerate().skip(loaded) {
+      let index = archive_offset + position;
+      let event = event.to_value();
+      let deltas = aggregator.feed_at_absolute(&event, index)?;
+      self.broadcast_deltas(session_id, &event, index, deltas).await?;
+    }
+    let aggregator = Arc::new(Mutex::new(aggregator));
+    self
+      .session_events
+      .aggregators
+      .lock()
+      .expect("aggregator map mutex is not poisoned")
+      .insert(session_id.to_string(), Arc::clone(&aggregator));
+    Ok(Some(aggregator))
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use std::sync::atomic::{AtomicUsize, Ordering};
+  use std::sync::{Arc, Mutex as StdMutex, mpsc};
+  use std::time::Duration;
+
+  use serde_json::json;
+
+  use super::append_and_announce_if_history_unchanged;
+  use crate::hooks::{EventRenderer, RuntimeEventHooks};
+  use crate::store::test_support::make_test_store_with_runtime;
+  use crate::{Store, StoreResult};
+
+  /// Renderers for two test event types. A `gate_event` holds the first aggregator feed that reaches it until the test
+  /// releases it, and a `counted_event` counts each feed that reaches it.
+  struct GateHooks {
+    reached: StdMutex<mpsc::Sender<()>>,
+    release: Arc<StdMutex<Option<mpsc::Receiver<()>>>>,
+    counted: Arc<AtomicUsize>,
+  }
+
+  impl RuntimeEventHooks for GateHooks {
+    fn copy_on_fork(&self, _parent_dir: &std::path::Path, _child_dir: &std::path::Path) -> StoreResult<()> {
+      Ok(())
+    }
+
+    fn event_renderers(&self) -> StoreResult<Vec<(String, Arc<dyn EventRenderer>)>> {
+      let reached = self.reached.lock().unwrap().clone();
+      let release = Arc::clone(&self.release);
+      let gate: Arc<dyn EventRenderer> = Arc::new(move |_: &serde_json::Value| {
+        if let Some(release) = release.lock().unwrap().take() {
+          reached.send(()).unwrap();
+          release.recv().unwrap();
+        }
+        Ok(None)
+      });
+      let counted = Arc::clone(&self.counted);
+      let count: Arc<dyn EventRenderer> = Arc::new(move |_: &serde_json::Value| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        Ok(None)
+      });
+      Ok(vec![("gate_event".to_string(), gate), ("counted_event".to_string(), count)])
+    }
+
+    fn mark_sidebar_dirty(&self, _session_id: &str) {}
+
+    fn drop_session_runtime_state(&self, _session_id: &str) {}
+  }
+
+  /// A store whose session `cold` holds a log that ends in the gate event, and no aggregator yet.
+  struct Gated {
+    store: Arc<Store>,
+    _home: tempfile::TempDir,
+    reached: mpsc::Receiver<()>,
+    release: mpsc::Sender<()>,
+    counted: Arc<AtomicUsize>,
+  }
+
+  async fn gated_store() -> Gated {
+    let (reached_tx, reached) = mpsc::channel();
+    let (release, release_rx) = mpsc::channel();
+    let counted = Arc::new(AtomicUsize::new(0));
+    let hooks = GateHooks {
+      reached: StdMutex::new(reached_tx),
+      release: Arc::new(StdMutex::new(Some(release_rx))),
+      counted: Arc::clone(&counted),
+    };
+    let (home, store) = make_test_store_with_runtime(Arc::new(hooks));
+    store.append_chat_event("cold", json!({"type": "user", "content": "seed"})).await.unwrap();
+    store.append_chat_event("cold", json!({"type": "gate_event"})).await.unwrap();
+    Gated { store: Arc::new(store), _home: home, reached, release, counted }
+  }
+
+  /// Append one `counted_event` to the session `cold` through the live append path, as a reply post does.
+  async fn append_counted(store: &Arc<Store>) {
+    let version = store.chat_history_version_sync("cold").unwrap();
+    let event = json!({"type": "counted_event"});
+    append_and_announce_if_history_unchanged(store, "cold", event, &version, |_| true)
+      .await
+      .unwrap()
+      .expect("the append lands while nothing else changed the history");
+  }
+
+  /// Start the cold build of `cold` and wait until it is held at the gate event.
+  async fn held_build(gated: &Gated) -> tokio::task::JoinHandle<crate::StoreResult<()>> {
+    let store = Arc::clone(&gated.store);
+    let build = tokio::spawn(async move { store.prime_aggregator("cold").await.map(|_| ()) });
+    gated.reached.recv_timeout(Duration::from_secs(10)).expect("the cold build reaches the gate event");
+    build
+  }
+
+  /// A reply that the append path stores while a cold build is held in its feed must not wait for that build. On the
+  /// base commit the reply's append waits on the build's init lock, so the post waits for the whole cold build.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+  async fn an_append_does_not_wait_for_a_cold_aggregator_build() {
+    let gated = gated_store().await;
+    let build = held_build(&gated).await;
+
+    let appended = tokio::time::timeout(
+      Duration::from_secs(5),
+      gated.store.persist_and_broadcast("cold", json!({"type": "user", "content": "reply"})),
+    )
+    .await;
+    gated.release.send(()).unwrap();
+    build.await.unwrap().unwrap();
+
+    appended.expect("the append returns while the cold build is held").unwrap();
+  }
+
+  /// An append that lands while a cold build is held is fed once, by the build's catch-up, and an append after the
+  /// publish is fed once, by its own live feed.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+  async fn each_append_is_fed_once_whether_it_lands_during_the_build_or_after_it() {
+    let gated = gated_store().await;
+    let build = held_build(&gated).await;
+
+    append_counted(&gated.store).await;
+    gated.release.send(()).unwrap();
+    build.await.unwrap().unwrap();
+    assert_eq!(gated.counted.load(Ordering::SeqCst), 1, "the catch-up feeds the append that landed in the build");
+    assert!(gated.store.live_aggregator("cold").is_some(), "the build publishes its aggregator");
+
+    append_counted(&gated.store).await;
+    assert_eq!(gated.counted.load(Ordering::SeqCst), 2, "the live feed takes the append after the publish once");
+  }
+}

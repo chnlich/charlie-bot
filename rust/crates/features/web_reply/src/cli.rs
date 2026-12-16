@@ -33,17 +33,15 @@ use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
 
 use crate::ask_rounds;
-use crate::cli_requests::{ColdReadCheck, ReplyRequest, SessionOnly, SessionText};
+use crate::cli_requests::{ColdReadCheck, SessionOnly, SessionText};
 use crate::cold_read_record;
 use crate::now_claim;
 use crate::now_rounds::{self, NowCheck, NowOutcome};
 use crate::opening_gate;
 use crate::remaining_rounds;
 use crate::reply_probe;
-use crate::route_paths::{
-  COLD_READ_CHECK_PATH, DIALOG_PATH, REPLY_PATH, REPLY_UNREAD_PATH, STATUS_CONFIRM_PATH, STATUS_PATH,
-  STATUS_UNREAD_PATH,
-};
+use crate::reply_verb::{self, Outcome};
+use crate::route_paths::{COLD_READ_CHECK_PATH, DIALOG_PATH, STATUS_CONFIRM_PATH, STATUS_PATH, STATUS_UNREAD_PATH};
 use crate::status_holds;
 use crate::status_record::{GOAL_FIELD, NOW_FIELD, REMAINING_FIELD, UPDATED_AT_FIELD, WAITING_FIELD};
 use crate::taste_delivery;
@@ -62,7 +60,8 @@ enum WebCommand {
   /// A code finding can hold a reply before its first cold read.
   /// The first cold read holds on any finding. A finding on that read leads to a second cold read.
   /// That read also holds on any finding. A held reply posts nothing and exits 3.
-  /// Revise and resubmit. A reply posts by its third submission at the latest.
+  /// A cold read that gives no answer exits 1 and posts nothing; that submission still counts toward the third.
+  /// Revise and resubmit. A reply posts by its third submission at the latest, also when its read gave no answer.
   Reply(ReplyArgs),
   /// Print this session's For-you layer as plain text
   Dialog(SessionArgs),
@@ -141,31 +140,9 @@ pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
 fn reply(args: &ReplyArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
   let session_id = resolve::resolve_from_env(args.session.as_deref())?;
   let text = files::read_reply_text(&args.file)?;
-  let request = SessionText { session_id: &session_id, text: &text };
-  let unread_result: Value = client::post_typed(REPLY_UNREAD_PATH, &request, None, &[])?;
-  let unread = unread_result
-    .get("unread")
-    .and_then(Value::as_bool)
-    .ok_or_else(|| CliExit::error("the reply-unread response lacks a boolean unread field"))?;
-
-  if unread {
-    let code_findings: Vec<String> = list(field(&unread_result, "code_findings")?)?
-      .iter()
-      .map(|finding| {
-        finding
-          .as_str()
-          .map(str::to_owned)
-          .ok_or_else(|| CliExit::error("the reply-unread response carries a non-string code finding"))
-      })
-      .collect::<Result<_, _>>()?;
-
-    let findings = if !code_findings.is_empty() {
-      code_findings
-    } else {
-      reply_probe::model_findings(lazy_host, &session_id, &text, &unread_result)?
-    };
-
-    if !findings.is_empty() {
+  let mut read = |unread: &Value| reply_probe::read_reply(lazy_host, &text, unread);
+  match reply_verb::run(&reply_verb::HttpCalls, &mut read, &session_id, &text, args.keep_language.as_deref())? {
+    Outcome::Held(findings) => {
       for finding in &findings {
         println!("FAIL: {finding}");
       }
@@ -175,19 +152,18 @@ fn reply(args: &ReplyArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
       }
       std::process::exit(3);
     }
+    Outcome::Posted(readback) => {
+      let remaining = readback.get("remaining_findings").and_then(Value::as_array).cloned().unwrap_or_default();
+      for finding in &remaining {
+        println!("FINDING: {}", text_repr::value_str(finding));
+      }
+      if !remaining.is_empty() {
+        println!("Posted with the findings above recorded.");
+      }
+      print!("{}", json_out::render(&readback, None));
+      Ok(())
+    }
   }
-
-  let request = ReplyRequest { session_id: &session_id, text: &text, keep_language: args.keep_language.as_deref() };
-  let readback: Value = client::post_typed(REPLY_PATH, &request, None, &[])?;
-  let remaining = readback.get("remaining_findings").and_then(Value::as_array).cloned().unwrap_or_default();
-  for finding in &remaining {
-    println!("FINDING: {}", text_repr::value_str(finding));
-  }
-  if !remaining.is_empty() {
-    println!("Posted with the findings above recorded.");
-  }
-  print!("{}", json_out::render(&readback, None));
-  Ok(())
 }
 
 fn dialog(args: &SessionArgs) -> Result<(), CliExit> {

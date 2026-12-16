@@ -186,7 +186,7 @@ async fn a_status_text_glossed_with_the_wrong_date_names_the_expected_date() {
 }
 
 #[tokio::test]
-async fn a_reply_with_a_bare_id_is_held_as_a_recorded_submission_and_a_glossed_one_passes() {
+async fn a_reply_with_a_bare_id_is_held_by_the_check_and_a_glossed_one_passes() {
   let server = Server::new(None);
   let app = server.app();
 
@@ -195,7 +195,10 @@ async fn a_reply_with_a_bare_id_is_held_as_a_recorded_submission_and_a_glossed_o
   assert_eq!(status, StatusCode::OK, "{body}");
   assert_eq!(body["round"], json!(1));
   assert!(body["code_findings"].to_string().contains("shorthand-glossed: T636"), "{body}");
-  assert!(server.events().contains("cold_read_check"), "the held submission is not recorded");
+  assert!(
+    !server.events().contains("cold_read_check"),
+    "the check records no round; the verb records the held one"
+  );
 
   let (status, body) = post(
     &app,

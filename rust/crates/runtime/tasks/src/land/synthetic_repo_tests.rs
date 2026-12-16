@@ -4980,6 +4980,183 @@ async fn a_fix_round_that_still_fails_the_test_its_base_failed_is_not_landed_and
   assert_eq!(main_tip(&work).await, tip, "nothing is pushed");
 }
 
+const SESSION_CONFLICT_DIRECT: &str = "00000000-0000-4000-8000-000000000055";
+const SESSION_CONFLICT_QUEUED: &str = "00000000-0000-4000-8000-000000000056";
+const SESSION_CONFLICT_LIMIT: &str = "00000000-0000-4000-8000-000000000057";
+const SESSION_CONFLICT_BASE: &str = "00000000-0000-4000-8000-000000000058";
+
+/// A queued task whose one commit also rewrites `tracked.txt`, the file that `move_origin_main` moves on origin, so the
+/// task and main conflict on it once main moves.
+async fn conflicting_task(root: &Path, session_id: &str) -> (PathBuf, PathBuf, String) {
+  queued_task_changed(root, session_id, |work| {
+    fs::write(work.join("tracked.txt"), "task side\n").expect("the file is written");
+    git_ok(work, &["commit", "-q", "--amend", "-a", "--no-edit"]);
+  })
+  .await
+}
+
+/// Resolves a conflict the way a fix round does: the task's one commit is rebuilt on origin's moved main with `file`
+/// set to `content`, and the branch is pushed. Returns the new head.
+fn resolve_conflict(work: &Path, file: &str, content: &str) -> String {
+  git_ok(work, &["fetch", "-q", "origin", "main"]);
+  git_ok(work, &["reset", "-q", "--hard", "origin/main"]);
+  fs::write(work.join(file), content).expect("the resolved file is written");
+  commit(work, "task.txt", "task\n");
+  git_ok(work, &["push", "-q", "--force", "origin", "task"]);
+  head(work)
+}
+
+/// A rebase conflict on the direct path records the conflicting file and the base commit, and pushes nothing. The
+/// task's review run resolves the file as a fix round, and the round lands.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_direct_rebase_conflict_names_its_file_and_the_fix_round_lands_once_resolved() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, work, _) = conflicting_task(root.path(), SESSION_CONFLICT_DIRECT).await;
+  let ctx = TaskLanding::load(&home, SESSION_CONFLICT_DIRECT).await.expect("the task session loads");
+  move_origin_main(root.path(), "mover", "tracked.txt", "main side\n");
+  let base = main_tip(&work).await;
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+
+  let conflict = land_in(&ctx, &RuntimeHooks::new(), &home, &LandOptions::default(), &remote)
+    .await
+    .expect("the conflict is recorded");
+  assert_eq!(conflict.state, STATE_REBASE_CONFLICT, "{conflict:?}");
+  let cause = conflict.error.clone().expect("the record names the conflict");
+  assert!(cause.contains("tracked.txt") && cause.contains(&base), "{cause}");
+  let stored = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
+  assert_eq!(stored, conflict, "landing.json holds the conflict");
+  assert_eq!(main_tip(&work).await, base, "nothing is pushed");
+
+  let fix = resolve_conflict(&work, "tracked.txt", "resolved\n");
+  git_ok(&root.path().join("repo"), &["fetch", "-q", "origin", "task"]);
+  write_landing_record(&ctx.session_dir, &fix_round_record(&conflict, &fix)).expect("the round's record is written");
+  remote.script(&fix, vec![synthetic_runs(&[])]);
+  let landed = land_scripted(&home, &ctx, &fix, &remote).await;
+  assert_eq!(landed.state, STATE_LANDED, "the resolved fix round lands: {landed:?}");
+  assert_eq!(landed.fix_rounds, 1, "the conflict opened the round");
+  assert_eq!(main_tip(&work).await, fix, "the resolved head is main's tip");
+}
+
+/// A rebase conflict on the queued path releases the queue place, records the conflicting file and the base commit, and
+/// pushes nothing. The task's review run resolves the file as a fix round, and the round lands.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_queued_rebase_conflict_releases_the_queue_place_and_the_fix_round_lands_once_resolved() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, work, sha) = conflicting_task(root.path(), SESSION_CONFLICT_QUEUED).await;
+  let ctx = TaskLanding::load(&home, SESSION_CONFLICT_QUEUED).await.expect("the task session loads");
+  move_origin_main(root.path(), "mover", "tracked.txt", "main side\n");
+  let base = main_tip(&work).await;
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+
+  let conflict = land_scripted(&home, &ctx, &sha, &remote).await;
+  assert_eq!(conflict.state, STATE_REBASE_CONFLICT, "{conflict:?}");
+  let cause = conflict.error.clone().expect("the record names the conflict");
+  assert!(cause.contains("tracked.txt") && cause.contains(&base), "{cause}");
+  assert_eq!(main_tip(&work).await, base, "nothing is pushed");
+  let view = land_queue::Site::new(work.clone()).read().await.expect("the queue reads");
+  assert!(view.turn.is_none() && view.entries.is_empty(), "the conflict releases the queue place");
+
+  let fix = resolve_conflict(&work, "tracked.txt", "resolved\n");
+  git_ok(&root.path().join("repo"), &["fetch", "-q", "origin", "task"]);
+  write_landing_record(&ctx.session_dir, &fix_round_record(&conflict, &fix)).expect("the round's record is written");
+  remote.script(&fix, vec![synthetic_runs(&[])]);
+  let landed = land_scripted(&home, &ctx, &fix, &remote).await;
+  assert_eq!(landed.state, STATE_LANDED, "the resolved fix round lands: {landed:?}");
+  assert_eq!(landed.fix_rounds, 1, "the conflict opened the round");
+  assert_eq!(main_tip(&work).await, fix, "the resolved head is main's tip");
+}
+
+/// A rebase conflict past the chain's last fix round ends `landing-error` and names its file, and pushes nothing.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_rebase_conflict_past_the_last_fix_round_ends_blocked_and_names_its_file() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, work, sha) = conflicting_task(root.path(), SESSION_CONFLICT_LIMIT).await;
+  let ctx = TaskLanding::load(&home, SESSION_CONFLICT_LIMIT).await.expect("the task session loads");
+  let spent = LandingRecord {
+    state: STATE_REBASE_CONFLICT.to_string(),
+    fix_rounds: MAX_FIX_ROUNDS - 1,
+    ..queue_record(701, &sha)
+  };
+  write_landing_record(&ctx.session_dir, &spent).expect("the record is written");
+  move_origin_main(root.path(), "mover", "tracked.txt", "main side\n");
+  let tip = main_tip(&work).await;
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+
+  let blocked = land_in(&ctx, &RuntimeHooks::new(), &home, &LandOptions::default(), &remote)
+    .await
+    .expect("the blocked landing is recorded");
+  assert_eq!(blocked.state, STATE_LANDING_ERROR, "{blocked:?}");
+  let cause = blocked.error.clone().expect("the record names the cause");
+  assert!(cause.contains("tracked.txt") && cause.contains("used up"), "{cause}");
+  assert_eq!(main_tip(&work).await, tip, "nothing is pushed");
+}
+
+/// Lands the task's change on origin's main from a clone named `name`, under a message of its own, so main holds the
+/// same change under a commit of its own.
+fn land_same_change_on_main(root: &Path, name: &str) {
+  let work = root.join(name);
+  let origin = root.join("origin.git");
+  git_ok(
+    root,
+    &[
+      "clone",
+      "-q",
+      origin.to_str().expect("the origin path is UTF-8"),
+      work.to_str().expect("the work path is UTF-8"),
+    ],
+  );
+  fs::write(work.join("task.txt"), "task\n").expect("the file is written");
+  git_ok(&work, &["add", "."]);
+  git_ok(
+    &work,
+    &[
+      "-c",
+      "user.name=Synthetic",
+      "-c",
+      "user.email=synthetic@example.test",
+      "commit",
+      "-q",
+      "-m",
+      "the same change, landed by another task",
+    ],
+  );
+  git_ok(&work, &["push", "-q", "origin", "main"]);
+}
+
+/// A change that main already holds under a commit of its own: the rebase leaves the head no commit, so the landing is
+/// armed without a draft PR, and the queued landing records the base commit that holds the change.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_change_already_on_the_base_lands_as_the_base_commit_that_holds_it() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, work, _) = queued_task(root.path(), SESSION_CONFLICT_BASE).await;
+  let mut ctx = TaskLanding::load(&home, SESSION_CONFLICT_BASE).await.expect("the task session loads");
+  let (owner, _) = stub_owner(root.path(), &work, SESSION_CONFLICT_BASE);
+  ctx.queue_program = owner.program.clone();
+  land_same_change_on_main(root.path(), "mover");
+  let base = main_tip(&work).await;
+  git_ok(&root.path().join("repo"), &["fetch", "-q", "origin", "main"]);
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+
+  let waiting = land_in(&ctx, &RuntimeHooks::new(), &home, &LandOptions::default(), &remote)
+    .await
+    .expect("the landing is armed for the head the rebase left");
+  assert_eq!(waiting.state, STATE_WAITING, "{waiting:?}");
+  assert_eq!(waiting.sha, base, "the rebase left the head at the base commit");
+  remote.script(&base, vec![synthetic_runs(&[])]);
+  let landed = land_scripted(&home, &ctx, &base, &remote).await;
+  assert_eq!(landed.state, STATE_LANDED, "the base holds the change, and its checks are green: {landed:?}");
+  assert_eq!(landed.sha, base, "the record names the base commit that holds the change");
+  assert_eq!(main_tip(&work).await, base, "nothing new is pushed");
+}
+
 /// The task's head and its parent for the verdict tests: the gated repository's task clone, with its context and its
 /// session loaded from the `SESSION_VERDICT` session.
 async fn head_task_verdict(root: &Path) -> (PathBuf, TaskLanding, String, String, PathBuf) {

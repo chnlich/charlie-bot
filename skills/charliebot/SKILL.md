@@ -32,7 +32,7 @@ Source code: the server and the `charliebot` CLI are `rust/crates/`.
 
 ### Merge-back failover
 
-`charliebot land` binds to the calling run's session (`CHARLIEBOT_SESSION_ID`) and refuses a `--task` that names another session. A blocked landing (a moved base, failed or unstarted checks, a rebase conflict) keeps the work branch, PR, and worktree. A manager recovers it by a new implement delegation that carries the kept commits onto the current base; that task's reviewer resolves any rebase conflict. Never hand-push.
+`charliebot land` binds to the calling run's session (`CHARLIEBOT_SESSION_ID`) and refuses a `--task` that names another session. A blocked landing (a moved base, failed or unstarted checks, a rebase conflict past the fix-round limit) keeps the work branch, PR, and worktree. A manager recovers it by a new implement delegation that carries the kept commits onto the current base. A rebase conflict within the limit is a fix round of its own task: the landing names the conflicting paths in `error`, and the task's review run resolves them and lands again, with no new delegation. Never hand-push.
 
 A landing refuses before any push when a changed file holds a hardcoded backend choice; the refusal names each `file:line`. The call takes its backend from `backends.calls.<class>` through `charliebot backend resolve`.
 

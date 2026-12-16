@@ -29,7 +29,7 @@ use crate::plans::PlanCloseMode;
 
 /// The next step `present` prints: a new lineage takes an Improve round before its checks.
 const PRESENT_REMINDER: &str = "Run one Improve round on this version, then verify and the cold read. \
-The parent node or the root line approves the plan after both. Contract: the plan-approval skill.";
+Each line approves its own plan after verify and the cold read. Contract: the plan-approval skill.";
 /// The next step `amend` prints: a later version takes only the checks.
 const AMEND_REMINDER: &str = "A verify round and the cold read check this version before approval. \
 Contract: the plan-approval skill.";

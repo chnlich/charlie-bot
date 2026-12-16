@@ -6,7 +6,7 @@
 |---|---|---|---|
 | understanding | New capability, cross-file mechanism, or several readings | `artifacts/understanding_<slug>_v<n>.html` | The approver answers divergences above the reading threshold; below it, the recommended reading proceeds |
 | direct | Clear reading, small change, no new mechanism | Short understanding page, then a worker delegation | Waits only when host rules require a tracking issue |
-| plan | Plan-scale work with an aligned reading; bounded fixes; revisions | Registered plan (`charliebot plan present`) | Improve round and verify; the parent node or root line approves |
+| plan | Plan-scale work with an aligned reading; bounded fixes; revisions | Registered plan (`charliebot plan present`) | Improve round and verify; each line approves its own plan after verify |
 | sitrep | State of completed, in-flight, or blocked work | `artifacts/sitrep_<slug>_v<n>.html` | The brief closes the exchange |
 | debugging | What happened and why; behavior contradicts expectation | `artifacts/debug_<slug>_v<n>.html` (`prompts/debug_template.html`) | The page closes the exchange; a status question gets a linked sitrep |
 | explain | A mechanism, reason, or meaning; more explanation of any page | `artifacts/explain_<slug>_v<n>.html` (`prompts/explain_template.html`) | The reader's confirmation closes it; more explanation gets a new linked page; a new anomaly routes to debugging |

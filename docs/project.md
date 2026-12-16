@@ -120,7 +120,7 @@ For a large task, the lead drafts the plan before it builds.
 
 - The lead writes the plan as an HTML artifact, using `prompts/plan_template.html`, and runs `charliebot plan present --file <artifact> --title <title>`. `charliebot plan amend --file <artifact> --note <why>` adds a version. `charliebot plan approve` records the approval on the latest version. `charliebot plan close --plan N --as superseded|abandoned|completed` ends the lineage. The plan logic lives in `rust/crates/features/artifacts/src/plans.rs` and `rust/crates/features/artifacts/src/plan_verbs.rs`.
 - The web Plans panel shows each version, a diff against the one before, and block-anchored comments (`web/features/artifacts/static/plan-panel.js`).
-- The parent node or the root line approves a plan. The runtime gate in `rust/crates/runtime/store/src/task_tree.rs` (`check_task_authorization`, `runtime_gate`) admits `/delegate` and `/improve` only from an open manager whose ancestors are all open.
+- Each line approves its own plan after verify. The runtime gate in `rust/crates/runtime/store/src/task_tree.rs` (`check_task_authorization`, `runtime_gate`) admits `/delegate` and `/improve` only from an open manager whose ancestors are all open.
 
 ## 8. Memory and Knowledge
 

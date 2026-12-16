@@ -6,16 +6,17 @@ user-invocable: false
 
 ## Scope
 
-- This skill governs only the approval boundary of a line: its approver is the user, or for a child
-  the parent node that the body names; a delegated task is already past that boundary.
+- This skill governs a line's plan approval. The line approves its own plan. Its approver, the user or the parent node
+  named in its body, answers the understanding page that waits and judges the delivery. A delegated task is already past
+  plan approval.
 - Plan approval and runtime delegation authorization are separate boundaries. The
   approval interaction approves the settled plan terms; the runtime gate judges each
   later `/delegate` or `/improve` request.
 - A delegated worker, reviewer, or improve-loop worker does not present another plan;
   it follows its delegated task contract, and it still stops and reports a blocker, contract conflict, or required
   scope expansion.
-- A child whose approver is its parent node sends its divergences (when its page waits), its plan links, and any blocker
-  or approval request to its parent, and keeps Waiting on you empty. The parent handles each escalated item as the
+- A child whose approver is its parent node sends only what its line cannot settle, as Between Agents in
+  `prompts/task_manager.md` states, and keeps Waiting on you empty. The parent handles each escalated item as the
   Status Block of `prompts/master.md` states.
 
 ## The principle
@@ -27,7 +28,7 @@ The agent tree carries out each reversible step and design choice that it settle
 what changed and how to undo it in the session reply or report. A decision the user made, and a step the agent took on
 the user's explicit instruction, get no undo statement.
 The line's approver answers the reading on each understanding page that waits (Understanding section)
-before work builds on it.
+before work builds on it. Each line approves its own plan after verify.
 The approver is the user, or the parent node for a child whose reading the user has reviewed or that an e2e handover
 covers (`prompts/master.md`, `prompts/task_manager.md`).
 The user also gives each explicit user approval that a rule requires, and reviews the delivered product.
@@ -165,8 +166,8 @@ Intent First in `prompts/master.md`; improve rounds follow their direction file.
 - For a reversible design choice, take the recommended option and name each alternative in the report.
 - A user message in a running line is feedback.
 - A request to stop, in any wording or language, or a cancel stops the line.
-- The parent node approves a child line's plan. A root line approves its own plan.
-- The parent's approval covers the plan terms other than decisions that only the user makes.
+- Each line approves its own plan after verify.
+- The line's approval covers the plan terms other than decisions that only the user makes.
 - A plan revision or fix round that changes a look is approved by the parent with a new demo, judged against the demo on
   the understanding page and the user's words that the change answers; the user's notice shows both demos, states how to
   undo the change, and waits for nothing. A fix round that answers a complaint about a look quotes the user's words.

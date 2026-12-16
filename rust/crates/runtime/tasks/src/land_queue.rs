@@ -97,7 +97,7 @@ impl Cadence {
 
 /// The session that owns a waiting entry and its wake lives in `owner`, with its token, its pending triggers and the
 /// wake registration.
-pub use owner::{Owner, PendingWake, WAKE_MAX_WAIT_SECS, owner_token};
+pub use owner::{LANDING_WAKE_MAX_WAIT_SECS, Owner, PendingWake, WAKE_MAX_WAIT_SECS, owner_token};
 use site::GIT_TIMEOUT;
 pub use site::Site;
 
@@ -786,8 +786,8 @@ pub async fn arm_landing(site: &Site, owner: &Owner, pr: u64, sha: &str) -> anyh
       anyhow::bail!("could not remove the entry of the replaced head of PR {pr}: {}: {err}", name.refname());
     }
   }
-  let cmd = format!("timeout {WAKE_MAX_WAIT_SECS} charliebot land queue run --sha {sha}");
-  owner.register(&landing_wake_message(sha), &cmd).await?;
+  let cmd = format!("timeout {LANDING_WAKE_MAX_WAIT_SECS} charliebot land queue run --sha {sha}");
+  owner.register(&landing_wake_message(sha), &cmd, LANDING_WAKE_MAX_WAIT_SECS).await?;
   Ok(Armed::Registered)
 }
 

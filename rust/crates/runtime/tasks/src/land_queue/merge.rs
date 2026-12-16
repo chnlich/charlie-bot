@@ -19,7 +19,8 @@ use super::{
 };
 
 /// The bounds of a queued landing's wait for the turn: the wait's total time, and the limit of each read of the queue
-/// remote. A wake runs its wait at `WAKE`, whose total time is the limit its `timeout` wrapper already applies.
+/// remote. A wake runs its wait at `WAKE`, whose total time is `WAKE_MAX_WAIT_SECS`, the turn's bound. A landing wake's
+/// `timeout` wrapper is longer, since it also covers the watch that follows the write (`LANDING_WAKE_MAX_WAIT_SECS`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QueueWait {
   pub bound: Duration,
@@ -331,7 +332,7 @@ async fn merge_while_held(claim: &mut Claim, merge_cmd: &str, cadence: Cadence) 
 async fn register_pr_merge_wake(owner: &Owner, pr: u64, repo: &str, merge_cmd: &str) -> anyhow::Result<()> {
   let message = pr_merge_wake(pr);
   if !owner.pending().await?.iter().any(|wake| wake.message == message) {
-    owner.register(&message, &pr_merge_wake_cmd(pr, repo, merge_cmd)).await?;
+    owner.register(&message, &pr_merge_wake_cmd(pr, repo, merge_cmd), WAKE_MAX_WAIT_SECS).await?;
   }
   Ok(())
 }

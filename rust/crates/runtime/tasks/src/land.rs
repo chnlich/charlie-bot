@@ -877,6 +877,10 @@ impl LandRemote for GitHub {
     ci_gate::observed_runs(&ctx.worktree, &self.reads, &ctx.repo, sha).await
   }
 
+  async fn run_jobs(&self, ctx: &TaskLanding, jobs_url: &str) -> anyhow::Result<ci_gate::PagedRead> {
+    ci_gate::run_jobs(&ctx.worktree, &self.reads, jobs_url).await
+  }
+
   async fn failing_tests(
     &self,
     ctx: &TaskLanding,

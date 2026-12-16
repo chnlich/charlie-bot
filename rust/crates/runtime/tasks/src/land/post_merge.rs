@@ -7,6 +7,9 @@
 //! newest main commit still does. The newest main is read once its checks settle, within the land watch time limit. A
 //! rate limit on a read is waited out to its reset, and the time it holds the reads is not counted against that limit
 //! (`watch_clock`). A limit past the watch's allowance ends the watch as `ci-timeout`, with the commit named as merged.
+//! The time that a required check waits for a runner is not counted either, and it has its own bound: past
+//! `ci_gate::QUEUE_WAIT`, while a check still waits, the watch ends as `ci-timeout`, with the checks named that never
+//! got a runner.
 //! A parent that is the chain's previous write inherits nothing (`inherits_parent`). The landing is `ci-failed` when a
 //! failure counts and `landed` otherwise. `new_failures` and the delivery read the same judgment back from GitHub
 //! (`record_verdict`), so a landing record never stores a second copy of it.
@@ -28,7 +31,7 @@ use super::record::{
 };
 use super::shared::{GIT_READ_TIMEOUT, LandRemote, TaskLanding, workflow_files_at};
 use super::time_limit;
-use super::watch_clock::{self, RateLimited, WatchClock};
+use super::watch_clock::{self, QueueExpired, RateLimited, WatchClock};
 use crate::git;
 use crate::github_api::{EtagCache, GhOutput, RestOutcome, rest_get, run_gh};
 use crate::land_queue::Cadence;
@@ -60,8 +63,10 @@ pub(crate) fn parse_required_checks(text: &str) -> Vec<String> {
 /// Observes the CI of the commit that a queued landing has just written to main, and returns the landing record it
 /// ends with: `landed`, `ci-failed`, `ci-not-started` or `ci-timeout`. `written` is the record the write left:
 /// `waiting`, with `sha`, `base_before` and `pushed_at` set. The bounds count from `pushed_at`, less the time that a
-/// rate limit held the reads. A read that a rate limit refuses is waited out to its reset, and the pass is made again;
-/// past the watch's allowance the watch ends as `ci-timeout`, with the commit named as merged.
+/// rate limit held the reads and the time that a required check waited for a runner. A read that a rate limit refuses
+/// is waited out to its reset, and the pass is made again; past the watch's allowance the watch ends as `ci-timeout`,
+/// with the commit named as merged. Queued time past `QUEUE_WAIT`, while a check still waits, ends the watch as
+/// `ci-timeout` too.
 pub(crate) async fn observe<R: LandRemote>(
   remote: &R,
   ctx: &TaskLanding,
@@ -76,9 +81,13 @@ pub(crate) async fn observe<R: LandRemote>(
     match observe_pass(remote, ctx, written.clone(), cadence, &mut clock, &mut last).await {
       Ok(record) => return Ok(record),
       Err(error) => {
+        let error = match error.downcast::<QueueExpired>() {
+          Ok(expired) => return Ok(ci_timeout_end(written, &sha, &expired.to_string(), &last)),
+          Err(error) => error,
+        };
         let limited = error.downcast::<RateLimited>()?;
         if !clock.wait_out(limited.reset).await {
-          return Ok(rate_limit_end(written, &sha, &limited, &last));
+          return Ok(ci_timeout_end(written, &sha, &watch_clock::reason(&limited), &last));
         }
       }
     }
@@ -103,6 +112,7 @@ async fn observe_pass<R: LandRemote>(
   let head = loop {
     let runs = watch_clock::runs_of(remote.observed_runs(ctx, &sha).await?, &sha)?;
     *last = runs.clone();
+    clock.note(|url| async move { remote.run_jobs(ctx, &url).await }, &expectation, &sha, &runs).await?;
     let missing = expectation.missing(&runs);
     if missing.is_empty() && !expectation.running(&runs) {
       break runs;
@@ -117,6 +127,7 @@ async fn observe_pass<R: LandRemote>(
   };
   let parent = loop {
     let runs = watch_clock::runs_of(remote.observed_runs(ctx, &base).await?, &base)?;
+    clock.note(|url| async move { remote.run_jobs(ctx, &url).await }, &expectation, &base, &runs).await?;
     if !expectation.running(&runs) {
       break runs;
     }
@@ -145,10 +156,10 @@ async fn observe_pass<R: LandRemote>(
   Ok(with_checks(written, state, &head))
 }
 
-/// The `ci-timeout` record of a watch that GitHub's rate limit ended: the commit `sha` is merged to main, and the reason
-/// names the read the limit held, its reset and the allowance. `runs` are the check rows the watch had read.
-fn rate_limit_end(template: LandingRecord, sha: &str, limited: &RateLimited, runs: &[ObservedRun]) -> LandingRecord {
-  let error = format!("{sha} is merged to main, but {}", watch_clock::reason(limited));
+/// The `ci-timeout` record of a watch that ended on its bound: the commit `sha` is merged to main, and `reason` names the
+/// bound that the watch passed. `runs` are the check rows the watch had read.
+fn ci_timeout_end(template: LandingRecord, sha: &str, reason: &str, runs: &[ObservedRun]) -> LandingRecord {
+  let error = format!("{sha} is merged to main, but {reason}");
   LandingRecord { error: Some(error), ..with_checks(template, STATE_CI_TIMEOUT, runs) }
 }
 

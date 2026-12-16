@@ -192,8 +192,9 @@ pub(crate) enum NewestMain {
   Pending { tip: String, pending: Vec<String> },
 }
 
-/// Reads the newest main commit. With `watch`, a commit whose checks are pending waits until the watch time limit;
-/// without it, the newest main is read once. A rate limit on a read is the `RateLimited` error.
+/// Reads the newest main commit. With `watch`, a commit whose checks are pending waits until the watch time limit, and
+/// each read of its runs is noted on the watch clock; without it, the newest main is read once. A rate limit on a read
+/// is the `RateLimited` error, and queued time past its bound is the `QueueExpired` error.
 pub(crate) async fn newest_main<R: LandRemote>(
   remote: &R,
   ctx: &TaskLanding,
@@ -208,6 +209,9 @@ pub(crate) async fn newest_main<R: LandRemote>(
       return Ok(NewestMain::Head);
     }
     let runs = watch_clock::runs_of(remote.observed_runs(ctx, &tip).await?, &tip)?;
+    if let Some((clock, _)) = watch.as_mut() {
+      clock.note(|url| async move { remote.run_jobs(ctx, &url).await }, expectation, &tip, &runs).await?;
+    }
     let pending = expectation.pending(&runs);
     if pending.is_empty() {
       return Ok(NewestMain::Settled { reds: reds(remote, ctx, expectation, &runs).await?, tip });

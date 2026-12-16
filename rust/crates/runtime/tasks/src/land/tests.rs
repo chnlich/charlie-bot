@@ -221,6 +221,9 @@ fn node_job_run() -> ObservedRun {
     completed_at: Some("2026-12-15T11:41:32Z".to_string()),
     event: Some("push".to_string()),
     run_id: Some(49529210456),
+    jobs_url: Some("https://api.github.com/repos/chnlich/charlie-bot/actions/runs/49529210456/jobs".to_string()),
+    queued: false,
+    started_at: None,
   }
 }
 
@@ -445,6 +448,9 @@ fn a_required_check_must_be_the_job_of_a_pull_request_workflow() {
     completed_at: None,
     event: Some(event.to_string()),
     run_id: None,
+    jobs_url: None,
+    queued: false,
+    started_at: None,
   };
   // Each required check expects a run on each of the workflow's landing events, and each run that is missing is named.
   let runs = [run("rust-test", "pull_request"), run("Lint", "push")];
@@ -466,6 +472,9 @@ fn a_cancelled_pull_request_run_is_superseded_and_not_red() {
     completed_at: None,
     event: Some(event.to_string()),
     run_id: None,
+    jobs_url: None,
+    queued: false,
+    started_at: None,
   };
   let cancelled = [run("pull_request", "cancelled"), run("push", "success")];
   assert_eq!(expectation.missing(&cancelled), ["rust-test (pull_request)"]);
@@ -775,7 +784,7 @@ fn scripted_gh(
 }
 
 /// Each check run joins the workflow run of its check suite, which names the event the check ran on. A check whose suite
-/// has no workflow run in the list keeps no event and no run id.
+/// has no workflow run in the list keeps no event, run id or jobs URL.
 #[tokio::test]
 async fn a_check_run_joins_the_workflow_run_of_its_check_suite() {
   let checks = json!({ "check_runs": [
@@ -786,8 +795,10 @@ async fn a_check_run_joins_the_workflow_run_of_its_check_suite() {
     { "name": "orphan", "status": "queued", "conclusion": null, "check_suite": { "id": 13 } },
   ] });
   let workflow_runs = json!({ "workflow_runs": [
-    { "id": 100, "check_suite_id": 11, "event": "push" },
-    { "id": 101, "check_suite_id": 12, "event": "pull_request" },
+    { "id": 100, "check_suite_id": 11, "event": "push",
+      "jobs_url": "https://api.github.com/repos/acme/widgets/actions/runs/100/jobs" },
+    { "id": 101, "check_suite_id": 12, "event": "pull_request",
+      "jobs_url": "https://api.github.com/repos/acme/widgets/actions/runs/101/jobs" },
   ] });
   let run = scripted_gh(vec![("check-runs", checks), ("actions/runs", workflow_runs)]);
   let RunsRead::Runs(observed) =
@@ -803,6 +814,11 @@ async fn a_check_run_joins_the_workflow_run_of_its_check_suite() {
   );
   assert_eq!(observed[0].conclusion.as_deref(), Some("success"));
   assert_eq!(observed[1].conclusion, None, "a run still going has no conclusion");
+  assert_eq!(
+    observed[0].jobs_url.as_deref(),
+    Some("https://api.github.com/repos/acme/widgets/actions/runs/100/jobs"),
+    "the check run reads the jobs of the workflow run it joins"
+  );
 }
 
 /// Two workflow runs of one check suite cannot name one event for its checks, so the read is an error.
@@ -810,8 +826,10 @@ async fn a_check_run_joins_the_workflow_run_of_its_check_suite() {
 async fn two_workflow_runs_of_one_check_suite_are_an_error() {
   let checks = json!({ "check_runs": [{ "name": "rust-test", "check_suite": { "id": 11 } }] });
   let workflow_runs = json!({ "workflow_runs": [
-    { "id": 100, "check_suite_id": 11, "event": "push" },
-    { "id": 101, "check_suite_id": 11, "event": "pull_request" },
+    { "id": 100, "check_suite_id": 11, "event": "push",
+      "jobs_url": "https://api.github.com/repos/acme/widgets/actions/runs/100/jobs" },
+    { "id": 101, "check_suite_id": 11, "event": "pull_request",
+      "jobs_url": "https://api.github.com/repos/acme/widgets/actions/runs/101/jobs" },
   ] });
   let run = scripted_gh(vec![("check-runs", checks), ("actions/runs", workflow_runs)]);
   assert!(join_runs(&run, &EtagCache::default(), "acme/widgets", "abc123").await.is_err());
@@ -999,7 +1017,8 @@ async fn repeat_polls_of_an_unchanged_check_list_are_not_counted_reads() {
     { "name": "rust-test", "conclusion": "success", "completed_at": "2026-11-10T03:00:00Z",
       "html_url": "https://runs/rust-test", "check_suite": { "id": 11 } },
   ] });
-  let workflow_runs = json!({ "workflow_runs": [ { "id": 100, "check_suite_id": 11, "event": "push" } ] });
+  let workflow_runs = json!({ "workflow_runs": [ { "id": 100, "check_suite_id": 11, "event": "push",
+    "jobs_url": "https://api.github.com/repos/acme/widgets/actions/runs/100/jobs" } ] });
   let answers = [("check-runs", checks.to_string()), ("actions/runs", workflow_runs.to_string())];
   let counted = std::cell::Cell::new(0);
   let conditional = std::cell::Cell::new(0);

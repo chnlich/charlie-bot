@@ -10,11 +10,20 @@ use charliebot_store::layout;
 use charliebot_store::metadata::read_metadata_value;
 use charliebot_store::trigger_files;
 use serde_json::Value;
+
+use crate::land::ci_gate::{QUEUE_WAIT, RATE_LIMIT_WAIT, TIMEOUT_SECS};
 use tokio::process::Command;
 
-/// The longest wait a queued landing command registers, in seconds: a four-hour bound for the
-/// landing queue.
+/// The longest wait a queued command registers, in seconds: a four-hour bound for the landing queue's turn, which the
+/// pull request merge wake keeps as its whole wait.
 pub const WAKE_MAX_WAIT_SECS: i64 = 14400;
+
+/// The longest wait a queued landing command registers, in seconds. The command waits for its turn for up to
+/// `WAKE_MAX_WAIT_SECS`, then writes main and observes the commit's CI under the same `timeout`. The watch of that CI
+/// runs at most `TIMEOUT_SECS` of counted time, `QUEUE_WAIT` of runner queue time and `RATE_LIMIT_WAIT` of
+/// rate-limit time, so the wake outlives all three.
+pub const LANDING_WAKE_MAX_WAIT_SECS: i64 =
+  WAKE_MAX_WAIT_SECS + QUEUE_WAIT.as_secs() as i64 + TIMEOUT_SECS + RATE_LIMIT_WAIT.as_secs() as i64;
 
 /// The bound of one `charliebot` call that registers or cancels a wake.
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
@@ -62,9 +71,9 @@ impl Owner {
     Ok(wakes)
   }
 
-  /// Registers a wake that runs `cmd` detached and wakes the session when it exits.
-  pub async fn register(&self, message: &str, cmd: &str) -> anyhow::Result<()> {
-    let max_wait = WAKE_MAX_WAIT_SECS.to_string();
+  /// Registers a wake that runs `cmd` detached and wakes the session when it exits, or after `max_wait` seconds.
+  pub async fn register(&self, message: &str, cmd: &str, max_wait: i64) -> anyhow::Result<()> {
+    let max_wait = max_wait.to_string();
     self.charliebot(&["session", "trigger", "--max-wait", &max_wait, "--message", message, "--cmd", cmd]).await
   }
 

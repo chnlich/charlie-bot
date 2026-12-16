@@ -14,12 +14,15 @@
 // Two or more candidates pair when exactly one of them has a corrected difference below the pairing tolerance. When
 // none or several are below it, the navigation's DevTools requests with the same URL and method pair with their NetLog
 // candidates in start order, if the counts are equal and every ordered pair is below the pairing tolerance; any other
-// case refuses the load. A DevTools navigation with no NetLog navigation is counted only when the caller sets
+// case refuses the load. When the pairing's NetLog request is an abandoned attempt (no status, no body), the request
+// pairs with the one later attempt that carries its status instead (abandoned-attempt.mjs). A DevTools navigation with
+// no NetLog navigation is counted only when the caller sets
 // countServiceWorkerNavigations and the navigation is one the service worker served without a request
 // (served-without-request.mjs); any other count difference refuses the load.
 
 import { median } from './statistics.mjs';
 import { isPreloadLeg, isServiceWorkerDocumentAnswer } from './pairing-rule.mjs';
+import { isAbandonedAttempt, laterAttemptOf } from './abandoned-attempt.mjs';
 import { alignedNavigationsOf } from './served-without-request.mjs';
 
 export const STATUS_PATH = '/api/sessions/status';
@@ -262,8 +265,22 @@ export function candidatesOf(devtoolsRequest, netlogRequests, clock) {
 // of its candidates. A zero-candidate request that the service worker answered is accepted as a cached answer: it has
 // `cachedAnswer: true` and no NetLog request (pairing-rule.mjs). `trace` is the DevTools trace of the request's
 // navigation, which gives the start-order pairing its group when the close rule cannot decide the request.
+// When the chosen request is an abandoned attempt, the pairing takes the later attempt that laterAttemptOf finds, and
+// `abandonedAttempt` names the attempt it replaces; otherwise `abandonedAttempt` is null.
 export function pairingOf(devtoolsRequest, netlogRequests, clock, trace) {
   const candidates = candidatesOf(devtoolsRequest, netlogRequests, clock);
+  const pairing = candidatePairingOf(devtoolsRequest, netlogRequests, candidates, clock, trace);
+  const chosen = pairing.netlogRequest;
+  const later = chosen !== null && isAbandonedAttempt(chosen) ? laterAttemptOf({
+    devtoolsRequest, abandoned: chosen, candidates, netlogRequests, clock, trace, candidatesOf,
+    toleranceMs: PAIRING_TOLERANCE_MS,
+  }) : null;
+  if (later === null) return { ...pairing, abandonedAttempt: null };
+  return { ...pairing, netlogRequest: later, abandonedAttempt: chosen };
+}
+
+// The pairing of a DevTools request by the candidate rule alone, over its candidates.
+function candidatePairingOf(devtoolsRequest, netlogRequests, candidates, clock, trace) {
   if (candidates.length === 0) {
     if (isServiceWorkerDocumentAnswer(devtoolsRequest, trace)) {
       return { netlogRequest: null, candidateCount: 0, cachedAnswer: true };
@@ -334,20 +351,24 @@ export function missReportOf(devtoolsRequest, netlogRequests, clock) {
 }
 
 // The own-loader DevTools requests that pair with a NetLog request, across all observed navigations, each with its
-// start difference, its navigation's index and the candidate count of its pairing. `correlation` holds the load's
-// NetLog requests, its DevTools navigations and their clocks, where clocks[index] is the clock of
-// devtoolsNavigations[index].
+// start difference, its navigation's index, the candidate count of its pairing and the abandoned attempt its pairing
+// replaced (null when none). `correlation` holds the load's NetLog requests, its DevTools navigations and their clocks,
+// where clocks[index] is the clock of devtoolsNavigations[index].
 // A request of another loader is not paired here, so its missing end event cannot refuse the load.
 export function devtoolsRequestsFor(netlogRequest, { netlogRequests, devtoolsNavigations, clocks }) {
   return devtoolsNavigations.flatMap((navigation, navigationIndex) => navigation.requests
     .filter((request) => request.href === netlogRequest.href && isOwnLoader(request, navigation))
     .flatMap((request) => {
       const clock = clocks[navigationIndex];
-      const { netlogRequest: paired, candidateCount } = pairingOf(request, netlogRequests, clock, navigation);
+      const { netlogRequest: paired, candidateCount, abandonedAttempt } = pairingOf(
+        request, netlogRequests, clock, navigation,
+      );
       if (paired !== netlogRequest) {
         return [];
       }
-      return [{ request, navigationIndex, candidateCount, ...startDifferenceOf(netlogRequest, request, clock) }];
+      return [{
+        request, navigationIndex, candidateCount, abandonedAttempt, ...startDifferenceOf(netlogRequest, request, clock),
+      }];
     }));
 }
 

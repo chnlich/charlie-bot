@@ -1,0 +1,13 @@
+{
+  "provenance": "Cut from the recorded font case of side aa-B1, cold load 0, navigation 0 of a perf round: the NetLog attempt that ended with no status and no body begins 0.31 ms after the DevTools request's start, and the attempt that carries its 200 begins 140.31 ms after it. Those two offsets are the recorded values. The absolute times, the ends, the document's and the body's byte counts, and the origin are synthetic.",
+  "origin": "https://fixture.test",
+  "documentPath": "/",
+  "fontPath": "/static/font.woff2",
+  "document": { "requestId": "D1", "startMs": 1000, "endMs": 1400, "status": 200 },
+  "font": { "requestId": "F1", "startMs": 1000, "endMs": 1152.4, "status": 200 },
+  "netlogRequests": [
+    { "path": "/", "type": "main frame", "begin": 1000, "end": 1400, "status": 200, "filtered": 1000 },
+    { "path": "/static/font.woff2", "begin": 1000.31, "end": 1000.9, "status": null, "filtered": 0 },
+    { "path": "/static/font.woff2", "begin": 1140.31, "end": 1150.2, "status": 200, "filtered": 5300 }
+  ]
+}

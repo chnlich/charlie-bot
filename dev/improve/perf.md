@@ -247,6 +247,34 @@ and the candidate count are equal, the k-th DevTools request pairs with the k-th
 close. Unequal counts, or a pair that is not close, refuse the load at the match gate; the refusal names the URL, both
 counts and each corrected difference.
 
+An abandoned attempt is a NetLog request that ended with no status and no body bytes. When the pairing above picks one
+for a DevTools request, the DevTools request pairs with a later NetLog request instead, if all of these hold:
+
+- the later request has the same URL and method, and its NetLog begin minus the navigation's clock offset lies between
+  the DevTools request's start and end;
+- it is the only such request in that span;
+- its status is the status that DevTools reports for the DevTools request; and
+- no other DevTools request of the same URL and method can own it, so that two fetches never pair with one attempt: no
+  request of the navigation's loader has it as a candidate, and no request of another loader spans it (a request of
+  another loader that never ended spans it from its start on).
+
+The abandoned attempt's body bytes, when it has any, count as wire bytes of the load, and the sample's
+`abandoned_attempt_pairs` field counts such pairs. Every other case keeps the pairing above and refuses the load at the
+match gate: no later attempt, two or more later attempts, a different status, or no DevTools status. The 3 ms and 2 ms
+tolerances do not change. The rule is `dev/improve/page-load/abandoned-attempt.mjs`.
+
+Why one URL has two NetLog attempts, in the recorded font case (aa-B1 cold load 0, a Fira Code woff2): both attempts
+are candidates, because both begin before the DevTools end, but only the first is within the 3 ms tolerance, so the
+close rule picks it. The first begins 0.31 ms after the DevTools start. Its events are the request's begin, a
+URL_REQUEST_START_JOB begin, an HTTP_CACHE_OPEN_OR_CREATE_ENTRY that ends with net error -2, and URL_REQUEST_START_JOB
+and REQUEST_ALIVE that end with net error -400. It has no HTTP transaction, no response headers and no body. The second
+begins 140.31 ms after the DevTools start, outside the tolerance. Its events are a cache entry created,
+HTTP_STREAM_REQUEST, HTTP_TRANSACTION_SEND_REQUEST, HTTP_TRANSACTION_READ_RESPONSE_HEADERS with the 200, a cache write,
+HTTP_TRANSACTION_READ_BODY with URL_REQUEST_JOB_FILTERED_BYTES_READ, and REQUEST_ALIVE's end, all inside the DevTools
+span. The NetLog holds no restart, retry or cache-writer handover event and does not name the component that issued the
+second request. The file therefore shows that the first attempt ended at the cache lookup and that a second fetch went
+to the network; it does not show why the second fetch was issued.
+
 The status request's end and bytes count as any counted request's do. The side output location holds a dump for each
 clock gate or match gate refusal, including each discarded repetition's refusal, and a matching-delta file for each
 run. Each dump records the tolerance its gate applies as
@@ -294,6 +322,11 @@ the observer to the 15 seconds, so with the flag such a load ends at the later o
 observer started. A block that the page inserts after the observer has stopped is not recorded. The times are on the
 page's clock, not the NetLog clock, so only `delta_ms` compares with the driver's other timings. The observer sends
 nothing over the network. Without the flag, no observer is added and the record is absent.
+
+With the flag, each load's page clock is also written when its navigation ends, before the load's check runs: the record
+goes to `page-clock-<netlog file name>-nav<N>.json` in the side output directory, where N is the navigation's index in
+its session. A load whose check then refuses keeps its page-clock values there. The side still exits 1 and writes no
+row.
 
 M4 is a definition change, because `code_block_transient` is a new sample field. Each row records its kit revision
 (Evidence), the commit of the kit it was measured with, and that commit carries the perf.md text the row was measured

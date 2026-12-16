@@ -15,6 +15,7 @@ import {
   matchGateError, missReportOf, observedBy, pairingOf,
 } from './devtools-netlog-correlation.mjs';
 import { isPreloadLeg, isServiceWorkerDocumentAnswer, USE_PRELOAD_LEG_EXCLUSION } from './pairing-rule.mjs';
+import { bodyBytesOf as bytesOf } from './abandoned-attempt.mjs';
 import { headerNameOf, sendHeaderTypesOf } from './send-request-headers.mjs';
 
 const OK_STATUSES = new Set([200, 304]);
@@ -98,7 +99,6 @@ export function requestsOf(netlog) {
   return [...bySource.values()].filter((request) => request.href !== null);
 }
 
-const bytesOf = (request) => (request.hasCoded ? request.codedBytes : request.filteredBytes);
 const sumOf = (values) => values.reduce((total, value) => total + value, 0);
 const isHtmlAnswer = (request) => request.status === 200 && request.mediaType === DOCUMENT_MEDIA_TYPE;
 // The body-less answers: no response headers, or the 204 that the product gives a navigation preload.
@@ -309,11 +309,16 @@ export function readLoadFromNetlog(netlog, {
   const countedRequests = [...new Set(countedFor.map((entry) => entry.request))];
   const final = countedRequests.reduce((latest, request) => (request.end > latest.end ? request : latest));
   const voice = background.map((requestPath) => requestFor(requestPath));
+  // The abandoned attempts that the counted requests' pairings replaced: their bytes are wire bytes of the load.
+  const abandonedAttempts = countedRequests
+    .map((request) => abandonedAttemptOf(request, navigations[load], correlation))
+    .filter((attempt) => attempt !== null);
   const sample = {
     interval_ms: final.end - begin,
-    bytes: sumOf(countedRequests.map((request) => (
+    bytes: sumOf([...countedRequests.map((request) => (
       request === document && request.status === 304 ? 0 : bytesOf(request)
-    ))),
+    )), ...abandonedAttempts.map(bytesOf)]),
+    abandoned_attempt_pairs: abandonedAttempts.length,
     document_ms: document.end - document.begin,
     last_path: new URL(final.href).pathname + new URL(final.href).search,
     voice_bytes: sumOf(voice.map(bytesOf)),
@@ -379,6 +384,15 @@ function matchOf(request, navigation, correlation) {
     pooled_pair_count: pooledPairCount,
     candidate_count: first.candidateCount,
   };
+}
+
+// The abandoned attempt that a counted request's pairing replaced (abandoned-attempt.mjs), or null. The first
+// pairing of the request decides it, as matchOf reads it.
+function abandonedAttemptOf(request, navigation, correlation) {
+  const [first] = devtoolsRequestsFor(request, correlation).filter(({ request: devtoolsRequest }) => (
+    devtoolsRequest.loaderId === '' || devtoolsRequest.loaderId === navigation.loaderId
+  ));
+  return first === undefined ? null : first.abandonedAttempt;
 }
 
 function completedNetlogRequest(request, path, load, documentPath) {

@@ -8,7 +8,8 @@
 // Only that page's captured requests load, only that kind's samples are taken, and the PAGELOAD line and the JSON hold
 // that kind alone. An unknown NAME exits 1 and lists the rows. Without the flag every page and kind is measured.
 // --code-block-transient adds each load's code-block record to its sample as `code_block_transient` in the JSON, read
-// by code-block-transient.mjs. Without the flag no observer is added and the output is unchanged.
+// by code-block-transient.mjs. Each load's page clock also goes to the output directory when its navigation ends,
+// before the load's check (page-clock-record.mjs). Without the flag no observer is added and the output is unchanged.
 // --preload-pair measures a repeat row (--only-row NAME with a repeat kind) as two legs in this one run: a
 // preload-on leg and a preload-off leg, each of the row's repeat reps, with the navigation preload off on the harness
 // side for the off leg (preload-pair.mjs). Each rep's record and each cache listing go to the JSON and to PRELOAD_REP
@@ -59,6 +60,7 @@ import { clockRowOf, writeGateDump, writeMatchingDeltas } from './gate-evidence.
 import { excludedLoaderRowsOf } from './pair-record.mjs';
 import { readHostState } from './host-state.mjs';
 import { readLoadFromNetlog, requestsOf } from './netlog-page-load-interval.mjs';
+import { keepPageClockThenCheck } from './page-clock-record.mjs';
 import { measureKinds, netlogPath } from './page-rows.mjs';
 import { measurePreloadLegs, preloadLinesOf } from './preload-pair.mjs';
 import { discardFieldsOf } from './repetition-retry.mjs';
@@ -446,12 +448,21 @@ async function measurePage({
   // `drive` receives the tab's page as its second argument; `afterShutdown` reads the profile before it is removed.
   const session = async (file, drive, afterShutdown = null) => {
     const profileDir = fs.mkdtempSync(path.join(scratch, 'profile-'));
+    let navigations = 0;
     return recordSession({
       link, binary, accessKey, profileDir, logPath: path.join(outDir, `chrome-${label}.log`), netLogPath: file,
       enableCodeBlockTransient, afterShutdown,
     }, async (navigate, tab) => drive(async (url, expected) => {
       const trace = await navigate(url, expected);
-      if (enableCodeBlockTransient && page === 'chat') assertChatBlocksShown(trace, `${label} ${url}`);
+      // The page clock is kept before the check, so a refused check loses no value of the load.
+      if (enableCodeBlockTransient) {
+        keepPageClockThenCheck({
+          outDir, netlogFile: file, navigation: navigations++, trace,
+          check: () => {
+            if (page === 'chat') assertChatBlocksShown(trace, `${label} ${url}`);
+          },
+        });
+      }
       return { ...trace, host: readHostState() };
     }, tab));
   };

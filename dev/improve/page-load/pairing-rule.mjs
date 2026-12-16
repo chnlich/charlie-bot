@@ -1,5 +1,6 @@
 // The page-load pairing rule, in two parts. devtools-netlog-correlation.mjs applies part 1 in candidatesOf and part 2
-// in pairingOf; nothing else in the correlation changes.
+// in pairingOf. pairingOf also applies the abandoned-attempt rule of abandoned-attempt.mjs after its candidate choice;
+// the rest of the correlation is unchanged.
 //
 // Part 1, a navigation-preload leg is not a candidate. A NetLog request whose send-headers event carries the request
 // header Service-Worker-Navigation-Preload is a navigation-preload leg. The page never reads its response, so that

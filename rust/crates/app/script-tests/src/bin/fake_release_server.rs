@@ -137,6 +137,12 @@ struct Behavior {
   /// How many assistant messages the delegated session's bootstrap holds, as the task's run leaves them in the
   /// session's transcript. A healthy run leaves one.
   task_assistant_messages: u64,
+  /// The route whose requests this server leaves unanswered: `none`, or one of `create`, `message`, `runs`, `bootstrap`,
+  /// `delegate` and `archive`. The server reads each such request and drops the connection with no response, which
+  /// curl reports as HTTP 000, as a server busy after boot does.
+  unanswered_route: String,
+  /// How many requests to `unanswered_route` go unanswered. Requests after that count are answered as the behavior says.
+  unanswered_count: u64,
 }
 
 /// One run of the probe session, in the order the server created it.
@@ -161,6 +167,8 @@ struct State {
   task: Option<Value>,
   failover: Option<Value>,
   child_broken_answer: Option<(u16, Value)>,
+  /// The requests to the unanswered route that this server has left unanswered so far.
+  unanswered: u64,
 }
 
 struct Server {
@@ -377,6 +385,10 @@ impl Server {
     } else {
       serde_json::from_slice(&body).map_err(io::Error::other)?
     };
+    if self.leaves_unanswered(&method, &path) {
+      self.log_call(&method, &path)?;
+      return Ok(());
+    }
     // The access key opens the routes. Any other bearer is a run token, which this stand-in refuses with the detail the
     // server gives a token whose run is not active: the tests send a token of a finished run.
     let (status, reply) = match headers.get(&AUTHORIZATION.to_ascii_lowercase()) {
@@ -489,6 +501,20 @@ impl Server {
       .map_or(String::new(), |value| format!(" {}={value}", event_types::STATUS_CHECKS));
     let mut log = OpenOptions::new().create(true).append(true).open(self.dir.join("bodies.log"))?;
     writeln!(log, "{kind} {backend}{checks}")
+  }
+
+  /// Whether the behavior leaves this request unanswered. The first `unanswered_count` requests to its route are, and
+  /// each one counts in the state.
+  fn leaves_unanswered(&self, method: &str, path: &str) -> bool {
+    if !unanswered_route_matches(&self.behavior.unanswered_route, method, path) {
+      return false;
+    }
+    let mut state = self.lock();
+    if state.unanswered < self.behavior.unanswered_count {
+      state.unanswered += 1;
+      return true;
+    }
+    false
   }
 
   fn log_call(&self, method: &str, path: &str) -> io::Result<()> {
@@ -833,6 +859,20 @@ fn string_field<'a>(request: &'a Value, name: &str) -> io::Result<&'a str> {
   request[name]
     .as_str()
     .ok_or_else(|| io::Error::other(format!("the request has no string {name}")))
+}
+
+/// Whether a request is one of the routes the behavior's `unanswered_route` names. An unknown name fails the test.
+fn unanswered_route_matches(route: &str, method: &str, path: &str) -> bool {
+  match route {
+    "none" => false,
+    "create" => method == "POST" && path == session_routes::SESSIONS_PATH,
+    "message" => method == "POST" && MESSAGE_PATH.is_match(path),
+    "runs" => method == "GET" && RUNS_LISTING.is_match(path),
+    "bootstrap" => method == "GET" && path.ends_with("/bootstrap"),
+    "delegate" => method == "POST" && path == task_routes::DELEGATE_PATH,
+    "archive" => method == "POST" && path.ends_with("/archive"),
+    other => panic!("the behavior names no unanswered route `{other}`"),
+  }
 }
 
 fn write_response(stream: &mut TcpStream, status: u16, body: &Value) -> io::Result<()> {

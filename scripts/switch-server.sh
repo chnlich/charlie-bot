@@ -26,7 +26,8 @@
 # runs in a transient user unit (`systemd-run --user --wait`), because stopping the old server ends the master turn that
 # started this command, and a kill of that command's process group, process tree or cgroup must not stop the switch.
 # The command prints the log path, waits for the verdict and exits with it: 0 when the readback, the probe turn and the
-# delegation check passed; 2 when a check failed on the server's side and the switch switched back, so the previous
+# delegation check passed, whatever their cleanup left (the final line names each leftover); 2 when a check failed on
+# the server's side and the switch switched back, so the previous
 # implementation serves again; 3 when the switch back failed too, and the log ends with the state the server is in, and
 # with the old release's refusal text when that is the cause; 4 when the switch completed but a recorded run died
 # during it: the new server keeps serving, nothing is switched back, and the log names the run and its outcome; 5 when
@@ -73,7 +74,11 @@
 # their error text names a 5xx, a rate limit, exhausted usage quota, an exhausted pool or an overloaded service — is a
 # model-side failure. It is retried once, and a second such failure keeps the new release serving and exits 6, which
 # leaves the decision to the release's operator. A check that fails any other way is a server-side failure, and the
-# switch switches back. A check that hangs fails the same way, on its wait's bound.
+# switch switches back. A check that hangs fails the same way, on its wait's bound. An unanswered request (HTTP 000) is
+# retried until the check's own limit (PROBE_WAIT_S from the probe turn's start, DELEGATION_WAIT_S from the delegation
+# check's start) before it counts as a failure. A cleanup step after a check's verdict (scripts/switch/cleanup.sh) never
+# changes the verdict: a step that fails or gets no answer is retried within PROBE_CANCEL_WAIT_S, and a leftover is
+# named in a warning and in the final line.
 #
 # After the checks pass and before it reports SWITCH COMPLETE, the forward switch runs the live capture stage,
 # `scripts/live-capture.sh`, over OLD_SHA..TARGET_SHA. The stage captures the live page of each `View:` trailer a commit
@@ -104,8 +109,8 @@
 # opens name the backend `backends.calls.probe` of the home's config, so none falls back to the `new_session` backend
 # the server would otherwise give them; the preflight refuses a config that names no such backend before it stops
 # anything. The probe session is created with `status_checks` false, so its turn owes no status command. The probe
-# passes once its run ends success with an assistant message, within PROBE_WAIT_S of the message. A run that records
-# its answer and then ends success closes by itself, so the probe does not stop it. A run that ends
+# passes once its run ends success with an assistant message, within PROBE_WAIT_S of the turn's start. A run
+# that records its answer and then ends success closes by itself, so the probe does not stop it. A run that ends
 # otherwise, that ends success with no assistant message, or that does not end within the wait, fails the probe. The
 # archive then stops every run of the session that has not ended, and repeats the stop and the archive while the server
 # answers 409: a follow-up run, such as the web reply nudge, can start after the turn. It reads run states and message
@@ -118,9 +123,10 @@
 # run's event log gives the first tool result, and the check passes only when the run ends success with an assistant
 # message, that first command was a Bash command that did not error, printed output and ran in a worktree of the runtime
 # clone, and the worktree the record names exists. A run that ends failed fails the check. When the wait ends first, the
-# check fails: a backend whose event log holds no init cwd or no tool result is named with its backend. Pass or fail, it
-# stops any run that is still open, removes the worktree and its branch unless a live run still uses the worktree, and
-# archives its session.
+# check fails: a backend whose event log holds no init cwd or no tool result is named with its backend. Pass or fail,
+# its cleanup runs after the verdict: it stops any run that is still open, removes the worktree and its branch unless
+# a live run still uses the worktree, and archives its session. A step that fails is retried, then left over as the
+# probe's is.
 #
 # Environment: CHARLIEBOT_REPO_ROOT is the runtime clone this switch moves; unset means the script's parent
 # directory, which only holds when the script sits inside the clone. A copy outside a checkout refuses an unset
@@ -186,6 +192,10 @@ fi
 . "$SCRIPT_DIR/switch/config.sh" || { echo "cannot load $SCRIPT_DIR/switch/config.sh" >&2; exit 1; }
 . "$SCRIPT_DIR/switch/live-runs.sh"
 . "$SCRIPT_DIR/switch/delegation-removal.sh"
+# The checks' requests (check_api retries an unanswered one until the check's limit) and their cleanup after their
+# verdicts: each step is retried, and a leftover is named for the final line.
+. "$SCRIPT_DIR/switch/check-request.sh"
+. "$SCRIPT_DIR/switch/cleanup.sh"
 # The switch back's hand-off to the previous release's own scripts tree.
 . "$SCRIPT_DIR/switch/back-run.sh"
 # The target scripts tree remains outside the checkout while the clone moves.
@@ -596,19 +606,6 @@ serving() {
 # one-second waits the tests use.
 check_clock() { echo "${EPOCHREALTIME/[.,]/}"; }
 
-# check_api END METHOD PATH BODY: makes a check request with the time left before END as its curl timeout, so an answer
-# that arrives before END is the one the check takes.
-check_api() {
-  local end=$1 method=$2 path=$3 body=$4 remaining_us timeout_s
-  remaining_us=$((end - $(check_clock)))
-  if [ "$remaining_us" -le 0 ]; then
-    API_STATUS=000
-    return 0
-  fi
-  printf -v timeout_s '%d.%06d' "$((remaining_us / 1000000))" "$((remaining_us % 1000000))"
-  api "$method" "$path" "$body" "$timeout_s"
-}
-
 # check_sleep END: sleeps for one poll interval, shortened to the time left before END.
 check_sleep() {
   local end=$1 remaining_us sleep_s
@@ -658,7 +655,7 @@ check_settle_failed() {
 
 # check_read_run: the session's newest Run into CHECK_RUN and CHECK_STATE; both are empty while the session has no run.
 check_read_run() {
-  api GET "/api/sessions/$CHECK_SESSION/runs?order=desc&limit=1"
+  check_api "$CHECK_END" GET "/api/sessions/$CHECK_SESSION/runs?order=desc&limit=1" ""
   [ "$API_STATUS" = 200 ] || {
     log "$CHECK_LABEL: listing the runs answered $API_STATUS"
     return 1
@@ -685,7 +682,7 @@ assistant_messages() {
 # check_read_outputs: sets CHECK_OUTPUTS to the assistant messages the check's session holds, from its bootstrap. A
 # bootstrap that does not answer 200 fails the check.
 check_read_outputs() {
-  api GET "/api/sessions/$CHECK_SESSION/bootstrap"
+  check_api "$CHECK_END" GET "/api/sessions/$CHECK_SESSION/bootstrap" ""
   [ "$API_STATUS" = 200 ] || {
     log "$CHECK_LABEL: the bootstrap answered $API_STATUS"
     return 1
@@ -694,12 +691,17 @@ check_read_outputs() {
 }
 
 # probe_wait_output: succeeds once the run ends success with an assistant message. It fails when the run ends otherwise,
-# or ends success with none, or when PROBE_WAIT_S passes first. The run is read before the messages, so output recorded
-# before a failure still counts. The wait does not stop the run: a run that answers and then ends success closes by
-# itself. A run still open at the bound fails the probe, and the log names its assistant message count.
+# or ends success with none, or when the probe's limit (CHECK_END, PROBE_WAIT_S from the turn's start) passes first. The
+# run is read before the messages, so output recorded before a failure still counts. The wait does not stop the run: a
+# run that answers and then ends success closes by itself. A run still open at the bound fails the probe, and the log
+# names its assistant message count.
 probe_wait_output() {
-  local end=$(($(check_clock) + PROBE_WAIT_S * 1000000))
   while :; do
+    # A read starts only before the wait's end, so its request has time to answer within the wait.
+    if [ "$(check_clock)" -ge "$CHECK_END" ]; then
+      check_log "run did not end success within ${PROBE_WAIT_S}s, with $CHECK_OUTPUTS assistant message(s)"
+      return 1
+    fi
     check_read_run || return 1
     check_read_outputs || return 1
     if [ "$CHECK_STATE" = success ]; then
@@ -715,17 +717,15 @@ probe_wait_output() {
       check_note_model_error "$CHECK_STATE" || return 1
       return 1
     fi
-    if [ "$(check_clock)" -ge "$end" ]; then
-      check_log "run did not end success within ${PROBE_WAIT_S}s, with $CHECK_OUTPUTS assistant message(s)"
-      return 1
-    fi
     sleep 0.2
   done
 }
 
 # probe_run_stages: sends the message and waits for the run to end success. check_archive stops the run if it is open.
 probe_run_stages() {
-  api POST "/api/chat/$CHECK_SESSION/message" "{\"content\":\"Reply with the single word HELLO. This turn ends after that one reply.\",\"request_id\":\"switch-server-probe:$CHECK_SESSION\"}"
+  local message="Reply with the single word HELLO. This turn ends after that one reply."
+  check_api "$CHECK_END" POST "/api/chat/$CHECK_SESSION/message" \
+    "{\"content\":\"$message\",\"request_id\":\"switch-server-probe:$CHECK_SESSION\"}"
   [ "$API_STATUS" = 202 ] || {
     log "probe: the message answered $API_STATUS"
     return 1
@@ -808,12 +808,12 @@ check_clear_runs() {
   done
 }
 
-# check_archive: archives CHECK_SESSION. Each attempt first stops the session's open runs, because the server
-# refuses an archive while a run is unfinished. A 409 means a run started after that stop, so the stop and the archive
-# repeat until PROBE_CANCEL_WAIT_S passes. A request the wait ends during reports the settle timeout; an answer the
-# server gave before END reports its status.
+# check_archive END: archives CHECK_SESSION before END, as a cleanup step (cleanup_step). Each attempt first stops the
+# session's open runs, because the server refuses an archive while a run is unfinished. A 409 means a run started after
+# that stop, so the stop and the archive repeat until END passes. A request the wait ends during reports the settle
+# timeout; an answer the server gave before END reports its status.
 check_archive() {
-  local end=$(($(check_clock) + PROBE_CANCEL_WAIT_S * 1000000))
+  local end=$1
   while :; do
     check_clear_runs "$end" || return 1
     check_api "$end" POST "/api/sessions/$CHECK_SESSION/archive" \
@@ -858,12 +858,13 @@ probe_turn() {
   local verdict=0
   CHECK_LABEL=probe
   CHECK_START="$(check_clock)"
+  CHECK_END=$((CHECK_START + PROBE_WAIT_S * 1000000))
   CHECK_SESSION=""
   CHECK_RUN=""
   CHECK_STATE=""
   require_probe_backend || return 1
   # The probe session turns its status checks off: the switch archives it after its one reply.
-  api POST /api/sessions/ \
+  check_api "$CHECK_END" POST /api/sessions/ \
     "{\"name\":\"switch probe\",\"backend\":$(json_quote "$CHECK_BACKEND"),\"status_checks\":false}"
   [ "$API_STATUS" = 200 ] || {
     log "probe: creating a session answered $API_STATUS"
@@ -872,7 +873,7 @@ probe_turn() {
   CHECK_SESSION="$(json_field id)" || return 1
   check_log "created"
   probe_run_stages || verdict=1
-  check_archive || verdict=1
+  cleanup_step archive "$CHECK_SESSION" check_archive
   return "$verdict"
 }
 
@@ -1009,7 +1010,8 @@ delegation_no_pass() {
 
 # delegation_open: creates the session that holds the task. The archive closes the session.
 delegation_open() {
-  api POST /api/sessions/ "{\"name\":\"switch delegation\",\"backend\":$(json_quote "$CHECK_BACKEND")}"
+  check_api "$CHECK_END" POST /api/sessions/ \
+    "{\"name\":\"switch delegation\",\"backend\":$(json_quote "$CHECK_BACKEND")}"
   [ "$API_STATUS" = 200 ] || {
     delegation_fail session "creating a session answered $API_STATUS"
     return 1
@@ -1022,11 +1024,10 @@ delegation_open() {
 # delegation_run: delegates the task, waits for its run to end within DELEGATION_WAIT_S, then judges the run. A run that
 # ends failed reports the error text its event log holds.
 delegation_run() {
-  local end body error fields repo worktree
-  end=$(($(check_clock) + DELEGATION_WAIT_S * 1000000))
+  local body error fields repo worktree
   body="$(delegation_body)" || return 1
-  check_api "$end" POST /api/internal/delegate "$body"
-  if [ "$API_STATUS" != 200 ] && [ "$(check_clock)" -ge "$end" ]; then
+  check_api "$CHECK_END" POST /api/internal/delegate "$body"
+  if [ "$API_STATUS" != 200 ] && [ "$(check_clock)" -ge "$CHECK_END" ]; then
     # The wait ended during the delegate request, so the answer that names the run never arrived.
     delegation_fail delegate "the run did not start within ${DELEGATION_WAIT_S}s"
     return 1
@@ -1041,14 +1042,15 @@ delegation_run() {
   CHECK_SESSION=$DELEG_CHILD
   check_log "delegated the task to $REPO_ROOT"
   while :; do
-    check_read_run || return 1
-    delegation_read_first_command || return 1
-    run_ended "$CHECK_STATE" && break
-    if [ "$(check_clock)" -ge "$end" ]; then
+    # A read starts only before the wait's end, so its request has time to answer within the wait.
+    if [ "$(check_clock)" -ge "$CHECK_END" ]; then
       delegation_no_pass "did not end within ${DELEGATION_WAIT_S}s"
       return 1
     fi
-    check_sleep "$end"
+    check_read_run || return 1
+    delegation_read_first_command || return 1
+    run_ended "$CHECK_STATE" && break
+    check_sleep "$CHECK_END"
   done
   fields="$(newest_run_fields worktree_path repo_path)" || return 1
   IFS=$'\x1f' read -r worktree repo <<<"$fields"
@@ -1085,34 +1087,34 @@ delegation_run() {
   check_log "passed: run $CHECK_RUN ended success; worktree $worktree exists"
 }
 
-# delegation_cleanup: stops the task's run, removes its worktree and branch unless a live run keeps them, and archives
-# the check's session. Each step runs whatever the verdict was. It returns 1 when a step fails, or leaves a run or the
-# session behind. A kept worktree is not a leftover: its live run owns it, and the kept line names both.
+# delegation_cleanup: the check's cleanup after its verdict. It stops the task's run, removes its worktree and branch
+# unless a live run keeps them (delegation_clear_and_remove), and archives the check's session. Each step runs whatever
+# the verdict was, and a step that fails is retried, then left over (cleanup_step); it never changes the verdict. A kept
+# worktree is not a leftover: its live run owns it, and the kept line names both.
 delegation_cleanup() {
-  local verdict=0
   if [ -n "$DELEG_CHILD" ]; then
     CHECK_SESSION=$DELEG_CHILD
-    check_clear_runs "$(($(check_clock) + PROBE_CANCEL_WAIT_S * 1000000))" && delegation_remove_worktree || verdict=1
+    cleanup_step "stop and worktree removal" "$DELEG_CHILD" delegation_clear_and_remove
   fi
   if [ -n "$DELEG_PARENT" ]; then
     CHECK_SESSION=$DELEG_PARENT
     CHECK_RUN=""
-    check_archive || verdict=1
+    cleanup_step archive "$DELEG_PARENT" check_archive
   fi
-  return "$verdict"
 }
 
 # delegation_check: delegates one script-run task on the runtime clone, from a session of its own, and judges the task
 # by its run's event log and record. The check passes when the run ends success with an assistant message, its first
 # command succeeded in a worktree of the clone, and its record names the runtime clone and the worktree it names exists.
 # keep_worktree keeps that directory past the run, so its presence afterwards shows that it existed during the run. A
-# run that answers is left to end on its own; a run still open at the wait's bound fails the check. Pass or fail, the
-# check then stops any run still open, removes the worktree and its branch unless a live run still uses the worktree,
-# and archives its session.
+# run that answers is left to end on its own; a run still open at the wait's bound fails the check. Its verdict is the
+# run's alone: the cleanup after it (delegation_cleanup) runs pass or fail, and a leftover it names never fails the
+# check.
 delegation_check() {
   local verdict=0
   CHECK_LABEL=delegation
   CHECK_START="$(check_clock)"
+  CHECK_END=$((CHECK_START + DELEGATION_WAIT_S * 1000000))
   CHECK_SESSION=""
   CHECK_RUN=""
   CHECK_STATE=""
@@ -1124,7 +1126,7 @@ delegation_check() {
   RUN_BACKEND=""
   require_probe_backend || return 1
   delegation_open && delegation_run || verdict=1
-  delegation_cleanup || verdict=1
+  delegation_cleanup
   return "$verdict"
 }
 
@@ -1802,20 +1804,22 @@ switch_forward() {
   live_capture_stage
   local capture_rc=$?
   if [ "$capture_rc" -ne 0 ] && [ "$capture_rc" -ne 8 ]; then
-    log "live capture stage failed; the new release keeps serving, nothing is switched back"
+    log "live capture stage failed; the new release keeps serving, nothing is switched back; $(cleanup_summary)"
     exit 7
   fi
   local head
   head="$(git -C "$REPO_ROOT" rev-parse --short HEAD)"
   if [ "$DIED_RUNS" -gt 0 ]; then
-    log "SWITCH COMPLETE, BUT A RECORDED RUN DIED DURING THE SWITCH: $WANT serves port $PORT; clone at $head"
+    log "SWITCH COMPLETE, BUT A RECORDED RUN DIED DURING THE SWITCH: $WANT serves port $PORT; clone at $head;" \
+      "$(cleanup_summary)"
     exit 4
   fi
   if [ "$capture_rc" -eq 8 ]; then
-    log "SWITCH COMPLETE, LIVE JUDGE PENDING: $WANT serves port $PORT; clone at $head; the judge waits for a live run"
+    log "SWITCH COMPLETE, LIVE JUDGE PENDING: $WANT serves port $PORT; clone at $head;" \
+      "the judge waits for a live run; $(cleanup_summary)"
     exit 8
   fi
-  log "SWITCH COMPLETE: $WANT serves port $PORT; clone at $head"
+  log "SWITCH COMPLETE: $WANT serves port $PORT; clone at $head; $(cleanup_summary)"
   exit 0
 }
 

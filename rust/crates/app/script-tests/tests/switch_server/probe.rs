@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 use regex::Regex;
 use serde_json::json;
 
-use super::world::{EXPIRING_WAIT_S, PROBE_CANCEL_WAIT, PROBE_WAIT, World};
+use super::world::{
+  EXPIRING_WAIT_S, PROBE_CANCEL_WAIT, PROBE_WAIT, UNANSWERED_ALWAYS, World, leftover_warning,
+};
 use charliebot_shell_harness::Run;
 
 const PROBE_BOOTSTRAP: &str = "GET /api/sessions/probe-session/bootstrap";
@@ -203,8 +205,9 @@ fn test_probe_archive_stops_the_follow_up_run_that_refuses_the_archive() {
 
 #[test]
 #[ignore = "integration"]
-fn test_probe_archive_fails_naming_the_follow_up_run_that_does_not_settle() {
-  // A follow-up run that the stop cannot end holds the archive: the probe fails and logs the run it waited for.
+fn test_probe_archive_warns_naming_the_follow_up_run_that_does_not_settle() {
+  // A follow-up run that the stop cannot end holds the archive. The run passed, so the probe keeps its pass: the
+  // leftover is a warning that names the run it waited for and the session's archive command.
   let mut world = World::new();
   world.expire_wait(PROBE_CANCEL_WAIT);
   let (run, calls) = world.probe_turn(&[
@@ -213,7 +216,7 @@ fn test_probe_archive_fails_naming_the_follow_up_run_that_does_not_settle() {
     ("followup", json!("nudge")),
     ("cancel", json!("hangs")),
   ]);
-  assert_eq!(run.code, 1, "{}", run.describe());
+  assert_eq!(run.code, 0, "{}", run.describe());
   // The archive was refused once. The stop timed out, so there is no second archive.
   assert_eq!(calls.iter().filter(|call| **call == PROBE_ARCHIVE).count(), 1, "{calls:?}");
   assert!(
@@ -226,6 +229,7 @@ fn test_probe_archive_fails_naming_the_follow_up_run_that_does_not_settle() {
     "{}",
     run.describe()
   );
+  assert!(run.stdout.contains(&leftover_warning("archive", "probe-session")), "{}", run.describe());
   assert_stage_lines(&run);
 }
 
@@ -257,7 +261,7 @@ fn test_probe_archive_bounds_a_slow_run_list_by_its_wait() {
     ("archive_runs_delay", json!(listing_answer.as_secs())),
   ]);
   let elapsed = start.elapsed();
-  assert_eq!(run.code, 1, "{}", run.describe());
+  assert_eq!(run.code, 0, "{}", run.describe());
   assert!(elapsed < listing_answer, "the turn waited for the listing's answer: {elapsed:?}");
   assert!(calls.iter().any(|call| call.starts_with(SLOW_LISTING)), "{calls:?}");
   assert!(
@@ -270,7 +274,101 @@ fn test_probe_archive_bounds_a_slow_run_list_by_its_wait() {
     "{}",
     run.describe()
   );
+  assert!(run.stdout.contains(&leftover_warning("archive", "probe-session")), "{}", run.describe());
   assert_stage_lines(&run);
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_probe_retries_an_archive_that_gets_no_answer_once_and_passes() {
+  // A server busy after boot leaves the archive's first request unanswered. The archive's retry answers, so the
+  // probe passes with no leftover.
+  let world = World::new();
+  let (run, calls) = world.probe_turn(&[
+    ("run_state", json!("success")),
+    ("output", json!("message")),
+    ("unanswered_route", json!("archive")),
+    ("unanswered_count", json!(1)),
+  ]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert_eq!(calls.iter().filter(|call| **call == PROBE_ARCHIVE).count(), 2, "{calls:?}");
+  assert!(run.stdout.contains("probe: archived session=probe-session"), "{}", run.describe());
+  assert!(!run.stdout.contains("WARNING"), "{}", run.describe());
+  assert_stage_lines(&run);
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_probe_passes_with_a_warning_when_the_archive_never_gets_an_answer() {
+  // The archive gets no answer for the whole cleanup wait. The run passed, so the probe passes; the warning names the
+  // session and the command that archives it, and the final line of the switch will name it too.
+  let mut world = World::new();
+  world.expire_wait(PROBE_CANCEL_WAIT);
+  let (run, calls) = world.probe_turn(&[
+    ("run_state", json!("success")),
+    ("output", json!("message")),
+    ("unanswered_route", json!("archive")),
+    ("unanswered_count", json!(UNANSWERED_ALWAYS)),
+  ]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(calls.iter().filter(|call| **call == PROBE_ARCHIVE).count() >= 2, "{calls:?}");
+  assert!(run.stdout.contains(&leftover_warning("archive", "probe-session")), "{}", run.describe());
+  assert_stage_lines(&run);
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_probe_retries_each_unanswered_request_once_and_passes() {
+  // A server busy after boot leaves the first request of each route unanswered. Each request is retried within the
+  // turn's limit, so the turn passes.
+  for (route, logged) in [
+    ("create", "POST /api/sessions/ got no answer"),
+    ("message", "POST /api/chat/probe-session/message got no answer"),
+    ("runs", "GET /api/sessions/probe-session/runs?order=desc&limit=1 got no answer"),
+    ("bootstrap", "GET /api/sessions/probe-session/bootstrap got no answer"),
+  ] {
+    let world = World::new();
+    let (run, _calls) = world.probe_turn(&[
+      ("run_state", json!("success")),
+      ("output", json!("message")),
+      ("unanswered_route", json!(route)),
+      ("unanswered_count", json!(1)),
+    ]);
+    assert_eq!(run.code, 0, "{route}: {}", run.describe());
+    assert!(run.stdout.contains(logged), "{route}: {}", run.describe());
+  }
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_probe_fails_when_the_session_is_never_created() {
+  // The create gets no answer for the whole turn wait. The turn has no session to archive, so it fails at once
+  // with the answer it got, and no archive is requested.
+  let mut world = World::new();
+  world.expire_wait(PROBE_WAIT);
+  let (run, calls) = world.probe_turn(&[
+    ("unanswered_route", json!("create")),
+    ("unanswered_count", json!(UNANSWERED_ALWAYS)),
+  ]);
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(run.stdout.contains("probe: creating a session answered 000"), "{}", run.describe());
+  assert!(!calls.iter().any(|call| call.contains("/archive")), "{calls:?}");
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_probe_fails_and_warns_when_the_run_fails_and_the_archive_never_answers() {
+  // The run ends failed, so the probe fails whatever the archive leaves over. The leftover is still named.
+  let mut world = World::new();
+  world.expire_wait(PROBE_CANCEL_WAIT);
+  let (run, _calls) = world.probe_turn(&[
+    ("run_state", json!("failed")),
+    ("output", json!("none")),
+    ("unanswered_route", json!("archive")),
+    ("unanswered_count", json!(UNANSWERED_ALWAYS)),
+  ]);
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(run.stdout.contains(&leftover_warning("archive", "probe-session")), "{}", run.describe());
 }
 
 #[test]

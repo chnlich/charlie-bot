@@ -1154,6 +1154,8 @@ fn switch_from_export(world: &World, input: &Path) -> Run {
     "switch/live-runs.sh",
     "switch/config.sh",
     "switch/delegation-removal.sh",
+    "switch/check-request.sh",
+    "switch/cleanup.sh",
     "switch/back-run.sh",
     "switch/target-tree.sh",
   ] {

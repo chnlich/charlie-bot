@@ -38,7 +38,9 @@ Each fire of the failure-triage cron task starts one failure-triage batch.
   After that close, an occurrence of the signature opens a new item that names the fix commit only when the
   occurrence postdates the switch to that release.
   The switch log, `switch_<YYYYMMDD_HHMMSS>.log` in the server log directory, dates the switch: its file name holds
-  the switch time, and its `SWITCH COMPLETE` line names the commit that the server serves.
+  the switch time, and its `SWITCH COMPLETE` line names the commit that the server serves. Its `check cleanup left over`
+  field lists each check session whose cleanup did not finish (`none` when all did); the switch keeps the release for
+  those, and the `WARNING` line before it gives the command that archives the session.
 
 ## Turn end
 

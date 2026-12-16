@@ -76,6 +76,13 @@ pub fn ssh_cmd(host: &str, remote_argv: &[&str]) -> io::Result<Vec<String>> {
 /// The argv that runs `remote_argv` on `host` over a new connection. It names no ControlMaster socket, so the run
 /// neither reuses a master that another process owns nor creates one that outlives the run. The held sessions, the
 /// CLI's remote launcher and the host-auth probes use it.
+///
+/// It sets `UpdateHostKeys=no`. A login router that fronts a login pod announces a second host key after each login,
+/// and ssh's default (`UpdateHostKeys=yes`) asks the server to prove that key. The proof does not verify, so ssh
+/// prints `server gave bad signature for ED25519 key 0` on a healthy login, and a held session that is lost later
+/// reports that old line as the reason it ended. With the option, ssh never asks for the proof and prints no such line.
+/// The option covers only the keys announced after login: the presented host key is still checked against
+/// `known_hosts` as strictly as before.
 pub fn fresh_argv(host: &str, remote_argv: &[&str]) -> Vec<String> {
   let mut argv = vec![
     "ssh".to_string(),
@@ -84,6 +91,8 @@ pub fn fresh_argv(host: &str, remote_argv: &[&str]) -> Vec<String> {
     "BatchMode=yes".to_string(),
     "-o".to_string(),
     format!("ConnectTimeout={CONNECT_TIMEOUT_SECONDS}"),
+    "-o".to_string(),
+    "UpdateHostKeys=no".to_string(),
     "-n".to_string(),
     host.to_string(),
   ];
@@ -140,7 +149,19 @@ mod tests {
   fn fresh_argv_names_no_control_socket() {
     assert_eq!(
       fresh_argv("gpu-box-1", &["true"]),
-      ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-n", "gpu-box-1", "true"]
+      [
+        "ssh",
+        "-T",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=10",
+        "-o",
+        "UpdateHostKeys=no",
+        "-n",
+        "gpu-box-1",
+        "true"
+      ]
     );
   }
 

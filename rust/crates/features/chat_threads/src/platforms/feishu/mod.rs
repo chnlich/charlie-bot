@@ -7,7 +7,7 @@ mod api_base;
 pub mod cli;
 mod client;
 mod commands;
-mod config;
+pub(crate) mod config;
 pub mod driver;
 mod entry;
 mod event;

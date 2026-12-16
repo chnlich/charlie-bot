@@ -2,14 +2,14 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use anyhow::bail;
+use charliebot_core::instance_zone::zone;
 use charliebot_core::list_price::{self, TokenCounts};
-use charliebot_core::pacific::zone;
 use charliebot_core::run_kind::RunKind;
 use jiff::civil::Date;
 use jiff::{Span, Timestamp};
 use serde_json::Value;
 
-use crate::pacific::Week;
+use crate::calendar::Week;
 
 #[derive(Clone, Debug)]
 pub struct ScanOptions {

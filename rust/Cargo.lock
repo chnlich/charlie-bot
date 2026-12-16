@@ -1112,6 +1112,7 @@ dependencies = [
  "charliebot-cli",
  "charliebot-cli-common",
  "charliebot-core",
+ "charliebot-services",
  "charliebot-session-api",
  "charliebot-shell-harness",
  "charliebot-store",
@@ -1127,6 +1128,7 @@ dependencies = [
  "sha1",
  "sha2",
  "tempfile",
+ "tokio",
  "uuid",
 ]
 
@@ -1168,6 +1170,7 @@ dependencies = [
  "percent-encoding",
  "regex",
  "serde_json",
+ "serde_yaml",
  "sha2",
  "subtle",
  "tempfile",

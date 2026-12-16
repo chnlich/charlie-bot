@@ -266,7 +266,27 @@ fn the_live_option_form_passes_check_config_on_this_release() {
 
 #[test]
 #[ignore = "integration"]
-fn check_config_refuses_a_home_with_no_cron_task_naming_run_log_compaction() {
+fn check_config_refuses_a_home_that_lost_its_run_log_compaction_task() {
+  let temporary = tempfile::tempdir().unwrap();
+  let home = temporary.path().join("home");
+  fs::create_dir_all(&home).unwrap();
+  let server_bin_dir = prepare_server_bin_dir(temporary.path(), true);
+  fs::write(home.join("credentials.yaml"), "").unwrap();
+  fs::write(home.join("config.yaml"), LIVE_BACKENDS).unwrap();
+  // An earlier start named the handler, so the instance had its task and no cron file names it now.
+  let record = charliebot_core::home::cron_handlers_seen_path(&home);
+  fs::create_dir_all(record.parent().unwrap()).unwrap();
+  fs::write(&record, serde_json::to_string(&["run_log_compaction"]).unwrap()).unwrap();
+
+  let output = run_server(&home, &["--check-config"], true, &server_bin_dir);
+  assert_eq!(output.status.code(), Some(1), "{}", String::from_utf8_lossy(&output.stderr));
+  let stderr = String::from_utf8_lossy(&output.stderr);
+  assert!(stderr.contains("`run_log_compaction`"), "the refusal names the handler: {stderr}");
+}
+
+#[test]
+#[ignore = "integration"]
+fn check_config_accepts_a_home_that_never_had_run_log_compaction_task() {
   let temporary = tempfile::tempdir().unwrap();
   let home = temporary.path().join("home");
   fs::create_dir_all(&home).unwrap();
@@ -275,9 +295,8 @@ fn check_config_refuses_a_home_with_no_cron_task_naming_run_log_compaction() {
   fs::write(home.join("config.yaml"), LIVE_BACKENDS).unwrap();
 
   let output = run_server(&home, &["--check-config"], true, &server_bin_dir);
-  assert_eq!(output.status.code(), Some(1), "{}", String::from_utf8_lossy(&output.stderr));
-  let stderr = String::from_utf8_lossy(&output.stderr);
-  assert!(stderr.contains("`run_log_compaction`"), "the refusal names the handler: {stderr}");
+  assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+  assert_eq!(output.stdout, b"config ok\n");
 }
 
 #[test]

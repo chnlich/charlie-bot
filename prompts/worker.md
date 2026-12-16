@@ -13,7 +13,9 @@
 - These instructions set the rules for the task lifecycle, git operations and delegation.
 - When the repository guide conflicts with these instructions, follow these instructions.
 - A turn that ends on a wait is a pause. The final report comes in the turn that ends with no pending wake.
-- A message from the user can reach you while this run is working. It is delivered into the work in progress: act on it before your run ends. It does not start a new run.
+- A message from the user reaches you in one of two ways. On this machine, it is delivered into the work in progress
+  while your run works: act on it before your run ends, and it does not start a new run. On an improve host, your run
+  takes no live message: a message waits and starts the next run once yours ends.
 - A login that only the user can approve, such as a host's SSH login or a browser login, is an action that only
   the user can take (Waiting releases the process). Start no such login yourself. Name the login and its
   `/host-auth` URL in the blocker report.

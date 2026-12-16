@@ -110,3 +110,140 @@ fn an_unreadable_usage_ledger_hides_the_strip_and_the_page_still_renders() {
     drop(server);
   }
 }
+
+/// The one backend option a minimal home names: the server refuses to start with an empty `backends` list.
+const ONE_BACKEND: &str = "backends:\n  options:\n    - id: claude-synthetic\n      label: Synthetic\n      type: cc-claude\n      model: claude-fable-5-1\n  calls:\n    new_session: claude-synthetic\n";
+
+/// The config a fresh install ships, relative to the repository root.
+const EXAMPLE_CONFIG: &str = "configs/config.example.yaml";
+
+/// The pages that a minimal instance serves. Each one shows only what the instance configured.
+const MINIMAL_PAGES: [&str; 6] = ["/", "/home", "/host-auth", "/token-usage", "/voice-recordings", "/api/cron/tasks"];
+
+/// The zone names that the product shipped as its default.
+const PACIFIC_NAMES: [&str; 4] = ["America/Los_Angeles", "Pacific", "PST", "PDT"];
+
+/// The message a voice backend without a config entry prints, in the startup log and on the voice menu.
+const UNCONFIGURED: &str = "is not configured in config.yaml";
+
+/// A new home under a new root. The root holds the server log.
+fn new_home(name: &str) -> (tempfile::TempDir, PathBuf, PathBuf) {
+  let root = tempfile::Builder::new()
+    .prefix(name)
+    .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+    .expect("the test directory is created");
+  let home = root.path().join("home");
+  fs::create_dir_all(&home).expect("the fresh home is created");
+  let log = root.path().join("server.log");
+  (root, home, log)
+}
+
+/// Whether `text` holds `needle` as a whole word, so that a token which only contains its letters does not count.
+fn has_word(text: &str, needle: &str) -> bool {
+  let is_word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
+  text.match_indices(needle).any(|(at, _)| {
+    let before = text[..at].chars().next_back();
+    let after = text[at + needle.len()..].chars().next();
+    !is_word(before) && !is_word(after)
+  })
+}
+
+/// Whether `text` names an unconfigured voice backend by id: `voice.backends.<id> is not configured in config.yaml`.
+/// The page script holds the same sentence with the id joined in at run time. That names no backend, so only a
+/// sentence that carries an id counts.
+fn names_unconfigured_backend(text: &str) -> bool {
+  const PREFIX: &str = "voice.backends.";
+  let sentence = format!(" {UNCONFIGURED}");
+  text.match_indices(PREFIX).any(|(at, _)| {
+    let rest = &text[at + PREFIX.len()..];
+    let id_len = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')).unwrap_or(rest.len());
+    id_len > 0 && rest[id_len..].starts_with(sentence.as_str())
+  })
+}
+
+/// The first `needs <section>.<key>` phrase in `text`, the form that a missing voice credential prints.
+fn needs_phrase(text: &str) -> Option<&str> {
+  text.match_indices("needs ").find_map(|(at, _)| {
+    let rest = &text[at + "needs ".len()..];
+    let token = rest.split(|c: char| !(c.is_ascii_lowercase() || c == '_' || c == '.')).next()?;
+    let (section, key) = token.split_once('.')?;
+    (!section.is_empty() && !key.is_empty()).then_some(token)
+  })
+}
+
+/// Rules 2 to 4 on one home: the startup log, and each page in `MINIMAL_PAGES`. Rule 1 holds when the server starts.
+fn check_minimal_home(server: &Server, log: &Path, zone_names: &[&str], home_name: &str) {
+  let startup = fs::read_to_string(log).unwrap_or_default();
+  let errors = log_lines(log, "[error");
+  assert!(errors.is_empty(), "{home_name}: the startup log has an error line: {errors:?}");
+  assert!(!startup.contains(UNCONFIGURED), "{home_name}: the startup log names an unconfigured option");
+  assert_eq!(needs_phrase(&startup), None, "{home_name}: the startup log names a missing key");
+  for path in MINIMAL_PAGES {
+    let (status, body) = get(server, path);
+    assert_eq!(status, 200, "{home_name}: GET {path}");
+    assert!(!names_unconfigured_backend(&body), "{home_name}: GET {path} names an unconfigured option");
+    assert_eq!(needs_phrase(&body), None, "{home_name}: GET {path} names a missing key");
+    for name in zone_names {
+      assert!(!has_word(&body, name), "{home_name}: GET {path} names the zone {name:?}, which it did not configure");
+    }
+  }
+}
+
+/// `example` with its server port set to `port`. The example names its port on one line.
+fn with_port(example: &str, port: u16) -> String {
+  let line = "\n  port: 18498\n";
+  assert_eq!(example.matches(line).count(), 1, "the example names its server port once");
+  example.replacen(line, &format!("\n  port: {port}\n"), 1)
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_minimal_home_names_no_unconfigured_option() {
+  let server_bin = PathBuf::from(env!("CARGO_BIN_EXE_charliebot-server"));
+  let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+  // The zone that the host itself runs in is shown legitimately, so the other zones' names are checked on hosts
+  // outside Los Angeles, where the Pacific default would show.
+  let host_zone =
+    charliebot_core::instance_zone::zone_of_localtime(Path::new("/etc/localtime")).expect("the host zone resolves");
+  let zone_names: &[&str] = if host_zone == "America/Los_Angeles" { &[] } else { &PACIFIC_NAMES };
+
+  let (root, home, log) = new_home("minimal");
+  let server = Server::start_with_backends(root.path(), &home, &log, &server_bin, &repo_root, &[], ONE_BACKEND);
+  check_minimal_home(&server, &log, zone_names, "minimal");
+  drop(server);
+
+  let example = fs::read_to_string(repo_root.join(EXAMPLE_CONFIG)).expect("the example config is read");
+  let (root, home, log) = new_home("example");
+  let server =
+    Server::start_with_config(root.path(), &home, &log, &server_bin, &repo_root, &[], |port| with_port(&example, port));
+  check_minimal_home(&server, &log, zone_names, "example");
+  drop(server);
+}
+
+/// The ids under `voice.backends` in a config's text, in the order the config lists them.
+fn voice_backend_ids(config: &str) -> Vec<String> {
+  let parsed: serde_yaml::Value = serde_yaml::from_str(config).expect("the config parses as YAML");
+  let backends = parsed.get("voice").and_then(|voice| voice.get("backends"));
+  backends
+    .and_then(serde_yaml::Value::as_mapping)
+    .into_iter()
+    .flatten()
+    .map(|(id, _)| id.as_str().expect("a backend id is a string").to_owned())
+    .collect()
+}
+
+/// The shipped config names no voice backend, and a config that lists one under `voice.backends` names it.
+#[test]
+fn the_example_config_names_no_voice_backend() {
+  let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+  let example = fs::read_to_string(repo_root.join(EXAMPLE_CONFIG)).expect("the example config is read");
+  assert_eq!(voice_backend_ids(&example), Vec::<String>::new(), "a fresh install names no voice backend");
+  let empty = "\n  backends: {}\n";
+  assert_eq!(example.matches(empty).count(), 1, "the example lists no backend under voice");
+  let with_gemini = example.replacen(
+    empty,
+    "\n  backends:\n    gemini:\n      label: Gemini\n      model: models/synthetic\n      credential: gemini.api_key\n",
+    1,
+  );
+  assert_eq!(voice_backend_ids(&with_gemini), ["gemini"], "an instance that lists gemini names it");
+}

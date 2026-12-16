@@ -717,6 +717,7 @@ fn capture_without_a_registered_source_raises() {
 
 #[test]
 fn capture_usage_rows_are_absolutely_correct() {
+  charliebot_core::instance_zone::install("America/Los_Angeles");
   let dir = tempfile::tempdir().unwrap();
   let home = dir.path().join("home");
   let (config, registry) = fixture(&home);
@@ -739,7 +740,7 @@ fn capture_usage_rows_are_absolutely_correct() {
       + claude.cache_read.int()
       + claude.output.int()
   );
-  // Stamps print their Pacific day: a UTC midnight on New Year's Day is still December 31 in Los Angeles.
+  // Stamps print their calendar day: a UTC midnight on New Year's Day is still December 31 in Los Angeles.
   assert_eq!((claude.first.as_str(), claude.last.as_str()), ("2023-12-31", "2024-01-01"));
   assert_eq!(
     claude.accounts.iter().map(|account| account.total.int()).sum::<i64>(),
@@ -1011,6 +1012,7 @@ fn second_capture_without_changes_writes_nothing() {
 
 #[test]
 fn appended_line_is_captured_and_second_dir_replay_counts_once() {
+  charliebot_core::instance_zone::install("America/Los_Angeles");
   // An appended record reaches the ledger on the next capture (the file rewrites whole: its captured records
   // re-upsert beside the new one). A message id replayed into a second file is captured yet still counted once.
   let dir = tempfile::tempdir().unwrap();
@@ -2169,6 +2171,7 @@ fn charlie_rows(ledger: &mut UsageLedger) -> Vec<LedgerRow> {
 
 #[test]
 fn malformed_type_shapes_capture_the_recorded_rows() {
+  charliebot_core::instance_zone::install("America/Los_Angeles");
   let dir = tempfile::tempdir().unwrap();
   let home = dir.path().join("home");
   let (config, registry) = fixture(&home);
@@ -2380,6 +2383,7 @@ fn malformed_backend_shapes_capture_nothing_and_mark_every_file() {
 
 #[test]
 fn malformed_falsy_values_capture_the_recorded_rows() {
+  charliebot_core::instance_zone::install("America/Los_Angeles");
   let dir = tempfile::tempdir().unwrap();
   let home = dir.path().join("home");
   let (config, registry) = fixture(&home);
@@ -2783,6 +2787,7 @@ const MASTER_RESULT: &str =
 
 #[test]
 fn malformed_master_model_shapes_capture_the_recorded_rows() {
+  charliebot_core::instance_zone::install("America/Los_Angeles");
   let dir = tempfile::tempdir().unwrap();
   let home = dir.path().join("home");
   let (config, registry) = fixture(&home);

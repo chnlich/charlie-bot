@@ -39,7 +39,7 @@ impl WeekUsd {
   }
 }
 
-/// The last Pacific week and the week before it, priced.
+/// The last calendar week and the week before it, priced.
 pub(crate) struct UsdWeeks {
   pub last: WeekUsd,
   pub previous: WeekUsd,

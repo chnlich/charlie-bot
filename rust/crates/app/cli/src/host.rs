@@ -33,6 +33,7 @@ pub fn compose() -> anyhow::Result<CliHost> {
 fn compose_with(home: &Path, repo_root: &Path, server_bin_dir: &Path) -> anyhow::Result<CliHost> {
   let hooks = charliebot_wiring::hooks()?;
   let cfg = hooks.load_config(home)?;
+  charliebot_core::instance_zone::install(&cfg.timezone);
   let mut base_env = agent_environment::agent_base_environment(
     server_bin_dir,
     &gh_wrapper::dir_under(repo_root),

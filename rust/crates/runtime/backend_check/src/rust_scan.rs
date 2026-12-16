@@ -408,6 +408,7 @@ mod tests {
       models: set(&["claude-opus-5-5"]),
       hosts: set(&["aigw.example.team"]),
       id_prefixes: set(&["claude-"]),
+      exempt_home_files: set(&[]),
     }
   }
 

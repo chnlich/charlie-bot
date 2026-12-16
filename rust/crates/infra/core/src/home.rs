@@ -207,6 +207,15 @@ pub fn quota_ledger_path(home: &Path) -> PathBuf {
   state_dir(home).join(QUOTA_LEDGER_FILE_NAME)
 }
 
+/// The must-schedule record: the JSON array of must-be-scheduled handlers that a cron file named at an earlier server
+/// start. A handler in it that no cron file names later is reported.
+pub const CRON_HANDLERS_SEEN_FILE_NAME: &str = "cron_handlers_seen.json";
+
+/// The must-schedule record.
+pub fn cron_handlers_seen_path(home: &Path) -> PathBuf {
+  state_dir(home).join(CRON_HANDLERS_SEEN_FILE_NAME)
+}
+
 /// The memory store's root directory under the profile home.
 pub const MEMORY_DIR_NAME: &str = "memory";
 

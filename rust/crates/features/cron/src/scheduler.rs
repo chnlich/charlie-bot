@@ -402,7 +402,8 @@ impl CronScheduler {
   /// The reason a due fire of `task` does not run, or `None` when it runs. Before this check, `maybe_run` checks the
   /// backend of the bound session for a task that takes one (a handler does not), and fails such a fire rather than
   /// skipping it. An archived bound session skips it next, since its inputs are no longer read. Then the task's own
-  /// work holds it: a prompt task's trigger input and its round. A host that awaits login approval holds it last.
+  /// work holds it: a prompt task's trigger input and its round. A task whose `requires` list is empty holds next, and a
+  /// host that awaits login approval holds it last.
   async fn skip_reason(
     &self,
     task: &ScheduledTaskConfig,
@@ -425,6 +426,11 @@ impl CronScheduler {
     }
     if let Some(round) = rounds::round_in_flight(&self.features, task, &session.id, cfg)? {
       return Ok(Some(format!("previous round still running ({round})")));
+    }
+    if let Some(required) = task.requires
+      && !required.is_configured(cfg)
+    {
+      return Ok(Some(format!("requires {}, which this instance does not set", required.config_key())));
     }
     host_gate::hold_reason(&self.features, task).await
   }

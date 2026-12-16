@@ -264,3 +264,8 @@ rust = "package(charliebot-cli) & test(/switch_helper/)"
 [[entry]]
 paths = ["rust/crates/app/cli/src/commands/helper_shared.rs"]
 rust = "package(charliebot-cli) & (test(/switch_helper/) | test(/release_helper/))"
+
+# The fresh-home check starts the server on a minimal home and on the shipped config, so a change to either selects it.
+[[entry]]
+paths = ["configs/**", "web/features/**"]
+rust = "binary_id(charliebot-server::fresh_home_index)"

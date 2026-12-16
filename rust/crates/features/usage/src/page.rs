@@ -25,11 +25,11 @@ use jiff::Timestamp;
 use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
 
+use crate::calendar::{self, Week};
 use crate::capture::host_name;
 use crate::count::Count;
 use crate::ledger::{LedgerRow, UsageLedger, default_ledger_path};
 use crate::list_usd::{Listed, Unlisted, WindowUsd};
-use crate::pacific::{self, Week};
 use crate::page_memo::{PageInputs, PageMemo, exception};
 use crate::page_rows::{self, PageRow, canonical_model, compact, group_thousands};
 use crate::run_fields::CHARLIE_BOT_SOURCE;
@@ -111,7 +111,7 @@ fn view(features: &FeatureContext, request: &Parts) -> Result<Response, Failure>
   Ok(templating.page_response(TEMPLATE, body, request))
 }
 
-/// What `read_ledger` returns: the all-time rows, the last Pacific week and the week before it, this week up to the
+/// What `read_ledger` returns: the all-time rows, the last calendar week and the week before it, this week up to the
 /// last capture, each source's native start, and the last capture of this host. It also carries the instant of the
 /// read, the time the read took, and the config the rows' charlie-bot accounts attribute against.
 pub(crate) struct LedgerRead {
@@ -136,7 +136,7 @@ fn read_ledger(features: &FeatureContext) -> anyhow::Result<LedgerRead> {
   read_ledger_at(features, Timestamp::now())
 }
 
-/// `read_ledger` as of `now`: the weeks the page names are the Pacific weeks of that instant.
+/// `read_ledger` as of `now`: the weeks the page names are the calendar weeks of that instant.
 #[cfg(test)]
 fn read_ledger_at(features: &FeatureContext, now: Timestamp) -> anyhow::Result<LedgerRead> {
   let config = features.config.get()?;
@@ -146,8 +146,8 @@ fn read_ledger_at(features: &FeatureContext, now: Timestamp) -> anyhow::Result<L
   Ok(read)
 }
 
-/// The page's read through a ledger connection the caller holds open. `this_week` is the Pacific week the render falls
-/// in. The read returns the all-time rows, the last Pacific week and the week before it, this week to date, each
+/// The page's read through a ledger connection the caller holds open. `this_week` is the calendar week the render falls
+/// in. The read returns the all-time rows, the last calendar week and the week before it, this week to date, each
 /// source's native start, and the last capture of this host.
 fn read_in_ledger(
   ledger: &mut UsageLedger,
@@ -263,13 +263,13 @@ pub(crate) fn token_usage_context(
     "window": [window_first, window_last],
     // Null for a ledger with no tokens, so the summary states the cache-read share only when there is one.
     "cache_share": (tot.total.as_f64() != 0.0).then(|| percent(tot.cache_read, tot.total)),
-    "generated": pacific::stamp(read.now)?,
+    "generated": calendar::stamp(read.now)?,
     "as_of": as_of(read.last_capture)?,
-    "zone": pacific::zone_label(read.now)?,
+    "zone": charliebot_core::instance_zone::current(),
   }))
 }
 
-/// The hero shows the last Pacific week's figures. They are its totals in compact and exact form, its share of all
+/// The hero shows the last calendar week's figures. They are its totals in compact and exact form, its share of all
 /// time, its change from the week before, and its API list-price equivalent. A change is null when the week before has
 /// no tokens to measure against.
 fn week_context(
@@ -311,22 +311,22 @@ fn week_context(
 }
 
 /// The to-date view's window and model count. The window runs from this week's Monday midnight to the last capture,
-/// both in Pacific time, as two separate stamps so the page can break the range between them. A host with no capture
+/// both in instance time, as two separate stamps so the page can break the range between them. A host with no capture
 /// yet names no end, and so does one whose last capture predates this Monday, which leaves the window empty.
 fn to_date_context(read: &LedgerRead, models: usize) -> anyhow::Result<Value> {
   let end = match read.last_capture {
     None => "no capture yet".to_string(),
     Some(moment) => {
-      let instant = pacific::instant_of(moment)?;
+      let instant = calendar::instant_of(moment)?;
       if read.to_date.end == read.to_date.start {
         "no records this week yet".to_string()
       } else {
-        pacific::stamp(instant)?
+        calendar::stamp(instant)?
       }
     }
   };
   Ok(json!({
-    "start": pacific::stamp(read.to_date.start)?,
+    "start": calendar::stamp(read.to_date.start)?,
     "end": end,
     "models": models,
     "usd_unlisted": unlisted_json(&read.usd.to_date.unlisted),
@@ -474,11 +474,11 @@ fn ratio(part: Count, whole: Count) -> f64 {
   if whole == 0.0 { 0.0 } else { part.as_f64() / whole }
 }
 
-/// The last capture's finish in Pacific time, or that none has run.
+/// The last capture's finish in instance time, or that none has run.
 fn as_of(last_capture: Option<OffsetDateTime>) -> anyhow::Result<String> {
   match last_capture {
     None => Ok("no capture yet".to_string()),
-    Some(moment) => Ok(format!("as of {}", pacific::stamp(pacific::instant_of(moment)?)?)),
+    Some(moment) => Ok(format!("as of {}", calendar::stamp(calendar::instant_of(moment)?)?)),
   }
 }
 

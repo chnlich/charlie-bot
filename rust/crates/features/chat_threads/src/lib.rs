@@ -12,6 +12,7 @@ pub mod channel_service;
 pub mod config;
 pub mod driver;
 mod entry;
+mod link_platforms;
 pub mod listener;
 pub mod listener_connection;
 pub mod platforms;

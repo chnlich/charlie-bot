@@ -533,6 +533,7 @@ mod tests {
     CharlieBotConfig {
       charliebot_home: PathBuf::from("/synthetic/home"),
       headless_chrome_bin: "chromium".to_string(),
+      timezone: "UTC".to_string(),
       server: ServerConfig {
         host: "127.0.0.1".to_string(),
         port: 18600,
@@ -545,6 +546,7 @@ mod tests {
         enable_session_cpu_weight: true,
         enable_session_io_weight: true,
         enable_local_work_guard: false,
+        backend_check_exempt_files: Vec::new(),
         enable_foreground_guard_alert: false,
         enable_offline_shell: false,
       },

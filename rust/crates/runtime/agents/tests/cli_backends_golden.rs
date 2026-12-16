@@ -81,6 +81,7 @@ impl Fixture {
     CharlieBotConfig {
       charliebot_home: self.charliebot_home.clone(),
       headless_chrome_bin: String::new(),
+      timezone: "UTC".to_string(),
       server: ServerConfig {
         host: "127.0.0.1".to_string(),
         port: 18499,
@@ -93,6 +94,7 @@ impl Fixture {
         enable_session_cpu_weight: true,
         enable_session_io_weight: true,
         enable_local_work_guard: false,
+        backend_check_exempt_files: Vec::new(),
         enable_foreground_guard_alert: false,
         enable_offline_shell: false,
       },

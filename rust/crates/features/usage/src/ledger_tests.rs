@@ -10,8 +10,8 @@ use super::{
   GroupKey, GroupRow, LedgerRow, UsageLedger, default_ledger_path, fold_rows, kind_value,
   rows_from_accs, stored_trigger_sql,
 };
+use crate::calendar::Week;
 use crate::count::Count;
-use crate::pacific::Week;
 use crate::sql;
 
 const SOURCE: &str = "src-a";
@@ -1334,11 +1334,12 @@ fn group_counts(rows: Vec<GroupRow>) -> Vec<(GroupKey, i64, [i64; 5])> {
   counts
 }
 
-/// The last Pacific week before a Tuesday that follows the fall clock change runs Monday to Monday, 169 hours long.
+/// The last calendar week before a Tuesday that follows the fall clock change runs Monday to Monday, 169 hours long.
 /// The fixture puts stamps on both edges, a counted fallback, and a fallback that a native record retires after the
 /// aggregate is backfilled. The trigger path is then covered as well as the backfill.
 #[test]
 fn aggregate_week_matches_the_direct_window_query_group_by_group() {
+  charliebot_core::instance_zone::install("America/Los_Angeles");
   let dir = tempfile::tempdir().unwrap();
   let mut ledger = UsageLedger::open(dir.path().join("ledger.sqlite3")).unwrap();
   let mut retired = record("rec-fb-retired", RecordKind::Fallback, &["sess-x"]);
@@ -1405,6 +1406,7 @@ fn aggregate_week_matches_the_direct_window_query_group_by_group() {
 /// for as long as the ledger keeps the row. The aggregate path agrees with the table.
 #[test]
 fn a_stamp_without_a_date_counts_but_bounds_no_window() {
+  charliebot_core::instance_zone::install("America/Los_Angeles");
   let dir = tempfile::tempdir().unwrap();
   let mut ledger = UsageLedger::open(dir.path().join("ledger.sqlite3")).unwrap();
   let malformed = stamped("rec-malformed", "model-a", "acct-a", "1", 3);

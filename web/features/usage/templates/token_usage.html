@@ -154,7 +154,7 @@
 {% include 'partials/concurrency_badge.html' %}
 <div class="wrap">
   <h1>Token usage</h1>
-  <p class="sub">Last week is the Pacific calendar week, Monday 00:00 to Monday 00:00. This week to date runs from this
+  <p class="sub">Last week is the calendar week in {{ zone }}, Monday 00:00 to Monday 00:00. This week to date runs from this
   Monday 00:00 to the ledger&rsquo;s last capture. All-time figures are read from the ledger ({{ as_of }}).</p>
   <div class="meta">
     {% if ctx.rows %}<span class="mtag">window &middot; {{ window[0] }} &rarr; {{ window[1] }} {{ zone }}</span>{% endif %}
@@ -305,10 +305,10 @@
       counts only when the
       CLI&rsquo;s own log holds no record of the same session, so a sub-row marked (fallback) is a lower
       bound.</li>
-    <li><b>Last week and time zone:</b> last week is the Pacific calendar week <code>[Monday 00:00, next Monday 00:00)</code>
-      in America/Los_Angeles, the week before the one the page was rendered in. This week to date is
+    <li><b>Last week and time zone:</b> last week is the calendar week <code>[Monday 00:00, next Monday 00:00)</code>
+      in {{ zone }}, the week before the one the page was rendered in. This week to date is
       <code>[Monday 00:00, last capture)</code> in the same zone, so it reads only what the ledger holds. Every date and
-      stamp on the page is in that zone, marked PDT or PST; a week that crosses the clock change runs 169 hours.</li>
+      stamp on the page is in that zone, marked with its zone abbreviation; a week that crosses the clock change runs 169 hours.</li>
     <li><b>API list-price equivalent:</b> each token at its model&rsquo;s standard API list price, with a rate per token
       category. It is what the tokens would cost through the API, not cash spend. A model with no published price, or a
       ledger category its published rates cannot price, states that reason; its tokens are left out of the total.

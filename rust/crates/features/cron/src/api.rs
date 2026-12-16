@@ -264,7 +264,9 @@ fn create_file_body(create: &config::CreateBody) -> Map<String, Value> {
     unreachable!("a struct serializes to a JSON object")
   };
   body.retain(|_, value| !value.is_null());
-  body.entry("timezone".to_string()).or_insert_with(|| Value::String(config::DEFAULT_TIMEZONE.to_string()));
+  body
+    .entry("timezone".to_string())
+    .or_insert_with(|| Value::String(charliebot_core::instance_zone::current().to_string()));
   body.entry("enabled".to_string()).or_insert(Value::Bool(true));
   body.entry("allow_failure".to_string()).or_insert(Value::Bool(false));
   body

@@ -470,14 +470,17 @@ pub fn is_manager_session(meta: &SessionMetadata) -> bool {
 }
 
 /// Whether a Run of `run_kind` in `meta`'s session takes live user input: a manager turn of a manager session, or a
-/// work run of a worker session that is not a cold read. Review, iteration and scheduled runs keep the plain-text stdin
-/// path, and a cold read ignores message text, so its messages wait for the next run.
+/// work run of a worker session that is not a cold read and runs on this machine. Review, iteration and scheduled runs
+/// keep the plain-text stdin path, and a cold read ignores message text, so its messages wait for the next run. A work
+/// run on an improve host keeps the plain-text stdin path too: the remote launcher copies its whole stdin before it
+/// starts the round, so a stdin that the server holds open would never reach the end of the copy.
 pub fn is_gated_run(meta: &SessionMetadata, run_kind: RunKind) -> bool {
   match run_kind {
     RunKind::ManagerTurn => is_manager_session(meta),
     RunKind::Work => {
       meta.profile == TaskProfile::Worker
         && !meta.task.as_ref().is_some_and(|task| task.task_type == Some(TaskType::ColdRead))
+        && meta.improve_host().is_none()
     }
     RunKind::Review | RunKind::Iteration | RunKind::ScheduledStep => false,
   }
@@ -798,12 +801,15 @@ mod tests {
     let worker = SessionMetadata::new("worker", "Worker", TaskProfile::Worker);
     let mut cold_read = SessionMetadata::new("cold", "Cold read", TaskProfile::Worker);
     cold_read.task = Some(TaskSpec { task_type: Some(TaskType::ColdRead), ..TaskSpec::default() });
+    let mut improve_round = SessionMetadata::new("round", "Improve round", TaskProfile::Worker);
+    improve_round.task = Some(TaskSpec { improve_host: Some("improve.example".to_string()), ..TaskSpec::default() });
     let cases = [
       (&manager, RunKind::ManagerTurn, true),
       (&manager, RunKind::Work, false),
       (&worker, RunKind::ManagerTurn, false),
       (&worker, RunKind::Work, true),
       (&cold_read, RunKind::Work, false),
+      (&improve_round, RunKind::Work, false),
       (&worker, RunKind::Review, false),
       (&worker, RunKind::Iteration, false),
       (&worker, RunKind::ScheduledStep, false),

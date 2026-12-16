@@ -21,6 +21,8 @@ use serde_json::Map;
 use serde_yaml::{Mapping, Value};
 
 use crate::accounts::{ACCOUNTS_SECTION_KEY, AccountsConfig, check_accounts, parse_accounts};
+pub use crate::instance_zone::TIMEZONE_KEY;
+use crate::instance_zone::{self, LOCAL_ZONE};
 use crate::linear_config::{LINEAR_KEY, LinearConfig};
 pub use crate::remote_run_config::{REMOTE_RUN_KEY, RemoteRunConfig};
 use crate::repo_root::{CONFIG_EXAMPLE_FILE_NAME, CONFIGS_DIR_NAME};
@@ -112,6 +114,7 @@ pub const GITHUB_KEY: &str = "github";
 pub const TOP_LEVEL_CONFIG_FIELD_NAMES: &[&str] = &[
   CHARLIEBOT_HOME_KEY,
   HEADLESS_CHROME_BIN_KEY,
+  TIMEZONE_KEY,
   SERVER_KEY,
   PATHS_KEY,
   BACKENDS_KEY,
@@ -330,10 +333,15 @@ pub struct ServerConfig {
   /// delegated io there: a host sets this true when io appears in the slice's `cgroup.controllers`.
   #[serde(default = "default_switch_off")]
   pub enable_session_io_weight: bool,
-  /// Agent runs carry the local work guard: a compile or test run on this host is refused, and the refusal names the
-  /// build hosts that `remote_run.hosts` lists. false sets none of the guard's variables.
+  /// Agent runs carry the local work guard when `remote_run.hosts` lists a build host: a compile or test run on this host
+  /// is refused, and the refusal names those build hosts. With no build host listed, or false here, the guard sets none
+  /// of its variables and agents compile and test locally.
   #[serde(default = "default_switch_on")]
   pub enable_local_work_guard: bool,
+  /// Profile files, as paths under the profile home, that the backend check skips whole: the host's own scripts that
+  /// carry a model or a command the check refuses. Empty, the check reads every profile file.
+  #[serde(default)]
+  pub backend_check_exempt_files: Vec<String>,
   /// A streak of foreground guard units that fail to start sends the host owner one Slack DM and writes one server log
   /// line. false keeps the refusals and drops the DM and the log line.
   #[serde(default = "default_switch_on")]
@@ -1057,6 +1065,9 @@ pub struct CharlieBotConfig {
   /// The headless Chrome binary that the artifact checks run. Empty, the page-height check reports
   /// `not measured: headless_chrome_bin is not configured`.
   pub headless_chrome_bin: String,
+  /// The instance's IANA time zone, resolved at load: the usage page, the scheduled tasks, the weekly recycle and the
+  /// thread dates read their days in it. Absent, `local` resolves to the zone of the host's `/etc/localtime` link.
+  pub timezone: String,
   pub server: ServerConfig,
   pub paths: PathsConfig,
   pub backends: BackendsConfig,
@@ -1253,6 +1264,19 @@ pub fn load_config_file(
     }
   };
 
+  let timezone = match data.get(TIMEZONE_KEY) {
+    None => LOCAL_ZONE.to_string(),
+    Some(Value::String(text)) => text.clone(),
+    Some(other) => {
+      return Err(ConfigError(format!(
+        "{config_path_text}: {TIMEZONE_KEY}: expected a time zone name, got {}",
+        yaml_value_kind(other)
+      )));
+    }
+  };
+  let timezone = instance_zone::resolve(&timezone)
+    .map_err(|error| ConfigError(format!("{config_path_text}: {TIMEZONE_KEY}: {error}")))?;
+
   let mut sections = BTreeMap::new();
   for package_section in &schema.sections {
     let raw =
@@ -1288,6 +1312,7 @@ pub fn load_config_file(
   Ok(CharlieBotConfig {
     charliebot_home: home.to_path_buf(),
     headless_chrome_bin,
+    timezone,
     server: typed_section(&config_path_text, SERVER_KEY, section(SERVER_KEY), default_server)?,
     paths: paths_config,
     backends,
@@ -1367,6 +1392,7 @@ fn default_server() -> ServerConfig {
     enable_session_cpu_weight: default_switch_on(),
     enable_session_io_weight: default_switch_off(),
     enable_local_work_guard: default_switch_on(),
+    backend_check_exempt_files: Vec::new(),
     enable_foreground_guard_alert: default_switch_on(),
     enable_offline_shell: default_switch_on(),
     min_free_disk_gib: default_min_free_disk_gib(),
@@ -1876,6 +1902,20 @@ mod tests {
 
   fn load(home: &tempfile::TempDir) -> Result<CharlieBotConfig, ConfigError> {
     load_config(home.path(), &test_schema())
+  }
+
+  #[test]
+  fn an_unset_timezone_is_the_host_zone_and_a_set_one_is_the_instance_zone() {
+    let unset = home_with(VALID);
+    let host_zone = crate::instance_zone::resolve(crate::instance_zone::LOCAL_ZONE).unwrap();
+    assert_eq!(load(&unset).unwrap().timezone, host_zone);
+
+    let set = home_with(&format!("{VALID}timezone: America/Los_Angeles\n"));
+    assert_eq!(load(&set).unwrap().timezone, "America/Los_Angeles");
+
+    let unknown = home_with(&format!("{VALID}timezone: Mars/Olympus\n"));
+    let error = load(&unknown).unwrap_err().to_string();
+    assert!(error.contains("timezone") && error.contains("Mars/Olympus"), "{error}");
   }
 
   const VALID: &str = "server:\n  host: 127.0.0.1\n  port: 18650\nbackends:\n  pools:\n    - {id: pool, label: Pool, \

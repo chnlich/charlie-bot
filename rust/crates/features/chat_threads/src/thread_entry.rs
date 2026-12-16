@@ -103,7 +103,10 @@ const RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs
 static TEST_RETRY_DELAYS: StdMutex<Option<[Duration; 2]>> = StdMutex::new(None);
 /// How much of an unread message's text the 412 refusal carries.
 /// The house timezone of session display names.
-const HOUSE_TIMEZONE: Tz = chrono_tz::America::Los_Angeles;
+/// The instance zone as a chrono zone: the zone the thread dates print in.
+fn house_timezone() -> Tz {
+  charliebot_core::instance_zone::current().parse().expect("the instance zone is an IANA zone that chrono-tz loads")
+}
 /// The notice a lost summon's thread receives.
 const LOST_SUMMON_NOTICE: &str = "The last summon was lost when the server restarted and was not handled. Mention me \
   again if you still need an answer.";
@@ -1511,7 +1514,7 @@ fn event_id(event: &Value) -> &str {
 
 /// The house-timezone wall clock of a session name: `YYYY-MM-DD HH:MM`.
 fn local_time() -> String {
-  Utc::now().with_timezone(&HOUSE_TIMEZONE).format("%Y-%m-%d %H:%M").to_string()
+  Utc::now().with_timezone(&house_timezone()).format("%Y-%m-%d %H:%M").to_string()
 }
 
 #[cfg(test)]

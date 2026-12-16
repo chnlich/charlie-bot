@@ -73,6 +73,8 @@ charliebot-shell-harness.workspace = true
 # The thread-rule test assembles a turn through the prompt builder; no server module outside `#[cfg(test)]` names a
 # task type, so this crate's own code does not use the tasks runtime.
 charliebot-tasks.workspace = true
+# The example-config check reads the shipped config as YAML to list the voice backends it names.
+serde_yaml.workspace = true
 # The gzip tests decode the server's gzip answers; no server module outside `#[cfg(test)]` names flate2.
 flate2.workspace = true
 tempfile.workspace = true

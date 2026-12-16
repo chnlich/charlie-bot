@@ -427,6 +427,17 @@ grep -q '[^[:space:]]' "$member_kinds_file" || fail 1 "the member kind list is e
 grep -Fxq -- "$kind" "$member_kinds_file" || fail 7 "the member kind '$kind' is not supported: a round runs claude or codex"
 shift
 
+# A round takes its prompt as plain text on a closed stdin. A stream-json input keeps the server's stdin open for live
+# messages, and step 4 copies that stdin to the end, so the launch would wait for a close that never comes.
+previous_argument=
+for argument in "$@"; do
+  if [[ $previous_argument == --input-format && $argument == stream-json ]]; then
+    fail 1 'a round takes a plain prompt on a closed stdin, so its agent arguments must not name' \
+      '--input-format stream-json'
+  fi
+  previous_argument=$argument
+done
+
 instructions=
 if [[ $kind == claude ]]; then
   expect_value=0

@@ -184,7 +184,9 @@ function updateListenerPreview() {
       + listenerScopeText(parsed.scope) + '</b></span>';
   } else if (parsed.kind === 'err') {
     preview.className = 'listener-preview err';
-    preview.textContent = 'Not a Slack, Discord or Feishu channel or message link.';
+    // The configured platforms' names, which the dialog carries in its data-platforms attribute.
+    preview.textContent = 'Not a ' + document.getElementById('listener-modal').dataset.platforms
+      + ' channel or message link.';
   } else {
     preview.className = 'listener-preview';
     preview.textContent = '';

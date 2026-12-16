@@ -1,6 +1,6 @@
 //! The server's `/token-usage` page reads the seeded ledger of the current data version. The page computes its weeks
 //! from the server's clock, and the seeded calls are dated in November 2026, so the check moves them by whole weeks
-//! into the Pacific week before the one the clock is in. In that week a version 17 home's calls hold a model with no
+//! into the calendar week before the one the clock is in. In that week a version 17 home's calls hold a model with no
 //! list price: the page answers, lists that model on its not-counted line, and leaves it out of the USD total.
 
 #[allow(dead_code)] // Each check uses part of the shared server module.
@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use charliebot_mock_home::check::{CheckOutcome, check};
-use charliebot_mock_home::usage_ledger::{weeks_to_last_pacific_week, write_shifted_to};
+use charliebot_mock_home::usage_ledger::{weeks_to_last_calendar_week, write_shifted_to};
 use charliebot_mock_home::{DATA_VERSION, DEFAULT_SEED, DataVersion, Language, Shape, generate::generate};
 use support::Server;
 
@@ -48,12 +48,12 @@ fn the_token_usage_page_lists_a_last_week_model_with_no_list_price_as_not_counte
     .expect("the current mock home is generated");
 
   // The server reads its ledger at `usage/ledger.sqlite3`. The generated home's ledger is at its root; this check
-  // writes the same calls, moved into the last Pacific week, where the server reads them.
+  // writes the same calls, moved into the last calendar week, where the server reads them.
   let usage = home.join("usage");
   fs::create_dir_all(&usage).expect("the usage directory is created");
   write_shifted_to(
     &usage.join("ledger.sqlite3"),
-    weeks_to_last_pacific_week().expect("the last Pacific week"),
+    weeks_to_last_calendar_week().expect("the last calendar week"),
     DATA_VERSION,
   )
   .expect("the ledger is written");
@@ -93,7 +93,7 @@ fn the_token_usage_page_answers_a_version_19_serve_home_and_the_check_reads_it_b
   fs::create_dir_all(&usage).expect("the usage directory is created");
   write_shifted_to(
     &usage.join("ledger.sqlite3"),
-    weeks_to_last_pacific_week().expect("the last Pacific week"),
+    weeks_to_last_calendar_week().expect("the last calendar week"),
     DataVersion::V19,
   )
   .expect("the ledger is written");

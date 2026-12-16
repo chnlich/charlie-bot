@@ -134,8 +134,8 @@ fn read_usage(
   if agg_ready.as_deref() != Some("1") {
     bail!("usage ledger aggregates are not ready; capture usage before scanning");
   }
-  let first_utc_day = crate::pacific::Week::utc_day(window.lookback_start);
-  let last_utc_day = crate::pacific::Week::utc_day(window.end);
+  let first_utc_day = crate::calendar::Week::utc_day(window.lookback_start);
+  let last_utc_day = crate::calendar::Week::utc_day(window.end);
   let mut groups_statement = conn.prepare(
     "SELECT DISTINCT source, model, account, kind FROM usage_agg WHERE day >= ?1 AND day <= ?2 ORDER BY kind, source, model, account",
   )?;
@@ -210,7 +210,7 @@ fn read_usage(
         call_id,
         model: model.clone(),
         timestamp,
-        day: crate::pacific::day_of_ts(&stamp)?,
+        day: crate::calendar::day_of_ts(&stamp)?,
         counts: TokenCounts {
           input: fresh,
           cache_read,

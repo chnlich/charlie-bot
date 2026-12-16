@@ -64,13 +64,18 @@ pub struct AppState {
   pub mime_types: MimeTypes,
 }
 
-/// The hot-reloaded `config.yaml` of `home`, loaded with the registry's config schema and checks.
+/// The hot-reloaded `config.yaml` of `home`, loaded with the registry's config schema and checks. Each load installs
+/// its `timezone:` as the instance zone that the calendar reads.
 pub fn config_cache(home: &Path, registry: Arc<RuntimeHooks>) -> Arc<HotReload<CharlieBotConfig>> {
   let home = home.to_path_buf();
   Arc::new(HotReload::new(
     home.join(config::CONFIG_FILENAME),
     CONFIG_RELOAD_FAILED_EVENT,
-    Box::new(move || registry.load_config(&home)),
+    Box::new(move || {
+      let cfg = registry.load_config(&home)?;
+      charliebot_core::instance_zone::install(&cfg.timezone);
+      Ok(cfg)
+    }),
   ))
 }
 

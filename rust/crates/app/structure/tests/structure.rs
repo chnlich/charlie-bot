@@ -1053,11 +1053,6 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_core::home::state_dir` for a path in the home's state directory, and \
            `charliebot_core::home::OPENCODE_XDG_STATE_DIR_NAME` for the OpenCode store's state directory.",
   },
-  OwnerRow {
-    name: "America/Los_Angeles",
-    owner: "infra/core",
-    hint: "Use `charliebot_core::pacific::ZONE`, the house time zone.",
-  },
   OwnerRow { name: "pid_start", owner: "infra/core", hint: "Use `charliebot_core::proc_identity::PID_START_FIELD`." },
   OwnerRow { name: "NaN", owner: "infra/core", hint: "Use `charliebot_core::text_repr::NAN`." },
   OwnerRow { name: "Infinity", owner: "infra/core", hint: "Use `charliebot_core::text_repr::INFINITY`." },

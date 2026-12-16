@@ -13,9 +13,9 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use crate::cache_write_1h_column;
+use crate::calendar::{self, Week};
 use crate::count::Count;
 use crate::list_usd::{self, WindowUsd};
-use crate::pacific::{self, Week};
 use crate::sql;
 
 const LOCK_WAIT_SECONDS: u64 = 30;
@@ -33,7 +33,7 @@ pub struct LedgerAccount {
 }
 
 /// What one render of the usage page reads, every part from one read transaction. It holds the all-time rows and the
-/// native starts, the last Pacific week and the week before it, this week up to the last capture, and the last capture.
+/// native starts, the last calendar week and the week before it, this week up to the last capture, and the last capture.
 pub struct PageSnapshot {
   pub rows: Vec<LedgerRow>,
   pub native_starts: BTreeMap<String, String>,
@@ -496,7 +496,7 @@ impl UsageLedger {
     rows_from_accs(self.all_time_accs(aggregate_serves)?)
   }
 
-  /// Everything one usage page render reads, from one read transaction. `this_week` is the Pacific week the render
+  /// Everything one usage page render reads, from one read transaction. `this_week` is the calendar week the render
   /// falls in; the last week and the week before it are its predecessors. The aggregate's readiness decides the path
   /// of every read in it: the all-time rows and the weeks both take the aggregate when it serves, and the table
   /// otherwise.
@@ -527,7 +527,7 @@ impl UsageLedger {
     let (rows, native_starts) = rows_from_accs(self.all_time_accs(aggregate_serves)?)?;
     // The to-date window ends at the newest captured row the ledger holds, so it reads the rows the ledger holds.
     let last_capture = self.last_captured_row_at(host)?;
-    let as_of = last_capture.map(pacific::instant_of).transpose()?;
+    let as_of = last_capture.map(calendar::instant_of).transpose()?;
     let to_date = this_week.to_date(as_of);
     let usd = list_usd::price_page(&self.conn, &week, &previous, &to_date)?;
     Ok(PageSnapshot {
@@ -632,7 +632,7 @@ impl UsageLedger {
     fold_rows(groups)
   }
 
-  /// The counted rows of one Pacific week: the table's window scan when the aggregate is not serving, else the
+  /// The counted rows of one calendar week: the table's window scan when the aggregate is not serving, else the
   /// aggregate's whole days plus the two boundary slices.
   fn week_accs(&self, aggregate_serves: bool, week: Week) -> anyhow::Result<Accs> {
     let lo = Week::utc_text(week.start);
@@ -803,9 +803,9 @@ fn fold_grouped_row(
   Ok(())
 }
 
-/// The Pacific day of a stored stamp, or nothing for a group that has none.
-fn pacific_day(ts: &str) -> anyhow::Result<String> {
-  if ts.is_empty() { Ok(String::new()) } else { Ok(pacific::day_of_ts(ts)?) }
+/// The calendar day of a stored stamp, or nothing for a group that has none.
+fn zone_day(ts: &str) -> anyhow::Result<String> {
+  if ts.is_empty() { Ok(String::new()) } else { Ok(calendar::day_of_ts(ts)?) }
 }
 
 fn rows_from_accs(accs: Accs) -> anyhow::Result<(Vec<LedgerRow>, BTreeMap<String, String>)> {
@@ -813,7 +813,7 @@ fn rows_from_accs(accs: Accs) -> anyhow::Result<(Vec<LedgerRow>, BTreeMap<String
   let mut rows = Vec::with_capacity(accs.len());
   for ((source, model), acc) in accs {
     if !acc.native_first.is_empty() {
-      let native_day = pacific::day_of_ts(&acc.native_first)?;
+      let native_day = calendar::day_of_ts(&acc.native_first)?;
       starts
         .entry(source.clone())
         .and_modify(|start: &mut String| {
@@ -839,7 +839,7 @@ fn rows_from_accs(accs: Accs) -> anyhow::Result<(Vec<LedgerRow>, BTreeMap<String
     accounts.sort_by(|left, right| {
       right.total.compare(left.total).then_with(|| left.name.cmp(&right.name))
     });
-    let (first, last) = (pacific_day(&acc.first)?, pacific_day(&acc.last)?);
+    let (first, last) = (zone_day(&acc.first)?, zone_day(&acc.last)?);
     rows.push(LedgerRow {
       source,
       model,

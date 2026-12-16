@@ -131,6 +131,7 @@ mod tests {
       models: ["claude-opus-5-5"].into_iter().map(str::to_string).collect(),
       hosts: BTreeSet::new(),
       id_prefixes: ["claude-", "codex-"].into_iter().map(str::to_string).collect(),
+      exempt_home_files: BTreeSet::new(),
     }
   }
 

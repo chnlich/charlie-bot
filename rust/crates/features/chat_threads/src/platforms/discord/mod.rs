@@ -4,7 +4,7 @@
 mod api;
 mod api_base;
 pub mod cli;
-mod config;
+pub(crate) mod config;
 pub mod discord_client;
 mod discord_commands;
 pub mod discord_listener;

@@ -625,7 +625,7 @@ fn load_inputs(registry: &Arc<RuntimeHooks>, repo_root: &RepoRoot) -> Result<Sta
   };
   let cfg = parts.config.get().map_err(|error| error.to_string())?;
   config::require_backends(&cfg).map_err(|error| error.to_string())?;
-  local_work_guard::configure(repo_root.path(), &cfg.server)?;
+  local_work_guard::configure(repo_root.path(), &cfg.server, &cfg.remote_run)?;
   v1_sessions::require_no_v1_sessions(&cfg)?;
   for (_, check) in registry.startup_checks() {
     check(registry, &cfg)?;

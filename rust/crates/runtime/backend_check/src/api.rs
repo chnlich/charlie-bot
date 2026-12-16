@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use charliebot_core::home::memory_entries_dir;
 
-use crate::internals::{self, is_configuration, is_skipped_path, scan_file, test_only_files, walk};
+use crate::internals::{
+  self, is_configuration, is_exempt_home_file, is_skipped_path, scan_file, test_only_files, walk,
+};
 use crate::rules::Class;
 use crate::types::{Hit, Roots};
 use crate::vocabulary::Vocabulary;
@@ -33,7 +35,11 @@ pub fn scan(vocab: &Vocabulary, roots: &Roots, paths: &[PathBuf]) -> anyhow::Res
       files.push(path);
     }
   }
-  files.retain(|file| !is_configuration(roots, file) && !is_skipped_path(file));
+  files.retain(|file| {
+    !is_configuration(roots, file)
+      && !is_skipped_path(file)
+      && !is_exempt_home_file(vocab, roots, file)
+  });
   let test_only = test_only_files(&files)?;
   let mut hits = Vec::new();
   let non_test_files = files.iter().filter(|file| !test_only.contains(*file));
@@ -88,7 +94,32 @@ mod tests {
       models: BTreeSet::new(),
       hosts: BTreeSet::new(),
       id_prefixes: BTreeSet::new(),
+      exempt_home_files: BTreeSet::new(),
     }
+  }
+
+  /// The server configuration names the profile files the check skips whole: a listed file's hit is dropped, and an
+  /// unlisted file with the same text still refuses.
+  #[test]
+  fn a_profile_file_the_configuration_names_is_skipped_whole() {
+    let tree = tempfile::tempdir().expect("a temp home");
+    let home = fs::canonicalize(tree.path()).expect("the home");
+    fs::create_dir_all(home.join("scripts")).expect("the scripts directory");
+    fs::write(home.join("scripts/listed.sh"), "claude -p --model claude-opus-5\n")
+      .expect("a listed file");
+    fs::write(home.join("scripts/unlisted.sh"), "claude -p --model claude-opus-5\n")
+      .expect("an unlisted file");
+    let roots = roots(&home);
+    let paths = [home.join("scripts")];
+
+    let hits = scan(&vocab(), &roots, &paths).expect("the scan");
+    assert!(hits.iter().any(|hit| hit.path.ends_with("listed.sh")), "{hits:?}");
+
+    let mut configured = vocab();
+    configured.exempt_home_files.insert("scripts/listed.sh".to_string());
+    let hits = scan(&configured, &roots, &paths).expect("the scan");
+    assert!(hits.iter().all(|hit| !hit.path.ends_with("listed.sh")), "{hits:?}");
+    assert!(hits.iter().any(|hit| hit.path.ends_with("unlisted.sh")), "{hits:?}");
   }
 
   fn roots(home: &Path) -> Roots {

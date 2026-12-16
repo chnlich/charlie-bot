@@ -57,6 +57,9 @@ serde_json.workspace = true
 
 [dev-dependencies]
 base64.workspace = true
+charliebot-agents = { workspace = true, features = ["test-support"] }
+charliebot-backends = { workspace = true, features = ["test-support"] }
+charliebot-services.workspace = true
 charliebot-shell-harness.workspace = true
 chrono.workspace = true
 nix.workspace = true
@@ -64,4 +67,5 @@ sha1.workspace = true
 serde_yaml.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
+tokio.workspace = true
 uuid.workspace = true

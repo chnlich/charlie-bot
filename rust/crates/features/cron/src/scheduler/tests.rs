@@ -184,7 +184,7 @@ async fn scheduler_tick_runs_handlers_and_updates_the_shared_session_views() {
 
 /// 08:00:30 of a fixed date in the task's default timezone: the minute of a `0 8 * * *` task, once the task is due.
 fn due_clock() -> chrono::DateTime<Utc> {
-  let clock_timezone = crate::config::DEFAULT_TIMEZONE.parse::<chrono_tz::Tz>().unwrap();
+  let clock_timezone = charliebot_core::instance_zone::current().parse::<chrono_tz::Tz>().unwrap();
   chrono::NaiveDate::from_ymd_opt(2026, 1, 5)
     .unwrap()
     .and_hms_opt(8, 0, 30)
@@ -267,7 +267,7 @@ async fn a_restart_between_a_prompt_fire_and_its_slot_write_with_a_finished_turn
     "restart-worker-task",
     &json!({
       "cron": "0 8 * * *", "mode": "worker", "enabled": true,
-      "timezone": crate::config::DEFAULT_TIMEZONE, "session_id": node.id,
+      "timezone": charliebot_core::instance_zone::current(), "session_id": node.id,
     }),
   );
   seed_task_slot(&features, &node.id, "restart-worker-task", json!({LAST_SCHEDULED_RUN: "2026-01-01T03:00:00+00:00"}))
@@ -638,6 +638,7 @@ async fn scheduled_step_run_pins_its_configured_prompt() {
       },
     ]),
     improve_host: None,
+    requires: None,
   };
   let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
   let (leaf, run, prompt) =
@@ -844,6 +845,7 @@ fn worker_task(name: &str, node_id: &str, repo: Option<&Path>) -> ScheduledTaskC
     handler: None,
     steps: None,
     improve_host: None,
+    requires: None,
   }
 }
 
@@ -977,6 +979,7 @@ async fn a_pool_fire_runs_on_the_member_the_pool_selects() {
     handler: None,
     steps: None,
     improve_host: None,
+    requires: None,
   };
 
   let (leaf_id, run) = fire_and_launch(&tasks, task, false).await;
@@ -1013,6 +1016,7 @@ async fn a_cron_child_quota_end_retries_on_the_next_auto_member() {
     handler: None,
     steps: None,
     improve_host: None,
+    requires: None,
   };
   let (leaf, run) = bound_round_leaf(&tasks, &task, "").await;
   assert_eq!(run.backend.as_deref(), Some("member-a"), "the round runs on the member the pool selects");
@@ -1183,6 +1187,7 @@ async fn a_repo_round_with_an_improve_host_prepares_no_worktree_and_names_none()
   let node = keyed_manager(&features, "synthetic-launcher-node").await.unwrap();
   let task = ScheduledTaskConfig {
     improve_host: Some(LAUNCH_HOST.to_string()),
+    requires: None,
     ..worker_task("synthetic-launcher-task", &node.id, Some(&repo))
   };
 

@@ -165,7 +165,18 @@ function renderMarkdown(btn) {
     // Fallback: use code block content (may be truncated)
     raw = btn.closest('.code-block').querySelector('pre').textContent;
   }
-  const rendered = marked.parse(fixNestedFences(raw));
+  // Before the library loads, the window's code blocks defer their highlight the way a prose message's do
+  // (renderProseMarkdown). The flush settles them through the same waiter once the library is in.
+  const highlightPending = !highlightReady();
+  const firstSeq = deferredSeq;
+  deferCodeHighlights = highlightPending;
+  deferredBodyText = raw;
+  let rendered;
+  try {
+    rendered = marked.parse(fixNestedFences(raw));
+  } finally {
+    deferCodeHighlights = false;
+  }
   const titleEl = document.getElementById('text-modal-title');
   const contentEl = document.getElementById('text-modal-content');
   const overlay = document.getElementById('text-modal-overlay');
@@ -173,6 +184,19 @@ function renderMarkdown(btn) {
   contentEl.innerHTML = rendered;
   contentEl.classList.add('prose-msg');
   overlay.style.display = 'flex';
+  if (highlightPending && deferredSeq > firstSeq) {
+    const lastSeq = deferredSeq;
+    const shown = contentEl.innerHTML;
+    requestHighlight(() => {
+      // A late load writes only into the window that still shows this render. A closed window, or one now showing other
+      // content, keeps its markup, and this render's records leave the flush.
+      if (overlay.style.display === 'flex' && contentEl.innerHTML === shown) {
+        scheduleCodeHighlightFlush();
+        return;
+      }
+      for (let seq = firstSeq + 1; seq <= lastSeq; seq++) deferredBlocks.delete(String(seq));
+    });
+  }
 }
 
 function extractMarkdownBlock(rawText) {

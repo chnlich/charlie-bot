@@ -79,6 +79,18 @@ window.SESSIONS_ROOT = '/tmp';
 `;
 }
 
+// The Rendered Markdown window a Render button opens: index.html's #text-modal-overlay, its close control written as a
+// plain button because the template's icon macro does not render here.
+const TEXT_MODAL = '<div id="text-modal-overlay" class="diff-modal-overlay" style="display:none"'
+  + ' onclick="closeTextModal()">'
+  + '<div class="diff-modal" style="max-width:700px" onclick="event.stopPropagation()">'
+  + '<div class="diff-modal-header">'
+  + '<span id="text-modal-title" class="text-sm font-semibold text-slate-200">Rendered Markdown</span>'
+  + '<button type="button" onclick="closeTextModal()">Close</button></div>'
+  + '<div class="diff-modal-body p-4">'
+  + '<div id="text-modal-content" class="text-sm text-slate-300 whitespace-pre-wrap break-words"></div>'
+  + '</div></div></div>';
+
 // The page's document: the header and chat column of index.html, the constants, and the page's scripts in order.
 function chatPageHtml(store) {
   const styles = fs.readFileSync(path.join(WEB_DIR, 'static', 'css', 'styles.css'), 'utf8');
@@ -103,9 +115,10 @@ ${header}
 ${column}
 </main>
 </div>
+${TEXT_MODAL}
 <script>${constantsScript(store)}</script>
 <script>${iconTableScript()}</script>
-<script src="/static/vendor/marked-15.0.12-highlight-11.9.0.min.js"></script>
+<script src="/static/vendor/marked-15.0.12.min.js"></script>
 ${scripts}
 </body></html>`;
 }

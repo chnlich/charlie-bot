@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # The acceptance runs of the opening check (plan 1 v5 §4.2 and its two additions). Each model run executes on the
-# build host (the first of `remote_run.hosts` whose Claude login holds a token) through dev/remote-run/run.sh, in a
-# scratch home there: a copy of this host's config with `ui.user_name` set for the acceptance only, the gateway
-# credential that the probe backends read, the pages, and the chat logs of the sessions that the pages link to. The
-# config and credentials of this host are not changed.
+# build host (REMOTE_RUN_BUILD_HOST when set, else the first of `remote_run.hosts` that answers) through
+# dev/remote-run/run.sh, in a scratch home there: a copy of this host's config with `ui.user_name` set for the
+# acceptance only, the gateway credential that the probe backends read, the pages, and the chat logs of the sessions
+# that the pages link to. The config and credentials of this host are not changed.
 #
 #   run.sh pin                fetch each page's pinned copy from the build host, checked against inputs.json (once)
 #   run.sh stage              copy the config copy, the pages and the linked chat logs to the build host
-#   run.sh preflight          the pinned pages' sha256, the build host's claude binary and accounts, the staged files
+#   run.sh preflight          the pinned pages' sha256, the build host's claude binary, the staged files
 #                             (run after stage: it checks what stage copied, and unstage removes the credential copy)
 #   run.sh build              build the probe example on the build host (opening_probe); starts a new result set
 #   run.sh mutants            build the explained copy and the two gap pages, and copy them to the build host
@@ -44,14 +44,41 @@ OUT=${OPENING_COLDREAD_OUT:-$LOCAL/out}
 # The pinned copy of each page: the bytes whose sha256 inputs.json names. A session may rewrite its artifact after the
 # pin; the runs measure this copy, not the live artifact.
 PINNED="$LOCAL/pinned"
-# The model runs need a build host whose Claude login holds a token: dev/remote-run/model-host.sh takes the first listed
-# host that has one, and stops with each host it tried when none has. The staging calls (ssh, scp, rsync) and
-# dev/remote-run/run.sh must reach that same host, so REMOTE_RUN_BUILD_HOST pins run.sh to it, and
-# ENABLE_BUILD_HOST_FAILOVER=0 keeps run.sh from moving a run to another listed host. Only the subcommands that reach a
-# build host pick it, so unstage cleans up even when no host has a login.
+# The build host of a run: REMOTE_RUN_BUILD_HOST when it is set (a name that remote_run.hosts lists), else the first
+# listed host that answers a connectivity check. The probe reads the gateway key that stage copies, so no Claude login
+# is asked for. The staging calls (ssh, scp, rsync) and dev/remote-run/run.sh must reach that same host, so
+# REMOTE_RUN_BUILD_HOST pins run.sh to it, and ENABLE_BUILD_HOST_FAILOVER=0 keeps run.sh from moving a run to another
+# listed host. Only the subcommands that reach a build host pick it, so unstage cleans up whatever host is listed.
 export ENABLE_BUILD_HOST_FAILOVER=0
-pick_model_host() {
-  HOST=$("$REPO/dev/remote-run/model-host.sh") || exit 1
+# The time limit of one host's check, in seconds: the runner's own limit, so both wait the same time for a host.
+CONNECT_TIMEOUT=${REMOTE_RUN_CONNECT_TIMEOUT:-60}
+pick_build_host() {
+  local listed host status
+  local tried=()
+  listed=$(charliebot config get remote_run.hosts) \
+    || { echo "run.sh: cannot read remote_run.hosts from config.yaml" >&2; exit 2; }
+  if [ -n "${REMOTE_RUN_BUILD_HOST:-}" ]; then
+    grep -qxF -- "$REMOTE_RUN_BUILD_HOST" <<<"$listed" \
+      || { echo "run.sh: REMOTE_RUN_BUILD_HOST names $REMOTE_RUN_BUILD_HOST, which remote_run.hosts does not list" >&2
+           exit 2; }
+    HOST=$REMOTE_RUN_BUILD_HOST
+  else
+    HOST=
+    while IFS= read -r host; do
+      status=0
+      timeout -k 5 "$CONNECT_TIMEOUT" "$REPO/dev/remote-run/ssh-guard.pl" --server-alive 3 "$host" true </dev/null \
+        || status=$?
+      if [ "$status" = 0 ]; then
+        HOST=$host
+        break
+      fi
+      case $status in
+        86) tried+=("$host (Tailscale login link)") ;;
+        *) tried+=("$host (no answer, status $status)") ;;
+      esac
+    done <<<"$listed"
+    [ -n "$HOST" ] || { echo "run.sh: no build host in remote_run.hosts answers. Tried: ${tried[*]}" >&2; exit 1; }
+  fi
   export REMOTE_RUN_BUILD_HOST=$HOST
 }
 REMOTE_SCRATCH=scripts/20261209_opening_coldread
@@ -150,13 +177,19 @@ preflight() {
   done < <(jq -r '.pages[] | [.label, .session, .file, .sha256] | @tsv' "$INPUTS")
   [ "$(grep -c '^ui:$' "$CH/config.yaml")" = 1 ] \
     || { echo "preflight: the host config has no single ui: section" >&2; exit 1; }
-  ssh "$HOST" 'test -x ~/.local/bin/claude && test -d ~/.claude' \
-    || { echo "preflight: $HOST lacks the claude binary or the accounts" >&2; exit 1; }
+  ssh "$HOST" 'test -x ~/.local/bin/claude' \
+    || { echo "preflight: $HOST lacks the claude binary" >&2; exit 1; }
   ssh "$HOST" "grep -q '^  user_name: $READER\$' '$REMOTE_SCRATCH/home/config.yaml'" \
     || { echo "preflight: the scratch config lacks ui.user_name: $READER (run stage)" >&2; exit 1; }
   ssh "$HOST" "grep -q '^aigw_charliebot_agents:' '$REMOTE_SCRATCH/home/credentials.yaml'" \
     || { echo "preflight: the scratch home lacks the gateway credential (run stage)" >&2; exit 1; }
   echo "preflight ok on $HOST"
+}
+
+# Removes the gateway credential copy from the picked host. stage traps it on exit until stage completes, so a stage that
+# fails after the copy leaves no copy behind; a completed stage keeps the copy for the steps that read it.
+drop_key_copy() {
+  ssh -n "$HOST" "rm -f '$REMOTE_SCRATCH/home/credentials.yaml'"
 }
 
 stage() {
@@ -173,7 +206,8 @@ stage() {
     | awk '/^ui:/ {ui = 1; print; next} /^[^ #]/ {ui = 0} ui && /^  user_name:/ {next} 1' \
     | sed "/^ui:\$/a\\  user_name: $READER" | ssh "$HOST" "cat > '$REMOTE_SCRATCH/home/config.yaml'"
   # The scratch home gets only the gateway key that the light probe backends read (the backends' `credential` rows).
-  # Removing it is `run.sh unstage`, which `accept all` runs on every exit.
+  # Removing it is `run.sh unstage`, which `accept all` runs on every exit; a failed stage removes it here.
+  trap drop_key_copy EXIT
   awk '/^aigw_charliebot_agents:/ {keep = 1; print; next} keep && /^[^ #]/ {keep = 0} keep' "$CH/credentials.yaml" \
     | ssh "$HOST" "cat > '$REMOTE_SCRATCH/home/credentials.yaml' && chmod 600 '$REMOTE_SCRATCH/home/credentials.yaml'"
   # Each page keeps its own file name under its label's directory: the check picks the opening by that name (a debug_ or
@@ -201,6 +235,7 @@ stage() {
     rsync -a -e ssh --include='chat_events*.jsonl' --include='archives/' --include='archives/chat_events*.jsonl' \
       --exclude='*' "$SESS/$id/data/" "$HOST:$REMOTE_SCRATCH/home/sessions/$id/data/"
   done
+  trap - EXIT
   echo "staged $(echo "$ids" | wc -w) sessions on $HOST"
 }
 
@@ -562,15 +597,15 @@ summary() {
 }
 
 case "${1:-}" in
-  pin) pick_model_host; pin ;;
-  preflight) pick_model_host; preflight ;;
-  stage) pick_model_host; stage ;;
-  build) pick_model_host; build ;;
-  mutants) pick_model_host; mutants ;;
-  code) pick_model_host; codes ;;
-  hits) pick_model_host; hits ;;
-  judge) pick_model_host; shift; judge_alone "$@" ;;
-  accept) pick_model_host; shift; accept "$@" ;;
+  pin) pick_build_host; pin ;;
+  preflight) pick_build_host; preflight ;;
+  stage) pick_build_host; stage ;;
+  build) pick_build_host; build ;;
+  mutants) pick_build_host; mutants ;;
+  code) pick_build_host; codes ;;
+  hits) pick_build_host; hits ;;
+  judge) pick_build_host; shift; judge_alone "$@" ;;
+  accept) pick_build_host; shift; accept "$@" ;;
   summary) summary ;;
   unstage) unstage ;;
   *) sed -n '2,20p' "$0" >&2; exit 2 ;;

@@ -62,6 +62,18 @@ host that has no remote base yet is measured at its nearest existing directory. 
 | Any other host | Short | the cleaning host | the cleaning host cleans to the floor, and the run goes there |
 | Every host | Short, not answering, or waiting for a login | none left | the run stops: 86 when a host waits for a login, otherwise 87 |
 
+`run.sh --pick-host [PATH]` prints one host by the same room rule, for a caller that must pin every later step to one host
+(the gate `dev/opening-coldread/run.sh` does). It tries the listed hosts in their listed order, not the order of
+`tree-last-use`: the first host that answers, has the executable file PATH when one is given, and has the floor free after
+its cleaning is printed. A host without the file is skipped with the file named, and a short host is skipped with its free
+space and the floor. PATH is a path the host's shell expands, such as `~/.local/bin/claude`. When no host qualifies, it
+stops with exit 86 or 87 and names each host with its reason. With `REMOTE_RUN_BUILD_HOST` set it prints that host without a
+check. It runs no command, no sweep and no sync; a short first listed host is cleaned as for a run that needs room:
+
+```sh
+dev/remote-run/run.sh --pick-host ~/.local/bin/claude
+```
+
 The run names its host and that host's free space on stderr, for example `remote-run: using build host <alias> (free <N>
 GiB, floor <F> GiB)`. A tried host that was short is named with its reason, for example `remote-run: skipped build host
 <alias>: free <X> GiB < floor <Y> GiB, no build directory left to remove (<n> in use, <m> used in the last 10 minutes)`
@@ -135,7 +147,7 @@ that belongs to one machine. The runner reads the CharlieBot `config.yaml` on ea
 |---|---|---|
 | `remote_run.hosts` | the CharlieBot `config.yaml`; no default | The ssh aliases of the build hosts, as `~/.ssh/config` names them, in the order a run tries them. `charliebot config get remote_run.hosts` prints one per line. Until the list names a host, the runner stops with exit 2 and names the key. |
 | `ENABLE_BUILD_HOST_FAILOVER` | the environment; default `1` | `1` or `true` lets a run move on to the next listed host when one does not answer or is below the free-space floor. `0` or `false` keeps every run on the first listed host, which the perf benches need (see "Benches"). Any other value stops every run with exit 2. |
-| `REMOTE_RUN_BUILD_HOST` | the environment; default unset | A listed host that the run's first step uses in place of the first listed host: the host that a run without failover uses, and the one that removes build directories. A name that `remote_run.hosts` does not list stops every run with exit 2. `dev/opening-coldread/run.sh` picks the host of its runs the same way (this name, else the first listed host that answers) and exports this name for them. |
+| `REMOTE_RUN_BUILD_HOST` | the environment; default unset | A listed host that the run's first step uses in place of the first listed host: the host that a run without failover uses, and the one that removes build directories. A name that `remote_run.hosts` does not list stops every run with exit 2. `dev/opening-coldread/run.sh` takes the host of its runs from `run.sh --pick-host ~/.local/bin/claude`, which prints this name when it is set, and otherwise the first listed host that answers, has that claude file and has the floor free (see "Build hosts"); the gate then exports this name for its later steps. |
 | `remote_run.remote_base` | the CharlieBot `config.yaml`; default `scripts/remote-run` | The runner's state directory on each build host, relative to its `$HOME`. A host with runner state installed elsewhere sets this. |
 | `remote_run.min_free_gib` | the CharlieBot `config.yaml`; default `100` (the repository default) | The GiB of free space the filesystem holding `remote_run.remote_base` needs on a build host before a command that needs room runs there. The cleaning host (the first listed) removes build directories to reach it (see "Cleaning"). `0` turns the room steps off (see "Build hosts"). Read with `charliebot config get remote_run.min_free_gib`. |
 | `REMOTE_RUN_CONNECT_TIMEOUT` | the environment; default `60` | The connectivity check's time limit in seconds, for tests. |
@@ -167,8 +179,8 @@ dev/remote-run/run.sh --sweep
 ```
 
 Print the usage without touching anything with `dev/remote-run/run.sh --help` (or `-h`). The usage prints before the
-config read, the sync, the sweep and any ssh call. Any other leading `-` argument, and `--dry-run` or `--sweep` with
-more arguments, exits 2 with the usage on stderr, also before those steps.
+config read, the sync, the sweep and any ssh call. Any other leading `-` argument, and `--dry-run`, `--sweep` or
+`--pick-host` with more than one PATH argument, exits 2 with the usage on stderr, also before those steps.
 
 A tree name is the sync root's basename, a dash, and the first 12 hex digits of the SHA-256 of the owner record
 (`host=<caller hostname>` and `root=<local absolute path>`). Two directories with one basename therefore get two trees.
@@ -301,8 +313,9 @@ carry the owning process id and start time, and a later run reclaims the ones no
 
 The perf benches hold the bench lock of the first listed host, so their runs must not move to another host.
 `dev/poor-network/run.sh` and `dev/remote-wake/run.sh` run with `ENABLE_BUILD_HOST_FAILOVER=0`, and their module checks
-refuse a run without it. `dev/opening-coldread/run.sh` runs with it too, because its ssh, scp and rsync staging must reach
-the host that runs the command. The improve rounds run their checks on the improve host itself, without the runner, so this
+refuse a run without it. `dev/opening-coldread/run.sh` picks its host with `--pick-host` under failover, then exports
+`ENABLE_BUILD_HOST_FAILOVER=0` with that host, because its ssh, scp and rsync staging must reach the host that runs the
+command. The improve rounds run their checks on the improve host itself, without the runner, so this
 list does not reach them (`dev/improve/landing.md`, Step 4).
 
 ## The hourly sweep

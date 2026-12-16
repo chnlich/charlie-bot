@@ -1,10 +1,12 @@
-//! The opening check's acceptance script, `dev/opening-coldread/run.sh`: the build host of a run, the gateway key that
-//! stage copies to it, and preflight's stop when the key is missing. Each test runs the real script in a scratch git
-//! repository that holds the runner's ssh-guard and a one-page inputs file, whose checksum the test writes. The ssh, scp
-//! and charliebot calls are stand-ins: each stand-in host has a home directory of its own, and the ssh stand-in runs
-//! each remote command in that home.
+//! The opening check's acceptance script, `dev/opening-coldread/run.sh`: the build host of a run,
+//! the gateway key that stage copies to it, and preflight's stop when the key is missing. Each test
+//! runs the real script in a scratch git repository that holds the real runner (`dev/remote-run/`,
+//! so the pick is the runner's own rule) and a one-page inputs file, whose checksum the test writes.
+//! The ssh, scp, rsync, df, hostname and charliebot calls are stand-ins: each stand-in host has a
+//! home directory of its own, and the ssh stand-in runs each remote command in that home.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -25,7 +27,8 @@ const CREDENTIALS: &str = "aigw:\n  api_key: fake-aigw-key\naigw_charliebot_agen
   feishu:\n  app_secret: fake-feishu-secret\n";
 
 /// The stand-in ssh. It logs each call, fails for the hosts that FAKE_UNANSWERED_HOSTS names, and runs the remote command
-/// under the host's home, so `~` and the relative scratch paths resolve there.
+/// under the host's home, so `~` and the relative scratch paths resolve there. The make-room request reads the free
+/// space that the test set for the host (FAKE_FREE_ROOT).
 const FAKE_SSH: &str = r##"
 printf '%s\n' "$*" >>"${FAKE_SSH_LOG:?}"
 host="${*: -2:1}"
@@ -36,7 +39,12 @@ case " ${FAKE_UNANSWERED_HOSTS:-} " in
     exit 255
     ;;
 esac
-cd "${FAKE_HOMES:?}/$host" && HOME="$FAKE_HOMES/$host" eval "$last"
+cd "${FAKE_HOMES:?}/$host" || exit 1
+if [[ "$last" == *--make-room* ]]; then
+  FAKE_DF_KIB=$(cat -- "${FAKE_FREE_ROOT:?}/$host") HOME="$FAKE_HOMES/$host" eval "$last"
+  exit $?
+fi
+HOME="$FAKE_HOMES/$host" eval "$last"
 "##;
 
 /// The stand-in scp: the source is the second-to-last argument and the destination `host:path` the last, which lands
@@ -49,11 +57,36 @@ path="${dest#*:}"
 cp "${*: -2:1}" "${FAKE_HOMES:?}/$host/$path"
 "##;
 
-/// The stand-in charliebot: `config get remote_run.hosts` prints the listed hosts, one per line.
-const FAKE_CHARLIEBOT: &str = r##"
-[ "$*" = "config get remote_run.hosts" ] || { echo "fake charliebot: unexpected arguments: $*" >&2; exit 3; }
-for host in ${FAKE_LISTED_HOSTS:?}; do printf '%s\n' "$host"; done
+/// The stand-in rsync: the runner syncs remote-exec.pl and its make-room module to a build host's state base, whose
+/// destination is `host:~/path`. The copy lands under that host's home.
+const FAKE_RSYNC: &str = r##"
+dest="${*: -1}"
+host="${dest%%:*}"
+path="${dest#*:}"
+path="${path#"~/"}"
+mkdir -p "$(dirname "${FAKE_HOMES:?}/$host/$path")"
+cp "${*: -2:1}" "$FAKE_HOMES/$host/$path"
 "##;
+
+/// The stand-in df: the make-room request reads the free space of the host in KiB, which FAKE_DF_KIB sets.
+const FAKE_DF: &str = r##"
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\nfake 1 1 %s 1%% /\n' "${FAKE_DF_KIB:?}"
+"##;
+
+/// The stand-in charliebot: the runner's config keys. The listed hosts come one per line, the floor is the gate's floor
+/// of 120 GiB, and the remote base is the one the stand-in homes hold.
+const FAKE_CHARLIEBOT: &str = r##"
+case "$*" in
+  "config get remote_run.hosts") for host in ${FAKE_LISTED_HOSTS:?}; do printf '%s\n' "$host"; done ;;
+  "config get remote_run.min_free_gib") echo 120 ;;
+  "config get remote_run.remote_base") echo scripts/remote-run ;;
+  *) echo "fake charliebot: unexpected arguments: $*" >&2; exit 3 ;;
+esac
+"##;
+
+/// One GiB in KiB, the unit of the df stand-in, and the free space of a roomy build host: 1 TiB, above the floor.
+const GIB_KIB: u64 = 1024 * 1024;
+const ROOMY_GIB: u64 = 1024;
 
 struct Fixture {
   sandbox: Sandbox,
@@ -80,12 +113,23 @@ fn git_init(dir: &Path) {
   assert!(status.success(), "git init exited with {status}");
 }
 
-/// A scratch repository with the script and ssh-guard, the scratch CharlieBot home, a local home with the pinned page,
-/// and a home for each of the two stand-in build hosts.
+/// Sets the free space, in GiB, of `host`'s root that the stand-in df reports to its make-room request.
+fn set_free_gib(sandbox: &Sandbox, host: &str, gib: u64) {
+  let dir = sandbox.root().join("free");
+  fs::create_dir_all(&dir).expect("the free-space directory");
+  fs::write(dir.join(host), format!("{}\n", gib * GIB_KIB)).expect("the free space");
+}
+
+/// A scratch repository with the script and the runner, the scratch CharlieBot home, a local home with the pinned page,
+/// and a home for each of the two stand-in build hosts. Each home holds the runner's state base, and both hosts have
+/// roomy free space until a test sets less.
 fn fixture() -> Fixture {
   let sandbox = Sandbox::new();
   sandbox.stub("ssh", FAKE_SSH);
   sandbox.stub("scp", FAKE_SCP);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  sandbox.stub("df", FAKE_DF);
+  sandbox.stub("hostname", "printf 'host-a\\n'\n");
   sandbox.stub("charliebot", FAKE_CHARLIEBOT);
   let repo = sandbox.dir("repo");
   git_init(&repo);
@@ -95,10 +139,10 @@ fn fixture() -> Fixture {
     &harness::repo_root().join("dev/opening-coldread/run.sh"),
     &opening.join("run.sh"),
   );
-  harness::copy_file(
-    &harness::repo_root().join("dev/remote-run/ssh-guard.pl"),
-    &remote.join("ssh-guard.pl"),
-  );
+  for entry in fs::read_dir(harness::repo_root().join("dev/remote-run")).expect("read the runner") {
+    let path = entry.expect("a runner entry").path();
+    harness::copy_file(&path, &remote.join(path.file_name().expect("a runner file name")));
+  }
   fs::write(opening.join("inputs.json"), inputs_json()).expect("write the scratch inputs");
   let charliebot_home = sandbox.dir("charliebot-home");
   fs::write(charliebot_home.join("config.yaml"), "ui:\n  theme: light\n")
@@ -112,8 +156,15 @@ fn fixture() -> Fixture {
   let pinned = sandbox.dir("local-home/scripts/20261209_opening_coldread/pinned/understanding");
   fs::write(pinned.join("understanding.html"), PAGE).expect("write the pinned page");
   let homes = sandbox.dir("homes");
-  sandbox.dir("homes/build-a");
-  sandbox.dir("homes/build-b");
+  for host in ["build-a", "build-b"] {
+    let base = sandbox.dir(&format!("homes/{host}/scripts/remote-run"));
+    for dir in ["trees", "tree-owners", "tree-last-use"] {
+      fs::create_dir_all(base.join(dir)).expect("create the build host's state");
+    }
+    fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).expect("the private state base");
+    install_claude(&homes.join(host));
+    set_free_gib(&sandbox, host, ROOMY_GIB);
+  }
   Fixture { sandbox, repo, charliebot_home, local_home, homes }
 }
 
@@ -128,6 +179,7 @@ fn run_env(fx: &Fixture, listed: &str, unanswered: &str) -> Env {
   env.insert("FAKE_HOMES".to_string(), fx.homes.display().to_string());
   env.insert("FAKE_LISTED_HOSTS".to_string(), listed.to_string());
   env.insert("FAKE_UNANSWERED_HOSTS".to_string(), unanswered.to_string());
+  env.insert("FAKE_FREE_ROOT".to_string(), fx.sandbox.root().join("free").display().to_string());
   env
 }
 
@@ -166,12 +218,16 @@ fn touched_claude_login(fx: &Fixture) -> bool {
   log.contains(".claude") || log.contains(".credentials.json")
 }
 
-/// A build host that has the claude binary and a scratch home with the reader's config, as stage leaves it. The
-/// gateway key is written only when `with_key` is set.
-fn prepare_build_host(fx: &Fixture, host: &str, with_key: bool) {
-  let bin = home_of(fx, host).join(".local/bin");
+/// Installs the claude binary in a build host's home, the file its shell finds as `~/.local/bin/claude`.
+fn install_claude(home: &Path) {
+  let bin = home.join(".local/bin");
   fs::create_dir_all(&bin).expect("the host's bin directory");
   harness::write_executable(&bin.join("claude"), "#!/usr/bin/env bash\nexit 0\n");
+}
+
+/// A build host with a scratch home holding the reader's config, as stage leaves it. The gateway key is written only
+/// when `with_key` is set.
+fn prepare_build_host(fx: &Fixture, host: &str, with_key: bool) {
   let scratch = scratch_of(fx, host);
   fs::create_dir_all(&scratch).expect("the host's scratch home");
   fs::write(scratch.join("config.yaml"), format!("ui:\n  user_name: {READER}\n"))
@@ -198,7 +254,11 @@ fn files_under(dir: &Path) -> Vec<PathBuf> {
   found
 }
 
+// A pick that runs a make-room request on each host it checks costs a process start per host, so a test with one takes
+// over 0.1 s alone. Such tests are integration tests, which dev/integration-paths.toml selects for dev/opening-coldread
+// changes.
 #[test]
+#[ignore = "integration"]
 fn a_build_host_without_a_claude_login_is_picked_when_it_answers() {
   // build-a, the first listed host, has no Claude login and is picked; build-b has one and is not needed.
   let fx = fixture();
@@ -215,6 +275,7 @@ fn a_build_host_without_a_claude_login_is_picked_when_it_answers() {
 }
 
 #[test]
+#[ignore = "integration"]
 fn the_first_listed_host_that_does_not_answer_is_skipped_for_the_next() {
   let fx = fixture();
   let run = run_script(&fx, &run_env(&fx, "build-a build-b", "build-a"), "stage");
@@ -260,11 +321,75 @@ fn a_pin_that_the_list_does_not_name_stops_before_any_ssh_call() {
 fn a_run_names_each_listed_host_when_none_answers() {
   let fx = fixture();
   let run = run_script(&fx, &run_env(&fx, "build-a build-b", "build-a build-b"), "stage");
-  assert_eq!(run.code, 1, "{}", run.describe());
-  assert!(run.stderr.contains("no build host in remote_run.hosts answers"), "{}", run.describe());
-  assert!(run.stderr.contains("build-a (no answer"), "{}", run.describe());
-  assert!(run.stderr.contains("build-b (no answer"), "{}", run.describe());
+  assert_eq!(run.code, 87, "{}", run.describe());
+  assert!(run.stderr.contains("no listed build host answered"), "{}", run.describe());
+  assert!(run.stderr.contains("build-a:"), "{}", run.describe());
+  assert!(run.stderr.contains("build-b:"), "{}", run.describe());
   assert!(!run.stdout.contains("staged"), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_short_first_host_hands_the_stage_to_the_next_listed_host() {
+  // build-a has 113 GiB, under the floor of 120 GiB: the pick skips it and stages on build-b, which has room.
+  let fx = fixture();
+  set_free_gib(&fx.sandbox, "build-a", 113);
+  let run = run_script(&fx, &run_env(&fx, "build-a build-b", ""), "stage");
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stdout.contains("on build-b"), "stage did not run on build-b: {}", run.describe());
+  assert!(
+    run.stderr.contains("skipped build host build-a: free 113 GiB < floor 120 GiB"),
+    "{}",
+    run.describe()
+  );
+  assert!(scratch_of(&fx, "build-b").join("credentials.yaml").is_file(), "{}", run.describe());
+  assert!(!scratch_of(&fx, "build-a").exists(), "stage reached build-a: {}", run.describe());
+  let log = ssh_log(&fx);
+  let allowed = |line: &str| {
+    line.ends_with(" true") || line.contains("test -x") || line.contains("--make-room")
+  };
+  assert!(
+    log.lines().filter(|line| line.contains("build-a")).all(allowed),
+    "build-a took a command other than its checks and its room request: {log}"
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_build_host_without_the_claude_binary_is_skipped_for_the_next_listed_host() {
+  // build-a has room but no claude binary: the pick skips it before any room is made there, and stages on build-b.
+  let fx = fixture();
+  fs::remove_file(home_of(&fx, "build-a").join(".local/bin/claude"))
+    .expect("remove build-a's claude binary");
+  let run = run_script(&fx, &run_env(&fx, "build-a build-b", ""), "stage");
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stdout.contains("on build-b"), "stage did not run on build-b: {}", run.describe());
+  assert!(
+    run.stderr.contains("skipped build host build-a: no executable ~/.local/bin/claude"),
+    "{}",
+    run.describe()
+  );
+  assert!(!scratch_of(&fx, "build-a").exists(), "stage reached build-a: {}", run.describe());
+  let log = ssh_log(&fx);
+  assert!(
+    !log.lines().any(|line| line.contains("build-a") && line.contains("--make-room")),
+    "build-a was cleaned for a run it cannot take: {log}"
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_run_names_each_listed_host_with_its_free_space_when_none_can_take_the_build() {
+  let fx = fixture();
+  set_free_gib(&fx.sandbox, "build-a", 113);
+  set_free_gib(&fx.sandbox, "build-b", 50);
+  let run = run_script(&fx, &run_env(&fx, "build-a build-b", ""), "stage");
+  assert_eq!(run.code, 87, "{}", run.describe());
+  assert!(run.stderr.contains("no listed build host can take this build"), "{}", run.describe());
+  assert!(run.stderr.contains("build-a: free 113 GiB < floor 120 GiB"), "{}", run.describe());
+  assert!(run.stderr.contains("build-b: free 50 GiB < floor 120 GiB"), "{}", run.describe());
+  assert!(!run.stdout.contains("staged"), "{}", run.describe());
+  assert!(!scratch_of(&fx, "build-b").exists(), "stage reached build-b: {}", run.describe());
 }
 
 #[test]

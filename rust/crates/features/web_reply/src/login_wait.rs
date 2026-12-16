@@ -81,7 +81,7 @@ pub(crate) fn sudo_target_id(link: Option<&str>) -> Option<String> {
 }
 
 /// Whether a link names a row of the Status panel: a login row or a sudo request. The sidebar counts neither.
-fn is_panel_row(link: Option<&str>) -> bool {
+pub(crate) fn is_panel_row(link: Option<&str>) -> bool {
   login_target_name(link).is_some() || sudo_target_id(link).is_some()
 }
 

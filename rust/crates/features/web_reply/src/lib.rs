@@ -6,9 +6,14 @@
 mod api;
 mod ask_rounds;
 pub mod audit;
+mod basis;
+mod basis_events;
+mod basis_reply;
+mod basis_reply_cli;
 pub mod cli;
 mod cli_requests;
 mod cold_read_record;
+mod config;
 mod decision_link;
 mod draft_rounds;
 mod entry;

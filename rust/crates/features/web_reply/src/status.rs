@@ -28,6 +28,7 @@ use serde_json::{Map, Value, json};
 
 use crate::ask_rounds::{self, AskLog};
 use crate::audit;
+use crate::basis;
 use crate::cold_read_record;
 use crate::decision_link;
 use crate::login_wait;
@@ -736,6 +737,8 @@ pub async fn set_status(features: &FeatureContext, session_id: &str, text: &str)
   reply::refuse_dead_links(scanned_texts(&patch), &scan_context)?;
   decision_link::refuse_non_decision_links(features, patch.waiting.as_deref().unwrap_or_default())?;
   require_waiting_context(patch.waiting.as_deref().unwrap_or_default())?;
+  basis::refuse_missing_basis(features.store.config(), stored.as_ref(), patch.waiting.as_deref().unwrap_or_default())
+    .await?;
   let base = stored.clone().unwrap_or(WebStatus {
     goal: None,
     now: None,
@@ -997,7 +1000,8 @@ pub async fn read_status(features: &FeatureContext, session_id: &str) -> Result<
     if descendant.status.waiting.is_empty() {
       continue;
     }
-    let payload = status_payload_with_clicked(&descendant.status, &descendant.clicked);
+    let mut payload = status_payload_with_clicked(&descendant.status, &descendant.clicked);
+    basis::mark_recheck(features.store.config(), &mut payload, &descendant.status.waiting);
     let mut row = json!({
       "session_id": descendant.session_id,
       "name": descendant.metadata.name,
@@ -1034,8 +1038,18 @@ pub async fn read_status(features: &FeatureContext, session_id: &str) -> Result<
   }
   children.sort_by_key(|(updated_at, _)| std::cmp::Reverse(*updated_at));
   let mut own_status = stored.as_ref().map(|status| status_payload_with_clicked(status, &own_clicked));
+  if let (Some(payload), Some(status)) = (own_status.as_mut(), stored.as_ref()) {
+    basis::mark_recheck(features.store.config(), payload, &status.waiting);
+  }
   let mut descendants: Vec<Value> = rows.into_iter().map(|(_, row)| row).collect();
-  let mut derived_waiting: Vec<Value> = derived.iter().map(derived_payload).collect();
+  let mut derived_waiting: Vec<Value> = derived
+    .iter()
+    .map(|item| {
+      let mut payload = derived_payload(item);
+      basis::mark_recheck_item(features.store.config(), &mut payload, item.context.as_deref(), item.since);
+      payload
+    })
+    .collect();
   let login_waiting =
     login_wait::merge(features, own_status.as_mut(), session_id, &meta.name, &mut descendants, &mut derived_waiting)?;
   Ok(json!({

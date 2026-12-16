@@ -258,6 +258,13 @@ code_server:
   bin:
   config: configs/code-server.yaml
 
+# Web reply: opt-in text-basis checks. Each switch is off until set; an omitted section changes nothing.
+# web_reply:
+#   basis_checks:
+#     require_waiting_basis: false   # Waiting on you context must cite a resolvable basis; marks stale rule files on read
+#     reply_basis_phrases: []        # reply phrases that need a basis reference in the same reply
+#     reply_marker_rules: []         # each: {triggers: [...], required_prefix: "<prefix>"}
+
 # Time zone of the usage page, the schedules and the chat thread dates: an IANA name, or `local` for the host's zone.
 # timezone: local
 

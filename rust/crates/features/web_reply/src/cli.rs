@@ -33,6 +33,7 @@ use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
 
 use crate::ask_rounds;
+use crate::basis_reply_cli;
 use crate::cli_requests::{ColdReadCheck, SessionOnly, SessionText};
 use crate::cold_read_record;
 use crate::now_claim;
@@ -140,6 +141,7 @@ pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
 fn reply(args: &ReplyArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
   let session_id = resolve::resolve_from_env(args.session.as_deref())?;
   let text = files::read_reply_text(&args.file)?;
+  basis_reply_cli::check(&text)?;
   let mut read = |unread: &Value| reply_probe::read_reply(lazy_host, &text, unread);
   match reply_verb::run(&reply_verb::HttpCalls, &mut read, &session_id, &text, args.keep_language.as_deref())? {
     Outcome::Held(findings) => {
@@ -582,7 +584,7 @@ fn should_cold_read_now(now: &str, result: &Value) -> Result<bool, CliExit> {
 /// The GET result as plain text, the session's Goal, Remaining, Now and Waiting on you, then the derived items the
 /// server holds for the session in their own block, then one block per child with waiting items, then the Now of each
 /// open child.
-fn render_status(result: &Value) -> Result<String, CliExit> {
+pub(crate) fn render_status(result: &Value) -> Result<String, CliExit> {
   let mut lines: Vec<String> = Vec::new();
   let status = field(result, event_types::WEB_STATUS)?;
   if status.is_null() {
@@ -664,6 +666,14 @@ fn item_lines(item: &Value) -> Result<Vec<String>, CliExit> {
   Ok(lines)
 }
 
+/// The recheck line of an item whose cited rule files changed after its `since`, naming each file. Absent when the
+/// status read marks none.
+fn recheck_line(item: &Value) -> Option<String> {
+  let files = item.get("stale_rule_files")?.as_array()?;
+  let names: Vec<String> = files.iter().map(text_repr::value_str).collect();
+  Some(format!("  recheck: rule files changed after this item's since: {}", names.join(", ")))
+}
+
 /// The item's kind, indented below it. A stored legacy item holds none and prints no line.
 fn kind_line(item: &Value) -> Option<String> {
   let kind = item.get("kind").filter(|kind| !kind.is_null())?;
@@ -680,15 +690,16 @@ fn derived_item_lines(item: &Value) -> Result<Vec<String>, CliExit> {
 /// The item's context, indented below it: its first line after `context:` and each later line under it.
 fn context_lines(item: &Value) -> Vec<String> {
   let Some(context) = item.get("context").filter(|context| !context.is_null()) else {
-    return Vec::new();
+    return recheck_line(item).into_iter().collect();
   };
   let context = text_repr::value_str(context);
   let context_lines = splitlines(&context);
   let Some((first, rest)) = context_lines.split_first() else {
-    return Vec::new();
+    return recheck_line(item).into_iter().collect();
   };
   let mut lines = vec![format!("  context: {first}")];
   lines.extend(rest.iter().map(|line| format!("  {line}")));
+  lines.extend(recheck_line(item));
   lines
 }
 

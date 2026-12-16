@@ -77,7 +77,10 @@ impl Fixture {
 
     sandbox.stub(
       "charliebot",
-      "if [ \"$1 $2 $3\" = \"land queue list\" ]; then echo 'the landing queue is empty'; exit 0; fi\nexit 1\n",
+      r#"if [ -n "${EXPECTED_CHARLIEBOT_CWD:-}" ] && [ "$PWD" != "$EXPECTED_CHARLIEBOT_CWD" ]; then echo "unexpected cwd: $PWD" >&2; exit 1; fi
+if [ "$1 $2 $3" = "land queue list" ]; then echo 'the landing queue is empty'; exit 0; fi
+exit 1
+"#,
     );
     sandbox.stub("systemctl", "printf '%s\\n' \"$*\" >> \"$SYSTEMCTL_LOG\"\nexit 0\n");
     sandbox.stub("ps", "cat \"$SANDBOX_PROCESS_TABLE\"\n");
@@ -112,7 +115,11 @@ impl Fixture {
   }
 
   fn migrate(&self, group: &str, direction: &str, confirm: bool) -> Run {
-    let mut command = harness::command("bash", &self.env());
+    self.migrate_with_env(group, direction, confirm, self.env())
+  }
+
+  fn migrate_with_env(&self, group: &str, direction: &str, confirm: bool, env: Env) -> Run {
+    let mut command = harness::command("bash", &env);
     command
       .arg(harness::repo_root().join("scripts/migrate-home-paths.sh"))
       .arg(group)
@@ -312,13 +319,17 @@ fn pending_watch_for_an_old_run_path_blocks_forward() {
 
 #[test]
 #[ignore = "integration"]
-fn a_remote_watch_with_the_same_directory_name_does_not_block_local_migration() {
+fn remote_watch_targets_with_the_same_home_prefix_do_not_block_local_migration() {
   let fixture = Fixture::new();
   let triggers = fixture.profile.join("sessions/s1/triggers");
   fs::create_dir_all(&triggers).unwrap();
+  let exit_file = fixture.home.join("charliebot_runs/job/exit");
   fs::write(
     triggers.join("watch.json"),
-    r#"{"status":"pending","watch_targets":[{"kind":"remote_pid","host":"synthetic-host","exit_file":"/remote/home/charliebot_runs/job/exit"}]}"#,
+    format!(
+      r#"{{"status":"pending","watch_targets":[{{"kind":"remote_pid","host":"synthetic-host","exit_file":"{0}"}},{{"kind":"remote_pid","exit_file":"{0}"}},{{"kind":"slurm","host":"synthetic-host","exit_file":"{0}"}}]}}"#,
+      exit_file.display()
+    ),
   )
   .unwrap();
 
@@ -327,6 +338,46 @@ fn a_remote_watch_with_the_same_directory_name_does_not_block_local_migration() 
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(!fixture.home.join("charliebot_runs").exists());
   assert!(fixture.profile.join("remote-runs/job-1/log").is_file());
+}
+
+#[test]
+#[ignore = "integration"]
+fn releases_forward_rewrites_a_braced_unit_and_rollback_restores_its_bytes() {
+  let fixture = Fixture::new();
+  let boot_unit = fixture.units().join("charliebot-boot.service");
+  let before = br#"[Service]
+ExecStart=/bin/sh -c 'releases="$${CHARLIEBOT_RELEASES_DIR:-$$HOME/charliebot-releases}";'
+# keep $HOME/charliebot-releases-extra unchanged
+"#;
+  fs::write(&boot_unit, before).unwrap();
+
+  let forward = fixture.migrate("releases", "forward", true);
+  assert_eq!(forward.code, 0, "{}", forward.describe());
+  let new_path = fixture.home.join("tools/charliebot-releases").display().to_string();
+  let replacement = new_path + "}";
+  let expected = String::from_utf8(before.to_vec())
+    .unwrap()
+    .replace("$$HOME/charliebot-releases}", &replacement);
+  assert_eq!(fs::read(&boot_unit).unwrap(), expected.as_bytes(), "{}", forward.describe());
+
+  let rollback = fixture.migrate("releases", "rollback", true);
+  assert_eq!(rollback.code, 0, "{}", rollback.describe());
+  assert_eq!(fs::read(&boot_unit).unwrap(), before, "{}", rollback.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn charliebot_repo_root_override_sets_the_queue_lookup_directory() {
+  let fixture = Fixture::new();
+  let mut env = fixture.env();
+  let repo_root = fixture.profile.display().to_string();
+  env.insert("CHARLIEBOT_REPO_ROOT".to_string(), repo_root.clone());
+  env.insert("EXPECTED_CHARLIEBOT_CWD".to_string(), repo_root);
+
+  let run = fixture.migrate_with_env("logs", "forward", true, env);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(fixture.profile.join("logs/release").is_dir());
 }
 
 #[test]

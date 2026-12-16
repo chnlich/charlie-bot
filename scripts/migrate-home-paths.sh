@@ -11,7 +11,7 @@ set -uo pipefail
 umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+REPO_ROOT="${CHARLIEBOT_REPO_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 . "$SCRIPT_DIR/home-paths.sh"
 
 OLD_RELEASES="$HOME/charliebot-releases"
@@ -129,7 +129,7 @@ const [sessionsDir, home, profile, ...matchPaths] = process.argv.slice(2);
 
 // str.isspace() and the re \s escape share one set: the Unicode whitespace characters.
 const SPACE_SRC = String.raw`\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000`;
-const BOUNDARY = String.raw`(?=$|[/` + SPACE_SRC + String.raw`"'?#])`;
+const BOUNDARY = String.raw`(?=$|[/` + SPACE_SRC + String.raw`"'?#}])`;
 
 // os.path.normpath: resolve '.' and '..' textually and drop trailing separators.
 function normpath(p) {
@@ -215,8 +215,20 @@ function containsTarget(value) {
   return null;
 }
 
+// A remote watch target (kind remote_pid, or a non-empty host) names a path on another machine, so its path is
+// not compared with this machine's paths. Only the entries of watch_targets are skipped; nested fields are not.
+function isRemoteWatchTarget(target) {
+  if (target === null || typeof target !== 'object' || Array.isArray(target)) return false;
+  return target.kind === 'remote_pid' || (typeof target.host === 'string' && target.host.trim().length > 0);
+}
+
+function localWatchTargets(targets) {
+  if (!Array.isArray(targets)) return targets;
+  return targets.filter((target) => !isRemoteWatchTarget(target));
+}
+
 // ignoreBOM keeps a leading byte-order mark in the text, as Python's utf-8 codec does.
-const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const utf8 =new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 // Text-mode read: UTF-8 with universal newlines, so \r\n and \r become \n.
 function readUtf8(file) {
@@ -276,7 +288,7 @@ if (isDirectory(sessionsDir)) {
       if (record === null || typeof record !== 'object' || Array.isArray(record)) {
         throw new Error(`trigger record is not a JSON object: ${filePath}`);
       }
-      const hit = containsTarget(record.watch_targets ?? []);
+      const hit = containsTarget(localWatchTargets(record.watch_targets ?? []));
       if (record.status === 'pending' && hit !== null) {
         fs.writeSync(1, `${hit}\t${filePath}\n`);
         process.exit(0);
@@ -308,7 +320,7 @@ const [file, name, newPath, home, group] = process.argv.slice(2);
 // str.isspace() and the re \s escape share one set: the Unicode whitespace characters.
 const SPACE_SRC = String.raw`\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000`;
 const SPACE_START = new RegExp(`^[${SPACE_SRC}]`);
-const BOUNDARY = String.raw`(?=$|[/` + SPACE_SRC + String.raw`"'?#])`;
+const BOUNDARY = String.raw`(?=$|[/` + SPACE_SRC + String.raw`"'?#}])`;
 
 // ignoreBOM keeps a leading byte-order mark in the text, as Python's utf-8 codec does.
 const original = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })

@@ -96,7 +96,10 @@ export function clockRowOf({ page, kind, file, clock, host, netlog, requests, tr
 
 // The dump of one refusal. `gate` is the gate's kind, the failing URL and the tolerance the gate applies; `navigation`
 // is the navigation whose DevTools trace the dump reads.
-function dumpOf({ label, page, kind, file, netlog, traces, origin, documentPath, navigation, gate, message }) {
+function dumpOf({
+  label, page, kind, file, netlog, traces, origin, documentPath, countServiceWorkerNavigations, navigation, gate,
+  message,
+}) {
   const trace = traces[navigation];
   const requests = requestsOf(netlog);
   const candidates = requests.filter((request) => request.href === gate.href);
@@ -118,8 +121,9 @@ function dumpOf({ label, page, kind, file, netlog, traces, origin, documentPath,
       source_id: request.sourceId,
       events: netlogEntriesOf(netlog, request.sourceId),
     })),
-    clock_loads: clockOffsetsOf(requests, { origin, documentPath, devtoolsNavigations: traces })
-      .map((clock) => clockFieldsOf(clock)),
+    clock_loads: clockOffsetsOf(requests, {
+      origin, documentPath, devtoolsNavigations: traces, countServiceWorkerNavigations,
+    }).map((clock) => clockFieldsOf(clock)),
     request_pairs: candidates.flatMap((request) => devtoolsRequests.map((devtoolsRequest) => ({
       netlog_source_id: request.sourceId,
       netlog_begin_ms: request.begin,
@@ -172,13 +176,18 @@ function countDumpOf({ label, page, kind, file, netlog, traces, gate, message })
   };
 }
 
-// Writes the dump of one gate refusal into outDir, and logs its name. A count refusal passes navigation null.
+// Writes the dump of one gate refusal into outDir, and logs its name. A count refusal passes navigation null. The run's
+// countServiceWorkerNavigations is passed as the run was read, so the clock section recomputes the same clocks.
 export function writeGateDump({
-  outDir, label, page, kind, file, netlog, traces, origin, documentPath, navigation, gate, message,
+  outDir, label, page, kind, file, netlog, traces, origin, documentPath, countServiceWorkerNavigations, navigation,
+  gate, message,
 }) {
   const dump = gate.kind === 'count'
     ? countDumpOf({ label, page, kind, file, netlog, traces, gate, message })
-    : dumpOf({ label, page, kind, file, netlog, traces, origin, documentPath, navigation, gate, message });
+    : dumpOf({
+      label, page, kind, file, netlog, traces, origin, documentPath, countServiceWorkerNavigations, navigation,
+      gate, message,
+    });
   const name = dumpNameOf(file, navigation, gate.kind);
   fs.writeFileSync(path.join(outDir, name), `${JSON.stringify(dump, null, 2)}\n`);
   console.log(`GATE_DUMP ${name} gate=${gate.kind}`);

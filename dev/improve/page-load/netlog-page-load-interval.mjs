@@ -126,22 +126,31 @@ function requestMatchesNavigation(request, navigation, correlation) {
 // cancelled, and holds no response for the leg otherwise. A navigation-preload leg with no status or a 204 is never the
 // document. When the worker answered that leg from its cache, the document is the cached response, which DevTools
 // reports with its own times (pairing-rule.mjs, part 2). Every navigation must resolve to exactly one document.
-// `correlation` holds each navigation's clock, in navigation order.
-function navigationsOf(routed, documentPath, correlation, clockToleranceMs) {
+// `correlation` holds each navigation's clock, in DevTools order. A navigation that the service worker served without a
+// request has no NetLog navigation, so its document is the service worker's answer with no bytes
+// (servedWithoutRequestDocumentOf).
+function navigationsOf(routed, documentPath, documentHref, correlation, clockToleranceMs) {
   const { devtoolsNavigations, clocks } = correlation;
-  const mainFrame = routed.filter((request) => request.requestType === MAIN_FRAME);
-  return mainFrame.map((navigation, index) => {
+  return clocks.map((clock) => {
+    const index = clock.navigation;
     const trace = devtoolsNavigations[index];
-    const documentHref = navigation.href;
     const devtoolsDocument = documentRequestOf(trace, documentHref, index);
-    const { offsetMs } = clocks[index];
+    const { offsetMs } = clock;
     if (Math.abs(offsetMs) > clockToleranceMs) {
       throw gateError(`navigation ${index} of ${documentPath} has a NetLog/DevTools start offset of `
         + `${offsetMs} ms, beyond ${clockToleranceMs} ms`,
       { kind: 'clock', navigation: index, href: documentHref, toleranceMs: clockToleranceMs });
     }
+    if (clock.lost) {
+      return {
+        begin: devtoolsDocument.startMs + offsetMs,
+        document: servedWithoutRequestDocumentOf(devtoolsDocument, offsetMs),
+        trace, loaderId: trace.loaderId, clock,
+      };
+    }
+    const navigation = clock.netlogRequest;
     const issued = routed.filter((request) => request.begin >= navigation.begin
-      && beginsBeforeNextNavigation(request, clocks[index])
+      && beginsBeforeNextNavigation(request, clock)
       && requestBelongsToNavigation(request, trace, correlation));
     const documents = issued.filter((request) => {
       if (request === navigation) {
@@ -160,10 +169,26 @@ function navigationsOf(routed, documentPath, correlation, clockToleranceMs) {
     if (found.length !== 1) {
       throw new Error(`navigation ${index} of ${documentPath} has ${found.length} documents, not one`);
     }
-    return {
-      begin: navigation.begin, document: found[0], trace, loaderId: trace.loaderId, clock: clocks[index],
-    };
+    return { begin: navigation.begin, document: found[0], trace, loaderId: trace.loaderId, clock };
   });
+}
+
+// The document of a navigation that the service worker served without a request: zero bytes, and DevTools' times under
+// the navigation's clock offset, as a zero-byte service worker answer has (cachedRequestOf). `servedWithoutRequest`
+// marks it, so that the output tells its zero bytes from a measured document.
+function servedWithoutRequestDocumentOf(devtoolsDocument, offsetMs) {
+  return {
+    href: devtoolsDocument.href,
+    begin: devtoolsDocument.startMs + offsetMs,
+    end: devtoolsDocument.endMs + offsetMs,
+    devtoolsStartMs: devtoolsDocument.startMs,
+    status: devtoolsDocument.status,
+    hasCoded: false,
+    codedBytes: 0,
+    filteredBytes: 0,
+    fromDevToolsCache: false,
+    servedWithoutRequest: true,
+  };
 }
 
 // The page-load interval of navigation `load` of the document path (0 is the first navigation in the netlog), with the
@@ -177,6 +202,8 @@ function navigationsOf(routed, documentPath, correlation, clockToleranceMs) {
 //   load           which navigation in the netlog the load is
 //   devtoolsNavigations the requests observed by DevTools for each navigation, in navigation order
 //   clockToleranceMs the largest navigation clock offset the clock check accepts (the clock tolerance)
+//   countServiceWorkerNavigations  when set, a DevTools navigation that the service worker served without a request
+//                  counts as a navigation with zero document bytes (served-without-request.mjs); default false
 //
 // Every navigation of the netlog must have exactly one document, and a navigation with zero or several is refused by
 // name. A status request must pair with a NetLog request under the candidate rule (devtools-netlog-correlation.mjs).
@@ -193,7 +220,7 @@ export function pageLoadFromNetlog(netlog, options) {
 // matched DevTools, with the raw start difference, the corrected start difference, the navigation offset in ms and the
 // candidate count. The driver writes these matches as the matching-delta file.
 export function readLoadFromNetlog(netlog, {
-  origin, documentPath, counted, background, load, devtoolsNavigations, clockToleranceMs,
+  origin, documentPath, counted, background, load, devtoolsNavigations, clockToleranceMs, countServiceWorkerNavigations,
 }) {
   if (counted.length === 0) {
     throw new Error(`the counted list of ${documentPath} is empty, so the load has no page-load interval`);
@@ -207,9 +234,11 @@ export function readLoadFromNetlog(netlog, {
   if (routed.some((request) => request.requestType === undefined)) {
     throw new Error(`a request for ${documentPath} has no request type in the netlog`);
   }
-  const clocks = clockOffsetsOf(requests, { origin, documentPath, devtoolsNavigations });
+  const clocks = clockOffsetsOf(requests, {
+    origin, documentPath, devtoolsNavigations, countServiceWorkerNavigations,
+  });
   const correlation = { netlogRequests: requests, devtoolsNavigations, clocks };
-  const navigations = navigationsOf(routed, documentPath, correlation, clockToleranceMs);
+  const navigations = navigationsOf(routed, documentPath, hrefOf(documentPath), correlation, clockToleranceMs);
   if (load >= navigations.length) {
     throw new Error(
       `the netlog has ${navigations.length} navigations for ${documentPath}, so it has no navigation ${load}`,
@@ -296,7 +325,14 @@ export function readLoadFromNetlog(netlog, {
   // The document as the NetLog recorded it, before the 304 rule above zeroes its bytes: the status and the body bytes
   // of the load's document, and the count of navigation-preload legs the load sent (preload-pair.mjs checks both).
   const preloadLegs = routed.filter((request) => inLoad(request) && isPreloadLeg(request)).length;
-  return { sample, matches, document: { status: document.status, bytes: bytesOf(document) }, preloadLegs };
+  return {
+    sample,
+    matches,
+    document: {
+      status: document.status, bytes: bytesOf(document), servedWithoutRequest: document.servedWithoutRequest === true,
+    },
+    preloadLegs,
+  };
 }
 
 // How a counted request matched DevTools. A request served from DevTools' cache has no NetLog begin, and a request the
@@ -305,6 +341,13 @@ export function readLoadFromNetlog(netlog, {
 // navigation that observed the DevTools request, all in ms, and the candidate count of that DevTools request's pairing.
 // The candidate count is null for a request without a DevTools pair.
 function matchOf(request, navigation, correlation) {
+  if (request.servedWithoutRequest === true) {
+    return {
+      match: 'service-worker-no-request', netlog_begin_ms: null, devtools_start_ms: request.devtoolsStartMs,
+      delta_ms: null, corrected_delta_ms: null, navigation_offset_ms: null, offset_source: null,
+      pooled_pair_count: null, candidate_count: null,
+    };
+  }
   if (request.fromDevToolsCache === true) {
     return {
       match: 'devtools-cache', netlog_begin_ms: null, devtools_start_ms: request.devtoolsStartMs, delta_ms: null,

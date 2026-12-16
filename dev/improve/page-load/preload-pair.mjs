@@ -91,6 +91,7 @@ export function repRecordOf({ leg, rep, detail, visit, listing }) {
     preload_legs: preloadLegs,
     document_status: document.status,
     document_bytes: document.bytes,
+    served_without_request: document.servedWithoutRequest,
     reconciled: reconciliation.reconciled,
     reconcile_reason: reconciliation.reason,
     interval_ms: sample.interval_ms,
@@ -161,7 +162,7 @@ export async function measurePreloadLegs({ label, page: pageName, samples, url, 
       visits.push({ file, visit, listing });
     }
     const details = readLeg(legLabel, visits.map(({ file, visit }) => ({
-      kind: 'repeat', file, traces: visit.traces, loads: [1],
+      kind: 'repeat', file, traces: visit.traces, loads: [1], countServiceWorkerNavigations: leg === 'off',
     })));
     const records = visits.map(({ visit, listing }, rep) => repRecordOf({
       leg, rep, detail: details[rep], visit, listing,
@@ -184,6 +185,7 @@ export function preloadLinesOf(label, pair) {
         + `shell_stored=${flag(record.shell_stored)} prime_to_repeat_ms=${record.prime_to_repeat_ms} `
         + `preload_enabled=${flag(record.preload_enabled)} preload_legs=${record.preload_legs} `
         + `status=${record.document_status} document_bytes=${record.document_bytes} `
+        + `served_without_request=${flag(record.served_without_request)} `
         + `reconciled=${flag(record.reconciled)} interval_ms=${record.interval_ms} bytes=${record.bytes} `
         + `netlog=${record.netlog}`);
       const byRoot = {};

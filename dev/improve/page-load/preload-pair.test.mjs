@@ -139,6 +139,43 @@ test('measurePreloadLegs withholds the on leg\'s value when the off leg has an u
   assert.match(row.off.withheld[0], /rep 0 is unreconciled/);
 });
 
+test('the off leg\'s runs carry the service-worker count flag, and the on leg\'s runs do not', async () => {
+  let leg = 'on';
+  const page = { evaluate: async (script) => (script.includes('getState') ? leg === 'on' : true) };
+  const runsByLeg = {};
+  await measurePreloadLegs({
+    label: 'row',
+    page: 'chat',
+    samples: { repeat: 1 },
+    url: 'http://127.0.0.1/',
+    expected: ['/'],
+    fileOf: (legLabel) => {
+      leg = legLabel.endsWith('-off') ? 'off' : 'on';
+      return `${legLabel}.netlog`;
+    },
+    session: async (file, drive) => drive(async () => ({}), page),
+    readLeg: (legLabel, runs) => {
+      runsByLeg[legLabel.endsWith('-off') ? 'off' : 'on'] = runs;
+      return [legLabel.endsWith('-off')
+        ? detailOf({ preloadLegs: 0, status: 304, bytes: 418028 })
+        : detailOf()];
+    },
+  });
+  assert.deepEqual(runsByLeg.off.map((run) => run.countServiceWorkerNavigations), [true]);
+  assert.deepEqual(runsByLeg.on.map((run) => run.countServiceWorkerNavigations), [false]);
+});
+
+test('a rep record marks a navigation that the service worker served without a document request', () => {
+  const detail = {
+    ...detailOf({ preloadLegs: 0 }),
+    document: { status: 200, bytes: 0, servedWithoutRequest: true },
+  };
+  const record = repRecordOf({ leg: 'off', rep: 0, detail, visit: VISIT, listing: EMPTY_LISTING });
+  assert.equal(record.served_without_request, true);
+  assert.equal(record.document_bytes, 0);
+  assert.equal(record.reconciled, true);
+});
+
 test('a leg whose rep had no shell in Cache Storage at navigation start gives no value', () => {
   const records = [repRecordOf({
     leg: 'off',

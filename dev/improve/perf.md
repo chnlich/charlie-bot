@@ -134,6 +134,12 @@ service worker and handed to the navigation, the service worker's headerless ans
 cached HTML to it (zero network body bytes); a navigation-preload 204 and other service-worker fetches are never
 documents. The interval starts when the browser sends the first request for the navigation, which is the navigation
 request itself or a navigation preload sent with it; later requests fetched by a service worker do not set the start.
+In the preload-off leg only, a navigation that the service worker served without any document request counts as a
+navigation: DevTools reports it, NetLog holds no request for its document in its window, and its document response came
+from the service worker, with a finished, unfailed end and a status of 200 or 304. Its document has zero wire bytes and
+no NetLog timing, and the output marks it (`served_without_request=1`), so a reader tells its zero bytes from a measured
+document. Its other requests pair and count as before. Any other navigation-count difference refuses the load, and the
+preload-on leg never takes this rule.
 
 A counted request has no full NetLog answer when the first NetLog request for its URL in the navigation that pairs with
 a DevTools request from the navigation's main-frame loader has no status, or when no such NetLog request exists. Such a

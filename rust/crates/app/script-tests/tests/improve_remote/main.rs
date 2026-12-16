@@ -24,8 +24,8 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use world::{
   CODEX_REFRESH_TOKEN, DIRECTION, GATEWAY_TOKEN, LOCAL_CLAUDE_VERSION, LOGIN_REFRESH_TOKEN,
-  LOGIN_TOKEN, NEWER_RULE, PINNED_RULE, REVIEW_CREDENTIAL, REVIEW_KEY, REVIEW_LOGIN_TOKEN,
-  SUBSCRIPTION_REVIEW_TYPE, SYNTHETIC_PROBE_ANSWER, TRIM_SYSTEMCTL_STUB, World,
+  LOGIN_TOKEN, NEWER_RULE, PARENT_ID, PINNED_RULE, REVIEW_CREDENTIAL, REVIEW_KEY,
+  REVIEW_LOGIN_TOKEN, SUBSCRIPTION_REVIEW_TYPE, SYNTHETIC_PROBE_ANSWER, TRIM_SYSTEMCTL_STUB, World,
 };
 
 /// The prompt the server writes to the launcher's standard input for a plain-text run.
@@ -3851,6 +3851,74 @@ fn a_round_without_a_direction_exits_6() {
   let run = world.run(&world.env());
   assert_eq!(run.code, 6, "{}", run.describe());
   assert!(!world.claude_ran(), "the round started without a direction");
+  assert!(!world.ssh_arguments().contains("remote-runner.sh"), "{}", world.ssh_arguments());
+}
+
+#[test]
+#[ignore = "integration"]
+fn the_direction_task_wins_when_a_scan_task_sorts_first() {
+  let world = World::new();
+  // `-` sorts before `.`, so this scan task comes before the direction task in name order. A launch that took the
+  // first task of the session would read the scan prompt and stop.
+  fs::write(
+    world
+      .profile_home
+      .join("config.d/cron.d")
+      .join(format!("improve-{DIRECTION}-rewrite-scan.yaml")),
+    format!("prompt_file: dev/improve/rewrite-scan-{DIRECTION}.md\nsession_id: {PARENT_ID}\n"),
+  )
+  .expect("the scan task file");
+  let run = world.run(&world.env());
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let scope = fs::read_to_string(&world.systemd_run_log).expect("the scope record");
+  assert!(
+    scope.contains(&format!("--unit improve-{DIRECTION}")),
+    "the round ran in another scope: {scope}"
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_scan_task_alone_exits_6_and_names_it() {
+  let world = World::new();
+  let cron_dir = world.profile_home.join("config.d/cron.d");
+  fs::remove_file(cron_dir.join(format!("improve-{DIRECTION}.yaml")))
+    .expect("remove the direction task file");
+  let scan_task = format!("improve-{DIRECTION}-rewrite-scan.yaml");
+  fs::write(
+    cron_dir.join(&scan_task),
+    format!("prompt_file: dev/improve/rewrite-scan-{DIRECTION}.md\nsession_id: {PARENT_ID}\n"),
+  )
+  .expect("the scan task file");
+  let run = world.run(&world.env());
+  assert_eq!(run.code, 6, "{}", run.describe());
+  assert!(
+    stderr(&run).contains(&scan_task),
+    "the error did not name the scan task:\n{}",
+    run.describe()
+  );
+  assert!(!world.claude_ran(), "the round started without a direction");
+  assert!(!world.ssh_arguments().contains("remote-runner.sh"), "{}", world.ssh_arguments());
+}
+
+#[test]
+#[ignore = "integration"]
+fn two_direction_tasks_exit_6_and_name_both() {
+  let world = World::new();
+  let second_task = format!("improve-{OTHER_DIRECTION}.yaml");
+  fs::write(
+    world.profile_home.join("config.d/cron.d").join(&second_task),
+    format!("prompt_file: dev/improve/{OTHER_DIRECTION}.md\nsession_id: {PARENT_ID}\n"),
+  )
+  .expect("the second direction task");
+  let run = world.run(&world.env());
+  assert_eq!(run.code, 6, "{}", run.describe());
+  let text = stderr(&run);
+  assert!(
+    text.contains(&format!("improve-{DIRECTION}.yaml")) && text.contains(&second_task),
+    "the error did not name both direction tasks:\n{text}"
+  );
+  assert!(!world.claude_ran(), "the round started with two directions");
   assert!(!world.ssh_arguments().contains("remote-runner.sh"), "{}", world.ssh_arguments());
 }
 

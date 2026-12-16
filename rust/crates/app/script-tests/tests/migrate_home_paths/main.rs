@@ -455,6 +455,45 @@ fn logs_and_releases_forward_rewrite_the_disk_sweep_paths_in_config() {
 
 #[test]
 #[ignore = "integration"]
+fn releases_and_logs_skip_a_disk_sweep_without_their_paths() {
+  let fixture = Fixture::new();
+  // The standard host layout: disk_sweep names no charliebot-releases or charliebot-release-logs path.
+  let config = "disk_sweep:\n  protected:\n    - ~/.charliebot\n  classes:\n    tmp:\n      - /tmp/synthetic-sweep\n";
+  fs::write(fixture.profile.join("config.yaml"), config).unwrap();
+  let releases_before = content(&fixture.home.join("charliebot-releases"));
+  let logs_before = content(&fixture.home.join("charliebot-release-logs"));
+
+  for group in ["releases", "logs"] {
+    let forward = fixture.migrate(group, "forward", true);
+    assert_eq!(forward.code, 0, "forward {group}: {}", forward.describe());
+  }
+  assert_eq!(fs::read_to_string(fixture.profile.join("config.yaml")).unwrap(), config);
+  assert!(!fixture.profile.join("run/migrate-home-paths/releases/edits.tsv").exists());
+  assert!(!fixture.profile.join("run/migrate-home-paths/logs/edits.tsv").exists());
+  assert_eq!(
+    fs::read_link(fixture.home.join("charliebot-releases")).unwrap(),
+    fixture.home.join("tools/charliebot-releases")
+  );
+  assert_eq!(
+    fs::read_link(fixture.home.join("charliebot-release-logs")).unwrap(),
+    fixture.profile.join("logs/release")
+  );
+  assert_eq!(content(&fixture.home.join("tools/charliebot-releases")), releases_before);
+  assert_eq!(content(&fixture.profile.join("logs/release")), logs_before);
+
+  for group in ["logs", "releases"] {
+    let rollback = fixture.migrate(group, "rollback", true);
+    assert_eq!(rollback.code, 0, "rollback {group}: {}", rollback.describe());
+  }
+  assert_eq!(fs::read_to_string(fixture.profile.join("config.yaml")).unwrap(), config);
+  assert!(fs::symlink_metadata(fixture.home.join("charliebot-releases")).unwrap().is_dir());
+  assert!(fs::symlink_metadata(fixture.home.join("charliebot-release-logs")).unwrap().is_dir());
+  assert_eq!(content(&fixture.home.join("charliebot-releases")), releases_before);
+  assert_eq!(content(&fixture.home.join("charliebot-release-logs")), logs_before);
+}
+
+#[test]
+#[ignore = "integration"]
 fn a_reinstalled_boot_unit_does_not_block_the_releases_rollback() {
   let fixture = Fixture::new();
   let forward = fixture.migrate("releases", "forward", true);

@@ -49,23 +49,26 @@ case "$DIRECTION" in
 esac
 
 # EDIT_FILES[i] has its paths rewritten in the section EDIT_SECTIONS[i] of the file; an empty section rewrites the whole
-# file. The releases and logs paths sit in config.yaml's disk_sweep section. The publish unit is a whole file.
+# file. EDIT_OPTIONAL[i] is 1 when the file may legitimately lack the path: a missing file is skipped, and a file that
+# names no path is left untouched, with no snapshot and no edits.tsv row. A required edit (0) refuses in both cases.
+# The releases and logs paths sit in config.yaml's disk_sweep section. The publish unit is a whole file.
 case "$GROUP" in
   releases)
     OLD=$OLD_RELEASES NEW=$CHARLIEBOT_RELEASES_HOME EXCLUDE=
-    EDIT_FILES=("$PROFILE_CONFIG") EDIT_SECTIONS=(disk_sweep) ;;
+    EDIT_FILES=("$PROFILE_CONFIG") EDIT_SECTIONS=(disk_sweep) EDIT_OPTIONAL=(1) ;;
   logs)
     OLD=$OLD_LOGS NEW=$CHARLIEBOT_RELEASE_LOG_HOME EXCLUDE=logs/release/
-    EDIT_FILES=("$PROFILE_CONFIG") EDIT_SECTIONS=(disk_sweep) ;;
+    EDIT_FILES=("$PROFILE_CONFIG") EDIT_SECTIONS=(disk_sweep) EDIT_OPTIONAL=(1) ;;
   lock)
     OLD=$OLD_LOCK NEW=$CHARLIEBOT_RELEASE_LOCK_HOME EXCLUDE=run/
-    EDIT_FILES=() EDIT_SECTIONS=() ;;
+    EDIT_FILES=() EDIT_SECTIONS=() EDIT_OPTIONAL=() ;;
   publish)
     OLD=$OLD_PUBLISH NEW=$CHARLIEBOT_PUBLISH_HOME EXCLUDE=publish/
-    EDIT_FILES=("$PROFILE_CONFIG" "$USER_UNITS/charliebot-publish.service") EDIT_SECTIONS=(publish "") ;;
+    EDIT_FILES=("$PROFILE_CONFIG" "$USER_UNITS/charliebot-publish.service") EDIT_SECTIONS=(publish "")
+    EDIT_OPTIONAL=(0 0) ;;
   remote-runs)
     OLD=$OLD_REMOTE_RUNS NEW=$CHARLIEBOT_REMOTE_RUNS_HOME EXCLUDE=remote-runs/
-    EDIT_FILES=() EDIT_SECTIONS=() ;;
+    EDIT_FILES=() EDIT_SECTIONS=() EDIT_OPTIONAL=() ;;
   *) usage ;;
 esac
 
@@ -349,12 +352,13 @@ validate_profile_repository() {
     || die "refused: $CHARLIEBOT_PROFILE_HOME is not a git repository"
 }
 
+# Prints the temporary file holding the rewritten text. With a zero-match optional edit it prints nothing and exits 0.
 rewrite_paths_to_temp() {
-  local file=$1 name=$2 new_path=$3 section=$4
-  node - "$file" "$name" "$new_path" "$HOME" "$section" <<'JS'
+  local file=$1 name=$2 new_path=$3 section=$4 optional=$5
+  node - "$file" "$name" "$new_path" "$HOME" "$section" "$optional" <<'JS'
 const fs = require('node:fs');
 
-const [file, name, newPath, home, section] = process.argv.slice(2);
+const [file, name, newPath, home, section, optional] = process.argv.slice(2);
 
 // str.isspace() and the re \s escape share one set: the Unicode whitespace characters.
 const SPACE_SRC = String.raw`\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000`;
@@ -410,6 +414,7 @@ if (section === '') {
 }
 
 if (count === 0) {
+  if (optional === '1') process.exit(0);
   fs.writeSync(2, `migrate-home-paths: ${file} contains no ${name} path\n`);
   process.exit(1);
 }
@@ -488,8 +493,10 @@ forward_run() {
   for target in "${MOVED_NEW[@]}"; do
     [ ! -e "$target" ] && [ ! -L "$target" ] || die "refused: $target already exists"
   done
-  for file in "${EDIT_FILES[@]}"; do
-    [ -f "$file" ] || die "refused: required configuration or unit file is missing: $file"
+  for index in "${!EDIT_FILES[@]}"; do
+    file=${EDIT_FILES[$index]}
+    [ "${EDIT_OPTIONAL[$index]}" -eq 1 ] || [ -f "$file" ] \
+      || die "refused: required configuration or unit file is missing: $file"
   done
   if exclude_applies; then
     validate_profile_repository
@@ -507,17 +514,24 @@ forward_run() {
   mkdir -p "$(dirname "$NEW")" || die "cannot create the parent of $NEW"
   # Every rewrite is computed before the first move, so a refused rewrite leaves every old path as it was.
   TEMPORARIES=()
+  TEMPORARY_TARGETS=()
   for index in "${!EDIT_FILES[@]}"; do
     file=${EDIT_FILES[$index]}
+    if [ "${EDIT_OPTIONAL[$index]}" -eq 1 ] && [ ! -f "$file" ]; then
+      continue
+    fi
+    temporary=$(rewrite_paths_to_temp "$file" "${OLD##*/}" "$NEW" "${EDIT_SECTIONS[$index]}" "${EDIT_OPTIONAL[$index]}") \
+      || die "cannot rewrite ${OLD##*/} in $file; no path moved, evidence in $STATE"
+    # An optional file that names no path needs no rewrite, so it gets no snapshot and no edits.tsv row.
+    [ -n "$temporary" ] || continue
     before=$(file_sha "$file") || die "cannot hash $file"
     snapshot="$STATE/snapshot-$index"
     cp -p -- "$file" "$snapshot" || die "cannot snapshot $file"
-    temporary=$(rewrite_paths_to_temp "$file" "${OLD##*/}" "$NEW" "${EDIT_SECTIONS[$index]}") \
-      || die "cannot rewrite ${OLD##*/} in $file; no path moved, evidence in $STATE"
     after=$(file_sha "$temporary") || die "cannot hash rewritten file $temporary"
     printf '%s\t%s\t%s\t%s\n' "$file" "$snapshot" "$before" "$after" >> "$STATE/edits.tsv" \
       || die "cannot record the rewrite of $file"
     TEMPORARIES+=("$temporary")
+    TEMPORARY_TARGETS+=("$file")
   done
   # Each old path becomes a link as soon as its entry has moved, so a stop here leaves every old path usable.
   for index in "${!MOVED[@]}"; do
@@ -542,9 +556,9 @@ forward_run() {
   tree_manifest "${MOVED_NEW[@]}" > "$STATE/manifest-after" || die "cannot measure $NEW"
   cmp -s "$STATE/manifest-before" "$STATE/manifest-after" \
     || die "moved content count or bytes differ: $(cat "$STATE/manifest-before") vs $(cat "$STATE/manifest-after")"
-  for index in "${!EDIT_FILES[@]}"; do
-    mv -f -- "${TEMPORARIES[$index]}" "${EDIT_FILES[$index]}" \
-      || die "cannot install the rewritten file ${EDIT_FILES[$index]}; evidence in $STATE"
+  for index in "${!TEMPORARIES[@]}"; do
+    mv -f -- "${TEMPORARIES[$index]}" "${TEMPORARY_TARGETS[$index]}" \
+      || die "cannot install the rewritten file ${TEMPORARY_TARGETS[$index]}; evidence in $STATE"
   done
   if [ "$GROUP" = publish ]; then
     reload_publish

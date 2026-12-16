@@ -13,6 +13,9 @@
 // also ends at the list's bottom. The For you case is a manager session, which opens in For you, with three user rows
 // long enough to fold (rows 1, 5 and 8): each unset fold control adds its box to the list before the pin is written.
 //
+// The late-marker case holds each file-link probe's answer until the first row has painted. Each marker then arrives
+// after that frame and before the resize, and the open list must not move by more than HALF_PX in the frames between.
+//
 // Each open loads the page into one browser, so the second open runs with the first open's caches.
 // CHARLIEBOT_TEST_CHROME_BIN names the headless Chrome binary. The test fails when it is unset or names no file.
 // ---------------------------------------------------------------------------
@@ -58,8 +61,14 @@ function forYouRows() {
     ? {...row, role: 'user', words: FOR_YOU_USER_WORDS} : row));
 }
 
-// The session's artifact links by row index, and the file of each. The page's file-server prefix and the session
-// directory (window.SESSIONS_ROOT is /tmp in the chat page fixture) make each link an absolute artifact path.
+// The file-server prefix of a file-link probe, the page's marker count, and a wait for three animation frames: the
+// sampler records each frame before the wait ends.
+const FILE_SERVER_PATH = '/absolute_filepath/';
+const MARKER_COUNT = "document.querySelectorAll('.file-link-missing').length";
+const THREE_FRAMES = 'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() =>'
+  + ' requestAnimationFrame(r))))';
+// The session's artifact links by row index, and the file of each. The session directory (window.SESSIONS_ROOT is /tmp
+// in the chat page fixture) makes each link an absolute artifact path under the file-server prefix.
 const SESSION_DIR = `/tmp/${SESSION_ID}`;
 const LINK_FILES = new Map([[3, 'artifacts/plan_01.html'], [4, 'artifacts/plan_02.html'], [7, 'artifacts/plan_03.html'],
   [10, 'artifacts/notes.html'], [11, 'artifacts/plan_03.html']]);
@@ -125,9 +134,24 @@ function ownStaticFile(pathname) {
   return file.startsWith(root + path.sep) && fs.existsSync(file) ? file : null;
 }
 
+// A file-link probe is a HEAD of a path under the file-server prefix. The file server answers a missing file with 404,
+// which is the answer that marks the link. While the gate holds, the answer waits in gate.held until the gate releases.
+function answerProbe(gate, req, res) {
+  const respond = () => {
+    res.writeHead(404);
+    res.end();
+  };
+  if (gate.holding) gate.held.push(respond);
+  else respond();
+}
+
 // The server answers the chat page of the store's session, its page files and the feature assets. A page answer carries
 // the artifact scripts.
-function answer(store, req, res) {
+function answer(store, gate, req, res) {
+  if (req.method === 'HEAD' && new URL(req.url, 'http://127.0.0.1').pathname.startsWith(FILE_SERVER_PATH)) {
+    answerProbe(gate, req, res);
+    return;
+  }
   const file = ownStaticFile(new URL(req.url, 'http://127.0.0.1').pathname);
   if (file !== null) {
     const type = file.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8';
@@ -201,7 +225,9 @@ function recordRowsPerFrame(sampleMs) {
   requestAnimationFrame(frame);
 }
 
-async function openPage(chrome, base, chatSessionId) {
+// A gate given to openPage holds the open's file-link probes until its first row has painted. The open then waits for
+// every marker to arrive, and resizes three frames after the last one, so each marker's frames fall before the resize.
+async function openPage(chrome, base, chatSessionId, gate = null) {
   const {Page} = await import('../../dev/poor-network/chrome.mjs');
   const {targetId} = await chrome.cdp.send('Target.createTarget', {url: 'about:blank'});
   try {
@@ -214,9 +240,18 @@ async function openPage(chrome, base, chatSessionId) {
     await page.send('Emulation.setTouchEmulationEnabled', {enabled: true, maxTouchPoints: 5});
     await page.send('Page.addScriptToEvaluateOnNewDocument',
       {source: `(${recordRowsPerFrame.toString()})(${SAMPLE_MS});`});
+    if (gate !== null) gate.holding = true;
     await page.send('Page.navigate', {url: `${base}/?session=${encodeURIComponent(chatSessionId)}`});
     await until(() => page.evaluate('window.rowSamples.some((s) => s.rows.length > 0)'), 'the first row to paint',
       SAMPLE_MS + 30000);
+    if (gate !== null) {
+      assert.equal(await page.evaluate(MARKER_COUNT), 0, 'the first row paints before any marker arrives');
+      gate.holding = false;
+      gate.held.splice(0).forEach((respond) => respond());
+      await until(() => page.evaluate(`${MARKER_COUNT} === ${LINK_FILES.size}`), 'the late markers to arrive',
+        SAMPLE_MS + 30000);
+      await page.evaluate(THREE_FRAMES);
+    }
     await page.send('Emulation.setDeviceMetricsOverride',
       {width: SIZE.width, height: SIZE.height - RESIZE_PX, deviceScaleFactor: 1, mobile: SIZE.touch});
     await until(() => page.evaluate('window.rowSamplingDone === true'), 'the row sampling to finish',
@@ -324,11 +359,21 @@ function describeFrames(samples, steps) {
   }).join('\n');
 }
 
-// One server per store: each answers its session's page and the files both pages share.
+// The failure of a list move after the first-row frame: each move, then the frames the moves fall in.
+function viewportMoveFailure(open, samples, first, steps) {
+  const moves = steps.map((s) =>
+    `  frame ${s.frame}, row ${s.row}: top ${s.before.toFixed(1)} -> ${s.after.toFixed(1)}`);
+  return `open ${open}: ${steps.length} on-screen row moves after the first-row frame ${first}\n`
+    + `${moves.join('\n')}\n${describeFrames(samples, steps)}`;
+}
+
+// One server per store: each answers its session's page and the files both pages share. Its gate holds the file-link
+// probes of a late-marker open (see answerProbe).
 async function listen(store) {
-  const server = http.createServer((req, res) => answer(store, req, res));
+  const gate = {holding: false, held: []};
+  const server = http.createServer((req, res) => answer(store, gate, req, res));
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  return {server, base: `http://127.0.0.1:${server.address().port}`};
+  return {server, base: `http://127.0.0.1:${server.address().port}`, gate};
 }
 
 let everything = null;
@@ -371,12 +416,7 @@ test('no row moves after the first row paints, nor on a resize without growth (9
       if (bare.length > 0) {
         failures.push(`open ${open}: linked rows ${bare.join(', ')} have no card in the first-row frame ${first}`);
       }
-      if (steps.length > 0) {
-        const moves = steps.map((s) =>
-          `  frame ${s.frame}, row ${s.row}: top ${s.before.toFixed(1)} -> ${s.after.toFixed(1)}`);
-        failures.push(`open ${open}: ${steps.length} on-screen row moves after the first-row frame ${first}\n`
-          + `${moves.join('\n')}\n${describeFrames(samples, steps)}`);
-      }
+      if (steps.length > 0) failures.push(viewportMoveFailure(open, samples, first, steps));
       assert.ok(resizeFrame(samples) > 0, `open ${open}: the viewport did not resize in ${samples.length} frames`);
       const resize = resizeSteps(samples);
       const before = samples[resize.frame - 1];
@@ -402,6 +442,26 @@ test('no row moves after the first row paints, nor on a resize without growth (9
   }
   assert.equal(failures.length, 0, failures.join('\n\n'));
 });
+
+// The late-marker case: each marker arrives after the first row paints, and before the resize that the other case checks.
+test('a file-link marker that arrives after the first row paints does not move the open list (954x730 touch)',
+  async () => {
+    const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'row-shift-'));
+    const chrome = await launchChrome(profileDir, '1280,900');
+    const failures = [];
+    try {
+      for (let open = 1; open <= OPENS; open += 1) {
+        const samples = await openPage(chrome, everything.base, SESSION_ID, everything.gate);
+        const {first, steps} = viewportSteps(samples);
+        assert.ok(first >= 0, `open ${open}: no row was rendered in ${samples.length} frames`);
+        if (steps.length > 0) failures.push(viewportMoveFailure(open, samples, first, steps));
+      }
+    } finally {
+      await stopChrome(chrome);
+      fs.rmSync(profileDir, {recursive: true, force: true});
+    }
+    assert.equal(failures.length, 0, failures.join('\n\n'));
+  });
 
 test('a session that opens in For you ends its first-row frame at the list bottom (954x730 touch)', async (t) => {
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'row-shift-'));

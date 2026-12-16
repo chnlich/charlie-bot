@@ -21,7 +21,14 @@ import { fileURLToPath } from 'node:url';
 
 import { evaluate } from './live-page-facts.mjs';
 import { WINDOW_SIZES } from './ux-input-profile.mjs';
-import { launchChromeOnProfile, pinnedBrowser, shootView, writeCaptures } from './ux-shot.mjs';
+import {
+  LOAD_WAIT_MS,
+  launchChromeOnProfile,
+  pinnedBrowser,
+  shootView,
+  sleep,
+  writeCaptures,
+} from './ux-shot.mjs';
 
 export const PROFILE_DIR = '/tmp/charliebot-live-sample/profile';
 const SETTLE_MS = 1000;
@@ -48,10 +55,22 @@ function countMessages(send) {
   return evaluate(send, "document.querySelectorAll('#messages [data-message-id]').length");
 }
 
+function bootstrapPath(id) {
+  return `/api/sessions/${id}/bootstrap`;
+}
+
+// Resolves once the page has recorded an answer to its session's bootstrap request, or once LOAD_WAIT_MS has passed
+// without one; checkSessionLoad then names a missing answer. The read guard records an answer only after it continues
+// the request, so the answer can arrive after the capture has closed the page's view.
+async function awaitBootstrapAnswer(page, id) {
+  const deadline = Date.now() + LOAD_WAIT_MS;
+  const answered = () => page.responses().some((response) => new URL(response.url).pathname === bootstrapPath(id));
+  while (!answered() && Date.now() < deadline) await sleep(50);
+}
+
 // Refuses a session page's load whose bootstrap request did not answer 2xx, or whose page shows no session content.
 function checkSessionLoad(id, load) {
-  const bootstrap = `/api/sessions/${id}/bootstrap`;
-  const answers = load.responses.filter((response) => new URL(response.url).pathname === bootstrap);
+  const answers = load.responses.filter((response) => new URL(response.url).pathname === bootstrapPath(id));
   const answer = answers.at(-1);
   if (!answer) throw new Error(`the session page of ${id} made no bootstrap request`);
   if (answer.status < 200 || answer.status > 299) {
@@ -67,12 +86,17 @@ async function samplePage(browser, { id, url }, key, settleMs) {
   const loads = [];
   const openPageFor = async () => {
     const page = await browser.openPage({ origin: url.origin, key });
-    const load = { refused: 0, responses: [], messages: 0 };
+    const load = { refused: 0, responses: [], messages: 0, status: undefined };
     loads.push(load);
     return {
       send: page.send,
-      navigate: page.navigate,
+      async navigate(target) {
+        load.status = await page.navigate(target);
+        return load.status;
+      },
       async close() {
+        // A view that answered 2xx runs its app, which requests its bootstrap; any other answer runs no app.
+        if (kind === 'session' && load.status >= 200 && load.status <= 299) await awaitBootstrapAnswer(page, id);
         load.refused = page.refused();
         load.responses = page.responses();
         try {

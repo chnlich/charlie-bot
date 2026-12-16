@@ -35,11 +35,11 @@ import { applyInputProfile, checkInputProfile, INPUT_BROWSER_ARGS, WINDOW_SIZES 
 
 // The pause after a view's load, so the app's own scripts draw the page before the check and the capture.
 const SETTLE_MS = 1000;
-const LOAD_WAIT_MS = 15000;
+export const LOAD_WAIT_MS = 15000;
 // How long close() waits for the browser to exit after Browser.close before it kills the browser.
 const CLOSE_WAIT_MS = 10000;
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function sizeName({ width, height }) {
   return `${width}x${height}`;

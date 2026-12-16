@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::transcription::{self, BackendEntry, CredentialRef};
+use crate::transcription_session;
 
 /// The `voice` section. Each `voice.backends` entry in it is complete and names a transcription protocol.
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -20,9 +21,9 @@ pub(crate) struct VoiceSettings {
   /// Words the recognizer should favor, such as names and product terms. Gemini receives them as its custom vocabulary,
   /// Muse as keywords, and `openai_realtime` as its transcription prompt. An empty list sends no words.
   pub(crate) vocabulary: Vec<String>,
-  /// The transcript languages, by code. Only `zh` (Mandarin Chinese) and `en` (English) map to a protocol language.
-  /// Any other code is dropped without a message, and the service then gets no language hint for it. `openai_realtime`
-  /// sends a language only when exactly one configured code maps: its transcription language takes one code.
+  /// The transcript languages, by code: `zh` (Mandarin Chinese) and `en` (English). Any other code fails the section's
+  /// parse, and the error names it with those codes. An empty list gives the service no language hint. `openai_realtime`
+  /// sends a language only when exactly one code is listed: its transcription language takes one code.
   pub(crate) languages: Vec<String>,
   /// One entry per backend id, `gemini`, `muse` or `openai_realtime`; an entry's fields are described on
   /// [`BackendEntry`]. A backend with no entry gets no row in the voice menu, and a choice that names it fails at use
@@ -72,6 +73,15 @@ impl TryFrom<RawVoiceSettings> for VoiceSettings {
         "voice.default_backend {} is not a transcription backend; known: {}",
         text_repr::str_repr(id),
         transcription::known_ids()
+      ));
+    }
+    if let Some(code) =
+      raw.languages.iter().find(|code| transcription_session::language_spec(code).is_none())
+    {
+      return Err(format!(
+        "voice.languages {} is not a transcription language; known: {}",
+        text_repr::str_repr(code),
+        transcription_session::known_language_codes()
       ));
     }
     let backends = raw
@@ -287,6 +297,40 @@ mod tests {
     assert_eq!(rows[0]["id"], "muse");
     assert_eq!(rows[0]["label"], "Synthetic Muse");
     assert_eq!(rows[0]["unavailable_reason"], "needs meta.model_api_key");
+  }
+
+  #[test]
+  fn a_language_code_the_feature_does_not_map_fails_the_parse_and_names_the_codes() {
+    let error = serde_yaml::from_str::<VoiceSettings>("languages: [fr]\n")
+      .expect_err("a code outside the language catalog must fail the load");
+    assert!(
+      error
+        .to_string()
+        .contains("voice.languages 'fr' is not a transcription language; known: zh, en"),
+      "{error}"
+    );
+  }
+
+  #[test]
+  fn the_mapped_language_lists_load() {
+    for list in ["[zh, en]", "[zh]", "[]"] {
+      serde_yaml::from_str::<VoiceSettings>(&format!("languages: {list}\n"))
+        .unwrap_or_else(|error| panic!("languages {list} must load: {error}"));
+    }
+  }
+
+  #[test]
+  fn an_unmapped_language_fails_the_config_load_that_the_server_runs() {
+    let home = tempfile::tempdir().expect("make a synthetic home");
+    std::fs::write(home.path().join("config.yaml"), "voice:\n  languages: [fr]\n")
+      .expect("write the synthetic config");
+    let mut hooks = charliebot_services::RuntimeHooks::new();
+    hooks.install_package("features.voice", crate::register).expect("register the voice section");
+    let error = hooks.load_config(home.path()).expect_err("the load must fail on the code");
+    assert!(
+      error.to_string().contains("voice.languages 'fr' is not a transcription language"),
+      "{error}"
+    );
   }
 
   #[test]

@@ -240,7 +240,8 @@ voice:
   # Proper-noun vocabulary passed to the backends that support it (Gemini,
   # Muse).
   vocabulary: []
-  # Language hints as BCP-47 base codes (zh, en); empty = auto-detect.
+  # Language hints as BCP-47 base codes: zh or en only. Any other code fails the config load, and the error names it.
+  # Empty = auto-detect.
   languages: []
   # One entry per protocol, keyed by its name. An entry gives the label the page shows, the model and WebSocket
   # endpoint the session opens, and the credentials.yaml value it reads, written section.field. A protocol with no

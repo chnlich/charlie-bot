@@ -18,6 +18,7 @@ mod resample;
 mod transcription;
 mod transcription_session;
 mod turn;
+mod upload_limit;
 mod wav;
 
 pub use device_fields::DEVICE_CAPTURE_SETTINGS_FIELD;

@@ -5,8 +5,6 @@
 //! and `true` serve it, and `0` and `false` (any case) serve the head form. The value is read by the shared switch
 //! parser in `env_switch`, so any other value is an error. The chat page template reads the flag.
 
-use std::env::VarError;
-
 use crate::env_switch;
 
 /// The environment variable that chooses the form.
@@ -16,11 +14,7 @@ pub const USE_LAZY_HIGHLIGHT: &str = "USE_LAZY_HIGHLIGHT";
 ///
 /// Panics with the shared parser's message when the value is rejected, so the page request that reads it fails.
 pub fn enabled_from_env() -> bool {
-  enabled_from_value(std::env::var(USE_LAZY_HIGHLIGHT))
-}
-
-fn enabled_from_value(value: Result<String, VarError>) -> bool {
-  let switch = env_switch::enabled_from_value(USE_LAZY_HIGHLIGHT, value);
+  let switch = env_switch::enabled_from_env(USE_LAZY_HIGHLIGHT);
   switch.unwrap_or_else(|error| panic!("{error}"))
 }
 
@@ -30,36 +24,34 @@ mod tests {
   use std::ffi::OsString;
   use std::os::unix::ffi::OsStringExt;
 
-  use super::enabled_from_value;
+  use crate::env_switch::enabled_from_value;
+
+  use super::USE_LAZY_HIGHLIGHT;
 
   #[test]
-  fn unset_and_on_values_serve_the_lazy_form() {
-    assert!(enabled_from_value(Err(VarError::NotPresent)));
-    assert!(enabled_from_value(Ok("1".to_string())));
-    assert!(enabled_from_value(Ok(" true ".to_string())));
+  fn unset_and_on_values_match_the_shared_parser() {
+    assert_eq!(enabled_from_value(USE_LAZY_HIGHLIGHT, Err(VarError::NotPresent)), Ok(true));
+    assert_eq!(enabled_from_value(USE_LAZY_HIGHLIGHT, Ok("1".to_string())), Ok(true));
+    assert_eq!(enabled_from_value(USE_LAZY_HIGHLIGHT, Ok(" true ".to_string())), Ok(true));
   }
 
   #[test]
-  fn zero_and_false_serve_the_head_form() {
-    assert!(!enabled_from_value(Ok("0".to_string())));
-    assert!(!enabled_from_value(Ok("FALSE".to_string())));
+  fn zero_is_off_and_false_is_off() {
+    assert_eq!(enabled_from_value(USE_LAZY_HIGHLIGHT, Ok("0".to_string())), Ok(false));
+    assert_eq!(enabled_from_value(USE_LAZY_HIGHLIGHT, Ok("FALSE".to_string())), Ok(false));
   }
 
   #[test]
-  #[should_panic(expected = "USE_LAZY_HIGHLIGHT must be")]
-  fn off_is_rejected_by_the_shared_parser() {
-    enabled_from_value(Ok("off".to_string()));
+  fn off_and_no_are_rejected_by_the_shared_parser() {
+    for value in ["off", "no"] {
+      let result = enabled_from_value(USE_LAZY_HIGHLIGHT, Ok(value.to_string()));
+      assert!(result.is_err(), "{value}: {result:?}");
+    }
   }
 
   #[test]
-  #[should_panic(expected = "USE_LAZY_HIGHLIGHT must be")]
-  fn no_is_rejected_by_the_shared_parser() {
-    enabled_from_value(Ok("no".to_string()));
-  }
-
-  #[test]
-  #[should_panic(expected = "USE_LAZY_HIGHLIGHT is not UTF-8")]
   fn a_non_utf8_value_is_rejected_by_the_shared_parser() {
-    enabled_from_value(Err(VarError::NotUnicode(OsString::from_vec(vec![0xff]))));
+    let result = enabled_from_value(USE_LAZY_HIGHLIGHT, Err(VarError::NotUnicode(OsString::from_vec(vec![0xff]))));
+    assert!(matches!(result, Err(error) if error.starts_with("USE_LAZY_HIGHLIGHT is not UTF-8")));
   }
 }

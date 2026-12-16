@@ -22,6 +22,12 @@ const {answerChatRequest, createChatStore, openChatPage} = require('./chat_page.
 const {until} = require('./session_page_fixture');
 const {launchChrome, stopChrome} = require('./lib/browser_driver');
 
+const viewportValue = process.env.RENDER_WINDOW_VIEWPORT || '1280,900,desktop';
+const viewportMatch = /^(\d+),(\d+),(desktop|touch)$/.exec(viewportValue);
+if (!viewportMatch) throw new Error(`invalid RENDER_WINDOW_VIEWPORT: ${viewportValue}`);
+const viewport = {width: Number(viewportMatch[1]), height: Number(viewportMatch[2])};
+const touchInput = viewportMatch[3] === 'touch';
+
 const SESSION_ID = 'render-window-session';
 const LIBRARY_PATH = '/static/vendor/highlight-11.9.0.min.js';
 const FENCE = '```';
@@ -56,7 +62,8 @@ let chrome = null;
 
 before(async () => {
   profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'render-window-chrome-'));
-  chrome = await launchChrome(profileDir, '1280,900');
+  const {INPUT_BROWSER_ARGS} = await import('../../dev/improve/ux-input-profile.mjs');
+  chrome = await launchChrome(profileDir, `${viewport.width},${viewport.height}`, INPUT_BROWSER_ARGS);
 });
 after(() => {
   if (process.env.RENDER_WINDOW_RECORD) {
@@ -123,9 +130,35 @@ async function holds(page, expression, timeoutMs = 3000) {
 // Opens the chat page and waits until its Render button exists and the page has asked for the library.
 async function openChatWithLibraryPending(fixture) {
   const opened = await openChatPage(chrome.cdp, fixture.base, SESSION_ID);
+  await opened.page.send('Emulation.setDeviceMetricsOverride', {
+    width: viewport.width,
+    height: viewport.height,
+    deviceScaleFactor: 1,
+    mobile: touchInput,
+  });
+  if (touchInput) {
+    await opened.page.send('Emulation.setTouchEmulationEnabled', {enabled: true, maxTouchPoints: 5});
+  }
+  const inputProfile = await opened.page.evaluate(`({
+    hover: matchMedia('(hover: hover)').matches,
+    fine: matchMedia('(pointer: fine)').matches,
+    coarse: matchMedia('(pointer: coarse)').matches,
+  })`);
+  assert.deepEqual(inputProfile, {
+    hover: !touchInput,
+    fine: !touchInput,
+    coarse: touchInput,
+  }, 'the page uses the requested input mode');
   await until(() => opened.page.evaluate(`!!${RENDER_BUTTON}`), 'the Render button');
   await until(() => fixture.library.requests > 0, 'the page to request the highlight library');
   return opened;
+}
+
+async function captureWindow(page) {
+  if (!process.env.RENDER_WINDOW_SCREENSHOT) return;
+  const {data} = await page.send('Page.captureScreenshot', {format: 'png'});
+  fs.mkdirSync(path.dirname(process.env.RENDER_WINDOW_SCREENSHOT), {recursive: true});
+  fs.writeFileSync(process.env.RENDER_WINDOW_SCREENSHOT, Buffer.from(data, 'base64'));
 }
 
 async function closeTab(opened) {
@@ -150,6 +183,7 @@ test('a window opened before the library loads shows its code highlighted once t
       page_keywords: await page.evaluate(PAGE_KEYWORDS),
     };
     readings.push(reading);
+    await captureWindow(page);
     assert.equal(libraryReadyAtOpen, false, 'the library is still held when the window opens');
     assert.ok(highlighted, `the window shows no highlight tokens: ${JSON.stringify(reading)}`);
   } finally {

@@ -50,9 +50,22 @@ pub fn section() -> ConfigSection {
   ConfigSection::of::<WebReplyConfig>(&[])
 }
 
+/// The all-off checks a config without the `web_reply` section reports.
+static DEFAULT_BASIS_CHECKS: BasisChecksConfig =
+  BasisChecksConfig { require_waiting_basis: false, reply_basis_phrases: Vec::new(), reply_marker_rules: Vec::new() };
+
 /// The basis checks of the loaded config.
+///
+/// A config built directly rather than loaded through the registry, as the test stacks' configs are, carries no
+/// package sections, so its checks are the section's defaults. A loaded config always holds the section, because
+/// the loader parses it from an empty mapping when `config.yaml` omits the key.
 pub fn basis_checks(config: &CharlieBotConfig) -> &BasisChecksConfig {
-  &config.section::<WebReplyConfig>(CONFIG_SECTION).basis_checks
+  match config.section_value(CONFIG_SECTION) {
+    Some(value) => {
+      &value.downcast_ref::<WebReplyConfig>().expect("the web_reply section holds the web_reply settings").basis_checks
+    }
+    None => &DEFAULT_BASIS_CHECKS,
+  }
 }
 
 #[cfg(test)]
@@ -71,5 +84,11 @@ mod tests {
   #[test]
   fn an_unknown_key_refuses_the_section() {
     assert!(serde_json::from_str::<WebReplyConfig>(r#"{"basis_checks": {"unknown": true}}"#).is_err());
+  }
+
+  #[test]
+  fn a_config_without_package_sections_reports_the_default_checks() {
+    let config = charliebot_core::test_support::synthetic_config("/synthetic/home");
+    assert_eq!(basis_checks(&config), &BasisChecksConfig::default());
   }
 }

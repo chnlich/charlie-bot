@@ -35,6 +35,8 @@ Delegate every repository change; `charliebot delegate --help` gives the spec. A
 explains, measures, or reviews a deliverable names its URL and head revision, lists its local path under Source Files, and
 waits until the deliverable exists.
 
+Cross-project work keeps one child session per project from the start, under a coordinating session that owns only the shared design, so it never decides a project's open question. Each project session brings its own decisions to its approver and states its needs to the coordinating session.
+
 ## Improve Loop
 
 Use improve to iterate toward a target; one-shot delegation serves a discrete deliverable.

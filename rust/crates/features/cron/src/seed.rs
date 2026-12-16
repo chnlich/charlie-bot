@@ -213,6 +213,7 @@ mod tests {
       "prompts/cron/memory_curator/memory_selector.md",
       "prompts/cron/memory_curator/memory_reviewer.md",
       "prompts/cron/proactive_agent/prompt.md",
+      "prompts/cron/host_auth_login_check.md",
     ] {
       let path = repo.path().join(prompt);
       fs::create_dir_all(path.parent().expect("the prompt directory")).expect("create the prompt directory");
@@ -322,7 +323,12 @@ mod tests {
     let report = seed_default_cron_tasks(&cfg, repo.path(), false).expect("the first seed");
     assert_eq!(
       report.iter().map(|item| (item.name.as_str(), item.status)).collect::<Vec<_>>(),
-      [("memory-curator", "created"), ("storage-cool", "created"), ("proactive-agent", "created")]
+      [
+        ("memory-curator", "created"),
+        ("storage-cool", "created"),
+        ("proactive-agent", "created"),
+        ("host-auth-login-check", "created"),
+      ]
     );
     let curator = loader::cron_path(&cfg, "memory-curator");
     let body = fs::read_to_string(&curator).expect("the seeded host file");
@@ -334,7 +340,7 @@ mod tests {
     assert!(curator_value.get("backend").is_none(), "the task file carries no task backend: {body}");
     assert_eq!(curator_value["steps"][0]["backend"], "claude-opus");
     assert_eq!(curator_value["steps"][1]["backend"], "claude-fable");
-    for name in ["memory-curator", "storage-cool", "proactive-agent"] {
+    for name in ["memory-curator", "storage-cool", "proactive-agent", "host-auth-login-check"] {
       let path = loader::cron_path(&cfg, name);
       let body = fs::read_to_string(&path).expect("the seeded host file");
       let value: Value = serde_yaml::from_str(&body).expect("the seeded host file is YAML");
@@ -345,7 +351,12 @@ mod tests {
     let report = seed_default_cron_tasks(&cfg, repo.path(), false).expect("the second seed");
     assert_eq!(
       report.iter().map(|item| (item.name.as_str(), item.status)).collect::<Vec<_>>(),
-      [("memory-curator", "exists"), ("storage-cool", "exists"), ("proactive-agent", "exists")]
+      [
+        ("memory-curator", "exists"),
+        ("storage-cool", "exists"),
+        ("proactive-agent", "exists"),
+        ("host-auth-login-check", "exists"),
+      ]
     );
   }
 
@@ -379,6 +390,7 @@ mod tests {
           ("memory-curator", home_init::SEED_SKIPPED),
           ("storage-cool", home_init::SEED_CREATED),
           ("proactive-agent", home_init::SEED_CREATED),
+          ("host-auth-login-check", home_init::SEED_CREATED),
         ],
         "the entry naming {missing} is skipped; the other entries are seeded"
       );
@@ -426,6 +438,7 @@ mod tests {
           ("memory-curator", home_init::SEED_CREATED),
           ("storage-cool", home_init::SEED_EXISTS),
           ("proactive-agent", home_init::SEED_EXISTS),
+          ("host-auth-login-check", home_init::SEED_EXISTS),
         ],
         "a later start seeds the skipped entry once {missing} is configured"
       );
@@ -443,7 +456,12 @@ mod tests {
     let report = seed_default_cron_tasks(&cfg, repo.path(), true).expect("the dry run");
     assert_eq!(
       report.iter().map(|item| (item.name.as_str(), item.status)).collect::<Vec<_>>(),
-      [("memory-curator", "would-create"), ("storage-cool", "would-create"), ("proactive-agent", "would-create")]
+      [
+        ("memory-curator", "would-create"),
+        ("storage-cool", "would-create"),
+        ("proactive-agent", "would-create"),
+        ("host-auth-login-check", "would-create"),
+      ]
     );
     assert!(!loader::cron_dir(&cfg).exists(), "the dry run created no cron.d directory");
   }

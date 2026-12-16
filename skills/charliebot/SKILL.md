@@ -93,7 +93,10 @@ A spec for a kind of work listed under Requester Words in `charliebot delegate -
 ### Worktree retention and recovery
 
 - Cancelled and failed delegation worktrees keep their environments. At server start, failed worktrees move to `worktrees/.trash` after seven days.
-- `charliebot gc-trash --yes` purges `worktrees/.trash`. `charliebot disk-sweep list` shows each disk-sweep candidate with its action and removes nothing.
+- A completed task removes its worktree unless the task sets `keep_worktree` (`cleanup_worktree_if_delivered` in `rust/crates/runtime/tasks/src/execution.rs`).
+- The `task_worktrees` class of `disk_sweep` removes a closed task's worktree after a grace period, when the `disk_sweep` section of the host config enables the class.
+- `charliebot gc-trash --yes` empties only `worktrees/.trash`. `charliebot disk-sweep list` shows each disk-sweep candidate with its action and removes nothing.
+- Any disk cleanup keeps every path that a live process uses, every listening socket with its parent directories, and every path that the host config, a cron file, a pending trigger, a systemd unit or a crontab names.
 - `refs/stash` is shared by the worktrees of one repository. Restore pre-fix code with `git show <base>:<path>` or a scratch worktree. Recover displaced work by its stash hash, not with a bare `git stash pop`.
 
 ---
@@ -111,6 +114,7 @@ A spec for a kind of work listed under Requester Words in `charliebot delegate -
   - On the next boot, reattach live runs and drain dead runs. Set a drained run's `ended_at` to its raw log's last write.
   - A reattached or drained run ends the way its first launch would end.
   - Exclude backends registered with `restart_reattach=False` and improve-loop controllers from restart reattachment.
+  - Before a host reboot, record the live runs. After the boot, report the interrupted runs and check which of them to resume.
 - For CLC run end conditions, resuming an errored session, context reset, landing a CLC change, or running its reviewer, read the charlie-code `README.md`.
 
 ### Long-running remote commands and triggers

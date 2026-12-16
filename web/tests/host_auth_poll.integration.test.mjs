@@ -187,6 +187,14 @@ const IDLE_LOGIN = loginRow('aws', {
   expires_text: 'Nov 28, 2026 10:00\nin 6 d 23 h',
   expires_unix: 1796202000,
 });
+// The last row starts below the first screen; its ampersand exercises HTML escaping in the fragment id.
+const LINK_TARGET = 'idle&11';
+const LINK_ROWS = [
+  ACTIVE_LOGIN,
+  ...Array.from({length: 10}, (_, index) =>
+    loginRow(`idle-${index + 1}`, {label: `Idle login ${index + 1}`, position: index + 1})),
+  loginRow(LINK_TARGET, {label: 'Idle login 11', position: 11}),
+];
 
 // ---------------------------------------------------------------------------
 // The stub server: the page, and the row routes. A check holds its row busy for `state.checkMs`, as the server does.
@@ -249,7 +257,7 @@ function startServer(rows, checkMs) {
   };
   return new Promise((resolve) => {
     server.listen(0, '127.0.0.1', () => {
-      resolve({state, close, url: `http://127.0.0.1:${server.address().port}/`});
+      resolve({state, close, pageHtml, url: `http://127.0.0.1:${server.address().port}/`});
     });
   });
 }
@@ -266,8 +274,8 @@ async function awaitLoadCheck(page, state, after) {
 
 // The stub server, a Chrome profile directory and Chrome, released together on every path: a launch that throws, a
 // failed assertion and a passing run alike. A server or a profile directory that was made is always released.
-async function withChrome(body, {checkMs = 50} = {}) {
-  const fixture = await startServer([ACTIVE_LOGIN, IDLE_LOGIN], checkMs);
+async function withChrome(body, {checkMs = 50, rows = [ACTIVE_LOGIN, IDLE_LOGIN]} = {}) {
+  const fixture = await startServer(rows, checkMs);
   let profileDir = null;
   let chrome = null;
   try {
@@ -289,6 +297,15 @@ async function withPage({checkMs = 50}, body) {
     await awaitLoadCheck(page, fixture.state, 0);
     await body(page, fixture.state);
   }, {checkMs});
+}
+
+// The load-time checks are over: the stub counted `count` checks, each answer is applied, and no row is checking.
+async function awaitLoadChecks(page, state, count) {
+  const noneChecking = `[...document.querySelectorAll('tr[data-row]')].every((tr) => tr.dataset.busy !== 'check')`;
+  await until(
+    async () => state.checks >= count && state.checking.size === 0 && (await page.evaluate(noneChecking)),
+    'the load-time checks',
+  );
 }
 
 async function waitForPolls(state, count) {
@@ -529,5 +546,77 @@ test('the active login and a running check fit each window size the landing capt
       await until(async () => fixture.state.checking.size === 0, `${label}: the check to end`);
       fixture.state.checkMs = 50;
     }
+  });
+});
+
+test('a link to a login row opens the page with that row in view at each window size', async () => {
+  await withChrome(async (chrome, fixture) => {
+    assert.ok(fixture.pageHtml.includes('id="login:idle&amp;11"'), 'the ampersand is escaped in the HTML id');
+    const idleRows = LINK_ROWS.filter((row) => row.busy === '').length;
+    for (const size of WINDOW_SIZES) {
+      const label = `${size.width}x${size.height}`;
+      const loadChecks = fixture.state.checks;
+      const page = await openPage(chrome.cdp, `${fixture.url}#login:${LINK_TARGET}`, size);
+      await page.send('Emulation.setFocusEmulationEnabled', {enabled: true});
+      await awaitLoadChecks(page, fixture.state, loadChecks + idleRows);
+      await until(() => page.evaluate(`document.readyState === 'complete'`), `${label}: the page to finish loading`);
+
+      const link = await page.evaluate(`(() => {
+        const tr = document.getElementById('login:${LINK_TARGET}');
+        if (!tr) return null;
+        const box = tr.getBoundingClientRect();
+        return {
+          row: tr.dataset.row,
+          top: box.top,
+          bottom: box.bottom,
+          documentTop: box.top + scrollY,
+          height: innerHeight,
+        };
+      })()`);
+      assert.ok(link, `${label}: the row carries the id that the link names`);
+      assert.equal(link.row, LINK_TARGET, `${label}: the id is on the login's row`);
+      assert.ok(link.documentTop > link.height, `${label}: the row starts below the first screen`);
+      assert.ok(
+        link.top >= 0 && link.bottom <= link.height,
+        `${label}: the link opens the page with the row in view`,
+      );
+      await saveScreenshot(page, `link-${label}.png`);
+    }
+  }, {rows: LINK_ROWS});
+});
+
+test('a login row keeps its id when a check or a poll updates it', async () => {
+  await withPage({checkMs: 50}, async (page, state) => {
+    const rowIds = () => page.evaluate(
+      `Object.fromEntries([...document.querySelectorAll('tbody tr[data-row]')].map((tr) => [tr.dataset.row, tr.id]))`,
+    );
+    const ids = {gh: 'login:gh', aws: 'login:aws'};
+    assert.deepEqual(await rowIds(), ids, 'each login row carries its id');
+
+    await waitForPolls(state, 2);
+    assert.deepEqual(await rowIds(), ids, 'a poll keeps the ids');
+
+    const checks = state.checks;
+    await page.evaluate(`document.querySelector('[data-row="aws"] form[data-check] button').click()`);
+    await awaitLoadCheck(page, state, checks);
+    assert.deepEqual(await rowIds(), ids, 'a check keeps the ids');
+
+    state.rows.set('aws', {
+      ...state.rows.get('aws'),
+      state: 'needs_user',
+      state_label: 'Needs you',
+      detail: 'Approve the login in the new tab.',
+      next: 'Start login.',
+    });
+    await until(
+      () => page.evaluate(`document.querySelector('[data-row="aws"]').dataset.state === 'needs_user'`),
+      'the changed state to apply',
+    );
+    assert.deepEqual(await rowIds(), ids, 'a row update that moves the row keeps the ids');
+    assert.equal(
+      await page.evaluate(`document.querySelectorAll('[id^="login:"]').length`),
+      2,
+      'each login id is on one element',
+    );
   });
 });

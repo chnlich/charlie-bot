@@ -3,6 +3,7 @@
 
 use axum::body::Body;
 use axum::response::Response;
+use charliebot_compat::host_auth_page::login_row_link;
 use charliebot_html::{EscapeContext, escape};
 use http::{StatusCode, header};
 
@@ -18,9 +19,9 @@ pub fn response(name: &str, label: &str) -> Response {
 /// The answer's body: the login's label and the row link, both escaped.
 fn page(name: &str, label: &str) -> String {
   format!(
-    "<!doctype html>\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<p>Already signed in: {label}. No approval is needed.</p>\n<p><a href=\"/host-auth#login:{name}\">Back to the login row</a></p>\n",
+    "<!doctype html>\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<p>Already signed in: {label}. No approval is needed.</p>\n<p><a href=\"{href}\">Back to the login row</a></p>\n",
     label = escape(label, EscapeContext::Text),
-    name = escape(name, EscapeContext::QuotedAttribute),
+    href = escape(&login_row_link(name), EscapeContext::QuotedAttribute),
   )
 }
 

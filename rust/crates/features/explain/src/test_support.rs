@@ -13,8 +13,8 @@ use anyhow::bail;
 use charliebot_agents::backend_pool::{BackendPool, build_pool};
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_services::backend::{
-  AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, Env, LaunchArgs, ResumeStyle, Translate,
-  TransportKind,
+  AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, Env, LaunchArgs,
+  ResumeStyle, Translate, TransportKind,
 };
 use charliebot_services::{FeatureContext, HookError, RuntimeHooks, test_home};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
@@ -207,7 +207,8 @@ impl Home {
     let slots = self.features.hooks.metadata_slots();
     let path = self.features.store.metadata_path(session_id);
     fs::create_dir_all(path.parent().expect("a session directory")).expect("the session directory");
-    fs::create_dir_all(self.features.store.session_dir(session_id).join("data")).expect("the data directory");
+    fs::create_dir_all(self.features.store.session_dir(session_id).join("data"))
+      .expect("the data directory");
     fs::write(path, meta.to_json_string(&slots, true)).expect("the session metadata");
   }
 
@@ -215,11 +216,15 @@ impl Home {
   pub async fn append_round(&self, session_id: &str, assistant_text: Option<&str>) {
     let store = &self.features.store;
     store
-      .append_chat_event(session_id, json!({"type": "user", "message": {"content": [{"type": "text", "text": "Q"}]}}))
+      .append_chat_event(
+        session_id,
+        json!({"type": "user", "message": {"content": [{"type": "text", "text": "Q"}]}}),
+      )
       .await
       .expect("the user event");
     if let Some(text) = assistant_text {
-      let event = json!({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}});
+      let event =
+        json!({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}});
       store.append_chat_event(session_id, event).await.expect("the assistant event");
     }
     store.append_chat_event(session_id, json!({"type": "master_done"})).await.expect("the divider");
@@ -235,12 +240,15 @@ thread_local! {
 fn scripted_registry(factory: Arc<Scripted>) -> Arc<RuntimeHooks> {
   PENDING_FACTORY.with(|slot| *slot.borrow_mut() = Some(factory));
   let mut registry = RuntimeHooks::new();
-  registry.install_package("scripted-test", register_scripted).expect("the scripted type registers");
+  registry
+    .install_package("scripted-test", register_scripted)
+    .expect("the scripted type registers");
   Arc::new(registry)
 }
 
 fn register_scripted(registry: &mut RuntimeHooks) -> Result<(), HookError> {
-  let factory = PENDING_FACTORY.with(|slot| slot.borrow_mut().take()).expect("a factory is pending");
+  let factory =
+    PENDING_FACTORY.with(|slot| slot.borrow_mut().take()).expect("a factory is pending");
   let traits = BackendTraits {
     resume: ResumeStyle::NativeId,
     restart_reattach: false,

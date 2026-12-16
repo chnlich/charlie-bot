@@ -58,7 +58,9 @@ pub fn results_path(store: &Store, session_id: &str) -> PathBuf {
 }
 
 /// The blocking pool's run of `work`, awaited by the caller.
-async fn blocking<T: Send + 'static>(work: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> anyhow::Result<T> {
+async fn blocking<T: Send + 'static>(
+  work: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> anyhow::Result<T> {
   spawn_blocking(work).await?
 }
 
@@ -96,7 +98,9 @@ fn is_pending(entry: &Map<String, Value>) -> bool {
 
 /// A pending entry whose own request has outlived the one-shot budget.
 fn is_stale(entry: &Map<String, Value>) -> anyhow::Result<bool> {
-  let requested_at = field(entry, "requested_at")?.as_str().context("an explain entry's requested_at is not text")?;
+  let requested_at = field(entry, "requested_at")?
+    .as_str()
+    .context("an explain entry's requested_at is not text")?;
   let requested = OffsetDateTime::parse(requested_at, &Rfc3339)?;
   Ok(OffsetDateTime::now_utc() - requested > time::Duration::try_from(ONESHOT_TIMEOUT)?)
 }
@@ -152,7 +156,11 @@ async fn reap(
 }
 
 /// The last assistant text in the events `[0, upto + 1)`, or `None` when there is none.
-fn extract_round_text(store: &Store, session_id: &str, upto: i64) -> anyhow::Result<Option<String>> {
+fn extract_round_text(
+  store: &Store,
+  session_id: &str,
+  upto: i64,
+) -> anyhow::Result<Option<String>> {
   // A divider below zero leaves an empty range.
   let end = usize::try_from(upto.saturating_add(1)).unwrap_or(0);
   let range = store.load_chat_events_shared_range_sync(session_id, 0, end)?;
@@ -224,7 +232,8 @@ impl Generation {
     let store = Arc::clone(&self.features.store);
     let session_id = self.session_id.clone();
     let upto = self.upto;
-    let Some(round_text) = blocking(move || extract_round_text(&store, &session_id, upto)).await? else {
+    let Some(round_text) = blocking(move || extract_round_text(&store, &session_id, upto)).await?
+    else {
       return self.finish(Outcome::Error(NO_ROUND_TEXT_ERROR.to_string())).await;
     };
     let answer = self.ask(&round_text, timeout).await?;
@@ -252,9 +261,15 @@ impl Generation {
       backend_kwargs: Map::new(),
       manager_turn: false,
     };
-    let built = build_backend(Arc::clone(&self.features.hooks), &self.choice.option, &self.cfg, launch)?;
+    let built =
+      build_backend(Arc::clone(&self.features.hooks), &self.choice.option, &self.cfg, launch)?;
     let base_env = agent_environment::spawn_base_environment(&self.features)?;
-    let env = slot_environment::with_slot_env(&base_env.values, &self.features.hooks, &self.cfg, &self.choice.slot)?;
+    let env = slot_environment::with_slot_env(
+      &base_env.values,
+      &self.features.hooks,
+      &self.cfg,
+      &self.choice.slot,
+    )?;
     agent_one_shot_text(built, &env, &prompt, prompt::SYSTEM, Some(timeout)).await
   }
 
@@ -264,7 +279,8 @@ impl Generation {
       Outcome::Ready(answer) => ("ready", answer, None),
       Outcome::Error(error) => ("error", String::new(), Some(error)),
     };
-    let entry = terminal_entry(&self.choice.option.id, &self.requested_at, state, &answer, error.as_deref());
+    let entry =
+      terminal_entry(&self.choice.option.id, &self.requested_at, state, &answer, error.as_deref());
     let store = Arc::clone(&self.features.store);
     let session_id = self.session_id.clone();
     let upto = self.upto;
@@ -357,7 +373,10 @@ pub async fn get_explain_entry(
 
 /// `explain_status`: every entry's `{state, backend, generated_at}` in file order, bodies excluded. A stale pending
 /// entry is reaped on the way.
-pub async fn explain_status(features: &FeatureContext, session_id: &str) -> anyhow::Result<Map<String, Value>> {
+pub async fn explain_status(
+  features: &FeatureContext,
+  session_id: &str,
+) -> anyhow::Result<Map<String, Value>> {
   let path = results_path(&features.store, session_id);
   let results = blocking(move || load_results(&path)).await?;
   let mut summary = Map::new();
@@ -385,8 +404,8 @@ mod tests {
 
   use super::*;
   use crate::test_support::{
-    Home, OPTION_ID, Start, answer_script, delayed_answer_script, empty_script, failing_script, hanging_script,
-    subscribe,
+    Home, OPTION_ID, Start, answer_script, delayed_answer_script, empty_script, failing_script,
+    hanging_script, subscribe,
   };
 
   const ANSWER: &str = "The round set up the plan.";
@@ -427,7 +446,8 @@ mod tests {
 
   /// The write of one entry through the same writer the server uses.
   fn write_raw_entry(home: &Home, session_id: &str, upto: i64, entry: Map<String, Value>) {
-    write_entry(&results_path(&home.features.store, session_id), upto, entry).expect("the entry writes");
+    write_entry(&results_path(&home.features.store, session_id), upto, entry)
+      .expect("the entry writes");
   }
 
   #[test]
@@ -596,7 +616,10 @@ mod tests {
     generation(&home, "s1", 2).generate(ONESHOT_TIMEOUT).await;
 
     let frame: Value = serde_json::from_str(&frames.recv().await.expect("a frame")).unwrap();
-    assert_eq!(frame, json!({"type": "explain_status", "upto": 2, "state": "ready", "backend": OPTION_ID}));
+    assert_eq!(
+      frame,
+      json!({"type": "explain_status", "upto": 2, "state": "ready", "backend": OPTION_ID})
+    );
   }
 
   #[tokio::test]
@@ -611,9 +634,14 @@ mod tests {
     let dir_name = dir.file_name().unwrap().to_string_lossy();
     let suffix = dir_name.strip_prefix("charliebot-explain-").unwrap();
     assert_eq!(suffix.len(), 8);
-    assert!(suffix.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'));
+    assert!(
+      suffix.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+    );
     assert_eq!(fs::metadata(&copy.path).unwrap().permissions().mode() & 0o777, 0o444);
-    assert_eq!(fs::read(&copy.path).unwrap(), fs::read(home.features.store.chat_events_path("s1")).unwrap());
+    assert_eq!(
+      fs::read(&copy.path).unwrap(),
+      fs::read(home.features.store.chat_events_path("s1")).unwrap()
+    );
     drop(copy);
     assert!(!dir.exists());
   }
@@ -645,7 +673,8 @@ mod tests {
     let pending = pending_entry(OPTION_ID, &timefmt::utc_now_iso());
     write_raw_entry(&home, "s1", 2, pending.clone());
 
-    let (entry, created) = request_explain(&home.features, "s1", 2, choice_of(&home), cfg_of(&home)).await.unwrap();
+    let (entry, created) =
+      request_explain(&home.features, "s1", 2, choice_of(&home), cfg_of(&home)).await.unwrap();
 
     assert!(!created);
     assert_eq!(entry, pending);
@@ -659,7 +688,8 @@ mod tests {
     write_raw_entry(&home, "s1", 3, pending_entry(OPTION_ID, &stale_time()));
     let mut frames = subscribe(&home.features.store, "s1");
 
-    let (entry, created) = request_explain(&home.features, "s1", 3, choice_of(&home), cfg_of(&home)).await.unwrap();
+    let (entry, created) =
+      request_explain(&home.features, "s1", 3, choice_of(&home), cfg_of(&home)).await.unwrap();
 
     assert!(created);
     assert_eq!(entry["state"], "pending");
@@ -680,7 +710,11 @@ mod tests {
     assert_eq!(entry["answer"], "");
     assert_eq!(entry["error"], REAPED_ERROR);
     assert!(entry["generated_at"].is_string());
-    assert_eq!(entry_of(&home, "s1", 2).await, entry, "the reaped entry is what the file now holds");
+    assert_eq!(
+      entry_of(&home, "s1", 2).await,
+      entry,
+      "the reaped entry is what the file now holds"
+    );
   }
 
   #[tokio::test]
@@ -713,7 +747,9 @@ mod tests {
 
   #[tokio::test]
   async fn a_timeout_is_named_by_its_class_and_a_deeper_message_by_its_root() {
-    let elapsed = tokio::time::timeout(Duration::from_millis(1), std::future::pending::<()>()).await.unwrap_err();
+    let elapsed = tokio::time::timeout(Duration::from_millis(1), std::future::pending::<()>())
+      .await
+      .unwrap_err();
     let timeout = anyhow::Error::new(elapsed).context("running the one-shot");
     assert_eq!(exception_text(&timeout), TIMEOUT_ERROR);
 

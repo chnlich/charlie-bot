@@ -22,7 +22,8 @@ const ROUTE_PATTERNS: &[&str] = &[EXPLAIN_PATH, EXPLAIN_STATUS_PATH];
 /// `register`: the router under `/api/sessions`, over the backend pool that picks the explain member.
 pub fn register(registry: &mut RuntimeHooks, tasks: &Late<TaskRuntime>) -> Result<(), HookError> {
   let router_tasks = tasks.clone();
-  registry.router_patterns(move |features| routes(features, &router_tasks.get().pool), ROUTE_PATTERNS)
+  registry
+    .router_patterns(move |features| routes(features, &router_tasks.get().pool), ROUTE_PATTERNS)
 }
 
 /// The explain routes, with the feature context as their state. The 405 body names the first route of a path that
@@ -48,7 +49,10 @@ impl FromRef<ExplainRouteState> for Arc<BackendPool> {
 
 pub(crate) fn routes(features: &Arc<FeatureContext>, pool: &Arc<BackendPool>) -> Router {
   Router::new()
-    .route(EXPLAIN_PATH, refuse_other_methods(post(api::post_explain).get(api::get_explain), "POST"))
+    .route(
+      EXPLAIN_PATH,
+      refuse_other_methods(post(api::post_explain).get(api::get_explain), "POST"),
+    )
     .route(EXPLAIN_STATUS_PATH, get_only(api::get_explain_status))
     .with_state(ExplainRouteState { features: Arc::clone(features), pool: Arc::clone(pool) })
 }
@@ -61,7 +65,9 @@ mod tests {
   fn registers_one_router_that_claims_the_explain_paths_only() {
     let mut registry = RuntimeHooks::new();
     registry
-      .install_package("features.explain", |hooks| register(hooks, &charliebot_services::Late::default()))
+      .install_package("features.explain", |hooks| {
+        register(hooks, &charliebot_services::Late::default())
+      })
       .expect("the explain router registers");
 
     let routers = registry.routers();

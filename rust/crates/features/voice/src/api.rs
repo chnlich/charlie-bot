@@ -38,8 +38,13 @@ use crate::recording::{self, RecordingBackendFactory};
 use crate::recordings;
 use crate::wav;
 
-pub(crate) const DEVICE_FIELDS: &[&str] =
-  &["input_device", DEVICE_CAPTURE_SETTINGS_FIELD, "output_device", "communications_output_device", "device_error"];
+pub(crate) const DEVICE_FIELDS: &[&str] = &[
+  "input_device",
+  DEVICE_CAPTURE_SETTINGS_FIELD,
+  "output_device",
+  "communications_output_device",
+  "device_error",
+];
 
 /// The Recent recordings page's template, in the voice package's template directory.
 const RECORDINGS_PAGE_TEMPLATE: &str = "voice/recordings.html";
@@ -50,7 +55,10 @@ pub(crate) const RECORDINGS_PAGE_PATH: &str = "/voice-recordings";
 /// The routes of the voice feature, with the feature context as their state.
 pub(crate) fn routes(features: &Arc<FeatureContext>) -> Router {
   Router::new()
-    .route("/api/voice/{session_id}", post_only(upload_voice_recording).layer(DefaultBodyLimit::disable()))
+    .route(
+      "/api/voice/{session_id}",
+      post_only(upload_voice_recording).layer(DefaultBodyLimit::disable()),
+    )
     .route("/api/voice/{session_id}/startup", post_only(post_voice_startup))
     .route("/api/voice/recordings", get_only(list_voice_recordings))
     .route(RECORDINGS_PAGE_PATH, get_only(recordings_page))
@@ -245,7 +253,11 @@ async fn post_voice_startup(
     Err(response) => return *response,
   };
   if let Some(message) = record.check() {
-    return *extract::unprocessable("value_error", vec![json!("body")], format!("Value error, {message}"));
+    return *extract::unprocessable(
+      "value_error",
+      vec![json!("body")],
+      format!("Value error, {message}"),
+    );
   }
   let run_id = record.run_id.clone();
   if !recordings::valid_run_id(&run_id) {
@@ -260,10 +272,11 @@ async fn post_voice_startup(
   };
   let startup = serde_json::to_value(&record).expect("a startup record serializes to JSON");
   let startup_session_id = session_id.clone();
-  let persisted =
-    tokio::task::spawn_blocking(move || recordings::write_startup_part(&cfg, &startup_session_id, &run_id, startup))
-      .await
-      .expect("the startup persistence does not panic");
+  let persisted = tokio::task::spawn_blocking(move || {
+    recordings::write_startup_part(&cfg, &startup_session_id, &run_id, startup)
+  })
+  .await
+  .expect("the startup persistence does not panic");
   if let Err(error) = persisted {
     return responses::internal_error("OSError", error.to_string());
   }
@@ -327,7 +340,10 @@ impl<'a> VoiceStartup<'a> {
       mic_permission: record.mic_permission.as_deref(),
       track_ready_state: record.track_ready_state.as_deref(),
       track_muted: record.track_muted,
-      devices: record.devices.as_ref().map(|devices| serde_json::to_value(devices).expect("devices serialize")),
+      devices: record
+        .devices
+        .as_ref()
+        .map(|devices| serde_json::to_value(devices).expect("devices serialize")),
       user_agent: &record.user_agent,
       client_ts: &record.client_ts,
     }
@@ -337,8 +353,10 @@ impl<'a> VoiceStartup<'a> {
 /// The one `voice_startup` line: the body's fields in declaration order. The device object is written as
 /// `voice_transcribed` writes its five device fields, and an absent optional as null.
 fn log_voice_startup(session_id: &str, startup: &VoiceStartup<'_>) {
-  let device = |field: &str| device_text(startup.devices.as_ref().and_then(|devices| devices.get(field)));
-  let stop_to_text_ms = startup.stop_ms.zip(startup.text_ms).map(|(stop, text)| (text - stop) as f64);
+  let device =
+    |field: &str| device_text(startup.devices.as_ref().and_then(|devices| devices.get(field)));
+  let stop_to_text_ms =
+    startup.stop_ms.zip(startup.text_ms).map(|(stop, text)| (text - stop) as f64);
   let capture_gap_ms = startup
     .stop_ms
     .zip(startup.first_frame_ms)
@@ -349,14 +367,17 @@ fn log_voice_startup(session_id: &str, startup: &VoiceStartup<'_>) {
     .iter()
     .zip(&startup.partial_samples)
     .map(|(shown, samples)| {
-      (*shown - startup.first_frame_ms.expect("a preview partial follows the first audio frame")) as f64
+      (*shown - startup.first_frame_ms.expect("a preview partial follows the first audio frame"))
+        as f64
         - *samples as f64 / 16.0
     })
     .collect();
   partial_rtt_ms.sort_by(f64::total_cmp);
   let partial_rtt_p50_ms = match partial_rtt_ms.len() {
     0 => None,
-    length if length % 2 == 0 => Some((partial_rtt_ms[length / 2 - 1] + partial_rtt_ms[length / 2]) / 2.0),
+    length if length % 2 == 0 => {
+      Some((partial_rtt_ms[length / 2 - 1] + partial_rtt_ms[length / 2]) / 2.0)
+    }
     length => Some(partial_rtt_ms[length / 2]),
   };
   let partial_rtt_max_ms = partial_rtt_ms.last().copied();
@@ -495,7 +516,12 @@ async fn upload_recording(
       let failure_run_id = upload.run_id.clone();
       let failure_message = message.clone();
       let recorded = tokio::task::spawn_blocking(move || {
-        recordings::write_upload_failure(&failure_cfg, &failure_session_id, &failure_run_id, &failure_message)
+        recordings::write_upload_failure(
+          &failure_cfg,
+          &failure_session_id,
+          &failure_run_id,
+          &failure_message,
+        )
       })
       .await
       .expect("the failure recording does not panic");
@@ -510,7 +536,12 @@ async fn upload_recording(
   let transcript_run_id = upload.run_id.clone();
   let transcript_text = transcript.text.clone();
   let written = tokio::task::spawn_blocking(move || {
-    recordings::write_upload_transcript(&transcript_cfg, &transcript_session_id, &transcript_run_id, &transcript_text)
+    recordings::write_upload_transcript(
+      &transcript_cfg,
+      &transcript_session_id,
+      &transcript_run_id,
+      &transcript_text,
+    )
   })
   .await
   .expect("transcript persistence does not panic");
@@ -536,10 +567,12 @@ fn devices_form_field(raw: Option<&str>) -> Result<Option<Value>, VoiceRequestEr
   let Some(raw) = raw else {
     return Ok(None);
   };
-  let parsed: Value = serde_json::from_str(raw)
-    .map_err(|error| VoiceRequestError::bad_request(format!("malformed devices form field: {error}")))?;
+  let parsed: Value = serde_json::from_str(raw).map_err(|error| {
+    VoiceRequestError::bad_request(format!("malformed devices form field: {error}"))
+  })?;
   let has_device_keys = parsed.as_object().is_some_and(|object| {
-    object.len() == DEVICE_FIELDS.len() && DEVICE_FIELDS.iter().all(|field| object.contains_key(*field))
+    object.len() == DEVICE_FIELDS.len()
+      && DEVICE_FIELDS.iter().all(|field| object.contains_key(*field))
   });
   if !has_device_keys {
     return Err(VoiceRequestError::bad_request(format!(
@@ -552,7 +585,8 @@ fn devices_form_field(raw: Option<&str>) -> Result<Option<Value>, VoiceRequestEr
 
 /// The request's WAV as 16 kHz mono PCM16 frames, no longer than `max_samples`. Anything else is a 400.
 fn wav_body_to_pcm(body: &[u8], max_samples: usize) -> Result<Vec<u8>, VoiceRequestError> {
-  let wave = wav::read(body).map_err(|error| VoiceRequestError::bad_request(format!("malformed WAV body: {error}")))?;
+  let wave = wav::read(body)
+    .map_err(|error| VoiceRequestError::bad_request(format!("malformed WAV body: {error}")))?;
   if (wave.channels, wave.sample_width, wave.frame_rate) != (1, 2, SAMPLE_RATE as u32) {
     return Err(VoiceRequestError::bad_request(format!(
       "voice upload must be 16 kHz mono PCM16 WAV, got {}ch/{}bit/{}Hz",
@@ -580,11 +614,16 @@ fn error_response(error: VoiceRequestError) -> Response {
 
 /// The recent recordings JSON at `GET /api/voice/recordings?limit=N`: the newest rows across every session
 /// directory, one per run.
-async fn list_voice_recordings(State(features): State<Arc<FeatureContext>>, request: Request) -> Response {
+async fn list_voice_recordings(
+  State(features): State<Arc<FeatureContext>>,
+  request: Request,
+) -> Response {
   let (parts, _) = request.into_parts();
   let limit = match recordings::parse_list_limit(parts.uri.query().unwrap_or("")) {
     Ok(limit) => limit,
-    Err(message) => return responses::fast_json(StatusCode::BAD_REQUEST, &json!({ "error": message })),
+    Err(message) => {
+      return responses::fast_json(StatusCode::BAD_REQUEST, &json!({ "error": message }));
+    }
   };
   let cfg = match features.config.get() {
     Ok(cfg) => cfg,
@@ -607,8 +646,9 @@ async fn recordings_page(State(features): State<Arc<FeatureContext>>, parts: Par
     let rows = recordings::list_recordings(&cfg, recordings::DEFAULT_LIST_LIMIT)
       .map_err(|error| ("OSError".to_string(), error.to_string()))?;
     let templating = Arc::clone(&features.services.templating);
-    let asset_version =
-      templating.static_asset_version().map_err(|error| ("OSError".to_string(), error.to_string()))?;
+    let asset_version = templating
+      .static_asset_version()
+      .map_err(|error| ("OSError".to_string(), error.to_string()))?;
     templating
       .render_page(
         &features,
@@ -721,7 +761,11 @@ mod tests {
   }
 
   impl RecordingBackendFactory for FakeFactory {
-    fn build(&self, entry: &BackendEntry, _credentials: &Credentials) -> Box<dyn recording::RecordingBackend> {
+    fn build(
+      &self,
+      entry: &BackendEntry,
+      _credentials: &Credentials,
+    ) -> Box<dyn recording::RecordingBackend> {
       Box::new(FakeBackend {
         id: entry.protocol.id.to_string(),
         state: Arc::clone(&self.state),
@@ -788,11 +832,16 @@ mod tests {
 ";
 
   fn synthetic_config(home: &tempfile::TempDir) -> (Arc<CharlieBotConfig>, Arc<Credentials>) {
-    std::fs::write(home.path().join("config.yaml"), SYNTHETIC_VOICE_CONFIG).expect("write the synthetic config");
+    std::fs::write(home.path().join("config.yaml"), SYNTHETIC_VOICE_CONFIG)
+      .expect("write the synthetic config");
     let mut registry = charliebot_services::RuntimeHooks::new();
-    registry.install_package("features.voice", crate::register).expect("register the voice config section");
+    registry
+      .install_package("features.voice", crate::register)
+      .expect("register the voice config section");
     let cfg = Arc::new(registry.load_config(home.path()).expect("load the synthetic config"));
-    let credentials = Arc::new(charliebot_core::credentials::load_credentials(home.path()).expect("load credentials"));
+    let credentials = Arc::new(
+      charliebot_core::credentials::load_credentials(home.path()).expect("load credentials"),
+    );
     (cfg, credentials)
   }
 
@@ -822,7 +871,9 @@ mod tests {
     let home = tempfile::tempdir().expect("a temporary home is available");
     std::fs::write(home.path().join("config.yaml"), "").expect("write the synthetic config");
     let mut registry = charliebot_services::RuntimeHooks::new();
-    registry.install_package("features.voice", crate::register).expect("register the voice config section");
+    registry
+      .install_package("features.voice", crate::register)
+      .expect("register the voice config section");
     let features = charliebot_services::test_home::features_over(home.path(), Arc::new(registry));
     (home, features)
   }
@@ -873,7 +924,8 @@ mod tests {
 
   async fn capture_events_async<T>(future: impl Future<Output = T>) -> (T, Vec<Event>) {
     let events = Arc::new(Mutex::new(Vec::new()));
-    let capture = charliebot_core::test_support::install_events(Arc::new(CaptureSink(Arc::clone(&events))));
+    let capture =
+      charliebot_core::test_support::install_events(Arc::new(CaptureSink(Arc::clone(&events))));
     let result = future.await;
     drop(capture);
     let captured = events.lock().expect("the capture lock is not poisoned").clone();
@@ -928,7 +980,10 @@ mod tests {
     assert_eq!(body_text(response).await, r#"{"text":"synthetic remote words"}"#);
     let state = state.lock().expect("the fake lock is not poisoned");
     let [call] = state.calls.as_slice() else { panic!("one live backend call was recorded") };
-    assert_eq!(call.chunks.iter().map(Vec::len).collect::<Vec<_>>(), [recording::VOICE_CHUNK_SAMPLES * 2, 20]);
+    assert_eq!(
+      call.chunks.iter().map(Vec::len).collect::<Vec<_>>(),
+      [recording::VOICE_CHUNK_SAMPLES * 2, 20]
+    );
     assert_eq!(call.chunks.concat(), vec![0_u8; samples * 2]);
     assert!(call.vocabulary.is_empty());
     assert!(call.languages.is_empty());
@@ -938,7 +993,10 @@ mod tests {
       .filter(|path| path.extension().is_some_and(|extension| extension == "wav"))
       .collect();
     assert_eq!(wavs.len(), 1);
-    assert_eq!(std::fs::read_to_string(wavs[0].with_extension("txt")).expect("read the transcript"), FINAL_TEXT);
+    assert_eq!(
+      std::fs::read_to_string(wavs[0].with_extension("txt")).expect("read the transcript"),
+      FINAL_TEXT
+    );
     let transcribed = transcribed(&logs);
     assert_eq!(transcribed.len(), 1);
     assert_eq!(transcribed[0]["backend"], BACKEND_ID);
@@ -959,7 +1017,13 @@ mod tests {
     assert!(body.starts_with(r#"{"error":"voice transcription failed"#));
     assert!(body.contains("fake transcription failure"));
     let files = files_under(&voice_dir(&cfg));
-    assert_eq!(files.iter().filter(|path| path.extension().is_some_and(|extension| extension == "wav")).count(), 1);
+    assert_eq!(
+      files
+        .iter()
+        .filter(|path| path.extension().is_some_and(|extension| extension == "wav"))
+        .count(),
+      1
+    );
     assert!(!files.iter().any(|path| path.extension().is_some_and(|extension| extension == "txt")));
     assert!(transcribed(&logs).is_empty());
   }
@@ -969,12 +1033,16 @@ mod tests {
     let home = tempfile::tempdir().expect("make an isolated home");
     let (cfg, credentials) = synthetic_config(&home);
     let (_factory, state) = fake_factory(&cfg);
-    state.lock().expect("the fake lock is not poisoned").unavailable = Some("needs gemini.api_key".to_string());
+    state.lock().expect("the fake lock is not poisoned").unavailable =
+      Some("needs gemini.api_key".to_string());
 
     let (response, logs) = post(&cfg, &credentials, &state, Some(BACKEND_ID), None, 160).await;
 
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(body_text(response).await, r#"{"error":"gemini is unavailable: needs gemini.api_key"}"#);
+    assert_eq!(
+      body_text(response).await,
+      r#"{"error":"gemini is unavailable: needs gemini.api_key"}"#
+    );
     assert!(state.lock().expect("the fake lock is not poisoned").calls.is_empty());
     assert_eq!(
       files_under(&voice_dir(&cfg))
@@ -992,7 +1060,8 @@ mod tests {
     let (cfg, credentials) = synthetic_config(&home);
     let (_factory, state) = fake_factory(&cfg);
 
-    let (response, logs) = post(&cfg, &credentials, &state, Some("does-not-exist"), None, 160).await;
+    let (response, logs) =
+      post(&cfg, &credentials, &state, Some("does-not-exist"), None, 160).await;
 
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert!(body_text(response).await.contains("does-not-exist"));
@@ -1087,8 +1156,12 @@ mod tests {
 
   async fn post_startup(features: &Arc<FeatureContext>, body: Value) -> (Response, Vec<Event>) {
     let request = startup_request(&body);
-    capture_events_async(post_voice_startup(State(Arc::clone(features)), AxumPath(SESSION_ID.to_string()), request))
-      .await
+    capture_events_async(post_voice_startup(
+      State(Arc::clone(features)),
+      AxumPath(SESSION_ID.to_string()),
+      request,
+    ))
+    .await
   }
 
   fn startup_lines(logs: &[Event]) -> Vec<&Event> {
@@ -1105,7 +1178,8 @@ mod tests {
     let lines = startup_lines(&logs);
     assert_eq!(lines.len(), 1);
     let line = lines[0];
-    let names: Vec<&str> = line.keys().map(String::as_str).filter(|name| *name != "event").collect();
+    let names: Vec<&str> =
+      line.keys().map(String::as_str).filter(|name| *name != "event").collect();
     assert_eq!(
       names,
       [
@@ -1181,8 +1255,8 @@ mod tests {
       .into_iter()
       .find(|path| path.extension().is_some_and(|extension| extension == "json"))
       .expect("the startup part is persisted");
-    let parts: Value =
-      serde_json::from_slice(&std::fs::read(json_path).expect("read the parts")).expect("the parts parse");
+    let parts: Value = serde_json::from_slice(&std::fs::read(json_path).expect("read the parts"))
+      .expect("the parts parse");
     assert_eq!(parts["startup"]["chunk_sent_ms"], json!([0, 172, 344]));
     assert_eq!(parts["startup"]["partial_shown_ms"], json!([544, 672, 872]));
     assert_eq!(parts["startup"]["partial_samples"], json!([2048, 4096, 6144]));
@@ -1259,7 +1333,13 @@ mod tests {
     for field in ["mic_open_ms", "graph_ready_ms", "first_frame_ms", "first_sound_ms"] {
       assert_eq!(line[field], "null", "{field}");
     }
-    for field in ["input_device", "capture_settings", "output_device", "communications_output_device", "device_error"] {
+    for field in [
+      "input_device",
+      "capture_settings",
+      "output_device",
+      "communications_output_device",
+      "device_error",
+    ] {
       assert_eq!(line[field], "null", "{field}");
     }
     assert_eq!(line["track_muted"], "null");
@@ -1316,7 +1396,8 @@ mod tests {
     let (cfg, credentials) = synthetic_config(&home);
     let (_factory, state) = fake_factory(&cfg);
 
-    let (response, logs) = post(&cfg, &credentials, &state, Some(BACKEND_ID), Some(DEVICES_JSON), 160).await;
+    let (response, logs) =
+      post(&cfg, &credentials, &state, Some(BACKEND_ID), Some(DEVICES_JSON), 160).await;
 
     assert_eq!(body_text(response).await, r#"{"text":"synthetic remote words"}"#);
     let transcribed = transcribed(&logs);
@@ -1345,7 +1426,13 @@ mod tests {
 
     assert_eq!(response.status(), StatusCode::OK);
     let line = transcribed(&logs)[0];
-    for field in ["input_device", "capture_settings", "output_device", "communications_output_device", "device_error"] {
+    for field in [
+      "input_device",
+      "capture_settings",
+      "output_device",
+      "communications_output_device",
+      "device_error",
+    ] {
       assert_eq!(line[field], "null", "{field}");
     }
   }
@@ -1356,7 +1443,8 @@ mod tests {
     let (cfg, credentials) = synthetic_config(&home);
     let (_factory, state) = fake_factory(&cfg);
 
-    let (response, logs) = post(&cfg, &credentials, &state, Some(BACKEND_ID), Some("not json at all"), 160).await;
+    let (response, logs) =
+      post(&cfg, &credentials, &state, Some(BACKEND_ID), Some("not json at all"), 160).await;
 
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert!(body_text(response).await.contains("malformed devices form field"));
@@ -1371,7 +1459,8 @@ mod tests {
     let (_factory, state) = fake_factory(&cfg);
     let short = r#"{"input_device": "Test Microphone", "capture_settings": null, "communications_output_device": null, "device_error": null}"#;
 
-    let (response, logs) = post(&cfg, &credentials, &state, Some(BACKEND_ID), Some(short), 160).await;
+    let (response, logs) =
+      post(&cfg, &credentials, &state, Some(BACKEND_ID), Some(short), 160).await;
 
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert!(body_text(response).await.contains("exactly"));
@@ -1393,7 +1482,12 @@ mod tests {
       .expect("the list answers over the failed upload");
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["failure"]["stage"], "upload");
-    assert!(rows[0]["failure"]["error"].as_str().expect("the error text").contains("fake transcription failure"));
+    assert!(
+      rows[0]["failure"]["error"]
+        .as_str()
+        .expect("the error text")
+        .contains("fake transcription failure")
+    );
     assert_eq!(rows[0]["transcript"], Value::Null);
     assert_eq!(rows[0]["audio_path_kind"], "upload");
     assert!(rows[0]["audio_url"].is_string(), "the failed upload keeps its WAV");
@@ -1437,7 +1531,10 @@ mod tests {
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert!(body_text(response).await.contains("eight lowercase hex"));
     assert!(transcribed(&logs).is_empty());
-    assert!(files_under(&cfg.sessions_dir()).is_empty(), "no path was built from the invalid run id");
+    assert!(
+      files_under(&cfg.sessions_dir()).is_empty(),
+      "no path was built from the invalid run id"
+    );
   }
 
   #[tokio::test]
@@ -1467,11 +1564,14 @@ mod tests {
       .find(|path| path.extension().is_some_and(|extension| extension == "json"))
       .expect("the startup report writes the run json");
     let parts: Value =
-      serde_json::from_slice(&std::fs::read(parts_path).expect("read the run json")).expect("the run json parses");
+      serde_json::from_slice(&std::fs::read(parts_path).expect("read the run json"))
+        .expect("the run json parses");
     assert_eq!(parts["startup"]["chunk_sent_ms"], json!([0, 172, 344]));
     assert_eq!(parts["startup"]["partial_shown_ms"], json!([544, 672, 872]));
     assert_eq!(parts["startup"]["partial_samples"], json!([2048, 4096, 6144]));
-    for field in ["audio_url", "duration_s", "digital_silence", "peak_dbfs", "rms_dbfs", "transcript"] {
+    for field in
+      ["audio_url", "duration_s", "digital_silence", "peak_dbfs", "rms_dbfs", "transcript"]
+    {
       assert_eq!(row[field], Value::Null, "{field} of a run without audio");
     }
   }
@@ -1487,6 +1587,9 @@ mod tests {
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert!(startup_lines(&logs).is_empty());
     let cfg = features.config.get().expect("the config loads");
-    assert!(files_under(&cfg.sessions_dir()).is_empty(), "no path was built from the invalid run id");
+    assert!(
+      files_under(&cfg.sessions_dir()).is_empty(),
+      "no path was built from the invalid run id"
+    );
   }
 }

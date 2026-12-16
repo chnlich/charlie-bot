@@ -30,7 +30,9 @@ pub(crate) enum TranscriptionError {
 impl Display for TranscriptionError {
   fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
     match self {
-      TranscriptionError::Rejected(message) | TranscriptionError::Failure(message) => formatter.write_str(message),
+      TranscriptionError::Rejected(message) | TranscriptionError::Failure(message) => {
+        formatter.write_str(message)
+      }
     }
   }
 }
@@ -97,7 +99,12 @@ pub(crate) struct LanguageSpec {
 }
 
 const LANGUAGES: &[LanguageSpec] = &[
-  LanguageSpec { code: "zh", gemini_code: "cmn-Hans-CN", muse_bias: "Mandarin Chinese", openai_code: "zh" },
+  LanguageSpec {
+    code: "zh",
+    gemini_code: "cmn-Hans-CN",
+    muse_bias: "Mandarin Chinese",
+    openai_code: "zh",
+  },
   LanguageSpec { code: "en", gemini_code: "en-US", muse_bias: "English", openai_code: "en" },
 ];
 
@@ -117,7 +124,8 @@ impl CredentialRef {
   /// The reference a config value names, or `None` when the value is not `section.field`.
   pub(crate) fn parse(text: &str) -> Option<Self> {
     let (section, field) = text.split_once('.')?;
-    (!section.is_empty() && !field.is_empty()).then(|| Self { section: section.to_string(), field: field.to_string() })
+    (!section.is_empty() && !field.is_empty())
+      .then(|| Self { section: section.to_string(), field: field.to_string() })
   }
 }
 
@@ -166,8 +174,13 @@ fn credential_token(credentials: &Credentials, credential: &CredentialRef) -> Op
 }
 
 /// Why an entry cannot run yet, or `None` when its credential is set.
-pub(crate) fn unavailable_reason(entry: &BackendEntry, credentials: &Credentials) -> Option<String> {
-  credential_token(credentials, &entry.credential).is_none().then(|| needed_credential(&entry.credential))
+pub(crate) fn unavailable_reason(
+  entry: &BackendEntry,
+  credentials: &Credentials,
+) -> Option<String> {
+  credential_token(credentials, &entry.credential)
+    .is_none()
+    .then(|| needed_credential(&entry.credential))
 }
 
 #[cfg(test)]
@@ -219,7 +232,14 @@ impl Backend {
     clock: Arc<dyn Clock>,
     audio_bytes_per_second: f64,
   ) -> Self {
-    Self::for_test(BackendKind::Muse, "muse-voice-transcribe-1.0", token, endpoint_url, clock, audio_bytes_per_second)
+    Self::for_test(
+      BackendKind::Muse,
+      "muse-voice-transcribe-1.0",
+      token,
+      endpoint_url,
+      clock,
+      audio_bytes_per_second,
+    )
   }
 
   #[cfg(test)]
@@ -286,11 +306,12 @@ pub(crate) fn parse_json(raw: &str) -> Result<Value, String> {
 pub(crate) fn message_text(message: Message) -> Result<String, TranscriptionError> {
   match message {
     Message::Text(text) => Ok(text),
-    Message::Binary(bytes) => String::from_utf8(bytes).map_err(|error| TranscriptionError::Failure(error.to_string())),
-    Message::Close(frame) => Err(
-      close_error(frame.as_ref())
-        .unwrap_or_else(|| TranscriptionError::Failure("connection closed before a final transcription".to_string())),
-    ),
+    Message::Binary(bytes) => {
+      String::from_utf8(bytes).map_err(|error| TranscriptionError::Failure(error.to_string()))
+    }
+    Message::Close(frame) => Err(close_error(frame.as_ref()).unwrap_or_else(|| {
+      TranscriptionError::Failure("connection closed before a final transcription".to_string())
+    })),
   }
 }
 
@@ -303,10 +324,12 @@ pub(crate) fn receive_result(
       None => Ok(None),
     },
     Some(Ok(message)) => Ok(Some(message)),
-    Some(Err(ws_client::Error::ConnectionClosed { received, .. })) => match close_error(received.as_ref()) {
-      Some(error) => Err(error),
-      None => Ok(None),
-    },
+    Some(Err(ws_client::Error::ConnectionClosed { received, .. })) => {
+      match close_error(received.as_ref()) {
+        Some(error) => Err(error),
+        None => Ok(None),
+      }
+    }
     Some(Err(error)) => Err(TranscriptionError::Failure(error.to_string())),
     None => Ok(None),
   }
@@ -315,10 +338,13 @@ pub(crate) fn receive_result(
 pub(crate) fn close_error(frame: Option<&CloseFrame>) -> Option<TranscriptionError> {
   match frame {
     Some(frame) if matches!(frame.code, 1000 | 1001 | 1005) => None,
-    Some(frame) => {
-      Some(TranscriptionError::Failure(format!("connection closed mid-stream (code {}: {})", frame.code, frame.reason)))
+    Some(frame) => Some(TranscriptionError::Failure(format!(
+      "connection closed mid-stream (code {}: {})",
+      frame.code, frame.reason
+    ))),
+    None => {
+      Some(TranscriptionError::Failure("connection closed mid-stream (code None: )".to_string()))
     }
-    None => Some(TranscriptionError::Failure("connection closed mid-stream (code None: )".to_string())),
   }
 }
 
@@ -365,7 +391,8 @@ impl AudioPacer {
   pub(crate) async fn next_audio(&mut self, cancelled: &mut Receiver<bool>) -> Option<Vec<u8>> {
     let chunk = audio_or_cancel(&self.audio, cancelled).await?;
     let started_at = *self.started_at.get_or_insert_with(|| self.config.clock.monotonic());
-    let target = started_at + (self.sent_bytes as f64 / self.config.bytes_per_second - AUDIO_LEAD_CAP_SECONDS).max(0.0);
+    let target = started_at
+      + (self.sent_bytes as f64 / self.config.bytes_per_second - AUDIO_LEAD_CAP_SECONDS).max(0.0);
     let delay = target - self.config.clock.monotonic();
     if delay > 0.0 {
       tokio::select! {
@@ -389,7 +416,9 @@ pub(crate) async fn wait_cancelled(cancelled: &mut Receiver<bool>) {
   let _ = cancelled.changed().await;
 }
 
-pub(crate) async fn abort_sender_task(task: JoinHandle<Result<(), String>>) -> Result<(), TranscriptionError> {
+pub(crate) async fn abort_sender_task(
+  task: JoinHandle<Result<(), String>>,
+) -> Result<(), TranscriptionError> {
   task.abort();
   match task.await {
     Ok(Ok(())) => Ok(()),
@@ -462,7 +491,9 @@ pub(crate) fn normalize_transcript(text: String) -> String {
       }
       if let Some(mark) = compact.get(index).copied() {
         let closes_clause = is_clause_mark(mark)
-          && compact.get(index + 1).is_none_or(|next| str_methods::is_whitespace(*next) || !next.is_ascii());
+          && compact
+            .get(index + 1)
+            .is_none_or(|next| str_methods::is_whitespace(*next) || !next.is_ascii());
         if closes_clause {
           continue;
         }

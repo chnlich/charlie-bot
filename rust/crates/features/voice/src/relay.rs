@@ -37,7 +37,10 @@ struct RelaySettings {
   run_id: String,
 }
 
-pub(crate) fn handler(features: Arc<FeatureContext>, request: WebSocketRequest) -> BoxFuture<'static, Response> {
+pub(crate) fn handler(
+  features: Arc<FeatureContext>,
+  request: WebSocketRequest,
+) -> BoxFuture<'static, Response> {
   Box::pin(async move {
     let session_id = request.segments.first().expect("the route captures its session id").clone();
     let backend_id = query_value(&request.query, "backend").unwrap_or_default();
@@ -53,42 +56,54 @@ pub(crate) fn handler(features: Arc<FeatureContext>, request: WebSocketRequest) 
     };
     let refusal = match &backend {
       Err(error) => Some(error.clone()),
-      Ok(backend) => backend
-        .unavailable_reason()
-        .map(|reason| format!("voice backend {} is unavailable: {reason}", text_repr::str_repr(backend.id()))),
+      Ok(backend) => backend.unavailable_reason().map(|reason| {
+        format!("voice backend {} is unavailable: {reason}", text_repr::str_repr(backend.id()))
+      }),
     };
     let refusal = refusal.or_else(|| run_id_refusal(&run_id));
-    request.upgrade.max_message_size(16_777_216).max_frame_size(16_777_216).on_upgrade(move |socket| async move {
-      let (writer, reader) = socket.split();
-      let writer = Arc::new(Mutex::new(writer));
-      if let Some(message) = refusal {
-        send_error_frame(&writer, &message, &session_id, &backend_id).await;
-        close_socket(&writer).await;
-        return;
-      }
-      let backend = backend.expect("a backend without a refusal is built");
-      let config = match config {
-        Ok(config) => config,
-        Err(error) => {
-          let message = error.to_string();
+    request.upgrade.max_message_size(16_777_216).max_frame_size(16_777_216).on_upgrade(
+      move |socket| async move {
+        let (writer, reader) = socket.split();
+        let writer = Arc::new(Mutex::new(writer));
+        if let Some(message) = refusal {
           send_error_frame(&writer, &message, &session_id, &backend_id).await;
           close_socket(&writer).await;
           return;
         }
-      };
-      let settings = config.section::<VoiceSettings>(VOICE_SECTION_KEY);
-      let vocabulary = settings.vocabulary.clone();
-      let languages = settings.languages.clone();
-      relay_preview(writer, reader, RelaySettings { config, vocabulary, languages, session_id, run_id }, backend).await;
-    })
+        let backend = backend.expect("a backend without a refusal is built");
+        let config = match config {
+          Ok(config) => config,
+          Err(error) => {
+            let message = error.to_string();
+            send_error_frame(&writer, &message, &session_id, &backend_id).await;
+            close_socket(&writer).await;
+            return;
+          }
+        };
+        let settings = config.section::<VoiceSettings>(VOICE_SECTION_KEY);
+        let vocabulary = settings.vocabulary.clone();
+        let languages = settings.languages.clone();
+        relay_preview(
+          writer,
+          reader,
+          RelaySettings { config, vocabulary, languages, session_id, run_id },
+          backend,
+        )
+        .await;
+      },
+    )
   })
 }
 
 /// Why the relay refuses a socket before any recording work: the run id is not the eight lowercase hex
 /// characters the browser makes at the click. A run id outside that form never becomes a path.
 fn run_id_refusal(run_id: &str) -> Option<String> {
-  (!recordings::valid_run_id(run_id))
-    .then(|| format!("voice relay requires an eight lowercase hex run_id, got {}", text_repr::str_repr(run_id)))
+  (!recordings::valid_run_id(run_id)).then(|| {
+    format!(
+      "voice relay requires an eight lowercase hex run_id, got {}",
+      text_repr::str_repr(run_id)
+    )
+  })
 }
 
 async fn relay_preview(
@@ -255,7 +270,9 @@ async fn record_relay_failure(run: &RelayRun<'_>, reason: &str) {
     Ok(Err(error)) => {
       tracing::error!(target: VOICE_LOG_TARGET, error = %error, "voice_preview_failure_record_failed")
     }
-    Err(error) => tracing::error!(target: VOICE_LOG_TARGET, error = %error, "voice_preview_failure_record_failed"),
+    Err(error) => {
+      tracing::error!(target: VOICE_LOG_TARGET, error = %error, "voice_preview_failure_record_failed")
+    }
   }
 }
 
@@ -361,7 +378,11 @@ async fn stream_preview(context: StreamContext) {
   }
 }
 
-async fn archive_final(writer: &SocketWriter, run: &RelayRun<'_>, event: &TranscriptEvent) -> Result<(), String> {
+async fn archive_final(
+  writer: &SocketWriter,
+  run: &RelayRun<'_>,
+  event: &TranscriptEvent,
+) -> Result<(), String> {
   match archive_final_with(run, event, |_, text| async move {
     send_frame(writer, json!({ "type": "final", "text": text })).await
   })
@@ -505,7 +526,11 @@ async fn await_streamer(streamer: Option<JoinHandle<()>>) {
   }
 }
 
-async fn await_backend_worker(worker: JoinHandle<Result<(), TranscriptionError>>, session_id: &str, backend_id: &str) {
+async fn await_backend_worker(
+  worker: JoinHandle<Result<(), TranscriptionError>>,
+  session_id: &str,
+  backend_id: &str,
+) {
   match worker.await {
     Ok(Ok(())) => {}
     Ok(Err(error)) => {
@@ -519,14 +544,19 @@ async fn await_backend_worker(worker: JoinHandle<Result<(), TranscriptionError>>
 }
 
 async fn send_frame(writer: &SocketWriter, payload: Value) -> Result<(), String> {
-  let text =
-    String::from_utf8(charliebot_compat::json::starlette_bytes(&payload)).map_err(|error| error.to_string())?;
+  let text = String::from_utf8(charliebot_compat::json::starlette_bytes(&payload))
+    .map_err(|error| error.to_string())?;
   let mut writer = writer.lock().await;
   writer.send(Message::Text(text.into())).await.map_err(|error| error.to_string())
 }
 
 /// The relay's one error-frame path: a socket that no longer takes the frame is reported, not dropped.
-async fn send_error_frame(writer: &SocketWriter, message: &str, session_id: &str, backend_id: &str) {
+async fn send_error_frame(
+  writer: &SocketWriter,
+  message: &str,
+  session_id: &str,
+  backend_id: &str,
+) {
   if let Err(error) = send_frame(writer, json!({ "type": "error", "message": message })).await {
     log_socket_lost(session_id, backend_id, &error);
   }
@@ -549,8 +579,8 @@ async fn drain_socket(reader: &mut SplitStream<WebSocket>) {
 }
 
 fn preview_end_devices(text: &str) -> Result<Option<Value>, String> {
-  let control: Value =
-    serde_json::from_str(text).map_err(|_| format!("malformed preview control frame {}", text_repr::str_repr(text)))?;
+  let control: Value = serde_json::from_str(text)
+    .map_err(|_| format!("malformed preview control frame {}", text_repr::str_repr(text)))?;
   let Some(control) = control.as_object() else {
     return Err(format!("unsupported preview control frame {}", text_repr::str_repr(text)));
   };
@@ -567,7 +597,8 @@ fn preview_end_devices(text: &str) -> Result<Option<Value>, String> {
       text_repr::value_repr(devices)
     ));
   };
-  let fields_match = devices.len() == DEVICE_FIELDS.len() && DEVICE_FIELDS.iter().all(|key| devices.contains_key(*key));
+  let fields_match = devices.len() == DEVICE_FIELDS.len()
+    && DEVICE_FIELDS.iter().all(|key| devices.contains_key(*key));
   if !fields_match {
     return Err(format!(
       "end frame devices must carry exactly {}: {}",
@@ -593,7 +624,8 @@ mod tests {
   use axum::routing::get;
   use axum::serve::ListenerExt;
   use charliebot_core::config::{
-    BackendsConfig, GithubConfig, PathsConfig, RemoteRunConfig, Sections, ServerConfig, TelegramConfig, UiConfig,
+    BackendsConfig, GithubConfig, PathsConfig, RemoteRunConfig, Sections, ServerConfig,
+    TelegramConfig, UiConfig,
   };
   use futures_util::{SinkExt, StreamExt};
   use tokio::net::TcpListener;
@@ -671,30 +703,42 @@ mod tests {
     })
   }
 
-  async fn relay_test_handler(State(state): State<Arc<RelayTestState>>, upgrade: WebSocketUpgrade) -> Response {
-    upgrade.max_message_size(16_777_216).max_frame_size(16_777_216).on_upgrade(move |socket| async move {
-      let (writer, reader) = socket.split();
-      relay_preview_with_queue(
-        Arc::new(Mutex::new(writer)),
-        reader,
-        RelaySettings {
-          config: Arc::clone(&state.config),
-          vocabulary: Vec::new(),
-          languages: Vec::new(),
-          session_id: "synthetic-session".to_string(),
-          run_id: "5e1f2a3b".to_string(),
-        },
-        Backend::gemini_for_test("synthetic-key", &state.endpoint_url),
-        AudioQueue::new_with_limits_for_test(state.max_preview_queue_bytes, state.max_recording_samples * 2),
-      )
-      .await;
-      state.relay_finished.send_replace(true);
-    })
+  async fn relay_test_handler(
+    State(state): State<Arc<RelayTestState>>,
+    upgrade: WebSocketUpgrade,
+  ) -> Response {
+    upgrade.max_message_size(16_777_216).max_frame_size(16_777_216).on_upgrade(
+      move |socket| async move {
+        let (writer, reader) = socket.split();
+        relay_preview_with_queue(
+          Arc::new(Mutex::new(writer)),
+          reader,
+          RelaySettings {
+            config: Arc::clone(&state.config),
+            vocabulary: Vec::new(),
+            languages: Vec::new(),
+            session_id: "synthetic-session".to_string(),
+            run_id: "5e1f2a3b".to_string(),
+          },
+          Backend::gemini_for_test("synthetic-key", &state.endpoint_url),
+          AudioQueue::new_with_limits_for_test(
+            state.max_preview_queue_bytes,
+            state.max_recording_samples * 2,
+          ),
+        )
+        .await;
+        state.relay_finished.send_replace(true);
+      },
+    )
   }
 
   async fn start_relay_test(mode: FakeMode, max_recording_samples: usize) -> RelayTestServer {
-    start_relay_test_with_limits(mode, PREVIEW_QUEUE_SECONDS * crate::audio::SAMPLE_RATE * 2, max_recording_samples)
-      .await
+    start_relay_test_with_limits(
+      mode,
+      PREVIEW_QUEUE_SECONDS * crate::audio::SAMPLE_RATE * 2,
+      max_recording_samples,
+    )
+    .await
   }
 
   async fn start_relay_test_with_limits(
@@ -702,11 +746,15 @@ mod tests {
     max_preview_queue_bytes: usize,
     max_recording_samples: usize,
   ) -> RelayTestServer {
-    let backend_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind a fake backend listener");
-    let endpoint_url = format!("ws://{}", backend_listener.local_addr().expect("read fake backend address"));
+    let backend_listener =
+      TcpListener::bind("127.0.0.1:0").await.expect("bind a fake backend listener");
+    let endpoint_url =
+      format!("ws://{}", backend_listener.local_addr().expect("read fake backend address"));
     let (provider_connected_tx, provider_connected) = oneshot::channel();
     let fake_backend = tokio::spawn(async move {
-      let Ok(Ok((stream, _))) = tokio::time::timeout(Duration::from_secs(3), backend_listener.accept()).await else {
+      let Ok(Ok((stream, _))) =
+        tokio::time::timeout(Duration::from_secs(3), backend_listener.accept()).await
+      else {
         return;
       };
       stream.set_nodelay(true).expect("disable Nagle on the fake backend socket");
@@ -715,7 +763,10 @@ mod tests {
       let Some(Ok(ServerMessage::Text(_setup))) = socket.next().await else {
         panic!("Gemini sends its setup frame");
       };
-      socket.send(ServerMessage::Text(r#"{"setupComplete":{}}"#.into())).await.expect("send the fake setup reply");
+      socket
+        .send(ServerMessage::Text(r#"{"setupComplete":{}}"#.into()))
+        .await
+        .expect("send the fake setup reply");
       while let Some(message) = socket.next().await {
         match message.expect("read the Gemini client frame") {
           ServerMessage::Text(text) => {
@@ -726,7 +777,8 @@ mod tests {
             if matches!(mode, FakeMode::FinalBeforeEnd) && is_audio {
               socket
                 .send(ServerMessage::Text(
-                  r#"{"serverContent":{"inputTranscription":{"text":"synthetic early final"}}}"#.into(),
+                  r#"{"serverContent":{"inputTranscription":{"text":"synthetic early final"}}}"#
+                    .into(),
                 ))
                 .await
                 .expect("send the early final");
@@ -736,7 +788,8 @@ mod tests {
             if matches!(mode, FakeMode::FinalAfterEnd) && is_end {
               socket
                 .send(ServerMessage::Text(
-                  r#"{"serverContent":{"interimInputTranscription":{"text":"synthetic partial"}}}"#.into(),
+                  r#"{"serverContent":{"interimInputTranscription":{"text":"synthetic partial"}}}"#
+                    .into(),
                 ))
                 .await
                 .expect("send the partial");
@@ -771,7 +824,8 @@ mod tests {
     let address = listener.local_addr().expect("read relay server address");
     let app = Router::new().route("/ws", get(relay_test_handler)).with_state(state);
     let server = tokio::spawn(async move {
-      let listener = listener.tap_io(|stream| stream.set_nodelay(true).expect("disable Nagle on the relay socket"));
+      let listener = listener
+        .tap_io(|stream| stream.set_nodelay(true).expect("disable Nagle on the relay socket"));
       axum::serve(listener, app).await.expect("serve the relay test app");
     });
     RelayTestServer {
@@ -803,7 +857,8 @@ mod tests {
   async fn browser_socket(
     address: std::net::SocketAddr,
   ) -> WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>> {
-    let (mut socket, _) = connect_async(format!("ws://{address}/ws")).await.expect("connect browser to loopback relay");
+    let (mut socket, _) =
+      connect_async(format!("ws://{address}/ws")).await.expect("connect browser to loopback relay");
     let tokio_tungstenite::MaybeTlsStream::Plain(stream) = socket.get_mut() else {
       panic!("the loopback browser socket uses plain TCP");
     };
@@ -848,7 +903,10 @@ mod tests {
 
   #[test]
   fn control_frames_keep_error_text_and_device_order() {
-    assert_eq!(preview_end_devices("{bad"), Err("malformed preview control frame '{bad'".to_string()));
+    assert_eq!(
+      preview_end_devices("{bad"),
+      Err("malformed preview control frame '{bad'".to_string())
+    );
     assert_eq!(
       preview_end_devices("{\"type\": \"other\"}"),
       Err("unsupported preview control frame '{\"type\": \"other\"}'".to_string())
@@ -865,7 +923,9 @@ mod tests {
   async fn archive_final_writes_audio_and_transcript_before_delivery() {
     let home = tempfile::tempdir().expect("make an isolated relay home");
     let mut registry = charliebot_services::RuntimeHooks::new();
-    registry.install_package("features.voice", crate::register).expect("register the voice config section");
+    registry
+      .install_package("features.voice", crate::register)
+      .expect("register the voice config section");
     let config = Arc::new(registry.load_config(home.path()).expect("load synthetic voice config"));
     let queue = AudioQueue::new_with_limits_for_test(4, 4);
     assert!(queue.put(vec![1, 2, 3, 4]).await);
@@ -888,15 +948,20 @@ mod tests {
       recorded: &recorded,
     };
     let (acknowledged, _acknowledgement) = oneshot::channel();
-    let event =
-      TranscriptEvent { kind: TranscriptKind::Final, text: "synthetic final".to_string(), samples: None, acknowledged };
+    let event = TranscriptEvent {
+      kind: TranscriptKind::Final,
+      text: "synthetic final".to_string(),
+      samples: None,
+      acknowledged,
+    };
 
     archive_final_with(&run, &event, |audio_path, text| async move {
       assert_eq!(text, "synthetic final");
       let voice_dir = audio_path.parent().expect("the archive path has a directory");
       assert_eq!(std::fs::read_dir(voice_dir).expect("read the archive directory").count(), 3);
       let parts: Value =
-        serde_json::from_str(&std::fs::read_to_string(audio_path.with_extension("json")).unwrap()).unwrap();
+        serde_json::from_str(&std::fs::read_to_string(audio_path.with_extension("json")).unwrap())
+          .unwrap();
       assert_eq!(parts["run_id"], "5e1f2a3b");
       assert_eq!(parts["startup"], Value::Null);
       assert_eq!(parts["failure"], Value::Null);
@@ -915,7 +980,8 @@ mod tests {
       assert_eq!(&wav_bytes[40..44], &4_u32.to_le_bytes());
       assert_eq!(&wav_bytes[44..], &[1, 2, 3, 4]);
       assert_eq!(
-        std::fs::read_to_string(audio_path.with_extension("txt")).expect("read archived transcript"),
+        std::fs::read_to_string(audio_path.with_extension("txt"))
+          .expect("read archived transcript"),
         "synthetic final"
       );
       Ok(())
@@ -931,13 +997,22 @@ mod tests {
     let mut browser = browser_socket(server.address).await;
     let frame = vec![0x2a_u8; 4];
     for _ in 0..3 {
-      browser.send(ClientMessage::Binary(frame.clone().into())).await.expect("send one live audio frame");
+      browser
+        .send(ClientMessage::Binary(frame.clone().into()))
+        .await
+        .expect("send one live audio frame");
     }
-    browser.send(ClientMessage::Text(r#"{"type":"end"}"#.into())).await.expect("seal the recording");
+    browser
+      .send(ClientMessage::Text(r#"{"type":"end"}"#.into()))
+      .await
+      .expect("seal the recording");
     let partial = receive_json_frame(&mut browser).await;
     assert_eq!(partial["type"], "partial");
     assert_eq!(partial["samples"], 6);
-    assert_eq!(receive_json_frame(&mut browser).await, json!({ "type": "final", "text": "synthetic final" }));
+    assert_eq!(
+      receive_json_frame(&mut browser).await,
+      json!({ "type": "final", "text": "synthetic final" })
+    );
 
     let wav = std::fs::read_dir(voice_dir(&server.config))
       .expect("read the archived voice directory")
@@ -972,14 +1047,23 @@ mod tests {
   async fn frame_after_end_cancels_the_backend_and_returns_the_protocol_error() {
     let server = start_relay_test_with_limits(FakeMode::NeverFinal, 2, 1).await;
     let mut browser = browser_socket(server.address).await;
-    browser.send(ClientMessage::Text(r#"{"type":"end"}"#.into())).await.expect("seal the recording");
-    browser.send(ClientMessage::Binary(vec![3, 4].into())).await.expect("send an illegal post-end frame");
+    browser
+      .send(ClientMessage::Text(r#"{"type":"end"}"#.into()))
+      .await
+      .expect("seal the recording");
+    browser
+      .send(ClientMessage::Binary(vec![3, 4].into()))
+      .await
+      .expect("send an illegal post-end frame");
     assert_eq!(
       receive_json_frame(&mut browser).await,
       json!({ "type": "error", "message": "unexpected frame after the recording's end" })
     );
     drop(browser);
-    assert!(!voice_dir(&server.config).exists(), "a protocol violation leaves the recording unarchived");
+    assert!(
+      !voice_dir(&server.config).exists(),
+      "a protocol violation leaves the recording unarchived"
+    );
     stop_relay_test(server).await;
   }
 
@@ -1006,10 +1090,12 @@ mod tests {
       .map(|entry| entry.expect("read archive entry").path())
       .collect();
     assert_eq!(files.len(), 2, "the failure archives the partial wav and the run json: {files:?}");
-    let parts = files.iter().find(|path| path.extension().is_some_and(|extension| extension == "json"));
-    let parts: Value =
-      serde_json::from_str(&std::fs::read_to_string(parts.expect("the run json exists")).expect("read parts"))
-        .expect("the run json parses");
+    let parts =
+      files.iter().find(|path| path.extension().is_some_and(|extension| extension == "json"));
+    let parts: Value = serde_json::from_str(
+      &std::fs::read_to_string(parts.expect("the run json exists")).expect("read parts"),
+    )
+    .expect("the run json parses");
     assert_eq!(
       parts["failure"],
       json!({"stage": "relay", "error": "backend produced its final before the recording's end frame"})
@@ -1023,7 +1109,10 @@ mod tests {
     let mut server = start_relay_test_with_limits(FakeMode::NeverFinal, 4, 2).await;
     let mut browser = browser_socket(server.address).await;
     browser.send(ClientMessage::Binary(vec![1, 2].into())).await.expect("send audio");
-    browser.send(ClientMessage::Text(r#"{"type":"end"}"#.into())).await.expect("seal the recording");
+    browser
+      .send(ClientMessage::Text(r#"{"type":"end"}"#.into()))
+      .await
+      .expect("seal the recording");
     browser.close(None).await.expect("disconnect before backend final");
     tokio::time::timeout(Duration::from_secs(1), server.relay_finished.changed())
       .await
@@ -1034,11 +1123,17 @@ mod tests {
       .expect("read the failed run's voice directory")
       .map(|entry| entry.expect("read archive entry").path())
       .collect();
-    assert_eq!(files.len(), 2, "the disconnect archives the partial wav and the run json: {files:?}");
-    let parts = files.iter().find(|path| path.extension().is_some_and(|extension| extension == "json"));
-    let parts: Value =
-      serde_json::from_str(&std::fs::read_to_string(parts.expect("the run json exists")).expect("read parts"))
-        .expect("the run json parses");
+    assert_eq!(
+      files.len(),
+      2,
+      "the disconnect archives the partial wav and the run json: {files:?}"
+    );
+    let parts =
+      files.iter().find(|path| path.extension().is_some_and(|extension| extension == "json"));
+    let parts: Value = serde_json::from_str(
+      &std::fs::read_to_string(parts.expect("the run json exists")).expect("read parts"),
+    )
+    .expect("the run json parses");
     assert_eq!(parts["failure"], json!({"stage": "relay", "error": "connection lost"}));
     assert_eq!(parts["audio"], json!({"path": "relay", "backend": "gemini", "devices": null}));
     stop_relay_test(server).await;

@@ -53,16 +53,21 @@ fn decode(path: &Path) -> Result<Mono, String> {
   if let Some(extension) = path.extension().and_then(|extension| extension.to_str()) {
     hint.with_extension(extension);
   }
-  let stream = MediaSourceStream::new(Box::new(Cursor::new(bytes)), MediaSourceStreamOptions::default());
+  let stream =
+    MediaSourceStream::new(Box::new(Cursor::new(bytes)), MediaSourceStreamOptions::default());
   let mut format = get_probe()
     .probe(&hint, stream, FormatOptions::default(), MetadataOptions::default())
     .map_err(|error| format!("{}: {error}", path.display()))?;
-  let track = format.default_track(TrackType::Audio).ok_or_else(|| format!("{}: no audio track", path.display()))?;
+  let track = format
+    .default_track(TrackType::Audio)
+    .ok_or_else(|| format!("{}: no audio track", path.display()))?;
   let track_id = track.id;
   let Some(CodecParameters::Audio(params)) = track.codec_params.clone() else {
     return Err(format!("{}: the audio track has no codec parameters", path.display()));
   };
-  let rate = params.sample_rate.ok_or_else(|| format!("{}: the audio track has no sample rate", path.display()))?;
+  let rate = params
+    .sample_rate
+    .ok_or_else(|| format!("{}: the audio track has no sample rate", path.display()))?;
 
   if params.codec == CODEC_ID_OPUS {
     let channels = params
@@ -85,11 +90,14 @@ fn decode(path: &Path) -> Result<Mono, String> {
     .map_err(|error| format!("{}: {error}", path.display()))?;
   let mut planes: Vec<Vec<f32>> = Vec::new();
   let mut samples = Vec::new();
-  while let Some(packet) = format.next_packet().map_err(|error| format!("{}: {error}", path.display()))? {
+  while let Some(packet) =
+    format.next_packet().map_err(|error| format!("{}: {error}", path.display()))?
+  {
     if packet.track_id != track_id {
       continue;
     }
-    let decoded = decoder.decode(&packet).map_err(|error| format!("{}: {error}", path.display()))?;
+    let decoded =
+      decoder.decode(&packet).map_err(|error| format!("{}: {error}", path.display()))?;
     decoded.copy_to_vecs_planar(&mut planes);
     push_mono(&planes, &mut samples);
   }
@@ -105,7 +113,8 @@ fn trim_mp4_edit(samples: &mut Vec<f32>, rate: u32, edit: Option<AudioEdit>) -> 
   };
   let scale = u128::from(edit.movie_timescale);
   let kept = (u128::from(edit.duration) * u128::from(rate) + scale / 2) / scale;
-  let start = usize::try_from(edit.media_time).map_err(|_| "MP4 edit starts past the addressable frames")?;
+  let start =
+    usize::try_from(edit.media_time).map_err(|_| "MP4 edit starts past the addressable frames")?;
   samples.truncate(start.saturating_add(kept as usize).min(samples.len()));
   samples.drain(..start.min(samples.len()));
   Ok(())
@@ -173,14 +182,26 @@ mod tests {
 
   /// The clip decoded and checked against the reference for length and correlation.
   fn assert_decodes_like_pyav(clip: &Clip) {
-    let reference = fs::read(fixture(&format!("{}.pyav16k.s16", clip.file))).expect("the PyAV reference is committed");
-    assert_eq!(format!("{:x}", Sha256::digest(&reference)), clip.sha256, "{} reference changed", clip.file);
+    let reference = fs::read(fixture(&format!("{}.pyav16k.s16", clip.file)))
+      .expect("the PyAV reference is committed");
+    assert_eq!(
+      format!("{:x}", Sha256::digest(&reference)),
+      clip.sha256,
+      "{} reference changed",
+      clip.file
+    );
     assert_eq!(reference.len(), clip.samples * 2, "{} reference length", clip.file);
 
     let decoded = to_samples(&load_pcm(&fixture(clip.file)).expect("the clip decodes"));
     let reference = to_samples(&reference);
     let length_error = (decoded.len() as f64 - clip.samples as f64).abs() / clip.samples as f64;
-    assert!(length_error <= 0.01, "{}: {} samples against {}", clip.file, decoded.len(), clip.samples);
+    assert!(
+      length_error <= 0.01,
+      "{}: {} samples against {}",
+      clip.file,
+      decoded.len(),
+      clip.samples
+    );
     let value = correlation(&decoded, &reference);
     assert!(value >= 0.99, "{}: correlation {value}", clip.file);
   }

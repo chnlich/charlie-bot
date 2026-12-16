@@ -35,7 +35,10 @@ impl AudioQueue {
   }
 
   #[cfg(test)]
-  pub(crate) fn new_with_limits_for_test(max_bytes: usize, recording_budget_bytes: usize) -> Arc<Self> {
+  pub(crate) fn new_with_limits_for_test(
+    max_bytes: usize,
+    recording_budget_bytes: usize,
+  ) -> Arc<Self> {
     Self::with_limits(max_bytes, recording_budget_bytes)
   }
 

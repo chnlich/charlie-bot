@@ -10,7 +10,11 @@ use crate::recording::{OnlineBackendFactory, RecordingError};
 use crate::{decode, recording};
 
 /// The transcript of one audio file, through `voice.default_backend` with the voice vocabulary and languages.
-pub async fn transcribe_file(path: &Path, cfg: &CharlieBotConfig, credentials: &Credentials) -> Result<String, String> {
+pub async fn transcribe_file(
+  path: &Path,
+  cfg: &CharlieBotConfig,
+  credentials: &Credentials,
+) -> Result<String, String> {
   let pcm = decode::load_pcm(path)?;
   let voice = cfg.section::<VoiceSettings>(VOICE_SECTION_KEY);
   let transcript = recording::transcribe_recording(
@@ -24,7 +28,9 @@ pub async fn transcribe_file(path: &Path, cfg: &CharlieBotConfig, credentials: &
   )
   .await
   .map_err(|error| match error {
-    RecordingError::BackendSelection(message) | RecordingError::TranscriptionFailed(message) => message,
+    RecordingError::BackendSelection(message) | RecordingError::TranscriptionFailed(message) => {
+      message
+    }
   })?;
   Ok(transcript.text)
 }

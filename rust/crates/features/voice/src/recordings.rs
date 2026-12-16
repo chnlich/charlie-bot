@@ -38,13 +38,15 @@ use crate::wav;
 
 /// The run id the browser makes at the click: eight lowercase hex characters.
 pub(crate) fn valid_run_id(run_id: &str) -> bool {
-  run_id.len() == 8 && run_id.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+  run_id.len() == 8
+    && run_id.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 /// The lock that serializes one run's writes, keyed by the voice directory and the run id. It is held across the
 /// stem resolution and the writes, so two near-simultaneous writers resolve and fill the same stem.
 fn run_lock(voice_dir: &Path, run_id: &str) -> Arc<Mutex<()>> {
-  static LOCKS: LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+  static LOCKS: LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
   let mut locks = LOCKS.lock().expect("the run lock registry is not poisoned");
   locks.entry(format!("{}\0{run_id}", voice_dir.display())).or_default().clone()
 }
@@ -76,7 +78,10 @@ fn voice_sessions(sessions_dir: &Path, sessions_root: &File) -> io::Result<BTree
     }
     let name = session.file_name();
     let session_id = name.to_str().ok_or_else(|| {
-      io::Error::other(format!("sessions directory holds a non-UTF-8 name {}", name.to_string_lossy()))
+      io::Error::other(format!(
+        "sessions directory holds a non-UTF-8 name {}",
+        name.to_string_lossy()
+      ))
     })?;
     if voice_entry_exists(sessions_root, session_id)? {
       sessions.insert(session_id.to_string());
@@ -107,15 +112,22 @@ fn resolve_stem(voice_dir: &Path, run_id: &str) -> io::Result<PathBuf> {
   let mut stamps: Vec<String> = Vec::new();
   let entries = match fs::read_dir(voice_dir) {
     Ok(entries) => entries,
-    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(voice_dir.join(run_stem_now(run_id))),
+    Err(error) if error.kind() == ErrorKind::NotFound => {
+      return Ok(voice_dir.join(run_stem_now(run_id)));
+    }
     Err(error) => return Err(error),
   };
   for entry in entries {
     let name = entry?.file_name().into_string().map_err(|name| {
-      io::Error::other(format!("voice directory holds a non-UTF-8 file name {}", name.to_string_lossy()))
+      io::Error::other(format!(
+        "voice directory holds a non-UTF-8 file name {}",
+        name.to_string_lossy()
+      ))
     })?;
     for suffix in SUFFIXES {
-      if let Some(stamp) = name.strip_suffix(suffix).and_then(|stem| stem.strip_suffix(run_suffix.as_str())) {
+      if let Some(stamp) =
+        name.strip_suffix(suffix).and_then(|stem| stem.strip_suffix(run_suffix.as_str()))
+      {
         stamps.push(stamp.to_string());
       }
     }
@@ -137,7 +149,10 @@ fn resolve_stem(voice_dir: &Path, run_id: &str) -> io::Result<PathBuf> {
 /// The timestamp prefix of a recording stem: UTC to the millisecond, then `Z`. The format is
 /// `datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H%M%S.%f")[:-3] + "Z"`.
 fn voice_stem_format() -> Vec<FormatItem<'static>> {
-  time::macros::format_description!("[year]-[month]-[day]T[hour][minute][second].[subsecond digits:3]Z").to_vec()
+  time::macros::format_description!(
+    "[year]-[month]-[day]T[hour][minute][second].[subsecond digits:3]Z"
+  )
+  .to_vec()
 }
 
 /// The current UTC stamp, the prefix a fresh recording stem carries.
@@ -202,8 +217,9 @@ fn read_parts(stem: &Path) -> io::Result<Map<String, Value>> {
     }
     Err(error) => return Err(error),
   };
-  serde_json::from_str(&text)
-    .map_err(|error| io::Error::other(format!("{} does not hold one JSON object: {error}", path.display())))
+  serde_json::from_str(&text).map_err(|error| {
+    io::Error::other(format!("{} does not hold one JSON object: {error}", path.display()))
+  })
 }
 
 /// The run id of a stem: the stem's suffix after the last `_`.
@@ -330,7 +346,8 @@ pub(crate) fn archive_relay_final(
     write_run_wav(stem, capture.pcm_bytes)?;
     write_transcript(stem, text)?;
     update_parts(stem, |parts| {
-      parts.insert("audio".to_string(), audio_part("relay", Some(capture.backend), capture.devices));
+      parts
+        .insert("audio".to_string(), audio_part("relay", Some(capture.backend), capture.devices));
       parts.insert("chunk_arrived_ms".to_string(), json!(capture.chunk_arrived_ms));
     })?;
     Ok(with_kind(stem, "wav"))
@@ -352,7 +369,8 @@ pub(crate) fn store_relay_failure(
     }
     update_parts(stem, |parts| {
       if !capture.pcm_bytes.is_empty() {
-        parts.insert("audio".to_string(), audio_part("relay", Some(capture.backend), capture.devices));
+        parts
+          .insert("audio".to_string(), audio_part("relay", Some(capture.backend), capture.devices));
       }
       parts.insert("chunk_arrived_ms".to_string(), json!(capture.chunk_arrived_ms));
       parts.insert("failure".to_string(), json!({ "stage": "relay", "error": error }));
@@ -371,7 +389,17 @@ pub(crate) const MAX_LIST_LIMIT: usize = 200;
 /// The path characters the `audio_url` encodes: controls and the characters a URL's path treats as structure.
 fn path_encoding() -> &'static AsciiSet {
   static ENCODING: LazyLock<AsciiSet> = LazyLock::new(|| {
-    CONTROLS.add(b' ').add(b'"').add(b'#').add(b'%').add(b'?').add(b'`').add(b'<').add(b'>').add(b'[').add(b']')
+    CONTROLS
+      .add(b' ')
+      .add(b'"')
+      .add(b'#')
+      .add(b'%')
+      .add(b'?')
+      .add(b'`')
+      .add(b'<')
+      .add(b'>')
+      .add(b'[')
+      .add(b']')
   });
   &ENCODING
 }
@@ -384,7 +412,9 @@ pub(crate) fn parse_list_limit(query: &str) -> Result<usize, String> {
   };
   match raw.parse::<usize>() {
     Ok(limit) if (1..=MAX_LIST_LIMIT).contains(&limit) => Ok(limit),
-    _ => Err(format!("limit must be an integer from 1 to {MAX_LIST_LIMIT}, got {}", text_lossy(&raw))),
+    _ => {
+      Err(format!("limit must be an integer from 1 to {MAX_LIST_LIMIT}, got {}", text_lossy(&raw)))
+    }
   }
 }
 
@@ -408,7 +438,9 @@ fn stem_shape(stem: &str) -> Option<(&str, &str)> {
   let (stamp, run_id) = stem.split_once('_')?;
   let bytes = stamp.as_bytes();
   let stamp_shaped = bytes.len() == 22
-    && [(4usize, b'-'), (7, b'-'), (10, b'T'), (17, b'.'), (21, b'Z')].iter().all(|(at, byte)| bytes[*at] == *byte)
+    && [(4usize, b'-'), (7, b'-'), (10, b'T'), (17, b'.'), (21, b'Z')]
+      .iter()
+      .all(|(at, byte)| bytes[*at] == *byte)
     && [(0usize, 4), (5, 7), (8, 10), (11, 13), (13, 15), (15, 17), (18, 21)]
       .iter()
       .all(|(start, end)| bytes[*start..*end].iter().all(u8::is_ascii_digit));
@@ -452,7 +484,10 @@ pub(crate) fn list_recordings(cfg: &CharlieBotConfig, limit: usize) -> io::Resul
     };
     for entry in entries {
       let name = entry?.file_name().into_string().map_err(|name| {
-        io::Error::other(format!("voice directory holds a non-UTF-8 file name {}", name.to_string_lossy()))
+        io::Error::other(format!(
+          "voice directory holds a non-UTF-8 file name {}",
+          name.to_string_lossy()
+        ))
       })?;
       let Some(stem) = stem_of_row_name(&name) else { continue };
       let Some((stamp, _)) = stem_shape(stem) else {
@@ -482,20 +517,31 @@ fn recording_row(sessions_dir: &Path, session_id: &str, stem: &str) -> io::Resul
     Err(error) => return Err(error),
   };
   let audio = parts.as_ref().and_then(|parts| parts.get("audio")).filter(|audio| !audio.is_null());
-  let startup = parts.as_ref().and_then(|parts| parts.get("startup")).filter(|startup| !startup.is_null());
-  let failure = parts.as_ref().and_then(|parts| parts.get("failure")).filter(|failure| !failure.is_null());
+  let startup =
+    parts.as_ref().and_then(|parts| parts.get("startup")).filter(|startup| !startup.is_null());
+  let failure =
+    parts.as_ref().and_then(|parts| parts.get("failure")).filter(|failure| !failure.is_null());
   let devices = audio.and_then(|audio| audio.get("devices")).filter(|devices| !devices.is_null());
-  let (audio_url, duration_s, digital_silence, peak_dbfs, rms_dbfs) = match fs::metadata(with_kind(&stem_path, "wav")) {
-    Ok(_) => {
-      let bytes = fs::read(with_kind(&stem_path, "wav"))?;
-      let (duration_s, digital_silence, peak_dbfs, rms_dbfs) = wav_levels(&bytes)?;
-      // The encoded path keeps its leading `/`, which the file route's mount supplies.
-      let url = utf8_percent_encode(&with_kind(&stem_path, "wav").to_string_lossy(), path_encoding()).to_string();
-      (Some(format!("/absolute_filepath{url}")), Some(duration_s), Some(digital_silence), peak_dbfs, rms_dbfs)
-    }
-    Err(error) if error.kind() == ErrorKind::NotFound => (None, None, None, None, None),
-    Err(error) => return Err(error),
-  };
+  let (audio_url, duration_s, digital_silence, peak_dbfs, rms_dbfs) =
+    match fs::metadata(with_kind(&stem_path, "wav")) {
+      Ok(_) => {
+        let bytes = fs::read(with_kind(&stem_path, "wav"))?;
+        let (duration_s, digital_silence, peak_dbfs, rms_dbfs) = wav_levels(&bytes)?;
+        // The encoded path keeps its leading `/`, which the file route's mount supplies.
+        let url =
+          utf8_percent_encode(&with_kind(&stem_path, "wav").to_string_lossy(), path_encoding())
+            .to_string();
+        (
+          Some(format!("/absolute_filepath{url}")),
+          Some(duration_s),
+          Some(digital_silence),
+          peak_dbfs,
+          rms_dbfs,
+        )
+      }
+      Err(error) if error.kind() == ErrorKind::NotFound => (None, None, None, None, None),
+      Err(error) => return Err(error),
+    };
   let transcript = match fs::read_to_string(with_kind(&stem_path, "txt")) {
     Ok(text) => Some(text),
     Err(error) if error.kind() == ErrorKind::NotFound => None,
@@ -553,9 +599,13 @@ fn recorded_at(stamp: &str) -> String {
 /// One WAV's duration, digital-silence flag and levels: the peak and the RMS of every sample, in dBFS. A WAV that
 /// holds no non-zero sample is digital silence with no levels, and so is an empty one.
 fn wav_levels(bytes: &[u8]) -> io::Result<(f64, bool, Option<f64>, Option<f64>)> {
-  let wave = wav::read(bytes).map_err(|error| io::Error::other(format!("recording WAV does not parse: {error}")))?;
+  let wave = wav::read(bytes)
+    .map_err(|error| io::Error::other(format!("recording WAV does not parse: {error}")))?;
   if wave.sample_width != 2 {
-    return Err(io::Error::other(format!("recording WAV holds {}-bit samples", wave.sample_width * 8)));
+    return Err(io::Error::other(format!(
+      "recording WAV holds {}-bit samples",
+      wave.sample_width * 8
+    )));
   }
   let frame_bytes = usize::from(wave.channels) * 2;
   let frames = wave.frames.len() / frame_bytes;
@@ -595,7 +645,9 @@ mod tests {
 
   fn synthetic_config(home: &Path) -> CharlieBotConfig {
     let mut registry = charliebot_services::RuntimeHooks::new();
-    registry.install_package("features.voice", crate::register).expect("register the voice config section");
+    registry
+      .install_package("features.voice", crate::register)
+      .expect("register the voice config section");
     registry.load_config(home).expect("load synthetic config")
   }
 
@@ -636,7 +688,8 @@ mod tests {
   fn an_invalid_run_id_is_refused_before_any_path_is_built() {
     let home = tempfile::tempdir().expect("make an isolated home");
     let config = synthetic_config(home.path());
-    let error = with_run_stem(&config, "synthetic-session", "../escape", |_stem| Ok(())).expect_err("refused");
+    let error = with_run_stem(&config, "synthetic-session", "../escape", |_stem| Ok(()))
+      .expect_err("refused");
     assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
     assert!(!home.path().join("sessions").exists(), "no path was built from the invalid id");
   }
@@ -659,11 +712,13 @@ mod tests {
     files.sort();
     assert_eq!(files.len(), 2, "one stem holds the wav and the json: {files:?}");
     let json = files.iter().find(|name| name.ends_with(".json")).expect("the json exists");
-    let (stamp, suffix) = json.trim_end_matches(".json").split_once('_').expect("the stem joins stamp and run id");
+    let (stamp, suffix) =
+      json.trim_end_matches(".json").split_once('_').expect("the stem joins stamp and run id");
     assert_eq!(suffix, id);
     assert_eq!(stamp.len(), 22, "the stamp keeps the stem format: {stamp}");
     let parts: Value = serde_json::from_str(
-      &fs::read_to_string(voice_dir(&config, "synthetic-session").join(json)).expect("read the parts"),
+      &fs::read_to_string(voice_dir(&config, "synthetic-session").join(json))
+        .expect("read the parts"),
     )
     .expect("the parts parse");
     assert_eq!(parts["run_id"], id.as_str());
@@ -680,12 +735,16 @@ mod tests {
     let startup = {
       let config = Arc::clone(&config);
       let id = id.clone();
-      tokio::task::spawn_blocking(move || write_startup_part(&config, "synthetic-session", &id, json!({"end": "stop"})))
+      tokio::task::spawn_blocking(move || {
+        write_startup_part(&config, "synthetic-session", &id, json!({"end": "stop"}))
+      })
     };
     let audio = {
       let config = Arc::clone(&config);
       let id = id.clone();
-      tokio::task::spawn_blocking(move || store_upload_audio(&config, "synthetic-session", &id, &[1, 2], None, None))
+      tokio::task::spawn_blocking(move || {
+        store_upload_audio(&config, "synthetic-session", &id, &[1, 2], None, None)
+      })
     };
     let (startup, audio) = tokio::join!(startup, audio);
     startup.expect("the startup write joins").expect("the startup write succeeds");
@@ -696,13 +755,16 @@ mod tests {
       .find(|name| name.ends_with(".json"))
       .expect("the json exists");
     let parts: Value = serde_json::from_str(
-      &fs::read_to_string(voice_dir(&config, "synthetic-session").join(&json_name)).expect("read the parts"),
+      &fs::read_to_string(voice_dir(&config, "synthetic-session").join(&json_name))
+        .expect("read the parts"),
     )
     .expect("the parts parse");
     assert_eq!(parts["startup"], json!({"end": "stop"}));
     assert_eq!(parts["audio"]["path"], "upload");
     assert_eq!(
-      fs::read_dir(voice_dir(&config, "synthetic-session")).expect("read the voice directory").count(),
+      fs::read_dir(voice_dir(&config, "synthetic-session"))
+        .expect("read the voice directory")
+        .count(),
       2,
       "one stem holds the wav and the json"
     );
@@ -725,7 +787,12 @@ mod tests {
               &config,
               "synthetic-session",
               &id,
-              RelayCapture { pcm_bytes: &[1, 2, 3], chunk_arrived_ms: &[0, 128], backend: "gemini", devices: None },
+              RelayCapture {
+                pcm_bytes: &[1, 2, 3],
+                chunk_arrived_ms: &[0, 128],
+                backend: "gemini",
+                devices: None,
+              },
               "relay words",
             )
             .expect("the relay final archives");
@@ -755,9 +822,13 @@ mod tests {
       assert_eq!(parts["startup"], json!({"reached": "ready"}), "order {orders:?}");
       assert_eq!(parts["chunk_arrived_ms"], json!([0, 128]), "order {orders:?}");
       // The audio part names whichever audio writer came last: the upload, or the relay final.
-      let last_audio = orders.iter().rev().find(|step| **step != 0).expect("every order holds an audio writer");
+      let last_audio =
+        orders.iter().rev().find(|step| **step != 0).expect("every order holds an audio writer");
       let expected = if *last_audio == 2 { "upload" } else { "relay" };
-      assert_eq!(parts["audio"]["path"], expected, "the last audio writer owns the part: order {orders:?}");
+      assert_eq!(
+        parts["audio"]["path"], expected,
+        "the last audio writer owns the part: order {orders:?}"
+      );
       assert_eq!(
         fs::read_to_string(
           files
@@ -789,7 +860,12 @@ mod tests {
       &config,
       "synthetic-session",
       &id,
-      RelayCapture { pcm_bytes: &[1, 2, 3], chunk_arrived_ms: &[0, 64], backend: "gemini", devices: Some(&devices) },
+      RelayCapture {
+        pcm_bytes: &[1, 2, 3],
+        chunk_arrived_ms: &[0, 64],
+        backend: "gemini",
+        devices: Some(&devices),
+      },
       "connection lost",
     )
     .expect("the failure archives");
@@ -799,14 +875,16 @@ mod tests {
       .collect();
     assert_eq!(files.len(), 2, "the failure archives the partial wav and the json: {files:?}");
     let wav = files.iter().find(|name| name.ends_with(".wav")).expect("the partial wav exists");
-    let wav_bytes = fs::read(voice_dir(&config, "synthetic-session").join(wav)).expect("read the wav");
+    let wav_bytes =
+      fs::read(voice_dir(&config, "synthetic-session").join(wav)).expect("read the wav");
     let wave = wav::read(&wav_bytes).expect("parses");
     // Three bytes are one whole 16-bit frame and a trailing half frame the WAV reader cuts.
     assert_eq!(wave.frames, &[1, 2]);
     let json = files.iter().find(|name| name.ends_with(".json")).expect("the json exists");
-    let parts: Value =
-      serde_json::from_str(&fs::read_to_string(voice_dir(&config, "synthetic-session").join(json)).expect("read"))
-        .expect("parse");
+    let parts: Value = serde_json::from_str(
+      &fs::read_to_string(voice_dir(&config, "synthetic-session").join(json)).expect("read"),
+    )
+    .expect("parse");
     assert_eq!(parts["failure"], json!({"stage": "relay", "error": "connection lost"}));
     assert_eq!(parts["audio"], json!({"path": "relay", "backend": "gemini", "devices": devices}));
     assert_eq!(parts["chunk_arrived_ms"], json!([0, 64]));
@@ -831,9 +909,10 @@ mod tests {
       .collect();
     assert_eq!(files.len(), 1);
     assert!(files[0].ends_with(".json"), "no WAV is stored when no audio arrived: {files:?}");
-    let parts: Value =
-      serde_json::from_str(&fs::read_to_string(voice_dir(&config, "synthetic-session").join(&files[0])).expect("read"))
-        .expect("parse");
+    let parts: Value = serde_json::from_str(
+      &fs::read_to_string(voice_dir(&config, "synthetic-session").join(&files[0])).expect("read"),
+    )
+    .expect("parse");
     assert_eq!(parts["failure"], json!({"stage": "relay", "error": "connection lost"}));
     assert_eq!(parts["audio"], Value::Null);
     assert_eq!(parts["chunk_arrived_ms"], json!([]));
@@ -846,10 +925,12 @@ mod tests {
     let id = run_id(6);
     store_upload_audio(&config, "synthetic-session", &id, &[1, 1, 1], Some("gemini"), None)
       .expect("the first upload stores");
-    write_upload_failure(&config, "synthetic-session", &id, "first failure").expect("the failure records");
+    write_upload_failure(&config, "synthetic-session", &id, "first failure")
+      .expect("the failure records");
     store_upload_audio(&config, "synthetic-session", &id, &[2, 2, 2, 2], Some("muse"), None)
       .expect("the retry overwrites");
-    write_upload_transcript(&config, "synthetic-session", &id, "retry words").expect("the transcript writes");
+    write_upload_transcript(&config, "synthetic-session", &id, "retry words")
+      .expect("the transcript writes");
     let files: Vec<String> = fs::read_dir(voice_dir(&config, "synthetic-session"))
       .expect("read the voice directory")
       .map(|entry| entry.expect("read a voice entry").file_name().to_string_lossy().into_owned())
@@ -861,9 +942,10 @@ mod tests {
     let wave = wav::read(&wav_bytes).expect("the wav parses");
     assert_eq!(wave.frames, &[2, 2, 2, 2], "the retry's audio replaced the first attempt's");
     let json = files.iter().find(|name| name.ends_with(".json")).expect("the json exists");
-    let parts: Value =
-      serde_json::from_str(&fs::read_to_string(voice_dir(&config, "synthetic-session").join(json)).expect("read"))
-        .expect("parse");
+    let parts: Value = serde_json::from_str(
+      &fs::read_to_string(voice_dir(&config, "synthetic-session").join(json)).expect("read"),
+    )
+    .expect("parse");
     assert_eq!(parts["audio"], json!({"path": "upload", "backend": "muse", "devices": null}));
     assert_eq!(parts["failure"], Value::Null, "a successful retry owns the row again");
     assert_eq!(
@@ -880,7 +962,9 @@ mod tests {
     let old_stem = "2026-11-01T100000.000Z_000000aa";
     let new_stem = "2026-11-07T090000.000Z_000000bb";
     let older_stem = "2026-10-31T100000.000Z_000000cc";
-    for (session, stem) in [("session-a", old_stem), ("session-b", new_stem), ("session-a", older_stem)] {
+    for (session, stem) in
+      [("session-a", old_stem), ("session-b", new_stem), ("session-a", older_stem)]
+    {
       let voice = voice_dir(&config, session);
       fs::create_dir_all(&voice).expect("create the voice directory");
       wav::write(&voice.join(format!("{stem}.wav")), &[1, 2]).expect("write a synthetic wav");
@@ -901,9 +985,11 @@ mod tests {
     let config = synthetic_config(home.path());
     let voice = voice_dir(&config, "earlier-session");
     fs::create_dir_all(&voice).expect("create the voice directory");
-    wav::write(&voice.join("2026-11-01T100000.000Z_000000aa.wav"), &[1, 2]).expect("write a synthetic wav");
+    wav::write(&voice.join("2026-11-01T100000.000Z_000000aa.wav"), &[1, 2])
+      .expect("write a synthetic wav");
     let id = run_id(8);
-    store_upload_audio(&config, "new-session", &id, &[1, 2], Some("gemini"), None).expect("the upload stores");
+    store_upload_audio(&config, "new-session", &id, &[1, 2], Some("gemini"), None)
+      .expect("the upload stores");
 
     let rows = list_recordings(&config, DEFAULT_LIST_LIMIT).expect("the list answers");
 
@@ -915,9 +1001,14 @@ mod tests {
     let home = tempfile::tempdir().expect("make an isolated home");
     let config = synthetic_config(home.path());
     fs::create_dir_all(config.sessions_dir()).expect("create the sessions directory");
-    assert!(list_recordings(&config, DEFAULT_LIST_LIMIT).expect("an empty store lists nothing").is_empty());
+    assert!(
+      list_recordings(&config, DEFAULT_LIST_LIMIT)
+        .expect("an empty store lists nothing")
+        .is_empty()
+    );
     let id = run_id(7);
-    store_upload_audio(&config, "synthetic-session", &id, &[1, 2], Some("gemini"), None).expect("the upload stores");
+    store_upload_audio(&config, "synthetic-session", &id, &[1, 2], Some("gemini"), None)
+      .expect("the upload stores");
 
     let rows = list_recordings(&config, DEFAULT_LIST_LIMIT).expect("the list answers");
 
@@ -930,7 +1021,8 @@ mod tests {
     let home = tempfile::tempdir().expect("make an isolated home");
     let config = synthetic_config(home.path());
 
-    let rows = list_recordings(&config, DEFAULT_LIST_LIMIT).expect("a store without sessions lists no recordings");
+    let rows = list_recordings(&config, DEFAULT_LIST_LIMIT)
+      .expect("a store without sessions lists no recordings");
 
     assert!(rows.is_empty());
   }
@@ -945,9 +1037,11 @@ mod tests {
     fs::write(sessions.join("session_aliases.json"), "{}").expect("write the store's alias map");
     let voice = voice_dir(&config, "synthetic-session");
     fs::create_dir_all(&voice).expect("create the voice directory");
-    wav::write(&voice.join("2026-11-01T100000.000Z_000000aa.wav"), &[1, 2]).expect("write a synthetic wav");
+    wav::write(&voice.join("2026-11-01T100000.000Z_000000aa.wav"), &[1, 2])
+      .expect("write a synthetic wav");
 
-    let rows = list_recordings(&config, DEFAULT_LIST_LIMIT).expect("the store's root files are not sessions");
+    let rows = list_recordings(&config, DEFAULT_LIST_LIMIT)
+      .expect("the store's root files are not sessions");
 
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["session_id"], "synthetic-session");
@@ -962,7 +1056,8 @@ mod tests {
     fs::create_dir_all(&session).expect("create the session directory");
     fs::write(session.join("voice"), b"synthetic").expect("write a voice file");
 
-    let error = list_recordings(&config, DEFAULT_LIST_LIMIT).expect_err("a voice file is a read failure");
+    let error =
+      list_recordings(&config, DEFAULT_LIST_LIMIT).expect_err("a voice file is a read failure");
 
     assert_eq!(error.kind(), io::ErrorKind::NotADirectory, "{error}");
   }
@@ -979,8 +1074,10 @@ mod tests {
       let sample = if index % 2 == 0 { i16::MAX } else { i16::MIN };
       pcm.extend_from_slice(&sample.to_le_bytes());
     }
-    wav::write(&voice.join("2026-11-01T100000.000Z_000000dd.wav"), &pcm).expect("write a synthetic wav");
-    fs::write(voice.join("2026-11-01T100000.000Z_000000dd.txt"), "old words").expect("write a synthetic transcript");
+    wav::write(&voice.join("2026-11-01T100000.000Z_000000dd.wav"), &pcm)
+      .expect("write a synthetic wav");
+    fs::write(voice.join("2026-11-01T100000.000Z_000000dd.txt"), "old words")
+      .expect("write a synthetic transcript");
     fs::write(voice.join("2026-11-01T100000.000Z_000000ee.txt"), "a lone transcript names no row")
       .expect("write an orphan transcript");
 
@@ -990,14 +1087,23 @@ mod tests {
     let row = &rows[0];
     assert_eq!(row["stem"], "2026-11-01T100000.000Z_000000dd");
     assert_eq!(row["recorded_at"], "2026-11-01T10:00:00.000Z");
-    assert!(row["audio_url"].as_str().expect("the wav answers a url").starts_with("/absolute_filepath/"));
+    assert!(
+      row["audio_url"].as_str().expect("the wav answers a url").starts_with("/absolute_filepath/")
+    );
     assert_eq!(row["duration_s"], 1.0);
     assert_eq!(row["digital_silence"], false);
     assert_eq!(row["peak_dbfs"], 0.0);
     assert_eq!(row["transcript"], "old words");
-    for field in
-      ["failure", "audio_path_kind", "backend", "input_device", "reached", "end", "mic_permission", "startup_error"]
-    {
+    for field in [
+      "failure",
+      "audio_path_kind",
+      "backend",
+      "input_device",
+      "reached",
+      "end",
+      "mic_permission",
+      "startup_error",
+    ] {
       assert_eq!(row[field], Value::Null, "{field} of a pre-change recording");
     }
   }
@@ -1008,7 +1114,8 @@ mod tests {
     let config = synthetic_config(home.path());
     let voice = voice_dir(&config, "synthetic-session");
     fs::create_dir_all(&voice).expect("create the voice directory");
-    wav::write(&voice.join("2026-11-01T100000.000Z_000000ff.wav"), &[0_u8; 3200]).expect("write silence");
+    wav::write(&voice.join("2026-11-01T100000.000Z_000000ff.wav"), &[0_u8; 3200])
+      .expect("write silence");
 
     let rows = list_recordings(&config, DEFAULT_LIST_LIMIT).expect("the list answers");
 
@@ -1037,7 +1144,9 @@ mod tests {
 
     assert_eq!(rows.len(), 1);
     let row = &rows[0];
-    for field in ["audio_url", "duration_s", "digital_silence", "peak_dbfs", "rms_dbfs", "transcript"] {
+    for field in
+      ["audio_url", "duration_s", "digital_silence", "peak_dbfs", "rms_dbfs", "transcript"]
+    {
       assert_eq!(row[field], Value::Null, "{field} of a run without audio");
     }
     assert_eq!(row["reached"], "mic_opening");
@@ -1090,7 +1199,8 @@ mod tests {
     let voice = voice_dir(&config, "synthetic-session");
     fs::create_dir_all(&voice).expect("create the voice directory");
     fs::write(voice.join("not-a-stem.wav"), b"synthetic").expect("write a stray wav");
-    let error = list_recordings(&config, DEFAULT_LIST_LIMIT).expect_err("the stray name fails the list");
+    let error =
+      list_recordings(&config, DEFAULT_LIST_LIMIT).expect_err("the stray name fails the list");
     assert!(error.to_string().contains("not-a-stem.wav"), "{error}");
   }
 

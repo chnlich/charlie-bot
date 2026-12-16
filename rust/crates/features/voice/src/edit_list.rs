@@ -115,8 +115,9 @@ fn edit_entry(body: &[u8], movie_timescale: u32) -> Result<AudioEdit, String> {
     1 => (be_u64(body, 8)?, be_u64(body, 16)? as i64),
     _ => return Err("MP4 edit list has an unknown version".to_string()),
   };
-  let media_time = u64::try_from(media_time)
-    .map_err(|_| "MP4 edit list starts with an empty edit; only media from time 0 is supported".to_string())?;
+  let media_time = u64::try_from(media_time).map_err(|_| {
+    "MP4 edit list starts with an empty edit; only media from time 0 is supported".to_string()
+  })?;
   Ok(AudioEdit { media_time, duration, movie_timescale })
 }
 

@@ -68,7 +68,13 @@ impl RecordingBackend for OnlineBackend {
 
       let (events, mut received) = mpsc::unbounded_channel();
       let (cancel, cancelled) = watch::channel(false);
-      let mut worker = Box::pin(self.0.transcribe(audio, cancelled, events, vocabulary.to_vec(), languages.to_vec()));
+      let mut worker = Box::pin(self.0.transcribe(
+        audio,
+        cancelled,
+        events,
+        vocabulary.to_vec(),
+        languages.to_vec(),
+      ));
       let _cancel = cancel;
       let mut final_text = None;
       let mut events_closed = false;
@@ -102,10 +108,10 @@ pub(crate) async fn transcribe_recording(
   languages: &[String],
 ) -> Result<RecordingTranscript, RecordingError> {
   let backend = select_backend(factory, backend_id, settings, credentials)?;
-  let transcript = backend
-    .transcribe(recording_chunks(pcm_bytes), vocabulary, languages)
-    .await
-    .map_err(|error| RecordingError::TranscriptionFailed(format!("voice transcription failed: {error}")))?;
+  let transcript =
+    backend.transcribe(recording_chunks(pcm_bytes), vocabulary, languages).await.map_err(
+      |error| RecordingError::TranscriptionFailed(format!("voice transcription failed: {error}")),
+    )?;
   Ok(RecordingTranscript { backend_id: backend.id().to_string(), text: transcript })
 }
 

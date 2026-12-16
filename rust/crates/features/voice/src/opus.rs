@@ -72,8 +72,16 @@ impl PacketDecoder {
     let len = i32::try_from(packet.len()).map_err(|_| "Opus packet is too long")?;
     // SAFETY: `packet` is readable for `len` bytes, and `pcm` holds `MAX_FRAMES_PER_PACKET` frames of `channels`
     // samples, which is the frame size passed to libopus.
-    let frames =
-      unsafe { opus_decode_float(self.raw, packet.as_ptr(), len, pcm.as_mut_ptr(), MAX_FRAMES_PER_PACKET as i32, 0) };
+    let frames = unsafe {
+      opus_decode_float(
+        self.raw,
+        packet.as_ptr(),
+        len,
+        pcm.as_mut_ptr(),
+        MAX_FRAMES_PER_PACKET as i32,
+        0,
+      )
+    };
     usize::try_from(frames).map_err(|_| format!("opus_decode_float failed with error {frames}"))
   }
 }

@@ -65,7 +65,9 @@ impl TryFrom<RawVoiceSettings> for VoiceSettings {
   type Error = String;
 
   fn try_from(raw: RawVoiceSettings) -> Result<Self, String> {
-    if let Some(id) = raw.default_backend.as_deref().filter(|id| transcription::protocol_spec(id).is_none()) {
+    if let Some(id) =
+      raw.default_backend.as_deref().filter(|id| transcription::protocol_spec(id).is_none())
+    {
       return Err(format!(
         "voice.default_backend {} is not a transcription backend; known: {}",
         text_repr::str_repr(id),
@@ -77,14 +79,22 @@ impl TryFrom<RawVoiceSettings> for VoiceSettings {
       .into_iter()
       .map(|(id, entry)| backend_entry(&id, entry).map(|entry| (id, entry)))
       .collect::<Result<_, _>>()?;
-    Ok(Self { default_backend: raw.default_backend, vocabulary: raw.vocabulary, languages: raw.languages, backends })
+    Ok(Self {
+      default_backend: raw.default_backend,
+      vocabulary: raw.vocabulary,
+      languages: raw.languages,
+      backends,
+    })
   }
 }
 
 /// The entry a `voice.backends` key holds, once the key names a protocol and every field is set.
 fn backend_entry(id: &str, raw: RawBackendEntry) -> Result<BackendEntry, String> {
   let protocol = transcription::protocol_spec(id).ok_or_else(|| {
-    format!("voice.backends.{id} is not a transcription backend; known: {}", transcription::known_ids())
+    format!(
+      "voice.backends.{id} is not a transcription backend; known: {}",
+      transcription::known_ids()
+    )
   })?;
   let required = |field: &str, value: Option<String>| {
     value.ok_or_else(|| format!("voice.backends.{id}.{field} is not set in config.yaml"))
@@ -94,7 +104,10 @@ fn backend_entry(id: &str, raw: RawBackendEntry) -> Result<BackendEntry, String>
   let endpoint = required("endpoint", raw.endpoint)?;
   let credential = required(CREDENTIAL_KEY, raw.credential)?;
   let credential = CredentialRef::parse(&credential).ok_or_else(|| {
-    format!("voice.backends.{id}.credential must be section.field, got {}", text_repr::str_repr(&credential))
+    format!(
+      "voice.backends.{id}.credential must be section.field, got {}",
+      text_repr::str_repr(&credential)
+    )
   })?;
   Ok(BackendEntry { label, protocol, model, endpoint, credential })
 }
@@ -102,12 +115,18 @@ fn backend_entry(id: &str, raw: RawBackendEntry) -> Result<BackendEntry, String>
 impl VoiceSettings {
   /// The entry a backend id names. An id the config does not list fails with its key named.
   pub(crate) fn backend(&self, id: &str) -> Result<&BackendEntry, String> {
-    self.backends.get(id).ok_or_else(|| format!("voice.backends.{id} is not configured in config.yaml"))
+    self
+      .backends
+      .get(id)
+      .ok_or_else(|| format!("voice.backends.{id} is not configured in config.yaml"))
   }
 
   /// The id a request names none of. Unset, the request fails with the key named.
   pub(crate) fn default_backend_id(&self) -> Result<&str, String> {
-    self.default_backend.as_deref().ok_or_else(|| "voice.default_backend is not set in config.yaml".to_string())
+    self
+      .default_backend
+      .as_deref()
+      .ok_or_else(|| "voice.default_backend is not set in config.yaml".to_string())
   }
 
   /// One row per configured backend, in catalog order: the rows the chat page's voice menu reads. A protocol with no
@@ -135,24 +154,33 @@ impl VoiceSettings {
 pub(crate) const VOICE_SECTION_KEY: &str = "voice";
 
 pub(crate) fn section() -> ConfigSection {
-  ConfigSection { key: VOICE_SECTION_KEY, legacy_keys: &[], parse: parse_settings, dump: dump_settings }
+  ConfigSection {
+    key: VOICE_SECTION_KEY,
+    legacy_keys: &[],
+    parse: parse_settings,
+    dump: dump_settings,
+  }
 }
 
 /// The section as its model dumps it (`charliebot config get voice`).
 fn dump_settings(value: &SectionValue) -> Result<serde_json::Value, String> {
-  let settings = value.downcast_ref::<VoiceSettings>().ok_or("the voice section holds an unexpected value")?;
+  let settings =
+    value.downcast_ref::<VoiceSettings>().ok_or("the voice section holds an unexpected value")?;
   serde_json::to_value(settings).map_err(|error| error.to_string())
 }
 
 fn parse_settings(raw: &serde_yaml::Value) -> Result<SectionValue, String> {
-  let settings: VoiceSettings = serde_yaml::from_value(raw.clone()).map_err(|error| format!("voice: {error}"))?;
+  let settings: VoiceSettings =
+    serde_yaml::from_value(raw.clone()).map_err(|error| format!("voice: {error}"))?;
   Ok(Arc::new(settings))
 }
 
 pub(crate) fn voice_backends(features: &FeatureContext) -> Result<Value, String> {
   let cfg = features.config.get().map_err(|error| error.to_string())?;
   let credentials = features.credentials.get().map_err(|error| error.to_string())?;
-  Ok(Value::from_serialize(cfg.section::<VoiceSettings>(VOICE_SECTION_KEY).backend_rows(&credentials)))
+  Ok(Value::from_serialize(
+    cfg.section::<VoiceSettings>(VOICE_SECTION_KEY).backend_rows(&credentials),
+  ))
 }
 
 pub(crate) fn voice_default_backend(features: &FeatureContext) -> Result<Value, String> {
@@ -179,19 +207,28 @@ mod tests {
   #[test]
   fn an_unset_backend_key_fails_the_load_and_names_the_key() {
     let without_model = GEMINI_ENTRY.replace("    model: models/synthetic-live\n", "");
-    let error =
-      serde_yaml::from_str::<VoiceSettings>(&format!("default_backend: gemini\nbackends:\n  gemini:\n{without_model}"))
-        .expect_err("an entry without its model must fail the load");
+    let error = serde_yaml::from_str::<VoiceSettings>(&format!(
+      "default_backend: gemini\nbackends:\n  gemini:\n{without_model}"
+    ))
+    .expect_err("an entry without its model must fail the load");
     assert!(error.to_string().contains("voice.backends.gemini.model is not set"), "{error}");
   }
 
   #[test]
   fn a_backend_with_no_entry_fails_at_use_and_names_its_key() {
-    let settings: VoiceSettings = serde_yaml::from_str("default_backend: muse\n").expect("the section parses");
-    assert_eq!(settings.backend("muse").unwrap_err(), "voice.backends.muse is not configured in config.yaml");
+    let settings: VoiceSettings =
+      serde_yaml::from_str("default_backend: muse\n").expect("the section parses");
+    assert_eq!(
+      settings.backend("muse").unwrap_err(),
+      "voice.backends.muse is not configured in config.yaml"
+    );
     assert_eq!(settings.default_backend_id(), Ok("muse"));
-    let unset: VoiceSettings = serde_yaml::from_str("vocabulary: [Ada]\n").expect("the section parses");
-    assert_eq!(unset.default_backend_id().unwrap_err(), "voice.default_backend is not set in config.yaml");
+    let unset: VoiceSettings =
+      serde_yaml::from_str("vocabulary: [Ada]\n").expect("the section parses");
+    assert_eq!(
+      unset.default_backend_id().unwrap_err(),
+      "voice.default_backend is not set in config.yaml"
+    );
   }
 
   #[test]
@@ -204,9 +241,13 @@ mod tests {
         .contains("voice.default_backend 'unknown\\\\backend' is not a transcription backend; known: gemini, muse, openai_realtime"),
       "{error}"
     );
-    let error = serde_yaml::from_str::<VoiceSettings>(&format!("backends:\n  whisper:\n{GEMINI_ENTRY}"))
-      .expect_err("an entry under an unknown key must fail the load");
-    assert!(error.to_string().contains("voice.backends.whisper is not a transcription backend"), "{error}");
+    let error =
+      serde_yaml::from_str::<VoiceSettings>(&format!("backends:\n  whisper:\n{GEMINI_ENTRY}"))
+        .expect_err("an entry under an unknown key must fail the load");
+    assert!(
+      error.to_string().contains("voice.backends.whisper is not a transcription backend"),
+      "{error}"
+    );
   }
 
   /// The synthetic credentials: `gemini.api_key` is set, `meta.model_api_key` is not.
@@ -232,7 +273,8 @@ mod tests {
 
   #[test]
   fn backend_rows_are_empty_without_entries() {
-    let settings: VoiceSettings = serde_yaml::from_str("default_backend: gemini\n").expect("the section parses");
+    let settings: VoiceSettings =
+      serde_yaml::from_str("default_backend: gemini\n").expect("the section parses");
     assert_eq!(settings.backend_rows(&synthetic_credentials()), json!([]));
   }
 

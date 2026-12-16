@@ -32,7 +32,9 @@ mod tests {
 
     registry.install_package("features.voice", register).expect("register voice");
 
-    for phase in [charliebot_services::hooks::Phase::Early, charliebot_services::hooks::Phase::Ready] {
+    for phase in
+      [charliebot_services::hooks::Phase::Early, charliebot_services::hooks::Phase::Ready]
+    {
       assert!(registry.services_in(phase).iter().all(|service| service.name() != "speech"));
     }
   }

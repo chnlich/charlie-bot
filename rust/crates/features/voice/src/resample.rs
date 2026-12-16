@@ -12,13 +12,18 @@ const RESAMPLE_CHUNK_FRAMES: usize = 1024;
 /// The samples at `target_rate`, resampled with an FFT resampler.
 /// Its delay is a whole number of frames at both rates, so the output starts on the input's first frame.
 /// A sinc resampler truncates a fractional delay and shifts the output by up to one frame.
-pub(crate) fn resample_clip(samples: &[f32], rate: u32, target_rate: u32) -> Result<Vec<f32>, String> {
+pub(crate) fn resample_clip(
+  samples: &[f32],
+  rate: u32,
+  target_rate: u32,
+) -> Result<Vec<f32>, String> {
   if rate == target_rate {
     return Ok(samples.to_vec());
   }
   let mut resampler = fft(rate, target_rate)?;
   let input = vec![samples.to_vec()];
-  let input_adapter = SequentialSliceOfVecs::new(&input, 1, samples.len()).map_err(|error| error.to_string())?;
+  let input_adapter =
+    SequentialSliceOfVecs::new(&input, 1, samples.len()).map_err(|error| error.to_string())?;
   let needed = resampler.process_all_needed_output_len(samples.len());
   let mut output = vec![vec![0.0_f32; needed]];
   let produced = {
@@ -94,14 +99,17 @@ impl StreamResampler {
 
   fn process_block(&mut self, block: &[f32]) -> Result<Vec<f32>, String> {
     let input = vec![block.to_vec()];
-    let input_adapter = SequentialSliceOfVecs::new(&input, 1, block.len()).map_err(|error| error.to_string())?;
+    let input_adapter =
+      SequentialSliceOfVecs::new(&input, 1, block.len()).map_err(|error| error.to_string())?;
     let frames = self.fft.output_frames_max();
     let mut output = vec![vec![0.0_f32; frames]];
     let produced = {
-      let mut output_adapter =
-        SequentialSliceOfVecs::new_mut(&mut output, 1, frames).map_err(|error| error.to_string())?;
-      let (_, produced) =
-        self.fft.process_into_buffer(&input_adapter, &mut output_adapter, None).map_err(|error| error.to_string())?;
+      let mut output_adapter = SequentialSliceOfVecs::new_mut(&mut output, 1, frames)
+        .map_err(|error| error.to_string())?;
+      let (_, produced) = self
+        .fft
+        .process_into_buffer(&input_adapter, &mut output_adapter, None)
+        .map_err(|error| error.to_string())?;
       produced
     };
     let mut kept = output.swap_remove(0);
@@ -175,13 +183,19 @@ mod tests {
     let clip = resample_clip(&samples, 16_000, 24_000).expect("convert the clip");
     assert_eq!(streamed.len(), clip.len());
     let body = 2_400..21_600;
-    let worst = streamed[body.clone()].iter().zip(&clip[body.clone()]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+    let worst = streamed[body.clone()]
+      .iter()
+      .zip(&clip[body.clone()])
+      .map(|(a, b)| (a - b).abs())
+      .fold(0.0, f32::max);
     assert!(worst < 1e-6, "the stream and the clip differ by {worst}");
     // A 1 kHz tone has two zero crossings per millisecond: 1600 over the 0.8 s body, to within a crossing at each end.
-    let crossings = streamed[body.clone()].windows(2).filter(|pair| (pair[0] < 0.0) != (pair[1] < 0.0)).count();
+    let crossings =
+      streamed[body.clone()].windows(2).filter(|pair| (pair[0] < 0.0) != (pair[1] < 0.0)).count();
     assert!(crossings.abs_diff(1_600) <= 2, "{crossings} zero crossings");
     // The steepest step of a 0.5-amplitude 1 kHz tone at 24 kHz is 0.131; a discontinuity at a chunk edge is larger.
-    let steepest = streamed[body].windows(2).map(|pair| (pair[1] - pair[0]).abs()).fold(0.0, f32::max);
+    let steepest =
+      streamed[body].windows(2).map(|pair| (pair[1] - pair[0]).abs()).fold(0.0, f32::max);
     assert!(steepest < 0.14, "a step of {steepest} in the body");
   }
 
@@ -190,6 +204,9 @@ mod tests {
     assert_eq!(to_s16(1.0), 32_767);
     assert_eq!(to_s16(-1.0), -32_768);
     assert_eq!(s16_le_to_f32(&[0x00, 0x40, 0x00, 0xc0]).expect("two samples"), [0.5, -0.5]);
-    assert_eq!(s16_le_to_f32(&[0x00]).expect_err("a split sample is refused"), "PCM16 audio has an odd byte count: 1");
+    assert_eq!(
+      s16_le_to_f32(&[0x00]).expect_err("a split sample is refused"),
+      "PCM16 audio has an odd byte count: 1"
+    );
   }
 }

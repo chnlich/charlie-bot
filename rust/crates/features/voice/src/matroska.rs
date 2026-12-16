@@ -41,8 +41,12 @@ pub(crate) fn last_discard_padding_ns(file: &[u8]) -> Result<Option<i64>, String
 fn read_vint(file: &[u8], at: usize, keep_marker: bool) -> Result<(u64, usize), String> {
   let first = *file.get(at).ok_or("Matroska element is truncated")?;
   let len = first.leading_zeros() as usize + 1;
-  let bytes = file.get(at..at + len).filter(|_| len <= 8).ok_or("Matroska variable-length integer is invalid")?;
-  let first_bits = if keep_marker { u64::from(first) } else { u64::from(first) & ((1 << (8 - len)) - 1) };
+  let bytes = file
+    .get(at..at + len)
+    .filter(|_| len <= 8)
+    .ok_or("Matroska variable-length integer is invalid")?;
+  let first_bits =
+    if keep_marker { u64::from(first) } else { u64::from(first) & ((1 << (8 - len)) - 1) };
   Ok((bytes[1..].iter().fold(first_bits, |value, byte| (value << 8) | u64::from(*byte)), len))
 }
 

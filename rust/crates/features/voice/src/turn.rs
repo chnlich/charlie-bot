@@ -24,9 +24,10 @@ mod tests {
   #[test]
   fn voice_input_gets_the_preamble_byte_for_byte() {
     let contribution = VoiceTurnContribution;
-    let meta =
-      serde_json::from_value::<SessionMetadata>(serde_json::json!({ "name": "synthetic", "profile": "manager" }))
-        .expect("session metadata defaults parse");
+    let meta = serde_json::from_value::<SessionMetadata>(
+      serde_json::json!({ "name": "synthetic", "profile": "manager" }),
+    )
+    .expect("session metadata defaults parse");
     assert_eq!(
       contribution.input_preamble(&meta, &serde_json::json!({ "input_mode": "voice" })),
       Some(VOICE_NOTE.to_string())

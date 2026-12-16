@@ -71,7 +71,8 @@ pub(crate) fn read(body: &[u8]) -> Result<WaveData<'_>, String> {
     if &chunk.name == FMT_ID {
       format = Some(read_format(chunk_body)?);
     } else if &chunk.name == DATA_ID {
-      let (channels, sample_width, frame_rate) = format.ok_or_else(|| "data chunk before fmt chunk".to_string())?;
+      let (channels, sample_width, frame_rate) =
+        format.ok_or_else(|| "data chunk before fmt chunk".to_string())?;
       let frame_size = usize::from(channels) * usize::from(sample_width);
       let whole_frames = chunk.size / frame_size * frame_size;
       let frames = &body[chunk.body..body.len().min(chunk.body + whole_frames)];
@@ -85,9 +86,11 @@ pub(crate) fn read(body: &[u8]) -> Result<WaveData<'_>, String> {
 
 /// Write `pcm_bytes` as the 16-bit mono WAV the upload route stores, a `fmt ` chunk and a `data` chunk, into `out`.
 pub(crate) fn write_to<W: Write>(out: &mut W, pcm_bytes: &[u8]) -> io::Result<()> {
-  let data_length = u32::try_from(pcm_bytes.len()).map_err(|_| io::Error::other("voice recording is too large"))?;
-  let riff_length =
-    HEADER_BYTES.checked_add(data_length).ok_or_else(|| io::Error::other("voice recording is too large"))?;
+  let data_length =
+    u32::try_from(pcm_bytes.len()).map_err(|_| io::Error::other("voice recording is too large"))?;
+  let riff_length = HEADER_BYTES
+    .checked_add(data_length)
+    .ok_or_else(|| io::Error::other("voice recording is too large"))?;
   let block_align = CHANNELS * SAMPLE_WIDTH;
   let byte_rate = SAMPLE_RATE as u32 * u32::from(block_align);
   out.write_all(RIFF_ID)?;
@@ -135,7 +138,10 @@ fn read_format(chunk: &[u8]) -> Result<(u16, u16, u32), String> {
 }
 
 fn le_bytes<const N: usize>(chunk: &[u8], at: usize) -> Result<[u8; N], String> {
-  chunk.get(at..at + N).and_then(|bytes| bytes.try_into().ok()).ok_or_else(|| "truncated fmt chunk".to_string())
+  chunk
+    .get(at..at + N)
+    .and_then(|bytes| bytes.try_into().ok())
+    .ok_or_else(|| "truncated fmt chunk".to_string())
 }
 
 fn le_u16(chunk: &[u8], at: usize) -> Result<u16, String> {
@@ -167,12 +173,19 @@ mod tests {
   #[test]
   fn fixture_bodies_read_back_as_wave_reads_them() {
     // The three-byte fixture holds one whole 16-bit mono frame. The odd trailing byte is not a frame.
-    let wave = read(include_bytes!("../tests/fixtures/wav-three-bytes.wav")).expect("a fixture WAV parses");
-    assert_eq!(wave, WaveData { channels: 1, sample_width: 2, frame_rate: 16_000, frames: &[1, 2] });
+    let wave =
+      read(include_bytes!("../tests/fixtures/wav-three-bytes.wav")).expect("a fixture WAV parses");
+    assert_eq!(
+      wave,
+      WaveData { channels: 1, sample_width: 2, frame_rate: 16_000, frames: &[1, 2] }
+    );
   }
 
   #[test]
   fn a_body_that_is_not_a_wave_file_is_refused() {
-    assert_eq!(read(b"synthetic invalid WAV body\n"), Err("file does not start with RIFF id".to_string()));
+    assert_eq!(
+      read(b"synthetic invalid WAV body\n"),
+      Err("file does not start with RIFF id".to_string())
+    );
   }
 }

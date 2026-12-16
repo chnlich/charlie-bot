@@ -2,7 +2,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine;
-use charliebot_compat::ws_client::{self, Message, Options, Sender, Settings, WEBSOCKETS_16_DEFAULTS};
+use charliebot_compat::ws_client::{
+  self, Message, Options, Sender, Settings, WEBSOCKETS_16_DEFAULTS,
+};
 use charliebot_core::credentials::REDACTED;
 use charliebot_core::text_repr::{self, DEFAULT_JSON};
 use charliebot_services::service_task::cancel_and_wait;
@@ -16,10 +18,11 @@ use crate::openai_realtime;
 #[cfg(test)]
 use crate::transcription_session::EventLoopClock;
 pub(crate) use crate::transcription_session::{
-  AUDIO_BYTES_PER_SECOND, AudioPacer, AudioPacerConfig, BACKENDS, Backend, BackendEntry, BackendKind, Clock,
-  CredentialRef, TranscriptEvent, TranscriptKind, TranscriptionError, WS_CLIENT_CLOSE_TIMEOUT, abort_sender_task,
-  close_error, close_sender, emit, known_ids, language_spec, message_text, missing_credential, normalize_transcript,
-  parse_json, protocol_spec, receive_result, unavailable_reason, wait_cancelled,
+  AUDIO_BYTES_PER_SECOND, AudioPacer, AudioPacerConfig, BACKENDS, Backend, BackendEntry,
+  BackendKind, Clock, CredentialRef, TranscriptEvent, TranscriptKind, TranscriptionError,
+  WS_CLIENT_CLOSE_TIMEOUT, abort_sender_task, close_error, close_sender, emit, known_ids,
+  language_spec, message_text, missing_credential, normalize_transcript, parse_json, protocol_spec,
+  receive_result, unavailable_reason, wait_cancelled,
 };
 
 const GEMINI_OPEN_TIMEOUT: Duration = Duration::from_secs(15);
@@ -35,8 +38,10 @@ impl Backend {
   ) -> Result<(), TranscriptionError> {
     match self.spec.kind {
       BackendKind::Gemini => {
-        let token =
-          self.token.as_deref().ok_or_else(|| TranscriptionError::Rejected(missing_credential(&self.credential)))?;
+        let token = self
+          .token
+          .as_deref()
+          .ok_or_else(|| TranscriptionError::Rejected(missing_credential(&self.credential)))?;
         let url = format!("{}?key={token}", self.endpoint);
         let options = Options {
           open_timeout: Some(GEMINI_OPEN_TIMEOUT),
@@ -50,8 +55,9 @@ impl Backend {
           result = ws_client::connect(&url, &options, &settings) => result,
           _ = wait_cancelled(&mut cancelled) => return Ok(()),
         };
-        let (sender, receiver) =
-          connected.map_err(|error| TranscriptionError::Failure(error.to_string().replace(token, REDACTED)))?;
+        let (sender, receiver) = connected.map_err(|error| {
+          TranscriptionError::Failure(error.to_string().replace(token, REDACTED))
+        })?;
         run_gemini(
           sender,
           receiver,
@@ -62,14 +68,19 @@ impl Backend {
             model: self.model.clone(),
             vocabulary,
             languages,
-            pacing: AudioPacerConfig { clock: Arc::clone(&self.clock), bytes_per_second: AUDIO_BYTES_PER_SECOND },
+            pacing: AudioPacerConfig {
+              clock: Arc::clone(&self.clock),
+              bytes_per_second: AUDIO_BYTES_PER_SECOND,
+            },
           },
         )
         .await
       }
       BackendKind::Muse => {
-        let token =
-          self.token.as_deref().ok_or_else(|| TranscriptionError::Rejected(missing_credential(&self.credential)))?;
+        let token = self
+          .token
+          .as_deref()
+          .ok_or_else(|| TranscriptionError::Rejected(missing_credential(&self.credential)))?;
         let options = Options {
           open_timeout: WEBSOCKETS_16_DEFAULTS.open_timeout,
           close_timeout: Some(WS_CLIENT_CLOSE_TIMEOUT),
@@ -82,7 +93,8 @@ impl Backend {
           result = ws_client::connect(&self.endpoint, &options, &settings) => result,
           _ = wait_cancelled(&mut cancelled) => return Ok(()),
         };
-        let (sender, receiver) = connected.map_err(|error| TranscriptionError::Failure(error.to_string()))?;
+        let (sender, receiver) =
+          connected.map_err(|error| TranscriptionError::Failure(error.to_string()))?;
         run_muse(
           sender,
           receiver,
@@ -101,7 +113,8 @@ impl Backend {
         .await
       }
       BackendKind::OpenAiRealtime => {
-        openai_realtime::transcribe(self, audio, &mut cancelled, events, &vocabulary, &languages).await
+        openai_realtime::transcribe(self, audio, &mut cancelled, events, &vocabulary, &languages)
+          .await
       }
     }
   }
@@ -123,7 +136,10 @@ async fn run_gemini(
   config: GeminiSessionConfig,
 ) -> Result<(), TranscriptionError> {
   let sender = Arc::new(sender);
-  let socket = Arc::new(WebSocketVoiceSocket { sender: Arc::clone(&sender), receiver: AsyncMutex::new(receiver) });
+  let socket = Arc::new(WebSocketVoiceSocket {
+    sender: Arc::clone(&sender),
+    receiver: AsyncMutex::new(receiver),
+  });
   let result = run_gemini_session(socket, audio, cancelled, events, config).await;
   close_sender(&sender, result).await
 }
@@ -158,8 +174,12 @@ async fn run_gemini_session<S: VoiceSocket + 'static>(
     )));
   }
 
-  let sender_task =
-    tokio::spawn(gemini_send_audio(Arc::clone(&socket), Arc::clone(&audio), cancelled.clone(), config.pacing));
+  let sender_task = tokio::spawn(gemini_send_audio(
+    Arc::clone(&socket),
+    Arc::clone(&audio),
+    cancelled.clone(),
+    config.pacing,
+  ));
   let mut sender_task = Some(sender_task);
   let result = loop {
     tokio::select! {
@@ -283,7 +303,10 @@ async fn run_muse(
   session: MuseSession,
 ) -> Result<(), TranscriptionError> {
   let sender = Arc::new(sender);
-  let socket = Arc::new(WebSocketVoiceSocket { sender: Arc::clone(&sender), receiver: AsyncMutex::new(receiver) });
+  let socket = Arc::new(WebSocketVoiceSocket {
+    sender: Arc::clone(&sender),
+    receiver: AsyncMutex::new(receiver),
+  });
   let result = run_muse_session(socket, cancelled, session).await;
   close_sender(&sender, result).await
 }
@@ -313,7 +336,8 @@ async fn run_muse_session<S: VoiceSocket + 'static>(
   cancelled: &mut watch::Receiver<bool>,
   session: MuseSession,
 ) -> Result<(), TranscriptionError> {
-  let handshake = muse_handshake(&session.token, &session.model, &session.vocabulary, &session.languages);
+  let handshake =
+    muse_handshake(&session.token, &session.model, &session.vocabulary, &session.languages);
   let handshake_send = tokio::select! {
     result = socket.send(Message::Text(dumps_default(&handshake))) => result,
     _ = wait_cancelled(cancelled) => return Ok(()),
@@ -330,7 +354,9 @@ async fn run_muse_session<S: VoiceSocket + 'static>(
     rejected => rejected,
   })?;
   let Some(raw) = handshake_message else {
-    return Err(TranscriptionError::Rejected("handshake reply is not JSON: connection closed".to_string()));
+    return Err(TranscriptionError::Rejected(
+      "handshake reply is not JSON: connection closed".to_string(),
+    ));
   };
   let raw = message_text(raw).map_err(|error| match error {
     TranscriptionError::Failure(message) => {
@@ -338,8 +364,9 @@ async fn run_muse_session<S: VoiceSocket + 'static>(
     }
     rejected => rejected,
   })?;
-  let reply: Value =
-    parse_json(&raw).map_err(|error| TranscriptionError::Rejected(format!("handshake reply is not JSON: {error}")))?;
+  let reply: Value = parse_json(&raw).map_err(|error| {
+    TranscriptionError::Rejected(format!("handshake reply is not JSON: {error}"))
+  })?;
   if reply.get("type").and_then(Value::as_str) == Some("error") || reply.get("error").is_some() {
     let message = match reply.get("message") {
       Some(Value::String(message)) => message.clone(),
@@ -467,7 +494,8 @@ async fn muse_send_audio<S: VoiceSocket + 'static>(
   clock: Arc<dyn Clock>,
   audio_bytes_per_second: f64,
 ) -> Result<(), String> {
-  let mut pacer = AudioPacer::new(audio, AudioPacerConfig { clock, bytes_per_second: audio_bytes_per_second });
+  let mut pacer =
+    AudioPacer::new(audio, AudioPacerConfig { clock, bytes_per_second: audio_bytes_per_second });
   while let Some(chunk) = pacer.next_audio(&mut cancelled).await {
     let chunk_bytes = chunk.len();
     socket.send(Message::Binary(chunk)).await?;
@@ -491,8 +519,10 @@ fn muse_handshake(token: &str, model: &str, vocabulary: &[String], languages: &[
   if !vocabulary.is_empty() {
     handshake["keywords"] = json!(vocabulary);
   }
-  let language_bias: Vec<&str> =
-    languages.iter().filter_map(|language| language_spec(language).map(|spec| spec.muse_bias)).collect();
+  let language_bias: Vec<&str> = languages
+    .iter()
+    .filter_map(|language| language_spec(language).map(|spec| spec.muse_bias))
+    .collect();
   if !language_bias.is_empty() {
     handshake["languageBias"] = json!(language_bias);
   }
@@ -539,7 +569,9 @@ mod tests {
 
   impl VoiceSocket for FakeVoiceSocket {
     fn send(&self, message: Message) -> BoxFuture<'_, Result<(), String>> {
-      Box::pin(async move { self.outgoing.send(message).map_err(|_| "the fake voice peer is closed".to_string()) })
+      Box::pin(async move {
+        self.outgoing.send(message).map_err(|_| "the fake voice peer is closed".to_string())
+      })
     }
 
     fn recv(&self) -> BoxFuture<'_, Option<Result<Message, ws_client::Error>>> {
@@ -572,7 +604,8 @@ mod tests {
   }
 
   async fn fake_listener() -> (TcpListener, String) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind a loopback fake WebSocket server");
+    let listener =
+      TcpListener::bind("127.0.0.1:0").await.expect("bind a loopback fake WebSocket server");
     let endpoint = format!("ws://{}", listener.local_addr().expect("read the fake server address"));
     (listener, endpoint)
   }
@@ -584,7 +617,12 @@ mod tests {
   }
 
   async fn next_text(socket: &mut FakeSocket) -> String {
-    match socket.next().await.expect("backend sends the expected frame").expect("read backend frame") {
+    match socket
+      .next()
+      .await
+      .expect("backend sends the expected frame")
+      .expect("read backend frame")
+    {
       ServerMessage::Text(text) => text.to_string(),
       message => panic!("expected a text frame, got {message:?}"),
     }
@@ -593,12 +631,19 @@ mod tests {
   fn start_transcription(
     backend: Backend,
     audio: Arc<AudioQueue>,
-  ) -> (JoinHandle<Result<(), String>>, mpsc::UnboundedReceiver<TranscriptEvent>, watch::Sender<bool>) {
+  ) -> (JoinHandle<Result<(), String>>, mpsc::UnboundedReceiver<TranscriptEvent>, watch::Sender<bool>)
+  {
     let (cancel, cancelled) = watch::channel(false);
     let (events, receiver) = mpsc::unbounded_channel();
     let task = tokio::spawn(async move {
       backend
-        .transcribe(audio, cancelled, events, vec!["Ada".to_string()], vec!["zh".to_string(), "fr".to_string()])
+        .transcribe(
+          audio,
+          cancelled,
+          events,
+          vec!["Ada".to_string()],
+          vec!["zh".to_string(), "fr".to_string()],
+        )
         .await
         .map_err(|error| error.to_string())
     });
@@ -684,24 +729,34 @@ mod tests {
     let socket = Arc::new(FakeVoiceSocket { outgoing, incoming: AsyncMutex::new(incoming) });
     let fake = tokio::spawn(async move {
       let setup = match fake_outgoing.recv().await.expect("Gemini sends its setup") {
-        Message::Text(setup) => serde_json::from_str::<Value>(&setup).expect("Gemini setup is JSON"),
+        Message::Text(setup) => {
+          serde_json::from_str::<Value>(&setup).expect("Gemini setup is JSON")
+        }
         message => panic!("expected Gemini setup, got {message:?}"),
       };
-      fake_incoming.send(Ok(Message::Text(r#"{"setupComplete":{}}"#.into()))).expect("send the Gemini setup reply");
+      fake_incoming
+        .send(Ok(Message::Text(r#"{"setupComplete":{}}"#.into())))
+        .expect("send the Gemini setup reply");
 
       let mut frames = Vec::new();
       for _ in 0..4 {
         let frame = match fake_outgoing.recv().await.expect("Gemini sends its audio frames") {
-          Message::Text(frame) => serde_json::from_str::<Value>(&frame).expect("Gemini audio frame is JSON"),
+          Message::Text(frame) => {
+            serde_json::from_str::<Value>(&frame).expect("Gemini audio frame is JSON")
+          }
           message => panic!("expected a Gemini text frame, got {message:?}"),
         };
         frames.push(frame);
       }
       fake_incoming
-        .send(Ok(Message::Text(r#"{"serverContent":{"interimInputTranscription":{"text":"请 查 一 下"}}}"#.into())))
+        .send(Ok(Message::Text(
+          r#"{"serverContent":{"interimInputTranscription":{"text":"请 查 一 下"}}}"#.into(),
+        )))
         .expect("send the Gemini partial");
       fake_incoming
-        .send(Ok(Message::Text(r#"{"serverContent":{"inputTranscription":{"text":"任务完成"}}}"#.into())))
+        .send(Ok(Message::Text(
+          r#"{"serverContent":{"inputTranscription":{"text":"任务完成"}}}"#.into(),
+        )))
         .expect("send the Gemini final");
       (setup, frames)
     });
@@ -796,7 +851,9 @@ mod tests {
     let fake = tokio::spawn(async move {
       let mut expected_chunks = chunks.into_iter();
       let handshake = match fake_outgoing.recv().await.expect("Muse sends its handshake") {
-        Message::Text(handshake) => serde_json::from_str::<Value>(&handshake).expect("Muse handshake is JSON"),
+        Message::Text(handshake) => {
+          serde_json::from_str::<Value>(&handshake).expect("Muse handshake is JSON")
+        }
         message => panic!("expected a Muse handshake, got {message:?}"),
       };
       fake_incoming
@@ -816,7 +873,9 @@ mod tests {
               .send(Ok(Message::Text(r#"{"type":"transcript","text":"synthetic partial"}"#.into())))
               .expect("send the Muse partial");
             fake_incoming
-              .send(Ok(Message::Text(r#"{"type":"speechComplete","transcript":"synthetic final"}"#.into())))
+              .send(Ok(Message::Text(
+                r#"{"type":"speechComplete","transcript":"synthetic final"}"#.into(),
+              )))
               .expect("send the Muse final");
             break;
           }
@@ -907,8 +966,12 @@ mod tests {
         .await
         .expect("send the abnormal close");
     });
-    let backend =
-      Backend::muse_for_test("synthetic-token", &endpoint, Arc::new(EventLoopClock), AUDIO_BYTES_PER_SECOND);
+    let backend = Backend::muse_for_test(
+      "synthetic-token",
+      &endpoint,
+      Arc::new(EventLoopClock),
+      AUDIO_BYTES_PER_SECOND,
+    );
     let (task, _events, _cancel) = start_transcription(backend, AudioQueue::new());
     assert_eq!(
       tokio::time::timeout(Duration::from_secs(3), task)
@@ -927,9 +990,15 @@ mod tests {
     let fake = tokio::spawn(async move {
       let mut socket = accept_fake(listener).await;
       let _ = next_text(&mut socket).await;
-      socket.send(ServerMessage::Text(r#"{"setupComplete":{}}"#.into())).await.expect("send the setup reply");
       socket
-        .send(ServerMessage::Close(Some(ServerCloseFrame { code: CloseCode::Normal, reason: String::new().into() })))
+        .send(ServerMessage::Text(r#"{"setupComplete":{}}"#.into()))
+        .await
+        .expect("send the setup reply");
+      socket
+        .send(ServerMessage::Close(Some(ServerCloseFrame {
+          code: CloseCode::Normal,
+          reason: String::new().into(),
+        })))
         .await
         .expect("send the clean close");
     });
@@ -965,7 +1034,9 @@ mod tests {
       let reply = match backend_kind {
         BackendKind::Gemini => r#"{"setupComplete":{}}"#,
         BackendKind::Muse => r#"{"type":"sessionStarted"}"#,
-        BackendKind::OpenAiRealtime => unreachable!("openai_realtime cancellation is tested in its own module"),
+        BackendKind::OpenAiRealtime => {
+          unreachable!("openai_realtime cancellation is tested in its own module")
+        }
       };
       socket.send(ServerMessage::Text(reply.into())).await.expect("send the session reply");
       if matches!(backend_kind, BackendKind::Gemini) {
@@ -979,10 +1050,15 @@ mod tests {
     });
     let backend = match backend_kind {
       BackendKind::Gemini => Backend::gemini_for_test("synthetic-key", &endpoint),
-      BackendKind::Muse => {
-        Backend::muse_for_test("synthetic-token", &endpoint, Arc::new(EventLoopClock), AUDIO_BYTES_PER_SECOND)
+      BackendKind::Muse => Backend::muse_for_test(
+        "synthetic-token",
+        &endpoint,
+        Arc::new(EventLoopClock),
+        AUDIO_BYTES_PER_SECOND,
+      ),
+      BackendKind::OpenAiRealtime => {
+        unreachable!("openai_realtime cancellation is tested in its own module")
       }
-      BackendKind::OpenAiRealtime => unreachable!("openai_realtime cancellation is tested in its own module"),
     };
     let audio = AudioQueue::new();
     assert!(audio.put(vec![0, 0]).await);
@@ -1001,7 +1077,10 @@ mod tests {
       .expect("cancelled backend returns cleanly");
     let elapsed = started.elapsed();
     assert!(elapsed >= Duration::from_millis(800), "close wait was only {elapsed:?}");
-    assert!(elapsed < Duration::from_secs(2), "close wait exceeded its one-second limit: {elapsed:?}");
+    assert!(
+      elapsed < Duration::from_secs(2),
+      "close wait exceeded its one-second limit: {elapsed:?}"
+    );
     fake.abort();
   }
 }

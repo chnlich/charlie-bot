@@ -18,7 +18,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use base64::Engine;
-use charliebot_compat::ws_client::{self, Message, Options, Sender, Settings, WEBSOCKETS_16_DEFAULTS};
+use charliebot_compat::ws_client::{
+  self, Message, Options, Sender, Settings, WEBSOCKETS_16_DEFAULTS,
+};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc::UnboundedSender, watch};
 use tokio::time::Instant;
@@ -26,9 +28,10 @@ use tokio::time::Instant;
 use crate::audio::{AudioQueue, SAMPLE_RATE};
 use crate::resample::{StreamResampler, s16_le_to_f32, to_s16};
 use crate::transcription_session::{
-  AUDIO_BYTES_PER_SECOND, AudioPacer, AudioPacerConfig, Backend, TranscriptEvent, TranscriptKind, TranscriptionError,
-  WS_CLIENT_CLOSE_TIMEOUT, abort_sender_task, close_sender, emit, language_spec, message_text, missing_credential,
-  normalize_transcript, parse_json, receive_result, wait_cancelled,
+  AUDIO_BYTES_PER_SECOND, AudioPacer, AudioPacerConfig, Backend, TranscriptEvent, TranscriptKind,
+  TranscriptionError, WS_CLIENT_CLOSE_TIMEOUT, abort_sender_task, close_sender, emit,
+  language_spec, message_text, missing_credential, normalize_transcript, parse_json,
+  receive_result, wait_cancelled,
 };
 
 /// The open timeout. It bounds the connection and the wait for `session.created`.
@@ -50,8 +53,10 @@ struct SessionHints {
 
 impl SessionHints {
   fn new(vocabulary: &[String], languages: &[String]) -> Self {
-    let codes: Vec<&'static str> =
-      languages.iter().filter_map(|code| language_spec(code).map(|spec| spec.openai_code)).collect();
+    let codes: Vec<&'static str> = languages
+      .iter()
+      .filter_map(|code| language_spec(code).map(|spec| spec.openai_code))
+      .collect();
     Self {
       prompt: (!vocabulary.is_empty()).then(|| vocabulary.join(", ")),
       language: match codes.as_slice() {
@@ -80,8 +85,10 @@ pub(crate) async fn transcribe(
   vocabulary: &[String],
   languages: &[String],
 ) -> Result<(), TranscriptionError> {
-  let token =
-    backend.token.as_deref().ok_or_else(|| TranscriptionError::Rejected(missing_credential(&backend.credential)))?;
+  let token = backend
+    .token
+    .as_deref()
+    .ok_or_else(|| TranscriptionError::Rejected(missing_credential(&backend.credential)))?;
   let url = format!("{}?model={}", backend.endpoint, backend.model);
   let authorization = format!("Bearer {token}");
   let headers = [("Authorization", authorization.as_str())];
@@ -97,8 +104,12 @@ pub(crate) async fn transcribe(
     result = ws_client::connect_with_headers(&url, &headers, &options, &settings) => result,
     _ = wait_cancelled(cancelled) => return Ok(()),
   };
-  let (sender, receiver) = connected.map_err(|error| TranscriptionError::Failure(error.to_string()))?;
-  let pacing = AudioPacerConfig { clock: Arc::clone(&backend.clock), bytes_per_second: AUDIO_BYTES_PER_SECOND };
+  let (sender, receiver) =
+    connected.map_err(|error| TranscriptionError::Failure(error.to_string()))?;
+  let pacing = AudioPacerConfig {
+    clock: Arc::clone(&backend.clock),
+    bytes_per_second: AUDIO_BYTES_PER_SECOND,
+  };
   let session = SessionConfig {
     model: backend.model.clone(),
     hints: SessionHints::new(vocabulary, languages),
@@ -135,15 +146,28 @@ async fn run_session(
     _ = wait_cancelled(cancelled) => return Ok(()),
   };
   let Some(message) = receive_result(created)? else {
-    return Err(TranscriptionError::Failure("connection closed before session.created".to_string()));
+    return Err(TranscriptionError::Failure(
+      "connection closed before session.created".to_string(),
+    ));
   };
   let first = event_of(message)?;
   match event_type(&first) {
     "session.created" => {}
-    "error" => return Err(TranscriptionError::Rejected(format!("session rejected: {}", error_text(&first)))),
-    _ => return Err(TranscriptionError::Rejected(format!("the first event was not session.created: {first}"))),
+    "error" => {
+      return Err(TranscriptionError::Rejected(format!(
+        "session rejected: {}",
+        error_text(&first)
+      )));
+    }
+    _ => {
+      return Err(TranscriptionError::Rejected(format!(
+        "the first event was not session.created: {first}"
+      )));
+    }
   }
-  send_json(sender, session_update(&config.model, &config.hints)).await.map_err(TranscriptionError::Failure)?;
+  send_json(sender, session_update(&config.model, &config.hints))
+    .await
+    .map_err(TranscriptionError::Failure)?;
 
   let committed = Arc::new(AtomicBool::new(false));
   let mut sender_task = Some(tokio::spawn(send_audio(
@@ -279,7 +303,8 @@ async fn send_json(sender: &Sender, value: Value) -> Result<(), String> {
 /// The segments joined by single spaces, normalized as the other protocols' transcripts are. An empty segment adds
 /// no space.
 fn join_segments(segments: &[String]) -> String {
-  let parts: Vec<&str> = segments.iter().map(String::as_str).filter(|text| !text.is_empty()).collect();
+  let parts: Vec<&str> =
+    segments.iter().map(String::as_str).filter(|text| !text.is_empty()).collect();
   normalize_transcript(parts.join(" "))
 }
 
@@ -307,7 +332,9 @@ mod tests {
   use tokio::net::{TcpListener, TcpStream};
   use tokio::task::JoinHandle;
   use tokio_tungstenite::tungstenite::Message as ServerMessage;
-  use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request as ServerRequest, Response};
+  use tokio_tungstenite::tungstenite::handshake::server::{
+    ErrorResponse, Request as ServerRequest, Response,
+  };
   use tokio_tungstenite::{WebSocketStream, accept_hdr_async};
 
   type ServerSocket = WebSocketStream<TcpStream>;
@@ -334,15 +361,19 @@ mod tests {
     Out: Future<Output = Vec<Value>> + Send + 'static,
   {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind a loopback server");
-    let endpoint = format!("ws://{}/v1/realtime", listener.local_addr().expect("read the server address"));
+    let endpoint =
+      format!("ws://{}/v1/realtime", listener.local_addr().expect("read the server address"));
     let opening = Arc::new(StdMutex::new(None));
     let recorded = Arc::clone(&opening);
     let task = tokio::spawn(async move {
       let (stream, _) = listener.accept().await.expect("accept the session");
       let socket = accept_hdr_async(stream, move |request: &ServerRequest, response: Response| {
-        let authorization = request.headers().get("authorization").and_then(|value| value.to_str().ok());
-        *recorded.lock().expect("record the opening request") =
-          Some(OpeningRequest { target: request.uri().to_string(), authorization: authorization.map(str::to_string) });
+        let authorization =
+          request.headers().get("authorization").and_then(|value| value.to_str().ok());
+        *recorded.lock().expect("record the opening request") = Some(OpeningRequest {
+          target: request.uri().to_string(),
+          authorization: authorization.map(str::to_string),
+        });
         Ok::<Response, ErrorResponse>(response)
       })
       .await
@@ -397,7 +428,10 @@ mod tests {
     let completed = json!({ "type": "conversation.item.input_audio_transcription.completed", "transcript": "好" });
     assert_eq!(event_type(&completed), "conversation.item.input_audio_transcription.completed");
     assert_eq!(event_type(&json!({ "no": "type" })), "");
-    assert_eq!(error_text(&json!({ "type": "error", "error": { "message": "bad" } })), r#"{"message":"bad"}"#);
+    assert_eq!(
+      error_text(&json!({ "type": "error", "error": { "message": "bad" } })),
+      r#"{"message":"bad"}"#
+    );
     assert_eq!(error_text(&json!({ "type": "error" })), r#"{"type":"error"}"#);
   }
 
@@ -406,7 +440,10 @@ mod tests {
     let vocabulary = ["Ada", "Babbage"].map(str::to_string);
     let languages = ["zh"].map(str::to_string);
     let hints = SessionHints::new(&vocabulary, &languages);
-    assert_eq!(hints, SessionHints { prompt: Some("Ada, Babbage".to_string()), language: Some("zh") });
+    assert_eq!(
+      hints,
+      SessionHints { prompt: Some("Ada, Babbage".to_string()), language: Some("zh") }
+    );
     assert_eq!(
       session_update("synthetic-model", &hints)["session"]["input_audio_transcription"],
       json!({ "model": "synthetic-model", "language": "zh", "prompt": "Ada, Babbage" })
@@ -466,8 +503,9 @@ mod tests {
     let feeder_audio = Arc::clone(&audio);
     let vocabulary = ["Ada", "Babbage"].map(str::to_string);
     let languages = ["zh"].map(str::to_string);
-    let session =
-      tokio::spawn(async move { transcribe(&backend, audio, &mut cancelled, events, &vocabulary, &languages).await });
+    let session = tokio::spawn(async move {
+      transcribe(&backend, audio, &mut cancelled, events, &vocabulary, &languages).await
+    });
     wait_for_early_completed.await.expect("the server sends a completed event before commit");
     assert!(feeder_audio.put(pcm_samples(6_000)).await);
     assert!(feeder_audio.put(pcm_samples(4_000)).await);
@@ -508,7 +546,10 @@ mod tests {
         }
       })
     );
-    assert_eq!(frames.last().expect("the server saw frames"), &json!({ "type": "input_audio_buffer.commit" }));
+    assert_eq!(
+      frames.last().expect("the server saw frames"),
+      &json!({ "type": "input_audio_buffer.commit" })
+    );
     let appended: usize = frames[1..frames.len() - 1]
       .iter()
       .map(|frame| {
@@ -534,7 +575,9 @@ mod tests {
         }
       }
       socket
-        .feed(ServerMessage::Text(json!({ "type": "input_audio_buffer.committed" }).to_string().into()))
+        .feed(ServerMessage::Text(
+          json!({ "type": "input_audio_buffer.committed" }).to_string().into(),
+        ))
         .await
         .expect("queue committed");
       socket
@@ -597,7 +640,9 @@ mod tests {
       panic!("a missing end signal is a failure, got {error}");
     };
     assert!(
-      message.starts_with("no conversation.item.input_audio_transcription.completed within 200ms after the commit"),
+      message.starts_with(
+        "no conversation.item.input_audio_transcription.completed within 200ms after the commit"
+      ),
       "{message}"
     );
     assert!(message.contains("input_audio_buffer.committed"), "{message}");
@@ -608,7 +653,11 @@ mod tests {
   #[tokio::test]
   async fn an_error_before_session_created_rejects_the_session() {
     let server = loopback_server(|mut socket| async move {
-      send_event(&mut socket, json!({ "type": "error", "error": { "message": "synthetic refusal" } })).await;
+      send_event(
+        &mut socket,
+        json!({ "type": "error", "error": { "message": "synthetic refusal" } }),
+      )
+      .await;
       Vec::new()
     })
     .await;
@@ -659,7 +708,10 @@ mod tests {
       .expect("a cancelled session returns cleanly");
     let elapsed = started.elapsed();
     assert!(elapsed >= Duration::from_millis(800), "close wait was only {elapsed:?}");
-    assert!(elapsed < Duration::from_secs(2), "close wait exceeded its one-second limit: {elapsed:?}");
+    assert!(
+      elapsed < Duration::from_secs(2),
+      "close wait exceeded its one-second limit: {elapsed:?}"
+    );
     server.task.abort();
   }
 }

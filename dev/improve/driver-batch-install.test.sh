@@ -63,6 +63,8 @@ make_batch() {
   for f in "$@"; do printf '// %s\n' "$f" >"$dir/$f"; done
   (cd -- "$dir" && sha256sum -- "$@" >MANIFEST.sha256)
 }
+# seal <dir>: writes MANIFEST.sha256 over the .mjs files in <dir>, for a batch whose files a test writes itself.
+seal() { (cd -- "$1" && sha256sum -- *.mjs >MANIFEST.sha256); }
 # new_home <case>: a fresh HOME whose drivers directory holds the old set, two files with a MANIFEST.
 new_home() {
   HOME="$ROOT/$1/home"
@@ -99,6 +101,49 @@ rm -- "$check_dir/missing/m-b.mjs"
 rc=$?
 expect "check: a listed file that is gone exits 1" 1 "$rc"
 expect_in "check: the missing file is named" "m-b.mjs" "$ROOT/err"
+
+# Case 1b: a relative import of a missing file fails the check, each miss is named once, and nothing is written.
+bad_dir="$check_dir/bad"
+mkdir -p -- "$bad_dir"
+cat >"$bad_dir/d-a.mjs" <<'MJS'
+import { tap } from './tap-path.mjs';
+import { again } from './tap-path.mjs';
+export * from './gone.mjs';
+const lazy = await import('../above.mjs');
+MJS
+cat >"$bad_dir/d-d.mjs" <<'MJS'
+const re = /\/*/; import './regex-hidden.mjs';
+MJS
+seal "$bad_dir"
+cp -a -- "$bad_dir" "$ROOT/bad-before"
+"$CHECK" "$bad_dir" 2>"$ROOT/err"
+rc=$?
+expect "imports: a missing relative import exits 1" 1 "$rc"
+expect "imports: a miss imported twice is reported once" 1 \
+  "$(grep -cF 'd-a.mjs imports ./tap-path.mjs' "$ROOT/err")"
+expect_in "imports: a missing export-from target is named" "d-a.mjs imports ./gone.mjs" "$ROOT/err"
+expect_in "imports: a missing dynamic-import target is named" "d-a.mjs imports ../above.mjs" "$ROOT/err"
+expect_in "imports: a miss after a regex literal holding /* is named" "d-d.mjs imports ./regex-hidden.mjs" "$ROOT/err"
+expect_same "imports: the check writes nothing" "$bad_dir" "$ROOT/bad-before"
+
+# Case 1c: comments, strings, package, node: and kit imports are outside the check; a present helper passes.
+clean_dir="$check_dir/clean"
+mkdir -p -- "$clean_dir"
+cat >"$clean_dir/d-b.mjs" <<'MJS'
+// import { x } from './commented-line.mjs';
+/* import './commented-block.mjs'; */
+import fs from 'node:fs';
+import pkg from 'some-package';
+import { ok } from './d-c.mjs';
+const note = "import './in-string.mjs'";
+const kit = kitModule('live-read-guard.mjs');
+MJS
+printf 'export const ok = 1;\n' >"$clean_dir/d-c.mjs"
+seal "$clean_dir"
+out=$("$CHECK" "$clean_dir" 2>"$ROOT/err")
+rc=$?
+expect "imports: commented, package, node and kit imports pass" 0 "$rc"
+expect "imports: the clean directory reports 2/2" "2/2" "$out"
 
 # Case 2: a good batch installs, its record line is written, the old set is kept as the backup.
 new_home good
@@ -214,6 +259,31 @@ expect "existing copy: install exits 1" 1 "$rc"
 expect_in "existing copy: the refusal names the directory" "drivers.new-names-b1" "$ROOT/err"
 expect_exists "existing copy: the directory is left as it was" "$(ux_dir)/drivers.new-names-b1/keep.txt" yes
 expect_same "existing copy: drivers is untouched" "$(ux_dir)/drivers" "$ROOT/names/old-snapshot"
+
+# Case 7: a batch whose driver imports a helper the batch lacks is refused before anything is written; a batch that
+# holds the helper installs.
+new_home helper
+mkdir -p -- "$ROOT/helper/lacks"
+printf "import { tap } from './helper.mjs';\n" >"$ROOT/helper/lacks/d-a.mjs"
+seal "$ROOT/helper/lacks"
+cp -a -- "$HOME/improve/ux/drivers" "$ROOT/helper/old-snapshot"
+"$INSTALL" "$ROOT/helper/lacks" helper-b1 2>"$ROOT/err"
+rc=$?
+expect "missing helper: install exits 1" 1 "$rc"
+expect_in "missing helper: stderr names the driver and its missing import" "d-a.mjs imports ./helper.mjs" "$ROOT/err"
+expect_same "missing helper: drivers is untouched" "$(ux_dir)/drivers" "$ROOT/helper/old-snapshot"
+expect_exists "missing helper: no copy is made" "$(ux_dir)/drivers.new-helper-b1" no
+expect_exists "missing helper: no record is written" "$(ux_dir)/install-record.tsv" no
+
+new_home helper-complete
+mkdir -p -- "$ROOT/helper-complete/batch"
+printf "import { tap } from './helper.mjs';\n" >"$ROOT/helper-complete/batch/d-a.mjs"
+printf 'export const tap = 1;\n' >"$ROOT/helper-complete/batch/helper.mjs"
+seal "$ROOT/helper-complete/batch"
+"$INSTALL" "$ROOT/helper-complete/batch" helper-b2 >/dev/null 2>"$ROOT/err"
+rc=$?
+expect "complete batch: install exits 0" 0 "$rc"
+expect_exists "complete batch: the helper is installed" "$(ux_dir)/drivers/helper.mjs" yes
 
 if (( failures > 0 )); then
   printf '%d failure(s)\n' "$failures" >&2

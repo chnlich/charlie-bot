@@ -7,7 +7,7 @@ use std::path::Path;
 
 use crate::ChatEvent;
 use crate::chat_events::is_chat_events_archive;
-use crate::error::{StoreError, StoreResult};
+use crate::error::{StoreResult, path_error};
 use crate::layout;
 use crate::ndjson;
 
@@ -19,14 +19,14 @@ pub fn read_session_history(session_dir: &Path) -> StoreResult<Vec<ChatEvent>> {
   match fs::read_dir(&archives) {
     Ok(entries) => {
       for entry in entries {
-        let entry = entry.map_err(|error| StoreError::new(format!("{}: {error}", archives.display())))?;
+        let entry = entry.map_err(|error| path_error(&archives, error))?;
         if is_chat_events_archive(&entry.file_name().to_string_lossy()) {
           paths.push(entry.path());
         }
       }
     }
     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-    Err(error) => return Err(StoreError::new(format!("{}: {error}", archives.display()))),
+    Err(error) => return Err(path_error(&archives, error)),
   }
   paths.sort();
   let mut events = Vec::new();

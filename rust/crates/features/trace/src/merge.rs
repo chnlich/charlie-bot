@@ -71,7 +71,9 @@ pub(super) enum BuildFailure {
 impl BuildFailure {
   pub(super) fn message(&self) -> &str {
     match self {
-      BuildFailure::NotATrace(message) | BuildFailure::Parse(message) | BuildFailure::Failed(message) => message,
+      BuildFailure::NotATrace(message)
+      | BuildFailure::Parse(message)
+      | BuildFailure::Failed(message) => message,
     }
   }
 
@@ -127,7 +129,10 @@ fn runtime() -> Arc<MergeRuntime> {
     // back to 2 CPUs for any result under 1.
     let cpu_count = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
     let cpus = if cpu_count < 1 { 2 } else { cpu_count as usize };
-    Arc::new(MergeRuntime { gate: Arc::new(Semaphore::new(cpus.min(4))), flights: Mutex::new(HashMap::new()) })
+    Arc::new(MergeRuntime {
+      gate: Arc::new(Semaphore::new(cpus.min(4))),
+      flights: Mutex::new(HashMap::new()),
+    })
   }))
 }
 
@@ -172,7 +177,9 @@ pub(super) async fn cached_build(
             build_cached(&plan)
           })
           .await
-          .unwrap_or_else(|error| Err(BuildFailure::Failed(format!("trace build task failed: {error}")))),
+          .unwrap_or_else(|error| {
+            Err(BuildFailure::Failed(format!("trace build task failed: {error}")))
+          }),
           Err(error) => Err(BuildFailure::Failed(format!("trace build gate failed: {error}"))),
         };
         sender.send_replace(Some(result));
@@ -208,7 +215,11 @@ fn build_cached(plan: &BuildPlan) -> FlightResult {
   Ok(plan.cache_path.clone())
 }
 
-fn merge_cache_key(paths: &[PathBuf], shape: ArtifactShape, mode: &str) -> Result<String, BuildFailure> {
+fn merge_cache_key(
+  paths: &[PathBuf],
+  shape: ArtifactShape,
+  mode: &str,
+) -> Result<String, BuildFailure> {
   #[derive(Serialize)]
   struct CacheKeyPayload<'a> {
     paths: Vec<(String, u64, i64)>,
@@ -267,7 +278,9 @@ fn prune_cache(cache_dir: &Path, fresh_path: &Path) -> Result<(), BuildFailure> 
   let mut entries = Vec::new();
   for entry in fs::read_dir(cache_dir).map_err(io_failure)? {
     let path = entry.map_err(io_failure)?.path();
-    if path == fresh_path || !path.file_name().is_some_and(|name| name.to_string_lossy().ends_with(".json.gz")) {
+    if path == fresh_path
+      || !path.file_name().is_some_and(|name| name.to_string_lossy().ends_with(".json.gz"))
+    {
       continue;
     }
     let metadata = fs::metadata(&path).map_err(io_failure)?;
@@ -295,22 +308,37 @@ pub(super) fn is_json_trace(path: &Path) -> Result<bool, BuildFailure> {
   let mut trace = File::open(path).map_err(io_failure)?;
   let mut prefix = [0; 64];
   let length = trace.read(&mut prefix).map_err(io_failure)?;
-  Ok(prefix[..length].iter().find(|byte| !b" \t\n\r".contains(byte)).is_some_and(|byte| b"{[".contains(byte)))
+  Ok(
+    prefix[..length]
+      .iter()
+      .find(|byte| !b" \t\n\r".contains(byte))
+      .is_some_and(|byte| b"{[".contains(byte)),
+  )
 }
 
 fn direct_pass(path: &Path, out_path: &Path) -> Result<(), BuildFailure> {
   let source = fs::read(path).map_err(io_failure)?;
   let document = match parse_document(&source) {
     Ok(document) => document,
-    Err(BuildFailure::Parse(message)) => return Err(BuildFailure::Parse(format!("trace failed to parse: {message}"))),
+    Err(BuildFailure::Parse(message)) => {
+      return Err(BuildFailure::Parse(format!("trace failed to parse: {message}")));
+    }
     Err(error) => return Err(error),
   };
   trace_events_or_raise(&document, path)?;
   gzip_bytes(&source, out_path)
 }
 
-fn merge_artifact(paths: &[PathBuf], out_path: &Path, shape: ArtifactShape) -> Result<(), BuildFailure> {
-  let document = if paths.len() == 1 { merge_traces(paths, shape)? } else { build_multi_trace_merge(paths, shape)? };
+fn merge_artifact(
+  paths: &[PathBuf],
+  out_path: &Path,
+  shape: ArtifactShape,
+) -> Result<(), BuildFailure> {
+  let document = if paths.len() == 1 {
+    merge_traces(paths, shape)?
+  } else {
+    build_multi_trace_merge(paths, shape)?
+  };
   gzip_bytes(&document, out_path)
 }
 
@@ -323,17 +351,27 @@ fn gzip_bytes(document: &[u8], out_path: &Path) -> Result<(), BuildFailure> {
 }
 
 fn parse_document(source: &[u8]) -> Result<Value, BuildFailure> {
-  serde_json::from_slice(source).map_err(|error| BuildFailure::Parse(orjson_error_text(source, &error)))
+  serde_json::from_slice(source)
+    .map_err(|error| BuildFailure::Parse(orjson_error_text(source, &error)))
 }
 
-fn trace_events_or_raise<'a>(document: &'a Value, path: &Path) -> Result<&'a Vec<Value>, BuildFailure> {
+fn trace_events_or_raise<'a>(
+  document: &'a Value,
+  path: &Path,
+) -> Result<&'a Vec<Value>, BuildFailure> {
   match document {
     Value::Array(events) => Ok(events),
     Value::Object(fields) => match fields.get("traceEvents") {
       Some(Value::Array(events)) => Ok(events),
-      _ => Err(BuildFailure::NotATrace(format!("Not a Chrome-JSON trace (no traceEvents array): {}", path.display()))),
+      _ => Err(BuildFailure::NotATrace(format!(
+        "Not a Chrome-JSON trace (no traceEvents array): {}",
+        path.display()
+      ))),
     },
-    _ => Err(BuildFailure::NotATrace(format!("Not a Chrome-JSON trace (no traceEvents array): {}", path.display()))),
+    _ => Err(BuildFailure::NotATrace(format!(
+      "Not a Chrome-JSON trace (no traceEvents array): {}",
+      path.display()
+    ))),
   }
 }
 
@@ -355,7 +393,10 @@ fn merge_traces(paths: &[PathBuf], shape: ArtifactShape) -> Result<Vec<u8>, Buil
   Ok(output)
 }
 
-fn build_multi_trace_merge(paths: &[PathBuf], shape: ArtifactShape) -> Result<Vec<u8>, BuildFailure> {
+fn build_multi_trace_merge(
+  paths: &[PathBuf],
+  shape: ArtifactShape,
+) -> Result<Vec<u8>, BuildFailure> {
   let mut output = Vec::new();
   output.extend_from_slice(b"{\"traceEvents\":[");
   let mut emitted_any = false;
@@ -369,7 +410,15 @@ fn build_multi_trace_merge(paths: &[PathBuf], shape: ArtifactShape) -> Result<Ve
     let mut flow_seq = IdSequencer::new(start);
     let source = fs::read(path).map_err(io_failure)?;
     let document = parse_document(&source)?;
-    match merge_one_trace(&document, path, file_index, &mut batcher, &mut tid_seq, &mut flow_seq, shape) {
+    match merge_one_trace(
+      &document,
+      path,
+      file_index,
+      &mut batcher,
+      &mut tid_seq,
+      &mut flow_seq,
+      shape,
+    ) {
       Ok(()) => {
         if !fragment.is_empty() {
           if emitted_any {
@@ -463,7 +512,8 @@ fn merge_one_trace(
   let mut synthetic_meta = Vec::new();
   let mut synthetic_meta_index = HashMap::new();
   for (_, label) in &pid_labels {
-    let synthetic_pid = if label == "CPU" { rank_label.clone() } else { format!("{rank_label}/{label}") };
+    let synthetic_pid =
+      if label == "CPU" { rank_label.clone() } else { format!("{rank_label}/{label}") };
     let base = file_index as u64 * 10000;
     let meta = if label == "CPU" {
       (base, format!("{rank_label} CPU"))
@@ -506,7 +556,9 @@ fn merge_one_trace(
     let pid_key = value_str(event.get("pid").unwrap_or(&Value::Null));
     let synthetic_pid = pid_label_lookup
       .get(&pid_key)
-      .map(|label| if label == "CPU" { rank_label.clone() } else { format!("{rank_label}/{label}") })
+      .map(
+        |label| if label == "CPU" { rank_label.clone() } else { format!("{rank_label}/{label}") },
+      )
       .unwrap_or_else(|| rank_label.clone());
     event.insert("pid".to_string(), Value::String(synthetic_pid.clone()));
 
@@ -579,7 +631,11 @@ fn collect_pid_labels(events: &[Value]) -> Result<(PidLabelOrder, PidLabelLookup
   Ok((ordered, labels))
 }
 
-fn walk_drops(event: &Map<String, Value>, phase: &Value, shape: ArtifactShape) -> Result<bool, BuildFailure> {
+fn walk_drops(
+  event: &Map<String, Value>,
+  phase: &Value,
+  shape: ArtifactShape,
+) -> Result<bool, BuildFailure> {
   if phase.as_str() == Some("M") {
     let name = event.get("name").unwrap_or(&Value::Null);
     if is_truthy(name) {
@@ -613,7 +669,9 @@ fn gpu_index(label: &str) -> Option<u64> {
       while bytes.get(index).is_some_and(u8::is_ascii_whitespace) {
         index += 1;
       }
-      let end = (index..bytes.len()).find(|position| !bytes[*position].is_ascii_digit()).unwrap_or(bytes.len());
+      let end = (index..bytes.len())
+        .find(|position| !bytes[*position].is_ascii_digit())
+        .unwrap_or(bytes.len());
       if end > index {
         return lower[index..end].parse().ok();
       }
@@ -635,7 +693,8 @@ fn metadata_event(pid: &str, tid: u64, name: &str, args: Value) -> Value {
 }
 
 fn orjson_error_text(source: &[u8], error: &serde_json::Error) -> String {
-  let serde_offset = if error.is_eof() { source.len() } else { byte_offset(source, error.line(), error.column()) };
+  let serde_offset =
+    if error.is_eof() { source.len() } else { byte_offset(source, error.line(), error.column()) };
   let error_text = error.to_string();
   let message = if source.is_empty() {
     "Input is a zero-length, empty document"
@@ -733,7 +792,10 @@ fn string_control_offset(source: &[u8], end: usize) -> usize {
       continue;
     }
     let remaining = &source[index..end];
-    let event = [memchr2(b'"', b'\\', remaining), first_control_offset(remaining)].into_iter().flatten().min();
+    let event = [memchr2(b'"', b'\\', remaining), first_control_offset(remaining)]
+      .into_iter()
+      .flatten()
+      .min();
     let Some(offset) = event else {
       break;
     };
@@ -777,8 +839,11 @@ fn number_start(source: &[u8], end: usize) -> usize {
 }
 
 fn byte_offset(source: &[u8], line: usize, column: usize) -> usize {
-  let line_start =
-    if line <= 1 { 0 } else { memchr_iter(b'\n', source).nth(line - 2).map_or(source.len(), |offset| offset + 1) };
+  let line_start = if line <= 1 {
+    0
+  } else {
+    memchr_iter(b'\n', source).nth(line - 2).map_or(source.len(), |offset| offset + 1)
+  };
   (line_start + column.saturating_sub(1)).min(source.len())
 }
 
@@ -812,7 +877,10 @@ mod tests {
       (b"{\"x\":\"a\nb\"}", "unexpected control character in string: line 1 column 8 (char 7)"),
       (br#"{"x":01}"#, "number with leading zero is not allowed: line 1 column 6 (char 5)"),
       (br#"{"x":1e9999}"#, "number is infinity when parsed as double: line 1 column 6 (char 5)"),
-      ("{\"é\": }".as_bytes(), "unexpected character, expected a JSON value: line 1 column 7 (char 6)"),
+      (
+        "{\"é\": }".as_bytes(),
+        "unexpected character, expected a JSON value: line 1 column 7 (char 6)",
+      ),
     ];
     for (source, expected) in cases {
       let error = serde_json::from_slice::<Value>(source).expect_err("the input is invalid JSON");
@@ -825,7 +893,8 @@ mod tests {
     let directory = tempdir().unwrap();
     let trace = directory.path().join("trace.json");
     let output = directory.path().join("trace.json.gz");
-    let original = "{\"traceEvents\":[{\"ph\":\"X\",\"pid\":1,\"tid\":2}],\"note\":\"é\"} \n".as_bytes();
+    let original =
+      "{\"traceEvents\":[{\"ph\":\"X\",\"pid\":1,\"tid\":2}],\"note\":\"é\"} \n".as_bytes();
     fs::write(&trace, original).unwrap();
     direct_pass(&trace, &output).unwrap();
     let mut decompressed = Vec::new();
@@ -862,12 +931,17 @@ mod tests {
     let sidecar = directory.path().join("analysis.json");
     write_trace(&trace, "{\"traceEvents\":[{\"ph\":\"X\",\"pid\":1,\"tid\":1}]}");
     write_trace(&sidecar, "{\"analysis\":[]}");
-    let merged = build_multi_trace_merge(&[trace.clone(), sidecar.clone()], ArtifactShape::Full).unwrap();
+    let merged =
+      build_multi_trace_merge(&[trace.clone(), sidecar.clone()], ArtifactShape::Full).unwrap();
     assert!(String::from_utf8(merged).unwrap().contains("thread_name"));
-    let failure = build_multi_trace_merge(std::slice::from_ref(&sidecar), ArtifactShape::Full).unwrap_err();
+    let failure =
+      build_multi_trace_merge(std::slice::from_ref(&sidecar), ArtifactShape::Full).unwrap_err();
     assert_eq!(
       failure.message(),
-      format!("multi-trace merge rejected every member as a non-Chrome-JSON trace: {}", sidecar.display())
+      format!(
+        "multi-trace merge rejected every member as a non-Chrome-JSON trace: {}",
+        sidecar.display()
+      )
     );
   }
 }
@@ -892,14 +966,20 @@ mod differential_tests {
 
   const FIXED_MTIME_NS: u64 = 1_700_000_000_123_456_789;
 
-  fn actual_artifact(builder: &str, paths: &[PathBuf], shape: ArtifactShape, output: &Path) -> Result<Vec<u8>, String> {
+  fn actual_artifact(
+    builder: &str,
+    paths: &[PathBuf],
+    shape: ArtifactShape,
+    output: &Path,
+  ) -> Result<Vec<u8>, String> {
     match builder {
       "merge" => {
         let document = merge_traces(paths, shape).map_err(|error| error.message().to_string())?;
         gzip_bytes(&document, output).map_err(|error| error.message().to_string())?;
       }
       "multi" => {
-        let document = build_multi_trace_merge(paths, shape).map_err(|error| error.message().to_string())?;
+        let document =
+          build_multi_trace_merge(paths, shape).map_err(|error| error.message().to_string())?;
         gzip_bytes(&document, output).map_err(|error| error.message().to_string())?;
       }
       "direct" => direct_pass(&paths[0], output).map_err(|error| error.message().to_string())?,
@@ -965,33 +1045,84 @@ mod differential_tests {
   }
 
   recorded_trace_case!(recorded_trace_bare_array, "../tests/fixtures/trace_cases/case-00.json");
-  recorded_trace_case!(recorded_trace_metadata_siblings_and_numbers, "../tests/fixtures/trace_cases/case-01.json");
-  recorded_trace_case!(recorded_trace_missing_and_string_tids, "../tests/fixtures/trace_cases/case-02.json");
+  recorded_trace_case!(
+    recorded_trace_metadata_siblings_and_numbers,
+    "../tests/fixtures/trace_cases/case-01.json"
+  );
+  recorded_trace_case!(
+    recorded_trace_missing_and_string_tids,
+    "../tests/fixtures/trace_cases/case-02.json"
+  );
   recorded_trace_case!(recorded_trace_flow_id_phases, "../tests/fixtures/trace_cases/case-03.json");
-  recorded_trace_case!(recorded_trace_process_labels_and_slim, "../tests/fixtures/trace_cases/case-04.json");
-  recorded_trace_case!(recorded_trace_multi_member_skip, "../tests/fixtures/trace_cases/case-05.json");
+  recorded_trace_case!(
+    recorded_trace_process_labels_and_slim,
+    "../tests/fixtures/trace_cases/case-04.json"
+  );
+  recorded_trace_case!(
+    recorded_trace_multi_member_skip,
+    "../tests/fixtures/trace_cases/case-05.json"
+  );
   recorded_trace_case!(recorded_trace_empty_file, "../tests/fixtures/trace_cases/case-06.json");
-  recorded_trace_case!(recorded_trace_all_members_non_trace, "../tests/fixtures/trace_cases/case-07.json");
-  recorded_trace_case!(recorded_trace_non_object_event, "../tests/fixtures/trace_cases/case-08.json");
-  recorded_trace_case!(recorded_trace_truthy_non_object_label_args, "../tests/fixtures/trace_cases/case-09.json");
-  recorded_trace_case!(recorded_trace_truthy_non_string_metadata_name, "../tests/fixtures/trace_cases/case-10.json");
+  recorded_trace_case!(
+    recorded_trace_all_members_non_trace,
+    "../tests/fixtures/trace_cases/case-07.json"
+  );
+  recorded_trace_case!(
+    recorded_trace_non_object_event,
+    "../tests/fixtures/trace_cases/case-08.json"
+  );
+  recorded_trace_case!(
+    recorded_trace_truthy_non_object_label_args,
+    "../tests/fixtures/trace_cases/case-09.json"
+  );
+  recorded_trace_case!(
+    recorded_trace_truthy_non_string_metadata_name,
+    "../tests/fixtures/trace_cases/case-10.json"
+  );
   recorded_trace_case!(recorded_trace_unexpected_end, "../tests/fixtures/trace_cases/case-11.json");
-  recorded_trace_case!(recorded_trace_trailing_content, "../tests/fixtures/trace_cases/case-12.json");
+  recorded_trace_case!(
+    recorded_trace_trailing_content,
+    "../tests/fixtures/trace_cases/case-12.json"
+  );
   recorded_trace_case!(recorded_trace_missing_colon, "../tests/fixtures/trace_cases/case-13.json");
   recorded_trace_case!(recorded_trace_missing_comma, "../tests/fixtures/trace_cases/case-14.json");
   recorded_trace_case!(recorded_trace_invalid_value, "../tests/fixtures/trace_cases/case-15.json");
   recorded_trace_case!(recorded_trace_invalid_escape, "../tests/fixtures/trace_cases/case-16.json");
-  recorded_trace_case!(recorded_trace_unterminated_string, "../tests/fixtures/trace_cases/case-17.json");
+  recorded_trace_case!(
+    recorded_trace_unterminated_string,
+    "../tests/fixtures/trace_cases/case-17.json"
+  );
   recorded_trace_case!(recorded_trace_leading_zero, "../tests/fixtures/trace_cases/case-18.json");
-  recorded_trace_case!(recorded_trace_invalid_object_key, "../tests/fixtures/trace_cases/case-19.json");
-  recorded_trace_case!(recorded_trace_missing_array_comma, "../tests/fixtures/trace_cases/case-20.json");
-  recorded_trace_case!(recorded_trace_missing_object_value, "../tests/fixtures/trace_cases/case-21.json");
+  recorded_trace_case!(
+    recorded_trace_invalid_object_key,
+    "../tests/fixtures/trace_cases/case-19.json"
+  );
+  recorded_trace_case!(
+    recorded_trace_missing_array_comma,
+    "../tests/fixtures/trace_cases/case-20.json"
+  );
+  recorded_trace_case!(
+    recorded_trace_missing_object_value,
+    "../tests/fixtures/trace_cases/case-21.json"
+  );
   recorded_trace_case!(recorded_trace_nan_literal, "../tests/fixtures/trace_cases/case-22.json");
-  recorded_trace_case!(recorded_trace_infinity_literal, "../tests/fixtures/trace_cases/case-23.json");
-  recorded_trace_case!(recorded_trace_negative_infinity_literal, "../tests/fixtures/trace_cases/case-24.json");
-  recorded_trace_case!(recorded_trace_control_character, "../tests/fixtures/trace_cases/case-25.json");
+  recorded_trace_case!(
+    recorded_trace_infinity_literal,
+    "../tests/fixtures/trace_cases/case-23.json"
+  );
+  recorded_trace_case!(
+    recorded_trace_negative_infinity_literal,
+    "../tests/fixtures/trace_cases/case-24.json"
+  );
+  recorded_trace_case!(
+    recorded_trace_control_character,
+    "../tests/fixtures/trace_cases/case-25.json"
+  );
   recorded_trace_case!(recorded_trace_overflow_float, "../tests/fixtures/trace_cases/case-26.json");
-  recorded_trace_case!(recorded_trace_invalid_unicode_escape, "../tests/fixtures/trace_cases/case-27.json");
+  recorded_trace_case!(
+    recorded_trace_invalid_unicode_escape,
+    "../tests/fixtures/trace_cases/case-27.json"
+  );
 
   #[test]
   fn merge_batches_keep_the_event_after_a_full_batch() {
@@ -1021,17 +1152,26 @@ mod differential_tests {
 
   #[test]
   fn recorded_trace_merge_builder_matches_seeded_corpus_last_slice() {
-    compare_recorded_trace_builders(include_str!("../tests/fixtures/trace_cases/case-28.json"), &["merge"]);
+    compare_recorded_trace_builders(
+      include_str!("../tests/fixtures/trace_cases/case-28.json"),
+      &["merge"],
+    );
   }
 
   #[test]
   fn recorded_trace_multi_builder_matches_seeded_corpus_last_slice() {
-    compare_recorded_trace_builders(include_str!("../tests/fixtures/trace_cases/case-28.json"), &["multi"]);
+    compare_recorded_trace_builders(
+      include_str!("../tests/fixtures/trace_cases/case-28.json"),
+      &["multi"],
+    );
   }
 
   #[test]
   fn recorded_trace_direct_builder_matches_seeded_corpus_last_slice() {
-    compare_recorded_trace_builders(include_str!("../tests/fixtures/trace_cases/case-28.json"), &["direct"]);
+    compare_recorded_trace_builders(
+      include_str!("../tests/fixtures/trace_cases/case-28.json"),
+      &["direct"],
+    );
   }
 
   fn compare_recorded_trace_builders(contents: &str, builders: &[&str]) {
@@ -1062,7 +1202,8 @@ mod differential_tests {
     let mut differences = Vec::new();
     for case in &cases {
       let name = case.name;
-      let paths: Vec<PathBuf> = case.paths.iter().map(|relative| root.path().join(relative)).collect();
+      let paths: Vec<PathBuf> =
+        case.paths.iter().map(|relative| root.path().join(relative)).collect();
       let output = tempdir().unwrap();
       let case_paths = paths.as_slice();
       let output_dir = output.path();
@@ -1072,7 +1213,14 @@ mod differential_tests {
           .iter()
           .map(|&builder| {
             scope.spawn(move || {
-              check_builder(builder, case, case_paths, ArtifactShape::from(case.slim), output_dir, corpus_root)
+              check_builder(
+                builder,
+                case,
+                case_paths,
+                ArtifactShape::from(case.slim),
+                output_dir,
+                corpus_root,
+              )
             })
           })
           .collect::<Vec<_>>()
@@ -1091,13 +1239,22 @@ mod differential_tests {
         let expected = cache_key(&key, root.path(), ArtifactShape::from(case.slim), mode);
         match merge_cache_key(&paths, ArtifactShape::from(case.slim), mode) {
           Ok(actual) if actual == expected => {}
-          Ok(actual) => differences.push(format!("cache key differs for {name}/{mode}: {actual} != {expected}")),
-          Err(error) => differences.push(format!("cache key failed for {name}/{mode}: {}", error.message())),
+          Ok(actual) => {
+            differences.push(format!("cache key differs for {name}/{mode}: {actual} != {expected}"))
+          }
+          Err(error) => {
+            differences.push(format!("cache key failed for {name}/{mode}: {}", error.message()))
+          }
         }
       }
     }
     println!("matched {comparisons} builder results and {} cache keys", cases.len() * 2);
-    assert!(differences.is_empty(), "{} differential mismatches:\n{}", differences.len(), differences.join("\n"));
+    assert!(
+      differences.is_empty(),
+      "{} differential mismatches:\n{}",
+      differences.len(),
+      differences.join("\n")
+    );
   }
 
   fn check_builder(
@@ -1121,13 +1278,17 @@ mod differential_tests {
           normalize_root(&actual_error, root),
           expected_error
         )),
-        Ok(_) => differences.push(format!("Rust succeeded for failing Python case {name}/{builder}")),
+        Ok(_) => {
+          differences.push(format!("Rust succeeded for failing Python case {name}/{builder}"))
+        }
       }
     } else {
       let recorded = decode_hex(reference.gzip_hex.unwrap());
       let expected_json = decode_hex(reference.json_hex.unwrap());
       if decompress(&recorded) != expected_json {
-        differences.push(format!("recorded reference gzip does not decompress to its JSON for {name}/{builder}"));
+        differences.push(format!(
+          "recorded reference gzip does not decompress to its JSON for {name}/{builder}"
+        ));
       }
       match actual {
         Ok(actual) => {
@@ -1135,7 +1296,9 @@ mod differential_tests {
             differences.push(format!("JSON bytes differ for {name}/{builder}"));
           }
         }
-        Err(error) => differences.push(format!("unexpected Rust error for {name}/{builder}: {error}")),
+        Err(error) => {
+          differences.push(format!("unexpected Rust error for {name}/{builder}: {error}"))
+        }
       }
     }
     differences
@@ -1149,7 +1312,11 @@ mod differential_tests {
       .map(|entry| {
         assert_eq!(entry["mtime_ns"], "$FIXED_MTIME_NS");
         let path = root.join(entry["path"].as_str().unwrap());
-        (path.to_string_lossy().into_owned(), entry["size"].as_u64().unwrap(), FIXED_MTIME_NS as i64)
+        (
+          path.to_string_lossy().into_owned(),
+          entry["size"].as_u64().unwrap(),
+          FIXED_MTIME_NS as i64,
+        )
       })
       .collect();
     let payload = CacheKey { paths, slim: shape.is_slim(), mode };

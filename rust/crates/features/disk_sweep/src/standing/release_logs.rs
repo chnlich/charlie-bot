@@ -1,4 +1,4 @@
-//! The `release_logs` class: the entries of its log roots, such as `~/charliebot-release-logs`. A log is named
+//! The `release_logs` class: the entries of its log roots, such as `$CHARLIEBOT_HOME/logs/release`. A log is named
 //! `<release>-<stamp>`, and its release is the name before the last `-`. The class keeps the logs of the `current`
 //! release and of its rollback, and the `keep_newest` newest entries of each root whatever their age. The rollback is
 //! the release just older than `current` in the newest-first order of the release root. The class reads the release

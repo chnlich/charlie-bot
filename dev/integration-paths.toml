@@ -82,7 +82,7 @@ rust = "binary_id(charliebot-script-tests::improve) + binary_id(charliebot-scrip
 
 # The server-lifecycle scripts call one another, so each selects the four binaries that run them for real.
 [[entry]]
-paths = ["scripts/switch-server.sh", "scripts/switch/**", "scripts/start-server.sh", "scripts/install-slice-units.sh", "scripts/release.sh", "scripts/release/**", "scripts/setup.sh", "scripts/systemd/**"]
+paths = ["scripts/switch-server.sh", "scripts/switch/**", "scripts/start-server.sh", "scripts/install-slice-units.sh", "scripts/release.sh", "scripts/release/**", "scripts/setup.sh", "scripts/systemd/**", "scripts/home-paths.sh"]
 rust = "binary_id(charliebot-script-tests::switch_server) + binary_id(charliebot-script-tests::release) + binary_id(charliebot-script-tests::start_server) + binary_id(charliebot-script-tests::setup_scripts)"
 
 # The live capture stage the switch and a rerun share: its access-key tests run the page capture in a real Chrome. The
@@ -101,8 +101,20 @@ paths = [
 rust = "binary_id(charliebot-script-tests::switch_server)"
 
 [[entry]]
-paths = ["scripts/sync-skills.sh", "scripts/preflight-charlie-code.sh"]
+paths = ["scripts/sync-skills.sh", "scripts/preflight-charlie-code.sh", "scripts/home-paths.sh"]
 rust = "binary_id(charliebot-script-tests::setup_scripts)"
+
+[[entry]]
+paths = ["scripts/migrate-home-paths.sh", "rust/crates/app/script-tests/tests/migrate_home_paths/**"]
+rust = "binary_id(charliebot-script-tests::migrate_home_paths)"
+
+[[entry]]
+paths = ["rust/crates/features/disk_sweep/**"]
+rust = "package(charliebot-disk-sweep)"
+
+[[entry]]
+paths = ["rust/crates/features/cron/src/backup.rs", "rust/crates/features/cron/src/backup/**"]
+rust = "package(charliebot-cron)"
 
 # The kit's integration suites run through this entry. Its other Node tests are named by ci.yml's Test step and by the
 # node-integration job's steps in integration.yml, which run them with the pinned Chrome.

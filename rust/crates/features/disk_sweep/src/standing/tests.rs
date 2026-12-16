@@ -647,6 +647,66 @@ fn test_a_release_log_that_links_outside_its_root_is_left_out_and_its_target_sta
   assert!(outside.is_dir());
 }
 
+#[test]
+fn release_retention_reuses_the_class_selector_and_keeps_recent_current_and_rollback_logs() {
+  use crate::release_retention::{
+    RELEASE_LOG_KEEP_NEWEST, RELEASE_LOG_RETENTION_DAYS, RetentionRequest, apply_for_release,
+    select_for_release,
+  };
+
+  let (base, logs) = temp_root();
+  let home = base.path().join("home");
+  let releases = charliebot_core::release_start::releases_dir_for("", &home);
+  let proc_root = base.path().join("proc");
+  fs::create_dir_all(home.join("sessions")).unwrap();
+  fs::create_dir_all(&proc_root).unwrap();
+  for (name, days) in [("sha-current", 45), ("sha-rollback", 50)] {
+    let release = releases.join(name);
+    fs::create_dir_all(&release).unwrap();
+    set_mtime(&release, days_before_now(days));
+  }
+  symlink(releases.join("sha-current"), releases.join("current")).unwrap();
+  for (name, days) in [
+    ("new-1", 1),
+    ("new-2", 1),
+    ("new-3", 1),
+    ("new-4", 2),
+    ("new-5", 3),
+    ("sha-young-stamp", 20),
+    ("sha-old-stamp", RELEASE_LOG_RETENTION_DAYS as i64 + 1),
+    ("sha-current-stamp", 45),
+    ("sha-rollback-stamp", 50),
+  ] {
+    set_tree_mtime(&make_tree(&logs.join(name)), days_before_now(days));
+  }
+  let services = inputs_at(&home).services;
+  let request = RetentionRequest {
+    log_root: logs.clone(),
+    releases_dir: releases,
+    home,
+    services,
+    protected: Vec::new(),
+    now: fixed_now(),
+    proc_root: &proc_root,
+  };
+
+  assert_eq!(RELEASE_LOG_KEEP_NEWEST, 5);
+  let selections = select_for_release(&request).unwrap();
+  assert_eq!(
+    candidate_paths(&selections, ClassName::ReleaseLogs),
+    vec![logs.join("sha-old-stamp")]
+  );
+  let outcome = apply_for_release(&selections, &request).unwrap();
+  assert_eq!(
+    outcome_results(&outcome.outcomes),
+    vec![(logs.join("sha-old-stamp"), PathResult::Deleted)]
+  );
+  assert!(!logs.join("sha-old-stamp").exists(), "the aged log is removed");
+  for kept in ["new-1", "sha-young-stamp", "sha-current-stamp", "sha-rollback-stamp"] {
+    assert!(logs.join(kept).is_dir(), "{kept} stays");
+  }
+}
+
 /// Runs git in `dir` under a fixed identity, and fails the test when git fails.
 fn git(dir: &Path, arguments: &[&str]) {
   let status = Command::new("git")

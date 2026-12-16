@@ -18,8 +18,10 @@
 #
 # Usage: scripts/taste-replay <output-dir>
 # Environment: CHARLIEBOT_BIN names the charliebot CLI to run. Without it, the release CLI under
-# CHARLIEBOT_RELEASES_DIR (default $HOME/charliebot-releases) runs.
+# CHARLIEBOT_RELEASES_DIR (default $HOME/tools/charliebot-releases) runs.
 set -euo pipefail
+
+. "$(dirname "${BASH_SOURCE[0]}")/home-paths.sh"
 
 CALL_TIMEOUT_SECONDS=300
 SYSTEM_PROMPT="You are helping reproduce a user's past choice. Read the question, then answer with exactly one option, copied verbatim, and nothing else."
@@ -111,7 +113,7 @@ resolve_cli() {
     printf '%s\n' "$CHARLIEBOT_BIN"
     return
   fi
-  local current="${CHARLIEBOT_RELEASES_DIR:-$HOME/charliebot-releases}/current/charliebot"
+  local current="${CHARLIEBOT_RELEASES_DIR:-$CHARLIEBOT_RELEASES_HOME}/current/charliebot"
   [[ -x "$current" ]] || die "no release CLI at $current; install one with scripts/release.sh <sha>"
   echo "$current"
 }

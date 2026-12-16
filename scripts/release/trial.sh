@@ -101,6 +101,7 @@ set -uo pipefail
 umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$SCRIPT_DIR/../home-paths.sh"
 SOURCE_REPO="$(cd "$SCRIPT_DIR/../.." && pwd)"
 # Each sourced module owns one trial responsibility.
 source "$SCRIPT_DIR/trial-holders.sh"
@@ -112,7 +113,7 @@ source "$SCRIPT_DIR/trial-oomd.sh"
 source "$SCRIPT_DIR/free-floor.sh"
 readonly LIVE_HOME="${CHARLIEBOT_HOME:-$HOME/.charliebot}"
 # The trial exports HOME for its own tree; the evidence parent is resolved before that.
-readonly LOG_ROOT="${CHARLIEBOT_RELEASE_LOG_DIR:-$HOME/charliebot-release-logs}"
+readonly LOG_ROOT="${CHARLIEBOT_RELEASE_LOG_DIR:-$CHARLIEBOT_RELEASE_LOG_HOME}"
 readonly EVIDENCE_PARENT="${CHARLIEBOT_RELEASE_RUN_DIR:-$LOG_ROOT/trial-manual-$(date -u +%Y%m%dT%H%M%SZ)}"
 readonly CGROUP_ROOT="${CHARLIEBOT_TRIAL_CGROUP_ROOT:-/sys/fs/cgroup}"
 readonly USER_SERVICE_CGROUP="$CGROUP_ROOT/user.slice/user-$(id -u).slice/user@$(id -u).service"
@@ -364,10 +365,10 @@ fi
 # boundary allows the round's TMPDIR, so a round's trial needs no --tree-root.
 #
 # The temp root holds every socket the preflight checks, so its name sets the socket budget. A round's TMPDIR is
-# /tmp/improve-<direction>-tmp/scope.<8 characters>: 34 bytes for ux, and 42 for the longest direction name on host3.
+# /tmp/improve-<direction>-tmp/scope.<8 characters>: 34 bytes for ux, and 42 for the longest direction name used in the test.
 # Chrome's socket adds 45 bytes to the temp root, so the default temp root is a short sibling of the tree, named
 # t-<first 12 hex of the SHA-256 of "<uid> <full commit>">. The digest keeps the uid's digits out of the name, so the
-# budget does not grow with the uid's length (host3's uid has six digits), and it separates users and commits that
+# budget does not grow with the uid's length (the test account's uid has six digits), and it separates users and commits that
 # share one TMPDIR. The cleanup removes the temp root with the tree.
 if [[ -n $TREE_ROOT ]]; then
   readonly TREE="${TREE_ROOT%/}/trial-${COMMIT:0:12}"

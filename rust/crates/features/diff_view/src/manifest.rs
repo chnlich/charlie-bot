@@ -84,7 +84,10 @@ fn parse_name_status(output: &str) -> Result<HashMap<String, char>, Response> {
     let letter = status.chars().next().expect("a non-empty status has a first character");
     let (path_index, step) = if letter == 'R' || letter == 'C' { (i + 2, 3) } else { (i + 1, 2) };
     let Some(path) = tokens.get(path_index) else {
-      return Err(responses::internal_error(text_repr::INDEX_ERROR, text_repr::LIST_INDEX_OUT_OF_RANGE.to_string()));
+      return Err(responses::internal_error(
+        text_repr::INDEX_ERROR,
+        text_repr::LIST_INDEX_OUT_OF_RANGE.to_string(),
+      ));
     };
     statuses.insert(path.to_string(), letter);
     i += step;
@@ -106,17 +109,28 @@ fn parse_numstat(output: &str) -> Result<Vec<NumstatEntry>, Response> {
     }
     let fields: Vec<&str> = token.splitn(3, '\t').collect();
     let [added, deleted, path] = fields[..] else {
-      return Err(responses::internal_error("ValueError", "numstat record has no path field".to_string()));
+      return Err(responses::internal_error(
+        "ValueError",
+        "numstat record has no path field".to_string(),
+      ));
     };
     let (path, old_path, step) = if path.is_empty() {
       let (Some(old), Some(new)) = (tokens.get(i + 1), tokens.get(i + 2)) else {
-        return Err(responses::internal_error(text_repr::INDEX_ERROR, text_repr::LIST_INDEX_OUT_OF_RANGE.to_string()));
+        return Err(responses::internal_error(
+          text_repr::INDEX_ERROR,
+          text_repr::LIST_INDEX_OUT_OF_RANGE.to_string(),
+        ));
       };
       (new.to_string(), Some(old.to_string()), 3)
     } else {
       (path.to_string(), None, 1)
     };
-    entries.push(NumstatEntry { additions: count(added)?, deletions: count(deleted)?, path, old_path });
+    entries.push(NumstatEntry {
+      additions: count(added)?,
+      deletions: count(deleted)?,
+      path,
+      old_path,
+    });
     i += step;
   }
   Ok(entries)
@@ -128,6 +142,9 @@ fn count(text: &str) -> Result<i64, Response> {
     return Ok(0);
   }
   text.parse::<i64>().map_err(|_| {
-    responses::internal_error("ValueError", format!("invalid literal for int(): {}", text_repr::str_repr(text)))
+    responses::internal_error(
+      "ValueError",
+      format!("invalid literal for int(): {}", text_repr::str_repr(text)),
+    )
   })
 }

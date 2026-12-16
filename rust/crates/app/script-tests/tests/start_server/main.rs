@@ -549,6 +549,10 @@ fn stash_launcher(sandbox: &Sandbox) -> PathBuf {
   let launcher = scripts.join("start-server.sh");
   harness::copy_file(&harness::repo_root().join("scripts/start-server.sh"), &launcher);
   harness::copy_file(
+    &harness::repo_root().join("scripts/home-paths.sh"),
+    &scripts.join("home-paths.sh"),
+  );
+  harness::copy_file(
     &harness::repo_root().join("scripts/systemd-user.sh"),
     &scripts.join("systemd-user.sh"),
   );

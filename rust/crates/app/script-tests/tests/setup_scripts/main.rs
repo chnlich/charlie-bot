@@ -37,6 +37,10 @@ fn install_release(sandbox: &Sandbox) -> PathBuf {
 /// discovery check skips itself.
 fn script_environment(sandbox: &Sandbox, releases: &Path, record: &Path, fake_home: &Path) -> Env {
   let mut env = sandbox.env();
+  env.remove("GIT_CONFIG_COUNT");
+  env.remove("GIT_CONFIG_KEY_0");
+  env.remove("GIT_CONFIG_VALUE_0");
+  env.insert("GIT_CONFIG_GLOBAL".to_string(), "/dev/null".to_string());
   env.insert("CHARLIEBOT_RELEASES_DIR".to_string(), releases.display().to_string());
   env.insert("RECORD".to_string(), record.display().to_string());
   env.insert("FAKE_HOME".to_string(), fake_home.display().to_string());
@@ -310,6 +314,7 @@ fn scratch_setup_repo(sandbox: &Sandbox, env: &Env) -> PathBuf {
   let repo = sandbox.dir("setup-repo");
   let src = harness::repo_root();
   for rel in [
+    "scripts/home-paths.sh",
     "scripts/setup.sh",
     "scripts/sync-skills.sh",
     "scripts/install-slice-units.sh",

@@ -67,7 +67,8 @@ Approval rules live in [prompts/master.md](prompts/master.md) (Action Boundaries
 ### Scheduled work
 
 - Cron tasks run a prompt file, a handler, or an ordered chain of worker steps (`steps`). `POST /api/cron/tasks/{name}/run` fires one now.
-- The default cron set includes `proactive-agent`, a master-mode task that looks for work on its own each day at 07:00 Pacific time. A task's `timezone` key sets another zone.
+- A new instance starts with the default tasks in `configs/cron.default.yaml`: `memory-curator` (daily at 06:27), `storage-cool` (daily at 04:30), and `host-auth-login-check` (daily at 09:00, once `host_auth.browser_logins` names a login). The server and `charliebot setup` write each missing task file into `config.d/cron.d/` and leave existing files as they are, so an instance seeded from an older default keeps its `proactive-agent` file. A default task whose backend ids the host config lacks is skipped with a warning until the config holds them. A task's `timezone` key sets another zone; the default tasks use the host's local zone.
+- `prompts/cron/proactive_agent/prompt.md` is not a default task. To run it, add a host cron file with a `cron` expression, `mode: master`, and `prompt_file: prompts/cron/proactive_agent/prompt.md`. The prompt finds its work through the instance's `okr` skill, credentials and memory, and reports its goals as an unread source when the instance has no `okr` skill.
 
 ### Knowledge
 

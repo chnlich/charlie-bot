@@ -31,7 +31,11 @@ async fn run_raw(repo: &Path, args: &[&str], timeout: Duration) -> Result<RawOut
     .await
     .map_err(|error| responses::internal_error("OSError", error.to_string()))?;
   let Some(output) = output else {
-    let detail = format!("Command '[\"git\", {}]' timed out after {} seconds", quoted(args), timeout.as_secs());
+    let detail = format!(
+      "Command '[\"git\", {}]' timed out after {} seconds",
+      quoted(args),
+      timeout.as_secs()
+    );
     return Err(responses::internal_error("TimeoutExpired", detail));
   };
   let stderr = decode(&output.stderr)?;
@@ -65,7 +69,11 @@ pub(crate) async fn run(
 
 /// The bytes of `<revision>:<path>` when the path exists at that revision, `None` when it does not. The existence
 /// probe is `git cat-file -e`'s exit status.
-pub(crate) async fn show_bytes(repo: &Path, revision: &str, path: &str) -> Result<Option<Vec<u8>>, Response> {
+pub(crate) async fn show_bytes(
+  repo: &Path,
+  revision: &str,
+  path: &str,
+) -> Result<Option<Vec<u8>>, Response> {
   let spec = format!("{revision}:{path}");
   let probe = run_raw(repo, &object_exists_args(&spec), READ_TIMEOUT).await?;
   if !probe.ok {
@@ -105,8 +113,9 @@ pub(crate) fn count_lines(bytes: &[u8]) -> usize {
 
 /// Text output: strict UTF-8, with `\r\n` and lone `\r` read as `\n`.
 pub(crate) fn decode(bytes: &[u8]) -> Result<String, Response> {
-  let text = std::str::from_utf8(bytes)
-    .map_err(|error| responses::internal_error("UnicodeDecodeError", format!("git output is not UTF-8: {error}")))?;
+  let text = std::str::from_utf8(bytes).map_err(|error| {
+    responses::internal_error("UnicodeDecodeError", format!("git output is not UTF-8: {error}"))
+  })?;
   Ok(universal_newlines(text))
 }
 
@@ -126,7 +135,8 @@ pub(crate) async fn resolve_commits(repo: &Path, refs: &[&str]) -> Result<Vec<St
 
 /// The merge base of two commits, the revision a three-dot range's base side diffs against.
 pub(crate) async fn merge_base(repo: &Path, base: &str, head: &str) -> Result<String, Response> {
-  let stdout = run(repo, &merge_base_args(base, head), READ_TIMEOUT, "git merge-base failed").await?;
+  let stdout =
+    run(repo, &merge_base_args(base, head), READ_TIMEOUT, "git merge-base failed").await?;
   Ok(stdout.trim().to_string())
 }
 

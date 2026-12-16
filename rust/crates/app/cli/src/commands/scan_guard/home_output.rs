@@ -209,6 +209,7 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let home = home.path().to_str().unwrap();
     std::fs::create_dir(Path::new(home).join("scripts")).unwrap();
+    std::fs::create_dir(Path::new(home).join("tools")).unwrap();
     std::fs::create_dir(Path::new(home).join("workspace")).unwrap();
     std::fs::create_dir(Path::new(home).join("existing folder")).unwrap();
     for path in [
@@ -229,6 +230,7 @@ mod tests {
       ("~/workspace/file.md", false),
       ("mkdir -p ~/scripts/20261206_x", true),
       ("ls ~/scripts", true),
+      ("ls ~/tools/charliebot-releases/current", true),
       ("touch ~/.cache/x", true),
       ("cat /tmp/x > /tmp/y", true),
       ("ls '$HOME/existing folder'", true),

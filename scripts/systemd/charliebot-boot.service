@@ -30,7 +30,7 @@ ExecStart=/bin/bash -c 'set -euo pipefail; \
   unset TMUX; \
   TMUX_TMPDIR="$${TMUX_TMPDIR:-/tmp}"; export TMUX_TMPDIR; \
   home="$${CHARLIEBOT_HOME:-$$HOME/.charliebot}"; \
-  releases="$${CHARLIEBOT_RELEASES_DIR:-$$HOME/charliebot-releases}"; \
+  releases="$${CHARLIEBOT_RELEASES_DIR:-$$HOME/tools/charliebot-releases}"; \
   logs="$${CHARLIEBOT_LOG_DIR:-/tmp/charliebot-logs}"; \
   config="$$(CHARLIEBOT_HOME="$$home" "$$releases/current/charliebot" switch-helper home-helper config "$$home")"; \
   port="$$(sed -n 1p <<<"$$config")"; \

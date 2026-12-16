@@ -20,7 +20,7 @@
 #
 # Restore: a release that stops after this install leaves the commit's units installed while the live server keeps
 # running on the live release. Put the live release's units back with the live release's commit and the runtime clone:
-#   scripts/install-slice-units.sh <runtime clone> "$(basename "$(readlink -f "$HOME/charliebot-releases/current")")"
+#   scripts/install-slice-units.sh <runtime clone> "$(basename "$(readlink -f "$HOME/tools/charliebot-releases/current")")"
 # The switch's own restore runs the same call with the previous commit, after it moves the clone back.
 #
 # Exit: 0 the units are installed and the user manager reloaded; a failed step stops the script with its exit status.

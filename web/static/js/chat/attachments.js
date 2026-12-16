@@ -99,11 +99,18 @@ function renderUserTextHtml(text) {
 // the observer. Every verdict is read before the first write, so one layout serves the batch: a write before the next
 // read would lay the page out again for each clamp.
 function fitUserMessageClamps(clamps, sizes) {
+  const attached = clamps.filter((clamp) => {
+    if (clamp.isConnected) return true;
+    sizes.unobserve(clamp);
+    return false;
+  });
+  decideUserMessageClamps(attached);
+}
+
+// The verdicts of the given clamps, written where they change. The engine reaches this through
+// decideUserTextFolds below, before it pins a projected list.
+function decideUserMessageClamps(clamps) {
   const verdicts = clamps.map((clamp) => {
-    if (!clamp.isConnected) {
-      sizes.unobserve(clamp);
-      return null;
-    }
     if (clamp.parentElement.dataset.folded !== 'true') return null;
     return String(clamp.scrollHeight > clamp.clientHeight);
   });
@@ -113,6 +120,13 @@ function fitUserMessageClamps(clamps, sizes) {
     // holds, and each write is a mutation of a message node that the catch-up of an open watches.
     if (verdicts[i] !== null && fold.dataset.overflows !== verdicts[i]) fold.dataset.overflows = verdicts[i];
   });
+}
+
+// Decides the verdicts of every user text under root now. A verdict adds its control's box to the list's height, so a
+// pin that reads the list's scroll range must come after it. The list's observer decides the same clamps only once the
+// calling script returns.
+function decideUserTextFolds(root) {
+  decideUserMessageClamps([...root.querySelectorAll('.user-msg-clamp')]);
 }
 
 // Rows are built detached and mount into the message list later (turn-engine.js, buildNode), so the list is watched.
@@ -173,6 +187,7 @@ Chat.wire({
   normalizeUserMessage,
   registerInputMode,
   fitUserMessageClamps,
+  decideUserTextFolds,
 });
 
 })();

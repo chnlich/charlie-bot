@@ -1,5 +1,5 @@
 //! The release's test world: one throwaway repository, release root, log root, stub directory and artifact fixture
-//! under a sandbox of stub commands. Each test builds its own, so nothing touches ~/charliebot-releases or the live
+//! under a sandbox of stub commands. Each test builds its own, so nothing touches ~/tools/charliebot-releases or the live
 //! home. A stub `gh` answers the authentication, repository, run and artifact queries from files beside it. A stub
 //! `systemctl` keeps the user manager untouched, so the preflight refusals and the stage verdicts run without
 //! downloading a real binary.
@@ -73,6 +73,10 @@ impl World {
     // release.sh sources the host release lock, the required-check gate and the caller gate from beside itself.
     fs::create_dir(scripts.join("release")).expect("the release scripts directory");
     harness::copy_file(
+      &harness::repo_root().join("scripts/home-paths.sh"),
+      &scripts.join("home-paths.sh"),
+    );
+    harness::copy_file(
       &harness::repo_root().join("scripts/release/lock.sh"),
       &scripts.join("release/lock.sh"),
     );
@@ -115,6 +119,10 @@ impl World {
 
     let mut env = sandbox.env();
     env.remove("CHARLIEBOT_RUN_TOKEN");
+    env.remove("GIT_CONFIG_COUNT");
+    env.remove("GIT_CONFIG_KEY_0");
+    env.remove("GIT_CONFIG_VALUE_0");
+    env.insert("GIT_CONFIG_GLOBAL".to_string(), "/dev/null".to_string());
     // The gate's poll is instant in the tests; a test that needs a wait writes check runs that change between calls.
     env.insert("RELEASE_CHECK_POLL_SECS".to_string(), "0".to_string());
     let tmp = sandbox.dir("tmp");
@@ -366,8 +374,13 @@ pub fn workflow_runs_json(runs: &[(i64, &str)]) -> String {
 }
 
 fn install_artifacts(artifact: &Path) {
-  let binaries =
-    [("charliebot", "fake CLI binary\n"), ("charliebot-server", "fake server binary\n")];
+  let binaries = [
+    (
+      "charliebot",
+      "#!/usr/bin/env bash\nif [ \"$1 $2 $3\" = \"disk-sweep release-logs --apply\" ]; then\n  printf 'release_logs\\t/synthetic/log\\t0\\tcandidate\\tunchanged-720h\\n'\n  exit 0\nfi\nexit 1\n",
+    ),
+    ("charliebot-server", "fake server binary\n"),
+  ];
   let mut checksums = String::new();
   for (name, contents) in binaries {
     let binary = artifact.join(name);

@@ -69,6 +69,11 @@ fn exclusions_name_every_path_the_snapshot_leaves_out() {
       "__pycache__".to_string(),
       "*.pyc".to_string(),
       "/synthetic/home/sessions/*/threads".to_string(),
+      "/synthetic/home/logs/release".to_string(),
+      "/synthetic/home/publish".to_string(),
+      "/synthetic/home/remote-runs".to_string(),
+      "/synthetic/home/run/release.lock".to_string(),
+      "/synthetic/home/run/release.lock.holder".to_string(),
     ]
   );
 }

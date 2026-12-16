@@ -6,20 +6,17 @@
 //! runs then. The host keeps that link already, so this module adds no record of its own. The link is read without
 //! being followed, so its own time counts, not the release directory's.
 //!
-//! The releases root is `CHARLIEBOT_RELEASES_DIR`, or `~/charliebot-releases` when the variable is unset or empty, the
+//! The releases root is `CHARLIEBOT_RELEASES_DIR`, or `~/tools/charliebot-releases` when the variable is unset or empty, the
 //! root that `scripts/start-server.sh` and the switch read. The environment is read only in [`raw_env_value`].
 
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use crate::home::process_home_dir;
+use crate::home::{process_home_dir, releases_home_dir_for};
 
 /// The variable that names the releases root.
 pub const RELEASES_DIR_ENV: &str = "CHARLIEBOT_RELEASES_DIR";
-
-/// The directory under the user's home that holds the releases when `CHARLIEBOT_RELEASES_DIR` is unset or empty.
-const DEFAULT_RELEASES_DIR_NAME: &str = "charliebot-releases";
 
 /// The name of the link that points at the running release.
 const CURRENT_LINK_NAME: &str = "current";
@@ -34,7 +31,7 @@ fn raw_env_value() -> String {
 /// The releases root that a raw `CHARLIEBOT_RELEASES_DIR` value names: the value itself, or the default under
 /// `user_home` when the value is empty.
 pub fn releases_dir_for(raw: &str, user_home: &Path) -> PathBuf {
-  if raw.is_empty() { user_home.join(DEFAULT_RELEASES_DIR_NAME) } else { PathBuf::from(raw) }
+  if raw.is_empty() { releases_home_dir_for(user_home) } else { PathBuf::from(raw) }
 }
 
 /// The releases root of this process.
@@ -67,10 +64,10 @@ mod tests {
   use super::*;
 
   #[test]
-  fn an_empty_or_unset_variable_selects_the_default_root_under_the_home() {
+  fn an_empty_or_unset_variable_selects_the_tools_release_root_under_the_home() {
     let home = Path::new("/synthetic/home");
 
-    assert_eq!(releases_dir_for("", home), Path::new("/synthetic/home/charliebot-releases"));
+    assert_eq!(releases_dir_for("", home), Path::new("/synthetic/home/tools/charliebot-releases"));
     assert_eq!(releases_dir_for("/srv/releases", home), Path::new("/srv/releases"));
   }
 

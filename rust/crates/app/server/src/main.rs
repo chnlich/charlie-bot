@@ -578,7 +578,7 @@ fn replace_environment() -> Result<(RepoRoot, AgentBaseEnvironment), String> {
 }
 
 /// The directory of the path through which the server binary was launched, from `argv[0]`. Linux resolves
-/// `current_exe()` through symlinks, so a server started through `~/charliebot-releases/current` would pin the agent
+/// `current_exe()` through symlinks, so a server started through `~/tools/charliebot-releases/current` would pin the agent
 /// PATH to one release directory, and a run the server reattaches after a switch would keep calling the old release's
 /// CLI. `argv[0]` keeps the launch path, so the entry follows the `current` link across switches.
 fn launch_bin_dir() -> Result<PathBuf, String> {

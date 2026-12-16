@@ -37,7 +37,8 @@ fn build_repo(workspace: &Path) -> PathBuf {
   git(&repo, &["commit", "-qm", "base"]);
 
   git(&repo, &["checkout", "-q", "-b", "feature"]);
-  fs::write(repo.join("keep.txt"), "line1\nline2 changed\nline3\nline4\n").expect("the file writes");
+  fs::write(repo.join("keep.txt"), "line1\nline2 changed\nline3\nline4\n")
+    .expect("the file writes");
   git(&repo, &["mv", "torename.txt", "renamed.txt"]);
   fs::write(repo.join("renamed.txt"), "old content\nsecond\nthird\n").expect("the file writes");
   git(&repo, &["rm", "-q", "todelete.txt"]);
@@ -50,7 +51,11 @@ fn build_repo(workspace: &Path) -> PathBuf {
 /// `git <args>` in `repo`, which must succeed. Returns its stdout.
 fn git(repo: &Path, args: &[&str]) -> String {
   let output = Command::new("git").args(args).current_dir(repo).output().expect("git runs");
-  assert!(output.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&output.stderr));
+  assert!(
+    output.status.success(),
+    "git {args:?} failed: {}",
+    String::from_utf8_lossy(&output.stderr)
+  );
   String::from_utf8(output.stdout).expect("git output is UTF-8")
 }
 
@@ -72,7 +77,9 @@ fn memory_root(cfg: &CharlieBotConfig) -> PathBuf {
 fn state_for(home: &Path, workspace: &Path, with_memory_root: bool) -> Arc<GitState> {
   let mut registry = RuntimeHooks::new();
   if with_memory_root {
-    registry.install_package("features.memory", register_memory_root).expect("the memory root registers");
+    registry
+      .install_package("features.memory", register_memory_root)
+      .expect("the memory root registers");
   }
   let registry = Arc::new(registry);
   fs::create_dir_all(home).expect("the home exists");
@@ -107,7 +114,8 @@ impl Reply {
 }
 
 async fn send(router: &Router, method: Method, uri: &str) -> Reply {
-  let request = Request::builder().method(method).uri(uri).body(Body::empty()).expect("the request builds");
+  let request =
+    Request::builder().method(method).uri(uri).body(Body::empty()).expect("the request builds");
   let response = router.clone().oneshot(request).await.expect("the router answers");
   let (parts, body) = response.into_parts();
   let body = to_bytes(body, usize::MAX).await.expect("the body reads").to_vec();
@@ -120,7 +128,8 @@ async fn get(router: &Router, uri: &str) -> Reply {
 
 /// A request target with `params` percent-encoded into its query string.
 fn target(path: &str, params: &[(&str, &str)]) -> String {
-  let query: Vec<String> = params.iter().map(|(name, value)| format!("{}={}", encode(name), encode(value))).collect();
+  let query: Vec<String> =
+    params.iter().map(|(name, value)| format!("{}={}", encode(name), encode(value))).collect();
   format!("{path}?{}", query.join("&"))
 }
 
@@ -148,16 +157,27 @@ fn manifest_rows(data: &Value) -> HashMap<&str, &Value> {
 }
 
 fn files_uri(repo: &Path, base: &str, head: &str, mode: &str) -> String {
-  target("/api/git/diff/files", &[("repo", path_text(repo)), ("base", base), ("head", head), ("mode", mode)])
+  target(
+    "/api/git/diff/files",
+    &[("repo", path_text(repo)), ("base", base), ("head", head), ("mode", mode)],
+  )
 }
 
 fn file_uri(repo: &Path, path: &str, extra: &[(&str, &str)]) -> String {
-  let mut params = vec![("repo", path_text(repo)), ("base", "main"), ("head", "feature"), ("path", path)];
+  let mut params =
+    vec![("repo", path_text(repo)), ("base", "main"), ("head", "feature"), ("path", path)];
   params.extend_from_slice(extra);
   target("/api/git/diff/file", &params)
 }
 
-fn lines_uri(repo: &Path, path: &str, side: &str, start: &str, end: &str, extra: &[(&str, &str)]) -> String {
+fn lines_uri(
+  repo: &Path,
+  path: &str,
+  side: &str,
+  start: &str,
+  end: &str,
+  extra: &[(&str, &str)],
+) -> String {
   let mut params = vec![
     ("repo", path_text(repo)),
     ("base", "main"),
@@ -184,9 +204,15 @@ async fn the_manifest_lists_each_changed_file_with_its_status_and_counts() {
   let rows = manifest_rows(&data);
 
   assert_eq!(rows["added.txt"]["status"], "A");
-  assert_eq!((&rows["added.txt"]["additions"], &rows["added.txt"]["deletions"]), (&json!(2), &json!(0)));
+  assert_eq!(
+    (&rows["added.txt"]["additions"], &rows["added.txt"]["deletions"]),
+    (&json!(2), &json!(0))
+  );
   assert_eq!(rows["keep.txt"]["status"], "M");
-  assert_eq!((&rows["keep.txt"]["additions"], &rows["keep.txt"]["deletions"]), (&json!(2), &json!(1)));
+  assert_eq!(
+    (&rows["keep.txt"]["additions"], &rows["keep.txt"]["deletions"]),
+    (&json!(2), &json!(1))
+  );
   assert_eq!(rows["todelete.txt"]["status"], "D");
   // A rename is keyed by its new path with an R status and carries the pre-rename path.
   assert_eq!(rows["renamed.txt"]["status"], "R");
@@ -197,8 +223,10 @@ async fn the_manifest_lists_each_changed_file_with_its_status_and_counts() {
 
   assert_eq!(data["total_files"], json!(4));
   assert_eq!(data["files"].as_array().expect("files is a list").len(), 4);
-  let additions: i64 = data["files"].as_array().unwrap().iter().map(|row| row["additions"].as_i64().unwrap()).sum();
-  let deletions: i64 = data["files"].as_array().unwrap().iter().map(|row| row["deletions"].as_i64().unwrap()).sum();
+  let additions: i64 =
+    data["files"].as_array().unwrap().iter().map(|row| row["additions"].as_i64().unwrap()).sum();
+  let deletions: i64 =
+    data["files"].as_array().unwrap().iter().map(|row| row["deletions"].as_i64().unwrap()).sum();
   assert_eq!(data["total_additions"], json!(additions));
   assert_eq!(data["total_deletions"], json!(deletions));
   assert_eq!(data["head_sha"], git(&repo, &["rev-parse", "feature"]).trim());
@@ -260,7 +288,10 @@ async fn the_lines_read_returns_the_requested_lines_of_a_file_at_a_revision() {
   assert_eq!(data["start"], json!(2));
   assert_eq!(data["end"], json!(3));
   assert_eq!(data["total"], json!(4));
-  assert_eq!(data["lines"], json!([{"line": 2, "text": "line2 changed"}, {"line": 3, "text": "line3"}]));
+  assert_eq!(
+    data["lines"],
+    json!([{"line": 2, "text": "line2 changed"}, {"line": 3, "text": "line3"}])
+  );
 
   let base = get(&router, &lines_uri(&repo, "keep.txt", "base", "1", "2", &[])).await.json();
   assert_eq!(base["total"], json!(3));
@@ -269,7 +300,8 @@ async fn the_lines_read_returns_the_requested_lines_of_a_file_at_a_revision() {
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn the_lines_read_answers_the_merge_base_for_a_three_dot_range_and_the_tip_for_a_two_dot_range() {
+async fn the_lines_read_answers_the_merge_base_for_a_three_dot_range_and_the_tip_for_a_two_dot_range()
+ {
   let dir = tempfile::tempdir().expect("a temp dir");
   let repo = build_repo(dir.path());
   // main moves keep.txt past the fork point, so the two modes name different base revisions.
@@ -279,9 +311,15 @@ async fn the_lines_read_answers_the_merge_base_for_a_three_dot_range_and_the_tip
   git(&repo, &["commit", "-qm", "main rewrites"]);
   let router = routes_for(&dir.path().join("home"), dir.path(), false);
 
-  let three_dot = get(&router, &lines_uri(&repo, "keep.txt", "base", "1", "1", &[("mode", "three-dot")])).await.json();
+  let three_dot =
+    get(&router, &lines_uri(&repo, "keep.txt", "base", "1", "1", &[("mode", "three-dot")]))
+      .await
+      .json();
   assert_eq!(three_dot["lines"], json!([{"line": 1, "text": "line1"}]));
-  let two_dot = get(&router, &lines_uri(&repo, "keep.txt", "base", "1", "1", &[("mode", "two-dot")])).await.json();
+  let two_dot =
+    get(&router, &lines_uri(&repo, "keep.txt", "base", "1", "1", &[("mode", "two-dot")]))
+      .await
+      .json();
   assert_eq!(two_dot["lines"], json!([{"line": 1, "text": "main rewrote line1"}]));
 }
 
@@ -338,7 +376,8 @@ async fn a_rename_with_its_old_path_renders_as_a_rename_and_without_it_as_a_new_
   let repo = build_repo(dir.path());
   let router = routes_for(&dir.path().join("home"), dir.path(), false);
 
-  let paired = get(&router, &file_uri(&repo, "renamed.txt", &[("old_path", "torename.txt")])).await.json();
+  let paired =
+    get(&router, &file_uri(&repo, "renamed.txt", &[("old_path", "torename.txt")])).await.json();
   let diff = paired["diff"].as_str().unwrap();
   assert!(diff.contains("rename from torename.txt"));
   assert!(diff.contains("rename to renamed.txt"));
@@ -408,7 +447,8 @@ async fn a_repeat_view_of_an_unchanged_range_reuses_its_manifest_and_its_branch_
   assert_eq!(state.manifests.len(), 1);
 
   let branches = get(&router, &target("/api/git/branches", &[("repo", path_text(&repo))])).await;
-  let branches_again = get(&router, &target("/api/git/branches", &[("repo", path_text(&repo))])).await;
+  let branches_again =
+    get(&router, &target("/api/git/branches", &[("repo", path_text(&repo))])).await;
   assert_eq!(branches.body, branches_again.body);
   assert_eq!(state.branches.len(), 1);
 }
@@ -451,7 +491,8 @@ fn the_memos_keep_their_bounds_and_evict_the_least_recent_entry() {
   assert!(state.manifests.get(&manifest_key(0)).is_none());
   assert!(state.manifests.get(&manifest_key(api::MANIFEST_MEMO_LIMIT)).is_some());
 
-  let branch_key = |index: usize| BranchKey { repo: format!("repo-{index}"), signature: Vec::new() };
+  let branch_key =
+    |index: usize| BranchKey { repo: format!("repo-{index}"), signature: Vec::new() };
   for index in 0..=api::BRANCH_MEMO_LIMIT {
     state.branches.store(branch_key(index), Arc::new(Vec::new()));
   }
@@ -517,7 +558,8 @@ async fn the_branch_list_starts_with_head_and_a_dot_git_path_lists_its_repo() {
   let plain = get(&router, &target("/api/git/branches", &[("repo", path_text(&repo))])).await;
   assert_eq!(plain.status, StatusCode::OK);
   assert_eq!(plain.json(), json!(["HEAD", "feature", "main"]));
-  let dot_git = get(&router, &target("/api/git/branches", &[("repo", path_text(&repo.join(".git")))])).await;
+  let dot_git =
+    get(&router, &target("/api/git/branches", &[("repo", path_text(&repo.join(".git")))])).await;
   assert_eq!(dot_git.json(), json!(["HEAD", "feature", "main"]));
 }
 

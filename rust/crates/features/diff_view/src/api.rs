@@ -111,7 +111,10 @@ pub(crate) fn matches(path: &str) -> bool {
 }
 
 /// `list_branches`: the repo's branch names, `HEAD` first, most recent commit first, at most 50.
-async fn list_branches(State(state): State<Arc<GitState>>, Query(query): Query<Params>) -> Response {
+async fn list_branches(
+  State(state): State<Arc<GitState>>,
+  Query(query): Query<Params>,
+) -> Response {
   let repo = match params::text(&query, "repo") {
     Ok(repo) => repo,
     Err(response) => return *response,
@@ -119,8 +122,13 @@ async fn list_branches(State(state): State<Arc<GitState>>, Query(query): Query<P
   let mut repo_path = PathBuf::from(paths::expanduser(&repo));
   // This check is wider than `resolve_repo`'s: a path that IS a `.git` directory passes, since git resolves the repo
   // from the directory it runs in.
-  if !repo_path.join(GIT_DIR_NAME).exists() && repo_path.file_name() != Some(OsStr::new(GIT_DIR_NAME)) {
-    return responses::http_exception_with_detail(StatusCode::BAD_REQUEST, &format!("Not a git repo: {repo}"));
+  if !repo_path.join(GIT_DIR_NAME).exists()
+    && repo_path.file_name() != Some(OsStr::new(GIT_DIR_NAME))
+  {
+    return responses::http_exception_with_detail(
+      StatusCode::BAD_REQUEST,
+      &format!("Not a git repo: {repo}"),
+    );
   }
   // The signature reads `<repo>/.git`, so a `.git` path normalizes to its parent: the same repo, one memo key.
   if repo_path.file_name() == Some(OsStr::new(GIT_DIR_NAME)) {
@@ -156,7 +164,8 @@ async fn list_repos(State(state): State<Arc<GitState>>) -> Response {
   let found = blocking(move || repos::discover(&cfg).map_err(io_error)).await;
   match found {
     Ok(found) => {
-      let rows: Vec<Value> = found.into_iter().map(|repo| json!({"label": repo.name, "path": repo.path})).collect();
+      let rows: Vec<Value> =
+        found.into_iter().map(|repo| json!({"label": repo.name, "path": repo.path})).collect();
       responses::json(StatusCode::OK, &json!(rows))
     }
     Err(response) => response,
@@ -208,7 +217,12 @@ fn take_range(query: &Params) -> Result<Range, Box<Response>> {
   let repo = params::text(query, "repo")?;
   let base = params::text(query, "base")?;
   let head = params::text(query, "head")?;
-  let mode = RangeMode::of_literal(params::literal(query, "mode", RangeMode::ThreeDot.as_str(), RangeMode::LITERALS)?);
+  let mode = RangeMode::of_literal(params::literal(
+    query,
+    "mode",
+    RangeMode::ThreeDot.as_str(),
+    RangeMode::LITERALS,
+  )?);
   Ok(Range { repo, base, head, mode })
 }
 
@@ -216,7 +230,8 @@ impl GitState {
   async fn manifest_answer(&self, range: &Range) -> Result<Value, Response> {
     let cfg = self.config()?;
     let repo_path = resolve_repo(&range.repo, &cfg, &self.registry)?;
-    let shas = git::resolve_commits(&repo_path, &[range.base.as_str(), range.head.as_str()]).await?;
+    let shas =
+      git::resolve_commits(&repo_path, &[range.base.as_str(), range.head.as_str()]).await?;
     let [base_sha, head_sha] = two_shas(shas)?;
     let key = ManifestKey {
       repo: paths::display(&repo_path),
@@ -258,7 +273,8 @@ impl GitState {
   ) -> Result<Value, Response> {
     let cfg = self.config()?;
     let repo_path = resolve_repo(&range.repo, &cfg, &self.registry)?;
-    let shas = git::resolve_commits(&repo_path, &[range.base.as_str(), range.head.as_str()]).await?;
+    let shas =
+      git::resolve_commits(&repo_path, &[range.base.as_str(), range.head.as_str()]).await?;
     let [base_sha, head_sha] = two_shas(shas)?;
     // The range runs over the resolved SHAs, so a ref that moves before git starts cannot pair one resolution with
     // another. Both endpoints of a rename go to git, which keeps the pairing.
@@ -296,15 +312,28 @@ impl GitState {
 
   /// `diff_lines`: the line span `start..=end` of `path` at the range's base or head revision. An `end` past the
   /// file's last line answers the lines through the end.
-  async fn lines_answer(&self, range: &Range, path: &str, side: Side, start: i64, end: i64) -> Result<Value, Response> {
+  async fn lines_answer(
+    &self,
+    range: &Range,
+    path: &str,
+    side: Side,
+    start: i64,
+    end: i64,
+  ) -> Result<Value, Response> {
     let cfg = self.config()?;
     let repo_path = resolve_repo(&range.repo, &cfg, &self.registry)?;
     let revision = resolved_revision(&repo_path, range, side).await?;
     let bytes = git::show_bytes(&repo_path, &revision, path).await?.ok_or_else(|| {
-      responses::http_exception_with_detail(StatusCode::NOT_FOUND, &format!("{path} does not exist at {revision}"))
+      responses::http_exception_with_detail(
+        StatusCode::NOT_FOUND,
+        &format!("{path} does not exist at {revision}"),
+      )
     })?;
     if bytes.contains(&0) {
-      return Err(responses::http_exception_with_detail(StatusCode::BAD_REQUEST, &format!("binary file: {path}")));
+      return Err(responses::http_exception_with_detail(
+        StatusCode::BAD_REQUEST,
+        &format!("binary file: {path}"),
+      ));
     }
     let text = git::decode(&bytes)?;
     let mut lines: Vec<&str> = text.split('\n').collect();
@@ -322,7 +351,9 @@ impl GitState {
     } else {
       Vec::new()
     };
-    Ok(json!({"path": path, "side": side.as_str(), "start": start, "end": end, "total": total, "lines": rows}))
+    Ok(
+      json!({"path": path, "side": side.as_str(), "start": start, "end": end, "total": total, "lines": rows}),
+    )
   }
 }
 
@@ -346,23 +377,39 @@ async fn resolved_revision(repo: &Path, range: &Range, side: Side) -> Result<Str
 
 /// The internal error for a `rev-parse` that answered fewer SHAs than it was given refs.
 fn missing_commit(reference: &str) -> Response {
-  responses::internal_error("ValueError", format!("git rev-parse answered no commit for {reference}"))
+  responses::internal_error(
+    "ValueError",
+    format!("git rev-parse answered no commit for {reference}"),
+  )
 }
 
 /// The line count of `path` at `revision`, 0 when the path is absent there.
 async fn revision_line_count(repo: &Path, revision: &str, path: &str) -> Result<usize, Response> {
-  Ok(git::show_bytes(repo, revision, path).await?.map(|bytes| git::count_lines(&bytes)).unwrap_or(0))
+  Ok(
+    git::show_bytes(repo, revision, path).await?.map(|bytes| git::count_lines(&bytes)).unwrap_or(0),
+  )
 }
 
 /// The repository `repo` names, resolved, when it holds `.git` and lies under a
 /// workspace directory or a registered diff root.
-fn resolve_repo(repo: &str, cfg: &CharlieBotConfig, registry: &RuntimeHooks) -> Result<PathBuf, Response> {
+fn resolve_repo(
+  repo: &str,
+  cfg: &CharlieBotConfig,
+  registry: &RuntimeHooks,
+) -> Result<PathBuf, Response> {
   let repo_path = paths::realpath(&PathBuf::from(paths::expanduser(repo)));
   if !repo_path.join(GIT_DIR_NAME).exists() {
-    return Err(responses::http_exception_with_detail(StatusCode::BAD_REQUEST, &format!("Not a git repo: {repo}")));
+    return Err(responses::http_exception_with_detail(
+      StatusCode::BAD_REQUEST,
+      &format!("Not a git repo: {repo}"),
+    ));
   }
-  let mut roots: Vec<PathBuf> =
-    cfg.paths.workspace_dirs.iter().map(|dir| paths::realpath(&PathBuf::from(paths::expanduser(dir)))).collect();
+  let mut roots: Vec<PathBuf> = cfg
+    .paths
+    .workspace_dirs
+    .iter()
+    .map(|dir| paths::realpath(&PathBuf::from(paths::expanduser(dir))))
+    .collect();
   roots.extend(registry.diff_roots().map(|(_, root)| paths::realpath(&root(cfg))));
   if !roots.iter().any(|root| repo_path.starts_with(root)) {
     return Err(responses::http_exception_with_detail(
@@ -388,7 +435,10 @@ impl GitState {
   }
 
   fn config(&self) -> Result<Arc<CharlieBotConfig>, Response> {
-    self.config.get().map_err(|error| responses::internal_error(responses::CONFIG_ERROR_CLASS, error.to_string()))
+    self
+      .config
+      .get()
+      .map_err(|error| responses::internal_error(responses::CONFIG_ERROR_CLASS, error.to_string()))
   }
 }
 

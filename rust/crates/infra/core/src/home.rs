@@ -46,6 +46,44 @@ pub const OPENCODE_XDG_DATA_DIR_NAME: &str = "data";
 /// The `state` directory under the OpenCode store, which OpenCode itself lays out as its `XDG_STATE_HOME`.
 pub const OPENCODE_XDG_STATE_DIR_NAME: &str = "state";
 
+/// The installed program releases under the user's tools directory, outside the profile home.
+pub const RELEASES_HOME_RELATIVE_PATH: &str = "tools/charliebot-releases";
+/// The release log directory under the profile home.
+pub const RELEASE_LOGS_DIR_NAME: &str = "logs/release";
+/// The profile directory that holds runtime state.
+pub const RUN_STATE_DIR_NAME: &str = "run";
+/// The host release lock's file name under [`RUN_STATE_DIR_NAME`].
+pub const RELEASE_LOCK_FILE_NAME: &str = "release.lock";
+/// The directory of published files under the profile home.
+pub const PUBLISH_DIR_NAME: &str = "publish";
+/// The profile directory for run records created on this host.
+pub const REMOTE_RUNS_DIR_NAME: &str = "remote-runs";
+
+/// The installed program releases under `user_home/tools/charliebot-releases`.
+pub fn releases_home_dir_for(user_home: &Path) -> PathBuf {
+  user_home.join(RELEASES_HOME_RELATIVE_PATH)
+}
+
+/// The release logs under the profile home.
+pub fn release_logs_dir(home: &Path) -> PathBuf {
+  home.join(RELEASE_LOGS_DIR_NAME)
+}
+
+/// The host release lock under the profile home.
+pub fn release_lock_file(home: &Path) -> PathBuf {
+  home.join(RUN_STATE_DIR_NAME).join(RELEASE_LOCK_FILE_NAME)
+}
+
+/// The published files under the profile home.
+pub fn publish_dir(home: &Path) -> PathBuf {
+  home.join(PUBLISH_DIR_NAME)
+}
+
+/// The run records created on this host under the profile home.
+pub fn remote_runs_dir(home: &Path) -> PathBuf {
+  home.join(REMOTE_RUNS_DIR_NAME)
+}
+
 /// The directory under the profile home that holds the immutable rule bodies, one `<sha256>.md` per body.
 pub const PROMPT_BODIES_DIR_NAME: &str = "prompt_bodies";
 
@@ -230,6 +268,21 @@ pub fn memory_entries_dir(home: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn host_paths_separate_the_installed_programs_from_profile_data() {
+    let user_home = Path::new("/synthetic/user");
+    let profile = Path::new("/synthetic/profile");
+
+    assert_eq!(
+      releases_home_dir_for(user_home),
+      Path::new("/synthetic/user/tools/charliebot-releases")
+    );
+    assert_eq!(release_logs_dir(profile), Path::new("/synthetic/profile/logs/release"));
+    assert_eq!(release_lock_file(profile), Path::new("/synthetic/profile/run/release.lock"));
+    assert_eq!(publish_dir(profile), Path::new("/synthetic/profile/publish"));
+    assert_eq!(remote_runs_dir(profile), Path::new("/synthetic/profile/remote-runs"));
+  }
 
   #[test]
   fn opencode_store_paths_derive_from_the_profile() {

@@ -40,10 +40,17 @@ pub(super) fn matches(path: &str) -> bool {
   path == VIEWER_PATH || path == MERGED_PATH
 }
 
-async fn perfetto_viewer(State(features): State<Arc<FeatureContext>>, uri: Uri, request: Parts) -> Response {
+async fn perfetto_viewer(
+  State(features): State<Arc<FeatureContext>>,
+  uri: Uri,
+  request: Parts,
+) -> Response {
   let query = query_pairs(uri.query());
-  let traces: Vec<String> =
-    query.iter().filter(|(name, value)| name == "trace" && !value.is_empty()).map(|(_, value)| value.clone()).collect();
+  let traces: Vec<String> = query
+    .iter()
+    .filter(|(name, value)| name == "trace" && !value.is_empty())
+    .map(|(_, value)| value.clone())
+    .collect();
   let dir = last_value(&query, "dir").map(str::to_string);
   let pattern = last_value(&query, "pattern").unwrap_or(DEFAULT_PATTERN).to_string();
   let title = last_value(&query, "title").map(str::to_string);
@@ -52,10 +59,13 @@ async fn perfetto_viewer(State(features): State<Arc<FeatureContext>>, uri: Uri, 
     Err(response) => return *response,
   };
 
-  let mut inputs: Vec<(String, Option<PathBuf>)> = traces.iter().map(|value| trace_input(value)).collect();
+  let mut inputs: Vec<(String, Option<PathBuf>)> =
+    traces.iter().map(|value| trace_input(value)).collect();
   if let Some(directory) = dir.as_deref().map(disk_path) {
     let pattern_for_scan = pattern.clone();
-    match tokio::task::spawn_blocking(move || discover_trace_paths(&directory, &pattern_for_scan)).await {
+    match tokio::task::spawn_blocking(move || discover_trace_paths(&directory, &pattern_for_scan))
+      .await
+    {
       Ok(Ok(paths)) => inputs.extend(paths.into_iter().map(|path| (mount_url(&path), Some(path)))),
       Ok(Err(error)) => return responses::internal_error("OSError", error.message().to_string()),
       Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
@@ -74,7 +84,8 @@ async fn perfetto_viewer(State(features): State<Arc<FeatureContext>>, uri: Uri, 
   };
   let mut warn = None;
   let trace_url = if all_local {
-    let mut pairs: Vec<(String, String)> = traces.iter().map(|trace| ("trace".to_string(), trace.clone())).collect();
+    let mut pairs: Vec<(String, String)> =
+      traces.iter().map(|trace| ("trace".to_string(), trace.clone())).collect();
     if let Some(dir) = &dir {
       pairs.push(("dir".to_string(), dir.clone()));
       pairs.push(("pattern".to_string(), pattern.clone()));
@@ -85,7 +96,8 @@ async fn perfetto_viewer(State(features): State<Arc<FeatureContext>>, uri: Uri, 
     format!("{MERGED_PATH}?{}", encode_pairs(&pairs))
   } else {
     if inputs.len() > 1 {
-      warn = Some("Remote or non-JSON traces cannot be merged, showing first trace only".to_string());
+      warn =
+        Some("Remote or non-JSON traces cannot be merged, showing first trace only".to_string());
     }
     inputs[0].0.clone()
   };
@@ -93,7 +105,13 @@ async fn perfetto_viewer(State(features): State<Arc<FeatureContext>>, uri: Uri, 
   let display_title = title
     .filter(|value| !value.is_empty())
     .or_else(|| dir.clone().filter(|value| !value.is_empty()))
-    .or_else(|| inputs[0].1.as_deref().and_then(Path::file_name).map(|name| name.to_string_lossy().into_owned()))
+    .or_else(|| {
+      inputs[0]
+        .1
+        .as_deref()
+        .and_then(Path::file_name)
+        .map(|name| name.to_string_lossy().into_owned())
+    })
     .unwrap_or_else(|| first_url.rsplit('/').next().unwrap_or(first_url).to_string());
   let is_merge = trace_url.starts_with(MERGED_PATH) && (inputs.len() > 1 || slim.unwrap_or(false));
   let context = json!({
@@ -110,7 +128,11 @@ async fn perfetto_viewer(State(features): State<Arc<FeatureContext>>, uri: Uri, 
   }
 }
 
-async fn perfetto_merged(State(features): State<Arc<FeatureContext>>, uri: Uri, headers: HeaderMap) -> Response {
+async fn perfetto_merged(
+  State(features): State<Arc<FeatureContext>>,
+  uri: Uri,
+  headers: HeaderMap,
+) -> Response {
   let query = query_pairs(uri.query());
   let traces: Vec<PathBuf> =
     query.iter().filter(|(name, _)| name == "trace").map(|(_, value)| disk_path(value)).collect();
@@ -122,20 +144,28 @@ async fn perfetto_merged(State(features): State<Arc<FeatureContext>>, uri: Uri, 
     Err(response) => return *response,
   };
   if traces.is_empty() && dir.is_none() {
-    return json_error(StatusCode::BAD_REQUEST, "Provide at least one trace path with 'trace' or 'dir'.");
+    return json_error(
+      StatusCode::BAD_REQUEST,
+      "Provide at least one trace path with 'trace' or 'dir'.",
+    );
   }
 
   // The discovery and each selected path check run on the blocking pool; the filesystem work stays off
   // Tokio's worker here.
-  let resolve_traces = tokio::task::spawn_blocking(move || resolve_trace_paths(traces, dir.as_deref(), &pattern)).await;
+  let resolve_traces =
+    tokio::task::spawn_blocking(move || resolve_trace_paths(traces, dir.as_deref(), &pattern))
+      .await;
   let resolved_paths = match resolve_traces {
     Ok(Ok(paths)) => paths,
     Ok(Err(response)) => return *response,
     Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
   };
 
-  let mode =
-    if resolved_paths.len() == 1 && shape == ArtifactShape::Full { BuildMode::DirectPass } else { BuildMode::Merge };
+  let mode = if resolved_paths.len() == 1 && shape == ArtifactShape::Full {
+    BuildMode::DirectPass
+  } else {
+    BuildMode::Merge
+  };
   match merge::cached_build(features, resolved_paths.clone(), shape, mode).await {
     Ok(cache_path) => serve_cached_trace(&cache_path, &headers),
     Err(error) => {
@@ -163,17 +193,28 @@ fn serve_cached_trace(cache_path: &Path, headers: &HeaderMap) -> Response {
   let directory = cache_path.parent().expect("the cache artifact has a parent directory");
   let name = cache_path.file_name().expect("the cache artifact has a file name").to_string_lossy();
   let served = StaticDirectory::new(directory.to_path_buf());
-  let mut response =
-    static_files::serve(&served, MIME_TYPES.get_or_init(MimeTypes::load), &format!("/{name}"), &Method::GET, headers);
+  let mut response = static_files::serve(
+    &served,
+    MIME_TYPES.get_or_init(MimeTypes::load),
+    &format!("/{name}"),
+    &Method::GET,
+    headers,
+  );
   if response.status() == StatusCode::OK || response.status() == StatusCode::PARTIAL_CONTENT {
     response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(APPLICATION_GZIP));
   }
   response
 }
 
-fn render_perfetto(features: &FeatureContext, context: &Value, request: &Parts) -> Result<Response, Failure> {
+fn render_perfetto(
+  features: &FeatureContext,
+  context: &Value,
+  request: &Parts,
+) -> Result<Response, Failure> {
   let templating = &features.services.templating;
-  let asset_version = templating.static_asset_version().map_err(|error| Failure::new("OSError", error.to_string()))?;
+  let asset_version = templating
+    .static_asset_version()
+    .map_err(|error| Failure::new("OSError", error.to_string()))?;
   let mut context = context.clone();
   context
     .as_object_mut()
@@ -256,7 +297,9 @@ fn resolve_trace_paths(
         )));
       }
       Ok(discovered) => paths.extend(discovered),
-      Err(error) => return Err(Box::new(responses::internal_error("OSError", error.message().to_string()))),
+      Err(error) => {
+        return Err(Box::new(responses::internal_error("OSError", error.message().to_string())));
+      }
     }
   }
 
@@ -265,21 +308,32 @@ fn resolve_trace_paths(
     match fs::metadata(&path) {
       Ok(metadata) if metadata.is_file() => {}
       Ok(_) | Err(_) => {
-        return Err(Box::new(json_error(StatusCode::NOT_FOUND, &format!("Trace path not found: {}", path.display()))));
+        return Err(Box::new(json_error(
+          StatusCode::NOT_FOUND,
+          &format!("Trace path not found: {}", path.display()),
+        )));
       }
     }
     let resolved = match fs::canonicalize(&path) {
       Ok(path) => path,
       Err(error) => {
-        return Err(Box::new(responses::internal_error("OSError", format!("{}: {error}", path.display()))));
+        return Err(Box::new(responses::internal_error(
+          "OSError",
+          format!("{}: {error}", path.display()),
+        )));
       }
     };
     match merge::is_json_trace(&resolved) {
       Ok(true) => resolved_paths.push(resolved),
       Ok(false) => {
-        return Err(Box::new(json_error(StatusCode::BAD_REQUEST, &format!("Trace is not JSON: {}", path.display()))));
+        return Err(Box::new(json_error(
+          StatusCode::BAD_REQUEST,
+          &format!("Trace is not JSON: {}", path.display()),
+        )));
       }
-      Err(error) => return Err(Box::new(responses::internal_error("OSError", error.message().to_string()))),
+      Err(error) => {
+        return Err(Box::new(responses::internal_error("OSError", error.message().to_string())));
+      }
     }
   }
   Ok(resolved_paths)

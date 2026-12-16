@@ -9,6 +9,7 @@ set -euo pipefail
 # Resolve paths relative to this script so preflight works from any current directory.
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
+. "$SCRIPT_DIR/home-paths.sh"
 
 usage() {
   echo "Usage: $0 <backend-option-id>"
@@ -33,7 +34,7 @@ cd "$REPO_ROOT"
 
 # The checks run through the release CLI (`charliebot preflight-charlie-code`), which the
 # launcher scripts and the server select the same way: one release per host.
-RELEASES_DIR="${CHARLIEBOT_RELEASES_DIR:-$HOME/charliebot-releases}"
+RELEASES_DIR="${CHARLIEBOT_RELEASES_DIR:-$CHARLIEBOT_RELEASES_HOME}"
 CURRENT="$RELEASES_DIR/current"
 if [ ! -e "$CURRENT" ] && [ ! -L "$CURRENT" ]; then
   echo "preflight-charlie-code: no release at $CURRENT; install one with scripts/release.sh <sha>" >&2

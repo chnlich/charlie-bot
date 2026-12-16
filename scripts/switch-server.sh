@@ -131,7 +131,7 @@
 # Environment: CHARLIEBOT_REPO_ROOT is the runtime clone this switch moves; unset means the script's parent
 # directory, which only holds when the script sits inside the clone. A copy outside a checkout refuses an unset
 # variable before any step. CHARLIEBOT_HOME (default ~/.charliebot),
-# CHARLIEBOT_RELEASES_DIR (default ~/charliebot-releases),
+# CHARLIEBOT_RELEASES_DIR (default ~/tools/charliebot-releases),
 # CHARLIEBOT_LOG_DIR (default /tmp/charliebot-logs), CHARLIEBOT_TMUX_SOCKET (a tmux -L socket; unset means the default
 # server, where the production pane runs). CHARLIEBOT_SWITCH_CTRL_C_WAIT_S, CHARLIEBOT_SWITCH_STOP_WAIT_S and
 # CHARLIEBOT_SWITCH_READY_WAIT_S replace the 60 s, 60 s and 15 min waits. CHARLIEBOT_SWITCH_PROBE_WAIT_S and
@@ -182,6 +182,7 @@ REPO_ROOT="$(cd "$REPO_ROOT" && pwd)"
 export CHARLIEBOT_REPO_ROOT="$REPO_ROOT"
 # The host release lock comes from scripts/release/lock.sh, the one definition: the detached run below takes the
 # lock, and a sourced copy reaches none of it.
+. "$SCRIPT_DIR/home-paths.sh"
 . "$SCRIPT_DIR/release/lock.sh"
 if ! . "$SCRIPT_DIR/release/executor.sh" || ! declare -F release_executor_check >/dev/null; then
   echo "switch-server.sh: cannot load release executor check from $SCRIPT_DIR/release/executor.sh" >&2
@@ -201,9 +202,9 @@ fi
 # The target scripts tree remains outside the checkout while the clone moves.
 SLICE_INSTALL="$SCRIPT_DIR/install-slice-units.sh"
 SYSTEMD_USER="$SCRIPT_DIR/systemd-user.sh"
-HOME_DIR="${CHARLIEBOT_HOME:-$HOME/.charliebot}"
+HOME_DIR="$CHARLIEBOT_PROFILE_HOME"
 TARGET_HOME="$HOME_DIR"
-RELEASES_DIR="${CHARLIEBOT_RELEASES_DIR:-$HOME/charliebot-releases}"
+RELEASES_DIR="${CHARLIEBOT_RELEASES_DIR:-$CHARLIEBOT_RELEASES_HOME}"
 LOG_DIR="${CHARLIEBOT_LOG_DIR:-/tmp/charliebot-logs}"
 CURRENT="$RELEASES_DIR/current"
 CTRL_C_WAIT_S="${CHARLIEBOT_SWITCH_CTRL_C_WAIT_S:-60}"

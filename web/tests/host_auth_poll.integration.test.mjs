@@ -601,17 +601,18 @@ test('a login row keeps its id when a check or a poll updates it', async () => {
     await awaitLoadCheck(page, state, checks);
     assert.deepEqual(await rowIds(), ids, 'a check keeps the ids');
 
-    state.rows.set('aws', {
-      ...state.rows.get('aws'),
-      state: 'needs_user',
-      state_label: 'Needs you',
-      detail: 'Approve the login in the new tab.',
-      next: 'Start login.',
+    // Only a busy row is polled until it applies a change: an idle row's follower ends at its first idle poll, so a
+    // change to an idle row can land after that poll and never apply. The gh row stays busy on the server, so its
+    // follower polls it, and the change to its expiry moves it below the aws row.
+    state.rows.set('gh', {
+      ...state.rows.get('gh'),
+      state: 'ok',
+      state_label: 'Renewed',
+      expires_unix: 1796300000,
+      expires_text: 'Dec 4, 2026 10:00\nin 18 d',
     });
-    await until(
-      () => page.evaluate(`document.querySelector('[data-row="aws"]').dataset.state === 'needs_user'`),
-      'the changed state to apply',
-    );
+    const order = `[...document.querySelectorAll('tbody tr[data-row]')].map((tr) => tr.dataset.row).join()`;
+    await until(async () => (await page.evaluate(order)) === 'aws,gh', 'the poll to move the gh row below aws');
     assert.deepEqual(await rowIds(), ids, 'a row update that moves the row keeps the ids');
     assert.equal(
       await page.evaluate(`document.querySelectorAll('[id^="login:"]').length`),

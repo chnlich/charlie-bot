@@ -28,7 +28,10 @@ const SESSION_ID = 'row-shift-11row';
 const SIZE = FIXTURE.sizeOpen;
 const OPENS = 2;
 const SAMPLE_MS = 4000;
+// The viewport height the harness removes once the first row has painted: a resize that adds no scroll range.
+const RESIZE_PX = 40;
 const HALF_PX = 0.5;
+const SLACK_PX = 1;
 const FILLER = 'lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor'.split(' ');
 const INDEX_OF_ID = new Map(FIXTURE.rows.map((row) => [row.id, row.index]));
 
@@ -162,6 +165,10 @@ async function openPage(chrome, base) {
     await page.send('Page.addScriptToEvaluateOnNewDocument',
       {source: `(${recordRowsPerFrame.toString()})(${SAMPLE_MS});`});
     await page.send('Page.navigate', {url: `${base}/?session=${encodeURIComponent(SESSION_ID)}`});
+    await until(() => page.evaluate('window.rowSamples.some((s) => s.rows.length > 0)'), 'the first row to paint',
+      SAMPLE_MS + 30000);
+    await page.send('Emulation.setDeviceMetricsOverride',
+      {width: SIZE.width, height: SIZE.height - RESIZE_PX, deviceScaleFactor: 1, mobile: SIZE.touch});
     await until(() => page.evaluate('window.rowSamplingDone === true'), 'the row sampling to finish',
       SAMPLE_MS + 30000);
     assert.equal(await page.evaluate('window.rowSamplingError'), null, 'the row sampler ran');
@@ -173,12 +180,19 @@ async function openPage(chrome, base) {
 
 const onScreen = (rec, innerHeight) => rec.top + rec.height > 0 && rec.top < innerHeight;
 
-// Every row that moves after the first frame with a row, and whose box meets the viewport in the frame before or the
-// frame after the move.
+// The first frame whose viewport height differs from the frame before it, or -1 when the harness did not resize.
+function resizeFrame(samples) {
+  return samples.findIndex((s, i) => i > 0 && s.innerHeight !== samples[i - 1].innerHeight);
+}
+
+// Every row that moves in the viewport after the first frame with a row and before the resize, and whose box meets
+// the viewport in the frame before or the frame after the move.
 function viewportSteps(samples) {
   const first = samples.findIndex((s) => s.rows.length > 0);
+  const resize = resizeFrame(samples);
+  const end = resize < 0 ? samples.length : resize;
   const steps = [];
-  for (let i = first + 1; i < samples.length; i += 1) {
+  for (let i = first + 1; i < end; i += 1) {
     const prev = samples[i - 1];
     const cur = samples[i];
     const curById = new Map(cur.rows.map((rec) => [rec.id, rec]));
@@ -191,6 +205,38 @@ function viewportSteps(samples) {
     }
   }
   return {first, steps};
+}
+
+// After the viewport shrinks, a bottom-pinned list scrolls to its new bottom, which moves every row in the viewport
+// but none in the list's content. So from the resize frame on, a row moves when its content position (top plus
+// scrollTop) changes, and the resize must add no scroll range.
+function resizeSteps(samples) {
+  const frame = resizeFrame(samples);
+  const steps = [];
+  for (let i = frame; i < samples.length; i += 1) {
+    const prev = samples[i - 1];
+    const cur = samples[i];
+    const curById = new Map(cur.rows.map((rec) => [rec.id, rec]));
+    for (const p of prev.rows) {
+      const c = curById.get(p.id);
+      if (c === undefined) continue;
+      const before = p.top + prev.scrollTop;
+      const after = c.top + cur.scrollTop;
+      if (Math.abs(after - before) > HALF_PX) {
+        steps.push({frame: i, row: INDEX_OF_ID.get(p.id), before, after});
+      }
+    }
+  }
+  return {frame, steps, growth: samples[frame].scrollHeight - samples[frame - 1].scrollHeight};
+}
+
+// The first-row frame's gap to the list's real bottom: the scroll range that the frame's scrollTop leaves unused.
+// A pinned open places the list at its bottom, so the gap is at most SLACK_PX.
+function firstRowGap(samples) {
+  const first = samples.findIndex((s) => s.rows.length > 0);
+  const s = samples[first];
+  return {first, gap: s.scrollHeight - s.clientHeight - s.scrollTop, scrollTop: s.scrollTop,
+    scrollHeight: s.scrollHeight, clientHeight: s.clientHeight};
 }
 
 // The rows whose height changes between two frames, with the box of their "Show full text" control when they have one.
@@ -233,7 +279,7 @@ after(() => {
   server.close();
 });
 
-test('no row inside the viewport moves after the first frame that shows a row (954x730 touch)', async () => {
+test('no row moves after the first row paints, nor on a resize without growth (954x730 touch)', async (t) => {
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'row-shift-'));
   const chrome = await launchChrome(profileDir, '1280,900');
   const failures = [];
@@ -242,11 +288,36 @@ test('no row inside the viewport moves after the first frame that shows a row (9
       const samples = await openPage(chrome, base);
       const {first, steps} = viewportSteps(samples);
       assert.ok(first >= 0, `open ${open}: no row was rendered in ${samples.length} frames`);
+      const gap = firstRowGap(samples);
+      t.diagnostic(`open ${open}: first-row frame ${gap.first} gap ${gap.gap.toFixed(1)} px`
+        + ` (scrollTop ${gap.scrollTop}, scrollHeight ${gap.scrollHeight}, clientHeight ${gap.clientHeight})`);
+      if (gap.gap > SLACK_PX) {
+        failures.push(`open ${open}: the first-row frame ${gap.first} leaves ${gap.gap.toFixed(1)} px of scroll range `
+          + `unused (scrollTop ${gap.scrollTop}, scrollHeight ${gap.scrollHeight}, clientHeight ${gap.clientHeight})`);
+      }
       if (steps.length > 0) {
         const moves = steps.map((s) =>
           `  frame ${s.frame}, row ${s.row}: top ${s.before.toFixed(1)} -> ${s.after.toFixed(1)}`);
         failures.push(`open ${open}: ${steps.length} on-screen row moves after the first-row frame ${first}\n`
           + `${moves.join('\n')}\n${describeFrames(samples, steps)}`);
+      }
+      assert.ok(resizeFrame(samples) > 0, `open ${open}: the viewport did not resize in ${samples.length} frames`);
+      const resize = resizeSteps(samples);
+      const before = samples[resize.frame - 1];
+      const after = samples[resize.frame];
+      const last = samples[samples.length - 1];
+      t.diagnostic(`open ${open}: resize at frame ${resize.frame}, clientHeight ${before.clientHeight} -> `
+        + `${after.clientHeight}, scrollTop ${before.scrollTop} -> ${last.scrollTop} at the last frame, `
+        + `bottom gap ${(last.scrollHeight - last.clientHeight - last.scrollTop).toFixed(1)} px, `
+        + `scroll range change ${resize.growth} px`);
+      if (resize.growth > 0) {
+        failures.push(`open ${open}: the resize at frame ${resize.frame} added ${resize.growth} px of scroll range`);
+      }
+      if (resize.steps.length > 0) {
+        const moves = resize.steps.map((s) =>
+          `  frame ${s.frame}, row ${s.row}: content top ${s.before.toFixed(1)} -> ${s.after.toFixed(1)}`);
+        failures.push(`open ${open}: ${resize.steps.length} row moves in the list's content after the resize at `
+          + `frame ${resize.frame}\n${moves.join('\n')}`);
       }
     }
   } finally {

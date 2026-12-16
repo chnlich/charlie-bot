@@ -41,7 +41,10 @@
 #   prune      keeps the KEPT_VERSIONS most recently installed version directories, the one just installed among
 #              them, and the one `current` names; deletes the other version directories and prints each deletion to
 #              the prune log. A deleted version re-releases with `scripts/release.sh <commit>` while CI keeps its
-#              artifact for 30 days.
+#              artifact for 30 days;
+#   release-logs runs the installed CLI's disk_sweep `release_logs` selector, writes its candidates to the stage log,
+#              then removes only logs past the 30-day line that are not among the newest five, `current`, rollback or
+#              in-use evidence.
 #
 # The release checks live on the switch, not here: scripts/switch-server.sh runs every check that needs no model
 # before it stops the old server, and reads the new server back, probes a turn and checks a delegation once it is
@@ -56,17 +59,17 @@
 # included, and can be re-downloaded from CI for 30 days.
 #
 # Environment: CHARLIEBOT_HOME (default $HOME/.charliebot, used to read the server address for the caller gate);
-# CHARLIEBOT_RELEASES_DIR (default $HOME/charliebot-releases); CHARLIEBOT_RELEASE_LOG_DIR (default
-# $HOME/charliebot-release-logs; stage logs and evidence live here, outside the repository and the release directory,
-# and are kept after a failure).
+# CHARLIEBOT_RELEASES_DIR and CHARLIEBOT_RELEASE_LOG_DIR replace the release and log roots for one run. Their defaults
+# are $HOME/tools/charliebot-releases and $CHARLIEBOT_HOME/logs/release, as named by scripts/home-paths.sh.
 set -uo pipefail
 umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-readonly RELEASES_DIR="${CHARLIEBOT_RELEASES_DIR:-$HOME/charliebot-releases}"
-readonly HOME_DIR="${CHARLIEBOT_HOME:-$HOME/.charliebot}"
-readonly LOG_ROOT="${CHARLIEBOT_RELEASE_LOG_DIR:-$HOME/charliebot-release-logs}"
+. "$SCRIPT_DIR/home-paths.sh"
+readonly RELEASES_DIR="${CHARLIEBOT_RELEASES_DIR:-$CHARLIEBOT_RELEASES_HOME}"
+readonly HOME_DIR="$CHARLIEBOT_PROFILE_HOME"
+readonly LOG_ROOT="${CHARLIEBOT_RELEASE_LOG_DIR:-$CHARLIEBOT_RELEASE_LOG_HOME}"
 readonly SLICE_INSTALL="$REPO_ROOT/scripts/install-slice-units.sh"
 readonly SYSTEMD_USER="$REPO_ROOT/scripts/systemd-user.sh"
 readonly ARTIFACT_NAME_PREFIX="charliebot-server-"
@@ -280,6 +283,8 @@ run_stage download stage_download
 run_stage units stage_units
 run_stage install stage_install
 run_stage prune stage_prune
+run_stage release-logs env CHARLIEBOT_RELEASES_DIR="$RELEASES_DIR" CHARLIEBOT_RELEASE_LOG_DIR="$LOG_ROOT" \
+  "$RELEASES_DIR/$COMMIT/charliebot" disk-sweep release-logs --apply
 
 echo "release: installed $RELEASES_DIR/$COMMIT"
 echo "release: switch with: scripts/switch-server.sh rust $COMMIT"

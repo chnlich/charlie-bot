@@ -330,6 +330,9 @@
         freshNodes.push({seg, node});
       });
 
+      // The fold verdicts of the nodes just written come before any measure or scroll read: a verdict adds its
+      // control's box to the node's height, and the list's observer decides it only after the calling script returns.
+      Chat.decideUserTextFolds(this.container);
       // Phase 3 (reads): measure the fresh nodes in one more layout pass.
       freshNodes.forEach(({seg, node}) => this.measureSegment(seg, node));
 

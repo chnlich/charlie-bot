@@ -105,6 +105,7 @@ async function createSessions(api, args, plan, count) {
 }
 
 function startJob(args, wait) {
+  // The container is the SSH host under test, so its run directory follows the remote-host convention.
   const exitFile = wait.kind === 'cmd' ? `/home/${args.user}/charliebot_runs/${wait.jobId}/exit` : '';
   docker([
     'exec', '-u', args.user, args.container, 'sh', '-c',

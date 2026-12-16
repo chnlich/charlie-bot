@@ -509,7 +509,7 @@ test('restoreSidebarFromUrl renders initial all sessions through grouped rendere
 
   // The initial sessions render from the bootstrap payload with no sessions
   // fetch; the one request is the Workspace error badge's own cron pull.
-  assert.deepEqual(fetchRequests.map((r) => r.url), ['/api/cron/tasks']);
+  assert.deepEqual(fetchRequests.map((r) => r.url), ['/api/cron/tasks?view=broken_names']);
   assert.match(nav.innerHTML, /class="session-group group"/);
   assert.match(nav.innerHTML, /Work/);
   assert.match(nav.innerHTML, /\(No group\)/);

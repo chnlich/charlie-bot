@@ -191,17 +191,15 @@ test('an expanded preview stays expanded across the delete repaint', async () =>
 
 test('entering Workspace paints the badge and the list from one parallel fetch pair', async () => {
   const sessions = [makeSession('c1', {group: null}), makeSession('c2', {group: null})];
-  const cronTasks = [
-    {name: 'a-ok', cron: '0 9 * * *', prompt: 'p'},
-    {name: 'z-broken', error: 'boom z', broken: true, path: '/h/z.yaml', enabled: null},
-    {name: 'a-broken', error: 'boom a', broken: true, path: '/h/a.yaml', enabled: false},
-  ];
+  const brokenTasks = [{name: 'z-broken'}, {name: 'a-broken'}];
   const {context, nav, fetchCalls} = buildContext({
     fetchHandler: async (url) => {
       if (url === '/api/sessions/?compact=1&screen=1&active=session-live') {
         return {ok: true, headers: NO_STORED_COPY, json: async () => sessions};
       }
-      if (url === '/api/cron/tasks') return {ok: true, headers: NO_STORED_COPY, json: async () => cronTasks};
+      if (url === '/api/cron/tasks?view=broken_names') {
+        return {ok: true, headers: NO_STORED_COPY, json: async () => brokenTasks};
+      }
       throw new Error('unexpected fetch ' + url);
     },
   });
@@ -209,7 +207,7 @@ test('entering Workspace paints the badge and the list from one parallel fetch p
   context.switchSidebarFilter('all');
   await settle();
 
-  assert.deepEqual(fetchCalls, ['/api/sessions/?compact=1&screen=1&active=session-live', '/api/cron/tasks']);
+  assert.deepEqual(fetchCalls, ['/api/sessions/?compact=1&screen=1&active=session-live', '/api/cron/tasks?view=broken_names']);
   assert.equal(countRows(nav.innerHTML), 2);
   // Broken entries reach the badge name-ordered; the click opens the first.
   assert.ok(nav.innerHTML.includes('2 scheduled tasks failed to load'), nav.innerHTML);
@@ -225,7 +223,7 @@ test('a failed cron pull still paints the Workspace list, with no badge', async 
       if (url === '/api/sessions/?compact=1&screen=1&active=session-live') {
         return {ok: true, headers: NO_STORED_COPY, json: async () => sessions};
       }
-      if (url === '/api/cron/tasks') throw new Error('cron endpoint down');
+      if (url === '/api/cron/tasks?view=broken_names') throw new Error('cron endpoint down');
       throw new Error('unexpected fetch ' + url);
     },
   });
@@ -233,7 +231,7 @@ test('a failed cron pull still paints the Workspace list, with no badge', async 
   context.switchSidebarFilter('all');
   await settle();
 
-  assert.deepEqual(fetchCalls, ['/api/sessions/?compact=1&screen=1&active=session-live', '/api/cron/tasks']);
+  assert.deepEqual(fetchCalls, ['/api/sessions/?compact=1&screen=1&active=session-live', '/api/cron/tasks?view=broken_names']);
   assert.equal(countRows(nav.innerHTML), 2);
   assert.ok(nav.innerHTML.includes('Session c1'), nav.innerHTML);
   assert.ok(nav.innerHTML.includes('Session c2'), nav.innerHTML);

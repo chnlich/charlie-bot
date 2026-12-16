@@ -17,6 +17,12 @@ use tower::ServiceExt;
 
 use super::{ROUTE_PATTERNS, routes};
 use crate::agent_binding::{BINDING_SCOPE_REFUSAL, MANAGER_REFUSAL};
+use crate::handler_runs::HandlerRuns;
+use crate::scheduler::CronScheduler;
+use crate::test_support::{
+  child_manager, feature_context, feature_context_with_login_hosts, manager, write_prompted_task,
+};
+use charliebot_tasks::task_runtime::TaskRuntime;
 
 #[test]
 fn matches_claims_the_task_routes_and_refuses_empty_or_extra_segments() {
@@ -37,12 +43,6 @@ fn matches_claims_the_task_routes_and_refuses_empty_or_extra_segments() {
     assert!(!route_claims.claims(path), "{path} should not be claimed");
   }
 }
-use crate::handler_runs::HandlerRuns;
-use crate::scheduler::CronScheduler;
-use crate::test_support::{
-  child_manager, feature_context, feature_context_with_login_hosts, manager, write_prompted_task,
-};
-use charliebot_tasks::task_runtime::TaskRuntime;
 
 async fn send(router: &axum::Router, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
   send_as(router, method, path, body, None).await
@@ -72,6 +72,20 @@ async fn send_as(
     panic!("{method} {path} returned non-JSON body for HTTP {status}: {error}; failure={failure:?}; body={bytes:?}")
   });
   (status, body)
+}
+
+#[tokio::test]
+async fn broken_names_view_returns_only_broken_task_names() {
+  let (home, tasks) = feature_context();
+  let cron_dir = home.path().join("config.d/cron.d");
+  std::fs::create_dir_all(&cron_dir).unwrap();
+  std::fs::write(cron_dir.join("broken-task.yaml"), "cron: [\n").unwrap();
+  let router = routes(&scheduler_over(&tasks));
+
+  let (status, rows) = send(&router, "GET", "/api/cron/tasks?view=broken_names", json!(null)).await;
+
+  assert_eq!(status, StatusCode::OK);
+  assert_eq!(rows, json!([{"name": "broken-task"}]));
 }
 
 #[tokio::test]

@@ -431,14 +431,14 @@ function renderCronErrorBadge(brokenTasks) {
 // badge ([]) but never hides the session list.
 async function fetchBrokenCronTasks(signal) {
   try {
-    const res = await fetch('/api/cron/tasks', {signal});
-    if (!res.ok) throw new Error(`cron tasks fetch failed: ${res.status}`);
-    const tasks = await res.json();
-    return tasks.filter(t => t.broken).sort((a, b) => a.name.localeCompare(b.name));
+    const res = await fetch('/api/cron/tasks?view=broken_names', {signal});
+    if (!res.ok) throw new Error(`cron task errors fetch failed: ${res.status}`);
+    const brokenTasks = await res.json();
+    return brokenTasks.sort((a, b) => a.name.localeCompare(b.name));
   } catch (err) {
     // An abort is the Workspace's own cancel: the badge load ends with it, not as an empty answer.
     if (err.name === 'AbortError') throw err;
-    console.error('Cron tasks fetch failed:', err);
+    console.error('Cron task errors fetch failed:', err);
     return [];
   }
 }

@@ -1,0 +1,143 @@
+# Makes room on this build host for one build: removes the rust/target and web/target directories of the least recently
+# used trees that the same caller host owns, until the free space reaches the floor.
+#
+# remote-exec.pl loads this file after its own helpers are defined, so the functions here call its tree, owner and lock
+# helpers. Each removal is decided under the owner lock, just before it runs, by the same checks as a sweep: the owner
+# record is current and names the caller, the tree is not the build's own, its last use is older than
+# ROOM_RECENT_SECONDS, its activity lock is free, and no process uses the tree.
+#
+# Modes: delete removes; dry-run prints what delete would remove and removes nothing; read-only only reports the free
+# space, for a host whose build directories this run does not remove. Delete and read-only write an enough or short row
+# to the log, and dry-run writes none.
+
+use strict;
+use warnings;
+
+use Fcntl qw(:flock O_WRONLY O_CREAT O_APPEND);
+use File::Path qw(remove_tree);
+use POSIX qw(strftime);
+
+my $ROOM_RECENT_SECONDS = 600;
+my @ROOM_TARGETS = ('rust/target', 'web/target');
+my %ROOM_MODES = map { $_ => 1 } ('delete', 'dry-run', 'read-only');
+
+# The free KiB of the file system that holds $path, from df.
+sub room_free_kib {
+  my ($path) = @_;
+  open my $df, '-|', 'df', '-Pk', '--', $path or fail(2, "cannot run df for $path: $!");
+  my @lines = <$df>;
+  close $df or fail(2, "df failed for $path: status " . ($? >> 8));
+  my @fields = split ' ', ($lines[1] // '');
+  fail(2, "cannot read the free space of $path from df") unless @fields >= 4 && $fields[3] =~ /\A[0-9]+\z/;
+  return $fields[3];
+}
+
+# Appends one row to the build directory log: UTC time, event, path, size in MiB or -, free MiB after the event.
+sub room_log_row {
+  my ($base_dir, $event, $path, $size_bytes, $free_kib) = @_;
+  my $log = "$base_dir/build-dirs.log";
+  sysopen my $file, $log, O_WRONLY | O_CREAT | O_APPEND, 0600 or fail(2, "cannot open build directory log $log: $!");
+  flock $file, LOCK_EX or fail(2, "cannot lock build directory log $log: $!");
+  my $size = defined $size_bytes ? int($size_bytes / 1048576) : '-';
+  my $time = strftime('%Y-%m-%dT%H:%M:%SZ', gmtime);
+  print {$file} join("\t", $time, $event, $path, $size, int($free_kib / 1024)), "\n"
+    or fail(2, "cannot write build directory log $log: $!");
+  close $file or fail(2, "cannot close build directory log $log: $!");
+}
+
+# Removes one build directory, and fails when any part of it stays.
+sub room_remove_dir {
+  my ($path) = @_;
+  my $errors = [];
+  remove_tree($path, { error => \$errors });
+  if (@$errors || -e $path) {
+    my @details = map { my ($part, $message) = %$_; "$part: $message" } @$errors;
+    push @details, "$path still exists" if -e $path;
+    fail(2, "cannot remove build directory $path: " . join('; ', @details));
+  }
+}
+
+# The current owner records of the caller host, each with its tree's name and last use, least recently used first. A
+# tree without a last-use record is left out, and make_room skips a tree without a target directory. The records are
+# read under the owner lock, so a claim's write is never seen half done.
+sub room_candidates {
+  my ($base_dir, $caller_host, $own_name) = @_;
+  my $owners = "$base_dir/tree-owners";
+  return () unless -d $owners;
+  my $lock = lock_tree_owners();
+  opendir my $dir, $owners or fail(2, "cannot read build host owner records $owners: $!");
+  my @names = grep { !/\A\.\.?\z/ } readdir $dir;
+  closedir $dir;
+  my @candidates;
+  for my $owner (sort @names) {
+    next if defined $own_name && $owner eq $own_name;
+    my ($recorded_host, undef, $format) = read_owner_record("$owners/$owner");
+    next unless $format eq 'current' && $recorded_host eq $caller_host;
+    my $last_use = read_last_use($owner);
+    next unless defined $last_use;
+    push @candidates, { name => $owner, last_use => $last_use };
+  }
+  return sort { $a->{last_use} <=> $b->{last_use} || $a->{name} cmp $b->{name} } @candidates;
+}
+
+# Makes room on this host. Prints each dry-run removal on stdout and each removal on stderr, then one summary line on
+# stdout: make-room: <enough|short> free_kib=N removed=N in_use=N recent=N. Floor 0 is always enough.
+sub make_room {
+  my ($base_dir, $caller_host, $floor_kib, $own_arg, $mode) = @_;
+  fail(2, "invalid caller host: $caller_host") unless $caller_host =~ /\A[A-Za-z0-9._-]+\z/;
+  fail(2, 'the free-space floor must be a whole number of KiB: ' . $floor_kib) unless $floor_kib =~ /\A[0-9]+\z/;
+  fail(2, "make-room mode must be delete, dry-run or read-only: $mode") unless $ROOM_MODES{$mode};
+  my $own_name = $own_arg eq '-' ? undef : $own_arg;
+  my $free = room_free_kib($base_dir);
+  my %count = (removed => 0, in_use => 0, recent => 0);
+  my @candidates = $mode eq 'read-only' ? () : room_candidates($base_dir, $caller_host, $own_name);
+  for my $candidate (@candidates) {
+    last if $free >= $floor_kib;
+    my $lock = lock_tree_owners();
+    my $name = $candidate->{name};
+    my $owner_path = "$base_dir/tree-owners/$name";
+    next unless -f $owner_path;
+    my ($recorded_host, undef, $format) = read_owner_record($owner_path);
+    next unless $format eq 'current' && $recorded_host eq $caller_host;
+    my ($tree_name) = tree_request($caller_host, "$base_dir/trees/$name");
+    my $tree = "$base_dir/trees/$tree_name";
+    my @targets = grep { -d "$tree/$_" && !-l "$tree/$_" } @ROOM_TARGETS;
+    next unless @targets;
+    my $last_use = read_last_use($name);
+    next unless defined $last_use;
+    if (now_seconds() - $last_use < $ROOM_RECENT_SECONDS) {
+      $count{recent}++;
+      next;
+    }
+    my $activity_lock = lock_tree_activity($name, 0);
+    if (!ref $activity_lock) {
+      $count{in_use}++;
+      next;
+    }
+    if (defined process_uses_tree($tree, { $$ => 1, getppid() => 1 })) {
+      $count{in_use}++;
+      next;
+    }
+    for my $target (@targets) {
+      last if $free >= $floor_kib;
+      my $target_path = "$tree/$target";
+      my (undef, $bytes) = tree_metrics($target_path);
+      my $row = "$name/$target";
+      if ($mode eq 'dry-run') {
+        printf "would-delete %s %d MiB\n", $row, int($bytes / 1048576);
+        $free += int($bytes / 1024);
+      } else {
+        room_remove_dir($target_path);
+        $free = room_free_kib($base_dir);
+        printf STDERR "deleted %s %d MiB\n", $row, int($bytes / 1048576);
+        room_log_row($base_dir, 'delete', $row, $bytes, $free);
+      }
+      $count{removed}++;
+    }
+  }
+  my $outcome = $free >= $floor_kib ? 'enough' : 'short';
+  room_log_row($base_dir, $outcome, $own_name // '-', undef, $free) unless $mode eq 'dry-run';
+  print "make-room: $outcome free_kib=$free removed=$count{removed} in_use=$count{in_use} recent=$count{recent}\n";
+}
+
+1;

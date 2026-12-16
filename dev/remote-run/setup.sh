@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Install the build host's toolchain state: uv, Rust, sccache, Node, the build slots, and
-# remote-exec.pl.
+# remote-exec.pl with its make-room module remote-exec.room.pl.
 #
 #   setup.sh [host...]
 #

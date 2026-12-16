@@ -15,13 +15,17 @@
 # A command run makes this process a child subreaper, so tmux servers and other daemons are adopted
 # instead of reparented away. It stops descendants when the command exits, receives a signal, or
 # loses its SSH output channel. Before a sync replaces a tree, its check keeps the tree when the activity lock or a
-# process (cwd, exe, open fd or command line) holds it. The sweep uses the same checks and never stops a process.
-# A shell cannot make itself a child subreaper, which is why this program is perl.
+# process (cwd, exe, open fd or command line) holds it. The sweep and the make-room mode use the same checks and never
+# stop a process. A shell cannot make itself a child subreaper, which is why this program is perl.
 #
 # A tree's owner record and the tree change together under the tree owner lock: a claim writes the record and
 # then creates the tree, and a sweep drops a record whose tree is missing or removes the tree and then its records.
-# The sweep therefore never sees a claim half done. A tree's last-use record is written as the runner syncs or runs
-# in the tree, and the sweep reads it without walking the tree.
+# The sweep therefore never sees a claim half done. A tree's last-use record is written as the runner claims, syncs or
+# runs in the tree, and the sweep reads it without walking the tree. The owner lock is always taken before a tree's
+# activity lock, and a claim takes the activity lock without waiting.
+#
+# The --make-room mode removes the rust/target and web/target directories of the caller's least recently used trees;
+# its code is remote-exec.room.pl, which this program loads and which is synced beside it.
 
 use strict;
 use warnings;
@@ -255,16 +259,18 @@ sub tree_activity_lock_path {
   return "$base/tree-locks/$name.lock";
 }
 
+# A run waits for the tree's activity lock. A claim does not wait: it gets 'locked' while another run holds the lock.
 sub lock_tree_activity {
-  my ($name) = @_;
+  my ($name, $wait) = @_;
   my $lock_dir = "$base/tree-locks";
   if (!-d $lock_dir) {
     mkdir $lock_dir, 0700 or fail(2, "cannot create tree activity lock directory $lock_dir: $!");
   }
   my $path = tree_activity_lock_path($name);
   sysopen my $handle, $path, O_RDWR | O_CREAT, 0600 or fail(2, "cannot open tree activity lock $path: $!");
-  flock $handle, LOCK_EX or fail(2, "cannot lock build host tree $name: $!");
-  return $handle;
+  return $handle if flock $handle, LOCK_EX | ($wait ? 0 : LOCK_NB);
+  return 'locked' if !$wait && ($!{EWOULDBLOCK} || $!{EAGAIN});
+  fail(2, "cannot lock build host tree $name: $!");
 }
 
 # Returns a held handle when the lock is free, 'locked' when another run holds it, or undef when
@@ -384,9 +390,11 @@ sub tree_is_dirty {
 }
 
 # The caller compares an immediate-removal candidate with its local root. Rebuild that listing's digest under the owner
-# lock before removal, so an entry added or changed between the two ssh calls keeps the tree.
+# lock before removal, so an entry added or changed between the two ssh calls keeps the tree. The caller's listing
+# hashes the regular files of a live root and lists every entry without a hash for a gone root; $hashed says which
+# one this is.
 sub tree_entry_listing_digest {
-  my ($tree) = @_;
+  my ($tree, $hashed) = @_;
   fail(2, "cannot check the closed tree listing without a Git repository in $tree")
     unless -e "$tree/.git" || -l "$tree/.git";
   local $ENV{GIT_OPTIONAL_LOCKS} = 0;
@@ -403,7 +411,7 @@ sub tree_entry_listing_digest {
     my $path = substr($entry, 3);
     next if $code =~ /D/;
     my $encoded_path = encode_base64($path, '');
-    if (-l "$tree/$path" || (-e "$tree/$path" && !-f "$tree/$path")) {
+    if (!$hashed || -l "$tree/$path" || (-e "$tree/$path" && !-f "$tree/$path")) {
       push @entries, "U - $encoded_path";
       next;
     }
@@ -422,7 +430,7 @@ sub tree_entry_listing_digest {
   return sha256_hex(join "\n", @entries);
 }
 
-# The mode-0700 base prevents another unprivileged uid from entering a tree. Scan visible processes for references to it.
+# The mode-0700 base keeps another unprivileged uid out of a tree. Scan visible processes for references to it.
 sub process_uses_tree {
   my ($tree, $ignored_cmdline_pids) = @_;
   local $! = 0;
@@ -599,13 +607,14 @@ sub remove_tree_and_record {
   forget_tree_records($name, $owner_path);
 }
 
-# One owner record's sweep, decided under the owner lock. A current gone-root tree is removed at once only when its
-# checked entry-list digest still matches; every other tree is removed once its last use is older than the retention
-# age. Each removal passes the activity-lock and process checks, and this sweep never stops a process. A missing tree
-# drops its record whatever the root state, because no tree is then shared.
+# One owner record's sweep, decided under the owner lock. A current gone-root or closed-task tree is removed at once
+# only when its checked entry-list digest still matches; every other tree is removed once its last use is older than
+# the retention age. Each removal passes the activity-lock and process checks, and this sweep never stops a process.
+# A missing tree drops its record whatever the root state, because no tree is then shared.
 sub sweep_build_tree {
   my ($caller_host, $requested_tree, $root_state, $retention_days, $dry_run, $listing_digest) = @_;
-  fail(2, "the recorded local directory must be live or gone: $root_state") unless $root_state =~ /\A(?:live|gone)\z/;
+  fail(2, "the recorded local directory must be live, closed or gone: $root_state")
+    unless $root_state =~ /\A(?:live|closed|gone)\z/;
   fail(2, "tree retention age must be a positive whole number of days: $retention_days")
     unless $retention_days =~ /\A[1-9][0-9]*\z/;
   $dry_run = 0 unless defined $dry_run;
@@ -632,11 +641,14 @@ sub sweep_build_tree {
   return 'kept-locked' if defined($activity_lock) && !ref($activity_lock);
   my $ignored_cmdline_pids = { $$ => 1, getppid() => 1 };
 
-  if ($owner_format eq 'current' && $root_state eq 'gone') {
+  # The caller's listing for a closed root hashes the tree's files, and for a gone root lists them without a hash. This
+  # host does not look at the caller's local root, which it may not have.
+  if ($owner_format eq 'current' && $root_state ne 'live') {
     my $process = process_uses_tree($tree, $ignored_cmdline_pids);
     return "kept-in-use:$process->{pid}:$process->{kind}" if defined $process;
-    fail(2, 'a gone-root sweep requires a checked tree listing digest') if $listing_digest eq '-';
-    return 'kept-changed' if tree_entry_listing_digest($tree) ne $listing_digest;
+    fail(2, 'an immediate removal requires a checked tree listing digest') if $listing_digest eq '-';
+    return 'kept-changed'
+      if tree_entry_listing_digest($tree, $root_state ne 'gone') ne $listing_digest;
     if ($dry_run) {
       my (undef, $bytes) = tree_metrics($tree);
       return "would-remove-gone:$bytes";
@@ -680,7 +692,8 @@ sub claim_build_tree {
         unless $recorded_host eq $caller_host && $recorded_root eq $root;
     }
   }
-  my $activity_lock = lock_tree_activity($name);
+  my $activity_lock = lock_tree_activity($name, 0);
+  fail(2, "build host tree $name: its activity lock is held") unless ref $activity_lock;
   my ($tree) = present_tree($requested_tree, $name, $base_uid);
   if (defined $tree) {
     fail(2, "build host tree $name exists without an owner record") unless $recorded;
@@ -927,7 +940,7 @@ sub main {
     return 0;
   }
   if (@ARGV && $ARGV[0] eq '--sweep-tree') {
-    my $usage = 'usage: remote-exec --sweep-tree <caller host> <tree path> <live|gone> '
+    my $usage = 'usage: remote-exec --sweep-tree <caller host> <tree path> <live|closed|gone> '
       . '<retention days> <dry-run 0|1> <tree listing sha256|->';
     fail(2, $usage) unless @ARGV == 7;
     shift @ARGV;
@@ -935,6 +948,17 @@ sub main {
     $base = resolve_base();
     my $outcome = sweep_build_tree(@ARGV);
     print "$outcome\n";
+    return 0;
+  }
+  if (@ARGV && $ARGV[0] eq '--make-room') {
+    fail(2, 'usage: remote-exec --make-room <caller> <floor KiB> <own tree or -> <mode>') unless @ARGV == 5;
+    shift @ARGV;
+    install_signal_handlers();
+    $base = resolve_base();
+    # The make-room code is the sibling file of this program's content digest: <name>.room.pl.
+    (my $room_module = abs_path($0)) =~ s/\.pl\z/.room.pl/;
+    do $room_module or fail(2, "cannot load the make-room module $room_module: " . ($@ || $!));
+    make_room($base, @ARGV);
     return 0;
   }
   if (@ARGV && $ARGV[0] eq '--claim-tree') {
@@ -962,7 +986,7 @@ sub main {
   fail(2, "visible tree path does not match the command payload: $requested_tree != $tree")
     unless $requested_tree eq $tree;
   my ($name) = tree_request('driver', $requested_tree);
-  my $activity_lock = lock_tree_activity($name);
+  my $activity_lock = lock_tree_activity($name, 1);
   write_last_use($name, now_seconds());
   my $status = run_command_in_tree($tree, $relative_dir, $python_version, $argv);
   write_last_use($name, now_seconds());

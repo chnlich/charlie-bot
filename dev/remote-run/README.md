@@ -1,12 +1,13 @@
 # Remote runner
 
 The runner compiles and tests a local tree on a build host. It syncs the tree, runs the command there, and copies the
-results back to the original directory. The build host is the first host of `remote_run.hosts` that answers its check and
-has the free space for a new tree, or the host that already holds the run's tree (see "Build hosts").
+results back to the original directory. Before a command that needs room starts, the first listed build host removes its
+least recently used build directories until `remote_run.min_free_gib` is free; a host that stays short hands the run to the
+next listed host (see "Build hosts").
 
 ## Invoke
 
-`setup.sh` installs each build host's state once: uv, Rust 1.99.0 with clippy and rustfmt, sccache, Node 24 with npm, four build slots, and `remote-exec.pl`. Each host gets the release artifacts of its own architecture, x86_64 or aarch64. With no argument it sets up every host of `remote_run.hosts` in order; a host that does not answer stops it, so setup never skips a host. With host names, it sets up only those, and each must be listed. It runs from a project directory; a project with `pyproject.toml` needs its `.venv` present, because setup installs the CPython patch release it pins. A directory without a Python project gets none.
+`setup.sh` installs each build host's state once: uv, Rust 1.99.0 with clippy and rustfmt, sccache, Node 24 with npm, four build slots, and `remote-exec.pl` with its module `remote-exec.room.pl`. Each host gets the release artifacts of its own architecture, x86_64 or aarch64. With no argument it sets up every host of `remote_run.hosts` in order; a host that does not answer stops it, so setup never skips a host. With host names, it sets up only those, and each must be listed. It runs from a project directory; a project with `pyproject.toml` needs its `.venv` present, because setup installs the CPython patch release it pins. A directory without a Python project gets none.
 
 ```sh
 cd <project directory>
@@ -30,32 +31,79 @@ cd /tmp/<any project>
 
 ## Build hosts
 
-`remote_run.hosts` lists the build hosts in the order a run tries them. Each listed host is checked in turn. A host whose
-check shows a Tailscale login link is skipped at once: ssh-guard stops that check at the link, so the run never waits on
-the approval while another listed host remains. A host whose check fails any other way is skipped too. Every listed host
-is checked, not only the hosts up to the first that answers, because a later host may already hold the run's tree. A down
-host can add up to `REMOTE_RUN_CONNECT_TIMEOUT` (60 seconds) to a run.
+`remote_run.hosts` lists the build hosts in the order a run tries them. The first listed host is the cleaning host: a run
+removes build directories only there. Each listed host is checked in turn. A host whose check shows a Tailscale login link
+is skipped at once: ssh-guard stops that check at the link, so the run never waits on the approval while another listed
+host remains. A host whose check fails any other way is skipped too. Every listed host is checked, not only the hosts up
+to the first that answers, because a later host may already hold the run's tree. A down host can add up to
+`REMOTE_RUN_CONNECT_TIMEOUT` (60 seconds) to a run.
 
-The run's host is then chosen from the hosts that answered, in this order:
+A command needs room on its build host when it runs `cargo`, or when it puts a new tree on a build host. A host has room
+when the filesystem that holds its remote base has `remote_run.min_free_gib` GiB free. A command without cargo whose tree
+a host already holds goes to that host with no room check and starts no cleaning, also when the sweep runs before each
+command (`ENABLE_HOURLY_TREE_SWEEP=0`).
 
-1. The host whose remote base already holds the run's tree (`trees/<tree name>`), whatever its free space, so an
-   incremental build stays where its tree is.
-2. Else the first host with at least `remote_run.min_free_gib` GiB free on the filesystem that holds its remote base. A
-   host that has no remote base yet is measured at its nearest existing directory.
-3. Else the first host that answered. This case waits for nothing and fails nothing: the run goes on, and its output says
-   that no checked host has the floor free.
+For a command that needs room, the run tries the answering hosts in this order: the host where the run's tree was used last
+(`tree-last-use`), or the cleaning host when no host has the tree; then the other answering hosts in their listed order. A
+host that has no remote base yet is measured at its nearest existing directory. The tried host decides as follows:
+
+- The cleaning host removes build directories until the floor is free (see "Cleaning"); no other host removes one. If the
+  floor is free, the run goes there; if not, the next host is tried.
+- Any other host only reports its free space. If the floor is free, the run goes there, with no removal on that host; if
+  not, the next host is tried.
+
+| Tried first | Result there | Next host tried | Outcome |
+| --- | --- | --- | --- |
+| The tree's host, or the cleaning host | Floor free, or reached by cleaning | none | the run goes there |
+| The cleaning host | Still short after cleaning | the next answering host | the run goes to the next host with the floor free |
+| Any other host | Floor free | none | the run goes there, and that host removes nothing |
+| Any other host | Short | the cleaning host | the cleaning host cleans to the floor, and the run goes there |
+| Every host | Short, not answering, or waiting for a login | none left | the run stops: 86 when a host waits for a login, otherwise 87 |
 
 The run names its host and that host's free space on stderr, for example `remote-run: using build host <alias> (free <N>
-GiB, floor <F> GiB)`. A host that answered below the floor and was not chosen gets `remote-run: skipped build host
-<alias>: free <X> GiB < floor <Y> GiB`. A host that did not answer is named with its reason: a failed connectivity check,
-or a Tailscale approval that is required. When no listed host answers, the run stops with exit 86 if a host asked for a
-login and 87 otherwise, and names each host and its failure.
+GiB, floor <F> GiB)`. A tried host that was short is named with its reason, for example `remote-run: skipped build host
+<alias>: free <X> GiB < floor <Y> GiB, no build directory left to remove (<n> in use, <m> used in the last 10 minutes)`
+on the cleaning host, or `..., build directories are not removed on this host` on another host. A host that did not answer
+is named with its reason: a failed connectivity check, or a Tailscale approval that is required. When no listed host
+answers or has the floor free, the run stops and prints each host's reason on one line. It exits 86 if a host asked for a
+login and 87 otherwise, and prints the stop text `remote-run: End this run and report the blocker to the user. Do not
+retry the command.`; the 86 stop also prints the `/host-auth` page.
 
-`remote_run.min_free_gib` is an integer in GiB, default 100. The default keeps one new full tree build (19 to 27 GB) from
-pushing a host under the improve rounds' floor of 64,790 MiB (63.3 GiB) on the same filesystem. `0` turns the check off:
-every run then takes the first host that answers, and no later host is probed for its tree, as the runner did before the
-floor existed. With `ENABLE_BUILD_HOST_FAILOVER=0`, only the first listed host is checked, so the run stays on it whatever
-its free space.
+`remote_run.min_free_gib` is an integer in GiB. The repository default is 100; each host sets its own value in its
+`config.yaml`. `0` turns the room steps off: every run then takes the first host that answers, with no probe, no cleaning
+and no room check. With `ENABLE_BUILD_HOST_FAILOVER=0`, only the first listed host is checked, so the run stays on it
+whatever its free space.
+
+## Cleaning
+
+The build-directory cleaner runs only on the cleaning host. It removes only the `rust/target` and `web/target` directories
+of a tree, never a tree's sources or the tree itself. A directory goes only when every check below holds. The checks run
+again under the owner lock just before each removal, so a build that claims its tree in the meantime keeps it. The
+closed-tree sweep (step 3 of "What one run does") is a separate pass: it removes whole trees on every listed host, under
+its own selection, and the cleaner does not change that selection:
+
+- the tree's owner record is in the current format and names this caller host, so a record of another host, or a record
+  in the old path-only format, keeps its tree;
+- the tree is not the run's own tree (a dry run does not know the run's tree, so its listing can name it);
+- the tree was last used more than 10 minutes ago;
+- its activity lock is free, and no live process has the tree as its working directory, executable, open file or command
+  line.
+
+The removals go least recently used first, one directory at a time, and stop as soon as the free space reaches the floor.
+Every removal, and each cleaning pass's end, appends a row to `build-dirs.log` in the host's remote base. Its columns are
+the UTC time, the event, the path, the size in MiB and the free space in MiB after the event. The events are `delete` (a
+removed directory, with its path `<tree>/rust/target` or `<tree>/web/target`), `enough` (the floor is free) and `short`
+(the floor is still not free). The path of `enough` and `short` is the run's tree name, or `-` for a sweep, and their size
+is `-`. A read-only host writes its `enough` or `short` row too, and no `delete` row.
+
+A removal holds the tree's activity lock until it ends, so a command for that tree waits for the lock and runs after the
+removal. A build that claims its tree after the cleaner selected it keeps the build directory: the cleaner reads the
+tree's last use again under the owner lock, and a tree used within 10 minutes is kept. A cleaning pass starts only for a
+command that needs room (see "Build hosts"); a command without cargo whose tree a host already holds starts none.
+
+`run.sh --dry-run` lists the directories the cleaning host would remove, each as `would-delete <tree>/rust/target <MiB>
+MiB`, and then the summary `make-room: <enough|short> free_kib=<KiB> removed=<n> in_use=<n> recent=<n>`, whose free space
+is the projected one. It removes nothing and writes no row to the log.
 
 Every build runs under `nice -n 19` on every listed host, so other users' processes on a shared host get the CPU
 first. The nice level limits CPU only, not memory or disk.
@@ -86,12 +134,12 @@ that belongs to one machine. The runner reads the CharlieBot `config.yaml` on ea
 | `remote_run.hosts` | the CharlieBot `config.yaml`; no default | The ssh aliases of the build hosts, as `~/.ssh/config` names them, in the order a run tries them. `charliebot config get remote_run.hosts` prints one per line. Until the list names a host, the runner stops with exit 2 and names the key. |
 | `ENABLE_BUILD_HOST_FAILOVER` | the environment; default `1` | `1` or `true` lets a run move on to the next listed host when one does not answer or is below the free-space floor. `0` or `false` keeps every run on the first listed host, which the perf benches need (see "Benches"). Any other value stops every run with exit 2. |
 | `remote_run.remote_base` | the CharlieBot `config.yaml`; default `scripts/remote-run` | The runner's state directory on each build host, relative to its `$HOME`. A host with runner state installed elsewhere sets this. |
-| `remote_run.min_free_gib` | the CharlieBot `config.yaml`; default `100` | The GiB of free space the filesystem holding `remote_run.remote_base` needs on a listed host before a new build tree goes there. A tree already on a listed host keeps that host. `0` turns the check off (see "Build hosts"). Read with `charliebot config get remote_run.min_free_gib`. |
+| `remote_run.min_free_gib` | the CharlieBot `config.yaml`; default `100` (the repository default) | The GiB of free space the filesystem holding `remote_run.remote_base` needs on a build host before a command that needs room runs there. The cleaning host (the first listed) removes build directories to reach it (see "Cleaning"). `0` turns the room steps off (see "Build hosts"). Read with `charliebot config get remote_run.min_free_gib`. |
 | `REMOTE_RUN_CONNECT_TIMEOUT` | the environment; default `60` | The connectivity check's time limit in seconds, for tests. |
 | `IMPROVE_BROWSER` | the environment; no default | The Chrome that the Node browser tests start, as a path on the build host. A run passes it to the build host when the caller sets it; unset, the build host gets none. |
 | `POOR_NETWORK_CHROME` | the environment; no default | The Chrome that the poor-network bench drives, as a path on the build host (a wrapper that adds Chrome flags is one such path). A run passes it to the build host when the caller sets it, even when empty, which the bench refuses; unset, the build host's own discovery applies. |
 | `REMOTE_RUN_TREE_RETENTION_DAYS` | the environment; default `3` | The number of days since the runner last synced or ran in a tree, after which the sweep removes the tree. The tree must pass the sweep's checks (see step 3). A closed task's tree does not wait for this age. A positive whole number; the dry run uses the same setting. |
-| `ENABLE_HOURLY_TREE_SWEEP` | the environment; default `1` | `1` or `true` leaves the sweep out of each command's call: the hourly `remote_tree_sweep` handler runs `--sweep` instead (see "The hourly sweep"). `0` or `false` sweeps before each command, as the runner did before the hourly handler. Any other value stops every run with exit 2. |
+| `ENABLE_HOURLY_TREE_SWEEP` | the environment; default `1` | `1` or `true` leaves the sweep out of each command's call: the hourly `remote_tree_sweep` handler runs `--sweep` instead (see "The hourly sweep"). `0` or `false` sweeps before each command, as the runner did before the hourly handler; that sweep cleans only for a command that needs room. Any other value stops every run with exit 2. |
 | `server.public_url` | the CharlieBot `config.yaml`, read with `charliebot config get server.public_url` | The address a person reaches the CharlieBot server at. Exit 86 links its `/host-auth` page. It has no default; the host sets it. |
 
 Preview the sweep without running a project command:
@@ -100,14 +148,16 @@ Preview the sweep without running a project command:
 dev/remote-run/run.sh --dry-run
 ```
 
-The output lists each selected tree with its allocated bytes, then a total count and size. Set the retention age for
-one invocation with `REMOTE_RUN_TREE_RETENTION_DAYS`, for example:
+The output lists each selected tree with its allocated bytes, then a total count and size, then the build directories the
+cleaning host would remove (see "Cleaning"). Nothing is deleted. Set the retention age for one invocation with
+`REMOTE_RUN_TREE_RETENTION_DAYS`, for example:
 
 ```sh
 REMOTE_RUN_TREE_RETENTION_DAYS=45 dev/remote-run/run.sh --dry-run
 ```
 
-Run the sweep alone, as the hourly handler does. It prints how many trees it removed and kept, and syncs nothing:
+Run the sweep alone, as the hourly handler does. It prints how many trees it removed and kept, then the cleaning result
+(see "The hourly sweep"), and syncs nothing:
 
 ```sh
 dev/remote-run/run.sh --sweep
@@ -129,11 +179,16 @@ synced trees, `tree-owners/<tree name>` for `host=<caller hostname>` and `root=<
 that serializes every owner record and tree change, `tree-locks/<tree name>.lock` for activity in each tree
 (these small lock files remain after tree removal so a waiting process cannot acquire a different lock file for
 the same name), `slots/` for the four
-build slot locks, `slot-waits.log` for the slot wait record, `cargo/` and
-`rustup/` for the toolchain,
+build slot locks, `slot-waits.log` for the slot wait record, `build-dirs.log` for the cleaning log (see "Cleaning"),
+`cargo/` and `rustup/` for the toolchain,
 `bin/` for uv and sccache, `node/` for Node, `python/` and `cache/` for the uv and sccache
-caches, and one `remote-exec-<hash>.pl` for each `remote-exec.pl` content a run has synced. A run
-executes the copy named for its own checkout's content hash.
+caches, and one `remote-exec-<hash>.pl` with its `remote-exec-<hash>.room.pl` for each pair of runner programs a run has
+synced. A run executes the copy named for its own checkout's content hash.
+
+Every path that takes both locks takes `tree-owners.lock` first and a tree's activity lock after it: the claim, the
+cleaning and the sweep. The claim takes the activity lock without waiting, so a claim on a tree that a command holds
+exits 2 with `build host tree <name>: its activity lock is held` and writes no owner record. A command's own run waits
+for its activity lock, as before.
 
 ## Module checks
 
@@ -158,8 +213,9 @@ check, so start a run of a tree that predates `e9ba1d6535` with the runner of a 
 Before step 1, the module checks run; a run they refuse makes no remote call.
 
 1. The build host: a check of each listed host in order, `ssh <host> true`, limited to 60 seconds. With the floor on (the
-   default), the check is a free-space probe in the same call. The run's host is chosen as "Build hosts" describes (see
-   also "Exit codes").
+   default), the check is a probe in the same call that reads the tree's last use; the free space is read by the room call
+   of a run that needs room. The run's host is chosen as "Build hosts" describes, and the chosen host is cleaned to the
+   floor first when it needs room (see also "Exit codes").
 2. Preflights: the build host has node, npm, cargo, uv, rsync, git, flock, nice, perl, base64, sha256sum,
    mktemp, and rustc; a project with `pyproject.toml` has a matching CPython patch release on the build host.
 3. The sweep, which covers every listed host (only the first, with `ENABLE_BUILD_HOST_FAILOVER=0`). It runs before a command, and before step 1, only when
@@ -170,7 +226,8 @@ Before step 1, the module checks run; a run they refuse makes no remote call.
    A tree whose current record names a live local root that `charliebot closed-task-roots` lists takes the same
    gone-root removal at once, without waiting for its age. A root is listed when every session that ran in it is
    closed, by the store's task state. Both immediate-removal cases keep a tree with any untracked or uncommitted entry
-   that has no identical copy in the local root, matched by content hash; a gone root cannot supply a matching copy.
+   that has no identical copy in the local root, matched by content hash. A gone root supplies no copy, so for a tree whose
+   local root is gone the listing only tells whether such an entry exists, and no file is hashed.
    An uncheckable entry or a change to the listing before removal also keeps the tree. The sweep logs each kept tree and
    its reason. Git-ignored entries are not checked, so they go with the tree. A failed read of the closed roots stops
    the run before any removal, dry runs included.
@@ -186,13 +243,16 @@ Before step 1, the module checks run; a run they refuse makes no remote call.
    each tree for release tests that read history, and the dirty check reads that repository. It therefore reports
    changes that a run made after the last sync, and the next sync commits them. The sweep never stops a process. `--dry-run` runs the
    same checks and prints the same selection with each tree's allocated bytes, and it deletes no tree, record or
-   last-use file. `--sweep` runs the same checks and removals, and then prints `sweep: removed N trees, kept M trees`.
+   last-use file. `--sweep` runs the same checks and removals and then prints `sweep: removed N trees, kept M trees`. With the floor on, each
+host is swept first and then the first listed host runs its cleaning pass (see "Cleaning"); the line then ends with
+`, removed K build directories, free X GiB on <host>` when that host answered.
 4. The pre-sync check and claim: before a sync replaces an owned tree, `remote-exec.pl` checks its activity lock and
    every live process whose cwd, executable, open fd or command line is inside or names the tree. A held lock or a
    matching process keeps the tree and fails the run; sync never stops a process. The claim then writes the tree's
    owner record and creates the tree under the owner lock, and writes the tree's last-use record under its activity
-   lock. A claim whose tree cannot be created removes its record again, so a record and a tree are written together
-   and a record outlives an interrupted claim only until the next sweep drops it.
+   lock. The claim takes the activity lock without waiting, so a tree that a command holds refuses the claim at once
+   with exit 2. A claim whose tree cannot be created removes its record again, so a record and a tree are written
+   together and a record outlives an interrupted claim only until the next sweep drops it.
 5. The upload: rsync with the tree's `.gitignore` as filters, excluding `.git`, `.venv`,
    `__pycache__`, and `rust/target`. A remote path the local tree ignores is protected from the
    sync's delete. After a cargo upload, the local `rust/target` is deleted: the build host owns
@@ -254,6 +314,10 @@ repository.
   runs under `timeout` in a group of its own; that group ends at its own 60-second limit, at most 65 seconds later.
 - The sweep covers every listed host. A host that does not answer is named and skipped, the other hosts are still swept,
   and the sweep then exits 86 or 87, so the fire is recorded as failed.
+- With the floor on, the sweep ends with a cleaning pass on the first listed host: it removes build directories least
+  recently used first, under the same checks as a run (see "Cleaning"), until the floor is free. Its result line then
+  ends with `, removed K build directories, free X GiB on <host>`. A host still short after cleaning is not a sweep
+  failure: the next command goes to another listed host with the floor free, or stops with exit 87 when none has it.
 - A tree that is due for removal waits for the next full hour, where a call used to remove it. The sweep runs only
   while the server and its scheduler run: a stopped server records no sweep and turns no session red.
 
@@ -263,8 +327,8 @@ repository.
 |---|---|
 | command's own code | A listed build host answered; the exit code comes back unchanged, 255 included. A failed copy-back of the command's changes does not replace a non-zero code: the copy-back failure is printed and the command's code comes back. A command that succeeded takes the copy-back's status. |
 | 2 | The runner refused the run because an argument, configuration, ownership, process inspection, module, pre-sync or removal check failed. It also replaces the command's code, whatever that code was, when a process the command left behind outlives the stop wait. |
-| 86 | No listed build host answered, and at least one showed a Tailscale login link. ssh-guard stopped that check at the link, so the run did not wait. The runner prints a stop text that tells the agent to end the run and report the blocker, with the full `/host-auth` page URL, and names each host and its failure. |
-| 87 | No listed build host answered, and none showed a login link: each failed its check, or ran past its 60-second limit. The runner tells the agent to end the run and report the blocker without retrying; it prints no `/host-auth` URL and names each host and its failure. |
+| 86 | No listed build host answered or had room, and at least one showed a Tailscale login link. ssh-guard stopped that check at the link, so the run did not wait. The runner prints a stop text that tells the agent to end the run and report the blocker, with the full `/host-auth` page URL, and names each host and its failure. |
+| 87 | No listed build host answered or had room, and none showed a login link: each failed its check, ran past its 60-second limit, or had no room after cleaning. The runner tells the agent to end the run and report the blocker without retrying; it prints no `/host-auth` URL and names each host and its failure. |
 
 ## Refused toolchains
 

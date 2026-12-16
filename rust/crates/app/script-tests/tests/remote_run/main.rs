@@ -1,9 +1,14 @@
 //! The remote runner: `dev/remote-run/run.sh` reads the build hosts and their state base from `config.yaml` on each
-//! run. The hosts are tried in their listed order: a run goes to the first that answers its connectivity check, and a
-//! host that shows a Tailscale login link is skipped at once. It removes a tree once its last use is 3 days old by
-//! default; `REMOTE_RUN_TREE_RETENTION_DAYS` sets the age, and `run.sh --dry-run` lists selections without deleting
-//! them. It stops with exit 2 while the list is unset. When no listed host answers, a login link exits 86 and other
-//! failures and the time limit exit 87; the exit 86 stop text names the `/host-auth` page. After the check, the
+//! run. The hosts are tried in their listed order, and a host that shows a Tailscale login link is skipped at once. A
+//! command with cargo in it, or one that puts a new tree on a build host, needs room there: the run goes to the host where
+//! its tree was used last, else to the first listed host, and that host removes its least recently used `rust/target` and
+//! `web/target` directories until `remote_run.min_free_gib` is free. Only the first listed host removes build directories;
+//! the others report their free space, and the run goes to the next host with room. When no listed host answers or has
+//! room, a login link exits 86 and other failures and the time limit exit 87; the exit 86 stop text names the `/host-auth`
+//! page. A command without cargo whose tree a host already holds goes to that host, with no room check and no cleaning. The hourly sweep
+//! removes a tree once its last use is 3 days old by default; `REMOTE_RUN_TREE_RETENTION_DAYS` sets the age, and
+//! `run.sh --dry-run` lists selections and the build directories a removal would delete, without deleting either. It stops
+//! with exit 2 while the list is unset. After the check, the
 //! command's exit code comes back unchanged, 255 included, and a failed copy-back of its changes does not replace a
 //! non-zero code. Owner records identify the caller host and local root, and a tree's name is its basename plus a
 //! digest of that record, so two local directories with one basename get two trees. A tree whose current
@@ -100,6 +105,14 @@ case "$last" in
     fi
     HOME="$FAKE_BUILD_HOME" eval "$last"
     ;;
+  *--make-room*)
+    # The make-room request runs in the shared stand-in home when the test sets one, else in the host's probe home. Its
+    # df reads the free space that the test set for the host.
+    check_host="${*: -2:1}"
+    make_room_home="${FAKE_BUILD_HOME:-${FAKE_PROBE_ROOT:?}/$check_host}"
+    FAKE_DF_KIB=$(cat -- "${FAKE_PROBE_ROOT:?}/$check_host/free-kib") HOME="$make_room_home" eval "$last"
+    exit $?
+    ;;
   *" exec "*) exit "${FAKE_REMOTE_STATUS:-0}" ;;
   true|*remote-run-probe*)
     # The check names its host as the second word from the end. FAKE_LINK_HOST and FAKE_CHECK_FAIL_HOST limit the link
@@ -136,12 +149,16 @@ case "$last" in
     ;;
   *)
     if [[ -n "${FAKE_BUILD_HOME:-}" ]]; then
+      # A local root that vanishes after the sweep's first pass: the entry-listing call removes it.
+      if [[ -n "${FAKE_VANISH_ROOT_ON_LISTING:-}" && "$last" == *"bash -s --"* ]]; then
+        rm -rf -- "$FAKE_VANISH_ROOT_ON_LISTING"
+      fi
       if [[ -n "${FAKE_VANISH_OWNER:-}" && "$last" == *"tree-owners/$FAKE_VANISH_OWNER"* ]]; then
         rm -rf -- "$FAKE_BUILD_HOME/scripts/remote-run/trees/$FAKE_VANISH_OWNER" \
           "$FAKE_BUILD_HOME/scripts/remote-run/tree-owners/$FAKE_VANISH_OWNER"
       fi
       HOME="$FAKE_BUILD_HOME" eval "$last"
-    elif [[ "$last" == *tree-owners* ]]; then
+    elif [[ "$last" == *tree-owners/* ]]; then
       printf '__NO_LOCAL_ROOT_RECORD__'
     fi
     ;;
@@ -157,13 +174,21 @@ fi
 if [[ -n "${FAKE_COPY_BACK_STATUS:-}" && "${@: -2:1}" == *:~/*/trees/* ]]; then
   exit "$FAKE_COPY_BACK_STATUS"
 fi
-if [[ -n "${FAKE_BUILD_HOME:-}" ]]; then
-  source="${@: -2:1}"
-  destination="${@: -1}"
-  if [[ "$source" == */remote-exec.pl ]]; then
-    install -D -m 755 "$source" "$FAKE_BUILD_HOME/scripts/remote-run/${destination##*/}"
-  fi
-fi
+source="${@: -2:1}"
+destination="${@: -1}"
+case "$source" in
+  */remote-exec.pl|*/remote-exec.room.pl)
+    # The sync copies the program and its make-room module to the host's probe home, which the make-room request runs in,
+    # and to the shared stand-in home when the test sets one.
+    host="${destination%%:*}"
+    probe_base="${FAKE_PROBE_ROOT:?}/$host/scripts/remote-run"
+    install -D -m 755 "$source" "$probe_base/${destination##*/}"
+    chmod 700 "$probe_base"
+    if [[ -n "${FAKE_BUILD_HOME:-}" ]]; then
+      install -D -m 755 "$source" "$FAKE_BUILD_HOME/scripts/remote-run/${destination##*/}"
+    fi
+    ;;
+esac
 exit "${FAKE_RSYNC_STATUS:-0}"
 "##;
 
@@ -180,9 +205,26 @@ fn project(sandbox: &Sandbox) -> PathBuf {
   project
 }
 
-/// The `df` that the probe reads: its available column is the free space the fake ssh set for the host.
+/// The `df` that the probe and the make-room request read. Its available column is the base free space the test set for
+/// the host, less FAKE_TARGET_KIB for each rust/target or web/target directory under the home's trees, so that removing a
+/// build directory frees that much.
 const FAKE_DF: &str = r##"
-printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\nfake 1 1 %s 1%% /\n' "${FAKE_DF_KIB:?}"
+used=0
+if [[ -n "${FAKE_TARGET_KIB:-}" ]]; then
+  count=$(find "$HOME/scripts/remote-run/trees" -mindepth 3 -maxdepth 3 -type d \( -path '*/rust/target' -o -path '*/web/target' \) 2>/dev/null | wc -l)
+  used=$((count * FAKE_TARGET_KIB))
+fi
+# FAKE_DF_HOOK names a script that runs at the call numbered FAKE_DF_HOOK_AT, counted in FAKE_DF_COUNT. The cleaner
+# calls df once before it removes anything and once after each removal, so the second call runs right after the first
+# removal, while the cleaner holds the tree's locks.
+if [[ -n "${FAKE_DF_HOOK:-}" ]]; then
+  calls=$(( $(cat -- "${FAKE_DF_COUNT:?}" 2>/dev/null || echo 0) + 1 ))
+  printf '%s\n' "$calls" >"$FAKE_DF_COUNT"
+  if (( calls == ${FAKE_DF_HOOK_AT:?} )); then
+    bash "$FAKE_DF_HOOK" >&2
+  fi
+fi
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\nfake 1 1 %s 1%% /\n' "$((${FAKE_DF_KIB:?} - used))"
 "##;
 
 /// The `charliebot` on PATH is the built CLI, which reads `config.yaml` from `CHARLIEBOT_HOME` on each call.
@@ -214,10 +256,109 @@ fn set_free_kib(sandbox: &Sandbox, host: &str, kib: u64) {
   fs::write(home.join("free-kib"), format!("{kib}\n")).expect("the free space");
 }
 
-/// Makes the build tree `name` exist in `host`'s probe home, as an earlier run on that host left it.
+/// The state base of `host`'s probe home, private as remote-exec.pl requires. Its trees, owner records and last-use
+/// records are the ones that the probe, the make-room request and the sweep read.
+fn probe_base(sandbox: &Sandbox, host: &str) -> PathBuf {
+  let base = sandbox.root().join("probe").join(host).join("scripts/remote-run");
+  for dir in ["trees", "tree-owners", "tree-last-use"] {
+    fs::create_dir_all(base.join(dir)).expect("create the build host state");
+  }
+  fs::set_permissions(&base, fs::Permissions::from_mode(0o700))
+    .expect("make the remote base private");
+  base
+}
+
+/// Makes the build tree `name` exist in `host`'s probe home, as an earlier run on that host left it: used just now.
 fn install_remote_tree(sandbox: &Sandbox, host: &str, name: &str) {
-  let tree = sandbox.root().join("probe").join(host).join("scripts/remote-run/trees").join(name);
-  fs::create_dir_all(&tree).expect("the remote tree");
+  let base = probe_base(sandbox, host);
+  fs::create_dir_all(base.join("trees").join(name)).expect("the remote tree");
+  fs::write(base.join("tree-last-use").join(name), format!("{}\n", now_epoch()))
+    .expect("the last-use record");
+}
+
+/// Makes the build tree `name` on `host`, with a rust/target directory (its size is FAKE_TARGET_KIB to the fake df), a
+/// source file beside it, an owner record of `record`, and a last-use record of `last_use` epoch seconds.
+fn install_built_tree(
+  sandbox: &Sandbox,
+  host: &str,
+  name: &str,
+  record: &str,
+  last_use: u64,
+) -> PathBuf {
+  let base = probe_base(sandbox, host);
+  let target = base.join("trees").join(name).join("rust/target");
+  fs::create_dir_all(target.join("debug")).expect("the build directory");
+  fs::write(target.join("debug/artifact"), "artifact\n").expect("the build artifact");
+  fs::write(target.parent().expect("the rust directory").join("Cargo.toml"), "[package]\n")
+    .expect("the source file");
+  fs::write(base.join("tree-owners").join(name), record).expect("the owner record");
+  fs::write(base.join("tree-last-use").join(name), format!("{last_use}\n"))
+    .expect("the last-use record");
+  target
+}
+
+/// The size of one build directory as the fake df counts it: the FAKE_TARGET_KIB of the fake ssh and df.
+const TARGET_KIB: u64 = 40 * 1024 * 1024;
+/// One GiB in KiB.
+const GIB_KIB: u64 = 1024 * 1024;
+
+/// The environment of a build run on the listed hosts, with each build directory counted at TARGET_KIB by the fake df.
+fn build_env(sandbox: &Sandbox, config: &str) -> Env {
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli(sandbox);
+  let mut env = run_env(sandbox, config);
+  env.insert("FAKE_TARGET_KIB".to_string(), TARGET_KIB.to_string());
+  env
+}
+
+/// Sets the free space that `host`'s df shows to `shown_kib`, with `builds` build directories counted as used on it. The
+/// fake df subtracts those from the raw free space, so the raw space is the shown space plus what they take.
+fn set_shown_free(sandbox: &Sandbox, host: &str, shown_kib: u64, builds: u64) {
+  set_free_kib(sandbox, host, shown_kib + builds * TARGET_KIB);
+}
+
+/// Makes a build tree of the caller host `host-a` named `name` on `host`, with a local root that exists and a last use of
+/// `last_use`. Returns its build directory.
+fn install_caller_tree(sandbox: &Sandbox, host: &str, name: &str, last_use: u64) -> PathBuf {
+  let root = sandbox.root().join("local").join(name);
+  fs::create_dir_all(&root).expect("the local root");
+  install_built_tree(sandbox, host, name, &owner_record("host-a", &root), last_use)
+}
+
+/// The build host's log of build directory removals and room checks, or empty when no run wrote it yet.
+fn build_log(sandbox: &Sandbox, host: &str) -> String {
+  match fs::read_to_string(probe_base(sandbox, host).join("build-dirs.log")) {
+    Ok(text) => text,
+    Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
+    Err(error) => panic!("read the build directory log of {host}: {error}"),
+  }
+}
+
+/// Starts a process that keeps a build directory in use in one way: its working directory, its executable, an open file,
+/// or its command line naming the tree. Each sleeps 30 seconds.
+fn spawn_build_user(kind: &str, target: &Path, tree: &Path) -> std::process::Child {
+  let spawned = match kind {
+    "cwd" => Command::new("sleep").arg("30").current_dir(target).spawn(),
+    "exe" => {
+      let copy = target.join("debug/sleep-copy");
+      harness::copy_file(Path::new("/bin/sleep"), &copy);
+      Command::new(&copy).arg("30").spawn()
+    }
+    "fd" => {
+      let artifact =
+        fs::File::open(target.join("debug/artifact")).expect("open the build artifact");
+      Command::new("sleep").arg("30").stdin(artifact).spawn()
+    }
+    "cmdline" => Command::new("/bin/bash")
+      .arg("-c")
+      .arg("exec -a \"$1\" sleep 30")
+      .arg("bash")
+      .arg(tree)
+      .spawn(),
+    other => panic!("unknown build user kind: {other}"),
+  };
+  spawned.unwrap_or_else(|error| panic!("start the {kind} build user: {error}"))
 }
 
 /// Runs the runner from `directory`, the run's working directory (the project root unless a test names another).
@@ -245,6 +386,12 @@ fn host_auth_page_is_not_printed(run: &harness::Run) {
 
 fn ssh_log(sandbox: &Sandbox) -> String {
   fs::read_to_string(sandbox.root().join("ssh.log")).unwrap_or_default()
+}
+
+/// Whether the ssh log has a remote exec other than a make-room request: a claim, a sweep or a command. A make-room
+/// request execs the program too, but it only measures and removes build directories.
+fn exec_other_than_room(log: &str) -> bool {
+  log.lines().any(|line| line.contains(" exec ") && !line.contains("--make-room"))
 }
 
 fn cli_log(sandbox: &Sandbox) -> String {
@@ -467,11 +614,11 @@ fn a_build_host_below_the_free_floor_is_skipped_for_the_next_listed_host() {
   assert!(run.stderr.contains("using build host build-b"), "{}", run.describe());
   let log = ssh_log(&sandbox);
   assert!(
-    log.lines().any(|line| line.contains("build-b") && line.contains(" exec ")),
+    log.lines().any(|line| line.contains("build-b") && line.contains("--run-tree")),
     "the command never ran on build-b: {log}"
   );
   assert!(
-    !log.lines().any(|line| line.contains("build-a") && line.contains(" exec ")),
+    !log.lines().any(|line| line.contains("build-a") && line.contains("--run-tree")),
     "the command ran on build-a: {log}"
   );
 }
@@ -503,23 +650,1054 @@ fn a_build_tree_on_a_listed_host_keeps_that_host_whatever_its_free_space() {
 
 #[test]
 #[ignore = "integration"]
-fn every_build_host_below_the_free_floor_keeps_the_first_listed_host() {
+fn every_build_host_below_the_free_floor_gives_87_and_names_each_host() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let env = build_env(&sandbox, TWO_HOSTS);
+  set_free_kib(&sandbox, "build-a", LOW_KIB);
+  set_free_kib(&sandbox, "build-b", LOW_KIB);
+  let run = run_runner(&env, &project, &["echo", "remote"]);
+  assert_eq!(run.code, 87, "{}", run.describe());
+  assert!(
+    run.stderr.contains(
+      "skipped build host build-a: free 45 GiB < floor 100 GiB, no build directory left to remove"
+    ),
+    "{}",
+    run.describe()
+  );
+  assert!(
+    run.stderr.contains(
+      "skipped build host build-b: free 45 GiB < floor 100 GiB, build directories are not removed on this host"
+    ),
+    "{}",
+    run.describe()
+  );
+  assert!(
+    run
+      .stderr
+      .contains("no listed build host can take this build: build-a: free 45 GiB < floor 100 GiB"),
+    "{}",
+    run.describe()
+  );
+  stop_text_is_printed(&run);
+  host_auth_page_is_not_printed(&run);
+  let log = ssh_log(&sandbox);
+  assert!(!exec_other_than_room(&log), "a command ran with no room: {log}");
+}
+
+#[test]
+#[ignore = "integration"]
+fn the_least_recently_used_build_directories_go_first_and_removal_stops_at_the_floor() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let env = build_env(&sandbox, TWO_HOSTS);
+  let now = now_epoch();
+  let oldest = install_caller_tree(&sandbox, "build-a", "tree-a", now - 30 * 3600);
+  let middle = install_caller_tree(&sandbox, "build-a", "tree-b", now - 20 * 3600);
+  let newest = install_caller_tree(&sandbox, "build-a", "tree-c", now - 3600);
+  set_shown_free(&sandbox, "build-a", 45 * GIB_KIB, 3);
+  let run = run_runner(&env, &project, &["cargo", "build"]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(
+    !oldest.exists() && !middle.exists(),
+    "the two oldest build directories stayed: {}",
+    run.describe()
+  );
+  assert!(newest.exists(), "a build directory past the floor was removed: {}", run.describe());
+  let source = oldest.parent().expect("the rust directory").join("Cargo.toml");
+  assert!(
+    source.exists(),
+    "the removal took the source beside the build directory: {}",
+    run.describe()
+  );
+  assert!(run.stderr.contains("deleted tree-a/rust/target"), "{}", run.describe());
+  assert!(
+    run.stderr.contains("using build host build-a (free 125 GiB, floor 100 GiB)"),
+    "{}",
+    run.describe()
+  );
+  let log = build_log(&sandbox, "build-a");
+  assert!(log.contains("\tdelete\ttree-a/rust/target\t"), "{log}");
+  assert!(log.contains("\tdelete\ttree-b/rust/target\t"), "{log}");
+  assert!(!log.contains("tree-c"), "{log}");
+  assert!(log.lines().last().is_some_and(|line| line.contains("\tenough\t")), "{log}");
+  let calls = ssh_log(&sandbox);
+  assert!(
+    !calls.lines().any(|line| line.contains("build-b") && line.contains("--make-room")),
+    "the second host was asked for room after the first had enough: {calls}"
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_first_host_with_room_removes_no_build_directory() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let env = build_env(&sandbox, TWO_HOSTS);
+  let now = now_epoch();
+  let first = install_caller_tree(&sandbox, "build-a", "tree-a", now - 30 * 3600);
+  let second = install_caller_tree(&sandbox, "build-a", "tree-b", now - 31 * 3600);
+  set_shown_free(&sandbox, "build-a", ROOMY_KIB, 2);
+  let run = run_runner(&env, &project, &["cargo", "build"]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(
+    first.exists() && second.exists(),
+    "a roomy host removed a build directory: {}",
+    run.describe()
+  );
+  assert!(
+    run.stderr.contains("using build host build-a (free 1024 GiB, floor 100 GiB)"),
+    "{}",
+    run.describe()
+  );
+  assert!(!run.stderr.contains("deleted "), "{}", run.describe());
+  assert!(!build_log(&sandbox, "build-a").contains("\tdelete\t"), "a roomy host logged a removal");
+}
+
+#[test]
+#[ignore = "integration"]
+fn the_own_recent_and_locked_build_directories_stay_and_the_run_moves_to_the_next_host() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let env = build_env(&sandbox, TWO_HOSTS);
+  let now = now_epoch();
+  let own = tree_name(&project);
+  let own_root = fs::canonicalize(&project).expect("canonicalize the project");
+  let own_target = install_built_tree(
+    &sandbox,
+    "build-a",
+    &own,
+    &owner_record("host-a", &own_root),
+    now - 30 * 3600,
+  );
+  let recent = install_caller_tree(&sandbox, "build-a", "tree-recent", now - 60);
+  let locked = install_caller_tree(&sandbox, "build-a", "tree-locked", now - 30 * 3600);
+  let _lock = hold_tree_activity_lock(&probe_base(&sandbox, "build-a").join("trees/tree-locked"));
+  set_shown_free(&sandbox, "build-a", 45 * GIB_KIB, 3);
+  let run = run_runner(&env, &project, &["cargo", "build"]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(own_target.exists(), "the run's own build directory was removed: {}", run.describe());
+  assert!(
+    recent.exists(),
+    "a build directory used in the last 10 minutes was removed: {}",
+    run.describe()
+  );
+  assert!(
+    locked.exists(),
+    "a build directory with a held activity lock was removed: {}",
+    run.describe()
+  );
+  assert!(
+    run.stderr.contains(
+      "skipped build host build-a: free 45 GiB < floor 100 GiB, no build directory left to remove (1 in use, 1 used in the last 10 minutes)"
+    ),
+    "{}",
+    run.describe()
+  );
+  assert!(
+    run.stderr.contains("using build host build-b (free 1024 GiB, floor 100 GiB)"),
+    "{}",
+    run.describe()
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_build_directory_in_use_by_a_process_of_each_kind_stays() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let env = build_env(&sandbox, TWO_HOSTS);
+  let now = now_epoch();
+  let base = probe_base(&sandbox, "build-a");
+  let mut targets = Vec::new();
+  let mut users = Vec::new();
+  for kind in ["cwd", "exe", "fd", "cmdline"] {
+    let name = format!("tree-{kind}");
+    let target = install_caller_tree(&sandbox, "build-a", &name, now - 30 * 3600);
+    users.push(spawn_build_user(kind, &target, &base.join("trees").join(&name)));
+    targets.push(target);
+  }
+  set_shown_free(&sandbox, "build-a", 45 * GIB_KIB, 4);
+  let run = run_runner(&env, &project, &["cargo", "build"]);
+  for user in &mut users {
+    user.kill().expect("stop a build user");
+    user.wait().expect("reap a build user");
+  }
+  assert_eq!(run.code, 0, "{}", run.describe());
+  for target in &targets {
+    assert!(target.exists(), "a build directory in use was removed: {}", run.describe());
+  }
+  assert!(
+    run.stderr.contains(
+      "build-a: free 45 GiB < floor 100 GiB, no build directory left to remove (4 in use)"
+    ),
+    "{}",
+    run.describe()
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn the_dry_run_lists_the_build_directories_a_removal_would_delete_and_removes_none() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let env = build_env(&sandbox, TWO_HOSTS);
+  let now = now_epoch();
+  let removable = install_caller_tree(&sandbox, "build-a", "tree-a", now - 30 * 3600);
+  let recent = install_caller_tree(&sandbox, "build-a", "tree-b", now - 60);
+  let locked = install_caller_tree(&sandbox, "build-a", "tree-c", now - 30 * 3600);
+  let _lock = hold_tree_activity_lock(&probe_base(&sandbox, "build-a").join("trees/tree-c"));
+  set_shown_free(&sandbox, "build-a", 45 * GIB_KIB, 3);
+  let run = run_runner(&env, &project, &["--dry-run"]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stdout.contains("would-delete tree-a/rust/target"), "{}", run.describe());
+  assert!(!run.stdout.contains("would-delete tree-c"), "{}", run.describe());
+  assert!(run.stdout.contains("make-room: short "), "{}", run.describe());
+  assert!(run.stdout.contains("removed=1 in_use=1 recent=1"), "{}", run.describe());
+  assert!(
+    removable.exists() && recent.exists() && locked.exists(),
+    "a dry run removed: {}",
+    run.describe()
+  );
+  assert!(build_log(&sandbox, "build-a").is_empty(), "a dry run wrote the build directory log");
+}
+
+#[test]
+#[ignore = "integration"]
+fn the_second_listed_host_keeps_its_build_directories_when_it_is_short() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let env = build_env(&sandbox, TWO_HOSTS);
+  let now = now_epoch();
+  let kept = install_caller_tree(&sandbox, "build-b", "tree-b", now - 30 * 3600);
+  set_shown_free(&sandbox, "build-a", 45 * GIB_KIB, 0);
+  set_shown_free(&sandbox, "build-b", 45 * GIB_KIB, 1);
+  let run = run_runner(&env, &project, &["cargo", "build"]);
+  assert_eq!(run.code, 87, "{}", run.describe());
+  assert!(kept.exists(), "the second listed host removed a build directory: {}", run.describe());
+  assert!(
+    run.stderr.contains(
+      "skipped build host build-b: free 45 GiB < floor 100 GiB, build directories are not removed on this host"
+    ),
+    "{}",
+    run.describe()
+  );
+  assert!(
+    !build_log(&sandbox, "build-b").contains("\tdelete\t"),
+    "the second listed host logged a removal"
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_tree_on_the_second_host_moves_to_the_first_when_the_second_cannot_make_room() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let env = build_env(&sandbox, TWO_HOSTS);
+  let now = now_epoch();
+  let own = tree_name(&project);
+  let own_root = fs::canonicalize(&project).expect("canonicalize the project");
+  let own_target =
+    install_built_tree(&sandbox, "build-b", &own, &owner_record("host-a", &own_root), now - 3600);
+  let first = install_caller_tree(&sandbox, "build-a", "tree-a", now - 30 * 3600);
+  let second = install_caller_tree(&sandbox, "build-a", "tree-b", now - 30 * 3600);
+  set_shown_free(&sandbox, "build-b", 45 * GIB_KIB, 1);
+  set_shown_free(&sandbox, "build-a", 45 * GIB_KIB, 2);
+  let run = run_runner(&env, &project, &["cargo", "build"]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(
+    run.stderr.contains(
+      "skipped build host build-b: free 45 GiB < floor 100 GiB, build directories are not removed on this host"
+    ),
+    "{}",
+    run.describe()
+  );
+  assert!(
+    run.stderr.contains("using build host build-a (free 125 GiB, floor 100 GiB)"),
+    "{}",
+    run.describe()
+  );
+  assert!(
+    own_target.exists(),
+    "the tree on the second host lost its build directory: {}",
+    run.describe()
+  );
+  assert!(
+    !first.exists() && !second.exists(),
+    "the first host kept a removable build directory: {}",
+    run.describe()
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_tree_that_cannot_make_room_on_its_host_moves_to_the_next_host_and_keeps_its_build_directory() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let env = build_env(&sandbox, TWO_HOSTS);
+  let now = now_epoch();
+  let own = tree_name(&project);
+  let own_root = fs::canonicalize(&project).expect("canonicalize the project");
+  let own_target =
+    install_built_tree(&sandbox, "build-a", &own, &owner_record("host-a", &own_root), now - 3600);
+  set_shown_free(&sandbox, "build-a", 45 * GIB_KIB, 1);
+  let run = run_runner(&env, &project, &["cargo", "build"]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stderr.contains("using build host build-b"), "{}", run.describe());
+  assert!(
+    own_target.exists(),
+    "the tree on the first host lost its build directory: {}",
+    run.describe()
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_login_on_the_first_host_with_the_second_short_gives_86_and_the_link_page() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let mut env = build_env(&sandbox, TWO_HOSTS);
+  env.insert("FAKE_LINK".to_string(), "1".to_string());
+  env.insert("FAKE_LINK_HOST".to_string(), "build-a".to_string());
+  env.insert("FAKE_LINK_HOLD".to_string(), "120".to_string());
+  env.insert("REMOTE_RUN_CONNECT_TIMEOUT".to_string(), "30".to_string());
+  set_free_kib(&sandbox, "build-b", LOW_KIB);
+  let run = run_runner(&env, &project, &["cargo", "build"]);
+  assert_eq!(run.code, 86, "{}", run.describe());
+  assert!(
+    run.stderr.contains("build-a: its Tailscale SSH approval is required"),
+    "{}",
+    run.describe()
+  );
+  assert!(
+    run.stderr.contains(
+      "skipped build host build-b: free 45 GiB < floor 100 GiB, build directories are not removed on this host"
+    ),
+    "{}",
+    run.describe()
+  );
+  stop_text_is_printed(&run);
+  host_auth_page_is_printed(&run);
+  assert!(!exec_other_than_room(&ssh_log(&sandbox)), "a command ran with no room");
+}
+
+/// Makes `host` answer its connectivity check with a Tailscale login link, which holds until the runner stops.
+fn login_on(env: &mut Env, host: &str) {
+  env.insert("FAKE_LINK".to_string(), "1".to_string());
+  env.insert("FAKE_LINK_HOST".to_string(), host.to_string());
+  env.insert("FAKE_LINK_HOLD".to_string(), "120".to_string());
+  env.insert("REMOTE_RUN_CONNECT_TIMEOUT".to_string(), "30".to_string());
+}
+
+/// Makes `host` fail its connectivity check with status 7, so the host cannot take the run.
+fn unreachable_on(env: &mut Env, host: &str) {
+  env.insert("FAKE_CHECK_FAIL".to_string(), "1".to_string());
+  env.insert("FAKE_CHECK_FAIL_HOST".to_string(), host.to_string());
+}
+
+/// Makes `host` short of the floor by one build directory that the cleaner can remove: a tree of the caller host
+/// `host-a`, last used 30 hours ago. The host shows 45 GiB free with that directory counted as used, so removing it
+/// leaves 85 GiB, still below the 100 GiB floor. Returns the build directory.
+fn short_host_with_one_removable_build(sandbox: &Sandbox, host: &str) -> PathBuf {
+  let build = install_caller_tree(sandbox, host, "tree-old", now_epoch() - 30 * 3600);
+  set_shown_free(sandbox, host, 45 * GIB_KIB, 1);
+  build
+}
+
+/// Puts the run's own tree on `host`, with a build directory last used an hour ago, so the run tries `host` first.
+/// Returns the build directory.
+fn own_tree_on(sandbox: &Sandbox, host: &str, project: &Path) -> PathBuf {
+  let root = fs::canonicalize(project).expect("canonicalize the project");
+  install_built_tree(
+    sandbox,
+    host,
+    &tree_name(project),
+    &owner_record("host-a", &root),
+    now_epoch() - 3600,
+  )
+}
+
+/// Plan 4.2, from an empty run on host3: host3 is cleaned and still short, then host0 is a Tailscale login.
+fn host3_short_after_cleaning_and_host0_login_gives_86() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let mut env = build_env(&sandbox, TWO_HOSTS);
+  login_on(&mut env, "build-b");
+  let removable = short_host_with_one_removable_build(&sandbox, "build-a");
+  let run = run_runner(&env, &project, &["cargo", "build"]);
+  assert_eq!(run.code, 86, "{}", run.describe());
+  assert!(
+    run.stderr.contains(
+      "skipped build host build-a: free 85 GiB < floor 100 GiB, no build directory left to remove"
+    ),
+    "{}",
+    run.describe()
+  );
+  assert!(
+    run.stderr.contains("build-b: its Tailscale SSH approval is required"),
+    "{}",
+    run.describe()
+  );
+  stop_text_is_printed(&run);
+  host_auth_page_is_printed(&run);
+  assert!(!removable.exists(), "host3 was not cleaned before the stop: {}", run.describe());
+  assert!(!exec_other_than_room(&ssh_log(&sandbox)), "a command ran with no room");
+}
+
+/// Plan 4.2, from an empty run on host3: host3 is cleaned and still short, then host0 fails its check.
+fn host3_short_after_cleaning_and_host0_unreachable_gives_87() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let mut env = build_env(&sandbox, TWO_HOSTS);
+  unreachable_on(&mut env, "build-b");
+  let removable = short_host_with_one_removable_build(&sandbox, "build-a");
+  let run = run_runner(&env, &project, &["cargo", "build"]);
+  assert_eq!(run.code, 87, "{}", run.describe());
+  assert!(
+    run.stderr.contains("build-b: its connectivity check failed (exit 7)"),
+    "{}",
+    run.describe()
+  );
+  stop_text_is_printed(&run);
+  host_auth_page_is_not_printed(&run);
+  assert!(!removable.exists(), "host3 was not cleaned before the stop: {}", run.describe());
+  assert!(!exec_other_than_room(&ssh_log(&sandbox)), "a command ran with no room");
+}
+
+/// Plan 4.2, from an empty run on host3: host3 is cleaned and still short, and host0 is short too.
+fn host3_short_after_cleaning_and_host0_short_gives_87() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let env = build_env(&sandbox, TWO_HOSTS);
+  set_shown_free(&sandbox, "build-b", 45 * GIB_KIB, 0);
+  let removable = short_host_with_one_removable_build(&sandbox, "build-a");
+  let run = run_runner(&env, &project, &["cargo", "build"]);
+  assert_eq!(run.code, 87, "{}", run.describe());
+  assert!(
+    run.stderr.contains(
+      "skipped build host build-a: free 85 GiB < floor 100 GiB, no build directory left to remove"
+    ),
+    "{}",
+    run.describe()
+  );
+  assert!(
+    run.stderr.contains(
+      "skipped build host build-b: free 45 GiB < floor 100 GiB, build directories are not removed on this host"
+    ),
+    "{}",
+    run.describe()
+  );
+  stop_text_is_printed(&run);
+  host_auth_page_is_not_printed(&run);
+  assert!(!removable.exists(), "host3 was not cleaned before the stop: {}", run.describe());
+  assert!(!exec_other_than_room(&ssh_log(&sandbox)), "a command ran with no room");
+}
+
+/// Plan 4.2, from host0 (its tree was used last there) with room: host0 takes the run and removes nothing, and host3
+/// is not asked for room.
+fn host0_with_room_builds_on_host0_and_removes_nothing() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let env = build_env(&sandbox, TWO_HOSTS);
+  let own = own_tree_on(&sandbox, "build-b", &project);
+  let old = install_caller_tree(&sandbox, "build-b", "tree-old", now_epoch() - 30 * 3600);
+  set_shown_free(&sandbox, "build-b", ROOMY_KIB, 2);
+  let run = run_runner(&env, &project, &["cargo", "build"]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(
+    run.stderr.contains("using build host build-b (free 1024 GiB, floor 100 GiB)"),
+    "{}",
+    run.describe()
+  );
+  assert!(own.exists() && old.exists(), "host0 removed a build directory: {}", run.describe());
+  assert!(!build_log(&sandbox, "build-b").contains("\tdelete\t"), "host0 logged a removal");
+  let log = ssh_log(&sandbox);
+  assert!(
+    !log.lines().any(|line| line.contains("build-a") && line.contains("--make-room")),
+    "host3 was asked for room after host0 had enough: {log}"
+  );
+}
+
+/// Plan 4.2, from host0 (its tree was used last there) and short: host0 keeps its build directories, then host3 is a
+/// Tailscale login.
+fn host0_short_and_host3_login_gives_86() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let mut env = build_env(&sandbox, TWO_HOSTS);
+  login_on(&mut env, "build-a");
+  let own = own_tree_on(&sandbox, "build-b", &project);
+  set_shown_free(&sandbox, "build-b", 45 * GIB_KIB, 1);
+  let run = run_runner(&env, &project, &["cargo", "build"]);
+  assert_eq!(run.code, 86, "{}", run.describe());
+  assert!(
+    run.stderr.contains(
+      "skipped build host build-b: free 45 GiB < floor 100 GiB, build directories are not removed on this host"
+    ),
+    "{}",
+    run.describe()
+  );
+  assert!(
+    run.stderr.contains("build-a: its Tailscale SSH approval is required"),
+    "{}",
+    run.describe()
+  );
+  stop_text_is_printed(&run);
+  host_auth_page_is_printed(&run);
+  assert!(own.exists(), "host0 removed its build directory when short: {}", run.describe());
+  assert!(!exec_other_than_room(&ssh_log(&sandbox)), "a command ran with no room");
+}
+
+/// Plan 4.2, from host0 (its tree was used last there) and short: host0 keeps its build directories, then host3 fails
+/// its check.
+fn host0_short_and_host3_unreachable_gives_87() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let mut env = build_env(&sandbox, TWO_HOSTS);
+  unreachable_on(&mut env, "build-a");
+  let own = own_tree_on(&sandbox, "build-b", &project);
+  set_shown_free(&sandbox, "build-b", 45 * GIB_KIB, 1);
+  let run = run_runner(&env, &project, &["cargo", "build"]);
+  assert_eq!(run.code, 87, "{}", run.describe());
+  assert!(
+    run.stderr.contains("build-a: its connectivity check failed (exit 7)"),
+    "{}",
+    run.describe()
+  );
+  assert!(
+    run.stderr.contains(
+      "skipped build host build-b: free 45 GiB < floor 100 GiB, build directories are not removed on this host"
+    ),
+    "{}",
+    run.describe()
+  );
+  stop_text_is_printed(&run);
+  host_auth_page_is_not_printed(&run);
+  assert!(own.exists(), "host0 removed its build directory when short: {}", run.describe());
+  assert!(!exec_other_than_room(&ssh_log(&sandbox)), "a command ran with no room");
+}
+
+/// Plan 4.2, from host0 (its tree was used last there) and short: host0 keeps its build directories, and host3 is
+/// cleaned and still short.
+fn host0_short_and_host3_short_after_cleaning_gives_87() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let env = build_env(&sandbox, TWO_HOSTS);
+  let own = own_tree_on(&sandbox, "build-b", &project);
+  set_shown_free(&sandbox, "build-b", 45 * GIB_KIB, 1);
+  let removable = short_host_with_one_removable_build(&sandbox, "build-a");
+  let run = run_runner(&env, &project, &["cargo", "build"]);
+  assert_eq!(run.code, 87, "{}", run.describe());
+  assert!(
+    run.stderr.contains(
+      "skipped build host build-a: free 85 GiB < floor 100 GiB, no build directory left to remove"
+    ),
+    "{}",
+    run.describe()
+  );
+  assert!(
+    run.stderr.contains(
+      "skipped build host build-b: free 45 GiB < floor 100 GiB, build directories are not removed on this host"
+    ),
+    "{}",
+    run.describe()
+  );
+  stop_text_is_printed(&run);
+  host_auth_page_is_not_printed(&run);
+  assert!(!removable.exists(), "host3 was not cleaned before the stop: {}", run.describe());
+  assert!(own.exists(), "host0 removed its build directory when short: {}", run.describe());
+  assert!(!exec_other_than_room(&ssh_log(&sandbox)), "a command ran with no room");
+}
+
+/// Plan 4.2, with ENABLE_BUILD_HOST_FAILOVER=0 and host3 with room: the run stays on host3 and host0 is never called.
+fn pinned_host3_with_room_builds_on_host3_alone() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let mut env = build_env(&sandbox, TWO_HOSTS);
+  env.insert("ENABLE_BUILD_HOST_FAILOVER".to_string(), "0".to_string());
+  let run = run_runner(&env, &project, &["cargo", "build"]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(
+    run.stderr.contains("using build host build-a (free 1024 GiB, floor 100 GiB)"),
+    "{}",
+    run.describe()
+  );
+  assert!(!ssh_log(&sandbox).contains("build-b"), "the pinned run reached host0");
+}
+
+/// Plan 4.2, with ENABLE_BUILD_HOST_FAILOVER=0 and host3 still short after cleaning: the run stops with 87 and host0 is
+/// never called.
+fn pinned_host3_short_after_cleaning_gives_87_and_never_reaches_host0() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let mut env = build_env(&sandbox, TWO_HOSTS);
+  env.insert("ENABLE_BUILD_HOST_FAILOVER".to_string(), "0".to_string());
+  let removable = short_host_with_one_removable_build(&sandbox, "build-a");
+  let run = run_runner(&env, &project, &["cargo", "build"]);
+  assert_eq!(run.code, 87, "{}", run.describe());
+  assert!(
+    run.stderr.contains(
+      "skipped build host build-a: free 85 GiB < floor 100 GiB, no build directory left to remove"
+    ),
+    "{}",
+    run.describe()
+  );
+  stop_text_is_printed(&run);
+  host_auth_page_is_not_printed(&run);
+  assert!(!removable.exists(), "host3 was not cleaned before the stop: {}", run.describe());
+  assert!(!ssh_log(&sandbox).contains("build-b"), "the pinned run reached host0");
+  assert!(!exec_other_than_room(&ssh_log(&sandbox)), "a command ran with no room");
+}
+
+/// Plan 4.2, with ENABLE_BUILD_HOST_FAILOVER=0 and host3 a Tailscale login: the run stops with 86 and host0 is never
+/// called.
+fn pinned_host3_login_gives_86_and_never_reaches_host0() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let mut env = build_env(&sandbox, TWO_HOSTS);
+  env.insert("ENABLE_BUILD_HOST_FAILOVER".to_string(), "0".to_string());
+  login_on(&mut env, "build-a");
+  let run = run_runner(&env, &project, &["cargo", "build"]);
+  assert_eq!(run.code, 86, "{}", run.describe());
+  assert!(
+    run.stderr.contains("build-a: its Tailscale SSH approval is required"),
+    "{}",
+    run.describe()
+  );
+  stop_text_is_printed(&run);
+  host_auth_page_is_printed(&run);
+  assert!(!ssh_log(&sandbox).contains("build-b"), "the pinned run reached host0");
+  assert!(!exec_other_than_room(&ssh_log(&sandbox)), "a command ran with no room");
+}
+
+/// Plan 4.2, with ENABLE_BUILD_HOST_FAILOVER=0 and host3 failing its check: the run stops with 87 and host0 is never
+/// called.
+fn pinned_host3_unreachable_gives_87_and_never_reaches_host0() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let mut env = build_env(&sandbox, TWO_HOSTS);
+  env.insert("ENABLE_BUILD_HOST_FAILOVER".to_string(), "0".to_string());
+  unreachable_on(&mut env, "build-a");
+  let run = run_runner(&env, &project, &["cargo", "build"]);
+  assert_eq!(run.code, 87, "{}", run.describe());
+  assert!(
+    run.stderr.contains("build-a: its connectivity check failed (exit 7)"),
+    "{}",
+    run.describe()
+  );
+  stop_text_is_printed(&run);
+  host_auth_page_is_not_printed(&run);
+  assert!(!ssh_log(&sandbox).contains("build-b"), "the pinned run reached host0");
+  assert!(!exec_other_than_room(&ssh_log(&sandbox)), "a command ran with no room");
+}
+
+/// The plan's outcome table (4.2) for the rows that no other test covers, from both start hosts, and its row for
+/// ENABLE_BUILD_HOST_FAILOVER=0. Each row runs in its own sandbox, so no row's state reaches the next. The fixture's
+/// `build-a` plays host3 (the first listed host, the one that cleans) and `build-b` plays host0 in these rows.
+#[test]
+#[ignore = "integration"]
+fn the_outcome_table_rows_without_a_test_give_their_stated_result() {
+  host3_short_after_cleaning_and_host0_login_gives_86();
+  host3_short_after_cleaning_and_host0_unreachable_gives_87();
+  host3_short_after_cleaning_and_host0_short_gives_87();
+  host0_with_room_builds_on_host0_and_removes_nothing();
+  host0_short_and_host3_login_gives_86();
+  host0_short_and_host3_unreachable_gives_87();
+  host0_short_and_host3_short_after_cleaning_gives_87();
+  pinned_host3_with_room_builds_on_host3_alone();
+  pinned_host3_short_after_cleaning_gives_87_and_never_reaches_host0();
+  pinned_host3_login_gives_86_and_never_reaches_host0();
+  pinned_host3_unreachable_gives_87_and_never_reaches_host0();
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_zero_floor_removes_nothing_and_asks_no_build_host_for_room() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let off = "server:\n  public_url: https://charlie.example.test:18498\nremote_run:\n  hosts: [build-a, build-b]\n  min_free_gib: 0\n";
+  let env = build_env(&sandbox, off);
+  let now = now_epoch();
+  let build = install_caller_tree(&sandbox, "build-a", "tree-a", now - 30 * 3600);
+  set_shown_free(&sandbox, "build-a", 45 * GIB_KIB, 1);
+  let run = run_runner(&env, &project, &["cargo", "build"]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stderr.contains("using build host build-a"), "{}", run.describe());
+  assert!(build.exists(), "a zero floor removed a build directory: {}", run.describe());
+  let log = ssh_log(&sandbox);
+  assert!(!log.contains("--make-room"), "a zero floor asked for room: {log}");
+  assert!(!log.contains("remote-run-probe"), "a zero floor probed the hosts: {log}");
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_claim_on_a_held_activity_lock_exits_2_at_once() {
   let sandbox = Sandbox::new();
   sandbox.stub("ssh", FAKE_SSH);
   sandbox.stub("rsync", FAKE_RSYNC);
   install_cli(&sandbox);
   let project = project(&sandbox);
-  let env = run_env(&sandbox, TWO_HOSTS);
-  set_free_kib(&sandbox, "build-a", LOW_KIB);
-  set_free_kib(&sandbox, "build-b", LOW_KIB);
-  let run = run_runner(&env, &project, &["echo", "remote"]);
-  assert_eq!(run.code, 0, "{}", run.describe());
-  assert!(run.stderr.contains("using build host build-a"), "{}", run.describe());
-  assert!(!run.stderr.contains("skipped build host build-a"), "{}", run.describe());
-  let log = ssh_log(&sandbox);
+  let base = install_fake_build_home(&sandbox);
+  let name = tree_name(&project);
+  let _lock = hold_tree_activity_lock(&base.join("trees").join(&name));
+  let run = run_with_fake_build_home(&sandbox, &project);
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stderr.contains("its activity lock is held"), "{}", run.describe());
+  assert!(!base.join("tree-owners").join(&name).exists(), "a refused claim wrote its owner record");
+}
+
+/// While a command holds its tree's activity lock, a cleaning pass goes on: it skips the held tree as in use and removes
+/// another tree's build directory. A claim for a different tree goes on too.
+#[test]
+#[ignore = "integration"]
+fn a_held_tree_does_not_stall_another_trees_cleaning_or_claim() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli(&sandbox);
+  let other = sandbox.dir("other-project");
+  fs::write(other.join("file.txt"), "content\n").expect("write the other project file");
+  let home = sandbox.root().join("build-home");
+  let base = install_fake_build_home(&sandbox);
+  let now = now_epoch();
+  let held = install_room_tree(&base, "tree-held", &sandbox.dir("local-held"), now - 30 * 3600);
+  let cleaned =
+    install_room_tree(&base, "tree-other", &sandbox.dir("local-other"), now - 30 * 3600);
+  let _lock = hold_tree_activity_lock(&base.join("trees").join("tree-held"));
+  let hook = sandbox.root().join("no-hook.sh");
+  fs::write(&hook, "").expect("write the empty hook");
+  let env = room_env(&sandbox, &home, 45, 2, &hook);
+  let mut cleaner = spawn_make_room(&env);
+  let deadline = Instant::now() + Duration::from_secs(30);
+  while cleaner.try_wait().expect("poll the make-room call").is_none() {
+    assert!(
+      Instant::now() < deadline,
+      "the make-room call waited for another tree's activity lock"
+    );
+    thread::sleep(Duration::from_millis(50));
+  }
+  let run = cleaner.wait_with_output().expect("collect the make-room output");
+  let stdout = String::from_utf8_lossy(&run.stdout);
   assert!(
-    !log.lines().any(|line| line.contains("build-b") && line.contains(" exec ")),
-    "the command ran on build-b: {log}"
+    stdout.contains("removed=1 in_use=1"),
+    "{stdout}\n{}",
+    String::from_utf8_lossy(&run.stderr)
+  );
+  assert!(!cleaned.exists(), "the other tree kept its build directory: {stdout}");
+  assert!(held.exists(), "the held tree lost its build directory: {stdout}");
+
+  let claim = run_with_fake_build_home(&sandbox, &other);
+  assert_eq!(claim.code, 0, "{}", claim.describe());
+}
+
+/// A tree of the caller host `host-a` under the stand-in build home's `base`, with a build directory, an owner record for
+/// `local_root`, and a last use of `last_use`. Returns its build directory.
+fn install_room_tree(base: &Path, name: &str, local_root: &Path, last_use: u64) -> PathBuf {
+  let target = base.join("trees").join(name).join("rust/target");
+  fs::create_dir_all(target.join("debug")).expect("the build directory");
+  fs::write(target.join("debug/artifact"), "artifact\n").expect("the build artifact");
+  fs::write(base.join("tree-owners").join(name), owner_record("host-a", local_root))
+    .expect("the owner record");
+  fs::create_dir_all(base.join("tree-last-use")).expect("the last-use directory");
+  fs::write(base.join("tree-last-use").join(name), format!("{last_use}\n"))
+    .expect("the last-use record");
+  target
+}
+
+/// The environment of a direct make-room call against the stand-in home `home`. The fake df reports `free_gib` GiB plus
+/// the `builds` build directories that the home holds, and runs the hook script `hook` at its second call.
+fn room_env(sandbox: &Sandbox, home: &Path, free_gib: u64, builds: u64, hook: &Path) -> Env {
+  sandbox.stub("df", FAKE_DF);
+  let mut env = sandbox.env();
+  env.insert("HOME".to_string(), home.display().to_string());
+  env.insert("REMOTE_RUN_REMOTE_BASE".to_string(), "scripts/remote-run".to_string());
+  env.insert("FAKE_DF_KIB".to_string(), (free_gib * GIB_KIB + builds * TARGET_KIB).to_string());
+  env.insert("FAKE_TARGET_KIB".to_string(), TARGET_KIB.to_string());
+  env.insert("FAKE_DF_HOOK".to_string(), hook.display().to_string());
+  env.insert("FAKE_DF_HOOK_AT".to_string(), "2".to_string());
+  env.insert("FAKE_DF_COUNT".to_string(), sandbox.root().join("df-count").display().to_string());
+  env
+}
+
+/// Starts `remote-exec --make-room` for the caller host-a with a floor of 100 GiB, deleting, and no own tree.
+fn spawn_make_room(env: &Env) -> std::process::Child {
+  let floor = (100 * GIB_KIB).to_string();
+  let mut command = Command::new("perl");
+  command.arg(remote_exec_pl()).args(["--make-room", "host-a", floor.as_str(), "-", "delete"]);
+  command.env_clear();
+  command.envs(env);
+  command.stdout(Stdio::piped()).stderr(Stdio::piped());
+  command.spawn().expect("start the make-room call")
+}
+
+/// Starts `remote-exec --run-tree` for the tree at `tree`, running `argv` in its directory `relative`, with the output
+/// piped.
+fn spawn_driver(env: &Env, tree: &Path, relative: &str, argv: &[&str]) -> std::process::Child {
+  let tree_text = tree.display().to_string();
+  let mut raw = Vec::new();
+  for field in [tree_text.as_str(), relative, ""].into_iter().chain(argv.iter().copied()) {
+    raw.extend_from_slice(field.as_bytes());
+    raw.push(0);
+  }
+  let payload = base64::engine::general_purpose::STANDARD.encode(raw);
+  let mut command = Command::new("perl");
+  command.arg(remote_exec_pl()).arg("--run-tree").arg(tree).arg(payload);
+  command.env_clear();
+  command.envs(env);
+  command.stdout(Stdio::piped()).stderr(Stdio::piped());
+  command.spawn().expect("start the driver")
+}
+
+/// Race 1: a build claims a tree after the cleaner listed the candidates and before it reaches that tree. The claim's
+/// last-use write is what the hook makes, at the second df call, right after the first removal. The cleaner reads each
+/// candidate's last use again under the owner lock, so the claimed tree keeps its build directory, and the cleaner goes
+/// on to the next candidate.
+#[test]
+#[ignore = "integration"]
+fn a_tree_claimed_after_the_cleaner_listed_it_keeps_its_build_directory() {
+  let sandbox = Sandbox::new();
+  let home = sandbox.root().join("build-home");
+  let base = install_fake_build_home(&sandbox);
+  let now = now_epoch();
+  let oldest = install_room_tree(&base, "tree-a", &sandbox.dir("local-a"), now - 30 * 3600);
+  let claimed = install_room_tree(&base, "tree-b", &sandbox.dir("local-b"), now - 20 * 3600);
+  let newest = install_room_tree(&base, "tree-c", &sandbox.dir("local-c"), now - 3600);
+  let claim = sandbox.root().join("claim-hook.sh");
+  fs::write(
+    &claim,
+    format!("printf '%s\\n' '{now}' > '{}'\n", base.join("tree-last-use/tree-b").display()),
+  )
+  .expect("write the claim hook");
+  let env = room_env(&sandbox, &home, 45, 3, &claim);
+  let run = spawn_make_room(&env).wait_with_output().expect("wait for the make-room call");
+  let stdout = String::from_utf8_lossy(&run.stdout);
+  let stderr = String::from_utf8_lossy(&run.stderr);
+  assert_eq!(run.status.code(), Some(0), "stdout: {stdout}\nstderr: {stderr}");
+  assert!(
+    stdout.contains(" removed=2 in_use=0 recent=1"),
+    "the claimed tree was not seen as recent: {stdout}\n{stderr}"
+  );
+  assert!(!oldest.exists() && !newest.exists(), "a tree past the claim stayed: {stdout}\n{stderr}");
+  assert!(claimed.exists(), "the claimed tree lost its build directory: {stdout}\n{stderr}");
+}
+
+/// Race 2: a command arrives while the cleaner deletes its tree's build directory. The hook runs right after the removal,
+/// with the owner lock and the tree's activity lock still held, and holds the cleaner there until the test has started
+/// the command's check. The check waits for the owner lock, so the command passes its check and its claim only after
+/// the removal, and then it runs in the tree, which the claim keeps.
+#[test]
+#[ignore = "integration"]
+fn a_command_that_arrives_during_a_deletion_waits_and_then_succeeds() {
+  let sandbox = Sandbox::new();
+  let home = sandbox.root().join("build-home");
+  let base = install_fake_build_home(&sandbox);
+  let now = now_epoch();
+  let local_root = sandbox.dir("local-a");
+  let deleted = install_room_tree(&base, "tree-a", &local_root, now - 30 * 3600);
+  install_room_tree(&base, "tree-c", &sandbox.dir("local-c"), now - 3600);
+  let deleting = sandbox.root().join("deleting");
+  let arrived = sandbox.root().join("arrived");
+  let hook = sandbox.root().join("driver-hook.sh");
+  fs::write(
+    &hook,
+    format!(
+      "touch '{}'\nfor _ in $(seq 300); do [ -e '{}' ] && exit 0; sleep 0.1; done\n",
+      deleting.display(),
+      arrived.display()
+    ),
+  )
+  .expect("write the driver hook");
+  let env = room_env(&sandbox, &home, 45, 2, &hook);
+  let cleaner = spawn_make_room(&env);
+  let deadline = Instant::now() + Duration::from_secs(10);
+  while !deleting.exists() {
+    assert!(Instant::now() < deadline, "the cleaner never reached the deletion");
+    thread::sleep(Duration::from_millis(50));
+  }
+  assert!(!deleted.exists(), "the build directory is still there during its deletion");
+
+  let tree = base.join("trees/tree-a");
+  let tree_text = tree.display().to_string();
+  let encoded_root =
+    base64::engine::general_purpose::STANDARD.encode(local_root.display().to_string());
+  let mut check = Command::new("perl");
+  check.arg(remote_exec_pl()).args([
+    "--check-tree",
+    "host-a",
+    tree_text.as_str(),
+    encoded_root.as_str(),
+  ]);
+  check.env_clear();
+  check.envs(&env);
+  check.stdout(Stdio::piped()).stderr(Stdio::piped());
+  let mut check = check.spawn().expect("start the check");
+  thread::sleep(Duration::from_secs(1));
+  assert!(
+    check.try_wait().expect("poll the check").is_none(),
+    "the check ran while the cleaner held the owner lock"
+  );
+  fs::write(&arrived, "").expect("release the cleaner");
+
+  let cleaned = cleaner.wait_with_output().expect("wait for the make-room call");
+  assert_eq!(
+    cleaned.status.code(),
+    Some(0),
+    "the make-room call failed: {}",
+    String::from_utf8_lossy(&cleaned.stderr)
+  );
+  let checked = check.wait_with_output().expect("wait for the check");
+  let checked_stderr = String::from_utf8_lossy(&checked.stderr);
+  assert_eq!(checked.status.code(), Some(0), "{checked_stderr}");
+  assert_eq!(String::from_utf8_lossy(&checked.stdout).trim(), "ready", "{checked_stderr}");
+  let mut claim = Command::new("perl");
+  claim.arg(remote_exec_pl()).args([
+    "--claim-tree",
+    "host-a",
+    tree_text.as_str(),
+    encoded_root.as_str(),
+  ]);
+  claim.env_clear();
+  claim.envs(&env);
+  let claimed = harness::run(&mut claim);
+  assert_eq!(claimed.code, 0, "{}", claimed.describe());
+
+  let driven = spawn_driver(&env, &tree, "", &["echo", "remote"])
+    .wait_with_output()
+    .expect("wait for the driver");
+  let driven_stderr = String::from_utf8_lossy(&driven.stderr);
+  assert_eq!(driven.status.code(), Some(0), "{driven_stderr}");
+  assert!(
+    String::from_utf8_lossy(&driven.stdout).contains("remote"),
+    "the command did not run: {driven_stderr}"
+  );
+}
+
+/// A command without cargo in its existing tree starts no cleaning, with the hourly sweep off: its call's sweep makes no
+/// room on the build host, so the tree's build directory stays, even though the host is below the floor.
+#[test]
+#[ignore = "integration"]
+fn a_command_without_cargo_in_its_existing_tree_removes_no_build_directory() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let root = fs::canonicalize(&project).expect("canonicalize the project");
+  let name = tree_name(&project);
+  let target = install_built_tree(
+    &sandbox,
+    "build-a",
+    &name,
+    &owner_record("host-a", &root),
+    now_epoch() - 30 * 3600,
+  );
+  let mut env = build_env(&sandbox, TWO_HOSTS);
+  env.insert("ENABLE_HOURLY_TREE_SWEEP".to_string(), "0".to_string());
+  set_shown_free(&sandbox, "build-a", 45 * GIB_KIB, 1);
+  set_shown_free(&sandbox, "build-b", 45 * GIB_KIB, 0);
+
+  let run = run_runner(&env, &project, &["echo", "remote"]);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(
+    run.stderr.contains("its tree was used last; no room check"),
+    "the command did not go to its tree's host: {}",
+    run.describe()
+  );
+  assert!(target.exists(), "a command without cargo removed a build directory: {}", run.describe());
+  assert!(!ssh_log(&sandbox).contains("--make-room"), "a command without cargo asked for room");
+  assert!(build_log(&sandbox, "build-a").is_empty(), "the build directory log has a row");
+}
+
+/// The cleaner removes only the trees that a current owner record names for the caller host. A tree of another caller
+/// host, a tree without an owner record and a tree with a legacy path-only record each keep their build directory,
+/// though each was last used 30 hours ago. The one tree that the rule admits is removed and the host stays short, so the
+/// cleaner reaches each kept tree and still passes it over.
+#[test]
+#[ignore = "integration"]
+fn the_cleaner_keeps_a_tree_of_another_host_a_recordless_tree_and_a_legacy_tree() {
+  let sandbox = Sandbox::new();
+  let home = sandbox.root().join("build-home");
+  let base = install_fake_build_home(&sandbox);
+  let now = now_epoch();
+  let removable =
+    install_room_tree(&base, "tree-removable", &sandbox.dir("local-removable"), now - 30 * 3600);
+  let other_root = sandbox.dir("local-other-host");
+  let other_host = install_room_tree(&base, "tree-other-host", &other_root, now - 30 * 3600);
+  fs::write(base.join("tree-owners/tree-other-host"), owner_record("host-b", &other_root))
+    .expect("the other host's owner record");
+  let recordless =
+    install_room_tree(&base, "tree-recordless", &sandbox.dir("local-recordless"), now - 30 * 3600);
+  fs::remove_file(base.join("tree-owners/tree-recordless")).expect("remove the owner record");
+  let legacy_root = sandbox.dir("local-legacy");
+  let legacy = install_room_tree(&base, "tree-legacy", &legacy_root, now - 30 * 3600);
+  fs::write(base.join("tree-owners/tree-legacy"), format!("{}\n", legacy_root.display()))
+    .expect("the legacy owner record");
+  let hook = sandbox.root().join("no-hook.sh");
+  fs::write(&hook, "").expect("write the empty hook");
+  // Four build directories hold 160 GiB, so 45 GiB free shows with all four counted as used. Removing the one
+  // removable tree leaves 85 GiB, still short of the 100 GiB floor.
+  let env = room_env(&sandbox, &home, 45, 4, &hook);
+  let run = spawn_make_room(&env).wait_with_output().expect("wait for the make-room call");
+  let stdout = String::from_utf8_lossy(&run.stdout);
+  let stderr = String::from_utf8_lossy(&run.stderr);
+  assert_eq!(run.status.code(), Some(0), "stdout: {stdout}\nstderr: {stderr}");
+  assert!(
+    stdout.contains("make-room: short free_kib=89128960 removed=1 in_use=0 recent=0"),
+    "{stdout}\n{stderr}"
+  );
+  assert!(!removable.exists(), "the removable tree kept its build directory: {stdout}");
+  assert!(
+    other_host.exists(),
+    "the tree of another caller host lost its build directory: {stdout}\n{stderr}"
+  );
+  assert!(
+    recordless.exists(),
+    "the tree without an owner record lost its build directory: {stdout}\n{stderr}"
+  );
+  assert!(
+    legacy.exists(),
+    "the tree with a legacy owner record lost its build directory: {stdout}\n{stderr}"
+  );
+}
+
+/// The build host calls that a sweep of `trees` gone-root trees makes, other than the one call per removed tree. Each
+/// gone-root tree is removed, so the count shows how the reads of the sweep scale with the trees.
+fn sweep_read_calls(trees: usize) -> usize {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli(&sandbox);
+  let project = project(&sandbox);
+  let base = install_fake_build_home(&sandbox);
+  for index in 0..trees {
+    let name = format!("gone-tree-{index}");
+    let stale = base.join("trees").join(&name);
+    fs::create_dir_all(&stale).expect("the stale tree");
+    fs::write(stale.join("leftover.txt"), "stale\n").expect("the stale tree file");
+    make_git_repo(&stale);
+    let gone_owner = sandbox.root().join(format!("gone-owner-{index}/src"));
+    fs::write(base.join("tree-owners").join(&name), owner_record("host-a", &gone_owner))
+      .expect("the stale owner record");
+  }
+  let run = run_with_fake_build_home(&sandbox, &project);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  for index in 0..trees {
+    assert!(
+      run.stderr.contains(&format!(
+        "sweep: removed build host tree gone-tree-{index} because its recorded local directory is gone"
+      )),
+      "{}",
+      run.describe()
+    );
+  }
+  ssh_log(&sandbox).lines().filter(|line| !line.contains("--sweep-tree")).count()
+}
+
+#[test]
+#[ignore = "integration"]
+fn the_sweep_reads_do_not_grow_with_the_number_of_trees() {
+  let two = sweep_read_calls(2);
+  let six = sweep_read_calls(6);
+  assert_eq!(
+    two, six,
+    "the sweep's read calls grew with its trees: 2 trees made {two}, 6 trees made {six}"
   );
 }
 
@@ -593,10 +1771,7 @@ fn a_host_that_answers_without_a_listed_tool_stops_the_run_and_tries_no_next_hos
     !log.lines().any(|line| line.contains("build-b") && !line.contains("remote-run-probe")),
     "a host after the first ran a command or its preflight: {log}"
   );
-  assert!(
-    !log.lines().any(|line| line.contains(" exec ")),
-    "a command ran on a host without its toolchain: {log}"
-  );
+  assert!(!exec_other_than_room(&log), "a command ran on a host without its toolchain: {log}");
 }
 
 #[test]
@@ -1085,7 +2260,9 @@ fn sha256_digest(bytes: &[u8]) -> String {
     .to_string()
 }
 
-fn tree_entry_listing_digest(tree: &Path) -> Option<String> {
+/// The digest of the tree's entries as remote-exec.pl rebuilds it: the regular files hashed when `hashed`, and every
+/// entry listed without a hash otherwise.
+fn tree_entry_listing_digest(tree: &Path, hashed: bool) -> Option<String> {
   let status = Command::new("git")
     .current_dir(tree)
     .args(["status", "--porcelain", "-z", "--untracked-files=all", "--no-renames"])
@@ -1107,9 +2284,10 @@ fn tree_entry_listing_digest(tree: &Path) -> Option<String> {
     let file = tree.join(relative);
     let metadata = fs::symlink_metadata(&file);
     let path_b64 = base64::engine::general_purpose::STANDARD.encode(path);
-    if metadata
-      .as_ref()
-      .map_or(true, |metadata| metadata.file_type().is_symlink() || !metadata.is_file())
+    if !hashed
+      || metadata
+        .as_ref()
+        .map_or(true, |metadata| metadata.file_type().is_symlink() || !metadata.is_file())
     {
       entries.push(format!("U - {path_b64}"));
     } else {
@@ -1128,11 +2306,12 @@ fn sweep_tree(
   retention_days: &str,
   dry_run: bool,
 ) -> harness::Run {
-  let listing_digest = if root_state == "gone" {
-    tree_entry_listing_digest(tree).unwrap_or_else(|| "-".to_string())
-  } else {
-    "-".to_string()
-  };
+  let listing_digest = match root_state {
+    "gone" => tree_entry_listing_digest(tree, false),
+    "closed" => tree_entry_listing_digest(tree, true),
+    _ => None,
+  }
+  .unwrap_or_else(|| "-".to_string());
   let mut command = Command::new("perl");
   command
     .arg(remote_exec_pl())
@@ -1485,7 +2664,12 @@ fn a_closed_task_tree_is_removed_at_the_next_sweep_even_when_it_is_young() {
   let run = run_runner(&closed_roots_env(&sandbox, &closed_roots), &project, &["--sweep"]);
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  assert_eq!(run.stdout, "sweep: removed 1 trees, kept 0 trees\n", "{}", run.describe());
+  assert_eq!(
+    run.stdout,
+    "sweep: removed 1 trees, kept 0 trees, removed 0 build directories, free 1024 GiB on build-host\n",
+    "{}",
+    run.describe()
+  );
   assert!(
     run.stderr.contains("sweep: removed build host tree closed-task because its task is closed"),
     "{}",
@@ -1501,6 +2685,48 @@ fn a_closed_task_tree_is_removed_at_the_next_sweep_even_when_it_is_young() {
     !log.contains("--claim-tree") && !log.contains("--run-tree"),
     "--sweep synced or ran a command: {log}"
   );
+}
+
+/// A local root that vanishes between the sweep's two passes: the entry-listing call of the gone tree removes the live
+/// root of another tree. The second pass keeps the root state that the first pass decided and listed, so the run does
+/// not stop with exit 2 for a listing it never read. The live tree, last used three days ago, is removed by its age.
+#[test]
+#[ignore = "integration"]
+fn a_local_root_that_vanishes_during_the_sweep_keeps_the_first_pass_decision() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli_with_closed_roots(&sandbox);
+  let project = project(&sandbox);
+  let base = install_fake_build_home(&sandbox);
+  let gone_tree =
+    install_build_tree(&base, "gone-tree", &sandbox.root().join("gone-worktree"), now_epoch());
+  make_git_repo(&gone_tree);
+  let live_root = sandbox.dir("live-worktree");
+  let live_tree = install_build_tree(&base, "live-tree", &live_root, now_epoch() - 3 * 86400);
+  make_git_repo(&live_tree);
+  let closed_roots = write_closed_roots(&sandbox, &[]);
+  let mut env = closed_roots_env(&sandbox, &closed_roots);
+  env.insert("FAKE_VANISH_ROOT_ON_LISTING".to_string(), live_root.display().to_string());
+  env.insert("REMOTE_RUN_TREE_RETENTION_DAYS".to_string(), "1".to_string());
+
+  let run = run_runner(&env, &project, &["--sweep"]);
+
+  assert!(!live_root.exists(), "the listing call did not remove the live root: {}", run.describe());
+  assert!(
+    !run.stderr.contains("no listing was read"),
+    "the second pass read a root that changed after the first: {}",
+    run.describe()
+  );
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(
+    run.stderr.contains(
+      "sweep: removed build host tree live-tree because it was last used more than 1 days ago"
+    ),
+    "{}",
+    run.describe()
+  );
+  assert!(!live_tree.exists(), "the aged live tree survived: {}", run.describe());
 }
 
 /// `ENABLE_HOURLY_TREE_SWEEP` unset leaves a command's call without a sweep: the closed task's tree waits for the
@@ -2122,6 +3348,26 @@ fn a_legacy_record_whose_root_is_gone_takes_only_the_age_rule() {
   assert_eq!(aged.code, 0, "{}", aged.describe());
   assert!(aged.stdout.starts_with("removed-age:"), "{}", aged.describe());
   assert!(!tree.exists(), "the aged legacy tree survived: {}", aged.describe());
+}
+
+/// A closed task's tree whose local root is absent on the build host is still removed: the build host checks the
+/// caller's listing without looking at the caller's local root, and the untracked file hashed in that listing matches
+/// its local copy.
+#[test]
+#[ignore = "integration"]
+fn a_closed_task_tree_is_removed_when_its_local_root_is_absent_on_the_build_host() {
+  let sandbox = Sandbox::new();
+  let absent_root = sandbox.root().join("closed-worktree-absent-here");
+  let (tree, env) =
+    install_sweep_tree(&sandbox, "closed-absent", &owner_record("host-a", &absent_root));
+  make_git_repo(&tree);
+  fs::write(tree.join("shared.txt"), "same output\n").expect("the untracked file");
+
+  let run = sweep_tree(&env, &tree, "closed", "1", false);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert_eq!(run.stdout.trim(), "removed-gone", "{}", run.describe());
+  assert!(!tree.exists(), "the closed task's tree survived: {}", run.describe());
 }
 
 /// A tree without an owner record has no record to drop, and the age rule selects it like any other.

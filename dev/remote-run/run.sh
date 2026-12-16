@@ -11,10 +11,12 @@
 # only when ENABLE_HOURLY_TREE_SWEEP is 0; by default the hourly handler runs --sweep instead. --dry-run runs the
 # sweep as a report only, and --sweep runs it alone. The command's exit code comes back unchanged once the
 # connectivity check has passed, 255 included; a failed copy-back is printed and does not replace a non-zero code.
-# The build host is the first of remote_run.hosts that answers its check and has at least remote_run.min_free_gib GiB
-# free, or the host that already holds the run's tree; a host that shows a Tailscale login link is skipped at once.
+# The build host is chosen by remote_run_select_host (build-hosts.sh): the listed host where the run's tree was used
+# last, when that host answers, else the first listed host that answers; a host can take the build when its free space
+# reaches remote_run.min_free_gib GiB after its build directories are removed (build-dirs.sh). The first listed host is
+# the only one that removes build directories. A host that shows a Tailscale login link is skipped at once.
 # Exit 2 is this script's own refusal: an argument, configuration or module check, or a sync check. 86 is the exit
-# when no listed host answered and one asked for a Tailscale login, and 87 when none answered otherwise.
+# when no listed host can take the build and one asked for a Tailscale login, and 87 when none can take it otherwise.
 #
 # -h or --help, given alone, prints the usage to stdout and exits 0. Any other first argument that
 # starts with "-" exits 2 with the usage on stderr, except --dry-run and --sweep given alone. Both checks run
@@ -30,20 +32,25 @@ usage: $0 <command> [args...]
        $0 --sweep
        $0 -h | --help
 
-Syncs the current tree to a listed build host that answers and has the free space floor (remote_run.min_free_gib, default
-100), runs <command> there, and copies the results back. A host that already holds the run's tree keeps the run.
-Before each command the run sweeps every listed build host's trees unless ENABLE_HOURLY_TREE_SWEEP is 1, which leaves the
-sweep to the hourly handler. ENABLE_BUILD_HOST_FAILOVER=0 limits the command to the first listed host.
-The sweep removes a tree whose local directory is gone, a tree whose task is closed, and a tree unused for longer than
-the retention age. Immediate removal keeps a tree with an untracked or uncommitted file that exists nowhere else in its
-local directory; a gone directory cannot supply a matching copy. The retention age is 3 days unless
-REMOTE_RUN_TREE_RETENTION_DAYS sets it. A tree in use or locked is kept, and an aged tree with uncommitted changes is
-kept. --dry-run reports the trees the sweep would remove and deletes nothing. --sweep runs the sweep alone and prints
-how many trees it removed and kept.
+Syncs the current tree to a listed build host that can take it, runs <command> there, and copies the results
+back. A host can take the build when its free space reaches remote_run.min_free_gib (default 100) GiB. The first
+listed host removes build directories, least recently used first, to reach that floor; the other hosts only report
+their free space. The host where the run's tree was used last is tried first, then the listed hosts in order.
+Before each command the run sweeps every listed build host's trees unless ENABLE_HOURLY_TREE_SWEEP is 1, which
+leaves the sweep to the hourly handler. ENABLE_BUILD_HOST_FAILOVER=0 limits the command to the first listed host.
+The sweep removes a tree whose local directory is gone, a tree whose task is closed, and a tree unused for longer
+than the retention age. Immediate removal keeps a tree with an untracked or uncommitted file that exists nowhere
+else in its local directory; a gone directory cannot supply a matching copy. The retention age is 3 days unless
+REMOTE_RUN_TREE_RETENTION_DAYS sets it. A tree in use or locked is kept, and an aged tree with uncommitted changes
+is kept. After the sweep, the first listed host removes build directories until it reaches the floor, for --sweep,
+--dry-run, and a command that needs room; a command without cargo removes none.
+--dry-run reports the trees the sweep would remove and the build directories the first listed host would remove, and
+deletes nothing. --sweep runs the sweep alone and prints how many trees it removed and kept.
 
-Exit codes: the command's own code, unchanged once a build host has answered, 255 included, and kept when the copy-back
-of its changes fails; 2 for this script's own refusal: an argument, configuration or module check, or a sync check; 86
-when no listed build host answered and one asked for a Tailscale login link; 87 when none answered otherwise.
+Exit codes: the command's own code, unchanged once a build host has answered, 255 included, and kept when the
+copy-back of its changes fails; 2 for this script's own refusal: an argument, configuration or module check, or a
+sync check; 86 when no listed build host can take the build and one asked for a Tailscale login link; 87 when none
+can take it otherwise.
 EOF
 }
 
@@ -74,6 +81,7 @@ fi
 SCRIPT_DIR=$(cd -- "$(dirname -- "$0")" && pwd -P)
 source "$SCRIPT_DIR/common.sh"
 source "$SCRIPT_DIR/build-hosts.sh"
+source "$SCRIPT_DIR/build-dirs.sh"
 source "$SCRIPT_DIR/closed-trees.sh"
 source "$SCRIPT_DIR/sweep.sh"
 source "$SCRIPT_DIR/module-checks.sh"
@@ -148,22 +156,35 @@ trap 'handle_signal 129' HUP
 
 base=$(remote_run_base_path)
 
-# The sweep covers every listed build host. --dry-run and --sweep always sweep and then exit. A command's call sweeps only
-# when ENABLE_HOURLY_TREE_SWEEP is 0; then a host that does not answer does not stop the command, and a failed sweep does.
-if (( dry_run || sweep_only || hourly_tree_sweep == 0 )); then
-  remote_run_sweep_hosts "$dry_run" "$tree_retention_days" "$sync_root" "$tree_name"
+# The sweep covers every listed build host. --dry-run and --sweep always sweep and then exit. A command's call sweeps
+# only when ENABLE_HOURLY_TREE_SWEEP is 0; then a host that does not answer does not stop the command, and a failed
+# sweep does. A command's call makes room on the hosts only when the command needs room there, so a command without
+# cargo removes no build directories.
+sweep_make_room=1
+if (( dry_run == 0 && sweep_only == 0 )) && ! remote_run_command_needs_room "$@"; then
+  sweep_make_room=0
 fi
+if (( dry_run || sweep_only || hourly_tree_sweep == 0 )); then
+  remote_run_sweep_hosts "$dry_run" "$tree_retention_days" "$sync_root" "$tree_name" "$sweep_make_room"
+fi
+# A dry run whose sweep skipped a host ends with that host's status, as --sweep does; otherwise it lists the build
+# directories that the first listed host would remove.
 if (( dry_run )); then
-  remote_run_exit_after_sweep
+  if (( ${#REMOTE_RUN_SKIPPED[@]} > 0 )); then
+    remote_run_exit_after_sweep
+  fi
+  remote_run_dry_run_listing
+  exit 0
 fi
 if (( sweep_only )); then
-  printf 'sweep: removed %s trees, kept %s trees\n' "$REMOTE_RUN_SWEEP_REMOVED" "$REMOTE_RUN_SWEEP_KEPT"
+  printf 'sweep: removed %s trees, kept %s trees%s\n' "$REMOTE_RUN_SWEEP_REMOVED" "$REMOTE_RUN_SWEEP_KEPT" \
+    "${REMOTE_RUN_SWEEP_ROOM:+, $REMOTE_RUN_SWEEP_ROOM}"
   remote_run_exit_after_sweep
 fi
 
 # The command goes to the build host that remote_run_select_host chooses; its name and free space go to stderr with the
-# run's output.
-remote_run_select_host
+# run's output. The command's words decide whether the run needs room on its host.
+remote_run_select_host "$@"
 remote_run_refresh_remote_exec
 remote_run_toolchain_preflight
 if [[ -n "$python_version" ]]; then

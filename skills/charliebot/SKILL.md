@@ -86,7 +86,7 @@ A spec for a kind of work listed under Requester Words in `charliebot delegate -
 ## Repo-Specific Merge Policy
 
 - Use git worktrees for branch operations by default.
-- For `charlie-bot`, land a verified worktree change by a push to origin. Keep the runtime checkout as the merge-back section above states.
+- For `charlie-bot`, land a verified worktree change through `charliebot land`. Keep the runtime checkout as the merge-back section above states.
 - For other repos, keep the main checkout untouched unless the user explicitly approves otherwise.
 - Before a delegated write, read the repo manifest for test commands and run `git var GIT_AUTHOR_IDENT` for the active identity.
 

@@ -1,6 +1,6 @@
 ---
 name: plan-approval
-description: Enforces explicit user approval at the CharlieBot master-to-user boundary. Use only when the CharlieBot master offers or starts new repository work, produces an understanding page, presenting a plan, receiving plan feedback, or preparing to delegate implementation.
+description: Sets who approves CharlieBot work and how, with the approver the body names. Use only when the CharlieBot master offers or starts new repository work, produces an understanding page, presenting a plan, receiving plan feedback, or preparing to delegate implementation.
 user-invocable: false
 ---
 

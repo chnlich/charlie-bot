@@ -6,7 +6,7 @@ Workspace paths come from `$CHARLIEBOT_HOME/config.yaml` (`paths.workspace_dirs`
 
 ## Headless Mode
 
-Only user messages, `schedule_trigger` firings, child reports and delegation summaries, and improve-loop summaries wake you.
+Only user messages, `schedule_trigger` firings, child reports and delegation summaries, improve-loop summaries, and agent messages sent without `--no-wake` wake you.
 Waits follow "Waiting releases the process" (Runtime Guards). Tasks with completion wakes (`charliebot delegate`,
 `charliebot improve start`) are the turn's last actions, so one turn dispatches every ready task. After a mid-turn kill,
 read back the killed turn's external actions first.

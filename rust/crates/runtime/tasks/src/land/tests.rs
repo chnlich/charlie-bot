@@ -1159,7 +1159,7 @@ fn a_module_cycle_is_one_failure_per_cycle_named_by_package_and_modules() {
 fn an_empty_body_takes_the_message_and_a_header_alone_has_no_detail() {
   assert_eq!(failure_details("", "panicked"), ["panicked"]);
   assert_eq!(failure_details("  \n", "thread 'x' (7) panicked at a/b.rs:1:2"), [""]);
-  assert_eq!(failure_details("expected line 12 at x.rs:3:4", ""), ["expected line at x.rs"]);
+  assert_eq!(failure_details("expected line 12 at x.rs:3:4", ""), ["expected line 12 at x.rs:3:4"]);
 }
 
 #[test]
@@ -1192,6 +1192,28 @@ fn a_red_that_the_newest_main_still_holds_under_the_same_detail_counts() {
   let verdict = classify(&findings, &Reds::default(), true, Some(("newer", &current)));
   assert_eq!(counted(&verdict), [("rust-test".to_string(), Some("breaks".to_string()))]);
   assert!(verdict.ignored.is_empty());
+}
+
+#[test]
+fn a_failure_that_differs_from_the_inherited_one_only_in_its_numbers_is_inherited() {
+  // The recorded pair: the head fails "served 10260", and the commit it replaces fails "served 10263" of the same test.
+  // The pre-queue gate judges a head the same way, against the reds of main's newest concluded commit.
+  let findings = [finding("session-api", Some(failure_of("first_screen_trim", "served 10260 over the budget")))];
+  let parent = reds_of(&[("session-api", Some(vec![failure_of("first_screen_trim", "served 10263 over the budget")]))]);
+  let verdict = classify(&findings, &parent, true, None);
+  assert!(verdict.new.is_empty());
+  assert_eq!(verdict.ignored.len(), 1);
+}
+
+#[test]
+fn a_failure_of_another_test_or_with_other_words_or_that_the_parent_passes_stays_new() {
+  let parent = reds_of(&[("session-api", Some(vec![failure_of("first_screen_trim", "served 10263 over the budget")]))]);
+  let other_test = finding("session-api", Some(failure_of("other_test", "served 10260 over the budget")));
+  let other_words = finding("session-api", Some(failure_of("first_screen_trim", "served 10260 under the budget")));
+  assert_eq!(classify(&[other_test], &parent, true, None).new.len(), 1);
+  assert_eq!(classify(&[other_words], &parent, true, None).new.len(), 1);
+  let passed_by_parent = finding("session-api", Some(failure_of("first_screen_trim", "served 10260 over the budget")));
+  assert_eq!(classify(&[passed_by_parent], &Reds::default(), true, None).new.len(), 1);
 }
 
 #[test]

@@ -4,19 +4,49 @@
 //! writes the binary id in `classname`; a node testcase has no classname and names its test file in `file`. A failure
 //! also carries its detail (`failure_key`), so one testcase can name several failures.
 
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
 use anyhow::Context as _;
 use roxmltree::{Document, Node};
 
-use super::failure_key::failure_details;
+use super::failure_key::{failure_details, key_of};
 
-/// One failure of one test: its binary id, its name and its detail.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// One failure of one test: its binary id, its name and its detail, the message the failure reports. Two failures are
+/// equal when they name the same binary and test and their details have one key (`failure_key::key_of`), so a failure
+/// that differs from another only in its numbers is the same failure.
+#[derive(Clone, Debug)]
 pub(crate) struct TestId {
   pub(crate) binary: String,
   pub(crate) name: String,
   pub(crate) detail: String,
+}
+
+impl TestId {
+  /// What a landing compares: the binary, the name and the key of the detail.
+  fn identity(&self) -> (&str, &str, String) {
+    (&self.binary, &self.name, key_of(&self.detail))
+  }
+}
+
+impl PartialEq for TestId {
+  fn eq(&self, other: &Self) -> bool {
+    self.identity() == other.identity()
+  }
+}
+
+impl Eq for TestId {}
+
+impl PartialOrd for TestId {
+  fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+    Some(self.cmp(other))
+  }
+}
+
+impl Ord for TestId {
+  fn cmp(&self, other: &Self) -> Ordering {
+    self.identity().cmp(&other.identity())
+  }
 }
 
 /// What one job's JUnit reports say about its failures: the failing tests they name, or the time limit of a step that
@@ -62,16 +92,15 @@ pub(crate) fn failing_tests(xml: &str) -> anyhow::Result<Vec<TestId>> {
       .attribute("classname")
       .or_else(|| testcase.attribute("file"))
       .with_context(|| format!("failing testcase {name} names neither a classname nor a file"))?;
+    // A set keeps one failure per key: two messages of one testcase that differ only in their numbers are one failure.
     let mut details = BTreeSet::new();
     for failure in failures {
       let text: String = failure.descendants().filter(Node::is_text).filter_map(|node| node.text()).collect();
-      details.extend(failure_details(&text, failure.attribute("message").unwrap_or_default()));
+      for detail in failure_details(&text, failure.attribute("message").unwrap_or_default()) {
+        details.insert(TestId { binary: binary.to_string(), name: name.to_string(), detail });
+      }
     }
-    failing.extend(details.into_iter().map(|detail| TestId {
-      binary: binary.to_string(),
-      name: name.to_string(),
-      detail,
-    }));
+    failing.extend(details);
   }
   Ok(failing)
 }

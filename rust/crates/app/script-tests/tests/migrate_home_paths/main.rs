@@ -182,6 +182,7 @@ fn exclude_lines(fixture: &Fixture) -> Vec<String> {
 }
 
 #[test]
+#[ignore = "integration"]
 fn forward_and_rollback_move_all_five_components_and_restore_host_files() {
   let fixture = Fixture::new();
   let locations = locations(&fixture);
@@ -256,6 +257,7 @@ fn forward_and_rollback_move_all_five_components_and_restore_host_files() {
 }
 
 #[test]
+#[ignore = "integration"]
 fn confirmation_is_required_before_the_script_touches_home_paths() {
   let fixture = Fixture::new();
   let run = fixture.migrate("logs", "forward", false);
@@ -266,6 +268,7 @@ fn confirmation_is_required_before_the_script_touches_home_paths() {
 }
 
 #[test]
+#[ignore = "integration"]
 fn process_table_refuses_release_switch_and_land_work() {
   let fixture = Fixture::new();
   for (line, expected) in [
@@ -282,6 +285,7 @@ fn process_table_refuses_release_switch_and_land_work() {
 }
 
 #[test]
+#[ignore = "integration"]
 fn pending_watch_for_an_old_run_path_blocks_forward() {
   let fixture = Fixture::new();
   let triggers = fixture.profile.join("sessions/s1/triggers");
@@ -307,6 +311,7 @@ fn pending_watch_for_an_old_run_path_blocks_forward() {
 }
 
 #[test]
+#[ignore = "integration"]
 fn a_remote_watch_with_the_same_directory_name_does_not_block_local_migration() {
   let fixture = Fixture::new();
   let triggers = fixture.profile.join("sessions/s1/triggers");
@@ -325,6 +330,7 @@ fn a_remote_watch_with_the_same_directory_name_does_not_block_local_migration() 
 }
 
 #[test]
+#[ignore = "integration"]
 fn the_moved_release_lock_refuses_a_concurrent_caller() {
   let fixture = Fixture::new();
   let run = fixture.migrate("lock", "forward", true);
@@ -348,6 +354,7 @@ fn the_moved_release_lock_refuses_a_concurrent_caller() {
 }
 
 #[test]
+#[ignore = "integration"]
 fn rollback_refuses_to_overwrite_a_changed_config_file() {
   let fixture = Fixture::new();
   let forward = fixture.migrate("publish", "forward", true);

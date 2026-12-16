@@ -54,7 +54,8 @@ impl SubagentRole {
   }
 }
 
-/// Resolve the exact backend and recorded model on one run.
+/// Resolve an option id to its option, on the model the run recorded. A pool id is not an option; see
+/// [`resolve_run_option`].
 pub fn resolve_backend_option(
   cfg: &CharlieBotConfig,
   backend_id: &str,
@@ -70,6 +71,29 @@ pub fn resolve_backend_option(
   let model = model.filter(|model| !model.is_empty()).ok_or_else(|| value_error("resolved model is required"))?;
   option.model = model.to_string();
   Ok(option)
+}
+
+/// Resolve the option one run launches on from the backend id its record names. An option id resolves as
+/// [`resolve_backend_option`] does. A pool id resolves to the member the pool's selection picks now, read without
+/// moving a rotate position: the record keeps the pool id and no member, so this is the member a new turn of the pool
+/// takes. The member's own model is the model the run runs on, since a pool's members may run different models, so a
+/// member with no default model is refused.
+pub fn resolve_run_option(
+  cfg: &CharlieBotConfig,
+  pool: &BackendPool,
+  backend_id: &str,
+  model: Option<&str>,
+) -> anyhow::Result<BackendOption> {
+  if cfg.backends.pool(backend_id).is_none() {
+    return resolve_backend_option(cfg, backend_id, model);
+  }
+  let selector = pool.selector(cfg);
+  let ctx = SelectionContext::new(UtcDateTime::now());
+  let Some(member) = selector.peek(backend_id, &ctx)?.choice.map(|choice| choice.option) else {
+    return Err(value_error(selector.exhausted_message(backend_id, &ctx)?));
+  };
+  member.required_model("backend").map_err(value_error)?;
+  Ok(member)
 }
 
 /// The `backends.pools` id that `backends.calls` names for `class`, or `None` when the key is unset, names a session or
@@ -332,6 +356,30 @@ mod tests {
 
     let error = resolve_session_default_backend_model(&cfg, &pool_session()).unwrap_err().to_string();
     assert!(error.contains("backends.pools") && error.contains("no longer lists"), "{error}");
+  }
+
+  #[test]
+  fn a_run_backend_that_is_neither_an_option_nor_a_pool_fails_naming_it() {
+    use charliebot_services::RuntimeHooks;
+    use std::sync::Arc;
+
+    let home = tempfile::tempdir().unwrap();
+    let pool = charliebot_agents::backend_pool::build_pool(home.path(), Arc::new(RuntimeHooks::new()), true);
+    let error = resolve_run_option(&pool_config(), &pool, "retired-pool", Some("model-1")).unwrap_err().to_string();
+    assert!(error.contains("'retired-pool'") && error.contains("backends.options"), "{error}");
+  }
+
+  #[test]
+  fn a_pool_member_with_no_default_model_fails_naming_it() {
+    use charliebot_services::RuntimeHooks;
+    use std::sync::Arc;
+
+    let home = tempfile::tempdir().unwrap();
+    let pool = charliebot_agents::backend_pool::build_pool(home.path(), Arc::new(RuntimeHooks::new()), true);
+    let mut cfg = pool_config();
+    cfg.backends.options.iter_mut().for_each(|option| option.model.clear());
+    let error = resolve_run_option(&cfg, &pool, POOL_ID, None).unwrap_err().to_string();
+    assert!(error.contains("'synthetic'") && error.contains("no default model"), "{error}");
   }
 
   #[tokio::test]

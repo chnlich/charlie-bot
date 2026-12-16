@@ -519,6 +519,41 @@ async fn restart_after_launch_reattaches_live_process() -> anyhow::Result<()> {
   Ok(())
 }
 
+/// A live run whose record names a `backends.pools` id resumes after a restart and settles on its result. The session
+/// and the run keep the pool id, as runs recorded before their option became a pool do, and the resume takes the member
+/// the pool selects now.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_restart_resumes_a_live_run_recorded_on_a_pool_id() -> anyhow::Result<()> {
+  let guard = ProcessGroupGuard::new();
+  let stack = Stack::start("exit 0").await?;
+  let worker = stack.node_on("worker", None, TaskProfile::Worker, Some(script_run_spec()), ROTATION_POOL_ID).await?;
+  let pool_run =
+    RunRecord { backend: Some(ROTATION_POOL_ID.to_string()), ..queued_run(&worker.id, "run-pool", RunKind::Work) };
+  stack.register(pool_run).await?;
+  stage_raw_result(&stack.store().run_dir(&worker.id, "run-pool"), Duration::from_secs(1))?;
+
+  let mut live = Command::new("/bin/sleep").arg("30").process_group(0).spawn()?;
+  guard.track(live.id());
+  let identity = identity::pin_process_identity(live.id());
+  let pid_start = identity.pid_start.expect("the live process has a stat line");
+  stack.launch(&worker.id, "run-pool", live.id(), &pid_start).await?;
+
+  let log = LogCapture::default();
+  {
+    let _capture = log.install();
+    stack.node_pass(&worker.id).await?;
+  }
+  assert!(!log.text().contains("task_recovery_node_failed"), "{}", log.text());
+  let key = (worker.id.clone(), "run-pool".to_string());
+  settle_until(|| Ok(stack.adapter.resume_follows().contains(&key))).await?;
+  live.kill()?;
+  live.wait()?;
+  settle_until(|| Ok(run_records::terminal_outcome(&stack.run_events(&worker.id)?, "run-pool")?.is_some())).await?;
+  assert_eq!(run_records::terminal_outcome(&stack.run_events(&worker.id)?, "run-pool")?, Some(RunOutcomeKind::Success));
+  Ok(())
+}
+
 /// Acceptance A1(d): a single-model worker whose live run is re-attached and ends on quota reports the model and its
 /// recovery time to its parent. The quota failure is the hook's, recorded before the process ends.
 #[tokio::test]

@@ -288,7 +288,7 @@ impl TaskExecutionAdapter {
       .as_deref()
       .filter(|backend| !backend.is_empty())
       .ok_or_else(|| anyhow!("run {} records no backend; refusing to substitute one", run.id))?;
-    spawner_backends::resolve_backend_option(cfg, backend, run.model.as_deref())
+    spawner_backends::resolve_run_option(cfg, &self.pool, backend, run.model.as_deref())
   }
 
   pub(super) async fn prepare_launch_snapshot(

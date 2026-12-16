@@ -401,6 +401,11 @@ pub fn select(
   for term in &vocabulary.agent_work_terms {
     removed.extend(whole_word_hits(&masked, term).into_iter().map(|start| (start, start + term.len())));
   }
+  // A marked term decides the words it spans, glossed or not: the `rust` and `target` of `rust/target` are parts of one
+  // term, which the marked loop below judges, so they are no Latin candidates of their own.
+  for term in marked {
+    removed.extend(whole_word_hits(&masked, term).into_iter().map(|start| (start, start + term.len())));
+  }
   // A known term never forms a Latin candidate, since `removed` holds its spans. A proposed Latin term that a gloss
   // follows, or that a listed agent-work term decides, is no candidate.
   // A Latin term is decided by its first occurrence outside quotes, as a marked term and an agent-work term are: a
@@ -518,6 +523,29 @@ mod tests {
 
   fn latin(text: &str) -> Vec<&str> {
     latin_phrases(text, &[]).into_iter().map(|(start, end)| &text[start..end]).collect()
+  }
+
+  // A sentence in the wording of the host3 page's build-directory line, with its two marked terms. A gloss right after a
+  // marked term, in either opener, explains the term and its words; without one, the term is the candidate and its words
+  // are no candidates of their own. The glosses are this test's own, not the page's. The sentence holds no agent-work
+  // word, so the test runs without the segmenter.
+  #[test]
+  fn a_marked_term_with_its_gloss_at_first_use_is_no_candidate_and_its_words_are_none() {
+    let (findings, candidates) = decided(
+      "构建目录，即 rust/target（编译输出目录）和 web/target：前端编译输出目录。",
+      &["rust/target", "web/target"],
+      &[],
+    );
+    assert!(findings.is_empty(), "{findings:?}");
+    assert!(candidates.is_empty(), "{candidates:?}");
+  }
+
+  #[test]
+  fn a_marked_term_without_its_gloss_is_a_candidate_and_its_words_are_none() {
+    let (findings, candidates) =
+      decided("构建目录，即 rust/target 和 web/target。", &["rust/target", "web/target"], &[]);
+    assert!(findings.is_empty(), "{findings:?}");
+    assert_eq!(candidates, ["rust/target", "web/target"]);
   }
 
   // Tests marked #[ignore = "integration"] call `Jieba::new()` on Chinese text (~0.20 s per nextest process, over

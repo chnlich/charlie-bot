@@ -1,7 +1,7 @@
-//! The sitrep page's one-place assertion: a run of words that two of its slots share states one fact in two places.
+//! The sitrep page's one-place assertion: a run of text that two of its slots share states one fact in two places.
 //! The slots are the blocks that carry a status, a decision, a KPI, a table row or a chart track. A link's label and a
-//! reference marker are skipped, so a fact named once and linked from another slot passes. The check reads text only,
-//! so a page in any language is judged on its words.
+//! reference marker are skipped, so a fact named once and linked from another slot passes. The check reads text only;
+//! ASCII words and Han characters contribute different weights to the shared-run limit.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,8 +13,10 @@ use crate::page_dom::{Child, Element};
 /// The assertion that no run of text shared by two slots of a sitrep page states one fact in both.
 pub(crate) const ONE_PLACE: &str = "sitrep-one-place";
 
-/// The fewest tokens in a shared run that the check reports: a shorter run is a common phrase, not a repeated fact.
+/// Keep six to preserve the English cutoff. At 85%, a seven-character phrase counts 5.95,
+/// while eight Han characters exceed six.
 const MIN_RUN_TOKENS: usize = 6;
+const HAN_TOKEN_WEIGHT_PERCENT: usize = 85;
 /// The classes that mark a slot: a status, a decision, a KPI card, a chart track or a fork.
 const SLOT_CLASSES: [&str; 6] = ["sub", "answer", "bottom", "kpi", "track", "fork"];
 /// The most characters of a slot's text that a failure names in its label.
@@ -26,7 +28,7 @@ struct Slot {
   tokens: Vec<String>,
 }
 
-/// No run of `MIN_RUN_TOKENS` or more tokens is shared by two slots: each fact sits in one slot.
+/// No shared run reaches the weighted `MIN_RUN_TOKENS` limit: each fact sits in one slot.
 pub(crate) fn check_one_place(nodes: &[Element]) -> Vec<AssertionOutcome> {
   let slots = slots(nodes);
   let tokens = slots.iter().map(|slot| slot.tokens.as_slice()).collect::<Vec<_>>();
@@ -118,8 +120,8 @@ fn is_reference(node: &Element) -> bool {
   node.tag == "a" || node.classes.contains("dl") || node.classes.contains("dl-local")
 }
 
-/// The words of `text`, lowercased: each run of ASCII letters and digits is one token, and each other alphanumeric
-/// character, such as a CJK ideograph, is one token. Every other character separates tokens and is not one.
+/// The tokens of `text`, lowercased: each ASCII letter or digit run is one token, and each other alphanumeric
+/// character is one token. Han tokens receive a fractional weight when a shared run is measured.
 fn tokens(text: &str) -> Vec<String> {
   let mut tokens = Vec::new();
   let mut word = String::new();
@@ -141,7 +143,7 @@ fn tokens(text: &str) -> Vec<String> {
   tokens
 }
 
-/// Every pair of slots that share a run of `MIN_RUN_TOKENS` tokens, found through an index of the runs.
+/// Every pair of slots that shares a run of at least `MIN_RUN_TOKENS` raw tokens, found through an index of the runs.
 fn candidate_pairs(slots: &[&[String]]) -> BTreeSet<(usize, usize)> {
   let mut index: BTreeMap<&[String], BTreeSet<usize>> = BTreeMap::new();
   for (slot, &tokens) in slots.iter().enumerate() {
@@ -161,7 +163,7 @@ fn candidate_pairs(slots: &[&[String]]) -> BTreeSet<(usize, usize)> {
   pairs
 }
 
-/// The maximal runs of `MIN_RUN_TOKENS` or more tokens that `first` and `second` share, each as a slice of `first`.
+/// The maximal runs that reach `MIN_RUN_TOKENS` after weighting each Han token, each as a slice of `first`.
 fn shared_runs<'a>(first: &'a [String], second: &[String]) -> Vec<&'a [String]> {
   let mut runs = Vec::new();
   for i in 0..first.len() {
@@ -171,12 +173,38 @@ fn shared_runs<'a>(first: &'a [String], second: &[String]) -> Vec<&'a [String]> 
       }
       let length =
         (0..).take_while(|&k| i + k < first.len() && j + k < second.len() && first[i + k] == second[j + k]).count();
-      if length >= MIN_RUN_TOKENS {
-        runs.push(&first[i..i + length]);
+      let run = &first[i..i + length];
+      if run_weight_percent(run) >= MIN_RUN_TOKENS * 100 {
+        runs.push(run);
       }
     }
   }
   runs
+}
+
+/// The weight of `run` in hundredths of a token: other tokens count as one, and each Han character counts as 0.85.
+fn run_weight_percent(run: &[String]) -> usize {
+  run.iter().map(|token| if token.chars().all(is_han) { HAN_TOKEN_WEIGHT_PERCENT } else { 100 }).sum()
+}
+
+/// Whether `character` is a Han ideograph in a unified or compatibility block listed by Unicode 18.0.
+fn is_han(character: char) -> bool {
+  matches!(
+    character as u32,
+    0x3400..=0x4dbf
+      | 0x4e00..=0x9fff
+      | 0xf900..=0xfaff
+      | 0x20000..=0x2a6df
+      | 0x2a700..=0x2b73f
+      | 0x2b740..=0x2b81f
+      | 0x2b820..=0x2ceaf
+      | 0x2ceb0..=0x2ebef
+      | 0x2ebf0..=0x2ee5f
+      | 0x30000..=0x3134f
+      | 0x31350..=0x323af
+      | 0x323b0..=0x3347f
+      | 0x2f800..=0x2fa1f
+  )
 }
 
 /// The display form of a run: ASCII words are separated by spaces, and CJK characters join their neighbours.
@@ -237,10 +265,19 @@ mod tests {
 
   #[test]
   fn a_repeated_cjk_sentence_fails() {
-    let body = r#"<main><p class="sub">两处分歧已按推荐定下，等你确认。</p><div class="bottom">两处分歧已按推荐定下</div></main>"#;
+    let body = r#"<main><p class="sub">今天的构建状态已经在两个页面同时更新</p>
+      <div class="bottom">今天的构建状态已经在两个页面同时更新</div></main>"#;
     let found = failures(&run(body));
     assert_eq!(found.len(), 1);
-    assert!(found[0].contains("两处分歧已按推荐定下"), "{found:?}");
+    assert!(found[0].contains("今天的构建状态已经在两个页面同时更新"), "{found:?}");
+  }
+
+  #[test]
+  fn common_chinese_phrases_shared_by_two_slots_pass() {
+    for phrase in ["你认识的词不", "告诉我就改回去", "第一次出现时", "的模板里示例"] {
+      let body = format!("<p class=\"sub\">{phrase}</p><div class=\"bottom\">{phrase}</div>");
+      assert!(failures(&run(&body)).is_empty(), "{phrase:?}");
+    }
   }
 
   #[test]

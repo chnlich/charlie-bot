@@ -1,7 +1,14 @@
 //! The feature context and `RuntimeHooks`, the registration tables they own, and the hook-kind types whose signatures
 //! take the feature context.
 
-use super::contracts::*;
+use super::contracts::{
+  BackendFactory, BackendReadingLimitsRegistration, BackendTraits, CheckFn, ChildEnvFn, CompactionRunFn, DiffRootFn,
+  EmitFn, EventRenderer, ForkAssertionsFn, HomeCard, HookError, HookTable, HostLogin, IdleStartGate, Launch,
+  LaunchContext, LaunchRefused, LaunchWatch, ListenerPlatform, OpenWaitingRow, OptionModel, PageGenreFn, PathClaim,
+  Phase, PlanAnswer, PlanRegistryFn, ReadingLimitsFn, RuleSegment, ScheduledBinding, ScheduledRoundStart,
+  ServeTransport, SessionContextStateFn, SudoIsPendingFn, TemplateGlobalScope, UsageResolverConstructor,
+  WebSocketRequest, WorktreeRemovalFn,
+};
 use crate::account_usage::AccountProvider;
 use crate::child_env::Env;
 use crate::draft::DraftPlatformFactory;

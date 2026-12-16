@@ -1,7 +1,7 @@
 //! The `RuntimeHooks` trait implementations and the subtree helper that connect the registered hooks to the store and
 //! the sequences.
 
-use super::runtime_hooks::*;
+use super::runtime_hooks::{RuntimeHooks, StepFn};
 use charliebot_store::hooks::{EventRenderer, RuntimeEventHooks};
 use charliebot_store::metadata::{CC_SESSION_ID_FIELD, NATIVE_BACKEND, SessionMetadata, UtcDateTime};
 use charliebot_store::{

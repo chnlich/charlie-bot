@@ -251,7 +251,9 @@ pub fn trace_opening(host: &CliHost, opening: &str, session_dir: &Path) -> anyho
     cold_read_probe::budget_left(&budget, &[]).map(|_| ())
   })?;
   let marked = cold_read_coined::marked_terms(opening)?;
-  let selection = cold_read_opening_terms::select(&visible, &vocabulary, &proposed, &marked, &user_texts)?;
+  let fork_labels = cold_read_opening_terms::fork_labels(opening)?;
+  let selection =
+    cold_read_opening_terms::select(&visible, &vocabulary, &proposed, &marked, &user_texts, &fork_labels)?;
   let findings: Vec<String> = selection.findings.iter().map(|term| term.text.clone()).collect();
   let reported = selection.reported_texts();
   let candidates = selection.candidate_texts();
@@ -493,7 +495,7 @@ mod tests {
   fn code_refusal(visible: &str) -> Vec<String> {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
     let vocabulary = reader_vocabulary::load(&repo, None, &[]).unwrap();
-    let selection = cold_read_opening_terms::select(visible, &vocabulary, &[], &[], &[]).unwrap();
+    let selection = cold_read_opening_terms::select(visible, &vocabulary, &[], &[], &[], &[]).unwrap();
     let verdict = OpeningVerdict {
       failed: selection.failed(&[]),
       agent_work: selection.agent_work.clone(),
@@ -556,7 +558,7 @@ mod tests {
     let vocabulary = reader_vocabulary::load(&repo, Some("Morgan"), &[]).unwrap();
     let page = plan_page("CharlieBot 的 manager 与 Morgan 的 worker 在这份计划里推进。");
     let visible = cold_read::visible_text(first_section(&page).unwrap()).unwrap();
-    let selection = cold_read_opening_terms::select(&visible, &vocabulary, &[], &[], &[]).unwrap();
+    let selection = cold_read_opening_terms::select(&visible, &vocabulary, &[], &[], &[], &[]).unwrap();
     assert!(selection.findings.is_empty(), "{:?}", selection.failed(&[]));
     // The heading's own words are the judge's to decide; the concept and the name are known, so no candidate holds them.
     for known in ["CharlieBot", "manager", "worker", "Morgan"] {
@@ -572,14 +574,14 @@ mod tests {
     let page = plan_page("Harbor review 的结果与 Mira Vale 的回复在这份计划里。");
     let visible = cold_read::visible_text(first_section(&page).unwrap()).unwrap();
     let listed = reader_vocabulary::load(&repo, None, &["Harbor review".into(), "Mira Vale".into()]).unwrap();
-    let selection = cold_read_opening_terms::select(&visible, &listed, &[], &[], &[]).unwrap();
+    let selection = cold_read_opening_terms::select(&visible, &listed, &[], &[], &[], &[]).unwrap();
     assert!(selection.findings.is_empty(), "{:?}", selection.failed(&[]));
     // The heading's own words ("Problem", "Goal") are the judge's to decide, as the test above says.
     for listed_name in ["Harbor review", "Mira Vale"] {
       assert!(!selection.candidate_texts().iter().any(|candidate| candidate == listed_name), "{listed_name}");
     }
     let unset = reader_vocabulary::load(&repo, None, &[]).unwrap();
-    let selection = cold_read_opening_terms::select(&visible, &unset, &[], &[], &[]).unwrap();
+    let selection = cold_read_opening_terms::select(&visible, &unset, &[], &[], &[], &[]).unwrap();
     for name in ["Harbor review", "Mira Vale"] {
       assert!(selection.candidate_texts().iter().any(|candidate| candidate == name), "{name}");
     }

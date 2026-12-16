@@ -9,7 +9,7 @@ use charliebot_core::text_repr;
 use crate::assertion_outcome::AssertionOutcome;
 use crate::fork_resolved::is_resolved;
 use crate::fork_resolved_shape::question_text;
-use crate::page_dom::{Element, element_text, find};
+use charliebot_html::dom::{Element, element_text, find};
 
 /// The assertion's name in its outcomes and in the refusal of a plan registration.
 pub(crate) const FORK_KIND: &str = "fork-kind";
@@ -83,7 +83,7 @@ mod tests {
   use charliebot_services::FeatureContext;
 
   use super::*;
-  use crate::page_dom::parse_dom;
+  use charliebot_html::dom::parse_dom;
 
   /// The `fork-kind` outcomes of `source`, as (passed, detail) pairs.
   fn outcomes_of(source: &str) -> Vec<(bool, String)> {

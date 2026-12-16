@@ -2859,6 +2859,10 @@ const UI_TEXT_EXEMPTIONS: &[UiTextExemption] = &[
     file: "rust/crates/runtime/tasks/src/cold_read_segment.rs",
     reason: "The compound words that the pinned segmenter reads when it cuts Chinese text; no page or user shows them.",
   },
+  UiTextExemption {
+    file: "rust/crates/runtime/tasks/src/cold_read_context.rs",
+    reason: "The naming phrases 名为, 称为 and 叫 that the context check matches in the visible text; no page shows them.",
+  },
 ];
 
 /// One line of a surface that holds a Han, kana or Hangul letter.

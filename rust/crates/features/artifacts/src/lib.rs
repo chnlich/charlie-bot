@@ -17,7 +17,6 @@ mod fork_resolved_shape;
 mod headless_render;
 mod height_report;
 mod package;
-mod page_dom;
 pub mod plan_diff;
 mod plan_paths;
 mod plan_verbs;

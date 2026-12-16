@@ -2,7 +2,7 @@
 //! it carries one `p.rec`. The fork-options check reports each break of the rule. The plan template's grammar comment
 //! and the cold-read prompt state the same rule, so a writer and the check read one definition.
 
-use crate::page_dom::{Element, find};
+use charliebot_html::dom::{Element, find};
 
 /// Each way the open `div.fork` at `fork` breaks the one-question rule, as the phrase the check reports after the
 /// fork's number and section. `option_lines` are the fork's visible option lines, as the check collects them.
@@ -46,7 +46,7 @@ fn join_counts(counts: &[usize]) -> String {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::page_dom::parse_dom;
+  use charliebot_html::dom::parse_dom;
 
   /// The breaks of the first `div.fork` in `source`, counting every `li` in it as an option line.
   fn breaks_of(source: &str) -> Vec<String> {

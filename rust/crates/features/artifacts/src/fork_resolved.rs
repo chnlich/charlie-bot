@@ -4,7 +4,7 @@
 //! styling, the open-fork checks and the counts read one set of markup. `web/features/artifacts/static/fork-counts.js`
 //! applies the same rule in the browser.
 
-use crate::page_dom::{Child, Element, find};
+use charliebot_html::dom::{Child, Element, find};
 
 /// Whether the `div.fork` at `fork` is resolved: it carries the `resolved` class or holds a `p.resolved` inside it.
 pub(crate) fn is_resolved(nodes: &[Element], fork: usize) -> bool {
@@ -50,7 +50,7 @@ fn direct_resolved_paragraphs(nodes: &[Element], fork: usize) -> usize {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::page_dom::parse_dom;
+  use charliebot_html::dom::parse_dom;
 
   fn page_nodes(html: &str) -> Vec<Element> {
     parse_dom(html).unwrap()

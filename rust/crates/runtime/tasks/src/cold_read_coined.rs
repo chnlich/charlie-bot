@@ -1,5 +1,6 @@
 //! The marked terms of an opening. A page marks each term it coins at its first use, in bold or code markup, so code
-//! finds every marked term and each one is a candidate that the judge decides. Only bold (`b`, `strong`) and code
+//! finds every marked term, and each one is a candidate that the judge decides unless the text explains it from its
+//! context (`cold_read_context`). Only bold (`b`, `strong`) and code
 //! (`code`) markup count. A marked text that is a label ending in a colon, a sentence, or a single Latin letter is no
 //! term. The everyday-phrase and dictionary filters do not apply here: a marked everyday phrase or dictionary word is
 //! still a term, because the page marked it.

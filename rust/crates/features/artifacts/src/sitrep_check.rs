@@ -4,7 +4,7 @@
 use charliebot_core::{str_methods, text_repr};
 
 use crate::assertion_outcome::{AssertionOutcome, outcome};
-use crate::page_dom::{Child, Element, descendants, element_text};
+use charliebot_html::dom::{Child, Element, descendants, element_text};
 
 /// The assertion that no element carries the `tag` and `fact` classes.
 pub(crate) const NO_FACT_BADGE: &str = "sitrep-no-fact-badge";
@@ -138,7 +138,7 @@ fn inside_exempt_element(nodes: &[Element], element: usize) -> bool {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::page_dom::parse_dom;
+  use charliebot_html::dom::parse_dom;
 
   fn run(check: fn(&[Element]) -> Vec<AssertionOutcome>, body: &str) -> Vec<AssertionOutcome> {
     check(&parse_dom(&format!("<html><body>{body}</body></html>")).unwrap())

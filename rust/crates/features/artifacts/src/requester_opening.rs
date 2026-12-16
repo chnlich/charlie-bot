@@ -12,7 +12,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::assertion_outcome::AssertionOutcome;
-use crate::page_dom::{Child, Element, element_text, find, folded_ancestor};
+use charliebot_html::dom::{Child, Element, element_text, find, folded_ancestor};
 
 /// The assertion name that `artifact check` prints for this contract.
 pub(crate) const REQUESTER_OPENING: &str = "requester-opening";
@@ -193,7 +193,7 @@ pub(crate) mod fixtures {
   use tempfile::TempDir;
 
   use super::{RequesterKind, requester_words};
-  use crate::page_dom::{find, parse_dom};
+  use charliebot_html::dom::{find, parse_dom};
 
   pub(crate) const SESSION: &str = "11111111-2222-4333-8444-555555555555";
   pub(crate) const WORDS: &str = "keep the routing simple, then explain it";
@@ -239,7 +239,7 @@ pub(crate) mod fixtures {
 mod tests {
   use super::fixtures::{SESSION, WORDS, home_with_event, opening_block};
   use super::*;
-  use crate::page_dom::parse_dom;
+  use charliebot_html::dom::parse_dom;
 
   fn page(main: &str) -> String {
     format!("<!doctype html><html><head><style></style></head><body><main>{main}</main></body></html>")

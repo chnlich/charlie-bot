@@ -4,7 +4,7 @@
 //! its position and its emptiness; the tracker itself is named in host rules, not here.
 
 use crate::assertion_outcome::AssertionOutcome;
-use crate::page_dom::{Element, element_text, find};
+use charliebot_html::dom::{Element, element_text, find};
 
 /// The assertion name that `artifact check --genre understanding` prints for this check.
 pub(crate) const TRACKING_ISSUE: &str = "tracking-issue";
@@ -56,7 +56,7 @@ mod tests {
 
   use super::*;
   use crate::artifact_check::{Genre, run_assertions_sync_with_user_text};
-  use crate::page_dom::parse_dom;
+  use charliebot_html::dom::parse_dom;
 
   fn outcomes(source: &str) -> Vec<AssertionOutcome> {
     check(&parse_dom(source).unwrap())

@@ -6,9 +6,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use charliebot_core::{str_methods, text_repr};
+use charliebot_html::dom::{Child, Element};
 
 use crate::assertion_outcome::{AssertionOutcome, outcome};
-use crate::page_dom::{Child, Element};
 
 /// The assertion that no run of text shared by two slots of a sitrep page states one fact in both.
 pub(crate) const ONE_PLACE: &str = "sitrep-one-place";
@@ -222,7 +222,7 @@ fn display(run: &[String]) -> String {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::page_dom::parse_dom;
+  use charliebot_html::dom::parse_dom;
 
   fn run(body: &str) -> Vec<AssertionOutcome> {
     check_one_place(&parse_dom(&format!("<html><body>{body}</body></html>")).unwrap())

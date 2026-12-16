@@ -34,8 +34,10 @@ English words of the agent-work list, such as node, line and divergence, and the
   - 残留缺口
   - 变化的量, 固定的量
   - Waiting on you
-- The reader knows general engineering and ML (PyTorch, SLURM, git, GPU architecture), the reader's own name, the host's
-  known terms from `ui.known_terms`, and the established CharlieBot concepts:
+- The reader knows general engineering and ML (PyTorch, SLURM, git, GPU architecture), the public AI models and tools
+  that CharlieBot runs on, the reader's own name, the host's known terms from `ui.known_terms`, and the established
+  CharlieBot concepts:
+  - Claude, Claude Code, Haiku
   - CharlieBot
   - manager
   - worker
@@ -52,10 +54,11 @@ English words of the agent-work list, such as node, line and divergence, and the
   quotes it as the user's own words or the reader knows it from the list above.
 - A gloss lives in the sentence of the term's first occurrence, as a parenthetical or a colon clause; the gloss of a
   shorthand is the bracket that Naming states. It re-hints in half a sentence when the term recurs far away. In a page's
-  opening, 「」 and “” quote marks hold only the user's words, verbatim, from this session or a session the opening links;
-  the opening check refuses any other quoted span. A term the page presents as the user's own quoted words stands as
-  quoted; any other quoted term follows the rule for a coined term or an unfamiliar word above. A definition list or table elsewhere on the page
-  moves the gloss away from its reader.
+  opening, 「」 and “” quote marks hold the user's words, verbatim, from this session or a session the opening
+  links. Any other quoted span needs a gloss at its first occurrence, or the opening check refuses it; a fork's option
+  label stands as quoted, since its own option line defines it. A term the page presents as the user's own quoted words
+  stands as quoted; any other quoted term takes a gloss like any other term. A definition list or table elsewhere on the
+  page moves the gloss away from its reader.
 
 ## Why Before What
 

@@ -6,8 +6,9 @@
 # config and credentials of this host are not changed.
 #
 #   run.sh pin                fetch each page's pinned copy from the build host, checked against inputs.json (once)
-#   run.sh preflight          the pinned pages' sha256, the build host's claude binary and accounts, the staged files
 #   run.sh stage              copy the config copy, the pages and the linked chat logs to the build host
+#   run.sh preflight          the pinned pages' sha256, the build host's claude binary and accounts, the staged files
+#                             (run after stage: it checks what stage copied, and unstage removes the credential copy)
 #   run.sh build              build the probe example on the build host (opening_probe); starts a new result set
 #   run.sh mutants            build the explained copy and the two gap pages, and copy them to the build host
 #   run.sh code               each page's code-side findings and candidates, no model call
@@ -161,11 +162,15 @@ preflight() {
 stage() {
   ssh "$HOST" "mkdir -p '$REMOTE_SCRATCH/home/sessions' '$REMOTE_SCRATCH/pages' '$REMOTE_SCRATCH/out'"
   # The scratch copy drops host_auth.browser_logins: the opening check reads backends and ui only, and the tree's
-  # readback rule R2 refuses the host's okta-kubectl row, which would stop the probe's config load.
+  # readback rule R2 refuses the host's okta-kubectl row, which would stop the probe's config load. The superseded
+  # `remote_run.host` key goes too: the build reads `remote_run.hosts` only, and the host's own config keeps the key.
+  # A `ui.user_name` already in the host config goes too, so the reader's name set below is the copy's only one.
   awk '/^  browser_logins:/ {skip = 1; next}
        skip && /^  [A-Za-z_]+:/ {skip = 0}
        skip && /^[^ #]/ {skip = 0}
        !skip' "$CH/config.yaml" \
+    | awk '/^remote_run:/ {run = 1; print; next} /^[^ #]/ {run = 0} run && /^  host:/ {next} 1' \
+    | awk '/^ui:/ {ui = 1; print; next} /^[^ #]/ {ui = 0} ui && /^  user_name:/ {next} 1' \
     | sed "/^ui:\$/a\\  user_name: $READER" | ssh "$HOST" "cat > '$REMOTE_SCRATCH/home/config.yaml'"
   # The scratch home gets only the gateway key that the light probe backends read (the backends' `credential` rows).
   # Removing it is `run.sh unstage`, which `accept all` runs on every exit.

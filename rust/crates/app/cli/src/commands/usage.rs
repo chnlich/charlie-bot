@@ -1,12 +1,13 @@
 //! `charliebot usage`: captures token usage, rebuilds the per-call run records, restores or backfills them in a ledger.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use charliebot_cli_common::args as cli_args;
 use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
 use charliebot_cli_common::json_out;
 use charliebot_usage_page::run_split::{backfill_cache_write_1h, mark_keep_whole, restore_runs};
+use charliebot_usage_page::waste_scan::{ScanOptions, ScanOutput, scan_window};
 use charliebot_usage_page::{UsageLedger, capture_local, default_ledger_path, host_name, rebuild_run_records};
 use clap::{Parser, Subcommand};
 use serde_json::{Map, Value, json};
@@ -20,6 +21,24 @@ struct UsageCli {
 
 #[derive(Subcommand)]
 enum UsageVerb {
+  /// Scan recent usage for token waste patterns and rework guardrails
+  Scan {
+    /// Number of full Pacific calendar days to scan
+    #[arg(long, default_value_t = 7)]
+    days: u32,
+    /// Directory for the JSON snapshot and Markdown summary
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Prior scan JSON snapshot for rate and guardrail comparison
+    #[arg(long)]
+    baseline: Option<PathBuf>,
+  },
+  #[command(flatten)]
+  Ledger(LedgerVerb),
+}
+
+#[derive(Subcommand)]
+enum LedgerVerb {
   /// Capture this host's usage logs and print the number of records read per source
   Capture {
     /// The ledger to capture into; defaults to the profile home's usage/ledger.sqlite3
@@ -55,30 +74,45 @@ enum UsageVerb {
   },
 }
 
+fn run_scan(home: &Path, options: ScanOptions) -> Result<(), CliExit> {
+  let output = scan_window(home, &options).map_err(|error| CliExit::error(format!("{error:#}")))?;
+  match output {
+    ScanOutput::Markdown(markdown) => print!("{markdown}"),
+    ScanOutput::Pointer(pointer) => json_out::print_result(&pointer),
+  }
+  Ok(())
+}
+
 pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   let cli: UsageCli = cli_args::parse("charliebot usage", args);
   let registry = charliebot_wiring::hooks().map_err(|error| CliExit::error(error.to_string()))?;
   let home = charliebot_home_or_exit()?;
   let cfg = registry.load_config(&home).map_err(|error| CliExit::error(error.to_string()))?;
-  let path = match &cli.verb {
-    UsageVerb::Capture { ledger, .. }
-    | UsageVerb::RebuildRuns { ledger, .. }
-    | UsageVerb::RestoreRuns { ledger }
-    | UsageVerb::Backfill1h { ledger } => ledger.clone().unwrap_or_else(|| default_ledger_path(&cfg.charliebot_home)),
+  let verb = match cli.verb {
+    UsageVerb::Scan { days, out, baseline } => {
+      return run_scan(&cfg.charliebot_home, ScanOptions { days, out, baseline });
+    }
+    UsageVerb::Ledger(verb) => verb,
+  };
+  let path = match &verb {
+    LedgerVerb::Capture { ledger, .. }
+    | LedgerVerb::RebuildRuns { ledger, .. }
+    | LedgerVerb::RestoreRuns { ledger }
+    | LedgerVerb::Backfill1h { ledger } => ledger.clone().unwrap_or_else(|| default_ledger_path(&cfg.charliebot_home)),
   };
   if !path.is_file() {
     return Err(CliExit::error(format!("no ledger at {}", path.display())));
   }
   let host = host_name().map_err(|error| CliExit::error(format!("{error:#}")))?;
   let mut ledger = UsageLedger::open(path.clone()).map_err(|error| CliExit::error(format!("{error:#}")))?;
-  let result = match cli.verb {
-    UsageVerb::Capture { keep_whole, .. } => {
+  let result = match verb {
+    LedgerVerb::Capture { keep_whole, .. } => {
       mark_keep_whole(&ledger, &keep_whole).map_err(|error| CliExit::error(format!("{error:#}")))?;
       let captured =
         capture_local(&mut ledger, &cfg, &registry).map_err(|error| CliExit::error(format!("{error:#}")))?;
       json!({"ledger": path.display().to_string(), "host": host, "captured": captured})
     }
-    UsageVerb::RebuildRuns { keep_whole, .. } => {
+    LedgerVerb::RebuildRuns { keep_whole, .. } => {
       let rebuilt = rebuild_run_records(&mut ledger, &host, &cfg, &registry, &keep_whole)
         .map_err(|error| CliExit::error(format!("{error:#}")))?;
       json!({
@@ -91,11 +125,11 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
         "backups": rebuilt.split.backups,
       })
     }
-    UsageVerb::RestoreRuns { .. } => {
+    LedgerVerb::RestoreRuns { .. } => {
       let restored = restore_runs(&ledger).map_err(|error| CliExit::error(format!("{error:#}")))?;
       json!({"ledger": path.display().to_string(), "restored": restored})
     }
-    UsageVerb::Backfill1h { .. } => {
+    LedgerVerb::Backfill1h { .. } => {
       let report = backfill_cache_write_1h(&ledger, &registry).map_err(|error| CliExit::error(format!("{error:#}")))?;
       let unknown: Map<String, Value> =
         report.unknown_by_model.into_iter().map(|(model, rows)| (model, json!(rows))).collect();

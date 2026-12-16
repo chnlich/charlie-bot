@@ -1,0 +1,519 @@
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::hash::{DefaultHasher, Hasher};
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use anyhow::{Context, anyhow};
+use charliebot_core::event_types::{
+  EDIT_TOOL, IS_ERROR, NOTEBOOK_EDIT_TOOL, PARENT_TOOL_USE_ID, READ_TOOL, SHELL_TOOL, TOOL_INPUT_FILE_PATH,
+  TOOL_USE_ID, USAGE_CACHE_CREATION, USAGE_EPHEMERAL_1H_INPUT_TOKENS, WRITE_TOOL,
+};
+use charliebot_core::list_price::TokenCounts;
+use charliebot_store::run_logs::{self, RAW_LOG_NAME};
+use charliebot_tasks::prompts::{LAUNCH_TEXT_FILENAME, SNAPSHOT_FILENAME};
+use jiff::Timestamp;
+use regex::Regex;
+use serde_json::Value;
+
+use super::types::{CostParts, RunMeta, price_parts};
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(crate) enum ToolClass {
+  Sleep,
+  CiPolling,
+  QueuePolling,
+  StatusSet,
+  ReplySet,
+  MemoRead,
+  Read,
+}
+
+#[derive(Clone)]
+pub(crate) struct ToolResult {
+  pub chars: usize,
+  pub hash: u64,
+  pub is_error: bool,
+  pub held: bool,
+  pub done: bool,
+}
+
+#[derive(Clone)]
+pub(crate) struct ToolUse {
+  pub classes: Vec<ToolClass>,
+  pub outward_action: bool,
+  pub result: Option<ToolResult>,
+}
+
+#[derive(Clone)]
+pub(crate) struct LoggedCall {
+  pub id: String,
+  pub model: String,
+  pub timestamp: Option<Timestamp>,
+  pub counts: TokenCounts,
+  pub parts: CostParts,
+  pub subagent: bool,
+  pub tools: Vec<ToolUse>,
+}
+
+pub(crate) struct RunLogSummary {
+  pub run_id: String,
+  pub calls: Vec<LoggedCall>,
+  pub compactions: Vec<Option<Timestamp>>,
+  pub result_error: bool,
+  pub launch_prompt_chars: Option<usize>,
+  pub prompt_snapshot_chars: Option<f64>,
+  pub user_wake: bool,
+}
+
+pub(crate) fn scan_runs(runs: &std::collections::BTreeMap<String, RunMeta>) -> anyhow::Result<Vec<RunLogSummary>> {
+  if runs.is_empty() {
+    return Ok(Vec::new());
+  }
+  let parallelism = std::thread::available_parallelism().context("reading available CPU parallelism")?.get();
+  let worker_count = parallelism.min(4).min(runs.len());
+  let jobs = runs.values().collect::<Vec<_>>();
+  let next_job = AtomicUsize::new(0);
+  let mut summaries = std::thread::scope(|scope| {
+    let mut handles = Vec::with_capacity(worker_count);
+    for _ in 0..worker_count {
+      handles.push(scope.spawn(|| -> anyhow::Result<Vec<RunLogSummary>> {
+        let mut summaries = Vec::new();
+        loop {
+          let index = next_job.fetch_add(1, Ordering::Relaxed);
+          let Some(run) = jobs.get(index) else { break };
+          summaries.push(scan_run(run)?);
+        }
+        Ok(summaries)
+      }));
+    }
+    handles
+      .into_iter()
+      .map(|handle| handle.join().map_err(|_| anyhow!("a run-log scanner thread panicked"))?)
+      .collect::<anyhow::Result<Vec<_>>>()
+  })?
+  .into_iter()
+  .flatten()
+  .collect::<Vec<_>>();
+  summaries.sort_by(|left, right| left.run_id.cmp(&right.run_id));
+  Ok(summaries)
+}
+
+fn scan_run(run: &RunMeta) -> anyhow::Result<RunLogSummary> {
+  let parts = raw_parts(&run.directory)?;
+  let mut calls = Vec::<LoggedCall>::new();
+  let mut call_indices = HashMap::<String, usize>::new();
+  let mut tool_indices = HashMap::<String, (usize, usize)>::new();
+  let mut compactions = Vec::new();
+  let mut result_error = false;
+  for path in parts {
+    let reader = open_log(&path)?;
+    let mut reader = BufReader::with_capacity(64 * 1024, reader);
+    let mut line = Vec::new();
+    loop {
+      line.clear();
+      if reader.read_until(b'\n', &mut line).with_context(|| format!("reading {}", path.display()))? == 0 {
+        break;
+      }
+      if line.last() != Some(&b'\n') || !is_relevant_event(&line) {
+        continue;
+      }
+      let event: Value = serde_json::from_slice(&line).with_context(|| format!("parsing {}", path.display()))?;
+      match event.get("type").and_then(Value::as_str) {
+        Some("assistant") => assistant_event(&event, &mut calls, &mut call_indices, &mut tool_indices)?,
+        Some("user") => user_event(&event, &mut calls, &tool_indices)?,
+        Some("system") if event.get("subtype").and_then(Value::as_str) == Some("compact_boundary") => {
+          compactions.push(event_timestamp(&event)?);
+        }
+        Some("result") => result_error |= event.get(IS_ERROR).and_then(Value::as_bool).unwrap_or(false),
+        _ => {}
+      }
+    }
+  }
+  let launch_prompt = optional_read(&run.directory.join(LAUNCH_TEXT_FILENAME))?;
+  let prompt_snapshot = optional_read(&run.directory.join(SNAPSHOT_FILENAME))?;
+  let prompt_snapshot_chars = prompt_snapshot
+    .as_deref()
+    .map(|bytes| serde_json::from_slice::<Value>(bytes).context("parsing prompt_snapshot.json"))
+    .transpose()?
+    .and_then(|value| value.get("char_count").and_then(Value::as_f64));
+  let user_wake = launch_prompt
+    .as_deref()
+    .and_then(|bytes| std::str::from_utf8(bytes).ok())
+    .is_some_and(|text| user_wake_regex().is_match(text));
+  Ok(RunLogSummary {
+    run_id: run.id.clone(),
+    calls,
+    compactions,
+    result_error,
+    launch_prompt_chars: launch_prompt.map(|bytes| String::from_utf8_lossy(&bytes).chars().count()),
+    prompt_snapshot_chars,
+    user_wake,
+  })
+}
+
+fn raw_parts(directory: &Path) -> anyhow::Result<Vec<PathBuf>> {
+  let mut parts = std::collections::BTreeMap::<u64, PathBuf>::new();
+  for entry in fs::read_dir(directory).with_context(|| format!("listing run directory {}", directory.display()))? {
+    let entry = entry.with_context(|| format!("reading an entry in {}", directory.display()))?;
+    if !entry.file_type()?.is_file() {
+      continue;
+    }
+    let stored = entry.path();
+    let stored_name = entry.file_name();
+    let Some(name) = stored_name.to_str() else { continue };
+    let plain_name = name.strip_suffix(".zst").unwrap_or(name);
+    let Some(suffix) = plain_name.strip_prefix(RAW_LOG_NAME) else { continue };
+    let sequence = if suffix.is_empty() {
+      u64::MAX
+    } else {
+      suffix
+        .strip_prefix('.')
+        .filter(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
+        .map(str::parse::<u64>)
+        .transpose()?
+        .ok_or_else(|| anyhow!("unexpected raw log file name {name:?}"))?
+    };
+    let plain_path = directory.join(plain_name);
+    let resolved = run_logs::resolve(&plain_path).ok_or_else(|| anyhow!("raw log {} disappeared", stored.display()))?;
+    parts.insert(sequence, resolved.stored_path().to_path_buf());
+  }
+  Ok(parts.into_values().collect())
+}
+
+fn open_log(path: &Path) -> anyhow::Result<Box<dyn Read + Send>> {
+  let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+  if path.extension().and_then(|extension| extension.to_str()) == Some("zst") {
+    let decoder = zstd::stream::read::Decoder::new(BufReader::new(file))
+      .with_context(|| format!("decompressing {}", path.display()))?;
+    Ok(Box::new(decoder))
+  } else {
+    Ok(Box::new(BufReader::new(file)))
+  }
+}
+
+fn is_relevant_event(line: &[u8]) -> bool {
+  [
+    b"{\"type\":\"assistant\"".as_slice(),
+    b"{\"type\":\"user\"".as_slice(),
+    b"{\"type\":\"system\"".as_slice(),
+    b"{\"type\":\"result\"".as_slice(),
+  ]
+  .iter()
+  .any(|prefix| line.starts_with(prefix))
+}
+
+fn assistant_event(
+  event: &Value,
+  calls: &mut Vec<LoggedCall>,
+  call_indices: &mut HashMap<String, usize>,
+  tool_indices: &mut HashMap<String, (usize, usize)>,
+) -> anyhow::Result<()> {
+  let Some(message) = event.get("message") else { return Ok(()) };
+  let Some(id) = message.get("id").and_then(Value::as_str) else { return Ok(()) };
+  let model = message.get("model").and_then(Value::as_str).unwrap_or("");
+  if model == "<synthetic>" {
+    return Ok(());
+  }
+  let null = Value::Null;
+  let usage = message.get("usage").unwrap_or(&null);
+  let cache_creation = usage.get(USAGE_CACHE_CREATION).unwrap_or(&null);
+  let counts = TokenCounts {
+    input: number(usage.get("input_tokens")),
+    cache_read: number(usage.get("cache_read_input_tokens")),
+    cache_write: number(usage.get("cache_creation_input_tokens")),
+    cache_write_1h: number(cache_creation.get(USAGE_EPHEMERAL_1H_INPUT_TOKENS)),
+    output: number(usage.get("output_tokens")),
+  };
+  let (parts, _) = price_parts(model, counts, 0.0, false)?;
+  let call_index = match call_indices.get(id) {
+    Some(index) => {
+      calls[*index].model = model.to_string();
+      calls[*index].timestamp = event_timestamp(event)?;
+      calls[*index].counts = counts;
+      calls[*index].parts = parts;
+      *index
+    }
+    None => {
+      let index = calls.len();
+      calls.push(LoggedCall {
+        id: id.to_string(),
+        model: model.to_string(),
+        timestamp: event_timestamp(event)?,
+        counts,
+        parts,
+        subagent: event.get(PARENT_TOOL_USE_ID).and_then(Value::as_str).is_some(),
+        tools: Vec::new(),
+      });
+      call_indices.insert(id.to_string(), index);
+      index
+    }
+  };
+  if let Some(content) = message.get("content").and_then(Value::as_array) {
+    for block in content {
+      if block.get("type").and_then(Value::as_str) != Some("tool_use") {
+        continue;
+      }
+      let Some(tool_id) = block.get("id").and_then(Value::as_str) else { continue };
+      if tool_indices.contains_key(tool_id) {
+        continue;
+      }
+      let name = block.get("name").and_then(Value::as_str).unwrap_or("");
+      let raw_input = selected_input(block.get("input").unwrap_or(&Value::Null));
+      let classes = classify_tool(name, &raw_input);
+      let outward_action = is_outward_action(name, &raw_input, &classes);
+      let tool_index = calls[call_index].tools.len();
+      calls[call_index].tools.push(ToolUse { classes, outward_action, result: None });
+      tool_indices.insert(tool_id.to_string(), (call_index, tool_index));
+    }
+  }
+  Ok(())
+}
+
+fn user_event(
+  event: &Value,
+  calls: &mut [LoggedCall],
+  tool_indices: &HashMap<String, (usize, usize)>,
+) -> anyhow::Result<()> {
+  let Some(content) = event.get("message").and_then(|message| message.get("content")).and_then(Value::as_array) else {
+    return Ok(());
+  };
+  for block in content {
+    if block.get("type").and_then(Value::as_str) != Some("tool_result") {
+      continue;
+    }
+    let Some(tool_id) = block.get(TOOL_USE_ID).and_then(Value::as_str) else { continue };
+    let Some((call_index, tool_index)) = tool_indices.get(tool_id).copied() else { continue };
+    let result = result_summary(
+      block.get("content").unwrap_or(&Value::Null),
+      block.get(IS_ERROR).and_then(Value::as_bool).unwrap_or(false),
+    );
+    calls[call_index].tools[tool_index].result = Some(result);
+  }
+  Ok(())
+}
+
+fn result_summary(content: &Value, is_error: bool) -> ToolResult {
+  let mut hasher = DefaultHasher::new();
+  let mut chars = 0;
+  let mut sample = String::new();
+  hash_text(content, &mut hasher, &mut chars, &mut sample);
+  ToolResult {
+    chars,
+    hash: hasher.finish(),
+    is_error,
+    held: held_regex().is_match(&sample),
+    done: !held_regex().is_match(&sample) && done_regex().is_match(&sample),
+  }
+}
+
+fn hash_text(value: &Value, hasher: &mut DefaultHasher, chars: &mut usize, sample: &mut String) {
+  match value {
+    Value::String(text) => {
+      hasher.write(text.as_bytes());
+      let count = text.chars().count();
+      let remaining = 20_000usize.saturating_sub(sample.chars().count());
+      sample.extend(text.chars().take(remaining));
+      *chars += count;
+    }
+    Value::Array(blocks) => {
+      for block in blocks {
+        if block.get("type").and_then(Value::as_str) == Some("text") {
+          hash_text(block.get("text").unwrap_or(&Value::Null), hasher, chars, sample);
+        }
+      }
+    }
+    _ => {}
+  }
+}
+
+fn classify_tool(name: &str, input: &str) -> Vec<ToolClass> {
+  let mut classes = Vec::new();
+  if name == READ_TOOL {
+    classes.push(ToolClass::Read);
+  }
+  if (name == READ_TOOL || name == SHELL_TOOL) && memo_regex().is_match(input) {
+    classes.push(ToolClass::MemoRead);
+  }
+  if name == SHELL_TOOL {
+    if sleep_regex().is_match(input) {
+      classes.push(ToolClass::Sleep);
+    }
+    if ci_regex().is_match(input) {
+      classes.push(ToolClass::CiPolling);
+    }
+    if queue_regex().is_match(input) {
+      classes.push(ToolClass::QueuePolling);
+    }
+    if status_regex().is_match(input) {
+      classes.push(ToolClass::StatusSet);
+    }
+    if reply_regex().is_match(input) {
+      classes.push(ToolClass::ReplySet);
+    }
+  }
+  classes
+}
+
+fn is_outward_action(name: &str, input: &str, classes: &[ToolClass]) -> bool {
+  if name == READ_TOOL || classes.iter().any(|class| matches!(class, ToolClass::MemoRead)) {
+    return false;
+  }
+  if name == SHELL_TOOL {
+    if classes.iter().any(|class| matches!(class, ToolClass::ReplySet)) {
+      return true;
+    }
+    if read_only_command_regex().is_match(input) || read_command_regex().is_match(input) {
+      return false;
+    }
+    if classes.iter().any(|class| {
+      matches!(class, ToolClass::Sleep | ToolClass::CiPolling | ToolClass::QueuePolling | ToolClass::StatusSet)
+    }) {
+      return false;
+    }
+  }
+  if [EDIT_TOOL, WRITE_TOOL, NOTEBOOK_EDIT_TOOL].contains(&name) {
+    return !input.contains("/tmp/") && !input.contains("/sessions/") && !input.contains("memo");
+  }
+  true
+}
+
+fn selected_input(value: &Value) -> String {
+  ["command", TOOL_INPUT_FILE_PATH, "skill", "query", "url"]
+    .iter()
+    .find_map(|key| value.get(*key).and_then(Value::as_str))
+    .map(str::to_string)
+    .unwrap_or_default()
+}
+
+fn number(value: Option<&Value>) -> f64 {
+  value.and_then(Value::as_f64).unwrap_or(0.0)
+}
+
+fn event_timestamp(event: &Value) -> anyhow::Result<Option<Timestamp>> {
+  event
+    .get("written_at")
+    .or_else(|| event.get("timestamp"))
+    .and_then(Value::as_str)
+    .map(|stamp| stamp.parse().with_context(|| format!("parsing run-log timestamp {stamp:?}")))
+    .transpose()
+}
+
+fn optional_read(path: &Path) -> anyhow::Result<Option<Vec<u8>>> {
+  match fs::read(path) {
+    Ok(bytes) => Ok(Some(bytes)),
+    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+    Err(error) => Err(error).with_context(|| format!("reading {}", path.display())),
+  }
+}
+
+fn user_wake_regex() -> &'static Regex {
+  static REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+  REGEX.get_or_init(|| Regex::new(r"(?m)^\[User message\]").expect("the user-wake expression is valid"))
+}
+
+fn memo_regex() -> &'static Regex {
+  static REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+  REGEX.get_or_init(|| Regex::new(r"memo[\w.-]*\.md").expect("the memo path expression is valid"))
+}
+
+fn sleep_regex() -> &'static Regex {
+  static REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+  REGEX.get_or_init(|| Regex::new(r"\bsleep\s+\d").expect("the sleep expression is valid"))
+}
+
+fn ci_regex() -> &'static Regex {
+  static REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+  REGEX.get_or_init(|| {
+    Regex::new(r"gh (?:pr checks|run (?:watch|view|list)|pr view)|gh api [^|]*(?:runs|check)")
+      .expect("the CI polling expression is valid")
+  })
+}
+
+fn queue_regex() -> &'static Regex {
+  static REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+  REGEX.get_or_init(|| {
+    Regex::new(r"\b(?:squeue|sacct|sbatch|scontrol|scancel)\b").expect("the queue polling expression is valid")
+  })
+}
+
+fn status_regex() -> &'static Regex {
+  static REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+  REGEX.get_or_init(|| Regex::new(r"charliebot web status set\b").expect("the status expression is valid"))
+}
+
+fn reply_regex() -> &'static Regex {
+  static REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+  REGEX.get_or_init(|| Regex::new(r"charliebot web reply\b").expect("the reply expression is valid"))
+}
+
+fn read_only_command_regex() -> &'static Regex {
+  static REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+  REGEX.get_or_init(|| {
+    Regex::new(
+      r"charliebot (?:memory query|taste query|session (?:show|tree|conclusion|dialog|pending-triggers|trigger)|web status|config get|plan list|backend check)\b",
+    )
+    .expect("the read-only command expression is valid")
+  })
+}
+
+fn read_command_regex() -> &'static Regex {
+  static REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+  REGEX.get_or_init(|| {
+    Regex::new(r"\b(?:cat|sed -n|head|tail|grep|rg|ls|jq|find|awk|wc|git status|git diff|git log)\b")
+      .expect("the read command expression is valid")
+  })
+}
+
+fn held_regex() -> &'static Regex {
+  static REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+  REGEX.get_or_init(|| {
+    Regex::new(r"Nothing was (?:stored|posted)|(?:exit|rc|EXIT|RC)[ =:]*[34]\b")
+      .expect("the held-result expression is valid")
+  })
+}
+
+fn done_regex() -> &'static Regex {
+  static REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+  REGEX.get_or_init(|| {
+    Regex::new(r#""posted": ?true|"updated_at"|\bstored\b|\bposted\b|(?:exit|rc)[ =:]*0\b"#)
+      .expect("the completed-result expression is valid")
+  })
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn raw_logs_are_sorted_oldest_to_newest_with_compressed_parts() {
+    let dir = tempfile::tempdir().expect("temporary directory created");
+    fs::write(dir.path().join("agent.raw.ndjson"), b"live").expect("live log written");
+    fs::write(dir.path().join("agent.raw.ndjson.1.zst"), b"rotated").expect("rotated log written");
+    assert_eq!(raw_parts(dir.path()).expect("log parts listed").len(), 2);
+  }
+
+  #[test]
+  fn command_classes_detect_sleep_ci_queue_status_reply_and_memo_reads() {
+    let cases = [
+      ("Bash", "sleep 30", ToolClass::Sleep),
+      ("Bash", "gh pr checks 42", ToolClass::CiPolling),
+      ("Bash", "squeue --me", ToolClass::QueuePolling),
+      ("Bash", "charliebot web status set --text ready", ToolClass::StatusSet),
+      ("Bash", "charliebot web reply --text ready", ToolClass::ReplySet),
+      ("Read", "/sessions/example/memo.md", ToolClass::MemoRead),
+    ];
+    for (name, input, expected) in cases {
+      assert!(classify_tool(name, input).contains(&expected), "{input}");
+    }
+  }
+
+  #[test]
+  fn held_and_completed_tool_result_patterns_are_distinguished() {
+    assert!(held_regex().is_match("Nothing was posted"));
+    assert!(held_regex().is_match("exit=3"));
+    assert!(done_regex().is_match("{\"posted\": true}"));
+    assert!(!held_regex().is_match("posted successfully"));
+  }
+}

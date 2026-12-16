@@ -63,6 +63,10 @@ const CONFIG: &str =
 
 /// The config of two listed build hosts, tried in this order.
 const TWO_HOSTS: &str = "server:\n  public_url: https://charlie.example.test:18498\nremote_run:\n  hosts: [build-a, build-b]\n";
+const TWO_HOSTS_NO_FLOOR: &str = concat!(
+  "server:\n  public_url: https://charlie.example.test:18498\n",
+  "remote_run:\n  hosts: [build-a, build-b]\n  min_free_gib: 0\n",
+);
 
 /// Free space in KiB that passes the default floor of 100 GiB: the probe's answer for a roomy host, 1 TiB.
 const ROOMY_KIB: u64 = 1024 * 1024 * 1024;
@@ -159,6 +163,13 @@ case "$last" in
       exit 2
     fi
     exit 0
+    ;;
+  *"test -x "*)
+    # The executable check of the pick: the file is looked up in the host's probe home, where a test installs it. It
+    # follows the toolchain case above, whose preflight command also contains `test -x`.
+    check_host="${*: -2:1}"
+    HOME="${FAKE_PROBE_ROOT:?}/$check_host" eval "$last"
+    exit $?
     ;;
   *)
     if [[ -n "${FAKE_BUILD_HOME:-}" ]]; then
@@ -302,6 +313,13 @@ fn run_env(sandbox: &Sandbox, config: &str) -> Env {
   env.insert("FAKE_SSH_LOG".to_string(), sandbox.root().join("ssh.log").display().to_string());
   env.insert("FAKE_PROBE_ROOT".to_string(), sandbox.root().join("probe").display().to_string());
   env
+}
+
+/// Installs the claude binary in `host`'s probe home, the file its shell finds as `~/.local/bin/claude`.
+fn install_claude(sandbox: &Sandbox, host: &str) {
+  let bin = sandbox.root().join("probe").join(host).join(".local/bin");
+  fs::create_dir_all(&bin).expect("the host's bin directory");
+  harness::write_executable(&bin.join("claude"), "#!/usr/bin/env bash\nexit 0\n");
 }
 
 /// Sets the free space, in KiB, that the fake probe reports for `host`.
@@ -4935,4 +4953,162 @@ fn a_file_deleted_locally_is_deleted_remotely_and_an_ignored_remote_file_survive
     "the sync deleted an ignored remote file: {}",
     second.describe()
   );
+}
+
+// Each make-room request of the pick's room check costs a process start per host, so a test that runs one takes over
+// 0.1 s alone. Such tests are integration tests, which dev/integration-paths.toml selects for dev/remote-run changes.
+#[test]
+#[ignore = "integration"]
+fn pick_host_takes_the_second_host_when_the_first_is_short() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli(&sandbox);
+  let project = project(&sandbox);
+  let env = run_env(&sandbox, TWO_HOSTS);
+  set_free_kib(&sandbox, "build-a", LOW_KIB);
+  let run = run_runner(&env, &project, &["--pick-host"]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert_eq!(run.stdout, "build-b\n", "{}", run.describe());
+  assert!(
+    run.stderr.contains("skipped build host build-a: free 45 GiB < floor 100 GiB"),
+    "{}",
+    run.describe()
+  );
+  assert!(run.stderr.contains("using build host build-b (free"), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn pick_host_takes_the_first_host_when_it_has_room_and_asks_no_second_host() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli(&sandbox);
+  let project = project(&sandbox);
+  let env = run_env(&sandbox, TWO_HOSTS);
+  let run = run_runner(&env, &project, &["--pick-host"]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert_eq!(run.stdout, "build-a\n", "{}", run.describe());
+  assert!(!ssh_log(&sandbox).contains("build-b"), "the pick asked build-b: {}", ssh_log(&sandbox));
+}
+
+/// A pick with no host that qualifies stops with 87 and names each listed host with its reason.
+#[test]
+#[ignore = "integration"]
+fn pick_host_names_each_short_host_with_its_free_space_and_exits_87() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli(&sandbox);
+  let project = project(&sandbox);
+  let env = run_env(&sandbox, TWO_HOSTS);
+  set_free_kib(&sandbox, "build-a", LOW_KIB);
+  set_free_kib(&sandbox, "build-b", LOW_KIB);
+  let run = run_runner(&env, &project, &["--pick-host"]);
+  assert_eq!(run.code, 87, "{}", run.describe());
+  assert_eq!(run.stdout, "", "{}", run.describe());
+  assert!(run.stderr.contains("no listed build host can take this build"), "{}", run.describe());
+  assert!(run.stderr.contains("build-a: free 45 GiB < floor 100 GiB"), "{}", run.describe());
+  assert!(
+    run.stderr.contains("build-b: free 45 GiB < floor 100 GiB, build directories are not removed"),
+    "{}",
+    run.describe()
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn pick_host_with_failover_off_checks_only_the_first_host() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli(&sandbox);
+  let project = project(&sandbox);
+  let mut env = run_env(&sandbox, TWO_HOSTS);
+  env.insert("ENABLE_BUILD_HOST_FAILOVER".to_string(), "0".to_string());
+  set_free_kib(&sandbox, "build-a", LOW_KIB);
+  let run = run_runner(&env, &project, &["--pick-host"]);
+  assert_eq!(run.code, 87, "{}", run.describe());
+  assert!(!run.stderr.contains("build-b"), "{}", run.describe());
+  assert!(!ssh_log(&sandbox).contains("build-b"), "the pick asked build-b: {}", ssh_log(&sandbox));
+}
+
+#[test]
+fn pick_host_names_the_pinned_host_without_a_check() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli(&sandbox);
+  let project = project(&sandbox);
+  let mut env = run_env(&sandbox, TWO_HOSTS);
+  env.insert("REMOTE_RUN_BUILD_HOST".to_string(), "build-b".to_string());
+  set_free_kib(&sandbox, "build-b", LOW_KIB);
+  let run = run_runner(&env, &project, &["--pick-host"]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert_eq!(run.stdout, "build-b\n", "{}", run.describe());
+  assert_eq!(ssh_log(&sandbox), "", "the pinned pick reached a host: {}", ssh_log(&sandbox));
+}
+
+#[test]
+fn pick_host_with_a_zero_floor_takes_the_first_answering_host_and_probes_no_room() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli(&sandbox);
+  let project = project(&sandbox);
+  let env = run_env(&sandbox, TWO_HOSTS_NO_FLOOR);
+  set_free_kib(&sandbox, "build-a", LOW_KIB);
+  let run = run_runner(&env, &project, &["--pick-host"]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert_eq!(run.stdout, "build-a\n", "{}", run.describe());
+  assert!(
+    !ssh_log(&sandbox).contains("make-room"),
+    "the zero floor asked for room: {}",
+    ssh_log(&sandbox)
+  );
+}
+
+// The executable check costs an ssh call per host, as the connectivity check does, so a test with two hosts takes over
+// 0.1 s alone and is an integration test.
+#[test]
+#[ignore = "integration"]
+fn pick_host_skips_a_host_without_the_executable_before_it_makes_room() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli(&sandbox);
+  let project = project(&sandbox);
+  let env = run_env(&sandbox, TWO_HOSTS);
+  install_claude(&sandbox, "build-b");
+  let run = run_runner(&env, &project, &["--pick-host", "~/.local/bin/claude"]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert_eq!(run.stdout, "build-b\n", "{}", run.describe());
+  assert!(
+    run.stderr.contains("skipped build host build-a: no executable ~/.local/bin/claude"),
+    "{}",
+    run.describe()
+  );
+  let log = ssh_log(&sandbox);
+  assert!(
+    !log.lines().any(|line| line.contains("build-a") && line.contains("--make-room")),
+    "build-a made room for a run it cannot take: {log}"
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn pick_host_names_each_host_without_the_executable_and_exits_87() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli(&sandbox);
+  let project = project(&sandbox);
+  let env = run_env(&sandbox, TWO_HOSTS);
+  let run = run_runner(&env, &project, &["--pick-host", "~/.local/bin/claude"]);
+  assert_eq!(run.code, 87, "{}", run.describe());
+  assert_eq!(run.stdout, "", "{}", run.describe());
+  assert!(run.stderr.contains("build-a: no executable ~/.local/bin/claude"), "{}", run.describe());
+  assert!(run.stderr.contains("build-b: no executable ~/.local/bin/claude"), "{}", run.describe());
+  assert!(!ssh_log(&sandbox).contains("make-room"), "a host made room: {}", ssh_log(&sandbox));
 }

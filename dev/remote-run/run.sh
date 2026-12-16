@@ -4,6 +4,7 @@
 #   run.sh <command> [args...]
 #   run.sh --dry-run
 #   run.sh --sweep
+#   run.sh --pick-host [PATH]
 #   run.sh -h | --help
 #
 # Called from the directory to run in. Inside a git worktree the sync covers the whole worktree;
@@ -17,13 +18,17 @@
 # take the build when its free space reaches remote_run.min_free_gib GiB after its build directories are removed
 # (build-dirs.sh). A command without cargo needs none and gets no room check. The first listed host is the only one
 # that removes build directories. A host that shows a Tailscale login link is skipped at once.
+# --pick-host prints the build host that a gate run pins (remote_run_pick_host): the first listed host, in order, that
+# answers, has the executable file PATH when one is given (a path the host's shell expands, such as ~/.local/bin/x),
+# and can take a build by the same rule, or REMOTE_RUN_BUILD_HOST when it is set. It runs no command, no sweep and no
+# sync; a short first listed host is cleaned as for a run that needs room.
 # Exit 2 is this script's own refusal: an argument, configuration or module check, or a sync check. 86 is the exit
 # when no listed host can take the build and one asked for a Tailscale login, and also when a login link stops the sync,
 # the command or the copy-back after the host was chosen; 87 is the exit when none can take it otherwise.
 #
 # -h or --help, given alone, prints the usage to stdout and exits 0. Any other first argument that
-# starts with "-" exits 2 with the usage on stderr, except --dry-run and --sweep given alone. Both checks run
-# before the config read, the sync, the sweep and every ssh call.
+# starts with "-" exits 2 with the usage on stderr, except --dry-run and --sweep given alone, and --pick-host with at most
+# one PATH. Both checks run before the config read, the sync, the sweep and every ssh call.
 set -euo pipefail
 
 # The usage lists the forms, when the sweep runs, and the exit codes. A refused argument prints it to stderr with
@@ -33,6 +38,7 @@ usage() {
 usage: $0 <command> [args...]
        $0 --dry-run
        $0 --sweep
+       $0 --pick-host [PATH]
        $0 -h | --help
 
 Syncs the current tree to a listed build host, runs <command> there, and copies the results back. A command with
@@ -52,7 +58,10 @@ REMOTE_RUN_TREE_RETENTION_DAYS sets it. A tree in use or locked is kept, and an 
 is kept. After the sweep, the first listed host removes build directories until it reaches the floor, for --sweep,
 --dry-run, and a command that needs room; a command without cargo removes none in that step.
 --dry-run reports the trees the sweep would remove and the build directories the first listed host would remove, and
-deletes nothing. --sweep runs the sweep alone and prints how many trees it removed and kept.
+deletes nothing. --sweep runs the sweep alone and prints how many trees it removed and kept. --pick-host prints the
+build host that a gate run pins: the first listed host, in order, that answers, has the executable file PATH when one
+is given, and can take a build, or the host that REMOTE_RUN_BUILD_HOST names. It runs no other step, but a short first
+listed host is cleaned as for a run that needs room.
 
 Exit codes: the command's own code, unchanged once a build host has answered, 255 included, and kept when the
 copy-back of its changes fails (a login link that stops the copy-back gives 86 instead); 2 for this script's own
@@ -69,20 +78,29 @@ if (( $# == 1 )) && [[ "$1" == -h || "$1" == --help ]]; then
 fi
 dry_run=0
 sweep_only=0
+pick_host=0
+pick_executable=''
 if (( $# == 0 )); then
   usage >&2
   exit 2
 fi
-if [[ "$1" == -* ]]; then
+if [[ "$1" == --pick-host ]] && (( $# <= 2 )); then
+  pick_host=1
+  pick_executable=${2-}
+  if (( $# == 2 )) && [[ -z "$pick_executable" ]]; then
+    usage >&2
+    exit 2
+  fi
+  set --
+elif [[ "$1" == -* ]]; then
   if (( $# != 1 )) || [[ "$1" != --dry-run && "$1" != --sweep ]]; then
     usage >&2
     exit 2
   fi
-  if [[ "$1" == --dry-run ]]; then
-    dry_run=1
-  else
-    sweep_only=1
-  fi
+  case "$1" in
+    --dry-run) dry_run=1 ;;
+    --sweep) sweep_only=1 ;;
+  esac
   set --
 fi
 
@@ -127,6 +145,13 @@ if (( dry_run == 0 && sweep_only == 0 )); then
 else
   sync_root=''
   tree_name=''
+fi
+
+# --pick-host prints the build host that a gate run pins, and makes no other call: no module check, sweep or sync.
+if (( pick_host )); then
+  remote_run_pick_host "$pick_executable"
+  printf '%s\n' "$REMOTE_RUN_HOST"
+  exit 0
 fi
 
 # A tree without pyproject.toml has no Python project: its payload carries an empty Python version.

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # The acceptance runs of the opening check (plan 1 v5 §4.2 and its two additions). Each model run executes on the
-# build host (REMOTE_RUN_BUILD_HOST when set, else the first of `remote_run.hosts` that answers) through
-# dev/remote-run/run.sh, in a scratch home there: a copy of this host's config with `ui.user_name` set for the
-# acceptance only, the gateway credential that the probe backends read, the pages, and the chat logs of the sessions
-# that the pages link to. The config and credentials of this host are not changed.
+# build host (REMOTE_RUN_BUILD_HOST when set, else the first listed host that answers and has the free space a
+# build needs) through dev/remote-run/run.sh, in a scratch home there: a copy of this host's config with
+# `ui.user_name` set for the acceptance only, the gateway credential that the probe backends read, the pages, and
+# the chat logs of the sessions that the pages link to. The config and credentials of this host are not changed.
 #
 #   run.sh pin                fetch each page's pinned copy from the build host, checked against inputs.json (once)
 #   run.sh stage              copy the config copy, the pages and the linked chat logs to the build host
@@ -19,6 +19,9 @@
 #   run.sh accept <item>      run acceptance item 1, 3, 5 or 6 (items 2 and 4 read the item 1 and 3 runs), or all
 #   run.sh summary            print each item's results and the gate from the last runs; exits 1 when the gate fails
 #   run.sh unstage            remove the gateway credential copy from the build host's scratch home
+#
+# A subcommand that reaches a build host exits with the runner's status when no listed host can take the build: 86 for
+# a Tailscale login link, 87 otherwise. The stop names each listed host with its reason.
 #
 # A run that no backend answered is an infra error, not a verdict: it is kept in infra.jsonl, and the run is repeated
 # once. The repeat's line is the run's record, so an infra error after the repeat fails the gate, and `summary`
@@ -44,42 +47,18 @@ OUT=${OPENING_COLDREAD_OUT:-$LOCAL/out}
 # The pinned copy of each page: the bytes whose sha256 inputs.json names. A session may rewrite its artifact after the
 # pin; the runs measure this copy, not the live artifact.
 PINNED="$LOCAL/pinned"
-# The build host of a run: REMOTE_RUN_BUILD_HOST when it is set (a name that remote_run.hosts lists), else the first
-# listed host that answers a connectivity check. The probe reads the gateway key that stage copies, so no Claude login
-# is asked for. The staging calls (ssh, scp, rsync) and dev/remote-run/run.sh must reach that same host, so
-# REMOTE_RUN_BUILD_HOST pins run.sh to it, and ENABLE_BUILD_HOST_FAILOVER=0 keeps run.sh from moving a run to another
-# listed host. Only the subcommands that reach a build host pick it, so unstage cleans up whatever host is listed.
-export ENABLE_BUILD_HOST_FAILOVER=0
-# The time limit of one host's check, in seconds: the runner's own limit, so both wait the same time for a host.
-CONNECT_TIMEOUT=${REMOTE_RUN_CONNECT_TIMEOUT:-60}
+# The build host of a run is the one that `dev/remote-run/run.sh --pick-host` prints: REMOTE_RUN_BUILD_HOST when it
+# is set (a name that remote_run.hosts lists), else the first listed host that answers, has the claude program at
+# ~/.local/bin/claude and has the free space a build needs (the runner's own rule, with its cleaning on the first
+# listed host). A host that is short or lacks the program is skipped, and the stop names each host with its reason
+# when none qualifies (exit 86 for a Tailscale login link, 87 otherwise). The probe reads the gateway key that stage
+# copies, so no Claude login is asked for. The staging calls (ssh, scp, rsync) and dev/remote-run/run.sh must reach
+# that same host, so the pick exports REMOTE_RUN_BUILD_HOST, which pins run.sh to it, and ENABLE_BUILD_HOST_FAILOVER=0,
+# which keeps run.sh from moving a run to another listed host. The pick itself runs with failover on. Only the
+# subcommands that reach a build host pick it, so unstage cleans up whatever host is listed.
 pick_build_host() {
-  local listed host status
-  local tried=()
-  listed=$(charliebot config get remote_run.hosts) \
-    || { echo "run.sh: cannot read remote_run.hosts from config.yaml" >&2; exit 2; }
-  if [ -n "${REMOTE_RUN_BUILD_HOST:-}" ]; then
-    grep -qxF -- "$REMOTE_RUN_BUILD_HOST" <<<"$listed" \
-      || { echo "run.sh: REMOTE_RUN_BUILD_HOST names $REMOTE_RUN_BUILD_HOST, which remote_run.hosts does not list" >&2
-           exit 2; }
-    HOST=$REMOTE_RUN_BUILD_HOST
-  else
-    HOST=
-    while IFS= read -r host; do
-      status=0
-      timeout -k 5 "$CONNECT_TIMEOUT" "$REPO/dev/remote-run/ssh-guard.pl" --server-alive 3 "$host" true </dev/null \
-        || status=$?
-      if [ "$status" = 0 ]; then
-        HOST=$host
-        break
-      fi
-      case $status in
-        86) tried+=("$host (Tailscale login link)") ;;
-        *) tried+=("$host (no answer, status $status)") ;;
-      esac
-    done <<<"$listed"
-    [ -n "$HOST" ] || { echo "run.sh: no build host in remote_run.hosts answers. Tried: ${tried[*]}" >&2; exit 1; }
-  fi
-  export REMOTE_RUN_BUILD_HOST=$HOST
+  HOST=$(cd "$REPO" && ENABLE_BUILD_HOST_FAILOVER=1 dev/remote-run/run.sh --pick-host '~/.local/bin/claude') || exit $?
+  export REMOTE_RUN_BUILD_HOST=$HOST ENABLE_BUILD_HOST_FAILOVER=0
 }
 REMOTE_SCRATCH=scripts/20261209_opening_coldread
 # The probe's error texts for a run that no backend answered: an infra error, counted apart from verdict misses.

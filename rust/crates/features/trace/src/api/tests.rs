@@ -20,14 +20,20 @@ use tower::ServiceExt;
 
 use super::*;
 
-const TRACE_A: &str = r#"{"traceEvents":[{"ph":"X","pid":1,"tid":1,"ts":0,"dur":5,"name":"span_a"}]}"#;
-const TRACE_B: &str = r#"{"traceEvents":[{"ph":"X","pid":1,"tid":1,"ts":0,"dur":7,"name":"span_b"}]}"#;
+const TRACE_A: &str =
+  r#"{"traceEvents":[{"ph":"X","pid":1,"tid":1,"ts":0,"dur":5,"name":"span_a"}]}"#;
+const TRACE_B: &str =
+  r#"{"traceEvents":[{"ph":"X","pid":1,"tid":1,"ts":0,"dur":7,"name":"span_b"}]}"#;
 
 #[test]
 fn query_and_path_helpers_keep_order_and_encoding() {
   let query = query_pairs(Some("trace=one&trace=two+words&slim=No&slim=yes"));
   assert_eq!(
-    query.iter().filter(|(name, _)| name == "trace").map(|(_, value)| value.as_str()).collect::<Vec<_>>(),
+    query
+      .iter()
+      .filter(|(name, _)| name == "trace")
+      .map(|(_, value)| value.as_str())
+      .collect::<Vec<_>>(),
     vec!["one", "two words"]
   );
   assert_eq!(last_value(&query, "slim"), Some("yes"));
@@ -46,7 +52,10 @@ fn trace_input_preserves_mount_and_absolute_file_urls() {
     trace_input("/tmp/a.json"),
     ("/absolute_filepath/tmp/a.json".to_string(), Some(PathBuf::from("/tmp/a.json")))
   );
-  assert_eq!(trace_input("https://example.invalid/a.json"), ("https://example.invalid/a.json".to_string(), None));
+  assert_eq!(
+    trace_input("https://example.invalid/a.json"),
+    ("https://example.invalid/a.json".to_string(), None)
+  );
 }
 
 /// The checkout, which holds the web templates the viewer renders.
@@ -72,7 +81,8 @@ impl Harness {
     fs::write(home.path().join(CONFIG_FILENAME), "backends:\n  options: []\n").unwrap();
     let mut registry = RuntimeHooks::new();
     registry.add_page_package("features.trace").expect("the trace page package lists once");
-    let features: Arc<FeatureContext> = features_at(home.path(), repo_root(), Env::new(), Arc::new(registry));
+    let features: Arc<FeatureContext> =
+      features_at(home.path(), repo_root(), Env::new(), Arc::new(registry));
     Harness { _home: home, router: router(&features), traces }
   }
 
@@ -123,7 +133,8 @@ fn event_names(merged: &[u8]) -> Vec<String> {
 #[tokio::test]
 async fn the_viewer_loads_one_trace_named_by_the_file_server_mount() {
   let harness = Harness::new();
-  let uri = format!("/perfetto?trace={FILE_SERVER_MOUNT}{}", harness.trace("trace_a.json").display());
+  let uri =
+    format!("/perfetto?trace={FILE_SERVER_MOUNT}{}", harness.trace("trace_a.json").display());
   assert_eq!(harness.load_through_viewer(&uri).await, TRACE_A.as_bytes());
 }
 
@@ -143,7 +154,10 @@ async fn the_viewer_merges_two_traces_named_by_the_file_server_mount() {
     harness.trace("trace_b.json").display(),
   );
   let names = event_names(&harness.load_through_viewer(&uri).await);
-  assert!(names.iter().any(|name| name == "span_a") && names.iter().any(|name| name == "span_b"), "{names:?}");
+  assert!(
+    names.iter().any(|name| name == "span_a") && names.iter().any(|name| name == "span_b"),
+    "{names:?}"
+  );
 }
 
 #[tokio::test]
@@ -151,7 +165,10 @@ async fn the_viewer_merges_a_directory_named_by_the_file_server_mount() {
   let harness = Harness::new();
   let uri = format!("/perfetto?dir={FILE_SERVER_MOUNT}{}", harness.traces.display());
   let names = event_names(&harness.load_through_viewer(&uri).await);
-  assert!(names.iter().any(|name| name == "span_a") && names.iter().any(|name| name == "span_b"), "{names:?}");
+  assert!(
+    names.iter().any(|name| name == "span_a") && names.iter().any(|name| name == "span_b"),
+    "{names:?}"
+  );
 }
 
 #[tokio::test]

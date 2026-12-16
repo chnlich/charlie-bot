@@ -429,7 +429,7 @@ pub(crate) struct TreeIndex {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct TreeIndexInput {
   pub(crate) session_id: String,
-  pub(crate) metadata: Option<(i64, i64)>,
+  pub(crate) metadata: Option<(u64, i64, i64)>,
   pub(crate) history: Option<FileIdentity>,
 }
 

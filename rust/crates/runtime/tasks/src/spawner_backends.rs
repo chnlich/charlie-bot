@@ -10,6 +10,7 @@ use charliebot_core::config::{BackendOption, CallClass, CallTarget, CharlieBotCo
 use charliebot_store::Store;
 use charliebot_store::StoreError;
 use charliebot_store::metadata::{SessionMetadata, TaskType, UtcDateTime};
+use charliebot_store::run_records::RunRecord;
 
 use crate::review::ReviewScope;
 
@@ -128,6 +129,23 @@ pub fn resolve_reattached_run_option(
     .ok_or_else(|| value_error(format!("recorded member '{member_id}' is not in backends.options")))?;
   option.required_model("backend").map_err(value_error)?;
   Ok(option.clone())
+}
+
+/// The backend id that a member failure of `run` is recorded against. A run that names an option records that option.
+/// A run that names a pool records the member its process ran on, resolved as a re-attach resolves it, so the failure
+/// lands on the login the process used and not on the pool's present pick.
+pub fn failed_run_backend_id(
+  cfg: &CharlieBotConfig,
+  pool: &BackendPool,
+  meta: &SessionMetadata,
+  run: &RunRecord,
+  backend_id: &str,
+) -> anyhow::Result<String> {
+  if cfg.backends.pool(backend_id).is_none() {
+    return Ok(backend_id.to_string());
+  }
+  let option = resolve_reattached_run_option(cfg, pool, meta, backend_id, run.model.as_deref(), &run.id)?;
+  Ok(option.id)
 }
 
 /// The `backends.pools` id that `backends.calls` names for `class`, or `None` when the key is unset, names a session or

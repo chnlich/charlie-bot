@@ -670,14 +670,19 @@ impl Drop for ReattachHoldGuard {
 
 struct ReattachLifecycle;
 
+/// The `CLAUDE_CONFIG_DIR` that process `pid` names in its environment, empty when it names none.
+fn environ_login(pid: u32) -> String {
+  let data = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
+  data
+    .split(|byte| *byte == 0)
+    .filter_map(|entry| String::from_utf8(entry.to_vec()).ok())
+    .find_map(|entry| entry.strip_prefix("CLAUDE_CONFIG_DIR=").map(str::to_string))
+    .unwrap_or_default()
+}
+
 impl BackendLifecycle for ReattachLifecycle {
   fn reattach_hold(&self, _cfg: &CharlieBotConfig, pid: u32, _run_id: &str) -> ReattachHold {
-    let data = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
-    let login = data
-      .split(|byte| *byte == 0)
-      .filter_map(|entry| String::from_utf8(entry.to_vec()).ok())
-      .find_map(|entry| entry.strip_prefix("CLAUDE_CONFIG_DIR=").map(str::to_string));
-    REATTACH_LOGINS.lock().expect("reattach logins mutex is not poisoned").push(login.unwrap_or_default());
+    REATTACH_LOGINS.lock().expect("reattach logins mutex is not poisoned").push(environ_login(pid));
     REATTACH_HOLDS_ALIVE.fetch_add(1, Ordering::SeqCst);
     ReattachHold { private: Some(Arc::new(ReattachHoldGuard) as Arc<dyn Any + Send + Sync>) }
   }
@@ -686,8 +691,17 @@ impl BackendLifecycle for ReattachLifecycle {
 fn register_reattach_pool(
   registry: &mut charliebot_services::RuntimeHooks,
 ) -> Result<(), charliebot_services::HookError> {
+  register_pooled_type(registry, "reattach_pool", Arc::new(ReattachLifecycle))
+}
+
+/// Registers a pooled backend type with the re-attach fixture's traits and `lifecycle`.
+fn register_pooled_type(
+  registry: &mut charliebot_services::RuntimeHooks,
+  type_name: &'static str,
+  lifecycle: Arc<dyn BackendLifecycle>,
+) -> Result<(), charliebot_services::HookError> {
   registry.backend_type(scripted_type(
-    "reattach_pool",
+    type_name,
     BackendTraits {
       resume: ResumeStyle::CliFlag,
       restart_reattach: true,
@@ -698,8 +712,65 @@ fn register_reattach_pool(
       resume_reloads_instructions: true,
       review_image_reads: charliebot_services::backend::ReviewImageReads::None,
     },
-    Some(Arc::new(ReattachLifecycle)),
+    Some(lifecycle),
   ))
+}
+
+/// The logins that the mixed-pool lifecycle's reattach hold read from its processes, in the order the holds were taken.
+static MIXED_HOLD_LOGINS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// A lifecycle that records the login of each process its reattach hold reads, and takes no hold itself.
+struct MixedLifecycle;
+
+impl BackendLifecycle for MixedLifecycle {
+  fn reattach_hold(&self, _cfg: &CharlieBotConfig, pid: u32, _run_id: &str) -> ReattachHold {
+    MIXED_HOLD_LOGINS.lock().expect("mixed hold logins mutex is not poisoned").push(environ_login(pid));
+    ReattachHold::none()
+  }
+}
+
+fn register_mixed_pool(registry: &mut charliebot_services::RuntimeHooks) -> Result<(), charliebot_services::HookError> {
+  register_pooled_type(registry, "mixed_pool", Arc::new(MixedLifecycle))
+}
+
+/// A live run recorded on a pool whose recorded member and the pool's present pick take different backend types takes
+/// its reattach hold from the lifecycle of the member its process runs on, not from the present pick's.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_reattach_hold_follows_the_recorded_member_not_the_present_pick() -> anyhow::Result<()> {
+  let guard = ProcessGroupGuard::new();
+  let present = script_option("present-member", "exit 0");
+  let recorded = BackendOption { backend_type: "mixed_pool".to_string(), ..script_option("recorded-member", "exit 0") };
+  let stack = Stack::start_with_package(
+    vec![present, recorded],
+    vec!["present-member".to_string(), "recorded-member".to_string()],
+    ("mixed_pool", register_mixed_pool),
+  )
+  .await?;
+  let worker = stack.node_on("worker", None, TaskProfile::Worker, Some(script_run_spec()), ROTATION_POOL_ID).await?;
+  model_pool::set_current_member(&stack.features, &worker.id, "recorded-member").await?;
+  let pool_run =
+    RunRecord { backend: Some(ROTATION_POOL_ID.to_string()), ..queued_run(&worker.id, "run-mixed", RunKind::Work) };
+  stack.register(pool_run).await?;
+  stage_raw_result(&stack.store().run_dir(&worker.id, "run-mixed"), Duration::from_secs(1))?;
+
+  let mut live = Command::new("/bin/sleep")
+    .arg("30")
+    .env("CLAUDE_CONFIG_DIR", "/synthetic/recorded-login")
+    .process_group(0)
+    .spawn()?;
+  guard.track(live.id());
+  let pid_start = identity::pin_process_identity(live.id()).pid_start.context("a stat line")?;
+  stack.launch(&worker.id, "run-mixed", live.id(), &pid_start).await?;
+
+  stack.node_pass(&worker.id).await?;
+
+  let logins = MIXED_HOLD_LOGINS.lock().expect("mixed hold logins mutex is not poisoned").clone();
+  assert_eq!(logins, ["/synthetic/recorded-login"], "the hold reads the login of the process the record names");
+  live.kill()?;
+  live.wait()?;
+  settle_until(|| Ok(run_records::terminal_outcome(&stack.run_events(&worker.id)?, "run-mixed")?.is_some())).await?;
+  Ok(())
 }
 
 /// A boot whose live keyed run and live record-less run each take a login hold from their process's environment

@@ -1070,6 +1070,144 @@ async fn test_a_restart_reattaches_a_live_pool_run_with_an_unlisted_member_on_th
   Ok(())
 }
 
+/// The errored result of a login whose quota is spent, with no status code: the text alone names the spent quota.
+fn spent_quota_result() -> Value {
+  json!({
+    "type": ET::RESULT,
+    "is_error": true,
+    "result": "You've hit your usage limit \u{b7} resets 3:50am (America/Los_Angeles)"
+  })
+}
+
+/// Drains a pool run whose process ended while the server was down. The run records `run_backend`, its session records
+/// `recorded` as the member it runs on, and the process ran on `process_login` and wrote `events` to the raw log. The
+/// restart finds the process dead, so the run drains. Returns the session as the drain left it.
+async fn drain_pool_run(
+  setup: &Setup,
+  root: &Root,
+  process_login: &str,
+  recorded: &str,
+  run_backend: &str,
+  events: &[Value],
+) -> anyhow::Result<SessionMetadata> {
+  let store = &setup.features.store;
+  let created = store
+    .create_task(
+      CreateTask {
+        request_id: "t1".to_string(),
+        task_parent_id: None,
+        profile: TaskProfile::Worker,
+        task: Some(TaskSpec { goal: "t1".to_string(), ..TaskSpec::default() }),
+        name: Some("S".to_string()),
+        backend: Some(POOLED.to_string()),
+        group: None,
+        session_id: None,
+      },
+      TaskCaller::Operator,
+      Map::new(),
+    )
+    .await?;
+  let session_id = created.id.clone();
+  model_pool::set_current_member(&setup.features, &session_id, recorded).await?;
+  let run = RunRecord {
+    backend: Some(run_backend.to_string()),
+    model: Some("test-model".to_string()),
+    native_session_id: Some(CC_ID.to_string()),
+    ..synthetic_run(&session_id, "t1", RunKind::Work)
+  };
+  let guard = store.control_lock().await;
+  store.register_run_locked(&guard, &session_id, run, None).await?;
+  drop(guard);
+
+  let mut process = Command::new("/bin/sleep")
+    .arg(HOLD_SECONDS.to_string())
+    .env("CLAUDE_CONFIG_DIR", root.claude(process_login))
+    .process_group(0)
+    .spawn()?;
+  setup.guard.track(process.id());
+  let pid_start = identity::pin_process_identity(process.id()).pid_start.context("the process has a stat line")?;
+  store.record_launch(&session_id, "t1", process.id(), &pid_start).await?;
+  process.kill()?;
+  process.wait()?;
+  make_transcript(&root.claude(process_login), CC_ID)?;
+  let run_dir = store.run_dir(&session_id, "t1");
+  fs::create_dir_all(&run_dir)?;
+  let mut raw = String::new();
+  for event in events {
+    raw.push_str(&format!("{}\n", serde_json::to_string(event)?));
+  }
+  fs::write(run_dir.join(RAW_LOG_NAME), raw)?;
+
+  let mut counters = PassCounters::default();
+  recovery::reconcile_node(&setup.features, &setup.tasks.adapter, &session_id, &mut counters, None).await?;
+  settle_until(|| Ok(store.run_has_terminal_outcome(&session_id, "t1")?)).await?;
+  store.load_meta(&session_id).await?.context("the session is still stored")
+}
+
+/// The number of quota marks that hold login `label` out at this instant.
+fn login_marks(setup: &Setup, label: &str) -> anyhow::Result<usize> {
+  let pool = Arc::clone(&setup.tasks.pool);
+  Ok(pool.ledger().active_for_account("claude", label, UtcDateTime::now())?.len())
+}
+
+/// A drained run whose session and run name `ext-1`, with a quota refusal in its output, books its account and its
+/// quota mark to `ext-1`, the login its process used, not to the pool's present pick `main`.
+#[tokio::test]
+#[ignore = "integration"]
+async fn test_a_drained_member_run_with_a_quota_refusal_is_booked_to_its_recorded_member() -> anyhow::Result<()> {
+  let root = Root::new()?;
+  let state = Arc::new(ClaudeAccountState::new());
+  let scripts = Scripts::new(Vec::new());
+  let config = pooled_config(&root, &["main", "ext-1"], &scripts.token)?;
+  let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
+  let present = setup.tasks.pool.selector(&setup.cfg).peek(POOLED, &SelectionContext::new(UtcDateTime::now()))?;
+  assert_eq!(present.choice.map(|choice| choice.option.id).as_deref(), Some(pooled_member("main").as_str()));
+
+  let meta = drain_pool_run(
+    &setup,
+    &root,
+    "ext-1",
+    &pooled_member("ext-1"),
+    &pooled_member("ext-1"),
+    &[assistant_text("working"), spent_quota_result()],
+  )
+  .await?;
+
+  assert_eq!(claude_metadata::account_of(&meta).as_deref(), Some("ext-1"));
+  assert_eq!(login_marks(&setup, "ext-1")?, 1, "the quota refusal marks the login its process used");
+  assert_eq!(login_marks(&setup, "main")?, 0, "the pool's present pick takes no mark");
+  Ok(())
+}
+
+/// A drained run whose record names the pool `POOLED`, with its session recording `ext-1` and a quota refusal in its
+/// output, books its account and its quota mark to `ext-1`, not to the pool's present pick `main`.
+#[tokio::test]
+#[ignore = "integration"]
+async fn test_a_drained_pool_run_with_a_quota_refusal_is_booked_to_its_recorded_member() -> anyhow::Result<()> {
+  let root = Root::new()?;
+  let state = Arc::new(ClaudeAccountState::new());
+  let scripts = Scripts::new(Vec::new());
+  let config = pooled_config(&root, &["main", "ext-1"], &scripts.token)?;
+  let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
+  let present = setup.tasks.pool.selector(&setup.cfg).peek(POOLED, &SelectionContext::new(UtcDateTime::now()))?;
+  assert_eq!(present.choice.map(|choice| choice.option.id).as_deref(), Some(pooled_member("main").as_str()));
+
+  let meta = drain_pool_run(
+    &setup,
+    &root,
+    "ext-1",
+    &pooled_member("ext-1"),
+    POOLED,
+    &[assistant_text("working"), spent_quota_result()],
+  )
+  .await?;
+
+  assert_eq!(claude_metadata::account_of(&meta).as_deref(), Some("ext-1"));
+  assert_eq!(login_marks(&setup, "ext-1")?, 1, "the quota refusal marks the login its process used");
+  assert_eq!(login_marks(&setup, "main")?, 0, "the pool's present pick takes no mark");
+  Ok(())
+}
+
 #[tokio::test]
 #[ignore = "integration"]
 async fn test_all_logins_rejected_writes_no_option_row_and_the_logins_hold_the_model() -> anyhow::Result<()> {

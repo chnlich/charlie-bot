@@ -80,6 +80,10 @@ Web replies show in the For-you view; the session status is the Status Block of 
 
 ## Delivery
 
+- Before a reply posts or a Waiting on you item is stored, find what the user already said about the same thing in this
+  session's user messages (`charliebot session dialog --from user`), the session memo (`memo.md`), and, when another
+  session started this line, that session's user messages (the same command with `--session <id>`). Revise a statement
+  that goes against those words, and do not ask again what the user has answered.
 - Post with `charliebot web reply --file <path>`; `--help` gives the cold-read rounds. A held reply (exit 3) posts nothing:
   revise and resubmit. A reply posts by its third submission at the latest; a readback with `over_budget` keeps it as the answer.
 - When a turn posts a web reply and no thread reply, its final reply is one short line that names where the turn stands and

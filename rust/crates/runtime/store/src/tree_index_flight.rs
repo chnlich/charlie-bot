@@ -21,6 +21,7 @@ use std::time::Instant;
 use crate::task_tree::{TREE_INDEX_TTL, build_tree_index_until};
 use crate::task_tree_state::{CachedTreeIndex, TreeIndex};
 use crate::tree_index_flight_state::LeaderGuard;
+use crate::tree_index_hold::tree_index_age_held;
 use crate::tree_index_rebuild_log::RebuildTimer;
 use crate::{Store, StoreResult};
 
@@ -49,7 +50,7 @@ impl Store {
         }
         match slot.cached.as_ref() {
           Some(cached) if cached.generation == generation => {
-            if cached.built_at.elapsed() < TREE_INDEX_TTL {
+            if cached.built_at.elapsed() < TREE_INDEX_TTL || tree_index_age_held() {
               return Ok(Some(Arc::clone(&cached.index)));
             }
             Some(Arc::clone(&cached.index))

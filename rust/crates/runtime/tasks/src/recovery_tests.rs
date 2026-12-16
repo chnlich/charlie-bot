@@ -2,6 +2,9 @@ use super::*;
 use crate::task_runtime::TaskRuntime;
 use crate::test_fixtures;
 use charliebot_services::RuntimeHooks;
+use charliebot_services::midturn_delivery::{
+  DeliveryState, EncodedInput, MidturnCodec, Observed, bind_process, release_run,
+};
 use charliebot_store::layout;
 use charliebot_store::metadata::TaskSpec;
 use charliebot_store::run_records::{self, RunOutcome, RunOutcomeKind, SequenceRef};
@@ -226,7 +229,14 @@ async fn a_retry_waits_for_its_triggering_run_to_leave_the_launch_set() {
 /// The task objects over an empty home, as the server's wiring builds them.
 async fn startup_features() -> (tempfile::TempDir, Arc<TaskRuntime>) {
   let home = tempfile::tempdir().expect("temporary directory exists");
-  let features = charliebot_services::test_home::features_over(home.path(), Arc::new(RuntimeHooks::new()));
+  std::fs::write(
+    home.path().join("config.yaml"),
+    charliebot_services::test_home::config_with_workspace(home.path(), ""),
+  )
+  .expect("the synthetic config is written");
+  let mut hooks = RuntimeHooks::new();
+  crate::test_support::empty_memory::register(&mut hooks).expect("the memory entries reader registers");
+  let features = charliebot_services::test_home::features_over(home.path(), Arc::new(hooks));
   let tasks = crate::test_support::task_runtime_over(features);
   (home, tasks)
 }
@@ -1449,4 +1459,153 @@ async fn a_skip_proof_serves_its_verdict_only_while_the_node_keeps_its_identitie
     WalkEntry::Skipped { .. } => {}
     _ => panic!("a stale proof leaves the walk's own verdict"),
   }
+}
+
+/// A codec that writes each prompt and input as one stdin line, keyed by the input id it carries.
+struct LineCodec;
+
+impl MidturnCodec for LineCodec {
+  fn encode_prompt(&mut self, prompt: &str) -> anyhow::Result<EncodedInput> {
+    Ok(EncodedInput { key: "prompt".to_string(), line: format!("{prompt}\n").into_bytes() })
+  }
+
+  fn encode_input(&mut self, input_id: &str, content: &str) -> anyhow::Result<Option<EncodedInput>> {
+    let line = format!("{{\"id\":\"{input_id}\",\"content\":{}}}\n", serde_json::to_string(content)?);
+    Ok(Some(EncodedInput { key: input_id.to_string(), line: line.into_bytes() }))
+  }
+
+  fn write_failed(&mut self, _key: &str) {}
+
+  fn observe(&mut self, _raw: &Value) -> anyhow::Result<Observed> {
+    Ok(Observed { events: Vec::new(), signals: Vec::new() })
+  }
+
+  fn turn_may_end(&self) -> bool {
+    true
+  }
+
+  fn resume(&mut self, _logged_keys: &[String], _transport_dir: &std::path::Path, _cursor: u64) -> anyhow::Result<()> {
+    Ok(())
+  }
+
+  fn restore_undelivered(&mut self, _undelivered: &[String]) -> anyhow::Result<()> {
+    Ok(())
+  }
+}
+
+/// A stdin that keeps every byte the dispatcher writes to the live run.
+struct RecordingStdin(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl tokio::io::AsyncWrite for RecordingStdin {
+  fn poll_write(
+    self: std::pin::Pin<&mut Self>,
+    _cx: &mut std::task::Context<'_>,
+    buf: &[u8],
+  ) -> std::task::Poll<std::io::Result<usize>> {
+    self.0.lock().expect("recording stdin mutex is not poisoned").extend_from_slice(buf);
+    std::task::Poll::Ready(Ok(buf.len()))
+  }
+
+  fn poll_flush(
+    self: std::pin::Pin<&mut Self>,
+    _cx: &mut std::task::Context<'_>,
+  ) -> std::task::Poll<std::io::Result<()>> {
+    std::task::Poll::Ready(Ok(()))
+  }
+
+  fn poll_shutdown(
+    self: std::pin::Pin<&mut Self>,
+    _cx: &mut std::task::Context<'_>,
+  ) -> std::task::Poll<std::io::Result<()>> {
+    std::task::Poll::Ready(Ok(()))
+  }
+}
+
+fn stdin_lines(recorded: &std::sync::Mutex<Vec<u8>>) -> Vec<String> {
+  let bytes = recorded.lock().expect("recording stdin mutex is not poisoned").clone();
+  String::from_utf8(bytes).expect("the live run's stdin is UTF-8").lines().map(str::to_string).collect()
+}
+
+/// One chat-log line past the one-megabyte bound at which a whole-log read is logged.
+fn oversized_assistant_line() -> String {
+  format!("{{\"id\":\"oversized-assistant\",\"type\":\"assistant\",\"content\":\"{}\"}}\n", "x".repeat(1_100_000))
+}
+
+/// A pending input of a session whose Run still runs is offered only once the server is ready. The boot pass reads no
+/// chat log for it and launches nothing, and the dispatch after readiness reads the log once and offers the input.
+#[tokio::test]
+async fn a_live_run_offer_waits_for_readiness_and_reads_no_chat_log_before_it() -> anyhow::Result<()> {
+  let (home, tasks) = startup_features().await;
+  let features = &tasks.features;
+  let session =
+    test_fixtures::manager_session(features, "live-offer-manager", "fable", None, "claude-live-offer").await;
+  {
+    let guard = features.store.control_lock().await;
+    let live = RunRecord {
+      session_id: session.id.clone(),
+      pid: Some(UNUSED_PID),
+      ..run("live-offer-run", RunKind::ManagerTurn, Some("2026-10-18T10:00:00Z"))
+    };
+    features.store.register_run_locked(&guard, &session.id, live, None).await?;
+  }
+  let recorded = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+  let state = DeliveryState::new("live-offer-run", Box::new(LineCodec));
+  std::fs::create_dir_all(home.path().join("run"))?;
+  state.set_run_dir(&home.path().join("run"))?;
+  state.write_prompt(Box::new(RecordingStdin(Arc::clone(&recorded))), Arc::new(|| false), "Initial prompt").await?;
+  bind_process(state);
+  features
+    .store
+    .append_chat_event(&session.id, json!({"id": "pending-live-input", "type": "user", "content": "a follow-up"}))
+    .await?;
+  append_raw_chat_line(&features.store, &session.id, &oversized_assistant_line());
+  assert!(!features.services.startup_stop.is_ready(), "the boot pass runs before readiness");
+
+  features.store.evict_recovery_history(&session.id);
+  let before = features.store.history_work();
+  let boot = crate::offer_deferral::in_boot_walk_pass(tasks.adapter.dispatch.dispatch_pending(&session.id)).await?;
+  let after = features.store.history_work();
+  assert_eq!(boot["launch"], json!(false));
+  assert_eq!(
+    boot["reason"],
+    json!("run live-offer-run takes this node's inputs once the server is ready"),
+    "the live run's offer is deferred, not skipped for want of pending input"
+  );
+  assert_eq!(after.file_reads - before.file_reads, 0, "the boot pass reads no chat log for a live run's input");
+  assert_eq!(stdin_lines(&recorded).len(), 1, "the boot pass writes no input to the live run");
+
+  features.services.startup_stop.mark_ready();
+  let before = features.store.history_work();
+  crate::offer_drain::drain(Arc::clone(&tasks.adapter)).await;
+  let after = features.store.history_work();
+  assert_eq!(after.file_reads - before.file_reads, 1, "the offer reads the chat log once, after readiness");
+  let lines = stdin_lines(&recorded);
+  assert_eq!(lines.len(), 2, "the drain writes the pending input once: {lines:?}");
+  assert!(lines[1].contains("a follow-up"), "{lines:?}");
+
+  tasks.adapter.dispatch.dispatch_pending(&session.id).await?;
+  assert_eq!(stdin_lines(&recorded).len(), 2, "a later dispatch does not write the delivered input again");
+  release_run("live-offer-run");
+  Ok(())
+}
+
+/// A boot pass that finds the task-tree index past its TTL serves the index it holds. The pass rebuilds nothing, so the
+/// first build of the boot is the only one.
+#[tokio::test]
+async fn a_boot_pass_serves_an_aged_tree_index_without_rebuilding_it() -> anyhow::Result<()> {
+  let (_home, tasks) = startup_features().await;
+  let features = &tasks.features;
+  let node = synthetic_node(features, "aged-index-node", TaskProfile::Manager, RunKind::ManagerTurn, 0, false).await;
+  node_pass(&tasks, &node).await?;
+  assert_eq!(features.store.task_tree_index_build_count(), 1, "the first pass builds the index");
+
+  features.store.expire_tree_index_for_test();
+  let before = features.store.task_tree_index_build_count();
+  reconcile_task_tree(features, &tasks.adapter).await?;
+  assert_eq!(
+    features.store.task_tree_index_build_count() - before,
+    0,
+    "a boot pass over an aged index serves it instead of rebuilding it"
+  );
+  Ok(())
 }

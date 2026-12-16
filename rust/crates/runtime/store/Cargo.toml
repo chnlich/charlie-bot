@@ -24,6 +24,9 @@ zstd.workspace = true
 [features]
 # The test-only write-fault seam (`write_faults`). Off by default; only a dev-dependency turns it on.
 write-faults = []
+# The test-only hooks over the task-tree index's age (`expire_tree_index_for_test`). Off by default; only test
+# dev-dependencies turn it on.
+test-hooks = []
 
 [dev-dependencies]
 charliebot-core = { workspace = true, features = ["test-support"] }

@@ -21,6 +21,7 @@ use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 
 use crate::midturn_delivery::ClaimEchoedInputs;
+use crate::offer_deferral::DeferredOffers;
 use crate::turn_merge;
 
 mod closed_ancestor;
@@ -60,6 +61,8 @@ pub struct Dispatcher {
   sequence_completion: Arc<dyn SequenceCompletion>,
   run_completion: Arc<dyn RunFinishedCompletion>,
   executor: RwLock<Option<Arc<dyn DispatchExecutor>>>,
+  /// The sessions whose live-input offer waits for the server's readiness.
+  pub(crate) deferred_offers: DeferredOffers,
 }
 
 impl Dispatcher {
@@ -70,7 +73,14 @@ impl Dispatcher {
     sequence_completion: Arc<dyn SequenceCompletion>,
     run_completion: Arc<dyn RunFinishedCompletion>,
   ) -> Dispatcher {
-    Dispatcher { store, features, sequence_completion, run_completion, executor: RwLock::new(None) }
+    Dispatcher {
+      store,
+      features,
+      sequence_completion,
+      run_completion,
+      executor: RwLock::new(None),
+      deferred_offers: DeferredOffers::default(),
+    }
   }
 
   /// Install the execution adapter used by later dispatch decisions.
@@ -419,6 +429,14 @@ impl Dispatcher {
           continue;
         }
         if run.pid.is_some() {
+          if self.deferred_offers.defer_until_ready(&self.features, session_id) {
+            decision.insert("launch".to_string(), Value::Bool(false));
+            decision.insert(
+              "reason".to_string(),
+              json!(format!("run {} takes this node's inputs once the server is ready", run.id)),
+            );
+            return Ok(Value::Object(decision));
+          }
           crate::midturn_delivery::offer(&self.features, &meta, &run, &pending)
             .await
             .map_err(|error| StoreError::new(error.to_string()))?;

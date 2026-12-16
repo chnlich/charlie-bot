@@ -79,6 +79,7 @@ mod thinking;
 mod tool_rows;
 mod tree_index_flight;
 mod tree_index_flight_state;
+mod tree_index_hold;
 mod tree_index_patch;
 mod tree_index_patch_state;
 mod tree_index_rebuild_log;
@@ -122,4 +123,5 @@ pub use task_tree::{
   TASK_CREATE_REQUEST_ID_REQUIRED, TaskCaller, TaskFacts, TaskState, TaskTreeActivity, TaskTreePage, TaskTreeRow,
   TaskTreeSnapshot, task_spec_hash,
 };
+pub use tree_index_hold::hold_tree_index_age;
 pub use waiting_clicks::ClickRecord;

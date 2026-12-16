@@ -66,6 +66,8 @@ pub mod memo_size;
 pub mod midturn_delivery;
 mod native_session;
 mod no_work;
+mod offer_deferral;
+mod offer_drain;
 pub mod on_demand_context;
 pub mod page_read;
 pub mod prompts;

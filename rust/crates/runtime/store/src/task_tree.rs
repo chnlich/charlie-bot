@@ -2406,8 +2406,10 @@ impl Store {
     Ok(Some(if end == expected.len() { 0 } else { end }))
   }
 
-  #[cfg(test)]
-  pub(crate) fn expire_tree_index_for_test(&self) {
+  /// Age the cached index past its TTL, so the next read takes the stale path. Test builds and the `test-hooks` feature
+  /// expose it.
+  #[cfg(any(test, feature = "test-hooks"))]
+  pub fn expire_tree_index_for_test(&self) {
     if let Some(cached) = self.task_tree_index.lock().expect("task tree index mutex is not poisoned").cached.as_mut() {
       cached.built_at = Instant::now() - TREE_INDEX_TTL - Duration::from_secs(1);
     }

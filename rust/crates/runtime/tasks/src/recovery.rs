@@ -226,6 +226,7 @@ pub fn recovery_step(adapter: Arc<TaskExecutionAdapter>) -> BoxFuture<'static, a
     let started = Instant::now();
     let outcome = reconcile_task_tree(&features, &adapter).await;
     crate::deferred_landing::spawn_drain(Arc::clone(&adapter));
+    crate::offer_drain::spawn_drain(Arc::clone(&adapter));
     match outcome {
       Ok(counters) if !features.services.startup_stop.is_cancelled() => {
         tracing::info!(
@@ -529,7 +530,13 @@ pub async fn reconcile_task_tree(
           Some(&stop),
           &mut pass_timer.steps,
         );
-        reconcile_node_until_stopped(&stop, charliebot_store::hold_aggregator_builds(node_pass)).await
+        reconcile_node_until_stopped(
+          &stop,
+          charliebot_store::hold_tree_index_age(crate::offer_deferral::in_boot_walk_pass(
+            charliebot_store::hold_aggregator_builds(node_pass),
+          )),
+        )
+        .await
       }
       Err(error) => Some(Err(anyhow::Error::new(error))),
     };

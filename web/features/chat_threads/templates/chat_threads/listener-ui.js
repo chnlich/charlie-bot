@@ -3,9 +3,9 @@
 // label, scope}, which the server answers on every session read. A session that listens to no place has no `listener`
 // key.
 //
-// The header pill reads the session the page loaded: the session-rendered event carries it, a listener event in the
-// displayed session's stream re-reads it, and an archive in this tab updates it at once. No control keeps a stale
-// place.
+// The header pill reads the session the page loaded: the session-header-seed event paints it before the engine mounts,
+// the session-rendered event re-reads it, a listener event in the displayed session's stream re-reads it, and an
+// archive in this tab updates it at once. No control keeps a stale place.
 //
 // The dialog's link preview says which platform and scope a link names. It is a preview only: Save sends the link, and
 // the server's answer decides whether the link is accepted.
@@ -119,10 +119,14 @@ function reportListenerRefreshError(error) {
   showToast(error.message, true);
 }
 
-// The page's rendered session carries the header's listener place. Its archive state is not in the rendered session, so
-// the header is read again from the session read, which names it.
-document.addEventListener('charliebot:session-rendered', (event) => {
+// renderSessionView announces the session before the engine mounts, and the header paints its listener place from it
+// there, so the header's height is final when the list is pinned.
+document.addEventListener('charliebot:session-header-seed', (event) => {
   setListenerHeader(event.detail.session);
+});
+
+// The rendered session carries no archive state, so the header is read again from the session read, which names it.
+document.addEventListener('charliebot:session-rendered', (event) => {
   refreshDisplayedListener(event.detail.session.id).catch(reportListenerRefreshError);
 });
 

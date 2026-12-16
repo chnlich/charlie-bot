@@ -5,6 +5,8 @@
 // listener pill (listener-ui.js, its `.listener-pill`) joins the second row beside the usage cell, so the backend switch
 // keeps its width on the first row. It also measures the badge's slot, its margin and its box, into --badge-slot:
 // styles.css caps the title by that width.
+// The displayed session's header paint (charliebot:displayed-header-painted) places the nodes at once, so the header's
+// height is final before the caller reads the list's layout; the observer places the rest of the changes.
 // Outside the range each node goes back to the place the page's markup gives it. The script keeps no state.
 (() => {
   const header = document.querySelector('main > header[data-session-header]');
@@ -44,6 +46,7 @@
   }
 
   const observer = new MutationObserver(place);
+  document.addEventListener('charliebot:displayed-header-painted', place);
   let width = -1;
   // The header's width changes with the window and with the sidebar's resize handle, so the width is the trigger.
   new ResizeObserver(([entry]) => {

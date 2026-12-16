@@ -68,6 +68,8 @@
 //
 //     charliebot:active-session-changed
 //                                 web/static/js/sidebar/session-view.js (SESSION_ID names another session)
+//     charliebot:session-header-seed
+//                                 web/static/js/sidebar/session-open.js (the header paints it before the mount)
 //     charliebot:session-rendered
 //                                 web/static/js/sidebar/session-view.js (a session's history landed beside the composer)
 //     charliebot:session-data-load

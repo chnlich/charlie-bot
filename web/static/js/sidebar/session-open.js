@@ -424,6 +424,9 @@ function renderSessionView(data, {stored = false} = {}) {
   // Update header — the displayed-session module owns the header name and the
   // tab title; a render refreshes the name only.
   refreshDisplayedSessionName(session.id, session.name);
+  // The header's second row (the listener pill) is painted from this session before the engine mounts, so the header
+  // has its final height when the mount pins the list.
+  document.dispatchEvent(new CustomEvent('charliebot:session-header-seed', {detail: {session}}));
 
   // Update backend badge
   updateActiveBackendBadges();

@@ -92,6 +92,7 @@ let lastRendered = {};
 
 function renderSession(documentListeners, session) {
   lastRendered = session;
+  dispatch(documentListeners, 'charliebot:session-header-seed', {session});
   dispatch(documentListeners, 'charliebot:session-rendered', {sessionId: session.id, messages: [], session});
 }
 

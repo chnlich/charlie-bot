@@ -187,8 +187,8 @@ const EXCEPTIONS = [
     ['"⚠️ cron tasks failed to load: alpha, beta".to_string(),', TELEGRAM_ALERT_REASON],
   ]),
   ...byFile('rust/crates/features/chat_threads/src/platforms/discord/discord_client/tests.rs', [
-    ['3333333333333", "222222222222222222", "\\u{1F440}").await.unwrap();', REACTION_REASON],
-    ['3333333333333", "222222222222222222", "\\u{1F440}").await.unwrap();', REACTION_REASON],
+    ['222222222222222222", "\\u{1F440}")', REACTION_REASON],
+    ['222222222222222222", "\\u{1F440}")', REACTION_REASON],
   ]),
   ...byFile('rust/crates/features/chat_threads/src/platforms/discord/discord_listener.rs', [
     ['const ACK_EMOJI: &str = "👀";', REACTION_REASON],

@@ -385,8 +385,7 @@ pub fn select(
     if !decided_quotes.insert(text.clone()) {
       continue;
     }
-    let agent_work =
-      vocabulary.agent_work_terms.iter().any(|term| !whole_word_hits(&text, term).is_empty());
+    let agent_work = vocabulary.agent_work_terms.iter().any(|term| !whole_word_hits(&text, term).is_empty());
     let by_gloss_or_label = glossed_at(visible, quote.end) || names_a_fork_label(&text, fork_labels);
     let explained = quoted_by_user(&parts, user_texts) || (!agent_work && by_gloss_or_label);
     if explained {

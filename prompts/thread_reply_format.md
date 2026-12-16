@@ -48,6 +48,7 @@ one. Every other line addressed to the operator stays in the session. A reply li
 application-route URL. The reply path posts your text as written, so a CharlieBot file-server link refuses the whole
 reply. One exception: on Slack, in a conversation whose only members are the operator and the bot, a reply may also link
 a CharlieBot page or file.
+A picture that a Slack thread asks for goes with the reply, attached with `--image <path>` on the reply command.
 
 A reply the platform refuses with `stale_thread` (412) is not posted. The refusal lists the thread messages the session has
 not read; the session reads them through the platform's contract, and the same reply then goes out.

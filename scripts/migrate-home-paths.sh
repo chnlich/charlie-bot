@@ -121,71 +121,142 @@ in_flight_checks() {
         die "refused: an in-flight release, switch or land process exists (pid $pid: $command $args)" ;;
     esac
   done <<< "$listing"
-  trigger=$(python3 -I - "$SESSIONS_DIR" "$HOME" "$CHARLIEBOT_PROFILE_HOME" "$@" <<'PY'
-import json
-import os
-import re
-import sys
+  trigger=$(node - "$SESSIONS_DIR" "$HOME" "$CHARLIEBOT_PROFILE_HOME" "$@" <<'JS'
+const fs = require('node:fs');
+const path = require('node:path');
 
-sessions, home, profile, *match_paths = sys.argv[1:]
-needles = set()
-for path in match_paths:
-    path = os.path.normpath(path)
-    needles.add(path)
-    for root, variable, forms in (
-        (home, "HOME", ("$HOME/", "${HOME}/", "~/")),
-        (profile, "CHARLIEBOT_HOME", ("$CHARLIEBOT_HOME/", "${CHARLIEBOT_HOME}/")),
-    ):
-        prefix = root.rstrip(os.sep) + os.sep
-        if path.startswith(prefix):
-            tail = path[len(prefix):]
-            needles.update(form + tail for form in forms)
-            if variable == "CHARLIEBOT_HOME" and profile == os.path.join(home, ".charliebot"):
-                needles.add("~/.charliebot/" + tail)
+const [sessionsDir, home, profile, ...matchPaths] = process.argv.slice(2);
 
-patterns = [
-    (path, re.compile(r"(?<![A-Za-z0-9._-])" + re.escape(path) + r"(?=$|[/\s\"'?#])"))
-    for path in sorted(needles)
-]
+// str.isspace() and the re \s escape share one set: the Unicode whitespace characters.
+const SPACE_SRC = String.raw`\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000`;
+const BOUNDARY = String.raw`(?=$|[/` + SPACE_SRC + String.raw`"'?#])`;
 
-def matching_path(value):
-    if isinstance(value, str):
-        for path, pattern in patterns:
-            if pattern.search(value):
-                return path
-    return None
+// os.path.normpath: resolve '.' and '..' textually and drop trailing separators.
+function normpath(p) {
+  if (p === '') return '.';
+  const absolute = p.startsWith('/');
+  const doubled = p.startsWith('//') && !p.startsWith('///');
+  const parts = [];
+  for (const part of p.split('/')) {
+    if (part === '' || part === '.') continue;
+    if (part === '..') {
+      if (parts.length > 0 && parts[parts.length - 1] !== '..') parts.pop();
+      else if (!absolute) parts.push(part);
+    } else {
+      parts.push(part);
+    }
+  }
+  const joined = parts.join('/');
+  if (absolute) return (doubled ? '//' : '/') + joined;
+  return joined === '' ? '.' : joined;
+}
 
-def contains_target(value):
-    path = matching_path(value)
-    if path:
-        return path
-    if isinstance(value, dict):
-        return next((path for item in value.values() if (path := contains_target(item))), None)
-    if isinstance(value, list):
-        return next((path for item in value if (path := contains_target(item))), None)
-    return None
+function escapeRe(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
-if os.path.isdir(sessions):
-    with os.scandir(sessions) as entries:
-        session_dirs = sorted((entry for entry in entries if entry.is_dir(follow_symlinks=False)), key=lambda entry: entry.name)
-    for session in session_dirs:
-        trigger_dir = os.path.join(session.path, "triggers")
-        if not os.path.isdir(trigger_dir):
-            continue
-        with os.scandir(trigger_dir) as entries:
-            trigger_files = sorted(
-                (entry for entry in entries if entry.name.endswith(".json") and entry.is_file(follow_symlinks=False)),
-                key=lambda entry: entry.name,
-            )
-        for entry in trigger_files:
-            with open(entry.path, encoding="utf-8") as handle:
-                record = json.load(handle)
-            targets = record.get("watch_targets", [])
-            path = contains_target(targets)
-            if record.get("status") == "pending" and path:
-                print(f"{path}\t{entry.path}")
-                sys.exit(0)
-PY
+// Code-point order, as sorted() applies to strings.
+function byCodePoint(a, b) {
+  const ca = Array.from(a);
+  const cb = Array.from(b);
+  const n = Math.min(ca.length, cb.length);
+  for (let i = 0; i < n; i += 1) {
+    const d = ca[i].codePointAt(0) - cb[i].codePointAt(0);
+    if (d !== 0) return d;
+  }
+  return ca.length - cb.length;
+}
+
+const needles = new Set();
+for (const matchPath of matchPaths) {
+  const p = normpath(matchPath);
+  needles.add(p);
+  for (const [root, charlie, forms] of [
+    [home, false, ['$HOME/', '${HOME}/', '~/']],
+    [profile, true, ['$CHARLIEBOT_HOME/', '${CHARLIEBOT_HOME}/']],
+  ]) {
+    const prefix = root.replace(/\/+$/, '') + '/';
+    if (p.startsWith(prefix)) {
+      const tail = p.slice(prefix.length);
+      for (const form of forms) needles.add(form + tail);
+      if (charlie && profile === path.posix.join(home, '.charliebot')) {
+        needles.add('~/.charliebot/' + tail);
+      }
+    }
+  }
+}
+
+const patterns = Array.from(needles)
+  .sort(byCodePoint)
+  .map((needle) => ({
+    needle,
+    re: new RegExp('(?<![A-Za-z0-9._-])' + escapeRe(needle) + BOUNDARY),
+  }));
+
+function matchingNeedle(value) {
+  if (typeof value === 'string') {
+    for (const { needle, re } of patterns) {
+      if (re.test(value)) return needle;
+    }
+  }
+  return null;
+}
+
+function containsTarget(value) {
+  const hit = matchingNeedle(value);
+  if (hit !== null) return hit;
+  if (value !== null && typeof value === 'object') {
+    const items = Array.isArray(value) ? value : Object.values(value);
+    for (const item of items) {
+      const found = containsTarget(item);
+      if (found !== null) return found;
+    }
+  }
+  return null;
+}
+
+const utf8 = new TextDecoder('utf-8', { fatal: true });
+
+// Text-mode read: UTF-8 with universal newlines, so \r\n and \r become \n.
+function readUtf8(file) {
+  return utf8.decode(fs.readFileSync(file)).replace(/\r\n?/g, '\n');
+}
+
+function isDirectory(p) {
+  try {
+    return fs.statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectory(sessionsDir)) {
+  const sessionDirs = fs
+    .readdirSync(sessionsDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .sort((a, b) => byCodePoint(a.name, b.name));
+  for (const session of sessionDirs) {
+    const triggerDir = path.posix.join(sessionsDir, session.name, 'triggers');
+    if (!isDirectory(triggerDir)) continue;
+    const triggerFiles = fs
+      .readdirSync(triggerDir, { withFileTypes: true })
+      .filter((entry) => entry.name.endsWith('.json') && entry.isFile())
+      .sort((a, b) => byCodePoint(a.name, b.name));
+    for (const entry of triggerFiles) {
+      const filePath = path.posix.join(triggerDir, entry.name);
+      const record = JSON.parse(readUtf8(filePath));
+      if (record === null || typeof record !== 'object' || Array.isArray(record)) {
+        throw new Error(`trigger record is not a JSON object: ${filePath}`);
+      }
+      const hit = containsTarget(record.watch_targets ?? []);
+      if (record.status === 'pending' && hit !== null) {
+        fs.writeSync(1, `${hit}\t${filePath}\n`);
+        process.exit(0);
+      }
+    }
+  }
+}
+JS
   ) || die "refused: cannot inspect pending watches under $SESSIONS_DIR"
   [ -z "$trigger" ] || die "refused: a pending watch names a component path: $trigger"
 }
@@ -201,43 +272,83 @@ validate_profile_repository() {
 
 rewrite_paths_to_temp() {
   local file=$1 old_name=$2 new_path=$3 mode
-  python3 -I - "$file" "$old_name" "$new_path" "$HOME" "$GROUP" <<'PY'
-import os
-import re
-import stat
-import sys
+  node - "$file" "$old_name" "$new_path" "$HOME" "$GROUP" <<'JS'
+const fs = require('node:fs');
 
-path, name, new, home, group = sys.argv[1:]
-with open(path, encoding="utf-8") as handle:
-    original = handle.read()
-forms = ["$$HOME/" + name, "${HOME}/" + name, "$HOME/" + name, "~/" + name, home + "/" + name]
-pattern = re.compile("(?:" + "|".join(re.escape(form) for form in forms) + r")(?=$|[/\s\"'?#])")
-if group == "publish" and path.endswith("config.yaml"):
-    lines = original.splitlines(keepends=True)
-    in_publish = False
-    count = 0
-    rewritten = []
-    for line in lines:
-        if line and not line[0].isspace() and not line.startswith("#"):
-            in_publish = line.split(":", 1)[0] == "publish"
-        if in_publish:
-            line, found = pattern.subn(lambda _: new, line)
-            count += found
-        rewritten.append(line)
-    updated = "".join(rewritten)
-else:
-    updated, count = pattern.subn(lambda _: new, original)
-if count == 0:
-    raise SystemExit(f"migrate-home-paths: {path} contains no {name} path")
-temporary = path + ".migrate-home-paths.tmp"
-descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-    handle.write(updated)
-    handle.flush()
-    os.fsync(handle.fileno())
-os.chmod(temporary, stat.S_IMODE(os.stat(path).st_mode))
-print(temporary)
-PY
+const [file, name, newPath, home, group] = process.argv.slice(2);
+
+// str.isspace() and the re \s escape share one set: the Unicode whitespace characters.
+const SPACE_SRC = String.raw`\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000`;
+const SPACE_START = new RegExp(`^[${SPACE_SRC}]`);
+const BOUNDARY = String.raw`(?=$|[/` + SPACE_SRC + String.raw`"'?#])`;
+
+const original = new TextDecoder('utf-8', { fatal: true })
+  .decode(fs.readFileSync(file))
+  .replace(/\r\n?/g, '\n');
+
+// str.splitlines(keepends=True): \n, \r, \r\n, \v, \f, \x1c-\x1e, \x85, \u2028 and \u2029 end a line.
+function splitLines(text) {
+  const lines = [];
+  let last = 0;
+  for (const match of text.matchAll(/\r\n|[\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]/g)) {
+    lines.push(text.slice(last, match.index) + match[0]);
+    last = match.index + match[0].length;
+  }
+  if (last < text.length) lines.push(text.slice(last));
+  return lines;
+}
+
+function escapeRe(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+const forms = ['$$HOME/' + name, '${HOME}/' + name, '$HOME/' + name, '~/' + name, home + '/' + name];
+const pattern = new RegExp('(?:' + forms.map(escapeRe).join('|') + ')' + BOUNDARY, 'g');
+
+let count = 0;
+const replace = (text) =>
+  text.replace(pattern, () => {
+    count += 1;
+    return newPath;
+  });
+
+let updated;
+if (group === 'publish' && file.endsWith('config.yaml')) {
+  let inPublish = false;
+  const rewritten = [];
+  for (const line of splitLines(original)) {
+    let out = line;
+    if (line.length > 0 && !SPACE_START.test(line) && !line.startsWith('#')) {
+      inPublish = line.split(':', 1)[0] === 'publish';
+    }
+    if (inPublish) out = replace(out);
+    rewritten.push(out);
+  }
+  updated = rewritten.join('');
+} else {
+  updated = replace(original);
+}
+
+if (count === 0) {
+  fs.writeSync(2, `migrate-home-paths: ${file} contains no ${name} path\n`);
+  process.exit(1);
+}
+
+const temporary = file + '.migrate-home-paths.tmp';
+const fd = fs.openSync(
+  temporary,
+  fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL,
+  0o600
+);
+try {
+  fs.writeFileSync(fd, updated, 'utf8');
+  fs.fsyncSync(fd);
+} finally {
+  fs.closeSync(fd);
+}
+fs.chmodSync(temporary, fs.statSync(file).mode & 0o7777);
+fs.writeSync(1, temporary + '\n');
+JS
 }
 
 file_sha() {

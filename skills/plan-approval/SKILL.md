@@ -6,8 +6,8 @@ user-invocable: false
 
 ## Scope
 
-- This skill governs only the CharlieBot master-to-user approval boundary; a
-  delegated task is already past that boundary.
+- This skill governs only the approval boundary of a line: its approver is the user, or for a child
+  the parent node that the body names; a delegated task is already past that boundary.
 - Plan approval and runtime delegation authorization are separate boundaries. The
   approval interaction approves the settled plan terms; the runtime gate judges each
   later `/delegate` or `/improve` request.

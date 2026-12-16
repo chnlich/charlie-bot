@@ -4,7 +4,8 @@
 # Each PR is a directory $GH_STUB_STATE/prs/<number> holding its head branch, its state and its closing
 # comment. A PR reads MERGED once the tip of its head branch on the bare origin at $GH_STUB_ORIGIN is an
 # ancestor of main, the way GitHub marks a PR merged when its head sha reaches the base branch. Every
-# check run reads green, on the one pull_request workflow run the landing joins by check suite. When
+# check run reads green, on the one pull_request workflow run the landing joins by check suite. That run's jobs list
+# holds one job per check, started before any push, so the CI watch's queue clock counts no queue time. When
 # $GH_STUB_STATE/advance-main holds a sha, the first PR listing moves origin's main there, so main moves after the
 # branch push and before the queued write.
 # Every call is appended to $GH_STUB_STATE/calls.
@@ -154,7 +155,11 @@ case "$group $action" in
     printf '%s' "${option[comment]}" >"$state_dir/prs/$number/comment"
     ;;
   api\ repos/*/actions/runs\?head_sha=*)
-    respond '{"workflow_runs":[{"id":1001,"name":"CI","path":".github/workflows/ci.yml","event":"pull_request","check_suite_id":2001,"status":"completed","conclusion":"success"}]}'
+    # The jobs_url names the jobs list of the run in the repository the landing asked about, as GitHub gives it.
+    respond '{"workflow_runs":[{"id":1001,"name":"CI","path":".github/workflows/ci.yml","event":"pull_request","check_suite_id":2001,"status":"completed","conclusion":"success","jobs_url":"https://api.github.com/'"${action%%/actions/*}"'/actions/runs/1001/jobs"}]}'
+    ;;
+  api\ repos/*/actions/runs/*/jobs\?*)
+    respond '{"total_count":1,"jobs":[{"id":3001,"run_id":1001,"name":"rust-test","status":"completed","conclusion":"success","created_at":"2026-11-10T23:58:00Z","started_at":"2026-11-10T23:59:00Z","completed_at":"2026-11-11T00:00:00Z"}]}'
     ;;
   api\ repos/*/pulls/*)
     number=${action##*/}
@@ -167,7 +172,7 @@ case "$group $action" in
     printf '{"number":%s}\n' "$number"
     ;;
   api\ repos/*/commits/*/check-runs\?*)
-    respond '{"check_runs":[{"name":"rust-test","conclusion":"success","completed_at":"2026-11-11T00:00:00Z","html_url":"https://github.test/checks/1","check_suite":{"id":2001}}]}'
+    respond '{"check_runs":[{"name":"rust-test","status":"completed","conclusion":"success","started_at":"2026-11-10T23:59:00Z","completed_at":"2026-11-11T00:00:00Z","html_url":"https://github.test/checks/1","check_suite":{"id":2001}}]}'
     ;;
   api\ repos/*/commits/*/status)
     respond '{"statuses":[]}'

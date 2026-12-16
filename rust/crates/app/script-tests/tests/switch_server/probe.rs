@@ -11,8 +11,9 @@ use serde_json::json;
 
 use super::world::{
   EXPIRING_WAIT_S, PROBE_CANCEL_WAIT, PROBE_WAIT, UNANSWERED_ALWAYS, World, leftover_warning,
+  repo_switch, step_target_sha,
 };
-use charliebot_shell_harness::Run;
+use charliebot_shell_harness::{self as harness, Run, Sandbox};
 
 const PROBE_BOOTSTRAP: &str = "GET /api/sessions/probe-session/bootstrap";
 const PROBE_CANCEL: &str = "POST /api/sessions/probe-session/runs/probe-run/cancel";
@@ -112,6 +113,59 @@ fn test_probe_fails_and_stops_the_run_when_its_answer_does_not_end_within_the_wa
   assert!(calls.contains(&PROBE_CANCEL.to_string()), "{calls:?}");
   assert_eq!(calls.last(), Some(&PROBE_ARCHIVE.to_string()), "{calls:?}");
   assert_stage_lines(&run);
+}
+
+#[test]
+fn test_probe_names_the_wait_end_when_the_bootstrap_read_starts_after_it() {
+  // The last pass's listing answers while the run is open, before the wait's end. The clock then passes the end, so
+  // the bootstrap read sends no request, and the probe reports the wait's end, not a bad answer. The clock and the
+  // answers are the test's, so the pass crosses the limit without a race.
+  let sandbox = Sandbox::new();
+  let env = sandbox.env();
+  let snippet = r#"source "$1" rust "$2" &&
+CHECK_LABEL=probe && CHECK_SESSION=probe-session && CHECK_START=0 && CHECK_END=1000000 &&
+CHECK_OUTPUTS=1 && listed=0 &&
+check_clock() { if [ "$listed" = 1 ]; then echo 1000001; else echo 999999; fi; } &&
+api() { case "$2" in */runs*) listed=1 ;; *) echo "a request was sent to $2" ;; esac; API_STATUS=200; } &&
+newest_run_fields() { printf 'run-1\x1frunning'; } &&
+probe_wait_output
+echo "probe returned $?""#;
+  let mut command = harness::command("bash", &env);
+  command.args(["-c", snippet, "bash"]).arg(repo_switch()).arg(step_target_sha());
+  let run = harness::run(&mut command);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert_eq!(run.stdout.lines().last(), Some("probe returned 1"), "{}", run.describe());
+  assert!(
+    stage_line(&run, r"probe: run did not end success within \d+s, with 1 assistant message\(s\)"),
+    "{}",
+    run.describe()
+  );
+  assert!(!run.stdout.contains("answered 000"), "{}", run.describe());
+  assert!(!run.stdout.contains("a request was sent"), "{}", run.describe());
+}
+
+#[test]
+fn test_probe_bootstrap_read_sent_with_no_answer_keeps_its_verdict() {
+  // The bootstrap request is sent before the wait's end and gets no answer until the end passes. That is a request
+  // that got no answer, so its verdict stays "the bootstrap answered 000" and is not the wait's end.
+  let sandbox = Sandbox::new();
+  let env = sandbox.env();
+  let snippet = r#"source "$1" rust "$2" &&
+CHECK_LABEL=probe && CHECK_SESSION=probe-session && CHECK_RUN=run-1 && CHECK_START=0 && CHECK_END=1000000 &&
+CHECK_STATE=running && CHECK_OUTPUTS=1 && now=999999 &&
+check_clock() { echo "$now"; } &&
+api() { case "$2" in */bootstrap*) now=1000001; API_STATUS=000 ;; esac; } &&
+check_read_outputs
+echo "read returned $?""#;
+  let mut command = harness::command("bash", &env);
+  command.args(["-c", snippet, "bash"]).arg(repo_switch()).arg(step_target_sha());
+  let run = harness::run(&mut command);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert_eq!(run.stdout.lines().last(), Some("read returned 1"), "{}", run.describe());
+  assert!(run.stdout.contains("probe: the bootstrap answered 000"), "{}", run.describe());
+  assert!(!run.stdout.contains("the wait ended, no request sent"), "{}", run.describe());
 }
 
 #[test]

@@ -689,9 +689,11 @@ assistant_messages() {
   helper assistant-messages "$WORK/body"
 }
 
-# check_read_outputs: sets CHECK_OUTPUTS to the assistant messages the check's session holds, from its bootstrap. A
-# bootstrap that does not answer 200 fails the check. After a run's success the read runs until the later of the wait's
-# end and OUTPUTS_READ_S from its start, so a success that lands at the wait's end still gets its read.
+# check_read_outputs: sets CHECK_OUTPUTS to the assistant messages the check's session holds, from its bootstrap. It
+# returns 2 when the wait's end passed before the read's request, so the caller reports that end, and 1 when the
+# bootstrap does not answer 200. After a run's success the read runs until the later of the wait's end and
+# OUTPUTS_READ_S from its start, so a success that lands at the wait's end still gets its read and is never stopped by
+# that end.
 check_read_outputs() {
   local end=$CHECK_END floor
   if [ "$CHECK_STATE" = success ]; then
@@ -700,7 +702,7 @@ check_read_outputs() {
       end=$floor
     fi
   fi
-  check_api "$end" GET "/api/sessions/$CHECK_SESSION/bootstrap" ""
+  check_api "$end" GET "/api/sessions/$CHECK_SESSION/bootstrap" "" || return 2
   [ "$API_STATUS" = 200 ] || {
     log "$CHECK_LABEL: the bootstrap answered $API_STATUS"
     return 1
@@ -726,7 +728,12 @@ probe_wait_output() {
       2) continue ;;   # the wait ended during the listing; the loop's top check reports it
       *) return 1 ;;
     esac
-    check_read_outputs || return 1
+    check_read_outputs
+    case $? in
+      0) ;;
+      2) continue ;;   # the wait ended before the bootstrap read; the loop's top check reports it
+      *) return 1 ;;
+    esac
     if [ "$CHECK_STATE" = success ]; then
       [ "$CHECK_OUTPUTS" -gt 0 ] || {
         check_log "run ended success with no assistant message"

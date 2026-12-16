@@ -33,19 +33,24 @@ pub async fn check(features: &FeatureContext, input: &TurnInput) -> anyhow::Resu
   if store.task_state(&input.session_id)? != "open" {
     return Ok(CheckResult::Pass);
   }
-  let run = store
-    .read_run_sync(&input.session_id, &input.run_id)?
-    .with_context(|| format!("run {} is not recorded in session {}", input.run_id, input.session_id))?;
+  let run = store.read_run_sync(&input.session_id, &input.run_id)?.with_context(|| {
+    format!("run {} is not recorded in session {}", input.run_id, input.session_id)
+  })?;
   let Some(spec_path) = run.task_spec_ref.as_deref() else {
     return Ok(CheckResult::Pass);
   };
-  let spec = std::fs::read_to_string(spec_path).with_context(|| format!("reading task spec {spec_path}"))?;
+  let spec =
+    std::fs::read_to_string(spec_path).with_context(|| format!("reading task spec {spec_path}"))?;
   if !spec.contains(SCOPE_LINE) {
     return Ok(CheckResult::Pass);
   }
   // The worker's output is in the run's own events log. The session's log holds the chat turn, not the worker's text.
   let events = store.run_dir(&input.session_id, &input.run_id).join(RUN_EVENTS_NAME);
-  let report = if events.is_file() { read_worker_summary_file(&events)?.unwrap_or_default() } else { String::new() };
+  let report = if events.is_file() {
+    read_worker_summary_file(&events)?.unwrap_or_default()
+  } else {
+    String::new()
+  };
   let handbacks = turn_handbacks::handbacks(store, &input.session_id, &input.run_id, REPORT_CHECK)?;
   Ok(answer(&report, handbacks))
 }
@@ -64,7 +69,9 @@ fn answer(report: &str, handbacks: usize) -> CheckResult {
        the anchor, and the evidence. Then the RESULT: trailer."
     ))
   } else {
-    CheckResult::Fail(format!("The taste-match report still does not parse after its rewrite: {error}."))
+    CheckResult::Fail(format!(
+      "The taste-match report still does not parse after its rewrite: {error}."
+    ))
   }
 }
 
@@ -75,7 +82,8 @@ mod tests {
   /// The report of taste check `5eb4f4d1`: its verdict lines are sound, but its verdict words are backticked and its
   /// trailer is a backticked `RESULT` with a full-width colon, so it has no `RESULT:` trailer line.
   const SAMPLE: &str = include_str!("../tests/fixtures/taste_report_5eb4f4d1.md");
-  const VALID: &str = "confirmed | [F1] Which store? | uncovered; none | no active precedent matches\nRESULT: clean";
+  const VALID: &str =
+    "confirmed | [F1] Which store? | uncovered; none | no active precedent matches\nRESULT: clean";
   const CONTRADICTED: &str = "mismatch-approval | [F1] Which store? | uncovered; none | a boundary applies\n\
      RESULT: 1 mismatch (1 approval)";
   const UNCOVERED_MISMATCH: &str = "mismatch | [F1] Which store? | uncovered; none | the rules let the session take the step\n\

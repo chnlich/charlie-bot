@@ -65,8 +65,17 @@ impl TasteCheck {
 /// Every delegation and child report in the session. The lineage check needs earlier reports because the newest
 /// completed check may name a page from before its current fork list. The store path parses only these event types; a
 /// CLI caller reads the session's files.
-pub fn session_events(store: Option<&Store>, home: &Path, session_id: &str) -> anyhow::Result<Vec<Value>> {
-  session_events_of(store, home, session_id, &[event_types::TASK_DELEGATED, event_types::CHILD_REPORT])
+pub fn session_events(
+  store: Option<&Store>,
+  home: &Path,
+  session_id: &str,
+) -> anyhow::Result<Vec<Value>> {
+  session_events_of(
+    store,
+    home,
+    session_id,
+    &[event_types::TASK_DELEGATED, event_types::CHILD_REPORT],
+  )
 }
 
 /// The events of the named types in the session, in the session's order. The store path reads only those types; a CLI
@@ -78,12 +87,18 @@ pub fn session_events_of(
   types: &[&str],
 ) -> anyhow::Result<Vec<Value>> {
   let events: Vec<Value> = match store {
-    Some(store) => store.chat_facts_of_types_sync(session_id, types)?.iter().map(ChatEvent::to_value).collect(),
-    None => charliebot_store::session_history::read_session_history(&sessions_dir_in(home).join(session_id))?
-      .iter()
-      .filter(|event| event.get("type").and_then(ChatEvent::as_str).is_some_and(|kind| types.contains(&kind)))
-      .map(ChatEvent::to_value)
-      .collect(),
+    Some(store) => {
+      store.chat_facts_of_types_sync(session_id, types)?.iter().map(ChatEvent::to_value).collect()
+    }
+    None => charliebot_store::session_history::read_session_history(
+      &sessions_dir_in(home).join(session_id),
+    )?
+    .iter()
+    .filter(|event| {
+      event.get("type").and_then(ChatEvent::as_str).is_some_and(|kind| types.contains(&kind))
+    })
+    .map(ChatEvent::to_value)
+    .collect(),
   };
   Ok(events)
 }
@@ -93,7 +108,9 @@ pub fn session_events_of(
 fn checked_items(description: &str) -> (Vec<String>, Vec<String>) {
   let mut checked = Vec::new();
   let mut settled = Vec::new();
-  for line in section(description, "### Items Checked").into_iter().filter_map(|line| line.strip_prefix("- ")) {
+  for line in
+    section(description, "### Items Checked").into_iter().filter_map(|line| line.strip_prefix("- "))
+  {
     let item = normalize(fork_tag::strip_leading(line));
     match fork_tag::leading_kind(line) {
       Some(Kind::Settled) => settled.push(item),
@@ -168,7 +185,8 @@ fn is_taste_match(event: &Value) -> bool {
     .and_then(|invocation| invocation.get(TASK_TYPE_FIELD))
     .and_then(Value::as_str)
     == Some(TaskType::Verify.as_str());
-  let scoped = event.get("description").and_then(Value::as_str).is_some_and(|text| text.contains(SCOPE_LINE));
+  let scoped =
+    event.get("description").and_then(Value::as_str).is_some_and(|text| text.contains(SCOPE_LINE));
   verify && scoped
 }
 
@@ -197,7 +215,10 @@ fn child_report(events: &[Value], child: &str) -> Option<ChildReport> {
 
 /// The first path under a spec's `## Source Files` heading.
 fn source_file(description: &str) -> Option<String> {
-  section(description, "## Source Files").into_iter().find_map(|line| line.strip_prefix("- ")).map(str::to_owned)
+  section(description, "## Source Files")
+    .into_iter()
+    .find_map(|line| line.strip_prefix("- "))
+    .map(str::to_owned)
 }
 
 /// The lines under `heading`, up to the next heading, trimmed.
@@ -229,7 +250,11 @@ fn lineage_of(page: &Path) -> Option<(PathBuf, String)> {
   let parent = page.parent()?.to_path_buf();
   let stem = page.file_stem()?.to_str()?;
   let base = match stem.rfind("_v") {
-    Some(at) if !stem[at + 2..].is_empty() && stem[at + 2..].bytes().all(|byte| byte.is_ascii_digit()) => &stem[..at],
+    Some(at)
+      if !stem[at + 2..].is_empty() && stem[at + 2..].bytes().all(|byte| byte.is_ascii_digit()) =>
+    {
+      &stem[..at]
+    }
     _ => stem,
   };
   Some((parent, base.to_owned()))
@@ -273,9 +298,12 @@ mod tests {
 
   #[test]
   fn a_completed_check_of_the_lineage_is_found_with_its_checked_forks() {
-    let events =
-      vec![delegation("c1", PAGE, &["Which store?", "Which label?"]), report("c1", COMPLETED, "RESULT: clean")];
-    let checks = lineage_checks(&events, Path::new("/synthetic/home/sessions/s1/plan_export_v2.html"));
+    let events = vec![
+      delegation("c1", PAGE, &["Which store?", "Which label?"]),
+      report("c1", COMPLETED, "RESULT: clean"),
+    ];
+    let checks =
+      lineage_checks(&events, Path::new("/synthetic/home/sessions/s1/plan_export_v2.html"));
     assert_eq!(checks.len(), 1);
     assert_eq!(checks[0].checked, vec!["Which store?", "Which label?"]);
     assert_eq!(checks[0].completed_report().map(|r| r.summary.as_str()), Some("RESULT: clean"));
@@ -291,7 +319,8 @@ mod tests {
   #[test]
   fn a_delegation_without_the_scope_line_is_not_a_taste_check() {
     let mut event = delegation("c1", PAGE, &["Q"]);
-    event["description"] = json!("## Source Files\n- /synthetic/home/sessions/s1/plan_export_v1.html\n");
+    event["description"] =
+      json!("## Source Files\n- /synthetic/home/sessions/s1/plan_export_v1.html\n");
     assert!(lineage_checks(&[event], Path::new(PAGE)).is_empty());
   }
 
@@ -311,16 +340,22 @@ mod tests {
 
   #[test]
   fn the_lineage_drops_only_a_trailing_version() {
-    assert_eq!(lineage_of(Path::new("/a/plan_x_v12.html")), lineage_of(Path::new("/a/plan_x.html")));
+    assert_eq!(
+      lineage_of(Path::new("/a/plan_x_v12.html")),
+      lineage_of(Path::new("/a/plan_x.html"))
+    );
     assert_ne!(lineage_of(Path::new("/a/plan_x_vx.html")), lineage_of(Path::new("/a/plan_x.html")));
   }
 
   #[test]
   fn tagged_and_legacy_delegations_parse_to_the_same_checked_forks() {
     let both = ["Which store?".to_owned(), "Which label?".to_owned()];
-    let tagged =
-      lineage_checks(&[delegation("c1", PAGE, &["[F1] Which store?", "[F2] Which label?"])], Path::new(PAGE));
-    let legacy = lineage_checks(&[delegation("c1", PAGE, &["Which store?", "Which label?"])], Path::new(PAGE));
+    let tagged = lineage_checks(
+      &[delegation("c1", PAGE, &["[F1] Which store?", "[F2] Which label?"])],
+      Path::new(PAGE),
+    );
+    let legacy =
+      lineage_checks(&[delegation("c1", PAGE, &["Which store?", "Which label?"])], Path::new(PAGE));
 
     assert_eq!(tagged[0].checked, both);
     assert_eq!(tagged[0].checked, legacy[0].checked);
@@ -355,7 +390,10 @@ mod tests {
 
   #[test]
   fn a_withheld_report_stands_when_the_child_never_completed() {
-    let events = vec![delegation("c1", PAGE, &["Q"]), report("c1", "blocked", "launch withheld: stop requested")];
+    let events = vec![
+      delegation("c1", PAGE, &["Q"]),
+      report("c1", "blocked", "launch withheld: stop requested"),
+    ];
 
     let checks = lineage_checks(&events, Path::new(PAGE));
 

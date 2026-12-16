@@ -55,12 +55,14 @@ mod tests {
 
   #[test]
   fn taste_extract_prompt_carries_not_a_question_approval_rule_in_place() {
-    let prompt =
-      fs::read_to_string(repo_root().join("prompts/cron/taste_extract/prompt.md")).expect("taste_extract prompt reads");
+    let prompt = fs::read_to_string(repo_root().join("prompts/cron/taste_extract/prompt.md"))
+      .expect("taste_extract prompt reads");
     let start = prompt.find("## Which candidates become rows").expect("candidates section exists");
     let end = prompt.find("## Rows").expect("rows section exists");
     let approval_section = &prompt[start..end];
-    let step_start = approval_section.find("A take-off or a go-ahead answers the step.").expect("step rule exists");
+    let step_start = approval_section
+      .find("A take-off or a go-ahead answers the step.")
+      .expect("step rule exists");
     let approval_block = &approval_section[..step_start];
 
     for expected in [
@@ -70,7 +72,10 @@ mod tests {
       "- `reason`: the entry's answer verbatim.",
       "When that recommendation names a high-consequence step, the entry also takes off that step, and the step yields no row.",
     ] {
-      assert!(approval_block.contains(expected), "approval block lacks {expected:?}:\n{approval_block}");
+      assert!(
+        approval_block.contains(expected),
+        "approval block lacks {expected:?}:\n{approval_block}"
+      );
     }
   }
 
@@ -100,11 +105,17 @@ mod tests {
 
     let since = OffsetDateTime::parse("2026-11-22T00:00:00+00:00", &Rfc3339).expect("valid since");
     let sources: BTreeSet<CandidateSource> = [CandidateSource::Comments].into_iter().collect();
-    let collected = candidates::collect(&sessions_dir_in(&cfg.charliebot_home), since, &sources, &|_| Ok(None))
-      .expect("collect candidates");
+    let collected =
+      candidates::collect(&sessions_dir_in(&cfg.charliebot_home), since, &sources, &|_| Ok(None))
+        .expect("collect candidates");
     assert_eq!(collected.len(), 1);
     assert!(collected[0].text.contains(PICK_ANSWER));
-    assert!(collected[0].previous_web_reply.as_deref().is_some_and(|reply| reply.contains("Say take off to deploy.")));
+    assert!(
+      collected[0]
+        .previous_web_reply
+        .as_deref()
+        .is_some_and(|reply| reply.contains("Say take off to deploy."))
+    );
 
     let taste_dir = store::taste_dir(&cfg.charliebot_home);
     let extracted_row = json!({

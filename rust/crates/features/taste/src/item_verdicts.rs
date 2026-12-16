@@ -36,7 +36,10 @@ impl NewestVerdicts {
 /// Merges the completed checks of a lineage, given oldest first, so that a newer usable verdict replaces an older one of
 /// the same item. An unusable report gives no verdict to the items it listed, so an older verdict of those items does
 /// not stand; the reason of the newest unusable report is kept for the refusal text.
-pub(crate) fn newest_verdicts(home: &Path, checks: &[TasteCheck]) -> anyhow::Result<NewestVerdicts> {
+pub(crate) fn newest_verdicts(
+  home: &Path,
+  checks: &[TasteCheck],
+) -> anyhow::Result<NewestVerdicts> {
   let mut by_item: BTreeMap<(Kind, String), ItemVerdict> = BTreeMap::new();
   let mut unusable = None;
   for check in checks {
@@ -125,7 +128,11 @@ fn index_verdicts(
 /// that the spec did not list. A claim with a fork tag names the item at that position, however the rest of the claim
 /// paraphrases it. A claim without one names the open decision whose normalized question it contains, and it must
 /// contain exactly one.
-fn verdict_index(line: &Line, checked: &[String], settled: &[String]) -> Result<Option<(Kind, usize)>, String> {
+fn verdict_index(
+  line: &Line,
+  checked: &[String],
+  settled: &[String],
+) -> Result<Option<(Kind, usize)>, String> {
   let tags = fork_tag::tags_in(&line.claim);
   if tags.len() > 1 {
     return Err(format!("a verdict line names more than one fork tag: {}", line.text));
@@ -152,13 +159,19 @@ fn verdict_index(line: &Line, checked: &[String], settled: &[String]) -> Result<
     .collect();
   match matches.as_slice() {
     [index] => Ok(Some((Kind::Open, *index))),
-    _ => Err(format!("a verdict line names {} checked open decisions: {}", matches.len(), line.text)),
+    _ => {
+      Err(format!("a verdict line names {} checked open decisions: {}", matches.len(), line.text))
+    }
   }
 }
 
 /// The verdict text of a completed check: its summary when the summary holds a whole report, else the conclusion of
 /// the child's run. A summary the report parser rejects is judged as it stands.
-fn report_text(home: &Path, check: &TasteCheck, report: &ChildReport) -> anyhow::Result<Option<String>> {
+fn report_text(
+  home: &Path,
+  check: &TasteCheck,
+  report: &ChildReport,
+) -> anyhow::Result<Option<String>> {
   if verdict_report::is_complete(&report.summary) {
     return Ok(Some(report.summary.clone()));
   }

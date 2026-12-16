@@ -27,10 +27,12 @@ const STAYS_WITH_USER: &str = "stays-with-user";
 const UNCOVERED: &str = "uncovered";
 
 static TRAILER: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(&format!("^(?:{VERIFY_RESULT_TRAILER_PATTERN})$")).expect("the trailer pattern is a valid regex")
+  Regex::new(&format!("^(?:{VERIFY_RESULT_TRAILER_PATTERN})$"))
+    .expect("the trailer pattern is a valid regex")
 });
 static COUNTS: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(r"^RESULT: ([0-9]+) mismatch(?:es)? \(([0-9]+) approval\)$").expect("the counts pattern is a valid regex")
+  Regex::new(r"^RESULT: ([0-9]+) mismatch(?:es)? \(([0-9]+) approval\)$")
+    .expect("the counts pattern is a valid regex")
 });
 
 /// One of the four decision categories the taste-match spec permits.
@@ -79,7 +81,8 @@ impl Line {
 /// both is truncated, and its run's conclusion holds the full report.
 pub fn is_complete(text: &str) -> bool {
   let lines = trimmed_lines(text);
-  split_trailer(&lines).is_ok_and(|(body, _)| body.iter().any(|line| verdict_line::shape_of(line).is_some()))
+  split_trailer(&lines)
+    .is_ok_and(|(body, _)| body.iter().any(|line| verdict_line::shape_of(line).is_some()))
 }
 
 /// The verdict lines of a complete report, in report order. Each error names the check the report fails.
@@ -104,7 +107,9 @@ pub fn parse(text: &str) -> Result<Vec<Line>, String> {
   let known: Vec<Verdict> = shapes.iter().filter_map(|(_, shape)| shape.verdict).collect();
   let missing = shapes.len() - known.len();
   if missing > 1 {
-    return Err(format!("{missing} verdict lines have no verdict word, and the RESULT: trailer settles only one"));
+    return Err(format!(
+      "{missing} verdict lines have no verdict word, and the RESULT: trailer settles only one"
+    ));
   }
   let mut verdicts = Vec::new();
   for (line, shape) in shapes {
@@ -134,7 +139,10 @@ pub fn parse(text: &str) -> Result<Vec<Line>, String> {
       (false, Category::Uncovered) => matches!(verdict, Verdict::Confirmed | Verdict::Mismatch),
     };
     if !valid_verdict {
-      return Err(format!("the verdict contradicts the {} category: {line}", category_name(category)));
+      return Err(format!(
+        "the verdict contradicts the {} category: {line}",
+        category_name(category)
+      ));
     }
     verdicts.push(Line {
       verdict,
@@ -187,12 +195,17 @@ fn category_of(anchor: &str, line: &str) -> Result<Category, String> {
     (STAYS_WITH_USER, Category::StaysWithUser),
     (UNCOVERED, Category::Uncovered),
   ];
-  let found: Vec<Category> =
-    categories.iter().filter(|(name, _)| anchor.contains(name)).map(|(_, category)| *category).collect();
+  let found: Vec<Category> = categories
+    .iter()
+    .filter(|(name, _)| anchor.contains(name))
+    .map(|(_, category)| *category)
+    .collect();
   match found.as_slice() {
     [category] => Ok(*category),
     [] => Err(format!("a taste-match verdict's anchor names no decision category: {line}")),
-    _ => Err(format!("a taste-match verdict's anchor names more than one decision category: {line}")),
+    _ => {
+      Err(format!("a taste-match verdict's anchor names more than one decision category: {line}"))
+    }
   }
 }
 
@@ -230,18 +243,28 @@ fn counts(line: &str) -> Option<Counts> {
     return Some(Counts::Clean);
   }
   let captures = COUNTS.captures(line)?;
-  Some(Counts::Counted { mismatches: captures[1].parse().ok()?, approvals: captures[2].parse().ok()? })
+  Some(Counts::Counted {
+    mismatches: captures[1].parse().ok()?,
+    approvals: captures[2].parse().ok()?,
+  })
 }
 
 /// The verdict of the one line whose verdict slot holds no verdict word, read from the trailer's count. Its verdict is
 /// confirmed when the other lines' mismatches equal the trailer's count, and a mismatch when they are one fewer. The
 /// approvals must agree, since this reading never adds an approval. `known` holds the other lines' verdicts.
-fn read_missing_verdict(line: &str, known: &[Verdict], trailer: &Counts) -> Result<Verdict, String> {
-  let mismatches =
-    known.iter().filter(|verdict| matches!(verdict, Verdict::Mismatch | Verdict::MismatchApproval)).count();
+fn read_missing_verdict(
+  line: &str,
+  known: &[Verdict],
+  trailer: &Counts,
+) -> Result<Verdict, String> {
+  let mismatches = known
+    .iter()
+    .filter(|verdict| matches!(verdict, Verdict::Mismatch | Verdict::MismatchApproval))
+    .count();
   let approvals = known.iter().filter(|verdict| **verdict == Verdict::MismatchApproval).count();
   let (stated, stated_approvals) = trailer.stated();
-  let fits_neither = || format!("the RESULT: trailer's count fits neither reading of this verdict line: {line}");
+  let fits_neither =
+    || format!("the RESULT: trailer's count fits neither reading of this verdict line: {line}");
   if stated_approvals != approvals {
     return Err(fits_neither());
   }
@@ -262,7 +285,8 @@ fn trimmed_lines(text: &str) -> Vec<&str> {
 mod tests {
   use super::*;
 
-  const CONFIRMED: &str = "confirmed | [F1] Which store? | uncovered; none | no active precedent matches";
+  const CONFIRMED: &str =
+    "confirmed | [F1] Which store? | uncovered; none | no active precedent matches";
 
   #[test]
   fn a_clean_report_with_confirmed_lines_parses() {
@@ -273,16 +297,20 @@ mod tests {
 
   #[test]
   fn a_settled_line_is_confirmed_only_when_a_precedent_settles_it() {
-    let settled = "confirmed | [S1] Which store? | settled-by-taste; T507 | one row matches\nRESULT: clean";
+    let settled =
+      "confirmed | [S1] Which store? | settled-by-taste; T507 | one row matches\nRESULT: clean";
     assert!(
-      parse(settled).expect("a settled line the precedent settles").iter().all(|line| line.claim.contains("[S1]"))
+      parse(settled)
+        .expect("a settled line the precedent settles")
+        .iter()
+        .all(|line| line.claim.contains("[S1]"))
     );
-    let moved =
-      "mismatch | [S1] Which store? | stays-with-user; T507 | the step is a boundary\nRESULT: 1 mismatch (0 approval)";
+    let moved = "mismatch | [S1] Which store? | stays-with-user; T507 | the step is a boundary\nRESULT: 1 mismatch (0 approval)";
     assert_eq!(parse(moved).expect("a settled line that is not settleable").len(), 1);
     let kept = "confirmed | [S1] Which store? | stays-with-user; T507 | the step is a boundary\nRESULT: clean";
     assert!(parse(kept).unwrap_err().contains("contradicts the stays-with-user category"));
-    let uncovered = "confirmed | [S1] Which store? | uncovered; none | no row matches\nRESULT: clean";
+    let uncovered =
+      "confirmed | [S1] Which store? | uncovered; none | no row matches\nRESULT: clean";
     assert!(parse(uncovered).unwrap_err().contains("contradicts the uncovered category"));
   }
 
@@ -294,16 +322,20 @@ mod tests {
     assert_eq!(open_line[0].anchor, "settled-by-taste; A1");
     let settled = "confirmed | [S1] Which store? | settled-by-taste; A1 | the earlier answer settles it\nRESULT: clean";
     assert!(parse(settled).is_ok());
-    let stays = "confirmed | [F1] Which store? | stays-with-user; A1 | a boundary applies\nRESULT: clean";
+    let stays =
+      "confirmed | [F1] Which store? | stays-with-user; A1 | a boundary applies\nRESULT: clean";
     assert!(parse(stays).is_ok());
-    let confirmed_open =
-      "confirmed | [F1] Which store? | settled-by-taste; A1 | the earlier answer settles it\nRESULT: clean";
-    assert!(parse(confirmed_open).unwrap_err().contains("contradicts the settled-by-taste category"));
+    let confirmed_open = "confirmed | [F1] Which store? | settled-by-taste; A1 | the earlier answer settles it\nRESULT: clean";
+    assert!(
+      parse(confirmed_open).unwrap_err().contains("contradicts the settled-by-taste category")
+    );
   }
 
   #[test]
   fn a_clean_trailer_under_a_mismatch_is_refused() {
-    let report = format!("{CONFIRMED}\nmismatch | Q | omitted-taste; T901 | a precedent applies\nRESULT: clean");
+    let report = format!(
+      "{CONFIRMED}\nmismatch | Q | omitted-taste; T901 | a precedent applies\nRESULT: clean"
+    );
     assert!(parse(&report).unwrap_err().contains("contradicts 1 mismatch"));
   }
 
@@ -350,7 +382,8 @@ mod tests {
 
   #[test]
   fn trailing_notes_after_the_trailer_leave_a_clean_report_clean() {
-    let report = format!("{CONFIRMED}\nRESULT: clean\nScratch dumps of the query output are in /tmp.");
+    let report =
+      format!("{CONFIRMED}\nRESULT: clean\nScratch dumps of the query output are in /tmp.");
 
     assert_eq!(parse(&report).expect("the trailing note is ignored").len(), 1);
     assert!(is_complete(&report));
@@ -358,7 +391,8 @@ mod tests {
 
   #[test]
   fn a_verdict_line_after_the_trailer_is_refused() {
-    let report = format!("{CONFIRMED}\nRESULT: clean\nmismatch | Q | omitted-taste; T1 | a precedent applies");
+    let report =
+      format!("{CONFIRMED}\nRESULT: clean\nmismatch | Q | omitted-taste; T1 | a precedent applies");
 
     assert!(parse(&report).unwrap_err().contains("follows the RESULT: trailer"));
     assert!(!is_complete(&report));
@@ -408,7 +442,11 @@ mod tests {
 
   #[test]
   fn unverifiable_and_unclassified_decisions_are_refused() {
-    assert!(parse("unverifiable | Q | a | no access\nRESULT: clean").unwrap_err().contains("unverifiable"));
+    assert!(
+      parse("unverifiable | Q | a | no access\nRESULT: clean")
+        .unwrap_err()
+        .contains("unverifiable")
+    );
     assert!(
       parse("mismatch | Q | a | unspecified finding\nRESULT: 1 mismatch (0 approval)")
         .unwrap_err()
@@ -443,29 +481,43 @@ mod tests {
 
   #[test]
   fn a_piped_non_verdict_line_before_the_first_verdict_is_refused() {
-    let misspelled = format!("confirm | [F1] title | uncovered none | rationale\n{CONFIRMED}\nRESULT: clean");
-    assert!(parse(&misspelled).unwrap_err().contains("non-verdict line appears before the RESULT: trailer"));
+    let misspelled =
+      format!("confirm | [F1] title | uncovered none | rationale\n{CONFIRMED}\nRESULT: clean");
+    assert!(
+      parse(&misspelled)
+        .unwrap_err()
+        .contains("non-verdict line appears before the RESULT: trailer")
+    );
     let header = format!("| verdict | claim | anchor | evidence |\n{CONFIRMED}\nRESULT: clean");
-    assert!(parse(&header).unwrap_err().contains("non-verdict line appears before the RESULT: trailer"));
+    assert!(
+      parse(&header).unwrap_err().contains("non-verdict line appears before the RESULT: trailer")
+    );
   }
 
   #[test]
   fn prose_between_verdict_lines_is_refused() {
     let report = format!("{CONFIRMED}\nSummary of the check.\n{CONFIRMED}\nRESULT: clean");
-    assert!(parse(&report).unwrap_err().contains("non-verdict line appears before the RESULT: trailer"));
+    assert!(
+      parse(&report).unwrap_err().contains("non-verdict line appears before the RESULT: trailer")
+    );
   }
 
   #[test]
   fn prose_between_the_last_verdict_and_the_trailer_is_refused() {
     let report = format!("{CONFIRMED}\nSummary of the check.\nRESULT: clean");
-    assert!(parse(&report).unwrap_err().contains("non-verdict line appears before the RESULT: trailer"));
+    assert!(
+      parse(&report).unwrap_err().contains("non-verdict line appears before the RESULT: trailer")
+    );
   }
 
   /// A report shaped like a live 26-fork report: a summary line that names `[F1]`..`[F26]` and has no pipe, a blank
   /// line, 26 verdict lines with 13 mismatches, then the counted trailer.
   fn twenty_six_fork_report() -> String {
     let tags: Vec<String> = (1..=26).map(|n| format!("[F{n}]")).collect();
-    let summary = format!("{}: all 26 open forks are checked. Domains read in full: approval-flow.", tags.join(" "));
+    let summary = format!(
+      "{}: all 26 open forks are checked. Domains read in full: approval-flow.",
+      tags.join(" ")
+    );
     let verdicts = (1..=26).map(|n| {
       if n % 2 == 0 {
         format!("mismatch | [F{n}] Claim {n} | omitted-taste; T{n} | a precedent applies")
@@ -513,9 +565,11 @@ mod tests {
   fn the_saved_reports_read_their_first_verdict_line() {
     let lines = parse(SAVED_160E1DE6).expect("a label before the verdict word is dropped");
     assert_eq!(lines[0].verdict, Verdict::Confirmed);
-    let lines = parse(SAVED_860FAE1A).expect("the trailer's count reads the line with no verdict word");
+    let lines =
+      parse(SAVED_860FAE1A).expect("the trailer's count reads the line with no verdict word");
     assert_eq!(lines[0].verdict, Verdict::Mismatch);
-    let lines = parse(SAVED_5E075E35).expect("the trailer's count reads the line with no verdict word");
+    let lines =
+      parse(SAVED_5E075E35).expect("the trailer's count reads the line with no verdict word");
     assert_eq!(lines.len(), 9);
     assert_eq!(lines[0].verdict, Verdict::Confirmed);
     assert_eq!(lines[0].category, Category::StaysWithUser);

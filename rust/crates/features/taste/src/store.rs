@@ -196,7 +196,9 @@ impl Store {
     if let Some(entry) = cover {
       return Some(RowStatus::Covered(entry));
     }
-    if let Some(newer) = self.rows().find(|newer| newer.supersedes.as_deref() == Some(row.id.as_str())) {
+    if let Some(newer) =
+      self.rows().find(|newer| newer.supersedes.as_deref() == Some(row.id.as_str()))
+    {
       return Some(RowStatus::Superseded(newer.id.clone()));
     }
     Some(RowStatus::Active)
@@ -245,7 +247,8 @@ impl Store {
 
   /// The active rows of `domain`, or the known domains when it holds none.
   pub fn query_domain(&self, domain: &str) -> Result<Vec<&Row>, String> {
-    let rows: Vec<&Row> = self.active_rows().into_iter().filter(|row| row.domain == domain).collect();
+    let rows: Vec<&Row> =
+      self.active_rows().into_iter().filter(|row| row.domain == domain).collect();
     if !rows.is_empty() {
       return Ok(rows);
     }
@@ -260,10 +263,14 @@ impl Store {
   /// row read its source wrong, so no moment makes it a precedent. The view leaves it out. The caller excludes the
   /// held-out row by its own decision time.
   pub fn rows_as_of(&self, domain: &str, moment: OffsetDateTime) -> Vec<&Row> {
-    let decided_before =
-      |row: &Row| OffsetDateTime::parse(&row.decided_at, &Rfc3339).is_ok_and(|decided| decided < moment);
-    let superseded_by_then: BTreeSet<&str> =
-      self.rows().filter(|row| decided_before(row)).filter_map(|row| row.supersedes.as_deref()).collect();
+    let decided_before = |row: &Row| {
+      OffsetDateTime::parse(&row.decided_at, &Rfc3339).is_ok_and(|decided| decided < moment)
+    };
+    let superseded_by_then: BTreeSet<&str> = self
+      .rows()
+      .filter(|row| decided_before(row))
+      .filter_map(|row| row.supersedes.as_deref())
+      .collect();
     let retracted: BTreeSet<&str> = self
       .records
       .iter()
@@ -299,9 +306,10 @@ pub fn load_store(taste_dir: &Path) -> anyhow::Result<Store> {
     if line.trim().is_empty() {
       continue;
     }
-    let value: Value =
-      serde_json::from_str(&line).with_context(|| format!("{}:{number}: invalid JSON", path.display()))?;
-    let record = parse_record(&value).map_err(|error| anyhow::anyhow!("{}:{number}: {error}", path.display()))?;
+    let value: Value = serde_json::from_str(&line)
+      .with_context(|| format!("{}:{number}: invalid JSON", path.display()))?;
+    let record = parse_record(&value)
+      .map_err(|error| anyhow::anyhow!("{}:{number}: {error}", path.display()))?;
     if let Record::Row(row) = &record
       && !ids.insert(row.id.clone())
     {
@@ -314,11 +322,14 @@ pub fn load_store(taste_dir: &Path) -> anyhow::Result<Store> {
 
 /// One stored record parsed from its JSON value, every field validated.
 pub fn parse_record(value: &Value) -> Result<Record, FieldError> {
-  let object = value.as_object().ok_or_else(|| FieldError::new("record", "expected a JSON object"))?;
+  let object =
+    value.as_object().ok_or_else(|| FieldError::new("record", "expected a JSON object"))?;
   match object.get("type").and_then(Value::as_str) {
     Some("row") => Ok(Record::Row(Box::new(parse_stored_row(object)?))),
     Some("mark") => Ok(Record::Mark(parse_mark(object)?)),
-    Some(other) => Err(FieldError::new("type", format!("expected \"row\" or \"mark\", got {other:?}"))),
+    Some(other) => {
+      Err(FieldError::new("type", format!("expected \"row\" or \"mark\", got {other:?}")))
+    }
     None => Err(FieldError::new("type", "expected \"row\" or \"mark\"")),
   }
 }
@@ -326,11 +337,14 @@ pub fn parse_record(value: &Value) -> Result<Record, FieldError> {
 /// A row as `taste add` receives it, parsed. Its id is absent because the CLI assigns one under the lock, and `type`
 /// may be absent because the verb takes only rows.
 fn parse_input_row(value: &Value) -> Result<Row, FieldError> {
-  let object = value.as_object().ok_or_else(|| FieldError::new("record", "expected a JSON object"))?;
+  let object =
+    value.as_object().ok_or_else(|| FieldError::new("record", "expected a JSON object"))?;
   match object.get("type") {
     None => {}
     Some(Value::String(text)) if text == "row" => {}
-    Some(Value::String(_)) => return Err(FieldError::new("type", "taste add takes a row, not a mark")),
+    Some(Value::String(_)) => {
+      return Err(FieldError::new("type", "taste add takes a row, not a mark"));
+    }
     Some(other) => return Err(FieldError::new("type", format!("expected \"row\", got {other}"))),
   }
   reject_unknown(object, ROW_FIELDS)?;
@@ -370,8 +384,9 @@ const ROW_FIELDS: &[&str] = &[
 /// The row parsed from a record's content fields. The returned row has no id.
 fn parse_row_body(object: &Map<String, Value>) -> Result<Row, FieldError> {
   let decided_at = required_string(object, "decided_at")?;
-  OffsetDateTime::parse(&decided_at, &Rfc3339)
-    .map_err(|error| FieldError::new("decided_at", format!("not an RFC 3339 timestamp: {error}")))?;
+  OffsetDateTime::parse(&decided_at, &Rfc3339).map_err(|error| {
+    FieldError::new("decided_at", format!("not an RFC 3339 timestamp: {error}"))
+  })?;
   let domain = required_string(object, "domain")?;
   validate_domain(&domain)?;
   let kind_text = required_string(object, "kind")?;
@@ -415,7 +430,10 @@ fn parse_mark(object: &Map<String, Value>) -> Result<Mark, FieldError> {
       }
       Ok(Mark { row, status: MarkStatus::Retracted(required_string(object, "reason")?) })
     }
-    other => Err(FieldError::new("status", format!("expected \"covered\" or \"retracted\", got {other:?}"))),
+    other => Err(FieldError::new(
+      "status",
+      format!("expected \"covered\" or \"retracted\", got {other:?}"),
+    )),
   }
 }
 
@@ -448,13 +466,16 @@ fn parse_optional_string(value: Option<&Value>, field: &str) -> Result<Option<St
 
 fn parse_options(value: Option<&Value>) -> Result<Vec<String>, FieldError> {
   let Some(value) = value else { return Ok(Vec::new()) };
-  let items = value.as_array().ok_or_else(|| FieldError::new("options", "expected an array of strings"))?;
+  let items =
+    value.as_array().ok_or_else(|| FieldError::new("options", "expected an array of strings"))?;
   items
     .iter()
     .enumerate()
     .map(|(index, item)| match item {
       Value::String(text) if !text.trim().is_empty() => Ok(text.clone()),
-      Value::String(_) => Err(FieldError::new(format!("options[{index}]"), "expected a non-empty string")),
+      Value::String(_) => {
+        Err(FieldError::new(format!("options[{index}]"), "expected a non-empty string"))
+      }
       _ => Err(FieldError::new(format!("options[{index}]"), "expected a string")),
     })
     .collect()
@@ -466,11 +487,15 @@ fn source_error(field: impl std::fmt::Display, detail: impl Into<String>) -> Fie
 }
 
 fn parse_source(value: Option<&Value>) -> Result<Source, FieldError> {
-  let object = value.and_then(Value::as_object).ok_or_else(|| FieldError::new("source", "expected an object"))?;
+  let object = value
+    .and_then(Value::as_object)
+    .ok_or_else(|| FieldError::new("source", "expected an object"))?;
   reject_unknown(object, &["session_id", "url", "event_id", "plan_version", "comment_item"])
     .map_err(|error| source_error(&error.field, error.detail))?;
-  let session_id = required_string(object, "session_id").map_err(|error| source_error(&error.field, error.detail))?;
-  let url = required_string(object, "url").map_err(|error| source_error(&error.field, error.detail))?;
+  let session_id = required_string(object, "session_id")
+    .map_err(|error| source_error(&error.field, error.detail))?;
+  let url =
+    required_string(object, "url").map_err(|error| source_error(&error.field, error.detail))?;
   let event_id = optional_reference(object, "event_id")?;
   let plan_version = optional_reference(object, "plan_version")?;
   let comment_item = optional_comment_item(object)?;
@@ -478,7 +503,10 @@ fn parse_source(value: Option<&Value>) -> Result<Source, FieldError> {
     (Some(event_id), None) => SourceRef::Event(event_id),
     (None, Some(plan_version)) => SourceRef::PlanVersion(plan_version),
     (Some(_), Some(_)) => {
-      return Err(source_error("event_id", "exactly one of event_id or plan_version belongs in a source"));
+      return Err(source_error(
+        "event_id",
+        "exactly one of event_id or plan_version belongs in a source",
+      ));
     }
     (None, None) => {
       return Err(source_error("event_id", "a source names event_id or plan_version"));
@@ -487,7 +515,10 @@ fn parse_source(value: Option<&Value>) -> Result<Source, FieldError> {
   Ok(Source { session_id, url, reference, comment_item })
 }
 
-fn optional_reference(object: &Map<String, Value>, field: &str) -> Result<Option<String>, FieldError> {
+fn optional_reference(
+  object: &Map<String, Value>,
+  field: &str,
+) -> Result<Option<String>, FieldError> {
   match object.get(field) {
     None => Ok(None),
     Some(Value::String(text)) if !text.trim().is_empty() => Ok(Some(text.clone())),
@@ -499,9 +530,10 @@ fn optional_reference(object: &Map<String, Value>, field: &str) -> Result<Option
 fn optional_comment_item(object: &Map<String, Value>) -> Result<Option<u64>, FieldError> {
   match object.get("comment_item") {
     None | Some(Value::Null) => Ok(None),
-    Some(Value::Number(number)) => {
-      number.as_u64().map(Some).ok_or_else(|| source_error("comment_item", "expected a non-negative whole number"))
-    }
+    Some(Value::Number(number)) => number
+      .as_u64()
+      .map(Some)
+      .ok_or_else(|| source_error("comment_item", "expected a non-negative whole number")),
     Some(_) => Err(source_error("comment_item", "expected a number")),
   }
 }
@@ -587,7 +619,12 @@ pub fn add_row(taste_dir: &Path, value: &Value) -> anyhow::Result<String> {
       SourceRef::Event(event_id) => format!("event {event_id}"),
       SourceRef::PlanVersion(plan_version) => format!("plan version {plan_version}"),
     };
-    bail!("duplicate of {}: session {} {reference} already chose {:?}", existing.id, row.source.session_id, row.chosen);
+    bail!(
+      "duplicate of {}: session {} {reference} already chose {:?}",
+      existing.id,
+      row.source.session_id,
+      row.chosen
+    );
   }
   row.id = next_id(&store);
   append_record(taste_dir, &row_value(&row))?;
@@ -617,7 +654,8 @@ fn duplicates(existing: &Row, row: &Row) -> bool {
   match (&existing.source.reference, &row.source.reference) {
     (SourceRef::Event(left), SourceRef::Event(right)) => left == right,
     (SourceRef::PlanVersion(left), SourceRef::PlanVersion(right)) => left == right,
-    (SourceRef::Event(_), SourceRef::PlanVersion(_)) | (SourceRef::PlanVersion(_), SourceRef::Event(_)) => false,
+    (SourceRef::Event(_), SourceRef::PlanVersion(_))
+    | (SourceRef::PlanVersion(_), SourceRef::Event(_)) => false,
   }
 }
 
@@ -686,7 +724,8 @@ mod tests {
 
     let mut two_references = valid_row("work/code-review", "evt-2", "2026-10-16T12:00:00+00:00");
     two_references["source"]["plan_version"] = json!("1/v2");
-    let error = add_row(dir.path(), &two_references).expect_err("a source with two references is refused");
+    let error =
+      add_row(dir.path(), &two_references).expect_err("a source with two references is refused");
     assert!(error.to_string().contains("source.event_id"), "{error}");
 
     let mut bad_kind = valid_row("work/code-review", "evt-3", "2026-10-16T12:00:00+00:00");
@@ -717,7 +756,11 @@ mod tests {
     let mut second = first.clone();
     second["source"]["comment_item"] = json!(5);
     assert_eq!(add_row(dir.path(), &first).unwrap(), "T1");
-    assert_eq!(add_row(dir.path(), &second).unwrap(), "T2", "a different comment item is another decision");
+    assert_eq!(
+      add_row(dir.path(), &second).unwrap(),
+      "T2",
+      "a different comment item is another decision"
+    );
     let error = add_row(dir.path(), &first).expect_err("the same event and item is refused");
     assert!(error.to_string().contains("duplicate of T1"), "{error}");
 
@@ -729,7 +772,8 @@ mod tests {
   #[test]
   fn a_row_with_a_comment_item_lands_beside_an_older_row_of_the_same_event_without_one() {
     let dir = empty_dir();
-    add_row(dir.path(), &valid_row("work/code-review", "evt-1", "2026-10-16T12:00:00+00:00")).unwrap();
+    add_row(dir.path(), &valid_row("work/code-review", "evt-1", "2026-10-16T12:00:00+00:00"))
+      .unwrap();
     let mut numbered = valid_row("work/code-review", "evt-1", "2026-10-16T12:00:00+00:00");
     numbered["situation"] = json!("another item of the same batch");
     numbered["source"]["comment_item"] = json!(5);
@@ -748,12 +792,14 @@ mod tests {
   #[test]
   fn a_superseding_row_and_a_mark_take_the_old_row_out_of_the_view() {
     let dir = empty_dir();
-    add_row(dir.path(), &valid_row("work/code-review", "evt-1", "2026-10-16T12:00:00+00:00")).unwrap();
+    add_row(dir.path(), &valid_row("work/code-review", "evt-1", "2026-10-16T12:00:00+00:00"))
+      .unwrap();
     let mut reversal = valid_row("work/code-review", "evt-2", "2026-10-20T12:00:00+00:00");
     reversal["chosen"] = json!("change the code");
     reversal["supersedes"] = json!("T1");
     add_row(dir.path(), &reversal).unwrap();
-    add_mark(dir.path(), "T2", MarkStatus::Covered("memory:work/code-review/known-limits".into())).unwrap();
+    add_mark(dir.path(), "T2", MarkStatus::Covered("memory:work/code-review/known-limits".into()))
+      .unwrap();
 
     let store = load_store(dir.path()).unwrap();
     let active: Vec<&str> = store.active_rows().iter().map(|row| row.id.as_str()).collect();
@@ -766,7 +812,8 @@ mod tests {
   #[test]
   fn a_mark_requires_an_active_row() {
     let dir = empty_dir();
-    add_row(dir.path(), &valid_row("work/code-review", "evt-1", "2026-10-16T12:00:00+00:00")).unwrap();
+    add_row(dir.path(), &valid_row("work/code-review", "evt-1", "2026-10-16T12:00:00+00:00"))
+      .unwrap();
     add_mark(dir.path(), "T1", MarkStatus::Retracted("misread source".into())).unwrap();
     let error = add_mark(dir.path(), "T1", MarkStatus::Retracted("misread source".into()))
       .expect_err("a second mark finds no active row");
@@ -776,7 +823,8 @@ mod tests {
   #[test]
   fn query_of_an_unknown_domain_lists_the_known_domains() {
     let dir = empty_dir();
-    add_row(dir.path(), &valid_row("work/code-review", "evt-1", "2026-10-16T12:00:00+00:00")).unwrap();
+    add_row(dir.path(), &valid_row("work/code-review", "evt-1", "2026-10-16T12:00:00+00:00"))
+      .unwrap();
     let store = load_store(dir.path()).unwrap();
     let error = store.query_domain("life/food").expect_err("an unknown domain fails");
     assert!(error.contains("unknown domain: life/food"), "{error}");
@@ -786,11 +834,13 @@ mod tests {
   #[test]
   fn index_bytes_depend_only_on_the_set_of_domains() {
     let dir = empty_dir();
-    add_row(dir.path(), &valid_row("work/code-review", "evt-1", "2026-10-16T12:00:00+00:00")).unwrap();
+    add_row(dir.path(), &valid_row("work/code-review", "evt-1", "2026-10-16T12:00:00+00:00"))
+      .unwrap();
     let first = load_store(dir.path()).unwrap().index_text();
     assert!(first.starts_with(INDEX_HEADER));
     assert!(first.ends_with("\nwork/code-review"));
-    add_row(dir.path(), &valid_row("work/code-review", "evt-2", "2026-10-17T12:00:00+00:00")).unwrap();
+    add_row(dir.path(), &valid_row("work/code-review", "evt-2", "2026-10-17T12:00:00+00:00"))
+      .unwrap();
     assert_eq!(load_store(dir.path()).unwrap().index_text(), first);
     add_row(dir.path(), &valid_row("life/food", "evt-3", "2026-10-18T12:00:00+00:00")).unwrap();
     let second = load_store(dir.path()).unwrap().index_text();
@@ -800,7 +850,8 @@ mod tests {
   #[test]
   fn the_as_of_view_keeps_a_row_that_a_later_row_superseded() {
     let dir = empty_dir();
-    add_row(dir.path(), &valid_row("work/code-review", "evt-1", "2026-01-01T12:00:00+00:00")).unwrap();
+    add_row(dir.path(), &valid_row("work/code-review", "evt-1", "2026-01-01T12:00:00+00:00"))
+      .unwrap();
     let mut reversal = valid_row("work/code-review", "evt-2", "2026-02-01T12:00:00+00:00");
     reversal["chosen"] = json!("change the code");
     reversal["supersedes"] = json!("T1");
@@ -808,15 +859,20 @@ mod tests {
     let store = load_store(dir.path()).unwrap();
 
     let moment = OffsetDateTime::parse("2026-01-15T12:00:00+00:00", &Rfc3339).unwrap();
-    let then: Vec<&str> = store.rows_as_of("work/code-review", moment).iter().map(|row| row.id.as_str()).collect();
+    let then: Vec<&str> =
+      store.rows_as_of("work/code-review", moment).iter().map(|row| row.id.as_str()).collect();
     assert_eq!(then, ["T1"], "the superseding row had not happened yet");
 
     let later = OffsetDateTime::parse("2026-03-01T12:00:00+00:00", &Rfc3339).unwrap();
-    let now: Vec<&str> = store.rows_as_of("work/code-review", later).iter().map(|row| row.id.as_str()).collect();
+    let now: Vec<&str> =
+      store.rows_as_of("work/code-review", later).iter().map(|row| row.id.as_str()).collect();
     assert_eq!(now, ["T2"]);
 
     add_mark(dir.path(), "T2", MarkStatus::Retracted("misread source".into())).unwrap();
     let retracted = load_store(dir.path()).unwrap();
-    assert!(retracted.rows_as_of("work/code-review", later).is_empty(), "a retracted row is no precedent");
+    assert!(
+      retracted.rows_as_of("work/code-review", later).is_empty(),
+      "a retracted row is no precedent"
+    );
   }
 }

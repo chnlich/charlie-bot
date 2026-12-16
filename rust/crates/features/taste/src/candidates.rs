@@ -148,7 +148,8 @@ where
     if !session_dir.is_dir() {
       continue;
     }
-    let Some(session_id) = session_dir.file_name().map(|name| name.to_string_lossy().into_owned()) else {
+    let Some(session_id) = session_dir.file_name().map(|name| name.to_string_lossy().into_owned())
+    else {
       continue;
     };
     if !is_manager_session(&session_dir)? {
@@ -156,7 +157,14 @@ where
     }
     let ratings = round_ratings(&session_dir)?;
     let scan = scan_chat_log(&session_dir, &ratings)?;
-    candidates.extend(session_candidates(&session_id, &session_dir, since, sources, &scan, read_plans)?);
+    candidates.extend(session_candidates(
+      &session_id,
+      &session_dir,
+      since,
+      sources,
+      &scan,
+      read_plans,
+    )?);
   }
   candidates.sort_by(|left, right| {
     left
@@ -181,7 +189,8 @@ fn is_manager_session(session_dir: &Path) -> anyhow::Result<bool> {
   if !path.is_file() {
     return Ok(false);
   }
-  let value = metadata::read_metadata_value(&path).map_err(|error| anyhow::anyhow!("{}: {error}", path.display()))?;
+  let value = metadata::read_metadata_value(&path)
+    .map_err(|error| anyhow::anyhow!("{}: {error}", path.display()))?;
   Ok(value.get("profile").and_then(Value::as_str) == Some(TaskProfile::Manager.as_str()))
 }
 
@@ -191,7 +200,8 @@ fn round_ratings(session_dir: &Path) -> anyhow::Result<Vec<Rating>> {
   if !path.is_file() {
     return Ok(Vec::new());
   }
-  let value = metadata::read_metadata_value(&path).map_err(|error| anyhow::anyhow!("{}: {error}", path.display()))?;
+  let value = metadata::read_metadata_value(&path)
+    .map_err(|error| anyhow::anyhow!("{}: {error}", path.display()))?;
   let Some(ratings) = value.get(metadata::ROUND_RATINGS).and_then(Value::as_object) else {
     return Ok(Vec::new());
   };
@@ -228,8 +238,11 @@ fn scan_chat_log(session_dir: &Path, ratings: &[Rating]) -> anyhow::Result<ChatS
     }
     Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
   };
-  let rated: BTreeMap<&str, usize> =
-    ratings.iter().enumerate().map(|(position, rating)| (rating.event_id.as_str(), position)).collect();
+  let rated: BTreeMap<&str, usize> = ratings
+    .iter()
+    .enumerate()
+    .map(|(position, rating)| (rating.event_id.as_str(), position))
+    .collect();
   let mut scan = ChatScan {
     users: Vec::new(),
     web_replies: Vec::new(),
@@ -279,7 +292,8 @@ fn required_str<'a>(event: &'a Value, field: &str, location: &str) -> anyhow::Re
 /// The event's timestamp in RFC 3339. A missing or malformed timestamp fails the scan, naming the line.
 fn event_time(event: &Value, location: &str) -> anyhow::Result<OffsetDateTime> {
   let text = required_str(event, "timestamp", location)?;
-  OffsetDateTime::parse(text, &Rfc3339).with_context(|| format!("{location}: the timestamp {text:?} is not RFC 3339"))
+  OffsetDateTime::parse(text, &Rfc3339)
+    .with_context(|| format!("{location}: the timestamp {text:?} is not RFC 3339"))
 }
 
 /// One session's user messages and plan notes, classified into candidates.
@@ -328,7 +342,13 @@ where
     });
   }
   if sources.contains(&CandidateSource::Notes) {
-    candidates.extend(note_candidates(session_id, session_dir, since, &scan.web_replies, read_plans)?);
+    candidates.extend(note_candidates(
+      session_id,
+      session_dir,
+      since,
+      &scan.web_replies,
+      read_plans,
+    )?);
   }
   Ok(candidates)
 }
@@ -347,14 +367,17 @@ where
   let Some(plans) = read_plans(session_dir)? else { return Ok(Vec::new()) };
   let mut candidates = Vec::new();
   for plan in &plans {
-    let plan_id = plan_id(plan).with_context(|| format!("{}: a plan carries no id", session_dir.display()))?;
+    let plan_id =
+      plan_id(plan).with_context(|| format!("{}: a plan carries no id", session_dir.display()))?;
     let versions = plan
       .get("versions")
       .and_then(Value::as_array)
       .with_context(|| format!("{}: plan {plan_id} carries no versions", session_dir.display()))?;
     for version in versions {
       // A version without a note has nothing for the extractor to read.
-      let Some(note) = version.get("note").and_then(Value::as_str).filter(|note| !note.trim().is_empty()) else {
+      let Some(note) =
+        version.get("note").and_then(Value::as_str).filter(|note| !note.trim().is_empty())
+      else {
         continue;
       };
       let number = version
@@ -376,7 +399,9 @@ where
         Some(Vec::new())
       } else {
         let previous = number.checked_sub(1).and_then(|previous| {
-          versions.iter().find(|candidate| candidate.get("v").and_then(Value::as_u64) == Some(previous))
+          versions
+            .iter()
+            .find(|candidate| candidate.get("v").and_then(Value::as_u64) == Some(previous))
         });
         match previous {
           Some(previous) => predecessor_options(session_dir, previous)?,
@@ -419,7 +444,10 @@ fn predecessor_options(session_dir: &Path, version: &Value) -> anyhow::Result<Op
   }
 }
 
-fn latest_reply_before(web_replies: &[(OffsetDateTime, String)], moment: OffsetDateTime) -> Option<String> {
+fn latest_reply_before(
+  web_replies: &[(OffsetDateTime, String)],
+  moment: OffsetDateTime,
+) -> Option<String> {
   web_replies
     .iter()
     .filter(|(timestamp, _)| *timestamp < moment)
@@ -459,8 +487,12 @@ struct OptionBlock<'a> {
 
 /// The next `<p class="q|rec|trade">` or `<li>` block in `section` at or after `cursor`.
 fn next_option_block(section: &str, cursor: usize) -> Option<OptionBlock<'_>> {
-  let openers: [(&str, &str); 4] =
-    [("<p class=\"q\"", "</p>"), ("<p class=\"rec\"", "</p>"), ("<p class=\"trade\"", "</p>"), ("<li", "</li>")];
+  let openers: [(&str, &str); 4] = [
+    ("<p class=\"q\"", "</p>"),
+    ("<p class=\"rec\"", "</p>"),
+    ("<p class=\"trade\"", "</p>"),
+    ("<li", "</li>"),
+  ];
   let mut found: Option<(usize, &str, &str)> = None;
   for (opener, closer) in openers {
     if let Some(offset) = section[cursor..].find(opener) {
@@ -514,8 +546,7 @@ mod tests {
   fn trade_off_lines_keep_their_offsets_past_a_character_that_lowercases_to_more_bytes() {
     // `İ` lowercases to three bytes, so a search over the lowered page would point one byte past the page's own
     // `</h2>` and split the Chinese character that follows it.
-    let html =
-      "<p>İ</p><h2><span class=\"n\">5</span> Trade-offs</h2>结论<div><p class=\"q\">范围？</p></div><h2>其他</h2>";
+    let html = "<p>İ</p><h2><span class=\"n\">5</span> Trade-offs</h2>结论<div><p class=\"q\">范围？</p></div><h2>其他</h2>";
     assert_eq!(trade_off_lines(html), ["范围？"]);
   }
 }
@@ -548,8 +579,11 @@ mod fixture_tests {
     let session_dir = sessions.join(SESSION);
     fs::create_dir_all(session_dir.join("data")).unwrap();
     fs::create_dir_all(session_dir.join("artifacts")).unwrap();
-    fs::write(session_dir.join("metadata.json"), r#"{"profile": "manager", "round_ratings": {"m1": "thumbs_down"}}"#)
-      .unwrap();
+    fs::write(
+      session_dir.join("metadata.json"),
+      r#"{"profile": "manager", "round_ratings": {"m1": "thumbs_down"}}"#,
+    )
+    .unwrap();
     let events = [
       json!({"type": "web_reply", "id": "w1", "content": "Earlier reply", "timestamp": "2026-10-15T10:00:00+00:00"}),
       json!({"type": "user", "id": "u1", "content": "ordinary message", "timestamp": "2026-10-16T10:00:00+00:00"}),
@@ -587,10 +621,11 @@ mod fixture_tests {
   fn each_source_yields_its_candidates_and_agent_messages_stay_out() {
     let (_temp, sessions) = fixture();
     let candidates = collect(&sessions, since(), &CandidateSource::all(), &read_plans).unwrap();
-    let by_source: BTreeMap<&str, Vec<&Candidate>> = candidates.iter().fold(BTreeMap::new(), |mut map, candidate| {
-      map.entry(candidate.source.as_str()).or_default().push(candidate);
-      map
-    });
+    let by_source: BTreeMap<&str, Vec<&Candidate>> =
+      candidates.iter().fold(BTreeMap::new(), |mut map, candidate| {
+        map.entry(candidate.source.as_str()).or_default().push(candidate);
+        map
+      });
 
     let comments = &by_source["comments"];
     assert_eq!(comments.len(), 1);
@@ -650,7 +685,8 @@ mod fixture_tests {
     let mut body = fs::read_to_string(&log).unwrap();
     body.push_str("{\"type\": \"user\", \"content\": \"no id\", \"timestamp\": \"2026-10-16T16:00:00+00:00\"}\n");
     fs::write(&log, body).unwrap();
-    let error = collect(&sessions, since(), &CandidateSource::all(), &read_plans).expect_err("the scan fails");
+    let error = collect(&sessions, since(), &CandidateSource::all(), &read_plans)
+      .expect_err("the scan fails");
     let message = format!("{error:#}");
     assert!(message.contains("chat_events.jsonl:8"), "{message}");
     assert!(message.contains("`id`"), "{message}");
@@ -661,7 +697,8 @@ mod fixture_tests {
     let (_temp, sessions) = fixture();
     let before = collect(&sessions, since(), &CandidateSource::all(), &read_plans).unwrap();
     let log = sessions.join(SESSION).join("data/chat_events.jsonl");
-    let mut lines: Vec<String> = fs::read_to_string(&log).unwrap().lines().map(str::to_string).collect();
+    let mut lines: Vec<String> =
+      fs::read_to_string(&log).unwrap().lines().map(str::to_string).collect();
     // The backend's echo of a tool result: `type` is `user`, but the text sits under `message`, not `content`.
     let echo = json!({
       "type": "user",

@@ -109,8 +109,13 @@ mod tests {
   }
 
   fn segment_text(home: &Path, kind: &str) -> Option<String> {
-    let meta = SessionMetadata::new("synthetic", "synthetic", charliebot_store::metadata::TaskProfile::Manager);
-    let segments = TasteTurn.instruction_segments(&meta, kind, &synthetic_config(home), &checkout()).unwrap();
+    let meta = SessionMetadata::new(
+      "synthetic",
+      "synthetic",
+      charliebot_store::metadata::TaskProfile::Manager,
+    );
+    let segments =
+      TasteTurn.instruction_segments(&meta, kind, &synthetic_config(home), &checkout()).unwrap();
     segments.first().map(|segment| segment.text.clone())
   }
 
@@ -137,9 +142,17 @@ mod tests {
     let expected = store::load_store(&home.path().join("taste")).unwrap().index_text();
     assert_eq!(segment_text(home.path(), "manager_turn").as_deref(), Some(expected.as_str()));
     for worker_kind in ["work", "review", "verify", "cold-read"] {
-      assert_eq!(segment_text(home.path(), worker_kind).as_deref(), Some(expected.as_str()), "{worker_kind}");
+      assert_eq!(
+        segment_text(home.path(), worker_kind).as_deref(),
+        Some(expected.as_str()),
+        "{worker_kind}"
+      );
     }
-    let meta = SessionMetadata::new("synthetic", "synthetic", charliebot_store::metadata::TaskProfile::Manager);
+    let meta = SessionMetadata::new(
+      "synthetic",
+      "synthetic",
+      charliebot_store::metadata::TaskProfile::Manager,
+    );
     let segment = TasteTurn
       .instruction_segments(&meta, "manager_turn", &synthetic_config(home.path()), &checkout())
       .unwrap()
@@ -154,11 +167,16 @@ mod tests {
   #[test]
   fn a_verify_turn_is_checked_and_other_turns_are_not() {
     let home = tempfile::tempdir().unwrap();
-    std::fs::write(home.path().join("config.yaml"), test_home::config_with_workspace(home.path(), "")).unwrap();
+    std::fs::write(
+      home.path().join("config.yaml"),
+      test_home::config_with_workspace(home.path(), ""),
+    )
+    .unwrap();
     let mut hooks = RuntimeHooks::new();
     hooks.install_package("taste", crate::register).expect("the taste package registers");
     let features = test_home::features_over(home.path(), Arc::new(hooks));
-    let mut verify = SessionMetadata::new("s", "s", charliebot_store::metadata::TaskProfile::Worker);
+    let mut verify =
+      SessionMetadata::new("s", "s", charliebot_store::metadata::TaskProfile::Worker);
     verify.task = Some(TaskSpec { task_type: Some(TaskType::Verify), ..TaskSpec::default() });
     let work = SessionMetadata::new("s", "s", charliebot_store::metadata::TaskProfile::Worker);
     assert_eq!(features.hooks.turn_contributions_for(&features, &verify).unwrap().len(), 1);

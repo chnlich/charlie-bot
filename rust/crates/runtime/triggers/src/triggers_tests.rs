@@ -29,39 +29,56 @@ mod launch_end_tests;
 #[path = "triggers/tests/watch_renewal_tests.rs"]
 mod watch_renewal_tests;
 
+use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, SystemTime};
 
+use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};
+use axum::response::Response;
 use charliebot_core::config::CREDENTIALS_FILENAME;
+use charliebot_core::event_types;
 use charliebot_core::run_token::{self, RunTokenClaims};
 use charliebot_core::test_support::LogCapture;
 use charliebot_services::caller_identity::CallerIdentity;
 use charliebot_services::route_claims::RouteClaims;
 use charliebot_services::{FeatureContext, RuntimeHooks};
+use charliebot_store::SESSION_NOT_FOUND_DETAIL;
 use charliebot_store::compact::CompactValue;
-use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskProfile, TaskSpec};
+use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskProfile, TaskSpec, UtcDateTime};
+use charliebot_store::trigger_files::{
+  self, PendingTrigger, REMOTE_PID_KIND, SLURM_JOB_KIND, TriggerStatus, WatchTarget,
+};
 use charliebot_store::{CreateTask, RunKind, RunRecord, TaskCaller};
 use charliebot_tasks::completion::CANCELLED_TRIGGERS_FIELD;
-use charliebot_tasks::completion::{ArchiveAuthority, PendingTriggerCancelOutcome};
+use charliebot_tasks::completion::{ArchiveAuthority, PendingTriggerCancel, PendingTriggerCancelOutcome};
 use futures_util::future::BoxFuture;
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+use tokio::time::{Instant, sleep, timeout};
 use tower::ServiceExt;
 
-use axum::Router;
-use axum::response::Response;
-use charliebot_store::SESSION_NOT_FOUND_DETAIL;
-use charliebot_store::trigger_files::{REMOTE_PID_KIND, SLURM_JOB_KIND};
-use std::time::SystemTime;
-use tokio::time::{Instant, sleep, timeout};
-
+use super::fire_log::{build_fire_log, format_suffix, seen_gone_only};
+use super::model::{
+  LocalPid, MAX_PENDING_TRIGGERS, PROBE_ALIVE_WORD, PROBE_DEAD_WORD, PROGRAM_SEARCHES, PidProbeOutcome, ProbeStatus,
+  ROUTE_PATTERNS, RemotePid, SCHEDULE_TRIGGER_PATH, SacctReading, SlurmJob, TRIGGER_ID_FIELD, TriggerCreateError,
+  TriggerManager, WaitGroup, WaitGroupOutcome, WaitReason, is_slurm_hold_reason,
+};
+use super::probe::{
+  held_ssh_argv, is_zone_line, open_pidfd, pid_probe_command, pid_readback_command, program_available_on_path,
+  read_slurm_probe, unsettled_target_labels,
+};
 use super::target_labels::still_alive_label;
-use super::*;
-use crate::end_record::{self, EndSource, RemoteTargetEnd};
-use crate::held_session::{HeldEnd, HeldTarget};
-use crate::trigger_index::TriggerFileIdentity;
+use super::watch_targets::wait_groups;
+use super::{MAX_TRIGGER_DELAY_SECONDS, MAX_WATCH_WAIT_SECONDS, deadline_after, routes};
+use crate::end_record::{self, EndSource, RemoteTargetEnd, SLURM_TERMINAL_STATES};
+use crate::held_session::{self, HeldEnd, HeldSessions, HeldTarget, PRODUCTION_TIMING};
+use crate::trigger_index::{TriggerFileIdentity, TriggerIndex};
 
 #[test]
 fn matches_claims_the_trigger_routes_and_refuses_empty_or_extra_segments() {

@@ -18,7 +18,12 @@ use charliebot_store::trigger_files::WatchTarget;
 use tokio::process::Command;
 use tokio::time::timeout;
 
-use super::model::*;
+#[cfg(test)]
+use super::model::PROGRAM_SEARCHES;
+use super::model::{
+  PROBE_ALIVE_WORD, PROBE_DEAD_WORD, ProbeOutput, RecorderStart, RemotePid, SQUEUE_SECTION_MARKER,
+  SQUEUE_STATUS_PREFIX, SQUEUE_STATUS_SUFFIX, SQUEUE_UNKNOWN_JOB_EXIT, SlurmProbe, SlurmRow,
+};
 use super::target_labels::{log_suffix, slurm_label};
 use crate::end_record::{self};
 

@@ -19,7 +19,10 @@ use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep, sleep_until};
 
 use super::fire_log::{build_fire_log, end_reading_or_warn, format_suffix, seen_gone_only};
-use super::model::*;
+use super::model::{
+  LegOutcome, LocalPid, ProbeStatus, RemotePid, SLURM_ACTIVE_STATES, SacctReading, SlurmJob, SshPurpose,
+  TriggerManager, WaitGroup, WaitGroupOutcome, WaitOutcome, WaitReason, remaining_until,
+};
 use super::probe::{open_pidfd, pid_probe_command, program_available, unsettled_target_labels};
 use super::target_labels::{alive_label, probe_error_note, slurm_label};
 use super::watch_targets::{has_remote_target, wait_groups};

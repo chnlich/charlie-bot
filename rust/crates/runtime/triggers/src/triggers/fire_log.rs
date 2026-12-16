@@ -5,7 +5,7 @@ use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::trigger_files::PendingTrigger;
 use time::OffsetDateTime;
 
-use super::model::*;
+use super::model::{EndFields, FireLog, WaitReason};
 use crate::end_record::{self, EndSource, RemoteTargetEnd};
 
 /// One wake's lag, in ms: the fire moment minus the later of the recorded remote end and the trigger's

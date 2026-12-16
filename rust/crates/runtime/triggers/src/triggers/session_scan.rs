@@ -12,7 +12,7 @@ use charliebot_services::StartupStop;
 use charliebot_store::layout;
 use charliebot_store::trigger_files::{self, TriggerStatus};
 
-use super::model::*;
+use super::model::{SLOW_TRIGGER_RECOVERY_MS, SessionTriggers, TriggerWalk};
 use crate::trigger_index::{TriggerFileIdentity, TriggerIndex, TriggerIndexRow};
 
 /// The log line of one session's trigger read that took [`SLOW_TRIGGER_RECOVERY_MS`] or more, or none for a fast one.

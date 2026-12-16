@@ -2,8 +2,6 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-#[cfg(test)]
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -40,17 +38,17 @@ mod wait;
 mod wait_limits;
 mod watch_renewal;
 mod watch_targets;
-use fire_log::*;
+use fire_log::log_remote_fired;
 use launch_end::{CommandEndFailed, CommandUnverified, timed_command_ends};
 use local_verify::verify_local_pids;
 pub use model::*;
-use probe::*;
+use probe::{held_ssh_argv, pid_probe_command, pidfd_available, program_available};
 use renewal_record::{RenewalState, is_not_found};
 pub use routes::{TriggerRouteState, routes};
-use session_scan::*;
+use session_scan::{log_slow_trigger_recovery, read_session_triggers};
 use target_labels::slurm_label;
 pub use wait_limits::{MAX_TRIGGER_DELAY_SECONDS, MAX_WATCH_WAIT_SECONDS, max_delay_seconds};
-use watch_targets::*;
+use watch_targets::{remote_pid, slurm_job};
 
 /// One session's trigger files, in newest-first creation order. The files are the state, so a listing needs the store's
 /// session directory and no manager.

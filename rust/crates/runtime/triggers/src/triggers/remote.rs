@@ -8,7 +8,11 @@ use charliebot_core::logging::TRIGGERS_LOG_TARGET;
 use time::OffsetDateTime;
 
 use super::fire_log::{end_reading_or_warn, seen_gone_only};
-use super::model::*;
+use super::model::{
+  Finish, LocalPid, PROBE_ALIVE_WORD, PROBE_DEAD_WORD, PidProbeOutcome, ProbeStatus, RemotePid, SQUEUE_SECTION_MARKER,
+  SQUEUE_STATUS_PREFIX, SQUEUE_STATUS_SUFFIX, SSH_OVERALL_TIMEOUT_SECONDS, SacctReading, SlurmProbe, SshPurpose,
+  SshRun, TriggerManager, failed_watch_end,
+};
 use super::probe::{
   exit_state_label, pid_readback_command, read_slurm_probe, remote_ssh_argv, run_probe_command, sh_word,
 };

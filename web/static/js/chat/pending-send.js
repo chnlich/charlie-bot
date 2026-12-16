@@ -10,37 +10,91 @@
 // reload, a closed tab or a crash in between loses the text. A plan or diff page whose post is still
 // unanswered writes its record at pagehide, and its POST is not reconciled by this page; the chat page
 // returns the record to its composer when it renders the session.
+//
+// A stored value that cannot be read (not a JSON list, or an item that is not {request_id, content}) is
+// never overwritten. Reads leave it in place. A write first appends its unreadable text to the session's
+// charliebot-pending-send-unreadable-<session> key, then stores the well-formed entries. The chat page
+// shows a notice while that text is kept, and its action puts the text into the message box.
 const PENDING_SEND_KEY_PREFIX = 'charliebot-pending-send-';
+const PENDING_SEND_UNREADABLE_KEY_PREFIX = 'charliebot-pending-send-unreadable-';
 
 function pendingSendKey(sessionId) {
   return PENDING_SEND_KEY_PREFIX + sessionId;
 }
 
-function readPendingSends(sessionId) {
+function pendingSendUnreadableKey(sessionId) {
+  return PENDING_SEND_UNREADABLE_KEY_PREFIX + sessionId;
+}
+
+function isPendingSendEntry(entry) {
+  return Boolean(entry) && typeof entry.request_id === 'string' && typeof entry.content === 'string';
+}
+
+// The stored value split into its well-formed entries and the text of what could not be read: the whole value
+// when it is not a JSON list, else the JSON of each item that is not an entry, one per line. Nothing is written.
+function splitPendingSends(sessionId) {
   const key = pendingSendKey(sessionId);
   const raw = localStorage.getItem(key);
-  if (raw === null) return [];
+  if (raw === null) return {entries: [], unreadable: ''};
   let list;
   try {
     list = JSON.parse(raw);
   } catch (error) {
-    console.error('Pending-send store ' + key + ' is malformed, treated as empty: ' + error);
-    return [];
+    console.error('Pending-send store ' + key + ' is malformed, its text is not read: ' + error);
+    return {entries: [], unreadable: raw};
   }
-  const wellFormed = Array.isArray(list) &&
-    list.every((entry) => entry && typeof entry.request_id === 'string' && typeof entry.content === 'string');
-  if (!wellFormed) {
-    console.error('Pending-send store ' + key + ' is malformed, treated as empty: '
-      + 'expected a list of {request_id, content}');
-    return [];
+  if (!Array.isArray(list)) {
+    console.error('Pending-send store ' + key + ' is malformed, expected a list of {request_id, content}');
+    return {entries: [], unreadable: raw};
   }
-  return list;
+  const badItems = list.filter((item) => !isPendingSendEntry(item));
+  if (badItems.length) {
+    console.error('Pending-send store ' + key + ' has ' + badItems.length + ' malformed entries, not read');
+  }
+  return {
+    entries: list.filter(isPendingSendEntry),
+    unreadable: badItems.map((item) => JSON.stringify(item)).join('\n'),
+  };
 }
 
-function writePendingSends(sessionId, entries) {
+function readPendingSends(sessionId) {
+  return splitPendingSends(sessionId).entries;
+}
+
+// Stores the entries: the list, or no key when there are none. A write that may overwrite unreadable text goes
+// through writePendingSends.
+function storePendingSends(sessionId, entries) {
   const key = pendingSendKey(sessionId);
   if (entries.length) localStorage.setItem(key, JSON.stringify(entries));
   else localStorage.removeItem(key);
+}
+
+function writePendingSends(sessionId, entries) {
+  const {unreadable} = splitPendingSends(sessionId);
+  if (unreadable) {
+    const unreadableKey = pendingSendUnreadableKey(sessionId);
+    const setAside = localStorage.getItem(unreadableKey);
+    localStorage.setItem(unreadableKey, setAside ? setAside + '\n' + unreadable : unreadable);
+  }
+  storePendingSends(sessionId, entries);
+}
+
+// The text the store holds that could not be read: what earlier writes set aside, then what the stored value
+// holds now. '' when there is none.
+function unreadablePendingSendText(sessionId) {
+  const setAside = localStorage.getItem(pendingSendUnreadableKey(sessionId)) || '';
+  const {unreadable} = splitPendingSends(sessionId);
+  return [setAside, unreadable].filter(Boolean).join('\n');
+}
+
+// Takes the unreadable text out of the store for the user to put back: the text is returned, the set-aside key is
+// removed, and the store keeps its well-formed entries.
+function takeUnreadablePendingSends(sessionId) {
+  const text = unreadablePendingSendText(sessionId);
+  if (!text) return '';
+  storePendingSends(sessionId, splitPendingSends(sessionId).entries);
+  localStorage.removeItem(pendingSendUnreadableKey(sessionId));
+  return text;
 }
 
 function recordPendingSend(sessionId, requestId, content) {

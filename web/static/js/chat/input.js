@@ -109,14 +109,35 @@ function reconcilePendingSends(sessionId, messages) {
   const historyIds = new Set(messages.filter((msg) => msg.request_id).map((msg) => msg.request_id));
   const kept = entries.filter((entry) => !historyIds.has(entry.request_id));
   const returned = kept.filter((entry) => !pendingSendsRecordedHere.has(entry.request_id));
-  if (returned.length) {
-    const input = document.getElementById('msg-input');
-    const draft = input.value || (DRAFT_KEY ? localStorage.getItem(DRAFT_KEY) : null) || '';
-    input.value = returned.map((entry) => entry.content).join('\n') + (draft ? '\n' + draft : '');
-    autoResize(input);
-    saveDraftNow();
-  }
+  if (returned.length) putIntoComposer(returned.map((entry) => entry.content).join('\n'));
   writePendingSends(sessionId, kept.filter((entry) => pendingSendsRecordedHere.has(entry.request_id)));
+}
+
+// Puts text into the composer ahead of its draft; the combined text becomes the draft.
+function putIntoComposer(text) {
+  const input = document.getElementById('msg-input');
+  const draft = input.value || (DRAFT_KEY ? localStorage.getItem(DRAFT_KEY) : null) || '';
+  input.value = text + (draft ? '\n' + draft : '');
+  autoResize(input);
+  saveDraftNow();
+}
+
+// The notice above the composer shows while the rendered session's store holds text it could not read. Its button
+// (onclick in index.html) puts that text into the composer and takes it out of the store. The notice element is read
+// only when the notice changes, so a session with a readable store touches nothing here.
+let noticeSessionId = null;
+
+function renderPendingSendNotice(sessionId) {
+  const unreadable = unreadablePendingSendText(sessionId) !== '';
+  if (!unreadable && noticeSessionId === null) return;
+  noticeSessionId = unreadable ? sessionId : null;
+  document.getElementById('pending-send-notice').classList.toggle('hidden', !unreadable);
+}
+
+function putUnreadablePendingSendsBack() {
+  const text = takeUnreadablePendingSends(noticeSessionId);
+  if (text) putIntoComposer(text);
+  renderPendingSendNotice(noticeSessionId);
 }
 
 // The socket echo of a send's request id (websocket-handlers.js) is the first proof of receipt. It ends
@@ -130,6 +151,7 @@ document.addEventListener('charliebot:client-send-echo', (event) => {
 // (sidebar/session-view.js announces it).
 document.addEventListener('charliebot:session-rendered', (event) => {
   reconcilePendingSends(event.detail.sessionId, event.detail.messages || []);
+  renderPendingSendNotice(event.detail.sessionId);
 });
 
 // A row a refused send adds to the list: a system line that For you shows in every session, as it shows the
@@ -236,6 +258,7 @@ async function compactContext() {
 const GLOBALS = {
   sendMessage,
   compactContext,
+  putUnreadablePendingSendsBack,
 };
 const CHAT_ONLY = {
   postChatMessage,

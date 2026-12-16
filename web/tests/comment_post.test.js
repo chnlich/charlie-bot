@@ -268,6 +268,18 @@ test('pagehide writes an unanswered post to the pending-send store under its ses
   assert.deepEqual(storedSends(context, 'session 7'), [{request_id: 'comment-request-1', content: 'c'}]);
 });
 
+test('pagehide over a malformed store keeps its raw value under the unreadable key', () => {
+  const context = loadCommentPost(() => new Promise(() => {}));
+  context.localStorage.setItem('charliebot-pending-send-s', '[[[not a list');
+  context.postCommentMessage('s', 'c');
+
+  context.dispatchWindowEvent('pagehide', {persisted: false});
+
+  assert.equal(context.localStorage.getItem('charliebot-pending-send-unreadable-s'), '[[[not a list',
+      'the raw value is set aside before the pagehide record overwrites the store');
+  assert.deepEqual(storedSends(context, 's'), [{request_id: 'comment-request-1', content: 'c'}]);
+});
+
 test('pagehide between two retries writes the post the server has not answered', async () => {
   const context = loadCommentPost(async () => ({ok: false, status: 503}));
   context.setTimeout = () => 1;

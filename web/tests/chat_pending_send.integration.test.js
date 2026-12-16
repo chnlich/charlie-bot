@@ -28,6 +28,7 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
 const flush = async () => { await tick(); await tick(); };
 
 const PENDING_SEND_KEY = 'charliebot-pending-send-session-a';
+const UNREADABLE_KEY_A = 'charliebot-pending-send-unreadable-session-a';
 const DRAFT_KEY_A = 'charliebot-draft-session-a';
 
 function buildHarness({localStorageItems = {}, bootstraps} = {}) {
@@ -45,6 +46,7 @@ function buildHarness({localStorageItems = {}, bootstraps} = {}) {
     ['backend-badge', createElement()],
     ['thinking', createElement({className: 'hidden'})],
     ['thinking-time', createElement()],
+    ['pending-send-notice', createElement({id: 'pending-send-notice', className: 'hidden'})],
     ...rows.map((row) => [row.id, row]),
   ]);
   const {context, localStorageData} = baseSessionContext({elements, localStorageItems});
@@ -263,4 +265,60 @@ test('a malformed store entry is a console error naming the key, not a silent re
   assert.equal(h1.localStorageData.get(PENDING_SEND_KEY), '[[[not a list',
       'the raw entry is left standing for the operator to see');
   assert.equal(h1.input.value, '');
+});
+
+// ---------------------------------------------------------------------------
+// A store the browser cannot read: its raw text is kept, and the page offers it back
+// ---------------------------------------------------------------------------
+test('a send over a malformed store keeps the raw value under the unreadable key', async () => {
+  const h1 = buildHarness({localStorageItems: {[PENDING_SEND_KEY]: '[[[not a list'}});
+  h1.context.console = {error: () => {}, log: () => {}};
+  sendUnanswered(h1, 'hello');
+
+  assert.equal(h1.localStorageData.get(UNREADABLE_KEY_A), '[[[not a list',
+      'the raw value is set aside before the record overwrites the store');
+  assert.deepEqual(storedEntries(h1).map((entry) => entry.content), ['hello']);
+});
+
+test('an echo over a malformed store leaves the raw value in place', async () => {
+  const h1 = buildHarness({localStorageItems: {[PENDING_SEND_KEY]: '[[[not a list'}});
+  h1.context.console = {error: () => {}, log: () => {}};
+
+  h1.context.document.dispatchEvent(new CustomEvent('charliebot:client-send-echo',
+      {detail: {request_id: 'unknown-request'}}));
+
+  assert.equal(h1.localStorageData.get(PENDING_SEND_KEY), '[[[not a list');
+  assert.equal(h1.localStorageData.has(UNREADABLE_KEY_A), false);
+});
+
+test('a parseable list with one bad entry keeps its good entry and sets the bad one aside', async () => {
+  const good = {request_id: 'r-good', content: 'good'};
+  const bad = {request_id: 7, content: 'bad'};
+  const h1 = buildHarness({localStorageItems: {[PENDING_SEND_KEY]: JSON.stringify([good, bad])}});
+  h1.context.console = {error: () => {}, log: () => {}};
+
+  h1.context.renderSessionView(h1.bootstraps['session-a']);
+
+  assert.equal(h1.input.value, 'good', 'the well-formed entry goes back into the composer');
+  assert.equal(h1.localStorageData.get(UNREADABLE_KEY_A), JSON.stringify(bad),
+      'the bad entry is kept under the unreadable key');
+  assert.equal(h1.localStorageData.has(PENDING_SEND_KEY), false, 'the put-back left the store with no entry');
+});
+
+test('a malformed store shows the notice, and its action puts the raw text into the composer', async () => {
+  const h1 = buildHarness({localStorageItems: {[PENDING_SEND_KEY]: '[[[not a list'}});
+  h1.context.console = {error: () => {}, log: () => {}};
+
+  h1.context.renderSessionView(h1.bootstraps['session-a']);
+
+  const notice = h1.elements.get('pending-send-notice');
+  assert.equal(notice.classList.contains('hidden'), false, 'the notice is shown on the render');
+  assert.equal(h1.localStorageData.get(PENDING_SEND_KEY), '[[[not a list', 'the render leaves the store intact');
+
+  h1.context.putUnreadablePendingSendsBack();
+
+  assert.equal(h1.input.value, '[[[not a list', 'the raw text is in the message box');
+  assert.equal(notice.classList.contains('hidden'), true, 'the notice goes away once the user acts on it');
+  assert.equal(h1.localStorageData.has(PENDING_SEND_KEY), false, 'the store no longer holds the raw text');
+  assert.equal(h1.localStorageData.has(UNREADABLE_KEY_A), false, 'the unreadable key no longer holds it');
 });

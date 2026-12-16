@@ -3,12 +3,13 @@
 //! A backend that takes live input supplies a `MidturnCodec`, which owns its wire format: it encodes one stdin write
 //! per message and reads the agent's output into three neutral signals (inputs delivered, turn ended, usage). This
 //! module owns everything around the codec: the serialized stdin writes, the de-duplication of input ids, the request
-//! ledger (an append-only input log written before each write), the `input_delivered` events, and the turn end that
+//! ledger (a write-ahead input log written before each write), the `input_delivered` events, and the turn end that
 //! closes the input. It names no backend, model, option or CLI, and no wire field.
 //!
 //! The backend that has no codec keeps today's behavior: its pending input waits for the next turn.
 
 use std::collections::{HashMap, HashSet};
+use std::fs::OpenOptions;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -68,6 +69,9 @@ pub trait MidturnCodec: Send {
   /// `None` when the codec takes no more input in this turn: the input waits for the next turn.
   fn encode_input(&mut self, input_id: &str, content: &str) -> anyhow::Result<Option<EncodedInput>>;
 
+  /// Removes a write from codec state when logging or writing it failed, so later output cannot acknowledge it.
+  fn write_failed(&mut self, key: &str);
+
   /// One raw output event, read in order.
   fn observe(&mut self, raw: &Value) -> anyhow::Result<Observed>;
 
@@ -100,11 +104,11 @@ struct Writer {
   write_error: Option<String>,
 }
 
-/// The request ledger of one Run: each written key with its input ids, and every input id already logged.
+/// The request ledger of one Run: each written key with its input ids, and every input id already attempted.
 #[derive(Default)]
 struct Ledger {
   inputs_by_key: HashMap<String, Vec<String>>,
-  logged_inputs: HashSet<String>,
+  attempted_inputs: HashSet<String>,
 }
 
 /// The turn-end bookkeeping: a candidate end the codec signaled, and whether the turn has ended.
@@ -159,7 +163,7 @@ impl DeliveryState {
     {
       let mut ledger = self.ledger.lock().expect("mid-turn ledger mutex is not poisoned");
       for line in logged {
-        ledger.logged_inputs.extend(line.inputs.iter().cloned());
+        ledger.attempted_inputs.extend(line.inputs.iter().cloned());
         ledger.inputs_by_key.insert(line.key, line.inputs);
       }
     }
@@ -200,18 +204,39 @@ impl DeliveryState {
       .collect()
   }
 
-  /// Appends one write to the input log, before the write itself.
-  fn log_write(&self, key: &str, inputs: Vec<String>) -> anyhow::Result<()> {
+  /// Appends one write to the input log before the write itself, returning the old file length for a failed write.
+  fn log_write(&self, key: &str, inputs: Vec<String>) -> anyhow::Result<u64> {
     let path = self.input_log.get().with_context(|| format!("Run {} has no input log", self.run_id))?;
+    let before = match std::fs::metadata(path) {
+      Ok(metadata) => metadata.len(),
+      Err(error) if error.kind() == ErrorKind::NotFound => 0,
+      Err(error) => return Err(error).with_context(|| format!("reading the input log {}", path.display())),
+    };
     let mut line = serde_json::to_string(&LedgerLine { key: key.to_string(), inputs: inputs.clone() })?;
     line.push('\n');
     // 0o666 is the mode `OpenOptions` creates a file with by default, so the umask still decides the file's access bits.
     fsutil::append_line(path, line.as_bytes(), 0o666)
       .with_context(|| format!("appending to the input log {}", path.display()))?;
     let mut ledger = self.ledger.lock().expect("mid-turn ledger mutex is not poisoned");
-    ledger.logged_inputs.extend(inputs.iter().cloned());
     ledger.inputs_by_key.insert(key.to_string(), inputs);
-    Ok(())
+    Ok(before)
+  }
+
+  /// Removes a failed write's last input-log line. The caller holds the writer lock, so no later line can follow it.
+  fn rollback_write(&self, key: &str, previous_len: u64) -> anyhow::Result<()> {
+    let path = self.input_log.get().with_context(|| format!("Run {} has no input log", self.run_id))?;
+    let rollback = (|| -> anyhow::Result<()> {
+      let file = OpenOptions::new().write(true).open(path)?;
+      file.set_len(previous_len)?;
+      file.sync_all()?;
+      Ok(())
+    })();
+    self.ledger.lock().expect("mid-turn ledger mutex is not poisoned").inputs_by_key.remove(key);
+    rollback.with_context(|| format!("removing failed write {key} from the input log {}", path.display()))
+  }
+
+  fn write_failed(&self, key: &str) {
+    self.codec.lock().expect("mid-turn codec mutex is not poisoned").write_failed(key);
   }
 
   async fn wait_initial_written(&self) {
@@ -262,8 +287,26 @@ impl DeliveryState {
 
   async fn write_prompt_line(&self, writer: &mut Writer, prompt: &str) -> anyhow::Result<()> {
     let encoded = self.codec.lock().expect("mid-turn codec mutex is not poisoned").encode_prompt(prompt)?;
-    self.log_write(&encoded.key, Vec::new())?;
-    send(writer, &encoded.line).await
+    let previous_len = match self.log_write(&encoded.key, Vec::new()) {
+      Ok(previous_len) => previous_len,
+      Err(error) => {
+        self.write_failed(&encoded.key);
+        return Err(error);
+      }
+    };
+    match send(writer, &encoded.line).await {
+      Ok(()) => Ok(()),
+      Err(error) => {
+        let rollback = self.rollback_write(&encoded.key, previous_len);
+        self.write_failed(&encoded.key);
+        if let Err(rollback_error) = rollback {
+          return Err(anyhow::anyhow!(
+            "writing initial prompt failed: {error:#}; rolling back its input-log record failed: {rollback_error:#}"
+          ));
+        }
+        Err(error)
+      }
+    }
   }
 
   /// Each composed input written once to the live stdin, returning the input ids this call wrote.
@@ -284,7 +327,7 @@ impl DeliveryState {
       return Ok(written);
     }
     for (input_id, content) in inputs {
-      if self.ledger.lock().expect("mid-turn ledger mutex is not poisoned").logged_inputs.contains(&input_id) {
+      if self.ledger.lock().expect("mid-turn ledger mutex is not poisoned").attempted_inputs.contains(&input_id) {
         continue;
       }
       let encoded =
@@ -293,8 +336,25 @@ impl DeliveryState {
         // The codec takes no more input in this turn, so this input and the rest wait for the next turn.
         break;
       };
-      self.log_write(&encoded.key, vec![input_id.clone()])?;
-      send(&mut writer, &encoded.line).await?;
+      self.ledger.lock().expect("mid-turn ledger mutex is not poisoned").attempted_inputs.insert(input_id.clone());
+      let previous_len = match self.log_write(&encoded.key, vec![input_id.clone()]) {
+        Ok(previous_len) => previous_len,
+        Err(error) => {
+          self.write_failed(&encoded.key);
+          return Err(error);
+        }
+      };
+      if let Err(error) = send(&mut writer, &encoded.line).await {
+        let rollback = self.rollback_write(&encoded.key, previous_len);
+        self.write_failed(&encoded.key);
+        if let Err(rollback_error) = rollback {
+          return Err(anyhow::anyhow!(
+            "writing input {} failed: {error:#}; rolling back its input-log record failed: {rollback_error:#}",
+            input_id
+          ));
+        }
+        return Err(error);
+      }
       written.push(input_id);
     }
     Ok(written)
@@ -497,6 +557,11 @@ mod tests {
       Ok(Some(EncodedInput { key: input_id.to_string(), line: format!("{content}\n").into_bytes() }))
     }
 
+    fn write_failed(&mut self, key: &str) {
+      self.unanswered.remove(key);
+      self.undelivered.retain(|input_id| input_id != key);
+    }
+
     fn observe(&mut self, raw: &Value) -> anyhow::Result<Observed> {
       let mut signals = Vec::new();
       if let Some(key) = raw.get("delivered").and_then(Value::as_str) {
@@ -578,6 +643,61 @@ mod tests {
     assert_eq!(offer(run_id, vec![("m1".into(), "first".into())]).await.unwrap(), Vec::<String>::new());
     assert_eq!(lines(&recording), ["prompt", "first"]);
     assert_eq!(logged_keys(dir.path()).unwrap(), ["run", "m1"]);
+    release_run(run_id);
+  }
+
+  #[tokio::test]
+  async fn a_failed_input_write_stays_queued_and_does_not_hold_the_turn_open() {
+    use std::io;
+
+    #[derive(Clone, Default)]
+    struct FailAfterPrompt(Arc<Mutex<usize>>);
+
+    impl AsyncWrite for FailAfterPrompt {
+      fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+      ) -> std::task::Poll<io::Result<usize>> {
+        let mut writes = self.0.lock().expect("write counter mutex is not poisoned");
+        if *writes > 0 {
+          return std::task::Poll::Ready(Err(io::Error::new(io::ErrorKind::BrokenPipe, "closed input")));
+        }
+        *writes += 1;
+        std::task::Poll::Ready(Ok(buf.len()))
+      }
+
+      fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+      ) -> std::task::Poll<io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+      }
+
+      fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+      ) -> std::task::Poll<io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+      }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let run_id = "run-failed-write";
+    let state = DeliveryState::new(run_id, codec());
+    state.set_run_dir(dir.path()).unwrap();
+    state.write_prompt(Box::new(FailAfterPrompt::default()), Arc::new(|| false), "prompt").await.unwrap();
+    bind_process(Arc::clone(&state));
+
+    assert!(offer(run_id, vec![("m1".into(), "lost write".into())]).await.is_err());
+    assert_eq!(offer(run_id, vec![("m1".into(), "lost write".into())]).await.unwrap(), Vec::<String>::new());
+    assert_eq!(logged_keys(dir.path()).unwrap(), ["run"], "the failed write is removed from restart state");
+
+    let answer = state.observe(&json!({"answer": true})).unwrap();
+    assert!(!answer.iter().any(|event| event["type"] == event_types::INPUT_DELIVERED));
+    state.observe(&json!({"type": "result"})).unwrap();
+    state.settle_turn().await.unwrap();
+    assert_eq!(state.turn_status(), Some(true), "the failed request no longer holds the turn open");
     release_run(run_id);
   }
 

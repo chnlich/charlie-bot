@@ -93,6 +93,21 @@ fn an_unfound_quote_is_explained_when_a_gloss_follows_its_first_occurrence() {
 }
 
 #[test]
+#[ignore = "integration"]
+fn a_quoted_agent_work_term_stays_a_finding_when_a_gloss_or_a_fork_label_follows_it() {
+  // A gloss or a fork label explains a quoted term the reader does not know. A listed agent-work term stays in text
+  // between agents, and text for the user takes plain words in its place (explaining.md), so its quote and its later
+  // bare use stay findings. The user's own quoted words still explain it.
+  let (findings, _) = decided("「这条线」（指线程）后，这条线 又出现", &[], &[]);
+  assert_eq!(findings, ["这条线"]);
+  let labels = ["line 的处理".to_string()];
+  let selection = select("「line 的处理」（指线程）", &vocabulary(), &[], &[], &[], &labels).unwrap();
+  assert_eq!(selection.failed(&[]), ["line 的处理"]);
+  let user = ["我说：这条线先放着"];
+  assert!(decided("「这条线」（指线程）后", &[], &user).0.is_empty());
+}
+
+#[test]
 fn an_unfound_quote_with_a_label_its_own_option_line_defines_is_explained() {
   // The waiting genre's fork option line names its label with text after it and no gloss. The undo text repeats
   // the label with a unit word, and that repeat is explained by the same definition.

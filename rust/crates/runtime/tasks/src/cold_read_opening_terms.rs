@@ -1,7 +1,8 @@
 //! The term selection of the opening check. Code decides every term that needs no model. A quoted span that the user
-//! did not write is a finding unless a gloss follows its first occurrence or a fork option line defines it, and so is a
-//! listed agent-work term at its first occurrence outside quotes, glossed or not: a gloss explains a term the reader
-//! does not know, and a rule term is replaced by plain words instead. A term the reader knows, a marked or proposed term
+//! did not write is a finding unless a gloss follows its first occurrence or a fork option line defines it. A quoted
+//! span that holds a listed agent-work term is a finding unless the user wrote it, and so is a listed agent-work term
+//! at its first occurrence outside quotes, glossed or not: a gloss explains a term the reader does not know, and a rule
+//! term is replaced by plain words instead. A term the reader knows, a marked or proposed term
 //! whose first occurrence a gloss follows, and the user's own quoted words are not. Every marked term without such a
 //! gloss is a candidate, whatever its words, and so is each Latin phrase of the visible text that no rule above decides,
 //! except the phrases that `cold_read_context` explains from their context. A Latin phrase is decided by its first
@@ -370,7 +371,8 @@ pub fn select(
 
   // A quote is decided by its first occurrence: the user's own words, a gloss after the first occurrence, or a fork
   // option label that its own option line defines, explain it, and so does the same text anywhere else on the opening.
-  // A quote with none of these is a finding.
+  // A quote that holds a listed agent-work term is explained by the user's own words only: text for the user takes
+  // plain words in its place (explaining.md). A quote with none of these is a finding.
   let mut exempt: HashSet<String> = HashSet::new();
   let mut findings = Vec::new();
   let mut decided_quotes: HashSet<String> = HashSet::new();
@@ -383,7 +385,11 @@ pub fn select(
     if !decided_quotes.insert(text.clone()) {
       continue;
     }
-    if quoted_by_user(&parts, user_texts) || glossed_at(visible, quote.end) || names_a_fork_label(&text, fork_labels) {
+    let agent_work =
+      vocabulary.agent_work_terms.iter().any(|term| !whole_word_hits(&text, term).is_empty());
+    let by_gloss_or_label = glossed_at(visible, quote.end) || names_a_fork_label(&text, fork_labels);
+    let explained = quoted_by_user(&parts, user_texts) || (!agent_work && by_gloss_or_label);
+    if explained {
       exempt.insert(text);
     } else {
       findings.push(Term { text, start: quote.start });

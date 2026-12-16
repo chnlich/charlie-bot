@@ -1938,8 +1938,8 @@ async fn a_router_failure_takes_the_pool_and_records_the_failure() -> anyhow::Re
   let router_dir = tempfile::tempdir()?;
   install_router(&stack, router_dir.path(), FAILING_ROUTER, &[])?;
 
-  let body =
-    json!({"session_id": manager, "description": task_spec_markdown("implement the change"), "task_type": "implement"});
+  let spec = task_spec_markdown("implement the change in /synthetic/host/result.md");
+  let body = json!({"session_id": manager, "description": spec, "task_type": "implement"});
   let (status, delegated) = post_delegate(&routes::routes(&stack.tasks), body).await?;
   assert_eq!(status, StatusCode::OK, "{delegated}");
   let child_id = text(&delegated, "session_id")?;

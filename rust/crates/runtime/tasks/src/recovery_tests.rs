@@ -301,6 +301,19 @@ fn seal_and_evict(features: &Arc<FeatureContext>, session_id: &str) {
   features.store.evict_recovery_history(session_id);
 }
 
+/// Append `line`, one complete log line, to the chat log of `session_id` as a writer outside the store does. The
+/// store's own append encodes the line through the test profile's unoptimized serializer, about 80 ms per 4 MiB event.
+/// The session's cache is dropped first, so the next read takes the line from the file.
+fn append_raw_chat_line(store: &charliebot_store::Store, session_id: &str, line: &str) {
+  store.evict_recovery_history(session_id);
+  let mut log = std::fs::OpenOptions::new()
+    .create(true)
+    .append(true)
+    .open(store.chat_events_path(session_id))
+    .expect("the chat log opens for append");
+  log.write_all(line.as_bytes()).expect("the history line is appended");
+}
+
 #[tokio::test]
 async fn locked_child_report_replay_uses_the_recipient_id_index() {
   let (_home, tasks) = startup_features().await;
@@ -466,14 +479,11 @@ async fn a_closed_worker_with_a_delivered_report_replays_without_loading_its_par
     .expect("the synthetic parent is created");
   let child_id = synthetic_worker_child(features, &parent.id, "recovery-large-child").await;
   let parent_history = "x".repeat(4 * 1024 * 1024);
+  let history_line = format!(
+    "{{\"id\":\"large-parent-history\",\"type\":\"assistant\",\"timestamp\":\"2026-12-15T08:00:00Z\",\"content\":\"{parent_history}\"}}\n"
+  );
   for session_id in [&parent.id, &child_id] {
-    store
-      .append_chat_event(
-        session_id,
-        json!({"id":"large-parent-history", "type":"assistant", "content":parent_history.clone()}),
-      )
-      .await
-      .expect("the copied parent history is appended");
+    append_raw_chat_line(store, session_id, &history_line);
   }
   let run_id = "recovery-delivered-run";
   let guard = store.control_lock().await;

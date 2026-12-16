@@ -137,9 +137,10 @@ struct Behavior {
   /// How many assistant messages the delegated session's bootstrap holds, as the task's run leaves them in the
   /// session's transcript. A healthy run leaves one.
   task_assistant_messages: u64,
-  /// The route whose requests this server leaves unanswered: `none`, or one of `create`, `message`, `runs`, `bootstrap`,
-  /// `delegate` and `archive`. The server reads each such request and drops the connection with no response, which
-  /// curl reports as HTTP 000, as a server busy after boot does.
+  /// The route whose requests this server leaves unanswered: `none`, or one of `create`, `message`, `runs`,
+  /// `delegated_runs`, `bootstrap`, `delegate` and `archive`. `delegated_runs` is the runs listing of the delegated
+  /// session alone. The server reads each such request and drops the connection with no response, which curl reports
+  /// as HTTP 000, as a server busy after boot does.
   unanswered_route: String,
   /// How many requests to `unanswered_route` go unanswered. Requests after that count are answered as the behavior says.
   unanswered_count: u64,
@@ -868,6 +869,11 @@ fn unanswered_route_matches(route: &str, method: &str, path: &str) -> bool {
     "create" => method == "POST" && path == session_routes::SESSIONS_PATH,
     "message" => method == "POST" && MESSAGE_PATH.is_match(path),
     "runs" => method == "GET" && RUNS_LISTING.is_match(path),
+    "delegated_runs" => {
+      // The request target carries its query, which the listing's path does not.
+      let listing = route::fill(session_routes::SESSION_RUNS_PATH, &[CHILD_SESSION]);
+      method == "GET" && path.split('?').next() == Some(listing.as_str())
+    }
     "bootstrap" => method == "GET" && path.ends_with("/bootstrap"),
     "delegate" => method == "POST" && path == task_routes::DELEGATE_PATH,
     "archive" => method == "POST" && path.ends_with("/archive"),

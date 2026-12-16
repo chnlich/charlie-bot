@@ -80,6 +80,70 @@ delegation_body"#;
 }
 
 #[test]
+fn test_listing_read_past_the_wait_end_reports_the_wait_not_an_answer() {
+  // A poll's top check passes just before the wait's end, and the listing's own clock read falls past it. The request
+  // is then never sent, so the read reports the wait's end (2), not a bad answer.
+  let sandbox = Sandbox::new();
+  let env = sandbox.env();
+  let snippet = r#"source "$1" rust "$2" &&
+CHECK_LABEL=delegation &&
+CHECK_SESSION=delegation-child &&
+CHECK_END=1000000 &&
+check_clock() { echo 1000001; } &&
+check_read_run
+echo "read returned $?""#;
+  let mut command = harness::command("bash", &env);
+  command.args(["-c", snippet, "bash"]).arg(repo_switch()).arg(step_target_sha());
+  let run = harness::run(&mut command);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert_eq!(run.stdout, "read returned 2\n", "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_delegation_names_curls_exit_and_error_for_a_listing_with_no_answer() {
+  // The delegated session's first listing gets no answer: the stand-in closes the connection, so curl exits 52. The log
+  // names that exit and its error text, and the retry answers, so the check passes.
+  let world = World::new();
+  let (run, _calls) = world.delegation_check(&[
+    ("task_state", json!("success")),
+    ("worktree", json!("created")),
+    ("first_command", json!("ok")),
+    ("unanswered_route", json!("delegated_runs")),
+    ("unanswered_count", json!(1)),
+  ]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(
+    run.stdout.contains("got no answer (curl exit 52: Empty reply from server)"),
+    "{}",
+    run.describe()
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_delegation_listing_that_never_answers_reports_the_wait_end() {
+  // The delegated session's listing gets no answer for the whole wait. The check reports that its run did not end
+  // within the wait, not a bad answer to the listing, and the check fails.
+  let mut world = World::new();
+  world.expire_wait(DELEGATION_WAIT);
+  let (run, calls) = world.delegation_check(&[
+    ("task_state", json!("running")),
+    ("unanswered_route", json!("delegated_runs")),
+    ("unanswered_count", json!(UNANSWERED_ALWAYS)),
+  ]);
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(
+    run.stdout.contains(&format!("run task-run did not end within {EXPIRING_WAIT_S}s")),
+    "{}",
+    run.describe()
+  );
+  assert!(!run.stdout.contains("answered 000"), "{}", run.describe());
+  assert_eq!(calls.last(), Some(&DELEGATION_ARCHIVE.to_string()), "{calls:?}");
+}
+
+#[test]
 #[ignore = "integration"]
 fn test_delegation_passes_when_the_run_succeeds_and_its_worktree_exists() {
   let world = World::new();

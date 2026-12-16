@@ -14,7 +14,7 @@ delegation_read_removal() {
   CHECK_RUN=""
   api GET "/api/sessions/$CHECK_SESSION/runs?order=desc&limit=500"
   [ "$API_STATUS" = 200 ] || {
-    check_log "listing the runs answered $API_STATUS before the removal; removed nothing"
+    check_log "listing the runs answered $API_STATUS$(api_failure_note) before the removal; removed nothing"
     return 1
   }
   fields="$(newest_run_fields worktree_path branch_name)" || {

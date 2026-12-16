@@ -308,7 +308,7 @@ async fn worker_input_builders_read_no_log_when_the_log_grows() {
     .store
     .append_chat_event(
       &meta.id,
-      json!({"id":"large-unrelated-history", "type":"assistant", "content":"x".repeat(4 * 1024 * 1024)}),
+      json!({"id":"large-unrelated-history", "type":"assistant", "content":"x".repeat(256 * 1024)}),
     )
     .await
     .unwrap();

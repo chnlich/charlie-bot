@@ -16,8 +16,10 @@
 // first has a token child node. A block that already has one at its first callback has a token time equal to its
 // insertion time. A delta can therefore exceed the true gap by up to the time between two callbacks.
 //
-// The observer stops when at least one block is recorded and every recorded block has a token child node, or 15 seconds
-// after it started, whichever comes first. Either way it disconnects and resolves globalThis.__codeBlockTransient with
+// The observer stops as soon as at least one block is recorded and every recorded block has a token child node. Failing
+// that, it stops 15 seconds after the last block was recorded, or 15 seconds after it started when no block was
+// recorded. Each block recorded restarts the 15 seconds, so a page that keeps inserting blocks can hold the observer
+// past 15 seconds after it started. Either way it disconnects and resolves globalThis.__codeBlockTransient with
 // { timed_out, blocks, error }. A block without a token child node when the observer stops has token_ms and delta_ms of
 // null, and the missing block is not a number. The page sends nothing over the network, and no text of the page is
 // recorded.
@@ -52,15 +54,25 @@ function observeCodeBlocks(timeoutMs) {
     return isBlock ? [node, ...found] : found;
   }
 
+  // Replaces the stop timer, so the observer stops timeoutMs after this call unless the timer is replaced again.
+  function armTimer() {
+    clearTimeout(timer);
+    timer = setTimeout(() => finish(true), timeoutMs);
+  }
+
   function record(mutations, now) {
+    let inserted = false;
     for (const mutation of mutations) {
       if (mutation.type !== 'childList') continue;
       for (const node of mutation.addedNodes) {
         for (const code of codeBlocksIn(node)) {
-          if (!entries.has(code)) entries.set(code, { inserted_ms: now, token_ms: null });
+          if (entries.has(code)) continue;
+          entries.set(code, { inserted_ms: now, token_ms: null });
+          inserted = true;
         }
       }
     }
+    if (inserted) armTimer();
     for (const [code, entry] of entries) {
       if (entry.token_ms === null && code.firstElementChild !== null) entry.token_ms = now;
     }
@@ -91,7 +103,7 @@ function observeCodeBlocks(timeoutMs) {
 
   observer = new MutationObserver(onMutations);
   observer.observe(document, { childList: true, subtree: true });
-  timer = setTimeout(() => finish(true), timeoutMs);
+  armTimer();
   globalThis.__codeBlockTransient = done;
 }
 
@@ -122,7 +134,8 @@ function firstPaintToHighlightOf(blocks, firstPaintMs) {
 }
 
 // Reads the record of the navigation that has just settled. The observer's promise resolves at most 15 seconds after
-// the observer started, so the read waits at most that long; the page's timings are read after it resolves.
+// the last block was recorded, or after the observer started when no block was recorded, and the read waits for it;
+// the page's timings are read after it resolves.
 // `block_count` is the number of blocks the observer saw. A recorded error stops the driver, as a failed page script
 // does.
 export async function readCodeBlockTransient(page) {

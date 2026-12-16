@@ -266,8 +266,9 @@ test('without --code-block-transient the full run passes pageloads.mjs no switch
   }, ROW_NODE);
 });
 
-// The observer's source runs in a vm context whose globals are a fake document, MutationObserver, timer and clock. The
-// test delivers each mutation batch to the callback, sets the clock, and fires the timer itself.
+// The observer's source runs in a vm context whose globals are a fake document, MutationObserver, timers and clock. The
+// clock moves only when the test says so. `advanceTo` fires each pending timer that is due by then, at its due time and
+// earliest first, as a browser does, and `deliver` advances the clock to the batch's time before it calls the callback.
 function observedPage() {
   const page = { now: 0, observers: [], timers: [], disconnects: 0 };
   const sandbox = {
@@ -290,21 +291,29 @@ function observedPage() {
       }
     },
     setTimeout: (callback, ms) => {
-      const timer = { callback, ms, cleared: false };
+      const timer = { callback, ms, due: page.now + ms, cleared: false, fired: false };
       page.timers.push(timer);
       return timer;
     },
     clearTimeout: (timer) => {
-      timer.cleared = true;
+      if (timer !== null) timer.cleared = true;
     },
   };
   vm.createContext(sandbox);
   vm.runInContext(CODE_BLOCK_TRANSIENT_SOURCE, sandbox);
   page.observer = page.observers[0];
-  page.timer = page.timers[0];
   page.done = sandbox.__codeBlockTransient;
-  page.deliver = (at, mutations) => {
+  page.pendingTimer = () => page.timers.find((timer) => !timer.cleared && !timer.fired);
+  page.advanceTo = (at) => {
+    for (let timer = page.pendingTimer(); timer !== undefined && timer.due <= at; timer = page.pendingTimer()) {
+      page.now = timer.due;
+      timer.fired = true;
+      timer.callback();
+    }
     page.now = at;
+  };
+  page.deliver = (at, mutations) => {
+    page.advanceTo(at);
     page.observer.callback(mutations);
   };
   return page;
@@ -383,7 +392,7 @@ async function recordOf(page, timings = TIMINGS) {
 test('the observer watches childList mutations under the document, where the highlighter writes', () => {
   const page = observedPage();
   assert.deepEqual(JSON.parse(JSON.stringify(page.observer.options)), { childList: true, subtree: true });
-  assert.equal(page.timer.ms, CODE_BLOCK_TIMEOUT_MS);
+  assert.equal(page.pendingTimer().ms, CODE_BLOCK_TIMEOUT_MS);
   assert.equal(CODE_BLOCK_TIMEOUT_MS, 15000);
 });
 
@@ -417,13 +426,15 @@ test('three blocks at known times get their deltas, and the page timings are rea
     first_paint_to_highlight_ms: 135,
   });
   assert.equal(page.disconnects, 1);
-  assert.equal(page.timer.cleared, true);
+  assert.equal(page.pendingTimer(), undefined, 'the stop timer is cleared when every block has a token');
 });
 
 test('no code block: the observer runs to its 15 seconds, and first paint to highlight is null', async () => {
   const page = observedPage();
-  page.now = CODE_BLOCK_TIMEOUT_MS;
-  page.timer.callback();
+  page.advanceTo(CODE_BLOCK_TIMEOUT_MS - 1);
+  assert.equal(page.disconnects, 0, 'the observer does not stop before its 15 seconds');
+  page.advanceTo(CODE_BLOCK_TIMEOUT_MS);
+  assert.equal(page.disconnects, 1);
   // Not read through JSON: JSON would turn a -Infinity from an empty block list into null and hide it.
   const record = await readCodeBlockTransient(readerOf(page));
   assert.equal(record.timed_out, true);
@@ -439,8 +450,7 @@ test('a block without a token child node leaves first paint to highlight null, n
   const plain = codeBlock();
   page.deliver(100, inserted(highlighted, plain));
   page.deliver(130, highlight(highlighted));
-  page.now = CODE_BLOCK_TIMEOUT_MS;
-  page.timer.callback();
+  page.advanceTo(100 + CODE_BLOCK_TIMEOUT_MS);
   const record = await recordOf(page);
   assert.equal(record.first_paint_to_highlight_ms, null);
   assert.equal(record.first_paint_ms, 40);
@@ -481,7 +491,7 @@ test('a token before first paint gives a negative first paint to highlight, and 
   assert.equal(record.first_paint_to_highlight_ms, -10);
 });
 
-test('a block with no token child node is null, and the 15 second bound sets timed_out', async () => {
+test('a block with no token child node is null, and the stop follows the last insertion by 15 seconds', async () => {
   const page = observedPage();
   const highlighted = codeBlock();
   const plain = codeBlock();
@@ -489,8 +499,7 @@ test('a block with no token child node is null, and the 15 second bound sets tim
   page.deliver(130, highlight(highlighted));
   assert.equal(page.disconnects, 0, 'the observer keeps running while a recorded block has no token child node');
 
-  page.now = CODE_BLOCK_TIMEOUT_MS;
-  page.timer.callback();
+  page.advanceTo(100 + CODE_BLOCK_TIMEOUT_MS);
 
   const record = await recordOf(page);
   assert.equal(record.timed_out, true);
@@ -499,6 +508,50 @@ test('a block with no token child node is null, and the 15 second bound sets tim
     { inserted_ms: 100, token_ms: 130, delta_ms: 30 },
     { inserted_ms: 100, token_ms: null, delta_ms: null },
   ]);
+  assert.equal(page.disconnects, 1);
+});
+
+test('a block inserted at 10.9 s and highlighted at 19.2 s records its token time, past 15 seconds', async () => {
+  const page = observedPage();
+  const block = codeBlock();
+  page.deliver(10900, inserted(block));
+  page.deliver(19200, highlight(block));
+  const record = await recordOf(page);
+  assert.deepEqual(record, {
+    timed_out: false,
+    block_count: 1,
+    blocks: [{ inserted_ms: 10900, token_ms: 19200, delta_ms: 8300 }],
+    first_paint_ms: 40,
+    dcl_ms: 300,
+    first_paint_to_highlight_ms: 19160,
+  });
+  assert.equal(page.disconnects, 1);
+});
+
+test('a block that never gets a token stops 15 seconds after its insertion, with timed_out true', async () => {
+  const page = observedPage();
+  page.deliver(10900, inserted(codeBlock()));
+  assert.equal(page.pendingTimer().due, 25900);
+  page.advanceTo(25899);
+  assert.equal(page.disconnects, 0, 'the observer runs until 15 seconds after the insertion');
+  page.advanceTo(25900);
+  const record = await recordOf(page);
+  assert.equal(record.timed_out, true);
+  assert.deepEqual(record.blocks, [{ inserted_ms: 10900, token_ms: null, delta_ms: null }]);
+  assert.equal(page.disconnects, 1);
+});
+
+test('each block recorded restarts the 15 seconds, so the stop follows the last insertion', async () => {
+  const page = observedPage();
+  page.deliver(100, inserted(codeBlock()));
+  page.deliver(12000, inserted(codeBlock()));
+  assert.equal(page.pendingTimer().due, 27000);
+  page.advanceTo(26999);
+  assert.equal(page.disconnects, 0);
+  page.advanceTo(27000);
+  const record = await recordOf(page);
+  assert.equal(record.timed_out, true);
+  assert.equal(record.block_count, 2);
   assert.equal(page.disconnects, 1);
 });
 

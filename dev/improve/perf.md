@@ -316,10 +316,12 @@ exceed the true gap by up to the time between two callbacks. A block that alread
 callback has `token_ms` equal to `inserted_ms`.
 
 A block with no token child node when the observer stops has `token_ms` and `delta_ms` of `null`, not a number. The
-observer stops when at least one block is recorded and every recorded block has a token child node, or 15 seconds after
-it started, whichever comes first. `timed_out` is true only when the 15 seconds ended it. A page with no code block runs
-the observer to the 15 seconds, so with the flag such a load ends at the later of its settle and 15 seconds after the
-observer started. A block that the page inserts after the observer has stopped is not recorded. The times are on the
+observer stops as soon as at least one block is recorded and every recorded block has a token child node. Failing that,
+it stops 15 seconds after the last block was recorded, or 15 seconds after it started when no block was recorded.
+`timed_out` is true only when the 15 seconds ended it. A page with no code block runs the observer to the 15 seconds, so
+with the flag such a load ends at the later of its settle and 15 seconds after the observer started. Each block the page
+inserts restarts the 15 seconds, so the observer can run past 15 seconds after it started. A block that the page inserts
+after the observer has stopped is not recorded. The times are on the
 page's clock, not the NetLog clock, so only `delta_ms` compares with the driver's other timings. The observer sends
 nothing over the network. Without the flag, no observer is added and the record is absent.
 
@@ -333,6 +335,11 @@ M4 is a definition change, because `code_block_transient` is a new sample field.
 under. No comparison is made across the commit that first carries this section: no row measured before it is compared
 with a row measured after it, on any field, counted-request lists included. The two sides of a pair both pass
 `--code-block-transient` or both omit it, so the observer runs on both sides or on neither.
+
+The stop rule above replaced the 15 seconds counted from the observer's start for a page with blocks. Under the earlier
+rule a block that highlighted after 15 seconds read `token_ms` null with `timed_out` true. So no row measured before the
+commit that adds the rule is compared with one measured after it on `token_ms`, `delta_ms` or
+`first_paint_to_highlight_ms`.
 
 ## Measurement caveats
 

@@ -10,8 +10,9 @@ use std::time::{Duration, Instant};
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::ws::Message as AxumMessage;
-use axum::extract::{Query, State, WebSocketUpgrade};
-use axum::http::{Request, StatusCode};
+use axum::extract::{Form, Path, Query, State, WebSocketUpgrade};
+use axum::http::header::AUTHORIZATION;
+use axum::http::{HeaderMap, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, serve};
@@ -165,6 +166,10 @@ pub(crate) struct FakeState {
   socket_times: Mutex<Vec<Instant>>,
   connected: Notify,
   socket_url: Mutex<Option<String>>,
+  origin: Mutex<Option<String>>,
+  files_issued: AtomicUsize,
+  files_refused: AtomicBool,
+  uploads: Mutex<Vec<(String, Vec<u8>)>>,
 }
 
 /// A local Slack HTTP and Socket Mode fake for SlackClient and reconnect-loop tests.
@@ -202,6 +207,9 @@ impl FakeApi {
       .route("/api/conversations.members", get(channel_members))
       .route("/api/conversations.info", get(channel_info))
       .route("/api/users.info", get(user_info))
+      .route("/api/files.getUploadURLExternal", post(get_upload_url))
+      .route("/api/files.completeUploadExternal", post(complete_upload))
+      .route("/upload/{file_id}", post(upload_bytes))
       .route("/socket", get(socket))
       .with_state(Arc::clone(&state));
     let task = tokio::spawn(async move {
@@ -220,6 +228,11 @@ impl FakeApi {
       api_base.clone(),
     ));
     state.socket_url.lock().expect("socket url slot is never poisoned").replace(socket_url);
+    state
+      .origin
+      .lock()
+      .expect("origin slot is never poisoned")
+      .replace(format!("http://{address}"));
     Self { client, state, endpoint: api_base, task }
   }
 
@@ -280,6 +293,16 @@ impl FakeApi {
     self.state.calls.lock().expect("the fake call log is never poisoned").clone()
   }
 
+  /// Makes every file call answer `missing_scope`, as a bot token without `files:write` does.
+  pub(crate) fn set_files_missing_scope(&self) {
+    self.state.files_refused.store(true, Ordering::SeqCst);
+  }
+
+  /// The bytes each upload POST carried, by file id, in upload order.
+  pub(crate) fn uploads(&self) -> Vec<(String, Vec<u8>)> {
+    self.state.uploads.lock().expect("the fake upload log is never poisoned").clone()
+  }
+
   pub(crate) fn posts(&self) -> Vec<Value> {
     self.state.posts.lock().expect("the fake post log is never poisoned").clone()
   }
@@ -317,6 +340,79 @@ impl FakeState {
       body,
     ));
   }
+
+  /// The answer a file call gets when the fake refuses files or the call's token is not the bot's, and `None` when the
+  /// call may proceed.
+  fn files_refusal(&self, headers: &HeaderMap) -> Option<Response> {
+    if self.files_refused.load(Ordering::SeqCst) {
+      return Some(
+        Json(json!({"ok": false, "error": "missing_scope", "needed": "files:write"}))
+          .into_response(),
+      );
+    }
+    let bot = headers.get(AUTHORIZATION).and_then(|value| value.to_str().ok());
+    if bot != Some("Bearer synthetic-bot") {
+      return Some(Json(json!({"ok": false, "error": "invalid_auth"})).into_response());
+    }
+    None
+  }
+}
+
+async fn get_upload_url(
+  State(state): State<Arc<FakeState>>,
+  headers: HeaderMap,
+  Form(form): Form<BTreeMap<String, String>>,
+) -> Response {
+  state.record("POST", "/api/files.getUploadURLExternal", json!(form));
+  if let Some(refusal) = state.files_refusal(&headers) {
+    return refusal;
+  }
+  let number = state.files_issued.fetch_add(1, Ordering::SeqCst) + 1;
+  let file_id = format!("F{number:04}");
+  let origin = state
+    .origin
+    .lock()
+    .expect("origin slot is never poisoned")
+    .clone()
+    .expect("origin is set before requests are served");
+  Json(json!({"ok": true, "upload_url": format!("{origin}/upload/{file_id}"), "file_id": file_id}))
+    .into_response()
+}
+
+/// The pre-signed upload URL's receiver: it keeps the picture's bytes under the file id and needs no token.
+async fn upload_bytes(
+  State(state): State<Arc<FakeState>>,
+  Path(file_id): Path<String>,
+  request: Request<Body>,
+) -> Response {
+  let bytes = to_bytes(request.into_body(), usize::MAX).await.expect("the upload body reads");
+  state.record("POST", &format!("/upload/{file_id}"), json!({"length": bytes.len()}));
+  state
+    .uploads
+    .lock()
+    .expect("the fake upload log is never poisoned")
+    .push((file_id, bytes.to_vec()));
+  (StatusCode::OK, "OK - uploaded").into_response()
+}
+
+async fn complete_upload(
+  State(state): State<Arc<FakeState>>,
+  headers: HeaderMap,
+  Form(form): Form<BTreeMap<String, String>>,
+) -> Response {
+  state.record("POST", "/api/files.completeUploadExternal", json!(form));
+  if let Some(refusal) = state.files_refusal(&headers) {
+    return refusal;
+  }
+  let files: Vec<Value> = serde_json::from_str::<Vec<Value>>(&form["files"])
+    .expect("the files field is a JSON array")
+    .iter()
+    .map(|file| {
+      let id = file["id"].as_str().expect("each shared file names its id");
+      json!({"id": id, "permalink": format!("https://files.example.test/{id}")})
+    })
+    .collect();
+  Json(json!({"ok": true, "files": files})).into_response()
 }
 
 async fn open_connection(State(state): State<Arc<FakeState>>) -> Response {

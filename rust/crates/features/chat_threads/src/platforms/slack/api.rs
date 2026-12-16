@@ -1,7 +1,9 @@
 //! The internal routes behind `charliebot slack reply` and `charliebot slack ack`.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::platforms::slack::pictures::check_pictures;
 use crate::thread_entry::{self, ThreadAdapter, ThreadDetail, ThreadReplyError};
 use axum::Router;
 use axum::body::Body;
@@ -38,14 +40,19 @@ pub(crate) fn matches(path: &str) -> bool {
 
 /// The field of the reply body that names the message a reply to a whole channel answers (`--thread`).
 pub(crate) const THREAD: &str = "thread";
+/// The field of the reply body that names the local picture files a reply attaches (`--image`).
+pub(crate) const PICTURES: &str = "pictures";
 
-/// The reply body. `thread` may be null, as a reply to a whole channel without a thread names none.
+/// The reply body. `thread` may be null, as a reply to a whole channel without a thread names none. `pictures` names
+/// the absolute paths of the pictures to attach, and may be empty.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReplyBody {
   session_id: String,
   text: String,
   thread: Option<String>,
+  #[serde(default)]
+  pictures: Vec<PathBuf>,
 }
 
 /// The ack body: the ids the session has read (`message_ids`), and the thread they are read in (`thread`), which a
@@ -72,10 +79,14 @@ async fn reply(State(route): State<SessionRouteState>, request: Request<Body>) -
       return responses::internal_error(responses::CONFIG_ERROR_CLASS, error.to_string());
     }
   };
-  let ValidatedJson(ReplyBody { session_id, text, thread }) = match ValidatedJson::from_json(json) {
-    Ok(body) => body,
-    Err(response) => return *response,
-  };
+  let ValidatedJson(ReplyBody { session_id, text, thread, pictures }) =
+    match ValidatedJson::from_json(json) {
+      Ok(body) => body,
+      Err(response) => return *response,
+    };
+  if let Err(reason) = check_pictures(&pictures) {
+    return answer(Err(ThreadReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, reason)));
+  }
   let identity = match caller::resolve_caller(&parts.headers, features) {
     Ok(identity) => identity,
     Err(response) => return response,
@@ -97,6 +108,7 @@ async fn reply(State(route): State<SessionRouteState>, request: Request<Body>) -
     thread.as_deref(),
     request_id.as_deref(),
     run_started_at.as_deref(),
+    &pictures,
   )
   .await;
   answer(result)
@@ -131,7 +143,8 @@ async fn execute_reply(
   session_id: &str,
   text: &str,
 ) -> Result<Value, ThreadReplyError> {
-  thread_entry::post_reply_to_thread(adapter, handles, session_id, text, None, None, None).await
+  thread_entry::post_reply_to_thread(adapter, handles, session_id, text, None, None, None, &[])
+    .await
 }
 
 fn answer(result: Result<Value, ThreadReplyError>) -> Response {

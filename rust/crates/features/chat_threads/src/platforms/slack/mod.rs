@@ -13,6 +13,7 @@ mod event_types;
 mod listener_intake;
 mod listener_platform;
 pub mod metadata;
+pub(crate) mod pictures;
 mod slack_client;
 pub mod slack_listener;
 mod thread_adapter;
@@ -27,6 +28,8 @@ mod follow_reply_tests;
 mod link_audience_tests;
 #[cfg(test)]
 mod listener_acceptance_tests;
+#[cfg(test)]
+mod picture_tests;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]

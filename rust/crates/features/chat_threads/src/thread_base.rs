@@ -3,6 +3,7 @@
 //! the listener module, so both may depend on this module without a cycle.
 
 use std::fmt::{Display, Formatter};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
@@ -195,6 +196,35 @@ pub trait ThreadAdapter: Send + Sync {
   ) -> BoxFuture<'a, Result<LinkAudience, ThreadReplyError>> {
     Box::pin(async {
       Ok(LinkAudience::Unverified("this adapter does not read the members".to_string()))
+    })
+  }
+
+  /// Upload the pictures a reply attaches, in order, and return one id per picture for `share_pictures`. A platform
+  /// whose replies take no pictures refuses.
+  fn upload_pictures<'a>(
+    &'a self,
+    _pictures: &'a [PathBuf],
+  ) -> BoxFuture<'a, Result<Vec<String>, ThreadReplyError>> {
+    Box::pin(async {
+      Err(ThreadReplyError::refused(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "this platform's replies take no pictures",
+      ))
+    })
+  }
+
+  /// Share the uploaded pictures into the thread `address` names, after the reply text is posted, and return each
+  /// picture's permalink. A platform whose replies take no pictures refuses.
+  fn share_pictures<'a>(
+    &'a self,
+    _address: &'a Value,
+    _file_ids: &'a [String],
+  ) -> BoxFuture<'a, Result<Vec<String>, ThreadReplyError>> {
+    Box::pin(async {
+      Err(ThreadReplyError::refused(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "this platform's replies take no pictures",
+      ))
     })
   }
 

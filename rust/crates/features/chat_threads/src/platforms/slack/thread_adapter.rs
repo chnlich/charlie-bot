@@ -1,12 +1,14 @@
 //! The Slack implementation of the shared thread adapter: the Web API calls that read, post and react in a thread, and
 //! the Slack address of a thread origin. A leaf of the Slack listener, so the listener and its intake both name it.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use crate::listener::policy::is_new_message_subtype;
 use crate::thread_base::{LinkAudience, ThreadAdapter, ThreadPlatform, ThreadReplyError};
 use crate::thread_entry::ThreadMessage;
 use anyhow::{Context, Result};
+use axum::http::StatusCode;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::text_repr::is_truthy;
 use charliebot_services::FeatureContext;
@@ -289,6 +291,52 @@ impl ThreadAdapter for SlackThreadAdapter {
         }
         None => Ok(LinkAudience::OperatorAndBot),
       }
+    })
+  }
+
+  fn upload_pictures<'a>(
+    &'a self,
+    pictures: &'a [PathBuf],
+  ) -> BoxFuture<'a, Result<Vec<String>, ThreadReplyError>> {
+    Box::pin(async move {
+      let client = self.client().map_err(ThreadReplyError::failure)?;
+      let mut file_ids = Vec::with_capacity(pictures.len());
+      for path in pictures {
+        let file_id = client.upload_file(path).await.map_err(|error| {
+          ThreadReplyError::refused(
+            StatusCode::BAD_GATEWAY,
+            format!(
+              "picture {} did not upload to Slack, so nothing was posted: {error:#}",
+              path.display()
+            ),
+          )
+        })?;
+        file_ids.push(file_id);
+      }
+      Ok(file_ids)
+    })
+  }
+
+  fn share_pictures<'a>(
+    &'a self,
+    address: &'a Value,
+    file_ids: &'a [String],
+  ) -> BoxFuture<'a, Result<Vec<String>, ThreadReplyError>> {
+    Box::pin(async move {
+      let client = self.client().map_err(ThreadReplyError::failure)?;
+      client
+        .complete_upload(
+          object_text(address, "channel_id"),
+          object_text(address, STORED_THREAD_TS),
+          file_ids,
+        )
+        .await
+        .map_err(|error| {
+          ThreadReplyError::refused(
+            StatusCode::BAD_GATEWAY,
+            format!("the reply text was posted, but its pictures were not shared into the thread: {error:#}"),
+          )
+        })
     })
   }
 

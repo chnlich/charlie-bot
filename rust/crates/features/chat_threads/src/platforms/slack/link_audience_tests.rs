@@ -34,8 +34,17 @@ async fn post_text(
 ) -> Result<serde_json::Value, ThreadReplyError> {
   let adapter: Arc<dyn ThreadAdapter> =
     Arc::new(SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client)));
-  thread_entry::post_reply_to_thread(&adapter, &home.handles, session_id, text, None, None, None)
-    .await
+  thread_entry::post_reply_to_thread(
+    &adapter,
+    &home.handles,
+    session_id,
+    text,
+    None,
+    None,
+    None,
+    &[],
+  )
+  .await
 }
 
 /// The number of `conversations.members` reads the fake served.

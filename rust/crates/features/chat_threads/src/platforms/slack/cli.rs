@@ -1,8 +1,9 @@
 //! The `slack` verbs: `reply`, `ack`, `request`, `download`, and `draft`.
 //!
 //! `reply` posts the file's text to the session's thread and prints the server's readback; a session that listens to a
-//! whole channel names the message to reply to with `--thread`. `ack` marks thread messages read by their ids, which
-//! releases a reply refused for them. `request`
+//! whole channel names the message to reply to with `--thread`. Each `--image` picture uploads into that thread after
+//! the text, and the server refuses the reply before anything posts when a picture is missing, not an image, or over
+//! Slack's limit. `ack` marks thread messages read by their ids, which releases a reply refused for them. `request`
 //! reads the token inside this process, sends one request and prints the response body. `download` reads one Slack
 //! file's bytes into a named path. The user token is read-only in this CLI. It admits only the read methods in
 //! `token::USER_READ_METHODS` and a GET of a file on Slack's file host. The bot token keeps every method.
@@ -32,7 +33,7 @@ use reqwest::Url;
 use serde_json::{Map, Value, json};
 
 use crate::listener::sender_role::SenderRole;
-use crate::platforms::slack::api::{ACK_PATH, REPLY_PATH, THREAD};
+use crate::platforms::slack::api::{ACK_PATH, PICTURES, REPLY_PATH, THREAD};
 use crate::platforms::slack::config::{NAME as SLACK_SECTION, SlackConfig};
 use crate::platforms::slack::download;
 use crate::platforms::slack::draft_target;
@@ -92,6 +93,10 @@ struct SlackReplyArgs {
   /// session that listens to one thread answers that thread and must not name another
   #[arg(long, value_name = "TS")]
   thread: Option<String>,
+  /// A picture file to attach to the reply (PNG, JPEG, GIF or WebP). It uploads into the same thread after the text.
+  /// Repeat the flag for each picture
+  #[arg(long = "image", value_name = "PATH")]
+  image: Vec<PathBuf>,
 }
 
 #[derive(Args)]
@@ -269,9 +274,24 @@ fn slack_error(body: &[u8]) -> bool {
 }
 
 fn reply(args: &SlackReplyArgs) -> Result<(), CliExit> {
-  let extra =
-    args.thread.as_ref().map(|thread| Map::from_iter([(THREAD.to_string(), json!(thread))]));
-  post_reply(REPLY_PATH, args.reply.session.as_deref(), &args.reply.file, extra)
+  let mut extra = Map::new();
+  if let Some(thread) = &args.thread {
+    extra.insert(THREAD.to_string(), json!(thread));
+  }
+  // The server reads the pictures from this host's disk, so each path travels absolute.
+  let pictures = args
+    .image
+    .iter()
+    .map(|path| {
+      let absolute = std::path::absolute(path)
+        .map_err(|error| CliExit::usage(format!("--image {}: {error}", path.display())))?;
+      absolute.into_os_string().into_string().map_err(|_| {
+        CliExit::usage(format!("--image {}: the path is not valid UTF-8", path.display()))
+      })
+    })
+    .collect::<Result<Vec<String>, CliExit>>()?;
+  extra.insert(PICTURES.to_string(), json!(pictures));
+  post_reply(REPLY_PATH, args.reply.session.as_deref(), &args.reply.file, Some(extra))
 }
 
 fn ack(args: &AckArgs) -> Result<(), CliExit> {

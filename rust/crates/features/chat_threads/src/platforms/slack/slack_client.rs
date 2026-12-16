@@ -1,6 +1,7 @@
 //! Slack Web API calls used by the Socket Mode listener and the shared thread adapter.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -8,9 +9,11 @@ use anyhow::{Context, Result, bail};
 use charliebot_compat::http_client::{self, Settings};
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_core::credentials::{BOT_TOKEN_FIELD, CredentialValue};
+use charliebot_core::headers::FORM_URLENCODED;
 use charliebot_core::text_repr;
 use charliebot_services::FeatureContext;
 use http::Method;
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use reqwest::{Client, RequestBuilder, Response, Url};
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
@@ -19,6 +22,9 @@ pub(crate) const API_BASE: &str = "https://slack.com/api/";
 
 // The shared HTTP client's timeout. Every Web API call takes it.
 const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
+// A picture's bytes take longer than a Web API call to send, so their upload takes this longer timeout.
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(300);
+const OCTET_STREAM: &str = "application/octet-stream";
 
 // The Slack Web API method names. A call site and the user-token allow-list read the name from here, so a renamed
 // method reaches the call, the call's error text and the allow-list together.
@@ -31,6 +37,8 @@ pub(crate) const CONVERSATIONS_LIST: &str = "conversations.list";
 pub(crate) const CONVERSATIONS_MEMBERS: &str = "conversations.members";
 pub(crate) const CONVERSATIONS_OPEN: &str = "conversations.open";
 pub(crate) const CONVERSATIONS_REPLIES: &str = "conversations.replies";
+pub(crate) const FILES_COMPLETE_UPLOAD_EXTERNAL: &str = "files.completeUploadExternal";
+pub(crate) const FILES_GET_UPLOAD_URL_EXTERNAL: &str = "files.getUploadURLExternal";
 pub(crate) const REACTIONS_ADD: &str = "reactions.add";
 pub(crate) const REACTIONS_REMOVE: &str = "reactions.remove";
 pub(crate) const SEARCH_MESSAGES: &str = "search.messages";
@@ -456,8 +464,83 @@ impl SlackClient {
     Ok((!name.is_null()).then(|| text_repr::value_str(name)))
   }
 
+  /// Uploads one picture through Slack's external upload flow and returns the file id that `complete_upload` shares. The
+  /// bot asks for an upload URL, the picture's bytes go to that URL, and the bot's token is not sent with the bytes.
+  pub(crate) async fn upload_file(&self, path: &Path) -> Result<String> {
+    let file = tokio::fs::File::open(path)
+      .await
+      .with_context(|| format!("open picture {}", path.display()))?;
+    let length = file.metadata().await?.len().to_string();
+    let filename = path.file_name().context("the picture path names no file")?.to_string_lossy();
+    let ticket = checked_payload(
+      self
+        .form_request(
+          FILES_GET_UPLOAD_URL_EXTERNAL,
+          form_body(&[("filename", filename.as_ref()), ("length", length.as_str())]),
+        )
+        .send()
+        .await?,
+      FILES_GET_UPLOAD_URL_EXTERNAL,
+    )
+    .await?;
+    let upload_url = payload_text(&ticket, "upload_url")?;
+    let file_id = payload_text(&ticket, "file_id")?.to_string();
+    self
+      .http
+      .post(upload_url)
+      .header(http::header::CONTENT_TYPE, OCTET_STREAM)
+      .header(http::header::CONTENT_LENGTH, length.as_str())
+      .body(file)
+      .timeout(UPLOAD_TIMEOUT)
+      .send()
+      .await?
+      .error_for_status()
+      .with_context(|| format!("upload picture {}", path.display()))?;
+    Ok(file_id)
+  }
+
+  /// Shares the uploaded files into the thread `thread_ts` of `channel` as one file message, and returns each file's
+  /// permalink. `thread_ts` is the thread's parent message, which Slack requires for a file in a thread.
+  pub(crate) async fn complete_upload(
+    &self,
+    channel: &str,
+    thread_ts: &str,
+    file_ids: &[String],
+  ) -> Result<Vec<String>> {
+    let files: Vec<Value> = file_ids.iter().map(|id| json!({"id": id})).collect();
+    let files = Value::Array(files).to_string();
+    let body =
+      form_body(&[("files", files.as_str()), ("channel_id", channel), (THREAD_TS, thread_ts)]);
+    let payload = checked_payload(
+      self.form_request(FILES_COMPLETE_UPLOAD_EXTERNAL, body).send().await?,
+      FILES_COMPLETE_UPLOAD_EXTERNAL,
+    )
+    .await?;
+    payload
+      .get("files")
+      .and_then(Value::as_array)
+      .context(format!("{FILES_COMPLETE_UPLOAD_EXTERNAL} response has no files list"))?
+      .iter()
+      .map(|file| {
+        file
+          .get("permalink")
+          .and_then(Value::as_str)
+          .map(str::to_string)
+          .context(format!("{FILES_COMPLETE_UPLOAD_EXTERNAL} response file has no permalink"))
+      })
+      .collect()
+  }
+
   fn request(&self, method: Method, path: &str, token: &str) -> RequestBuilder {
     self.request_url(method, &format!("{}{path}", self.api_base), token)
+  }
+
+  /// A form-encoded POST with the bot token, the body the `form_body` of its fields.
+  fn form_request(&self, path: &str, body: String) -> RequestBuilder {
+    self
+      .request(Method::POST, path, &self.bot_token)
+      .header(http::header::CONTENT_TYPE, FORM_URLENCODED)
+      .body(body)
   }
 
   fn request_url(&self, method: Method, url: &str, token: &str) -> RequestBuilder {
@@ -509,6 +592,29 @@ fn lacks_mpim_read(payload: &Value) -> bool {
       .get("needed")
       .and_then(Value::as_str)
       .is_some_and(|needed| needed.split(',').any(|scope| scope.trim() == "mpim:read"))
+}
+
+/// A form body of `pairs`, each name and value percent-encoded.
+fn form_body(pairs: &[(&str, &str)]) -> String {
+  pairs
+    .iter()
+    .map(|(name, value)| {
+      format!(
+        "{}={}",
+        utf8_percent_encode(name, NON_ALPHANUMERIC),
+        utf8_percent_encode(value, NON_ALPHANUMERIC)
+      )
+    })
+    .collect::<Vec<_>>()
+    .join("&")
+}
+
+/// The string field `field` of an upload-URL response.
+fn payload_text<'a>(payload: &'a Value, field: &str) -> Result<&'a str> {
+  payload
+    .get(field)
+    .and_then(Value::as_str)
+    .context(format!("{FILES_GET_UPLOAD_URL_EXTERNAL} response has no string {field}"))
 }
 
 async fn checked_payload(response: Response, method: &str) -> Result<Value> {

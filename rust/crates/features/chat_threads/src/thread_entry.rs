@@ -95,6 +95,7 @@ mod file_links;
 pub use file_links::{application_route_links, assert_no_file_server_links, operator_only_note};
 mod turn_end;
 pub use turn_end::clear_turn_acks;
+mod pictures;
 
 /// The red-line doc every platform's contract carries.
 const REDLINE_DOC: &str = "thread_reply_redline.md";
@@ -632,12 +633,14 @@ pub async fn post_reply_with_caller_context(
   run_started_at: Option<&str>,
 ) -> Result<Value, ThreadReplyError> {
   let _features = &handles.features;
-  post_reply_to_thread(adapter, handles, session_id, text, None, request_id, run_started_at).await
+  post_reply_to_thread(adapter, handles, session_id, text, None, request_id, run_started_at, &[])
+    .await
 }
 
 /// Post `text` to the session's reply target: the thread `thread` names when the session listens to a whole channel,
 /// and the session's own thread otherwise (`reply::reply_target`). The reply passes the freshness gate of its thread
-/// first.
+/// first. Its `pictures` upload before the text posts and share into the thread once the text is recorded.
+#[allow(clippy::too_many_arguments)]
 pub async fn post_reply_to_thread(
   adapter: &Arc<dyn ThreadAdapter>,
   handles: &Arc<Handles>,
@@ -646,6 +649,7 @@ pub async fn post_reply_to_thread(
   thread: Option<&str>,
   request_id: Option<&str>,
   run_started_at: Option<&str>,
+  pictures: &[PathBuf],
 ) -> Result<Value, ThreadReplyError> {
   let features = &handles.features;
   let _session_guard = session_lock_for(session_id).lock_owned().await;
@@ -701,6 +705,7 @@ pub async fn post_reply_to_thread(
   let thread_messages =
     reply::judge_reply(adapter, handles, session_id, &reply_target, summon.as_deref(), &config)
       .await?;
+  let picture_ids = pictures::upload(adapter, pictures).await?;
   let post_request_id = request_id.map(str::to_string).unwrap_or_else(|| {
     format!("operator-reply:{}", charliebot_store::control_events::new_request_id())
   });
@@ -779,6 +784,7 @@ pub async fn post_reply_to_thread(
   if let Some(block) = &ack_block {
     ack_clear(adapter, block, session_id);
   }
+  let picture_links = pictures::share(adapter, &address, &picture_ids).await?;
   let over_budget = is_over_budget(chars);
   let event = format!("{}_reply_posted", platform.name);
   let thread = adapter.log_fields(&address);
@@ -792,14 +798,16 @@ pub async fn post_reply_to_thread(
     budget = REPLY_BUDGET_CHARS,
   );
   let note = operator_only_note(&operator_only_links);
-  Ok(json!({
+  let mut readback = json!({
     "posted": true,
     "text": text,
     "operator_only_note": note,
     "chars": chars,
     "chunks": bodies.len(),
     (OVER_BUDGET_FIELD): over_budget,
-  }))
+  });
+  pictures::add_links(&mut readback, &picture_links);
+  Ok(readback)
 }
 
 /// Post one reply while retaining the caller's stable request id for delivery.

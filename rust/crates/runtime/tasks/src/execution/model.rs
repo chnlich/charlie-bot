@@ -43,6 +43,9 @@ pub(crate) struct LaunchState {
   pub(super) tasks: HashMap<LaunchKey, JoinHandle<()>>,
   /// Set when the let-go step begins: a launch scheduled after it starts no task.
   pub(super) let_go: bool,
+  /// The queued runs the low-disk check held. The held-run pass revisits them; a restart empties the set, and the boot
+  /// dispatch holds again the runs that still wait.
+  pub(super) held: HashSet<LaunchKey>,
 }
 
 /// The end-landing retry's cadence: the first round runs at once and later rounds every interval, with no round limit.

@@ -2337,6 +2337,7 @@ async fn register_agent_run(features: &FeatureContext, session_id: &str) -> Stri
     events_ref: None,
     result_ref: None,
     claimed_at: None,
+    held_since: None,
   };
   let guard = features.store.control_lock().await;
   features

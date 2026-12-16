@@ -243,6 +243,7 @@ pub fn run_record(session_id: &str, run_id: &str, kind: RunKind) -> RunRecord {
     events_ref: None,
     result_ref: None,
     claimed_at: None,
+    held_since: None,
   }
 }
 

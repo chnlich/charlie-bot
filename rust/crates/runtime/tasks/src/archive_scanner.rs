@@ -110,6 +110,7 @@ impl Service for SessionArchiveScanner {
   }
 }
 
+/// The periodic pass: each round archives the due sessions, then starts the held runs whose disk headroom has returned.
 async fn scan_loop(runtime: Arc<TaskRuntime>) {
   if !runtime.features.services.startup_stop.ready().await {
     return;
@@ -117,6 +118,9 @@ async fn scan_loop(runtime: Arc<TaskRuntime>) {
   loop {
     if let Err(error) = scan_once(&runtime).await {
       tracing::error!(error = %error, "session_archive_scan_error");
+    }
+    if let Err(error) = runtime.adapter.start_held_runs(UtcDateTime::now()).await {
+      tracing::error!(error = %error, "held_run_pass_error");
     }
     tokio::time::sleep(SCAN_INTERVAL).await;
   }

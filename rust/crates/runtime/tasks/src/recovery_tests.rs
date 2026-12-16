@@ -47,6 +47,7 @@ fn run(id: &str, kind: RunKind, started_at: Option<&str>) -> RunRecord {
     events_ref: None,
     result_ref: None,
     claimed_at: None,
+    held_since: None,
   }
 }
 

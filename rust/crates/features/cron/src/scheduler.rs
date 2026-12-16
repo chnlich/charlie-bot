@@ -768,6 +768,7 @@ impl CronScheduler {
       events_ref: None,
       result_ref: None,
       claimed_at: None,
+      held_since: None,
     };
     let record = {
       let guard = self.features.store.control_lock().await;

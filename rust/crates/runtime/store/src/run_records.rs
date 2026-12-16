@@ -994,6 +994,7 @@ impl Store {
       events_ref: None,
       result_ref: None,
       claimed_at: None,
+      held_since: None,
     };
     self.register_run_locked(guard, session_id, run, task_spec_text).await
   }
@@ -1223,6 +1224,19 @@ impl Store {
     }
     self.write_run_record(session_id, &run)?;
     Ok(run)
+  }
+
+  /// Stamp the moment a queued run is first held for disk headroom. A run already stamped keeps its first moment, so a
+  /// restart that holds it again leaves its wait where it was.
+  pub async fn record_held_since(&self, session_id: &str, run_id: &str) -> StoreResult<()> {
+    let guard = self.control_lock().await;
+    let mut run = require_run(self, session_id, run_id)?;
+    if run.held_since.is_none() {
+      run.held_since = Some(UtcDateTime::now());
+      self.write_run_record(session_id, &run)?;
+    }
+    drop(guard);
+    Ok(())
   }
 
   /// Whether the session's run carries a durable stop request, whatever its process state.
@@ -1704,6 +1718,7 @@ mod tests {
       events_ref: None,
       result_ref: None,
       claimed_at: None,
+      held_since: None,
     };
     let value = serde_json::to_value(&record).unwrap();
     let rendered = text_repr::model_json_dumps(&value, &RUN_MODEL_JSON);
@@ -1780,6 +1795,7 @@ mod tests {
       events_ref: None,
       result_ref: None,
       claimed_at: None,
+      held_since: None,
     };
     let boundary = (record.started_at.unwrap(), "run-a".to_string());
     let ascending = run_cursor(&record, RunOrder::Ascending);

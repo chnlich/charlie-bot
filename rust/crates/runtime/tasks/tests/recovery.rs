@@ -2605,20 +2605,15 @@ async fn recovery_spawns_no_review_behind_a_registered_unstarted_work_run() -> a
   stack.queue_run(&worker.id, "run-work-queued", RunKind::Work).await?;
 
   stack.boot().await?;
-  settle_until(|| {
-    Ok(stack.run_events(&worker.id)?.iter().any(|event| {
-      event["type"].as_str() == Some(event_types::RUN_LAUNCH_WITHHELD)
-        && event["run_id"].as_str() == Some("run-work-queued")
-    }))
-  })
-  .await?;
+  let held = (worker.id.clone(), "run-work-queued".to_string());
+  settle_until(|| Ok(stack.adapter.held_runs().contains(&held))).await?;
   assert!(run_ids_of_kind(&stack, &worker.id, RunKind::Review)?.is_empty());
   let queued = stack.store().read_run_sync(&worker.id, "run-work-queued")?.expect("the queued run is recorded");
   assert_eq!(queued.pid, None);
   let events = stack.run_events(&worker.id)?;
   assert_eq!(run_records::terminal_outcome(&events, "run-work-queued")?, None);
-  // The withhold stops the run durably, so the boot pass starts no review behind it.
-  assert!(events.iter().any(|event| {
+  // A low-disk hold keeps the run queued with no stop request, so the boot pass starts no review behind it.
+  assert!(!events.iter().any(|event| {
     event["type"].as_str() == Some(event_types::RUN_STOP_REQUESTED)
       && event["run_id"].as_str() == Some("run-work-queued")
   }));

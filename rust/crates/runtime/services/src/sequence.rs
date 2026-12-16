@@ -902,6 +902,7 @@ mod tests {
       events_ref: None,
       result_ref: None,
       claimed_at: None,
+      held_since: None,
     };
     let run = {
       let guard = store.control_lock().await;

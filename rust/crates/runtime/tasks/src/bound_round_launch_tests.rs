@@ -40,6 +40,7 @@ fn bound_run_record(session_id: &str, run_id: String) -> RunRecord {
     events_ref: None,
     result_ref: None,
     claimed_at: None,
+    held_since: None,
   }
 }
 

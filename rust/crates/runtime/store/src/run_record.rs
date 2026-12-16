@@ -31,6 +31,10 @@ pub struct RunRecord {
   /// an input, so records written before the field existed keep their form.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub claimed_at: Option<UtcDateTime>,
+  /// The moment a queued run was first held for disk headroom, which starts the run's wait for its parent's report. Left
+  /// out of runs the check never held, so records written before the field existed keep their form.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub held_since: Option<UtcDateTime>,
   #[serde(default)]
   pub task_spec_hash: Option<String>,
   #[serde(default)]

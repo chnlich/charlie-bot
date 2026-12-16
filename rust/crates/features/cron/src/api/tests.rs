@@ -337,6 +337,7 @@ async fn agent_token(features: &FeatureContext, session_id: &str) -> String {
     events_ref: None,
     result_ref: None,
     claimed_at: None,
+    held_since: None,
   };
   let guard = features.store.control_lock().await;
   features.store.register_run_locked(&guard, session_id, record, Some("synthetic cron run")).await.unwrap();

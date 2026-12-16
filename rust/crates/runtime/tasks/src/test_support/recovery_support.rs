@@ -686,7 +686,18 @@ impl Stack {
     options: Vec<BackendOption>,
     pool: Vec<String>,
   ) -> anyhow::Result<Stack> {
-    let cfg = config(home.path(), options, pool, 0);
+    Stack::start_on_home_with_min_free_disk_gib(home, options, pool, 0).await
+  }
+
+  /// The stack of the next boot on an earlier home, with the disk-headroom threshold `min_free_disk_gib`. A restart
+  /// that finds the disk still low passes the low threshold again.
+  pub async fn start_on_home_with_min_free_disk_gib(
+    home: Arc<TempDir>,
+    options: Vec<BackendOption>,
+    pool: Vec<String>,
+    min_free_disk_gib: i64,
+  ) -> anyhow::Result<Stack> {
+    let cfg = config(home.path(), options, pool, min_free_disk_gib);
     Stack::assemble(home, cfg, registry(None)?).await
   }
 
@@ -1155,6 +1166,7 @@ pub fn synthetic_run(session_id: &str, run_id: &str, kind: RunKind) -> RunRecord
     events_ref: None,
     result_ref: None,
     claimed_at: None,
+    held_since: None,
   }
 }
 

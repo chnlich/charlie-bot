@@ -301,6 +301,7 @@ fn run(id: &str, inputs: &[&str], pid: Option<u32>) -> RunRecord {
     events_ref: None,
     result_ref: None,
     claimed_at: None,
+    held_since: None,
   }
 }
 

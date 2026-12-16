@@ -35,7 +35,7 @@ use charliebot_services::backend::{AgentBackend, LaunchArgs};
 use charliebot_services::caller_identity::CallerIdentity;
 use charliebot_shell_harness::write_executable;
 use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskProfile, TaskSpec, TaskType, UtcDateTime};
-use charliebot_store::run_records::{self, RunKind, RunOutcome, RunOutcomeKind, RunRecord};
+use charliebot_store::run_records::{self, RunDisplayState, RunKind, RunOutcome, RunOutcomeKind, RunRecord};
 use charliebot_store::trigger_files::{self, PendingTrigger, TriggerStatus};
 use charliebot_store::write_faults::{self, Hit};
 use charliebot_store::{ChatEvent, CreateTask, PatchTask, TaskCaller};
@@ -1164,101 +1164,462 @@ async fn parent_report_enospc_retry_delivers_report_once() -> anyhow::Result<()>
   Ok(())
 }
 
-/// Below the disk threshold a worker-class run is stopped with one blocked report, while a manager turn still
-/// launches. Restoring disk headroom does not relaunch the stopped run; a fresh worker task can run.
+/// A floor that refuses every launch: far above any disk, so each queued run waits.
+const LOW_FLOOR_GIB: i64 = 1_000_000_000;
+
+/// The free GiB of the test home's filesystem. The multi-run tests split it into floors.
+fn free_gib(stack: &Stack) -> anyhow::Result<f64> {
+  let stat = nix::sys::statvfs::statvfs(stack.home.path())?;
+  let free = stat.blocks_available() as f64 * stat.fragment_size() as f64 / 1024f64.powi(3);
+  anyhow::ensure!(free >= 4.0, "the test disk needs 4 GiB free, has {free:.1}");
+  Ok(free)
+}
+
+/// The claim time of a queued run with inputs, which orders the held-run pass.
+fn claimed_at(stack: &Stack, session_id: &str, run_id: &str) -> anyhow::Result<UtcDateTime> {
+  stack
+    .store()
+    .read_run_sync(session_id, run_id)?
+    .and_then(|run| run.claimed_at)
+    .context("a queued run is claimed at its queue entry")
+}
+
+/// The first hold time of a held run, the instant its wait for the parent's report is measured from.
+fn held_since(stack: &Stack, session_id: &str, run_id: &str) -> anyhow::Result<UtcDateTime> {
+  stack
+    .store()
+    .read_run_sync(session_id, run_id)?
+    .and_then(|run| run.held_since)
+    .context("a held run is stamped with its first hold")
+}
+
+/// The instant `minutes` after `claimed`: a pass at that instant measures the run's wait from its claim.
+fn minutes_after(claimed: UtcDateTime, minutes: i64) -> UtcDateTime {
+  UtcDateTime::from(claimed.into_inner() + TimeDuration::minutes(minutes))
+}
+
+/// The wait reports the manager received.
+fn waiting_reports(stack: &Stack, manager_id: &str) -> anyhow::Result<Vec<Value>> {
+  Ok(stack.child_reports(manager_id)?.into_iter().filter(|report| report["outcome"] == json!("waiting")).collect())
+}
+
+/// Below the disk threshold a queued worker run waits in its queue: no stop request, no withheld fact and no report to
+/// the parent, and it shows as queued. The held-run pass starts the run once, and a later pass starts nothing.
 #[tokio::test]
 #[ignore = "integration"]
-async fn disk_headroom_precheck_withholds_worker_run_but_not_manager_turn() -> anyhow::Result<()> {
-  let scripts = Scripts::new(vec![
-    result_script("work done"),
-    result_script("report consumed"),
-    result_script("work done again"),
-    result_script("report consumed again"),
-  ]);
+async fn disk_headroom_holds_queued_worker_run_and_starts_it_once_when_space_returns() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![result_script("work done"), result_script("report consumed")]);
   let stack = Stack::start_with_min_free_disk_gib(
     vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
     vec![BACKEND_ID.to_string()],
-    1_000_000_000,
+    LOW_FLOOR_GIB,
   )
   .await?;
   let process_guard = StackProcessGuard::new(&stack);
   stack.write_access_key()?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
   let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let run_id = hold_worker_run(&stack, &worker.id).await?;
 
-  stack.dispatch.admit_input(&worker.id, event_types::USER, "Start the task.", "user", json!({})).await?;
-  let run_id = launched_run_id(&stack.dispatch.dispatch_pending(&worker.id).await?)?;
-
-  // The launch is fire-and-forget: poll for the withheld verdict's durable event, then re-read the queued run.
-  let withheld = withheld_reason(&stack, &worker.id)?;
-  let withheld = match withheld {
-    Some(reason) => reason,
-    None => {
-      settle_until(|| Ok(withheld_reason(&stack, &worker.id)?.is_some())).await?;
-      withheld_reason(&stack, &worker.id)?.expect("checked above")
-    }
-  };
-  assert!(withheld.contains("disk free") && withheld.contains("below 1000000000 GiB"), "{withheld}");
-  assert!(withheld.contains(&stack.home.path().display().to_string()), "{withheld}");
   let run = stack.store().read_run_sync(&worker.id, &run_id)?.expect("the queued run is recorded");
   assert!(run.pid.is_none(), "no process, stays queued");
-  assert!(run_records::terminal_outcome(&stack.run_events(&worker.id)?, &run_id)?.is_none());
-  let worker_run_dir = stack.store().run_dir(&worker.id, &run_id);
-  assert!(
-    !scripts.builds().iter().any(|build| build.launch.log_dir.as_deref() == Some(worker_run_dir.as_path())),
-    "the worker never reached its backend"
-  );
-  settle_until(|| Ok(stack.child_reports(&manager.id)?.len() == 1)).await?;
-  process_guard.track_all()?;
-  let outcomes: Vec<Value> = stack.child_reports(&manager.id)?.iter().map(|report| report["outcome"].clone()).collect();
-  assert_eq!(outcomes, vec![json!("blocked")]);
+  assert!(!stack.run_events(&worker.id)?.iter().any(|event| event["type"] == event_types::RUN_STOP_REQUESTED));
+  assert_eq!(stack.store().run_display_state(&worker.id, &run_id)?, RunDisplayState::Queued);
+  assert!(withheld_reason(&stack, &worker.id)?.is_none(), "no withheld fact while held");
+  assert!(stack.child_reports(&manager.id)?.is_empty(), "no report while held");
+  assert_eq!(builds_of_run(&stack, &scripts, &worker.id, &run_id), 0, "the worker never reached its backend");
 
-  // A manager turn launches under the same threshold: the blocked report's own wake started one.
-  settle_node(&stack, &manager.id).await?;
-  process_guard.track_all()?;
-  let turns = stack.run_ids_of_kind(&manager.id, RunKind::ManagerTurn)?;
-  assert_eq!(turns.len(), 1);
-  assert_eq!(run_records::terminal_outcome(&stack.run_events(&manager.id)?, &turns[0])?, Some(RunOutcomeKind::Success));
-
-  // The disk recovers. The withheld run was stopped durably, so neither a dispatch nor a boot starts it, and no second
-  // report lands.
-  let builds = scripts.builds().len();
   stack.set_min_free_disk_gib(0)?;
-  let stop_fact = stack.run_events(&worker.id)?.iter().any(|event| {
-    event["type"].as_str() == Some(event_types::RUN_STOP_REQUESTED) && event["run_id"].as_str() == Some(run_id.as_str())
-  });
-  assert!(stop_fact, "the withheld run carries a durable stop request");
-  let decision = stack.dispatch.dispatch_pending(&worker.id).await?;
-  assert_eq!(decision["launch"], json!(false), "{decision}");
-  stack.boot().await?;
+  stack.adapter.start_held_runs(UtcDateTime::now()).await?;
+  assert_eq!(stack.wait_terminal(&worker.id, &run_id).await?, RunOutcomeKind::Success);
+  stack.adapter.start_held_runs(UtcDateTime::now()).await?;
   process_guard.track_all()?;
-  let withheld_run = stack.store().read_run_sync(&worker.id, &run_id)?.expect("the withheld run is recorded");
-  assert!(withheld_run.pid.is_none(), "the withheld run never launches");
-  assert_eq!(scripts.builds().len(), builds, "no backend call after the disk recovers");
-  assert_eq!(stack.child_reports(&manager.id)?.len(), 1, "one blocked report, never repeated");
-
-  // A later message starts a run for its own input only: the withheld input stays with the withheld run.
-  stack.dispatch.admit_input(&worker.id, event_types::USER, "One more note.", "user", json!({})).await?;
-  let note_run_id = launched_run_id(&stack.dispatch.dispatch_pending(&worker.id).await?)?;
-  process_guard.track_run(&worker.id, &note_run_id).await?;
-  let withheld_input = withheld_run.input_event_ids.clone();
-  let note_run = stack.store().read_run_sync(&worker.id, &note_run_id)?.expect("the note run is recorded");
-  assert!(note_run.input_event_ids.iter().all(|id| !withheld_input.contains(id)), "{note_run:?}");
-  assert_eq!(stack.wait_terminal(&worker.id, &note_run_id).await?, RunOutcomeKind::Success);
-  process_guard.track_all()?;
-
-  // The parent re-dispatches the work as a new task, which runs on the recovered disk.
-  let fresh = stack.node("w2", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work again", None))).await?;
-  stack.dispatch.admit_input(&fresh.id, event_types::USER, "Start the task again.", "user", json!({})).await?;
-  let fresh_run_id = launched_run_id(&stack.dispatch.dispatch_pending(&fresh.id).await?)?;
-  process_guard.track_run(&fresh.id, &fresh_run_id).await?;
-  assert_eq!(stack.wait_terminal(&fresh.id, &fresh_run_id).await?, RunOutcomeKind::Success);
-  process_guard.track_all()?;
+  assert_eq!(builds_of_run(&stack, &scripts, &worker.id, &run_id), 1, "the held run starts once");
   settle_node(&stack, &manager.id).await?;
+  process_guard.track_all()?;
   Ok(())
 }
 
-/// The reason of the worker's `run_launch_withheld` fact, when one landed.
+/// A queued review run waits for the headroom as a work run does: it starts once when the space returns.
+#[tokio::test]
+#[ignore = "integration"]
+async fn disk_headroom_holds_queued_review_run_and_starts_it_once_when_space_returns() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![result_script("review done"), result_script("report consumed")]);
+  let stack = Stack::start_with_min_free_disk_gib(
+    vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
+    vec![BACKEND_ID.to_string()],
+    LOW_FLOOR_GIB,
+  )
+  .await?;
+  let process_guard = StackProcessGuard::new(&stack);
+  stack.write_access_key()?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  register_run(&stack, work_run(&worker.id, "run-work", None), "do the work").await?;
+  // The work run's terminal fact without the dispatcher's follow-up, which would close the task before the review.
+  stack.record_terminal(&worker.id, "run-work", RunOutcomeKind::Success).await?;
+  let review = RunRecord {
+    backend: Some(BACKEND_ID.to_string()),
+    model: Some(format!("{BACKEND_ID}-model")),
+    review_of_run_id: Some("run-work".to_string()),
+    ..synthetic_run(&worker.id, "run-review", RunKind::Review)
+  };
+  stack.register(review).await?;
+  let key = (worker.id.clone(), "run-review".to_string());
+  stack.dispatch.dispatch_pending(&worker.id).await?;
+  settle_until(|| Ok(stack.adapter.held_runs().contains(&key))).await?;
+
+  let run = stack.store().read_run_sync(&worker.id, "run-review")?.expect("the queued review run is recorded");
+  assert!(run.pid.is_none(), "the held review run has no process");
+  assert_eq!(stack.store().run_display_state(&worker.id, "run-review")?, RunDisplayState::Queued);
+  assert!(withheld_reason(&stack, &worker.id)?.is_none(), "no withheld fact while held");
+  assert_eq!(builds_of_run(&stack, &scripts, &worker.id, "run-review"), 0);
+
+  stack.set_min_free_disk_gib(0)?;
+  stack.adapter.start_held_runs(UtcDateTime::now()).await?;
+  let outcome = stack.wait_terminal(&worker.id, "run-review").await?;
+  assert_eq!(outcome, RunOutcomeKind::Success, "{}", error_text(&stack, &worker.id, "run-review")?);
+  stack.adapter.start_held_runs(UtcDateTime::now()).await?;
+  process_guard.track_all()?;
+  assert_eq!(builds_of_run(&stack, &scripts, &worker.id, "run-review"), 1, "the held review run starts once");
+  settle_node(&stack, &manager.id).await?;
+  process_guard.track_all()?;
+  Ok(())
+}
+
+/// The disk stays low across a server restart. The new process holds the run again at its boot dispatch, and the
+/// held-run pass starts it once the space returns.
+#[tokio::test]
+#[ignore = "integration"]
+async fn disk_headroom_held_run_stays_held_across_a_restart_while_low() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![result_script("work done"), result_script("report consumed")]);
+  let stack = Stack::start_with_min_free_disk_gib(
+    vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
+    vec![BACKEND_ID.to_string()],
+    LOW_FLOOR_GIB,
+  )
+  .await?;
+  let process_guard = StackProcessGuard::new(&stack);
+  stack.write_access_key()?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let run_id = hold_worker_run(&stack, &worker.id).await?;
+  let key = (worker.id.clone(), run_id.clone());
+
+  let home = Arc::clone(&stack.home);
+  drop(process_guard);
+  drop(stack);
+  let stack = Stack::start_on_home_with_min_free_disk_gib(
+    home,
+    vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
+    vec![BACKEND_ID.to_string()],
+    LOW_FLOOR_GIB,
+  )
+  .await?;
+  let process_guard = StackProcessGuard::new(&stack);
+  stack.boot().await?;
+  settle_until(|| Ok(stack.adapter.held_runs().contains(&key))).await?;
+  stack.adapter.start_held_runs(UtcDateTime::now()).await?;
+  process_guard.track_all()?;
+  let run = stack.store().read_run_sync(&worker.id, &run_id)?.expect("the held run is recorded");
+  assert!(run.pid.is_none(), "still held after the restart while the disk is low");
+  assert_eq!(stack.store().run_display_state(&worker.id, &run_id)?, RunDisplayState::Queued);
+  assert_eq!(builds_of_run(&stack, &scripts, &worker.id, &run_id), 0);
+
+  stack.set_min_free_disk_gib(0)?;
+  stack.adapter.start_held_runs(UtcDateTime::now()).await?;
+  assert_eq!(stack.wait_terminal(&worker.id, &run_id).await?, RunOutcomeKind::Success);
+  process_guard.track_all()?;
+  assert_eq!(builds_of_run(&stack, &scripts, &worker.id, &run_id), 1, "the run starts once across the restart");
+  settle_node(&stack, &manager.id).await?;
+  process_guard.track_all()?;
+  Ok(())
+}
+
+/// The space returns before the server restarts. The boot dispatch starts the held run once, and a pass after the boot
+/// starts nothing more.
+#[tokio::test]
+#[ignore = "integration"]
+async fn disk_headroom_held_run_starts_once_when_space_returns_before_a_restart() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![result_script("work done"), result_script("report consumed")]);
+  let stack = Stack::start_with_min_free_disk_gib(
+    vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
+    vec![BACKEND_ID.to_string()],
+    LOW_FLOOR_GIB,
+  )
+  .await?;
+  let process_guard = StackProcessGuard::new(&stack);
+  stack.write_access_key()?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let run_id = hold_worker_run(&stack, &worker.id).await?;
+
+  stack.set_min_free_disk_gib(0)?;
+  let home = Arc::clone(&stack.home);
+  drop(process_guard);
+  drop(stack);
+  let stack =
+    Stack::start_on_home(home, vec![scripts.option(BACKEND_ID, BACKEND_TYPE)], vec![BACKEND_ID.to_string()]).await?;
+  let process_guard = StackProcessGuard::new(&stack);
+  stack.boot().await?;
+  assert_eq!(stack.wait_terminal(&worker.id, &run_id).await?, RunOutcomeKind::Success);
+  process_guard.track_all()?;
+  stack.adapter.start_held_runs(UtcDateTime::now()).await?;
+  process_guard.track_all()?;
+  assert_eq!(builds_of_run(&stack, &scripts, &worker.id, &run_id), 1, "the run starts once across the restart");
+  settle_node(&stack, &manager.id).await?;
+  process_guard.track_all()?;
+  Ok(())
+}
+
+/// Three held runs and space for all three: one pass starts each of them, in queue order.
+#[tokio::test]
+#[ignore = "integration"]
+async fn disk_headroom_pass_starts_every_held_run_when_space_covers_them() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![
+    result_script("work one"),
+    result_script("work two"),
+    result_script("work three"),
+    result_script("report consumed"),
+    result_script("report consumed again"),
+    result_script("report consumed once more"),
+  ]);
+  let stack = Stack::start_with_min_free_disk_gib(
+    vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
+    vec![BACKEND_ID.to_string()],
+    LOW_FLOOR_GIB,
+  )
+  .await?;
+  let process_guard = StackProcessGuard::new(&stack);
+  stack.write_access_key()?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let held = hold_worker_runs(&stack, &manager.id, 3).await?;
+
+  // Each start leaves one floor for the runs it has not yet shown on the disk: four floors cover three starts.
+  let floor = (free_gib(&stack)? / 4.0) as i64;
+  stack.set_min_free_disk_gib(floor)?;
+  stack.adapter.start_held_runs(UtcDateTime::now()).await?;
+  process_guard.track_all()?;
+  for (worker_id, run_id) in &held {
+    assert_eq!(stack.wait_terminal(worker_id, run_id).await?, RunOutcomeKind::Success);
+    assert_eq!(builds_of_run(&stack, &scripts, worker_id, run_id), 1, "{run_id} starts once");
+  }
+  process_guard.track_all()?;
+  Ok(())
+}
+
+/// Three held runs and space for one: one pass starts the first run in queue order and leaves the other two held.
+#[tokio::test]
+#[ignore = "integration"]
+async fn disk_headroom_pass_starts_only_what_the_space_covers() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![
+    result_script("work done"),
+    result_script("report consumed"),
+    result_script("report consumed again"),
+    result_script("report consumed once more"),
+  ]);
+  let stack = Stack::start_with_min_free_disk_gib(
+    vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
+    vec![BACKEND_ID.to_string()],
+    LOW_FLOOR_GIB,
+  )
+  .await?;
+  let process_guard = StackProcessGuard::new(&stack);
+  stack.write_access_key()?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let held = hold_worker_runs(&stack, &manager.id, 3).await?;
+  let mut queue = Vec::new();
+  for (worker_id, run_id) in &held {
+    queue.push((claimed_at(&stack, worker_id, run_id)?, worker_id.clone(), run_id.clone()));
+  }
+  queue.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
+  let (_, first_worker, first_run) = queue.first().expect("three runs are held").clone();
+
+  // The floor is three quarters of the free space: the first start passes, and the second leaves less than a floor.
+  let floor = (free_gib(&stack)? * 0.75) as i64;
+  stack.set_min_free_disk_gib(floor)?;
+  stack.adapter.start_held_runs(UtcDateTime::now()).await?;
+  process_guard.track_all()?;
+  assert_eq!(stack.wait_terminal(&first_worker, &first_run).await?, RunOutcomeKind::Success);
+  assert_eq!(builds_of_run(&stack, &scripts, &first_worker, &first_run), 1, "the first run in queue order starts");
+  for (worker_id, run_id) in held.iter().filter(|(_, run_id)| *run_id != first_run) {
+    let run = stack.store().read_run_sync(worker_id, run_id)?.expect("the held run is recorded");
+    assert!(run.pid.is_none(), "{run_id} stays held");
+    assert_eq!(builds_of_run(&stack, &scripts, worker_id, run_id), 0, "{run_id} never reached its backend");
+    assert!(stack.adapter.held_runs().contains(&(worker_id.clone(), run_id.clone())), "{run_id} stays in the held set");
+  }
+  process_guard.track_all()?;
+  Ok(())
+}
+
+/// A held run that waits thirty minutes gets one wait report naming the free space and the floor. The run shows as
+/// queued before and after the report, and a restart in between sends nothing new. A run that starts after the report
+/// sends no second report.
+#[tokio::test]
+#[ignore = "integration"]
+async fn disk_headroom_held_run_reports_once_after_thirty_minutes_across_a_restart() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![
+    result_script("work done"),
+    result_script("report consumed"),
+    result_script("report consumed again"),
+    result_script("report consumed once more"),
+    result_script("report consumed last"),
+  ]);
+  let stack = Stack::start_with_min_free_disk_gib(
+    vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
+    vec![BACKEND_ID.to_string()],
+    LOW_FLOOR_GIB,
+  )
+  .await?;
+  let process_guard = StackProcessGuard::new(&stack);
+  stack.write_access_key()?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let run_id = hold_worker_run(&stack, &worker.id).await?;
+  let key = (worker.id.clone(), run_id.clone());
+  let claimed = held_since(&stack, &worker.id, &run_id)?;
+
+  stack.adapter.start_held_runs(minutes_after(claimed, 29)).await?;
+  assert!(waiting_reports(&stack, &manager.id)?.is_empty(), "no report before thirty minutes");
+  assert_eq!(stack.store().run_display_state(&worker.id, &run_id)?, RunDisplayState::Queued);
+
+  let home = Arc::clone(&stack.home);
+  drop(process_guard);
+  drop(stack);
+  let stack = Stack::start_on_home_with_min_free_disk_gib(
+    home,
+    vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
+    vec![BACKEND_ID.to_string()],
+    LOW_FLOOR_GIB,
+  )
+  .await?;
+  let process_guard = StackProcessGuard::new(&stack);
+  stack.boot().await?;
+  settle_until(|| Ok(stack.adapter.held_runs().contains(&key))).await?;
+
+  stack.adapter.start_held_runs(minutes_after(claimed, 31)).await?;
+  let reports = waiting_reports(&stack, &manager.id)?;
+  assert_eq!(reports.len(), 1, "{reports:?}");
+  let summary = reports[0]["summary"].as_str().unwrap_or_default();
+  assert!(summary.contains("disk free") && summary.contains("below 1000000000 GiB"), "{summary}");
+  assert!(withheld_reason(&stack, &worker.id)?.is_none(), "the wait report writes no withheld fact");
+  assert_eq!(stack.store().run_display_state(&worker.id, &run_id)?, RunDisplayState::Queued);
+
+  let home = Arc::clone(&stack.home);
+  drop(process_guard);
+  drop(stack);
+  let stack = Stack::start_on_home_with_min_free_disk_gib(
+    home,
+    vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
+    vec![BACKEND_ID.to_string()],
+    LOW_FLOOR_GIB,
+  )
+  .await?;
+  let process_guard = StackProcessGuard::new(&stack);
+  stack.boot().await?;
+  stack.adapter.start_held_runs(minutes_after(claimed, 60)).await?;
+  assert_eq!(waiting_reports(&stack, &manager.id)?.len(), 1, "a restart after the report sends nothing new");
+
+  stack.set_min_free_disk_gib(0)?;
+  stack.adapter.start_held_runs(minutes_after(claimed, 90)).await?;
+  assert_eq!(stack.wait_terminal(&worker.id, &run_id).await?, RunOutcomeKind::Success);
+  stack.adapter.start_held_runs(minutes_after(claimed, 120)).await?;
+  process_guard.track_all()?;
+  assert_eq!(waiting_reports(&stack, &manager.id)?.len(), 1, "one wait report, never repeated");
+  assert_eq!(builds_of_run(&stack, &scripts, &worker.id, &run_id), 1, "the run starts once after its report");
+  settle_node(&stack, &manager.id).await?;
+  process_guard.track_all()?;
+  Ok(())
+}
+
+/// A cancel while the run waits stores a durable stop request. Neither the held-run pass nor a dispatch starts the run
+/// once the headroom returns.
+#[tokio::test]
+#[ignore = "integration"]
+async fn disk_headroom_cancelled_held_run_does_not_start() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![result_script("work done")]);
+  let stack = Stack::start_with_min_free_disk_gib(
+    vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
+    vec![BACKEND_ID.to_string()],
+    LOW_FLOOR_GIB,
+  )
+  .await?;
+  let process_guard = StackProcessGuard::new(&stack);
+  stack.write_access_key()?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let run_id = hold_worker_run(&stack, &worker.id).await?;
+
+  stack.store().request_stop(&worker.id, &run_id, &format!("chat-cancel:{run_id}")).await?;
+  stack.set_min_free_disk_gib(0)?;
+  stack.adapter.start_held_runs(UtcDateTime::now()).await?;
+  let decision = stack.dispatch.dispatch_pending(&worker.id).await?;
+  assert_eq!(decision["launch"], json!(false), "{decision}");
+  process_guard.track_all()?;
+  let run = stack.store().read_run_sync(&worker.id, &run_id)?.expect("the cancelled run is recorded");
+  assert!(run.pid.is_none(), "the cancelled run never launches");
+  assert_eq!(builds_of_run(&stack, &scripts, &worker.id, &run_id), 0);
+  assert!(stack.adapter.held_runs().is_empty(), "the held set drops the cancelled run");
+  Ok(())
+}
+
+/// A task that closes while its run waits does not start the run once the headroom returns.
+#[tokio::test]
+#[ignore = "integration"]
+async fn disk_headroom_held_run_of_a_closed_task_does_not_start() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![result_script("work done")]);
+  let stack = Stack::start_with_min_free_disk_gib(
+    vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
+    vec![BACKEND_ID.to_string()],
+    LOW_FLOOR_GIB,
+  )
+  .await?;
+  let process_guard = StackProcessGuard::new(&stack);
+  stack.write_access_key()?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let run_id = hold_worker_run(&stack, &worker.id).await?;
+
+  stack.close(&worker.id, "close-while-held").await?;
+  stack.set_min_free_disk_gib(0)?;
+  stack.adapter.start_held_runs(UtcDateTime::now()).await?;
+  let run = stack.store().read_run_sync(&worker.id, &run_id)?.expect("the held run is recorded");
+  assert!(run.pid.is_none(), "the run of a closed task never launches");
+  assert_eq!(builds_of_run(&stack, &scripts, &worker.id, &run_id), 0);
+  assert!(stack.adapter.held_runs().is_empty(), "the held set drops the run of a closed task");
+  process_guard.track_all()?;
+  Ok(())
+}
+
+/// Hold a queued worker run: admit its start input, dispatch it, and wait until the launch records the run as held.
+async fn hold_worker_run(stack: &Stack, worker_id: &str) -> anyhow::Result<String> {
+  stack.dispatch.admit_input(worker_id, event_types::USER, "Start the task.", "user", json!({})).await?;
+  let run_id = launched_run_id(&stack.dispatch.dispatch_pending(worker_id).await?)?;
+  let key = (worker_id.to_string(), run_id.clone());
+  settle_until(|| Ok(stack.adapter.held_runs().contains(&key))).await?;
+  Ok(run_id)
+}
+
+/// Hold a queued run on each of `count` new workers under `manager_id`, in creation order. Returns each worker's id
+/// with its held run's id.
+async fn hold_worker_runs(stack: &Stack, manager_id: &str, count: usize) -> anyhow::Result<Vec<(String, String)>> {
+  let mut held = Vec::new();
+  for index in 0..count {
+    let name = format!("w{index}");
+    let worker = stack.node(&name, Some(manager_id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+    let run_id = hold_worker_run(stack, &worker.id).await?;
+    held.push((worker.id, run_id));
+  }
+  Ok(held)
+}
+
+/// The backend builds of one run, counted by its run directory.
+fn builds_of_run(stack: &Stack, scripts: &Scripts, session_id: &str, run_id: &str) -> usize {
+  let run_dir = stack.store().run_dir(session_id, run_id);
+  scripts.builds().iter().filter(|build| build.launch.log_dir.as_deref() == Some(run_dir.as_path())).count()
+}
+
+/// The reason of the session's `run_launch_withheld` fact, when one landed.
 fn withheld_reason(stack: &Stack, session_id: &str) -> anyhow::Result<Option<String>> {
   Ok(
     stack

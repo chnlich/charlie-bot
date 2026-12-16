@@ -161,6 +161,12 @@ pub fn stable_withheld_event_id(run_id: &str, reason: &str) -> String {
   stable_id(&format!("run-launch-withheld:{run_id}:{reason}"))
 }
 
+/// The stable id of the wait report's source for one held run. The report names it as its child event, so a run gets
+/// one wait report across passes and restarts.
+pub fn stable_run_wait_id(run_id: &str) -> String {
+  stable_id(&format!("run-wait:{run_id}"))
+}
+
 /// The stable turn-launch notice fact id for one `(run_id, reason)` pair.
 pub fn stable_turn_launch_event_id(run_id: &str, reason: &str) -> String {
   stable_id(&format!("turn-launch:{run_id}:{reason}"))

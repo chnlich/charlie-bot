@@ -634,6 +634,7 @@ async fn delegate_bound_round(
     events_ref: None,
     result_ref: None,
     claimed_at: None,
+    held_since: None,
   };
   let task_spec_text = crate::execution::canonical_task_spec_text(Some(&round.task_spec))
     .map_err(|error| DelegateError::Internal(error.to_string()))?;
@@ -775,6 +776,7 @@ async fn delegate_task_tree(
       events_ref: None,
       result_ref: None,
       claimed_at: None,
+      held_since: None,
     };
     let task_spec_text = crate::execution::canonical_task_spec_text(Some(task_spec))
       .map_err(|error| DelegateError::Internal(error.to_string()))?;
@@ -1574,6 +1576,7 @@ mod tests {
       events_ref: None,
       result_ref: None,
       claimed_at: None,
+      held_since: None,
     };
     let guard = features.store.control_lock().await;
     features.store.register_run_locked(&guard, session_id, record, Some("synthetic run")).await.unwrap();

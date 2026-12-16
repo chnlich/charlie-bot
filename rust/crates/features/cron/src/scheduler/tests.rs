@@ -312,6 +312,7 @@ async fn a_restart_between_a_prompt_fire_and_its_slot_write_with_a_finished_turn
     events_ref: None,
     result_ref: None,
     claimed_at: None,
+    held_since: None,
   };
   {
     let guard = features.store.control_lock().await;

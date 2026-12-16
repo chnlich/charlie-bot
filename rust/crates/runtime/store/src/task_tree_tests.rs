@@ -436,6 +436,7 @@ async fn task_index_archive_activity_and_successor_reads_follow_durable_state() 
     events_ref: None,
     result_ref: None,
     claimed_at: None,
+    held_since: None,
   };
   let guard = store.control_lock().await;
   store.register_run_locked(&guard, &leaf.id, run, None).await.unwrap();
@@ -892,6 +893,7 @@ pub(crate) fn queued_run(session_id: &str, run_id: &str) -> RunRecord {
     events_ref: None,
     result_ref: None,
     claimed_at: None,
+    held_since: None,
   }
 }
 

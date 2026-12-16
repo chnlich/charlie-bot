@@ -41,10 +41,12 @@ server:
   # remote_run.hosts sets, so one run does not slow the other agents. false sets none of its variables.
   enable_local_work_guard: true
   # Worker-class launch precheck, GiB: the filesystems holding the CharlieBot
-  # data dir and the worktree root must hold at least this much free space, or
-  # the run stays queued with a blocked report to its parent. 0 disables the
-  # check. Manager turns never check (they write little and are the path that
-  # reports the shortage).
+  # data dir and the worktree root must hold at least this much free space.
+  # A Work or Review run that finds less stays queued and starts once the space
+  # is back; its parent gets one waiting report after 30 minutes. An improve
+  # iteration or a cron step that finds less is withheld with a blocked report.
+  # 0 disables the check. Manager turns never check (they write little and are
+  # the path that reports the shortage).
   min_free_disk_gib: 10
   # The address a person reaches this server at, read by `charliebot config get server.public_url`. It has no
   # default: a command that links a page on this server fails until the host sets it.

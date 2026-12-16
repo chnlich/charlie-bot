@@ -1012,6 +1012,7 @@ async fn delegate_a_task_spec_into_the_same_node_run_and_spec_bytes() {
     events_ref: None,
     result_ref: None,
     claimed_at: None,
+    held_since: None,
   };
   store.register_run_locked(&guard, &child.id, record, Some(&serde_json::to_string(&spec).unwrap())).await.unwrap();
   drop(guard);
@@ -2416,6 +2417,7 @@ fn empty_run(id: &str, kind: RunKind) -> RunRecord {
     events_ref: None,
     result_ref: None,
     claimed_at: None,
+    held_since: None,
   }
 }
 

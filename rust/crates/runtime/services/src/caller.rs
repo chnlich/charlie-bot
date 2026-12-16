@@ -143,6 +143,7 @@ mod tests {
       events_ref: None,
       result_ref: None,
       claimed_at: None,
+      held_since: None,
     }
   }
 

@@ -3,6 +3,7 @@
 
 use super::disk::*;
 use super::failover::*;
+use super::held_runs::holds_on_low_disk;
 use super::launch_decision::LaunchDecision;
 use super::launch_not_found;
 use super::launch_types::LaunchSettlement;
@@ -93,13 +94,23 @@ impl TaskExecutionAdapter {
           .into(),
         );
       }
-      decision = super::launch_decision::decide_launch(&self.features.store, session_id, run_id, worker_run, || {
-        disk_headroom_withhold_reason(&cfg)
-      });
+      decision = super::launch_decision::decide_launch(
+        &self.features.store,
+        session_id,
+        run_id,
+        worker_run,
+        holds_on_low_disk(run.kind),
+        || disk_headroom_withhold_reason(&cfg, 0),
+      );
     }
     // A failed read or settle leaves the run queued with no fact, so it lands on the run as the launch failure.
     let withheld = match decision {
       Ok(LaunchDecision::Settled(settlement)) => return Ok(settlement),
+      Ok(LaunchDecision::Held { reason }) => {
+        self.features.store.record_held_since(session_id, run_id).await?;
+        self.note_held(session_id, run_id);
+        return Ok(LaunchSettlement { outcome: None, withheld: Some(format!("held: {reason}")) });
+      }
       Ok(LaunchDecision::Withheld { reason, stop_request }) => Some((reason, stop_request)),
       Ok(LaunchDecision::Launch) => None,
       Err(error) => {

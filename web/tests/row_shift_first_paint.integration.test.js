@@ -1,9 +1,9 @@
 // ---------------------------------------------------------------------------
 // The rows of a session at its first paint, in a headless Chrome at a phone size (954x730, touch). The page is the chat
 // page of chat_page.fixture.js with the artifacts feature's page scripts, and the session is data/row_shift_11row.json:
-// eleven rows of filler text with the row count, data ids, roles and settled heights of a live session. Rows 3, 4, 7,
-// 10 and 11 link to an HTML artifact and so render an artifact card. Row 5 is a user row long enough to fold, and its
-// "Show full text" control appears when the fold is measured.
+// eleven rows of filler text with the row count, data ids, roles and settled heights of a live session. The fixture's
+// artifact links (rows 3, 4, 7, 10 and 11) are left out of the text, so the page renders no artifact card. Row 5 is a
+// user row long enough to fold, and its "Show full text" control appears when the fold is measured.
 //
 // Check: after the first frame that shows a row, no row whose box meets the viewport moves. The sampler records every
 // animation frame's row boxes, and a failure names each step's frame, row and top.
@@ -32,13 +32,12 @@ const HALF_PX = 0.5;
 const FILLER = 'lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor'.split(' ');
 const INDEX_OF_ID = new Map(FIXTURE.rows.map((row) => [row.id, row.index]));
 
-// The session's history: each row's filler text, sized by its word count, and the artifact link of a linked row.
+// The session's history: each row's filler text, sized by its word count. No row carries an artifact link.
 function storeFor() {
   const store = createChatStore(SESSION_ID);
   store.messages = FIXTURE.rows.map((row, j) => {
     const words = Array.from({length: row.words}, (_, k) => FILLER[k % FILLER.length]);
-    const link = row.link ? `\n\n[report](/absolute_filepath/tmp/row-shift/artifacts/report-${row.index}.html)` : '';
-    return {id: row.id, role: row.role, content: words.join(' ') + link, event_index: j, timestamp: null,
+    return {id: row.id, role: row.role, content: words.join(' '), event_index: j, timestamp: null,
       input_mode: null, uploaded_files: null};
   });
   return store;

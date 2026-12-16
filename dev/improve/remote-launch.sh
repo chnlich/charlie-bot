@@ -234,7 +234,10 @@ resolve_task_file() {
   done
   (( ${#session_tasks[@]} > 0 )) || fail 6 "no cron task file under $CRON_DIR names session_id $parent"
   if (( ${#direction_tasks[@]} == 0 )); then
-    fail 6 "cron task files for session_id $parent name no improve direction: ${session_tasks[*]}"
+    fail 6 "cron task files for session_id $parent name no improve direction: ${session_tasks[*]}." \
+      "The session needs a task file whose prompt_file is dev/improve/<direction>.md, where <direction> is" \
+      "lower-case letters, digits and underscores, starting with a letter (dev/improve/perf.md gives perf);" \
+      "a rewrite-scan prompt names no direction."
   fi
   if (( ${#direction_tasks[@]} > 1 )); then
     fail 6 "multiple cron task files for session_id $parent name an improve direction: ${direction_tasks[*]}"

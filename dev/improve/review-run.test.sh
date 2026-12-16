@@ -62,7 +62,7 @@ trap cleanup EXIT
 
 # The review stub: `charliebot backend run`, as the launcher runs it. It records what it received and writes its event
 # stream, then does what FAKE_MODE names: a verdict, a verdict with findings, partial text with a backend error line, a
-# backend error line, no verdict, or a wait on a grandchild that a stop must end.
+# backend error line, no verdict, or a wait on a grandchild that the case ends.
 mkdir -p -- "$TMP/bin"
 cat >"$TMP/bin/charliebot" <<'STUB'
 #!/usr/bin/env bash
@@ -98,6 +98,7 @@ case $FAKE_MODE in
     sleep 300 &
     printf '%s\n' "$!" >"$FAKE_GRANDCHILD"
     wait
+    printf 'Code review: no issues found.\n'
     ;;
   codex)
     printf '{"type":"thread.started","thread_id":"%s"}\n' "$FAKE_THREAD_ID" >events.ndjson
@@ -378,11 +379,38 @@ cmp -s "$case_dir/ended.before" "$evidence/review-1-ended.txt" \
 kill -s KILL -- "-$first_stub" 2>/dev/null || true
 
 case_name='keeper group kill leaves the review to write status'
-new_case keeper-killed slow
+new_case keeper-killed wait
 start_review
 keeper=$(<"$scratch/keeper.pid")
 wait_for_file "$FAKE_STUB_PID" || die 'the review did not start its backend'
-kill -s KILL -- "-$keeper"
+wait_for_file "$FAKE_GRANDCHILD" || die 'the review wrote no backend grandchild pid'
+grandchild=$(<"$FAKE_GRANDCHILD")
+# round-job.sh calls setsid --wait from a group leader here, so keeper.pid names its waiter.
+# The review form's parent is the keeper running in the new session.
+review_pid=$(<"$scratch/review.pid")
+stub_pid=$(<"$FAKE_STUB_PID")
+real_keeper=$(ps -o ppid= -p "$review_pid" | tr -d '[:space:]')
+[[ $real_keeper =~ ^[0-9]+$ ]] || die "review pid $review_pid has no keeper parent"
+[[ $real_keeper != "$keeper" ]] || die "keeper.pid names the setsid --wait parent $keeper"
+keeper_group=$(ps -o pgid= -p "$real_keeper" | tr -d '[:space:]')
+[[ $keeper_group == "$real_keeper" ]] \
+  || die "the keeper $real_keeper is not the leader of its process group $keeper_group"
+review_group=$(ps -o pgid= -p "$review_pid" | tr -d '[:space:]')
+[[ $review_group != "$keeper_group" ]] \
+  || die "the review $review_pid shares the keeper's process group $keeper_group"
+real_scratch=$(realpath -- "$scratch")
+real_evidence=$(realpath -- "$evidence")
+keeper_command=$(ps -o args= -p "$real_keeper")
+[[ $keeper_command == *"$LAUNCHER keep $real_scratch $real_evidence "* ]] \
+  || die "review pid $review_pid has unexpected parent $real_keeper: $keeper_command"
+alive "$real_keeper" || die "the real keeper $real_keeper is not alive before the group kill"
+alive "$stub_pid" || die "the backend stub $stub_pid is not alive when the keeper group is killed"
+kill -s KILL -- "-$keeper_group"
+wait_gone "$real_keeper" || die "the real keeper $real_keeper survived its group kill"
+wait_gone "$keeper" || die "the setsid --wait parent $keeper outlived the keeper"
+alive "$stub_pid" || die "the backend stub $stub_pid did not survive the keeper group kill"
+kill -s TERM "$grandchild"
+wait_gone "$grandchild" || die "the backend grandchild $grandchild survived its stop"
 wait_review 0
 record_has "$evidence/review-1.status" 'exit_status=0'
 [[ ! -e $evidence/review-1-ended.txt ]] \

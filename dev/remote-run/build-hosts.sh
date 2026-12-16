@@ -156,6 +156,53 @@ remote_run_command_needs_room() {
   return 1
 }
 
+# The make-room mode of a host: the first listed host removes build directories to make room, and the other hosts only
+# report their free space.
+remote_run_room_mode() {
+  if [[ "$1" == "$REMOTE_RUN_FIRST_HOST" ]]; then
+    printf 'delete'
+  else
+    printf 'read-only'
+  fi
+}
+
+# Asks host $1 to make room for the floor $2 GiB, in its mode, for this run's tree. Returns 0 when the host has the
+# floor. Otherwise records the host as skipped with its reason and returns 1: a Tailscale login link with its own stop
+# status, any other shortfall with 87.
+remote_run_room_step() {
+  local host=$1 floor=$2 mode status=0
+  mode=$(remote_run_room_mode "$host")
+  remote_run_make_room "$host" "$mode" "$floor" "$REMOTE_RUN_TREE_NAME" || status=$?
+  if (( status == 0 )); then
+    return 0
+  fi
+  if (( status == REMOTE_RUN_TAILSCALE_STATUS )); then
+    remote_run_skip_host "$host" "$status"
+  else
+    remote_run_record_skip "$host" "$(remote_run_room_reason "$mode" "$floor")" 87
+  fi
+  return 1
+}
+
+# Checks that REMOTE_RUN_HOST has the executable file $1, a path that the host's shell expands. Returns 0 when it has it.
+# Otherwise records the host as skipped with the file named and returns 1: a Tailscale login link with its own stop
+# status, a missing file with 87, and any other failed check with 87 and its status.
+remote_run_executable_step() {
+  local path=$1 status=0
+  remote_run_check_host_run "test -x $path" >/dev/null || status=$?
+  if (( status == 0 )); then
+    return 0
+  fi
+  if (( status == REMOTE_RUN_TAILSCALE_STATUS )); then
+    remote_run_skip_host "$REMOTE_RUN_HOST" "$status"
+  elif (( status == 1 )); then
+    remote_run_record_skip "$REMOTE_RUN_HOST" "no executable $path" 87
+  else
+    remote_run_record_skip "$REMOTE_RUN_HOST" "its check of $path failed (exit $status)" 87
+  fi
+  return 1
+}
+
 # Chooses the build host for a run into REMOTE_RUN_HOST, for the command in the arguments. With remote_run.min_free_gib
 # at 0 the first host that answers the connectivity check is used, and nothing is measured. Otherwise every listed host
 # answers the probe. A run that needs no room (a command without cargo, whose tree an answering host has) goes to the
@@ -164,7 +211,7 @@ remote_run_command_needs_room() {
 # directories to make room; the other hosts only report their free space. The first host with the floor free takes the
 # run. When no host answers, or none has the room, the run stops with 86 when a host asked for a login and 87 otherwise.
 remote_run_select_host() {
-  local host status output command index primary best=-1 best_use=0 mode floor=$REMOTE_RUN_MIN_FREE_GIB
+  local host status output command index primary best=-1 best_use=0 floor=$REMOTE_RUN_MIN_FREE_GIB
   local -a answered=() last_uses=() order=()
   REMOTE_RUN_SKIPPED=()
   REMOTE_RUN_SKIP_STATUS=0
@@ -222,25 +269,61 @@ remote_run_select_host() {
   done
   for index in "${order[@]}"; do
     host=${answered[index]}
-    mode=read-only
-    if [[ $host == "$REMOTE_RUN_FIRST_HOST" ]]; then
-      mode=delete
-    fi
-    status=0
-    remote_run_make_room "$host" "$mode" "$floor" "$REMOTE_RUN_TREE_NAME" || status=$?
-    if (( status == 0 )); then
+    if remote_run_room_step "$host" "$floor"; then
       REMOTE_RUN_HOST=$host
       printf 'remote-run: using build host %s (free %s GiB, floor %s GiB)\n' \
         "$host" "$(( REMOTE_RUN_ROOM_FREE_KIB / 1048576 ))" "$floor" >&2
       return 0
     fi
-    if (( status == REMOTE_RUN_TAILSCALE_STATUS )); then
-      remote_run_skip_host "$host" "$status"
-    else
-      remote_run_record_skip "$host" "$(remote_run_room_reason "$mode" "$floor")" 87
-    fi
   done
   remote_run_report_skipped 'no listed build host can take this build'
+  exit "$REMOTE_RUN_SKIP_STATUS"
+}
+
+# Chooses the build host that a gate run pins, for run.sh --pick-host, into REMOTE_RUN_HOST: the first host of
+# remote_run.hosts, in the listed order, that answers the connectivity check, has the executable file $1 when one is
+# given, and has the floor after its cleaning. Each host gets the executable and room steps of a run, so the rules have
+# one owner. The executable step comes before the room step, so no host is cleaned for a run it cannot take. Unlike a
+# run, the pick does not prefer the host where a tree was used last: the listed order is the rule. The candidates follow
+# ENABLE_BUILD_HOST_FAILOVER, as a run's do. A host named by REMOTE_RUN_BUILD_HOST wins without a check. With
+# remote_run.min_free_gib at 0 the first answering host that has the file is taken, as a run takes it. When no host
+# qualifies, the stop names each skipped host with its reason.
+remote_run_pick_host() {
+  local host status floor=$REMOTE_RUN_MIN_FREE_GIB executable=${1-} answered_any=0
+  if [[ -n "${REMOTE_RUN_BUILD_HOST:-}" ]]; then
+    REMOTE_RUN_HOST=$REMOTE_RUN_BUILD_HOST
+    return 0
+  fi
+  REMOTE_RUN_SKIPPED=()
+  REMOTE_RUN_SKIP_STATUS=0
+  remote_run_candidate_hosts
+  for host in "${REMOTE_RUN_CANDIDATES[@]}"; do
+    REMOTE_RUN_HOST=$host
+    status=0
+    remote_run_check_host || status=$?
+    if (( status != 0 )); then
+      remote_run_skip_host "$host" "$status"
+      continue
+    fi
+    answered_any=1
+    if [[ -n "$executable" ]] && ! remote_run_executable_step "$executable"; then
+      continue
+    fi
+    if (( floor == 0 )); then
+      printf 'remote-run: using build host %s\n' "$host" >&2
+      return 0
+    fi
+    if remote_run_room_step "$host" "$floor"; then
+      printf 'remote-run: using build host %s (free %s GiB, floor %s GiB)\n' \
+        "$host" "$(( REMOTE_RUN_ROOM_FREE_KIB / 1048576 ))" "$floor" >&2
+      return 0
+    fi
+  done
+  if (( answered_any )); then
+    remote_run_report_skipped 'no listed build host can take this build'
+  else
+    remote_run_report_skipped 'no listed build host answered'
+  fi
   exit "$REMOTE_RUN_SKIP_STATUS"
 }
 

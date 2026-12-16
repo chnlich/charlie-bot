@@ -141,6 +141,10 @@ paths = ["dev/remote-run/**", "dev/local-work-guard/**"]
 rust = "binary_id(charliebot-script-tests::remote_run)"
 
 [[entry]]
+paths = ["dev/opening-coldread/**"]
+rust = "binary_id(charliebot-script-tests::opening_coldread)"
+
+[[entry]]
 paths = ["dev/week-review/**"]
 rust = "binary_id(charliebot-script-tests::week_review)"
 

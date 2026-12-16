@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { gateError } from './devtools-netlog-correlation.mjs';
 import {
   armPreloadLeg, legOf, measurePreloadLegs, reconcileDocument, repRecordOf, withholdRow,
 } from './preload-pair.mjs';
@@ -88,7 +89,7 @@ test('a leg with an unreconciled rep gives no value, and names the rep and its r
     repRecordOf({ leg: 'on', rep: 0, detail: detailOf(), visit: VISIT, listing: EMPTY_LISTING }),
     repRecordOf({ leg: 'on', rep: 1, detail: unreconciled, visit: VISIT, listing: EMPTY_LISTING }),
   ];
-  const leg = legOf('on', records);
+  const leg = legOf('on', records, []);
   assert.equal(leg.value, null);
   assert.equal(leg.withheld.length, 1);
   assert.match(leg.withheld[0], /rep 1 is unreconciled \(status 304 with 418028 document bytes\)/);
@@ -98,14 +99,14 @@ test('a leg with an unreconciled rep gives no value, and names the rep and its r
 test('an unreconciled rep in one leg withholds the other leg\'s value too, so the row gives none', () => {
   const on = legOf('on', [repRecordOf({
     leg: 'on', rep: 0, detail: detailOf(), visit: VISIT, listing: EMPTY_LISTING,
-  })]);
+  })], []);
   const off = legOf('off', [repRecordOf({
     leg: 'off',
     rep: 0,
     detail: detailOf({ preloadLegs: 0, status: 304, bytes: 418028 }),
     visit: VISIT,
     listing: EMPTY_LISTING,
-  })]);
+  })], []);
   assert.notEqual(on.value, null, 'the on leg alone has a value');
   const row = withholdRow({ on, off });
   assert.equal(row.on.value, null);
@@ -132,6 +133,7 @@ test('measurePreloadLegs withholds the on leg\'s value when the off leg has an u
       return `${legLabel}.netlog`;
     },
     session: async (file, drive) => drive(async () => ({}), page),
+    check: () => {},
     readLeg: (legLabel) => [legLabel.endsWith('-off')
       ? detailOf({ preloadLegs: 0, status: 304, bytes: 418028 })
       : detailOf()],
@@ -160,6 +162,7 @@ test('the off leg\'s runs carry the service-worker count flag, and the on leg\'s
       return `${legLabel}.netlog`;
     },
     session: async (file, drive) => drive(async () => ({}), page),
+    check: () => {},
     readLeg: (legLabel, runs) => {
       runsByLeg[legLabel.endsWith('-off') ? 'off' : 'on'] = runs;
       return [legLabel.endsWith('-off')
@@ -169,6 +172,47 @@ test('the off leg\'s runs carry the service-worker count flag, and the on leg\'s
   });
   assert.deepEqual(runsByLeg.off.map((run) => run.countServiceWorkerNavigations), [true]);
   assert.deepEqual(runsByLeg.on.map((run) => run.countServiceWorkerNavigations), [false]);
+});
+
+test('a preload leg discards a rep that its clock check refuses, and measures that rep again', async () => {
+  let leg = 'on';
+  const measured = [];
+  // The page carries no shell, so its shell wait is null.
+  const page = {
+    evaluate: async (script) => (script.includes('getState') ? leg === 'on' : !script.includes('outerHTML')),
+  };
+  const row = await measurePreloadLegs({
+    label: 'row',
+    page: 'chat',
+    samples: { repeat: 2 },
+    url: 'http://127.0.0.1/',
+    expected: ['/'],
+    fileOf: (legLabel, rep, attempt) => {
+      leg = legLabel.endsWith('-off') ? 'off' : 'on';
+      measured.push(`${legLabel}-${rep}-${attempt}`);
+      return `${legLabel}-${rep}-${attempt}.netlog`;
+    },
+    session: async (file, drive) => drive(async () => ({}), page),
+    check: (legLabel, run) => {
+      if (run.file === 'row-preload-on-0-0.netlog') {
+        throw gateError('the clock refused', {
+          kind: 'clock', href: 'h', toleranceMs: 2, refusals: [{ navigation: 1, offset_ms: 2.5 }],
+        });
+      }
+    },
+    readLeg: (legLabel, runs) => runs.map(() => (legLabel.endsWith('-off')
+      ? detailOf({ preloadLegs: 0 })
+      : detailOf())),
+  });
+  assert.deepEqual(measured, [
+    'row-preload-on-0-0', 'row-preload-on-0-1', 'row-preload-on-1-0',
+    'row-preload-off-0-0', 'row-preload-off-1-0',
+  ]);
+  assert.equal(row.on.reps.length, 2, 'the on leg keeps its full sample count');
+  assert.deepEqual(row.on.discarded.map((entry) => entry.netlog), ['row-preload-on-0-0.netlog']);
+  assert.deepEqual(row.on.discarded[0].refusals, [{ navigation: 1, offset_ms: 2.5 }]);
+  assert.equal(row.off.reps.length, 2);
+  assert.deepEqual(row.off.discarded, []);
 });
 
 test('a rep record marks a navigation that the service worker served without a document request', () => {
@@ -190,7 +234,7 @@ test('a leg whose rep had no shell in Cache Storage at navigation start gives no
     visit: { ...VISIT, shellStored: false },
     listing: EMPTY_LISTING,
   })];
-  const leg = legOf('off', records);
+  const leg = legOf('off', records, []);
   assert.equal(leg.value, null);
   assert.match(leg.withheld[0], /rep 0 had no service-worker shell in Cache Storage at navigation start/);
 });
@@ -203,7 +247,7 @@ test('a leg whose every rep reconciles and holds its shell gives the medians of 
     visit: VISIT,
     listing: EMPTY_LISTING,
   }));
-  assert.deepEqual(legOf('off', records).value, { interval_ms: 310, bytes: 1001 });
+  assert.deepEqual(legOf('off', records, []).value, { interval_ms: 310, bytes: 1001 });
 });
 
 test('prime_to_repeat_ms starts at the prime navigation\'s settle, so it covers the shell wait', async () => {
@@ -229,6 +273,7 @@ test('prime_to_repeat_ms starts at the prime navigation\'s settle, so it covers 
       return `${legLabel}.netlog`;
     },
     session: async (file, drive) => drive(async () => ({}), page),
+    check: () => {},
     readLeg: (legLabel) => [legLabel.endsWith('-off')
       ? detailOf({ preloadLegs: 0 })
       : detailOf()],

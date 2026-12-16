@@ -17,6 +17,7 @@
 // gives no value. A leg whose rep has no shell in Cache Storage at navigation start also withholds the row, because a
 // repeat visit's reading means a visit that answers from that shell.
 import { listProfileCache, shellEntriesOf } from './cache-listing.mjs';
+import { discardFieldsOf, measureRepetitions } from './repetition-retry.mjs';
 import { waitForStoredShell } from './shell-wait.mjs';
 import { median } from './statistics.mjs';
 
@@ -104,8 +105,9 @@ export function repRecordOf({ leg, rep, detail, visit, listing }) {
   };
 }
 
-// One leg's result: its reps, and the leg's value when no rep is withheld. A withheld leg names each rep's reason.
-export function legOf(leg, records) {
+// One leg's result: its reps, the reps the clock check discarded, and the leg's value when no rep is withheld. A
+// withheld leg names each rep's reason.
+export function legOf(leg, records, discarded) {
   const withheld = [];
   for (const record of records) {
     if (!record.reconciled) {
@@ -117,7 +119,7 @@ export function legOf(leg, records) {
   const value = withheld.length === 0
     ? { interval_ms: median(records.map((record) => record.interval_ms)), bytes: median(records.map((r) => r.bytes)) }
     : null;
-  return { leg, reps: records, value, withheld };
+  return { leg, reps: records, value, withheld, discarded };
 }
 
 // The row's legs with the row's value withheld when any leg gives none: a row value is the pair's, so a withheld rep in
@@ -135,45 +137,54 @@ export function withholdRow(legs) {
 }
 
 // Measures both legs of one repeat row. `session(file, drive, afterShutdown)` runs one Chrome session and resolves to
-// drive's result; drive receives navigate and the tab's page. `fileOf(legLabel, rep)` names each rep's NetLog file, and
-// `readLeg(legLabel, runs)` reads the runs' samples and returns one detail per run, in order: { netlog, sample,
-// document, preloadLegs }. Returns { on, off }, each a legOf result after withholdRow. A refusal throws.
-export async function measurePreloadLegs({ label, page: pageName, samples, url, expected, fileOf, session, readLeg }) {
+// drive's result; drive receives navigate and the tab's page. `fileOf(legLabel, rep, attempt)` names each attempt's
+// NetLog file. `check(legLabel, run)` runs the clock check of one attempt's run, and a clock refusal discards that rep
+// and measures it again (repetition-retry.mjs), up to samples.repeat discards per leg. `readLeg(legLabel, runs)` reads
+// the accepted runs' samples and returns one detail per run, in order: { netlog, sample, document, preloadLegs }.
+// Returns { on, off }, each a legOf result after withholdRow. A refusal that ends the leg throws.
+export async function measurePreloadLegs({
+  label, page: pageName, samples, url, expected, fileOf, session, check, readLeg,
+}) {
   const legs = {};
   for (const leg of PRELOAD_LEGS) {
     const legLabel = `${label}-preload-${leg}`;
-    const visits = [];
-    for (let rep = 0; rep < samples.repeat; rep += 1) {
-      const file = fileOf(legLabel, rep);
-      let listing = null;
-      const drive = async (navigate, tab) => {
-        const unmeasured = await navigate(url, expected);
-        const primedAt = Date.now();
-        const shellWaitMs = await waitForStoredShell(tab, `${legLabel} rep ${rep}`);
-        const shellStored = await shellStoredIn(tab);
-        const preloadEnabled = await armPreloadLeg(tab, leg);
-        const repeatStartedAt = Date.now();
-        const measured = await navigate(url, expected);
-        return {
-          traces: [unmeasured, measured],
-          shellStored,
-          shellWaitMs,
-          preloadEnabled,
-          primeToRepeatMs: repeatStartedAt - primedAt,
+    const { repetitions: visits, discarded } = await measureRepetitions({
+      count: samples.repeat,
+      bound: samples.repeat,
+      check: (run) => check(legLabel, run),
+      measure: async (rep, attempt) => {
+        const file = fileOf(legLabel, rep, attempt);
+        let listing = null;
+        const drive = async (navigate, tab) => {
+          const unmeasured = await navigate(url, expected);
+          const primedAt = Date.now();
+          const shellWaitMs = await waitForStoredShell(tab, `${legLabel} rep ${rep}`);
+          const shellStored = await shellStoredIn(tab);
+          const preloadEnabled = await armPreloadLeg(tab, leg);
+          const repeatStartedAt = Date.now();
+          const measured = await navigate(url, expected);
+          return {
+            traces: [unmeasured, measured],
+            shellStored,
+            shellWaitMs,
+            preloadEnabled,
+            primeToRepeatMs: repeatStartedAt - primedAt,
+          };
         };
-      };
-      const visit = await session(file, drive, (profileDir) => {
-        listing = listProfileCache(profileDir);
-      });
-      visits.push({ file, visit, listing });
-    }
-    const details = readLeg(legLabel, visits.map(({ file, visit }) => ({
-      kind: 'repeat', file, traces: visit.traces, loads: [1], countServiceWorkerNavigations: leg === 'off',
-    })));
+        const visit = await session(file, drive, (profileDir) => {
+          listing = listProfileCache(profileDir);
+        });
+        return {
+          kind: 'repeat', file, traces: visit.traces, loads: [1], countServiceWorkerNavigations: leg === 'off',
+          visit, listing,
+        };
+      },
+    });
+    const details = readLeg(legLabel, visits);
     const records = visits.map(({ visit, listing }, rep) => repRecordOf({
       leg, rep, detail: details[rep], visit, listing,
     }));
-    legs[leg] = legOf(leg, records);
+    legs[leg] = legOf(leg, records, discarded);
   }
   return { page: pageName, ...withholdRow(legs) };
 }
@@ -202,10 +213,12 @@ export function preloadLinesOf(label, pair) {
       lines.push(`PRELOAD_CACHE ${label} ${pair.page} leg=${leg} rep=${record.rep} entries=${rootCounts} `
         + `index_files=${record.cache.indexFiles} shell_keys=${shellKeys || 'none'}`);
     }
+    const discards = discardFieldsOf('discarded', result.discarded);
     if (result.value === null) {
-      lines.push(`PRELOAD_LEG ${label} ${pair.page} leg=${leg} value=withheld reasons=${result.withheld.join(' | ')}`);
+      lines.push(`PRELOAD_LEG ${label} ${pair.page} leg=${leg} ${discards} value=withheld `
+        + `reasons=${result.withheld.join(' | ')}`);
     } else {
-      lines.push(`PRELOAD_LEG ${label} ${pair.page} leg=${leg} reps=${result.reps.length} `
+      lines.push(`PRELOAD_LEG ${label} ${pair.page} leg=${leg} ${discards} reps=${result.reps.length} `
         + `median_interval_ms=${result.value.interval_ms} median_bytes=${result.value.bytes}`);
     }
   }

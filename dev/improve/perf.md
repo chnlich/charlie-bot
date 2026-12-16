@@ -120,6 +120,30 @@ message that names the shell. Only after that does the sample measure a repeat v
 This start condition is a definition change: a repeat row measured before it started its measured load as soon as the
 first load's files arrived, so no repeat row measured before it is compared with one measured after it.
 
+Clock refusals: the clock check of each sample runs right after that sample's session, outside every measured time. A
+sample that the clock gate (M3) refuses is discarded and measured again from its start state, so each row keeps its full
+sample count. The discarded unit is the smallest one whose repetition keeps the row's meaning:
+
+- cold: the cold session, one load in a new browser context;
+- repeat visit: both loads of the repetition, its unmeasured load and its measured load, in a new context, with the
+  shell wait;
+- warm: the whole warm session of 15 loads, in a new browser context. The warm row shares one browser for all its loads,
+  and its measured loads 5 to 14 are read by their position in that session's NetLog. A single warm load is not the
+  unit: measured again inside the same browser, the retry would leave loads 5 to 14 still holding the refused load,
+  and measured in a new browser it would have no warm-up before it.
+
+Each row discards at most as many repetitions as it has samples: 10 for cold, 10 for repeat visit, and 10 discarded warm
+sessions for the warm row, which has 10 measured loads. Each preload-pair repeat leg has its own bound of 10 discards. A
+refusal past the bound stops the side with the clock gate's message, as before. A count refusal, a match refusal and
+every other error are not measured again: they stop the side as before.
+
+The side output reports each row's discards: `cold_discarded`, `warm_discarded` and `repeat_discarded` on the
+PAGELOAD line, and `discarded` on each PRELOAD_LEG line. Each count is 0 when nothing was discarded. When a count is not
+zero, the line also has `<name>_offsets_ms`, where `<name>` is the count's field name, giving each discarded
+repetition's refused offsets: repetitions are separated by `;`, and the navigations of one repetition by `,`. The JSON
+series carry each row's discards as `discarded`. A discarded attempt keeps its NetLog file, named with its attempt
+number (`-retry<n>`), and its gate dump.
+
 M1 (idle voice prefetch): The idle voice prefetch is the page's requests for its voice module's static files after the
 load event. It does not count toward the page-load interval that M3 defines. Each round row reports the idle voice
 prefetch's bytes and time separately, as background cost. Any request that the user does not wait for stays out of the
@@ -204,7 +228,8 @@ The clock gate, the check of each navigation's clock offset, passes a navigation
 when its own offset is within 2 ms in absolute value. A navigation with fewer than three median pairs passes only when
 all of these hold: the pooled pair count is at least three; the pooled offset is within 2 ms in absolute value; and each
 of its own median pairs has a raw start delta within 3 ms (the pairing tolerance) of the pooled offset. Any failed
-condition stops the load by name, with the numbers that failed.
+condition refuses the navigation's repetition, with the numbers that failed. The side discards that repetition and
+measures it again within the bounds in the Measures section; a refusal past those bounds stops the side by name.
 
 A candidate's corrected difference is its NetLog begin minus its DevTools start, minus the navigation's clock offset, in
 ms. A candidate is close when the absolute value of its corrected difference is below the pairing tolerance. A DevTools
@@ -223,8 +248,9 @@ close. Unequal counts, or a pair that is not close, refuse the load at the match
 counts and each corrected difference.
 
 The status request's end and bytes count as any counted request's do. The side output location holds a dump for each
-clock gate or match gate refusal and a matching-delta file for each run. Each dump records the tolerance its gate
-applies as `tolerance_ms`: 3 ms for the match gate and 2 ms for the clock gate.
+clock gate or match gate refusal, including each discarded repetition's refusal, and a matching-delta file for each
+run. Each dump records the tolerance its gate applies as
+`tolerance_ms`: 3 ms for the match gate and 2 ms for the clock gate.
 
 Startup latency is the interval from the server's first log timestamp to its first successful HTTP request. Repeat five
 runs and summarize them with their median.

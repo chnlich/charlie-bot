@@ -20,7 +20,7 @@ import {
 } from './devtools-netlog-correlation.mjs';
 import { writeMatchingDeltas } from './gate-evidence.mjs';
 import { hostStateOf } from './host-state.mjs';
-import { readPageSamples } from './pageloads.mjs';
+import { readPageSamples, verifyClockOffsets } from './pageloads.mjs';
 
 const ORIGIN = 'https://localhost:8443';
 const FIXTURE = fileURLToPath(new URL('./fixtures/netlog/cold-load.netlog.json.gz', import.meta.url));
@@ -748,9 +748,10 @@ function readColdSession(dir, netlog, traces, counting, host) {
   const file = path.join(dir, `netlog-${EVIDENCE_LABEL}-${EVIDENCE_PAGE}-cold-0.json`);
   fs.writeFileSync(file, JSON.stringify(netlog));
   const deltaRows = [];
+  const run = { kind: 'cold', file, traces: traces.map((trace) => ({ ...trace, host })), loads: [0] };
+  verifyClockOffsets([run], { page: EVIDENCE_PAGE, label: EVIDENCE_LABEL, outDir: dir, counting, deltaRows });
   const byKind = readPageSamples({
-    page: EVIDENCE_PAGE, label: EVIDENCE_LABEL, outDir: dir, counting,
-    runs: [{ kind: 'cold', file, traces: traces.map((trace) => ({ ...trace, host })), loads: [0] }], deltaRows,
+    page: EVIDENCE_PAGE, label: EVIDENCE_LABEL, outDir: dir, counting, runs: [run], deltaRows,
   });
   return { samples: byKind.cold, deltaRows };
 }
@@ -1599,19 +1600,18 @@ test('a navigation with fewer than three pairs stops the load by name and writes
 const CLOCK_FIXTURES = fileURLToPath(new URL('./fixtures/clock/', import.meta.url));
 const clockFixtureOf = (name) => JSON.parse(fs.readFileSync(path.join(CLOCK_FIXTURES, name), 'utf8'));
 
-// The clock check of a fixture's navigations through readPageSamples, as the driver runs it on a cold run that reads no
-// load. It adds the load rows the check wrote to `deltaRows`, and it throws the check's refusal.
+// The clock check of a fixture's navigations through verifyClockOffsets, as the driver runs it on each run.
+// It adds the load rows the check wrote to `deltaRows`, and it throws the check's refusal.
 function clockRowsOf(fixture, dir, deltaRows = []) {
   const file = path.join(dir, `netlog-${EVIDENCE_LABEL}-${EVIDENCE_PAGE}-cold-0.json`);
   fs.writeFileSync(file, JSON.stringify(fixture.netlog));
-  readPageSamples({
+  verifyClockOffsets([{
+    kind: 'cold', file, traces: fixture.navigations.map((trace) => ({ ...trace, host: FIXTURE_HOST })),
+  }], {
     page: EVIDENCE_PAGE,
     label: EVIDENCE_LABEL,
     outDir: dir,
     counting: { origin: fixture.origin, documentPath: fixture.documentPath, counted: [], background: [] },
-    runs: [{
-      kind: 'cold', file, traces: fixture.navigations.map((trace) => ({ ...trace, host: FIXTURE_HOST })), loads: [],
-    }],
     deltaRows,
   });
   return deltaRows;
@@ -1858,10 +1858,11 @@ function readWarmLoads({ origin, documentPath, netlog, navigations }, loads, cou
     const file = path.join(dir, `netlog-${EVIDENCE_LABEL}-${EVIDENCE_PAGE}-warm-0.json`);
     fs.writeFileSync(file, JSON.stringify(netlog));
     const traces = navigations.map((navigation) => ({ ...navigation, host: FIXTURE_HOST }));
+    const run = { kind: 'warm', file, traces, loads };
+    const counting = { origin, documentPath, counted, background: [] };
+    verifyClockOffsets([run], { page: EVIDENCE_PAGE, label: EVIDENCE_LABEL, outDir: dir, counting, deltaRows });
     return readPageSamples({
-      page: EVIDENCE_PAGE, label: EVIDENCE_LABEL, outDir: dir,
-      counting: { origin, documentPath, counted, background: [] },
-      runs: [{ kind: 'warm', file, traces, loads }], deltaRows,
+      page: EVIDENCE_PAGE, label: EVIDENCE_LABEL, outDir: dir, counting, runs: [run], deltaRows,
     }).warm;
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

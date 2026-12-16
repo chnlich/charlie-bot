@@ -46,7 +46,8 @@ export const isStatusHref = (href) => new URL(href).pathname === STATUS_PATH;
 // A refusal by a gate: the navigation count, the clock check or the request start matching. The error keeps the
 // message the caller reports and names the gate, so the driver writes its dump for that refusal only. `gate` is
 // { kind: 'count', href }, or { kind: 'clock' | 'match', href, toleranceMs }, where toleranceMs is the tolerance the
-// gate applies. A clock refusal adds the navigation whose offset failed. The count gate applies no tolerance.
+// gate applies. A clock refusal of the reader adds the navigation whose offset failed; a clock refusal of the run's
+// clock check adds `refusals`: each refused navigation as { navigation, offset_ms }. The count gate has no tolerance.
 export function gateError(message, gate) {
   return Object.assign(new Error(message), { gate });
 }

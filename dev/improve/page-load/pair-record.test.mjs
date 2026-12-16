@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 
 import { clockOffsetsOf, DEVTOOLS_CLOCK_TOLERANCE_MS, excludedRequestsOf } from './devtools-netlog-correlation.mjs';
 import { writeMatchingDeltas } from './gate-evidence.mjs';
-import { readPageSamples } from './pageloads.mjs';
+import { verifyClockOffsets } from './pageloads.mjs';
 import { navigationRecordOf } from './pair-record.mjs';
 import { median } from './statistics.mjs';
 
@@ -220,12 +220,11 @@ test('a run writes one navigation record for each navigation of the run, in its 
     fs.writeFileSync(file, JSON.stringify(fixture.netlog));
     const host = { loadavg_1m: 0.5, other_trial_serve_running: false };
     const deltaRows = [];
-    readPageSamples({
+    verifyClockOffsets([{ kind: 'repeat', file, traces: fixture.navigations.map((trace) => ({ ...trace, host })) }], {
       page: 'chat',
       label: 'pair',
       outDir: dir,
       counting: { origin: fixture.origin, documentPath: fixture.documentPath, counted: [], background: [] },
-      runs: [{ kind: 'repeat', file, traces: fixture.navigations.map((trace) => ({ ...trace, host })), loads: [] }],
       deltaRows,
     });
     writeMatchingDeltas(dir, 'pair', deltaRows);

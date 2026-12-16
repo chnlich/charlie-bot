@@ -34,7 +34,10 @@
 // <out dir> holds the requests-<label>-<page>.json files that capture-requests.mjs wrote on this side. The driver
 // writes netlog-<label>-<page>-<kind>-<n>.json for each session, chrome-<label>.log, pageloads-<label>.json and
 // matching-deltas-<label>.json, and prints one PAGELOAD line per page and one CLOCK line per netlog. A navigation
-// count, clock or request-start refusal first writes a gate-dump file there, named by gate-evidence.mjs. The
+// count, clock or request-start refusal first writes a gate-dump file there, named by gate-evidence.mjs. A clock
+// refusal discards its repetition and measures it again from its start state, up to as many discards per row as the
+// row has samples (repetition-retry.mjs). A discarded attempt's netlog and dump stay in the out dir, named with its
+// attempt number. Each row's discards and their offsets are in its PAGELOAD or PRELOAD_LEG fields and in the JSON. The
 // matching-deltas file holds each navigation's clock (its median offset, its pair count, the offset it used and the
 // pooled pair count), its DevTools requests and DevTools-NetLog pairs (pair-record.mjs), each counted request's match,
 // and one row for each DevTools request of another loader. The offset used is the navigation's own median, or the
@@ -50,14 +53,16 @@ import { chromeBinary } from '../../poor-network/chrome.mjs';
 import { recordSession, startLink } from './browser-load.mjs';
 import { assertChatBlocksShown, withCodeBlockTransient } from './code-block-transient.mjs';
 import {
-  clockOffsetsOf, DEVTOOLS_CLOCK_TOLERANCE_MS, MIN_CLOCK_PAIRS, PAIRING_TOLERANCE_MS,
+  clockOffsetsOf, DEVTOOLS_CLOCK_TOLERANCE_MS, gateError, MIN_CLOCK_PAIRS, PAIRING_TOLERANCE_MS,
 } from './devtools-netlog-correlation.mjs';
 import { clockRowOf, writeGateDump, writeMatchingDeltas } from './gate-evidence.mjs';
 import { excludedLoaderRowsOf } from './pair-record.mjs';
 import { readHostState } from './host-state.mjs';
 import { readLoadFromNetlog, requestsOf } from './netlog-page-load-interval.mjs';
+import { measureKinds, netlogPath } from './page-rows.mjs';
 import { measurePreloadLegs, preloadLinesOf } from './preload-pair.mjs';
-import { repeatVisit, withShellWait } from './shell-wait.mjs';
+import { discardFieldsOf } from './repetition-retry.mjs';
+import { withShellWait } from './shell-wait.mjs';
 import { median, sortedCopy } from './statistics.mjs';
 
 const PAGES = ['chat', 'events', 'home'];
@@ -139,12 +144,14 @@ export function summarize(values) {
   };
 }
 
-function seriesSummary(reps) {
+// A row's summary: its accepted reps, and the repetitions the clock check discarded (repetition-retry.mjs).
+function seriesSummary(reps, discarded) {
   return {
     interval_ms: summarize(reps.map((rep) => rep.interval_ms)),
     document_ms: summarize(reps.map((rep) => rep.document_ms)),
     bytes: summarize(reps.map((rep) => rep.bytes)),
     reps,
+    discarded,
   };
 }
 
@@ -193,27 +200,24 @@ export function pageLoadLine(label, page, fetches, measured) {
   if (measured.cold !== undefined) {
     const { cold } = measured;
     fields.push(`cold_median_ms=${cold.interval_ms.median} cold_iqr_ms=${cold.interval_ms.iqr} `
-      + `cold_doc_median_ms=${cold.document_ms.median} cold_bytes=${cold.bytes.median}`);
+      + `cold_doc_median_ms=${cold.document_ms.median} cold_bytes=${cold.bytes.median} `
+      + discardFieldsOf('cold_discarded', cold.discarded));
   }
   if (measured.warm !== undefined) {
     const { warm } = measured;
     fields.push(`warm_median_ms=${warm.interval_ms.median} warm_iqr_ms=${warm.interval_ms.iqr} `
-      + `warm_bytes=${warm.bytes.median}`);
+      + `warm_bytes=${warm.bytes.median} ${discardFieldsOf('warm_discarded', warm.discarded)}`);
   }
   if (measured.repeat !== undefined) {
     const { repeat } = measured;
     fields.push(`repeat_median_ms=${repeat.interval_ms.median} repeat_iqr_ms=${repeat.interval_ms.iqr} `
-      + `repeat_bytes=${repeat.bytes.median}`);
+      + `repeat_bytes=${repeat.bytes.median} ${discardFieldsOf('repeat_discarded', repeat.discarded)}`);
   }
   if (measured.voice_prefetch !== undefined) {
     const { voice_prefetch: voice } = measured;
     fields.push(`voice_bytes=${voice.bytes.median} voice_ms=${voice.ms.median}`);
   }
   return fields.join(' ');
-}
-
-function netlogPath(outDir, label, page, kind, index) {
-  return path.join(outDir, `netlog-${label}-${page}-${kind}-${index}.json`);
 }
 
 // The page-load sample and the matching of each counted request, read from one netlog file. A clock or request-start
@@ -296,10 +300,17 @@ function clockRefusalOf(clock, where, base) {
 // A run whose netlog and DevTools navigation counts differ writes its count dump. Each navigation adds its load row and
 // its excluded-loader rows to `deltaRows` before the check decides, so a refused run keeps the clocks it measured. A
 // run that cannot be read is named in the stop message and writes no dump: it is not a gate refusal.
-function verifyClockOffsets(runs, { label, page, outDir, counting, deltaRows }) {
+// The error the check throws says what stops the run. A count refusal, or an unreadable run, is a gate error of kind
+// count or a plain error, and the row stops. Only clock refusals make a gate error of kind clock, whose `refusals` list
+// each refused navigation with its offset. The repetition loop discards and measures again only those
+// (repetition-retry.mjs).
+export function verifyClockOffsets(runs, { label, page, outDir, counting, deltaRows }) {
   const documentHref = new URL(counting.documentPath, counting.origin).href;
   const observed = [];
   const failures = [];
+  const refusals = [];
+  let countGate = null;
+  let unreadable = false;
   for (const { kind, file, traces, countServiceWorkerNavigations } of runs) {
     const base = path.basename(file);
     let netlog;
@@ -332,6 +343,9 @@ function verifyClockOffsets(runs, { label, page, outDir, counting, deltaRows }) 
           gate: error.gate,
           message: error.message,
         });
+        countGate = error.gate;
+      } else {
+        unreadable = true;
       }
       failures.push(`${kind} ${base}: ${error.message}`);
       continue;
@@ -349,6 +363,7 @@ function verifyClockOffsets(runs, { label, page, outDir, counting, deltaRows }) 
       const failure = clockRefusalOf(clock, where, base);
       if (failure !== null) {
         failures.push(failure);
+        refusals.push({ navigation: clock.navigation, offset_ms: round3(clock.offsetMs) });
         writeGateDump({
           outDir,
           label,
@@ -370,20 +385,23 @@ function verifyClockOffsets(runs, { label, page, outDir, counting, deltaRows }) 
     }
   }
   if (failures.length > 0) {
-    throw new Error(`the NetLog and DevTools clock check failed at tolerance ${DEVTOOLS_CLOCK_TOLERANCE_MS} ms: `
-      + `${failures.join('; ')}. Observed clocks: ${observed.join('; ') || 'none'}`);
+    const message = `the NetLog and DevTools clock check failed at tolerance ${DEVTOOLS_CLOCK_TOLERANCE_MS} ms: `
+      + `${failures.join('; ')}. Observed clocks: ${observed.join('; ') || 'none'}`;
+    if (countGate !== null) throw gateError(message, countGate);
+    if (unreadable) throw new Error(message);
+    throw gateError(message, {
+      kind: 'clock', href: documentHref, toleranceMs: DEVTOOLS_CLOCK_TOLERANCE_MS, refusals,
+    });
   }
 }
 
-// Reads one page's samples from its recorded runs, each { kind, file, traces, loads, countServiceWorkerNavigations }.
-// The last is the preload-off leg's flag; a run without it refuses a count difference as before. A cold run and a
-// repeat run read their one load, and a warm run reads its measured loads. The clock check of every run comes first,
-// and it adds each navigation's clock row and excluded-loader rows to `deltaRows`. Each read counted request adds its
-// matching delta and its load's host state to `deltaRows`. The samples return by class. `onSample`, when given,
-// receives each read load's { file, sample, document, preloadLegs } in run order, for the preload legs' per-rep
-// records.
+// Reads one page's samples from its recorded runs, each { kind, file, traces, loads, countServiceWorkerNavigations },
+// which have passed the clock check. The last is the preload-off leg's flag; a run without it refuses a count
+// difference as before. A cold run and a repeat run read their one load, and a warm run reads its measured loads.
+// Each read counted request adds its matching delta and its load's host state to `deltaRows`. The samples return by
+// class. `onSample`, when given, receives each read load's { file, sample, document, preloadLegs } in run order, for
+// the preload legs' per-rep records.
 export function readPageSamples({ page, label, outDir, counting, runs, deltaRows, onSample = null }) {
-  verifyClockOffsets(runs, { label, page, outDir, counting, deltaRows });
   const evidence = { outDir, label, page };
   const byKind = { cold: [], warm: [], repeat: [] };
   for (const run of runs) {
@@ -438,30 +456,11 @@ async function measurePage({
     }, tab));
   };
 
-  const runs = [];
-  if (kinds.includes('cold')) {
-    for (let i = 0; i < samples.cold; i += 1) {
-      const file = netlogPath(outDir, label, page, 'cold', i);
-      const traces = await session(file, async (navigate) => [await navigate(url, expected)]);
-      runs.push({ kind: 'cold', file, traces, loads: [0] });
-    }
-  }
-
-  if (kinds.includes('warm')) {
-    const warmLoads = samples.warmUp + samples.warm;
-    const warmFile = netlogPath(outDir, label, page, 'warm', 0);
-    const warmTraces = await session(warmFile, async (navigate) => {
-      const traces = [];
-      for (let i = 0; i < warmLoads; i += 1) traces.push(await navigate(url, expected));
-      return traces;
-    });
-    const warm = [];
-    for (let load = samples.warmUp; load < warmLoads; load += 1) {
-      warm.push(load);
-    }
-    runs.push({ kind: 'warm', file: warmFile, traces: warmTraces, loads: warm });
-  }
-
+  // The clock check of one repetition's run runs right after its session, outside every measured time. Its clock and
+  // excluded-loader rows go to deltaRows whether the check passes or not.
+  const clockCheckOf = (checkLabel) => (run) => verifyClockOffsets([run], {
+    label: checkLabel, page, outDir, counting, deltaRows,
+  });
   if (preloadPair) {
     const pair = await measurePreloadLegs({
       label,
@@ -469,8 +468,9 @@ async function measurePage({
       samples,
       url,
       expected,
-      fileOf: (legLabel, rep) => netlogPath(outDir, legLabel, page, 'repeat', rep),
+      fileOf: (legLabel, rep, attempt) => netlogPath(outDir, legLabel, page, 'repeat', rep, attempt),
       session,
+      check: (legLabel, run) => clockCheckOf(legLabel)(run),
       readLeg: (legLabel, legRuns) => {
         const details = [];
         readPageSamples({
@@ -483,21 +483,15 @@ async function measurePage({
     return { fetch_list: expected, preload_pair: pair };
   }
 
-  if (kinds.includes('repeat')) {
-    for (let i = 0; i < samples.repeat; i += 1) {
-      const file = netlogPath(outDir, label, page, 'repeat', i);
-      const traces = await session(file, (navigate, tab) => repeatVisit({
-        navigate, tab, url, expected, where: `${label} ${page} repeat ${i}`,
-      }));
-      runs.push({ kind: 'repeat', file, traces, loads: [1] });
-    }
-  }
-
+  const rows = await measureKinds({
+    kinds, samples, label, page, outDir, url, expected, session, check: clockCheckOf(label),
+  });
+  const runs = KINDS.filter((kind) => rows[kind] !== undefined).flatMap((kind) => rows[kind].repetitions);
   const byKind = readPageSamples({ page, label, outDir, counting, runs, deltaRows });
   const result = { fetch_list: expected };
-  if (kinds.includes('cold')) result.cold = seriesSummary(byKind.cold);
-  if (kinds.includes('warm')) result.warm = seriesSummary(byKind.warm);
-  if (kinds.includes('repeat')) result.repeat = seriesSummary(byKind.repeat);
+  if (kinds.includes('cold')) result.cold = seriesSummary(byKind.cold, rows.cold.discarded);
+  if (kinds.includes('warm')) result.warm = seriesSummary(byKind.warm, rows.warm.discarded);
+  if (kinds.includes('repeat')) result.repeat = seriesSummary(byKind.repeat, rows.repeat.discarded);
   if (kinds.includes('cold')) {
     result.voice_prefetch = {
       bytes: summarize(byKind.cold.map((rep) => rep.voice_bytes)),

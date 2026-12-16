@@ -476,6 +476,9 @@ function renderPlanCompactCard(link, ordinal, prose, reg) {
   var atBottom = engine ? engine.pinnedIntent : (mc ? shouldAutoScroll(mc) : false);
   insertHtmlArtifactCard(prose, card, ordinal);
   link.el.dataset.embedded = '1';
+  // A row the engine is still building is not in the page, so its card moves nothing the reader sees, and the engine
+  // pins once the row is mounted. A pin here would reproject the list, build the same row again and never end.
+  if (!prose.isConnected) return;
   if (engine) restoreBottomPin(mc, atBottom, false);
   else if (atBottom && mc) mc.scrollTop = mc.scrollHeight;
 }

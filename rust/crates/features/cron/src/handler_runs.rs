@@ -2,7 +2,8 @@ use std::collections::HashSet;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 #[derive(Default)]
@@ -33,6 +34,26 @@ impl HandlerRuns {
       run.await;
     }));
     true
+  }
+
+  /// Runs `run` on a task of its own and waits for its output. The task is awaited at `stop`, as a scheduled fire is, so
+  /// a caller that stops waiting leaves the run going. The run does not mark its name running.
+  pub(super) async fn run_detached<T>(&self, run: impl Future<Output = Result<T>> + Send + 'static) -> Result<T>
+  where
+    T: Send + 'static,
+  {
+    let (output, received) = oneshot::channel();
+    let handle = tokio::spawn(async move {
+      let result = run.await;
+      if let Err(error) = &result {
+        tracing::error!(error = %format!("{error:#}"), "detached_run_failed");
+      }
+      if output.send(result).is_err() {
+        tracing::info!("detached_run_caller_left");
+      }
+    });
+    self.0.lock().expect("scheduled handler runs mutex is not poisoned").tasks.push(handle);
+    received.await.map_err(|_| anyhow!("the detached run ended without an output"))?
   }
 
   pub(super) async fn reap_finished(&self) -> Result<()> {

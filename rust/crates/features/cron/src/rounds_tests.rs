@@ -117,9 +117,12 @@ fn every_repo_shipped_task_spec_passes_the_validator() {
     }
     checked.push(relative);
   }
-  for shipped in
-    ["dev/improve/ux.md", "prompts/cron/proactive_agent/prompt.md", "skills/file-server/source_check_spec.md"]
-  {
+  for shipped in [
+    "dev/improve/ux.md",
+    "prompts/cron/proactive_agent/prompt.md",
+    "prompts/cron/tenx_project/prompt.md",
+    "skills/file-server/source_check_spec.md",
+  ] {
     assert!(checked.iter().any(|path| path == shipped), "{shipped} was not checked: {checked:?}");
   }
 }

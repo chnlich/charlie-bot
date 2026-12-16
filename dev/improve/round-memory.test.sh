@@ -6,8 +6,10 @@
 #
 #   dev/improve/round-memory.test.sh
 #
-# Every directory the test makes is under its own mktemp root. Each scope is a transient unit that stays loaded after
-# it ends, as the round's scope does, and the test resets the ones that fail.
+# Every directory the test makes is under its own mktemp root. A scope that an OOM kill ends stays loaded as failed,
+# and the test resets it. A scope that ends with no result, one whose form dies of SIGKILL, is unloaded soon after it
+# ends, and a scope with a live child stays active until it is stopped: round_memory_scope_result reads each state as
+# the round does.
 set -euo pipefail
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
@@ -111,11 +113,39 @@ status=0
 run_scope "$unit" 64M "$launch" 'echo small' 0 || status=$?
 [[ $status == 0 ]] || die "a small command in the scope exited $status"
 result=$(round_memory_scope_result "$unit.scope")
-[[ $result == success ]] || die "systemd's result for a clean scope is $result, not success"
+[[ $result != oom-kill ]] || die "systemd's result for a clean scope is oom-kill"
 grep -qx 'oom_kill=0' "$launch/scope-memory" || die "the facts do not hold oom_kill=0: $(<"$launch/scope-memory")"
 round_memory_report "$launch/scope-memory" "$launch/round-events.ndjson" "$unit.scope" 64M "$status" "$result" \
   2>"$TMP/quiet.err"
 [[ ! -s $TMP/quiet.err ]] || die "a scope without an OOM kill printed: $(<"$TMP/quiet.err")"
+
+case_name='a form killed by SIGKILL before its trap leaves no unit, and the record does not call that success'
+launch=$TMP/sigkill
+mkdir -- "$launch"
+unit=improve-memory-test-$$-sigkill
+status=0
+systemd-run --user --scope --quiet --unit="$unit" -p MemoryMax=64M -p MemorySwapMax=0 -- bash -c 'kill -9 $$' \
+  || status=$?
+[[ $status == 137 ]] || die "a form killed by SIGKILL exited $status, not 137"
+result=$(round_memory_scope_result "$unit.scope")
+[[ $result == unloaded ]] || die "systemd's end state for the ended scope is $result, not unloaded"
+round_memory_report "$launch/scope-memory" "$launch/round-events.ndjson" "$unit.scope" 64M "$status" "$result" \
+  2>"$TMP/sigkill.err"
+unknown="whether an OOM kill happened in $unit.scope is unknown: its OOM kill count is missing,"
+unknown+=" and its result is unloaded"
+grep -Fq "$unknown" "$TMP/sigkill.err" || die "the record does not say the kill is unknown: $(<"$TMP/sigkill.err")"
+
+case_name='a form killed by SIGKILL while a child outlives it reads as unfinished, not as success'
+launch=$TMP/live
+mkdir -- "$launch"
+unit=improve-memory-test-$$-live
+status=0
+systemd-run --user --scope --quiet --unit="$unit" -p MemoryMax=64M -p MemorySwapMax=0 -- \
+  bash -c 'sleep 30 >/dev/null 2>&1 & kill -9 $$' || status=$?
+[[ $status == 137 ]] || die "a form killed by SIGKILL exited $status, not 137"
+result=$(round_memory_scope_result "$unit.scope")
+systemctl --user stop "$unit.scope"
+[[ $result == unfinished ]] || die "systemd's end state for the scope with a live child is $result, not unfinished"
 
 case_name='an OOM kill with no Bash call that exited 137 says the command cannot be named'
 launch=$TMP/unnamed

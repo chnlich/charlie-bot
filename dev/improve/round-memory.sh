@@ -4,7 +4,8 @@
 #   round_memory_record <launch id> <facts file> <peaks file>
 #       in the scope, from the in-scope form's exit trap: writes the scope's OOM kill count and memory peak
 #   round_memory_scope_result <unit>
-#       after the scope ends, from the wrapper: prints the unit's systemd result, such as oom-kill or success
+#       after the scope ends, from the wrapper: prints the unit's systemd result, such as oom-kill or success, or the
+#       state `unloaded` or `unfinished` when the unit holds no end result
 #   round_memory_report <facts file> <event log> <unit> <cap> <scope status> <scope result>
 #       after the scope ends, from the wrapper: prints the round's OOM record when the scope shows an OOM kill
 #
@@ -47,14 +48,39 @@ round_memory_record() {
 }
 
 # round_memory_scope_result <unit>: print the unit's systemd result: oom-kill when an OOM kill stopped the scope,
-# success or another result otherwise. A unit that systemd cannot answer for prints `unreadable`; the message of
-# systemctl stays on stderr.
+# success or another result otherwise. systemd answers `show` with its default Result, success, for a unit that holds no
+# end result, so the state is read before the result. `unloaded` is printed when systemd no longer loads the unit, as it
+# does for a scope whose form dies of SIGKILL. `unfinished` is printed when the unit is still active after the settle
+# wait, as it is while a child of the form outlives the form. A unit that systemd cannot answer for prints
+# `unreadable`; the message of systemctl stays on stderr.
+#
+# The wrapper reads the unit right after its form exits. On systemd 255, a scope whose form was SIGKILLed was still
+# active at that read and was unloaded within 0.1 s, so the read polls every 0.1 s for up to 2 s.
 round_memory_scope_result() {
-  local result
-  if result=$(systemctl --user show -p Result --value -- "$1"); then
-    printf '%s\n' "$result"
+  local polls=0 max_polls=20 state load active
+  while :; do
+    if ! state=$(systemctl --user show -p LoadState -p ActiveState -p Result -- "$1"); then
+      printf 'unreadable\n'
+      return 0
+    fi
+    load=$(sed -n 's/^LoadState=//p' <<<"$state")
+    active=$(sed -n 's/^ActiveState=//p' <<<"$state")
+    case $active in
+      active | activating | deactivating | reloading)
+        if (( polls == max_polls )); then
+          printf 'unfinished\n'
+          return 0
+        fi
+        polls=$((polls + 1))
+        sleep 0.1
+        ;;
+      *) break ;;
+    esac
+  done
+  if [[ $load == not-found ]]; then
+    printf 'unloaded\n'
   else
-    printf 'unreadable\n'
+    sed -n 's/^Result=//p' <<<"$state"
   fi
 }
 

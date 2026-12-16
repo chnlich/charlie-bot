@@ -30,6 +30,7 @@ use charliebot_store::run_records::RunRecord;
 use crate::delivery_mode::{self, Delivery};
 use crate::git;
 use crate::land::{self, LandOptions, LandingRecord, TaskLanding};
+use crate::landing_caller::ReviewStart;
 use crate::review_text;
 use crate::work_branch;
 
@@ -55,13 +56,19 @@ pub async fn deliver(
     return land::land(registry, home, task_session_id, options).await;
   }
   options.validate()?;
-  crate::landing_caller::refuse_caller(home, options.caller_run_token.as_deref(), Some(task_session_id))?;
+  let review_start =
+    crate::landing_caller::refuse_caller(home, options.caller_run_token.as_deref(), Some(task_session_id))?;
   let ctx = TaskLanding::load(home, task_session_id).await?;
-  publish(&ctx, home).await
+  publish(&ctx, home, review_start.as_ref()).await
 }
 
-/// Push the task branch of a loaded venue and record the approval.
-pub(crate) async fn publish(ctx: &TaskLanding, home: &Path) -> anyhow::Result<LandingRecord> {
+/// Push the task branch of a loaded venue and record the approval. `review_start` is the start the caller's first
+/// review recorded: the push is refused when the worktree head moved past it.
+pub(crate) async fn publish(
+  ctx: &TaskLanding,
+  home: &Path,
+  review_start: Option<&ReviewStart>,
+) -> anyhow::Result<LandingRecord> {
   if !ctx.worktree.is_dir() {
     anyhow::bail!("worktree {} of task {} does not exist", ctx.worktree.display(), ctx.session_id);
   }
@@ -77,12 +84,16 @@ pub(crate) async fn publish(ctx: &TaskLanding, home: &Path) -> anyhow::Result<La
   let published = review_text::review_published_branch(&ctx.base_branch);
   land::fetch_base(&ctx.worktree, published).await?;
   land::outbound_checks(home, &ctx.worktree, &ctx.repo_path, &ctx.branch_name, &remote_ref(published), None).await?;
+  // The branch goes to origin only at the head the review recorded: a commit, amend or rebase after the review
+  // started needs a new independent review, so the head is compared here, right before the push.
+  let head = land::head_sha(&ctx.worktree).await?;
+  crate::landing_caller::refuse_moved_review_head(review_start, &head)?;
   land::push_task_branch(ctx, &ctx.branch_name).await?;
   let record = LandingRecord {
     state: land::STATE_APPROVED_NOT_LANDED.to_string(),
     repo: ctx.repo.clone(),
     base: published.to_string(),
-    sha: land::head_sha(&ctx.worktree).await?,
+    sha: head,
     pr_url: None,
     checks: Vec::new(),
     head_pushed_at: Some(land::now_rfc3339()),

@@ -2228,6 +2228,143 @@ async fn a_queued_landing_publishes_past_a_new_commit_in_the_session_worktree() 
   .await;
 }
 
+const SESSION_REVIEW_START: &str = "00000000-0000-4000-8000-000000000060";
+const SESSION_REVIEW_MOVED: &str = "00000000-0000-4000-8000-000000000061";
+const SESSION_REVIEW_AMENDED: &str = "00000000-0000-4000-8000-000000000062";
+const SESSION_QUEUED_SHA: &str = "00000000-0000-4000-8000-000000000063";
+const SESSION_QUEUED_NO_RECORD: &str = "00000000-0000-4000-8000-000000000064";
+
+/// The review start a repo review run's record holds for the queued head `sha`.
+fn review_start(sha: &str) -> crate::landing_caller::ReviewStart {
+  crate::landing_caller::ReviewStart { run_id: "synthetic-review".to_string(), sha: sha.to_string() }
+}
+
+/// A repo review run lands the head its first review recorded: `land_in` passes the review-start check on that head,
+/// its own rebase rewrites the branch, and the queued landing of the rewritten head — the sha the landing record
+/// names, not the review start — completes the write.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_review_landing_passes_the_recorded_head_and_its_rebase_lands_queued() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let repo = synthetic_queue_repo(root.path(), "main");
+  let origin_url = format!("file://{}", root.path().join("origin.git").display());
+  git_ok(&repo, &["remote", "set-url", "origin", &origin_url]);
+  let work = task_clone(root.path(), "task");
+  let home = root.path().join("home");
+  fs::create_dir_all(&home).expect("the home is created");
+  write_task_session(&home, SESSION_REVIEW_START, &repo, &work, "task");
+  let mut ctx = TaskLanding::load(&home, SESSION_REVIEW_START).await.expect("the task session loads");
+  let (owner, _) = stub_owner(&home, &work, SESSION_REVIEW_START);
+  ctx.queue_program = owner.program.clone();
+  let sha = head(&work);
+  let options = LandOptions { review_start: Some(review_start(&sha)), ..LandOptions::default() };
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  push_main_commit(&outside).await.expect("main moves before the landing");
+
+  let waiting = land_in(&ctx, &RuntimeHooks::new(), &home, &options, &remote)
+    .await
+    .expect("the recorded head passes the review-start check and the landing is armed");
+  assert_eq!(waiting.state, STATE_WAITING, "{waiting:?}");
+  assert_ne!(waiting.sha, sha, "the landing's rebase rewrote the head the review recorded");
+  // The clones share origin, not an object store: the rewritten head reaches the repo the queued worktree is cut
+  // from the way `queued_task` delivers its recorded head.
+  git_ok(&work, &["push", "-q", "--force", "origin", "task"]);
+  git_ok(&repo, &["fetch", "-q", "origin", "task"]);
+  let landed = land_scripted(&home, &ctx, &waiting.sha, &remote).await;
+  assert_eq!(landed.state, STATE_LANDED_NO_CI, "the queued landing of the rewritten head lands: {landed:?}");
+  let main = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
+  assert_eq!(main.split_whitespace().next(), Some(landed.sha.as_str()), "the landed commit is main's tip");
+}
+
+/// The review-start check of `land_in` on a moved head: a commit after the review started, and an amend that
+/// rewrites the head while the commit count stays, are each refused before anything is armed, and the refusal
+/// names the recorded start, the current head and the new independent review the head needs.
+async fn review_landing_refuses_a_moved_head(session_id: &str, move_head: impl FnOnce(&Path)) {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, work, sha) = queued_task(root.path(), session_id).await;
+  let mut ctx = TaskLanding::load(&home, session_id).await.expect("the task session loads");
+  let (owner, _) = stub_owner(root.path(), &work, session_id);
+  ctx.queue_program = owner.program.clone();
+  move_head(&work);
+  let moved = head(&work);
+  assert_ne!(moved, sha, "the head moved after the review recorded its start");
+  let options = LandOptions { review_start: Some(review_start(&sha)), ..LandOptions::default() };
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  let main_before = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
+
+  let error = land_in(&ctx, &RuntimeHooks::new(), &home, &options, &remote)
+    .await
+    .expect_err("a head that moved after the review started is refused");
+  let text = format!("{error:#}");
+  assert!(text.contains(&sha), "the refusal names the review start: {text}");
+  assert!(text.contains(&moved), "the refusal names the current head: {text}");
+  assert!(text.contains("independent review"), "the refusal asks for a new review: {text}");
+  let main_after = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
+  assert_eq!(main_after, main_before, "main is untouched");
+  let stored = read_landing_record(&ctx.session_dir).expect("the record reads");
+  assert!(
+    stored.as_ref().is_none_or(|record| record.sha == sha && record.state == STATE_WAITING),
+    "no record of the moved head is armed: {stored:?}"
+  );
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_review_landing_refuses_a_commit_made_after_the_review_started() {
+  review_landing_refuses_a_moved_head(SESSION_REVIEW_MOVED, |work| commit(work, "late.txt", "late\n")).await;
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_review_landing_refuses_a_head_amended_after_the_review_started() {
+  review_landing_refuses_a_moved_head(SESSION_REVIEW_AMENDED, |work| {
+    fs::write(work.join("task.txt"), "amended\n").expect("the file is written");
+    git_ok(work, &["add", "task.txt"]);
+    git_ok(work, &["commit", "-q", "--amend", "--no-edit"]);
+  })
+  .await;
+}
+
+/// A `land queue run` lands only the head the session's landing record names: a `--sha` that names any other commit,
+/// and a session that holds no landing record at all, are each refused before a scratch worktree exists.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_queued_landing_runs_only_the_sha_the_landing_record_names() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, work, sha) = queued_task(root.path(), SESSION_QUEUED_SHA).await;
+  let ctx = TaskLanding::load(&home, SESSION_QUEUED_SHA).await.expect("the task session loads");
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  let other = git_async(&work, &["rev-parse", "HEAD~1"]).await.expect("the parent reads");
+
+  let error = queued_landing(&ctx, &RuntimeHooks::new(), &home, &other, &remote, CADENCE)
+    .await
+    .err()
+    .expect("a sha the record does not name is refused");
+  let text = format!("{error:#}");
+  assert!(text.contains(&sha), "the refusal names the recorded head: {text}");
+  assert!(text.contains(&other), "the refusal names the called sha: {text}");
+  assert!(scratch_worktrees(&home).is_empty(), "no scratch worktree is made: {:?}", scratch_worktrees(&home));
+  let stored = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
+  assert_eq!(stored.sha, sha, "the waiting record is untouched");
+
+  // A session whose landing record does not exist refuses the same way.
+  let repo = root.path().join("repo");
+  let work2 = task_clone(root.path(), "task2");
+  let home2 = root.path().join("home2");
+  fs::create_dir_all(&home2).expect("the second home is created");
+  write_task_session(&home2, SESSION_QUEUED_NO_RECORD, &repo, &work2, "task2");
+  let ctx2 = TaskLanding::load(&home2, SESSION_QUEUED_NO_RECORD).await.expect("the second session loads");
+  let error = queued_landing(&ctx2, &RuntimeHooks::new(), &home2, &sha, &remote, CADENCE)
+    .await
+    .err()
+    .expect("a session with no landing record is refused");
+  assert!(format!("{error:#}").contains("holds no landing record"), "{error:#}");
+  assert!(scratch_worktrees(&home2).is_empty(), "no scratch worktree is made");
+}
+
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_queued_landing_writes_a_red_head_and_records_its_new_failure() {

@@ -291,6 +291,7 @@ fn run(id: &str, inputs: &[&str], pid: Option<u32>) -> RunRecord {
     branch_name: None,
     worktree_path: None,
     work_commits: None,
+    review_start_sha: None,
     sequence_ref: None,
     raw_log_ref: None,
     events_ref: None,
@@ -1333,6 +1334,41 @@ async fn runs_of_a_cold_session_without_a_checkpoint_answer_what_a_warm_read_ans
   assert_eq!((cold_status, &cold), (warm_status, &warm), "the cold page equals the warm page");
   assert_eq!(cold["items"][0]["id"], "run-1");
   assert_eq!(cold["items"][0]["state"], "success");
+}
+
+/// The /runs page carries `review_start_sha` on a review run whose record holds one, and omits the key on a record
+/// that holds none, so a record written before the field reads the same.
+#[tokio::test]
+async fn the_runs_page_carries_the_review_start_sha_only_when_the_record_holds_one() {
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
+  let meta = create_node(&features.store, "runs-sha", None, TaskProfile::Manager).await;
+  let mut reviewed = run("run-reviewed", &[], None);
+  reviewed.session_id = meta.id.clone();
+  reviewed.kind = RunKind::Review;
+  reviewed.review_start_sha = Some("d".repeat(40));
+  let mut plain = run("run-plain", &[], None);
+  plain.session_id = meta.id.clone();
+  for record in [reviewed, plain] {
+    let run_dir = features.store.run_dir(&meta.id, &record.id);
+    std::fs::create_dir_all(&run_dir).unwrap();
+    std::fs::write(
+      features.store.run_metadata_path(&meta.id, &record.id),
+      charliebot_store::run_records::run_record_text(&record),
+    )
+    .unwrap();
+  }
+  let request =
+    Request::builder().uri(format!("/api/sessions/{}/runs?order=asc&limit=500", meta.id)).body(Body::empty()).unwrap();
+  let (status, body) =
+    crate::test_support::answer(session_runs(State(features), AxumPath(meta.id.clone()), request).await).await;
+
+  assert_eq!(status, StatusCode::OK);
+  let items = body["items"].as_array().expect("the page lists runs");
+  let reviewed = items.iter().find(|item| item["id"] == "run-reviewed").expect("the review run is listed");
+  assert_eq!(reviewed["review_start_sha"], json!("d".repeat(40)));
+  let plain = items.iter().find(|item| item["id"] == "run-plain").expect("the plain run is listed");
+  assert!(plain.get("review_start_sha").is_none(), "{plain}");
 }
 
 #[test]

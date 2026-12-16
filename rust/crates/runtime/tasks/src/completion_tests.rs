@@ -40,6 +40,7 @@ fn run_record(session_id: &str, run_id: String) -> RunRecord {
     branch_name: None,
     worktree_path: None,
     work_commits: None,
+    review_start_sha: None,
     sequence_ref: None,
     raw_log_ref: None,
     events_ref: None,

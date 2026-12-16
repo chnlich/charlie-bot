@@ -106,6 +106,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     body: matches.get_one::<String>("body").cloned(),
     evidence_dir: matches.get_one::<String>("evidence-dir").map(PathBuf::from),
     caller_run_token: caller_run_token()?,
+    review_start: None,
     logging_only_confirmed: matches.get_flag("confirm-logging-only-web-change"),
   };
   options.validate().map_err(|error| CliExit::error(format!("{error:#}")))?;

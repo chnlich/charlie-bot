@@ -501,8 +501,9 @@ impl TaskExecutionAdapter {
         .review_of_run_id
         .as_deref()
         .ok_or_else(|| StoreError::invalid(format!("review run {} names no work run", latest.id)))?;
-      run.work_commits =
-        crate::work_commits::continued_review_commits(&self.features.store, &meta.id, work_run_id).await?;
+      let continued = crate::work_commits::continued_review(&self.features.store, &meta.id, work_run_id).await?;
+      run.work_commits = continued.work_commits;
+      run.review_start_sha = continued.review_start_sha;
       run.kind = RunKind::Review;
       run.review_of_run_id = latest.review_of_run_id;
       run.backend = latest.backend;

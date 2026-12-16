@@ -377,8 +377,18 @@ impl Venue {
   }
 
   /// Adds the review run of the task, whose record holds *work_commits* as its review started (`None` leaves the field
-  /// out), and makes the land calls that follow run as that review run: its run token rides in their environment.
+  /// out) and the worktree head its first review saw as `review_start_sha`, and makes the land calls that follow run
+  /// as that review run: its run token rides in their environment.
   fn review_run(&mut self, work_commits: Option<u64>) {
+    self.review_run_record(work_commits, true);
+  }
+
+  /// `review_run` whose record leaves `review_start_sha` out, as a record written before the field existed does.
+  fn review_run_without_start(&mut self, work_commits: Option<u64>) {
+    self.review_run_record(work_commits, false);
+  }
+
+  fn review_run_record(&mut self, work_commits: Option<u64>, review_start: bool) {
     let run_dir = self.home.join("sessions").join(TASK_SESSION).join("data").join("runs").join(REVIEW_RUN);
     fs::create_dir_all(&run_dir).expect("the review run directory is created");
     let mut run = json!({
@@ -394,6 +404,9 @@ impl Venue {
     });
     if let Some(count) = work_commits {
       run["work_commits"] = json!(count);
+    }
+    if review_start {
+      run["review_start_sha"] = json!(git(&self.worktree, &["rev-parse", "HEAD"]));
     }
     fs::write(run_dir.join("metadata.json"), run.to_string()).expect("the review run record is written");
     self.act_as(REVIEW_RUN);
@@ -776,8 +789,8 @@ fn a_squashed_web_change_with_supplementary_sizes_keeps_the_view_trailer_of_its_
     "Open the choice tray",
     "View: /diff?repo=charlie-bot&head=tray",
   );
-  venue.review_run(Some(1));
   commit_with_message(&venue.worktree, "second.txt", "Second change", "");
+  venue.review_run(Some(1));
   let shots = venue.home.join("shots");
   fs::create_dir(&shots).expect("the screenshot directory is created");
   let demo = demo_file(&shots);
@@ -882,8 +895,8 @@ fn demo_file(shots: &Path) -> String {
 #[ignore = "integration"]
 fn a_web_page_change_without_a_demo_line_is_refused() {
   let mut venue = Venue::new(false);
-  venue.review_run(Some(1));
   let shots = web_change(&venue);
+  venue.review_run(Some(1));
   let body = format!("View: /?session=tray\n{}", write_window_screenshots(&shots).join(" "));
 
   let output = venue.land_output_with_args(&["--body", &body, "--evidence-dir", &evidence_arg(&shots)]);
@@ -902,8 +915,8 @@ fn a_web_page_change_without_a_demo_line_is_refused() {
 #[ignore = "integration"]
 fn a_web_page_change_without_a_view_line_is_refused() {
   let mut venue = Venue::new(false);
-  venue.review_run(Some(1));
   let shots = web_change(&venue);
+  venue.review_run(Some(1));
   let demo = demo_file(&shots);
   let body = format!("Demo: {demo}\n{}", write_window_screenshots(&shots).join(" "));
 
@@ -920,8 +933,8 @@ fn a_web_page_change_without_a_view_line_is_refused() {
 #[ignore = "integration"]
 fn a_web_page_change_with_a_missing_required_size_is_refused_even_with_supplementary_sizes() {
   let mut venue = Venue::new(false);
-  venue.review_run(Some(1));
   let shots = web_change(&venue);
+  venue.review_run(Some(1));
   let demo = demo_file(&shots);
   let mut named = write_window_screenshots(&shots);
   // Supplementary captures are allowed, but they cannot replace the missing first window size's view.
@@ -945,8 +958,8 @@ fn a_web_page_change_with_a_missing_required_size_is_refused_even_with_supplemen
 #[ignore = "integration"]
 fn a_web_page_change_lands_with_demo_view_and_each_window_size_and_carries_the_view_trailer() {
   let mut venue = Venue::new(false);
-  venue.review_run(Some(1));
   let shots = web_change(&venue);
+  venue.review_run(Some(1));
   let demo = demo_file(&shots);
   venue.live_server_knows(&["tray"]);
   let body = format!("Demo: {demo}\nView: /?session=tray\n{}", write_window_screenshots(&shots).join(" "));
@@ -974,8 +987,8 @@ fn a_web_page_change_lands_with_demo_view_and_each_window_size_and_carries_the_v
 #[ignore = "integration"]
 fn a_web_page_change_naming_a_session_the_live_server_does_not_know_is_refused_before_the_merge() {
   let mut venue = Venue::new(false);
-  venue.review_run(Some(1));
   let shots = web_change(&venue);
+  venue.review_run(Some(1));
   let demo = demo_file(&shots);
   venue.live_server_knows(&["tray"]);
   let body = format!("Demo: {demo}\nView: /?session=unknown\n{}", write_window_screenshots(&shots).join(" "));
@@ -1054,8 +1067,8 @@ fn a_commit_message_marked_view_naming_a_session_the_live_server_knows_is_refuse
 #[ignore = "integration"]
 fn a_web_page_change_naming_a_file_the_evidence_directory_lacks_is_refused_before_the_push() {
   let mut venue = Venue::new(false);
-  venue.review_run(Some(1));
   let shots = web_change(&venue);
+  venue.review_run(Some(1));
   let demo = demo_file(&shots);
   let mut named = write_window_screenshots(&shots);
   named.push("missing-review.png".to_string());
@@ -1074,8 +1087,8 @@ fn a_web_page_change_naming_a_file_the_evidence_directory_lacks_is_refused_befor
 #[ignore = "integration"]
 fn a_web_page_change_without_an_evidence_directory_is_refused_before_the_push() {
   let mut venue = Venue::new(false);
-  venue.review_run(Some(1));
   let shots = web_change(&venue);
+  venue.review_run(Some(1));
   let demo = demo_file(&shots);
   let body = format!("Demo: {demo}\nView: /?session=tray\n{}", write_window_screenshots(&shots).join(" "));
 
@@ -1323,6 +1336,127 @@ fn a_review_run_record_without_a_commit_count_is_refused_before_any_push() {
   let stderr = assert_refused_before_push(&venue);
   assert!(stderr.contains("no commit count"), "the refusal names the missing count: {stderr}");
   assert!(stderr.contains("re-dispatch"), "the refusal names the next step: {stderr}");
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_review_run_record_without_a_review_start_is_refused_before_any_push() {
+  let mut venue = Venue::new(false);
+  venue.review_run_without_start(Some(1));
+
+  let stderr = assert_refused_before_push(&venue);
+  assert!(stderr.contains("no review start sha"), "the refusal names the missing start: {stderr}");
+  assert!(stderr.contains("re-dispatch"), "the refusal names the next step: {stderr}");
+}
+
+/// A commit the task branch gained after the review run's first review started moves the head past the recorded
+/// start, so the landing is refused before anything is armed: the refusal names the start, the current head and the
+/// new independent review the head needs.
+#[test]
+#[ignore = "integration"]
+fn a_review_run_refuses_a_commit_made_after_the_review_started() {
+  let mut venue = Venue::new(false);
+  venue.review_run(Some(1));
+  let start = git(&venue.worktree, &["rev-parse", "HEAD"]);
+  let moved = commit_with_message(&venue.worktree, "second.txt", "Second change", "");
+  let main_tip = venue.origin_tip("main");
+
+  let output = venue.land_output();
+
+  assert_ne!(output.status.code(), Some(0), "the land call is refused: {}", String::from_utf8_lossy(&output.stdout));
+  let stderr = String::from_utf8_lossy(&output.stderr);
+  assert!(stderr.contains(&start), "the refusal names the review start: {stderr}");
+  assert!(stderr.contains(&moved), "the refusal names the current head: {stderr}");
+  assert!(stderr.contains("independent review"), "the refusal asks for a new review: {stderr}");
+  venue.assert_nothing_landed(&main_tip);
+}
+
+/// An amend after the review started rewrites the head while the commit count stays: the landing refuses it the
+/// same way, because the check compares the head sha, not the count.
+#[test]
+#[ignore = "integration"]
+fn a_review_run_refuses_a_head_amended_after_the_review_started() {
+  let mut venue = Venue::new(false);
+  venue.review_run(Some(1));
+  let start = git(&venue.worktree, &["rev-parse", "HEAD"]);
+  fs::write(venue.worktree.join("feature.txt"), "amended\n").expect("the file is written");
+  git(&venue.worktree, &["add", "feature.txt"]);
+  git(&venue.worktree, &["commit", "-q", "--amend", "--no-edit"]);
+  let moved = git(&venue.worktree, &["rev-parse", "HEAD"]);
+  assert_ne!(moved, start, "the amend moved the head");
+  let main_tip = venue.origin_tip("main");
+
+  let output = venue.land_output();
+
+  assert_ne!(output.status.code(), Some(0), "the land call is refused: {}", String::from_utf8_lossy(&output.stdout));
+  let stderr = String::from_utf8_lossy(&output.stderr);
+  assert!(stderr.contains(&start), "the refusal names the review start: {stderr}");
+  assert!(stderr.contains(&moved), "the refusal names the current head: {stderr}");
+  assert!(stderr.contains("independent review"), "the refusal asks for a new review: {stderr}");
+  venue.assert_nothing_landed(&main_tip);
+}
+
+/// The branch delivery path holds the same check: a head that moved after the review started is refused before the
+/// task branch reaches origin.
+#[test]
+#[ignore = "integration"]
+fn a_branch_delivery_refuses_a_head_that_moved_after_the_review_started() {
+  let mut venue = Venue::new(false);
+  let path = venue.home.join("sessions").join(TASK_SESSION).join("metadata.json");
+  let mut metadata = read_session_metadata(&path).expect("the metadata reads").expect("the metadata exists");
+  let task = metadata.task.as_mut().expect("the task records its spec");
+  (task.task_type, task.goal) = (Some(TaskType::Implement), "## Goal\nShip.\n\n## Delivery\n- branch\n".to_string());
+  fs::write(&path, metadata.to_json_string(&[], false)).expect("the metadata is written");
+  venue.review_run(Some(1));
+  let start = git(&venue.worktree, &["rev-parse", "HEAD"]);
+  let moved = commit_with_message(&venue.worktree, "second.txt", "Second change", "");
+  let main_tip = venue.origin_tip("main");
+
+  let output = venue.land_output();
+
+  assert_ne!(output.status.code(), Some(0), "the land call is refused: {}", String::from_utf8_lossy(&output.stdout));
+  let stderr = String::from_utf8_lossy(&output.stderr);
+  assert!(stderr.contains(&start), "the refusal names the review start: {stderr}");
+  assert!(stderr.contains(&moved), "the refusal names the current head: {stderr}");
+  assert!(stderr.contains("independent review"), "the refusal asks for a new review: {stderr}");
+  assert_eq!(venue.origin_tip("main"), main_tip, "the base branch does not move");
+  assert!(!venue.origin_has_task_branch(), "the refused delivery pushes no task branch");
+  assert!(venue.gh_calls().is_empty(), "the refused call makes no GitHub request: {}", venue.gh_calls());
+  assert!(!venue.trigger_log.exists(), "the refused call registers no trigger");
+}
+
+/// `land queue run --sha` lands only the head the landing record names: a sha that names any other commit is
+/// refused before a scratch worktree exists.
+#[test]
+#[ignore = "integration"]
+fn a_queued_landing_run_for_a_sha_the_record_does_not_name_is_refused() {
+  let mut venue = Venue::new(false);
+  venue.review_run(Some(1));
+  let waiting = venue.run_as_caller(&["land"]);
+  let record: Value = serde_json::from_slice(&waiting.stdout).unwrap_or_else(|error| {
+    panic!("the land call prints its waiting record: {error}; stderr: {}", String::from_utf8_lossy(&waiting.stderr))
+  });
+  assert_eq!(record["state"], "waiting", "the land call queues its wake: {record}");
+  let recorded = record["sha"].as_str().expect("the record names the queued head").to_string();
+  let other = venue.origin_tip("main");
+  assert_ne!(other, recorded, "the called sha is not the recorded head");
+
+  let output = venue.run_as_caller(&["land", "queue", "run", "--sha", &other]);
+
+  assert_ne!(output.status.code(), Some(0), "the queue run is refused: {}", String::from_utf8_lossy(&output.stdout));
+  let stderr = String::from_utf8_lossy(&output.stderr);
+  assert!(stderr.contains(&recorded), "the refusal names the recorded head: {stderr}");
+  assert!(stderr.contains(&other), "the refusal names the called sha: {stderr}");
+  assert!(!venue.origin_has_task_branch(), "the refused call pushes no task branch");
+  let stored = land_record_of(&venue);
+  assert_eq!(stored["state"], "waiting", "the waiting record is untouched: {stored}");
+  assert_eq!(stored["sha"], json!(recorded), "the record still names the queued head: {stored}");
+}
+
+/// The landing record of the venue's task session, as `landing.json` holds it.
+fn land_record_of(venue: &Venue) -> Value {
+  let path = venue.home.join("sessions").join(TASK_SESSION).join("landing.json");
+  serde_json::from_str(&fs::read_to_string(path).expect("the landing record is written")).expect("the record parses")
 }
 
 #[test]

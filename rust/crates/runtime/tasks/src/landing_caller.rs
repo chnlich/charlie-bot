@@ -22,11 +22,28 @@ use charliebot_store::run_records::RunRecord;
 
 use crate::caller_identity;
 
-/// Refuse a landing or merge call from a run that may not make it. A call that names its session (`call_session`) needs
-/// a token that binds that session; a call that names none acts on the token's own session.
-pub fn refuse_caller(home: &Path, caller_run_token: Option<&str>, call_session: Option<&str>) -> anyhow::Result<()> {
+/// The review start a verified repo-review caller recorded on its run: the task-branch head its first review saw.
+/// The landing entries compare the branch head against `sha` and refuse a head that moved after the review
+/// started.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReviewStart {
+  /// The review run that carries the record.
+  pub run_id: String,
+  /// The full sha of the task-branch head when the first review started.
+  pub sha: String,
+}
+
+/// Refuse a landing or merge call from a run that may not make it, and return the review start a repo review
+/// run recorded. A call that names its session (`call_session`) needs a token that binds that session; a call
+/// that names none acts on the token's own session. The returned `Some` reaches only a repo review run whose
+/// record holds its review start: `landing_refusal` refuses one whose record lacks it.
+pub fn refuse_caller(
+  home: &Path,
+  caller_run_token: Option<&str>,
+  call_session: Option<&str>,
+) -> anyhow::Result<Option<ReviewStart>> {
   let Some(token) = caller_run_token else {
-    return Ok(());
+    return Ok(None);
   };
   let caller = caller_identity::verify(home, token)?;
   if let Some(session) = call_session {
@@ -42,6 +59,35 @@ pub fn refuse_caller(home: &Path, caller_run_token: Option<&str>, call_session: 
   if let Some(refusal) = implement_work_refusal(&caller.run, caller.task.as_ref()) {
     anyhow::bail!("{refusal}");
   }
+  Ok(review_start_of(&caller.run))
+}
+
+/// The review start of a caller that is a repo review run: `Some` only when its record holds the sha its first
+/// review recorded. Every other caller — a work run, a manager turn, a review of a task without a repository —
+/// carries none, and `landing_refusal` has already refused a repo review run whose record lacks the sha.
+fn review_start_of(caller: &RunRecord) -> Option<ReviewStart> {
+  if caller.kind != RunKind::Review || caller.repo_path.as_deref().is_none_or(str::is_empty) {
+    return None;
+  }
+  let sha = caller.review_start_sha.clone()?;
+  Some(ReviewStart { run_id: caller.id.clone(), sha })
+}
+
+/// Refuse a landing whose worktree head moved past the sha the caller's first review recorded: a commit, an amend
+/// or a rebase after the review started needs a new independent review of the new head. `head` is the worktree's
+/// current head, which the caller reads before this check; a call with no review start passes.
+pub fn refuse_moved_review_head(review_start: Option<&ReviewStart>, head: &str) -> anyhow::Result<()> {
+  let Some(start) = review_start else {
+    return Ok(());
+  };
+  anyhow::ensure!(
+    head == start.sha,
+    "review run {} refuses to land: the task branch head is {head}, but its first review recorded {}; \
+     a commit, amend or rebase after the review started needs a new independent review of the new head. \
+     The delegator should re-dispatch the task.",
+    start.run_id,
+    start.sha
+  );
   Ok(())
 }
 
@@ -73,7 +119,14 @@ pub(crate) fn landing_refusal(caller: &RunRecord) -> Option<String> {
   }
   let work = caller.review_of_run_id.as_deref().unwrap_or_default();
   match caller.work_commits {
-    Some(count) if count > 0 => None,
+    Some(count) if count > 0 => match &caller.review_start_sha {
+      Some(_) => None,
+      None => Some(format!(
+        "review run {} refuses to land: its record holds no review start sha for work run {work}, so the branch \
+         head it reviewed cannot be verified. The delegator should re-dispatch the task.",
+        caller.id
+      )),
+    },
     Some(_) => Some(format!(
       "review run {} refuses to land: work run {work} delivered no commit, so this review only verifies its report \
        and does not land. The delegator should resolve the blocker the report names and re-dispatch the task.",
@@ -157,6 +210,58 @@ mod tests {
     run.work_commits = None;
     assert!(landing_refusal(&run).is_some());
     run.work_commits = Some(2);
+    run.review_start_sha = Some("a".repeat(40));
     assert_eq!(landing_refusal(&run), None);
+  }
+
+  #[test]
+  fn a_review_run_whose_record_predates_the_review_start_is_refused() {
+    let mut run: RunRecord = serde_json::from_value(json!({
+      "id": "review-run",
+      "session_id": "task-session",
+      "kind": "review",
+      "review_of_run_id": "work-run",
+      "repo_path": "/repo",
+      "work_commits": 2,
+    }))
+    .expect("the review run record parses");
+    let refusal = landing_refusal(&run).expect("a record without the review start is refused");
+    assert!(refusal.contains("no review start sha"), "{refusal}");
+    assert!(refusal.contains("work-run"), "{refusal}");
+    run.review_start_sha = Some("b".repeat(40));
+    assert_eq!(landing_refusal(&run), None);
+  }
+
+  #[test]
+  fn the_review_start_reaches_only_a_repo_review_run_whose_record_holds_it() {
+    let review: RunRecord = serde_json::from_value(json!({
+      "id": "review-run",
+      "session_id": "task-session",
+      "kind": "review",
+      "review_of_run_id": "work-run",
+      "repo_path": "/repo",
+      "work_commits": 2,
+      "review_start_sha": "c".repeat(40),
+    }))
+    .expect("the review run record parses");
+    assert_eq!(review_start_of(&review), Some(ReviewStart { run_id: "review-run".to_string(), sha: "c".repeat(40) }));
+
+    let mut no_repo: RunRecord = review.clone();
+    no_repo.repo_path = None;
+    assert_eq!(review_start_of(&no_repo), None, "a review without a repository carries no start");
+
+    let mut no_sha: RunRecord = review.clone();
+    no_sha.review_start_sha = None;
+    assert_eq!(review_start_of(&no_sha), None);
+
+    let work: RunRecord = serde_json::from_value(json!({
+      "id": "work-run",
+      "session_id": "task-session",
+      "kind": "work",
+      "repo_path": "/repo",
+      "review_start_sha": "d".repeat(40),
+    }))
+    .expect("the work run record parses");
+    assert_eq!(review_start_of(&work), None, "only a review run carries a review start");
   }
 }

@@ -3600,6 +3600,7 @@ fn retry_fields() -> RetryRunFields {
     branch_name: None,
     worktree_path: None,
     work_commits: None,
+    review_start_sha: None,
     sequence_ref: None,
     review_of_run_id: None,
     input_event_ids: Vec::new(),

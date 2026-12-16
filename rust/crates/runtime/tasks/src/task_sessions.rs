@@ -42,14 +42,15 @@ pub async fn create_retry(
     .map(serde_json::to_string)
     .transpose()
     .map_err(|error| StoreError::new(format!("serializing task spec for retry: {error}")))?;
-  let work_commits = if original.kind == RunKind::Review {
+  let (work_commits, review_start_sha) = if original.kind == RunKind::Review {
     let work_run_id = original
       .review_of_run_id
       .as_deref()
       .ok_or_else(|| StoreError::invalid(format!("review run {original_run_id} names no work run")))?;
-    crate::work_commits::continued_review_commits(store, session_id, work_run_id).await?
+    let continued = crate::work_commits::continued_review(store, session_id, work_run_id).await?;
+    (continued.work_commits, continued.review_start_sha)
   } else {
-    original.work_commits
+    (original.work_commits, original.review_start_sha)
   };
   store
     .create_retry_run_locked(
@@ -67,6 +68,7 @@ pub async fn create_retry(
         branch_name: original.branch_name,
         worktree_path: original.worktree_path,
         work_commits,
+        review_start_sha,
         sequence_ref: original.sequence_ref,
         review_of_run_id: original.review_of_run_id,
         input_event_ids,

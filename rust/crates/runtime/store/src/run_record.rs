@@ -74,6 +74,12 @@ pub struct RunRecord {
   /// runs of repo tasks carry it: the review prompt and `charliebot land` read it, so the key is left out elsewhere.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub work_commits: Option<u64>,
+  /// The full sha of the task branch's head when the work run's first review started, kept by every later attempt of
+  /// that review. `charliebot land` compares the branch head against it and refuses a head that moved after the
+  /// review started. Only review runs of repo tasks carry it; a record written before the field existed holds `None`,
+  /// which the landing refuses.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub review_start_sha: Option<String>,
   #[serde(default)]
   pub sequence_ref: Option<SequenceRef>,
   #[serde(default)]

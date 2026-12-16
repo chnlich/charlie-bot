@@ -493,6 +493,7 @@ impl TaskExecutionAdapter {
       branch_name: work_run.branch_name.clone(),
       worktree_path: work_run.worktree_path.clone(),
       work_commits: crate::work_commits::work_commits_for_review(&work_run, first_review).await?,
+      review_start_sha: crate::work_commits::review_start_sha_for_review(&work_run, first_review).await?,
       ..worker_run_record(session_id, &run_id, "", None)
     };
     store.register_run_locked(&guard, session_id, record, Some(&format!("review of work run {}", work_run.id))).await?;

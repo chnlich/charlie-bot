@@ -93,7 +93,9 @@ fn env_session() -> Option<String> {
 fn refuse_caller(session: Option<&str>) -> Result<(), CliExit> {
   let home = charliebot_home_or_exit()?;
   let token = caller_run_token()?;
-  landing_caller::refuse_caller(&home, token.as_deref(), session).map_err(|error| CliExit::error(format!("{error:#}")))
+  landing_caller::refuse_caller(&home, token.as_deref(), session)
+    .map(|_| ())
+    .map_err(|error| CliExit::error(format!("{error:#}")))
 }
 
 fn pr_arg(matches: &ArgMatches) -> Result<u64, CliExit> {

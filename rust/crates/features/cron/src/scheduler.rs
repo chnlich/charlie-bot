@@ -758,6 +758,7 @@ impl CronScheduler {
       branch_name: None,
       worktree_path: None,
       work_commits: None,
+      review_start_sha: None,
       sequence_ref: Some(SequenceRef {
         kind: SEQUENCE_KIND.to_string(),
         owner_ref: firing_ref(task, firing),

@@ -271,6 +271,7 @@ async fn register_iteration_run(
     branch_name: Some(pin.work_branch.to_string()),
     worktree_path: Some(pin.worktree_path.to_string()),
     work_commits: None,
+    review_start_sha: None,
     sequence_ref: Some(SequenceRef {
       kind: SEQUENCE_KIND.to_string(),
       owner_ref: loop_owner_ref(cfg, spec.session_id, spec.loop_id),

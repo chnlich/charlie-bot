@@ -33,6 +33,7 @@ async fn review_continuation_records_the_first_attempts_count() {
       review_of_run_id: Some("run-work".to_string()),
       repo_path,
       work_commits: first_count,
+      review_start_sha: Some("a".repeat(40)),
       started_at: Some(UtcDateTime::parse("2026-12-03T11:00:00Z").unwrap()),
       ..super::worker_run_record(&meta.id, &first_id, "fable", None)
     };
@@ -53,6 +54,7 @@ async fn review_continuation_records_the_first_attempts_count() {
     assert_eq!(continued.kind, RunKind::Review);
     assert_eq!(continued.review_of_run_id.as_deref(), Some("run-work"));
     assert_eq!(continued.work_commits, first_count);
+    assert_eq!(continued.review_start_sha.as_deref(), Some("a".repeat(40).as_str()));
     assert_eq!(landing_refusal(&continued).is_some(), refused, "first count {first_count:?}");
   }
 }
@@ -86,6 +88,7 @@ async fn review_retry_records_the_first_attempts_count() {
     review_of_run_id: Some("run-work".to_string()),
     repo_path: repo_path.clone(),
     work_commits: Some(1),
+    review_start_sha: Some("b".repeat(40)),
     started_at: at("2026-12-03T11:00:00Z"),
     ..super::worker_run_record(&meta.id, &first_review_run_id(&meta.id, "run-work"), "fable", None)
   };
@@ -94,6 +97,7 @@ async fn review_retry_records_the_first_attempts_count() {
     review_of_run_id: Some("run-work".to_string()),
     repo_path,
     work_commits: Some(7),
+    review_start_sha: Some("c".repeat(40)),
     started_at: at("2026-12-03T12:00:00Z"),
     ..super::worker_run_record(&meta.id, "run-review-failed", "fable", None)
   };
@@ -119,4 +123,9 @@ async fn review_retry_records_the_first_attempts_count() {
   assert_eq!(retry.kind, RunKind::Review);
   assert_eq!(retry.review_of_run_id.as_deref(), Some("run-work"));
   assert_eq!(retry.work_commits, Some(1));
+  assert_eq!(
+    retry.review_start_sha.as_deref(),
+    Some("b".repeat(40).as_str()),
+    "the retry keeps the first attempt's review start, not the failed record's"
+  );
 }

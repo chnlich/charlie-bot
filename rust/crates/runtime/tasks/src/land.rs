@@ -718,9 +718,12 @@ pub async fn land(
   options: &LandOptions,
 ) -> anyhow::Result<LandingRecord> {
   options.validate()?;
-  crate::landing_caller::refuse_caller(home, options.caller_run_token.as_deref(), Some(task_session_id))?;
+  let review_start =
+    crate::landing_caller::refuse_caller(home, options.caller_run_token.as_deref(), Some(task_session_id))?;
   let ctx = TaskLanding::load(home, task_session_id).await?;
-  land_in(&ctx, registry, home, options, &GitHub::default()).await
+  let mut options = options.clone();
+  options.review_start = review_start;
+  land_in(&ctx, registry, home, &options, &GitHub::default()).await
 }
 
 /// The body of `land` on a task venue that the caller has loaded. `land` reads the venue from `home` and calls this.
@@ -755,6 +758,9 @@ async fn land_in<R: LandRemote>(
       return Ok(record.clone());
     }
   }
+  // A repo review run lands only the head its first review recorded: any commit, amend or rebase after the review
+  // started needs a new independent review, so the head is compared before anything below rewrites it.
+  crate::landing_caller::refuse_moved_review_head(options.review_start.as_ref(), &landed_head)?;
   // The release switch captures each View line that a pushed commit carries, whatever the diff changes, so a session
   // view the live server cannot resolve is refused here.
   let commits = history::commits_for_views(&ctx.worktree, &base_ref).await?;
@@ -983,6 +989,9 @@ async fn queued_landing<R: LandRemote>(
   // The claim and the sha that the record names live outside the body that a stop cancels, so both are there to end
   // the command on every exit.
   let mut held = Held { claim: None, sha: start_sha.to_string() };
+  // Only the head `charliebot land` recorded may run: a `--sha` that names any other commit never passed the landing's
+  // checks, including the review-start comparison, so the call is refused before a scratch worktree exists.
+  record::require_queued_head(&ctx.session_dir, start_sha)?;
   let scratch = match LandingWorktree::add(&ctx.repo_path, &landing_worktree::root_in(home), start_sha).await {
     Ok(scratch) => scratch,
     Err(error) => return post_merge::end_queued(ctx, &held.sha, Err(error)),

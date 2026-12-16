@@ -36,6 +36,10 @@ pub struct LandOptions {
   pub evidence_dir: Option<PathBuf>,
   /// The calling run's token, which the CLI reads from `CHARLIEBOT_RUN_TOKEN`. `None` for a call that no run makes.
   pub caller_run_token: Option<String>,
+  /// The review start the caller check resolved for a repo review run: `land` sets it from the verified caller, so a
+  /// `None` here means the call came from no repo review run. `land_in` compares the worktree head against it and
+  /// refuses a head that moved after the review started.
+  pub review_start: Option<crate::landing_caller::ReviewStart>,
   /// The caller confirms that a web page change which only adds logging, comments or catch bindings needs no screenshots.
   pub logging_only_confirmed: bool,
 }

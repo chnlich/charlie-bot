@@ -1,4 +1,5 @@
-//! The commits a work run delivered: counted once when its review run starts, and read back by `charliebot land`.
+//! The commits a work run delivered and the branch head its review started on: counted and read once when its first
+//! review run starts, and kept by every later attempt of that review and read back by `charliebot land`.
 //!
 //! The count is the commits the work branch delivers to its base (`work_branch::delivered_commit_count`): the commits
 //! it adds after its reflog's creation point, or, for a branch started from a task branch that adds none, the
@@ -6,6 +7,10 @@
 //! change that start point, even when it advances to include a branch commit. The count is stored on the review run's
 //! record as `work_commits`. The review prompt and the landing caller check (`landing_caller`) read that field and
 //! never count again, so a later landing of the inherited commits does not change the count.
+//!
+//! The review start sha is the task branch's full head sha at the same moment, stored as `review_start_sha`. A landing
+//! compares the branch head against it and refuses a head that moved after the review started — a new commit, an
+//! amend, or a rebase — until a new review round covers the new head.
 
 use std::path::Path;
 
@@ -22,15 +27,23 @@ pub(crate) fn first_review_run_id(session_id: &str, work_run_id: &str) -> String
   control_events::stable_run_id(session_id, &format!("review:{work_run_id}:1"))
 }
 
-/// The count a review run records when it continues a review (a trigger or message wake) or retries one (a failover
-/// or manual retry). It goes through `work_commits_for_review` with the first attempt loaded, so the copy logic stays
-/// in one function and the branch is never counted again: the branch may have changed during the review. A missing
-/// first attempt or work record is an error; a missing count gives `None`, which the landing refuses.
-pub(crate) async fn continued_review_commits(
+/// What a review run records when it continues a review (a trigger or message wake) or retries one (a failover
+/// or manual retry): the first attempt's commit count and review start sha.
+pub(crate) struct ContinuedReview {
+  pub work_commits: Option<u64>,
+  pub review_start_sha: Option<String>,
+}
+
+/// The count and the review start sha a review run records when it continues a review (a trigger or message wake)
+/// or retries one (a failover or manual retry). They go through `work_commits_for_review` and
+/// `review_start_sha_for_review` with the first attempt loaded, so the copy logic stays in one function and the
+/// branch is never counted or read again: the branch may have changed during the review. A missing first attempt
+/// or work record is an error; a missing count or sha gives `None`, which the landing refuses.
+pub(crate) async fn continued_review(
   store: &Store,
   session_id: &str,
   work_run_id: &str,
-) -> StoreResult<Option<u64>> {
+) -> StoreResult<ContinuedReview> {
   let first_review_id = first_review_run_id(session_id, work_run_id);
   let first_review = store.read_run_sync(session_id, &first_review_id)?.ok_or_else(|| {
     StoreError::invalid(format!("review of work run {work_run_id} has no first attempt {first_review_id}"))
@@ -38,9 +51,14 @@ pub(crate) async fn continued_review_commits(
   let work_run = store
     .read_run_sync(session_id, work_run_id)?
     .ok_or_else(|| StoreError::invalid(format!("review of work run {work_run_id} has no work run record")))?;
-  work_commits_for_review(&work_run, Some(&first_review))
-    .await
-    .map_err(|error| StoreError::new(format!("reading the first review count of work run {work_run_id}: {error:#}")))
+  Ok(ContinuedReview {
+    work_commits: work_commits_for_review(&work_run, Some(&first_review)).await.map_err(|error| {
+      StoreError::new(format!("reading the first review count of work run {work_run_id}: {error:#}"))
+    })?,
+    review_start_sha: review_start_sha_for_review(&work_run, Some(&first_review)).await.map_err(|error| {
+      StoreError::new(format!("reading the first review start of work run {work_run_id}: {error:#}"))
+    })?,
+  })
 }
 
 /// The commits the work run's branch adds over its base, counted once for its first review attempt. Later review
@@ -74,6 +92,31 @@ pub(crate) async fn work_commits_for_review(
   u64::try_from(count)
     .map(Some)
     .with_context(|| format!("git counted {count} delivered commits of work run {}", work_run.id))
+}
+
+/// The sha a review run records as its review start: the task branch's head when the work run's first review
+/// starts, kept by every later attempt of that review. Later attempts copy the first attempt's record
+/// (`first_review`), so a branch that changed during the review keeps the start the first attempt saw. A work run
+/// with no repository has no branch head, so it gets `None`.
+pub(crate) async fn review_start_sha_for_review(
+  work_run: &RunRecord,
+  first_review: Option<&RunRecord>,
+) -> anyhow::Result<Option<String>> {
+  if let Some(first_review) = first_review {
+    return Ok(first_review.review_start_sha.clone());
+  }
+  let Some(repo_path) = work_run.repo_path.as_deref().filter(|value| !value.is_empty()) else {
+    return Ok(None);
+  };
+  let branch = work_run
+    .branch_name
+    .as_deref()
+    .filter(|value| !value.is_empty())
+    .with_context(|| format!("work run {} names a repository but no branch", work_run.id))?;
+  git::git_rev_parse(Path::new(repo_path), branch)
+    .await
+    .with_context(|| format!("reading the head of branch {branch} of work run {}", work_run.id))
+    .map(Some)
 }
 
 #[cfg(test)]
@@ -238,5 +281,64 @@ mod tests {
 
     assert_eq!(work_commits_for_review(&run, None).await.expect("a fresh count reads"), Some(1));
     assert_eq!(work_commits_for_review(&run, Some(&first_review)).await.expect("the stored count reads"), Some(0));
+  }
+
+  /// The sha a review records is the branch head at the read. A later attempt copies the first attempt's record —
+  /// its repository need not even resolve, so the branch is never read again — a branch that moved during the
+  /// review keeps the recorded start, and a new review round reads the head the branch holds now.
+  #[tokio::test]
+  #[ignore = "integration"]
+  async fn the_review_start_sha_is_the_branch_head_and_later_attempts_keep_the_first() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let repo = repo_with_task_branch(root.path());
+    let run = work_run(&repo);
+    git(&repo, &["checkout", "-q", "task"]);
+    commit(&repo, "feature.txt");
+    let start = git(&repo, &["rev-parse", "HEAD"]);
+
+    assert_eq!(
+      review_start_sha_for_review(&run, None).await.expect("the start reads").as_deref(),
+      Some(start.as_str())
+    );
+
+    let first_review: RunRecord = serde_json::from_value(json!({
+      "id": "review-attempt-1",
+      "session_id": "task-session",
+      "kind": "review",
+      "review_of_run_id": "work-run",
+      "repo_path": "/nonexistent/repo",
+      "review_start_sha": start.as_str(),
+    }))
+    .expect("the first review record parses");
+    assert_eq!(
+      review_start_sha_for_review(&run, Some(&first_review)).await.expect("the stored start reads").as_deref(),
+      Some(start.as_str()),
+      "the attempt copies the first record's start"
+    );
+
+    commit(&repo, "moved.txt");
+    let moved = git(&repo, &["rev-parse", "HEAD"]);
+    assert_ne!(moved, start);
+    assert_eq!(
+      review_start_sha_for_review(&run, Some(&first_review)).await.expect("the stored start reads").as_deref(),
+      Some(start.as_str()),
+      "a branch that moved during the review keeps the recorded start"
+    );
+    assert_eq!(
+      review_start_sha_for_review(&run, None).await.expect("a fresh read runs").as_deref(),
+      Some(moved.as_str()),
+      "a new review round records the head the branch holds now"
+    );
+  }
+
+  #[tokio::test]
+  async fn a_work_run_without_a_repository_records_no_review_start() {
+    let run: RunRecord = serde_json::from_value(json!({
+      "id": "work-run",
+      "session_id": "task-session",
+      "kind": "work",
+    }))
+    .expect("the work run record parses");
+    assert_eq!(review_start_sha_for_review(&run, None).await.expect("the start reads"), None);
   }
 }

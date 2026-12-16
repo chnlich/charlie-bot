@@ -110,7 +110,7 @@ async fn publishing_pushes_the_task_branch_records_the_approval_and_leaves_the_b
   let venue = Venue::new("fake-branch-delivery-value-0001");
   let head = git(&venue.repo, &["rev-parse", "HEAD"]);
 
-  let record = publish(&venue.ctx(), &venue.home).await.expect("the branch is published");
+  let record = publish(&venue.ctx(), &venue.home, None).await.expect("the branch is published");
 
   assert_eq!(record.state, land::STATE_APPROVED_NOT_LANDED);
   assert_eq!((record.sha.as_str(), record.base.as_str(), record.pushed_at.as_deref()), (head.as_str(), "main", None));
@@ -135,13 +135,13 @@ async fn publishing_pushes_the_task_branch_records_the_approval_and_leaves_the_b
 #[ignore = "integration"]
 async fn a_review_fix_published_by_a_second_call_replaces_the_approved_commit() {
   let venue = Venue::new("fake-branch-delivery-value-0002");
-  publish(&venue.ctx(), &venue.home).await.expect("the first head is published");
+  publish(&venue.ctx(), &venue.home, None).await.expect("the first head is published");
   let fixed = commit(&venue.repo, "fix.txt", "fix\n");
 
   let stale = venue.refusal().await;
   assert!(stale.contains("moved to") && stale.contains(&fixed), "the refusal names the unapproved tip: {stale}");
 
-  let record = publish(&venue.ctx(), &venue.home).await.expect("the fixed head is published");
+  let record = publish(&venue.ctx(), &venue.home, None).await.expect("the fixed head is published");
   assert_eq!(record.sha, fixed);
   assert_eq!(venue.origin_ref(BRANCH), Some(fixed.clone()));
   let (approved, _) = approved_branch(&venue.work_run(), &venue.session_dir).await.expect("the check runs");
@@ -154,7 +154,7 @@ async fn uncommitted_tracked_changes_refuse_the_delivery_before_any_push() {
   let venue = Venue::new("fake-branch-delivery-value-0003");
   fs::write(venue.repo.join("tracked.txt"), "edited\n").expect("the tracked file is edited");
 
-  let error = publish(&venue.ctx(), &venue.home).await.expect_err("the worktree is dirty");
+  let error = publish(&venue.ctx(), &venue.home, None).await.expect_err("the worktree is dirty");
 
   assert!(format!("{error:#}").contains("uncommitted changes"), "{error:#}");
   assert_eq!(venue.origin_ref(BRANCH), None, "nothing is pushed");
@@ -168,7 +168,7 @@ async fn a_credential_value_in_the_diff_refuses_the_delivery_before_any_push() {
   let venue = Venue::new(SECRET);
   commit(&venue.repo, "notes.txt", &format!("the key is {SECRET}\n"));
 
-  let error = publish(&venue.ctx(), &venue.home).await.expect_err("the diff holds the value");
+  let error = publish(&venue.ctx(), &venue.home, None).await.expect_err("the diff holds the value");
 
   assert!(!format!("{error:#}").contains(SECRET), "the refusal never prints the value");
   assert_eq!(venue.origin_ref(BRANCH), None, "nothing is pushed");
@@ -248,7 +248,7 @@ async fn a_delivery_whose_work_made_no_commit_names_the_missing_commit() {
 #[ignore = "integration"]
 async fn a_branch_delivery_squash_merged_by_its_pull_request_completes_on_the_base() {
   let venue = Venue::new("fake-branch-delivery-value-0008");
-  let head = publish(&venue.ctx(), &venue.home).await.expect("the branch is published").sha;
+  let head = publish(&venue.ctx(), &venue.home, None).await.expect("the branch is published").sha;
   git(&venue.repo, &["switch", "-q", "main"]);
   git(&venue.repo, &["merge", "-q", "--squash", BRANCH]);
   git(&venue.repo, &["commit", "-q", "-m", "feature (#344)"]);
@@ -270,7 +270,7 @@ async fn a_branch_delivery_squash_merged_by_its_pull_request_completes_on_the_ba
 async fn a_multi_commit_branch_squash_merged_by_its_pull_request_completes_on_the_base() {
   let venue = Venue::new("fake-branch-delivery-value-0010");
   commit(&venue.repo, "second.txt", "two\n");
-  let head = publish(&venue.ctx(), &venue.home).await.expect("the branch is published").sha;
+  let head = publish(&venue.ctx(), &venue.home, None).await.expect("the branch is published").sha;
   git(&venue.repo, &["switch", "-q", "main"]);
   git(&venue.repo, &["merge", "-q", "--squash", BRANCH]);
   git(&venue.repo, &["commit", "-q", "-m", "feature (#345)"]);
@@ -291,7 +291,7 @@ async fn a_multi_commit_branch_squash_merged_by_its_pull_request_completes_on_th
 async fn a_multi_commit_branch_partly_on_the_base_stays_blocked() {
   let venue = Venue::new("fake-branch-delivery-value-0011");
   commit(&venue.repo, "second.txt", "two\n");
-  publish(&venue.ctx(), &venue.home).await.expect("the branch is published");
+  publish(&venue.ctx(), &venue.home, None).await.expect("the branch is published");
   git(&venue.repo, &["switch", "-q", "main"]);
   git(&venue.repo, &["merge", "-q", "--squash", &format!("{BRANCH}~1")]);
   git(&venue.repo, &["commit", "-q", "-m", "first commit only (#346)"]);
@@ -308,11 +308,32 @@ async fn a_multi_commit_branch_partly_on_the_base_stays_blocked() {
 #[ignore = "integration"]
 async fn a_branch_delivery_whose_branch_is_gone_and_whose_commit_is_not_on_the_base_stays_blocked() {
   let venue = Venue::new("fake-branch-delivery-value-0009");
-  let head = publish(&venue.ctx(), &venue.home).await.expect("the branch is published").sha;
+  let head = publish(&venue.ctx(), &venue.home, None).await.expect("the branch is published").sha;
   git(&venue.repo, &["push", "-q", "origin", "--delete", BRANCH]);
 
   let reason = venue.refusal().await;
 
   assert!(reason.contains(&format!("the approved commit {head} does not verify on origin/{BRANCH}")), "{reason}");
   assert!(reason.contains("and it is not on origin/main"), "the base is checked too: {reason}");
+}
+
+/// A head that moved after the review run's first review recorded its start is refused before the push: the
+/// delivery publishes only the head the review saw, and the refusal names the start, the current head and the new
+/// independent review the head needs.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_head_that_moved_after_the_review_started_is_refused_before_the_push() {
+  let venue = Venue::new("fake-branch-delivery-value-0012");
+  let reviewed = git(&venue.repo, &["rev-parse", "HEAD"]);
+  let moved = commit(&venue.repo, "late.txt", "late\n");
+  let start = ReviewStart { run_id: "review-run".to_string(), sha: reviewed.clone() };
+
+  let error = publish(&venue.ctx(), &venue.home, Some(&start)).await.expect_err("the moved head is refused");
+
+  let text = format!("{error:#}");
+  assert!(text.contains(&reviewed), "the refusal names the review start: {text}");
+  assert!(text.contains(&moved), "the refusal names the current head: {text}");
+  assert!(text.contains("independent review"), "the refusal asks for a new review: {text}");
+  assert_eq!(venue.origin_ref(BRANCH), None, "nothing is pushed");
+  assert_eq!(land::read_landing_record(&venue.session_dir).expect("the record reads"), None);
 }

@@ -68,6 +68,7 @@ fn explicit_pr_text_replaces_commit_derived_values() {
     body: Some("Resolved body".to_string()),
     evidence_dir: None,
     caller_run_token: None,
+    review_start: None,
     logging_only_confirmed: false,
   };
   let text = resolve_pr_text(&[], &options).expect("explicit values need no commit range");

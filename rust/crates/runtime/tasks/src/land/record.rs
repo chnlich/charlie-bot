@@ -140,6 +140,25 @@ pub(super) fn superseded(session_dir: &Path, queued: &str) -> anyhow::Result<boo
   Ok(record.sha != queued)
 }
 
+/// The check a queued command of `sha` passes before it works: the session's landing record must exist and name
+/// `sha`. `charliebot land` writes that record for the head it judged, so a `land queue run` for any other sha
+/// names a head no landing checked, and is refused before a scratch worktree exists.
+pub(super) fn require_queued_head(session_dir: &Path, sha: &str) -> anyhow::Result<()> {
+  let record = read_landing_record(session_dir)?.ok_or_else(|| {
+    anyhow::anyhow!(
+      "{} holds no landing record; `charliebot land` writes it before the queue runs",
+      session_dir.display()
+    )
+  })?;
+  anyhow::ensure!(
+    record.sha == sha,
+    "the landing record names {}, but `charliebot land queue run` was called for {sha}; \
+     run `charliebot land` for the head the review approved",
+    record.sha
+  );
+  Ok(())
+}
+
 /// Writes `record`, a state of the queued landing of `queued`, only while the session's record still names `queued`, so
 /// a command that a newer call superseded never overwrites that call's record. Returns whether the record was written.
 pub(super) fn write_queued_record(session_dir: &Path, queued: &str, record: &LandingRecord) -> anyhow::Result<bool> {

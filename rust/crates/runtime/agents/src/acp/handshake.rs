@@ -118,13 +118,14 @@ async fn await_result(
 
 #[cfg(test)]
 mod tests {
+  use std::io::Write;
   use std::sync::{Arc, Mutex};
 
   use super::{HandshakeSpec, SessionStart, run};
   use crate::temporary_unavailable::is_temporary_unavailable_error;
   use charliebot_services::midturn_delivery::ExitedProbe;
   use serde_json::{Value, json};
-  use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+  use tokio::io::{AsyncBufReadExt, BufReader};
 
   async fn run_handshake(
     start: SessionStart,
@@ -153,9 +154,9 @@ mod tests {
         };
         response["jsonrpc"] = json!("2.0");
         response["id"] = json!(id);
-        let mut raw = tokio::fs::OpenOptions::new().append(true).open(&server_raw_path).await?;
-        raw.write_all(format!("{response}\n").as_bytes()).await?;
-        raw.flush().await?;
+        let mut raw = std::fs::OpenOptions::new().append(true).open(&server_raw_path)?;
+        raw.write_all(format!("{response}\n").as_bytes())?;
+        raw.flush()?;
       }
     });
     let exited: ExitedProbe = Arc::new(|| false);
@@ -179,7 +180,7 @@ mod tests {
     json!({"result": result})
   }
 
-  #[tokio::test]
+  #[tokio::test(start_paused = true)]
   async fn an_unknown_model_after_an_empty_catalog_is_temporary_unavailable() {
     for start in [SessionStart::New, SessionStart::Load("previous-session".to_string())] {
       let error = run_handshake(
@@ -194,7 +195,7 @@ mod tests {
     }
   }
 
-  #[tokio::test]
+  #[tokio::test(start_paused = true)]
   async fn an_unknown_model_with_a_loaded_catalog_keeps_the_request_refusal() {
     let error = run_handshake(
       SessionStart::New,
@@ -207,12 +208,12 @@ mod tests {
     assert!(!is_temporary_unavailable_error(&error.to_string()));
   }
 
-  #[tokio::test]
+  #[tokio::test(start_paused = true)]
   async fn an_empty_catalog_still_accepts_a_successful_model_selection() -> anyhow::Result<()> {
     run_handshake(SessionStart::New, session_response(None), json!({"result": {}})).await
   }
 
-  #[tokio::test]
+  #[tokio::test(start_paused = true)]
   async fn a_session_authentication_refusal_fails_fast() {
     for start in [SessionStart::New, SessionStart::Load("previous-session".to_string())] {
       let error = run_handshake(

@@ -39,3 +39,4 @@ charliebot-backends.workspace = true
 charliebot-core = { workspace = true, features = ["test-support"] }
 serde_yaml.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

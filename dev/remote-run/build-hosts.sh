@@ -85,7 +85,7 @@ remote_run_record_skip() {
 remote_run_skip_host() {
   local host=$1 status=$2 reason stop=87
   if (( status == REMOTE_RUN_TAILSCALE_STATUS )); then
-    reason='its Tailscale SSH approval is required (the link is above)'
+    reason=$REMOTE_RUN_TAILSCALE_REASON
     stop=$REMOTE_RUN_TAILSCALE_STATUS
   else
     reason="its connectivity check failed (exit $status)"

@@ -58,7 +58,7 @@ remote_run_sweep_hosts() {
       remote_run_skip_host "$host" "$status"
       continue
     fi
-    remote_run_refresh_remote_exec
+    remote_run_refresh_remote_exec || remote_run_exit_step "$?"
     remote_run_toolchain_preflight
     remote_run_sweep "$dry_run" "$tree_retention_days" "$sync_root" "$tree_name"
     if (( dry_run == 0 && make_room == 1 && REMOTE_RUN_MIN_FREE_GIB > 0 )); then

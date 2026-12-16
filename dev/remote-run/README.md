@@ -256,7 +256,7 @@ host is swept first and then the first listed host runs its cleaning pass (see "
 5. The upload: rsync with the tree's `.gitignore` as filters, excluding `.git`, `.venv`,
    `__pycache__`, and `rust/target`. A remote path the local tree ignores is protected from the
    sync's delete. After a cargo upload, the local `rust/target` is deleted: the build host owns
-   the build outputs.
+   the build outputs. A login link that stops the upload exits 86.
 6. The remote preparation, before the command:
    - a synthetic git commit with an `origin/main` ref in the synced tree, refreshed after every
      upload, so tests that read git history pass;
@@ -280,7 +280,8 @@ host is swept first and then the first listed host runs its cleaning pass (see "
    `CARGO_BUILD_JOBS=4`, and log their slot wait to `slot-waits.log`; every command runs under
    `nice -n 19`.
 8. The copy-back: rsync of the command's changes to the original directory. Its failure is printed, and the run's
-   status follows the Exit codes table.
+   status follows the Exit codes table. A login link that stops it exits 86 and names the command's finished status;
+   the command's changes stay on the build host.
 
 `remote-exec.pl` makes itself a child subreaper on the build host, so daemons the command starts,
 tmux servers included, are adopted instead of reparented away. It stops every descendant when the
@@ -325,9 +326,10 @@ repository.
 
 | Code | Meaning |
 |---|---|
-| command's own code | A listed build host answered; the exit code comes back unchanged, 255 included. A failed copy-back of the command's changes does not replace a non-zero code: the copy-back failure is printed and the command's code comes back. A command that succeeded takes the copy-back's status. |
+| command's own code | A listed build host answered; the exit code comes back unchanged, 255 included. A failed copy-back of the command's changes does not replace a non-zero code: the copy-back failure is printed and the command's code comes back. A login link that stops the copy-back is the exception: it exits 86 whatever the command's code (see 86). A command that succeeded takes the copy-back's status. |
+| rsync's own status | An upload (step 5) or a copy-back (step 8) fails with no Tailscale login link. The failure is printed with rsync's output. An upload exits with rsync's status. A copy-back exits with it when the command succeeded; otherwise the command's code comes back. |
 | 2 | The runner refused the run because an argument, configuration, ownership, process inspection, module, pre-sync or removal check failed. It also replaces the command's code, whatever that code was, when a process the command left behind outlives the stop wait. |
-| 86 | No listed build host answered or had room, and at least one showed a Tailscale login link. ssh-guard stopped that check at the link, so the run did not wait. The runner prints a stop text that tells the agent to end the run and report the blocker, with the full `/host-auth` page URL, and names each host and its failure. |
+| 86 | No listed build host answered or had room, and at least one showed a Tailscale login link. ssh-guard stopped that check at the link, so the run did not wait. The runner prints a stop text that tells the agent to end the run and report the blocker, with the full `/host-auth` page URL, and names each host and its failure. A login link that stops a step after the host was chosen (the sync, the command, or the copy-back), or the program sync that the host choice makes, also exits 86, with the same stop text and `/host-auth` page. |
 | 87 | No listed build host answered or had room, and none showed a login link: each failed its check, ran past its 60-second limit, or had no room after cleaning. The runner tells the agent to end the run and report the blocker without retrying; it prints no `/host-auth` URL and names each host and its failure. |
 
 ## Refused toolchains

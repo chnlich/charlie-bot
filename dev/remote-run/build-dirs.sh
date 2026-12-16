@@ -24,15 +24,16 @@ remote_run_make_room_command() {
 
 # Asks $host to make room for a floor of $floor_gib GiB. The request runs this checkout's remote-exec program there, so
 # the program is synced to the host first. Returns 0 when the host has the floor, 1 when it does not, and 86 when ssh
-# asks for a Tailscale approval. Any other failure stops the run. Sets REMOTE_RUN_ROOM_FREE_KIB and the in-use and
-# recent counts from the summary line, the last line of the output.
+# asks for a Tailscale approval at the make-room request. A login at the program sync ends the run with 86 and the stop
+# text, as a step after the host choice does. Any other failure stops the run. Sets REMOTE_RUN_ROOM_FREE_KIB and the
+# in-use and recent counts from the summary line, the last line of the output.
 remote_run_make_room() {
   local host=$1 mode=$2 floor_gib=$3 own=$4 status=0 summary
   local answer_pattern='^make-room: (enough|short) free_kib=([0-9]+) removed=([0-9]+) in_use=([0-9]+) recent=([0-9]+)$'
   REMOTE_RUN_HOST=$host
   remote_run_refresh_remote_exec || status=$?
   if (( status == REMOTE_RUN_TAILSCALE_STATUS )); then
-    return "$status"
+    remote_run_exit_step "$status"
   fi
   if (( status != 0 )); then
     remote_run_fail "cannot sync the remote-exec program to build host $host (status $status)"
@@ -91,9 +92,7 @@ remote_run_dry_run_listing() {
   local status=0
   remote_run_make_room "${REMOTE_RUN_HOSTS[0]}" dry-run "$REMOTE_RUN_MIN_FREE_GIB" - || status=$?
   if (( status == REMOTE_RUN_TAILSCALE_STATUS )); then
-    remote_run_stop_text "build host ${REMOTE_RUN_HOSTS[0]} asks for a Tailscale approval"
-    remote_run_host_auth_text
-    exit "$status"
+    remote_run_exit_step "$status"
   fi
   printf '%s\n' "$REMOTE_RUN_OUTPUT"
 }

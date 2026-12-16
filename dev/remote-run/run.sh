@@ -10,13 +10,15 @@
 # in any other directory it covers the current directory. Before each command the build host's trees are swept
 # only when ENABLE_HOURLY_TREE_SWEEP is 0; by default the hourly handler runs --sweep instead. --dry-run runs the
 # sweep as a report only, and --sweep runs it alone. The command's exit code comes back unchanged once the
-# connectivity check has passed, 255 included; a failed copy-back is printed and does not replace a non-zero code.
+# connectivity check has passed, 255 included; a failed copy-back is printed and does not replace a non-zero code, but
+# a login link that stops the copy-back does (86).
 # The build host is chosen by remote_run_select_host (build-hosts.sh): the listed host where the run's tree was used
 # last, when that host answers, else the first listed host that answers; a host can take the build when its free space
 # reaches remote_run.min_free_gib GiB after its build directories are removed (build-dirs.sh). The first listed host is
 # the only one that removes build directories. A host that shows a Tailscale login link is skipped at once.
 # Exit 2 is this script's own refusal: an argument, configuration or module check, or a sync check. 86 is the exit
-# when no listed host can take the build and one asked for a Tailscale login, and 87 when none can take it otherwise.
+# when no listed host can take the build and one asked for a Tailscale login, and also when a login link stops the sync,
+# the command or the copy-back after the host was chosen; 87 is the exit when none can take it otherwise.
 #
 # -h or --help, given alone, prints the usage to stdout and exits 0. Any other first argument that
 # starts with "-" exits 2 with the usage on stderr, except --dry-run and --sweep given alone. Both checks run
@@ -48,9 +50,10 @@ is kept. After the sweep, the first listed host removes build directories until 
 deletes nothing. --sweep runs the sweep alone and prints how many trees it removed and kept.
 
 Exit codes: the command's own code, unchanged once a build host has answered, 255 included, and kept when the
-copy-back of its changes fails; 2 for this script's own refusal: an argument, configuration or module check, or a
-sync check; 86 when no listed build host can take the build and one asked for a Tailscale login link; 87 when none
-can take it otherwise.
+copy-back of its changes fails (a login link that stops the copy-back gives 86 instead); 2 for this script's own
+refusal: an argument, configuration or module check, or a sync check; 86 when no listed build host can take the build
+and one asked for a Tailscale login link, or when a login link stops the sync, the command or the copy-back after the
+host was chosen; 87 when none can take it otherwise.
 EOF
 }
 
@@ -185,10 +188,10 @@ fi
 # The command goes to the build host that remote_run_select_host chooses; its name and free space go to stderr with the
 # run's output. The command's words decide whether the run needs room on its host.
 remote_run_select_host "$@"
-remote_run_refresh_remote_exec
-remote_run_toolchain_preflight
+remote_run_refresh_remote_exec || remote_run_exit_step "$?"
+remote_run_toolchain_preflight || remote_run_exit_step "$?"
 if [[ -n "$python_version" ]]; then
-  remote_run_python_preflight "$python_version"
+  remote_run_python_preflight "$python_version" || remote_run_exit_step "$?"
 fi
 
 exclude_args=(
@@ -207,7 +210,7 @@ if remote_run_capture "$marker_query"; then
 else
   status=$?
   printf 'sync: cannot inspect build host tree ownership (status %s): %s\n' "$status" "$REMOTE_RUN_OUTPUT" >&2
-  exit "$status"
+  remote_run_exit_step "$status"
 fi
 encoded_root=$(printf '%s' "$sync_root" | base64 -w0)
 if [[ "$existing_record" != '__NO_LOCAL_ROOT_RECORD__' ]]; then
@@ -253,7 +256,7 @@ if [[ "$existing_record" != '__NO_LOCAL_ROOT_RECORD__' ]]; then
     status=$?
     printf 'sync: failed to check build host tree %s before replacing it (status %s): %s\n' \
       "$tree_name" "$status" "$REMOTE_RUN_OUTPUT" >&2
-    exit "$status"
+    remote_run_exit_step "$status"
   fi
 fi
 
@@ -265,10 +268,10 @@ if remote_run_capture "$remote_claim"; then
 else
   status=$?
   printf 'sync: cannot claim build host tree %s (status %s): %s\n' "$tree_name" "$status" "$REMOTE_RUN_OUTPUT" >&2
-  exit "$status"
+  remote_run_exit_step "$status"
 fi
 
-remote_run_collect_ignored_filters "$sync_root" "$tree_name"
+remote_run_collect_ignored_filters "$sync_root" "$tree_name" || remote_run_exit_step "$?"
 ignored_filter_args=("${REMOTE_RUN_IGNORED_FILTERS[@]}")
 
 # Do not queue an upload behind a sweep lock: it could otherwise recreate the tree after that sweep removes it.
@@ -281,7 +284,7 @@ if remote_run_rsync_capture --archive --delete "${exclude_args[@]}" "${ignored_f
 else
   status=$?
   if (( status == REMOTE_RUN_TAILSCALE_STATUS )); then
-    exit "$status"
+    remote_run_exit_step "$status"
   fi
   printf 'sync: the local upload failed (status %s)\n' "$status" >&2
   exit "$status"
@@ -302,7 +305,7 @@ if remote_run_names_origin_main "$@"; then
 fi
 if (( base_relative )); then
   remote_run_read_base_tree "$sync_root" || exit 2
-  remote_run_ship_base_tree "$sync_root" "$base/trees/$tree_name" "$REMOTE_RUN_BASE_TREE" || exit $?
+  remote_run_ship_base_tree "$sync_root" "$base/trees/$tree_name" "$REMOTE_RUN_BASE_TREE" || remote_run_exit_step "$?"
   remote_commit_command=$(remote_run_base_commit_command "$base/trees/$tree_name" "$REMOTE_RUN_BASE_TREE" \
     "$origin_command")
 else
@@ -313,7 +316,7 @@ if remote_run_capture "$remote_commit_command"; then
 else
   status=$?
   if (( status == REMOTE_RUN_TAILSCALE_STATUS )); then
-    exit "$status"
+    remote_run_exit_step "$status"
   fi
   printf 'sync: the remote tree git history could not be prepared (status %s): %s\n' \
     "$status" "$REMOTE_RUN_OUTPUT" >&2
@@ -346,12 +349,13 @@ wait "$REMOTE_RUN_SSH_PID" || command_status=$?
 REMOTE_RUN_SSH_PID=''
 
 if (( command_status == REMOTE_RUN_TAILSCALE_STATUS )); then
-  exit "$command_status"
+  remote_run_exit_step "$command_status"
 fi
 
 # The command's changes come back to the caller's tree. A failed copy-back is printed, then the exit below decides the
 # status: a command that exited non-zero keeps its own code, so a caller gates on the failure the command reported.
-# A login link (86) from the copy-back still wins, and a command that succeeded takes the copy-back's status.
+# A login link (86) from the copy-back wins over either, and then the command's changes stay on the build host, which the
+# message says. A command that succeeded takes the copy-back's status.
 copy_back_status=0
 remote_run_collect_ignored_filters "$sync_root" "$tree_name" || copy_back_status=$?
 if (( copy_back_status == 0 )); then
@@ -360,10 +364,15 @@ if (( copy_back_status == 0 )); then
     --rsync-path="$remote_rsync_path" \
     --rsh "$REMOTE_RUN_RSYNC_RSH" "$remote_tree" "$sync_root/" || copy_back_status=$?
 fi
+if (( copy_back_status == REMOTE_RUN_TAILSCALE_STATUS )); then
+  printf 'sync: the command finished on build host %s with status %s; its changes were not copied back\n' \
+    "$REMOTE_RUN_HOST" "$command_status" >&2
+  remote_run_exit_step "$copy_back_status"
+fi
 if (( copy_back_status != 0 )); then
   printf 'sync: the build host changes could not be copied back (status %s)\n' "$copy_back_status" >&2
 fi
-if (( copy_back_status == REMOTE_RUN_TAILSCALE_STATUS || command_status == 0 )); then
+if (( command_status == 0 )); then
   exit "$copy_back_status"
 fi
 exit "$command_status"

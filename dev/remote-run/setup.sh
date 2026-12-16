@@ -228,7 +228,7 @@ for host in "${targets[@]}"; do
     exit "$status"
   fi
 
-  remote_run_refresh_remote_exec
+  remote_run_refresh_remote_exec || remote_run_exit_step "$?"
   printf 'setup complete on build host %s (%s): Node %s with npm, Rust 1.99.0%s, sccache, clippy, rustfmt, and four Cargo slots are ready\n' \
     "$host" "$arch" "$node_release" "$python_note" >&2
 done

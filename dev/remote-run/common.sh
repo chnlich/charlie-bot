@@ -6,6 +6,9 @@
 
 REMOTE_RUN_SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 REMOTE_RUN_TAILSCALE_STATUS=86
+# The reason that a host's stop text gives when its ssh asked for a Tailscale login; the host choice and the steps after it
+# both print it.
+REMOTE_RUN_TAILSCALE_REASON='its Tailscale SSH approval is required (the link is above)'
 REMOTE_RUN_OUTPUT=''
 REMOTE_RUN_LOCAL_PYTHON_VERSION=''
 REMOTE_RUN_WORKTREE_ROOT=''
@@ -243,6 +246,17 @@ remote_run_host_auth_text() {
   fi
 }
 
+# Ends the run with the status of a step that ran after the build host was chosen. A Tailscale login link (86) prints the
+# stop text and the /host-auth page, as the host choice does (build-hosts.sh); any other status exits unchanged.
+remote_run_exit_step() {
+  local status=$1
+  if (( status == REMOTE_RUN_TAILSCALE_STATUS )); then
+    remote_run_stop_text "build host $REMOTE_RUN_HOST: $REMOTE_RUN_TAILSCALE_REASON."
+    remote_run_host_auth_text
+  fi
+  exit "$status"
+}
+
 remote_run_capture() {
   local remote_command=$1 output status
   status=0
@@ -339,15 +353,17 @@ remote_run_collect_ignored_filters() {
   mapfile -d '' -t REMOTE_RUN_IGNORED_FILTERS < <(printf '%s' "$filter_args_b64" | base64 -d)
 }
 
+# Runs rsync with its stderr captured too: the login link that ssh-guard prints goes to rsync's stderr, and rsync itself
+# exits 12 when its remote shell stops, so the link is the only sign of a login. A link or status 86 returns 86.
 remote_run_rsync_capture() {
   local output status
   status=0
-  output=$(rsync "$@") || status=$?
+  output=$(rsync "$@" 2>&1) || status=$?
   if (( status == REMOTE_RUN_TAILSCALE_STATUS )) || [[ "$output" == *'Tailscale SSH approval is required at '* ]]; then
     printf '%s\n' "$output" >&2
     return "$REMOTE_RUN_TAILSCALE_STATUS"
   fi
-  if (( status != 0 )) && [[ -n "$output" ]]; then
+  if [[ -n "$output" ]]; then
     printf '%s\n' "$output" >&2
   fi
   return "$status"

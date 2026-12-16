@@ -10,7 +10,8 @@
 //! `run.sh --dry-run` lists selections and the build directories a removal would delete, without deleting either. It stops
 //! with exit 2 while the list is unset. After the check, the
 //! command's exit code comes back unchanged, 255 included, and a failed copy-back of its changes does not replace a
-//! non-zero code. Owner records identify the caller host and local root, and a tree's name is its basename plus a
+//! non-zero code. A login link at the sync, the command or the copy-back after the choice exits 86 with the stop text.
+//! Owner records identify the caller host and local root, and a tree's name is its basename plus a
 //! digest of that record, so two local directories with one basename get two trees. A tree whose current
 //! record names a gone root, or a live root of a closed task, takes the gone-root removal unless an untracked or
 //! uncommitted entry has no identical copy in the local root; a kept tree is logged with its reason. The checked entry
@@ -113,7 +114,14 @@ case "$last" in
     FAKE_DF_KIB=$(cat -- "${FAKE_PROBE_ROOT:?}/$check_host/free-kib") HOME="$make_room_home" eval "$last"
     exit $?
     ;;
-  *" exec "*) exit "${FAKE_REMOTE_STATUS:-0}" ;;
+  *" exec "*)
+    # FAKE_COMMAND_LINK stops the command's ssh at a login link, as the check does.
+    if [[ -n "${FAKE_COMMAND_LINK:-}" ]]; then
+      echo "# To authenticate, visit: https://login.tailscale.com/a/l0000000000000" >&2
+      exec sleep "${FAKE_LINK_HOLD:-5}"
+    fi
+    exit "${FAKE_REMOTE_STATUS:-0}"
+    ;;
   true|*remote-run-probe*)
     # The check names its host as the second word from the end. FAKE_LINK_HOST and FAKE_CHECK_FAIL_HOST limit the link
     # and the failure to one host; unset, each applies to every host.
@@ -168,6 +176,36 @@ exit 0
 
 const FAKE_RSYNC: &str = r##"
 printf '%s\n' "rsync $*" >>"${FAKE_SSH_LOG:?}"
+# A login link stops the remote shell that rsync runs, as ssh-guard stops it: the guard runs against the ssh stand-in
+# with the link, rsync then exits 12 and prints only its own error. The host is the first argument.
+rsync_login() {
+  local host=$1 rsh=''
+  shift
+  while (( $# )); do
+    if [[ "$1" == --rsh ]]; then
+      rsh=$2
+      break
+    fi
+    shift
+  done
+  FAKE_LINK=1 eval "$rsh $host true" </dev/null >/dev/null
+  echo 'rsync: connection unexpectedly closed (0 bytes received so far) [sender]' >&2
+  exit 12
+}
+if [[ -n "${FAKE_UPLOAD_LOGIN:-}" && "${*: -1}" == *"/trees/"* ]]; then
+  destination="${*: -1}"
+  rsync_login "${destination%%:*}" "$@"
+fi
+if [[ -n "${FAKE_COPY_BACK_LOGIN:-}" && "${@: -2:1}" == *:~/*/trees/* ]]; then
+  source="${@: -2:1}"
+  rsync_login "${source%%:*}" "$@"
+fi
+if [[ -n "${FAKE_SYNC_LOGIN:-}" && "${*: -1}" == *":~/"*"/remote-exec-"* ]]; then
+  destination="${*: -1}"
+  if [[ -z "${FAKE_SYNC_LOGIN_HOST:-}" || "$destination" == "$FAKE_SYNC_LOGIN_HOST:"* ]]; then
+    rsync_login "${destination%%:*}" "$@"
+  fi
+fi
 if [[ -n "${FAKE_UPLOAD_STATUS:-}" && "${*: -1}" == *"/trees/"* ]]; then
   exit "$FAKE_UPLOAD_STATUS"
 fi
@@ -2043,6 +2081,121 @@ fn a_failed_copy_back_after_a_passing_command_fails_the_run() {
   let run = run_command_with_statuses(&sandbox, &project, "0", Some("23"));
   assert!(copy_back_ran(&sandbox, &project), "the copy-back never ran: {}", run.describe());
   assert_eq!(run.code, 23, "{}", run.describe());
+}
+
+/// Runs `echo remote` from `project` on the fake ssh and rsync, with the step that `login` names meeting a login link:
+/// FAKE_UPLOAD_LOGIN the upload, FAKE_COPY_BACK_LOGIN the copy-back, FAKE_COMMAND_LINK the command. The command exits with
+/// `remote_status`.
+fn run_with_login_at(
+  sandbox: &Sandbox,
+  project: &Path,
+  login: &str,
+  remote_status: &str,
+) -> harness::Run {
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli(sandbox);
+  let mut env = run_env(sandbox, CONFIG);
+  env.insert("FAKE_REMOTE_STATUS".to_string(), remote_status.to_string());
+  env.insert(login.to_string(), "1".to_string());
+  run_runner(&env, project, &["echo", "remote"])
+}
+
+/// A login link that stops the upload exits 86 with the stop text and the `/host-auth` page, and the command never runs.
+#[test]
+#[ignore = "integration"]
+fn a_login_link_during_the_upload_gives_86_and_the_stop_text() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let run = run_with_login_at(&sandbox, &project, "FAKE_UPLOAD_LOGIN", "0");
+  assert_eq!(run.code, 86, "{}", run.describe());
+  stop_text_is_printed(&run);
+  host_auth_page_is_printed(&run);
+  assert!(
+    !ssh_log(&sandbox).contains("--run-tree"),
+    "the command ran after the login: {}",
+    run.describe()
+  );
+}
+
+/// A login link that stops the command exits 86 with the stop text and the `/host-auth` page, and the copy-back never
+/// runs.
+#[test]
+#[ignore = "integration"]
+fn a_login_link_during_the_command_gives_86_and_the_stop_text() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let run = run_with_login_at(&sandbox, &project, "FAKE_COMMAND_LINK", "0");
+  assert_eq!(run.code, 86, "{}", run.describe());
+  stop_text_is_printed(&run);
+  host_auth_page_is_printed(&run);
+  assert!(
+    !copy_back_ran(&sandbox, &project),
+    "the copy-back ran after the login: {}",
+    run.describe()
+  );
+}
+
+/// A login link that stops the copy-back exits 86 with the stop text and the `/host-auth` page. The output says that the
+/// command finished with its status and that its changes were not copied back.
+#[test]
+#[ignore = "integration"]
+fn a_login_link_during_the_copy_back_gives_86_and_says_the_changes_stayed() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let run = run_with_login_at(&sandbox, &project, "FAKE_COPY_BACK_LOGIN", "0");
+  assert!(copy_back_ran(&sandbox, &project), "the copy-back never ran: {}", run.describe());
+  assert_eq!(run.code, 86, "{}", run.describe());
+  stop_text_is_printed(&run);
+  host_auth_page_is_printed(&run);
+  assert!(
+    run.stderr.contains("status 0") && run.stderr.contains("not copied back"),
+    "{}",
+    run.describe()
+  );
+}
+
+/// A login link that stops the program sync of the host choice ends the run with 86 and the stop text. The next listed host
+/// is not tried, as a run that stops at its sync does not choose another host.
+#[test]
+#[ignore = "integration"]
+fn a_login_link_during_the_host_choice_sync_ends_the_run_with_86() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli(&sandbox);
+  let project = project(&sandbox);
+  let mut env = run_env(&sandbox, TWO_HOSTS);
+  env.insert("FAKE_SYNC_LOGIN".to_string(), "1".to_string());
+  env.insert("FAKE_SYNC_LOGIN_HOST".to_string(), "build-a".to_string());
+  let run = run_runner(&env, &project, &["echo", "remote"]);
+  assert_eq!(run.code, 86, "{}", run.describe());
+  stop_text_is_printed(&run);
+  host_auth_page_is_printed(&run);
+  let log = ssh_log(&sandbox);
+  assert!(
+    !log.lines().any(|line| {
+      line.contains("build-b") && (line.contains("--make-room") || line.contains("remote-exec-"))
+    }),
+    "the run went on to build-b after the login: {log}"
+  );
+}
+
+/// A login link that stops the sweep's program sync exits 86 with the stop text and the `/host-auth` page.
+#[test]
+#[ignore = "integration"]
+fn a_login_link_during_the_sweep_sync_gives_86_and_the_stop_text() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli(&sandbox);
+  let project = project(&sandbox);
+  let mut env = run_env(&sandbox, CONFIG);
+  env.insert("FAKE_SYNC_LOGIN".to_string(), "1".to_string());
+  let run = run_runner(&env, &project, &["--sweep"]);
+  assert_eq!(run.code, 86, "{}", run.describe());
+  stop_text_is_printed(&run);
+  host_auth_page_is_printed(&run);
 }
 
 #[test]

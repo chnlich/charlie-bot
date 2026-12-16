@@ -412,6 +412,14 @@ impl AgentRunner {
             hook.await.map_err(|error| std::io::Error::other(error.to_string()))?;
           }
         }
+        if let Some(state) = &handler_state
+          && !state
+            .delivery_event_is_committed(&event)
+            .await
+            .map_err(|error| std::io::Error::other(error.to_string()))?
+        {
+          return Ok(());
+        }
         handler(event).await.map_err(|error| std::io::Error::other(error.to_string()))?;
         if input_fifo && handler_state.as_ref().is_some_and(|state| state.turn_status().is_some()) {
           handler_turn_stopped.store(true, Ordering::Release);

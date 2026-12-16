@@ -1255,6 +1255,9 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
     async move {
       if let Some(state) = &handler_state {
         state.settle_turn().await.map_err(|error| std::io::Error::other(error.to_string()))?;
+        if !state.delivery_event_is_committed(&event).await.map_err(|error| std::io::Error::other(error.to_string()))? {
+          return Ok(());
+        }
       }
       tracker.lock().expect("run timing mutex is not poisoned").on_event(&event);
       crate::midturn_delivery::record_ack(

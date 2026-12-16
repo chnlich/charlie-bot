@@ -430,6 +430,13 @@ impl Worker {
       async move {
         if let Some(state) = &handler_state {
           state.settle_turn().await.map_err(|error| std::io::Error::other(error.to_string()))?;
+          if !state
+            .delivery_event_is_committed(&event)
+            .await
+            .map_err(|error| std::io::Error::other(error.to_string()))?
+          {
+            return Ok(());
+          }
         }
         let mut watch = watch.lock().await;
         match handle_event(&sink, event, watch.as_deref_mut(), account).await {

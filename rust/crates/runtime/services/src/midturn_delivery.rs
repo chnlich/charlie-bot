@@ -25,6 +25,8 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::sync::watch::{self, Receiver, Sender};
 
+mod delivery_event;
+
 /// The `backend_kwargs` key that turns the live user-input path on for one Run. The backend's
 /// `midturn_launch_kwargs` writes it, and the task dispatcher reads it before binding the process, so both match this
 /// name instead of spelling it.
@@ -536,6 +538,8 @@ pub fn logged_keys(run_dir: &Path) -> anyhow::Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
   use super::*;
+  #[path = "failed_write_race.rs"]
+  mod failed_write_race;
 
   /// A codec that encodes each write as one line, names it by its input id, and signals delivery and turn end from
   /// the raw events it reads: a `delivered` event delivers the key it names, an `answer` event delivers every write
@@ -720,6 +724,7 @@ mod tests {
     assert_eq!(events[1]["type"], event_types::INPUT_DELIVERED);
     assert_eq!(events[1][event_types::INPUT_EVENT_ID], "m2");
     assert_eq!(events[1]["run_id"], run_id);
+    assert!(state.delivery_event_is_committed(&events[1]).await.unwrap());
     assert_eq!(state.observe(&json!({"delivered": "m2"})).unwrap().len(), 2, "the codec's own delivery repeats");
 
     state.observe(&json!({"type": "result"})).unwrap();

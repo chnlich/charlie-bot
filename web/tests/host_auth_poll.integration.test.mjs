@@ -201,8 +201,15 @@ const LINK_ROWS = [
 // `close` releases the server on every path: the check timers still pending, the responses still open and the
 // listening socket.
 // ---------------------------------------------------------------------------
-function startServer(rows, checkMs) {
-  const state = {rows: new Map(rows.map((row) => [row.id, row])), checking: new Set(), checks: 0, polls: 0, checkMs};
+function startServer(rows, checkMs, {dropChecks = false} = {}) {
+  const state = {
+    rows: new Map(rows.map((row) => [row.id, row])),
+    checking: new Set(),
+    checks: 0,
+    dropped: 0,
+    polls: 0,
+    checkMs,
+  };
   const timers = new Set();
   const pageHtml = renderPage({
     rows,
@@ -230,6 +237,12 @@ function startServer(rows, checkMs) {
     }
     const check = url.pathname.match(/^\/api\/host-auth\/rows\/([^/]+)\/check$/);
     if (req.method === 'POST' && check) {
+      if (dropChecks) {
+        // A connection that the network drops before any answer: the page's request fails as a fetch error.
+        state.dropped += 1;
+        req.socket.destroy();
+        return;
+      }
       const id = check[1];
       state.checking.add(id);
       const timer = setTimeout(() => {
@@ -239,6 +252,10 @@ function startServer(rows, checkMs) {
         answer(res, id);
       }, state.checkMs);
       timers.add(timer);
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/host-auth/sudo-requests') {
+      reply(res, 200, 'application/json', JSON.stringify({requests: []}));
       return;
     }
     const row = url.pathname.match(/^\/api\/host-auth\/rows\/([^/]+)$/);
@@ -274,8 +291,8 @@ async function awaitLoadCheck(page, state, after) {
 
 // The stub server, a Chrome profile directory and Chrome, released together on every path: a launch that throws, a
 // failed assertion and a passing run alike. A server or a profile directory that was made is always released.
-async function withChrome(body, {checkMs = 50, rows = [ACTIVE_LOGIN, IDLE_LOGIN]} = {}) {
-  const fixture = await startServer(rows, checkMs);
+async function withChrome(body, {checkMs = 50, rows = [ACTIVE_LOGIN, IDLE_LOGIN], dropChecks = false} = {}) {
+  const fixture = await startServer(rows, checkMs, {dropChecks});
   let profileDir = null;
   let chrome = null;
   try {
@@ -620,4 +637,26 @@ test('a login row keeps its id when a check or a poll updates it', async () => {
       'each login id is on one element',
     );
   });
+});
+
+// The page's error line is hidden when the load-time checks answer and the sudo list loads, so a normal session shows
+// no error above the sudo requests.
+test('a normal session shows no error line once the load-time check answers and the sudo list loads', async () => {
+  await withPage({}, async (page) => {
+    await until(async () => page.evaluate(`!document.getElementById('sudo-empty').hidden`), 'the sudo list');
+    assert.equal(await page.evaluate(`document.getElementById('page-error').hidden`), true);
+  });
+});
+
+// A load-time check whose connection the network drops is a real failure: the page shows the fetch error to the user.
+test('a load-time check that the network drops shows its fetch error in the error line', async () => {
+  await withChrome(async (chrome, fixture) => {
+    const page = await openPage(chrome.cdp, fixture.url, {width: 1280, height: 900});
+    await until(async () => fixture.state.dropped >= 1, 'the dropped check');
+    await until(
+      async () => page.evaluate(`!document.getElementById('page-error').hidden`),
+      'the error line',
+    );
+    assert.match(await page.evaluate(`document.getElementById('page-error').textContent`), /Failed to fetch/);
+  }, {dropChecks: true});
 });

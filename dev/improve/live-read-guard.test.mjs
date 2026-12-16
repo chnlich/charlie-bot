@@ -321,16 +321,27 @@ test('the capture form continues any GET, with the key on the base origin only',
   assert.equal(guard.refused, 0);
 });
 
-test('the capture form refuses every write method on any path, and counts each refusal', async () => {
-  const urls = [`${ORIGIN}/api/sessions/${SESSION}/read`, `${ORIGIN}/diff`];
+// A page's on-load check is a POST the capture refuses. The capture holds it while the screenshot is taken, so the page
+// shows no failed request, and the release then fails it. The server receives none of the held requests.
+test('the capture form holds each refused write until release, then fails it, and the server takes none', async () => {
+  const urls = [`${ORIGIN}/api/host-auth/rows/aws/check`, `${ORIGIN}/diff`];
   const requests = urls.flatMap((url) => ['POST', 'PUT', 'DELETE', 'PATCH'].map((method) => paused(method, url)));
-  const { guard, answered } = await answerAll(requests, installCaptureGuard);
-  assert.deepEqual(answered.map((call) => call.method), Array(requests.length).fill('Fetch.failRequest'));
-  assert.ok(answered.every((call) => call.params.errorReason === 'BlockedByClient'));
+  const { calls, send } = recordingSend();
+  const guard = await installCaptureGuard(send, ORIGIN, KEY);
+  const installed = calls.length;
+  for (const request of requests) await guard.answer(request);
+  assert.deepEqual(calls.slice(installed), [], 'no refused write is answered while the capture runs');
   assert.equal(guard.refused, requests.length);
+  await guard.release();
+  const released = calls.slice(installed);
+  assert.deepEqual(released.map((call) => call.method), Array(requests.length).fill('Fetch.failRequest'));
+  assert.deepEqual(released.map((call) => call.params.requestId), requests.map((request) => request.requestId));
+  assert.ok(released.every((call) => call.params.errorReason === 'BlockedByClient'));
+  await guard.release();
+  assert.equal(calls.length, installed + requests.length, 'a second release fails nothing more');
 });
 
-test('the capture form continues a CORS preflight unchanged, and refuses the write it asks about', async () => {
+test('the capture form continues a CORS preflight unchanged, and holds the write it asks about', async () => {
   const preflight = { 'Access-Control-Request-Method': 'GET', 'Access-Control-Request-Headers': 'authorization' };
   const writePreflight = { 'access-control-request-method': 'POST' };
   const { guard, answered } = await answerAll([
@@ -339,15 +350,9 @@ test('the capture form continues a CORS preflight unchanged, and refuses the wri
     paused('POST', `${ORIGIN}/api/sessions/${SESSION}/read`, { Authorization: 'Bearer page' }),
     paused('OPTIONS', 'http://other.example:9/api'),
   ], installCaptureGuard);
-  assert.deepEqual(answered.map((call) => call.method), [
-    'Fetch.continueRequest',
-    'Fetch.continueRequest',
-    'Fetch.failRequest',
-    'Fetch.failRequest',
-  ]);
+  assert.deepEqual(answered.map((call) => call.method), ['Fetch.continueRequest', 'Fetch.continueRequest']);
   assert.deepEqual(answered[0].params, { requestId: 'OPTIONS http://other.example:9/asset.js' });
   assert.deepEqual(answered[1].params, { requestId: `OPTIONS ${ORIGIN}/api/sessions/${SESSION}/read` });
-  assert.ok(answered.slice(2).every((call) => call.params.errorReason === 'BlockedByClient'));
   assert.equal(guard.refused, 2);
 });
 

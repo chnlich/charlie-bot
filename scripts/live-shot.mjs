@@ -9,8 +9,8 @@
 // and the capture adds it as the Authorization header of each request to that origin. Other origins get no key, and
 // no cookie is written: a cookie reaches every port on the host. The page's requests pass the capture form of
 // dev/improve/live-read-guard.mjs: a GET or HEAD of any path continues, a CORS preflight continues, and any other
-// request fails. The capture names no path table, so each view a release switch captures loads, and a request to
-// another origin loads without the key.
+// request is held until the screenshot is taken, then fails. The capture names no path table, so each view a release
+// switch captures loads, and a request to another origin loads without the key.
 //
 // The capture loads the view itself, with the key in place, so its first document is the view's. A document loaded
 // before the key is set opens the app's own access-key prompt (`initAuth` in web/static/js/config.js), and a capture
@@ -209,6 +209,7 @@ async function capture(browser, url) {
   const pendingInterceptions = new Set();
   let capturing = true;
   let interceptFailure = null;
+  let guard = null;
   browser.cdp.on('Page.lifecycleEvent', (message) => {
     if (message.sessionId === sessionId && message.params.name === 'load') loaded.add(message.params.loaderId);
   });
@@ -222,7 +223,7 @@ async function capture(browser, url) {
     await page.send('Page.setLifecycleEventsEnabled', { enabled: true });
     await page.send('Runtime.enable');
     await page.send('Network.enable');
-    const guard = await installCaptureGuard(page.send, origin, key);
+    guard = await installCaptureGuard(page.send, origin, key);
     browser.cdp.on('Fetch.requestPaused', (message) => {
       if (message.sessionId !== sessionId || !capturing) return;
       const pending = guard.answer(message.params).catch((error) => {
@@ -248,6 +249,9 @@ async function capture(browser, url) {
     return { png: Buffer.from(data, 'base64'), readings };
   } finally {
     capturing = false;
+    // The writes the page tried stay held until here, so the screenshot shows the page with no failed request. They
+    // fail now, and the server still receives none of them.
+    if (guard) await guard.release();
     await drainPausedRequests(pendingInterceptions);
     await browser.cdp.send('Target.closeTarget', { targetId });
     if (interceptFailure) throw interceptFailure;

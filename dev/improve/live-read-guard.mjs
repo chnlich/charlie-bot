@@ -14,10 +14,12 @@
 // whose path the read allow table below names continues. Under installCaptureGuard, which the release switch's capture
 // uses, a GET or HEAD of any path continues, and so does a CORS preflight: the browser sends one before a cross-origin
 // request with an Authorization header. The base URL's origin gets the access key in Authorization, no other origin
-// does, and the page's own Authorization header is dropped from every request. Any other request fails with
-// BlockedByClient and is counted in `refused`. A request that is refused is not a read, so a page that tries to write
-// sees the write fail and the server takes nothing. The capture form has no path table because a switch captures views
-// the table does not name (`/diff`, `/token-usage`, `/perfetto`); its refusals and its key rule are the same.
+// does, and the page's own Authorization header is dropped from every request. Any other request is counted in
+// `refused` and fails with BlockedByClient. The table form fails it when it is paused. The capture form holds it paused
+// until `release()`, so the page shows no failed request while the capture runs (a page's on-load check is such a
+// request); `release()` then fails each held request. A request that is refused is not a read, so the server takes
+// nothing either way. The capture form has no path table because a switch captures views the table does not name
+// (`/diff`, `/token-usage`, `/perfetto`); its refusals and its key rule are the same.
 // WebSocket frames are not requests, so Fetch does not pause them, and both forms keep the WebSocket layer.
 //
 // The driver installs the guard with installWriteGuard before the page's first navigation, so the guard runs before any
@@ -133,17 +135,21 @@ function continueWithKey(send, { requestId, request }, origin, key) {
 }
 
 // The HTTP layer of both forms: the document script, then Fetch pauses every request. `allowed(request)` says whether
-// a paused request continues; any other request fails with BlockedByClient and is counted in `refused`. A preflight
+// a paused request continues; any other request is counted in `refused`. With `holdRefused` false it fails with
+// BlockedByClient when paused; with `holdRefused` true it stays paused until `release()` fails it. A preflight
 // continues with the browser's own headers, since it carries no credential for the key to replace.
-async function installHttpGuard(send, origin, key, allowed) {
+async function installHttpGuard(send, origin, key, allowed, holdRefused) {
   await send('Page.addScriptToEvaluateOnNewDocument', { source: documentScript(origin, key) });
   await send('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
+  const held = [];
+  const failRefused = (requestId) => send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' });
   const guard = {
     refused: 0,
     async answer({ requestId, request }) {
       if (!allowed(request)) {
         guard.refused += 1;
-        await send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' });
+        if (holdRefused) held.push(requestId);
+        else await failRefused(requestId);
         return;
       }
       if (isPreflight(request)) {
@@ -151,6 +157,10 @@ async function installHttpGuard(send, origin, key, allowed) {
         return;
       }
       await continueWithKey(send, { requestId, request }, origin, key);
+    },
+    // Fails each held request, in the order it was paused. A request that is held after the release waits for the next.
+    async release() {
+      for (const requestId of held.splice(0)) await failRefused(requestId);
     },
   };
   return guard;
@@ -162,14 +172,15 @@ async function installHttpGuard(send, origin, key, allowed) {
 // answered; `refused` counts the requests that answer refused.
 export async function installLiveReadGuard(send, origin, key) {
   await installWriteGuard(send);
-  return installHttpGuard(send, origin, key, readAllowed);
+  return installHttpGuard(send, origin, key, readAllowed, false);
 }
 
 // installCaptureGuard SEND ORIGIN KEY installs the capture form of the guard, with the same result as
-// installLiveReadGuard: both layers, and the HTTP layer continues every GET and HEAD of any path.
+// installLiveReadGuard: both layers, and the HTTP layer continues every GET and HEAD of any path and holds each refused
+// request until `release()`.
 export async function installCaptureGuard(send, origin, key) {
   await installWriteGuard(send);
-  return installHttpGuard(send, origin, key, captureAllowed);
+  return installHttpGuard(send, origin, key, captureAllowed, true);
 }
 
 // installAccessKey SEND ORIGIN KEY installs the driver form on the page of the CDP session that SEND sends to: the

@@ -151,6 +151,8 @@ the node process's environment; no log or pull request body carries it.
 
 ## Appearance fixes
 
+These rules cover improve rounds and other fixes; a goal line that a rewrite scan opened follows UX goals below instead.
+
 A fix that changes how a page looks follows two rules, both set by T2037 (12-11):
 
 - A reversible fix lands first. The round's report then carries the before and after screenshots of the fix, at each

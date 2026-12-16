@@ -1219,6 +1219,7 @@ dependencies = [
  "brotli",
  "bytes",
  "charliebot-agents",
+ "charliebot-artifacts",
  "charliebot-cli-common",
  "charliebot-compat",
  "charliebot-core",

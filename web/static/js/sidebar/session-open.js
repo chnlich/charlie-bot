@@ -407,9 +407,9 @@ function renderSessionView(data, {stored = false} = {}) {
   setDisplayedSessionPlatform(session.channel_platform ?? null);
   Chat.mountWorkerSummary(data.worker_summary || null);
   // The plan registry the answer carries: the link cards of the first row read it when the engine
-  // mounts below, so it is set before that. An answer without the field (a plans file that does not
-  // load, or a stored copy from before it) clears the seed. A page without the artifact scripts has
-  // no seed to set.
+  // mounts below, so it is set before that. An answer without the field (a registry over the wire
+  // cap, a plans file that does not load, or a stored copy from before it) clears the seed. A page
+  // without the artifact scripts has no seed to set.
   if (typeof globalThis.seedPlanRegistry === 'function') {
     globalThis.seedPlanRegistry(session.id, data.plan_registry);
   }

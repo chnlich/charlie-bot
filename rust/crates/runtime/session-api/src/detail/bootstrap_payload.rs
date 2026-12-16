@@ -28,13 +28,22 @@ pub(super) const BOOTSTRAP_MESSAGE_LIMIT: usize = 40;
 pub(super) const OLDER_FOR_YOU_FIELD: &str = "older_for_you";
 
 /// The bootstrap field of the session's plan registry: the `/plans` answer, so the page draws its
-/// plan cards in the first row's frame. Every session whose plans file loads carries it; a
-/// session without plans carries empty lists, and one whose plans file does not load omits it.
+/// plan cards in the first row's frame. A session whose plans file loads carries it while the
+/// registry's gzip bytes are within [`PLAN_REGISTRY_WIRE_CAP_BYTES`]. A session without plans carries
+/// empty lists; a registry over the cap, or a plans file that does not load, omits it. The first
+/// screen's wire budget counts the field.
 pub(super) const PLAN_REGISTRY_FIELD: &str = "plan_registry";
 
+/// The gzip bytes above which the bootstrap answer leaves out the plan registry: `gzip_level_one` of
+/// the registry's JSON, the measure the first-screen budget uses. The page then reads the registry
+/// from `/plans`, the path it takes when the field is missing. The cap is applied before the
+/// first-screen trim, so the trim measures the answer that is served.
+pub(super) const PLAN_REGISTRY_WIRE_CAP_BYTES: usize = 2 * 1024;
+
 /// The wire budget of the bootstrap's first screen. The payload trims its message tail until its
-/// gzip fits the budget, so a switch's own transfer sets its time on a slow link. The messages the
-/// budget drops reach the page through the scroll-up paging the tail's cursor already feeds.
+/// gzip, plan registry included, fits the budget, so a switch's own transfer sets its time on a
+/// slow link. The messages the budget drops reach the page through the scroll-up paging the tail's
+/// cursor already feeds.
 pub(super) const FIRST_SCREEN_WIRE_BUDGET_BYTES: usize = 10 * 1024;
 
 /// The bootstrap payload of one build, with the wire bytes the payload takes without the first
@@ -49,12 +58,12 @@ pub struct BootstrapPayload {
 /// The bootstrap payload for a session, shared with the future index-page owner.
 ///
 /// The payload renders the session's message tail trimmed to [`FIRST_SCREEN_WIRE_BUDGET_BYTES`] on
-/// the wire, so the switch's own transfer sets its time on a slow link. The trim drops the tail's
-/// oldest whole turns and moves the paging cursor onto the first kept one. The dropped history
-/// still reaches the page through scroll-up paging. The tail's newest visible row always renders on
-/// the first screen. When the turn holding it (the running turn, or the last finished one while nothing
-/// runs) is over the budget alone, the cut lands inside that turn, keeping its newest events that fit,
-/// and the payload may then exceed the budget by that row.
+/// the wire, with the plan registry counted in that wire, so the switch's own transfer sets its time
+/// on a slow link. The trim drops the tail's oldest whole turns and moves the paging cursor onto the
+/// first kept one. The dropped history still reaches the page through scroll-up paging. The tail's
+/// newest visible row always renders on the first screen. When the turn holding it (the running turn,
+/// or the last finished one while nothing runs) is over the budget alone, the cut lands inside that
+/// turn, keeping its newest events that fit, and the payload may then exceed the budget by that row.
 pub fn build_bootstrap_payload(
   store: &Store,
   hooks: &RuntimeHooks,
@@ -128,8 +137,9 @@ pub fn build_bootstrap_payload(
     (Tail::Events { events, start: oldest, messages }, pending_draft, archive_offset + total_count, newest)
   };
 
-  // The payload's fields that no trim step changes, built once. Each step clones them and inserts
-  // the tail it keeps, so a trim of the largest tail costs its turns' serializations alone.
+  // The payload's fields that no trim step changes, built once: the session's fields and the plan
+  // registry. Each step clones them and inserts the tail it keeps, so a trim of the largest tail
+  // costs its turns' serializations alone.
   let mut base = Map::new();
   let mut session = listing::metadata_value(store, &response_meta)?;
   listener_overlay::insert_session_listener(
@@ -145,6 +155,11 @@ pub fn build_bootstrap_payload(
     base.insert(event_types::WORKER_SUMMARY.to_string(), summary);
   }
   base.extend(active_backend_payload(store, &response_meta, cfg)?);
+  // The plan registry is part of the first screen's answer, so every trim step carries it and the
+  // budget counts it.
+  if let Some(plan_registry) = plan_answer(hooks, store, meta)? {
+    base.insert(PLAN_REGISTRY_FIELD.to_string(), plan_registry);
+  }
 
   // The payload of one trim step: the tail kept from slot `drop` on, its paging cursor moved onto
   // the first kept slot, and `has_more` true whenever older history remains.
@@ -198,28 +213,31 @@ pub fn build_bootstrap_payload(
   } else {
     Vec::new()
   };
-  let plan_registry = plan_answer(hooks, store, meta)?;
   let object = value.as_object_mut().expect("the bootstrap payload is an object");
   object.insert(OLDER_FOR_YOU_FIELD.to_string(), Value::Array(older_for_you));
-  if let Some(plan_registry) = plan_registry {
-    object.insert(PLAN_REGISTRY_FIELD.to_string(), plan_registry);
-  }
   Ok(BootstrapPayload { value, untrimmed_wire_bytes })
 }
 
 /// The session's `/plans` answer, read by the reader the artifacts feature registers. A plans file
 /// that does not load leaves the answer out of the bootstrap: the read error, which names the file,
-/// is logged at warning level, and the cards fall back to the `/plans` path. A missing reader is a
-/// registration defect and fails the bootstrap.
+/// is logged at warning level, and the cards fall back to the `/plans` path. A registry over the
+/// wire cap is left out the same way. A missing reader is a registration defect and fails the
+/// bootstrap.
 fn plan_answer(hooks: &RuntimeHooks, store: &Store, meta: &SessionMetadata) -> StoreResult<Option<Value>> {
   let answer = hooks.plan_answer_reader().map_err(plan_failure)?;
   match (answer.read)(&store.session_dir(&meta.id), &meta.id) {
-    Ok(plan_registry) => Ok(Some(plan_registry)),
+    Ok(plan_registry) => Ok(within_plan_registry_cap(plan_registry)),
     Err(error) => {
       tracing::warn!(session_id = %meta.id, error = %format!("{error:#}"), "plan_registry_omitted");
       Ok(None)
     }
   }
+}
+
+/// The registry when its gzip bytes are within [`PLAN_REGISTRY_WIRE_CAP_BYTES`], and `None` above it.
+fn within_plan_registry_cap(plan_registry: Value) -> Option<Value> {
+  let wire_bytes = gzip_level_one(&charliebot_compat::json::fast_json_bytes(&plan_registry)).len();
+  (wire_bytes <= PLAN_REGISTRY_WIRE_CAP_BYTES).then_some(plan_registry)
 }
 
 /// The identity of each file the plan answer reads, in the session directory; `None` if absent.

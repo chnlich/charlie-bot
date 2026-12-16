@@ -158,11 +158,20 @@ impl BackendFactory for TestBackendFactory {
   }
 }
 
-/// The plan answer the fixtures register: the session's `plans.json` as written, or the empty
+/// The plan answer the shared fixtures register: the session's `plans.json` as written, or the empty
 /// answer when it has none. The artifacts feature's own reader owns the answer's shape; this reader
 /// serves the bootstrap wiring.
 fn register_test_plan_answer(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
   registry.plan_answer(charliebot_services::hooks::PlanAnswer { read: read_test_plan_answer, files: &["plans.json"] })
+}
+
+/// The plan answer the production wiring registers: the artifacts feature's reader of the session's registry, the
+/// reader the `/plans` path and the bootstrap both read through.
+fn register_production_plan_answer(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
+  registry.plan_answer(charliebot_services::hooks::PlanAnswer {
+    read: charliebot_artifacts::plans::read_plan_answer,
+    files: &[charliebot_artifacts::plans::PLANS_FILE],
+  })
 }
 
 fn read_test_plan_answer(session_dir: &std::path::Path, _session_id: &str) -> anyhow::Result<serde_json::Value> {
@@ -309,7 +318,13 @@ impl GatedHome {
 }
 
 pub(crate) fn feature_context() -> (GatedHome, Arc<Handles>) {
-  feature_context_with(SHARED_CONFIG, false, false, None)
+  feature_context_with(SHARED_CONFIG, false, false, None, register_test_plan_answer)
+}
+
+/// The shared fixture with the artifacts feature's plan reader registered, as production wires it, for the tests whose
+/// bootstrap answer carries the plan registry's served shape.
+pub(crate) fn feature_context_with_production_plans() -> (GatedHome, Arc<Handles>) {
+  feature_context_with(SHARED_CONFIG, false, false, None, register_production_plan_answer)
 }
 
 /// The shared fixture with the listener platform `name` registered on its hooks, for the tests that read a listener
@@ -318,7 +333,7 @@ pub(crate) fn feature_context_with_listener(
   name: &'static str,
   platform: Arc<dyn ListenerPlatform>,
 ) -> (GatedHome, Arc<Handles>) {
-  feature_context_with(SHARED_CONFIG, false, false, Some((name, platform)))
+  feature_context_with(SHARED_CONFIG, false, false, Some((name, platform)), register_test_plan_answer)
 }
 
 /// The config of the shared fixture: two synthetic backends, with `synthetic-a` the new-session default.
@@ -333,17 +348,17 @@ const SHARED_CONFIG: &str = concat!(
 
 /// A test home whose `config.yaml` is `config_body`, for the tests that need a section the shared fixture leaves out.
 pub(crate) fn feature_context_with_config(config_body: &str) -> (GatedHome, Arc<Handles>) {
-  feature_context_with(config_body, false, false, None)
+  feature_context_with(config_body, false, false, None, register_test_plan_answer)
 }
 
 /// A test home with the runtime task slots registered, for the create-validation cases.
 pub(crate) fn feature_context_with_tasks(config_body: &str) -> (GatedHome, Arc<Handles>) {
-  feature_context_with(config_body, false, true, None)
+  feature_context_with(config_body, false, true, None, register_test_plan_answer)
 }
 
 /// The pool session fixture: `config_body` plus the production `pool_member` slot that `model_pool` registers.
 pub(crate) fn feature_context_with_auto(config_body: &str) -> (GatedHome, Arc<Handles>) {
-  feature_context_with(config_body, true, false, None)
+  feature_context_with(config_body, true, false, None, register_test_plan_answer)
 }
 
 fn feature_context_with(
@@ -351,6 +366,7 @@ fn feature_context_with(
   auto_backend: bool,
   task_slots: bool,
   listener: Option<(&'static str, Arc<dyn ListenerPlatform>)>,
+  plan_answer: fn(&mut RuntimeHooks) -> Result<(), charliebot_services::HookError>,
 ) -> (GatedHome, Arc<Handles>) {
   // This context's tests move the shared sidebar state, so they hold the gate for the context's lifetime.
   let permit = hold_sidebar_gate();
@@ -362,7 +378,7 @@ fn feature_context_with(
     hooks.listener_platform(name, platform).expect("the listener platform registers once");
   }
   hooks.install_package("session_api_test", register_test_backend).expect("register synthetic backend");
-  hooks.install_package("session_api_test.plans", register_test_plan_answer).expect("register the plan answer");
+  hooks.install_package("session_api_test.plans", plan_answer).expect("register the plan answer");
   if auto_backend {
     hooks
       .install_package("session_api_test.model_pool", charliebot_agents::model_pool::register)

@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 
+use charliebot_artifacts::plans;
 use charliebot_core::test_support::{RecordedEvents, install_events};
 use charliebot_services::RuntimeHooks;
 
@@ -14,7 +15,9 @@ use charliebot_compat::compression::{gzip_level_four, zstd_request_body};
 
 use super::*;
 use crate::Handles;
-use crate::test_support::{answer, create_node, feature_context, feature_context_with_auto};
+use crate::test_support::{
+  answer, create_node, feature_context, feature_context_with_auto, feature_context_with_production_plans,
+};
 
 const AUTO_CONFIG: &str = "\
 backends:
@@ -669,6 +672,119 @@ async fn a_first_screen_trim_past_the_history_start_keeps_whole_turns_at_absolut
     messages.iter().any(|message| message["content"] == json!(fixture_text(turns as u64, 700))),
     "the newest turn renders on the first screen"
   );
+}
+
+/// The plan registry of a session with `count` plans, in the shape the artifacts feature persists:
+/// each plan carries its registry fields, and each version its file, base and note. Odd plans are
+/// approved and every fourth one is closed.
+fn synthetic_plan_registry(count: u64) -> Value {
+  let base = json!({
+    "repo": "workspace/synthetic",
+    "branch": "main",
+    "sha": "0123456789abcdef0123456789abcdef01234567",
+  });
+  let plans: Vec<Value> = (1..=count)
+    .map(|id| {
+      let versions: Vec<Value> = (1..=2u64)
+        .map(|v| {
+          json!({
+            "v": v,
+            "file": format!("artifacts/plan_{id}_render_v{v}.html"),
+            "created_at": format!("2026-12-10T{id:02}:00:00+00:00"),
+            "trigger": if v == 1 { "initial" } else { "feedback" },
+            "base": base,
+            "note": if v == 1 { Value::Null } else { json!("split the executor into two workers") },
+          })
+        })
+        .collect();
+      let takeoff = if id % 2 == 1 { json!({"v": 2, "at": "2026-12-10T12:00:00+00:00"}) } else { Value::Null };
+      let closed =
+        if id % 4 == 0 { json!({"as": "completed", "at": "2026-12-11T09:00:00+00:00"}) } else { Value::Null };
+      json!({
+        "id": id,
+        "title": format!("Plan {id}: split the executor"),
+        "versions": versions,
+        "takeoff": takeoff,
+        "closed": closed,
+      })
+    })
+    .collect();
+  json!({"plans": plans})
+}
+
+/// A manager session with fourteen plans keeps its registry on the first screen: the registry the production reader
+/// serves is within the wire cap, so the answer carries it as read, and the trim still keeps at least five turns with
+/// the newest one rendered.
+#[tokio::test]
+async fn a_fourteen_plan_registry_within_the_cap_stays_on_the_first_screen_and_keeps_five_turns() {
+  let (_home, handles) = feature_context_with_production_plans();
+  let features = Arc::clone(&handles.features);
+  let meta = create_node(&features.store, "registry-trim", None, TaskProfile::Manager).await;
+  let plans_path = features.store.session_dir(&meta.id).join("plans.json");
+  fs::write(&plans_path, synthetic_plan_registry(14).to_string()).unwrap();
+  let served_registry = plans::read_plan_answer(&features.store.session_dir(&meta.id), &meta.id).unwrap();
+  let registry_wire = gzip_level_one(&charliebot_compat::json::fast_json_bytes(&served_registry)).len();
+  assert!(registry_wire <= PLAN_REGISTRY_WIRE_CAP_BYTES, "the fourteen-plan registry is {registry_wire} gzip bytes");
+  let mut events = Vec::new();
+  for turn in 1..=8usize {
+    events.extend(fixture_turn_events(turn, 700, true));
+  }
+  append_all(&features, &meta.id, events);
+  let payload = build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
+  let messages = payload.value["messages"].as_array().unwrap();
+  assert_eq!(payload.value[PLAN_REGISTRY_FIELD], served_registry, "a registry within the cap is carried as read");
+  let served_wire = first_screen_wire(&payload.value);
+  assert!(served_wire <= FIRST_SCREEN_WIRE_BUDGET_BYTES, "served {served_wire} over the budget");
+  assert!(payload.untrimmed_wire_bytes > FIRST_SCREEN_WIRE_BUDGET_BYTES, "the untrimmed answer is over the budget");
+  assert_eq!(payload.value["has_more"], json!(true));
+  // A turn is three messages: its user message, its reply and its separator. The kept messages are whole turns, and
+  // the first one starts at its user message.
+  assert_eq!(messages.len() % 3, 0, "the kept messages are whole turns");
+  assert!(messages.len() / 3 >= 5, "the first screen keeps {} turns, under the floor of five", messages.len() / 3);
+  assert_eq!(messages[0]["role"], "user", "a kept turn starts at its user message");
+  let total_events = features.store.load_chat_events_sync(&meta.id).unwrap().len();
+  assert_eq!(payload.value["oldest_message_ordinal"], json!(total_events - 4 * (messages.len() / 3)));
+  assert!(
+    messages.iter().any(|message| message["content"] == json!(fixture_text(8, 700))),
+    "the newest turn renders on the first screen"
+  );
+}
+
+/// A manager session with a hundred plans leaves its registry to the page's `/plans` path: the first screen carries no
+/// registry, its turns fit the budget and the newest renders, and the registry's own read answers every plan with its
+/// state, the answer the page draws its cards from.
+#[tokio::test]
+async fn a_hundred_plan_session_leaves_its_registry_to_the_plans_path() {
+  let (_home, handles) = feature_context_with_production_plans();
+  let features = Arc::clone(&handles.features);
+  let meta = create_node(&features.store, "registry-hundred", None, TaskProfile::Manager).await;
+  let plans_path = features.store.session_dir(&meta.id).join("plans.json");
+  fs::write(&plans_path, synthetic_plan_registry(100).to_string()).unwrap();
+  let served_registry = plans::read_plan_answer(&features.store.session_dir(&meta.id), &meta.id).unwrap();
+  let registry_wire = gzip_level_one(&charliebot_compat::json::fast_json_bytes(&served_registry)).len();
+  assert!(registry_wire > PLAN_REGISTRY_WIRE_CAP_BYTES, "the hundred-plan registry is {registry_wire} gzip bytes");
+  let mut events = Vec::new();
+  for turn in 1..=8usize {
+    events.extend(fixture_turn_events(turn, 700, true));
+  }
+  append_all(&features, &meta.id, events);
+  let payload = build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
+  assert!(payload.value.get(PLAN_REGISTRY_FIELD).is_none(), "a registry of a hundred plans is over the cap");
+  let served_wire = first_screen_wire(&payload.value);
+  assert!(served_wire <= FIRST_SCREEN_WIRE_BUDGET_BYTES, "served {served_wire} over the budget");
+  let messages = payload.value["messages"].as_array().unwrap();
+  assert_eq!(messages.len() % 3, 0, "the kept messages are whole turns");
+  assert!(
+    messages.iter().any(|message| message["content"] == json!(fixture_text(8, 700))),
+    "the newest turn renders on the first screen"
+  );
+  // The page asks `/plans` when the field is missing. That answer is the registry's read, with every
+  // plan and its state.
+  let plans_answer = plans::read_plans_tolerant(&plans_path, &meta.id).unwrap().into_json();
+  let served_plans = plans_answer["plans"].as_array().unwrap();
+  assert_eq!(served_plans.len(), 100, "the /plans answer carries all hundred plans");
+  assert!(served_plans.iter().all(|plan| plan.get("state").is_some()), "each plan carries its derived state");
+  assert_eq!(plans_answer["errors"], json!([]));
 }
 
 /// The next read covers the events the message budget needs at the fold's own ratio, and it grows by at least

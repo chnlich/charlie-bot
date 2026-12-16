@@ -23,6 +23,7 @@ use charliebot_store::run_records::RunRecord;
 
 use crate::completion::{RUN_NOT_RERUN_CLOSING, TRIGGER_RETRY_CLOSING};
 use crate::initiator_notice;
+use crate::task_input_prompt::input_text;
 
 /// How many characters of a consumed input's text the notice quotes.
 const QUOTED_INPUT_CHARS: usize = 500;
@@ -164,7 +165,9 @@ async fn send(
   Ok(())
 }
 
-/// One line for a consumed input: its type, its id, its sender, and the start of its text.
+/// One line for a consumed input: its type, its id, its sender, and the start of its text. A child report's text is its
+/// rendered report, which the prompt quotes through `input_text`; any other input's text is its content, and an input
+/// with no content is an error that names it.
 fn consumed_line(event: &ChatEvent) -> anyhow::Result<String> {
   let field = |key: &str| event.get(key).and_then(CompactValue::as_str);
   let kind = field("type").context("a consumed input has no type")?;
@@ -179,7 +182,10 @@ fn consumed_line(event: &ChatEvent) -> anyhow::Result<String> {
       (actor, actor)
     }
   };
-  let text = field("content").context("a consumed input has no content")?;
+  let text = match kind {
+    event_types::CHILD_REPORT => input_text(&event.to_value(), None),
+    _ => field("content").with_context(|| format!("consumed {kind} input {id} has no content"))?.to_string(),
+  };
   let quoted: String = text.chars().take(QUOTED_INPUT_CHARS).collect();
   Ok(format!("- {kind} {id} from {sender_name} ({sender_id}): {quoted}"))
 }

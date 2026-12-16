@@ -25,6 +25,7 @@ use crate::turn_merge;
 
 mod closed_ancestor;
 pub mod deferred_delivery;
+mod input_body;
 
 const ADMIT_FIELDS: [&str; 8] = [
   event_types::INPUT_ID,
@@ -131,6 +132,12 @@ impl Dispatcher {
     if fields.input_id.is_some() && fields.request_id.is_some() {
       return Err(StoreError::invalid("input_id and request_id are mutually exclusive"));
     }
+    input_body::refuse_bodiless(
+      event_type,
+      content,
+      fields.input_id.as_deref().or(fields.request_id.as_deref()),
+      fields.uploaded_files.as_deref(),
+    )?;
 
     let epoch = self.store.prime_aggregator(session_id).await?;
     crate::session_archive::checkpoint(crate::session_archive::point::INPUT_BEFORE_ADMISSION, session_id).await;
@@ -1321,6 +1328,19 @@ mod tests {
       .unwrap_err();
 
     assert!(error.to_string().contains("mutually exclusive"), "{error}");
+  }
+
+  #[tokio::test]
+  async fn an_input_with_no_body_is_refused_and_never_appended() {
+    let (_home, features) = features().await;
+    let meta = test_fixtures::manager_session(&features, "empty-input", "fable", None, "claude-empty-input").await;
+    let error = dispatcher(&features)
+      .admit_input(&meta.id, event_types::USER, " \n", "user", json!({"input_id": "blank-message"}))
+      .await
+      .unwrap_err();
+    assert!(error.to_string().contains("blank-message"), "{error}");
+    let facts = features.store.load_all_facts_view_sync(&meta.id).unwrap();
+    assert!(facts.iter().all(|event| event["id"] != "blank-message"), "a refused input is never appended");
   }
 
   #[tokio::test]

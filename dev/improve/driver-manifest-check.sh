@@ -56,82 +56,129 @@ for name in "${present[@]}"; do
   [[ -n ${listed_set[$name]:-} ]] || fail "$name: in $dir but not listed in MANIFEST.sha256"
 done
 
-# Every relative import of a .mjs file must name an existing file, or the driver cannot load. The scan is python3,
-# because host3's login shell has no node. It reads the files and writes nothing; it prints one line per missing import.
-imports=$(python3 -I - "$dir" "${present[@]}" <<'PY'
-import os
-import re
-import sys
+# Every relative import of a .mjs file must name an existing file, or the driver cannot load. The scan is Perl:
+# the repository's language guard keeps Python out of its scripts, and host3's login shell has no Node.js. Perl with
+# its core modules is on host3 and the build hosts. The scan reads files and writes nothing; it prints one line per
+# missing import.
+imports=$(perl - "$dir" "${present[@]}" <<'PERL'
+use strict;
+use warnings;
+use Encode qw(decode FB_DEFAULT);
 
-# One token per match. The comment alternative comes first, so `//` and `/*` inside a string or a regex literal are
-# not read as comments. The regex alternative is tried only where regex_may_start allows one.
-LEX = re.compile(
-    r'''
-    (?P<comment>//[^\n]*|/\*.*?(?:\*/|\Z))
-    |(?P<str>'(?:\\.|[^'\\\n])*'?|"(?:\\.|[^"\\\n])*"?)
-    |(?P<tmpl>`(?:\\.|[^`\\])*`?)
-    |(?P<regex>/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\[\n])+/[A-Za-z]*)
-    |(?P<word>[\w$]+)
-    |(?P<space>\s+)
-    |(?P<other>.)
-    ''',
-    re.VERBOSE | re.DOTALL,
-)
+binmode STDOUT, ':encoding(UTF-8)';
 
-# A slash starts a regex literal after these punctuators and keywords; after any other token it is a division.
-REGEX_AFTER_PUNCT = set('(,=:[!&|?{};+-*%<>~^')
-REGEX_AFTER_WORD = {'await', 'case', 'delete', 'do', 'else', 'in', 'instanceof', 'new', 'of', 'return', 'throw',
-                    'typeof', 'void', 'yield'}
+my ($directory, @names) = @ARGV;
+my $regex_after_punct = '(,=:[!&|?{};+-*%<>~^';
+my %regex_after_word = map { $_ => 1 } qw(
+  await case delete do else in instanceof new of return throw typeof void yield
+);
 
+sub regex_may_start {
+  my ($previous) = @_;
+  return 1 unless @$previous;
 
-def regex_may_start(prev):
-  if not prev:
-    return True
-  last = prev[-1]
-  if last[0] in '\'"`':
-    return False
-  if last[0].isalnum() or last[0] in '_$':
-    return last in REGEX_AFTER_WORD
-  return last in REGEX_AFTER_PUNCT
+  my $last = $previous->[-1];
+  my $first = substr($last, 0, 1);
+  return 0 if $first eq "'" || $first eq '"' || $first eq chr(96);
+  if ($first =~ /[\p{L}\p{N}_\$]/u) {
+    return exists $regex_after_word{$last};
+  }
+  return index($regex_after_punct, $last) >= 0;
+}
 
+sub relative_specs {
+  my ($source) = @_;
+  my (@specs, @previous);
+  pos($source) = 0;
 
-def relative_specs(src):
-  """Returns the relative import specifiers of src in source order.
+  while ((pos($source) // 0) < length($source)) {
+    my $start = pos($source) // 0;
+    $source =~ m{\G
+      (?<comment> //[^\n]* | /\* .*? (?:\*/|\z) )
+      |(?<string> '(?:\\.|[^'\\\n])*'? | "(?:\\.|[^"\\\n])*"? )
+      |(?<template> \x60(?:\\.|[^\x60\\])*\x60? )
+      |(?<regex> /(?:\\.| \[(?:\\.|[^\]\\\n])*\] | [^/\\\[\n] )+/[A-Za-z]* )
+      |(?<word> [\p{L}\p{N}_\$]+ )
+      |(?<space> \s+ )
+      |(?<other> . )
+    }gxsd or die "could not tokenize source at character $start\n";
 
-  A specifier is a quoted literal right after `from` (import and export), after `import`, or after `import(`.
-  Comments are skipped, and no string or template body is read as code.
-  """
-  specs = []
-  prev = []  # the last two code tokens
-  pos = 0
-  while pos < len(src):
-    match = LEX.match(src, pos)
-    kind = match.lastgroup
-    text = match.group(kind)
-    if kind == 'regex' and not regex_may_start(prev):
-      kind, text = 'other', src[pos]
-    pos += len(text)
-    if kind in ('comment', 'space'):
-      continue
-    if kind == 'str' and (prev[-1:] == ['from'] or prev[-1:] == ['import'] or prev[-2:] == ['import', '(']):
-      spec = text[1:-1]
-      if spec.startswith(('./', '../')):
-        specs.append(spec)
-    prev = (prev + [text])[-2:]
-  return specs
+    my ($kind, $token);
+    for my $candidate (qw(comment string template regex word space other)) {
+      if (defined $+{$candidate}) {
+        ($kind, $token) = ($candidate, $+{$candidate});
+        last;
+      }
+    }
+    die "lexer matched no token at character $start\n" unless defined $kind;
 
+    if ($kind eq 'regex' && !regex_may_start(\@previous)) {
+      pos($source) = $start + 1;
+      ($kind, $token) = ('other', substr($source, $start, 1));
+    }
+    next if $kind eq 'comment' || $kind eq 'space';
 
-def main(directory, names):
-  for name in names:
-    with open(os.path.join(directory, name), encoding='utf-8', errors='replace') as handle:
-      src = handle.read()
-    for spec in dict.fromkeys(relative_specs(src)):
-      if not os.path.isfile(os.path.normpath(os.path.join(directory, spec))):
-        print(f'{name} imports {spec}, which does not exist')
+    if ($kind eq 'string' && @previous) {
+      my $after_import = $previous[-1] eq 'import';
+      my $after_import_paren = @previous >= 2 && $previous[-2] eq 'import' && $previous[-1] eq '(';
+      if ($previous[-1] eq 'from' || $after_import || $after_import_paren) {
+        my $specifier = substr($token, 1, length($token) - 2);
+        if (index($specifier, './') == 0 || index($specifier, '../') == 0) {
+          push @specs, $specifier;
+        }
+      }
+    }
+    push @previous, $token;
+    shift @previous if @previous > 2;
+  }
 
+  return @specs;
+}
 
-main(sys.argv[1], sys.argv[2:])
-PY
+sub normalized_join {
+  my ($directory, $specifier) = @_;
+  my $path = length($directory) ? "$directory/$specifier" : $specifier;
+  my $absolute = $path =~ m{^/};
+  my $double_slash = $path =~ m{^//(?!/)};
+  my @parts;
+
+  for my $part (split m{/+}, $path) {
+    next if $part eq '' || $part eq '.';
+    if ($part eq '..') {
+      if (@parts && $parts[-1] ne '..') {
+        pop @parts;
+      } elsif (!$absolute) {
+        push @parts, $part;
+      }
+      next;
+    }
+    push @parts, $part;
+  }
+
+  my $normalized = join '/', @parts;
+  if ($absolute) {
+    return ($double_slash ? '//' : '/') . $normalized if length $normalized;
+    return $double_slash ? '//' : '/';
+  }
+  return length($normalized) ? $normalized : '.';
+}
+
+for my $name (@names) {
+  open my $source_fh, '<:raw', "$directory/$name" or die "could not read $directory/$name: $!\n";
+  local $/;
+  my $source_bytes = <$source_fh>;
+  close $source_fh or die "could not close $directory/$name: $!\n";
+  my $source = decode('UTF-8', defined($source_bytes) ? $source_bytes : '', FB_DEFAULT);
+  $source =~ s/\r\n?/\n/g;  # line ends read as the old text-mode scan read them: CRLF and a lone CR become LF
+  my %seen;
+
+  for my $specifier (relative_specs($source)) {
+    next if $seen{$specifier}++;
+    my $target = normalized_join($directory, $specifier);
+    print "$name imports $specifier, which does not exist\n" unless -f $target;
+  }
+}
+PERL
 ) || { printf 'driver-manifest-check: could not scan the imports of the .mjs files in %s\n' "$dir" >&2; exit 1; }
 if [[ -n $imports ]]; then
   while IFS= read -r line; do fail "$line"; done <<<"$imports"

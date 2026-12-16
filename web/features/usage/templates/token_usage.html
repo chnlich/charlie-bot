@@ -69,11 +69,13 @@
   code { font-family:var(--mono); background:var(--panel2); border:1px solid var(--bd);
     border-radius:4px; padding:1px 5px; font-size:12.5px; white-space:nowrap }
   .hero { display:grid; grid-template-columns:repeat(auto-fit,minmax(168px,1fr)); gap:12px; margin:0 0 4px }
-  .heroCard { container-type:inline-size; background:var(--panel); border:1px solid var(--bd);
+  .heroCard { background:var(--panel); border:1px solid var(--bd);
     border-radius:12px; padding:14px 16px; min-width:0 }
   .heroCard .lab { font-size:12px; color:var(--mut); margin:0 0 2px }
-  .heroCard .val { font-size:min(34px, 14cqi); line-height:1.1; font-weight:640; letter-spacing:-1px;
-    font-variant-numeric:tabular-nums }
+  /* A value keeps 34 px and its 1.1 line height. hero-value-fit.js sets --val-size and --val-line on a value wider than
+     its card's content box. The touch rule at 1024 px and below sets 30 px over both. */
+  .heroCard .val { font-size:var(--val-size, 34px); line-height:var(--val-line, 1.1); font-weight:640;
+    letter-spacing:-1px; font-variant-numeric:tabular-nums }
   /* Every secondary figure on this page reads in the body muted tone. --mut2 falls
      under the 4.5:1 floor for text this small. It renders 3.70:1 on the white card
      and 3.38:1 on the page background. The --mut tone renders 5.77:1 and 5.28:1,
@@ -231,6 +233,7 @@
       {% endif %}
     </div>
   </div>
+  <script>{% include 'js/hero-value-fit.js' %}</script>
 
   <h2 id="this-week"><span class="n">1</span>This week to date by model <span class="win"><span class="ts">{{ ctx.to_date.start }} &rarr;</span> <span class="ts">{{ ctx.to_date.end }}</span></span></h2>
   <table class="data stack" id="tbl_to_date">

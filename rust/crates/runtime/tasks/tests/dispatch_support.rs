@@ -117,6 +117,7 @@ impl ScriptedCompletion {
     guard: &'a ControlGuard,
     session_id: &'a str,
     request_id: &'a str,
+    actor: &'a str,
     reason: &'a str,
   ) -> BoxFuture<'a, StoreResult<RestoreOutcome>> {
     Box::pin(async move {
@@ -167,7 +168,7 @@ impl ScriptedCompletion {
         let event_id = charliebot_store::control_events::stable_reopen_event_id(&node_id, &event_scope);
         let event = charliebot_store::control_events::build_control_event(
           "task_reopened",
-          "user",
+          actor,
           &node_id,
           Some(&event_id),
           None,
@@ -214,7 +215,8 @@ impl SequenceCompletion for ScriptedCompletion {
   ) -> BoxFuture<'a, StoreResult<Vec<String>>> {
     Box::pin(async move {
       let guard = self.store.control_lock().await;
-      let (restored, announcements) = self.restore(&guard, session_id, request_id, reason).await?;
+      let (restored, announcements) =
+        self.restore(&guard, session_id, request_id, charliebot_store::control_events::ACTOR_USER, reason).await?;
       drop(guard);
       for (node_id, event, epoch) in announcements {
         self.store.announce_appended_event(&node_id, &event, epoch).await?;
@@ -228,9 +230,10 @@ impl SequenceCompletion for ScriptedCompletion {
     guard: &'a ControlGuard,
     session_id: &'a str,
     request_id: &'a str,
+    actor: &'a str,
     reason: &'a str,
   ) -> BoxFuture<'a, StoreResult<RestoreOutcome>> {
-    self.restore(guard, session_id, request_id, reason)
+    self.restore(guard, session_id, request_id, actor, reason)
   }
 
   fn archive_unsuccessful_worker<'a>(

@@ -16,7 +16,7 @@ use charliebot_core::event_types;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::control_events::{ACTOR_FIELD, ACTOR_USER};
 use charliebot_store::{ChatEvent, StoreError, StoreResult};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 /// Mark the fields of an input about to be admitted as deferred: the admitted event then carries the no-wake key and
 /// starts no turn. The caller admits it with `Dispatcher::admit_input` and calls no dispatch.
@@ -24,6 +24,11 @@ pub fn mark_deferred(fields: &mut Value) -> StoreResult<()> {
   let object = fields.as_object_mut().ok_or_else(|| StoreError::invalid("task input fields must be an object"))?;
   object.insert("fields".to_string(), json!({ (event_types::NO_WAKE): true }));
   Ok(())
+}
+
+/// Whether the extra fields of an input about to be admitted carry the mark that `mark_deferred` writes.
+pub fn fields_mark_deferred(extra_fields: &Map<String, Value>) -> bool {
+  extra_fields.get(event_types::NO_WAKE).and_then(Value::as_bool) == Some(true)
 }
 
 /// The payload entry that marks a control fact deferred, the same key `mark_deferred` sets on an admitted input.

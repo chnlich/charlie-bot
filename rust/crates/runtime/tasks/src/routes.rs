@@ -1001,20 +1001,13 @@ async fn session_message(State(runtime): State<Arc<TaskRuntime>>, request: axum:
     (event_types::FROM_SESSION_NAME): caller.name,
   });
   if request.no_wake {
-    return match session_relay::queue_no_wake(&dispatch, &request, fields).await {
+    return match session_relay::queue_no_wake(&dispatch, &request, sender_id, fields).await {
       Ok(answer) => responses::json(StatusCode::OK, &answer),
       Err(error) => task_http_error(error),
     };
   }
-  if let Err(error) = dispatch
-    .admit_input(
-      &request.target_session_id,
-      charliebot_core::event_types::AGENT_MESSAGE,
-      &request.content,
-      control_events::ACTOR_AGENT,
-      fields,
-    )
-    .await
+  if let Err(error) =
+    dispatch.admit_session_message(&request.target_session_id, &request.content, sender_id, fields).await
   {
     return task_http_error(error);
   }

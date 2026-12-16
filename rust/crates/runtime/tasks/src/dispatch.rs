@@ -24,9 +24,13 @@ use crate::midturn_delivery::ClaimEchoedInputs;
 use crate::offer_deferral::DeferredOffers;
 use crate::turn_merge;
 
+mod admission;
+mod archived_relay;
 mod closed_ancestor;
 pub mod deferred_delivery;
 mod input_body;
+
+pub(crate) use admission::Admission;
 
 const ADMIT_FIELDS: [&str; 8] = [
   event_types::INPUT_ID,
@@ -97,11 +101,20 @@ impl Dispatcher {
     actor: &str,
     fields: Value,
   ) -> StoreResult<ChatEvent> {
-    self.admit_input_with_admission(session_id, event_type, content, actor, fields, || {}).await
+    self
+      .admit_input_with_admission(
+        session_id,
+        event_type,
+        content,
+        actor,
+        fields,
+        Admission { relay_from: None, on_admitted: || {} },
+      )
+      .await
   }
 
-  /// Persist one task input as `admit_input` does, calling `on_admitted` only after this call appends a new event and
-  /// before it announces the event. A replay with the same request or input id does not call it.
+  /// Persist one task input as `admit_input` does, calling `admission.on_admitted` only after this call appends a new event
+  /// and before it announces the event. A replay with the same request or input id does not call it.
   pub(crate) async fn admit_input_with_admission<F>(
     &self,
     session_id: &str,
@@ -109,11 +122,12 @@ impl Dispatcher {
     content: &str,
     actor: &str,
     fields: Value,
-    on_admitted: F,
+    admission: Admission<'_, F>,
   ) -> StoreResult<ChatEvent>
   where
     F: FnOnce() + Send,
   {
+    let Admission { relay_from, on_admitted } = admission;
     if !event_types::INPUT_EVENT_TYPES.contains(&event_type) {
       return Err(StoreError::invalid(format!("{event_type} is not a task input type")));
     }
@@ -157,9 +171,7 @@ impl Dispatcher {
       let meta = self.store.load_task_meta(session_id).await?;
       let state = self.store.node_state(session_id)?;
       let task_state = state.task_state()?;
-      if task_state != "open" && event_type != event_types::USER {
-        return Err(StoreError::archived(session_id));
-      }
+      let reopen = self.reopen_for_input(session_id, task_state, event_type, relay_from, &fields.extra_fields).await?;
       self.authorize_agent_message(&meta, event_type, fields.from_session.as_deref())?;
       let mut event_id = fields.input_id.clone();
       if let Some(request_id) = fields.request_id.as_deref() {
@@ -221,11 +233,11 @@ impl Dispatcher {
       if let Some(timestamp) = fields.timestamp.as_deref() {
         event["timestamp"] = Value::String(timestamp.to_string());
       }
-      if task_state != "open" {
+      if let Some((reopen_actor, reason)) = reopen {
         let request_id =
           event.get("id").and_then(Value::as_str).ok_or_else(|| StoreError::new("admitted input event has no id"))?;
         let (_restored, announcements) =
-          self.sequence_completion.restore_chain_locked(&guard, session_id, request_id, "user message").await?;
+          self.sequence_completion.restore_chain_locked(&guard, session_id, request_id, reopen_actor, reason).await?;
         restore_announcements = announcements;
       }
       // A real user message is the one input that reorders the sidebar. It lifts only the node it was sent to, to

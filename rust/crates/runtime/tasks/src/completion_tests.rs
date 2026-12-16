@@ -254,8 +254,16 @@ async fn restore_chain_loads_each_closed_node_history_once_without_owned_copies(
 
   let completion = TaskCompletion::new(std::sync::Arc::clone(features));
   let guard = features.store.control_lock().await;
-  let (restored, _announcements) =
-    completion.restore_chain_locked(&guard, &child.id, "restore-count", "synthetic restore").await.unwrap();
+  let (restored, _announcements) = completion
+    .restore_chain_locked(
+      &guard,
+      &child.id,
+      "restore-count",
+      charliebot_store::control_events::ACTOR_USER,
+      "synthetic restore",
+    )
+    .await
+    .unwrap();
   drop(guard);
 
   let after = features.store.history_work();

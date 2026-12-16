@@ -262,12 +262,14 @@ pub trait SequenceCompletion: Send + Sync {
     reason: &'a str,
   ) -> BoxFuture<'a, StoreResult<Vec<String>>>;
 
-  /// The restore's core for a caller that holds the control lock; returns the `(restored, announcements)` pair.
+  /// The restore's core for a caller that holds the control lock; returns the `(restored, announcements)` pair. `actor` is
+  /// the actor of each reopen record: the user for an operator restore, the calling session for an agent message.
   fn restore_chain_locked<'a>(
     &'a self,
     guard: &'a ControlGuard,
     session_id: &'a str,
     request_id: &'a str,
+    actor: &'a str,
     reason: &'a str,
   ) -> BoxFuture<'a, StoreResult<RestoreOutcome>>;
 
@@ -678,6 +680,7 @@ mod tests {
       _guard: &'a ControlGuard,
       _session_id: &'a str,
       _request_id: &'a str,
+      _actor: &'a str,
       _reason: &'a str,
     ) -> BoxFuture<'a, StoreResult<RestoreOutcome>> {
       Box::pin(async { Err(StoreError::new("completion test seam was called")) })

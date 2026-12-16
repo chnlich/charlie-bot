@@ -23,6 +23,9 @@ pub enum StoreError {
   /// Machine input to the archived node with this session id: `TaskArchivedError` (409). Its detail is the sentence
   /// alone, so it carries no blocker list.
   Archived(String),
+  /// Machine input refused with the sentence that names the action that works for this caller and this node:
+  /// `TaskArchivedError` (409). Its detail is the sentence alone, like [`StoreError::Archived`].
+  ArchivedRefusal(String),
   /// A lifecycle conflict with its blockers: `TaskConflictError` and `RunIdentityConflictError` (409).
   Conflict(Vec<String>),
   /// A launch refused because its run carries a stop request. `record_launch` has already recorded the run as stopped,
@@ -61,6 +64,11 @@ impl StoreError {
     Self::Archived(session_id.into())
   }
 
+  /// Construct a refusal of machine input to an archived node whose detail is `sentence`.
+  pub fn archived_refusal(sentence: impl Into<String>) -> Self {
+    Self::ArchivedRefusal(sentence.into())
+  }
+
   /// Construct a conflict with its blockers. Its detail joins them with `; `.
   pub fn conflict(blockers: Vec<String>) -> Self {
     Self::Conflict(blockers)
@@ -73,7 +81,7 @@ impl StoreError {
       Self::NotFound(_) => Some(404),
       Self::Invalid(_) => Some(400),
       Self::Forbidden(_) => Some(403),
-      Self::Archived(_) | Self::Conflict(_) => Some(409),
+      Self::Archived(_) | Self::ArchivedRefusal(_) | Self::Conflict(_) => Some(409),
     }
   }
 
@@ -108,7 +116,8 @@ impl Display for StoreError {
       | Self::Invalid(message)
       | Self::Forbidden(message)
       | Self::LaunchStopped(message)
-      | Self::HistoryRead(message) => f.write_str(message),
+      | Self::HistoryRead(message)
+      | Self::ArchivedRefusal(message) => f.write_str(message),
       Self::Archived(session_id) => write!(
         f,
         "task {session_id} has ended and is archived; to continue its work, dispatch a new task that carries the \

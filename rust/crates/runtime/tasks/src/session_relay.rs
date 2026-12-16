@@ -1,11 +1,12 @@
 //! The session-message relay's request model and sender rules, behind `charliebot session send`.
 //!
 //! The sender is the verified caller: the run token's session, or the operator's caller-session header. The body never
-//! names a sender. A message sent `no_wake` is queued through `dispatch::deferred_delivery` and starts no turn.
+//! names a sender. A message sent `no_wake` is queued through `dispatch::deferred_delivery` and starts no turn. A
+//! message from a running manager reopens an archived manager below it (`dispatch::archived_relay`); a `no_wake` message
+//! reopens nothing.
 
 use charliebot_core::event_types;
 use charliebot_store::StoreResult;
-use charliebot_store::control_events::ACTOR_AGENT;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -31,15 +32,16 @@ pub struct SessionMessageRequest {
   pub no_wake: bool,
 }
 
-/// Admit a `--no-wake` session message: stored for the target's next turn, with no turn started.
+/// Admit a `--no-wake` session message from `sender_id`: stored for the target's next turn, with no turn started.
 pub async fn queue_no_wake(
   dispatch: &Dispatcher,
   request: &SessionMessageRequest,
+  sender_id: &str,
   mut fields: Value,
 ) -> StoreResult<Value> {
   let (target, content) = (&request.target_session_id, &request.content);
   deferred_delivery::mark_deferred(&mut fields)?;
-  dispatch.admit_input(target, event_types::AGENT_MESSAGE, content, ACTOR_AGENT, fields).await?;
+  dispatch.admit_session_message(target, content, sender_id, fields).await?;
   tracing::info!(
     target: "charliebot_tasks",
     target_session = %target,

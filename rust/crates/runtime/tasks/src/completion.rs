@@ -1502,7 +1502,7 @@ impl TaskCompletion {
   pub async fn restore_chain(&self, session_id: &str, request_id: &str, reason: &str) -> StoreResult<Vec<String>> {
     let (restored, announcements) = {
       let guard = self.store().control_lock().await;
-      self.restore_chain_locked(&guard, session_id, request_id, reason).await?
+      self.restore_chain_locked(&guard, session_id, request_id, ACTOR_USER, reason).await?
     };
     for (node_id, event, epoch) in announcements {
       self.store().announce_appended_event(&node_id, &event, epoch).await?;
@@ -1510,12 +1510,13 @@ impl TaskCompletion {
     Ok(restored)
   }
 
-  /// Restore an archived chain while the caller holds the control lock.
+  /// Restore an archived chain while the caller holds the control lock. `actor` is the actor of each reopen record.
   pub async fn restore_chain_locked(
     &self,
     guard: &ControlGuard,
     session_id: &str,
     request_id: &str,
+    actor: &str,
     reason: &str,
   ) -> StoreResult<RestoreOutcome> {
     let mut chain = Vec::new();
@@ -1574,7 +1575,7 @@ impl TaskCompletion {
       let event_scope = close_id.map_or_else(|| request_id.to_string(), |close_id| format!("{request_id}:{close_id}"));
       let event = control_events::build_control_event(
         event_types::TASK_REOPENED,
-        ACTOR_USER,
+        actor,
         &node_id,
         Some(&control_events::stable_reopen_event_id(&node_id, &event_scope)),
         None,
@@ -2212,9 +2213,12 @@ impl SequenceCompletion for TaskCompletion {
     guard: &'a ControlGuard,
     session_id: &'a str,
     request_id: &'a str,
+    actor: &'a str,
     reason: &'a str,
   ) -> BoxFuture<'a, StoreResult<RestoreOutcome>> {
-    Box::pin(async move { TaskCompletion::restore_chain_locked(self, guard, session_id, request_id, reason).await })
+    Box::pin(
+      async move { TaskCompletion::restore_chain_locked(self, guard, session_id, request_id, actor, reason).await },
+    )
   }
 
   fn archive_unsuccessful_worker<'a>(

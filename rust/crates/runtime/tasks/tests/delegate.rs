@@ -1033,6 +1033,384 @@ async fn session_message_refuses_an_archived_task_node() -> anyhow::Result<()> {
   Ok(())
 }
 
+/// A script that announces `native_id` as its conversation, then prints one result carrying `text`.
+fn native_result_script(native_id: &str, text: &str) -> String {
+  let init = json!({"type": "system", "subtype": "init", "session_id": native_id});
+  format!("printf '%s\\n' '{init}'; {}", result_script(text))
+}
+
+/// The refusal of a relay to an archived session that the rule does not reopen: the sentence of an ended task.
+fn ended_detail(session_id: &str) -> String {
+  format!(
+    concat!(
+      "task {} has ended and is archived; to continue its work, dispatch a new task ",
+      "that carries the commits already on its task branch"
+    ),
+    session_id
+  )
+}
+
+/// Appends an archive close fact on `session_id` whose actor is `actor`, the record an archive by that actor writes.
+async fn archive_with_actor(stack: &Stack, session_id: &str, actor: &str) -> anyhow::Result<()> {
+  let close = control_events::archived_close_event(
+    session_id,
+    &format!("archive-by-{actor}"),
+    "archived",
+    None,
+    None,
+    None,
+    actor,
+    &[],
+    &[],
+  );
+  append_close(stack, session_id, close).await
+}
+
+/// Appends an archive close fact on `session_id` whose record names no actor.
+async fn archive_without_actor(stack: &Stack, session_id: &str) -> anyhow::Result<()> {
+  let mut close = control_events::archived_close_event(
+    session_id,
+    "archive-without-actor",
+    "archived",
+    None,
+    None,
+    None,
+    control_events::ACTOR_USER,
+    &[],
+    &[],
+  );
+  let fields = close.as_object_mut().ok_or_else(|| anyhow::anyhow!("a close fact is a JSON object"))?;
+  fields.remove(control_events::ACTOR_FIELD);
+  append_close(stack, session_id, close).await
+}
+
+async fn append_close(stack: &Stack, session_id: &str, close: Value) -> anyhow::Result<()> {
+  let guard = stack.store().control_lock().await;
+  stack.store().append_control_fact(&guard, session_id, close).await?;
+  Ok(())
+}
+
+/// The `task_reopened` facts of `session_id`, in log order.
+fn reopened_facts(stack: &Stack, session_id: &str) -> anyhow::Result<Vec<Value>> {
+  Ok(
+    stack
+      .store()
+      .load_all_facts(session_id)?
+      .into_iter()
+      .filter(|event| event["type"] == event_types::TASK_REOPENED)
+      .map(|event| event.to_value())
+      .collect(),
+  )
+}
+
+/// Asserts that a refused relay left `session_id` archived, with no restore record and no admitted message.
+fn assert_still_archived(stack: &Stack, session_id: &str) -> anyhow::Result<()> {
+  assert_eq!(stack.store().task_state(session_id)?, "archived");
+  assert!(reopened_facts(stack, session_id)?.is_empty(), "a refused relay writes no restore record");
+  assert!(admitted_messages(stack, session_id)?.is_empty(), "a refused relay admits no message");
+  Ok(())
+}
+
+/// Admits the operator's `content` to `session_id` and dispatches it, so that its turn launches as the product's does.
+async fn user_turn(stack: &Stack, session_id: &str, content: &str) -> anyhow::Result<()> {
+  user_message(stack, session_id, content).await?;
+  stack.dispatch.dispatch_pending(session_id).await?;
+  Ok(())
+}
+
+/// Waits until `scripts` has launched `launches` runs and every run of `session_id` has ended. A user message starts its
+/// run after the call returns, so the launch count is the wait, and the run records settle after it.
+async fn settle_launches(stack: &Stack, scripts: &Scripts, session_id: &str, launches: usize) -> anyhow::Result<()> {
+  settle_until(|| Ok(scripts.builds().len() >= launches)).await?;
+  settle_runs(stack, session_id).await
+}
+
+/// Runs the turn that an agent archive leaves pending on the archiving manager. The scripts pop in the order of the
+/// launches, so this turn runs before the relayed one. `launches` counts every turn launched so far, this one included.
+async fn settle_archive_notice(stack: &Stack, scripts: &Scripts, manager: &str, launches: usize) -> anyhow::Result<()> {
+  stack.dispatch.dispatch_pending(manager).await?;
+  settle_launches(stack, scripts, manager, launches).await
+}
+
+/// Asserts that one relay from `manager` reopened the archived `child`: one restore record whose actor is the manager,
+/// the message admitted once, and one turn on that message that resumes the conversation `native_id`.
+async fn assert_relay_reopens(
+  stack: &Stack,
+  scripts: &Scripts,
+  manager: &str,
+  child: &str,
+  native_id: &str,
+) -> anyhow::Result<()> {
+  let launches = scripts.builds().len();
+  let (status, body) = relay(stack, manager, child, "continue the plan").await?;
+  assert_eq!(status, StatusCode::OK, "{body}");
+  assert_eq!(stack.store().task_state(child)?, "open");
+  let reopens = reopened_facts(stack, child)?;
+  assert_eq!(reopens.len(), 1, "{reopens:?}");
+  assert_eq!(reopens[0]["actor"], manager);
+  assert_eq!(reopens[0]["reason"], "agent message");
+  let admitted = admitted_messages(stack, child)?;
+  assert_eq!(admitted.len(), 1);
+  settle_runs(stack, child).await?;
+  let builds = scripts.builds();
+  assert_eq!(builds.len(), launches + 1, "the relayed message runs exactly one turn");
+  assert_eq!(builds[launches].launch.extra_flags, ["--resume", native_id], "the turn resumes the held conversation");
+  let input_id = text(&admitted[0], "id")?;
+  let claims = stack.run_records(child)?.iter().filter(|run| run.input_event_ids.contains(&input_id)).count();
+  assert_eq!(claims, 1, "one run claims the message");
+  Ok(())
+}
+
+/// A child that archived itself is reopened by its manager's message, which runs once and resumes the child's
+/// conversation.
+#[tokio::test]
+#[ignore = "integration"]
+async fn session_send_reopens_a_child_that_archived_itself_and_resumes_its_conversation() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![native_result_script("child-native", "first turn"), result_script("second turn")]);
+  let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
+  let root = node(&stack, "root", None, TaskProfile::Manager, BACKEND_ID).await?;
+  let child = node(&stack, "child", Some(&root.id), TaskProfile::Manager, BACKEND_ID).await?;
+  user_turn(&stack, &child.id, "start the plan").await?;
+  settle_launches(&stack, &scripts, &child.id, 1).await?;
+  archive_with_actor(&stack, &child.id, control_events::ACTOR_SYSTEM).await?;
+  assert_relay_reopens(&stack, &scripts, &root.id, &child.id, "child-native").await
+}
+
+/// A child that its manager archived is reopened by that manager's message, which runs once and resumes the child's
+/// conversation.
+#[tokio::test]
+#[ignore = "integration"]
+async fn session_send_reopens_a_child_its_manager_archived_and_resumes_its_conversation() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![
+    native_result_script("child-native", "first turn"),
+    result_script("root notice"),
+    result_script("second turn"),
+  ]);
+  let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
+  let root = node(&stack, "root", None, TaskProfile::Manager, BACKEND_ID).await?;
+  let child = node(&stack, "child", Some(&root.id), TaskProfile::Manager, BACKEND_ID).await?;
+  user_turn(&stack, &child.id, "start the plan").await?;
+  settle_launches(&stack, &scripts, &child.id, 1).await?;
+  let authority = ArchiveAuthority::Agent { caller_task_id: root.id.clone() };
+  stack
+    .completion
+    .archive_subtree(&child.id, Some("archive-child"), "archived by the root", &[], &[], &authority)
+    .await?;
+  settle_archive_notice(&stack, &scripts, &root.id, 2).await?;
+  assert_relay_reopens(&stack, &scripts, &root.id, &child.id, "child-native").await
+}
+
+/// A grandchild under an archived child is reopened, and so is the child, each with the manager's relay as actor.
+#[tokio::test]
+#[ignore = "integration"]
+async fn session_send_reopens_a_grandchild_under_an_archived_child() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![
+    native_result_script("grand-native", "first turn"),
+    result_script("root notice"),
+    result_script("second turn"),
+  ]);
+  let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
+  let root = node(&stack, "root", None, TaskProfile::Manager, BACKEND_ID).await?;
+  let child = node(&stack, "child", Some(&root.id), TaskProfile::Manager, BACKEND_ID).await?;
+  let grandchild = node(&stack, "grandchild", Some(&child.id), TaskProfile::Manager, BACKEND_ID).await?;
+  user_turn(&stack, &grandchild.id, "start the plan").await?;
+  settle_launches(&stack, &scripts, &grandchild.id, 1).await?;
+  let authority = ArchiveAuthority::Agent { caller_task_id: root.id.clone() };
+  stack
+    .completion
+    .archive_subtree(&child.id, Some("archive-child"), "archived by the root", &[], &[], &authority)
+    .await?;
+  settle_archive_notice(&stack, &scripts, &root.id, 2).await?;
+  assert_eq!(stack.store().task_state(&grandchild.id)?, "archived");
+  assert_relay_reopens(&stack, &scripts, &root.id, &grandchild.id, "grand-native").await?;
+  let child_reopens = reopened_facts(&stack, &child.id)?;
+  assert_eq!(child_reopens.len(), 1, "{child_reopens:?}");
+  assert_eq!(child_reopens[0]["actor"], root.id);
+  Ok(())
+}
+
+/// A child that the user archived stays closed to the relay, and the refusal names the user's Unarchive click.
+#[tokio::test]
+#[ignore = "integration"]
+async fn session_send_refuses_a_session_the_user_archived() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![]);
+  let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
+  let root = node(&stack, "root", None, TaskProfile::Manager, BACKEND_ID).await?;
+  let child = node(&stack, "child", Some(&root.id), TaskProfile::Manager, BACKEND_ID).await?;
+  stack
+    .completion
+    .archive_subtree(&child.id, Some("archive-child"), "archived by the user", &[], &[], &ArchiveAuthority::Operator)
+    .await?;
+
+  let (status, body) = relay(&stack, &root.id, &child.id, "status please").await?;
+  assert_eq!(status, StatusCode::CONFLICT, "{body}");
+  let detail = text(&body, "detail")?;
+  assert!(detail.contains("archived by the user"), "{detail}");
+  assert!(detail.contains(&format!("Unarchive click on {}", child.id)), "{detail}");
+  assert_still_archived(&stack, &child.id)?;
+  assert!(scripts.builds().is_empty());
+  Ok(())
+}
+
+/// A child below an ancestor that the user archived stays closed to the relay, even when the child itself was archived
+/// by its manager, and the refusal names the ancestor.
+#[tokio::test]
+#[ignore = "integration"]
+async fn session_send_refuses_a_child_below_an_ancestor_the_user_archived() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![]);
+  let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
+  let root = node(&stack, "root", None, TaskProfile::Manager, BACKEND_ID).await?;
+  let middle = node(&stack, "middle", Some(&root.id), TaskProfile::Manager, BACKEND_ID).await?;
+  let child = node(&stack, "child", Some(&middle.id), TaskProfile::Manager, BACKEND_ID).await?;
+  let authority = ArchiveAuthority::Agent { caller_task_id: middle.id.clone() };
+  stack
+    .completion
+    .archive_subtree(&child.id, Some("archive-child"), "archived by the middle", &[], &[], &authority)
+    .await?;
+  archive_with_actor(&stack, &middle.id, control_events::ACTOR_USER).await?;
+
+  let (status, body) = relay(&stack, &root.id, &child.id, "status please").await?;
+  assert_eq!(status, StatusCode::CONFLICT, "{body}");
+  let detail = text(&body, "detail")?;
+  assert!(detail.contains(&format!("sits below {}", middle.id)), "{detail}");
+  assert!(detail.contains(&format!("Unarchive click on {}", child.id)), "{detail}");
+  assert_still_archived(&stack, &child.id)?;
+  assert_eq!(stack.store().task_state(&middle.id)?, "archived");
+  Ok(())
+}
+
+/// An archive record that names no actor is refused the way a user's archive is.
+#[tokio::test]
+#[ignore = "integration"]
+async fn session_send_refuses_an_archive_record_that_names_no_actor() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![]);
+  let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
+  let root = node(&stack, "root", None, TaskProfile::Manager, BACKEND_ID).await?;
+  let child = node(&stack, "child", Some(&root.id), TaskProfile::Manager, BACKEND_ID).await?;
+  archive_without_actor(&stack, &child.id).await?;
+
+  let (status, body) = relay(&stack, &root.id, &child.id, "status please").await?;
+  assert_eq!(status, StatusCode::CONFLICT, "{body}");
+  let detail = text(&body, "detail")?;
+  assert!(detail.contains(&format!("Unarchive click on {}", child.id)), "{detail}");
+  assert_still_archived(&stack, &child.id)
+}
+
+/// A session outside the sender's subtree stays refused, though its own manager archived it, and nothing is restored.
+#[tokio::test]
+#[ignore = "integration"]
+async fn session_send_outside_the_callers_subtree_restores_nothing() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![]);
+  let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
+  let caller = node(&stack, "caller", None, TaskProfile::Manager, BACKEND_ID).await?;
+  let other = node(&stack, "other", None, TaskProfile::Manager, BACKEND_ID).await?;
+  let target = node(&stack, "target", Some(&other.id), TaskProfile::Manager, BACKEND_ID).await?;
+  let authority = ArchiveAuthority::Agent { caller_task_id: other.id.clone() };
+  stack
+    .completion
+    .archive_subtree(&target.id, Some("archive-target"), "archived by its manager", &[], &[], &authority)
+    .await?;
+
+  let (status, body) = relay(&stack, &caller.id, &target.id, "status please").await?;
+  assert_eq!(status, StatusCode::CONFLICT, "{body}");
+  assert_eq!(text(&body, "detail")?, ended_detail(&target.id));
+  assert_still_archived(&stack, &target.id)
+}
+
+/// An archived worker stays ended for its manager's message, and the refusal keeps the dispatch advice.
+#[tokio::test]
+#[ignore = "integration"]
+async fn session_send_refuses_an_archived_worker_as_before() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![]);
+  let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
+  let root = node(&stack, "root", None, TaskProfile::Manager, BACKEND_ID).await?;
+  let worker = node(&stack, "worker", Some(&root.id), TaskProfile::Worker, BACKEND_ID).await?;
+  let authority = ArchiveAuthority::Agent { caller_task_id: root.id.clone() };
+  stack
+    .completion
+    .archive_subtree(&worker.id, Some("archive-worker"), "archived by the root", &[], &[], &authority)
+    .await?;
+
+  let (status, body) = relay(&stack, &root.id, &worker.id, "status please").await?;
+  assert_eq!(status, StatusCode::CONFLICT, "{body}");
+  assert_eq!(text(&body, "detail")?, ended_detail(&worker.id));
+  assert_still_archived(&stack, &worker.id)
+}
+
+/// A `--no-wake` message reopens nothing, and its refusal names the send without the flag.
+#[tokio::test]
+#[ignore = "integration"]
+async fn session_send_no_wake_to_an_archived_child_reopens_nothing() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![]);
+  let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
+  let root = node(&stack, "root", None, TaskProfile::Manager, BACKEND_ID).await?;
+  let child = node(&stack, "child", Some(&root.id), TaskProfile::Manager, BACKEND_ID).await?;
+  archive_with_actor(&stack, &child.id, control_events::ACTOR_SYSTEM).await?;
+
+  let body_in = json!({"target_session_id": &child.id, "content": "status please", "no_wake": true});
+  let (status, body) = relay_as(&stack, Some(&root.id), body_in).await?;
+  assert_eq!(status, StatusCode::CONFLICT, "{body}");
+  assert!(text(&body, "detail")?.contains("a message without --no-wake reopens the session"), "{body}");
+  assert_still_archived(&stack, &child.id)
+}
+
+/// Two relays at the same time restore the child once, and each message is delivered and claimed by one run.
+#[tokio::test]
+#[ignore = "integration"]
+async fn concurrent_session_sends_restore_the_child_once_and_deliver_each_message_once() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![result_script("first update"), result_script("second update")]);
+  let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
+  let root = node(&stack, "root", None, TaskProfile::Manager, BACKEND_ID).await?;
+  let child = node(&stack, "child", Some(&root.id), TaskProfile::Manager, BACKEND_ID).await?;
+  let authority = ArchiveAuthority::Agent { caller_task_id: root.id.clone() };
+  stack
+    .completion
+    .archive_subtree(&child.id, Some("archive-child"), "archived by the root", &[], &[], &authority)
+    .await?;
+
+  let (first, second) = tokio::join!(
+    relay(&stack, &root.id, &child.id, "first update"),
+    relay(&stack, &root.id, &child.id, "second update")
+  );
+  for (status, body) in [first?, second?] {
+    assert_eq!(status, StatusCode::OK, "{body}");
+  }
+  assert_eq!(reopened_facts(&stack, &child.id)?.len(), 1);
+  let admitted = admitted_messages(&stack, &child.id)?;
+  assert_eq!(admitted.len(), 2);
+  settle_runs(&stack, &child.id).await?;
+  let claimed: Vec<String> = stack.run_records(&child.id)?.into_iter().flat_map(|run| run.input_event_ids).collect();
+  for message in &admitted {
+    let input_id = text(message, "id")?;
+    assert_eq!(claimed.iter().filter(|id| **id == input_id).count(), 1, "{message}");
+  }
+  Ok(())
+}
+
+/// The user's message to a session the user archived restores it, as before, with the user as actor.
+#[tokio::test]
+#[ignore = "integration"]
+async fn user_message_reopens_a_session_the_user_archived() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![result_script("first turn"), result_script("second turn")]);
+  let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
+  let root = node(&stack, "root", None, TaskProfile::Manager, BACKEND_ID).await?;
+  let child = node(&stack, "child", Some(&root.id), TaskProfile::Manager, BACKEND_ID).await?;
+  user_turn(&stack, &child.id, "start the plan").await?;
+  settle_launches(&stack, &scripts, &child.id, 1).await?;
+  stack
+    .completion
+    .archive_subtree(&child.id, Some("archive-child"), "archived by the user", &[], &[], &ArchiveAuthority::Operator)
+    .await?;
+  user_turn(&stack, &child.id, "back to work").await?;
+  assert_eq!(stack.store().task_state(&child.id)?, "open");
+  let reopens = reopened_facts(&stack, &child.id)?;
+  assert_eq!(reopens.len(), 1, "{reopens:?}");
+  assert_eq!(reopens[0]["actor"], "user");
+  assert_eq!(reopens[0]["reason"], "user message");
+  settle_launches(&stack, &scripts, &child.id, 2).await?;
+  Ok(())
+}
+
 /// A relay admits one `agent_message` into the target, carrying the sender's identity, and dispatch starts the
 /// target's turn with it.
 #[tokio::test]

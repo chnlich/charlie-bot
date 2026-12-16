@@ -6,7 +6,7 @@ use charliebot_store::control_events::{self, ACTOR_AGENT};
 use charliebot_store::{StoreError, StoreResult};
 use serde_json::json;
 
-use crate::dispatch::Dispatcher;
+use crate::dispatch::{Admission, Dispatcher};
 
 /// Admit one notice under `notice_id`, then wake the initiator. `content` builds the text from the child's name.
 /// `on_admitted` runs only after a new notice is persisted, before its announcement and the initiator's wake.
@@ -32,9 +32,19 @@ where
     (event_types::FROM_SESSION_NAME): meta.name,
   });
   let admitted = dispatcher
-    .admit_input_with_admission(initiator, event_types::AGENT_MESSAGE, &content, ACTOR_AGENT, fields, || {
-      on_admitted(initiator);
-    })
+    .admit_input_with_admission(
+      initiator,
+      event_types::AGENT_MESSAGE,
+      &content,
+      ACTOR_AGENT,
+      fields,
+      Admission {
+        relay_from: None,
+        on_admitted: || {
+          on_admitted(initiator);
+        },
+      },
+    )
     .await;
   match admitted {
     Ok(_) => dispatcher.dispatch_pending(initiator).await.map(|_| ()),

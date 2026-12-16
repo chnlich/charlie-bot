@@ -95,7 +95,11 @@ enum SessionCommand {
   Reparent(ReparentArgs),
   /// Set who approves a task: `user` holds its self-archive until the user opens the session, `parent` closes it at run end
   SetApprover(SetApproverArgs),
-  /// Relay a message to another session as an agent_message
+  /// Relay a message to another session as an agent_message.
+  ///
+  /// A message from a manager to an archived manager session below it reopens that session with its conversation, and
+  /// the message runs once in it. A session that the user archived stays closed to agents: the user's Unarchive click
+  /// reopens it. An ended worker stays ended: dispatch a new task for its work. A message with --no-wake reopens nothing.
   Send(SendArgs),
   /// Print one session's chat messages as plain text, oldest first (for rg)
   Dialog(DialogArgs),
@@ -238,7 +242,7 @@ struct SendArgs {
   session: Option<String>,
   /// Queue the message without starting a turn in the target. The target reads it at its next turn from any other
   /// cause, marked with your session and the send time. For a message that only informs; a message the target must
-  /// act on goes without this flag.
+  /// act on goes without this flag. It reopens no archived target: a message without this flag does.
   #[arg(long)]
   no_wake: bool,
 }

@@ -775,7 +775,16 @@ impl Worker {
         result = &mut run_future => {
           match result {
             Ok(outcome) => break outcome,
-            Err(error) => return Err(self.stop_after(&runner, error).await),
+            Err(error) => {
+              let error = if backend_retry::is_temporary_failure(&Value::Null, &error.to_string()) {
+                let mut quota = QuotaExhaustedError::new(error.to_string(), None);
+                quota.temporary = true;
+                anyhow::Error::from(quota)
+              } else {
+                error
+              };
+              return Err(self.stop_after(&runner, error).await);
+            }
           }
         }
         Some(stream_event) = receiver.recv() => {

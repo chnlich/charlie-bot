@@ -18,8 +18,8 @@ use charliebot_agents::runner::{AgentRunner, RunRequest};
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_agents::transport::identity;
 use charliebot_core::config::{
-  BackendOption, BackendsConfig, CallClass, CallTarget, CallsConfig, CharlieBotConfig, PathsConfig, Sections,
-  ServerConfig, TelegramConfig, UiConfig,
+  BackendOption, BackendsConfig, CallClass, CallTarget, CallsConfig, CharlieBotConfig, PathsConfig, PoolConfig,
+  PoolMember, PoolRule, Sections, ServerConfig, TelegramConfig, UiConfig,
 };
 use charliebot_core::credentials::load_credentials;
 use charliebot_core::event_types;
@@ -119,8 +119,12 @@ impl SequenceListingFields for TestHooks {
 }
 
 fn agy_option(model: &str) -> BackendOption {
+  agy_option_with_id(AGY_OPTION_ID, model)
+}
+
+fn agy_option_with_id(id: &str, model: &str) -> BackendOption {
   BackendOption {
-    id: AGY_OPTION_ID.to_string(),
+    id: id.to_string(),
     label: "Antigravity Test".to_string(),
     model: model.to_string(),
     prompt_overlay: None,
@@ -132,6 +136,15 @@ fn agy_option(model: &str) -> BackendOption {
 }
 
 fn test_config(home: &Path, options: Vec<BackendOption>, calls: CallsConfig) -> CharlieBotConfig {
+  test_config_with_pools(home, options, calls, Vec::new())
+}
+
+fn test_config_with_pools(
+  home: &Path,
+  options: Vec<BackendOption>,
+  calls: CallsConfig,
+  pools: Vec<PoolConfig>,
+) -> CharlieBotConfig {
   CharlieBotConfig {
     charliebot_home: home.to_path_buf(),
     headless_chrome_bin: "/bin/false".to_string(),
@@ -157,7 +170,7 @@ fn test_config(home: &Path, options: Vec<BackendOption>, calls: CallsConfig) -> 
       worktree_dir: home.join("worktrees").display().to_string(),
       scratch_dir: home.join("scripts").display().to_string(),
     },
-    backends: BackendsConfig { routing: None, options, pools: Vec::new(), calls },
+    backends: BackendsConfig { routing: None, options, pools, calls },
     ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },
     telegram: TelegramConfig { chat_id: None },
     remote_run: charliebot_core::config::RemoteRunConfig::default(),
@@ -186,15 +199,40 @@ impl AcpStack {
     Self::assemble(home, bin_dir).await
   }
 
+  async fn start_with_backends(
+    home: Arc<TempDir>,
+    bin_dir: PathBuf,
+    script: &str,
+    options: Vec<BackendOption>,
+    calls: CallsConfig,
+    pools: Vec<PoolConfig>,
+  ) -> anyhow::Result<Self> {
+    fs::create_dir_all(&bin_dir)?;
+    write_executable(&bin_dir.join("agy"), script);
+    Self::assemble_with_backends(home, bin_dir, options, calls, pools).await
+  }
+
   async fn assemble(home: Arc<TempDir>, bin_dir: PathBuf) -> anyhow::Result<Self> {
     let calls = CallsConfig::from_iter([
       (CallClass::NewSession, CallTarget::Backend(AGY_OPTION_ID.to_string())),
       (CallClass::Worker, CallTarget::Backend(AGY_OPTION_ID.to_string())),
     ]);
-    let cfg = Arc::new(test_config(home.path(), vec![agy_option("gemini-3.8-flash-low")], calls));
+    Self::assemble_with_backends(home, bin_dir, vec![agy_option("gemini-3.8-flash-low")], calls, Vec::new()).await
+  }
+
+  async fn assemble_with_backends(
+    home: Arc<TempDir>,
+    bin_dir: PathBuf,
+    options: Vec<BackendOption>,
+    calls: CallsConfig,
+    pools: Vec<PoolConfig>,
+  ) -> anyhow::Result<Self> {
+    let cfg = Arc::new(test_config_with_pools(home.path(), options, calls, pools));
     let late_tasks = Late::default();
     let mut registry = RuntimeHooks::new();
     charliebot_tasks::test_support::empty_memory::register(&mut registry).expect("the memory entries reader registers");
+    charliebot_agents::backend_pool::register(&mut registry)?;
+    charliebot_agents::model_pool::register(&mut registry)?;
     let host = CliHost { path: format!("{}:/usr/bin:/bin", bin_dir.display()), home: home.path().to_path_buf() };
     TEST_HOST.with(|slot| *slot.borrow_mut() = Some(host));
     register_test_antigravity(&mut registry)?;
@@ -266,6 +304,16 @@ impl AcpStack {
   }
 
   async fn create_session(&self, id: &str, profile: TaskProfile, task: Option<TaskSpec>) -> anyhow::Result<()> {
+    self.create_session_with_backend(id, profile, task, AGY_OPTION_ID).await
+  }
+
+  async fn create_session_with_backend(
+    &self,
+    id: &str,
+    profile: TaskProfile,
+    task: Option<TaskSpec>,
+    backend: &str,
+  ) -> anyhow::Result<()> {
     self
       .features
       .store
@@ -276,7 +324,7 @@ impl AcpStack {
           profile,
           task,
           name: Some(id.to_string()),
-          backend: Some(AGY_OPTION_ID.to_string()),
+          backend: Some(backend.to_string()),
           group: None,
           session_id: Some(id.to_string()),
         },
@@ -413,6 +461,206 @@ done
 "#,
     state = state_dir.display()
   )
+}
+
+/// An ACP server that refuses model selection for the first `fail_attempts` processes, before later requests succeed.
+fn catalog_retry_acp_script(state_dir: &Path, fail_attempts: usize, catalog_on_failure: bool) -> String {
+  r#"#!/bin/sh
+set -u
+STATE='STATE_DIR'
+COUNT="$STATE/process-count"
+if [ -f "$COUNT" ]; then attempt=$(cat "$COUNT"); else attempt=0; fi
+attempt=$((attempt + 1))
+printf '%s\n' "$attempt" > "$COUNT"
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  method=$(printf '%s' "$line" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p')
+  case "$method" in
+    initialize)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    session/new|session/load)
+      if [ "$attempt" -le FAIL_ATTEMPTS ] && [ CATALOG_ON_FAILURE -eq 0 ]; then
+        printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"catalog-session"}}\n' "$id"
+      else
+        printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"catalog-session","models":{"availableModels":[{"modelId":"gemini-3.8-flash-low"}]}}}\n' "$id"
+      fi
+      ;;
+    session/set_model)
+      if [ "$attempt" -le FAIL_ATTEMPTS ]; then
+        printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"Unknown model ID: gemini-3.8-flash-low"}}\n' "$id"
+        exit 1
+      fi
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+      ;;
+    session/prompt)
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"catalog-session","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"catalog retry succeeded"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn","usage":{"inputTokens":1,"outputTokens":1,"cachedReadTokens":0,"cachedWriteTokens":0,"thoughtTokens":0,"totalTokens":2}}}\n' "$id"
+      exit 0
+      ;;
+  esac
+done
+"#
+  .replace("STATE_DIR", &state_dir.display().to_string())
+  .replace("FAIL_ATTEMPTS", &fail_attempts.to_string())
+  .replace("CATALOG_ON_FAILURE", if catalog_on_failure { "1" } else { "0" })
+}
+
+async fn manager_catalog_retry_run(
+  fail_attempts: usize,
+  catalog_on_failure: bool,
+) -> anyhow::Result<(AcpStack, String, String, PathBuf)> {
+  let home = Arc::new(tempfile::tempdir()?);
+  let state_dir = home.path().join("catalog-retry-state");
+  fs::create_dir_all(&state_dir)?;
+  let stack = AcpStack::start(
+    Arc::clone(&home),
+    home.path().join("bin"),
+    &catalog_retry_acp_script(&state_dir, fail_attempts, catalog_on_failure),
+  )
+  .await?;
+  let session_id = "agy-catalog-manager".to_string();
+  stack.create_session(&session_id, TaskProfile::Manager, None).await?;
+  let input = stack.send_user(&session_id, "Run after catalog startup").await?;
+  let run_id = input["decision"]["run_id"].as_str().context("manager decision has a run id")?.to_string();
+  wait_until("manager catalog retry run to finish", || {
+    Ok(stack.features.store.run_has_terminal_outcome(&session_id, &run_id)?)
+  })
+  .await
+  .with_context(|| dump_state(&stack.features.store, &session_id, &run_id, &state_dir))?;
+  Ok((stack, session_id, run_id, state_dir))
+}
+
+#[tokio::test(start_paused = true)]
+#[ignore = "integration"]
+async fn an_agy_manager_retries_an_unknown_model_after_empty_catalog_startup() -> anyhow::Result<()> {
+  let (stack, session, run, state) = manager_catalog_retry_run(1, false).await?;
+  let events = chat_events(&stack.features.store, &session)?;
+  let retry_notices = events
+    .iter()
+    .filter(|event| event["type"] == event_types::SYSTEM && event["subtype"] == event_types::COMMAND_PROGRESS)
+    .count();
+  assert_eq!(retry_notices, 1);
+  assert!(!events.iter().any(|event| event["type"] == event_types::ASSISTANT_ERROR));
+  assert_eq!(fs::read_to_string(state.join("process-count"))?.trim(), "2");
+  assert!(stack.features.store.read_run_sync(&session, &run)?.unwrap().exit_code == Some(0));
+  stack.queue.shutdown().await?;
+  Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+#[ignore = "integration"]
+async fn an_agy_manager_surfaces_the_catalog_error_after_four_attempts() -> anyhow::Result<()> {
+  let (stack, session, _run, state) = manager_catalog_retry_run(4, false).await?;
+  let events = chat_events(&stack.features.store, &session)?;
+  let retry_notices = events
+    .iter()
+    .filter(|event| event["type"] == event_types::SYSTEM && event["subtype"] == event_types::COMMAND_PROGRESS)
+    .count();
+  let error = events
+    .iter()
+    .find(|event| event["type"] == event_types::ASSISTANT_ERROR)
+    .context("exhausted startup retries surface an error")?;
+  assert_eq!(retry_notices, 3);
+  assert!(error["content"].as_str().unwrap().contains("startup model catalog did not load"));
+  assert_eq!(fs::read_to_string(state.join("process-count"))?.trim(), "4");
+  stack.queue.shutdown().await?;
+  Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+#[ignore = "integration"]
+async fn an_agy_manager_does_not_retry_a_model_refused_with_a_loaded_catalog() -> anyhow::Result<()> {
+  let (stack, session, _run, state) = manager_catalog_retry_run(1, true).await?;
+  let events = chat_events(&stack.features.store, &session)?;
+  assert!(
+    !events
+      .iter()
+      .any(|event| event["type"] == event_types::SYSTEM && event["subtype"] == event_types::COMMAND_PROGRESS)
+  );
+  assert!(events.iter().any(|event| event["type"] == event_types::ASSISTANT_ERROR));
+  assert_eq!(fs::read_to_string(state.join("process-count"))?.trim(), "1");
+  stack.queue.shutdown().await?;
+  Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+#[ignore = "integration"]
+async fn an_agy_worker_retries_an_unknown_model_after_empty_catalog_startup() -> anyhow::Result<()> {
+  let home = Arc::new(tempfile::tempdir()?);
+  let state_dir = home.path().join("catalog-retry-state");
+  fs::create_dir_all(&state_dir)?;
+  let stack =
+    AcpStack::start(Arc::clone(&home), home.path().join("bin"), &catalog_retry_acp_script(&state_dir, 1, false))
+      .await?;
+  let session = "agy-catalog-worker";
+  let task =
+    TaskSpec { goal: "Retry worker startup".to_string(), task_type: Some(TaskType::ScriptRun), ..TaskSpec::default() };
+  stack.create_session(session, TaskProfile::Worker, Some(task)).await?;
+  let input = stack.send_user(session, "Run the worker").await?;
+  let run = input["decision"]["run_id"].as_str().context("worker decision has a run id")?.to_string();
+  wait_until("worker catalog retry run to finish", || {
+    Ok(stack.features.store.run_has_terminal_outcome(session, &run)?)
+  })
+  .await?;
+  assert_eq!(fs::read_to_string(state_dir.join("process-count"))?.trim(), "2");
+  assert_eq!(stack.features.store.read_run_sync(session, &run)?.unwrap().exit_code, Some(0));
+  stack.queue.shutdown().await?;
+  Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+#[ignore = "integration"]
+async fn an_agy_worker_fails_over_after_catalog_startup_failure() -> anyhow::Result<()> {
+  let home = Arc::new(tempfile::tempdir()?);
+  let state_dir = home.path().join("catalog-retry-state");
+  fs::create_dir_all(&state_dir)?;
+  let first = AGY_OPTION_ID;
+  let second = "agy-test-next";
+  let pool_id = "agy-test-pool";
+  let pool = PoolConfig {
+    id: pool_id.to_string(),
+    label: "Antigravity test pool".to_string(),
+    rule: PoolRule::Rotate,
+    members: vec![PoolMember { backend: first.to_string() }, PoolMember { backend: second.to_string() }],
+    visible: true,
+  };
+  let calls = CallsConfig::from_iter([
+    (CallClass::NewSession, CallTarget::Backend(pool_id.to_string())),
+    (CallClass::Worker, CallTarget::Backend(pool_id.to_string())),
+  ]);
+  let stack = AcpStack::start_with_backends(
+    Arc::clone(&home),
+    home.path().join("bin"),
+    &catalog_retry_acp_script(&state_dir, 1, false),
+    vec![agy_option_with_id(first, "gemini-3.8-flash-low"), agy_option_with_id(second, "gemini-3.8-flash-low")],
+    calls,
+    vec![pool],
+  )
+  .await?;
+  let session = "agy-catalog-pool-worker";
+  let task = TaskSpec {
+    goal: "Fail over worker startup".to_string(),
+    task_type: Some(TaskType::ScriptRun),
+    ..TaskSpec::default()
+  };
+  stack.create_session_with_backend(session, TaskProfile::Worker, Some(task), pool_id).await?;
+  let input = stack.send_user(session, "Run the pooled worker").await?;
+  let first_run = input["decision"]["run_id"].as_str().context("worker decision has a run id")?.to_string();
+  wait_until("worker catalog failover to finish", || {
+    let runs = stack.features.store.list_run_records_sync(session)?;
+    Ok(runs.len() == 2 && runs.iter().all(|run| run.exit_code.is_some()))
+  })
+  .await?;
+  let runs = stack.features.store.list_run_records_sync(session)?;
+  assert_eq!(runs[0].id, first_run);
+  assert_eq!(runs[0].backend.as_deref(), Some(first));
+  assert_ne!(runs[0].exit_code, Some(0));
+  assert_eq!(runs[1].backend.as_deref(), Some(second));
+  assert_eq!(runs[1].exit_code, Some(0));
+  assert_eq!(fs::read_to_string(state_dir.join("process-count"))?.trim(), "2");
+  stack.queue.shutdown().await?;
+  Ok(())
 }
 
 #[tokio::test]
@@ -806,7 +1054,7 @@ while IFS= read -r line; do
   method=$(printf '%s' "$line" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p')
   case "$method" in
     initialize) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id" ;;
-    session/new) printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"s1"}}\n' "$id" ;;
+    session/new) printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"s1","models":{"availableModels":[{"modelId":"listed-model"}]}}}\n' "$id" ;;
     session/set_model)
       printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"Unknown model ID"}}\n' "$id"
       while :; do sleep 1; done

@@ -16,6 +16,9 @@ use std::io::{ErrorKind, Read};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use crate::acp::{
+  is_unknown_model_error, model_catalog_unavailable_message, session_loaded_models,
+};
 use crate::event_builders::{make_error_event, make_result_event, make_text_event};
 use anyhow::{Context, bail};
 use charliebot_core::event_types;
@@ -41,6 +44,8 @@ pub struct AcpCodec {
   /// True until the session response. The history that `session/load` replays comes before that response, and it is
   /// not this turn's output.
   replay_open: bool,
+  /// Whether the session response advertised at least one available model.
+  session_models_loaded: bool,
   /// Requests written and not yet answered.
   outstanding: BTreeSet<u64>,
   /// Input requests written and not yet delivered; the next error-free response delivers them.
@@ -62,6 +67,7 @@ impl AcpCodec {
       session,
       next_id: FIRST_PROMPT_ID,
       replay_open: true,
+      session_models_loaded: false,
       outstanding: BTreeSet::new(),
       undelivered: Vec::new(),
       texts: BTreeMap::new(),
@@ -115,6 +121,9 @@ impl AcpCodec {
     if id == SESSION_ID {
       self.replay_open = false;
       let session_id = raw.pointer("/result/sessionId").and_then(Value::as_str);
+      if error.is_none() {
+        self.session_models_loaded = raw.get("result").is_some_and(session_loaded_models);
+      }
       if error.is_none()
         && let Some(session_id) = session_id
       {
@@ -136,7 +145,13 @@ impl AcpCodec {
     }
     if id < FIRST_PROMPT_ID {
       if let (true, Some(error)) = (emit, error) {
-        events.push(error_event(error));
+        let event =
+          if id == MODEL_ID && !self.session_models_loaded && is_unknown_model_error(error) {
+            make_error_event(&model_catalog_unavailable_message(error))
+          } else {
+            error_event(error)
+          };
+        events.push(event);
       }
       return Observed { events, signals };
     }
@@ -390,6 +405,17 @@ mod tests {
     codec
   }
 
+  fn catalog_codec(models: Option<Value>) -> AcpCodec {
+    let session: SharedSession = Arc::new(Mutex::new(None));
+    let mut codec = AcpCodec::new(session);
+    let mut result = json!({"sessionId": "session-1"});
+    if let Some(models) = models {
+      result["models"] = json!({"availableModels": models});
+    }
+    codec.process(&json!({"jsonrpc": "2.0", "id": SESSION_ID, "result": result}), true);
+    codec
+  }
+
   fn response(id: u64, usage: Value) -> Value {
     json!({"jsonrpc": "2.0", "result": {"stopReason": "end_turn", "usage": usage}, "id": id})
   }
@@ -477,6 +503,55 @@ mod tests {
       .unwrap();
     assert_eq!(failed.signals, vec![MidturnSignal::TurnEnded { succeeded: false }]);
     assert_eq!(failed.events[0]["message"], "quota exhausted");
+  }
+
+  #[test]
+  fn an_unknown_model_after_an_empty_catalog_becomes_temporary_unavailable() {
+    let mut codec = catalog_codec(None);
+    let observed = codec
+      .observe(&json!({"jsonrpc": "2.0", "id": MODEL_ID, "error": {
+        "code": -32602, "message": "Unknown model ID: gemini-3.8-flash-low"
+      }}))
+      .unwrap();
+    let message = observed.events[0]["message"].as_str().unwrap();
+    assert!(message.contains("startup model catalog did not load"));
+    assert!(message.contains("Unknown model ID: gemini-3.8-flash-low"));
+    assert!(crate::temporary_unavailable::is_temporary_unavailable_error(message));
+  }
+
+  #[test]
+  fn an_unknown_model_with_a_loaded_catalog_keeps_its_original_error() {
+    let mut codec = catalog_codec(Some(json!([{"modelId": "gemini-3.8-flash-low"}])));
+    let observed = codec
+      .observe(&json!({"jsonrpc": "2.0", "id": MODEL_ID, "error": {
+        "code": -32602, "message": "Unknown model ID: gemini-3.8-flash-low"
+      }}))
+      .unwrap();
+    assert_eq!(observed.events, vec![make_error_event("Unknown model ID: gemini-3.8-flash-low")]);
+    assert!(!crate::temporary_unavailable::is_temporary_unavailable_error(
+      observed.events[0]["message"].as_str().unwrap()
+    ));
+  }
+
+  #[test]
+  fn a_missing_catalog_does_not_change_a_successful_model_selection() {
+    let mut codec = catalog_codec(None);
+    let observed = codec.observe(&json!({"jsonrpc": "2.0", "id": MODEL_ID, "result": {}})).unwrap();
+    assert!(observed.events.is_empty());
+  }
+
+  #[test]
+  fn a_session_authentication_refusal_keeps_its_original_error() {
+    let mut codec = AcpCodec::new(Arc::new(Mutex::new(None)));
+    let observed = codec
+      .observe(&json!({"jsonrpc": "2.0", "id": SESSION_ID, "error": {
+        "code": -32000, "message": "Authentication required"
+      }}))
+      .unwrap();
+    assert_eq!(observed.events[0]["message"], "Authentication required");
+    assert!(!crate::temporary_unavailable::is_temporary_unavailable_error(
+      observed.events[0]["message"].as_str().unwrap()
+    ));
   }
 
   #[test]

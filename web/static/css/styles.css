@@ -664,7 +664,7 @@ body { overscroll-behavior: none; }
 .child-report[data-folded="false"] .child-report-more { display: none; }
 .child-report-toggle { display: block; margin-top: 0.25rem; font-size: 0.75rem; color: rgba(110, 231, 183, 0.75); }
 .child-report-toggle:hover { color: #a7f3d0; text-decoration: underline; }
-/* A user text folds by its rendered height (chat/attachments.js, fitUserMessageClamp). The clamp shows ten
+/* A user text folds by its rendered height (chat/attachments.js, fitUserMessageClamps). The clamp shows ten
    lines while data-folded is "true", and the control appears whenever the clamp hides some of the text.
    The control opens the clamp and folds it again, and its label names the next action. */
 .user-msg-fold[data-folded="true"] .user-msg-clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 10; line-clamp: 10; overflow: hidden; }

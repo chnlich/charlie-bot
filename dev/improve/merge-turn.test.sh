@@ -521,7 +521,20 @@ grep -qF "GitHub head: $MOVED_HEAD" "$TMP_ROOT/out" || fail_case "the report nam
 (( $(count_lines 'land queue release --pr' "$CALLS_LOG") == 1 )) ||
   fail_case "the holder did not release its entry once"
 
+# case 16: the screenshot check answers before it reads the changed paths, as the stub does on every call. The list is
+# longer than a pipe's buffer (64 KiB), so a pipe's writer would still be writing when the check exits. The check's exit
+# 0 decides alone, and the pull request merges.
+case_name='a screenshot check that exits before it reads the changed paths keeps its own status'
+reset_case
+jq --null-input '[range(600) | {filename: ("\(.)/" + ("long-directory-name/" * 8) + "changed.txt")}]' \
+  >"$GH_STATE/files.json"
+(( $(wc -c <"$GH_STATE/files.json") > 65536 )) || fail_case "the changed paths fit a pipe's buffer"
+touch -- "$TURN_FILE"
+run_call 60
+(( got == 0 )) || fail_case "the merge exits $got, want 0"
+(( $(count_lines 'pr merge' "$GH_LOG") == 1 )) || fail_case "the merge was not sent exactly once"
+
 printf 'PASS merge-turn: the turn after the bound, open readback, a head move, the queue bound, '
 printf 'the main-movement gate, the screenshots status and classification of pr-merge, the live sessions refusal, '
 printf 'a failed queue wait, an empty head read, a head read that fails once or always during the wait, and a head '
-printf 'moved behind failed reads\n'
+printf 'moved behind failed reads, and a screenshot check that exits before it reads the changed paths\n'

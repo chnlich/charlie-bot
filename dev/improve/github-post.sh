@@ -773,7 +773,7 @@ case "$subcommand" in
     [[ -z "$review_record" ]] || check_args+=(--review-record "$review_record" --review-backend "$review_backend")
     (( confirm_logging_only == 0 )) || check_args+=(--confirm-logging-only-web-change)
     set +e
-    check_output=$(web_evidence_run_check "$evidence_dir" "$changed" "${check_args[@]}")
+    check_output=$(web_evidence_run_check "$evidence_dir" "$tmp_dir/changed" "${check_args[@]}")
     check_status=$?
     web_change=$(web_evidence_merge_read "$check_output" "$check_status")
     check_status=$?

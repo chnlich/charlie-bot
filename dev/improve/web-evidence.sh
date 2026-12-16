@@ -203,15 +203,17 @@ web_evidence_review_backend() {
   }
 }
 
-# web_evidence_run_check <evidence dir> <changed> <check_args...>: run `charliebot` with `check_args`, pointing
-# CODEX_HOME at the kept Codex review directory when present so a Codex review's ImageView reads are found both inside
-# and outside a round.
+# web_evidence_run_check <evidence dir> <changed paths file> <check_args...>: run `charliebot` with `check_args` and the
+# changed paths on its stdin, pointing CODEX_HOME at the kept Codex review directory when present so a Codex review's
+# ImageView reads are found both inside and outside a round. The exit status is the check's own. The paths come from the
+# file, not from a pipe: a pipe's writer fails when the check exits before it reads, and pipefail then reports that
+# failure as the check's status 1, which pr-merge reads as a web page change.
 web_evidence_run_check() {
   local evidence_dir=$1 changed=$2
   shift 2
   if [[ -n $evidence_dir && -d $evidence_dir/review-codex ]]; then
-    printf '%s\n' "$changed" | CODEX_HOME="$evidence_dir/review-codex" charliebot "$@"
+    CODEX_HOME="$evidence_dir/review-codex" charliebot "$@" <"$changed"
   else
-    printf '%s\n' "$changed" | charliebot "$@"
+    charliebot "$@" <"$changed"
   fi
 }

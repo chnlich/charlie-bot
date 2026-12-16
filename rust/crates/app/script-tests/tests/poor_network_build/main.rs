@@ -104,10 +104,15 @@ fn env_for(case: &Case, round: Option<&str>) -> Env {
   }
   env.insert("HOME".to_string(), case.sandbox.root().display().to_string());
   env.insert("CARGO_LOG".to_string(), case.cargo_log.display().to_string());
-  // The bench lock is a scratch file for the calls that take no lock. run_bench removes it: its run takes the host's.
+  // The bench lock and the run lock are this case's own scratch files, so a run waits only behind a run of this case,
+  // never behind a run of another case or of the host.
   env.insert(
     "BENCH_LOCK_FILE".to_string(),
     case.sandbox.root().join("pn-runs/.bench.lock").display().to_string(),
+  );
+  env.insert(
+    "BENCH_RUN_LOCK_FILE".to_string(),
+    case.sandbox.root().join("pn-runs/.bench-run.lock").display().to_string(),
   );
   env
 }
@@ -379,8 +384,8 @@ fn bench_tree(case: &Case, serve_verb: bool) -> (PathBuf, String) {
 }
 
 /// Runs run.sh for its before side at `before_commit`, from the bench tree, with the stand-in Chrome and systemd-run.
-/// The run is a measuring run, so it takes the host's run lock and bench lock: it waits behind a run on the host and
-/// never runs beside one.
+/// The run is a measuring run, so it takes the case's run lock and bench lock: it waits behind another run of the case
+/// and never runs beside one.
 fn run_bench(case: &Case, tree: &Path, before_commit: &str) -> Run {
   run_bench_with(case, tree, before_commit, &[])
 }
@@ -388,7 +393,6 @@ fn run_bench(case: &Case, tree: &Path, before_commit: &str) -> Run {
 /// run_bench with `extra` appended to run.sh's arguments.
 fn run_bench_with(case: &Case, tree: &Path, before_commit: &str, extra: &[&str]) -> Run {
   let mut env = env_for(case, None);
-  env.remove("BENCH_LOCK_FILE");
   env.insert(
     "POOR_NETWORK_CHROME".to_string(),
     case.sandbox.bin().join("chrome").display().to_string(),

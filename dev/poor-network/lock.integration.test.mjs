@@ -493,6 +493,244 @@ test(
   }
 });
 
+// The holder of the race tests, run by a parent shell. The holder takes the lock on fd 9, touches its
+// marker, then execs a long sleep, so the sleep is the process that holds the lock. The parent records
+// the holder's pid, waits for the holder so it is reaped when it exits, and a TERM to the parent ends
+// the holder too.
+const HOLDER = `#!/usr/bin/env bash
+# $1 the lock file, $2 the marker the holder touches once it holds the lock, $3 the file that names the holder's pid.
+bash -c 'exec 9>"$1"; flock 9 && touch "$2"; exec sleep 600' _ "$1" "$2" &
+holder=$!
+trap 'kill "$holder" 2>/dev/null; exit 0' TERM
+printf '%s\\n' "$holder" >"$3"
+wait "$holder"
+`;
+
+// The lock module under a wrapper of its stat read. The wrapper kills the holder that $HOLDER_FILE
+// names once that holder's stat is read, and prints the stat only after the holder's parent has reaped
+// it: the command-line read that follows finds no process, as it does when a holder exits in that
+// window. With $AWAIT_PID set, the wrapper also waits until that process runs sleep, which a holder does
+// only after it takes the lock, so a replacement holder has the lock before the lookup goes on.
+const RACE_DRIVER = `#!/usr/bin/env bash
+source "$1"
+eval "$(declare -f _bench_lock_stat_fields | sed '1s/^_bench_lock_stat_fields/_bench_lock_stat_fields_real/')"
+_bench_lock_stat_fields() {
+  local fields holder i
+  fields=$(_bench_lock_stat_fields_real "$1") || return $?
+  read -r holder <"$HOLDER_FILE"
+  if [[ $1 == "$holder" ]]; then
+    kill -TERM "$holder"
+    for ((i = 0; i < 200; i++)); do
+      [[ -e /proc/$holder ]] || break
+      sleep 0.05
+    done
+    if [[ -e /proc/$holder ]]; then
+      echo "the holder $holder was not reaped" >&2
+      return 1
+    fi
+    if [[ -n $AWAIT_PID ]]; then
+      for ((i = 0; i < 200; i++)); do
+        [[ $(tr '\\0' ' ' 2>/dev/null </proc/$AWAIT_PID/cmdline) == sleep* ]] && break
+        sleep 0.05
+      done
+      if [[ $(tr '\\0' ' ' 2>/dev/null </proc/$AWAIT_PID/cmdline) != sleep* ]]; then
+        echo "the new holder $AWAIT_PID did not take the lock" >&2
+        return 1
+      fi
+    fi
+  fi
+  printf '%s\\n' "$fields"
+}
+bench_lock_holder
+`;
+
+// The lock module with the scan naming $DEAD_PID, a process that has exited, and with its stat reading
+// as a live process. The command line of that process cannot be read, and each scan is appended to
+// $SCANS.
+const UNREADABLE_HOLDER = `#!/usr/bin/env bash
+source "$1"
+_bench_lock_fd_holders() {
+  echo "$DEAD_PID"
+  echo scan >>"$SCANS"
+}
+_bench_lock_stat_fields() {
+  echo "1 1"
+}
+bench_lock_holder
+`;
+
+// Starts a holder under `home`: a parent shell runs HOLDER with the lock, the marker and the pid file of
+// `name` in `dir`.
+function startHolder(home, dir, name, holderScript) {
+  const marker = path.join(dir, `${name}.taken`);
+  const pidFile = path.join(dir, `${name}.pid`);
+  const parent = spawn('bash', [holderScript, path.join(home, LOCK_FILE), marker, pidFile], {
+    env: scratchEnv(home),
+    stdio: 'ignore',
+  });
+  return { parent, exited: once(parent, 'exit'), marker, pidFile };
+}
+
+// The pid of a started holder, once its parent has recorded it in whole.
+async function recordedPid(holder) {
+  await waitFor(() => fs.existsSync(holder.pidFile) && fs.readFileSync(holder.pidFile, 'utf8').endsWith('\n'));
+  return Number(fs.readFileSync(holder.pidFile, 'utf8'));
+}
+
+// Runs the lookup through the race driver, which kills the holder that `holderFile` names after its stat is read.
+function raceLookup(home, dir, holderFile, extraEnv = {}) {
+  const driver = path.join(dir, 'race.sh');
+  fs.writeFileSync(driver, RACE_DRIVER);
+  return spawnSync('bash', [driver, LOCK], {
+    env: { ...scratchEnv(home), HOLDER_FILE: holderFile, ...extraEnv },
+    encoding: 'utf8',
+    timeout: 30000,
+  });
+}
+
+test(
+  'bench_lock_holder hands a released lock to its caller when the holder exits before its command line is read',
+  { timeout: 60000 },
+  async () => {
+    const home = scratch('pn-lock-home-');
+    const dir = scratch('pn-lock-run-');
+    fs.mkdirSync(path.join(home, 'pn-runs'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'holder.sh'), HOLDER);
+    const holder = startHolder(home, dir, 'holder', path.join(dir, 'holder.sh'));
+    try {
+      await waitFor(() => fs.existsSync(holder.marker));
+      const pid = await recordedPid(holder);
+      const lookup = raceLookup(home, dir, holder.pidFile);
+      assert.equal(lookup.status, 0, lookup.stderr);
+      assert.equal(lookup.stdout, '', `a released lock names no holder; the holder was pid ${pid}`);
+      assert.equal(fs.existsSync(`/proc/${pid}`), false, 'the holder is still in /proc after the lookup');
+      const caller = spawnSync('flock', ['-n', path.join(home, LOCK_FILE), 'true'], { env: scratchEnv(home) });
+      assert.equal(caller.status, 0, 'the lock is still held after the lookup');
+    } finally {
+      holder.parent.kill('SIGTERM');
+      await holder.exited;
+      fs.rmSync(home, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  'bench_lock_holder names the new holder when the lock passes to another process before the command-line read',
+  { timeout: 60000 },
+  async () => {
+    const home = scratch('pn-lock-home-');
+    const dir = scratch('pn-lock-run-');
+    fs.mkdirSync(path.join(home, 'pn-runs'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'holder.sh'), HOLDER);
+    const script = path.join(dir, 'holder.sh');
+    const first = startHolder(home, dir, 'first', script);
+    let second;
+    try {
+      await waitFor(() => fs.existsSync(first.marker));
+      await recordedPid(first);
+      // The second holder starts once the first holds the lock, so it queues on the lock behind the first.
+      second = startHolder(home, dir, 'second', script);
+      const secondPid = await recordedPid(second);
+      const lookup = raceLookup(home, dir, first.pidFile, { AWAIT_PID: String(secondPid) });
+      assert.equal(lookup.status, 0, lookup.stderr);
+      // The new holder is named with its pid, start time and command line, as a live holder is.
+      assert.equal(lookup.stdout, `${secondPid} start=${startTicks(secondPid)} sleep 600\n`, lookup.stderr);
+    } finally {
+      first.parent.kill('SIGTERM');
+      await first.exited;
+      if (second) {
+        second.parent.kill('SIGTERM');
+        await second.exited;
+      }
+      fs.rmSync(home, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  'bench_lock_holder looks up a held lock a bounded number of times, then fails with the unreadable holder',
+  { timeout: 60000 },
+  async () => {
+    const home = scratch('pn-lock-home-');
+    const dir = scratch('pn-lock-run-');
+    fs.mkdirSync(path.join(home, 'pn-runs'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'holder.sh'), HOLDER);
+    const holder = startHolder(home, dir, 'holder', path.join(dir, 'holder.sh'));
+    const unreadable = path.join(dir, 'unreadable.sh');
+    const scans = path.join(dir, 'scans');
+    fs.writeFileSync(unreadable, UNREADABLE_HOLDER);
+    fs.writeFileSync(scans, '');
+    // spawnSync reaps its child, so the pid it returns names a process that has exited.
+    const exited = spawnSync('true').pid;
+    try {
+      await waitFor(() => fs.existsSync(holder.marker));
+      const lookup = spawnSync('bash', [unreadable, LOCK], {
+        env: { ...scratchEnv(home), DEAD_PID: String(exited), SCANS: scans },
+        encoding: 'utf8',
+        timeout: 30000,
+      });
+      assert.equal(lookup.status, 1, lookup.stdout);
+      assert.equal(lookup.stderr, `bench lock: holder pid ${exited} exited while its command line was read\n`);
+      const attempts = Number(lockVariable(scratchEnv(home), 'BENCH_LOCK_HOLDER_ATTEMPTS'));
+      const lookups = fs.readFileSync(scans, 'utf8').split('\n').length - 1;
+      assert.equal(lookups, attempts, 'the lookups did not stop at the attempt bound');
+    } finally {
+      holder.parent.kill('SIGTERM');
+      await holder.exited;
+      fs.rmSync(home, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+// The lock module whose first fdinfo scan lists no descriptor, as a scan does when it passes a process before that
+// process takes the lock, and whose later scans are the real ones. $MISSED_MARK marks the first scan.
+const SCAN_MISSED = `#!/usr/bin/env bash
+source "$1"
+eval "$(declare -f _bench_lock_fd_holders | sed '1s/^_bench_lock_fd_holders/_bench_lock_fd_holders_real/')"
+_bench_lock_fd_holders() {
+  if [[ ! -e $MISSED_MARK ]]; then
+    touch "$MISSED_MARK"
+    return 0
+  fi
+  _bench_lock_fd_holders_real "$@"
+}
+bench_lock_holder
+`;
+
+test(
+  'bench_lock_holder names a holder that took the lock after the scan passed it',
+  { timeout: 60000 },
+  async () => {
+    const home = scratch('pn-lock-home-');
+    const dir = scratch('pn-lock-run-');
+    fs.mkdirSync(path.join(home, 'pn-runs'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'holder.sh'), HOLDER);
+    const holder = startHolder(home, dir, 'holder', path.join(dir, 'holder.sh'));
+    try {
+      await waitFor(() => fs.existsSync(holder.marker));
+      const pid = await recordedPid(holder);
+      await waitFor(() => fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').startsWith('sleep'));
+      const driver = path.join(dir, 'missed.sh');
+      fs.writeFileSync(driver, SCAN_MISSED);
+      const lookup = spawnSync('bash', [driver, LOCK], {
+        env: { ...scratchEnv(home), MISSED_MARK: path.join(dir, 'missed') },
+        encoding: 'utf8',
+        timeout: 30000,
+      });
+      assert.equal(lookup.status, 0, lookup.stderr);
+      assert.equal(lookup.stdout, `${pid} start=${startTicks(pid)} sleep 600\n`, lookup.stderr);
+    } finally {
+      holder.parent.kill('SIGTERM');
+      await holder.exited;
+      fs.rmSync(home, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
 test('an improve side with the bench lock off records none when the lock file is free', () => {
   const home = scratch('pn-lock-home-');
   const dir = scratch('pn-lock-run-');

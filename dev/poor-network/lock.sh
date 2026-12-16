@@ -30,6 +30,9 @@ readonly BENCH_RUN_LOCK_FILE="${BENCH_RUN_LOCK_FILE:-$BENCH_USER_HOME/pn-runs/.b
 readonly BENCH_LOCK_WAIT_SECONDS=7200
 # The status flock uses when the wait runs out.
 readonly BENCH_LOCK_TIMEOUT_EXIT=75
+# The lookups bench_lock_holder makes when the holder it finds exits while its /proc files are read and the lock stays
+# held. Each lookup names the process that holds the lock by then; the last lookup's failure is the one reported.
+readonly BENCH_LOCK_HOLDER_ATTEMPTS=3
 
 # bench_lock_within <wait seconds> <command> [args...]: exec the command under the bench lock, waiting up to the wait.
 bench_lock_within() {
@@ -202,9 +205,28 @@ bench_lock_hold_pid() {
 # ticks is field 22 of /proc/<pid>/stat, the holder's start time in clock ticks since boot: a live process at <pid> with
 # another start time is a reused pid. A waiting process is not the holder. The file is read for its device and inode
 # only, and the lock is never taken or released here.
+#
+# A holder that exits while its /proc files are read has released the lock, or the lock passed to another process: one
+# that inherited its descriptor, or one the scan passed before it took the lock. The lookup then checks the lock again:
+# a free lock prints nothing, and a held lock is looked up anew, at most BENCH_LOCK_HOLDER_ATTEMPTS times.
 bench_lock_holder() {
-  local file=${1:-$BENCH_LOCK_FILE} cand ppid ticks cmdline dev_inode
-  local best='' best_ticks=0 holder_pid=''
+  local file=${1:-$BENCH_LOCK_FILE} attempt status
+  for ((attempt = 1; attempt <= BENCH_LOCK_HOLDER_ATTEMPTS; attempt++)); do
+    status=0
+    _bench_lock_holder_attempt "$file" "$attempt" || status=$?
+    if ((status != 2)); then
+      return "$status"
+    fi
+  done
+}
+
+# _bench_lock_holder_attempt <file> <attempt>: one lookup for bench_lock_holder. It prints the holder and returns 0, or
+# prints nothing and returns 0 when the lock is free. It returns 2 when the lock stays held and this lookup names no
+# holder, because the holder exited while its /proc files were read or the lock passed to a process the scan had
+# passed; bench_lock_holder looks up again. On the last attempt it prints a message and returns 1.
+_bench_lock_holder_attempt() {
+  local file=$1 attempt=$2 cand ppid ticks cmdline dev_inode holder_pid vanished=''
+  local best='' best_ticks=0
   local -a candidates=()
   local -A started=() parent=()
   holder_pid=$(bench_lock_hold_pid "$file") || return $?
@@ -212,8 +234,11 @@ bench_lock_holder() {
   dev_inode=$(_bench_lock_dev_inode "$file") || return $?
   mapfile -t candidates < <(_bench_lock_fd_holders "$dev_inode")
   for cand in "${candidates[@]}"; do
-    # A candidate that exits during the scan no longer holds the lock, so it is not named.
-    read -r ppid ticks < <(_bench_lock_stat_fields "$cand") || continue
+    # A candidate that exits before its stat is read no longer holds the lock, so it is not named.
+    if ! read -r ppid ticks < <(_bench_lock_stat_fields "$cand"); then
+      vanished=$cand
+      continue
+    fi
     started[$cand]=$ticks
     parent[$cand]=$ppid
   done
@@ -231,16 +256,37 @@ bench_lock_holder() {
     fi
   done
   if [[ -z $best ]]; then
-    # The fdinfo scan takes about a second; a lock released during the scan is now free, not unreadable.
+    # The fdinfo scan takes about a second; a lock released during the scan is now free, not unreadable. A lock still
+    # held after a scan that named no holder was handed to a process the scan had passed, so a later scan names it.
     holder_pid=$(bench_lock_hold_pid "$file") || return $?
     [[ -n $holder_pid ]] || return 0
+    if [[ -n $vanished ]]; then
+      _bench_lock_holder_vanished "$attempt" "$vanished" stat
+      return $?
+    fi
+    if ((attempt < BENCH_LOCK_HOLDER_ATTEMPTS)); then
+      return 2
+    fi
     printf 'bench lock: /proc/locks lists pid %s as the holder, but no process holds the descriptor of %s\n' \
       "$holder_pid" "$file" >&2
     return 1
   fi
   if ! cmdline=$(exec 2>/dev/null; tr '\0' ' ' <"/proc/$best/cmdline"); then
-    printf 'bench lock: holder pid %s exited while its command line was read\n' "$best" >&2
-    return 1
+    holder_pid=$(bench_lock_hold_pid "$file") || return $?
+    [[ -n $holder_pid ]] || return 0
+    _bench_lock_holder_vanished "$attempt" "$best" 'command line'
+    return $?
   fi
   printf '%s start=%s %s\n' "$best" "$best_ticks" "${cmdline% }"
+}
+
+# _bench_lock_holder_vanished <attempt> <pid> <what>: the lock stays held after the holder at <pid> exited
+# while its <what> was read. Every attempt before the last returns 2, so bench_lock_holder looks up again.
+# The last attempt prints the failure and returns 1.
+_bench_lock_holder_vanished() {
+  if (($1 < BENCH_LOCK_HOLDER_ATTEMPTS)); then
+    return 2
+  fi
+  printf 'bench lock: holder pid %s exited while its %s was read\n' "$2" "$3" >&2
+  return 1
 }

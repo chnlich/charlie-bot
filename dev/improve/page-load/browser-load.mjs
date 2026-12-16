@@ -284,7 +284,7 @@ export class NavigationWatch {
 // local storage item. Returns `{ navigate, page }`: `navigate(url, expectedPaths)` loads the URL and resolves once it
 // has settled, and `page` is the tab's CDP page. With `enableCodeBlockTransient` the code-block observer is added
 // before the page's scripts, and each navigation's trace carries its record as `code_block_transient`.
-async function openTab(browser, { accessKey, origin, enableCodeBlockTransient }) {
+export async function openTab(browser, { accessKey, origin, enableCodeBlockTransient }) {
   const page = await browser.newPage();
   await page.send('Network.setExtraHTTPHeaders', { headers: { Authorization: `Bearer ${accessKey}` } });
   await page.send('Page.addScriptToEvaluateOnNewDocument', {

@@ -21,6 +21,14 @@
 // { timed_out, blocks, error }. A block without a token child node when the observer stops has token_ms and delta_ms of
 // null, and the missing block is not a number. The page sends nothing over the network, and no text of the page is
 // recorded.
+//
+// After the navigation has settled, the driver reads three more values from the page's own performance entries, on the
+// same performance.now() clock as the block times: `first_paint_ms`, the startTime of the first-paint entry;
+// `dcl_ms`, the navigation entry's domContentLoadedEventEnd; and `first_paint_to_highlight_ms`, the largest token_ms of
+// the blocks minus first_paint_ms, where a negative value is kept. A missing value is null, never 0: first_paint_ms
+// when the page has no first-paint entry, dcl_ms when domContentLoadedEventEnd is 0, and first_paint_to_highlight_ms
+// when no block was seen, when a block has no token_ms, or when first_paint_ms is null. The driver evaluates these
+// entries after the observer's promise has resolved, so no script is added for them.
 
 export const CODE_BLOCK_TIMEOUT_MS = 15000;
 
@@ -90,13 +98,45 @@ function observeCodeBlocks(timeoutMs) {
 // The source the driver adds with Page.addScriptToEvaluateOnNewDocument when the switch is on.
 export const CODE_BLOCK_TRANSIENT_SOURCE = `(${observeCodeBlocks})(${CODE_BLOCK_TIMEOUT_MS});`;
 
-// Reads the record of the navigation that has just settled. The promise resolves at most 15 seconds after the observer
-// started, so the read waits at most that long. `block_count` is the number of blocks the observer saw. A recorded
-// error stops the driver, as a failed page script does.
+// The page's first paint and DOMContentLoaded times, read from its performance entries after the navigation has
+// settled. A page always has its navigation entry, so a missing one fails the read.
+function readPageTimings() {
+  const paint = performance.getEntriesByType('paint').find((entry) => entry.name === 'first-paint');
+  const navigation = performance.getEntriesByType('navigation')[0];
+  return {
+    first_paint_ms: paint === undefined ? null : paint.startTime,
+    dcl_ms: navigation.domContentLoadedEventEnd === 0 ? null : navigation.domContentLoadedEventEnd,
+  };
+}
+
+// The expression the driver evaluates in the page for those times. It adds no script before the page's scripts.
+export const PAGE_TIMINGS_SOURCE = `(${readPageTimings})();`;
+
+// The time from first paint to the last highlighted block, on the performance.now() clock: the largest token_ms of the
+// blocks minus first_paint_ms, where a negative value is kept. It is null when no block was seen, when a block has no
+// token_ms, or when there is no first paint.
+function firstPaintToHighlightOf(blocks, firstPaintMs) {
+  if (blocks.length === 0 || firstPaintMs === null) return null;
+  if (blocks.some((block) => block.token_ms === null)) return null;
+  return Math.max(...blocks.map((block) => block.token_ms)) - firstPaintMs;
+}
+
+// Reads the record of the navigation that has just settled. The observer's promise resolves at most 15 seconds after
+// the observer started, so the read waits at most that long; the page's timings are read after it resolves.
+// `block_count` is the number of blocks the observer saw. A recorded error stops the driver, as a failed page script
+// does.
 export async function readCodeBlockTransient(page) {
   const { timed_out: timedOut, blocks, error } = await page.evaluate('globalThis.__codeBlockTransient');
   if (error !== null) throw new Error(`the code-block observer failed in the page: ${error}`);
-  return { timed_out: timedOut, block_count: blocks.length, blocks };
+  const { first_paint_ms: firstPaintMs, dcl_ms: dclMs } = await page.evaluate(PAGE_TIMINGS_SOURCE);
+  return {
+    timed_out: timedOut,
+    block_count: blocks.length,
+    blocks,
+    first_paint_ms: firstPaintMs,
+    dcl_ms: dclMs,
+    first_paint_to_highlight_ms: firstPaintToHighlightOf(blocks, firstPaintMs),
+  };
 }
 
 // The sample with the navigation's record added as `code_block_transient`. A trace carries the record only when the

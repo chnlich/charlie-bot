@@ -227,9 +227,9 @@ CPU reports user and system CPU time spent serving those 200 requests. Keep the 
 
 M4 (code-block transient, opt-in): With `--code-block-transient`, the page-load driver adds a MutationObserver before
 the page's scripts run, and each load's sample in `pageloads-<label>.json` gains `code_block_transient`, a record of
-`timed_out`, `block_count` and `blocks`. A block is a `<code>` element inside a `<pre>` that the page inserts after the
-observer starts. `block_count` is the number of blocks the observer saw, including blocks with no token child node. Each
-entry of `blocks` has three fields:
+`timed_out`, `block_count`, `blocks`, `first_paint_ms`, `dcl_ms` and `first_paint_to_highlight_ms`. A block is a
+`<code>` element inside a `<pre>` that the page inserts after the observer starts. `block_count` is the number of blocks
+the observer saw, including blocks with no token child node. Each entry of `blocks` has three fields:
 
 - `inserted_ms`: the `performance.now()` time of the observer callback that first sees the block.
 - `token_ms`: the callback time at which the block first has a token child node, an element child that the highlighter

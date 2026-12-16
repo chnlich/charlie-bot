@@ -1,6 +1,7 @@
 // Tests of the page-load driver: its statistics, its fetch list and the idle voice prefetch's split from it, its kit
-// revision, its argument parse, the capture window that feeds the fetch list, the navigation watch's settle rule, and
-// the server-side measure's fields on one procfs sample. The cases use fixed arrays, synthetic captures and synthetic DevTools events,
+// revision, its argument parse, the capture window that feeds the fetch list, the navigation watch's settle rule, the
+// tab's code-block read with the switch off and on (a fake browser), and the server-side measure's fields on one procfs
+// sample. The cases use fixed arrays, synthetic captures and synthetic DevTools events,
 // with no browser; the measure case starts a loopback HTTP server. The page-load interval itself is tested in
 // netlog-page-load-interval.test.mjs. A test file's name ends in .test.mjs, so the bench-lock naming check reads it as
 // a test.
@@ -14,8 +15,9 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { NavigationWatch } from './browser-load.mjs';
+import { NavigationWatch, openTab } from './browser-load.mjs';
 import { windowRequests } from './capture-requests.mjs';
+import { PAGE_TIMINGS_SOURCE } from './code-block-transient.mjs';
 import { main as measureMain } from './measure-server.mjs';
 import { median } from './statistics.mjs';
 import {
@@ -304,6 +306,65 @@ test('a failed request clears only its own pending entry', async (t) => {
   await flushMicrotasks();
   assert.equal(outcome.state, 'settled', 'the navigation settles once the first request finishes');
   assert.equal(outcome.trace.requests.find((request) => request.requestId === 'second').failed, true);
+});
+
+// A fake browser whose one tab loads its page: on Page.navigate the tab emits the Document request and the load event
+// after the navigation's send has returned, as the DevTools events arrive. The tab's evaluate answers the observer's
+// promise and the page timings, and `sent` and `evaluated` keep the CDP methods and the expressions in order.
+function fakeBrowser() {
+  let deliver = null;
+  const tab = { sessionId: 'tab', sent: [], evaluated: [] };
+  const emit = (method, params) => deliver({ sessionId: 'tab', method, params });
+  tab.send = async (method, params) => {
+    tab.sent.push(method);
+    if (method === 'Page.navigate') {
+      setImmediate(() => {
+        emit('Network.requestWillBeSent', {
+          requestId: 'doc',
+          loaderId: 'doc',
+          type: 'Document',
+          timestamp: 1,
+          request: { url: params.url, method: 'GET' },
+        });
+        emit('Page.loadEventFired', {});
+      });
+    }
+    return {};
+  };
+  tab.evaluate = async (expression) => {
+    tab.evaluated.push(expression);
+    if (expression === 'globalThis.__codeBlockTransient') return { timed_out: false, blocks: [], error: null };
+    return { first_paint_ms: 40, dcl_ms: 300 };
+  };
+  const browser = { newPage: async () => tab, onMessage: (handler) => { deliver = handler; } };
+  return { browser, tab };
+}
+
+const addScriptCount = (tab) => tab.sent.filter((method) => method === 'Page.addScriptToEvaluateOnNewDocument').length;
+
+test('with the code-block switch off, a navigation gives its settled trace and reads no record', async () => {
+  const { browser, tab } = fakeBrowser();
+  const { navigate } = await openTab(browser, { accessKey: 'key', origin: ORIGIN, enableCodeBlockTransient: false });
+  const trace = await navigate(`${ORIGIN}/home`, []);
+  assert.equal(Object.hasOwn(trace, 'code_block_transient'), false);
+  assert.deepEqual(tab.evaluated, []);
+  assert.equal(addScriptCount(tab), 1, 'only the access-key script is added');
+});
+
+test('with the code-block switch on, the record is read after the settle: the observer, then the timings', async () => {
+  const { browser, tab } = fakeBrowser();
+  const { navigate } = await openTab(browser, { accessKey: 'key', origin: ORIGIN, enableCodeBlockTransient: true });
+  const trace = await navigate(`${ORIGIN}/home`, []);
+  assert.deepEqual(tab.evaluated, ['globalThis.__codeBlockTransient', PAGE_TIMINGS_SOURCE]);
+  assert.equal(addScriptCount(tab), 2, 'the access-key script and the observer');
+  assert.deepEqual(trace.code_block_transient, {
+    timed_out: false,
+    block_count: 0,
+    blocks: [],
+    first_paint_ms: 40,
+    dcl_ms: 300,
+    first_paint_to_highlight_ms: null,
+  });
 });
 
 test('the row header carries the kit revision from IMPROVE_KIT_REVISION and no other provenance field', () => {

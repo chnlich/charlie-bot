@@ -213,8 +213,21 @@ pub trait ThreadAdapter: Send + Sync {
     })
   }
 
+  /// Delete the messages this session posted under `post_key` from the thread `address` names, so the thread holds none
+  /// of them. Ok when no such message is left. A platform whose posts cannot be deleted refuses.
+  fn retract_post<'a>(
+    &'a self,
+    _address: &'a Value,
+    _post_key: &'a str,
+  ) -> BoxFuture<'a, anyhow::Result<()>> {
+    Box::pin(async {
+      Err(anyhow::anyhow!("this platform's posts cannot be deleted, so they cannot be taken back"))
+    })
+  }
+
   /// Share the uploaded pictures into the thread `address` names, after the reply text is posted, and return each
-  /// picture's permalink. A platform whose replies take no pictures refuses.
+  /// picture's permalink. A refusal makes the caller take the reply's posts back (`pictures::share`). A platform whose
+  /// replies take no pictures refuses.
   fn share_pictures<'a>(
     &'a self,
     _address: &'a Value,

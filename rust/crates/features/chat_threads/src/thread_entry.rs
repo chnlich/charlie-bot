@@ -611,8 +611,8 @@ pub async fn require_thread_session(
 /// written. Refusals: 404 unknown session, 409 no platform thread, 422 blank text, 422 a file-server link the place's
 /// members can read (`assert_no_file_server_links`), and the gate's refusals of `reply::judge_reply`: 412 unread
 /// messages in the thread, 403 `operator_absent`, 409 `answered_message_missing`, 502 `thread_read_failed`. Each gate
-/// refusal is recorded on the session and posts nothing. 502 also when a chunk exhausted its retries (nothing is
-/// persisted then).
+/// refusal is recorded on the session and posts nothing. 502 also when a chunk exhausted its retries or a picture did
+/// not share (nothing is persisted then, and a reply with pictures takes its posts back).
 pub async fn post_reply(
   adapter: &Arc<dyn ThreadAdapter>,
   handles: &Arc<Handles>,
@@ -639,7 +639,8 @@ pub async fn post_reply_with_caller_context(
 
 /// Post `text` to the session's reply target: the thread `thread` names when the session listens to a whole channel,
 /// and the session's own thread otherwise (`reply::reply_target`). The reply passes the freshness gate of its thread
-/// first. Its `pictures` upload before the text posts and share into the thread once the text is recorded.
+/// first. Its `pictures` upload before the text posts, and share into the thread after the text posts and before the
+/// reply is recorded. A refused share takes the reply's posts back.
 #[allow(clippy::too_many_arguments)]
 pub async fn post_reply_to_thread(
   adapter: &Arc<dyn ThreadAdapter>,
@@ -711,31 +712,41 @@ pub async fn post_reply_to_thread(
   });
   let created_after =
     run_started_at.map(str::to_string).unwrap_or_else(|| UtcDateTime::now().to_isoformat_text());
+  let post_keys: Vec<String> =
+    (1..=bodies.len()).map(|number| format!("{post_request_id}#{number}")).collect();
   let numbered_bodies = bodies.iter().enumerate();
   for (index, body) in numbered_bodies {
-    if !post_with_retry(
+    let refusal = match post_with_retry(
       adapter.as_ref(),
       &address,
       body,
       session_id,
-      &format!("{post_request_id}#{}", index + 1),
+      &post_keys[index],
       &created_after,
       Some(&thread_messages),
     )
-    .await?
+    .await
     {
-      let attempts = RETRY_DELAYS.len() + 1;
-      return Err(ThreadReplyError::refused(
-        StatusCode::BAD_GATEWAY,
-        format!(
-          "{} did not accept chunk {} of {} after {attempts} attempts; nothing was persisted",
-          platform.display_name,
-          index + 1,
-          bodies.len()
-        ),
-      ));
-    }
+      Ok(true) => continue,
+      Ok(false) => {
+        let attempts = RETRY_DELAYS.len() + 1;
+        ThreadReplyError::refused(
+          StatusCode::BAD_GATEWAY,
+          format!(
+            "{} did not accept chunk {} of {} after {attempts} attempts; nothing was persisted",
+            platform.display_name,
+            index + 1,
+            bodies.len()
+          ),
+        )
+      }
+      Err(error) => ThreadReplyError::failure(error),
+    };
+    return Err(
+      pictures::refuse_chunk(adapter, &address, &post_keys[..=index], &picture_ids, refusal).await,
+    );
   }
+  let picture_links = pictures::share(adapter, &address, &picture_ids, &post_keys).await?;
 
   let chars = text.chars().count();
   drop(bound);
@@ -784,7 +795,6 @@ pub async fn post_reply_to_thread(
   if let Some(block) = &ack_block {
     ack_clear(adapter, block, session_id);
   }
-  let picture_links = pictures::share(adapter, &address, &picture_ids).await?;
   let over_budget = is_over_budget(chars);
   let event = format!("{}_reply_posted", platform.name);
   let thread = adapter.log_fields(&address);

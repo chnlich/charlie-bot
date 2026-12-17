@@ -1,10 +1,11 @@
 //! The `slack` verbs: `reply`, `ack`, `request`, `download`, and `draft`.
 //!
 //! `reply` posts the file's text to the session's thread and prints the server's readback; a session that listens to a
-//! whole channel names the message to reply to with `--thread`. Each `--image` picture uploads into that thread after
-//! the text, and the server refuses the reply before anything posts when a picture is missing, not an image, or over
-//! Slack's limit. `ack` marks thread messages read by their ids, which releases a reply refused for them. `request`
-//! reads the token inside this process, sends one request and prints the response body. `download` reads one Slack
+//! whole channel names the message to reply to with `--thread`. Each `--image` picture uploads before the text and
+//! shares into that thread after it. A picture Slack refuses leaves no part of the reply in the thread, and the server
+//! refuses the reply before anything posts when a picture is missing, not an image, or over Slack's limit. `ack` marks
+//! thread messages read by their ids, which releases a reply refused for them. `request` reads the token inside this
+//! process, sends one request and prints the response body. `download` reads one Slack
 //! file's bytes into a named path. The user token is read-only in this CLI. It admits only the read methods in
 //! `token::USER_READ_METHODS` and a GET of a file on Slack's file host. The bot token keeps every method.
 //! `draft` registers a channel post, thread reply, DM, or group DM. Its cold read runs before the card registers. A
@@ -93,8 +94,8 @@ struct SlackReplyArgs {
   /// session that listens to one thread answers that thread and must not name another
   #[arg(long, value_name = "TS")]
   thread: Option<String>,
-  /// A picture file to attach to the reply (PNG, JPEG, GIF or WebP). It uploads into the same thread after the text.
-  /// Repeat the flag for each picture
+  /// A picture file to attach to the reply (PNG, JPEG, GIF or WebP). It uploads before the text and shares into the same
+  /// thread after it. Repeat the flag for each picture
   #[arg(long = "image", value_name = "PATH")]
   image: Vec<PathBuf>,
 }

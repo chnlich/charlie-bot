@@ -8,7 +8,7 @@ use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, LazyLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use charliebot_core::home::PROMPT_BODIES_DIR_NAME;
 use charliebot_core::metadata_slot::{METADATA_FILE_NAME, MetadataFile, MetadataSlot};
@@ -52,10 +52,6 @@ use crate::waiting_item_id::web_status_item_ids;
 use crate::{ControlGuard, Store, StoreError, StoreResult};
 
 pub(crate) const TREE_INDEX_TTL: Duration = Duration::from_secs(2);
-/// The renewals one sweep takes to compare every session's inputs: each renewal reads the next slice of the home,
-/// and a slice that holds renews the cached index's age. A home of any size therefore pays one slice per renewal,
-/// and every session's inputs are compared once per sweep.
-const TREE_INDEX_SWEEP_SLICES: usize = 10;
 
 // The lifecycle facts that set a node's task state: the walk stops at the newest of these.
 pub(crate) const LIFECYCLE_STATE_TYPES: &[&str] =
@@ -2313,104 +2309,12 @@ impl Store {
     let _ = self.tree_index_self.set(Arc::downgrade(self));
   }
 
-  /// Renew the age of the cached index at `generation` when the home still holds the inputs that build read, and report
-  /// whether it did.
-  ///
-  /// A home whose session directories, metadata files and live histories all hold their values builds the same index.
-  /// So the cached one serves every reader, and the walk is skipped. The comparison covers the next slice of the home's
-  /// sessions, so one sweep over [`TREE_INDEX_SWEEP_SLICES`] renewals compares every session's inputs. An input that
-  /// moved, a home that cannot be read and a cached index another build replaced all report false, and the caller then
-  /// builds.
-  pub(crate) fn renew_stale_tree_index(&self, generation: u64) -> bool {
-    let (cached, recorded_dir, cursor) = {
-      let slot = self.task_tree_index.lock().expect("task tree index mutex is not poisoned");
-      match slot.cached.as_ref() {
-        Some(cached) if cached.generation == generation => {
-          (Arc::clone(&cached.index), cached.sessions_dir, cached.sweep_cursor)
-        }
-        _ => return false,
-      }
-    };
-    let current_dir = match FileIdentity::read(&self.cfg.sessions_dir()) {
-      Ok(identity) => identity,
-      Err(_) => return false,
-    };
-    let Ok(next_cursor) =
-      self.tree_index_inputs_hold(&cached.inputs, recorded_dir.as_ref(), current_dir.as_ref(), cursor)
-    else {
-      return false;
-    };
-    let Some(next_cursor) = next_cursor else {
-      return false;
-    };
-    let mut slot = self.task_tree_index.lock().expect("task tree index mutex is not poisoned");
-    match slot.cached.as_mut() {
-      Some(entry) if entry.generation == generation && Arc::ptr_eq(&entry.index, &cached) => {
-        entry.built_at = Instant::now();
-        // The renewal proved that the names and the slice of inputs it read still match. So the identity it read holds
-        // for them. A later refresh whose stat matches that identity compares the sessions' inputs alone. This holds
-        // even when a rollback has moved the identity since.
-        entry.sessions_dir = current_dir;
-        entry.sweep_cursor = next_cursor;
-        true
-      }
-      _ => false,
-    }
-  }
-
-  /// Whether the home still holds the inputs the index at `expected` was built from, compared from `cursor` on, and the
-  /// cursor the next renewal starts at.
-  ///
-  /// The scan reads the next slice of sessions' two identities and compares them against the recorded ones, stopping at
-  /// the first that moved. A slice of a quiet home therefore renews without building a second input list, and the
-  /// cursor it returns resumes the sweep after the slice it read.
-  ///
-  /// The directory walk that reads the session names runs only when the sessions directory's own identity moved from
-  /// the one the renewal last proved. A session directory that appears or leaves moves that identity. So a match proves
-  /// the recorded names still list the home. A quiet home then compares the sessions' inputs alone.
-  fn tree_index_inputs_hold(
-    &self,
-    expected: &[TreeIndexInput],
-    recorded_dir: Option<&FileIdentity>,
-    current_dir: Option<&FileIdentity>,
-    cursor: usize,
-  ) -> StoreResult<Option<usize>> {
-    let sessions_dir = self.cfg.sessions_dir();
-    if current_dir != recorded_dir {
-      let names = session_dir_names(&sessions_dir)?;
-      if names.len() != expected.len() {
-        return Ok(None);
-      }
-      if names.iter().zip(expected).any(|(name, input)| name != &input.session_id) {
-        return Ok(None);
-      }
-    }
-    if expected.is_empty() {
-      return Ok(Some(0));
-    }
-    let dir = match File::open(&sessions_dir) {
-      Ok(dir) => dir,
-      Err(error) => return Err(path_error(&sessions_dir, error)),
-    };
-    let start = cursor % expected.len();
-    let slice = expected.len().div_ceil(TREE_INDEX_SWEEP_SLICES).max(1);
-    let end = (start + slice).min(expected.len());
-    let mut relative = Vec::with_capacity(96);
-    for input in &expected[start..end] {
-      let values = tree_input_values(&dir, &input.session_id, &mut relative)?;
-      if values.metadata != input.metadata || values.history != input.history {
-        return Ok(None);
-      }
-    }
-    Ok(Some(if end == expected.len() { 0 } else { end }))
-  }
-
   /// Age the cached index past its TTL, so the next read takes the stale path. Test builds and the `test-hooks` feature
   /// expose it.
   #[cfg(any(test, feature = "test-hooks"))]
   pub fn expire_tree_index_for_test(&self) {
     if let Some(cached) = self.task_tree_index.lock().expect("task tree index mutex is not poisoned").cached.as_mut() {
-      cached.built_at = Instant::now() - TREE_INDEX_TTL - Duration::from_secs(1);
+      cached.built_at = std::time::Instant::now() - TREE_INDEX_TTL - Duration::from_secs(1);
     }
   }
 
@@ -2498,9 +2402,9 @@ pub(crate) fn session_dir_names(sessions_dir: &Path) -> StoreResult<Vec<String>>
 }
 
 /// The two values one session contributes to the tree index, read without the id the input list records beside them.
-struct TreeInputValues {
-  metadata: Option<(u64, i64, i64)>,
-  history: Option<FileIdentity>,
+pub(crate) struct TreeInputValues {
+  pub(crate) metadata: Option<(u64, i64, i64)>,
+  pub(crate) history: Option<FileIdentity>,
 }
 
 /// The input one session contributes to the tree index: its metadata file's `(inode, mtime_ns, size)` and its live
@@ -2514,7 +2418,11 @@ struct TreeInputValues {
 /// Both reads resolve from the open sessions directory. So a scan over the home walks a session's own components, not
 /// the home's whole prefix for each file. `relative` is the one path buffer the scan reuses. Each path is overwritten
 /// in place and ends in the NUL byte the stat call reads, so a session costs no path allocation.
-fn tree_input_values(sessions_dir: &File, session_id: &str, relative: &mut Vec<u8>) -> StoreResult<TreeInputValues> {
+pub(crate) fn tree_input_values(
+  sessions_dir: &File,
+  session_id: &str,
+  relative: &mut Vec<u8>,
+) -> StoreResult<TreeInputValues> {
   relative.clear();
   relative.extend_from_slice(session_id.as_bytes());
   relative.push(b'/');

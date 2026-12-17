@@ -16,6 +16,7 @@ use http::Method;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use reqwest::{Client, RequestBuilder, Response, Url};
 use serde_json::{Value, json};
+use tokio::fs::File;
 use tokio::sync::OnceCell;
 
 pub(crate) const API_BASE: &str = "https://slack.com/api/";
@@ -491,9 +492,8 @@ impl SlackClient {
   /// Uploads one picture through Slack's external upload flow and returns the file id that `complete_upload` shares. The
   /// bot asks for an upload URL, the picture's bytes go to that URL, and the bot's token is not sent with the bytes.
   pub(crate) async fn upload_file(&self, path: &Path) -> Result<String> {
-    let file = tokio::fs::File::open(path)
-      .await
-      .with_context(|| format!("open picture {}", path.display()))?;
+    let file =
+      File::open(path).await.with_context(|| format!("open picture {}", path.display()))?;
     let length = file.metadata().await?.len().to_string();
     let filename = path.file_name().context("the picture path names no file")?.to_string_lossy();
     let ticket = checked_payload(

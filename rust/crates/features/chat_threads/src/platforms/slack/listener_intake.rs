@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::listener::arrival;
+use crate::listener::arrival::Target;
 use crate::listener::backfill;
 use crate::listener::catch_up;
 use crate::listener::clock;
@@ -136,7 +137,7 @@ async fn accept_message(
 async fn accept_mention_message(
   adapter: &Arc<dyn ThreadAdapter>,
   handles: &Arc<Handles>,
-  target: &arrival::Target,
+  target: &Target,
   origin: &Value,
   message: &ThreadMessage,
 ) -> Result<Option<String>, ThreadReplyError> {

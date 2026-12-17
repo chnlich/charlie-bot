@@ -163,12 +163,34 @@ function _stampBarTones(data) {
   return data;
 }
 
+// An invented overall-quota reading, shaped like the server's `quota` sibling
+// (rust quota_line.rs). The tone matches the percent by the server's rule.
+function _quotaFixture(overrides = {}) {
+  return {
+    percent: 62,
+    tone: 'ok',
+    next: { at_ms: Date.now() + 2 * HOUR, kind: 'reset', add: 20, who: ['alpha', 'beta'] },
+    unread: [],
+    ...overrides,
+  };
+}
+
+// Stamps the `quota` sibling the server sends with every envelope: a Claude
+// entry gets the fixture reading, no Claude entry gets null. A payload that
+// sets its own `quota` keeps it.
+function _stampQuota(data) {
+  if (!data || data.quota !== undefined) return data;
+  const hasClaude = Object.values(data.providers || {}).some((entry) => entry && entry.provider === 'claude');
+  data.quota = hasClaude ? _quotaFixture() : null;
+  return data;
+}
+
 function loadExtUsageScript(options = {}) {
   const strip = new FakeElement('div', 'hidden flex items-center gap-4');
   const chip = new FakeElement('button', 'hidden absolute');
   // The payload the server inlines as `#ext-usage-initial`, when the caller gives one.
   const initialNode = options.initialPayload === undefined ? null : new FakeElement('script');
-  if (initialNode) initialNode.textContent = JSON.stringify(options.initialPayload);
+  if (initialNode) initialNode.textContent = JSON.stringify(_stampQuota(options.initialPayload));
   const storage = options.storage || makeStorage();
   const documentHandlers = {};
   const fetched = [];
@@ -228,7 +250,7 @@ function loadExtUsageScript(options = {}) {
     context,
     { filename: scriptPath });
   const renderExtUsage = context.renderExtUsage;
-  context.renderExtUsage = (data) => renderExtUsage(_stampBarTones(data));
+  context.renderExtUsage = (data) => renderExtUsage(_stampQuota(_stampBarTones(data)));
 
   return {
     context,
@@ -316,6 +338,7 @@ export {
   _iso,
   _claudePayload,
   _codexPayload,
+  _quotaFixture,
   scopedClaudeFixture,
   MINUTE,
   HOUR,

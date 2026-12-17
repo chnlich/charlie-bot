@@ -13,6 +13,7 @@ import {
   _iso,
   _claudePayload,
   _codexPayload,
+  _quotaFixture,
   scopedClaudeFixture,
   MINUTE,
   HOUR,
@@ -245,10 +246,10 @@ test('renderExtUsage merges the collapsed summary into one segment per provider'
       'segments run by percentage, tightest first, then the readings without a percentage');
 
   const [claude, devin, codex, opencode] = segments;
-  assert.equal(_field(claude, 'summary-pct').textContent, '3/3 ok', 'all three Claude logins are healthy');
-  assert.equal(_field(claude, 'summary-lowest').textContent, '60%', 'the healthy login with the lowest use keeps the segment');
-  assert.equal(_field(claude, 'summary-label').textContent, '(ext-2)', 'the kept login is named');
-  assert.equal(_field(claude, 'summary-count'), null, 'the pool reading counts its logins in N/M, with no \u00d7N');
+  assert.match(_field(claude, 'summary-quota').title,
+      /^Claude 62% left until \d\d:\d\d, then \+20% \(alpha, beta\)$/,
+      'the Claude logins fold into the quota bar, which states the server\'s overall reading');
+  assert.equal(_field(claude, 'summary-count'), null, 'the quota bar stands for every Claude login, with no \u00d7N');
   assert.equal(_field(devin, 'summary-count'), null, 'a single-account segment carries no count');
   assert.equal(_field(devin, 'summary-pct').textContent, '0% \u00b7 Pro', 'a 0% reading is still a percentage');
   assert.equal(_field(codex, 'summary-pct').textContent, 'cr 692 \u00b7 ent26', 'credits follow the percentages');
@@ -264,12 +265,11 @@ test('renderExtUsage merges the collapsed summary into one segment per provider'
 // percentage keeps the payload's first account.
 test('renderExtUsage keeps payload order on ties and for providers without a percentage', () => {
   const { context, strip } = loadExtUsageScript();
-  const half = [{ window_minutes: 300, utilization: 50.0, resets_at: _iso(HOUR) }];
 
   context.renderExtUsage({
     providers: {
-      'claude:second': _claudePayload({ account: 'second', windows: half }),
-      'claude:first': _claudePayload({ account: 'first', windows: half }),
+      'claude:second': _claudePayload({ account: 'second' }),
+      'claude:first': _claudePayload({ account: 'first' }),
       'devin:main': {
         provider: 'devin', provider_label: 'Devin', account: 'main',
         windows: [{ window_minutes: 1440, utilization: 50.0, resets_at: _iso(HOUR) }],
@@ -277,6 +277,8 @@ test('renderExtUsage keeps payload order on ties and for providers without a per
       'codex:b': _codexPayload({ account: 'b', windows: [] }),
       'codex:a': _codexPayload({ account: 'a', windows: [] }),
     },
+    // 50% left is a tightness of 50, the same as Devin's 50% used.
+    quota: _quotaFixture({ percent: 50, tone: 'warn' }),
   });
 
   const summary = strip.children[0];
@@ -284,10 +286,8 @@ test('renderExtUsage keeps payload order on ties and for providers without a per
   assert.deepEqual(segments.map((c) => c.getAttribute('data-summary-account')),
       ['claude:pool', 'devin:main', 'codex:b'],
       'equal percentages keep payload order; the no-percentage provider follows them');
-  assert.equal(_field(segments[0], 'summary-pct').textContent, '2/2 ok', 'both Claude logins are healthy');
-  assert.equal(_field(segments[0], 'summary-lowest').textContent, '50%', 'the pool shows the lowest 5-hour use');
-  assert.equal(_field(segments[0], 'summary-label').textContent, '(second)',
-      'the first healthy login at the lowest use is named');
+  assert.match(_field(segments[0], 'summary-quota').title, /^Claude 50% left until /,
+      'the quota bar at 50% left ties with Devin and keeps its payload place');
   assert.equal(_field(segments[2], 'summary-pct').textContent, 'no cap');
   assert.equal(_field(segments[2], 'summary-count').textContent, '\u00d72',
       'the first Codex account stands for both');
@@ -428,17 +428,20 @@ test('renderExtUsage expires a claude window only on the server annotation', () 
   context.renderExtUsage({ providers: { 'claude:main': stalePayload([staleWindow()]) } });
   let row = _rowByKey(strip, 'claude:main');
   assert.equal(_field(row, '5h-pct').textContent, '91%', 'no key: the stale reading still renders its number');
-  const liveSummary = _walk(strip.children[0], _byAttr('data-summary-account', 'claude:main'));
-  assert.equal(_field(liveSummary, 'summary-pct').textContent, '91%');
 
   context.renderExtUsage({ providers: { 'claude:main': stalePayload([staleWindow({ expired: true })]) } });
   row = _rowByKey(strip, 'claude:main');
   assert.equal(_field(row, '5h-pct').textContent, '\u2014');
   assert.equal(_field(row, '5h-reset').textContent, 'window reset \u2014 reading expired');
   assert.ok(_field(row, '5h-bar').classList.contains('bg-slate-600'));
-  const expiredSummary = _walk(strip.children[0], _byAttr('data-summary-account', 'claude:main'));
-  assert.equal(_field(expiredSummary, 'summary-pct').textContent, '\u2014',
-    'the expired reading drops out of the collapsed summary');
+
+  // The collapsed summary's Claude value is the server's quota, which already left out the expired window: the
+  // summary paints the quota it was sent, whatever the row shows.
+  context.renderExtUsage({
+    providers: { 'claude:main': stalePayload([staleWindow({ expired: true })]) },
+    quota: _quotaFixture({ percent: 30, tone: 'warn', next: null }),
+  });
+  assert.match(_field(strip.children[0], 'summary-quota').title, /^Claude 30% left$/);
 });
 
 test('renderExtUsage shows reading age and spend only on rows that carry them', () => {
@@ -840,8 +843,7 @@ test('a quota group error is shown beside the retained reading', () => {
   assert.equal(_field(row, 'member-state').textContent, 'model matched no quota group');
 });
 
-// The Claude pool's folded health: N/M ok counts the logins the server reports as healthy, and the lowest
-// healthy 5-hour use names the login that keeps the segment.
+// One login's 5-hour window with a utilization and a reset, for the row and quota-bar tests.
 function _fiveHourWindow(utilization, resetsAt = _iso(2 * HOUR)) {
   return [{ window_minutes: 300, utilization: utilization, resets_at: resetsAt }];
 }
@@ -851,44 +853,87 @@ function _hhmm(iso) {
   return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
 }
 
-test('the pool counts N/M ok from the server fields, excluding each unhealthy login from N and keeping it in M', () => {
+test('the Claude quota bar paints the server quota: fill, tone, reset share, clock and the unread logins', () => {
   const { context, strip } = loadExtUsageScript();
-  const claude = (account, extra) => _claudePayload({ account, windows: _fiveHourWindow(20.0), ...extra });
-
   context.renderExtUsage({
-    providers: {
-      'claude:ext-4': claude('ext-4', { windows: _fiveHourWindow(21.0) }),
-      'claude:ext-3': claude('ext-3', { windows: _fiveHourWindow(88.0) }),
-      'claude:invite-1': claude('invite-1', { windows: _fiveHourWindow(95.0, _iso(24 * MINUTE)) }),
-      'claude:ext-5': claude('ext-5', { windows: _fiveHourWindow(60.0), reserved_pct: 40 }),
-      'claude:ext-1': claude('ext-1', { cooldowns: [{ scope: '*', until: _iso(HOUR) }] }),
-      'claude:ext-2': claude('ext-2', { windows: _fiveHourWindow(97.0, _iso(2 * HOUR)) }),
-      'claude:ext-6': { provider: 'claude', provider_label: 'Claude', account: 'ext-6', error: 'usage endpoint 500' },
-      'claude:ext-7': claude('ext-7', { login_required: '/home/u/.claude-ext-7' }),
-    },
+    providers: { 'claude:ext-4': _claudePayload({ account: 'ext-4' }) },
+    quota: _quotaFixture({
+      percent: 34,
+      tone: 'warn',
+      next: { at_ms: Date.now() + HOUR, kind: 'reset', add: 25, who: ['ext-4', 'ext-3'] },
+      unread: ['ext-7'],
+    }),
   });
 
-  const seg = _walk(strip.children[0], _byAttr('data-summary-account', 'claude:pool'));
-  assert.equal(_field(seg, 'summary-pct').textContent, '3/8 ok',
-      'ext-4, ext-3 and invite-1 are healthy; ext-5 (60 + 40 reserved), ext-1, ext-2, ext-6 and ext-7 are not');
-  assert.equal(_field(seg, 'summary-lowest').textContent, '21%', 'the lowest healthy 5-hour use');
-  assert.equal(_field(seg, 'summary-label').textContent, '(ext-4)', 'names the healthy login at that use');
-  assert.ok(_field(seg, 'summary-pct').classList.contains('text-green-400'), 'the ok tone colours the count');
+  const bar = _field(strip.children[0], 'summary-quota');
+  assert.equal(bar.getAttribute('aria-label'), bar.title, 'the hover text and the accessible label carry one statement');
+  assert.match(bar.title, /^Claude 34% left until \d\d:\d\d, then \+25% \(ext-4, ext-3\); ext-7 unread$/);
+  const part = (cls) => bar.children.find((c) => c.classList.contains(cls));
+  assert.ok(part('quota-fill').classList.contains('quota-warn'), 'more than 10 and at most 50 left is the warn tone');
+  assert.equal(part('quota-fill').style.width, '34%');
+  assert.equal(part('quota-add').style.left, '34%', 'the reset share starts where the fill ends');
+  assert.equal(part('quota-add').style.width, '25%');
+  assert.equal(part('quota-pct').textContent, '34%');
+  assert.match(part('quota-at').textContent, /^\d\d:\d\d$/, 'a reset is a sure time, with no \u2248');
 });
 
-test('a pool with no healthy login reads 0/M ok in red and states no lowest', () => {
+test('the quota bar paints 0% with its reset share, and 100% with no next change', () => {
+  const { context, strip } = loadExtUsageScript();
+  const part = (bar, cls) => bar.children.find((c) => c.classList.contains(cls));
+
+  context.renderExtUsage({
+    providers: { 'claude:ext-1': _claudePayload({ account: 'ext-1' }) },
+    quota: _quotaFixture({
+      percent: 0,
+      tone: 'critical',
+      next: { at_ms: Date.now() + HOUR, kind: 'reset', add: 100, who: ['ext-1'] },
+    }),
+  });
+  let bar = _field(strip.children[0], 'summary-quota');
+  assert.ok(part(bar, 'quota-fill').classList.contains('quota-critical'), 'at most 10 left is the critical tone');
+  assert.equal(part(bar, 'quota-fill').style.width, '0%');
+  assert.equal(part(bar, 'quota-add').style.left, '0%');
+  assert.equal(part(bar, 'quota-add').style.width, '100%');
+  assert.equal(part(bar, 'quota-pct').textContent, '0%');
+
+  context.renderExtUsage({
+    providers: { 'claude:ext-1': _claudePayload({ account: 'ext-1' }) },
+    quota: _quotaFixture({ percent: 100, tone: 'ok', next: null }),
+  });
+  bar = _field(strip.children[0], 'summary-quota');
+  assert.equal(bar.title, 'Claude 100% left', 'no next change: the statement names only the percent');
+  assert.equal(part(bar, 'quota-add'), undefined, 'no reset share without a next change');
+  assert.equal(part(bar, 'quota-at'), undefined, 'no clock without a next change');
+});
+
+test('a Claude group with no readable login shows no data and names the unread logins', () => {
   const { context, strip } = loadExtUsageScript();
   context.renderExtUsage({
     providers: {
-      'claude:ext-1': _claudePayload({ account: 'ext-1', windows: _fiveHourWindow(97.0, _iso(2 * HOUR)) }),
-      'claude:ext-2': _claudePayload({ account: 'ext-2', cooldowns: [{ scope: '*', until: _iso(HOUR) }] }),
+      'claude:ext-1': _claudePayload({ account: 'ext-1', error: 'usage endpoint 500' }),
+      'claude:ext-2': _claudePayload({ account: 'ext-2', error: 'credentials not found' }),
     },
+    quota: _quotaFixture({ percent: null, tone: null, next: null, unread: ['ext-1', 'ext-2'] }),
   });
 
-  const seg = _walk(strip.children[0], _byAttr('data-summary-account', 'claude:pool'));
-  assert.equal(_field(seg, 'summary-pct').textContent, '0/2 ok');
-  assert.ok(_field(seg, 'summary-pct').classList.contains('text-red-400'));
-  assert.equal(_field(seg, 'summary-lowest'), null, 'no healthy login, so no lowest');
+  const none = _field(strip.children[0], 'summary-pct');
+  assert.equal(none.textContent, 'no data', 'no bar without a reading');
+  assert.equal(none.title, 'Claude no data; ext-1, ext-2 unread');
+  assert.equal(_field(strip.children[0], 'summary-quota'), null);
+});
+
+test('the quota line asks the server again once its next change has passed', () => {
+  const { context, fetched } = loadExtUsageScript();
+  const providers = { 'claude:main': _claudePayload() };
+  const next = (atMs) => ({ at_ms: atMs, kind: 'reset', add: 5, who: ['main'] });
+
+  context.renderExtUsage({ providers, quota: _quotaFixture({ next: next(Date.now() + HOUR) }) });
+  context._refreshResetTimers();
+  assert.deepEqual(fetched, [], 'a change still ahead keeps the reading on the page');
+
+  context.renderExtUsage({ providers, quota: _quotaFixture({ next: next(Date.now() - MINUTE) }) });
+  context._refreshResetTimers();
+  assert.deepEqual(fetched, ['/api/ext-usage'], 'a change that has passed asks the server for the new reading');
 });
 
 test('a Codex row keeps its cr, spend and as-of layout, and its 85% bar takes the warn tone', () => {

@@ -14,6 +14,7 @@ import {
   _iso,
   _claudePayload,
   _codexPayload,
+  _quotaFixture,
   scopedClaudeFixture,
   HOUR,
   DAY,
@@ -241,7 +242,7 @@ test('collapse state stays internally consistent across render and toggle sequen
   _assertCollapseConsistent(harness, expect, 'summary click while expanded is inert');
 });
 
-test('summary folds each multi-account provider with windows into its pool reading', () => {
+test('summary folds the Claude logins into the quota bar and each other multi-account provider into its pool reading', () => {
   const { context, strip } = loadExtUsageScript();
   const accounts = {
     'claude:main': _claudePayload({
@@ -275,14 +276,15 @@ test('summary folds each multi-account provider with windows into its pool readi
     'codex:loading': { provider: 'codex', provider_label: 'Codex', account: 'loading', pending: true },
     'claude:broken': { provider: 'claude', provider_label: 'Claude', account: 'broken', error: 'credentials not found' },
   };
-  context.renderExtUsage({ providers: accounts });
+  // The server's quota for these logins: 62% left, and the errored Claude login is unread.
+  context.renderExtUsage({ providers: accounts, quota: _quotaFixture({ unread: ['broken'] }) });
 
   const summary = strip.children[0];
   assert.equal(summary.getAttribute('data-field'), 'summary', 'summary row leads the strip');
   const segments = summary.children.filter((c) => c.getAttribute('data-summary-account') !== null);
   assert.deepEqual(segments.map((c) => c.getAttribute('data-summary-account')),
       ['claude:pool', 'codex:pool'],
-      'one segment per multi-account provider with windows: the Claude pool at its 42% lowest use, then Codex');
+      'one segment per multi-account provider with windows: the Claude quota bar, then the Codex pool');
   assert.equal(segments[segments.length - 1].getAttribute('data-summary-account'), 'codex:pool',
       'summary row ends at its last provider reading');
   assert.equal(_field(summary, 'summary-chevron'), null,
@@ -297,28 +299,22 @@ test('summary folds each multi-account provider with windows into its pool readi
         'committed tailwind.css carries .' + textClass + ' — the summary colour must exist in the build');
   }
 
-  // Claude: the errored login counts in M but not N, so 1 of 2 is healthy, and the healthy 42% login is ok.
+  // Claude: the bar paints the server's quota, and its statement names the errored login as unread.
   // Codex: the 96% login is near-full and the pending one is loading, so 4 of 6 are healthy. Its windows name no 5-hour
   // window, so the pool states no lowest.
-  const pools = [
-    ['claude:pool', '1/2 ok', '42%', '(main)', 'text-green-400'],
-    ['codex:pool', '4/6 ok', null, null, 'text-green-400'],
-  ];
-  for (const [key, wantCount, wantLowest, wantLabel, wantColor] of pools) {
-    const seg = _walk(summary, _byAttr('data-summary-account', key));
-    assert.ok(seg, key + ': summary segment rendered');
-    const pill = seg.children.find((c) => c.classList.contains('provider-pill'));
-    assert.ok(pill, key + ': the segment carries its provider pill');
-    const countEl = _field(seg, 'summary-pct');
-    assert.equal(countEl.textContent, wantCount, key + ': the pool states its healthy count');
-    assert.ok(countEl.classList.contains(wantColor), key + ': the count takes the lowest healthy login\'s tone');
-    if (wantLowest === null) {
-      assert.equal(_field(seg, 'summary-lowest'), null, key + ': no 5-hour window, so no lowest');
-    } else {
-      assert.equal(_field(seg, 'summary-lowest').textContent, wantLowest, key + ': the lowest 5-hour use');
-      assert.equal(_field(seg, 'summary-label').textContent, wantLabel, key + ': names the lowest login');
-    }
-  }
+  const claudeSeg = _walk(summary, _byAttr('data-summary-account', 'claude:pool'));
+  assert.ok(claudeSeg.children.find((c) => c.classList.contains('provider-pill')), 'claude:pool carries its provider pill');
+  assert.match(_field(claudeSeg, 'summary-quota').title,
+      /^Claude 62% left until \d\d:\d\d, then \+20% \(alpha, beta\); broken unread$/,
+      'claude:pool: the bar states the server quota and names the unread login');
+
+  const codexSeg = _walk(summary, _byAttr('data-summary-account', 'codex:pool'));
+  assert.ok(codexSeg, 'codex:pool: summary segment rendered');
+  assert.ok(codexSeg.children.find((c) => c.classList.contains('provider-pill')), 'codex:pool carries its provider pill');
+  const countEl = _field(codexSeg, 'summary-pct');
+  assert.equal(countEl.textContent, '4/6 ok', 'codex:pool states its healthy count');
+  assert.ok(countEl.classList.contains('text-green-400'), 'codex:pool: the count takes the lowest healthy login\'s tone');
+  assert.equal(_field(codexSeg, 'summary-lowest'), null, 'codex:pool: no 5-hour window, so no lowest');
 
   // The readings the summary folded away stay in the opened strip: one row per
   // account, each showing its own reading.

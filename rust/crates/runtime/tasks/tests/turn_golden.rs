@@ -593,7 +593,7 @@ fn config_with_features_from_config_and_agent_path(
   let mut agent_env = charliebot_agents::gh_wrapper::stub_environment(&cfg.charliebot_home, &agent_path);
   agent_env.insert("CLAUDECODE".to_string(), "stale-parent".to_string());
   agent_env.insert(charliebot_agents::launch_loop::SESSION_ID_ENV.to_string(), "stale-session".to_string());
-  let templating = Arc::new(Templating::new(checkout, registry.page_packages(), None));
+  let templating = Arc::new(Templating::new(checkout, checkout, registry.page_packages(), None));
   let services = RuntimeServices::new(
     Arc::new(RepoRoot::new(Some(checkout.as_os_str().to_os_string()))?),
     templating,

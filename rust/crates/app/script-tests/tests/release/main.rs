@@ -644,15 +644,22 @@ fn test_a_passing_run_installs_both_binaries_and_leaves_current() {
     .map(|entry| entry.expect("a release entry").file_name().into_string().expect("a name"))
     .collect();
   names.sort();
-  assert_eq!(names, ["charliebot", "charliebot-server", "release.log", "sha256sums.txt"]);
+  assert_eq!(names, ["charliebot", "charliebot-server", "release.log", "sha256sums.txt", "web"]);
   let cli_mode =
     fs::metadata(release.join("charliebot")).expect("the installed CLI").permissions().mode()
       & 0o777;
   assert_eq!(cli_mode, 0o755);
+  assert_eq!(
+    fs::read_to_string(release.join("web/templates/index.html")).expect("the installed template"),
+    "<html>release index</html>\n",
+    "the web tree is the commit's"
+  );
   let checksums =
     fs::read_to_string(release.join("sha256sums.txt")).expect("the installed checksums");
   assert!(checksums.contains("  charliebot\n"), "{checksums}");
   assert!(checksums.contains("  charliebot-server\n"), "{checksums}");
+  assert!(checksums.contains("  web/templates/index.html\n"), "{checksums}");
+  assert!(checksums.contains("  web/static/app.js\n"), "{checksums}");
   let mut command = harness::command("sha256sum", &world.env);
   command.arg("-c").arg("sha256sums.txt").current_dir(&release);
   let check = harness::run(&mut command);

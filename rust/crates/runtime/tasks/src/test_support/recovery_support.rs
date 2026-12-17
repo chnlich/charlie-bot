@@ -823,7 +823,7 @@ impl Stack {
       Box::new(move || load_credentials(&credential_home)),
     );
     let repo_root = RepoRoot::new(Some(served_repo.clone().into_os_string()))?;
-    let templating = Arc::new(Templating::new(&served_repo, registry.page_packages(), None));
+    let templating = Arc::new(Templating::new(&served_repo, &served_repo, registry.page_packages(), None));
     let services = RuntimeServices::new(Arc::new(repo_root), templating, Arc::new(agent_base), startup);
     let features = Arc::new(FeatureContext::new(
       Arc::new(config_reload),

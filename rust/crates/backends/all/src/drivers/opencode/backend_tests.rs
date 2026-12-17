@@ -769,7 +769,7 @@ fn server_env_drops_the_run_identity_and_points_xdg_at_the_store() {
     harness.host.program.program.clone(),
     harness.host.program.args.clone(),
     harness.host.program.display.clone(),
-    harness.host.repo_root.clone(),
+    harness.host.web_root.clone(),
     harness.host.profile_home.clone(),
     Env::new(),
   );

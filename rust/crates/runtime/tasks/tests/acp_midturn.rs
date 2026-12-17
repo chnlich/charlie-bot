@@ -270,7 +270,7 @@ impl AcpStack {
       &charliebot_agents::gh_wrapper::dir_under(&served_repo),
       &charliebot_agents::ssh_guard::dir_under(&served_repo),
     )?;
-    let templating = Arc::new(Templating::new(&served_repo, registry.page_packages(), None));
+    let templating = Arc::new(Templating::new(&served_repo, &served_repo, registry.page_packages(), None));
     let services = RuntimeServices::new(
       Arc::new(RepoRoot::new(Some(served_repo.into_os_string()))?),
       templating,

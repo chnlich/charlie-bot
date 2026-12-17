@@ -27,17 +27,17 @@ pub struct StaticMount {
 }
 
 impl StaticMount {
-  /// The `/static` mounts in route order: one per page package in registration order, then
-  /// `web/static` when it exists at startup.
-  pub fn app_mounts(repo_root: &Path, packages: &[&str]) -> Vec<StaticMount> {
+  /// The `/static` mounts in route order: one per page package in registration order, then `web/static` of `web_root`
+  /// when it exists at startup.
+  pub fn app_mounts(web_root: &Path, packages: &[&str]) -> Vec<StaticMount> {
     let mut mounts: Vec<StaticMount> = packages
       .iter()
       .map(|package| StaticMount {
         prefix: package_static_prefix(package),
-        directory: StaticDirectory::bundled(package_static_directory(repo_root, package)),
+        directory: StaticDirectory::bundled(package_static_directory(web_root, package)),
       })
       .collect();
-    let web_static = web_static_directory(repo_root);
+    let web_static = web_static_directory(web_root);
     if web_static.exists() {
       mounts.push(StaticMount {
         prefix: static_mount_prefix().to_string(),

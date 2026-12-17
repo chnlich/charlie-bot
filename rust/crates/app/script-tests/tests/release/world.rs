@@ -105,6 +105,12 @@ impl World {
       harness::copy_file(&unit.path(), &systemd.join(unit.file_name()));
     }
     fs::write(repo.join("README.md"), "release test\n").expect("the README");
+    // The install stage exports the commit's web tree beside the binaries, so the commit carries one.
+    fs::create_dir_all(repo.join("web/templates")).expect("the web template directory");
+    fs::write(repo.join("web/templates/index.html"), "<html>release index</html>\n")
+      .expect("the web template");
+    fs::create_dir_all(repo.join("web/static")).expect("the web static directory");
+    fs::write(repo.join("web/static/app.js"), "window.release = true;\n").expect("the web script");
     // The commit's required list is the repository's own, so the gate reads the same eight names that CI reports.
     fs::create_dir(repo.join("dev")).expect("the dev directory");
     harness::copy_file(

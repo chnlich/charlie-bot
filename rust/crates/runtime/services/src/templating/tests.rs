@@ -69,7 +69,7 @@ async fn render_page_renders_a_package_template_with_request_and_a_global() {
   registry.add_page_package("features.notes").unwrap();
   let home = tempfile::tempdir().unwrap();
   let features = features_over(home.path(), Arc::new(registry));
-  let templating = Templating::new(root.path(), features.hooks.page_packages(), None);
+  let templating = Templating::new(root.path(), root.path(), features.hooks.page_packages(), None);
   let (parts, _) = Request::builder().method("GET").uri("/notes?page=2").body(()).unwrap().into_parts();
   let response = templating.render_page(&features, "notes.html", &json!({}), &parts).unwrap();
 
@@ -93,7 +93,7 @@ async fn render_page_substitutes_a_placeholder_and_refuses_a_page_without_it() {
   registry.add_page_package("features.notes").unwrap();
   let home = tempfile::tempdir().unwrap();
   let features = features_over(home.path(), Arc::new(registry));
-  let templating = Templating::new(root.path(), features.hooks.page_packages(), None);
+  let templating = Templating::new(root.path(), root.path(), features.hooks.page_packages(), None);
   let (parts, _) = Request::builder().method("GET").uri("/splice").body(()).unwrap().into_parts();
   let context = json!({"payload": "PLACEHOLDER"});
 
@@ -131,7 +131,7 @@ async fn render_page_puts_a_static_tail_where_the_page_names_it() {
   registry.add_page_package("features.notes").unwrap();
   let home = tempfile::tempdir().unwrap();
   let features = features_over(home.path(), Arc::new(registry));
-  let templating = Templating::new(root.path(), features.hooks.page_packages(), None);
+  let templating = Templating::new(root.path(), root.path(), features.hooks.page_packages(), None);
   let (parts, _) = Request::builder().method("GET").uri("/page").body(()).unwrap().into_parts();
 
   let html = templating.render_page_template(&features, "page.html", &json!({}), &parts).unwrap();
@@ -156,7 +156,7 @@ async fn render_page_leaves_text_that_spells_a_marker_alone() {
   registry.add_page_package("features.notes").unwrap();
   let home = tempfile::tempdir().unwrap();
   let features = features_over(home.path(), Arc::new(registry));
-  let templating = Templating::new(root.path(), features.hooks.page_packages(), None);
+  let templating = Templating::new(root.path(), root.path(), features.hooks.page_packages(), None);
   let (parts, _) = Request::builder().method("GET").uri("/page").body(()).unwrap().into_parts();
   let forged = format!("{STATIC_TAIL_PREFIX}partials/tail.html{STATIC_TAIL_CLOSE}");
 
@@ -198,7 +198,7 @@ async fn a_local_stylesheet_link_renders_inline() {
   .unwrap();
   let home = tempfile::tempdir().unwrap();
   let features = features_over(home.path(), Arc::new(RuntimeHooks::new()));
-  let templating = Templating::new(root.path(), &[], None);
+  let templating = Templating::new(root.path(), root.path(), &[], None);
   let (parts, _) = Request::builder().method("GET").uri("/linked").body(()).unwrap().into_parts();
 
   let response = templating.render_page(&features, "linked.html", &json!({}), &parts).unwrap();
@@ -235,7 +235,7 @@ async fn an_inlined_script_or_stylesheet_is_served_as_its_source_stands() {
   let home = tempfile::tempdir().unwrap();
   let features = features_over(home.path(), Arc::new(RuntimeHooks::new()));
   // The page's `page.js` is not a table name, so this test serves the engine without a table, the source as it stands.
-  let mut templating = Templating::new(root.path(), &[], None);
+  let mut templating = Templating::new(root.path(), root.path(), &[], None);
   templating.minify_inline_js = None;
   let (parts, _) = Request::builder().method("GET").uri("/scripted").body(()).unwrap().into_parts();
 
@@ -263,7 +263,7 @@ async fn a_repeat_render_reuses_the_environment_and_an_edit_takes_effect() {
   registry.add_page_package("features.notes").unwrap();
   let home = tempfile::tempdir().unwrap();
   let features = features_over(home.path(), Arc::new(registry));
-  let templating = Templating::new(root.path(), features.hooks.page_packages(), None);
+  let templating = Templating::new(root.path(), root.path(), features.hooks.page_packages(), None);
   let (parts, _) = Request::builder().method("GET").uri("/repeat").body(()).unwrap().into_parts();
 
   async fn render(templating: &Templating, features: &FeatureContext, parts: &Parts) -> String {
@@ -292,7 +292,7 @@ async fn a_stable_template_global_is_evaluated_once_per_config_version() {
   registry.add_page_package("features.notes").unwrap();
   let home = tempfile::tempdir().unwrap();
   let features = features_over(home.path(), Arc::new(registry));
-  let templating = Templating::new(root.path(), features.hooks.page_packages(), None);
+  let templating = Templating::new(root.path(), root.path(), features.hooks.page_packages(), None);
   let (parts, _) = Request::builder().method("GET").uri("/counted").body(()).unwrap().into_parts();
   let base = GLOBAL_EVALUATIONS.load(Ordering::SeqCst);
 
@@ -321,7 +321,7 @@ fn a_page_rendered_before_another_is_still_served_from_the_memo() {
   registry.add_page_package("features.notes").unwrap();
   let home = tempfile::tempdir().unwrap();
   let features = features_over(home.path(), Arc::new(registry));
-  let templating = Templating::new(root.path(), features.hooks.page_packages(), None);
+  let templating = Templating::new(root.path(), root.path(), features.hooks.page_packages(), None);
   let (parts, _) = Request::builder().method("GET").uri("/both").body(()).unwrap().into_parts();
 
   let first_a = templating.render_page_template(&features, "both.html", &json!({"name": "a"}), &parts).unwrap();
@@ -344,7 +344,7 @@ async fn a_live_template_global_is_evaluated_at_every_render() {
   registry.add_page_package("features.notes").unwrap();
   let home = tempfile::tempdir().unwrap();
   let features = features_over(home.path(), Arc::new(registry));
-  let templating = Templating::new(root.path(), features.hooks.page_packages(), None);
+  let templating = Templating::new(root.path(), root.path(), features.hooks.page_packages(), None);
   let (parts, _) = Request::builder().method("GET").uri("/live").body(()).unwrap().into_parts();
   let base = LIVE_EVALUATIONS.load(Ordering::SeqCst);
 
@@ -369,7 +369,7 @@ async fn a_gzip_page_request_reuses_the_compressed_body_it_kept() {
   registry.add_page_package("features.notes").unwrap();
   let home = tempfile::tempdir().unwrap();
   let features = features_over(home.path(), Arc::new(registry));
-  let templating = Templating::new(root.path(), features.hooks.page_packages(), None);
+  let templating = Templating::new(root.path(), root.path(), features.hooks.page_packages(), None);
   let parts = |encoding: Option<&str>| {
     let builder = Request::builder().method("GET").uri("/bulk");
     let builder = match encoding {
@@ -435,7 +435,7 @@ async fn a_page_part_added_on_disk_reaches_the_next_render() {
   registry.add_page_package("features.notes").unwrap();
   let home = tempfile::tempdir().unwrap();
   let features = features_over(home.path(), Arc::new(registry));
-  let templating = Templating::new(root.path(), features.hooks.page_packages(), None);
+  let templating = Templating::new(root.path(), root.path(), features.hooks.page_packages(), None);
   let (parts, _) = Request::builder().method("GET").uri("/parts").body(()).unwrap().into_parts();
 
   async fn render(templating: &Templating, features: &FeatureContext, parts: &Parts) -> String {
@@ -465,7 +465,7 @@ fn asset_digest_hashes_each_static_file_by_url_path_in_path_order() {
   let package_static = package_static_directory(root.path(), "features.notes");
   fs::create_dir_all(&package_static).unwrap();
   fs::write(package_static.join("x.txt"), "gamma").unwrap();
-  let templating = Templating::new(root.path(), &["features.notes"], None);
+  let templating = Templating::new(root.path(), root.path(), &["features.notes"], None);
   // Each file contributes its URL path and its content's sha1, in path order; a dangling link contributes nothing
   // and a symlinked directory's files count under the link's name. Hidden and git-ignored files still count.
   let mut combined = Sha1::new();
@@ -535,7 +535,7 @@ fn icon_template_globals_use_static_files_and_reload_after_an_icon_edit() {
   )
   .unwrap();
 
-  let templating = Templating::new(root.path(), &[], None);
+  let templating = Templating::new(root.path(), root.path(), &[], None);
   let first_revision = templating.watch.revision();
   let first = templating.render("icons.html", &json!({}), Vec::new(), first_revision).unwrap();
   assert!(first.contains("class=\"cb-icon custom\" width=\"8\" height=\"8\""));

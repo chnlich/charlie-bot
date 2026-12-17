@@ -2073,14 +2073,39 @@ pub fn replace_charliebot(release: &Path, body: &str) {
   write_checksums(release);
 }
 
-/// A release's `sha256sums.txt` over the files it holds.
+/// Writes `text` to `relative` in a release's `web/` tree and refreshes its checksums, as an install's web export does.
+pub fn write_web_file(release: &Path, relative: &str, text: &str) {
+  let path = release.join(relative);
+  fs::create_dir_all(path.parent().expect("a parent")).expect("the web directory");
+  fs::write(&path, text).expect("the web file");
+  write_checksums(release);
+}
+
+/// A release's `sha256sums.txt` over the files it holds: its binaries, its library and every file of its `web/` tree.
 fn write_checksums(release: &Path) {
-  let sums: String = ["charliebot", "charliebot-server", "libfake.so"]
+  let mut names: Vec<String> = ["charliebot", "charliebot-server", "libfake.so"]
     .iter()
     .filter(|name| release.join(name).is_file())
-    .map(|name| format!("{}  {name}\n", sha256_hex(&release.join(name))))
+    .map(|name| name.to_string())
     .collect();
+  add_release_files(release, Path::new("web"), &mut names);
+  names.sort();
+  let sums: String =
+    names.iter().map(|name| format!("{}  {name}\n", sha256_hex(&release.join(name)))).collect();
   fs::write(release.join("sha256sums.txt"), sums).expect("the checksums");
+}
+
+/// Adds the files under `relative` in `release`, named relative to the release. A path that holds no file adds none.
+fn add_release_files(release: &Path, relative: &Path, names: &mut Vec<String>) {
+  let path = release.join(relative);
+  if path.is_dir() {
+    for entry in fs::read_dir(&path).expect("a release directory") {
+      let entry = entry.expect("a release entry");
+      add_release_files(release, &relative.join(entry.file_name()), names);
+    }
+  } else if path.is_file() {
+    names.push(relative.to_string_lossy().into_owned());
+  }
 }
 
 /// One backend's registration written in the layout that build has, with its `restart_reattach` declaration.

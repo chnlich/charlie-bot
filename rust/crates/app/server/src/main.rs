@@ -15,8 +15,9 @@
 //! Each startup phase ends one `startup_segment` line (`charliebot_services::startup_timing`), and the segments of one
 //! start sum to its `server_ready` `ready_in_ms`.
 //!
-//! The repo root variable (`charliebot_core::repo_root::REPO_ROOT_ENV`) names the charlie-bot checkout whose `web/`,
-//! page packages and `configs/` the server serves.
+//! The repo root variable (`charliebot_core::repo_root::REPO_ROOT_ENV`) names the charlie-bot checkout whose page
+//! packages and `configs/` the server serves. Its `web/` tree is the one beside the server binary when that release
+//! directory holds one, and the checkout's otherwise (`charliebot_services::served_tree`).
 
 mod allocator;
 mod app;
@@ -63,6 +64,7 @@ use charliebot_core::{config, event_types, home, logging, paths};
 use charliebot_services::child_env::AgentBaseEnvironment;
 use charliebot_services::lifespan::{CloseTimings, Lifespan, StartupOutcome, StepTiming};
 use charliebot_services::pages::web_templates_directory;
+use charliebot_services::served_tree::served_root;
 use charliebot_services::service_names::{DISCORD, EXT_USAGE, FEISHU, HOST_AUTH, MERGE_POOL, SCHEDULER, SLACK};
 use charliebot_services::startup_timing::StartupClock;
 use charliebot_services::templating::Templating;
@@ -158,7 +160,7 @@ fn main() -> ExitCode {
 }
 
 fn check_config() -> ExitCode {
-  let (repo_root, _) = match replace_environment() {
+  let (repo_root, web_root, _) = match replace_environment() {
     Ok(inputs) => inputs,
     Err(message) => {
       eprintln!("charliebot-server: {message}");
@@ -172,7 +174,7 @@ fn check_config() -> ExitCode {
       return ExitCode::from(EXIT_CONFIG);
     }
   };
-  let checked = load_inputs(&registry, &repo_root).and_then(|parts| {
+  let checked = load_inputs(&registry, &repo_root, &web_root).and_then(|parts| {
     let cfg = parts.config.get().map_err(|error| error.to_string())?;
     charliebot_cron::must_schedule::check(&registry, &cfg)
   });
@@ -197,7 +199,7 @@ fn run_server() -> ExitCode {
     }
   };
   // Before the logger and the runtime start, so the environment changes while this is the only thread.
-  let (repo_root, agent_base) = match replace_environment() {
+  let (repo_root, web_root, agent_base) = match replace_environment() {
     Ok(inputs) => inputs,
     Err(message) => {
       eprintln!("charliebot-server: {message}");
@@ -220,11 +222,19 @@ fn run_server() -> ExitCode {
   };
   logging::init();
   let runtime = Builder::new_multi_thread().enable_all().build().expect("the tokio runtime builds");
-  runtime.block_on(run(repo_root, agent_base, use_inherited_listener, memory_accounting_log, runtime_lag_probe_log))
+  runtime.block_on(run(
+    repo_root,
+    web_root,
+    agent_base,
+    use_inherited_listener,
+    memory_accounting_log,
+    runtime_lag_probe_log,
+  ))
 }
 
 async fn run(
   repo_root: RepoRoot,
+  web_root: PathBuf,
   agent_base: AgentBaseEnvironment,
   use_inherited_listener: bool,
   memory_accounting_log: bool,
@@ -258,13 +268,14 @@ async fn run(
     return finish_boot_stop(None, None, signal_receiver).await;
   }
   let registry = Arc::clone(&wired.hooks);
-  let state_parts = match load_inputs(&registry, &repo_root) {
+  let state_parts = match load_inputs(&registry, &repo_root, &web_root) {
     Ok(parts) => parts,
     Err(message) => {
       tracing::error!(error = %message, "load_inputs_failed");
       return ExitCode::from(EXIT_CONFIG);
     }
   };
+  tracing::info!(path = %paths::display(&web_root), "web_root_served");
   clock.segment("load_inputs");
   if startup_stop.is_cancelled() {
     return finish_boot_stop(None, None, signal_receiver).await;
@@ -340,7 +351,8 @@ async fn run(
     return finish_boot_stop(None, Some(&mut writer_fence), signal_receiver).await;
   }
   tracing::info!(path = %paths::display(&cfg.charliebot_home), "charliebot_home_ready");
-  let templating = Arc::new(Templating::new(repo_root.path(), registry.page_packages(), Some(inline_js::row)));
+  let templating =
+    Arc::new(Templating::new(repo_root.path(), &web_root, registry.page_packages(), Some(inline_js::row)));
   let services =
     RuntimeServices::new(Arc::new(repo_root.clone()), templating, Arc::new(agent_base), startup_stop.clone());
   let features = Arc::new(FeatureContext::new(
@@ -383,7 +395,7 @@ async fn run(
     features,
     handles: wired.late.handles.clone(),
     build_info,
-    static_mounts: StaticMount::app_mounts(repo_root.path(), registry.page_packages()),
+    static_mounts: StaticMount::app_mounts(&web_root, registry.page_packages()),
     mime_types: MimeTypes::load(),
   });
   if !startup_stop.mark_ready() {
@@ -563,11 +575,11 @@ struct StateParts {
   credentials: Arc<HotReload<Credentials>>,
 }
 
-/// The checkout, read once, and the agent environment built from the process environment. The process environment
-/// itself keeps the operator's values. The agent PATH's server entry is the launch directory: the path through which
-/// the launcher started the server, so after a release switch the entry still resolves to the release that serves.
-/// Any error names the input it concerns.
-fn replace_environment() -> Result<(RepoRoot, AgentBaseEnvironment), String> {
+/// The checkout and the web root that the server serves, read once, and the agent environment built from the process
+/// environment. The process environment itself keeps the operator's values. The agent PATH's server entry is the launch
+/// directory: the path through which the launcher started the server, so after a release switch the entry still
+/// resolves to the release that serves. Any error names the input it concerns.
+fn replace_environment() -> Result<(RepoRoot, PathBuf, AgentBaseEnvironment), String> {
   let repo_root = RepoRoot::new(std::env::var_os(REPO_ROOT_ENV)).map_err(|error| error.to_string())?;
   let server_bin_dir = launch_bin_dir()?;
   let mut agent_base = agent_environment::agent_base_environment(
@@ -577,7 +589,9 @@ fn replace_environment() -> Result<(RepoRoot, AgentBaseEnvironment), String> {
   )
   .map_err(|error| format!("{error:#}"))?;
   agent_environment::add_repo_root(&mut agent_base, &repo_root);
-  Ok((repo_root, agent_base))
+  let web_root =
+    served_root(repo_root.path()).map_err(|error| format!("cannot resolve the served web root: {error}"))?;
+  Ok((repo_root, web_root, agent_base))
 }
 
 /// The directory of the path through which the server binary was launched, from `argv[0]`. Linux resolves
@@ -613,12 +627,13 @@ fn launch_bin_dir_from(argv0: &OsStr, cwd: &Path) -> Result<PathBuf, String> {
     .ok_or_else(|| format!("the server launch path {argv0:?} names no parent directory"))
 }
 
-/// The home's loaded files, checked against the checkout; any error names the input it concerns.
-fn load_inputs(registry: &Arc<RuntimeHooks>, repo_root: &RepoRoot) -> Result<StateParts, String> {
-  if !web_templates_directory(repo_root.path()).is_dir() {
+/// The home's loaded files, checked against the checkout and the web root; any error names the input it concerns.
+fn load_inputs(registry: &Arc<RuntimeHooks>, repo_root: &RepoRoot, web_root: &Path) -> Result<StateParts, String> {
+  if !web_templates_directory(web_root).is_dir() {
     return Err(format!(
-      "{REPO_ROOT_ENV}={} holds no web/templates directory; set it to a charlie-bot checkout",
-      repo_root.path().display()
+      "the served web root {} holds no web/templates directory; a release directory holds its web tree beside the \
+       binary, and {REPO_ROOT_ENV} must name a charlie-bot checkout otherwise",
+      web_root.display()
     ));
   }
   let home = home::charliebot_home_dir().map_err(|error| error.to_string())?;

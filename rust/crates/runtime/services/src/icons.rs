@@ -63,8 +63,8 @@ fn is_false(value: &bool) -> bool {
 
 impl Icons {
   /// Reads and validates the icon table, all named SVGs, the SVG directory, and the package license.
-  pub fn load(repo_root: &Path) -> Result<Icons, IconError> {
-    let icon_root = repo_root.join("web/static/icons");
+  pub fn load(served_root: &Path) -> Result<Icons, IconError> {
+    let icon_root = served_root.join("web/static/icons");
     let license_path = icon_root.join("LICENSE");
     fs::read(&license_path)
       .map_err(|error| IconError::new(format!("read icon license {}: {error}", license_path.display())))?;

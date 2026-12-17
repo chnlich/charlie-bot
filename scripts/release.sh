@@ -37,7 +37,8 @@
 #              server the switch starts runs against the units the release ships. A release that stops after this
 #              stage leaves the new units installed while the live server keeps running; the restore step is in that
 #              script's header;
-#   install    the release directory is built under a temporary name and renamed to <commit>;
+#   install    the release directory is built under a temporary name, with the commit's web tree beside the binaries,
+#              and renamed to <commit>;
 #   prune      keeps the KEPT_VERSIONS most recently installed version directories, the one just installed among
 #              them, and the one `current` names; deletes the other version directories and prints each deletion to
 #              the prune log. A deleted version re-releases with `scripts/release.sh <commit>` while CI keeps its
@@ -52,7 +53,8 @@
 # after the switch, which switches back when the failure is the server's.
 #
 # The release directory holds charliebot-server and charliebot from the same CI build, release.log with each stage's
-# verdict, and sha256sums.txt over both binaries and the log. It does not change the current link.
+# verdict, the web/ tree of the commit (git archive of the commit, which the server reads its pages and feature assets
+# from, see charliebot_services::served_tree), and sha256sums.txt over all of them. It does not change the current link.
 #
 # The log directory holds each stage's text log and a copy of the artifact's sha256sums.txt, and holds no binary: the
 # binaries stay in the temporary directory, which every exit of the script removes, a failed stage and an interrupt
@@ -225,6 +227,12 @@ stage_install() {
     rm -rf "$tmp"
     return 1
   fi
+  # The commit's web tree, which the server serves from this directory: the pages and feature assets that the binary's
+  # inline script table was built from, so a checkout of the runtime clone does not change them until the next switch.
+  if ! git -C "$REPO_ROOT" archive "$COMMIT" web | tar -x -C "$tmp" -f -; then
+    rm -rf "$tmp"
+    return 1
+  fi
   {
     printf 'commit=%s\n' "$COMMIT"
     for line in "${STAGE_LINES[@]}"; do
@@ -235,7 +243,10 @@ stage_install() {
     rm -rf "$tmp"
     return 1
   }
-  if ! (cd "$tmp" && sha256sum charliebot charliebot-server release.log > sha256sums.txt); then
+  # The checksums cover the binaries, the log and every file of the web tree, so the switch's check refuses a release
+  # whose web files changed after the install.
+  if ! (cd "$tmp" && sha256sum charliebot charliebot-server release.log > sha256sums.txt \
+    && find web -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum >> sha256sums.txt); then
     rm -rf "$tmp"
     return 1
   fi

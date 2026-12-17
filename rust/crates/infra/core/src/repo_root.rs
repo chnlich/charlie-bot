@@ -18,7 +18,8 @@ pub const CONFIG_EXAMPLE_FILE_NAME: &str = "config.example.yaml";
 /// new profile home.
 pub const CREDENTIALS_EXAMPLE_FILE_NAME: &str = "credentials.example.yaml";
 
-/// The charlie-bot checkout whose `web/`, page packages and `configs/` the server serves.
+/// The charlie-bot checkout whose page packages and `configs/` the server serves. Its `web/` tree is served only when
+/// the server does not run from a release directory that holds one (`charliebot_services::served_tree`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RepoRoot(PathBuf);
 

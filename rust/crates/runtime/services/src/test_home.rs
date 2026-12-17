@@ -107,7 +107,7 @@ fn assemble_over_store(
     Box::new(move || load_credentials(&credentials_home)),
   ));
   let repo = RepoRoot::new(Some(repo_root.as_os_str().to_owned())).expect("the synthetic checkout is a path");
-  let templating = Arc::new(Templating::new(repo_root, hooks.page_packages(), None));
+  let templating = Arc::new(Templating::new(repo_root, repo_root, hooks.page_packages(), None));
   let agent_base = Arc::new(AgentBaseEnvironment { values: agent_env });
   let services = RuntimeServices::new(Arc::new(repo), templating, agent_base, StartupStop::default());
   Arc::new(FeatureContext::new(config, credentials, store, hooks, services))

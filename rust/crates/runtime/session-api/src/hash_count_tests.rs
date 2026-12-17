@@ -104,7 +104,7 @@ async fn a_repeat_request_hashes_no_more_bodies_than_the_base_served_from_its_me
   // The page path: the templating layer's coded response for one body. The first and second answers serve one kept
   // form, and a changed body takes a new tag.
   let root = tempfile::tempdir().expect("a template root");
-  let templating = Templating::new(root.path(), &[], None);
+  let templating = Templating::new(root.path(), root.path(), &[], None);
   let parts = Request::builder()
     .uri("/page")
     .header(header::ACCEPT_ENCODING, GZIP)

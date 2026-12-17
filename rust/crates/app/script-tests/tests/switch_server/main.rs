@@ -39,7 +39,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use world::{
   SESSION, World, fake_charliebot, fake_pane_server, install_release, pid_start, quote,
-  replace_charliebot, sha1_hex, stop, wait_until, write_behavior,
+  replace_charliebot, sha1_hex, stop, wait_until, write_behavior, write_web_file,
 };
 
 // ---- home helper: the config's port -------------------------------------------------------------------------------
@@ -442,6 +442,12 @@ fn preflight_fails_when_a_build_is_not_in_the_clone(missing: &str) {
 #[ignore = "integration"]
 fn test_preflight_refusal_exits_1_and_changes_nothing_checksum() {
   preflight_refusal_exits_1_and_changes_nothing("checksum");
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_preflight_refusal_exits_1_and_changes_nothing_web_file() {
+  preflight_refusal_exits_1_and_changes_nothing("web-file");
 }
 
 #[test]
@@ -1654,6 +1660,12 @@ fn preflight_refusal_exits_1_and_changes_nothing(case: &str) {
       bytes.extend_from_slice(b"# tampered\n");
       fs::write(&path, bytes).expect("tamper with the release binary");
     }
+    "web-file" => {
+      // The release's web tree is listed in its checksums, so a web file changed after the install is refused too.
+      write_web_file(&release, "web/templates/index.html", "<html>index</html>\n");
+      fs::write(release.join("web/templates/index.html"), "<html>tampered</html>\n")
+        .expect("tamper with the release's web file");
+    }
     "check-config" => write_behavior(&release, &[("check_config", json!("fail"))]),
     "opencode-run" | "antigravity-run" | "unknown-backend-run" | "missing-backend-run" => {
       world.seed_live_run("run-blocked", backend);
@@ -1718,6 +1730,10 @@ fn preflight_refusal_exits_1_and_changes_nothing(case: &str) {
   );
   assert_eq!(world.home_snapshot(), home_before, "{}", world.report(&run));
   world.assert_live_running();
+  if case == "web-file" {
+    let output = format!("{}{}", run.stdout, run.stderr);
+    assert!(output.contains("does not match its sha256sums.txt"), "{}", world.report(&run));
+  }
   if case == "launcher-preflight" {
     let output = format!("{}{}", run.stdout, run.stderr);
     assert!(output.contains("launcher preflight"), "{}", world.report(&run));
@@ -2608,6 +2624,44 @@ fn test_switch_on_a_real_pane_restores_then_round_trips_then_refuses_at_prefligh
   // The preflight launched nothing, so the scope count stays where the round trip left it.
   world.assert_server_scope_records(5);
   world.assert_untouched();
+}
+
+/// A release with a `web/` tree switches to an older release that holds none, and back. Each switch checks only its
+/// target's own checksums, so the older release's missing web tree is not a refusal.
+#[test]
+#[ignore = "integration"]
+fn test_switch_to_an_older_release_without_web_files_and_back_both_succeed() {
+  let world = World::new();
+  let pane = world.start_pane();
+  world.start_server(&pane);
+  let new_sha = world.new_sha.clone();
+  let old_sha = world.old_sha.clone();
+  write_web_file(
+    &world.releases.join(&new_sha),
+    "web/templates/index.html",
+    "<html>index</html>\n",
+  );
+  assert!(
+    !world.releases.join(&old_sha).join("web").exists(),
+    "the older release holds a web tree"
+  );
+
+  let forward = world.switch(&["rust", &new_sha]);
+  assert_eq!(forward.code, 0, "{}", world.report(&forward));
+  assert!(world.serves_release(&new_sha), "the new release does not serve");
+
+  let older = world.switch(&["rust", &old_sha]);
+  assert_eq!(older.code, 0, "{}", world.report(&older));
+  assert_eq!(
+    fs::read_link(world.releases.join("current")).expect("current"),
+    PathBuf::from(&old_sha)
+  );
+  assert_eq!(world.git(&world.clone, &["rev-parse", "HEAD"]), old_sha);
+  assert!(world.serves_release(&old_sha), "the older release without web files does not serve");
+
+  let back = world.switch(&["rust", &new_sha]);
+  assert_eq!(back.code, 0, "{}", world.report(&back));
+  assert!(world.serves_release(&new_sha), "the new release does not serve after the switch back");
 }
 
 // ---- cron prompt gate: `switch-helper cron-prompts` ---------------------------------------

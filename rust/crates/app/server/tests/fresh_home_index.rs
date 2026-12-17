@@ -1,9 +1,11 @@
 //! `GET /` on a fresh profile home renders the page with HTTP 200, and a usage ledger that cannot be read hides the
-//! usage strip without failing the page.
+//! usage strip without failing the page. A release serves its pages from its own web tree, and a release without one
+//! serves them from the runtime clone.
 
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
@@ -109,6 +111,113 @@ fn an_unreadable_usage_ledger_hides_the_strip_and_the_page_still_renders() {
     assert!(log_lines(&log, "status=500").is_empty(), "the page does not fail");
     drop(server);
   }
+}
+
+/// Copies the tree at `from` to `to`, creating each directory on the way.
+fn copy_tree(from: &Path, to: &Path) {
+  fs::create_dir_all(to).expect("the copied directory is created");
+  for entry in fs::read_dir(from).expect("the source directory is read") {
+    let entry = entry.expect("the source entry is read");
+    let target = to.join(entry.file_name());
+    if entry.file_type().expect("the entry type is read").is_dir() {
+      copy_tree(&entry.path(), &target);
+    } else {
+      fs::copy(entry.path(), &target).expect("the file is copied");
+    }
+  }
+}
+
+/// A runtime clone at `clone`: its web tree is a copy that a test may change, and each other top-level entry of the
+/// checkout is a link to the checkout's entry, which the server reads and the test never changes. `.git` stays out, so
+/// the clone is not a repository.
+fn runtime_clone(checkout: &Path, clone: &Path) {
+  fs::create_dir_all(clone).expect("the clone directory is created");
+  copy_tree(&checkout.join("web"), &clone.join("web"));
+  for entry in fs::read_dir(checkout).expect("the checkout is read") {
+    let name = entry.expect("the checkout entry is read").file_name();
+    if name == "web" || name == ".git" {
+      continue;
+    }
+    std::os::unix::fs::symlink(checkout.join(&name), clone.join(&name)).expect("the checkout entry is linked");
+  }
+}
+
+/// A release directory with a copy of the server binary and the agent CLI it requires beside it. The CLI is a stub:
+/// these tests start no agent. Returns the binary's path.
+fn install_release_binary(release: &Path) -> PathBuf {
+  fs::create_dir_all(release).expect("the release directory is created");
+  let binary = release.join("charliebot-server");
+  fs::copy(env!("CARGO_BIN_EXE_charliebot-server"), &binary).expect("the release binary is copied");
+  let cli = release.join("charliebot");
+  fs::write(&cli, "#!/bin/sh\nexit 0\n").expect("the agent CLI stub is written");
+  fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).expect("the agent CLI stub is made executable");
+  binary
+}
+
+/// A released server reads its web files from its release, so the runtime clone can move to a newer main without
+/// changing the page. The release is a directory with a copy of the server binary and the web tree of its commit, as
+/// scripts/release.sh installs them. The clone holds the same web tree, then changes one file that the inline script
+/// table covers, as a checkout of a newer main does.
+#[test]
+#[ignore = "integration"]
+fn a_released_server_keeps_the_index_page_when_the_runtime_clone_moves() {
+  let checkout = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+  let root = tempfile::Builder::new()
+    .prefix("served-web-release-")
+    .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+    .expect("the test directory is created");
+  let release = root.path().join("release");
+  let clone = root.path().join("clone");
+  let home = root.path().join("home");
+  fs::create_dir_all(&home).expect("the home is created");
+  let binary = install_release_binary(&release);
+  copy_tree(&checkout.join("web"), &release.join("web"));
+  runtime_clone(&checkout, &clone);
+  let log = root.path().join("server.log");
+  let server = Server::start(root.path(), &home, &log, &binary, &clone, &[]);
+  let (status, body) = get(&server, "/");
+  assert_eq!(status, 200, "before the clone moves: GET / body: {:?}", body.get(..body.len().min(300)));
+
+  let covered = clone.join("web/static/js/chat/pending-send.js");
+  let source = fs::read_to_string(&covered).expect("the clone's covered script is read");
+  fs::write(&covered, format!("{source}\n// an edit of a newer main\n"))
+    .expect("the clone's covered script is written");
+
+  let (status, body) = get(&server, "/");
+  assert_eq!(status, 200, "after the clone moves: GET / body: {:?}", body.get(..body.len().min(300)));
+  assert!(
+    log_lines(&log, "changed after the minified inline script table").is_empty(),
+    "the page reads no web file from the clone"
+  );
+  drop(server);
+}
+
+/// A release installed without a web tree, as a release from before the tree shipped, serves the runtime clone's pages:
+/// the server reads the web tree beside its binary only when one is there. The startup log names the root it serves.
+#[test]
+#[ignore = "integration"]
+fn a_release_without_a_web_tree_serves_the_runtime_clone() {
+  let checkout = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+  let root = tempfile::Builder::new()
+    .prefix("served-web-no-tree-")
+    .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+    .expect("the test directory is created");
+  let release = root.path().join("release");
+  let clone = root.path().join("clone");
+  let home = root.path().join("home");
+  fs::create_dir_all(&home).expect("the home is created");
+  let binary = install_release_binary(&release);
+  runtime_clone(&checkout, &clone);
+  let log = root.path().join("server.log");
+  let server = Server::start(root.path(), &home, &log, &binary, &clone, &[]);
+  let (status, body) = get(&server, "/");
+  assert_eq!(status, 200, "GET / body: {:?}", body.get(..body.len().min(300)));
+  let served = log_lines(&log, "web_root_served");
+  assert!(
+    served.iter().any(|line| line.contains(&clone.display().to_string())),
+    "the startup log names the clone as the web root: {served:?}"
+  );
+  drop(server);
 }
 
 /// The one backend option a minimal home names: the server refuses to start with an empty `backends` list.

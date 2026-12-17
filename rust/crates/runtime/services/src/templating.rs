@@ -80,9 +80,11 @@ fn static_tail_marker() -> String {
 /// One served source file: its path as a URL path, `mtime_ns` and size.
 type SourceStat = (String, i64, u64);
 
-/// The template engine of one repository checkout.
+/// The template engine of one server: the `web/` tree of `web_root`, and the checkout whose HEAD names its version.
 pub struct Templating {
   repo_root: PathBuf,
+  /// The directory whose `web/` tree the engine reads: the release's own tree, or the checkout's.
+  web_root: PathBuf,
   /// The registered page packages in registration order, whose `templates/` and `static/` the page uses.
   packages: Vec<&'static str>,
   /// The template search path: `web/templates`, then each page package's `templates/`, in registration order.
@@ -198,17 +200,24 @@ pub(crate) struct StableGlobalsMemo {
 }
 
 impl Templating {
-  /// The engine of `repo_root` for the page packages `packages`, in registration order. `inline_js` is the build-time
-  /// minified table; `None` serves every `.js` template as its source stands.
-  pub fn new(repo_root: &Path, packages: &[&'static str], inline_js: Option<InlineJsLookup>) -> Templating {
-    let mut directories = vec![pages::web_templates_directory(repo_root)];
-    directories.extend(packages.iter().map(|package| package_templates_directory(repo_root, package)));
+  /// The engine of the `web/` tree of `web_root` for the page packages `packages`, in registration order. `repo_root`
+  /// is the checkout whose HEAD names the version. `inline_js` is the build-time minified table; `None` serves every
+  /// `.js` template as its source stands.
+  pub fn new(
+    repo_root: &Path,
+    web_root: &Path,
+    packages: &[&'static str],
+    inline_js: Option<InlineJsLookup>,
+  ) -> Templating {
+    let mut directories = vec![pages::web_templates_directory(web_root)];
+    directories.extend(packages.iter().map(|package| package_templates_directory(web_root, package)));
     let mut trees = directories.clone();
-    trees.push(pages::web_static_directory(repo_root));
-    trees.extend(packages.iter().map(|package| package_static_directory(repo_root, package)));
+    trees.push(pages::web_static_directory(web_root));
+    trees.extend(packages.iter().map(|package| package_static_directory(web_root, package)));
     let loader = trees.clone();
     Templating {
       repo_root: repo_root.to_path_buf(),
+      web_root: web_root.to_path_buf(),
       packages: packages.to_vec(),
       directories,
       loader,
@@ -260,7 +269,7 @@ impl Templating {
     {
       return Ok(Arc::clone(&snapshot.icons));
     }
-    let icons = Arc::new(Icons::load(&self.repo_root)?);
+    let icons = Arc::new(Icons::load(&self.web_root)?);
     *snapshot = Some(IconSnapshot { revision, icons: Arc::clone(&icons) });
     Ok(icons)
   }
@@ -275,7 +284,7 @@ impl Templating {
         return Ok(state.digest.clone());
       }
     }
-    let static_root = pages::web_static_directory(&self.repo_root);
+    let static_root = pages::web_static_directory(&self.web_root);
     if !static_root.is_dir() {
       return Ok(String::new());
     }
@@ -283,7 +292,7 @@ impl Templating {
     let mut paths: HashMap<String, PathBuf> = HashMap::new();
     walk_static_tree(&static_root, "", &mut pairs, &mut paths)?;
     for package in &self.packages {
-      let directory = package_static_directory(&self.repo_root, package);
+      let directory = package_static_directory(&self.web_root, package);
       if directory.is_dir() {
         let url_path = package.replace('.', "/");
         walk_static_tree(&directory, &format!("{url_path}/"), &mut pairs, &mut paths)?;
@@ -498,7 +507,7 @@ impl Templating {
         icons.script(keys.as_deref()).map_err(|error| Error::new(ErrorKind::InvalidOperation, error.to_string()))?;
       Ok(Value::from_safe_string(script))
     });
-    let repo_root = self.repo_root.clone();
+    let web_root = self.web_root.clone();
     let packages = self.packages.clone();
     // A page part is a template source, so this environment lives only while every source holds its value. A part
     // added, removed or moved on disk rebuilds the environment and drops the cache with it.
@@ -507,7 +516,7 @@ impl Templating {
       if let Some(parts) = parts_cache.lock().expect("the page parts cache mutex is not poisoned").get(&slot) {
         return Ok(parts.clone());
       }
-      let parts = pages::page_parts(&repo_root, &packages, &slot)
+      let parts = pages::page_parts(&web_root, &packages, &slot)
         .map_err(|message| Error::new(ErrorKind::InvalidOperation, format!("ValueError: {message}")))?;
       parts_cache.lock().expect("the page parts cache mutex is not poisoned").insert(slot, parts.clone());
       Ok(parts)

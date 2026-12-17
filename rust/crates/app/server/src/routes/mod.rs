@@ -130,7 +130,7 @@ mod tests {
   #[test]
   fn a_static_answer_names_the_static_asset_version() {
     let repo_root = tempfile::tempdir().expect("temporary repo root");
-    let templating = Templating::new(repo_root.path(), &[], None);
+    let templating = Templating::new(repo_root.path(), repo_root.path(), &[], None);
     let mut response = Response::new(axum::body::Body::empty());
     stamp_asset_version(&mut response, &templating);
     let expected = templating.static_asset_version().expect("the version reads the empty tree");

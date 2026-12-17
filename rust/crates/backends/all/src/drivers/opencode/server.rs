@@ -22,6 +22,7 @@ use charliebot_core::repo_root::REPO_ROOT_ENV;
 use charliebot_core::run_token::{RUN_TOKEN_ENV, SESSION_ID_ENV};
 use charliebot_services::backend::Env;
 use charliebot_services::pages::package_directory;
+use charliebot_services::served_tree::served_root;
 use futures_util::StreamExt;
 use memchr::memchr;
 use nix::sys::signal::Signal;
@@ -72,13 +73,14 @@ pub struct OpenCodeProgram {
 #[derive(Clone, Debug)]
 pub struct OpenCodeHost {
   pub program: OpenCodeProgram,
-  pub repo_root: PathBuf,
+  /// The directory whose `web/` tree holds the hook scripts: the served web root of the server process.
+  pub web_root: PathBuf,
   pub profile_home: PathBuf,
   pub extra_env: Env,
 }
 
 impl OpenCodeHost {
-  /// The host resolved from the CharlieBot process environment: the server binary and repository paths.
+  /// The host resolved from the CharlieBot process environment: the server binary and the served web root.
   pub fn from_process() -> anyhow::Result<Self> {
     let home_dir = paths::process_home().context("HOME must be set for the opencode backend")?;
     let root = PathBuf::from(home_dir);
@@ -87,29 +89,31 @@ impl OpenCodeHost {
     let repo_root = std::env::var_os(REPO_ROOT_ENV)
       .map(PathBuf::from)
       .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../.."));
+    let web_root = served_root(&repo_root)
+      .context("the served web root must resolve for the opencode backend")?;
     Ok(Self {
       program: OpenCodeProgram { program: binary.clone(), args: Vec::new(), display: binary },
-      repo_root,
+      web_root,
       profile_home,
       extra_env: Env::new(),
     })
   }
 
-  /// The host built around an injected program, as the fake server tests do.
+  /// The host built around an injected program, as the fake server tests do. `web_root` holds the hook scripts.
   pub fn with_program(
     program: PathBuf,
     args: Vec<OsString>,
     display: PathBuf,
-    repo_root: PathBuf,
+    web_root: PathBuf,
     profile_home: PathBuf,
     extra_env: Env,
   ) -> Self {
-    Self { program: OpenCodeProgram { program, args, display }, repo_root, profile_home, extra_env }
+    Self { program: OpenCodeProgram { program, args, display }, web_root, profile_home, extra_env }
   }
 
   /// The shell hook used by each session command to enter its CharlieBot cgroup.
   pub fn join_script(&self) -> PathBuf {
-    package_directory(&self.repo_root, "backends.opencode").join("cgroup_join.sh")
+    package_directory(&self.web_root, "backends.opencode").join("cgroup_join.sh")
   }
 
   pub fn store_dir(&self) -> PathBuf {

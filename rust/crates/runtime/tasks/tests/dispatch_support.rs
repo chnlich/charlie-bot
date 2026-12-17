@@ -381,7 +381,7 @@ impl Harness {
     let repo_root = RepoRoot::new(Some(home.path().as_os_str().to_owned())).expect("the temporary home is a path");
     let services = RuntimeServices::new(
       Arc::new(repo_root),
-      Arc::new(Templating::new(home.path(), registry.page_packages(), None)),
+      Arc::new(Templating::new(home.path(), home.path(), registry.page_packages(), None)),
       Arc::new(AgentBaseEnvironment { values: Default::default() }),
       StartupStop::default(),
     );

@@ -77,7 +77,7 @@ fn features_over(home: &Path) -> Arc<FeatureContext> {
     &ssh_guard::dir_under(&checkout),
   )
   .expect("the agent base environment resolves");
-  let templating = Arc::new(Templating::new(repo_root.path(), registry.page_packages(), None));
+  let templating = Arc::new(Templating::new(repo_root.path(), repo_root.path(), registry.page_packages(), None));
   let services = RuntimeServices::new(Arc::new(repo_root), templating, Arc::new(agent_base), StartupStop::default());
   let features = Arc::new(FeatureContext::new(
     crate::state::config_cache(home, Arc::clone(&registry)),

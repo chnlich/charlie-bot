@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use charliebot_agents::cli_host::LazyHost;
 use charliebot_cli_common::exit::CliExit;
 use clap::{Args, Subcommand};
+use tokio::runtime::Builder;
 
 use super::backfill::{self, BackfillSummary};
 
@@ -37,7 +38,7 @@ struct BackfillArgs {
 /// Runs one auto-reply verb on the composed host.
 pub fn auto_reply(args: &AutoReplyCommand, host: &LazyHost) -> Result<(), CliExit> {
   let host = host.get().map_err(|error| CliExit::error(format!("{error:#}")))?;
-  let runtime = tokio::runtime::Builder::new_current_thread()
+  let runtime = Builder::new_current_thread()
     .enable_all()
     .build()
     .map_err(|error| CliExit::error(format!("start the runtime: {error}")))?;

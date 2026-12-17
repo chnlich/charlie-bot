@@ -7,6 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{FromRef, State};
+use axum::http::Request;
 use axum::http::StatusCode;
 use axum::response::Response;
 use charliebot_compat::extract::{self, ValidatedJson};
@@ -108,7 +109,7 @@ fn refuse_runtime(error: impl Display) -> Refusal {
 
 async fn start_improve_loop(
   State(tasks): State<Arc<TaskRuntime>>,
-  request: axum::http::Request<Body>,
+  request: Request<Body>,
 ) -> Response {
   let features = &tasks.features;
   let (parts, stream) = request.into_parts();
@@ -303,7 +304,7 @@ fn unix_seconds() -> u64 {
 
 async fn stop_improve(
   State(features): State<Arc<FeatureContext>>,
-  request: axum::http::Request<Body>,
+  request: Request<Body>,
 ) -> Response {
   let (parts, stream) = request.into_parts();
   let json = match extract::read_json(&parts.headers, stream).await {

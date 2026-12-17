@@ -9,6 +9,7 @@ use charliebot_services::{HookError, RuntimeHooks};
 use chrono::Utc;
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
+use serde_json::{Map, Value};
 
 use crate::standing::deadline::{Deadline, SystemClock};
 use crate::{
@@ -25,7 +26,7 @@ pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
 
 fn run_handler(
   context: Arc<FeatureContext>,
-  _args: serde_json::Map<String, serde_json::Value>,
+  _args: Map<String, Value>,
 ) -> BoxFuture<'static, anyhow::Result<String>> {
   async move {
     let started = Instant::now();

@@ -2,7 +2,7 @@
 
 use charliebot_store::trigger_files::{LOCAL_PID_KIND, REMOTE_PID_KIND, SLURM_JOB_KIND, WatchTarget};
 
-use super::model::*;
+use super::model::{LocalPid, RemotePid, SlurmJob, WaitGroup};
 
 /// Whether one watch target reaches a remote host, and so gains the end fields on its `trigger_fired` line.
 pub(super) fn has_remote_target(targets: &[WatchTarget]) -> bool {

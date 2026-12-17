@@ -1,6 +1,12 @@
 //! The tests of the long-watch wait limits and of watch renewal (`watch_renewal.rs`).
 
-use super::*;
+use super::{
+  Arc, CompactValue, Duration, FeatureContext, LogCapture, MAX_TRIGGER_DELAY_SECONDS, MAX_WATCH_WAIT_SECONDS, Method,
+  Path, PendingTrigger, SESSION_ID, StatusCode, TRIGGER_ID_FIELD, TriggerManager, TriggerStatus, UtcDateTime, Value,
+  WaitReason, WatchTarget, add_session, add_task_node, event_types, fake_argv, fake_probe_manager, feature_context,
+  install_dispatcher, manager_over, near_future, pending_trigger, probe_behavior, response_json, routes, send, sleep,
+  spawn_sleeper, wait_until_fired,
+};
 
 impl TriggerManager {
   /// The test builder with the liveness checks of a watch at the given interval.

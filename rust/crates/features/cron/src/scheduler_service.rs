@@ -1,4 +1,5 @@
 use std::sync::Mutex;
+use std::time::Duration;
 
 use charliebot_services::hooks::{Phase, Service, ServiceContext};
 use charliebot_services::service_names;
@@ -9,7 +10,7 @@ use crate::late_scheduler::LateScheduler;
 use crate::must_schedule;
 
 /// How long a scheduled handler run may finish after the stop begins; a run still going then is aborted.
-const HANDLER_STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+const HANDLER_STOP_GRACE: Duration = Duration::from_secs(2);
 
 /// The scheduler lifecycle registration (`service` phase `Ready`): it starts the scheduler's tick loop once recovery has
 /// finished, and stops the loop and its handler runs.

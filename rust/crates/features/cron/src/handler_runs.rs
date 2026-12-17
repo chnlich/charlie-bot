@@ -8,6 +8,7 @@ use charliebot_services::StartupStop;
 use futures_util::future::BoxFuture;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 #[derive(Default)]
 struct State {
@@ -113,7 +114,7 @@ impl HandlerRuns {
       state.stopping = true;
       std::mem::take(&mut state.tasks)
     };
-    let deadline = tokio::time::Instant::now() + grace;
+    let deadline = Instant::now() + grace;
     let mut failures = Vec::new();
     let mut still_going = Vec::new();
     for mut run in tasks {

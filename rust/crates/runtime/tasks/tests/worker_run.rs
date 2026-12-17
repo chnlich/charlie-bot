@@ -216,6 +216,18 @@ fn error_text(stack: &Stack, session_id: &str, run_id: &str) -> anyhow::Result<S
   Ok(String::new())
 }
 
+/// Why a run ended as it did, for the message of an outcome assertion: the error text of its events log, then each
+/// `run_finished` fact of the run, in order.
+fn end_facts(stack: &Stack, run: &RunRecord) -> anyhow::Result<String> {
+  let reason = error_text(stack, &run.session_id, &run.id)?;
+  let terminal: Vec<Value> = stack
+    .run_event_values(&run.session_id)?
+    .into_iter()
+    .filter(|event| event["type"] == event_types::RUN_FINISHED && event[event_types::RUN_ID] == run.id.as_str())
+    .collect();
+  Ok(format!("run {} failure reason: {reason:?}; terminal events: {}", run.id, Value::from(terminal)))
+}
+
 /// Wait until a node has no run without a terminal fact (`_settle_parent`, over the durable views).
 /// Waits until every run of `session_id` is terminal, the adapter drives none of them, and no input is pending on it,
 /// so no launch of the test's making sits at the gate when the stack drops.
@@ -443,7 +455,7 @@ async fn a_continuation_lands_on_the_base_of_the_task_that_owns_its_branch() -> 
   let task_tip = push_task_branch(dir.path(), &origin, TASK_BRANCH, "task-extra.txt")?;
 
   let (outcome, work) = run_continuation(&stack, &manager.id, &repo, TASK_BRANCH).await?;
-  assert_eq!(outcome, RunOutcomeKind::Success);
+  assert_eq!(outcome, RunOutcomeKind::Success, "{}", end_facts(&stack, &work)?);
   let worktree = work.worktree_path.clone().expect("a repository work Run has a worktree");
   assert_eq!(synthetic_git(Path::new(&worktree), &["rev-parse", "HEAD"])?, task_tip, "the work starts at the task tip");
   assert_eq!(work.base_branch.as_deref(), Some("origin/release"), "the landing base is the owner's base, not main");
@@ -468,7 +480,7 @@ async fn a_continuation_of_a_continuation_lands_on_the_base_of_the_root_task() -
   let middle_tip = push_task_branch(&middle, &origin, MIDDLE_BRANCH, "middle-extra.txt")?;
 
   let (outcome, work) = run_continuation(&stack, &manager.id, &repo, MIDDLE_BRANCH).await?;
-  assert_eq!(outcome, RunOutcomeKind::Success);
+  assert_eq!(outcome, RunOutcomeKind::Success, "{}", end_facts(&stack, &work)?);
   let worktree = work.worktree_path.clone().expect("a repository work Run has a worktree");
   assert_eq!(
     synthetic_git(Path::new(&worktree), &["rev-parse", "HEAD"])?,
@@ -492,7 +504,7 @@ async fn a_continuation_of_a_branch_with_no_owner_record_is_refused() -> anyhow:
   push_task_branch(dir.path(), &origin, TASK_BRANCH, "task-extra.txt")?;
 
   let (outcome, work) = run_continuation(&stack, &manager.id, &repo, TASK_BRANCH).await?;
-  assert_eq!(outcome, RunOutcomeKind::Failed);
+  assert_eq!(outcome, RunOutcomeKind::Failed, "{}", end_facts(&stack, &work)?);
   assert!(work.worktree_path.is_none(), "no worktree is prepared: {work:?}");
   let error = error_text(&stack, &work.session_id, "run-work")?;
   assert!(error.contains(&format!("the landing base of task branch {TASK_BRANCH} is unknown")), "{error}");

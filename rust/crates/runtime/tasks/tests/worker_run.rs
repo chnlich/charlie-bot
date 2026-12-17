@@ -2017,6 +2017,86 @@ async fn a_held_run_declined_for_its_busy_session_holds_back_no_other_session() 
   Ok(())
 }
 
+/// A pid above the kernel's pid_max, so no process has it.
+const UNUSED_PID: u32 = (1 << 22) + 95;
+
+/// A dispatch executor whose first launch in `live`'s session registers `live` with a process and then declines, as a
+/// dispatch does when a process starts in its session while the dispatch runs. Every other launch goes through `inner`.
+struct ProcessStartsMidDispatch {
+  inner: Arc<dyn charliebot_tasks::dispatch::DispatchExecutor>,
+  store: Arc<charliebot_store::Store>,
+  live: RunRecord,
+  fired: std::sync::atomic::AtomicBool,
+}
+
+impl charliebot_tasks::dispatch::DispatchExecutor for ProcessStartsMidDispatch {
+  fn launch<'a>(
+    &'a self,
+    session_id: &'a str,
+    pending_inputs: &'a [ChatEvent],
+    launch_run_id: Option<&'a str>,
+  ) -> futures_util::future::BoxFuture<'a, charliebot_store::StoreResult<Option<String>>> {
+    Box::pin(async move {
+      if session_id != self.live.session_id.as_str() || self.fired.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return self.inner.launch(session_id, pending_inputs, launch_run_id).await;
+      }
+      let guard = self.store.control_lock().await;
+      self.store.register_run_locked(&guard, session_id, self.live.clone(), Some("do the work")).await?;
+      drop(guard);
+      self.store.record_launch(session_id, &self.live.id, UNUSED_PID, "unused-pid-start").await?;
+      Ok(None)
+    })
+  }
+}
+
+/// A held run whose session starts a process while the held pass dispatches the run holds back no launch of another
+/// session. The pass reads the session's processes before the dispatch and finds none; the dispatch then declines for
+/// the process that started meanwhile. The pass reads the session again after the decline, so the new launch in the
+/// other session starts at once, and the held run keeps waiting for that process.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_held_run_declined_for_a_process_its_session_starts_mid_dispatch_holds_back_no_other_session()
+-> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![result_script("work done"), result_script("report consumed")]);
+  let stack = Stack::start_with_min_free_disk_gib(
+    vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
+    vec![BACKEND_ID.to_string()],
+    LOW_FLOOR_GIB,
+  )
+  .await?;
+  let process_guard = StackProcessGuard::new(&stack);
+  stack.write_access_key()?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let busy = stack.node("busy", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let held_key = (busy.id.clone(), hold_worker_run(&stack, &busy.id).await?);
+  let other = stack.node("other", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+
+  // Space returns. From here on, the held run's dispatch finds a process started in its session.
+  let inner: Arc<dyn charliebot_tasks::dispatch::DispatchExecutor> = stack.adapter.clone();
+  stack.dispatch.set_executor(Some(Arc::new(ProcessStartsMidDispatch {
+    inner,
+    store: Arc::clone(&stack.features.store),
+    live: synthetic_run(&busy.id, "run-live", RunKind::Work),
+    fired: std::sync::atomic::AtomicBool::new(false),
+  })));
+  let floor = free_gib(&stack)?.floor() as i64 - 1;
+  stack.set_min_free_disk_gib(floor)?;
+  stack.dispatch.admit_input(&other.id, event_types::USER, "Start the task.", "user", json!({})).await?;
+  let other_run_id = launched_run_id(&stack.dispatch.dispatch_pending(&other.id).await?)?;
+  let other_key = (other.id.clone(), other_run_id.clone());
+  // The new launch's admission runs the held pass, which dispatches the held run into the busy session.
+  settle_until(|| {
+    let spawned = stack.store().read_run_sync(&other.id, &other_run_id)?.is_some_and(|run| run.pid.is_some());
+    Ok(spawned || stack.adapter.held_runs().contains(&other_key))
+  })
+  .await?;
+  assert!(!stack.adapter.held_runs().contains(&other_key), "the new launch in another session starts at once");
+  assert!(stack.adapter.held_runs().contains(&held_key), "the held run waits for the process its session started");
+  assert_eq!(stack.wait_terminal(&other.id, &other_run_id).await?, RunOutcomeKind::Success);
+  process_guard.track_all()?;
+  Ok(())
+}
+
 /// Hold a queued worker run: admit its start input, dispatch it, and wait until the launch records the run as held.
 async fn hold_worker_run(stack: &Stack, worker_id: &str) -> anyhow::Result<String> {
   stack.dispatch.admit_input(worker_id, event_types::USER, "Start the task.", "user", json!({})).await?;

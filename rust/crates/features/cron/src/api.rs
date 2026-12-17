@@ -120,15 +120,11 @@ async fn create_task(
   }
   let mut body = create_file_body(&create);
   let repo = Arc::clone(&features.services.repo_root);
-  let task = match loader::validate_body(
-    &name,
-    Value::Object(body.clone()),
-    repo.path(),
-    &crate::config::browser_login_hosts(&cfg),
-  ) {
-    Ok(task) => task,
-    Err(error) => return responses::http_exception_with_detail(StatusCode::BAD_REQUEST, &error),
-  };
+  let task =
+    match loader::validate_body(&name, Value::Object(body.clone()), &repo, &crate::config::browser_login_hosts(&cfg)) {
+      Ok(task) => task,
+      Err(error) => return responses::http_exception_with_detail(StatusCode::BAD_REQUEST, &error),
+    };
   if let CallerIdentity::Agent { claims } = &caller
     && requested_session.is_none()
   {
@@ -178,7 +174,7 @@ async fn update_task(
     return responses::http_exception_with_detail(StatusCode::NOT_FOUND, &format!("Task \"{name}\" not found"));
   }
   let repo = Arc::clone(&features.services.repo_root);
-  if let Err(error) = loader::load_file(&path, &name, repo.path(), &crate::config::browser_login_hosts(&cfg)) {
+  if let Err(error) = loader::load_file(&path, &name, &repo, &crate::config::browser_login_hosts(&cfg)) {
     return responses::http_exception_with_detail(StatusCode::CONFLICT, &error);
   }
   let original = match read_yaml_mapping(&path) {
@@ -198,7 +194,7 @@ async fn update_task(
   let candidate_task = match loader::validate_body(
     &name,
     Value::Object(candidate.clone()),
-    repo.path(),
+    &repo,
     &crate::config::browser_login_hosts(&cfg),
   ) {
     Ok(task) => task,

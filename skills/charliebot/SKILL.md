@@ -38,7 +38,7 @@ A landing refuses before any push when a changed file holds a hardcoded backend 
 
 When the CI gate applies, delivery blocks a base-branch commit without a `landing.json` record in state `landed`. A record in state `landed` delivers by the commit it names, once that commit is on the base.
 
-Keep the runtime checkout (the clone the server runs from) at its current commit. The live server reads prompt documents and skills from it. It reads page templates, page packages and static assets from the `web/` tree beside its binary when the release directory holds one, and from the runtime checkout's `web/` only for a release without one. The `charliebot` CLI that agents run is the one in the directory the server was launched from. Only a release switch or the rollback in README.md (Quick start) moves the checkout.
+Keep the runtime checkout (the clone the server runs from) at its current commit. A release-run server reads its page templates, page packages, static assets, prompt documents, skills and cron prompt files from the release directory beside its binary, so a checkout does not change them until the next switch; a server without a release reads them from the checkout. The `charliebot` CLI that agents run is the one in the directory the server was launched from. Only a release switch or the rollback in README.md (Quick start) moves the checkout.
 
 Base each new delegation on `origin/<branch>`, because the local branch can lag origin. To read another revision, use `git show <rev>:<path>` or a worktree of your own. Before relying on local ancestry to verify a landed commit, check whether the clone is shallow.
 

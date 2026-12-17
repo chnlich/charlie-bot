@@ -21,6 +21,8 @@ mod late_scheduler;
 mod loader;
 pub mod must_schedule;
 mod occurrence;
+#[cfg(test)]
+mod prompt_release_tests;
 mod remote_tree_sweep;
 mod rounds;
 #[cfg(test)]

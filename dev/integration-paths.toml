@@ -248,9 +248,10 @@ rust = "package(charliebot-usage-page)"
 paths = ["rust/crates/features/artifacts/tests/data/waiting_page.html"]
 rust = "package(charliebot-artifacts)"
 
+# The shipped cron defaults name the prompt files that a release installs, and shipped_prompts checks each one.
 [[entry]]
 paths = ["configs/cron.default.yaml"]
-rust = "package(charliebot-cron)"
+rust = "package(charliebot-cron) + binary_id(charliebot-script-tests::release)"
 
 [[entry]]
 paths = ["rust/crates/features/voice/tests/fixtures/audio/**"]

@@ -1,7 +1,8 @@
-//! The cron prompt gate of the release switch. The cron loader reads each task's `prompt_file` when it loads the file,
-//! and it resolves a relative pointer against the runtime clone. A file whose prompt the target commit lacks therefore
-//! fails to load once the switch moves the clone (LESSONS 2026-07-29 and 2026-09-03). The preflight runs this gate
-//! before the old server stops.
+//! The cron prompt gate of the release switch. The cron loader reads each task's `prompt_file` when it loads the file.
+//! A relative pointer resolves in the served tree (`RepoRoot::served_path`): a release that holds the directory the file
+//! lies under serves it, and the runtime clone serves it otherwise, as a release an older release script installed
+//! does. A file whose prompt the target commit lacks therefore fails to load once the switch moves the clone (LESSONS
+//! 2026-07-29 and 2026-09-03). The preflight runs this gate before the old server stops.
 //!
 //! `cron-prompts CRON_DIR CLONE COMMIT` prints one line per missing file, as `<task file>: prompt_file <path> is not in
 //! <commit>`, and exits 1 when it prints any. A pointer outside CLONE is read from disk by the loader, not from a

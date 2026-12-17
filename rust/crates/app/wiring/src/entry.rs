@@ -6,6 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use charliebot_core::config::CharlieBotConfig;
+use charliebot_core::repo_root::RepoRoot;
 use charliebot_cron::seed::SeedReport;
 use charliebot_memory::MemoryEntries;
 use charliebot_services::{HookError, RuntimeHooks};
@@ -145,7 +146,7 @@ fn package(
 /// `init_charliebot_home`; a package that must seed before the store opens adds its call here.
 pub fn seed_default_cron_tasks(
   cfg: &CharlieBotConfig,
-  repo_root: &Path,
+  repo_root: &RepoRoot,
 ) -> Result<Vec<SeedReport>, String> {
   charliebot_cron::seed::seed_default_cron_tasks(cfg, repo_root, false)
 }

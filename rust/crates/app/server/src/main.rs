@@ -317,7 +317,7 @@ async fn run(
     return ExitCode::from(EXIT_STARTUP);
   }
   clock.segment("home_init");
-  match charliebot_wiring::seed_default_cron_tasks(&cfg, repo_root.path()) {
+  match charliebot_wiring::seed_default_cron_tasks(&cfg, &repo_root) {
     Ok(seeded) => {
       let created_seeds = seeded.iter().filter(|item| item.status == charliebot_core::home_init::SEED_CREATED);
       for item in created_seeds {

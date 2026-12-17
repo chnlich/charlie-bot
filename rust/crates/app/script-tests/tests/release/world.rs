@@ -123,6 +123,19 @@ impl World {
       &harness::repo_root().join("dev/required-checks.txt"),
       &repo.join("dev/required-checks.txt"),
     );
+    // The release installs the markdown under dev/improve/ and no program beside it.
+    fs::create_dir(repo.join("dev/improve")).expect("the improve directory");
+    fs::write(repo.join("dev/improve/direction.md"), "release direction\n")
+      .expect("the direction file");
+    fs::write(repo.join("dev/improve/run-program.sh"), "#!/usr/bin/env bash\necho program\n")
+      .expect("the program file");
+    // The prompt files that the shipped cron defaults name are the repository's own, so the release carries each.
+    for file in shipped_prompt_files() {
+      let target = repo.join(&file);
+      fs::create_dir_all(target.parent().expect("a prompt file has a directory"))
+        .expect("the prompt file's directory");
+      harness::copy_file(&harness::repo_root().join(&file), &target);
+    }
     // The user manager is never touched: its reload lands in the unit-calls log beside the sandbox.
     sandbox.stub(
       "systemctl",
@@ -337,8 +350,24 @@ impl Default for World {
   }
 }
 
-/// The artifact fixture: both fake binaries, executable as the CI build's are, and the checksums `sha256sum -c`
-/// verifies.
+/// The relative prompt files that `configs/cron.default.yaml` names, as paths under the repository root. A top-level
+/// `prompt_file` and each step's `prompt_file` count; an absolute or `~` path does not resolve against the repository.
+pub fn shipped_prompt_files() -> Vec<String> {
+  let text = fs::read_to_string(harness::repo_root().join("configs/cron.default.yaml"))
+    .expect("the shipped cron defaults");
+  let defaults: serde_yaml::Value =
+    serde_yaml::from_str(&text).expect("the shipped cron defaults parse");
+  let mut files = Vec::new();
+  for task in defaults["scheduled_tasks"].as_sequence().expect("the scheduled tasks") {
+    files.extend(task["prompt_file"].as_str().map(str::to_string));
+    for step in task["steps"].as_sequence().into_iter().flatten() {
+      files.extend(step["prompt_file"].as_str().map(str::to_string));
+    }
+  }
+  files.retain(|file| !file.starts_with('/') && !file.starts_with('~'));
+  files
+}
+
 /// The required check names of this repository, read from dev/required-checks.txt.
 pub fn required_check_names() -> Vec<String> {
   fs::read_to_string(harness::repo_root().join("dev/required-checks.txt"))
@@ -385,6 +414,8 @@ pub fn workflow_runs_json(runs: &[(i64, &str)]) -> String {
   json!({"total_count": runs.len(), "workflow_runs": runs}).to_string()
 }
 
+/// The artifact fixture: both fake binaries, executable as the CI build's are, and the checksums `sha256sum -c`
+/// verifies.
 fn install_artifacts(artifact: &Path) {
   let binaries = [
     (

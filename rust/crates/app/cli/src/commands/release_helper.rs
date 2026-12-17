@@ -25,6 +25,7 @@ use charliebot_core::credentials::{self, CredentialValue};
 use charliebot_core::event_types;
 use charliebot_core::logline::{self, Row};
 use charliebot_core::paging;
+use charliebot_core::repo_root::RepoRoot;
 use charliebot_core::text_repr;
 use charliebot_cron::seed::SCHEDULED_TASKS_KEY;
 use charliebot_store::chat_events::{self, LineRule};
@@ -404,7 +405,8 @@ fn disable_cron_tasks(args: &[String]) -> Result<i32, String> {
   let [home, repo_root] = arguments::<2>(args, "disable-cron-tasks")?;
   let registry = charliebot_wiring::hooks().map_err(|error| error.to_string())?;
   let cfg = registry.load_config(Path::new(home)).map_err(|error| error.to_string())?;
-  for name in charliebot_cron::seed::disable_cron_tasks(&cfg, Path::new(repo_root))? {
+  let repo = RepoRoot::new(Some(OsString::from(repo_root))).map_err(|error| error.to_string())?;
+  for name in charliebot_cron::seed::disable_cron_tasks(&cfg, &repo)? {
     println!("{name}");
   }
   Ok(0)

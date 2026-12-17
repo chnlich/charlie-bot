@@ -32,7 +32,7 @@ pub struct CronSnapshot {
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct SnapshotKey {
   directory: PathBuf,
-  repo: PathBuf,
+  repo: RepoRoot,
   login_hosts: Vec<String>,
 }
 
@@ -232,18 +232,17 @@ pub fn load_snapshot(features: &Arc<FeatureContext>, cfg: &CharlieBotConfig) -> 
 /// The snapshot of the cron files for the features' repository.
 pub(crate) fn read_snapshot(features: &FeatureContext, cfg: &CharlieBotConfig) -> anyhow::Result<CronSnapshot> {
   let repo = repo_root(features);
-  load_snapshot_for_paths(&cron_dir(cfg), repo.path(), &crate::config::browser_login_hosts(cfg))
+  load_snapshot_for_paths(&cron_dir(cfg), &repo, &crate::config::browser_login_hosts(cfg))
 }
 
 /// One shared cron snapshot, reread when a cron YAML appears, disappears or changes mtime, or a prompt file
 /// changes mtime or goes missing.
 pub(crate) fn load_snapshot_for_paths(
   directory: &Path,
-  repo: &Path,
+  repo: &RepoRoot,
   login_hosts: &[String],
 ) -> anyhow::Result<CronSnapshot> {
-  let key =
-    SnapshotKey { directory: directory.to_path_buf(), repo: repo.to_path_buf(), login_hosts: login_hosts.to_vec() };
+  let key = SnapshotKey { directory: directory.to_path_buf(), repo: repo.clone(), login_hosts: login_hosts.to_vec() };
   let snapshots = SNAPSHOTS.get_or_init(|| Mutex::new(HashMap::new()));
   let mut snapshots = snapshots.lock().expect("cron snapshot mutex is not poisoned");
   if let Some(cached) = snapshots.get(&key) {
@@ -261,7 +260,7 @@ pub(crate) fn load_snapshot_for_paths(
 
 fn reload_snapshot(
   directory: &Path,
-  repo: &Path,
+  repo: &RepoRoot,
   login_hosts: &[String],
 ) -> anyhow::Result<(CronSnapshot, Vec<PathBuf>)> {
   let entries = match std::fs::read_dir(directory) {
@@ -315,14 +314,19 @@ fn reload_snapshot(
 }
 
 /// One cron file's task, loaded and validated with its prompt pointer strings preserved.
-pub fn load_file(path: &Path, name: &str, repo: &Path, login_hosts: &[String]) -> Result<ScheduledTaskConfig, String> {
+pub fn load_file(
+  path: &Path,
+  name: &str,
+  repo: &RepoRoot,
+  login_hosts: &[String],
+) -> Result<ScheduledTaskConfig, String> {
   load_file_with_prompts(path, name, repo, login_hosts).map(|(task, _)| task).map_err(|(error, _)| error)
 }
 
 fn load_file_with_prompts(
   path: &Path,
   name: &str,
-  repo: &Path,
+  repo: &RepoRoot,
   login_hosts: &[String],
 ) -> Result<(ScheduledTaskConfig, Vec<PathBuf>), (String, Vec<PathBuf>)> {
   #[cfg(test)]
@@ -340,7 +344,7 @@ fn load_file_with_prompts(
   validate_body(name, body, repo, login_hosts).map(|task| (task, prompts.clone())).map_err(|error| (error, prompts))
 }
 
-fn prompt_paths(body: &Value, repo: &Path) -> Vec<PathBuf> {
+fn prompt_paths(body: &Value, repo: &RepoRoot) -> Vec<PathBuf> {
   let entries = std::iter::once(body).chain(body.get("steps").and_then(Value::as_array).into_iter().flatten());
   entries
     .filter_map(|entry| entry.get("prompt_file").and_then(Value::as_str))
@@ -424,7 +428,7 @@ fn prompt_file_read_count(path: &Path) -> usize {
 pub fn validate_body(
   name: &str,
   mut body: Value,
-  repo: &Path,
+  repo: &RepoRoot,
   login_hosts: &[String],
 ) -> Result<ScheduledTaskConfig, String> {
   let object = body.as_object_mut().ok_or_else(|| "cron config must be a mapping".to_string())?;
@@ -461,7 +465,7 @@ pub fn validate_body(
   Ok(task)
 }
 
-fn resolve_pointer(entry: &mut Map<String, Value>, key: &str, repo: &Path, name: &str) -> Result<(), String> {
+fn resolve_pointer(entry: &mut Map<String, Value>, key: &str, repo: &RepoRoot, name: &str) -> Result<(), String> {
   let Some(pointer) = entry.get(key) else { return Ok(()) };
   let Some(pointer) = pointer.as_str() else { return Ok(()) };
   if pointer.is_empty() {
@@ -483,13 +487,14 @@ fn resolve_pointer(entry: &mut Map<String, Value>, key: &str, repo: &Path, name:
   Ok(())
 }
 
-/// The file a `prompt_file` pointer names: `~` expands to the home, and a relative pointer resolves against `repo`.
-pub(crate) fn resolve_path(pointer: &str, repo: &Path) -> Result<PathBuf, String> {
+/// The file a `prompt_file` pointer names: `~` expands to the home, and a relative pointer resolves in the served tree
+/// of `repo` (`RepoRoot::served_path`), so a release that holds its directory serves the file.
+pub(crate) fn resolve_path(pointer: &str, repo: &RepoRoot) -> Result<PathBuf, String> {
   if pointer == "~" || pointer.starts_with("~/") {
     return Ok(PathBuf::from(expand_home(pointer)?));
   }
   let path = PathBuf::from(pointer);
-  if path.is_absolute() { Ok(path) } else { Ok(repo.join(path)) }
+  if path.is_absolute() { Ok(path) } else { Ok(repo.served_path(pointer)) }
 }
 
 fn expand_home(path: &str) -> Result<String, String> {
@@ -530,14 +535,13 @@ fn repo_root(features: &FeatureContext) -> Arc<RepoRoot> {
 /// valid task's step backend must name a backends.options id or a backends.pools id. A distinct-step conflict is
 /// checked when the firing reaches that step, so one task cannot prevent the server from starting.
 pub fn backend_refs_check(_registry: &RuntimeHooks, cfg: &CharlieBotConfig) -> Result<(), String> {
-  let repo = std::env::var_os(charliebot_core::repo_root::REPO_ROOT_ENV)
-    .map(PathBuf::from)
-    .ok_or_else(|| format!("{} is not set", charliebot_core::repo_root::REPO_ROOT_ENV))?;
+  let repo =
+    RepoRoot::new(std::env::var_os(charliebot_core::repo_root::REPO_ROOT_ENV)).map_err(|error| error.to_string())?;
   cron_files_problems(cfg, &repo)
 }
 
 /// The problems of the cron files under `cfg`'s home, read for the repository at `repo`; `Ok` when there are none.
-fn cron_files_problems(cfg: &CharlieBotConfig, repo: &Path) -> Result<(), String> {
+fn cron_files_problems(cfg: &CharlieBotConfig, repo: &RepoRoot) -> Result<(), String> {
   let login_hosts = crate::config::browser_login_hosts(cfg);
   let snapshot = load_snapshot_for_paths(&cron_dir(cfg), repo, &login_hosts).map_err(|error| format!("{error:#}"))?;
   let mut problems: Vec<String> =
@@ -574,7 +578,7 @@ mod tests {
     TaskFileKeyError, TaskFileReadError, TaskFileWriteError, cron_files_problems, load_snapshot, read_task_file,
     validate_body, write_task_file, write_task_key, write_task_key_at,
   };
-  use crate::test_support::{feature_context, feature_context_with_login_hosts};
+  use crate::test_support::{checkout_at, feature_context, feature_context_with_login_hosts};
 
   fn write_task(cfg: &CharlieBotConfig, name: &str, body: &Value) {
     let directory = cfg.config_d_dir().join("cron.d");
@@ -791,7 +795,7 @@ mod tests {
       snapshot.errors.iter().map(|error| error.name.as_str()).collect::<Vec<_>>(),
       ["bad-cron", "bad-zone", "unreachable"]
     );
-    let problems = cron_files_problems(&cfg, home.path()).unwrap_err();
+    let problems = cron_files_problems(&cfg, &checkout_at(home.path())).unwrap_err();
     for name in ["bad-cron", "bad-zone", "unreachable"] {
       assert!(problems.contains(&format!("{name}.yaml")), "{problems}");
     }
@@ -805,7 +809,7 @@ mod tests {
     for key in ["backend", "project"] {
       let mut body = json!({"cron":"0 3 * * *", "prompt_file":prompt});
       body[key] = json!("synthetic");
-      let error = validate_body("keyed", body, home.path(), &[]).unwrap_err();
+      let error = validate_body("keyed", body, &checkout_at(home.path()), &[]).unwrap_err();
       assert!(error.contains(&format!("unknown field `{key}`")), "{error}");
     }
   }
@@ -817,7 +821,7 @@ mod tests {
     let cfg = features.config.get().unwrap();
     let prompt = write_prompt(home.path(), "prompt.md", "Prompt");
     write_task(&cfg, "keyed", &json!({"cron":"0 3 * * *", "prompt_file":prompt, "backend":"synthetic"}));
-    let error = cron_files_problems(&cfg, home.path()).unwrap_err();
+    let error = cron_files_problems(&cfg, &checkout_at(home.path())).unwrap_err();
     assert!(error.contains("keyed.yaml"), "{error}");
     assert!(error.contains("unknown field `backend`"), "{error}");
   }
@@ -845,22 +849,26 @@ mod tests {
 
     let duplicate = task(json!([pointer("selector", &first), pointer("selector", &second)]));
     assert!(
-      validate_body("chained", duplicate, home.path(), &[]).unwrap_err().contains("duplicate step name 'selector'")
+      validate_body("chained", duplicate, &checkout_at(home.path()), &[])
+        .unwrap_err()
+        .contains("duplicate step name 'selector'")
     );
     let empty = task(json!([]));
-    assert!(validate_body("chained", empty, home.path(), &[]).unwrap_err().contains("exactly one of"));
+    assert!(validate_body("chained", empty, &checkout_at(home.path()), &[]).unwrap_err().contains("exactly one of"));
     let inline = task(json!([{"name":"selector","prompt":"inline"}]));
-    assert!(validate_body("chained", inline, home.path(), &[]).unwrap_err().contains("inline 'prompt'"));
+    assert!(validate_body("chained", inline, &checkout_at(home.path()), &[]).unwrap_err().contains("inline 'prompt'"));
     let missing = task(json!([{"name":"selector"}]));
     assert!(
-      validate_body("chained", missing, home.path(), &[]).unwrap_err().contains("step 'selector' has no prompt body")
+      validate_body("chained", missing, &checkout_at(home.path()), &[])
+        .unwrap_err()
+        .contains("step 'selector' has no prompt body")
     );
 
     let distinct = task(json!([
       {"name":"selector","prompt_file":first,"backend":"synthetic-a"},
       {"name":"reviewer","prompt_file":second,"backend":"synthetic-b","distinct_backend_from":"selector"}
     ]));
-    let loaded = validate_body("chained", distinct, home.path(), &[]).unwrap();
+    let loaded = validate_body("chained", distinct, &checkout_at(home.path()), &[]).unwrap();
     assert_eq!(loaded.steps.as_ref().unwrap()[1].distinct_backend_from.as_deref(), Some("selector"));
     // Both steps of a pair name their own backend: a file that leaves either out fails to load.
     let source_unset = task(json!([
@@ -868,14 +876,18 @@ mod tests {
       {"name":"reviewer","prompt_file":second,"backend":"synthetic-b","distinct_backend_from":"selector"}
     ]));
     assert!(
-      validate_body("chained", source_unset, home.path(), &[]).unwrap_err().contains("must name its own backend")
+      validate_body("chained", source_unset, &checkout_at(home.path()), &[])
+        .unwrap_err()
+        .contains("must name its own backend")
     );
     let reviewer_unset = task(json!([
       {"name":"selector","prompt_file":first,"backend":"synthetic-a"},
       {"name":"reviewer","prompt_file":second,"distinct_backend_from":"selector"}
     ]));
     assert!(
-      validate_body("chained", reviewer_unset, home.path(), &[]).unwrap_err().contains("must name its own backend")
+      validate_body("chained", reviewer_unset, &checkout_at(home.path()), &[])
+        .unwrap_err()
+        .contains("must name its own backend")
     );
 
     // Identical backend ids load here: whether they conflict depends on the config, which backend_refs_check reads.
@@ -893,7 +905,7 @@ mod tests {
         {"name":"reviewer","prompt_file":second}
       ])),
     ] {
-      assert!(validate_body("chained", invalid, home.path(), &[]).is_err());
+      assert!(validate_body("chained", invalid, &checkout_at(home.path()), &[]).is_err());
     }
   }
 

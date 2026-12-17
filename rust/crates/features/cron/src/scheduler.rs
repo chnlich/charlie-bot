@@ -226,7 +226,7 @@ impl CronScheduler {
       .filter(|pointer| !pointer.is_empty());
     let mut prompts = Vec::new();
     for pointer in prompt_pointers {
-      prompts.push(loader::resolve_path(pointer, repo.path()).map_err(anyhow::Error::msg)?);
+      prompts.push(loader::resolve_path(pointer, &repo).map_err(anyhow::Error::msg)?);
     }
     let (hits, roots) = self.literal_sites(cfg, &prompts)?;
     Ok((!hits.is_empty()).then(|| {

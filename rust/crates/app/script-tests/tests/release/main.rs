@@ -8,6 +8,7 @@
 mod release_lock;
 #[path = "../common/world.rs"]
 mod shared_world;
+mod shipped_prompts;
 mod world;
 
 use std::collections::HashSet;
@@ -649,6 +650,7 @@ fn test_a_passing_run_installs_both_binaries_and_leaves_current() {
     [
       "charliebot",
       "charliebot-server",
+      "dev",
       "prompts",
       "release.log",
       "sha256sums.txt",
@@ -656,6 +658,12 @@ fn test_a_passing_run_installs_both_binaries_and_leaves_current() {
       "web"
     ]
   );
+  assert_eq!(
+    fs::read_to_string(release.join("dev/improve/direction.md")).expect("the installed direction"),
+    "release direction\n",
+    "the dev/improve markdown is the commit's"
+  );
+  assert!(!release.join("dev/improve/run-program.sh").exists(), "a program stays in the checkout");
   let cli_mode =
     fs::metadata(release.join("charliebot")).expect("the installed CLI").permissions().mode()
       & 0o777;
@@ -673,6 +681,8 @@ fn test_a_passing_run_installs_both_binaries_and_leaves_current() {
   assert!(checksums.contains("  web/static/app.js\n"), "{checksums}");
   assert!(checksums.contains("  prompts/task_base.md\n"), "{checksums}");
   assert!(checksums.contains("  skills/plan-approval/SKILL.md\n"), "{checksums}");
+  assert!(checksums.contains("  dev/improve/direction.md\n"), "{checksums}");
+  assert!(!checksums.contains("run-program.sh"), "{checksums}");
   let mut command = harness::command("sha256sum", &world.env);
   command.arg("-c").arg("sha256sums.txt").current_dir(&release);
   let check = harness::run(&mut command);

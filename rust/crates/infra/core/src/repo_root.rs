@@ -20,9 +20,10 @@ pub const CONFIG_EXAMPLE_FILE_NAME: &str = "config.example.yaml";
 /// new profile home.
 pub const CREDENTIALS_EXAMPLE_FILE_NAME: &str = "credentials.example.yaml";
 
-/// The charlie-bot checkout whose `configs/` the server serves, and whose `web/`, `prompts/` and `skills/` it reads
-/// unless the release directory of the running executable holds the top-level directory (`served_path`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The charlie-bot checkout whose `configs/` the server serves, and whose served directories
+/// (`served_tree::SERVED_DIRS`) it reads unless the release directory of the running executable holds the directory
+/// (`served_path`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct RepoRoot {
   path: PathBuf,
   release_dir: PathBuf,
@@ -90,18 +91,21 @@ impl RepoRoot {
     &self.path
   }
 
-  /// The root that holds the top-level directory `top` (`web`, `prompts` or `skills`) as the server reads it: the
-  /// release directory when it holds `top`, and the checkout otherwise (`served_tree::served_root`). The directory
-  /// itself is `root.join(top)`.
-  pub fn served_root(&self, top: &str) -> PathBuf {
-    served_tree::served_root(&self.release_dir, &self.path, top)
+  /// The root that holds the served directory `dir` (`web`, `prompts`, `skills` or `dev/improve`) as the server reads
+  /// it: the release directory when it holds `dir`, and the checkout otherwise (`served_tree::served_root`). The
+  /// directory itself is `root.join(dir)`.
+  pub fn served_root(&self, dir: &str) -> PathBuf {
+    served_tree::served_root(&self.release_dir, &self.path, dir)
   }
 
-  /// The file of a repository path (such as `prompts/master.md`) in the served tree, under the root of its top-level
-  /// directory. The file is not read here: a caller reads it, and reports the error with its own context.
+  /// The file of a repository path (such as `prompts/master.md`) in the served tree: under the root of the served
+  /// directory that holds it, and under the checkout when no served directory does. The file is not read here: a
+  /// caller reads it, and reports the error with its own context.
   pub fn served_path(&self, repo_path: &str) -> PathBuf {
-    let top = repo_path.split_once('/').map_or(repo_path, |(top, _)| top);
-    self.served_root(top).join(repo_path)
+    match served_tree::served_dir_of(repo_path) {
+      Some(dir) => self.served_root(dir).join(repo_path),
+      None => self.path.join(repo_path),
+    }
   }
 }
 
@@ -120,9 +124,10 @@ mod tests {
   }
 
   #[test]
-  fn a_repository_path_resolves_under_the_root_of_its_top_level_directory() {
+  fn a_repository_path_resolves_under_the_root_of_the_served_directory_that_holds_it() {
     let release = tempfile::tempdir().unwrap();
-    std::fs::create_dir(release.path().join("prompts")).unwrap();
+    std::fs::create_dir_all(release.path().join("prompts")).unwrap();
+    std::fs::create_dir_all(release.path().join("dev/improve")).unwrap();
     let checkout = tempfile::tempdir().unwrap();
     let repo = RepoRoot::new(Some(checkout.path().as_os_str().to_owned()))
       .unwrap()
@@ -132,7 +137,19 @@ mod tests {
       repo.served_path("prompts/task_base.md"),
       release.path().join("prompts/task_base.md")
     );
+    assert_eq!(
+      repo.served_path("./prompts/task_base.md"),
+      release.path().join("prompts/task_base.md")
+    );
+    assert_eq!(
+      repo.served_path("dev/improve/rewrite-scan-perf.md"),
+      release.path().join("dev/improve/rewrite-scan-perf.md")
+    );
     assert_eq!(repo.served_path("web/index.html"), checkout.path().join("web/index.html"));
+    assert_eq!(
+      repo.served_path("dev/check-key-file-growth.sh"),
+      checkout.path().join("dev/check-key-file-growth.sh")
+    );
     assert_eq!(repo.served_path("README.md"), checkout.path().join("README.md"));
   }
 

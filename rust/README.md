@@ -43,10 +43,10 @@ The command prints `config ok` and exits 0 when the configuration passes. It exi
 failure. Any other argument prints the usage line and exits 2.
 
 - `CHARLIEBOT_REPO_ROOT` (required) names the charlie-bot checkout whose `configs/` the server serves. The server reads
-  its `web/` tree (page templates, page packages `web/<kind>/<name>/static` and `templates`, and static assets) from
-  the directory of the running binary when that directory holds a `web/` tree, as a release directory does, and from
-  the checkout otherwise. The binary exits 1 when the variable is unset or the `web/` tree it reads holds no
-  `web/templates`.
+  its served directories, `web/` (page templates, page packages `web/<kind>/<name>/static` and `templates`, and static
+  assets), `prompts/`, `skills/` and the markdown of `dev/improve/` (the cron prompt files), from the directory of the
+  running binary when that directory holds the directory, as a release directory does, and from the checkout otherwise.
+  The binary exits 1 when the variable is unset or the `web/` tree it reads holds no `web/templates`.
 - `CHARLIEBOT_HOME` selects the profile home: unset or blank is `~/.charliebot`, otherwise an absolute or `~` path.
 - `config.yaml` in the home sets `server.host` and `server.port`. `credentials.yaml` sets
   `charliebot.access_key`; an empty or absent key turns access-key auth off.

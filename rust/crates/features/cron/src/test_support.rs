@@ -8,6 +8,7 @@ use charliebot_core::config::{
 };
 use charliebot_core::credentials::load_credentials;
 use charliebot_core::hot_reload::HotReload;
+use charliebot_core::repo_root::RepoRoot;
 use charliebot_services::Late;
 use charliebot_services::backend::{
   AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, Env, LaunchArgs, ResumeStyle, Translate,
@@ -295,6 +296,12 @@ fn feature_context_at(
 
 pub fn repo_root() -> PathBuf {
   Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("crate is nested under rust/crates").to_path_buf()
+}
+
+/// The checkout at `path` as the server's repo root. The test binary's directory holds no served directory, so the
+/// checkout serves every path it names.
+pub fn checkout_at(path: &Path) -> RepoRoot {
+  RepoRoot::new(Some(path.as_os_str().to_owned())).expect("a test checkout is a valid repo root")
 }
 
 fn register_test_handler(registry: &mut RuntimeHooks) -> Result<(), HookError> {

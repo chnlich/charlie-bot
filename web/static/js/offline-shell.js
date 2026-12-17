@@ -185,7 +185,9 @@ function whenUpdateTakesOver(registration) {
 // store when its page closes (the chat page inlines that store, so a stored page carries it). worker-summary.js paints
 // the For-you row's summary from the stored bootstrap; file-links.js marks file links in stored messages, and a failed
 // probe is not a missing file; draft-cards.js paints the stored draft rows; artifact-cards.js renders artifact-page
-// links in stored messages as cards. Each stylesheet follows its script.
+// links in stored messages as cards. The highlight library colours the code blocks of stored messages:
+// highlight-lazy.js requests it when a render first highlights code, so the worker stores it too. Each stylesheet
+// follows its script.
 const ON_DEMAND_FILES = Object.freeze([
   '/static/js/chat/status-panel.js',
   '/static/js/comment_post.js',
@@ -195,6 +197,7 @@ const ON_DEMAND_FILES = Object.freeze([
   '/static/features/drafts/draft-cards.js',
   '/static/features/artifacts/artifact-cards.js',
   '/static/features/artifacts/artifacts.css',
+  '/static/vendor/highlight-11.9.0.min.js',
 ]);
 
 // Excluded: each same-origin file the loaders name that the worker does not store, with the reason.

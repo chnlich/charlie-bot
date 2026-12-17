@@ -223,7 +223,8 @@ pub enum ScheduledRoundStart {
 
 /// The runner of one page's fork assertions, each failure as `(assertion name, detail)`. `None` means the page's file
 /// name carries no genre prefix, so no assertion set applies to it.
-pub type ForkAssertionsFn = fn(page: &Path, home: &Path) -> anyhow::Result<Option<Vec<(String, String)>>>;
+pub type ForkAssertionsFn =
+  fn(page: &Path, home: &Path) -> anyhow::Result<Option<Vec<(String, String)>>>;
 
 /// The removal of one finished run's worktree, which `runtime.tasks` registers.
 pub type WorktreeRemovalFn = crate::worktree_removal::WorktreeRemovalFn;
@@ -267,7 +268,8 @@ pub struct UsageResolverHost {
 }
 
 /// Constructs a backend type's usage resolver for one usage owner.
-pub type UsageResolverConstructor = Arc<dyn Fn(&UsageResolverHost) -> Arc<dyn UsageResolver> + Send + Sync>;
+pub type UsageResolverConstructor =
+  Arc<dyn Fn(&UsageResolverHost) -> Arc<dyn UsageResolver> + Send + Sync>;
 
 /// Where a round's agent process starts: the improve launcher of the served checkout, which carries the process to
 /// `host` and runs it there.
@@ -410,7 +412,12 @@ pub trait AgentBackend: Send {
   }
   /// The reader of the output of a `FinalStdout` process once it has exited. Only a backend whose transport is
   /// `FinalStdout` implements it; the runner calls it for no other.
-  fn finish_final_stdout(&mut self, _stdout: &str, _stderr: &str, _exit_code: i32) -> FinalStdoutOutcome {
+  fn finish_final_stdout(
+    &mut self,
+    _stdout: &str,
+    _stderr: &str,
+    _exit_code: i32,
+  ) -> FinalStdoutOutcome {
     panic!("finish_final_stdout is called only for a FinalStdout transport")
   }
   /// The CLI-native one-shot, or `None` when the backend has none. The dispatcher
@@ -447,14 +454,16 @@ pub enum LaunchKind {
 pub type EmitFn = Arc<dyn Fn(Value) -> BoxFuture<'static, anyhow::Result<()>> + Send + Sync>;
 
 /// Persists the account label on the session.
-pub type RecordAccountFn = Arc<dyn Fn(String) -> BoxFuture<'static, anyhow::Result<()>> + Send + Sync>;
+pub type RecordAccountFn =
+  Arc<dyn Fn(String) -> BoxFuture<'static, anyhow::Result<()>> + Send + Sync>;
 
 /// The reader of the metadata of every other session with a running manager turn.
 pub type RunningTurnsFn = Arc<dyn Fn() -> Vec<SessionMetadata> + Send + Sync>;
 
 /// The session's context tokens and the time of its last request.
-pub type ContextStateFn =
-  Arc<dyn Fn() -> BoxFuture<'static, anyhow::Result<(Option<i64>, Option<UtcDateTime>)>> + Send + Sync>;
+pub type ContextStateFn = Arc<
+  dyn Fn() -> BoxFuture<'static, anyhow::Result<(Option<i64>, Option<UtcDateTime>)>> + Send + Sync,
+>;
 
 /// One compaction process a backend runs (`claude_compaction.CompactionRun`): its command line, the account
 /// directory it reads and the chat event triggers of its outcome.
@@ -489,8 +498,11 @@ pub struct CompactionOutcome {
 }
 
 /// The run of one compaction process (`claude_compaction.run_compaction` in the Claude Code backend).
-pub type CompactionRunFn =
-  Arc<dyn for<'a> Fn(CompactionRun<'a>) -> BoxFuture<'a, anyhow::Result<CompactionOutcome>> + Send + Sync>;
+pub type CompactionRunFn = Arc<
+  dyn for<'a> Fn(CompactionRun<'a>) -> BoxFuture<'a, anyhow::Result<CompactionOutcome>>
+    + Send
+    + Sync,
+>;
 
 /// A session's context tokens and the time of its last request, as the usage owner reads them.
 pub type SessionContextStateFn =
@@ -588,12 +600,19 @@ pub trait ServeTransport: Send + Sync {
 /// One turn of a serve transport, run in the process that the runner spawned for it.
 pub trait ServeTurn: Send {
   /// The detached identity process that owns this turn. `None` uses the backend command as the identity process.
-  fn identity_process(&self, _command: &[String], _run_directory: &Path) -> anyhow::Result<Option<ServeProcessSpec>> {
+  fn identity_process(
+    &self,
+    _command: &[String],
+    _run_directory: &Path,
+  ) -> anyhow::Result<Option<ServeProcessSpec>> {
     Ok(None)
   }
 
   /// The turn run to its end in the process that `args` describes.
-  fn run(self: Box<Self>, args: ServeTurnArgs) -> BoxFuture<'static, anyhow::Result<ServeTurnResult>>;
+  fn run(
+    self: Box<Self>,
+    args: ServeTurnArgs,
+  ) -> BoxFuture<'static, anyhow::Result<ServeTurnResult>>;
 }
 
 /// A process command chosen by a serve backend to carry one run's identity.
@@ -741,7 +760,10 @@ pub trait ListenerPlatform: Send + Sync {
 
   /// Resolve a link into the place it names and read that place from the platform. None when the link is not one of
   /// this platform's; `Some(Err)` when the platform cannot read the place it names.
-  fn resolve_link<'a>(&'a self, link: &'a str) -> BoxFuture<'a, Option<anyhow::Result<ResolvedPlace>>>;
+  fn resolve_link<'a>(
+    &'a self,
+    link: &'a str,
+  ) -> BoxFuture<'a, Option<anyhow::Result<ResolvedPlace>>>;
 
   /// The label prefix of this platform's thread wake records.
   fn wake_prefix(&self) -> &'static str;

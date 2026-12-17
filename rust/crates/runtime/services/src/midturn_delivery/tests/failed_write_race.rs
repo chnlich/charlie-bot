@@ -17,7 +17,11 @@ struct FailAfterRelease {
 }
 
 impl AsyncWrite for FailAfterRelease {
-  fn poll_write(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+  fn poll_write(
+    self: Pin<&mut Self>,
+    cx: &mut std::task::Context<'_>,
+    buf: &[u8],
+  ) -> Poll<io::Result<usize>> {
     let this = self.get_mut();
     if this.writes == 0 {
       this.writes += 1;
@@ -58,7 +62,8 @@ async fn an_earlier_response_cannot_ack_a_write_until_its_stdin_result_is_known(
     .unwrap();
 
   let write_state = Arc::clone(&state);
-  let write = tokio::spawn(async move { write_state.offer(vec![("m1".into(), "message".into())]).await });
+  let write =
+    tokio::spawn(async move { write_state.offer(vec![("m1".into(), "message".into())]).await });
   started_rx.await.unwrap();
 
   let event = state
@@ -68,7 +73,8 @@ async fn an_earlier_response_cannot_ack_a_write_until_its_stdin_result_is_known(
     .find(|event| event["type"] == event_types::INPUT_DELIVERED)
     .unwrap();
   let check_state = Arc::clone(&state);
-  let check = tokio::spawn(async move { check_state.delivery_event_is_committed(&event).await.unwrap() });
+  let check =
+    tokio::spawn(async move { check_state.delivery_event_is_committed(&event).await.unwrap() });
   tokio::task::yield_now().await;
   assert!(!check.is_finished(), "the receipt waits for the in-flight write result");
 

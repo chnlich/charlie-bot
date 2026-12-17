@@ -2,16 +2,16 @@
 //! registration methods that the wiring calls.
 
 use super::contracts::{
-  AgentBackend, BackendReadingLimitsFn, BackendReadingLimitsRegistration, CheckFn, ChildEnvFn, ContextLimits,
-  DiffRootFn, ForkAssertionsFn, HomeCard, HookError, LaunchArgs, PathClaim, PathMatch, Phase, PlanAnswer,
-  PlanRegistryFn, ReadingLimitsFn, ResumeStyle, RuleSegment, ServeTransport, TemplateGlobalScope,
-  UsageResolverConstructor, WorktreeRemovalFn,
+  AgentBackend, BackendReadingLimitsFn, BackendReadingLimitsRegistration, CheckFn, ChildEnvFn,
+  ContextLimits, DiffRootFn, ForkAssertionsFn, HomeCard, HookError, LaunchArgs, PathClaim,
+  PathMatch, Phase, PlanAnswer, PlanRegistryFn, ReadingLimitsFn, ResumeStyle, RuleSegment,
+  ServeTransport, TemplateGlobalScope, UsageResolverConstructor, WorktreeRemovalFn,
 };
 use super::runtime_hooks::{
-  BackendLifecycle, BackendTypeRegistration, BoundNextFireFn, BoundRoundReaders, FeatureContext, FileView,
-  HostLoginsFn, HostProbeFn, LostTriggerFn, OpenWaitingItemsFn, OwnerDmFn, RouterRegistration, RuntimeHooks,
-  ScheduledHandlerFn, Service, StartupCheckFn, StepFn, TemplateGlobalFn, TemplateGlobalRegistration, TurnContribution,
-  UserDmFn, WebSocketHandler,
+  BackendLifecycle, BackendTypeRegistration, BoundNextFireFn, BoundRoundReaders, FeatureContext,
+  FileView, HostLoginsFn, HostProbeFn, LostTriggerFn, OpenWaitingItemsFn, OwnerDmFn,
+  RouterRegistration, RuntimeHooks, ScheduledHandlerFn, Service, StartupCheckFn, StepFn,
+  TemplateGlobalFn, TemplateGlobalRegistration, TurnContribution, UserDmFn, WebSocketHandler,
 };
 use crate::child_env::Env;
 use crate::draft::DraftPlatformFactory;
@@ -38,7 +38,11 @@ impl RuntimeHooks {
   }
 
   /// The registration of the context limits of a reading kind (`register_reading_limits`).
-  pub fn reading_limits(&mut self, kind: &'static str, limits: ReadingLimitsFn) -> Result<(), HookError> {
+  pub fn reading_limits(
+    &mut self,
+    kind: &'static str,
+    limits: ReadingLimitsFn,
+  ) -> Result<(), HookError> {
     self.reading_limits.insert(kind, limits)
   }
 
@@ -49,15 +53,19 @@ impl RuntimeHooks {
     kind: &'static str,
     limits: BackendReadingLimitsFn,
   ) -> Result<(), HookError> {
-    if let Some(existing) = self
-      .backend_reading_limits
-      .iter()
-      .find(|registration| registration.backend_type == backend_type && registration.reading_kind == kind)
-    {
+    if let Some(existing) = self.backend_reading_limits.iter().find(|registration| {
+      registration.backend_type == backend_type && registration.reading_kind == kind
+    }) {
       let _ = existing;
-      return Err(HookError(format!("backend reading limits for ({backend_type:?}, {kind:?}) are already registered")));
+      return Err(HookError(format!(
+        "backend reading limits for ({backend_type:?}, {kind:?}) are already registered"
+      )));
     }
-    self.backend_reading_limits.push(BackendReadingLimitsRegistration { backend_type, reading_kind: kind, limits });
+    self.backend_reading_limits.push(BackendReadingLimitsRegistration {
+      backend_type,
+      reading_kind: kind,
+      limits,
+    });
     Ok(())
   }
 
@@ -78,7 +86,11 @@ impl RuntimeHooks {
   /// The launch parts that resuming `session_id` takes on `backend_type`: the flags that go before the launch's own
   /// flags, and the native id the launch carries. A type whose style has no resume path, or an unregistered type,
   /// fails and names the type.
-  pub fn resume_parts(&self, backend_type: &str, session_id: &str) -> anyhow::Result<(Vec<String>, Option<String>)> {
+  pub fn resume_parts(
+    &self,
+    backend_type: &str,
+    session_id: &str,
+  ) -> anyhow::Result<(Vec<String>, Option<String>)> {
     let Some(registration) = self.backend_types.get(backend_type) else {
       bail!("Unknown backend type: {backend_type}");
     };
@@ -86,20 +98,27 @@ impl RuntimeHooks {
       ResumeStyle::CliFlag => Ok((vec!["--resume".to_string(), session_id.to_string()], None)),
       ResumeStyle::NativeId => Ok((Vec::new(), Some(session_id.to_string()))),
       ResumeStyle::Unsupported => {
-        bail!("backend type {backend_type} has no resume path, so it cannot continue session {session_id}")
+        bail!(
+          "backend type {backend_type} has no resume path, so it cannot continue session {session_id}"
+        )
       }
     }
   }
 
   /// True when a registered backend type has a native one-shot that runs without tools.
   pub fn backend_type_has_tool_less_one_shot(&self, backend_type: &str) -> bool {
-    self.backend_types.get(backend_type).is_some_and(|registration| registration.factory.one_shot_is_tool_less())
+    self
+      .backend_types
+      .get(backend_type)
+      .is_some_and(|registration| registration.factory.one_shot_is_tool_less())
   }
 
   /// The lifecycle of `backend_type`: its registered lifecycle, or the default one. An unregistered type fails.
   pub fn lifecycle_for(&self, backend_type: &str) -> anyhow::Result<Arc<dyn BackendLifecycle>> {
     match self.backend_types.get(backend_type) {
-      Some(registration) => Ok(registration.lifecycle.clone().unwrap_or_else(|| Arc::clone(&self.default_lifecycle))),
+      Some(registration) => {
+        Ok(registration.lifecycle.clone().unwrap_or_else(|| Arc::clone(&self.default_lifecycle)))
+      }
       None => bail!("Unknown backend type: {backend_type}"),
     }
   }
@@ -200,7 +219,9 @@ impl RuntimeHooks {
     self
       .backend_reading_limits
       .iter()
-      .find(|registration| registration.backend_type == option.backend_type && registration.reading_kind == kind)
+      .find(|registration| {
+        registration.backend_type == option.backend_type && registration.reading_kind == kind
+      })
       .map(|registration| (registration.limits)(option, run_kind))
   }
 
@@ -235,7 +256,9 @@ impl RuntimeHooks {
     build: impl Fn(&Arc<FeatureContext>) -> Router + Send + Sync + 'static,
     matches: PathMatch,
   ) -> Result<(), HookError> {
-    self.routers.push(RouterRegistration { build: Arc::new(build), claim: PathClaim::Predicate(matches) });
+    self
+      .routers
+      .push(RouterRegistration { build: Arc::new(build), claim: PathClaim::Predicate(matches) });
     Ok(())
   }
 
@@ -247,12 +270,18 @@ impl RuntimeHooks {
     patterns: &[&str],
   ) -> Result<(), HookError> {
     let claims = RouteClaims::new(patterns).map_err(|error| HookError(error.to_string()))?;
-    self.routers.push(RouterRegistration { build: Arc::new(build), claim: PathClaim::Patterns(claims) });
+    self
+      .routers
+      .push(RouterRegistration { build: Arc::new(build), claim: PathClaim::Patterns(claims) });
     Ok(())
   }
 
   /// The registration of an authenticated WebSocket route. Each `*` matches one non-empty path segment.
-  pub fn websocket(&mut self, pattern: &'static str, handler: WebSocketHandler) -> Result<(), HookError> {
+  pub fn websocket(
+    &mut self,
+    pattern: &'static str,
+    handler: WebSocketHandler,
+  ) -> Result<(), HookError> {
     self.websocket_routes.insert(pattern, handler)
   }
 
@@ -318,13 +347,19 @@ impl RuntimeHooks {
 
   /// The registration of one reader of the derived Waiting on you items under `key`. `web_reply` lists the rows of
   /// every reader beside the stored items, joined in registration order.
-  pub fn derived_waiting_items(&mut self, key: &'static str, read: OpenWaitingItemsFn) -> Result<(), HookError> {
+  pub fn derived_waiting_items(
+    &mut self,
+    key: &'static str,
+    read: OpenWaitingItemsFn,
+  ) -> Result<(), HookError> {
     self.derived_waiting_items.insert(key, read)
   }
 
   /// The registered derived Waiting on you readers with their keys, in registration order. A server with none fails
   /// rather than hiding the host waits.
-  pub fn derived_waiting_items_readers(&self) -> anyhow::Result<Vec<(&'static str, OpenWaitingItemsFn)>> {
+  pub fn derived_waiting_items_readers(
+    &self,
+  ) -> anyhow::Result<Vec<(&'static str, OpenWaitingItemsFn)>> {
     let readers: Vec<(&'static str, OpenWaitingItemsFn)> =
       self.derived_waiting_items.pairs().map(|(key, read)| (key, *read)).collect();
     if readers.is_empty() {
@@ -465,12 +500,20 @@ impl RuntimeHooks {
   }
 
   /// The registration of a file view (`wiring.register_file_view`).
-  pub fn file_view(&mut self, name: &'static str, view: Arc<dyn FileView>) -> Result<(), HookError> {
+  pub fn file_view(
+    &mut self,
+    name: &'static str,
+    view: Arc<dyn FileView>,
+  ) -> Result<(), HookError> {
     self.file_views.insert(name, view)
   }
 
   /// The registration of a startup check (`wiring.register_startup_check`).
-  pub fn startup_check(&mut self, name: &'static str, check: StartupCheckFn) -> Result<(), HookError> {
+  pub fn startup_check(
+    &mut self,
+    name: &'static str,
+    check: StartupCheckFn,
+  ) -> Result<(), HookError> {
     self.startup_checks.insert(name, check)
   }
 
@@ -485,7 +528,11 @@ impl RuntimeHooks {
   }
 
   /// The registration of a scheduled handler under its task name (`scheduled_handlers.register_handler`).
-  pub fn scheduled_handler(&mut self, name: &'static str, handler: ScheduledHandlerFn) -> Result<(), HookError> {
+  pub fn scheduled_handler(
+    &mut self,
+    name: &'static str,
+    handler: ScheduledHandlerFn,
+  ) -> Result<(), HookError> {
     self.scheduled_handlers.insert(name, handler)
   }
 
@@ -524,13 +571,21 @@ impl RuntimeHooks {
   /// The registration of a template global whose value depends only on the config and the credentials
   /// (`page_render.register_template_global` with `stable=True`). The engine evaluates it at the next render and
   /// reuses that value until either file moves.
-  pub fn template_global_stable(&mut self, name: &'static str, global: TemplateGlobalFn) -> Result<(), HookError> {
+  pub fn template_global_stable(
+    &mut self,
+    name: &'static str,
+    global: TemplateGlobalFn,
+  ) -> Result<(), HookError> {
     self.register_global(name, global, TemplateGlobalScope::Stable)
   }
 
   /// The registration of a template global (`page_render.register_template_global`). The engine evaluates it at
   /// every render, so its value may follow any live state the feature context reaches.
-  pub fn template_global(&mut self, name: &'static str, global: TemplateGlobalFn) -> Result<(), HookError> {
+  pub fn template_global(
+    &mut self,
+    name: &'static str,
+    global: TemplateGlobalFn,
+  ) -> Result<(), HookError> {
     self.register_global(name, global, TemplateGlobalScope::Live)
   }
 
@@ -555,7 +610,9 @@ impl RuntimeHooks {
   }
 
   /// The template globals with their names, in registration order.
-  pub fn template_globals(&self) -> impl Iterator<Item = (&'static str, TemplateGlobalRegistration)> + '_ {
+  pub fn template_globals(
+    &self,
+  ) -> impl Iterator<Item = (&'static str, TemplateGlobalRegistration)> + '_ {
     self.template_globals.pairs().map(|(name, global)| (name, *global))
   }
 
@@ -607,7 +664,10 @@ impl RuntimeHooks {
 
   /// Whether some registered contribution answers the turn-end check `name`.
   pub fn answers_turn_end_check(&self, name: &str) -> bool {
-    self.turn_contributions.values().any(|contribution| contribution.turn_end_check_names().contains(&name))
+    self
+      .turn_contributions
+      .values()
+      .any(|contribution| contribution.turn_end_check_names().contains(&name))
   }
 
   /// The registration of a turn contribution. A chat renderer type that an
@@ -624,7 +684,9 @@ impl RuntimeHooks {
       .collect();
     for (event_type, _) in contribution.event_renderers() {
       if rendered.contains(&event_type) {
-        return Err(HookError(format!("event type {event_type:?} is rendered by more than one turn contribution")));
+        return Err(HookError(format!(
+          "event type {event_type:?} is rendered by more than one turn contribution"
+        )));
       }
       rendered.push(event_type);
     }
@@ -659,11 +721,20 @@ impl RuntimeHooks {
 
   /// The writer's opener of an agent message input, or `None` when no contribution names one. Two contributions that
   /// name the writer of one input fail the call.
-  pub fn agent_message_source(&self, meta: &SessionMetadata, input_event: &Value) -> anyhow::Result<Option<String>> {
-    let mut sources =
-      self.turn_contributions.values().filter_map(|contribution| contribution.agent_message_source(meta, input_event));
+  pub fn agent_message_source(
+    &self,
+    meta: &SessionMetadata,
+    input_event: &Value,
+  ) -> anyhow::Result<Option<String>> {
+    let mut sources = self
+      .turn_contributions
+      .values()
+      .filter_map(|contribution| contribution.agent_message_source(meta, input_event));
     let source = sources.next();
-    anyhow::ensure!(sources.next().is_none(), "two turn contributions name the writer of one agent message");
+    anyhow::ensure!(
+      sources.next().is_none(),
+      "two turn contributions name the writer of one agent message"
+    );
     Ok(source)
   }
 
@@ -684,7 +755,11 @@ impl RuntimeHooks {
   }
 
   /// The run of every contribution's `seed_session_goal` in registration order.
-  pub async fn seed_session_goal(&self, meta: &SessionMetadata, features: &Arc<FeatureContext>) -> anyhow::Result<()> {
+  pub async fn seed_session_goal(
+    &self,
+    meta: &SessionMetadata,
+    features: &Arc<FeatureContext>,
+  ) -> anyhow::Result<()> {
     for contribution in self.turn_contributions.values() {
       contribution.seed_session_goal(meta, features).await?;
     }
@@ -727,7 +802,11 @@ impl RuntimeHooks {
   }
 
   /// The registration of one platform's draft support. A repeated platform name fails.
-  pub fn draft_platform(&mut self, name: &'static str, factory: DraftPlatformFactory) -> Result<(), HookError> {
+  pub fn draft_platform(
+    &mut self,
+    name: &'static str,
+    factory: DraftPlatformFactory,
+  ) -> Result<(), HookError> {
     self.draft_platforms.insert(name, factory)
   }
 
@@ -765,7 +844,8 @@ impl RuntimeHooks {
     let mut ids = session_ids.to_vec();
     ids.sort();
     ids.dedup();
-    let mut fields: HashMap<String, Map<String, Value>> = ids.iter().map(|id| (id.clone(), Map::new())).collect();
+    let mut fields: HashMap<String, Map<String, Value>> =
+      ids.iter().map(|id| (id.clone(), Map::new())).collect();
     for controller in self.sequence_controllers() {
       for (session_id, controller_fields) in controller.listing_fields(&ids, now) {
         fields.entry(session_id).or_default().extend(controller_fields);
@@ -797,7 +877,9 @@ impl RuntimeHooks {
   /// earlier source holds, fails.
   pub fn usage_source(&mut self, source: UsageSource) -> Result<(), HookError> {
     for prefix in source.id_prefixes {
-      if let Some(owner) = self.usage_sources.values().find(|known| known.id_prefixes.contains(prefix)) {
+      if let Some(owner) =
+        self.usage_sources.values().find(|known| known.id_prefixes.contains(prefix))
+      {
         return Err(HookError(format!(
           "usage source {:?}: id prefix {prefix:?} already belongs to {:?}",
           source.name, owner.name
@@ -809,7 +891,11 @@ impl RuntimeHooks {
 
   /// Attribute the usage of backends of `backend_type` to the source named `source`
   /// (`usage_source_registration.attribute_backend_type`). The source may register after the attribution.
-  pub fn attribute_backend_type(&mut self, backend_type: &'static str, source: &'static str) -> Result<(), HookError> {
+  pub fn attribute_backend_type(
+    &mut self,
+    backend_type: &'static str,
+    source: &'static str,
+  ) -> Result<(), HookError> {
     self.usage_attributions.insert(backend_type, source)
   }
 
@@ -826,14 +912,19 @@ impl RuntimeHooks {
     };
     match self.usage_sources.get(name) {
       Some(source) => Ok(Some(source)),
-      None => bail!("backend type {backend_type:?} is attributed to usage source {name:?}, which is not registered"),
+      None => bail!(
+        "backend type {backend_type:?} is attributed to usage source {name:?}, which is not registered"
+      ),
     }
   }
 
   /// The quota accounts of every source that declares `quota_accounts` and that a configured backend option draws on,
   /// in source registration order. Every option counts, hidden or not, since a hidden option still runs through its
   /// pool. The first source error stops the call.
-  pub fn quota_accounts(&self, cfg: &CharlieBotConfig) -> anyhow::Result<Vec<Arc<dyn QuotaAccount>>> {
+  pub fn quota_accounts(
+    &self,
+    cfg: &CharlieBotConfig,
+  ) -> anyhow::Result<Vec<Arc<dyn QuotaAccount>>> {
     let mut drawn = BTreeSet::new();
     for option in &cfg.backends.options {
       if let Some(source) = self.usage_source_for(&option.backend_type)? {

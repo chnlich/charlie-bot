@@ -56,7 +56,10 @@ fn quota_accounts_returns_the_first_source_error() {
   let first_calls = Arc::new(AtomicUsize::new(0));
   let second_calls = Arc::new(AtomicUsize::new(0));
   let mut registry = RuntimeHooks::new();
-  registry.usage_sources.insert("first", source("first", Some("first source failed"), first_calls.clone())).unwrap();
+  registry
+    .usage_sources
+    .insert("first", source("first", Some("first source failed"), first_calls.clone()))
+    .unwrap();
   registry.usage_sources.insert("second", source("second", None, second_calls.clone())).unwrap();
   registry.usage_attributions.insert("first-type", "first").unwrap();
   registry.usage_attributions.insert("second-type", "second").unwrap();

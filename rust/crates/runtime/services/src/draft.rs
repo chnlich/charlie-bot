@@ -20,7 +20,10 @@ pub struct DraftContext {
 
 impl DraftContext {
   /// The context built from the two live inputs.
-  pub fn new(config: Arc<HotReload<CharlieBotConfig>>, credentials: Arc<HotReload<Credentials>>) -> Self {
+  pub fn new(
+    config: Arc<HotReload<CharlieBotConfig>>,
+    credentials: Arc<HotReload<Credentials>>,
+  ) -> Self {
     Self { config, credentials }
   }
 }
@@ -88,8 +91,13 @@ pub trait DraftPlatform: Send + Sync {
 
   /// The send of `body` exactly as registered. A transport failure after the request was sent reports `Unknown`; a
   /// platform error response reports `Rejected`.
-  fn send<'a>(&'a self, target: &'a Value, body: &'a str) -> BoxFuture<'a, Result<DraftSent, DraftSendFailure>>;
+  fn send<'a>(
+    &'a self,
+    target: &'a Value,
+    body: &'a str,
+  ) -> BoxFuture<'a, Result<DraftSent, DraftSendFailure>>;
 }
 
 /// The constructor of one platform's [`DraftPlatform`] from the live [`DraftContext`].
-pub type DraftPlatformFactory = Arc<dyn Fn(&DraftContext) -> anyhow::Result<Arc<dyn DraftPlatform>> + Send + Sync>;
+pub type DraftPlatformFactory =
+  Arc<dyn Fn(&DraftContext) -> anyhow::Result<Arc<dyn DraftPlatform>> + Send + Sync>;

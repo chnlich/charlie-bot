@@ -13,7 +13,9 @@ use sha1::{Digest, Sha1};
 
 use charliebot_compat::compression::{CompressedEncoding, coded_body_tag};
 
-use super::{STATIC_TAIL_CLOSE, STATIC_TAIL_PREFIX, Templating, collect_html_names, substitute_placeholders};
+use super::{
+  STATIC_TAIL_CLOSE, STATIC_TAIL_PREFIX, Templating, collect_html_names, substitute_placeholders,
+};
 use crate::hooks::{HookError, RuntimeHooks};
 use crate::icons::write_minimal_icon_tree;
 use crate::pages::{package_static_directory, package_templates_directory};
@@ -70,7 +72,8 @@ async fn render_page_renders_a_package_template_with_request_and_a_global() {
   let home = tempfile::tempdir().unwrap();
   let features = features_over(home.path(), Arc::new(registry));
   let templating = Templating::new(root.path(), root.path(), features.hooks.page_packages(), None);
-  let (parts, _) = Request::builder().method("GET").uri("/notes?page=2").body(()).unwrap().into_parts();
+  let (parts, _) =
+    Request::builder().method("GET").uri("/notes?page=2").body(()).unwrap().into_parts();
   let response = templating.render_page(&features, "notes.html", &json!({}), &parts).unwrap();
 
   assert_eq!(response.status(), StatusCode::OK);
@@ -122,9 +125,16 @@ async fn render_page_puts_a_static_tail_where_the_page_names_it() {
   let root = template_root();
   let templates = package_templates_directory(root.path(), "features.notes");
   fs::create_dir_all(templates.join("partials")).unwrap();
-  fs::write(templates.join("partials/tail.html"), "<!-- tail -->\n<script>const tail = 1;</script>").unwrap();
-  fs::write(templates.join("page.html"), "<p>head</p>\n{{ static_page_tail('partials/tail.html') }}\n<p>foot</p>")
-    .unwrap();
+  fs::write(
+    templates.join("partials/tail.html"),
+    "<!-- tail -->\n<script>const tail = 1;</script>",
+  )
+  .unwrap();
+  fs::write(
+    templates.join("page.html"),
+    "<p>head</p>\n{{ static_page_tail('partials/tail.html') }}\n<p>foot</p>",
+  )
+  .unwrap();
   fs::write(templates.join("plain.html"), "<p>no tail</p>").unwrap();
   let mut registry = RuntimeHooks::new();
   register_notes(&mut registry).unwrap();
@@ -150,7 +160,11 @@ async fn render_page_leaves_text_that_spells_a_marker_alone() {
   let templates = package_templates_directory(root.path(), "features.notes");
   fs::create_dir_all(templates.join("partials")).unwrap();
   fs::write(templates.join("partials/tail.html"), "<script>const tail = 1;</script>").unwrap();
-  fs::write(templates.join("page.html"), "{{ name }}\n{{ static_page_tail('partials/tail.html') }}").unwrap();
+  fs::write(
+    templates.join("page.html"),
+    "{{ name }}\n{{ static_page_tail('partials/tail.html') }}",
+  )
+  .unwrap();
   let mut registry = RuntimeHooks::new();
   register_notes(&mut registry).unwrap();
   registry.add_page_package("features.notes").unwrap();
@@ -160,7 +174,9 @@ async fn render_page_leaves_text_that_spells_a_marker_alone() {
   let (parts, _) = Request::builder().method("GET").uri("/page").body(()).unwrap().into_parts();
   let forged = format!("{STATIC_TAIL_PREFIX}partials/tail.html{STATIC_TAIL_CLOSE}");
 
-  let html = templating.render_page_template(&features, "page.html", &json!({"name": forged}), &parts).unwrap();
+  let html = templating
+    .render_page_template(&features, "page.html", &json!({"name": forged}), &parts)
+    .unwrap();
   assert_eq!(html.as_str(), format!("{forged}\n<script>const tail = 1;</script>"));
 }
 
@@ -168,10 +184,13 @@ async fn render_page_leaves_text_that_spells_a_marker_alone() {
 #[test]
 fn substitute_placeholders_writes_every_occurrence_in_one_pass() {
   let html = "<a>\u{1}one\u{1}</a><b>\u{2}two\u{2}</b><c>\u{1}one\u{1}</c>".to_string();
-  let written = substitute_placeholders("page", html, &[("\u{1}one\u{1}", "1"), ("\u{2}two\u{2}", "2")]).unwrap();
+  let written =
+    substitute_placeholders("page", html, &[("\u{1}one\u{1}", "1"), ("\u{2}two\u{2}", "2")])
+      .unwrap();
   assert_eq!(written, "<a>1</a><b>2</b><c>1</c>");
 
-  let error = substitute_placeholders("page", "<p>none</p>".to_string(), &[("\u{1}one\u{1}", "1")]).unwrap_err();
+  let error = substitute_placeholders("page", "<p>none</p>".to_string(), &[("\u{1}one\u{1}", "1")])
+    .unwrap_err();
   assert_eq!(error.kind(), "TemplateError");
   assert!(error.to_string().contains("does not carry the placeholder"));
 }
@@ -225,7 +244,8 @@ async fn an_inlined_script_or_stylesheet_is_served_as_its_source_stands() {
   fs::create_dir_all(&templates).unwrap();
   fs::create_dir_all(&scripts).unwrap();
   fs::create_dir_all(&styles).unwrap();
-  fs::write(scripts.join("page.js"), "// a note\n  let url = 'https://example.com'; // gone").unwrap();
+  fs::write(scripts.join("page.js"), "// a note\n  let url = 'https://example.com'; // gone")
+    .unwrap();
   fs::write(styles.join("page.css"), "/* a note */\n.chat{display:flex}").unwrap();
   fs::write(
     templates.join("scripted.html"),
@@ -296,14 +316,17 @@ async fn a_stable_template_global_is_evaluated_once_per_config_version() {
   let (parts, _) = Request::builder().method("GET").uri("/counted").body(()).unwrap().into_parts();
   let base = GLOBAL_EVALUATIONS.load(Ordering::SeqCst);
 
-  let first = templating.render_page_template(&features, "counted.html", &json!({}), &parts).unwrap();
-  let again = templating.render_page_template(&features, "counted.html", &json!({}), &parts).unwrap();
+  let first =
+    templating.render_page_template(&features, "counted.html", &json!({}), &parts).unwrap();
+  let again =
+    templating.render_page_template(&features, "counted.html", &json!({}), &parts).unwrap();
   assert_eq!(first.as_str(), base.to_string());
   assert!(Arc::ptr_eq(&first, &again), "the repeat serves the text the last render built");
   assert_eq!(GLOBAL_EVALUATIONS.load(Ordering::SeqCst) - base, 1, "the repeat reused the globals");
 
   fs::write(home.path().join("config.yaml"), "{}\n").unwrap();
-  let moved = templating.render_page_template(&features, "counted.html", &json!({}), &parts).unwrap();
+  let moved =
+    templating.render_page_template(&features, "counted.html", &json!({}), &parts).unwrap();
   assert_eq!(moved.as_str(), (base + 1).to_string(), "a moved config evaluates the globals again");
   assert_eq!(GLOBAL_EVALUATIONS.load(Ordering::SeqCst) - base, 2);
 }
@@ -324,9 +347,12 @@ fn a_page_rendered_before_another_is_still_served_from_the_memo() {
   let templating = Templating::new(root.path(), root.path(), features.hooks.page_packages(), None);
   let (parts, _) = Request::builder().method("GET").uri("/both").body(()).unwrap().into_parts();
 
-  let first_a = templating.render_page_template(&features, "both.html", &json!({"name": "a"}), &parts).unwrap();
-  let first_b = templating.render_page_template(&features, "both.html", &json!({"name": "b"}), &parts).unwrap();
-  let again_a = templating.render_page_template(&features, "both.html", &json!({"name": "a"}), &parts).unwrap();
+  let first_a =
+    templating.render_page_template(&features, "both.html", &json!({"name": "a"}), &parts).unwrap();
+  let first_b =
+    templating.render_page_template(&features, "both.html", &json!({"name": "b"}), &parts).unwrap();
+  let again_a =
+    templating.render_page_template(&features, "both.html", &json!({"name": "a"}), &parts).unwrap();
   assert_eq!(first_a.as_str(), "a");
   assert_eq!(first_b.as_str(), "b");
   assert!(Arc::ptr_eq(&first_a, &again_a), "the page rendered before another one is still kept");
@@ -351,7 +377,11 @@ async fn a_live_template_global_is_evaluated_at_every_render() {
   let first = templating.render_page_template(&features, "live.html", &json!({}), &parts).unwrap();
   let second = templating.render_page_template(&features, "live.html", &json!({}), &parts).unwrap();
   assert_eq!(first.as_str(), base.to_string());
-  assert_eq!(second.as_str(), (base + 1).to_string(), "the repeat rendered the freshly evaluated value");
+  assert_eq!(
+    second.as_str(),
+    (base + 1).to_string(),
+    "the repeat rendered the freshly evaluated value"
+  );
   assert_eq!(LIVE_EVALUATIONS.load(Ordering::SeqCst) - base, 2);
 }
 
@@ -379,7 +409,8 @@ async fn a_gzip_page_request_reuses_the_compressed_body_it_kept() {
     builder.body(()).unwrap().into_parts().0
   };
 
-  let first = templating.render_page(&features, "bulk.html", &json!({}), &parts(Some("gzip"))).unwrap();
+  let first =
+    templating.render_page(&features, "bulk.html", &json!({}), &parts(Some("gzip"))).unwrap();
   assert_eq!(first.headers()[header::CONTENT_ENCODING], "gzip");
   assert_eq!(first.headers()[header::VARY], "Accept-Encoding");
   let gzip_tag = coded_body_tag(page.as_bytes(), CompressedEncoding::Gzip);
@@ -393,12 +424,14 @@ async fn a_gzip_page_request_reuses_the_compressed_body_it_kept() {
   assert_eq!(first_body.len(), length);
   assert!(first_body.len() < page.len(), "the compressed page is the shorter body");
 
-  let second = templating.render_page(&features, "bulk.html", &json!({}), &parts(Some("gzip"))).unwrap();
+  let second =
+    templating.render_page(&features, "bulk.html", &json!({}), &parts(Some("gzip"))).unwrap();
   let second_body = axum::body::to_bytes(second.into_body(), usize::MAX).await.unwrap();
   assert_eq!(second_body, first_body);
   assert_eq!(templating.page_forms.lock().unwrap().len(), 1, "the repeat served the body it kept");
 
-  let zstd = templating.render_page(&features, "bulk.html", &json!({}), &parts(Some("gzip, zstd"))).unwrap();
+  let zstd =
+    templating.render_page(&features, "bulk.html", &json!({}), &parts(Some("gzip, zstd"))).unwrap();
   assert_eq!(zstd.headers()[header::CONTENT_ENCODING], "zstd");
   assert_eq!(zstd.headers()[header::VARY], "Accept-Encoding");
   let zstd_tag = coded_body_tag(page.as_bytes(), CompressedEncoding::Zstd);
@@ -410,10 +443,15 @@ async fn a_gzip_page_request_reuses_the_compressed_body_it_kept() {
   let zstd_body = axum::body::to_bytes(zstd.into_body(), usize::MAX).await.unwrap();
   assert!(zstd_body.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]), "zstd response carries a zstd frame");
   assert!(zstd_body.len() < page.len(), "the zstd page is shorter than identity");
-  let zstd_repeat = templating.render_page(&features, "bulk.html", &json!({}), &parts(Some("gzip, zstd"))).unwrap();
+  let zstd_repeat =
+    templating.render_page(&features, "bulk.html", &json!({}), &parts(Some("gzip, zstd"))).unwrap();
   let zstd_repeat_body = axum::body::to_bytes(zstd_repeat.into_body(), usize::MAX).await.unwrap();
   assert_eq!(zstd_repeat_body, zstd_body);
-  assert_eq!(templating.page_forms.lock().unwrap().len(), 2, "zstd keeps its own form beside the gzip one");
+  assert_eq!(
+    templating.page_forms.lock().unwrap().len(),
+    2,
+    "zstd keeps its own form beside the gzip one"
+  );
 
   let plain = templating.render_page(&features, "bulk.html", &json!({}), &parts(None)).unwrap();
   assert!(plain.headers().get(header::CONTENT_ENCODING).is_none());
@@ -428,8 +466,11 @@ async fn a_page_part_added_on_disk_reaches_the_next_render() {
   let root = template_root();
   let templates = package_templates_directory(root.path(), "features.notes");
   fs::create_dir_all(templates.join("notes")).unwrap();
-  fs::write(templates.join("parts.html"), "{% for part in page_parts('head') %}{% include part %}{% endfor %}")
-    .unwrap();
+  fs::write(
+    templates.join("parts.html"),
+    "{% for part in page_parts('head') %}{% include part %}{% endfor %}",
+  )
+  .unwrap();
   let mut registry = RuntimeHooks::new();
   register_notes(&mut registry).unwrap();
   registry.add_page_package("features.notes").unwrap();
@@ -482,7 +523,8 @@ fn asset_digest_hashes_each_static_file_by_url_path_in_path_order() {
     combined.update(b"\0");
     combined.update(Sha1::digest(content));
   }
-  let expected: String = combined.finalize()[..6].iter().map(|byte| format!("{byte:02x}")).collect();
+  let expected: String =
+    combined.finalize()[..6].iter().map(|byte| format!("{byte:02x}")).collect();
   let version = templating.static_asset_version().unwrap();
   assert_eq!(version.rsplit_once('-').unwrap().1, expected);
 
@@ -519,11 +561,15 @@ fn icon_template_globals_use_static_files_and_reload_after_an_icon_edit() {
   let lucide = icons.join("lucide");
   fs::create_dir_all(&templates).unwrap();
   fs::create_dir_all(&lucide).unwrap();
-  fs::write(templates.join("icons.html"), "{{ icon('close', 8, 'custom', 'data-test=\"yes\"') }}{{ icon_script() }}")
-    .unwrap();
+  fs::write(
+    templates.join("icons.html"),
+    "{{ icon('close', 8, 'custom', 'data-test=\"yes\"') }}{{ icon_script() }}",
+  )
+  .unwrap();
   fs::write(templates.join("icons-subset.html"), "{{ icon_script(['close']) }}").unwrap();
   fs::write(icons.join("LICENSE"), "ISC\n").unwrap();
-  fs::write(icons.join("icons.json"), r#"{"close":{"lucide":"x"},"open":{"lucide":"plus"}}"#).unwrap();
+  fs::write(icons.join("icons.json"), r#"{"close":{"lucide":"x"},"open":{"lucide":"plus"}}"#)
+    .unwrap();
   fs::write(
     lucide.join("x.svg"),
     "<!-- @license lucide-static v1.76.0 - ISC -->\n<svg viewBox=\"0 0 24 24\"><path d=\"M1 2\"/></svg>\n",
@@ -544,10 +590,13 @@ fn icon_template_globals_use_static_files_and_reload_after_an_icon_edit() {
   assert!(first.contains("window.CB_ICON_TABLE ="));
   assert!(first.contains("\"open\":"));
   // A template that names its icons gets a table of those alone, so a page pays only for the icons its scripts use.
-  let subset = templating.render("icons-subset.html", &json!({}), Vec::new(), first_revision).unwrap();
+  let subset =
+    templating.render("icons-subset.html", &json!({}), Vec::new(), first_revision).unwrap();
   assert!(subset.contains("\"close\":"));
   assert!(!subset.contains("\"open\":"));
-  assert!(templating.icons().unwrap().svg("close", 12, "", "").unwrap().contains("stroke-width=\"2\""));
+  assert!(
+    templating.icons().unwrap().svg("close", 12, "", "").unwrap().contains("stroke-width=\"2\"")
+  );
 
   fs::write(
     lucide.join("x.svg"),

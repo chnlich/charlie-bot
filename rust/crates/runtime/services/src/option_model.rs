@@ -24,8 +24,12 @@ pub fn validate_field_names(
       Some(name) if schema.iter().any(|field| field.name == name) => {}
       Some(name) => {
         return Err(match unknown_style {
-          UnknownOptionFieldStyle::Unknown => format!("unknown {backend_type} option field {name:?}"),
-          UnknownOptionFieldStyle::Unsupported => format!("{backend_type} option field {name:?} is not supported"),
+          UnknownOptionFieldStyle::Unknown => {
+            format!("unknown {backend_type} option field {name:?}")
+          }
+          UnknownOptionFieldStyle::Unsupported => {
+            format!("{backend_type} option field {name:?} is not supported")
+          }
         });
       }
       None => return Err(format!("{backend_type} option key must be a string: {key:?}")),
@@ -51,7 +55,12 @@ pub const ENABLE_REVIEW_IMAGE_READS_DEFAULT: bool = true;
 
 /// A boolean field, read with `default` when the entry omits it. Any other value, null included, is refused with
 /// `backend_type` and `name` named.
-pub fn flag(fields: &Mapping, backend_type: &str, name: &str, default: bool) -> Result<bool, String> {
+pub fn flag(
+  fields: &Mapping,
+  backend_type: &str,
+  name: &str,
+  default: bool,
+) -> Result<bool, String> {
   match fields.get(name) {
     None => Ok(default),
     Some(Value::Bool(value)) => Ok(*value),
@@ -61,7 +70,11 @@ pub fn flag(fields: &Mapping, backend_type: &str, name: &str, default: bool) -> 
 
 /// The string value of the option field `name`: absent or null is `None`, a string is the value, and any other type is
 /// refused with `backend_type` and `name` named.
-pub fn optional_text(fields: &Mapping, backend_type: &str, name: &str) -> Result<Option<String>, String> {
+pub fn optional_text(
+  fields: &Mapping,
+  backend_type: &str,
+  name: &str,
+) -> Result<Option<String>, String> {
   match fields.get(name) {
     None | Some(Value::Null) => Ok(None),
     Some(Value::String(text)) => Ok(Some(text.clone())),

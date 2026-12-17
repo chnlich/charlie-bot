@@ -53,7 +53,11 @@ pub const BAR_WARN_UTILIZATION: f64 = 0.50;
 /// A bar at 100% is `near_full`. A bar at the warning line is `near_full` while its reset lies more than
 /// [`NEAR_EXHAUSTION_RESET_HORIZON`] ahead, `imminent_reset` while the reset lies within it, and `warn` when no reset is
 /// stated or the reset has passed. A bar from the amber line to the warning line is `warn`, and a lower bar is `ok`.
-pub fn bar_tone(utilization_pct: f64, resets_at: Option<OffsetDateTime>, now: OffsetDateTime) -> &'static str {
+pub fn bar_tone(
+  utilization_pct: f64,
+  resets_at: Option<OffsetDateTime>,
+  now: OffsetDateTime,
+) -> &'static str {
   if utilization_pct >= 100.0 {
     return "near_full";
   }
@@ -164,7 +168,10 @@ pub fn utc_isoformat(seconds: f64) -> anyhow::Result<String> {
 /// Whether one stored panel window is expired at `now` (`usage_sources.panel_window_expired`). It is expired when its
 /// reset passed while the reading's sample time predates it, or when the sample is older than the window is long.
 pub fn panel_window_expired(window: &Value, sampled: UtcDateTime, now: UtcDateTime) -> bool {
-  let resets_at = window.get(PANEL_RESETS_AT).and_then(Value::as_str).and_then(|value| UtcDateTime::parse(value).ok());
+  let resets_at = window
+    .get(PANEL_RESETS_AT)
+    .and_then(Value::as_str)
+    .and_then(|value| UtcDateTime::parse(value).ok());
   if resets_at.is_some_and(|reset| reset <= now && sampled < reset) {
     return true;
   }
@@ -181,7 +188,9 @@ pub fn mark_expired_windows(
   sampled: Option<UtcDateTime>,
   now: UtcDateTime,
 ) -> Map<String, Value> {
-  let (Some(windows), Some(sampled)) = (entry.get(PANEL_WINDOWS).and_then(Value::as_array), sampled) else {
+  let (Some(windows), Some(sampled)) =
+    (entry.get(PANEL_WINDOWS).and_then(Value::as_array), sampled)
+  else {
     return entry.clone();
   };
   let annotated = windows
@@ -269,7 +278,12 @@ pub trait UsageSourceImpl: Send + Sync {
   }
 
   /// One log file's records and its new signature. `previous` is the signature the ledger stores for the file.
-  fn read(&self, _path: &Path, _account: &str, _previous: Option<&str>) -> anyhow::Result<(String, Vec<UsageRecord>)> {
+  fn read(
+    &self,
+    _path: &Path,
+    _account: &str,
+    _previous: Option<&str>,
+  ) -> anyhow::Result<(String, Vec<UsageRecord>)> {
     undeclared("read")
   }
 
@@ -395,7 +409,9 @@ pub trait QuotaAccount: Send + Sync {
   fn fetch<'a>(&'a self) -> BoxFuture<'a, anyhow::Result<Option<Map<String, Value>>>>;
   /// One fetch and its outcome. The default reads through `fetch`, where `None` is a failure.
   fn fetch_outcome<'a>(&'a self) -> BoxFuture<'a, anyhow::Result<FetchOutcome>> {
-    Box::pin(async move { Ok(self.fetch().await?.map_or(FetchOutcome::Failed, FetchOutcome::Reading)) })
+    Box::pin(
+      async move { Ok(self.fetch().await?.map_or(FetchOutcome::Failed, FetchOutcome::Reading)) },
+    )
   }
   /// Whether the poller waits the pace gap after a fetch of this account. A local source reads no remote endpoint and
   /// waits nothing.
@@ -481,8 +497,12 @@ impl SweepScope {
     let Some(session_id) = self.session_id.as_deref() else {
       return HashSet::new();
     };
-    let mut backend_sessions: HashSet<String> =
-      self.facts.get(session_id).and_then(|owner| owner.cc_session_id.clone()).into_iter().collect();
+    let mut backend_sessions: HashSet<String> = self
+      .facts
+      .get(session_id)
+      .and_then(|owner| owner.cc_session_id.clone())
+      .into_iter()
+      .collect();
     for (backend_session, owners) in &self.references {
       if owners.iter().any(|reference| reference.id == session_id) {
         backend_sessions.insert(backend_session.clone());
@@ -510,7 +530,11 @@ mod bar_tone_tests {
     let now = datetime!(2026-12-04 10:00 UTC);
     assert_eq!(bar_tone(95.0, None, now), "warn", "no stated reset is never near full");
     assert_eq!(bar_tone(95.0, Some(now + time::Duration::minutes(24)), now), "imminent_reset");
-    assert_eq!(bar_tone(95.0, Some(now + time::Duration::minutes(45)), now), "imminent_reset", "45 minutes is inside");
+    assert_eq!(
+      bar_tone(95.0, Some(now + time::Duration::minutes(45)), now),
+      "imminent_reset",
+      "45 minutes is inside"
+    );
     assert_eq!(bar_tone(95.0, Some(now + time::Duration::minutes(46)), now), "near_full");
   }
 

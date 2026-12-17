@@ -244,8 +244,8 @@ const EXCEPTIONS = [
   ...byFile('rust/crates/runtime/services/src/icons.rs', [
     ['_eq!(template.matches(r#"<span class="ar">→</span>"#).count(), 0);', MODULE_REASON],
     ['"<svg class=\\"{class_name}\\" width=\\"{size}\\" height=\\"{size}\\" vi', MODULE_REASON],
-    ['source.find("<svg").ok_or_else(|| IconError::new(format!("Lucide S', MODULE_REASON],
-    ['"Lucide SVG has an unfinished <svg> root: {}", path.display())))?;', MODULE_REASON],
+    ['.ok_or_else(|| IconError::new(format!("Lucide SVG has no <svg> root: {}", path.display())))?;', MODULE_REASON],
+    ['IconError::new(format!("Lucide SVG has an unfinished <svg> root: {}", path.display()))', MODULE_REASON],
     ['tatic v1.76.0 - ISC -->\\n<svg viewBox=\\"0 0 24 24\\"><path d=\\"M18 ', MODULE_REASON],
     ['tatic v1.76.0 - ISC -->\\n<svg viewBox=\\"0 0 24 24\\"><circle cx=\\"1', MODULE_REASON],
   ]),

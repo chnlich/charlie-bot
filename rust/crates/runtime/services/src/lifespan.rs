@@ -91,7 +91,10 @@ pub struct Shutdown {
 impl Lifespan {
   /// The startup steps run in the order of the module docs, ending one `clock` segment per step and service. A failure
   /// stops the services that started, runs the let-go steps, and returns the startup error.
-  pub async fn start(features: Arc<FeatureContext>, clock: &mut StartupClock) -> anyhow::Result<StartupOutcome> {
+  pub async fn start(
+    features: Arc<FeatureContext>,
+    clock: &mut StartupClock,
+  ) -> anyhow::Result<StartupOutcome> {
     let mut lifespan = Lifespan {
       stop: features.services.startup_stop.clone(),
       features,
@@ -116,7 +119,9 @@ impl Lifespan {
       if self.stop.is_cancelled() {
         return Ok(false);
       }
-      step(Arc::clone(&self.features)).await.with_context(|| format!("pre-recovery step {name:?} failed"))?;
+      step(Arc::clone(&self.features))
+        .await
+        .with_context(|| format!("pre-recovery step {name:?} failed"))?;
       clock.segment(&format!("pre_recovery:{name}"));
       if self.stop.is_cancelled() {
         return Ok(false);
@@ -128,7 +133,8 @@ impl Lifespan {
 
     let recovery = self.spawn_recovery_steps();
     // Resolves when every step has succeeded or the first one has failed, as the startup path's own waits do.
-    let outcomes: Vec<RecoveryOutcome> = recovery.iter().map(|(_, outcome)| outcome.clone()).collect();
+    let outcomes: Vec<RecoveryOutcome> =
+      recovery.iter().map(|(_, outcome)| outcome.clone()).collect();
     let recovery_done: Shared<BoxFuture<'static, ()>> = async move {
       for outcome in outcomes {
         if outcome.await.is_err() {
@@ -153,7 +159,9 @@ impl Lifespan {
       if self.stop.is_cancelled() {
         return Ok(false);
       }
-      step(Arc::clone(&self.features)).await.with_context(|| format!("trigger step {name:?} failed"))?;
+      step(Arc::clone(&self.features))
+        .await
+        .with_context(|| format!("trigger step {name:?} failed"))?;
       clock.segment(&format!("trigger:{name}"));
       if self.stop.is_cancelled() {
         return Ok(false);
@@ -172,7 +180,8 @@ impl Lifespan {
       .into_iter()
       .map(|(name, step)| {
         let run = step(Arc::clone(&self.features));
-        let outcome = async move { run.await.map_err(|error| format!("{name:?}: {error:#}")) }.boxed().shared();
+        let outcome =
+          async move { run.await.map_err(|error| format!("{name:?}: {error:#}")) }.boxed().shared();
         tokio::spawn(outcome.clone());
         (name, outcome)
       })
@@ -190,7 +199,10 @@ impl Lifespan {
         return Ok(false);
       }
       let name = service.name();
-      let ctx = ServiceContext { features: Arc::clone(&self.features), recovery_done: recovery_done.clone() };
+      let ctx = ServiceContext {
+        features: Arc::clone(&self.features),
+        recovery_done: recovery_done.clone(),
+      };
       service.start(ctx).await.with_context(|| format!("service {name:?} failed to start"))?;
       clock.segment(&format!("service:{name}"));
       self.started.push((phase, service));
@@ -210,7 +222,9 @@ impl Lifespan {
     let _ = self.close_clients(step_closes).await;
     match first_error {
       None => error,
-      Some(stop_error) => error.context(format!("stopping after the failed startup also failed: {stop_error:#}")),
+      Some(stop_error) => {
+        error.context(format!("stopping after the failed startup also failed: {stop_error:#}"))
+      }
     }
   }
 
@@ -227,7 +241,8 @@ impl Lifespan {
     let mut step_closes = Vec::new();
     let started_services = std::mem::take(&mut self.started);
     for phase in [Phase::Ready, Phase::Early] {
-      let services_in_phase = started_services.iter().rev().filter(|(started, _)| *started == phase);
+      let services_in_phase =
+        started_services.iter().rev().filter(|(started, _)| *started == phase);
       for (_, service) in services_in_phase {
         let name = service.name();
         let started = Instant::now();
@@ -236,7 +251,11 @@ impl Lifespan {
           Ok(result) => result.with_context(|| format!("service {name:?} failed to stop")),
           Err(_elapsed) => {
             let waited = bound.saturating_duration_since(started);
-            tracing::error!(service = name, bound_ms = waited.as_millis(), "service_stop_timed_out");
+            tracing::error!(
+              service = name,
+              bound_ms = waited.as_millis(),
+              "service_stop_timed_out"
+            );
             Err(anyhow::anyhow!("service {name:?} did not stop within {waited:?}"))
           }
         };
@@ -260,11 +279,18 @@ impl Lifespan {
     let started = Instant::now();
     let bound = bounded_by(deadline, SOCKET_CLOSE_BOUND);
     if timeout_at(bound, self.features.store.close_subscribers()).await.is_err() {
-      tracing::error!(bound_ms = bound.saturating_duration_since(started).as_millis(), "sockets_close_timed_out");
+      tracing::error!(
+        bound_ms = bound.saturating_duration_since(started).as_millis(),
+        "sockets_close_timed_out"
+      );
     }
     self.sockets_closed = started.elapsed();
     if self.sockets_closed > SLOW_STOP_STEP {
-      tracing::warn!(step = "sockets", elapsed_ms = self.sockets_closed.as_millis(), "stop_step_slow");
+      tracing::warn!(
+        step = "sockets",
+        elapsed_ms = self.sockets_closed.as_millis(),
+        "stop_step_slow"
+      );
     }
   }
 
@@ -272,7 +298,9 @@ impl Lifespan {
   pub async fn run_let_go_steps(&self) -> anyhow::Result<()> {
     let mut first_error: Option<anyhow::Error> = None;
     for (name, step) in self.features.hooks.let_go_steps() {
-      if let Err(error) = step(Arc::clone(&self.features)).await.with_context(|| format!("let-go step {name:?} failed"))
+      if let Err(error) = step(Arc::clone(&self.features))
+        .await
+        .with_context(|| format!("let-go step {name:?} failed"))
       {
         first_error.get_or_insert(error);
       }
@@ -378,7 +406,10 @@ mod tests {
     fn start<'a>(&'a self, _ctx: ServiceContext) -> BoxFuture<'a, anyhow::Result<()>> {
       Box::pin(async move {
         if self.phase == Phase::Ready {
-          anyhow::ensure!(MARKED.load(std::sync::atomic::Ordering::SeqCst), "the pre-recovery step set no marker");
+          anyhow::ensure!(
+            MARKED.load(std::sync::atomic::Ordering::SeqCst),
+            "the pre-recovery step set no marker"
+          );
         }
         log(&format!("{}:start", self.name));
         Ok(())
@@ -442,22 +473,31 @@ mod tests {
     registry.add_page_package("features.beta").unwrap();
     let features = features_over(home.path(), Arc::new(registry));
 
-    let mut lifespan = match Lifespan::start(features, &mut StartupClock::new(std::time::Instant::now())).await.unwrap()
-    {
-      StartupOutcome::Ready(lifespan) => lifespan,
-      StartupOutcome::Stopped(_) => panic!("startup stopped without a stop request"),
-    };
+    let mut lifespan =
+      match Lifespan::start(features, &mut StartupClock::new(std::time::Instant::now()))
+        .await
+        .unwrap()
+      {
+        StartupOutcome::Ready(lifespan) => lifespan,
+        StartupOutcome::Stopped(_) => panic!("startup stopped without a stop request"),
+      };
     charliebot_compat::http_client::shared_client().unwrap();
     let started = TRACE.lock().unwrap().clone();
     let position = |entry: &str| {
-      started.iter().position(|logged| logged == entry).unwrap_or_else(|| panic!("{entry} did not run: {started:?}"))
+      started
+        .iter()
+        .position(|logged| logged == entry)
+        .unwrap_or_else(|| panic!("{entry} did not run: {started:?}"))
     };
     assert!(position("recovery_end") < position("trigger"));
     assert!(position("second_recovery_end") < position("trigger"));
 
     let shutdown = lifespan.shutdown(Instant::now() + STOP_BUDGET).await;
     assert!(shutdown.error.is_none(), "{:?}", shutdown.error);
-    assert!(!charliebot_compat::http_client::close_shared_client(), "the shutdown left the shared HTTP client open");
+    assert!(
+      !charliebot_compat::http_client::close_shared_client(),
+      "the shutdown left the shared HTTP client open"
+    );
   }
 
   #[tokio::test]
@@ -473,15 +513,21 @@ mod tests {
     registry.add_page_package("features.beta").unwrap();
     let features = features_over(home.path(), Arc::new(registry));
 
-    let mut lifespan = match Lifespan::start(features, &mut StartupClock::new(std::time::Instant::now())).await.unwrap()
-    {
-      StartupOutcome::Ready(lifespan) => lifespan,
-      StartupOutcome::Stopped(_) => panic!("startup stopped without a stop request"),
-    };
+    let mut lifespan =
+      match Lifespan::start(features, &mut StartupClock::new(std::time::Instant::now()))
+        .await
+        .unwrap()
+      {
+        StartupOutcome::Ready(lifespan) => lifespan,
+        StartupOutcome::Stopped(_) => panic!("startup stopped without a stop request"),
+      };
     charliebot_compat::http_client::shared_client().unwrap();
     let started = TRACE.lock().unwrap().clone();
     let position = |entry: &str| {
-      started.iter().position(|logged| logged == entry).unwrap_or_else(|| panic!("{entry} did not run: {started:?}"))
+      started
+        .iter()
+        .position(|logged| logged == entry)
+        .unwrap_or_else(|| panic!("{entry} did not run: {started:?}"))
     };
     assert!(position("pre_alpha") < position("pre_beta"));
     assert!(position("pre_beta") < position("recovery_start"));
@@ -493,11 +539,17 @@ mod tests {
 
     let shutdown = lifespan.shutdown(Instant::now() + STOP_BUDGET).await;
     assert!(shutdown.error.is_none(), "{:?}", shutdown.error);
-    assert!(!charliebot_compat::http_client::close_shared_client(), "the shutdown left the shared HTTP client open");
+    assert!(
+      !charliebot_compat::http_client::close_shared_client(),
+      "the shutdown left the shared HTTP client open"
+    );
     let all = TRACE.lock().unwrap().clone();
     let stopped: Vec<&str> = all[started.len()..].iter().map(String::as_str).collect();
     // Shutdown stops services and clients before logging, without a let-go phase.
-    assert_eq!(stopped, ["ready_beta:stop", "ready_alpha:stop", "early_beta:stop", "early_alpha:stop"]);
+    assert_eq!(
+      stopped,
+      ["ready_beta:stop", "ready_alpha:stop", "early_beta:stop", "early_alpha:stop"]
+    );
     lifespan.run_let_go_steps().await.unwrap();
     assert_eq!(TRACE.lock().unwrap().last().map(String::as_str), Some("let_go"));
   }
@@ -512,17 +564,23 @@ mod tests {
     let_go_only(&mut registry).unwrap();
     registry.add_page_package("features.gamma").unwrap();
     let features = features_over(home.path(), Arc::new(registry));
-    let mut lifespan = match Lifespan::start(features, &mut StartupClock::new(std::time::Instant::now())).await.unwrap()
-    {
-      StartupOutcome::Ready(lifespan) => lifespan,
-      StartupOutcome::Stopped(_) => panic!("startup stopped without a stop request"),
-    };
+    let mut lifespan =
+      match Lifespan::start(features, &mut StartupClock::new(std::time::Instant::now()))
+        .await
+        .unwrap()
+      {
+        StartupOutcome::Ready(lifespan) => lifespan,
+        StartupOutcome::Stopped(_) => panic!("startup stopped without a stop request"),
+      };
     TRACE.lock().unwrap().clear();
 
     let shutdown = lifespan.shutdown(Instant::now() + STOP_BUDGET).await;
     assert!(shutdown.error.is_none(), "{:?}", shutdown.error);
     let stopped = TRACE.lock().unwrap().clone();
-    assert!(!stopped.iter().any(|entry| entry == "let_go"), "shutdown ran a let-go step: {stopped:?}");
+    assert!(
+      !stopped.iter().any(|entry| entry == "let_go"),
+      "shutdown ran a let-go step: {stopped:?}"
+    );
 
     lifespan.run_let_go_steps().await.unwrap();
     assert_eq!(*TRACE.lock().unwrap(), ["let_go"]);
@@ -572,7 +630,11 @@ mod tests {
 
     let error = shutdown.error.expect("the abandoned stop is an error");
     assert!(format!("{error:#}").contains("did not stop within"), "{error:#}");
-    assert_eq!(*TRACE.lock().unwrap(), ["early_probe:stop"], "the stop goes on past the abandoned service");
+    assert_eq!(
+      *TRACE.lock().unwrap(),
+      ["early_probe:stop"],
+      "the stop goes on past the abandoned service"
+    );
   }
 
   #[tokio::test(start_paused = true)]

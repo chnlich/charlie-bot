@@ -69,7 +69,8 @@ pub trait MidturnCodec: Send {
 
   /// One pending user input, as one stdin write. The key names the write in the input log.
   /// `None` when the codec takes no more input in this turn: the input waits for the next turn.
-  fn encode_input(&mut self, input_id: &str, content: &str) -> anyhow::Result<Option<EncodedInput>>;
+  fn encode_input(&mut self, input_id: &str, content: &str)
+  -> anyhow::Result<Option<EncodedInput>>;
 
   /// Removes a write from codec state when logging or writing it failed, so later output cannot acknowledge it.
   fn write_failed(&mut self, key: &str);
@@ -83,7 +84,12 @@ pub trait MidturnCodec: Send {
   /// Rebuilds the codec's state after a restart. `logged_keys` names every write the input log holds, and the codec
   /// reads its own output up to `cursor` (the follower's checkpoint) to learn which of them were answered. The replay
   /// takes no delivery: `restore_undelivered` names the writes that still await one.
-  fn resume(&mut self, logged_keys: &[String], transport_dir: &Path, cursor: u64) -> anyhow::Result<()>;
+  fn resume(
+    &mut self,
+    logged_keys: &[String],
+    transport_dir: &Path,
+    cursor: u64,
+  ) -> anyhow::Result<()>;
 
   /// Sets the writes that still await their delivery, after the output before the cursor is replayed. `undelivered`
   /// names the logged writes whose inputs the session chat does not record as delivered. A codec that reads delivery
@@ -137,7 +143,12 @@ impl DeliveryState {
   pub fn new(run_id: &str, codec: Box<dyn MidturnCodec>) -> Arc<Self> {
     Arc::new(Self {
       run_id: run_id.to_string(),
-      writer: tokio::sync::Mutex::new(Writer { stdin: None, exited: None, closed: false, write_error: None }),
+      writer: tokio::sync::Mutex::new(Writer {
+        stdin: None,
+        exited: None,
+        closed: false,
+        write_error: None,
+      }),
       codec: Mutex::new(codec),
       ledger: Mutex::new(Ledger::default()),
       input_log: OnceLock::new(),
@@ -152,7 +163,12 @@ impl DeliveryState {
     let path = run_dir.join(MIDTURN_INPUT_LOG_NAME);
     let existing = self.input_log.get_or_init(|| path.clone());
     if *existing != path {
-      bail!("Run {} names two input logs: {} and {}", self.run_id, existing.display(), path.display());
+      bail!(
+        "Run {} names two input logs: {} and {}",
+        self.run_id,
+        existing.display(),
+        path.display()
+      );
     }
     Ok(())
   }
@@ -169,7 +185,11 @@ impl DeliveryState {
         ledger.inputs_by_key.insert(line.key, line.inputs);
       }
     }
-    self.codec.lock().expect("mid-turn codec mutex is not poisoned").resume(&keys, transport_dir, cursor)
+    self.codec.lock().expect("mid-turn codec mutex is not poisoned").resume(
+      &keys,
+      transport_dir,
+      cursor,
+    )
   }
 
   /// Restores which logged writes still await their delivery, once the output before the cursor has been replayed. The
@@ -185,7 +205,11 @@ impl DeliveryState {
         .map(|(key, _)| key.clone())
         .collect::<Vec<_>>()
     };
-    self.codec.lock().expect("mid-turn codec mutex is not poisoned").restore_undelivered(&undelivered)
+    self
+      .codec
+      .lock()
+      .expect("mid-turn codec mutex is not poisoned")
+      .restore_undelivered(&undelivered)
   }
 
   fn read_input_log(&self) -> anyhow::Result<Vec<LedgerLine>> {
@@ -195,26 +219,33 @@ impl DeliveryState {
     let text = match std::fs::read_to_string(path) {
       Ok(text) => text,
       Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-      Err(error) => return Err(error).with_context(|| format!("reading the input log {}", path.display())),
+      Err(error) => {
+        return Err(error).with_context(|| format!("reading the input log {}", path.display()));
+      }
     };
     text
       .lines()
       .map(|line| {
-        serde_json::from_str::<LedgerLine>(line)
-          .with_context(|| format!("the input log {} holds a line that is not a ledger record", path.display()))
+        serde_json::from_str::<LedgerLine>(line).with_context(|| {
+          format!("the input log {} holds a line that is not a ledger record", path.display())
+        })
       })
       .collect()
   }
 
   /// Appends one write to the input log before the write itself, returning the old file length for a failed write.
   fn log_write(&self, key: &str, inputs: Vec<String>) -> anyhow::Result<u64> {
-    let path = self.input_log.get().with_context(|| format!("Run {} has no input log", self.run_id))?;
+    let path =
+      self.input_log.get().with_context(|| format!("Run {} has no input log", self.run_id))?;
     let before = match std::fs::metadata(path) {
       Ok(metadata) => metadata.len(),
       Err(error) if error.kind() == ErrorKind::NotFound => 0,
-      Err(error) => return Err(error).with_context(|| format!("reading the input log {}", path.display())),
+      Err(error) => {
+        return Err(error).with_context(|| format!("reading the input log {}", path.display()));
+      }
     };
-    let mut line = serde_json::to_string(&LedgerLine { key: key.to_string(), inputs: inputs.clone() })?;
+    let mut line =
+      serde_json::to_string(&LedgerLine { key: key.to_string(), inputs: inputs.clone() })?;
     line.push('\n');
     // 0o666 is the mode `OpenOptions` creates a file with by default, so the umask still decides the file's access bits.
     fsutil::append_line(path, line.as_bytes(), 0o666)
@@ -226,7 +257,8 @@ impl DeliveryState {
 
   /// Removes a failed write's last input-log line. The caller holds the writer lock, so no later line can follow it.
   fn rollback_write(&self, key: &str, previous_len: u64) -> anyhow::Result<()> {
-    let path = self.input_log.get().with_context(|| format!("Run {} has no input log", self.run_id))?;
+    let path =
+      self.input_log.get().with_context(|| format!("Run {} has no input log", self.run_id))?;
     let rollback = (|| -> anyhow::Result<()> {
       let file = OpenOptions::new().write(true).open(path)?;
       file.set_len(previous_len)?;
@@ -234,7 +266,8 @@ impl DeliveryState {
       Ok(())
     })();
     self.ledger.lock().expect("mid-turn ledger mutex is not poisoned").inputs_by_key.remove(key);
-    rollback.with_context(|| format!("removing failed write {key} from the input log {}", path.display()))
+    rollback
+      .with_context(|| format!("removing failed write {key} from the input log {}", path.display()))
   }
 
   fn write_failed(&self, key: &str) {
@@ -288,7 +321,8 @@ impl DeliveryState {
   }
 
   async fn write_prompt_line(&self, writer: &mut Writer, prompt: &str) -> anyhow::Result<()> {
-    let encoded = self.codec.lock().expect("mid-turn codec mutex is not poisoned").encode_prompt(prompt)?;
+    let encoded =
+      self.codec.lock().expect("mid-turn codec mutex is not poisoned").encode_prompt(prompt)?;
     let previous_len = match self.log_write(&encoded.key, Vec::new()) {
       Ok(previous_len) => previous_len,
       Err(error) => {
@@ -329,16 +363,30 @@ impl DeliveryState {
       return Ok(written);
     }
     for (input_id, content) in inputs {
-      if self.ledger.lock().expect("mid-turn ledger mutex is not poisoned").attempted_inputs.contains(&input_id) {
+      if self
+        .ledger
+        .lock()
+        .expect("mid-turn ledger mutex is not poisoned")
+        .attempted_inputs
+        .contains(&input_id)
+      {
         continue;
       }
-      let encoded =
-        self.codec.lock().expect("mid-turn codec mutex is not poisoned").encode_input(&input_id, &content)?;
+      let encoded = self
+        .codec
+        .lock()
+        .expect("mid-turn codec mutex is not poisoned")
+        .encode_input(&input_id, &content)?;
       let Some(encoded) = encoded else {
         // The codec takes no more input in this turn, so this input and the rest wait for the next turn.
         break;
       };
-      self.ledger.lock().expect("mid-turn ledger mutex is not poisoned").attempted_inputs.insert(input_id.clone());
+      self
+        .ledger
+        .lock()
+        .expect("mid-turn ledger mutex is not poisoned")
+        .attempted_inputs
+        .insert(input_id.clone());
       let previous_len = match self.log_write(&encoded.key, vec![input_id.clone()]) {
         Ok(previous_len) => previous_len,
         Err(error) => {
@@ -383,7 +431,8 @@ impl DeliveryState {
           }
         }
         MidturnSignal::TurnEnded { succeeded } => {
-          self.turn.lock().expect("mid-turn turn mutex is not poisoned").candidate = Some(succeeded);
+          self.turn.lock().expect("mid-turn turn mutex is not poisoned").candidate =
+            Some(succeeded);
         }
       }
     }
@@ -396,7 +445,9 @@ impl DeliveryState {
   /// When a resumed or drained Run holds no open stdin handle, settling still records the closed state and status so
   /// post-restart follows and scans observe the turn end.
   pub async fn settle_turn(&self) -> anyhow::Result<()> {
-    let Some(succeeded) = self.turn.lock().expect("mid-turn turn mutex is not poisoned").candidate.take() else {
+    let Some(succeeded) =
+      self.turn.lock().expect("mid-turn turn mutex is not poisoned").candidate.take()
+    else {
       return Ok(());
     };
     if self.writer.lock().await.stdin.is_some() {
@@ -448,12 +499,20 @@ fn runs() -> &'static Mutex<HashMap<String, RunEntry>> {
 }
 
 fn state_of(run_id: &str) -> Option<Arc<DeliveryState>> {
-  runs().lock().expect("mid-turn delivery registry is not poisoned").get(run_id).and_then(|entry| entry.state.clone())
+  runs()
+    .lock()
+    .expect("mid-turn delivery registry is not poisoned")
+    .get(run_id)
+    .and_then(|entry| entry.state.clone())
 }
 
 /// How many processes this server has bound to `run_id`. A relayed process reads it to number itself.
 pub fn bound_processes(run_id: &str) -> usize {
-  runs().lock().expect("mid-turn delivery registry is not poisoned").get(run_id).map_or(0, |entry| entry.processes)
+  runs()
+    .lock()
+    .expect("mid-turn delivery registry is not poisoned")
+    .get(run_id)
+    .map_or(0, |entry| entry.processes)
 }
 
 /// Registers `state` as the delivery state of its Run's live process, so the dispatcher can offer inputs to it.
@@ -513,7 +572,9 @@ pub async fn offer(run_id: &str, inputs: Vec<(String, String)>) -> anyhow::Resul
 
 /// Releases the Run's process state once its terminal fact is recorded.
 pub fn release_run(run_id: &str) {
-  let Some(entry) = runs().lock().expect("mid-turn delivery registry is not poisoned").remove(run_id) else {
+  let Some(entry) =
+    runs().lock().expect("mid-turn delivery registry is not poisoned").remove(run_id)
+  else {
     return;
   };
   if let Some(state) = entry.state {
@@ -528,9 +589,9 @@ pub fn logged_keys(run_dir: &Path) -> anyhow::Result<Vec<String>> {
     Ok(text) => text
       .lines()
       .map(|line| {
-        serde_json::from_str::<LedgerLine>(line)
-          .map(|record| record.key)
-          .with_context(|| format!("the input log {} holds a line that is not a ledger record", path.display()))
+        serde_json::from_str::<LedgerLine>(line).map(|record| record.key).with_context(|| {
+          format!("the input log {} holds a line that is not a ledger record", path.display())
+        })
       })
       .collect(),
     Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
@@ -557,10 +618,17 @@ mod tests {
       Ok(EncodedInput { key: "run".to_string(), line: format!("{prompt}\n").into_bytes() })
     }
 
-    fn encode_input(&mut self, input_id: &str, content: &str) -> anyhow::Result<Option<EncodedInput>> {
+    fn encode_input(
+      &mut self,
+      input_id: &str,
+      content: &str,
+    ) -> anyhow::Result<Option<EncodedInput>> {
       self.unanswered.insert(input_id.to_string());
       self.undelivered.push(input_id.to_string());
-      Ok(Some(EncodedInput { key: input_id.to_string(), line: format!("{content}\n").into_bytes() }))
+      Ok(Some(EncodedInput {
+        key: input_id.to_string(),
+        line: format!("{content}\n").into_bytes(),
+      }))
     }
 
     fn write_failed(&mut self, key: &str) {
@@ -588,7 +656,12 @@ mod tests {
       self.unanswered.is_empty()
     }
 
-    fn resume(&mut self, logged_keys: &[String], _transport_dir: &Path, _cursor: u64) -> anyhow::Result<()> {
+    fn resume(
+      &mut self,
+      logged_keys: &[String],
+      _transport_dir: &Path,
+      _cursor: u64,
+    ) -> anyhow::Result<()> {
       self.unanswered.extend(logged_keys.iter().cloned());
       Ok(())
     }
@@ -632,7 +705,11 @@ mod tests {
   }
 
   fn lines(recording: &Recording) -> Vec<String> {
-    String::from_utf8(recording.0.lock().unwrap().clone()).unwrap().lines().map(str::to_string).collect()
+    String::from_utf8(recording.0.lock().unwrap().clone())
+      .unwrap()
+      .lines()
+      .map(str::to_string)
+      .collect()
   }
 
   #[tokio::test]
@@ -646,7 +723,10 @@ mod tests {
     bind_process(Arc::clone(&state));
 
     assert_eq!(offer(run_id, vec![("m1".into(), "first".into())]).await.unwrap(), ["m1"]);
-    assert_eq!(offer(run_id, vec![("m1".into(), "first".into())]).await.unwrap(), Vec::<String>::new());
+    assert_eq!(
+      offer(run_id, vec![("m1".into(), "first".into())]).await.unwrap(),
+      Vec::<String>::new()
+    );
     assert_eq!(lines(&recording), ["prompt", "first"]);
     assert_eq!(logged_keys(dir.path()).unwrap(), ["run", "m1"]);
     release_run(run_id);
@@ -667,7 +747,10 @@ mod tests {
       ) -> std::task::Poll<io::Result<usize>> {
         let mut writes = self.0.lock().expect("write counter mutex is not poisoned");
         if *writes > 0 {
-          return std::task::Poll::Ready(Err(io::Error::new(io::ErrorKind::BrokenPipe, "closed input")));
+          return std::task::Poll::Ready(Err(io::Error::new(
+            io::ErrorKind::BrokenPipe,
+            "closed input",
+          )));
         }
         *writes += 1;
         std::task::Poll::Ready(Ok(buf.len()))
@@ -692,12 +775,22 @@ mod tests {
     let run_id = "run-failed-write";
     let state = DeliveryState::new(run_id, codec());
     state.set_run_dir(dir.path()).unwrap();
-    state.write_prompt(Box::new(FailAfterPrompt::default()), Arc::new(|| false), "prompt").await.unwrap();
+    state
+      .write_prompt(Box::new(FailAfterPrompt::default()), Arc::new(|| false), "prompt")
+      .await
+      .unwrap();
     bind_process(Arc::clone(&state));
 
     assert!(offer(run_id, vec![("m1".into(), "lost write".into())]).await.is_err());
-    assert_eq!(offer(run_id, vec![("m1".into(), "lost write".into())]).await.unwrap(), Vec::<String>::new());
-    assert_eq!(logged_keys(dir.path()).unwrap(), ["run"], "the failed write is removed from restart state");
+    assert_eq!(
+      offer(run_id, vec![("m1".into(), "lost write".into())]).await.unwrap(),
+      Vec::<String>::new()
+    );
+    assert_eq!(
+      logged_keys(dir.path()).unwrap(),
+      ["run"],
+      "the failed write is removed from restart state"
+    );
 
     let answer = state.observe(&json!({"answer": true})).unwrap();
     assert!(!answer.iter().any(|event| event["type"] == event_types::INPUT_DELIVERED));
@@ -708,7 +801,8 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn a_delivered_request_becomes_one_input_delivered_event_and_a_turn_end_waits_for_answers() {
+  async fn a_delivered_request_becomes_one_input_delivered_event_and_a_turn_end_waits_for_answers()
+  {
     let dir = tempfile::tempdir().unwrap();
     let run_id = "run-settle";
     let state = DeliveryState::new(run_id, codec());
@@ -727,12 +821,19 @@ mod tests {
     assert_eq!(events[1][event_types::INPUT_EVENT_ID], "m2");
     assert_eq!(events[1]["run_id"], run_id);
     assert!(state.delivery_event_is_committed(&events[1]).await.unwrap());
-    assert_eq!(state.observe(&json!({"delivered": "m2"})).unwrap().len(), 2, "the codec's own delivery repeats");
+    assert_eq!(
+      state.observe(&json!({"delivered": "m2"})).unwrap().len(),
+      2,
+      "the codec's own delivery repeats"
+    );
 
     state.observe(&json!({"type": "result"})).unwrap();
     state.settle_turn().await.unwrap();
     assert_eq!(state.turn_status(), Some(true));
-    assert_eq!(offer(run_id, vec![("m3".into(), "late".into())]).await.unwrap(), Vec::<String>::new());
+    assert_eq!(
+      offer(run_id, vec![("m3".into(), "late".into())]).await.unwrap(),
+      Vec::<String>::new()
+    );
     release_run(run_id);
   }
 
@@ -754,7 +855,10 @@ mod tests {
     restarted.writer.lock().await.stdin = Some(Box::new(recording.clone()));
     restarted.writer.lock().await.exited = Some(Arc::new(|| false));
     restarted.initial_written.0.send_replace(true);
-    assert_eq!(restarted.offer(vec![("m4".into(), "kept".into())]).await.unwrap(), Vec::<String>::new());
+    assert_eq!(
+      restarted.offer(vec![("m4".into(), "kept".into())]).await.unwrap(),
+      Vec::<String>::new()
+    );
     assert_eq!(restarted.offer(vec![("m5".into(), "new".into())]).await.unwrap(), ["m5"]);
     assert_eq!(lines(&recording), ["new"], "the logged input is not written again");
     assert_eq!(logged_keys(dir.path()).unwrap(), ["run", "m4", "m5"]);
@@ -768,7 +872,9 @@ mod tests {
     first.set_run_dir(dir.path()).unwrap();
     first.write_prompt(Box::new(Recording::default()), Arc::new(|| false), "prompt").await.unwrap();
     bind_process(Arc::clone(&first));
-    offer(run_id, vec![("m4".into(), "delivered".into()), ("m5".into(), "pending".into())]).await.unwrap();
+    offer(run_id, vec![("m4".into(), "delivered".into()), ("m5".into(), "pending".into())])
+      .await
+      .unwrap();
     release_run(run_id);
 
     let restarted = DeliveryState::new(run_id, codec());
@@ -802,7 +908,8 @@ mod tests {
     let mut cold_read = SessionMetadata::new("cold", "Cold read", TaskProfile::Worker);
     cold_read.task = Some(TaskSpec { task_type: Some(TaskType::ColdRead), ..TaskSpec::default() });
     let mut improve_round = SessionMetadata::new("round", "Improve round", TaskProfile::Worker);
-    improve_round.task = Some(TaskSpec { improve_host: Some("improve.example".to_string()), ..TaskSpec::default() });
+    improve_round.task =
+      Some(TaskSpec { improve_host: Some("improve.example".to_string()), ..TaskSpec::default() });
     let cases = [
       (&manager, RunKind::ManagerTurn, true),
       (&manager, RunKind::Work, false),
@@ -822,7 +929,10 @@ mod tests {
   #[test]
   fn a_gated_run_without_its_run_id_is_an_error() {
     let worker = SessionMetadata::new("worker", "Worker", TaskProfile::Worker);
-    assert_eq!(launch_kwargs(&worker, RunKind::Work, Some("run-1")).unwrap().as_deref(), Some("run-1"));
+    assert_eq!(
+      launch_kwargs(&worker, RunKind::Work, Some("run-1")).unwrap().as_deref(),
+      Some("run-1")
+    );
     assert!(launch_kwargs(&worker, RunKind::Work, None).is_err());
     assert_eq!(launch_kwargs(&worker, RunKind::Review, None).unwrap(), None);
   }

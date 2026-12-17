@@ -3,10 +3,12 @@
 
 use super::runtime_hooks::{RuntimeHooks, StepFn};
 use charliebot_store::hooks::{EventRenderer, RuntimeEventHooks};
-use charliebot_store::metadata::{CC_SESSION_ID_FIELD, NATIVE_BACKEND, SessionMetadata, UtcDateTime};
+use charliebot_store::metadata::{
+  CC_SESSION_ID_FIELD, NATIVE_BACKEND, SessionMetadata, UtcDateTime,
+};
 use charliebot_store::{
-  AccountLabelKeeper, AnchorFieldReconciler, SequenceArchiveHook, SequenceBindingMover, SequenceListingFields,
-  StoreError, StoreHookFuture, StoreHooks, StoreResult,
+  AccountLabelKeeper, AnchorFieldReconciler, SequenceArchiveHook, SequenceBindingMover,
+  SequenceListingFields, StoreError, StoreHookFuture, StoreHooks, StoreResult,
 };
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -39,11 +41,16 @@ impl RuntimeHooks {
   /// The store's hooks, answered by the installed tables: the store asks each trait below, and this value implements
   /// each of them. The server injects them when it constructs the store.
   pub fn store_hooks(self: &Arc<Self>) -> StoreHooks {
-    let account_labels: Arc<dyn AccountLabelKeeper> = Arc::clone(self) as Arc<dyn AccountLabelKeeper>;
-    let anchor_reconciler: Arc<dyn AnchorFieldReconciler> = Arc::clone(self) as Arc<dyn AnchorFieldReconciler>;
-    let sequence_listing: Arc<dyn SequenceListingFields> = Arc::clone(self) as Arc<dyn SequenceListingFields>;
-    let sequence_archive: Arc<dyn SequenceArchiveHook> = Arc::clone(self) as Arc<dyn SequenceArchiveHook>;
-    let sequence_binding_mover: Arc<dyn SequenceBindingMover> = Arc::clone(self) as Arc<dyn SequenceBindingMover>;
+    let account_labels: Arc<dyn AccountLabelKeeper> =
+      Arc::clone(self) as Arc<dyn AccountLabelKeeper>;
+    let anchor_reconciler: Arc<dyn AnchorFieldReconciler> =
+      Arc::clone(self) as Arc<dyn AnchorFieldReconciler>;
+    let sequence_listing: Arc<dyn SequenceListingFields> =
+      Arc::clone(self) as Arc<dyn SequenceListingFields>;
+    let sequence_archive: Arc<dyn SequenceArchiveHook> =
+      Arc::clone(self) as Arc<dyn SequenceArchiveHook>;
+    let sequence_binding_mover: Arc<dyn SequenceBindingMover> =
+      Arc::clone(self) as Arc<dyn SequenceBindingMover>;
     let runtime_events: Arc<dyn RuntimeEventHooks> = Arc::clone(self) as Arc<dyn RuntimeEventHooks>;
     StoreHooks {
       account_labels: Some(account_labels),
@@ -58,7 +65,11 @@ impl RuntimeHooks {
 
 // The store adapters: the store calls these traits, and the installed tables answer them.
 impl AccountLabelKeeper for RuntimeHooks {
-  fn record_account_label(&self, meta: &mut SessionMetadata, label: Option<&str>) -> StoreResult<bool> {
+  fn record_account_label(
+    &self,
+    meta: &mut SessionMetadata,
+    label: Option<&str>,
+  ) -> StoreResult<bool> {
     let mut changed = false;
     for lifecycle in self.lifecycles() {
       changed |= lifecycle.record_account_label(meta, label);
@@ -151,7 +162,10 @@ impl SequenceListingFields for RuntimeHooks {
     Some(bound)
   }
 
-  fn sequence_subtree_roots(&self, metas: &[Arc<SessionMetadata>]) -> StoreResult<HashMap<String, String>> {
+  fn sequence_subtree_roots(
+    &self,
+    metas: &[Arc<SessionMetadata>],
+  ) -> StoreResult<HashMap<String, String>> {
     Ok(subtree_roots(metas, |meta| self.sequence_owns_session(meta), false))
   }
 
@@ -184,7 +198,8 @@ pub(crate) fn subtree_roots(
   is_root: impl Fn(&SessionMetadata) -> bool,
   include_root: bool,
 ) -> HashMap<String, String> {
-  let by_id: HashMap<&str, &SessionMetadata> = metas.iter().map(|meta| (meta.id.as_str(), meta.as_ref())).collect();
+  let by_id: HashMap<&str, &SessionMetadata> =
+    metas.iter().map(|meta| (meta.id.as_str(), meta.as_ref())).collect();
   let mut roots: HashMap<String, String> = HashMap::new();
   for start in metas {
     let mut chain = Vec::new();
@@ -226,7 +241,8 @@ pub(crate) fn subtree_roots(
 impl SequenceArchiveHook for RuntimeHooks {
   fn on_archive<'a>(&'a self, session_id: &'a str) -> StoreHookFuture<'a, ()> {
     Box::pin(async move {
-      let binding = self.binding_for(session_id).map_err(|error| StoreError::new(error.to_string()))?;
+      let binding =
+        self.binding_for(session_id).map_err(|error| StoreError::new(error.to_string()))?;
       if let Some(binding) = binding {
         binding.on_archive().await.map_err(|error| StoreError::new(error.to_string()))?;
       }
@@ -237,7 +253,11 @@ impl SequenceArchiveHook for RuntimeHooks {
 
 /// The bindings each registered sequence controller moves when an elone replaces a node.
 impl SequenceBindingMover for RuntimeHooks {
-  fn move_bindings<'a>(&'a self, source_session_id: &'a str, new_session_id: &'a str) -> StoreHookFuture<'a, bool> {
+  fn move_bindings<'a>(
+    &'a self,
+    source_session_id: &'a str,
+    new_session_id: &'a str,
+  ) -> StoreHookFuture<'a, bool> {
     Box::pin(async move {
       let mut moved = false;
       for controller in self.sequence_controllers() {
@@ -275,7 +295,9 @@ impl RuntimeEventHooks for RuntimeHooks {
 
   fn copy_on_fork(&self, parent_dir: &Path, child_dir: &Path) -> StoreResult<()> {
     for contribution in self.sidebar_contributions() {
-      contribution.copy_on_fork(parent_dir, child_dir).map_err(|error| StoreError::new(error.to_string()))?;
+      contribution
+        .copy_on_fork(parent_dir, child_dir)
+        .map_err(|error| StoreError::new(error.to_string()))?;
     }
     Ok(())
   }

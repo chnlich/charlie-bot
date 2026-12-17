@@ -1,10 +1,11 @@
 //! The switch between the two forms of the chat page's highlight.js load.
 //!
-//! The lazy form loads the library when a code block first needs it (`web/static/js/highlight-lazy.js`). The other
-//! form loads it in the page's head, before any script runs. `USE_LAZY_HIGHLIGHT` turns the lazy form on: unset, `1`
-//! and `true` serve it, and `0` and `false` (any case) serve the head form. The value is read by the shared switch
-//! parser in `env_switch`, so any other value is an error. `main` reads the switch once at startup, where that error
-//! stops the server, and the app state carries the flag to the chat page template.
+//! The lazy form loads the library when a code block first needs it
+//! (`web/static/js/highlight-lazy.js`). The other form loads it in the page's head, before any
+//! script runs. `USE_LAZY_HIGHLIGHT` turns the lazy form on: unset, `1` and `true` serve it, and
+//! `0` and `false` (any case) serve the head form. The value is read by the shared switch parser
+//! in `env_switch`, so any other value is an error. `main` reads the switch once at startup, where
+//! that error stops the server, and the app state carries the flag to the chat page template.
 
 use crate::env_switch;
 
@@ -49,13 +50,15 @@ mod tests {
 
   #[test]
   fn a_non_utf8_value_is_rejected_by_the_shared_parser() {
-    let result = enabled_from_value(USE_LAZY_HIGHLIGHT, Err(VarError::NotUnicode(OsString::from_vec(vec![0xff]))));
+    let not_utf8 = VarError::NotUnicode(OsString::from_vec(vec![0xff]));
+    let result = enabled_from_value(USE_LAZY_HIGHLIGHT, Err(not_utf8));
     assert!(matches!(result, Err(error) if error.starts_with("USE_LAZY_HIGHLIGHT is not UTF-8")));
   }
 
   #[test]
   fn the_startup_read_fails_on_a_bad_value_and_yields_one_flag_for_a_good_one() {
-    // `main` reads the value once and stops on the error; the chat page reads the flag the state carries.
+    // `main` reads the value once and stops on the error; the chat page reads the flag the state
+    // carries.
     let error = enabled_from_value(USE_LAZY_HIGHLIGHT, Ok("maybe".to_string())).unwrap_err();
     assert!(error.starts_with(USE_LAZY_HIGHLIGHT), "{error}");
     assert_eq!(enabled_from_value(USE_LAZY_HIGHLIGHT, Ok("0".to_string())), Ok(false));

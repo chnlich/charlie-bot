@@ -43,7 +43,7 @@ import fs from 'node:fs';
 // The fields each kind's log line carries, in the order the server writes them after `diag_client`.
 const FIELDS = {
   switch: ['kind', 'phase', 'from_session', 'to_session', 'generation', 'winner_generation', 'elapsed_ms',
-    'error', 'client_ts', 'request_start', 'response_start', 'response_end', 'transfer_size', 'forwarded_for'],
+    'error', 'stack', 'client_ts', 'request_start', 'response_start', 'response_end', 'transfer_size', 'forwarded_for'],
   send: ['kind', 'request_id', 'click_to_response_ms', 'click_to_echo_ms', 'retries', 'client_ts', 'forwarded_for'],
   socket: ['kind', 'disconnect_at', 'cause', 'close_code', 'reconnect_at', 'reconnect_count', 'catchup_at',
     'catchup_bytes', 'client_ts', 'forwarded_for'],

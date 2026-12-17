@@ -2,13 +2,14 @@
 //! logged as a single `diag_client` line carrying the event's `kind`, its fields and the browser's
 //! `forwarded_for`. No session or state is consulted. The route answers `{"ok": true}`.
 //!
-//! The six kinds and their fields are the client's telemetry contract. `switch`
-//! carries the switch phases plus the bootstrap's Resource Timing, and `send` carries one message
-//! send's click-to-response and click-to-echo waits. `socket` carries a disconnect episode and one
-//! record per subscription's catch-up. `page_load` carries the document's Navigation Timing with
-//! the open case, the first chat render and catch-up, and the page's render-blocking and
-//! same-origin resource timings. `traffic` carries one tab's per-minute received bytes by endpoint.
-//! `version_mismatch` carries the versions of a page and its peer that disagree.
+//! The six kinds and their fields are the client's telemetry contract. `switch` carries the switch
+//! phases plus the bootstrap's Resource Timing, and a `render_error` phase also carries the error's
+//! stack. `send` carries one message send's click-to-response and click-to-echo waits. `socket`
+//! carries a disconnect episode and one record per subscription's catch-up. `page_load` carries the
+//! document's Navigation Timing with the open case, the first chat render and catch-up, and the
+//! page's render-blocking and same-origin resource timings. `traffic` carries one tab's per-minute
+//! received bytes by endpoint. `version_mismatch` carries the versions of a page and its peer that
+//! disagree.
 
 use std::sync::Arc;
 
@@ -34,6 +35,10 @@ use crate::reload_events::{self, PageLoadBody, VersionMismatchBody};
 /// The point logs at most this many code points of a switch's `error`, truncated to the first
 /// `MAX_ERROR_CHARS`.
 pub const MAX_ERROR_CHARS: usize = 300;
+
+/// The largest `stack` a switch carries: the first 2,000 code points of a render error's stack.
+/// The check counts code points, as `MAX_ERROR_CHARS` does.
+pub const MAX_STACK_CHARS: usize = 2000;
 
 /// The largest endpoint path one traffic row carries. The client folds the ids out of the path.
 const MAX_ENDPOINT_CHARS: usize = 200;
@@ -77,6 +82,8 @@ pub struct SwitchBody {
   #[serde(default, deserialize_with = "extract::at_least_or_null::<0, _>")]
   elapsed_ms: Option<i64>,
   error: Option<String>,
+  #[serde(default, deserialize_with = "extract::max_chars_or_null::<MAX_STACK_CHARS, _>")]
+  stack: Option<String>,
   #[serde(deserialize_with = "extract::max_chars::<MAX_TIMESTAMP_CHARS, _>")]
   client_ts: String,
   #[serde(default, deserialize_with = "extract::at_least_or_null::<0, _>")]
@@ -237,6 +244,9 @@ impl ClientEventBody {
 
 fn log_switch(body: &SwitchBody, forwarded_for: &str) {
   let error = cut_error(body.error.as_deref());
+  // A stack's line breaks would split the event across log lines: each one logs as the two
+  // characters `\n` or `\r`.
+  let stack = body.stack.as_deref().map(|stack| stack.replace('\r', "\\r").replace('\n', "\\n"));
   tracing::info!(
     kind = EventKind::Switch.as_str(),
     phase = %body.phase,
@@ -246,6 +256,7 @@ fn log_switch(body: &SwitchBody, forwarded_for: &str) {
     winner_generation = %LogValue::of_int(body.winner_generation),
     elapsed_ms = %LogValue::of_int(body.elapsed_ms),
     error = %LogValue::of(error.as_deref()),
+    stack = %LogValue::of(stack.as_deref()),
     client_ts = %body.client_ts,
     request_start = %LogValue::of_int(body.request_start),
     response_start = %LogValue::of_int(body.response_start),
@@ -554,6 +565,7 @@ mod tests {
         "winner_generation",
         "elapsed_ms",
         "error",
+        "stack",
         "client_ts",
         "request_start",
         "response_start",
@@ -908,6 +920,32 @@ mod tests {
     let event = logged_event(body).await;
     assert_eq!(field(&event, "phase"), "first_for_you_row");
     assert_eq!(field(&event, "elapsed_ms"), "534");
+  }
+
+  #[tokio::test]
+  async fn a_render_error_stack_is_logged_on_one_line() {
+    let mut body = base_body(EventKind::Switch);
+    body["phase"] = json!("render_error");
+    body["stack"] =
+      json!("TypeError: boom\n    at paint (session-open.js:1:1)\r\n    at renderSessionView");
+    let event = logged_event(body).await;
+    assert_eq!(
+      field(&event, "stack"),
+      "TypeError: boom\\n    at paint (session-open.js:1:1)\\r\\n    at renderSessionView"
+    );
+  }
+
+  #[tokio::test]
+  async fn a_stack_of_max_chars_is_logged_and_one_more_is_refused() {
+    let mut body = base_body(EventKind::Switch);
+    body["phase"] = json!("render_error");
+    body["stack"] = json!("é".repeat(MAX_STACK_CHARS));
+    let event = logged_event(body).await;
+    assert_eq!(field(&event, "stack").chars().count(), MAX_STACK_CHARS);
+
+    let mut over = base_body(EventKind::Switch);
+    over["stack"] = json!("é".repeat(MAX_STACK_CHARS + 1));
+    assert_refused(over, "value_error", json!(["body", "stack"])).await;
   }
 
   #[tokio::test]

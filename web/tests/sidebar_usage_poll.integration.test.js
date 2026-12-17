@@ -1046,7 +1046,11 @@ test('createSession switches open chat through SPA state without full reload', a
   let pushedUrl = null;
   let connected = false;
 
-  context.renderSessionView = (data) => { rendered = data; };
+  // A paint that lands runs its continuation (renderSessionView's onRendered).
+  context.renderSessionView = (data, opts = {}) => {
+    rendered = data;
+    if (opts.onRendered) opts.onRendered();
+  };
   context.history.pushState = (_state, _title, url) => { pushedUrl = url; };
   // The switch seam: the created session rides the open socket's subscribe instead of a
   // reconnect.
@@ -1128,7 +1132,11 @@ test('archiveSession removes the row inline and switches to the next rendered se
     }
     throw new Error('unexpected fetch ' + url);
   };
-  context.renderSessionView = (data) => { rendered = data; };
+  // A paint that lands runs its continuation (renderSessionView's onRendered).
+  context.renderSessionView = (data, opts = {}) => {
+    rendered = data;
+    if (opts.onRendered) opts.onRendered();
+  };
   context.history.pushState = (_state, _title, url) => { pushedUrl = url; };
   context.pollSessionStatus = () => Promise.resolve(false);
   answerArchiveConfirmations(context);

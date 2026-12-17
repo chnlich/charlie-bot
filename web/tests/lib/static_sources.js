@@ -83,7 +83,8 @@ const SPLIT_SCRIPTS = {
   'chat/rendering.js': ['chat/rendering.js', 'chat/rendering-messages.js'],
   'sidebar/groups.js': ['sidebar/groups.js', 'sidebar/groups-render.js'],
   'sidebar/session-view.js': [
-    'sidebar/session-view.js', 'sidebar/session-older.js', 'sidebar/session-open.js', 'sidebar/session-create.js',
+    'sidebar/session-view.js', 'sidebar/session-older.js', 'sidebar/render-failure.js', 'sidebar/session-open.js',
+    'sidebar/session-create.js',
   ],
 };
 

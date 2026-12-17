@@ -5,6 +5,13 @@
     SCROLL_QUIET_MS, VIEW_FOR_YOU, WINDOW_MARGIN_SCREENS, MAX_WINDOW_TURNS, registered, activeEngines,
     TurnEngine
   } = Chat.turnEngineParts;
+  // True when the node sits under the container, directly or through a holder that the container holds.
+  function isUnder(node, container) {
+    for (let n = node; n; n = n.parentNode) {
+      if (n === container) return true;
+    }
+    return false;
+  }
   const methods = Object.getOwnPropertyDescriptors({
     measureSegment(seg, el) {
       // The measured height is the layout extent: the border box plus the
@@ -495,6 +502,7 @@
     // `options.sentinel` is the page's pagination sentinel, which stays first.
     attach(options = {}) {
       const streamEl = document.getElementById('streaming-msg');
+      this.streamEl = streamEl;
       while (this.container.firstChild) this.container.removeChild(this.container.firstChild);
       if (options.sentinel) this.container.appendChild(options.sentinel);
       this.domBySeg.clear();
@@ -577,6 +585,10 @@
     },
     dispose() {
       this.alive = false;
+      // The mount re-homes the stream holder before it projects, into a holder the page holds only once the projection
+      // has placed it. A mount that throws before that leaves the holder out of the page, so dispose puts it back.
+      if (this.streamEl && !isUnder(this.streamEl, this.container)) this.container.appendChild(this.streamEl);
+      this.streamEl = null;
       this.container.removeEventListener('scroll', this.onScroll);
       if (this.cancelIdle) this.cancelIdle();
       this.idleHandle = null;

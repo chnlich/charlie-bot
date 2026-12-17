@@ -1,10 +1,10 @@
 (function() {
   const Sidebar = globalThis.Sidebar;
   const {
-    viewState, paintUsageOffline, cancelOlderPageRetry, stopThinking, teardownActiveSessionView,
+    viewState, paintUsageOffline, stopThinking, teardownActiveSessionView,
     resumeThinkingIfMidThought, ensureActiveSessionViewPolling, scheduleLazySessionDataLoad, setActiveBackendId,
     setSwitchableBackends, updateActiveBackendBadges, renderUsageFromData, ensureSentinel,
-    setWorkerTranscriptMode, setInputAreaVisible, workerAcceptsInput, fillIfShort
+    setWorkerTranscriptMode, setInputAreaVisible, workerAcceptsInput, fillIfShort, renderErrorStack, showRenderFailure
   } = Sidebar.sessionViewParts;
 // ---------------------------------------------------------------------------
 // Switch phases + bootstrap cache. Five one-line phase records per switch
@@ -179,7 +179,6 @@ registerStatusPollHold(() => switching);
 // paints the first screen, then catches up (last-state.js) and posts the session's read only once current.
 async function openSession(sessionId, fromSessionId) {
   switching = true;
-  cancelOlderPageRetry();
   const gen = ++viewState.switchGeneration;
   const switchStartedAt = Date.now();
   const reportSuperseded = () => reportSwitchEvent('superseded', fromSessionId, sessionId, gen, {
@@ -205,15 +204,9 @@ async function openSession(sessionId, fromSessionId) {
   if (draftInput) { draftInput.value = targetDraft || ''; autoResize(draftInput); }
 
   if (masterThinking) stopThinking();
+  // The teardown stands the leaving session's pagination down and aborts its in-flight requests.
   teardownActiveSessionView();
   document.getElementById('text-modal-overlay')?.setAttribute('style', 'display:none');
-
-  // The wipe below must not page the session it leaves: the pagination state stands down until
-  // the target's render re-arms it. The leaving session's in-flight requests and every
-  // superseded bootstrap abort here.
-  viewState.sessionHasMore = false;
-  viewState.sessionLoadingMore = false;
-  abortViewRequests();
 
   // The socket stays up across the switch: the frames of the session it leaves drop from here
   // until the target's subscription binds.
@@ -280,18 +273,25 @@ async function openSession(sessionId, fromSessionId) {
   // Update URL. A boot's URL already names the session.
   if (fromSessionId) history.pushState({session: sessionId}, '', '/?session=' + sessionId);
 
-  // Render content
+  // Render content. A render that throws shows the failure line; the landing waits for a render that lands.
   viewState.switchTiming = {fromSessionId, sessionId, generation: gen, startedAt: switchStartedAt, firstRowReported: false};
-  try {
-    globalThis.renderSessionView(screen.data, {stored: screen.stored, opened: true});
-  } catch (err) {
-    reportSwitchEvent('render_error', fromSessionId, sessionId, gen, {
-      error: String(err?.message || err),
-      elapsed_ms: Date.now() - switchStartedAt,
-    });
-    throw err;
-  }
+  globalThis.renderSessionView(screen.data, {
+    stored: screen.stored,
+    opened: true,
+    onRenderError: (err) => {
+      reportSwitchEvent('render_error', fromSessionId, sessionId, gen, {
+        error: String(err?.message || err),
+        stack: renderErrorStack(err),
+        elapsed_ms: Date.now() - switchStartedAt,
+      });
+      switching = false;
+    },
+    onRendered: () => landSwitch(sessionId, fromSessionId, gen, switchStartedAt, screen),
+  });
+}
 
+// The landing of a switch whose first screen has rendered. The line's retry runs it when the render lands.
+function landSwitch(sessionId, fromSessionId, gen, switchStartedAt, screen) {
   // The local unread clear and the row dot repaint at the landed render. The server's read POST waits for the catch-up
   // (last-state.js), so a superseded or failed open posts none. The read reports the dot the row showed here.
   const dotShown = ownUnread(sessionId);
@@ -349,17 +349,20 @@ async function refetchFirstScreen(open) {
   }
   if (screen === null || gen !== viewState.switchGeneration || catchUp !== open) return;
   if (screen.stored) throw new Error('a network-only first screen was answered from a copy');
-  globalThis.renderSessionView(screen.data);
-  eventCursor = screen.data.event_count;
-  beginCatchUp({
-    sessionId: open.sessionId,
-    storedPosition: screen.data.event_count,
-    copyBytes: null,
-    listPending: open.listPending,
-    readDot: open.readDot,
+  globalThis.renderSessionView(screen.data, {
+    onRendered: () => {
+      eventCursor = screen.data.event_count;
+      beginCatchUp({
+        sessionId: open.sessionId,
+        storedPosition: screen.data.event_count,
+        copyBytes: null,
+        listPending: open.listPending,
+        readDot: open.readDot,
+      });
+      // The page's one socket moves to the network first screen's position: its replay starts there.
+      requestSessionSubscription(open.sessionId, screen.data.event_count, null);
+    },
   });
-  // The page's one socket moves to the network first screen's position: its replay starts there.
-  requestSessionSubscription(open.sessionId, screen.data.event_count, null);
 }
 function reportForYouFirstRow(sessionId) {
   const timing = viewState.switchTiming;
@@ -385,12 +388,30 @@ function openMountOptions(session, data, messages) {
   return {pinned: false, readingAnchor: {kind: 'message', id: lastAssistant.id, offset: 0}};
 }
 
+// Every open path renders through this guard. A paint that throws, for any reason, logs to the console, tears down the
+// partial view, and shows the failure line whose retry paints the same data again. The retry is the only path back:
+// nothing repaints on its own. `onRenderError(err)` runs before the line shows; `onRendered()` runs once a paint
+// lands, outside the guard, so an error in the landing propagates to its caller.
+function renderSessionView(data, opts = {}) {
+  try {
+    paintSessionView(data, opts);
+  } catch (err) {
+    console.error('renderSessionView failed:', err);
+    teardownActiveSessionView();
+    hideStreaming();
+    if (opts.onRenderError) opts.onRenderError(err);
+    showRenderFailure(() => renderSessionView(data, opts));
+    return;
+  }
+  if (opts.onRendered) opts.onRendered();
+}
+
+// `opened` marks an open of the session (a switch or the page's own load), where a draft link in the URL names the
+// card to go to. A re-render of the same open (the first-screen refetch) passes nothing and does not jump again.
 // A worker leaf's closing line in its own chat projection: the close event
 // projects to the system message "Task <outcome>: <summary>", and the leaf's
 // delivery banner shows that summary.
-// `opened` marks an open of the session (a switch or the page's own load), where a draft link in the URL names the
-// card to go to. A re-render of the same open (the first-screen refetch) passes nothing and does not jump again.
-function renderSessionView(data, {stored = false, opened = false} = {}) {
+function paintSessionView(data, {stored = false, opened = false} = {}) {
   const session = data.session;
   const messages = data.messages || [];
   setActiveSessionBackend(session.backend);

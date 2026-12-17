@@ -619,6 +619,9 @@ function ingestLiveMessage(msg, sessionId, forceScroll) {
 }
 
 function _appendRenderedMessage(html, forceScroll) {
+  // A failed render's line holds the chat area alone. A message that arrives while it shows is not drawn; the retry's
+  // paint and catch-up draw the session's messages once.
+  if (document.getElementById('render-failure')) return;
   const container = document.getElementById('messages');
   const wasAtBottom = shouldAutoScroll(container);
   const wrapper = document.createElement('div');

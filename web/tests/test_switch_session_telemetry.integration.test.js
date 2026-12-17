@@ -551,22 +551,294 @@ test('clearing the message area triggers no pagination fetch for the session it 
 });
 
 // ---------------------------------------------------------------------------
-// Acceptance: render_error logged then rethrown
+// Acceptance: a render that throws shows the failure line; its retry renders the session
 // ---------------------------------------------------------------------------
 
-test('render error is logged with the message and rethrown', async () => {
+// The paint's tray render runs late in each paint and reads its global at call time, so a throw there fails a paint
+// after the chat area is built. The first `times` calls throw what `makeError` builds.
+function failTrayPaints(context, times, makeError = () => new Error('boom')) {
+  const real = context.renderPendingTriggersTray;
+  assert.equal(typeof real, 'function', 'the paint reaches the tray render through its global');
+  let left = times;
+  context.renderPendingTriggersTray = (...args) => {
+    if (left > 0) {
+      left -= 1;
+      throw makeError();
+    }
+    return real(...args);
+  };
+}
+
+// The console the render guard writes to: the harness records its arguments instead of printing them.
+function captureConsoleErrors(context) {
+  const errors = [];
+  context.console = {error: (...args) => errors.push(args), log: () => {}, warn: () => {}};
+  return errors;
+}
+
+function failureLine(h) {
+  return h.messages.children.find((child) => child.id === 'render-failure') || null;
+}
+
+function pressTryAgain(line) {
+  for (const handler of line.children[1]._listeners.click) handler({});
+}
+
+test('a render that throws shows the failure line, and its retry renders the session', async () => {
   const h = buildSwitchHarness();
-  h.context.renderSessionView = () => { throw new Error('boom'); };
+  const logged = captureConsoleErrors(h.context);
+  failTrayPaints(h.context, 1);
 
   const click = h.context.switchSession('session-b');
   h.resolveLastSwitch();
-  await assert.rejects(click, /boom/);
+  await click;
 
+  const line = failureLine(h);
+  assert.ok(line, 'the chat area shows the failure line');
+  assert.equal(line.getAttribute('role'), 'alert');
+  assert.equal(line.children[0].textContent, 'This session could not be displayed.');
+  assert.equal(line.children[1].textContent, 'Try again');
+  assert.equal(h.messages.children.length, 1, 'the failed paint leaves nothing beside the line');
+  assert.equal(logged.length, 1, 'the error reaches the console');
+  assert.equal(logged[0][1].message, 'boom');
+  assert.equal(h.context.switching, false, 'the failed switch releases the status poll hold');
   assert.deepEqual(h.telemetryPosts.map((t) => t.phase), ['started', 'render_error']);
   const re = h.telemetryPosts[1];
   assert.equal(re.error, 'boom');
   assert.equal(re.to_session, 'session-b');
   assert.equal(typeof re.elapsed_ms, 'number');
+
+  pressTryAgain(line);
+  await flush();
+  assert.equal(failureLine(h), null, 'the retry replaces the line with the session');
+  assert.match(h.messages.innerHTML, /hello from session-b/, 'the retry shows the session’s messages');
+  assert.deepEqual(h.telemetryPosts.map((t) => t.phase), ['started', 'render_error', 'completed']);
+});
+
+test('a retry that throws again shows the failure line and its button again', async () => {
+  const h = buildSwitchHarness();
+  captureConsoleErrors(h.context);
+  failTrayPaints(h.context, 2);
+
+  const click = h.context.switchSession('session-b');
+  h.resolveLastSwitch();
+  await click;
+  pressTryAgain(failureLine(h));
+  await flush();
+
+  const line = failureLine(h);
+  assert.ok(line, 'the second failure shows the line again');
+  assert.equal(line.children[1].textContent, 'Try again');
+  assert.deepEqual(h.telemetryPosts.map((t) => t.phase), ['started', 'render_error', 'render_error']);
+
+  pressTryAgain(line);
+  await flush();
+  assert.equal(failureLine(h), null);
+  assert.match(h.messages.innerHTML, /hello from session-b/);
+  assert.deepEqual(h.telemetryPosts.map((t) => t.phase), ['started', 'render_error', 'render_error', 'completed']);
+});
+
+// Arms one throw in the paint at a named call: `before` throws ahead of the real call, `after` lets it run and throws.
+function failOnce(owner, name, when) {
+  const real = owner[name];
+  assert.equal(typeof real, 'function', `the paint reaches ${name} through its owner`);
+  let armed = true;
+  owner[name] = (...args) => {
+    if (!armed) return real.apply(owner, args);
+    armed = false;
+    if (when === 'before') throw new Error('boom');
+    real.apply(owner, args);
+    throw new Error('boom');
+  };
+}
+
+// Throws on the nth message row the paint builds, so the list mount fails after the rows before it are in.
+function failRowBuild(context, nth) {
+  const real = context.renderMessage;
+  assert.equal(typeof real, 'function', 'the rows are built through renderMessage');
+  let built = 0;
+  context.renderMessage = (...args) => {
+    built += 1;
+    if (built === nth) throw new Error('boom');
+    return real(...args);
+  };
+}
+
+const ROW_WORDS = ['one', 'two', 'three', 'four'];
+
+// A session with an older page behind it, so a view that stays armed for pagination would ask for that page.
+function pagedSession(h, sessionId) {
+  const payload = h.payloadFor(sessionId);
+  payload.has_more = true;
+  payload.oldest_message_ordinal = 5;
+  payload.messages = ROW_WORDS.map((word, i) => ({role: 'assistant', content: 'row ' + word, event_index: 5 + i}));
+  return payload;
+}
+
+// A message row names its text in a data-raw attribute and again as its visible text: count
+// the attribute, once per row.
+function countRows(html, text) {
+  return html.split(`data-raw="${text}"`).length - 1;
+}
+
+function assertPaginationStoodDown(h) {
+  assert.equal(h.context.Sidebar.sessionViewParts.viewState.sessionHasMore, false,
+      'the failed view stands its pagination down, so no older page is asked for');
+}
+
+// Each throw point of the paint: the line stands alone, the failed view stands its pagination down, and the retry
+// draws each message once.
+const PAINT_THROW_POINTS = [
+  {name: 'at the start', arm: (h) => failOnce(h.context, 'setActiveSessionBackend', 'before')},
+  {name: 'after the header name', arm: (h) => failOnce(h.context, 'refreshDisplayedSessionName', 'after')},
+  {name: 'after Chat.ForYou.viewFor', arm: (h) => failOnce(h.context.Chat.ForYou, 'viewFor', 'after')},
+  {name: 'inside the list mount, after three rows', arm: (h) => failRowBuild(h.context, 3)},
+  // The turn engine mounts the rows when the page has the engine (the document can walk a tree); its mount moves
+  // the stream element into its own holder, so this point is the one that reaches the engine's dispose.
+  {name: 'inside the turn engine mount, after three rows', engine: true, arm: (h) => failRowBuild(h.context, 3)},
+  {name: 'at the end', arm: (h) => failTrayPaints(h.context, 1)},
+];
+
+// Puts the turn engine on the page. The engine reads each node's box to place it, detaches its scroll listener on
+// dispose, and empties the container through firstChild; the vm elements have no layout and no firstChild, so every
+// box is empty and firstChild reads the first child.
+function enableTurnEngine(h) {
+  const box = () => ({top: 0, left: 0, width: 0, height: 0, bottom: 0, right: 0});
+  Object.defineProperty(h.messages, 'firstChild', {get: () => h.messages.children[0] || null});
+  const realCreate = h.context.document.createElement;
+  h.context.document.createElement = (...args) => {
+    const el = realCreate(...args);
+    el.getBoundingClientRect = box;
+    el.replaceWith = function replaceWith(node) {
+      this.parentNode.insertBefore(node, this);
+      this.parentNode.removeChild(this);
+    };
+    return el;
+  };
+  h.context.document.createTreeWalker = () => ({});
+  h.messages.getBoundingClientRect = box;
+  h.messages.removeEventListener = () => {};
+}
+
+for (const point of PAINT_THROW_POINTS) {
+  test(`a render that throws ${point.name} shows the line alone, and its retry draws each message once`, async () => {
+    const h = buildSwitchHarness();
+    captureConsoleErrors(h.context);
+    if (point.engine) enableTurnEngine(h);
+    pagedSession(h, 'session-b');
+    point.arm(h);
+
+    const click = h.context.switchSession('session-b');
+    h.resolveLastSwitch();
+    await click;
+
+    const line = failureLine(h);
+    assert.ok(line, 'the chat area shows the failure line');
+    assert.equal(h.messages.children.length, 1, 'the line stands alone in the chat area');
+    assert.equal(h.messages.children[0], line);
+    assertPaginationStoodDown(h);
+
+    pressTryAgain(line);
+    await flush();
+    assert.equal(failureLine(h), null, 'the retry replaces the line with the session');
+    for (const word of ROW_WORDS) {
+      const drawn = countRows(h.messages.innerHTML, 'row ' + word);
+      // The engine builds its rows in idle slices that the stub's timers never run, so its rows are checked in the
+      // browser run; here the retry must not draw a row twice.
+      if (point.engine) assert.ok(drawn <= 1, `the retry draws "row ${word}" at most once`);
+      else assert.equal(drawn, 1, `the retry draws "row ${word}" once`);
+    }
+  });
+}
+
+test('a transcript poll in flight when a render fails lands no rows under the failure line', async () => {
+  const h = buildSwitchHarness();
+  captureConsoleErrors(h.context);
+  const pollTicks = [];
+  h.context.setInterval = (fn) => {
+    pollTicks.push(fn);
+    return 1;
+  };
+  const worker = h.payloadFor('session-b');
+  worker.session.profile = 'worker';
+  worker.worker_summary = {task_state: 'open', runs: [], closing: {}};
+  // The transcript request answers only when the test says so, and rejects on an abort as fetch does.
+  const transcriptAnswers = [];
+  const baseFetch = h.context.fetch;
+  h.context.fetch = (url, opts = {}) => {
+    if (!url.includes('/transcript?')) return baseFetch(url, opts);
+    return new Promise((resolve, reject) => {
+      transcriptAnswers.push(resolve);
+      opts.signal.addEventListener('abort', () => reject(new Error('aborted')));
+    });
+  };
+
+  const click = h.context.switchSession('session-b');
+  h.resolveLastSwitch();
+  await click;
+  assert.equal(pollTicks.length, 1, 'the worker open starts the transcript poll');
+  const poll = pollTicks[0]();
+  await flush();
+  assert.equal(transcriptAnswers.length, 1, 'the poll is in flight when the render fails');
+
+  failTrayPaints(h.context, 1);
+  h.context.renderSessionView(worker);
+  const line = failureLine(h);
+  assert.ok(line, 'the re-render fails and shows the line');
+
+  // The poll's answer arrives after the failure: a reset carrying messages the failed view must not draw.
+  transcriptAnswers[0]({
+    ok: true,
+    json: async () => ({
+      reset: true,
+      messages: [{role: 'assistant', content: 'poll row', event_index: 5}],
+      revision: 'r1',
+      total: 1,
+      summary: {task_state: 'open', runs: [], closing: {}},
+    }),
+  });
+  await poll;
+  await flush();
+  assert.equal(h.messages.children.length, 1, 'the late poll adds no row beside the line');
+  assert.equal(h.messages.children[0], line);
+  assert.equal(countRows(h.messages.innerHTML, 'poll row'), 0);
+});
+
+test('a message that arrives while the failure line shows adds no row under it', async () => {
+  const h = buildSwitchHarness();
+  captureConsoleErrors(h.context);
+  failTrayPaints(h.context, 1);
+  const click = h.context.switchSession('session-b');
+  h.resolveLastSwitch();
+  await click;
+  const line = failureLine(h);
+  assert.ok(line, 'the failed render shows the line');
+
+  h.context.appendMessageObject({role: 'assistant', content: 'a live reply', event_index: 9}, 'session-b', false);
+  await flush();
+  assert.equal(h.messages.children.length, 1, 'the live message adds no row beside the line');
+  assert.equal(h.messages.children[0], line);
+  assert.equal(countRows(h.messages.innerHTML, 'a live reply'), 0);
+});
+
+test('a render_error report carries the error stack cut to its first 2,000 code points', async () => {
+  const h = buildSwitchHarness();
+  captureConsoleErrors(h.context);
+  const stack = '𐍈'.repeat(2500);  // 2,500 code points, 5,000 UTF-16 units: the cut counts code points
+  failTrayPaints(h.context, 1, () => {
+    const err = new Error('boom');
+    err.stack = stack;
+    return err;
+  });
+
+  const click = h.context.switchSession('session-b');
+  h.resolveLastSwitch();
+  await click;
+
+  const re = h.telemetryPosts[1];
+  assert.equal(re.phase, 'render_error');
+  assert.equal(re.stack, Array.from(stack).slice(0, 2000).join(''));
+  assert.equal(Array.from(re.stack).length, 2000);
 });
 
 // ---------------------------------------------------------------------------

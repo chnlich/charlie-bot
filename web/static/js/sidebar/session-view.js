@@ -191,6 +191,9 @@ function teardownActiveSessionView() {
   resetLazySessionData();
   dropCatchUp();
   disposeActiveTurnEngine();
+  // The view this leaves stands its pagination down, and its pending requests abort here.
+  Sidebar.sessionViewParts.standDownOlderPages();
+  abortViewRequests();
   document.dispatchEvent(new CustomEvent('charliebot:session-view-teardown'));
   uploadedFiles = [];
   renderFileChips();

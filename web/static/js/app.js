@@ -64,17 +64,22 @@ document.addEventListener('DOMContentLoaded', () => {
   // Initial chat render uses the server-embedded minimal bootstrap so refresh
   // and SPA switches share the same renderer without a duplicate /view fetch.
   if (SESSION_ID) {
-    renderSessionView(SESSION_BOOTSTRAP, {opened: true});
-    const dotShown = ownUnread(SESSION_ID);
-    recordUnreadFact(SESSION_ID, false);
-    // The same paint clears the opened row's dot and every ancestor's subtree mark.
-    refreshSessionIndicator(SESSION_ID);
-    beginCatchUp({
-      sessionId: SESSION_ID,
-      storedPosition: SESSION_BOOTSTRAP.event_count,
-      copyBytes: null,
-      listPending: false,
-      readDot: dotShown,
+    // The catch-up waits for a paint that lands: a paint that throws shows the failure line instead.
+    renderSessionView(SESSION_BOOTSTRAP, {
+      opened: true,
+      onRendered: () => {
+        const dotShown = ownUnread(SESSION_ID);
+        recordUnreadFact(SESSION_ID, false);
+        // The same paint clears the opened row's dot and every ancestor's subtree mark.
+        refreshSessionIndicator(SESSION_ID);
+        beginCatchUp({
+          sessionId: SESSION_ID,
+          storedPosition: SESSION_BOOTSTRAP.event_count,
+          copyBytes: null,
+          listPending: false,
+          readDot: dotShown,
+        });
+      },
     });
   }
   restoreSidebarFromUrl();

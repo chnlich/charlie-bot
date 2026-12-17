@@ -118,6 +118,14 @@ function cancelOlderPageRetry() {
   viewState.olderPageRetryDelayMs = PAGE_REQUEST_RETRY_BASE_MS;
 }
 
+// The view that leaves stands its pagination down: no older page starts for it, and a page
+// in flight drops when it lands.
+function standDownOlderPages() {
+  cancelOlderPageRetry();
+  viewState.sessionHasMore = false;
+  viewState.sessionLoadingMore = false;
+}
+
 function scheduleOlderPageRetry(container) {
   if (navigator.onLine === false) {
     viewState.olderPageRetryOnline = () => {
@@ -200,7 +208,10 @@ async function loadOlderIfNeeded(container, isContinuation) {
   const timeout = setTimeout(() => abortCtrl.abort(), OLDER_PAGE_IDLE_TIMEOUT_MS);
   let pageLanded = false;
   let retryable = false;
-  const stale = () => flight.generation !== viewState.switchGeneration || flight.sessionId !== SESSION_ID;
+  // A flight is stale once a switch supersedes it or its view stands down (teardown clears
+  // sessionHasMore, and no flight starts without it).
+  const stale = () => flight.generation !== viewState.switchGeneration || flight.sessionId !== SESSION_ID
+    || !viewState.sessionHasMore;
   try {
     // The page's own timeout and the switch's view abort both cancel the flight.
     let res;
@@ -451,7 +462,7 @@ function renderUsageFromData(usage) {
 }
 
   Object.assign(Sidebar.sessionViewParts, {
-    paintUsageOffline, cancelOlderPageRetry, renderUsageFromData, ensureSentinel, fillIfShort,
-    initScrollPagination, loadOlderIfNeeded, seekOlderUntil
+    paintUsageOffline, cancelOlderPageRetry, standDownOlderPages, renderUsageFromData, ensureSentinel,
+    fillIfShort, initScrollPagination, loadOlderIfNeeded, seekOlderUntil
   });
 })();

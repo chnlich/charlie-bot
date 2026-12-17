@@ -100,8 +100,9 @@ async function createTaskNode(taskParentId, group) {
     THINKING_SINCE = data.thinking_since || null;
     eventCursor = bootstrap.event_count;
     history.pushState({session: data.id}, '', '/?session=' + data.id);
-    globalThis.renderSessionView(bootstrap);
-    requestSessionSubscription(data.id, bootstrap.event_count, null);
+    globalThis.renderSessionView(bootstrap, {
+      onRendered: () => requestSessionSubscription(data.id, bootstrap.event_count, null),
+    });
     switching = false;
 
     const input = document.getElementById('msg-input');

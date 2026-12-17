@@ -83,13 +83,15 @@ test('a superseded switch generation never posts /read', async () => {
       'the superseded generation must return before the POST, not after it');
 });
 
-test('a render error posts no /read', async () => {
+test('a render error posts no /read, and the switch ends with the failure line', async () => {
   const h = buildHarness();
-  h.context.renderSessionView = () => { throw new Error('boom'); };
+  // The paint's tray render throws: a paint that fails after the chat area is built.
+  h.context.renderPendingTriggersTray = () => { throw new Error('boom'); };
 
-  await assert.rejects(h.context.switchSession('session-b'), /boom/);
+  await h.context.switchSession('session-b');
 
-  assert.deepEqual(h.readPosts, []);
+  assert.deepEqual(h.readPosts, [], 'the landing waits for a paint that lands');
+  assert.equal(h.context.switching, false);
 });
 
 // ---------------------------------------------------------------------------

@@ -21,7 +21,7 @@ use super::burst_read;
 use super::decision::Decision;
 use super::message;
 use super::operator_answer;
-use super::pipeline::Pipeline;
+use super::pipeline::{Pipeline, Timing};
 use super::ts::SlackTs;
 
 /// The file mode of the output: the replies and the messages in it are the operator's.
@@ -162,7 +162,7 @@ async fn decide_trigger(
     return Ok(Outcome::AlreadyDecided);
   }
   let as_of = last.ts.plus_secs(AS_OF_DELAY_SECS);
-  let Some(decided) = pipeline.decide(&last, as_of).await? else {
+  let Some(decided) = pipeline.decide(&last, as_of, Timing::Backfill).await? else {
     bail!("the burst's last message {} is a bot's post", last.ts);
   };
   if decided.burst.last.ts != last.ts {

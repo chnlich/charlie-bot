@@ -9,16 +9,18 @@ use serde::Serialize;
 use super::decision::{Source, SourceKind};
 
 /// The most characters one item shows the writer, so one long source cannot crowd out the rest.
-const MAX_ITEM_CHARS: usize = 1_000;
+pub const MAX_ITEM_CHARS: usize = 1_000;
 
 /// One source's text, with the kind and the link the reply cites it by. A context-only item is the current
-/// conversation's own AI posts: the writer may read it, but a reply cannot rest on it.
+/// conversation's own AI posts: the writer may read it, but a reply cannot rest on it. A job item names the host it was
+/// read from, because two hosts may hold the same job id.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Item {
   pub kind: SourceKind,
   pub text: String,
   pub link: Option<String>,
   pub context_only: bool,
+  pub host: Option<String>,
 }
 
 /// One item as the writer and the checker read it: a JSON object, so that the text's quotes and line breaks stay
@@ -28,6 +30,7 @@ pub struct Rendered {
   pub n: usize,
   pub kind: &'static str,
   pub link: Option<String>,
+  pub host: Option<String>,
   pub text: String,
 }
 
@@ -64,6 +67,7 @@ impl Material {
         n: index + 1,
         kind: item.kind.label(),
         link: item.link.clone(),
+        host: item.host.clone(),
         text: item.text.chars().take(MAX_ITEM_CHARS).collect(),
       })
       .collect()
@@ -101,6 +105,7 @@ mod tests {
       text: text.to_string(),
       link: Some(format!("https://example.test/{text}")),
       context_only: false,
+      host: None,
     }
   }
 

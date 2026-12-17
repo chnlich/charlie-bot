@@ -27,6 +27,10 @@ pub(crate) struct SlackConfig {
   /// material reaches a reply.
   #[serde(default)]
   pub auto_reply_orgs: Vec<String>,
+  /// The ssh aliases of the Slurm hosts the auto-reply may read a job's status and readable log from. Empty means no job
+  /// material reaches a reply, and no ssh process starts. Each alias is a plain ssh host alias, with no user or port.
+  #[serde(default)]
+  pub auto_reply_job_hosts: Vec<String>,
 }
 
 /// The name of the registered `slack:` config section, and of the `slack` section of `credentials.yaml`.

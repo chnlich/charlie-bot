@@ -172,9 +172,9 @@ impl Store {
   /// Start one background refresh of a stale index, or report that one is in flight, or that the store has no handle to
   /// refresh itself through.
   ///
-  /// The refresh renews the index when the home still holds the inputs it read. Otherwise it rebuilds the index. A
-  /// build that started is discarded when the tree generation moved while it ran, exactly as a foreground build's
-  /// result is.
+  /// The refresh renews the index, and marks each session whose inputs moved for the next read to merge. It rebuilds the
+  /// index only when the switch is off and a session moved, or when the renewal cannot read the home. A build that
+  /// started is discarded when the tree generation moved while it ran, exactly as a foreground build's result is.
   fn refresh_tree_index_in_background(&self) -> bool {
     let Some(store) = self.tree_index_self.get().and_then(Weak::upgrade) else { return false };
     let Some(leader) = self.tree_index_flight.try_begin() else { return true };

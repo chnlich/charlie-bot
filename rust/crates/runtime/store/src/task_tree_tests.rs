@@ -25,6 +25,7 @@ use crate::store::{
   StoreHookFuture, StoreHooks,
 };
 use crate::streaming::{SIDEBAR_CHANNEL, Subscription};
+use crate::tree_index_renew::TREE_INDEX_SWEEP_SLICES;
 
 /// The heading pattern `^\s{0,3}#{1,6}(\s|$)`: up to three leading spaces, one to six marks, then
 /// whitespace or the line's end.
@@ -545,7 +546,7 @@ async fn tree_index_reuses_cached_metadata_and_shares_its_snapshot() {
 }
 
 #[tokio::test]
-async fn a_stale_tree_index_serves_its_snapshot_while_a_background_thread_publishes_the_next() {
+async fn a_stale_tree_index_serves_its_snapshot_while_a_background_renewal_merges_the_edit() {
   let home = tempfile::tempdir().unwrap();
   let store = Arc::new(make_store(home.path()));
   let root = create_node(&store, "refresh-root", None, TaskProfile::Manager).await;
@@ -572,8 +573,9 @@ async fn a_stale_tree_index_serves_its_snapshot_while_a_background_thread_publis
     }
     std::thread::sleep(Duration::from_millis(10));
   }
-  assert!(!Arc::ptr_eq(&refreshed, &first), "the background build publishes the next index");
-  assert_eq!(store.task_tree_index_build_count(), 2, "the background build is the second one");
+  assert!(!Arc::ptr_eq(&refreshed, &first), "the background renewal merges the edit into the next index");
+  assert_eq!(store.task_tree_index_build_count(), 1, "the edited metadata merges without a build");
+  assert_eq!(refreshed.metas[&root.id].name, "renamed by another process", "the merged session carries the edit");
 }
 
 #[tokio::test]
@@ -607,8 +609,9 @@ async fn a_stale_tree_index_whose_inputs_hold_keeps_its_build() {
 async fn a_sweep_compares_every_session_within_its_slice_count() {
   let home = tempfile::tempdir().unwrap();
   let store = Arc::new(make_store(home.path()));
+  // One session per slice: the edited session, the last of them, is reached only by the last renewal.
   let mut nodes = Vec::new();
-  for index in 0..25 {
+  for index in 0..TREE_INDEX_SWEEP_SLICES {
     nodes.push(create_node(&store, &format!("sweep-{index:02}"), None, TaskProfile::Manager).await);
   }
   for node in &nodes {
@@ -627,25 +630,28 @@ async fn a_sweep_compares_every_session_within_its_slice_count() {
   meta["name"] = Value::String("renamed by another process".to_string());
   fs::write(&path, serde_json::to_string(&meta).unwrap()).unwrap();
 
-  let mut index = Arc::clone(&first);
-  let mut renewals = 0;
-  while renewals < TREE_INDEX_SWEEP_SLICES && Arc::ptr_eq(&index, &first) {
+  // Each of the sweep's renewals compares one slice and marks what moved. The last renewal marks the edit, and the
+  // read after it merges the mark.
+  for _ in 0..TREE_INDEX_SWEEP_SLICES {
     store.expire_tree_index_for_test();
-    index = store.tree_index().unwrap();
-    for _ in 0..200 {
-      if !store.tree_index_flight.in_flight() {
-        break;
-      }
-      std::thread::sleep(Duration::from_millis(1));
+    store.tree_index().unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while store.tree_index_flight.in_flight() {
+      assert!(std::time::Instant::now() < deadline, "the renewal ends");
+      std::thread::yield_now();
     }
-    renewals += 1;
   }
-  assert!(!Arc::ptr_eq(&index, &first), "a sweep compares the edited session within its slice count");
-  assert_eq!(store.task_tree_index_build_count(), 2, "the moved input rebuilds the index once");
+  store.expire_tree_index_for_test();
+  let index = store.tree_index().unwrap();
+  assert_eq!(
+    index.metas[&last].name, "renamed by another process",
+    "a sweep of TREE_INDEX_SWEEP_SLICES renewals reaches the edited session"
+  );
+  assert_eq!(store.task_tree_index_build_count(), 1, "the moved input merges into the index without a build");
 }
 
 #[tokio::test]
-async fn a_stale_tree_index_whose_live_history_grew_rebuilds() {
+async fn a_stale_tree_index_whose_live_history_grew_merges_the_append() {
   use std::io::Write;
 
   let home = tempfile::tempdir().unwrap();
@@ -657,8 +663,8 @@ async fn a_stale_tree_index_whose_live_history_grew_rebuilds() {
   assert_eq!(store.task_tree_index_build_count(), 1);
 
   store.enable_tree_index_background_refresh();
-  // Another process appended to the live log: the history identity the build read has moved, so the renewal must
-  // refuse the cached index and rebuild it.
+  // Another process appended to the live log: the history identity the build read has moved, so the renewal marks the
+  // session for the next read to merge.
   let mut log = fs::OpenOptions::new().append(true).open(store.chat_events_path(&root.id)).unwrap();
   log.write_all(b"{\"id\":\"external-append\",\"type\":\"user\",\"content\":\"outside the server\"}\n").unwrap();
   drop(log);
@@ -674,12 +680,15 @@ async fn a_stale_tree_index_whose_live_history_grew_rebuilds() {
     }
     std::thread::sleep(Duration::from_millis(10));
   }
-  assert!(!Arc::ptr_eq(&refreshed, &first), "the background build publishes the next index");
-  assert_eq!(store.task_tree_index_build_count(), 2, "the moved history identity earns the second build");
+  assert!(!Arc::ptr_eq(&refreshed, &first), "the background renewal merges the append into the next index");
+  assert_eq!(store.task_tree_index_build_count(), 1, "the moved history identity merges without a build");
+  let sessions_dir = fs::File::open(store.config().sessions_dir()).unwrap();
+  let input = read_tree_input(&sessions_dir, &root.id, &mut Vec::with_capacity(96)).unwrap();
+  assert_eq!(refreshed.inputs, [input], "the merged history identity matches the append");
 }
 
 #[tokio::test]
-async fn a_session_added_behind_the_build_rebuilds_the_stale_index() {
+async fn a_session_added_behind_the_build_merges_into_the_stale_index() {
   let home = tempfile::tempdir().unwrap();
   let store = Arc::new(make_store(home.path()));
   let root = create_node(&store, "add-root", None, TaskProfile::Manager).await;
@@ -689,7 +698,7 @@ async fn a_session_added_behind_the_build_rebuilds_the_stale_index() {
   let builds = store.task_tree_index_build_count();
 
   // Another process creates a session directory the build never read. Its arrival moves the sessions directory's
-  // identity, so the renewal walks the names, finds the one the build lacks and rebuilds.
+  // identity, so the renewal walks the names, finds the one the build lacks and marks it for the next read to merge.
   let other = make_store(home.path());
   let added = create_node(&other, "added-behind-the-build", None, TaskProfile::Manager).await;
   store.enable_tree_index_background_refresh();
@@ -705,13 +714,13 @@ async fn a_session_added_behind_the_build_rebuilds_the_stale_index() {
     }
     std::thread::sleep(Duration::from_millis(10));
   }
-  assert!(!Arc::ptr_eq(&refreshed, &first), "the new session directory earns a rebuild");
-  assert_eq!(store.task_tree_index_build_count(), builds + 1, "the build that lacks the new directory is replaced");
+  assert!(!Arc::ptr_eq(&refreshed, &first), "the new session directory merges into the next index");
+  assert_eq!(store.task_tree_index_build_count(), builds, "the new session directory merges without a build");
   assert!(refreshed.metas.contains_key(&added.id), "the rebuilt index holds the session the build never saw");
 }
 
 #[tokio::test]
-async fn a_session_removed_behind_the_build_rebuilds_the_stale_index() {
+async fn a_session_removed_behind_the_build_merges_out_of_the_stale_index() {
   let home = tempfile::tempdir().unwrap();
   let store = Arc::new(make_store(home.path()));
   let root = create_node(&store, "remove-root", None, TaskProfile::Manager).await;
@@ -722,7 +731,7 @@ async fn a_session_removed_behind_the_build_rebuilds_the_stale_index() {
   let builds = store.task_tree_index_build_count();
 
   // Another process removes the child's session directory. Its departure moves the sessions directory's identity,
-  // so the renewal walks the names and finds the list shorter than the build's.
+  // so the renewal walks the names and marks the child the build still lists for the next read to merge.
   fs::remove_dir_all(store.config().sessions_dir().join(&child.id)).unwrap();
   store.enable_tree_index_background_refresh();
   store.expire_tree_index_for_test();
@@ -737,8 +746,8 @@ async fn a_session_removed_behind_the_build_rebuilds_the_stale_index() {
     }
     std::thread::sleep(Duration::from_millis(10));
   }
-  assert!(!Arc::ptr_eq(&refreshed, &first), "the departed session directory earns a rebuild");
-  assert_eq!(store.task_tree_index_build_count(), builds + 1, "the build that still lists the child is replaced");
+  assert!(!Arc::ptr_eq(&refreshed, &first), "the departed session directory merges out of the next index");
+  assert_eq!(store.task_tree_index_build_count(), builds, "the departed session directory merges without a build");
   assert!(!refreshed.metas.contains_key(&child.id), "the rebuilt index drops the session the build still listed");
 }
 

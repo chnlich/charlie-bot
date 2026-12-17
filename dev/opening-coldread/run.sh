@@ -60,7 +60,10 @@ pick_build_host() {
   HOST=$(cd "$REPO" && ENABLE_BUILD_HOST_FAILOVER=1 dev/remote-run/run.sh --pick-host '~/.local/bin/claude') || exit $?
   export REMOTE_RUN_BUILD_HOST=$HOST ENABLE_BUILD_HOST_FAILOVER=0
 }
-REMOTE_SCRATCH=scripts/20261209_opening_coldread
+# The scratch home on the build host. A run that shares a build host with another run names its own scratch with
+# OPENING_COLDREAD_REMOTE_SCRATCH: stage and unstage write and remove one credential copy at this path, so two runs on
+# one path remove each other's copy.
+REMOTE_SCRATCH=${OPENING_COLDREAD_REMOTE_SCRATCH:-scripts/20261209_opening_coldread}
 # The probe's error texts for a run that no backend answered: an infra error, counted apart from verdict misses.
 INFRA_RE='no light backend answered|no answer from the build host'
 

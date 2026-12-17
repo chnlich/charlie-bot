@@ -17,7 +17,7 @@ fn vocabulary() -> ReaderVocabulary {
 fn decided(visible: &str, marked: &[&str], user_texts: &[&str]) -> (Vec<String>, Vec<String>) {
   let marked: Vec<String> = marked.iter().map(|term| term.to_string()).collect();
   let user_texts: Vec<String> = user_texts.iter().map(|text| text.to_string()).collect();
-  let selection = select(visible, &vocabulary(), &[], &marked, &user_texts, &[]).unwrap();
+  let selection = select(visible, &[], &vocabulary(), &[], &marked, &user_texts, &[]).unwrap();
   let findings = selection.findings.iter().map(|term| term.text.clone()).collect();
   (findings, selection.candidate_texts())
 }
@@ -111,7 +111,7 @@ fn a_quoted_agent_work_term_stays_a_finding_when_a_gloss_or_a_fork_label_follows
   let (findings, _) = decided("「这条线」（指线程）后，这条线 又出现", &[], &[]);
   assert_eq!(findings, ["这条线"]);
   let labels = ["line 的处理".to_string()];
-  let selection = select("「line 的处理」（指线程）", &vocabulary(), &[], &[], &[], &labels).unwrap();
+  let selection = select("「line 的处理」（指线程）", &[], &vocabulary(), &[], &[], &[], &labels).unwrap();
   assert_eq!(selection.failed(&[]), ["line 的处理"]);
   let user = ["我说：这条线先放着"];
   assert!(decided("「这条线」（指线程）后", &[], &user).0.is_empty());
@@ -123,13 +123,13 @@ fn an_unfound_quote_with_a_label_its_own_option_line_defines_is_explained() {
   // the label with a unit word, and that repeat is explained by the same definition.
   let labels = ["管理会话也用 200K".to_string()];
   let visible = "「管理会话也用 200K」这 12 个会话改回普通分组；撤销：回复“管理会话也用 200K token”，我再切回";
-  let selection = select(visible, &vocabulary(), &[], &[], &[], &labels).unwrap();
+  let selection = select(visible, &[], &vocabulary(), &[], &[], &[], &labels).unwrap();
   assert!(selection.findings.is_empty(), "{:?}", selection.failed(&[]));
   // A label that no option line defines stays a finding, and so does a quote that holds no label.
-  let selection = select(visible, &vocabulary(), &[], &[], &[], &[]).unwrap();
+  let selection = select(visible, &[], &vocabulary(), &[], &[], &[], &[]).unwrap();
   assert_eq!(selection.failed(&[]), ["管理会话也用 200K", "管理会话也用 200K token"]);
   let other = ["管理会话保持不限上限".to_string()];
-  let selection = select(visible, &vocabulary(), &[], &[], &[], &other).unwrap();
+  let selection = select(visible, &[], &vocabulary(), &[], &[], &[], &other).unwrap();
   assert_eq!(selection.failed(&[]), ["管理会话也用 200K", "管理会话也用 200K token"]);
 }
 
@@ -335,16 +335,16 @@ fn a_latin_identifier_with_an_underscore_is_one_term_and_a_gloss_after_it_explai
   // `im:message.group_msg`.
   let part = ["im:message.group".to_string()];
   let visible = "这次要包含 im:message.group_msg（读群消息的权限）";
-  let selection = select(visible, &vocabulary(), &part, &[], &[], &[]).unwrap();
+  let selection = select(visible, &[], &vocabulary(), &part, &[], &[], &[]).unwrap();
   assert!(selection.reported.is_empty(), "{:?}", selection.reported_texts());
 }
 
 #[test]
 fn a_proposed_latin_term_that_a_gloss_follows_at_its_first_use_is_not_reported() {
   let proposed = ["host-x".to_string()];
-  let glossed = select("host-x（指远程机器）不可用", &vocabulary(), &proposed, &[], &[], &[]).unwrap();
+  let glossed = select("host-x（指远程机器）不可用", &[], &vocabulary(), &proposed, &[], &[], &[]).unwrap();
   assert!(glossed.reported.is_empty(), "{:?}", glossed.reported_texts());
-  let bare = select("host-x 不可用", &vocabulary(), &proposed, &[], &[], &[]).unwrap();
+  let bare = select("host-x 不可用", &[], &vocabulary(), &proposed, &[], &[], &[]).unwrap();
   assert_eq!(bare.reported_texts(), ["host-x"]);
 }
 
@@ -355,7 +355,7 @@ fn a_fork_label_glossed_at_its_first_use_and_defined_by_its_option_line_is_no_fi
     已发布：你在后台发布的版本已获批。先不弄：飞书入口继续关着。";
   let fork_labels = ["已发布".to_string(), "先不弄".to_string()];
   let proposed = ["已发布".to_string(), "先不弄".to_string()];
-  let selection = select(visible, &vocabulary(), &proposed, &[], &[], &fork_labels).unwrap();
+  let selection = select(visible, &[], &vocabulary(), &proposed, &[], &[], &fork_labels).unwrap();
   let finding_texts: Vec<&str> = selection.findings.iter().map(|term| term.text.as_str()).collect();
   assert!(finding_texts.is_empty(), "{finding_texts:?}");
   assert!(selection.candidates.is_empty(), "{:?}", selection.candidate_texts());
@@ -383,7 +383,7 @@ fn a_waiting_page_with_glossed_fork_labels_has_no_finding_and_no_identifier_part
   let marked = crate::cold_read_coined::marked_terms(html).unwrap();
   let fork_labels = fork_labels(html).unwrap();
   let proposed = ["已发布", "先不弄"].map(str::to_string);
-  let selection = select(&visible, &vocabulary(), &proposed, &marked, &[], &fork_labels).unwrap();
+  let selection = select(&visible, &[], &vocabulary(), &proposed, &marked, &[], &fork_labels).unwrap();
   let finding_texts: Vec<&str> = selection.findings.iter().map(|term| term.text.as_str()).collect();
   assert!(finding_texts.is_empty(), "{finding_texts:?}");
   assert!(selection.reported.is_empty(), "{:?}", selection.reported_texts());
@@ -397,7 +397,7 @@ fn a_waiting_page_with_glossed_fork_labels_has_no_finding_and_no_identifier_part
 #[test]
 #[ignore = "integration"]
 fn a_proposed_term_that_no_mark_holds_is_reported_and_never_a_candidate() {
-  let selection = select("方向文件只列三类问题", &vocabulary(), &["方向文件".to_string()], &[], &[], &[]).unwrap();
+  let selection = select("方向文件只列三类问题", &[], &vocabulary(), &["方向文件".to_string()], &[], &[], &[]).unwrap();
   assert_eq!(selection.reported_texts(), ["方向文件"]);
   assert!(selection.candidates.is_empty());
   assert!(selection.findings.is_empty());
@@ -409,7 +409,7 @@ fn a_proposed_term_the_user_quoted_is_not_reported_even_where_the_page_repeats_i
   let visible = "「方向文件」之外，方向文件只列三类问题";
   let user_texts = ["请按方向文件处理".to_string()];
   let proposed = ["方向文件".to_string()];
-  let selection = select(visible, &vocabulary(), &proposed, &[], &user_texts, &[]).unwrap();
+  let selection = select(visible, &[], &vocabulary(), &proposed, &[], &user_texts, &[]).unwrap();
   assert!(selection.reported.is_empty(), "{:?}", selection.reported_texts());
   assert!(selection.candidates.is_empty());
   assert!(selection.findings.is_empty());
@@ -419,11 +419,12 @@ fn a_proposed_term_the_user_quoted_is_not_reported_even_where_the_page_repeats_i
 #[ignore = "integration"]
 fn a_proposed_term_that_a_mark_holds_is_a_candidate_and_known_or_agent_work_terms_are_not_reported() {
   let marked = ["方向文件".to_string()];
-  let selection = select("方向文件只列三类问题", &vocabulary(), &["方向文件".to_string()], &marked, &[], &[]).unwrap();
+  let selection =
+    select("方向文件只列三类问题", &[], &vocabulary(), &["方向文件".to_string()], &marked, &[], &[]).unwrap();
   assert_eq!(selection.candidate_texts(), ["方向文件"]);
   assert!(selection.reported.is_empty());
   let proposed = ["CharlieBot".to_string(), "take off".to_string(), "line".to_string()];
-  let selection = select("CharlieBot 的 take off 与 line", &vocabulary(), &proposed, &[], &[], &[]).unwrap();
+  let selection = select("CharlieBot 的 take off 与 line", &[], &vocabulary(), &proposed, &[], &[], &[]).unwrap();
   assert!(selection.reported.is_empty(), "{:?}", selection.reported_texts());
 }
 
@@ -432,7 +433,8 @@ fn a_proposed_term_that_a_mark_holds_is_a_candidate_and_known_or_agent_work_term
 fn a_marked_known_term_reaches_the_judge_and_a_proposed_known_term_is_no_report() {
   let vocabulary = ReaderVocabulary { known_terms: vec!["take off".into(), "起飞".into()], ..vocabulary() };
   let marked = ["起飞".to_string(), "take off".to_string()];
-  let selection = select("现在起飞，take off 之后再看", &vocabulary, &["起飞".to_string()], &marked, &[], &[]).unwrap();
+  let selection =
+    select("现在起飞，take off 之后再看", &[], &vocabulary, &["起飞".to_string()], &marked, &[], &[]).unwrap();
   assert!(selection.reported.is_empty(), "{:?}", selection.reported_texts());
   assert!(selection.findings.is_empty());
   assert_eq!(selection.candidate_texts(), ["起飞", "take off"]);
@@ -440,7 +442,7 @@ fn a_marked_known_term_reaches_the_judge_and_a_proposed_known_term_is_no_report(
 
 #[test]
 fn an_unclosed_quote_mark_is_an_error() {
-  assert!(select("「没有结束", &vocabulary(), &[], &[], &[], &[]).is_err());
+  assert!(select("「没有结束", &[], &vocabulary(), &[], &[], &[], &[]).is_err());
 }
 
 #[test]
@@ -492,7 +494,8 @@ fn failed_terms_follows_the_judge_form() {
 #[test]
 #[ignore = "integration"]
 fn the_failures_come_back_in_order_of_first_occurrence_across_code_and_judge() {
-  let selection = select("放行的 ext-4 与「不转告」", &vocabulary(), &[], &["ext-4".to_string()], &[], &[]).unwrap();
+  let selection =
+    select("放行的 ext-4 与「不转告」", &[], &vocabulary(), &[], &["ext-4".to_string()], &[], &[]).unwrap();
   assert_eq!(selection.candidate_texts(), ["ext-4"]);
   assert_eq!(selection.failed(&["ext-4".to_string()]), ["放行", "ext-4", "不转告"]);
   assert_eq!(selection.failed(&[]), ["放行", "不转告"]);
@@ -552,7 +555,7 @@ fn a_marked_everyday_phrase_or_dictionary_word_reaches_the_judge() {
 #[ignore = "integration"]
 fn a_proposed_everyday_phrase_or_dictionary_word_is_no_report_and_a_noun_phrase_is() {
   let proposed = ["设计保持简单".to_string(), "退避".to_string(), "方向文件".to_string()];
-  let selection = select("设计保持简单，退避，方向文件", &vocabulary(), &proposed, &[], &[], &[]).unwrap();
+  let selection = select("设计保持简单，退避，方向文件", &[], &vocabulary(), &proposed, &[], &[], &[]).unwrap();
   assert_eq!(selection.reported_texts(), ["方向文件"]);
 }
 
@@ -627,7 +630,7 @@ fn decide_fork_labels(source: &str, proposed: &[&str]) -> (Vec<String>, Vec<Stri
   let marked = crate::cold_read_coined::marked_terms(source).unwrap();
   let fork_labels = fork_labels(source).unwrap();
   let proposed: Vec<String> = proposed.iter().map(|term| term.to_string()).collect();
-  let selection = select(&visible, &vocabulary(), &proposed, &marked, &[], &fork_labels).unwrap();
+  let selection = select(&visible, &[], &vocabulary(), &proposed, &marked, &[], &fork_labels).unwrap();
   let findings = selection.findings.iter().map(|term| term.text.clone()).collect();
   (findings, selection.reported_texts(), selection.candidate_texts())
 }
@@ -683,4 +686,127 @@ fn a_fork_label_without_a_gloss_is_defined_by_its_option_line_in_each_repeat() {
     let (findings, _, _) = decide_fork_labels(source, &[]);
     assert!(findings.is_empty(), "{findings:?}");
   }
+}
+
+// A file path is an address, not a term: no part of a path is a candidate at its place. A name that also stands in
+// plain text is judged there, at its first use outside every path.
+
+/// The flip A sentence: its directory and file names sit in a path, and only `bot` stands in plain text.
+const PATH_SENTENCE: &str = "我们这边已经把你本人加进飞书允许名单（只有你能召唤 bot；备份在 ~/scripts/20261215_feishu_allowed/config.yaml.bak）。";
+
+#[test]
+fn a_name_inside_a_file_path_is_no_candidate_and_the_plain_word_beside_it_is() {
+  let (findings, candidates) = decided(PATH_SENTENCE, &[], &[]);
+  assert!(findings.is_empty(), "{findings:?}");
+  assert_eq!(candidates, ["bot"]);
+}
+
+#[test]
+fn a_name_in_a_path_and_in_plain_text_is_decided_by_its_first_plain_use() {
+  // The copy in the path is no use, so the plain use after it is the first use, and its gloss explains it.
+  assert!(decided("~/s/feishu_x/a.bak 之后，feishu_x（飞书名单）", &[], &[]).1.is_empty());
+  // An unglossed first plain use is a candidate, and a gloss after a later use does not change that.
+  assert_eq!(decided("feishu_x 之后，~/s/feishu_x/a.bak（指备份）", &[], &[]).1, ["feishu_x"]);
+  assert_eq!(decided("~/s/feishu_x/a.bak 之后，feishu_x 再次", &[], &[]).1, ["feishu_x"]);
+}
+
+#[test]
+fn each_path_form_is_an_address_and_its_names_are_no_candidate() {
+  // The five starts of a path token: `~/`, `./`, `../`, `$NAME/` and `/name/`.
+  let (findings, candidates) =
+    decided("见 ~/a_dir/b、./c_dir/d、../e_dir/f、$G_HOME/h_dir/i 与 /j_dir/k/l。", &[], &[]);
+  assert!(findings.is_empty() && candidates.is_empty(), "{findings:?} {candidates:?}");
+}
+
+#[test]
+fn ci_cd_and_slash_joined_words_are_not_paths() {
+  // Neither has a path start, so each word is judged as before paths were addresses.
+  assert_eq!(decided("CI/CD 流程", &[], &[]).1, ["CI", "CD"]);
+  assert_eq!(decided("input/output/feishu_name 之后", &[], &[]).1, ["input", "output", "feishu_name"]);
+}
+
+#[test]
+fn a_session_id_or_commit_hash_inside_a_path_is_still_a_finding() {
+  let (findings, candidates) =
+    decided("备份在 ~/scripts/d7645e8f-da69-5dc9-a149-f303ec84fe07/config.yaml.bak", &[], &[]);
+  assert_eq!(findings, ["d7645e8f-da69-5dc9-a149-f303ec84fe07"]);
+  assert!(candidates.is_empty(), "{candidates:?}");
+  assert_eq!(decided("见 /srv/9f49fffd13/x", &[], &[]).0, ["9f49fffd13"]);
+}
+
+#[test]
+fn a_proposed_or_marked_name_that_stands_only_in_a_path_is_neither_reported_nor_a_candidate() {
+  let proposed = ["20261215_feishu_allowed".to_string()];
+  let marked = ["config.yaml.bak".to_string()];
+  let selection = select(PATH_SENTENCE, &[], &vocabulary(), &proposed, &marked, &[], &[]).unwrap();
+  assert!(selection.reported.is_empty(), "{:?}", selection.reported_texts());
+  assert_eq!(selection.candidate_texts(), ["bot"]);
+}
+
+#[test]
+fn a_path_starts_at_a_boundary_with_a_path_form_and_ends_at_a_non_path_character() {
+  use crate::cold_read_path::path_spans;
+
+  // `x~/` and `y/$H/` start inside a word, so they are no path; `~/c` and `./x` start after a space or a mark.
+  let text = "x~/a y/$H/b 与 ~/c（d） 和 ./x ../y /k/l";
+  let spans: Vec<&str> = path_spans(text, &[]).into_iter().map(|(start, end)| &text[start..end]).collect();
+  assert_eq!(spans, ["~/c", "./x", "../y", "/k/l"]);
+  // `/k` with no second `/`, `$H` with no slash, and a URL's `//host/x` start no path.
+  let text = "/k 与 $H 与 http://host/x";
+  assert!(path_spans(text, &[]).is_empty());
+  // `:`, `+` and `=` are file-name marks, so they stay in the token; `,` and `)` end it.
+  let text = "在:~/a/b:c+d=e,f 与 (~/g)";
+  let spans: Vec<&str> = path_spans(text, &[]).into_iter().map(|(start, end)| &text[start..end]).collect();
+  assert_eq!(spans, ["~/a/b:c+d=e", "~/g"]);
+}
+
+#[test]
+fn a_file_name_mark_inside_a_path_does_not_end_the_path() {
+  // `feishu_name` follows a `:` and a `+` inside the path, so it is no candidate; `bot` follows a comma and is plain.
+  let (findings, candidates) = decided("备份在 ~/scripts/a:feishu_name+x=y/cfg，bot 说明", &[], &[]);
+  assert!(findings.is_empty(), "{findings:?}");
+  assert_eq!(candidates, ["bot"]);
+}
+
+#[test]
+fn a_slash_after_a_letter_joins_prose_words_and_starts_no_path() {
+  use crate::cold_read_path::path_spans;
+
+  // `/name/` after a letter is `CI/CD`-like prose: its slash joins two words, so the words stay as they are. After a
+  // mark or a space the same form starts a path.
+  assert!(path_spans("流程/CI/CD 与 飞书/bot/钉钉", &[]).is_empty());
+  assert_eq!(path_spans("在（/srv/x/y）", &[]).len(), 1);
+  assert_eq!(decided("流程/CI/CD 说明", &[], &[]).1, ["CI", "CD"]);
+  assert_eq!(decided("飞书/bot/钉钉 说明", &[], &[]).1, ["bot"]);
+}
+
+/// The findings and the candidates of an HTML page's opening, decided with the page's code-element spans.
+fn decided_page(html: &str) -> (Vec<String>, Vec<String>) {
+  let page = crate::cold_read::visible_page(html).unwrap();
+  let marked = crate::cold_read_coined::marked_terms(html).unwrap();
+  let selection = select(&page.text, &page.code_spans, &vocabulary(), &[], &marked, &[], &[]).unwrap();
+  let findings = selection.findings.iter().map(|term| term.text.clone()).collect();
+  (findings, selection.candidate_texts())
+}
+
+#[test]
+fn a_path_in_a_code_element_after_a_chinese_character_is_no_candidate() {
+  // The page writes `在<code>` with no space, so the path's slash follows a letter in the visible text. The code
+  // element still starts the path, so its names are no candidate.
+  let (findings, candidates) = decided_page("<p>在<code>/srv/x/y</code>已经写入。</p>");
+  assert!(findings.is_empty(), "{findings:?}");
+  assert!(candidates.is_empty(), "{candidates:?}");
+}
+
+#[test]
+fn a_path_in_a_code_element_after_an_english_word_is_no_candidate_and_the_word_stays() {
+  let (findings, candidates) = decided_page("<p>bot<code>/srv/x/y</code> 说明</p>");
+  assert!(findings.is_empty(), "{findings:?}");
+  assert_eq!(candidates, ["bot"]);
+}
+
+#[test]
+fn a_code_element_ends_its_path_so_a_plain_word_right_after_it_stays_a_candidate() {
+  let (_, candidates) = decided_page("<p>见<code>~/scripts/a/b</code>bot 说明</p>");
+  assert_eq!(candidates, ["bot"]);
 }

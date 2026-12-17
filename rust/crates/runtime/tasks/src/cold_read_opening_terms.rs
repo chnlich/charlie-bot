@@ -6,10 +6,13 @@
 //! whose first occurrence a gloss follows, and the user's own quoted words are not. Every marked term without such a
 //! gloss is a candidate, whatever its words, and so is each Latin phrase of the visible text that no rule above decides,
 //! except the phrases that `cold_read_context` explains from their context. A Latin phrase is decided by its first
-//! occurrence, as the other terms are. The judge votes decide the candidates by majority (`cold_read_opening`,
-//! `cold_read_judge_vote`). A term the proposal call names and the page does not mark is only reported: the proposal is
-//! a best-effort extra. Each step is a pure function of the visible text, the reader vocabulary, the fork option labels
-//! and the words that the session logs hold.
+//! occurrence, as the other terms are. A file path is an address: its tokens are blanked before the candidates, the
+//! marked terms and the proposal are searched (`cold_read_path`), so no part of a path is a candidate at its place. A
+//! path that opens a code element is found whatever stands before the element. The session ids and the agent-work hits
+//! are found in the text with its paths. The judge votes decide the candidates by
+//! majority (`cold_read_opening`, `cold_read_judge_vote`). A term the proposal call names and the page does not mark is
+//! only reported: the proposal is a best-effort extra. Each step is a pure function of the visible text, the reader
+//! vocabulary, the fork option labels and the words that the session logs hold.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -22,6 +25,7 @@ use uuid::Uuid;
 
 use crate::cold_read_context;
 use crate::cold_read_identifier::{DASHES, identifier_shaped};
+use crate::cold_read_path;
 use crate::cold_read_segment::{everyday_phrase, is_dictionary_word, is_han, whole_segment_hits};
 use crate::reader_vocabulary::ReaderVocabulary;
 
@@ -356,10 +360,12 @@ fn everyday_proposal(term: &str) -> bool {
 }
 
 /// Selects the terms of one opening. `marked` holds the page's marked terms (`cold_read_coined`), `proposed` the
-/// proposal call's terms, and `user_texts` the user's messages that the quoted spans may stand for. The result holds the
-/// findings that code decides, the candidates for the judge, and the proposal's terms that no mark holds.
+/// proposal call's terms, and `user_texts` the user's messages that the quoted spans may stand for. `code_spans` are the
+/// code elements' byte ranges in `visible` (`cold_read::visible_page`). The result holds the findings that code decides,
+/// the candidates for the judge, and the proposal's terms that no mark holds.
 pub fn select(
   visible: &str,
+  code_spans: &[(usize, usize)],
   vocabulary: &ReaderVocabulary,
   proposed: &[String],
   marked: &[String],
@@ -368,6 +374,8 @@ pub fn select(
 ) -> anyhow::Result<Selection> {
   let quotes = quotes(visible)?;
   let masked = masked_text(visible, &quotes);
+  // The candidates, the marked terms and the proposal are searched outside the paths: a path is an address.
+  let terms = cold_read_path::blank_paths(&masked, code_spans);
 
   // A quote is decided by its first occurrence: the user's own words, a gloss after the first occurrence, or a fork
   // option label that its own option line defines, explain it, and so does the same text anywhere else on the opening.
@@ -417,24 +425,24 @@ pub fn select(
     }
   }
 
-  let mut removed = known_spans(&masked, &vocabulary.known_terms);
+  let mut removed = known_spans(&terms, &vocabulary.known_terms);
   removed.extend(ids);
   for term in &vocabulary.agent_work_terms {
-    removed.extend(whole_word_hits(&masked, term).into_iter().map(|start| (start, start + term.len())));
+    removed.extend(whole_word_hits(&terms, term).into_iter().map(|start| (start, start + term.len())));
   }
   // A known term never forms a Latin candidate, since `removed` holds its spans. A proposed Latin term that a gloss
   // follows, or that a listed agent-work term decides, is no candidate.
   // A Latin term is decided by its first occurrence outside quotes, as a marked term and an agent-work term are: a
   // later unglossed use of a term whose first use has a gloss is no candidate.
-  let latin: Vec<Term> = latin_phrases(&masked, &removed)
+  let latin: Vec<Term> = latin_phrases(&terms, &removed)
     .into_iter()
-    .map(|(start, end)| Term { text: masked[start..end].to_string(), start })
+    .map(|(start, end)| Term { text: terms[start..end].to_string(), start })
     .collect();
   // A marked term decides the words it spans, glossed or not: a Latin phrase that overlaps one is no candidate, and the
   // marked loop below judges the term. The phrases are not split at the term, so no run gains a candidate it did not have.
   let marked_spans: Vec<(usize, usize)> = marked
     .iter()
-    .flat_map(|term| whole_word_hits(&masked, term).into_iter().map(move |start| (start, start + term.len())))
+    .flat_map(|term| whole_word_hits(&terms, term).into_iter().map(move |start| (start, start + term.len())))
     .collect();
   let mut candidates = first_per_text(latin);
   candidates.retain(|term| {
@@ -455,7 +463,7 @@ pub fn select(
   // does not make it a coined term. An id is code's finding, so it is never a candidate, and the user's own quoted
   // words stay exempt.
   for term in marked {
-    let Some(&start) = whole_word_hits(&masked, term).first() else { continue };
+    let Some(&start) = whole_word_hits(&terms, term).first() else { continue };
     if !glossed_at(visible, start + term.len()) && !cold_read_context::explained(visible, term, start) {
       candidates.push(Term { text: term.clone(), start });
     }
@@ -468,7 +476,7 @@ pub fn select(
   // user's quoted words are exempt here as they are for the candidates.
   let mut reported = Vec::new();
   for term in proposed {
-    let Some(&start) = whole_word_hits(&masked, term).first() else { continue };
+    let Some(&start) = whole_word_hits(&terms, term).first() else { continue };
     let known = vocabulary.known_terms.iter().any(|known| known.eq_ignore_ascii_case(term));
     let agent_work = vocabulary.agent_work_terms.iter().any(|listed| listed.eq_ignore_ascii_case(term));
     let glossed = glossed_at(visible, start + term.len());

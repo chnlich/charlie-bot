@@ -11,6 +11,7 @@ use charliebot_html::{BLOCK_TAGS, EventKind, folds_at_open, parse_with};
 use serde_json::Value;
 
 use crate::cold_read_format::ITEM_JSON;
+use crate::cold_read_lines::join_lines;
 pub use crate::cold_read_probe::{COLD_READ_TOTAL_TIMEOUT, LightProbe, PROBE_TIMEOUT, run_probe, run_probe_within};
 use crate::cold_read_reread;
 use crate::cold_read_trim::sanitize_page_source;
@@ -225,19 +226,36 @@ fn end_line(text: &mut String) {
   }
 }
 
+/// The visible text of a page, and the byte range of each code element's text in it.
+pub struct VisibleText {
+  pub text: String,
+  /// The byte range of each `code` element that shows text, in order: `text[start..end]` is that element's text.
+  pub code_spans: Vec<(usize, usize)>,
+}
+
 /// The text a page shows at open: every visible element's text, one line per block element and per source line break.
 /// The body of a folded `details` block is left out, while its `summary` stays. `style` and `script` text is not text
 /// the reader sees.
 pub fn visible_text(page_text: &str) -> anyhow::Result<String> {
+  Ok(visible_page(page_text)?.text)
+}
+
+/// The visible text of a page with the range of each code element in it (see `visible_text`).
+pub fn visible_page(page_text: &str) -> anyhow::Result<VisibleText> {
   struct Frame {
     tag: String,
     /// Whether text directly inside this element is visible.
     content_visible: bool,
     /// Whether a `summary` directly inside this element is visible, when the element is a `details`.
     summary_visible: bool,
+    /// Where the text of this element starts in the raw text, when it is a visible `code` element.
+    code_start: Option<usize>,
   }
-  let mut frames = vec![Frame { tag: "#root".to_owned(), content_visible: true, summary_visible: true }];
+  let mut frames =
+    vec![Frame { tag: "#root".to_owned(), content_visible: true, summary_visible: true, code_start: None }];
   let mut text = String::new();
+  // Each code element's range in the raw text, before the lines are joined.
+  let mut code_raw = Vec::new();
   parse_with(page_text, true, |event| match event.kind {
     EventKind::StartTag | EventKind::StartEndTag => {
       let arguments = event.args.as_array().expect("a start-tag event has arguments");
@@ -266,7 +284,8 @@ pub fn visible_text(page_text: &str) -> anyhow::Result<String> {
         end_line(&mut text);
       }
       if event.kind == EventKind::StartTag {
-        frames.push(Frame { tag, content_visible, summary_visible });
+        let code_start = (tag == "code" && content_visible).then_some(text.len());
+        frames.push(Frame { tag, content_visible, summary_visible, code_start });
       } else if block {
         end_line(&mut text);
       }
@@ -274,7 +293,9 @@ pub fn visible_text(page_text: &str) -> anyhow::Result<String> {
     EventKind::EndTag => {
       let tag = event.args[0].as_str().expect("an end-tag event has a tag");
       if let Some(position) = (1..frames.len()).rev().find(|&position| frames[position].tag == tag) {
-        frames.truncate(position);
+        for frame in frames.drain(position..) {
+          code_raw.extend(frame.code_start.map(|start| (start, text.len())));
+        }
       }
       if ends_line(tag) {
         end_line(&mut text);
@@ -295,8 +316,12 @@ pub fn visible_text(page_text: &str) -> anyhow::Result<String> {
     | EventKind::UnknownDeclaration => {}
   })
   .map_err(|error| anyhow::anyhow!("{}: {}", error.exception, error.message))?;
-  let lines = text.lines().map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>();
-  Ok(lines.join("\n"))
+  // The parser ends no element at the end of the source, so a `code` element still open there ends there.
+  for frame in frames.drain(1..) {
+    code_raw.extend(frame.code_start.map(|start| (start, text.len())));
+  }
+  let (text, code_spans) = join_lines(&text, &code_raw);
+  Ok(VisibleText { text, code_spans })
 }
 
 /// The cold-read run's whole input: the page source as `sanitize_page_source` prepares it, the VISIBLE TEXT block of
@@ -569,6 +594,16 @@ mod tests {
     let text = visible_text(page).unwrap();
     assert!(text.contains("Outer"), "{text}");
     assert!(!text.contains("Inner"), "{text}");
+  }
+
+  #[test]
+  fn visible_page_gives_each_visible_code_element_its_range_and_skips_a_hidden_one() {
+    // A folded body's code is hidden, so it has no range. A `code` element still open at the end of the page ends there.
+    let page = "<p>在<code>/srv/x</code>。</p><details><summary>S</summary><code>folded</code></details>\
+                <p>a <code>b/c/d</code> e <code>open";
+    let visible = visible_page(page).unwrap();
+    let texts: Vec<&str> = visible.code_spans.iter().map(|&(start, end)| &visible.text[start..end]).collect();
+    assert_eq!(texts, ["/srv/x", "b/c/d", "open"], "{:?}", visible.text);
   }
 
   #[test]

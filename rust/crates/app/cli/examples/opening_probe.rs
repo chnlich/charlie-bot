@@ -146,7 +146,7 @@ fn code(page: &str, session_dir: &str) -> anyhow::Result<()> {
   let page_text = std::fs::read_to_string(page)?;
   let file_name = Path::new(page).file_name().and_then(|name| name.to_str()).unwrap_or_default();
   let opening = cold_read_opening::page_opening(&page_text, file_name)?;
-  let visible = cold_read::visible_text(opening)?;
+  let cold_read::VisibleText { text: visible, code_spans } = cold_read::visible_page(opening)?;
   let vocabulary =
     reader_vocabulary::load(&host.repo_root, host.cfg.ui.user_name.as_deref(), &host.cfg.ui.known_terms)?;
   let mut session_dirs = vec![PathBuf::from(session_dir)];
@@ -155,7 +155,8 @@ fn code(page: &str, session_dir: &str) -> anyhow::Result<()> {
   let user_texts = cold_read_opening_terms::user_texts(&session_dirs, &segments, || Ok(()))?;
   let marked = cold_read_coined::marked_terms(opening)?;
   let fork_labels = cold_read_opening_terms::fork_labels(opening)?;
-  let selection = cold_read_opening_terms::select(&visible, &vocabulary, &[], &marked, &user_texts, &fork_labels)?;
+  let selection =
+    cold_read_opening_terms::select(&visible, &code_spans, &vocabulary, &[], &marked, &user_texts, &fork_labels)?;
   let findings: Vec<&str> = selection.findings.iter().map(|term| term.text.as_str()).collect();
   println!("{}", json!({"findings": findings, "candidates": selection.candidate_texts()}));
   Ok(())

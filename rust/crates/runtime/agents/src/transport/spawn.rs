@@ -941,6 +941,7 @@ fn clone_vfork_exec(prepared: PreparedSpawn) -> io::Result<VforkOutcome> {
     reap_pid(pid as u32);
     return Err(io::Error::from_raw_os_error(error_number));
   }
+  charliebot_core::runtime_signal::forget_pid(pid as u32);
   Ok(VforkOutcome {
     pid: pid as u32,
     #[cfg(test)]
@@ -1130,6 +1131,7 @@ fn reap_process(pid: u32, sender: Sender<Option<Result<libc::c_int, libc::c_int>
     // SAFETY: `status` is a live local that `waitpid` writes, and a pid that names no child fails with ECHILD.
     let result = unsafe { libc::waitpid(pid as libc::pid_t, &mut status, 0) };
     if result == pid as libc::pid_t {
+      charliebot_core::runtime_signal::note_reaped(pid);
       sender.send_replace(Some(Ok(status)));
       return;
     }
@@ -1150,6 +1152,7 @@ fn reap_pid(pid: u32) {
     // SAFETY: `status` is a live local that `waitpid` writes, and a pid that names no child fails with ECHILD.
     let result = unsafe { libc::waitpid(pid as libc::pid_t, &mut status, 0) };
     if result == pid as libc::pid_t {
+      charliebot_core::runtime_signal::note_reaped(pid);
       return;
     }
     let error = io::Error::last_os_error();

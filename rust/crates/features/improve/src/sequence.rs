@@ -47,9 +47,10 @@ use crate::LOG_TARGET;
 use crate::command::{self, ImproveState, LoopStatus};
 use crate::judgment::{
   ITERATION_SUMMARIES_HEADING, LOOP_FAILURE_ERROR_PREFIX, RUNNER_FALLBACK_REPORT_MARKER,
-  ReportValidity, WORKTREE_CREATE_ERROR_PREFIX,
+  ReportValidity, WORKTREE_CREATE_ERROR_PREFIX, iteration_blocker,
 };
 use crate::landing;
+use crate::outside_stop::{self, Followed, STOPPED_AGAIN_REASON};
 use crate::wire;
 
 /// The sequence kind every iteration Run carries.
@@ -311,25 +312,6 @@ async fn register_iteration_run(
   tree.get_run(spec.child_id, &run_id).await?.context("the registered iteration run reads back")
 }
 
-/// The failed iteration's quota blocker and summary, from its own events log.
-fn iteration_blocker(
-  tree: &dyn SequenceTree,
-  child_id: &str,
-  run_id: &str,
-  iteration: i64,
-  outcome: &str,
-) -> anyhow::Result<(Option<String>, String)> {
-  let events_path = tree.run_dir(child_id, run_id).join(RUN_EVENTS_NAME);
-  if run_logs::existing_path(&events_path).is_none() {
-    return Ok((None, format!("Iteration {iteration} {outcome} (no events log).")));
-  }
-  crate::judgment::failed_iteration_judgments_from_events(
-    crate::judgment::newest_first_event_iter(&events_path)?,
-    iteration,
-    outcome,
-  )
-}
-
 /// The one iteration's mechanical judgment and the evidence its report carries.
 struct IterationJudgment {
   summary: String,
@@ -544,6 +526,35 @@ async fn run_loop(
     let run = tree
       .read_run_sync(spec.child_id, &run.id)?
       .context("the iteration run disappeared after its launch settled")?;
+    let (run, outcome) =
+      match outside_stop::follow_continuation(executor.as_ref(), tree, spec.child_id, run, outcome)
+        .await?
+      {
+        Followed::Judged { run, outcome } => (run, outcome),
+        Followed::Withheld { run_id, reason } => {
+          // The continuation is released the way an iteration withheld at its launch is: a loop
+          // stop ends it, and any other reason blocks the iteration.
+          if loop_stopped(cfg, spec)? {
+            break;
+          }
+          settle_withheld_iteration(spec, cfg, tree, progress, iteration, &run_id, &reason).await?;
+          return Ok(());
+        }
+        Followed::StoppedAgain { run } => {
+          // A second outside stop of the iteration ends the loop as failed, with the failure
+          // reported as for any blocker.
+          progress.completed_iterations = iteration;
+          let (_, summary) = iteration_blocker(
+            tree,
+            spec.child_id,
+            &run.id,
+            iteration,
+            RunOutcomeKind::Failed.as_str(),
+          )?;
+          progress.blocked = Some((iteration, STOPPED_AGAIN_REASON.to_string(), summary));
+          break;
+        }
+      };
     progress.completed_iterations = iteration;
 
     if outcome != RunOutcomeKind::Success.as_str() {

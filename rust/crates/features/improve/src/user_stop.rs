@@ -1,6 +1,8 @@
-//! A user's stop of the session's running improve loop. The first pass ends the loop's held iterations. The loop then
-//! reads as stopped, and the second pass ends each iteration without a process. A failed pass leaves the loop running
-//! until its stop completes, so the user can retry it.
+//! A user's stop of the session's running improve loop. The first pass ends the loop's held
+//! iterations. The loop then reads as stopped, and the second pass ends each iteration without a
+//! process, and each finished iteration that an outside SIGTERM ended while its continuation may
+//! still start. A failed pass leaves the loop running until its stop completes, so the user can
+//! retry it.
 
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_store::run_records::RunRecord;
@@ -12,7 +14,8 @@ use crate::sequence::improve_child_id;
 /// The reason that a user's stop records on each iteration it ends.
 const USER_STOP_REASON: &str = "improve loop stopped by the user";
 
-/// Requests the stop of each iteration of the loop's child that has no process and that `wanted` accepts. An iteration
+/// Requests the stop of each iteration of the loop's child that `wanted` accepts and that has no
+/// process, or that an outside SIGTERM ended and whose continuation may still start. An iteration
 /// with a process is left to end on its own.
 async fn stop_iterations_without_process(
   store: &Store,
@@ -22,7 +25,10 @@ async fn stop_iterations_without_process(
 ) -> StoreResult<()> {
   let child_id = improve_child_id(session_id, loop_id);
   for run in store.list_run_records_sync(&child_id)? {
-    if run.pid.is_none() && wanted(&run) {
+    // A finished iteration that an outside SIGTERM ended keeps its pid, and takes the stop while
+    // its continuation may still start.
+    let takes_stop = run.pid.is_none() || store.outside_stop_continuable(&child_id, &run.id)?;
+    if takes_stop && wanted(&run) {
       store.request_stop(&child_id, &run.id, USER_STOP_REASON).await?;
     }
   }

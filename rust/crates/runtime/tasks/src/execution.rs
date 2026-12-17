@@ -12,10 +12,12 @@ mod launch_not_found;
 mod launch_types;
 mod manager_continuation;
 mod model;
+mod outside_stop;
 mod process_identity;
 mod prompt_retry;
 mod reopen;
 mod review_spawn;
+mod run_end;
 mod run_turns;
 mod start_refusal;
 mod support;
@@ -28,6 +30,8 @@ use disk::{free_disk_gib_from_statvfs, nearest_existing_ancestor};
 pub use launch_types::LaunchSettlement;
 pub use wake::{apply_sequence_wake_duties, native_continuation_matches};
 
+#[cfg(feature = "test-hooks")]
+pub use model::RunEndPoint;
 use model::*;
 pub(crate) use model::{DeferredLanding, ReviewSpawnOutcome};
 pub use model::{RUN_END_LANDING_RETRY_INTERVAL, TaskExecutionAdapter, closed_task_stop_request_id};
@@ -697,7 +701,10 @@ impl SequenceExecutor for TaskExecutionAdapter {
     prompt: Option<&'a str>,
   ) -> BoxFuture<'a, StoreResult<SequenceLaunchSettlement>> {
     Box::pin(async move {
-      if let Some(outcome) = self.terminal_outcome(session_id, run_id)? {
+      // The fact is read before the open check, as in `await_terminal`: a finished run whose end is still open
+      // awaits its outside-stop continuation below.
+      let terminal = self.terminal_outcome(session_id, run_id)?;
+      if let Some(outcome) = terminal.filter(|_| !self.run_end_open(session_id, run_id)) {
         return Ok(SequenceLaunchSettlement { outcome: Some(outcome), withheld: None });
       }
       let run = self
@@ -743,3 +750,6 @@ mod reopen_tests;
 
 #[cfg(test)]
 mod review_spawn_tests;
+
+#[cfg(test)]
+mod outside_stop_tests;

@@ -1,6 +1,7 @@
 //! The after-run chain: a finished run is recorded, then its cold-read and review follow-ups run.
 
 use super::model::*;
+use super::outside_stop;
 use super::support::*;
 use crate::cold_read::{self, ColdReadOutcome};
 use crate::cold_read_reread::{self, Judgment};
@@ -39,13 +40,16 @@ pub(super) fn follower_of<'a>(run: &RunRecord, runs: &'a [RunRecord]) -> Option<
 }
 
 impl TaskExecutionAdapter {
+  /// `outside_stop` says the run's process ended by a SIGTERM that CharlieBot did not send (see
+  /// `outside_stop`).
   pub(crate) async fn after_worker_run(
     &self,
     meta: &SessionMetadata,
     run: &RunRecord,
     durable_outcome: &str,
+    outside_stop: bool,
   ) -> anyhow::Result<()> {
-    let result = self.after_worker_run_inner(meta, run, durable_outcome).await;
+    let result = self.after_worker_run_inner(meta, run, durable_outcome, outside_stop).await;
     // Every end of a worker run reaches here, after its follow-up has registered any review in the worktree.
     self.remove_idle_worktree_target(&meta.id, run).await;
     // The arm is an optimization: its failure is logged and does not fail the run's chain.
@@ -66,7 +70,7 @@ impl TaskExecutionAdapter {
       .store
       .read_run_sync(session_id, run_id)?
       .ok_or_else(|| anyhow!(run_records::run_not_found_in_task_text(run_id, session_id)))?;
-    self.after_worker_run(&meta, &run, outcome).await
+    self.after_worker_run(&meta, &run, outcome, false).await
   }
 
   #[cfg(feature = "test-hooks")]
@@ -106,6 +110,7 @@ impl TaskExecutionAdapter {
     meta: &SessionMetadata,
     run: &RunRecord,
     durable_outcome: &str,
+    outside_stop: bool,
   ) -> anyhow::Result<()> {
     let session_id = meta.id.as_str();
     if let Some(sequence_ref) = &run.sequence_ref {
@@ -120,6 +125,11 @@ impl TaskExecutionAdapter {
         );
         return Ok(());
       };
+      // A continued run leaves the owner's end step for its continuation's end, which the owner
+      // awaits.
+      if outside_stop && controller.continues_outside_stop() && self.continue_outside_stop(meta, run).await? {
+        return Ok(());
+      }
       let tree = self.sequence_tree()?;
       // The failure stays recorded: the owner that settles the run's launch takes it from here.
       let quota_failure = self.quota_failure_of(session_id, &run.id);
@@ -127,6 +137,17 @@ impl TaskExecutionAdapter {
       return Ok(());
     }
 
+    if outside_stop {
+      if self.continue_outside_stop(meta, run).await? {
+        return Ok(());
+      }
+      if outside_stop::is_continuation(session_id, run) {
+        self
+          .report_failure_to_parent(session_id, run, durable_outcome, Some(outside_stop::SECOND_STOP_SUMMARY))
+          .await?;
+        return Ok(());
+      }
+    }
     let quota_failure = self.take_quota_failure(session_id, &run.id);
     let failover_left = self.take_failover_left(session_id, &run.id);
     // Any run that ended on a member failure which records the member out, with the shared classification's reason.

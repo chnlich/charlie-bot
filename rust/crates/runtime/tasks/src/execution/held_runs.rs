@@ -326,7 +326,7 @@ impl TaskExecutionAdapter {
 
   /// The launch text an awaited run persisted when its launch was held. A launch that had no text, as a failover retry
   /// of a sequence run has none, leaves no file, and the run starts without text.
-  fn held_launch_text(&self, session_id: &str, run_id: &str) -> StoreResult<Option<String>> {
+  pub(super) fn held_launch_text(&self, session_id: &str, run_id: &str) -> StoreResult<Option<String>> {
     let path = self.features.store.run_dir(session_id, run_id).join(prompts::LAUNCH_TEXT_FILENAME);
     match std::fs::read_to_string(&path) {
       Ok(text) => Ok(Some(text)),

@@ -98,6 +98,11 @@ impl SequenceController for ImproveSequenceController {
     false
   }
 
+  fn continues_outside_stop(&self) -> bool {
+    // The loop awaits the continuation of a stopped iteration (`outside_stop` in this crate).
+    true
+  }
+
   fn resumes_reopened_worker(&self, request_id: Option<&str>) -> bool {
     // A loop's worker child runs one iteration per loop, so a message that reopens it starts no conversation.
     !request_id.is_some_and(is_improve_child_request)

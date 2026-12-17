@@ -6499,3 +6499,505 @@ async fn a_present_declared_output_is_not_handed_back() -> anyhow::Result<()> {
   assert_eq!(reports[0]["outcome"], "completed");
   Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// Outside stops
+// ---------------------------------------------------------------------------
+
+/// A script whose process holds until a signal ends it.
+fn holding_script() -> String {
+  "sleep 30".to_string()
+}
+
+/// Waits until a launched run has its process, then returns the process's pid.
+async fn launched_pid(stack: &Stack, session_id: &str, run_id: &str) -> anyhow::Result<u32> {
+  settle_until(|| Ok(stack.store().read_run_sync(session_id, run_id)?.is_some_and(|run| run.pid.is_some()))).await?;
+  let run = stack.store().read_run_sync(session_id, run_id)?;
+  Ok(run.and_then(|run| run.pid).expect("the launched run records its pid"))
+}
+
+/// The continuation of a stopped run: the run whose record names it in `retry_of_run_id`.
+fn continuation_of(stack: &Stack, session_id: &str, stopped: &str) -> anyhow::Result<Option<RunRecord>> {
+  Ok(
+    stack
+      .store()
+      .list_run_records_sync(session_id)?
+      .into_iter()
+      .find(|run| run.retry_of_run_id.as_deref() == Some(stopped)),
+  )
+}
+
+/// Sends SIGTERM to a run's process group from outside CharlieBot, as a stray signal does.
+fn sigterm_from_outside(pid: u32) {
+  // SAFETY: a negative pid addresses the process group that the scripted run leads, and no other
+  // group.
+  unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGTERM) };
+}
+
+/// A worker run that a SIGTERM from outside ends continues once in its own task, and the parent
+/// gets no failure.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_worker_run_stopped_from_outside_continues_once_in_its_task() -> anyhow::Result<()> {
+  let init = json!({"type": "system", "subtype": "init", "session_id": "native-1"});
+  let scripts = Scripts::new(vec![format!("printf '%s\\n' '{init}'; {}", holding_script()), result_script("resumed")]);
+  let stack = scripted_stack(&scripts).await?;
+  let guard = StackProcessGuard::new(&stack);
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let worker =
+    stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("ship it", Some(TaskType::QuickEdit)))).await?;
+  let input = stack.dispatch.admit_input(&worker.id, event_types::USER, "ship it", "user", json!({})).await?;
+  let input_id = input["id"].as_str().expect("an admitted input has an id").to_string();
+  let run = RunRecord { input_event_ids: vec![input_id], ..work_run(&worker.id, "run-work", None) };
+  register_run(&stack, run, "ship it").await?;
+
+  stack.adapter.launch(&worker.id, "run-work")?;
+  let pid = launched_pid(&stack, &worker.id, "run-work").await?;
+  guard.track_run(&worker.id, "run-work").await?;
+  sigterm_from_outside(pid);
+  assert_eq!(stack.wait_terminal(&worker.id, "run-work").await?, RunOutcomeKind::Failed);
+
+  settle_until(|| Ok(continuation_of(&stack, &worker.id, "run-work")?.is_some())).await?;
+  let continued = continuation_of(&stack, &worker.id, "run-work")?.expect("the stopped run has a continuation");
+  let outcome = stack.wait_terminal(&worker.id, &continued.id).await?;
+  assert_eq!(outcome, RunOutcomeKind::Success, "{}", error_text(&stack, &worker.id, &continued.id)?);
+  assert_eq!(stack.store().list_run_records_sync(&worker.id)?.len(), 2, "one continuation, no more");
+  let builds = scripts.builds();
+  assert_eq!(builds[1].launch.extra_flags, ["--resume", "native-1"], "the continuation resumes the conversation");
+  settle_node(&stack, &manager.id).await?;
+  let outcomes: Vec<Value> = stack.child_reports(&manager.id)?.iter().map(|report| report["outcome"].clone()).collect();
+  assert!(!outcomes.contains(&json!("failed")), "the parent gets no failure report: {outcomes:?}");
+  Ok(())
+}
+
+/// A continuation that an outside SIGTERM stops again is not continued: its parent gets the
+/// failure, which names the signal and says a continuation was tried.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_second_outside_stop_reports_to_the_parent_with_the_continuation_tried() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![holding_script(), holding_script()]);
+  let stack = scripted_stack(&scripts).await?;
+  let guard = StackProcessGuard::new(&stack);
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let worker =
+    stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("ship it", Some(TaskType::QuickEdit)))).await?;
+  register_run(&stack, work_run(&worker.id, "run-work", None), "ship it").await?;
+
+  stack.adapter.launch(&worker.id, "run-work")?;
+  let first = launched_pid(&stack, &worker.id, "run-work").await?;
+  guard.track_run(&worker.id, "run-work").await?;
+  sigterm_from_outside(first);
+  settle_until(|| Ok(continuation_of(&stack, &worker.id, "run-work")?.is_some())).await?;
+  let continued = continuation_of(&stack, &worker.id, "run-work")?.expect("the stopped run has a continuation");
+  let second = launched_pid(&stack, &worker.id, &continued.id).await?;
+  guard.track_run(&worker.id, &continued.id).await?;
+  sigterm_from_outside(second);
+  assert_eq!(stack.wait_terminal(&worker.id, &continued.id).await?, RunOutcomeKind::Failed);
+
+  settle_until(|| Ok(!stack.child_reports(&manager.id)?.is_empty())).await?;
+  assert_eq!(stack.store().list_run_records_sync(&worker.id)?.len(), 2, "a continuation is never continued again");
+  let reports = stack.child_reports(&manager.id)?;
+  assert_eq!(reports.len(), 1, "{reports:?}");
+  assert_eq!(reports[0]["outcome"], "failed");
+  let summary = reports[0]["summary"].as_str().unwrap_or_default();
+  assert!(summary.contains("SIGTERM") && summary.contains("continuation"), "{summary}");
+  Ok(())
+}
+
+/// A stop that CharlieBot asked for stays final: the run ends interrupted and nothing continues it.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_requested_stop_of_a_worker_run_starts_no_continuation() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![holding_script(), result_script("never")]);
+  let stack = scripted_stack(&scripts).await?;
+  let guard = StackProcessGuard::new(&stack);
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let worker =
+    stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("ship it", Some(TaskType::QuickEdit)))).await?;
+  register_run(&stack, work_run(&worker.id, "run-work", None), "ship it").await?;
+
+  stack.adapter.launch(&worker.id, "run-work")?;
+  launched_pid(&stack, &worker.id, "run-work").await?;
+  guard.track_run(&worker.id, "run-work").await?;
+  stack.store().request_stop(&worker.id, "run-work", "operator-stop").await?;
+  assert_eq!(stack.wait_terminal(&worker.id, "run-work").await?, RunOutcomeKind::Interrupted);
+
+  settle_until(|| Ok(!stack.child_reports(&manager.id)?.is_empty())).await?;
+  assert!(continuation_of(&stack, &worker.id, "run-work")?.is_none(), "a requested stop is final");
+  assert_eq!(stack.store().list_run_records_sync(&worker.id)?.len(), 1);
+  Ok(())
+}
+
+/// A stop that is recorded after a run's process ends and before its finish stays final: the stop
+/// facts are read after the finish, so the run that an outside SIGTERM ended starts no
+/// continuation.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_stop_recorded_between_a_run_end_and_its_finish_starts_no_continuation() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![holding_script(), result_script("never")]);
+  let stack = scripted_stack(&scripts).await?;
+  let guard = StackProcessGuard::new(&stack);
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let worker =
+    stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("ship it", Some(TaskType::QuickEdit)))).await?;
+  register_run(&stack, work_run(&worker.id, "run-work", None), "ship it").await?;
+
+  let gate = stack.adapter.hold_run_end_for_test("run-work", charliebot_tasks::execution::RunEndPoint::BeforeFinish);
+  stack.adapter.launch(&worker.id, "run-work")?;
+  let pid = launched_pid(&stack, &worker.id, "run-work").await?;
+  guard.track_run(&worker.id, "run-work").await?;
+  sigterm_from_outside(pid);
+  tokio::time::timeout(Duration::from_secs(30), gate.reached.notified()).await?;
+  let control = stack.store().control_lock().await;
+  stack.store().append_stop_request_locked(&control, &worker.id, "run-work", "operator-stop").await?;
+  drop(control);
+  gate.released.notify_one();
+  assert_eq!(stack.wait_terminal(&worker.id, "run-work").await?, RunOutcomeKind::Interrupted);
+
+  settle_until(|| Ok(!stack.child_reports(&manager.id)?.is_empty())).await?;
+  assert!(continuation_of(&stack, &worker.id, "run-work")?.is_none(), "a stop recorded before the finish is final");
+  assert_eq!(stack.store().list_run_records_sync(&worker.id)?.len(), 1);
+  Ok(())
+}
+
+/// A stop that a user requests after a run's finish and before its continuation exists prevents the
+/// continuation: the stop is recorded for the SIGTERM-ended run, and the run stays failed with no
+/// continuation.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_stop_recorded_after_the_finish_and_before_the_continuation_starts_no_continuation() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![holding_script(), result_script("never")]);
+  let stack = scripted_stack(&scripts).await?;
+  let guard = StackProcessGuard::new(&stack);
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let worker =
+    stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("ship it", Some(TaskType::QuickEdit)))).await?;
+  register_run(&stack, work_run(&worker.id, "run-work", None), "ship it").await?;
+
+  let gate = stack.adapter.hold_run_end_for_test("run-work", charliebot_tasks::execution::RunEndPoint::AfterFinish);
+  stack.adapter.launch(&worker.id, "run-work")?;
+  let pid = launched_pid(&stack, &worker.id, "run-work").await?;
+  guard.track_run(&worker.id, "run-work").await?;
+  sigterm_from_outside(pid);
+  tokio::time::timeout(Duration::from_secs(30), gate.reached.notified()).await?;
+  let stop = stack.store().request_stop(&worker.id, "run-work", "operator-stop").await?;
+  assert!(stop.stop_requested, "a stop after the finish is recorded while no continuation exists");
+  assert_eq!(stop.outcome, Some(RunOutcomeKind::Failed));
+  gate.released.notify_one();
+  assert_eq!(stack.wait_terminal(&worker.id, "run-work").await?, RunOutcomeKind::Failed);
+
+  settle_until(|| Ok(!stack.child_reports(&manager.id)?.is_empty())).await?;
+  assert!(continuation_of(&stack, &worker.id, "run-work")?.is_none(), "a stop recorded after the finish is final");
+  assert_eq!(stack.store().list_run_records_sync(&worker.id)?.len(), 1);
+  Ok(())
+}
+
+/// A second driver of a run whose process is live waits until the run's end has settled, the continuation included. The
+/// end holds after its finish, so the driver must not return the first run's failed outcome while no continuation exists.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_second_driver_of_a_live_run_waits_for_its_outside_stop_continuation() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![holding_script(), result_script("continued")]);
+  let stack = scripted_stack(&scripts).await?;
+  let guard = StackProcessGuard::new(&stack);
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let worker =
+    stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("ship it", Some(TaskType::QuickEdit)))).await?;
+  register_run(&stack, work_run(&worker.id, "run-work", None), "ship it").await?;
+
+  let gate = stack.adapter.hold_run_end_for_test("run-work", charliebot_tasks::execution::RunEndPoint::AfterFinish);
+  stack.adapter.launch(&worker.id, "run-work")?;
+  let pid = launched_pid(&stack, &worker.id, "run-work").await?;
+  guard.track_run(&worker.id, "run-work").await?;
+  let adapter = Arc::clone(&stack.adapter);
+  let session_id = worker.id.clone();
+  let driver = tokio::spawn(async move {
+    charliebot_services::sequence::SequenceExecutor::launch_and_settle(adapter.as_ref(), &session_id, "run-work", None)
+      .await
+  });
+  sigterm_from_outside(pid);
+  tokio::time::timeout(Duration::from_secs(30), gate.reached.notified()).await?;
+  // Long enough for the driver to read the terminal fact, which its poll does every 200 ms.
+  tokio::time::sleep(Duration::from_secs(2)).await;
+  assert!(!driver.is_finished(), "the second driver returned before the run's end settled");
+  gate.released.notify_one();
+
+  let settlement = driver.await??;
+  assert_eq!(settlement.outcome.as_deref(), Some("failed"));
+  assert!(
+    continuation_of(&stack, &worker.id, "run-work")?.is_some(),
+    "the second driver returns only after the continuation exists"
+  );
+  Ok(())
+}
+
+/// A driver that enters after a run's finish and before its outside-stop decision reads the finish's terminal fact, and it
+/// waits for the continuation as a driver that was already waiting does: it returns the stopped run's outcome only once the
+/// end has settled.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_driver_entering_after_the_finish_waits_for_the_outside_stop_continuation() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![holding_script(), result_script("continued")]);
+  let stack = scripted_stack(&scripts).await?;
+  let guard = StackProcessGuard::new(&stack);
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let worker =
+    stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("ship it", Some(TaskType::QuickEdit)))).await?;
+  register_run(&stack, work_run(&worker.id, "run-work", None), "ship it").await?;
+
+  let gate = stack.adapter.hold_run_end_for_test("run-work", charliebot_tasks::execution::RunEndPoint::AfterFinish);
+  stack.adapter.launch(&worker.id, "run-work")?;
+  let pid = launched_pid(&stack, &worker.id, "run-work").await?;
+  guard.track_run(&worker.id, "run-work").await?;
+  sigterm_from_outside(pid);
+  tokio::time::timeout(Duration::from_secs(30), gate.reached.notified()).await?;
+  // The finish has written the terminal fact, and the end waits at the gate before its outside-stop decision.
+  let adapter = Arc::clone(&stack.adapter);
+  let session_id = worker.id.clone();
+  let driver = tokio::spawn(async move {
+    charliebot_services::sequence::SequenceExecutor::launch_and_settle(adapter.as_ref(), &session_id, "run-work", None)
+      .await
+  });
+  tokio::time::sleep(Duration::from_secs(2)).await;
+  assert!(!driver.is_finished(), "the late driver returned before the run's end settled");
+  gate.released.notify_one();
+
+  let settlement = driver.await??;
+  assert_eq!(settlement.outcome.as_deref(), Some("failed"));
+  assert!(
+    continuation_of(&stack, &worker.id, "run-work")?.is_some(),
+    "the late driver returns only after the continuation exists"
+  );
+  Ok(())
+}
+
+/// A chat cancel that a user sends after a run's finish and before its continuation exists prevents the continuation:
+/// the cancel records its stop for the SIGTERM-ended run, and no continuation starts.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_chat_cancel_after_the_finish_and_before_the_continuation_starts_no_continuation() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![holding_script(), result_script("never")]);
+  let stack = scripted_stack(&scripts).await?;
+  let guard = StackProcessGuard::new(&stack);
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let worker =
+    stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("ship it", Some(TaskType::QuickEdit)))).await?;
+  register_run(&stack, work_run(&worker.id, "run-work", None), "ship it").await?;
+
+  let gate = stack.adapter.hold_run_end_for_test("run-work", charliebot_tasks::execution::RunEndPoint::AfterFinish);
+  stack.adapter.launch(&worker.id, "run-work")?;
+  let pid = launched_pid(&stack, &worker.id, "run-work").await?;
+  guard.track_run(&worker.id, "run-work").await?;
+  sigterm_from_outside(pid);
+  tokio::time::timeout(Duration::from_secs(30), gate.reached.notified()).await?;
+  let requested = charliebot_tasks::chat_cancel::stop_live_runs(&stack.features, &worker.id).await?;
+  assert_eq!(requested, 1, "a chat cancel after the finish records the stop of the SIGTERM-ended run");
+  gate.released.notify_one();
+  assert_eq!(stack.wait_terminal(&worker.id, "run-work").await?, RunOutcomeKind::Failed);
+
+  settle_until(|| Ok(!stack.child_reports(&manager.id)?.is_empty())).await?;
+  assert!(
+    continuation_of(&stack, &worker.id, "run-work")?.is_none(),
+    "a chat cancel recorded after the finish is final"
+  );
+  assert_eq!(stack.store().list_run_records_sync(&worker.id)?.len(), 1);
+  Ok(())
+}
+
+/// An operator's retry that lands after the finish and before the continuation is the run's one
+/// retry: the continuation starts none beside it, so two retries of the run never work in its
+/// worktree at once.
+#[tokio::test]
+#[ignore = "integration"]
+async fn an_operator_retry_before_the_continuation_starts_no_continuation() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![holding_script(), result_script("never")]);
+  let stack = scripted_stack(&scripts).await?;
+  let guard = StackProcessGuard::new(&stack);
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let worker =
+    stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("ship it", Some(TaskType::QuickEdit)))).await?;
+  register_run(&stack, work_run(&worker.id, "run-work", None), "ship it").await?;
+
+  let gate = stack.adapter.hold_run_end_for_test("run-work", charliebot_tasks::execution::RunEndPoint::AfterFinish);
+  stack.adapter.launch(&worker.id, "run-work")?;
+  let pid = launched_pid(&stack, &worker.id, "run-work").await?;
+  guard.track_run(&worker.id, "run-work").await?;
+  sigterm_from_outside(pid);
+  tokio::time::timeout(Duration::from_secs(30), gate.reached.notified()).await?;
+  task_sessions::create_retry(stack.store(), &stack.cfg, &worker.id, "operator-retry", "run-work", None, None).await?;
+  gate.released.notify_one();
+  assert_eq!(stack.wait_terminal(&worker.id, "run-work").await?, RunOutcomeKind::Failed);
+
+  settle_until(|| {
+    Ok(retry_count(&stack, &worker.id, "run-work")? == 2 || !stack.child_reports(&manager.id)?.is_empty())
+  })
+  .await?;
+  assert_eq!(retry_count(&stack, &worker.id, "run-work")?, 1, "the operator's retry is the one retry");
+  let continuation =
+    charliebot_tasks::execution::TaskExecutionAdapter::outside_stop_continuation_id(&worker.id, "run-work");
+  assert!(stack.store().read_run_sync(&worker.id, &continuation)?.is_none(), "no continuation beside it");
+  Ok(())
+}
+
+/// The runs that retry the given run, as the store lists them.
+fn retry_count(stack: &Stack, session_id: &str, stopped: &str) -> anyhow::Result<usize> {
+  Ok(
+    stack
+      .store()
+      .list_run_records_sync(session_id)?
+      .iter()
+      .filter(|run| run.retry_of_run_id.as_deref() == Some(stopped))
+      .count(),
+  )
+}
+
+/// A SIGTERM that CharlieBot sends itself, through the same kill helper its stops use, is the
+/// runtime's stop: the run ends failed and nothing continues it, as a stop without a durable fact
+/// would otherwise read as one from outside.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_sigterm_the_runtime_sends_starts_no_continuation() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![holding_script(), result_script("never")]);
+  let stack = scripted_stack(&scripts).await?;
+  let guard = StackProcessGuard::new(&stack);
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let worker =
+    stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("ship it", Some(TaskType::QuickEdit)))).await?;
+  register_run(&stack, work_run(&worker.id, "run-work", None), "ship it").await?;
+
+  stack.adapter.launch(&worker.id, "run-work")?;
+  let pid = launched_pid(&stack, &worker.id, "run-work").await?;
+  guard.track_run(&worker.id, "run-work").await?;
+  assert!(charliebot_agents::transport::kill::kill_process_group(pid, nix::sys::signal::Signal::SIGTERM));
+  assert_eq!(stack.wait_terminal(&worker.id, "run-work").await?, RunOutcomeKind::Failed);
+
+  settle_until(|| Ok(!stack.child_reports(&manager.id)?.is_empty())).await?;
+  assert!(continuation_of(&stack, &worker.id, "run-work")?.is_none(), "a SIGTERM the runtime sent is final");
+  assert_eq!(stack.store().list_run_records_sync(&worker.id)?.len(), 1);
+  Ok(())
+}
+
+/// A process that a SIGKILL ends, as a session memory cap does, starts no continuation.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_run_killed_by_sigkill_starts_no_continuation() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![holding_script(), result_script("never")]);
+  let stack = scripted_stack(&scripts).await?;
+  let guard = StackProcessGuard::new(&stack);
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let worker =
+    stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("ship it", Some(TaskType::QuickEdit)))).await?;
+  register_run(&stack, work_run(&worker.id, "run-work", None), "ship it").await?;
+
+  stack.adapter.launch(&worker.id, "run-work")?;
+  let pid = launched_pid(&stack, &worker.id, "run-work").await?;
+  guard.track_run(&worker.id, "run-work").await?;
+  // SAFETY: a negative pid addresses the process group that the scripted run leads, and no other
+  // group.
+  unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
+  assert_eq!(stack.wait_terminal(&worker.id, "run-work").await?, RunOutcomeKind::Failed);
+
+  settle_until(|| Ok(!stack.child_reports(&manager.id)?.is_empty())).await?;
+  assert!(continuation_of(&stack, &worker.id, "run-work")?.is_none(), "a SIGKILL end is not an outside stop");
+  Ok(())
+}
+
+/// An operator's cancel stops the run through the cancel path, and nothing continues it.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_cancel_of_a_worker_run_starts_no_continuation() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![holding_script(), result_script("never")]);
+  let stack = scripted_stack(&scripts).await?;
+  let guard = StackProcessGuard::new(&stack);
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let worker =
+    stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("ship it", Some(TaskType::QuickEdit)))).await?;
+  register_run(&stack, work_run(&worker.id, "run-work", None), "ship it").await?;
+
+  stack.adapter.launch(&worker.id, "run-work")?;
+  launched_pid(&stack, &worker.id, "run-work").await?;
+  guard.track_run(&worker.id, "run-work").await?;
+  stack
+    .completion
+    .cancel_task(&worker.id, "cancel-run-work", "stop", &CallerIdentity::Operator { session_id: None })
+    .await?;
+  assert_eq!(stack.wait_terminal(&worker.id, "run-work").await?, RunOutcomeKind::Interrupted);
+
+  settle_until(|| Ok(!stack.child_reports(&manager.id)?.is_empty())).await?;
+  assert!(continuation_of(&stack, &worker.id, "run-work")?.is_none(), "a cancel is final");
+  assert_eq!(stack.store().list_run_records_sync(&worker.id)?.len(), 1);
+  Ok(())
+}
+
+/// A server shutdown lets the run's process go on without a signal from CharlieBot, and starts no
+/// continuation.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_server_shutdown_lets_a_worker_run_go_without_a_continuation() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![holding_script(), result_script("never")]);
+  let stack = scripted_stack(&scripts).await?;
+  let guard = StackProcessGuard::new(&stack);
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let worker =
+    stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("ship it", Some(TaskType::QuickEdit)))).await?;
+  register_run(&stack, work_run(&worker.id, "run-work", None), "ship it").await?;
+
+  stack.adapter.launch(&worker.id, "run-work")?;
+  let pid = launched_pid(&stack, &worker.id, "run-work").await?;
+  guard.track_run(&worker.id, "run-work").await?;
+  charliebot_tasks::recovery::let_go_step(Arc::clone(&stack.adapter)).await?;
+
+  // SAFETY: signal 0 only probes the process group that the scripted run leads.
+  assert_eq!(unsafe { libc::kill(-(pid as libc::pid_t), 0) }, 0, "the let-go leaves the run's process running");
+  assert!(continuation_of(&stack, &worker.id, "run-work")?.is_none(), "a shutdown is final");
+  assert_eq!(stack.store().list_run_records_sync(&worker.id)?.len(), 1);
+  Ok(())
+}
+
+/// A review run that an outside stop ends continues once, as a review of the same work run. The
+/// review is the work run's first attempt, under the id its follow-up gives that attempt.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_review_run_stopped_from_outside_continues_once() -> anyhow::Result<()> {
+  let init = json!({"type": "system", "subtype": "init", "session_id": "native-review"});
+  let scripts =
+    Scripts::new(vec![format!("printf '%s\\n' '{init}'; {}", holding_script()), result_script("review resumed")]);
+  let stack = scripted_stack(&scripts).await?;
+  let guard = StackProcessGuard::new(&stack);
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  register_run(&stack, work_run(&worker.id, "run-work", None), "do the work").await?;
+  // The work run's terminal fact without the dispatcher's follow-up, which would close the task
+  // before the review.
+  stack.record_terminal(&worker.id, "run-work", RunOutcomeKind::Success).await?;
+  let review_id = charliebot_store::control_events::stable_run_id(&worker.id, "review:run-work:1");
+  let input = stack.dispatch.admit_input(&worker.id, event_types::USER, "review it", "user", json!({})).await?;
+  let input_id = input["id"].as_str().expect("an admitted input has an id").to_string();
+  let review = RunRecord {
+    backend: Some(BACKEND_ID.to_string()),
+    model: Some(format!("{BACKEND_ID}-model")),
+    review_of_run_id: Some("run-work".to_string()),
+    input_event_ids: vec![input_id],
+    ..synthetic_run(&worker.id, &review_id, RunKind::Review)
+  };
+  stack.register(review).await?;
+
+  stack.dispatch.dispatch_pending(&worker.id).await?;
+  let pid = launched_pid(&stack, &worker.id, &review_id).await?;
+  guard.track_run(&worker.id, &review_id).await?;
+  sigterm_from_outside(pid);
+  assert_eq!(stack.wait_terminal(&worker.id, &review_id).await?, RunOutcomeKind::Failed);
+
+  settle_until(|| Ok(continuation_of(&stack, &worker.id, &review_id)?.is_some())).await?;
+  let continued = continuation_of(&stack, &worker.id, &review_id)?.expect("the stopped review has a continuation");
+  assert_eq!(continued.kind, RunKind::Review);
+  assert_eq!(continued.review_of_run_id.as_deref(), Some("run-work"));
+  let outcome = stack.wait_terminal(&worker.id, &continued.id).await?;
+  assert_eq!(outcome, RunOutcomeKind::Success, "{}", error_text(&stack, &worker.id, &continued.id)?);
+  assert_eq!(
+    stack.store().list_run_records_sync(&worker.id)?.len(),
+    3,
+    "the work run, the review and its continuation"
+  );
+  Ok(())
+}

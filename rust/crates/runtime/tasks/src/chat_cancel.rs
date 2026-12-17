@@ -14,7 +14,10 @@ pub async fn stop_live_runs(features: &FeatureContext, session_id: &str) -> Stor
   let runs = features.store.list_run_records_sync(session_id)?;
   let mut requested = 0;
   for run in runs {
-    if run.pid.is_none() || facts.runs.terminal_outcome(&run.id)?.is_some() {
+    // A finished run takes the stop only while its outside-stop continuation may still start.
+    let finished = facts.runs.terminal_outcome(&run.id)?.is_some();
+    let open = !finished || features.store.outside_stop_continuable(session_id, &run.id)?;
+    if run.pid.is_none() || !open {
       continue;
     }
     if features.store.request_stop(session_id, &run.id, &format!("chat-cancel:{}", run.id)).await?.stop_requested {

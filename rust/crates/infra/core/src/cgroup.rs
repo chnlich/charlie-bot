@@ -274,6 +274,9 @@ fn is_browser_process(pid: u32) -> bool {
 fn signal_process(pid: u32, signal: Signal) -> io::Result<()> {
   let encoded =
     i32::try_from(pid).map_err(|error| io::Error::new(ErrorKind::InvalidInput, error))?;
+  if signal == Signal::SIGTERM {
+    crate::runtime_signal::record_sigterm(pid);
+  }
   match signal::kill(Pid::from_raw(encoded), signal) {
     Ok(()) | Err(Errno::ESRCH) => Ok(()),
     Err(error) => Err(io::Error::other(error.to_string())),

@@ -4,6 +4,7 @@ use charliebot_core::logging::AGENTS_LOG_TARGET;
 use charliebot_core::proc_identity;
 use charliebot_core::proc_identity::PidStatError;
 use charliebot_core::process_home;
+use charliebot_core::runtime_signal;
 use std::future::Future;
 use std::io;
 use std::path::Path;
@@ -40,6 +41,9 @@ pub fn kill_process_group(pid: u32, sig: Signal) -> bool {
       return false;
     }
   };
+  if sig == Signal::SIGTERM {
+    runtime_signal::record_sigterm(pid);
+  }
   match signal::killpg(group, sig) {
     Ok(()) => true,
     Err(error)
@@ -135,6 +139,9 @@ pub fn kill_owned_process_group_for_identity(
 
 fn signal_identified_group(identity: &ProcessIdentity, sig: Signal) -> anyhow::Result<bool> {
   let group = Pid::from_raw(i32::try_from(identity.pid).expect("process id fits pid_t"));
+  if sig == Signal::SIGTERM {
+    runtime_signal::record_sigterm(identity.pid);
+  }
   match signal::killpg(group, sig) {
     Ok(()) => Ok(true),
     Err(error) if proc_identity::is_process_gone(&io::Error::from(error)) => {

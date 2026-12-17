@@ -8,6 +8,9 @@
 # holds one job per check, started before any push, so the CI watch's queue clock counts no queue time. When
 # $GH_STUB_STATE/advance-main holds a sha, the first PR listing moves origin's main there, so main moves after the
 # branch push and before the queued write.
+# While $GH_STUB_STATE/fail-pr-ready holds a count above zero, each `pr ready` call counts down and fails with GitHub's
+# GraphQL server error, so a test can make the ready call fail before it succeeds. $GH_STUB_STATE/fail-pr-list does the
+# same for each `pr list` call.
 # Every call is appended to $GH_STUB_STATE/calls.
 set -euo pipefail
 shopt -s nullglob
@@ -97,6 +100,11 @@ advance_main() {
 
 case "$group $action" in
   'pr list')
+    if [[ -f $state_dir/fail-pr-list ]] && (($(cat "$state_dir/fail-pr-list") > 0)); then
+      printf '%s' $(($(cat "$state_dir/fail-pr-list") - 1)) >"$state_dir/fail-pr-list"
+      echo "GraphQL: Something went wrong while executing your query on 2026-12-17T16:00:36Z" >&2
+      exit 1
+    fi
     advance_main
     printf '['
     separator=
@@ -151,6 +159,11 @@ case "$group $action" in
     ;;
   'pr ready')
     number=${positional[0]}
+    if [[ -f $state_dir/fail-pr-ready ]] && (($(cat "$state_dir/fail-pr-ready") > 0)); then
+      printf '%s' $(($(cat "$state_dir/fail-pr-ready") - 1)) >"$state_dir/fail-pr-ready"
+      echo "GraphQL: Something went wrong while executing your query on 2026-12-17T16:00:36Z" >&2
+      exit 1
+    fi
     printf 'false' >"$state_dir/prs/$number/draft"
     ;;
   'pr close')

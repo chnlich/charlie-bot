@@ -102,6 +102,7 @@ mod concluded_wait;
 pub(crate) mod delivery;
 mod expectation;
 mod failure_key;
+mod github_retry;
 mod head_gate;
 mod history;
 mod job_rerun;
@@ -132,7 +133,7 @@ pub(crate) mod watch_clock;
 pub mod write_credential;
 pub use ci_gate::CheckRow;
 pub use head_gate::PrHeadGate;
-use queue_round::{Lane, Round, stopped_record};
+use queue_round::{Lane, Round, keep_turn_alive, stopped_record};
 pub(crate) use record::write_landing_record;
 pub use record::{
   LANDING_FILE_NAME, LandingRecord, NewFailure, QueueEnd, STATE_APPROVED_NOT_LANDED, STATE_CI_FAILED,
@@ -868,7 +869,12 @@ async fn land_in<R: LandRemote>(
   let (pr_url, pr_number) = if gated && !commits_ahead(&ctx.worktree, &base_ref).await?.is_empty() {
     let pr_text = resolve_draft_pr_text(&ctx.worktree, published, options).await?;
     push_task_branch(ctx, &ctx.branch_name).await?;
-    let (pr_url, pr_number) = ensure_draft_pr(ctx, &ctx.repo, published, &pr_text).await?;
+    // Tried again through a server error. Each try lists the open PRs before it creates one, so a create that took
+    // effect under a lost answer is found and not repeated.
+    let (pr_url, pr_number) = github_retry::retry_transient("the draft pull request", async || {
+      ensure_draft_pr(ctx, &ctx.repo, published, &pr_text).await
+    })
+    .await?;
     (Some(pr_url), pr_number)
   } else {
     (None, 0)
@@ -925,11 +931,11 @@ pub(crate) struct GitHub {
 
 impl LandRemote for GitHub {
   async fn observed_runs(&self, ctx: &TaskLanding, sha: &str) -> anyhow::Result<ci_gate::RunsRead> {
-    ci_gate::observed_runs(&ctx.worktree, &self.reads, &ctx.repo, sha).await
+    github_retry::observed_runs(&ctx.worktree, &self.reads, &ctx.repo, sha).await
   }
 
   async fn run_jobs(&self, ctx: &TaskLanding, jobs_url: &str) -> anyhow::Result<ci_gate::PagedRead> {
-    ci_gate::run_jobs(&ctx.worktree, &self.reads, jobs_url).await
+    github_retry::run_jobs(&ctx.worktree, &self.reads, jobs_url).await
   }
 
   async fn failing_tests(
@@ -937,11 +943,11 @@ impl LandRemote for GitHub {
     ctx: &TaskLanding,
     run: &ci_gate::ObservedRun,
   ) -> anyhow::Result<Option<junit::JobFailures>> {
-    post_merge::github_failing_tests(&ctx.worktree, &ctx.repo, run).await
+    github_retry::failing_tests(&ctx.worktree, &ctx.repo, run).await
   }
 
   async fn failed_steps(&self, ctx: &TaskLanding, run: &ci_gate::ObservedRun) -> anyhow::Result<Vec<String>> {
-    post_merge::github_failed_steps(&ctx.worktree, &ctx.repo, run).await
+    github_retry::failed_steps(&ctx.worktree, &ctx.repo, run).await
   }
 
   async fn rerun_job(&self, ctx: &TaskLanding, run: &ci_gate::ObservedRun) -> anyhow::Result<()> {
@@ -949,7 +955,11 @@ impl LandRemote for GitHub {
   }
 
   async fn close_task_prs(&self, ctx: &TaskLanding, published: &str, sha: &str) -> anyhow::Result<()> {
-    close_task_prs(ctx, published, sha).await
+    // Each try lists the task's open PRs again first, so a try after a lost answer closes only what is still open.
+    github_retry::retry_transient("closing the task's pull requests", async || {
+      close_task_prs(ctx, published, sha).await
+    })
+    .await
   }
 
   async fn ready_pr(&self, ctx: &TaskLanding, pr_url: &str) -> anyhow::Result<()> {
@@ -957,7 +967,7 @@ impl LandRemote for GitHub {
   }
 
   async fn pr_text(&self, ctx: &TaskLanding, pr_url: &str) -> anyhow::Result<ResolvedPrText> {
-    squash::read_pr_text(&ctx.worktree, pr_url).await
+    github_retry::pr_text(&ctx.worktree, pr_url).await
   }
 }
 
@@ -1133,7 +1143,6 @@ async fn hold_and_publish<R: LandRemote>(
 ) -> anyhow::Result<QueueEnd> {
   let ctx = lane.ctx;
   let published = review_text::review_published_branch(&ctx.base_branch).to_string();
-  let site = ctx.queue_site();
   for _ in 0..MAX_LANDING_ROUNDS {
     if superseded(&ctx.session_dir, lane.queued)? {
       claim.release().await?;
@@ -1202,13 +1211,23 @@ async fn hold_and_publish<R: LandRemote>(
       return Ok(end);
     }
     outbound_checks(lane.home, &ctx.worktree, &ctx.repo_path, &ctx.branch_name, &tested_base, None).await?;
-    if let Err(error) = post_merge::check_before_write(ctx, &round.sha, lane.gated).await {
-      claim.release().await?;
-      let record = post_merge::errored(stopped_record(lane, round, STATE_LANDING_ERROR), &error);
-      if !write_queued_record(&ctx.session_dir, lane.queued, &record)? {
-        return Ok(QueueEnd::Superseded);
+    let checked = github_retry::retry_in_turn(
+      "the pre-write check",
+      async || post_merge::check_before_write(ctx, &round.sha, lane.gated).await,
+      async || keep_turn_alive(lane, claim, &round.sha).await,
+    )
+    .await;
+    match checked {
+      Ok(Ok(())) => {}
+      Ok(Err(end)) => return Ok(end),
+      Err(error) => {
+        claim.release().await?;
+        let record = post_merge::errored(stopped_record(lane, round, STATE_LANDING_ERROR), &error);
+        if !write_queued_record(&ctx.session_dir, lane.queued, &record)? {
+          return Ok(QueueEnd::Superseded);
+        }
+        return Ok(QueueEnd::Record(Box::new(record)));
       }
-      return Ok(QueueEnd::Record(Box::new(record)));
     }
     if let Some(end) = keep_turn_alive(lane, claim, &round.sha).await? {
       return Ok(end);
@@ -1231,7 +1250,9 @@ async fn hold_and_publish<R: LandRemote>(
     )? {
       StatusRoute::Write(commands) => {
         push_task_branch(ctx, &ctx.branch_name).await?;
-        status_post::write_success(&ctx.status_api, &commands, &ctx.repo, &round.sha).await?;
+        if let Some(end) = github_retry::commit_status(lane, claim, &commands, round).await? {
+          return Ok(end);
+        }
       }
       StatusRoute::Unset => eprintln!("{}", status_post::unset_line(&round.sha)),
       StatusRoute::NoReader => eprintln!("{}", status_post::no_reader_line(&round.sha, &ctx.repo)),
@@ -1239,11 +1260,15 @@ async fn hold_and_publish<R: LandRemote>(
     }
     if lane.gated {
       let pr_url = lane.prev.pr_url.as_deref().context("gated landing has no pull request")?;
-      remote.ready_pr(ctx, pr_url).await?;
+      if let Some(end) = github_retry::ready_pr(lane, claim, remote, round, pr_url).await? {
+        return Ok(end);
+      }
     }
-    let landing_env = ctx.session_dir.join(LANDING_FILE_NAME).display().to_string();
-    let publish = claim.publish_changes(&format!("refs/heads/{published}"), &tested_base, &round.sha);
-    match site.push(&publish, &[(review_gate::SCREENSHOTS_LANDING_ENV, landing_env.as_str())]).await? {
+    let pushed = match github_retry::push_to_main(lane, claim, round, &tested_base).await? {
+      Ok(pushed) => pushed,
+      Err(end) => return Ok(end),
+    };
+    match pushed {
       land_queue::Pushed::Done => {
         claim.landed();
         return settle_written(lane, remote, round, &tested_base, record_sha).await;
@@ -1316,31 +1341,6 @@ async fn settle_written<R: LandRemote>(
     anyhow::anyhow!("{published} holds {} and landing.json reads {}, but {error:#}", record.sha, record.state)
   })?;
   Ok(QueueEnd::Record(Box::new(record)))
-}
-
-/// Renews the turn's heartbeat when it is due. A refused push keeps the turn while origin still holds its refs at the
-/// sha this landing wrote, as `Claim::renew_on` reads them. Otherwise the refs are gone or moved: when a newer landing
-/// call replaced the queued landing, the landing is superseded and the turn is released; otherwise the refs were
-/// removed under the holder and that is an error.
-async fn keep_turn_alive(
-  lane: &Lane<'_>,
-  claim: &mut land_queue::Claim,
-  sha: &str,
-) -> anyhow::Result<Option<QueueEnd>> {
-  let land_queue::Renewal::Removed(err) = claim.renew_if_due(lane.cadence).await? else {
-    return Ok(None);
-  };
-  claim.release().await?;
-  if superseded(&lane.ctx.session_dir, lane.queued)? {
-    tracing::info!(
-      target: "charliebot_tasks",
-      holder = %claim.holder,
-      error = %err,
-      "land_queue_heartbeat_superseded"
-    );
-    return Ok(Some(QueueEnd::Superseded));
-  }
-  anyhow::bail!("the landing queue refs of {} were removed while {sha} held the turn: {err}", claim.holder)
 }
 
 /// The PR body a landing is judged on: the explicit body, else the body of the branch's single commit. A branch of

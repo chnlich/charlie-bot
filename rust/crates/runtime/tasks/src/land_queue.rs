@@ -769,7 +769,7 @@ pub(crate) fn landing_wake_message(sha: &str) -> String {
   format!("{WAKE_PREFIX}{}", short_sha(sha))
 }
 
-fn is_landing_wake(message: &str) -> bool {
+pub(crate) fn is_landing_wake(message: &str) -> bool {
   message.starts_with(WAKE_PREFIX) && !message.starts_with(PR_WAKE_PREFIX)
 }
 

@@ -4,6 +4,7 @@ use super::failover::*;
 use super::model::*;
 use super::support::*;
 use crate::cold_read::{self};
+use crate::landing_result_input;
 use crate::prompts::{self};
 use crate::review;
 use crate::review_overlap;
@@ -31,7 +32,7 @@ impl TaskExecutionAdapter {
     if content.trim().is_empty() {
       anyhow::bail!("run {} continues a conversation but claims no consumable input", run.id);
     }
-    Ok(content)
+    Ok(landing_result_input::with_work_note(run.kind, &batch, content))
   }
 
   pub(super) async fn later_messages_section(

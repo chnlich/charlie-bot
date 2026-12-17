@@ -80,8 +80,11 @@ When `error` says that main's runs have not finished, end the run blocked with t
   they finish. On `rebase-conflict`, the base branch changed a path this branch also changed, and the landing wrote \
   nothing; `error` names the conflicting paths and base commit. That is a fix round of this task: fetch, rebase the task \
   branch onto the base branch's `origin` ref, resolve each named path, check the resolved change against the review \
-  checklist, commit, and land again. A `landing-error` past the last fix round \
-names its paths in `error`: end the run blocked and name them. On `review-needed` from this run's own `charliebot land`, the head holds a change that this review did not read, such as a fix this run committed or a resolved conflict: end the run and name the state, since the server queues a new independent review of that head. For every other state, end the run blocked and name the \
+  checklist, commit, and land again. On `landing-error` whose `error` names a GitHub \
+server failure (a 5xx answer, GraphQL's `Something went wrong while executing your query`, a dropped connection, or a \
+timeout), the queued command already tried that call again for about ten minutes. The approved head holds no change \
+this review must make, so run `charliebot land` again and act on its state; a call that finds the commit on main \
+reports `landed`. Any other `landing-error` names its paths in `error`: end the run blocked and name them. On `review-needed` from this run's own `charliebot land`, the head holds a change that this review did not read, such as a fix this run committed or a resolved conflict: end the run and name the state, since the server queues a new independent review of that head. For every other state, end the run blocked and name the \
 state.";
 
 const BRANCH_STEP: &str = "11. This step is the review's delivery, not a skill. The task spec's `## Delivery` section \

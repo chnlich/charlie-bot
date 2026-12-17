@@ -7,6 +7,7 @@ use std::time::Duration;
 use charliebot_services::{FeatureContext, HookError, RuntimeHooks};
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
+use serde_json::{Map, Value};
 
 use self::run::run_sweep;
 
@@ -22,10 +23,7 @@ pub(crate) fn register(hooks: &mut RuntimeHooks) -> Result<(), HookError> {
   hooks.scheduled_handler("remote_tree_sweep", run_handler)
 }
 
-fn run_handler(
-  context: Arc<FeatureContext>,
-  _args: serde_json::Map<String, serde_json::Value>,
-) -> BoxFuture<'static, anyhow::Result<String>> {
+fn run_handler(context: Arc<FeatureContext>, _args: Map<String, Value>) -> BoxFuture<'static, anyhow::Result<String>> {
   async move {
     let cfg = context.config.get()?;
     run_sweep(context.services.repo_root.path(), &cfg.charliebot_home, SWEEP_CAP).await

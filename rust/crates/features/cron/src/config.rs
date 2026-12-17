@@ -2,6 +2,7 @@
 
 use charliebot_core::config::{CharlieBotConfig, HOST_AUTH_SECTION_KEY, HostAuthConfig};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::schedule;
 
@@ -89,7 +90,7 @@ pub struct ScheduledTaskConfig {
   /// The arguments that each fire passes to the handler, such as `gemini_daily_alert_usd`. A handler reads the keys it
   /// names and fails a fire that lacks one. Needs a task with `handler`.
   #[serde(default, skip_serializing_if = "Option::is_none")]
-  pub handler_args: Option<serde_json::Map<String, serde_json::Value>>,
+  pub handler_args: Option<Map<String, Value>>,
   /// An ordered list of steps. The steps run one after another in list order, each with its own prompt. The list must
   /// not be empty, and a task with steps has no `prompt` or `handler`.
   #[serde(default)]
@@ -292,10 +293,10 @@ pub struct UpdateBody {
 }
 
 /// The task file model for one resolved mapping, named by the file stem and checked by [`validate_task`].
-pub fn task_from_value(name: &str, value: serde_json::Value) -> Result<ScheduledTaskConfig, String> {
+pub fn task_from_value(name: &str, value: Value) -> Result<ScheduledTaskConfig, String> {
   let mut object = value.as_object().cloned().ok_or_else(|| "cron config must be a mapping".to_string())?;
-  object.insert("name".to_string(), serde_json::Value::String(name.to_string()));
-  let body = serde_json::Value::Object(object);
+  object.insert("name".to_string(), Value::String(name.to_string()));
+  let body = Value::Object(object);
   let parsed = serde_json::from_value::<ScheduledTaskConfig>(body).map_err(|error| error.to_string())?;
   validate_task(&parsed)?;
   Ok(parsed)

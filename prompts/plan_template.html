@@ -167,16 +167,14 @@
                     gave on an earlier page of the line) is recorded as a resolved item that carries `data-approver-answer`,
                     and that item names the page. An answer may cite a precedent as background.
                     When a precedent settles a question that the approver did not answer, write that question
-                    as one line of the settled block (`details#settled`) instead: the question, the chosen option, each
-                    `T<id>` with its gloss (Naming in `prompts/master.md`), and the reply that undoes the choice, with the option and the reply in
-                    「」. Never record rejected alternatives. When nothing needs judging, keep one line
-                    stating there are no open trade-offs.
+                    as one line of the settled block (`details#settled`) instead: the question, the chosen option in
+                    「」, and each `T<id>` with its gloss (Naming in `prompts/master.md`). Never record rejected
+                    alternatives. When nothing needs judging, keep one line stating there are no open trade-offs.
                     A mechanism that outlives the task and that the request did not name enters the plan as an Other
-                    Details entry, with its reason and the reply that removes it. A mechanism that adds state outside
+                    Details entry, with its reason. A mechanism that adds state outside
                     the stateless form follows the Design section of `prompts/manager_workflows.md`.
       6. Other Details — a collapsed list of the autonomous decisions, each with its reason. A reversible design choice
-      that the plan settles on its recommendation is one of these decisions, and its entry also carries the reply that
-      undoes it.
+      that the plan settles on its recommendation is one of these decisions.
 
       Section use: keep the section order and numbering. Include section 6 Other Details only when the plan holds
                     autonomous decisions; a plan has five or six sections. Section 4.2 Design Details may be empty
@@ -184,8 +182,8 @@
       Page height and folding follow prompts/master.md under "Explaining to the user" → "Length".
       Understanding pages open main with the requester's words and their restatement, as the same Length rule states.
       Foot: close each plan and understanding page with a div.foot whose one sentence gives the reply rule: reply
-                    by Trade-off number to override a recommendation or resolution, reply at any time to change it or
-                    ask to stop the line, and unmentioned items accept the recommendation.
+                    by Trade-off number to pick an option for an open Trade-off, ask to stop the line at any time, and
+                    unmentioned items accept the recommendation.
                     Any Other Details entry the user asks to control is promoted and then joins the approval object.
                     Each line approves its own plan after its Improve round and verify.
       Source anchors: every current-reality claim carries a checkable source. Use path:line for code facts, a URL
@@ -317,15 +315,15 @@
          last section. It stays in a comment: the golden check runs this template with an empty taste store, and a
          visible precedent id would fail taste-cited there.
     <details class="details-layer" id="settled">
-      <summary>Settled by precedent: 1 question — expand to see its choice, precedent and undo reply</summary>
+      <summary>Settled by precedent: 1 question — expand to see its choice and precedent</summary>
       <ul>
-        <li>Which trigger states does the command list by default? → 「current session only」. Precedent: T1072 (read commands stay in the current session). Undo with 「all sessions」.</li>
+        <li>Which trigger states does the command list by default? → 「current session only」. Precedent: T1072 (read commands stay in the current session).</li>
       </ul>
     </details>
     -->
 
     <div class="foot">
-      <p><b>How to respond:</b> reply by Trade-off number to override a recommendation or resolution (for example, "1 all sessions"), reply at any time to change it or ask to stop the line, and unmentioned items accept the recommendation.</p>
+      <p><b>How to respond:</b> reply by Trade-off number to pick an option for an open Trade-off (for example, "1 all sessions"), ask to stop the line at any time, and unmentioned items accept the recommendation.</p>
     </div>
   </main>
 </div>

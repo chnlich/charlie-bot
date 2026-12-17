@@ -13,6 +13,8 @@ pub const PLAIN_WORDS_ADVICE: &str =
   "replace it with plain words, or leave it out; a word the user knows needs no bracket";
 /// The advice on a finding about a listed agent-work term, which a gloss does not pass.
 pub const AGENT_WORK_ADVICE: &str = "replace it with plain words, the user's own or everyday words";
+/// The advice on a finding that tells the user how to undo or change a choice, or invites an objection to one.
+pub const UNDO_ADVICE: &str = "name the choice and stop; the reply gives no undo and no invitation to object";
 
 /// The tail of a finding about a shorthand code.
 const SHORTHAND_TAIL: &str = "stands without a gloss or a readable name";

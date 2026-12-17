@@ -79,7 +79,6 @@ When a pattern is confirmed, update the relevant skill.
 - **Reorganize, don't append.** Edit the existing section in place when related content already lives in the skill.
   Re-read the whole skill first, then make the smallest diff that captures the new lesson. Skills stay concise and
   scannable.
-- **Report each change to a local skill.** State the edit and how to undo it in the session reply or report, even for a
-  clarifying line.
+- **Report each change to a local skill.** Name the edit in the session reply or report, even for a clarifying line.
 - **Present the change as a file diff.** In that reply or report, show the literal before and after lines, with
   surrounding context, so the user can judge the edit.

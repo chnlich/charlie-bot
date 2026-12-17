@@ -2432,7 +2432,7 @@ mod tests {
   }
 
   /// The rule files carry the not-a-question sentences: the pick, in-the-loop and chat-reply rules the
-  /// skill's Don't guess list holds, and the web reply's three-part answer for a marked pick.
+  /// skill's Don't guess list holds, and the web reply's two-part answer for a marked pick.
   #[test]
   fn the_rule_files_carry_the_not_a_question_sentences() {
     let skill = fs::read_to_string(repo_root().join("skills/plan-approval/SKILL.md")).expect("the skill reads");
@@ -2443,7 +2443,7 @@ mod tests {
   when it does and the entry does not name that step, keep the question in Waiting on you and ask for
   the take off of that step.
 - When that recommendation keeps the user in the loop, choose the reversible option you judge right that does
-  not wait for the user, and name the choice and how the user undoes it, in the reader's everyday words; when the right
+  not wait for the user, and name the choice, in the reader's everyday words; when the right
   action takes a high-consequence step, keep the question in Waiting on you and ask for the take off that names that step.
 - When a reply that is not a pick says that a question should not be asked, settle only the Waiting on
   you item or page question that the reply quotes or names, or the sole open item, on that question's
@@ -2458,8 +2458,7 @@ mod tests {
   A pick's entry names its question `Q<n>` and carries the option's text.
   When the answer starts with `This should not be a question`, state in the web reply:
   - the chosen option;
-  - why the question did not need the user;
-  - how the user undoes the choice, in the reader's own everyday words, as `plan-approval SKILL.md` (Don't guess) says.";
+  - why the question did not need the user.";
     assert!(
       reply.contains(expected_reply_block),
       "the not-a-question web reply rule is missing or altered in prompts/web_reply.md"

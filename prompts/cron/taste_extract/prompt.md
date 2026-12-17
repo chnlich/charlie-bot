@@ -147,7 +147,7 @@ pattern by what it changes:
   the repo file and section, that covers the row. The run reports the marked rows.
 - A pattern that changes a reversible prompt or skill and leaves the approval and permission boundaries as they are,
   such as resolving a stale rule that contradicts an active memory entry or adding a writing or style rule: the run
-  reports the pattern, the rows behind it, what the edit changes, and how to undo it. The bound manager lands the
+  reports the pattern, the rows behind it, and what the edit changes. The bound manager lands the
   edit directly through `--task-type implement` and marks each row behind the pattern as covered once the edit lands.
 - A pattern that touches an approval or permission boundary (`Action Boundaries` in `prompts/master.md`), or that
   adds or changes a canonical memory entry, is a gated pattern. The run reports it with its rows, each option, and the

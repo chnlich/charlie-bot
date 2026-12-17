@@ -115,12 +115,12 @@ fn a_should_not_be_a_question_row_falls_back_to_a_reversible_option_that_does_no
 }
 
 #[test]
-fn the_settled_choice_names_its_t_id_and_its_undo_reply_in_the_reply_or_report() {
+fn the_settled_choice_names_its_t_id_in_the_reply_or_report() {
   let section = squeeze(&action_boundaries_section());
   assert_carries(
     &section,
     &[
-      "State the chosen option, each matching `T<id>` with its gloss (Naming) or the earlier answer, and how the user undoes the choice",
+      "State the chosen option and each matching `T<id>` with its gloss (Naming) or the earlier answer",
       "in one concise line in the reader's own everyday words",
       "and not a fixed reply phrase",
       "in the settled block (`details#settled`",
@@ -197,7 +197,7 @@ fn the_plan_approval_established_practice_bullet_yields_to_a_settling_row() {
 }
 
 #[test]
-fn the_web_reply_points_to_action_boundaries_and_names_the_t_id_and_undo_reply() {
+fn the_web_reply_points_to_action_boundaries_and_names_the_t_id() {
   let reply = repo_file("prompts/web_reply.md");
   assert_carries(
     &bullet(&reply, "- When a plan trade-off is a reversible design choice"),
@@ -209,7 +209,7 @@ fn the_web_reply_points_to_action_boundaries_and_names_the_t_id_and_undo_reply()
     &[
       "`#settled` on the page URL",
       "the matching `T<id>` with its gloss (Naming in `prompts/master.md`) when a precedent applies",
-      "how the user undoes the choice, in the reader's own everyday words in the web reply",
+      "in the reader's own everyday words",
     ],
     "the settled-block bullet of prompts/web_reply.md",
   );

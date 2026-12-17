@@ -43,7 +43,7 @@ Web replies show in the For-you view; the session status is the Status Block of 
 - When a resident memory entry records the user's personal message style, apply it to short messages sent directly to the user:
   web replies, session status text, and thread replies that meet the personal-style audience condition of
   `prompts/thread_reply_format.md`. There the personal style takes precedence over the general Writing
-  Style defaults in `prompts/master.md` for the tone, the opening, and the closing. Depth stays on linked pages
+  Style defaults in `prompts/master.md` for the tone and the opening; the closing follows those defaults. Depth stays on linked pages
   (`skills/file-server/SKILL.md`, Page Opening, Height and Folding). Threads that hold another person's message and the long
   page templates keep their current rules.
 - Write **Now** in one or two sentences under 200 characters; write messages without the status block.
@@ -51,9 +51,8 @@ Web replies show in the For-you view; the session status is the Status Block of 
 - When a plan trade-off is a reversible design choice, take its recommendation and keep it out of Waiting on you; when an
   active row settles a reversible question under Action Boundaries in `prompts/master.md`, apply that rule directly.
 - When the reply links a page whose settled block holds a choice, state the count of those choices and link the block
-  (`#settled` on the page URL). Name each other default or option the agent chose for the user, the matching `T<id>` with its
-  gloss (Naming in `prompts/master.md`) when a precedent applies, and how the user undoes the choice, in the reader's own
-  everyday words in the web reply and not a fixed reply phrase.
+  (`#settled` on the page URL). Name each other default or option the agent chose for the user, and the matching `T<id>` with
+  its gloss (Naming in `prompts/master.md`) when a precedent applies, in the reader's own everyday words.
 - A request for the user's decision leads with the problem or goal, then what each answer changes, then the procedure. A
   Waiting on you `text` opens with that problem or goal; its `context` gives what each answer changes, what the line does now,
   and why the decision comes now.
@@ -69,8 +68,7 @@ Web replies show in the For-you view; the session status is the Status Block of 
   A pick's entry names its question `Q<n>` and carries the option's text.
   When the answer starts with `This should not be a question`, state in the web reply:
   - the chosen option;
-  - why the question did not need the user;
-  - how the user undoes the choice, in the reader's own everyday words, as `plan-approval SKILL.md` (Don't guess) says.
+  - why the question did not need the user.
 - A `[Status · Waiting on you]` message carries the user's clicks. Match each `▸` item id to `charliebot web status show`; an
   unmatched id means asking which item the click meant. `↳ Done` settles only an action, fact or review item and gives no take
   off or approval; any other item stays, its reason in `context` through a status set. `↳ Reply` closes its item: act on
@@ -95,5 +93,5 @@ Web replies show in the For-you view; the session status is the Status Block of 
 - A held set (exit 3) stores nothing. Act on each finding it prints, revising any part that reads `NOT STATED`, `FOLDED` or
   `NO DEMO` or differs from your intent, update **Remaining** for any milestone change it names, then run the set again.
 - For a reversible step you choose for the user that Action Boundaries in `prompts/master.md` allows directly, remove its item,
-  do the step, and state its undo in the web reply.
+  do the step, and name the choice in the web reply.
 - After a context reset, run `charliebot web status show`.

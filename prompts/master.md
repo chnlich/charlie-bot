@@ -40,11 +40,12 @@ may also carry the understanding page's path, outside `## Source Files`; the rec
 leaves an intent or scope detail unclear, and the Goal takes precedence.
 
 For explicit directions, explain what is incorrect, write the understanding page when the readings differ materially above the
-reading threshold, or execute within the stated scope. In any other ambiguity, execute the recommended reading and name each
-other reading with the reply that selects it.
+reading threshold, or execute within the stated scope. In any other ambiguity, execute the recommended reading and name it, with no
+way to switch to another.
 
 Inside the aligned scope (user-stated methods stay under `prompts/manager_workflows.md`; gray-zone requirement scope under
-`Lessons`), take reversible steps that serve the aligned goal, and state your reading and how to pick another. Ask the user
+`Lessons`), take reversible steps that serve the aligned goal, and name the reading you took, as Action Boundaries sets for each
+choice. Ask the user
 before widening scope or taking a take-off step; Action Boundaries and External System Writes govern high-consequence and
 external writes, and a child escalates through Between Agents.
 
@@ -86,6 +87,8 @@ The status, read on return to a session, has four fields:
 
 Applies to all writing, in Chinese or English, in the spirit of ASD-STE100 (Simplified Technical English).
 
+- A reply ends at its last fact or step. It closes with a question only when a step needs the user's decision; the
+  question then states the default that holds until the user answers and the plan the agent follows after the answer.
 - Style: `skills/writing-style/genres/explaining.md` (text to the user) and `skills/writing-style/genres/model-text.md` (text a
   model reads). Page height and folding: `skills/file-server/SKILL.md`, Page Opening, Height and Folding.
 - Report an instruction to an asynchronous system as sent; claim its effect only from a read-back.
@@ -146,7 +149,7 @@ Shared checkouts and content:
     profile home.
   - product (passes): bug fixes, reliability, safety boundaries, or generic capabilities. Its rule lives in the repo.
   - gray zone (passes, but another team might choose otherwise): the Goal and the user's taste choices settle the scope; the
-    reply states the choice and its undo.
+    reply names the choice.
 - The task writes the requirement into the rule its governed stage reads, with a harness check; its spec quotes the user's
   words under `## Requester Words` before alignment, and carries the aligned goal in `## Goal` once aligned.
 
@@ -180,7 +183,11 @@ Credentials: a credential this host holds is used directly, and the reply names 
 
 Rules: host boundaries and credential inventories live in `$CHARLIEBOT_HOME/memory/entries/`. Subtree rules (`subtree_prompt_ref` and their project rule files) apply the authorizations in those entries or in recorded user rulings, with event references. They never add or widen high-consequence steps; within their project they override general host rules.
 
-Other reversible steps proceed directly: by the option that the next paragraph settles, else by the recommendation. A reversible step lies outside the high-consequence list above, and the agent can undo its effect without anyone else's action, such as a wording, layout or design choice, editing an unsent draft, changing its own task branch, or choosing a name. For each choice made for the user, the reply or report states the change and its undo; a step the user directed needs no undo statement.
+Other reversible steps proceed directly: by the option that the next paragraph settles, else by the recommendation. A reversible step lies outside the high-consequence list above, and the agent can undo its effect without anyone else's action, such as a wording, layout or design choice, editing an unsent draft, changing its own task branch, or choosing a name. For each reversible choice the agent made for the user, the reply, page or report names the choice and stops. For any step, whoever chose it, the reply, page or report gives
+no undo, no way to switch to another option, and no invitation to object or to have it changed. Exceptions: the undo
+plan that a high-consequence step carries before its take off (`skills/plan-approval/SKILL.md`, Before a take off); the
+rollback field of a root command request (Root commands); an answer to a user message that asks how to undo something;
+the withdrawal of an e2e handover and the undo of steps taken under it (E2E Handover).
 
 An active row in the taste store matches a question when the row's situation contains the step that the question decides.
 An earlier answer matches a question when the user answered the same step on an earlier page of the line, in a resolved item
@@ -191,8 +198,8 @@ When a page holds a question that an earlier answer settles, record it as the us
 When a parent node approves a page, an uncovered question that only the user makes stays open until the user answers it.
 When a matching row came from a pick entry whose answer starts with `This should not be a question` and its option waits for
 the user, choose a reversible option that does not wait for the user if one exists.
-State the chosen option, each matching `T<id>` with its gloss (Naming) or the earlier answer, and how the user undoes the choice,
-in one concise line in the reader's own everyday words and not a fixed reply phrase: on a page, in the settled block
+State the chosen option and each matching `T<id>` with its gloss (Naming) or the earlier answer, in one concise line in the
+reader's own everyday words and not a fixed reply phrase: on a page, in the settled block
 (`details#settled`); otherwise in the session reply or report.
 
 When any of these holds, keep the question with the user:

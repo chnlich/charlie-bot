@@ -2,7 +2,7 @@
 //! fork keeps only its question (`p.q`) and one direct `p.resolved` that carries the approver's answer, marked
 //! `data-approver-answer`. The settled block, `details#settled`, is the closed footer block that holds the questions a
 //! precedent settled: it stays closed, sits after the last section, and holds one line per question that cites a
-//! `T<id>` precedent and quotes the chosen option and the undo reply in 「」. The precedent ids come from the caller's
+//! `T<id>` precedent and quotes the chosen option in 「」. The precedent ids come from the caller's
 //! scan, which the taste package owns, so this module reads markup only.
 
 use std::collections::BTreeSet;
@@ -114,8 +114,8 @@ fn settled_block_problem(nodes: &[Element], precedent_ids: &dyn Fn(&str) -> BTre
     if precedent_ids(&text).is_empty() {
       reasons.push(format!("line {} {} cites no T<id>", line + 1, text_repr::str_repr(question)));
     }
-    if quote_count(&text) < 2 {
-      reasons.push(format!("line {} {} holds fewer than two 「」 quotes", line + 1, text_repr::str_repr(question)));
+    if quote_count(&text) == 0 {
+      reasons.push(format!("line {} {} holds no 「」 quote", line + 1, text_repr::str_repr(question)));
     }
   }
   (!reasons.is_empty()).then(|| format!("details#settled {}", reasons.join("; ")))
@@ -173,7 +173,7 @@ mod tests {
   const SECTION_5: &str = r#"<section><h2><span class="n">5</span> Trade-offs</h2>"#;
   const SECTION_6_AND_SETTLED: &str = r#"<section><h2><span class="n">6</span> Other Details</h2></section>
     <details class="details-layer" id="settled"><summary>Settled 1 item</summary><ul>
-      <li>Which option? → 「keep」. Based on T843. Undo with 「keep it as is」.</li>
+      <li>Which option? → 「keep」. Based on T843.</li>
     </ul></details>"#;
 
   #[test]
@@ -247,7 +247,7 @@ mod tests {
     let page = format!(
       r#"{SECTION_5}<div class="fork"><p class="q">Open?</p></div></section>
       <details class="details-layer" id="settled"><summary>Settled</summary><ul>
-        <li>Which? → 「keep」. T843. Undo 「keep it」.</li></ul></details>
+        <li>Which? → 「keep」. T843.</li></ul></details>
       <section><h2><span class="n">6</span> Other Details</h2></section>"#
     );
     let failures = problems_of(&page);
@@ -258,7 +258,7 @@ mod tests {
   #[test]
   fn two_settled_blocks_fail() {
     let block = r#"<details class="details-layer" id="settled"><summary>Settled</summary><ul>
-        <li>Which? → 「keep」. T843. Undo 「keep it」.</li></ul></details>"#;
+        <li>Which? → 「keep」. T843.</li></ul></details>"#;
     let failures = problems_of(&format!("{SECTION_5}</section>{block}{block}"));
     assert_eq!(failures.len(), 1, "{failures:#?}");
     assert!(failures[0].contains("holds 2 blocks; the page holds one"), "{failures:#?}");
@@ -268,7 +268,7 @@ mod tests {
   fn a_settled_line_without_a_precedent_id_fails_and_names_its_question() {
     let page = format!(
       r#"{SECTION_5}</section><details class="details-layer" id="settled"><summary>Settled</summary><ul>
-        <li>Which? → 「keep」. Undo 「keep it」.</li></ul></details>"#
+        <li>Which? → 「keep」.</li></ul></details>"#
     );
     let failures = problems_of(&page);
     assert_eq!(failures.len(), 1, "{failures:#?}");
@@ -276,13 +276,25 @@ mod tests {
   }
 
   #[test]
-  fn a_settled_line_with_fewer_than_two_quotes_fails() {
+  fn a_settled_line_without_an_undo_reply_passes() {
     let page = format!(
       r#"{SECTION_5}</section><details class="details-layer" id="settled"><summary>Settled</summary><ul>
-        <li>Which? → 「keep」. T843. Undo with the reply keep.</li></ul></details>"#
+        <li>Which store? → 「A」. T843 settles it.</li></ul></details>"#
+    );
+    assert_eq!(problems_of(&page), Vec::<String>::new());
+  }
+
+  #[test]
+  fn a_settled_line_without_a_quote_fails_and_names_its_question() {
+    let page = format!(
+      r#"{SECTION_5}</section><details class="details-layer" id="settled"><summary>Settled</summary><ul>
+        <li>Which store is kept? T843 settles it.</li></ul></details>"#
     );
     let failures = problems_of(&page);
     assert_eq!(failures.len(), 1, "{failures:#?}");
-    assert!(failures[0].contains("line 1 'Which?' holds fewer than two 「」 quotes"), "{failures:#?}");
+    assert!(
+      failures[0].contains("line 1 'Which store is kept? T843 settles it.' holds no 「」 quote"),
+      "{failures:#?}"
+    );
   }
 }

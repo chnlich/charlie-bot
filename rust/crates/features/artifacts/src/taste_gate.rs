@@ -266,13 +266,13 @@ mod tests {
       "<p class=\"resolved\" data-approver-answer>Resolved: 「stdout」.</p></div>",
       "<div class=\"fork resolved\"><p class=\"q\"><span class=\"fn\">2.</span> Unmarked?</p>",
       "<p class=\"resolved\">Resolved: 「no」.</p></div>",
-      "<details id=\"settled\"><ul><li>Which store? 「A」, T1（1-1：test）, 「undo」</li></ul></details>",
+      "<details id=\"settled\"><ul><li>Which store? 「A」, T1（1-1：test）, 「B」</li></ul></details>",
     );
     let (_dir, page) = write_page("plan_export_v1.html", body);
 
     assert_eq!(
       settled_lines(&page).expect("settled lines read"),
-      vec!["Which store? 「A」, T1（1-1：test）, 「undo」".to_owned()]
+      vec!["Which store? 「A」, T1（1-1：test）, 「B」".to_owned()]
     );
     assert_eq!(
       approver_answers(&page).expect("approver answers read"),

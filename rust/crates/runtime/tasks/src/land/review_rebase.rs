@@ -10,12 +10,17 @@
 //! starts at the first attempt's sha, so the approved change is the only reference that still names the change a fix
 //! round's head holds after the queue rewrote it. Any other moved head is not landed or delivered: the check returns a
 //! `review-needed` record that names the head, and the caller writes it. The server then queues a new independent
-//! review of that head (`execution::review_spawn`).
+//! review of that head (`execution::review_spawn`). A head that the chain's last review moved past the last fix round,
+//! by its own repair, gets one final review instead: the record is `final-review-needed` (`final_review`), and the server
+//! queues that review of the head, which makes no commit.
 
 use std::path::Path;
 
+use super::final_review;
 use super::history;
-use super::record::{LandingRecord, MAX_FIX_ROUNDS, STATE_REBASE_CONFLICT, STATE_REVIEW_NEEDED, chain_after};
+use super::record::{
+  LandingRecord, MAX_FIX_ROUNDS, STATE_FINAL_REVIEW_NEEDED, STATE_REBASE_CONFLICT, STATE_REVIEW_NEEDED, chain_after,
+};
 use super::shared::{GIT_READ_TIMEOUT, TaskLanding};
 use crate::git;
 use crate::landing_caller::ReviewStart;
@@ -52,9 +57,19 @@ pub(crate) async fn check_review_head(
   {
     return Ok(ReviewCheck::Lands { approval: None });
   }
-  let (fix_rounds, prior_write) = move_rounds(prev, head, &review.sha)?;
+  let last_review_move = if final_review::is_final_candidate(prev, &review.sha) {
+    final_review::moved_only_by_review(&ctx.worktree, review, head).await?
+  } else {
+    false
+  };
+  let moved = moved_head(prev, head, &review.sha, last_review_move)?;
+  let next = if moved.state == STATE_FINAL_REVIEW_NEEDED {
+    "The server queues the chain's final review of this head, which makes no commit"
+  } else {
+    "The server queues a new independent review of this head"
+  };
   Ok(ReviewCheck::Moved(Box::new(LandingRecord {
-    state: STATE_REVIEW_NEEDED.to_string(),
+    state: moved.state.to_string(),
     repo: ctx.repo.clone(),
     base: published.to_string(),
     sha: head.to_string(),
@@ -66,39 +81,59 @@ pub(crate) async fn check_review_head(
     rebase_retries: prev.map_or(0, |record| record.rebase_retries),
     queue_ref: None,
     base_before: None,
-    fix_rounds,
-    prior_write,
+    fix_rounds: moved.fix_rounds,
+    prior_write: moved.prior_write,
     approved_sha: prev.and_then(|record| record.approved_sha.clone()),
     new_failures: None,
     screenshot_check: None,
     error: Some(format!(
       "the task branch head is {head}, and its change differs from the change that the review of {} read, so nothing \
-       was landed. The server queues a new independent review of this head: leave the branch where it is and end the run.",
+       was landed. {next}: leave the branch where it is and end the run.",
       review.sha
     )),
   })))
 }
 
-/// The fix rounds of a `review-needed` record for `head`, and the chain's prior write. A moved head that answers a
-/// conflict or a write of the chain adds no round, since that round is already open. A repeat call on the head that the
-/// record already holds adds none either, whatever state holds the head: the round that record opened is still the one
-/// counted. Any other moved head opens one. Past `MAX_FIX_ROUNDS` the review is refused, and the task ends blocked.
-/// `reviewed` is the last reviewed head, which the refusal names.
-pub(super) fn move_rounds(
+/// The state, fix rounds and chain's prior write of a moved head's record.
+pub(super) struct MovedHead {
+  pub state: &'static str,
+  pub fix_rounds: i64,
+  pub prior_write: Option<String>,
+}
+
+/// The record of a moved head `head`, against the chain's record `prev` and the last reviewed head `reviewed`. A moved
+/// head that answers a conflict or a write of the chain adds no round, since that round is already open. A repeat call on
+/// the head that the record already holds adds none either, whatever state holds the head: the round that record opened
+/// is still the one counted. Any other moved head opens one, and the record is `review-needed`.
+///
+/// Past `MAX_FIX_ROUNDS` the head takes the chain's final review when `final_review` is set: the record is
+/// `final-review-needed` and opens no round. Otherwise the review is refused, and the task ends blocked. The chain's final
+/// review is the last one: a head that moves past a final-review record is refused.
+pub(super) fn moved_head(
   prev: Option<&LandingRecord>,
   head: &str,
   reviewed: &str,
-) -> anyhow::Result<(i64, Option<String>)> {
+  final_review: bool,
+) -> anyhow::Result<MovedHead> {
+  anyhow::ensure!(
+    !prev.is_some_and(|record| record.state == STATE_FINAL_REVIEW_NEEDED),
+    "the head moved past the final review's head {reviewed}, and the chain's final review already ran; the next review is \
+     refused and the task ends blocked"
+  );
   let (rounds, prior_write) = chain_after(prev)?;
   let opened = prev.is_some_and(|record| record.pushed_at.is_some() || record.state == STATE_REBASE_CONFLICT);
   let repeated = prev.is_some_and(|record| record.sha == head);
   let rounds = rounds + i64::from(!(opened || repeated));
+  if rounds <= MAX_FIX_ROUNDS {
+    return Ok(MovedHead { state: STATE_REVIEW_NEEDED, fix_rounds: rounds, prior_write });
+  }
   anyhow::ensure!(
-    rounds <= MAX_FIX_ROUNDS,
+    final_review,
     "the head moved past the last reviewed head {reviewed}, and the chain's {MAX_FIX_ROUNDS} fix rounds are used up; \
      the next review is refused and the task ends blocked"
   );
-  Ok((rounds, prior_write))
+  // The final review opens no round, so the record keeps the count of the chain's last round.
+  Ok(MovedHead { state: STATE_FINAL_REVIEW_NEEDED, fix_rounds: rounds - 1, prior_write })
 }
 
 /// Whether `head`'s tree is the clean rebase of the change that `reviewed` holds onto `head`'s base. The change is

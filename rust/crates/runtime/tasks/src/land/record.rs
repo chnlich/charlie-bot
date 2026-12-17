@@ -20,6 +20,9 @@ pub const STATE_REBASE_CONFLICT: &str = "rebase-conflict";
 /// The task branch's head has a change that the review run's first review did not read. Nothing is landed or delivered,
 /// and the server queues a new independent review of `sha`; `error` names that head and the reviewed one.
 pub const STATE_REVIEW_NEEDED: &str = "review-needed";
+/// The head that a chain's last review moved past the last fix round with its own repair of a blocking defect. The
+/// server queues one final review of `sha`, which makes no commit; a head that moves after that review is refused.
+pub const STATE_FINAL_REVIEW_NEEDED: &str = "final-review-needed";
 pub const STATE_CI_FAILED: &str = "ci-failed";
 pub const STATE_CI_NOT_STARTED: &str = "ci-not-started";
 pub const STATE_CI_TIMEOUT: &str = "ci-timeout";
@@ -31,7 +34,8 @@ pub const STATE_PR_MERGE_REQUIRED: &str = "pr-merge-required";
 pub const STATE_LANDING_ERROR: &str = "landing-error";
 /// Fix rounds one landing chain may make: each landing that follows a write of the chain, a rebase conflict, or a head
 /// that moved after its review is one. The landing past the last allowed round is refused: main keeps the head that the
-/// chain last wrote, and the task ends blocked.
+/// chain last wrote, and the task ends blocked. The one exception is a head that the chain's last review moved by its
+/// own repair: it takes one final review (`STATE_FINAL_REVIEW_NEEDED`) instead of a round.
 pub const MAX_FIX_ROUNDS: i64 = 2;
 /// Whether a record names a commit that its write put on main. A CI or `landing-error` state names one only when
 /// `pushed_at` is set: a head refused before its write has no `pushed_at`, so it names no landed commit.
@@ -178,10 +182,17 @@ pub(super) fn write_queued_record(session_dir: &Path, queued: &str, record: &Lan
   Ok(true)
 }
 
-/// The fix rounds that a chain still has after `prev`: a commit that moves the head opens one more (`move_rounds`), so
-/// a review may commit while this is at least 1. A chain with no record has all `MAX_FIX_ROUNDS`.
+/// The fix rounds that a chain still has after `prev`: a commit that moves the head opens one more (`moved_head`), so
+/// a review may commit a fix while this is at least 1. With none left, a review's repair of a blocking defect is the
+/// chain's last commit and takes the final review. A chain with no record has all `MAX_FIX_ROUNDS`.
 pub(crate) fn fix_rounds_left(prev: Option<&LandingRecord>) -> i64 {
   MAX_FIX_ROUNDS - prev.map_or(0, |record| record.fix_rounds)
+}
+
+/// Whether a landing state names a head that the server queues a review of: `review-needed`, or the chain's
+/// `final-review-needed`.
+pub fn is_moved_head_state(state: &str) -> bool {
+  matches!(state, STATE_REVIEW_NEEDED | STATE_FINAL_REVIEW_NEEDED)
 }
 
 /// The fix round and the chain's previous write that a landing after `prev` carries. A landing that follows a write of the

@@ -2318,7 +2318,7 @@ async fn push_main_writing(outside: &Path, file: &str, content: &str) {
 
 /// The review start a repo review run's record holds for the queued head `sha`.
 fn review_start(sha: &str) -> crate::landing_caller::ReviewStart {
-  crate::landing_caller::ReviewStart { run_id: "synthetic-review".to_string(), sha: sha.to_string() }
+  crate::landing_caller::ReviewStart { run_id: "synthetic-review".to_string(), sha: sha.to_string(), started_at: None }
 }
 
 fn review_guard(sha: &str) -> crate::landing_caller::ReviewGuard {

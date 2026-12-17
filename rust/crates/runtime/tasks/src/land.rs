@@ -50,7 +50,9 @@
 //! back from `land` as `new_failures` and fixes them, at most `MAX_FIX_ROUNDS` times; a `landed` record's `new_failures`
 //! names only the failures that main repaired, and opens no round. A rebase that conflicts records
 //! `rebase-conflict` with the conflicting paths in `error` (`rebase_conflict`), and the task's review run resolves them
-//! as a fix round. The command works in a scratch worktree of its own, detached at the queued commit and removed when
+//! as a fix round. A review that moves the head past the chain's last fix round by its own repair records
+//! `final-review-needed`, and the server queues one review of that head, which makes no commit (`land/final_review.rs`).
+//! The command works in a scratch worktree of its own, detached at the queued commit and removed when
 //! it ends, so the session's worktree takes no part: its checkout, edits and commits cannot stop a queued landing. The
 //! session's landing record names the head that is current, and a newer `land` call of the task replaces the record
 //! before it arms its own command. The not-started clock and the 90-minute timeout of the head's gate run from the
@@ -102,6 +104,7 @@ mod concluded_wait;
 pub(crate) mod delivery;
 mod expectation;
 mod failure_key;
+mod final_review;
 mod github_retry;
 mod head_gate;
 mod history;
@@ -137,9 +140,9 @@ pub use head_gate::PrHeadGate;
 use queue_round::{Lane, Round, keep_turn_alive, stopped_record};
 pub use record::{
   LANDING_FILE_NAME, LandingRecord, MAX_FIX_ROUNDS, NewFailure, QueueEnd, STATE_APPROVED_NOT_LANDED, STATE_CI_FAILED,
-  STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT, STATE_LANDED, STATE_LANDED_NO_CI, STATE_LANDING_ERROR,
-  STATE_PR_MERGE_REQUIRED, STATE_REBASE_CONFLICT, STATE_REVIEW_NEEDED, STATE_WAITING, names_landed_commit,
-  read_landing_record,
+  STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT, STATE_FINAL_REVIEW_NEEDED, STATE_LANDED, STATE_LANDED_NO_CI,
+  STATE_LANDING_ERROR, STATE_PR_MERGE_REQUIRED, STATE_REBASE_CONFLICT, STATE_REVIEW_NEEDED, STATE_WAITING,
+  is_moved_head_state, names_landed_commit, read_landing_record,
 };
 use record::{chain_after, superseded, write_queued_record};
 pub(crate) use record::{fix_rounds_left, write_landing_record};
@@ -170,6 +173,7 @@ pub enum LandState {
   Waiting,
   RebaseConflict,
   ReviewNeeded,
+  FinalReviewNeeded,
   CiFailed,
   CiNotStarted,
   CiTimeout,
@@ -186,6 +190,7 @@ impl LandState {
       Self::Waiting => STATE_WAITING,
       Self::RebaseConflict => STATE_REBASE_CONFLICT,
       Self::ReviewNeeded => STATE_REVIEW_NEEDED,
+      Self::FinalReviewNeeded => STATE_FINAL_REVIEW_NEEDED,
       Self::CiFailed => STATE_CI_FAILED,
       Self::CiNotStarted => STATE_CI_NOT_STARTED,
       Self::CiTimeout => STATE_CI_TIMEOUT,
@@ -202,7 +207,7 @@ impl LandState {
       Self::Landed | Self::LandedNoCi | Self::ApprovedNotLanded => 0,
       Self::Waiting => 8,
       Self::RebaseConflict => 3,
-      Self::ReviewNeeded => 10,
+      Self::ReviewNeeded | Self::FinalReviewNeeded => 10,
       Self::CiFailed => 4,
       Self::CiNotStarted => 5,
       Self::CiTimeout => 6,
@@ -223,6 +228,7 @@ impl TryFrom<&str> for LandState {
       STATE_WAITING => Ok(Self::Waiting),
       STATE_REBASE_CONFLICT => Ok(Self::RebaseConflict),
       STATE_REVIEW_NEEDED => Ok(Self::ReviewNeeded),
+      STATE_FINAL_REVIEW_NEEDED => Ok(Self::FinalReviewNeeded),
       STATE_CI_FAILED => Ok(Self::CiFailed),
       STATE_CI_NOT_STARTED => Ok(Self::CiNotStarted),
       STATE_CI_TIMEOUT => Ok(Self::CiTimeout),
@@ -618,7 +624,9 @@ fn literal_check_paths(worktree: &Path, changed: &[String]) -> anyhow::Result<Ve
       Ok(meta) if !meta.is_file() => continue,
       Ok(_) => {}
       Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-      Err(error) => return Err(error).with_context(|| format!("cannot read the changed path {}", file.display())),
+      Err(error) => {
+        return Err(error).with_context(|| format!("cannot read the changed path {}", file.display()));
+      }
     }
     let is_rust = file.extension().is_some_and(|ext| ext == "rs");
     let path = if is_rust { crate_of(&file, worktree)?.unwrap_or(file) } else { file };

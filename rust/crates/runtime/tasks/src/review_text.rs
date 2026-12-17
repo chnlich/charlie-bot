@@ -41,8 +41,8 @@ principle named, and leave the branch unlanded.";
 
 /// The one rule on what a repo review run changes. The managed rules and the numbered step 9 quote it, so both give the
 /// same rule.
-const COMMIT_RULE: &str = "A repo review run commits only to repair a blocking defect, or to resolve a rebase conflict, \
-and only while its chain has a fix round left. \
+const COMMIT_RULE: &str = "A repo review run commits only to repair a blocking defect, or to resolve a rebase conflict while \
+its chain has a fix round left. \
 A blocking defect fails the task's `## Goal` or an acceptance test, or makes behavior worse than the base. \
 Every other finding goes into your report and the pull request body, and the reviewed head lands as it is. \
 Each commit moves the head, and each moved head costs another independent review.";
@@ -71,22 +71,26 @@ fn fix_rounds_sentence(fix_rounds_left: i64) -> String {
   format!("This chain has {fix_rounds_left} of {MAX_FIX_ROUNDS} fix rounds left")
 }
 
-/// The sentence step 9 states when no fix round is left, so the run commits nothing.
-const NO_FIX_ROUND_SENTENCE: &str = "make no commit; land the head when it has no blocking defect, else report the \
-defect and do not land it.";
+/// The sentence step 9 states for the chain's final review, which makes no commit.
+const FINAL_REVIEW_SENTENCE: &str = "this is the chain's final review, so make no commit; land the head when it has no \
+blocking defect, else report the defect and do not land it.";
 
-/// Step 9 of a repo review of a work run that delivered commits. With a fix round left, it quotes the commit rule and
-/// states the count. With none left, the run makes no commit.
-fn fix_step(fix_rounds_left: i64) -> String {
-  if fix_rounds_left > 0 {
-    format!(
-      "9. {COMMIT_RULE} {}; the commits that one run adds to the head use one round together. Commit each kept repair \
-with a message that follows the commits-and-PRs genre.",
-      fix_rounds_sentence(fix_rounds_left)
-    )
-  } else {
-    format!("9. {}: {NO_FIX_ROUND_SENTENCE}", fix_rounds_sentence(fix_rounds_left))
+/// Step 9 of a repo review of a work run that delivered commits. The chain's final review makes no commit. Any other
+/// review quotes the commit rule and states the count. With no fix round left, its repair of a blocking defect is the
+/// chain's last commit, and the head then gets the final review.
+fn fix_step(commits: ReviewCommits) -> String {
+  let count = fix_rounds_sentence(commits.fix_rounds_left);
+  if commits.final_review {
+    return format!("9. {count}: {FINAL_REVIEW_SENTENCE}");
   }
+  let rounds = if commits.fix_rounds_left > 0 {
+    "the commits that one run adds to the head use one round together"
+  } else {
+    "a repair that this run commits is the chain's last, and its head gets one final review, which makes no commit"
+  };
+  format!(
+    "9. {COMMIT_RULE} {count}; {rounds}. Commit each kept repair with a message that follows the commits-and-PRs genre."
+  )
 }
 
 /// Step 9 of a repo review of a work run that delivered no commit: the run only verifies, and it states the count.
@@ -124,9 +128,9 @@ this review must make: run `charliebot land` again and act on its state; a call 
 reports `landed`. \
 Any other `landing-error`, a rebase conflict past the last fix round included, names its paths in `error`: end the run \
 blocked and name them. On `review-needed` \
-from this run's own `charliebot land`, the head holds a change that this review did not read, such as a repair this run \
-committed or a resolved conflict: end the run and name the state, since the server queues a new independent review of that \
-head. For every other state, end the run blocked and name the \
+or `final-review-needed` from this run's own `charliebot land`, the head holds a change that this review did not read, \
+such as a repair this run committed or a resolved conflict: end the run and name the state, since the server queues a new \
+independent review of that head. For every other state, end the run blocked and name the \
 state.";
 
 const BRANCH_STEP: &str = "11. This step is the review's delivery, not a skill. The task spec's `## Delivery` section \
@@ -141,12 +145,14 @@ end the run blocked and name the failure or defect.";
 pub const REVIEW_OVERLAP_RULE: &str =
   "When one of them already makes the same fix, report the task as superseded and do not land it.";
 
-/// The commit facts that pick a repo review run's steps: the commits its work run delivered, and the fix rounds its
-/// chain has left (`land::fix_rounds_left`), which the commit rule's count states.
+/// The commit facts that pick a repo review run's steps: the commits its work run delivered, the fix rounds its chain has
+/// left (`land::fix_rounds_left`), which the commit rule's count states, and whether the run is the chain's final review,
+/// which makes no commit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReviewCommits {
   pub work_commits: u64,
   pub fix_rounds_left: i64,
+  pub final_review: bool,
 }
 
 /// The reviewer contract's stable rules: the managed instruction block of a review Run (`review_rules_text`).
@@ -179,7 +185,7 @@ pub fn review_numbered_steps(
   let delivery = if commits.work_commits == 0 {
     vec![verify_only_step(commits.fix_rounds_left)]
   } else {
-    vec![fix_step(commits.fix_rounds_left), COMMIT_STEP.to_string(), last_step.to_string()]
+    vec![fix_step(commits), COMMIT_STEP.to_string(), last_step.to_string()]
   };
   [
     format!("1. `cd {wt_path}`"),
@@ -243,9 +249,9 @@ pub fn review_context_lines(
 pub fn queued_moved_head_line(head: &str) -> String {
   format!(
     "**Queued review:** the server queued this review of head `{head}`, because an earlier review's `charliebot land` \
-recorded that head as `review-needed`. That record belongs to the earlier review. This run has not landed yet: judge \
-the head against the task spec, and after a clean verdict run the delivery step. End the run on `review-needed` only \
-when this run's own `charliebot land` returns that state."
+recorded that head as `review-needed` or `final-review-needed`. That record belongs to the earlier review. This run has \
+not landed yet: judge the head against the task spec, and after a clean verdict run the delivery step. End the run on \
+`review-needed` or `final-review-needed` only when this run's own `charliebot land` returns that state."
   )
 }
 
@@ -278,11 +284,15 @@ mod tests {
   }
 
   fn commits(work_commits: u64, fix_rounds_left: i64) -> ReviewCommits {
-    ReviewCommits { work_commits, fix_rounds_left }
+    ReviewCommits { work_commits, fix_rounds_left, final_review: false }
+  }
+
+  fn final_commits(work_commits: u64) -> ReviewCommits {
+    ReviewCommits { work_commits, fix_rounds_left: 0, final_review: true }
   }
 
   #[test]
-  fn the_launch_states_the_fix_rounds_left_and_says_make_no_commit_only_when_none_is_left() {
+  fn the_launch_states_the_fix_rounds_left_and_only_the_final_review_makes_no_commit() {
     for (left, sentence) in [
       (2, "This chain has 2 of 2 fix rounds left"),
       (1, "This chain has 1 of 2 fix rounds left"),
@@ -291,14 +301,18 @@ mod tests {
       let rendered = review_numbered_steps("task-1", "/wt", "origin/main", commits(1, left), Delivery::Land);
       assert!(rendered.contains(sentence), "{left} rounds left: {rendered}");
       assert_eq!(rendered.matches("fix rounds left").count(), 1, "one count per launch: {rendered}");
-      assert_eq!(rendered.contains(NO_FIX_ROUND_SENTENCE), left == 0, "{left} rounds left: {rendered}");
+      assert!(!rendered.contains(FINAL_REVIEW_SENTENCE), "a regular review may commit its repair: {rendered}");
     }
+    let rendered = review_numbered_steps("task-1", "/wt", "origin/main", final_commits(1), Delivery::Land);
+    assert!(rendered.contains(FINAL_REVIEW_SENTENCE), "the final review makes no commit: {rendered}");
+    assert!(!rendered.contains(COMMIT_RULE), "the final review quotes no commit rule: {rendered}");
   }
 
   #[test]
-  fn the_commit_rule_is_quoted_only_while_a_fix_round_is_left() {
-    assert!(fix_step(1).contains(COMMIT_RULE), "a round left quotes the commit rule: {}", fix_step(1));
-    assert!(!fix_step(0).contains(COMMIT_RULE), "no round left quotes no commit rule: {}", fix_step(0));
+  fn the_commit_rule_is_quoted_for_every_review_but_the_final_one() {
+    assert!(fix_step(commits(1, 1)).contains(COMMIT_RULE), "a round left quotes the commit rule");
+    assert!(fix_step(commits(1, 0)).contains(COMMIT_RULE), "a repair with no round left is still a repair");
+    assert!(!fix_step(final_commits(1)).contains(COMMIT_RULE), "the final review quotes no commit rule");
   }
 
   #[test]
@@ -307,7 +321,7 @@ mod tests {
     let steps = numbered_steps(&rendered);
     assert_eq!(steps.len(), 11);
     assert!(steps.iter().enumerate().all(|(index, step)| step.starts_with(&format!("{}.", index + 1))));
-    assert_eq!(steps[8], fix_step(2));
+    assert_eq!(steps[8], fix_step(commits(2, 2)));
     assert_eq!(steps[9], COMMIT_STEP);
     assert_eq!(steps[10], LAND_STEP);
   }
@@ -328,7 +342,7 @@ mod tests {
     let rendered = review_numbered_steps("task-1", "/wt", "origin/improve/x", commits(2, 2), Delivery::Branch);
     let steps = numbered_steps(&rendered);
     assert_eq!(steps.len(), 11);
-    assert_eq!(steps[8], fix_step(2));
+    assert_eq!(steps[8], fix_step(commits(2, 2)));
     assert_eq!(steps[9], COMMIT_STEP);
     assert_eq!(steps[10], BRANCH_STEP);
     assert!(BRANCH_STEP.contains("approved-not-landed"), "the step names the state that completes the delivery");

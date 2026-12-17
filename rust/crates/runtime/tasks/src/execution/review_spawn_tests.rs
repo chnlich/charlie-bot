@@ -10,7 +10,7 @@ use charliebot_store::run_records::{RunKind, RunRecord};
 use serde_json::json;
 
 use super::UtcDateTime;
-use crate::land::{LandingRecord, STATE_REVIEW_NEEDED, write_landing_record};
+use crate::land::{LandingRecord, STATE_FINAL_REVIEW_NEEDED, STATE_REVIEW_NEEDED, write_landing_record};
 use crate::test_fixtures;
 use crate::work_commits::first_review_run_id;
 
@@ -224,6 +224,16 @@ async fn a_moved_head_with_a_selectable_reviewer_queues_one_review_that_starts_a
   assert_eq!(queued.len(), 1, "one review reads the moved head");
   assert_eq!(queued[0].id, fixture.review_id(2), "the review takes the next attempt number");
   assert_eq!(queued[0].backend.as_deref(), Some("fable"), "the selected reviewer is recorded");
+}
+
+#[tokio::test]
+async fn a_final_review_record_queues_the_final_review_of_its_head() {
+  let fixture = fixture("final-review-spawn").await;
+  fixture.write_landing(STATE_FINAL_REVIEW_NEEDED, &moved_head());
+  let run = first_review(&fixture, "reviewer-a").await;
+  let started = fixture.adapter().spawn_moved_head_review(&fixture.meta.id, &fixture.work, &run).await.unwrap();
+  assert!(started, "the final review is queued and the follow-up ends here");
+  assert_eq!(fixture.reviews_reading(&moved_head()).len(), 1, "one final review reads the moved head");
 }
 
 #[tokio::test]

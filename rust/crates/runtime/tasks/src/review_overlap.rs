@@ -246,7 +246,7 @@ mod tests {
       "task",
       "/wt",
       "origin/main",
-      review_text::ReviewCommits { work_commits: 1, fix_rounds_left: 2 },
+      review_text::ReviewCommits { work_commits: 1, fix_rounds_left: 2, final_review: false },
       Delivery::Land,
       Path::new("/log/events.jsonl"),
       &lines.join("\n"),

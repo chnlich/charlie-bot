@@ -328,7 +328,7 @@ async fn a_head_that_moved_after_the_review_started_is_recorded_for_review_befor
   let venue = Venue::new("fake-branch-delivery-value-0012");
   let reviewed = git(&venue.repo, &["rev-parse", "HEAD"]);
   let moved = commit(&venue.repo, "late.txt", "late\n");
-  let start = ReviewStart { run_id: "review-run".to_string(), sha: reviewed.clone() };
+  let start = ReviewStart { run_id: "review-run".to_string(), sha: reviewed.clone(), started_at: None };
 
   let record = publish(&venue.ctx(), &venue.home, Some(&start)).await.expect("the moved head is recorded for review");
 

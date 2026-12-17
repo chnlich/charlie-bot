@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use charliebot_core::config::sessions_dir_in;
 use charliebot_core::run_kind::RunKind;
 use charliebot_store::layout;
-use charliebot_store::metadata::{TaskSpec, TaskType};
+use charliebot_store::metadata::{TaskSpec, TaskType, UtcDateTime};
 use charliebot_store::run_logs::RAW_LOG_NAME;
 use charliebot_store::run_records::RunRecord;
 
@@ -35,6 +35,9 @@ pub struct ReviewStart {
   pub run_id: String,
   /// The full sha of the task-branch head that the review run read when it started (its `review_start_sha`).
   pub sha: String,
+  /// When the review run started. A commit above `sha` that is dated after it is the review's own
+  /// (`land/final_review.rs`).
+  pub started_at: Option<UtcDateTime>,
 }
 
 /// Verify the token of a landing or merge call and the session it binds. A call that names its session
@@ -133,7 +136,7 @@ fn review_start_of(caller: &RunRecord) -> Option<ReviewStart> {
     return None;
   }
   let sha = caller.review_start_sha.clone()?;
-  Some(ReviewStart { run_id: caller.id.clone(), sha })
+  Some(ReviewStart { run_id: caller.id.clone(), sha, started_at: caller.started_at })
 }
 
 /// The review guard of a landing call: the review start a repo review run recorded, and the refusal its record earns.
@@ -445,7 +448,10 @@ mod tests {
       "review_start_sha": "c".repeat(40),
     }))
     .expect("the review run record parses");
-    assert_eq!(review_start_of(&review), Some(ReviewStart { run_id: "review-run".to_string(), sha: "c".repeat(40) }));
+    assert_eq!(
+      review_start_of(&review),
+      Some(ReviewStart { run_id: "review-run".to_string(), sha: "c".repeat(40), started_at: None })
+    );
 
     let mut no_repo: RunRecord = review.clone();
     no_repo.repo_path = None;

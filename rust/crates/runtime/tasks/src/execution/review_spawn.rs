@@ -6,7 +6,7 @@
 
 use super::model::*;
 use super::support::*;
-use crate::land::{LandingRecord, STATE_REVIEW_NEEDED, read_landing_record};
+use crate::land::{LandingRecord, is_moved_head_state, read_landing_record};
 use crate::review::{self, ReviewScope, ReviewerBackendDecision};
 use charliebot_agents::backend_pool::BackendRoute;
 use charliebot_store::ControlGuard;
@@ -28,7 +28,7 @@ impl TaskExecutionAdapter {
     let Some(record) = read_landing_record(&store.session_dir(session_id))? else {
       return Ok(false);
     };
-    if record.state != STATE_REVIEW_NEEDED || run.review_start_sha.as_deref() == Some(record.sha.as_str()) {
+    if !is_moved_head_state(&record.state) || run.review_start_sha.as_deref() == Some(record.sha.as_str()) {
       return Ok(false);
     }
     let guard = store.control_lock().await;
@@ -71,7 +71,7 @@ impl TaskExecutionAdapter {
     let Some(record) = read_landing_record(&store.session_dir(session_id))? else {
       return Ok(false);
     };
-    if !starts_at_review_needed_head(&record, run) {
+    if !starts_at_moved_head(&record, run) {
       return Ok(false);
     }
     let guard = store.control_lock().await;
@@ -105,7 +105,7 @@ impl TaskExecutionAdapter {
     let Some(record) = read_landing_record(&self.features.store.session_dir(session_id))? else {
       return Ok(None);
     };
-    Ok(starts_at_review_needed_head(&record, run).then_some(record.sha))
+    Ok(starts_at_moved_head(&record, run).then_some(record.sha))
   }
 
   /// Registers and launches the next review attempt of `work_run`. `existing` lists the reviews that the work run already
@@ -184,9 +184,10 @@ impl TaskExecutionAdapter {
   }
 }
 
-/// Whether `run` starts at the head that `record` names as `review-needed`: the review that the server queued for it.
-fn starts_at_review_needed_head(record: &LandingRecord, run: &RunRecord) -> bool {
-  record.state == STATE_REVIEW_NEEDED && run.review_start_sha.as_deref() == Some(record.sha.as_str())
+/// Whether `run` starts at the head that `record` names as a moved head (`review-needed` or `final-review-needed`): the
+/// review that the server queued for it.
+fn starts_at_moved_head(record: &LandingRecord, run: &RunRecord) -> bool {
+  is_moved_head_state(&record.state) && run.review_start_sha.as_deref() == Some(record.sha.as_str())
 }
 
 /// The review runs of `work_run`, in the order the run listing gives them.

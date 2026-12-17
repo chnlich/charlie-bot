@@ -851,15 +851,16 @@ switch_forward
   }
 
   /// The capture stage, `scripts/live-capture.sh`, over the commits from `old` to `target`, against a release CLI that
-  /// resolves each view listed in `known_views` (one per line) and judges every View as shown. A `node` stub records
-  /// each capture as `<view> <width>x<height>` and writes its PNG, so no server or browser runs. Returns the stage's
-  /// run and the captures in order.
+  /// resolves each view listed in `known_views` (one per line) when its call carries no run token, and judges every
+  /// View as shown. A `node` stub records each capture as `<view> <width>x<height>` and writes its PNG, so no server or
+  /// browser runs. Returns the stage's run and the captures in order.
   pub fn live_capture(&self, old: &str, target: &str, known_views: &str) -> (Run, Vec<String>) {
     self.live_capture_as(old, target, known_views, None)
   }
 
   /// [`World::live_capture`] with `run_token` as the stage's `CHARLIEBOT_RUN_TOKEN`: the run the stage runs in. The
   /// stub release CLI refuses [`ENDED_RUN_TOKEN`] at `backend resolve`, as the live server refuses an ended run there.
+  /// A View route refuses a run token, so the stage's resolve and page load must run without it.
   pub fn live_capture_as(
     &self,
     old: &str,
@@ -1897,7 +1898,9 @@ pub const ENDED_RUN_TOKEN: &str = "ended-run-token";
 /// environment and writes the key to the file its `access-key` read names, unless a `predates-access-key` file beside
 /// it makes that read unknown. `screenshots sizes` prints the window size that `screenshot-sizes.txt` beside it names,
 /// `screenshots resolve` passes each view listed in `known-views.txt` beside it, and a `View (not-found):` line only
-/// when that list does not name its view. `backend run` judges each View of its task file as shown.
+/// when that list does not name its view. A listed view answers 403 to a call that carries a run token and 200 to one
+/// that carries none, as a page route that refuses an agent's token does. `backend run` judges each View of its task
+/// file as shown.
 const CAPTURE_CLI_STUB: &str = r#"#!/bin/sh
 case "$1 $2" in
   "switch-helper home-helper")
@@ -1914,7 +1917,12 @@ case "$1 $2" in
     grep -Fqx -- "${3#*: }" "$(dirname "$0")/known-views.txt" && known=1
     case "$3" in
       "View (not-found):"*) [ "$known" = 0 ] && exit 0 ;;
-      *) [ "$known" = 1 ] && exit 0 ;;
+      *)
+        if [ "$known" = 1 ] && [ -n "${CHARLIEBOT_RUN_TOKEN:-}" ]; then
+          echo "the View line \"$3\" must name a view on the live server, but GET ${3#*: } answered 403, not 2xx" >&2
+          exit 1
+        fi
+        [ "$known" = 1 ] && exit 0 ;;
     esac
     echo "the View line \"$3\" must name a view on the live server" >&2
     exit 1 ;;
@@ -1932,8 +1940,14 @@ case "$1 $2" in
 esac
 "#;
 
-/// The `node` stand-in for one capture: it records `<view> <width>x<height>` and writes the PNG at the output path.
-const CAPTURE_NODE_STUB: &str = r#"echo "$3 $4x$5" >> "$CAPTURED"
+/// The `node` stand-in for one capture: it records `<view> <width>x<height>` and writes the PNG at the output path. A
+/// run token in its environment is a request that carries it, which the View route refuses, so the stand-in fails the
+/// capture and writes no PNG: the stage must start the page load without the token.
+const CAPTURE_NODE_STUB: &str = r#"if [ -n "${CHARLIEBOT_RUN_TOKEN:-}" ]; then
+  echo "live-shot: $3: the View route answers 403 to a request with a run token" >&2
+  exit 1
+fi
+echo "$3 $4x$5" >> "$CAPTURED"
 mkdir -p "$(dirname "$6")" && printf 'png\n' > "$6"
 "#;
 

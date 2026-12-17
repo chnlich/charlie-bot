@@ -426,8 +426,8 @@ fn test_the_pending_command_judges_in_a_live_run_and_removes_the_record() {
   assert!(!record.exists(), "a judged stage removes its pending record: {}", world.report(&run));
 }
 
-/// A switch in a live run keeps today's behavior: its run token resolves the View, and the stage judges in line and
-/// exits 0 with no pending record.
+/// A switch in a live run judges in line and exits 0 with no pending record. The View is resolved and captured without
+/// the run token, so the token the run holds is not the credential that the View's route sees.
 #[test]
 #[ignore = "integration"]
 fn test_a_capture_under_a_live_run_token_judges_in_line_and_exits_0() {
@@ -457,10 +457,38 @@ fn test_a_capture_under_a_live_run_token_judges_in_line_and_exits_0() {
   assert!(!stage.join("pending-judge.txt").exists(), "{}", world.report(&run));
 }
 
-/// The run token of a live run: the stub release CLI resolves each View for it.
+/// The run token of a live run: the stub release CLI accepts it at `backend resolve` and refuses it at a View route.
 const LIVE_RUN_TOKEN: &str = "live-run-token";
 const LIVE_KEY: &str = "live-shot-test-key";
 const VIEW: &str = "/?session=abc";
+
+/// A View route that refuses a run token, as `/slack-auto-reply` refuses an agent's token: under a live run the stage
+/// resolves and captures that View without the token, and the judge runs in line.
+#[test]
+#[ignore = "integration"]
+fn test_a_view_route_that_refuses_a_run_token_is_resolved_and_captured_under_a_live_run() {
+  let world = World::new();
+  let before = world.git(&world.clone, &["rev-parse", "HEAD"]);
+  let view = "/slack-auto-reply?session=41a60284-e69f-5a5c-9567-7b56fc270d59";
+  let message = format!("Open the Slack list\n\nView: {view}");
+  world.git(&world.clone, &["commit", "-q", "--allow-empty", "-m", message.as_str()]);
+  let short = world.git(&world.clone, &["rev-parse", "--short", "HEAD"]);
+  let head = world.git(&world.clone, &["rev-parse", "HEAD"]);
+  let (width, height) = desktop_size();
+
+  let (run, captures) = world.live_capture_as(&before, &head, view, Some(LIVE_RUN_TOKEN));
+
+  assert_eq!(run.code, 0, "{}", world.report(&run));
+  assert_eq!(captures, vec![format!("{view} {width}x{height}")], "{}", world.report(&run));
+  assert!(
+    run.stdout.contains(&format!("live view check: commit {short} view {view} shows")),
+    "{}",
+    world.report(&run)
+  );
+  assert!(run.stdout.contains("every View commit passed (1 commit(s))"), "{}", world.report(&run));
+  assert!(!capture_stage_dir(&world).join("pending-judge.txt").exists(), "{}", world.report(&run));
+}
+
 /// The two window sizes the fake `screenshots sizes` reports in the judge test: the desktop size, then the touch size.
 fn desktop_and_touch_sizes() -> String {
   let (dw, dh) = desktop_size();

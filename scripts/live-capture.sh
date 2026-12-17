@@ -117,7 +117,8 @@ view_slug() {
 # capture_commit SHORT LINES: the PNG of each `View:` line's value at each window size, from the server on 127.0.0.1. A
 # View line the live server does not resolve as its marker says is refused before any picture of it is taken. A
 # `View (not-found):` line gets no picture, since the live server does not know its session. A capture that fails
-# leaves no PNG.
+# leaves no PNG. Neither the resolve nor the page load carries CHARLIEBOT_RUN_TOKEN: a View route such as
+# `/slack-auto-reply` answers 403 to an agent's run token, and the operator's access key authenticates both calls.
 capture_commit() {
   local short=$1 lines=$2 line view resolved size width height dir path err
   dir="$STAGE_DIR/$short"
@@ -126,7 +127,8 @@ capture_commit() {
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     view=${line#*: }
-    if ! resolved="$(CHARLIEBOT_HOME="$HOME_DIR" "$BIN" screenshots resolve "$line" 2>&1)"; then
+    if ! resolved="$(env -u CHARLIEBOT_RUN_TOKEN CHARLIEBOT_HOME="$HOME_DIR" \
+      "$BIN" screenshots resolve "$line" 2>&1)"; then
       resolved="${resolved//$'\n'/ }"
       log "live screenshot: commit $short: $resolved"
       fail_commit "$short" "$resolved"
@@ -140,7 +142,7 @@ capture_commit() {
       height=${size#*x}
       path="$dir/$(view_slug "$view")-${width}x${height}.png"
       rm -f "$path"
-      if err="$(CHARLIEBOT_ACCESS_KEY="$KEY" node "$SCRIPT_DIR/live-shot.mjs" \
+      if err="$(env -u CHARLIEBOT_RUN_TOKEN CHARLIEBOT_ACCESS_KEY="$KEY" node "$SCRIPT_DIR/live-shot.mjs" \
         "http://127.0.0.1:$PORT" "$view" "$width" "$height" "$path" 2>&1 > /dev/null)"; then
         log "live screenshot: $path commit $short view $view size $width×$height"
       else

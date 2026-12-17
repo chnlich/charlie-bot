@@ -9,8 +9,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use anyhow::{Context, anyhow};
 use charliebot_core::event_types::{
   EDIT_TOOL, IS_ERROR, NOTEBOOK_EDIT_TOOL, PARENT_TOOL_USE_ID, READ_TOOL, SHELL_TOOL,
-  TOOL_INPUT_FILE_PATH, TOOL_USE_ID, USAGE_CACHE_CREATION, USAGE_EPHEMERAL_1H_INPUT_TOKENS,
-  WRITE_TOOL,
+  TOOL_INPUT_FILE_PATH, TOOL_USE_ID, USAGE_CACHE_CREATION, USAGE_CACHE_CREATION_INPUT_TOKENS,
+  USAGE_CACHE_READ_INPUT_TOKENS, USAGE_EPHEMERAL_1H_INPUT_TOKENS, USAGE_INPUT_TOKENS,
+  USAGE_OUTPUT_TOKENS, WRITE_TOOL,
 };
 use charliebot_core::list_price::TokenCounts;
 use charliebot_store::run_logs::{self, RAW_LOG_NAME};
@@ -237,11 +238,11 @@ fn assistant_event(
   let usage = message.get("usage").unwrap_or(&null);
   let cache_creation = usage.get(USAGE_CACHE_CREATION).unwrap_or(&null);
   let counts = TokenCounts {
-    input: number(usage.get("input_tokens")),
-    cache_read: number(usage.get("cache_read_input_tokens")),
-    cache_write: number(usage.get("cache_creation_input_tokens")),
+    input: number(usage.get(USAGE_INPUT_TOKENS)),
+    cache_read: number(usage.get(USAGE_CACHE_READ_INPUT_TOKENS)),
+    cache_write: number(usage.get(USAGE_CACHE_CREATION_INPUT_TOKENS)),
     cache_write_1h: number(cache_creation.get(USAGE_EPHEMERAL_1H_INPUT_TOKENS)),
-    output: number(usage.get("output_tokens")),
+    output: number(usage.get(USAGE_OUTPUT_TOKENS)),
   };
   let (parts, _) = price_parts(model, counts, 0.0, false)?;
   let call_index = match call_indices.get(id) {

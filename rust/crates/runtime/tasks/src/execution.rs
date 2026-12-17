@@ -139,6 +139,7 @@ impl TaskExecutionAdapter {
       queue,
       dispatch,
       launches: Arc::new(Mutex::new(LaunchState::default())),
+      held_run_pass: Arc::new(tokio::sync::Mutex::new(())),
       recovery: Arc::new(RecoveryState::default()),
       quota_failures: Arc::new(Mutex::new(HashMap::new())),
       failover_left: Arc::new(Mutex::new(HashMap::new())),

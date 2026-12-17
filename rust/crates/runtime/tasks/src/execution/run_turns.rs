@@ -36,13 +36,21 @@ use charliebot_store::run_records::{
   OBSERVATION_WORKTREE_PATH, RunKind, RunOutcomeKind, RunRecord,
 };
 use charliebot_store::{NodeFacts, RunFacts, StoreError, StoreResult};
+use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
+use tokio::sync::OwnedMutexGuard;
 use uuid::Uuid;
+
+pub(super) struct WorkerRunLaunch<'a> {
+  pub(super) prompt: Option<&'a str>,
+  pub(super) start_gate: Option<OwnedMutexGuard<()>>,
+  pub(super) followup_unseen_starts: Option<usize>,
+}
 
 impl TaskExecutionAdapter {
   pub(super) async fn execute_manager_turn(
@@ -206,7 +214,7 @@ impl TaskExecutionAdapter {
     run: &RunRecord,
     option: &BackendOption,
     snapshot: &PromptSnapshot,
-    launch_prompt: Option<&str>,
+    launch: WorkerRunLaunch<'_>,
   ) -> anyhow::Result<()> {
     let session_id = meta.id.as_str();
     let run_id = run.id.as_str();
@@ -245,12 +253,12 @@ impl TaskExecutionAdapter {
           .into(),
         );
       };
-      let launch_text = launch_prompt.unwrap_or_default();
+      let launch_text = launch.prompt.unwrap_or_default();
       match controller.launch_context(meta, run, launch_text).await? {
         Some(context) => context,
         None => self.build_step_context(meta, run, launch_text, task_type)?,
       }
-    } else if let Some(step_prompt) = launch_prompt {
+    } else if let Some(step_prompt) = launch.prompt {
       self.build_step_context(meta, run, step_prompt, task_type)?
     } else if continued {
       self.batch_only_context(meta, run).await?
@@ -329,8 +337,30 @@ impl TaskExecutionAdapter {
       fresh_run.worktree_path.clone()
     };
     let working_dir = worktree.map_or_else(|| run_dir.clone(), PathBuf::from);
-    let on_spawned =
+    let record_spawn =
       process_identity::record_spawned_process(Arc::clone(&self.features), session_id.to_string(), run_id.to_string());
+    let adapter = self.clone();
+    let start_gate = Arc::new(Mutex::new(launch.start_gate));
+    let session_id_owned = session_id.to_string();
+    let run_id_owned = run_id.to_string();
+    let on_spawned: crate::worker::SpawnedFn = Arc::new(move |thread| -> BoxFuture<'static, anyhow::Result<()>> {
+      let record_spawn = Arc::clone(&record_spawn);
+      let adapter = adapter.clone();
+      let start_gate = Arc::clone(&start_gate);
+      let session_id = session_id_owned.clone();
+      let run_id = run_id_owned.clone();
+      let followup_unseen_starts = launch.followup_unseen_starts;
+      Box::pin(async move {
+        record_spawn(thread).await?;
+        adapter.note_launch_started(&session_id, &run_id);
+        let gate = start_gate.lock().expect("held-run start gate is not poisoned").take();
+        drop(gate);
+        if let Some(unseen_starts) = followup_unseen_starts {
+          adapter.kick_held_runs(unseen_starts);
+        }
+        Ok(())
+      })
+    });
     let mut worker = Worker::new(
       Arc::clone(&self.features),
       WorkerSpec {

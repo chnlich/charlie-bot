@@ -41,6 +41,8 @@ pub(crate) struct LaunchState {
   pub(super) settlements: HashMap<LaunchKey, Sender<Option<LaunchSettlement>>>,
   /// The task of each scheduled launch until it ends; the let-go step cancels the ones left.
   pub(super) tasks: HashMap<LaunchKey, JoinHandle<()>>,
+  /// Whether each launch has recorded its spawned process, or ended before starting.
+  pub(super) launch_starts: HashMap<LaunchKey, Sender<Option<bool>>>,
   /// Set when the let-go step begins: a launch scheduled after it starts no task.
   pub(super) let_go: bool,
   /// The queued runs the low-disk check held. The held-run pass revisits them; a restart empties the set, and the boot
@@ -115,6 +117,8 @@ pub struct TaskExecutionAdapter {
   pub(crate) queue: Arc<MasterQueue>,
   pub(crate) dispatch: Arc<Dispatcher>,
   pub(crate) launches: Arc<Mutex<LaunchState>>,
+  /// Serializes the ordered held-run pass through each candidate's process start.
+  pub(super) held_run_pass: Arc<tokio::sync::Mutex<()>>,
   pub(crate) recovery: Arc<RecoveryState>,
   pub(super) quota_failures: Arc<Mutex<HashMap<LaunchKey, QuotaFailure>>>,
   /// The members a failover chain has left, keyed by the retry run the failover registered. A token shortage records no

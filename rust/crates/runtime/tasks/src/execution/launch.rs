@@ -3,7 +3,7 @@
 
 use super::disk::*;
 use super::failover::*;
-use super::held_runs::holds_on_low_disk;
+use super::held_runs::{HeldLaunch, HeldRunAdmission, holds_on_low_disk};
 use super::launch_decision::LaunchDecision;
 use super::launch_not_found;
 use super::launch_types::LaunchSettlement;
@@ -61,7 +61,7 @@ impl TaskExecutionAdapter {
 
   /// Recheck a registered run and execute its manager turn.
   pub async fn execute_run(&self, session_id: &str, run_id: &str) -> anyhow::Result<LaunchSettlement> {
-    self.execute_run_with_prompt(session_id, run_id, None).await
+    self.execute_run_with_prompt(session_id, run_id, None, None).await
   }
 
   pub(super) async fn execute_run_with_prompt(
@@ -69,11 +69,13 @@ impl TaskExecutionAdapter {
     session_id: &str,
     run_id: &str,
     launch_prompt: Option<&str>,
+    pass_unseen_starts: Option<usize>,
   ) -> anyhow::Result<LaunchSettlement> {
     let cfg = self.features.config.get().map_err(|error| StoreError::new(error.to_string()))?;
-    let meta;
-    let run;
-    let decision;
+    let mut meta;
+    let mut run;
+    let mut worker_run;
+    let mut decision;
     {
       let _guard = self.features.store.control_lock().await;
       meta = self.features.store.load_task_meta(session_id).await?;
@@ -83,7 +85,7 @@ impl TaskExecutionAdapter {
         .read_run_sync(session_id, run_id)?
         .ok_or_else(|| StoreError::not_found(run_records::run_not_found_in_task_text(run_id, session_id)))?;
       let manager_run = meta.profile == TaskProfile::Manager && run.kind == RunKind::ManagerTurn;
-      let worker_run = meta.profile == TaskProfile::Worker && is_worker_kind(run.kind);
+      worker_run = meta.profile == TaskProfile::Worker && is_worker_kind(run.kind);
       if !manager_run && !worker_run {
         return Err(
           StoreError::invalid(format!(
@@ -94,13 +96,48 @@ impl TaskExecutionAdapter {
           .into(),
         );
       }
+      decision =
+        super::launch_decision::decide_launch(&self.features.store, session_id, run_id, worker_run, false, || Ok(None));
+    }
+    let mut unseen_starts = pass_unseen_starts.unwrap_or_default();
+    let mut held_run_gate = None;
+    if matches!(&decision, Ok(LaunchDecision::Launch))
+      && pass_unseen_starts.is_none()
+      && worker_run
+      && holds_on_low_disk(run.kind)
+      && run.started_at.is_none()
+    {
+      self.features.store.record_held_since(session_id, run_id).await?;
+      self.note_held(session_id, run_id);
+      match self.start_held_runs_for_launch(UtcDateTime::now(), &(session_id.to_string(), run_id.to_string())).await? {
+        HeldRunAdmission::Start { unseen_starts: starts, gate } => {
+          unseen_starts = starts;
+          held_run_gate = Some(gate);
+        }
+        HeldRunAdmission::Held(reason) => decision = Ok(LaunchDecision::Held { reason }),
+        HeldRunAdmission::Queued => {
+          decision = Ok(LaunchDecision::Held { reason: "waiting for an older held run to start".to_string() });
+        }
+      }
+    }
+    if matches!(&decision, Ok(LaunchDecision::Launch)) {
+      let _guard = self.features.store.control_lock().await;
+      let fresh_meta = self.features.store.load_task_meta(session_id).await?;
+      let fresh_run = self
+        .features
+        .store
+        .read_run_sync(session_id, run_id)?
+        .ok_or_else(|| StoreError::not_found(run_records::run_not_found_in_task_text(run_id, session_id)))?;
+      meta = fresh_meta;
+      run = fresh_run;
+      worker_run = meta.profile == TaskProfile::Worker && is_worker_kind(run.kind);
       decision = super::launch_decision::decide_launch(
         &self.features.store,
         session_id,
         run_id,
         worker_run,
         holds_on_low_disk(run.kind),
-        || disk_headroom_withhold_reason(&cfg, 0),
+        || disk_headroom_withhold_reason(&cfg, unseen_starts),
       );
     }
     // A failed read or settle leaves the run queued with no fact, so it lands on the run as the launch failure.
@@ -157,7 +194,22 @@ impl TaskExecutionAdapter {
         return Err(error);
       }
     } else {
-      if let Err(error) = self.execute_worker_run(&cfg, &meta, &run, &option, &snapshot, launch_prompt).await {
+      let followup_unseen_starts = held_run_gate.as_ref().map(|_| unseen_starts + 1);
+      if let Err(error) = self
+        .execute_worker_run(
+          &cfg,
+          &meta,
+          &run,
+          &option,
+          &snapshot,
+          super::run_turns::WorkerRunLaunch {
+            prompt: launch_prompt,
+            start_gate: held_run_gate,
+            followup_unseen_starts,
+          },
+        )
+        .await
+      {
         if error.downcast_ref::<TurnLetGo>().is_some() || error.downcast_ref::<TurnCancelled>().is_some() {
           return Err(error);
         }
@@ -195,19 +247,52 @@ impl TaskExecutionAdapter {
     prompt: Option<String>,
     created_at: Option<Instant>,
   ) {
+    self.schedule_launch_with_pass(session_id, run_id, prompt, created_at, None);
+  }
+
+  pub(super) fn schedule_held_launch(
+    &self,
+    session_id: &str,
+    run_id: &str,
+    unseen_starts: usize,
+  ) -> StoreResult<HeldLaunch> {
+    let key = (session_id.to_string(), run_id.to_string());
+    let mut state = self.launches.lock().expect("task execution launch state is not poisoned");
+    let started = state.launch_starts.entry(key.clone()).or_insert_with(|| watch::channel(None).0).subscribe();
+    if state.inflight.contains(&key) {
+      return Ok(HeldLaunch::Inflight(started));
+    }
+    state.inflight.insert(key.clone());
+    let (settlement, _) = watch::channel(None);
+    state.settlements.insert(key, settlement);
+    drop(state);
+    self.schedule_launch_with_pass(session_id.to_string(), run_id.to_string(), None, None, Some(unseen_starts));
+    Ok(HeldLaunch::Scheduled(started))
+  }
+
+  fn schedule_launch_with_pass(
+    &self,
+    session_id: String,
+    run_id: String,
+    prompt: Option<String>,
+    created_at: Option<Instant>,
+    pass_unseen_starts: Option<usize>,
+  ) {
     let key = (session_id.clone(), run_id.clone());
     let mut state = self.launches.lock().expect("task execution launch state is not poisoned");
+    let start_sender = state.launch_starts.entry(key.clone()).or_insert_with(|| watch::channel(None).0).clone();
     if state.let_go {
       // A task started now would outlive the let-go and run into the runtime's teardown. The run stays queued, and the
       // next boot's dispatch launches it.
       state.inflight.remove(&key);
+      start_sender.send_replace(Some(false));
       tracing::info!(target: "charliebot_tasks", session_id, run_id, "run_launch_after_let_go");
       return;
     }
     let adapter = self.clone();
     // The task's own removal of its entry takes this lock, so it cannot run before the insert below.
     let task = tokio::spawn(async move {
-      let result = adapter.execute_run_with_prompt(&session_id, &run_id, prompt.as_deref()).await;
+      let result = adapter.execute_run_with_prompt(&session_id, &run_id, prompt.as_deref(), pass_unseen_starts).await;
       let settlement = match result {
         Ok(settlement) => settlement,
         Err(error) => {
@@ -252,11 +337,27 @@ impl TaskExecutionAdapter {
       let mut state = adapter.launches.lock().expect("task execution launch state is not poisoned");
       state.inflight.remove(&key);
       state.tasks.remove(&key);
+      if let Some(sender) = state.launch_starts.remove(&key)
+        && sender.borrow().is_none()
+      {
+        sender.send_replace(Some(false));
+      }
       if let Some(sender) = state.settlements.remove(&key) {
         let _ = sender.send(Some(settlement));
       }
     });
     state.tasks.insert(key, task);
+  }
+
+  pub(super) fn note_launch_started(&self, session_id: &str, run_id: &str) {
+    let key = (session_id.to_string(), run_id.to_string());
+    {
+      let state = self.launches.lock().expect("task execution launch state is not poisoned");
+      if let Some(sender) = state.launch_starts.get(&key) {
+        sender.send_replace(Some(true));
+      }
+    }
+    self.forget_held(session_id, run_id);
   }
 
   /// Cancel every launch task at the server's let-go and wait for each to end. A cancelled launch runs none of its
@@ -283,7 +384,13 @@ impl TaskExecutionAdapter {
           // The let-go Run's process outlives this server; the next boot reattaches it with a state of its own, so
           // this server's state stops taking writes, as the manager's cancelled path does.
           charliebot_services::midturn_delivery::release_run(&key.1);
-          self.launches.lock().expect("task execution launch state is not poisoned").inflight.remove(&key);
+          let mut state = self.launches.lock().expect("task execution launch state is not poisoned");
+          state.inflight.remove(&key);
+          if let Some(sender) = state.launch_starts.remove(&key)
+            && sender.borrow().is_none()
+          {
+            sender.send_replace(Some(false));
+          }
         }
         Err(error) => {
           failure.get_or_insert(anyhow::Error::new(error).context(format!("joining the launch task of run {}", key.1)));

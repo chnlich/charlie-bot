@@ -9,6 +9,8 @@
 // Per-row element refs + captured data, rebuilt on every render so the 60s
 // client-side refresh can recompute labels without a server round-trip.
 let _extUsageRows = [];
+// The last payload's quota line (quota_line.rs), or null when the panel holds no Claude login.
+let _extUsageQuota = null;
 
 // ---------------------------------------------------------------------------
 // Collapse state: one in-memory boolean, evaluated once on DOMContentLoaded.
@@ -560,12 +562,12 @@ function _poolSortPct(pool) {
   return pool.lowest ? Math.round(pool.lowest.win.utilization) : null;
 }
 
-// One segment per provider for the collapsed summary. A multi-account provider with windows (the Claude pool) folds
-// into its pool reading. Any other provider's account with the highest _summaryReading percentage keeps the segment,
-// and a provider without a percentage keeps its first account's credit or state reading. Segments run tightest
-// percentage first, then the readings without a percentage in payload order. A segment standing for several accounts
-// carries ×N after its name.
-function _summarySegments(providers) {
+// One segment per provider for the collapsed summary. The Claude logins fold into the quota line, whose value the server
+// computed (`quota`). A multi-account provider with windows folds into its pool reading. Any other provider's account
+// with the highest _summaryReading percentage keeps the segment, and a provider without a percentage keeps its first
+// account's credit or state reading. Segments run tightest percentage first, then the readings without a percentage in
+// payload order. A segment standing for several accounts carries ×N after its name.
+function _summarySegments(providers, quota) {
   const groups = new Map();
   for (const [key, providerData] of Object.entries(providers)) {
     const provider = providerData.provider || key;
@@ -574,6 +576,16 @@ function _summarySegments(providers) {
   }
   const segments = [];
   for (const [provider, accounts] of groups) {
+    if (provider === 'claude') {
+      segments.push({
+        summaryKey: 'claude:pool',
+        providerData: accounts[0].providerData,
+        quota: quota,
+        // The sort key is the tightness of the quota: the percentage used, which is 100 less the quota left.
+        reading: {pct: quota.percent === null ? null : 100 - quota.percent},
+      });
+      continue;
+    }
     if (accounts.length > 1 && accounts.some(account => _hasWindows(account.providerData))) {
       const pool = _poolReading(accounts);
       segments.push({
@@ -634,6 +646,63 @@ function _appendPoolReading(seg, pool) {
   seg.appendChild(label);
 }
 
+// The next change's clock time in the browser's zone. A limit hit is a forecast, so it carries "≈".
+function _quotaClock(next) {
+  return (next.kind === 'limit' ? '≈' : '') + _formatLocalHM(next.at_ms);
+}
+
+// The bar's statement in English, the words its hover text and label carry. The server's first paint writes the same.
+function _quotaStatement(quota) {
+  let statement = quota.percent === null ? 'Claude no data' : 'Claude ' + quota.percent + '% left';
+  if (quota.next) {
+    const next = quota.next;
+    const tail = next.kind === 'reset'
+      ? '+' + next.add + '% (' + next.who.join(', ') + ')'
+      : next.who.join(', ') + ' runs out';
+    statement += ' until ' + _quotaClock(next) + ', then ' + tail;
+  }
+  if (quota.unread.length > 0) statement += '; ' + quota.unread.join(', ') + ' unread';
+  return statement;
+}
+
+// The Claude quota bar: the overall percent left on the fill's left end, the next change's clock time on its right end,
+// and the lighter share that a reset adds after the fill. The bar paints the server's quota value and computes nothing.
+// Without a reading the segment shows "no data" in place of the bar.
+function _appendQuotaBar(seg, quota) {
+  const statement = _quotaStatement(quota);
+  if (quota.percent === null) {
+    const none = _el('span', 'text-slate-400');
+    none.setAttribute('data-field', 'summary-pct');
+    none.title = statement;
+    none.textContent = 'no data';
+    seg.appendChild(none);
+    return;
+  }
+  const bar = _el('span', 'quota-bar');
+  bar.setAttribute('role', 'img');
+  bar.setAttribute('aria-label', statement);
+  bar.setAttribute('data-field', 'summary-quota');
+  bar.title = statement;
+  const fill = _el('span', 'quota-fill quota-' + quota.tone);
+  fill.style.width = quota.percent + '%';
+  bar.appendChild(fill);
+  if (quota.next && quota.next.kind === 'reset') {
+    const add = _el('span', 'quota-add');
+    add.style.left = quota.percent + '%';
+    add.style.width = Math.min(Math.max(quota.next.add, 0), 100 - quota.percent) + '%';
+    bar.appendChild(add);
+  }
+  const pct = _el('span', 'quota-pct');
+  pct.textContent = quota.percent + '%';
+  bar.appendChild(pct);
+  if (quota.next) {
+    const at = _el('span', 'quota-at');
+    at.textContent = _quotaClock(quota.next);
+    bar.appendChild(at);
+  }
+  seg.appendChild(bar);
+}
+
 // Summary row: the strip's first child on every render with providers, shown
 // only in collapsed state (CSS keys off the strip's .collapsed class). One
 // segment per provider — provider pill + the kept account name + ×N when the
@@ -641,14 +710,14 @@ function _appendPoolReading(seg, pool) {
 // carries the strip's one disclosure glyph, so the row ends at its last reading
 // rather than repeating a second arrow beside the chip. Clicking anywhere on
 // the row expands the strip.
-function _buildSummaryRow(providers) {
+function _buildSummaryRow(providers, quota) {
   const row = _el('div', 'flex items-center gap-1.5');
   row.setAttribute('data-field', 'summary');
   row.addEventListener('click', () => {
     if (_extUsageCollapsed) _setExtUsageCollapsed(false);
   });
   let first = true;
-  for (const segment of _summarySegments(providers)) {
+  for (const segment of _summarySegments(providers, quota)) {
     if (!first) {
       // The account boundary in the collapsed summary. slate-400 renders 6.0:1 on the
       // strip. slate-700's 1.48:1 hides the dot and runs two accounts into one phrase.
@@ -660,6 +729,11 @@ function _buildSummaryRow(providers) {
     const seg = _el('span', 'inline-flex items-center gap-1.5');
     seg.setAttribute('data-summary-account', segment.summaryKey);
     seg.appendChild(_providerPill(segment.providerData));
+    if (segment.quota) {
+      _appendQuotaBar(seg, segment.quota);
+      row.appendChild(seg);
+      continue;
+    }
     if (segment.pool) {
       _appendPoolReading(seg, segment.pool);
       row.appendChild(seg);
@@ -693,10 +767,12 @@ function renderExtUsage(data) {
   if (!strip) return;
 
   const providers = (data && data.providers) || {};
+  const quota = (data && data.quota) || null;
+  _extUsageQuota = quota;
   const nodes = [];
   const rows = [];
   if (Object.keys(providers).length > 0) {
-    nodes.push(_buildSummaryRow(providers));
+    nodes.push(_buildSummaryRow(providers, quota));
   }
   for (const [key, providerData] of Object.entries(providers)) {
     const built = _buildRow(key, providerData);
@@ -716,7 +792,9 @@ function renderExtUsage(data) {
 registerWsMessageHandler('ext_usage', renderExtUsage, {advancesCursor: true, sidebar: true});
 
 // The 60s repaint recomputes each countdown and reading age from the clock. An
-// expiry change arrives with the server's next emit.
+// expiry change arrives with the server's next emit. The quota line's next change
+// does not wait for an emit: once its moment has passed, the strip fetches the
+// reading that follows it.
 function _refreshResetTimers() {
   for (const entry of _extUsageRows) {
     for (const bucket of entry.buckets) {
@@ -726,6 +804,17 @@ function _refreshResetTimers() {
       entry.asOfEl.textContent = _asOfLabel(entry.providerData);
     }
   }
+  if (_extUsageQuota && _extUsageQuota.next && Date.now() >= _extUsageQuota.next.at_ms) {
+    _fetchExtUsage();
+  }
+}
+
+// Fetches the panel and paints it.
+function _fetchExtUsage() {
+  fetch('/api/ext-usage')
+    .then(r => r.json())
+    .then(data => renderExtUsage(data))
+    .catch(err => console.warn('ext-usage fetch failed:', err));
 }
 
 // The payload the server inlined with the strip (`#ext-usage-initial`), or null when the page carries none.
@@ -751,21 +840,13 @@ function startExtUsage() {
   // ones once the network answers. A page without the payload (a fixture) renders from the fetch alone.
   const initial = _readInitialPayload();
   if (initial !== null) renderExtUsage(initial);
-  fetch('/api/ext-usage')
-    .then(r => r.json())
-    .then(data => renderExtUsage(data))
-    .catch(err => console.warn('ext-usage fetch failed:', err));
+  _fetchExtUsage();
 
   // Refresh countdown timers every 60s (client-side only)
   startPageTimer('ext-usage-reset-timers', _refreshResetTimers, 60000);
 
   // Re-fetch usage data every 10 minutes
-  startPageTimer('ext-usage-poll', () => {
-    fetch('/api/ext-usage')
-      .then(r => r.json())
-      .then(data => renderExtUsage(data))
-      .catch(err => console.warn('ext-usage poll failed:', err));
-  }, 600000);
+  startPageTimer('ext-usage-poll', _fetchExtUsage, 600000);
 }
 
 // The page fetches this module after the document, so the strip starts as soon as the module lands: at the document's

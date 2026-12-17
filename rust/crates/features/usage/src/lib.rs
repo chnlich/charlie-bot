@@ -21,6 +21,7 @@ mod page;
 mod page_memo;
 mod page_rows;
 mod poller;
+mod quota_line;
 mod rebuild;
 mod run_calls;
 mod run_fields;

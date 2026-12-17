@@ -7,6 +7,8 @@
 //!
 //! Lock order: the slot's mutex is never held across disk IO, and it is never nested with the flight's mutex. A merge
 //! holds the flight as its leader and takes the slot only for short critical sections.
+//!
+//! A renewal of a stale snapshot marks the sessions that an external edit moved the same way; see `tree_index_renew`.
 
 use std::cmp::Ordering as CmpOrdering;
 use std::collections::{HashMap, HashSet};
@@ -51,7 +53,8 @@ impl Store {
   /// Refresh a session's file identities after an in-process write that moves no index field.
   ///
   /// The TTL check compares both identities with the disk. Without this refresh, an in-process metadata or history write
-  /// would look like an external edit and rebuild the index. A session the cached inputs lack is marked dirty instead.
+  /// would look like an external edit, and its renewal would mark the session for a merge. A session the cached inputs
+  /// lack is marked dirty instead.
   pub fn refresh_tree_index_input(&self, session_id: &str) -> StoreResult<()> {
     let sessions_dir = self.cfg.sessions_dir();
     let dir = open_sessions_dir(&sessions_dir)?;
@@ -622,9 +625,25 @@ mod tests {
     let generation = store.task_tree_generation.load(AtomicOrdering::Acquire);
 
     store.update_thinking_state(&a.id, UtcDateTime::now()).await.unwrap();
-    assert!(!store.renew_stale_tree_index(generation), "an unrefreshed metadata write looks like an external edit");
     store.refresh_tree_index_input(&a.id).unwrap();
     assert!(store.renew_stale_tree_index(generation), "the refreshed input holds for the TTL sweep");
+    assert!(store.task_tree_index.lock().unwrap().dirty_tree_sessions.is_empty(), "a refreshed input marks nothing");
+  }
+
+  #[tokio::test]
+  async fn an_unrefreshed_metadata_write_renews_by_a_merge_not_a_build() {
+    let home = tempfile::tempdir().unwrap();
+    let store = make_store(home.path());
+    let a = create_node(&store, "ttl-a", None, TaskProfile::Manager).await;
+    served_index(&store);
+    let generation = store.task_tree_generation.load(AtomicOrdering::Acquire);
+    let builds = store.task_tree_index_build_count();
+
+    store.update_thinking_state(&a.id, UtcDateTime::now()).await.unwrap();
+    assert!(store.renew_stale_tree_index(generation), "an unrefreshed metadata write renews by marking its session");
+    let served = served_index(&store);
+    assert_eq!(store.task_tree_index_build_count(), builds, "the merge patches the index without a build");
+    assert_matches_cold_build(&store, &served);
   }
 
   #[tokio::test]

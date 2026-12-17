@@ -2031,6 +2031,13 @@ async fn a_repeat_land_call_keeps_a_queued_landing_while_main_moves_behind_a_hol
   let repeated =
     land_in(&ctx, &registry, home, &LandOptions::default(), &remote).await.expect("the repeat call returns");
   assert_eq!((repeated.state.as_str(), repeated.sha.as_str()), (STATE_WAITING, sha.as_str()));
+  // A repo review run without a review start repeats the call: its refusal is checked after the waiting record returns.
+  let review = review_run_without_start(SESSION_REPEAT, &repo);
+  let by_review =
+    LandOptions { review: crate::landing_caller::ReviewGuard::of_run(Some(&review)), ..LandOptions::default() };
+  let repeated_by_review =
+    land_in(&ctx, &registry, home, &by_review, &remote).await.expect("the review run's repeat call returns");
+  assert_eq!((repeated_by_review.state.as_str(), repeated_by_review.sha.as_str()), (STATE_WAITING, sha.as_str()));
   assert_eq!(head(&work), sha, "the task branch keeps its head");
   let view = site.read().await.expect("the queue reads");
   let (name, beat) = view.entry_of(601, &owner_key).expect("the entry still waits");
@@ -2259,6 +2266,23 @@ fn review_start(sha: &str) -> crate::landing_caller::ReviewStart {
   crate::landing_caller::ReviewStart { run_id: "synthetic-review".to_string(), sha: sha.to_string() }
 }
 
+fn review_guard(sha: &str) -> crate::landing_caller::ReviewGuard {
+  crate::landing_caller::ReviewGuard { start: Some(review_start(sha)), ..Default::default() }
+}
+
+/// The run record of a repo review run that holds no review start, as a token-bound call of `land` sees it.
+fn review_run_without_start(session_id: &str, repo: &Path) -> run_records::RunRecord {
+  serde_json::from_value(serde_json::json!({
+    "id": "synthetic-review-run",
+    "session_id": session_id,
+    "kind": "review",
+    "review_of_run_id": "synthetic-work-run",
+    "repo_path": repo.display().to_string(),
+    "work_commits": 1,
+  }))
+  .expect("the review run record parses")
+}
+
 /// A repo review run lands the head its first review recorded: `land_in` passes the review-start check on that head,
 /// its own rebase rewrites the branch, and the queued landing of the rewritten head — the sha the landing record
 /// names, not the review start — completes the write.
@@ -2277,7 +2301,7 @@ async fn a_review_landing_passes_the_recorded_head_and_its_rebase_lands_queued()
   let (owner, _) = stub_owner(&home, &work, SESSION_REVIEW_START);
   ctx.queue_program = owner.program.clone();
   let sha = head(&work);
-  let options = LandOptions { review_start: Some(review_start(&sha)), ..LandOptions::default() };
+  let options = LandOptions { review: review_guard(&sha), ..LandOptions::default() };
   let outside = task_clone(root.path(), "outside");
   let remote = QueueRemote::new(&outside);
   push_main_commit(&outside).await.expect("main moves before the landing");
@@ -2309,7 +2333,7 @@ async fn review_landing_records_a_moved_head_for_review(session_id: &str, move_h
   move_head(&work);
   let moved = head(&work);
   assert_ne!(moved, sha, "the head moved after the review recorded its start");
-  let options = LandOptions { review_start: Some(review_start(&sha)), ..LandOptions::default() };
+  let options = LandOptions { review: review_guard(&sha), ..LandOptions::default() };
   let outside = task_clone(root.path(), "outside");
   let remote = QueueRemote::new(&outside);
   let main_before = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
@@ -2362,7 +2386,7 @@ async fn a_review_landing_accepts_the_reviewed_change_rebased_onto_a_moved_main(
   let (owner, _) = stub_owner(&home, &work, SESSION_REVIEW_REBASED);
   ctx.queue_program = owner.program.clone();
   let reviewed = head(&work);
-  let options = LandOptions { review_start: Some(review_start(&reviewed)), ..LandOptions::default() };
+  let options = LandOptions { review: review_guard(&reviewed), ..LandOptions::default() };
   let outside = task_clone(root.path(), "outside");
   let remote = QueueRemote::new(&outside);
   push_main_writing(&outside, "main.txt", "main\n").await;
@@ -2395,7 +2419,7 @@ async fn a_review_landing_records_a_conflict_resolution_for_review() {
   let (owner, _) = stub_owner(&home, &work, SESSION_REVIEW_CONFLICT);
   ctx.queue_program = owner.program.clone();
   let reviewed = head(&work);
-  let options = LandOptions { review_start: Some(review_start(&reviewed)), ..LandOptions::default() };
+  let options = LandOptions { review: review_guard(&reviewed), ..LandOptions::default() };
   let outside = task_clone(root.path(), "outside");
   let remote = QueueRemote::new(&outside);
   // Main and the task both write task.txt, so the review run's rebase conflicts.
@@ -3544,6 +3568,16 @@ async fn a_repeat_land_call_after_a_landing_returns_the_landed_record() {
   let repeated =
     land_in(&ctx, &registry, home, &LandOptions::default(), &remote).await.expect("the repeat call returns");
   assert_eq!((repeated.state.as_str(), repeated.sha.as_str()), (STATE_LANDED_NO_CI, landed.sha.as_str()));
+  // A repo review run without a review start repeats the call: the landed record returns before its refusal is checked.
+  let review = review_run_without_start(SESSION_LANDED_REPEAT, &repo);
+  let by_review =
+    LandOptions { review: crate::landing_caller::ReviewGuard::of_run(Some(&review)), ..LandOptions::default() };
+  let repeated_by_review =
+    land_in(&ctx, &registry, home, &by_review, &remote).await.expect("the review run's repeat call returns");
+  assert_eq!(
+    (repeated_by_review.state.as_str(), repeated_by_review.sha.as_str()),
+    (STATE_LANDED_NO_CI, landed.sha.as_str())
+  );
   assert_eq!(head(&work), sha, "the session's worktree keeps its head");
   let registered =
     if program_log.exists() { fs::read_to_string(&program_log).expect("the program log reads") } else { String::new() };

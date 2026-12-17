@@ -7,9 +7,10 @@
 //! - the work run of an implement task never lands its own change: the review run lands an implement task after its
 //!   clean verdict (`implement_work_refusal`).
 //!
-//! `charliebot land`, `charliebot land queue run` and `charliebot land queue pr-merge` (and `run --pr-merge`) each call
-//! `refuse_caller` before they touch the landing queue, a PR or a trigger, so one check covers every verb that lands or
-//! merges.
+//! `charliebot land queue run` and `charliebot land queue pr-merge` (and `run --pr-merge`) each call `refuse_caller`
+//! before they touch the landing queue, a PR or a trigger. A branch delivery calls `refuse_caller` in `deliver`.
+//! `charliebot land` calls `verify_caller`, and its record refusal (`ReviewGuard::refuse_landing`) runs in `land_in`
+//! after the landed and waiting returns of a repeat call.
 
 use std::path::{Path, PathBuf};
 
@@ -33,15 +34,14 @@ pub struct ReviewStart {
   pub sha: String,
 }
 
-/// Refuse a landing or merge call from a run that may not make it, and return the review start a repo review
-/// run recorded. A call that names its session (`call_session`) needs a token that binds that session; a call
-/// that names none acts on the token's own session. The returned `Some` reaches only a repo review run whose
-/// record holds its review start: `landing_refusal` refuses one whose record lacks it.
-pub fn refuse_caller(
+/// Verify the caller of a landing or merge call. A call that names its session (`call_session`) needs a token that
+/// binds that session; a call that names none acts on the token's own session. A call without a token is not an agent
+/// run and returns `None`. The work run of an implement task is refused here.
+pub fn verify_caller(
   home: &Path,
   caller_run_token: Option<&str>,
   call_session: Option<&str>,
-) -> anyhow::Result<Option<ReviewStart>> {
+) -> anyhow::Result<Option<caller_identity::CallerIdentity>> {
   let Some(token) = caller_run_token else {
     return Ok(None);
   };
@@ -53,24 +53,78 @@ pub fn refuse_caller(
       caller.claims.session_id
     );
   }
-  if let Some(refusal) = landing_refusal(&caller.run) {
-    anyhow::bail!("{refusal}");
-  }
   if let Some(refusal) = implement_work_refusal(&caller.run, caller.task.as_ref()) {
     anyhow::bail!("{refusal}");
   }
-  Ok(review_start_of(&caller.run))
+  Ok(Some(caller))
+}
+
+/// Refuse a landing or merge call from a run whose review record refuses it, and return the review start a repo
+/// review run recorded. `land` runs the record refusal too, in `land_in`, after the landed and waiting returns of a
+/// repeat call, so a repeat call of a head that already landed or waits returns that record
+/// (`ReviewGuard::refuse_landing`).
+pub fn refuse_caller(
+  home: &Path,
+  caller_run_token: Option<&str>,
+  call_session: Option<&str>,
+) -> anyhow::Result<Option<ReviewStart>> {
+  let Some(caller) = verify_caller(home, caller_run_token, call_session)? else {
+    return Ok(None);
+  };
+  let guard = ReviewGuard::of_run(Some(&caller.run));
+  guard.refuse_landing(&sessions_dir_in(home).join(&caller.claims.session_id))?;
+  Ok(guard.start)
 }
 
 /// The review start of a caller that is a repo review run: `Some` only when its record holds the sha its first
 /// review recorded. Every other caller — a work run, a manager turn, a review of a task without a repository —
-/// carries none, and `landing_refusal` has already refused a repo review run whose record lacks the sha.
+/// carries none, and `landing_refusal` refuses a repo review run whose record lacks the sha.
 fn review_start_of(caller: &RunRecord) -> Option<ReviewStart> {
   if caller.kind != RunKind::Review || caller.repo_path.as_deref().is_none_or(str::is_empty) {
     return None;
   }
   let sha = caller.review_start_sha.clone()?;
   Some(ReviewStart { run_id: caller.id.clone(), sha })
+}
+
+/// The review guard of a landing call: the review start a repo review run recorded, and the refusal its record earns.
+/// `land` computes it from the verified caller before the landing record is read, and `land_in` checks it after the
+/// settled return of a repeat call, so a refusal never blocks a head that already landed or waits.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReviewGuard {
+  /// The review start that `land/review_rebase.rs` compares the head with.
+  pub start: Option<ReviewStart>,
+  /// The refusal `landing_refusal` gives the caller's record, without the clause that names the landing record.
+  pub refusal: Option<String>,
+}
+
+impl ReviewGuard {
+  /// The guard of a call from `run`, the run its token names. A call that no run makes has none.
+  pub fn of_run(run: Option<&RunRecord>) -> Self {
+    let Some(run) = run else {
+      return Self::default();
+    };
+    Self { start: review_start_of(run), refusal: landing_refusal(run) }
+  }
+
+  /// Raise the refusal, if the record has one, and name the landing record in `session_dir` that it leaves unchanged.
+  pub fn refuse_landing(&self, session_dir: &Path) -> anyhow::Result<()> {
+    if let Some(refusal) = &self.refusal {
+      anyhow::bail!("{refusal} {}", unchanged_note(session_dir)?);
+    }
+    Ok(())
+  }
+}
+
+/// The clause a refusal adds to name the landing record it leaves unchanged: the state and commit the record holds,
+/// or that the session holds none.
+fn unchanged_note(session_dir: &Path) -> anyhow::Result<String> {
+  Ok(match crate::land::read_landing_record(session_dir)? {
+    Some(record) => {
+      format!("The landing record is unchanged: it holds state {} at commit {}.", record.state, record.sha)
+    }
+    None => "The session holds no landing record, so none is changed.".to_string(),
+  })
 }
 
 /// The review run that lands a web page change: its token must verify and its run kind must be review. Returns the run's raw
@@ -245,5 +299,31 @@ mod tests {
     }))
     .expect("the work run record parses");
     assert_eq!(review_start_of(&work), None, "only a review run carries a review start");
+  }
+
+  #[test]
+  fn a_review_guard_names_the_landing_record_its_refusals_leave_unchanged() {
+    let session = tempfile::tempdir().expect("temporary directory is available");
+    let mut review: RunRecord = serde_json::from_value(json!({
+      "id": "review-run",
+      "session_id": "task-session",
+      "kind": "review",
+      "review_of_run_id": "work-run",
+      "repo_path": "/repo",
+      "work_commits": 2,
+    }))
+    .expect("the review run record parses");
+    let refusal = ReviewGuard::of_run(Some(&review))
+      .refuse_landing(session.path())
+      .expect_err("a review run without a review start is refused")
+      .to_string();
+    assert!(refusal.contains("no review start sha"), "{refusal}");
+    assert!(refusal.ends_with("The session holds no landing record, so none is changed."), "{refusal}");
+
+    review.review_start_sha = Some("a".repeat(40));
+    ReviewGuard::of_run(Some(&review))
+      .refuse_landing(session.path())
+      .expect("a review run with its review start passes");
+    assert_eq!(ReviewGuard::of_run(None), ReviewGuard::default());
   }
 }

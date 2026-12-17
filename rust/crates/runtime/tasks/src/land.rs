@@ -727,11 +727,10 @@ pub async fn land(
   options: &LandOptions,
 ) -> anyhow::Result<LandingRecord> {
   options.validate()?;
-  let review_start =
-    crate::landing_caller::refuse_caller(home, options.caller_run_token.as_deref(), Some(task_session_id))?;
+  let caller = crate::landing_caller::verify_caller(home, options.caller_run_token.as_deref(), Some(task_session_id))?;
   let ctx = TaskLanding::load(home, task_session_id).await?;
   let mut options = options.clone();
-  options.review_start = review_start;
+  options.review = crate::landing_caller::ReviewGuard::of_run(caller.as_ref().map(|caller| &caller.run));
   land_in(&ctx, registry, home, &options, &GitHub::default()).await
 }
 
@@ -767,12 +766,14 @@ async fn land_in<R: LandRemote>(
       return Ok(record.clone());
     }
   }
-  // A repo review run lands the head its first review recorded, or a head whose tree is the clean rebase of that change.
-  // Any other head is recorded as `review-needed` before anything below rewrites it.
+  // A repo review run's record must allow this landing, and a refusal of it names the landing record it leaves
+  // unchanged. Then the run lands the head its first review recorded, or a head whose tree is the clean rebase of that
+  // change: any other head is recorded as `review-needed` before anything below rewrites it.
+  options.review.refuse_landing(&ctx.session_dir)?;
   if let Some(record) = review_rebase::check_review_head(
     ctx,
     published,
-    options.review_start.as_ref(),
+    options.review.start.as_ref(),
     &landed_head,
     prev.as_ref(),
     &base_ref,

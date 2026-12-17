@@ -2,6 +2,8 @@
 //! message and the material as JSON data, and each reply parses strictly: an unknown field or a malformed answer fails
 //! the run.
 
+use std::collections::BTreeMap;
+
 use anyhow::{Context, Result};
 use charliebot_agents::tool_less_pool::{ToolLessCall, tool_less_text};
 use charliebot_tasks::prompts::{
@@ -26,7 +28,10 @@ pub enum ModelKind {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Classification {
+  /// What the sender still wants from the operator. Empty when nothing.
+  pub waiting_for: String,
   pub kind: ModelKind,
+  pub repositories: Vec<String>,
   pub search_words: Vec<String>,
   pub needs_job_info: bool,
 }
@@ -36,18 +41,48 @@ pub struct Classification {
 pub struct Draft {
   pub reply: String,
   pub used: Vec<usize>,
+  pub left_for_operator: bool,
+}
+
+/// Who the operator is in the prompts: the name the reply uses, and the id the messages mention.
+#[derive(Clone, Copy, Serialize)]
+pub struct OperatorName<'a> {
+  pub name: &'a str,
+  pub user_id: &'a str,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Verdict {
-  pub pass: bool,
+  /// The material's words for each fact of the draft. The checker quotes before it judges.
+  pub facts: BTreeMap<String, String>,
   pub failed: Vec<usize>,
+  pub pass: bool,
 }
 
-/// Classifies `message` and proposes the words that find its sources.
-pub async fn classify(call: &ToolLessCall<'_>, message: &str) -> Result<Classification> {
-  let prompt = data_block("MESSAGE", &message)?;
+/// A repository the classifier may pick.
+#[derive(Serialize)]
+pub struct Choice<'a> {
+  pub name: &'a str,
+  pub description: &'a str,
+}
+
+/// Classifies `message` in its `conversation`, picks the `repositories` that can hold its sources and proposes the
+/// searches that find them.
+pub async fn classify(
+  call: &ToolLessCall<'_>,
+  operator: OperatorName<'_>,
+  repositories: &[Choice<'_>],
+  message: &str,
+  conversation: &[Rendered],
+) -> Result<Classification> {
+  let prompt = format!(
+    "{}\n\n{}\n\n{}\n\n{}",
+    data_block("OPERATOR", &operator)?,
+    data_block("REPOSITORIES", &repositories)?,
+    data_block("CONVERSATION", &conversation)?,
+    data_block("MESSAGE", &message)?
+  );
   let answer = tool_less_text(call, &prompt, SLACK_AUTO_REPLY_CLASSIFY).await?;
   parse(&answer, "classifier")
 }
@@ -55,6 +90,7 @@ pub async fn classify(call: &ToolLessCall<'_>, message: &str) -> Result<Classifi
 /// Writes a reply to `message` from `material`. `preferences` is the operator's own note, which sets tone and scope.
 pub async fn write(
   call: &ToolLessCall<'_>,
+  operator: OperatorName<'_>,
   message: &str,
   material: &[Rendered],
   preferences: Option<&str>,
@@ -63,13 +99,17 @@ pub async fn write(
     Some(note) => format!("{SLACK_AUTO_REPLY_WRITE}\n\nOPERATOR PREFERENCES:\n{note}"),
     None => SLACK_AUTO_REPLY_WRITE.to_string(),
   };
-  let prompt =
-    format!("{}\n\n{}", data_block("MESSAGE", &message)?, data_block("MATERIAL", &material)?);
+  let prompt = format!(
+    "{}\n\n{}\n\n{}",
+    data_block("OPERATOR", &operator)?,
+    data_block("MESSAGE", &message)?,
+    data_block("MATERIAL", &material)?
+  );
   let answer = tool_less_text(call, &prompt, &system).await?;
   parse(&answer, "writer")
 }
 
-/// Checks `draft` against `message` and `material`.
+/// Checks `draft` against `message` and the material it cites.
 pub async fn check(
   call: &ToolLessCall<'_>,
   message: &str,
@@ -116,20 +156,22 @@ mod tests {
 
   #[test]
   fn a_fenced_classification_parses_and_an_unknown_field_fails() {
-    let fenced = "```json\n{\"kind\": \"answer\", \"search_words\": [\"deploy\"], \"needs_job_info\": false}\n```";
+    let fenced = "```json\n{\"waiting_for\": \"a link\", \"kind\": \"answer\", \"repositories\": [], \"search_words\": [\"deploy\"], \"needs_job_info\": false}\n```";
     let parsed: Classification = parse(fenced, "classifier").unwrap();
     assert_eq!(parsed.kind, ModelKind::Answer);
     assert_eq!(parsed.search_words, vec!["deploy".to_string()]);
-    let extra =
-      "{\"kind\": \"answer\", \"search_words\": [], \"needs_job_info\": false, \"send\": true}";
+    let extra = "{\"waiting_for\": \"\", \"kind\": \"answer\", \"repositories\": [], \"search_words\": [], \"needs_job_info\": false, \"send\": true}";
     assert!(parse::<Classification>(extra, "classifier").is_err());
   }
 
   #[test]
   fn a_draft_and_a_verdict_parse_and_prose_fails() {
-    let draft: Draft = parse("{\"reply\": \"Noted.\", \"used\": [1]}", "writer").unwrap();
+    let draft: Draft =
+      parse("{\"reply\": \"Noted.\", \"used\": [1], \"left_for_operator\": false}", "writer")
+        .unwrap();
     assert_eq!(draft.used, vec![1]);
-    let verdict: Verdict = parse("{\"pass\": false, \"failed\": [2]}", "checker").unwrap();
+    let verdict: Verdict =
+      parse("{\"facts\": {}, \"failed\": [2], \"pass\": false}", "checker").unwrap();
     assert!(!verdict.pass);
     assert!(parse::<Verdict>("I think it passes.", "checker").is_err());
   }

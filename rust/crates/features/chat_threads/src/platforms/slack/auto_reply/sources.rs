@@ -8,10 +8,10 @@ use serde_json::Value;
 use super::burst_read::Burst;
 use super::message;
 
-/// The most words one search may use; the classifier's list is trimmed to this.
-const MAX_SEARCH_WORDS: usize = 5;
+/// The most searches one decision makes; the classifier's list is trimmed to this.
+const MAX_SEARCHES: usize = 5;
 
-/// The most result pages one search reads, so a busy search cannot hold a run.
+/// The most result pages one Slack search reads, so a busy search cannot hold a run.
 pub const SEARCH_PAGE_LIMIT: u64 = 3;
 
 /// Whether a Slack search match may reach the writer: a public channel and nothing else. The match's channel object
@@ -46,20 +46,23 @@ pub fn admit_repository(owner: &str, visibility: Option<&str>, orgs: &[String]) 
     && matches!(visibility, Some("public" | "internal"))
 }
 
-/// The search text for the classifier's words: each word becomes a quoted phrase, with quotes, colons and control
-/// characters removed so that no word can add a search operator. None when no word is left.
-pub fn search_query(words: &[String]) -> Option<String> {
-  let phrases: Vec<String> = words
+/// The searches for the classifier's words, one for each entry of its list: a source that holds one entry seldom holds
+/// them all. Quotes, colons, control characters and the dashes before a word are removed so that no entry can add a
+/// search operator.
+pub fn searches(words: &[String]) -> Vec<String> {
+  words
     .iter()
-    .map(|word| {
-      word.chars().filter(|c| !c.is_control() && *c != '"' && *c != ':').collect::<String>()
+    .map(|entry| {
+      entry.chars().filter(|c| !c.is_control() && *c != '"' && *c != ':').collect::<String>()
     })
-    .map(|word| word.trim().to_string())
-    .filter(|word| !word.is_empty())
-    .take(MAX_SEARCH_WORDS)
-    .map(|word| format!("\"{word}\""))
-    .collect();
-  (!phrases.is_empty()).then(|| phrases.join(" "))
+    .map(|entry| {
+      let words: Vec<&str> =
+        entry.split_whitespace().map(|word| word.trim_start_matches('-')).collect();
+      words.join(" ").trim().to_string()
+    })
+    .filter(|entry| !entry.is_empty())
+    .take(MAX_SEARCHES)
+    .collect()
 }
 
 /// The Slack search text with its date bound. Slack reads `before:` in the searcher's own timezone, so the bound is two
@@ -80,7 +83,7 @@ mod tests {
   use chrono::NaiveDate;
   use serde_json::json;
 
-  use super::{admit_repository, admit_slack_match, dated_slack_query, link_of, search_query};
+  use super::{admit_repository, admit_slack_match, dated_slack_query, link_of, searches};
 
   fn orgs() -> Vec<String> {
     vec!["Example-Org".to_string()]
@@ -118,14 +121,15 @@ mod tests {
   #[test]
   fn search_words_cannot_add_an_operator() {
     let words = vec!["deploy".to_string(), "in:private-room".to_string(), "from:\"x\"".to_string()];
-    assert_eq!(search_query(&words).as_deref(), Some("\"deploy\" \"inprivate-room\" \"fromx\""));
-    assert_eq!(search_query(&[" ".to_string(), "\"\"".to_string()]), None);
+    assert_eq!(searches(&words), ["deploy", "inprivate-room", "fromx"]);
+    assert_eq!(searches(&["ls --team".to_string(), "-- -x".to_string()]), ["ls team", "x"]);
+    assert!(searches(&[" ".to_string(), "\"\"".to_string()]).is_empty());
   }
 
   #[test]
   fn a_slack_search_carries_a_date_bound_two_days_after_the_as_of_day() {
     let day = NaiveDate::from_ymd_opt(2025, 12, 30).unwrap();
-    assert_eq!(dated_slack_query("\"deploy\"", day).unwrap(), "\"deploy\" before:2026-01-01");
+    assert_eq!(dated_slack_query("deploy", day).unwrap(), "deploy before:2026-01-01");
   }
 
   #[test]

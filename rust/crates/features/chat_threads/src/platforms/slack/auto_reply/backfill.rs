@@ -22,6 +22,7 @@ use super::decision::Decision;
 use super::message;
 use super::operator_answer;
 use super::pipeline::{Pipeline, Timing};
+use super::reader::SearchSort;
 use super::ts::SlackTs;
 
 /// The file mode of the output: the replies and the messages in it are the operator's.
@@ -201,7 +202,7 @@ async fn trigger_messages(pipeline: &Pipeline<'_>, range: &Range) -> Result<Vec<
   for query in &queries {
     let mut page = 1;
     loop {
-      let (matches, pages) = pipeline.slack().search(query, page).await?;
+      let (matches, pages) = pipeline.slack().search(query, SearchSort::Timestamp, page).await?;
       for hit in matches {
         let ts = message::ts(&hit)?;
         if ts < range.start || ts >= range.end {

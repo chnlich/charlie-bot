@@ -7,9 +7,21 @@ use anyhow::{Result, bail};
 use serde::Serialize;
 
 use super::decision::{Source, SourceKind};
+use super::ts::SlackTs;
 
-/// The most characters one item shows the writer, so one long source cannot crowd out the rest.
+/// The most characters one job item shows the writer. A job item is one status line or one log chunk, and each log chunk
+/// holds this many characters at most.
 pub const MAX_ITEM_CHARS: usize = 1_000;
+
+/// The most characters one item of `kind` shows the writer, so one long source cannot crowd out the rest. A repository
+/// file holds the passages of a long document, and a decision reads only a few files, so it gets more.
+pub fn limit(kind: SourceKind) -> usize {
+  match kind {
+    SourceKind::JobStatus | SourceKind::JobLog => MAX_ITEM_CHARS,
+    SourceKind::GithubCode => 12_000,
+    _ => 6_000,
+  }
+}
 
 /// One source's text, with the kind and the link the reply cites it by. A context-only item is the current
 /// conversation's own AI posts: the writer may read it, but a reply cannot rest on it. A job item names the host it was
@@ -19,6 +31,8 @@ pub struct Item {
   pub kind: SourceKind,
   pub text: String,
   pub link: Option<String>,
+  /// When the source said it.
+  pub time: SlackTs,
   pub context_only: bool,
   pub host: Option<String>,
 }
@@ -30,6 +44,8 @@ pub struct Rendered {
   pub n: usize,
   pub kind: &'static str,
   pub link: Option<String>,
+  /// When the source said it, as RFC 3339 in UTC.
+  pub time: String,
   pub host: Option<String>,
   pub text: String,
 }
@@ -57,53 +73,92 @@ impl Material {
     self.newer_kinds.clone()
   }
 
+  /// Whether any item is a source the reply may rest on.
+  pub fn has_source(&self) -> bool {
+    self.items.iter().any(is_shared_source)
+  }
+
   /// The items, numbered from 1, each text cut to the writer's limit.
-  pub fn rendered(&self) -> Vec<Rendered> {
+  pub fn rendered(&self) -> Result<Vec<Rendered>> {
     self
       .items
       .iter()
       .enumerate()
-      .map(|(index, item)| Rendered {
-        n: index + 1,
-        kind: item.kind.label(),
-        link: item.link.clone(),
-        host: item.host.clone(),
-        text: item.text.chars().take(MAX_ITEM_CHARS).collect(),
+      .map(|(index, item)| {
+        Ok(Rendered {
+          n: index + 1,
+          kind: item.kind.label(),
+          link: item.link.clone(),
+          time: item.time.rfc3339()?,
+          host: item.host.clone(),
+          text: item.text.chars().take(limit(item.kind)).collect(),
+        })
       })
       .collect()
   }
 
-  /// The sources of the 1-based item numbers `used`, without the context-only items. A number outside the list fails
-  /// the run.
+  /// The sources of the 1-based item numbers `used`: only the shared ones, so a number that names
+  /// the conversation alone yields none. A number outside the list fails the run.
   pub fn sources(&self, used: &[usize]) -> Result<Vec<Source>> {
-    let numbers: BTreeSet<usize> = used.iter().copied().collect();
-    let mut sources = Vec::new();
-    for number in numbers {
-      if number == 0 || number > self.items.len() {
-        bail!(
-          "the writer cites material [{number}], which is not in the list of {}",
-          self.items.len()
-        );
-      }
-      let item = &self.items[number - 1];
-      if !item.context_only {
-        sources.push(Source { kind: item.kind, link: item.link.clone() });
-      }
-    }
-    Ok(sources)
+    Ok(
+      self
+        .cited(used)?
+        .into_iter()
+        .filter(|item| is_shared_source(item))
+        .map(|item| Source { kind: item.kind, link: item.link.clone() })
+        .collect(),
+    )
   }
+
+  /// The full text of each shared source that the numbers `used` cite. A reply may name a private
+  /// system only when one of these holds the name.
+  pub fn shared_texts(&self, used: &[usize]) -> Result<Vec<String>> {
+    Ok(
+      self
+        .cited(used)?
+        .into_iter()
+        .filter(|item| is_shared_source(item))
+        .map(|item| item.text.clone())
+        .collect(),
+    )
+  }
+
+  /// The items of the 1-based numbers `used`, each once and in list order. A number outside the list fails the run.
+  fn cited(&self, used: &[usize]) -> Result<Vec<&Item>> {
+    let numbers: BTreeSet<usize> = used.iter().copied().collect();
+    numbers
+      .into_iter()
+      .map(|number| {
+        if number == 0 || number > self.items.len() {
+          bail!(
+            "the writer cites material [{number}], which is not in the list of {}",
+            self.items.len()
+          );
+        }
+        Ok(&self.items[number - 1])
+      })
+      .collect()
+  }
+}
+
+/// A shared source: an item that is not context only and is not the conversation's own messages.
+/// A reply rests on these alone.
+fn is_shared_source(item: &Item) -> bool {
+  !item.context_only && item.kind != SourceKind::Conversation
 }
 
 #[cfg(test)]
 mod tests {
   use super::{Item, Material};
   use crate::platforms::slack::auto_reply::decision::SourceKind;
+  use crate::platforms::slack::auto_reply::ts::SlackTs;
 
   fn item(kind: SourceKind, text: &str) -> Item {
     Item {
       kind,
       text: text.to_string(),
       link: Some(format!("https://example.test/{text}")),
+      time: SlackTs::from_secs(1_765_800_000),
       context_only: false,
       host: None,
     }
@@ -126,6 +181,25 @@ mod tests {
     let mut material = Material::default();
     material.admit(Item { context_only: true, ..item(SourceKind::Conversation, "ai post") });
     assert!(material.sources(&[1]).unwrap().is_empty());
+    assert!(material.shared_texts(&[1]).unwrap().is_empty());
+  }
+
+  #[test]
+  fn a_shared_text_is_a_cited_item_that_is_not_the_conversation() {
+    let mut material = Material::default();
+    material.admit(item(SourceKind::Conversation, "the asker's message"));
+    material.admit(item(SourceKind::SlackSearch, "the public post"));
+    assert_eq!(material.shared_texts(&[1, 2]).unwrap(), vec!["the public post".to_string()]);
+    assert!(material.shared_texts(&[3]).is_err());
+  }
+
+  #[test]
+  fn a_reply_that_cites_only_the_conversation_has_no_source() {
+    let mut material = Material::default();
+    material.admit(item(SourceKind::Conversation, "the asker's message"));
+    assert!(!material.has_source());
+    assert!(material.sources(&[1]).unwrap().is_empty());
+    assert!(material.shared_texts(&[1]).unwrap().is_empty());
   }
 
   #[test]
@@ -134,6 +208,6 @@ mod tests {
     material.note_newer(SourceKind::SlackSearch);
     material.note_newer(SourceKind::SlackSearch);
     assert_eq!(material.newer_kinds(), vec![SourceKind::SlackSearch]);
-    assert!(material.rendered().is_empty());
+    assert!(material.rendered().unwrap().is_empty());
   }
 }

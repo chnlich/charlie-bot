@@ -1,5 +1,6 @@
-//! The operator's Slack reads for the auto-reply. Every call is a GET with the user token, and a method outside
-//! `READ_METHODS` is refused before any request is sent, so the auto-reply cannot write to Slack.
+//! The operator's Slack reads for the auto-reply. Every call is a GET with the user token, and a
+//! method outside `READ_METHODS` is refused before any request is sent, so the auto-reply cannot
+//! write to Slack.
 
 use std::time::Duration;
 
@@ -34,6 +35,25 @@ pub struct Operator {
   pub team_id: String,
 }
 
+/// The order of a Slack search's matches. Both orders are descending.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchSort {
+  /// Slack's relevance score: the best match first.
+  Score,
+  /// The message time: the newest match first.
+  Timestamp,
+}
+
+impl SearchSort {
+  /// The value of Slack's `sort` parameter for this order.
+  fn param(self) -> &'static str {
+    match self {
+      SearchSort::Score => "score",
+      SearchSort::Timestamp => "timestamp",
+    }
+  }
+}
+
 pub struct SlackReader {
   http: Client,
   api_base: String,
@@ -66,7 +86,8 @@ impl SlackReader {
     payload.get("channel").cloned().context("conversations.info response has no channel")
   }
 
-  /// The permalink Slack gives the message at `ts` in `channel`. A thread reply's permalink names its thread.
+  /// The permalink Slack gives the message at `ts` in `channel`. A thread reply's permalink names
+  /// its thread.
   pub async fn permalink(&self, channel: &str, ts: SlackTs) -> Result<String> {
     let payload = self
       .get(CHAT_GET_PERMALINK, &[("channel", channel.to_string()), ("message_ts", ts.to_string())])
@@ -88,7 +109,8 @@ impl SlackReader {
       .await
   }
 
-  /// Every top-level message of `channel` from `oldest` to `latest`, both included, as the thread read's window is.
+  /// Every top-level message of `channel` from `oldest` to `latest`, both included, as the thread
+  /// read's window is.
   pub async fn history(
     &self,
     channel: &str,
@@ -109,8 +131,14 @@ impl SlackReader {
       .await
   }
 
-  /// One page of search matches for `query`, newest first, with the number of pages the search has.
-  pub async fn search(&self, query: &str, page: u64) -> Result<(Vec<Value>, u64)> {
+  /// One page of search matches for `query`, the first by `sort` (`timestamp` or `score`) first,
+  /// with the number of pages the search has.
+  pub async fn search(
+    &self,
+    query: &str,
+    sort: SearchSort,
+    page: u64,
+  ) -> Result<(Vec<Value>, u64)> {
     let payload = self
       .get(
         SEARCH_MESSAGES,
@@ -118,7 +146,7 @@ impl SlackReader {
           ("query", query.to_string()),
           ("count", SEARCH_PAGE_SIZE.to_string()),
           ("page", page.to_string()),
-          ("sort", "timestamp".to_string()),
+          ("sort", sort.param().to_string()),
           ("sort_dir", "desc".to_string()),
         ],
       )

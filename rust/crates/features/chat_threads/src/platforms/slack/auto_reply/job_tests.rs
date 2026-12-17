@@ -15,10 +15,10 @@ use charliebot_tasks::prompts::SLACK_AUTO_REPLY_WRITE;
 use serde_json::Value;
 
 use super::{
-  CALLS, COLLEAGUE, GUEST, OPERATOR_NAME, OPTIONS, ORG, POOLS, REFERENCE_TS, Script, assert_absent,
-  burst_messages, connect_with_jobs, decided, github_world, json_block, message, reference,
-  reference_as_of, reference_ts, responder, scripted_host, serve_github, serve_slack,
-  sources_world, writer_call,
+  CALLS, COLLEAGUE, GUEST, GithubWorld, OPERATOR_NAME, OPTIONS, ORG, POOLS, PUBLIC_MARK,
+  REFERENCE_TS, Script, assert_absent, base_world, burst_messages, connect_with_jobs, decided,
+  github_world, json_block, message, reference, reference_as_of, reference_ts, responder,
+  scripted_host, serve_github, serve_slack, sources_world, writer_call,
 };
 use crate::platforms::slack::auto_reply::decision::{Decision, Kind, SourceKind};
 use crate::platforms::slack::auto_reply::fixed_text::{self, Language};
@@ -123,6 +123,25 @@ async fn decide_messages(
   (decision, host.record.calls())
 }
 
+/// Decides a burst of one colleague's `text` in a fake Slack and a fake GitHub that hold no match of
+/// any search.
+async fn decide_with_no_material(
+  text: &str,
+  script: Script,
+  hosts: &[&str],
+  ssh: &str,
+) -> (Decision, Vec<ScriptedCall>) {
+  let home = tempfile::tempdir().expect("a scratch home");
+  let mut slack = base_world();
+  slack.messages = burst_messages(&[text]);
+  let slack_base = serve_slack(&Arc::new(slack)).await;
+  let github_base = serve_github(&Arc::new(GithubWorld::default())).await;
+  let host = scripted_host(home.path(), OPTIONS, POOLS, CALLS, responder(script));
+  let pipeline = connect_with_jobs(&host, &slack_base, &github_base, &[ORG], hosts, ssh).await;
+  let decision = decided(&pipeline, &reference(), reference_as_of(), Timing::Live).await;
+  (decision, host.record.calls())
+}
+
 /// Decides a burst in the open channel of one colleague's `text`, as a live decision.
 async fn decide_job_burst(
   text: &str,
@@ -166,6 +185,30 @@ fn assert_hands_over(decision: &Decision, calls: &[ScriptedCall], language: Lang
   );
 }
 
+/// The Script of a burst whose job facts must not reach the writer: the writer answers only from the
+/// public match that the fake Slack's search returns.
+fn public_script() -> Script {
+  Script { needs_job_info: true, ..Script::answering(true) }
+}
+
+/// The job information is missing, so no job source is cited and no job item reaches the writer. The
+/// other sources may still answer.
+fn assert_no_job_facts(decision: &Decision, calls: &[ScriptedCall]) {
+  assert!(decision.job_info_missing);
+  assert!(
+    !decision
+      .sources
+      .iter()
+      .any(|source| matches!(source.kind, SourceKind::JobStatus | SourceKind::JobLog)),
+    "no job source is cited"
+  );
+  if calls.iter().any(|call| call.system.starts_with(SLACK_AUTO_REPLY_WRITE)) {
+    let items = material_of(calls);
+    assert!(items_of_kind(&items, "job_status").is_empty(), "no job status reaches the writer");
+    assert!(items_of_kind(&items, "job_log").is_empty(), "no job log reaches the writer");
+  }
+}
+
 /// The material items the writer was given.
 fn material_of(calls: &[ScriptedCall]) -> Vec<Value> {
   json_block(&writer_call(calls).prompt, "MATERIAL")
@@ -189,35 +232,69 @@ fn hosts_of(items: &[&Value]) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn with_no_job_host_configured_no_ssh_starts_and_the_burst_is_handed_over() {
+async fn with_no_job_host_configured_no_ssh_starts_and_no_job_fact_reaches_the_writer() {
   let cluster = FakeCluster::new();
   let host = cluster.host(CLUSTER_A);
   finished_job(&host, JOB, ENDED_BEFORE, &log_text(CLUSTER_A));
-  let script = job_script(STATUS_MARK, "The job completed.");
+  let script = public_script();
   let (decision, calls) = decide_job_burst(&job_question(JOB), script, &[], &cluster.ssh()).await;
   assert!(cluster.calls().is_none(), "no ssh process starts while no host is configured");
+  assert!(matches!(decision.kind, Kind::Answer), "{:?}", decision.skip_reason);
+  assert_no_job_facts(&decision, &calls);
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_job_status_and_a_public_match_reach_the_writer_together() {
+  let cluster = FakeCluster::new();
+  let host = cluster.host(CLUSTER_A);
+  finished_job(&host, JOB, ENDED_BEFORE, &log_text(CLUSTER_A));
+  let script = job_script(STATUS_MARK, "Job 1234567 completed.");
+  let (decision, calls) =
+    decide_job_burst(&job_question(JOB), script, &[CLUSTER_A], &cluster.ssh()).await;
+
+  assert!(matches!(decision.kind, Kind::Answer), "{:?}", decision.skip_reason);
+  assert!(!decision.job_info_missing, "the job item is admitted");
+  let items = material_of(&calls);
+  assert_eq!(hosts_of(&items_of_kind(&items, "job_status")), [CLUSTER_A]);
+  assert!(
+    items.iter().any(|item| item["text"].as_str().is_some_and(|text| text.contains(PUBLIC_MARK))),
+    "the public match reaches the writer with the job item"
+  );
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn with_no_material_at_all_the_burst_is_handed_over_and_job_info_is_missing() {
+  let cluster = FakeCluster::new();
+  cluster.host(CLUSTER_A);
+  let script = job_script(STATUS_MARK, "The job completed.");
+  let (decision, calls) =
+    decide_with_no_material(&job_question(JOB), script, &[CLUSTER_A], &cluster.ssh()).await;
+
+  assert!(remote_calls(&cluster).contains("sacct -a -j '1234567'"), "the job is asked");
   assert_hands_over(&decision, &calls, Language::English);
 }
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_burst_without_a_job_id_or_with_a_host_that_does_not_know_the_job_is_handed_over() {
+async fn a_burst_without_a_job_id_or_with_a_host_that_does_not_know_the_job_gives_no_job_fact() {
   let cluster = FakeCluster::new();
   let host = cluster.host(CLUSTER_A);
   finished_job(&host, JOB, ENDED_BEFORE, &log_text(CLUSTER_A));
-  let script = job_script(STATUS_MARK, "The job completed.");
+  let script = public_script();
 
   let (decision, calls) =
     decide_job_burst("where are the job results?", script, &[CLUSTER_A], &cluster.ssh()).await;
   assert!(cluster.calls().is_none(), "no job id, so no ssh process starts");
-  assert_hands_over(&decision, &calls, Language::English);
+  assert_no_job_facts(&decision, &calls);
 
   let unknown = FakeCluster::new();
   unknown.host(CLUSTER_A);
   let (decision, calls) =
     decide_job_burst(&job_question("7654321"), script, &[CLUSTER_A], &unknown.ssh()).await;
   assert!(remote_calls(&unknown).contains("sacct -a -j '7654321'"), "the host is asked");
-  assert_hands_over(&decision, &calls, Language::English);
+  assert_no_job_facts(&decision, &calls);
 }
 
 #[tokio::test]
@@ -322,7 +399,8 @@ async fn a_job_that_ends_less_than_the_clock_margin_before_a_backfill_message_is
     let cluster = FakeCluster::new();
     let host = cluster.host(CLUSTER_A);
     finished_job(&host, JOB, end, &log_text(CLUSTER_A));
-    let script = job_script(STATUS_MARK, "The job completed.");
+    let script =
+      if given { job_script(STATUS_MARK, "The job completed.") } else { public_script() };
     let (decision, calls) =
       decide_backfill_job_burst(&job_question(JOB), script, &[CLUSTER_A], &cluster.ssh()).await;
 
@@ -330,7 +408,7 @@ async fn a_job_that_ends_less_than_the_clock_margin_before_a_backfill_message_is
       assert!(matches!(decision.kind, Kind::Answer), "{end}: {:?}", decision.skip_reason);
       assert_eq!(items_of_kind(&material_of(&calls), "job_status").len(), 1, "{end}");
     } else {
-      assert_hands_over(&decision, &calls, Language::English);
+      assert_no_job_facts(&decision, &calls);
       assert!(!open_asked(&cluster), "{end}: no log is opened");
       assert_absent(&calls, STATUS_MARK);
     }
@@ -360,11 +438,11 @@ async fn a_running_job_gives_nothing_in_a_backfill() {
   let cluster = FakeCluster::new();
   let host = cluster.host(CLUSTER_A);
   job_with_row(&host, JOB, "RUNNING", "Unknown", &log_text(CLUSTER_A));
-  let script = job_script(STATUS_MARK, "The job completed.");
+  let script = public_script();
   let (decision, calls) =
     decide_backfill_job_burst(&job_question(JOB), script, &[CLUSTER_A], &cluster.ssh()).await;
 
-  assert_hands_over(&decision, &calls, Language::English);
+  assert_no_job_facts(&decision, &calls);
   assert!(!open_asked(&cluster), "no log of a running job is opened in a backfill");
   assert_absent(&calls, LOG_MARK);
 }
@@ -390,14 +468,14 @@ async fn an_array_task_id_is_one_job_and_its_own_row_answers_it() {
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn the_plain_id_of_an_array_gives_the_hand_over() {
+async fn the_plain_id_of_an_array_gives_no_job_fact() {
   let cluster = FakeCluster::new();
   let host = cluster.host(CLUSTER_A);
   job_with_row(&host, "1234567_17", "COMPLETED", ENDED_BEFORE, &log_text(CLUSTER_A));
-  let script = job_script(STATUS_MARK, "The job completed.");
+  let script = public_script();
   let (decision, calls) =
     decide_job_burst(&job_question(JOB), script, &[CLUSTER_A], &cluster.ssh()).await;
-  assert_hands_over(&decision, &calls, Language::English);
+  assert_no_job_facts(&decision, &calls);
 }
 
 #[tokio::test]
@@ -483,7 +561,7 @@ async fn a_log_whose_path_holds_a_newline_is_not_opened() {
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_job_name_with_a_newline_hands_over_and_reads_no_log() {
+async fn a_job_name_with_a_newline_gives_no_job_fact_and_reads_no_log() {
   let cluster = FakeCluster::new();
   let host = cluster.host(CLUSTER_A);
   // sacct prints the name's second line as a row of its own, so the answer is not one row.
@@ -495,11 +573,11 @@ async fn a_job_name_with_a_newline_hands_over_and_reads_no_log() {
     ENDED_BEFORE,
     &log_text(CLUSTER_A),
   );
-  let script = job_script(LOG_MARK, "The job completed.");
+  let script = public_script();
   let (decision, calls) =
     decide_job_burst(&job_question(JOB), script, &[CLUSTER_A], &cluster.ssh()).await;
 
-  assert_hands_over(&decision, &calls, Language::English);
+  assert_no_job_facts(&decision, &calls);
   assert!(!open_asked(&cluster), "no log is opened");
   assert_absent(&calls, LOG_MARK);
   assert_absent(&calls, "mallory");
@@ -629,31 +707,31 @@ async fn a_path_with_shell_syntax_starts_no_second_command_and_the_status_alone_
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn an_unparseable_status_answer_hands_over_and_no_log_is_read() {
+async fn an_unparseable_status_answer_gives_no_job_fact_and_no_log_is_read() {
   let cluster = FakeCluster::new();
   let host = cluster.host(CLUSTER_A);
   finished_job(&host, JOB, ENDED_BEFORE, &log_text(CLUSTER_A));
   host.sacct(JOB, "this is not a sacct row\n");
-  let script = job_script(LOG_MARK, "The job completed.");
+  let script = public_script();
   let (decision, calls) =
     decide_job_burst(&job_question(JOB), script, &[CLUSTER_A], &cluster.ssh()).await;
-  assert_hands_over(&decision, &calls, Language::English);
+  assert_no_job_facts(&decision, &calls);
   assert!(!open_asked(&cluster), "no log is opened");
   assert_absent(&calls, LOG_MARK);
 }
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn an_unreachable_host_hands_over_and_its_ssh_failure_gives_the_whole_answer() {
+async fn an_unreachable_host_gives_no_job_fact_and_the_other_sources_answer() {
   let cluster = FakeCluster::new();
   let host = cluster.host(CLUSTER_A);
   finished_job(&host, JOB, ENDED_BEFORE, &log_text(CLUSTER_A));
   // CLUSTER_B has no directory, so the fake ssh refuses its connection with exit status 255.
-  let script = job_script(STATUS_MARK, "The job completed.");
+  let script = public_script();
   let (decision, calls) =
     decide_job_burst(&job_question(JOB), script, &[CLUSTER_A, CLUSTER_B], &cluster.ssh()).await;
   assert!(remote_calls(&cluster).contains(&format!("{CLUSTER_B}\t")), "the second host is asked");
-  assert_hands_over(&decision, &calls, Language::English);
+  assert_no_job_facts(&decision, &calls);
 }
 
 #[tokio::test]
@@ -681,9 +759,9 @@ async fn at_most_three_job_ids_are_read_per_burst() {
   let cluster = FakeCluster::new();
   cluster.host(CLUSTER_A);
   let text = "jobs 1234561 1234562 1234563 and 1234564 failed?";
-  let script = job_script(STATUS_MARK, "The jobs completed.");
+  let script = public_script();
   let (decision, calls) = decide_job_burst(text, script, &[CLUSTER_A], &cluster.ssh()).await;
-  assert_hands_over(&decision, &calls, Language::English);
+  assert_no_job_facts(&decision, &calls);
   let remote = remote_calls(&cluster);
   assert_eq!(remote.lines().filter(|line| line.contains("sacct -a -j")).count(), 3);
   assert!(!remote.contains("'1234564'"), "the fourth id is not read");
@@ -695,10 +773,10 @@ async fn a_backfill_job_that_ended_after_the_message_gives_no_job_material() {
   let cluster = FakeCluster::new();
   let host = cluster.host(CLUSTER_A);
   finished_job(&host, JOB, ENDED_AFTER, &log_text(CLUSTER_A));
-  let script = job_script(STATUS_MARK, "The job completed.");
+  let script = public_script();
   let (decision, calls) =
     decide_backfill_job_burst(&job_question(JOB), script, &[CLUSTER_A], &cluster.ssh()).await;
-  assert_hands_over(&decision, &calls, Language::English);
+  assert_no_job_facts(&decision, &calls);
   assert!(!open_asked(&cluster), "no log is opened");
   assert_absent(&calls, LOG_MARK);
   assert_absent(&calls, STATUS_MARK);

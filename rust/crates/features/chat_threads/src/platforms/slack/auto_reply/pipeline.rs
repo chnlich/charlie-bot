@@ -1,8 +1,9 @@
 //! One pipeline run: a burst and an as-of time in, a decision out. The burst is named by its last message. Code reads the
-//! message and runs the bot and external checks before any model call. The classifier proposes search words, code
-//! fetches the sources the filters admit, the writer writes, and the checker verifies. A source reaches the writer only
-//! through the filters in `sources`.
+//! message and runs the bot and external checks before any model call. The classifier proposes searches, code fetches the
+//! sources the filters admit, the writer writes, and the checker verifies. Only the writer, which has read the sources,
+//! finds that a message has no answer in them. A source reaches the writer only through the filters in `sources`.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -20,14 +21,19 @@ use serde_json::Value;
 
 use super::audience::{self, Audience};
 use super::burst_read::{self, Burst};
-use super::calls::{self, ModelKind};
+use super::calls::{self, Choice, ModelKind, OperatorName};
+use super::citations::{self, Names};
 use super::decision::{Decision, Kind, SkipReason, SourceKind};
 use super::fixed_text::{self, Language};
-use super::github::{GITHUB_API_BASE, GithubReader, Hit, RepoFacts, linked_issues};
+use super::found_files::FoundFiles;
+use super::github::{
+  GITHUB_API_BASE, GithubReader, Hit, README, RepoFile, Repository, linked_issues, owner,
+};
 use super::job_source::{JOB_SSH_PROGRAM, JobSource, JobTime};
-use super::material::{Item, Material};
+use super::material::{self, Item, Material, Rendered};
 use super::message::{self, MessageRef};
-use super::reader::{Operator, SlackReader};
+use super::passages;
+use super::reader::{Operator, SearchSort, SlackReader};
 use super::sources::{self, SEARCH_PAGE_LIMIT};
 use super::ts::SlackTs;
 use crate::platforms::slack::config::{NAME, SlackConfig};
@@ -36,8 +42,12 @@ use crate::platforms::slack::token::{TokenKind, token};
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(180);
-/// The most public Slack matches one reply's material carries.
+/// The most public Slack matches one reply's material carries, over all its searches.
 const MAX_SLACK_MATERIAL: usize = 10;
+/// The most public Slack matches one search adds to a reply's material.
+const MAX_SLACK_MATCHES: usize = 3;
+/// The most issues and pull requests one search adds to a reply's material.
+const MAX_ISSUE_MATCHES: usize = 3;
 
 /// The model side of a pipeline: the config that names each call's backend, the registry that builds it, the child
 /// environment, and the pool that rotates the members.
@@ -192,8 +202,8 @@ impl<'a> Pipeline<'a> {
     Ok(Some(Decided { burst, decision }))
   }
 
-  /// The decision on a burst that has been read: the external check, the classifier, the sources, the writer and the
-  /// checker.
+  /// The decision on a burst that has been read: the external check, the classifier, the job and
+  /// other sources, the writer and the checker.
   async fn decide_burst(
     &self,
     burst: &Burst,
@@ -218,81 +228,121 @@ impl<'a> Pipeline<'a> {
 
     let burst_text = burst.text()?;
     let language = fixed_text::language_of(&burst_text);
-    let classified = calls::classify(&self.probe(), &burst_text).await?;
+    let mut material = conversation(burst)?;
+    let listed = self.listed_repositories().await?;
+    let names = Names::of(&listed);
+    let repositories: Vec<Repository> =
+      listed.into_iter().filter(|repo| self.readable(repo)).collect();
+    let choices: Vec<Choice<'_>> = repositories
+      .iter()
+      .map(|repo| Choice { name: &repo.full_name, description: &repo.description })
+      .collect();
+    let conversation = material.rendered()?;
+    let mut classified =
+      calls::classify(&self.probe(), self.operator_name(), &choices, &burst_text, &conversation)
+        .await?;
+    if classified.kind == ModelKind::NoReply && classified.waiting_for.trim().is_empty() {
+      // Silence is the small model's word alone unless the writer's model agrees: a sender who waits for the operator
+      // is handed over, whatever the small model said.
+      classified =
+        calls::classify(&self.writer(), self.operator_name(), &choices, &burst_text, &conversation)
+          .await?;
+    }
     match classified.kind {
-      ModelKind::NoReply => {
+      ModelKind::NoReply if classified.waiting_for.trim().is_empty() => {
         return Ok(Decision::silent(Kind::NoReply, SkipReason::NoReply, started.elapsed()));
       }
       ModelKind::Sensitive => {
         return Ok(Decision::silent(Kind::Sensitive, SkipReason::Sensitive, started.elapsed()));
       }
-      ModelKind::NeedsOperator => {
-        return Ok(self.handed_over(SkipReason::NeedsOperator, language, started, Vec::new()));
-      }
-      ModelKind::Answer => {}
+      // The classifier has read no source, so it cannot know that the operator alone can answer. A
+      // sender who waits for the operator gets a reply, whatever class the model named.
+      ModelKind::NoReply | ModelKind::NeedsOperator | ModelKind::Answer => {}
     }
-    // A message that needs a job's status or log gets that job material from the job source, and
-    // the other sources add to it. With no job material, the burst goes to the operator as a
-    // hand-over.
+    // A message that needs a job's status or log reads the job source first, and the job items
+    // join the other sources. With no job item, the other sources still answer, and the record
+    // keeps `job_info_missing`.
     let job_items = if classified.needs_job_info {
-      let items = self.jobs.material(&burst_text, timing.job_time(burst.last.ts)).await;
-      if items.is_empty() {
-        let mut decision =
-          self.handed_over(SkipReason::NeedsOperator, language, started, Vec::new());
-        decision.job_info_missing = true;
-        return Ok(decision);
-      }
-      items
+      self.jobs.material(&burst_text, timing.job_time(burst.last.ts), as_of).await
     } else {
       Vec::new()
     };
-
-    let mut material = Material::default();
-    for (_, conversation_message) in &burst.context {
-      let text = message::text(conversation_message)?;
-      material.admit(Item {
-        kind: SourceKind::Conversation,
-        text: format!("{}: {text}", message::speaker(conversation_message)?),
-        link: None,
-        context_only: fixed_text::is_ai_reply(text),
-        host: None,
-      });
-    }
+    let job_info_missing = classified.needs_job_info && job_items.is_empty();
     for item in job_items {
       material.admit(item);
     }
-    let query = sources::search_query(&classified.search_words);
-    let mut repos = RepoFacts::default();
-    if let Some(query) = &query {
-      self.admit_slack(&mut material, query, as_of, burst).await?;
-      if let Some(github) = &self.github {
-        self.admit_github(&mut material, github, query, as_of, &mut repos).await?;
-      }
-    }
-    if let Some(github) = &self.github {
-      self.admit_links(&mut material, github, &burst_text, as_of, &mut repos).await?;
-    }
 
-    let rendered = material.rendered();
-    let draft =
-      calls::write(&self.writer(), &burst_text, &rendered, self.preferences.as_deref()).await?;
+    let searches = sources::searches(&classified.search_words);
+    self.admit_slack(&mut material, &searches, as_of, burst).await?;
+    if let Some(github) = &self.github {
+      // A name outside the list is no repository a colleague can open, so it is dropped like any
+      // unreadable source.
+      let picked: Vec<&str> = repositories
+        .iter()
+        .map(|repo| repo.full_name.as_str())
+        .filter(|name| classified.repositories.iter().any(|picked| picked == name))
+        .collect();
+      let lookup = Lookup { github, readable: &repositories, picked, searches: &searches, as_of };
+      self.admit_files(&mut material, &lookup).await?;
+      self.admit_issues(&mut material, &lookup).await?;
+      self.admit_links(&mut material, &lookup, &burst_text).await?;
+    }
+    let decision = self.answer(&burst_text, language, &material, &names, started).await?;
+    Ok(Decision { job_info_missing, ..decision })
+  }
+
+  /// The decision on a message whose sources are read: the writer's reply when it rests on a source
+  /// and the checker passes it, and the hand-over otherwise.
+  async fn answer(
+    &self,
+    message: &str,
+    language: Language,
+    material: &Material,
+    names: &Names,
+    started: Instant,
+  ) -> Result<Decision> {
     let newer = material.newer_kinds();
+    if !material.has_source() {
+      // No source settles any part of the message, so the writer has nothing to write from, and the
+      // burst goes to the operator.
+      return Ok(self.handed_over(SkipReason::NeedsOperator, language, started, newer));
+    }
+    let rendered = material.rendered()?;
+    let preferences = self.preferences.as_deref();
+    let draft =
+      calls::write(&self.writer(), self.operator_name(), message, &rendered, preferences).await?;
     let reply = draft.reply.trim();
     if reply.is_empty() {
-      // The material does not answer the message: the writer gives no reply, and the burst goes to the operator.
+      // The material does not answer the message: the writer gives no reply, and the burst goes to
+      // the operator.
       return Ok(self.handed_over(SkipReason::NeedsOperator, language, started, newer));
     }
     let sources = material.sources(&draft.used)?;
     if sources.is_empty() {
-      // An answer rests on the material it cites. A reply that cites no citable source is a hand-over.
+      // An answer rests on the material it cites. A reply that cites no citable source is a
+      // hand-over.
       return Ok(self.handed_over(SkipReason::NeedsOperator, language, started, newer));
     }
-    let verdict = calls::check(&self.probe(), &burst_text, &rendered, reply).await?;
-    if !verdict.pass {
-      tracing::info!(event = "slack_auto_reply_check_failed", failed = ?verdict.failed, "the checker refused the draft");
+    let cited: Vec<Rendered> =
+      rendered.into_iter().filter(|item| draft.used.contains(&item.n)).collect();
+    let verdict = calls::check(&self.writer(), message, &cited, reply).await?;
+    let unsupported = verdict.facts.values().filter(|source| source.trim().is_empty()).count();
+    if !verdict.pass || unsupported > 0 {
+      tracing::info!(event = "slack_auto_reply_check_failed", failed = ?verdict.failed, unsupported, "the checker refused the draft");
       return Ok(self.handed_over(SkipReason::CheckFailed, language, started, newer));
     }
-    Ok(Decision {
+    let shared = material.shared_texts(&draft.used)?;
+    if let Some(refusal) =
+      citations::refusal(self.github.as_ref(), names, &self.orgs, reply, &sources, &shared).await?
+    {
+      tracing::info!(
+        event = "slack_auto_reply_citation_refused",
+        refusal,
+        "the draft names or cites what colleagues cannot open or read as current"
+      );
+      return Ok(self.handed_over(SkipReason::CheckFailed, language, started, newer));
+    }
+    let answered = Decision {
       kind: Kind::Answer,
       reply: Some(fixed_text::marked(reply)),
       sources,
@@ -300,11 +350,23 @@ impl<'a> Pipeline<'a> {
       job_info_missing: false,
       newer_source_kinds: newer,
       elapsed: started.elapsed(),
+    };
+    if !draft.left_for_operator {
+      return Ok(answered);
+    }
+    // The answered part goes out, and the burst still waits for the operator.
+    let rest = fixed_text::rest_over(language, &self.operator_name);
+    Ok(Decision {
+      kind: Kind::NeedsOperator,
+      reply: Some(fixed_text::marked(&format!("{reply}\n{rest}"))),
+      skip_reason: Some(SkipReason::NeedsOperator),
+      ..answered
     })
   }
 
-  /// Who can read the burst. A conversation shared outside the company is external without a user read. Otherwise the
-  /// asker decides: a guest or a user of another team is external. Only then does the conversation's own audience stand.
+  /// Who can read the burst. A conversation shared outside the company is external without a user
+  /// read. Otherwise the asker decides: a guest or a user of another team is external. Only then
+  /// does the conversation's own audience stand.
   async fn audience(&self, asker: &str, channel: &Value) -> Result<Audience> {
     let conversation = audience::of_conversation(channel);
     if conversation == Audience::External {
@@ -317,87 +379,131 @@ impl<'a> Pipeline<'a> {
     Ok(conversation)
   }
 
-  /// Public Slack matches of `query` as of `as_of`, read from the first pages up to `SEARCH_PAGE_LIMIT`, with the search
-  /// bounded to the as-of day. A match from a private source, an AI reply, a message of the burst itself or a match
-  /// without a channel is dropped. A newer match is left out and its kind is recorded.
+  /// Public Slack matches of each search as of `as_of`, bounded to the as-of day. Each search adds
+  /// `MAX_SLACK_MATCHES` and reads up to `SEARCH_PAGE_LIMIT` pages to find them. A match from a
+  /// private source, an AI reply, a message of the burst itself, a match without a channel, a post
+  /// without text or a repeat is dropped. A newer match is left out and its kind is recorded.
   async fn admit_slack(
     &self,
     material: &mut Material,
-    query: &str,
+    searches: &[String],
     as_of: SlackTs,
     burst: &Burst,
   ) -> Result<()> {
-    let dated = sources::dated_slack_query(query, as_of.utc_date()?)?;
-    let mut admitted = 0;
-    let mut page: u64 = 1;
-    let mut pages: u64 = 1;
-    while page <= pages.min(SEARCH_PAGE_LIMIT) {
-      let (matches, total) = self.slack.search(&dated, page).await?;
-      pages = total;
-      for hit in &matches {
-        if !sources::admit_slack_match(hit.get("channel")) {
-          continue;
+    let mut seen = HashSet::new();
+    let mut slack_total = 0;
+    for search in searches {
+      let dated = sources::dated_slack_query(search, as_of.utc_date()?)?;
+      let mut admitted = 0;
+      let mut page: u64 = 1;
+      let mut pages: u64 = 1;
+      while admitted < MAX_SLACK_MATCHES
+        && slack_total < MAX_SLACK_MATERIAL
+        && page <= pages.min(SEARCH_PAGE_LIMIT)
+      {
+        let (matches, total) = self.slack.search(&dated, SearchSort::Score, page).await?;
+        pages = total;
+        for hit in &matches {
+          if !sources::admit_slack_match(hit.get("channel"))
+            || sources::is_burst_message(hit, burst)?
+          {
+            continue;
+          }
+          let text = message::text(hit)?;
+          if fixed_text::is_ai_reply(text) || text.trim().is_empty() {
+            continue;
+          }
+          let time = message::ts(hit)?;
+          if time > as_of {
+            material.note_newer(SourceKind::SlackSearch);
+            continue;
+          }
+          let link = sources::link_of(hit.get("permalink").and_then(Value::as_str));
+          if admitted == MAX_SLACK_MATCHES
+            || slack_total == MAX_SLACK_MATERIAL
+            || !seen.insert(link.clone())
+          {
+            continue;
+          }
+          admitted += 1;
+          slack_total += 1;
+          let user = hit
+            .get("username")
+            .and_then(Value::as_str)
+            .context("Slack search match has no username")?;
+          material.admit(Item {
+            kind: SourceKind::SlackSearch,
+            text: format!("{user}: {text}"),
+            link,
+            time,
+            context_only: false,
+            host: None,
+          });
         }
-        if sources::is_burst_message(hit, burst)? {
-          continue;
-        }
-        let text = message::text(hit)?;
-        if fixed_text::is_ai_reply(text) {
-          continue;
-        }
-        if message::ts(hit)? > as_of {
-          material.note_newer(SourceKind::SlackSearch);
-          continue;
-        }
-        if admitted == MAX_SLACK_MATERIAL {
-          continue;
-        }
-        admitted += 1;
-        let user = hit
-          .get("username")
-          .and_then(Value::as_str)
-          .context("Slack search match has no username")?;
-        material.admit(Item {
-          kind: SourceKind::SlackSearch,
-          text: format!("{user}: {text}"),
-          link: sources::link_of(hit.get("permalink").and_then(Value::as_str)),
-          context_only: false,
-          host: None,
-        });
+        page += 1;
       }
-      page += 1;
     }
     Ok(())
   }
 
-  /// GitHub code and issue results of each org for `query`, read from the first pages up to `SEARCH_PAGE_LIMIT`. Issue
-  /// search is bounded to the as-of day.
-  async fn admit_github(
-    &self,
-    material: &mut Material,
-    github: &GithubReader,
-    query: &str,
-    as_of: SlackTs,
-    repos: &mut RepoFacts,
-  ) -> Result<()> {
-    let as_of_day = as_of.utc_date()?;
-    for org in &self.orgs {
-      for page in 1..=SEARCH_PAGE_LIMIT {
-        let found = github.search_code(query, org, page).await?;
-        for hit in found.hits {
-          self.admit_github_hit(material, github, hit, as_of, repos).await?;
-        }
-        if !found.more {
-          break;
-        }
+  /// The README of each picked repository and the files that the searches single out, each read as
+  /// it stood at the as-of time and cut to the passages the searches are about. A file that did not
+  /// exist yet is left out and its kind is recorded.
+  async fn admit_files(&self, material: &mut Material, lookup: &Lookup<'_>) -> Result<()> {
+    let mut found = FoundFiles::default();
+    for full_name in &lookup.picked {
+      found.add(vec![RepoFile { full_name: full_name.to_string(), path: README.to_string() }]);
+    }
+    for scope in self.scopes(lookup) {
+      for search in lookup.searches {
+        let files = lookup.github.search_code(search, &scope).await?;
+        found.add(files.into_iter().filter(|file| lookup.reads(&file.full_name)).collect());
       }
-      for page in 1..=SEARCH_PAGE_LIMIT {
-        let found = github.search_issues(query, org, as_of_day, page).await?;
-        for hit in found.hits {
-          self.admit_github_hit(material, github, hit, as_of, repos).await?;
-        }
-        if !found.more {
-          break;
+    }
+    for file in found.best() {
+      let commit = lookup.github.commit_at(&file.full_name, lookup.as_of).await?;
+      let text = match &commit {
+        Some(commit) => lookup.github.file_at(&file, commit).await?,
+        None => None,
+      };
+      let (Some(commit), Some(text)) = (commit, text) else {
+        material.note_newer(SourceKind::GithubCode);
+        continue;
+      };
+      let RepoFile { full_name, path } = &file;
+      let head = format!("{full_name} {path}\n");
+      let budget = material::limit(SourceKind::GithubCode) - head.chars().count();
+      // A README says what its repository is, also when it holds none of the words.
+      let passages = passages::of(&text, lookup.searches, budget)
+        .or_else(|| (path == README).then(|| text.chars().take(budget).collect()));
+      if let Some(passages) = passages {
+        material.admit(Item {
+          kind: SourceKind::GithubCode,
+          text: format!("{head}{passages}"),
+          link: Some(format!("https://github.com/{full_name}/blob/{commit}/{path}")),
+          time: lookup.as_of,
+          context_only: false,
+          host: None,
+        });
+      }
+    }
+    Ok(())
+  }
+
+  /// The issues and pull requests that each search finds, up to `MAX_ISSUE_MATCHES` for one search.
+  async fn admit_issues(&self, material: &mut Material, lookup: &Lookup<'_>) -> Result<()> {
+    let as_of_day = lookup.as_of.utc_date()?;
+    let mut seen = HashSet::new();
+    for scope in self.scopes(lookup) {
+      for search in lookup.searches {
+        let mut admitted = 0;
+        for hit in lookup.github.search_issues(search, &scope, as_of_day).await? {
+          if admitted == MAX_ISSUE_MATCHES {
+            break;
+          }
+          if seen.insert(hit.link.clone()) && admit_issue(material, lookup, hit) {
+            admitted += 1;
+          }
         }
       }
     }
@@ -408,55 +514,47 @@ impl<'a> Pipeline<'a> {
   async fn admit_links(
     &self,
     material: &mut Material,
-    github: &GithubReader,
+    lookup: &Lookup<'_>,
     text: &str,
-    as_of: SlackTs,
-    repos: &mut RepoFacts,
   ) -> Result<()> {
     for (owner, repo, number) in linked_issues(text) {
       if !self.orgs.iter().any(|org| org.eq_ignore_ascii_case(&owner)) {
         continue;
       }
-      if let Some(hit) = github.linked(&owner, &repo, number).await? {
-        self.admit_github_hit(material, github, hit, as_of, repos).await?;
+      if let Some(hit) = lookup.github.linked(&owner, &repo, number).await? {
+        admit_issue(material, lookup, hit);
       }
     }
     Ok(())
   }
 
-  /// Admits one GitHub result when its repository reads public or internal, and records a newer one by kind. A code
-  /// result has no time of its own, so it is newer when its repository changed after the as-of time.
-  async fn admit_github_hit(
-    &self,
-    material: &mut Material,
-    github: &GithubReader,
-    hit: Hit,
-    as_of: SlackTs,
-    repos: &mut RepoFacts,
-  ) -> Result<()> {
-    let repo_visibility = repos.visibility(github, &hit.full_name).await?;
-    if !sources::admit_repository(hit.owner(), repo_visibility.as_deref(), &self.orgs) {
-      return Ok(());
+  /// The search qualifiers: the picked repositories, or each org when none is picked.
+  fn scopes(&self, lookup: &Lookup<'_>) -> Vec<String> {
+    if lookup.picked.is_empty() {
+      return self.orgs.iter().map(|org| format!("org:{org}")).collect();
     }
-    let newer = match hit.updated {
-      Some(updated) => updated > as_of,
-      None => repos.changed_since(github, &hit.full_name, as_of).await?,
-    };
-    if newer {
-      material.note_newer(hit.kind);
-      return Ok(());
-    }
-    material.admit(Item {
-      kind: hit.kind,
-      text: hit.text,
-      link: hit.link,
-      context_only: false,
-      host: None,
-    });
-    Ok(())
+    let picked: Vec<String> = lookup.picked.iter().map(|name| format!("repo:{name}")).collect();
+    vec![picked.join(" ")]
   }
 
-  /// The decision that hands the burst to the operator: the hand-over sentence in the burst's language, with no sources.
+  /// Every repository of the orgs, archived ones too: the reply may name none that a colleague cannot open.
+  async fn listed_repositories(&self) -> Result<Vec<Repository>> {
+    let mut listed = Vec::new();
+    if let Some(github) = &self.github {
+      for org in &self.orgs {
+        listed.extend(github.repositories(org).await?);
+      }
+    }
+    Ok(listed)
+  }
+
+  /// Whether the classifier and the sources may read `repo`: public or internal in an org that is read.
+  fn readable(&self, repo: &Repository) -> bool {
+    sources::admit_repository(owner(&repo.full_name), repo.visibility.as_deref(), &self.orgs)
+  }
+
+  /// The decision that hands the burst to the operator: the hand-over sentence in the burst's
+  /// language, with no sources.
   fn handed_over(
     &self,
     reason: SkipReason,
@@ -473,6 +571,10 @@ impl<'a> Pipeline<'a> {
       newer_source_kinds,
       elapsed: started.elapsed(),
     }
+  }
+
+  fn operator_name(&self) -> OperatorName<'_> {
+    OperatorName { name: &self.operator_name, user_id: &self.operator.user_id }
   }
 
   fn call(&self, class: CallClass, timeout: Duration) -> ToolLessCall<'_> {
@@ -493,6 +595,60 @@ impl<'a> Pipeline<'a> {
   fn writer(&self) -> ToolLessCall<'_> {
     self.call(CallClass::Thread, WRITE_TIMEOUT)
   }
+}
+
+/// What one decision looks up on GitHub: the repositories it may read, the ones the classifier
+/// picked, the searches, and the time the sources are read at.
+struct Lookup<'a> {
+  github: &'a GithubReader,
+  readable: &'a [Repository],
+  picked: Vec<&'a str>,
+  searches: &'a [String],
+  as_of: SlackTs,
+}
+
+impl Lookup<'_> {
+  fn reads(&self, full_name: &str) -> bool {
+    self.readable.iter().any(|repo| repo.full_name.eq_ignore_ascii_case(full_name))
+  }
+}
+
+/// Admits one issue or pull request when its repository is readable, and records a newer one by
+/// kind. Says whether it was admitted.
+fn admit_issue(material: &mut Material, lookup: &Lookup<'_>, hit: Hit) -> bool {
+  if !lookup.reads(&hit.full_name) {
+    return false;
+  }
+  if hit.updated > lookup.as_of {
+    material.note_newer(hit.kind);
+    return false;
+  }
+  material.admit(Item {
+    kind: hit.kind,
+    text: hit.text,
+    link: hit.link,
+    time: hit.updated,
+    context_only: false,
+    host: None,
+  });
+  true
+}
+
+/// The messages of the burst's conversation as the first items of its material.
+fn conversation(burst: &Burst) -> Result<Material> {
+  let mut material = Material::default();
+  for (time, conversation_message) in &burst.context {
+    let text = message::text(conversation_message)?;
+    material.admit(Item {
+      kind: SourceKind::Conversation,
+      text: format!("{}: {text}", message::speaker(conversation_message)?),
+      link: None,
+      time: *time,
+      context_only: fixed_text::is_ai_reply(text),
+      host: None,
+    });
+  }
+  Ok(material)
 }
 
 /// The operator's own preference note, read from the profile home when it exists.

@@ -187,6 +187,9 @@ const EXCEPTIONS = [
   ...byFile('rust/crates/features/chat_threads/src/platforms/discord/discord_listener.rs', [
     ['const ACK_EMOJI: &str = "👀";', REACTION_REASON],
   ]),
+  ...byFile('rust/crates/features/chat_threads/src/platforms/slack/auto_reply/passages.rs', [
+    ['const GAP: &str = "[…]";', PROSE_REASON],
+  ]),
   ...byFile('rust/crates/features/usage/src/calendar.rs', [
     ['Ok(format!("{} → {}", self.monday, last_day))', PROSE_REASON],
     ['t.label().expect("the label formats"), "2026-10-19 → 2026-10-25");', PROSE_REASON],

@@ -29,6 +29,14 @@ pub fn hand_over(language: Language, operator: &str) -> String {
   }
 }
 
+/// The sentence that hands the rest of a message to the operator, after an answer to one part of it.
+pub fn rest_over(language: Language, operator: &str) -> String {
+  match language {
+    Language::Chinese => format!("其余的需要 {operator} 来定，我已经转给 {operator} 了。"),
+    Language::English => format!("The rest needs {operator}. I have passed it on."),
+  }
+}
+
 /// The sentence that says the answer is being looked up and will follow in the same place. The live
 /// handler sends it, and that handler lands in its own task, so nothing on this branch calls it.
 #[allow(dead_code)]

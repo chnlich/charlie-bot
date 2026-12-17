@@ -69,10 +69,10 @@ impl JobSource {
   }
 
   /// The job material for the jobs `text` names, read at `time`: each host's status of a job, and
-  /// each log that every user can read. Empty when no host is configured, when the burst names no
-  /// job, when no host knows a job, or when a read fails. A failed read is logged with its host and
-  /// error, and the burst then gets no job material at all.
-  pub async fn material(&self, text: &str, time: JobTime) -> Vec<Item> {
+  /// each log that every user can read. Each item is dated `as_of`. Empty when no host is
+  /// configured, when the burst names no job, when no host knows a job, or when a read fails. A
+  /// failed read is logged with its host and error, and the burst then gets no job material at all.
+  pub async fn material(&self, text: &str, time: JobTime, as_of: SlackTs) -> Vec<Item> {
     if self.hosts.is_empty() {
       return Vec::new();
     }
@@ -92,7 +92,7 @@ impl JobSource {
     let mut items = Vec::new();
     for id in ids.iter().take(MAX_JOB_IDS) {
       for host in &self.hosts {
-        match self.lookup(host, id, cutoff_ns).await {
+        match self.lookup(host, id, cutoff_ns, as_of).await {
           Ok(found) => items.extend(found),
           Err(error) => {
             tracing::warn!(
@@ -110,9 +110,15 @@ impl JobSource {
     items
   }
 
-  /// The job material one host gives for job `id`. `cutoff_ns` is the message's time for a
-  /// backfill, None when live.
-  async fn lookup(&self, host: &str, id: &str, cutoff_ns: Option<i128>) -> Result<Vec<Item>> {
+  /// The job material one host gives for job `id`, dated `as_of`. `cutoff_ns` is the message's time
+  /// for a backfill, None when live.
+  async fn lookup(
+    &self,
+    host: &str,
+    id: &str,
+    cutoff_ns: Option<i128>,
+    as_of: SlackTs,
+  ) -> Result<Vec<Item>> {
     let answer = self.run(host, &status_command(id)).await?;
     if !answer.success {
       bail!("the status command exited non-zero: {}", answer.stderr.trim());
@@ -124,7 +130,7 @@ impl JobSource {
     if cutoff_ns.is_some_and(|cutoff| !ended_before(&job, cutoff)) {
       return Ok(Vec::new());
     }
-    let mut items = vec![status_item(host, id, &job)];
+    let mut items = vec![status_item(host, id, &job, as_of)];
     let mut read: Vec<String> = Vec::new();
     for (stream, path) in [("stdout", status.stdout_path), ("stderr", status.stderr_path)] {
       let Some(path) = path else {
@@ -135,7 +141,7 @@ impl JobSource {
         continue;
       }
       if let Some(text) = self.log_tail(host, id, stream, &path, cutoff_ns).await? {
-        items.extend(log_items(host, id, stream, &text));
+        items.extend(log_items(host, id, stream, &text, as_of));
       }
       read.push(path);
     }
@@ -272,7 +278,7 @@ fn plain_alias(host: &str) -> bool {
 
 /// The status of a job as one item. The job's name comes last and quoted, so that no text of it
 /// can read as another field.
-fn status_item(host: &str, id: &str, job: &JobStatus) -> Item {
+fn status_item(host: &str, id: &str, job: &JobStatus, as_of: SlackTs) -> Item {
   Item {
     kind: SourceKind::JobStatus,
     text: format!(
@@ -280,6 +286,7 @@ fn status_item(host: &str, id: &str, job: &JobStatus) -> Item {
       job.state, job.exit_code, job.user, job.start, job.end, job.elapsed, job.nodes, job.name
     ),
     link: None,
+    time: as_of,
     context_only: false,
     host: Some(host.to_string()),
   }
@@ -288,7 +295,7 @@ fn status_item(host: &str, id: &str, job: &JobStatus) -> Item {
 /// A log's last lines as material items. Each item holds at most `MAX_ITEM_CHARS` characters,
 /// headed by the job and the stream, so that no line is cut by the writer's limit. The writer reads
 /// the last `MAX_LOG_ITEMS` items.
-fn log_items(host: &str, id: &str, stream: &str, text: &str) -> Vec<Item> {
+fn log_items(host: &str, id: &str, stream: &str, text: &str, as_of: SlackTs) -> Vec<Item> {
   let header = format!("job {id} {stream} log, last lines:\n");
   let room = MAX_ITEM_CHARS - header.chars().count();
   let chars: Vec<char> = text.chars().collect();
@@ -304,6 +311,7 @@ fn log_items(host: &str, id: &str, stream: &str, text: &str) -> Vec<Item> {
       kind: SourceKind::JobLog,
       text,
       link: None,
+      time: as_of,
       context_only: false,
       host: Some(host.to_string()),
     })
@@ -314,6 +322,7 @@ fn log_items(host: &str, id: &str, stream: &str, text: &str) -> Vec<Item> {
 mod tests {
   use super::{CLOCK_MARGIN_NS, MAX_LOG_ITEMS, log_items, plain_alias, second_end, settled_before};
   use crate::platforms::slack::auto_reply::material::MAX_ITEM_CHARS;
+  use crate::platforms::slack::auto_reply::ts::SlackTs;
 
   #[test]
   fn a_cluster_time_is_settled_only_when_its_second_ends_the_clock_margin_before_the_message() {
@@ -340,7 +349,8 @@ mod tests {
   #[test]
   fn a_long_log_is_items_each_within_the_writer_limit_and_keeps_its_last_lines() {
     let text: String = (0..2_000).map(|n| format!("line {n}\n")).collect();
-    let items = log_items("cluster-a", "1234567", "stdout", &text);
+    let items =
+      log_items("cluster-a", "1234567", "stdout", &text, SlackTs::from_secs(1_765_800_000));
     assert_eq!(items.len(), MAX_LOG_ITEMS);
     assert!(items.iter().all(|item| item.text.chars().count() <= MAX_ITEM_CHARS));
     assert!(items.last().expect("an item").text.contains("line 1999"));

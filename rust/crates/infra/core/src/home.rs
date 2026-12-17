@@ -54,6 +54,9 @@ pub const RELEASE_LOGS_DIR_NAME: &str = "logs/release";
 pub const RUN_STATE_DIR_NAME: &str = "run";
 /// The host release lock's file name under [`RUN_STATE_DIR_NAME`].
 pub const RELEASE_LOCK_FILE_NAME: &str = "release.lock";
+/// The Slack auto-reply file under the profile home: the operator's preferences, which the writer reads, and the
+/// correction rules, which the operator's corrections append to.
+pub const SLACK_AUTO_REPLY_FILE_NAME: &str = "slack_auto_reply.md";
 /// The directory of published files under the profile home.
 pub const PUBLISH_DIR_NAME: &str = "publish";
 /// The profile directory for run records created on this host.

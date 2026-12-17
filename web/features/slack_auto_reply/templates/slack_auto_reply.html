@@ -1,0 +1,250 @@
+{% include 'partials/prologue.html' %}
+<title>Slack replies</title>
+<style>
+  {% include 'partials/standalone_base_styles.html' %}
+  :root { --amb:#9a6700; --grn:#187f37; --red:#cf222e }
+  @media (prefers-color-scheme: dark) {
+    :root:where(:not([data-theme="light"])) { --amb:#d6a63a; --grn:#5cc27a; --red:#f0757c }
+  }
+  :root[data-theme="dark"] { --amb:#d6a63a; --grn:#5cc27a; --red:#f0757c }
+  [hidden] { display:none !important }
+  .list { max-width:860px; margin:0 auto }
+  h1 { font-size:18px; margin:0 }
+  h2 { font-size:13px; font-weight:600; color:var(--mut); margin:22px 0 2px }
+  .mut { color:var(--mut); font-size:12.5px }
+  .row { background:var(--panel); border:1px solid var(--bd); border-radius:8px; padding:11px 13px; margin:8px 0;
+    overflow-wrap:anywhere }
+  .st { font-size:11.5px; font-weight:600; border:1px solid currentColor; border-radius:5px; padding:0 6px;
+    margin-left:6px; white-space:nowrap }
+  .amb { color:var(--amb) } .grn { color:var(--grn) } .red { color:var(--red) }
+  .q { margin:6px 0 }
+  .a { margin:6px 0; padding:7px 10px; background:var(--panel2); border-radius:6px }
+  .act { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; align-items:center }
+  button, .btn { font:inherit; font-size:13px; min-height:32px; padding:4px 12px; border:1px solid var(--bd);
+    border-radius:6px; background:var(--panel); color:var(--tx); cursor:pointer; text-decoration:none }
+  button:disabled { opacity:.6; cursor:default }
+  .pri { background:var(--acc); border-color:var(--acc); color:var(--panel) }
+  textarea { width:100%; font:inherit; padding:8px; border:1px solid var(--bd); border-radius:6px;
+    background:var(--panel); color:var(--tx) }
+  a { color:var(--acc) }
+  summary { cursor:pointer; color:var(--mut); font-size:13px }
+  .correct { margin-top:8px }
+  .result { margin:8px 0 0; font-size:13px }
+  .result.bad, #status.bad { color:var(--red) }
+  #status { margin:12px 0 0; font-size:13px }
+  .empty { color:var(--mut) }
+</style>
+</head>
+<body data-session="{{ session_id }}" data-register-path="{{ paths.register }}" data-seen-path="{{ paths.seen }}"
+  data-rules-path="{{ paths.rules }}" data-remove-path="{{ paths.remove }}"
+  data-send-template="{{ paths.send_template }}">
+<main class="list">
+  <h1>Slack replies</h1>
+  <p id="status" role="alert" hidden></p>
+
+  {% macro row(item, group) %}
+  <div class="row" data-channel="{{ item.channel }}" data-ts="{{ item.ts }}" data-thread="{{ item.target_thread or '' }}">
+    <b>{{ item.asker }}</b> · {{ item.place }} · {{ item.time }}
+    {% if item.tag %}<span class="st {{ item.tag.class }}">{{ item.tag.label }}</span>{% endif %}
+    {% if item.handled %}<span class="st mut">Done</span>{% endif %}
+    <p class="q">{{ item.text }}</p>
+    {% if item.draft %}<div class="a">{{ item.draft.body }}</div>{% endif %}
+    {% if item.sources %}
+    <span class="mut">{% for url in item.sources %}{% if item.sources|length == 1 %}Source{% else %}Source {{ loop.index }}{% endif %}:
+      <a href="{{ url }}" target="_blank" rel="noopener">{{ url }}</a>{% if not loop.last %} · {% endif %}{% endfor %}</span>
+    {% endif %}
+    <div class="act">
+      {% if group == 'needs' %}<a class="btn pri" href="{{ item.slack_link }}" target="_blank" rel="noopener">Answer in Slack</a>{% endif %}
+      {% if item.send %}<button class="pri" data-action="send" data-send-path="{{ item.draft.send_path }}">Send</button>{% endif %}
+      {% if item.draft %}<button data-action="toggle-correct">Correct</button>{% endif %}
+      {% if not item.handled %}<button data-action="done">Done</button>{% endif %}
+    </div>
+    {% if item.draft %}
+    <div class="correct" hidden>
+      <textarea rows="2" aria-label="Correction" placeholder="What should the reply say?"></textarea>
+      <div class="act"><button class="pri" data-action="correct">Send correction</button>
+        <span class="mut">Goes to the same Slack conversation in your name.</span></div>
+      <p class="result" role="status"></p>
+    </div>
+    {% endif %}
+  </div>
+  {% endmacro %}
+
+  {% if groups.needs %}
+  <h2>Needs you ({{ groups.needs|length }})</h2>
+  {% for item in groups.needs %}{{ row(item, 'needs') }}{% endfor %}
+  {% endif %}
+
+  {% if groups.drafts %}
+  <h2>Drafts to send ({{ groups.drafts|length }})</h2>
+  {% for item in groups.drafts %}{{ row(item, 'drafts') }}{% endfor %}
+  {% endif %}
+
+  {% if groups.answered %}
+  <h2>Answered ({{ groups.answered|length }})</h2>
+  {% for item in groups.answered %}{{ row(item, 'answered') }}{% endfor %}
+  {% endif %}
+
+  {% if rules %}
+  <h2>Remembered ({{ rules|length }})</h2>
+  <div id="remembered">
+    {% for rule in rules %}
+    <div class="row" data-rule="{{ rule.text }}"><span>{{ rule.text }}</span>
+      <button data-action="remove" data-rule="{{ rule.text }}">Remove</button></div>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div id="remembered"></div>
+  {% endif %}
+
+  {% if groups.no_reply %}
+  <details><summary>No reply needed ({{ groups.no_reply|length }}): notices, thanks and small talk</summary>
+    {% for item in groups.no_reply %}
+    <div class="row mut" data-channel="{{ item.channel }}" data-ts="{{ item.ts }}">
+      {{ item.asker }} · {{ item.place }} · {{ item.time }} · “{{ item.text }}”</div>
+    {% endfor %}
+  </details>
+  {% endif %}
+
+  {% if not groups.needs and not groups.drafts and not groups.answered and not groups.no_reply %}
+  <p class="empty">No Slack messages to you in this session.</p>
+  {% endif %}
+</main>
+<script>
+(function () {
+  const body = document.body;
+  const session = body.dataset.session;
+  const paths = {
+    register: body.dataset.registerPath,
+    seen: body.dataset.seenPath,
+    rules: body.dataset.rulesPath,
+    remove: body.dataset.removePath,
+    sendTemplate: body.dataset.sendTemplate,
+  };
+  const status = document.getElementById('status');
+  const remembered = document.getElementById('remembered');
+
+  // A route's answer as JSON. A refused call throws with the route's detail.
+  async function call(url, payload) {
+    const options = { method: 'POST', credentials: 'same-origin' };
+    if (payload !== undefined) {
+      options.headers = { 'Content-Type': 'application/json' };
+      options.body = JSON.stringify(payload);
+    }
+    const response = await fetch(url, options);
+    const text = await response.text();
+    const data = text ? JSON.parse(text) : {};
+    if (!response.ok) throw new Error(data.detail || response.statusText);
+    return data;
+  }
+
+  function setStatus(message) {
+    status.textContent = message;
+    status.classList.add('bad');
+    status.hidden = false;
+  }
+
+  function setResult(row, message, failed) {
+    const result = row.querySelector('.result');
+    result.textContent = message;
+    result.classList.toggle('bad', failed);
+  }
+
+  function targetOf(row) {
+    const target = { channel: row.dataset.channel };
+    if (row.dataset.thread) target.thread = row.dataset.thread;
+    return target;
+  }
+
+  function addRemembered(rule) {
+    const exists = Array.from(remembered.querySelectorAll('[data-rule]')).some((node) => node.dataset.rule === rule);
+    if (exists) return;
+    const row = document.createElement('div');
+    row.className = 'row';
+    row.dataset.rule = rule;
+    const text = document.createElement('span');
+    text.textContent = rule;
+    const remove = document.createElement('button');
+    remove.dataset.action = 'remove';
+    remove.dataset.rule = rule;
+    remove.textContent = 'Remove';
+    row.append(text, ' ', remove);
+    remembered.append(row);
+  }
+
+  // Posts the sentence through the draft routes, sends it, then asks the server for the rule it teaches.
+  // The button is disabled while the post is in flight, and the text leaves the box once it is posted,
+  // so a second click or a retry after a failed rule call does not post the sentence again.
+  async function correct(row, button) {
+    const area = row.querySelector('textarea');
+    const sentence = area.value.trim();
+    if (!sentence) {
+      setResult(row, 'Write the sentence to send first.', true);
+      return;
+    }
+    button.disabled = true;
+    try {
+      setResult(row, 'Posting the sentence to Slack…', false);
+      const draft = await call(paths.register, {
+        session_id: session,
+        platform: 'slack',
+        target: targetOf(row),
+        body: sentence,
+      });
+      await call(paths.sendTemplate.replace('{draft_id}', draft.draft_id));
+      area.value = '';
+      setResult(row, 'Posted. Checking whether a rule comes out of it…', false);
+      const outcome = await call(paths.rules, { sentence: sentence });
+      if (outcome.outcome === 'written') {
+        addRemembered(outcome.rule);
+        setResult(row, 'Posted. Remembered: ' + outcome.rule, false);
+      } else if (outcome.outcome === 'already_there') {
+        setResult(row, 'Posted. Already remembered: ' + outcome.rule, false);
+      } else if (outcome.outcome === 'rejected') {
+        setResult(row, 'Posted. Not remembered: ' + outcome.reason, false);
+      } else {
+        setResult(row, 'Posted. No rule came out of it.', false);
+      }
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  document.addEventListener('click', async (event) => {
+    const button = event.target.closest('button[data-action]');
+    if (!button) return;
+    const row = button.closest('.row');
+    status.hidden = true;
+    status.classList.remove('bad');
+    try {
+      switch (button.dataset.action) {
+        case 'toggle-correct': {
+          const panel = row.querySelector('.correct');
+          panel.hidden = !panel.hidden;
+          break;
+        }
+        case 'done':
+          await call(paths.seen, { channel: row.dataset.channel, ts: row.dataset.ts });
+          location.reload();
+          break;
+        case 'send':
+          await call(button.dataset.sendPath);
+          location.reload();
+          break;
+        case 'correct':
+          await correct(row, button);
+          break;
+        case 'remove':
+          await call(paths.remove, { rule: button.dataset.rule });
+          row.remove();
+          break;
+      }
+    } catch (error) {
+      if (button.dataset.action === 'correct') setResult(row, error.message, true);
+      else setStatus(error.message);
+    }
+  });
+})();
+</script>
+</body>
+</html>

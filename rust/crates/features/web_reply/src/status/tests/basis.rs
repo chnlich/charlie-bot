@@ -13,6 +13,9 @@ use crate::basis::{mark_recheck, mark_recheck_item, refuse_missing_basis};
 use crate::cli::render_status;
 use crate::metadata::WaitingItem;
 use crate::status_record::WebStatus;
+use crate::test_support::{
+  FAILING_DERIVED_READER, OTHER_DERIVED_READER, set_derived_failure, set_derived_waiting_from,
+};
 use crate::waiting_id;
 
 const SWITCH_ON: &str = "web_reply:\n  basis_checks:\n    require_waiting_basis: true\n";
@@ -162,4 +165,61 @@ fn status_show_renders_stale_rule_files_for_stored_and_derived_items() {
   let text = render_status(&result).expect("the status renders");
   let recheck = format!("recheck: rule files changed after this item's since: {rule_file}");
   assert_eq!(text.matches(&recheck).count(), 2, "{text}");
+}
+
+#[tokio::test]
+async fn another_sources_derived_rows_follow_the_host_rows_which_keep_their_content_and_order() {
+  let home = Home::new();
+  let login = |session_id: &str, text: &str| OpenWaitingRow {
+    session_id: session_id.to_string(),
+    text: text.to_string(),
+    context: Some("Synthetic login check".to_string()),
+    link: Some("/host-auth".to_string()),
+    since: UtcDateTime::parse("2026-12-16T09:00:00Z").expect("the fixture time parses"),
+    task: None,
+  };
+  set_derived_waiting(
+    &home.root(),
+    vec![
+      login("host-a", "Approve the ssh login to host-a on /host-auth"),
+      login("host-b", "Approve the ssh login to host-b on /host-auth"),
+    ],
+  );
+  let alone = derived_items(&home.features, "manager", None).await.expect("the host rows read");
+
+  set_derived_waiting_from(OTHER_DERIVED_READER, &home.root(), vec![login("slack-1", "2 Slack messages need you")]);
+  let joined = derived_items(&home.features, "manager", None).await.expect("the rows read");
+
+  let contents = |rows: &[OpenWaitingItem]| {
+    rows.iter().map(|row| (row.session_id.clone(), row.text.clone(), row.link.clone())).collect::<Vec<_>>()
+  };
+  assert_eq!(joined.len(), alone.len() + 1);
+  assert_eq!(contents(&joined[..alone.len()]), contents(&alone));
+  assert_eq!(joined[alone.len()].session_id, "slack-1");
+}
+
+#[tokio::test]
+async fn a_failing_source_gives_one_row_naming_it_and_the_other_rows_stay() {
+  let home = Home::new();
+  let login = OpenWaitingRow {
+    session_id: "host-a".to_string(),
+    text: "Approve the ssh login to host-a on /host-auth".to_string(),
+    context: Some("Synthetic login check".to_string()),
+    link: Some("/host-auth".to_string()),
+    since: UtcDateTime::parse("2026-12-16T09:00:00Z").expect("the fixture time parses"),
+    task: None,
+  };
+  set_derived_waiting(&home.root(), vec![login]);
+  set_derived_failure(&home.root(), "the reminder store is unreadable");
+
+  let read = derived_items(&home.features, "manager", None);
+  let items = read.await.expect("a failing source does not fail the read");
+
+  assert_eq!(items.len(), 2, "the other source's row and one row for the failed source");
+  let approval = items.iter().find(|item| item.session_id == "host-a").expect("the host approval row stays");
+  assert_eq!(approval.text, "Approve the ssh login to host-a on /host-auth");
+  let failed: Vec<&OpenWaitingItem> = items.iter().filter(|item| item.text.contains(FAILING_DERIVED_READER)).collect();
+  assert_eq!(failed.len(), 1, "the failed source gives one row that names it");
+  assert_eq!(failed[0].session_id, "manager", "the row is held by the session being read");
+  assert!(failed[0].context.as_deref().unwrap_or_default().contains("the reminder store is unreadable"));
 }

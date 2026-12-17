@@ -23,6 +23,7 @@ pub const PLATFORM: &str = charliebot_cli_common::draft::PLATFORM;
 pub const TARGET: &str = charliebot_cli_common::draft::TARGET;
 pub const BODY: &str = charliebot_cli_common::draft::BODY;
 pub const REPLACES: &str = charliebot_cli_common::draft::REPLACES;
+pub const REPLY_TO: &str = charliebot_cli_common::draft::REPLY_TO;
 
 /// One registered draft, in the form the send path hands to its platform.
 #[derive(Debug, Clone, PartialEq)]

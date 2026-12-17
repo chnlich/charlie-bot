@@ -12,6 +12,7 @@ use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::cli_host::CliHost;
 use charliebot_agents::tool_less_pool::ToolLessCall;
 use charliebot_core::config::{CallClass, CharlieBotConfig};
+use charliebot_core::home::SLACK_AUTO_REPLY_FILE_NAME;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::backend::Env;
 use charliebot_tasks::land::write_credential::host_token;
@@ -36,8 +37,6 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(180);
 /// The most public Slack matches one reply's material carries.
 const MAX_SLACK_MATERIAL: usize = 10;
-/// The operator's own preference note, read from the profile home when it exists.
-const PREFERENCES_FILE: &str = "slack_auto_reply.md";
 
 /// The model side of a pipeline: the config that names each call's backend, the registry that builds it, the child
 /// environment, and the pool that rotates the members.
@@ -448,8 +447,9 @@ impl<'a> Pipeline<'a> {
   }
 }
 
+/// The operator's own preference note, read from the profile home when it exists.
 fn read_preferences(home: &Path) -> Result<Option<String>> {
-  match std::fs::read_to_string(home.join(PREFERENCES_FILE)) {
+  match std::fs::read_to_string(home.join(SLACK_AUTO_REPLY_FILE_NAME)) {
     Ok(note) => Ok(Some(note)),
     Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
     Err(error) => Err(error).context("read the operator's auto-reply preferences"),

@@ -936,28 +936,52 @@ fn read_status_tree(store: &Store, session_id: &str) -> Result<StatusTree, WebRe
   Ok(StatusTree { children, open, statuses })
 }
 
-/// The derived Waiting on you items that the registry's reader gives: those held by a session in `holders`, or all of
+/// The derived Waiting on you items that the registry's readers give: those held by a session in `holders`, or all of
 /// them when `holders` is `None`. The status read lists them through this function, and no stored status holds them.
+/// A reader that fails leaves the rows of the other readers in place and gives one row for itself (see
+/// [`failed_source_item`]), and the error is logged.
 async fn derived_items(
   features: &FeatureContext,
+  read_session: &str,
   holders: Option<&HashSet<String>>,
 ) -> Result<Vec<OpenWaitingItem>, WebReplyError> {
-  let read = features.hooks.derived_waiting_items_reader().map_err(WebReplyError::Failed)?;
-  let rows = read(features).await.map_err(WebReplyError::Failed)?;
-  Ok(
-    rows
-      .into_iter()
-      .filter(|row| holders.is_none_or(|holders| holders.contains(&row.session_id)))
-      .map(|row| OpenWaitingItem {
-        session_id: row.session_id,
-        text: row.text,
-        context: row.context,
-        link: row.link,
-        since: row.since,
-        task: row.task,
-      })
-      .collect(),
-  )
+  let mut items = Vec::new();
+  for (source, read) in features.hooks.derived_waiting_items_readers().map_err(WebReplyError::Failed)? {
+    match read(features).await {
+      Ok(rows) => {
+        for row in rows {
+          if holders.is_none_or(|holders| holders.contains(&row.session_id)) {
+            items.push(OpenWaitingItem {
+              session_id: row.session_id,
+              text: row.text,
+              context: row.context,
+              link: row.link,
+              since: row.since,
+              task: row.task,
+            });
+          }
+        }
+      }
+      Err(error) => {
+        tracing::error!(source, error = %format!("{error:#}"), "derived_waiting_source_failed");
+        items.push(failed_source_item(read_session, source, &error));
+      }
+    }
+  }
+  Ok(items)
+}
+
+/// The row that stands for a derived reader that failed. It is held by the session being read, so it shows on that
+/// session's status, and it names the source and carries the error.
+fn failed_source_item(read_session: &str, source: &str, error: &anyhow::Error) -> OpenWaitingItem {
+  OpenWaitingItem {
+    session_id: read_session.to_string(),
+    text: format!("The {source} waiting source could not be read"),
+    context: Some(format!("{error:#}")),
+    link: None,
+    since: UtcDateTime::now(),
+    task: None,
+  }
 }
 
 /// A derived item as the status read returns it: its holder, its text and the fields a stored item carries.
@@ -994,7 +1018,7 @@ pub async fn read_status(features: &FeatureContext, session_id: &str) -> Result<
   .await?;
   let mut holders = HashSet::from([session_id.to_string()]);
   holders.extend(tree.open.iter().cloned());
-  let derived = derived_items(features, Some(&holders)).await?;
+  let derived = derived_items(features, session_id, Some(&holders)).await?;
   let mut rows: Vec<(UtcDateTime, Value)> = Vec::new();
   for descendant in &tree.statuses {
     if descendant.status.waiting.is_empty() {

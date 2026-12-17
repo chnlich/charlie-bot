@@ -3,6 +3,7 @@
 mod agent_binding;
 mod api;
 pub mod backup;
+pub mod handler_bindings;
 pub use api::TASKS_PATH;
 mod boundary;
 pub mod config;

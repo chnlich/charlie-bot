@@ -152,6 +152,9 @@ pub struct RuntimeHooks {
   /// The one reader of the sessions that an enabled scheduled task binds with a next fire, which `features/cron`
   /// registers and `features/web_reply` reads for the pending-wake check.
   pub(crate) bound_next_fire: HookTable<BoundNextFireFn>,
+  /// The one reader of the sessions that enabled scheduled tasks bind to a named handler, which `features/cron`
+  /// registers and each handler's feature reads for its own sessions.
+  pub(crate) handler_sessions: HookTable<HandlerSessionsFn>,
   /// The one fork-assertion runner of a page, which `features/artifacts` registers.
   pub(crate) fork_assertions: HookTable<ForkAssertionsFn>,
   /// The one memory-entry reader, which `app/wiring` registers for the on-demand context engine.
@@ -360,6 +363,10 @@ pub type OpenWaitingItemsFn = for<'a> fn(&'a FeatureContext) -> BoxFuture<'a, an
 /// The reader of the sessions that an enabled scheduled task binds with a valid cron, at the given time
 /// (`bound_next_fire`). It reads no session history, so the caller checks that a named session is open.
 pub type BoundNextFireFn = fn(&Arc<FeatureContext>, UtcDateTime) -> anyhow::Result<HashSet<String>>;
+
+/// The reader of the sessions that enabled scheduled tasks bind to one named handler (`handler_sessions`). A feature
+/// reads each such session's log without reading the cron files itself.
+pub type HandlerSessionsFn = fn(&FeatureContext, &str) -> anyhow::Result<Vec<String>>;
 
 /// The reader of the login record of every probed host (`host_auth.host_logins`). An unreadable state file is an error.
 pub type HostLoginsFn = fn(&FeatureContext) -> anyhow::Result<Vec<HostLogin>>;

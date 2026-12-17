@@ -31,6 +31,7 @@ pub(crate) async fn await_reported<R: LandRemote>(
 ) -> anyhow::Result<ReportedGate> {
   let mut clock = WatchClock::start(watch.since, watch.cadence.poll)?;
   loop {
+    let round = tokio::time::Instant::now();
     let elapsed = clock.ci_elapsed();
     let runs = match remote.observed_runs(ctx, sha).await? {
       RunsRead::Runs(runs) => newest_by_name(runs),
@@ -59,7 +60,7 @@ pub(crate) async fn await_reported<R: LandRemote>(
         return Ok(ReportedGate::Unsettled { named });
       }
     }
-    tokio::time::sleep(watch.cadence.poll).await;
+    watch_clock::sleep_to_next_check(watch.cadence.check_poll, round).await;
   }
 }
 

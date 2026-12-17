@@ -401,7 +401,23 @@ mod tests {
   }
 
   fn fast_cadence() -> Cadence {
-    Cadence { poll: Duration::from_millis(1), beat: Duration::from_millis(1) }
+    Cadence { poll: Duration::from_millis(1), check_poll: Duration::from_millis(1), beat: Duration::from_millis(1) }
+  }
+
+  /// A queued wait steps every `poll` (30 s in production) on the tokio clock, whatever the check interval is.
+  #[tokio::test(start_paused = true)]
+  async fn a_turn_wait_steps_every_poll_interval() {
+    let cadence =
+      Cadence { poll: Duration::from_secs(30), check_poll: Duration::from_secs(120), beat: Duration::from_secs(60) };
+    let mut steps = Vec::new();
+    poll_within(Instant::now(), Duration::from_secs(60 * 60), cadence, async || {
+      steps.push(tokio::time::Instant::now());
+      Ok((steps.len() == 5).then_some(()))
+    })
+    .await
+    .unwrap();
+    let gaps: Vec<Duration> = steps.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    assert_eq!(gaps, vec![Duration::from_secs(30); 4]);
   }
 
   /// A transient read failure is polled again, and the next value ends the wait.

@@ -93,6 +93,12 @@ pub(crate) fn runs_of(read: RunsRead, commit: &str) -> anyhow::Result<Vec<Observ
   }
 }
 
+/// Sleeps until `check_poll` has passed since `round` began, so the rounds of a check wait start one `check_poll` apart.
+/// A round that runs longer than the interval is followed at once.
+pub(crate) async fn sleep_to_next_check(check_poll: Duration, round: tokio::time::Instant) {
+  tokio::time::sleep(check_poll.saturating_sub(round.elapsed())).await;
+}
+
 /// The CI clock of one watch: its push time, the rate-limit waits it made, the queue spans of its expected check runs,
 /// the queue times of the jobs it has read, and the poll cadence.
 pub(crate) struct WatchClock {

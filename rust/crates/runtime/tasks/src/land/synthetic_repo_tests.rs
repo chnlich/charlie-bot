@@ -1654,7 +1654,8 @@ fn merge_command(work: &Path, pr: u64) -> String {
   )
 }
 
-const CADENCE: Cadence = Cadence { poll: Duration::from_millis(5), beat: Duration::from_millis(30) };
+const CADENCE: Cadence =
+  Cadence { poll: Duration::from_millis(5), check_poll: Duration::from_millis(5), beat: Duration::from_millis(30) };
 const SESSION_A: &str = "00000000-0000-4000-8000-000000000001";
 const SESSION_B: &str = "00000000-0000-4000-8000-000000000002";
 const SESSION_C: &str = "00000000-0000-4000-8000-000000000003";

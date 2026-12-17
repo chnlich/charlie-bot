@@ -96,6 +96,7 @@ async fn observe_pass<R: LandRemote>(
   let expectation = expectation_at(ctx, &sha).await?;
   let inherits = inherits_parent(&written);
   let head = loop {
+    let round = tokio::time::Instant::now();
     let observed = watch_clock::runs_of(remote.observed_runs(ctx, &sha).await?, &sha)?;
     let runs = expectation.with_not_run(&observed);
     *last = runs.clone();
@@ -110,9 +111,10 @@ async fn observe_pass<R: LandRemote>(
     if clock.ci_elapsed() > TIMEOUT_SECS {
       return Ok(with_checks(written, STATE_CI_TIMEOUT, &runs));
     }
-    tokio::time::sleep(cadence.poll).await;
+    watch_clock::sleep_to_next_check(cadence.check_poll, round).await;
   };
   let parent = loop {
+    let round = tokio::time::Instant::now();
     let runs = watch_clock::runs_of(remote.observed_runs(ctx, &base).await?, &base)?;
     clock.note(|url| async move { remote.run_jobs(ctx, &url).await }, &expectation, &base, &runs).await?;
     if !expectation.running(&runs) {
@@ -121,7 +123,7 @@ async fn observe_pass<R: LandRemote>(
     if clock.ci_elapsed() > TIMEOUT_SECS {
       return Ok(with_checks(written, STATE_CI_TIMEOUT, &head));
     }
-    tokio::time::sleep(cadence.poll).await;
+    watch_clock::sleep_to_next_check(cadence.check_poll, round).await;
   };
   let findings = main_verdict::findings(remote, ctx, &expectation, &head).await?;
   let parent_reds = inherited_reds(remote, ctx, &expectation, &parent, inherits).await?;

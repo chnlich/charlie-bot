@@ -214,6 +214,10 @@ where
     PagedRead::Items(items) => items,
     PagedRead::RateLimited { reset } => return Ok(RunsRead::RateLimited { reset }),
   };
+  // With no check run there is nothing to join, so the workflow read is skipped: one process decides the round.
+  if checks.is_empty() {
+    return Ok(RunsRead::Runs(Vec::new()));
+  }
   let workflow_runs =
     match read_paged(run, cache, &format!("repos/{repo}/actions/runs?head_sha={sha}"), Some("workflow_runs")).await? {
       PagedRead::Items(items) => items,

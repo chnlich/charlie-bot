@@ -2417,9 +2417,11 @@ impl MergeWorld {
     env.insert("GH_HEAD_BRANCH".to_string(), HEAD_BRANCH.to_string());
     env.insert("GH_CHECK_RUNS".to_string(), check_runs.display().to_string());
     // A merge waits for the landing queue's turn, which pauses for 30 s in production twice: the queue polls origin
-    // every CHARLIEBOT_LAND_QUEUE_POLL_MS, and merge-turn.sh reads the head every MERGE_TURN_WATCH_SECS. These test
-    // values keep every merge test from pausing for either.
+    // every CHARLIEBOT_LAND_QUEUE_POLL_MS, and merge-turn.sh reads the head every MERGE_TURN_WATCH_SECS. A landing's
+    // check waits read GitHub every CHARLIEBOT_LAND_QUEUE_CHECK_POLL_MS, which is 120 s in production. These test
+    // values keep every merge test from pausing for any of them.
     env.insert("CHARLIEBOT_LAND_QUEUE_POLL_MS".to_string(), "50".to_string());
+    env.insert("CHARLIEBOT_LAND_QUEUE_CHECK_POLL_MS".to_string(), "50".to_string());
     env.insert("MERGE_TURN_WATCH_SECS".to_string(), "1".to_string());
     let evidence = sandbox.dir("evidence");
     // The round's launch directory already holds its in-flight list; add an empty event log until a test writes its

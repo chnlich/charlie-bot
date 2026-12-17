@@ -1412,3 +1412,17 @@ async fn repeat_polls_of_an_unchanged_check_list_are_not_counted_reads() {
   }
   assert_eq!(conditional.get(), 2 * WATCHES * (POLLS - 1), "the later polls are conditional reads");
 }
+
+/// A commit with no check run has nothing to join to its workflow runs, so one `gh` process answers its read.
+#[tokio::test]
+async fn a_commit_without_check_runs_is_read_by_one_process() {
+  let starts = std::cell::Cell::new(0);
+  let run = |_args: Vec<String>| {
+    starts.set(starts.get() + 1);
+    let stdout = b"HTTP/2.0 200 OK\r\netag: \"check-runs\"\r\n\r\n{\"check_runs\":[]}".to_vec();
+    std::future::ready(Ok(GhOutput { success: true, stdout, stderr: String::new() }))
+  };
+  let observed = join_runs(&run, &EtagCache::default(), "acme/widgets", "commit").await.expect("the runs read");
+  assert!(matches!(observed, RunsRead::Runs(ref runs) if runs.is_empty()), "no run is observed");
+  assert_eq!(starts.get(), 1, "the workflow runs are not read");
+}

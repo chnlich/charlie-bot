@@ -72,24 +72,33 @@ const HEARTBEAT_ATTEMPTS: usize = 3;
 /// The pause between two tries of a refused heartbeat push.
 const HEARTBEAT_RETRY_PAUSE: Duration = Duration::from_secs(1);
 
-/// How often a queued command polls origin and renews its heartbeat.
+/// How often a queued command polls origin and renews its heartbeat, and how often a landing asks GitHub for the checks
+/// it waits for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cadence {
+  /// The turn and the queue entry: each step of a queued wait reads origin.
   pub poll: Duration,
+  /// The checks of a landing's head before it queues, and of the commit it wrote to main. Each round starts one interval
+  /// after the last, so a finished check is learned of within this interval plus the latency of one read.
+  pub check_poll: Duration,
   pub beat: Duration,
 }
 
 impl Cadence {
-  pub const PRODUCTION: Cadence = Cadence { poll: Duration::from_secs(30), beat: Duration::from_secs(60) };
+  pub const PRODUCTION: Cadence =
+    Cadence { poll: Duration::from_secs(30), check_poll: Duration::from_secs(120), beat: Duration::from_secs(60) };
 
-  /// The production cadence, with either interval shortened when a test override names it: the environment variables
-  /// are the round-case tests' override, and no production caller sets them.
+  /// The production cadence, with each interval shortened when a test override names it: the environment variables are
+  /// the round-case tests' override, and no production caller sets them.
   pub fn from_env() -> Cadence {
-    let overridden = |name: &str, default: Duration| {
-      std::env::var(name).ok().and_then(|value| value.parse().ok()).map(Duration::from_millis).unwrap_or(default)
+    let overridden = |name: &str, default: Duration| match std::env::var(name) {
+      Ok(value) => Duration::from_millis(value.parse().unwrap_or_else(|error| panic!("{name}={value}: {error}"))),
+      Err(std::env::VarError::NotPresent) => default,
+      Err(error) => panic!("{name}: {error}"),
     };
     Cadence {
       poll: overridden("CHARLIEBOT_LAND_QUEUE_POLL_MS", Self::PRODUCTION.poll),
+      check_poll: overridden("CHARLIEBOT_LAND_QUEUE_CHECK_POLL_MS", Self::PRODUCTION.check_poll),
       beat: overridden("CHARLIEBOT_LAND_QUEUE_BEAT_MS", Self::PRODUCTION.beat),
     }
   }

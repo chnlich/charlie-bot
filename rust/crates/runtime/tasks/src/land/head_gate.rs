@@ -90,6 +90,7 @@ async fn await_head_runs<R: LandRemote>(
   watch: Watch<'_>,
 ) -> anyhow::Result<Result<Vec<ObservedRun>, HeadGate>> {
   loop {
+    let round = tokio::time::Instant::now();
     let elapsed = clock.ci_elapsed();
     let runs = match remote.observed_runs(ctx, sha).await? {
       RunsRead::Runs(runs) => pull_request_runs(runs),
@@ -123,7 +124,7 @@ async fn await_head_runs<R: LandRemote>(
       let named = format!("the checks of {sha} have not finished within {} s: {awaited}", watch.limit_secs);
       return Ok(Err(HeadGate::Unsettled { runs, not_started: false, named }));
     }
-    tokio::time::sleep(watch.cadence.poll).await;
+    watch_clock::sleep_to_next_check(watch.cadence.check_poll, round).await;
   }
 }
 
@@ -250,6 +251,7 @@ async fn await_base<R: LandRemote>(
 ) -> anyhow::Result<BaseRead> {
   let expectation = expectation_at(ctx, base).await?;
   loop {
+    let round = tokio::time::Instant::now();
     let elapsed = clock.ci_elapsed();
     let pending = match remote.observed_runs(ctx, base).await? {
       RunsRead::Runs(runs) => {
@@ -271,7 +273,7 @@ async fn await_base<R: LandRemote>(
     if elapsed > watch.limit_secs {
       return Ok(BaseRead::Pending { pending });
     }
-    tokio::time::sleep(watch.cadence.poll).await;
+    watch_clock::sleep_to_next_check(watch.cadence.check_poll, round).await;
   }
 }
 
@@ -359,4 +361,161 @@ pub(crate) async fn judge_pr_head<R: LandRemote>(
     HeadGate::Refused { new, .. } => PrHeadGate::Refused { new },
     HeadGate::Unsettled { named, .. } => PrHeadGate::Unsettled { named },
   })
+}
+
+#[cfg(test)]
+mod tests {
+  use std::cell::{Cell, RefCell};
+  use std::path::Path;
+  use std::time::Duration;
+
+  use serde_json::{Value, json};
+  use tokio::time::Instant;
+
+  use super::*;
+  use crate::github_api::{EtagCache, GhOutput};
+  use crate::land::junit::JobFailures;
+  use crate::land::shared::{ResolvedPrText, now_rfc3339};
+  use crate::land_queue::Cadence;
+
+  const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+  /// One pull_request check of `SHA`, which concludes at `done_at` on the tokio clock. Each read takes `latency`, and its
+  /// reads go through `join_runs`, where every `gh` process they start is counted.
+  struct OneCheck {
+    done_at: Instant,
+    latency: Duration,
+    cache: EtagCache,
+    reads: RefCell<Vec<Instant>>,
+    gh_starts: Cell<usize>,
+  }
+
+  impl LandRemote for OneCheck {
+    async fn observed_runs(&self, _ctx: &TaskLanding, sha: &str) -> anyhow::Result<RunsRead> {
+      self.reads.borrow_mut().push(Instant::now());
+      tokio::time::sleep(self.latency).await;
+      let done = Instant::now() >= self.done_at;
+      let run = |args: Vec<String>| {
+        self.gh_starts.set(self.gh_starts.get() + 1);
+        std::future::ready(Ok(answer(&args, done)))
+      };
+      ci_gate::join_runs(&run, &self.cache, "acme/widgets", sha).await
+    }
+
+    async fn run_jobs(&self, _ctx: &TaskLanding, _jobs_url: &str) -> anyhow::Result<ci_gate::PagedRead> {
+      unreachable!("the wait reads only the check runs")
+    }
+
+    async fn failing_tests(&self, _ctx: &TaskLanding, _run: &ObservedRun) -> anyhow::Result<Option<JobFailures>> {
+      unreachable!("the wait reads only the check runs")
+    }
+
+    async fn failed_steps(&self, _ctx: &TaskLanding, _run: &ObservedRun) -> anyhow::Result<Vec<String>> {
+      unreachable!("the wait reads only the check runs")
+    }
+
+    async fn close_task_prs(&self, _ctx: &TaskLanding, _published: &str, _sha: &str) -> anyhow::Result<()> {
+      unreachable!("the wait reads only the check runs")
+    }
+
+    async fn ready_pr(&self, _ctx: &TaskLanding, _pr_url: &str) -> anyhow::Result<()> {
+      unreachable!("the wait reads only the check runs")
+    }
+
+    async fn pr_text(&self, _ctx: &TaskLanding, _pr_url: &str) -> anyhow::Result<ResolvedPrText> {
+      unreachable!("the wait reads only the check runs")
+    }
+  }
+
+  /// GitHub's answer to a read of the check list or the workflow runs of `SHA`, in the state the check is in. A caller
+  /// that sends the ETag of that state gets a 304, which still starts a process.
+  fn answer(args: &[String], done: bool) -> GhOutput {
+    let (name, body) = if args.iter().any(|arg| arg.contains("check-runs")) {
+      ("check-runs", check_list(done))
+    } else {
+      ("actions/runs", workflow_list(done))
+    };
+    let etag = format!("\"{name}-{done}\"");
+    let sent = args.windows(2).find(|pair| pair[0] == "-H").map(|pair| pair[1].as_str());
+    if sent == Some(format!("If-None-Match: {etag}").as_str()) {
+      let stdout = format!("HTTP/2.0 304 Not Modified\r\netag: {etag}\r\n\r\n").into_bytes();
+      return GhOutput { success: false, stdout, stderr: String::new() };
+    }
+    let stdout = format!("HTTP/2.0 200 OK\r\netag: {etag}\r\n\r\n{body}").into_bytes();
+    GhOutput { success: true, stdout, stderr: String::new() }
+  }
+
+  fn check_list(done: bool) -> String {
+    let (status, conclusion, completed_at) = if done {
+      ("completed", json!("success"), json!("2026-12-16T00:30:00Z"))
+    } else {
+      ("in_progress", Value::Null, Value::Null)
+    };
+    json!({ "check_runs": [{
+      "id": 21, "name": "rust-test", "status": status, "conclusion": conclusion, "completed_at": completed_at,
+      "html_url": "https://runs/rust-test", "started_at": "2026-12-16T00:00:00Z", "check_suite": { "id": 11 }
+    }] })
+    .to_string()
+  }
+
+  fn workflow_list(done: bool) -> String {
+    let conclusion = if done { json!("success") } else { Value::Null };
+    json!({ "workflow_runs": [{
+      "id": 100, "check_suite_id": 11, "event": "pull_request", "conclusion": conclusion,
+      "jobs_url": "https://api.github.com/repos/acme/widgets/actions/runs/100/jobs"
+    }] })
+    .to_string()
+  }
+
+  /// Waits on the one check of `SHA`, which concludes `done_after` into the wait, with the given check interval and read
+  /// latency. Returns the times of the wait's reads on the tokio clock and the `gh` processes they started.
+  async fn wait_on_one_check(check_poll: Duration, latency: Duration, done_after: Duration) -> (Vec<Instant>, usize) {
+    let remote = OneCheck {
+      done_at: Instant::now() + done_after,
+      latency,
+      cache: EtagCache::default(),
+      reads: RefCell::new(Vec::new()),
+      gh_starts: Cell::new(0),
+    };
+    let ctx = TaskLanding::for_pull_request(Path::new("."), "acme/widgets", "main");
+    let expectation = Expectation::of(
+      &["rust-test".to_string()],
+      &[ci_gate::WorkflowJobs {
+        path: ".github/workflows/ci.yml".to_string(),
+        events: vec!["pull_request".to_string()],
+        jobs: vec!["rust-test".to_string()],
+      }],
+    )
+    .expect("the expectation");
+    let since = now_rfc3339();
+    let cadence = Cadence { poll: Duration::from_secs(30), check_poll, beat: Duration::from_secs(60) };
+    let watch = Watch { since: &since, cadence, limit_secs: ci_gate::TIMEOUT_SECS };
+    let mut clock = WatchClock::start(watch.since, watch.cadence.poll).expect("the clock");
+    let outcome =
+      await_head_runs(&remote, &ctx, SHA, &expectation, &mut clock, watch).await.expect("the wait reads the checks");
+    assert!(outcome.is_ok(), "the check concluded, so the wait returns its runs");
+    (remote.reads.into_inner(), remote.gh_starts.get())
+  }
+
+  /// The times between the reads of a wait.
+  fn gaps(reads: &[Instant]) -> Vec<Duration> {
+    reads.windows(2).map(|pair| pair[1] - pair[0]).collect()
+  }
+
+  /// A check that runs 30 minutes is read every 120 s, and the read that first sees it concluded ends the wait. That
+  /// wait starts 32 `gh` processes in 16 reads. The rounds stay 120 s apart when a read takes 5 s, because the wait
+  /// sleeps out the rest of each interval. The 30 s interval the wait replaces started 122 in 61 reads.
+  #[tokio::test(start_paused = true)]
+  async fn a_waiting_landing_reads_its_checks_every_120_seconds() {
+    let thirty_minutes = Duration::from_secs(30 * 60);
+    let (reads, starts) = wait_on_one_check(Duration::from_secs(120), Duration::ZERO, thirty_minutes).await;
+    assert_eq!(gaps(&reads), vec![Duration::from_secs(120); 15]);
+    assert_eq!((reads.len(), starts), (16, 32));
+    let slow = Duration::from_secs(5);
+    let (slow_reads, slow_starts) = wait_on_one_check(Duration::from_secs(120), slow, thirty_minutes).await;
+    assert_eq!(gaps(&slow_reads), vec![Duration::from_secs(120); 15]);
+    assert_eq!((slow_reads.len(), slow_starts), (16, 32));
+    let (before, before_starts) = wait_on_one_check(Duration::from_secs(30), Duration::ZERO, thirty_minutes).await;
+    assert_eq!((before.len(), before_starts), (61, 122));
+  }
 }

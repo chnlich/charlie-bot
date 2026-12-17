@@ -383,8 +383,8 @@ fn verdict_complete(own: &Expectation, runs: &[ObservedRun]) -> bool {
     && !own.red_on_main(runs).iter().any(|run| run.conclusion.as_deref() == Some("cancelled"))
 }
 
-/// The bound of a head's wait: the RFC 3339 time that the CI clock counts from, the poll cadence, and the bound in
-/// seconds of CI time after which the wait ends.
+/// The bound of a head's wait: the RFC 3339 time that the CI clock counts from, the cadence (its `check_poll` spaces the
+/// reads), and the bound in seconds of CI time after which the wait ends.
 #[derive(Clone, Copy)]
 pub(crate) struct Watch<'a> {
   pub(crate) since: &'a str,
@@ -429,6 +429,7 @@ pub(crate) async fn newest_main<R: LandRemote>(
     }
   };
   loop {
+    let round = tokio::time::Instant::now();
     let runs = watch_clock::runs_of(remote.observed_runs(ctx, &tip).await?, &tip)?;
     if let Some((clock, _)) = watch.as_mut() {
       clock.note(|url| async move { remote.run_jobs(ctx, &url).await }, expectation, &tip, &runs).await?;
@@ -444,7 +445,7 @@ pub(crate) async fn newest_main<R: LandRemote>(
     if clock.ci_elapsed() > TIMEOUT_SECS {
       return Ok(NewestMain::Pending { tip, pending });
     }
-    tokio::time::sleep(cadence.poll).await;
+    watch_clock::sleep_to_next_check(cadence.check_poll, round).await;
   }
 }
 

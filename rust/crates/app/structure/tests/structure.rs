@@ -1278,6 +1278,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_core::cgroup::SESSION_CGROUP_SWEEP_REMOVED_EVENT`.",
   },
   OwnerRow {
+    name: "session_cgroup_sweep_retained",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::cgroup::SESSION_CGROUP_SWEEP_RETAINED_EVENT`.",
+  },
+  OwnerRow {
     name: "chrome_crashpad_handler",
     owner: "infra/core",
     hint: "Use `charliebot_core::cgroup::CRASHPAD_HANDLER_EXE`.",

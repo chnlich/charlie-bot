@@ -892,7 +892,7 @@ fn committed_text(env: &Env, cwd: &Path, commit: &str, path: &str) -> String {
 
 // ---- the moved helpers' own checks ----------------------------------------------------------------------------------
 
-/// A text log whose sweep removed two names, both of them sessions under the home.
+/// A text log whose sweep removed two session cgroup names.
 const TEXT_LOG: &str = concat!(
   "2026-10-21 10:00:00.000Z [info     ] agents/transport/cgroup.rs:350 session_cgroup_enabled         ",
   "memory_max_mb=1024 swap_max_mb=0 tasks_max=256\n",
@@ -900,44 +900,40 @@ const TEXT_LOG: &str = concat!(
   "names='[\"charliebot-sess-aaaaaaaa\", \"charliebot-sess-bbbbbbbb\"]'\n",
 );
 
-/// A JSON log whose sweep removed one name under the home and one name from another home.
+/// A JSON log whose sweep removed one session cgroup name and one name outside the session prefix.
 const JSON_LOG: &str = concat!(
   "{\"event\": \"session_cgroup_sweep_removed\", \"count\": 2, \"names\": [\"charliebot-sess-aaaaaaaa\", ",
-  "\"charliebot-sess-cccccccc\"]}\n",
+  "\"app-other.scope\"]}\n",
 );
 
 #[test]
 #[ignore = "integration"]
-fn test_sweep_check_reports_each_removed_name_against_the_home_text_own_names() {
-  sweep_check_reports_each_removed_name_against_the_home(TEXT_LOG, 0);
+fn test_sweep_check_passes_removed_session_names_of_any_home() {
+  sweep_check_reports_each_removed_name(TEXT_LOG, 0);
 }
 
 #[test]
 #[ignore = "integration"]
-fn test_sweep_check_reports_each_removed_name_against_the_home_json_foreign_name() {
-  sweep_check_reports_each_removed_name_against_the_home(JSON_LOG, 1);
+fn test_sweep_check_fails_a_removed_name_outside_the_session_prefix() {
+  sweep_check_reports_each_removed_name(JSON_LOG, 1);
 }
 
-/// The sweep check prints the removed names and the foreign ones. A removed name whose session directory is under the
-/// home is the server's own, and one with no directory there is foreign, which exits 1.
-fn sweep_check_reports_each_removed_name_against_the_home(log_text: &str, expected_rc: i32) {
+/// The sweep check prints the removed names and the foreign ones. A removed name with the session prefix is a session
+/// cgroup of some home, and any other name is foreign, which exits 1.
+fn sweep_check_reports_each_removed_name(log_text: &str, expected_rc: i32) {
   let sandbox = Sandbox::new();
-  let sessions = sandbox.dir("sessions");
-  fs::create_dir(sessions.join("aaaaaaaa-1111-4111-8111-111111111111")).expect("the first session");
-  fs::create_dir(sessions.join("bbbbbbbb-2222-4222-8222-222222222222"))
-    .expect("the second session");
   let log = sandbox.root().join("server.log");
   fs::write(&log, log_text).expect("the server log");
 
   let mut command = harness::command(harness::built_binary("charliebot"), &sandbox.env());
-  command.arg("release-helper").arg("sweep-check").arg(&log).arg(&sessions);
+  command.arg("release-helper").arg("sweep-check").arg(&log);
   let run = harness::run(&mut command);
 
   assert_eq!(run.code, expected_rc, "{}", run.describe());
   if expected_rc == 0 {
     assert!(run.stdout.contains("foreign=none"), "{}", run.describe());
   } else {
-    assert!(run.stdout.contains("foreign=charliebot-sess-cccccccc"), "{}", run.describe());
+    assert!(run.stdout.contains("foreign=app-other.scope"), "{}", run.describe());
   }
 }
 
@@ -953,13 +949,8 @@ fn trial_function(name: &str) -> String {
   script[start..end].to_string()
 }
 
-/// Runs trial.sh's `check_sweep_names` with `cli` as the trial's CLI, over a sessions directory that names the two
-/// sessions of TEXT_LOG. A `log_text` of None leaves the server log absent.
+/// Runs trial.sh's `check_sweep_names` with `cli` as the trial's CLI. A `log_text` of None leaves the server log absent.
 fn run_check_sweep_names(sandbox: &Sandbox, cli: &Path, log_text: Option<&str>) -> Run {
-  let sessions = sandbox.dir("sessions");
-  fs::create_dir(sessions.join("aaaaaaaa-1111-4111-8111-111111111111")).expect("the first session");
-  fs::create_dir(sessions.join("bbbbbbbb-2222-4222-8222-222222222222"))
-    .expect("the second session");
   let log = sandbox.root().join("server.log");
   if let Some(text) = log_text {
     fs::write(&log, text).expect("the server log");
@@ -971,7 +962,6 @@ fn run_check_sweep_names(sandbox: &Sandbox, cli: &Path, log_text: Option<&str>) 
   let mut env = sandbox.env();
   env.insert("TRIAL_CLI".to_string(), cli.display().to_string());
   env.insert("SERVER_LOG".to_string(), log.display().to_string());
-  env.insert("SESSIONS_DIR".to_string(), sessions.display().to_string());
   let mut command = harness::command("bash", &env);
   command.arg(&driver);
   harness::run(&mut command)
@@ -997,7 +987,7 @@ fn test_check_sweep_names_fails_a_foreign_removal_with_a_fail_line() {
 
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(run.stdout.starts_with("SWEEP_NAMES FAIL serve: "), "{}", run.describe());
-  assert!(run.stdout.contains("foreign=charliebot-sess-cccccccc"), "{}", run.describe());
+  assert!(run.stdout.contains("foreign=app-other.scope"), "{}", run.describe());
 }
 
 #[test]

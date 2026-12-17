@@ -118,19 +118,14 @@ pub fn spawn_base_environment(features: &FeatureContext) -> anyhow::Result<Agent
   Ok(base)
 }
 
-/// Log the cgroup startup line and sweep the empty session cgroups of `sessions_dir` under an injectable base. Negative
-/// limits are logged as they are. Each spawn applies them as well.
-pub fn run_session_cgroup_startup(
-  base_dir: &Path,
-  sessions_dir: &Path,
-  server: &ServerConfig,
-) -> anyhow::Result<()> {
-  run_session_cgroup_startup_inner(base_dir, sessions_dir, server, None)
+/// Log the cgroup startup line and sweep the empty session cgroups under an injectable base. Negative limits are logged
+/// as they are. Each spawn applies them as well.
+pub fn run_session_cgroup_startup(base_dir: &Path, server: &ServerConfig) -> anyhow::Result<()> {
+  run_session_cgroup_startup_inner(base_dir, server, None)
 }
 
 fn run_session_cgroup_startup_inner(
   base_dir: &Path,
-  sessions_dir: &Path,
   server: &ServerConfig,
   stop: Option<&StartupStop>,
 ) -> anyhow::Result<()> {
@@ -143,14 +138,14 @@ fn run_session_cgroup_startup_inner(
     server.enable_session_io_weight,
   );
   if let Some(stop) = stop {
-    cgroup::sweep_stale_session_cgroups_until_stopped(base_dir, sessions_dir, stop)?;
+    cgroup::sweep_stale_session_cgroups_until_stopped(base_dir, stop)?;
   } else {
-    cgroup::sweep_stale_session_cgroups(base_dir, sessions_dir)?;
+    cgroup::sweep_stale_session_cgroups(base_dir)?;
   }
   Ok(())
 }
 
-/// Log cgroup availability and remove this home's empty stale session cgroups before recovery.
+/// Log cgroup availability and remove the empty stale session cgroups, of any home, before recovery.
 pub fn session_cgroup_step(
   features: Arc<FeatureContext>,
 ) -> BoxFuture<'static, anyhow::Result<()>> {
@@ -159,7 +154,6 @@ pub fn session_cgroup_step(
     let stop = features.services.startup_stop.clone();
     run_session_cgroup_startup_inner(
       &charliebot_core::cgroup::session_cgroup_base_dir(),
-      &cfg.sessions_dir(),
       &cfg.server,
       Some(&stop),
     )?;
@@ -583,10 +577,6 @@ mod tests {
     // Each of these starts and sweeps the same way, so none of them refuses the start.
     for (memory, swap, tasks) in [(0, 0, 4096), (-1, 0, 4096), (12288, -1, 4096), (12288, 0, -1)] {
       let base = tempfile::tempdir().unwrap();
-      let home = tempfile::tempdir().unwrap();
-      let sessions = home.path().join("sessions");
-      fs::create_dir_all(sessions.join("stale")).unwrap();
-      fs::create_dir_all(sessions.join("retained")).unwrap();
       let slice = charliebot_core::cgroup::agents_slice_dir(base.path());
       fs::create_dir_all(&slice).unwrap();
       let stale = slice.join("charliebot-sess-stale");
@@ -611,7 +601,7 @@ mod tests {
         enable_offline_shell: false,
       };
 
-      run_session_cgroup_startup(base.path(), &sessions, &server).unwrap();
+      run_session_cgroup_startup(base.path(), &server).unwrap();
 
       assert!(!stale.exists(), "limits {memory} {swap} {tasks}");
       assert!(retained.is_dir(), "limits {memory} {swap} {tasks}");

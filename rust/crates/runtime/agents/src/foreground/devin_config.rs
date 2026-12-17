@@ -37,7 +37,8 @@ pub fn user_devin_config_path() -> io::Result<PathBuf> {
 /// The Devin session store: `$XDG_DATA_HOME/devin/cli/sessions.db`, or `~/.local/share/devin/cli/sessions.db` when that
 /// is unset. Its step-boundary rows show a turn's progress; the silence rule opens it read-only.
 pub fn devin_session_database() -> io::Result<PathBuf> {
-  let data_home = match std::env::var_os("XDG_DATA_HOME").filter(|value| !value.is_empty()) {
+  let data_home = match std::env::var_os(paths::XDG_DATA_HOME_ENV).filter(|value| !value.is_empty())
+  {
     Some(data_home) => PathBuf::from(data_home),
     None => {
       let home = paths::process_home().filter(|home| !home.is_empty()).ok_or_else(|| {

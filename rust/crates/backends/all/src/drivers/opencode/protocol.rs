@@ -45,10 +45,6 @@ pub const PARENT_PID_VAR: &str = "CHARLIEBOT_OPENCODE_PARENT_PID";
 /// the relay process, and the test relay subprocess reads it.
 pub const PARENT_START_VAR: &str = "CHARLIEBOT_OPENCODE_PARENT_START";
 
-/// The environment variable that names the data directory of the opencode child. The backend sets it on a one-shot
-/// run, and the server sets it on the shared server.
-pub const XDG_DATA_HOME_VAR: &str = "XDG_DATA_HOME";
-
 /// The environment variable that names the state directory of the opencode child. The backend sets it on a one-shot
 /// run, and the server sets it on the shared server.
 pub const XDG_STATE_HOME_VAR: &str = "XDG_STATE_HOME";

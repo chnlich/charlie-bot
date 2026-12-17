@@ -2223,6 +2223,12 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     owner: "runtime/services",
     hint: "Use `charliebot_services::usage::SNAPSHOT_CACHE_WRITE_TOKENS` for the cache-write token category.",
   },
+  OwnerRow {
+    name: "XDG_DATA_HOME",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::paths::XDG_DATA_HOME_ENV`; the Devin backend reads it and the OpenCode backend sets it \
+           through that const.",
+  },
 ];
 
 /// The phrases that one crate owns: the response detail sentences that a route answers with, and the log event

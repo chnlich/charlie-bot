@@ -8,7 +8,7 @@
 //! Lock order: the slot's mutex is never held across disk IO, and it is never nested with the flight's mutex. A merge
 //! holds the flight as its leader and takes the slot only for short critical sections.
 //!
-//! A renewal of a stale snapshot marks the sessions that an external edit moved the same way; see `tree_index_renew`.
+//! A renewal of a stale snapshot merges the sessions an external edit moved into a copy; see `tree_index_renew`.
 
 use std::cmp::Ordering as CmpOrdering;
 use std::collections::{HashMap, HashSet};
@@ -53,8 +53,8 @@ impl Store {
   /// Refresh a session's file identities after an in-process write that moves no index field.
   ///
   /// The TTL check compares both identities with the disk. Without this refresh, an in-process metadata or history write
-  /// would look like an external edit, and its renewal would mark the session for a merge. A session the cached inputs
-  /// lack is marked dirty instead.
+  /// would look like an external edit, and its renewal would merge the session as if another process had written it. A
+  /// session the cached inputs lack is marked dirty instead.
   pub fn refresh_tree_index_input(&self, session_id: &str) -> StoreResult<()> {
     let sessions_dir = self.cfg.sessions_dir();
     let dir = open_sessions_dir(&sessions_dir)?;
@@ -241,6 +241,19 @@ impl Store {
         return Ok(());
       }
     }
+  }
+
+  /// A copy of `base` with each session in `sessions` read from disk and applied to it. No lock is held while the
+  /// sessions are read. None when the copy cannot hold the change in place, so the caller builds the index.
+  pub(crate) fn merged_copy_of_sessions(
+    &self,
+    base: &TreeIndex,
+    sessions: &HashSet<String>,
+  ) -> StoreResult<Option<TreeIndex>> {
+    let refreshes = self.read_session_refreshes(sessions)?;
+    let mut index = base.clone();
+    let build_id = self.next_tree_index_build_id.fetch_add(1, Ordering::Relaxed);
+    Ok(apply_session_refreshes(&mut index, refreshes, build_id).then_some(index))
   }
 
   /// Read each dirty session's fresh values from disk, in session-id order. No lock is held here.
@@ -443,7 +456,7 @@ fn indexed_task_state<'a>(index: &'a TreeIndex, session_id: &str) -> Option<&'a 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
   use std::fs;
   use std::sync::Barrier;
   use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
@@ -477,13 +490,13 @@ mod tests {
   }
 
   /// The index the store serves now, read through the same path a reader takes.
-  fn served_index(store: &Store) -> Arc<TreeIndex> {
+  pub(crate) fn served_index(store: &Store) -> Arc<TreeIndex> {
     store.tree_index_until(&mut || false).unwrap().unwrap()
   }
 
   /// Assert that `patched` equals the index a cold build makes from the same disk state. The cold build is forced here,
   /// so the build count moves; callers read it before this check.
-  fn assert_matches_cold_build(store: &Store, patched: &TreeIndex) {
+  pub(crate) fn assert_matches_cold_build(store: &Store, patched: &TreeIndex) {
     store.invalidate_tree_index();
     let cold = served_index(store);
     assert_eq!(patched.revision, cold.revision, "revision equals a cold build's");
@@ -609,7 +622,10 @@ mod tests {
     store.update_thinking_state(&a.id, UtcDateTime::now()).await.unwrap();
     store.refresh_tree_index_input(&a.id).unwrap();
     let generation = store.task_tree_generation.load(AtomicOrdering::Acquire);
-    assert!(store.renew_stale_tree_index(generation), "in-process metadata and history writes renew without a rebuild");
+    assert!(
+      store.renew_stale_tree_index(generation).unwrap(),
+      "in-process metadata and history writes renew without a rebuild"
+    );
     let served = served_index(&store);
     assert_eq!(store.task_tree_index_build_count(), warm, "no false invalidation rebuilt the index");
     assert_eq!(served.build_id, initial.build_id, "a node prompt refreshes its input without patching the index");
@@ -626,7 +642,7 @@ mod tests {
 
     store.update_thinking_state(&a.id, UtcDateTime::now()).await.unwrap();
     store.refresh_tree_index_input(&a.id).unwrap();
-    assert!(store.renew_stale_tree_index(generation), "the refreshed input holds for the TTL sweep");
+    assert!(store.renew_stale_tree_index(generation).unwrap(), "the refreshed input holds for the TTL sweep");
     assert!(store.task_tree_index.lock().unwrap().dirty_tree_sessions.is_empty(), "a refreshed input marks nothing");
   }
 
@@ -640,7 +656,10 @@ mod tests {
     let builds = store.task_tree_index_build_count();
 
     store.update_thinking_state(&a.id, UtcDateTime::now()).await.unwrap();
-    assert!(store.renew_stale_tree_index(generation), "an unrefreshed metadata write renews by marking its session");
+    assert!(
+      store.renew_stale_tree_index(generation).unwrap(),
+      "an unrefreshed metadata write renews by merging its session"
+    );
     let served = served_index(&store);
     assert_eq!(store.task_tree_index_build_count(), builds, "the merge patches the index without a build");
     assert_matches_cold_build(&store, &served);
@@ -786,7 +805,7 @@ mod tests {
   }
 
   /// Wait until `condition` holds, failing the test after a bound rather than hanging.
-  fn wait_for(what: &str, condition: impl Fn() -> bool) {
+  pub(crate) fn wait_for(what: &str, condition: impl Fn() -> bool) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while !condition() {
       assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}");
@@ -860,7 +879,10 @@ mod tests {
     let merged = served_index(&store);
 
     assert_eq!(store.task_tree_index_build_count(), builds_before + 1, "the cold walk is not discarded");
-    assert!(store.renew_stale_tree_index(generation), "the merged input identity renews without another build");
+    assert!(
+      store.renew_stale_tree_index(generation).unwrap(),
+      "the merged input identity renews without another build"
+    );
     let fresh = store.read_metadata_fresh(&a.id).unwrap().unwrap();
     assert_eq!(merged.metas[&a.id].updated_at, fresh.updated_at, "the non-index metadata also comes from the refresh");
     let sessions_dir = fs::File::open(store.config().sessions_dir()).unwrap();

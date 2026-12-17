@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { mergeFiles, FILE_CAP } from '../lib/files.mjs';
 import { PACKET_LIMIT, buildChildPackets } from '../lib/packets.mjs';
 import { VERDICTS, checkAnswers, parseAnswers, runPool, splitAnswers } from '../lib/judge.mjs';
-import { resolveCall } from '../lib/backend.mjs';
+import { gatewayCall, resolveCall } from '../lib/backend.mjs';
 import { labelWindow } from '../lib/label.mjs';
 import { readCredential } from '../lib/gateway.mjs';
 import { sampleIndices } from '../lib/rejudge.mjs';
@@ -254,6 +254,13 @@ const homeOf = (name) => path.join(scratch, name);
 
 test('an empty CHARLIEBOT_BIN is refused instead of falling back to PATH', async () => {
   await withCli('', () => assert.throws(() => resolveCall('judge'), /CHARLIEBOT_BIN is empty/));
+});
+
+// `backends.calls.judge` may name a CLI option or a pool; the week-review gateway call still needs the resolved
+// option's endpoint, model and credential, and refuses one that lacks them.
+test('a judge option without a gateway endpoint is refused, naming the field it lacks', () => {
+  const cliOnly = { id: 'cli-only', type: 'cc-claude', model: 'test-model', visible: true };
+  assert.throws(() => gatewayCall(cliOnly, 'unused'), /cli-only names no api_base/);
 });
 
 function labelOptions(home, out, credentialsPath) {

@@ -672,8 +672,8 @@ pub enum CallClass {
   Compaction,
   /// The web search tool; one option with an endpoint and a credential.
   WebSearch,
-  /// Week labelling, week review, and release-switch live screenshot checks; one vision-capable option with an
-  /// endpoint and a credential, never a pool.
+  /// The model or pool that week labelling, week review, and release-switch live screenshot checks run on. A caller
+  /// that reads a gateway call, such as `dev/week-review`, needs the resolved option's endpoint and credential.
   Judge,
 }
 
@@ -1677,9 +1677,11 @@ fn parse_calls(
   Ok(targets.into_iter().collect())
 }
 
-/// The shape each call class takes, checked where the key is read. `improve_review` takes an option or a pool. The
-/// other new classes take one option of the shape their call reads, so a pool id or another option type refuses the
-/// file and names the key. `id` names a configured option or pool: the caller has checked it.
+/// The shape each call class takes, checked where the key is read. `improve_review` and `judge` take an option or a
+/// pool. `compaction` takes one `cc-claude` option and `web_search` one option with `api_base` and `credential`, so a
+/// pool id or another option type refuses the file and names the key. A caller that reads a gateway call, such as
+/// `dev/week-review`, still needs those fields on the option the call resolves to. `id` names a configured option or
+/// pool: the caller has checked it.
 fn check_call_shape(
   config_path: &str,
   class: CallClass,
@@ -1706,7 +1708,7 @@ fn check_call_shape(
         crate::backend_types::CC_CLAUDE
       ))),
     },
-    CallClass::WebSearch | CallClass::Judge => match option {
+    CallClass::WebSearch => match option {
       Some(option)
         if option.type_fields.contains_key("api_base")
           && option.type_fields.contains_key("credential") =>
@@ -2410,17 +2412,23 @@ voice: {}
         .expect("compaction refuses a non-cc-claude option or a pool");
       assert!(error.contains("backends.calls.compaction"), "{error}");
     }
-    for class in ["web_search", "judge"] {
-      assert_eq!(
-        call_shape_refusal(class, "gateway"),
-        None,
-        "{class} takes an option with api_base and credential"
-      );
-      for target in ["plain", "pool"] {
-        let error = call_shape_refusal(class, target).expect("refused");
-        assert!(error.contains(&format!("backends.calls.{class}")), "{error}");
-      }
+    assert_eq!(
+      call_shape_refusal("web_search", "gateway"),
+      None,
+      "web_search takes an option with api_base and credential"
+    );
+    for target in ["plain", "pool"] {
+      let error = call_shape_refusal("web_search", target).expect("refused");
+      assert!(error.contains("backends.calls.web_search"), "{error}");
     }
+    for target in ["plain", "pool", "gateway"] {
+      assert_eq!(call_shape_refusal("judge", target), None, "judge takes an option or a pool");
+    }
+    let error = call_shape_refusal("judge", "ghost").expect("judge refuses an unknown id");
+    assert!(
+      error.contains("backend 'ghost' is not a backends.options or backends.pools id"),
+      "{error}"
+    );
   }
 
   #[test]

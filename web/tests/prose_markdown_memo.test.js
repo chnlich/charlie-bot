@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const vm = require('node:vm');
 const { hljsStub } = require('./lib/sandbox_globals');
 const { loadRenderer } = require('./prose_fake_marked_harness');
 
@@ -173,4 +174,10 @@ test('a block rendered before the library loads settles on the load, with no def
   scripts[0].onload(); // the library's load runs the waiter, which schedules the flush
   c.__runTimers();
   assert.match(el.innerHTML, /hljs-keyword/);
+});
+
+test('a flush request with no flush registered throws rather than returning', () => {
+  const c = loadRenderer();
+  vm.runInContext('codeHighlightFlush = null', c); // the registration markdown-render.js makes at load is cleared
+  assert.throws(() => c.runCodeHighlightFlush(), /no code-highlight flush is registered/);
 });

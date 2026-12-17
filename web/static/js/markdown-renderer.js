@@ -1,5 +1,6 @@
 // The code-highlight flush. markdown-render.js loads after this file and registers its flush here at load; the render
-// below requests the flush through this entry. Until a flush registers, the request does nothing.
+// below requests the flush through this entry. A request before a flush registers throws: the flush is the only way a
+// block that a render left plain gets its colour.
 let codeHighlightFlush = null;
 
 function registerCodeHighlightFlush(flush) {
@@ -9,7 +10,10 @@ function registerCodeHighlightFlush(flush) {
 // The highlight library's waiter for the blocks a render left plain. One named function, because requestHighlight
 // dedupes its waiters by identity: a fresh closure per block would queue one flush per block.
 function runCodeHighlightFlush() {
-  if (codeHighlightFlush !== null) codeHighlightFlush();
+  if (codeHighlightFlush === null) {
+    throw new Error('no code-highlight flush is registered: markdown-render.js must load before a render runs');
+  }
+  codeHighlightFlush();
 }
 
 // ---------------------------------------------------------------------------
@@ -205,7 +209,7 @@ function renderMarkdown(btn) {
       // A late load writes only into the window that still shows this render. A closed window, or one now showing other
       // content, keeps its markup, and this render's records leave the flush.
       if (overlay.style.display === 'flex' && contentEl.innerHTML === shown) {
-        if (codeHighlightFlush !== null) codeHighlightFlush();
+        runCodeHighlightFlush();
         return;
       }
       for (let seq = firstSeq + 1; seq <= lastSeq; seq++) deferredBlocks.delete(String(seq));

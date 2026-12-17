@@ -22,15 +22,26 @@ fn a_fake_plays_its_steps_in_order_and_exits_with_its_code() {
     {"stderr": "err\n"},
     {"exit": 3},
   ]);
-  fs::write(directory.path().join(charliebot_core::paths::PROBE_FILE_NAME), json!({"chrome": steps}).to_string())
-    .expect("the fake's steps are written");
+  fs::write(
+    directory.path().join(charliebot_core::paths::PROBE_FILE_NAME),
+    json!({"chrome": steps}).to_string(),
+  )
+  .expect("the fake's steps are written");
 
-  let output =
-    Command::new(&fake).arg(format!("--user-data-dir={}", profile.display())).output().expect("the fake runs");
+  let output = Command::new(&fake)
+    .arg(format!("--user-data-dir={}", profile.display()))
+    .output()
+    .expect("the fake runs");
 
   assert_eq!(output.status.code(), Some(3));
   assert_eq!(String::from_utf8_lossy(&output.stdout), "out\n");
   assert_eq!(String::from_utf8_lossy(&output.stderr), "err\n");
-  assert_eq!(fs::read_to_string(directory.path().join("log.txt")).expect("the log is written"), "launch\n");
-  assert_eq!(fs::read_to_string(profile.join("DevToolsActivePort")).expect("the step wrote the file"), "9222\n");
+  assert_eq!(
+    fs::read_to_string(directory.path().join("log.txt")).expect("the log is written"),
+    "launch\n"
+  );
+  assert_eq!(
+    fs::read_to_string(profile.join("DevToolsActivePort")).expect("the step wrote the file"),
+    "9222\n"
+  );
 }

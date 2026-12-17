@@ -81,7 +81,8 @@ mod tests {
   }
 
   const WITHOUT_PARAGRAPH: &str = "<section><p>Goal: one sentence.</p></section>";
-  const WITH_ISSUE: &str = "<section><p class=\"tracking-issue\">Reuse the existing issue.</p></section>";
+  const WITH_ISSUE: &str =
+    "<section><p class=\"tracking-issue\">Reuse the existing issue.</p></section>";
 
   #[test]
   fn refuses_a_page_without_the_tracking_issue_paragraph() {
@@ -95,7 +96,11 @@ mod tests {
   fn passes_a_page_whose_paragraph_names_the_issue() {
     assert_eq!(
       outcomes(WITH_ISSUE),
-      vec![AssertionOutcome { name: TRACKING_ISSUE.to_owned(), passed: true, detail: String::new() }]
+      vec![AssertionOutcome {
+        name: TRACKING_ISSUE.to_owned(),
+        passed: true,
+        detail: String::new()
+      }]
     );
   }
 
@@ -108,15 +113,18 @@ mod tests {
 
   #[test]
   fn refuses_a_paragraph_inside_a_fold() {
-    let result = outcomes("<details><summary>Fold</summary><p class=\"tracking-issue\">Reuse the issue.</p></details>");
+    let result = outcomes(
+      "<details><summary>Fold</summary><p class=\"tracking-issue\">Reuse the issue.</p></details>",
+    );
     assert!(!result[0].passed);
     assert_eq!(result[0].detail, "p.tracking-issue is inside a fold");
   }
 
   #[test]
   fn refuses_two_paragraphs() {
-    let result =
-      outcomes("<p class=\"tracking-issue\">Reuse the first issue.</p><p class=\"tracking-issue\">Reuse another.</p>");
+    let result = outcomes(
+      "<p class=\"tracking-issue\">Reuse the first issue.</p><p class=\"tracking-issue\">Reuse another.</p>",
+    );
     assert!(!result[0].passed);
     assert_eq!(result[0].detail, "more than one p.tracking-issue (found 2)");
   }
@@ -133,7 +141,11 @@ mod tests {
   fn the_understanding_genre_passes_a_page_whose_paragraph_names_the_issue() {
     assert_eq!(
       run_on_page(WITH_ISSUE),
-      vec![AssertionOutcome { name: TRACKING_ISSUE.to_owned(), passed: true, detail: String::new() }]
+      vec![AssertionOutcome {
+        name: TRACKING_ISSUE.to_owned(),
+        passed: true,
+        detail: String::new()
+      }]
     );
   }
 }

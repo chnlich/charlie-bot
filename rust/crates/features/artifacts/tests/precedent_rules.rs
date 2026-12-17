@@ -13,7 +13,8 @@ fn squeeze(text: &str) -> String {
 }
 
 fn repo_file(relative: &str) -> String {
-  let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("repo root").to_path_buf();
+  let root =
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("repo root").to_path_buf();
   fs::read_to_string(root.join(relative)).unwrap_or_else(|error| panic!("read {relative}: {error}"))
 }
 
@@ -151,7 +152,11 @@ fn the_keep_with_the_user_list_holds_its_three_kinds() {
   }
   assert_eq!(items.len(), 3, "the list keeps three kinds, found: {items:#?}");
   let kinds: [&[&str]; 3] = [
-    &["high-consequence step above", "resident memory assigns to the user", "explicit approval that a rule requires"],
+    &[
+      "high-consequence step above",
+      "resident memory assigns to the user",
+      "explicit approval that a rule requires",
+    ],
     &["only the user has", "the review of a delivered product", "Waiting on you"],
     &[
       "matching active rows or earlier answers disagree",
@@ -222,7 +227,10 @@ fn the_precedent_sites_point_to_the_naming_gloss() {
     ("prompts/master.md (Action Boundaries)", squeeze(&action_boundaries_section())),
     ("prompts/web_reply.md", squeeze(&repo_file("prompts/web_reply.md"))),
     ("prompts/plan_template.html", squeeze(&repo_file("prompts/plan_template.html"))),
-    ("rust/crates/features/taste/src/store.rs", squeeze(&repo_file("rust/crates/features/taste/src/store.rs"))),
+    (
+      "rust/crates/features/taste/src/store.rs",
+      squeeze(&repo_file("rust/crates/features/taste/src/store.rs")),
+    ),
   ];
   for (place, text) in sites {
     assert!(text.contains("gloss (Naming"), "{place} does not point to the Naming gloss");
@@ -250,7 +258,10 @@ fn the_pointers_do_not_restate_the_contract() {
   for file in ["skills/plan-approval/SKILL.md", "prompts/web_reply.md"] {
     let text = squeeze(&repo_file(file));
     for phrase in ["clearly matches its situation", "settle the question directly by that option"] {
-      assert!(!text.contains(phrase), "{file} restates the contract: `{phrase}` belongs only in prompts/master.md");
+      assert!(
+        !text.contains(phrase),
+        "{file} restates the contract: `{phrase}` belongs only in prompts/master.md"
+      );
     }
   }
 }

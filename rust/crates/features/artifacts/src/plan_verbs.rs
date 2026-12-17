@@ -70,10 +70,18 @@ pub(crate) async fn present(
   let (plan_id, state) = {
     let _guard = locks.lock(session_id).await;
     let mut registry = read_registry(path.clone()).await?;
-    let file_relative = validate_new_version_file(features, session_id, file, plans_of(&registry)?, None).await?;
+    let file_relative =
+      validate_new_version_file(features, session_id, file, plans_of(&registry)?, None).await?;
     let plans = plans_of_mut(&mut registry)?;
     let plan_id = next_plan_id(plans)?;
-    let version = plans::version_entry(json!(1), &file_relative, &timefmt::utc_now_iso(), "initial", base, Value::Null);
+    let version = plans::version_entry(
+      json!(1),
+      &file_relative,
+      &timefmt::utc_now_iso(),
+      "initial",
+      base,
+      Value::Null,
+    );
     let plan = plans::lineage_entry(plan_id.clone(), &title, vec![version]);
     let state = plans::derive_state_str(plan_map(&plan)?).map_err(VerbError::Refused)?;
     plans.push(plan);
@@ -97,7 +105,8 @@ pub(crate) async fn amend(
 ) -> Result<Value, VerbError> {
   if amendment.note.trim_matches(str_methods::is_whitespace).is_empty() {
     return Err(VerbError::Refused(
-      "amend requires a non-empty --note stating why this version differs from its predecessor".to_string(),
+      "amend requires a non-empty --note stating why this version differs from its predecessor"
+        .to_string(),
     ));
   }
   let path = registry_path(features, session_id);
@@ -141,7 +150,8 @@ pub(crate) async fn approve(
   session_id: &str,
   plan_id: Option<Value>,
 ) -> Result<Value, VerbError> {
-  let plan = mutate(features, locks, session_id, move |plans| approve_plan(plans, plan_id.as_ref())).await?;
+  let plan =
+    mutate(features, locks, session_id, move |plans| approve_plan(plans, plan_id.as_ref())).await?;
   let plan_id = id_of(&plan)?.clone();
   broadcast(features, session_id, &plan_id).await?;
   let v = plan["takeoff"]["v"].clone();
@@ -158,7 +168,8 @@ pub(crate) async fn close(
   close_as: PlanCloseMode,
 ) -> Result<Value, VerbError> {
   let changed = plan_id.clone();
-  let plan = mutate(features, locks, session_id, move |plans| close_plan(plans, &changed, close_as)).await?;
+  let plan =
+    mutate(features, locks, session_id, move |plans| close_plan(plans, &changed, close_as)).await?;
   broadcast(features, session_id, &plan_id).await?;
   let state = plans::derive_state_str(&plan).map_err(VerbError::Refused)?;
   Ok(json!({"plan": plan_id, "state": state}))
@@ -209,7 +220,11 @@ async fn read_registry(path: PathBuf) -> Result<Value, VerbError> {
 }
 
 /// A save on the blocking pool, with the lock still held by the caller.
-async fn write_registry(path: PathBuf, session_id: String, registry: Value) -> Result<(), VerbError> {
+async fn write_registry(
+  path: PathBuf,
+  session_id: String,
+  registry: Value,
+) -> Result<(), VerbError> {
   blocking(move || save(&path, &session_id, &registry)).await
 }
 
@@ -227,13 +242,18 @@ fn load(path: &Path) -> Result<Value, VerbError> {
 /// directory, so a session directory that is gone fails the save.
 fn save(path: &Path, session_id: &str, registry: &Value) -> Result<(), VerbError> {
   let projected = plans::project_registry(plans_of(registry)?).map_err(VerbError::Refused)?;
-  plans::publish_registry(path, &projected).map_err(|error| escaped(plans::os_escape(&error, path)))?;
+  plans::publish_registry(path, &projected)
+    .map_err(|error| escaped(plans::os_escape(&error, path)))?;
   sidebar_state::mark_sidebar_dirty(session_id);
   Ok(())
 }
 
 /// The `plan_updated` frame on the session's channel.
-async fn broadcast(features: &FeatureContext, session_id: &str, plan_id: &Value) -> Result<(), VerbError> {
+async fn broadcast(
+  features: &FeatureContext,
+  session_id: &str,
+  plan_id: &Value,
+) -> Result<(), VerbError> {
   let frame = json!({"type": "plan_updated", "session_id": session_id, "plan_id": plan_id});
   features
     .store
@@ -255,8 +275,10 @@ async fn validate_new_version_file(
   let file = posix_path::normpath(file);
   let file_relative = validate_file_in_session_dir(features, session_id, &file)?;
   let artifact = features.store.session_dir(session_id).join(&file_relative);
-  let config =
-    features.config.get().map_err(|error| VerbError::Failed { kind: "RuntimeError", detail: error.to_string() })?;
+  let config = features
+    .config
+    .get()
+    .map_err(|error| VerbError::Failed { kind: "RuntimeError", detail: error.to_string() })?;
   let repo_root = &features.services.repo_root;
   let outcomes = artifact_check::run_assertions(
     artifact_check::Genre::Plan,
@@ -293,7 +315,11 @@ async fn validate_new_version_file(
 
 /// The session-relative path of a file that lies in the session directory and exists. The caller passes the
 /// normalized spelling, which the messages name.
-fn validate_file_in_session_dir(features: &FeatureContext, session_id: &str, file: &str) -> Result<String, VerbError> {
+fn validate_file_in_session_dir(
+  features: &FeatureContext,
+  session_id: &str,
+  file: &str,
+) -> Result<String, VerbError> {
   // A NUL byte refuses before any containment check.
   if file.contains('\0') {
     return Err(VerbError::Refused("lstat: embedded null character in path".to_string()));
@@ -306,7 +332,9 @@ fn validate_file_in_session_dir(features: &FeatureContext, session_id: &str, fil
       text_repr::str_repr(file)
     )));
   };
-  if !plan_paths::exists(&candidate).map_err(|error| escaped(plans::os_escape(&error, &candidate)))? {
+  if !plan_paths::exists(&candidate)
+    .map_err(|error| escaped(plans::os_escape(&error, &candidate)))?
+  {
     return Err(VerbError::Refused(format!(
       "file {} not found inside the session directory",
       text_repr::str_repr(file)
@@ -334,11 +362,12 @@ async fn amend_assertion_names(
       .map_err(|error| VerbError::Failed { kind: "RuntimeError", detail: format!("{error:#}") })?,
     None => false,
   };
-  Ok(
-    (!carries).then(|| {
-      artifact_check::assertion_names_excluding(artifact_check::Genre::Plan, &[artifact_check::NON_GOALS_LINE])
-    }),
-  )
+  Ok((!carries).then(|| {
+    artifact_check::assertion_names_excluding(
+      artifact_check::Genre::Plan,
+      &[artifact_check::NON_GOALS_LINE],
+    )
+  }))
 }
 
 /// The section 1 freeze: the candidate keeps the section 1 words of the lineage's most recent registered version. A
@@ -364,7 +393,10 @@ async fn enforce_section1_freeze(
     .await?
     .expect("the candidate file was read by the assertion run above");
   let missing = || {
-    VerbError::Refused("plan amend cannot compare section 1: a version page has no Problem / Goal section".to_string())
+    VerbError::Refused(
+      "plan amend cannot compare section 1: a version page has no Problem / Goal section"
+        .to_string(),
+    )
   };
   let latest_section = artifact_check::section_text(&latest_source, GOAL_SECTION_TITLE)
     .map_err(|error| runtime_failure(format!("{error:#}")))?
@@ -372,8 +404,11 @@ async fn enforce_section1_freeze(
   let candidate_section = artifact_check::section_text(&candidate_source, GOAL_SECTION_TITLE)
     .map_err(|error| runtime_failure(format!("{error:#}")))?
     .ok_or_else(missing)?;
-  let diff = plan_diff::diff_text(&format!("<p>{latest_section}</p>"), &format!("<p>{candidate_section}</p>"))
-    .map_err(|error| runtime_failure(format!("{error:#}")))?;
+  let diff = plan_diff::diff_text(
+    &format!("<p>{latest_section}</p>"),
+    &format!("<p>{candidate_section}</p>"),
+  )
+  .map_err(|error| runtime_failure(format!("{error:#}")))?;
   if !diff.trim().is_empty() {
     return Err(VerbError::Refused(format!(
       "plan amend refuses a section 1 change; a user reply that changes the goal opens a new lineage:\n{diff}"
@@ -394,7 +429,9 @@ fn version_file(version: &Value) -> Result<String, VerbError> {
   let file = plan_map(version)?.get("file").ok_or_else(|| key_error("file"))?;
   match file {
     Value::String(file) => Ok(file.clone()),
-    other => Err(type_error(format!("a version's file must be a string, got {}", plans::type_name(other)))),
+    other => {
+      Err(type_error(format!("a version's file must be a string, got {}", plans::type_name(other))))
+    }
   }
 }
 
@@ -421,7 +458,10 @@ fn find_binding_by_file(plans: &[Value], file: &str) -> Result<Option<(Value, Va
     for version in versions_of(plan_fields)? {
       let bound = plan_map(version)?.get("file").ok_or_else(|| key_error("file"))?;
       let Value::String(bound) = bound else {
-        return Err(type_error(format!("normpath() argument must be str, not {}", plans::type_name(bound))));
+        return Err(type_error(format!(
+          "normpath() argument must be str, not {}",
+          plans::type_name(bound)
+        )));
       };
       if posix_path::normpath(bound) == file {
         let v = plan_map(version)?.get("v").ok_or_else(|| key_error("v"))?;
@@ -434,10 +474,15 @@ fn find_binding_by_file(plans: &[Value], file: &str) -> Result<Option<(Value, Va
 
 /// The index of the plan an amend extends. A named plan must be open. With
 /// no id, the one open lineage is the target.
-fn resolve_target_plan_for_amend(plans: &[Value], plan_id: Option<&Value>) -> Result<usize, VerbError> {
+fn resolve_target_plan_for_amend(
+  plans: &[Value],
+  plan_id: Option<&Value>,
+) -> Result<usize, VerbError> {
   let Some(plan_id) = plan_id else {
     return match open_candidates(plans)?.as_slice() {
-      [] => Err(VerbError::Refused("no open lineage to amend; pass --plan to amend an approved one".to_string())),
+      [] => Err(VerbError::Refused(
+        "no open lineage to amend; pass --plan to amend an approved one".to_string(),
+      )),
       [index] => Ok(*index),
       several => Err(VerbError::Refused(format!(
         "amend requires --plan (multiple open lineages: {})",
@@ -449,12 +494,18 @@ fn resolve_target_plan_for_amend(plans: &[Value], plan_id: Option<&Value>) -> Re
 }
 
 /// The change of `approve`: the named plan, or the one open plan, gains a takeoff at its latest version.
-fn approve_plan(plans: &mut [Value], plan_id: Option<&Value>) -> Result<Map<String, Value>, VerbError> {
+fn approve_plan(
+  plans: &mut [Value],
+  plan_id: Option<&Value>,
+) -> Result<Map<String, Value>, VerbError> {
   let index = match plan_id {
     Some(plan_id) => {
       let index = require_open_plan(plans, plan_id)?;
       if !absent(plan_map(&plans[index])?, "takeoff") {
-        return Err(VerbError::Refused(format!("plan {} is already approved", text_repr::value_str(plan_id))));
+        return Err(VerbError::Refused(format!(
+          "plan {} is already approved",
+          text_repr::value_str(plan_id)
+        )));
       }
       index
     }
@@ -476,7 +527,11 @@ fn approve_plan(plans: &mut [Value], plan_id: Option<&Value>) -> Result<Map<Stri
 }
 
 /// The change of `close`: the named plan gains a closed mark that names its mode.
-fn close_plan(plans: &mut [Value], plan_id: &Value, close_as: PlanCloseMode) -> Result<Map<String, Value>, VerbError> {
+fn close_plan(
+  plans: &mut [Value],
+  plan_id: &Value,
+  close_as: PlanCloseMode,
+) -> Result<Map<String, Value>, VerbError> {
   let index = require_plan(plans, plan_id)?;
   let plan = plan_map_mut(&mut plans[index])?;
   if !absent(plan, "closed") {
@@ -550,13 +605,15 @@ fn latest_version_number(plan: &Map<String, Value>) -> Result<Value, VerbError> 
 /// The id a new lineage takes: one more than the largest plan id, or 1 with no plans. Plan ids are integers, as the
 /// verbs write them. Another type fails the largest-id scan, and the verb answers 500.
 fn next_plan_id(plans: &[Value]) -> Result<Value, VerbError> {
-  let largest =
-    max_integer(plans.iter().map(|plan| -> Result<i64, VerbError> { integer_of(id_of(plan_map(plan)?)?) }))?;
+  let largest = max_integer(
+    plans.iter().map(|plan| -> Result<i64, VerbError> { integer_of(id_of(plan_map(plan)?)?) }),
+  )?;
   let next = match largest {
     None => 1,
-    Some(largest) => largest
-      .checked_add(1)
-      .ok_or_else(|| VerbError::Failed { kind: "OverflowError", detail: "plan id is too large".to_string() })?,
+    Some(largest) => largest.checked_add(1).ok_or_else(|| VerbError::Failed {
+      kind: "OverflowError",
+      detail: "plan id is too large".to_string(),
+    })?,
   };
   Ok(json!(next))
 }
@@ -567,15 +624,19 @@ fn next_version_number(versions: &[Value]) -> Result<Value, VerbError> {
   let largest = max_integer(versions.iter().map(|version| -> Result<i64, VerbError> {
     integer_of(plan_map(version)?.get("v").ok_or_else(|| key_error("v"))?)
   }))?;
-  let largest = largest.ok_or_else(|| VerbError::Refused("max() iterable argument is empty".to_string()))?;
-  let next = largest
-    .checked_add(1)
-    .ok_or_else(|| VerbError::Failed { kind: "OverflowError", detail: "version number is too large".to_string() })?;
+  let largest =
+    largest.ok_or_else(|| VerbError::Refused("max() iterable argument is empty".to_string()))?;
+  let next = largest.checked_add(1).ok_or_else(|| VerbError::Failed {
+    kind: "OverflowError",
+    detail: "version number is too large".to_string(),
+  })?;
   Ok(json!(next))
 }
 
 /// The largest of `values`, or `None` for no values. The first failing value stops the scan.
-fn max_integer(values: impl Iterator<Item = Result<i64, VerbError>>) -> Result<Option<i64>, VerbError> {
+fn max_integer(
+  values: impl Iterator<Item = Result<i64, VerbError>>,
+) -> Result<Option<i64>, VerbError> {
   let mut largest = None;
   for value in values {
     let value = value?;
@@ -586,7 +647,9 @@ fn max_integer(values: impl Iterator<Item = Result<i64, VerbError>>) -> Result<O
 
 /// An integer field of the registry. A value of another type fails the check the verb answers 500 with.
 fn integer_of(value: &Value) -> Result<i64, VerbError> {
-  value.as_i64().ok_or_else(|| type_error(format!("expected an integer, got {}", plans::type_name(value))))
+  value
+    .as_i64()
+    .ok_or_else(|| type_error(format!("expected an integer, got {}", plans::type_name(value))))
 }
 
 /// The versions of a plan, as the `[...]` lookup and the `.get` of the verbs read them. A list is the only type that holds them.
@@ -624,7 +687,9 @@ fn plans_of(registry: &Value) -> Result<&Vec<Value>, VerbError> {
   };
   match registry.get("plans") {
     Some(Value::Array(plans)) => Ok(plans),
-    Some(other) => Err(type_error(format!("plans must be a list, got {}", plans::type_name(other)))),
+    Some(other) => {
+      Err(type_error(format!("plans must be a list, got {}", plans::type_name(other))))
+    }
     None => Err(key_error("plans")),
   }
 }
@@ -636,7 +701,9 @@ fn plans_of_mut(registry: &mut Value) -> Result<&mut Vec<Value>, VerbError> {
   };
   match registry.get_mut("plans") {
     Some(Value::Array(plans)) => Ok(plans),
-    Some(other) => Err(type_error(format!("plans must be a list, got {}", plans::type_name(other)))),
+    Some(other) => {
+      Err(type_error(format!("plans must be a list, got {}", plans::type_name(other))))
+    }
     None => Err(key_error("plans")),
   }
 }
@@ -680,25 +747,37 @@ mod tests {
 
   use super::*;
   use crate::test_support::{
-    APPROVED_REGISTRY, AWAITING_REGISTRY, CLOSED_REGISTRY, TWO_AWAITING_REGISTRY, plan_page, plan_session,
-    session_with_registry, write_plan_artifact,
+    APPROVED_REGISTRY, AWAITING_REGISTRY, CLOSED_REGISTRY, TWO_AWAITING_REGISTRY, plan_page,
+    plan_session, session_with_registry, write_plan_artifact,
   };
 
   fn registry_bytes(features: &FeatureContext, session_id: &str) -> Vec<u8> {
-    fs::read(features.store.session_dir(session_id).join(PLANS_FILE)).expect("the registry is on disk")
+    fs::read(features.store.session_dir(session_id).join(PLANS_FILE))
+      .expect("the registry is on disk")
   }
 
   async fn next_frame(subscription: &mut Subscription) -> Value {
-    serde_json::from_str(&subscription.recv().await.expect("the verb broadcasts a frame")).expect("the frame is JSON")
+    serde_json::from_str(&subscription.recv().await.expect("the verb broadcasts a frame"))
+      .expect("the frame is JSON")
   }
 
   fn amendment(plan_id: Option<Value>, note: &str) -> Amendment {
-    Amendment { plan_id, trigger: "feedback".to_string(), note: note.to_string(), base: Value::Null }
+    Amendment {
+      plan_id,
+      trigger: "feedback".to_string(),
+      note: note.to_string(),
+      base: Value::Null,
+    }
   }
 
   /// `present` of `file` as a new lineage titled `P1`, with no base.
-  async fn present_p1(features: &FeatureContext, session_id: &str, file: &str) -> Result<Value, VerbError> {
-    present(features, &SessionLocks::default(), session_id, file, "P1".to_string(), Value::Null).await
+  async fn present_p1(
+    features: &FeatureContext,
+    session_id: &str,
+    file: &str,
+  ) -> Result<Value, VerbError> {
+    present(features, &SessionLocks::default(), session_id, file, "P1".to_string(), Value::Null)
+      .await
   }
 
   #[tokio::test]
@@ -707,18 +786,23 @@ mod tests {
     let (_home, features) = plan_session("sess", None);
     write_plan_artifact(&features, "sess", "plan_01.html", &plan_page("Ship the fix."));
     let result = present_p1(&features, "sess", "artifacts/plan_01.html").await;
-    assert_eq!(result.expect("the presentation succeeds"), json!({"plan": 1, "v": 1, "state": "awaiting approval"}));
+    assert_eq!(
+      result.expect("the presentation succeeds"),
+      json!({"plan": 1, "v": 1, "state": "awaiting approval"})
+    );
   }
 
   /// A file bound by one version refuses a second binding under its other spelling, the relative or the absolute one.
   async fn cross_format_duplicate(first_absolute: bool, amend_second: bool) {
     let (_home, features) = plan_session("sess", None);
-    let relative = write_plan_artifact(&features, "sess", "plan_01.html", &plan_page("Ship the fix."));
+    let relative =
+      write_plan_artifact(&features, "sess", "plan_01.html", &plan_page("Ship the fix."));
     let absolute = fs::canonicalize(features.store.session_dir("sess").join(&relative))
       .expect("the artifact resolves")
       .to_string_lossy()
       .into_owned();
-    let (first, second) = if first_absolute { (&absolute, &relative) } else { (&relative, &absolute) };
+    let (first, second) =
+      if first_absolute { (&absolute, &relative) } else { (&relative, &absolute) };
     let locks = SessionLocks::default();
     present(&features, &locks, "sess", first, "P1".to_string(), Value::Null)
       .await
@@ -728,7 +812,10 @@ mod tests {
     } else {
       present(&features, &locks, "sess", second, "P2".to_string(), Value::Null).await
     };
-    let message = format!("file {} already bound to plan 1 v1", text_repr::str_repr(&posix_path::normpath(second)));
+    let message = format!(
+      "file {} already bound to plan 1 v1",
+      text_repr::str_repr(&posix_path::normpath(second))
+    );
     assert!(matches!(&error, Err(VerbError::Refused(detail)) if *detail == message), "{error:?}");
   }
 
@@ -775,7 +862,9 @@ mod tests {
   async fn present_refuses_a_nul_byte_as_resolve_does() {
     let (_home, features) = plan_session("sess", None);
     let error = present_p1(&features, "sess", "artifacts/a\0b.html").await.unwrap_err();
-    assert!(matches!(&error, VerbError::Refused(detail) if detail == "lstat: embedded null character in path"));
+    assert!(
+      matches!(&error, VerbError::Refused(detail) if detail == "lstat: embedded null character in path")
+    );
   }
 
   #[tokio::test]
@@ -795,8 +884,13 @@ mod tests {
       .replace("<div class=\"foot\"><p>How to respond.</p></div>", "");
     write_plan_artifact(&features, "sess", "plan_01.html", &broken);
     let error = present_p1(&features, "sess", "artifacts/plan_01.html").await.unwrap_err();
-    let VerbError::Refused(detail) = &error else { panic!("a failed check is a refusal: {error:?}") };
-    assert!(detail.starts_with("plan artifact fails 2 check assertion(s): sections-numbered: "), "{detail}");
+    let VerbError::Refused(detail) = &error else {
+      panic!("a failed check is a refusal: {error:?}")
+    };
+    assert!(
+      detail.starts_with("plan artifact fails 2 check assertion(s): sections-numbered: "),
+      "{detail}"
+    );
     assert!(detail.contains("; foot-present: "), "{detail}");
     assert!(
       detail
@@ -809,13 +903,17 @@ mod tests {
   #[ignore = "integration"]
   async fn present_refuses_a_page_with_a_retired_prefix_link_before_registering_it() {
     let (_home, features) = plan_session("sess", None);
-    let page = plan_page(r#"The result is <a href="https://example.invalid/files/result.tsv">here</a>."#);
+    let page =
+      plan_page(r#"The result is <a href="https://example.invalid/files/result.tsv">here</a>."#);
     write_plan_artifact(&features, "sess", "plan_01.html", &page);
 
     let error = present_p1(&features, "sess", "artifacts/plan_01.html").await.unwrap_err();
 
     let VerbError::Refused(detail) = error else { panic!("the raw link is refused: {error:?}") };
-    assert!(detail.starts_with("plan artifact fails 1 check assertion(s): link-renderable: "), "{detail}");
+    assert!(
+      detail.starts_with("plan artifact fails 1 check assertion(s): link-renderable: "),
+      "{detail}"
+    );
     assert!(detail.contains("result.tsv"), "{detail}");
     assert!(detail.contains("block"), "{detail}");
     assert!(detail.contains("link an HTML page, or the directory that holds the file"), "{detail}");
@@ -827,10 +925,14 @@ mod tests {
   async fn amend_requires_non_empty_note() {
     let (_home, features) = plan_session("sess", None);
     write_plan_artifact(&features, "sess", "plan_01.html", &plan_page("Ship the fix."));
-    present_p1(&features, "sess", "artifacts/plan_01.html").await.expect("the first registration succeeds");
+    present_p1(&features, "sess", "artifacts/plan_01.html")
+      .await
+      .expect("the first registration succeeds");
     let f2 = write_plan_artifact(&features, "sess", "plan_02.html", &plan_page("Ship the fix."));
     let error =
-      amend(&features, &SessionLocks::default(), "sess", &f2, amendment(Some(json!(1)), "")).await.unwrap_err();
+      amend(&features, &SessionLocks::default(), "sess", &f2, amendment(Some(json!(1)), ""))
+        .await
+        .unwrap_err();
     assert!(
       matches!(&error, VerbError::Refused(detail) if detail.starts_with("amend requires a non-empty --note")),
       "{error:?}"
@@ -842,10 +944,14 @@ mod tests {
   async fn amend_requires_non_empty_note_whitespace() {
     let (_home, features) = plan_session("sess", None);
     write_plan_artifact(&features, "sess", "plan_01.html", &plan_page("Ship the fix."));
-    present_p1(&features, "sess", "artifacts/plan_01.html").await.expect("the first registration succeeds");
+    present_p1(&features, "sess", "artifacts/plan_01.html")
+      .await
+      .expect("the first registration succeeds");
     let f2 = write_plan_artifact(&features, "sess", "plan_02.html", &plan_page("Ship the fix."));
     let error =
-      amend(&features, &SessionLocks::default(), "sess", &f2, amendment(Some(json!(1)), "   ")).await.unwrap_err();
+      amend(&features, &SessionLocks::default(), "sess", &f2, amendment(Some(json!(1)), "   "))
+        .await
+        .unwrap_err();
     assert!(
       matches!(&error, VerbError::Refused(detail) if detail.starts_with("amend requires a non-empty --note")),
       "{error:?}"
@@ -858,11 +964,22 @@ mod tests {
     let (_home, features) = plan_session("sess", None);
     write_plan_artifact(&features, "sess", "plan_01.html", &plan_page("Ship the fix."));
     let base = json!({"repo": "r", "branch": "b", "sha": "s"});
-    present(&features, &SessionLocks::default(), "sess", "artifacts/plan_01.html", "P1".to_string(), base.clone())
-      .await
-      .expect("the presentation succeeds");
-    let data: Value = serde_json::from_slice(&registry_bytes(&features, "sess")).expect("the registry is JSON");
-    assert_eq!(data.as_object().expect("the registry is a dict").keys().collect::<Vec<_>>(), ["plans"]);
+    present(
+      &features,
+      &SessionLocks::default(),
+      "sess",
+      "artifacts/plan_01.html",
+      "P1".to_string(),
+      base.clone(),
+    )
+    .await
+    .expect("the presentation succeeds");
+    let data: Value =
+      serde_json::from_slice(&registry_bytes(&features, "sess")).expect("the registry is JSON");
+    assert_eq!(
+      data.as_object().expect("the registry is a dict").keys().collect::<Vec<_>>(),
+      ["plans"]
+    );
     let plan = &data["plans"][0];
     assert_eq!(
       plan.as_object().expect("a plan is a dict").keys().collect::<Vec<_>>(),
@@ -888,7 +1005,9 @@ mod tests {
     let (_home, features) = plan_session("frames-present", None);
     write_plan_artifact(&features, "frames-present", "plan_01.html", &plan_page("Ship the fix."));
     let mut frames = features.store.subscribe(&session_channel("frames-present"));
-    present_p1(&features, "frames-present", "artifacts/plan_01.html").await.expect("the presentation succeeds");
+    present_p1(&features, "frames-present", "artifacts/plan_01.html")
+      .await
+      .expect("the presentation succeeds");
     assert_eq!(
       next_frame(&mut frames).await,
       json!({"type": "plan_updated", "session_id": "frames-present", "plan_id": 1})
@@ -903,11 +1022,18 @@ mod tests {
     // The section 1 freeze reads the lineage's most recent registered version, so its page is on disk.
     write_plan_artifact(&features, "sess", "plan_01.html", &plan_page("Ship the fix."));
     let f2 = write_plan_artifact(&features, "sess", "plan_02.html", &plan_page("Ship the fix."));
-    let result = amend(&features, &SessionLocks::default(), "sess", &f2, amendment(Some(json!(1)), "split it"))
-      .await
-      .expect("the amendment succeeds");
+    let result = amend(
+      &features,
+      &SessionLocks::default(),
+      "sess",
+      &f2,
+      amendment(Some(json!(1)), "split it"),
+    )
+    .await
+    .expect("the amendment succeeds");
     assert_eq!(result, json!({"plan": 1, "v": 2, "state": "awaiting approval"}));
-    let data: Value = serde_json::from_slice(&registry_bytes(&features, "sess")).expect("the registry is JSON");
+    let data: Value =
+      serde_json::from_slice(&registry_bytes(&features, "sess")).expect("the registry is JSON");
     assert_eq!(data["plans"][0]["takeoff"], Value::Null);
     assert_eq!(data["plans"][0]["versions"][1]["note"], "split it");
   }
@@ -917,14 +1043,18 @@ mod tests {
   async fn amend_refuses_without_an_open_lineage_or_with_several() {
     let (_home, features) = plan_session("closed", Some(CLOSED_REGISTRY));
     let f2 = write_plan_artifact(&features, "closed", "plan_02.html", &plan_page("Ship the fix."));
-    let error = amend(&features, &SessionLocks::default(), "closed", &f2, amendment(None, "why")).await.unwrap_err();
+    let error = amend(&features, &SessionLocks::default(), "closed", &f2, amendment(None, "why"))
+      .await
+      .unwrap_err();
     assert!(
       matches!(&error, VerbError::Refused(detail) if detail == "no open lineage to amend; pass --plan to amend an approved one"),
       "{error:?}"
     );
     let (_home, features) = plan_session("two", Some(TWO_AWAITING_REGISTRY));
     let f3 = write_plan_artifact(&features, "two", "plan_03.html", &plan_page("Ship the fix."));
-    let error = amend(&features, &SessionLocks::default(), "two", &f3, amendment(None, "why")).await.unwrap_err();
+    let error = amend(&features, &SessionLocks::default(), "two", &f3, amendment(None, "why"))
+      .await
+      .unwrap_err();
     assert!(
       matches!(&error, VerbError::Refused(detail) if detail == "amend requires --plan (multiple open lineages: 1, 2)"),
       "{error:?}"
@@ -946,10 +1076,20 @@ mod tests {
   #[ignore = "integration"]
   async fn present_refuses_a_page_without_the_non_goals_paragraph() {
     let (_home, features) = plan_session("sess", None);
-    write_plan_artifact(&features, "sess", "plan_01.html", &page_without_non_goals("Ship the fix."));
+    write_plan_artifact(
+      &features,
+      "sess",
+      "plan_01.html",
+      &page_without_non_goals("Ship the fix."),
+    );
     let error = present_p1(&features, "sess", "artifacts/plan_01.html").await.unwrap_err();
-    let VerbError::Refused(detail) = &error else { panic!("a missing non-goals paragraph is a refusal: {error:?}") };
-    assert!(detail.starts_with("plan artifact fails 1 check assertion(s): non-goals-line: "), "{detail}");
+    let VerbError::Refused(detail) = &error else {
+      panic!("a missing non-goals paragraph is a refusal: {error:?}")
+    };
+    assert!(
+      detail.starts_with("plan artifact fails 1 check assertion(s): non-goals-line: "),
+      "{detail}"
+    );
     assert!(!features.store.session_dir("sess").join(PLANS_FILE).exists());
   }
 
@@ -960,10 +1100,15 @@ mod tests {
     write_plan_artifact(&features, "sess", "plan_01.html", &plan_page("Ship the fix."));
     let f2 = write_plan_artifact(&features, "sess", "plan_02.html", &plan_page("Ship it faster."));
     let error =
-      amend(&features, &SessionLocks::default(), "sess", &f2, amendment(Some(json!(1)), "why")).await.unwrap_err();
-    let VerbError::Refused(detail) = &error else { panic!("a section 1 change is a refusal: {error:?}") };
+      amend(&features, &SessionLocks::default(), "sess", &f2, amendment(Some(json!(1)), "why"))
+        .await
+        .unwrap_err();
+    let VerbError::Refused(detail) = &error else {
+      panic!("a section 1 change is a refusal: {error:?}")
+    };
     assert!(detail.starts_with("plan amend refuses a section 1 change"), "{detail}");
-    let before = fs::read(features.store.session_dir("sess").join(PLANS_FILE)).expect("the registry is on disk");
+    let before = fs::read(features.store.session_dir("sess").join(PLANS_FILE))
+      .expect("the registry is on disk");
     let data: Value = serde_json::from_slice(&before).expect("the registry is JSON");
     assert_eq!(data["plans"][0]["versions"].as_array().expect("the versions list").len(), 1);
   }
@@ -980,11 +1125,13 @@ mod tests {
       &features,
       "sess",
       "plan_03.html",
-      &page_without_non_goals("Goal B.").replace("<p>The design.</p>", "<p>The design, extended.</p>"),
+      &page_without_non_goals("Goal B.")
+        .replace("<p>The design.</p>", "<p>The design, extended.</p>"),
     );
-    let result = amend(&features, &SessionLocks::default(), "sess", &f3, amendment(Some(json!(1)), "why"))
-      .await
-      .expect("the amendment succeeds");
+    let result =
+      amend(&features, &SessionLocks::default(), "sess", &f3, amendment(Some(json!(1)), "why"))
+        .await
+        .expect("the amendment succeeds");
     assert_eq!(result, json!({"plan": 1, "v": 3, "state": "awaiting approval"}));
   }
 
@@ -994,10 +1141,15 @@ mod tests {
     let (_home, features) = plan_session("sess", Some(IN_FLIGHT_REGISTRY));
     write_plan_artifact(&features, "sess", "plan_01.html", &page_without_non_goals("Goal A."));
     write_plan_artifact(&features, "sess", "plan_02.html", &page_without_non_goals("Goal B."));
-    let f3 = write_plan_artifact(&features, "sess", "plan_03.html", &page_without_non_goals("Goal C."));
+    let f3 =
+      write_plan_artifact(&features, "sess", "plan_03.html", &page_without_non_goals("Goal C."));
     let error =
-      amend(&features, &SessionLocks::default(), "sess", &f3, amendment(Some(json!(1)), "why")).await.unwrap_err();
-    let VerbError::Refused(detail) = &error else { panic!("a section 1 change is a refusal: {error:?}") };
+      amend(&features, &SessionLocks::default(), "sess", &f3, amendment(Some(json!(1)), "why"))
+        .await
+        .unwrap_err();
+    let VerbError::Refused(detail) = &error else {
+      panic!("a section 1 change is a refusal: {error:?}")
+    };
     assert!(detail.starts_with("plan amend refuses a section 1 change"), "{detail}");
   }
 
@@ -1005,7 +1157,9 @@ mod tests {
   #[ignore = "integration"]
   async fn approve_returns_approved() {
     let (_home, features) = session_with_registry("sess", AWAITING_REGISTRY);
-    let result = approve(&features, &SessionLocks::default(), "sess", None).await.expect("the approval succeeds");
+    let result = approve(&features, &SessionLocks::default(), "sess", None)
+      .await
+      .expect("the approval succeeds");
     assert_eq!(result, json!({"plan": 1, "v": 1, "state": "approved"}));
   }
 
@@ -1017,7 +1171,10 @@ mod tests {
     let first = close(&features, &locks, "sess", json!(1), PlanCloseMode::Superseded).await;
     assert_eq!(first.expect("the first close succeeds"), json!({"plan": 1, "state": "superseded"}));
     let second = close(&features, &locks, "sess", json!(2), PlanCloseMode::Abandoned).await;
-    assert_eq!(second.expect("the second close succeeds"), json!({"plan": 2, "state": "abandoned"}));
+    assert_eq!(
+      second.expect("the second close succeeds"),
+      json!({"plan": 2, "state": "abandoned"})
+    );
   }
 
   #[tokio::test]
@@ -1025,9 +1182,14 @@ mod tests {
   async fn closing_already_closed_rejected() {
     let (_home, features) = session_with_registry("sess", AWAITING_REGISTRY);
     let locks = SessionLocks::default();
-    close(&features, &locks, "sess", json!(1), PlanCloseMode::Superseded).await.expect("the first close succeeds");
-    let error = close(&features, &locks, "sess", json!(1), PlanCloseMode::Abandoned).await.unwrap_err();
-    assert!(matches!(&error, VerbError::Refused(message) if message == "plan 1 is already closed ('superseded')"));
+    close(&features, &locks, "sess", json!(1), PlanCloseMode::Superseded)
+      .await
+      .expect("the first close succeeds");
+    let error =
+      close(&features, &locks, "sess", json!(1), PlanCloseMode::Abandoned).await.unwrap_err();
+    assert!(
+      matches!(&error, VerbError::Refused(message) if message == "plan 1 is already closed ('superseded')")
+    );
   }
 
   #[tokio::test]
@@ -1045,9 +1207,14 @@ mod tests {
       let session_id = format!("refusal-{index}");
       let (_home, features) = session_with_registry(&session_id, text);
       let before = registry_bytes(&features, &session_id);
-      let error = approve(&features, &SessionLocks::default(), &session_id, plan_id).await.unwrap_err();
+      let error =
+        approve(&features, &SessionLocks::default(), &session_id, plan_id).await.unwrap_err();
       assert!(matches!(&error, VerbError::Refused(detail) if detail == message), "{error:?}");
-      assert_eq!(registry_bytes(&features, &session_id), before, "a refused approval writes nothing");
+      assert_eq!(
+        registry_bytes(&features, &session_id),
+        before,
+        "a refused approval writes nothing"
+      );
       assert!(!sidebar_state::is_dirty(&session_id), "a refused approval marks nothing");
     }
   }
@@ -1058,7 +1225,9 @@ mod tests {
     let (_home, features) = session_with_registry("frames-approve", AWAITING_REGISTRY);
     let mut frames = features.store.subscribe(&session_channel("frames-approve"));
     assert!(!sidebar_state::is_dirty("frames-approve"));
-    approve(&features, &SessionLocks::default(), "frames-approve", None).await.expect("the approval succeeds");
+    approve(&features, &SessionLocks::default(), "frames-approve", None)
+      .await
+      .expect("the approval succeeds");
     assert_eq!(
       next_frame(&mut frames).await,
       json!({"type": "plan_updated", "session_id": "frames-approve", "plan_id": 1})

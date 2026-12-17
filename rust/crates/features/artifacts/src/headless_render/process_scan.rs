@@ -8,8 +8,8 @@ use std::path::Path;
 use anyhow::{Context, anyhow};
 use charliebot_core::cgroup::CRASHPAD_HANDLER_EXE;
 use charliebot_core::proc_identity::{
-  CMDLINE_FIELD, PROC_ROOT, is_process_gone, list_process_dirs, parse_stat_fields, process_dir, read_cmdline,
-  read_process_executable, read_stat_text,
+  CMDLINE_FIELD, PROC_ROOT, is_process_gone, list_process_dirs, parse_stat_fields, process_dir,
+  read_cmdline, read_process_executable, read_stat_text,
 };
 
 use crate::renderer_owner::RENDERER_TEMP_PREFIX;
@@ -49,7 +49,9 @@ pub(super) fn read_process_scan() -> anyhow::Result<ProcessScan> {
     let (pid, _) = entry.context("could not read a /proc directory entry")?;
     match read_process_record(pid) {
       Ok(ProcessRead::Record(process)) => scan.records.push(process),
-      Ok(ProcessRead::Gone) => tracing::debug!(pid, "headless_renderer_process_disappeared_during_scan"),
+      Ok(ProcessRead::Gone) => {
+        tracing::debug!(pid, "headless_renderer_process_disappeared_during_scan")
+      }
       Ok(ProcessRead::Refused) => {
         scan.refused.insert(pid);
       }
@@ -76,8 +78,12 @@ fn field_read_failure(pid: u32, field: &str, error: std::io::Error) -> anyhow::R
 
 /// Whether the sweep reads the executable name for this argv: a renderer profile, or a crashpad handler by argv0.
 pub(super) fn exe_name_needed(argv: &[String]) -> bool {
-  let argv0_name = argv.first().and_then(|argument| Path::new(argument).file_name()).and_then(|name| name.to_str());
-  argv.iter().any(|argument| argument.contains(RENDERER_TEMP_PREFIX)) || argv0_name == Some(CRASHPAD_HANDLER_EXE)
+  let argv0_name = argv
+    .first()
+    .and_then(|argument| Path::new(argument).file_name())
+    .and_then(|name| name.to_str());
+  argv.iter().any(|argument| argument.contains(RENDERER_TEMP_PREFIX))
+    || argv0_name == Some(CRASHPAD_HANDLER_EXE)
 }
 
 pub(super) fn read_process_record(pid: u32) -> anyhow::Result<ProcessRead> {
@@ -123,6 +129,7 @@ pub(super) fn read_process_record(pid: u32) -> anyhow::Result<ProcessRead> {
     Err(error) => return field_read_failure(pid, "stat", error),
   };
   let fields = parse_stat_fields(&stat).map_err(|error| anyhow!("/proc/{pid}/stat {error}"))?;
-  let record = ProcessRecord { pid, start_time: fields.start_tick, state: fields.state, exe_name, argv };
+  let record =
+    ProcessRecord { pid, start_time: fields.start_tick, state: fields.state, exe_name, argv };
   Ok(ProcessRead::Record(record))
 }

@@ -538,6 +538,11 @@ impl TaskExecutionAdapter {
     if run.sequence_ref.is_some() || run.retry_of_run_id.is_some() {
       return Ok(None);
     }
+    // The review that a moved head queues starts fresh: the earlier review's conversation and its landing
+    // record are not its own (`build_review_context` names the head it reads).
+    if run.kind == RunKind::Review && self.queued_moved_head(&meta.id, run)?.is_some() {
+      return Ok(None);
+    }
     if meta.task.as_ref().is_some_and(|task| task.task_type == Some(TaskType::ColdRead)) {
       return Ok(None);
     }

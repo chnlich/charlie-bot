@@ -1,11 +1,12 @@
 //! The review that a moved head queues. A repo review's landing records `review-needed` when the head holds a change that
 //! the review did not read (`land/review_rebase.rs`). The server then queues a new independent review of that head: it
-//! records the head as its review start, so the landing accepts the head once that review is clean. The landing's
+//! records the head as its review start, so the landing accepts the head once that review is clean. That review starts
+//! fresh: it carries no earlier review's conversation, and its prompt names the head (`queued_moved_head`). The landing's
 //! fix-round limit bounds the chain of such reviews, so this module keeps no count of its own.
 
 use super::model::*;
 use super::support::*;
-use crate::land::{STATE_REVIEW_NEEDED, read_landing_record};
+use crate::land::{LandingRecord, STATE_REVIEW_NEEDED, read_landing_record};
 use crate::review::{self, ReviewScope, ReviewerBackendDecision};
 use charliebot_agents::backend_pool::BackendRoute;
 use charliebot_store::ControlGuard;
@@ -70,7 +71,7 @@ impl TaskExecutionAdapter {
     let Some(record) = read_landing_record(&store.session_dir(session_id))? else {
       return Ok(false);
     };
-    if record.state != STATE_REVIEW_NEEDED || run.review_start_sha.as_deref() != Some(record.sha.as_str()) {
+    if !starts_at_review_needed_head(&record, run) {
       return Ok(false);
     }
     let guard = store.control_lock().await;
@@ -95,6 +96,16 @@ impl TaskExecutionAdapter {
         )
       }
     }
+  }
+
+  /// The head that `run` is a queued review of: the head that the landing record names as `review-needed`, when `run`
+  /// starts at it. `None` for every other run. Such a review's prompt names the head, and it carries no earlier review's
+  /// conversation (`run_continuation`).
+  pub(super) fn queued_moved_head(&self, session_id: &str, run: &RunRecord) -> anyhow::Result<Option<String>> {
+    let Some(record) = read_landing_record(&self.features.store.session_dir(session_id))? else {
+      return Ok(None);
+    };
+    Ok(starts_at_review_needed_head(&record, run).then_some(record.sha))
   }
 
   /// Registers and launches the next review attempt of `work_run`. `existing` lists the reviews that the work run already
@@ -171,6 +182,11 @@ impl TaskExecutionAdapter {
     self.launch(session_id, &run_id)?;
     Ok(ReviewSpawnOutcome::Pending(run_id))
   }
+}
+
+/// Whether `run` starts at the head that `record` names as `review-needed`: the review that the server queued for it.
+fn starts_at_review_needed_head(record: &LandingRecord, run: &RunRecord) -> bool {
+  record.state == STATE_REVIEW_NEEDED && run.review_start_sha.as_deref() == Some(record.sha.as_str())
 }
 
 /// The review runs of `work_run`, in the order the run listing gives them.

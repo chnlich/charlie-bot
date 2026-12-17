@@ -23,7 +23,7 @@ use charliebot_services::RuntimeHooks;
 use charliebot_store::metadata::{TaskApprover, TaskProfile, TaskSpec, TaskType, UtcDateTime};
 use charliebot_store::run_records::{self, RunKind, RunOutcomeKind, RunRecord};
 use charliebot_store::{PatchTask, TaskCaller, control_events};
-use charliebot_tasks::land::{LANDING_FILE_NAME, LandingRecord, STATE_CI_TIMEOUT, STATE_LANDED};
+use charliebot_tasks::land::{LANDING_FILE_NAME, LandingRecord, STATE_CI_TIMEOUT, STATE_LANDED, STATE_REVIEW_NEEDED};
 use charliebot_tasks::review;
 use process_guard::ProcessGroupGuard;
 use recovery_support::{
@@ -896,6 +896,58 @@ async fn review_launch_builds_its_task_context_and_managed_snapshot() -> anyhow:
     .join("\n\n");
   assert!(instruction_text.contains("## Code Review"), "{instruction_text}");
   assert!(instruction_text.contains("IMPORTANT: Make minimal changes"), "{instruction_text}");
+  Ok(())
+}
+
+/// The review that the server queues for a moved head reads that head and carries no conversation of the earlier review
+/// whose landing recorded the head as `review-needed`.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_review_queued_for_a_moved_head_names_the_head_and_carries_no_earlier_review() -> anyhow::Result<()> {
+  let repo = SyntheticRepo::create()?;
+  let stack = Stack::start_with(
+    vec![
+      script_option("fake", &result_script("worker done")),
+      script_option("fake2", &result_script("review ok")),
+      script_option("fake3", &result_script("review ok")),
+    ],
+    vec!["fake".to_string(), "fake2".to_string(), "fake3".to_string()],
+  )
+  .await?;
+  set_access_key(&stack)?;
+  stack.dispatch.set_executor(None);
+  let worker =
+    stack.node("worker", None, TaskProfile::Worker, Some(implement_task("ship it", Some(&repo.repo)))).await?;
+  let guard = ProcessGroupGuard::new();
+  queue_and_launch_work(&stack, &worker.id, "run-work", "ship it").await?;
+  assert_eq!(wait_for_run(&stack, &guard, &worker.id, "run-work").await?, RunOutcomeKind::Success);
+  let earlier = wait_for_review(&stack, &worker.id, "run-work").await?;
+  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &earlier.id).await?, RunOutcomeKind::Success);
+  // The earlier review's landing found the head moved to a change it did not read, and recorded that head.
+  let moved_head = "b".repeat(40);
+  write_review_needed_record(&stack, &worker.id, &moved_head)?;
+  // The queued review takes a backend the earlier review did not use, as the reviewer selection does.
+  let queued_backend = if earlier.backend.as_deref() == Some("fake2") { "fake3" } else { "fake2" };
+  let work = stack.store().read_run_sync(&worker.id, "run-work")?.context("the work run is recorded")?;
+  let queued_id = control_events::stable_run_id(&worker.id, "review:run-work:2");
+  let queued = RunRecord {
+    review_of_run_id: Some("run-work".to_string()),
+    backend: Some(queued_backend.to_string()),
+    model: Some("fake-model".to_string()),
+    repo_path: work.repo_path.clone(),
+    base_branch: work.base_branch.clone(),
+    branch_name: work.branch_name.clone(),
+    worktree_path: work.worktree_path.clone(),
+    work_commits: Some(1),
+    review_start_sha: Some(moved_head.clone()),
+    ..synthetic_run(&worker.id, &queued_id, RunKind::Review)
+  };
+  stack.register(queued).await?;
+  stack.adapter.launch(&worker.id, &queued_id)?;
+  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &queued_id).await?, RunOutcomeKind::Success);
+  let prompt = fs::read_to_string(stack.store().run_dir(&worker.id, &queued_id).join("launch_prompt.md"))?;
+  assert!(prompt.contains(&moved_head), "the queued review names the head it reads: {prompt}");
+  assert!(!prompt.contains(&earlier.id), "the queued review carries no run of the earlier review: {prompt}");
   Ok(())
 }
 
@@ -2152,6 +2204,31 @@ async fn a_work_commit_on_main_with_a_landed_record_closes_the_reviewed_task() -
 /// owner and repository path from origin's URL, and a bare path has none.
 fn name_origin_as_url(repo: &SyntheticRepo) -> anyhow::Result<()> {
   git(&repo.repo, &["remote", "set-url", "origin", &format!("file://{}", repo.origin.display())])?;
+  Ok(())
+}
+
+/// Writes the task's landing record in state `review-needed` on head `sha`: the record of a review whose head moved.
+fn write_review_needed_record(stack: &Stack, session_id: &str, sha: &str) -> anyhow::Result<()> {
+  let record = LandingRecord {
+    state: STATE_REVIEW_NEEDED.to_string(),
+    repo: "synthetic/synthetic".to_string(),
+    base: "main".to_string(),
+    sha: sha.to_string(),
+    pr_url: None,
+    checks: Vec::new(),
+    head_pushed_at: None,
+    ci_passed_at: None,
+    pushed_at: None,
+    rebase_retries: 0,
+    queue_ref: None,
+    base_before: None,
+    fix_rounds: 0,
+    prior_write: None,
+    new_failures: None,
+    screenshot_check: None,
+    error: Some("the head moved to a change that its review did not read".to_string()),
+  };
+  fs::write(stack.store().session_dir(session_id).join(LANDING_FILE_NAME), serde_json::to_string(&record)?)?;
   Ok(())
 }
 

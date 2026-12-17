@@ -111,13 +111,16 @@ impl TaskExecutionAdapter {
     let worktree = work_run.worktree_path.as_deref().expect("the review provenance was checked above");
     let base = work_run.base_branch.as_deref().expect("the review provenance was checked above");
     let overlap = review_overlap::overlap_context(Path::new(worktree), branch, base).await;
-    let context_lines = review_text::review_context_lines(
+    let mut context_lines = review_text::review_context_lines(
       &spec,
       &self.later_messages_section(&meta, work_run, history).await?,
       worker_summary.as_deref(),
       overlap.as_deref(),
       &format!("(work run {})", work_run.id),
     );
+    if let Some(head) = self.queued_moved_head(session_id, review_run)? {
+      context_lines.insert(0, review_text::queued_moved_head_line(&head));
+    }
     let work_commits = review_run.work_commits.ok_or_else(|| {
       anyhow!("review run {} of a repo task records no work_commits; the review cannot pick its steps", review_run.id)
     })?;

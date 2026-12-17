@@ -81,7 +81,7 @@ When `error` says that main's runs have not finished, end the run blocked with t
   nothing; `error` names the conflicting paths and base commit. That is a fix round of this task: fetch, rebase the task \
   branch onto the base branch's `origin` ref, resolve each named path, check the resolved change against the review \
   checklist, commit, and land again. A `landing-error` past the last fix round \
-names its paths in `error`: end the run blocked and name them. On `review-needed`, the head holds a change that this review did not read, such as a fix this run committed or a resolved conflict: end the run and name the state, since the server queues a new independent review of that head. For every other state, end the run blocked and name the \
+names its paths in `error`: end the run blocked and name them. On `review-needed` from this run's own `charliebot land`, the head holds a change that this review did not read, such as a fix this run committed or a resolved conflict: end the run and name the state, since the server queues a new independent review of that head. For every other state, end the run blocked and name the \
 state.";
 
 const BRANCH_STEP: &str = "11. This step is the review's delivery, not a skill. The task spec's `## Delivery` section \
@@ -182,6 +182,17 @@ pub fn review_context_lines(
   lines.extend(overlap.map(str::to_string));
   lines.push(format!("**Delegator hint:** {delegator_hint}"));
   lines
+}
+
+/// The context line of a review that the server queued for a moved head (`build_review_context`). It names the head this
+/// review reads, and says that the `review-needed` record it may find belongs to the earlier review, not to this run.
+pub fn queued_moved_head_line(head: &str) -> String {
+  format!(
+    "**Queued review:** the server queued this review of head `{head}`, because an earlier review's `charliebot land` \
+recorded that head as `review-needed`. That record belongs to the earlier review. This run has not landed yet: judge \
+the head against the task spec, and after a clean verdict run the delivery step. End the run on `review-needed` only \
+when this run's own `charliebot land` returns that state."
+  )
 }
 
 /// The context footer that sends the reviewer to the run's worker log (`review_log_pointer`).

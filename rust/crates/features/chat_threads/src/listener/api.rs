@@ -16,6 +16,8 @@ use charliebot_services::FeatureContext;
 use charliebot_services::caller::{self};
 use charliebot_services::caller_identity::CallerIdentity;
 use charliebot_session_api::{Handles, SessionRouteState};
+use charliebot_store::StoreError;
+use charliebot_tasks::detached_run;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -57,10 +59,26 @@ async fn put_listener(
   if let Some(refusal) = refuse_other_session(&route.0.features, &headers, &session_id).await {
     return refusal;
   }
-  answer(
-    attach::attach(&route.0, &session_id, &body.link, body.platform.as_deref(), body.move_place)
-      .await,
-  )
+  // The attach moves the place's waiting inputs and arms their wake: it runs to its end, so a caller that leaves
+  // does not leave a moved input without its wake.
+  let attached = {
+    let handles = Arc::clone(&route.0);
+    async move {
+      let result = attach::attach(
+        &handles,
+        &session_id,
+        &body.link,
+        body.platform.as_deref(),
+        body.move_place,
+      )
+      .await;
+      Ok::<_, StoreError>(result)
+    }
+  };
+  match detached_run::run_to_end(attached).await {
+    Ok(result) => answer(result),
+    Err(error) => answer(Err(error.into())),
+  }
 }
 
 async fn delete_listener(

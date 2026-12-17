@@ -35,9 +35,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::chat_cancel;
 use crate::completion::{self, CompletionEvidence};
 use crate::delegate_replay;
 use crate::delegate_sources;
+use crate::detached_run;
 use crate::dispatch;
 use crate::prompts::MAX_AGENT_MESSAGE_WEIGHTED_CHARS;
 use crate::session_relay;
@@ -887,26 +889,28 @@ async fn send_message(
     (event_types::FROM_SESSION_NAME): from_session_name,
     (event_types::INPUT_MODE): input_mode,
   });
-  let dispatch = Arc::clone(&runtime.dispatch);
-  let admitted = match dispatch
-    .admit_input(
-      &session_id,
-      event_type,
-      &request.content,
-      if event_type == charliebot_core::event_types::USER {
-        control_events::ACTOR_USER
-      } else {
-        control_events::ACTOR_AGENT
-      },
-      fields,
-    )
-    .await
-  {
-    Ok(event) => event,
+  let actor = if event_type == charliebot_core::event_types::USER {
+    control_events::ACTOR_USER
+  } else {
+    control_events::ACTOR_AGENT
+  };
+  // The admitted input and its dispatch run to their end: a caller that leaves does not leave the input undispatched.
+  let admit_and_dispatch = {
+    let dispatch = Arc::clone(&runtime.dispatch);
+    let session_id = session_id.clone();
+    let content = request.content.clone();
+    async move {
+      let admitted = dispatch.admit_input(&session_id, event_type, &content, actor, fields).await?;
+      let decision = dispatch.dispatch_pending(&session_id).await;
+      Ok::<_, StoreError>((admitted, decision))
+    }
+  };
+  let (admitted, dispatched) = match detached_run::run_to_end(admit_and_dispatch).await {
+    Ok(pair) => pair,
     Err(error) => return task_http_error(error),
   };
   let mut dispatch_error = None;
-  let decision = match dispatch.dispatch_pending(&session_id).await {
+  let decision = match dispatched {
     Ok(decision) => decision,
     Err(
       error @ (StoreError::Conflict(_) | StoreError::Forbidden(_) | StoreError::Invalid(_) | StoreError::NotFound(_)),
@@ -1005,7 +1009,6 @@ async fn session_message(State(runtime): State<Arc<TaskRuntime>>, request: axum:
     Ok(None) => return responses::json(StatusCode::NOT_FOUND, &json!({ "detail": "Target session not found" })),
     Err(error) => return task_http_error(error),
   }
-  let dispatch = Arc::clone(&runtime.dispatch);
   let request_id = identity.claims().map(|claims| {
     control_events::derived_agent_send_request_id(
       &claims.run_id,
@@ -1019,28 +1022,10 @@ async fn session_message(State(runtime): State<Arc<TaskRuntime>>, request: axum:
     (event_types::FROM_SESSION): caller.id,
     (event_types::FROM_SESSION_NAME): caller.name,
   });
-  if request.no_wake {
-    return match session_relay::queue_no_wake(&dispatch, &request, sender_id, fields).await {
-      Ok(answer) => responses::json(StatusCode::OK, &answer),
-      Err(error) => task_http_error(error),
-    };
+  match session_relay::deliver(Arc::clone(&runtime.dispatch), request, sender_id.to_string(), fields).await {
+    Ok(answer) => responses::json(StatusCode::OK, &answer),
+    Err(error) => task_http_error(error),
   }
-  if let Err(error) =
-    dispatch.admit_session_message(&request.target_session_id, &request.content, sender_id, fields).await
-  {
-    return task_http_error(error);
-  }
-  if let Err(error) = dispatch.dispatch_pending(&request.target_session_id).await {
-    return task_http_error(error);
-  }
-  tracing::info!(
-    target: "charliebot_tasks",
-    session = %sender_id,
-    target_session = %request.target_session_id,
-    content_chars = request.content.chars().count(),
-    "session_message_dispatched"
-  );
-  responses::json(StatusCode::OK, &json!({ "status": "accepted" }))
 }
 
 async fn cancel_chat(
@@ -1055,40 +1040,18 @@ async fn cancel_chat(
   if let Err(error) = features.store.load_task_meta(&session_id).await {
     return task_http_error(error);
   }
-  let facts = match features.store.node_state(&session_id) {
-    Ok(facts) => facts,
+  // The stops and the notice run to their end: a caller that leaves between two stops must not leave the later runs
+  // running.
+  let stop = {
+    let features = Arc::clone(&features);
+    let session_id = session_id.clone();
+    async move { chat_cancel::stop_live_runs(&features, &session_id).await }
+  };
+  let requested = match detached_run::run_to_end(stop).await {
+    Ok(requested) => requested,
     Err(error) => return task_http_error(error),
   };
-  let runs = match features.store.list_run_records_sync(&session_id) {
-    Ok(runs) => runs,
-    Err(error) => return task_http_error(error),
-  };
-  let mut requested = 0;
-  for run in runs {
-    let terminal = match facts.runs.terminal_outcome(&run.id) {
-      Ok(outcome) => outcome.is_some(),
-      Err(error) => return task_http_error(error),
-    };
-    if run.pid.is_none() || terminal {
-      continue;
-    }
-    match features.store.request_stop(&session_id, &run.id, &format!("chat-cancel:{}", run.id)).await {
-      Ok(result) if result.stop_requested => requested += 1,
-      Ok(_) => {}
-      Err(error) => return task_http_error(error),
-    }
-  }
   if requested == 0 {
-    if let Err(error) = features
-      .store
-      .persist_and_broadcast(
-        &session_id,
-        json!({ "type": charliebot_core::event_types::ASSISTANT_ERROR, "content": "No active master agent to cancel." }),
-      )
-      .await
-    {
-      return task_http_error(error);
-    }
     return responses::json(StatusCode::NOT_FOUND, &json!({ "detail": "No active master agent" }));
   }
   responses::json(StatusCode::OK, &json!({ "ok": true }))
@@ -1135,29 +1098,31 @@ async fn retry_run(
     Ok(cfg) => cfg,
     Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
   };
-  let run = match task_sessions::create_retry(
-    &features.store,
-    &cfg,
-    &session_id,
-    &request.request_id,
-    &request.run_id,
-    None,
-    None,
-  )
-  .await
-  {
-    Ok(run) => run,
+  // The operator's retry is the manual resume that clears a node's upstream refusal, so the node's next boot and resume
+  // run it again. The retry run, that clearing and its dispatch run to their end: a caller that leaves does not leave
+  // the retry run undispatched.
+  let retry = {
+    let runtime = Arc::clone(&runtime);
+    async move {
+      let run = task_sessions::create_retry(
+        &runtime.features.store,
+        &cfg,
+        &session_id,
+        &request.request_id,
+        &request.run_id,
+        None,
+        None,
+      )
+      .await?;
+      runtime.adapter.clear_upstream_refusal(&session_id).map_err(|error| StoreError::new(error.to_string()))?;
+      runtime.dispatch.dispatch_pending(&session_id).await?;
+      Ok::<_, StoreError>((session_id, run))
+    }
+  };
+  let (session_id, run) = match detached_run::run_to_end(retry).await {
+    Ok(pair) => pair,
     Err(error) => return task_http_error(error),
   };
-  // The operator's retry is the manual resume that clears a node's upstream refusal, so the node's next boot and resume
-  // run it again.
-  let adapter = Arc::clone(&runtime.adapter);
-  if let Err(error) = adapter.clear_upstream_refusal(&session_id) {
-    return responses::internal_error("RuntimeError", error.to_string());
-  }
-  if let Err(error) = runtime.dispatch.dispatch_pending(&session_id).await {
-    return task_http_error(error);
-  }
   responses::json(StatusCode::OK, &json!({ "session_id": session_id, (event_types::RUN_ID): run.id }))
 }
 
@@ -1276,11 +1241,13 @@ async fn archive_task(State(runtime): State<Arc<TaskRuntime>>, request: Request<
     landing: None,
   };
   let non_child = fields.non_child.unwrap_or(false);
-  let (status, payload) =
-    match completion.archive_task(&meta.id, &fields.request_id, &evidence, &caller, non_child).await {
-      Ok(result) => result,
-      Err(error) => return task_http_error(error),
-    };
+  let task_id = meta.id.clone();
+  let request_id = fields.request_id;
+  let archive = async move { completion.archive_task(&task_id, &request_id, &evidence, &caller, non_child).await };
+  let (status, payload) = match detached_run::run_to_end(archive).await {
+    Ok(result) => result,
+    Err(error) => return task_http_error(error),
+  };
   // An operator archive names the ids it archived; every other outcome answers the session detail.
   if status == 202 || payload.get("archived").is_some() {
     let status_code = if status == 202 { StatusCode::ACCEPTED } else { StatusCode::OK };
@@ -1304,7 +1271,11 @@ async fn cancel_task(State(runtime): State<Arc<TaskRuntime>>, request: Request<B
     Err(response) => return *response,
   };
   let completion = Arc::clone(&runtime.completion);
-  let result = match completion.cancel_task(&meta.id, &fields.request_id, &fields.reason, &caller).await {
+  let task_id = meta.id.clone();
+  let request_id = fields.request_id;
+  let reason = fields.reason;
+  let cancel = async move { completion.cancel_task(&task_id, &request_id, &reason, &caller).await };
+  let result = match detached_run::run_to_end(cancel).await {
     Ok(result) => result,
     Err(error) => return task_http_error(error),
   };

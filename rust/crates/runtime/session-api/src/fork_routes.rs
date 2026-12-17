@@ -19,12 +19,13 @@ use charliebot_services::FeatureContext;
 use charliebot_services::caller::{self};
 use charliebot_services::caller_identity::CallerIdentity;
 use charliebot_services::task_errors::task_http_error;
-use charliebot_store::StoreResult;
 use charliebot_store::control_events::{ACTOR_AGENT, ACTOR_USER};
 use charliebot_store::metadata::SessionMetadata;
 use charliebot_store::session_fork::{
   ELONE_BOOTSTRAP_OPENER, FORK_BOOTSTRAP_OPENER, HISTORY_LOCATION_NOTE, child_task_list_note,
 };
+use charliebot_store::{StoreError, StoreResult};
+use charliebot_tasks::detached_run;
 use charliebot_tasks::dispatch::{self, Dispatcher};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -86,19 +87,26 @@ async fn fork_session(
     Ok(backend) => backend,
     Err(error) => return task_http_error(error),
   };
-  let meta = match features.store.fork_session(&session_id, fields.event_index, Some(&backend)).await {
+  let successor = {
+    let features = Arc::clone(&features);
+    let dispatch = Arc::clone(&dispatch);
+    let caller = caller.clone();
+    let session_id = session_id.clone();
+    let event_index = fields.event_index;
+    async move {
+      let meta = features.store.fork_session(&session_id, event_index, Some(&backend)).await?;
+      let directive = format!(
+        "Get oriented from that log, summarize where things stand, and wait for the user's next instruction. {}",
+        successor_tree_note(&meta.id)
+      );
+      start_successor_run(&dispatch, &caller, &meta, &format!("{FORK_BOOTSTRAP_OPENER} "), &directive).await?;
+      Ok::<_, StoreError>(meta)
+    }
+  };
+  let meta = match detached_run::run_to_end(successor).await {
     Ok(meta) => meta,
     Err(error) => return task_http_error(error),
   };
-  let directive = format!(
-    "Get oriented from that log, summarize where things stand, and wait for the user's next instruction. {}",
-    successor_tree_note(&meta.id)
-  );
-  if let Err(error) =
-    start_successor_run(&dispatch, &caller, &meta, &format!("{FORK_BOOTSTRAP_OPENER} "), &directive).await
-  {
-    return task_http_error(error);
-  }
   spawn_response(&features, &meta)
 }
 
@@ -141,23 +149,32 @@ async fn elone_session(
     Ok(backend) => backend,
     Err(error) => return task_http_error(error),
   };
-  let meta =
-    match features.store.elone_session(&session_id, fields.event_index, Some(&backend), &*dispatch, &*completion).await
-    {
-      Ok(meta) => meta,
-      Err(error) => return task_http_error(error),
-    };
-  let prompt_head = format!(
-    "{ELONE_BOOTSTRAP_OPENER} The dissatisfaction is usually with the most recent exchange before the takeover point. "
-  );
-  let directive = format!(
-    "Understand what the user wanted and where it went wrong, then give your read and a better approach. \
-     Confirm with the user before acting. {}",
-    successor_tree_note(&meta.id)
-  );
-  if let Err(error) = start_successor_run(&dispatch, &caller, &meta, &prompt_head, &directive).await {
-    return task_http_error(error);
-  }
+  let successor = {
+    let features = Arc::clone(&features);
+    let dispatch = Arc::clone(&dispatch);
+    let completion = Arc::clone(&completion);
+    let caller = caller.clone();
+    let session_id = session_id.clone();
+    let event_index = fields.event_index;
+    async move {
+      let meta =
+        features.store.elone_session(&session_id, event_index, Some(&backend), &*dispatch, &*completion).await?;
+      let prompt_head = format!(
+        "{ELONE_BOOTSTRAP_OPENER} The dissatisfaction is usually with the most recent exchange before the takeover point. "
+      );
+      let directive = format!(
+        "Understand what the user wanted and where it went wrong, then give your read and a better approach. \
+         Confirm with the user before acting. {}",
+        successor_tree_note(&meta.id)
+      );
+      start_successor_run(&dispatch, &caller, &meta, &prompt_head, &directive).await?;
+      Ok::<_, StoreError>(meta)
+    }
+  };
+  let meta = match detached_run::run_to_end(successor).await {
+    Ok(meta) => meta,
+    Err(error) => return task_http_error(error),
+  };
   spawn_response(&features, &meta)
 }
 

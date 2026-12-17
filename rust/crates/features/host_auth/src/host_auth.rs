@@ -5,6 +5,7 @@
 //! changes a host to `ok` from a router rejection or an interactive check approves the host's bound login.
 
 use std::collections::HashMap;
+use std::fmt::{self, Display, Formatter};
 use std::fs;
 use std::future::Future;
 use std::io::{self, ErrorKind};
@@ -396,8 +397,8 @@ pub struct AliasNotInConfig {
   pub alias: String,
 }
 
-impl std::fmt::Display for AliasNotInConfig {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for AliasNotInConfig {
+  fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
     write!(f, "host alias {:?} is not in the ssh config", self.alias)
   }
 }

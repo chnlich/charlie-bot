@@ -163,7 +163,7 @@ pub async fn spawn_raw_log<C: Send + 'static>(
   }
   let raw = OpenOptions::new().create(true).append(true).mode(0o644).open(raw_path)?;
   let stderr = OpenOptions::new().create(true).append(true).mode(0o644).open(stderr_path)?;
-  let cgroup = spec.prepare_cgroup()?;
+  let mut cgroup = spec.prepare_cgroup()?;
   let (child_stdin, parent_stdin) = match stdin {
     RawStdin::Piped => piped_stdin()?,
     RawStdin::Null => (devnull_fd()?, None),
@@ -194,7 +194,7 @@ pub async fn spawn_raw_log<C: Send + 'static>(
   })
   .await
   .map_err(io::Error::other)??;
-  apply_turn_tree_limits(child.id().expect("spawned child has a process id"), cgroup.as_ref());
+  apply_turn_tree_limits(child.id().expect("spawned child has a process id"), cgroup.as_mut());
   Ok((SpawnedChild { child, cgroup }, claimed))
 }
 
@@ -219,12 +219,46 @@ pub async fn spawn_with_setup(
     | SpawnSetup::ChildSideTurnTree
     | SpawnSetup::ChildSideCgroup => spec.prepare_cgroup()?,
   };
+  spawn_in_prepared_cgroup(spec, pdeathsig, stdin, setup, cgroup).await
+}
+
+/// Spawn into the cgroup that `prepare_cgroup` returned. A child-side attach happens in the child before exec, so a
+/// cgroup that the startup sweep removed after its creation fails the spawn with `ENOENT`. That failure is retried once
+/// with the cgroup created again. The parent-side attach recreates the cgroup in `move_process_to_cgroup`.
+async fn spawn_in_prepared_cgroup(
+  spec: &SpawnSpec,
+  pdeathsig: Option<Signal>,
+  stdin: ChildStdin,
+  setup: SpawnSetup,
+  cgroup: Option<SessionCgroup>,
+) -> io::Result<SpawnedChild> {
+  match spawn_once(spec, pdeathsig, stdin, setup, cgroup.clone()).await {
+    Err(error)
+      if matches!(setup, SpawnSetup::ChildSideTurnTree | SpawnSetup::ChildSideCgroup)
+        && error.kind() == io::ErrorKind::NotFound
+        && cgroup.as_ref().is_some_and(|cgroup| !cgroup.path.is_dir()) =>
+    {
+      let cgroup = spec.prepare_cgroup()?;
+      spawn_once(spec, pdeathsig, stdin, setup, cgroup).await
+    }
+    result => result,
+  }
+}
+
+/// One spawn into `cgroup`, with the parent-side attach after the spawn when `setup` asks for it.
+async fn spawn_once(
+  spec: &SpawnSpec,
+  pdeathsig: Option<Signal>,
+  stdin: ChildStdin,
+  setup: SpawnSetup,
+  mut cgroup: Option<SessionCgroup>,
+) -> io::Result<SpawnedChild> {
   let (child_fds, parent_io) = captured_io(stdin)?;
   let prepared = PreparedSpawn::new(spec, pdeathsig, setup, cgroup.clone(), child_fds)?;
   let (outcome, status) = spawn_prepared(prepared).await?;
   let child = AgentChild::new(outcome, parent_io, status)?;
   if setup == SpawnSetup::ParentSideTurnTree {
-    apply_turn_tree_limits(child.id().expect("spawned child has a process id"), cgroup.as_ref());
+    apply_turn_tree_limits(child.id().expect("spawned child has a process id"), cgroup.as_mut());
   }
   Ok(SpawnedChild { child, cgroup })
 }
@@ -244,7 +278,7 @@ pub async fn spawn_detached_files(
   }
   let stdout = OpenOptions::new().create(true).append(true).mode(0o644).open(stdout_path)?;
   let stderr = OpenOptions::new().create(true).append(true).mode(0o644).open(stderr_path)?;
-  let cgroup = match setup {
+  let mut cgroup = match setup {
     SpawnSetup::None => None,
     SpawnSetup::ParentSideTurnTree
     | SpawnSetup::ChildSideTurnTree
@@ -262,7 +296,7 @@ pub async fn spawn_detached_files(
   let child =
     AgentChild::new(outcome, ParentIo { stdin: None, stdout: None, stderr: None }, status)?;
   if setup == SpawnSetup::ParentSideTurnTree {
-    apply_turn_tree_limits(child.id().expect("spawned child has a process id"), cgroup.as_ref());
+    apply_turn_tree_limits(child.id().expect("spawned child has a process id"), cgroup.as_mut());
   }
   Ok(SpawnedChild { child, cgroup })
 }
@@ -1140,7 +1174,7 @@ fn reap_pid(pid: u32) {
   }
 }
 
-fn apply_turn_tree_limits(pid: u32, cgroup: Option<&SessionCgroup>) {
+fn apply_turn_tree_limits(pid: u32, cgroup: Option<&mut SessionCgroup>) {
   if let Some(cgroup) = cgroup {
     cgroup::move_process_to_cgroup(pid, cgroup);
   }
@@ -1420,6 +1454,44 @@ mod tests {
     assert_eq!(unsafe { libc::getsid(pid as libc::pid_t) }, pid as libc::pid_t);
     fs::write(root.path().join("release"), "").unwrap();
     assert_eq!(spawned.child.wait().await.unwrap().code(), Some(0));
+  }
+
+  #[tokio::test]
+  async fn child_side_spawn_creates_the_session_cgroup_again_when_the_sweep_removed_it() {
+    let base = tempfile::tempdir().unwrap();
+    let slice = charliebot_core::cgroup::agents_slice_dir(base.path());
+    fs::create_dir_all(&slice).unwrap();
+    fs::write(slice.join("cgroup.subtree_control"), "").unwrap();
+    let config = SessionCgroupConfig {
+      base_dir: base.path().to_path_buf(),
+      memory_max_mb: 64,
+      swap_max_mb: 32,
+      tasks_max: 0,
+      enable_cpu_weight: false,
+      enable_io_weight: false,
+    };
+    let spec = SpawnSpec::new(
+      "/bin/sleep",
+      ["30"].into_iter().map(OsString::from).collect(),
+      None,
+      HashMap::new(),
+      Some("abcd1234-session".into()),
+      config,
+    );
+    let cgroup = spec.prepare_cgroup().unwrap();
+    let path = cgroup.as_ref().unwrap().path.clone();
+    // The startup sweep removes the empty cgroup between its creation and the child's attach.
+    fs::remove_dir_all(&path).unwrap();
+
+    let mut spawned =
+      spawn_in_prepared_cgroup(&spec, None, ChildStdin::Null, SpawnSetup::ChildSideCgroup, cgroup)
+        .await
+        .unwrap();
+
+    assert!(path.is_dir());
+    assert!(spawned.cgroup.is_some());
+    spawned.child.kill().await.unwrap();
+    spawned.child.wait().await.unwrap();
   }
 
   #[tokio::test]

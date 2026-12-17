@@ -30,6 +30,9 @@ pub struct SessionCgroup {
   pub memory_max_mb: i64,
   /// `memory.events` counters recorded before spawn.
   pub events_before: Option<(u64, u64)>,
+  /// The placement that created the cgroup, which creates it again with the same limits when the sweep removed it.
+  config: SessionCgroupConfig,
+  session_id: String,
 }
 
 impl SessionCgroup {
@@ -94,6 +97,8 @@ pub fn ensure_session_cgroup(
       path.display()
     ))
   })?;
+  #[cfg(any(test, feature = "test-support"))]
+  publish_test_control_files(&path)?;
   let limits = [
     (MEMORY_MAX_FILE_NAME, (config.memory_max_mb * 1024 * 1024).to_string()),
     (MEMORY_SWAP_MAX_FILE_NAME, (config.swap_max_mb * 1024 * 1024).to_string()),
@@ -207,6 +212,31 @@ fn create_leaf(leaf: &Cgroup) -> io::Result<()> {
   leaf.apply(&LeafSpec::new(), None)
 }
 
+/// On a test tree, which is a plain directory, publish the control files that the kernel gives a new leaf: the spawn
+/// writes the limit files of a leaf that a test removed and created again. A file that is already there stays.
+#[cfg(any(test, feature = "test-support"))]
+fn publish_test_control_files(leaf_dir: &Path) -> io::Result<()> {
+  if !(cfg!(test) || FAKE_HIERARCHY.load(Ordering::Relaxed)) {
+    return Ok(());
+  }
+  for name in [
+    PROCS_FILE_NAME,
+    "cgroup.threads",
+    "cgroup.subtree_control",
+    MEMORY_MAX_FILE_NAME,
+    MEMORY_SWAP_MAX_FILE_NAME,
+    PIDS_MAX_FILE_NAME,
+    CPU_WEIGHT_FILE_NAME,
+    IO_WEIGHT_FILE_NAME,
+  ] {
+    let file = leaf_dir.join(name);
+    if !file.exists() {
+      fs::write(file, "")?;
+    }
+  }
+  Ok(())
+}
+
 /// Whether this user may write to `path`, by the `access(2)` check that the startup log also makes.
 fn is_writable(path: &Path) -> bool {
   let path = CString::new(path.as_os_str().as_encoded_bytes()).expect("path has no NUL byte");
@@ -275,14 +305,17 @@ pub fn prepare_session_cgroup(
     events_before: read_memory_events(&path),
     path,
     memory_max_mb: config.memory_max_mb,
+    config: config.clone(),
+    session_id: session_id.to_string(),
   }))
 }
 
-/// Move a spawned process into its cgroup and set its OOM priority. Failures log their warnings and do not fail
+/// Move a spawned process into its cgroup and set its OOM priority. A cgroup that the startup sweep removed after its
+/// creation is created again with its limits, and the attach is repeated. Failures log their warnings and do not fail
 /// the spawn.
-pub fn move_process_to_cgroup(pid: u32, cgroup: &SessionCgroup) {
+pub fn move_process_to_cgroup(pid: u32, cgroup: &mut SessionCgroup) {
   let path = cgroup.path.join(PROCS_FILE_NAME);
-  if let Err(error) = attach_pid(&cgroup.path, pid) {
+  if let Err(error) = attach_recreating(pid, cgroup) {
     tracing::warn!(target: AGENTS_LOG_TARGET, pid, path = %path.display(), error = %error, "session_cgroup_move_failed");
   }
   let oom_path = proc_identity::process_dir(pid).join(OOM_SCORE_ADJ_FILE_NAME);
@@ -300,6 +333,19 @@ pub fn move_process_to_cgroup(pid: u32, cgroup: &SessionCgroup) {
 /// Attach `pid` by writing the leaf's `cgroup.procs` control file.
 fn attach_pid(cgroup_dir: &Path, pid: u32) -> io::Result<()> {
   open_hierarchy(cgroup_dir)?.root().attach(pid)
+}
+
+/// Attach `pid`. When the cgroup directory is gone, the startup sweep removed it after its creation: it is created again
+/// with its limits, its counters restart from zero, and the attach is repeated once.
+fn attach_recreating(pid: u32, cgroup: &mut SessionCgroup) -> io::Result<()> {
+  match attach_pid(&cgroup.path, pid) {
+    Err(error) if error.kind() == io::ErrorKind::NotFound && !cgroup.path.is_dir() => {
+      cgroup.path = ensure_session_cgroup(&cgroup.config, &cgroup.session_id)?;
+      cgroup.events_before = read_memory_events(&cgroup.path);
+      attach_pid(&cgroup.path, pid)
+    }
+    result => result,
+  }
 }
 
 /// Remove every empty `charliebot-sess-*` cgroup in the session slices, whichever home made it. A populated one stays and
@@ -447,6 +493,36 @@ mod tests {
 
   fn leaf_path(root: &Path, slice: &str) -> PathBuf {
     leaf_slice(root, slice).join(session_cgroup_name(SESSION_ID))
+  }
+
+  #[test]
+  fn move_creates_the_session_cgroup_again_when_the_sweep_removed_it_before_the_attach() {
+    let root = fake_slices();
+    let config = SessionCgroupConfig {
+      base_dir: root.path().to_path_buf(),
+      memory_max_mb: 64,
+      swap_max_mb: 32,
+      tasks_max: 0,
+      enable_cpu_weight: false,
+      enable_io_weight: false,
+    };
+    let mut cgroup = prepare_session_cgroup(&config, Some(SESSION_ID)).unwrap().unwrap();
+    fs::remove_dir_all(&cgroup.path).unwrap();
+    let mut child = std::process::Command::new("/bin/sleep").arg("30").spawn().unwrap();
+    let pid = child.id();
+
+    move_process_to_cgroup(pid, &mut cgroup);
+
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(cgroup.path.is_dir());
+    assert_eq!(
+      fs::read_to_string(cgroup.path.join(MEMORY_MAX_FILE_NAME)).unwrap(),
+      format!("{}\n", 64 * 1024 * 1024)
+    );
+    assert!(
+      fs::read_to_string(cgroup.path.join(PROCS_FILE_NAME)).unwrap().contains(&pid.to_string())
+    );
   }
 
   /// A leaf as the kernel publishes one: the core control files, the limit files the spawn writes and the weight

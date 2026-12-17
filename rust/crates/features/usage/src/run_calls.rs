@@ -7,6 +7,10 @@
 use std::collections::HashMap;
 
 use anyhow::{Context, anyhow, bail};
+use charliebot_core::event_types::{
+  USAGE_CACHE_CREATION_INPUT_TOKENS, USAGE_CACHE_READ_INPUT_TOKENS, USAGE_INPUT_TOKENS,
+  USAGE_OUTPUT_TOKENS,
+};
 use charliebot_services::usage::{RecordKind, cache_write_1h_split};
 use rusqlite::types::Value as SqlValue;
 use serde_json::{Map, Value};
@@ -144,14 +148,14 @@ fn messages(objects: &[Value]) -> anyhow::Result<Vec<Call>> {
       continue;
     }
     let record_id = format!("{CALL_PREFIX}{id}");
-    let cache_write = int_field(usage, "cache_creation_input_tokens")?;
+    let cache_write = int_field(usage, USAGE_CACHE_CREATION_INPUT_TOKENS)?;
     let call = Call {
       id: id.to_string(),
       model: model.to_string(),
-      input: int_field(usage, "input_tokens")?,
+      input: int_field(usage, USAGE_INPUT_TOKENS)?,
       cache_write,
-      cache_read: int_field(usage, "cache_read_input_tokens")?,
-      streamed_output: int_field(usage, "output_tokens")?,
+      cache_read: int_field(usage, USAGE_CACHE_READ_INPUT_TOKENS)?,
+      streamed_output: int_field(usage, USAGE_OUTPUT_TOKENS)?,
       cache_write_1h: cache_write_1h_split(usage, cache_write, &record_id)?,
     };
     match position.get(id) {

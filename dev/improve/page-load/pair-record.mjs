@@ -15,7 +15,7 @@
 //   first_request_wall_time_ms  the wallTime of the navigation's first requestWillBeSent, in ms
 //   devtools_requests           every DevTools request of the navigation, in the order DevTools sent it: request_id,
 //                               url, method, loader_id, start_ms, wall_time_ms, from_disk_cache, from_service_worker,
-//                               end_event ('Network.loadingFinished', 'Network.loadingFailed' or null), end_ms
+//                               status, end_event ('Network.loadingFinished', 'Network.loadingFailed' or null), end_ms
 //   devtools_netlog_pairs       the pair that the matching gives each own-loader DevTools request it pairs: request_id,
 //                               netlog_source_id, devtools_start_ms, netlog_begin_ms, raw_delta_ms, candidate_count
 //   unpaired_devtools_requests  each own-loader DevTools request the matching does not pair: request_id, url, and
@@ -62,6 +62,7 @@ function devtoolsRequestOf(request, event) {
     wall_time_ms: event === null ? null : msOf(event.wall_time),
     from_disk_cache: request.fromDiskCache,
     from_service_worker: request.fromServiceWorker,
+    status: request.status ?? null,
     end_event: endEventOf(request),
     end_ms: request.endMs,
   };

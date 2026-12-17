@@ -255,6 +255,8 @@ that window.
 The candidates of the group include a NetLog request of another loader that lies in the window, because NetLog names no
 loader. Such a request is part of the group total, so it moves the total when it lies in a span. Rows measured under the
 close rule had a different group total: do not compare them with this definition.
+Against the close rule the held cases move by +bytes(204) (+bytes(206) in 0605Z-repeat-9), the other-loader request,
+which is why those rows are not compared.
 
 The held cases of the pair-record fixtures (captures 20261205T0317Z and 20261205T0605Z) have these group totals. The old
 total is the origin/main candidate group (`candidatesOf` with the window rule); the new total is the branch group

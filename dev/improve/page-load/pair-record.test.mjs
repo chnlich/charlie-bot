@@ -99,7 +99,7 @@ function tracesOf(fixture) {
 }
 
 // What the record's devtools_requests must hold for the events: each requestWillBeSent event in order, with its
-// loadingFinished event's time, and the response flags, which the events do not carry, as null.
+// loadingFinished event's time, and the response flags and status, which the events do not carry, as null.
 function expectedRequestsOf(events) {
   return events.filter((event) => event.method === WILL_BE_SENT).map((event) => {
     const finished = events.find((other) => other.method === LOADING_FINISHED && other.request_id === event.request_id);
@@ -112,6 +112,7 @@ function expectedRequestsOf(events) {
       wall_time_ms: event.wall_time === null ? null : event.wall_time * 1000,
       from_disk_cache: null,
       from_service_worker: null,
+      status: null,
       end_event: finished === undefined ? null : LOADING_FINISHED,
       end_ms: finished === undefined ? null : finished.timestamp * 1000,
     };
@@ -204,6 +205,19 @@ for (const name of NAMES) {
     }
   });
 }
+
+test('a record keeps the response status that each DevTools request of its trace holds', () => {
+  const fixture = fixtureOf(NAMES[0]);
+  const traces = tracesOf(fixture);
+  const own = traces[fixture.navigation];
+  for (const request of own.requests) request.status = 200;
+  const clock = clockOffsetsOf(fixture.netlog.requests, {
+    origin: fixture.origin, documentPath: fixture.documentPath, devtoolsNavigations: traces,
+  })[fixture.navigation];
+  const record = navigationRecordOf({ netlog: fixture.netlog, requests: fixture.netlog.requests, clock, trace: own });
+  assert.ok(record.devtools_requests.length > 0);
+  assert.ok(record.devtools_requests.every((request) => request.status === 200));
+});
 
 test('no header key or header value reaches the fixtures or the record', () => {
   const headerKey = /header|cookie|authori[sz]ation/i;

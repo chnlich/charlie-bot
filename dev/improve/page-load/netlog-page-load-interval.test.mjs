@@ -839,14 +839,53 @@ test('a 10 ms request-start mismatch writes its dump first, then refuses the loa
     }]);
     assert.equal(dump.host_loadavg_1m, 1.25);
     assert.equal(dump.other_trial_serve_running, true);
-    assert.deepEqual(dump.request_pairs, [{
-      netlog_source_id: entry.source_id,
-      netlog_begin_ms: 120,
+    // The candidate rule gives the status request no candidate: its raw difference is -10 ms, outside the window. So the
+    // row pairs nothing, and its reason names the nearest NetLog request's miss, as the record does.
+    const { reason, ...fields } = dump.request_pairs[0];
+    assert.equal(dump.request_pairs.length, 1);
+    assert.deepEqual(fields, {
+      netlog_source_id: null,
+      netlog_begin_ms: null,
       devtools_request_id: '0-2',
       devtools_loader_id: 'loader-0',
       devtools_start_ms: 130,
-      delta_ms: -10,
-    }]);
+      delta_ms: null,
+    });
+    assert.match(reason, /raw difference of -10\.000 ms and a corrected difference of -10\.000 ms/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a dump pairs each own-loader request by the candidate rule, not each NetLog request with each DevTools request', () => {
+  const netlog = netlogOf([
+    { path: '/', begin: 0, end: 100, filtered: 359 },
+    { path: '/static/app.js', begin: 100, end: 400, filtered: 300 },
+    { path: '/api/sessions/status?filter=all&ids=painted', begin: 120, end: 200, coded: 55 },
+    { path: '/api/sessions/status?filter=all&ids=painted', begin: 500, end: 520, coded: 55 },
+  ]);
+  const traces = devtoolsNavigationsOf(netlog);
+  const status = traces[0].requests.find((request) => isStatusHref(request.href));
+  status.startMs += 10;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-dump-test-'));
+  try {
+    const counting = {
+      origin: ORIGIN,
+      documentPath: '/',
+      counted: ['/', '/static/app.js', '/api/sessions/status?filter=all&ids=painted'],
+      background: [],
+    };
+    assert.throws(() => readColdSession(dir, netlog, traces, counting, FIXTURE_HOST), /has no NetLog match/);
+    const [dumpName] = fs.readdirSync(dir).filter((name) => name.startsWith('gate-dump-'));
+    const dump = JSON.parse(fs.readFileSync(path.join(dir, dumpName), 'utf8'));
+    // The status URL has two own-loader DevTools requests and two NetLog requests. The first DevTools request has no
+    // candidate (its 120 ms NetLog request lies 10 ms before it), so it pairs nothing and names that miss. The second
+    // pairs with its own 500 ms request. The cross product gave four rows; the candidate rule gives one row per request.
+    assert.equal(dump.request_pairs.length, 2);
+    const paired = dump.request_pairs.filter((row) => row.netlog_source_id !== null);
+    assert.deepEqual(paired.map((row) => [row.netlog_begin_ms, row.delta_ms]), [[500, 0]]);
+    const [unpaired] = dump.request_pairs.filter((row) => row.netlog_source_id === null);
+    assert.match(unpaired.reason, /raw difference of -10\.000 ms/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

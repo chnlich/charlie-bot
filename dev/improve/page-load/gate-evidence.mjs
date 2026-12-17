@@ -11,7 +11,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { clockOffsetsOf, clockPairsBeyond } from './devtools-netlog-correlation.mjs';
+import {
+  clockOffsetsOf, clockPairsBeyond, isOwnLoader, missReportOf, pairingOf,
+} from './devtools-netlog-correlation.mjs';
 import { requestsOf } from './netlog-page-load-interval.mjs';
 import { navigationRecordOf } from './pair-record.mjs';
 
@@ -94,6 +96,37 @@ export function clockRowOf({ page, kind, file, clock, host, netlog, requests, tr
   };
 }
 
+// One request row of a dump: the NetLog request that the candidate rule pairs a DevTools request with, with the raw
+// delta (NetLog begin minus DevTools start), or nulls when it pairs nothing. `reason` says why a request pairs nothing,
+// as pair-record.mjs reports it: the start-order span's reason, else the nearest NetLog request's miss report.
+function requestRowOf(devtoolsRequest, netlogRequest, reason) {
+  return {
+    netlog_source_id: netlogRequest === null ? null : netlogRequest.sourceId,
+    netlog_begin_ms: netlogRequest === null ? null : netlogRequest.begin,
+    devtools_request_id: devtoolsRequest.requestId,
+    devtools_loader_id: devtoolsRequest.loaderId,
+    devtools_start_ms: devtoolsRequest.startMs,
+    delta_ms: netlogRequest === null ? null : netlogRequest.begin - devtoolsRequest.startMs,
+    reason,
+  };
+}
+
+// The request rows of one URL in one navigation, by the candidate rule the matching uses (pairingOf): one row per
+// own-loader DevTools request of the URL, in trace order. A request of another loader is not paired, so it has no row.
+export function requestPairsOf({ requests, trace, clock, href }) {
+  return trace.requests.filter((request) => request.href === href && isOwnLoader(request, trace))
+    .map((devtoolsRequest) => {
+      try {
+        const { netlogRequest, spanReason } = pairingOf(devtoolsRequest, requests, clock, trace);
+        const reason = netlogRequest !== null ? null : spanReason ?? missReportOf(devtoolsRequest, requests, clock);
+        return requestRowOf(devtoolsRequest, netlogRequest, reason);
+      } catch (error) {
+        if (error.gate === undefined) throw error;
+        return requestRowOf(devtoolsRequest, null, error.message);
+      }
+    });
+}
+
 // The dump of one refusal. `gate` is the gate's kind, the failing URL and the tolerance the gate applies; `navigation`
 // is the navigation whose DevTools trace the dump reads.
 function dumpOf({
@@ -103,7 +136,9 @@ function dumpOf({
   const trace = traces[navigation];
   const requests = requestsOf(netlog);
   const candidates = requests.filter((request) => request.href === gate.href);
-  const devtoolsRequests = trace.requests.filter((request) => request.href === gate.href);
+  const clocks = clockOffsetsOf(requests, {
+    origin, documentPath, devtoolsNavigations: traces, countServiceWorkerNavigations,
+  });
   return {
     gate: gate.kind,
     message,
@@ -121,17 +156,8 @@ function dumpOf({
       source_id: request.sourceId,
       events: netlogEntriesOf(netlog, request.sourceId),
     })),
-    clock_loads: clockOffsetsOf(requests, {
-      origin, documentPath, devtoolsNavigations: traces, countServiceWorkerNavigations,
-    }).map((clock) => clockFieldsOf(clock)),
-    request_pairs: candidates.flatMap((request) => devtoolsRequests.map((devtoolsRequest) => ({
-      netlog_source_id: request.sourceId,
-      netlog_begin_ms: request.begin,
-      devtools_request_id: devtoolsRequest.requestId,
-      devtools_loader_id: devtoolsRequest.loaderId,
-      devtools_start_ms: devtoolsRequest.startMs,
-      delta_ms: request.begin - devtoolsRequest.startMs,
-    }))),
+    clock_loads: clocks.map((clock) => clockFieldsOf(clock)),
+    request_pairs: requestPairsOf({ requests, trace, clock: clocks[navigation], href: gate.href }),
   };
 }
 

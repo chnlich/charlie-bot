@@ -21,16 +21,21 @@
 //   X2: entry 176 stays a candidate and pairs with the font as its only candidate.
 //   X3: a request that sends and then fails stays a candidate.
 //   X4: a DevTools request with no candidate left refuses the load with the match gate.
+//   X5: an unsent failure inside the font's span does not block the pair: the later attempt pairs with the font.
+//   X6: the load output's sample lists entry 175 as excluded, with its source id and reason.
 //
 //   node --test dev/improve/page-load/abandoned-attempt.test.mjs
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { candidatesOf, clockOffsetsOf, pairingOf } from './devtools-netlog-correlation.mjs';
 import { readLoadFromNetlog, requestsOf } from './netlog-page-load-interval.mjs';
+import { readPageSamples } from './pageloads.mjs';
 
 const FIXTURE = fileURLToPath(new URL('./fixtures/abandoned-attempt/font-case.json', import.meta.url));
 const fixture = JSON.parse(fs.readFileSync(FIXTURE, 'utf8'));
@@ -392,4 +397,59 @@ test('X4: a DevTools request with no candidate left refuses the load with the ma
   assert.equal(pairing.netlogRequest, null);
   assert.throws(() => unsentReadOf(netlog, trace), (error) => error.gate?.kind === 'match'
     && error.gate.href === UNSENT_FONT_HREF);
+});
+
+// An attempt of the font's URL that ended with no status and no body, as the abandoned attempt of font-case.json did.
+// It begins 0.31 ms after the font's DevTools start, so it is the close candidate that the later attempt replaces.
+const ABANDONED_ENTRY = {
+  source_id: 4, method: 'GET', url_path: unsent.fontPath, begin_ms: 1000.31, end_ms: 1000.9,
+  events: [
+    { event: 'REQUEST_ALIVE', phase: 1 },
+    { event: 'URL_REQUEST_START_JOB', phase: 1 },
+    { event: 'REQUEST_ALIVE', phase: 2 },
+  ],
+};
+
+test('X5: an unsent failure inside the font span does not block the later attempt from pairing', () => {
+  // Entry 175 moved to begin at 1050, inside the font's span and after the abandoned attempt. Were it a candidate, it
+  // would be a second later attempt, and the pair would be refused.
+  const unsentInSpan = { ...ENTRY_175, source_id: 3, begin_ms: 1050, end_ms: 1060 };
+  const netlog = recordedNetlogOf([
+    DOCUMENT, fontRequest(ABANDONED_ENTRY), fontRequest(unsentInSpan), fontRequest(ENTRY_176),
+  ]);
+  const trace = unsentTraceOf();
+  const { requests, clocks } = unsentCorrelationOf(netlog, trace);
+  assert.equal(requests.find((request) => request.sourceId === unsentInSpan.source_id).sent, false);
+
+  const pairing = pairingOf(trace.requests[1], requests, clocks[0], trace);
+  assert.equal(pairing.netlogRequest.sourceId, ENTRY_176.source_id);
+  assert.equal(pairing.abandonedAttempt.sourceId, ABANDONED_ENTRY.source_id);
+});
+
+// The load output's sample record: the excluded requests of the load, each with its source id and reason, as the
+// driver reads the netlog file.
+test('X6: the load output lists entry 175 as excluded, with its source id and reason', () => {
+  const netlog = recordedNetlogOf([DOCUMENT, fontRequest(ENTRY_175), fontRequest(ENTRY_176)]);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'excluded-output-test-'));
+  try {
+    const file = path.join(dir, 'netlog-synthetic-chat-cold-0.json');
+    fs.writeFileSync(file, JSON.stringify(netlog));
+    const trace = { ...unsentTraceOf(), host: { loadavg_1m: 1.25, other_trial_serve_running: false } };
+    const run = { kind: 'cold', file, traces: [trace], loads: [0] };
+    const counting = {
+      origin: unsent.origin, documentPath: unsent.documentPath, counted: [unsent.documentPath, unsent.fontPath],
+      background: [],
+    };
+    const { cold: [sample] } = readPageSamples({
+      page: 'chat', label: 'synthetic', outDir: dir, counting, runs: [run], deltaRows: [],
+    });
+    assert.equal(sample.excluded.length, 1);
+    const [excluded] = sample.excluded;
+    assert.deepEqual(Object.keys(excluded).sort(), ['reason', 'source_id']);
+    assert.equal(excluded.source_id, ENTRY_175.source_id);
+    assert.match(excluded.reason, /-400/);
+    assert.match(excluded.reason, /HTTP_TRANSACTION_SEND_REQUEST/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

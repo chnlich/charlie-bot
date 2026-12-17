@@ -222,16 +222,17 @@ export function pageLoadLine(label, page, fetches, measured) {
   return fields.join(' ');
 }
 
-// The page-load sample and the matching of each counted request, read from one netlog file. A clock or request-start
-// refusal writes its dump before it is rethrown. A refusal names the file, whose name carries the class and the
-// session, and the reader names the navigation.
+// The page-load sample and the matching of each counted request, read from one netlog file. The sample carries the
+// load's excluded requests, each with its source id and reason. A clock or request-start refusal writes its dump before
+// it is rethrown. A refusal names the file, whose name carries the class and the session, and the reader names the
+// navigation.
 function sampleOf({ netlog, file, load, kind, traces, counting, evidence, countServiceWorkerNavigations }) {
   try {
-    const { sample, matches, document, preloadLegs } = readLoadFromNetlog(netlog, {
+    const { sample, matches, excluded, document, preloadLegs } = readLoadFromNetlog(netlog, {
       ...counting, load, devtoolsNavigations: traces, clockToleranceMs: DEVTOOLS_CLOCK_TOLERANCE_MS,
       countServiceWorkerNavigations,
     });
-    return { sample: { ...sample, netlog: path.basename(file) }, matches, document, preloadLegs };
+    return { sample: { ...sample, netlog: path.basename(file), excluded }, matches, document, preloadLegs };
   } catch (error) {
     if (error.gate !== undefined) {
       writeGateDump({

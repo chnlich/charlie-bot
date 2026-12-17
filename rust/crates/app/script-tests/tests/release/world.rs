@@ -383,7 +383,7 @@ fn install_artifacts(artifact: &Path) {
   let binaries = [
     (
       "charliebot",
-      "#!/usr/bin/env bash\nif [ \"$1 $2 $3\" = \"disk-sweep release-logs --apply\" ]; then\n  printf 'release_logs\\t/synthetic/log\\t0\\tcandidate\\tunchanged-720h\\n'\n  exit 0\nfi\nexit 1\n",
+      "#!/usr/bin/env bash\nif [ \"$1 $2 $3\" = \"disk-sweep release-logs --apply\" ]; then\n  printf 'release_logs\\t/synthetic/log\\t0\\tcandidate\\tunchanged-168h\\n'\n  exit 0\nfi\nexit 1\n",
     ),
     ("charliebot-server", "fake server binary\n"),
   ];

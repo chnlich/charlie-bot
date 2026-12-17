@@ -671,7 +671,7 @@ fn release_retention_reuses_the_class_selector_and_keeps_recent_current_and_roll
     ("new-3", 1),
     ("new-4", 2),
     ("new-5", 3),
-    ("sha-young-stamp", 20),
+    ("sha-young-stamp", RELEASE_LOG_RETENTION_DAYS as i64 - 1),
     ("sha-old-stamp", RELEASE_LOG_RETENTION_DAYS as i64 + 1),
     ("sha-current-stamp", 45),
     ("sha-rollback-stamp", 50),
@@ -689,6 +689,7 @@ fn release_retention_reuses_the_class_selector_and_keeps_recent_current_and_roll
     proc_root: &proc_root,
   };
 
+  assert_eq!(RELEASE_LOG_RETENTION_DAYS, 7);
   assert_eq!(RELEASE_LOG_KEEP_NEWEST, 5);
   let selections = select_for_release(&request).unwrap().classes;
   assert_eq!(

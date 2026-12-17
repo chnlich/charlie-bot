@@ -19,7 +19,7 @@ use crate::standing::{
 };
 
 /// Release logs older than this many days are eligible for cleanup.
-pub const RELEASE_LOG_RETENTION_DAYS: u64 = 30;
+pub const RELEASE_LOG_RETENTION_DAYS: u64 = 7;
 /// The five newest logs stay regardless of age.
 pub const RELEASE_LOG_KEEP_NEWEST: usize = 5;
 /// Maximum time a release log cleanup may spend scanning and deleting.

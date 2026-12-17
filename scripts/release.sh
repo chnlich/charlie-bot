@@ -44,7 +44,7 @@
 #              the prune log. A deleted version re-releases with `scripts/release.sh <commit>` while CI keeps its
 #              artifact for 30 days;
 #   release-logs runs the installed CLI's disk_sweep `release_logs` selector, writes its candidates to the stage log,
-#              then removes only logs past the 30-day line that are not among the newest five, `current`, rollback or
+#              then removes only logs past the 7-day line that are not among the newest five, `current`, rollback or
 #              in-use evidence.
 #
 # The release checks live on the switch, not here: scripts/switch-server.sh runs every check that needs no model

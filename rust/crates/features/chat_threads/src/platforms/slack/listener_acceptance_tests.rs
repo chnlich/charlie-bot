@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::channel_harness::read_points;
 use crate::driver::ChannelDriver;
@@ -21,14 +22,14 @@ use charliebot_core::test_support::LogCapture;
 use charliebot_services::Late;
 use charliebot_services::turn::TurnContribution;
 use charliebot_store::listener_files::{self, ListenerFile};
-use charliebot_store::metadata::{SessionMetadata, TaskProfile};
+use charliebot_store::metadata::{SessionMetadata, SessionStatus, TaskProfile};
 use serde_json::{Value, json};
 
 use crate::platforms::slack::listener_intake::{catch_up_session, handle_message};
 use crate::platforms::slack::slack_listener::{
   backfill_followed_threads, handle_app_mention, summon_session_id,
 };
-use crate::platforms::slack::test_support::{FakeApi, Home, recent_ts};
+use crate::platforms::slack::test_support::{FakeApi, Home, recent_ts, wait_until};
 use crate::platforms::slack::thread_adapter::SlackThreadAdapter;
 use crate::platforms::slack::thread_contract::SLACK;
 
@@ -1177,4 +1178,229 @@ async fn an_attached_place_reads_the_thread_speakers_only_when_the_member_list_l
 
   api.set_members_error(json!({"ok": false, "error": "channel_not_found"}));
   adapter.operator_present(&address).await.expect_err("another Slack error fails loud");
+}
+
+/// Lets the side effects that a handled event starts on its own task run, before an assertion that expects none.
+async fn settle() {
+  tokio::time::sleep(Duration::from_millis(100)).await;
+}
+
+/// The `reactions.add` request bodies the fake served, in order.
+fn reactions(api: &FakeApi) -> Vec<Value> {
+  api.calls().into_iter().filter(|call| call.1 == "/api/reactions.add").map(|call| call.2).collect()
+}
+
+/// The stored events of `session_id` whose Slack message id is `ts`.
+fn stored_for_message(home: &Home, session_id: &str, ts: &str) -> Vec<Value> {
+  home
+    .events(session_id)
+    .into_iter()
+    .filter(|event| event[SLACK.name]["message_id"].as_str() == Some(ts))
+    .collect()
+}
+
+/// The two events Socket Mode sends for one person's `@` in a thread: a `message` and an `app_mention`, with one ts.
+fn at_events(thread_ts: &str, mention_ts: &str) -> (Value, Value) {
+  let text = "<@U_BOT> follow-up";
+  let message = json!({
+    "type": "message", "channel": CHANNEL, "user": "U_ALLOWED", "ts": mention_ts,
+    "thread_ts": thread_ts, "text": text,
+  });
+  let app_mention = json!({
+    "type": "app_mention", "user": "U_ALLOWED", "channel": CHANNEL, "ts": mention_ts,
+    "thread_ts": thread_ts, "text": text,
+  });
+  (message, app_mention)
+}
+
+/// The two events Socket Mode sends for a bot's `@` in a thread. Slack sends the bot's `app_mention` without a
+/// user, which the mention handler drops.
+fn bot_at_events(thread_ts: &str, mention_ts: &str) -> (Value, Value) {
+  let text = "<@U_BOT> bot note";
+  let message = json!({
+    "type": "message", "subtype": "bot_message", "channel": CHANNEL, "bot_id": "B_OTHER",
+    "ts": mention_ts, "thread_ts": thread_ts, "text": text,
+  });
+  let app_mention = json!({
+    "type": "app_mention", "bot_id": "B_OTHER", "channel": CHANNEL, "ts": mention_ts,
+    "thread_ts": thread_ts, "text": text,
+  });
+  (message, app_mention)
+}
+
+/// Hands one event to the listener as Socket Mode would: an `app_mention` to the mention handler, a `message` to the
+/// message handler. Returns the session that took it.
+async fn hand_over(home: &Home, api: &FakeApi, event: &Value) -> Option<String> {
+  let client = Arc::clone(&api.client);
+  if event["type"] == "app_mention" {
+    handle_app_mention(event, Some(TEAM), &home.handles, client).await.unwrap()
+  } else {
+    handle_message(event, Some(TEAM), &home.handles, client).await.unwrap()
+  }
+}
+
+/// Asserts that the `@` at `mention_ts` in `session_id` got one `eyes` reaction, started one round, and is stored
+/// once as an operator's mention, whichever of its two events arrived first.
+fn assert_one_mention(home: &Home, api: &FakeApi, session_id: &str, mention_ts: &str) {
+  let sent = reactions(api);
+  assert_eq!(sent.len(), 1, "one reaction: {sent:?}");
+  assert_eq!(sent[0]["name"], "eyes");
+  assert_eq!(sent[0]["timestamp"], mention_ts);
+  assert_eq!(home.launches().len(), 1, "one round");
+  let stored = stored_for_message(home, session_id, mention_ts);
+  assert_eq!(stored.len(), 1, "the @ is stored once: {stored:?}");
+  assert_eq!(stored[0]["slack"]["listener_arrival"].as_str(), Some("mention"));
+  assert_eq!(stored[0]["slack"]["mention_ts"].as_str(), Some(mention_ts));
+  assert_eq!(stored[0]["slack"]["sender_role"].as_str(), Some("operator"));
+}
+
+/// Asserts that a bot's `@` at `mention_ts` joined the armed batch as an ordinary message: no reaction, no round, and
+/// the batch waiting out its quiet delay.
+async fn assert_bot_joins_batch(home: &Home, api: &FakeApi, session_id: &str, mention_ts: &str) {
+  assert_eq!(home.pending_follow_wakes(&SLACK, session_id).await, 1, "the batch is armed");
+  assert!(reactions(api).is_empty(), "a bot's @ gets no reaction");
+  assert!(home.launches().is_empty(), "a bot's @ starts no round");
+  let stored = stored_for_message(home, session_id, mention_ts);
+  assert_eq!(stored.len(), 1, "the bot's @ is stored once: {stored:?}");
+  assert_eq!(stored[0]["slack"]["listener_arrival"].as_str(), Some("thread"));
+}
+
+#[tokio::test]
+async fn a_persons_at_whose_message_event_comes_first_starts_one_round_at_once_as_a_mention() {
+  let home = Home::new();
+  let api = FakeApi::start(&[]).await;
+  home.plain_session("s-thread").await;
+  let thread_ts = recent_ts(1);
+  listen_thread(&home, "s-thread", &thread_ts, None).await;
+  let mention_ts = recent_ts(2);
+  let (message, app_mention) = at_events(&thread_ts, &mention_ts);
+
+  assert_eq!(hand_over(&home, &api, &message).await.as_deref(), Some("s-thread"));
+  assert_eq!(hand_over(&home, &api, &app_mention).await.as_deref(), Some("s-thread"));
+  wait_until(|| home.launches().len() == 1 && reactions(&api).len() == 1).await;
+  // Each event delivered again, after the round has started, adds no reaction and no round.
+  hand_over(&home, &api, &message).await;
+  hand_over(&home, &api, &app_mention).await;
+  settle().await;
+  assert_one_mention(&home, &api, "s-thread", &mention_ts);
+}
+
+#[tokio::test]
+async fn a_persons_at_whose_app_mention_comes_first_starts_one_round_at_once_as_a_mention() {
+  let home = Home::new();
+  let api = FakeApi::start(&[]).await;
+  home.plain_session("s-thread").await;
+  let thread_ts = recent_ts(1);
+  listen_thread(&home, "s-thread", &thread_ts, None).await;
+  let mention_ts = recent_ts(2);
+  let (message, app_mention) = at_events(&thread_ts, &mention_ts);
+
+  assert_eq!(hand_over(&home, &api, &app_mention).await.as_deref(), Some("s-thread"));
+  hand_over(&home, &api, &message).await;
+  wait_until(|| home.launches().len() == 1 && reactions(&api).len() == 1).await;
+  hand_over(&home, &api, &app_mention).await;
+  hand_over(&home, &api, &message).await;
+  settle().await;
+  assert_one_mention(&home, &api, "s-thread", &mention_ts);
+}
+
+#[tokio::test]
+async fn both_events_of_an_at_handled_at_once_and_each_twice_start_one_round_and_one_reaction() {
+  let home = Home::new();
+  let api = FakeApi::start(&[]).await;
+  home.plain_session("s-thread").await;
+  let thread_ts = recent_ts(1);
+  listen_thread(&home, "s-thread", &thread_ts, None).await;
+  let mention_ts = recent_ts(2);
+  let (message, app_mention) = at_events(&thread_ts, &mention_ts);
+
+  tokio::join!(
+    hand_over(&home, &api, &message),
+    hand_over(&home, &api, &app_mention),
+    hand_over(&home, &api, &message),
+    hand_over(&home, &api, &app_mention),
+  );
+  wait_until(|| home.launches().len() == 1 && reactions(&api).len() == 1).await;
+  settle().await;
+  assert_one_mention(&home, &api, "s-thread", &mention_ts);
+}
+
+#[tokio::test]
+async fn a_repeat_of_a_stored_at_reopens_no_archived_session() {
+  let home = Home::new();
+  let api = FakeApi::start(&[]).await;
+  home.plain_session("s-thread").await;
+  let thread_ts = recent_ts(1);
+  listen_thread(&home, "s-thread", &thread_ts, None).await;
+  let mention_ts = recent_ts(2);
+  let (message, app_mention) = at_events(&thread_ts, &mention_ts);
+  hand_over(&home, &api, &message).await;
+  wait_until(|| home.launches().len() == 1 && reactions(&api).len() == 1).await;
+
+  home.features.store.archive_session("s-thread").await.unwrap();
+  hand_over(&home, &api, &app_mention).await;
+  settle().await;
+
+  assert_eq!(home.launches().len(), 1, "the repeat starts no second round");
+  assert_eq!(reactions(&api).len(), 1, "the repeat adds no reaction");
+  let meta = home.features.store.get_session("s-thread").await.unwrap().unwrap();
+  assert_eq!(meta.status, SessionStatus::Archived, "the repeat reopens nothing");
+}
+
+#[tokio::test]
+async fn a_bots_at_joins_the_batch_with_no_reaction_when_its_message_event_comes_first() {
+  let home = Home::new();
+  let api = FakeApi::start(&[]).await;
+  home.plain_session("s-thread").await;
+  let thread_ts = recent_ts(1);
+  listen_thread(&home, "s-thread", &thread_ts, None).await;
+  let mention_ts = recent_ts(2);
+  let (message, app_mention) = bot_at_events(&thread_ts, &mention_ts);
+
+  assert_eq!(hand_over(&home, &api, &message).await.as_deref(), Some("s-thread"));
+  hand_over(&home, &api, &app_mention).await;
+  settle().await;
+  assert_bot_joins_batch(&home, &api, "s-thread", &mention_ts).await;
+}
+
+#[tokio::test]
+async fn a_bots_at_joins_the_batch_with_no_reaction_when_its_app_mention_comes_first() {
+  let home = Home::new();
+  let api = FakeApi::start(&[]).await;
+  home.plain_session("s-thread").await;
+  let thread_ts = recent_ts(1);
+  listen_thread(&home, "s-thread", &thread_ts, None).await;
+  let mention_ts = recent_ts(2);
+  let (message, app_mention) = bot_at_events(&thread_ts, &mention_ts);
+
+  hand_over(&home, &api, &app_mention).await;
+  assert_eq!(hand_over(&home, &api, &message).await.as_deref(), Some("s-thread"));
+  settle().await;
+  assert_bot_joins_batch(&home, &api, "s-thread", &mention_ts).await;
+}
+
+#[tokio::test]
+async fn an_at_in_an_unlistened_thread_summons_once_in_either_order() {
+  for message_first in [true, false] {
+    let home = Home::new();
+    let api = FakeApi::start(&[]).await;
+    let ts = recent_ts(1);
+    let text = "<@U_BOT> hi";
+    let message = channel_message("U_ALLOWED", &ts, text, json!({}));
+    let app_mention = json!({
+      "type": "app_mention", "user": "U_ALLOWED", "channel": CHANNEL, "ts": ts, "text": text,
+    });
+    let (first, second) =
+      if message_first { (&message, &app_mention) } else { (&app_mention, &message) };
+
+    hand_over(&home, &api, first).await;
+    hand_over(&home, &api, second).await;
+    wait_until(|| home.launches().len() == 1 && reactions(&api).len() == 1).await;
+    settle().await;
+
+    let summon = summon_session_id(TEAM, CHANNEL, &ts);
+    assert_eq!(home.launches()[0].0, summon, "the summon's session runs the one round");
+    assert_eq!(home.launches().len(), 1, "one round");
+    assert_eq!(reactions(&api).len(), 1, "one reaction");
+  }
 }

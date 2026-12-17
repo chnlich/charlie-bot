@@ -7,9 +7,15 @@
 // unregistered one renders as an artifact card. Row 5 is a user row long enough to fold, and its "Show full text"
 // control appears when the fold is measured.
 //
-// Check: after the first frame that shows a row, no row whose box meets the viewport moves. The sampler records every
-// animation frame's row boxes, and a failure names each step's frame, row and top. The first-row frame of each open
-// also ends at the list's bottom. The For you case is a manager session, which opens in For you, with three user rows
+// Check: from the resize frame on, no row inside the list's viewport moves. A row moves when its distance from the list's
+// bottom edge changes by more than HALF_PX between two painted frames, or when its height changes. Scroll range that is
+// added above the viewport moves no row in view, so it is allowed. Each painted frame from the resize on keeps the
+// page-bottom gap within SLACK_PX. The sampler records each frame's row boxes after the frame has painted, and a failure
+// names each step's frame, row and distance. The first-row frame of each open also ends at the list's bottom. The
+// replay case reproduces the failing open's order from run 50087287740: the viewport shrinks REPLAY_LEAD_FRAMES samples
+// after the first row, the card module releases in that gap, and the cards above the viewport add their scroll range in
+// the resize frame or the frame after it. The For you case is a manager session,
+// which opens in For you, with three user rows
 // long enough to fold (rows 1, 5 and 8): each unset fold control adds its box to the list before the pin is written.
 //
 // The forced-order case holds the artifact-cards module back until after the first-row frame. The first-row frame
@@ -56,6 +62,9 @@ const FORCED_OPENS = 3;
 const SAMPLE_MS = 4000;
 // The viewport height the harness removes once the first row has painted: a resize that adds no scroll range.
 const RESIZE_PX = 40;
+// The replay's resize is the sample this many after the first row's sample: the sampler holds the sample before it, and
+// the viewport shrinks in that gap. Run 50087287740's failing open had a lead of 3.
+const REPLAY_LEAD_FRAMES = 3;
 // The plans panel's registry answer (its own fetch, after the panel's script loads) arrives this long after the
 // request. A card that reads that answer, on a page without a bootstrap registry, waits for it.
 const PLANS_ANSWER_DELAY_MS = 400;
@@ -164,6 +173,13 @@ function serveStaticFile(file, res) {
   res.end(fs.readFileSync(file));
 }
 
+// Answers the held artifact-cards request: the module arrives and its arrival sweep runs.
+function releaseArtifactCards() {
+  heldArtifactCards();
+  heldArtifactCards = null;
+  holdingArtifactCards = false;
+}
+
 // A file-link probe is a HEAD of a path under the file-server prefix. The file server answers a missing file with 404,
 // which is the answer that marks the link. While the gate holds, the answer waits in gate.held until the gate releases.
 function answerProbe(gate, res) {
@@ -219,18 +235,26 @@ function answer(store, gate, req, res) {
 // Installed before the page's scripts run. Each frame from the page's #messages and composer records the innerHeight
 // and the #messages geometry, and the top and height of each visible row by its data id. The sampler runs for sampleMs
 // from the first frame that shows a row: the harness resizes once it has seen that row, so the window must still be
-// open then. A row's "Show full text" control, when it has one, adds its box height and its top margin. The function is
-// serialized into the page, so it has no closure.
-function recordRowsPerFrame(sampleMs) {
+// open then. A row's "Show full text" control, when it has one, adds its box height and its top margin. Each sample is
+// read after its frame has painted: a window resize and a ResizeObserver callback run after the frame's animation-frame
+// callbacks, so a read inside the callback would show the frame before the page's own work in it. The function is
+// serialized into the page, so it has no closure. holdAfterFirstRow: a number N holds the sampler after the sample that
+// is N-1 samples after the first row's sample, until the caller calls resumeSampling. The next sample, N after the
+// first row's, is the first frame after the caller's change, whatever its latency. null samples without a hold.
+function recordRowsPerFrame(sampleMs, holdAfterFirstRow) {
   window.rowSamples = [];
   window.rowSamplingDone = false;
   window.rowSamplingError = null;
+  window.samplingHeld = false;
+  window.resumeSampling = null;
   let started = null;
+  let firstIndex = -1;
+  const afterPaint = (fn) => requestAnimationFrame(() => setTimeout(() => fn(performance.now()), 0));
   const frame = (now) => {
     try {
       const messages = document.getElementById('messages');
       if (messages === null || document.getElementById('input-area') === null) {
-        requestAnimationFrame(frame);
+        afterPaint(frame);
         return;
       }
       const rows = Array.from(messages.querySelectorAll('[data-message-role]'))
@@ -246,12 +270,26 @@ function recordRowsPerFrame(sampleMs) {
             more: more === null ? null : {height: more.getBoundingClientRect().height,
               marginTop: parseFloat(getComputedStyle(more).marginTop)}};
         });
-      if (started === null && rows.length > 0) started = now;
+      if (started === null && rows.length > 0) {
+        started = now;
+        firstIndex = window.rowSamples.length;
+      }
+      const list = messages.getBoundingClientRect();
       window.rowSamples.push({innerHeight: window.innerHeight, scrollTop: messages.scrollTop,
         scrollHeight: messages.scrollHeight, clientHeight: messages.clientHeight,
+        list: {top: list.top, bottom: list.bottom},
         cardCode: Boolean(window.Chat && window.Chat.embedLinkedHtmlArtifacts), rows});
+      if (holdAfterFirstRow !== null && firstIndex >= 0
+          && window.rowSamples.length === firstIndex + holdAfterFirstRow) {
+        window.samplingHeld = true;
+        window.resumeSampling = () => {
+          window.samplingHeld = false;
+          afterPaint(frame);
+        };
+        return;
+      }
       if (started === null || now - started < sampleMs) {
-        requestAnimationFrame(frame);
+        afterPaint(frame);
       } else {
         window.rowSamplingDone = true;
       }
@@ -260,7 +298,7 @@ function recordRowsPerFrame(sampleMs) {
       window.rowSamplingDone = true;
     }
   };
-  requestAnimationFrame(frame);
+  afterPaint(frame);
 }
 
 // The plans panel's loader, replaced before the page's scripts run: loadPlansPanel is a function that never returns and
@@ -280,8 +318,11 @@ function stallPlansPanel() {
 // the late-card cases extend past SAMPLE_MS so their steps fall inside it. stallPanel: loadPlansPanel never returns.
 // gate: the server's file-link probe gate of this store. The open holds the probes until its first row has painted,
 // then releases them and waits for every marker and three frames, so each marker arrives before the resize.
-async function openPage(chrome, base, chatSessionId,
-  {holdModule = false, resize = true, act = null, sampleMs = SAMPLE_MS, stallPanel = false, gate = null} = {}) {
+// arrivalWithResize: the sampler holds REPLAY_LEAD_FRAMES samples after the first row's. The viewport then shrinks and
+// the held module releases in that gap, so the resize is the sample REPLAY_LEAD_FRAMES after the first row (the failing
+// open's order). growRow: the resize also grows the last row that lies whole inside the list.
+async function openPage(chrome, base, chatSessionId, {holdModule = false, resize = true, act = null,
+  sampleMs = SAMPLE_MS, stallPanel = false, gate = null, arrivalWithResize = false, growRow = false} = {}) {
   const {Page} = await import('../../dev/poor-network/chrome.mjs');
   const {targetId} = await chrome.cdp.send('Target.createTarget', {url: 'about:blank'});
   try {
@@ -293,7 +334,7 @@ async function openPage(chrome, base, chatSessionId,
       {width: SIZE.width, height: SIZE.height, deviceScaleFactor: 1, mobile: SIZE.touch});
     await page.send('Emulation.setTouchEmulationEnabled', {enabled: true, maxTouchPoints: 5});
     await page.send('Page.addScriptToEvaluateOnNewDocument',
-      {source: `(${recordRowsPerFrame.toString()})(${sampleMs});`});
+      {source: `(${recordRowsPerFrame.toString()})(${sampleMs}, ${arrivalWithResize ? REPLAY_LEAD_FRAMES : 'null'});`});
     if (stallPanel) {
       await page.send('Page.addScriptToEvaluateOnNewDocument', {source: `(${stallPlansPanel.toString()})();`});
     }
@@ -314,14 +355,19 @@ async function openPage(chrome, base, chatSessionId,
     if (holdModule) {
       await until(() => heldArtifactCards !== null, 'the artifact-cards module request to reach the server',
         SAMPLE_MS + 30000);
-      heldArtifactCards();
-      heldArtifactCards = null;
-      holdingArtifactCards = false;
+      if (!arrivalWithResize) releaseArtifactCards();
     }
     if (act) await act(page);
     if (resize) {
+      if (arrivalWithResize) {
+        await until(() => page.evaluate('window.samplingHeld === true'), 'the sampler to hold at the resize lead',
+          SAMPLE_MS + 30000);
+      }
       await page.send('Emulation.setDeviceMetricsOverride',
         {width: SIZE.width, height: SIZE.height - RESIZE_PX, deviceScaleFactor: 1, mobile: SIZE.touch});
+      if (arrivalWithResize) releaseArtifactCards();
+      if (growRow) await page.evaluate(`(${growVisibleRow})()`);
+      if (arrivalWithResize) await page.evaluate('window.resumeSampling()');
     }
     await until(() => page.evaluate('window.rowSamplingDone === true'), 'the row sampling to finish',
       sampleMs + 30000);
@@ -369,9 +415,14 @@ function viewportSteps(samples, {shifts = new Map(), bothFrames = false} = {}) {
   return {first, steps};
 }
 
-// After the viewport shrinks, a bottom-pinned list scrolls to its new bottom, which moves every row in the viewport
-// but none in the list's content. So from the resize frame on, a row moves when its content position (top plus
-// scrollTop) changes, and the resize must add no scroll range.
+// A row meets the list's viewport: its box overlaps the list's box in a frame. The window's edges do not count here.
+const inList = (rec, list) => rec.top + rec.height > list.top && rec.top < list.bottom;
+
+// The resize judgment, from the resize frame on. A bottom-pinned reader keeps each row in view at its place against the
+// list's bottom edge: a row inside the list's viewport in a frame and in the frame before it keeps its distance from the
+// list's bottom (the bottom minus the row's top) within HALF_PX, and keeps its height within HALF_PX. The page-bottom gap
+// of each frame stays within SLACK_PX. Scroll range that a card adds above the viewport moves no row in view, so it is
+// not a step. Returns the steps and the frames whose page-bottom gap is over SLACK_PX.
 function resizeSteps(samples) {
   const frame = resizeFrame(samples);
   const steps = [];
@@ -381,15 +432,61 @@ function resizeSteps(samples) {
     const curById = new Map(cur.rows.map((rec) => [rec.id, rec]));
     for (const p of prev.rows) {
       const c = curById.get(p.id);
-      if (c === undefined) continue;
-      const before = p.top + prev.scrollTop;
-      const after = c.top + cur.scrollTop;
-      if (Math.abs(after - before) > HALF_PX) {
-        steps.push({frame: i, row: INDEX_OF_ID.get(p.id), before, after});
+      if (c === undefined || !inList(p, prev.list) || !inList(c, cur.list)) continue;
+      const row = INDEX_OF_ID.get(p.id);
+      const distanceBefore = prev.list.bottom - p.top;
+      const distanceAfter = cur.list.bottom - c.top;
+      if (Math.abs(distanceAfter - distanceBefore) > HALF_PX) {
+        steps.push({frame: i, row, kind: 'moved', before: distanceBefore, after: distanceAfter});
+      }
+      if (Math.abs(c.height - p.height) > HALF_PX) {
+        steps.push({frame: i, row, kind: 'resized', before: p.height, after: c.height});
       }
     }
   }
-  return {frame, steps, growth: samples[frame].scrollHeight - samples[frame - 1].scrollHeight};
+  const gaps = [];
+  for (let i = frame; i < samples.length; i += 1) {
+    const s = samples[i];
+    const gap = s.scrollHeight - s.clientHeight - s.scrollTop;
+    if (gap > SLACK_PX) gaps.push({frame: i, gap});
+  }
+  return {frame, steps, gaps};
+}
+
+// One line per step of resizeSteps: the distance to the list's bottom, or the height, before and after.
+function resizeStepLines(steps) {
+  return steps.map((s) => (s.kind === 'moved'
+    ? `  frame ${s.frame}, row ${s.row}: distance to the list's bottom ${s.before.toFixed(1)} -> ${s.after.toFixed(1)}`
+    : `  frame ${s.frame}, row ${s.row}: height ${s.before.toFixed(1)} -> ${s.after.toFixed(1)}`)).join('\n');
+}
+
+// The failures of a resize judgment: a page-bottom gap over SLACK_PX in a frame, and each row change in the viewport.
+function resizeFailures(open, samples, resize) {
+  const failures = [];
+  if (resize.gaps.length > 0) {
+    failures.push(`open ${open}: the page-bottom gap is over ${SLACK_PX} px after the resize at frame ${resize.frame}: `
+      + resize.gaps.map((g) => `frame ${g.frame} ${g.gap.toFixed(1)} px`).join(', '));
+  }
+  if (resize.steps.length > 0) {
+    failures.push(`open ${open}: ${resize.steps.length} row changes in the list's viewport after the resize at `
+      + `frame ${resize.frame}\n${resizeStepLines(resize.steps)}\n${describeFrames(samples, resize.steps)}`);
+  }
+  return failures;
+}
+
+// Each frame's measures for the replay log: the window, the list's box and scroll, and each row's top, height and card.
+function replayFrames(samples) {
+  return samples.map((s, i) => ({frame: i, innerHeight: s.innerHeight, scrollTop: s.scrollTop,
+    scrollHeight: s.scrollHeight, clientHeight: s.clientHeight, list: [s.list.top, s.list.bottom],
+    rows: s.rows.map((r) => [INDEX_OF_ID.get(r.id), r.top, r.height, r.card ? 1 : 0])}));
+}
+
+// Appends one open's frames to the file ROW_SHIFT_FRAMES_FILE names, one JSON line each. Unset, nothing is written, so
+// the test log carries no frames.
+function writeReplayFrames(label, open, samples) {
+  const file = process.env.ROW_SHIFT_FRAMES_FILE;
+  if (!file) return;
+  fs.appendFileSync(file, `${JSON.stringify({label, open, frames: replayFrames(samples)})}\n`);
 }
 
 // The first-row frame's gap to the list's real bottom: the scroll range that the frame's scrollTop leaves unused.
@@ -471,7 +568,7 @@ function checkFirstRowGap(t, open, samples, slack, failures) {
   }
 }
 
-test('no row moves after the first row paints, nor on a resize without growth (954x730 touch)', async (t) => {
+test('no row in view moves after the first row paints or on a resize (954x730 touch)', async (t) => {
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'row-shift-'));
   const chrome = await launchChrome(profileDir, '1280,900');
   const failures = [];
@@ -497,21 +594,13 @@ test('no row moves after the first row paints, nor on a resize without growth (9
       t.diagnostic(`open ${open}: resize at frame ${resize.frame}, clientHeight ${before.clientHeight} -> `
         + `${after.clientHeight}, scrollTop ${before.scrollTop} -> ${last.scrollTop} at the last frame, `
         + `bottom gap ${(last.scrollHeight - last.clientHeight - last.scrollTop).toFixed(1)} px, `
-        + `scroll range change ${resize.growth} px`);
+        + `scroll range change ${after.scrollHeight - before.scrollHeight} px`);
       // Reports, for the reader of the log, the links outside the viewport at the last frame that show no card.
       const offScreenBare = last.rows.filter((r) => LINK_FILES.has(INDEX_OF_ID.get(r.id)) && !r.card
         && !onScreen(r, last.innerHeight)).map((r) => INDEX_OF_ID.get(r.id));
       t.diagnostic(`open ${open}: card code ${last.cardCode ? 'loaded' : 'not loaded'} at the last frame; `
         + `links outside the viewport without a card: ${offScreenBare.join(', ') || 'none'}`);
-      if (resize.growth > 0) {
-        failures.push(`open ${open}: the resize at frame ${resize.frame} added ${resize.growth} px of scroll range`);
-      }
-      if (resize.steps.length > 0) {
-        const moves = resize.steps.map((s) =>
-          `  frame ${s.frame}, row ${s.row}: content top ${s.before.toFixed(1)} -> ${s.after.toFixed(1)}`);
-        failures.push(`open ${open}: ${resize.steps.length} row moves in the list's content after the resize at `
-          + `frame ${resize.frame}\n${moves.join('\n')}`);
-      }
+      failures.push(...resizeFailures(open, samples, resize));
     }
   } finally {
     await stopChrome(chrome);
@@ -560,6 +649,87 @@ test('no row moves when the artifact-cards module arrives after the first-row fr
       t.diagnostic(`open ${open}: the module was held past the first-row frame ${first}, `
         + `load1 ${os.loadavg()[0].toFixed(2)}`);
       if (steps.length > 0) failures.push(viewportMoveFailure(open, samples, first, steps));
+    }
+  } finally {
+    await stopChrome(chrome);
+    fs.rmSync(profileDir, {recursive: true, force: true});
+  }
+  assert.equal(failures.length, 0, failures.join('\n\n'));
+});
+
+// Grows the last row that lies whole inside #messages by 40 px of bottom padding, as a resize that reflows its text does.
+// The function is serialized into the page, so it has no closure.
+function growVisibleRow() {
+  const messages = document.getElementById('messages');
+  const list = messages.getBoundingClientRect();
+  const whole = Array.from(messages.querySelectorAll('[data-message-role]')).filter((row) => {
+    const box = row.getBoundingClientRect();
+    return box.top >= list.top && box.bottom <= list.bottom;
+  });
+  const row = whole[whole.length - 1];
+  row.style.paddingBottom = `${parseFloat(getComputedStyle(row).paddingBottom) + 40}px`;
+}
+
+// The failing open's order (open 10 of run 50087287740): the first row paints its links, and REPLAY_LEAD_FRAMES samples
+// later the viewport shrinks and the card module releases. The cards of the links above the viewport add their scroll
+// range in the resize frame or the frame after it. The judgment must pass: no row in view moves, and the page stays
+// pinned to the bottom. The frames of each open are written to ROW_SHIFT_FRAMES_FILE when it is set.
+test('a card arrival that lands with the viewport resize moves no row in view (954x730 touch)', async (t) => {
+  const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'row-shift-'));
+  const chrome = await launchChrome(profileDir, '1280,900');
+  const failures = [];
+  try {
+    for (let open = 1; open <= FORCED_OPENS; open += 1) {
+      const samples = await openPage(chrome, everything.base, SESSION_ID, {holdModule: true, arrivalWithResize: true});
+      const first = samples.findIndex((s) => s.rows.length > 0);
+      if (first < 0) {
+        failures.push(`open ${open}: no row was rendered in ${samples.length} frames`);
+        continue;
+      }
+      const {steps: early} = viewportSteps(samples);
+      if (resizeFrame(samples) < 0) {
+        failures.push(`open ${open}: the viewport did not resize in ${samples.length} frames`);
+        continue;
+      }
+      const resize = resizeSteps(samples);
+      const before = samples[resize.frame - 1];
+      const last = samples[samples.length - 1];
+      t.diagnostic(`replay open ${open}: first row at frame ${first}, resize at frame ${resize.frame}, lead `
+        + `${resize.frame - first}, scroll range change ${last.scrollHeight - before.scrollHeight} px after it`);
+      writeReplayFrames('replay', open, samples);
+      checkFirstRowGap(t, open, samples, SLACK_PX, failures);
+      if (early.length > 0) failures.push(viewportMoveFailure(open, samples, first, early));
+      if (last.scrollHeight <= before.scrollHeight) {
+        failures.push(`open ${open}: the replay added no card above the viewport (scroll range `
+          + `${before.scrollHeight} -> ${last.scrollHeight})`);
+      }
+      failures.push(...resizeFailures(open, samples, resize));
+    }
+  } finally {
+    await stopChrome(chrome);
+    fs.rmSync(profileDir, {recursive: true, force: true});
+  }
+  assert.equal(failures.length, 0, failures.join('\n\n'));
+});
+
+// A resize that grows a row inside the viewport changes that row's height in view: the judgment must report it.
+test('a resize that grows a row inside the viewport is reported by the resize judgment (954x730 touch)', async (t) => {
+  const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'row-shift-'));
+  const chrome = await launchChrome(profileDir, '1280,900');
+  const failures = [];
+  try {
+    for (let open = 1; open <= FORCED_OPENS; open += 1) {
+      const samples = await openPage(chrome, everything.base, SESSION_ID, {growRow: true});
+      if (resizeFrame(samples) < 0) {
+        failures.push(`open ${open}: the viewport did not resize in ${samples.length} frames`);
+        continue;
+      }
+      const resize = resizeSteps(samples);
+      const grown = resize.steps.filter((s) => s.kind === 'resized');
+      t.diagnostic(`grow open ${open}: ${grown.length} grown row(s) reported at frame(s) `
+        + `${[...new Set(grown.map((s) => s.frame))].join(', ') || 'none'}`);
+      writeReplayFrames('grow', open, samples);
+      if (grown.length === 0) failures.push(`open ${open}: the grown row inside the viewport was not reported`);
     }
   } finally {
     await stopChrome(chrome);

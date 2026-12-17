@@ -601,12 +601,6 @@
         this.resizeObserver.disconnect();
         this.resizeObserver = null;
       }
-      if (this.resizeRafHandle != null) {
-        if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(this.resizeRafHandle);
-        else clearTimeout(this.resizeRafHandle);
-      }
-      this.resizeRafHandle = null;
-      this.resizeRafScheduled = false;
       this.entries = [];
       this.forYouPanelSlots.clear();
       this.messageRecords.clear();

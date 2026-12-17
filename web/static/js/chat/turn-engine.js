@@ -265,8 +265,6 @@
       this.lastSeenScrollHeight = null;
       this.lastSeenMaxScrollTop = null;
       this.resizeObserver = null;
-      this.resizeRafScheduled = false;
-      this.resizeRafHandle = null;
       this.idleScheduled = false;
       this.idleHandle = null;
       this.cancelIdle = null;
@@ -277,23 +275,14 @@
       container.addEventListener('scroll', this.onScroll, {passive: true});
       // Container size is a projection input, so the engine observes it
       // itself. Tab visibility flips and window/sidebar resizes all funnel
-      // into reproject('resize'), coalesced to one frame per burst on its own
-      // scheduling flag (never the scroll flag). Runtimes without
-      // ResizeObserver install nothing and project on scroll alone.
+      // into reproject('resize'). The observer runs after layout and before
+      // the frame paints, so a size change projects, and writes the bottom
+      // pin, in the frame it happens; a deferred frame would paint the gap
+      // first. Runtimes without ResizeObserver install nothing and project on
+      // scroll alone.
       if (typeof ResizeObserver === 'function') {
         this.resizeObserver = new ResizeObserver(() => {
-          if (this.resizeRafScheduled || !this.alive) return;
-          this.resizeRafScheduled = true;
-          const fire = () => {
-            this.resizeRafHandle = null;
-            this.resizeRafScheduled = false;
-            this.handleResize();
-          };
-          if (typeof requestAnimationFrame === 'function') {
-            this.resizeRafHandle = requestAnimationFrame(fire);
-          } else {
-            this.resizeRafHandle = setTimeout(fire, 0);
-          }
+          if (this.alive) this.handleResize();
         });
         this.resizeObserver.observe(container);
       }

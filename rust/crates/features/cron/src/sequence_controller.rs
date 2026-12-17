@@ -23,6 +23,7 @@ use charliebot_tasks::completion::SequenceCloseOutcome::{self, Blocked, Failed};
 use charliebot_tasks::handoff::HandoffSource;
 use charliebot_tasks::task_runtime::TaskRuntime;
 use chrono::{DateTime, Datelike, TimeZone, Utc};
+use chrono_tz::Tz;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value};
 
@@ -444,7 +445,7 @@ impl SequenceController for CronSequenceController {
 
 fn last_saturday_1am_utc(now: DateTime<Utc>) -> anyhow::Result<UtcDateTime> {
   let timezone = charliebot_core::instance_zone::current()
-    .parse::<chrono_tz::Tz>()
+    .parse::<Tz>()
     .map_err(|error| anyhow::anyhow!("the instance time zone: {error}"))?;
   let now_pt = now.with_timezone(&timezone);
   let days_since_saturday = (i64::from(now_pt.weekday().num_days_from_sunday()) + 1).rem_euclid(7);

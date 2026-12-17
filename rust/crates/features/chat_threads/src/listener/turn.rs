@@ -261,6 +261,7 @@ mod tests {
             cold_read: None,
             approver: TaskApprover::User,
             improve_host: None,
+            force_push_branch: None,
           }),
           name: Some("Synthetic listener turn task".to_string()),
           backend: Some("synthetic".to_string()),

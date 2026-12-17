@@ -142,6 +142,9 @@ pub const OBSERVATION_REPO_PATH: &str = REPO_PATH_FIELD;
 pub const OBSERVATION_BASE_BRANCH: &str = BASE_BRANCH_FIELD;
 pub const OBSERVATION_BRANCH_NAME: &str = "branch_name";
 pub const OBSERVATION_WORKTREE_PATH: &str = "worktree_path";
+pub const OBSERVATION_FORCE_PUSH_START_SHA: &str = "force_push_start_sha";
+/// The name of the delegate request field and the stored task field that carry a force-push grant's branch.
+pub const FORCE_PUSH_BRANCH_FIELD: &str = "force_push_branch";
 
 /// The field named `exit_code`: a run's process exit code in thread metadata, run records and the events that end
 /// a run. Production readers and writers name it through this const.
@@ -427,6 +430,10 @@ pub struct TaskSpec {
   /// this host.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub improve_host: Option<String>,
+  /// The one remote branch that each work run of this task may force-push under a lease on its start tip, set by the
+  /// manager's dispatch. Absent, the task holds no grant and its push rule is unchanged.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub force_push_branch: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for TaskSpec {
@@ -453,6 +460,8 @@ impl<'de> Deserialize<'de> for TaskSpec {
       approver: TaskApprover,
       #[serde(default)]
       improve_host: Option<String>,
+      #[serde(default)]
+      force_push_branch: Option<String>,
       // The retired context-work flag. Sessions written while it existed still carry it. The read
       // accepts it and drops it.
       #[serde(default, rename = "context_work")]
@@ -481,6 +490,7 @@ impl<'de> Deserialize<'de> for TaskSpec {
       cold_read: fields.cold_read,
       approver: fields.approver,
       improve_host: fields.improve_host,
+      force_push_branch: fields.force_push_branch,
     })
   }
 }
@@ -1278,6 +1288,7 @@ mod tests {
       cold_read: None,
       approver: TaskApprover::User,
       improve_host: None,
+      force_push_branch: None,
     };
     let plain_json = serde_json::to_string(&plain).unwrap();
     assert_eq!(
@@ -1293,6 +1304,7 @@ mod tests {
       cold_read: plain.cold_read,
       approver: plain.approver,
       improve_host: Some("remote-test-host".to_string()),
+      force_push_branch: None,
     };
     let keyed_json = serde_json::to_value(&keyed).unwrap();
     assert_eq!(keyed_json["improve_host"], "remote-test-host");

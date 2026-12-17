@@ -102,6 +102,7 @@ mod tests {
       cold_read: None,
       approver: TaskApprover::User,
       improve_host: None,
+      force_push_branch: None,
     });
     meta
   }

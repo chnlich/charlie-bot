@@ -63,6 +63,7 @@ async fn node(
     cold_read: None,
     approver: TaskApprover::User,
     improve_host: None,
+    force_push_branch: None,
   };
   Ok(
     stack
@@ -599,6 +600,25 @@ async fn delegate_task_verify_rejects_repo_path() -> anyhow::Result<()> {
   let (status, response) = post_delegate(&routes::routes(&stack.tasks), body).await?;
   assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
   assert!(text(&response, "detail")?.contains("repo_path"), "{response}");
+  assert!(stack.store().child_ids(&manager.id)?.is_empty());
+  Ok(())
+}
+
+/// A force-push grant on a script-run task, which has no push step, is refused at dispatch and creates no worker.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_force_push_grant_on_a_script_run_task_is_refused_at_dispatch() -> anyhow::Result<()> {
+  let dir = tempfile::tempdir()?;
+  let (repo, _origin) = init_repo_with_origin(dir.path())?;
+  let scripts = Scripts::new(vec![]);
+  let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
+  let manager = node(&stack, "pm", None, TaskProfile::Manager, BACKEND_ID).await?;
+  let mut body = delegate_body(&manager.id, &repo, "script-run");
+  body["force_push_branch"] = json!("sync/example-main");
+
+  let (status, response) = post_delegate(&routes::routes(&stack.tasks), body).await?;
+  assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
+  assert!(text(&response, "detail")?.contains("--force-push-branch"), "{response}");
   assert!(stack.store().child_ids(&manager.id)?.is_empty());
   Ok(())
 }
@@ -1582,6 +1602,7 @@ async fn delegate_closed_child_returns_409_and_launches_nothing() -> anyhow::Res
           cold_read: None,
           approver: TaskApprover::User,
           improve_host: None,
+          force_push_branch: None,
         }),
         name: None,
         // The replay below resolves to the pool, so the closed child names the pool too and reaches the closed refusal.

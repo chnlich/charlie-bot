@@ -833,6 +833,7 @@ async fn implement_completion_requires_review_and_landing_evidence() {
         cold_read: None,
         approver: TaskApprover::User,
         improve_host: None,
+        force_push_branch: None,
       },
     )
     .await;
@@ -898,6 +899,7 @@ async fn worker_automatic_close_with_noop_landing_ref_stays_open() {
         cold_read: None,
         approver: TaskApprover::User,
         improve_host: None,
+        force_push_branch: None,
       },
     )
     .await;
@@ -1485,6 +1487,7 @@ async fn open_manager_chain_creates_workers_without_user_input_at_any_depth() {
       cold_read: None,
       approver: TaskApprover::User,
       improve_host: None,
+      force_push_branch: None,
     }),
   );
   let worker = h
@@ -1520,6 +1523,7 @@ async fn queued_retry_under_a_closed_root_is_refused_and_names_the_root() {
           cold_read: None,
           approver: TaskApprover::User,
           improve_host: None,
+          force_push_branch: None,
         }),
       ),
       TaskCaller::Agent { session_id: root.id.clone() },
@@ -1596,6 +1600,7 @@ async fn queued_retry_under_a_closed_root_is_refused_and_names_the_root() {
           cold_read: None,
           approver: TaskApprover::User,
           improve_host: None,
+          force_push_branch: None,
         }),
       ),
       TaskCaller::Agent { session_id: verify_root.id.clone() },
@@ -2839,6 +2844,7 @@ async fn parent_approved_and_clean_thread_sessions_close_at_run_end_without_a_vi
         cold_read: None,
         approver: TaskApprover::Parent,
         improve_host: None,
+        force_push_branch: None,
       },
     )
     .await;
@@ -2915,6 +2921,7 @@ async fn automatic_completion_of_a_closed_task_refuses_without_building_the_task
         cold_read: None,
         approver: TaskApprover::User,
         improve_host: None,
+        force_push_branch: None,
       },
     )
     .await;

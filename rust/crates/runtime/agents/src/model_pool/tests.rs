@@ -226,6 +226,7 @@ fn round_session(backend: &str, member: Option<&str>) -> SessionMetadata {
     cold_read: None,
     approver: TaskApprover::User,
     improve_host: Some("improve-host".to_string()),
+    force_push_branch: None,
   });
   meta
 }

@@ -632,6 +632,7 @@ async fn task_manager(
             cold_read: None,
             approver: TaskApprover::User,
             improve_host: None,
+            force_push_branch: None,
           }),
           name: Some("Synthetic cron manager".to_string()),
           backend: Some(backend.to_string()),
@@ -682,15 +683,20 @@ pub async fn bound_delegate(
   task_name: &str,
   note: &str,
 ) -> (axum::http::StatusCode, Value) {
-  use axum::body::Body;
-  use axum::http::{Method, Request, header};
-  use tower::ServiceExt;
   let body = json!({
     "session_id": session_id,
     "description": note,
     (charliebot_tasks::routes::DELEGATE_BOUND_TASK_FIELD): task_name,
-  })
-  .to_string();
+  });
+  post_bound_delegation(tasks, body).await
+}
+
+/// Post a bound delegation body to the tasks route, as `bound_delegate` does, for a test that adds fields to it.
+pub async fn post_bound_delegation(tasks: &Arc<TaskRuntime>, body: Value) -> (axum::http::StatusCode, Value) {
+  use axum::body::Body;
+  use axum::http::{Method, Request, header};
+  use tower::ServiceExt;
+  let body = body.to_string();
   let request = Request::builder()
     .method(Method::POST)
     .uri(charliebot_tasks::routes::DELEGATE_PATH)

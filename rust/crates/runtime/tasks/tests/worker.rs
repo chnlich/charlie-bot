@@ -822,6 +822,7 @@ fn reattach_run(
         cold_read: None,
         approver: TaskApprover::User,
         improve_host: Some("improve-host".to_string()),
+        force_push_branch: None,
       });
   }
   let spawns = Arc::new(AtomicUsize::new(0));

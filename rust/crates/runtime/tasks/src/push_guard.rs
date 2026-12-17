@@ -1,14 +1,17 @@
 //! The Git `pre-push` guard of a work run: which pushes a repository work run may make.
 //!
 //! The rule is the work-run push rule of `prompts/worker.md`: a work run pushes only its own task branch to `origin`,
-//! without force, and nothing else. A script-run task, a verify task and a cold-read task push nothing. A review run
-//! and a manager turn pass every ref: their scripts push `refs/notes/review` and land through `charliebot land`.
+//! without force, and nothing else. A work run of a task with a force-push grant may also force-push the granted branch
+//! under a lease on its start tip (`force_push_grant`). A script-run task, a verify task and a cold-read task push
+//! nothing. A review run and a manager turn pass every ref: their scripts push `refs/notes/review` and land through
+//! `charliebot land`.
 
 use std::path::Path;
 use std::process::{Command, Stdio};
 
 use charliebot_core::git::{REMOTE_NAME, ancestry_args};
 use charliebot_core::run_kind::RunKind;
+use charliebot_store::RunRecord;
 use charliebot_store::metadata::TaskType;
 
 use crate::caller_identity::CallerIdentity;
@@ -79,12 +82,14 @@ pub fn refusal(
       caller.run.id
     )));
   };
+  let grant = caller.task.as_ref().and_then(|task| task.force_push_branch.as_deref());
   if remote_name != REMOTE_NAME {
     return Ok(Some(format!(
       "work run {} refuses to push to {remote_name}: a work run may push only its own task branch refs/heads/{branch} \
-       to {REMOTE_NAME}, without force. The review run lands the change through `charliebot land` or the project's \
+       to {REMOTE_NAME}, without force.{} The review run lands the change through `charliebot land` or the project's \
        merge entry.",
-      caller.run.id
+      caller.run.id,
+      grant_clause(grant)
     )));
   }
   for line in &lines {
@@ -94,8 +99,17 @@ pub fn refusal(
         remote_name,
         line.remote_ref,
         branch,
+        grant,
         "deleting a remote ref is not allowed",
       )));
+    }
+    if let Some(granted) = grant
+      && line.remote_ref == format!("refs/heads/{granted}")
+    {
+      if let Some(reason) = grant_refusal(&caller.run, granted, line.remote_sha) {
+        return Ok(Some(push_refusal(&caller.run.id, remote_name, line.remote_ref, branch, grant, &reason)));
+      }
+      continue;
     }
     let own_branch = format!("refs/heads/{branch}");
     if line.remote_ref != own_branch {
@@ -104,6 +118,7 @@ pub fn refusal(
         remote_name,
         line.remote_ref,
         branch,
+        grant,
         "only the run's own task branch may be pushed",
       )));
     }
@@ -113,6 +128,7 @@ pub fn refusal(
         remote_name,
         line.remote_ref,
         branch,
+        grant,
         "the update is not a fast-forward, and force-pushing is not allowed; fetch the remote branch first",
       )));
     }
@@ -120,13 +136,29 @@ pub fn refusal(
   Ok(None)
 }
 
-/// The refusal of one refused ref line, naming the allowed push and the landing path.
-fn push_refusal(run_id: &str, remote_name: &str, remote_ref: &str, branch: &str, reason: &str) -> String {
+/// The refusal of one refused ref line, naming the allowed push, the granted branch when the run holds a grant, and the
+/// landing path.
+fn push_refusal(
+  run_id: &str,
+  remote_name: &str,
+  remote_ref: &str,
+  branch: &str,
+  grant: Option<&str>,
+  reason: &str,
+) -> String {
   format!(
     "work run {run_id} refuses to push {remote_ref} to {remote_name}: {reason}. A work run may push only its own task \
-     branch refs/heads/{branch} to {REMOTE_NAME}, without force. The review run lands the change through \
-     `charliebot land` or the project's merge entry."
+     branch refs/heads/{branch} to {REMOTE_NAME}, without force.{} The review run lands the change through \
+     `charliebot land` or the project's merge entry.",
+    grant_clause(grant)
   )
+}
+
+/// The sentence that names a run's grant in a refusal, or nothing for a run that holds no grant.
+fn grant_clause(grant: Option<&str>) -> String {
+  grant.map_or_else(String::new, |granted| {
+    format!(" Its force-push grant allows only a lease-checked force push of refs/heads/{granted} to {REMOTE_NAME}.")
+  })
 }
 
 /// The non-empty stdin lines, each parsed into its four fields. A line of another shape is an error, because the guard
@@ -149,8 +181,29 @@ fn push_lines(input: &[u8]) -> anyhow::Result<Vec<PushLine<'_>>> {
 }
 
 /// Whether `oid` is the all-zero object name of a created or deleted ref, in the 40- or 64-hex-digit form.
-fn is_zero_oid(oid: &str) -> bool {
+pub(crate) fn is_zero_oid(oid: &str) -> bool {
   (oid.len() == 40 || oid.len() == 64) && oid.bytes().all(|byte| byte == b'0')
+}
+
+/// The reason a granted push of `remote_sha` to `refs/heads/<granted>` by `run` is refused, or `None` when the grant
+/// admits it. The remote branch must still hold the tip that the run recorded at its start; an absent branch matches
+/// only an absent branch.
+fn grant_refusal(run: &RunRecord, granted: &str, remote_sha: &str) -> Option<String> {
+  let Some(start) = run.force_push_start_sha.as_deref() else {
+    return Some(format!("this run holds no start tip for the grant on refs/heads/{granted}"));
+  };
+  if same_tip(start, remote_sha) {
+    return None;
+  }
+  Some(format!(
+    "refs/heads/{granted} moved after this run started: it held {start} then and holds {remote_sha} now, so the remote \
+     keeps its commits"
+  ))
+}
+
+/// Whether two tips name the same commit, where two absent branches (all-zero names) match whatever their length.
+fn same_tip(start: &str, remote: &str) -> bool {
+  (is_zero_oid(start) && is_zero_oid(remote)) || start == remote
 }
 
 /// Whether `remote_sha` is reachable from `local_sha`, which makes the update a fast-forward. A commit the local

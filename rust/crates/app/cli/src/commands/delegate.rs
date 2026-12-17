@@ -76,6 +76,16 @@ Bound task (--bound-task <name>):
   - --task-spec-file, --keep-worktree, --task-type, --repo, --base-branch, --backend, --request-id
   The server answers 409 while a round of the task is in flight or the host awaits login approval.
 
+Force push (--force-push-branch <branch>):
+
+  Lets each work run of this task force-push the one named branch to origin under a lease: a force push is accepted
+  only while the branch still holds the tip it held when that run started, so a moved branch refuses the push and the
+  remote keeps its commits. Any other branch, a delete of the named branch, and a push to another remote stay refused.
+  The grant lifts the push check only; the approval that a push itself needs stays as Action Boundaries in
+  prompts/master.md sets it.
+  Takes a task with a repo and a push step (implement or quick-edit), ordinary or with --bound-task. Refused for a
+  script-run or verify task, and for a task with no repo, where the grant would have no effect.
+
 Task types (--task-type):
 
   implement (default): worker commits; the review run lands it with `charliebot land` after a clean verdict.
@@ -117,7 +127,7 @@ Backend selection (--backend):
   )
 }
 
-const LONG_OPTIONS: [&str; 10] = [
+const LONG_OPTIONS: [&str; 11] = [
   "session",
   "repo",
   "task-spec-file",
@@ -128,6 +138,7 @@ const LONG_OPTIONS: [&str; 10] = [
   "task-type",
   "bound-task",
   "note",
+  "force-push-branch",
 ];
 
 const TASK_SPEC_REQUIRED_HEADINGS: [&str; 6] =
@@ -197,6 +208,12 @@ struct DelegateCli {
     help = "Add a session note; the task must have a repo"
   )]
   note: Option<String>,
+  #[arg(
+    long,
+    value_name = "BRANCH",
+    help = "Let each work run force-push BRANCH under a lease on its start tip; lifts the push check for it only"
+  )]
+  force_push_branch: Option<String>,
 }
 
 pub fn main(args: &[OsString]) -> Result<(), CliExit> {
@@ -226,8 +243,12 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
 
   let session_id = resolve::resolve_from_env(cli.session.as_deref())?;
   if let Some(bound_task) = cli.bound_task.as_deref() {
-    let request =
-      BoundTaskRequest { session_id: &session_id, description: cli.note.as_deref().unwrap_or_default(), bound_task };
+    let request = BoundTaskRequest {
+      session_id: &session_id,
+      description: cli.note.as_deref().unwrap_or_default(),
+      bound_task,
+      force_push_branch: cli.force_push_branch.as_deref(),
+    };
     let result: Value = client::post_typed(task_routes::DELEGATE_PATH, &request, None, &[])?;
     return print_spawned(&result);
   }
@@ -292,6 +313,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     backend: cli.backend.as_deref(),
     repo_path: cli.repo.as_deref(),
     request_id: cli.request_id.as_deref(),
+    force_push_branch: cli.force_push_branch.as_deref(),
   };
 
   let readback_session = session_id.clone();
@@ -566,6 +588,7 @@ mod tests {
       "--task-type",
       "--bound-task",
       "--note",
+      "--force-push-branch",
     ] {
       assert!(help.contains(name), "{name} is missing from help");
     }

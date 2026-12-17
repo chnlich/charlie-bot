@@ -183,6 +183,7 @@ struct DelegateBody {
   #[serde(default, deserialize_with = "extract::checked_value::<ColdReadSpecBody, _>")]
   cold_read: Option<Value>,
   bound_task: Option<String>,
+  force_push_branch: Option<String>,
 }
 
 /// The fields a bound delegation refuses when the request carries them, present or null. Each one has a default in
@@ -210,6 +211,8 @@ struct DelegateRequest {
   request_id: Option<String>,
   cold_read: Option<ColdReadSpec>,
   bound_task: Option<String>,
+  /// The branch whose forced push the task's work runs may make under a lease on their start tip, or `None`.
+  force_push_branch: Option<String>,
   /// The `BOUND_REFUSED_FIELDS` the body carries.
   sent_refused_fields: Vec<&'static str>,
 }
@@ -236,6 +239,7 @@ fn parse_delegate_request(json: Option<Value>) -> Result<DelegateRequest, Box<Re
       .cold_read
       .map(|value| serde_json::from_value(value).expect("a checked cold_read matches ColdReadSpec")),
     bound_task: body.bound_task,
+    force_push_branch: body.force_push_branch,
     sent_refused_fields,
   })
 }
@@ -272,6 +276,11 @@ fn delegate_field_contract(request: &DelegateRequest) -> Result<(), String> {
       "{task_type} delegations take repo_path and base_branch together; give both for a repo task, neither for a repo-less one"
     ));
   }
+  if let Some(detail) =
+    crate::force_push_grant::dispatch_refusal(&delegate_task_spec(request)).map_err(|error| format!("{error:#}"))?
+  {
+    return Err(detail);
+  }
   Ok(())
 }
 
@@ -285,6 +294,7 @@ fn delegate_task_spec(request: &DelegateRequest) -> TaskSpec {
     cold_read: request.cold_read.clone(),
     approver: TaskApprover::User,
     improve_host: None,
+    force_push_branch: request.force_push_branch.clone(),
   }
 }
 
@@ -576,6 +586,11 @@ async fn delegate_bound_round(
   crate::expected_outputs::validate(&round.task_spec.goal, round.task_spec.repo_path.as_deref()).map_err(|error| {
     DelegateError::Refused(StatusCode::BAD_REQUEST, format!("{error}; declare it in the prompt file or --note"))
   })?;
+  let mut round_spec = round.task_spec.clone();
+  round_spec.force_push_branch = request.force_push_branch.clone();
+  if let Some(refusal) = crate::force_push_grant::dispatch_refusal(&round_spec).map_err(internal)? {
+    return Err(DelegateError::Refused(StatusCode::BAD_REQUEST, refusal));
+  }
   let guard = features.store.control_lock().await;
   if let Some(worker) = (readers.round_in_flight)(features, bound_task, &request.session_id).map_err(internal)? {
     return Err(round_in_flight_refusal(bound_task, &worker));
@@ -588,7 +603,7 @@ async fn delegate_bound_round(
         request_id: round.request_id.clone(),
         task_parent_id: Some(request.session_id.clone()),
         profile: TaskProfile::Worker,
-        task: Some(round.task_spec.clone()),
+        task: Some(round_spec),
         name: None,
         backend: round.session_backend.clone(),
         group: None,
@@ -629,6 +644,7 @@ async fn delegate_bound_round(
     worktree_path: None,
     work_commits: None,
     review_start_sha: None,
+    force_push_start_sha: None,
     sequence_ref: None,
     raw_log_ref: None,
     events_ref: None,
@@ -771,6 +787,7 @@ async fn delegate_task_tree(
       worktree_path: None,
       work_commits: None,
       review_start_sha: None,
+      force_push_start_sha: None,
       sequence_ref: None,
       raw_log_ref: None,
       events_ref: None,
@@ -1571,6 +1588,7 @@ mod tests {
       worktree_path: None,
       work_commits: None,
       review_start_sha: None,
+      force_push_start_sha: None,
       sequence_ref: None,
       raw_log_ref: None,
       events_ref: None,

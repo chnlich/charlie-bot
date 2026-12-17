@@ -811,6 +811,7 @@ fn response_projection_removes_only_task_goal() {
     cold_read: None,
     approver: charliebot_store::metadata::TaskApprover::User,
     improve_host: None,
+    force_push_branch: None,
   });
   let value = metadata_value(&features.store, &meta).unwrap();
   assert!(value["task"].get("goal").is_none());

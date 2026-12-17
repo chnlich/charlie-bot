@@ -217,6 +217,7 @@ impl TaskExecutionAdapter {
     let checkout = if reopened { Some(self.reopened_checkout(cfg, meta, run).await?) } else { None };
     let run = checkout.as_ref().map_or(run, |checkout| &checkout.run);
     let continued = continuation.as_ref().is_some_and(|continuation| continuation.native_id.is_some());
+    crate::force_push_grant::record_start_tip(&self.features.store, meta, run).await?;
     let context = if run.kind == RunKind::Review {
       let work_run = self
         .features

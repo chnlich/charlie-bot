@@ -179,6 +179,7 @@ fn edit_task(goal: &str, repo: &Path) -> TaskSpec {
     cold_read: None,
     approver: TaskApprover::User,
     improve_host: None,
+    force_push_branch: None,
   }
 }
 
@@ -197,6 +198,7 @@ fn implement_task(goal: &str, repo: Option<&Path>) -> TaskSpec {
     cold_read: None,
     approver: TaskApprover::User,
     improve_host: None,
+    force_push_branch: None,
   }
 }
 
@@ -741,6 +743,7 @@ async fn repo_review_context_carries_the_delegated_spec() -> anyhow::Result<()> 
     cold_read: None,
     approver: TaskApprover::User,
     improve_host: None,
+    force_push_branch: None,
   };
   let worker = stack.node("worker", None, TaskProfile::Worker, Some(spec)).await?;
   let guard = ProcessGroupGuard::new();

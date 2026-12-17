@@ -242,6 +242,7 @@ impl LoopHarness {
           cold_read: None,
           approver: TaskApprover::User,
           improve_host: None,
+          force_push_branch: None,
         }),
       )
       .await?;
@@ -436,6 +437,7 @@ async fn create_keyed_improve_child(
       cold_read: None,
       approver: TaskApprover::User,
       improve_host: Some("improve-host".to_string()),
+      force_push_branch: None,
     }),
     name: Some(format!("Improve loop {loop_id}")),
     backend: backend.map(str::to_string),
@@ -1359,6 +1361,7 @@ async fn an_improve_request_naming_a_pool_launches_on_its_member() -> anyhow::Re
         cold_read: None,
         approver: TaskApprover::User,
         improve_host: None,
+        force_push_branch: None,
       }),
     )
     .await?;

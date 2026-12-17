@@ -43,6 +43,7 @@ pub mod existing_pr_landing;
 pub mod expected_outputs;
 pub mod expected_outputs_turn;
 mod expected_outputs_worktree;
+pub mod force_push_grant;
 pub mod git;
 pub mod github_api;
 pub mod handoff;

@@ -204,6 +204,7 @@ async fn create_replay_and_slot_updates_preserve_the_original_node() {
       cold_read: None,
       approver: TaskApprover::User,
       improve_host: None,
+      force_push_branch: None,
     }),
     name: Some("Child".to_string()),
     backend: Some("synthetic".to_string()),
@@ -379,6 +380,7 @@ async fn agent_create_allows_worker_without_user_message_and_blocks_closed_chain
       cold_read: None,
       approver: TaskApprover::User,
       improve_host: None,
+      force_push_branch: None,
     }),
     request_id: "closed-ancestor-verify".to_string(),
     task_parent_id: Some(child.id.clone()),
@@ -431,6 +433,7 @@ async fn task_index_archive_activity_and_successor_reads_follow_durable_state() 
     worktree_path: None,
     work_commits: None,
     review_start_sha: None,
+    force_push_start_sha: None,
     sequence_ref: None,
     raw_log_ref: None,
     events_ref: None,
@@ -888,6 +891,7 @@ pub(crate) fn queued_run(session_id: &str, run_id: &str) -> RunRecord {
     worktree_path: None,
     work_commits: None,
     review_start_sha: None,
+    force_push_start_sha: None,
     sequence_ref: None,
     raw_log_ref: None,
     events_ref: None,
@@ -2664,6 +2668,7 @@ fn task_spec_hash_matches_canonical_text() {
     cold_read: None,
     approver: TaskApprover::User,
     improve_host: None,
+    force_push_branch: None,
   };
   let text = serde_json::to_string(&implement).unwrap();
   assert_eq!(
@@ -2684,6 +2689,7 @@ fn task_spec_hash_matches_canonical_text() {
     cold_read: None,
     approver: TaskApprover::User,
     improve_host: None,
+    force_push_branch: None,
   };
   assert_eq!(
     serde_json::to_string(&verify).unwrap(),

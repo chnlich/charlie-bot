@@ -9,7 +9,7 @@ use charliebot_core::event_types;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_services::hooks::HostLogin;
 use charliebot_store::metadata::{
-  LAST_RUN_STATUS, LAST_SCHEDULED_RUN, SessionMetadata, TASK_SCHEDULE_SLOTS, TaskProfile,
+  FORCE_PUSH_BRANCH_FIELD, LAST_RUN_STATUS, LAST_SCHEDULED_RUN, SessionMetadata, TASK_SCHEDULE_SLOTS, TaskProfile,
 };
 use charliebot_store::run_records::{RunKind, RunRecord};
 use charliebot_store::{CompactValue, CreateTask, TaskCaller};
@@ -25,7 +25,7 @@ use crate::scheduler::CronScheduler;
 use crate::test_support::{
   HELD_ROUND_GOAL, NON_KEYED_BACKEND_ID, archive_task, bound_delegate, bound_round_leaf, feature_context,
   feature_context_with_login_hosts, feature_context_with_repo_root, install_execution, keyed_manager, manager,
-  repo_root, set_host_login, write_prompted_task, write_task,
+  post_bound_delegation, repo_root, set_host_login, write_prompted_task, write_task,
 };
 use charliebot_tasks::task_runtime::TaskRuntime;
 
@@ -272,6 +272,7 @@ async fn queued_round(tasks: &Arc<TaskRuntime>, task: &ScheduledTaskConfig, node
     worktree_path: None,
     work_commits: None,
     review_start_sha: None,
+    force_push_start_sha: None,
     sequence_ref: None,
     raw_log_ref: None,
     events_ref: None,
@@ -525,6 +526,68 @@ async fn a_bound_delegation_requires_expected_outputs_in_the_prompt_or_note() {
   let (status, body) = bound_delegate(&tasks, &node.id, "synthetic-note-only", note).await;
   assert_eq!(status, StatusCode::OK, "{body}");
   assert_eq!(features.store.child_ids(&node.id).unwrap().len(), 1);
+}
+
+/// A bound delegation carries the force-push grant onto its round's task, and a round that the scheduler fires without
+/// the parameter has none. A grant on a repo-less round is refused before any worker is created.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_bound_delegation_stores_the_force_push_grant_and_a_repo_less_round_refuses_it() {
+  let (_home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  install_execution(&tasks).await;
+  let node = manager(&features, "synthetic-grant-node").await.unwrap();
+  let home = features.config.get().unwrap().charliebot_home.clone();
+  let prompt = home.join("synthetic-grant-prompt.md");
+  std::fs::write(&prompt, "Run the scheduled sync.\n\n## Expected Outputs\n- (none)").unwrap();
+  write_task(
+    &home,
+    "synthetic-grant",
+    &json!({
+      "cron": "* * * * *",
+      "enabled": true,
+      "timezone": "UTC",
+      "session_id": node.id,
+      "repo": "/synthetic/repo",
+      "prompt_file": prompt.display().to_string()
+    }),
+  );
+
+  let granted = json!({
+    "session_id": node.id,
+    "description": "",
+    (charliebot_tasks::routes::DELEGATE_BOUND_TASK_FIELD): "synthetic-grant",
+    (FORCE_PUSH_BRANCH_FIELD): "sync/example-main",
+  });
+  let (status, body) = post_bound_delegation(&tasks, granted).await;
+  assert_eq!(status, StatusCode::OK, "{body}");
+  let leaf_id = body["session_id"].as_str().unwrap().to_string();
+  let leaf = features.store.get_session(&leaf_id).await.unwrap().unwrap();
+  assert_eq!(leaf.task.as_ref().and_then(|spec| spec.force_push_branch.as_deref()), Some("sync/example-main"));
+  let fired = scheduled_task_with_prompt("Run the scheduled sync.", Some("/synthetic/repo"));
+  assert_eq!(round_task_spec(&fired, None).force_push_branch, None);
+
+  write_task(
+    &home,
+    "synthetic-grant-repo-less",
+    &json!({
+      "cron": "* * * * *",
+      "enabled": true,
+      "timezone": "UTC",
+      "session_id": node.id,
+      "prompt_file": prompt.display().to_string()
+    }),
+  );
+  let repo_less = json!({
+    "session_id": node.id,
+    "description": "",
+    (charliebot_tasks::routes::DELEGATE_BOUND_TASK_FIELD): "synthetic-grant-repo-less",
+    (FORCE_PUSH_BRANCH_FIELD): "sync/example-main",
+  });
+  let (status, body) = post_bound_delegation(&tasks, repo_less).await;
+  assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+  assert!(body["detail"].as_str().unwrap().contains("--force-push-branch"), "{body}");
+  assert_eq!(features.store.child_ids(&node.id).unwrap().len(), 1, "the refused round creates no worker");
 }
 
 #[tokio::test]

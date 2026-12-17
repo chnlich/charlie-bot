@@ -172,6 +172,7 @@ fn session_metadata(session: Session) -> SessionMetadata {
     cold_read: cold_read_spec(task.task_type),
     approver: TaskApprover::User,
     improve_host: None,
+    force_push_branch: None,
   });
   meta
 }

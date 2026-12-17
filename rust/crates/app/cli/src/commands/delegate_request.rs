@@ -4,7 +4,7 @@
 
 use charliebot_core::event_types::{DELEGATE_INVOCATION, REQUEST_ID};
 use charliebot_store::metadata::{
-  BACKEND_FIELD, BASE_BRANCH_FIELD, KEEP_WORKTREE_FIELD, REPO_PATH_FIELD, TASK_TYPE_FIELD,
+  BACKEND_FIELD, BASE_BRANCH_FIELD, FORCE_PUSH_BRANCH_FIELD, KEEP_WORKTREE_FIELD, REPO_PATH_FIELD, TASK_TYPE_FIELD,
 };
 use serde::Serialize;
 use serde::ser::{SerializeMap, Serializer};
@@ -35,6 +35,7 @@ pub struct SpawnRequest<'a> {
   pub backend: Option<&'a str>,
   pub repo_path: Option<&'a str>,
   pub request_id: Option<&'a str>,
+  pub force_push_branch: Option<&'a str>,
 }
 
 impl Serialize for SpawnRequest<'_> {
@@ -49,6 +50,7 @@ impl Serialize for SpawnRequest<'_> {
     entry_if_some(&mut map, BACKEND_FIELD, &self.backend)?;
     entry_if_some(&mut map, REPO_PATH_FIELD, &self.repo_path)?;
     entry_if_some(&mut map, REQUEST_ID, &self.request_id)?;
+    entry_if_some(&mut map, FORCE_PUSH_BRANCH_FIELD, &self.force_push_branch)?;
     map.end()
   }
 }
@@ -59,6 +61,9 @@ pub struct BoundTaskRequest<'a> {
   pub session_id: &'a str,
   pub description: &'a str,
   pub bound_task: &'a str,
+  /// Sent only when the caller set it, so a round dispatched without the parameter has no grant.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub force_push_branch: Option<&'a str>,
 }
 
 #[cfg(test)]
@@ -96,6 +101,7 @@ mod tests {
       backend: Some("b"),
       repo_path: Some("/r"),
       request_id: Some("q"),
+      force_push_branch: Some("b"),
     };
     let body = to_value(spawn).unwrap();
     assert_eq!(
@@ -110,6 +116,7 @@ mod tests {
         BACKEND_FIELD,
         REPO_PATH_FIELD,
         event_types::REQUEST_ID,
+        FORCE_PUSH_BRANCH_FIELD,
       ]
     );
     assert_eq!(

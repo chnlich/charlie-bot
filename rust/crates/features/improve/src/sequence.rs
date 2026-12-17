@@ -146,6 +146,7 @@ pub async fn create_improve_child(
       cold_read: None,
       approver: TaskApprover::User,
       improve_host: None,
+      force_push_branch: None,
     }),
     name: Some(format!("Improve loop {loop_id}")),
     backend: backend.map(str::to_string),
@@ -272,6 +273,7 @@ async fn register_iteration_run(
     worktree_path: Some(pin.worktree_path.to_string()),
     work_commits: None,
     review_start_sha: None,
+    force_push_start_sha: None,
     sequence_ref: Some(SequenceRef {
       kind: SEQUENCE_KIND.to_string(),
       owner_ref: loop_owner_ref(cfg, spec.session_id, spec.loop_id),

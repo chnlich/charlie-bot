@@ -238,6 +238,7 @@ pub fn run_record(session_id: &str, run_id: &str, kind: RunKind) -> RunRecord {
     worktree_path: None,
     work_commits: None,
     review_start_sha: None,
+    force_push_start_sha: None,
     sequence_ref: None,
     raw_log_ref: None,
     events_ref: None,

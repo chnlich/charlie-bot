@@ -155,6 +155,7 @@ fn spec(goal: &str, task_type: Option<TaskType>) -> TaskSpec {
     cold_read: None,
     approver: TaskApprover::User,
     improve_host: None,
+    force_push_branch: None,
   }
 }
 
@@ -169,6 +170,7 @@ fn implement_task(repo: &Path, goal: &str) -> TaskSpec {
     cold_read: None,
     approver: TaskApprover::User,
     improve_host: None,
+    force_push_branch: None,
   }
 }
 
@@ -826,6 +828,7 @@ async fn worker_run_kinds_deliver_snapshot_bytes_and_task_context() -> anyhow::R
     cold_read: None,
     approver: TaskApprover::User,
     improve_host: None,
+    force_push_branch: None,
   };
   let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(script_task)).await?;
 
@@ -871,6 +874,7 @@ async fn worker_run_kinds_deliver_snapshot_bytes_and_task_context() -> anyhow::R
     cold_read: None,
     approver: TaskApprover::User,
     improve_host: None,
+    force_push_branch: None,
   };
   let verify = stack.node("v", Some(&manager.id), TaskProfile::Worker, Some(verify_task)).await?;
   stack.dispatch.admit_input(&verify.id, event_types::USER, "verify the result", "user", json!({})).await?;
@@ -3086,6 +3090,7 @@ async fn a_bound_round_note_reaches_each_failover_retry_once() -> anyhow::Result
     cold_read: None,
     approver: TaskApprover::User,
     improve_host: None,
+    force_push_branch: None,
   };
   let worker = stack
     .store()
@@ -3531,6 +3536,7 @@ async fn launch_scripted_worker(launches: &[String], pool: ErrorEventPool) -> an
     cold_read: None,
     approver: TaskApprover::User,
     improve_host: None,
+    force_push_branch: None,
   };
   let worker = stack
     .store()
@@ -3984,6 +3990,7 @@ async fn refused_worker_run(backend: &str, queued: bool) -> anyhow::Result<(Stac
     cold_read: None,
     approver: TaskApprover::User,
     improve_host: None,
+    force_push_branch: None,
   };
   let worker = stack
     .store()
@@ -4770,6 +4777,7 @@ async fn launch_devin_error_worker(
     cold_read: None,
     approver: TaskApprover::User,
     improve_host: None,
+    force_push_branch: None,
   };
   let worker = stack
     .store()
@@ -5225,6 +5233,7 @@ async fn a_kept_worktree_task_end_removes_the_target() -> anyhow::Result<()> {
     cold_read: None,
     approver: TaskApprover::User,
     improve_host: None,
+    force_push_branch: None,
   };
   let session = stack.node("target-kept", None, TaskProfile::Worker, Some(task)).await?;
   let worktree = worktree_with_source(root.path())?;
@@ -5306,6 +5315,7 @@ async fn a_closed_queued_run_removes_the_target_without_removing_its_worktree() 
     cold_read: None,
     approver: TaskApprover::User,
     improve_host: None,
+    force_push_branch: None,
   };
   let session = stack.node("target-closed-queued", None, TaskProfile::Worker, Some(task)).await?;
   let worktree = worktree_with_source(root.path())?;

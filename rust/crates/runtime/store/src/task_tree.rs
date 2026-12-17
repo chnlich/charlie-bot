@@ -1903,6 +1903,9 @@ impl Store {
         if let Some(task) = task {
           // A task body carries no approver, so the replaced record keeps the approver it had.
           let approver = meta.task.as_ref().map_or(TaskApprover::User, |current| current.approver);
+          // A task body carries no force-push grant either: only the manager's dispatch sets it, so the replaced record
+          // keeps the grant it had.
+          let force_push_branch = meta.task.as_ref().and_then(|current| current.force_push_branch.clone());
           meta.task = task.map(|task| TaskSpec {
             goal: task.goal,
             repo_path: task.repo_path,
@@ -1912,6 +1915,7 @@ impl Store {
             cold_read: task.cold_read,
             approver,
             improve_host: task.improve_host,
+            force_push_branch,
           });
         }
         if let Some(approver) = approver {

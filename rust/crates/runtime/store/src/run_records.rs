@@ -85,9 +85,9 @@ pub const REVIEW_OF_RUN_ID_FIELD: &str = "review_of_run_id";
 // defined in `metadata`, and this module re-exports them.
 pub const OBSERVATION_NATIVE_SESSION_ID: &str = NATIVE_SESSION_ID_FIELD;
 pub use crate::metadata::{
-  OBSERVATION_BASE_BRANCH, OBSERVATION_BRANCH_NAME, OBSERVATION_EVENTS_REF, OBSERVATION_MODEL,
-  OBSERVATION_PROMPT_SNAPSHOT_REF, OBSERVATION_RAW_LOG_REF, OBSERVATION_REPO_PATH, OBSERVATION_RESULT_REF,
-  OBSERVATION_WORKTREE_PATH,
+  OBSERVATION_BASE_BRANCH, OBSERVATION_BRANCH_NAME, OBSERVATION_EVENTS_REF, OBSERVATION_FORCE_PUSH_START_SHA,
+  OBSERVATION_MODEL, OBSERVATION_PROMPT_SNAPSHOT_REF, OBSERVATION_RAW_LOG_REF, OBSERVATION_REPO_PATH,
+  OBSERVATION_RESULT_REF, OBSERVATION_WORKTREE_PATH,
 };
 
 pub const STOP_EXIT_POLL: Duration = Duration::from_millis(50);
@@ -967,6 +967,7 @@ impl Store {
     let run = RunRecord {
       id: control_events::stable_run_id(session_id, request_id),
       session_id: session_id.to_string(),
+      force_push_start_sha: None,
       kind: fields.kind,
       input_event_ids: fields.input_event_ids,
       task_spec_hash: None,
@@ -1050,6 +1051,7 @@ impl Store {
           | OBSERVATION_BASE_BRANCH
           | OBSERVATION_BRANCH_NAME
           | OBSERVATION_WORKTREE_PATH
+          | OBSERVATION_FORCE_PUSH_START_SHA
       ) {
         return Err(StoreError::new(format!("unknown run observation field {field}")));
       }
@@ -1071,6 +1073,7 @@ impl Store {
         OBSERVATION_BASE_BRANCH => run.base_branch = Some(text),
         OBSERVATION_BRANCH_NAME => run.branch_name = Some(text),
         OBSERVATION_WORKTREE_PATH => run.worktree_path = Some(text),
+        OBSERVATION_FORCE_PUSH_START_SHA => run.force_push_start_sha = Some(text),
         _ => return Err(StoreError::new(format!("unknown run observation field {field}"))),
       }
     }
@@ -1713,6 +1716,7 @@ mod tests {
       worktree_path: None,
       work_commits: None,
       review_start_sha: None,
+      force_push_start_sha: None,
       sequence_ref: None,
       raw_log_ref: None,
       events_ref: None,
@@ -1790,6 +1794,7 @@ mod tests {
       worktree_path: None,
       work_commits: None,
       review_start_sha: None,
+      force_push_start_sha: None,
       sequence_ref: None,
       raw_log_ref: None,
       events_ref: None,

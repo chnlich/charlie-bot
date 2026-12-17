@@ -284,6 +284,9 @@ fn worker_kind_rule_segments(
     let ids = spawner_prompt::workflow_rule_section_ids(task, repo_less)?;
     let workflow = sections_text(repo, spawner_prompt::WORKER_PROMPT_FILE, &ids)?;
     segments.push(segment(format!("{worker}\n{workflow}"), vec![base_source(spawner_prompt::WORKER_PROMPT_PATH)]));
+    if let Some(clause) = crate::force_push_grant::prompt_clause(repo, task)? {
+      segments.push(segment(clause, vec![base_source(spawner_prompt::WORKER_PROMPT_PATH)]));
+    }
     // A spec that carries Requester Words also gives its worker the decisions rule; every other worker's contract
     // stays as it was.
     if task.is_some_and(|task| requester_words_heading_line(&task.goal).is_some()) {

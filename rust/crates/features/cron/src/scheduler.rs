@@ -709,6 +709,7 @@ impl CronScheduler {
             cold_read: None,
             approver: TaskApprover::User,
             improve_host: None,
+            force_push_branch: None,
           }),
           name: Some(format!("{} · {}", task.name, firing)),
           backend: session_backend.map(str::to_string),
@@ -759,6 +760,7 @@ impl CronScheduler {
       worktree_path: None,
       work_commits: None,
       review_start_sha: None,
+      force_push_start_sha: None,
       sequence_ref: Some(SequenceRef {
         kind: SEQUENCE_KIND.to_string(),
         owner_ref: firing_ref(task, firing),

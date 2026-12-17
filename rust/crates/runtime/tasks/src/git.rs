@@ -104,7 +104,7 @@ fn subprocess_git_write_timeout() -> Duration {
 }
 
 #[cfg(not(feature = "test-hooks"))]
-fn subprocess_git_remote_attempt_timeout() -> Duration {
+pub fn subprocess_git_remote_attempt_timeout() -> Duration {
   SUBPROCESS_GIT_REMOTE_ATTEMPT_TIMEOUT
 }
 

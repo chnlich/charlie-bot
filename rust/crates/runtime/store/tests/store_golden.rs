@@ -936,6 +936,24 @@ async fn fork_and_elone_write_the_same_session_files_at_every_index() {
   }
 }
 
+/// A force-push grant is written only when set, a record from before the field loads with none, and a request with a
+/// different grant has a different spec hash, which is what a replayed delegation compares.
+#[test]
+fn force_push_grant_is_written_only_when_set_and_changes_the_spec_hash() {
+  let before: TaskSpec = serde_json::from_str(
+    r#"{"goal":"ship","repo_path":null,"base_branch":null,"task_type":null,"keep_worktree":false,"cold_read":null}"#,
+  )
+  .unwrap();
+  assert_eq!(before.force_push_branch, None);
+  assert!(serde_json::to_value(&before).unwrap().get("force_push_branch").is_none());
+
+  let granted = TaskSpec { force_push_branch: Some("sync/example-main".to_string()), ..before.clone() };
+  let granted_json = serde_json::to_value(&granted).unwrap();
+  assert_eq!(granted_json["force_push_branch"], "sync/example-main");
+  assert_eq!(serde_json::from_value::<TaskSpec>(granted_json).unwrap(), granted);
+  assert_ne!(charliebot_store::task_spec_hash(&before).unwrap(), charliebot_store::task_spec_hash(&granted).unwrap());
+}
+
 #[tokio::test]
 #[ignore = "integration"]
 async fn delegate_a_task_spec_into_the_same_node_run_and_spec_bytes() {
@@ -961,6 +979,7 @@ async fn delegate_a_task_spec_into_the_same_node_run_and_spec_bytes() {
     cold_read: None,
     approver: TaskApprover::User,
     improve_host: None,
+    force_push_branch: None,
   };
   let store = make_store(&shared_home);
   let child = store
@@ -1007,6 +1026,7 @@ async fn delegate_a_task_spec_into_the_same_node_run_and_spec_bytes() {
     worktree_path: None,
     work_commits: None,
     review_start_sha: None,
+    force_push_start_sha: None,
     sequence_ref: None,
     raw_log_ref: None,
     events_ref: None,
@@ -2412,6 +2432,7 @@ fn empty_run(id: &str, kind: RunKind) -> RunRecord {
     worktree_path: None,
     work_commits: None,
     review_start_sha: None,
+    force_push_start_sha: None,
     sequence_ref: None,
     raw_log_ref: None,
     events_ref: None,

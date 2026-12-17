@@ -111,12 +111,24 @@ impl Venue {
   }
 
   fn set_task_type(&self, task_type: TaskType) {
+    self.write_task(task_type, None);
+  }
+
+  /// Gives the task the force-push grant on `branch`, and records `start_tip` as the tip that the work run's start
+  /// recorded for the granted branch. The server writes both: the grant at dispatch, the tip at the run's launch.
+  fn grant(&self, branch: &str, start_tip: &str) {
+    self.write_task(TaskType::Implement, Some(branch));
+    self.write_run("work", Some(start_tip));
+  }
+
+  fn write_task(&self, task_type: TaskType, force_push_branch: Option<&str>) {
     let mut metadata = SessionMetadata::new(TASK_SESSION, "push guard task", TaskProfile::Worker);
     metadata.task = Some(TaskSpec {
       goal: "push guard task".to_string(),
       repo_path: Some(self.repo.display().to_string()),
       base_branch: Some("main".to_string()),
       task_type: Some(task_type),
+      force_push_branch: force_push_branch.map(str::to_string),
       ..TaskSpec::default()
     });
     fs::write(self.session_dir().join("metadata.json"), metadata.to_json_string(&[], false))
@@ -124,7 +136,11 @@ impl Venue {
   }
 
   fn set_run_kind(&self, kind: &str) {
-    let run = json!({
+    self.write_run(kind, None);
+  }
+
+  fn write_run(&self, kind: &str, start_tip: Option<&str>) {
+    let mut run = json!({
       "id": TASK_RUN,
       "session_id": TASK_SESSION,
       "kind": kind,
@@ -133,7 +149,26 @@ impl Venue {
       "branch_name": TASK_BRANCH,
       "worktree_path": self.worktree.display().to_string(),
     });
+    if let Some(tip) = start_tip {
+      run["force_push_start_sha"] = json!(tip);
+    }
     fs::write(self.run_dir().join("metadata.json"), run.to_string()).expect("the run record is written");
+  }
+
+  /// Creates `name` on origin at the worktree's `HEAD` with plain git, outside the guard, as the remote holds it when a
+  /// granted run starts. Returns the tip origin now holds.
+  fn seed_origin_branch(&self, name: &str) -> String {
+    git(&self.worktree, &["push", "-q", "origin", &format!("HEAD:refs/heads/{name}")]);
+    self.origin_ref(name).expect("the seeded branch is on origin")
+  }
+
+  /// Rewrites the worktree's history: the worktree is reset to `main` and commits a file of its own, so the commit is
+  /// not a descendant of the worktree's earlier `HEAD`. Returns the new `HEAD`.
+  fn rewrite_history(&self) -> String {
+    git(&self.worktree, &["reset", "-q", "--hard", "main"]);
+    self.stage("rewritten.txt", "rewritten\n");
+    git(&self.worktree, &["commit", "-q", "-m", "rewritten"]);
+    self.worktree_sha()
   }
 
   fn worktree_sha(&self) -> String {
@@ -300,6 +335,99 @@ fn a_push_to_another_remote_is_refused() {
   assert!(!output.status.success(), "the push to upstream was allowed");
   assert!(stderr(&output).contains("upstream"), "{}", stderr(&output));
   assert_eq!(venue.origin_ref(TASK_BRANCH), None);
+}
+
+/// The branch that a force-push grant names in these tests, and its full ref.
+const GRANTED: &str = "sync/example-main";
+const GRANTED_REF: &str = "refs/heads/sync/example-main";
+
+#[test]
+#[ignore = "integration"]
+fn a_granted_run_force_pushes_its_branch_under_a_lease_on_an_unmoved_tip() {
+  let venue = Venue::new();
+  let start = venue.seed_origin_branch(GRANTED);
+  venue.grant(GRANTED, &start);
+
+  let rewritten = venue.rewrite_history();
+  let lease = format!("--force-with-lease={GRANTED_REF}:{start}");
+  let output = venue.push("origin", &[&lease, &format!("HEAD:{GRANTED_REF}")]);
+  assert!(output.status.success(), "{}", stderr(&output));
+  assert_eq!(venue.origin_ref(GRANTED), Some(rewritten));
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_granted_run_refuses_a_tip_that_moved_after_its_start_under_a_lease_or_a_plain_force() {
+  let venue = Venue::new();
+  let start = venue.seed_origin_branch(GRANTED);
+  venue.grant(GRANTED, &start);
+
+  // Another writer moves the granted branch after this run started, and the worker fetches the move.
+  venue.stage("moved.txt", "moved\n");
+  git(&venue.worktree, &["commit", "-q", "-m", "moved"]);
+  let moved = venue.worktree_sha();
+  git(&venue.worktree, &["push", "-q", "origin", &format!("HEAD:{GRANTED_REF}")]);
+  git(&venue.worktree, &["fetch", "-q", "origin"]);
+  assert_eq!(venue.origin_ref(GRANTED), Some(moved.clone()));
+  venue.rewrite_history();
+
+  let refusal = format!("{GRANTED_REF} moved after this run started");
+  let lease = format!("--force-with-lease={GRANTED_REF}:{moved}");
+  let output = venue.push("origin", &[&lease, &format!("HEAD:{GRANTED_REF}")]);
+  assert!(!output.status.success(), "a lease push over a moved tip was allowed");
+  assert!(stderr(&output).contains(&refusal), "{}", stderr(&output));
+  assert_eq!(venue.origin_ref(GRANTED), Some(moved.clone()));
+
+  let output = venue.push("origin", &["--force", &format!("HEAD:{GRANTED_REF}")]);
+  assert!(!output.status.success(), "a plain force push over a moved tip was allowed");
+  assert!(stderr(&output).contains(&refusal), "{}", stderr(&output));
+  assert_eq!(venue.origin_ref(GRANTED), Some(moved));
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_granted_run_refuses_every_other_push_and_names_the_granted_branch() {
+  let venue = Venue::new();
+  let start = venue.seed_origin_branch(GRANTED);
+  venue.grant(GRANTED, &start);
+  let other = venue.root.path().join("other.git");
+  fs::create_dir_all(&other).expect("the other origin is created");
+  git(&other, &["init", "-q", "--bare"]);
+  git(&venue.worktree, &["remote", "add", "upstream", other.to_str().expect("the path is UTF-8")]);
+  let main_before = venue.origin_ref("main");
+
+  let delete = format!(":{GRANTED}");
+  let granted_upstream = format!("HEAD:{GRANTED_REF}");
+  let refusals: [(&str, &str); 4] = [
+    ("origin", "HEAD:refs/heads/main"),
+    ("origin", "HEAD:refs/heads/improve/example-1"),
+    ("origin", delete.as_str()),
+    ("upstream", granted_upstream.as_str()),
+  ];
+  for (remote, refspec) in refusals {
+    let output = venue.push(remote, &[refspec]);
+    assert!(!output.status.success(), "{refspec} to {remote} was allowed");
+    assert!(stderr(&output).contains(GRANTED_REF), "{refspec} to {remote}: {}", stderr(&output));
+  }
+  assert_eq!(venue.origin_ref("main"), main_before);
+  assert_eq!(venue.origin_ref(GRANTED), Some(start));
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_run_without_the_grant_refuses_a_force_push_of_the_same_branch() {
+  let venue = Venue::new();
+  let start = venue.seed_origin_branch(GRANTED);
+  venue.rewrite_history();
+
+  let lease = format!("--force-with-lease={GRANTED_REF}:{start}");
+  let output = venue.push("origin", &[&lease, &format!("HEAD:{GRANTED_REF}")]);
+  assert!(!output.status.success(), "the force push was allowed");
+  assert!(stderr(&output).contains("only the run's own task branch may be pushed"), "{}", stderr(&output));
+  assert!(!stderr(&output).contains("force-push grant"), "{}", stderr(&output));
+  let output = venue.push("origin", &["--force", &format!("HEAD:{GRANTED_REF}")]);
+  assert!(!output.status.success(), "the plain force push was allowed");
+  assert_eq!(venue.origin_ref(GRANTED), Some(start));
 }
 
 #[test]

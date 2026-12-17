@@ -84,6 +84,12 @@ pub struct RunRecord {
   /// which the landing refuses.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub review_start_sha: Option<String>,
+  /// The full sha that the granted remote branch of the task's force-push grant held when this work run started, or
+  /// the all-zero sha when that branch was absent. The push guard admits the grant's force push only while the remote
+  /// branch still holds this sha. Only work runs of a task with a grant carry it, and each new work run records its
+  /// own.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub force_push_start_sha: Option<String>,
   #[serde(default)]
   pub sequence_ref: Option<SequenceRef>,
   #[serde(default)]

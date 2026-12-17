@@ -305,6 +305,7 @@ fn register_test_handler(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.scheduled_handler("waiting_synthetic_handler", waiting_synthetic_handler)?;
   registry.scheduled_handler("silent_synthetic_handler", silent_synthetic_handler)?;
   registry.scheduled_handler("aborted_first_synthetic_handler", aborted_first_synthetic_handler)?;
+  registry.scheduled_handler("failing_chain_synthetic_handler", failing_chain_synthetic_handler)?;
   registry.scheduled_handler("held_synthetic_handler", held_synthetic_handler)
 }
 
@@ -346,6 +347,18 @@ pub(crate) async fn held_handler_started() {
 /// Releases the held `held_synthetic_handler` fire. A release sent before the fire waits keeps a permit.
 pub(crate) fn release_held_handler() {
   HELD_HANDLER_RELEASE.get_or_init(tokio::sync::Notify::new).notify_one();
+}
+
+/// Fails with a cause under a context. The cause names the access key of this fixture's credentials file, so a test
+/// reads both the whole chain and its redaction.
+fn failing_chain_synthetic_handler(
+  _features: Arc<FeatureContext>,
+  _args: serde_json::Map<String, serde_json::Value>,
+) -> BoxFuture<'static, anyhow::Result<String>> {
+  Box::pin(async {
+    let cause = anyhow::anyhow!("the synthetic store refused the key synthetic-access-key");
+    Err(cause.context("capturing run 35f85aba-5ddb-5fde-a290-b7ba5c2ff001"))
+  })
 }
 
 /// Returns an empty summary when its task passes `silent` in `handler_args`, and fails when it passes none.

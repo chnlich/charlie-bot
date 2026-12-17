@@ -16,6 +16,9 @@ mod scan;
 mod signature;
 mod window;
 
+#[cfg(test)]
+mod collect_tests;
+
 pub use collect::{CollectedSignature, ScanOptions, Source, collect};
 pub use entry::register;
 pub use judge::{

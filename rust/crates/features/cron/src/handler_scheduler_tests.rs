@@ -111,6 +111,8 @@ fn handler_result_count(features: &FeatureContext, session_id: &str) -> usize {
 /// A scheduled fire that the stop aborts leaves its slot due, so the next start runs the fire once.
 #[tokio::test]
 async fn a_fire_aborted_at_the_stop_runs_once_at_the_next_start() {
+  let capture = charliebot_core::test_support::LogCapture::default();
+  let _guard = capture.install();
   let (home, tasks) = feature_context();
   let features = Arc::clone(&tasks.features);
   let task_path = write_task(
@@ -131,6 +133,7 @@ async fn a_fire_aborted_at_the_stop_runs_once_at_the_next_start() {
   first.handler_runs().stop(Duration::ZERO).await.unwrap();
   assert!(!first.handler_is_running("aborted-sweep"));
   assert_eq!(handler_result_count(&features, session_id), 0, "an aborted fire posts no row");
+  assert!(!capture.text().contains("ERROR"), "an aborted fire adds no error line: {}", capture.text());
 
   second.tick_at(Utc.with_ymd_and_hms(2026, 1, 5, 9, 40, 0).unwrap()).await.unwrap();
   second.wait_for_handlers().await;
@@ -141,6 +144,45 @@ async fn a_fire_aborted_at_the_stop_runs_once_at_the_next_start() {
   second.tick_at(Utc.with_ymd_and_hms(2026, 1, 5, 9, 41, 0).unwrap()).await.unwrap();
   second.wait_for_handlers().await;
   assert_eq!(handler_result_count(&features, session_id), 1, "the fire is not due again after it ran");
+}
+
+/// A failed handler fire logs its whole error chain at error level, and its `handler_result` row carries the same chain.
+/// A credential value of the profile is replaced in both, and the cause sits under its context in each.
+#[tokio::test]
+async fn a_failed_handler_logs_and_posts_its_whole_chain() {
+  let capture = charliebot_core::test_support::LogCapture::default();
+  let _guard = capture.install();
+  let (home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  let task_path = write_task(
+    home.path(),
+    "failing-chain",
+    &json!({"cron":"17 * * * *","handler":"failing_chain_synthetic_handler","enabled":true,"timezone":"UTC"}),
+  );
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+
+  scheduler.tick_at(Utc.with_ymd_and_hms(2026, 1, 5, 9, 17, 30).unwrap()).await.unwrap();
+  scheduler.wait_for_handlers().await;
+
+  let binding: Value = serde_yaml::from_str(&std::fs::read_to_string(task_path).unwrap()).unwrap();
+  let session_id = binding["session_id"].as_str().unwrap();
+  let meta = features.store.get_session(session_id).await.unwrap().unwrap();
+  assert_eq!(task_status(&meta, "failing-chain"), Some(json!("failed")));
+
+  let chain = "capturing run 35f85aba-5ddb-5fde-a290-b7ba5c2ff001: the synthetic store refused the key [redacted]";
+  let text = capture.text();
+  let line = text.lines().find(|line| line.contains("handler_task_error")).expect("the failed fire is logged");
+  assert!(line.contains("ERROR"), "the failure is logged at error level: {line}");
+  assert!(line.contains(chain), "the log line holds the whole chain: {line}");
+  assert!(!text.contains("synthetic-access-key"), "the log holds no credential value: {text}");
+
+  let events = features.store.load_chat_events_sync(session_id).unwrap();
+  let result = events
+    .iter()
+    .find(|event| event["type"].as_str() == Some(charliebot_core::event_types::HANDLER_RESULT))
+    .expect("the failed fire posts a handler_result row");
+  assert_eq!(result["status"].as_str(), Some(charliebot_core::event_types::HANDLER_STATUS_ERROR));
+  assert_eq!(result["message"].as_str(), Some(chain), "the row holds the whole chain");
 }
 
 /// A run-now that arrives after the stop began starts no handler: its caller gets the stopping error, and the run binds

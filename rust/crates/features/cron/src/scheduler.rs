@@ -25,6 +25,7 @@ use tokio::sync::watch::Receiver;
 
 use crate::boundary::BoundaryNotice;
 use crate::config::ScheduledTaskConfig;
+use crate::error_chain::chain_text;
 use crate::firing::{firing_ref, round_request_id};
 use crate::handler_runs::HandlerRuns;
 use crate::occurrence::{self, AdmittedOccurrence, UNLAUNCHED_STEP_ZERO_ERROR};
@@ -80,7 +81,7 @@ impl CronScheduler {
     loop {
       tokio::time::sleep(Duration::from_secs(TICK_SECONDS)).await;
       if let Err(error) = self.tick().await {
-        tracing::error!(error = %error, "scheduler_tick_error");
+        tracing::error!(error = %chain_text(&self.features, &error), "scheduler_tick_error");
       }
     }
   }
@@ -111,10 +112,10 @@ impl CronScheduler {
     for task in &mut tasks {
       if task.session_id.is_none() {
         if let Err(error) = self.auto_bind(task, &cfg, &old_by_task).await {
-          tracing::error!(task = %task.name, error = %error, "scheduler_bind_error");
+          tracing::error!(task = %task.name, error = %chain_text(&self.features, &error), "scheduler_bind_error");
         }
       } else if let Err(error) = self.archive_legacy(&task.name, &old_by_task).await {
-        tracing::error!(task = %task.name, error = %error, "scheduler_bind_error");
+        tracing::error!(task = %task.name, error = %chain_text(&self.features, &error), "scheduler_bind_error");
       }
     }
     for task in &tasks {
@@ -125,7 +126,7 @@ impl CronScheduler {
         tracing::error!(task = %task.name, error = %format!("{error:#}"), "scheduler_retry_error");
       }
       if let Err(error) = self.maybe_run(task, &cfg, now).await {
-        tracing::error!(task = %task.name, error = %error, "scheduler_task_error");
+        tracing::error!(task = %task.name, error = %chain_text(&self.features, &error), "scheduler_task_error");
       }
     }
     for error in snapshot.errors {
@@ -352,7 +353,7 @@ impl CronScheduler {
       task.name.clone(),
       async move {
         if let Err(error) = scheduler.execute_task(task, Some(firing), true, cfg, now).await {
-          tracing::error!(task = %name, error = %error, "scheduler_task_error");
+          tracing::error!(task = %name, error = %chain_text(&scheduler.features, &error), "scheduler_task_error");
         }
       },
       undo,
@@ -568,11 +569,12 @@ impl CronScheduler {
           ),
         ),
         Err(error) => {
-          tracing::warn!(task = %task.name, error = %error, "handler_task_error");
+          let text = chain_text(&self.features, &error);
+          tracing::error!(task = %task.name, error = %text, "handler_task_error");
           (
             "failed",
             Some(
-              json!({"type": event_types::HANDLER_RESULT, "task": task.name, "status": event_types::HANDLER_STATUS_ERROR, "message": error.to_string()}),
+              json!({"type": event_types::HANDLER_RESULT, "task": task.name, "status": event_types::HANDLER_STATUS_ERROR, "message": text}),
             ),
           )
         }
@@ -610,6 +612,7 @@ impl CronScheduler {
       let task_name = task.name.clone();
       let owner_ref = firing_ref(&task, &firing);
       let boundary = crate::boundary::subscribe_boundary(&leaf_id, &owner_ref);
+      let features = Arc::clone(&self.features);
       tokio::spawn(async move {
         match executor.launch_and_settle(&leaf_id, &run_id, Some(first_prompt.as_str())).await {
           Ok(settlement) if settlement.withheld.is_none() => {
@@ -620,7 +623,8 @@ impl CronScheduler {
           Ok(_) => crate::boundary::remove_boundary(&leaf_id, &owner_ref),
           Err(error) => {
             crate::boundary::remove_boundary(&leaf_id, &owner_ref);
-            tracing::error!(task = %task_name, error = %error, "scheduled_round_failed");
+            let error = anyhow::Error::from(error);
+            tracing::error!(task = %task_name, error = %chain_text(&features, &error), "scheduled_round_failed");
           }
         }
       });
@@ -965,7 +969,7 @@ pub(crate) fn sessions_with_next_fire(
       Ok(_) => {
         bound.insert(session_id.to_string());
       }
-      Err(error) => tracing::error!(task = %task.name, error = %error, "scheduler_task_error"),
+      Err(error) => tracing::error!(task = %task.name, error = %chain_text(features, &error), "scheduler_task_error"),
     }
   }
   Ok(bound)

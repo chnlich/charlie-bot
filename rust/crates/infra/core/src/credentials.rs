@@ -78,6 +78,15 @@ impl Credentials {
       .map(CredentialValue::value_str)
   }
 
+  /// Every text value in the file, for a redaction that replaces each one wherever it appears. Flags and integers are
+  /// not replaced, and an empty text is no value to replace.
+  pub fn text_values(&self) -> impl Iterator<Item = &str> {
+    self.sections.values().flat_map(|keys| keys.values()).filter_map(|value| match value {
+      CredentialValue::Text(text) if !text.is_empty() => Some(text.as_str()),
+      _ => None,
+    })
+  }
+
   /// The `charliebot.access_key` credential, or the error naming it and the file when it is unset. A falsy value such
   /// as `""` is set, so a caller that must authenticate refuses a missing key here and an empty one at its own gate.
   pub fn require_access_key(&self) -> Result<String, ConfigError> {

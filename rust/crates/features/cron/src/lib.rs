@@ -11,6 +11,7 @@ mod entry;
 pub use entry::register;
 #[cfg(test)]
 mod entry_tests;
+mod error_chain;
 mod firing;
 mod handler_runs;
 #[cfg(test)]

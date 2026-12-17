@@ -88,6 +88,7 @@ mod tree_index_hold;
 mod tree_index_patch;
 mod tree_index_patch_state;
 mod tree_index_rebuild_log;
+mod tree_index_renew;
 pub mod trigger_files;
 pub mod v1_session_conversion;
 pub mod v1_sessions;

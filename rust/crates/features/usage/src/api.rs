@@ -11,6 +11,7 @@ use http::StatusCode;
 use serde_json::{Value, json};
 
 use crate::ext_usage::{Panel, panel};
+use crate::quota_line;
 
 /// The router of the `/api` prefix. The panel is process-wide, so the feature context is not needed.
 pub fn routes(_features: &Arc<FeatureContext>) -> Router {
@@ -41,7 +42,8 @@ fn snapshot(panel: &Panel, now: UtcDateTime) -> anyhow::Result<Value> {
   if providers.is_empty() {
     return Ok(json!({"error": "Usage data not yet available"}));
   }
-  Ok(json!({"providers": providers}))
+  let quota = quota_line::emitted(&providers, now)?;
+  Ok(json!({"providers": providers, "quota": quota}))
 }
 
 #[cfg(test)]

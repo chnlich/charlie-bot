@@ -16,6 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, {after, before} from 'node:test';
 import {createRequire} from 'node:module';
+import {_quotaFixture} from './ext_usage_harness.mjs';
 
 const require = createRequire(import.meta.url);
 const {SESSION_ID, openPage, renderJinja, startFixtureServer, until} = require('./session_page_fixture');
@@ -46,7 +47,8 @@ const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
 const iso = (offsetMs) => new Date(Date.now() + offsetMs).toISOString();
 
-// One Claude account with its 5 h and 7 d windows, the shape /api/ext-usage answers with.
+// One Claude account with its 5 h and 7 d windows, the shape /api/ext-usage answers with. The `quota` sibling is the
+// server's overall reading for those windows: 58% left (the 5 h window's 58 points), and its 5 h reset adds 42.
 const USAGE = {
   providers: {
     'claude:main': {
@@ -60,6 +62,10 @@ const USAGE = {
       fetched_at: iso(-60 * 1000),
     },
   },
+  quota: _quotaFixture({
+    percent: 58,
+    next: {at_ms: Date.now() + 2 * HOUR, kind: 'reset', add: 42, who: ['main']},
+  }),
 };
 
 // The header, the usage strip and its wrapper, the conversation, the composer and any cron panel, read after the
@@ -115,6 +121,12 @@ const CROWDED_USAGE = {
       fetched_at: iso(-60 * 1000),
     },
   },
+  // Both logins' overall reading: 45% left. team-b's 5 h window runs out at ≈1 h 24 m, before its reset at 2 h.
+  quota: _quotaFixture({
+    percent: 45,
+    tone: 'warn',
+    next: {at_ms: Date.now() + Math.round(32 / (68 / 3) * HOUR), kind: 'limit', add: 0, who: ['team-b']},
+  }),
 };
 // The readings CROWDED_USAGE shows: five percentages across its two accounts.
 const CROWDED_READINGS = 5;
@@ -766,11 +778,16 @@ for (const size of STATUS_WINDOWS) {
 
 // The server-rendered usage strip paints at first paint with its inline stylesheet and summary, so the Status tab
 // keeps its y coordinate from first paint through hydration and a load-window click hits Status rather than the strip.
+// The summary is the Claude quota bar that the server paints for USAGE's quota: 58% left, and the reset at the clock
+// time shown adds 42. Its hover text is left out, as the layout does not depend on it.
+const SSR_NEXT_RESET = new Date(Date.now() + 2 * HOUR);
+const SSR_CLOCK = SSR_NEXT_RESET.toLocaleTimeString('en-GB', {hour: '2-digit', minute: '2-digit'});
 const SSR_SUMMARY = '<div class="flex items-center gap-1.5" data-field="summary">'
-  + '<span class="inline-flex items-center gap-1.5" data-summary-account="claude:main">'
-  + '<span class="provider-pill provider-claude">Claude</span>'
-  + '<span class="text-slate-300 font-medium">main</span>'
-  + '<span class="text-green-400" data-field="summary-pct">42%</span></span></div>';
+  + '<span class="quota-bar" data-field="summary-quota">'
+  + '<span class="quota-fill quota-ok" style="width:58%"></span>'
+  + '<span class="quota-add" style="left:58%;width:42%"></span>'
+  + '<span class="quota-pct">58%</span>'
+  + `<span class="quota-at">${SSR_CLOCK}</span></span></div>`;
 
 const SSR_VIEWPORTS = [
   {width: 1920, height: 955, touch: false},

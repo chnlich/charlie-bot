@@ -15,6 +15,8 @@ use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 use tokio::sync::Notify;
 
+use crate::quota_line;
+
 /// The sleep after each paced fetch, and the sleep of a round that fetched nothing or had no accounts.
 pub const EXT_USAGE_ROUND_GAP: Duration = Duration::from_secs(60);
 /// The wait between a live change and its broadcast. Changes inside the wait share one broadcast.
@@ -267,9 +269,10 @@ async fn change_broadcasts(panel: &Panel, host: &dyn PollHost) {
 
 /// One broadcast of the whole panel, as it shows at the host's clock.
 async fn broadcast_panel(panel: &Panel, host: &dyn PollHost) -> anyhow::Result<()> {
-  host
-    .broadcast_sidebar(json!({"type": "ext_usage", "providers": panel.annotated(host.now())?}))
-    .await
+  let now = host.now();
+  let providers = panel.annotated(now)?;
+  let quota = quota_line::emitted(&providers, now)?;
+  host.broadcast_sidebar(json!({"type": "ext_usage", "providers": providers, "quota": quota})).await
 }
 
 #[cfg(test)]
@@ -470,7 +473,13 @@ mod tests {
   async fn a_round_seeds_pending_markers_in_derivation_order_and_broadcasts_each_fetch() {
     let main = account("claude", "Claude", "main", "no data", vec![reading(1.0, "")]);
     let ext = account("claude", "Claude", "ext-1", "credentials not found", vec![Ok(None)]);
-    let codex = account("codex", "Codex", "main", "no data", vec![Ok(Some(Map::new()))]);
+    let codex = account(
+      "codex",
+      "Codex",
+      "main",
+      "no data",
+      vec![Ok(Some(json!({"provider": "codex"}).as_object().unwrap().clone()))],
+    );
     let host = StubHost::new(
       move |_| Ok(vec![Arc::clone(&main), Arc::clone(&ext), Arc::clone(&codex)]),
       "2026-01-01T00:00:00Z",
@@ -484,7 +493,7 @@ mod tests {
     let frames = host.frames();
     assert_eq!(frames.len(), 3);
     for frame in &frames {
-      assert_eq!(keys(frame.as_object().unwrap()), ["type", "providers"]);
+      assert_eq!(keys(frame.as_object().unwrap()), ["type", "providers", "quota"]);
       assert_eq!(frame["type"], "ext_usage");
     }
     assert_eq!(keys(providers(&frames[0])), ["claude:main", "claude:ext-1", "codex:main"]);
@@ -733,7 +742,7 @@ mod tests {
     run_until(&mut poll, start, Duration::from_secs(13)).await;
     let frames = host.frames();
     assert_eq!(frames.len(), 1);
-    assert_eq!(keys(frames[0].as_object().unwrap()), ["type", "providers"]);
+    assert_eq!(keys(frames[0].as_object().unwrap()), ["type", "providers", "quota"]);
   }
 
   #[tokio::test(start_paused = true)]

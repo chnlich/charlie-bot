@@ -2,17 +2,22 @@
 //!
 //! `GET /` renders both from one `Panel::annotated` call, so the strip has its final height before the script runs. The
 //! summary mirrors `ext_usage.js`: `_summarySegments`, `_summaryReading`, `_isHealthyLogin`, `_poolReading`,
-//! `_appendPoolReading` and `_buildSummaryRow`. A change to either side changes the other.
+//! `_appendPoolReading`, `_buildSummaryRow` and the Claude quota bar, `_appendQuotaBar`. The quota's calculation lives in
+//! `quota_line.rs`, which both sides read from. A change to either side changes the other.
 
 use std::cmp::Ordering;
 
+use charliebot_core::instance_zone;
 use charliebot_html::{EscapeContext, escape};
 use charliebot_services::FeatureContext;
 use charliebot_services::templating::TemplateValue;
 use charliebot_store::metadata::UtcDateTime;
+use jiff::Timestamp;
 use serde_json::{Map, Value, json};
 
 use crate::ext_usage::{Panel, panel};
+use crate::quota_line;
+use crate::quota_line::{Change, Kind, Quota};
 
 /// The window length the folded pool reading takes its 5-hour use from.
 const FIVE_HOUR_WINDOW_MINUTES: f64 = 300.0;
@@ -52,14 +57,21 @@ pub(crate) fn initial_strip(
   now: UtcDateTime,
 ) -> Result<Option<InitialStrip>, String> {
   let providers = panel.annotated(now).map_err(|error| format!("{error:#}"))?;
-  render(&providers)
+  render(&providers, now)
 }
 
-fn render(providers: &Map<String, Value>) -> Result<Option<InitialStrip>, String> {
+fn render(
+  providers: &Map<String, Value>,
+  now: UtcDateTime,
+) -> Result<Option<InitialStrip>, String> {
   if providers.is_empty() {
     return Ok(None);
   }
-  Ok(Some(InitialStrip { summary: summary_row(providers)?, payload: payload_json(providers)? }))
+  let quota = quota_line::read(providers, now).map_err(|error| format!("{error:#}"))?;
+  Ok(Some(InitialStrip {
+    summary: summary_row(providers, quota.as_ref())?,
+    payload: payload_json(providers, quota.as_ref())?,
+  }))
 }
 
 /// The JSON unicode escapes of the three characters that could end or split the `<script>` element. A JSON parser reads
@@ -69,9 +81,10 @@ const SCRIPT_ESCAPES: [(char, &str); 3] =
 
 /// The payload as JSON that is safe inside a `<script>` element. JSON writes `<`, `>` and `&` only inside strings, so
 /// their `\u` escapes change no value, and no `</script>` in a value can end the element.
-fn payload_json(providers: &Map<String, Value>) -> Result<String, String> {
-  let mut text =
-    serde_json::to_string(&json!({"providers": providers})).map_err(|error| error.to_string())?;
+fn payload_json(providers: &Map<String, Value>, quota: Option<&Quota>) -> Result<String, String> {
+  let quota = quota.map_or(Value::Null, Quota::to_json);
+  let mut text = serde_json::to_string(&json!({"providers": providers, "quota": quota}))
+    .map_err(|error| error.to_string())?;
   for (character, escape) in SCRIPT_ESCAPES {
     text = text.replace(character, escape);
   }
@@ -116,6 +129,7 @@ struct Account<'a> {
 enum Body<'a> {
   Pool(Pool<'a>),
   Account { reading: Reading<'a>, count: usize },
+  Quota(&'a Quota),
 }
 
 /// One summary segment: a pool, or the account that stands for its provider's group.
@@ -127,9 +141,9 @@ struct Segment<'a> {
 }
 
 /// The summary row: one segment per provider, tightest reading first (`_buildSummaryRow`).
-fn summary_row(providers: &Map<String, Value>) -> Result<String, String> {
+fn summary_row(providers: &Map<String, Value>, quota: Option<&Quota>) -> Result<String, String> {
   let mut html = String::from(r#"<div class="flex items-center gap-1.5" data-field="summary">"#);
-  for (index, segment) in summary_segments(providers)?.iter().enumerate() {
+  for (index, segment) in summary_segments(providers, quota)?.iter().enumerate() {
     if index > 0 {
       html.push_str(r#"<span class="text-slate-400">·</span>"#);
     }
@@ -139,6 +153,7 @@ fn summary_row(providers: &Map<String, Value>) -> Result<String, String> {
     ));
     html.push_str(&provider_pill(segment.data)?);
     match &segment.body {
+      Body::Quota(quota) => quota_html(&mut html, quota)?,
       Body::Pool(pool) => pool_html(&mut html, pool)?,
       Body::Account { reading, count } => {
         let name = text(segment.data, "account").unwrap_or(segment.key.as_str());
@@ -167,9 +182,13 @@ fn summary_row(providers: &Map<String, Value>) -> Result<String, String> {
   Ok(html)
 }
 
-/// The segments of `_summarySegments`: a provider with several accounts and a window folds into its pool reading; any
-/// other provider keeps its account with the highest percentage. Array#sort is stable, so ties keep payload order.
-fn summary_segments(providers: &Map<String, Value>) -> Result<Vec<Segment<'_>>, String> {
+/// The segments of `_summarySegments`: the Claude logins fold into the quota line; any other provider with several
+/// accounts and a window folds into its pool reading; any other provider keeps its account with the highest percentage.
+/// Array#sort is stable, so ties keep payload order.
+fn summary_segments<'a>(
+  providers: &'a Map<String, Value>,
+  quota: Option<&'a Quota>,
+) -> Result<Vec<Segment<'a>>, String> {
   let mut groups: Vec<(&str, Vec<Account<'_>>)> = Vec::new();
   for (key, value) in providers {
     let data =
@@ -184,6 +203,17 @@ fn summary_segments(providers: &Map<String, Value>) -> Result<Vec<Segment<'_>>, 
 
   let mut segments = Vec::new();
   for (provider, accounts) in &groups {
+    if *provider == "claude" {
+      let quota = quota.ok_or("ext_usage: a Claude login has no quota line")?;
+      segments.push(Segment {
+        key: format!("{provider}:pool"),
+        data: accounts[0].data,
+        // The sort key is the tightness of the quota: the percentage used, which is 100 less the quota left.
+        pct: quota.percent.map(|left| 100 - left),
+        body: Body::Quota(quota),
+      });
+      continue;
+    }
     if accounts.len() > 1 && accounts.iter().any(|account| has_windows(account.data)) {
       let pool = pool_reading(accounts);
       segments.push(Segment {
@@ -304,6 +334,76 @@ fn pool_html(html: &mut String, pool: &Pool<'_>) -> Result<(), String> {
     escape(&lowest.label, EscapeContext::Text)
   ));
   Ok(())
+}
+
+/// `_appendQuotaBar`: the Claude logins' overall quota left as one bar, or "no data" when no login is readable. The fill
+/// runs from the left to the quota left, the lighter share after it is what the next reset adds, and the next change's
+/// clock time stands at the right end. The statement carries the full reading for the hover text and the accessible name.
+fn quota_html(html: &mut String, quota: &Quota) -> Result<(), String> {
+  let statement = quota_statement(quota)?;
+  let statement = escape(&statement, EscapeContext::QuotedAttribute);
+  let Some(percent) = quota.percent else {
+    html.push_str(&format!(
+      r#"<span class="text-slate-400" data-field="summary-pct" title="{statement}">no data</span>"#
+    ));
+    return Ok(());
+  };
+  let tone = quota.tone().ok_or("ext_usage: a quota with a percentage has no tone")?;
+  html.push_str(&format!(
+    r#"<span class="quota-bar" role="img" aria-label="{statement}" title="{statement}" data-field="summary-quota">"#
+  ));
+  html.push_str(&format!(
+    r#"<span class="quota-fill quota-{tone}" style="width:{percent}%"></span>"#
+  ));
+  if let Some(next) = quota.next.as_ref().filter(|next| next.kind == Kind::Reset) {
+    let share = next.add.clamp(0, 100 - percent);
+    html.push_str(&format!(
+      r#"<span class="quota-add" style="left:{percent}%;width:{share}%"></span>"#
+    ));
+  }
+  html.push_str(&format!(r#"<span class="quota-pct">{percent}%</span>"#));
+  if let Some(next) = &quota.next {
+    html.push_str(&format!(r#"<span class="quota-at">{}</span>"#, next_clock_text(next)?));
+  }
+  html.push_str("</span>");
+  Ok(())
+}
+
+/// The bar's statement in English, as `ext_usage.js` writes it: the percent left, the next change with its clock time,
+/// and the logins without a reading.
+fn quota_statement(quota: &Quota) -> Result<String, String> {
+  let mut statement = match quota.percent {
+    Some(percent) => format!("Claude {percent}% left"),
+    None => "Claude no data".to_string(),
+  };
+  if let Some(next) = &quota.next {
+    let tail = match next.kind {
+      Kind::Reset => format!("+{}% ({})", next.add, next.who.join(", ")),
+      Kind::Limit => format!("{} runs out", next.who.join(", ")),
+    };
+    statement.push_str(&format!(" until {}, then {tail}", next_clock_text(next)?));
+  }
+  if !quota.unread.is_empty() {
+    statement.push_str(&format!("; {} unread", quota.unread.join(", ")));
+  }
+  Ok(statement)
+}
+
+/// The next change's clock time in the instance zone: a limit hit is a forecast, so it carries "≈".
+fn next_clock_text(next: &Change) -> Result<String, String> {
+  let clock = clock_text(next.at_ms)?;
+  Ok(match next.kind {
+    Kind::Reset => clock,
+    Kind::Limit => format!("≈{clock}"),
+  })
+}
+
+/// The HH:MM of an epoch-millisecond instant in the instance zone, the zone the server's first paint shows.
+fn clock_text(at_ms: i64) -> Result<String, String> {
+  let zone = instance_zone::zone().map_err(|error| error.to_string())?;
+  let moment = Timestamp::from_millisecond(at_ms).map_err(|error| error.to_string())?;
+  let zoned = moment.to_zoned(zone);
+  Ok(format!("{:02}:{:02}", zoned.hour(), zoned.minute()))
 }
 
 /// `_isHealthyLogin`: a live reading that no refusal, whole-login cooldown, near-full window or 5-hour-plus-reserved
@@ -450,9 +550,28 @@ mod tests {
     text
   }
 
+  fn now() -> UtcDateTime {
+    UtcDateTime::parse("2026-12-17T00:00:00Z").unwrap()
+  }
+
   fn render_summary(providers: Value) -> String {
     let providers = providers.as_object().unwrap();
-    render(providers).unwrap().expect("the providers render").summary
+    render(providers, now()).unwrap().expect("the providers render").summary
+  }
+
+  fn window(minutes: i64, utilization: f64, resets_at: Option<&str>) -> Value {
+    json!({"window_minutes": minutes, "utilization": utilization, "resets_at": resets_at})
+  }
+
+  fn pool_account(account: &str, windows: Value) -> Value {
+    json!({
+      "provider": "antigravity",
+      "provider_label": "Antigravity",
+      "account": account,
+      "plan_type": "pro",
+      "reserved_pct": 0,
+      "windows": windows,
+    })
   }
 
   fn claude(account: &str, windows: Value) -> Value {
@@ -471,15 +590,15 @@ mod tests {
   }
 
   #[test]
-  fn a_claude_pool_folds_into_healthy_count_and_lowest_five_hour_use() {
+  fn a_pool_of_another_provider_folds_into_healthy_count_and_lowest_five_hour_use() {
     let summary = render_summary(json!({
-      "claude:ext-1": claude("ext-1", json!([five_hour(64.0, "warn")])),
-      "claude:ext-2": claude("ext-2", json!([five_hour(21.0, "ok")])),
-      "claude:ext-3": claude("ext-3", json!([five_hour(95.0, "near_full")])),
+      "antigravity:ext-1": pool_account("ext-1", json!([five_hour(64.0, "warn")])),
+      "antigravity:ext-2": pool_account("ext-2", json!([five_hour(21.0, "ok")])),
+      "antigravity:ext-3": pool_account("ext-3", json!([five_hour(95.0, "near_full")])),
     }));
 
-    assert_eq!(visible(&summary), "Claude2/3 ok· lowest21%(ext-2)");
-    assert!(summary.contains(r#"data-summary-account="claude:pool""#));
+    assert_eq!(visible(&summary), "Antigravity2/3 ok· lowest21%(ext-2)");
+    assert!(summary.contains(r#"data-summary-account="antigravity:pool""#));
     assert!(
       summary.contains(r#"<span class="text-green-400" data-field="summary-pct">2/3 ok</span>"#)
     );
@@ -492,16 +611,67 @@ mod tests {
   }
 
   #[test]
-  fn a_pool_with_no_healthy_login_reads_red_zero() {
+  fn a_pool_of_another_provider_with_no_healthy_login_reads_red_zero() {
     let summary = render_summary(json!({
-      "claude:ext-1": claude("ext-1", json!([five_hour(97.0, "near_full")])),
-      "claude:ext-2": claude("ext-2", json!([five_hour(99.0, "near_full")])),
+      "antigravity:ext-1": pool_account("ext-1", json!([five_hour(97.0, "near_full")])),
+      "antigravity:ext-2": pool_account("ext-2", json!([five_hour(99.0, "near_full")])),
     }));
 
-    assert_eq!(visible(&summary), "Claude0/2 ok");
+    assert_eq!(visible(&summary), "Antigravity0/2 ok");
     assert!(
       summary.contains(r#"<span class="text-red-400" data-field="summary-pct">0/2 ok</span>"#)
     );
+  }
+
+  #[test]
+  fn a_claude_group_reads_the_quota_bar_with_its_reset_and_clock() {
+    instance_zone::install("America/Los_Angeles");
+    // north: min(50, 9 x 40) = 50 left; south: min(80, 9 x 60) = 80 left. The mean is 65. Both 5-hour resets fall at
+    // 00:30 UTC, which is 16:30 in the instance zone, and restore 70 in all: 35 over the two logins.
+    let summary = render_summary(json!({
+      "claude:north": claude("north", json!([
+        window(300, 50.0, Some("2026-12-17T00:30:00Z")),
+        window(10_080, 60.0, Some("2026-12-20T00:00:00Z")),
+      ])),
+      "claude:south": claude("south", json!([
+        window(300, 20.0, Some("2026-12-17T00:30:00Z")),
+        window(10_080, 40.0, Some("2026-12-21T00:00:00Z")),
+      ])),
+    }));
+
+    assert_eq!(visible(&summary), "Claude65%16:30");
+    assert!(summary.contains(r#"data-summary-account="claude:pool""#));
+    assert!(summary.contains(
+      r#"aria-label="Claude 65% left until 16:30, then +35% (north, south)" title="Claude 65% left until 16:30, then +35% (north, south)""#
+    ));
+    assert!(summary.contains(r#"class="quota-fill quota-ok" style="width:65%""#));
+    assert!(summary.contains(r#"class="quota-add" style="left:65%;width:35%""#));
+  }
+
+  #[test]
+  fn a_login_whose_two_windows_reset_together_is_named_once_with_its_joint_gain() {
+    instance_zone::install("America/Los_Angeles");
+    // 5-hour used 50 and 7-day used 95 leave 45 left; both resets at 00:30 UTC make the login 100: +55.
+    let summary = render_summary(json!({
+      "claude:north": claude("north", json!([
+        window(300, 50.0, Some("2026-12-17T00:30:00Z")),
+        window(10_080, 95.0, Some("2026-12-17T00:30:00Z")),
+      ])),
+    }));
+
+    assert_eq!(visible(&summary), "Claude45%16:30");
+    assert!(summary.contains(r#"title="Claude 45% left until 16:30, then +55% (north)""#));
+  }
+
+  #[test]
+  fn a_claude_group_with_no_readable_login_reads_no_data_and_names_the_unread() {
+    let summary = render_summary(json!({
+      "claude:north": {"provider": "claude", "provider_label": "Claude", "account": "north", "pending": true},
+      "claude:south": {"provider": "claude", "provider_label": "Claude", "account": "south", "pending": true},
+    }));
+
+    assert_eq!(visible(&summary), "Claudeno data");
+    assert!(summary.contains(r#"title="Claude no data; north, south unread""#));
   }
 
   #[test]
@@ -549,7 +719,7 @@ mod tests {
     let providers = json!({"claude:x</script><b>": {
       "provider": "claude", "provider_label": "</script>", "account": "x", "windows": [five_hour(10.0, "ok")],
     }});
-    let strip = render(providers.as_object().unwrap()).unwrap().unwrap();
+    let strip = render(providers.as_object().unwrap(), now()).unwrap().unwrap();
 
     assert!(!strip.payload.contains('<'), "no raw angle bracket: {}", strip.payload);
     assert!(strip.payload.contains(concat!("\\", "u003c/script", "\\", "u003e")));
@@ -569,13 +739,13 @@ mod tests {
 
   #[test]
   fn an_empty_panel_renders_no_strip() {
-    assert!(render(&Map::new()).unwrap().is_none());
+    assert!(render(&Map::new(), now()).unwrap().is_none());
   }
 
   #[test]
   fn an_unknown_bar_tone_fails_the_render() {
-    let providers = json!({"claude:x": claude("x", json!([five_hour(10.0, "purple")]))});
-    let error = render(providers.as_object().unwrap()).err().expect("the render fails");
+    let providers = json!({"antigravity:x": pool_account("x", json!([five_hour(10.0, "purple")]))});
+    let error = render(providers.as_object().unwrap(), now()).err().expect("the render fails");
 
     assert_eq!(error, "ext_usage: unknown bar_tone purple");
   }
@@ -621,7 +791,10 @@ mod tests {
     json!({
       PANEL_PROVIDER: "claude",
       PANEL_PROVIDER_LABEL: "Claude",
-      "windows": [{"utilization": utilization, "resets_at": "2999-01-01T00:00:00Z"}],
+      "windows": [
+        {"window_minutes": 300, "utilization": utilization, "resets_at": "2999-01-01T00:00:00Z"},
+        {"window_minutes": 10080, "utilization": 0.0, "resets_at": "2999-01-08T00:00:00Z"},
+      ],
     })
     .as_object()
     .cloned()
@@ -630,18 +803,20 @@ mod tests {
 
   #[test]
   fn each_call_reads_the_panel_as_it_is_then() {
+    charliebot_core::instance_zone::install("America/Los_Angeles");
     let panel = Panel::default();
     let account: Arc<dyn QuotaAccount> = Arc::new(FixedAccount);
     panel.begin_round(&[Arc::clone(&account)]);
     panel.record_fetch(account.as_ref(), Some(reading(30.0)));
     let now = UtcDateTime::now();
 
+    // 70% left; the 5-hour reset at 2999-01-01T00:00Z (16:00 Pacific) adds the 30 points used.
     let first = initial_strip(&panel, now).unwrap().expect("the panel holds a provider");
-    assert_eq!(visible(&first.summary), "Claudemain30%");
+    assert_eq!(visible(&first.summary), "Claude70%16:00");
 
     panel.record_fetch(account.as_ref(), Some(reading(95.0)));
     let second = initial_strip(&panel, now).unwrap().expect("the panel holds a provider");
-    assert_eq!(visible(&second.summary), "Claudemain95%");
+    assert_eq!(visible(&second.summary), "Claude5%16:00");
     assert!(
       second.payload.contains("95.0"),
       "the payload carries the new reading: {}",
@@ -708,14 +883,14 @@ mod tests {
       !first.contains("<link rel=\"stylesheet\""),
       "populated panel does not emit an external link"
     );
-    assert!(visible(&first).contains("Claudemain30%"), "first render shows 30%");
+    assert!(visible(&first).contains("Claude70%"), "first render shows 70% left");
     assert!(first.contains("30.0"), "first render payload carries 30.0");
 
     panel().record_fetch(account.as_ref(), Some(reading(95.0)));
     let second = render("usage/page_below_header.html");
     assert!(
-      visible(&second).contains("Claudemain95%"),
-      "second render reflects updated 95% reading"
+      visible(&second).contains("Claude5%"),
+      "second render shows 5% left for the updated 95% reading"
     );
     assert!(second.contains("95.0"), "second render payload carries 95.0");
 

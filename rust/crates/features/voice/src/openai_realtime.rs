@@ -46,8 +46,8 @@ const WIRE_RATE: u32 = 24_000;
 struct SessionHints {
   /// The vocabulary joined by commas, sent as the transcription prompt. Absent when the vocabulary is empty.
   prompt: Option<String>,
-  /// The one language the transcription takes. Absent unless exactly one configured code maps to this protocol: the
-  /// field takes one code, so with several the server detects the language.
+  /// The one language the transcription takes. Absent unless exactly one code is configured: the field takes one code,
+  /// so with several the server detects the language.
   language: Option<&'static str>,
 }
 

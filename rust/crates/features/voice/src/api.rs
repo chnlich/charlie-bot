@@ -36,6 +36,7 @@ use crate::config::{VOICE_SECTION_KEY, VoiceSettings};
 use crate::device_fields::DEVICE_CAPTURE_SETTINGS_FIELD;
 use crate::recording::{self, RecordingBackendFactory};
 use crate::recordings;
+use crate::upload_limit;
 use crate::wav;
 
 pub(crate) const DEVICE_FIELDS: &[&str] = &[
@@ -55,6 +56,7 @@ pub(crate) const RECORDINGS_PAGE_PATH: &str = "/voice-recordings";
 /// The routes of the voice feature, with the feature context as their state.
 pub(crate) fn routes(features: &Arc<FeatureContext>) -> Router {
   Router::new()
+    // The upload's body limit is `upload_limit`'s, enforced while the body is read, so axum's default limit is off.
     .route(
       "/api/voice/{session_id}",
       post_only(upload_voice_recording).layer(DefaultBodyLimit::disable()),
@@ -116,7 +118,7 @@ async fn upload_voice_recording(
   AxumPath(session_id): AxumPath<String>,
   request: Request,
 ) -> Response {
-  let form = match extract::read_form(request).await {
+  let form = match upload_limit::read_upload_form(request).await {
     Ok(form) => form,
     Err(response) => return *response,
   };

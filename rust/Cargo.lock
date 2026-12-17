@@ -1495,6 +1495,7 @@ dependencies = [
  "time",
  "tokio",
  "tokio-tungstenite",
+ "tower",
  "tracing",
  "unsafe-libopus",
 ]

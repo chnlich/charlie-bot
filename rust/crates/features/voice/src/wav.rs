@@ -23,8 +23,11 @@ const HEADER_BYTES: u32 = 36;
 const FMT_CHUNK_BYTES: u32 = 16;
 
 /// The upload route stores 16-bit mono samples at [`SAMPLE_RATE`].
-const SAMPLE_WIDTH: u16 = 2;
-const CHANNELS: u16 = 1;
+pub(crate) const SAMPLE_WIDTH: u16 = 2;
+pub(crate) const CHANNELS: u16 = 1;
+
+/// The bytes [`write_to`] writes ahead of the samples: the RIFF identifier and size, then [`HEADER_BYTES`].
+pub(crate) const FILE_HEADER_BYTES: usize = 8 + HEADER_BYTES as usize;
 
 const WAVE_FORMAT_PCM: u16 = 1;
 const WAVE_FORMAT_EXTENSIBLE: u16 = 0xFFFE;

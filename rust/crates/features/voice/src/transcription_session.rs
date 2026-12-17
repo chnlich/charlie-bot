@@ -113,6 +113,11 @@ pub(crate) fn language_spec(code: &str) -> Option<&'static LanguageSpec> {
   LANGUAGES.iter().find(|spec| spec.code == code)
 }
 
+/// The config codes the catalog maps, in catalog order, as the refusal messages list them.
+pub(crate) fn known_language_codes() -> String {
+  LANGUAGES.iter().map(|spec| spec.code).collect::<Vec<_>>().join(", ")
+}
+
 /// A credentials.yaml value a backend reads, written `section.field` in the config.
 #[derive(Clone, Debug)]
 pub(crate) struct CredentialRef {

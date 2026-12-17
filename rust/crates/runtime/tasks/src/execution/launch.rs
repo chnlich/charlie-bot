@@ -84,6 +84,7 @@ impl TaskExecutionAdapter {
     let cfg = self.features.config.get().map_err(|error| StoreError::new(error.to_string()))?;
     let meta;
     let run;
+    let repo_less_script;
     let mut decision;
     {
       let _guard = self.features.store.control_lock().await;
@@ -105,24 +106,26 @@ impl TaskExecutionAdapter {
           .into(),
         );
       }
+      repo_less_script = is_repo_less_script_run(&meta, &run);
       decision = super::launch_decision::decide_launch(
         &self.features.store,
         session_id,
         run_id,
         worker_run,
         || self.ended_sequence_stop(&cfg, &run),
-        || disk_headroom_withhold_reason(&cfg, 0),
+        || disk_headroom_withhold_reason(&cfg, &self.free_disk, 0, repo_less_script),
       );
     }
     // A new worker run queues behind the held runs that wait: they start first, oldest first, and this run waits when
-    // one of them cannot start. The check runs outside the control lock, because the held-run pass takes the pass gate
-    // before the control lock.
+    // one of them cannot start. A repository-less script run takes no place in that queue. The check runs outside the
+    // control lock, because the held-run pass takes the pass gate before the control lock.
     if matches!(&decision, Ok(LaunchDecision::Launch))
       && meta.profile == TaskProfile::Worker
       && is_worker_kind(run.kind)
       && run.started_at.is_none()
       && !self.held_runs().contains(&(session_id.to_string(), run_id.to_string()))
-      && let Some(reason) = self.admit_new_launch(&(session_id.to_string(), run_id.to_string())).await?
+      && let Some(reason) =
+        self.admit_new_launch(&(session_id.to_string(), run_id.to_string()), repo_less_script).await?
     {
       decision = Ok(LaunchDecision::Held { reason });
     }

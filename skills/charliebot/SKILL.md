@@ -96,6 +96,7 @@ A spec for a kind of work listed under Requester Words in `charliebot delegate -
 - A completed task removes its worktree unless the task sets `keep_worktree` (`cleanup_worktree_if_delivered` in `rust/crates/runtime/tasks/src/execution.rs`).
 - The `task_worktrees` class of `disk_sweep` removes a closed task's worktree after a grace period, when the `disk_sweep` section of the host config enables the class.
 - `charliebot gc-trash --yes` empties only `worktrees/.trash`. `charliebot disk-sweep list` shows each disk-sweep candidate with its action and removes nothing.
+- When the disk is short, a repo-less `script-run` task still starts and every other worker run waits for free space, so a disk cleanup goes to a repo-less `script-run` task.
 - Any disk cleanup keeps every path that a live process uses, every listening socket with its parent directories, and every path that the host config, a cron file, a pending trigger, a systemd unit or a crontab names.
 - `refs/stash` is shared by the worktrees of one repository. Restore pre-fix code with `git show <base>:<path>` or a scratch worktree. Recover displaced work by its stash hash, not with a bare `git stash pop`.
 

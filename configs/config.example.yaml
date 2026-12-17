@@ -43,11 +43,13 @@ server:
   # Worker-class launch precheck, GiB: the filesystems holding the CharlieBot
   # data dir and the worktree root must hold at least this much free space.
   # A worker run that finds less stays queued and starts once the space is
-  # back: a Work, Review, improve iteration or cron step run alike. Its parent
-  # gets one waiting report after 30 minutes. An improve loop or a cron round
-  # waits for its held run; a stop still ends it. 0 disables the check. Manager
-  # turns never check (they write little and are the path that reports the
-  # shortage).
+  # back: a Work, Review, improve iteration or cron step run alike. A work run
+  # of a script-run task with no repository needs only 2 GiB free (or this
+  # floor, when that is lower), so a disk cleanup still starts while the disk is
+  # short. Its parent gets one waiting
+  # report after 30 minutes. An improve loop or a cron round waits for its held
+  # run; a stop still ends it. 0 disables the check for every run. Manager turns
+  # never check (they write little and are the path that reports the shortage).
   min_free_disk_gib: 10
   # The address a person reaches this server at, read by `charliebot config get server.public_url`. It has no
   # default: a command that links a page on this server fails until the host sets it.

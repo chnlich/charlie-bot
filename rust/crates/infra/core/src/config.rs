@@ -355,7 +355,8 @@ pub struct ServerConfig {
   /// A worker run that finds less stays queued and starts once the space is back: a Work, Review, improve iteration or
   /// cron step run alike. Its parent gets one wait report after 30 minutes, naming the free space, the limit and the
   /// path that is short. A loop or a cron round waits for its held run, and a stop still ends the run. Manager turns
-  /// never check. 0 turns the check off.
+  /// never check. A work run of a script-run task with no repository needs the smaller of
+  /// `REPO_LESS_SCRIPT_RUN_MIN_FREE_GIB` and this floor instead. 0 turns the check off for every run.
   #[serde(default = "default_min_free_disk_gib")]
   pub min_free_disk_gib: i64,
   /// The address a person reaches this server at, e.g. `https://<host>.<tailnet>:18498`. It has no default: a guessed
@@ -417,6 +418,10 @@ pub fn session_weight_switches(
 fn default_min_free_disk_gib() -> i64 {
   10
 }
+
+/// The free GiB below which a work run of a script-run task with no repository is held, when that is lower than
+/// `min_free_disk_gib`. It is a constant, not a config key: every other worker run keeps `min_free_disk_gib`.
+pub const REPO_LESS_SCRIPT_RUN_MIN_FREE_GIB: i64 = 2;
 
 /// `paths:` section: the repos to scan and where worker worktrees live, `~` expanded.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]

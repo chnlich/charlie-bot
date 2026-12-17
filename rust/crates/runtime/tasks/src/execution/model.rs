@@ -1,5 +1,6 @@
 //! The types of the manager-run adapter: its state, the run continuation, the failover record, and the launch key.
 
+use super::disk::FreeDiskProbe;
 use super::launch_types::LaunchSettlement;
 
 use crate::dispatch::Dispatcher;
@@ -149,6 +150,9 @@ pub struct TaskExecutionAdapter {
   /// The members a failover chain has left, keyed by the retry run the failover registered. A token shortage records no
   /// member out, so the chain carries the members its earlier runs left to the next switch.
   pub(super) failover_left: Arc<Mutex<HashMap<LaunchKey, Vec<String>>>>,
+  /// The free GiB the headroom check reads for a path: the filesystem, unless the adapter was built with another
+  /// reading.
+  pub(super) free_disk: FreeDiskProbe,
 }
 
 pub(super) struct RunContinuation {

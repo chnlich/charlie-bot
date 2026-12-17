@@ -1020,14 +1020,14 @@ struct AdmittedWorker {
 }
 
 /// Admit a worker's first input on a stack whose one option is `backend_type` running `script`.
-async fn admitted_worker(backend_type: &str, script: &str) -> anyhow::Result<AdmittedWorker> {
+async fn admitted_worker(backend_type: &str, script: &str, spec: TaskSpec) -> anyhow::Result<AdmittedWorker> {
   let option = BackendOption { backend_type: backend_type.to_string(), ..script_option(BACKEND_ID, script) };
   let stack =
     Stack::start_with_package(vec![option], vec![BACKEND_ID.to_string()], ("test.held_backends", register_held_types))
       .await?;
   test_access_key(&stack)?;
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
-  let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(script_run_spec())).await?;
+  let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(spec)).await?;
   stack.dispatch.admit_input(&worker.id, event_types::USER, "Start the task.", "user", json!({})).await?;
   Ok(AdmittedWorker { stack, manager_id: manager.id, worker_id: worker.id })
 }
@@ -1035,7 +1035,8 @@ async fn admitted_worker(backend_type: &str, script: &str) -> anyhow::Result<Adm
 /// Dispatch a worker's first input on a stack whose one option is `backend_type` running `script`. With `after_let_go`
 /// the stack's let-go step runs first, as a dispatch that comes once the server's stop has begun.
 async fn dispatched_worker(backend_type: &str, script: &str, after_let_go: bool) -> anyhow::Result<DispatchedWorker> {
-  let AdmittedWorker { stack, manager_id, worker_id } = admitted_worker(backend_type, script).await?;
+  let AdmittedWorker { stack, manager_id, worker_id } =
+    admitted_worker(backend_type, script, script_run_spec()).await?;
   if after_let_go {
     recovery::let_go_step(Arc::clone(&stack.adapter)).await?;
   }

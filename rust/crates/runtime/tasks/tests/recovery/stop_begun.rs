@@ -9,7 +9,7 @@ use super::*;
 #[ignore = "integration"]
 fn a_dispatch_pending_at_a_sigterm_starts_no_run_and_the_next_boot_launches_it_once() -> anyhow::Result<()> {
   let runtime = server_runtime()?;
-  let admitted = runtime.block_on(admitted_worker(BACKEND_TYPE, &result_script("never runs")))?;
+  let admitted = runtime.block_on(admitted_worker(BACKEND_TYPE, &result_script("never runs"), script_run_spec()))?;
   admitted.stack.features.services.startup_stop.cancel();
   let decision = runtime.block_on(admitted.stack.dispatch.dispatch_pending(&admitted.worker_id))?;
   assert_eq!(decision["launch"], false, "a dispatch after the stop began launches nothing: {decision}");
@@ -127,7 +127,14 @@ fn a_held_run_whose_space_returns_during_a_sigterm_stop_starts_nothing_and_the_n
   let script = format!("touch '{}'; {}", marker.display(), result_script("never runs"));
   let runtime = server_runtime()?;
   let cut = runtime.block_on(async {
-    let AdmittedWorker { stack, manager_id, worker_id } = admitted_worker(BACKEND_TYPE, &script).await?;
+    // A quick-edit run, which the configured floor holds and which spawns no reviewer run. A repo-less script run is
+    // held only below its own 2 GiB floor, and an implement run spawns a reviewer run after it.
+    let quick_edit = TaskSpec {
+      goal: task_spec_markdown("synthetic worker task"),
+      task_type: Some(TaskType::QuickEdit),
+      ..TaskSpec::default()
+    };
+    let AdmittedWorker { stack, manager_id, worker_id } = admitted_worker(BACKEND_TYPE, &script, quick_edit).await?;
     stack.set_min_free_disk_gib(i64::MAX)?;
     stack.dispatch.dispatch_pending(&worker_id).await?;
     settle_until(|| Ok(stack.run_records(&worker_id)?.len() == 1)).await?;

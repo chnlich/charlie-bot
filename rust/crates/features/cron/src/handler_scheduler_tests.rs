@@ -9,7 +9,8 @@ use serde_json::{Value, json};
 use crate::handler_runs::HandlerRuns;
 use crate::scheduler::{CronScheduler, RunError};
 use crate::test_support::{
-  aborted_first_handler_started, feature_context, feature_context_with_repo_root, release_slow_handler, write_task,
+  LOW_DISK_FLOOR_GIB, aborted_first_handler_started, feature_context, feature_context_with_disk_floor,
+  feature_context_with_repo_root, release_slow_handler, write_task,
 };
 
 fn task_status(meta: &SessionMetadata, task_name: &str) -> Option<Value> {
@@ -310,4 +311,27 @@ async fn an_empty_summary_fire_passes_its_args_and_posts_no_row() {
     events.iter().all(|event| event["type"].as_str() != Some(charliebot_core::event_types::HANDLER_RESULT)),
     "an empty summary posts no handler_result row"
   );
+}
+
+/// A scheduled handler fires while the disk floor refuses every worker run. A handler is no worker run, so no disk check
+/// holds it, and its fire records no run.
+#[tokio::test]
+async fn a_scheduled_handler_fires_while_the_disk_floor_refuses_worker_runs() {
+  let (home, tasks, _floor) = feature_context_with_disk_floor(LOW_DISK_FLOOR_GIB);
+  let features = Arc::clone(&tasks.features);
+  assert_eq!(features.config.get().unwrap().server.min_free_disk_gib, LOW_DISK_FLOOR_GIB);
+  let task_path = write_task(
+    home.path(),
+    "silent",
+    &json!({"cron":"17 * * * *","handler":"silent_synthetic_handler","handler_args":{"silent":true},"enabled":true,"timezone":"UTC"}),
+  );
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+  let clock = Utc.with_ymd_and_hms(2026, 1, 5, 9, 17, 30).unwrap();
+
+  scheduler.tick_at(clock).await.unwrap();
+
+  let binding: Value = serde_yaml::from_str(&std::fs::read_to_string(task_path).unwrap()).unwrap();
+  let session_id = binding["session_id"].as_str().unwrap();
+  wait_for_status(&features, session_id, "silent", "success").await;
+  assert!(features.store.list_run_records_sync(session_id).unwrap().is_empty(), "a handler fire records no run");
 }

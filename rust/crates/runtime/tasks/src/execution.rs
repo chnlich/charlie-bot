@@ -22,7 +22,7 @@ mod support;
 mod wake;
 mod worker_finalize;
 
-pub use disk::{free_disk_gib, is_out_of_space_error};
+pub use disk::{FreeDiskProbe, free_disk_gib, is_out_of_space_error};
 #[cfg(test)]
 use disk::{free_disk_gib_from_statvfs, nearest_existing_ancestor};
 pub use launch_types::LaunchSettlement;
@@ -146,7 +146,15 @@ impl TaskExecutionAdapter {
       recovery: Arc::new(RecoveryState::default()),
       quota_failures: Arc::new(Mutex::new(HashMap::new())),
       failover_left: Arc::new(Mutex::new(HashMap::new())),
+      free_disk: Arc::new(free_disk_gib),
     }
+  }
+
+  /// The adapter with `probe` as its free-space reading in place of the filesystem's. A test stack sets it to hold runs
+  /// at a reading it chooses.
+  pub fn with_free_disk_probe(mut self, probe: FreeDiskProbe) -> Self {
+    self.free_disk = probe;
+    self
   }
 
   /// Reserve one fresh input batch or schedule one queued run.

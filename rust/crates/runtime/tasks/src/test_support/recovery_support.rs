@@ -20,7 +20,7 @@ use anyhow::Context;
 
 use crate::completion::{PendingTriggerCancel, TaskCompletion};
 use crate::dispatch::{Dispatcher, RunFinishedCompletion};
-use crate::execution::TaskExecutionAdapter;
+use crate::execution::{FreeDiskProbe, TaskExecutionAdapter, free_disk_gib};
 use crate::master_queue::MasterQueue;
 use crate::recovery::{self, PassCounters};
 use crate::task_runtime::TaskRuntime;
@@ -556,6 +556,9 @@ pub struct Stack {
   pub dispatch: Arc<Dispatcher>,
   pub completion: Arc<TaskCompletion>,
   pub fault: Arc<FollowUpFault>,
+  /// The free GiB every headroom check reads once a test sets it (`set_free_disk_gib`). Unset, the check reads the
+  /// disk.
+  free_gib: Arc<Mutex<Option<f64>>>,
   process_guard: process_guard::ProcessGroupGuard,
 }
 
@@ -853,13 +856,23 @@ impl Stack {
     completion.set_dispatcher(Arc::clone(&dispatch));
     let pending_triggers: Arc<dyn PendingTriggerCancel> = Arc::new(NoPendingTriggers);
     completion.set_trigger_owner(pending_triggers);
-    let adapter = Arc::new(TaskExecutionAdapter::new(
-      Arc::clone(&features),
-      Arc::clone(&pool),
-      Arc::clone(&completion),
-      Arc::clone(&queue),
-      Arc::clone(&dispatch),
-    ));
+    let free_gib: Arc<Mutex<Option<f64>>> = Arc::new(Mutex::new(None));
+    let probe_gib = Arc::clone(&free_gib);
+    let probe: FreeDiskProbe =
+      Arc::new(move |path: &Path| match *probe_gib.lock().expect("free disk reading is not poisoned") {
+        Some(gib) => Ok(gib),
+        None => free_disk_gib(path),
+      });
+    let adapter = Arc::new(
+      TaskExecutionAdapter::new(
+        Arc::clone(&features),
+        Arc::clone(&pool),
+        Arc::clone(&completion),
+        Arc::clone(&queue),
+        Arc::clone(&dispatch),
+      )
+      .with_free_disk_probe(probe),
+    );
     dispatch.set_executor(Some(adapter.clone()));
     let tasks = Arc::new(TaskRuntime {
       features: Arc::clone(&features),
@@ -880,6 +893,7 @@ impl Stack {
       dispatch,
       completion,
       fault,
+      free_gib,
       process_guard: process_guard::ProcessGroupGuard::new(),
     })
   }
@@ -890,6 +904,12 @@ impl Stack {
     self.served.lock().expect("served configuration is not poisoned").server.min_free_disk_gib = min_free_disk_gib;
     std::fs::write(self.cfg.config_file(), format!("server:\n  min_free_disk_gib: {min_free_disk_gib}\n"))?;
     Ok(())
+  }
+
+  /// Set the free GiB that every headroom check reads, as a disk with that much room would show. A test holds a run
+  /// at a low reading and releases it at a higher one, without a disk of that size.
+  pub fn set_free_disk_gib(&self, gib: f64) {
+    *self.free_gib.lock().expect("free disk reading is not poisoned") = Some(gib);
   }
 
   /// The operator's access key on disk: run-token signing reads it, so a stack that launches agent processes needs it.

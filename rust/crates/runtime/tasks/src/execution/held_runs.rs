@@ -1,7 +1,8 @@
 //! Runs held for disk headroom or for a readable prompt document. A queued worker run that the low-disk check or an
 //! unreadable prompt document refuses stays in its queue with no stop request and no fact, so it shows as queued. The
 //! held-run pass starts the held runs in queue order while the headroom returns, and gives the parent one wait report
-//! for a run that has waited `REPORT_AFTER`.
+//! for a run that has waited `REPORT_AFTER`. A repository-less script run takes no place in that order: it waits only
+//! for its own floor, so it starts while an older run waits for the configured floor.
 //!
 //! A run that a sequence launches and awaits (an improve iteration, a cron step) keeps its launch entry while it is
 //! held, so its settlement waiter keeps waiting. The pass starts such a run again from its persisted launch text, when
@@ -11,7 +12,7 @@
 
 use std::collections::HashSet;
 
-use super::disk::disk_headroom_withhold_reason;
+use super::disk::{disk_headroom_withhold_reason, is_repo_less_script_run};
 use super::launch_types::LaunchSettlement;
 use super::model::{LaunchKey, LaunchState, TaskExecutionAdapter};
 use crate::prompts;
@@ -99,26 +100,31 @@ impl TaskExecutionAdapter {
   }
 
   /// One held-run pass at `now`. The held runs that still wait start in queue order. Before each start the headroom
-  /// check runs, with each run this pass has started counted as unseen, because its disk use may not show yet. The pass
-  /// stops at the first check that fails. Each waiting run from that point that has waited `REPORT_AFTER` gets its
-  /// one wait report.
+  /// check runs, with each run this pass has started counted as unseen, because its disk use may not show yet. Each
+  /// waiting run that the check refuses and that has waited `REPORT_AFTER` gets its one wait report.
   pub async fn start_held_runs(&self, now: UtcDateTime) -> StoreResult<()> {
     let cfg = self.features.config.get().map_err(|error| StoreError::new(error.to_string()))?;
     let _gate = self.held_run_pass.clone().lock_owned().await;
-    self.visit_held_runs(&cfg, now, None).await?;
+    self.visit_held_runs(&cfg, now, false).await?;
     Ok(())
   }
 
-  /// Admit a new launch of a worker run behind the held runs that wait. The held runs are visited first, so an older run
-  /// starts before this one. Returns the reason the launch waits, or `None` when it may start now. A run the held pass
-  /// started is admitted already: its reserve was checked then, so its own launch passes without a second visit.
-  pub(super) async fn admit_new_launch(&self, key: &LaunchKey) -> StoreResult<Option<String>> {
+  /// Admit a new launch of a worker run. A repository-less script run takes no place behind the held runs: it starts
+  /// when its own floor and reserve hold. Any other run is admitted behind the held runs that wait. They are visited
+  /// first, so an older run starts before this one. Returns the reason the launch waits, or `None` when it may start
+  /// now. A run the held pass started is admitted already: its reserve was checked then, so its own launch passes
+  /// without a second visit.
+  pub(super) async fn admit_new_launch(&self, key: &LaunchKey, repo_less_script: bool) -> StoreResult<Option<String>> {
     let cfg = self.features.config.get().map_err(|error| StoreError::new(error.to_string()))?;
     let _gate = self.held_run_pass.clone().lock_owned().await;
     if self.pass_admitted(key) {
       return Ok(None);
     }
-    self.visit_held_runs(&cfg, UtcDateTime::now(), Some(key)).await
+    if repo_less_script {
+      let unseen = self.in_flight_starts()?;
+      return disk_headroom_withhold_reason(&cfg, &self.free_disk, unseen.len(), true);
+    }
+    self.visit_held_runs(&cfg, UtcDateTime::now(), true).await
   }
 
   /// Whether the held pass started the run, or a dispatch the pass left running may still start it.
@@ -129,14 +135,16 @@ impl TaskExecutionAdapter {
 
   /// One pass over the held runs in queue order, under the pass gate the caller holds. The starts still in flight count
   /// as unseen, because their disk use may not show yet, and so does each run that a launch task or a dispatch runs.
-  /// Each other run starts when the headroom check covers one more start. The pass stops at the first check that fails,
-  /// and each waiting run from there that has waited `REPORT_AFTER` gets its one wait report. `joining` is a new launch,
-  /// admitted after the held runs: the result is the reason it waits, or `None` when it may start.
+  /// Each other run starts when the headroom check covers one more start. A run is checked against its own floor: the
+  /// configured one, or `REPO_LESS_SCRIPT_RUN_MIN_FREE_GIB` for a repository-less script run. The first standard run
+  /// that the check refuses holds back every later standard run, but not a script run. Each waiting run that cannot
+  /// start and has waited `REPORT_AFTER` gets its one wait report. `joining` is a new standard launch, admitted after
+  /// the held runs: the result is the reason it waits, or `None` when it may start.
   async fn visit_held_runs(
     &self,
     cfg: &charliebot_core::config::CharlieBotConfig,
     now: UtcDateTime,
-    joining: Option<&LaunchKey>,
+    joining: bool,
   ) -> StoreResult<Option<String>> {
     // A held run that a durable stop ended launches once before the headroom check. Its launch is withheld by the stop,
     // as a stopped queued run's launch is, so the stop does not wait for disk.
@@ -145,16 +153,25 @@ impl TaskExecutionAdapter {
     }
     let mut unseen = self.in_flight_starts()?;
     let waiting = self.waiting_runs()?;
+    // The reason the first standard run that the headroom refused waits. No later standard run starts behind it.
+    let mut standard_wait: Option<String> = None;
     // A run that nothing runs and that a dispatch declined keeps a joining launch behind it. A dispatch that declines for
     // its session's own live run holds back nothing: that run ends first, and the joining launch is another session's.
+    // A script run takes no part in that order, so its decline holds back nothing either.
     let mut blocked = false;
-    for (index, (_, session_id, run)) in waiting.iter().enumerate() {
+    for (held_since, session_id, run) in &waiting {
       let key: LaunchKey = (session_id.clone(), run.id.clone());
-      if let Some(reason) = disk_headroom_withhold_reason(cfg, unseen.len())? {
-        for (held_since, session_id, run) in &waiting[index..] {
-          self.report_long_wait(now, session_id, run, *held_since, &reason).await?;
+      let repo_less_script = self.is_repo_less_script(session_id, run).await?;
+      if !repo_less_script && let Some(reason) = &standard_wait {
+        self.report_long_wait(now, session_id, run, *held_since, reason).await?;
+        continue;
+      }
+      if let Some(reason) = disk_headroom_withhold_reason(cfg, &self.free_disk, unseen.len(), repo_less_script)? {
+        self.report_long_wait(now, session_id, run, *held_since, &reason).await?;
+        if !repo_less_script {
+          standard_wait = Some(reason);
         }
-        return Ok(joining.map(|_| reason));
+        continue;
       }
       if self.launch_in_progress(session_id, &run.id) || self.dispatch_in_progress(session_id, &run.id) {
         unseen.insert(key);
@@ -172,20 +189,24 @@ impl TaskExecutionAdapter {
         }
         HeldDispatch::Declined => {
           // A process of the session may start or end during the dispatch, so the session is read before and after it.
-          // Only a session with no process at either read holds back a launch of another session.
-          if !session_busy && !self.session_busy(session_id)? {
+          // Only a session with no process at either read holds back a launch of another session. A script run takes
+          // no part in that order, so its decline holds back nothing.
+          if !session_busy && !repo_less_script && !self.session_busy(session_id)? {
             blocked = true;
           }
         }
       }
     }
-    if joining.is_none() {
+    if !joining {
       return Ok(None);
+    }
+    if let Some(reason) = standard_wait {
+      return Ok(Some(reason));
     }
     if blocked {
       return Ok(Some("waiting for an older held run to start".to_string()));
     }
-    disk_headroom_withhold_reason(cfg, unseen.len())
+    disk_headroom_withhold_reason(cfg, &self.free_disk, unseen.len(), false)
   }
 
   /// The starts whose disk use may not show yet: the held runs the pass started until their process spawns, and the
@@ -352,6 +373,12 @@ impl TaskExecutionAdapter {
     // Queue order is the first hold time, oldest first, so a run that waited longer starts before a newer one.
     waiting.sort_by_key(|(held_since, session_id, run)| (*held_since, session_id.clone(), run.id.clone()));
     Ok(waiting)
+  }
+
+  /// Whether a held run is a repository-less script run, read from its session's task.
+  async fn is_repo_less_script(&self, session_id: &str, run: &RunRecord) -> StoreResult<bool> {
+    let meta = self.features.store.load_task_meta(session_id).await?;
+    Ok(is_repo_less_script_run(&meta, run))
   }
 
   /// The first hold time and the run when the run still waits in the queue: it is held and not stopped.

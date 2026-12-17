@@ -1299,6 +1299,174 @@ async fn disk_headroom_holds_queued_review_run_and_starts_it_once_when_space_ret
   Ok(())
 }
 
+/// A repository-less script run takes no place behind the held runs. With an older implement run held at the configured
+/// floor, the script run starts on its own floor and reserve, and the implement run stays held until the floor lifts.
+#[tokio::test]
+#[ignore = "integration"]
+async fn disk_headroom_starts_a_repo_less_script_run_while_an_older_implement_run_waits() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![
+    result_script("script done"),
+    result_script("work done"),
+    result_script("report consumed"),
+    result_script("report consumed"),
+  ]);
+  let stack = Stack::start_with_min_free_disk_gib(
+    vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
+    vec![BACKEND_ID.to_string()],
+    LOW_FLOOR_GIB,
+  )
+  .await?;
+  let process_guard = StackProcessGuard::new(&stack);
+  stack.write_access_key()?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let implement =
+    stack.node("implement", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let implement_run = hold_worker_run(&stack, &implement.id).await?;
+  let script = stack
+    .node("script", Some(&manager.id), TaskProfile::Worker, Some(spec("clean up the disk", Some(TaskType::ScriptRun))))
+    .await?;
+  stack.dispatch.admit_input(&script.id, event_types::USER, "Start the task.", "user", json!({})).await?;
+  let script_run = launched_run_id(&stack.dispatch.dispatch_pending(&script.id).await?)?;
+  let outcome = stack.wait_terminal(&script.id, &script_run).await?;
+  assert_eq!(outcome, RunOutcomeKind::Success, "{}", error_text(&stack, &script.id, &script_run)?);
+  process_guard.track_all()?;
+  assert_eq!(builds_of_run(&stack, &scripts, &script.id, &script_run), 1, "the script run starts once");
+  assert!(
+    stack.adapter.held_runs().contains(&(implement.id.clone(), implement_run.clone())),
+    "the older implement run still waits"
+  );
+  assert_eq!(builds_of_run(&stack, &scripts, &implement.id, &implement_run), 0, "the implement run stays queued");
+
+  stack.set_min_free_disk_gib(0)?;
+  stack.adapter.start_held_runs(UtcDateTime::now()).await?;
+  let outcome = stack.wait_terminal(&implement.id, &implement_run).await?;
+  assert_eq!(outcome, RunOutcomeKind::Success, "{}", error_text(&stack, &implement.id, &implement_run)?);
+  process_guard.track_all()?;
+  Ok(())
+}
+
+/// A repository-less script run held at 1 GiB free waits below its 2 GiB floor, then starts in a later held-run
+/// pass once its floor and its reserve are free. The older implement run stays held: 5 GiB is below the configured
+/// 10 GiB floor.
+#[tokio::test]
+#[ignore = "integration"]
+async fn disk_headroom_repo_less_script_run_held_at_one_gib_starts_in_a_later_pass() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![result_script("script done"), result_script("report consumed")]);
+  // The configured floor is the default 10 GiB, so the implement run is held at both readings below.
+  let stack = Stack::start_with_min_free_disk_gib(
+    vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
+    vec![BACKEND_ID.to_string()],
+    10,
+  )
+  .await?;
+  let process_guard = StackProcessGuard::new(&stack);
+  stack.write_access_key()?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let implement =
+    stack.node("implement", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  stack.set_free_disk_gib(1.0);
+  let implement_run = hold_worker_run(&stack, &implement.id).await?;
+  let script = stack
+    .node("script", Some(&manager.id), TaskProfile::Worker, Some(spec("clean up the disk", Some(TaskType::ScriptRun))))
+    .await?;
+  stack.dispatch.admit_input(&script.id, event_types::USER, "Start the task.", "user", json!({})).await?;
+  let script_run = launched_run_id(&stack.dispatch.dispatch_pending(&script.id).await?)?;
+  let script_key = (script.id.clone(), script_run.clone());
+  settle_until(|| Ok(stack.adapter.held_runs().contains(&script_key))).await?;
+  assert_eq!(builds_of_run(&stack, &scripts, &script.id, &script_run), 0, "held at 1 GiB, the script run never starts");
+
+  stack.set_free_disk_gib(5.0);
+  stack.adapter.start_held_runs(UtcDateTime::now()).await?;
+  let outcome = stack.wait_terminal(&script.id, &script_run).await?;
+  assert_eq!(outcome, RunOutcomeKind::Success, "{}", error_text(&stack, &script.id, &script_run)?);
+  process_guard.track_all()?;
+  assert_eq!(builds_of_run(&stack, &scripts, &script.id, &script_run), 1, "the script run starts once");
+  assert!(
+    stack.adapter.held_runs().contains(&(implement.id.clone(), implement_run.clone())),
+    "the older implement run stays held"
+  );
+  assert_eq!(builds_of_run(&stack, &scripts, &implement.id, &implement_run), 0, "the implement run never starts");
+  Ok(())
+}
+
+/// The runs that build, edit or review a repository keep the configured floor, and so does a script-run task that names a
+/// repository. At a floor that refuses each of them, each stays queued with no process.
+#[tokio::test]
+#[ignore = "integration"]
+async fn disk_headroom_holds_an_implement_a_review_and_a_script_run_with_a_repo_at_the_configured_floor()
+-> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![result_script("unused")]);
+  let stack = Stack::start_with_min_free_disk_gib(
+    vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
+    vec![BACKEND_ID.to_string()],
+    LOW_FLOOR_GIB,
+  )
+  .await?;
+  let process_guard = StackProcessGuard::new(&stack);
+  stack.write_access_key()?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let implement =
+    stack.node("implement", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let implement_run = hold_worker_run(&stack, &implement.id).await?;
+  let review = stack.node("review", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let review_run = register_queued_run_of_kind(&stack, &review.id, RunKind::Review).await?;
+  stack.dispatch.dispatch_pending(&review.id).await?;
+  settle_until(|| Ok(stack.adapter.held_runs().contains(&(review.id.clone(), review_run.clone())))).await?;
+  let repo_script = stack
+    .node(
+      "repo-script",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(TaskSpec {
+        repo_path: Some(stack.home.path().display().to_string()),
+        base_branch: Some("main".to_string()),
+        ..spec("clean up the repo", Some(TaskType::ScriptRun))
+      }),
+    )
+    .await?;
+  // A queued run names no repo until its worktree exists, so the run stays as a fresh one records it.
+  let repo_run = "run-repo-script";
+  register_run(&stack, work_run(&repo_script.id, repo_run, None), "clean up the repo").await?;
+  stack.dispatch.dispatch_pending(&repo_script.id).await?;
+  let repo_key = (repo_script.id.clone(), repo_run.to_string());
+  settle_until(|| Ok(stack.adapter.held_runs().contains(&repo_key))).await?;
+
+  for (name, session_id, run_id) in [
+    ("implement", implement.id.as_str(), implement_run.as_str()),
+    ("review", review.id.as_str(), review_run.as_str()),
+    ("script run with a repo", repo_script.id.as_str(), repo_run),
+  ] {
+    let run = stack.store().read_run_sync(session_id, run_id)?.expect("the queued run is recorded");
+    assert!(run.pid.is_none(), "{name}: the held run has no process");
+    assert_eq!(builds_of_run(&stack, &scripts, session_id, run_id), 0, "{name}: the run never reached its backend");
+  }
+  process_guard.track_all()?;
+  Ok(())
+}
+
+/// A manager turn takes no disk check: at a floor that refuses every worker run, the manager's turn launches and succeeds.
+#[tokio::test]
+#[ignore = "integration"]
+async fn disk_headroom_never_holds_a_manager_turn() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![result_script("turn done")]);
+  let stack = Stack::start_with_min_free_disk_gib(
+    vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
+    vec![BACKEND_ID.to_string()],
+    LOW_FLOOR_GIB,
+  )
+  .await?;
+  let process_guard = StackProcessGuard::new(&stack);
+  stack.write_access_key()?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  stack.dispatch.admit_input(&manager.id, event_types::USER, "Start the task.", "user", json!({})).await?;
+  let turn = launched_run_id(&stack.dispatch.dispatch_pending(&manager.id).await?)?;
+  let outcome = stack.wait_terminal(&manager.id, &turn).await?;
+  assert_eq!(outcome, RunOutcomeKind::Success, "{}", error_text(&stack, &manager.id, &turn)?);
+  assert!(!stack.adapter.held_runs().contains(&(manager.id.clone(), turn.clone())), "a manager turn is never held");
+  process_guard.track_all()?;
+  Ok(())
+}
+
 /// A refused launch of each worker run kind leaves the run queued in an open task: no process, no stop request and no
 /// withheld fact. The four kinds share one held-run path, so this one pass checks each of them.
 #[tokio::test]

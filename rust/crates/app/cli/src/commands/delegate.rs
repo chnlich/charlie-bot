@@ -95,6 +95,7 @@ Task types (--task-type):
   quick-edit: worker commits; no reviewer and no landing follow; for trivial repo ops (cherry-picks, branch pushes, single-line or doc-only edits).
   script-run: the worktree (repo-less: the Run directory) is a sandbox to run scripts, submit jobs, or query state; the worker must not modify tracked files or commit; no reviewer, no merge.
   verify: a repo-less read-only plan verifier; no worktree, reviewer, or merge.
+  When the disk is short, a repo-less script-run task still starts; every other worker run waits for free space.
 
 Requester Words:
 

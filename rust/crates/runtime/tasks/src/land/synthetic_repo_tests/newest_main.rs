@@ -5,7 +5,7 @@ use super::*;
 
 /// The time limit the watch has left in these tests, in seconds: a pinned tip that settles within it is read, and a
 /// tip that does not ends the watch as `ci-timeout` after that long, so a failing test ends in about this time.
-const WATCH_LEFT_SECS: i64 = 30;
+pub(super) const WATCH_LEFT_SECS: i64 = 30;
 
 /// A remote whose origin's main gets a commit after each read of a check run, as a busy main does, except a read of a
 /// `quiet` sha: the head and its parent are read before the watch first reads main's tip, and main is still then. The
@@ -255,4 +255,29 @@ async fn a_pinned_tip_survives_a_rate_limited_read_and_the_restarted_pass() {
   let written = written_head(&sha, &base, seconds_ago(TIMEOUT_SECS - WATCH_LEFT_SECS));
   let record = post_merge::observe(&busy, &ctx, written, CADENCE).await.expect("the head observes");
   assert_eq!(record.state, STATE_LANDED, "{:?}", record.error);
+}
+
+/// The pinned tip's push check is replaced by a later push before it starts, so the tip holds no verdict. The watch moves
+/// to the commit that replaced it, which origin's busy main makes, and settles on that commit: the head's failure is
+/// judged there and is repaired, instead of the watch ending as `ci-timeout` on the replaced run.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_pinned_tip_whose_check_a_later_push_replaces_moves_the_watch_to_that_commit() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (_, ctx, sha, base, _) = head_task_verdict(root.path()).await;
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  head_fails(&remote, &sha, &base);
+  let tip = advance_main(&outside).await;
+  let replaced =
+    ObservedRun { run_conclusion: Some("cancelled".to_string()), ..synthetic_run("rust-test", "push", None) };
+  remote.script(&tip, vec![pending_runs(), synthetic_runs(&[replaced])]);
+  let quiet = [sha.as_str(), base.as_str()];
+  let busy = BusyMain::new(&remote, &outside, &quiet);
+  let written = written_head(&sha, &base, seconds_ago(TIMEOUT_SECS - WATCH_LEFT_SECS));
+  let record = post_merge::observe(&busy, &ctx, written, CADENCE).await.expect("the head observes");
+  assert_eq!(record.state, STATE_LANDED, "{:?}", record.error);
+  let repaired: Vec<String> = record.new_failures.iter().flatten().filter_map(|failure| failure.test.clone()).collect();
+  assert_eq!(repaired, ["land::tests::breaks".to_string()], "{record:?}");
+  assert!(!record.error.as_deref().unwrap_or_default().contains(&tip), "{record:?}");
 }

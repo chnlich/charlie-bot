@@ -5,7 +5,8 @@
 //! concluded. Each check counts by its newest run; a newest run that was cancelled or skipped is unsettled. A head whose
 //! checks are all green enters at once. A head with a failure is compared with the newest main commit whose runs have
 //! concluded: a failure that commit also has does not stop the change, and any other failure does. Only a failure that
-//! commit lacks waits for the head's base commit, and only while that commit's runs are pending. A check that does not
+//! commit lacks waits for the head's base commit, and only while that commit's runs are pending, or while a push check of
+//! it that GitHub replaced waits for the run of a later main commit (`replaced::settle`). A check that does not
 //! start or does not end within its bound ends the wait with a result that names it. A result that cannot be read is
 //! never a pass.
 //!
@@ -25,6 +26,7 @@ use super::record::{
   LandingRecord, NewFailure, QueueEnd, STATE_CI_FAILED, STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT, STATE_LANDING_ERROR,
   STATE_WAITING, write_queued_record,
 };
+use super::replaced::{self, Settle};
 use super::reported_head::{self, ReportedGate};
 use super::shared::{LandRemote, TaskLanding, fetch_base, remote_main_tip};
 use super::watch_clock::{self, RateLimited, WatchClock};
@@ -241,6 +243,7 @@ enum BaseRead {
 
 /// Reads the base commit's runs, waiting while they are pending until the bound that `watch` counts from the push. A
 /// read that GitHub's rate limit holds is waited out on the same clock; past the allowance the base counts as pending.
+/// A check that the base replaced has its verdict in the later commit of main that ran it (`replaced::settle`).
 async fn await_base<R: LandRemote>(
   remote: &R,
   ctx: &TaskLanding,
@@ -253,11 +256,18 @@ async fn await_base<R: LandRemote>(
     let elapsed = clock.ci_elapsed();
     let pending = match remote.observed_runs(ctx, base).await? {
       RunsRead::Runs(runs) => {
-        let pending = expectation.pending_on_main(&runs);
-        if pending.is_empty() {
-          return Ok(BaseRead::Settled(main_verdict::reds(remote, ctx, &expectation, &runs).await?));
+        let unfinished = expectation.unfinished_on_main(&runs);
+        if !unfinished.is_empty() {
+          unfinished
+        } else {
+          match replaced::settle(remote, ctx, base, &expectation, &runs).await? {
+            Settle::Settled(testers) => {
+              let verdict_runs = replaced::with_testers_runs(&runs, &testers);
+              return Ok(BaseRead::Settled(main_verdict::reds(remote, ctx, &expectation, &verdict_runs).await?));
+            }
+            Settle::Waiting { pending, .. } => pending,
+          }
         }
-        pending
       }
       RunsRead::RateLimited { reset } => {
         if clock.wait_out(reset).await {

@@ -1,12 +1,13 @@
 //! The verdict of a commit's red runs: which of their failures count against the commit.
 //!
 //! A failure is keyed by the test that failed, or by the failed step of a job that names no test. A failure of the head
-//! counts only when two things hold. The parent the write replaced did not have it, under the same key (`inherits`). The
+//! counts only when two things hold. The reference commit of the head (`replaced::reference`) did not have it, under the
+//! same key (`inherits`). The
 //! newest main commit still holds it: main fixed a failure that is no longer there, and a flake that main did not
 //! reproduce is not there either. The newest main commit is the first main commit after the head whose runs have
 //! concluded (`newest_main`). When that commit still holds a failure, or none has concluded, the tip of main is read
 //! first and waited for, and the wait keeps that tip. The newest main is the head itself while no later commit has
-//! landed, and then every failure the parent lacks counts. A check that runs only on pull requests is never cleared by
+//! landed, and then every failure the reference lacks counts. A check that runs only on pull requests is never cleared by
 //! the newest main: a main commit's run of it tests another diff. Each ignored failure names its reason, so the landing
 //! report can name it.
 //! A failure the head adds that the newest main commit no longer holds is also kept as `repaired`, so a landed record
@@ -398,7 +399,9 @@ pub(crate) struct Watch<'a> {
 /// the verdict settles on it at once. When it does not, or no commit after the head is complete, the tip is pinned in
 /// `pinned` and kept for the rest of the wait. The pinned tip's runs are read until they settle: with `watch`, each
 /// read is noted on the watch clock and a pending tip waits until the watch time limit; without it, they are read
-/// once. A rate limit on a read is the `RateLimited` error, and queued time past its bound is the `QueueExpired` error.
+/// once. A tip whose check GitHub replaced before it started holds no verdict, so the wait moves to the later tip of
+/// main that replaced it. A rate limit on a read is the `RateLimited` error, and queued time past its bound is the
+/// `QueueExpired` error.
 ///
 /// Bound of the GitHub reads, per first read: one `ls-remote` of main; when the walk runs, one `git fetch` of main and
 /// one `rev-list` of at most `MAIN_WALK` commits after the head, and at most `MAIN_WALK` `observed_runs` reads of them
@@ -413,7 +416,7 @@ pub(crate) async fn newest_main<R: LandRemote>(
   pinned: &mut Option<String>,
   mut watch: Option<(&mut WatchClock, Cadence)>,
 ) -> anyhow::Result<NewestMain> {
-  let tip = match pinned.clone() {
+  let mut tip = match pinned.clone() {
     Some(tip) => tip,
     None => {
       let published = review_text::review_published_branch(&ctx.base_branch);
@@ -443,6 +446,16 @@ pub(crate) async fn newest_main<R: LandRemote>(
     };
     if clock.ci_elapsed() > TIMEOUT_SECS {
       return Ok(NewestMain::Pending { tip, pending });
+    }
+    if !expectation.replaced_on_main(&runs).is_empty() {
+      // GitHub replaced the tip's run before it started, so the tip holds no verdict. The commit that replaced it is a
+      // later tip of main, which carries the tip's changes: the wait moves to it.
+      let newer = remote_main_tip(&ctx.worktree, review_text::review_published_branch(&ctx.base_branch)).await?;
+      if newer != tip {
+        *pinned = Some(newer.clone());
+        tip = newer;
+        continue;
+      }
     }
     tokio::time::sleep(cadence.poll).await;
   }

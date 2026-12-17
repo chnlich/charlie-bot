@@ -104,10 +104,25 @@ pub(crate) fn is_failure(conclusion: &str) -> bool {
 /// head of its pull request or its merge cancels it, either as a whole (`run_conclusion`) or in the job itself. The gate
 /// neither reads it as red nor reads its artifacts, and it is no run of its check. `newest_pull_request_runs` drops a
 /// cancelled run that a newer run of its check replaces, and the head gate reports a newest cancelled run that no newer
-/// run replaces as unsettled. A cancelled push run is not superseded: it stays red.
+/// run replaces as unsettled. A cancelled push run is not superseded here: `replaced` gives it its own reading.
 pub(crate) fn superseded(run: &ObservedRun) -> bool {
   run.event.as_deref() == Some("pull_request")
     && (run.conclusion.as_deref() == Some("cancelled") || run.run_conclusion.as_deref() == Some("cancelled"))
+}
+
+/// Whether a push run holds no verdict of its commit because GitHub replaced it before it started, or a person cancelled
+/// it: its workflow run concluded `cancelled` and its check never concluded or concluded `cancelled`. Such a commit has
+/// no verdict on the check; the verdict comes from the first later commit of main whose run of the check concluded
+/// (`replaced::verdict_run`). That commit contains this one, so its run verifies this commit too.
+pub(crate) fn replaced(run: &ObservedRun) -> bool {
+  run.event.as_deref() == Some("push")
+    && run.run_conclusion.as_deref() == Some("cancelled")
+    && matches!(run.conclusion.as_deref(), None | Some("cancelled"))
+}
+
+/// The newest push run of `name` in `runs`, which holds the highest check run id.
+pub(crate) fn newest_push<'a>(runs: &'a [ObservedRun], name: &str) -> Option<&'a ObservedRun> {
+  runs.iter().filter(|run| run.name == name && run.event.as_deref() == Some("push")).max_by_key(|run| run.id)
 }
 
 /// What reading a paged GitHub list came back as.
@@ -309,10 +324,21 @@ impl Expectation {
     run.event.as_ref().is_some_and(|event| self.events.get(&run.name).is_some_and(|set| set.contains(event)))
   }
 
-  /// Whether a run is one that the required checks expect: a required check's name on an expected event, and not a
-  /// superseded run.
+  /// Whether a run is one that the required checks expect: a required check's name on an expected event, and neither a
+  /// superseded nor a replaced run.
   pub(crate) fn expects(&self, run: &ObservedRun) -> bool {
-    !superseded(run) && self.requires(run)
+    !superseded(run) && !replaced(run) && self.requires(run)
+  }
+
+  /// The required checks that run on push.
+  pub(crate) fn push_checks(&self) -> impl Iterator<Item = &str> {
+    self.events.iter().filter(|(_, set)| set.contains("push")).map(|(name, _)| name.as_str())
+  }
+
+  /// The required push checks whose newest push run in `runs` was replaced, so the commit holds no verdict of its own
+  /// for them.
+  pub(crate) fn replaced_on_main(&self, runs: &[ObservedRun]) -> Vec<String> {
+    self.push_checks().filter(|name| newest_push(runs, name).is_some_and(replaced)).map(str::to_string).collect()
   }
 
   /// The `name (push)` pairs that no run of `runs` holds yet. After a merge no pull request run of the commit can still
@@ -372,20 +398,27 @@ impl Expectation {
     runs.iter().any(|run| self.expects(run) && run.conclusion.is_none())
   }
 
-  /// The `name (push)` of each required check that runs on push and that `runs` has no concluded push run of. A commit on
-  /// main has concluded when this is empty. A check that runs only on pull requests is not expected on main.
-  pub(crate) fn pending_on_main(&self, runs: &[ObservedRun]) -> Vec<String> {
+  /// The `name (push)` of each required check that runs on push and that `runs` has no concluded push run of. A check
+  /// that runs only on pull requests is not expected on main.
+  pub(crate) fn unfinished_on_main(&self, runs: &[ObservedRun]) -> Vec<String> {
     let pushes = || runs.iter().filter(|run| run.event.as_deref() == Some("push"));
-    let mut pending: Vec<String> = self
-      .events
-      .iter()
-      .filter(|(_, set)| set.contains("push"))
-      .filter(|(name, _)| !pushes().any(|run| &run.name == *name))
-      .map(|(name, _)| format!("{name} (push)"))
+    let mut unfinished: Vec<String> = self
+      .push_checks()
+      .filter(|name| !pushes().any(|run| run.name == *name))
+      .map(|name| format!("{name} (push)"))
       .collect();
-    pending.extend(
+    unfinished.extend(
       pushes().filter(|run| self.expects(run) && run.conclusion.is_none()).map(|run| format!("{} (push)", run.name)),
     );
+    unfinished
+  }
+
+  /// The `unfinished_on_main` of `runs` and the `name (push) replaced` of each check whose push run was replaced. A
+  /// commit on main has concluded when this is empty; a replaced check's verdict is read from a later commit
+  /// (`replaced::settle`), so the commit's own runs do not settle it.
+  pub(crate) fn pending_on_main(&self, runs: &[ObservedRun]) -> Vec<String> {
+    let mut pending = self.unfinished_on_main(runs);
+    pending.extend(self.replaced_on_main(runs).into_iter().map(|name| format!("{name} (push) replaced")));
     pending
   }
 

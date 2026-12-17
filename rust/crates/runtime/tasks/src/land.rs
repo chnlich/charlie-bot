@@ -719,11 +719,10 @@ pub async fn land(
   options: &LandOptions,
 ) -> anyhow::Result<LandingRecord> {
   options.validate()?;
-  let review_start =
-    crate::landing_caller::refuse_caller(home, options.caller_run_token.as_deref(), Some(task_session_id))?;
+  let caller = crate::landing_caller::verify_caller(home, options.caller_run_token.as_deref(), Some(task_session_id))?;
   let ctx = TaskLanding::load(home, task_session_id).await?;
   let mut options = options.clone();
-  options.review_start = review_start;
+  options.review = crate::landing_caller::ReviewGuard::of_run(caller.as_ref().map(|caller| &caller.run));
   land_in(&ctx, registry, home, &options, &GitHub::default()).await
 }
 
@@ -759,9 +758,10 @@ async fn land_in<R: LandRemote>(
       return Ok(record.clone());
     }
   }
-  // A repo review run lands only the head its first review recorded: any commit, amend or rebase after the review
-  // started needs a new independent review, so the head is compared before anything below rewrites it.
-  crate::landing_caller::refuse_moved_review_head(options.review_start.as_ref(), &landed_head)?;
+  // A repo review run's record must allow this landing, and it lands only the head its first review recorded: any
+  // commit, amend or rebase after the review started needs a new independent review, so the head is compared before
+  // anything below rewrites it. Both refusals name the landing record they leave unchanged.
+  options.review.check_head(&landed_head, &ctx.session_dir)?;
   // The release switch captures each View line that a pushed commit carries, whatever the diff changes, so a session
   // view the live server cannot resolve is refused here.
   let commits = history::commits_for_views(&ctx.worktree, &base_ref).await?;

@@ -24,6 +24,9 @@
 //! failure counts and `landed` otherwise. A `landed` record lists in `new_failures` the failures that its newest main
 //! commit repaired, and names that commit in `error` (`main_verdict::with_verdict`). `new_failures` and the delivery
 //! read the same judgment back from GitHub (`record_verdict`), so a landing record never stores a second copy of it.
+//!
+//! A check that does not start or does not finish within its bound ends the watch as `ci-not-started` or `ci-timeout`,
+//! and the record's `error` names that check (`bound_end`).
 
 use std::fs;
 use std::future::Future;
@@ -113,10 +116,16 @@ async fn observe_pass<R: LandRemote>(
       break runs;
     }
     if !missing.is_empty() && clock.ci_elapsed() > NOT_STARTED_SECS {
-      return Ok(with_checks(written, STATE_CI_NOT_STARTED, &runs));
+      let reason =
+        format!("these checks have not started {NOT_STARTED_SECS} counted s after the push: {}", missing.join(", "));
+      return Ok(bound_end(written, &sha, STATE_CI_NOT_STARTED, &reason, &runs));
     }
     if clock.ci_elapsed() > TIMEOUT_SECS {
-      return Ok(with_checks(written, STATE_CI_TIMEOUT, &runs));
+      let reason = format!(
+        "these checks have not concluded {TIMEOUT_SECS} counted s after the push: {}",
+        expectation.awaited(&runs).join(", ")
+      );
+      return Ok(bound_end(written, &sha, STATE_CI_TIMEOUT, &reason, &runs));
     }
     watch_clock::sleep_to_next_check(cadence.check_poll, round).await;
   };
@@ -144,7 +153,11 @@ async fn observe_pass<R: LandRemote>(
       Reference::Running { commit, runs } => {
         clock.note(|url| async move { remote.run_jobs(ctx, &url).await }, &expectation, &commit, &runs).await?;
         if clock.ci_elapsed() > TIMEOUT_SECS {
-          return Ok(with_checks(written, STATE_CI_TIMEOUT, &head));
+          let reason = format!(
+            "the checks of the reference commit {commit} have not concluded {TIMEOUT_SECS} counted s after the push: {}",
+            expectation.unconcluded(&runs).join(", ")
+          );
+          return Ok(bound_end(written, &sha, STATE_CI_TIMEOUT, &reason, &head));
         }
         watch_clock::sleep_to_next_check(cadence.check_poll, round).await;
       }
@@ -173,11 +186,16 @@ async fn observe_pass<R: LandRemote>(
   Ok(replaced::with_notes(main_verdict::with_verdict(with_checks(written, STATE_LANDED, &rows), &verdict), &testers))
 }
 
-/// The `ci-timeout` record of a watch that ended on its bound: the commit `sha` is merged to main, and `reason` names the
-/// bound that the watch passed. `runs` are the check rows the watch had read.
+/// The `ci-timeout` record of a watch that ended on its bound, as `bound_end` gives it.
 fn ci_timeout_end(template: LandingRecord, sha: &str, reason: &str, runs: &[ObservedRun]) -> LandingRecord {
+  bound_end(template, sha, STATE_CI_TIMEOUT, reason, runs)
+}
+
+/// The record of a watch that ended in `state` on its bound: the commit `sha` is merged to main, and `reason` names the
+/// bound that the watch passed and the checks it passed it for. `runs` are the check rows the watch had read.
+fn bound_end(template: LandingRecord, sha: &str, state: &str, reason: &str, runs: &[ObservedRun]) -> LandingRecord {
   let error = format!("{sha} is merged to main, but {reason}");
-  LandingRecord { error: Some(error), ..with_checks(template, STATE_CI_TIMEOUT, runs) }
+  LandingRecord { error: Some(error), ..with_checks(template, state, runs) }
 }
 
 /// Logs each failure that the verdict of `sha` ignores, with its reason.
@@ -281,7 +299,7 @@ pub(crate) fn end_queued(ctx: &TaskLanding, named: &str, end: anyhow::Result<Que
   if written { Ok(QueueEnd::Record(Box::new(record))) } else { end }
 }
 
-/// The CI judgment of a record's commit, read now.
+/// The CI judgment of a record's commit, read now. A pending judgment names the checks it waits for.
 pub(crate) enum Read {
   /// The verdict of the commit's failures against its parent and the newest main commit, with the check rows of the
   /// commit's runs.
@@ -301,8 +319,10 @@ pub(crate) async fn read_verdict<R: LandRemote>(
   let base = record.base_before.as_deref().context("the record names no base before its write")?;
   let expectation = expectation_at(ctx, &record.sha).await?;
   let head = expectation.with_not_run(&runs_once(remote, ctx, &record.sha).await?);
-  if !expectation.missing(&head).is_empty() || expectation.running(&head) {
-    return Ok(Read::Pending { detail: format!("the CI of {} is not complete", record.sha), head });
+  let awaited = expectation.awaited(&head);
+  if !awaited.is_empty() {
+    let detail = format!("the CI of {} is not complete: {}", record.sha, awaited.join(", "));
+    return Ok(Read::Pending { detail, head });
   }
   if let Settle::Waiting { pending, .. } = replaced::settle(remote, ctx, &record.sha, &expectation, &head).await? {
     let detail = format!("the verdict of the replaced checks of {} is not settled: {}", record.sha, pending.join(", "));
@@ -310,8 +330,9 @@ pub(crate) async fn read_verdict<R: LandRemote>(
   }
   let (reference, reference_runs) = match replaced::reference(remote, ctx, base, &expectation).await? {
     Reference::Settled { commit, runs } => (commit, runs),
-    Reference::Running { commit, .. } => {
-      return Ok(Read::Pending { detail: format!("the CI of {commit} is still running"), head });
+    Reference::Running { commit, runs } => {
+      let unconcluded = expectation.unconcluded(&runs).join(", ");
+      return Ok(Read::Pending { detail: format!("the CI of {commit} is still running: {unconcluded}"), head });
     }
   };
   let inherits = inherits_from(record, reference.as_deref());

@@ -5854,10 +5854,14 @@ async fn a_head_with_a_missing_or_unfinished_check_is_not_started_or_timed_out_p
   let not_started = post_merge::observe(&remote, &ctx, written(), CADENCE).await.expect("the head observes");
   assert_eq!(not_started.state, STATE_CI_NOT_STARTED);
   assert!(not_started.pushed_at.is_some(), "the record keeps its write time");
+  let error = not_started.error.as_deref().unwrap_or_default();
+  assert!(error.contains("rust-test (push)"), "the record names the check that never started: {error}");
 
   remote.script(&sha, vec![synthetic_runs(&[synthetic_run("rust-test", "push", None)])]);
   let timed_out = post_merge::observe(&remote, &ctx, written(), CADENCE).await.expect("the head observes");
   assert_eq!(timed_out.state, STATE_CI_TIMEOUT);
+  let error = timed_out.error.as_deref().unwrap_or_default();
+  assert!(error.contains("rust-test (push)"), "the record names the check that did not conclude: {error}");
 }
 
 /// A repeat call on the red head returns the record of the write and its new failures, pushes nothing and registers no
@@ -7076,6 +7080,30 @@ async fn a_check_running_past_the_timeout_ends_ci_timeout() {
   };
   let record = post_merge::observe(&remote, &ctx, written, CADENCE).await.expect("the head observes");
   assert_eq!(record.state, STATE_CI_TIMEOUT, "{:?}", record.error);
+  let error = record.error.as_deref().unwrap_or_default();
+  assert!(error.contains("rust-test (pull_request)"), "the record names the check still running: {error}");
+}
+
+/// A reference commit of main whose checks run past the watch's bound ends the watch as ci-timeout, and the record names
+/// the check of that commit that did not conclude.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_reference_commit_still_running_past_the_timeout_ends_ci_timeout_naming_its_check() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (_, ctx, sha, base, _) = head_task_verdict(root.path()).await;
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  remote.script(&base, vec![pending_runs()]);
+  let written = LandingRecord {
+    pushed_at: Some(seconds_ago(TIMEOUT_SECS + 300)),
+    base_before: Some(base.clone()),
+    ..queue_record(701, &sha)
+  };
+  let record = post_merge::observe(&remote, &ctx, written, CADENCE).await.expect("the head observes");
+  assert_eq!(record.state, STATE_CI_TIMEOUT, "{:?}", record.error);
+  let error = record.error.as_deref().unwrap_or_default();
+  assert!(error.contains(&format!("the reference commit {base}")), "the record names the reference: {error}");
+  assert!(error.contains("rust-test (push)"), "the record names the check still running: {error}");
 }
 
 /// A check that waits past `QUEUE_WAIT` for a runner ends the watch as ci-timeout, and the record names the check that never

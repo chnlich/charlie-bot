@@ -506,6 +506,23 @@ impl Expectation {
     runs.iter().any(|run| self.expects(run) && run.conclusion.is_none())
   }
 
+  /// The `name (event)` of each expected run in `runs` that has not concluded: the runs that `running` waits for.
+  pub(crate) fn unconcluded(&self, runs: &[ObservedRun]) -> Vec<String> {
+    runs
+      .iter()
+      .filter(|run| self.expects(run) && run.conclusion.is_none())
+      .filter_map(|run| run.event.as_deref().map(|event| format!("{} ({event})", run.name)))
+      .collect()
+  }
+
+  /// What a watch waits for on `runs`, and names when its bound passes: each required push check with no push run
+  /// (`missing`) and each expected run that has not concluded (`unconcluded`). Empty exactly when the watch is done.
+  pub(crate) fn awaited(&self, runs: &[ObservedRun]) -> Vec<String> {
+    let mut awaited = self.missing(runs);
+    awaited.extend(self.unconcluded(runs));
+    awaited
+  }
+
   /// The `name (push)` of each required check that runs on push and that `runs` has no concluded push run of. A check
   /// that runs only on pull requests is not expected on main.
   pub(crate) fn unfinished_on_main(&self, runs: &[ObservedRun]) -> Vec<String> {

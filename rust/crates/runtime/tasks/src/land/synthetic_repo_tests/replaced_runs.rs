@@ -167,6 +167,7 @@ async fn a_required_push_check_with_no_run_on_the_head_ends_ci_not_started() {
   let record =
     post_merge::observe(&remote, &ctx, written_after(&sha, &base), CADENCE).await.expect("the head observes");
   assert_eq!(record.state, STATE_CI_NOT_STARTED, "{:?}", record.error);
+  assert!(record.error.as_deref().unwrap_or_default().contains("rust-test (push)"), "{record:?}");
 }
 
 /// The head's runs as `join_runs` reads GitHub's `(check runs, workflow runs)` answers for it, with

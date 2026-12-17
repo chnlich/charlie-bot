@@ -713,7 +713,7 @@ impl Store {
   pub(crate) fn invalidate_metadata_cache_entry(&self, session_id: &str) {
     self.metadata_cache.lock().expect("metadata cache mutex is not poisoned").remove(session_id);
     self.listings_revision.fetch_add(1, Ordering::AcqRel);
-    self.session_records_gen.bump(session_id);
+    self.held_run_lists.write(session_id, || self.session_records_gen.bump(session_id));
     self.activity_cache.lock().expect("activity cache mutex is not poisoned").remove(session_id);
   }
 
@@ -1245,10 +1245,11 @@ impl Store {
     if !session_dir.exists() {
       return Ok(false);
     }
-    self.held_run_lists.evict(session_id);
     let remove_dir = session_dir.clone();
-    tokio::task::spawn_blocking(move || fs::remove_dir_all(&remove_dir))
-      .await
+    let removal = tokio::task::spawn_blocking(move || fs::remove_dir_all(&remove_dir)).await;
+    // A removal that stops partway has still changed the run records, so the barrier runs before its error returns.
+    self.held_run_lists.write(session_id, || self.session_records_gen.bump(session_id));
+    removal
       .map_err(|error| crate::path_error(&session_dir, error))?
       .map_err(|error| crate::path_error(&session_dir, error))?;
     let base_dir = charliebot_core::cgroup::session_cgroup_base_dir();

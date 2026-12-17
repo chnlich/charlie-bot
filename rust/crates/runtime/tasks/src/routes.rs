@@ -1382,6 +1382,8 @@ mod tests {
 
   use super::*;
 
+  mod send_cost;
+
   #[test]
   fn matches_claims_each_route_and_refuses_empty_or_extra_segments() {
     let claimed = [

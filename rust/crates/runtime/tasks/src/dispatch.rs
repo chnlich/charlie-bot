@@ -420,6 +420,9 @@ impl Dispatcher {
 
   /// Decide whether pending inputs should start a run, and ask the executor when one is available.
   pub async fn dispatch_pending(&self, session_id: &str) -> StoreResult<Value> {
+    // A dispatch lists the session's run records in several steps (the claimed-input check, the queued-run scan, the
+    // claim); the session hold reads them once and answers the later steps from that listing.
+    let _run_lists = self.store.hold_session_run_lists(session_id);
     let meta = self.store.load_task_meta(session_id).await?;
     let pending = self.pending_inputs(session_id)?;
     let mut decision = Map::from_iter([

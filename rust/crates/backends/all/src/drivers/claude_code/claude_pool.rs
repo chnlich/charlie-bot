@@ -2,19 +2,19 @@
 //! login's headroom in the reservation table while it lives, and records the login's rejections and refused
 //! authentications in the quota ledger. Every choice of login goes through this module.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use anyhow::anyhow;
 use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::quota_ledger::{CooldownReason, REASON_TOKEN_SHORT};
-use charliebot_agents::slot_reservation::{ReservationHandle, session_hold_key};
+use charliebot_agents::slot_reservation::{ReservationHandle, ReservationTable, session_hold_key};
 use charliebot_agents::slot_scoring::Tier;
 use charliebot_agents::slot_selector::{SelectionContext, Skip};
 use charliebot_core::accounts::ClaudeAccount;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types::{QUOTA_REASON_ACCESS_REFUSED, QUOTA_REASON_QUOTA_ERROR};
-use charliebot_core::slot::Slot;
+use charliebot_core::slot::{QuotaBucketKey, Slot};
 use charliebot_services::account_usage::ALL_MODELS;
 use charliebot_services::backend::MemberFailure;
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
@@ -126,6 +126,7 @@ pub fn place(
         cfg,
         &choice.slot,
         request.run_id,
+        request.keyed,
         request.pending_hold_key.as_deref(),
         request.now,
       )?;
@@ -189,13 +190,16 @@ pub fn account_of(cfg: &CharlieBotConfig, slot: &Slot) -> anyhow::Result<ClaudeA
     .ok_or_else(|| anyhow!("login '{label}' is not in accounts.claude"))
 }
 
-/// Reserve the headroom a run takes on `slot`: its first quota bucket. The handle holds the reservation while it lives.
-/// The pending hold of `pending_hold_key`, when one is named, is promoted into that handle.
+/// Reserve the headroom a run takes on `slot`: its first quota bucket. The handle holds the
+/// reservation while it lives, and `keyed` marks a keyed round, whose login a renewal leaves alone
+/// while the round lives. The pending hold of `pending_hold_key`, when one is named, is promoted
+/// into that handle.
 pub fn reserve(
   pool: &BackendPool,
   cfg: &CharlieBotConfig,
   slot: &Slot,
   run_id: &str,
+  keyed: bool,
   pending_hold_key: Option<&str>,
   now: UtcDateTime,
 ) -> anyhow::Result<Arc<ReservationHandle>> {
@@ -205,7 +209,7 @@ pub fn reserve(
     .into_iter()
     .next()
     .ok_or_else(|| anyhow!("login {:?} has no quota bucket", slot.account_label))?;
-  Ok(pool.reservations().reserve_promoting(&bucket, run_id, pending_hold_key, now))
+  Ok(pool.reservations().reserve_promoting(&bucket, run_id, keyed, pending_hold_key, now))
 }
 
 /// The hold a run that outlived a restart keeps on `label`: the login's first bucket, held by `run_id` at its reattach.
@@ -213,9 +217,24 @@ pub fn reattach(
   pool: &BackendPool,
   label: &str,
   run_id: &str,
+  keyed: bool,
   now: UtcDateTime,
 ) -> Arc<ReservationHandle> {
-  pool.reservations().reattach_hold(&account_bucket(label, ALL_MODELS), run_id, now)
+  pool.reservations().reattach_hold(&account_bucket(label, ALL_MODELS), run_id, keyed, now)
+}
+
+/// The logins that a live keyed round uses, read from the pool's reservation table. A login's first
+/// bucket is its account bucket, so each live keyed handle names its login. A keyed handle on a
+/// bucket that names no login is an error.
+pub fn keyed_logins_in_use(reservations: &ReservationTable) -> anyhow::Result<BTreeSet<String>> {
+  reservations
+    .live_keyed_buckets()
+    .into_iter()
+    .map(|bucket| match bucket {
+      QuotaBucketKey::Account { account, .. } => Ok(account),
+      _ => Err(anyhow!("a keyed round holds a bucket that names no login")),
+    })
+    .collect()
 }
 
 /// Hold the scope a rejection names out on `label` until the rejection's reset, or the default cooldown when it names
@@ -401,7 +420,8 @@ pub fn choose_turn(
   {
     let account = claude_accounts::account_by_label(cfg, Some(&current))?
       .ok_or_else(|| anyhow!("login '{current}' is not in accounts.claude"))?;
-    let handle = reserve(pool, cfg, &login_slot(option, &current), run_id, None, now)?;
+    // A master turn is never a keyed round, so its stay holds its login without the keyed mark.
+    let handle = reserve(pool, cfg, &login_slot(option, &current), run_id, false, None, now)?;
     return Ok(Ok((Placement { account, handle, skipped: Vec::new() }, cold)));
   }
   // A cold turn launches the dispatch its session made, so the launch promotes the session's pending hold.

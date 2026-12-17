@@ -43,6 +43,7 @@ use tokio::sync::Notify;
 
 pub use super::claude_accounts::QuotaState;
 use super::claude_accounts::{self, ClaudeAccountState};
+use super::claude_pool;
 use super::login_dirs::{CREDENTIALS_FILE, ClaudeHost};
 use super::token_renewal::{CliRenewal, Renewal};
 use crate::drivers::claude_code::account_provider::{PROVIDER_ID, account_bucket};
@@ -351,7 +352,8 @@ impl ClaudeQuotaAccount {
 
   /// A usable access token after a 401. The Claude CLI renews the login's token, because its refresh rotates the refresh
   /// token in the credentials file that the CLI owns. A token that another process already renewed is used before any
-  /// renewal.
+  /// renewal. A login that a live keyed round uses is not renewed: the renewal revokes
+  /// that round's token.
   async fn reauthenticate(&self, failed_token: &str) -> anyhow::Result<Option<String>> {
     let Some(credentials) = read_credentials(&self.state.quota, &self.credentials_path)? else {
       self.set_error("credentials not found");
@@ -360,6 +362,19 @@ impl ClaudeQuotaAccount {
     if credentials.access_token != failed_token {
       self.set_refresh_failure(None);
       return Ok(Some(credentials.access_token));
+    }
+    let in_use = match self.state.reservations() {
+      Some(reservations) => claude_pool::keyed_logins_in_use(reservations)?.contains(&self.label),
+      None => false,
+    };
+    if in_use {
+      tracing::info!(
+        target: AGENTS_LOG_TARGET,
+        account = %self.label,
+        "ext_usage_token_renewal_held_by_live_round"
+      );
+      self.set_error("login in use by a running round");
+      return Ok(None);
     }
     let http = Arc::clone(&self.http);
     let path = self.credentials_path.clone();

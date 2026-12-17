@@ -1163,7 +1163,8 @@ fn an_overflow_login_is_taken_only_when_no_healthy_or_near_full_login_is() {
   // `main` has 4% left: its reservation of 5% overflows it. `ext-1` is healthy and takes the run.
   set_reading("haiku", "main", reading(&[(0.96, Some(300), Some("2026-12-04T05:00:00Z"))], None));
   set_reading("haiku", "ext-1", reading(&[(0.10, Some(300), Some("2026-12-04T05:00:00Z"))], None));
-  let _hold = fixture.reservations.reserve_promoting(&main_login_key(), "run-1", None, at(NOW));
+  let _hold =
+    fixture.reservations.reserve_promoting(&main_login_key(), "run-1", false, None, at(NOW));
   let selection = fixture.selector().select("haikus", &fixture.ctx()).unwrap();
   assert_eq!(chosen(&selection), Some(sub_slot("haiku", "ext-1")));
 }
@@ -1174,7 +1175,8 @@ fn a_lone_overflow_login_is_the_last_resort_and_reports_its_overflow_tier() {
   set_reservations(true);
   logins("haiku", &["main"]);
   set_reading("haiku", "main", reading(&[(0.96, Some(300), Some("2026-12-04T05:00:00Z"))], None));
-  let _hold = fixture.reservations.reserve_promoting(&main_login_key(), "run-1", None, at(NOW));
+  let _hold =
+    fixture.reservations.reserve_promoting(&main_login_key(), "run-1", false, None, at(NOW));
   let choice = fixture
     .selector()
     .select("haikus", &fixture.ctx())
@@ -1191,14 +1193,15 @@ fn switching_the_herd_reservation_off_zeroes_its_five_hour_headroom() {
   set_reservations(true);
   logins("haiku", &["main"]);
   set_reading("haiku", "main", reading(&[(0.96, Some(300), Some("2026-12-04T05:00:00Z"))], None));
-  let _hold = fixture.reservations.reserve_promoting(&main_login_key(), "run-1", None, at(NOW));
+  let _hold =
+    fixture.reservations.reserve_promoting(&main_login_key(), "run-1", false, None, at(NOW));
   // 0.04 left less the 0.05 reservation is overflow.
   let on = fixture.selector().select("haikus", &fixture.ctx()).unwrap().choice.unwrap();
   assert_eq!(on.tier, Tier::Overflow);
 
   // With the switch off, the same live run holds nothing: 0.04 left is near full, not overflow.
   let off = ReservationTable::new(false);
-  let _off_hold = off.reserve_promoting(&main_login_key(), "run-1", None, at(NOW));
+  let _off_hold = off.reserve_promoting(&main_login_key(), "run-1", false, None, at(NOW));
   let selector = SlotSelector::new(
     &fixture.cfg,
     Arc::clone(&fixture.registry),
@@ -1216,7 +1219,8 @@ fn a_subscription_pool_that_is_all_overflow_falls_back_to_the_first_payg_in_conf
   set_reservations(true);
   logins("haiku", &["main"]);
   set_reading("haiku", "main", reading(&[(0.96, Some(300), Some("2026-12-04T05:00:00Z"))], None));
-  let _hold = fixture.reservations.reserve_promoting(&main_login_key(), "run-1", None, at(NOW));
+  let _hold =
+    fixture.reservations.reserve_promoting(&main_login_key(), "run-1", false, None, at(NOW));
   let selection = fixture.selector().select("cheap", &fixture.ctx()).unwrap();
   assert_eq!(
     chosen(&selection),

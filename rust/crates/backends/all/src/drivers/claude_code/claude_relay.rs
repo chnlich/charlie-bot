@@ -262,27 +262,41 @@ fn token_renewal_clause() -> String {
     .to_string()
 }
 
-/// The refusal of a keyed round that no login can start on, because access-token life excludes every login of the pool.
-/// It names each excluded login with its token's expiry.
-pub fn token_short_message(short: &[ShortTokenLogin], now: UtcDateTime) -> String {
+/// What a short login held by a live keyed round means: the renewal left it out, so it stays short
+/// for this round. Empty when no short login is held.
+fn held_clause(held: &[String]) -> String {
+  if held.is_empty() {
+    return String::new();
+  }
+  format!("; left out of renewal because a live keyed round uses them: {}", held.join(", "))
+}
+
+/// The refusal of a keyed round that no login can start on, because access-token life excludes
+/// every login of the pool. It names each excluded login with its token's expiry, and each excluded
+/// login that a live keyed round uses.
+pub fn token_short_message(short: &[ShortTokenLogin], held: &[String], now: UtcDateTime) -> String {
   format!(
-    "no login of the pool has {IMPROVE_TOKEN_MIN_SECONDS} seconds of access-token life for this round; short: {}; {}.",
+    "no login of the pool has {IMPROVE_TOKEN_MIN_SECONDS} seconds of access-token life for this round; short: {}; {}{}.",
     claude_accounts::short_token_clause(short, now),
-    token_renewal_clause()
+    token_renewal_clause(),
+    held_clause(held)
   )
 }
 
-/// The refusal of a keyed round that access-token life and a spent quota both hold out. It names each login that
-/// access-token life excludes, with its token's expiry, and the selection's own exhaustion.
+/// The refusal of a keyed round that access-token life and a spent quota both hold out. It names
+/// each login that access-token life excludes, with its token's expiry, each excluded login that a
+/// live keyed round uses, and the selection's own exhaustion.
 pub fn keyed_pool_exhausted_message(
   exhaustion: &str,
   short: &[ShortTokenLogin],
+  held: &[String],
   now: UtcDateTime,
 ) -> String {
   format!(
-    "{exhaustion}; access-token life short for this round: {}; {}.",
+    "{exhaustion}; access-token life short for this round: {}; {}{}.",
     claude_accounts::short_token_clause(short, now),
-    token_renewal_clause()
+    token_renewal_clause(),
+    held_clause(held)
   )
 }
 

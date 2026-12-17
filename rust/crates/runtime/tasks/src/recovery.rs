@@ -1391,7 +1391,7 @@ fn reattach_hold(
     let cfg = features.config.get().context("reading the configuration for a re-attach hold")?;
     let option = adapter.resolve_reattached_run_backend(&cfg, meta, run)?;
     let lifecycle = features.hooks.lifecycle_for(&option.backend_type)?;
-    Ok(lifecycle.reattach_hold(&cfg, pid, &run.id))
+    Ok(lifecycle.reattach_hold(&cfg, pid, &run.id, meta.improve_host().is_some()))
   }();
   match hold {
     Ok(hold) => hold,

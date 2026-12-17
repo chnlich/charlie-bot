@@ -11,6 +11,10 @@
 //! The table stays in memory. A reservation belongs to a running process: a restart drops the table, and a recovered
 //! run takes its hold back with [`ReservationTable::reattach_hold`].
 //!
+//! A handle of a keyed round also marks its login as in use while the round lives:
+//! [`ReservationTable::live_keyed_buckets`] lists those buckets whatever the placement's age, and
+//! ignores the switch, because a renewal of that login would revoke the token the round runs on.
+//!
 //! The switch `ENABLE_HERD_RESERVATION` (read by [`herd_reservation_enabled`]) controls only the headroom and the count
 //! that the table reports. With the switch off the table still tracks each run and each pending hold, and
 //! [`ReservationTable::reserved_headroom`] and [`ReservationTable::reserved_count`] read `0`, so the selection reads the
@@ -68,12 +72,14 @@ pub fn parse_herd_reservation(value: Option<&str>) -> anyhow::Result<bool> {
   }
 }
 
-/// One run's hold on one bucket. Dropping the handle releases the hold.
+/// One run's hold on one bucket. Dropping the handle releases the hold. `keyed` marks a run that is
+/// a keyed round.
 #[derive(Debug)]
 pub struct ReservationHandle {
   bucket: QuotaBucketKey,
   run_id: String,
   placed_at: UtcDateTime,
+  keyed: bool,
 }
 
 /// A selection's hold on one bucket, written before its run launches. It is keyed by the dispatch's own key, so the
@@ -114,14 +120,16 @@ impl ReservationTable {
     self.select_lock.lock().expect("the selection lock is not poisoned")
   }
 
-  /// Hold `bucket` for `run_id` from `now`, and return the run's handle. A run's earlier hold is released, because a run
-  /// counts only on the bucket it runs on now. A pending hold with `pending_hold_key` is consumed in the same step: its
-  /// key is matched exactly, and a key with no pending hold is not an error. A dispatch that never wrote the key, such as
-  /// a keep of the current login, leaves the other pending holds alone.
+  /// Hold `bucket` for `run_id` from `now`, and return the run's handle. `keyed` names a keyed
+  /// round. A run's earlier hold is released, because a run counts only on the bucket it runs on
+  /// now. A pending hold with `pending_hold_key` is consumed in the same step: its key is matched
+  /// exactly, and a key with no pending hold is not an error. A dispatch that never wrote the key,
+  /// such as a keep of the current login, leaves the other pending holds alone.
   pub fn reserve_promoting(
     &self,
     bucket: &QuotaBucketKey,
     run_id: &str,
+    keyed: bool,
     pending_hold_key: Option<&str>,
     now: UtcDateTime,
   ) -> Arc<ReservationHandle> {
@@ -134,6 +142,7 @@ impl ReservationTable {
       bucket: bucket.clone(),
       run_id: run_id.to_string(),
       placed_at: now,
+      keyed,
     });
     holds.handles.push(Arc::downgrade(&handle));
     handle
@@ -144,9 +153,25 @@ impl ReservationTable {
     &self,
     bucket: &QuotaBucketKey,
     run_id: &str,
+    keyed: bool,
     now: UtcDateTime,
   ) -> Arc<ReservationHandle> {
-    self.reserve_promoting(bucket, run_id, None, now)
+    self.reserve_promoting(bucket, run_id, keyed, None, now)
+  }
+
+  /// The buckets of the keyed rounds whose handles live, whatever their placement's age. A keyed
+  /// round keeps its login while it runs, so the hold's time limit and the switch do not apply
+  /// here.
+  pub fn live_keyed_buckets(&self) -> Vec<QuotaBucketKey> {
+    let mut holds = self.holds();
+    holds.handles.retain(|weak| weak.strong_count() > 0);
+    holds
+      .handles
+      .iter()
+      .filter_map(Weak::upgrade)
+      .filter(|handle| handle.keyed)
+      .map(|handle| handle.bucket.clone())
+      .collect()
   }
 
   /// Write the pending hold of `hold_key` on `bucket` at `now`. A pending hold already written under the same key, on any
@@ -189,11 +214,7 @@ impl ReservationTable {
     now: UtcDateTime,
   ) -> usize {
     let mut holds = self.holds();
-    holds.handles.retain(|weak| {
-      weak
-        .upgrade()
-        .is_some_and(|handle| now.into_inner() - handle.placed_at.into_inner() < RESERVATION_HOLD)
-    });
+    holds.handles.retain(|weak| weak.strong_count() > 0);
     holds.pending.retain(|pending| is_pending_live(pending.placed_at, now));
     if !self.enabled {
       return 0;
@@ -202,7 +223,7 @@ impl ReservationTable {
       .handles
       .iter()
       .filter_map(Weak::upgrade)
-      .filter(|handle| &handle.bucket == bucket)
+      .filter(|handle| &handle.bucket == bucket && is_hold_live(handle.placed_at, now))
       .count();
     let pending = holds
       .pending
@@ -222,6 +243,12 @@ fn is_pending_live(placed_at: UtcDateTime, now: UtcDateTime) -> bool {
   now.into_inner() - placed_at.into_inner() < PENDING_HOLD_TTL
 }
 
+/// Whether a placement placed at `placed_at` still counts toward headroom at `now`. A live handle
+/// past this time keeps its keyed mark, which [`ReservationTable::live_keyed_buckets`] reads.
+fn is_hold_live(placed_at: UtcDateTime, now: UtcDateTime) -> bool {
+  now.into_inner() - placed_at.into_inner() < RESERVATION_HOLD
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -238,7 +265,7 @@ mod tests {
   fn a_run_holds_five_percent_until_its_handle_drops() {
     let table = ReservationTable::new(true);
     let now = at("2026-12-04T10:00:00Z");
-    let handle = table.reserve_promoting(&bucket("ext-1"), "run-a", None, now);
+    let handle = table.reserve_promoting(&bucket("ext-1"), "run-a", false, None, now);
     assert_eq!(table.reserved_headroom(&bucket("ext-1"), now), RESERVED_HEADROOM_PER_RUN);
     drop(handle);
     assert_eq!(
@@ -252,7 +279,7 @@ mod tests {
   fn a_hold_expires_thirty_minutes_after_its_placement_even_while_its_handle_lives() {
     let table = ReservationTable::new(true);
     let placed = at("2026-12-04T10:00:00Z");
-    let _handle = table.reserve_promoting(&bucket("ext-1"), "run-a", None, placed);
+    let _handle = table.reserve_promoting(&bucket("ext-1"), "run-a", false, None, placed);
     assert_eq!(
       table.reserved_headroom(&bucket("ext-1"), at("2026-12-04T10:29:59Z")),
       RESERVED_HEADROOM_PER_RUN
@@ -264,7 +291,7 @@ mod tests {
   fn a_recovered_run_reattaches_an_active_hold_from_the_reattach_moment() {
     let table = ReservationTable::new(true);
     let reattached = at("2026-12-04T12:00:00Z");
-    let _handle = table.reattach_hold(&bucket("ext-2"), "run-recovered", reattached);
+    let _handle = table.reattach_hold(&bucket("ext-2"), "run-recovered", false, reattached);
     assert_eq!(table.reserved_headroom(&bucket("ext-2"), reattached), RESERVED_HEADROOM_PER_RUN);
     assert_eq!(table.reserved_headroom(&bucket("ext-2"), at("2026-12-04T12:30:00Z")), 0.0);
   }
@@ -276,7 +303,7 @@ mod tests {
       let enabled = parse_herd_reservation(Some(spelling)).unwrap();
       assert!(!enabled, "{spelling} turns the switch off");
       let table = ReservationTable::new(enabled);
-      let _handle = table.reserve_promoting(&bucket("ext-1"), "run-a", None, now);
+      let _handle = table.reserve_promoting(&bucket("ext-1"), "run-a", false, None, now);
       assert_eq!(
         table.reserved_headroom(&bucket("ext-1"), now),
         0.0,
@@ -306,8 +333,8 @@ mod tests {
   fn a_run_moved_to_another_bucket_counts_only_on_the_new_one() {
     let table = ReservationTable::new(true);
     let now = at("2026-12-04T10:00:00Z");
-    let _first = table.reserve_promoting(&bucket("ext-1"), "run-a", None, now);
-    let _moved = table.reserve_promoting(&bucket("ext-2"), "run-a", None, now);
+    let _first = table.reserve_promoting(&bucket("ext-1"), "run-a", false, None, now);
+    let _moved = table.reserve_promoting(&bucket("ext-2"), "run-a", false, None, now);
     assert_eq!(table.reserved_headroom(&bucket("ext-1"), now), 0.0);
     assert_eq!(table.reserved_headroom(&bucket("ext-2"), now), RESERVED_HEADROOM_PER_RUN);
   }
@@ -326,7 +353,8 @@ mod tests {
       "the session's own dispatch does not penalize its launch"
     );
 
-    let handle = table.reserve_promoting(&bucket("ext-1"), "run-s1", Some(key.as_str()), now);
+    let handle =
+      table.reserve_promoting(&bucket("ext-1"), "run-s1", false, Some(key.as_str()), now);
     assert_eq!(
       table.reserved_headroom(&bucket("ext-1"), now),
       RESERVED_HEADROOM_PER_RUN,
@@ -348,6 +376,7 @@ mod tests {
     let _absent = table.reserve_promoting(
       &bucket("ext-1"),
       "run-s1",
+      false,
       Some(session_hold_key("s1").as_str()),
       now,
     );
@@ -357,7 +386,7 @@ mod tests {
       "the other session's pending hold stays"
     );
 
-    let _unkeyed = table.reserve_promoting(&bucket("ext-1"), "run-resumed", None, now);
+    let _unkeyed = table.reserve_promoting(&bucket("ext-1"), "run-resumed", false, None, now);
     assert_eq!(
       table.reserved_headroom(&bucket("ext-1"), now),
       RESERVED_HEADROOM_PER_RUN * 3.0,
@@ -397,9 +426,35 @@ mod tests {
     let _handle = table.reserve_promoting(
       &bucket("ext-1"),
       "run-s1",
+      false,
       Some(session_hold_key("s1").as_str()),
       now,
     );
     assert!(table.holds().pending.is_empty(), "the promotion consumes it");
+  }
+
+  #[test]
+  fn a_keyed_round_stays_in_use_past_the_hold_time_limit_while_its_handle_lives() {
+    let table = ReservationTable::new(true);
+    let placed = at("2026-12-04T10:00:00Z");
+    let _handle = table.reserve_promoting(&bucket("ext-1"), "round-a", true, None, placed);
+    let much_later = at("2026-12-04T12:00:00Z");
+    assert_eq!(table.reserved_headroom(&bucket("ext-1"), much_later), 0.0, "the hold expired");
+    assert_eq!(table.live_keyed_buckets(), vec![bucket("ext-1")]);
+  }
+
+  #[test]
+  fn a_keyed_round_leaves_the_set_when_its_handle_drops_and_a_local_run_never_joins_it() {
+    let table = ReservationTable::new(false);
+    let now = at("2026-12-04T10:00:00Z");
+    let _local = table.reserve_promoting(&bucket("ext-2"), "local-run", false, None, now);
+    let keyed = table.reserve_promoting(&bucket("ext-1"), "round-a", true, None, now);
+    assert_eq!(
+      table.live_keyed_buckets(),
+      vec![bucket("ext-1")],
+      "the switch off does not release a keyed round's login, and a local run is not listed"
+    );
+    drop(keyed);
+    assert!(table.live_keyed_buckets().is_empty(), "the ended round holds no login");
   }
 }

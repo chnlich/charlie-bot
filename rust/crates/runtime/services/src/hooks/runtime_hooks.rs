@@ -557,11 +557,11 @@ pub trait BackendLifecycle: Send + Sync {
     Box::pin(async { panic!("next_launch is called only for a lifecycle whose watch asks for a relay") })
   }
 
-  /// The hold the login that a recovered run's process already uses takes for that run, read from the process's
-  /// environment (`/proc/<pid>/environ`). The startup recovery takes it before it starts the run's follow, so the
-  /// next placement's selection sees the reattached run; the follow holds it until the run's follow ends. The
-  /// default takes none.
-  fn reattach_hold(&self, _cfg: &CharlieBotConfig, _pid: u32, _run_id: &str) -> ReattachHold {
+  /// The hold the login that a recovered run's process already uses takes for that run, read from
+  /// the process's environment (`/proc/<pid>/environ`). `keyed` names a keyed round. The startup
+  /// recovery takes it before it starts the run's follow, so the next placement's selection sees
+  /// the reattached run; the follow holds it until the run's follow ends. The default takes none.
+  fn reattach_hold(&self, _cfg: &CharlieBotConfig, _pid: u32, _run_id: &str, _keyed: bool) -> ReattachHold {
     ReattachHold::none()
   }
 

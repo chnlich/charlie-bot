@@ -683,7 +683,7 @@ fn environ_login(pid: u32) -> String {
 }
 
 impl BackendLifecycle for ReattachLifecycle {
-  fn reattach_hold(&self, _cfg: &CharlieBotConfig, pid: u32, _run_id: &str) -> ReattachHold {
+  fn reattach_hold(&self, _cfg: &CharlieBotConfig, pid: u32, _run_id: &str, _keyed: bool) -> ReattachHold {
     REATTACH_LOGINS.lock().expect("reattach logins mutex is not poisoned").push(environ_login(pid));
     REATTACH_HOLDS_ALIVE.fetch_add(1, Ordering::SeqCst);
     ReattachHold { private: Some(Arc::new(ReattachHoldGuard) as Arc<dyn Any + Send + Sync>) }
@@ -725,7 +725,7 @@ static MIXED_HOLD_LOGINS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 struct MixedLifecycle;
 
 impl BackendLifecycle for MixedLifecycle {
-  fn reattach_hold(&self, _cfg: &CharlieBotConfig, pid: u32, _run_id: &str) -> ReattachHold {
+  fn reattach_hold(&self, _cfg: &CharlieBotConfig, pid: u32, _run_id: &str, _keyed: bool) -> ReattachHold {
     MIXED_HOLD_LOGINS.lock().expect("mixed hold logins mutex is not poisoned").push(environ_login(pid));
     ReattachHold::none()
   }

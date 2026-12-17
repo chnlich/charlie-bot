@@ -12,7 +12,12 @@
 //! The CLI's lock is the directory `.oauth_refresh.lock` beside the credentials file, created with `mkdir`, and its owner
 //! record `.oauth_refresh.lock.owner` beside it; `cli_lock` takes and reclaims it. The renewal holds that lock only for
 //! its own two writes. It never holds the lock while the CLI runs, because the CLI takes the same lock to refresh.
+//!
+//! A keyed placement renews the short logins that no live keyed round uses. A renewal publishes a
+//! new access token and revokes the former one, so a login whose token a live keyed round holds is
+//! left alone until that round ends.
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
@@ -256,16 +261,26 @@ fn settle(
   Ok(Renewal::Refused(format!("{cause}; the credentials were restored")))
 }
 
-/// Renews each login of the pool whose access token lives less than the round minimum, and returns each renewal's
-/// outcome. A failed renewal is logged with its cause, and the login stays short for that placement.
+/// Renews each login of the pool whose access token lives less than the round minimum, except the
+/// logins in `in_use`, and returns each renewal's outcome. A failed renewal is logged with its
+/// cause, and the login stays short for that placement.
 pub fn renew_short_logins(
   cfg: &CharlieBotConfig,
   now: UtcDateTime,
   renewal: &CliRenewal,
+  in_use: &BTreeSet<String>,
 ) -> anyhow::Result<Vec<(String, Renewal)>> {
   let mut outcomes = Vec::new();
   for short in claude_accounts::short_token_logins(cfg, Some(now))? {
     if short.reason != LESS_THAN_ROUND_MINIMUM {
+      continue;
+    }
+    if in_use.contains(&short.label) {
+      tracing::info!(
+        target: AGENTS_LOG_TARGET,
+        account = %short.label,
+        "claude_login_renewal_held_by_live_round"
+      );
       continue;
     }
     let account = claude_accounts::account_by_label(cfg, Some(short.label.as_str()))?
@@ -287,13 +302,15 @@ pub fn renew_short_logins(
   Ok(outcomes)
 }
 
-/// Renews the short logins before a keyed placement reads their token life. The renewals run on a blocking thread.
+/// Renews the short logins before a keyed placement reads their token life, leaving out the logins
+/// that a live keyed round uses (`in_use`). The renewals run on a blocking thread.
 pub async fn renew_for_keyed_placement(
   cfg: Arc<CharlieBotConfig>,
+  in_use: BTreeSet<String>,
   now: UtcDateTime,
 ) -> anyhow::Result<()> {
   tokio::task::spawn_blocking(move || {
-    renew_short_logins(&cfg, now, &CliRenewal::default()).map(|_| ())
+    renew_short_logins(&cfg, now, &CliRenewal::default(), &in_use).map(|_| ())
   })
   .await
   .context("the token renewal task failed")?

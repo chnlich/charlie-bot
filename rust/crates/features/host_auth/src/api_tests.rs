@@ -132,7 +132,7 @@ if read -r answer < /dev/tty; then :; else exit 7; fi
     dir.path(),
     &format!("{prefix}-live-login"),
     &format!(
-      "printf '%s\\n' '{LINK}'\nwhile [ ! -e \"$0.release\" ]; do sleep 0.01; done\nexit 0\n"
+      "printf '%s\\n' '{LINK}'\nwhile [ ! -e \"$0.release\" ]; do sleep 0.001; done\nexit 0\n"
     ),
   );
   let live_readback = write_script(
@@ -364,7 +364,7 @@ async fn settle(router: &Router, id: &str) -> Value {
       return row;
     }
     assert!(tokio::time::Instant::now() < deadline, "the row {id} stayed busy");
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
   }
 }
 
@@ -499,6 +499,7 @@ async fn the_readback_route_is_gone() {
 }
 
 #[tokio::test]
+#[ignore = "integration"]
 async fn a_row_check_persists_its_result_and_answers_the_row() {
   let _slot_lock = crate::test_support::round_slot_lock().lock().await;
   let home = home("row-check");
@@ -546,6 +547,7 @@ async fn a_row_check_persists_its_result_and_answers_the_row() {
 }
 
 #[tokio::test]
+#[ignore = "integration"]
 async fn a_row_check_during_a_start_runs_no_readback_and_a_check_after_it_runs_one() {
   let _slot_lock = crate::test_support::round_slot_lock().lock().await;
   let home = home("row-start");

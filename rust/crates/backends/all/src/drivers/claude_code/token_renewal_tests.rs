@@ -1,10 +1,14 @@
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use tempfile::TempDir;
 
+use charliebot_agents::slot_reservation::ReservationTable;
+use charliebot_services::account_usage::ALL_MODELS;
+
 use super::*;
+use crate::drivers::claude_code::account_provider::account_bucket;
 use crate::drivers::claude_code::claude_accounts::ShortTokenLogin;
+use crate::drivers::claude_code::claude_pool;
 use crate::drivers::claude_code::cli_lock::{
   CLI_LOCK_DIR, CLI_LOCK_OWNER, LOCK_HELD, owner_record, process_start_of,
 };
@@ -73,8 +77,7 @@ impl Fixture {
       runs = runs.display(),
       seen = seen.display(),
     );
-    fs::write(&program, script).unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    charliebot_shell_harness::write_executable(&program, script);
 
     let worktree = root.path().join("worktree");
     fs::create_dir(&worktree).unwrap();
@@ -83,8 +86,16 @@ impl Fixture {
   }
 
   fn renew(&self, now: UtcDateTime) -> Vec<(String, Renewal)> {
+    self.renew_leaving_out(now, &BTreeSet::new())
+  }
+
+  fn renew_leaving_out(
+    &self,
+    now: UtcDateTime,
+    in_use: &BTreeSet<String>,
+  ) -> Vec<(String, Renewal)> {
     let renewal = CliRenewal::with_program(self.program.clone().into_os_string());
-    renew_short_logins(&self.cfg, now, &renewal).unwrap()
+    renew_short_logins(&self.cfg, now, &renewal, in_use).unwrap()
   }
 
   fn short_logins(&self, now: UtcDateTime) -> Vec<ShortTokenLogin> {
@@ -94,6 +105,26 @@ impl Fixture {
   fn seen_expires_at(&self) -> i64 {
     let seen: Value = serde_json::from_slice(&fs::read(&self.seen).unwrap()).unwrap();
     seen["claudeAiOauth"]["expiresAt"].as_i64().unwrap()
+  }
+
+  /// Adds the login `ext-free` under the same root, whose credentials expire `expires_in` seconds
+  /// after `now`.
+  fn with_second_login(mut self, expires_in: i64, now: UtcDateTime) -> Self {
+    let free = self.login.parent().unwrap().join("ext-free");
+    fs::create_dir(&free).unwrap();
+    fs::write(
+      free.join(CREDENTIALS_FILE),
+      credentials_json("tok-free", "ref-free", expires_ms(now, expires_in)),
+    )
+    .unwrap();
+    let worktree = self._root.path().join("worktree");
+    let home = self._root.path().join("home");
+    self.cfg = load_config(
+      &home,
+      &[("ext-test", self.login.as_path()), ("ext-free", free.as_path())],
+      &worktree,
+    );
+    self
   }
 
   /// Records `end_ms`, Unix milliseconds, as the login's refresh-token expiry in the credentials file.
@@ -305,4 +336,86 @@ fn a_failed_renewal_that_prints_nothing_names_the_exit_status() {
   let cause = refused_cause(&outcomes[0].1);
   assert!(cause.starts_with("the claude request ended with"), "{cause}");
   assert!(cause.ends_with("; the credentials were restored"), "{cause}");
+}
+
+#[test]
+fn a_login_a_live_keyed_round_uses_is_left_out_and_the_other_short_login_is_renewed() {
+  let now = UtcDateTime::now();
+  let fixture =
+    Fixture::new(UNDER_FLOOR, now, &publishing(now)).with_second_login(UNDER_FLOOR, now);
+  let held_before = fs::read(&fixture.credentials).unwrap();
+  let reservations = ReservationTable::new(true);
+  let _round = reservations.reserve_promoting(
+    &account_bucket("ext-test", ALL_MODELS),
+    "round",
+    true,
+    None,
+    now,
+  );
+
+  let outcomes =
+    fixture.renew_leaving_out(now, &claude_pool::keyed_logins_in_use(&reservations).unwrap());
+
+  assert_eq!(outcomes.len(), 1, "only the login no round uses is renewed");
+  assert_eq!(outcomes[0].0, "ext-free");
+  assert!(matches!(&outcomes[0].1, Renewal::Renewed(access) if access == "tok-new"));
+  assert_eq!(
+    fs::read(&fixture.credentials).unwrap(),
+    held_before,
+    "the held login's credentials are untouched"
+  );
+  let runs = fs::read_to_string(&fixture.runs).unwrap();
+  assert_eq!(runs.lines().count(), 1, "the CLI runs once, for the login no round uses");
+  assert!(
+    !runs.contains(&format!("{}\n", fixture.login.display())),
+    "the CLI never runs for the held login"
+  );
+}
+
+#[test]
+fn a_keyed_round_that_ended_does_not_hold_its_login_back() {
+  let now = UtcDateTime::now();
+  let fixture = Fixture::new(UNDER_FLOOR, now, &publishing(now));
+  let reservations = ReservationTable::new(true);
+  let round = reservations.reserve_promoting(
+    &account_bucket("ext-test", ALL_MODELS),
+    "round",
+    true,
+    None,
+    now,
+  );
+  let while_live = claude_pool::keyed_logins_in_use(&reservations).unwrap();
+  assert_eq!(while_live, BTreeSet::from(["ext-test".to_string()]));
+  assert!(fixture.renew_leaving_out(now, &while_live).is_empty(), "the live round holds the login");
+  drop(round);
+
+  let outcomes =
+    fixture.renew_leaving_out(now, &claude_pool::keyed_logins_in_use(&reservations).unwrap());
+
+  assert!(
+    matches!(&outcomes[0].1, Renewal::Renewed(access) if access == "tok-new"),
+    "the ended round's login is renewed"
+  );
+}
+
+#[test]
+fn a_local_run_on_a_login_does_not_hold_it_back() {
+  let now = UtcDateTime::now();
+  let fixture = Fixture::new(UNDER_FLOOR, now, &publishing(now));
+  let reservations = ReservationTable::new(true);
+  let _local = reservations.reserve_promoting(
+    &account_bucket("ext-test", ALL_MODELS),
+    "local-run",
+    false,
+    None,
+    now,
+  );
+
+  let outcomes =
+    fixture.renew_leaving_out(now, &claude_pool::keyed_logins_in_use(&reservations).unwrap());
+
+  assert!(
+    matches!(&outcomes[0].1, Renewal::Renewed(access) if access == "tok-new"),
+    "a local run's login is renewed"
+  );
 }

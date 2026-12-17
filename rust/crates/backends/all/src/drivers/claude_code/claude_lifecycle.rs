@@ -2,7 +2,7 @@
 
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::any::Any;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -318,8 +318,16 @@ impl ClaudeCodeLifecycle {
     // The launch promotes the pending hold that the session's dispatch wrote under its own key.
     let session_key =
       session_hold_key(&ctx.session_meta.lock().expect("launch metadata mutex is not poisoned").id);
+    // The in-use snapshot, the renewal and the reservation take `pool_choice` together, as
+    // `place_turn` does, so a keyed placement that starts after this one sees the login it
+    // reserves.
+    let pool_choice = self.state.pool_choice.lock().await;
+    // The logins that live keyed rounds use: a renewal leaves them out, and a refusal names the
+    // short ones among them.
+    let in_use = claude_pool::keyed_logins_in_use(&pool.reservations())
+      .map_err(|error| refused(error, MemberFailure::Other, None))?;
     if keyed {
-      token_renewal::renew_for_keyed_placement(ctx.cfg.clone(), now)
+      token_renewal::renew_for_keyed_placement(ctx.cfg.clone(), in_use.clone(), now)
         .await
         .map_err(|error| refused(error, MemberFailure::Other, None))?;
     }
@@ -333,11 +341,12 @@ impl ClaudeCodeLifecycle {
       Ok(placement) => placement,
       Err(exhaustion) => {
         return Err(
-          exhausted_refusal(&ctx.cfg, exhaustion, keyed, now)
+          exhausted_refusal(&ctx.cfg, exhaustion, keyed, &in_use, now)
             .map_err(|error| refused(error, MemberFailure::Other, None))?,
         );
       }
     };
+    drop(pool_choice);
     // A run that stays on this host continues its conversation on the login it is placed on. The transcript moves
     // there from the login that holds it. A keyed round keeps its transcript on the improve host, so it resumes the
     // held id where it is placed.
@@ -363,12 +372,19 @@ impl ClaudeCodeLifecycle {
     cfg: &CharlieBotConfig,
     pid: u32,
     run_id: &str,
+    keyed: bool,
   ) -> anyhow::Result<Option<Arc<ReservationHandle>>> {
     let Some(account) = claude_accounts::process_login(cfg, pid)? else {
       return Ok(None);
     };
     let pool = claude_pool::bound(&self.pool)?;
-    Ok(Some(claude_pool::reattach(&pool, &account.label, run_id, claude_accounts::now_or(None))))
+    Ok(Some(claude_pool::reattach(
+      &pool,
+      &account.label,
+      run_id,
+      keyed,
+      claude_accounts::now_or(None),
+    )))
   }
 }
 
@@ -491,8 +507,14 @@ impl BackendLifecycle for ClaudeCodeLifecycle {
   /// The hold the login that a recovered run's process already uses takes for that run, read from the process's
   /// environment. A process whose environment names no pool login is an unknown login: the follow continues without
   /// a hold.
-  fn reattach_hold(&self, cfg: &CharlieBotConfig, pid: u32, run_id: &str) -> ReattachHold {
-    match self.reattached_handle(cfg, pid, run_id) {
+  fn reattach_hold(
+    &self,
+    cfg: &CharlieBotConfig,
+    pid: u32,
+    run_id: &str,
+    keyed: bool,
+  ) -> ReattachHold {
+    match self.reattached_handle(cfg, pid, run_id, keyed) {
       Ok(Some(handle)) => {
         ReattachHold { private: Some(Arc::new(handle) as Arc<dyn Any + Send + Sync>) }
       }
@@ -687,13 +709,15 @@ fn refused(
   LaunchRefused { message: error.to_string(), failure, resets_at }
 }
 
-/// The refusal a task's placement ends with when no login of its option is selectable. A keyed round whose logins lack
-/// token life states that life: a spent quota keeps its quota failure beside it, and any other refusal becomes a token
-/// shortage.
+/// The refusal a task's placement ends with when no login of its option is selectable. A keyed
+/// round whose logins lack token life states that life: a spent quota keeps its quota failure
+/// beside it, and any other refusal becomes a token shortage. `in_use` names the logins that live
+/// keyed rounds use, so the refusal names the short ones among them.
 fn exhausted_refusal(
   cfg: &CharlieBotConfig,
   exhaustion: Exhaustion,
   keyed: bool,
+  in_use: &BTreeSet<String>,
   now: UtcDateTime,
 ) -> anyhow::Result<LaunchRefused> {
   let short = if keyed { claude_accounts::short_token_logins(cfg, Some(now))? } else { Vec::new() };
@@ -704,15 +728,24 @@ fn exhausted_refusal(
       resets_at: exhaustion.recovers_at,
     });
   }
+  // A renewal leaves out only a login with the round-minimum reason, so only such a login is
+  // named as held by a round.
+  let held: Vec<String> = short
+    .iter()
+    .filter(|login| {
+      login.reason == claude_accounts::LESS_THAN_ROUND_MINIMUM && in_use.contains(&login.label)
+    })
+    .map(|login| login.label.clone())
+    .collect();
   if exhaustion.failure == MemberFailure::Quota {
     return Ok(LaunchRefused {
-      message: claude_relay::keyed_pool_exhausted_message(&exhaustion.message, &short, now),
+      message: claude_relay::keyed_pool_exhausted_message(&exhaustion.message, &short, &held, now),
       failure: MemberFailure::Quota,
       resets_at: exhaustion.recovers_at,
     });
   }
   Ok(LaunchRefused {
-    message: claude_relay::token_short_message(&short, now),
+    message: claude_relay::token_short_message(&short, &held, now),
     failure: MemberFailure::TokenShort,
     resets_at: None,
   })

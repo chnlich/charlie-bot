@@ -1,3 +1,8 @@
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
+use std::thread;
+
+use charliebot_agents::slot_reservation::ReservationTable;
 use charliebot_services::usage::PANEL_EXPIRED;
 use time::format_description::well_known::Rfc3339;
 
@@ -363,6 +368,71 @@ async fn a_token_that_a_peer_already_renewed_is_reused_without_a_refresh_call() 
   let access = account.reauthenticate("stale-token").await.unwrap();
 
   assert_eq!(access, Some("renewed-by-peer".to_string()));
+}
+
+/// A loopback usage endpoint that answers its one request with `401`.
+fn unauthorized_usage_endpoint() -> String {
+  let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+  let url = format!("http://{}/usage", listener.local_addr().unwrap());
+  thread::spawn(move || {
+    let (mut stream, _) = listener.accept().unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut line = String::new();
+    while reader.read_line(&mut line).unwrap() > 0 && line != "\r\n" {
+      line.clear();
+    }
+    stream
+      .write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+      .unwrap();
+  });
+  url
+}
+
+#[tokio::test]
+async fn a_401_leaves_a_login_that_a_live_keyed_round_uses_unrenewed() {
+  let root = tempfile::tempdir().unwrap();
+  let credentials = root.path().join(CREDENTIALS_FILE);
+  let before =
+    r#"{"claudeAiOauth":{"accessToken":"tok-held","refreshToken":"ref-held","expiresAt":1000}}"#;
+  fs::write(&credentials, before).unwrap();
+  let runs = root.path().join("runs");
+  let program = root.path().join("stub-claude");
+  charliebot_shell_harness::write_executable(
+    &program,
+    format!("#!/bin/sh\necho run >> '{}'\nexit 1\n", runs.display()),
+  );
+
+  let state = Arc::new(ClaudeAccountState::default());
+  state.quota.user_agent.get_or_init(|| async { "claude-code/test".to_string() }).await;
+  let reservations = Arc::new(ReservationTable::new(true));
+  state.bind_reservations(Arc::clone(&reservations)).unwrap();
+  let round = reservations.reserve_promoting(
+    &account_bucket("ext-held", ALL_MODELS),
+    "round-a",
+    true,
+    None,
+    UtcDateTime::now(),
+  );
+  let http = QuotaHttp::new(
+    test_support::quota_http().client,
+    &unauthorized_usage_endpoint(),
+    CliRenewal::with_program(program.into_os_string()),
+  );
+  let account = ClaudeQuotaAccount::new(
+    "ext-held",
+    credentials.clone(),
+    Arc::clone(&state),
+    Arc::new(QuotaLedger::open(root.path())),
+    Arc::new(http),
+  );
+
+  assert!(account.read_round().await.unwrap().is_none());
+  assert!(!runs.exists(), "the stub CLI does not run for a login a live round uses");
+  assert_eq!(fs::read_to_string(&credentials).unwrap(), before);
+
+  drop(round);
+  assert!(account.reauthenticate("tok-held").await.unwrap().is_none());
+  assert!(runs.exists(), "a login whose round has ended is renewed by the stub CLI");
 }
 
 #[test]

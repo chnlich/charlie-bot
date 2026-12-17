@@ -11,6 +11,10 @@ mod resumed_turn_tests {
   include!("resumed_turn_tests.rs");
 }
 
+mod live_round_tests {
+  include!("live_round_tests.rs");
+}
+
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -57,6 +61,7 @@ fn placed(
     &fixture.cfg,
     &slot,
     "placed-run",
+    false,
     None,
     UtcDateTime::now(),
   )
@@ -104,11 +109,16 @@ fn a_recovered_claude_run_reattaches_its_reservation_to_its_login() {
   let fixture = owners(&root.path().join("home"), &[("current", &account_dir)]);
   let now = UtcDateTime::parse("2026-12-04T03:00:00Z").unwrap();
 
-  let hold = claude_pool::reattach(&fixture.pool, "current", "recovered-run", now);
+  let hold = claude_pool::reattach(&fixture.pool, "current", "recovered-run", true, now);
 
   assert_eq!(
     fixture.pool.reservations().reserved_headroom(&account_bucket("current", ALL_MODELS), now),
     charliebot_agents::slot_reservation::RESERVED_HEADROOM_PER_RUN
+  );
+  assert_eq!(
+    claude_pool::keyed_logins_in_use(&fixture.pool.reservations()).unwrap(),
+    BTreeSet::from(["current".to_string()]),
+    "a recovered keyed round keeps its login in use"
   );
   drop(hold);
   assert_eq!(reserved_share(&fixture, "current"), 0.0);

@@ -115,7 +115,7 @@ const SWITCH_SYSTEMCTL: &str = r#"case "$*" in
     echo "ActiveState=${SYSTEMCTL_ACTIVE_STATE:-active}"
     echo "MemoryMax=${SYSTEMCTL_MEMORY_MAX:-{memory_max}}"
     echo "MemorySwapMax=${SYSTEMCTL_MEMORY_SWAP_MAX:-0}"
-    echo "CPUWeight=${SYSTEMCTL_CPU_WEIGHT:-100}"
+    echo "CPUWeight=${SYSTEMCTL_CPU_WEIGHT:-20}"
     echo "IOWeight=${SYSTEMCTL_IO_WEIGHT:-100}"
     ;;
   *)

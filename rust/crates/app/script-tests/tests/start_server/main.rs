@@ -282,7 +282,7 @@ fn preflight_reads_a_unit_file_whose_last_line_has_no_newline() {
   let launcher = stash_launcher(&sandbox);
   let unit_file =
     launcher.parent().expect("the scripts directory").join("systemd/charliebot-agents.slice");
-  fs::write(&unit_file, "[Slice]\nMemoryMax=80%\nMemorySwapMax=0\nCPUWeight=100\nIOWeight=100")
+  fs::write(&unit_file, "[Slice]\nMemoryMax=80%\nMemorySwapMax=0\nCPUWeight=20\nIOWeight=100")
     .expect("write the unterminated unit file");
   sandbox.install_systemd_stubs();
   let run = run_preflight(&launcher, &sandbox.env());
@@ -350,7 +350,7 @@ fn preflight_rejects_a_cpu_weight_that_differs_from_its_unit_file() {
 
   assert_ne!(run.code, 0, "{}", run.describe());
   assert!(
-    run.stderr.contains("charliebot-agents.slice CPUWeight is '200', unit file says '100'"),
+    run.stderr.contains("charliebot-agents.slice CPUWeight is '200', unit file says '20'"),
     "{}",
     run.stderr
   );
@@ -382,7 +382,7 @@ fn preflight_rejects_a_unit_file_without_a_required_weight() {
   let launcher = stash_launcher(&sandbox);
   let unit_file =
     launcher.parent().expect("the scripts directory").join("systemd/charliebot-agents.slice");
-  replace_text(&unit_file, "CPUWeight=100\n", "");
+  replace_text(&unit_file, "CPUWeight=20\n", "");
   sandbox.install_systemd_stubs();
   let run = run_preflight(&launcher, &sandbox.env());
 
@@ -406,7 +406,7 @@ fn preflight_rejects_an_unset_live_weight() {
 
   assert_ne!(run.code, 0, "{}", run.describe());
   assert!(
-    run.stderr.contains("charliebot-agents.slice CPUWeight is '[not set]', unit file says '100'"),
+    run.stderr.contains("charliebot-agents.slice CPUWeight is '[not set]', unit file says '20'"),
     "{}",
     run.stderr
   );

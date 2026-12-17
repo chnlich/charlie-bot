@@ -19,9 +19,10 @@ use crate::logging::AGENTS_LOG_TARGET;
 use crate::proc_identity;
 
 /// How long [`home_owner`] reads again a live process's environment while it is not yet whole. The bound is twice the
-/// largest window measured on a build host: 38 ms, the longest time from a spawn to a whole `environ` read of a fresh
-/// `sleep`, or of a shell that execs `sleep`, over about 34,000 spawns at idle and at 2x and 4x CPU load.
-const EXEC_ENVIRON_WAIT: Duration = Duration::from_millis(80);
+/// largest window measured on a build host at eight times its 20 cores: 158 ms, the longest time from a spawn's return
+/// to a whole `environ` read of a fresh `sleep`, over 240,000 spawns (three runs gave 117, 148 and 158 ms). At one, two
+/// and four times the cores the largest window was 4, 6 and 26 ms.
+const EXEC_ENVIRON_WAIT: Duration = Duration::from_millis(320);
 
 /// The pause between two reads of an empty environment within [`EXEC_ENVIRON_WAIT`].
 const EXEC_ENVIRON_POLL: Duration = Duration::from_millis(1);
@@ -75,7 +76,20 @@ impl HomeOwner {
 /// environment is not whole may be inside its exec window, so the read repeats until `window`
 /// closes; a kernel thread has no environment and is not waited for. Any other read failure is
 /// returned, so an unreadable environment is never taken for a process of the server's home.
+///
+/// A complete environment is taken as final. A read taken just after the spawn can show the parent's environment,
+/// which is complete, so that process is named by its parent's environment.
 pub fn home_owner(pid: u32, home: &Path, window: &ExecWindow) -> io::Result<HomeOwner> {
+  home_owner_reading(pid, home, window, read_proc_environ)
+}
+
+/// [`home_owner`] with each read of the environment made by `read_environ`, so a test decides where a read falls.
+fn home_owner_reading(
+  pid: u32,
+  home: &Path,
+  window: &ExecWindow,
+  mut read_environ: impl FnMut(u32) -> io::Result<Vec<u8>>,
+) -> io::Result<HomeOwner> {
   loop {
     let stat = match proc_identity::read_stat_text(pid) {
       Ok(stat) => stat,
@@ -87,7 +101,7 @@ pub fn home_owner(pid: u32, home: &Path, window: &ExecWindow) -> io::Result<Home
     if fields.state == 'Z' {
       return Ok(HomeOwner::Zombie);
     }
-    let environ = match fs::read(format!("/proc/{pid}/environ")) {
+    let environ = match read_environ(pid) {
       Ok(environ) => environ,
       Err(error) if proc_identity::is_process_gone(&error) => return Ok(HomeOwner::Gone),
       Err(error) => return Err(error),
@@ -104,8 +118,14 @@ pub fn home_owner(pid: u32, home: &Path, window: &ExecWindow) -> io::Result<Home
   }
 }
 
+/// The environment of `pid` as the kernel shows it now.
+fn read_proc_environ(pid: u32) -> io::Result<Vec<u8>> {
+  fs::read(format!("/proc/{pid}/environ"))
+}
+
 /// Whether a read of `/proc/<pid>/environ` is a whole environment. The kernel ends each `NAME=value` entry with a NUL
-/// byte, so a read that is empty or ends short of a NUL was taken while the kernel was still laying the environment out.
+/// byte, so a read that is empty or ends short of a NUL was taken while the kernel was still laying the environment
+/// out.
 fn is_complete_environ(environ: &[u8]) -> bool {
   environ.last() == Some(&0)
 }
@@ -191,7 +211,6 @@ pub fn may_signal_within(
 
 #[cfg(test)]
 mod tests {
-  use std::io::Write;
   use std::process::{Child, ChildStdin, Command, Stdio};
   use std::time::{Duration, Instant};
 
@@ -252,9 +271,10 @@ mod tests {
     }
   }
 
-  /// A stand-in whose environment reads empty until its standard input is written. It starts with no environment and
-  /// blocks in `read`; then it execs `env`, which execs `sleep` with `home` as its `CHARLIEBOT_HOME`. `unset PWD` keeps
-  /// the `PWD` that `sh` exports out of the `env` stage, so that stage is empty too, as the exec window is.
+  /// A stand-in that blocks in `read` until its standard input is written; then it execs `env`, which execs `sleep`
+  /// with `home` as its `CHARLIEBOT_HOME`. `unset PWD` keeps the `PWD` that `sh` exports out of the `env` stage. A read
+  /// taken just after the spawn can show the parent's environment instead of an empty one, so a test that needs an
+  /// empty first read injects that read.
   fn stand_awaiting_exec(home: &Path) -> io::Result<(Stand, ChildStdin)> {
     let mut child = Command::new("/bin/sh")
       .arg("-c")
@@ -373,36 +393,42 @@ mod tests {
   fn a_process_whose_environment_reads_empty_in_its_exec_window_is_read_again_until_it_names_its_home()
   -> io::Result<()> {
     let home = tempfile::tempdir()?;
-    let (stand, mut release) = stand_awaiting_exec(home.path())?;
+    let stand = stand_started_under(Some(home.path()))?;
     let pid = stand.0.id();
-    // The stand-in blocks with no environment, so the first read sees the window.
-    assert!(
-      fs::read(format!("/proc/{pid}/environ"))?.is_empty(),
-      "the stand-in names no home before its exec"
-    );
-    let releaser = std::thread::spawn(move || -> io::Result<()> {
-      std::thread::sleep(Duration::from_millis(5));
-      release.write_all(b"\n")
-    });
-    assert_eq!(owner_of(pid, home.path())?, HomeOwner::Own);
+    // The first read stands for a read taken inside the exec window, which reads empty. Every later read is the
+    // process's real environment, which names the home. The window is long enough that only its length could end
+    // the re-reads early; `a_process_whose_environment_stays_empty_past_the_window_names_no_home` tests that length.
+    let window = ExecWindow { deadline: Instant::now() + Duration::from_secs(10) };
+    let mut exec_window = true;
+    let owner = home_owner_reading(pid, home.path(), &window, |target| {
+      if exec_window {
+        exec_window = false;
+        return Ok(Vec::new());
+      }
+      read_proc_environ(target)
+    })?;
+    assert_eq!(owner, HomeOwner::Own);
     assert!(may_signal(pid, home.path(), "test")?);
-    releaser.join().expect("the release thread does not panic")?;
     Ok(())
   }
 
   #[test]
-  fn a_process_whose_environment_stays_empty_past_the_bound_names_no_home() -> io::Result<()> {
+  fn a_process_whose_environment_stays_empty_past_the_window_names_no_home() -> io::Result<()> {
     let home = tempfile::tempdir()?;
-    // The write end stays open, so the stand-in never execs and its environment stays empty.
+    // The write end stays open, so the stand-in never execs.
     let (stand, _release) = stand_awaiting_exec(home.path())?;
     let pid = stand.0.id();
-    // Both checks read the same exec window, so the bound is waited once for the pair of checks.
+    // A short window keeps the test under the unit-time gate. The production window ends the same way, after
+    // EXEC_ENVIRON_WAIT.
+    let length = Duration::from_millis(30);
     let started = Instant::now();
-    let window = ExecWindow::open();
-    assert_eq!(home_owner(pid, home.path(), &window)?, HomeOwner::Unnamed);
+    let window = ExecWindow { deadline: started + length };
+    // Every read is empty, so only the window's end can stop the re-reads.
+    let owner = home_owner_reading(pid, home.path(), &window, |_| Ok(Vec::new()))?;
+    assert_eq!(owner, HomeOwner::Unnamed);
     assert!(
-      started.elapsed() >= EXEC_ENVIRON_WAIT,
-      "the empty environment was not read again for the whole bound"
+      started.elapsed() >= length,
+      "the empty environment was not read again for the whole window"
     );
     assert!(!may_signal_within(pid, home.path(), "test", &window)?);
     Ok(())

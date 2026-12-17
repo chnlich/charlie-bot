@@ -1429,6 +1429,34 @@ fn a_summon_round_without_a_reply_blocks_once_then_passes_with_the_notice() {
 }
 
 #[test]
+fn a_clean_silent_round_on_another_persons_summon_passes_without_a_notice() {
+  let mut summon = summon_received("s1", FAKECHAT.summon_line, "2026-01-01T00:00:01Z");
+  summon["fakechat"]["sender_role"] = json!("other");
+  let mut input = fakechat_turn(vec![summon], 0);
+  let first = check_thread_reply(&FAKECHAT, &input).unwrap();
+  assert!(matches!(first, CheckResult::Block(_)), "{first:?}");
+  input.turn.push(blocked_record(THREAD_REPLY_ENTRY));
+  assert_eq!(check_thread_reply(&FAKECHAT, &input).unwrap(), CheckResult::Pass);
+  input.exit_code = 1;
+  assert_eq!(
+    check_thread_reply(&FAKECHAT, &input).unwrap(),
+    CheckResult::Notice(NO_REPLY_NOTICE.to_string())
+  );
+}
+
+#[test]
+fn an_operator_summon_keeps_the_notice_after_a_clean_silent_round() {
+  let mut summon = summon_received("s1", FAKECHAT.summon_line, "2026-01-01T00:00:01Z");
+  summon["fakechat"]["sender_role"] = json!("operator");
+  let mut input = fakechat_turn(vec![summon], 0);
+  input.turn.push(blocked_record(THREAD_REPLY_ENTRY));
+  assert_eq!(
+    check_thread_reply(&FAKECHAT, &input).unwrap(),
+    CheckResult::Notice(NO_REPLY_NOTICE.to_string())
+  );
+}
+
+#[test]
 fn a_reply_after_the_summon_passes_and_an_errored_round_is_still_checked() {
   let summon = summon_received("s1", FAKECHAT.summon_line, "2026-01-01T00:00:01Z");
   let reply =

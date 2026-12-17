@@ -8,9 +8,10 @@
 // method whose first event starts no earlier than the DevTools start minus the pairing tolerance, and no later than the
 // DevTools end plus the pairing tolerance, with DevTools times corrected by the navigation's clock offset. A candidate
 // also starts before the next navigation starts, when there is a next navigation. A navigation-preload leg is never a
-// candidate, and a zero-candidate document that the service worker answered is accepted as a cached answer
-// (pairing-rule.mjs). A DevTools request of its navigation's own loader with no end event refuses the load; a request
-// of another loader is excluded and never pairs (isOwnLoader). One candidate pairs whatever its corrected difference.
+// candidate, and neither is a failed request that never sent its request (abandoned-attempt.mjs). A zero-candidate
+// document that the service worker answered is accepted as a cached answer (pairing-rule.mjs). A DevTools request of
+// its navigation's own loader with no end event refuses the load; a request of another loader is excluded and never
+// pairs (isOwnLoader). One candidate pairs whatever its corrected difference.
 // Two or more candidates pair when exactly one of them has a corrected difference below the pairing tolerance. When
 // none or several are below it, the navigation's DevTools requests with the same URL and method pair with their NetLog
 // candidates in start order, if the counts are equal and every ordered pair is below the pairing tolerance; any other
@@ -22,7 +23,7 @@
 
 import { median } from './statistics.mjs';
 import { isPreloadLeg, isServiceWorkerDocumentAnswer } from './pairing-rule.mjs';
-import { isAbandonedAttempt, laterAttemptOf } from './abandoned-attempt.mjs';
+import { isAbandonedAttempt, isUnsentFailure, laterAttemptOf } from './abandoned-attempt.mjs';
 import { alignedNavigationsOf } from './served-without-request.mjs';
 
 export const STATUS_PATH = '/api/sessions/status';
@@ -250,12 +251,14 @@ function netlogEndOf(devtoolsRequest, clock) {
 // The candidates of a DevTools request: the NetLog requests with its URL and its method whose first event starts no
 // earlier than its DevTools start minus the pairing tolerance, starts before the next navigation starts, and starts no
 // later than its DevTools end plus the pairing tolerance. A navigation-preload leg is never a candidate
-// (pairing-rule.mjs). `clock` is the DevTools request's navigation clock.
+// (pairing-rule.mjs), and neither is a failed request that never sent its request (isUnsentFailure). `clock` is the
+// DevTools request's navigation clock.
 export function candidatesOf(devtoolsRequest, netlogRequests, clock) {
   const latestBegin = netlogEndOf(devtoolsRequest, clock) + PAIRING_TOLERANCE_MS;
   return netlogRequests.filter((request) => request.href === devtoolsRequest.href
     && request.method === devtoolsRequest.method
     && !isPreloadLeg(request)
+    && !isUnsentFailure(request)
     && beginsBeforeNextNavigation(request, clock)
     && request.begin <= latestBegin
     && startDifferenceOf(request, devtoolsRequest, clock).correctedMs >= -PAIRING_TOLERANCE_MS);

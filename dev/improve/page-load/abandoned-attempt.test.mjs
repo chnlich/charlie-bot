@@ -13,6 +13,15 @@
 //       not, so the rule cannot pair a fetch with an attempt that another loader's fetch may own.
 //   C3: another loader's fetch of the same URL that ends before the later attempt does not block the pair.
 //
+// The recorded entries 175 and 176 of run f8-H-cold-0138 (fixtures/abandoned-attempt/font-case-unsent-error.json) carry
+// the unsent-failure exclusion. Entry 175 failed with net error -400 and never sent its request, so the candidate rule
+// leaves it out; entry 176 was sent and answered.
+//
+//   X1: entry 175 is excluded from the candidates and listed as excluded with its net error and the missing send event.
+//   X2: entry 176 stays a candidate and pairs with the font as its only candidate.
+//   X3: a request that sends and then fails stays a candidate.
+//   X4: a DevTools request with no candidate left refuses the load with the match gate.
+//
 //   node --test dev/improve/page-load/abandoned-attempt.test.mjs
 
 import assert from 'node:assert/strict';
@@ -20,7 +29,7 @@ import fs from 'node:fs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { clockOffsetsOf, pairingOf } from './devtools-netlog-correlation.mjs';
+import { candidatesOf, clockOffsetsOf, pairingOf } from './devtools-netlog-correlation.mjs';
 import { readLoadFromNetlog, requestsOf } from './netlog-page-load-interval.mjs';
 
 const FIXTURE = fileURLToPath(new URL('./fixtures/abandoned-attempt/font-case.json', import.meta.url));
@@ -194,4 +203,193 @@ test('C3: another loader\'s fetch of the same URL that ends before the later att
   const pairing = pairingOf(trace.requests[1], requests, clocks[0], trace);
   assert.equal(pairing.netlogRequest.begin, CARRIES_BODY.begin);
   assert.equal(pairing.abandonedAttempt.begin, ABANDONED.begin);
+});
+
+// The recorded entries 175 and 176 of run f8-H-cold-0138, from fixtures/abandoned-attempt/font-case-unsent-error.json.
+// Each event carries its name, its phase and its net error when it has one; the fixture's provenance names the values
+// that the matcher needs and the fixture does not hold.
+const UNSENT_FIXTURE = fileURLToPath(
+  new URL('./fixtures/abandoned-attempt/font-case-unsent-error.json', import.meta.url),
+);
+const unsent = JSON.parse(fs.readFileSync(UNSENT_FIXTURE, 'utf8'));
+const [ENTRY_175, ENTRY_176] = unsent.entries;
+const UNSENT_DOCUMENT_HREF = new URL(unsent.documentPath, unsent.origin).href;
+const UNSENT_FONT_HREF = new URL(unsent.fontPath, unsent.origin).href;
+
+// The navigation's document: a source that no recorded entry uses, with the fixture's times and status.
+const DOCUMENT_SOURCE_ID = 100;
+const DOCUMENT_ENTRY = {
+  source_id: DOCUMENT_SOURCE_ID, method: 'GET', url_path: unsent.documentPath, begin_ms: unsent.document.startMs,
+  end_ms: unsent.document.endMs, status: unsent.document.status,
+  events: [
+    { event: 'REQUEST_ALIVE', phase: 1 },
+    { event: 'URL_REQUEST_START_JOB', phase: 1 },
+    { event: 'HTTP_TRANSACTION_READ_RESPONSE_HEADERS', phase: 0 },
+    { event: 'URL_REQUEST_JOB_FILTERED_BYTES_READ', phase: 0 },
+    { event: 'REQUEST_ALIVE', phase: 2 },
+  ],
+};
+// The answers that the synthetic requests carry: a sub-resource's request type and media type, and the document's.
+const FONT_ANSWER = { requestType: 'other', mediaType: 'font/woff2' };
+const DOCUMENT_ANSWER = { requestType: 'main frame', mediaType: 'text/html; charset=utf-8' };
+const SEND_HEADER_EVENTS = new Set([
+  'HTTP_TRANSACTION_SEND_REQUEST_HEADERS', 'HTTP_TRANSACTION_HTTP2_SEND_REQUEST_HEADERS',
+]);
+
+// The event names that the reader looks up, and every name that a recorded event carries, each with its own number.
+const READER_EVENT_NAMES = [
+  'REQUEST_ALIVE', 'URL_REQUEST_START_JOB', 'HTTP_TRANSACTION_READ_RESPONSE_HEADERS', 'URL_REQUEST_JOB_BYTES_READ',
+  'URL_REQUEST_JOB_FILTERED_BYTES_READ', 'HTTP_TRANSACTION_SEND_REQUEST', ...SEND_HEADER_EVENTS,
+];
+const recordedNames = [DOCUMENT_ENTRY, ENTRY_175, ENTRY_176]
+  .flatMap((entry) => entry.events.map((event) => event.event));
+const RECORDED_CONSTANTS = {
+  logEventTypes: Object.fromEntries([...new Set([...READER_EVENT_NAMES, ...recordedNames])]
+    .map((name, index) => [name, index + 1])),
+  logSourceType: { URL_REQUEST: 5 },
+  logEventPhase: { PHASE_NONE: 0, PHASE_BEGIN: 1, PHASE_END: 2 },
+};
+const typeOf = (name) => RECORDED_CONSTANTS.logEventTypes[name];
+
+// The params the reader reads from one recorded event: its net error when it has one, and the params of its name. The
+// status line and the media type are the answer's synthetic values, and the byte counts are zero.
+function paramsOf(event, entry, answer) {
+  const params = event.net_error === undefined ? {} : { net_error: event.net_error };
+  if (event.event === 'REQUEST_ALIVE' && event.phase === 1) {
+    params.url = new URL(entry.url_path, unsent.origin).href;
+  } else if (event.event === 'URL_REQUEST_START_JOB' && event.phase === 1) {
+    Object.assign(params, { method: entry.method, request_type: answer.requestType });
+  } else if (event.event === 'HTTP_TRANSACTION_READ_RESPONSE_HEADERS') {
+    params.headers = [`HTTP/1.1 ${entry.status} OK`, `content-type: ${answer.mediaType}`];
+  } else if (event.event === 'URL_REQUEST_JOB_FILTERED_BYTES_READ' || event.event === 'URL_REQUEST_JOB_BYTES_READ') {
+    params.byte_count = 0;
+  } else if (SEND_HEADER_EVENTS.has(event.event)) {
+    params.headers = [];
+  }
+  return params;
+}
+
+// The NetLog events of one recorded entry, in order. An end event is timed at the entry's end, others at its begin.
+function recordedEventsOf(entry, answer) {
+  const source = { id: entry.source_id, type: RECORDED_CONSTANTS.logSourceType.URL_REQUEST };
+  return entry.events.map((event) => ({
+    source,
+    type: typeOf(event.event),
+    phase: event.phase,
+    time: String(event.phase === 2 ? entry.end_ms : entry.begin_ms),
+    params: paramsOf(event, entry, answer),
+  }));
+}
+
+// The netlog of the given recorded requests, each an entry with the answer its requests carry.
+const recordedNetlogOf = (requests) => ({
+  constants: RECORDED_CONSTANTS,
+  events: requests.flatMap(({ entry, answer }) => recordedEventsOf(entry, answer)),
+  polledData: {},
+});
+const DOCUMENT = { entry: DOCUMENT_ENTRY, answer: DOCUMENT_ANSWER };
+const fontRequest = (entry) => ({ entry, answer: FONT_ANSWER });
+
+// A DevTools request of the recorded case, from the fixture's values under its masked origin.
+function unsentDevtoolsOf(href, type, values) {
+  return {
+    requestId: values.requestId, href, method: 'GET', type, loaderId: 'L1', startMs: values.startMs,
+    endMs: values.endMs, status: values.status, finished: true, failed: false, fromServiceWorker: false,
+    fromDiskCache: false, fromPrefetchCache: false, servedFromCache: false, serviceWorkerResponseSource: null,
+  };
+}
+
+// The DevTools navigation of the recorded case: its document and the given font requests, under one loader.
+function unsentTraceOf(fonts = [unsentDevtoolsOf(UNSENT_FONT_HREF, 'Font', unsent.font)]) {
+  const document = unsentDevtoolsOf(UNSENT_DOCUMENT_HREF, 'Document', unsent.document);
+  return { loaderId: 'L1', requests: [document, ...fonts] };
+}
+
+// The NetLog requests and the clock offsets of a recorded netlog, read by the request reader and the clock check.
+function unsentCorrelationOf(netlog, trace) {
+  const requests = requestsOf(netlog).sort((a, b) => a.begin - b.begin);
+  const clocks = clockOffsetsOf(requests, {
+    origin: unsent.origin, documentPath: unsent.documentPath, devtoolsNavigations: [trace],
+  });
+  return { requests, clocks };
+}
+
+// The load of the recorded case, counted by its document and its font.
+const unsentReadOf = (netlog, trace) => readLoadFromNetlog(netlog, {
+  origin: unsent.origin, documentPath: unsent.documentPath, counted: [unsent.documentPath, unsent.fontPath],
+  background: [], load: 0, devtoolsNavigations: [trace], clockToleranceMs: 2,
+});
+
+test('X1: entry 175 failed with net error -400 and never sent, so it is no candidate and is listed as excluded', () => {
+  const netlog = recordedNetlogOf([DOCUMENT, fontRequest(ENTRY_175), fontRequest(ENTRY_176)]);
+  const trace = unsentTraceOf();
+  const { requests, clocks } = unsentCorrelationOf(netlog, trace);
+  const failed = requests.find((request) => request.sourceId === ENTRY_175.source_id);
+  assert.equal(failed.netError, -400);
+  assert.equal(failed.sent, false);
+  const candidates = candidatesOf(trace.requests[1], requests, clocks[0]);
+  assert.deepEqual(candidates.map((request) => request.sourceId), [ENTRY_176.source_id]);
+
+  const read = unsentReadOf(netlog, trace);
+  assert.equal(read.excluded.length, 1);
+  assert.equal(read.excluded[0].source_id, ENTRY_175.source_id);
+  assert.match(read.excluded[0].reason, /-400/);
+  assert.match(read.excluded[0].reason, /HTTP_TRANSACTION_SEND_REQUEST/);
+});
+
+test('X2: entry 176 was sent and answered, so it stays a candidate and pairs with the font', () => {
+  const netlog = recordedNetlogOf([DOCUMENT, fontRequest(ENTRY_175), fontRequest(ENTRY_176)]);
+  const trace = unsentTraceOf();
+  const { requests, clocks } = unsentCorrelationOf(netlog, trace);
+  const answered = requests.find((request) => request.sourceId === ENTRY_176.source_id);
+  assert.equal(answered.netError, null);
+
+  const pairing = pairingOf(trace.requests[1], requests, clocks[0], trace);
+  assert.equal(pairing.netlogRequest.sourceId, ENTRY_176.source_id);
+  assert.equal(pairing.candidateCount, 1);
+  assert.equal(pairing.abandonedAttempt, null);
+
+  const read = unsentReadOf(netlog, trace);
+  assert.equal(read.sample.abandoned_attempt_pairs, 0);
+  assert.equal(read.matches[1].match, 'matched');
+  assert.equal(read.matches[1].netlog_begin_ms, ENTRY_176.begin_ms);
+  assert.equal(read.matches[1].candidate_count, 1);
+});
+
+test('X3: a request that sends and then fails stays a candidate', () => {
+  // Entry 175 with its request sent: the two send events come before its end, which keeps net error -400.
+  const sentThenFailed = {
+    ...ENTRY_175,
+    source_id: 3,
+    events: [
+      ...ENTRY_175.events.slice(0, -1),
+      { event: 'HTTP_TRANSACTION_SEND_REQUEST', phase: 1 },
+      { event: 'HTTP_TRANSACTION_SEND_REQUEST', phase: 2 },
+      ENTRY_175.events.at(-1),
+    ],
+  };
+  const netlog = recordedNetlogOf([DOCUMENT, fontRequest(sentThenFailed), fontRequest(ENTRY_176)]);
+  const trace = unsentTraceOf();
+  const { requests, clocks } = unsentCorrelationOf(netlog, trace);
+  const failed = requests.find((request) => request.sourceId === 3);
+  assert.equal(failed.netError, -400);
+  assert.equal(failed.sent, true);
+  const candidates = candidatesOf(trace.requests[1], requests, clocks[0]);
+  assert.ok(candidates.some((request) => request.sourceId === 3));
+
+  const read = unsentReadOf(netlog, trace);
+  assert.deepEqual(read.excluded, []);
+  // The sent request is the close candidate and an abandoned attempt, so the pairing moves on to the later attempt.
+  assert.equal(read.sample.abandoned_attempt_pairs, 1);
+});
+
+test('X4: a DevTools request with no candidate left refuses the load with the match gate', () => {
+  const netlog = recordedNetlogOf([DOCUMENT, fontRequest(ENTRY_175)]);
+  const trace = unsentTraceOf();
+  const { requests, clocks } = unsentCorrelationOf(netlog, trace);
+  const pairing = pairingOf(trace.requests[1], requests, clocks[0], trace);
+  assert.equal(pairing.candidateCount, 0);
+  assert.equal(pairing.netlogRequest, null);
+  assert.throws(() => unsentReadOf(netlog, trace), (error) => error.gate?.kind === 'match'
+    && error.gate.href === UNSENT_FONT_HREF);
 });

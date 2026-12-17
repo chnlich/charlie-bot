@@ -15,7 +15,7 @@ import {
   matchGateError, missReportOf, observedBy, pairingOf,
 } from './devtools-netlog-correlation.mjs';
 import { isPreloadLeg, isServiceWorkerDocumentAnswer, USE_PRELOAD_LEG_EXCLUSION } from './pairing-rule.mjs';
-import { bodyBytesOf as bytesOf } from './abandoned-attempt.mjs';
+import { bodyBytesOf as bytesOf, isFailedRequest, isUnsentFailure } from './abandoned-attempt.mjs';
 import { headerNameOf, sendHeaderTypesOf } from './send-request-headers.mjs';
 
 const OK_STATUSES = new Set([200, 304]);
@@ -41,12 +41,14 @@ function constantOf(netlog, group, name) {
 }
 
 // Every URL request of the netlog, with its source id, its href, its span in milliseconds, its request type, its
-// method, its HTTP status, its media type, its body bytes and the lowercase names of the request headers it sent
-// (sendHeaderNames, from its send-headers events). The request type and the method are undefined when the
-// netlog has no start event for the request. The status and the media type are null when the answer has no response
-// headers. The body bytes are the encoded bytes the network delivered: the netlog logs them as
+// method, its HTTP status, its media type, its body bytes, the lowercase names of the request headers it sent
+// (sendHeaderNames, from its send-headers events), its net error (netError, from its REQUEST_ALIVE end event, null
+// when that event names none) and whether it sent its request (sent). The request type and the method are undefined
+// when the netlog has no start event for the request. The status and the media type are null when the answer has no
+// response headers. The body bytes are the encoded bytes the network delivered: the netlog logs them as
 // URL_REQUEST_JOB_BYTES_READ when a content coding applies, and as URL_REQUEST_JOB_FILTERED_BYTES_READ, which is the
-// same count, when none does.
+// same count, when none does. `sent` is read only for a failed request (a negative netError), from its
+// HTTP_TRANSACTION_SEND_REQUEST events; it is null for every other request.
 export function requestsOf(netlog) {
   const eventType = (name) => constantOf(netlog, 'logEventTypes', name);
   const sourceType = constantOf(netlog, 'logSourceType', 'URL_REQUEST');
@@ -69,6 +71,7 @@ export function requestsOf(netlog) {
       request = {
         sourceId: event.source.id, href: null, begin: null, end: null, requestType: undefined, method: undefined,
         status: null, mediaType: null, codedBytes: 0, hasCoded: false, filteredBytes: 0, sendHeaderNames: new Set(),
+        netError: null, sent: null,
       };
       bySource.set(event.source.id, request);
     }
@@ -78,6 +81,7 @@ export function requestsOf(netlog) {
         request.begin = Number(event.time);
       } else if (event.phase === phaseEnd) {
         request.end = Number(event.time);
+        request.netError = event.params?.net_error ?? null;
       }
     } else if (event.type === start) {
       if (event.phase === phaseBegin) {
@@ -96,7 +100,17 @@ export function requestsOf(netlog) {
       for (const line of event.params.headers) request.sendHeaderNames.add(headerNameOf(line));
     }
   }
-  return [...bySource.values()].filter((request) => request.href !== null);
+  const requests = [...bySource.values()].filter((request) => request.href !== null);
+  // The send event is looked up only when a request failed, so a netlog with no failed request needs no such event.
+  const failed = requests.filter(isFailedRequest);
+  if (failed.length > 0) {
+    const sendRequest = eventType('HTTP_TRANSACTION_SEND_REQUEST');
+    const sentSources = new Set(netlog.events
+      .filter((event) => event.source.type === sourceType && event.type === sendRequest)
+      .map((event) => event.source.id));
+    for (const request of failed) request.sent = sentSources.has(request.sourceId);
+  }
+  return requests;
 }
 
 const sumOf = (values) => values.reduce((total, value) => total + value, 0);
@@ -215,10 +229,12 @@ export function pageLoadFromNetlog(netlog, options) {
   return readLoadFromNetlog(netlog, options).sample;
 }
 
-// The page-load sample of the load, the matching of each counted path, the load's document record and its count of
-// navigation-preload legs (both read before the sample's 304 rule). The matching of a path says how its request
-// matched DevTools, with the raw start difference, the corrected start difference, the navigation offset in ms and the
-// candidate count. The driver writes these matches as the matching-delta file.
+// The page-load sample of the load, the matching of each counted path, the load's document record, its count of
+// navigation-preload legs (both read before the sample's 304 rule) and the excluded requests of the load: each failed
+// request of the load that never sent its request, with its source id and the reason the candidate rule leaves it out.
+// The matching of a path says how its request matched DevTools, with the raw start difference, the corrected start
+// difference, the navigation offset in ms and the candidate count. The driver writes these matches as the
+// matching-delta file.
 export function readLoadFromNetlog(netlog, {
   origin, documentPath, counted, background, load, devtoolsNavigations, clockToleranceMs, countServiceWorkerNavigations,
 }) {
@@ -327,12 +343,18 @@ export function readLoadFromNetlog(netlog, {
   const matches = countedFor.map(({ path, request }) => ({
     url: hrefOf(path), ...matchOf(request, navigations[load], correlation),
   }));
+  // The failed requests of the load that never sent their request: the candidate rule leaves them out of the pairing.
+  const excluded = requests.filter((request) => inLoad(request) && isUnsentFailure(request)).map((request) => ({
+    source_id: request.sourceId,
+    reason: `REQUEST_ALIVE ended with net error ${request.netError} and no HTTP_TRANSACTION_SEND_REQUEST event`,
+  }));
   // The document as the NetLog recorded it, before the 304 rule above zeroes its bytes: the status and the body bytes
   // of the load's document, and the count of navigation-preload legs the load sent (preload-pair.mjs checks both).
   const preloadLegs = routed.filter((request) => inLoad(request) && isPreloadLeg(request)).length;
   return {
     sample,
     matches,
+    excluded,
     document: {
       status: document.status, bytes: bytesOf(document), servedWithoutRequest: document.servedWithoutRequest === true,
     },

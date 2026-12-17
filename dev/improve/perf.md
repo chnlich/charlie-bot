@@ -209,6 +209,9 @@ conditions, with its DevTools times corrected by the navigation's clock offset:
 - they start no later than its DevTools end (its loadingFinished or loadingFailed time) plus the pairing tolerance;
 - they start before the next navigation starts, when there is one.
 
+A NetLog request is not a candidate when its REQUEST_ALIVE end event carries a negative `net_error` and it has no
+HTTP_TRANSACTION_SEND_REQUEST event, even if it meets all three conditions above.
+
 A main-frame loader DevTools request with no end event refuses the load at the match gate (the check of request
 matching) when the matching computes its candidates.
 

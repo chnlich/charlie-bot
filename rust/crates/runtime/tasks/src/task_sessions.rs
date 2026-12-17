@@ -2,7 +2,7 @@
 
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_store::run_records::{RetryRunFields, RunKind, RunRecord, run_not_found_in_task_text};
-use charliebot_store::{Store, StoreError, StoreResult};
+use charliebot_store::{ControlGuard, Store, StoreError, StoreResult};
 
 /// The stable retry record, created while holding the task tree's control lock.
 pub async fn create_retry(
@@ -15,6 +15,23 @@ pub async fn create_retry(
   input_event_ids: Option<Vec<String>>,
 ) -> StoreResult<RunRecord> {
   let guard = store.control_lock().await;
+  create_retry_locked(&guard, store, cfg, session_id, request_id, original_run_id, backend, input_event_ids).await
+}
+
+/// The stable retry record, created by a caller that holds the task tree's control lock. A caller
+/// that checks facts under the same lock first, as an outside-stop continuation does, creates its
+/// retry in that window.
+#[allow(clippy::too_many_arguments)]
+pub async fn create_retry_locked(
+  guard: &ControlGuard,
+  store: &Store,
+  cfg: &CharlieBotConfig,
+  session_id: &str,
+  request_id: &str,
+  original_run_id: &str,
+  backend: Option<&str>,
+  input_event_ids: Option<Vec<String>>,
+) -> StoreResult<RunRecord> {
   let meta = store.load_task_meta(session_id).await?;
   let state = store.task_state(session_id)?;
   if state != "open" {
@@ -54,7 +71,7 @@ pub async fn create_retry(
   };
   store
     .create_retry_run_locked(
-      &guard,
+      guard,
       session_id,
       request_id,
       original_run_id,

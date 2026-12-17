@@ -8,7 +8,7 @@ mod backend_retry;
 mod boot_marker;
 pub mod branch_delivery;
 pub mod caller_identity;
-mod chat_cancel;
+pub mod chat_cancel;
 pub mod cold_read;
 pub mod cold_read_advice;
 pub mod cold_read_answer;

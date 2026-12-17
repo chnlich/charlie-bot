@@ -56,6 +56,32 @@ pub(crate) struct LaunchState {
   /// The launches that an unreadable prompt document refused, per run, counted in this process. A run that leaves the
   /// queue drops its count, as `end_held` and a launch that reads its prompts do.
   pub(super) prompt_refusals: HashMap<LaunchKey, u32>,
+  /// The runs whose end is open, with the count of open ends of each. An end is open from its start until its
+  /// outside-stop decision, so a driver that awaits the run's terminal fact also waits for the continuation.
+  pub(super) ends_open: HashMap<LaunchKey, usize>,
+  /// Test hook: the gates that hold a run's end at a point of its end, keyed by run id and point.
+  #[cfg(feature = "test-hooks")]
+  pub(super) end_gates: HashMap<(String, RunEndPoint), Arc<RunEndGate>>,
+}
+
+/// Test hook (feature `test-hooks`): the points of a run's end that a gate can hold. `BeforeFinish`
+/// lies between the process end and the finish; `AfterFinish` lies between the finish and the
+/// outside-stop decision.
+#[cfg(feature = "test-hooks")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RunEndPoint {
+  BeforeFinish,
+  AfterFinish,
+}
+
+/// Test hook (feature `test-hooks`): holds a run's end at a point (see `RunEndPoint`), so a test
+/// can record a stop fact inside that window. `reached` is signalled when the end arrives at the
+/// gate; `released` lets it go on.
+#[cfg(feature = "test-hooks")]
+#[derive(Default)]
+pub struct RunEndGate {
+  pub reached: tokio::sync::Notify,
+  pub released: tokio::sync::Notify,
 }
 
 /// The end-landing retry's cadence: the first round runs at once and later rounds every interval, with no round limit.

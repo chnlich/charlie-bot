@@ -11,7 +11,9 @@ use charliebot_core::event_types::{
 };
 use charliebot_core::str_methods;
 use charliebot_core::text_repr::{DEFAULT_JSON, value_str};
-use charliebot_store::run_records::NewestFirstEvents;
+use charliebot_services::sequence::SequenceTree;
+use charliebot_store::run_logs;
+use charliebot_store::run_records::{NewestFirstEvents, RUN_EVENTS_NAME};
 use regex::Regex;
 use serde_json::Value;
 
@@ -156,6 +158,21 @@ pub fn extract_iteration_summary_from_events(
     }
   }
   Ok(format!("Iteration {iteration} {status} (no summary available)."))
+}
+
+/// The failed iteration's quota blocker and summary, from its own events log.
+pub(crate) fn iteration_blocker(
+  tree: &dyn SequenceTree,
+  child_id: &str,
+  run_id: &str,
+  iteration: i64,
+  outcome: &str,
+) -> anyhow::Result<(Option<String>, String)> {
+  let events_path = tree.run_dir(child_id, run_id).join(RUN_EVENTS_NAME);
+  if run_logs::existing_path(&events_path).is_none() {
+    return Ok((None, format!("Iteration {iteration} {outcome} (no events log).")));
+  }
+  failed_iteration_judgments_from_events(newest_first_event_iter(&events_path)?, iteration, outcome)
 }
 
 /// The one pass over a streamed newest-first event walk that settles both the quota blocker and the summary.

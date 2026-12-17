@@ -1596,6 +1596,200 @@ async fn a_user_stop_of_a_held_iteration_ends_the_loop_as_stopped() -> anyhow::R
   Ok(())
 }
 
+/// A script whose iteration holds its process until a signal ends it, after its session id is on
+/// record.
+fn holding_iteration() -> String {
+  let init = json!({"type": "system", "subtype": "init", "session_id": "native-iteration"});
+  format!("printf '%s\\n' '{init}'; sleep 30")
+}
+
+/// Sends SIGTERM to a run's process group from outside CharlieBot, as a stray signal does.
+fn sigterm_from_outside(pid: u32) {
+  // SAFETY: a negative pid addresses the process group that the scripted run leads, and no other
+  // group.
+  unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGTERM) };
+}
+
+/// Waits until a run of the loop's child has its process, then returns the run id and the
+/// process's pid.
+async fn first_iteration_with_pid(harness: &LoopHarness) -> anyhow::Result<(String, u32)> {
+  let child = harness.child.id.clone();
+  let mut found = None;
+  recovery_support::settle_until(|| {
+    found = harness
+      .stack
+      .run_records(&child)?
+      .into_iter()
+      .find_map(|run| run.pid.map(|pid| (run.id, pid)));
+    Ok(found.is_some())
+  })
+  .await?;
+  Ok(found.expect("an iteration records its pid"))
+}
+
+/// Waits until the stop of `stopped` has started its continuation, and returns the continuation's
+/// run id and pid.
+async fn continuation_with_pid(
+  harness: &LoopHarness,
+  stopped: &str,
+) -> anyhow::Result<(String, u32)> {
+  let child = harness.child.id.clone();
+  let mut found = None;
+  recovery_support::settle_until(|| {
+    found = harness
+      .stack
+      .run_records(&child)?
+      .into_iter()
+      .find(|run| run.retry_of_run_id.as_deref() == Some(stopped))
+      .and_then(|run| run.pid.map(|pid| (run.id, pid)));
+    Ok(found.is_some())
+  })
+  .await?;
+  Ok(found.expect("the stopped iteration has a continuation with a pid"))
+}
+
+/// An iteration that an outside SIGTERM ends continues once in the same loop: the loop awaits the
+/// continuation and judges it as the iteration, so the loop counts one iteration and ends through
+/// its own end, not the stop.
+#[tokio::test]
+#[ignore = "integration"]
+async fn an_iteration_an_outside_sigterm_ends_continues_once_and_the_loop_stays_open()
+-> anyhow::Result<()> {
+  let harness = LoopHarness::new(
+    &[],
+    &[],
+    vec![holding_iteration(), recovery_support::result_script("continued words")],
+  )
+  .await?;
+  let task = harness.start_loop(1);
+  let (stopped, pid) = first_iteration_with_pid(&harness).await?;
+  sigterm_from_outside(pid);
+  let (continuation, _) = continuation_with_pid(&harness, &stopped).await?;
+  harness.finish_loop(task).await;
+
+  assert_eq!(
+    harness.stack.run_records(&harness.child.id)?.len(),
+    2,
+    "one continuation, no second iteration"
+  );
+  assert_eq!(harness.scripts.builds().len(), 2, "the continuation is the second build");
+  let reports = harness.iteration_reports();
+  assert_eq!(
+    reports.iter().map(|event| event["outcome"].as_str()).collect::<Vec<_>>(),
+    [Some("success")],
+    "the continuation's outcome is the iteration's"
+  );
+  let state =
+    command::require_loop_state(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id)?;
+  assert!(
+    matches!(state.status, command::LoopStatus::Blocked | command::LoopStatus::Completed),
+    "{:?}",
+    state.status
+  );
+  assert_eq!(harness.final_reports().len(), 1);
+  assert!(harness.stack.run_records(&harness.child.id)?.iter().any(|run| run.id == continuation));
+  Ok(())
+}
+
+/// A second outside SIGTERM of a continued iteration closes the loop as failed, and the loop
+/// reports that it ended.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_second_outside_sigterm_of_a_continued_iteration_closes_the_loop() -> anyhow::Result<()> {
+  let harness = LoopHarness::new(&[], &[], vec![holding_iteration(), holding_iteration()]).await?;
+  let task = harness.start_loop(2);
+  let (stopped, first) = first_iteration_with_pid(&harness).await?;
+  sigterm_from_outside(first);
+  let (continuation, second) = continuation_with_pid(&harness, &stopped).await?;
+  sigterm_from_outside(second);
+  harness.finish_loop(task).await;
+
+  assert_eq!(
+    harness.stack.run_records(&harness.child.id)?.len(),
+    2,
+    "a continuation is never continued again"
+  );
+  assert_eq!(harness.scripts.builds().len(), 2);
+  let state =
+    command::require_loop_state(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id)?;
+  assert_eq!(state.status, command::LoopStatus::Failed);
+  assert_eq!(state.blocked_iteration, Some(1));
+  assert!(
+    harness.iteration_reports().is_empty(),
+    "the blocked iteration reports through the loop's final report"
+  );
+  assert_eq!(harness.final_reports().len(), 1);
+  assert_eq!(child_close_facts(&harness.events(&harness.child.id)).len(), 1);
+  assert!(harness.stack.run_records(&harness.child.id)?.iter().any(|run| run.id == continuation));
+  Ok(())
+}
+
+/// A user's stop of the loop while its iteration runs ends the loop as stopped, and the
+/// iteration's outside SIGTERM that follows starts no continuation: no second build starts.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_loop_stop_of_a_running_iteration_starts_no_continuation() -> anyhow::Result<()> {
+  let harness = LoopHarness::new(
+    &[],
+    &[],
+    vec![holding_iteration(), recovery_support::result_script("never words")],
+  )
+  .await?;
+  let task = harness.start_loop(1);
+  let (_, pid) = first_iteration_with_pid(&harness).await?;
+  let stopped =
+    user_stop::stop_user_loop(harness.stack.store(), &harness.stack.cfg, &harness.manager.id)
+      .await?;
+  assert!(stopped, "the user's stop finds the running loop");
+  sigterm_from_outside(pid);
+  harness.finish_loop(task).await;
+
+  assert_eq!(harness.scripts.builds().len(), 1, "the stopped loop starts no continuation build");
+  assert_eq!(loop_status(&harness)?, command::LoopStatus::Stopped);
+  assert_eq!(harness.final_reports().len(), 1);
+  Ok(())
+}
+
+/// A user's loop stop that lands after a running iteration's finish and before its continuation
+/// exists reaches the SIGTERM-ended iteration: the loop starts no continuation build, and it reads
+/// as stopped.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_loop_stop_after_an_iterations_finish_starts_no_continuation() -> anyhow::Result<()> {
+  let harness = LoopHarness::new(
+    &[],
+    &[],
+    vec![holding_iteration(), recovery_support::result_script("never words")],
+  )
+  .await?;
+  let task = harness.start_loop(1);
+  let (run_id, pid) = first_iteration_with_pid(&harness).await?;
+  let gate = harness
+    .stack
+    .adapter
+    .hold_run_end_for_test(&run_id, charliebot_tasks::execution::RunEndPoint::AfterFinish);
+  sigterm_from_outside(pid);
+  tokio::time::timeout(Duration::from_secs(30), gate.reached.notified()).await?;
+  let stopped =
+    user_stop::stop_user_loop(harness.stack.store(), &harness.stack.cfg, &harness.manager.id)
+      .await?;
+  assert!(stopped, "the user's stop finds the running loop, whose iteration has finished");
+  gate.released.notify_one();
+  harness.finish_loop(task).await;
+
+  let continuations = harness
+    .stack
+    .run_records(&harness.child.id)?
+    .into_iter()
+    .filter(|run| run.retry_of_run_id.as_deref() == Some(run_id.as_str()))
+    .count();
+  assert_eq!(continuations, 0, "a stop after the finish creates no continuation record");
+  assert_eq!(harness.scripts.builds().len(), 1, "the stopped loop starts no continuation build");
+  assert_eq!(loop_status(&harness)?, command::LoopStatus::Stopped);
+  assert_eq!(harness.final_reports().len(), 1);
+  Ok(())
+}
+
 /// An iteration that becomes held after the stop's first pass, and before the loop saves Stopped, ends with the loop: the
 /// second pass stops it, so the held-run pass starts no build. The test runs the stop's passes in their order and holds
 /// the iteration between the first pass and the save.

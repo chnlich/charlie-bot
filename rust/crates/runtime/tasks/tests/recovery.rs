@@ -4380,8 +4380,35 @@ async fn settle_until(mut condition: impl FnMut() -> anyhow::Result<bool>) -> an
   Ok(())
 }
 
-/// A boot replay whose post-finish follow-up fails out of space keeps its end record. The retry delivers the
-/// success-based report exactly once.
+/// A restart before the follow-up of a work run that an outside SIGTERM stopped reports nothing to
+/// the parent when the run's continuation exists: the continuation owns the follow-up, as the live
+/// end does.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_replay_of_a_sigterm_stopped_run_with_its_continuation_reports_nothing() -> anyhow::Result<()> {
+  let stack = Stack::start("exit 0").await?;
+  stack.dispatch.set_executor(None);
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, None).await?;
+  stack.queue_run(&worker.id, "run-stopped", RunKind::Work).await?;
+  stack.record_terminal(&worker.id, "run-stopped", RunOutcomeKind::Failed).await?;
+  let continuation_id = TaskExecutionAdapter::outside_stop_continuation_id(&worker.id, "run-stopped");
+  stack
+    .register(RunRecord {
+      retry_of_run_id: Some("run-stopped".to_string()),
+      ..queued_run(&worker.id, &continuation_id, RunKind::Work)
+    })
+    .await?;
+
+  stack.node_pass(&worker.id).await?;
+
+  assert!(child_reports(&stack, &manager.id)?.is_empty(), "a stopped run's replay reports no failure");
+  assert!(stack.store().read_run_sync(&worker.id, &continuation_id)?.is_some(), "the continuation is kept");
+  Ok(())
+}
+
+/// A boot replay whose post-finish follow-up fails out of space keeps its end record. The retry
+/// delivers the success-based report exactly once.
 #[tokio::test]
 #[ignore = "integration"]
 async fn boot_retry_delivers_the_parent_report_once_after_a_follow_up_failure() -> anyhow::Result<()> {

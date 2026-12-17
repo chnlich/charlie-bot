@@ -3,6 +3,7 @@
 use super::failover::*;
 use super::manager_continuation;
 use super::model::*;
+use super::outside_stop;
 use super::process_identity;
 use super::reopen;
 use super::support::*;
@@ -288,6 +289,9 @@ impl TaskExecutionAdapter {
     if let Some(note) = checkout.as_ref().and_then(|checkout| checkout.note.as_deref()) {
       prompt = format!("{note}\n\n{prompt}");
     }
+    if outside_stop::is_continuation(session_id, run) {
+      prompt = format!("{}\n\n{prompt}", outside_stop::CONTINUATION_NOTE);
+    }
     drop(facts);
     self.persist_launch_text(session_id, run_id, &prompt)?;
 
@@ -383,6 +387,8 @@ impl TaskExecutionAdapter {
     process_result: anyhow::Result<i32>,
     ended_at: Option<UtcDateTime>,
   ) -> anyhow::Result<()> {
+    // Open before the finish writes the terminal fact, so a driver that reads the fact also sees the end open.
+    let _run_end = self.open_run_end(&meta.id, &run.id);
     let (exit_code, error_text) = match process_result {
       Ok(exit_code) => (exit_code, String::new()),
       Err(error) if master_run::is_launch_stopped(&error) => {
@@ -398,6 +404,8 @@ impl TaskExecutionAdapter {
     // The finish claims the inputs the live process delivered before the terminal fact is written, because a claim after
     // it is refused. The Run's live-input state is released once its end is recorded, on every path.
     let finished: anyhow::Result<_> = async {
+      #[cfg(feature = "test-hooks")]
+      self.pause_at_run_end_for_test(&run.id, RunEndPoint::BeforeFinish).await;
       let facts = self.features.store.load_all_facts(&meta.id)?;
       let delivered = crate::midturn_delivery::delivered_input_ids(&facts, &run.id);
       crate::midturn_delivery::claim_finish_inputs(
@@ -414,12 +422,19 @@ impl TaskExecutionAdapter {
     .await;
     charliebot_services::midturn_delivery::release_run(&run.id);
     let durable = finished?;
+    #[cfg(feature = "test-hooks")]
+    self.pause_at_run_end_for_test(&run.id, RunEndPoint::AfterFinish).await;
+    // Read after the finish: the finish keeps the stored pid, so a stop requested between the
+    // process end and the finish is in the facts this read sees. A stop requested after the finish
+    // is recorded by `request_stop` for a SIGTERM-ended run, and `continue_outside_stop` checks it
+    // under the lock.
+    let outside_stop = self.ended_from_outside(meta, run, option, exit_code).await?;
     let fresh = self
       .features
       .store
       .read_run_sync(&meta.id, &run.id)?
       .ok_or_else(|| StoreError::not_found(run_records::run_not_found_in_task_text(&run.id, &meta.id)))?;
-    self.after_worker_run(meta, &fresh, &durable).await
+    self.after_worker_run(meta, &fresh, &durable, outside_stop).await
   }
 
   /// Record the error that ended a worker run. A refused launch keeps its own event, and a member failure that fails
@@ -554,7 +569,10 @@ impl TaskExecutionAdapter {
     facts: &NodeFacts,
     runs: &RunFacts,
   ) -> anyhow::Result<Option<RunContinuation>> {
-    if run.sequence_ref.is_some() || run.retry_of_run_id.is_some() {
+    // An outside stop's continuation resumes the conversation of the run it continues, which is
+    // its previous record.
+    let continuation = outside_stop::is_continuation(&meta.id, run);
+    if !continuation && (run.sequence_ref.is_some() || run.retry_of_run_id.is_some()) {
       return Ok(None);
     }
     // The review that a moved head queues starts fresh: the earlier review's conversation and its landing
@@ -580,7 +598,7 @@ impl TaskExecutionAdapter {
     if run.kind == RunKind::Review {
       if previous.kind != RunKind::Review
         || previous.review_of_run_id != run.review_of_run_id
-        || runs.terminal_outcome(&previous.id)? != Some(RunOutcomeKind::Success)
+        || (!continuation && runs.terminal_outcome(&previous.id)? != Some(RunOutcomeKind::Success))
       {
         return Ok(None);
       }
@@ -588,7 +606,8 @@ impl TaskExecutionAdapter {
       if !facts.task()?.close_events.is_empty() && !reopen::reopened_worker(&self.features, meta, facts)? {
         return Ok(None);
       }
-    } else {
+    } else if !(run.kind == RunKind::Iteration && continuation) {
+      // An improve iteration's continuation resumes the conversation its stopped iteration left.
       return Ok(None);
     }
     let prior_hash = previous

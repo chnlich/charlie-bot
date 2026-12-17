@@ -1,0 +1,75 @@
+//! The stop facts of runs. A stop appends its fact under the control lock. A run that an outside
+//! SIGTERM ended stays open to a stop until its continuation exists, so the stop is recorded before
+//! the continuation starts, and the continuation check under the control lock sees it.
+
+use charliebot_core::event_types;
+use serde_json::Value;
+
+use super::{RunFacts, RunOutcomeKind, RunRecord, SIGTERM_EXIT_CODES, require_run};
+use crate::control_events::{self, ACTOR_SYSTEM};
+use crate::{ControlGuard, Store, StoreResult};
+
+impl Store {
+  /// Whether a finished run still takes a stop that keeps its outside-stop continuation from
+  /// starting. A user's stop of a finished run that finds this true calls `request_stop`, which
+  /// records the stop; a run that is not finished is not continuable here.
+  pub fn outside_stop_continuable(&self, session_id: &str, run_id: &str) -> StoreResult<bool> {
+    let run = require_run(self, session_id, run_id)?;
+    let facts = self.node_state(session_id)?;
+    match facts.runs.terminal_outcome(run_id)? {
+      Some(outcome) => self.outside_stop_continuable_outcome(session_id, &run, outcome),
+      None => Ok(false),
+    }
+  }
+
+  /// Whether a finished run may still get its outside-stop continuation: it failed on a SIGTERM
+  /// exit code, and no retry of it exists yet. A continuation is a retry of its run, so an existing
+  /// retry closes the window.
+  pub(super) fn outside_stop_continuable_outcome(
+    &self,
+    session_id: &str,
+    run: &RunRecord,
+    outcome: RunOutcomeKind,
+  ) -> StoreResult<bool> {
+    let sigterm_exit = run.exit_code.is_some_and(|code| SIGTERM_EXIT_CODES.contains(&code));
+    if outcome != RunOutcomeKind::Failed || !sigterm_exit {
+      return Ok(false);
+    }
+    let retried = self
+      .list_run_records_sync(session_id)?
+      .iter()
+      .any(|candidate| candidate.retry_of_run_id.as_deref() == Some(run.id.as_str()));
+    Ok(!retried)
+  }
+
+  /// Append the stop fact of a run while the caller holds the control lock, unless the run already
+  /// has one.
+  pub(super) async fn write_stop_request_fact_locked(
+    &self,
+    guard: &ControlGuard,
+    session_id: &str,
+    run_id: &str,
+    request_id: &str,
+    facts: &RunFacts,
+  ) -> StoreResult<bool> {
+    self.require_control_guard(guard)?;
+    if facts.stop_requested(run_id, Some(request_id)) {
+      return Ok(true);
+    }
+    let event_id = self.next_control_event_id()?;
+    let event = control_events::build_control_event(
+      event_types::RUN_STOP_REQUESTED,
+      ACTOR_SYSTEM,
+      session_id,
+      Some(&event_id),
+      None,
+      [
+        (event_types::REQUEST_ID.to_string(), Value::String(request_id.to_string())),
+        (event_types::RUN_ID.to_string(), Value::String(run_id.to_string())),
+      ],
+    );
+    self.append_control_fact(guard, session_id, event).await?;
+    self.mark_sidebar_dirty(session_id);
+    Ok(true)
+  }
+}

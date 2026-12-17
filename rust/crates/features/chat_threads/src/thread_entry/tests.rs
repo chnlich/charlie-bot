@@ -1429,6 +1429,34 @@ fn a_summon_round_without_a_reply_blocks_once_then_passes_with_the_notice() {
 }
 
 #[test]
+fn a_clean_silent_round_on_another_persons_summon_passes_without_a_notice() {
+  let mut summon = summon_received("s1", FAKECHAT.summon_line, "2026-01-01T00:00:01Z");
+  summon["fakechat"]["sender_role"] = json!("other");
+  let mut input = fakechat_turn(vec![summon], 0);
+  let first = check_thread_reply(&FAKECHAT, &input).unwrap();
+  assert!(matches!(first, CheckResult::Block(_)), "{first:?}");
+  input.turn.push(blocked_record(THREAD_REPLY_ENTRY));
+  assert_eq!(check_thread_reply(&FAKECHAT, &input).unwrap(), CheckResult::Pass);
+  input.exit_code = 1;
+  assert_eq!(
+    check_thread_reply(&FAKECHAT, &input).unwrap(),
+    CheckResult::Notice(NO_REPLY_NOTICE.to_string())
+  );
+}
+
+#[test]
+fn an_operator_summon_keeps_the_notice_after_a_clean_silent_round() {
+  let mut summon = summon_received("s1", FAKECHAT.summon_line, "2026-01-01T00:00:01Z");
+  summon["fakechat"]["sender_role"] = json!("operator");
+  let mut input = fakechat_turn(vec![summon], 0);
+  input.turn.push(blocked_record(THREAD_REPLY_ENTRY));
+  assert_eq!(
+    check_thread_reply(&FAKECHAT, &input).unwrap(),
+    CheckResult::Notice(NO_REPLY_NOTICE.to_string())
+  );
+}
+
+#[test]
 fn a_reply_after_the_summon_passes_and_an_errored_round_is_still_checked() {
   let summon = summon_received("s1", FAKECHAT.summon_line, "2026-01-01T00:00:01Z");
   let reply =
@@ -1525,6 +1553,17 @@ fn a_nudge_round_is_judged_by_its_reply_and_notices_the_second_miss() {
     json!({"type": FAKECHAT.reply_event_type, "id": "r1", "timestamp": "2026-01-01T00:00:05Z"});
   let answered = fakechat_turn(vec![nudge_received("n1", "s1"), reply], 0);
   assert_eq!(check_thread_reply(&FAKECHAT, &answered).unwrap(), CheckResult::Pass);
+}
+
+#[test]
+fn a_clean_silent_nudge_round_for_another_persons_summon_passes_without_a_notice() {
+  let mut nudge = nudge_received("n1", "s1");
+  nudge["fakechat"]["sender_role"] = json!("other");
+  let mut input = fakechat_turn(vec![nudge], 0);
+  let first = check_thread_reply(&FAKECHAT, &input).unwrap();
+  assert!(matches!(first, CheckResult::Block(_)), "{first:?}");
+  input.turn.push(blocked_record(THREAD_REPLY_ENTRY));
+  assert_eq!(check_thread_reply(&FAKECHAT, &input).unwrap(), CheckResult::Pass);
 }
 
 #[tokio::test]
@@ -1626,6 +1665,40 @@ async fn a_failed_summon_with_real_text_still_leaves_its_nudge() {
     home.events("s1").iter().any(|event| event["fakechat"]["nudge_of"] == summon["id"]),
     "the failed real-text summon run leaves a nudge"
   );
+}
+
+#[tokio::test]
+async fn a_failed_turns_nudge_carries_the_summons_sender_role() {
+  let home = Home::new();
+  home.thread_session("s1", origin()).await;
+  let adapter = FakeAdapter::with_thread(&[]);
+  let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
+  let summon = home
+    .append(
+      "s1",
+      json!({"type": event_types::AGENT_MESSAGE, "content": "a real thread question",
+             "fakechat": {"channel_id": "c1", "thread_ts": "t1", "mention_id": "m1",
+                          "sender_role": "other"}}),
+    )
+    .await;
+  let summon_id = summon["id"].as_str().expect("the summon has an id").to_string();
+  let started_at = summon["timestamp"].as_str().expect("the summon has a timestamp");
+  home.launch_run("s1", "failed-run", &[summon_id.as_str()], started_at);
+  let failed_summon_run = json!({
+    "type": event_types::MASTER_DONE,
+    "run_id": "failed-run",
+    "input_event_ids": [summon_id],
+    "exit_code": 1,
+  });
+
+  assert!(audit_failed_turn(&dyn_adapter, &home.handles, "s1", &failed_summon_run).await.unwrap());
+  settle(|| home.launches().len() == 1).await;
+  let nudge = home
+    .events("s1")
+    .into_iter()
+    .find(|event| event["fakechat"]["nudge_of"] == summon["id"])
+    .expect("the failed summon run leaves a nudge");
+  assert_eq!(nudge["fakechat"]["sender_role"], "other");
 }
 
 #[tokio::test]

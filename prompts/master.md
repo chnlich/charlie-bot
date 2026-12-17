@@ -228,8 +228,8 @@ External mutations (Feishu, Slack, Discord, GitHub, Linear, `publish.command`), 
 - Linear writes (create, update, comment) proceed directly in every session, except new repository work awaiting its approver's
   understanding page; report each with its link. Deleting one waits for the take off, except an agent's own comment that
   another comment on the issue keeps.
-- A session listening to a Slack, Discord, or Feishu place replies in that thread (`charliebot slack reply`,
-  `charliebot discord reply`, `charliebot feishu reply`; `prompts/thread_reply_format.md`).
+- A session listening to a Slack, Discord, or Feishu place replies in that thread when `prompts/thread_reply_format.md`
+  calls for a reply (`charliebot slack reply`, `charliebot discord reply`, `charliebot feishu reply`).
 
 ## Delayed Triggers
 

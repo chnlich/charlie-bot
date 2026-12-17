@@ -11,6 +11,7 @@ mod entry;
 mod expected_outputs;
 pub mod judgment;
 pub mod landing;
+mod outside_stop;
 pub mod sequence;
 pub mod user_stop;
 pub(crate) mod wire;

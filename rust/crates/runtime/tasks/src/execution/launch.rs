@@ -617,7 +617,7 @@ impl TaskExecutionAdapter {
           .ok_or_else(|| StoreError::not_found(run_records::run_not_found_in_task_text(run_id, session_id)))?;
         let durable =
           self.terminal_outcome(session_id, run_id)?.unwrap_or_else(|| RunOutcomeKind::Failed.as_str().to_string());
-        self.after_worker_run(meta, &run, &durable).await?;
+        self.after_worker_run(meta, &run, &durable, false).await?;
       }
       Ok::<(), anyhow::Error>(())
     }
@@ -705,9 +705,12 @@ impl TaskExecutionAdapter {
     Ok(())
   }
 
+  /// Waits for a run's terminal outcome once no end of the run is open. The fact is read before the open check: an end
+  /// opens before its finish writes the fact, so a fact read here belongs to an end that is closed or still counted.
   pub(super) async fn await_terminal(&self, session_id: &str, run_id: &str) -> StoreResult<String> {
     loop {
-      if let Some(outcome) = self.terminal_outcome(session_id, run_id)? {
+      let terminal = self.terminal_outcome(session_id, run_id)?;
+      if let Some(outcome) = terminal.filter(|_| !self.run_end_open(session_id, run_id)) {
         return Ok(outcome);
       }
       tokio::time::sleep(Duration::from_millis(200)).await;

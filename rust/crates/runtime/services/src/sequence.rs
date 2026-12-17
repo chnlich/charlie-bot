@@ -120,6 +120,13 @@ pub trait SequenceController: Send + Sync {
     Ok(None)
   }
 
+  /// Whether a run of this sequence that an outside SIGTERM ends continues once, in the same task,
+  /// worktree and conversation, and the owner awaits that continuation. The default is for a
+  /// sequence whose runs end their own way.
+  fn continues_outside_stop(&self) -> bool {
+    false
+  }
+
   /// The binding of `session_id`, if this controller binds it.
   ///
   /// A write path decides from the binding, so a controller whose binding read fingerprints mutable state reads it

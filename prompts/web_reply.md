@@ -7,7 +7,7 @@ Web replies show in the For-you view; the session status is the Status Block of 
 - Post a web reply when a turn has an answer or result the user reads or acts on. The server opens each user message with a `[User message]` line. A web reply leaves that line out.
 - Apply any user message that woke this turn or arrives during it before any step that changes something outside this session, and post one short notice naming each such step before running it. A turn that only reads, delegates work, starts an improve loop, or registers a trigger posts no pre-answer reply; For-you shows the running indicator while the turn runs, and the session status (`Now`) holds what the session waits on once the turn ends.
 - Post one answer reply for each user message once its answer is ready, mid-turn ones included; an e2e handover's first reply keeps its summary (`prompts/master.md`), and a turn that already settled part of the answer posts that part.
-- Reply to an external thread message with its platform reply command (`prompts/thread_reply_format.md`) when needed.
+- Reply to an external thread message with its platform reply command (`prompts/thread_reply_format.md`) when that file calls for a reply.
 - When another input woke this turn, post a web reply only for a result the user reads or acts on; children's results stay in their own replies.
 
 ## When to set the session status

@@ -276,6 +276,28 @@ mod tests {
     );
   }
 
+  fn a_thread_instruction_carries_the_summons_rule_of_the_reply_format<D: OriginFixture>() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+      .ancestors()
+      .nth(4)
+      .expect("the chat-threads crate sits under the checkout");
+    let format = fs::read_to_string(root.join("prompts").join("thread_reply_format.md"))
+      .expect("the reply format is in the checkout");
+    let summons_rule = format
+      .split("\n## ")
+      .find(|section| section.starts_with("Summons and replies"))
+      .expect("the reply format has a Summons and replies section");
+    let repo =
+      RepoRoot::new(Some(root.to_path_buf().into_os_string())).expect("the checkout root is valid");
+    let segments =
+      instruction::<D>(&manager_with::<D>(D::complete_origin()), "manager_turn", &repo).unwrap();
+    assert!(
+      segments[0].text.contains(summons_rule.trim_end()),
+      "the {} instruction omits the reply format's summons rule",
+      D::platform().name
+    );
+  }
+
   fn the_reply_renders_its_content<D: OriginFixture>() {
     let platform = D::platform();
     let render = |event: Value| reply_message::<D>(&event).to_string();
@@ -319,6 +341,10 @@ mod tests {
         #[test]
         fn a_thread_instruction_carries_the_scope_file_the_checkout_holds() {
           super::a_thread_instruction_carries_the_scope_file_the_checkout_holds::<$driver>();
+        }
+        #[test]
+        fn a_thread_instruction_carries_the_summons_rule_of_the_reply_format() {
+          super::a_thread_instruction_carries_the_summons_rule_of_the_reply_format::<$driver>();
         }
         #[test]
         fn the_reply_renders_its_content() {

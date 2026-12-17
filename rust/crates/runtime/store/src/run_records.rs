@@ -47,6 +47,8 @@ use crate::run_stop_target::{StopTarget, stop_target, validate_stop_identity};
 use crate::{ControlGuard, Store, StoreError, StoreResult};
 pub use charliebot_core::run_kind::RunKind;
 
+mod stop_requests;
+
 pub use crate::layout::{DATA_DIR_NAME, MASTER_RUNS_DIR_NAME, RUNS_DIR_NAME, THREADS_DIR_NAME};
 pub const RUN_METADATA_NAME: &str = METADATA_FILE_NAME;
 // The log-file names live in `run_logs`, which resolves each name to its plain or compressed file. The readers that
@@ -77,8 +79,11 @@ pub const ENDED_AT_FIELD: &str = "ended_at";
 /// The run metadata file's field naming the run that a retry run re-runs. The switch helper's successor scan and the
 /// mock home's seeded runs take the name from here.
 pub const RETRY_OF_RUN_ID_FIELD: &str = "retry_of_run_id";
-/// The run metadata file's field naming the work run that a review run reviews. The mock home's seeded runs take the
-/// name from here.
+/// The exit codes a process ends with when SIGTERM stops it: 143 when the agent exits on the
+/// signal, -15 when the signal kills it.
+pub const SIGTERM_EXIT_CODES: [i32; 2] = [143, -15];
+/// The run metadata file's field naming the work run that a review run reviews. The mock home's
+/// seeded runs take the name from here.
 pub const REVIEW_OF_RUN_ID_FIELD: &str = "review_of_run_id";
 
 // The `record_observation` field names. The task side sends them, and this crate validates and applies them, so the
@@ -1270,6 +1275,14 @@ impl Store {
       run = require_run(self, session_id, run_id)?;
       let facts = self.node_state(session_id)?;
       if let Some(outcome) = facts.runs.terminal_outcome(run_id)? {
+        // A run that a SIGTERM ended before its continuation exists is still open to one: its stop
+        // is recorded here, so the continuation check under the control lock sees it. The process
+        // has ended, so nothing is signalled.
+        let continuable = self.outside_stop_continuable_outcome(session_id, &run, outcome)?;
+        if continuable {
+          self.write_stop_request_fact_locked(&guard, session_id, run_id, reason, &facts.runs).await?;
+          return Ok(StopResult { run_id: run_id.to_string(), stop_requested: true, outcome: Some(outcome) });
+        }
         return Ok(StopResult { run_id: run_id.to_string(), stop_requested: false, outcome: Some(outcome) });
       }
       self.append_stop_request_with_facts_locked(&guard, session_id, run_id, reason, &facts.runs).await?;
@@ -1305,24 +1318,7 @@ impl Store {
     if facts.terminal_outcome(run_id)?.is_some() {
       return Ok(false);
     }
-    if facts.stop_requested(run_id, Some(request_id)) {
-      return Ok(true);
-    }
-    let event_id = self.next_control_event_id()?;
-    let event = control_events::build_control_event(
-      event_types::RUN_STOP_REQUESTED,
-      ACTOR_SYSTEM,
-      session_id,
-      Some(&event_id),
-      None,
-      [
-        (event_types::REQUEST_ID.to_string(), Value::String(request_id.to_string())),
-        (event_types::RUN_ID.to_string(), Value::String(run_id.to_string())),
-      ],
-    );
-    self.append_control_fact(guard, session_id, event).await?;
-    self.mark_sidebar_dirty(session_id);
-    Ok(true)
+    self.write_stop_request_fact_locked(guard, session_id, run_id, request_id, facts).await
   }
 
   /// Reconcile a durable stop request after a restart.

@@ -44,7 +44,8 @@ fn delegate_epilog() -> String {
   branches (`git show origin/<branch>:<path>`).
   ## Required Behavior - the target outcomes, permission or safety boundaries, and external contracts.
   An implement with --repo whose path sections (Source Files, Required Behavior, Acceptance Tests, Reviewer
-  Checklist) name a `web/` path or a web-change path names its demo: {demo_forms}.
+  Checklist) name a web change path names its demo: {demo_forms}. A web change path is a `web/` path outside
+  `web/tests/`, a web page path, or a path that the protected list marks as a web change; a test file names none.
   ## Expected Outputs - one bullet per output, each one of: {accepted_forms}.
   Relative paths, paths with a space, and notes after a path are refused. Refs take no commit id (`= <sha>`,
   `@<sha>`); `host:path` is refused.

@@ -1,13 +1,14 @@
-//! The dispatch refusal of an implement spec that names a repository path under `web/`, or a web-change file of the
-//! protected list, and no demo.
+//! The dispatch refusal of an implement spec that names a web change path and no demo.
 //!
 //! `charliebot land` refuses a web page change whose PR body has no `Demo:` line (`web_screenshots::check_pr_body`), and
 //! a reviewed fix that reaches that refusal ends blocked after its review run. Dispatch states the same requirement for
 //! the spec: an implement task with a repository whose path sections (Source Files, Required Behavior, Acceptance Tests
-//! or Reviewer Checklist) name a `web/` path or a path that `protected::counts_as_web` marks names its demo. A build
-//! output under `web/` that git ignores and the checkout does not track, such as `web/target/`, is no part of a change
-//! and names no demo. The `Demo:` line is read by the land check's own reading (`web_screenshots::demo_names`), so a
-//! line that dispatch accepts has the form that the land check reads.
+//! or Reviewer Checklist) name a web change path names its demo. A web change path is a `web/` path outside the web
+//! package's `tests` directory, a web page path that the land check's page rule counts
+//! (`web_screenshots::is_web_page_path`), or a path that `protected::counts_as_web` marks. A test file changes no pixel
+//! of a page, so it names no demo. A build output under `web/` that git ignores and the checkout does not track, such
+//! as `web/target/`, is no part of a change and names no demo. The `Demo:` line is read by the land check's own reading
+//! (`web_screenshots::demo_names`), so a line that dispatch accepts has the form that the land check reads.
 
 use std::path::Path;
 
@@ -15,13 +16,16 @@ use charliebot_services::pages::WEB_DIR_NAME;
 use charliebot_store::metadata::TaskType;
 
 use crate::task_spec_headings::{is_heading, is_next_heading};
-use crate::web_screenshots::{demo_names, protected};
+use crate::web_screenshots::{demo_names, is_web_page_path, protected};
 
 /// The sections whose text can name the paths that a change touches.
 const PATH_SECTIONS: [&str; 4] = ["Source Files", "Required Behavior", "Acceptance Tests", "Reviewer Checklist"];
 
 /// The punctuation that wraps a word of a spec, shed before the word is read as a path or a file name.
 const WORD_WRAPPERS: &[char] = &['`', '"', '\'', '(', ')', '[', ']', '<', '>', ',', ';', ':', '.'];
+
+/// The directory of the web package's tests, below the web directory.
+const WEB_TESTS_DIR_NAME: &str = "tests";
 
 /// The accepted forms of a demo. The refusal and `charliebot delegate --help` both state them from this constant.
 pub const DEMO_FORMS: &str = "a `Demo: <file name>` line, or a line that says the change keeps the look and names its \
@@ -44,8 +48,9 @@ pub fn refuse_unnamed_web_demo(spec: &str, task_type: Option<TaskType>, repo: Op
     return Ok(());
   }
   Err(format!(
-    "the spec names the web path '{path}' but has no Demo line: name the demo with {DEMO_FORMS}. `charliebot land` \
-     then needs that demo file, a `View:` path and a capture at each window size in dev/window-sizes.json"
+    "the spec names the web change path '{path}' but has no Demo line: name the demo with {DEMO_FORMS}. A web page \
+     change (`charliebot land --help` defines it) also needs a `View:` path and a capture at each window size in \
+     dev/window-sizes.json"
   ))
 }
 
@@ -56,7 +61,7 @@ fn web_path_in_path_sections<'a>(spec: &'a str, repo: &Path) -> Result<Option<&'
     if is_next_heading(&line) {
       in_path_section = PATH_SECTIONS.iter().any(|name| is_heading(line, name));
     } else if in_path_section {
-      for path in line.split_whitespace().filter_map(web_repo_path) {
+      for path in line.split_whitespace().filter_map(web_change_path) {
         if !is_build_output(repo, path)? {
           return Ok(Some(path));
         }
@@ -66,16 +71,24 @@ fn web_path_in_path_sections<'a>(spec: &'a str, repo: &Path) -> Result<Option<&'
   Ok(None)
 }
 
-/// The word as a web change path: a repository path under `web/`, relative to the repository
-/// (`web/static/js/chat/status-panel.js`), or a path that the protected list marks as a web change, as the gate
-/// counts it. The word `web` in prose, and a `web/` inside a longer path such as `rust/web/x`, name no such path.
-fn web_repo_path(word: &str) -> Option<&str> {
+/// The word as a web change path: a repository path under `web/`, relative to the repository, that is no test file
+/// (`web/static/js/chat/status-panel.js`); a web page path that the land check's page rule counts (a page template
+/// under `prompts/`, an HTML page source); or a path that the protected list marks as a web change, as the gate counts
+/// it. The word `web` in prose, and a `web/` inside a longer path such as `rust/web/x`, name no such path.
+fn web_change_path(word: &str) -> Option<&str> {
   let path = word.trim_matches(WORD_WRAPPERS);
-  if protected::counts_as_web(path) {
-    return Some(path);
-  }
-  let rest = path.strip_prefix(WEB_DIR_NAME)?.strip_prefix('/')?;
-  (!rest.is_empty()).then_some(path)
+  let under_web =
+    path.strip_prefix(WEB_DIR_NAME).and_then(|rest| rest.strip_prefix('/')).is_some_and(|rest| !rest.is_empty());
+  let web_source = under_web && !is_web_test_path(path);
+  (web_source || is_web_page_path(path) || protected::counts_as_web(path)).then_some(path)
+}
+
+/// Whether `path` is a path under the web package's `tests` directory (`web/tests/`), such as
+/// `web/tests/chat_status_panel.integration.test.js` or the stubs and data beside it. The land check's page rule counts
+/// none of them (`is_served_path` takes only the `templates` and `static` directories), so the two readings agree.
+fn is_web_test_path(path: &str) -> bool {
+  let mut parts = path.split('/');
+  parts.next() == Some(WEB_DIR_NAME) && parts.next() == Some(WEB_TESTS_DIR_NAME)
 }
 
 /// Whether `path` is a build output: a path under the web directory that git ignores and the checkout does not track. A
@@ -278,6 +291,47 @@ mod tests {
       .expect_err("the real web file still needs its demo");
     assert!(refusal.contains("web/static/js/chat/status-panel.js"), "{refusal}");
     assert!(!refusal.contains("junit.xml"), "{refusal}");
+  }
+
+  #[test]
+  fn a_spec_that_names_only_web_test_files_passes() {
+    let repo = repo_ignoring_web_build();
+    let tests =
+      ["web/tests/chat_status_panel.integration.test.js", "web/tests/data/row_shift_11row.json", "web/tests/"];
+    for path in tests {
+      assert!(!is_web_page_path(path), "the land check's page rule counts no test path: {path}");
+    }
+    let spec = WEB_NO_DEMO
+      .replace(
+        "- Change `web/static/js/chat/status-panel.js` so a click survives a redraw.",
+        "- Add the first-paint check to `web/tests/chat_status_panel.integration.test.js`, reading \
+         `web/tests/data/row_shift_11row.json`.",
+      )
+      .replace("- The Status suite passes.", "- The suite in `web/tests/` passes.");
+    assert_eq!(refuse_unnamed_web_demo(&spec, Some(TaskType::Implement), Some(repo.path())), Ok(()));
+  }
+
+  #[test]
+  fn a_web_test_file_beside_a_web_source_file_is_refused_for_the_source() {
+    let repo = repo_ignoring_web_build();
+    let spec = WEB_NO_DEMO.replace(
+      "- Change `web/static/js/chat/status-panel.js` so a click survives a redraw.",
+      "- Add the check to `web/tests/chat_status_panel.integration.test.js` and change \
+       `web/static/js/chat/status-panel.js` so a click survives a redraw.",
+    );
+    let refusal = refuse_unnamed_web_demo(&spec, Some(TaskType::Implement), Some(repo.path()))
+      .expect_err("a spec that also names a web source file is refused");
+    assert!(refusal.contains("'web/static/js/chat/status-panel.js'"), "{refusal}");
+    assert!(!refusal.contains("web/tests/"), "{refusal}");
+  }
+
+  #[test]
+  fn a_page_template_outside_the_web_directory_needs_its_demo() {
+    let repo = repo_ignoring_web_build();
+    let spec = WEB_NO_DEMO.replace("`web/static/js/chat/status-panel.js`", "`prompts/plan_template.html`");
+    let refusal = refuse_unnamed_web_demo(&spec, Some(TaskType::Implement), Some(repo.path()))
+      .expect_err("a page template that the land check counts as a web page change is refused");
+    assert!(refusal.contains("prompts/plan_template.html"), "{refusal}");
   }
 
   #[test]

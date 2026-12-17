@@ -15,6 +15,7 @@ use charliebot_agents::slot_reservation::herd_reservation_enabled;
 use charliebot_agents::ssh_guard;
 use charliebot_core::home;
 use charliebot_core::repo_root::{REPO_ROOT_ENV, RepoRoot};
+use charliebot_services::StartupStop;
 
 /// The `CliHostFactory` of this binary: every package registered in server order, the config loaded against that
 /// registry, and the agent environment the server's own builders produce. An agent spawned from an operator shell
@@ -42,7 +43,14 @@ fn compose_with(home: &Path, repo_root: &Path, server_bin_dir: &Path) -> anyhow:
   gh_wrapper::apply_token_command(&mut base_env.values, cfg.github.app_token_command.as_deref());
   // The pool is the one the server builds over the same hooks and reservation switch.
   let pool = build_pool(home, Arc::clone(&hooks), herd_reservation_enabled()?);
-  Ok(CliHost { cfg, registry: hooks, repo_root: repo_root.to_path_buf(), base_env, pool })
+  Ok(CliHost {
+    cfg,
+    registry: hooks,
+    repo_root: repo_root.to_path_buf(),
+    base_env,
+    pool,
+    startup_stop: StartupStop::default(),
+  })
 }
 
 #[cfg(test)]

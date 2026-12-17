@@ -13,11 +13,11 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use charliebot_core::proc_status;
-use charliebot_services::RuntimeHooks;
 use charliebot_services::backend::{
   AgentBackend, Env, ExitedProbe, IMPROVE_TOKEN_MIN_SECONDS, LaunchArgs, RetryAfter,
   ServeTransport, ServeTurnArgs, TransportKind,
 };
+use charliebot_services::{RuntimeHooks, StartupStop};
 use charliebot_store::run_logs::AGENT_STDOUT_LOG_NAME;
 use charliebot_store::run_records::{RAW_LOG_NAME, STDERR_LOG_NAME};
 use futures_util::future::BoxFuture;
@@ -76,6 +76,8 @@ pub struct RunRequest {
   /// Executable that implements the capture supervisor entry point. None uses the running server executable.
   pub final_stdout_supervisor: Option<PathBuf>,
   child_waits_for_spawn_callback: bool,
+  /// The server stop that holds this launch back; `check_start` refuses the process start once it has begun.
+  pub(crate) start_stop: Option<StartupStop>,
   pub on_event: EventFn,
   pub post_result_timeout: Duration,
   pub cleanup_timeout: Duration,
@@ -103,6 +105,7 @@ impl RunRequest {
       on_spawn: None,
       final_stdout_supervisor: test_final_stdout_supervisor(),
       child_waits_for_spawn_callback: false,
+      start_stop: None,
       on_event: Arc::new(|_| Box::pin(async { Ok(()) })),
       post_result_timeout: DEFAULT_POST_RESULT_TIMEOUT,
       cleanup_timeout: DEFAULT_CLEANUP_TIMEOUT,
@@ -295,6 +298,7 @@ impl AgentRunner {
       drop(backend);
       return self.run_final_stdout(request, &spec, &log_dir, stdin_prompt).await;
     }
+    request.check_start()?;
     let gated = request.child_waits_for_spawn_callback;
     let (mut spawned, gate) = spawn::spawn_raw_log(
       &spec,
@@ -341,6 +345,7 @@ impl AgentRunner {
       })
       .await?;
     if let Some(gate) = gate {
+      request.check_start()?;
       gate.open()?;
     }
 
@@ -546,6 +551,7 @@ impl AgentRunner {
       self.launch.cgroup_session_id.clone(),
       request.cgroup_config.clone(),
     );
+    request.check_start()?;
     let mut spawned = spawn::spawn_detached_files(
       &spec,
       &run_directory.join(AGENT_STDOUT_LOG_NAME),
@@ -567,6 +573,7 @@ impl AgentRunner {
       })
       .await?;
     if let Some(gate) = gate {
+      request.check_start()?;
       gate.open()?;
     }
 
@@ -660,6 +667,7 @@ impl AgentRunner {
     if request.child_waits_for_spawn_callback {
       (spec.program, spec.args) = run_gate::gated_argv(spec.program, spec.args);
     }
+    request.check_start()?;
     let gated = request.child_waits_for_spawn_callback;
     let stdin_mode = if stdin_prompt.is_some() { RawStdin::Piped } else { RawStdin::Null };
     let (mut spawned, gate) = spawn::spawn_raw_log(
@@ -683,6 +691,7 @@ impl AgentRunner {
       })
       .await?;
     if let Some(gate) = gate {
+      request.check_start()?;
       gate.open()?;
     }
     let stdin_task = match stdin_prompt {

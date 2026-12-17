@@ -22,6 +22,7 @@ use anyhow::{Context, anyhow};
 use charliebot_agents::backend_pool::MemberFailure;
 use charliebot_agents::model_pool;
 use charliebot_agents::quota_ledger::switch_after_reason;
+use charliebot_agents::start_gate::StartRefusedByStop;
 use charliebot_agents::transport::silence::SilentTurnError;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types;
@@ -359,7 +360,10 @@ impl TaskExecutionAdapter {
         Ok(())
       })
     }));
-    let process_result = worker.run().await;
+    let process_result = match worker.run().await {
+      Err(error) if error.downcast_ref::<StartRefusedByStop>().is_some() => return Err(error),
+      result => result,
+    };
     if process_result.is_err() {
       worker.terminate().await?;
     }

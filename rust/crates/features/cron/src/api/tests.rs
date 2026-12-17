@@ -247,7 +247,7 @@ async fn a_manual_handler_run_goes_on_after_its_caller_disconnects() {
   caller.abort();
   assert!(matches!(caller.await, Err(error) if error.is_cancelled()));
   let stopping_runs = scheduler.handler_runs().clone();
-  let stopping = tokio::spawn(async move { stopping_runs.stop().await });
+  let stopping = tokio::spawn(async move { stopping_runs.stop(Duration::from_secs(5)).await });
   tokio::task::yield_now().await;
   assert!(!stopping.is_finished(), "shutdown waits for a run whose caller disconnected");
 

@@ -175,7 +175,15 @@ async fn generate_name(
   let built = backend_types::build_backend(Arc::clone(&features.hooks), &choice.option, cfg, launch)?;
   let base_env = agent_environment::spawn_base_environment(features)?;
   let env = slot_environment::with_slot_env(&base_env.values, &features.hooks, cfg, &choice.slot)?;
-  charliebot_agents::one_shot_text(built, &env, prompt, system_prompt, Some(LIGHT_ONESHOT_TIMEOUT)).await
+  charliebot_agents::one_shot_text(
+    built,
+    &env,
+    prompt,
+    system_prompt,
+    Some(LIGHT_ONESHOT_TIMEOUT),
+    &features.services.startup_stop,
+  )
+  .await
 }
 
 async fn apply_name_to_session(

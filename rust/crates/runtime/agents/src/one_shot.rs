@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use charliebot_core::event_types;
+use charliebot_services::StartupStop;
 use charliebot_services::backend::Env;
 use charliebot_services::child_env::AgentBaseEnvironment;
 use futures_util::future::BoxFuture;
@@ -14,15 +15,18 @@ use tokio::time;
 use crate::backend_types::BuiltBackend;
 use crate::launch_loop::ChildEnvPolicy;
 use crate::runner::{AgentRunner, EventFn, RunRequest};
+use crate::start_gate::StartRefusedByStop;
 use crate::transport::cgroup::SessionCgroupConfig;
 
-/// The final answer of one run of a built backend with `base_env` in a temporary working directory.
+/// The final answer of one run of a built backend with `base_env` in a temporary working directory. The run starts
+/// no agent process once `startup_stop` has begun.
 pub async fn agent_one_shot_text(
   mut built: BuiltBackend,
   base_env: &Env,
   prompt: &str,
   system_prompt: &str,
   timeout: Option<Duration>,
+  startup_stop: &StartupStop,
 ) -> anyhow::Result<String> {
   built.launch.instructions_file = None;
   built.launch.instructions_content = None;
@@ -38,6 +42,7 @@ pub async fn agent_one_shot_text(
   );
   request.child_env_policy = ChildEnvPolicy::Inherited;
   request.on_event = result.on_event();
+  request.refuse_start_after(startup_stop.clone());
   let outcome = match timeout {
     Some(limit) => match time::timeout(limit, runner.run(request)).await {
       Ok(run) => run.context("running tool-capable one-shot backend")?,
@@ -156,18 +161,23 @@ impl FinalResult {
 }
 
 /// The backend's one-shot text: its CLI-native one-shot when the backend has one, else the tool-capable
-/// [`agent_one_shot_text`].
+/// [`agent_one_shot_text`]. Once `startup_stop` has begun, it fails with `StartRefusedByStop` before either path starts
+/// an agent process.
 pub async fn one_shot_text(
   mut built: BuiltBackend,
   base_env: &Env,
   prompt: &str,
   system_prompt: &str,
   timeout: Option<Duration>,
+  startup_stop: &StartupStop,
 ) -> anyhow::Result<String> {
+  if startup_stop.is_cancelled() {
+    return Err(StartRefusedByStop.into());
+  }
   if let Some(native) = built.backend.one_shot_text(base_env, prompt, system_prompt, timeout) {
     return native.await;
   }
-  agent_one_shot_text(built, base_env, prompt, system_prompt, timeout).await
+  agent_one_shot_text(built, base_env, prompt, system_prompt, timeout, startup_stop).await
 }
 
 pub fn frame_system_prompt(system_prompt: &str, prompt: &str) -> String {
@@ -359,7 +369,10 @@ pub(crate) mod tests {
     let agent_path = "/synthetic/agent-entry-points:/synthetic/system-bin:/bin:/usr/bin";
     let mut base_env = crate::gh_wrapper::stub_environment(root.path(), agent_path);
     base_env.insert("PYDANTIC_DISABLE_PLUGINS".to_string(), "__all__".to_string());
-    let answer = agent_one_shot_text(built, &base_env, "prompt", "system", None).await.unwrap();
+    let answer =
+      agent_one_shot_text(built, &base_env, "prompt", "system", None, &StartupStop::default())
+        .await
+        .unwrap();
 
     assert_eq!(answer, "answer");
     assert!(!instructions_file.exists());
@@ -412,9 +425,10 @@ pub(crate) mod tests {
     };
     let base_env = crate::gh_wrapper::stub_environment(root.path(), "/bin:/usr/bin");
 
-    let error = agent_one_shot_text(built, &base_env, "prompt", "system", None)
-      .await
-      .expect_err("a nonzero process exit is a failed one-shot");
+    let error =
+      agent_one_shot_text(built, &base_env, "prompt", "system", None, &StartupStop::default())
+        .await
+        .expect_err("a nonzero process exit is a failed one-shot");
     let message = format!("{error:#}");
     assert!(message.contains("code 7"), "{message}");
     assert!(message.contains("Individual quota reached"), "{message}");
@@ -434,7 +448,11 @@ pub(crate) mod tests {
       backend_type: "scripted".to_string(),
       registry: Arc::new(RuntimeHooks::new()),
     };
-    assert_eq!(one_shot_text(native, &base_env, "prompt", "system", None).await.unwrap(), "native");
+    let startup_stop = StartupStop::default();
+    assert_eq!(
+      one_shot_text(native, &base_env, "prompt", "system", None, &startup_stop).await.unwrap(),
+      "native"
+    );
 
     let script = "printf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"tool-capable\"}]}}' '{\"type\":\"result\",\"result\":\"tool-capable\"}'";
     let tool_capable = BuiltBackend {
@@ -448,8 +466,57 @@ pub(crate) mod tests {
       registry: Arc::new(RuntimeHooks::new()),
     };
     assert_eq!(
-      one_shot_text(tool_capable, &base_env, "prompt", "system", None).await.unwrap(),
+      one_shot_text(tool_capable, &base_env, "prompt", "system", None, &startup_stop)
+        .await
+        .unwrap(),
       "tool-capable"
     );
+  }
+
+  /// Once the stop began, a one-shot starts no agent process on either path. The tool-capable script creates a marker
+  /// first, so the marker's absence shows that no process started.
+  #[tokio::test]
+  async fn a_one_shot_after_the_stop_began_starts_no_agent() {
+    let root = tempfile::tempdir().unwrap();
+    let base_env = crate::gh_wrapper::stub_environment(root.path(), "/bin:/usr/bin");
+    let marker = root.path().join("started");
+    let startup_stop = StartupStop::default();
+    startup_stop.cancel();
+
+    let tool_capable = BuiltBackend {
+      backend: Box::new(ScriptedBackend {
+        script: format!(
+          "touch {}\n{}",
+          marker.display(),
+          "printf '%s\\n' '{\"type\":\"result\",\"result\":\"late\"}'"
+        ),
+        native_answer: None,
+        seen_log_dir: Arc::new(Mutex::new(None)),
+      }),
+      launch: LaunchArgs::default(),
+      backend_type: "scripted".to_string(),
+      registry: Arc::new(RuntimeHooks::new()),
+    };
+    let error =
+      agent_one_shot_text(tool_capable, &base_env, "prompt", "system", None, &startup_stop)
+        .await
+        .expect_err("a one-shot after the stop began is refused");
+    assert!(error.downcast_ref::<StartRefusedByStop>().is_some(), "{error:#}");
+    assert!(!marker.exists(), "the refused one-shot started its agent process");
+
+    let native = BuiltBackend {
+      backend: Box::new(ScriptedBackend {
+        script: "exit 1".to_string(),
+        native_answer: Some("native".to_string()),
+        seen_log_dir: Arc::new(Mutex::new(None)),
+      }),
+      launch: LaunchArgs::default(),
+      backend_type: "scripted".to_string(),
+      registry: Arc::new(RuntimeHooks::new()),
+    };
+    let error = one_shot_text(native, &base_env, "prompt", "system", None, &startup_stop)
+      .await
+      .expect_err("the native one-shot after the stop began is refused");
+    assert!(error.downcast_ref::<StartRefusedByStop>().is_some(), "{error:#}");
   }
 }

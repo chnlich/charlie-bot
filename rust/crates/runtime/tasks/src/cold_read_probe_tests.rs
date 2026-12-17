@@ -240,6 +240,7 @@ fn probe_host(ids: [&str; 2]) -> (tempfile::TempDir, CliHost) {
       Arc::new(charliebot_agents::slot_reservation::ReservationTable::new(true)),
       Arc::new(charliebot_agents::slot_selector::RotationPositions::default()),
     )),
+    startup_stop: charliebot_services::StartupStop::default(),
   };
   (home, host)
 }
@@ -267,6 +268,7 @@ async fn test_probe_records_each_failed_attempt_with_its_exception_type() {
       Arc::new(charliebot_agents::slot_reservation::ReservationTable::new(true)),
       Arc::new(charliebot_agents::slot_selector::RotationPositions::default()),
     )),
+    startup_stop: charliebot_services::StartupStop::default(),
   };
 
   let probe = run_probe(&host, "prompt", "system").await.unwrap();
@@ -306,6 +308,7 @@ async fn test_probe_records_a_refused_member_with_the_refusal_reason() {
       ]),
     },
     pool: std::sync::Arc::clone(&pool),
+    startup_stop: charliebot_services::StartupStop::default(),
   };
 
   let probe = run_probe(&host, "prompt", "system").await.unwrap();
@@ -385,6 +388,7 @@ fn hanging_host(home: &Path) -> CliHost {
       Arc::new(charliebot_agents::slot_reservation::ReservationTable::new(true)),
       Arc::new(charliebot_agents::slot_selector::RotationPositions::default()),
     )),
+    startup_stop: charliebot_services::StartupStop::default(),
   }
 }
 

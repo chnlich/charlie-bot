@@ -12,11 +12,12 @@
 //! disposition and re-raises it.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::Context;
 use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, Shared};
+use tokio::time::{Instant, timeout_at};
 
 use crate::hooks::FeatureContext;
 pub use crate::hooks::StepFn;
@@ -24,12 +25,31 @@ use crate::startup_stop::StartupStop;
 use crate::startup_timing::StartupClock;
 use crate::websocket::{Phase, Service, ServiceContext};
 
+/// How long one service stop may take before the stop logs `service_stop_timed_out` and goes on with the next one. It is
+/// longer than the scheduler's handler grace, which the scheduler stop spends first.
+const SERVICE_STOP_BOUND: Duration = Duration::from_secs(3);
+/// How long the open WebSockets may take to close at the start of a stop.
+const SOCKET_CLOSE_BOUND: Duration = Duration::from_secs(1);
+/// The whole stop after a stop signal, and the stop of a failed startup. The server takes this deadline when the signal
+/// arrives, and each part of the stop takes only the time left to it, so the process ends within the budget.
+pub const STOP_BUDGET: Duration = Duration::from_secs(9);
+/// A stop step that takes longer than this is logged with its name and its time.
+pub const SLOW_STOP_STEP: Duration = Duration::from_secs(1);
+
+/// The end of one part of a stop: its own bound from now, or the stop's deadline when that comes first.
+pub fn bounded_by(deadline: Instant, bound: Duration) -> Instant {
+  deadline.min(Instant::now() + bound)
+}
+
 /// The lifespan of one running server: its started services and registered let-go steps.
 pub struct Lifespan {
   features: Arc<FeatureContext>,
   stop: StartupStop,
   /// The services that started, in start order.
   started: Vec<(Phase, Arc<dyn Service>)>,
+  service_stop_bound: Duration,
+  /// How long closing the open WebSockets took, measured when the stop began.
+  sockets_closed: Duration,
 }
 
 /// The outcome of startup: the server is ready, or a stop signal ended startup at a safe point.
@@ -72,7 +92,13 @@ impl Lifespan {
   /// The startup steps run in the order of the module docs, ending one `clock` segment per step and service. A failure
   /// stops the services that started, runs the let-go steps, and returns the startup error.
   pub async fn start(features: Arc<FeatureContext>, clock: &mut StartupClock) -> anyhow::Result<StartupOutcome> {
-    let mut lifespan = Lifespan { stop: features.services.startup_stop.clone(), features, started: Vec::new() };
+    let mut lifespan = Lifespan {
+      stop: features.services.startup_stop.clone(),
+      features,
+      started: Vec::new(),
+      service_stop_bound: SERVICE_STOP_BOUND,
+      sockets_closed: Duration::ZERO,
+    };
     match lifespan.startup(clock).await {
       Ok(true) => Ok(StartupOutcome::Ready(lifespan)),
       Ok(false) => Ok(StartupOutcome::Stopped(lifespan)),
@@ -177,7 +203,7 @@ impl Lifespan {
 
   /// The startup error returned after stopping what started, with any shutdown error added to it.
   async fn abort(mut self, error: anyhow::Error) -> anyhow::Error {
-    let (step_closes, mut first_error) = self.stop_services().await;
+    let (step_closes, mut first_error) = self.stop_services(Instant::now() + STOP_BUDGET).await;
     if let Err(error) = self.run_let_go_steps().await {
       first_error.get_or_insert(error);
     }
@@ -189,13 +215,14 @@ impl Lifespan {
   }
 
   /// The first service failure, after stopping started services in reverse phase order and closing the shared clients.
-  pub async fn shutdown(&mut self) -> Shutdown {
-    let (step_closes, error) = self.stop_services().await;
+  /// No service stop runs past `deadline`.
+  pub async fn shutdown(&mut self, deadline: Instant) -> Shutdown {
+    let (step_closes, error) = self.stop_services(deadline).await;
     let closes = self.close_clients(step_closes).await;
     Shutdown { closes, error }
   }
 
-  async fn stop_services(&mut self) -> (Vec<StepTiming>, Option<anyhow::Error>) {
+  async fn stop_services(&mut self, deadline: Instant) -> (Vec<StepTiming>, Option<anyhow::Error>) {
     let mut first_error: Option<anyhow::Error> = None;
     let mut step_closes = Vec::new();
     let started_services = std::mem::take(&mut self.started);
@@ -204,13 +231,41 @@ impl Lifespan {
       for (_, service) in services_in_phase {
         let name = service.name();
         let started = Instant::now();
-        if let Err(error) = service.stop().await.with_context(|| format!("service {name:?} failed to stop")) {
+        let bound = bounded_by(deadline, self.service_stop_bound);
+        let result = match timeout_at(bound, service.stop()).await {
+          Ok(result) => result.with_context(|| format!("service {name:?} failed to stop")),
+          Err(_elapsed) => {
+            let waited = bound.saturating_duration_since(started);
+            tracing::error!(service = name, bound_ms = waited.as_millis(), "service_stop_timed_out");
+            Err(anyhow::anyhow!("service {name:?} did not stop within {waited:?}"))
+          }
+        };
+        let elapsed = started.elapsed();
+        if elapsed > SLOW_STOP_STEP {
+          tracing::warn!(service = name, elapsed_ms = elapsed.as_millis(), "stop_step_slow");
+        }
+        if let Err(error) = result {
           first_error.get_or_insert(error);
         }
-        step_closes.push(StepTiming { name, elapsed: started.elapsed() });
+        step_closes.push(StepTiming { name, elapsed });
       }
     }
     (step_closes, first_error)
+  }
+
+  /// Closes every open session WebSocket, at the start of a stop, so each client reconnects to the next server. The
+  /// closes wait at most `SOCKET_CLOSE_BOUND` and never past `deadline`; a close still pending then is logged and the
+  /// stop goes on.
+  pub async fn close_sockets(&mut self, deadline: Instant) {
+    let started = Instant::now();
+    let bound = bounded_by(deadline, SOCKET_CLOSE_BOUND);
+    if timeout_at(bound, self.features.store.close_subscribers()).await.is_err() {
+      tracing::error!(bound_ms = bound.saturating_duration_since(started).as_millis(), "sockets_close_timed_out");
+    }
+    self.sockets_closed = started.elapsed();
+    if self.sockets_closed > SLOW_STOP_STEP {
+      tracing::warn!(step = "sockets", elapsed_ms = self.sockets_closed.as_millis(), "stop_step_slow");
+    }
   }
 
   /// The first failure of the let-go steps, run in registration order, after all steps run.
@@ -229,9 +284,7 @@ impl Lifespan {
     let http_started = Instant::now();
     charliebot_compat::http_client::close_shared_client();
     let http_client = http_started.elapsed();
-    let ws_started = Instant::now();
-    self.features.store.close_subscribers().await;
-    CloseTimings { step_closes, http_client, ws_close: ws_started.elapsed() }
+    CloseTimings { step_closes, http_client, ws_close: self.sockets_closed }
   }
 }
 
@@ -389,7 +442,8 @@ mod tests {
     registry.add_page_package("features.beta").unwrap();
     let features = features_over(home.path(), Arc::new(registry));
 
-    let mut lifespan = match Lifespan::start(features, &mut StartupClock::new(Instant::now())).await.unwrap() {
+    let mut lifespan = match Lifespan::start(features, &mut StartupClock::new(std::time::Instant::now())).await.unwrap()
+    {
       StartupOutcome::Ready(lifespan) => lifespan,
       StartupOutcome::Stopped(_) => panic!("startup stopped without a stop request"),
     };
@@ -401,7 +455,7 @@ mod tests {
     assert!(position("recovery_end") < position("trigger"));
     assert!(position("second_recovery_end") < position("trigger"));
 
-    let shutdown = lifespan.shutdown().await;
+    let shutdown = lifespan.shutdown(Instant::now() + STOP_BUDGET).await;
     assert!(shutdown.error.is_none(), "{:?}", shutdown.error);
     assert!(!charliebot_compat::http_client::close_shared_client(), "the shutdown left the shared HTTP client open");
   }
@@ -419,7 +473,8 @@ mod tests {
     registry.add_page_package("features.beta").unwrap();
     let features = features_over(home.path(), Arc::new(registry));
 
-    let mut lifespan = match Lifespan::start(features, &mut StartupClock::new(Instant::now())).await.unwrap() {
+    let mut lifespan = match Lifespan::start(features, &mut StartupClock::new(std::time::Instant::now())).await.unwrap()
+    {
       StartupOutcome::Ready(lifespan) => lifespan,
       StartupOutcome::Stopped(_) => panic!("startup stopped without a stop request"),
     };
@@ -436,7 +491,7 @@ mod tests {
     assert!(position("trigger") < position("ready_alpha:start"));
     assert!(position("ready_alpha:start") < position("ready_beta:start"));
 
-    let shutdown = lifespan.shutdown().await;
+    let shutdown = lifespan.shutdown(Instant::now() + STOP_BUDGET).await;
     assert!(shutdown.error.is_none(), "{:?}", shutdown.error);
     assert!(!charliebot_compat::http_client::close_shared_client(), "the shutdown left the shared HTTP client open");
     let all = TRACE.lock().unwrap().clone();
@@ -457,18 +512,93 @@ mod tests {
     let_go_only(&mut registry).unwrap();
     registry.add_page_package("features.gamma").unwrap();
     let features = features_over(home.path(), Arc::new(registry));
-    let mut lifespan = match Lifespan::start(features, &mut StartupClock::new(Instant::now())).await.unwrap() {
+    let mut lifespan = match Lifespan::start(features, &mut StartupClock::new(std::time::Instant::now())).await.unwrap()
+    {
       StartupOutcome::Ready(lifespan) => lifespan,
       StartupOutcome::Stopped(_) => panic!("startup stopped without a stop request"),
     };
     TRACE.lock().unwrap().clear();
 
-    let shutdown = lifespan.shutdown().await;
+    let shutdown = lifespan.shutdown(Instant::now() + STOP_BUDGET).await;
     assert!(shutdown.error.is_none(), "{:?}", shutdown.error);
     let stopped = TRACE.lock().unwrap().clone();
     assert!(!stopped.iter().any(|entry| entry == "let_go"), "shutdown ran a let-go step: {stopped:?}");
 
     lifespan.run_let_go_steps().await.unwrap();
     assert_eq!(*TRACE.lock().unwrap(), ["let_go"]);
+  }
+
+  /// A service whose stop never ends, as a stop blocked on a connection would be.
+  struct Stuck;
+
+  impl Service for Stuck {
+    fn name(&self) -> &'static str {
+      "stuck"
+    }
+
+    fn phase(&self) -> Phase {
+      Phase::Ready
+    }
+
+    fn start<'a>(&'a self, _ctx: ServiceContext) -> BoxFuture<'a, anyhow::Result<()>> {
+      Box::pin(async { Ok(()) })
+    }
+
+    fn stop<'a>(&'a self) -> BoxFuture<'a, anyhow::Result<()>> {
+      Box::pin(std::future::pending::<anyhow::Result<()>>())
+    }
+  }
+
+  #[tokio::test]
+  async fn a_service_stop_that_never_ends_is_abandoned_at_its_bound() {
+    let _guard = TEST_LOCK.lock().await;
+    TRACE.lock().unwrap().clear();
+    let home = tempfile::tempdir().unwrap();
+    let mut registry = RuntimeHooks::new();
+    registry.add_page_package("features.gamma").unwrap();
+    let features = features_over(home.path(), Arc::new(registry));
+    let mut lifespan = Lifespan {
+      stop: features.services.startup_stop.clone(),
+      features,
+      started: vec![
+        (Phase::Ready, Arc::new(Stuck) as Arc<dyn Service>),
+        (Phase::Early, Arc::new(Probe { name: "early_probe", phase: Phase::Early })),
+      ],
+      service_stop_bound: Duration::ZERO,
+      sockets_closed: Duration::ZERO,
+    };
+
+    let shutdown = lifespan.shutdown(Instant::now() + STOP_BUDGET).await;
+
+    let error = shutdown.error.expect("the abandoned stop is an error");
+    assert!(format!("{error:#}").contains("did not stop within"), "{error:#}");
+    assert_eq!(*TRACE.lock().unwrap(), ["early_probe:stop"], "the stop goes on past the abandoned service");
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn a_silent_socket_and_stuck_services_end_within_one_stop_budget() {
+    let _guard = TEST_LOCK.lock().await;
+    let home = tempfile::tempdir().unwrap();
+    let mut registry = RuntimeHooks::new();
+    registry.add_page_package("features.gamma").unwrap();
+    let features = features_over(home.path(), Arc::new(registry));
+    // A socket that never answers its close request holds the socket step until its bound.
+    let _silent = features.store.register_socket();
+    let mut lifespan = Lifespan {
+      stop: features.services.startup_stop.clone(),
+      features,
+      started: (0..4).map(|_| (Phase::Ready, Arc::new(Stuck) as Arc<dyn Service>)).collect(),
+      service_stop_bound: SERVICE_STOP_BOUND,
+      sockets_closed: Duration::ZERO,
+    };
+
+    let stop_started = Instant::now();
+    let deadline = stop_started + STOP_BUDGET;
+    lifespan.close_sockets(deadline).await;
+    let shutdown = lifespan.shutdown(deadline).await;
+
+    // The socket takes its 1 s, two services take their 3 s each, and the last service gets the 2 s left.
+    assert_eq!(stop_started.elapsed(), STOP_BUDGET);
+    assert!(shutdown.error.is_some(), "the stuck services are an error");
   }
 }

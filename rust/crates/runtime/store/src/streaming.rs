@@ -244,8 +244,8 @@ impl StreamingManager {
   }
 
   /// Discard every pending stream frame, then close each registered socket with code 1000 and wait for its reply.
-  /// A close that fails is logged, and the next socket closes. A discarded frame's flush timer finds no window and
-  /// does nothing.
+  /// Every socket is asked at once, so a socket that never replies holds no other socket's close. A close that fails
+  /// is logged. A discarded frame's flush timer finds no window and does nothing.
   pub async fn close_all(&self) {
     let sockets: Vec<_> = {
       let mut state = self.inner.state.lock().expect("streaming state mutex is not poisoned");
@@ -254,9 +254,15 @@ impl StreamingManager {
       }
       state.sockets.values().cloned().collect()
     };
+    let mut closes = tokio::task::JoinSet::new();
     for requests in sockets {
-      if let Err(error) = close_socket(&requests).await {
-        tracing::debug!(error = %error, "ws_close_on_shutdown_failed");
+      closes.spawn(async move { close_socket(&requests).await });
+    }
+    while let Some(joined) = closes.join_next().await {
+      match joined {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::debug!(error = %error, "ws_close_on_shutdown_failed"),
+        Err(join_error) => tracing::error!(error = %join_error, "ws_close_on_shutdown_task_failed"),
       }
     }
   }
@@ -686,6 +692,24 @@ mod tests {
     })
     .await
     .expect("the shutdown asks every socket to close");
+  }
+
+  /// A socket that never replies to its close does not hold the close of the socket after it. The sockets are
+  /// registered in a map, so one order only is tried per manager; sixteen managers make a close that waits on the
+  /// silent socket first fail with near certainty.
+  #[tokio::test(start_paused = true)]
+  async fn close_all_asks_a_socket_at_once_though_another_never_answers() {
+    for _ in 0..16 {
+      let manager = StreamingManager::new();
+      let _silent = manager.register_socket();
+      let mut closing = manager.register_socket();
+      let asked = async { closing.recv_close_request().await.unwrap().send(Ok(())).unwrap() };
+      let shutdown = tokio::time::timeout(Duration::from_secs(1), manager.close_all());
+      let (shutdown, ()) = tokio::join!(shutdown, async {
+        tokio::time::timeout(Duration::from_millis(500), asked).await.expect("the close reaches the second socket")
+      });
+      assert!(shutdown.is_err(), "the silent socket keeps the shutdown waiting until its bound");
+    }
   }
 
   #[test]

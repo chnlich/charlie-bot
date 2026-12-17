@@ -22,15 +22,13 @@ impl Default for StartupStop {
 }
 
 impl StartupStop {
-  /// The stop mark on startup, which wakes any startup step waiting for the request.
+  /// The stop mark, in either phase. It wakes a startup step waiting for the request, and it closes the gate that
+  /// refuses each new run, delivery and trigger wake from here on, during startup and after it.
   pub fn cancel(&self) {
     self.sender.send_if_modified(|phase| {
-      if *phase == StartupPhase::Starting {
-        *phase = StartupPhase::Stopped;
-        true
-      } else {
-        false
-      }
+      let changed = *phase != StartupPhase::Stopped;
+      *phase = StartupPhase::Stopped;
+      changed
     });
   }
 
@@ -83,5 +81,22 @@ impl StartupStop {
     while *receiver.borrow() != StartupPhase::Stopped {
       receiver.changed().await.expect("the startup stop sender stays alive with its receiver");
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::StartupStop;
+
+  #[test]
+  fn a_stop_after_ready_closes_the_gate() {
+    let stop = StartupStop::default();
+    assert!(stop.mark_ready());
+
+    stop.cancel();
+
+    assert!(stop.is_cancelled());
+    assert!(!stop.is_ready());
+    assert!(!stop.mark_ready(), "a ready mark after the stop is refused");
   }
 }

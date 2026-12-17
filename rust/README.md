@@ -54,10 +54,11 @@ failure. Any other argument prints the usage line and exits 2.
 Startup loads `config.yaml` and checks it, then requires a backend option and loads `credentials.yaml`.
 Any error exits 1 with a message naming the key. Startup then takes the home writer fence. When
 another process holds the fence, the binary logs `server_startup_refused_home_writer_fence` and exits 3.
-Next it initializes the home, binds, and logs `server_ready`. SIGTERM and SIGINT stop accepting and give
-in-flight requests up to 5 s. Rust stops services, closes the HTTP client and WebSockets, releases the fence,
-and logs `charliebot_shutdown`. SIGTERM then restores and raises its default signal action;
-it skips let-go steps.
+Next it initializes the home, binds, and logs `server_ready`. SIGTERM and SIGINT take one stop deadline, 9 s
+from the signal. The stop closes the WebSockets, gives in-flight requests up to 2 s and then aborts them, and stops
+services, each within what is left of the deadline. Rust then closes the HTTP client, releases the fence, and logs
+`charliebot_shutdown`. SIGTERM then restores and raises its default signal action;
+it skips let-go steps. A stop that begins before `server_ready` takes the same deadline.
 
 SIGINT runs the `task_execution` let-go step after the shutdown line, then exits 0.
 A failed bind logs `bind_failed` with no `server_ready`, runs those steps after its shutdown line, and exits 1.
@@ -255,8 +256,11 @@ rust/
   are the gzip output. A body a memo serves on every repeat request is compressed once into the smaller of the
   level-9 and level-8 forms and served from the memo.
 - Logs use the `logline` grammar, with UTC time and a source-location column. The server adds
-  `graceful_shutdown_timeout_exceeded`, `server_failed` and the startup failure events in
-  `crates/app/server/src/main.rs`.
+  `server_stop_started`, `graceful_shutdown_timeout_exceeded`, `server_failed` and the startup failure events in
+  `crates/app/server/src/main.rs` and `crates/app/server/src/stop_budget.rs`. The stop adds
+  `sockets_close_timed_out` and `service_stop_timed_out` (`crates/runtime/services/src/lifespan.rs`),
+  `stop_step_slow` for a step that outlasts its slow-step mark, and `run_start_refused_by_stop` when a launch is
+  stopped before its agent process starts (`crates/runtime/tasks/src/execution/start_refusal.rs`).
 - YAML loads as YAML 1.2 (serde_yaml): unquoted `yes`, `no`, `on` and `off` are strings.
 - Startup also loads `credentials.yaml` and the `voice:` keys the page reads, and it fails on an
   invalid file. The voice section is checked at load: each `voice.backends` entry must be whole.

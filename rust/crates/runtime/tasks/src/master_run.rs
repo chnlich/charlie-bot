@@ -677,6 +677,7 @@ impl RunProcess for TurnProcess<'_> {
         request.session_id = Some(task_session_id);
         request.on_event = on_event;
         request.gate_child_until_on_spawn();
+        request.refuse_start_after(self.features.services.startup_stop.clone());
         request.on_spawn = Some({
           let tracker = Arc::clone(&self.tracker);
           let on_task_spawn = Arc::clone(&self.item.on_task_spawn);

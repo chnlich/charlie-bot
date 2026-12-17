@@ -1029,6 +1029,20 @@ impl Store {
     Ok(run)
   }
 
+  /// Clear the process identity that `record_launch` persisted for a launch whose agent never started.
+  ///
+  /// The run then has no process, so the next boot launches it instead of draining a process that never ran.
+  pub async fn clear_launch(&self, session_id: &str, run_id: &str) -> StoreResult<RunRecord> {
+    let guard = self.control_lock().await;
+    let mut run = require_run(self, session_id, run_id)?;
+    run.pid = None;
+    run.pid_start = None;
+    self.write_run_record(session_id, &run)?;
+    self.mark_sidebar_dirty(session_id);
+    drop(guard);
+    Ok(run)
+  }
+
   /// Persist only the named observation fields on a run record.
   pub async fn record_observation(
     &self,

@@ -7,9 +7,9 @@ use super::launch_decision::LaunchDecision;
 use super::launch_not_found;
 use super::launch_types::LaunchSettlement;
 use super::model::*;
+use super::start_refusal::is_stop_return;
 use super::support::*;
 use crate::handoff::{self, HandoffNote};
-use crate::master_run::{TurnCancelled, TurnLetGo};
 use crate::prompts::{self, OverlayError, PromptSnapshot, TaskPromptError};
 use crate::session_anchors;
 use crate::spawner_backends;
@@ -166,7 +166,8 @@ impl TaskExecutionAdapter {
     };
     if meta.profile == TaskProfile::Manager {
       if let Err(error) = self.execute_manager_turn(&cfg, &meta, &run, &option, &snapshot).await {
-        if error.downcast_ref::<TurnLetGo>().is_some() || error.downcast_ref::<TurnCancelled>().is_some() {
+        self.clear_refused_start(session_id, run_id, &error).await?;
+        if is_stop_return(&error) {
           return Err(error);
         }
         self.land_launch_failure(&meta, &run, &error, "RuntimeError").await;
@@ -174,7 +175,8 @@ impl TaskExecutionAdapter {
       }
     } else {
       if let Err(error) = self.execute_worker_run(&cfg, &meta, &run, &option, &snapshot, launch_prompt).await {
-        if error.downcast_ref::<TurnLetGo>().is_some() || error.downcast_ref::<TurnCancelled>().is_some() {
+        self.clear_refused_start(session_id, run_id, &error).await?;
+        if is_stop_return(&error) {
           return Err(error);
         }
         self.land_launch_failure(&meta, &run, &error, launch_error_class(&error, "RuntimeError")).await;
@@ -227,11 +229,11 @@ impl TaskExecutionAdapter {
     created_at: Option<Instant>,
   ) {
     let key = (session_id.clone(), run_id.clone());
-    if state.let_go {
-      // A task started now would outlive the let-go and run into the runtime's teardown. The run stays queued, and the
-      // next boot's dispatch launches it.
+    if state.let_go || self.features.services.startup_stop.is_cancelled() {
+      // A task started now would outlive the let-go, or the stop, and run into the runtime's teardown. The run stays
+      // queued, and the next boot's dispatch launches it.
       state.inflight.remove(&key);
-      tracing::info!(target: "charliebot_tasks", session_id, run_id, "run_launch_after_let_go");
+      tracing::info!(target: "charliebot_tasks", session_id, run_id, "run_launch_after_stop");
       return;
     }
     let adapter = self.clone();
@@ -248,8 +250,7 @@ impl TaskExecutionAdapter {
       let settlement = match result {
         Ok(settlement) => settlement,
         Err(error) => {
-          let shutdown_cancelled =
-            error.downcast_ref::<TurnLetGo>().is_some() || error.downcast_ref::<TurnCancelled>().is_some();
+          let shutdown_cancelled = is_stop_return(&error);
           if !shutdown_cancelled {
             tracing::error!(target: "charliebot_tasks", session_id, run_id, error = %error, "task_run_execution_failed");
             if error

@@ -82,3 +82,5 @@ tempfile.workspace = true
 zstd.workspace = true
 # The route-level and page-encoding tests decode the brotli form the transport and the page memo serve.
 brotli.workspace = true
+# The drain test runs on paused time, so it waits no real time.
+tokio = { workspace = true, features = ["test-util"] }

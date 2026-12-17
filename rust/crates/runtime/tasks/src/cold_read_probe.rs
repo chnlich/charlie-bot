@@ -95,7 +95,9 @@ async fn probe_members(
     let env = slot_environment::with_slot_env(&host.base_env.values, &host.registry, &host.cfg, &choice.slot)?;
     let (error_type, outcome) =
       match backend_types::build_backend(Arc::clone(&host.registry), &option, &host.cfg, LaunchArgs::default()) {
-        Ok(built) => ("RuntimeError", one_shot_text(built, &env, prompt, system_prompt, Some(timeout)).await),
+        Ok(built) => {
+          ("RuntimeError", one_shot_text(built, &env, prompt, system_prompt, Some(timeout), &host.startup_stop).await)
+        }
         Err(error) => ("ValueError", Err(error)),
       };
     let (error_type, message) = match outcome {

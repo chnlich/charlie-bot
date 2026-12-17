@@ -1231,7 +1231,7 @@ mod tests {
       "the crashpad handler command line names the renderer profile"
     );
 
-    let shutdown = lifespan.shutdown().await;
+    let shutdown = lifespan.shutdown(tokio::time::Instant::now() + charliebot_services::lifespan::STOP_BUDGET).await;
     assert!(shutdown.error.is_none(), "renderer lifecycle stop failed: {:?}", shutdown.error);
     server.join().unwrap();
     assert!(!profile.exists(), "the renderer profile remains after lifecycle shutdown");

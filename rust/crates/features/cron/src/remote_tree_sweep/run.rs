@@ -1,4 +1,5 @@
-//! Runs the remote runner's `--sweep` in the checkout, in a process group of its own, and kills that group at the cap.
+//! Runs the remote runner's `--sweep` in the checkout, in a process group of its own, and kills that group at the cap or
+//! when the sweep is dropped before it ends.
 
 use std::io;
 use std::path::Path;
@@ -40,11 +41,16 @@ pub(crate) async fn run_sweep(repo_root: &Path, charliebot_home: &Path, cap: Dur
   let stdout = child.stdout.take().context("the run.sh stdout is not piped")?;
   let stderr = child.stderr.take().context("the run.sh stderr is not piped")?;
 
+  let mut guard = GroupGuard(Some(group));
   let finished =
     tokio::time::timeout(cap, async { tokio::join!(child.wait(), read_pipe(stdout), read_pipe(stderr)) }).await;
   let (status, stdout, stderr) = match finished {
-    Ok(results) => results,
+    Ok(results) => {
+      guard.disarm();
+      results
+    }
     Err(_elapsed) => {
+      guard.disarm();
       kill_group(group)?;
       child.wait().await.context("cannot reap the stopped run.sh")?;
       bail!("exceeded {} seconds, stopped run.sh", cap.as_secs());
@@ -65,6 +71,26 @@ async fn read_pipe<R: AsyncRead + Unpin>(mut pipe: R) -> io::Result<Vec<u8>> {
   let mut bytes = Vec::new();
   pipe.read_to_end(&mut bytes).await?;
   Ok(bytes)
+}
+
+/// Kills the process group of a run.sh when dropped, unless disarmed. A sweep whose future is dropped before its end, as the
+/// stop of the scheduler does, takes its group with it.
+struct GroupGuard(Option<Pid>);
+
+impl GroupGuard {
+  fn disarm(&mut self) {
+    self.0 = None;
+  }
+}
+
+impl Drop for GroupGuard {
+  fn drop(&mut self) {
+    if let Some(group) = self.0
+      && let Err(error) = kill_group(group)
+    {
+      tracing::error!(error = %format!("{error:#}"), "sweep_group_kill_failed");
+    }
+  }
 }
 
 /// Sends SIGKILL to every process in `group`. A group that has no process left is not an error.
@@ -146,6 +172,29 @@ mod tests {
     assert!(started.elapsed() < Duration::from_secs(20), "the cap did not stop the sweep: {:?}", started.elapsed());
     assert_eq!(error.to_string(), "exceeded 2 seconds, stopped run.sh");
     let runner_pid: i32 = fs::read_to_string(root.path().join("runner.pid"))
+      .expect("the stub recorded its process id")
+      .trim()
+      .parse()
+      .expect("the recorded process id is a number");
+    assert_group_gone(Pid::from_raw(runner_pid)).await;
+  }
+
+  /// Aborts a sweep while its runner runs, as the scheduler's stop does, and checks that the runner's whole group is gone.
+  #[tokio::test]
+  #[ignore = "integration"]
+  async fn an_aborted_sweep_kills_its_process_group() {
+    let root = checkout_with_runner("#!/usr/bin/env bash\nsleep 30 &\necho \"$$\" > runner.pid\nsleep 30\n");
+    let checkout = root.path().to_path_buf();
+    let sweep = tokio::spawn(async move { run_sweep(&checkout, &checkout, Duration::from_secs(60)).await });
+    let pid_file = root.path().join("runner.pid");
+    while !pid_file.exists() {
+      tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    sweep.abort();
+
+    assert!(sweep.await.expect_err("the abort ends the sweep").is_cancelled());
+    let runner_pid: i32 = fs::read_to_string(pid_file)
       .expect("the stub recorded its process id")
       .trim()
       .parse()

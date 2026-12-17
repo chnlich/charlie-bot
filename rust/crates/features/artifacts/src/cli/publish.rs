@@ -396,6 +396,7 @@ mod tests {
         Arc::new(charliebot_agents::slot_reservation::ReservationTable::new(true)),
         Arc::new(charliebot_agents::slot_selector::RotationPositions::default()),
       )),
+      startup_stop: charliebot_services::StartupStop::default(),
     }
   }
 

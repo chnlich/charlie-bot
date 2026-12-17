@@ -16,6 +16,7 @@ mod process_identity;
 mod reopen;
 mod review_spawn;
 mod run_turns;
+mod start_refusal;
 mod support;
 mod wake;
 mod worker_finalize;
@@ -153,6 +154,10 @@ impl TaskExecutionAdapter {
     pending_inputs: &[ChatEvent],
     launch_run_id: Option<&str>,
   ) -> StoreResult<Option<String>> {
+    // A stop begun before this reservation launches nothing: the input stays pending for the next start to dispatch.
+    if self.features.services.startup_stop.is_cancelled() {
+      return Ok(None);
+    }
     let mut scheduled = None;
     let mut member_event: Option<ChatEvent> = None;
     // A manager's turn-start switch persists its intent under the control lock and records its event after the lock,

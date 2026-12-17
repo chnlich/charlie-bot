@@ -765,6 +765,7 @@ impl Worker {
     request.cleanup_timeout = self.cleanup_timeout;
     request.on_event = on_event;
     request.gate_child_until_on_spawn();
+    request.refuse_start_after(self.features.services.startup_stop.clone());
     request.on_spawn = Some(self.spawn_hook());
     *self.active.lock().expect("active runner mutex is not poisoned") = Some(Arc::clone(&runner));
 

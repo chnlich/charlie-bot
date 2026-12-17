@@ -5,6 +5,8 @@
 #[allow(dead_code)]
 mod process_guard;
 mod recovery_support;
+#[path = "recovery/stop_begun.rs"]
+mod stop_begun;
 
 use std::any::Any;
 use std::collections::HashSet;
@@ -863,8 +865,11 @@ impl Hold {
 static BUILD_HOLD: Hold = Hold::new();
 /// The translation of the agent's first raw line, while the agent runs.
 static TRANSLATE_HOLD: Hold = Hold::new();
+/// The backend build of a launch that a SIGTERM stop reaches past its stop check, before its agent starts.
+static REFUSED_BUILD_HOLD: Hold = Hold::new();
 const HELD_BUILD_TYPE: &str = "held_build";
 const HELD_TRANSLATE_TYPE: &str = "held_translate";
+const HELD_REFUSED_TYPE: &str = "held_refused";
 
 /// Where a held backend stops at its hold.
 #[derive(Clone, Copy)]
@@ -970,6 +975,8 @@ fn held_type(type_name: &'static str, factory: HeldFactory) -> BackendTypeRegist
 fn register_held_types(registry: &mut charliebot_services::RuntimeHooks) -> Result<(), charliebot_services::HookError> {
   registry.backend_type(held_type(HELD_BUILD_TYPE, HeldFactory { hold: &BUILD_HOLD, point: HoldPoint::Build }))?;
   registry
+    .backend_type(held_type(HELD_REFUSED_TYPE, HeldFactory { hold: &REFUSED_BUILD_HOLD, point: HoldPoint::Build }))?;
+  registry
     .backend_type(held_type(HELD_TRANSLATE_TYPE, HeldFactory { hold: &TRANSLATE_HOLD, point: HoldPoint::Translate }))
 }
 
@@ -1001,9 +1008,15 @@ struct DispatchedWorker {
   run_id: String,
 }
 
-/// Dispatch a worker's first input on a stack whose one option is `backend_type` running `script`. With `after_let_go`
-/// the stack's let-go step runs first, as a dispatch that comes once the server's stop has begun.
-async fn dispatched_worker(backend_type: &str, script: &str, after_let_go: bool) -> anyhow::Result<DispatchedWorker> {
+/// A worker under a manager, whose first input the stack admitted and no dispatch has run yet.
+struct AdmittedWorker {
+  stack: Stack,
+  manager_id: String,
+  worker_id: String,
+}
+
+/// Admit a worker's first input on a stack whose one option is `backend_type` running `script`.
+async fn admitted_worker(backend_type: &str, script: &str) -> anyhow::Result<AdmittedWorker> {
   let option = BackendOption { backend_type: backend_type.to_string(), ..script_option(BACKEND_ID, script) };
   let stack =
     Stack::start_with_package(vec![option], vec![BACKEND_ID.to_string()], ("test.held_backends", register_held_types))
@@ -1012,12 +1025,19 @@ async fn dispatched_worker(backend_type: &str, script: &str, after_let_go: bool)
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
   let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(script_run_spec())).await?;
   stack.dispatch.admit_input(&worker.id, event_types::USER, "Start the task.", "user", json!({})).await?;
+  Ok(AdmittedWorker { stack, manager_id: manager.id, worker_id: worker.id })
+}
+
+/// Dispatch a worker's first input on a stack whose one option is `backend_type` running `script`. With `after_let_go`
+/// the stack's let-go step runs first, as a dispatch that comes once the server's stop has begun.
+async fn dispatched_worker(backend_type: &str, script: &str, after_let_go: bool) -> anyhow::Result<DispatchedWorker> {
+  let AdmittedWorker { stack, manager_id, worker_id } = admitted_worker(backend_type, script).await?;
   if after_let_go {
     recovery::let_go_step(Arc::clone(&stack.adapter)).await?;
   }
-  let decision = stack.dispatch.dispatch_pending(&worker.id).await?;
+  let decision = stack.dispatch.dispatch_pending(&worker_id).await?;
   let run_id = decision["run_id"].as_str().with_context(|| format!("the dispatch names no run: {decision}"))?;
-  Ok(DispatchedWorker { stack, manager_id: manager.id, worker_id: worker.id, run_id: run_id.to_string() })
+  Ok(DispatchedWorker { stack, manager_id, worker_id, run_id: run_id.to_string() })
 }
 
 /// Stop the server the way SIGINT does after its services stop: the let-go step, then the runtime's drop. The hold is
@@ -1129,7 +1149,7 @@ fn a_launch_requested_after_the_let_go_runs_once_at_the_next_boot() -> anyhow::R
   let refused = runtime.block_on(dispatched_worker(BACKEND_TYPE, &result_script("never runs"), true))?;
   drop(runtime);
   let logged = log.text();
-  assert!(logged.contains("run_launch_after_let_go"), "the launch after the let-go was not refused: {logged}");
+  assert!(logged.contains("run_launch_after_stop"), "the launch after the let-go was not refused: {logged}");
 
   let run =
     refused.stack.store().read_run_sync(&refused.worker_id, &refused.run_id)?.context("the refused run is recorded")?;

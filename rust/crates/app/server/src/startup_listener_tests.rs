@@ -174,5 +174,6 @@ async fn startup_starts_cleanly_over_listener_files_and_legacy_null_keys() {
   }
   assert_eq!(fs::read_dir(path.join("listeners").join("slack")).expect("the Slack directory reads").count(), 2);
   assert!(!path.join("listeners").join("conversion-backup.json").exists(), "startup writes no conversion backup");
-  assert!(lifespan.shutdown().await.error.is_none(), "the lifespan stops cleanly");
+  let budget = charliebot_services::lifespan::STOP_BUDGET;
+  assert!(lifespan.shutdown(tokio::time::Instant::now() + budget).await.error.is_none(), "the lifespan stops cleanly");
 }

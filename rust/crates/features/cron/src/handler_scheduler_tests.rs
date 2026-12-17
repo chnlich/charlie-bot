@@ -2,13 +2,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use charliebot_services::hooks::FeatureContext;
-use charliebot_store::metadata::{LAST_RUN_STATUS, SessionMetadata, TASK_SCHEDULE_SLOTS};
+use charliebot_store::metadata::{LAST_RUN_STATUS, LAST_SCHEDULED_RUN, SessionMetadata, TASK_SCHEDULE_SLOTS};
 use chrono::{TimeZone, Utc};
 use serde_json::{Value, json};
 
 use crate::handler_runs::HandlerRuns;
-use crate::scheduler::CronScheduler;
-use crate::test_support::{feature_context, feature_context_with_repo_root, release_slow_handler, write_task};
+use crate::scheduler::{CronScheduler, RunError};
+use crate::test_support::{
+  aborted_first_handler_started, feature_context, feature_context_with_repo_root, release_slow_handler, write_task,
+};
 
 fn task_status(meta: &SessionMetadata, task_name: &str) -> Option<Value> {
   meta.extra.get(TASK_SCHEDULE_SLOTS)?.get(task_name)?.get(LAST_RUN_STATUS).cloned()
@@ -69,20 +71,24 @@ async fn a_slow_handler_does_not_hold_up_another_due_handler() {
 }
 
 #[tokio::test]
-async fn stopping_waits_for_an_active_handler_to_finish() {
+async fn stopping_waits_for_an_active_handler_that_finishes_within_the_grace() {
   let runs = HandlerRuns::default();
   let started = Arc::new(tokio::sync::Notify::new());
   let finish = Arc::new(tokio::sync::Notify::new());
   let handler_started = Arc::clone(&started);
   let handler_finish = Arc::clone(&finish);
-  assert!(runs.start("slow-handler".to_string(), async move {
-    handler_started.notify_one();
-    handler_finish.notified().await;
-  }));
+  assert!(runs.start(
+    "slow-handler".to_string(),
+    async move {
+      handler_started.notify_one();
+      handler_finish.notified().await;
+    },
+    async { Ok(()) }
+  ));
   started.notified().await;
 
   let stopping_runs = runs.clone();
-  let stopping = tokio::spawn(async move { stopping_runs.stop().await.unwrap() });
+  let stopping = tokio::spawn(async move { stopping_runs.stop(Duration::from_secs(5)).await.unwrap() });
   tokio::task::yield_now().await;
 
   assert!(!stopping.is_finished());
@@ -90,6 +96,102 @@ async fn stopping_waits_for_an_active_handler_to_finish() {
   finish.notify_one();
   stopping.await.unwrap();
   assert!(!runs.is_running("slow-handler"));
+}
+
+fn handler_result_count(features: &FeatureContext, session_id: &str) -> usize {
+  features
+    .store
+    .load_chat_events_sync(session_id)
+    .unwrap()
+    .iter()
+    .filter(|event| event["type"].as_str() == Some(charliebot_core::event_types::HANDLER_RESULT))
+    .count()
+}
+
+/// A scheduled fire that the stop aborts leaves its slot due, so the next start runs the fire once.
+#[tokio::test]
+async fn a_fire_aborted_at_the_stop_runs_once_at_the_next_start() {
+  let (home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  let task_path = write_task(
+    home.path(),
+    "aborted-sweep",
+    &json!({"cron":"17 * * * *","handler":"aborted_first_synthetic_handler","enabled":true,"timezone":"UTC"}),
+  );
+  let first = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+  let second = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+
+  first.tick_at(Utc.with_ymd_and_hms(2026, 1, 5, 9, 17, 30).unwrap()).await.unwrap();
+
+  let binding: Value = serde_yaml::from_str(&std::fs::read_to_string(task_path).unwrap()).unwrap();
+  let session_id = binding["session_id"].as_str().unwrap();
+  tokio::time::timeout(Duration::from_secs(5), aborted_first_handler_started()).await.expect("the first fire starts");
+
+  // A zero grace aborts the first fire at once, while it still waits in its handler.
+  first.handler_runs().stop(Duration::ZERO).await.unwrap();
+  assert!(!first.handler_is_running("aborted-sweep"));
+  assert_eq!(handler_result_count(&features, session_id), 0, "an aborted fire posts no row");
+
+  second.tick_at(Utc.with_ymd_and_hms(2026, 1, 5, 9, 40, 0).unwrap()).await.unwrap();
+  second.wait_for_handlers().await;
+  let meta = features.store.get_session(session_id).await.unwrap().unwrap();
+  assert_eq!(task_status(&meta, "aborted-sweep"), Some(json!("success")));
+  assert_eq!(handler_result_count(&features, session_id), 1, "the next start runs the aborted fire once");
+
+  second.tick_at(Utc.with_ymd_and_hms(2026, 1, 5, 9, 41, 0).unwrap()).await.unwrap();
+  second.wait_for_handlers().await;
+  assert_eq!(handler_result_count(&features, session_id), 1, "the fire is not due again after it ran");
+}
+
+/// A run-now that arrives after the stop began starts no handler: its caller gets the stopping error, and the run binds
+/// no session, since a run that reaches the handler binds the task's session first.
+#[tokio::test]
+async fn a_run_now_after_the_stop_began_starts_no_handler() {
+  let (home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  let task_path = write_task(
+    home.path(),
+    "stopped-run-now",
+    &json!({"cron":"17 * * * *","handler":"synthetic_handler","enabled":true,"timezone":"UTC"}),
+  );
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+  features.services.startup_stop.cancel();
+
+  let error = scheduler.run_now("stopped-run-now").await.err().expect("a run-now at the stop is refused");
+
+  let RunError::Failed(message) = error else { panic!("the refusal is a failed run") };
+  assert!(message.contains("stopping"), "the caller is told the server is stopping: {message}");
+  assert!(!scheduler.handler_is_running("stopped-run-now"));
+  let binding: Value = serde_yaml::from_str(&std::fs::read_to_string(task_path).unwrap()).unwrap();
+  assert!(binding.get("session_id").is_none(), "a refused run binds no session");
+}
+
+/// A tick that reaches the stop starts no handler and records no fire, so the occurrence stays due.
+#[tokio::test]
+async fn a_tick_that_reaches_the_stop_starts_no_handler() {
+  let (home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  let task_path = write_task(
+    home.path(),
+    "stopped-sweep",
+    &json!({"cron":"17 * * * *","handler":"synthetic_handler","enabled":true,"timezone":"UTC"}),
+  );
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+  features.services.startup_stop.cancel();
+
+  scheduler.tick_at(Utc.with_ymd_and_hms(2026, 1, 5, 9, 17, 30).unwrap()).await.unwrap();
+
+  assert!(!scheduler.handler_is_running("stopped-sweep"));
+  let binding: Value = serde_yaml::from_str(&std::fs::read_to_string(task_path).unwrap()).unwrap();
+  let session_id = binding["session_id"].as_str().unwrap();
+  let meta = features.store.get_session(session_id).await.unwrap().unwrap();
+  assert_eq!(task_status(&meta, "stopped-sweep"), None);
+  let last_run = meta
+    .extra
+    .get(TASK_SCHEDULE_SLOTS)
+    .and_then(|slots| slots.get("stopped-sweep"))
+    .and_then(|slot| slot.get(LAST_SCHEDULED_RUN));
+  assert_eq!(last_run, None, "a tick at the stop records no fire");
 }
 
 /// A `remote_tree_sweep` fire whose runner exits 87 is recorded as failed, and its `handler_result` row carries the

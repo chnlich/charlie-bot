@@ -8,6 +8,9 @@ use tokio::task::JoinHandle;
 use crate::late_scheduler::LateScheduler;
 use crate::must_schedule;
 
+/// How long a scheduled handler run may finish after the stop begins; a run still going then is aborted.
+const HANDLER_STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// The scheduler lifecycle registration (`service` phase `Ready`): it starts the scheduler's tick loop once recovery has
 /// finished, and stops the loop and its handler runs.
 pub struct SchedulerService {
@@ -57,7 +60,7 @@ impl Service for SchedulerService {
       } else {
         Ok(())
       };
-      let handler_result = self.scheduler.get().handler_runs().stop().await;
+      let handler_result = self.scheduler.get().handler_runs().stop(HANDLER_STOP_GRACE).await;
       scheduler_result?;
       handler_result?;
       tracing::info!("scheduler_stopped");

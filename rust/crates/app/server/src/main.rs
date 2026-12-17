@@ -7,8 +7,9 @@
 //! choose one), then log
 //! `server_ready`. SIGINT and SIGTERM are installed before startup. A boot stop waits for the current safe point, stops
 //! started services, closes shared clients, releases the fence and logs `charliebot_shutdown` with `boot=true`. After
-//! `server_ready`, a stop signal drains requests for up to five seconds, stops services, closes shared clients,
-//! releases the fence and logs `charliebot_shutdown`. SIGTERM then restores its default disposition and raises SIGTERM
+//! `server_ready`, a stop signal takes a 9 second deadline (`stop_budget`): it closes the WebSockets, drains requests for
+//! up to 2 seconds, stops services within what is left of the deadline, closes shared clients, releases the fence and
+//! logs `charliebot_shutdown`. SIGTERM then restores its default disposition and raises SIGTERM
 //! without let-go steps. SIGINT runs let-go steps after the log and returns 0. A failed bind logs `bind_failed` with no
 //! `server_ready`, runs let-go steps after its shutdown line and returns 1.
 //!
@@ -40,13 +41,14 @@ mod runtime_lag_probe;
 #[cfg(test)]
 mod startup_listener_tests;
 mod state;
+mod stop_budget;
 mod store_setup;
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use axum::ServiceExt;
 use axum::extract::Request;
@@ -62,7 +64,7 @@ use charliebot_core::repo_root::{REPO_ROOT_ENV, RepoRoot};
 use charliebot_core::timefmt::duration_millis;
 use charliebot_core::{config, event_types, home, logging, paths};
 use charliebot_services::child_env::AgentBaseEnvironment;
-use charliebot_services::lifespan::{CloseTimings, Lifespan, StartupOutcome, StepTiming};
+use charliebot_services::lifespan::{CloseTimings, Lifespan, STOP_BUDGET, StartupOutcome, StepTiming};
 use charliebot_services::pages::web_templates_directory;
 use charliebot_services::served_tree::served_root;
 use charliebot_services::service_names::{DISCORD, EXT_USAGE, FEISHU, HOST_AUTH, MERGE_POOL, SCHEDULER, SLACK};
@@ -80,9 +82,8 @@ use crate::connection::ConnectionInfo;
 use crate::home_fence::{FenceError, HomeWriterFence};
 use crate::state::AppState;
 use crate::state::StaticMount;
+use crate::stop_budget::StopRequest;
 
-/// How long in-flight requests get after a stop signal.
-const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 /// A config or environment error.
 const EXIT_CONFIG: u8 = 1;
 /// An unsupported command-line argument.
@@ -252,8 +253,9 @@ async fn run(
   let (signal_sender, signal_receiver) = tokio::sync::oneshot::channel();
   tokio::spawn(async move {
     let received = stop.wait().await;
+    let request = StopRequest::arrived(received);
     monitor_stop.cancel();
-    let _ = signal_sender.send(received);
+    let _ = signal_sender.send(request);
   });
   let mut clock = StartupClock::new(Instant::now());
   let wired = match charliebot_wiring::register_all() {
@@ -407,7 +409,8 @@ async fn run(
     Ok(listener) => listener,
     Err(message) => {
       tracing::error!(error = %message, "bind_failed");
-      return finish_stop(&mut lifespan, &mut writer_fence, Instant::now(), StopReason::BindFailure).await;
+      let deadline = tokio::time::Instant::now() + STOP_BUDGET;
+      return finish_stop(&mut lifespan, &mut writer_fence, Instant::now(), deadline, StopReason::BindFailure).await;
     }
   };
   // The socket handshake reports its uptime from this instant, so a watched restart's return point is the readiness.
@@ -430,7 +433,7 @@ async fn run(
 
   let service = ServiceExt::<Request>::into_make_service_with_connect_info::<ConnectionInfo>(app::build(state));
   let (stop_sender, stop_receiver) = tokio::sync::oneshot::channel::<()>();
-  let server = tokio::spawn(async move {
+  let mut server = tokio::spawn(async move {
     axum::serve(listener, service)
       .with_graceful_shutdown(async move {
         // A dropped sender also stops the server.
@@ -438,28 +441,26 @@ async fn run(
       })
       .await
   });
-  let received = signal_receiver.await.expect("the signal monitor sends the first stop signal");
+  let request = signal_receiver.await.expect("the signal monitor sends the first stop signal");
   // The receiver lives until the server task ends; a send to an ended server has nothing to stop.
   let _ = stop_sender.send(());
-  match tokio::time::timeout(GRACEFUL_SHUTDOWN_TIMEOUT, server).await {
-    Ok(Ok(Ok(()))) => {}
-    Ok(Ok(Err(error))) => tracing::error!(error = %error, "server_failed"),
-    Ok(Err(join_error)) => tracing::error!(error = %join_error, "server_failed"),
-    Err(_) => tracing::warn!(timeout_s = GRACEFUL_SHUTDOWN_TIMEOUT.as_secs(), "graceful_shutdown_timeout_exceeded"),
-  }
-  finish_stop(&mut lifespan, &mut writer_fence, Instant::now(), StopReason::Signal(received)).await
+  lifespan.close_sockets(request.deadline).await;
+  stop_budget::drain_http(&mut server, request.deadline).await;
+  finish_stop(&mut lifespan, &mut writer_fence, Instant::now(), request.deadline, StopReason::Signal(request.signal))
+    .await
 }
 
 async fn finish_stop(
   lifespan: &mut Lifespan,
   writer_fence: &mut HomeWriterFence,
   shutdown_started: Instant,
+  deadline: tokio::time::Instant,
   reason: StopReason,
 ) -> ExitCode {
   let mut closes = None;
   for action in stop_sequence(reason) {
     match action {
-      StopAction::Shutdown => closes = Some(stop_lifespan(lifespan).await),
+      StopAction::Shutdown => closes = Some(stop_lifespan(lifespan, deadline).await),
       StopAction::ReleaseWriterFence => writer_fence.release(),
       StopAction::LogShutdown => {
         log_shutdown(shutdown_started, closes.take().expect("shutdown runs before its log line"), false);
@@ -479,18 +480,18 @@ async fn finish_stop(
 async fn finish_boot_stop(
   lifespan: Option<&mut Lifespan>,
   writer_fence: Option<&mut HomeWriterFence>,
-  signal_receiver: Receiver<Signal>,
+  signal_receiver: Receiver<StopRequest>,
 ) -> ExitCode {
-  let received = signal_receiver.await.expect("the signal monitor sends the first stop signal");
+  let request = signal_receiver.await.expect("the signal monitor sends the first stop signal");
   let shutdown_started = Instant::now();
   let mut lifespan = lifespan;
   let mut writer_fence = writer_fence;
   let mut closes = None;
-  for action in stop_sequence(StopReason::Signal(received)) {
+  for action in stop_sequence(StopReason::Signal(request.signal)) {
     match action {
       StopAction::Shutdown => {
         closes = Some(match lifespan.as_deref_mut() {
-          Some(lifespan) => stop_lifespan(lifespan).await,
+          Some(lifespan) => stop_lifespan(lifespan, request.deadline).await,
           None => CloseTimings::default(),
         });
       }
@@ -517,8 +518,8 @@ async fn finish_boot_stop(
 }
 
 /// The lifespan's shutdown. A failed stop is logged, and the caller still releases the home fence.
-async fn stop_lifespan(lifespan: &mut Lifespan) -> CloseTimings {
-  let shutdown = lifespan.shutdown().await;
+async fn stop_lifespan(lifespan: &mut Lifespan, deadline: tokio::time::Instant) -> CloseTimings {
+  let shutdown = lifespan.shutdown(deadline).await;
   if let Some(error) = shutdown.error {
     tracing::error!(error = format!("{error:#}"), "lifespan_shutdown_failed");
   }
@@ -680,6 +681,7 @@ mod tests {
   use std::os::unix::fs::PermissionsExt;
   use std::path::{Path, PathBuf};
   use std::sync::{Arc, Mutex};
+  use std::time::Duration;
 
   use charliebot_core::test_support::EventSink;
   use charliebot_services::backend::Env;
@@ -980,7 +982,7 @@ mod tests {
       };
 
     let (sender, receiver) = tokio::sync::oneshot::channel();
-    sender.send(Signal::SIGINT).expect("the boot stop receives the signal");
+    sender.send(StopRequest::arrived(Signal::SIGINT)).expect("the boot stop receives the signal");
     finish_boot_stop(Some(&mut lifespan), None, receiver).await;
 
     let events = events.lock().unwrap();

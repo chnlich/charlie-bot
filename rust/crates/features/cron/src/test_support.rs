@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use charliebot_core::config::{
@@ -32,6 +32,8 @@ static SLOW_HANDLER_STARTED: OnceLock<tokio::sync::Notify> = OnceLock::new();
 static SLOW_HANDLER_RELEASE: OnceLock<tokio::sync::Notify> = OnceLock::new();
 static HELD_HANDLER_STARTED: OnceLock<tokio::sync::Notify> = OnceLock::new();
 static HELD_HANDLER_RELEASE: OnceLock<tokio::sync::Notify> = OnceLock::new();
+static ABORTED_FIRST_CALLS: AtomicUsize = AtomicUsize::new(0);
+static ABORTED_FIRST_STARTED: OnceLock<tokio::sync::Notify> = OnceLock::new();
 
 /// The id of the priority pool that the Auto-style tests of this crate name.
 pub const AUTO_POOL_ID: &str = "auto";
@@ -302,7 +304,27 @@ fn register_test_handler(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.scheduled_handler("slow_synthetic_handler", slow_synthetic_handler)?;
   registry.scheduled_handler("waiting_synthetic_handler", waiting_synthetic_handler)?;
   registry.scheduled_handler("silent_synthetic_handler", silent_synthetic_handler)?;
+  registry.scheduled_handler("aborted_first_synthetic_handler", aborted_first_synthetic_handler)?;
   registry.scheduled_handler("held_synthetic_handler", held_synthetic_handler)
+}
+
+/// Hangs on its first fire, so a stop aborts that fire, and returns on each later fire.
+fn aborted_first_synthetic_handler(
+  _features: Arc<FeatureContext>,
+  _args: serde_json::Map<String, serde_json::Value>,
+) -> BoxFuture<'static, anyhow::Result<String>> {
+  Box::pin(async {
+    if ABORTED_FIRST_CALLS.fetch_add(1, Ordering::SeqCst) == 0 {
+      ABORTED_FIRST_STARTED.get_or_init(tokio::sync::Notify::new).notify_one();
+      std::future::pending::<()>().await;
+    }
+    Ok("aborted-first synthetic result".to_string())
+  })
+}
+
+/// Waits until the first fire of `aborted_first_synthetic_handler` has started.
+pub(crate) async fn aborted_first_handler_started() {
+  ABORTED_FIRST_STARTED.get_or_init(tokio::sync::Notify::new).notified().await;
 }
 
 fn held_synthetic_handler(

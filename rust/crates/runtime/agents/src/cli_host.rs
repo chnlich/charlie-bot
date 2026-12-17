@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use charliebot_core::config::CharlieBotConfig;
-use charliebot_services::RuntimeHooks;
+use charliebot_services::{RuntimeHooks, StartupStop};
 
 use crate::backend_pool::BackendPool;
 use charliebot_services::child_env::AgentBaseEnvironment;
@@ -24,6 +24,9 @@ pub struct CliHost {
   pub base_env: AgentBaseEnvironment,
   /// The rotation position and cooldowns every backend call of this process shares.
   pub pool: Arc<BackendPool>,
+  /// The stop that one-shot agent starts of this process check. No server stop reaches a CLI process, so the
+  /// composition root leaves it unset.
+  pub startup_stop: StartupStop,
 }
 
 /// Composes a host. The composition root provides this factory.

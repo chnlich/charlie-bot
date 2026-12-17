@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 
 use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
 use charliebot_core::{event_types, logline};
-use charliebot_shell_harness::copy_file;
+use charliebot_session_api::api::WEB_PROTOCOL;
+use charliebot_shell_harness::{copy_file, write_executable};
 use nix::sched::{CpuSet, sched_getaffinity, sched_setaffinity};
 use nix::sys::signal::{self, Signal};
 use nix::unistd::Pid;
@@ -107,13 +108,21 @@ fn pin_to_one_cpu(command: &mut Command) {
   }
 }
 
+/// The `PATH` the test server runs with: the system directories only, so no agent CLI is found.
+const DEFAULT_PATH: &str = "/usr/bin:/bin";
+
+/// The checkout this crate builds from.
+fn real_repo_root() -> PathBuf {
+  PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..").canonicalize().expect("the checkout root exists")
+}
+
 fn start_server(
   root: &Path,
   home: &Path,
   gate_recovery: bool,
   cpus: Cpus,
 ) -> (ServerChild, Receiver<io::Result<String>>) {
-  spawn_server(root, home, gate_recovery, cpus, None)
+  spawn_server(root, home, gate_recovery, cpus, None, DEFAULT_PATH, &real_repo_root())
 }
 
 /// Starts the server with `listener` handed over on stdin, under `USE_INHERITED_LISTENER=1`.
@@ -122,7 +131,7 @@ fn start_server_on_handed_listener(
   home: &Path,
   listener: std::net::TcpListener,
 ) -> (ServerChild, Receiver<io::Result<String>>) {
-  spawn_server(root, home, false, Cpus::All, Some(listener))
+  spawn_server(root, home, false, Cpus::All, Some(listener), DEFAULT_PATH, &real_repo_root())
 }
 
 fn spawn_server(
@@ -131,16 +140,17 @@ fn spawn_server(
   gate_recovery: bool,
   cpus: Cpus,
   handed: Option<std::net::TcpListener>,
+  path: &str,
+  repo_root: &Path,
 ) -> (ServerChild, Receiver<io::Result<String>>) {
-  let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..");
   let mut command = Command::new(test_server_binary(root));
   command
-    .current_dir(&repo_root)
+    .current_dir(repo_root)
     .env_clear()
-    .env("PATH", "/usr/bin:/bin")
+    .env("PATH", path)
     .env("HOME", root)
     .env("CHARLIEBOT_HOME", home)
-    .env("CHARLIEBOT_REPO_ROOT", &repo_root)
+    .env("CHARLIEBOT_REPO_ROOT", repo_root)
     .stdout(Stdio::piped())
     .stderr(Stdio::null());
   match handed {
@@ -240,7 +250,9 @@ fn drain_logs(receiver: &Receiver<io::Result<String>>, lines: &mut Vec<String>) 
       Ok(Ok(line)) => lines.push(line),
       Ok(Err(error)) => panic!("reading the server log failed: {error}"),
       Err(mpsc::RecvTimeoutError::Disconnected) => return,
-      Err(mpsc::RecvTimeoutError::Timeout) => panic!("the server log reader did not close after process exit"),
+      Err(mpsc::RecvTimeoutError::Timeout) => {
+        panic!("the server log reader did not close after process exit")
+      }
     }
   }
 }
@@ -629,4 +641,185 @@ fn sigterm_stops_the_node_walk_without_the_delay_gate() {
   drain_logs(&restarted_receiver, &mut restarted_lines);
   assert_eq!(status.signal(), Some(Signal::SIGTERM as i32), "{status:?}");
   assert!(elapsed < BOOT_STOP_TIMEOUT, "the restarted server took {elapsed:?} to stop");
+}
+
+/// The bound a stop meets, from the SIGTERM to the process exit.
+const STOP_BOUND: Duration = Duration::from_secs(10);
+/// How long the test waits for a stop before it counts the stop as hung.
+const STOP_WAIT: Duration = Duration::from_secs(60);
+/// The session event streams the stop reproduction holds open.
+const OPEN_STREAMS: usize = 4;
+/// The access key of the stop reproduction's credentials file.
+const STOP_ACCESS_KEY: &str = "synthetic-key";
+/// The remote runner's sweep in the stop reproduction: a sweep that is still running when the stop begins.
+const SLOW_SWEEP_BODY: &str = "#!/bin/sh\nsleep 120\n";
+/// The stop's log events that the reproduction prints, in the order they are logged.
+const STOP_EVENTS: [&str; 8] = [
+  "server_stop_started",
+  "ext_usage_poller_stopped",
+  "host_auth_poller_stopped",
+  "scheduled_handler_runs_aborted",
+  "scheduler_stopped",
+  "stop_step_slow",
+  "service_stop_timed_out",
+  "charliebot_shutdown",
+];
+
+/// A repository root for the test server: the checkout's entries, except that the remote runner is a stub whose
+/// sweep runs `sweep_body`.
+fn stub_repo_root(root: &Path, sweep_body: &str) -> PathBuf {
+  let checkout = real_repo_root();
+  let repo = root.join("repo");
+  link_entries(&checkout, &repo, "dev");
+  let dev = repo.join("dev");
+  link_entries(&checkout.join("dev"), &dev, "remote-run");
+  let runner = dev.join("remote-run");
+  std::fs::create_dir_all(&runner).expect("the stub remote runner directory is created");
+  write_executable(&runner.join("run.sh"), sweep_body);
+  repo
+}
+
+/// Links every entry of `from` into `to`, except the entry named `skip`.
+fn link_entries(from: &Path, to: &Path, skip: &str) {
+  std::fs::create_dir_all(to).expect("the stub directory is created");
+  for entry in std::fs::read_dir(from).expect("the checkout directory is read") {
+    let entry = entry.expect("the checkout entry is read");
+    if entry.file_name().to_str() != Some(skip) {
+      std::os::unix::fs::symlink(entry.path(), to.join(entry.file_name())).expect("the checkout entry is linked");
+    }
+  }
+}
+
+/// Opens a session's event stream on `port` through the WebSocket upgrade and holds it open: the caller reads no frame.
+fn open_session_stream(port: u16, session_id: &str) -> std::net::TcpStream {
+  let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("the server port accepts a connection");
+  stream.set_read_timeout(Some(Duration::from_secs(30))).expect("the read timeout is set");
+  let request = format!(
+    "GET /ws/sessions/{session_id}?cursor=0&protocol={WEB_PROTOCOL}&token={STOP_ACCESS_KEY} HTTP/1.1\r\n\
+     Host: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+     Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+  );
+  stream.write_all(request.as_bytes()).expect("the upgrade request is sent");
+  let mut reader = BufReader::new(stream);
+  let mut status = String::new();
+  reader.read_line(&mut status).expect("the upgrade answer is read");
+  assert!(status.starts_with("HTTP/1.1 101"), "the stream upgrades: {status}");
+  loop {
+    let mut header = String::new();
+    reader.read_line(&mut header).expect("the upgrade headers are read");
+    if header == "\r\n" {
+      break;
+    }
+  }
+  reader.into_inner()
+}
+
+/// Starts a POST to `path` whose body is still arriving: the server keeps the request in flight, and the caller holds
+/// the connection until the test ends.
+fn hold_unfinished_post(port: u16, path: &str) -> std::net::TcpStream {
+  let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("the server port accepts a connection");
+  let head = format!(
+    "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {STOP_ACCESS_KEY}\r\n\
+     Content-Type: application/json\r\nContent-Length: 100\r\n\r\n{{\"partial\":"
+  );
+  stream.write_all(head.as_bytes()).expect("the unfinished request is sent");
+  stream
+}
+
+/// SIGTERM while a live run, a scheduled sweep, open event streams and an unfinished request are all in flight. The
+/// stop must end within `STOP_BOUND`, the live run's agent must outlive it, and the next server on the same home must
+/// resume that run and stop within `STOP_BOUND` as well.
+#[test]
+#[ignore = "integration"]
+fn sigterm_with_a_live_run_and_a_running_sweep_stops_within_the_bound() {
+  let temporary = tempfile::tempdir().expect("the synthetic home tempdir is created");
+  let bin = temporary.path().join("bin");
+  std::fs::create_dir_all(&bin).expect("the stub bin directory is created");
+  write_executable(&bin.join("claude"), "#!/bin/sh\nsleep 120\n");
+  std::fs::create_dir_all(temporary.path().join("workspace")).expect("the run workspace under HOME is created");
+  let repo = stub_repo_root(temporary.path(), SLOW_SWEEP_BODY);
+  let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port for the server");
+  let port = listener.local_addr().expect("the server address").port();
+  let home = prepare_home(temporary.path(), port);
+  std::fs::write(home.join("credentials.yaml"), format!("charliebot:\n  access_key: {STOP_ACCESS_KEY}\n"))
+    .expect("the access key is written");
+  write_sessions(&home, 1);
+  let cron_dir = home.join("config.d/cron.d");
+  std::fs::create_dir_all(&cron_dir).expect("the cron directory is created");
+  std::fs::write(
+    cron_dir.join("stop-probe.yaml"),
+    "cron: \"* * * * *\"\nprompt_file: prompts/cron/memory_curator/memory_selector.md\nmode: worker\n",
+  )
+  .expect("the live-run task is written");
+  std::fs::write(cron_dir.join("remote-tree-sweep.yaml"), "cron: \"* * * * *\"\nhandler: remote_tree_sweep\n")
+    .expect("the sweep task is written");
+  let path = format!("{}:{DEFAULT_PATH}", bin.display());
+
+  let (mut server, receiver) = spawn_server(temporary.path(), &home, false, Cpus::All, Some(listener), &path, &repo);
+  let mut lines = wait_for_event(&mut server, &receiver, "server_ready", Duration::from_secs(60));
+  lines.extend(wait_for_event(&mut server, &receiver, "master_cc_spawned", Duration::from_secs(90)));
+  // The sweep starts in the same tick as the live run; a second lets its runner process start.
+  thread::sleep(Duration::from_secs(1));
+  let streams: Vec<std::net::TcpStream> =
+    (0..OPEN_STREAMS).map(|_| open_session_stream(port, "synthetic-session-00000")).collect();
+  let unfinished = hold_unfinished_post(port, "/api/cron/tasks/stop-probe/run");
+  send_signal(&server, Signal::SIGTERM);
+  let stop_started = Instant::now();
+  let (status, elapsed) = wait_for_exit(&mut server, &receiver, &mut lines, STOP_WAIT);
+  drain_logs(&receiver, &mut lines);
+  drop((streams, unfinished));
+  println!(
+    "STOP_REPRO SIGTERM with a live run, a sweep, {OPEN_STREAMS} streams and an unfinished POST exited in {:.3}s",
+    elapsed.as_secs_f64()
+  );
+  for line in lines.iter().filter(|line| STOP_EVENTS.iter().any(|event| line.contains(event))) {
+    println!("STOP_LOG {line}");
+  }
+  assert!(elapsed < STOP_BOUND, "the stop took {elapsed:?} (started {stop_started:?}): {status:?}; output: {lines:?}");
+  assert!(lines.iter().any(|line| line.contains("server_stop_started")), "the stop logs its start: {lines:?}");
+  // The live run's agent process outlives the server, so the next server reattaches it.
+  let run = Pid::from_raw(spawned_pid(&lines));
+  assert!(signal::kill(run, None).is_ok(), "the live run's process {run} is alive after the stop");
+
+  let (mut next, next_receiver) = spawn_server(temporary.path(), &home, false, Cpus::All, None, &path, &repo);
+  let mut next_lines = wait_for_event(&mut next, &next_receiver, "task_recovery_resume", Duration::from_secs(90));
+  // The next server's own cron firing may spawn an agent of its own; the test ends each one it logged.
+  for pid in spawned_pids(&next_lines) {
+    signal::kill(Pid::from_raw(pid), Signal::SIGKILL).expect("the test ends the agent the next server spawned");
+  }
+  signal::kill(run, Signal::SIGKILL).expect("the test ends its live run");
+  send_signal(&next, Signal::SIGTERM);
+  let next_stop_started = Instant::now();
+  let (next_status, next_elapsed) = wait_for_exit(&mut next, &next_receiver, &mut next_lines, STOP_WAIT);
+  drain_logs(&next_receiver, &mut next_lines);
+  println!(
+    "STOP_REPRO the next start resumed the live run; its SIGTERM stop exited in {:.3}s",
+    next_elapsed.as_secs_f64()
+  );
+  assert!(
+    next_elapsed < STOP_BOUND,
+    "the next server's stop took {next_elapsed:?} (started {next_stop_started:?}): {next_status:?}; output: {next_lines:?}"
+  );
+}
+
+/// The process ids of the agent processes that `master_cc_spawned` logged, in log order.
+fn spawned_pids(lines: &[String]) -> Vec<i32> {
+  lines
+    .iter()
+    .filter(|line| line.contains("master_cc_spawned"))
+    .map(|line| {
+      let digits = line.split("pid=").nth(1).expect("the spawn line names the pid");
+      digits
+        .split(|character: char| !character.is_ascii_digit())
+        .next()
+        .expect("the pid has digits")
+        .parse::<i32>()
+        .expect("the pid is a number")
+    })
+    .collect()
+}
+
+/// The process id of the agent process that `master_cc_spawned` logged first.
+fn spawned_pid(lines: &[String]) -> i32 {
+  *spawned_pids(lines).first().expect("the live run spawned")
 }

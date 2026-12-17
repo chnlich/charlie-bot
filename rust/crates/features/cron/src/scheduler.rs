@@ -86,6 +86,10 @@ impl CronScheduler {
   }
 
   async fn tick(&self) -> anyhow::Result<()> {
+    // A tick after the stop began fires nothing; the next start's tick sees what is due.
+    if self.features.services.startup_stop.is_cancelled() {
+      return Ok(());
+    }
     self.tick_at(Utc::now()).await
   }
 
@@ -325,21 +329,34 @@ impl CronScheduler {
   }
 
   /// Starts a due handler fire as its own task, so the tick loop does not wait for the handler. Returns `false` when
-  /// the task's previous fire still runs.
+  /// the task's previous fire still runs. The fire's slot is written when it starts; when the stop aborts the fire, that
+  /// write is undone to `last_run`, the value the fire was due from, so the next start runs the fire once.
   fn start_scheduled_handler(
     &self,
     task: ScheduledTaskConfig,
     firing: String,
     cfg: CharlieBotConfig,
     now: DateTime<Utc>,
+    session_id: &str,
+    last_run: String,
   ) -> bool {
     let name = task.name.clone();
     let scheduler = self.clone();
-    self.handler_runs.start(task.name.clone(), async move {
-      if let Err(error) = scheduler.execute_task(task, Some(firing), true, cfg, now).await {
-        tracing::error!(task = %name, error = %error, "scheduler_task_error");
-      }
-    })
+    let undo = {
+      let features = Arc::clone(&self.features);
+      let session_id = session_id.to_string();
+      let task_name = task.name.clone();
+      async move { update_task_slot(&features, &session_id, &task_name, json!({LAST_SCHEDULED_RUN: last_run})).await }
+    };
+    self.handler_runs.start(
+      task.name.clone(),
+      async move {
+        if let Err(error) = scheduler.execute_task(task, Some(firing), true, cfg, now).await {
+          tracing::error!(task = %name, error = %error, "scheduler_task_error");
+        }
+      },
+      undo,
+    )
   }
 
   async fn maybe_run(
@@ -399,7 +416,19 @@ impl CronScheduler {
       return Ok(());
     }
     if task.handler.is_some() {
-      if !self.start_scheduled_handler(task.clone(), isoformat_text(&due)?, cfg.clone(), now.with_timezone(&Utc)) {
+      // A tick that reaches the stop starts no handler. Nothing is recorded, so the occurrence stays due for the next
+      // start; a skip here would consume it.
+      if self.features.services.startup_stop.is_cancelled() {
+        return Ok(());
+      }
+      if !self.start_scheduled_handler(
+        task.clone(),
+        isoformat_text(&due)?,
+        cfg.clone(),
+        now.with_timezone(&Utc),
+        &session.id,
+        isoformat_text(&base)?,
+      ) {
         self
           .record_skip(&session.id, &task.name, isoformat_text(&now)?, "previous handler still running".to_string())
           .await?;
@@ -867,7 +896,11 @@ impl CronScheduler {
     let scheduler = self.clone();
     let cfg = cfg.as_ref().clone();
     let fire = async move { scheduler.execute_task(task, None, false, cfg, Utc::now()).await };
-    self.handler_runs.run_detached(fire).await.map_err(|error| RunError::Failed(format!("{error:#}")))
+    self
+      .handler_runs
+      .run_detached(&self.features.services.startup_stop, fire)
+      .await
+      .map_err(|error| RunError::Failed(format!("{error:#}")))
   }
 }
 

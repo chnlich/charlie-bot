@@ -270,7 +270,15 @@ impl Generation {
       &self.cfg,
       &self.choice.slot,
     )?;
-    agent_one_shot_text(built, &env, &prompt, prompt::SYSTEM, Some(timeout)).await
+    agent_one_shot_text(
+      built,
+      &env,
+      &prompt,
+      prompt::SYSTEM,
+      Some(timeout),
+      &self.features.services.startup_stop,
+    )
+    .await
   }
 
   /// The landing of the terminal entry, followed by the broadcast of the state the file now holds.

@@ -82,13 +82,12 @@ pub fn render_worktree_persistence(checkout: &RepoRoot) -> anyhow::Result<String
 }
 
 /// The review run's context: the context section, the log pointer, and the run's git steps (`review_task_context`).
-/// `work_commits` is the commit count the review run recorded, which picks the delivery steps with the spec's
-/// `delivery`.
+/// `commits` picks the delivery steps with the spec's `delivery` and states the fix rounds the chain has left.
 pub fn review_task_context(
   branch_name: &str,
   wt_path: &str,
   base_branch: &str,
-  work_commits: u64,
+  commits: review_text::ReviewCommits,
   delivery: Delivery,
   worker_log_path: &Path,
   context_section: &str,
@@ -97,7 +96,7 @@ pub fn review_task_context(
     format!("## Context\n{context_section}"),
     review_text::review_log_pointer(worker_log_path),
     review_text::review_git_venue(branch_name, wt_path),
-    review_text::review_numbered_steps(branch_name, wt_path, base_branch, work_commits, delivery),
+    review_text::review_numbered_steps(branch_name, wt_path, base_branch, commits, delivery),
   ]
   .join("\n\n")
 }
@@ -117,7 +116,8 @@ pub fn repo_less_review_task_context(
   format!(
     "## Context\n\
 This task changed host paths directly; it has no repository, so there is no diff to read and\n\
-nothing to merge or push. Review the CURRENT state of the paths the work report lists.\n\n\
+nothing to merge or push. Review the CURRENT state of the paths the work report lists. The Commit rule does not\n\
+apply here: repair each blocking defect by editing the named path in place, and report every other finding.\n\n\
 ### Task spec (acceptance tests included)\n{spec_text}{later}\n\n\
 ### Work report (every created, modified and deleted path, and each acceptance test's result)\n{report}\n\n\
 {}",

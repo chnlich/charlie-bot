@@ -26,14 +26,14 @@ use charliebot_store::run_records::RunRecord;
 
 use crate::caller_identity;
 
-/// The review start a verified repo-review caller recorded on its run: the task-branch head its first review saw.
+/// The review start a verified repo-review caller recorded on its run: the task-branch head that the review run read.
 /// The landing entries compare the branch head against `sha`. A head that moved after the review started lands only
 /// when its change is the reviewed one (`land/review_rebase.rs`); any other head is recorded as `review-needed`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReviewStart {
   /// The review run that carries the record.
   pub run_id: String,
-  /// The full sha of the task-branch head when the first review started.
+  /// The full sha of the task-branch head that the review run read when it started (its `review_start_sha`).
   pub sha: String,
 }
 

@@ -29,9 +29,9 @@ pub const STATE_PR_MERGE_REQUIRED: &str = "pr-merge-required";
 /// commit and its CI was not observed. A rebase conflict past the chain's last fix round also ends here, with its
 /// paths in `error`.
 pub const STATE_LANDING_ERROR: &str = "landing-error";
-/// Fix rounds one landing chain may make: each landing that follows a write of the chain, or a rebase conflict, is
-/// one. The landing past the last allowed round is refused: main keeps the head that the chain last wrote, and the
-/// task ends blocked.
+/// Fix rounds one landing chain may make: each landing that follows a write of the chain, a rebase conflict, or a head
+/// that moved after its review is one. The landing past the last allowed round is refused: main keeps the head that the
+/// chain last wrote, and the task ends blocked.
 pub const MAX_FIX_ROUNDS: i64 = 2;
 /// Whether a record names a commit that its write put on main. A CI or `landing-error` state names one only when
 /// `pushed_at` is set: a head refused before its write has no `pushed_at`, so it names no landed commit.
@@ -81,7 +81,8 @@ pub struct LandingRecord {
   /// its new failures back against this commit, which may be several commits below the head.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub base_before: Option<String>,
-  /// The fix rounds of this landing chain: 0 for its first landing, and each landing after a write adds one.
+  /// The fix rounds of this landing chain: 0 for its first landing, and each landing that follows a write, a rebase
+  /// conflict or a head that moved after its review adds one.
   #[serde(default)]
   pub fix_rounds: i64,
   /// The sha that the chain's previous write put on main, which this landing's head fixes. A fix round whose base is
@@ -170,6 +171,12 @@ pub(super) fn write_queued_record(session_dir: &Path, queued: &str, record: &Lan
   }
   write_landing_record(session_dir, record)?;
   Ok(true)
+}
+
+/// The fix rounds that a chain still has after `prev`: a commit that moves the head opens one more (`move_rounds`), so
+/// a review may commit while this is at least 1. A chain with no record has all `MAX_FIX_ROUNDS`.
+pub(crate) fn fix_rounds_left(prev: Option<&LandingRecord>) -> i64 {
+  MAX_FIX_ROUNDS - prev.map_or(0, |record| record.fix_rounds)
 }
 
 /// The fix round and the chain's previous write that a landing after `prev` carries. A landing that follows a write of the

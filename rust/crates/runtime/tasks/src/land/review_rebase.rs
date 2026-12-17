@@ -32,7 +32,7 @@ pub(crate) async fn check_review_head(
   if review.sha == head || rebase_keeps_changes(&ctx.worktree, &review.sha, head, base_ref).await? {
     return Ok(None);
   }
-  let (fix_rounds, prior_write) = move_rounds(prev)?;
+  let (fix_rounds, prior_write) = move_rounds(prev, head, &review.sha)?;
   Ok(Some(LandingRecord {
     state: STATE_REVIEW_NEEDED.to_string(),
     repo: ctx.repo.clone(),
@@ -58,17 +58,24 @@ pub(crate) async fn check_review_head(
   }))
 }
 
-/// The fix rounds of a `review-needed` record, and the chain's prior write. A moved head that answers a conflict or a
-/// write of the chain adds no round, since that round is already open; any other moved head opens one. Past
-/// `MAX_FIX_ROUNDS` the review is refused, and the task ends blocked.
-pub(super) fn move_rounds(prev: Option<&LandingRecord>) -> anyhow::Result<(i64, Option<String>)> {
+/// The fix rounds of a `review-needed` record for `head`, and the chain's prior write. A moved head that answers a
+/// conflict or a write of the chain adds no round, since that round is already open. A repeat call on the head that the
+/// record already holds adds none either: the round that record opened is still the one counted. Any other moved head
+/// opens one. Past `MAX_FIX_ROUNDS` the review is refused, and the task ends blocked. `reviewed` is the last reviewed
+/// head, which the refusal names.
+pub(super) fn move_rounds(
+  prev: Option<&LandingRecord>,
+  head: &str,
+  reviewed: &str,
+) -> anyhow::Result<(i64, Option<String>)> {
   let (rounds, prior_write) = chain_after(prev)?;
   let opened = prev.is_some_and(|record| record.pushed_at.is_some() || record.state == STATE_REBASE_CONFLICT);
-  let rounds = rounds + i64::from(!opened);
+  let repeated = prev.is_some_and(|record| record.state == STATE_REVIEW_NEEDED && record.sha == head);
+  let rounds = rounds + i64::from(!(opened || repeated));
   anyhow::ensure!(
     rounds <= MAX_FIX_ROUNDS,
-    "the head moved to a change the review did not read after the chain's {MAX_FIX_ROUNDS} fix rounds; the next review \
-     is refused and the task ends blocked"
+    "the head moved past the last reviewed head {reviewed}, and the chain's {MAX_FIX_ROUNDS} fix rounds are used up; \
+     the next review is refused and the task ends blocked"
   );
   Ok((rounds, prior_write))
 }

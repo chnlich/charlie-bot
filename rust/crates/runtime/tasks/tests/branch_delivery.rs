@@ -335,7 +335,7 @@ async fn the_review_of_a_branch_delivery_is_told_to_publish_the_branch() -> anyh
   );
   assert!(
     prompt.contains(
-      "When a named landing step fails, or your verdict is not clean and you cannot fix the defect, do not run `charliebot land`; end the run blocked and name the failure or defect."
+      "When a named landing step fails, or your verdict is not clean and you cannot repair the defect, do not run `charliebot land`; end the run blocked and name the failure or defect."
     ),
     "a failed landing step ends the run blocked without the command: {prompt}"
   );

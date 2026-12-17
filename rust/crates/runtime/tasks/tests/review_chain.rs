@@ -895,7 +895,7 @@ async fn review_launch_builds_its_task_context_and_managed_snapshot() -> anyhow:
     .collect::<Vec<_>>()
     .join("\n\n");
   assert!(instruction_text.contains("## Code Review"), "{instruction_text}");
-  assert!(instruction_text.contains("IMPORTANT: Make minimal changes"), "{instruction_text}");
+  assert!(instruction_text.contains("**Commit rule**:"), "{instruction_text}");
   Ok(())
 }
 
@@ -1280,7 +1280,7 @@ async fn review_ending_on_a_spent_quota_moves_to_the_next_reviewer() -> anyhow::
   assert_eq!(first_review.work_commits, Some(1));
   assert_eq!(wait_for_run(&stack, &guard, &worker.id, &first_review.id).await?, RunOutcomeKind::Failed);
   let prompt = fs::read_to_string(stack.store().run_dir(&worker.id, &first_review.id).join("launch_prompt.md"))?;
-  assert!(prompt.contains("If you find issues, fix them and commit each kept change"), "{prompt}");
+  assert!(prompt.contains("This chain has 2 of 2 fix rounds left"), "{prompt}");
   assert!(prompt.contains("11. This step is the review's delivery"), "{prompt}");
   let pool = Arc::clone(&stack.pool);
   assert!(cooled_until(&pool, "fake2").is_some(), "the reviewer that spent its quota cools");

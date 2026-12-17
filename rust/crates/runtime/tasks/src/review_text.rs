@@ -12,6 +12,7 @@ use charliebot_core::git::{remote_ref, strip_remote_ref};
 use charliebot_store::metadata::TaskSpec;
 
 use crate::delivery_mode::Delivery;
+use crate::land::MAX_FIX_ROUNDS;
 
 const ROLE_TEXT: &str = "## Code Review\n\
 You are reviewing another worker's code changes.\n\
@@ -21,9 +22,10 @@ You are reviewing another worker's code changes.\n\
 - Follow `~/.claude/skills/writing-style/genres/commits-and-prs.md` for commit messages and gated PR title/body.\n\
 - When the repository guide conflicts with these instructions, follow these instructions.";
 
-const CHECKLIST_INTRO: &str = "IMPORTANT: Make minimal changes. Approve the worker's diff when it satisfies `## Goal` and \
+const CHECKLIST_INTRO: &str = "IMPORTANT: Approve the worker's diff when it satisfies `## Goal` and \
 required behavior; passing checks alone do not make it clean while `## Goal` remains unmet. \
-Only fix clear bugs, correctness issues, or scope violations. \
+Repair only a blocking defect, and report every other finding as the Commit rule below says; a verdict is clean when \
+it finds no blocking defect. \
 Do not refactor, restyle, or improve code that is functionally correct.\n\n\
 The Context section carries the task spec. When the spec has a `## Source Files` section, read every path \
 it lists before judging the diff. Apply the spec's `## Reviewer Checklist`. For control-flow or \
@@ -37,14 +39,22 @@ When the task spec and a skill disagree, follow the task spec. \
 When a spec item contradicts a Coding Principle in these instructions, report the conflict with the item and the \
 principle named, and leave the branch unlanded.";
 
+/// The one rule on what a repo review run changes. The managed rules and the numbered step 9 quote it, so both give the
+/// same rule.
+const COMMIT_RULE: &str = "A repo review run commits only to repair a blocking defect, or to resolve a rebase conflict, \
+and only while its chain has a fix round left. \
+A blocking defect fails the task's `## Goal` or an acceptance test, or makes behavior worse than the base. \
+Every other finding goes into your report and the pull request body, and the reviewed head lands as it is. \
+Each commit moves the head, and each moved head costs another independent review.";
+
 const SCOPE_CHECK: &str = "**Scope check**: Flag any changes NOT serving the task spec's `## Goal` or requested behavior — extra flags, altered defaults,\n   \
-new parameters, behavioral changes. Workers must only do what was asked. For charlie-bot changes, reject any diff that \
-hardcodes as default behavior for every CharlieBot a natural-language restriction or preference on user replies, \
-reports, or external tools (the repo's own English code and docs excepted), or a personal name, account, company \
-workflow, timezone, host, or cluster, instead of a neutral-default opt-in setting. \
+new parameters, behavioral changes. Workers must only do what was asked. For charlie-bot changes, a diff that hardcodes \
+as default behavior for every CharlieBot a natural-language restriction or preference on user replies, reports, or \
+external tools (the repo's own English code and docs excepted), or a personal name, account, company workflow, \
+timezone, host, or cluster, instead of a neutral-default opt-in setting, makes behavior worse than the base. \
 When a diff adds or uses a setting, a credential or one instance's choice, state what a CharlieBot that has not \
-configured it sees, and reject the diff if that CharlieBot gets a row, message, task or rule about it. A generic \
-feature that works without configuration passes.";
+configured it sees; a diff that gives such a CharlieBot a row, message, task or rule about it makes behavior worse \
+than the base. A generic feature that works without configuration passes.";
 
 const DIVERGENT_CHECK: &str = "**Think divergently**: Beyond the diff, consider what could go wrong.\n   \
 - Do changed values make sense? Cross-check against existing defaults and conventions.\n   \
@@ -56,12 +66,38 @@ const CORRECTNESS_CHECK: &str = "Check for: correctness, bugs, unintended side e
 const STYLE_CHECK: &str = "Style: Google Style, 2-space indent, 100-col for Rust, 120-col for other code \
   (only flag if egregious — YAPF handles most).";
 
-const FIX_STEP: &str =
-  "9. If you find issues, fix them and commit each kept change with a message that follows the commits-and-PRs genre.";
+/// The sentence that states the fix rounds a repo review run's chain has left (`fix_rounds_sentence`).
+fn fix_rounds_sentence(fix_rounds_left: i64) -> String {
+  format!("This chain has {fix_rounds_left} of {MAX_FIX_ROUNDS} fix rounds left")
+}
 
-const VERIFY_ONLY_STEP: &str = "9. The work run delivered no commit, so this run only verifies. Check the work run's \
-stated blocker or no-change-needed claim against the task spec and the worktree, and report the finding in your \
-closing words. Do not write the missing change; make no commit, no push and no landing.";
+/// The sentence step 9 states when no fix round is left, so the run commits nothing.
+const NO_FIX_ROUND_SENTENCE: &str = "make no commit; land the head when it has no blocking defect, else report the \
+defect and do not land it.";
+
+/// Step 9 of a repo review of a work run that delivered commits. With a fix round left, it quotes the commit rule and
+/// states the count. With none left, the run makes no commit.
+fn fix_step(fix_rounds_left: i64) -> String {
+  if fix_rounds_left > 0 {
+    format!(
+      "9. {COMMIT_RULE} {}; the commits that one run adds to the head use one round together. Commit each kept repair \
+with a message that follows the commits-and-PRs genre.",
+      fix_rounds_sentence(fix_rounds_left)
+    )
+  } else {
+    format!("9. {}: {NO_FIX_ROUND_SENTENCE}", fix_rounds_sentence(fix_rounds_left))
+  }
+}
+
+/// Step 9 of a repo review of a work run that delivered no commit: the run only verifies, and it states the count.
+fn verify_only_step(fix_rounds_left: i64) -> String {
+  format!(
+    "9. The work run delivered no commit, so this run only verifies. Check the work run's stated blocker or \
+no-change-needed claim against the task spec and the worktree, and report the finding in your closing words. Do not \
+write the missing change; make no commit, no push and no landing. {}.",
+    fix_rounds_sentence(fix_rounds_left)
+  )
+}
 
 const COMMIT_STEP: &str = "10. Confirm every change you keep is committed and restore tool-generated files with `git restore <path>`; untracked files stay in place. Leave the task branch where it is: `charliebot land` rebases it onto the base branch by itself.";
 
@@ -72,16 +108,18 @@ push the base branch with `git` by hand. `charliebot land` takes a gated PR's ti
 commit. A branch of several commits lands with an explicit `--title` and `--body` or `--body-file`, both written by \
 `~/.claude/skills/writing-style/genres/commits-and-prs.md`. Act on its JSON state: `landed` and `landed-no-ci` complete \
 the delivery; `waiting` ends the run, and the wake the command registered carries the landing result. On `ci-failed`, \
-each failure in `new_failures` names its check and run link: fix only failures that are the diff's, or rerun the failed \
-job when it looks unrelated, then land again. On `ci-not-started` or `ci-timeout`, a check did not start, did not \
+each failure in `new_failures` names its check and run link. A failure that the diff causes is a blocking defect: repair it \
+as step 9 allows, then land again; with no fix round left, end the run blocked and name that failure. A failure that \
+looks unrelated to the diff: rerun the failed job, then land again. On `ci-not-started` or `ci-timeout`, a check did not start, did not \
 finish, or ended with no verdict (skipped, or cancelled again after the landing's own rerun): end the run blocked \
 and name the state and check in `error`. \
 When `error` says that main's runs have not finished, end the run blocked with that `error`: the owner lands again once \
   they finish. On `rebase-conflict`, the base branch changed a path this branch also changed, and the landing wrote \
-  nothing; `error` names the conflicting paths and base commit. That is a fix round of this task: fetch, rebase the task \
-  branch onto the base branch's `origin` ref, resolve each named path, check the resolved change against the review \
-  checklist, commit, and land again. A `landing-error` past the last fix round \
-names its paths in `error`: end the run blocked and name them. On `review-needed` from this run's own `charliebot land`, the head holds a change that this review did not read, such as a fix this run committed or a resolved conflict: end the run and name the state, since the server queues a new independent review of that head. For every other state, end the run blocked and name the \
+  nothing; `error` names the conflicting paths and base commit. Resolving it is a fix round of this task, which step 9 allows \
+  while a fix round is left: fetch, rebase the task branch onto the base branch's `origin` ref, resolve each named path, \
+  check the resolved change against the review checklist, commit, and land again. With none left, end the run blocked \
+  and name the paths in `error`. A `landing-error` past the last fix round \
+names its paths in `error`: end the run blocked and name them. On `review-needed` from this run's own `charliebot land`, the head holds a change that this review did not read, such as a repair this run committed or a resolved conflict: end the run and name the state, since the server queues a new independent review of that head. For every other state, end the run blocked and name the \
 state.";
 
 const BRANCH_STEP: &str = "11. This step is the review's delivery, not a skill. The task spec's `## Delivery` section \
@@ -89,17 +127,26 @@ declares `branch`: `charliebot land` publishes the reviewed task branch, records
 nothing to the base branch. After a clean verdict, first run each repository landing step that the spec names for \
 this review, such as a repository-owned merge script, and then run `charliebot land`. When the spec names no such \
 step, leave the base branch untouched and never merge into it. Never push the base branch with `git` by hand. When a \
-named landing step fails, or your verdict is not clean and you cannot fix the defect, do not run `charliebot land`; \
+named landing step fails, or your verdict is not clean and you cannot repair the defect, do not run `charliebot land`; \
 end the run blocked and name the failure or defect.";
 
 /// The rule that the overlap block states after its list of open pull requests and base commits (`overlap_context`).
 pub const REVIEW_OVERLAP_RULE: &str =
   "When one of them already makes the same fix, report the task as superseded and do not land it.";
 
+/// The commit facts that pick a repo review run's steps: the commits its work run delivered, and the fix rounds its
+/// chain has left (`land::fix_rounds_left`), which the commit rule's count states.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReviewCommits {
+  pub work_commits: u64,
+  pub fix_rounds_left: i64,
+}
+
 /// The reviewer contract's stable rules: the managed instruction block of a review Run (`review_rules_text`).
 pub fn review_rules_text() -> String {
   let checklist = format!("## Review Checklist\n{CHECKLIST_INTRO}\n\n");
-  let stable_rules = [SCOPE_CHECK, DIVERGENT_CHECK, CORRECTNESS_CHECK, STYLE_CHECK]
+  let commit_rule = format!("**Commit rule**: {COMMIT_RULE}");
+  let stable_rules = [commit_rule.as_str(), SCOPE_CHECK, DIVERGENT_CHECK, CORRECTNESS_CHECK, STYLE_CHECK]
     .iter()
     .map(|body| format!("- {body}"))
     .collect::<Vec<_>>()
@@ -108,24 +155,24 @@ pub fn review_rules_text() -> String {
 }
 
 /// The review prompt's numbered git steps for one run's branch, worktree and base (`review_numbered_steps`). Steps 9 to
-/// 11 depend on `work_commits`, the commit count the review run records: a review of a work run that delivered no
-/// commit only verifies, and a review of one that delivered commits fixes, commits and delivers. The delivery step
-/// lands on the base, or for a task whose spec declares `branch` runs the repository landing steps the spec names and
-/// publishes the task branch (`delivery_mode`).
+/// 11 depend on `commits`: a review of a work run that delivered no commit only verifies, and a review of one that
+/// delivered commits fixes, commits and delivers. Step 9 states the fix rounds left in both. The delivery step lands on
+/// the base, or for a task whose spec declares `branch` runs the repository landing steps the spec names and publishes
+/// the task branch (`delivery_mode`).
 pub fn review_numbered_steps(
   branch_name: &str,
   wt_path: &str,
   base_branch: &str,
-  work_commits: u64,
+  commits: ReviewCommits,
   delivery: Delivery,
 ) -> String {
   let published = review_published_branch(base_branch);
   let landing = review_landing_target(base_branch);
   let last_step = if delivery == Delivery::Branch { BRANCH_STEP } else { LAND_STEP };
-  let delivery = if work_commits == 0 {
-    vec![VERIFY_ONLY_STEP.to_string()]
+  let delivery = if commits.work_commits == 0 {
+    vec![verify_only_step(commits.fix_rounds_left)]
   } else {
-    vec![FIX_STEP.to_string(), COMMIT_STEP.to_string(), last_step.to_string()]
+    vec![fix_step(commits.fix_rounds_left), COMMIT_STEP.to_string(), last_step.to_string()]
   };
   [
     format!("1. `cd {wt_path}`"),
@@ -223,33 +270,58 @@ mod tests {
       .collect()
   }
 
+  fn commits(work_commits: u64, fix_rounds_left: i64) -> ReviewCommits {
+    ReviewCommits { work_commits, fix_rounds_left }
+  }
+
+  #[test]
+  fn the_launch_states_the_fix_rounds_left_and_says_make_no_commit_only_when_none_is_left() {
+    for (left, sentence) in [
+      (2, "This chain has 2 of 2 fix rounds left"),
+      (1, "This chain has 1 of 2 fix rounds left"),
+      (0, "This chain has 0 of 2 fix rounds left"),
+    ] {
+      let rendered = review_numbered_steps("task-1", "/wt", "origin/main", commits(1, left), Delivery::Land);
+      assert!(rendered.contains(sentence), "{left} rounds left: {rendered}");
+      assert_eq!(rendered.matches("fix rounds left").count(), 1, "one count per launch: {rendered}");
+      assert_eq!(rendered.contains(NO_FIX_ROUND_SENTENCE), left == 0, "{left} rounds left: {rendered}");
+    }
+  }
+
+  #[test]
+  fn the_commit_rule_is_quoted_only_while_a_fix_round_is_left() {
+    assert!(fix_step(1).contains(COMMIT_RULE), "a round left quotes the commit rule: {}", fix_step(1));
+    assert!(!fix_step(0).contains(COMMIT_RULE), "no round left quotes no commit rule: {}", fix_step(0));
+  }
+
   #[test]
   fn numbered_steps_end_with_the_fix_commit_and_landing_steps_when_the_work_committed() {
-    let rendered = review_numbered_steps("task-1", "/wt", "origin/main", 2, Delivery::Land);
+    let rendered = review_numbered_steps("task-1", "/wt", "origin/main", commits(2, 2), Delivery::Land);
     let steps = numbered_steps(&rendered);
     assert_eq!(steps.len(), 11);
     assert!(steps.iter().enumerate().all(|(index, step)| step.starts_with(&format!("{}.", index + 1))));
-    assert_eq!(steps[8], FIX_STEP);
+    assert_eq!(steps[8], fix_step(2));
     assert_eq!(steps[9], COMMIT_STEP);
     assert_eq!(steps[10], LAND_STEP);
   }
 
   #[test]
   fn numbered_steps_end_at_the_verify_step_when_the_work_delivered_no_commit() {
-    let rendered = review_numbered_steps("task-1", "/wt", "origin/main", 0, Delivery::Land);
+    let rendered = review_numbered_steps("task-1", "/wt", "origin/main", commits(0, 2), Delivery::Land);
     let steps = numbered_steps(&rendered);
     assert_eq!(steps.len(), 9);
-    assert_eq!(steps[8], VERIFY_ONLY_STEP);
+    assert_eq!(steps[8], verify_only_step(2));
+    assert!(steps[8].contains("This chain has 2 of 2 fix rounds left"), "{}", steps[8]);
     assert!(!steps.contains(&COMMIT_STEP));
     assert!(!steps.contains(&LAND_STEP));
   }
 
   #[test]
   fn a_branch_delivery_ends_with_the_branch_step_that_runs_the_specs_landing_steps() {
-    let rendered = review_numbered_steps("task-1", "/wt", "origin/improve/x", 2, Delivery::Branch);
+    let rendered = review_numbered_steps("task-1", "/wt", "origin/improve/x", commits(2, 2), Delivery::Branch);
     let steps = numbered_steps(&rendered);
     assert_eq!(steps.len(), 11);
-    assert_eq!(steps[8], FIX_STEP);
+    assert_eq!(steps[8], fix_step(2));
     assert_eq!(steps[9], COMMIT_STEP);
     assert_eq!(steps[10], BRANCH_STEP);
     assert!(BRANCH_STEP.contains("approved-not-landed"), "the step names the state that completes the delivery");
@@ -271,24 +343,25 @@ mod tests {
     );
     assert!(
       BRANCH_STEP.contains(
-        "When a named landing step fails, or your verdict is not clean and you cannot fix the defect, do not run `charliebot land`; end the run blocked and name the failure or defect."
+        "When a named landing step fails, or your verdict is not clean and you cannot repair the defect, do not run `charliebot land`; end the run blocked and name the failure or defect."
       ),
       "a failed landing step ends the run blocked without the command: {BRANCH_STEP}"
     );
     assert!(!rendered.contains("landed-no-ci"), "no landing state of a base push is offered: {rendered}");
-    let verify = review_numbered_steps("task-1", "/wt", "origin/improve/x", 0, Delivery::Branch);
-    assert_eq!(numbered_steps(&verify).last(), Some(&VERIFY_ONLY_STEP));
+    let verify = review_numbered_steps("task-1", "/wt", "origin/improve/x", commits(0, 2), Delivery::Branch);
+    assert_eq!(numbered_steps(&verify).last(), Some(&verify_only_step(2).as_str()));
   }
 
   #[test]
   fn rendered_review_prompt_never_stashes() {
-    let rendered = review_numbered_steps("task-1", "/wt", "origin/main", 1, Delivery::Land) + &review_rules_text();
+    let rendered =
+      review_numbered_steps("task-1", "/wt", "origin/main", commits(1, 2), Delivery::Land) + &review_rules_text();
     assert!(!rendered.to_lowercase().contains("stash"));
   }
 
   #[test]
   fn landing_step_covers_a_non_default_base_and_a_forbidden_landing() {
-    let rendered = review_numbered_steps("task-1", "/wt", "origin/main", 1, Delivery::Land);
+    let rendered = review_numbered_steps("task-1", "/wt", "origin/main", commits(1, 2), Delivery::Land);
     let step = rendered.lines().find(|line| line.starts_with("11. ")).expect("step 11 renders");
     assert!(step.contains("default branch"), "the step names the default branch: {step}");
     assert!(step.contains("opens no PR"), "the step says a non-default base opens no PR: {step}");

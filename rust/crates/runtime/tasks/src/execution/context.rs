@@ -124,11 +124,14 @@ impl TaskExecutionAdapter {
     let work_commits = review_run.work_commits.ok_or_else(|| {
       anyhow!("review run {} of a repo task records no work_commits; the review cannot pick its steps", review_run.id)
     })?;
+    let landing = crate::land::read_landing_record(&self.features.store.session_dir(session_id))?;
+    let commits =
+      review_text::ReviewCommits { work_commits, fix_rounds_left: crate::land::fix_rounds_left(landing.as_ref()) };
     Ok(prompts::review_task_context(
       branch,
       worktree,
       base,
-      work_commits,
+      commits,
       crate::delivery_mode::of_task(meta.task.as_ref()),
       &worker_log_path,
       &context_lines.join("\n"),

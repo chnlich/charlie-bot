@@ -2377,7 +2377,8 @@ async fn a_review_landing_passes_the_recorded_head_and_its_rebase_lands_queued()
 
 /// The review-start check of `land_in` on a moved head with a new change: a commit after the review started, and an
 /// amend that rewrites the head while the commit count stays, each record the head as `review-needed` and leave main
-/// and the branch as they are. The record names the recorded start.
+/// and the branch as they are. The record names the recorded start. A repeat call on that head records it again with
+/// the round count of the first call.
 async fn review_landing_records_a_moved_head_for_review(session_id: &str, move_head: impl FnOnce(&Path)) {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, work, sha) = queued_task(root.path(), session_id).await;
@@ -2403,6 +2404,13 @@ async fn review_landing_records_a_moved_head_for_review(session_id: &str, move_h
   assert_eq!(main_after, main_before, "main is untouched");
   let stored = read_landing_record(&ctx.session_dir).expect("the record reads");
   assert_eq!(stored.map(|stored| (stored.state, stored.sha)), Some((STATE_REVIEW_NEEDED.to_string(), moved)));
+  assert_eq!(record.fix_rounds, 1, "the first call opens the chain's first round: {record:?}");
+  let repeat = land_in(&ctx, &RuntimeHooks::new(), &home, &options, &remote)
+    .await
+    .expect("a repeat call on the recorded head records it again");
+  assert_eq!(repeat.state, STATE_REVIEW_NEEDED, "{repeat:?}");
+  assert_eq!(repeat.sha, record.sha, "{repeat:?}");
+  assert_eq!(repeat.fix_rounds, 1, "a repeat call on the same head opens no round: {repeat:?}");
 }
 
 #[tokio::test]

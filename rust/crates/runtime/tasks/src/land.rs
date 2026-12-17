@@ -133,14 +133,14 @@ pub mod write_credential;
 pub use ci_gate::CheckRow;
 pub use head_gate::PrHeadGate;
 use queue_round::{Lane, Round, stopped_record};
-pub(crate) use record::write_landing_record;
 pub use record::{
-  LANDING_FILE_NAME, LandingRecord, NewFailure, QueueEnd, STATE_APPROVED_NOT_LANDED, STATE_CI_FAILED,
+  LANDING_FILE_NAME, LandingRecord, MAX_FIX_ROUNDS, NewFailure, QueueEnd, STATE_APPROVED_NOT_LANDED, STATE_CI_FAILED,
   STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT, STATE_LANDED, STATE_LANDED_NO_CI, STATE_LANDING_ERROR,
   STATE_PR_MERGE_REQUIRED, STATE_REBASE_CONFLICT, STATE_REVIEW_NEEDED, STATE_WAITING, names_landed_commit,
   read_landing_record,
 };
 use record::{chain_after, superseded, write_queued_record};
+pub(crate) use record::{fix_rounds_left, write_landing_record};
 pub use shared::LandOptions;
 pub(crate) use shared::now_rfc3339;
 use shared::{

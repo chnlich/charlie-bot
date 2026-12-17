@@ -59,7 +59,7 @@ impl Store {
         }
       };
       // The cached snapshot agrees with the generation, so only its age is in question: past the TTL an external edit
-      // may have landed. A store that holds its own handle rebuilds off the reading thread and serves the snapshot. It
+      // may have landed. A store that holds its own handle refreshes off the reading thread and serves the snapshot. It
       // does so because the walk over a production-sized home outlasts the page request that finds it stale.
       if let Some(index) = stale
         && self.refresh_tree_index_in_background()
@@ -172,9 +172,10 @@ impl Store {
   /// Start one background refresh of a stale index, or report that one is in flight, or that the store has no handle to
   /// refresh itself through.
   ///
-  /// The refresh renews the index, and marks each session whose inputs moved for the next read to merge. It rebuilds the
-  /// index only when the switch is off and a session moved, or when the renewal cannot read the home. A build that
-  /// started is discarded when the tree generation moved while it ran, exactly as a foreground build's result is.
+  /// The refresh renews the index: the sessions whose inputs moved are merged into a copy that is published with the
+  /// renewed age in one swap. It builds the index only when the renewal reports that the index must be built, or when
+  /// the renewal fails; a failed renewal is logged first. A build that started is discarded when the tree generation
+  /// moved while it ran, exactly as a foreground build's result is.
   fn refresh_tree_index_in_background(&self) -> bool {
     let Some(store) = self.tree_index_self.get().and_then(Weak::upgrade) else { return false };
     let Some(leader) = self.tree_index_flight.try_begin() else { return true };
@@ -182,8 +183,10 @@ impl Store {
     let spawned = Builder::new().name("task-tree-index-refresh".to_string()).spawn(move || {
       // The guard moves into the thread, so a spawn that fails drops it here and the flight clears as well.
       let _leader = leader;
-      if store.renew_stale_tree_index(generation) {
-        return;
+      match store.renew_stale_tree_index(generation) {
+        Ok(true) => return,
+        Ok(false) => {}
+        Err(error) => tracing::warn!(target: STORE_LOG_TARGET, %error, "tree_index_renewal_failed"),
       }
       if let Err(error) = store.publish_built_index(generation, &mut || false) {
         tracing::warn!(target: STORE_LOG_TARGET, %error, "tree_index_background_build_failed");

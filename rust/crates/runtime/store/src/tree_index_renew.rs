@@ -75,6 +75,8 @@ impl Store {
     let Some(entry) = slot.cached.as_mut().filter(|entry| current && entry.generation == generation) else {
       return Ok(false);
     };
+    // A newer snapshot the cache now holds (an in-place refresh or another build) is kept, unmerged.
+    // An own-write mark leaves the snapshot in place, so the merged copy above is published.
     if !Arc::ptr_eq(&entry.index, &cached) {
       return Ok(true);
     }

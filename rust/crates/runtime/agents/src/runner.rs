@@ -1,5 +1,6 @@
 //! The raw-log `AgentBackend.run` template method.
 
+use charliebot_core::event_types::BACKEND_TERMINATE_TIMEOUT_EVENT;
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -357,7 +358,7 @@ impl AgentRunner {
     });
     if self.register_active(Arc::clone(&active)) {
       self
-        .graceful_shutdown(&active, kill::KILL_ESCALATION_GRACE, "backend_terminate_timeout")
+        .graceful_shutdown(&active, kill::KILL_ESCALATION_GRACE, BACKEND_TERMINATE_TIMEOUT_EVENT)
         .await?;
     }
 
@@ -581,7 +582,7 @@ impl AgentRunner {
     });
     if self.register_active(Arc::clone(&active)) {
       self
-        .graceful_shutdown(&active, kill::KILL_ESCALATION_GRACE, "backend_terminate_timeout")
+        .graceful_shutdown(&active, kill::KILL_ESCALATION_GRACE, BACKEND_TERMINATE_TIMEOUT_EVENT)
         .await?;
     }
 
@@ -609,7 +610,9 @@ impl AgentRunner {
     .await?;
 
     if wait_for_exit(&active, Duration::ZERO).await?.is_none() {
-      self.graceful_shutdown(&active, request.cleanup_timeout, "backend_terminate_timeout").await?;
+      self
+        .graceful_shutdown(&active, request.cleanup_timeout, BACKEND_TERMINATE_TIMEOUT_EVENT)
+        .await?;
     }
     let process_exit = wait_for_exit(&active, request.cleanup_timeout)
       .await?
@@ -705,7 +708,7 @@ impl AgentRunner {
     });
     if self.register_active(Arc::clone(&active)) {
       self
-        .graceful_shutdown(&active, kill::KILL_ESCALATION_GRACE, "backend_terminate_timeout")
+        .graceful_shutdown(&active, kill::KILL_ESCALATION_GRACE, BACKEND_TERMINATE_TIMEOUT_EVENT)
         .await?;
     }
     watchdog::wait_final_stdout(&self.terminated, || self.clear_active(&active), &active, watch)
@@ -777,7 +780,7 @@ impl AgentRunner {
         None => Ok(()),
       };
       let shutdown = self
-        .graceful_shutdown(&active, kill::KILL_ESCALATION_GRACE, "backend_terminate_timeout")
+        .graceful_shutdown(&active, kill::KILL_ESCALATION_GRACE, BACKEND_TERMINATE_TIMEOUT_EVENT)
         .await;
       finish?;
       shutdown?;
@@ -894,8 +897,8 @@ async fn reap_child(mut child: AgentChild, sender: Sender<Option<Result<i32, Str
 
 fn log_timeout(event: &str, pid: u32) {
   match event {
-    "backend_terminate_timeout" => {
-      tracing::warn!(target: AGENTS_LOG_TARGET, pid, "backend_terminate_timeout")
+    BACKEND_TERMINATE_TIMEOUT_EVENT => {
+      tracing::warn!(target: AGENTS_LOG_TARGET, pid, "{}", BACKEND_TERMINATE_TIMEOUT_EVENT)
     }
     "backend_sigkill_after_result" => {
       tracing::warn!(target: AGENTS_LOG_TARGET, pid, "backend_sigkill_after_result")

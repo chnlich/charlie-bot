@@ -8,6 +8,7 @@
 //! Parent-side turn-tree setup sets nice to 10 after exec. Child-side turn-tree setup raises nice by 10 before exec.
 //! Child-side cgroup setup moves the child before exec without changing nice.
 
+use charliebot_core::event_types::BACKEND_TERMINATE_TIMEOUT_EVENT;
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::collections::HashMap;
 use std::ffi::{CString, OsStr, OsString};
@@ -574,7 +575,7 @@ pub async fn terminate_child(child: &mut AgentChild) -> std::io::Result<()> {
     Ok(Err(error)) if is_already_reaped(&error) => return Ok(()),
     Ok(Err(error)) => return Err(error),
     Err(_) => {
-      tracing::warn!(target: AGENTS_LOG_TARGET, pid, "backend_terminate_timeout");
+      tracing::warn!(target: AGENTS_LOG_TARGET, pid, "{}", BACKEND_TERMINATE_TIMEOUT_EVENT);
       super::kill::kill_process_group(pid, Signal::SIGKILL);
       kill_child_and_reap(child).await?;
     }
@@ -1165,7 +1166,7 @@ where
   let identity = identity::pin_process_identity(pid);
   if let Err(error) = on_spawn(identity.clone()).await {
     if let Err(terminate_error) = terminate_child(&mut spawned.child).await {
-      tracing::warn!(target: AGENTS_LOG_TARGET, pid, error = %terminate_error, "backend_terminate_timeout");
+      tracing::warn!(target: AGENTS_LOG_TARGET, pid, error = %terminate_error, "{}", BACKEND_TERMINATE_TIMEOUT_EVENT);
     }
     return Err(error);
   }

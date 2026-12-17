@@ -386,6 +386,10 @@ pub const CREDENTIALS_RELOAD_FAILED_EVENT: &str = "credentials_reload_failed";
 /// The log event a spawned background task writes when its future fails: thread entry tasks and runtime background
 /// work use it.
 pub const BACKGROUND_TASK_FAILED_EVENT: &str = "background_task_failed";
+/// The log event a backend's termination writes when the child outlives the kill grace, or when terminating a child
+/// whose spawn step failed fails. The runner's graceful shutdown passes the same name as its reason, and its timeout
+/// log writes it.
+pub const BACKEND_TERMINATE_TIMEOUT_EVENT: &str = "backend_terminate_timeout";
 
 /// Stored event types that the store folds and the usage fold name. Each one is handled or ignored by name, so a replay
 /// logs nothing for it; a stored type that no constant here names is logged once per replay pass.

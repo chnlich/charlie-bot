@@ -73,6 +73,7 @@ use crate::dispatch::{DispatchExecutor, Dispatcher};
 use crate::git;
 use crate::handoff::{self};
 use crate::kept_worktree_detach;
+use crate::later_run::EndSource;
 use crate::master_queue::{MasterQueue, PersistAndBroadcastFn, SessionCallbacks, TaskTreeActivityFn};
 use crate::master_state::TaskFinishCallback;
 use crate::push_guard_env;
@@ -415,6 +416,7 @@ impl TaskExecutionAdapter {
     option: &BackendOption,
     is_alive: Arc<dyn Fn() -> bool + Send + Sync>,
     ended_at: Option<UtcDateTime>,
+    source: EndSource,
   ) -> anyhow::Result<()> {
     let session_id = meta.id.as_str();
     let run_id = run.id.as_str();
@@ -483,7 +485,7 @@ impl TaskExecutionAdapter {
       // must not leave the newest process running.
       process_identity::terminate_latest_process(&self.features, session_id, run_id).await?;
     }
-    self.end_worker_run(meta, run, option, process_result, ended_at).await
+    self.end_worker_run(meta, run, option, process_result, ended_at, source).await
   }
 
   /// The session callbacks of a manager turn, with the task-tree activity read the queue consults.

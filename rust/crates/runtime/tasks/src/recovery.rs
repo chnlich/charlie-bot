@@ -42,10 +42,10 @@ use tokio::sync::oneshot::Receiver;
 use crate::boot_marker::{BootMarker, read_boot_recovery_marker};
 use crate::dispatch::{self, Dispatcher};
 use crate::execution::{ReviewSpawnOutcome, TaskExecutionAdapter, is_out_of_space_error};
+use crate::later_run::{EndSource, replay_skips};
 use crate::master_queue::SessionCallbacks;
 use crate::master_run::{self, TurnCancelled, TurnLetGo};
 use crate::master_state::{MasterResumeRecord, MasterResumeRequest, ResumeLiveness, TaskRunBinding, TaskSpawnCallback};
-use crate::review_supersession::review_superseded;
 use crate::spawner_prompt;
 
 pub use crate::execution::{RUN_END_LANDING_RETRY_INTERVAL, closed_task_stop_request_id};
@@ -1106,6 +1106,8 @@ async fn replay_followups_with_records(
     return Ok(());
   };
   let task_facts = node_facts.task()?;
+  // The stop requests that decide whether a later run can still start, read where the replay reads each run's outcome.
+  let run_facts = store.run_facts(session_id)?;
   let completion = Arc::clone(&adapter.completion);
   // The snapshot is in the listing's `(started_at, id)` order, so its last run is the session's newest run.
   let newest_run_id = run_records.last().map(|run| run.id.as_str());
@@ -1193,6 +1195,19 @@ async fn replay_followups_with_records(
       }
       continue;
     }
+    // An ended run that waits for a later run of its task, or that a later review supersedes, owes no replayed report:
+    // see `replay_skips`.
+    if replay_skips(
+      store,
+      &meta,
+      run,
+      run_records,
+      outcome,
+      |id| task_facts.terminal_run_outcome(id),
+      |id| run_facts.stop_requested(id, None),
+    )? {
+      continue;
+    }
     let task_type = meta.task.as_ref().and_then(|task| task.task_type);
     if run.kind == RunKind::Work {
       counters.followups += 1;
@@ -1250,12 +1265,8 @@ async fn replay_followups_with_records(
       }) {
         continue;
       }
-      adapter.after_worker_run(&meta, run, outcome.as_str(), false).await?;
+      adapter.after_worker_run(&meta, run, outcome.as_str(), false, EndSource::Recovered).await?;
     } else if run.kind == RunKind::Review {
-      // A superseded review owes no follow-up, so the pass neither runs nor counts it.
-      if review_superseded(run, run_records, |id| task_facts.terminal_run_outcome(id))? {
-        continue;
-      }
       counters.followups += 1;
       let failover_retry_id = TaskExecutionAdapter::failover_retry_id(session_id, &run.id);
       if run_records.iter().any(|candidate| {
@@ -1446,6 +1457,8 @@ async fn resume_run_checked(
   let meta =
     store.load_meta(session_id).await?.ok_or_else(|| StoreError::not_found(format!("task {session_id} not found")))?;
   let live = is_alive();
+  // A process that is no longer live ended unseen: the recovery pass drains it and settles its end.
+  let source = if live { EndSource::Observed } else { EndSource::Recovered };
   let ended_at = if live {
     dispatch::note_run_liveness(store, session_id, &run).await;
     None
@@ -1465,7 +1478,7 @@ async fn resume_run_checked(
     }
   };
   if meta.profile == TaskProfile::Worker && crate::prompts::WORKER_KINDS.contains(&run.kind.as_str()) {
-    adapter.resume_worker_run(&meta, &run, &option, is_alive, ended_at).await?;
+    adapter.resume_worker_run(&meta, &run, &option, is_alive, ended_at, source).await?;
     return Ok(false);
   }
   if meta.profile != TaskProfile::Manager || run.kind != RunKind::ManagerTurn {

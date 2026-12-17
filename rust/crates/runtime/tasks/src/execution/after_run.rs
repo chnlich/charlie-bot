@@ -8,7 +8,9 @@ use crate::cold_read_reread::{self, Judgment};
 use crate::completion::{CompletionEvidence, LandingEvidence};
 use crate::delivery_mode::Delivery;
 use crate::handoff::HandoffSource;
+use crate::later_run::{EndSource, later_run_claims_report_in_store, recovered_end_waits_in_store};
 use crate::page_read;
+use crate::review_supersession::review_superseded;
 use crate::spawner_backends;
 use crate::spawner_prompt;
 use crate::work_landing::WorkLanding;
@@ -48,8 +50,9 @@ impl TaskExecutionAdapter {
     run: &RunRecord,
     durable_outcome: &str,
     outside_stop: bool,
+    source: EndSource,
   ) -> anyhow::Result<()> {
-    let result = self.after_worker_run_inner(meta, run, durable_outcome, outside_stop).await;
+    let result = self.after_worker_run_inner(meta, run, durable_outcome, outside_stop, source).await;
     // Every end of a worker run reaches here, after its follow-up has registered any review in the worktree.
     self.remove_idle_worktree_target(&meta.id, run).await;
     // The arm is an optimization: its failure is logged and does not fail the run's chain.
@@ -70,7 +73,7 @@ impl TaskExecutionAdapter {
       .store
       .read_run_sync(session_id, run_id)?
       .ok_or_else(|| anyhow!(run_records::run_not_found_in_task_text(run_id, session_id)))?;
-    self.after_worker_run(&meta, &run, outcome, false).await
+    self.after_worker_run(&meta, &run, outcome, false, EndSource::Observed).await
   }
 
   #[cfg(feature = "test-hooks")]
@@ -111,6 +114,7 @@ impl TaskExecutionAdapter {
     run: &RunRecord,
     durable_outcome: &str,
     outside_stop: bool,
+    source: EndSource,
   ) -> anyhow::Result<()> {
     let session_id = meta.id.as_str();
     if let Some(sequence_ref) = &run.sequence_ref {
@@ -173,12 +177,20 @@ impl TaskExecutionAdapter {
       )?;
     }
 
+    // A recovered end waits while a later run of the task is queued or live, as the startup replay waits (`replay_skips`):
+    // that run's end owns the task's next step. The outcome is already recorded.
+    if source == EndSource::Recovered
+      && let Some(outcome) = RunOutcomeKind::parse(durable_outcome)
+      && recovered_end_waits_in_store(&self.features.store, meta, run, outcome)?
+    {
+      return Ok(());
+    }
     if run.kind == RunKind::Review {
       return self.after_review_run(meta, run, durable_outcome, quota_failure, failover_left, false).await;
     }
     if run.kind == RunKind::Work
       && durable_outcome == RunOutcomeKind::Success.as_str()
-      && self.report_declared_blocker_to_parent(session_id, run).await?
+      && self.report_declared_blocker_to_parent(meta, run, source).await?
     {
       return Ok(());
     }
@@ -217,6 +229,11 @@ impl TaskExecutionAdapter {
           Failover::Exhausted(message) => summary = Some(message),
           Failover::NoMember => summary = Some(self.single_model_failure_summary(meta, run).await?),
         }
+      }
+      // A recovered end records its outcome and sends no report while a later run of the task claims the task's
+      // next report; see `later_run_claims_report_in_store`.
+      if source == EndSource::Recovered && later_run_claims_report_in_store(&self.features.store, meta, run)? {
+        return Ok(());
       }
       self.report_failure_to_parent(session_id, run, durable_outcome, summary.as_deref()).await?;
     }
@@ -504,6 +521,22 @@ impl TaskExecutionAdapter {
       .store
       .read_run_sync(session_id, run.review_of_run_id.as_deref().unwrap_or_default())?
       .ok_or_else(|| anyhow!("review run {} names no recorded work Run", run.id))?;
+    // The startup replay skips the same superseded reviews, and also a failed review that a later review outlives or
+    // whose own failure the parent already holds (`replayed_failure_superseded`, `run_reported_in_store`). A live end
+    // applies only the shared rule, so a failed review's live end reports at its own end.
+    let runs = self.features.store.list_run_records_sync(session_id)?;
+    let node_facts = self.features.store.node_facts(session_id)?;
+    let task_facts = node_facts.task()?;
+    if review_superseded(run, &runs, |id| task_facts.terminal_run_outcome(id))? {
+      tracing::debug!(
+        target: "charliebot_tasks",
+        session_id,
+        run_id = %run.id,
+        work_run = %work_run.id,
+        "review_followup_superseded"
+      );
+      return Ok(());
+    }
     // A moved head's review that ended without a verdict is started once more before its failure is reported.
     if matches!(RunOutcomeKind::parse(durable_outcome), Some(RunOutcomeKind::Failed | RunOutcomeKind::Interrupted))
       && self.retry_moved_head_review(session_id, &work_run, run).await?

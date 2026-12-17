@@ -606,9 +606,9 @@ fn checked_out_branch(worktree: &Path) -> anyhow::Result<String> {
   Ok(String::from_utf8(output.stdout)?.trim().to_string())
 }
 
-/// A kept worktree keeps its task branch while a re-attached review of its work run is live. The restart replays the
-/// delivery of an earlier successful review of that work run, and the replay reaches the worktree's release. The
-/// release waits for the live review, which lands from the same checkout. When the live review ends, the release runs.
+/// A kept worktree keeps its task branch while a re-attached review of its work run is live. The restart sends nothing
+/// for an earlier successful review of that work run, which the live review supersedes, and the worktree stays on its
+/// branch. The live review lands from the same checkout. When it ends, it reports once and the release runs.
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_restart_replay_keeps_a_kept_worktree_on_its_branch_under_a_reattached_review() -> anyhow::Result<()> {
@@ -631,7 +631,9 @@ async fn a_restart_replay_keeps_a_kept_worktree_on_its_branch_under_a_reattached
     review_of_run_id: Some("run-work".to_string()),
     ..queued_run(&worker.id, run_id, RunKind::Review)
   };
-  stack.register(review("review-done")).await?;
+  // A launched review carries its start time, which orders it against the live review.
+  let started = RunRecord { started_at: Some(UtcDateTime::parse("2026-12-16T12:00:00Z")?), ..review("review-done") };
+  stack.register(started).await?;
   stack.finish(&worker.id, "review-done", RunOutcomeKind::Success).await?;
 
   let live_dir = stack.store().run_dir(&worker.id, "review-live");
@@ -650,7 +652,10 @@ async fn a_restart_replay_keeps_a_kept_worktree_on_its_branch_under_a_reattached
   stack.node_pass(&worker.id).await?;
 
   let replayed = child_reports(&stack, &manager.id)?;
-  assert_eq!(replayed.len(), 1, "the restart replayed review-done's delivery: {replayed:?}");
+  assert!(
+    replayed.is_empty(),
+    "the restart sends nothing for review-done while its later review is live: {replayed:?}"
+  );
   assert_eq!(checked_out_branch(&worktree)?, branch, "the replay released the worktree under the live review");
 
   let mut raw = std::fs::read_to_string(live_dir.join(RAW_LOG_NAME))?;
@@ -660,6 +665,8 @@ async fn a_restart_replay_keeps_a_kept_worktree_on_its_branch_under_a_reattached
   live.wait()?;
   assert_eq!(wait_for_run(&stack, &guard, &worker.id, "review-live").await?, RunOutcomeKind::Success);
   settle_until(|| Ok(checked_out_branch(&worktree)? == "HEAD")).await?;
+  let reported = child_reports(&stack, &manager.id)?;
+  assert_eq!(reported.len(), 1, "the live review reports once when it ends: {reported:?}");
   Ok(())
 }
 
@@ -1697,19 +1704,32 @@ async fn ending_worker(pool_chosen: bool, scripts: Vec<String>) -> anyhow::Resul
 
 /// A queued work run on `node_id` that runs on the `fake` backend.
 async fn ending_run(stack: &Stack, node_id: &str, run_id: &str, input_ids: Vec<String>) -> anyhow::Result<RunRecord> {
-  let record = RunRecord {
+  let record = RunRecord { input_event_ids: input_ids, ..backed_work_run(node_id, run_id) };
+  stack.register_with_task_spec(record, "synthetic script run").await
+}
+
+/// A work run on the synthetic backend, which launches and ends on its script.
+fn backed_work_run(node_id: &str, run_id: &str) -> RunRecord {
+  RunRecord {
     backend: Some(BACKEND_ID.to_string()),
     model: Some(format!("{BACKEND_ID}-model")),
-    input_event_ids: input_ids,
     ..synthetic_run(node_id, run_id, RunKind::Work)
-  };
-  stack.register_with_task_spec(record, "synthetic script run").await
+  }
 }
 
 /// Stage a raw log that ends in the 429 result, with the cursor at the start of that line, as a run whose process died
 /// unseen leaves it. Returns the raw log's write time.
 fn stage_raw_429(run_dir: &Path, age: Duration) -> anyhow::Result<SystemTime> {
   stage_raw_error(run_dir, &result_429(), age)
+}
+
+/// Stage a raw log whose one line is a successful result that carries `verdict`, as a review whose process died after its
+/// closing words leaves it.
+fn stage_raw_verdict(run_dir: &Path, verdict: &str) -> anyhow::Result<()> {
+  std::fs::create_dir_all(run_dir)?;
+  let line = json!({"type": event_types::RESULT, "subtype": "success", "result": verdict});
+  std::fs::write(run_dir.join(RAW_LOG_NAME), format!("{line}\n"))?;
+  Ok(())
 }
 
 /// Run one ending case through `entry`. Returns the stack with the manager and worker ids, the run id, and the raw
@@ -2096,6 +2116,35 @@ async fn a_dead_manager_turn_whose_backend_is_absent_at_start_reports_to_its_par
   assert_eq!(report["child_session_id"], child.id.as_str());
   let summary = report["summary"].as_str().context("the child report carries a summary")?;
   assert!(summary.contains(ABSENT_BACKEND_REFUSAL), "{report}");
+  Ok(())
+}
+
+/// A refused manager turn's report names the later turn that goes on, when that turn is queued at the refusal: the
+/// parent then does not dispatch the same work again.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_refused_manager_turn_names_the_later_turn_that_goes_on() -> anyhow::Result<()> {
+  let stack = Stack::start("exit 0").await?;
+  stack.write_access_key()?;
+  let parent = stack.node("parent-manager", None, TaskProfile::Manager, None).await?;
+  let child = stack.node("child-manager", Some(&parent.id), TaskProfile::Manager, None).await?;
+  stack.dispatch.set_executor(None);
+  let run_id = "run-refused-turn";
+  refused_run(&stack, &child.id, run_id, RunKind::ManagerTurn).await?;
+  stack.launch(&child.id, run_id, DEAD_PID, DEAD_PID_START).await?;
+  stack.queue_run(&child.id, "run-later-turn", RunKind::ManagerTurn).await?;
+
+  stack.node_pass(&child.id).await?;
+  settle_until(|| Ok(stack.child_reports(&parent.id)?.iter().any(|report| report["outcome"] == "failed"))).await?;
+  let report = stack
+    .child_reports(&parent.id)?
+    .into_iter()
+    .find(|report| report["outcome"] == "failed")
+    .context("the parent hears the refused turn")?;
+  let summary = report["summary"].as_str().context("the child report carries a summary")?;
+  assert!(summary.starts_with("this turn could not start: "), "{summary}");
+  assert!(summary.contains(ABSENT_BACKEND_REFUSAL), "{summary}");
+  assert!(summary.ends_with("; a later turn of the same session goes on"), "{summary}");
   Ok(())
 }
 
@@ -3385,7 +3434,7 @@ fn write_pending_trigger(
   label: &str,
   created_at: &str,
   fire_at: &str,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<PendingTrigger> {
   let trigger = PendingTrigger {
     id: trigger_files::fresh_uuid(),
     session_id: session_id.to_string(),
@@ -3398,7 +3447,586 @@ fn write_pending_trigger(
     fire_reason: None,
     renewed_at: Vec::new(),
   };
-  trigger_files::write_trigger(&stack.store().session_dir(session_id), &trigger)
+  trigger_files::write_trigger(&stack.store().session_dir(session_id), &trigger)?;
+  Ok(trigger)
+}
+
+/// Mark `trigger` fired, as its wake does, so a pause that reads pending triggers no longer holds.
+fn fire_trigger(stack: &Stack, session_id: &str, trigger: &PendingTrigger) -> anyhow::Result<()> {
+  let fired = PendingTrigger { status: TriggerStatus::Fired, fired_at: Some(UtcDateTime::now()), ..trigger.clone() };
+  trigger_files::write_trigger(&stack.store().session_dir(session_id), &fired)
+}
+
+/// A review of `work_run_id` registered as started at `started_at`: it has not ended, and no process is launched yet.
+async fn started_review_of(
+  stack: &Stack,
+  session_id: &str,
+  review_id: &str,
+  work_run_id: &str,
+  started_at: &str,
+) -> anyhow::Result<RunRecord> {
+  let record = RunRecord {
+    review_of_run_id: Some(work_run_id.to_string()),
+    started_at: Some(UtcDateTime::parse(started_at)?),
+    ..queued_run(session_id, review_id, RunKind::Review)
+  };
+  stack.register(record).await
+}
+
+/// A review of a work run that ended on a pending trigger: its delivery pauses and sends the parent nothing. Its
+/// work run is an unlanded success, so the delivery would otherwise report it.
+async fn unlanded_work_with_paused_review(
+  repo: &SyntheticRepo,
+  stack: &Stack,
+  worker_id: &str,
+) -> anyhow::Result<PendingTrigger> {
+  let (branch, worktree) = worktree(repo, stack, worker_id, "run-work")?;
+  let commit = Command::new("git")
+    .arg("-C")
+    .arg(&worktree)
+    .args(["commit", "--allow-empty", "-m", "unlanded synthetic change"])
+    .output()?;
+  anyhow::ensure!(commit.status.success(), "the synthetic worktree commit succeeds");
+  finished_work_run(stack, worker_id, "run-work", repo, &branch, &worktree, None).await?;
+  started_review_of(stack, worker_id, "review-paused", "run-work", "2026-12-17T13:30:00Z").await?;
+  let trigger = write_pending_trigger(stack, worker_id, "ci gate", "2026-12-17T13:30:01Z", "2099-01-01T00:00:00Z")?;
+  stack.finish(worker_id, "review-paused", RunOutcomeKind::Success).await?;
+  Ok(trigger)
+}
+
+/// The incident of release 6fd278ee37: a review paused on a trigger, and a later review of the same work run starts on
+/// that trigger's input. While the later review is live, a restart sends the parent nothing for the paused review. The
+/// later review's own end reports once, and a second restart adds nothing.
+#[tokio::test]
+#[ignore = "integration"]
+async fn restart_while_a_later_review_is_live_reports_only_the_later_review() -> anyhow::Result<()> {
+  let guard = ProcessGroupGuard::new();
+  let repo = SyntheticRepo::create()?;
+  let stack = Stack::start("exit 0").await?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_spec(&repo.repo))).await?;
+  stack.dispatch.set_executor(None);
+  let trigger = unlanded_work_with_paused_review(&repo, &stack, &worker.id).await?;
+  assert!(child_reports(&stack, &manager.id)?.is_empty(), "the paused review's live end sends nothing");
+
+  fire_trigger(&stack, &worker.id, &trigger)?;
+  stack.dispatch.admit_input(&worker.id, event_types::USER, "ci gate fired", "user", json!({})).await?;
+  // The live review registers unstarted, and its launch stamps the start time. A fixed past start would read the launched
+  // process as dead on a host that booted after it, and the restart would then drain the review.
+  let live_review = RunRecord {
+    review_of_run_id: Some("run-work".to_string()),
+    ..queued_run(&worker.id, "review-live", RunKind::Review)
+  };
+  stack.register(live_review).await?;
+  let claimed = stack.claim(&worker.id, "review-live").await?;
+  anyhow::ensure!(!claimed.is_empty(), "the later review claims the trigger's input");
+  let live_dir = stack.store().run_dir(&worker.id, "review-live");
+  std::fs::create_dir_all(&live_dir)?;
+  let assistant =
+    json!({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "reviewed"}]}});
+  std::fs::write(live_dir.join(RAW_LOG_NAME), format!("{assistant}\n"))?;
+  let mut live = Command::new("/bin/sleep").arg("30").process_group(0).spawn()?;
+  guard.track(live.id());
+  let pid_start = identity::pin_process_identity(live.id()).pid_start.expect("the live process has a stat line");
+  stack.launch(&worker.id, "review-live", live.id(), &pid_start).await?;
+
+  for _ in 0..2 {
+    stack.node_pass(&worker.id).await?;
+    assert!(
+      child_reports(&stack, &manager.id)?.is_empty(),
+      "a restart while the later review is live replays nothing for the paused review"
+    );
+  }
+
+  let mut raw = std::fs::read_to_string(live_dir.join(RAW_LOG_NAME))?;
+  raw.push_str("{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"reviewed\"}\n");
+  std::fs::write(live_dir.join(RAW_LOG_NAME), raw)?;
+  live.kill()?;
+  live.wait()?;
+  assert_eq!(wait_for_run(&stack, &guard, &worker.id, "review-live").await?, RunOutcomeKind::Success);
+
+  for _ in 0..2 {
+    stack.node_pass(&worker.id).await?;
+    let reports = child_reports(&stack, &manager.id)?;
+    assert_eq!(reports.len(), 1, "the later review reports once: {reports:?}");
+    assert_eq!(reports[0]["outcome"], "blocked");
+    assert!(reports[0]["summary"].as_str().unwrap_or_default().contains("review-live"));
+  }
+  Ok(())
+}
+
+/// A review paused on a trigger, then a later review of the same work run that ended interrupted while no server ran.
+/// The restart replays the later review's interruption once: the paused review sends nothing, and a second restart adds
+/// nothing.
+#[tokio::test]
+#[ignore = "integration"]
+async fn restart_reports_a_later_review_ended_interrupted_once_and_not_the_paused_review() -> anyhow::Result<()> {
+  let repo = SyntheticRepo::create()?;
+  let stack = Stack::start("exit 0").await?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_spec(&repo.repo))).await?;
+  stack.dispatch.set_executor(None);
+  let trigger = unlanded_work_with_paused_review(&repo, &stack, &worker.id).await?;
+  fire_trigger(&stack, &worker.id, &trigger)?;
+  started_review_of(&stack, &worker.id, "review-later", "run-work", "2026-12-17T13:33:54Z").await?;
+  stack.record_terminal(&worker.id, "review-later", RunOutcomeKind::Interrupted).await?;
+
+  for _ in 0..2 {
+    stack.node_pass(&worker.id).await?;
+    let reports = child_reports(&stack, &manager.id)?;
+    assert_eq!(reports.len(), 1, "exactly one report reaches the parent: {reports:?}");
+    assert_eq!(reports[0]["outcome"], "interrupted");
+    assert!(reports[0]["summary"].as_str().unwrap_or_default().contains("review-later"));
+  }
+  Ok(())
+}
+
+/// A failed work run whose report went undelivered, and a later work run that is live. Starts hold the failed run's
+/// report while the later run lives. When the later run fails, its own report reaches the parent once; the failed run's
+/// report follows at the next start, once, and a further start adds nothing.
+#[tokio::test]
+#[ignore = "integration"]
+async fn restart_holds_a_failed_work_runs_report_while_a_later_work_run_is_live() -> anyhow::Result<()> {
+  let guard = ProcessGroupGuard::new();
+  let stack = Stack::start("exit 0").await?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, None).await?;
+  stack.dispatch.set_executor(None);
+  let failed = RunRecord {
+    started_at: Some(UtcDateTime::parse("2026-12-17T13:00:00Z")?),
+    ..queued_run(&worker.id, "run-a", RunKind::Work)
+  };
+  stack.register(failed).await?;
+  stack.record_terminal(&worker.id, "run-a", RunOutcomeKind::Failed).await?;
+  stack.register(queued_run(&worker.id, "run-b", RunKind::Work)).await?;
+  let mut live = Command::new("/bin/sleep").arg("30").process_group(0).spawn()?;
+  guard.track(live.id());
+  let pid_start = identity::pin_process_identity(live.id()).pid_start.expect("the live process has a stat line");
+  stack.launch(&worker.id, "run-b", live.id(), &pid_start).await?;
+  let live_dir = stack.store().run_dir(&worker.id, "run-b");
+  std::fs::create_dir_all(&live_dir)?;
+  let assistant =
+    json!({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "working"}]}});
+  std::fs::write(live_dir.join(RAW_LOG_NAME), format!("{assistant}\n"))?;
+
+  for _ in 0..2 {
+    stack.boot().await?;
+    assert!(child_reports(&stack, &manager.id)?.is_empty(), "a start while the later run is live reports nothing");
+  }
+
+  live.kill()?;
+  live.wait()?;
+  stack.finish_with_error(&worker.id, "run-b", "the second attempt failed").await?;
+  let run_b_reports =
+    |reports: &[Value]| reports.iter().filter(|report| report["result_refs"] == json!(["run:run-b"])).count();
+  stack.boot().await?;
+  let reports = child_reports(&stack, &manager.id)?;
+  assert_eq!(run_b_reports(&reports), 1, "the later run's outcome reaches the parent once: {reports:?}");
+  assert_eq!(reports.len(), 1, "the later run's report supersedes the failed run's held report: {reports:?}");
+  for _ in 0..2 {
+    stack.boot().await?;
+    assert_eq!(child_reports(&stack, &manager.id)?.len(), 1, "a further start adds no report");
+  }
+  Ok(())
+}
+
+/// A failed review whose report went undelivered, and a later review of the same work run held for low disk. Starts hold
+/// the failed review's report while the held review waits. The held review ends interrupted, which supersedes the failed
+/// review: the parent gets exactly one report, the later review's, and a further start adds nothing.
+#[tokio::test]
+#[ignore = "integration"]
+async fn restart_holds_a_failed_review_while_a_later_review_is_held_then_reports_the_later_review_once()
+-> anyhow::Result<()> {
+  let repo = SyntheticRepo::create()?;
+  let stack = Stack::start("exit 0").await?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_spec(&repo.repo))).await?;
+  stack.dispatch.set_executor(None);
+  // The work run the reviews name. It is stopped before it starts, so it has no outcome for a replay to report.
+  stack.register(queued_run(&worker.id, "run-work", RunKind::Work)).await?;
+  stack.store().request_stop(&worker.id, "run-work", "the work run never starts in this fixture").await?;
+  let failed = RunRecord {
+    review_of_run_id: Some("run-work".to_string()),
+    started_at: Some(UtcDateTime::parse("2026-12-17T13:30:00Z")?),
+    ..queued_run(&worker.id, "review-failed", RunKind::Review)
+  };
+  stack.register(failed).await?;
+  stack.record_terminal(&worker.id, "review-failed", RunOutcomeKind::Failed).await?;
+  let held = RunRecord {
+    review_of_run_id: Some("run-work".to_string()),
+    held_since: Some(UtcDateTime::now()),
+    ..queued_run(&worker.id, "review-held", RunKind::Review)
+  };
+  stack.register(held).await?;
+
+  for _ in 0..2 {
+    stack.boot().await?;
+    assert!(child_reports(&stack, &manager.id)?.is_empty(), "a start while the held review waits reports nothing");
+  }
+
+  stack.record_terminal(&worker.id, "review-held", RunOutcomeKind::Interrupted).await?;
+  for _ in 0..2 {
+    stack.boot().await?;
+    let reports = child_reports(&stack, &manager.id)?;
+    assert_eq!(reports.len(), 1, "exactly one report reaches the parent: {reports:?}");
+    assert_eq!(reports[0]["outcome"], "interrupted");
+    assert!(reports[0]["summary"].as_str().unwrap_or_default().contains("review-held"));
+  }
+  Ok(())
+}
+
+/// A failed review that a restart replays, after a later review of the same work run failed and reported under its own
+/// id. The later review already holds the task's report, so the replay of the earlier review sends no second one.
+#[tokio::test]
+#[ignore = "integration"]
+async fn restart_after_a_later_review_reported_its_failure_sends_no_second_report() -> anyhow::Result<()> {
+  let repo = SyntheticRepo::create()?;
+  let stack = Stack::start("exit 0").await?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_spec(&repo.repo))).await?;
+  stack.dispatch.set_executor(None);
+  let work = RunRecord {
+    started_at: Some(UtcDateTime::parse("2026-12-17T13:00:00Z")?),
+    ..queued_run(&worker.id, "run-work", RunKind::Work)
+  };
+  stack.register(work).await?;
+  stack.record_terminal(&worker.id, "run-work", RunOutcomeKind::Success).await?;
+  // No backend can review the work run, so each review's end reports `blocked` instead of launching a review.
+  stack.pool.record_member_failure(
+    &*stack.features.config.get()?,
+    "fake",
+    event_types::QUOTA_REASON_QUOTA_ERROR,
+    "synthetic quota error",
+    None,
+  )?;
+  // The reviews take the attempt ids that the review spawner gives the work run's first and second attempts.
+  let earlier_id = control_events::stable_run_id(&worker.id, "review:run-work:1");
+  let later_id = control_events::stable_run_id(&worker.id, "review:run-work:2");
+  for (review_id, started) in [(&earlier_id, "2026-12-17T13:30:00Z"), (&later_id, "2026-12-17T13:40:00Z")] {
+    let review = RunRecord {
+      backend: Some("fake".to_string()),
+      model: Some("fake-model".to_string()),
+      review_of_run_id: Some("run-work".to_string()),
+      work_commits: Some(0),
+      started_at: Some(UtcDateTime::parse(started)?),
+      ..queued_run(&worker.id, review_id, RunKind::Review)
+    };
+    stack.register(review).await?;
+    stack.record_terminal(&worker.id, review_id, RunOutcomeKind::Failed).await?;
+  }
+  // The later review's own failure report, sourced by its own end as the live review path sends it.
+  let source = stack
+    .store()
+    .load_all_facts(&worker.id)?
+    .into_iter()
+    .rev()
+    .find(|event| {
+      event["type"].as_str() == Some(event_types::RUN_FINISHED) && event["run_id"].as_str() == Some(later_id.as_str())
+    })
+    .context("the later review's end is recorded")?;
+  {
+    let guard = stack.store().control_lock().await;
+    stack
+      .dispatch
+      .deliver_child_report_locked(
+        &guard,
+        &worker.id,
+        source,
+        "failed",
+        "review failed",
+        Some(&[format!("review:{later_id}")]),
+        Some(&manager.id),
+      )
+      .await?;
+  }
+  assert_eq!(child_reports(&stack, &manager.id)?.len(), 1, "the later review's report is recorded");
+
+  stack.boot().await?;
+  let reports = child_reports(&stack, &manager.id)?;
+  assert_eq!(reports.len(), 1, "the replayed earlier review adds no second report: {reports:?}");
+  stack.boot().await?;
+  let reports = child_reports(&stack, &manager.id)?;
+  assert_eq!(reports.len(), 1, "a second restart adds no report either: {reports:?}");
+  Ok(())
+}
+
+/// A failed work run whose report went undelivered, and a queued later run that is stopped before it starts. While the
+/// later run waits to start, a start holds the failed run's report. The stop makes the later run unable to start, and
+/// the failed run's report then reaches the parent once, also across a restart.
+#[tokio::test]
+#[ignore = "integration"]
+async fn restart_releases_a_failed_work_runs_report_once_its_later_run_can_never_start() -> anyhow::Result<()> {
+  let stack = Stack::start("exit 0").await?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, None).await?;
+  stack.dispatch.set_executor(None);
+  let failed = RunRecord {
+    started_at: Some(UtcDateTime::parse("2026-12-17T13:00:00Z")?),
+    ..queued_run(&worker.id, "run-a", RunKind::Work)
+  };
+  stack.register(failed).await?;
+  stack.record_terminal(&worker.id, "run-a", RunOutcomeKind::Failed).await?;
+  stack.register(queued_run(&worker.id, "run-b", RunKind::Work)).await?;
+
+  stack.boot().await?;
+  assert!(child_reports(&stack, &manager.id)?.is_empty(), "the queued later run holds the failed run's report");
+  stack.store().request_stop(&worker.id, "run-b", "the operator stopped the queued run").await?;
+  for _ in 0..2 {
+    stack.boot().await?;
+    let reports = child_reports(&stack, &manager.id)?;
+    assert_eq!(reports.len(), 1, "the failed run's report reaches the parent once: {reports:?}");
+    assert_eq!(reports[0]["result_refs"], json!(["run:run-a"]));
+  }
+  Ok(())
+}
+
+/// A run whose backend is gone closes failed at the boot that resumes it, while `later` waits to start behind it. That
+/// boot sends the parent nothing: the later run owns the task's next report.
+async fn hold_refused_run(stack: &Stack, manager_id: &str, worker_id: &str, later: RunRecord) -> anyhow::Result<()> {
+  refused_run(stack, worker_id, "run-a", RunKind::Work).await?;
+  stack.launch(worker_id, "run-a", DEAD_PID, DEAD_PID_START).await?;
+  stack.register_with_task_spec(later, "synthetic script run").await?;
+  stack.boot().await?;
+  assert_eq!(stack.wait_terminal(worker_id, "run-a").await?, RunOutcomeKind::Failed);
+  assert!(child_reports(stack, manager_id)?.is_empty(), "the start holds the refused run's report");
+  Ok(())
+}
+
+/// A drained run that failed while a later run of its task waits to start sends the parent nothing at the drain. The
+/// drain records the failure, and the later run's end owns the task's next report.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_drained_failed_run_holds_its_report_while_a_later_run_waits() -> anyhow::Result<()> {
+  let (stack, manager_id, worker_id) = ending_worker(false, vec![result_script("unused")]).await?;
+  stack.dispatch.set_executor(None);
+  ending_run(&stack, &worker_id, "run-a", Vec::new()).await?;
+  stack.launch(&worker_id, "run-a", DEAD_PID, DEAD_PID_START).await?;
+  stage_raw_429(&stack.store().run_dir(&worker_id, "run-a"), Duration::from_secs(3600))?;
+  ending_run(&stack, &worker_id, "run-b", Vec::new()).await?;
+
+  stack.node_pass(&worker_id).await?;
+  assert_eq!(stack.wait_terminal(&worker_id, "run-a").await?, RunOutcomeKind::Failed);
+  assert!(child_reports(&stack, &manager_id)?.is_empty(), "the drain holds the failed run's report");
+  Ok(())
+}
+
+/// A drained run that declared a blocker while a later run of its task waits to start sends the parent nothing at the
+/// drain. The later run's own end is the task's one report, and the held blocker is not sent after it.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_drained_blocker_holds_its_report_while_a_later_run_waits() -> anyhow::Result<()> {
+  let (stack, manager_id, worker_id) = ending_worker(false, vec![result_script("later run")]).await?;
+  stack.dispatch.set_executor(None);
+  ending_run(&stack, &worker_id, "run-a", Vec::new()).await?;
+  stack.launch(&worker_id, "run-a", DEAD_PID, DEAD_PID_START).await?;
+  let run_dir = stack.store().run_dir(&worker_id, "run-a");
+  stage_raw_result(&run_dir, Duration::from_secs(3600))?;
+  std::fs::write(run_dir.join(charliebot_tasks::review::REPORT_FILE_NAME), "BLOCKED: the API key is missing\n")?;
+  ending_run(&stack, &worker_id, "run-b", Vec::new()).await?;
+
+  stack.node_pass(&worker_id).await?;
+  assert_eq!(stack.wait_terminal(&worker_id, "run-a").await?, RunOutcomeKind::Success);
+  assert!(child_reports(&stack, &manager_id)?.is_empty(), "the drain holds the declared blocker");
+
+  stack.adapter.launch(&worker_id, "run-b")?;
+  assert_eq!(stack.wait_terminal(&worker_id, "run-b").await?, RunOutcomeKind::Success);
+  settle_until(|| Ok(!child_reports(&stack, &manager_id)?.is_empty())).await?;
+  assert_one_report_with_no_restart(&stack, &manager_id).await
+}
+
+/// A review that a boot drains as a success, whose verdict does not land its work, while a queued later review waits:
+/// the drain sends the parent nothing. The later review's own end is the task's one report.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_drained_review_holds_its_blocked_report_while_a_later_review_waits() -> anyhow::Result<()> {
+  let repo = SyntheticRepo::create()?;
+  let stack = Stack::start("exit 0").await?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_spec(&repo.repo))).await?;
+  stack.dispatch.set_executor(None);
+  let (branch, worktree) = worktree(&repo, &stack, &worker.id, "run-work")?;
+  let commit = Command::new("git")
+    .arg("-C")
+    .arg(&worktree)
+    .args(["commit", "--allow-empty", "-m", "unlanded synthetic change"])
+    .output()?;
+  anyhow::ensure!(commit.status.success(), "the synthetic worktree commit succeeds");
+  finished_work_run(&stack, &worker.id, "run-work", &repo, &branch, &worktree, None).await?;
+  started_review_of(&stack, &worker.id, "review-a", "run-work", "2026-12-17T13:30:00Z").await?;
+  let later =
+    RunRecord { review_of_run_id: Some("run-work".to_string()), ..queued_run(&worker.id, "review-b", RunKind::Review) };
+  stack.register(later).await?;
+  stack.launch(&worker.id, "review-a", DEAD_PID, DEAD_PID_START).await?;
+  stage_raw_verdict(&stack.store().run_dir(&worker.id, "review-a"), "changes requested: the diff misses a test")?;
+
+  stack.node_pass(&worker.id).await?;
+  assert_eq!(stack.wait_terminal(&worker.id, "review-a").await?, RunOutcomeKind::Success);
+  assert!(child_reports(&stack, &manager.id)?.is_empty(), "the drain holds the review's blocked report");
+  Ok(())
+}
+
+/// A run whose backend is gone, resumed at a boot while a queued later run waits, sends the parent nothing at the boot.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_refused_start_holds_its_report_while_a_later_run_waits() -> anyhow::Result<()> {
+  let (stack, manager_id, worker_id) = ending_worker(false, vec![result_script("unused")]).await?;
+  stack.dispatch.set_executor(None);
+  hold_refused_run(&stack, &manager_id, &worker_id, backed_work_run(&worker_id, "run-b")).await?;
+  stack.boot().await?;
+  assert!(child_reports(&stack, &manager_id)?.is_empty(), "a second start still holds the report");
+  Ok(())
+}
+
+/// A worker task on a server that is not ready yet, which the boot pass starts before readiness; `ending_worker` starts
+/// its runs once ready.
+async fn ending_worker_before_ready(scripts: Vec<String>) -> anyhow::Result<(Stack, String, String)> {
+  let scripts = Scripts::new(scripts);
+  let options = ["fake", "fake2"]
+    .map(|id| BackendOption { billing: Some(PoolBilling::Subscription), ..scripts.option(id, BACKEND_TYPE) })
+    .to_vec();
+  let route = vec!["fake".to_string(), "fake2".to_string()];
+  let stack = Stack::start_on_home_before_ready(Arc::new(tempfile::tempdir()?), options, route).await?;
+  stack.write_access_key()?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(script_run_spec())).await?;
+  Ok((stack, manager.id, worker.id))
+}
+
+/// A queued run whose backend is gone, launched by the boot pass, sends the parent nothing at the boot while a later
+/// queued run waits. The later run's end is the task's one report, and a restart after it adds none.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_boot_launch_refusal_holds_its_report_while_a_later_run_waits() -> anyhow::Result<()> {
+  let (stack, manager_id, worker_id) = ending_worker_before_ready(vec![result_script("later run")]).await?;
+  stack.dispatch.admit_input(&worker_id, event_types::USER, "Start the task.", "user", json!({})).await?;
+  refused_run(&stack, &worker_id, "run-a", RunKind::Work).await?;
+  stack.claim(&worker_id, "run-a").await?;
+  stack.register_with_task_spec(backed_work_run(&worker_id, "run-b"), "synthetic script run").await?;
+
+  stack.boot().await?;
+  assert_eq!(stack.wait_terminal(&worker_id, "run-a").await?, RunOutcomeKind::Failed);
+  // run-a's refusal decides its report while run-b is queued. The dispatch after run-a's end then starts run-b, so
+  // run-b's end is the one report, whether or not the boot has returned by then.
+  assert_eq!(stack.wait_terminal(&worker_id, "run-b").await?, RunOutcomeKind::Success);
+  settle_until(|| Ok(!child_reports(&stack, &manager_id)?.is_empty())).await?;
+  assert_one_report_with_no_restart(&stack, &manager_id).await
+}
+
+/// A refused launch after readiness holds its report too: a launch refusal is a recovered end whenever it lands. While a
+/// later queued run waits, the failure is held, and the later run's end is the task's one report.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_refused_launch_after_readiness_holds_its_report_while_a_later_run_waits() -> anyhow::Result<()> {
+  let (stack, manager_id, worker_id) = ending_worker(false, vec![result_script("later run")]).await?;
+  stack.dispatch.set_executor(None);
+  refused_run(&stack, &worker_id, "run-a", RunKind::Work).await?;
+  stack.register_with_task_spec(backed_work_run(&worker_id, "run-b"), "synthetic script run").await?;
+  stack.adapter.launch(&worker_id, "run-a")?;
+  assert_eq!(stack.wait_terminal(&worker_id, "run-a").await?, RunOutcomeKind::Failed);
+  assert!(child_reports(&stack, &manager_id)?.is_empty(), "the live refusal holds its report while run-b waits");
+  stack.adapter.launch(&worker_id, "run-b")?;
+  assert_eq!(stack.wait_terminal(&worker_id, "run-b").await?, RunOutcomeKind::Success);
+  settle_until(|| Ok(!child_reports(&stack, &manager_id)?.is_empty())).await?;
+  assert_one_report_with_no_restart(&stack, &manager_id).await
+}
+
+/// A queued run that the boot pass defers, because its node holds a live run until readiness, is refused by the drain
+/// that launches it after readiness. The refusal holds its report while a later queued run waits.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_refusal_the_boot_defers_and_the_drain_launches_holds_its_report_while_a_later_run_waits()
+-> anyhow::Result<()> {
+  let guard = ProcessGroupGuard::new();
+  let (stack, manager_id, worker_id) = ending_worker_before_ready(vec![result_script("later run")]).await?;
+  stack.register_with_task_spec(backed_work_run(&worker_id, "run-live"), "synthetic script run").await?;
+  let live = Command::new("/bin/sleep").arg("30").process_group(0).spawn()?;
+  guard.track(live.id());
+  let pid_start = identity::pin_process_identity(live.id()).pid_start.expect("the live process has a stat line");
+  stack.launch(&worker_id, "run-live", live.id(), &pid_start).await?;
+  refused_run(&stack, &worker_id, "run-a", RunKind::Work).await?;
+  stack.register_with_task_spec(backed_work_run(&worker_id, "run-b"), "synthetic script run").await?;
+
+  stack.boot().await?;
+  let deferred = stack.store().read_run_sync(&worker_id, "run-a")?.context("run-a is recorded")?;
+  assert!(deferred.pid.is_none(), "the boot pass defers the launch of run-a until readiness");
+  stack.features.services.startup_stop.mark_ready();
+  stack.record_terminal(&worker_id, "run-live", RunOutcomeKind::Success).await?;
+  // The post-readiness drain dispatches each deferred session; this is its dispatch of the session.
+  stack.dispatch.dispatch_pending(&worker_id).await?;
+  assert_eq!(stack.wait_terminal(&worker_id, "run-a").await?, RunOutcomeKind::Failed);
+  // The refusal decided its report while run-b was queued; the dispatch after run-a's end starts run-b, and run-b's end
+  // is the one report.
+  assert_eq!(stack.wait_terminal(&worker_id, "run-b").await?, RunOutcomeKind::Success);
+  settle_until(|| Ok(!child_reports(&stack, &manager_id)?.is_empty())).await?;
+  assert_one_report_with_no_restart(&stack, &manager_id).await
+}
+
+/// The later run's success ends the task: its parent hears one report, and the held failure is not sent after it.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_later_run_that_succeeds_reports_once_and_the_held_failure_follows_nothing() -> anyhow::Result<()> {
+  let (stack, manager_id, worker_id) = ending_worker(false, vec![result_script("later run")]).await?;
+  stack.dispatch.set_executor(None);
+  hold_refused_run(&stack, &manager_id, &worker_id, backed_work_run(&worker_id, "run-b")).await?;
+  stack.adapter.launch(&worker_id, "run-b")?;
+  assert_eq!(stack.wait_terminal(&worker_id, "run-b").await?, RunOutcomeKind::Success);
+  settle_until(|| Ok(!child_reports(&stack, &manager_id)?.is_empty())).await?;
+  assert_one_report_with_no_restart(&stack, &manager_id).await
+}
+
+/// The later run's failure is the task's one report: the held failure is not sent after it.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_later_run_that_fails_reports_once_and_the_held_failure_follows_nothing() -> anyhow::Result<()> {
+  let (stack, manager_id, worker_id) = ending_worker(false, vec![events_script(&[result_429()], 1)]).await?;
+  stack.dispatch.set_executor(None);
+  hold_refused_run(&stack, &manager_id, &worker_id, backed_work_run(&worker_id, "run-b")).await?;
+  stack.adapter.launch(&worker_id, "run-b")?;
+  assert_eq!(stack.wait_terminal(&worker_id, "run-b").await?, RunOutcomeKind::Failed);
+  settle_until(|| Ok(!child_reports(&stack, &manager_id)?.is_empty())).await?;
+  assert_one_report_with_no_restart(&stack, &manager_id).await
+}
+
+/// A later run cancelled before it started is the task's end: its parent hears one report, and the held failure is not
+/// sent after it.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_later_run_cancelled_before_start_reports_once_and_the_held_failure_follows_nothing() -> anyhow::Result<()> {
+  let (stack, manager_id, worker_id) = ending_worker(false, vec![result_script("unused")]).await?;
+  stack.dispatch.set_executor(None);
+  hold_refused_run(&stack, &manager_id, &worker_id, backed_work_run(&worker_id, "run-b")).await?;
+  stack.store().request_stop(&worker_id, "run-b", "the operator cancelled the queued run").await?;
+  // The launch of the queued run sees its stop request and settles the run without a process.
+  stack.adapter.launch(&worker_id, "run-b")?;
+  settle_until(|| Ok(!child_reports(&stack, &manager_id)?.is_empty())).await?;
+  assert_one_report_with_no_restart(&stack, &manager_id).await
+}
+
+/// A later run refused at its own start ends the task: its parent hears one report, and the held failure is not sent
+/// after it.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_later_run_refused_at_its_start_reports_once_and_the_held_failure_follows_nothing() -> anyhow::Result<()> {
+  let (stack, manager_id, worker_id) = ending_worker(false, vec![result_script("unused")]).await?;
+  stack.dispatch.set_executor(None);
+  // A later run that records no backend is refused at its launch, as the live launch resolves its backend: the refusal
+  // lands on the run as its failure.
+  let unbacked = RunRecord { backend: None, model: None, ..synthetic_run(&worker_id, "run-b", RunKind::Work) };
+  hold_refused_run(&stack, &manager_id, &worker_id, unbacked).await?;
+  stack.adapter.launch(&worker_id, "run-b")?;
+  assert_eq!(stack.wait_terminal(&worker_id, "run-b").await?, RunOutcomeKind::Failed);
+  settle_until(|| Ok(!child_reports(&stack, &manager_id)?.is_empty())).await?;
+  assert_one_report_with_no_restart(&stack, &manager_id).await
+}
+
+/// The parent holds exactly one report, and a restart after that adds none.
+async fn assert_one_report_with_no_restart(stack: &Stack, manager_id: &str) -> anyhow::Result<()> {
+  let reports = child_reports(stack, manager_id)?;
+  assert_eq!(reports.len(), 1, "one end, one report without a restart: {reports:?}");
+  assert_ne!(reports[0]["result_refs"], json!(["run:run-a"]), "the held failure is not sent: {reports:?}");
+  stack.boot().await?;
+  assert_eq!(child_reports(stack, manager_id)?.len(), 1, "a restart after the later run's report adds none");
+  Ok(())
 }
 
 /// A worker run that ended on a pending trigger of the worker's own sends the manager nothing, at its live end and when
@@ -3700,11 +4328,13 @@ async fn recovery_reports_a_failed_worker_run_with_the_error_that_ended_it() -> 
   Ok(())
 }
 
-/// A failed run whose retry an operator registered still reports its parent at replay: the operator's retry is not
-/// the failed run's follow-up, so the report is not lost.
+/// A failed run whose operator-registered retry waits to start holds its report: the retry owns the task's next report,
+/// as a later run that waits to start does. Once the operator stops the retry, it can never start, and the failed run's
+/// report reaches the parent once, also across a restart.
 #[tokio::test]
 #[ignore = "integration"]
-async fn recovery_replays_a_failed_run_whose_retry_an_operator_registered() -> anyhow::Result<()> {
+async fn recovery_replays_a_failed_run_whose_retry_an_operator_registered_once_the_retry_cannot_start()
+-> anyhow::Result<()> {
   let stack = Stack::start("exit 0").await?;
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
   let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, None).await?;
@@ -3716,11 +4346,21 @@ async fn recovery_replays_a_failed_run_whose_retry_an_operator_registered() -> a
     .create_retry_run_locked(&guard, &worker.id, "operator-retry", "run-failed", None, retry_fields())
     .await?;
   drop(guard);
+  let retry = stack
+    .run_records(&worker.id)?
+    .into_iter()
+    .find(|candidate| candidate.retry_of_run_id.as_deref() == Some("run-failed"))
+    .context("the operator registered its retry")?;
 
   stack.node_pass(&worker.id).await?;
-  let reports = child_reports(&stack, &manager.id)?;
-  assert_eq!(reports.len(), 1, "the operator's retry does not stand in for the failed run's report: {reports:?}");
-  assert_eq!(reports[0]["result_refs"], json!(["run:run-failed"]));
+  assert_eq!(child_reports(&stack, &manager.id)?.len(), 0, "the queued retry holds the failed run's report");
+  stack.store().request_stop(&worker.id, &retry.id, "the operator cancelled the retry").await?;
+  for _ in 0..2 {
+    stack.boot().await?;
+    let reports = child_reports(&stack, &manager.id)?;
+    assert_eq!(reports.len(), 1, "the failed run's report reaches the parent once: {reports:?}");
+    assert_eq!(reports[0]["result_refs"], json!(["run:run-failed"]));
+  }
   Ok(())
 }
 
@@ -5058,6 +5698,27 @@ async fn boot_replay_rechecks_close_requests_against_the_run_snapshot() -> anyho
       assert_eq!(state, "archived", "{label}");
     }
   }
+  Ok(())
+}
+
+/// A close request owned by an ended manager turn waits while a later turn of the session is queued: `close_now` refuses a
+/// session with a run that is live or waits to start (`run_blockers`). The close goes out once that turn can never start.
+#[tokio::test]
+#[ignore = "integration"]
+async fn boot_replay_holds_a_close_while_a_queued_later_manager_turn_waits() -> anyhow::Result<()> {
+  let stack = Stack::start("exit 0").await?;
+  let manager = stack.node("close-manager", None, TaskProfile::Manager, None).await?;
+  stack.register(manager_turn(&manager.id, "owner-run", "2026-10-18T10:00:00Z")).await?;
+  save_close_request(&stack, &manager.id, "archive-owner", "owner-run").await?;
+  land_finish_alone(&stack, &manager.id, "owner-run").await?;
+  let mut queued = synthetic_run(&manager.id, "queued-run", RunKind::ManagerTurn);
+  queued.backend = Some(BACKEND_ID.to_string());
+  stack.register(queued).await?;
+  recovery::reconcile_task_tree(&stack.features, &stack.adapter).await?;
+  assert_eq!(stack.store().task_state(&manager.id)?, "open", "the queued turn holds the close");
+  stack.store().request_stop(&manager.id, "queued-run", "the operator stopped the queued turn").await?;
+  recovery::reconcile_task_tree(&stack.features, &stack.adapter).await?;
+  assert_eq!(stack.store().task_state(&manager.id)?, "archived", "a turn that can never start releases the close");
   Ok(())
 }
 

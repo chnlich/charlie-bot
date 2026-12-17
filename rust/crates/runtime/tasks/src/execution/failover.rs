@@ -5,6 +5,7 @@ use super::model::*;
 use super::support::*;
 use crate::auto_switch::{self, MemberSwitch};
 use crate::handoff::HandoffSource;
+use crate::later_run::{EndSource, later_run_claims_report_in_store};
 use crate::master_run;
 use crate::refused_turn;
 use crate::spawner_backends;
@@ -134,14 +135,21 @@ impl TaskExecutionAdapter {
     self.report_failure_to_parent_with_decider(session_id, run, outcome, summary, None).await
   }
 
+  /// Report the blocker a worker run declared, and return true when the blocker owns the run's end. A recovered end
+  /// keeps the blocker unsent while a later run of its task claims the task's next report
+  /// (`later_run_claims_report_in_store`): that run's own end reports.
   pub(crate) async fn report_declared_blocker_to_parent(
     &self,
-    session_id: &str,
+    meta: &SessionMetadata,
     run: &RunRecord,
+    source: EndSource,
   ) -> anyhow::Result<bool> {
-    let run_dir = self.features.store.run_dir(session_id, &run.id);
+    let run_dir = self.features.store.run_dir(&meta.id, &run.id);
     let Some(summary) = crate::worker_blocker::read_report(&run_dir)? else { return Ok(false) };
-    self.report_failure_to_parent(session_id, run, "blocked", Some(&summary)).await?;
+    if source == EndSource::Recovered && later_run_claims_report_in_store(&self.features.store, meta, run)? {
+      return Ok(true);
+    }
+    self.report_failure_to_parent(&meta.id, run, "blocked", Some(&summary)).await?;
     Ok(true)
   }
 

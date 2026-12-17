@@ -11,6 +11,7 @@ use super::prompt_retry::is_unreadable_prompt_launch;
 use super::start_refusal::is_stop_return;
 use super::support::*;
 use crate::handoff::{self, HandoffNote};
+use crate::later_run::EndSource;
 use crate::prompts::{self, OverlayError, PromptSnapshot, TaskPromptError};
 use crate::session_anchors;
 use crate::spawner_backends;
@@ -195,7 +196,8 @@ impl TaskExecutionAdapter {
         if is_unreadable_prompt_launch(&error, run.kind) {
           return Ok(self.refuse_prompt_launch(&meta, &run, launch_prompt, &error).await?);
         }
-        self.land_launch_failure(&meta, &run, &error, launch_error_class(&error, "RuntimeError")).await;
+        let error_kind = launch_error_class(&error, "RuntimeError");
+        self.land_launch_failure(&meta, &run, &error, error_kind).await;
         return Err(error);
       }
     }
@@ -579,6 +581,8 @@ impl TaskExecutionAdapter {
     Ok(())
   }
 
+  /// Lands a launch the server refused, as a recovered end whether it refused before or after readiness: the refused
+  /// run holds its failure report while a later run of its task waits, since that later run's end owns the report.
   pub(crate) async fn land_launch_failure(
     &self,
     meta: &SessionMetadata,
@@ -617,7 +621,7 @@ impl TaskExecutionAdapter {
           .ok_or_else(|| StoreError::not_found(run_records::run_not_found_in_task_text(run_id, session_id)))?;
         let durable =
           self.terminal_outcome(session_id, run_id)?.unwrap_or_else(|| RunOutcomeKind::Failed.as_str().to_string());
-        self.after_worker_run(meta, &run, &durable, false).await?;
+        self.after_worker_run(meta, &run, &durable, false, EndSource::Recovered).await?;
       }
       Ok::<(), anyhow::Error>(())
     }

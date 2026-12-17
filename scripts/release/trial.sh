@@ -90,11 +90,11 @@
 # created-cgroups, sweep-check, run-page), and it supplies the mock-home (copy-usage-ledger). A kit change to that
 # tree-role interface (a tree verb, a config template key or an HTTP route) raises the floor check in trial-side-cli.sh.
 #
-# Exit: the command's exit code; 1 a foreign cgroup removal, a remaining child process, a cleanup failure, a server
-# that did not become ready on its own port, a server that stopped before the wait for its runs ended, a server that
-# did not exit on SIGTERM, a server that its scope's OOM killer ended, a scope memory sample that cannot be read, or a
-# scheduled task that the started server does not read as disabled; 2 the preflight failed, nothing started; 74 a copy
-# stopped below --free-floor-mib before it wrote anything.
+# Exit: the command's exit code; 1 a sweep removal outside the session prefix, a remaining child process, a cleanup
+# failure, a server that did not become ready on its own port, a server that stopped before the wait for its runs
+# ended, a server that did not exit on SIGTERM, a server that its scope's OOM killer ended, a scope memory sample
+# that cannot be read, or a scheduled task that the started server does not read as disabled; 2 the preflight failed,
+# nothing started; 74 a copy stopped below --free-floor-mib before it wrote anything.
 # Evidence goes to $CHARLIEBOT_RELEASE_RUN_DIR/trial-<UTC>/ (or a directory under $CHARLIEBOT_RELEASE_LOG_DIR) and is
 # kept after a failure.
 set -uo pipefail
@@ -1606,8 +1606,8 @@ cron_disabled_readback() {
 }
 
 run_serve_mode() {
-  # One caller command. The exit code is the command's, demoted to 1 by a foreign cgroup removal (sweep-check) or any
-  # cleanup failure.
+  # One caller command. The exit code is the command's, demoted to 1 by a sweep removal outside the session prefix
+  # (sweep-check) or any cleanup failure.
   local cmd_rc=0 sweep_failed=0 cleanup_failed=0
   local wait_started server_pid server_state server_status state stray_pids disabled_tasks
   local stray_pid child_wait_started child_wait_now stray_list

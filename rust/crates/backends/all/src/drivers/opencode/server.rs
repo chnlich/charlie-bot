@@ -46,7 +46,7 @@ mod turns;
 use charliebot_agents::cli_base::apply_proxy_env;
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_agents::transport::identity::{is_same_process, try_read_pid_stat};
-use charliebot_agents::transport::kill::kill_process_group;
+use charliebot_agents::transport::kill::kill_owned_process_group;
 use charliebot_agents::transport::spawn::{
   SpawnSetup, SpawnSpec, SpawnedChild, spawn_detached_files,
 };
@@ -527,6 +527,7 @@ impl OpenCodeServer {
     env.remove(RUN_TOKEN_ENV);
     env.remove(SESSION_ID_ENV);
     env.extend(self.pool()?.host.extra_env.clone());
+    env.insert(home::CHARLIEBOT_HOME_ENV.to_string(), host.profile_home.display().to_string());
     env.insert(paths::XDG_DATA_HOME_ENV.to_string(), host.data_dir().display().to_string());
     env.insert(protocol::XDG_STATE_HOME_VAR.to_string(), host.state_dir().display().to_string());
     env.insert(protocol::XDG_CACHE_HOME_VAR.to_string(), host.cache_dir().display().to_string());
@@ -987,7 +988,7 @@ impl OpenCodeServerPool {
     for (run, run_directory) in live_runs {
       let Some(turn) = relay::read_turn_record(&run_directory)? else {
         if let Some(pid) = run.pid {
-          kill_process_group(pid, Signal::SIGTERM);
+          kill_owned_process_group(pid, profile_home, Signal::SIGTERM);
         }
         continue;
       };
@@ -1036,7 +1037,7 @@ impl OpenCodeServerPool {
             .context(format!("decoding OpenCode server record {}", entry.path().display())),
         })?;
         if is_same_process(record.pid, &record.pid_start) {
-          kill_process_group(record.pid, Signal::SIGTERM);
+          kill_owned_process_group(record.pid, profile_home, Signal::SIGTERM);
         }
         match fs::remove_file(entry.path()) {
           Ok(()) => {}

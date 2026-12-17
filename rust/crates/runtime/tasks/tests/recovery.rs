@@ -27,6 +27,7 @@ use charliebot_core::config::{
   BackendOption, CallClass, CallTarget, CharlieBotConfig, PoolBilling, PoolConfig, PoolMember, PoolRule,
 };
 use charliebot_core::event_types;
+use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use charliebot_services::backend::{
   AgentBackend, BackendFactory, BackendLifecycle, BackendTraits, BackendTypeRegistration, Env, LaunchArgs, ResumeStyle,
   Translate, TransportKind,
@@ -119,6 +120,7 @@ async fn captured_run(
   let child = Command::new(std::env::current_exe()?)
     .args(["--exact", "final_stdout_supervisor_subprocess_entry", "--ignored"])
     .env("TEST_CAPTURE_DIR", &directory)
+    .env(CHARLIEBOT_HOME_ENV, stack.home.path())
     .current_dir(&directory)
     .process_group(0)
     .stdout(std::process::Stdio::null())
@@ -500,7 +502,8 @@ async fn restart_after_launch_reattaches_live_process() -> anyhow::Result<()> {
   stack.queue_run(&worker.id, "run-live", RunKind::Work).await?;
   stage_raw_result(&stack.store().run_dir(&worker.id, "run-live"), Duration::from_secs(1))?;
 
-  let mut live = Command::new("/bin/sleep").arg("30").process_group(0).spawn()?;
+  let mut live =
+    Command::new("/bin/sleep").arg("30").env(CHARLIEBOT_HOME_ENV, stack.home.path()).process_group(0).spawn()?;
   guard.track(live.id());
   let identity = identity::pin_process_identity(live.id());
   let pid_start = identity.pid_start.expect("the live process has a stat line");
@@ -535,7 +538,8 @@ async fn a_restart_resumes_a_live_run_recorded_on_a_pool_id() -> anyhow::Result<
   stack.register(pool_run).await?;
   stage_raw_result(&stack.store().run_dir(&worker.id, "run-pool"), Duration::from_secs(1))?;
 
-  let mut live = Command::new("/bin/sleep").arg("30").process_group(0).spawn()?;
+  let mut live =
+    Command::new("/bin/sleep").arg("30").env(CHARLIEBOT_HOME_ENV, stack.home.path()).process_group(0).spawn()?;
   guard.track(live.id());
   let identity = identity::pin_process_identity(live.id());
   let pid_start = identity.pid_start.expect("the live process has a stat line");
@@ -567,7 +571,8 @@ async fn a_reattached_single_model_run_on_quota_reports_the_model_and_its_recove
   let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(script_run_spec())).await?;
   stack.queue_run(&worker.id, "run-live", RunKind::Work).await?;
 
-  let mut live = Command::new("/bin/sleep").arg("30").process_group(0).spawn()?;
+  let mut live =
+    Command::new("/bin/sleep").arg("30").env(CHARLIEBOT_HOME_ENV, stack.home.path()).process_group(0).spawn()?;
   guard.track(live.id());
   let identity = identity::pin_process_identity(live.id());
   let pid_start = identity.pid_start.expect("the live process has a stat line");
@@ -635,7 +640,8 @@ async fn a_restart_replay_keeps_a_kept_worktree_on_its_branch_under_a_reattached
     json!({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "landing"}]}});
   std::fs::write(live_dir.join(RAW_LOG_NAME), format!("{assistant}\n"))?;
   stack.register(review("review-live")).await?;
-  let mut live = Command::new("/bin/sleep").arg("30").process_group(0).spawn()?;
+  let mut live =
+    Command::new("/bin/sleep").arg("30").env(CHARLIEBOT_HOME_ENV, stack.home.path()).process_group(0).spawn()?;
   guard.track(live.id());
   let pid_start = identity::pin_process_identity(live.id()).pid_start.expect("the live process has a stat line");
   stack.launch(&worker.id, "review-live", live.id(), &pid_start).await?;
@@ -682,11 +688,17 @@ fn environ_login(pid: u32) -> String {
     .unwrap_or_default()
 }
 
-/// Spawns `/bin/sleep 30` in its own process group with `CLAUDE_CONFIG_DIR` set to `login`, and returns once that login
-/// reads back from its environment. `spawn` returns before the kernel finishes the exec: until the new image's
-/// environment is laid out, `/proc/<pid>/environ` reads empty, so a pass that reads the login at once sees none.
-async fn spawn_login_sleep(login: &str) -> anyhow::Result<std::process::Child> {
-  let child = Command::new("/bin/sleep").arg("30").env("CLAUDE_CONFIG_DIR", login).process_group(0).spawn()?;
+/// Spawns `/bin/sleep 30` in its own process group with `CLAUDE_CONFIG_DIR` set to `login` and `CHARLIEBOT_HOME` set
+/// to `home`, and returns once that login reads back from its environment. `spawn` returns before the kernel finishes
+/// the exec: until the new image's environment is laid out, `/proc/<pid>/environ` reads empty, so a pass that reads the
+/// login at once sees none.
+async fn spawn_login_sleep(login: &str, home: &Path) -> anyhow::Result<std::process::Child> {
+  let child = Command::new("/bin/sleep")
+    .arg("30")
+    .env("CLAUDE_CONFIG_DIR", login)
+    .env(CHARLIEBOT_HOME_ENV, home)
+    .process_group(0)
+    .spawn()?;
   let pid = child.id();
   settle_until(|| Ok(environ_login(pid) == login)).await?;
   Ok(child)
@@ -766,7 +778,7 @@ async fn a_reattach_hold_follows_the_recorded_member_not_the_present_pick() -> a
   stack.register(pool_run).await?;
   stage_raw_result(&stack.store().run_dir(&worker.id, "run-mixed"), Duration::from_secs(1))?;
 
-  let mut live = spawn_login_sleep("/synthetic/recorded-login").await?;
+  let mut live = spawn_login_sleep("/synthetic/recorded-login", stack.home.path()).await?;
   guard.track(live.id());
   let pid_start = identity::pin_process_identity(live.id()).pid_start.context("a stat line")?;
   stack.launch(&worker.id, "run-mixed", live.id(), &pid_start).await?;
@@ -796,10 +808,10 @@ async fn boot_reattach_holds_the_login_each_live_process_environ_names() -> anyh
   let keyed = stack.node("keyed", None, TaskProfile::Worker, Some(keyed_spec)).await?;
   let plain = stack.node("plain", None, TaskProfile::Worker, Some(script_run_spec())).await?;
 
-  let mut keyed_process = spawn_login_sleep("/synthetic/keyed-login").await?;
+  let mut keyed_process = spawn_login_sleep("/synthetic/keyed-login", stack.home.path()).await?;
   guard.track(keyed_process.id());
   let keyed_identity = identity::pin_process_identity(keyed_process.id());
-  let mut plain_process = spawn_login_sleep("/synthetic/plain-login").await?;
+  let mut plain_process = spawn_login_sleep("/synthetic/plain-login", stack.home.path()).await?;
   guard.track(plain_process.id());
   let plain_identity = identity::pin_process_identity(plain_process.id());
   stack.queue_run(&keyed.id, "run-keyed", RunKind::Work).await?;
@@ -859,6 +871,13 @@ impl Hold {
     self.state.lock().expect("hold state is not poisoned").entered
   }
 
+  /// Clears the state a previous test left, so the next run that reaches the hold blocks again.
+  fn reset(&self) {
+    let mut state = self.state.lock().expect("hold state is not poisoned");
+    state.entered = false;
+    state.released = false;
+  }
+
   fn release(&self) {
     self.state.lock().expect("hold state is not poisoned").released = true;
     self.changed.notify_all();
@@ -869,6 +888,15 @@ impl Hold {
 static BUILD_HOLD: Hold = Hold::new();
 /// The translation of the agent's first raw line, while the agent runs.
 static TRANSLATE_HOLD: Hold = Hold::new();
+/// Serializes the tests that hold a launch at its first line. They share `TRANSLATE_HOLD`, whose entry a test leaves
+/// behind, so each one resets the hold under this lock before its run starts.
+static TRANSLATE_HOLD_TESTS: Mutex<()> = Mutex::new(());
+
+fn lock_translate_hold() -> std::sync::MutexGuard<'static, ()> {
+  let serial = TRANSLATE_HOLD_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+  TRANSLATE_HOLD.reset();
+  serial
+}
 /// The backend build of a launch that a SIGTERM stop reaches past its stop check, before its agent starts.
 static REFUSED_BUILD_HOLD: Hold = Hold::new();
 const HELD_BUILD_TYPE: &str = "held_build";
@@ -1176,6 +1204,7 @@ fn a_launch_requested_after_the_let_go_runs_once_at_the_next_boot() -> anyhow::R
 #[test]
 #[ignore = "integration"]
 fn a_launch_the_stop_cuts_while_its_agent_runs_is_reattached_at_the_next_boot() -> anyhow::Result<()> {
+  let _serial = lock_translate_hold();
   let release = tempfile::tempdir()?;
   let release_file = release.path().join("release");
   let script = format!(
@@ -1428,7 +1457,8 @@ async fn relaunched_run(dir: &Path, output: &Path, tail: &str) -> anyhow::Result
   };
   stack.register_with_task_spec(record, &format!("## Expected Outputs\n- {}\n", output.display())).await?;
 
-  let mut first = Command::new("/bin/sleep").arg("30").process_group(0).spawn()?;
+  let mut first =
+    Command::new("/bin/sleep").arg("30").env(CHARLIEBOT_HOME_ENV, stack.home.path()).process_group(0).spawn()?;
   let pid_start = identity::pin_process_identity(first.id()).pid_start.context("the first process has a stat line")?;
   let launched = stack.launch(&worker.id, RELAUNCH_RUN, first.id(), &pid_start).await?;
   let run_dir = stack.store().run_dir(&worker.id, RELAUNCH_RUN);
@@ -1707,7 +1737,11 @@ async fn run_ending_entry(
     }
     RunEntry::Reattach => {
       let guard = ProcessGroupGuard::new();
-      let mut child = Command::new("/bin/sh").args(["-c", "sleep 120"]).process_group(0).spawn()?;
+      let mut child = Command::new("/bin/sh")
+        .args(["-c", "sleep 120"])
+        .env(CHARLIEBOT_HOME_ENV, stack.home.path())
+        .process_group(0)
+        .spawn()?;
       let pid = child.id();
       guard.track(pid);
       let pin = identity::pin_process_identity(pid);
@@ -2067,14 +2101,17 @@ async fn a_dead_manager_turn_whose_backend_is_absent_at_start_reports_to_its_par
 
 /// A live run whose backend `backends.options` no longer names is ended at the boot that finds it: its process is
 /// stopped before the run closes failed, and its parent gets the refusal in a child report.
-#[tokio::test]
-#[ignore = "integration"]
-async fn a_live_run_whose_backend_is_absent_at_start_ends_its_process_and_closes_failed() -> anyhow::Result<()> {
+/// A live run whose backend is absent at start-up: the refusal closes the run. Its process ends when it names the
+/// server's home, and it is left running when it names another home, whose copied record the server must not signal.
+async fn refused_live_run_at_start(names_server_home: bool) -> anyhow::Result<()> {
   let guard = ProcessGroupGuard::new();
   let (stack, manager_id, worker_id) = ending_worker(false, vec![result_script("unused")]).await?;
-  let run_id = "run-refused-live";
+  let other_home = tempfile::tempdir()?;
+  let stand_in_home = if names_server_home { stack.home.path() } else { other_home.path() };
+  let run_id = if names_server_home { "run-refused-live" } else { "run-refused-foreign" };
   refused_run(&stack, &worker_id, run_id, RunKind::Work).await?;
-  let mut live = Command::new("/bin/sleep").arg("30").process_group(0).spawn()?;
+  let mut live =
+    Command::new("/bin/sleep").arg("30").env(CHARLIEBOT_HOME_ENV, stand_in_home).process_group(0).spawn()?;
   guard.track(live.id());
   let identity = identity::pin_process_identity(live.id());
   let pid_start = identity.pid_start.expect("the live process has a stat line");
@@ -2082,8 +2119,26 @@ async fn a_live_run_whose_backend_is_absent_at_start_ends_its_process_and_closes
 
   stack.node_pass(&worker_id).await?;
   assert_refused_run_closed(&stack, &manager_id, &worker_id, run_id).await?;
-  settle_until(|| Ok(live.try_wait()?.is_some())).await?;
+  if names_server_home {
+    settle_until(|| Ok(live.try_wait()?.is_some())).await?;
+  } else {
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(live.try_wait()?.is_none(), "a process of another home is left running");
+  }
   Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_live_run_whose_backend_is_absent_at_start_ends_its_process_and_closes_failed() -> anyhow::Result<()> {
+  refused_live_run_at_start(true).await
+}
+
+/// The copied record of a second home names a live process that another home started.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_live_run_of_another_home_whose_backend_is_absent_survives_start_up_recovery() -> anyhow::Result<()> {
+  refused_live_run_at_start(false).await
 }
 
 const REPO: &str = "/synthetic/repo";
@@ -4009,7 +4064,8 @@ async fn recovery_follows_a_live_sequence_run_without_its_controller() -> anyhow
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
   let leaf = stack.node("leaf", Some(&manager.id), TaskProfile::Worker, None).await?;
   stack.register(orphan_run(&leaf.id, "orphan")).await?;
-  let mut live = Command::new("/bin/sleep").arg("30").process_group(0).spawn()?;
+  let mut live =
+    Command::new("/bin/sleep").arg("30").env(CHARLIEBOT_HOME_ENV, stack.home.path()).process_group(0).spawn()?;
   guard.track(live.id());
   let pid_start = identity::pin_process_identity(live.id()).pid_start.expect("the live process has a stat line");
   stack.launch(&leaf.id, "orphan", live.id(), &pid_start).await?;
@@ -4122,7 +4178,8 @@ async fn startup_closes_a_loop_whose_stop_requested_iteration_ended() -> anyhow:
     loop_child(&stack, marker("running", close_owed("failed", "[Synthetic loop 1] failed"))).await?;
   iteration(&stack, &child, &manager, "iter-run-1", 1).await?;
   stage_raw_result(&stack.store().run_dir(&child, "iter-run-1"), Duration::from_secs(1))?;
-  let mut live = Command::new("/bin/sleep").arg("30").process_group(0).spawn()?;
+  let mut live =
+    Command::new("/bin/sleep").arg("30").env(CHARLIEBOT_HOME_ENV, stack.home.path()).process_group(0).spawn()?;
   guard.track(live.id());
   let pid_start = identity::pin_process_identity(live.id()).pid_start.expect("the live process has a stat line");
   stack.launch(&child, "iter-run-1", live.id(), &pid_start).await?;
@@ -4286,7 +4343,8 @@ async fn startup_leaves_a_live_iterations_child_open_until_its_finish() -> anyho
     loop_child(&stack, marker("running", close_owed("failed", "[Synthetic loop 1] failed"))).await?;
   iteration(&stack, &child, &manager, "iter-run-1", 1).await?;
   stage_raw_result(&stack.store().run_dir(&child, "iter-run-1"), Duration::from_secs(1))?;
-  let mut live = Command::new("/bin/sleep").arg("30").process_group(0).spawn()?;
+  let mut live =
+    Command::new("/bin/sleep").arg("30").env(CHARLIEBOT_HOME_ENV, stack.home.path()).process_group(0).spawn()?;
   guard.track(live.id());
   let pid_start = identity::pin_process_identity(live.id()).pid_start.expect("the live process has a stat line");
   stack.launch(&child, "iter-run-1", live.id(), &pid_start).await?;
@@ -4455,7 +4513,7 @@ async fn recovery_stops_a_launched_run_on_a_closed_worker() -> anyhow::Result<()
   let worker = stack.node("worker", None, TaskProfile::Worker, None).await?;
   let process_guard = ProcessGroupGuard::new();
   let mut command = Command::new("/bin/sleep");
-  command.arg("60").process_group(0);
+  command.arg("60").env(CHARLIEBOT_HOME_ENV, stack.home.path()).process_group(0);
   let mut process = command.spawn()?;
   let pid = process.id();
   process_guard.track(pid);

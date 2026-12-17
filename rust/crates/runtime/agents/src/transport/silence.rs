@@ -422,6 +422,7 @@ pub fn raw_log_watch(raw_log: &Path, started_at: SystemTime) -> Arc<SilenceWatch
 /// before SIGTERM wins the race and is left alone.
 pub async fn terminate_silent_turn(
   identity: &ProcessIdentity,
+  owner: super::kill::GroupOwner<'_>,
   mut is_alive: impl FnMut() -> bool,
   serve: Option<&dyn ServeTransport>,
 ) -> Result<bool> {
@@ -447,7 +448,7 @@ pub async fn terminate_silent_turn(
   if !is_alive() {
     return Ok(serve.is_some());
   }
-  if !super::kill::kill_process_group_for_identity(identity, Signal::SIGTERM)? {
+  if !super::kill::kill_group_for_owner(identity, owner, Signal::SIGTERM)? {
     return Ok(false);
   }
   let deadline = tokio::time::Instant::now() + super::kill::KILL_ESCALATION_GRACE;
@@ -455,7 +456,7 @@ pub async fn terminate_silent_turn(
     tokio::time::sleep(super::kill::KILL_ESCALATION_POLL).await;
   }
   if is_alive() {
-    super::kill::kill_process_group_for_identity(identity, Signal::SIGKILL)?;
+    super::kill::kill_group_for_owner(identity, owner, Signal::SIGKILL)?;
   }
   Ok(true)
 }
@@ -464,10 +465,11 @@ pub async fn terminate_silent_turn(
 pub async fn terminate_confirmed_silent_turn(
   message: &str,
   identity: &ProcessIdentity,
+  owner: super::kill::GroupOwner<'_>,
   is_alive: impl FnMut() -> bool,
   serve: Option<&dyn ServeTransport>,
 ) -> Result<bool> {
-  terminate_silent_turn(identity, is_alive, serve).await.map_err(|error| {
+  terminate_silent_turn(identity, owner, is_alive, serve).await.map_err(|error| {
     anyhow::Error::new(SilentTurnError(format!("{message}; termination failed: {error:#}")))
   })
 }
@@ -477,6 +479,7 @@ pub async fn supervise_serve_turn<F, T>(
   future: F,
   watch: Arc<SilenceWatch>,
   identity: ProcessIdentity,
+  owner: super::kill::GroupOwner<'_>,
   serve: Arc<dyn ServeTransport>,
   is_alive: impl Fn() -> bool,
   cancelled: impl Fn() -> bool,
@@ -512,6 +515,7 @@ where
       if terminate_confirmed_silent_turn(
         &message,
         &identity,
+        owner,
         || is_alive() && !cancelled(),
         Some(serve.as_ref()),
       )
